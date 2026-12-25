@@ -175,8 +175,8 @@ const Global = struct {
     report_id: u8 = 0,
 };
 
-/// A usage as a local item gave it. A four-byte usage carries its page; a shorter one takes
-/// the usage page in force at the main item, which is how every host reads it.
+/// A usage as a local item gave it. A four-byte usage is complete. A shorter one takes a usage
+/// page, and which one the specification leaves open (§6.2.2.8); see `Parser.settlePages`.
 const LocalUsage = struct { first: u32, last: u32, extended: bool };
 
 const Parser = struct {
@@ -205,14 +205,27 @@ const Parser = struct {
             self.delimiter_taken = true;
         }
         if (self.local_len == max_local_usages) return error.TooComplex;
-        self.local[self.local_len] = u;
+        self.local[self.local_len] = if (u.extended) u else self.paged(u);
         self.local_len += 1;
     }
 
-    fn resolve(self: *const Parser, u: LocalUsage) UsageRange {
-        if (u.extended) return .{ .first = u.first, .last = u.last };
+    fn paged(self: *const Parser, u: LocalUsage) LocalUsage {
         const page = @as(u32, self.global.usage_page) << 16;
-        return .{ .first = page | u.first, .last = page | u.last };
+        return .{ .first = page | (u.first & 0xffff), .last = page | (u.last & 0xffff), .extended = false };
+    }
+
+    /// Devices write the usage page both before their usages and after them. As Linux and
+    /// hid-tools have it: a short usage takes the page in force where it stands, and at the
+    /// main item the usages since the page last changed are given the page in force there.
+    fn settlePages(self: *Parser) void {
+        var i = self.local_len;
+        while (i > 0) {
+            i -= 1;
+            const u = &self.local[i];
+            if (u.extended) continue;
+            if (u.first >> 16 == self.global.usage_page) return;
+            u.* = self.paged(u.*);
+        }
     }
 
     fn clearLocal(self: *Parser) void {
@@ -241,7 +254,7 @@ const Parser = struct {
         if (self.fields.items.len == max_fields) return error.TooComplex;
         const start = self.usages.items.len;
         if (start + self.local_len > max_usages) return error.TooComplex;
-        for (self.local[0..self.local_len]) |u| try self.usages.append(self.gpa, self.resolve(u));
+        for (self.local[0..self.local_len]) |u| try self.usages.append(self.gpa, .{ .first = u.first, .last = u.last });
         try self.fields.append(self.gpa, .{
             .kind = kind,
             .report_id = g.report_id,
@@ -282,6 +295,7 @@ const Parser = struct {
             const tag = prefix >> 4;
             switch (@as(u2, @truncate(prefix >> 2))) {
                 0 => { // main
+                    self.settlePages();
                     switch (tag) {
                         0x8 => try self.main(.input, u),
                         0x9 => try self.main(.output, u),
@@ -290,7 +304,7 @@ const Parser = struct {
                             if (self.depth == max_collection_depth) return error.TooComplex;
                             self.collections[self.depth] = self.application;
                             self.depth += 1;
-                            if (u == 1) self.application = if (self.local_len > 0) self.resolve(self.local[0]).first else 0;
+                            if (u == 1) self.application = if (self.local_len > 0) self.local[0].first else 0;
                         },
                         0xc => {
                             if (self.depth == 0) return error.Unbalanced;

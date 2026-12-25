@@ -218,7 +218,7 @@ pub const Hub = struct {
                 self.dirty |= map & self.portMask();
                 self.listen(host);
             },
-            .gone, .cancelled => {},
+            .gone => {},
             else => {
                 self.status_errors += 1;
                 if (self.status_errors >= max_status_errors) return self.fail(host);

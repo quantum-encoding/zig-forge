@@ -66,7 +66,6 @@ pub const Status = enum {
     /// The device sent more than was asked for.
     babble,
     timed_out,
-    cancelled,
     /// The device or the controller went away.
     gone,
     /// The controller reported something this driver has no better name for.
@@ -85,6 +84,7 @@ pub const Transfer = struct {
     /// Bus address of the data. Ignored when `length` is 0.
     buffer: u64 = 0,
     length: u32 = 0,
+    /// Counted from `submit`, and acted on once it is this transfer's turn on its endpoint.
     /// 0 waits for ever (an interrupt endpoint has nothing to say until it does).
     timeout_ms: u32 = 0,
 
@@ -116,8 +116,6 @@ pub const Transfer = struct {
         count: u16 = 0,
         /// Bytes known to have moved when a short packet ended the data stage early.
         short: ?u32 = null,
-        /// Why the controller is stopping it, when it is.
-        ending: Status = .pending,
     };
 
     pub fn isIn(self: *const Transfer) bool {
@@ -227,8 +225,6 @@ pub const Controller = struct {
         /// ends with `.close`, after which the index may be used again.
         close: *const fn (*anyopaque, device: u8) void,
         submit: *const fn (*anyopaque, *Transfer) SubmitError!void,
-        /// Asks for the transfer back; it returns through an event whichever way it ended.
-        cancel: *const fn (*anyopaque, *Transfer) void,
         /// Takes in what the hardware reports and runs timeouts.
         poll: *const fn (*anyopaque) void,
         nextEvent: *const fn (*anyopaque) ?Event,
@@ -266,9 +262,6 @@ pub const Controller = struct {
     }
     pub fn submit(self: Controller, t: *Transfer) SubmitError!void {
         return self.vtable.submit(self.ctx, t);
-    }
-    pub fn cancel(self: Controller, t: *Transfer) void {
-        self.vtable.cancel(self.ctx, t);
     }
     pub fn poll(self: Controller) void {
         self.vtable.poll(self.ctx);

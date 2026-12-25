@@ -219,7 +219,7 @@ pub const Enumerator = struct {
         switch (t.status) {
             .ok => {},
             .stalled => if (!optional) return self.again(host),
-            .bus_error, .babble, .timed_out, .controller_error, .cancelled => if (!optional) return self.again(host),
+            .bus_error, .babble, .timed_out, .controller_error => if (!optional) return self.again(host),
             .gone => return, // closing; the core finishes that
             .pending => unreachable,
         }

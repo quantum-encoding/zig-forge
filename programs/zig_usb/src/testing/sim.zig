@@ -360,6 +360,12 @@ pub const Disk = struct {
         self.conditions_len += 1;
     }
 
+    /// Power-on state.
+    pub fn reset(self: *Disk) void {
+        self.state = .command;
+        self.std_.halted = 0;
+    }
+
     fn hit(self: *Disk, f: Fault) bool {
         if (self.fault != f or self.fault_count == 0) return false;
         self.fault_count -= 1;

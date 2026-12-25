@@ -23,7 +23,7 @@ pub const Platform = struct {
         /// most 4096) in both address spaces, and not crossing a 64 KiB boundary when `len` is
         /// 64 KiB or less. Null when there is none.
         dmaAlloc: *const fn (ctx: *anyopaque, len: usize, alignment: usize) ?Dma,
-        /// Takes back exactly what `dmaAlloc` returned.
+        /// Takes back what `dmaAlloc` returned; `mem.bytes` is cut to the length asked for.
         dmaFree: *const fn (ctx: *anyopaque, mem: Dma) void,
         /// Monotonic nanoseconds. Never goes backwards.
         nowNs: *const fn (ctx: *anyopaque) u64,

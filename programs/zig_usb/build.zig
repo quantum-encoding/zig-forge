@@ -14,15 +14,32 @@ pub fn build(b: *std.Build) void {
     });
 
     const test_step = b.step("test", "Vectors, simulated devices and controllers, hostile input; freestanding check");
-    const test_mod = b.createModule(.{
-        .root_source_file = b.path("src/tests.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    test_mod.addAnonymousImport("descriptor_vectors", .{ .root_source_file = b.path("vectors/descriptors.txt") });
     const filters = b.option([]const []const u8, "test-filter", "Only tests whose name contains this") orelse &.{};
-    const tests = b.addTest(.{ .root_module = test_mod, .filters = filters });
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    // One binary per file, so they run side by side.
+    for ([_][]const u8{ "descriptor", "core", "hid", "storage", "xhci", "xhci_disk" }) |name| {
+        const mod = b.createModule(.{
+            .root_source_file = b.path(b.fmt("src/test_{s}.zig", .{name})),
+            .target = target,
+            .optimize = optimize,
+        });
+        mod.addAnonymousImport("descriptor_vectors", .{ .root_source_file = b.path("vectors/descriptors.txt") });
+        mod.addAnonymousImport("hid_vectors", .{ .root_source_file = b.path("vectors/hid.txt") });
+        const tests = b.addTest(.{ .name = name, .root_module = mod, .filters = filters });
+        test_step.dependOn(&b.addRunArtifact(tests).step);
+    }
+
+    // The recordings carry no licence, so they are not in the repository: tools/hid_vectors.py
+    // makes the file from a checkout (see vectors/README.md).
+    const recordings = b.step("recordings", "Check HID decoding against hid-devices recordings (-Drecordings=FILE)");
+    const check = b.addExecutable(.{ .name = "recordings", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/check_recordings.zig"),
+        .target = target,
+        .optimize = Optimize.ReleaseSafe,
+    }) });
+    const run_check = b.addRunArtifact(check);
+    if (b.option([]const u8, "recordings", "File made by tools/hid_vectors.py recordings")) |path| run_check.addArg(path);
+    run_check.has_side_effects = true;
+    recordings.dependOn(&run_check.step);
 
     // Compile everything reachable from the public API without an OS under it.
     const fs_step = b.step("freestanding", "Compile the stack for x86_64, aarch64 and riscv64 freestanding");

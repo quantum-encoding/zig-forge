@@ -148,7 +148,6 @@ pub const Controller = struct {
             .setHubInfo = setHubInfo,
             .close = close,
             .submit = submit,
-            .cancel = cancel,
             .poll = poll,
             .nextEvent = nextEvent,
             .restart = restart,
@@ -255,13 +254,6 @@ pub const Controller = struct {
         } else if (s.endpoints & sim.Standard.halt(t.endpoint) == 0) return error.Invalid;
         t.hc.deadline_ns = if (t.timeout_ms == 0) std.math.maxInt(u64) else self.platform.now + @as(u64, t.timeout_ms) * 1_000_000;
         self.queue.append(self.gpa, t) catch @panic("oom");
-    }
-
-    fn cancel(ctx: *anyopaque, t: *hcd.Transfer) void {
-        const self = me(ctx);
-        const i = std.mem.indexOfScalar(*hcd.Transfer, self.queue.items, t) orelse return;
-        _ = self.queue.orderedRemove(i);
-        self.end(t, .cancelled);
     }
 
     fn poll(ctx: *anyopaque) void {

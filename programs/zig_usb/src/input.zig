@@ -85,12 +85,13 @@ pub const Decoder = struct {
         var pos = self.position orelse Pointer.Position{ .x = 0, .y = 0, .min_x = 0, .max_x = 0, .min_y = 0, .max_y = 0 };
         var absolute = false;
 
+        // Arrays first. A keyboard's key array often claims usages 0..FF, modifiers included,
+        // and never lists them; their own bits, read after it, have the last word.
         for (d.fields) |f| {
-            if (f.kind != .input or f.report_id != id) continue;
-            if (!f.flags.variable) {
-                array(d, f, bits, &keys, &extra);
-                continue;
-            }
+            if (f.kind == .input and f.report_id == id and !f.flags.variable) array(d, f, bits, &keys, &extra);
+        }
+        for (d.fields) |f| {
+            if (f.kind != .input or f.report_id != id or !f.flags.variable) continue;
             const pointer = f.application == app_mouse or f.application == app_pointer;
             var usages = d.walk(f);
             var i: u16 = 0;

@@ -183,7 +183,7 @@ pub const Hid = struct {
 
     pub fn onInput(self: *Hid, host: *Host) void {
         switch (self.in.status) {
-            .gone, .cancelled, .pending => return,
+            .gone, .pending => return,
             .ok => {},
             else => return self.inputFailed(host),
         }

@@ -14,6 +14,7 @@ pub const hid = @import("hid.zig");
 pub const scsi = @import("scsi.zig");
 pub const storage = @import("storage.zig");
 pub const host = @import("host.zig");
+pub const xhci = @import("xhci.zig");
 
 pub const Platform = platform.Platform;
 pub const Dma = platform.Dma;

@@ -1,0 +1,274 @@
+//! The xHCI driver, with the whole stack above it, over the register model.
+
+const std = @import("std");
+const usb = @import("root.zig");
+const sim = @import("testing/sim.zig");
+const bench = @import("testing/bench.zig");
+const Model = @import("testing/xhci_model.zig").Model;
+const testing = std.testing;
+const gpa = testing.allocator;
+
+const Bench = @import("testing/xhci_bench.zig").Bench;
+const plain = @import("testing/xhci_bench.zig").plain;
+
+test "keyboard, mouse, hub and disk at once, in both context sizes" {
+    for ([_]bool{ false, true }) |big| {
+        var b: Bench = undefined;
+        try b.init(if (big) struct {
+            fn f(m: *Model) void {
+                m.big_contexts = true;
+                m.scratchpads = 40; // needs the high bits of the count
+            }
+        }.f else plain);
+        defer b.deinit();
+        try testing.expect(!b.model.bios_owned);
+        const memory = try gpa.alloc(u8, 1 << 20);
+        defer gpa.free(memory);
+        @memset(memory, 0x5a);
+        var h = bench.hub();
+        var kb = bench.keyboard();
+        var mouse = bench.mouse();
+        var disk = bench.disk(memory);
+        disk.std_.device = &bench.disk_ss_device;
+        disk.std_.configurations = &.{&bench.disk_ss_config};
+        disk.speed = .super;
+        h.plug(2, kb.device());
+        b.model.plug(1, h.device());
+        b.model.plug(2, mouse.device());
+        b.model.plug(5, disk.device());
+        b.run(2500);
+        const text = b.log.text.items;
+        for ([_][]const u8{
+            "+ 05e3:0608 port 1 route 0 high\n",  "+ 093a:2510 port 2 route 0 low\n",
+            "+ 0951:1666 port 5 route 0 super\n", "+ 413c:2107 port 1 route 2 low Quiet Key\n",
+            "disk 0: 2048 x 512 Pocket Disk\n",
+        }) |line| try testing.expectEqual(1, std.mem.count(u8, text, line));
+        b.log.text.clearRetainingCapacity();
+        kb.push(&.{ 2, 0, 4, 0, 0, 0, 0, 0 });
+        kb.push(&.{ 0, 0, 0, 0, 0, 0, 0, 0 });
+        b.run(3);
+        try b.log.expect("key 700e1 down\nkey 70004 down\nkey 70004 up\nkey 700e1 up\n");
+        mouse.push(&.{ 1, 5, 0xfb });
+        b.run(3);
+        try b.log.expect("move 5,-5 buttons 1 wheel 0\n");
+        try testing.expect(b.model.interrupts > 0);
+        for (1..6) |n| b.model.plug(@intCast(n), null);
+        b.run(50);
+        try testing.expectEqual(b.idleBlocks(), b.platform.blocks.items.len);
+    }
+}
+
+test "a stalled, broken or babbling input endpoint is recovered and keeps working" {
+    for ([_]sim.Reply{ .stall, .err, .babble }) |reply| {
+        var b: Bench = undefined;
+        try b.init(plain);
+        defer b.deinit();
+        var kb = bench.keyboard();
+        b.model.plug(1, kb.device());
+        b.run(400);
+        b.log.text.clearRetainingCapacity();
+        kb.fail_with = reply;
+        kb.fail_count = 3;
+        b.run(500);
+        kb.push(&.{ 0, 0, 5, 0, 0, 0, 0, 0 });
+        b.run(5);
+        try b.log.expect("key 70005 down\n");
+        // Once more for endpoint 0, when the keyboard stalled SET_IDLE.
+        try testing.expectEqual(4, b.model.commands_seen[14]);
+        try testing.expectEqual(3, kb.std_.clears);
+    }
+}
+
+test "an input endpoint that never recovers resets the device, then gives it up" {
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    var kb = bench.keyboard();
+    b.model.plug(1, kb.device());
+    b.run(400);
+    kb.fail_with = .err;
+    kb.fail_count = 1 << 40;
+    b.run(20_000);
+    try testing.expectEqual(3, std.mem.count(u8, b.log.text.items, "+ 413c"));
+    try testing.expectEqual(3, std.mem.count(u8, b.log.text.items, "-\n"));
+    try testing.expectEqual(b.idleBlocks(), b.platform.blocks.items.len);
+}
+
+test "a device that stops answering times out through Stop Endpoint" {
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    var quiet = Quiet{};
+    b.model.plug(1, quiet.device());
+    b.run(15_000);
+    try b.log.expect("refused port 1 route 0: no_response\nrefused port 1 route 0: no_response\nrefused port 1 route 0: no_response\n");
+    try testing.expectEqual(9, b.model.commands_seen[15]);
+    try testing.expectEqual(9, b.model.commands_seen[16]);
+    try testing.expectEqual(b.idleBlocks(), b.platform.blocks.items.len);
+}
+
+const Quiet = struct {
+    fn device(self: *Quiet) sim.Device {
+        return .{ .ctx = self, .speed = .high, .vtable = &.{ .control = control, .in = in, .out = out } };
+    }
+    fn control(_: *anyopaque, _: usb.hcd.Setup, _: []u8) sim.Reply {
+        return .nak;
+    }
+    fn in(_: *anyopaque, _: u8, _: []u8) sim.Reply {
+        return .nak;
+    }
+    fn out(_: *anyopaque, _: u8, _: []const u8) sim.Reply {
+        return .nak;
+    }
+};
+
+test "a hung command is aborted and the rest go on" {
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    var kb = bench.keyboard();
+    b.model.hang_commands = 1;
+    b.model.plug(1, kb.device());
+    b.run(7000);
+    try b.log.expect("refused port 1 route 0: no_response\n+ 413c:2107 port 1 route 0 low Quiet Key\n");
+    try testing.expectEqual(1, b.model.resets);
+}
+
+test "an abort that hangs too brings a controller reset" {
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    var kb = bench.keyboard();
+    b.model.hang_commands = 1;
+    b.model.hang_abort = true;
+    b.model.plug(1, kb.device());
+    b.run(12_000);
+    try b.log.expect("restarted\n+ 413c:2107 port 1 route 0 low Quiet Key\n");
+}
+
+test "internal errors: everything handed back, controller reset, devices found again" {
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    const memory = try gpa.alloc(u8, 1 << 16);
+    defer gpa.free(memory);
+    var disk = bench.disk(memory);
+    b.model.plug(1, disk.device());
+    b.run(500);
+    b.log.text.clearRetainingCapacity();
+    const mem = try b.dma(65536);
+    defer b.platform.platform().dmaFree(mem);
+    var q: [3]usb.DiskRequest = @splat(.{ .op = .read, .blocks = 8, .buffer = mem.phys });
+    for (&q) |*x| try b.host.submitDisk(0, x);
+    _ = b.host.poll();
+    b.model.internal_error = true;
+    b.run(500);
+    for (q) |x| try testing.expectEqual(.gone, x.result);
+    try b.log.expect("disk 0 gone\n-\nrestarted\n+ 0951:1666 port 1 route 0 high DataTraveler\ndisk 0: 128 x 512 Pocket Disk\n");
+    b.model.system_error = true;
+    b.run(500);
+    try b.log.expect("disk 0 gone\n-\nrestarted\n+ 0951:1666 port 1 route 0 high DataTraveler\ndisk 0: 128 x 512 Pocket Disk\n");
+    // The card is pulled out of the machine: registers read as all ones.
+    b.model.gone = true;
+    b.run(50);
+    try b.log.expect("disk 0 gone\n-\nfailed\n");
+}
+
+test "a refused command fails its device, not the controller" {
+    for ([_][2]u8{ .{ 9, 9 }, .{ 11, 4 }, .{ 12, 8 }, .{ 12, 17 } }) |x| {
+        var b: Bench = undefined;
+        try b.init(plain);
+        defer b.deinit();
+        var kb = bench.keyboard();
+        b.model.refuse_kind = @intCast(x[0]);
+        b.model.refuse_code = x[1];
+        b.model.plug(1, kb.device());
+        b.run(900);
+        try testing.expect(std.mem.startsWith(u8, b.log.text.items, "refused"));
+        try testing.expect(std.mem.endsWith(u8, b.log.text.items, "+ 413c:2107 port 1 route 0 low Quiet Key\n"));
+        try testing.expectEqual(1, b.model.resets);
+    }
+}
+
+test "pulled out at every moment, over and over" {
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    const memory = try gpa.alloc(u8, 1 << 16);
+    defer gpa.free(memory);
+    for (0..160) |i| {
+        var disk = bench.disk(memory);
+        disk.reset();
+        b.model.plug(1, disk.device());
+        b.run(100 + i);
+        b.model.plug(1, null);
+        b.run(8);
+        try testing.expectEqual(b.idleBlocks(), b.platform.blocks.items.len);
+    }
+}
+
+test "controllers that make no sense are refused" {
+    var b: Bench = undefined;
+    try testing.expectError(error.BadRegisters, b.init(struct {
+        fn f(m: *Model) void {
+            m.gone = true;
+        }
+    }.f));
+    try testing.expectError(error.Timeout, b.init(struct {
+        fn f(m: *Model) void {
+            m.never_ready = true;
+        }
+    }.f));
+}
+
+test "transfers are cut at 64 KiB boundaries with the packets left counted" {
+    // §4.11.2.4's rule worked by hand: 70000 bytes from 0x1FF00, packets of 512.
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    const memory = try gpa.alloc(u8, 1 << 16);
+    defer gpa.free(memory);
+    var disk = bench.disk(memory);
+    b.model.plug(1, disk.device());
+    b.run(500);
+    const hc = b.xhci.controller();
+    var t: usb.hcd.Transfer = .{ .device = 0, .endpoint = 0x81, .buffer = 0x1ff00, .length = 70000 };
+    const ring = &b.xhci.devices[0].endpoints[3].ring;
+    const first = ring.enqueue;
+    b.model.halted = true; // look, do not run
+    try hc.submit(&t);
+    const expected = [_][2]u64{ .{ 0x1ff00, 256 | 31 << 17 }, .{ 0x20000, 65536 | 9 << 17 }, .{ 0x30000, 4208 } };
+    for (expected, 0..) |e, i| {
+        const trb = ring.at(first + @as(u16, @intCast(i)));
+        try testing.expectEqual(e[0], trb.parameter);
+        try testing.expectEqual(e[1], trb.status);
+        try testing.expectEqual(i < 2, trb.control & 1 << 4 != 0);
+        try testing.expectEqual(i == 2, trb.control & 1 << 5 != 0);
+    }
+    try testing.expectError(error.Invalid, hc.submit(@constCast(&usb.hcd.Transfer{ .device = 0, .endpoint = 0x83, .length = 1 })));
+    try testing.expectError(error.Invalid, hc.submit(@constCast(&usb.hcd.Transfer{ .device = 9, .endpoint = 0x81, .length = 1 })));
+    try testing.expectError(error.Invalid, hc.submit(@constCast(&usb.hcd.Transfer{ .device = 0, .endpoint = 0x81, .length = usb.xhci.max_transfer + 1 })));
+    var many: [120]usb.hcd.Transfer = @splat(.{ .device = 0, .endpoint = 0x81, .buffer = 0x1ff00, .length = 70000 });
+    var accepted: usize = 0;
+    for (&many) |*m| if (hc.submit(m)) |_| {
+        accepted += 1;
+    } else |e| try testing.expectEqual(error.Busy, e);
+    try testing.expectEqual((255 - 1 - 3) / 3, accepted);
+    b.model.halted = false;
+}
+
+test "intervals (xHCI table 6-12)" {
+    const c = struct {
+        fn f(n: u8) usb.hcd.EndpointConfig {
+            return .{ .address = 0x81, .kind = .interrupt, .max_packet = 8, .interval = n };
+        }
+    }.f;
+    // Full and low speed: 1..255 ms become 2^3..2^10 units of 125 µs, never slower than asked.
+    for ([_][2]u8{ .{ 0, 3 }, .{ 1, 3 }, .{ 2, 4 }, .{ 7, 5 }, .{ 8, 6 }, .{ 10, 6 }, .{ 16, 7 }, .{ 255, 10 } }) |x| {
+        try testing.expectEqual(x[1], usb.xhci.interval(c(x[0]), .full));
+        try testing.expectEqual(x[1], usb.xhci.interval(c(x[0]), .low));
+    }
+    for ([_][2]u8{ .{ 0, 0 }, .{ 1, 0 }, .{ 4, 3 }, .{ 16, 15 }, .{ 200, 15 } }) |x| {
+        try testing.expectEqual(x[1], usb.xhci.interval(c(x[0]), .high));
+    }
+}
