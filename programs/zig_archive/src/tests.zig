@@ -25,7 +25,7 @@ fn list(bytes: []const u8, cut: usize, options: tar.Options) ![]u8 {
 }
 
 test "archives of GNU tar, bsdtar, CPython, GNU cpio and busybox" {
-    for (vectors.made) |v| for ([_]usize{ 7, 512, 65536 }) |cut| {
+    for (vectors.made) |v| if (!std.mem.endsWith(u8, v[0], ".zip")) for ([_]usize{ 7, 512, 65536 }) |cut| {
         const got = try list(v[1], cut, .{});
         defer t.allocator.free(got);
         try t.expectEqualStrings(try expected(vectors.made_expected, v[0]), got);
@@ -55,6 +55,7 @@ const refused = [_]struct { []const u8, tar.Error }{
 
 test "archives of Go" {
     next: for (vectors.go) |v| {
+        if (std.mem.endsWith(u8, v[0], ".zip")) continue;
         for (refused) |r| if (std.mem.eql(u8, r[0], v[0])) {
             if (std.mem.indexOf(u8, v[0], "big") == null)
                 try t.expectError(r[1], list(v[1], 4096, .{ .allow_missing_end = true }));

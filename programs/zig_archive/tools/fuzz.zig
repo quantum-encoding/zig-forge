@@ -1,6 +1,8 @@
 //! Damages archives and reads them, with every buffer directly before or after a page that
 //! faults when touched. What can be read is written as pax and has to be the same when it
 //! is read again. usage: fuzz SECONDS SEED FILE...
+//! With -x DIR in front, they are extracted, any links included, into one directory after the
+//! other in DIR, on top of what the ones before have left. Nothing else in DIR may change.
 
 const std = @import("std");
 const archive = @import("archive");
@@ -14,7 +16,13 @@ const Count = struct { runs: u64 = 0, entries: u64 = 0, whole: u64 = 0, again: u
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(arena);
+    var args: []const []const u8 = @ptrCast(try init.minimal.args.toSlice(arena));
+    var into: ?std.Io.Dir = null;
+    if (args.len > 3 and std.mem.eql(u8, args[1], "-x")) {
+        into = try std.Io.Dir.cwd().openDir(io, args[2], .{ .iterate = true });
+        try into.?.writeFile(io, .{ .sub_path = "outside", .data = canary });
+        args = args[2..];
+    }
     if (args.len < 4) return error.Usage;
     const seconds = try std.fmt.parseInt(i64, args[1], 10);
     var prng: std.Random.DefaultPrng = .init(try std.fmt.parseInt(u64, args[2], 10));
@@ -31,7 +39,7 @@ pub fn main(init: std.process.Init) !void {
         defer gpa.free(b);
         const seed = prng.s;
         damage(random, b);
-        run(gpa, random, b, &n) catch |e| {
+        (if (into) |d| extracted(gpa, io, d, b, &n) else run(gpa, random, b, &n)) catch |e| {
             std.debug.print("run {d}, state {any}: {s}\n", .{ n.runs, seed, @errorName(e) });
             try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = "found", .data = b });
             return e;
@@ -42,6 +50,7 @@ pub fn main(init: std.process.Init) !void {
 
 fn damage(r: std.Random, b: []u8) void {
     if (b.len < 16) return;
+    if (std.mem.startsWith(u8, b, "PK")) return damageZip(r, b);
     const interesting = [_][]const u8{ "\x80", "\xff", "\x00", "7", "0", "9", " ", "=", "\n", "/", "..", "x", "L", "K", "g", "S", "1", "2", "5", "FFFFFFFF", "00000000", "070701", "path", "size", "TRAILER!!!" };
     const fields = [_]usize{ 0, 100, 124, 136, 148, 156, 257, 345, 386, 398, 482, 483, 504 };
     for (0..r.uintAtMost(usize, 5)) |_| {
@@ -77,6 +86,7 @@ fn damage(r: std.Random, b: []u8) void {
 }
 
 fn run(gpa: Allocator, random: std.Random, b: []const u8, n: *Count) !void {
+    if (std.mem.startsWith(u8, b, "PK")) return runZip(gpa, random, b, n);
     if (std.mem.startsWith(u8, b, "07070")) return runCpio(gpa, random, b, n);
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -167,4 +177,115 @@ fn runCpio(gpa: Allocator, random: std.Random, b: []const u8, n: *Count) !void {
     while (try r2.next()) |_| written -= 1;
     if (written != 0) return error.OtherEntries;
     n.again += 1;
+}
+
+/// Mostly in the headers, which are few of the bytes.
+fn damageZip(r: std.Random, b: []u8) void {
+    for (0..r.uintAtMost(usize, 3)) |_| {
+        var at = r.uintLessThan(usize, b.len);
+        if (r.uintLessThan(u8, 4) > 0) if (std.mem.indexOfPos(u8, b, at, "PK")) |i| {
+            at = @min(b.len - 1, i + r.uintLessThan(usize, 60));
+        };
+        switch (r.uintLessThan(u8, 6)) {
+            0 => b[at] = r.int(u8),
+            1 => b[at] = ([_]u8{ 0, 1, 8, 93, 0xff })[r.uintLessThan(usize, 5)],
+            2 => @memset(b[at..][0..@min(b.len - at, 4)], 0xff),
+            3 => b[at] +%= 1,
+            4 => b[at] -%= 1,
+            else => b[at] ^= @as(u8, 1) << r.int(u3),
+        }
+    }
+}
+
+fn runZip(gpa: Allocator, random: std.Random, b: []const u8, n: *Count) !void {
+    const zip = archive.zip;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var w: zip.Writer = .init(gpa, &out.writer);
+    defer w.deinit();
+    var z = zip.Reader.init(gpa, .fixed(&b), .{ .max_window = 1 << 23, .allow_trailing = random.boolean() }) catch |e| return if (e == error.OutOfMemory) e else {};
+    defer z.deinit();
+    var kept: std.ArrayList(*const zip.Entry) = .empty;
+    defer kept.deinit(gpa);
+    var whole = true;
+    for (z.entries) |*e| {
+        n.entries += 1;
+        const data = z.readAlloc(gpa, e, 1 << 20) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            whole = false;
+            continue;
+        };
+        defer gpa.free(data);
+        if (data.len != e.size or std.hash.Crc32.hash(data) != e.crc) return error.OtherSize;
+        const k = e.kind();
+        const x: zip.New = .{
+            .name = e.name,
+            .kind = switch (k) {
+                .file => .file,
+                .dir => .dir,
+                .symlink => .symlink,
+                .other => continue,
+            },
+            .mode = if (e.mode()) |m| @truncate(m) else null,
+            .mtime = e.mtime(),
+            .method = random.enumValue(@FieldType(zip.New, "method")),
+            .level = 1,
+        };
+        if (k == .file and random.boolean()) {
+            w.begin(x, if (random.boolean()) data.len else null) catch |err| if (err == error.BadEntry) continue else return err;
+            try w.write(data);
+            try w.end();
+        } else w.add(x, data) catch |err| if (err == error.BadEntry) continue else return err;
+        try kept.append(gpa, e);
+    }
+    _ = z.unlisted() catch |e| if (whole) return e;
+    n.whole += @intFromBool(whole);
+    try w.finish("");
+    const written: []const u8 = out.written();
+    var z2: zip.Reader = try .init(gpa, .fixed(&written), .{});
+    defer z2.deinit();
+    if (z2.entries.len != kept.items.len or try z2.unlisted() != 0) return error.OtherEntries;
+    for (z2.entries, kept.items) |*x, e| {
+        // Without UTF-8's flag the bytes are the same, as this archive is from Unix.
+        if (!std.mem.eql(u8, x.name, e.name) or x.kind() != e.kind() or x.size != e.size or x.crc != e.crc or x.mtime() != e.mtime() and (e.mtime() orelse -1) >= 0 and e.mtime().? < 1 << 31) return error.OtherEntries;
+        gpa.free(try z2.readAlloc(gpa, x, 1 << 20));
+    }
+    n.again += 1;
+}
+
+const canary = "untouched";
+
+fn extracted(gpa: Allocator, io: std.Io, dir: std.Io.Dir, b: []const u8, n: *Count) !void {
+    var name: [20]u8 = undefined;
+    const sub = try std.fmt.bufPrint(&name, "in{d}", .{n.runs / 500});
+    dir.createDir(io, sub, .default_dir) catch |e| if (e != error.PathAlreadyExists) return e;
+    const root = try dir.openDir(io, sub, .{});
+    defer root.close(io);
+    var x: archive.extract.Extractor = .init(gpa, io, root, .{ .existing = .replace, .special = .skip, .links = .any, .max_total = 1 << 20, .max_file = 1 << 20 });
+    defer x.deinit();
+    var in: std.Io.Reader = .fixed(b);
+    const r = if (std.mem.startsWith(u8, b, "PK")) blk: {
+        var z = archive.zip.Reader.init(gpa, .fixed(&b), .{ .max_window = 1 << 23 }) catch return;
+        defer z.deinit();
+        break :blk x.addZip(&z);
+    } else if (std.mem.startsWith(u8, b, "07070")) blk: {
+        var c: cpio.Reader = .init(gpa, &in, .{ .trailing = .join });
+        defer c.deinit();
+        break :blk x.addCpio(&c);
+    } else blk: {
+        var t: tar.Reader = .init(gpa, &in, .{ .limits = .{ .segments = 5000 } });
+        defer t.deinit();
+        break :blk x.addTar(&t);
+    };
+    n.whole += @intFromBool(if (r) true else |_| false);
+    // Also after an error, for what waits until then.
+    n.again += @intFromBool(if (x.finish()) true else |_| false);
+    n.entries += x.entries;
+    var buf: [20]u8 = undefined;
+    if (!std.mem.eql(u8, try dir.readFile(io, "outside", &buf), canary)) return error.Changed;
+    var it = dir.iterate();
+    var others: u64 = 0;
+    while (try it.next(io)) |e| others += @intFromBool(!std.mem.startsWith(u8, e.name, "in"));
+    const st = try dir.statFile(io, "outside", .{});
+    if (others != 1 or st.nlink != 1) return error.Escaped;
 }

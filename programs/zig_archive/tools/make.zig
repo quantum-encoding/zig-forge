@@ -1,5 +1,7 @@
 //! Writes an archive again in another format, for other programs to read.
 //! usage: make ustar|pax|gnu|newc IN OUT       IN is tar or cpio
+//!        make stored|deflate|zstd IN OUT       ZIP, IN is tar
+//!        make large - OUT                      ZIP with all that needs ZIP64, 4.3 GB
 
 const std = @import("std");
 const archive = @import("archive");
@@ -11,6 +13,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len != 4) return error.Usage;
     const cwd = std.Io.Dir.cwd();
+    if (std.mem.eql(u8, args[1], "large")) return large(init.gpa, io, args[3]);
     const bytes = try cwd.readFileAlloc(io, args[2], init.arena.allocator(), .limited(1 << 30));
     const f = try cwd.createFile(io, args[3], .{});
     defer f.close(io);
@@ -58,6 +61,39 @@ pub fn main(init: std.process.Init) !void {
             }
         }
         try to.finish();
+    } else if (std.meta.stringToEnum(@FieldType(archive.zip.New, "method"), args[1])) |method| {
+        var to: archive.zip.Writer = .init(gpa, w);
+        defer to.deinit();
+        var from: tar.Reader = .init(gpa, &in, .{});
+        defer from.deinit();
+        while (try from.next()) |e| {
+            const n: archive.zip.New = .{
+                .name = e.name,
+                .kind = switch (e.kind) {
+                    .file => .file,
+                    .dir => .dir,
+                    .symlink => .symlink,
+                    else => continue,
+                },
+                .mode = @truncate(e.mode),
+                .mtime = e.mtime.sec,
+                .method = method,
+                .level = @intCast(1 + to.count % 9),
+            };
+            if (e.kind != .file) {
+                try to.add(n, e.link);
+            } else if (to.count % 3 == 0) {
+                var all: std.Io.Writer.Allocating = .init(gpa);
+                defer all.deinit();
+                try from.stream(&all.writer);
+                try to.add(n, all.written());
+            } else {
+                try to.begin(n, if (to.count % 3 == 1) e.size else null);
+                try copy(&from, &to);
+                try to.end();
+            }
+        }
+        try to.finish("a comment");
     } else {
         const format = std.meta.stringToEnum(tar.Format, args[1]) orelse return error.Usage;
         var to: tar.Writer = .init(gpa, w, .{ .format = format });
@@ -82,4 +118,26 @@ fn copy(from: anytype, to: anytype) !void {
         if (n == 0) return;
         try to.write(buf[0..n]);
     }
+}
+
+fn large(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !void {
+    const f = try std.Io.Dir.cwd().createFile(io, path, .{});
+    defer f.close(io);
+    var buf: [65536]u8 = undefined;
+    var out = f.writer(io, &buf);
+    var z: archive.zip.Writer = .init(gpa, &out.interface);
+    defer z.deinit();
+    const zeros: [65536]u8 = @splat(0);
+    const size = (1 << 32) + 65536;
+    for ([_]?u64{ null, size }, [_]archive.zip.New{ .{ .name = "deflate", .level = 1 }, .{ .name = "stored", .method = .stored } }) |n, e| {
+        try z.begin(e, n);
+        for (0..size / zeros.len) |_| try z.write(&zeros);
+        try z.end();
+    }
+    for (0..70000) |i| {
+        var name: [16]u8 = undefined;
+        try z.add(.{ .name = try std.fmt.bufPrint(&name, "f{d}", .{i}) }, "x");
+    }
+    try z.finish("");
+    try out.interface.flush();
 }

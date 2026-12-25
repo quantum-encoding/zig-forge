@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Archives made by other programs, for vectors/made. Run on a Linux test machine as a user
-# who may use sudo, which the two device nodes need. usage: TAR=GNU-TAR-1.35 make_vectors.sh OUT
+# who may use sudo, which the two device nodes need. usage: TAR=GNU-TAR-1.35 PYTHON=... make_vectors.sh OUT
 set -euo pipefail
 export LC_ALL=C.UTF-8 TZ=UTC
 tar=${TAR:-tar}; "$tar" --version | grep -q "GNU tar) 1.35" || { echo "needs GNU tar 1.35" >&2; exit 2; }
@@ -56,5 +56,29 @@ cpio -o -H crc --quiet < ../all > "$out/gnu-crc.cpio"
 bsdtar --format=newc --exclude sparse --exclude hole -cf "$out/bsd-newc.cpio" .
 busybox cpio -o -H newc < ../all > "$out/busybox-newc.cpio" 2> ../log
 cat "$out/gnu-newc.cpio" "$out/busybox-newc.cpio" > "$out/joined.cpio"
+# ZIP. PYTHON is one with the package zipfile-zstd, for method 93.
+z=(file nothing dir "$L101" sym empty)
+zip -qry "$out/infozip.zip" "${z[@]}"
+zip -qr - dir file < /dev/null | cat > "$out/infozip-pipe.zip"
+zip -qry0 "$out/infozip-stored.zip" "${z[@]}"
+printf 'a comment' | zip -qz "$out/infozip-stored.zip" > ../log
+7z a -tzip -mm=Deflate -snl "$out/7zip.zip" "${z[@]}" > ../log
+bsdtar --format=zip -cf "$out/bsd.zip" "${z[@]}"
+python3 - "$out" "${z[@]}" <<'P'
+import sys, zipfile
+class Pipe:
+    def __init__(s, f): s.f = f
+    def write(s, b): return s.f.write(b)
+    def flush(s): s.f.flush()
+with open(sys.argv[1] + "/cpython-pipe.zip", "wb") as f, zipfile.ZipFile(Pipe(f), "w", zipfile.ZIP_DEFLATED) as z:
+    for n in ("dir/numbers", "file"): z.write(n)
+with zipfile.ZipFile(sys.argv[1] + "/cpython-zip64.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    with z.open("numbers", "w", force_zip64=True) as f: f.write(open("dir/numbers", "rb").read())
+P
+"$PYTHON" - "$out" <<'P'
+import sys, zipfile_zstd, zipfile
+with zipfile.ZipFile(sys.argv[1] + "/cpython-zstd.zip", "w", zipfile.ZIP_ZSTANDARD) as z:
+    for n in ("dir/numbers", "file", "nothing"): z.write(n)
+P
 ls -l "$out"
 echo "made from $d"

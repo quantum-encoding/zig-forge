@@ -15,3 +15,43 @@ cpio ==> r.padding = (4 - e.size % 4) % 4; ==> r.padding = 0;
 cpio ==> e.kind() == .file and e.size > 0) f[12] else null; ==> e.size > 0) f[12] else null;
 names ==> if (named or depth == 0) return false; ==> if (depth == 0) return false;
 names ==> if (named or depth == 0) return false; ==> if (named) return false;
+zip ==> offset > dir_end - size) ==> offset > dir_end)
+zip ==> z.before = dir_at - offset; ==> z.before = 0;
+zip ==> n % 65536 != count) ==> false)
+zip ==> !(later and x == 0)) ==> !later)
+zip ==> !(later and x == 0)) ==> x != 0)
+zip ==> for ([2]bool{ big, !big }) ==> for ([2]bool{ big, big })
+zip ==> for ([2]usize{ 4, 0 }) ==> for ([2]usize{ 4, 4 })
+zip ==> (flags ^ e.flags) & (flag_encrypted | flag_utf8 | flag_masked) ==> (flags ^ e.flags) & (flag_encrypted | flag_masked)
+zip ==> if (last == null) last = i else ==> if (last == null) last = i else if (false)
+zip ==> at = usual; ==> at = 0;
+zip ==> limit = e.offset; ==> limit = dir_at;
+zip ==> e.limit = limit; ==> e.limit = dir_at;
+zip ==> le(u32, f, 1) == std.hash.Crc32.hash(e.raw_name) ==> true
+zip ==> std.unicode.utf8ValidateSlice(f[5..]) ==> true
+zip ==> if (e.host == 3 or e.host == 19) return e.raw_name; ==> 
+zip ==> if (c.left == 0) try c.finish();\n        return n; ==> return n;
+zip ==> if (c.left == 0) try c.finish();\n        return c; ==> return c;
+zip ==> .window_max = z.options.max_window ==> .window_max = 1 << 30
+zip ==> if (t >= 0) std.math ==> if (true) std.math
+zip ==> flags |= flag_utf8 ==> flags |= 0
+zip ==> w.count >= all16 or ==> w.count > all16 or
+zip ==> offset >= all32) { ==> false) {
+zip ==> if (v >= all32) { ==> if (false) {
+zip ==> if (small.written().len < contents.len) { ==> if (true) {
+extract ==> dir.openDir(io, name, .{ .follow_symlinks = false }) catch ==> dir.openDir(io, name, .{ .follow_symlinks = true }) catch
+extract ==> .exclusive = true, ==> .exclusive = false,
+extract ==> (mode orelse 0o666) & 0o777) ==> (mode orelse 0o666) & 0o7777)
+extract ==> (mode orelse 0o777) & 0o777 | 0o700 ==> (mode orelse 0o777) & 0o777
+extract ==> errdefer at.dir.deleteFile(x.io, at.name) catch {}; ==> 
+extract ==> if (hole) try f.setLength(x.io, pos); ==> 
+extract ==> if (std.mem.eql(u8, new, old) or old.len == 0) ==> if (old.len == 0)
+extract ==> if (std.mem.eql(u8, new, old) or old.len == 0) ==> if (std.mem.eql(u8, new, old))
+extract ==> x.links.items[i].gone = true; ==> x.links.items[i].gone = false;
+extract ==> if (x.options.existing == .refuse) return error.AlreadyExists;\n        // Some ==> // Some
+extract ==> if (make) break :blk try x.step ==> if (make or true) break :blk try x.step
+extract ==> .archive = r.archive, ==> .archive = 0,
+extract ==> x.taken += e.compressed; ==> 
+extract ==> if (g.first == null and g.waiting.items.len > 0) { ==> if (false) {
+extract ==> if (want != has) try d.setPermissions ==> if (false) try d.setPermissions
+extract ==> (try dir.statFile(x.io, name, .{ .follow_symlinks = false })) ==> (try dir.statFile(x.io, name, .{ .follow_symlinks = true }))

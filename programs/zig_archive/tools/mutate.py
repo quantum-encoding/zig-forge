@@ -33,7 +33,7 @@ def chosen():
     for l in open(here + "/mutations.txt"):
         if not l.strip() or l[0] == "#":
             continue
-        name, old, new = l.rstrip("\n").split(" ==> ")
+        name, old, new = l.rstrip("\n").replace("\\n", "\n").split(" ==> ")
         text = open(f"{root}/src/{name}.zig").read()
         assert text.count(old) == 1, (name, old, text.count(old))
         yield name, text.count("\n", 0, text.index(old)) + 1, f"{old} => {new}", text.replace(old, new)

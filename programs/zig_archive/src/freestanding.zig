@@ -37,6 +37,21 @@ fn run(bytes: []const u8, out: []u8) !usize {
     }
     try c.add(.{ .name = "a" }, "b");
     try c.finish();
+    const all: []const u8 = bytes;
+    var z: archive.zip.Reader = try .init(gpa, .fixed(&all), .{});
+    defer z.deinit();
+    var p2: archive.zip.Writer = .init(gpa, &w);
+    defer p2.deinit();
+    for (z.entries) |*e| {
+        const contents = try z.readAlloc(gpa, e, 1 << 12);
+        try p2.add(.{ .name = e.name, .method = .zstd }, contents);
+        try p2.begin(.{ .name = e.name, .mtime = e.mtime() }, null);
+        try p2.write(contents);
+        try p2.end();
+    }
+    try p2.finish("");
+    if (try z.unlisted() > 0) return 0;
+    if (try z.find("a")) |e| if (e.kind() == .dir) return 1;
     var path: [archive.names.path_max]u8 = undefined;
     const p = try archive.names.clean(&path, bytes);
     return w.end + @intFromBool(archive.names.linkStays(p, bytes));

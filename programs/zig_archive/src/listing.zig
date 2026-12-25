@@ -4,6 +4,7 @@
 const std = @import("std");
 const tar = @import("tar.zig");
 const cpio = @import("cpio.zig");
+pub const zip = @import("zip.zig");
 const Writer = std.Io.Writer;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
@@ -90,4 +91,33 @@ pub fn all(gpa: std.mem.Allocator, w: *Writer, in: *std.Io.Reader, buf: []u8, op
         defer r.deinit();
         while (try r.next()) |e| try tarEntry(w, &r, e, buf);
     }
+}
+
+/// Times are those of an extra field, or MS-DOS's as if they were UTC.
+pub fn zipEntry(gpa: std.mem.Allocator, w: *Writer, z: *const zip.Reader, e: *const zip.Entry, buf: []u8) !void {
+    const kind = e.kind();
+    const sec = e.mtime() orelse zip.DosTime.from(e.dos).seconds();
+    // MS-DOS marks what cannot be written.
+    const mode = e.mode() orelse @as(u16, if (kind == .dir) 0o777 else if ((e.host == 0 or e.host == 11 or e.host == 14) and e.external & 1 != 0) 0o444 else 0o666);
+    try w.print("{s} {o} 0 0 - - {d} {d}.000000000 ", .{ @tagName(kind), mode & 0o7777, if (kind == .file) e.size else 0, sec });
+    if (kind == .file) {
+        const c = try zip.Contents.open(gpa, z, e);
+        defer c.close();
+        try w.print("{x}", .{&try digest(c, buf)});
+    } else try w.writeByte('-');
+    try w.writeByte(' ');
+    try escaped(w, trimmed(e.name));
+    try w.writeByte(' ');
+    if (kind == .symlink) {
+        const link = try z.readAlloc(gpa, e, 4096);
+        defer gpa.free(link);
+        try escaped(w, link);
+    } else try w.writeByte('-');
+    try w.writeByte('\n');
+}
+
+pub fn zipAll(gpa: std.mem.Allocator, w: *Writer, src: zip.Source, buf: []u8, options: zip.Options) !void {
+    var z: zip.Reader = try .init(gpa, src, options);
+    defer z.deinit();
+    for (z.entries) |*e| try zipEntry(gpa, w, &z, e, buf);
 }
