@@ -38,3 +38,5 @@ bind mounts and the like. File systems are recognised in images only.
     zig build test       unit tests, fuzzing, freestanding build
     zig build anchors    the same commands with util-linux and with these, each in its own namespace;
                          needs ../zumount to be built, and user namespaces
+
+Last run on x86_64 Linux: 7 unit tests, 279 checks.

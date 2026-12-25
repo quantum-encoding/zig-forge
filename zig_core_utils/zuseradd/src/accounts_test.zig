@@ -141,7 +141,7 @@ test "fuzz" {
                     const name = y.get(i, 0);
                     const at = (y.find(name) catch continue) orelse continue;
                     const lines = y.lines.items.len;
-                    y.set(at, n - 1, "v") catch unreachable;
+                    try y.set(at, n - 1, "v");
                     try y.addMember(at, 3, "m");
                     try t.expectEqual(lines, y.lines.items.len);
                     try t.expectEqual(n - 1, std.mem.count(u8, y.lines.items[at], ":"));
