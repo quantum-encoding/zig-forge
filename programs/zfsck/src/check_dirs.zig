@@ -879,7 +879,7 @@ fn linkCounts(c: *Checker) Error!void {
             } else {
                 // Reached by name but by no attribute: an ordinary file with a stray flag.
                 const n = try c.fs.readInode(ino, buf);
-                try c.report(.{ .kind = .inode_flag_ea, .ino = ino });
+                try c.report(.{ .kind = .inode_flag_ea_stray, .ino = ino });
                 n.set(u32, I.flags, n.flags() & ~IF.ea_inode);
                 try c.fs.writeInode(n);
             }

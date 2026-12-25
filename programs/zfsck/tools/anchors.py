@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -250,6 +251,114 @@ def corpus(work, source):
     return total == agree + known
 
 
+CORRUPT_BASES = [
+    ("c-ext2", "-t ext2 -b 1024 -N 512"), ("c-ext3", "-t ext3 -b 1024 -N 512 -J size=1"),
+    ("c-ext4-plain", "-t ext4 -b 1024 -N 512 -O ^metadata_csum,^has_journal"),
+    ("c-ext4-4k", "-t ext4 -b 4096 -N 512 -O ^metadata_csum,^has_journal"),
+    ("c-ext4", "-t ext4 -b 1024 -N 512 -J size=1"),
+]
+
+
+def corrupt_tree(path):
+    if os.path.exists(path):
+        return
+    r = random.Random(2)
+    os.makedirs(path + "/dir/sub")
+    os.makedirs(path + "/names")
+    for i in range(120):
+        with open(f"{path}/names/entry-{i:04d}-{'n' * 30}", "w") as f:
+            f.write("x" if i % 40 == 0 else "")
+    with open(path + "/frag", "wb") as f:
+        for k in range(40):
+            f.seek(k * 9000)
+            f.write(b"\0" * 700)  # allocated, but never chosen for damage
+    os.symlink("t" * 100, path + "/slow")
+    os.symlink("quick", path + "/fast")
+    os.link(path + "/frag", path + "/dir/hard")
+    os.setxattr(path + "/frag", "user.a", b"v" * 300)
+
+
+def damage(data, r):
+    """Change one to three places, mostly structure: bytes, words, or whole small runs."""
+    blocks = [b for b in range(0, len(data), 1024) if any(data[b:b + 1024])]
+    notes = []
+    for _ in range(r.choice((1, 1, 2, 3))):
+        at = r.choice(blocks) + r.randrange(0, 1024, 4)
+        # Prefer places that hold something: zero words are rarely looked at.
+        for _ in range(20):
+            if any(data[at:at + 4]):
+                break
+            at = r.choice(blocks) + r.randrange(0, 1024, 4)
+        how = r.randrange(5)
+        if how == 0:
+            data[at + r.randrange(4)] ^= 1 << r.randrange(8)
+        elif how == 1:
+            data[at:at + 4] = r.randrange(1 << 32).to_bytes(4, "little")
+        elif how == 2:
+            data[at:at + 4] = r.randrange(4096).to_bytes(4, "little")
+        elif how == 3:
+            data[at:at + 2] = r.choice((0, 1, 0xffff, 12, 1024)).to_bytes(2, "little")
+        else:
+            data[at:at + 4] = data[(o := r.choice(blocks) + r.randrange(0, 1024, 4)):o + 4]
+        notes.append(f"{at:#x}/{how}")
+    return ",".join(notes)
+
+
+def explained(e, etext, ztext):
+    """Whether a verdict stricter than e2fsck's is one of the documented kinds."""
+    if e == 0:
+        found = [l for l in ztext.splitlines() if l.startswith(("inode", "group", "super"))]
+        stray = all("no attribute uses it" in l for l in found)  # the kernel refuses such a file
+        return "? no" in etext or stray
+    # With no backup to turn to, e2fsck gives up; zfsck goes on with the primary.
+    return e == 8 and "Superblock checksum does not match" in etext
+
+
+def corrupt_one(work, bases, seed):
+    r = random.Random(seed)
+    name = r.choice(sorted(bases))
+    data = bytearray(bases[name])
+    notes = damage(data, r)
+    # One file per worker, rewritten each time; a case is reproduced from its seed.
+    image = os.path.join(work, f"case-{threading.current_thread().name.rsplit('_')[-1]}.img")
+    with open(image, "wb") as f:
+        f.write(data)
+    e, etext, hung = e2fsck_check(image)
+    p = run(os.path.join(BIN, "zfsck"), "-n", image)
+    z, ztext = p.returncode, p.stdout.decode(errors="replace")
+    same = klass(e) == klass(z)
+    silent = z == 4 and not same and explained(e, etext, ztext)
+    return seed, name, notes, e, z, etext, ztext, hung, same, silent
+
+
+def corrupt(work, count, first):
+    src = os.path.join(work, "csrc")
+    corrupt_tree(src)
+    bases = {}
+    for name, opts in CORRUPT_BASES:
+        with open(make(work, name, opts, src, "4M"), "rb") as f:
+            bases[name] = f.read()
+    same = silent = other = hangs = 0
+    statuses = {}
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for seed, name, notes, e, z, etext, ztext, hung, ok, quiet in pool.map(
+                lambda s: corrupt_one(work, bases, s), range(first, first + count)):
+            same += ok
+            silent += quiet
+            hangs += hung
+            statuses[(e, z)] = statuses.get((e, z), 0) + 1
+            if ok or quiet:
+                continue
+            other += 1
+            print(f"DIFF seed {seed} {name} at {notes}: e2fsck={e} zfsck={z}")
+            print("      e2fsck: " + " | ".join(l for l in etext.splitlines()[1:] if l and not l.startswith("Pass"))[:260])
+            print("      zfsck:  " + " | ".join(ztext.splitlines()[:4])[:260], flush=True)
+    print(f"corrupt: {same}/{count} verdicts agree ({hangs} by -fy after a hang), "
+          f"{silent} documented stricter verdicts, {other} others")
+    print("  (e2fsck, zfsck) statuses: " + ", ".join(f"{k}: {v}" for k, v in sorted(statuses.items())))
+    return other == 0
+
+
 def klass(status):
     return "damaged" if status & 4 else "unusable" if status & 8 else "clean" if status == 0 else f"status {status}"
 
@@ -272,13 +381,18 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     what, work = sys.argv[1], os.path.abspath(sys.argv[2])
-    if work.startswith(os.path.dirname(os.path.dirname(HERE))):
-        sys.exit("WORKDIR must be outside the repository")
+    up = work
+    while up != "/":
+        if os.path.exists(os.path.join(up, ".git")):
+            sys.exit("WORKDIR must be outside any repository")
+        up = os.path.dirname(up)
     os.makedirs(work, exist_ok=True)
     if what == "matrix":
         ok = matrix(work)
     elif what == "corpus":
         ok = corpus(work, sys.argv[3])
+    elif what == "corrupt":
+        ok = corrupt(work, int(sys.argv[3]) if len(sys.argv) > 3 else 400, int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     else:
         sys.exit(__doc__)
     sys.exit(0 if ok else 1)
