@@ -15,7 +15,8 @@ pub const Completions = struct {
 
 pub const Host = struct {
     ctx: *anyopaque,
-    /// The next byte, or null when none came within `ms` (-1: wait for ever).
+    /// The next byte, or null when none came within `ms`. Waiting for ever (-1), null means
+    /// that something else has written to the terminal.
     read: *const fn (*anyopaque, i32) Error!?u8,
     write: *const fn (*anyopaque, []const u8) void,
     /// 0 if it is not known.
@@ -166,7 +167,11 @@ pub const Editor = struct {
     const key_gap = 50;
 
     fn key(e: *Editor) Error!Key {
-        const c = try e.host.read(e.host.ctx, -1) orelse return .none;
+        const c = try e.host.read(e.host.ctx, -1) orelse {
+            e.row = 0;
+            try e.draw();
+            return .none;
+        };
         if (c != 0x1b) return .{ .char = c };
         const a = try e.host.read(e.host.ctx, key_gap) orelse return .none;
         if (a != '[' and a != 'O') return .{ .meta = a };

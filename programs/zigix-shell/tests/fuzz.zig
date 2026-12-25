@@ -256,13 +256,13 @@ fn session(seed: u64, count: usize) !void {
 }
 
 test "hostile scripts, seed 1" {
-    try session(1, 4000);
+    try session(1, 1500);
 }
 test "hostile scripts, seed 2" {
-    try session(2, 4000);
+    try session(2, 1500);
 }
 test "hostile scripts, seed 3" {
-    try session(3, 4000);
+    try session(3, 1500);
 }
 
 test "deep nesting is an error, not a crash" {

@@ -147,6 +147,10 @@ pub const Shell = struct {
     status: u8 = 0,
     /// Of the last command substitution, for a command without a name.
     sub_status: ?u8 = null,
+    /// Commands read from the user, and how many there were when the user was last told of
+    /// stopped jobs.
+    commands: u64 = 0,
+    warned_at: ?u64 = null,
     /// Commands left to run; none more leaves the shell. For an embedder that must not wait.
     steps: ?u64 = null,
     root_pid: Pid = 0,
@@ -639,6 +643,14 @@ pub const Shell = struct {
             if (sh.opts.interactive) s.ignored = true else s.hard = true;
         }
         return s;
+    }
+
+    /// A signal has come that a trap or the shell itself answers.
+    pub fn trapPending(sh: *Shell) bool {
+        for (sysm.pending[1..], sh.signals[1..sysm.max_signal], 1..) |p, s, i| {
+            if (p and (i == sh.sys.n.int or s.trap != null and !s.stale)) return true;
+        }
+        return false;
     }
 
     /// Put the action in force that the traps and the shell's own needs ask for.

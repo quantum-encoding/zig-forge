@@ -340,12 +340,10 @@ pub fn script(sh: *Shell, path: [:0]const u8, args: []const []const u8, env: [:n
 
 /// True, once, when leaving would abandon stopped jobs.
 pub fn warnStopped(sh: *Shell) bool {
-    const S = struct {
-        var warned: usize = 0;
-    };
+    if (!sh.jobctl or !jobs.anyStopped(sh)) return false;
+    defer sh.warned_at = sh.commands;
     // Asking again right away means it.
-    if (!sh.jobctl or !jobs.anyStopped(sh) or S.warned == sh.history.entries.items.len + 1) return false;
-    S.warned = sh.history.entries.items.len + 2;
+    if (sh.warned_at) |n| if (sh.commands <= n + 1) return false;
     sh.writeAll(2, "You have stopped jobs.\n") catch {};
     return true;
 }
@@ -395,14 +393,17 @@ const Host = struct {
             if (ms >= 0 and !s.sys.poll(0, ms)) return null;
             const n = s.sys.read(0, &b) catch |e| switch (e) {
                 error.Intr => {
+                    const speaks = s.trapPending() or (s.opts.notify and sysm.pending[s.sys.n.chld]);
+                    if (!speaks) continue;
                     s.sys.rawMode(0, false) catch {};
+                    s.writeAll(2, "\r\n") catch {};
                     if (s.opts.notify) jobs.report(s) catch {};
                     s.poll() catch |x| {
                         s.reader_error = x;
                         return error.Interrupted;
                     };
                     s.sys.rawMode(0, true) catch {};
-                    continue;
+                    return null;
                 },
                 error.Again => {
                     _ = s.sys.poll(0, -1);
@@ -468,6 +469,7 @@ fn interact(sh: *Shell) Error!void {
     var ends: u32 = 0;
     while (true) {
         t.editor.utf8 = sh.utf8;
+        sh.commands += 1;
         once(sh, &p) catch |e| {
             // Whatever was under way is over: back to the prompt.
             sh.restoreFds(0);

@@ -279,9 +279,12 @@ fn after(sh: *Shell, j: *Job) Error!void {
     }
     const sig = signal orelse return;
     if (sig == sh.sys.n.int) {
-        // The user meant the whole line. Without job control the shell had the signal too.
-        if (sh.jobctl) sh.sys.kill(sh.sys.getpid(), sig) catch {};
-        if (sh.opts.interactive) sh.writeAll(2, "\n") catch {};
+        // The user meant the whole line. Without job control the shell had the signal too;
+        // with it, a trap here is not for what another process group got.
+        if (sh.opts.interactive) {
+            sh.writeAll(2, "\n") catch {};
+            if (sh.jobctl) return error.Interrupted;
+        } else if (sh.jobctl and sh.signals[sig].trap == null) sh.sys.kill(sh.sys.getpid(), sig) catch {};
         return;
     }
     if (sig == sh.sys.n.pipe) return;
