@@ -601,6 +601,7 @@ test "SHA-256: different input = different hash" {
 const oidc = @import("oidc.zig");
 const auth_rl = @import("auth_ratelimit.zig");
 const wal_test = @import("store/wal_test.zig");
+const payment_test = @import("store/payment_test.zig");
 const integration_test = @import("integration_test.zig");
 const edge_case_test = @import("edge_case_tests.zig");
 const forge = @import("forge.zig");
@@ -620,6 +621,7 @@ const iap = @import("iap.zig");
 test "module tests imported" {
     _ = auth_rl;
     _ = wal_test;
+    _ = payment_test;
     _ = integration_test;
     _ = edge_case_test;
     _ = forge;

@@ -35,6 +35,9 @@ pub const Store = struct {
     accounts: std.StringHashMapUnmanaged(types.Account) = .empty,
     keys: KeyHashMap = .empty,
     reservations: std.AutoHashMapUnmanaged(u64, types.Reservation) = .empty,
+    /// Every payment that was credited.
+    payments: std.HashMapUnmanaged(PaymentKey, void, KeyHashContext, std.hash_map.default_max_load_percentage) = .empty,
+    payments_known: PaymentsKnown = .all,
 
     // Persistence
     wal: wal_mod.WalWriter,
@@ -48,6 +51,29 @@ pub const Store = struct {
     // Monotonic counters
     next_reservation_id: u64 = 1,
     next_ledger_seq: u64 = 1,
+
+    /// SHA-256 of the provider's name, a colon and its id of the payment.
+    pub const PaymentKey = [32]u8;
+    pub const PaymentProvider = enum { stripe, apple, google };
+
+    pub fn paymentKey(provider: PaymentProvider, id: []const u8) PaymentKey {
+        var h = std.crypto.hash.sha2.Sha256.init(.{});
+        h.update(@tagName(provider));
+        h.update(":");
+        h.update(id);
+        return h.finalResult();
+    }
+
+    /// Whether `payments` is complete. While it is not, no payment is credited:
+    /// it could be one that was.
+    const PaymentsKnown = enum {
+        all,
+        /// Part of the data was unreadable and is set aside in a `.damaged`
+        /// file. Removing that file accepts the loss.
+        set_aside,
+        /// Data on disk was not taken in; a snapshot would overwrite it.
+        unread,
+    };
 
     const KeyHashMap = std.HashMapUnmanaged([32]u8, types.ApiKey, KeyHashContext, std.hash_map.default_max_load_percentage);
 
@@ -78,12 +104,39 @@ pub const Store = struct {
         // Ensure data directory exists
         Dir.cwd().createDirPath(io, self.data_dir) catch {};
 
+        if (self.hasDamagedFiles(io)) self.paymentsMissing(.set_aside);
+
         // Load snapshot (brings store to the last checkpointed state)
-        self.loadSnapshot(io);
+        const covered = self.loadSnapshot(io);
 
         // Replay WAL entries written AFTER the last snapshot
-        const replayed = self.wal.replay(io, self.allocator, self, &replayCallback) catch 0;
-        return replayed;
+        const replayed = self.wal.replay(io, self.allocator, covered, self, &replayCallback) catch |err| {
+            std.debug.print("  WAL: not read ({s})\n", .{@errorName(err)});
+            self.paymentsMissing(.unread);
+            return 0;
+        };
+        if (replayed.damaged) self.paymentsMissing(if (replayed.set_aside) .set_aside else .unread);
+        if (self.payments_known != .all) {
+            std.debug.print("  Payments are NOT credited: stored data is unreadable ({s}). See *.damaged in {s}\n", .{ @tagName(self.payments_known), self.data_dir });
+        }
+        return replayed.count;
+    }
+
+    fn paymentsMissing(self: *Store, state: PaymentsKnown) void {
+        if (self.payments_known != .unread) self.payments_known = state;
+    }
+
+    fn hasDamagedFiles(self: *Store, io: Io) bool {
+        for ([_][]const u8{ "wal.log.damaged", "snapshot.json.damaged" }) |name| {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ self.data_dir, name }) catch return true;
+            Dir.cwd().access(io, path, .{}) catch |err| switch (err) {
+                error.FileNotFound => continue,
+                else => return true,
+            };
+            return true;
+        }
+        return false;
     }
 
     /// Called by wal.replay for each valid entry. Applies the op to in-memory state.
@@ -139,6 +192,7 @@ pub const Store = struct {
                     account.balance_ticks += delta;
                 }
             },
+            .credit_payment => self.replayPayment(payload) catch self.paymentsMissing(.unread),
             .revoke_key => {
                 // Payload is hex-encoded key hash
                 if (payload.len != 64) return;
@@ -159,6 +213,24 @@ pub const Store = struct {
                 // Not currently written by the store; reserved for future use.
             },
         }
+    }
+
+    fn replayPayment(self: *Store, payload: []const u8) !void {
+        const parsed = try std.json.parseFromSlice(PaymentJson, self.allocator, payload, .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        const key = try hexKey(parsed.value.payment);
+        const entry = try self.payments.getOrPut(self.allocator, key);
+        if (entry.found_existing) return;
+        if (self.accounts.getPtr(parsed.value.account_id)) |account| {
+            account.balance_ticks +|= parsed.value.amount_ticks;
+        } else std.debug.print("  WAL: a payment is for an account that is not here\n", .{});
+    }
+
+    fn hexKey(hex: []const u8) ![32]u8 {
+        var key: [32]u8 = undefined;
+        if (hex.len != 64) return error.InvalidPaymentKey;
+        _ = try std.fmt.hexToBytes(&key, hex);
+        return key;
     }
 
     pub fn setGcpContext(self: *Store, ctx: *gcp_mod.GcpContext) void {
@@ -266,6 +338,7 @@ pub const Store = struct {
         self.accounts.deinit(self.allocator);
         self.keys.deinit(self.allocator);
         self.reservations.deinit(self.allocator);
+        self.payments.deinit(self.allocator);
         self.dirty_accounts.deinit(self.allocator);
         // Free the WAL file path allocated in init()
         self.allocator.free(self.wal.file_path);
@@ -380,11 +453,16 @@ pub const Store = struct {
         }
         self.mutex.unlock();
 
-        // WAL + Firestore writes happen outside the mutex.
+        // The Firestore writes happen outside the mutex. An append finds the
+        // end of the file first, so two at once would overwrite each other.
         for (to_revoke.items) |hash| {
             var hash_hex: [64]u8 = undefined;
             types.hexEncode(&hash, &hash_hex);
-            self.wal.append(io, .revoke_key, &hash_hex) catch {};
+            {
+                self.mutex.lock();
+                defer self.mutex.unlock();
+                self.wal.append(io, .revoke_key, &hash_hex) catch {};
+            }
 
             if (self.gcp_ctx) |ctx| {
                 // Re-lookup under the lock to get a stable snapshot
@@ -514,13 +592,14 @@ pub const Store = struct {
             defer self.mutex.unlock();
 
             const account = self.accounts.getPtr(account_id) orelse return error.AccountNotFound;
-            account.balance_ticks += amount_ticks;
-            account.updated_at = types.nowMs(io);
-            new_balance = account.balance_ticks;
+            new_balance = std.math.add(i64, account.balance_ticks, amount_ticks) catch return error.BalanceOverflow;
 
             const payload = std.fmt.allocPrint(self.allocator, "{s}:{d}", .{ account_id, amount_ticks }) catch return error.OutOfMemory;
             defer self.allocator.free(payload);
             try self.wal.append(io, .update_balance, payload);
+
+            account.balance_ticks = new_balance;
+            account.updated_at = types.nowMs(io);
         }
 
         // Phase 2: Firestore write outside the mutex
@@ -529,11 +608,52 @@ pub const Store = struct {
         }
     }
 
+    pub const PaymentResult = enum { credited, duplicate };
+
+    /// Credit an account for a payment, once. The credit and the payment are
+    /// one WAL entry, on disk before this returns. On an error nothing was
+    /// credited and the payment may be sent again.
+    pub fn creditPayment(self: *Store, io: Io, payment: PaymentKey, account_id: []const u8, amount_ticks: i64) !PaymentResult {
+        var new_balance: i64 = 0;
+        {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+
+            if (self.payments.contains(payment)) return .duplicate;
+            if (self.payments_known != .all) return error.PaymentsUnknown;
+
+            const account = self.accounts.getPtr(account_id) orelse return error.AccountNotFound;
+            new_balance = std.math.add(i64, account.balance_ticks, amount_ticks) catch return error.BalanceOverflow;
+
+            var hex: [64]u8 = undefined;
+            types.hexEncode(&payment, &hex);
+            const payload = try std.json.Stringify.valueAlloc(self.allocator, PaymentJson{
+                .payment = &hex,
+                .account_id = account_id,
+                .amount_ticks = amount_ticks,
+            }, .{});
+            defer self.allocator.free(payload);
+
+            try self.payments.put(self.allocator, payment, {});
+            errdefer _ = self.payments.remove(payment);
+            try self.wal.appendSynced(io, .credit_payment, payload);
+
+            account.balance_ticks = new_balance;
+            account.updated_at = types.nowMs(io);
+        }
+
+        if (self.gcp_ctx) |ctx| {
+            firestore.updateAccountBalance(ctx, io, account_id, new_balance) catch {};
+        }
+        return .credited;
+    }
+
     // ── Snapshot / Recovery ─────────────────────────────────
 
     pub fn snapshot(self: *Store, io: Io) !void {
         self.mutex.lock();
         defer self.mutex.unlock();
+        if (self.payments_known == .unread) return error.StoredDataUnread;
 
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         defer buf.deinit(self.allocator);
@@ -564,33 +684,64 @@ pub const Store = struct {
             try buf.appendSlice(self.allocator, json);
         }
 
-        try buf.appendSlice(self.allocator, "]}");
+        try buf.appendSlice(self.allocator, "],\"payments\":[");
+        first = true;
+        var payment_iter = self.payments.keyIterator();
+        while (payment_iter.next()) |payment| {
+            try buf.print(self.allocator, "{s}\"{x}\"", .{ if (first) "" else ",", payment });
+            first = false;
+        }
+
+        // A crash can leave the WAL in place beside this snapshot: its entries
+        // are in here already and must not be applied again.
+        const covered = try self.wal.prefix(io, self.allocator);
+        try buf.print(self.allocator, "],\"wal_len\":{d},\"wal_sha256\":\"{x}\"}}", .{ covered.len, &covered.sha256 });
 
         const path = try std.fmt.allocPrint(self.allocator, "{s}/snapshot.json", .{self.data_dir});
         defer self.allocator.free(path);
 
-        Dir.cwd().writeFile(io, .{
-            .sub_path = path,
-            .data = buf.items,
-        }) catch |err| return err;
+        var file = try Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+        defer file.deinit(io);
+        try file.file.writePositionalAll(io, buf.items, 0);
+        try file.file.sync(io);
+        try file.replace(io);
 
         // Truncate WAL after successful snapshot
         self.wal.truncate(io);
     }
 
-    fn loadSnapshot(self: *Store, io: Io) void {
-        const path = std.fmt.allocPrint(self.allocator, "{s}/snapshot.json", .{self.data_dir}) catch return;
+    /// Returns the part of the WAL that the snapshot covers.
+    fn loadSnapshot(self: *Store, io: Io) wal_mod.WalWriter.Prefix {
+        return self.readSnapshot(io) catch |err| {
+            if (err != error.FileNotFound) {
+                std.debug.print("  Snapshot: not read ({s})\n", .{@errorName(err)});
+                self.paymentsMissing(if (err == error.SnapshotSetAside) .set_aside else .unread);
+            }
+            return .{};
+        };
+    }
+
+    fn readSnapshot(self: *Store, io: Io) !wal_mod.WalWriter.Prefix {
+        const path = try std.fmt.allocPrint(self.allocator, "{s}/snapshot.json", .{self.data_dir});
         defer self.allocator.free(path);
 
-        const data = Dir.cwd().readFileAlloc(io, path, self.allocator, .unlimited) catch return;
+        const data = try Dir.cwd().readFileAlloc(io, path, self.allocator, .unlimited);
         defer self.allocator.free(data);
 
         // Parse snapshot JSON
         const parsed = std.json.parseFromSlice(SnapshotFormat, self.allocator, data, .{
             .ignore_unknown_fields = true,
             .allocate = .alloc_always,
-        }) catch return;
+        }) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            const aside = try std.fmt.allocPrint(self.allocator, "{s}.damaged", .{path});
+            defer self.allocator.free(aside);
+            try Dir.cwd().renamePreserve(path, Dir.cwd(), aside, io);
+            return error.SnapshotSetAside;
+        };
         defer parsed.deinit();
+
+        for (parsed.value.payments) |hex| try self.payments.put(self.allocator, try hexKey(hex), {});
 
         // Load accounts
         for (parsed.value.accounts) |acct_json| {
@@ -624,6 +775,9 @@ pub const Store = struct {
             if (key_json.endpoints) |ep| key.scope.endpoints = ep;
             self.keys.put(self.allocator, key.key_hash, key) catch continue;
         }
+
+        if (parsed.value.wal_len == 0) return .{};
+        return .{ .len = parsed.value.wal_len, .sha256 = try hexKey(parsed.value.wal_sha256) };
     }
 
     // ── Serialization Helpers ───────────────────────────────
@@ -688,6 +842,15 @@ pub const Store = struct {
 const SnapshotFormat = struct {
     accounts: []const AccountJson = &.{},
     keys: []const KeyJson = &.{},
+    payments: []const []const u8 = &.{},
+    wal_len: u64 = 0,
+    wal_sha256: []const u8 = "",
+};
+
+const PaymentJson = struct {
+    payment: []const u8,
+    account_id: []const u8,
+    amount_ticks: i64,
 };
 
 const AccountJson = struct {

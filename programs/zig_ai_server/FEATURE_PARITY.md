@@ -165,9 +165,10 @@ Still to wire:
 - `POST /qai/v1/account/billing-portal` (Stripe billing-portal session).
 - `*/iap/google-play/verify` (Android Publisher service-account OAuth — stubbed 501).
 - `/qai/v1/licenses/*` (signed-license minting — the in-repo ML-DSA/Ed25519 lib can provide the key).
-- **Note:** the webhook idempotency set is in-memory (non-durable across
-  restart). Persisting processed session ids to the store/WAL is the
-  follow-up to make double-credit impossible across a restart.
+- **Note:** a payment is credited once per data directory: the id and the
+  credit are one entry of the WAL in `data/`, and snapshots keep the ids. They
+  are not in Firestore, so a deployment whose disk does not outlive the process,
+  or with more than one instance, needs a shared record as well.
 
 ### 6. App-specific SaaS verticals — partially done; rest hit a DATA-OWNERSHIP boundary
 Done via the generic CRUD layer (new owner-scoped collections, no coupling):

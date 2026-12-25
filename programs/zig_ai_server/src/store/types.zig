@@ -123,6 +123,8 @@ pub const WalOp = enum(u8) {
     rollback_reservation = 0x07,
     update_key_spend = 0x08,
     update_account = 0x09,
+    /// A credit and the payment it is for, in one entry.
+    credit_payment = 0x0A,
 };
 
 // ── Fixed-size string types ─────────────────────────────────

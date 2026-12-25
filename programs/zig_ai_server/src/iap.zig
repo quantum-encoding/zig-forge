@@ -8,9 +8,9 @@
 // routes_iap.go). Money path — safety notes:
 //   - The receipt is verified by APPLE (HMAC-signed by Apple); a forged
 //     receipt fails with a non-zero status and grants nothing.
-//   - Each Apple transaction_id credits at most once (in-memory idempotency
-//     set; non-durable across restart — same caveat as the Stripe webhook,
-//     noted in FEATURE_PARITY.md).
+//   - Each Apple transaction_id and Play purchase token credits at most once:
+//     the store writes it and the credit as one WAL entry. When it cannot, the
+//     answer is a 500 and the app may send the receipt again.
 //   - Unknown product ids grant 0 (fail-closed) rather than guess.
 //   - Google Play verification needs the Android Publisher OAuth flow (service
 //     account) — returns 501 until that's wired.
@@ -57,6 +57,7 @@ pub fn handleAppStoreVerify(
     ledger: ?*ledger_mod.Ledger,
     auth: *const types.AuthContext,
 ) Response {
+    const s = store orelse return err(.service_unavailable, "no account store");
     const shared_secret = hs.ai.getApiKeyFromEnv(environ_map, "APP_STORE_SHARED_SECRET") catch
         return err(.service_unavailable, "IAP not configured (APP_STORE_SHARED_SECRET unset)");
 
@@ -116,27 +117,26 @@ pub fn handleAppStoreVerify(
 
     // Credit each new transaction's product.
     var credited: i64 = 0;
+    var failed = false;
     if (r.value.receipt) |rcpt| {
         for (rcpt.in_app) |item| {
             const ticks = productTicks(item.product_id);
             if (ticks <= 0) continue;
             if (item.transaction_id.len == 0) continue;
-            if (!markProcessed(item.transaction_id)) continue; // already credited
-            if (store) |s| {
-                s.creditAccount(io, auth.account.id.slice(), ticks) catch {
-                    unmarkProcessed(item.transaction_id);
-                    continue;
-                };
-                credited += ticks;
-            }
+            const payment = store_mod.Store.paymentKey(.apple, item.transaction_id);
+            const result = s.creditPayment(io, payment, auth.account.id.slice(), ticks) catch |e| {
+                std.log.warn("app store: payment not credited: {s}", .{@errorName(e)});
+                failed = true;
+                continue;
+            };
+            if (result == .credited) credited += ticks;
         }
     }
 
     var balance_after: i64 = 0;
-    if (store) |s| if (s.getAccountLocked(auth.account.id.slice())) |acct| {
-        balance_after = acct.balance_ticks;
-    };
+    if (s.getAccountLocked(auth.account.id.slice())) |acct| balance_after = acct.balance_ticks;
     if (credited > 0) if (ledger) |l| l.recordCredit(io, auth.account.id.slice(), credited, balance_after, "app_store_iap");
+    if (failed) return err(.internal_server_error, "credit failed");
 
     const out = std.json.Stringify.valueAlloc(allocator, .{
         .status = "valid",
@@ -165,6 +165,7 @@ pub fn handleGooglePlayVerify(
     auth: *const types.AuthContext,
     gcp_ctx: ?*gcp.GcpContext,
 ) Response {
+    const s = store orelse return err(.service_unavailable, "no account store");
     const ctx = gcp_ctx orelse return err(.service_unavailable, "Play verification needs GCP credentials");
     const body = json_util.readBody(request, allocator, 256 * 1024) catch return err(.bad_request, "read body");
     defer allocator.free(body);
@@ -199,20 +200,15 @@ pub fn handleGooglePlayVerify(
     }
 
     var credited: i64 = 0;
-    if (markProcessed(req.purchase_token)) {
-        if (store) |s| {
-            s.creditAccount(io, auth.account.id.slice(), ticks) catch {
-                unmarkProcessed(req.purchase_token);
-                return err(.internal_server_error, "credit failed");
-            };
-            credited = ticks;
-        }
-    }
+    const payment = store_mod.Store.paymentKey(.google, req.purchase_token);
+    const result = s.creditPayment(io, payment, auth.account.id.slice(), ticks) catch |e| {
+        std.log.warn("google play: payment not credited: {s}", .{@errorName(e)});
+        return err(.internal_server_error, "credit failed");
+    };
+    if (result == .credited) credited = ticks;
 
     var balance_after: i64 = 0;
-    if (store) |s| if (s.getAccountLocked(auth.account.id.slice())) |acct| {
-        balance_after = acct.balance_ticks;
-    };
+    if (s.getAccountLocked(auth.account.id.slice())) |acct| balance_after = acct.balance_ticks;
     if (credited > 0) if (ledger) |l| l.recordCredit(io, auth.account.id.slice(), credited, balance_after, "google_play_iap");
 
     const out = std.json.Stringify.valueAlloc(allocator, .{
@@ -228,31 +224,6 @@ fn statusOf(allocator: std.mem.Allocator, body: []const u8) i64 {
     const p = std.json.parseFromSlice(S, allocator, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return -1;
     defer p.deinit();
     return p.value.status;
-}
-
-// ── transaction idempotency set ──────────────────────────────────────
-var processed_lock: std.atomic.Value(u32) = .init(0);
-var processed: std.StringHashMapUnmanaged(void) = .empty;
-
-fn markProcessed(txn_id: []const u8) bool {
-    const a = std.heap.smp_allocator;
-    while (processed_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
-    defer processed_lock.store(0, .release);
-    if (processed.contains(txn_id)) return false;
-    if (processed.count() >= 200_000) return true;
-    const key = a.dupe(u8, txn_id) catch return true;
-    processed.put(a, key, {}) catch {
-        a.free(key);
-        return true;
-    };
-    return true;
-}
-
-fn unmarkProcessed(txn_id: []const u8) void {
-    const a = std.heap.smp_allocator;
-    while (processed_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
-    defer processed_lock.store(0, .release);
-    if (processed.fetchRemove(txn_id)) |kv| a.free(kv.key);
 }
 
 fn err(status: http.Status, message: []const u8) Response {

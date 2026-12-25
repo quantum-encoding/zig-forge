@@ -22,10 +22,9 @@
 //    Stripe's own default. Stripe signs every retry afresh.
 //  - `ticks` is trusted only AFTER signature verification: we set it at
 //    session creation and Stripe signs the event that echoes it back.
-//  - Idempotency: each Stripe session id credits at most once (in-memory
-//    processed-set). NOTE non-durable across restart — a re-delivered event
-//    after a restart could double-credit; documented in FEATURE_PARITY.md as
-//    the follow-up (persist processed ids to the store/WAL).
+//  - Idempotency: each Stripe session id credits at most once. The store
+//    writes the id and the credit as one WAL entry; when it cannot, the answer
+//    is a 500 and Stripe sends the event again.
 
 const std = @import("std");
 const http = std.http;
@@ -258,7 +257,11 @@ pub fn handleWebhook(
         return .{ .status = .bad_request, .body = "{\"error\":\"invalid_signature\"}" };
     }
 
-    // Parse the (now-trusted) event.
+    return applyEvent(allocator, io, store, ledger, body);
+}
+
+/// Act on an event whose signature was verified.
+fn applyEvent(allocator: std.mem.Allocator, io: std.Io, store: *store_mod.Store, ledger: ?*ledger_mod.Ledger, body: []const u8) Response {
     const Event = struct {
         type: []const u8 = "",
         data: struct {
@@ -271,8 +274,10 @@ pub fn handleWebhook(
             } = .{},
         } = .{},
     };
-    const ev = std.json.parseFromSlice(Event, allocator, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch
+    const ev = std.json.parseFromSlice(Event, allocator, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch |err| {
+        if (err == error.OutOfMemory) return errStatus(.internal_server_error, "out of memory");
         return .{ .status = .ok, .body = "{\"received\":true}" }; // ack unparseable to stop retries
+    };
     defer ev.deinit();
 
     if (!std.mem.eql(u8, ev.value.type, "checkout.session.completed")) {
@@ -287,16 +292,12 @@ pub fn handleWebhook(
         return .{ .status = .ok, .body = "{\"received\":true}" };
     }
 
-    // Idempotency: credit each session id at most once.
-    if (!markProcessed(session_id)) {
-        return .{ .status = .ok, .body = "{\"received\":true,\"duplicate\":true}" };
-    }
-
-    store.creditAccount(io, user_id, ticks) catch {
-        // Crediting failed — un-mark so a Stripe retry can re-attempt.
-        unmarkProcessed(session_id);
+    const payment = store_mod.Store.paymentKey(.stripe, session_id);
+    const result = store.creditPayment(io, payment, user_id, ticks) catch |err| {
+        std.log.warn("stripe: payment not credited: {s}", .{@errorName(err)});
         return errStatus(.internal_server_error, "credit failed");
     };
+    if (result == .duplicate) return .{ .status = .ok, .body = "{\"received\":true,\"duplicate\":true}" };
 
     if (ledger) |l| {
         var balance_after: i64 = 0;
@@ -350,42 +351,6 @@ fn verifySignature(allocator: std.mem.Allocator, sig_header: []const u8, body: [
         if (std.crypto.timing_safe.eql([32]u8, mac, received)) return true;
     }
     return false;
-}
-
-// ── In-memory idempotency set ────────────────────────────────────────
-
-var processed_lock: std.atomic.Value(u32) = .init(0);
-var processed: std.StringHashMapUnmanaged(void) = .empty;
-
-fn lockProcessed() void {
-    while (processed_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
-}
-fn unlockProcessed() void {
-    processed_lock.store(0, .release);
-}
-
-/// Returns true if this session id was newly marked (caller should credit);
-/// false if it was already processed (skip).
-fn markProcessed(session_id: []const u8) bool {
-    const a = std.heap.smp_allocator;
-    lockProcessed();
-    defer unlockProcessed();
-    if (processed.contains(session_id)) return false;
-    // Crude unbounded-growth guard: sessions are infrequent, but cap anyway.
-    if (processed.count() >= 100_000) return true; // stop tracking; allow credit (better than blocking purchases)
-    const key = a.dupe(u8, session_id) catch return true;
-    processed.put(a, key, {}) catch {
-        a.free(key);
-        return true;
-    };
-    return true;
-}
-
-fn unmarkProcessed(session_id: []const u8) void {
-    const a = std.heap.smp_allocator;
-    lockProcessed();
-    defer unlockProcessed();
-    if (processed.fetchRemove(session_id)) |kv| a.free(kv.key);
 }
 
 // ── Form encoder (application/x-www-form-urlencoded) ─────────────────
@@ -517,4 +482,42 @@ test "a webhook is accepted within five minutes of its signature, for either act
     try std.testing.expect(!webhookIsAuthentic(a, "t=1700009000,v1=" ++ current, body, "whsec_test_secret", 1_700_009_000));
     try std.testing.expect(!webhookIsAuthentic(a, "t=1700000000,t=1700009000,v1=" ++ current, body, "whsec_test_secret", 1_700_009_000));
     try std.testing.expect(!webhookIsAuthentic(a, "t=1700000000,v0=" ++ current, body, "whsec_test_secret", t));
+}
+
+test "a completed checkout is credited once, also after a restart, and a failure is a 500" {
+    const a = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var dir_buf: [64]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&dir_buf, "/tmp/zig_ai_stripe_test_{x}", .{std.testing.random_seed});
+    std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    const event =
+        \\{"id":"evt_1","type":"checkout.session.completed","data":{"object":{"id":"cs_a","metadata":{"user_id":"u1","ticks":"7"}}}}
+    ;
+    {
+        var store = store_mod.Store.init(a, dir);
+        defer store.deinit();
+        _ = store.recover(io);
+        try std.testing.expectEqual(.internal_server_error, applyEvent(a, io, &store, null, event).status); // no such account
+        try store.createAccount(io, .{ .id = types.FixedStr64.fromSlice("u1") });
+
+        const good = store.wal.file_path;
+        store.wal.file_path = "/nonexistent-directory/wal.log";
+        try std.testing.expectEqual(.internal_server_error, applyEvent(a, io, &store, null, event).status);
+        store.wal.file_path = good;
+        try std.testing.expectEqual(0, store.getAccountLocked("u1").?.balance_ticks);
+
+        try std.testing.expectEqualStrings("{\"received\":true,\"credited\":true}", applyEvent(a, io, &store, null, event).body);
+    }
+    var store = store_mod.Store.init(a, dir);
+    defer store.deinit();
+    _ = store.recover(io);
+    const again = applyEvent(a, io, &store, null, event);
+    try std.testing.expectEqual(.ok, again.status);
+    try std.testing.expectEqualStrings("{\"received\":true,\"duplicate\":true}", again.body);
+    try std.testing.expectEqual(7, store.getAccountLocked("u1").?.balance_ticks);
+    var none = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
+    try std.testing.expectEqual(.internal_server_error, applyEvent(none.allocator(), io, &store, null, event).status);
 }

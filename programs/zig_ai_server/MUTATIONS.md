@@ -55,3 +55,21 @@ Replay, from `programs/zig_ai_server`:
 | MAAS-tool-choice | json | `src/vertex.zig` | test | tool names, descriptions and the tool choice | red |
 | CHAT-tool-name | json | `src/chat.zig` | test | ids, model and tool calls from a provider | red |
 | AGENT-arguments-unchecked | json | `src/agent.zig` | test | a tool call becomes one JSON object | red |
+| PAY-no-duplicate-check | payments | `src/store/store.zig` | test | a payment credited before a restart | red |
+| PAY-credit-while-damaged | payments | `src/store/store.zig` | test | no payment is credited while stored data | red |
+| PAY-id-kept-on-error | payments | `src/store/store.zig` | test | a payment that cannot be recorded | red |
+| PAY-wal-error-ignored | payments | `src/store/store.zig` | test | a payment that cannot be recorded | red |
+| PAY-replayed-twice | payments | `src/store/store.zig` | test | an entry that is in the WAL twice | red |
+| PAY-not-in-snapshot | payments | `src/store/store.zig` | test | a snapshot keeps the payments | red |
+| PAY-covered-wal-replayed | payments | `src/store/store.zig` | test | a snapshot keeps the payments | red |
+| PAY-marker-ignored | payments | `src/store/store.zig` | test | no payment is credited while stored data | red |
+| CREDIT-wal-error-ignored | payments | `src/store/store.zig` | test | a payment that cannot be recorded | red |
+| WAL-torn-kept | payments | `src/store/wal.zig` | test | a WAL cut anywhere inside the entry | red |
+| WAL-cut-at-wrong | payments | `src/store/wal.zig` | test | what a failed append left behind | red |
+| WAL-zeros-as-entry | payments | `src/store/wal.zig` | test | a WAL cut anywhere inside the entry | red |
+| WAL-damage-as-torn | payments | `src/store/wal.zig` | test | no payment is credited while stored data | red |
+| WAL-torn-as-damage | payments | `src/store/wal.zig` | test | a WAL cut anywhere inside the entry | red |
+| WAL-unknown-kind | payments | `src/store/wal.zig` | test | an entry of an unknown kind | red |
+| WAL-partial-kept | payments | `src/store/wal.zig` | test | an entry that is written in part | red |
+| STRIPE-memory-acked | payments | `src/stripe.zig` | test | a completed checkout is credited once | red |
+| STRIPE-failure-status | payments | `src/stripe.zig` | test | a completed checkout is credited once | red |
