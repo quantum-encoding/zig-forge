@@ -119,9 +119,9 @@ Run on Linux x86_64 with Zig 0.17.0 (`~/.local/zig-0.17.0-p2`), 25 Dec 2026.
 | RFC 8448 traces, sections 3 (1-RTT), 5 (HelloRetryRequest, P-256) and 7 (compatibility mode): every byte the server sends and its secrets; section 4's PSK and binder | all match | `zig build test` |
 | RFC 8410 and RFC 9500 published keys | load, with the right public keys | `zig build test` |
 | `std.crypto.tls.Client`, every suite and group, P-256 certificate | 6 of 6 | `zig build test` |
-| BoringSSL's BoGo runner at `9ad24e37`, exact errors and alerts | @BOGO@ | `tools/bogo.sh <work-dir>` |
+| BoringSSL's BoGo runner at `9ad24e37`, exact errors and alerts | 222 passed, 0 failed; 7,868 "unimplemented" | `tools/bogo.sh <work-dir>` |
 | OpenSSL 4.1.1 `s_client`, curl 8.24.0, Go 1.27.5, Python 3.14 (OpenSSL 3.5.10) | 35 of 35 | `tools/interop.py <work-dir>` |
-| Mutation tests | @MUT@ | `MUTATIONS.md` |
+| Mutation tests | 61 of 61 caught | `MUTATIONS.md` |
 
 Notes on those:
 

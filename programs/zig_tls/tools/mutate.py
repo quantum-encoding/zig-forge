@@ -5,7 +5,7 @@
 
 Each mutation replaces one snippet (it must occur exactly once) in a private copy of this
 program under <work-dir>, so the tree is never touched, and runs
-`zig build test -Dtest-optimize=debug` there, three copies at a time. A mutation that does not
+`zig build test -Dtest-optimize=debug` there, one copy at a time ($MUTATE_JOBS for more). A mutation that does not
 compile is reported as invalid, not as caught. Prints a Markdown table for MUTATIONS.md; exits
 1 if any mutation survived or was invalid.
 """
@@ -135,7 +135,7 @@ def main():
     chosen = [m for m in M if not only or m[0] in only]
     bad = 0
     print("| mutation | file | result | tests red |\n|---|---|---|---|")
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("MUTATE_JOBS", "1"))) as pool:
         for mid, what, path, result, detail in pool.map(lambda m: run(zig, work, m), chosen):
             bad += result != "red"
             print("| `%s`: %s | `%s` | %s | %s |" % (mid, what, path, result, detail.replace("|", "\\|")), flush=True)
