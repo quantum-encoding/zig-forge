@@ -30,14 +30,46 @@ pub fn build(b: *std.Build) void {
     }) });
     test_step.dependOn(&b.addRunArtifact(unit).step);
 
-    const suite_mod = b.createModule(.{
-        .root_source_file = b.path("src/tests.zig"),
+    // Separate programs, so they run at the same time.
+    for ([_][]const u8{ "src/tests.zig", "src/injuries.zig" }) |path| {
+        const suite = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path(path),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zfsck", .module = mod }},
+        }) });
+        test_step.dependOn(&b.addRunArtifact(suite).step);
+    }
+
+    for ([_][]const u8{ "ext2", "ext3", "ext4", "ext4_plain" }) |fixture| {
+        const options = b.addOptions();
+        options.addOption([]const u8, "fixture", fixture);
+        const suite = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("src/hostile_test.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zfsck", .module = mod },
+                .{ .name = "options", .module = options.createModule() },
+            },
+        }) });
+        test_step.dependOn(&b.addRunArtifact(suite).step);
+    }
+
+    // Optimised but with every safety check: a panic is what it looks for.
+    const fuzz_mod = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
         .target = target,
-        .optimize = optimize,
+        .optimize = std.builtin.OptimizeMode.ReleaseSafe,
     });
-    suite_mod.addImport("zfsck", mod);
-    const suite = b.addTest(.{ .root_module = suite_mod });
-    test_step.dependOn(&b.addRunArtifact(suite).step);
+    const fuzz = b.addExecutable(.{ .name = "zfsck-fuzz", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/fuzz.zig"),
+        .target = target,
+        .optimize = std.builtin.OptimizeMode.ReleaseSafe,
+        .imports = &.{.{ .name = "zfsck", .module = fuzz_mod }},
+    }) });
+    b.step("fuzz", "Install zfsck-fuzz: random damage to the fixtures, FIRST COUNT as arguments")
+        .dependOn(&b.addInstallArtifact(fuzz, .{}).step);
 
     const fs_step = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {

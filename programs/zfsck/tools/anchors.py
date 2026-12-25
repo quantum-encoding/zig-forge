@@ -48,7 +48,7 @@ KNOWN = {
 }
 
 # The machine is shared, so no more than this many checks at once.
-WORKERS = 4
+WORKERS = 2
 
 
 def run(*args, timeout=60):
@@ -271,7 +271,7 @@ def corrupt_tree(path):
     with open(path + "/frag", "wb") as f:
         for k in range(40):
             f.seek(k * 9000)
-            f.write(b"\0" * 700)  # allocated, but never chosen for damage
+            f.write(b"\1")  # not zero, or mke2fs would leave a hole
     os.symlink("t" * 100, path + "/slow")
     os.symlink("quick", path + "/fast")
     os.link(path + "/frag", path + "/dir/hard")
@@ -332,7 +332,7 @@ def corrupt_one(work, bases, seed):
 
 
 def corrupt(work, count, first):
-    src = os.path.join(work, "csrc")
+    src = os.path.join(work, "csrc2")
     corrupt_tree(src)
     bases = {}
     for name, opts in CORRUPT_BASES:
@@ -398,4 +398,5 @@ def main():
     sys.exit(0 if ok else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()
