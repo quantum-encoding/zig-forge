@@ -137,6 +137,37 @@ test "Myers 1986, figure 1: ABCABBA becomes CBABAC in five steps" {
     try testing.expectEqual(5, steps);
 }
 
+// What GNU diff 3.12 prints for these in the C locale.
+
+test "a tab reaches the next multiple of eight columns" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const same = "a       X\n"; // seven spaces
+    try testing.expectEqualStrings("", try output(a, "a\tX\n", same, .{ .space = .tabs }, .{}));
+    for ([_][]const u8{ "a      X\n", "a        X\n" }) |other|
+        try testing.expect((try output(a, "a\tX\n", other, .{ .space = .tabs }, .{})).len > 0);
+}
+
+test "the function in a hunk's header is cut to 40 bytes" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const text = "int a_function_with_a_name_that_is_longer_than_forty_bytes(void)\n{\n1\n2\n3\n4\n";
+    try testing.expectEqualStrings(
+        \\--- a
+        \\+++ b
+        \\@@ -6,2 +6,2 @@ int a_function_with_a_name_that_is_longe
+        \\ 4
+        \\-5
+        \\+6
+        \\
+    , try output(arena.allocator(), text ++ "5\n", text ++ "6\n", .{ .horizon = 1 }, .{
+        .style = .unified,
+        .context = 1,
+        .section = .{ .ctx = undefined, .call = sectionLine },
+    }));
+}
+
 // ── Recorded results of GNU diff ────────────────────────────────────────────
 
 /// The same numbers and texts as in tools/gen_vectors.py.
@@ -150,6 +181,11 @@ const Random = struct {
 };
 
 fn makeLine(a: std.mem.Allocator, r: *Random, kinds: u64) ![]const u8 {
+    if (kinds > 100000) {
+        if (r.below(100) < 35) return "}";
+        if (r.below(3) != 0) return std.fmt.allocPrint(a, "only {d}", .{r.below(1000000)});
+        return std.fmt.allocPrint(a, "{d}", .{r.below(kinds - 100000)});
+    }
     const k = r.below(kinds);
     if (k % 7 == 0) return "  "[0..@intCast(k % 3)];
     return switch (k % 4) {
@@ -196,7 +232,7 @@ fn sectionLine(_: *anyopaque, l: []const u8) bool {
     return l.len > 0 and (std.ascii.isAlphabetic(l[0]) or l[0] == '_' or l[0] == '$');
 }
 
-test "the results of GNU diff 3.12 on 198 generated pairs" {
+test "the results of GNU diff 3.12 on 208 generated pairs" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -242,7 +278,7 @@ test "the results of GNU diff 3.12 on 198 generated pairs" {
         };
         n += 1;
     }
-    try testing.expectEqual(198, n);
+    try testing.expectEqual(208, n);
 }
 
 // ── What must always hold ───────────────────────────────────────────────────

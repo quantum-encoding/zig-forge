@@ -8,7 +8,9 @@ Each line: seed, lines, distinct lines, percent changed, options, SHA-256 of the
 import hashlib, os, subprocess, sys, tempfile
 
 OPTIONS = ["-", "u", "c", "U0", "C1", "u,d", "u,H", "i", "u,b", "w", "u,Z", "E", "B", "u,B", "c,B,w", "T,u", "t,c", "p,u"]
-SHAPES = [(0, 5, 0), (1, 1, 100), (12, 3, 30), (40, 4, 20), (40, 40, 10), (300, 6, 15), (300, 90, 40), (2500, 30, 8), (2500, 900, 60), (9000, 5000, 100), (12000, 2, 100)]
+SHAPES = [(0, 5, 0), (1, 1, 100), (12, 3, 30), (40, 4, 20), (40, 40, 10), (300, 6, 15), (300, 90, 40), (2500, 30, 8), (2500, 900, 60), (400, 100400, 50), (900, 100300, 70)]
+# Large enough to reach the point where GNU gives up looking; dear, so few options.
+LARGE, LARGE_OPTIONS = [(9000, 5000, 100), (12000, 2, 100), (9000, 900, 100), (11000, 30, 100), (12000, 8, 100)], ["-", "u,H"]
 
 
 class Random:
@@ -21,6 +23,11 @@ class Random:
 
 
 def line(r, kinds):
+    if kinds > 100000:  # many lines without a counterpart among very common ones
+        kinds -= 100000
+        if r.below(100) < 35:
+            return b"}"
+        return b"only %d" % r.below(1000000) if r.below(3) else b"%d" % r.below(kinds)
     k = r.below(kinds)
     return [b"%d", b"\tf%d();", b"  X%d ", b"x%d\t y"][k % 4] % k if k % 7 else b"  "[: k % 3]
 
@@ -50,8 +57,8 @@ def main():
     out = ["# %s; written by tools/gen_vectors.py" % version]
     with tempfile.TemporaryDirectory() as d:
         seed = 0
-        for shape in SHAPES:
-            for o in OPTIONS:
+        for shape in SHAPES + LARGE:
+            for o in LARGE_OPTIONS if shape in LARGE else OPTIONS:
                 seed += 1
                 for name, s in zip("ab", texts(seed, *shape)):
                     with open(os.path.join(d, name), "wb") as f:

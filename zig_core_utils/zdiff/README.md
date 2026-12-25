@@ -49,6 +49,6 @@ installed, if there is one. For longer runs:
     test/compare_gnu.py ZDIFF --seconds 60 [--trees]
     test/compare_history.py ZDIFF REPO...
 
-`src/testdata/gnu-diff.txt` holds hashes of what GNU diff 3.12 answers for 198 generated
+`src/testdata/gnu-diff.txt` holds hashes of what GNU diff 3.12 answers for 208 generated
 pairs (`tools/gen_vectors.py`). `src/fold.zig` holds glibc's lower case table
 (`tools/gen_fold.py`). `MUTATIONS.md` records which broken rules the tests notice.

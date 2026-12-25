@@ -271,21 +271,19 @@ const Trim = struct {
         // Whole lines in the common beginning, less the horizon.
         var start = lineAt(a, same);
         start -|= horizon;
-        var end = [2]usize{ a.count(), b.count() };
-        if (a.unfinished() == b.unfinished()) {
-            const from = @min(a.bytes.len - a.starts[start], b.bytes.len - b.starts[start]);
-            const tail = commonEnd(a.bytes[a.bytes.len - from ..], b.bytes[b.bytes.len - from ..]);
-            // The first line that lies in the common end as a whole, in both texts.
-            const p = a.bytes.len - tail;
-            const q = b.bytes.len - tail;
-            var i = lineAt(a, p);
-            const whole = a.starts[i] == p and b.starts[lineAt(b, q)] == q;
-            if (!whole) i += 1;
-            i = @min(i +| horizon, a.count());
-            const lines = a.count() - i;
-            end = .{ i, b.count() - @min(lines, b.count() - start) };
-        }
-        return .{ .start = start, .end = end };
+        // If only one text ends with a newline, their last bytes differ and so do their
+        // last lines: nothing is trimmed.
+        const from = @min(a.bytes.len - a.starts[start], b.bytes.len - b.starts[start]);
+        const tail = commonEnd(a.bytes[a.bytes.len - from ..], b.bytes[b.bytes.len - from ..]);
+        // The first line that lies in the common end as a whole, in both texts.
+        const p = a.bytes.len - tail;
+        const q = b.bytes.len - tail;
+        var i = lineAt(a, p);
+        const whole = a.starts[i] == p and b.starts[lineAt(b, q)] == q;
+        if (!whole) i += 1;
+        i = @min(i +| horizon, a.count());
+        const lines = a.count() - i;
+        return .{ .start = start, .end = .{ i, b.count() - @min(lines, b.count() - start) } };
     }
 
     /// The line that holds the byte at `pos`; the number of lines at the end.
