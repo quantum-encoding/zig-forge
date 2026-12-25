@@ -285,6 +285,21 @@ test "SLAAC lifetimes: the two-hour rule of RFC 4862 section 5.5.3 (e)" {
     }
 }
 
+test "SLAAC: the link-local and multicast prefixes make no address (section 5.5.3 (b))" {
+    var a: ipv6.addrconf.Addresses(4) = .{ .settings = .{ .mac = rig.host_mac } };
+    var prng: std.Random.DefaultPrng = .init(0);
+    for ([_]struct { []const u8, bool }{ .{ "fe80::", false }, .{ "ff02::", false }, .{ "2001:db8:1::", true } }) |c| {
+        a.advertisedPrefix(0, prng.random(), .{
+            .prefix = .of(ip(c[0]), 64),
+            .on_link = true,
+            .autonomous = true,
+            .valid_s = 1000,
+            .preferred_s = 1000,
+        }, rig.router_ll, 1000);
+        try t.expectEqual(c[1], a.entries[0] != null);
+    }
+}
+
 test "an address that expires is gone: not a source, not answered for, its group left" {
     var r: Rig = try .init(.{});
     defer r.deinit();
@@ -521,8 +536,8 @@ test "redirects: to a better router or the destination itself, from the current 
         const want: ipv6.Mac = if (c.mac) |m| .{ 2, 0, 0, 0, 0, m } else rig.router_mac;
         try t.expectEqual(want, (try r.hop(far)).?);
         if (c.mac == null) continue;
-        // An advertisement from the router does not undo it; the new hop failing does.
-        try r.message("ra-prefix-week");
+        // A change of routers does not undo it; the new hop failing does.
+        try r.message("ra-other-router");
         try t.expectEqual(want, (try r.hop(far)).?);
         try r.run(9000);
         try t.expectEqual(rig.router_mac, (try r.hop(far)).?);
@@ -579,6 +594,19 @@ test "path MTU: down only, not under 1280, for destinations in use, and forgotte
     try t.expectEqual(1280, r.h.pathMtu(r.now, far));
     try r.run(1);
     try t.expectEqual(1500, r.h.pathMtu(r.now, far));
+}
+
+test "path MTU: the table itself refuses values under 1280" {
+    var d: ipv6.route.Destinations(2) = .{};
+    _ = d.touch(0, far);
+    try t.expect(!d.tooBig(0, far, 1279, 1500));
+    try t.expectEqual(1500, d.pathMtu(0, far, 1500));
+    try t.expect(d.tooBig(0, far, 1280, 1500));
+    // A full table forgets the destination used longest ago.
+    _ = d.touch(1, near);
+    _ = d.touch(2, far);
+    _ = d.touch(3, ip("2001:db8::3"));
+    try t.expect(d.find(near) == null and d.find(far) != null);
 }
 
 // ---- multicast listeners (RFC 9777) ----
@@ -662,6 +690,28 @@ test "MLD: queries are answered once, with the right record, inside the maximum 
     try r.none();
 }
 
+test "MLD: an answer to a general query that comes first covers a group query (rule 1)" {
+    var covered: usize = 0;
+    var separate: usize = 0;
+    for (0..40) |seed| {
+        var r: Rig = try .init(.{ .seed = @intCast(seed) });
+        defer r.deinit();
+        try r.h.join(r.now, group);
+        try r.run(3000);
+        try r.message("mld2-general");
+        try r.message("mld2-group");
+        const general_at = r.h.groups.general_at orelse continue; // drew no delay at all
+        for (r.h.groups.groups) |slot| if (slot) |g| {
+            if (!g.addr.eql(group)) continue;
+            if (g.answer_at) |at| {
+                try t.expect(at < general_at);
+                separate += 1;
+            } else covered += 1;
+        };
+    }
+    try t.expect(covered > 5 and separate > 5);
+}
+
 test "MLDv1: a version 1 querier gets version 1 messages, until it has been gone long enough" {
     var r: Rig = try .init(.{});
     defer r.deinit();
@@ -729,6 +779,30 @@ test "send: every refusal, and the checksum it fills in" {
     try r.h.send(r.now, .{ .dst = peer, .protocol = 17, .checksum_at = 6 }, &zero);
     try r.settle();
     try t.expectEqual([2]u8{ 0xff, 0xff }, (try r.one()).frame[60..62].*);
+}
+
+test "receive: a datagram is delivered with its addresses; one from ::1, ourselves or nobody is not" {
+    for ([_]struct { []const u8, bool }{
+        .{ "fe80::77", true }, .{ "::1", false },             .{ "fe80::ff:fe00:1", false },
+        .{ "::", false },      .{ "::ffff:10.0.0.1", false }, .{ "ff02::1", false },
+    }) |c| {
+        errdefer std.debug.print("from {s}\n", .{c[0]});
+        var r: Rig = try .init(.{});
+        defer r.deinit();
+        var f: [66]u8 = undefined;
+        f[0..6].* = rig.host_mac;
+        f[6..12].* = rig.other_mac;
+        f[12..14].* = .{ 0x86, 0xdd };
+        (ipv6.packet.Header{ .payload_len = 12, .next_header = 17, .hop_limit = 9, .src = ip(c[0]), .dst = rig.host_ll }).write(f[14..54]);
+        f[54..66].* = .{ 0, 1, 0, 2, 0, 10, 0, 0, 'h', 'i', 0xee, 0xee }; // 2 octets more than UDP says
+        std.mem.writeInt(u16, f[60..62], ipv6.checksum.compute(ip(c[0]), rig.host_ll, 17, f[54..64]), .big);
+        try r.receive(&f);
+        try t.expectEqual(c[1], r.event != null);
+        if (r.event) |e| {
+            try t.expect(e.datagram.src.eql(ip(c[0])) and e.datagram.dst.eql(rig.host_ll));
+            try t.expectEqualStrings("hi", e.datagram.payload[8..]);
+        }
+    }
 }
 
 test "errors: ten in a burst, then ten a second (RFC 4443 section 2.4 (f))" {

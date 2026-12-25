@@ -156,6 +156,10 @@ test "rules the examples leave out: 1, 5, 5.5, 7 reversed, 7 for tunnels, 10" {
     temp.temporary = true;
     try t.expectEqual(0, select.source(dst, &.{ temp, b }, .{}));
     try t.expectEqual(1, select.source(dst, &.{ temp, b }, .{ .prefer_public = true }));
+    // Section 2.2: CommonPrefixLen(fe80::1, fe80::2) is 64, so within a prefix nothing is longer.
+    const close: select.Source = .{ .addr = ip("2001:db8:2::8") };
+    try t.expectEqual(0, select.source(dst, &.{ b, close }, .{}));
+    try t.expectEqual(0, select.source(dst, &.{ close, b }, .{}));
     try t.expectEqual(null, select.source(dst, &.{.{ .addr = .all_nodes }}, .{}));
     try t.expectEqual(null, select.source(dst, &.{.{ .addr = .unspecified }}, .{}));
 

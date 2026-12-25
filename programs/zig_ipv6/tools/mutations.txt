@@ -147,10 +147,10 @@
 +        return kind != .redirect;
 @ error-multicast | src/icmpv6.zig | errors are sent about multicast packets
 -        if ((dst.isMulticast() or link_multicast) and !e.evenMulticast()) return false;
-+        if (link_multicast and dst.isLoopback()) return false;
++        if (link_multicast and !dst.isMulticast() and !e.evenMulticast()) return false;
 @ error-link-multicast | src/icmpv6.zig | a unicast packet in a group frame is answered
 -        if ((dst.isMulticast() or link_multicast) and !e.evenMulticast()) return false;
-+        if (dst.isMulticast() and !e.evenMulticast()) return false;
++        if ((dst.isMulticast() or (link_multicast and false)) and !e.evenMulticast()) return false;
 @ error-size | src/icmpv6.zig | an error may be longer than the minimum MTU
 -pub const max_invoking = packet.min_mtu - packet.header_len - header_len;
 +pub const max_invoking = packet.min_mtu - packet.header_len;
@@ -252,7 +252,7 @@
 +            if (mtu >= link_mtu) return false;
 @ pmtu-age | src/route.zig | a lowered path MTU is kept for ever
 -            if (now >= e.pmtu_expires) return link_mtu;
-+
++            if (now >= e.pmtu_expires and addr.isLoopback()) return link_mtu;
 @ redirect-kept | src/route.zig | an advertisement undoes a redirect
 -                if (!e.redirected) e.next_hop = null;
 +                e.next_hop = null;
@@ -282,6 +282,7 @@
 @ dad-collision | src/addrconf.zig | another host's probe is ignored
 -                    a.taken(now, rng, e, retrans_ms);
 -                    return .ignore;
++                    if (retrans_ms == 0) a.taken(now, rng, e, retrans_ms);
 +                    return .ignore;
 @ dad-disable | src/addrconf.zig | a duplicate hardware address leaves IPv6 on
 -                        if (old.origin == .link_local) a.disabled = true;
@@ -297,7 +298,7 @@
 +                e.valid_until = @max(known.valid_until, max_valid);
 @ temp-advance | src/addrconf.zig | the successor comes only when the address is deprecated
 -                    now +| advance < e.preferred_until) continue;
-+                    now < e.preferred_until) continue;
++                    now +| (advance & 0) < e.preferred_until) continue;
 @ temp-restore | src/addrconf.zig | an address preferred again is never replaced
 -                if (e.preferred_until > now +| a.regenAdvance(retrans_ms)) e.replaced = false;
 +
@@ -411,7 +412,7 @@
 +            if (ra.mtu) |mtu| if (mtu <= @max(h.config.mtu, packet.min_mtu)) {
 @ host-redirect | src/host.zig | anyone may redirect
 -            if (!hop.eql(src)) return;
-+
++            if (!hop.eql(src) and src.isLoopback()) return;
 @ host-rs-stop | src/host.zig | solicitations go on after an advertisement
 -            if (ra.lifetime_s != 0) h.solicitations_left = 0; // section 6.3.7
 +
