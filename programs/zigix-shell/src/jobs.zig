@@ -189,11 +189,11 @@ pub const Table = struct {
 
 pub fn describe(sh: *Shell, sig: u8) []const u8 {
     const names = std.StaticStringMap([]const u8).initComptime(.{
-        .{ "HUP", "Hangup" },              .{ "INT", "Interrupt" },            .{ "QUIT", "Quit" },
-        .{ "ILL", "Illegal instruction" }, .{ "TRAP", "Trace/breakpoint trap" }, .{ "ABRT", "Aborted" },
-        .{ "BUS", "Bus error" },           .{ "FPE", "Floating point exception" }, .{ "KILL", "Killed" },
-        .{ "USR1", "User defined signal 1" }, .{ "SEGV", "Segmentation fault" }, .{ "USR2", "User defined signal 2" },
-        .{ "PIPE", "Broken pipe" },        .{ "ALRM", "Alarm clock" },         .{ "TERM", "Terminated" },
+        .{ "HUP", "Hangup" },                 .{ "INT", "Interrupt" },                .{ "QUIT", "Quit" },
+        .{ "ILL", "Illegal instruction" },    .{ "TRAP", "Trace/breakpoint trap" },   .{ "ABRT", "Aborted" },
+        .{ "BUS", "Bus error" },              .{ "FPE", "Floating point exception" }, .{ "KILL", "Killed" },
+        .{ "USR1", "User defined signal 1" }, .{ "SEGV", "Segmentation fault" },      .{ "USR2", "User defined signal 2" },
+        .{ "PIPE", "Broken pipe" },           .{ "ALRM", "Alarm clock" },             .{ "TERM", "Terminated" },
     });
     for (sh.sys.signals) |s| if (s.num == sig) return names.get(s.name) orelse s.name;
     return "Signal";

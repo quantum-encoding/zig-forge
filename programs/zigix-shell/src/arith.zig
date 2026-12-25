@@ -347,3 +347,13 @@ pub const Eval = struct {
         }
     }
 };
+
+test "constants, as strtoimax reads them" {
+    // ISO C: out of range gives INTMAX_MAX.
+    try std.testing.expectEqual(std.math.maxInt(i64), Eval.number("9223372036854775807"));
+    try std.testing.expectEqual(std.math.maxInt(i64), Eval.number("9223372036854775808"));
+    try std.testing.expectEqual(std.math.maxInt(i64), Eval.number("0xffffffffffffffffffff"));
+    try std.testing.expectEqual(255, Eval.number("0377"));
+    try std.testing.expectEqual(null, Eval.number("08"));
+    try std.testing.expectEqual(null, Eval.number("0x"));
+}

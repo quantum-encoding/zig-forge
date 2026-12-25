@@ -606,3 +606,66 @@ false; case $(exit 3) in "") echo $?;; esac
 1
 0
 1
+=== pipefail 0
+set -o pipefail
+(exit 3) | (exit 5) | true; echo $?
+(exit 3) | true | true; echo $?
+true | true; echo $?
+! (exit 3) | true; echo $?
+set +o pipefail
+(exit 3) | true; echo $?
+--- stdout
+5
+3
+0
+0
+0
+=== status after a trap 3
+trap '(exit 7)' USR1
+kill -s USR1 $$; echo $?
+(kill -s USR1 $$; exit 4); echo $?
+trap 'echo in $?; false' USR1
+f() { kill -s USR1 $$; return 6; }; f; echo $?
+trap '(exit 9)' EXIT
+exit 3
+--- stdout
+0
+4
+in 0
+6
+=== directories alone match a pattern with a slash 0
+mkdir d1 d2; : >d3; echo */ d*/ d?
+--- stdout
+d1/ d2/ d1/ d2/ d1 d2 d3
+=== a background job does not read the shell's input 0
+echo kept >f; exec <f; cat & wait; read x; echo $x
+--- stdout
+kept
+=== a last command does not cost the traps 0
+(trap 'echo bye' EXIT; /bin/echo hi)
+(trap 'echo usr' USR1; sh -c 'kill -s USR1 $PPID')
+trap 'echo end' EXIT
+/bin/echo last
+--- stdout
+hi
+bye
+usr
+last
+end
+=== a pattern goes back 0
+for s in abcabd aab xaybzab abab ab; do
+case $s in *abd) echo $s abd;; *b*a*b) echo $s bab;; *ab) echo $s ab;; esac
+done
+x=foo.tar.tar.gz; echo ${x%.tar*} ${x%%.tar*} ${x#*tar} ${x##*tar}
+--- stdout
+abcabd abd
+aab ab
+xaybzab bab
+abab bab
+ab ab
+foo.tar foo .tar.gz .gz
+=== what is not evaluated may be wrong 0
+x='1 +'; echo $((1 || x)) $((0 && x)) $((1 ? 2 : x)); y=1; echo $((1 || (y = 5))) $y
+--- stdout
+1 0 2
+1 1

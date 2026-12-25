@@ -871,8 +871,8 @@ pub const Parser = struct {
     }
 
     const reserved = std.StaticStringMap(void).initComptime(.{
-        .{"if"},   .{"then"}, .{"else"}, .{"elif"}, .{"fi"}, .{"do"}, .{"done"}, .{"case"}, .{"esac"}, .{"while"}, .{"until"}, .{"for"},
-        .{"{"},    .{"}"},    .{"!"},
+        .{"if"}, .{"then"}, .{"else"}, .{"elif"}, .{"fi"}, .{"do"}, .{"done"}, .{"case"}, .{"esac"}, .{"while"}, .{"until"}, .{"for"},
+        .{"{"},  .{"}"},    .{"!"},
     });
 
     fn isWord(t: Tok, s: []const u8) bool {

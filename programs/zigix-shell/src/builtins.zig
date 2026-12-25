@@ -914,8 +914,8 @@ fn umask(sh: *Shell, args: Args) Error!u8 {
         const m = ~now;
         for ([_]u5{ 6, 3, 0 }, "ugo") |s, c| {
             try sh.print("{s}{c}={s}{s}{s}", .{
-                if (c == 'u') "" else ",",         c,
-                if (m >> s & 4 != 0) "r" else "",  if (m >> s & 2 != 0) "w" else "",
+                if (c == 'u') "" else ",",        c,
+                if (m >> s & 4 != 0) "r" else "", if (m >> s & 2 != 0) "w" else "",
                 if (m >> s & 1 != 0) "x" else "",
             });
         }

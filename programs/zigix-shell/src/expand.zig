@@ -371,9 +371,9 @@ const Glob = struct {
             if (!last) {
                 try g.walk(path, pat[rest..]);
             } else if (rest > end) {
-                // `*/` names directories only.
-                const st = g.sh.sys.stat(path, true) catch continue;
-                if (st.kind == .dir) try g.out.append(g.a, path);
+                // `*/` names directories only; with the slash nothing else is found.
+                _ = g.sh.sys.stat(path, true) catch continue;
+                try g.out.append(g.a, path);
             } else try g.out.append(g.a, path);
         }
     }

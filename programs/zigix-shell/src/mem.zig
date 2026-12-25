@@ -153,4 +153,7 @@ test "the limit is a failed allocation" {
     var s: Stack = .{ .gpa = std.testing.allocator, .limit = 100_000 };
     defer s.deinit();
     try std.testing.expectError(error.OutOfMemory, s.allocator().alloc(u8, 100_001));
+    var n: usize = 0;
+    while (n < 1000) : (n += 1) _ = s.allocator().alloc(u8, 1000) catch break;
+    try std.testing.expect(n > 50 and n <= 100);
 }

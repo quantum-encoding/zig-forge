@@ -1,0 +1,17 @@
+This shell's own limits: the answers are decided here, not recorded from another shell
+=== alias substitutions are bounded 0
+alias a0='echo x '
+i=1; while [ $i -le 21 ]; do alias a$i="a$((i-1)) a$((i-1)) "; i=$((i+1)); done
+eval a1
+(eval a21) 2>/dev/null; echo $?
+--- stdout
+x echo x
+2
+=== a descriptor number too large 0
+(eval 'echo x 99999999999>f') 2>/dev/null; echo $?
+(eval 'echo x >&99999999999') 2>/dev/null; echo $?
+[ -e f ]; echo $?
+--- stdout
+2
+2
+1

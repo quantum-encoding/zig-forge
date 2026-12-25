@@ -1,0 +1,13 @@
+bash 5.3.20 --posix alone, where dash does otherwise; recorded with --dash given a script that runs bash --posix
+=== set -u in arithmetic 0
+(set -u; echo $((nosuch + 1)); echo no) 2>/dev/null || echo failed
+(set -u; x=; echo $((x + 1)))
+(set -u; echo $((nosuch = 4)))
+--- stdout
+failed
+1
+4
+=== a caret negates too 0
+case a in [^a]) echo no;; [^b]) echo yes;; esac
+--- stdout
+yes

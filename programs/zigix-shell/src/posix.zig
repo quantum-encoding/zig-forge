@@ -202,7 +202,7 @@ fn tcsetpgrp(fd: Fd, group: Pid) Error!void {
 // ---- Signals ----
 
 fn kill(pid: Pid, sig: u8) Error!void {
-    _ = try check(c.kill(pid, @enumFromInt(sig)));
+    _ = try check(c.kill(pid, @enumFromInt(@intCast(sig))));
 }
 
 fn onSignal(sig: SIG) callconv(.c) void {
@@ -227,13 +227,13 @@ fn sigaction(sig: u8, act: sysm.Action) Error!sysm.Action {
         .mask = std.mem.zeroes(c.sigset_t),
         .flags = 0,
     };
-    _ = try check(c.sigaction(@enumFromInt(sig), &new, &old));
+    _ = try check(c.sigaction(@enumFromInt(@intCast(sig)), &new, &old));
     return actionOf(old);
 }
 fn sigQuery(sig: u8) Error!sysm.Action {
     if (sig == sys.n.kill or sig == sys.n.stop) return .default;
     var old: c.Sigaction = undefined;
-    _ = try check(c.sigaction(@enumFromInt(sig), null, &old));
+    _ = try check(c.sigaction(@enumFromInt(@intCast(sig)), null, &old));
     return actionOf(old);
 }
 fn sigBlock(on: bool) void {
@@ -519,18 +519,18 @@ fn signal(comptime n: u8, comptime name: []const u8) sysm.Signal {
     return .{ .num = n, .name = name };
 }
 const signals_linux = [_]sysm.Signal{
-    signal(1, "HUP"),   signal(2, "INT"),   signal(3, "QUIT"),    signal(4, "ILL"),   signal(5, "TRAP"),   signal(6, "ABRT"),
-    signal(7, "BUS"),   signal(8, "FPE"),   signal(9, "KILL"),    signal(10, "USR1"), signal(11, "SEGV"),  signal(12, "USR2"),
-    signal(13, "PIPE"), signal(14, "ALRM"), signal(15, "TERM"),   signal(16, "STKFLT"), signal(17, "CHLD"), signal(18, "CONT"),
-    signal(19, "STOP"), signal(20, "TSTP"), signal(21, "TTIN"),   signal(22, "TTOU"), signal(23, "URG"),   signal(24, "XCPU"),
-    signal(25, "XFSZ"), signal(26, "VTALRM"), signal(27, "PROF"), signal(28, "WINCH"), signal(29, "IO"),   signal(30, "PWR"),
+    signal(1, "HUP"),   signal(2, "INT"),     signal(3, "QUIT"),  signal(4, "ILL"),     signal(5, "TRAP"),  signal(6, "ABRT"),
+    signal(7, "BUS"),   signal(8, "FPE"),     signal(9, "KILL"),  signal(10, "USR1"),   signal(11, "SEGV"), signal(12, "USR2"),
+    signal(13, "PIPE"), signal(14, "ALRM"),   signal(15, "TERM"), signal(16, "STKFLT"), signal(17, "CHLD"), signal(18, "CONT"),
+    signal(19, "STOP"), signal(20, "TSTP"),   signal(21, "TTIN"), signal(22, "TTOU"),   signal(23, "URG"),  signal(24, "XCPU"),
+    signal(25, "XFSZ"), signal(26, "VTALRM"), signal(27, "PROF"), signal(28, "WINCH"),  signal(29, "IO"),   signal(30, "PWR"),
     signal(31, "SYS"),
 };
 const signals_mac = [_]sysm.Signal{
-    signal(1, "HUP"),   signal(2, "INT"),   signal(3, "QUIT"),    signal(4, "ILL"),   signal(5, "TRAP"),   signal(6, "ABRT"),
-    signal(7, "EMT"),   signal(8, "FPE"),   signal(9, "KILL"),    signal(10, "BUS"),  signal(11, "SEGV"),  signal(12, "SYS"),
-    signal(13, "PIPE"), signal(14, "ALRM"), signal(15, "TERM"),   signal(16, "URG"),  signal(17, "STOP"),  signal(18, "TSTP"),
-    signal(19, "CONT"), signal(20, "CHLD"), signal(21, "TTIN"),   signal(22, "TTOU"), signal(23, "IO"),    signal(24, "XCPU"),
+    signal(1, "HUP"),   signal(2, "INT"),     signal(3, "QUIT"),  signal(4, "ILL"),    signal(5, "TRAP"),  signal(6, "ABRT"),
+    signal(7, "EMT"),   signal(8, "FPE"),     signal(9, "KILL"),  signal(10, "BUS"),   signal(11, "SEGV"), signal(12, "SYS"),
+    signal(13, "PIPE"), signal(14, "ALRM"),   signal(15, "TERM"), signal(16, "URG"),   signal(17, "STOP"), signal(18, "TSTP"),
+    signal(19, "CONT"), signal(20, "CHLD"),   signal(21, "TTIN"), signal(22, "TTOU"),  signal(23, "IO"),   signal(24, "XCPU"),
     signal(25, "XFSZ"), signal(26, "VTALRM"), signal(27, "PROF"), signal(28, "WINCH"), signal(29, "INFO"), signal(30, "USR1"),
     signal(31, "USR2"),
 };

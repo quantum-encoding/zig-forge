@@ -47,6 +47,8 @@ pub fn build(b: *std.Build) void {
     golden.addArtifactArg(exe);
     golden.addFileArg(b.path("tests/goldens.txt"));
     golden.addFileArg(b.path("tests/cases.txt"));
+    golden.addFileArg(b.path("tests/cases-bash.txt"));
+    golden.addFileArg(b.path("tests/cases-own.txt"));
     test_step.dependOn(&golden.step);
 
     const fuzz_mod = b.createModule(.{

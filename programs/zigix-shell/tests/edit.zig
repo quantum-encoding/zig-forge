@@ -250,9 +250,21 @@ test "search" {
 
 test "random keys at every width" {
     const keys = [_][]const u8{
-        "a",      "b",      " ",      "日",     "本",     "é",      "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[D", "\x1b[D", "\x1b[H", "\x1b[F",
-        "\x1b[3~", "\x01",   "\x05",   "\x02",  "\x06",  "\x7f",   "\x7f",   "\x0b",   "\x15",   "\x17",   "\x19",   "\x14",   "\x1bb",  "\x1bf",
-        "\x1bd",  "\x1b\x7f", "\x1b.", "\x16\x03", "\x1b[200~x\ry\x1b[201~", "xyz", "abcdefg", "\x1b[1;5C", "\x1b[1;5D", "\x04", "e\u{301}",
+        "a",         "b",        " ",
+        "日",
+        "本",
+        "é",
+        "\x1b[A",    "\x1b[B",   "\x1b[C",
+        "\x1b[D",    "\x1b[D",   "\x1b[D",
+        "\x1b[H",    "\x1b[F",   "\x1b[3~",
+        "\x01",      "\x05",     "\x02",
+        "\x06",      "\x7f",     "\x7f",
+        "\x0b",      "\x15",     "\x17",
+        "\x19",      "\x14",     "\x1bb",
+        "\x1bf",     "\x1bd",    "\x1b\x7f",
+        "\x1b.",     "\x16\x03", "\x1b[200~x\ry\x1b[201~",
+        "xyz",       "abcdefg",  "\x1b[1;5C",
+        "\x1b[1;5D", "\x04",     "e\u{301}",
     };
     for (0..600) |seed| {
         var prng: std.Random.DefaultPrng = .init(seed);
