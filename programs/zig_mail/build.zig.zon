@@ -1,0 +1,8 @@
+.{
+    .name = .zig_mail,
+    .version = "0.1.0",
+    .fingerprint = 0x994c4fabf28b6116,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{},
+    .paths = .{ "build.zig", "build.zig.zon", "src", "testdata", "README.md" },
+}

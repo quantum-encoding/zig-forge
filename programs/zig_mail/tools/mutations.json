@@ -1,0 +1,429 @@
+[
+ [
+  "utf8-overlong",
+  "overlong UTF-8 is let through",
+  "text.zig",
+  "0xc2...0xdf => 2",
+  "0xc0...0xdf => 2"
+ ],
+ [
+  "utf8-surrogate",
+  "surrogates are let through",
+  "text.zig",
+  "0xed => .{ 0x80, 0x9f },",
+  "0xed => .{ 0x80, 0xbf },"
+ ],
+ [
+  "controls",
+  "control characters get into decoded header text",
+  "text.zig",
+  "if (controls == .replace and isControl(c)) try out.appendSlice(a, replacement) else try out.append(a, c);",
+  "try out.append(a, c);"
+ ],
+ [
+  "controls-charset",
+  "and through a charset",
+  "text.zig",
+  "if (controls == .replace and (cp < ' ' and cp != '\\t' or cp >= 0x7f and cp < 0xa0)) return out.appendSlice(a, replacement);",
+  "_ = controls;"
+ ],
+ [
+  "base64-tail",
+  "the last bytes of unpadded base64 are lost",
+  "codec.zig",
+  "if (have >= 2) try flushBase64(a, &out, acc, have);\n    return",
+  "return"
+ ],
+ [
+  "qp-trailing",
+  "white space at the end of a line is kept",
+  "codec.zig",
+  "const body = std.mem.trimEnd(u8, line.text, \" \\t\");",
+  "const body = line.text;"
+ ],
+ [
+  "qp-dot",
+  "a line may start with a dot",
+  "codec.zig",
+  "'.' => col != 0,",
+  "'.' => true,"
+ ],
+ [
+  "qp-from",
+  "a line may start with From",
+  "codec.zig",
+  "'F' => col != 0 or !std.mem.startsWith(u8, line.text[i..], \"From \"),",
+  "'F' => true,"
+ ],
+ [
+  "qp-width",
+  "lines of 77 characters",
+  "codec.zig",
+  "@as(usize, 76) else 75",
+  "@as(usize, 77) else 76"
+ ],
+ [
+  "name-space",
+  "no white space before a colon",
+  "header.zig",
+  "const name = std.mem.trimEnd(u8, line[0..colon], \" \\t\");",
+  "const name = line[0..colon];"
+ ],
+ [
+  "blank-fold",
+  "a line of white space ends the field",
+  "header.zig",
+  "while (pos < it.bytes.len and text.isWsp(it.bytes[pos])) {",
+  "while (pos < it.bytes.len and text.isWsp(it.bytes[pos]) and text.lineAt(it.bytes, pos).text.len > 2) {"
+ ],
+ [
+  "comment-nest",
+  "comments do not nest",
+  "header.zig",
+  "'(' => depth += 1,",
+  "'(' => depth = 1,"
+ ],
+ [
+  "comment-escape",
+  "a backslash does not hide a parenthesis",
+  "header.zig",
+  "'\\\\' => l.i += 1,\n                    else",
+  "'\\\\' => {},\n                    else"
+ ],
+ [
+  "word-gap",
+  "the space between encoded words is shown",
+  "encoded_word.zig",
+  "const adjacent = current != null and std.mem.trim(u8, between, \" \\t\").len == 0;",
+  "const adjacent = current != null and between.len == 0;"
+ ],
+ [
+  "word-join",
+  "neighbours are decoded one by one",
+  "encoded_word.zig",
+  "if (!adjacent or !c.eql(w.charset)) {",
+  "if (!adjacent or c.eql(c)) {"
+ ],
+ [
+  "word-underscore",
+  "an underscore stays",
+  "encoded_word.zig",
+  "'_' => try out.append(a, ' '),",
+  "'_' => try out.append(a, '_'),"
+ ],
+ [
+  "word-length",
+  "encoded words of 78 characters",
+  "encoded_word.zig",
+  "const max_payload = 75 -",
+  "const max_payload = 78 -"
+ ],
+ [
+  "quoted-words",
+  "encoded words in quoted strings are decoded",
+  "address.zig",
+  "try text.appendUtf8(p.a, &out, q.items, .replace);",
+  "try out.appendSlice(p.a, try encoded_word.decode(p.a, q.items));"
+ ],
+ [
+  "list-comma",
+  "addresses need no comma between them",
+  "address.zig",
+  "if (p.l.peek() != null and !p.l.take(',')) return error.Syntax;",
+  "_ = p.l.take(',');"
+ ],
+ [
+  "angle-close",
+  "the closing bracket may be missing",
+  "address.zig",
+  "if (!p.l.take('>')) return error.Syntax;",
+  "_ = p.l.take('>');"
+ ],
+ [
+  "local-control",
+  "controls in a local part",
+  "address.zig",
+  "if (text.hasControl(local.items) or !p.l.take('@')) return error.Syntax;",
+  "if (!p.l.take('@')) return error.Syntax;"
+ ],
+ [
+  "group-end",
+  "a group needs no semicolon",
+  "address.zig",
+  "if (p.l.peek() != ',' and p.l.peek() != ';') return error.Syntax;",
+  "if (p.l.peek() == null) return out.items;"
+ ],
+ [
+  "bare-end",
+  "text behind a bare address",
+  "address.zig",
+  "return if (p.l.i == s.len) m else error.BadAddress;",
+  "return m;"
+ ],
+ [
+  "zone-sign",
+  "the zone has the wrong sign",
+  "date.zig",
+  "return if (c == '-') -m else m;",
+  "return if (c == '-') m else -m;"
+ ],
+ [
+  "leap",
+  "1900 was a leap year",
+  "date.zig",
+  "(year % 100 != 0 or year % 400 == 0)",
+  "(year % 100 != 0 or year % 100 == 0)"
+ ],
+ [
+  "short-year",
+  "49 is 1949",
+  "date.zig",
+  "if (y.value < 50) 2000",
+  "if (y.value < 49) 2000"
+ ],
+ [
+  "param-first",
+  "of two parameters the last counts",
+  "param.zig",
+  "if (found != null) damaged.* = true else found = r;",
+  "if (found != null) damaged.* = true;\n        found = r;"
+ ],
+ [
+  "param-extended",
+  "the plain value counts before the extended one",
+  "param.zig",
+  "const whole_ext = pick(raw, name, null, true, damaged);",
+  "const whole_ext = pick(raw, name, null, false, damaged);"
+ ],
+ [
+  "param-gap",
+  "a gap in the sections is jumped",
+  "param.zig",
+  "const r = pick(raw, name, n, null, damaged) orelse break;",
+  "const r = pick(raw, name, n, null, damaged) orelse continue;"
+ ],
+ [
+  "param-zero",
+  "sections may have leading zeros",
+  "param.zig",
+  "s.len > 3 or s.len > 1 and s[0] == '0'",
+  "s.len > 3"
+ ],
+ [
+  "depth",
+  "any depth",
+  "message.zig",
+  "if (depth > r.limits.max_depth) return error.TooDeep;",
+  ""
+ ],
+ [
+  "parts-bound",
+  "any number of parts",
+  "message.zig",
+  "if (r.parts.items.len >= r.limits.max_parts) return error.TooManyParts;",
+  ""
+ ],
+ [
+  "fields-bound",
+  "any number of fields",
+  "message.zig",
+  "if (out.items.len == r.limits.max_fields) return error.TooManyFields;",
+  ""
+ ],
+ [
+  "header-bound",
+  "a header of any length",
+  "message.zig",
+  "if (it.pos - start > r.limits.max_header) return error.HeaderTooLarge;",
+  ""
+ ],
+ [
+  "delimiter-prefix",
+  "a longer line is a delimiter",
+  "message.zig",
+  "if (last or s.len == b.len) return",
+  "if (last or s.len >= b.len) return"
+ ],
+ [
+  "delimiter-outer",
+  "the outer multipart is asked first",
+  "message.zig",
+  "while (level > 0) {\n            level -= 1;\n            const b = r.boundaries.items[level];",
+  "while (level > 0) {\n            level -= 1;\n            const b = r.boundaries.items[r.boundaries.items.len - 1 - level];"
+ ],
+ [
+  "delimiter-end",
+  "the line end before a delimiter belongs to the part",
+  "message.zig",
+  "if (hit != null and end > start and r.s[end - 1] == '\\n') {",
+  "if (hit == null and end > start and r.s[end - 1] == '\\n') {"
+ ],
+ [
+  "header-delimiter",
+  "a delimiter does not end a header",
+  "message.zig",
+  "if (r.delimiter(line) != null) {\n                    limit = i;\n                    break;\n                }",
+  "if (r.delimiter(line) != null) {\n                    limit = r.s.len;\n                    break;\n                }"
+ ],
+ [
+  "digest",
+  "parts of a digest are text",
+  "message.zig",
+  "\"message/rfc822\" else \"text/plain\";",
+  "\"text/plain\" else \"text/plain\";"
+ ],
+ [
+  "encoded-message",
+  "an encoded message is opened",
+  "message.zig",
+  "if (part.encoding == .identity) {\n                r.parts",
+  "if (part.encoding != .unknown) {\n                r.parts"
+ ],
+ [
+  "bare-cr",
+  "a bare CR is not reported",
+  "message.zig",
+  "if (cr + 1 == s.len or s[cr + 1] != '\\n') return true;",
+  "if (cr + 1 > s.len) return true;"
+ ],
+ [
+  "file-name-path",
+  "a file name may hold a directory",
+  "message.zig",
+  "std.mem.lastIndexOfAny(u8, name, \"/\\\\\")",
+  "std.mem.lastIndexOfAny(u8, name, \"\\\\\")"
+ ],
+ [
+  "file-name-hidden",
+  "a file name may start with a dot",
+  "message.zig",
+  "var n = std.mem.trim(u8, out.items, \" .\");",
+  "var n = std.mem.trimEnd(u8, out.items, \" .\");"
+ ],
+ [
+  "file-name-device",
+  "device names of Windows",
+  "message.zig",
+  "for ([_][]const u8{ \"con\", \"prn\", \"aux\", \"nul\" })",
+  "for ([_][]const u8{ \"con\", \"prn\", \"aux\" })"
+ ],
+ [
+  "write-subject",
+  "a subject may hold anything",
+  "compose.zig",
+  "if (text.hasControl(value) or !std.unicode.utf8ValidateSlice(value)) return error.BadHeader;\n        try h.begin(name);\n        if (foldable(value) and h.fits(value) and !looksEncoded(value)) try h.words(value)",
+  "if (!std.unicode.utf8ValidateSlice(value)) return error.BadHeader;\n        try h.begin(name);\n        if (!looksEncoded(value) or foldable(value) and h.fits(value)) try h.words(value)"
+ ],
+ [
+  "write-structured",
+  "a structured value may hold controls",
+  "compose.zig",
+  "return !text.hasControl(s) and (s.len == 0",
+  "return (s.len == 0"
+ ],
+ [
+  "write-field-name",
+  "a field may have any name",
+  "compose.zig",
+  "if (!text.allOf(x.name, isFieldName) or isReserved(x.name)) return error.BadHeader;",
+  "if (isReserved(x.name)) return error.BadHeader;"
+ ],
+ [
+  "write-reserved",
+  "a field may come twice",
+  "compose.zig",
+  "if (!text.allOf(x.name, isFieldName) or isReserved(x.name)) return error.BadHeader;",
+  "if (!text.allOf(x.name, isFieldName)) return error.BadHeader;"
+ ],
+ [
+  "write-local",
+  "controls in a local part are written",
+  "compose.zig",
+  "text.hasControl(m.local) or !isDomain(m.domain)",
+  "!isDomain(m.domain)"
+ ],
+ [
+  "write-domain",
+  "any domain is written",
+  "compose.zig",
+  "text.hasControl(m.local) or !isDomain(m.domain)",
+  "text.hasControl(m.local)"
+ ],
+ [
+  "write-name",
+  "controls in a name",
+  "compose.zig",
+  "if (text.hasControl(name) or !std.unicode.utf8ValidateSlice(name)) return error.BadHeader;",
+  ""
+ ],
+ [
+  "write-id",
+  "any message identifier",
+  "compose.zig",
+  "if (!isId(id, h.utf8)) return error.BadHeader;",
+  ""
+ ],
+ [
+  "write-param",
+  "controls in a parameter",
+  "compose.zig",
+  "if (text.hasControl(p.value) or !std.unicode.utf8ValidateSlice(p.value)) return error.BadParameter;",
+  ""
+ ],
+ [
+  "write-param-name",
+  "any parameter name",
+  "compose.zig",
+  "if (p.name.len > 40 or !text.allOf(p.name, isParamName)) return error.BadParameter;",
+  ""
+ ],
+ [
+  "write-type",
+  "any media type",
+  "compose.zig",
+  "if (m.len > 100 or !text.allOf(m, text.isToken)) return error.BadParameter;",
+  "_ = m;"
+ ],
+ [
+  "write-quote",
+  "quotes are not escaped",
+  "compose.zig",
+  "if (c == '\"' or c == '\\\\') try w.writeByte('\\\\');",
+  ""
+ ],
+ [
+  "write-encoded-look",
+  "text that looks encoded is written as it is",
+  "compose.zig",
+  "return std.mem.indexOf(u8, s, \"=?\") != null;",
+  "return std.mem.indexOf(u8, s, \"=??\") != null;"
+ ],
+ [
+  "write-fold",
+  "lines are never folded",
+  "compose.zig",
+  "if (h.col + len >= (if (h.fresh) @as(usize, hard) else soft)) {",
+  "if (h.col + len >= hard) {"
+ ],
+ [
+  "write-message-cr",
+  "an attached message may hold bare CRs",
+  "compose.zig",
+  "std.mem.indexOfAny(u8, line.text, \"\\r\\x00\")",
+  "std.mem.indexOfAny(u8, line.text, \"\\x00\")"
+ ],
+ [
+  "write-eight-bit",
+  "eight-bit content is not declared",
+  "compose.zig",
+  "if (hasEightBit(body, depth)) try h.structured(\"Content-Transfer-Encoding\", \"8bit\");",
+  ""
+ ],
+ [
+  "write-plain",
+  "a line with a dot goes out as it is",
+  "compose.zig",
+  "if (l.len != 0 and (l[0] == '.' or text.isWsp(l[l.len - 1]))) return false;",
+  ""
+ ]
+]
