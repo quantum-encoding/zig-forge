@@ -11,27 +11,34 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    const test_step = b.step("test", "RFC 8448 traces, negative, property, std client and freestanding checks");
-
-    const unit = b.addTest(.{ .name = "unit", .root_module = b.createModule(.{
+    // Debug big-number arithmetic is some fifty times slower. ReleaseSafe keeps every safety
+    // check, so it is what the tests are built with; Debug compiles sooner, for tools/mutate.py.
+    const Optimize = std.builtin.OptimizeMode;
+    const test_optimize = b.option(Optimize, "test-optimize", "How to build the tests (default ReleaseSafe)") orelse
+        if (optimize == Optimize.Debug) Optimize.ReleaseSafe else optimize;
+    const test_mod = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
-        .optimize = optimize,
-    }) });
+        .optimize = test_optimize,
+    });
+
+    const test_step = b.step("test", "RFC 8448 traces, negative, property, std client and freestanding checks");
+
+    const unit = b.addTest(.{ .name = "unit", .root_module = test_mod });
     test_step.dependOn(&b.addRunArtifact(unit).step);
 
-    // Against the module as a consumer sees it.
-    const suite_mod = b.createModule(.{
-        .root_source_file = b.path("src/tests.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    suite_mod.addImport("zig_tls", mod);
-    for ([_][]const u8{"rfc8448.txt"}) |f| {
-        suite_mod.addAnonymousImport(f, .{ .root_source_file = b.path(b.fmt("testdata/{s}", .{f})) });
+    // Against the module as a consumer sees it. Three programs, so they build side by side.
+    for ([_][]const u8{ "tests", "std_client_test", "fuzz_test" }) |name| {
+        const suite_mod = b.createModule(.{
+            .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})),
+            .target = target,
+            .optimize = test_optimize,
+        });
+        suite_mod.addImport("zig_tls", test_mod);
+        suite_mod.addAnonymousImport("rfc8448.txt", .{ .root_source_file = b.path("testdata/rfc8448.txt") });
+        const suite = b.addTest(.{ .name = name, .root_module = suite_mod });
+        test_step.dependOn(&b.addRunArtifact(suite).step);
     }
-    const suite = b.addTest(.{ .name = "suite", .root_module = suite_mod });
-    test_step.dependOn(&b.addRunArtifact(suite).step);
 
     // The core must not need an operating system.
     const freestanding = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
