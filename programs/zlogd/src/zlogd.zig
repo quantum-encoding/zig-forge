@@ -341,7 +341,7 @@ fn start(c: *Config) !void {
         complain("refusing to run as root: say who to become with --user UID:GID", .{});
         return error.Reported;
     }
-    _ = sys.umask(0o077);
+    _ = sys.umask(0o027);
     sys.catchSignals();
     const d = &daemon;
     d.config = c.*;

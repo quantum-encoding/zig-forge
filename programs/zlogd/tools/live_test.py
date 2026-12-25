@@ -78,6 +78,9 @@ def main(d):
     z = Daemon(d)
     check(z.ok, "starts and reports ready")
 
+    modes = {n: oct(os.stat(f"{d}/{n}").st_mode & 0o777) for n in ("log", "log/0000000000000001.zlog", "log/lock", "dev-log", "output")}
+    check(list(modes.values()) == ["0o750", "0o640", "0o600", "0o666", "0o600"], "file modes: the group reads, nobody else", modes)
+
     # -- identity --
     p = subprocess.Popen(["logger", "-u", path, "-t", "sshd", "--id=1", "-p", "auth.err", "failed login"])
     p.wait()

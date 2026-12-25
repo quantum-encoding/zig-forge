@@ -4,7 +4,7 @@
     python3 -I tools/mutate.py <zig> [mutation-id ...]
 
 Each mutation replaces one exact snippet (it must occur exactly once) in a private copy of this
-directory, so the source tree is never touched and four mutations run at once. A mutation that
+directory, so the source tree is never touched, and two run at once. A mutation that
 does not compile is a fault of the list, not a catch. The test file a mutation names runs first;
 if that stays green the whole suite runs, so "tests red" lists that file's tests only. Prints a Markdown table for MUTATIONS.md;
 exit 1 if any mutation left the suite green or did not compile.
@@ -21,7 +21,7 @@ import tempfile
 import threading
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WORKERS = 4
+WORKERS = 3  # one tree for the first run, two at work
 MUTATIONS = json.load(open(os.path.join(HERE, "tools", "mutations.json"), encoding="utf-8"))
 
 

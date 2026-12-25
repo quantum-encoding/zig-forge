@@ -80,7 +80,7 @@ pub fn bind(path: []const u8, kind: enum { datagram, stream }, mode: linux.mode_
     }
     // Nobody can open it between bind and chmod.
     _ = umask(0o777);
-    defer _ = umask(0o077);
+    defer _ = umask(0o027);
     _ = try check(linux.bind(fd, @ptrCast(&a), @sizeOf(linux.sockaddr.un)));
     if (kind == .stream) _ = try check(linux.listen(fd, 16));
     _ = try check(linux.fchmodat(linux.AT.FDCWD, pathOf(&a), mode));
