@@ -126,6 +126,9 @@ test "semver.org 2.0.0 section 11: the precedence examples" {
     };
     // Section 10: build metadata does not count.
     try testing.expectEqual(.eq, zpkg.version.order(try zpkg.version.parse("1.0.0+20130313144700"), try zpkg.version.parse("1.0.0+exp.sha.5114f85")));
+    // Section 11.4: numbers as numbers, below letters, of any length.
+    for ([_][2][]const u8{ .{ "1.0.0-9", "1.0.0-10" }, .{ "1.0.0-999", "1.0.0-a" }, .{ "1.0.0-7", "1.0.0-99999999999999999999a" }, .{ "1.0.0-A", "1.0.0-a" } }) |c|
+        try testing.expectEqual(.lt, zpkg.version.order(try zpkg.version.parse(c[0]), try zpkg.version.parse(c[1])));
     // Section 2: no leading zeroes, three numbers.
     for ([_][]const u8{ "01.0.0", "1.0", "1", "", "1.0.0-", "1.0.0-a..b", "v1.0.0" }) |bad|
         try testing.expectError(error.InvalidVersion, zpkg.version.parse(bad));

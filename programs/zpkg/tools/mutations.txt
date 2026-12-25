@@ -318,3 +318,35 @@ h.mode != f.mode or
         try p.fs.sync(h);
 --->
 
+=== ext4-links ext4.zig a link is walked through as if it were a directory
+if (parts > 32 or !at.isDir()) return error.NotFound;
+--->
+if (parts > 32) return error.NotFound;
+=== ext4-bounds ext4.zig a block number beyond the disk is used
+                return if (b == 0 or b >= v.blocks) error.Damaged else b;
+--->
+                return b;
+=== ext4-unwritten ext4.zig holes behind an extent are read as its next blocks
+if (into >= count or !written) return null;
+--->
+if (!written) return null;
+=== ext4-whole ext4.zig a file in pieces passes for one in one piece
+            if (try v.blockOf(i, n) != first + n) return error.Damaged;
+--->
+            if (try v.blockOf(i, n) == first) return error.Damaged;
+=== boot-digest boot.zig the kernel's digest is not looked at
+    if (!std.mem.eql(u8, &sha, &k.sha256)) return null;
+--->
+    if (sha.len != k.sha256.len) return null;
+=== boot-uncounted boot.zig a trial starts although the attempt could not be written down
+if (!s.save(io, b.next) and found.status == .trial)
+--->
+if (!s.save(io, b.next) and found.status == .trial and found.tries > 3)
+=== boot-slot boot.zig the loader overwrites the newest state
+        const i = 1 - s.newest;
+--->
+        const i = s.newest;
+=== boot-give-up state.zig a trial without tries is started again
+            return s.giveUp();
+--->
+            return .{ .next = n, .start = s.target };

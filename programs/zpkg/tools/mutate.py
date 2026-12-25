@@ -4,7 +4,7 @@
     python3 -I tools/mutate.py ZIG WORKDIR CONFORMANCE_DIR [mutation-id ...]
 
 Each mutation replaces one snippet, which must occur exactly once, in a copy of the source below
-WORKDIR; the tree itself is not touched. Three run at a time. One that does not compile is a mistake in
+WORKDIR; the tree itself is not touched. One runs at a time (WORKERS). One that does not compile is a mistake in
 the list (tools/mutations.txt), not a catch. CONFORMANCE_DIR is the WORKDIR of an earlier
 tools/tuf-conformance.sh. Prints a Markdown table; exit 1 if any mutant survived or did not compile.
 """
@@ -18,8 +18,8 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The later stages cost more, and only run on a mutant that the earlier ones left alive.
-STAGES = [["test-anchor_tests", "test-client_tests"], "conformance", ["test-power_tests", "test-fuzz"]]
-WORKERS = 3
+STAGES = [["test-anchor_tests", "test-client_tests", "test-boot_tests"], "conformance", ["test-power_tests", "test-fuzz"]]
+WORKERS = int(os.environ.get("WORKERS", "1"))
 
 # What only a repository of many keys and roles can tell: the conformance suite judges these too.
 TUF_FILES = {"tuf.zig", "keys.zig", "json.zig", "time.zig"}
@@ -44,9 +44,8 @@ def main():
     slots = queue.Queue()
     for i in range(WORKERS):
         top = os.path.join(work, f"copy{i}")
-        shutil.rmtree(top, ignore_errors=True)
         for d in ("zpkg", "http_sentinel", "zig_inflate"):
-            shutil.copytree(os.path.join(HERE, "..", d), os.path.join(top, d), ignore=shutil.ignore_patterns(".zig-cache", "zig-out"))
+            shutil.copytree(os.path.join(HERE, "..", d), os.path.join(top, d), ignore=shutil.ignore_patterns(".zig-cache", "zig-out"), dirs_exist_ok=True)
         slots.put(os.path.join(top, "zpkg"))
 
     def one(m):
@@ -57,6 +56,8 @@ def main():
         if source.count(old) != 1:
             return name, file, what, f"INVALID: found {source.count(old)} times", []
         tree = slots.get()
+        # A cache for each copy: they would wait for one another's locks.
+        env = {**os.environ, "ZIG_GLOBAL_CACHE_DIR": os.path.join(tree, "..", "cache"), "PATH": os.path.join(HERE, "tools") + ":" + os.environ["PATH"]}
         try:
             with open(os.path.join(tree, "src", file), "w", encoding="utf-8") as f:
                 f.write(source.replace(old, new))
@@ -65,17 +66,16 @@ def main():
                 if stage == "conformance":
                     if file not in TUF_FILES:
                         continue
-                    p = subprocess.run([zig, "build", "tuf-client", "-j2"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+                    p = subprocess.run([zig, "build", "tuf-client", "-j2"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900, env=env)
                     if p.returncode:
                         return name, file, what, "INVALID: the conformance client does not compile", []
                     p = subprocess.run([f"{conformance}/venv/bin/python", "-m", "pytest", "tuf_conformance", "-q", "-rf", "-p", "no:cacheprovider",
                                         "--entrypoint", os.path.join(tree, "zig-out/bin/tuf-client")],
-                                       cwd=f"{conformance}/suite", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900,
-                                       env={**os.environ, "PATH": os.path.join(HERE, "tools") + ":" + os.environ["PATH"]})
+                                       cwd=f"{conformance}/suite", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900, env=env)
                     out = p.stdout.decode(errors="replace")
                     red = ["conformance: " + f for f in re.findall(r"^FAILED \S*::(\S+)", out, re.M)]
                 else:
-                    p = subprocess.run([zig, "build", *stage, "-j2", "--summary", "all"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+                    p = subprocess.run([zig, "build", *stage, "-j2", "--summary", "all"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900, env=env)
                     out = p.stdout.decode(errors="replace")
                     if re.search(r"\d+ compilation errors", out):
                         return name, file, what, "INVALID: does not compile", []

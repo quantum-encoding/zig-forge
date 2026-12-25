@@ -274,3 +274,57 @@ test "a damaged new kernel is given up at once; rollback drops a waiting or runn
     _ = try w.c.activate();
     try expectNames("base 1.0.0", a, &w.c);
 }
+
+/// A root that needs two root keys, listing and signed by the given ones.
+fn rootOfTwo(a: std.mem.Allocator, key_objects: [2][]const u8, signers: [2]zpkg.repo.Signer) ![]const u8 {
+    var ids: [2][]const u8 = undefined;
+    for (key_objects, &ids) |text, *id|
+        id.* = try a.dupe(u8, &zpkg.json.hexDigest(try zpkg.json.canonical(a, try zpkg.json.parse(a, text))));
+    const one = try std.fmt.allocPrint(a, "{{\"keyids\":[\"{s}\"],\"threshold\":1}}", .{ids[0]}); // zig-lens-ignore: JSON-IN-FMT hex digests only
+    const signed = try std.mem.concat(a, u8, &.{
+        "{\"_type\":\"root\",\"spec_version\":\"1.0.31\",\"version\":1,\"consistent_snapshot\":true,\"expires\":\"2040-01-01T00:00:00Z\",\"keys\":{\"",
+        ids[0],
+        "\":",
+        key_objects[0],
+        ",\"",
+        ids[1],
+        "\":",
+        key_objects[1],
+        "},\"roles\":{\"root\":{\"keyids\":[\"",
+        ids[0],
+        "\",\"",
+        ids[1],
+        "\"],\"threshold\":2},\"timestamp\":",
+        one,
+        ",\"snapshot\":",
+        one,
+        ",\"targets\":",
+        one,
+        "}}",
+    });
+    const message = try zpkg.json.canonical(a, try zpkg.json.parse(a, signed));
+    var sigs: [2][128]u8 = undefined;
+    for (signers, &sigs) |s, *sig| sig.* = std.fmt.bytesToHex((try s.pair.sign(message, null)).toBytes(), .lower);
+    return std.mem.concat(a, u8, &.{ "{\"signed\":", signed, ",\"signatures\":[{\"keyid\":\"", ids[0], "\",\"sig\":\"", &sigs[0], "\"},{\"keyid\":\"", ids[1], "\",\"sig\":\"", &sigs[1], "\"}]}" });
+}
+
+test "one key under two ids does not meet a threshold of two" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const x: zpkg.repo.Signer = try .fromSeed(a, @splat(0xa1));
+    const y: zpkg.repo.Signer = try .fromSeed(a, @splat(0xb2));
+    const head = "{\"keytype\":\"ed25519\",\"scheme\":\"ed25519\",\"keyval\":{\"public\":\"";
+    const x_hex = std.fmt.bytesToHex(x.pair.public_key.toBytes(), .lower);
+    const x_capitals = std.fmt.bytesToHex(x.pair.public_key.toBytes(), .upper);
+    const y_hex = std.fmt.bytesToHex(y.pair.public_key.toBytes(), .lower);
+    const plain = try std.mem.concat(a, u8, &.{ head, &x_hex, "\"}}" });
+
+    const other = try std.mem.concat(a, u8, &.{ head, &y_hex, "\"}}" });
+    _ = try zpkg.tuf.loadRoot(a, try rootOfTwo(a, .{ plain, other }, .{ x, y }), .strict);
+
+    const extra = try std.mem.concat(a, u8, &.{ head, &x_hex, "\"},\"x\":1}" });
+    try testing.expectError(error.Unsigned, zpkg.tuf.loadRoot(a, try rootOfTwo(a, .{ plain, extra }, .{ x, x }), .strict));
+    const capitals = try std.mem.concat(a, u8, &.{ head, &x_capitals, "\"}}" });
+    try testing.expectError(error.Unsigned, zpkg.tuf.loadRoot(a, try rootOfTwo(a, .{ plain, capitals }, .{ x, x }), .strict));
+}

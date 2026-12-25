@@ -18,10 +18,19 @@ pub fn build(b: *std.Build) void {
         // Only the conformance suite uses it: `zig build tuf-client`.
         .{ "tuf-client", "src/tuf_client.zig", false },
     }) |p| {
-        const exe = b.addExecutable(.{ .name = p[0], .root_module = program(b, p[1], core, target, optimize), .use_llvm = true });
+        const exe = b.addExecutable(.{ .name = p[0], .root_module = program(b, p[1], core, target, optimize), .use_llvm = true, .use_lld = if (target.result.os.tag == .linux) true else null });
         const install = b.addInstallArtifact(exe, .{});
         b.step(p[0], b.fmt("Build {s}", .{p[0]})).dependOn(&install.step);
         if (p[2]) b.getInstallStep().dependOn(&install.step);
+    }
+
+    // PID 1 on Zigix: Linux system calls, nothing else.
+    if (target.result.os.tag == .linux) {
+        const m = b.createModule(.{ .root_source_file = b.path("src/init.zig"), .target = target, .optimize = optimize });
+        m.addImport("zpkg", core);
+        const install = b.addInstallArtifact(b.addExecutable(.{ .name = "zpkg-init", .root_module = m, .use_llvm = true, .use_lld = true }), .{});
+        b.step("zpkg-init", "Build zpkg-init").dependOn(&install.step);
+        b.getInstallStep().dependOn(&install.step);
     }
 
     const test_step = b.step("test", "Unit, anchor, power-cut and fuzz-seed tests; freestanding compile check");

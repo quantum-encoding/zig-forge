@@ -10,8 +10,33 @@ pub fn parse(text: []const u8) error{InvalidVersion}!Version {
     return Version.parse(text) catch error.InvalidVersion;
 }
 
+/// Section 11. Not std's: that one panics on an identifier such as "99999999999999999999a".
 pub fn order(a: Version, b: Version) std.math.Order {
-    return Version.order(a, b);
+    for ([_][2]usize{ .{ a.major, b.major }, .{ a.minor, b.minor }, .{ a.patch, b.patch } }) |n|
+        if (n[0] != n[1]) return std.math.order(n[0], n[1]);
+    const x = a.pre orelse return if (b.pre == null) .eq else .gt;
+    const y = b.pre orelse return .lt;
+    var xs = std.mem.splitScalar(u8, x, '.');
+    var ys = std.mem.splitScalar(u8, y, '.');
+    while (true) {
+        const i = xs.next() orelse return if (ys.next() == null) .eq else .lt;
+        const j = ys.next() orelse return .gt;
+        const o = orderIdentifiers(i, j);
+        if (o != .eq) return o;
+    }
+}
+
+fn orderIdentifiers(a: []const u8, b: []const u8) std.math.Order {
+    const a_number = isNumber(a);
+    if (a_number != isNumber(b)) return if (a_number) .lt else .gt;
+    // Numbers have no leading zeroes, so the longer one is the larger.
+    if (a_number and a.len != b.len) return std.math.order(a.len, b.len);
+    return std.mem.order(u8, a, b);
+}
+
+fn isNumber(id: []const u8) bool {
+    for (id) |c| if (!std.ascii.isDigit(c)) return false;
+    return true;
 }
 
 const Op = enum { eq, ge, gt, le, lt };
