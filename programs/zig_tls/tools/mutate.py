@@ -5,11 +5,11 @@
 
 Each mutation replaces one snippet (it must occur exactly once) in a private copy of this
 program under <work-dir>, so the tree is never touched, and runs
-`zig build test -Dtest-optimize=debug` there, one copy at a time ($MUTATE_JOBS for more). A mutation that does not
-compile is reported as invalid, not as caught. Prints a Markdown table for MUTATIONS.md; exits
+`zig build test -Dtest-optimize=debug` there. One tree and one cache serve every mutation, one
+after the other. Only a named failing test counts as caught: a mutation that does not compile,
+or a run that fails for any other reason (a full disk, say), is reported as invalid. Prints a Markdown table for MUTATIONS.md; exits
 1 if any mutation survived or was invalid.
 """
-import concurrent.futures
 import os
 import re
 import shutil
@@ -105,7 +105,7 @@ M = [
 
 def run(zig, work, mutation):
     mid, what, path, find, replace = mutation
-    box = os.path.join(work, mid)
+    box = os.path.join(work, "tree")
     shutil.copytree(HERE, box, ignore=shutil.ignore_patterns(".zig-cache", "zig-out"), dirs_exist_ok=True)
     target = os.path.join(box, path)
     with open(target) as f:
@@ -114,7 +114,7 @@ def run(zig, work, mutation):
         return mid, what, path, "INVALID", "snippet occurs %d times" % text.count(find)
     with open(target, "w") as f:
         f.write(text.replace(find, replace))
-    cmd = [zig, "build", "test", "-j2", "-Dtest-optimize=debug", "--cache-dir", os.path.join(work, "cache-" + mid)]
+    cmd = [zig, "build", "test", "-j2", "-Dtest-optimize=debug", "--cache-dir", os.path.join(work, "cache")]
     try:
         p = subprocess.run(cmd, cwd=box, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
         out, code = p.stdout.decode("utf-8", "replace"), p.returncode
@@ -126,7 +126,9 @@ def run(zig, work, mutation):
     if code == 0:
         return mid, what, path, "SURVIVED", ""
     names = sorted(set(re.findall(r"^error: '\w+?\.test\.(.+?)' (?:failed|leaked|crashed|terminated|logged)", out, re.M)))
-    return mid, what, path, "red", "%d: %s" % (len(names), "; ".join(names)) if names else out.strip()[-200:].replace("\n", " ")
+    if not names:
+        return mid, what, path, "INVALID", "no test failed, but the run did: " + out.strip()[-200:].replace("\n", " ")
+    return mid, what, path, "red", "%d: %s" % (len(names), "; ".join(names))
 
 
 def main():
@@ -135,10 +137,10 @@ def main():
     chosen = [m for m in M if not only or m[0] in only]
     bad = 0
     print("| mutation | file | result | tests red |\n|---|---|---|---|")
-    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("MUTATE_JOBS", "1"))) as pool:
-        for mid, what, path, result, detail in pool.map(lambda m: run(zig, work, m), chosen):
-            bad += result != "red"
-            print("| `%s`: %s | `%s` | %s | %s |" % (mid, what, path, result, detail.replace("|", "\\|")), flush=True)
+    for m in chosen:
+        mid, what, path, result, detail = run(zig, work, m)
+        bad += result != "red"
+        print("| `%s`: %s | `%s` | %s | %s |" % (mid, what, path, result, detail.replace("|", "\\|")), flush=True)
     print("\n%d mutations, %d not caught" % (len(chosen), bad), file=sys.stderr)
     return 1 if bad else 0
 
