@@ -474,7 +474,7 @@ fn gatherArea(c: *Checker, arena: std.mem.Allocator, area: []const u8, out: *std
         const base = name;
         while (names.contains(name)) : (k += 1) {
             var tag: [12]u8 = undefined;
-            const t = std.fmt.bufPrint(&tag, "~{d}", .{k}) catch unreachable;
+            const t = std.fmt.bufPrint(&tag, "~{d}", .{k}) catch return error.Corrupt;
             name = try std.mem.concat(arena, u8, &.{ base[0..@min(base.len, f.max_name - t.len)], t });
         }
         name = try arena.dupe(u8, name);
@@ -833,7 +833,7 @@ const LostFound = struct {
         const buf = try c.gpa.alloc(u8, c.fs.geo.inode_size);
         defer c.gpa.free(buf);
         var name: [32]u8 = undefined;
-        var text = std.fmt.bufPrint(&name, "#{d}", .{ino}) catch unreachable;
+        var text = std.fmt.bufPrint(&name, "#{d}", .{ino}) catch return error.Corrupt;
         var k: u32 = 0;
         while (k < 1000) : (k += 1) {
             const n = try c.fs.readInode(home, buf);
@@ -841,7 +841,7 @@ const LostFound = struct {
                 error.NotFound => break,
                 else => return e,
             };
-            text = std.fmt.bufPrint(&name, "#{d}_{d}", .{ ino, k }) catch unreachable;
+            text = std.fmt.bufPrint(&name, "#{d}_{d}", .{ ino, k }) catch return error.Corrupt;
         }
         addEntry(c, i, .{ .ino = ino, .file_type = file_type, .name = text }) catch |e| switch (e) {
             error.NoSpace => return null,

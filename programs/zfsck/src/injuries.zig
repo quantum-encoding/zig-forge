@@ -169,7 +169,7 @@ const inode_cases = [_]Case{
     .{ .fs = .ext2, .kind = .block_illegal, .injure = struct {
         fn go(l: *Lab) !void {
             const n = try l.inode("/frag");
-            w32(n.blockArea(), 0, 0x7fffffff);
+            w32(n.blockArea(), 0, @intCast(l.fs.geo.blocks_count)); // the first one outside
             try l.fs.writeInode(n);
         }
     }.go },
@@ -398,9 +398,41 @@ const dir_cases = [_]Case{
         fn go(l: *Lab) !void {
             const n = try l.inode("/names");
             const at = try l.block(n, 0);
-            w32(l.data(), 0x2c, std.mem.readInt(u32, l.data()[0x24..0x28], .little)); // same leaf twice
+            // One more entry, for a leaf that already has one: every block is still named.
+            const count = std.mem.readInt(u16, l.data()[0x22..0x24], .little);
+            const at_new = 0x20 + 8 * @as(usize, count);
+            w32(l.data(), at_new, 0xfffffff0);
+            w32(l.data(), at_new + 4, std.mem.readInt(u32, l.data()[0x24..0x28], .little));
+            w16(l.data(), 0x22, count + 1);
             f.sealDx(n.blockSeed(l.fs.seed), l.data(), 0x20);
             try l.fs.writeBlock(at, l.data());
+        }
+    }.go },
+    .{ .fs = .ext4, .kind = .htree_node, .injure = struct {
+        fn go(l: *Lab) !void {
+            const n = try l.inode("/names");
+            const at = try l.block(n, 0);
+            // One entry fewer: its leaf is in the directory but not in the index.
+            w16(l.data(), 0x22, std.mem.readInt(u16, l.data()[0x22..0x24], .little) - 1);
+            f.sealDx(n.blockSeed(l.fs.seed), l.data(), 0x20);
+            try l.fs.writeBlock(at, l.data());
+        }
+    }.go },
+    .{ .fs = .ext4, .kind = .dir_corrupt, .injure = struct {
+        fn go(l: *Lab) !void {
+            const n = try l.inode("/dir");
+            const at = try l.block(n, 0);
+            // Shift the last record by two bytes and make both lengths agree with that, so
+            // that alignment is all that is wrong.
+            const b = l.data();
+            const p = record(b, 0);
+            const len = std.mem.readInt(u16, b[p + 4 ..][0..2], .little);
+            const q = p + len;
+            const last = std.mem.readInt(u16, b[q + 4 ..][0..2], .little);
+            std.mem.copyBackwards(u8, b[q + 2 ..][0..16], b[q..][0..16]);
+            w16(b, p + 4, len + 2);
+            w16(b, q + 2 + 4, last - 2);
+            try l.put(n, at);
         }
     }.go },
     .{ .fs = .ext4, .kind = .htree_root, .injure = struct {

@@ -1,0 +1,60 @@
+# Mutation tests
+
+Each mutation breaks one rule in a copy of the source and runs `zig build quick` (golden
+images and injuries; the random part is left out, so a catch is never luck). Reproduce with:
+
+```sh
+python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR      # from programs/zfsck
+```
+
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 37 mutations,
+37 red.
+
+Three survived at first, and each showed a weak test, not a wrong checker:
+
+- `block-range`: the injury used a block number far outside the filesystem. It now uses the
+  first one outside.
+- `dir-record`: a record of 13 bytes also derails the next record, which another rule
+  reported. The injury now shifts a record so that alignment is the only thing wrong.
+- `htree-twice`: naming one leaf twice left another unnamed, which the count check reported.
+  The injury now adds an entry; `htree-missing` was added for the count check itself.
+
+| mutation | file | result | tests red |
+|---|---|---|---|
+| `crc-seed`: crc32c ignores its seed | `src/crc.zig` | red | 2: images e2fsck calls clean are clean; injuries to groups, the superblock and the journal are named and repaired (bitmap_padding, block_bitmap, block_bitmap_checksum, group_free_blocks, group_free_inodes, group_used_dirs, inode_bitmap, super_free_blocks) |
+| `hash-signed`: names are always hashed as unsigned bytes | `src/hash.zig` | red | 1: directory hashes match debugfs dx_hash |
+| `hash-round`: a half-MD4 rotation is wrong | `src/hash.zig` | red | 2: directory hashes match debugfs dx_hash; images e2fsck calls clean are clean |
+| `overlay-leak`: overlay reads ignore what was written | `src/device.zig` | red | 5: injuries to directories are named and repaired; injuries to extent trees are named and repaired; injuries to groups, the superblock and the journal are named and repaired; injuries to inodes and attributes are named and repaired; overlay: reads see writes, the base does not (bitmap_padding, block_bitmap, block_bitmap_checksum, block_illegal, block_shared, desc_checksum, desc_inode_bitmap, dir_checksum, dir_corrupt, dir_dot_inode, dir_entry_inode, dir_entry_name, dir_entry_second_link, dir_entry_type, dir_entry_uninit, dir_entry_unused, dir_parent, dir_unconnected, extent_checksum, extent_index_start, extent_node, extent_order, extent_range, group_free_blocks, group_free_inodes, group_used_dirs, htree_checksum, htree_node, htree_range, htree_root, inode_bitmap, inode_blocks, inode_checksum, inode_dtime, inode_extra_isize, inode_mode, inode_size, inode_symlink, inode_unattached, journal_flag_clear, journal_inode, journal_super, link_count, super_checksum, super_free_blocks, xattr_block, xattr_block_checksum, xattr_inode, xattr_refcount) |
+| `super-csum`: a wrong superblock checksum is accepted | `src/check.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired (super_checksum) |
+| `desc-csum`: a wrong descriptor checksum is accepted | `src/check.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired (desc_checksum) |
+| `table-range`: tables may lie outside the filesystem | `src/check.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired |
+| `bitmap-bits`: bitmap contents are not compared | `src/check.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired (block_bitmap, inode_bitmap) |
+| `bitmap-csum`: bitmap checksums are not compared | `src/check.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired (block_bitmap_checksum) |
+| `bitmap-tail`: bitmap padding is not compared | `src/check.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired (bitmap_padding) |
+| `group-free`: group free block counts are not compared | `src/check.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired (group_free_blocks) |
+| `group-dirs`: group directory counts are not compared | `src/check.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired (group_used_dirs) |
+| `inode-csum`: a wrong inode checksum is accepted | `src/check_inodes.zig` | red | 1: injuries to inodes and attributes are named and repaired (inode_checksum) |
+| `inode-dtime`: a deletion time on a live inode is accepted | `src/check_inodes.zig` | red | 1: injuries to inodes and attributes are named and repaired (inode_dtime) |
+| `inode-blocks`: block counts are not compared | `src/check_inodes.zig` | red | 1: injuries to inodes and attributes are named and repaired (inode_blocks) |
+| `inode-size`: sizes are not judged | `src/check_inodes.zig` | red | 1: injuries to inodes and attributes are named and repaired (inode_size) |
+| `link-text`: a symlink's length is not compared with its text | `src/check_inodes.zig` | red | 1: injuries to inodes and attributes are named and repaired (inode_symlink) |
+| `block-range`: indirect pointers may leave the filesystem by one | `src/check.zig` | red | 1: injuries to inodes and attributes are named and repaired (block_illegal) |
+| `shared`: blocks claimed twice are not noticed | `src/check.zig` | red | 1: injuries to inodes and attributes are named and repaired (block_shared) |
+| `extent-csum`: extent block checksums are not compared | `src/check_inodes.zig` | red | 1: injuries to extent trees are named and repaired (extent_checksum) |
+| `extent-order`: overlapping extents are accepted | `src/check_inodes.zig` | red | 1: injuries to extent trees are named and repaired (extent_order) |
+| `extent-start`: an index may disagree with its node | `src/check_inodes.zig` | red | 1: injuries to extent trees are named and repaired (extent_index_start) |
+| `extent-entries`: an extent node may claim more entries than fit | `src/format.zig` | red | 1: injuries to extent trees are named and repaired |
+| `xattr-hash`: attribute hashes are not compared | `src/xattr.zig` | red | 1: injuries to inodes and attributes are named and repaired (xattr_block) |
+| `xattr-refs`: attribute block reference counts are not compared | `src/check_inodes.zig` | red | 1: injuries to inodes and attributes are named and repaired (xattr_refcount) |
+| `dir-csum`: directory block checksums are not compared | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (dir_checksum) |
+| `dir-record`: record lengths need not be multiples of 4 | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (dir_corrupt) |
+| `dir-unused`: entries may name unused inodes | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (dir_entry_unused) |
+| `dir-uninit`: an inode hidden by its descriptor is dropped, not found | `src/check_dirs.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired (dir_entry_uninit) |
+| `dir-twice`: a directory may have two parents | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (dir_entry_second_link) |
+| `dir-parent`: '..' is not compared with the parent | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (dir_parent) |
+| `links`: link counts are not compared | `src/check_dirs.zig` | red | 1: injuries to inodes and attributes are named and repaired (link_count) |
+| `htree-range`: names may lie outside their index range | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (htree_range) |
+| `htree-twice`: an index may name a block twice | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (htree_node) |
+| `htree-missing`: a block may be missing from the index | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (htree_node) |
+| `htree-csum`: index checksums are not compared | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (htree_checksum) |
+| `journal-flag`: a dirty journal without the flag is accepted | `src/journal.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired (journal_flag_clear) |

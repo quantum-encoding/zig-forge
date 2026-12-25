@@ -29,6 +29,15 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     }) });
     test_step.dependOn(&b.addRunArtifact(unit).step);
+    // What the mutation runner repeats: everything that names a rule, without the random part.
+    // One program, so that each mutation costs one compile.
+    const quick = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/quick.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zfsck", .module = mod }},
+    }) });
+    b.step("quick", "The golden image and injury tests only").dependOn(&b.addRunArtifact(quick).step);
 
     // Separate programs, so they run at the same time.
     for ([_][]const u8{ "src/tests.zig", "src/injuries.zig" }) |path| {

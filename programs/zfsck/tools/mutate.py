@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Break one rule at a time and record which tests turn red.
+
+    python3 -I tools/mutate.py ZIG WORKDIR [id ...]      # from programs/zfsck
+
+Works on a copy of the program in WORKDIR, so the tree here is never touched. Each mutation
+replaces one snippet that must occur exactly once, runs `zig build quick`, and is restored.
+A mutation that does not compile is a fault of this list, not a catch. Prints rows for
+MUTATIONS.md; exits 1 if a mutation survives or does not compile.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+M = [
+    ("crc-seed", "crc32c ignores its seed", "crc.zig", "    var c = seed;\n    var b = data;", "    var c = ~@as(u32, 0) | seed;\n    var b = data;"),
+    ("hash-signed", "names are always hashed as unsigned bytes", "hash.zig", "        .legacy, .half_md4, .tea => true,", "        .legacy, .half_md4, .tea => false,"),
+    ("hash-round", "a half-MD4 rotation is wrong", "hash.zig", "[4]u5{ 3, 9, 11, 15 }", "[4]u5{ 3, 9, 11, 14 }"),
+    ("overlay-leak", "overlay reads ignore what was written", "device.zig", "        if (o.pieces.count() == 0) return;", "        if (o.pieces.count() != 0) return;"),
+    ("super-csum", "a wrong superblock checksum is accepted", "check.zig", "        if (!sb.checksumOk()) {", "        if (false and !sb.checksumOk()) {"),
+    ("desc-csum", "a wrong descriptor checksum is accepted", "check.zig", "            if (!d.checksumOk(geo, &c.fs.sb, g)) {", "            if (false and !d.checksumOk(geo, &c.fs.sb, g)) {"),
+    ("table-range", "tables may lie outside the filesystem", "check.zig", "            var good = at >= r.lo and at < r.hi and len <= r.hi - at;", "            var good = at >= r.lo;"),
+    ("bitmap-bits", "bitmap contents are not compared", "check.zig", "            const same_bits = sameBits(want, have, n);", "            const same_bits = sameBits(want, want, n) or have.len == 0;"),
+    ("bitmap-csum", "bitmap checksums are not compared", "check.zig", "            if (!csum_ok and same_tail)\n", "            if (false and !csum_ok and same_tail)\n"),
+    ("bitmap-tail", "bitmap padding is not compared", "check.zig", "same_bits and std.mem.eql(u8, want, have);", "same_bits;"),
+    ("group-free", "group free block counts are not compared", "check.zig", "            if (d.freeBlocks() != free) {", "            if (false and d.freeBlocks() != free) {"),
+    ("group-dirs", "group directory counts are not compared", "check.zig", "            if (d.usedDirs() != dirs_in[gi]) {", "            if (false and d.usedDirs() != dirs_in[gi]) {"),
+    ("inode-csum", "a wrong inode checksum is accepted", "check_inodes.zig", "        if (!csum_ok and !o.dirty) {", "        if (false and !csum_ok and !o.dirty) {"),
+    ("inode-dtime", "a deletion time on a live inode is accepted", "check_inodes.zig", "        if (n.get(u32, I.dtime) != 0) {\n            try o.bad(.inode_dtime);", "        if (false and n.get(u32, I.dtime) != 0) {\n            try o.bad(.inode_dtime);"),
+    ("inode-blocks", "block counts are not compared", "check_inodes.zig", "        if (!geo.hurd and n.sectors(geo) != sectors) {", "        if (false and n.sectors(geo) != sectors) {"),
+    ("inode-size", "sizes are not judged", "check_inodes.zig", "        if (!wrong) return;", "        if (wrong or !wrong) return;"),
+    ("link-text", "a symlink's length is not compared with its text", "check_inodes.zig", "        return len < text.len and len == text_len;", "        return len < text.len;"),
+    ("block-range", "indirect pointers may leave the filesystem by one", "check.zig", "blk >= c.fs.geo.first_data_block and blk < c.fs.geo.blocks_count;", "blk >= c.fs.geo.first_data_block and blk <= c.fs.geo.blocks_count;"),
+    ("shared", "blocks claimed twice are not noticed", "check.zig", "        c.any_dup = true;\n        c.dup_budget -|= 1;", "        c.dup_budget -|= 1;"),
+    ("extent-csum", "extent block checksums are not compared", "check_inodes.zig", "            if (geo.metadataCsum() and rd(u32, child, f.extentTail(child))", "            if (false and rd(u32, child, f.extentTail(child))"),
+    ("extent-order", "overlapping extents are accepted", "check_inodes.zig", "                else if (e.lblk < w.next_lblk or e.end() > limit or e.end() > 1 << 32)", "                else if (e.end() > 1 << 32)"),
+    ("extent-start", "an index may disagree with its node", "check_inodes.zig", "            if (rd(u32, child, 12) != x.lblk) {", "            if (false and rd(u32, child, 12) != x.lblk) {"),
+    ("extent-entries", "an extent node may claim more entries than fit", "format.zig", "h.entries > h.max or h.max == 0", "h.max == 0"),
+    ("xattr-hash", "attribute hashes are not compared", "xattr.zig", "        if (a.hash != entryHash(a.name, v, false) and", "        if (false and a.hash != entryHash(a.name, v, false) and"),
+    ("xattr-refs", "attribute block reference counts are not compared", "check_inodes.zig", "if (e.value_ptr.stored != e.value_ptr.seen) try", "if (false and e.value_ptr.stored != e.value_ptr.seen) try"),
+    ("dir-csum", "directory block checksums are not compared", "check_dirs.zig", "        if (!csum_ok and c.log.damage == before) try", "        if (false and !csum_ok and c.log.damage == before) try"),
+    ("dir-record", "record lengths need not be multiples of 4", "check_dirs.zig", "len >= 12 and len % 4 == 0 and len <= area.len - pos", "len >= 12 and len <= area.len - pos"),
+    ("dir-unused", "entries may name unused inodes", "check_dirs.zig", "            return p.drop(e, .dir_entry_unused);\n        };", "            return false;\n        };"),
+    ("dir-uninit", "an inode hidden by its descriptor is dropped, not found", "check_dirs.zig", "            if ((ino - 1) % geo.inodes_per_group >= c.scanLimit(g) and", "            if (false and (ino - 1) % geo.inodes_per_group >= c.scanLimit(g) and"),
+    ("dir-twice", "a directory may have two parents", "check_dirs.zig", "            if (sub.parent != 0) {", "            if (false and sub.parent != 0) {"),
+    ("dir-parent", "'..' is not compared with the parent", "check_dirs.zig", "        if (d.dotdot == d.parent) continue;", "        if (d.dotdot != 0) continue;"),
+    ("links", "link counts are not compared", "check_dirs.zig", "        if (want == info.links) continue;", "        if (want != 0) continue;"),
+    ("htree-range", "names may lie outside their index range", "check_dirs.zig", "            if (h < x.lo or h > x.hi) {", "            if (false and (h < x.lo or h > x.hi)) {"),
+    ("htree-twice", "an index may name a block twice", "check_dirs.zig", "            if (slot.found_existing) return false;", "            if (false and slot.found_existing) return false;"),
+    ("htree-missing", "a block may be missing from the index", "check_dirs.zig", "        if (p.ranges.count() != blocks.len) {", "        if (false and p.ranges.count() != blocks.len) {"),
+    ("htree-csum", "index checksums are not compared", "check_dirs.zig", "            if (!f.dxCsumOk(seed, buf, if (b.lblk == 0) 0x20 else 8)) {", "            if (false and !f.dxCsumOk(seed, buf, if (b.lblk == 0) 0x20 else 8)) {"),
+    ("journal-flag", "a dirty journal without the flag is accepted", "journal.zig", "            try c.report(.{ .kind = .journal_flag_clear });", "            if (false) try c.report(.{ .kind = .journal_flag_clear });"),
+]
+
+
+def main():
+    zig, work, only = os.path.expanduser(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3:]
+    tree = os.path.join(work, "zfsck")
+    for part in ("build.zig", "build.zig.zon", "src"):
+        a, b = os.path.join(HERE, part), os.path.join(tree, part)
+        if os.path.isdir(a):
+            shutil.copytree(a, b, dirs_exist_ok=True)
+        else:
+            os.makedirs(tree, exist_ok=True)
+            shutil.copyfile(a, b)
+    ok = True
+    for ident, what, name, old, new in M:
+        if only and ident not in only:
+            continue
+        path = os.path.join(tree, "src", name)
+        with open(path) as f:
+            text = f.read()
+        if text.count(old) != 1:
+            print(f"| `{ident}`: {what} | `src/{name}` | INVALID | snippet occurs {text.count(old)} times |", flush=True)
+            ok = False
+            continue
+        try:
+            with open(path, "w") as f:
+                f.write(text.replace(old, new))
+            try:
+                p = subprocess.run([zig, "build", "quick", "-j2"], cwd=tree, capture_output=True, text=True, timeout=120)
+                out, code = p.stdout + p.stderr, p.returncode
+            except subprocess.TimeoutExpired:
+                out, code = "", -1
+        finally:
+            with open(path, "w") as f:
+                f.write(text)
+        if re.search(r"\.zig:\d+:\d+: error: ", out):
+            result, tests = "INVALID", "does not compile"
+        elif code == 0:
+            result, tests = "SURVIVED", ""
+        else:
+            names = sorted(set(re.findall(r"error: '[\w.]*?test\.(.*?)' (?:failed|terminated|leaked)", out)))
+            kinds = sorted(set(re.findall(r"^\s*(\w+): (?:NotFound|TestExpected\w+|TestUnexpected\w+)$", out, re.M)))
+            tests = f"{len(names)}: " + "; ".join(names) + (f" ({', '.join(kinds)})" if kinds else "")
+            result = "red" if names else "hung" if code == -1 else "UNCLEAR"
+        ok &= result in ("red", "hung")
+        print(f"| `{ident}`: {what} | `src/{name}` | {result} | {tests} |", flush=True)
+    sys.exit(not ok)
+
+
+main()
