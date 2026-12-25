@@ -27,7 +27,7 @@ GROUPS = {
               "zwho zusers zuptime zpinky zping zclip zcurl",
 }
 DECIDE = {
-    "zsudo": "Security boundary: set-id program that authenticates through PAM. Needs a design decision, not a conversion.",
+    "zsudo": "Rewritten as a strict tool of its own, without PAM. Not shipped until its review is complete.",
     "zsss": "Secret-sharing work with its own tests; leave alone.",
 }
 GAPS = {
