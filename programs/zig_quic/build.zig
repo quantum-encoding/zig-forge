@@ -50,16 +50,21 @@ pub fn build(b: *std.Build) void {
         b.step(b.fmt("test-{s}", .{name}), b.fmt("Only the {s} tests", .{name})).dependOn(&run.step);
     }
 
-    // Peers for interop/run.py.
-    const interop = b.step("interop-peers", "Build the programs interop/run.py runs");
-    const certs = b.createModule(.{ .root_source_file = b.path("src/test_certs.zig") });
-    for ([_][]const u8{"echo"}) |name| {
-        const m = b.createModule(.{ .root_source_file = b.path(b.fmt("interop/{s}.zig", .{name})), .target = target, .optimize = optimize });
+    // `zig build` installs the examples; interop/run.py also needs the echo peer.
+    for ([_][]const u8{ "h3_server", "h3_client" }) |name| {
+        const m = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize });
         m.addImport("zig_quic", mod);
-        m.addImport("test_certs", certs);
-        const exe = b.addExecutable(.{ .name = b.fmt("interop-{s}", .{name}), .root_module = m });
-        interop.dependOn(&b.addInstallArtifact(exe, .{}).step);
+        b.installArtifact(b.addExecutable(.{ .name = name, .root_module = m }));
     }
+    const interop = b.step("interop-peers", "Build the programs interop/run.py runs");
+    const key_log = b.createModule(.{ .root_source_file = b.path("examples/key_log.zig") });
+    key_log.addImport("zig_quic", mod);
+    const m = b.createModule(.{ .root_source_file = b.path("interop/echo.zig"), .target = target, .optimize = optimize });
+    m.addImport("zig_quic", mod);
+    m.addImport("key_log", key_log);
+    m.addAnonymousImport("test_certs", .{ .root_source_file = b.path("src/test_certs.zig") });
+    interop.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "interop-echo", .root_module = m }), .{}).step);
+    interop.dependOn(b.getInstallStep());
 
     const fs_step = freestandingCheck(b);
     test_step.dependOn(fs_step);

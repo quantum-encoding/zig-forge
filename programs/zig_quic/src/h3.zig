@@ -77,6 +77,8 @@ pub const Config = struct {
 
 /// Longest control frame other than unknown ones, which are skipped unread.
 const max_control_frame = 1024;
+/// A DATA frame's type and length at their longest.
+const max_data_header = 1 + 8;
 /// Bytes waiting for the peer to grant flow control on one of our own streams.
 const max_unsent = 256 * 1024;
 /// Unidirectional streams whose type has not arrived yet are few and short-lived.
@@ -96,9 +98,9 @@ pub const Event = union(enum) {
     /// `sendBody` was refused earlier and now has room.
     writable: u64,
     /// The peer's message will never be complete: it was abandoned, or malformed.
-    aborted: struct { id: u64, code: u64 },
+    aborted: Cut,
     /// The peer does not want the rest of ours.
-    stopped: struct { id: u64, code: u64 },
+    stopped: Cut,
     /// The peer will handle no request at or above this ID; retry those elsewhere.
     goaway: u64,
     /// More requests may be opened.
@@ -107,6 +109,7 @@ pub const Event = union(enum) {
     closed: quic.Closed,
 
     pub const Message = struct { id: u64, fields: []const Field };
+    pub const Cut = struct { id: u64, code: u64 };
 };
 
 /// Reads the varint type and length in front of every frame, across any cut.
@@ -629,8 +632,14 @@ pub const Connection = struct {
             if (r.current) |t| {
                 if (t == frame_type.data) {
                     if (r.left > 0) {
-                        r.ev_body = true;
-                        return h.queue(r);
+                        const a = h.q.available(r.id) catch return;
+                        if (a.bytes > 0) {
+                            r.ev_body = true;
+                            return h.queue(r);
+                        }
+                        // The end or a reset in the middle of the frame.
+                        if (a.over) _ = try h.readSome(r, &.{});
+                        return;
                     }
                     r.current = null;
                     continue;
@@ -1001,14 +1010,9 @@ pub const Connection = struct {
         const r = h.requests.get(id) orelse return error.UnknownRequest;
         if (r.send_over or r.fin) return error.Closed;
         if (bytes.len == 0) return 0;
-        const max_header = 1 + 8;
-        const room = h.q.writeRoom(id) catch return error.Closed;
-        if (r.unsent.items.len > 0 or room <= max_header) {
-            // `writeRoom` arranges for an event only when it is 0; ask for more than there is.
-            if (room > 0) h.q.wantRoom(id);
-            return 0;
-        }
-        const n = @min(bytes.len, room - max_header);
+        const room = h.bodyRoom(id);
+        if (room == 0) return 0;
+        const n = @min(bytes.len, room);
         if (n < bytes.len) h.q.wantRoom(id);
         try appendFrameHeader(h.gpa, &r.unsent, frame_type.data, n);
         try h.flushToQuic(r);
@@ -1018,6 +1022,19 @@ pub const Connection = struct {
         };
         std.debug.assert(took == n);
         return n;
+    }
+
+    /// How many bytes `sendBody` would take now. When 0, `writable` follows.
+    pub fn bodyRoom(h: *Connection, id: u64) usize {
+        const r = h.requests.get(id) orelse return 0;
+        if (r.send_over or r.fin) return 0;
+        const room = h.q.writeRoom(id) catch return 0;
+        if (r.unsent.items.len > 0 or room <= max_data_header) {
+            // `writeRoom` arranges for an event only when it is 0; ask for more than there is.
+            if (room > 0) h.q.wantRoom(id);
+            return 0;
+        }
+        return room - max_data_header;
     }
 
     /// End our message.

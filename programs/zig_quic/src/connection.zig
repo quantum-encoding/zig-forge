@@ -2109,6 +2109,17 @@ pub const Connection = struct {
         return .{ .data = n };
     }
 
+    pub const Available = struct { bytes: usize, over: bool };
+
+    /// What `read` has: bytes, and whether the end or a reset is due once they are read.
+    pub fn available(c: *Connection, id: u64) error{UnknownStream}!Available {
+        const s = c.map.get(id) orelse return error.UnknownStream;
+        const r = if (s.recv) |*x| x else return error.UnknownStream;
+        if (r.reset != null) return .{ .bytes = 0, .over = true };
+        const n = r.buf.readable().len;
+        return .{ .bytes = n, .over = r.final != null and r.buf.base + n == r.final.? };
+    }
+
     /// Ask the peer to stop sending; whatever still arrives is thrown away.
     pub fn stopSending(c: *Connection, id: u64, code: u64) StreamError!void {
         const s = c.map.get(id) orelse return error.UnknownStream;

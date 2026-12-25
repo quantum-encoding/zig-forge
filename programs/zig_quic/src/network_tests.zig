@@ -2,4 +2,5 @@
 test {
     _ = @import("connection_test.zig");
     _ = @import("hostile_test.zig");
+    _ = @import("h3_test.zig");
 }

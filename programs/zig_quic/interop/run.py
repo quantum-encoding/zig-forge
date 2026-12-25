@@ -114,7 +114,7 @@ def run(cmd, env=None, seconds=30):
     return p.returncode == 0, text.split("\n")[-1] if text else ""
 
 
-def tshark_fields(pcap, keys, port, fields, display):
+def tshark_fields(pcap, keys, front, port, fields, display):
     cmd = ["tshark", "-r", pcap, "-o", "tls.keylog_file:" + keys, "-d", "udp.port==%d,quic" % port, "-Y", display, "-T", "fields"]
     for f in fields:
         cmd += ["-e", f]
@@ -172,6 +172,51 @@ def main():
             with Server(servers[other](*flags)) as s:
                 check(name, *run(make(s.port, *args)))
 
+        h3_aio = [a.python, "-I", os.path.join(HERE, "aioquic_h3.py")]
+        h3_servers = {
+            "zig_quic": lambda port: [os.path.join(BIN, "h3_server"), port, c["leaf"], c["leaf_key"]],
+            "aioquic": lambda port: h3_aio + ["server", port, c["leaf"], c["leaf_key"]],
+            "quic-go": lambda port: [a.quicgo, "h3-server", port, c["leaf"], c["leaf_key"]],
+        }
+        letters = b"abcdefghijklmnopqrstuvwxyz"
+        body = os.path.join(tmp, "body")
+        with open(body, "wb") as f:
+            f.write(os.urandom(700000))
+
+        def curl(port, path, *more):
+            return ["curl", "-sS", "--http3-only", "--cacert", c["root"], "-m", "20", *more, "https://127.0.0.1:%d%s" % (port, path)]
+
+        def zig_h3(port, path, *more):
+            return [os.path.join(BIN, "h3_client"), c["root"], "localhost", "127.0.0.1", port, path, *more]
+
+        def fetch(cmd, want):
+            p = subprocess.run([str(x) for x in cmd], capture_output=True, timeout=30)
+            if p.returncode != 0 or p.stdout != want:
+                return False, "exit %d, %d bytes, %s" % (p.returncode, len(p.stdout), p.stderr.decode(errors="replace")[-200:])
+            return True, ""
+
+        million = (letters * 40000)[:1000000]
+        posted = open(body, "rb").read()
+        h3_plan = [
+            ("HTTP/3: curl client, zig_quic server: GET 1 MB", "zig_quic", lambda p: fetch(curl(p, "/bytes/1000000"), million)),
+            ("HTTP/3: curl client, zig_quic server: POST 700 kB", "zig_quic", lambda p: fetch(curl(p, "/echo", "--data-binary", "@" + body), posted)),
+            ("HTTP/3: curl client, zig_quic server: HEAD", "zig_quic", lambda p: (lambda r: (r[0] and "content-length: 5" in r[1], r[1]))(run(curl(p, "/bytes/5", "-I", "-w", "%header{content-length}\ncontent-length: %header{content-length}")))),
+            ("HTTP/3: curl client, zig_quic server: 200 requests, 50 at once", "zig_quic", lambda p: fetch(curl(p, "/bytes/[1000-1199]", "-Z", "--parallel-max", "50", "-o", "/dev/null", "-w", "%{http_version}%{http_code} ", "--fail-early"), b"3200 " * 200)),
+            ("HTTP/3: aioquic client, zig_quic server", "zig_quic", lambda p: run(h3_aio + ["client", "127.0.0.1", p, c["root"], 20, 30000])),
+            ("HTTP/3: quic-go client, zig_quic server", "zig_quic", lambda p: run([a.quicgo, "h3-client", "127.0.0.1", p, c["root"], 20, 100000])),
+        ]
+        for other in ("aioquic", "quic-go"):
+            h3_plan += [
+                ("HTTP/3: zig_quic client, %s server: GET 1 MB" % other, other, lambda p: fetch(zig_h3(p, "/bytes/1000000"), million)),
+                ("HTTP/3: zig_quic client, %s server: POST 700 kB" % other, other, lambda p: fetch(zig_h3(p, "/echo", 1, body), posted)),
+                ("HTTP/3: zig_quic client, %s server: 150 requests" % other, other, lambda p: fetch(zig_h3(p, "/bytes/3000", 150), (letters * 200)[:3000])),
+            ]
+        for name, server, go in h3_plan:
+            if a.only not in name:
+                continue
+            with Server(h3_servers[server]) as s:
+                check(name, *go(s.port))
+
         # Our keys and packets, read by Wireshark's own QUIC and TLS code.
         for name, server, client in (
             ("tshark decrypts zig_quic client <-> zig_quic server", "zig_quic", zig_client),
@@ -188,15 +233,16 @@ def main():
                 if not ok:
                     check(name, ok, detail)
                     continue
-                out = tshark_fields(pcap, keys, s.port, ["quic.stream.stream_id", "quic.stream.length", "quic.decryption_failed"], "quic")
-                # Everything the client sent on its three streams, as tshark adds it up.
-                sums = tshark_fields(pcap, keys, s.port, ["quic.stream.stream_id", "quic.stream.length"], "quic.stream && udp.dstport==%d" % s.port)
-                sent = 0
-                for line in sums.splitlines():
-                    ids, lens = (x.split(",") for x in line.split("\t"))
-                    sent += sum(int(n) for n in lens if n)
-                failed = "Failed" in out or "1" in [l.split("\t")[2] for l in out.splitlines() if l.count("\t") >= 2]
-                check(name, sent >= 60000 and not failed, "stream bytes %d, failed %s" % (sent, failed))
+                out = tshark_fields(pcap, keys, tap.port, s.port, ["quic.stream_data", "quic.decryption_failed"], "quic")
+                sent = failed = 0
+                for line in tshark_fields(pcap, keys, tap.port, s.port, ["quic.stream_data"], "udp.dstport==%d" % s.port).splitlines():
+                    sent += sum(len(x) // 2 for x in line.split(",") if x)
+                failed = sum(1 for line in out.splitlines() if line.split("\t")[1:] not in ([""], []))
+                # And that the secrets are what makes it readable.
+                blind = tshark_fields(pcap, os.devnull, tap.port, s.port, ["quic.stream_data"], "quic").strip()
+                if blind:
+                    failed = -1
+                check(name, sent >= 60000 and not failed, "stream bytes %d, not decrypted %d" % (sent, failed))
     print("%d of %d ok" % (sum(results), len(results)))
     sys.exit(0 if results and all(results) else 1)
 

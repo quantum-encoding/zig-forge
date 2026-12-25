@@ -9,23 +9,10 @@
 const std = @import("std");
 const quic = @import("zig_quic");
 const certs = @import("test_certs");
+const KeyLogFile = @import("key_log").KeyLogFile;
 const tls = quic.tls;
 
 const alpn = [_][]const u8{"echo"};
-
-const Log = struct {
-    io: std.Io,
-    file: std.Io.File,
-    pos: u64 = 0,
-
-    fn write(ctx: ?*anyopaque, label: []const u8, random: *const [32]u8, secret: []const u8) void {
-        const log: *Log = @ptrCast(@alignCast(ctx.?));
-        var buf: [300]u8 = undefined;
-        const line = std.fmt.bufPrint(&buf, "{s} {x} {x}\n", .{ label, random, secret }) catch return;
-        log.file.writePositionalAll(log.io, line, log.pos) catch return;
-        log.pos += line.len;
-    }
-};
 
 fn usage() noreturn {
     std.debug.print("usage: echo server <port> [retry] | echo client <ip> <port> <streams> <size> [update]\n", .{});
@@ -39,10 +26,10 @@ pub fn main(init: std.process.Init) !void {
     var reset_key: [32]u8 = undefined;
     tls.system.entropy.fill(&reset_key);
     var config: quic.Config = .{ .entropy = tls.system.entropy, .reset_key = reset_key, .max_datagram = 1400 };
-    var log: Log = undefined;
+    var key_log: KeyLogFile = undefined;
     if (init.environ_map.get("SSLKEYLOGFILE")) |path| {
-        log = .{ .io = init.io, .file = try std.Io.Dir.cwd().createFile(init.io, path, .{ .truncate = true }) };
-        config.key_log = .{ .ctx = &log, .writeFn = Log.write };
+        key_log = try .open(init.io, path);
+        config.key_log = key_log.keyLog();
     }
     if (std.mem.eql(u8, args[1], "server")) {
         return server(init.gpa, &config, try std.fmt.parseInt(u16, args[2], 10), args.len > 3);

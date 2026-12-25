@@ -135,7 +135,7 @@ const Entry = struct {
         return e.bytes[0..e.name_len];
     }
 
-    fn value(e: *const Entry) []const u8 {
+    pub fn value(e: *const Entry) []const u8 {
         return e.bytes[e.name_len..];
     }
 
