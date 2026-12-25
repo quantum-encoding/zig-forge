@@ -1,0 +1,21 @@
+# A host that offers SSH and a web site and is otherwise closed.
+
+set admins = { 192.0.2.0/24, 2001:db8:a::/48 }
+
+skip on lo                      # traffic to itself is not filtered
+
+default in drop
+default out accept
+
+accept in tcp from $admins to port 22 limit 10/minute burst 5 per source label "ssh"
+accept in tcp to port { 80, 443 } label "web"
+accept in icmp type echo-request limit 10/second burst 20
+accept in icmpv6 type echo-request limit 10/second burst 20
+
+# IPv6 does not work without these.
+accept in icmpv6 type neighbour-solicitation
+accept in icmpv6 type neighbour-advertisement
+accept in icmpv6 type router-advertisement
+
+# A DHCP server answers from an address the request was not sent to.
+accept in ipv4 udp from port 67 to port 68 label "dhcp"

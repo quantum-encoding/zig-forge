@@ -35,6 +35,14 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(fs_step);
     b.getInstallStep().dependOn(fs_step);
 
+    const exe = b.addExecutable(.{ .name = "zfw", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    b.installArtifact(exe);
+    test_step.dependOn(&exe.step);
+
     // Development tool: replay a file of kernel verdicts (tools/oracle.py) of any size.
     const replay = b.addExecutable(.{ .name = "replay", .root_module = b.createModule(.{
         .root_source_file = b.path("src/replay_main.zig"),

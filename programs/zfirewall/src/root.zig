@@ -11,6 +11,8 @@ pub const conntrack = @import("conntrack.zig");
 pub const fragments = @import("fragments.zig");
 pub const firewall = @import("firewall.zig");
 
+pub const describe = @import("describe.zig");
+
 pub const Firewall = firewall.Firewall;
 pub const Memory = firewall.Memory;
 pub const Storage = firewall.Storage;
@@ -30,6 +32,7 @@ pub const State = types.State;
 
 test {
     _ = types;
+    _ = @import("pcap.zig");
     _ = @import("lang_test.zig");
     _ = @import("tcp_test.zig");
     _ = @import("firewall_test.zig");

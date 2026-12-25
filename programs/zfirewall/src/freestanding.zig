@@ -9,5 +9,8 @@ comptime {
     _ = &zfw.Firewall.filter;
     _ = &zfw.Firewall.explain;
     _ = &zfw.Firewall.tick;
+    _ = &zfw.describe.writeExplanation;
+    _ = &zfw.describe.writeStatus;
+    _ = &zfw.describe.writeRules;
     _ = &zfw.Memory(.{}).storage;
 }
