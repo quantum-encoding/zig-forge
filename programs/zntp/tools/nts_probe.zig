@@ -24,7 +24,7 @@ pub fn main(init: std.process.Init) !void {
     var out: [zntp.packet.max_datagram]u8 = undefined;
     const datagram = try session.protect(&header, prng.random(), &out);
     var buf: [4096]u8 = undefined;
-    var w = std.Io.File.stdout().writer(init.io, &buf);
+    var w = std.Io.File.stdout().writerStreaming(init.io, &buf);
     try w.interface.print("{x}\n", .{datagram});
     try w.interface.flush();
 }

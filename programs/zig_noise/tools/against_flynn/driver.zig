@@ -45,7 +45,7 @@ pub fn main(init: std.process.Init) !void {
     const ob = try init.gpa.alloc(u8, 1 << 20);
     defer init.gpa.free(ob);
     var rf = Io.File.stdin().reader(init.io, ib);
-    var wf = Io.File.stdout().writer(init.io, ob);
+    var wf = Io.File.stdout().writerStreaming(init.io, ob);
     while (try rf.interface.takeDelimiter('\n')) |line| {
         var it = std.mem.tokenizeScalar(u8, line, ' ');
         const p = std.meta.stringToEnum(noise.Pattern, it.next().?).?;

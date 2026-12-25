@@ -28,7 +28,7 @@ pub fn main(init: std.process.Init) !void {
     var ib: [300000]u8 = undefined;
     var ob: [300000]u8 = undefined;
     var rf = Io.File.stdin().reader(init.io, &ib);
-    var wf = Io.File.stdout().writer(init.io, &ob);
+    var wf = Io.File.stdout().writerStreaming(init.io, &ob);
     const r = &rf.interface;
     const w = &wf.interface;
     prng = .init(1);

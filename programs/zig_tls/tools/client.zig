@@ -62,7 +62,7 @@ pub fn main(init: std.process.Init) !void {
     config.trust = .{ .roots = &roots };
 
     var out_buf: [4096]u8 = undefined;
-    var stdout = std.Io.File.stdout().writer(io, &out_buf);
+    var stdout = std.Io.File.stdout().writerStreaming(io, &out_buf);
     const out = &stdout.interface;
     defer out.flush() catch {};
 

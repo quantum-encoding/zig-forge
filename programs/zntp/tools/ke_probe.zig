@@ -15,7 +15,7 @@ pub fn main(init: std.process.Init) !void {
     _ = args.next();
     const what = args.next() orelse return error.Usage;
     var out: [2048]u8 = undefined;
-    var w = std.Io.File.stdout().writer(init.io, &out);
+    var w = std.Io.File.stdout().writerStreaming(init.io, &out);
     if (std.mem.eql(u8, what, "ke")) {
         const address = try std.Io.net.IpAddress.parse(args.next().?, try std.fmt.parseInt(u16, args.next().?, 10));
         const name = args.next().?;

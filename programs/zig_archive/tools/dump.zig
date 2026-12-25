@@ -6,7 +6,7 @@ const listing = @import("listing");
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     var out_buf: [8192]u8 = undefined;
-    var out = std.Io.File.stdout().writer(io, &out_buf);
+    var out = std.Io.File.stdout().writerStreaming(io, &out_buf);
     const w = &out.interface;
     var args = try init.minimal.args.iterateAllocator(init.gpa);
     defer args.deinit();

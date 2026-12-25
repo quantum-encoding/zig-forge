@@ -26,7 +26,7 @@ const Io = std.Io;
 
 pub fn main(init: std.process.Init) !u8 {
     var out_buffer: [4096]u8 = undefined;
-    var out_file = Io.File.stdout().writer(init.io, &out_buffer);
+    var out_file = Io.File.stdout().writerStreaming(init.io, &out_buffer);
     const out = &out_file.interface;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const Command = enum { up, check, showconf, genkey, pubkey, help };

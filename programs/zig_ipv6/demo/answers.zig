@@ -23,7 +23,7 @@ pub fn main(init: std.process.Init) !void {
     var in_buf: [1 << 16]u8 = undefined;
     var out_buf: [1 << 16]u8 = undefined;
     var in = std.Io.File.stdin().reader(init.io, &in_buf);
-    var out = std.Io.File.stdout().writer(init.io, &out_buf);
+    var out = std.Io.File.stdout().writerStreaming(init.io, &out_buf);
     const w = &out.interface;
     const now = 20_000;
     try start();

@@ -461,7 +461,7 @@ fn clean(text: []const u8) Untrusted {
 
 fn dump(io: Io, v: *const luks.Volume) !void {
     var buf: [4096]u8 = undefined;
-    var fw = Io.File.stdout().writer(io, &buf);
+    var fw = Io.File.stdout().writerStreaming(io, &buf);
     const w = &fw.interface;
     try w.print("LUKS2 header, sequence {d}, {s}\n", .{ v.binary.seqid, switch (v.redundancy) {
         .both => "both copies good",

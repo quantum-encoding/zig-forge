@@ -278,7 +278,7 @@ fn parseArgs(args: anytype) !void {
 
         if (is.f("-is-handshaker-supported")) {
             var buf: [8]u8 = undefined;
-            var w = std.Io.File.stdout().writer(io, &buf);
+            var w = std.Io.File.stdout().writerStreaming(io, &buf);
             try w.interface.writeAll("No\n");
             try w.interface.flush();
             std.process.exit(0);

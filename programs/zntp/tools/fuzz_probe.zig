@@ -17,7 +17,7 @@ pub fn main(init: std.process.Init) !void {
     var in_buf: [512 * 1024]u8 = undefined;
     var out_buf: [4096]u8 = undefined;
     var r = std.Io.File.stdin().reader(init.io, &in_buf);
-    var file = std.Io.File.stdout().writer(init.io, &out_buf);
+    var file = std.Io.File.stdout().writerStreaming(init.io, &out_buf);
     const w = &file.interface;
     while (try r.interface.takeDelimiter('\n')) |line| {
         var words = std.mem.tokenizeScalar(u8, line, ' ');

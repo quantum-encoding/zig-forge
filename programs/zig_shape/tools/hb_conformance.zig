@@ -39,7 +39,7 @@ pub fn main(init: std.process.Init) !void {
         fonts.deinit(gpa);
     }
     var buffer: [4096]u8 = undefined;
-    var out_file = std.Io.File.stdout().writer(io, &buffer);
+    var out_file = std.Io.File.stdout().writerStreaming(io, &buffer);
     const out = &out_file.interface;
 
     var file: []const u8 = "";
