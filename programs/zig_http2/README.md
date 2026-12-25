@@ -17,6 +17,7 @@ Zig 0.17.0 on x86_64 Linux; nothing else has been run. Unaudited.
 |---|---|
 | `Connection` | one connection, client or server, no I/O: `receive(octets)` gives events, `pendingOutput` / `outputSent` the octets to send. Streams, both flow-control windows, SETTINGS, GOAWAY, trailers, 1xx |
 | `Server`, `serve` | whole requests to a handler, responses back; content from memory or from a `Source` read as the peer takes it. `Server` does no I/O; `serve` runs it over a `std.Io.Reader` and `std.Io.Writer` |
+| `serveSecure` | `Server` over a TLS connection with the interface of `programs/zig_tls`, which it takes as a parameter and does not depend on |
 | `Client` | blocking: `fetch`, or `start` and `finish` for several requests at once |
 | `hpack`, `frame`, `fields` | the codec, the frames, and what makes a header list malformed |
 
@@ -41,6 +42,7 @@ defer response.deinit();
 zig build test                                  # everything that needs nothing from outside
 zig build example-server -- 8080                # then: curl --http2-prior-knowledge http://127.0.0.1:8080/
 zig build example-client -- 127.0.0.1 8080 / /trailers
+cd examples/tls && zig build run -- 8443 chain.pem key.pem      # TLS 1.3 and ALPN, through zig_tls
 ```
 
 ## Limits
@@ -67,8 +69,11 @@ checks run on what we send.
 
 ## Not supported
 
-- **TLS.** Bring a TLS stream on which "h2" was negotiated by ALPN. `serve` and `Client` take
-  any reader and writer; this has been run over plain TCP and in memory only, never over TLS.
+- **TLS for the client.** `Client` takes any reader and writer, so a TLS stream on which "h2" was
+  negotiated will do, but none is supplied (`zig_tls` is a server) and it has been run over
+  plain TCP and in memory only.
+- **TLS 1.2.** `serveSecure` has been run with `zig_tls` alone, which speaks TLS 1.3 only, so the
+  cipher rules of RFC 9113 §9.2.2 do not come up and are not checked.
 - The HTTP/1.1 `Upgrade: h2c` way in. Plain TCP works with prior knowledge.
 - Server push: a client switches it off, a server cannot send it.
 - Priorities: RFC 7540's are read and ignored, RFC 9218's are ignored.
@@ -76,7 +81,7 @@ checks run on what we send.
   plain CONNECT.
 - Changing our own SETTINGS after the start.
 - Timeouts. A peer that goes quiet holds `serve` until the reader fails; set them on the socket.
-  The example server has none.
+  The TLS example does; the plain one has none.
 - Handlers that run at the same time, or see a request before all of it has arrived, in
   `Server`. `Connection` has no such limit.
 - Content coding, cookies, redirects, retries, connection pools.
@@ -90,12 +95,19 @@ checks run on what we send.
 | the same, whole checkout | `zig build hpack-suite -- <dir>` | 446 of 446 stories, 47,142 blocks, 548,382 fields |
 | [http2-frame-test-case](https://github.com/http2jp/http2-frame-test-case) `5c67db0d4d68e1fb7d3a241d6e01fc04d981f465` (MIT) | all of it: 12 valid and 22 invalid frames, sha256 of each file in the bundle | 34 of 34, `zig build test` |
 | [python-hpack](https://pypi.org/project/hpack/) 4.2.0, wheel sha256 `858ac0b02280fa582b5080d68db0899c62a80375e0e5413a74970c5e518b6986` | decodes what our encoder wrote for the suite's 32 raw stories, `tools/check_encoder.py` | 3,384 of 3,384 blocks |
-| [h2spec](https://github.com/summerwind/h2spec) 2.6.0, release tarball sha256 `157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318` | `--strict` against the example server | 147 of 147, none skipped |
-| curl 8.24.0 (nghttp2 1.72.0), Node 26.15.1 | `node tools/interop.mjs zig-out/bin <h2spec>`: curl and Node's client to our server, our client to Node's server, a real rapid reset | 20 of 20 checks, h2spec counted as one |
+| [h2spec](https://github.com/summerwind/h2spec) 2.6.0, release tarball sha256 `157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318` | `--strict` against the example servers | plain TCP: 147 of 147; TLS 1.3: 147 of 147; none skipped |
+| curl 8.24.0 (nghttp2 1.72.0, OpenSSL 4.1.1), Node 26.15.1 | curl and Node's client to our server, over plain TCP and over TLS with the certificate verified; ALPN chosen and refused; a real rapid reset; our client to Node's server over plain TCP | 38 of 38 checks |
 
-Tests of our own: 64 in `zig build test` (Debug and ReleaseSafe), among them 300 connections of
+The last two rows are one runner, which counts each h2spec run as a check (40 of 40):
+
+```sh
+zig build -Doptimize=ReleaseSafe && (cd examples/tls && zig build -Doptimize=ReleaseSafe)
+node tools/interop.mjs zig-out/bin <h2spec> examples/tls/zig-out/bin/h2-server
+```
+
+Tests of our own: 65 in `zig build test` (Debug and ReleaseSafe), among them 300 connections of
 echoed requests under random cuts and windows, 40,000 mutated conversations, 200,000 mutated
-header blocks, and the server and client with each allocation failing in turn. 64 mutations,
+header blocks, and the server and client with each allocation failing in turn. 68 mutations,
 all caught ([MUTATIONS.md](MUTATIONS.md)).
 
 `zig build soak -Doptimize=ReleaseSafe -- 20 7` ran 20,872,000 mutated conversations without a

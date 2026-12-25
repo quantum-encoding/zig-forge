@@ -4,7 +4,7 @@
     python3 -I tools/mutate.py <zig> <work dir> [mutation-id ...]
 
 Each mutation replaces one snippet, which must occur exactly once, in a copy of this package
-under <work dir>; the tree itself is never edited. Four copies run at once. The property tests
+under <work dir>; the tree itself is never edited. Two copies run at once. The property tests
 run only when the unit tests stay green. A mutation that does not compile is reported as
 invalid, not as caught. Prints a Markdown table for MUTATIONS.md; exit 1 if any survived or
 was invalid.
@@ -18,11 +18,12 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WORKERS = 4
+WORKERS = 2
 
 H, K, F, C, S, L = ("src/huffman.zig", "src/hpack.zig", "src/fields.zig", "src/connection.zig",
                     "src/server.zig", "src/client.zig")
 FR = "src/frame.zig"
+X = "src/secure.zig"
 # id, what is broken, file, find, replace
 M = [
     ("huff-table", "two symbols of the table swapped ('0' and '1')", H, ".{ .bits = 0x0, .len = 5 }, .{ .bits = 0x1, .len = 5 },", ".{ .bits = 0x1, .len = 5 }, .{ .bits = 0x0, .len = 5 },"),
@@ -89,6 +90,10 @@ M = [
     ("source-close", "a source is not closed when its stream is reset", S, "if (x.response) |r| if (r.source) |s| if (s.closeFn) |close| close(s.context);", ""),
     ("client-limit", "response content is not limited", L, "if (x.body.items.len + d.bytes.len > c.options.max_response_body) {", "if (false) {"),
     ("client-goaway", "requests above GOAWAY's last stream are not marked for retry", L, "if (x.outcome == null and x.id > g.last_stream) x.outcome = error.NotProcessed;", "if (x.id == 0 and g.last_stream == 0) x.outcome = error.NotProcessed;"),
+    ("tls-truncated", "a TLS stream cut without close_notify passes for an end", X, "if (got == 0) return error.Truncated;", "if (got == 0) return server.failure;"),
+    ("tls-alert", "the alert of a failed TLS connection is not sent", X, "flush(tls, transport) catch {}; // the alert; `e` is the error worth reporting", ""),
+    ("tls-close", "close_notify is not sent", X, "            tls.close();\n", ""),
+    ("tls-partial", "octets TLS did not take are lost", X, "try server.outputSent(n);", "std.mem.doNotOptimizeAway(n);\n            try server.outputSent(server.pendingOutput().len);"),
 ]
 
 

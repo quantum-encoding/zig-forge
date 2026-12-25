@@ -2,14 +2,15 @@
 
 Each mutation breaks one rule in a copy of this package and runs `zig build test-unit`, then
 `zig build test-property` if that stayed green. One that does not compile counts as a failure
-of the tool, not as caught. Reproduce with (the work directory holds four copies and their
+of the tool, not as caught. Reproduce with (the work directory holds two copies and their
 caches):
 
 ```sh
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <work dir>
 ```
 
-Recorded 25 Dec 2026 with the patched Zig 0.17.0: 64 mutations, 64 red.
+Recorded 25 Dec 2026 with the patched Zig 0.17.0: 68 mutations, 68 red. The four `tls-` ones came
+with `src/secure.zig` and were run on their own; nothing the other 64 cover changed after them.
 
 The first run had 54 red. Three of the other ten did not compile and were rewritten. Seven
 survived, and each showed a missing test, which was added: `int-cap`, `size-update-limit`,
@@ -81,3 +82,7 @@ survived, and each showed a missing test, which was added: `int-cap`, `size-upda
 | `source-close`: a source is not closed when its stream is reset | `src/server.zig` | red | 2: server: a reset in the middle frees the exchange; server: a source is read to its end, then trailers; a short one resets; both are closed once |
 | `client-limit`: response content is not limited | `src/client.zig` | red | 1: client: how a request can fail |
 | `client-goaway`: requests above GOAWAY's last stream are not marked for retry | `src/client.zig` | red | 1: client: how a request can fail |
+| `tls-truncated`: a TLS stream cut without close_notify passes for an end | `src/secure.zig` | red | 1: serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer |
+| `tls-alert`: the alert of a failed TLS connection is not sent | `src/secure.zig` | red | 1: serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer |
+| `tls-close`: close_notify is not sent | `src/secure.zig` | red | 1: serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer |
+| `tls-partial`: octets TLS did not take are lost | `src/secure.zig` | red | 1: serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer |

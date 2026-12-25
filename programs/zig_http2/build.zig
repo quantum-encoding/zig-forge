@@ -42,6 +42,14 @@ pub fn build(b: *std.Build) void {
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_suite.addPassthruArgs() else if (b.args) |a| run_suite.addArgs(a);
     b.step("hpack-suite", "Run a checkout of http2jp/hpack-test-case: -- <dir>").dependOn(&run_suite.step);
 
+    // Shared with the package in examples/tls.
+    const routes = b.addModule("example-routes", .{
+        .root_source_file = b.path("examples/routes.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    routes.addImport("http2", http2);
+
     for ([_]struct { []const u8, []const u8, []const u8 }{
         .{ "soak", "src/soak.zig", "soak" },
         .{ "h2c-server", "examples/h2c_server.zig", "example-server" },
@@ -53,6 +61,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }) });
         exe.root_module.addImport("http2", http2);
+        exe.root_module.addImport("routes", routes);
         b.installArtifact(exe);
         const run = b.addRunArtifact(exe);
         if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);

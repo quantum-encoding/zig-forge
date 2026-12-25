@@ -1,9 +1,11 @@
 // Both directions against implementations we did not write.
 //
 //     zig build -Doptimize=ReleaseSafe
-//     node tools/interop.mjs zig-out/bin [path to h2spec]
+//     (cd examples/tls && zig build -Doptimize=ReleaseSafe)
+//     node tools/interop.mjs zig-out/bin <h2spec or -> [examples/tls/zig-out/bin/h2-server]
 //
-// Our server: h2spec (strict), curl --http2-prior-knowledge, Node's http2 client.
+// Our server over plain TCP, and with the third argument the same over TLS 1.3 with ALPN:
+// h2spec (strict), curl, Node's http2 client. The certificate is made here with openssl.
 // Our client: Node's http2 server. (curl and Node both sit on nghttp2; h2spec is Go.)
 // Prints one line for each check; exit 1 if any fails.
 
@@ -11,21 +13,23 @@ import http2 from 'node:http2';
 import net from 'node:net';
 import { spawn, execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { writeFileSync, mkdtempSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdtempSync } from 'node:fs';
+import tls from 'node:tls';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const [bin, h2spec] = process.argv.slice(2);
+const [bin, h2spec, tlsServer] = process.argv.slice(2);
+const scratch = mkdtempSync(join(tmpdir(), 'h2interop-'));
 const results = { pass: 0, fail: 0 };
 const check = (name, ok, detail = '') => {
   results[ok ? 'pass' : 'fail']++;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ' ' + detail}`);
 };
 const sha = (b) => createHash('sha256').update(b).digest('hex');
-const run = (cmd, args) => new Promise((resolve) =>
-  execFile(cmd, args, { timeout: 60000, encoding: 'buffer', maxBuffer: 1 << 28 }, (err, stdout, stderr) =>
+const run = (cmd, args, env = {}) => new Promise((resolve) =>
+  execFile(cmd, args, { env: { ...process.env, ...env }, timeout: 120000, encoding: 'buffer', maxBuffer: 1 << 28 }, (err, stdout, stderr) =>
     resolve({ code: err ? err.code ?? 1 : 0, stdout, stderr })));
 const counted = (n) => Buffer.from(Uint8Array.from({ length: n }, (_, i) => i & 255));
 
@@ -38,34 +42,51 @@ async function freePort() {
   return port;
 }
 
-const port = await freePort();
-const server = spawn(join(bin, 'h2c-server'), [String(port)], { stdio: ['ignore', 'ignore', 'pipe'] });
-let log = '';
-server.stderr.on('data', (d) => { log += d; });
-for (let i = 0; i < 100 && !log.includes('listening'); i++) await sleep(50);
-const base = `http://127.0.0.1:${port}`;
+// A running server of ours, and how the others reach it.
+async function start(label, command, args, { scheme = 'http', curl, node = {}, spec = [] }) {
+  const port = await freePort();
+  const child = spawn(command, [String(port), ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let log = '';
+  child.stderr.on('data', (d) => { log += d; });
+  for (let i = 0; i < 200 && !log.includes('listening'); i++) await sleep(50);
+  return { label, child, port, base: `${scheme}://localhost:${port}`, curl, node, spec };
+}
 
-async function curlToOurs() {
-  const curl = (...a) => run('curl', ['-s', '-m', '30', '--http2-prior-knowledge', ...a]);
+const targets = [await start('h2c', join(bin, 'h2c-server'), [], {
+  curl: ['--http2-prior-knowledge', '-4'], node: { family: 4 },
+})];
+if (tlsServer) {
+  const [cert, key] = [join(scratch, 'cert.pem'), join(scratch, 'key.pem')];
+  const made = await run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '2',
+    '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', key, '-out', cert]);
+  if (made.code !== 0) throw new Error(made.stderr.toString());
+  // Verified by curl and Node; h2spec has no way to be given a CA, hence -k.
+  targets.push(await start('tls', tlsServer, [cert, key], {
+    scheme: 'https', curl: ['--http2', '-4', '--cacert', cert], node: { family: 4, ca: readFileSync(cert) }, spec: ['-t', '-k'],
+  }));
+}
+
+async function curlToOurs({ label, base, curl: how }) {
+  const curl = (...a) => run('curl', ['-s', '-m', '60', ...how, ...a]);
   let r = await curl('-w', '%{http_version} %{http_code}', base + '/');
-  check('curl: GET', r.stdout.toString() === 'hello over HTTP/2\n2 200', r.stdout.toString());
+  check(label + ' curl: GET', r.stdout.toString() === 'hello over HTTP/2\n2 200', r.stdout.toString());
   r = await curl('-I', base + '/');
-  check('curl: HEAD', /^HTTP\/2 200/.test(r.stdout) && /content-length: 18/.test(r.stdout), r.stdout.toString());
+  check(label + ' curl: HEAD', /^HTTP\/2 200/.test(r.stdout) && /content-length: 18/.test(r.stdout), r.stdout.toString());
   const body = randomBytes(5_000_000);
-  const file = join(mkdtempSync(join(tmpdir(), 'h2interop-')), 'body');
+  const file = join(scratch, label + '-body');
   writeFileSync(file, body);
   r = await curl('--data-binary', '@' + file, base + '/echo');
-  check('curl: POST of 5 MB echoed', sha(r.stdout) === sha(body), String(r.stdout.length));
+  check(label + ' curl: POST of 5 MB echoed', sha(r.stdout) === sha(body), String(r.stdout.length));
   r = await curl(base + '/bytes/30000000');
-  check('curl: 30 MB streamed', sha(r.stdout) === sha(counted(30_000_000)), String(r.stdout.length));
+  check(label + ' curl: 30 MB streamed', sha(r.stdout) === sha(counted(30_000_000)), String(r.stdout.length));
   r = await curl('--no-buffer', '-D', '-', base + '/trailers');
-  check('curl: trailers', /content\n/.test(r.stdout) && /x-checksum: abc/.test(r.stdout), r.stdout.toString());
+  check(label + ' curl: trailers', /content\n/.test(r.stdout) && /x-checksum: abc/.test(r.stdout), r.stdout.toString());
   r = await curl('-H', 'x-big: ' + 'a'.repeat(20000), base + '/fields');
-  check('curl: 20 kB field', r.stdout.toString().includes('x-big: ' + 'a'.repeat(20000)), String(r.stdout.length));
+  check(label + ' curl: 20 kB field', r.stdout.toString().includes('x-big: ' + 'a'.repeat(20000)), String(r.stdout.length));
   r = await curl('-w', '%{http_code}', '-H', 'x-big: ' + 'a'.repeat(31000), '-H', 'x-more: ' + 'b'.repeat(3000), base + '/');
-  check('curl: header list over the limit is 431', r.stdout.toString() === '431', r.stdout.toString());
+  check(label + ' curl: header list over the limit is 431', r.stdout.toString() === '431', r.stdout.toString());
   r = await curl('--parallel', '--parallel-max', '50', ...Array.from({ length: 200 }, () => base + '/'));
-  check('curl: 200 requests, 50 at a time', r.stdout.toString() === 'hello over HTTP/2\n'.repeat(200), String(r.stdout.length));
+  check(label + ' curl: 200 requests, 50 at a time', r.stdout.toString() === 'hello over HTTP/2\n'.repeat(200), String(r.stdout.length));
 }
 
 function nodeRequest(session, headers, body, trailers) {
@@ -83,24 +104,24 @@ function nodeRequest(session, headers, body, trailers) {
   });
 }
 
-async function nodeToOurs() {
-  const session = http2.connect(base, { settings: { initialWindowSize: 1000, headerTableSize: 0, enablePush: false } });
+async function nodeToOurs({ label, base, node, curl }) {
+  const session = http2.connect(base, { ...node, settings: { initialWindowSize: 1000, headerTableSize: 0, enablePush: false } });
   session.on('error', () => {});
   let r = await nodeRequest(session, { ':path': '/' });
-  check('node client: GET', r.headers[':status'] === 200 && r.body.toString() === 'hello over HTTP/2\n');
+  check(label + ' node client: GET', r.headers[':status'] === 200 && r.body.toString() === 'hello over HTTP/2\n');
   const bodies = Array.from({ length: 50 }, (_, i) => randomBytes(i * 3001));
   const all = await Promise.all(bodies.map((b) => nodeRequest(session, { ':path': '/echo', ':method': 'POST' }, b)));
-  check('node client: 50 echoes at once through 1000-octet windows', all.every((x, i) => x.body.equals(bodies[i])));
+  check(label + ' node client: 50 echoes at once through 1000-octet windows', all.every((x, i) => x.body.equals(bodies[i])));
   r = await nodeRequest(session, { ':path': '/fields', ':method': 'POST' }, 'x', { 'x-t': 'end' });
-  check('node client: request trailers', r.body.toString().includes('trailer x-t: end'), r.body.toString());
+  check(label + ' node client: request trailers', r.body.toString().includes('trailer x-t: end'), r.body.toString());
   r = await nodeRequest(session, { ':path': '/trailers' });
-  check('node client: response trailers', r.trailers?.['x-checksum'] === 'abc');
+  check(label + ' node client: response trailers', r.trailers?.['x-checksum'] === 'abc');
   const rtt = await new Promise((resolve) => session.ping((err, ms) => resolve(err ? null : ms)));
-  check('node client: PING', rtt !== null);
+  check(label + ' node client: PING', rtt !== null);
   session.close();
 
   // CVE-2023-44487: open and cancel until the server has had enough.
-  const attacker = http2.connect(base);
+  const attacker = http2.connect(base, node);
   let goaway = null;
   attacker.on('goaway', (code) => { goaway = code; });
   attacker.on('error', () => {});
@@ -115,19 +136,21 @@ async function nodeToOurs() {
     }
     await sleep(5);
   }
-  check('node client: rapid reset is answered ENHANCE_YOUR_CALM', goaway === http2.constants.NGHTTP2_ENHANCE_YOUR_CALM, String(goaway));
+  check(label + ' node client: rapid reset is answered ENHANCE_YOUR_CALM', goaway === http2.constants.NGHTTP2_ENHANCE_YOUR_CALM, String(goaway));
   attacker.destroy();
-  r = await run('curl', ['-s', '-m', '10', '--http2-prior-knowledge', base + '/']);
-  check('and other connections are served after it', r.stdout.toString() === 'hello over HTTP/2\n');
+  r = await run('curl', ['-s', '-m', '30', ...curl, base + '/']);
+  check(label + ' and other connections are served after it', r.stdout.toString() === 'hello over HTTP/2\n');
 }
 
-async function specToOurs() {
-  if (!h2spec) return console.log('skip h2spec (no path given)');
-  const r = await run(h2spec, ['-h', '127.0.0.1', '-p', String(port), '--strict', '-o', '2']);
+async function specToOurs({ label, port, spec }) {
+  if (!h2spec || h2spec === '-') return console.log('skip h2spec (no path given)');
+  const r = await run(h2spec, ['-h', 'localhost', '-p', String(port), ...spec, '--strict', '-o', '2'],
+    // The released binary is built with Go 1.12, which has TLS 1.3 only when asked.
+    { GODEBUG: 'tls13=1' });
   const text = r.stdout.toString();
   const summary = text.match(/(\d+) tests, (\d+) passed, (\d+) skipped, (\d+) failed/);
   if (summary && summary[4] !== '0') console.log(text.slice(text.indexOf('Failures:')));
-  check(`h2spec --strict: ${summary?.[0]}`, summary && summary[1] === summary[2]);
+  check(`${label} h2spec --strict: ${summary?.[0]}`, summary && summary[1] === summary[2]);
 }
 
 async function oursToNode() {
@@ -173,9 +196,32 @@ async function oursToNode() {
   s.close();
 }
 
+// ALPN, RFC 7301 and RFC 9113 §3.2: "h2" is agreed, and nothing else gets past the handshake.
+async function alpn({ label, port, node }) {
+  const attempt = (ALPNProtocols) => new Promise((resolve) => {
+    const s = tls.connect({ host: 'localhost', servername: 'localhost', port, ALPNProtocols, ...node }, () => {
+      resolve(`${s.getProtocol()} ${s.alpnProtocol}`);
+      s.destroy();
+    });
+    s.on('error', (e) => resolve(e.code));
+  });
+  let got = await attempt(['http/1.1', 'h2']);
+  check(label + ' ALPN: h2 chosen, TLS 1.3', got === 'TLSv1.3 h2', got);
+  for (const offer of [['http/1.1'], undefined]) {
+    got = await attempt(offer);
+    check(`${label} ALPN: refused when the client offers ${offer ?? 'nothing'}`, /ALERT_NO_APPLICATION_PROTOCOL/.test(got), got);
+  }
+}
+
 // Independent of each other, so all at once.
-await Promise.all([specToOurs(), curlToOurs(), nodeToOurs(), oursToNode()]);
-check('our server is still running', server.exitCode === null);
-server.kill();
+await Promise.all([
+  oursToNode(),
+  ...targets.flatMap((t) => [specToOurs(t), curlToOurs(t), nodeToOurs(t)]),
+  ...targets.filter((t) => t.label === 'tls').map(alpn),
+]);
+for (const { label, child } of targets) {
+  check(label + ' our server is still running', child.exitCode === null);
+  child.kill();
+}
 console.log(`${results.pass} passed, ${results.fail} failed`);
 process.exit(results.fail ? 1 : 0);

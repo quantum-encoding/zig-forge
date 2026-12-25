@@ -261,6 +261,141 @@ test "server: every allocation may fail, and nothing leaks" {
     try failEach(session, .{});
 }
 
+// ---- over TLS ----
+
+/// Has the interface serveSecure wants and no cryptography: "ciphertext" is the plaintext. It
+/// takes and gives a few octets at a time, as a full record buffer would make it.
+const FakeTls = struct {
+    in: [64]u8 = undefined,
+    in_len: usize = 0,
+    out: std.ArrayList(u8) = .empty,
+    /// close_notify is an octet that HTTP/2 text here never starts a piece with.
+    ending: bool = false,
+    closed: usize = 0,
+    fail_at: ?usize = null,
+
+    pub fn read(t: *FakeTls, buf: []u8) !usize {
+        const n = @min(buf.len, t.in_len);
+        @memcpy(buf[0..n], t.in[0..n]);
+        std.mem.copyForwards(u8, t.in[0 .. t.in_len - n], t.in[n..t.in_len]);
+        t.in_len -= n;
+        return n;
+    }
+    pub fn write(t: *FakeTls, bytes: []const u8) !usize {
+        const n = @min(bytes.len, 100 - @min(100, t.out.items.len));
+        try t.out.appendSlice(testing.allocator, bytes[0..n]);
+        return n;
+    }
+    pub fn recvBuffer(t: *FakeTls) []u8 {
+        return t.in[t.in_len..];
+    }
+    pub fn received(t: *FakeTls, n: usize) !void {
+        if (t.fail_at) |*left| {
+            if (n >= left.*) {
+                try t.out.appendSlice(testing.allocator, "ALERT");
+                return error.BadRecord;
+            }
+            left.* -= n;
+        }
+        t.in_len += n;
+    }
+    pub fn pendingOutput(t: *const FakeTls) []const u8 {
+        return t.out.items;
+    }
+    pub fn outputSent(t: *FakeTls, n: usize) void {
+        std.debug.assert(n == t.out.items.len);
+        t.out.clearRetainingCapacity();
+    }
+    pub fn peerClosed(t: *const FakeTls) bool {
+        return t.ending and t.in_len == 0;
+    }
+    pub fn close(t: *FakeTls) void {
+        t.closed += 1;
+    }
+};
+
+const FakeSocket = struct {
+    tls: *FakeTls,
+    input: []const u8,
+    /// Whether close_notify follows the input.
+    clean: bool,
+    sent: std.ArrayList(u8) = .empty,
+
+    pub fn recv(s: *FakeSocket, buf: []u8) !usize {
+        const n = @min(buf.len, s.input.len, 33);
+        @memcpy(buf[0..n], s.input[0..n]);
+        s.input = s.input[n..];
+        if (s.input.len == 0 and s.clean) s.tls.ending = true;
+        return n;
+    }
+    pub fn sendAll(s: *FakeSocket, bytes: []const u8) !void {
+        try s.sent.appendSlice(testing.allocator, bytes);
+    }
+};
+
+const Secured = struct {
+    result: anyerror!?http2.ErrorCode,
+    body: usize = 0,
+    goaway: ?http2.ErrorCode = null,
+    closed: usize,
+    tail: [5]u8 = @splat(0),
+};
+
+fn secured(input: []const u8, clean: bool, fail_at: ?usize) !Secured {
+    var app: App = .{};
+    var server: http2.Server = try .init(testing.allocator, .{}, rig.clock, app.handler());
+    defer server.deinit();
+    var tls: FakeTls = .{ .fail_at = fail_at };
+    defer tls.out.deinit(testing.allocator);
+    var socket: FakeSocket = .{ .tls = &tls, .input = input, .clean = clean };
+    defer socket.sent.deinit(testing.allocator);
+    var r: Secured = .{ .result = null, .closed = 0 };
+    if (http2.serveSecure(&server, &tls, &socket)) |failure| {
+        r.result = if (failure) |x| x.code else null;
+    } else |e| r.result = e;
+    r.closed = tls.closed;
+    @memcpy(&r.tail, socket.sent.items[socket.sent.items.len - 5 ..]);
+    var peer: http2.Connection = try .init(testing.allocator, .client, .{}, rig.clock);
+    defer peer.deinit();
+    _ = try peer.open(&.{ f(":method", "GET"), f(":scheme", "https"), f(":path", "/source") }, true);
+    var rest: []const u8 = socket.sent.items;
+    while (rest.len > 0) {
+        const got = try peer.receive(rest);
+        rest = rest[got.consumed..];
+        switch (got.event orelse continue) {
+            .data => |d| r.body += d.bytes.len,
+            .goaway => |g| r.goaway = g.code,
+            else => {},
+        }
+    }
+    return r;
+}
+
+test "serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer" {
+    var peer: http2.Connection = try .init(testing.allocator, .client, .{}, rig.clock);
+    defer peer.deinit();
+    _ = try peer.open(&.{ f(":method", "GET"), f(":scheme", "https"), f(":path", "/source") }, true);
+    const input = peer.pendingOutput();
+
+    const clean = try secured(input, true, null);
+    try testing.expectEqual(null, try clean.result);
+    try testing.expectEqual(40_000, clean.body);
+    try testing.expectEqual(1, clean.closed);
+
+    const cut = try secured(input, false, null);
+    try testing.expectError(error.Truncated, cut.result);
+    try testing.expectEqual(40_000, cut.body);
+
+    const bad = try secured(input[0..60], false, 50);
+    try testing.expectError(error.BadRecord, bad.result);
+    try testing.expectEqualStrings("ALERT", &bad.tail);
+
+    const rude = try secured("GET / HTTP/1.1\r\n\r\n", false, null);
+    try testing.expectEqual(http2.ErrorCode.protocol_error, (try rude.result).?);
+    try testing.expectEqual(http2.ErrorCode.protocol_error, rude.goaway.?);
+    try testing.expectEqual(1, rude.closed);
+}
+
 // ---- client ----
 
 /// What a server sends, prepared in advance; numbers are 1, 3, 5 in the order of the requests.
