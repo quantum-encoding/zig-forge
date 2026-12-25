@@ -1,0 +1,84 @@
+# Mutations
+
+Each row breaks one rule in the source; the tests named turned red. Made by
+
+    python3 -I tools/mutate.py <zig> <scratch dir>
+
+on 25 Dec 2026, with Zig 0.17.0 (patched) on x86_64 Linux. 72 mutations, 72 red. `(hung)`: the
+broken code loops forever, and the run was stopped after 30 seconds. The mutations themselves are
+in `tools/mutations.py`.
+
+| Mutation | File | Result | Tests |
+|---|---|---|---|
+| `mask-holes`: a netmask with holes is taken | `ip4.zig` | red | netmasks and networks; offers that no host could use |
+| `host-loopback`: 127/8 counts as a host's address | `ip4.zig` | red | offers that no host could use; settings: what is unusable is left out, the rest stays |
+| `host-multicast`: multicast counts as a host's address | `ip4.zig` | red | offers that no host could use; settings: what is unusable is left out, the rest stays |
+| `net-broadcast`: a broadcast address can be a host | `ip4.zig` | red | configurations that are refused; netmasks and networks; and 1 more |
+| `name-space`: any printable character is allowed in a name | `text.zig` | red | configurations that are refused; names on the wire: pointers go back only, lengths are bounded; and 2 more |
+| `name-dash`: a label may start with a dash | `text.zig` | red | names: only what can go into resolv.conf, a shell variable or a log |
+| `name-label`: a label may be longer than 63 | `text.zig` | red | names: only what can go into resolv.conf, a shell variable or a log |
+| `name-pointer`: a pointer may go forward | `text.zig` | red | (hung) |
+| `name-wire`: a name may be longer than 255 octets | `text.zig` | red | names on the wire: pointers go back only, lengths are bounded |
+| `name-pointer-v6`: pointers are followed where they are not allowed | `text.zig` | red | names on the wire: pointers go back only, lengths are bounded |
+| `option-bounds`: an option may run past its field | `message.zig` | red | fuzz: a client under invented answers never takes a setting that was not checked; fuzz: a server under invented messages keeps its table and its promises; and 1 more |
+| `option-join`: only the last piece of an option counts | `message.zig` | red | RFC 2131 section 4.1: options, then file, then sname, joined in that order; RFC 3396 section 8: a split option is one value; and 2 more |
+| `option-length`: a fixed-size option may be shorter | `message.zig` | red | options of a fixed size: neither shorter nor longer |
+| `overload-order`: sname is read before file | `message.zig` | red | RFC 2131 section 4.1: options, then file, then sname, joined in that order |
+| `overload-value`: overload 0 is accepted | `message.zig` | red | messages that are refused |
+| `cookie`: the magic cookie is not checked | `message.zig` | red | messages that are refused |
+| `write-pieces`: the space for the pieces' headers is not counted | `message.zig` | red | fuzz: a server under invented messages keeps its table and its promises; options: those asked for, once, in that order; what does not fit is left out |
+| `route-len`: a route's prefix may be longer than 32 | `message.zig` | red | RFC 3442: the examples of destination descriptors, both ways; fuzz: a client under invented answers never takes a setting that was not checked |
+| `route-mask`: bits after a route's prefix stay | `message.zig` | red | RFC 3442: the examples of destination descriptors, both ways |
+| `ip-checksum`: the IP header's checksum is not checked | `frame.zig` | red | fuzz: frames of random octets and every cut of a good one |
+| `udp-checksum`: the UDP checksum is not checked | `frame.zig` | red | fuzz: frames of random octets and every cut of a good one |
+| `udp-length`: the UDP length may go past the packet | `frame.zig` | red | fuzz: a client under invented answers never takes a setting that was not checked; fuzz: frames of random octets and every cut of a good one |
+| `fragment`: fragments are read as whole | `frame.zig` | red | frames: a fragment is not a datagram |
+| `client-xid`: the transaction id is not checked | `client.zig` | red | answers that are not for this exchange, this client or from a listed server |
+| `client-chaddr`: another client's answer is taken | `client.zig` | red | answers that are not for this exchange, this client or from a listed server |
+| `client-id-echo`: an answer with another client identifier is taken | `client.zig` | red | answers that are not for this exchange, this client or from a listed server |
+| `client-servers`: servers not on the list are heard | `client.zig` | red | answers that are not for this exchange, this client or from a listed server |
+| `client-ack-server`: an ack from a server not chosen is taken | `client.zig` | red | answers that are not for this exchange, this client or from a listed server |
+| `client-ack-address`: an ack may bring another address | `client.zig` | red | answers that are not for this exchange, this client or from a listed server |
+| `client-nak-server`: any server can end an exchange | `client.zig` | red | answers that are not for this exchange, this client or from a listed server |
+| `client-nak-renew`: any server can end a lease that is being renewed | `client.zig` | red | while renewing, only the server that gave the lease can end it; while rebinding, any |
+| `client-from`: a lease counts from the ack | `client.zig` | red | a lease counts from the request, and one without end needs no timers |
+| `client-short`: leases may be as short as they like | `client.zig` | red | fuzz: a client under invented answers never takes a setting that was not checked; offers that no host could use |
+| `client-t1`: any T1 is taken | `client.zig` | red | T1 and T2: the server's when they make sense, else a half and seven eighths |
+| `client-t2`: T2 may be before T1 or after the end | `client.zig` | red | T1 and T2: the server's when they make sense, else a half and seven eighths; fuzz: a client under invented answers never takes a setting that was not checked |
+| `client-dns`: name servers are not checked | `client.zig` | red | fuzz: a client under invented answers never takes a setting that was not checked; settings: what is unusable is left out, the rest stays |
+| `client-route-loop`: routes to loopback and half the world are taken | `client.zig` | red | settings: what is unusable is left out, the rest stays |
+| `client-static`: static_routes = false is ignored | `client.zig` | red | static_routes = false leaves only the default route |
+| `client-routes-win`: the router option counts next to classless routes | `client.zig` | red | settings: what is unusable is left out, the rest stays |
+| `client-mtu`: any MTU is taken | `client.zig` | red | settings: what is unusable is left out, the rest stays |
+| `client-backoff`: retries do not slow down | `client.zig` | red | RFC 2131 section 4.1: 4, 8, 16, 32, 64 seconds between tries, give or take one |
+| `client-renew-min`: renewals may be sent all the time | `client.zig` | red | RFC 2131 section 4.4.5: renewing halves the time left, not under a minute |
+| `client-setback`: a refusal starts over at once | `client.zig` | red | refusals: each time it waits longer to start over; sim: an address in use elsewhere is declined, and another one taken after ten seconds |
+| `client-reboot-keep`: an unanswered check gives the running lease up | `client.zig` | red | a running lease outlives an unanswered check after the link came back |
+| `client-conflict-own`: its own ARP packets are conflicts | `client.zig` | red | RFC 5227 section 2.1.1: what is a conflict, and what is not |
+| `client-conflict-probe`: another host's probe is no conflict | `client.zig` | red | RFC 5227 section 2.1.1: what is a conflict, and what is not |
+| `client-anonymous-id`: an anonymous client sends its identifier | `client.zig` | red | sim: an anonymous client sends only what RFC 7844 lists |
+| `client-anonymous-order`: an anonymous client's options keep their order | `client.zig` | red | sim: an anonymous client sends only what RFC 7844 lists |
+| `client-anonymous-routes`: shuffled requests may put the router first | `client.zig` | red | sim: an anonymous client sends only what RFC 7844 lists |
+| `server-mac`: a message may name another's MAC | `server.zig` | red | a client is who sent the frame, and has one individual Ethernet address |
+| `server-relay`: any relay is answered | `server.zig` | red | relays: only those configured; option 82 comes back last; a nak is broadcast |
+| `server-routed`: a routed renewal may have another source | `server.zig` | red | relays: only those configured; option 82 comes back last; a nak is broadcast |
+| `server-durable`: a lease is confirmed though it was not stored | `server.zig` | red | a lease that could not be stored is as it was before; journal: after a write that failed half way, later leases are still found; and 1 more |
+| `server-clock`: a clock behind the journal is believed | `server.zig` | red | power: a clock that was reset neither stops time nor ends leases |
+| `server-reserved`: reserved addresses go to anyone | `server.zig` | red | reservations: by MAC or identifier, and never given to others |
+| `server-steal`: fresh offers are taken back | `server.zig` | red | offers: free again after half a minute, reused after two seconds when all are out |
+| `server-crowded`: the last addresses are leased for long | `server.zig` | red | leases of new clients are short when the pool is nearly full |
+| `server-held`: anyone can release or decline a lease | `server.zig` | red | decline and release: only by the holder, to this server; a quarter of the pool at most |
+| `server-held-server`: messages for another server count | `server.zig` | red | decline and release: only by the holder, to this server; a quarter of the pool at most |
+| `server-decline-cap`: declines can empty the pool | `server.zig` | red | decline and release: only by the holder, to this server; a quarter of the pool at most |
+| `server-inform`: answers go to an address that did not ask | `server.zig` | red | inform: settings without a lease, to the address that asked |
+| `server-nak-relay`: a relayed nak is not broadcast | `server.zig` | red | relays: only those configured; option 82 comes back last; a nak is broadcast |
+| `server-silent`: unknown clients are refused, not ignored | `server.zig` | red | RFC 2131 section 4.3.2: requests in every state |
+| `server-writes`: every renewal is written | `server.zig` | red | renewing again and again writes nothing; a real renewal does |
+| `server-slack`: a lease ends a second early on the server | `server.zig` | red | a lease ends when it was granted to, not a second before |
+| `server-known`: known_only lets old clients in | `server.zig` | red | reservations: by MAC or identifier, and never given to others |
+| `server-size`: answers may be larger than the client takes | `server.zig` | red | options: those asked for, once, in that order; what does not fit is left out |
+| `table-close`: removing leaves later entries unreachable | `table.zig` | red | (hung) |
+| `table-old-key`: a client keeps its older entry's key | `table.zig` | red | table: a client that gets another address leaves the first one without an owner |
+| `journal-crc`: damaged records are read | `journal.zig` | red | journal: one changed octet, anywhere, is noticed |
+| `journal-broken`: after a failed write, more is added behind it | `journal.zig` | red | journal: after a write that failed half way, later leases are still found |
+| `journal-growth`: the file grows forever | `journal.zig` | red | journal: written anew when it has grown, and leases of a changed configuration dropped |

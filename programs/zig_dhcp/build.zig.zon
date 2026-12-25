@@ -1,0 +1,8 @@
+.{
+    .name = .zig_dhcp,
+    .version = "0.1.0",
+    .fingerprint = 0x57b8f6b764d6b19,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tests", "vectors", "README.md" },
+    .dependencies = .{},
+}
