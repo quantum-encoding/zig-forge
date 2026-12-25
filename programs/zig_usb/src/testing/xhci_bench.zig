@@ -49,6 +49,8 @@ pub const Bench = struct {
             const seen = self.model.interrupts;
             const wake = self.host.poll() orelse end;
             calls += 1;
+            // Asking for "now" over and over would be a kernel spinning.
+            if (calls > 10 * ms) @panic("poll never lets go");
             while (self.platform.now < @min(wake, end)) {
                 self.platform.now += 1_000_000;
                 self.model.tick();

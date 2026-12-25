@@ -112,7 +112,8 @@ pub const Host = struct {
     hids: []hid_mod.Hid,
     storages: []storage_mod.Storage,
     root: []Port,
-    root_dirty: std.StaticBitSet(256) = .full,
+    /// Root ports to look at; only bits of ports that exist are ever set.
+    root_dirty: std.StaticBitSet(256) = .empty,
     enumerator: enumeration.Enumerator,
     bus_owner: ?PortRef = null,
     restarts: u8 = 0,
@@ -136,8 +137,11 @@ pub const Host = struct {
         @memset(hids, .{});
         @memset(storages, .{});
         @memset(root, .{});
+        var dirty: std.StaticBitSet(256) = .empty;
+        dirty.setRangeValue(.{ .start = 1, .end = root.len }, true);
         return .{
             .hc = hc,
+            .root_dirty = dirty,
             .platform = plat,
             .gpa = gpa,
             .sink = sink,
@@ -483,7 +487,7 @@ pub const Host = struct {
         for (self.devices, 0..) |*d, i| if (d.state != .free) self.detachDead(@intCast(i));
         self.bus_owner = null;
         self.enumerator.step = .idle;
-        self.root_dirty = .full;
+        self.root_dirty.setRangeValue(.{ .start = 1, .end = self.root.len }, true);
         if (self.restarts <= max_restarts) {
             if (self.hc.restart()) |_| return self.emit(.controller_restarted) else |_| {}
         }

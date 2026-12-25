@@ -91,7 +91,7 @@ never answers delays the others by its timeouts (about 9 s in all).
 |---|---|---|
 | `lsusb` (usbutils 020) decoding 73 devices from linux-hardware.org and 36 recorded by libfprint | `zig build test` | 109 devices, every field |
 | hid-tools decoding the devices of its kernel tests | `zig build test` | 18 descriptors |
-| hid-tools decoding the recordings of bentiss/hid-devices | `zig build recordings` | @RECORDINGS@ |
+| hid-tools decoding the recordings of bentiss/hid-devices | `zig build recordings` | 149 descriptors (136 recordings), 400,446 reports, 6,972,470 values; 26 keys named in remarks. 231 more reports are decoded but not compared: hid-tools misreads their descriptor |
 | QEMU 11.2's devices and controllers, both architectures | `zig build qemu` | @QEMU@ |
 
 `zig build test` runs @TESTS@ tests. Beside the anchors they cover enumeration, hubs five deep, hot
