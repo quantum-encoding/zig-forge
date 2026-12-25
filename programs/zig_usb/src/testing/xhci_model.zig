@@ -352,6 +352,7 @@ pub const Model = struct {
         const dci = t.control >> 16 & 31;
         switch (t.kind()) {
             10 => {
+                if (s.context != 0) self.context(s.context, 0)[3] = 0; // slot state: disabled (§4.6.4)
                 s.* = .{};
                 return 1;
             },
@@ -436,8 +437,8 @@ pub const Model = struct {
     fn ring(self: *Model, slot: usize, target: u32) void {
         if (self.halted) return;
         if (slot == 0) {
+            // Taken up as time passes (`tick`), so that memory given back too early is caught.
             self.command_running = true;
-            if (!self.command_hung) self.runCommands();
             return;
         }
         std.debug.assert(slot <= slot_count and target >= 1 and target < 32);
@@ -453,6 +454,7 @@ pub const Model = struct {
     pub fn tick(self: *Model) void {
         if (self.halted or self.gone) return;
         if (self.command_hung and !self.command_running) self.command_hung = false;
+        if (!self.command_hung) self.runCommands();
         for (self.ports[1..], 1..) |*p, n| if (p.sc & 1 << 4 != 0 and self.platform.now >= p.reset_done_at) {
             p.sc = p.sc & ~@as(u32, 1 << 4) | 2;
             self.portChange(@intCast(n), 1 << 21);
