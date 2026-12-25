@@ -18,7 +18,7 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The later stages cost more, and only run on a mutant that the earlier ones left alive.
-STAGES = [["test-anchor_tests", "test-client_tests"], ["test-power_tests", "test-fuzz"]]
+STAGES = [["test-anchor_tests", "test-client_tests"], "conformance", ["test-power_tests", "test-fuzz"]]
 WORKERS = 3
 
 # What only a repository of many keys and roles can tell: the conformance suite judges these too.
@@ -61,27 +61,32 @@ def main():
             with open(os.path.join(tree, "src", file), "w", encoding="utf-8") as f:
                 f.write(source.replace(old, new))
             red, log = [], ""
-            for steps in STAGES:
-                p = subprocess.run([zig, "build", *steps, "-j2", "--summary", "all"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
-                out = p.stdout.decode(errors="replace")
+            for stage in STAGES:
+                if stage == "conformance":
+                    if file not in TUF_FILES:
+                        continue
+                    p = subprocess.run([zig, "build", "tuf-client", "-j2"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+                    if p.returncode:
+                        return name, file, what, "INVALID: the conformance client does not compile", []
+                    p = subprocess.run([f"{conformance}/venv/bin/python", "-m", "pytest", "tuf_conformance", "-q", "-rf", "-p", "no:cacheprovider",
+                                        "--entrypoint", os.path.join(tree, "zig-out/bin/tuf-client")],
+                                       cwd=f"{conformance}/suite", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900,
+                                       env={**os.environ, "PATH": os.path.join(HERE, "tools") + ":" + os.environ["PATH"]})
+                    out = p.stdout.decode(errors="replace")
+                    red = ["conformance: " + f for f in re.findall(r"^FAILED \S*::(\S+)", out, re.M)]
+                else:
+                    p = subprocess.run([zig, "build", *stage, "-j2", "--summary", "all"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+                    out = p.stdout.decode(errors="replace")
+                    if re.search(r"\d+ compilation errors", out):
+                        return name, file, what, "INVALID: does not compile", []
+                    red = sorted(set(re.findall(r"\w+\.test\.(.+?)' (?:failed|leaked|terminated|crashed|timed)", out)))
+                    if p.returncode and not red:
+                        red = ["(crash)"]
                 log += out
-                if re.search(r"\d+ compilation errors", out):
-                    return name, file, what, "INVALID: does not compile", []
-                red += sorted(set(re.findall(r"\w+\.test\.(.+?)' (?:failed|leaked|terminated|crashed|timed)", out)))
-                if p.returncode:
-                    red = red or ["(crash)"]
+                if red:
                     break
             with open(os.path.join(work, name + ".log"), "w", encoding="utf-8") as f:
                 f.write(log)
-            if not red and file in TUF_FILES:
-                q = subprocess.run([zig, "build", "tuf-client", "-j2"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
-                if q.returncode:
-                    return name, file, what, "INVALID: the conformance client does not compile", []
-                q = subprocess.run([f"{conformance}/venv/bin/python", "-m", "pytest", "tuf_conformance", "-q", "-rf", "--entrypoint", os.path.join(tree, "zig-out/bin/tuf-client")],
-                                   cwd=f"{conformance}/suite", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900,
-                                   env={**os.environ, "PATH": os.path.join(HERE, "tools") + ":" + os.environ["PATH"]})
-                failed = re.findall(r"^FAILED \S*::(\S+)", q.stdout.decode(errors="replace"), re.M)
-                red += ["conformance: " + f for f in failed]
             return name, file, what, "red" if red else "SURVIVED", red
         finally:
             with open(os.path.join(tree, "src", file), "w", encoding="utf-8") as f:

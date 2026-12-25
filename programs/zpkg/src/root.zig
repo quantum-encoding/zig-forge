@@ -14,4 +14,6 @@ pub const resolve = @import("resolve.zig");
 pub const repo = @import("repo.zig");
 pub const slots = @import("slots.zig");
 pub const state = @import("state.zig");
+pub const ext4 = @import("ext4.zig");
+pub const boot = @import("boot.zig");
 pub const client = @import("client.zig");

@@ -30,6 +30,7 @@ pub fn build(b: *std.Build) void {
     for ([_]struct { []const u8, std.builtin.OptimizeMode }{
         .{ "anchor_tests", optimize },
         .{ "client_tests", optimize },
+        .{ "boot_tests", optimize },
         // These replay whole installations thousands of times. ReleaseSafe keeps every check.
         .{ "power_tests", Optimize.ReleaseSafe },
         .{ "fuzz", Optimize.ReleaseSafe },

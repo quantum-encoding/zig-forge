@@ -6,6 +6,10 @@ pub const gnu_tar = @embedFile("vectors/gnu.tar");
 pub const globs = @embedFile("vectors/glob.txt");
 pub const rfc8032 = @embedFile("vectors/rfc8032.txt");
 pub const openssl_root = @embedFile("vectors/openssl-root.json");
+pub const ext4_fs = @embedFile("vectors/ext4.fs");
+pub const ext4_files = @embedFile("vectors/ext4.txt");
+pub const ext2_fs = @embedFile("vectors/ext2.fs");
+pub const ext2_files = @embedFile("vectors/ext2.txt");
 
 /// What tar.Reader alone must say of each; the package reader refuses all of them.
 pub const hostile = [_]Hostile{

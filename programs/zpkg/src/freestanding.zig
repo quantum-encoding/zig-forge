@@ -4,11 +4,11 @@
 const zpkg = @import("zpkg");
 const std = @import("std");
 
-export fn zpkg_check(c: *zpkg.client.Client, u: *zpkg.tuf.Updater, f: *const zpkg.tuf.Fetcher, n: usize) usize {
-    return run(c, u, f, n) catch |e| @intFromError(e);
+export fn zpkg_check(c: *zpkg.client.Client, u: *zpkg.tuf.Updater, f: *const zpkg.tuf.Fetcher, io: *const zpkg.boot.Io, n: usize) usize {
+    return run(c, u, f, io, n) catch |e| @intFromError(e);
 }
 
-fn run(c: *zpkg.client.Client, u: *zpkg.tuf.Updater, f: *const zpkg.tuf.Fetcher, n: usize) !usize {
+fn run(c: *zpkg.client.Client, u: *zpkg.tuf.Updater, f: *const zpkg.tuf.Fetcher, io: *const zpkg.boot.Io, n: usize) !usize {
     switch (n) {
         0 => try c.setUp(""),
         1 => u.* = try c.refresh(f.*),
@@ -27,6 +27,10 @@ fn run(c: *zpkg.client.Client, u: *zpkg.tuf.Updater, f: *const zpkg.tuf.Fetcher,
             const by: zpkg.repo.RoleKeys = .{ .signers = &.{s}, .threshold = 1 };
             const root = try zpkg.repo.root(c.arena, .{ .version = 1, .expires = 1, .root = by, .timestamp = by, .snapshot = by, .targets = by }, &.{});
             return root.len;
+        },
+        13 => return switch (zpkg.boot.choose(io.*)) {
+            .kernel => |k| k.image.len,
+            else => 0,
         },
         else => {},
     }

@@ -286,6 +286,7 @@ def main():
              "pub const Hostile = struct { name: []const u8, reader: []const u8, bytes: []const u8 };\n\n",
              'pub const gnu_tar = @embedFile("vectors/gnu.tar");\n', 'pub const globs = @embedFile("vectors/glob.txt");\n',
              'pub const rfc8032 = @embedFile("vectors/rfc8032.txt");\n', 'pub const openssl_root = @embedFile("vectors/openssl-root.json");\n',
+             *(f'pub const {k}_fs = @embedFile("vectors/{k}.fs");\npub const {k}_files = @embedFile("vectors/{k}.txt");\n' for k in ("ext4", "ext2")),
              "\n/// What tar.Reader alone must say of each; the package reader refuses all of them.\npub const hostile = [_]Hostile{\n"]
     for name, (data, expect) in cases.items():
         write(f"hostile/{name}.tar", data)

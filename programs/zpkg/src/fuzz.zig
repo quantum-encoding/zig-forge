@@ -6,6 +6,7 @@ const std = @import("std");
 const data = @import("testdata");
 const zpkg = @import("root.zig");
 const crashfs = @import("crashfs.zig");
+const boot_tests = @import("boot_tests.zig");
 const Allocator = std.mem.Allocator;
 
 /// Far above what any input here may need: a parser that asks for more is wrong.
@@ -58,7 +59,7 @@ fn noise(a: Allocator, r: std.Random) ![]u8 {
     return out;
 }
 
-const Target = enum { unpack, manifest, root, json, version, slot, state, link, key, date };
+const Target = enum { unpack, manifest, root, json, version, slot, state, link, key, date, disk };
 
 pub fn round(gpa: Allocator, buffer: []u8, seed: u64) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -147,6 +148,32 @@ pub fn round(gpa: Allocator, buffer: []u8, seed: u64) !void {
             const k: zpkg.keys.Key = .{ .id = "x", .scheme = scheme, .public = try mutate(a, r, pem) };
             const sig = try mutate(a, r, "3006020101020101");
             if (k.verify(bounded, "message", sig)) return error.Forged;
+        },
+        .disk => {
+            // Copying the image is what takes time here.
+            if (r.uintLessThan(u8, 8) != 0) return;
+            const ext4 = r.boolean();
+            const files = if (ext4) data.ext4_files else data.ext2_files;
+            var m: boot_tests.Machine = try .init(a, if (ext4) data.ext4_fs else data.ext2_fs);
+            try m.put(0, 1, .{ .status = .trial, .tries = 3, .target = try boot_tests.generation(2, files), .good = try boot_tests.generation(1, files) });
+            // Where metadata is, mostly.
+            for (0..r.uintAtMost(usize, 12)) |_| {
+                const at = if (r.boolean()) 1024 + r.uintLessThan(usize, 400) else r.uintLessThan(usize, 400 << 10);
+                m.image[at] = if (r.boolean()) r.int(u8) else m.image[r.uintLessThan(usize, 400 << 10)];
+            }
+            const v = zpkg.ext4.Volume.open(m.io().disk) catch return;
+            for ([_][]const u8{ "holes", "many/a-file-with-a-name-of-some-length-0190", "zpkg/store/1-base-1.0.0/boot/kernel" }) |path| {
+                const i = v.find(path) catch continue;
+                if (i.size > 1 << 21) continue;
+                v.read(i, 0, try a.alloc(u8, @intCast(i.size))) catch {};
+            }
+            switch (zpkg.boot.choose(m.io())) {
+                .kernel => |k| {
+                    const want = try boot_tests.generation(k.generation, files);
+                    if (!std.mem.eql(u8, &zpkg.json.hexDigest(k.image), &std.fmt.bytesToHex(want.kernel.sha256, .lower))) return error.Forged;
+                },
+                else => {},
+            }
         },
         .date => if (zpkg.time.parse(try mutate(a, r, "2040-02-29T23:59:59Z"))) |t| {
             if (zpkg.time.parse(&zpkg.time.format(t)) != t) return error.Differs;
