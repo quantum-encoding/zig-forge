@@ -285,6 +285,7 @@ pub const Checker = struct {
         const geo = &c.fs.geo;
         if (!sb.checksumOk()) {
             try c.report(.{ .kind = .super_checksum });
+            sb.raw[S.checksum_type] = 1; // crc32c, the only one there is
             c.sb_dirty = true;
         }
         if (sb.get(u32, S.inodes_count) != geo.inodes_count) {

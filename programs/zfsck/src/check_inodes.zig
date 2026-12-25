@@ -274,6 +274,8 @@ const One = struct {
             if (!has_tree and !in_attr) {
                 // Neither a tree nor inline data: if the pointers make sense it is a plain
                 // block map, and what they point to should not be lost.
+                // On a filesystem without both features the flags are garbage, and so is the rest.
+                if (!geo.hasIncompat(f.Incompat.inline_data) or !geo.hasIncompat(f.Incompat.extents)) return .drop;
                 clear(o, IF.inline_data);
                 if (n.isReg() or n.isDir()) for (0..15) |i| {
                     const v = rd(u32, n.blockArea(), 4 * i);
@@ -784,7 +786,8 @@ const Walk = struct {
         const geo = &w.c.fs.geo;
         if (w.n.isLnk()) return 1;
         if (w.is_dir and !geo.hasIncompat(f.Incompat.largedir)) return @as(u64, 1) << (31 - geo.log_block_size);
-        return 1 << 32;
+        // The kernel keeps the last number for itself, and a size could not reach past it.
+        return (1 << 32) - 1;
     }
 
     /// Accept one run of data blocks. False if it had to be dropped.

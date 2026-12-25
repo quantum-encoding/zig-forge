@@ -6,9 +6,11 @@ const zfsck = @import("zfsck");
 const Allocator = std.mem.Allocator;
 
 pub const names = [_][]const u8{ "ext2", "ext3", "ext4", "ext4_plain" };
+/// These have a log to replay first.
+pub const journal_names = [_][]const u8{ "journal_plain", "journal_v1", "journal_v2", "journal_v3" };
 
 /// How the cases ended, to show that a run exercised something.
-pub const Stats = struct { clean: u64 = 0, repaired: u64 = 0, refused: u64 = 0, problems: u64 = 0 };
+pub const Stats = struct { clean: u64 = 0, repaired: u64 = 0, refused: u64 = 0, no_room: u64 = 0, problems: u64 = 0 };
 
 pub fn image(gpa: Allocator, comptime name: []const u8) ![]u8 {
     return inflate(gpa, @embedFile("testdata/" ++ name ++ ".img.gz"));
@@ -63,7 +65,7 @@ pub fn case(gpa: Allocator, stats: *Stats, name: []const u8, clean: []const u8, 
     defer overlay.deinit();
     var log: zfsck.problem.Log = .{ .gpa = gpa };
     defer log.deinit();
-    const res = zfsck.fsck.run(gpa, &overlay, .{ .now = 1_800_000_000, .until_clean = true, .want_lost_found = true }, &log) catch |e| switch (e) {
+    const res = zfsck.fsck.run(gpa, &overlay, .{ .now = 1_800_000_000, .until_clean = true, .want_lost_found = true, .replay = true }, &log) catch |e| switch (e) {
         error.OutOfMemory, error.Restart, error.NotConverging => {
             std.debug.print("{s} seed {d}: {s}\n", .{ name, seed, @errorName(e) });
             return e;
@@ -73,6 +75,11 @@ pub fn case(gpa: Allocator, stats: *Stats, name: []const u8, clean: []const u8, 
             return;
         },
     };
+    if (!res.clean and log.has(.block_shared_unresolved)) {
+        // A full filesystem with shared blocks is left alone, and that is said.
+        stats.no_room += 1;
+        return;
+    }
     if (!res.clean) {
         std.debug.print("{s} seed {d}: not clean after {d} runs; last: ", .{ name, seed, res.runs });
         const items = log.items.items;

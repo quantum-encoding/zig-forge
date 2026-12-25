@@ -262,3 +262,49 @@ test "undo refuses what it does not match" {
     _ = try repair.undo(mem.device(), saved.device(), true);
     try testing.expectEqualSlices(u8, damaged, bytes);
 }
+
+test "a hostile undo store never writes outside the device or crashes" {
+    const bytes = try hostile.image(gpa, "ext2");
+    defer gpa.free(bytes);
+    var mem: zfsck.device.Mem = .{ .bytes = bytes, .read_only = true };
+    var overlay: zfsck.Overlay = .init(gpa, mem.device());
+    defer overlay.deinit();
+    for ([_]u64{ 700, 900 }) |b| try overlay.device().write(b * 1024, "changed");
+    const pieces = try repair.plan(gpa, &overlay);
+    defer gpa.free(pieces);
+    const good = try gpa.alloc(u8, @intCast(repair.storeSize(pieces.len)));
+    defer gpa.free(good);
+    const target = try gpa.dupe(u8, bytes);
+    defer gpa.free(target);
+    var disk: zfsck.device.Mem = .{ .bytes = target };
+    var store: zfsck.device.Mem = .{ .bytes = good };
+    {
+        overlay.base = disk.device();
+        defer overlay.base = mem.device();
+        try repair.apply(&overlay, pieces, store.device());
+    }
+    var prng: std.Random.DefaultPrng = .init(5);
+    const r = prng.random();
+    const bad = try gpa.alloc(u8, good.len);
+    defer gpa.free(bad);
+    var believed: u32 = 0;
+    for (0..3000) |_| {
+        @memcpy(bad, good);
+        // Header fields and record numbers, with the header's own checksum made right again
+        // so that the checks behind it are reached.
+        for (0..r.uintLessThan(usize, 3) + 1) |_| {
+            const at = if (r.boolean()) r.uintLessThan(usize, 40) else 1024 + r.uintLessThan(usize, 3) * 1048 + r.uintLessThan(usize, 24);
+            bad[at] = r.int(u8);
+        }
+        if (r.boolean()) {
+            std.mem.writeInt(u32, bad[32..36], zfsck.crc.crc32c(~@as(u32, 0), bad[1024..]), .little);
+            std.mem.writeInt(u32, bad[36..40], zfsck.crc.crc32c(~@as(u32, 0), bad[0..36]), .little);
+        }
+        const short = bad[0 .. bad.len - if (r.uintLessThan(u8, 4) == 0) r.uintLessThan(usize, bad.len) else 0];
+        var hostile_store: zfsck.device.Mem = .{ .bytes = short, .read_only = true };
+        if (repair.undo(disk.device(), hostile_store.device(), r.boolean())) |_| {
+            believed += 1;
+        } else |_| {}
+    }
+    try testing.expect(believed > 0 and believed < 3000);
+}

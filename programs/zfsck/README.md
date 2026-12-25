@@ -1,7 +1,7 @@
 # zfsck
 
-`zfsck` makes ext2, ext3 and ext4 filesystem images, reads them, and checks them read-only
-with e2fsck's exit codes, in pure Zig.
+`zfsck` makes, reads, checks and repairs ext2, ext3 and ext4 filesystem images, with e2fsck's
+exit codes and an undo file for every repair, in pure Zig.
 
 It is a library (`@import("zfsck")`) and three programs. The core needs no operating system: the
 caller supplies the allocator, the storage (`Device`: read, write, flush at byte offsets) and
@@ -9,13 +9,39 @@ the time. It compiles for `x86_64-freestanding` and `aarch64-freestanding`.
 
 ```sh
 zfsck -n IMAGE            # check; exit 0 clean, 4 errors, 8 cannot check, 16 usage
+zfsck -y IMAGE            # replay the journal and repair; exit 1 when errors were corrected
+zfsck --undo IMAGE.undo IMAGE   # take the repair back, byte for byte
 zfsck -n --replay IMAGE   # judge it as it would be after journal recovery (in memory)
 zfsls -c IMAGE            # list the tree with SHA-256 sums; -x adds attributes
 zfsls IMAGE /path/file    # copy a file out
 ```
 
-**It cannot repair a filesystem yet.** The checker already computes repairs, but only in
-memory, and nothing writes them to an image.
+## Repairing
+
+`zfsck -y` never writes a guess. It repairs a copy-on-write overlay in memory, checks the
+result again until nothing is left to find, and only then touches the image. If it cannot get
+that far it says why, exits 4 or 8, and the image is unchanged.
+
+Then, in this order, each step flushed before the next:
+
+1. the old contents of everything about to change go to an undo file (`IMAGE.undo`, or `-z`),
+   which must not exist yet; there is no option to go without;
+2. the superblock is marked as having errors;
+3. the changes are written;
+4. the repaired superblock is written.
+
+Stopped at any point, the image can be restored with `--undo` or repaired afresh. `--undo`
+checks the undo file and that every sector still holds its old or its repaired contents before
+it writes anything; `-F` skips the second check.
+
+Only regular files are written to, never a block device. An image that a loop device is using
+is refused, mounted or not, and the file is locked meanwhile. Other ways of having an image in
+use (a virtual machine, fuse2fs) cannot be detected: do not repair an image that is in use.
+
+Files are kept wherever there is a choice. Lost ones go to `/lost+found` as `#<inode>`; blocks
+shared by several files are copied for each. Two things are dropped where e2fsck rebuilds
+them: a journal whose inode is damaged (`tune2fs -j` adds a new one) and a damaged resize
+inode, which is only for growing online.
 
 ## Making images
 
@@ -59,13 +85,15 @@ time are bounded by the size of the image.
 - zmkfs: bigalloc, inline data, quotas, encryption, casefolding, meta_bg, the orphan file and
   metadata_csum_seed. Attributes over one block. `-d` reads the host through Linux system
   calls; the library's `mkfs.make` takes a tree from anywhere.
-- Quota usage is not compared with the quota files.
-- Journals: fast commits are not replayed (refused if present); external journals are not read.
-- Replay is covered by no external comparison yet. Without `--replay` the journal is not used,
-  as with `e2fsck -n`.
+- Quota usage is neither checked nor updated (zfsck says so when there are quotas).
+- Fast commits are not replayed: a journal that holds any is refused before anything is
+  written. External journals are not read. `-n` ignores the journal unless `--replay` is given,
+  as e2fsck does.
+- Shared blocks on a full filesystem: e2fsck makes room by deleting a file, zfsck gives up.
+- `-p` (preen), interactive questions, and rebuilding or compacting directories and extent
+  trees that are not damaged.
 - Name hashes of casefolded or encrypted directories are not checked.
 - Refused outright: compression, dirdata, external journal devices, unknown incompatible features.
-- Images only. Block devices have not been tried.
 
 ## Compared with e2fsprogs 1.47.4
 
@@ -81,6 +109,12 @@ Measured 25 Dec 2026. `tools/anchors.py` reruns all of it; it needs mke2fs, e2fs
 
 `e2fsck -fn` also calls empty images of 64 KB, 100 KB, 200 KB, 1, 2, 4 and 8 MB and 1 TB clean.
 No kernel has mounted a zmkfs image in these tests: that needs root.
+
+| `repair`: `zfsck -y` on the same 209 images: afterwards `e2fsck -fn` finds nothing and `--undo` restores the image byte for byte | REPAIRED/209; 3 more that `e2fsck -fy` cannot use either; 9 documented |
+| the files left: names, modes, owners, sizes, contents | SAME/203 as after `e2fsck -fy` |
+| `mend`: random damage to sound images, seeds 1000-1299 and 3000-3299: clean for `e2fsck -fn` after `zfsck -y`, or left alone (4 of them) | 600/600 |
+| `crash`: a random part of a repair's sectors written, over the whole corpus: a second repair is clean for e2fsck, and `--undo` restores the original | CRASH |
+| `journal`: random journals written by debugfs in 7 formats, some with a damaged log: the blocks they name are what `e2fsck -fy` leaves | 70/70 (381 transactions) |
 
 A verdict is clean, damaged or cannot check. The differences are listed with their reasons in
 `KNOWN` in `tools/anchors.py`: eight images where e2fsck reports damage, answers "no" and still
@@ -99,16 +133,21 @@ SHA-256 `fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b`.
 ```sh
 zig build test            # unit, golden images, injuries, a few hostile seeds, freestanding
 zig build fuzz && zig-out/bin/zfsck-fuzz FIRST COUNT
-python3 -I tools/anchors.py matrix|corrupt|mkfs WORKDIR
-python3 -I tools/anchors.py corpus WORKDIR E2FSPROGS_SOURCE
+python3 -I tools/anchors.py matrix|corrupt|mkfs|mend|journal WORKDIR
+python3 -I tools/anchors.py corpus|repair|crash WORKDIR E2FSPROGS_SOURCE
 ```
 
 - `src/testdata`: images made by mke2fs, trees read by debugfs and hashes computed by debugfs
   (`tools/gen_fixtures.py`; versions and sums in `SOURCES`). CRC values are from RFC 3720 and
   the CRC RevEng catalogue.
 - `src/injuries.zig`: one precise injury per rule, which must be named and, in memory, repaired.
+- `src/testdata/journal_*`: journals written by debugfs with the blocks e2fsck leaves.
+- `src/repair_test.zig`: power cuts during repair, where any subset of the sectors written since
+  the last flush may have reached the image and the undo file; at every single write of a small
+  repair, and at random ones over damaged images.
 - `src/mkfs_test.zig`: mkfs in memory over versions, sizes and random options, checked and read
   back by zfsck itself; a regression guard, not an anchor.
 - Hostile input: seeds 1000-1199 and 1400-1599 over four images gave 1600 cases with no crash,
   no change to the image, and every repair in memory ending clean.
+  These ran before repair was finished; FUZZ
 - `MUTATIONS.md`: what breaks when each rule is broken.
