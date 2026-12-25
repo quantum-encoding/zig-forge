@@ -5,6 +5,17 @@
 const std = @import("std");
 const http = std.http;
 
+// Certificates are checked by Zig's standard library, whose release does not check that the one
+// who signed a certificate may do so (ziglang/zig #35877, #37353). Built with that, anyone on the
+// way could pass for a server, so it is refused. `isCa` is the forge's patch's own name: a Zig
+// release with these checks may not have it, so this goes when the forge drops the patch.
+comptime {
+    if (!@hasDecl(std.crypto.Certificate.Parsed, "isCa")) @compileError(
+        "this Zig's standard library lacks certificate checks that financial_engine needs (ziglang/zig #35877, #37353). " ++
+            "Build with the forge's Zig: scripts/patch-zig-0.17.sh installs it, and `zig` on PATH may be another one",
+    );
+}
+
 /// Thread-local HTTP client - safe for concurrent use when each thread has its own instance
 pub const ThreadSafeHttpClient = struct {
     allocator: std.mem.Allocator,
