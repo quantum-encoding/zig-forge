@@ -12,7 +12,7 @@ the key schedule) and `zig_http2` (the Huffman code). A client is set up with a
 `quic.tls.ClientConfig`, a server with a `quic.tls.Config`. Every cryptographic primitive is
 `std.crypto`'s.
 
-Not independently audited yet.
+Audited on 25 Dec 2026: `AUDIT.md` says what was checked, what was not, and for which scope.
 
 ## Using it
 
@@ -42,6 +42,7 @@ four calls. `examples/h3_server.zig` and `examples/h3_client.zig` are complete p
 zig build                         # the example client and server, in zig-out/bin
 zig build test                    # everything below under "Tests"
 zig build test-codec              # only the parsers and vectors; quick to compile
+zig build soak                    # the long-running fuzzer, zig-out/bin/soak
 zig-out/bin/h3_server 4433 cert.pem key.pem
 curl --http3-only --cacert ca.pem https://localhost:4433/bytes/1000000 -o /dev/null
 ```
@@ -56,7 +57,7 @@ macOS code paths compile only; nothing was run there.
   Ed25519 and RSA-PSS (2048, 3072 and 4096 bits), chain, name, dates and key usage. There is no
   switch to turn that off; a program with rules of its own writes them as a `custom` policy.
 - Retry with encrypted, address-bound, expiring tokens; the 3x anti-amplification limit;
-  Version Negotiation; stateless reset both ways.
+  Version Negotiation; stateless reset, sent by servers and recognised by clients.
 - Loss detection, probe timeouts, NewReno, persistent congestion, pacing.
 - Streams with flow control, reset, STOP_SENDING, and stream limits.
 - Connection ID issue and retirement; key update started by either side and forced before the
@@ -76,6 +77,9 @@ macOS code paths compile only; nothing was run there.
 - Datagrams (RFC 9221), server push, extended CONNECT, WebTransport, HTTP/3 priorities.
 - 1-RTT packets that arrive before the handshake completes are dropped, not kept; the sender
   repeats them.
+- `Endpoint` does not recognise a stateless reset from a client: it finds connections by their
+  ID, which a reset does not carry. Such a connection ends by its idle timeout.
+- Of several PATH_CHALLENGE frames that arrive between two calls of `poll`, the last is answered.
 - On an apparent address change the server challenges the new address only, not the old one too
   (RFC 9000 section 9.3.3), and an attacker on the path can cause a detour until validation fails.
 - QPACK never risks blocking a stream: our encoder uses an entry once it is acknowledged.
@@ -95,14 +99,16 @@ Everything a peer can make us remember has a bound:
 | CRYPTO data ahead of TLS | 64 KiB per level; one TLS message at most 64 KiB |
 | Received packet number ranges | 64; older numbers count as received |
 | Peer connection IDs / retirements owed | 4 / 32 |
+| Sent packets remembered that nothing depends on | none once 1024 are waiting for an acknowledgment |
+| Buffer kept by a stream whose bytes were all read | 16 KiB |
 | Connections, and handshakes without Retry | 10 000 and 256 per `Endpoint` |
 | Stateless resets | 200 per second, each smaller than its cause |
-| One HTTP field section | 64 KiB decoded, counted as RFC 9114 section 4.2.2 does |
+| One HTTP field section | 64 KiB decoded, counted as RFC 9114 section 4.2.2 does; its encoded form can take up to four times that while it arrives |
 | QPACK dynamic table / blocked streams | 4096 bytes / 16 |
 
 ## Tests
 
-`zig build test` runs 93 tests:
+`zig build test` runs 142 tests:
 
 | Anchor | Source | Result |
 |---|---|---|
@@ -127,8 +133,18 @@ The rest are our own: whole connections on a virtual network with seeded loss, r
 duplication and corruption (`src/sim.zig`); a peer with valid keys that breaks one rule at a
 time and must be answered with the RFC's error code (`src/hostile_test.zig`,
 `src/h3_test.zig`); each byte of the server's TLS flight changed in turn; allocation failure at
-every point; random bytes at every parser. `MUTATIONS.md` lists 68 checks that were broken on purpose, and
-the tests that noticed.
+every point; random bytes at every parser; one test for each rule nothing else would miss
+(`src/rules_test.zig`), and what must stay bounded over time (`src/audit_test.zig`).
+`MUTATIONS.md` lists the checks that were broken on purpose, and the tests that noticed.
+
+`src/soak.zig` is a second fuzzer, aware of the protocol's structure: it seals frames, HTTP/3
+and QPACK bytes with the real keys, near the edges of what the connection's state allows, or
+lets allocations fail under honest traffic. It checks for leaks, memory, timers that stick and
+the 3x limit. `AUDIT.md` has the length of the runs.
+
+```sh
+zig build soak && zig-out/bin/soak quic 1 60      # also h3 and oom: first seed, seconds
+```
 
 ## Interop
 
@@ -138,12 +154,13 @@ the tests that noticed.
 |---|---|
 | aioquic 1.10.0 | client and server: large and many streams, Retry, key update, new connection ID, NAT rebind, HTTP/3 with dynamic QPACK (ls-qpack) |
 | quic-go 0.67.0 | client and server: large and many streams, Retry, key update, HTTP/3 |
-| curl 8.24.0 (ngtcp2 1.27.0, nghttp3 1.20.0) | client: GET, POST, HEAD, 200 parallel requests |
-| TShark 5.0.1 | decrypts our packets, through a key update, with our key log |
+| curl 8.24.0 (ngtcp2 1.26.0, nghttp3 1.19.0) | client: GET, POST, HEAD, 200 parallel requests |
+| TShark 4.0.17 | decrypts our packets, through a key update, with our key log |
+| h3spec 0.1.15 | client that breaks one rule at a time: 85 of 85 cases answered as the RFCs say, 1 skipped (0-RTT) |
 
 ```sh
 python3 -m venv v && v/bin/pip install aioquic==1.10.0
-(cd interop/quicgo && go mod init quicgo && go get github.com/quic-go/quic-go@v0.67.0 && go build)
+(cd interop/quicgo && go mod init quicgo && go get github.com/quic-go/quic-go@v0.67.0 && go mod tidy && go build)
 zig build interop-peers -Doptimize=ReleaseSafe
 python3 -I interop/run.py --python v/bin/python --quicgo interop/quicgo/quicgo
 ```

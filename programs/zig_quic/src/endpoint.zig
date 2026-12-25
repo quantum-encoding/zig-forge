@@ -31,8 +31,9 @@ pub const Options = struct {
 
 /// Answers waiting for `poll`; more than this at once are dropped, as the network might.
 const max_pending = 64;
-/// Longest answer: a Retry with its token.
-const max_answer = 256;
+/// Longest answer: Version Negotiation with two connection IDs of another version, each of up to
+/// 255 bytes (RFC 8999).
+const max_answer = 1 + 4 + 2 * (1 + 255) + 2 * 4;
 /// Stateless resets per second, against using us as a reflector or in a loop (section 10.3.3).
 const resets_per_second = 200;
 
@@ -203,7 +204,7 @@ pub const Endpoint = struct {
         c.destroy();
     }
 
-    /// The next datagram to send, into `buf` (at least `Config.max_datagram` bytes and 256).
+    /// The next datagram to send, into `buf` (at least `Config.max_datagram` bytes).
     pub fn poll(e: *Endpoint, now: u64, buf: []u8) ?connection.Datagram {
         if (e.answers_len > 0) {
             e.answers_len -= 1;

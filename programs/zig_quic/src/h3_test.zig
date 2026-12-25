@@ -326,6 +326,7 @@ const on_request = [_]Conn{
     .{ .what = "DATA first", .bytes = &.{ 0x00, 1, 'x' }, .code = .frame_unexpected },
     .{ .what = "DATA after trailers", .bytes = good_headers ++ headersFrame(&.{.{ "a", "b" }}) ++ &[_]u8{ 0, 1, 'x' }, .code = .frame_unexpected },
     .{ .what = "a third field section", .bytes = good_headers ++ headersFrame(&.{.{ "a", "b" }}) ++ headersFrame(&.{.{ "a", "b" }}), .code = .frame_unexpected },
+    .{ .what = "HEADERS in a CONNECT tunnel", .bytes = headersFrame(&.{ .{ ":method", "CONNECT" }, .{ ":authority", "a:1" } }) ++ headersFrame(&.{.{ "a", "b" }}), .code = .frame_unexpected },
     .{ .what = "SETTINGS on a request stream", .bytes = &.{ 0x04, 0 }, .code = .frame_unexpected },
     .{ .what = "GOAWAY on a request stream", .bytes = &.{ 0x07, 1, 0 }, .code = .frame_unexpected },
     .{ .what = "PUSH_PROMISE from a client", .bytes = &.{ 0x05, 1, 0 }, .code = .frame_unexpected },

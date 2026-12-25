@@ -341,8 +341,10 @@ pub const Connection = struct {
                     if (s.id == id) return h.flushOwn(s);
                 }
                 const r = h.requests.get(id) orelse return;
+                // With the end sent, `r` may be gone.
+                const more = !r.fin;
                 try h.flushRequest(r);
-                if (r.unsent.items.len == 0 and !r.fin) {
+                if (more and r.unsent.items.len == 0) {
                     r.ev_writable = true;
                     try h.queue(r);
                 }
@@ -604,6 +606,7 @@ pub const Connection = struct {
             const code = @backingInt(Code.request_rejected);
             h.q.stopSending(id, code) catch {};
             h.q.resetStream(id, code) catch {};
+            try h.cancelSections(id);
             return null;
         };
         // Finished requests are not remembered; the QUIC layer reports nothing for them.
@@ -695,7 +698,7 @@ pub const Connection = struct {
                 r.checker.onData(len) catch return h.reject(r, .message_error);
             },
             frame_type.headers => {
-                if (r.stage == .trailers_done) return error.FrameUnexpected;
+                if (r.stage == .trailers_done or r.checker.tunnel) return error.FrameUnexpected;
                 // Encoded much longer than any allowed decoded form can need.
                 if (len > 4 * h.config.max_field_section) return h.reject(r, .excessive_load);
                 r.section.clearRetainingCapacity();
@@ -716,11 +719,7 @@ pub const Connection = struct {
     fn onSection(h: *Connection, r: *Request) Fail!void {
         std.debug.assert(r.fields.fields.items.len == 0);
         const result = h.decoder.decode(r.id, r.section.items, &r.fields) catch |e| switch (e) {
-            error.SectionTooLarge => {
-                try h.decoder.cancelStream(r.id);
-                try h.flushQpack();
-                return h.reject(r, .excessive_load);
-            },
+            error.SectionTooLarge => return h.reject(r, .excessive_load),
             else => |other| return other,
         };
         if (result == .blocked) {
@@ -796,9 +795,8 @@ pub const Connection = struct {
         if (r.blocked) {
             r.blocked = false;
             h.blocked -= 1;
-            try h.decoder.cancelStream(r.id);
-            try h.flushQpack();
         }
+        if (!r.recv_over) try h.cancelSections(r.id);
         r.recv_over = true;
         r.stage = .over;
         r.ev_headers = false;
@@ -807,6 +805,13 @@ pub const Connection = struct {
         r.ev_finished = false;
         r.fields.deinit(h.gpa);
         r.section.clearRetainingCapacity();
+    }
+
+    /// RFC 9204 section 2.2.2.2: field sections of this stream may never be decoded, so the
+    /// peer's encoder must not wait for word of them.
+    fn cancelSections(h: *Connection, id: u64) Fail!void {
+        try h.decoder.cancelStream(id);
+        try h.flushQpack();
     }
 
     // ---- output ----
@@ -898,6 +903,8 @@ pub const Connection = struct {
     pub fn readBody(h: *Connection, id: u64, out: []u8) error{UnknownRequest}!usize {
         h.releaseLent();
         const r = h.requests.get(id) orelse return error.UnknownRequest;
+        // What failed may have left this request's state half changed.
+        if (h.failed) return 0;
         return h.readBodyInner(r, out) catch |e| {
             h.fail(e);
             return 0;
@@ -939,7 +946,8 @@ pub const Connection = struct {
             error.OutOfMemory => return error.OutOfMemory,
             error.NotConnected => return error.Closed,
         };
-        const r = h.newRequest(id, .initResponse(head)) catch return error.OutOfMemory;
+        const r = h.newRequest(id, .initResponse(head)) catch return h.sendFailed(error.OutOfMemory);
+        r.sent_headers = true;
         try h.sendSection(r, fields, end);
         return id;
     }
@@ -953,8 +961,9 @@ pub const Connection = struct {
         const status = message.checkResponse(fields) catch return error.InvalidMessage;
         if (status < 200 and end) return error.InvalidMessage;
         try h.checkSize(fields);
-        r.sent_headers = status >= 200;
         try h.sendSection(r, fields, end);
+        // With the end sent, `r` may be gone; then nothing more can be sent either.
+        if (!end) r.sent_headers = status >= 200;
     }
 
     /// Send trailers, which end the message.
@@ -962,6 +971,7 @@ pub const Connection = struct {
         h.releaseLent();
         const r = h.requests.get(id) orelse return error.UnknownRequest;
         if (r.send_over or r.fin) return error.Closed;
+        if (!r.sent_headers) return error.InvalidMessage;
         message.checkTrailers(fields) catch return error.InvalidMessage;
         try h.checkSize(fields);
         try h.sendSection(r, fields, true);
@@ -973,7 +983,18 @@ pub const Connection = struct {
         if (total > h.peer_max_section) return error.FieldsTooLarge;
     }
 
+    /// Running out of memory part of the way closes the connection: the peer would read what
+    /// was left out as something else.
     fn sendSection(h: *Connection, r: *Request, fields: []const Field, end: bool) SendError!void {
+        return h.sendSectionInner(r, fields, end) catch |e| h.sendFailed(e);
+    }
+
+    fn sendFailed(h: *Connection, e: SendError) SendError {
+        if (e == error.OutOfMemory) h.fail(error.OutOfMemory);
+        return e;
+    }
+
+    fn sendSectionInner(h: *Connection, r: *Request, fields: []const Field, end: bool) SendError!void {
         var section: std.ArrayList(u8) = .empty;
         defer section.deinit(h.gpa);
         try h.encoder.encode(r.id, fields, &section);
@@ -1009,19 +1030,25 @@ pub const Connection = struct {
         h.releaseLent();
         const r = h.requests.get(id) orelse return error.UnknownRequest;
         if (r.send_over or r.fin) return error.Closed;
+        if (!r.sent_headers) return error.InvalidMessage;
         if (bytes.len == 0) return 0;
         const room = h.bodyRoom(id);
         if (room == 0) return 0;
         const n = @min(bytes.len, room);
         if (n < bytes.len) h.q.wantRoom(id);
-        try appendFrameHeader(h.gpa, &r.unsent, frame_type.data, n);
+        h.sendData(r, bytes[0..n]) catch |e| return h.sendFailed(e);
+        return n;
+    }
+
+    /// One DATA frame, for which there is room.
+    fn sendData(h: *Connection, r: *Request, bytes: []const u8) SendError!void {
+        try appendFrameHeader(h.gpa, &r.unsent, frame_type.data, bytes.len);
         try h.flushToQuic(r);
-        const took = h.q.write(id, bytes[0..n]) catch |e| switch (e) {
+        const took = h.q.write(r.id, bytes) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.Closed,
         };
-        std.debug.assert(took == n);
-        return n;
+        std.debug.assert(took == bytes.len);
     }
 
     /// How many bytes `sendBody` would take now. When 0, `writable` follows.
@@ -1042,8 +1069,9 @@ pub const Connection = struct {
         h.releaseLent();
         const r = h.requests.get(id) orelse return error.UnknownRequest;
         if (r.send_over or r.fin) return;
+        if (!r.sent_headers) return error.InvalidMessage;
         r.fin = true;
-        try h.flushToQuic(r);
+        h.flushToQuic(r) catch |e| return h.sendFailed(e);
     }
 
     /// Give a request up, both directions.
@@ -1066,6 +1094,13 @@ pub const Connection = struct {
     pub fn goaway(h: *Connection) error{ OutOfMemory, Closed }!void {
         h.releaseLent();
         if (h.failed or h.our_goaway != null) return;
+        return h.sendGoaway() catch |e| {
+            h.fail(e);
+            return if (e == error.OutOfMemory) error.OutOfMemory else error.Closed;
+        };
+    }
+
+    fn sendGoaway(h: *Connection) Fail!void {
         var limit: u64 = 0;
         if (!h.isClient()) {
             limit = h.q.peer_opened[0] * 4;
@@ -1074,12 +1109,9 @@ pub const Connection = struct {
         try appendFrameHeader(h.gpa, &h.control.unsent, frame_type.goaway, wire.varintLen(limit));
         var buf: [8]u8 = undefined;
         var w: wire.Writer = .init(&buf);
-        w.varint(limit) catch return error.Closed;
+        w.varint(limit) catch return error.OutOfMemory;
         try h.control.unsent.appendSlice(h.gpa, w.written());
-        h.flushOwn(&h.control) catch |e| {
-            h.fail(e);
-            return error.Closed;
-        };
+        try h.flushOwn(&h.control);
     }
 
     /// Requests not finished yet.

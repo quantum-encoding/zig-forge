@@ -96,11 +96,18 @@ fn contentLength(v: []const u8) Error!u64 {
     return n;
 }
 
+/// No blank, control byte or DEL: they are in no URI, and would change the meaning of a request
+/// line that this is copied into.
+fn checkTarget(v: []const u8) Error!void {
+    for (v) |b| if (b <= ' ' or b == 0x7f) return error.Malformed;
+}
+
 fn requestHead(p: *const Parsed) Error!Head {
     if (p.pseudo.contains(.status)) return error.Malformed;
     const method = p.pseudo.get(.method) orelse return error.Malformed;
     if (!isToken(method)) return error.Malformed;
     const authority = p.pseudo.get(.authority);
+    for ([_]Pseudo{ .scheme, .authority, .path }) |x| if (p.pseudo.get(x)) |v| try checkTarget(v);
     if (std.mem.eql(u8, method, "CONNECT")) {
         // Section 4.4. Extended CONNECT was not offered.
         if (p.pseudo.contains(.scheme) or p.pseudo.contains(.path)) return error.Malformed;
@@ -154,6 +161,8 @@ pub const Checker = struct {
     content_length: ?u64 = null,
     /// A response that never has content, whatever its fields say (RFC 9110 section 6.4.1).
     no_content: bool = false,
+    /// CONNECT, accepted when this is a response: from here on there is only DATA (section 4.4).
+    tunnel: bool = false,
     got: u64 = 0,
 
     pub fn init(kind: @FieldType(Checker, "kind")) Checker {
@@ -168,14 +177,16 @@ pub const Checker = struct {
     pub fn onHeaders(c: *Checker, fields: []const Field) Error!bool {
         const p = try parse(fields);
         switch (c.kind) {
-            .request => _ = try requestHead(&p),
+            .request => c.tunnel = (try requestHead(&p)).is_connect,
             .response => {
                 const status = try responseStatus(&p);
                 if (status < 200) return false;
                 c.no_content = c.head.is_head or status == 204 or status == 304;
+                c.tunnel = c.head.is_connect and status < 300;
             },
         }
-        c.content_length = p.content_length;
+        // RFC 9110 section 9.3.6: a length says nothing about a tunnel.
+        c.content_length = if (c.tunnel) null else p.content_length;
         return true;
     }
 

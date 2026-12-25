@@ -67,6 +67,13 @@ pub fn build(b: *std.Build) void {
     interop.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "interop-echo", .root_module = m }), .{}).step);
     interop.dependOn(b.getInstallStep());
 
+    const soak_mod = b.createModule(.{ .root_source_file = b.path("src/soak.zig"), .target = target, .optimize = heavy });
+    const soak_lib = b.createModule(.{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = heavy });
+    addDependencies(b, soak_lib, target, heavy);
+    soak_mod.addImport("zig_quic", soak_lib);
+    const soak = b.addExecutable(.{ .name = "soak", .root_module = soak_mod });
+    b.step("soak", "Build the long-running fuzzer (src/soak.zig)").dependOn(&b.addInstallArtifact(soak, .{}).step);
+
     const fs_step = freestandingCheck(b);
     test_step.dependOn(fs_step);
     b.getInstallStep().dependOn(fs_step);

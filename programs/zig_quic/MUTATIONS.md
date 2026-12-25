@@ -105,3 +105,116 @@ announced before its bytes were there, which kept the event loop spinning; found
 | `h3-connection`: connection-specific fields are accepted | `src/h3_message.zig` | red | 1: malformed requests are refused one by one; the connection lives |
 | `h3-length`: content-length need not match the body | `src/h3_message.zig` | red | 1: malformed requests are refused one by one; the connection lives |
 | `h3-host`: host may differ from :authority | `src/h3_message.zig` | red | 1: malformed requests are refused one by one; the connection lives |
+
+## The auditor's list
+
+Recorded 25 Dec 2026 on x86_64 Linux, each mutation against all tests:
+
+```sh
+python3 -I tools/mutate_rules.py ~/.local/zig-0.17.0-p2/zig --jobs 5
+```
+
+97 mutations, 96 red. `early-1rtt` survives because it changes nothing: the server has no 1-RTT
+read keys before the handshake is complete, so such packets are dropped one line earlier.
+96 were run in one go; `recv-floor`, `q-full` and `q-int-long` survived that, their tests were
+made sharper, and they were run again. `read-after-fail` was added later and run by itself.
+
+| mutation | tests red, and the first of them |
+|---|---|
+| `accept-small` | red 1: section 14.1 and 7.2: which first Initial packets make a connection |
+| `accept-unauth` | red 1: a link that corrupts one datagram in five only looks lossy |
+| `ack-delay-cap` | red 1: RFC 9002 section 5.3: the peer's word on its delay counts up to its max_ack_delay |
+| `ack-range` | red 2: reject: malformed frames |
+| `ack-timer` | red 1: an acknowledgment that may not be sent yet does not keep the timer in the past |
+| `app-limited` | red 1: congestion: the window halves on loss, once per round trip, and persistent congestion floors it |
+| `backoff` | red 1: a handshake that gets nowhere is given up |
+| `below-floor` | red 1: a connection ID the peer sends again after its retirement is not used again |
+| `cid-cancel` | red 1: connection IDs retired one after another leave nothing behind |
+| `cid-token` | red 2: every violation closes the connection with the code the RFC gives |
+| `client-follows` | red 1: section 9: a client takes nothing from another address |
+| `close-leak` | red 1: section 10.2.3: closing during the handshake does not show the application's reason |
+| `closing-rate` | red 1: section 10.2.1: a closing server answers less and less |
+| `coalesced-cid` | red 1: section 12.2: a coalesced packet for another connection ID is ignored |
+| `confidentiality-limit` | red 1: RFC 9001 section 6.6: limits on the use of one key |
+| `dcid-short` | red 1: section 14.1 and 7.2: which first Initial packets make a connection |
+| `drop-initial-client` | red 1: RFC 9001 section 4.9.1: a client forgets the Initial keys once it sent a Handshake packet |
+| `early-1rtt` | survives: a second check, see below |
+| `early-migrate` | red 1: a server drops Initial packets that are too small, renamed, or from another address |
+| `expand-client` | red 83: handshake and echo on a clean link |
+| `expand-server` | red 1: section 14.1: a server's datagram that asks for an acknowledgment in an Initial is full size |
+| `f-cid-len` | red 1: reject: malformed frames |
+| `f-count` | red 1: reject: malformed frames |
+| `f-crypto-end` | red 1: reject: malformed frames |
+| `f-token-empty` | red 1: reject: malformed frames |
+| `forced-update` | red 1: RFC 9001 section 6.6: limits on the use of one key |
+| `goaway-oom` | red 1: HTTP/3: a request or a GOAWAY that ran out of memory closes the connection or was sent |
+| `h3-blocked` | red 1: RFC 9114 sections 4.6, 5.2, 6.1 and 6.2: streams and IDs that a peer may not use |
+| `h3-cancel` | red 1: RFC 9204 section 4.4.2: giving a stream up is told to the encoder |
+| `h3-goaway-id` | red 1: RFC 9114 sections 4.6, 5.2, 6.1 and 6.2: streams and IDs that a peer may not use |
+| `h3-goaway-new` | red 1: goaway: requests under way finish, new ones are refused |
+| `h3-gone2` | red 1: HTTP/3: trailers that wait for room end the exchange, and nothing touches it afterwards |
+| `h3-oom` | red 2: HTTP/3: running out of memory in a send never leaves half a frame |
+| `h3-peer-max` | red 1: what the application may not send |
+| `h3-push-client` | red 1: RFC 9114 sections 4.6, 5.2, 6.1 and 6.2: streams and IDs that a peer may not use |
+| `h3-second-control` | red 1: RFC 9114 sections 4.6, 5.2, 6.1 and 6.2: streams and IDs that a peer may not use |
+| `h3-server-bidi` | red 1: RFC 9114 sections 4.6, 5.2, 6.1 and 6.2: streams and IDs that a peer may not use |
+| `h3-stopped-critical` | red 1: RFC 9114 sections 4.6, 5.2, 6.1 and 6.2: streams and IDs that a peer may not use |
+| `h3-tunnel` | red 1: connection errors: each rule with its code |
+| `idle-buffer` | red 1: a stream that was read keeps no large buffer |
+| `initial-token` | red 1: section 17.2.2: a client drops a server's Initial packet that has a token |
+| `integrity-limit` | red 1: RFC 9001 section 6.6: limits on the use of one key |
+| `keys-timer` | red 2: key updates, by packet count, under loss and reordering |
+| `leave-path` | red 1: section 8: an answer that waited while its address was in use has no budget of its own |
+| `lost-threshold` | red 1: RFC 9002 section 6.1.1: a packet is lost once one three later is acknowledged, not two |
+| `max-conns` | red 1: connections over the maximum are refused |
+| `migrate-cid` | red 1: the client's address changes: the server follows once it is proven, and the transfer goes on |
+| `migrate-old` | red 1: section 9.3: an older packet from another address does not move the connection |
+| `migrate-probe` | red 2: path probes from elsewhere are answered without remembering each |
+| `owed-retire` | red 1: a flood of PATH_CHALLENGE and connection ID churn leaves bounded state |
+| `p-retry-empty` | red 1: reject: malformed packet headers |
+| `path-budget` | red 1: sections 8.2.1 and 9.3: the challenge to a new address is full size, an answer elsewhere at most three times the question |
+| `path-expand` | red 1: sections 8.2.1 and 9.3: the challenge to a new address is full size, an answer elsewhere at most three times the question |
+| `path-return` | red 1: section 9.3.2: an address that never answers is left for the one before, unasked |
+| `peer-idle` | red 1: idle timeout closes both sides without a word |
+| `persist-first` | red 1: a link that corrupts one datagram in five only looks lossy |
+| `pto-app-early` | red 1: RFC 9002 section 6.2.1: 1-RTT packets start no probe before the handshake is confirmed |
+| `q-base` | red 1: qifs encoded/errors: refused, but for two that RFC 9204 made valid |
+| `q-full` | red 1: RFC 9204 section 4.5.1.1: Required Insert Counts no encoder would write |
+| `q-inc-zero` | red 1: reject: the decoder stream's rules |
+| `q-int-long` | red 1: RFC 9204 section 4.1.1: integers of up to 62 bits |
+| `q-outstanding` | red 1: the encoder remembers a bounded number of sections that were not acknowledged |
+| `q-ric-zero` | red 1: RFC 9204 section 4.5.1.1: Required Insert Counts no encoder would write |
+| `q-static` | red 3: qifs encoded/errors: refused, but for two that RFC 9204 made valid |
+| `q-wrap` | red 1: hostile: random bytes on every QPACK input |
+| `records-ack` | red 2: a peer that never acknowledges leaves a bounded record of what was sent |
+| `records-path` | red 1: path probes from elsewhere are answered without remembering each |
+| `recv-floor` | red 1: section 13.2.3: a packet older than what is still remembered is not processed again |
+| `request-oom` | red 1: HTTP/3: a request or a GOAWAY that ran out of memory closes the connection or was sent |
+| `reset-credit` | red 1: section 4.1: a stream given up returns all its credit to the connection |
+| `reset-size` | red 1: stateless resets are smaller than their cause, bounded in number, and not for tiny packets |
+| `reset-used` | red 1: a stateless reset is recognised down to 21 bytes, and only for an ID in use |
+| `retire-future` | red 1: every violation closes the connection with the code the RFC gives |
+| `retire-prior` | red 1: every violation closes the connection with the code the RFC gives |
+| `retire-unsent` | red 1: section 19.16: a connection ID that was not sent yet cannot be retired |
+| `retry-late` | red 1: section 17.2.5.2: one Retry is believed, and only before anything else arrived |
+| `retry-twice` | red 1: section 17.2.5.2: one Retry is believed, and only before anything else arrived |
+| `scid-change` | red 1: a server drops Initial packets that are too small, renamed, or from another address |
+| `short-reset` | red 1: a stateless reset is recognised down to 21 bytes, and only for an ID in use |
+| `small-initial` | red 1: a server drops Initial packets that are too small, renamed, or from another address |
+| `stop-credit` | red 1: section 4.1: a stream given up returns all its credit to the connection |
+| `target` | red 1: no blank or control byte in the parts of a request target |
+| `token-port` | red 1: section 8.1.4: a Retry token holds for one address, port and connection ID |
+| `token-scid` | red 1: section 8.1.4: a Retry token holds for one address, port and connection ID |
+| `tp-ackdelay` | red 1: reject: transport parameters out of range, duplicated, or from the wrong side |
+| `tp-cidlimit` | red 1: reject: transport parameters out of range, duplicated, or from the wrong side |
+| `tp-initial-scid` | red 1: section 7.3: the server's parameters name the connection ID its packets came from |
+| `tp-token` | red 1: section 18.2: a stateless reset token is 16 bytes |
+| `tp-trailing` | red 1: reject: transport parameters out of range, duplicated, or from the wrong side |
+| `tp-udp` | red 1: reject: transport parameters out of range, duplicated, or from the wrong side |
+| `tunnel-length` | red 1: RFC 9110 section 9.3.6 and RFC 9114 section 4.4: a CONNECT tunnel |
+| `unwanted-credit` | red 1: section 4.1: a stream given up returns all its credit to the connection |
+| `userhost2` | red 1: RFC 9114 section 4.3.1: a request has one Host |
+| `vn-late` | red 1: section 17.2.5.2: one Retry is believed, and only before anything else arrived |
+| `vn-small` | red 1: a client that speaks another version gets Version Negotiation, if it sent enough |
+| `zero-cid` | red 1: section 19.15: NEW_CONNECTION_ID to someone who sends to an empty ID |
+| `read-after-fail` | red 1: HTTP/3: after a connection error nothing more is read from its streams |

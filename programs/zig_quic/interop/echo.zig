@@ -161,7 +161,7 @@ fn client(gpa: std.mem.Allocator, config: *const quic.Config, name: []const u8, 
                 std.process.exit(1);
             },
         };
-        if (!updated) updated = c.updateKeys(quic.udp.now());
+        if (!updated) updated = c.updateKeys();
         if (finished == count) c.close(quic.udp.now(), 0, "done");
         while (c.poll(quic.udp.now(), &buf)) |d| socket.send(d.to, d.bytes);
         if (finished == count) break;

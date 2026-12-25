@@ -18,6 +18,8 @@ pub const Local = struct {
         token: Token,
         /// NEW_CONNECTION_ID must (still, or again) be sent.
         announce: bool,
+        /// The peer was told of it at least once.
+        sent: bool,
     };
 
     list: [limit]Entry = undefined,
@@ -29,7 +31,7 @@ pub const Local = struct {
     }
 
     pub fn add(l: *Local, cid: ConnId, token: Token, announce: bool) void {
-        l.list[l.len] = .{ .seq = l.next_seq, .cid = cid, .token = token, .announce = announce };
+        l.list[l.len] = .{ .seq = l.next_seq, .cid = cid, .token = token, .announce = announce, .sent = !announce };
         l.len += 1;
         l.next_seq += 1;
     }
@@ -45,6 +47,8 @@ pub const Local = struct {
         if (seq >= l.next_seq) return error.ProtocolViolation;
         for (l.entries(), 0..) |e, i| {
             if (e.seq != seq) continue;
+            // Section 19.16: greater than any sent to the peer.
+            if (!e.sent) return error.ProtocolViolation;
             const cid = e.cid;
             l.len -= 1;
             l.list[i] = l.list[l.len];
@@ -55,7 +59,13 @@ pub const Local = struct {
 };
 
 pub const Remote = struct {
-    const Entry = struct { seq: u64, cid: ConnId, token: ?Token };
+    const Entry = struct {
+        seq: u64,
+        cid: ConnId,
+        token: ?Token,
+        /// Packets were sent to it.
+        used: bool = false,
+    };
 
     list: [limit]Entry = undefined,
     len: usize = 0,
@@ -68,7 +78,7 @@ pub const Remote = struct {
 
     pub fn init(cid: ConnId) Remote {
         var r: Remote = .{};
-        r.list[0] = .{ .seq = 0, .cid = cid, .token = null };
+        r.list[0] = .{ .seq = 0, .cid = cid, .token = null, .used = true };
         r.len = 1;
         return r;
     }
@@ -98,7 +108,6 @@ pub const Remote = struct {
         }
         if (f.seq < r.floor) return r.queueRetire(f.seq);
 
-        const old = r.list[r.active];
         if (f.retire_prior_to > r.floor) {
             r.floor = f.retire_prior_to;
             var i: usize = 0;
@@ -113,12 +122,13 @@ pub const Remote = struct {
         if (r.len == limit) return error.ConnectionIdLimitError;
         r.list[r.len] = .{ .seq = f.seq, .cid = f.cid, .token = f.reset_token };
         r.len += 1;
-        r.active = r.indexOf(old.seq) orelse r.lowest();
+        r.useLowest();
     }
 
-    fn indexOf(r: *const Remote, seq: u64) ?usize {
-        for (r.list[0..r.len], 0..) |e, i| if (e.seq == seq) return i;
-        return null;
+    /// Always the lowest, so that `floor` covers every one used and given up.
+    fn useLowest(r: *Remote) void {
+        r.active = r.lowest();
+        r.list[r.active].used = true;
     }
 
     fn lowest(r: *const Remote) usize {
@@ -135,7 +145,7 @@ pub const Remote = struct {
         const old = r.list[r.active].seq;
         r.len -= 1;
         r.list[r.active] = r.list[r.len];
-        r.active = r.lowest();
+        r.useLowest();
         try r.queueRetire(old);
         // Retire what sorts below the new one, so a late NEW_CONNECTION_ID cannot revive it.
         r.floor = @max(r.floor, r.list[r.active].seq);
@@ -154,12 +164,12 @@ pub const Remote = struct {
     }
 
     /// Whether `tail`, the last 16 bytes of an unreadable datagram, is a stateless reset token
-    /// the peer gave us (section 10.3.1). Looks at every token whatever matches.
+    /// of an ID we have sent to (section 10.3.1). Looks at every token whatever matches.
     pub fn isReset(r: *Remote, tail: Token) bool {
         var hit = false;
         for (r.entries()) |e| {
             const t = e.token orelse continue;
-            if (std.crypto.timing_safe.eql(Token, t, tail)) hit = true;
+            if (std.crypto.timing_safe.eql(Token, t, tail) and e.used) hit = true;
         }
         return hit;
     }

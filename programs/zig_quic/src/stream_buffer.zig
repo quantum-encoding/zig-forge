@@ -191,6 +191,13 @@ pub const RecvBuffer = struct {
         }
     }
 
+    /// Free the memory when nothing is held and there is more of it than `max` bytes.
+    pub fn releaseIdle(b: *RecvBuffer, gpa: std.mem.Allocator, max: usize) void {
+        if (!b.have.isEmpty() or b.data.capacity <= max) return;
+        b.data.clearAndFree(gpa);
+        b.head = 0;
+    }
+
     /// The contiguous bytes ready to be read.
     pub fn readable(b: *const RecvBuffer) []const u8 {
         const f = b.have.first() orelse return "";

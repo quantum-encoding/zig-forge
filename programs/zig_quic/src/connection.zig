@@ -40,6 +40,11 @@ const sent_ack_ranges = 32;
 const max_items = 8;
 const max_ack_delay_ms = 25;
 const ack_eliciting_threshold = 2;
+/// Sent packets remembered before those that nothing depends on (acknowledgments alone, answers
+/// to path probes) are no longer recorded: a peer that never acknowledges causes any number.
+const max_idle_records = 1024;
+/// Received bytes a stream's buffer may keep allocated once all of them were read.
+const max_idle_buffer = 16 * 1024;
 
 /// A peer's network address; IPv4 as ::ffff:a.b.c.d. Only compared and handed back.
 pub const Address = struct {
@@ -239,7 +244,9 @@ const KeyPhase = struct {
     next_recv_secret: protection.Secret = undefined,
     next_recv: ?protection.PacketKey = null,
     prev_recv: ?protection.PacketKey = null,
-    prev_until: u64 = 0,
+    /// When to forget `prev_recv`. Null until the peer has used the new keys: before that, it may
+    /// not know of them (RFC 9001 section 6.1).
+    prev_until: ?u64 = null,
     /// Lowest packet number received in the current phase.
     recv_from: ?u64 = null,
     /// First packet number sent in the current phase.
@@ -556,19 +563,19 @@ pub const Connection = struct {
     }
 
     /// Start a key update now (RFC 9001 section 6.1). False when it is not allowed yet.
-    pub fn updateKeys(c: *Connection, now: u64) bool {
+    pub fn updateKeys(c: *Connection) bool {
         if (!c.confirmed or !c.keys.confirmed or c.keys.prev_recv != null) return false;
-        c.rotateKeys(now);
+        c.rotateKeys();
         return true;
     }
 
     /// `updateKeys` without its rules, so tests can play a peer that breaks them.
-    pub fn rotateKeysForTest(c: *Connection, now: u64) void {
+    pub fn rotateKeysForTest(c: *Connection) void {
         if (!@import("builtin").is_test) @compileError("for tests only");
-        c.rotateKeys(now);
+        c.rotateKeys();
     }
 
-    fn rotateKeys(c: *Connection, now: u64) void {
+    fn rotateKeys(c: *Connection) void {
         const k = &c.keys;
         const sp = c.space(.application);
         k.phase +%= 1;
@@ -576,7 +583,7 @@ pub const Connection = struct {
         sp.send_keys.?.packet = .derive(k.suite, &k.send_secret);
         if (k.prev_recv) |*p| p.wipe();
         k.prev_recv = sp.recv_keys.?.packet;
-        k.prev_until = now + 3 * c.ptoBase(.application);
+        k.prev_until = null;
         sp.recv_keys.?.packet = k.next_recv.?;
         k.next_recv_secret = protection.nextSecret(k.suite, &k.next_recv_secret);
         k.next_recv = .derive(k.suite, &k.next_recv_secret);
@@ -615,6 +622,12 @@ pub const Connection = struct {
         // Only a server follows its peer, and only once the handshake is over (section 9).
         if (!same_path and (c.role == .client or !c.confirmed)) return;
         if (same_path) c.path.received += datagram.len;
+
+        // Too short to be a packet, but a stateless reset may be (section 10.3).
+        if (c.complete and datagram.len < 1 + cid_len + packet.min_protected_len and datagram.len >= 5 + 16 and datagram[0] & 0xc0 == 0x40) {
+            if (c.remote_cids.isReset(datagram[datagram.len - 16 ..][0..16].*)) c.finish(.{ .reason = .stateless_reset });
+            return;
+        }
 
         var rest = datagram;
         var first_dcid: ?ConnId = null;
@@ -663,6 +676,8 @@ pub const Connection = struct {
                 if (which == .initial and c.role == .server and datagram_len < packet.min_initial_datagram) return;
                 // Section 7.2: once set, the peer's Source Connection ID does not change.
                 const settled = c.role == .server or c.got_packet;
+                // Section 17.2.2: only a client's Initial packets carry a token.
+                if (c.role == .client and l.token.len > 0) return;
                 if (settled and !c.remote_cids.list[0].cid.eql(&l.scid) and c.remote_cids.list[0].seq == 0) return;
             },
             else => {},
@@ -701,9 +716,10 @@ pub const Connection = struct {
         if (updated) {
             // Two updates in a row without waiting for a packet of ours (section 6.2).
             if (c.keys.updates > 0 and c.keys.sealed == 0) return error.KeyUpdateError;
-            c.rotateKeys(now);
+            c.rotateKeys();
         }
         if (which == .application and u.first >> 2 & 1 == c.keys.phase) {
+            if (c.keys.prev_recv != null and c.keys.prev_until == null) c.keys.prev_until = now + 3 * c.ptoBase(.application);
             c.keys.recv_from = @min(c.keys.recv_from orelse pn, pn);
         }
 
@@ -765,7 +781,7 @@ pub const Connection = struct {
         const in_order = if (before) |b| pn == b.end else true;
         if (which != .application or !in_order or sp.unacked >= ack_eliciting_threshold) {
             sp.ack_now = true;
-        } else if (sp.ack_at == null) {
+        } else if (sp.ack_at == null and !sp.ack_now) {
             sp.ack_at = now + max_ack_delay_ms * 1000;
         }
     }
@@ -837,7 +853,7 @@ pub const Connection = struct {
                     if (e.cid.eql(&header.short.dcid)) return error.ProtocolViolation;
                 }
                 if (try c.local_cids.retire(seq)) |cid| {
-                    try c.cid_changes.append(c.gpa, .{ .removed = cid });
+                    try c.cidRemoved(cid);
                     try c.issueCids();
                 }
             },
@@ -957,6 +973,16 @@ pub const Connection = struct {
         while (c.local_cids.len < want) try c.issueCid(true);
     }
 
+    /// An ID whose arrival nobody has asked about yet needs no notice of its end either, which
+    /// also bounds the list when nobody ever asks.
+    fn cidRemoved(c: *Connection, cid: ConnId) Allocator.Error!void {
+        for (c.cid_changes.items, 0..) |x, i| if (x == .added and x.added.eql(&cid)) {
+            _ = c.cid_changes.orderedRemove(i);
+            return;
+        };
+        try c.cid_changes.append(c.gpa, .{ .removed = cid });
+    }
+
     /// Connection IDs that started or stopped being ours; the endpoint routes by them.
     pub fn nextCidChange(c: *Connection) ?CidChange {
         return c.cid_changes.pop();
@@ -964,8 +990,17 @@ pub const Connection = struct {
 
     /// The client's address changed (section 9.3): send there from now on, but little until it
     /// proves it is reachable there.
+    /// An answer still owed to the current address gets only what that address has left of its
+    /// three times (section 8).
+    fn leavePath(c: *Connection) void {
+        if (c.path_response) |*r| if (r.to.eql(c.path.addr)) {
+            r.budget = @min(r.budget, c.path.allowance());
+        };
+    }
+
     fn migrate(c: *Connection, now: u64, to: Address, datagram_len: usize) Fail!void {
         const old = c.path;
+        c.leavePath();
         if (c.old_path) |o| if (o.addr.eql(to)) {
             c.path = o;
             c.old_path = null;
@@ -1221,7 +1256,7 @@ pub const Connection = struct {
         for (&c.spaces) |*s| if (s.ack_at) |a| {
             t = @min(t, a);
         };
-        if (c.keys.prev_recv != null) t = @min(t, c.keys.prev_until);
+        if (c.keys.prev_until) |p| t = @min(t, p);
         if (c.path.validate_by) |v| t = @min(t, v, c.path.challenge_again);
         if (c.cc.hasRoom() and !c.amplificationBlocked() and c.hasAppData()) t = @min(t, c.cc.paceAt(now, c.rtt.smoothed));
         return if (t == std.math.maxInt(u64)) null else t;
@@ -1245,12 +1280,14 @@ pub const Connection = struct {
         if (!c.complete and now >= c.started_at + c.config.handshake_timeout_ms * 1000) {
             return c.finish(.{ .reason = .handshake_timeout });
         }
-        if (c.keys.prev_recv != null and now >= c.keys.prev_until) {
+        if (c.keys.prev_until) |t| if (now >= t) {
             c.keys.prev_recv.?.wipe();
             c.keys.prev_recv = null;
-        }
+            c.keys.prev_until = null;
+        };
         if (c.path.validate_by) |t| if (now >= t) {
             // The new address never answered: back to the old one (section 9.3.2).
+            c.leavePath();
             c.path = c.old_path orelse return c.finish(.{ .reason = .no_viable_path });
             c.old_path = null;
         };
@@ -1259,7 +1296,11 @@ pub const Connection = struct {
             c.path.challenge_again = now + c.ptoBase(.application);
         }
         for (&c.spaces) |*s| if (s.ack_at) |t| {
-            if (now >= t) s.ack_now = true;
+            if (now >= t) {
+                s.ack_now = true;
+                // It may have to wait for room on an unproven path; the timer has done its part.
+                s.ack_at = null;
+            }
         };
         if (c.lossDeadline()) |l| {
             if (now >= l.at) {
@@ -1303,6 +1344,8 @@ pub const Connection = struct {
         padded: bool = false,
         /// Must be in a datagram of 1200 bytes: path validation (section 8.2.1).
         expand: bool = false,
+        /// Never sent again when lost, so it can do without a record.
+        unrecorded: bool = false,
         items: [max_items]Item = undefined,
         items_len: u8 = 0,
 
@@ -1346,7 +1389,7 @@ pub const Connection = struct {
         const limit: usize = @intCast(@min(c.maxDatagram(), buf.len, c.path.allowance()));
         if (c.amplificationBlocked()) return null;
 
-        try c.maybeUpdateKeys(now);
+        try c.maybeUpdateKeys();
         const paced = c.cc.hasRoom() and c.cc.paceAt(now, c.rtt.smoothed) <= now;
         var w: wire.Writer = .init(buf[0..limit]);
         var drafts: [3]Draft = undefined;
@@ -1382,6 +1425,7 @@ pub const Connection = struct {
         frame.write(&w, .{ .path_response = r.data }) catch return null;
         d.eliciting = true;
         d.expand = true;
+        d.unrecorded = true;
         d.payload_len = w.pos - d.payload_start;
         w.splat(0, protection.tag_len) catch return null;
         var one = [_]Draft{d};
@@ -1389,11 +1433,11 @@ pub const Connection = struct {
         return .{ .bytes = buf[0..len], .to = r.to };
     }
 
-    fn maybeUpdateKeys(c: *Connection, now: u64) Fail!void {
+    fn maybeUpdateKeys(c: *Connection) Fail!void {
         if (c.space(.application).send_keys == null) return;
         const limit = c.keys.suite.confidentialityLimit();
         if (c.keys.sealed >= limit) return error.AeadLimitReached;
-        if (c.keys.sealed >= @min(limit / 2, c.config.key_update_after)) _ = c.updateKeys(now);
+        if (c.keys.sealed >= @min(limit / 2, c.config.key_update_after)) _ = c.updateKeys();
     }
 
     fn startPacket(c: *Connection, w: *wire.Writer, which: Space) ?Draft {
@@ -1533,6 +1577,7 @@ pub const Connection = struct {
             const f: frame.Frame = .{ .new_connection_id = .{ .seq = e.seq, .retire_prior_to = 0, .cid = e.cid, .reset_token = e.token } };
             if (!put(w, d, f, .{ .new_cid = e.seq })) break;
             e.announce = false;
+            e.sent = true;
         }
         if (c.max_data_pending) {
             const v = c.data_consumed + c.config.receive_window;
@@ -1666,6 +1711,7 @@ pub const Connection = struct {
                 }
             }
             const in_flight = d.eliciting or d.padded;
+            if ((!in_flight or d.unrecorded) and sp.inFlight().len >= max_idle_records) continue;
             if (in_flight) c.cc.onSent(size);
             if (d.eliciting) {
                 sp.eliciting_in_flight += 1;
@@ -1966,6 +2012,7 @@ pub const Connection = struct {
     }
 
     fn resetSend(c: *Connection, s: *Stream, code: u64) Allocator.Error!void {
+        try c.enqueue(s);
         const h = &s.send.?;
         h.reset = code;
         h.reset_pending = true;
@@ -1974,7 +2021,6 @@ pub const Connection = struct {
         h.buf.deinit(c.gpa);
         h.buf.next = next;
         h.fin_pending = false;
-        try c.enqueue(s);
     }
 
     /// The application is finished with `n` more received bytes.
@@ -2032,8 +2078,9 @@ pub const Connection = struct {
         const n = @min(room, bytes.len);
         if (n < bytes.len) h.wants_room = true;
         if (n == 0) return 0;
-        try h.buf.append(c.gpa, bytes[0..n]);
+        // Queued first: after a failure, nothing was taken.
         try c.enqueue(s);
+        try h.buf.append(c.gpa, bytes[0..n]);
         return n;
     }
 
@@ -2059,9 +2106,9 @@ pub const Connection = struct {
         const h = if (s.send) |*x| x else return error.UnknownStream;
         if (h.reset != null) return error.StreamReset;
         if (h.fin) return;
+        try c.enqueue(s);
         h.fin = true;
         h.fin_pending = true;
-        try c.enqueue(s);
     }
 
     /// Abandon sending; the peer sees `code`.
@@ -2100,6 +2147,7 @@ pub const Connection = struct {
         }
         @memcpy(out[0..n], ready[0..n]);
         r.buf.consume(n);
+        r.buf.releaseIdle(c.gpa, max_idle_buffer);
         c.giveCredit(n);
         if (r.final == null and r.buf.base + r.window - r.max >= r.window / 2) {
             r.max_pending = true;

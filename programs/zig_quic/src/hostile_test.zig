@@ -7,7 +7,7 @@ const testing = std.testing;
 const Sim = sim.Sim;
 const Connection = quic.Connection;
 
-fn connected(o: sim.Options) !*Sim {
+pub fn connected(o: sim.Options) !*Sim {
     const s = try Sim.create(testing.allocator, o);
     errdefer s.destroy();
     while (!s.client.isConfirmed()) try testing.expect(try s.step());
@@ -18,7 +18,7 @@ fn connected(o: sim.Options) !*Sim {
 }
 
 /// Seal `payload` with `from`'s keys as its next packet; `first_xor` spoils the first byte.
-fn seal(from: *Connection, which: quic.packet.Space, payload: []const u8, first_xor: u8, buf: []u8) ![]u8 {
+pub fn seal(from: *Connection, which: quic.packet.Space, payload: []const u8, first_xor: u8, buf: []u8) ![]u8 {
     const sp = &from.spaces[@backingInt(which)];
     var w: quic.wire.Writer = .init(buf);
     const pn = sp.next_pn;
@@ -39,7 +39,7 @@ fn seal(from: *Connection, which: quic.packet.Space, payload: []const u8, first_
 
 /// Send the server, or the client, one 1-RTT packet of the other's making; the error code it
 /// closed with, or null.
-fn inject(s: *Sim, to_server: bool, payload: []const u8) !?u64 {
+pub fn inject(s: *Sim, to_server: bool, payload: []const u8) !?u64 {
     var buf: [2000]u8 = undefined;
     const from, const to = if (to_server) .{ s.client, s.accepted() } else .{ s.accepted(), s.client };
     const pkt = try seal(from, .application, payload, 0, &buf);
@@ -159,11 +159,11 @@ test "the peer updating keys twice without hearing from us is an error" {
     defer s.destroy();
     var buf: [100]u8 = undefined;
     // Each update is legitimate-looking on its own: the client derives the next keys twice.
-    s.client.rotateKeysForTest(s.now);
+    s.client.rotateKeysForTest();
     s.accepted().receive(s.now, s.client_addr, try seal(s.client, .application, &.{ 1, 0, 0, 0 }, 0, &buf));
     try testing.expect(s.accepted().closed == null);
     try testing.expectEqual(1, s.accepted().keys.phase);
-    s.client.rotateKeysForTest(s.now);
+    s.client.rotateKeysForTest();
     s.accepted().receive(s.now, s.client_addr, try seal(s.client, .application, &.{ 1, 0, 0, 0 }, 0, &buf));
     try testing.expectEqual(0x0e, s.accepted().closed.?.code);
 }

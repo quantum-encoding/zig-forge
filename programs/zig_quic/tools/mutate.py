@@ -56,7 +56,7 @@ MUTATIONS = [
     m("token-age", "a Retry token from another", "a Retry token never expires", "endpoint.zig", "        if (now -| issued > e.o.retry_lifetime_ms * 1000) return null;\n", "        if (now < issued) return null;\n"),
     m("reset-smaller", "stateless resets are smaller", "a stateless reset may be as long as its cause", "endpoint.zig", "@min(received - 1, 43)", "@min(received, 43)"),
     m("reset-rate", "stateless resets are smaller", "stateless resets are not limited", "endpoint.zig", "        if (e.resets_left == 0) return;\n", "        if (e.resets_left == 0) e.resets_left = 1;\n"),
-    m("reset-token", "a server that lost its state", "any unreadable packet counts as a stateless reset", "cids.zig", "if (std.crypto.timing_safe.eql(Token, t, tail)) hit = true;", "hit = hit or !std.crypto.timing_safe.eql(Token, t, tail) or true;"),
+    m("reset-token", "a server that lost its state", "any unreadable packet counts as a stateless reset", "cids.zig", "if (std.crypto.timing_safe.eql(Token, t, tail) and e.used) hit = true;", "hit = hit or !std.crypto.timing_safe.eql(Token, t, tail) or true;"),
     m("vn-echo", "believes Version Negotiation", "Version Negotiation need not echo our IDs", "connection.zig", "        if (!std.mem.eql(u8, vn.scid, c.original_dcid.slice())) return;\n"),
     m("vn-downgrade", "believes Version Negotiation", "Version Negotiation listing version 1 is believed", "connection.zig", "        if (vn.contains(packet.version_1)) return;\n"),
     m("tp-odcid", "transport parameters that do not match", "original_destination_connection_id is not checked", "connection.zig", "            if (!odcid.eql(&c.original_dcid)) return error.TransportParameterError;\n", "            _ = odcid;\n"),
