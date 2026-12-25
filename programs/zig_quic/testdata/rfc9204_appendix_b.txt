@@ -1,0 +1,13 @@
+# RFC 9204 Appendix B, extracted by tools/extract_rfc9204.py
+# source: https://www.rfc-editor.org/rfc/rfc9204.txt
+# sha256: 926b4d7e9772b5c316fe87a1e160f5ced118101459ede5b13d11bf9a9273c931
+B.1 0 0000510b2f696e6465782e68746d6c
+B.2 encoder 3fbd01c00f7777772e6578616d706c652e636f6dc10c2f73616d706c652f70617468
+B.2 4 03811011
+B.2 decoder 84
+B.3 encoder 4a637573746f6d2d6b65790c637573746f6d2d76616c7565
+B.3 decoder 01
+B.4 encoder 02
+B.4 8 050080c181
+B.4 decoder 48
+B.5 encoder 810d637573746f6d2d76616c756532

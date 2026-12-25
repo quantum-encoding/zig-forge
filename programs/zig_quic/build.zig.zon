@@ -1,0 +1,17 @@
+.{
+    .name = .zig_quic,
+    .version = "0.1.0",
+    .fingerprint = 0x813b1b1498551d6,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "testdata",
+        "README.md",
+    },
+    .dependencies = .{
+        .zig_tls = .{ .path = "../zig_tls" },
+        .zig_http2 = .{ .path = "../zig_http2" },
+    },
+}
