@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 BIN = os.path.abspath(sys.argv[1])
@@ -204,6 +205,24 @@ def main(d):
     check(z.stop() == 0, "and with nothing in the pipe")
     os.close(r)
     os.close(w)
+
+    # -- follow while files are rotated --
+    z = Daemon(d, "--segment-size", "131072", "--total-size", "100000000", "--rate", "1000000", "--burst", "1000000")
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    s.connect(path)
+    s.send(b"<14>rot: start")
+    wait_for(d, 1, "-t", "rot")
+    f = subprocess.Popen([f"{BIN}/zlog", "--dir", f"{d}/log", "-f", "-t", "rot"], stdout=subprocess.PIPE, text=True)
+    f.stdout.readline()
+    files = len(os.listdir(f"{d}/log"))
+    writer = threading.Thread(target=lambda: [s.send(b"<14>rot: %d %s" % (i, b"y" * 700)) for i in range(2000)])
+    writer.start()
+    got = [int(f.stdout.readline().split(": ")[1].split()[0]) for _ in range(2000)]
+    writer.join()
+    f.kill()
+    made = len(os.listdir(f"{d}/log")) - files
+    check(got == list(range(2000)) and made > 8, f"follow misses and repeats nothing across {made} new files")
+    z.stop()
 
     # -- filters --
     everything = entries(d)
