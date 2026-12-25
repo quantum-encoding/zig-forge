@@ -1959,6 +1959,7 @@ test "zterm_create_argv runs the program itself, with its arguments, and reports
     try pty.skipIfUnavailable();
     var id: u64 = 0;
     // `sh -c 'exit 7' ignored` — the status proves argv[2] reached the program.
+    // zig-lens-ignore: SHELL-CHILD a constant command; the test is about argv
     const argv = [_]?[*:0]const u8{ "/bin/sh", "-c", "exit $0", "7" };
     const h = zterm_create_argv(24, 80, &argv, argv.len, &id) orelse return error.CreateFailed;
     defer zterm_destroy(h);

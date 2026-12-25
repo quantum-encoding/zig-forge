@@ -448,7 +448,7 @@ pub fn logAnomaly(writer: anytype, info: EmojiInfo, source: []const u8) !void {
     try writer.interface.print("\"actual_bytes\":{d},", .{info.actual_bytes});
     try writer.interface.print("\"result\":\"{s}\",", .{@tagName(info.result)});
     try writer.interface.print("\"offset\":{d},", .{info.offset});
-    try writer.interface.print("\"source\":\"{s}\"", .{source});
+    try writer.interface.print("\"source\":{f}", .{std.json.fmt(source, .{})});
     try writer.interface.print("}}\n", .{});
 }
 
@@ -619,4 +619,21 @@ test "scanText surfaces tag smuggling as an anomaly" {
         if (a.result == .tag_smuggling) found = true;
     }
     try std.testing.expect(found);
+}
+
+test "a logged anomaly is one line of JSON with its source in it" {
+    const source = "a\"b\\c\nd";
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    const target: struct { interface: *std.Io.Writer } = .{ .interface = &out.writer };
+    try logAnomaly(target, .{ .codepoint = 0x1F600, .expected_bytes = 4, .actual_bytes = 9, .result = .oversized }, source);
+    const line = out.written();
+    try std.testing.expectEqual(line.len - 1, std.mem.indexOfScalar(u8, line, '\n').?);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
+    defer parsed.deinit();
+    const o = parsed.value.object;
+    try std.testing.expectEqual(8, o.count());
+    try std.testing.expectEqualStrings("U+1F600", o.get("codepoint").?.string);
+    try std.testing.expectEqual(9, o.get("actual_bytes").?.integer);
+    try std.testing.expectEqualStrings(source, o.get("source").?.string);
 }

@@ -434,25 +434,7 @@ pub const MultiDimensionalDetector = struct {
         evidence: ProcessEvidence,
         confidence: ConfidenceLevel,
     ) !void {
-        const pattern_name = evidence.syscall_pattern_name orelse "unknown";
-
-        const json = try std.fmt.allocPrint(
-            self.allocator,
-            \\{{"timestamp_us": {d}, "pid": {d}, "pattern": "{s}", "confidence": "{s}", "dimensions": {d}, "syscall": {}, "resource": {}, "network": {}, "action": "{s}"}}
-            \\
-        ,
-            .{
-                evidence.last_evidence_timestamp,
-                pid,
-                pattern_name,
-                @tagName(confidence),
-                evidence.getDimensionCount(),
-                evidence.syscall_match,
-                evidence.resource_match,
-                evidence.network_match,
-                if (self.enforce_mode and confidence == .absolute) "terminated" else "logged",
-            },
-        );
+        const json = try verdictJson(self.allocator, pid, evidence, confidence, self.enforce_mode);
         defer self.allocator.free(json);
 
         const log_file = try std.Io.Dir.cwd().createFile(
@@ -474,3 +456,46 @@ pub const ResourceSnapshot = struct {
     thread_count: u32,
     timestamp_us: u64,
 };
+
+/// One log line for a verdict. Caller owns the result.
+fn verdictJson(allocator: std.mem.Allocator, pid: u32, evidence: ProcessEvidence, confidence: ConfidenceLevel, enforce: bool) ![]u8 {
+    return std.fmt.allocPrint(allocator,
+        \\{{"timestamp_us": {d}, "pid": {d}, "pattern": {f}, "confidence": "{s}", "dimensions": {d}, "syscall": {}, "resource": {}, "network": {}, "action": "{s}"}}
+        \\
+    , .{
+        evidence.last_evidence_timestamp,
+        pid,
+        std.json.fmt(evidence.syscall_pattern_name orelse "unknown", .{}),
+        @tagName(confidence),
+        evidence.getDimensionCount(),
+        evidence.syscall_match,
+        evidence.resource_match,
+        evidence.network_match,
+        if (enforce and confidence == .absolute) "terminated" else "logged",
+    });
+}
+
+test "a verdict is one line of JSON with the pattern's name in it" {
+    const name = "a\"b\\c\nd";
+    const evidence: ProcessEvidence = .{
+        .pid = 42,
+        .syscall_match = true,
+        .syscall_pattern_name = name,
+        .network_connections = .empty,
+        .last_evidence_timestamp = 7,
+    };
+    const line = try verdictJson(std.testing.allocator, 42, evidence, .low, true);
+    defer std.testing.allocator.free(line);
+    try std.testing.expectEqual(line.len - 1, std.mem.indexOfScalar(u8, line, '\n').?);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
+    defer parsed.deinit();
+    const o = parsed.value.object;
+    try std.testing.expectEqual(9, o.count());
+    try std.testing.expectEqual(7, o.get("timestamp_us").?.integer);
+    try std.testing.expectEqual(42, o.get("pid").?.integer);
+    try std.testing.expectEqualStrings(name, o.get("pattern").?.string);
+    try std.testing.expectEqualStrings("low", o.get("confidence").?.string);
+    try std.testing.expectEqual(1, o.get("dimensions").?.integer);
+    try std.testing.expect(o.get("syscall").?.bool and !o.get("resource").?.bool and !o.get("network").?.bool);
+    try std.testing.expectEqualStrings("logged", o.get("action").?.string);
+}

@@ -316,15 +316,15 @@ When run as a non-root user, `kill` returns EPERM for cross-uid targets — so t
 ---
 
 ## HIGH-15 — JSON / syslog / auditd messages are built without escaping attacker-influenced strings
-**`outputs.zig` was never called and is removed; its places below, and the one in the finding on log files, went with it. The other two remain.**
+**Closed. `outputs.zig` was never called and is removed; its places below, and the one in the finding on log files, went with it. The other two write their strings through `std.json.fmt`, each with a test that parses the line back.**
 
 **Files:**
-- `src/zig_sentinel/main.zig:963` (`logGrimoireMatch`)
+- [x] `src/zig_sentinel/main.zig` (`grimoireMatchJson`, called by `logGrimoireMatch`)
 - `src/zig_sentinel/outputs.zig:218` (`SyslogOutput.send`)
 - `src/zig_sentinel/outputs.zig:292` (`JsonLogOutput.send`)
 - `src/zig_sentinel/outputs.zig:475` (`AuditdOutput.send`)
 - `src/zig_sentinel/outputs.zig:540` (`WebhookOutput.send`)
-- `src/input_sovereignty/input-guardian.zig:402-411`
+- [x] `src/input_sovereignty/input-guardian.zig` (`detectionJson`)
 
 Example:
 ```zig

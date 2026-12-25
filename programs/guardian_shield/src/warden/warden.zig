@@ -121,6 +121,7 @@ pub fn init(alloc: std.mem.Allocator) !void {
 /// Deinitialize and free resources
 pub fn deinit() void {
     if (!initialized) return;
+    for (runtime_rules.items) |rule| allocator.free(rule.path);
     runtime_rules.deinit(allocator);
     initialized = false;
 }
@@ -134,7 +135,10 @@ pub fn protect(path: []const u8, flags: ProtectionFlags) !void {
         .path = try allocator.dupe(u8, path),
         .flags = flags,
     };
+    errdefer allocator.free(rule.path);
     try runtime_rules.append(allocator, rule);
+    // A rule that was not written is not in force and must not be listed.
+    errdefer _ = runtime_rules.pop();
 
     // Write to runtime config for libwarden to pick up
     try writeRuntimeConfig();
@@ -278,43 +282,46 @@ pub const Operation = enum {
 // Internal functions
 // ============================================================
 
-fn writeToFd(fd: c_int, data: []const u8) void {
-    _ = c.write(fd, data.ptr, data.len);
-}
-
-fn writeRuntimeConfig() !void {
-    const runtime_config_path = "/tmp/warden-runtime.json";
-    const fd = c.open(runtime_config_path, c.O_WRONLY | c.O_CREAT | c.O_TRUNC, @as(c_uint, 0o644));
+/// Write `data` whole to the file at `path`, replacing what it held.
+fn writeFile(path: [*:0]const u8, data: []const u8) !void {
+    const fd = c.open(path, c.O_WRONLY | c.O_CREAT | c.O_TRUNC, @as(c_uint, 0o644));
     if (fd < 0) return error.OpenFailed;
     defer _ = c.close(fd);
 
-    writeToFd(fd, "{\n");
-    writeToFd(fd, "  \"_comment\": \"Runtime protection rules from embedded warden module\",\n");
-    writeToFd(fd, "  \"runtime_rules\": [\n");
+    var rest = data;
+    while (rest.len > 0) {
+        const n = c.write(fd, rest.ptr, rest.len);
+        if (n < 0 and std.posix.errno(n) == .INTR) continue;
+        if (n <= 0) return error.WriteFailed;
+        rest = rest[@intCast(n)..];
+    }
+}
+
+fn writeRuntimeConfig() !void {
+    // Rendered before the file is opened: an error here leaves the file as it is.
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const w = &out.writer;
+
+    try w.writeAll("{\n");
+    try w.writeAll("  \"_comment\": \"Runtime protection rules from embedded warden module\",\n");
+    try w.writeAll("  \"runtime_rules\": [\n");
 
     for (runtime_rules.items, 0..) |rule, i| {
-        if (i > 0) writeToFd(fd, ",\n");
-        writeToFd(fd, "    {\n");
-
-        var path_buf: [512]u8 = undefined;
-        const path_line = std.fmt.bufPrint(&path_buf, "      \"path\": \"{s}\",\n", .{rule.path}) catch continue;
-        writeToFd(fd, path_line);
+        if (i > 0) try w.writeAll(",\n");
+        try w.writeAll("    {\n");
+        try w.print("      \"path\": {f},\n", .{try jsonString(rule.path)});
 
         var ops_buf: [256]u8 = undefined;
         const ops = rule.flags.toConfigString(&ops_buf);
-        var ops_line_buf: [512]u8 = undefined;
-        const ops_line = std.fmt.bufPrint(&ops_line_buf, "      \"block_operations\": \"{s}\"", .{ops}) catch "";
-        writeToFd(fd, ops_line);
+        try w.print("      \"block_operations\": {f}", .{try jsonString(ops)});
 
-        if (rule.description) |desc| {
-            var desc_buf: [512]u8 = undefined;
-            const desc_line = std.fmt.bufPrint(&desc_buf, ",\n      \"description\": \"{s}\"", .{desc}) catch "";
-            writeToFd(fd, desc_line);
-        }
-        writeToFd(fd, "\n    }");
+        if (rule.description) |desc| try w.print(",\n      \"description\": {f}", .{try jsonString(desc)});
+        try w.writeAll("\n    }");
     }
 
-    writeToFd(fd, "\n  ]\n}\n");
+    try w.writeAll("\n  ]\n}\n");
+    try writeFile("/tmp/warden-runtime.json", out.written());
 }
 
 fn writeChildConfig(config_path: []const u8, rules: []const ProtectionRule, inherit: bool) !void {
@@ -324,46 +331,38 @@ fn writeChildConfig(config_path: []const u8, rules: []const ProtectionRule, inhe
     @memcpy(path_buf[0..config_path.len], config_path);
     path_buf[config_path.len] = 0;
 
-    const fd = try std.posix.open(path_buf[0..config_path.len :0], .{
-        .ACCMODE = .WRONLY,
-        .CREAT = true,
-        .TRUNC = true,
-    }, 0o644);
-    defer _ = std.c.close(fd);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const w = &out.writer;
 
-    writeToFd(fd, "{\n");
-    writeToFd(fd, "  \"_comment\": \"Child process protection rules\",\n");
-
-    var inherit_buf: [64]u8 = undefined;
-    const inherit_line = std.fmt.bufPrint(&inherit_buf, "  \"inherit_parent\": {s},\n", .{if (inherit) "true" else "false"}) catch "";
-    writeToFd(fd, inherit_line);
-
-    writeToFd(fd, "  \"protection\": {\n");
-    writeToFd(fd, "    \"protected_paths\": [\n");
+    try w.writeAll("{\n");
+    try w.writeAll("  \"_comment\": \"Child process protection rules\",\n");
+    try w.print("  \"inherit_parent\": {},\n", .{inherit});
+    try w.writeAll("  \"protection\": {\n");
+    try w.writeAll("    \"protected_paths\": [\n");
 
     for (rules, 0..) |rule, i| {
-        if (i > 0) writeToFd(fd, ",\n");
-        writeToFd(fd, "      {\n");
-
-        var rule_path_buf: [512]u8 = undefined;
-        const path_line = std.fmt.bufPrint(&rule_path_buf, "        \"path\": \"{s}\",\n", .{rule.path}) catch continue;
-        writeToFd(fd, path_line);
+        if (i > 0) try w.writeAll(",\n");
+        try w.writeAll("      {\n");
+        try w.print("        \"path\": {f},\n", .{try jsonString(rule.path)});
 
         var ops_buf: [256]u8 = undefined;
         const ops = rule.flags.toConfigString(&ops_buf);
-        var ops_line_buf: [512]u8 = undefined;
-        const ops_line = std.fmt.bufPrint(&ops_line_buf, "        \"block_operations\": [\"{s}\"]", .{ops}) catch "";
-        writeToFd(fd, ops_line);
+        try w.print("        \"block_operations\": [{f}]", .{try jsonString(ops)});
 
-        if (rule.description) |desc| {
-            var desc_buf: [512]u8 = undefined;
-            const desc_line = std.fmt.bufPrint(&desc_buf, ",\n        \"description\": \"{s}\"", .{desc}) catch "";
-            writeToFd(fd, desc_line);
-        }
-        writeToFd(fd, "\n      }");
+        if (rule.description) |desc| try w.print(",\n        \"description\": {f}", .{try jsonString(desc)});
+        try w.writeAll("\n      }");
     }
 
-    writeToFd(fd, "\n    ]\n  }\n}\n");
+    try w.writeAll("\n    ]\n  }\n}\n");
+    try writeFile(path_buf[0..config_path.len :0], out.written());
+}
+
+/// `text` as a JSON string. A JSON string holds UTF-8 only: std.json would
+/// write other bytes as an array of numbers, which is not a path to a reader.
+fn jsonString(text: []const u8) error{InvalidUtf8}!std.json.Formatter([]const u8) {
+    if (!std.unicode.utf8ValidateSlice(text)) return error.InvalidUtf8;
+    return std.json.fmt(text, .{});
 }
 
 fn signalReload() !void {
@@ -393,4 +392,94 @@ test "init and deinit" {
     try protect("/test/path", .{ .no_delete = true });
     try std.testing.expect(isProtected("/test/path/file.txt"));
     try std.testing.expect(!isProtected("/other/path"));
+}
+
+fn readConfig(path: [*:0]const u8) !std.json.Parsed(std.json.Value) {
+    const fd = std.c.open(path, .{ .ACCMODE = .RDONLY });
+    if (fd < 0) return error.OpenFailed;
+    defer _ = std.c.close(fd);
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    defer text.deinit(std.testing.allocator);
+    var chunk: [4096]u8 = undefined;
+    while (true) {
+        const n = std.c.read(fd, &chunk, chunk.len);
+        if (n < 0) return error.ReadFailed;
+        if (n == 0) break;
+        try text.appendSlice(std.testing.allocator, chunk[0..@intCast(n)]);
+    }
+    return std.json.parseFromSlice(std.json.Value, std.testing.allocator, text.items, .{ .allocate = .alloc_always });
+}
+
+/// Paths that need escaping, and one of the greatest length where every byte does.
+const awkward_paths = [_][]const u8{
+    "/plain",
+    "/a\"b\\c\nd",
+    "/" ++ @as([std.fs.max_path_bytes - 2]u8, @splat('"')),
+    "/" ++ @as([std.fs.max_path_bytes - 2]u8, @splat(1)),
+};
+
+test "every rule of the runtime config reads back as it was given" {
+    try init(std.testing.allocator);
+    defer deinit();
+    for (awkward_paths) |path| try protect(path, .{ .no_delete = true });
+    runtime_rules.items[1].description = awkward_paths[2];
+
+    try writeRuntimeConfig();
+    const parsed = try readConfig("/tmp/warden-runtime.json");
+    defer parsed.deinit();
+    const rules = parsed.value.object.get("runtime_rules").?.array.items;
+    try std.testing.expectEqual(awkward_paths.len, rules.len);
+    for (awkward_paths, rules) |path, rule| {
+        try std.testing.expectEqualStrings(path, rule.object.get("path").?.string);
+        try std.testing.expectEqualStrings("unlink,unlinkat,rmdir", rule.object.get("block_operations").?.string);
+    }
+    try std.testing.expectEqualStrings(awkward_paths[2], rules[1].object.get("description").?.string);
+    try std.testing.expect(rules[0].object.get("description") == null);
+}
+
+test "every rule of a child's config reads back as it was given" {
+    try init(std.testing.allocator);
+    defer deinit();
+    var rules: [awkward_paths.len]ProtectionRule = undefined;
+    for (awkward_paths, &rules) |path, *rule| rule.* = .{ .path = path, .flags = .{ .no_write = true }, .description = path };
+
+    var name_buf: [64]u8 = undefined;
+    const name = try std.fmt.bufPrint(&name_buf, "/tmp/warden-test-{d}.json\x00", .{std.c.getpid()});
+    const path_z = name[0 .. name.len - 1 :0];
+    try writeChildConfig(path_z, &rules, false);
+    defer _ = std.c.unlink(path_z);
+
+    const parsed = try readConfig(path_z);
+    defer parsed.deinit();
+    try std.testing.expect(!parsed.value.object.get("inherit_parent").?.bool);
+    const written = parsed.value.object.get("protection").?.object.get("protected_paths").?.array.items;
+    try std.testing.expectEqual(rules.len, written.len);
+    for (rules, written) |rule, w| {
+        try std.testing.expectEqualStrings(rule.path, w.object.get("path").?.string);
+        try std.testing.expectEqualStrings(rule.path, w.object.get("description").?.string);
+        try std.testing.expectEqualStrings("open_write", w.object.get("block_operations").?.array.items[0].string);
+    }
+}
+
+test "a rule that cannot be written is an error, and the rules before it stay" {
+    try init(std.testing.allocator);
+    defer deinit();
+    try protect("/kept", .{ .no_delete = true });
+    try std.testing.expectError(error.InvalidUtf8, protect("/bad\xff", .{ .no_delete = true }));
+    try std.testing.expect(!isProtected("/bad\xff"));
+
+    const parsed = try readConfig("/tmp/warden-runtime.json");
+    defer parsed.deinit();
+    const rules = parsed.value.object.get("runtime_rules").?.array.items;
+    try std.testing.expectEqual(1, rules.len);
+    try std.testing.expectEqualStrings("/kept", rules[0].object.get("path").?.string);
+
+    const bad = [_]ProtectionRule{.{ .path = "/bad\xff", .flags = .{} }};
+    try std.testing.expectError(error.InvalidUtf8, writeChildConfig("/tmp/warden-test-never.json", &bad, true));
+    try std.testing.expectError(error.OpenFailed, writeChildConfig("/nonexistent-directory/x.json", &.{}, true));
+}
+
+test "a write that comes up short is an error" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest; // /dev/full
+    try std.testing.expectError(error.WriteFailed, writeFile("/dev/full", "x"));
 }

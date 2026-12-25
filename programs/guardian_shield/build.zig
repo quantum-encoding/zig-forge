@@ -229,18 +229,17 @@ pub fn build(b: *std.Build) void {
 
     // Previously-orphaned test blocks: existing `test "..."` declarations that
     // were never wired into `zig build test`. Rooted here so they actually run.
-    // NOTE: only files that compile clean under Zig 0.16 are wired. warden.zig,
-    // zig_http_sentinel/config.zig, and zig_sentinel/correlation.zig carry
-    // pre-existing 0.16 API-drift compile errors and are intentionally left out
-    // until that drift is fixed (see TODO below) — wiring them would turn a
-    // runtime failure into a compile failure on the whole test step.
+    // zig_http_sentinel/config.zig and zig_sentinel/correlation.zig do not
+    // compile with the forge's Zig, so they are left out (see TODO below).
     const orphan_test_sources = [_][]const u8{
         "src/zig_http_sentinel/filter_engine.zig",
         "src/zig_sentinel/emoji_database.zig",
         "src/zig_sentinel/emoji_sanitizer.zig",
-        // TODO(0.16-drift): re-add after fixing API drift, then verify on a
+        "src/zig_sentinel/multi_dimensional_detector.zig",
+        "src/warden/warden.zig",
+        "src/input_sovereignty/input-guardian.zig",
+        // TODO: re-add after fixing API drift, then verify on a
         // Linux host (this build.zig cross-pins to x86_64-linux):
-        //   "src/warden/warden.zig",
         //   "src/zig_http_sentinel/config.zig",
         //   "src/zig_sentinel/correlation.zig",
     };
@@ -249,6 +248,10 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_lib_tests.step);
     test_step.dependOn(&run_fork_tests.step);
     test_step.dependOn(&run_grimoire_tests.step);
+
+    // The same module as the program: it needs libbpf.
+    const sentinel_tests = b.addTest(.{ .root_module = sentinel_module });
+    test_step.dependOn(&b.addRunArtifact(sentinel_tests).step);
 
     for (orphan_test_sources) |src_path| {
         const orphan_module = b.createModule(.{

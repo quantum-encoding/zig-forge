@@ -970,7 +970,15 @@ fn logGrimoireMatch(
     if (fd < 0) return error.OpenFailed;
     defer _ = c.close(fd);
 
-    // Format JSON log entry
+    const json = try grimoireMatchJson(allocator, result, enforced);
+    defer allocator.free(json);
+
+    const write_result = c.write(fd, json.ptr, json.len);
+    if (write_result < 0) return error.WriteError;
+}
+
+/// One log line for a pattern match. Caller owns the result.
+fn grimoireMatchJson(allocator: std.mem.Allocator, result: grimoire.MatchResult, enforced: bool) ![]u8 {
     const pattern_name = std.mem.sliceTo(&result.pattern.name, 0);
     // Safe severity conversion (avoid @tagName crash on corrupted values)
     const severity_ptr: *const u8 = @ptrCast(&result.pattern.severity);
@@ -978,21 +986,38 @@ fn logGrimoireMatch(
     const severity_names = [_][]const u8{ "debug", "info", "warning", "high", "critical" };
     const severity_str = if (severity_byte < severity_names.len) severity_names[severity_byte] else "corrupted";
 
-    const json = try std.fmt.allocPrint(allocator,
-        \\{{"timestamp": {d}, "pattern_id": "0x{x}", "pattern_name": "{s}", "severity": "{s}", "pid": {d}, "action": "{s}"}}
+    return std.fmt.allocPrint(allocator,
+        \\{{"timestamp": {d}, "pattern_id": "0x{x}", "pattern_name": {f}, "severity": {f}, "pid": {d}, "action": "{s}"}}
         \\
     , .{
         result.timestamp_ns,
         result.pattern.id_hash,
-        pattern_name,
-        severity_str,
+        std.json.fmt(pattern_name, .{}),
+        std.json.fmt(severity_str, .{}),
         result.pid,
         if (enforced) "terminated" else "logged",
     });
-    defer allocator.free(json);
+}
 
-    const write_result = c.write(fd, json.ptr, json.len);
-    if (write_result < 0) return error.WriteError;
+test "a pattern match is one line of JSON with the pattern's name in it" {
+    const name = "a\"b\\c\nd";
+    var pattern = std.mem.zeroes(grimoire.GrimoirePattern);
+    pattern.id_hash = 0xabc;
+    pattern.name = grimoire.GrimoirePattern.makeName(name);
+    pattern.severity = .critical;
+    const line = try grimoireMatchJson(std.testing.allocator, .{ .matched = true, .pattern = &pattern, .pid = 42, .timestamp_ns = 7 }, false);
+    defer std.testing.allocator.free(line);
+    try std.testing.expectEqual(line.len - 1, std.mem.indexOfScalar(u8, line, '\n').?);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
+    defer parsed.deinit();
+    const o = parsed.value.object;
+    try std.testing.expectEqual(6, o.count());
+    try std.testing.expectEqual(7, o.get("timestamp").?.integer);
+    try std.testing.expectEqualStrings("0xabc", o.get("pattern_id").?.string);
+    try std.testing.expectEqualStrings(name, o.get("pattern_name").?.string);
+    try std.testing.expectEqualStrings("critical", o.get("severity").?.string);
+    try std.testing.expectEqual(42, o.get("pid").?.integer);
+    try std.testing.expectEqualStrings("logged", o.get("action").?.string);
 }
 
 /// Options for sending alerts elsewhere, which this program cannot do.

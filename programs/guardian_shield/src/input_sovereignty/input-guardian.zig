@@ -396,19 +396,7 @@ pub const InputGuardian = struct {
 
     /// Log detection to JSON file
     fn logDetectionJSON(self: *Self, result: MatchResult) !void {
-        const pattern = result.pattern.?;
-
-        // Create JSON log entry
-        const json_log = try std.fmt.allocPrint(self.allocator,
-            \\{{"timestamp_us": {d}, "pattern_id": "0x{x:0>16}", "pattern_name": "{s}", "severity": "{s}", "action": "{s}"}}
-            \\
-        , .{
-            result.timestamp_us,
-            pattern.id_hash,
-            std.mem.sliceTo(&pattern.name, 0),
-            @tagName(pattern.severity),
-            if (self.enforce_mode) "enforce" else "logged",
-        });
+        const json_log = try detectionJson(self.allocator, result, self.enforce_mode);
         defer self.allocator.free(json_log);
 
         // Write to log file using C API
@@ -419,6 +407,45 @@ pub const InputGuardian = struct {
         std.debug.print("Detection logged to /tmp/input-guardian-alerts.json\n", .{});
     }
 };
+
+/// One log line for a detection. Caller owns the result.
+fn detectionJson(allocator: std.mem.Allocator, result: MatchResult, enforce: bool) ![]u8 {
+    const pattern = result.pattern.?;
+    return std.fmt.allocPrint(allocator,
+        \\{{"timestamp_us": {d}, "pattern_id": "0x{x:0>16}", "pattern_name": {f}, "severity": "{s}", "action": "{s}"}}
+        \\
+    , .{
+        result.timestamp_us,
+        pattern.id_hash,
+        std.json.fmt(std.mem.sliceTo(&pattern.name, 0), .{}),
+        @tagName(pattern.severity),
+        if (enforce) "enforce" else "logged",
+    });
+}
+
+test "a detection is one line of JSON with the pattern's name in it" {
+    const name = "a\"b\\c\nd";
+    const pattern: patterns.InputPattern = .{
+        .id_hash = 0xabc,
+        .name = patterns.InputPattern.makeName(name),
+        .steps = &.{},
+        .severity = .high,
+        .max_sequence_window_ms = 0,
+        .description = "",
+    };
+    const line = try detectionJson(std.testing.allocator, .{ .matched = true, .pattern = &pattern, .timestamp_us = 7 }, true);
+    defer std.testing.allocator.free(line);
+    try std.testing.expectEqual(line.len - 1, std.mem.indexOfScalar(u8, line, '\n').?);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
+    defer parsed.deinit();
+    const o = parsed.value.object;
+    try std.testing.expectEqual(5, o.count());
+    try std.testing.expectEqual(7, o.get("timestamp_us").?.integer);
+    try std.testing.expectEqualStrings("0x0000000000000abc", o.get("pattern_id").?.string);
+    try std.testing.expectEqualStrings(name, o.get("pattern_name").?.string);
+    try std.testing.expectEqualStrings("high", o.get("severity").?.string);
+    try std.testing.expectEqualStrings("enforce", o.get("action").?.string);
+}
 
 /// Main entry point
 pub fn main(init: std.process.Init) !void {
