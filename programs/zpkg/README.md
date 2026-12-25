@@ -39,7 +39,7 @@ Run on 25 Dec 2026, on macOS (arm64) with the forge's Zig 0.17.0-p2:
 
 | Run | Result | Judged by |
 |---|---|---|
-| `zig build test` | 36 of 36 | RFC 8032 section 7.1 vectors; OpenSSL's signature over CPython's canonical JSON; a GNU tar 1.35 archive; 61 hostile archives by CPython; semver.org's precedence examples; ext2 and ext4 images by e2fsprogs. The rest are zpkg's own tests: client, power cuts, 20,000 fuzz rounds |
+| `zig build test` | 36 of 36 | RFC 8032 section 7.1 vectors; OpenSSL's signature over CPython's canonical JSON; a GNU tar 1.35 archive; 63 hostile archives by CPython; semver.org's precedence examples; ext2 and ext4 images by e2fsprogs. The rest are zpkg's own tests: client, power cuts, 20,000 fuzz rounds |
 | `tools/tuf-conformance.sh WORKDIR` | 119 of 119 | theupdateframework/tuf-conformance v2.5.0 |
 | `tools/end-to-end.py WORKDIR OPENSSL GNU_TAR` | 41 of 41 | OpenSSL verifies the signatures, GNU tar reads and rewrites the packages; over HTTP on the loopback |
 | `zig build fuzz -- 300` | 14,529,000 rounds, clean | No panic, no leak, nothing written outside: archives, manifests, root metadata, JSON, keys, versions, dates, link targets, state slots, disk images |

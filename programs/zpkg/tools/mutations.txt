@@ -69,7 +69,7 @@ std.mem.eql(u8, seen, key.public)
 === targets-rollback tuf.zig a snapshot may list an older targets file
             if (now_listed.version < m.version) return error.Rollback;
 --->
-            if (now_listed.version < 0) return error.Rollback;
+            if (now_listed.version < m.version and m.version < 0) return error.Rollback;
 === targets-dropped tuf.zig a snapshot may drop a targets file it had
 orelse return error.Rollback;
             if (now
@@ -350,3 +350,7 @@ if (!s.save(io, b.next) and found.status == .trial and found.tries > 3)
             return s.giveUp();
 --->
             return .{ .next = n, .start = s.target };
+=== target-limit tuf.zig the fetcher is not told the signed length
+u.fetcher.target(u.fetcher.ctx, name, target.length, &check.writer)
+--->
+u.fetcher.target(u.fetcher.ctx, name, std.math.maxInt(u64), &check.writer)

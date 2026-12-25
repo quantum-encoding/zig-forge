@@ -38,7 +38,7 @@ pub const HttpFetcher = struct {
 
         fn head(response: *const http.HttpClient.ResponseHead, ctx: ?*anyopaque) ?*Io.Writer {
             const s: *Sink = @ptrCast(@alignCast(ctx));
-            s.status = @backingInt(response.status);
+            s.status = @intFromEnum(response.status);
             return if (s.status == 200) s.out else null;
         }
     };

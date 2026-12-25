@@ -156,6 +156,12 @@ def hostile():
          {"path": "e", "type": "link", "mode": "777", "target": "d/d/../.."}],
         member("d", type=tarfile.SYMTYPE, mode=0o777, link="."),
         member("e", type=tarfile.SYMTYPE, mode=0o777, link="d/d/../..")), "UnsafePath")
+    # d/x is the root, so d/l is above it, although no more ".." are written than directories.
+    out["link-climbs-through-link"] = (archive(
+        [{"path": "d/l", "type": "link", "mode": "777", "target": "x/.."},
+         {"path": "d/x", "type": "link", "mode": "777", "target": ".."}],
+        member("d/l", type=tarfile.SYMTYPE, mode=0o777, link="x/.."),
+        member("d/x", type=tarfile.SYMTYPE, mode=0o777, link="..")), "UnsafePath")
     out["write-through-link"] = (archive(
         [{"path": "d", "type": "link", "mode": "777", "target": "e"}, file_entry("d/x", DATA)],
         member("d", type=tarfile.SYMTYPE, mode=0o777, link="e"), member("d/x", DATA)), "ok")
@@ -197,6 +203,7 @@ def hostile():
     out["twice"] = (archive([good], ok, ok), "ok")
     out["twice-in-manifest"] = (archive([good, good], ok, ok), "ok")
     out["other-order"] = (archive([file_entry("a", DATA), file_entry("b", DATA)], member("b", DATA), member("a", DATA)), "ok")
+    out["unsorted-manifest"] = (archive([file_entry("b", DATA), file_entry("a", DATA)], member("b", DATA), member("a", DATA)), "ok")
     out["other-content"] = (archive([good], member("good", b"PAYLOAD\n")), "ok")
     out["other-mode"] = (archive([good], member("good", DATA, mode=0o755)), "ok")
     out["other-target"] = (archive([{"path": "l", "type": "link", "mode": "777", "target": "a"}],

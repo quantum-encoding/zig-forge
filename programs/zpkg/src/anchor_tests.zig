@@ -96,12 +96,16 @@ test "CPython's hostile archives: each is refused, for its reason, and nothing l
         try fs.writeNew("canary", 0o644, "alive");
         try fs.mkdirNew("store");
         var in: std.Io.Reader = .fixed(h.bytes);
-        if (zpkg.package.unpack(a, fs, &in, "store/new")) |_| return error.Accepted else |_| {}
+        if (zpkg.package.unpack(a, fs, &in, "store/new")) |_| return error.Accepted else |e| {
+            // Before anything is written: a filesystem's own refusal comes too late to count on.
+            for ([_][]const u8{ "write-through-link", "write-below-file", "twice-in-manifest", "unsorted-manifest", "no-parent", "replaces-manifest" }) |name|
+                if (std.mem.eql(u8, h.name, name)) try testing.expectEqual(error.InvalidManifest, e);
+        }
         for (try fs.list(a, "")) |e| try testing.expect(std.mem.eql(u8, e.name, "canary") or std.mem.eql(u8, e.name, "store"));
         for (try fs.list(a, "store")) |e| try testing.expectEqualStrings("new", e.name);
         try testing.expectEqualStrings("alive", (try fs.readFile(a, "canary", 9)).?);
     }
-    try testing.expectEqual(61, data.hostile.len);
+    try testing.expectEqual(63, data.hostile.len);
 }
 
 test "path patterns agree with CPython's glob, the specification's examples among them" {

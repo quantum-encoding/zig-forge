@@ -276,10 +276,11 @@ test "a damaged new kernel is given up at once; rollback drops a waiting or runn
 }
 
 /// A root that needs two root keys, listing and signed by the given ones.
-fn rootOfTwo(a: std.mem.Allocator, key_objects: [2][]const u8, signers: [2]zpkg.repo.Signer) ![]const u8 {
+fn rootOfTwo(a: std.mem.Allocator, key_objects: [2][]const u8, signers: [2]zpkg.repo.Signer, honest_ids: bool) ![]const u8 {
     var ids: [2][]const u8 = undefined;
     for (key_objects, &ids) |text, *id|
         id.* = try a.dupe(u8, &zpkg.json.hexDigest(try zpkg.json.canonical(a, try zpkg.json.parse(a, text))));
+    if (!honest_ids) ids[1] = "0000000000000000000000000000000000000000000000000000000000000000";
     const one = try std.fmt.allocPrint(a, "{{\"keyids\":[\"{s}\"],\"threshold\":1}}", .{ids[0]}); // zig-lens-ignore: JSON-IN-FMT hex digests only
     const signed = try std.mem.concat(a, u8, &.{
         "{\"_type\":\"root\",\"spec_version\":\"1.0.31\",\"version\":1,\"consistent_snapshot\":true,\"expires\":\"2040-01-01T00:00:00Z\",\"keys\":{\"",
@@ -321,10 +322,92 @@ test "one key under two ids does not meet a threshold of two" {
     const plain = try std.mem.concat(a, u8, &.{ head, &x_hex, "\"}}" });
 
     const other = try std.mem.concat(a, u8, &.{ head, &y_hex, "\"}}" });
-    _ = try zpkg.tuf.loadRoot(a, try rootOfTwo(a, .{ plain, other }, .{ x, y }), .strict);
+    _ = try zpkg.tuf.loadRoot(a, try rootOfTwo(a, .{ plain, other }, .{ x, y }, true), .strict);
+
+    try testing.expectError(error.InvalidJson, zpkg.tuf.loadRoot(a, try rootOfTwo(a, .{ plain, other }, .{ x, y }, false), .strict));
 
     const extra = try std.mem.concat(a, u8, &.{ head, &x_hex, "\"},\"x\":1}" });
-    try testing.expectError(error.Unsigned, zpkg.tuf.loadRoot(a, try rootOfTwo(a, .{ plain, extra }, .{ x, x }), .strict));
+    try testing.expectError(error.Unsigned, zpkg.tuf.loadRoot(a, try rootOfTwo(a, .{ plain, extra }, .{ x, x }, true), .strict));
     const capitals = try std.mem.concat(a, u8, &.{ head, &x_capitals, "\"}}" });
-    try testing.expectError(error.Unsigned, zpkg.tuf.loadRoot(a, try rootOfTwo(a, .{ plain, capitals }, .{ x, x }), .strict));
+    try testing.expectError(error.Unsigned, zpkg.tuf.loadRoot(a, try rootOfTwo(a, .{ plain, capitals }, .{ x, x }, true), .strict));
+}
+
+/// Publishes properly signed metadata in which the numbers need not agree.
+const Numbers = struct { timestamp: i64, listed_snapshot: i64, snapshot: i64, listed_targets: i64, targets: i64 };
+
+fn publishNumbers(w: *World, n: Numbers, snapshot_by: zpkg.repo.RoleKeys) !void {
+    const a = w.arena.allocator();
+    const later = now + 9 * day;
+    const t = try zpkg.repo.targets(a, n.targets, later, w.repo.list.items, w.repo.by);
+    const s = try zpkg.repo.snapshot(a, n.snapshot, later, n.listed_targets, t, snapshot_by);
+    try w.repo.files.put(a, try std.fmt.allocPrint(a, "{d}.targets.json", .{n.listed_targets}), t);
+    try w.repo.files.put(a, try std.fmt.allocPrint(a, "{d}.snapshot.json", .{n.listed_snapshot}), s);
+    try w.repo.files.put(a, "timestamp.json", try zpkg.repo.timestamp(a, n.timestamp, later, n.listed_snapshot, s, w.repo.by));
+}
+
+test "signed metadata whose versions disagree, or go back, is refused" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{lib1});
+    defer w.end();
+    const by = w.repo.by;
+    try publishNumbers(&w, .{ .timestamp = 5, .listed_snapshot = 5, .snapshot = 5, .listed_targets = 5, .targets = 5 }, by);
+    _ = try w.c.refresh(w.repo.fetcher());
+    try publishNumbers(&w, .{ .timestamp = 6, .listed_snapshot = 6, .snapshot = 5, .listed_targets = 6, .targets = 6 }, by);
+    try testing.expectError(error.VersionMismatch, w.c.refresh(w.repo.fetcher()));
+    try publishNumbers(&w, .{ .timestamp = 7, .listed_snapshot = 7, .snapshot = 7, .listed_targets = 7, .targets = 6 }, by);
+    try testing.expectError(error.VersionMismatch, w.c.refresh(w.repo.fetcher()));
+    try publishNumbers(&w, .{ .timestamp = 8, .listed_snapshot = 8, .snapshot = 8, .listed_targets = 4, .targets = 4 }, by);
+    try testing.expectError(error.Rollback, w.c.refresh(w.repo.fetcher()));
+}
+
+test "a stolen snapshot key is replaced: the versions its thief ran up do not lock the machine out" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{lib1});
+    defer w.end();
+    const a = w.arena.allocator();
+    try publishNumbers(&w, .{ .timestamp = 2, .listed_snapshot = 1000, .snapshot = 1000, .listed_targets = 2, .targets = 2 }, w.repo.by);
+    _ = try w.c.refresh(w.repo.fetcher());
+
+    // The timestamp key stays, so what it signed before is still well signed.
+    const signers = try a.alloc(zpkg.repo.Signer, 1);
+    signers[0] = try .fromSeed(a, @splat(8));
+    const fresh: zpkg.repo.RoleKeys = .{ .signers = signers, .threshold = 1 };
+    const by = w.repo.by;
+    const next: zpkg.repo.RootInput = .{ .version = 2, .expires = now + 1000 * day, .root = by, .timestamp = by, .snapshot = fresh, .targets = by };
+    try w.repo.files.put(a, "2.root.json", try zpkg.repo.root(a, next, &.{}));
+    try publishNumbers(&w, .{ .timestamp = 3, .listed_snapshot = 3, .snapshot = 3, .listed_targets = 3, .targets = 3 }, fresh);
+    const u = try w.c.refresh(w.repo.fetcher());
+    try testing.expectEqual(3, u.snapshot.version);
+}
+
+test "a download longer than signed is refused, by a fetcher with limits and by one without" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{lib1});
+    defer w.end();
+    const a = w.arena.allocator();
+    var u = try w.c.refresh(w.repo.fetcher());
+    const path = "libgreet/libgreet-1.0.0-x86_64.zpk";
+    const signed = try u.find(path);
+    const name = try zpkg.tuf.targetFileName(a, true, path, signed.hashes);
+    try w.repo.files.put(a, name, try std.mem.concat(a, u8, &.{ w.repo.files.get(name).?, "x" }));
+    var out: std.Io.Writer.Allocating = .init(a);
+    try testing.expectError(error.TooLarge, u.download(path, signed, &out.writer));
+    try testing.expect(out.written().len <= signed.length);
+    u.fetcher.target = struct {
+        fn all(ctx: *anyopaque, file: []const u8, _: u64, to: *std.Io.Writer) zpkg.tuf.FetchError!void {
+            const r: *world.Repo = @ptrCast(@alignCast(ctx));
+            to.writeAll(r.files.get(file) orelse return error.NotFound) catch return error.FetchFailed;
+        }
+    }.all;
+    try testing.expectError(error.TooLarge, u.download(path, signed, &out.writer));
+}
+
+test "JSON nested deeper than the limit is refused" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const n = zpkg.limits.max_json_depth;
+    const open: [n + 1]u8 = @splat('[');
+    const close: [n + 1]u8 = @splat(']');
+    _ = try zpkg.json.parse(arena.allocator(), open[0..n] ++ close[0..n]);
+    try testing.expectError(error.InvalidJson, zpkg.json.parse(arena.allocator(), &open ++ &close));
 }
