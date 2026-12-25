@@ -41,7 +41,7 @@ pub fn newNativeNamed(rt: *Runtime, f: obj.NativeFn, name: *String, len: u32, ma
 
 /// GetPrototypeFromConstructor.
 pub fn prototypeFor(rt: *Runtime, c: *Object, default: Realm.Slot) Error!*Object {
-    const p = try c.get(rt, rt.key(.prototype));
+    const p = try rt.prototype_cache.load(rt, c, rt.key(.prototype));
     if (p == .object) return p.object;
     return (try c.realmOf(rt)).get(default);
 }
@@ -188,7 +188,7 @@ fn nativeName(n: string.View) bool {
     return true;
 }
 
-fn hasInstance(rt: *Runtime, c: *const Call) Error!Value {
+pub fn hasInstance(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .bool = try convert.ordinaryHasInstance(rt, c.this, c.arg(0)) };
 }
 
@@ -221,6 +221,13 @@ pub const has_instance = hasInstance;
 pub fn makeArguments(rt: *Runtime, args: []const Value, f: *vm.Frame, mapped: bool) Error!*Object {
     const o = try Object.create(rt, rt.realm.get(.object_prototype), .arguments);
     try o.elements.appendSlice(rt.gpa, args);
+    if (mapped) if (rt.arguments_shape) |s| {
+        try o.slots.ensureTotalCapacityPrecise(rt.gpa, 3);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved on the line above
+        o.slots.appendSliceAssumeCapacity(&.{ .num(args.len), .{ .object = rt.realm.get(.array_values) }, .{ .object = f.func } });
+        o.shape = s;
+        return mapArguments(rt, o, args, f);
+    };
     try o.put(rt, rt.key(.length), .num(args.len), .hidden);
     try o.put(rt, rt.sym(.iterator), .{ .object = rt.realm.get(.array_values) }, .hidden);
     if (!mapped) {
@@ -229,6 +236,12 @@ pub fn makeArguments(rt: *Runtime, args: []const Value, f: *vm.Frame, mapped: bo
         return o;
     }
     try o.put(rt, rt.key(.callee), .{ .object = f.func }, .hidden);
+    rt.arguments_shape = o.shape;
+    return mapArguments(rt, o, args, f);
+}
+
+/// Tie the elements to the variables of the parameters, if any function keeps those.
+fn mapArguments(rt: *Runtime, o: *Object, args: []const Value, f: *vm.Frame) Error!*Object {
     const slots = f.code.arg_slots;
     if (slots.len == 0) return o;
     const m = try rt.gpa.create(obj.MappedArgs);

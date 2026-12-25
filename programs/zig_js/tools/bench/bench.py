@@ -66,5 +66,5 @@ for name, src in jobs:
     for l, r in zip(logs, ratios):
         if r:
             l.append(math.log(r))
-    print("| %s | %s | %s |%s" % (name, " | ".join("%.0f" % b if b else "-" for b in best), " ".join("%.2f" % r if r else "-" for r in ratios), note), flush=True)
+    print("| %s | %s | %s |%s" % (name, " | ".join("%.0f" % b if b is not None else "-" for b in best), " ".join("%.2f" % r if r else "-" for r in ratios), note), flush=True)
 print("geometric mean of ratios: " + " ".join("%.2f" % math.exp(sum(l) / len(l)) for l in logs[:-1] if l))

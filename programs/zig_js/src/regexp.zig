@@ -839,8 +839,14 @@ const Matcher = struct {
     regs: []u32,
     stack: std.ArrayList(Entry) = .empty,
 
+    inline fn push(m: *Matcher, e: Entry) Error!void {
+        if (m.stack.items.len == m.stack.capacity) try m.stack.ensureUnusedCapacity(m.rt.gpa, 1);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved on the line above
+        m.stack.appendAssumeCapacity(e);
+    }
+
     fn setReg(m: *Matcher, reg: u32, value: u32) Error!void {
-        try m.stack.append(m.rt.gpa, .{ .restore = .{ .reg = reg, .old = m.regs[reg] } });
+        try m.push(.{ .restore = .{ .reg = reg, .old = m.regs[reg] } });
         m.regs[reg] = value;
     }
 
@@ -935,7 +941,6 @@ const Matcher = struct {
     fn run(m: *Matcher, start_pc: u32, start: u32) Error!?u32 {
         try m.rt.checkStack();
         const floor = m.stack.items.len;
-        const gpa = m.rt.gpa;
         const insts = m.prog.insts;
         var pc = start_pc;
         var pos = start;
@@ -957,7 +962,7 @@ const Matcher = struct {
                     break :blk true;
                 },
                 .split => |s| blk: {
-                    try m.stack.append(gpa, .{ .choice = .{ .pc = s[1], .pos = pos } });
+                    try m.push(.{ .choice = .{ .pc = s[1], .pos = pos } });
                     pc = s[0];
                     break :blk true;
                 },
@@ -990,11 +995,11 @@ const Matcher = struct {
                     if (n >= l.min) {
                         if (!l.greedy) {
                             // Leave first; the body resumes past the count below.
-                            try m.stack.append(gpa, .{ .choice = .{ .pc = pc | lazy_body, .pos = pos } });
+                            try m.push(.{ .choice = .{ .pc = pc | lazy_body, .pos = pos } });
                             pc = l.exit;
                             break :blk true;
                         }
-                        try m.stack.append(gpa, .{ .choice = .{ .pc = l.exit, .pos = pos } });
+                        try m.push(.{ .choice = .{ .pc = l.exit, .pos = pos } });
                     }
                     try m.setReg(l.reg, n + 1);
                     pc += 1;
@@ -1013,7 +1018,7 @@ const Matcher = struct {
                     while (n < limit and m.accepts(one, m.input.at(pos + n))) n += 1;
                     try m.rt.tick(n / 4);
                     if (n < r.min) break :blk false;
-                    if (n > r.min) try m.stack.append(gpa, .{ .run = .{ .pc = pc + 2, .pos = pos + n, .min = pos + r.min } });
+                    if (n > r.min) try m.push(.{ .run = .{ .pc = pc + 2, .pos = pos + n, .min = pos + r.min } });
                     pos += n;
                     pc += 2;
                     break :blk true;
@@ -1083,26 +1088,46 @@ const lazy_body: u32 = 1 << 31;
 /// Capture offsets, two per group; `std.math.maxInt(u32)` where a group did not take part.
 /// Tries `start` and, unless sticky, every later position. The caller frees the result.
 pub fn exec(rt: *Runtime, prog: *const Program, input: View, start: usize, sticky: bool) Error!?[]u32 {
-    const gpa = rt.gpa;
-    const regs = try gpa.alloc(u32, prog.nregs);
-    defer gpa.free(regs);
-    var m: Matcher = .{ .rt = rt, .prog = prog, .input = input, .regs = regs };
-    defer m.stack.deinit(gpa);
-    var at: usize = start;
-    // Under /u a start inside a surrogate pair means the pair.
-    if (prog.flags.unicode and at > 0 and at < input.len() and input.codePoint(at - 1).len == 2) at -= 1;
-    while (at <= input.len()) {
-        try rt.tick(regs.len / 8);
-        @memset(regs, unset);
-        m.stack.clearRetainingCapacity();
-        if (try m.run(0, @intCast(at)) != null) {
-            for (0..prog.ncaps) |i| if (regs[i * 2 + 1] == unset) {
-                regs[i * 2] = unset;
-            };
-            return try gpa.dupe(u32, regs[0 .. prog.ncaps * 2]);
-        }
-        if (sticky) break;
-        at += if (prog.flags.unicode and at < input.len()) input.codePoint(at).len else 1;
-    }
-    return null;
+    var s: Search = try .init(rt, prog, input);
+    defer s.deinit();
+    return try rt.gpa.dupe(u32, (try s.next(start, sticky)) orelse return null);
 }
+
+/// One program run over one input again and again, reusing its working memory.
+pub const Search = struct {
+    m: Matcher,
+
+    pub fn init(rt: *Runtime, prog: *const Program, input: View) Error!Search {
+        return .{ .m = .{ .rt = rt, .prog = prog, .input = input, .regs = try rt.gpa.alloc(u32, prog.nregs) } };
+    }
+
+    pub fn deinit(s: *Search) void {
+        s.m.stack.deinit(s.m.rt.gpa);
+        s.m.rt.gpa.free(s.m.regs);
+    }
+
+    /// Start and end of every group of the first match from `start` on, valid until the next call.
+    pub fn next(s: *Search, start: usize, sticky: bool) Error!?[]const u32 {
+        const m = &s.m;
+        const prog = m.prog;
+        const input = m.input;
+        const regs = m.regs;
+        var at: usize = start;
+        // Under /u a start inside a surrogate pair means the pair.
+        if (prog.flags.unicode and at > 0 and at < input.len() and input.codePoint(at - 1).len == 2) at -= 1;
+        while (at <= input.len()) {
+            try m.rt.tick(regs.len / 8);
+            @memset(regs, unset);
+            m.stack.clearRetainingCapacity();
+            if (try m.run(0, @intCast(at)) != null) {
+                for (0..prog.ncaps) |i| if (regs[i * 2 + 1] == unset) {
+                    regs[i * 2] = unset;
+                };
+                return regs[0 .. prog.ncaps * 2];
+            }
+            if (sticky) break;
+            at += if (prog.flags.unicode and at < input.len()) input.codePoint(at).len else 1;
+        }
+        return null;
+    }
+};

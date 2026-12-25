@@ -109,3 +109,10 @@
 /*atomics*/ var b = new Int32Array(new SharedArrayBuffer(8)); for(;;) Atomics.add(b, 0, 1);
 /*dstr rope walk*/ var s = 'x'; for (var i = 0; i < 1e5; i++) s = s + 'yy'; for(;;) (s + 'z').length;
 /*promises*/ var p = Promise.resolve(); (function f() { p.then(f); p.then(f) })();
+/*locals*/ var f = Function(Array.from({ length: 5e4 }, (_, i) => 'var a' + i).join(';')); for(;;) f();
+/*scopes*/ function b(n) { return n == 0 ? 'for(;;){a900;a900;a900;a900}' : '{let a' + n + '=1;(()=>a' + n + ');' + b(n - 1) + '}' } (0, eval)(b(900));
+/*churn sparse*/ var o = []; o[4e9] = 1; for (var i = 5000; ; i++) { o[i * 7] = 1; delete o[(i - 1000) * 7] }
+/*churn weak*/ var m = new WeakMap, a = []; for (var i = 0; ; i++) { var k = a[i % 1000]; if (k) m.delete(k); a[i % 1000] = k = {}; m.set(k, 1) }
+/*churn shapes*/ for (var i = 0; ; i++) { var o = {}; o['k' + i] = 1; }
+/*bound chain*/ var f = () => 1; for (var i = 0; i < 1e3; i++) f = f.bind(null); for(;;) f();
+/*bound realm*/ var f = function () {}; for (var i = 0; i < 1e5; i++) f = f.bind(null); for(;;) Reflect.construct(Object, [], f);

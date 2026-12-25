@@ -14,6 +14,7 @@ const Object = @import("object.zig").Object;
 const Realm = @import("realm.zig").Realm;
 const Module = @import("module.zig").Module;
 const regexp = @import("regexp.zig");
+const Cache = @import("cache.zig").Cache;
 
 /// Operand layout.
 pub const Fmt = enum {
@@ -441,6 +442,8 @@ pub const Code = struct {
     ops: []u8 = &.{},
     consts: []Value = &.{},
     keys: []Key = &.{},
+    /// One for each key: every property instruction has a key entry of its own.
+    caches: []Cache = &.{},
     codes: []*Code = &.{},
     scopes: []ScopeInfo = &.{},
     templates: []Template = &.{},
@@ -491,6 +494,7 @@ pub const Code = struct {
             .symbol => |s| h.visit(&s.cell),
             .index => {},
         };
+        for (c.caches) |*x| x.trace(h);
         for (c.codes) |x| h.visit(&x.cell);
         for (c.scopes) |s| for (s.vars) |x| h.visit(&x.name.cell);
         for (c.templates) |t| {
@@ -513,6 +517,7 @@ pub const Code = struct {
     pub fn deinit(c: *Code, gpa: std.mem.Allocator) void {
         gpa.free(c.ops);
         gpa.free(c.consts);
+        gpa.free(c.caches);
         gpa.free(c.keys);
         gpa.free(c.codes);
         for (c.scopes) |s| {

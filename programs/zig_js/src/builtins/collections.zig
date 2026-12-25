@@ -132,25 +132,30 @@ fn iterate(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = try Object.create(rt, proto, .{ .map_iter = .{ .target = c.this.object, .kind = @enumFromInt(n >> 1), .is_map = isMap(c) } }) };
 }
 
-fn iteratorNext(rt: *Runtime, c: *const Call) Error!Value {
-    const map = isMap(c);
+pub fn iteratorNext(rt: *Runtime, c: *const Call) Error!Value {
     if (c.this != .object or c.this.object.data != .map_iter) return wrong(rt, c);
-    const it = &c.this.object.data.map_iter;
-    if (c.this.object.data.map_iter.is_map != map) return wrong(rt, c);
-    const o = it.target orelse return rt.iterResult(.undefined, true);
-    const d = if (map) o.data.map else o.data.set;
+    if (c.this.object.data.map_iter.is_map != isMap(c)) return wrong(rt, c);
+    const x = try iteratorStep(rt, c.this.object);
+    return rt.iterResult(x orelse .undefined, x == null);
+}
+
+/// The next value of a Map or Set iterator, or null at its end.
+pub fn iteratorStep(rt: *Runtime, iterator: *Object) Error!?Value {
+    const it = &iterator.data.map_iter;
+    const o = it.target orelse return null;
+    const d = if (it.is_map) o.data.map else o.data.set;
     const e = d.at(rt, it.seq) orelse {
         it.target = null;
-        return rt.iterResult(.undefined, true);
+        return null;
     };
     it.seq = e.seq + 1;
     const k = e.key;
-    const x = if (map) e.value else k;
-    return rt.iterResult(switch (it.kind) {
+    const x = if (it.is_map) e.value else k;
+    return switch (it.kind) {
         .keys => k,
         .values => x,
         .entries => .{ .object = try rt.newArray(&.{ k, x }) },
-    }, false);
+    };
 }
 
 fn kindMagic(k: obj.IterKind, set: u32) u32 {
@@ -215,7 +220,7 @@ fn weakHas(rt: *Runtime, c: *const Call) Error!Value {
 fn weakDelete(rt: *Runtime, c: *const Call) Error!Value {
     const d = try weakData(rt, c);
     // The ephemeron index entry stays; a lookup through it simply finds nothing.
-    return .{ .bool = d.map.remove(weakCell(c.arg(0)) orelse return .{ .bool = false }) };
+    return .{ .bool = d.remove(weakCell(c.arg(0)) orelse return .{ .bool = false }) };
 }
 
 fn weakPut(rt: *Runtime, c: *const Call) Error!Value {

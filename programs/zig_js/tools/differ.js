@@ -38,7 +38,7 @@
       var keys = Reflect.ownKeys(x);
       for (var i = 0; i < keys.length && i < 40; i++) {
         var p = Reflect.getOwnPropertyDescriptor(x, keys[i]);
-        if (!p) continue;
+        if (!p || keys[i] === 'stack') continue;
         out.push((typeof keys[i] === 'symbol' ? show(keys[i]) : keys[i]) + (p.writable === false ? 'r' : '') + (p.enumerable ? '' : 'h') + (p.configurable ? '' : 'p') + ':' + ('value' in p ? show(p.value, d + 1) : 'acc'));
       }
       return t + '{' + out + '}';
@@ -137,6 +137,21 @@
       ])();
     });
   };
+  // One site, run over objects of the same shape that differ in what a shape does not hold.
+  var site = function () {
+    var fact = function () {
+      return 'q=>' + pick(['q', 'Object.freeze(q)', 'Object.seal(q)', 'Object.preventExtensions(q)', 'Object.setPrototypeOf(q,null)', 'Object.setPrototypeOf(q,{x:3,w:4})', 'Object.setPrototypeOf(q,Object.freeze({x:3,w:4}))',
+        'Object.setPrototypeOf(q,{set x(v){r.push(v)},set w(v){r.push(v)},get w(){return 5}})', 'Object.setPrototypeOf(q,new Proxy({},{get(z,k){return typeof k=="string"?k:void 0},set(){r.push("set");return true},has(){return true}}))',
+        'Object.defineProperty(q,"x",{writable:false})', 'Object.defineProperty(q,"x",{get(){return 6},configurable:true})', 'Object.defineProperty(q,"length",{writable:false})', 'delete q.x', '(q.z=1)', '(q[1]=1)', '(q.length=1)',
+        'Object.defineProperty(P,"x",{value:7,writable:false,configurable:true})', 'Object.defineProperty(P,"w",{set(v){r.push(v)},configurable:true})', 'Object.setPrototypeOf(P,{w:8})', 'Object.setPrototypeOf(q,[])', 'Object.setPrototypeOf(q,P)']);
+    };
+    var make = pick(['{}', '{}', '{x:1}', '{x:1,y:2}', 'Object.create(P)', 'Object.create({__proto__:P})', '[]', '[1,2]', '[,1]', 'new Uint8Array(2)', 'function(){}', '()=>1', 'Object("ab")', 'new Map([[1,2]])', '/a/g', 'new Date(0)', 'new Error', '(function(){return arguments})(1,2)', 'new (class{x=1;y=2})', 'class{static x=1}']);
+    var run = pick(['q.x', 'q.w', 'q.x=i', 'q.w=i', 'q.x+=1', 'q.w??=i', 'q.x++', 'delete q.x', 'q.length', 'q.length=i', 'q[0]', 'q[0]=i', 'q[2]=i', 'q[q.length]=i', '"w" in q', 'Array.prototype.push.call(q,i)', 'Array.prototype.unshift.call(q,i)', 'Array.prototype.map.call(q,x=>x)',
+      'new X(q)', 'new X(q)', 'new W(q)', 'new W(q)', 'new M(q)', 'new H(q).h()', '({w:1,...q})', '({__proto__:q}).w', '({__proto__:q}).x', '(z=>{z.w=i;return z})({__proto__:q})', 'q instanceof f', '[...q]', '(([x])=>x)(q)', '"aab".replace(q,"c")', 'Object.assign(q,{x:i,w:i})', 'Reflect.set(q,"w",i)', 'Reflect.construct(X,[q],f)', '`${q.w}`']);
+    return '/*site*/(()=>{' + pick(['', '"use strict";']) + (rnd(2) ? 'var P={x:0};' : 'var P={};') +
+      'class A{constructor(q){return q}}class X extends A{x=1}class W extends A{v=1;w=2}class M extends A{["w"]=1;0=2}class H extends A{#p=1;h(){return this.#p}}' +
+      'var r=[],S=[' + times(1, 3, fact) + '];for(var i=0;i<7;i++){var q=' + make + ';try{if(i>2)S[i%S.length](q);r.push(' + run + ')}catch(e){r.push(e.name)}try{r.push(JSON.stringify(q),Object.isExtensible(q),q.x,q.w)}catch(e){r.push(e.name)}}return r})()';
+  };
   var stmts = function () { return times(0, 2, stmt, ''); };
   var stmt = function () {
     return deep(function () { return mutate() + ';'; }, function () {
@@ -163,7 +178,7 @@
   var out = [];
   for (var i = 0; i < @COUNT@; i++) {
     depth = 0;
-    var src = pick(['', '', '"use strict";']) + 'var L=0,log=[],a=[1,"b",2.5],b=[],c=null,o={x:1,y:"s"},s="str",n=0,m=new Map([[1,a],["k",2],[NaN,3]]),t=new Uint8Array([5,6,7,8]),f=function(x){n++;return x};' + stmts() + 'var res=' + expr() + ';[res,a,o,s,n,m,t,log]';
+    var src = pick(['', '', '"use strict";']) + 'var L=0,log=[],a=[1,"b",2.5],b=[],c=null,o={x:1,y:"s"},s="str",n=0,m=new Map([[1,a],["k",2],[NaN,3]]),t=new Uint8Array([5,6,7,8]),f=function(x){n++;return x};' + stmts() + 'var res=' + pick([expr, expr, site])() + ';[res,a,o,s,n,m,t,log]';
     var r;
     try { r = show((0, eval)('(function(){' + src.replace(/;\[res,a,o,s,n,m,t,log\]$/, ';return [res,a,o,s,n,m,t,log]') + '})')()); } catch (e) { r = 'throws ' + (e instanceof Error ? e.name : show(e)); }
     out.push(r + '\t' + src);

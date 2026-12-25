@@ -3,6 +3,7 @@
 //! entry list; deletes, attribute changes and large objects move to a `unique` shape that one
 //! object owns and edits in place.
 const std = @import("std");
+const churn = @import("churn.zig");
 const heap = @import("heap.zig");
 const v = @import("value.zig");
 const Runtime = @import("runtime.zig").Runtime;
@@ -22,6 +23,7 @@ pub const PropList = struct {
     entries: std.ArrayList(Entry) = .empty,
     /// Built once there are more than `linear_max` entries.
     map: std.HashMapUnmanaged(Key, u32, Key.Context, 75) = .empty,
+    gone: u32 = 0,
 
     const linear_max = 8;
 
@@ -63,7 +65,8 @@ const max_shared = 128;
 
 pub const Shape = struct {
     cell: heap.Cell,
-    /// Never reused, so an inline cache can hold it without keeping the shape alive.
+    /// Never reused, and new after every edit in place: equal ids mean equal properties in
+    /// equal slots, which is all an inline cache checks (cache.zig).
     id: u64,
     parent: ?*Shape,
     props: *PropList,
@@ -71,6 +74,7 @@ pub const Shape = struct {
     unique: bool = false,
     deleted: u32 = 0,
     transitions: std.HashMapUnmanaged(TransKey, *Shape, TransContext, 75) = .empty,
+    gone: u32 = 0,
 
     pub fn create(rt: *Runtime, parent: ?*Shape, props: *PropList, count: u32, unique: bool) Error!*Shape {
         rt.next_shape_id += 1;
@@ -116,6 +120,8 @@ pub const Shape = struct {
         if (s.unique) {
             try s.props.append(rt.gpa, .{ .key = key, .attr = attr });
             s.count += 1;
+            // An inline cache may rest on the property being absent.
+            s.touch(rt);
             return s;
         }
         if (s.count >= max_shared) {
@@ -154,7 +160,7 @@ pub const Shape = struct {
     /// Mark entry `i` of a unique shape deleted.
     pub fn remove(s: *Shape, rt: *Runtime, i: u32) void {
         const e = s.entry(i);
-        _ = s.props.map.removeContext(e.key, .{});
+        if (s.props.map.removeContext(e.key, .{})) churn.removed(&s.props.map, &s.props.gone, 1, Key.Context{});
         e.deleted = true;
         s.deleted += 1;
         s.touch(rt);
@@ -206,7 +212,7 @@ pub const Shape = struct {
         const p = s.parent orelse return;
         if (!p.cell.marked) return;
         const e = s.props.entries.items[s.count - 1];
-        _ = p.transitions.removeContext(.{ .key = e.key, .attr = e.attr }, .{});
+        if (p.transitions.removeContext(.{ .key = e.key, .attr = e.attr }, .{})) churn.removed(&p.transitions, &p.gone, 1, TransContext{});
     }
 
     pub fn deinit(s: *Shape, gpa: std.mem.Allocator) void {

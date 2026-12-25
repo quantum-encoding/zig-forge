@@ -31,15 +31,18 @@ pub fn lengthOf(rt: *Runtime, o: *Object) Error!u64 {
 }
 
 fn setLength(rt: *Runtime, o: *Object, n: u64) Error!void {
+    if (o.data == .array and o.array_len == n and o.flags.length_writable) return;
     try o.set(rt, rt.key(.length), .num(n));
 }
 
 fn getAt(rt: *Runtime, o: *Object, i: u64) Error!Value {
+    if (o.data == .array and i < o.elements.items.len and o.elements.items[@intCast(i)] != .empty) return o.elements.items[@intCast(i)];
     return o.get(rt, try indexKey(rt, i));
 }
 
 /// The element if the property exists.
 fn getIf(rt: *Runtime, o: *Object, i: u64) Error!?Value {
+    if (o.data == .array and i < o.elements.items.len and o.elements.items[@intCast(i)] != .empty) return o.elements.items[@intCast(i)];
     const k = try indexKey(rt, i);
     if (!try o.has(rt, k)) return null;
     return try o.get(rt, k);
@@ -446,7 +449,7 @@ fn push(rt: *Runtime, c: *const Call) Error!Value {
     const o = try rt.toObject(c.this);
     const n = try lengthOf(rt, o);
     if (n + c.args.len > max_safe) return rt.throwType("Array length exceeds the maximum", .{});
-    for (c.args, 0..) |x, i| try setAt(rt, o, n + i, x);
+    for (c.args, 0..) |x, i| if (!try o.appendDense(rt, n + i, x)) try setAt(rt, o, n + i, x);
     try setLength(rt, o, n + c.args.len);
     return .num(n + c.args.len);
 }
@@ -743,8 +746,14 @@ fn iterate(rt: *Runtime, c: *const Call) Error!Value {
 
 pub fn iteratorNext(rt: *Runtime, c: *const Call) Error!Value {
     if (c.this != .object or c.this.object.data != .array_iter) return rt.throwType("next method called on incompatible receiver {f}", .{rt.fmtValue(c.this)});
-    const it = &c.this.object.data.array_iter;
-    const o = it.target orelse return rt.iterResult(.undefined, true);
+    const x = try iteratorStep(rt, c.this.object);
+    return rt.iterResult(x orelse .undefined, x == null);
+}
+
+/// The next value of an array iterator, or null at its end.
+pub fn iteratorStep(rt: *Runtime, iterator: *Object) Error!?Value {
+    const it = &iterator.data.array_iter;
+    const o = it.target orelse return null;
     // Reading the length may re-enter `next`; the index is the one from before that.
     const i = it.index;
     const n: u64 = if (o.data == .typed_array)
@@ -753,14 +762,14 @@ pub fn iteratorNext(rt: *Runtime, c: *const Call) Error!Value {
         try lengthOf(rt, o);
     if (i >= n) {
         it.target = null;
-        return rt.iterResult(.undefined, true);
+        return null;
     }
     it.index = i + 1;
-    return rt.iterResult(switch (it.kind) {
+    return switch (it.kind) {
         .keys => .num(i),
         .values => try getAt(rt, o, i),
         .entries => .{ .object = try rt.newArray(&.{ .num(i), try getAt(rt, o, i) }) },
-    }, false);
+    };
 }
 
 pub const methods = [_]Def{

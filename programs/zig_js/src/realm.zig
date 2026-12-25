@@ -77,6 +77,8 @@ pub const Realm = struct {
     global_this: *Object,
     /// Top-level `let`, `const` and `class`.
     lex: std.AutoHashMapUnmanaged(*String, Lexical) = .empty,
+    /// New whenever `lex` gains a binding, for inline caches.
+    lex_id: u64 = 0,
 
     pub fn create(rt: *Runtime) Error!*Realm {
         const op = try Object.create(rt, null, .ordinary);

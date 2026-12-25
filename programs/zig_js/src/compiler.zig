@@ -222,6 +222,8 @@ const Gen = struct {
     ctl: std.ArrayList(Entry) = .empty,
     /// Operand stack depth at this point of the code; the verifier checks it independently.
     depth: u32 = 0,
+    /// Where the `dup` of the store that ends the code so far is, while nothing jumps past it.
+    kept: ?struct { dup: usize, end: usize } = null,
     /// Labels immediately before the statement being compiled.
     pending_labels: std.ArrayList(*String) = .empty,
     /// Scripts and eval: local holding the completion value.
@@ -246,6 +248,32 @@ const Gen = struct {
         g.track(o, 0);
         std.debug.assert(o.fmt() == .none);
         try g.ops.append(g.arena, @intFromEnum(o));
+    }
+
+    /// Pop the value just computed, or not leave it there in the first place.
+    fn drop(g: *Gen) Error!void {
+        const k = g.kept orelse return g.op(.pop);
+        g.kept = null;
+        if (k.end != g.ops.items.len) return g.op(.pop);
+        _ = g.ops.orderedRemove(k.dup);
+        var i = g.lines.items.len;
+        while (i > 0 and g.lines.items[i - 1].pc > k.dup) : (i -= 1) g.lines.items[i - 1].pc -= 1;
+        g.track(.pop, 0);
+    }
+
+    /// Evaluate for the effects only.
+    fn effect(g: *Gen, n: *Node) Error!void {
+        if (n.data == .update) try g.update(n.data.update.arg, n.data.update.inc, true) else try g.expr(n);
+        try g.drop();
+    }
+
+    /// Move the top value under `n` others.
+    fn sink(g: *Gen, n: u8) Error!void {
+        switch (n) {
+            0 => {},
+            1 => try g.op(.swap),
+            else => try g.op8(.rotr, n + 1),
+        }
     }
 
     fn op8(g: *Gen, o: Op, n: u8) Error!void {
@@ -309,6 +337,7 @@ const Gen = struct {
     }
 
     fn bind(g: *Gen, l: *Label) void {
+        g.kept = null;
         l.pc = @intCast(g.ops.items.len);
         if (l.depth) |d| g.depth = d;
         for (l.uses.items) |at| std.mem.writeInt(u32, g.ops.items[at..][0..4], l.pc, .little);
@@ -332,6 +361,12 @@ const Gen = struct {
             try g.keys.append(g.arena, k);
         }
         return e.value_ptr.*;
+    }
+
+    /// A key entry, and so an inline cache, that no other instruction shares.
+    fn siteKey(g: *Gen, k: Key) Error!u32 {
+        try g.keys.append(g.arena, k);
+        return @intCast(g.keys.items.len - 1);
     }
 
     fn nameKey(g: *Gen, name: *String) Error!u32 {
@@ -576,7 +611,7 @@ const Gen = struct {
                     return .super;
                 }
                 try g.expr(m.object);
-                return .{ .member = try g.nameKey(m.name) };
+                return .{ .member = try g.siteKey(try g.rt.toKeyString(m.name)) };
             },
             .index => |m| {
                 if (m.object.data == .super) {
@@ -662,7 +697,9 @@ const Gen = struct {
                 },
                 .fn_name => if (g.func.kind.strict) try g.opName(.throw_const, f.name),
                 else => {
+                    const at = g.ops.items.len;
                     try g.op(.dup);
+                    defer g.kept = .{ .dup = at, .end = g.ops.items.len };
                     switch (f.found.loc) {
                         .global => try g.opName(.put_global, f.name),
                         .local => |i| try g.op16(if (f.found.tdz) .put_loc_check else .put_loc, i),
@@ -696,13 +733,13 @@ const Gen = struct {
                     try g.op(.swap);
                     try g.opName(.put_ref, name);
                 } else try g.store(.{ .fixed = .{ .name = name, .found = f } }, n.pos);
-                try g.op(.pop);
+                try g.drop();
             },
             else => {
                 const t = try g.target(n, false);
-                try g.op8(.rotl, t.size() + 1);
+                if (t.size() == 1) try g.op(.swap) else if (t.size() != 0) try g.op8(.rotl, t.size() + 1);
                 try g.store(t, n.pos);
-                try g.op(.pop);
+                try g.drop();
             },
         }
     }
@@ -721,7 +758,7 @@ const Gen = struct {
             .fixed => |f| {
                 if (how == .init) try g.initName(f.name) else {
                     try g.store(t, inner.pos);
-                    try g.op(.pop);
+                    try g.drop();
                 }
             },
             else => {
@@ -816,7 +853,7 @@ const Gen = struct {
     /// [object] -> [value] for a literal key.
     fn getStatic(g: *Gen, key: *Node) Error!void {
         const k = try g.staticKey(key);
-        try g.op32(.get_field, try g.keyIndex(k));
+        try g.op32(.get_field, try g.siteKey(k));
     }
 
     fn staticKey(g: *Gen, key: *Node) Error!Key {
@@ -922,16 +959,7 @@ const Gen = struct {
             .class => |c| try g.class(c, null, false),
             .unary => |u| try g.unary(n, u.op, u.arg),
             .update => |u| {
-                var t = try g.target(u.arg, false);
-                try g.loadTarget(&t, u.arg.pos);
-                try g.op(.to_numeric);
-                if (!u.prefix) {
-                    try g.op(.dup);
-                    try g.op8(.rotr, t.size() + 2);
-                }
-                try g.op(if (u.inc) .inc else .dec);
-                try g.store(t, u.arg.pos);
-                if (!u.prefix) try g.op(.pop);
+                try g.update(u.arg, u.inc, u.prefix);
             },
             .binary => |b| {
                 try g.expr(b.left);
@@ -992,8 +1020,7 @@ const Gen = struct {
                 g.bind(l);
             },
             .seq => |list| for (list, 0..) |e, i| {
-                try g.expr(e);
-                if (i + 1 != list.len) try g.op(.pop);
+                if (i + 1 != list.len) try g.effect(e) else try g.expr(e);
             },
             .yield => |y| {
                 if (y.delegate) return g.yieldStar(y.arg.?);
@@ -1026,6 +1053,19 @@ const Gen = struct {
         };
     }
 
+    fn update(g: *Gen, arg: *Node, inc: bool, prefix: bool) Error!void {
+        var t = try g.target(arg, false);
+        try g.loadTarget(&t, arg.pos);
+        if (!prefix) {
+            try g.op(.to_numeric);
+            try g.op(.dup);
+            try g.sink(t.size() + 1);
+        }
+        try g.op(if (inc) .inc else .dec);
+        try g.store(t, arg.pos);
+        if (!prefix) try g.drop();
+    }
+
     fn assign(g: *Gen, n: *Node, kind: ast.AssignOp, o: Op, tn: *Node, value: *Node) Error!void {
         var t = try g.target(tn, isSimple(value));
         const name: ?*String = if (tn.data == .ident and !tn.paren) tn.data.ident else null;
@@ -1053,7 +1093,7 @@ const Gen = struct {
                     const end = try g.newLabel();
                     try g.jump(.jmp, end);
                     g.bind(short);
-                    try g.op8(.rotr, t.size() + 1);
+                    try g.sink(t.size());
                     for (0..t.size()) |_| try g.op(.pop);
                     g.bind(end);
                 }
@@ -1230,7 +1270,7 @@ const Gen = struct {
                 }
                 try g.chainBase(m.object, short, m.optional);
                 try g.line(n.pos);
-                try g.op32(if (keep_this) .get_method else .get_field, try g.nameKey(m.name));
+                try g.op32(if (keep_this) .get_method else .get_field, try g.siteKey(try g.rt.toKeyString(m.name)));
             },
             .index => |m| {
                 if (m.object.data == .super) {
@@ -1409,7 +1449,7 @@ const Gen = struct {
                 } else {
                     const k = try g.staticKey(x.key);
                     if (isAnonymous(x.value)) try g.named(x.value, try g.rt.keyToString(k)) else try g.expr(x.value);
-                    try g.op32(.def_field, try g.keyIndex(k));
+                    try g.op32(.def_field, try g.siteKey(k));
                 }
             },
             .method, .get, .set => {
@@ -1597,7 +1637,7 @@ const Gen = struct {
                 } else {
                     const k = try g.staticKey(key);
                     if (e.value) |x| try g.named(x, try g.rt.keyToString(k)) else try g.op(.undef);
-                    try g.op32(.def_field, try g.keyIndex(k));
+                    try g.op32(.def_field, try g.siteKey(k));
                 }
                 try g.op(.pop);
             },
@@ -1895,8 +1935,10 @@ const Gen = struct {
         }
         switch (n.data) {
             .expr => |e| {
-                try g.expr(e);
-                if (g.completion) |l| try g.op16(.put_loc, l) else try g.op(.pop);
+                if (g.completion) |l| {
+                    try g.expr(e);
+                    try g.op16(.put_loc, l);
+                } else try g.effect(e);
             },
             .empty, .debugger => {},
             .block => |b| {
@@ -1976,8 +2018,7 @@ const Gen = struct {
                 try g.enterScope(s.scope);
                 if (s.init) |i| switch (i.data) {
                     .expr => |e| {
-                        try g.expr(e);
-                        try g.op(.pop);
+                        try g.effect(e);
                     },
                     else => try g.statement(i),
                 };
@@ -1995,8 +2036,7 @@ const Gen = struct {
                 g.bind(cont);
                 if (copies) try g.op(.copy_env);
                 if (s.update) |u| {
-                    try g.expr(u);
-                    try g.op(.pop);
+                    try g.effect(u);
                 }
                 try g.jump(.jmp, top);
                 g.bind(end);
@@ -2453,6 +2493,9 @@ const Gen = struct {
         code.ops = try gpa.dupe(u8, g.ops.items);
         code.consts = try gpa.dupe(Value, g.consts.items);
         code.keys = try gpa.dupe(Key, g.keys.items);
+        const caches = try gpa.alloc(@import("cache.zig").Cache, g.keys.items.len);
+        @memset(caches, .{});
+        code.caches = caches;
         code.codes = try gpa.dupe(*Code, g.codes.items);
         code.evals = try gpa.dupe(bytecode.EvalContext, g.evals.items);
         code.lines = try gpa.dupe(bytecode.Line, g.lines.items);

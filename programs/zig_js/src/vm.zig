@@ -15,8 +15,10 @@ const generator = @import("builtins/generator.zig");
 const function = @import("builtins/function.zig");
 const regexp_obj = @import("builtins/regexp.zig");
 const array = @import("builtins/array.zig");
+const collections = @import("builtins/collections.zig");
 const proxy = @import("builtins/proxy.zig");
 const ErrorKind = @import("compiler.zig").ErrorKind;
+const fast = @import("fast.zig");
 const Runtime = @import("runtime.zig").Runtime;
 const Realm = @import("realm.zig").Realm;
 const Env = @import("env.zig").Env;
@@ -123,7 +125,7 @@ pub fn construct(rt: *Runtime, o: *Object, args: []const Value, new_target: *Obj
 }
 
 fn boundArgs(rt: *Runtime, b: *obj.Bound, args: []const Value) Error![]Value {
-    try rt.tick(b.args.len + args.len);
+    try rt.tick(1 + b.args.len + args.len);
     const all = try rt.gpa.alloc(Value, b.args.len + args.len);
     @memcpy(all[0..b.args.len], b.args);
     @memcpy(all[b.args.len..], args);
@@ -177,6 +179,7 @@ fn pushFrame(rt: *Runtime, o: *Object, argc: usize, new_target: ?*Object, entry:
     const pad = @as(usize, code.nparams) -| argc;
     const need = pad + code.nlocals + code.max_stack + 8;
     if (rt.nframes == rt.frames.len or rt.stack.len - rt.sp < need) return rt.stackOverflow();
+    try rt.tick((pad + code.nlocals) / 8);
     const base = rt.sp - argc - 2;
     @memset(rt.stack[rt.sp..][0 .. pad + code.nlocals], .undefined);
     rt.sp += pad + code.nlocals;
@@ -382,6 +385,8 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
     var f = &rt.frames[rt.nframes - 1];
     while (true) {
         if (rt.heap.temps.items.len != temps) rt.heap.release(temps);
+        fast.run(rt);
+        f = &rt.frames[rt.nframes - 1];
         try rt.tick(1);
         const at = f.pc;
         const ops = f.code.ops;
@@ -435,16 +440,16 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 if (p.* == .empty) return uninitialized(rt, f.code.local_names[i]);
                 p.* = pop(rt);
             },
-            .get_env => push(rt, envAt(f, f.code.readU16(arg)).slots[f.code.readU16(arg + 2)]),
+            .get_env => push(rt, (try envFor(rt, f, f.code.readU16(arg))).slots[f.code.readU16(arg + 2)]),
             .get_env_check => {
-                const e = envAt(f, f.code.readU16(arg));
+                const e = try envFor(rt, f, f.code.readU16(arg));
                 const x = e.slots[f.code.readU16(arg + 2)];
                 if (x == .empty) return uninitialized(rt, scope.slotName(e, f.code.readU16(arg + 2)));
                 push(rt, x);
             },
-            .put_env => envAt(f, f.code.readU16(arg)).slots[f.code.readU16(arg + 2)] = pop(rt),
+            .put_env => (try envFor(rt, f, f.code.readU16(arg))).slots[f.code.readU16(arg + 2)] = pop(rt),
             .put_env_check => {
-                const e = envAt(f, f.code.readU16(arg));
+                const e = try envFor(rt, f, f.code.readU16(arg));
                 const p = &e.slots[f.code.readU16(arg + 2)];
                 if (p.* == .empty) return uninitialized(rt, scope.slotName(e, f.code.readU16(arg + 2)));
                 p.* = pop(rt);
@@ -455,11 +460,15 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 push(rt, x);
             },
             .get_import => push(rt, try module.readImport(rt, f.code.module.?, f.code.readU16(arg))),
-            .get_global => push(rt, try scope.getGlobal(rt, keyName(f, arg), false)),
+            .get_global => {
+                push(rt, try scope.getGlobal(rt, keyName(f, arg), false));
+                fillGlobal(rt, f, arg);
+            },
             .get_global_typeof => push(rt, try scope.getGlobal(rt, keyName(f, arg), true)),
             .put_global => {
                 try scope.putGlobal(rt, keyName(f, arg), top(rt, 0).*, f.code.kind.strict);
                 rt.sp -= 1;
+                fillGlobal(rt, f, arg);
             },
             .init_lex => {
                 rt.realm.lex.getPtr(keyName(f, arg)).?.value = top(rt, 0).*;
@@ -501,21 +510,28 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
             },
 
             .get_field => {
-                const k = f.code.keys[f.code.readU32(arg)];
-                const x = top(rt, 0).*;
-                const r = if (x == .object) try x.object.getWith(rt, k, x) else try rt.getV(x, k);
+                const r = try getField(rt, f, f.code.readU32(arg), top(rt, 0).*);
                 setTop(rt, 0, r);
             },
             .get_method => {
-                const k = f.code.keys[f.code.readU32(arg)];
                 const x = top(rt, 0).*;
-                const r = if (x == .object) try x.object.getWith(rt, k, x) else try rt.getV(x, k);
+                const r = try getField(rt, f, f.code.readU32(arg), x);
                 setTop(rt, 0, r);
                 push(rt, x);
             },
             .set_field => {
-                const k = f.code.keys[f.code.readU32(arg)];
-                try setProperty(rt, top(rt, 1).*, k, top(rt, 0).*, f.code.kind.strict);
+                const i = f.code.readU32(arg);
+                const o = top(rt, 1).*;
+                if (o == .object) {
+                    const c = &f.code.caches[i];
+                    // What the fast loop lacks is usually room for one more property.
+                    if (c.kind == .add) try o.object.slots.ensureUnusedCapacity(rt.gpa, 1);
+                    if (!c.set(o.object, top(rt, 0).*)) {
+                        const before = o.object.shape.id;
+                        try setProperty(rt, o, f.code.keys[i], top(rt, 0).*, f.code.kind.strict);
+                        c.fillSet(rt, o.object, before, f.code.keys[i]);
+                    }
+                } else try setProperty(rt, o, f.code.keys[i], top(rt, 0).*, f.code.kind.strict);
                 const x = pop(rt);
                 setTop(rt, 0, x);
             },
@@ -536,7 +552,9 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 const x = top(rt, 0).*;
                 if (!setDense(o, k, x)) {
                     if (o.isNullish()) return rt.throwType("Cannot set properties of {f}", .{rt.fmtValue(o)});
-                    try setProperty(rt, o, try rt.toKey(k), x, f.code.kind.strict);
+                    if (o != .object or k != .number or !(k.number == @as(f64, @floatFromInt(o.object.array_len))) or
+                        !try o.object.appendDense(rt, o.object.array_len, x))
+                        try setProperty(rt, o, try rt.toKey(k), x, f.code.kind.strict);
                 }
                 rt.sp -= 2;
                 setTop(rt, 0, x);
@@ -645,8 +663,15 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
             },
             .new_object => push(rt, .{ .object = try rt.newObject() }),
             .def_field => {
-                const k = f.code.keys[f.code.readU32(arg)];
-                try top(rt, 1).object.createData(rt, k, top(rt, 0).*);
+                const i = f.code.readU32(arg);
+                const o = top(rt, 1).object;
+                const c = &f.code.caches[i];
+                if (c.kind == .define) try o.slots.ensureUnusedCapacity(rt.gpa, 1);
+                if (!c.define(o, top(rt, 0).*)) {
+                    const before = o.shape.id;
+                    try o.createData(rt, f.code.keys[i], top(rt, 0).*);
+                    c.fillDefine(o, before, f.code.keys[i]);
+                }
                 rt.sp -= 1;
             },
             .def_elem => {
@@ -1101,7 +1126,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
     }
 }
 
-const op_sizes = blk: {
+pub const op_sizes = blk: {
     var t: [256]u8 = @splat(0);
     for (std.enums.values(Op)) |o| t[@intFromEnum(o)] = @intCast(o.fmt().size());
     break :blk t;
@@ -1115,7 +1140,15 @@ inline fn keyName(f: *Frame, arg: u32) *string.String {
     return f.code.keys[f.code.readU32(arg)].string;
 }
 
-inline fn envAt(f: *Frame, depth: u16) *Env {
+/// Scopes this deep are left to the general loop, which charges for the walk.
+pub const far = 8;
+
+fn envFor(rt: *Runtime, f: *Frame, depth: u16) Error!*Env {
+    try rt.tick(depth / far);
+    return envAt(f, depth);
+}
+
+pub inline fn envAt(f: *Frame, depth: u16) *Env {
     var e = f.env.?;
     for (0..depth) |_| e = e.parent.?;
     return e;
@@ -1174,6 +1207,21 @@ fn unpackArgs(rt: *Runtime) Error!usize {
 
 // Properties ------------------------------------------------------------------------------
 
+fn getField(rt: *Runtime, f: *Frame, i: u32, x: Value) Error!Value {
+    const k = f.code.keys[i];
+    if (x != .object) return rt.getV(x, k);
+    const r = try x.object.getWith(rt, k, x);
+    f.code.caches[i].fillGet(rt, x.object, k);
+    return r;
+}
+
+fn fillGlobal(rt: *Runtime, f: *Frame, arg: u32) void {
+    // Code of another realm looks its globals up afresh each time.
+    if (rt.realm != f.code.realm) return;
+    const i = f.code.readU32(arg);
+    f.code.caches[i].fillGlobal(rt, f.code.keys[i]);
+}
+
 fn getElem(rt: *Runtime, o: Value, k: Value) Error!Value {
     if (k == .number and o == .object) {
         const e = o.object.elements.items;
@@ -1189,7 +1237,7 @@ fn getElem(rt: *Runtime, o: Value, k: Value) Error!Value {
 }
 
 /// Overwrite an existing dense element in place.
-fn setDense(o: Value, k: Value, x: Value) bool {
+pub inline fn setDense(o: Value, k: Value, x: Value) bool {
     if (k != .number or o != .object) return false;
     switch (o.object.data) {
         .array, .ordinary, .arguments => {},
@@ -1504,7 +1552,41 @@ pub const Iterator = struct {
 fn iterStep(rt: *Runtime, rec: usize) Error!?Value {
     if (rt.stack[rec + 2].bool) return null;
     rt.stack[rec + 2] = .{ .bool = true };
-    const r = try rt.call(rt.stack[rec + 1], rt.stack[rec], &.{});
+    const n = rt.stack[rec + 1];
+    const it = rt.stack[rec];
+    if (it == .object and n == .object and n.object.data == .native and n.object.data.native.realm == rt.realm) direct: {
+        // The engine's own iterators: nobody could see the result object.
+        const f = n.object.data.native;
+        const x: ?Value = switch (it.object.data) {
+            .array_iter => blk: {
+                if (f.f != array.iteratorNext) break :direct;
+                try rt.tick(1);
+                break :blk try array.iteratorStep(rt, it.object);
+            },
+            .map_iter => |m| blk: {
+                if (f.f != collections.iteratorNext or (f.magic & 1 == 0) != m.is_map) break :direct;
+                try rt.tick(1);
+                break :blk try collections.iteratorStep(rt, it.object);
+            },
+            .coroutine => |co| blk: {
+                if (f.f != generator.generatorResume or f.magic != @intFromEnum(Mode.next) or co.kind != .generator) break :direct;
+                if (co.state != .start and co.state != .suspended) break :direct;
+                try rt.tick(1);
+                const x = try resumeCoroutine(rt, it.object, .next, .undefined);
+                // `yield*` hands on the inner iterator's own result object.
+                if (co.signal == .yield and co.raw) return unwrapStep(rt, rec, x);
+                break :blk if (co.state == .done) null else x;
+            },
+            else => break :direct,
+        };
+        try rt.rootValue(x orelse return null);
+        rt.stack[rec + 2] = .{ .bool = false };
+        return x;
+    }
+    return unwrapStep(rt, rec, try rt.call(n, it, &.{}));
+}
+
+fn unwrapStep(rt: *Runtime, rec: usize, r: Value) Error!?Value {
     if (r != .object) return rt.throwType("Iterator result {f} is not an object", .{rt.fmtValue(r)});
     if (rt.toBoolean(try r.object.get(rt, rt.key(.done)))) return null;
     const x = try r.object.get(rt, rt.key(.value));

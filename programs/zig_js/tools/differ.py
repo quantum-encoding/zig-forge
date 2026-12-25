@@ -34,7 +34,7 @@ def one(seed):
     rc, ours = lines(exe.split() + [f])
     found = []
     if rc == "TIMEOUT" and all(lines([o, g])[0] == "TIMEOUT" for o in others):
-        return 0, []
+        return 0, 0, []
     if rc != 0:
         found.append((seed, "zig_js ended with %s: %s" % (rc, "\n".join(ours[-12:])), "", []))
     res = [lines([o, g])[1] for o in others]
@@ -49,16 +49,17 @@ def one(seed):
                 break
             if any(x[0] != mine for x in theirs):
                 found.append((seed, mine, prog, [x[0] for x in theirs]))
-    return len(ours), found
+    return len(ours), "\n".join(ours).count("var res=/*site*/"), found
 
 
-n = programs = all_differ = some_differ = 0
+n = programs = sites = all_differ = some_differ = 0
 start = time.time()
 with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
     seed = first
     while time.time() - start < seconds:
-        for k, found in pool.map(one, range(seed, seed + jobs * 4)):
+        for k, j, found in pool.map(one, range(seed, seed + jobs * 4)):
             programs += k
+            sites += j
             for s, mine, prog, theirs in found:
                 every = all(x != mine for x in theirs)
                 all_differ += every
@@ -69,4 +70,4 @@ with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
                 for o, x in zip(others, theirs):
                     print("  %-7s %s" % (os.path.basename(o), x))
         seed += jobs * 4
-print("%d programs, seeds %d to %d: %d differ from every engine, %d from some" % (programs, first, seed - 1, all_differ, some_differ))
+print("%d programs (%d run one property site over objects of one shape), seeds %d to %d: %d differ from every engine, %d from some" % (programs, sites, first, seed - 1, all_differ, some_differ))

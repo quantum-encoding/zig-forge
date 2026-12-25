@@ -555,10 +555,32 @@ test "inline caches notice every change they rest on" {
         .{ "(() => { var a = []; for (var i = 0; i < 4; i++) { var q = {}; if (i > 1) Object.preventExtensions(q); q.x = i; a.push(q.x) } return a.join() })()", "0,1,," },
         .{ "(() => { var a = []; for (var i = 0; i < 4; i++) { var q = i < 2 ? { __proto__: {} } : { __proto__: new Proxy({}, { set() { a.push('trap'); return true } }) }; q.x = i; a.push(q.x) } return a.join() })()", "0,1,trap,,trap," },
         .{ "(() => { var a = []; for (var i = 0; i < 4; i++) { var q = i < 2 ? {} : new Proxy({}, { set() { a.push('trap'); return true } }); q.x = i; a.push(q.x) } return a.join() })()", "0,1,trap,,trap," },
+        // An object with a shape of its own keeps it while its attributes change.
+        .{ "(() => { var d = big(300), a = []; d.x = 0; for (var i = 1; i < 4; i++) { if (i == 3) Object.defineProperty(d, 'x', { writable: false }); d.x = i; a.push(d.x) } return a.join() })()", "1,2,2" },
+        // The chain grows beyond the prototypes a store looked at.
+        .{ "(() => { var r = Object.create(null), q = Object.create(r), a = []; for (var i = 0; i < 4; i++) { if (i == 2) Object.setPrototypeOf(r, { set x(v) { a.push('set') } }); var z = Object.create(q); z.x = i; a.push(Object.hasOwn(z, 'x')) } return a.join() })()", "true,true,set,false,set,false" },
         // Kinds of object that share a set of named properties, none.
         .{ "[{}, [], [7], 'ab', new String('abc'), new Uint8Array(4), (function () { return arguments })(1, 2), () => 1, { length: 'own' }, [1, 2]].map(x => x.length).join()", ",0,1,2,3,4,2,0,own,2" },
         .{ "Array.prototype.NaN = 'p', [[], new Uint8Array(1), [], { __proto__: Array.prototype }].map(x => { Object.setPrototypeOf(x, Array.prototype); return x.NaN }).join()", "p,,p,p" },
         .{ "Object.prototype.length = 'p', [{}, [], { __proto__: [] }, new String('a')].map(x => x.length).join()", "p,0,0,1" },
+        // Primitives.
+        .{ "around(() => 'x'.own, () => { String.prototype.own = 1 })", ",,1" },
+        .{ "(() => { String.prototype.me = function () { 'use strict'; return typeof this }; Number.prototype.me = function () { return typeof this }; return ['a', 1, { me: 3 }, 'b', 2].map(x => typeof x.me == 'function' ? x.me() : x.me).join() })()", "string,object,3,string,object" },
+        .{ "Object.defineProperty(String.prototype, 'g', { get() { 'use strict'; return typeof this }, configurable: true }), ['a', 'b', 'c'].map(x => x.g).join()", "string,string,string" },
+        .{ "(() => { var s = new String('ab'); Object.setPrototypeOf(String.prototype, { deep: 1 }); return ['x', 'x', s, 'x'].map(x => x.deep).join() })()", "1,1,1,1" },
+        // Defining.
+        .{ "(() => { class A extends Array { static get [Symbol.species]() { return function () { return Object.freeze([]) } } } return new A(1, 2).map(x => x) })()", "TypeError" },
+        .{ "(() => { var a = [1, 2, 3].map((x, i) => i == 1 ? 'b' : x); return a.length + a.join() + [1, , 3].map(x => x).hasOwnProperty(1) })()", "31,b,3false" },
+        .{ "(() => { class A extends Array { static get [Symbol.species]() { return function () { return Object.preventExtensions([]) } } } return new A(1, 2).map(x => x) })()", "TypeError" },
+        .{ "(() => { class A { constructor(o) { return o } } class B extends A { x = 1 } var a = [], q; for (var i = 0; i < 4; i++) { q = {}; if (i == 2) Object.freeze(q); if (i == 3) Object.preventExtensions(q); try { new B(q) } catch (e) { a.push(e.name) } a.push(Object.keys(q).length) } return a.join() })()", "1,1,TypeError,0,TypeError,0" },
+        .{ "(() => { var a = []; for (var i = 0; i < 3; i++) try { class C { static a = 1; static b = i == 2 && Object.preventExtensions(C); static c = a.push(i) } } catch (e) { a.push(e.name) } return a.join() })()", "0,1,TypeError" },
+        // Built-in functions in the place of other built-in functions.
+        .{ "(() => { var i = [7][Symbol.iterator](); i.next = Object; var [x] = { [Symbol.iterator]: () => i }; return x })()", "undefined" },
+        .{ "(() => { var i = new Set([1]).values(); i.next = new Map().entries().next; for (var x of { [Symbol.iterator]: () => i }) return x })()", "TypeError" },
+        .{ "(() => { var r = /a/; r.exec = Object; return r.test('z') })()", "true" },
+        // What replace reads from the regular expression.
+        .{ "(() => { var r = /a/g; Object.defineProperty(r, 'flags', { value: '' }); r.lastIndex = 1; return 'aaa'.replace(r, 'b') + r.lastIndex })()", "aba2" },
+        .{ "(() => { var n = 0, r = /a/; r.lastIndex = { valueOf() { n++; return 0 } }; return 'aa'.replace(r, 'b') + n })()", "ba1" },
         // Globals.
         .{ "around(() => G, () => { G = 2 })", "G,G,2" },
         .{ "around(() => G, () => { Object.defineProperty(globalThis, 'G', { get: () => 'got' }) })", "TypeError" },
@@ -567,6 +589,45 @@ test "inline caches notice every change they rest on" {
         .{ "around(() => L, () => { L = 2 })", "L,L,2" },
         .{ "(() => { for (var i = 0; i < 2; i++) C; C = 1 })()", "TypeError" },
         .{ "(() => { for (var i = 0; i < 3; i++) NaN = i; return NaN })()", "NaN" },
+    });
+}
+
+test "a store whose value nobody uses reports the line it is on" {
+    const rt = try js.Runtime.create(t.allocator, .{});
+    defer rt.destroy();
+    for ([_][]const u8{
+        "'use strict'; var a;\na = 1; a = 2;\nnowhere = 3;\na = 4;",
+        "var a; function f() { a = 1; a = 2;\na = 3;\nlate = 4; }\nf(); let late;",
+        "{ let a = 1; a = 2;\na = 3;\nlate = 4;\nlet late; }",
+        "const c = 1; var a;\na = 1; a = 2;\nc = 3;\na = 4;",
+        "'use strict'; var a, o = Object.freeze({});\na = 1; a = 2;\no.x = a = 3;\na = 4;",
+    }) |src| {
+        rt.enter();
+        defer rt.leave();
+        try t.expectError(error.Throw, js.evalScript(rt, src));
+        const pos = rt.exception.object.data.err.pos;
+        try t.expectEqual(2, std.mem.count(u8, src[0..pos], "\n"));
+    }
+}
+
+test "a cache keeps the shape it leads to" {
+    const rt = try js.Runtime.create(t.allocator, .{});
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    _ = try js.evalScript(rt, "function add(o) { o.x = 'x'; return o } function lit() { return { y: 'y', z: 'z' } } add({}); add({}); lit(); lit()");
+    rt.heap.collect();
+    const s = try js.evalScript(rt, "[add({}).x, lit().y, lit().z, Object.keys(add(lit()))].join()");
+    try t.expect((try s.string.view(rt)).eqlAscii("x,y,z,y,z,x"));
+}
+
+test "calls with many locals end at the value stack" {
+    try Extra.run(.{ .instruction_limit = 100_000_000 },
+        \\var names = Array.from({ length: 2000 }, (_, i) => 'v' + i).join();
+        \\var deep = Function('n', 'var ' + names + '; deep.top = n; return deep(n + 1)');
+    , &.{
+        .{ "deep(0)", "RangeError" },
+        .{ "(() => { try { deep(0) } catch {} return deep.top > 1 })()", "true" },
     });
 }
 
@@ -630,6 +691,10 @@ test "arrays grow and iterators step the same when a script has changed the rule
         .{ "(() => { function* g() { try { yield 1; yield 2 } finally { log.push('closed') } } for (var x of g()) break; return log.join() })()", "closed" },
         .{ "(() => { var t = new Uint8Array(3), n = 0; for (var x of t) { n++; if (n == 2) detach(t.buffer) } })()", "TypeError" },
         .{ "Object.keys([1].values().next()).join()", "value,done" },
+        // Asking for an instance.
+        .{ "(() => { function F() {} var f = new F, r = [f instanceof F]; Object.defineProperty(F, Symbol.hasInstance, { value: Array.isArray }); return r.concat(f instanceof F, [] instanceof F).join() })()", "true,false,true" },
+        .{ "(() => { function F() {} var f = new F, r = [f instanceof F, new F instanceof F]; F.prototype = {}; r.push(f instanceof F, new F instanceof F); F.prototype = 1; try { f instanceof F } catch (e) { r.push(e.name) } return r.push(Object.getPrototypeOf(new F) === Object.prototype), r.join() })()", "true,true,false,true,TypeError,true" },
+        .{ "(() => { function f(a) { arguments.length = 7; var x = arguments; a = 5; return [x.length, x[0], Object.keys(x), x.callee === f, [...x].length, Object.getOwnPropertyNames(x)].join('|') } return f(1, 2) + f(3) })()", "7|5|0,1|true|7|0,1,length,callee7|5|0|true|7|0,length,callee" },
     });
 }
 
@@ -653,4 +718,67 @@ test "matching gives the same with and without a script watching" {
         .{ "'abc'.replace(/(?<x>b)/, '[$<x>]') + 'abc'.replace(/(?<x>b)/, (...a) => typeof a[4] + a[4].x)", "a[b]caobjectbc" },
         .{ "'x'.repeat(5).replace(/x/g, (m, i, s) => i === 2 ? { toString() { return s.length } } : '')", "5" },
     });
+}
+
+test "a call costs what clearing its variables takes" {
+    const setup = "var f = Function(Array.from({ length: 2e4 }, (_, i) => 'var a' + i).join(';')), g = Function(...Array.from({ length: 2e4 }, (_, i) => 'a' + i), '')";
+    try t.expect(try cost(setup, "for (var i = 0; i < 1000; i++) f()") > 2e6);
+    try t.expect(try cost(setup, "for (var i = 0; i < 1000; i++) g()") > 2e6);
+}
+
+test "reading a variable costs the scopes in between" {
+    const body = "function nest(use, n) { var s = use; for (var i = 0; i < n; i++) s = '{let a' + i + '=1;(()=>a' + i + ');' + s + '}'; return Function('var top=0;(()=>top);' + s) } var ";
+    try t.expect(try cost(body ++ "f = nest('for(var i=0;i<1e4;i++)top', 100)", "f()") > 1.5e5);
+    try t.expect(try cost(body ++ "f = nest('for(var i=0;i<1e4;i++)top=i', 100)", "f()") > 1.5e5);
+}
+
+/// Slots of a hash map that hold only the mark of a removed entry.
+fn marks(map: anytype) usize {
+    var n: usize = 0;
+    for (0..map.capacity()) |i| n += @intFromBool(map.metadata.?[i].isTombstone());
+    return n;
+}
+
+test "tables that lose entries as fast as they gain them stay clean" {
+    const rt = try js.Runtime.create(t.allocator, .{});
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    _ = try js.evalScript(rt,
+        \\var a = [], d = {}, m = new Map, w = new WeakMap, ks = []; a[4e9] = 1;
+        \\for (var i = 0; i < 200; i++) d['p' + i] = 1;
+        \\for (var i = 0; i < 4000; i++) {
+        \\  a[5000 + i * 7] = 1; delete a[5000 + (i - 20) * 7];
+        \\  d['k' + i] = 1; delete d['k' + (i - 20)];
+        \\  m.set(i, 1); m.delete(i - 20);
+        \\  var k = ks[i % 20]; if (k) w.delete(k); ks[i % 20] = k = {}; w.set(k, 1);
+        \\  var o = {}; o['s' + i] = 1;
+        \\}
+    );
+    rt.heap.collect();
+    const tables = struct {
+        fn clean(map: anytype) !void {
+            try t.expect(map.capacity() != 0);
+            try t.expect(marks(map) <= map.capacity() / 4);
+        }
+    };
+    const get = struct {
+        fn get(r: *js.Runtime, src: []const u8) !*js.Object {
+            return (try js.evalScript(r, src)).object;
+        }
+    }.get;
+    try tables.clean(&(try get(rt, "a")).sparse.?.map);
+    try tables.clean(&(try get(rt, "d")).shape.props.map);
+    try tables.clean(&(try get(rt, "m")).data.map.index);
+    try tables.clean(&(try get(rt, "w")).data.weak_map.map);
+    try tables.clean(&rt.root_shapes.get(.plain).transitions);
+    try tables.clean(&rt.atoms.set);
+    try tables.clean(&rt.heap.ephemerons);
+    const s = try js.evalScript(rt, "[a[5000 + 3999 * 7], a[5001], d.k3999, d.k5, m.get(3999), m.get(1), w.get(ks[3])].join()");
+    try t.expect((try s.string.view(rt)).eqlAscii("1,,1,,1,,1"));
+}
+
+test "every level of a bound function costs a unit" {
+    try t.expect(try cost("var f = () => 1; for (var i = 0; i < 100; i++) f = f.bind(null)", "for (var i = 0; i < 1000; i++) f()") > 1e5);
+    try t.expect(try cost("var f = function () {}; for (var i = 0; i < 100; i++) f = f.bind(null)", "for (var i = 0; i < 1000; i++) Reflect.construct(Object, [], f)") > 1e5);
 }

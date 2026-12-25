@@ -26,5 +26,5 @@ var K = {
   forof: function () { var a = Array(1000).fill(2), s = 0; for (var j = 0; j < 2000; j++) for (var x of a) s += x; return s; },
   generator: function () { function* g(n) { for (var i = 0; i < n; i++) yield i } var s = 0; for (var x of g(1e6)) s += x; return s; },
   exceptions: function () { var n = 0; for (var i = 0; i < 5e5; i++) try { throw i } catch (e) { n += e & 1 } return n; },
-  bigint: function () { var a = 1n; for (var i = 1n; i < 1500n; i++) a *= i; return String(a).length; },
+  bigint: function () { var a = 1n; for (var i = 1n; i < 8000n; i++) a *= i; return String(a).length; },
 };

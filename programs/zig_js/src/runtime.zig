@@ -14,6 +14,7 @@ const bytecode = @import("bytecode.zig");
 const compiler = @import("compiler.zig");
 const Realm = @import("realm.zig").Realm;
 const Shape = @import("shape.zig").Shape;
+const cache = @import("cache.zig");
 const obj = @import("object.zig");
 const Object = obj.Object;
 const Module = @import("module.zig").Module;
@@ -203,7 +204,14 @@ pub const Runtime = struct {
     /// False until every entry of `names` and `symbols` is set.
     ready: bool = false,
     has_realm: bool = false,
-    root_shape: *Shape = undefined,
+    root_shapes: std.EnumArray(cache.Class, *Shape) = undefined,
+    /// Where functions keep `prototype`, and where they inherit `Symbol.hasInstance`.
+    prototype_cache: cache.Cache = .{},
+    instance_cache: cache.Cache = .{},
+    /// `{ length, [Symbol.iterator], callee }` of a sloppy function's `arguments`.
+    arguments_shape: ?*Shape = null,
+    /// `{ value, done }`.
+    iter_result_shape: ?*Shape = null,
     empty_string: *String = undefined,
     chars: [256]?*String = @splat(null),
     next_shape_id: u64 = 0,
@@ -273,7 +281,7 @@ pub const Runtime = struct {
         defer rt.heap.disabled -= 1;
         rt.empty_string = try rt.atoms.intern(rt, .{ .latin1 = "" }, null);
         for (std.enums.values(Name)) |n| rt.names.set(n, try rt.atoms.intern(rt, .{ .latin1 = @tagName(n) }, null));
-        rt.root_shape = try Shape.createRoot(rt);
+        for (std.enums.values(cache.Class)) |c| rt.root_shapes.set(c, try Shape.createRoot(rt));
         for (std.enums.values(WellKnown)) |s| {
             const d = try string.concat(rt, try string.fromLatin1(rt, "Symbol."), try string.fromLatin1(rt, @tagName(s)));
             rt.symbols.set(s, try rt.newSymbol(d));
@@ -675,8 +683,14 @@ pub const Runtime = struct {
 
     pub fn iterResult(rt: *Runtime, x: Value, done: bool) Error!Value {
         const o = try rt.newObject();
-        try o.put(rt, rt.key(.value), x, .all);
-        try o.put(rt, rt.key(.done), .{ .bool = done }, .all);
+        if (rt.iter_result_shape == null) {
+            const s = try o.shape.add(rt, rt.key(.value), .all);
+            rt.iter_result_shape = try s.add(rt, rt.key(.done), .all);
+        }
+        try o.slots.ensureTotalCapacityPrecise(rt.gpa, 2);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved on the line above
+        o.slots.appendSliceAssumeCapacity(&.{ x, .{ .bool = done } });
+        o.shape = rt.iter_result_shape.?;
         return .{ .object = o };
     }
 
@@ -768,7 +782,9 @@ pub const Runtime = struct {
         if (rt.ready) {
             for (rt.names.values) |s| h.visit(&s.cell);
             for (rt.symbols.values) |s| h.visit(&s.cell);
-            h.visit(&rt.root_shape.cell);
+            for (rt.root_shapes.values) |s| h.visit(&s.cell);
+            if (rt.iter_result_shape) |s| h.visit(&s.cell);
+            if (rt.arguments_shape) |s| h.visit(&s.cell);
             h.visit(&rt.empty_string.cell);
             h.visit(&rt.realm.cell);
         }

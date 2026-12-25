@@ -5,6 +5,7 @@ const v = @import("value.zig");
 const string = @import("string.zig");
 const number = @import("number.zig");
 const bigint = @import("bigint.zig");
+const function = @import("builtins/function.zig");
 const Runtime = @import("runtime.zig").Runtime;
 const Object = @import("object.zig").Object;
 const String = string.String;
@@ -268,7 +269,13 @@ pub fn isArray(rt: *Runtime, x: Value) Error!bool {
 
 pub fn instanceOf(rt: *Runtime, x: Value, c: Value) Error!bool {
     if (c != .object) return rt.throwType("Right-hand side of 'instanceof' is not an object", .{});
-    if (try c.object.getMethod(rt, rt.sym(.hasInstance))) |f|
+    const own = try rt.instance_cache.load(rt, c.object, rt.sym(.hasInstance));
+    if (own == .object and own.object.data == .native and own.object.data.native.f == function.hasInstance and own.object.data.native.realm == rt.realm) {
+        try rt.tick(1);
+        return ordinaryHasInstance(rt, c, x);
+    }
+    if (!own.isNullish() and !own.isCallable()) return rt.throwType("Symbol.hasInstance is not a function", .{});
+    if (if (own == .object) own.object else null) |f|
         return rt.toBoolean(try rt.call(.{ .object = f }, c, &.{x}));
     if (!c.isCallable()) return rt.throwType("Right-hand side of 'instanceof' is not callable", .{});
     return ordinaryHasInstance(rt, c, x);
@@ -281,7 +288,7 @@ pub fn ordinaryHasInstance(rt: *Runtime, c: Value, x: Value) Error!bool {
         return instanceOf(rt, x, .{ .object = c.object.data.bound.target });
     }
     if (x != .object) return false;
-    const p = try c.object.get(rt, rt.key(.prototype));
+    const p = try rt.prototype_cache.load(rt, c.object, rt.key(.prototype));
     if (p != .object) return rt.throwType("Function has non-object prototype in instanceof check", .{});
     var o = x.object;
     while (try o.getProto(rt)) |q| : (o = q) {

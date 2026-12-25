@@ -105,6 +105,45 @@ M = [
     ("compatible-value", "src/object.zig", "                if (d.value) |x| if (!sameValueFlat(x, c.value)) return false;\n", "", "a frozen value can be redefined", ["built-ins/Object/defineProperty/"]),
     ("import-limit", "src/compiler.zig", "                    if (imports == 65535) return g.tooMany(\"imports\");\n", "", "import slots wrap around", []),
     ("reference-brand", "src/builtins/generator.zig", "    if (c.this != .object or c.this.object.data != .sync_iter) return", "    if (c.this != .object) return", "a sync iterator step trusts its receiver", []),
+    ("call-locals", "src/vm.zig", "    try rt.tick((pad + code.nlocals) / 8);\n", "", "a call clears its variables for free", []),
+    ("scope-walk", "src/vm.zig", "    try rt.tick(depth / far);\n", "    try rt.tick(0 * depth);\n", "walking out of nested scopes is free", []),
+    ("table-marks", "src/churn.zig", "    map.rehash(ctx);\n", "    _ = &ctx;\n", "tables keep the marks of removed entries", []),
+    ("bound-level", "src/vm.zig", "try rt.tick(1 + b.args.len", "try rt.tick(b.args.len", "a bound function without arguments is called for free", []),
+
+    # Inline caches (cache.zig) and the fast loop.
+    ("cache-add", "src/shape.zig", "            // An inline cache may rest on the property being absent.\n            s.touch(rt);\n", "", "a dictionary gains a property and keeps its id", []),
+    ("cache-edit", "src/object.zig", "                        o.shape.entry(i).attr = attr;\n                        o.shape.touch(rt);\n", "                        o.shape.entry(i).attr = attr;\n", "attributes change and the shape keeps its id", []),
+    ("cache-class", "src/cache.zig", "            .array, .string, .typed_array => .indexed,\n            .proxy, .namespace => .@\"opaque\",\n", "            .array, .string, .typed_array => .indexed,\n", "a proxy shares its shape with ordinary objects", []),
+    ("cache-length", "src/cache.zig", "s == rt.atom(.length) or s.len == 0", "s.len == 0 and rt.nframes == 0", "a cached length answers for an array", []),
+    ("cache-proto", "src/cache.zig", "                if (p.shape.id != c.ids[1]) return null;\n                return p.slots.items[c.slot];", "                return p.slots.items[c.slot];", "a prototype's shape is not checked", []),
+    ("cache-readonly", "src/cache.zig", "if (kind == .own and !attr.writable) .own_read_only else kind", "kind", "a store uses the cache of a read-only property's read", []),
+    ("cache-extensible", "src/cache.zig", "                if (!o.flags.extensible) return false;\n", "", "a cached store extends a non-extensible object", []),
+    ("cache-define", "src/cache.zig", "c.kind != .define or !o.flags.extensible)", "c.kind != .define)", "a cached class field is added to a non-extensible object", []),
+    ("cache-chain", "src/cache.zig", "                    if (q.shape.id != id) return false;\n", "", "a cached store misses a new setter on a prototype", []),
+    ("cache-end", "src/cache.zig", "                } else if (p != null) return false;\n                return c.append", "                }\n                return c.append", "a cached store ignores the rest of a long prototype chain", []),
+    ("cache-lex", "src/scope.zig", "        r.lex_id = rt.next_shape_id;\n", "", "a new top-level let is not noticed", []),
+    ("cache-const", "src/cache.zig", "(writing and b.constant)", "false", "a cached store writes a constant", []),
+    ("cache-trace", "src/bytecode.zig", "        for (c.caches) |*x| x.trace(h);\n", "", "a cached shape is collected", []),
+    ("fast-frames", "src/fast.zig", "rt.nframes == rt.frames.len or stack.len - sp < more", "stack.len - sp < more", "fast calls ignore the frame limit", []),
+    ("fast-locals", "src/fast.zig", "            const units = 1 + more / 8;", "            const units = 1;", "fast calls clear their variables for free", []),
+    ("fast-scope", "src/fast.zig", "            if (depth >= vm.far) return;\n            const x", "            const x", "fast reads walk out of nested scopes for free", []),
+    ("fast-room", "src/fast.zig", "rt.nframes == rt.frames.len or stack.len - sp < more + to.max_stack + 8", "rt.nframes == rt.frames.len", "fast calls ignore the end of the value stack", []),
+    ("fast-hole", "src/fast.zig", "            return if (x == .empty) null else x;", "            return x;", "an array hole reaches the script", ["built-ins/Array/prototype/"]),
+    ("fast-class", "src/fast.zig", "            if (to.kind.class_constructor) return;\n", "", "a class constructor is called without new", ["language/statements/class/"]),
+    ("fast-tdz", "src/fast.zig", "op == .get_env_check and x == .empty", "op == .get_env_check and x == .empty and sp == 0", "an uninitialized binding reaches the script", ["language/statements/let/"]),
+    # The shortcuts around objects a script could have changed.
+    ("append-proto", "src/object.zig", "            if (q.elements.items.len != 0 or q.sparse != null) return false;\n", "", "push ignores setters on Array.prototype", []),
+    ("append-exotic", "src/object.zig", "            if (q.data != .array and cache.Class.of(q.data) != .plain) return false;\n", "", "push ignores a proxy on the prototype chain", []),
+    ("append-length", "src/object.zig", "if (!f.extensible or !f.length_writable or i", "if (!f.extensible or i", "push ignores a read-only length", []),
+    ("append-extensible", "src/object.zig", "if (!f.extensible or !f.length_writable or i", "if (!f.length_writable or i", "push extends a non-extensible array", []),
+    ("define-extensible", "src/object.zig", "o.sparse == null and o.flags.extensible) {\n            const i", "o.sparse == null) {\n            const i", "a non-extensible array from a species constructor grows", []),
+    ("iter-next", "src/vm.zig", "                if (f.f != array.iteratorNext) break :direct;\n", "", "for-of ignores a replaced next", []),
+    ("iter-raw", "src/vm.zig", "                if (co.signal == .yield and co.raw) return unwrapStep(rt, rec, x);\n", "", "yield* results reach the loop unopened", []),
+    ("iter-kind", "src/vm.zig", "(f.magic & 1 == 0) != m.is_map", "m.is_map != m.is_map", "a Set iterator accepts a Map iterator's next", []),
+    ("exec-replaced", "src/builtins/regexp.zig", " and f.object.data.native.f == exec and", " and", "a replaced exec is not called", []),
+    ("exec-flags", "src/builtins/regexp.zig", "p.flags.global != global or ", "global != global or ", "a changed flags property is ignored", []),
+    ("exec-lastindex", "src/builtins/regexp.zig", "o.slots.items[last] != .number", "last > o.slots.items.len", "lastIndex is not converted", []),
+    ("instance-own", "src/convert.zig", " and own.object.data.native.f == function.hasInstance", "", "a native Symbol.hasInstance is not called", []),
 ]
 
 
@@ -147,6 +186,8 @@ def judge(m):
         return "**survived**", ""
     finally:
         open(path_in_tree, "w").write(src)
+        # Every mutant adds a few hundred megabytes of builds.
+        shutil.rmtree(os.path.join(tree, ".zig-cache"), ignore_errors=True)
         trees.put(tree)
 
 

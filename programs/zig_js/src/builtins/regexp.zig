@@ -6,6 +6,7 @@ const string = @import("../string.zig");
 const convert = @import("../convert.zig");
 const bytecode = @import("../bytecode.zig");
 const regexp = @import("../regexp.zig");
+const cache = @import("../cache.zig");
 const function = @import("function.zig");
 const array = @import("array.zig");
 const text = @import("text.zig");
@@ -115,8 +116,8 @@ fn lastIndex(rt: *Runtime, o: *Object) Error!u64 {
 
 const unset = std.math.maxInt(u32);
 
-/// RegExpBuiltinExec.
-fn builtinExec(rt: *Runtime, o: *Object, s: *String) Error!?*Object {
+/// RegExpBuiltinExec up to the match: where its groups start and end. The caller frees it.
+fn findNext(rt: *Runtime, o: *Object, s: *String) Error!?[]u32 {
     var at = try lastIndex(rt, o);
     const r = o.data.regexp;
     const prog = r.program;
@@ -130,9 +131,18 @@ fn builtinExec(rt: *Runtime, o: *Object, s: *String) Error!?*Object {
         if (f.global or f.sticky) try setLastIndex(rt, o, 0);
         return null;
     };
-    defer rt.gpa.free(caps);
+    errdefer rt.gpa.free(caps);
     if (f.global or f.sticky) try setLastIndex(rt, o, caps[1]);
+    return caps;
+}
 
+/// RegExpBuiltinExec.
+fn builtinExec(rt: *Runtime, o: *Object, s: *String) Error!?*Object {
+    const caps = (try findNext(rt, o, s)) orelse return null;
+    defer rt.gpa.free(caps);
+    const prog = o.data.regexp.program;
+    const f = prog.flags;
+    const w = try s.view(rt);
     const out = try rt.newArray(&.{});
     const named = prog.hasNames();
     const groups: Value = if (named) .{ .object = try Object.create(rt, null, .ordinary) } else .undefined;
@@ -161,8 +171,46 @@ fn builtinExec(rt: *Runtime, o: *Object, s: *String) Error!?*Object {
     return out;
 }
 
+/// Whether `o.exec` is the engine's own, found without running anything a script could see.
+fn untouched(rt: *Runtime, o: *Object) bool {
+    if (o.data != .regexp) return false;
+    var p: ?*Object = o;
+    for (0..4) |_| {
+        const q = p orelse return false;
+        if (cache.Class.of(q.data) != .plain) return false;
+        if (q.shape.lookup(rt.key(.exec))) |i| {
+            const f = q.slots.items[i];
+            return f == .object and f.object.data == .native and f.object.data.native.f == exec and f.object.data.native.realm == rt.realm;
+        }
+        p = q.proto;
+    }
+    return false;
+}
+
+/// A program for matching `s` over and over without result objects, when no script could tell:
+/// `exec` is the engine's own, and the flags read from the object are those of its program.
+/// The caller releases it.
+fn direct(rt: *Runtime, o: *Object, global: bool, unicode: bool) ?*regexp.Program {
+    if (!untouched(rt, o)) return null;
+    const p = o.data.regexp.program;
+    if (p.flags.global != global or p.flags.unicode != unicode or p.flags.sticky or p.hasNames()) return null;
+    // Even a pattern without `g` converts its lastIndex.
+    const last = o.shape.lookup(rt.key(.lastIndex)) orelse return null;
+    if (o.slots.items[last] != .number) return null;
+    p.retain();
+    return p;
+}
+
 /// RegExpExec: a user-defined `exec` wins.
 fn execAny(rt: *Runtime, o: *Object, s: *String) Error!?*Object {
+    if (untouched(rt, o)) {
+        try rt.tick(1);
+        const m = rt.heap.mark();
+        const r = try builtinExec(rt, o, s);
+        rt.heap.release(m);
+        if (r) |x| try rt.heap.root(&x.cell);
+        return r;
+    }
     const f = try o.get(rt, rt.key(.exec));
     if (f.isCallable()) {
         const r = try rt.call(f, .{ .object = o }, &.{.{ .string = s }});
@@ -185,6 +233,11 @@ fn testFn(rt: *Runtime, c: *const Call) Error!Value {
     const o = try thisObject(rt, c);
     const s = try rt.toStr(c.arg(0));
     try rt.heap.root(&s.cell);
+    if (untouched(rt, o)) {
+        const caps = (try findNext(rt, o, s)) orelse return .{ .bool = false };
+        rt.gpa.free(caps);
+        return .{ .bool = true };
+    }
     return .{ .bool = try execAny(rt, o, s) != null };
 }
 
@@ -291,6 +344,21 @@ fn match(rt: *Runtime, c: *const Call) Error!Value {
     try setLastIndex(rt, o, 0);
     const out = try rt.newArray(&.{});
     const m = rt.heap.mark();
+    if (direct(rt, o, true, uni)) |prog| {
+        defer prog.release(rt.gpa);
+        const w = try s.view(rt);
+        var hunt: regexp.Search = try .init(rt, prog, w);
+        defer hunt.deinit();
+        var at: u64 = 0;
+        while (at <= w.len()) {
+            const caps = (try hunt.next(@intCast(at), false)) orelse break;
+            try rt.tick(1);
+            at = if (caps[0] == caps[1]) advance(w, caps[1], uni) else caps[1];
+            try array.append(rt, out, .{ .string = try string.fromView(rt, w.slice(caps[0], caps[1])) });
+            rt.heap.release(m);
+        }
+        return if (out.array_len == 0) .null else .{ .object = out };
+    }
     while (try execAny(rt, o, s)) |r| {
         try rt.tick(1);
         const t = try matchString(rt, r);
@@ -354,6 +422,10 @@ fn replace(rt: *Runtime, c: *const Call) Error!Value {
     const uni = try hasFlag(rt, flags, 'u');
     if (global) try setLastIndex(rt, o, 0);
     const w = try s.view(rt);
+    if (direct(rt, o, global, uni)) |prog| {
+        defer prog.release(rt.gpa);
+        return .{ .string = try replaceDirect(rt, prog, s, w, with) };
+    }
     // Every match is found before any replacement runs.
     const results = try rt.newArray(&.{});
     while (try execAny(rt, o, s)) |r| {
@@ -395,7 +467,7 @@ fn replace(rt: *Runtime, c: *const Call) Error!Value {
             if (groups != .undefined) groups = .obj(try rt.toObject(groups));
             var sub: Builder = .init(rt);
             defer sub.deinit();
-            try text.substitute(rt, &sub, try matched.view(rt), w, p, args.items, groups, try with.string.view(rt));
+            try text.substitute(rt, &sub, try matched.view(rt), w, p, text.Captured{ .items = args.items }, groups, try with.string.view(rt));
             piece = try sub.finish();
         }
         if (p >= next) {
@@ -406,6 +478,64 @@ fn replace(rt: *Runtime, c: *const Call) Error!Value {
     }
     if (next < w.len()) try b.view(w.slice(next, w.len()));
     return .{ .string = try b.finish() };
+}
+
+const Groups = struct {
+    input: string.View,
+    caps: []const u32,
+
+    pub fn count(g: Groups) usize {
+        return g.caps.len / 2;
+    }
+    pub fn get(g: Groups, _: *Runtime, k: usize) Error!?string.View {
+        return if (g.caps[k * 2] == unset) null else g.input.slice(g.caps[k * 2], g.caps[k * 2 + 1]);
+    }
+};
+
+/// `replace` with a program from `direct`.
+fn replaceDirect(rt: *Runtime, prog: *const regexp.Program, s: *String, w: string.View, with: Value) Error!*String {
+    var b: Builder = .init(rt);
+    defer b.deinit();
+    var hunt: regexp.Search = try .init(rt, prog, w);
+    defer hunt.deinit();
+    // A replacement function runs only after every match is found.
+    var found: std.ArrayList(u32) = .empty;
+    defer found.deinit(rt.gpa);
+    var next: usize = 0;
+    var at: u64 = 0;
+    while (at <= w.len()) {
+        const caps = (try hunt.next(@intCast(at), false)) orelse break;
+        try rt.tick(1);
+        if (with == .string) {
+            if (caps[0] >= next) {
+                try b.view(w.slice(next, caps[0]));
+                try text.substitute(rt, &b, w.slice(caps[0], caps[1]), w, caps[0], Groups{ .input = w, .caps = caps }, .undefined, try with.string.view(rt));
+                next = caps[1];
+            }
+        } else try found.appendSlice(rt.gpa, caps);
+        if (!prog.flags.global) break;
+        at = if (caps[0] == caps[1]) advance(w, caps[1], prog.flags.unicode) else caps[1];
+    }
+    const n = @as(usize, prog.ncaps);
+    if (found.items.len != 0 and n + 2 > rt.stack.len) return rt.stackOverflow();
+    const args = try rt.gpa.alloc(Value, if (found.items.len != 0) n + 2 else 0);
+    defer rt.gpa.free(args);
+    const m = rt.heap.mark();
+    var i: usize = 0;
+    while (i < found.items.len) : (i += n * 2) {
+        defer rt.heap.release(m);
+        const g: Groups = .{ .input = w, .caps = found.items[i..][0 .. n * 2] };
+        for (args[0..n], 0..) |*x, k| x.* = if (try g.get(rt, k)) |t| .{ .string = try string.fromView(rt, t) } else .undefined;
+        args[n] = .num(g.caps[0]);
+        args[n + 1] = .{ .string = s };
+        const piece = try rt.toStr(try rt.call(with, .undefined, args));
+        if (g.caps[0] < next) continue;
+        try b.view(w.slice(next, g.caps[0]));
+        try b.string(piece);
+        next = g.caps[1];
+    }
+    if (next < w.len()) try b.view(w.slice(next, w.len()));
+    return b.finish();
 }
 
 fn split(rt: *Runtime, c: *const Call) Error!Value {

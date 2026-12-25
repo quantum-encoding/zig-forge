@@ -241,8 +241,20 @@ fn repeat(rt: *Runtime, c: *const Call) Error!Value {
     return str(try b.finish());
 }
 
-/// GetSubstitution. `captures[0]` is unused; `groups` is undefined or an object.
-pub fn substitute(rt: *Runtime, b: *Builder, matched: string.View, s: string.View, position: usize, captures: []const Value, groups: Value, template: string.View) Error!void {
+/// Captures as strings or undefined.
+pub const Captured = struct {
+    items: []const Value,
+
+    pub fn count(c: Captured) usize {
+        return c.items.len;
+    }
+    pub fn get(c: Captured, rt: *Runtime, k: usize) Error!?string.View {
+        return if (c.items[k] == .undefined) null else try c.items[k].string.view(rt);
+    }
+};
+
+/// GetSubstitution. Capture 0 is unused; `groups` is undefined or an object.
+pub fn substitute(rt: *Runtime, b: *Builder, matched: string.View, s: string.View, position: usize, captures: anytype, groups: Value, template: string.View) Error!void {
     var i: usize = 0;
     const n = template.len();
     try rt.tick(n / 4);
@@ -276,13 +288,13 @@ pub fn substitute(rt: *Runtime, b: *Builder, matched: string.View, s: string.Vie
                 var used: usize = 2;
                 if (i + 2 < n and template.at(i + 2) >= '0' and template.at(i + 2) <= '9') {
                     const two = k * 10 + (template.at(i + 2) - '0');
-                    if (two >= 1 and two < captures.len) {
+                    if (two >= 1 and two < captures.count()) {
                         k = two;
                         used = 3;
                     }
                 }
-                if (k >= 1 and k < captures.len) {
-                    if (captures[k] != .undefined) try b.string(captures[k].string);
+                if (k >= 1 and k < captures.count()) {
+                    if (try captures.get(rt, k)) |x| try b.view(x);
                     i += used;
                 } else {
                     try b.unit('$');
@@ -340,7 +352,7 @@ fn replace(rt: *Runtime, c: *const Call) Error!Value {
         try rt.tick(1);
         try b.view(w.slice(last, p));
         if (with == .string) {
-            try substitute(rt, &b, needle, w, p, &.{.undefined}, .undefined, try with.string.view(rt));
+            try substitute(rt, &b, needle, w, p, Captured{ .items = &.{.undefined} }, .undefined, try with.string.view(rt));
         } else try b.string(try rt.toStr(try rt.call(with, .undefined, &.{ str(t), .num(p), str(s) })));
         last = p + needle.len();
         from = last + @intFromBool(needle.len() == 0);

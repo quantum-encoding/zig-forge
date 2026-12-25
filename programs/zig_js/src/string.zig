@@ -1,6 +1,7 @@
 //! Strings are sequences of UTF-16 code units, stored as Latin-1 bytes when every unit fits
 //! and as ropes while being concatenated. Interned strings (atoms) are property keys.
 const std = @import("std");
+const churn = @import("churn.zig");
 const heap = @import("heap.zig");
 const unicode = @import("unicode.zig");
 const Runtime = @import("runtime.zig").Runtime;
@@ -436,6 +437,7 @@ pub const Builder = struct {
 /// The intern table. Weak: a dying atom leaves it when swept.
 pub const Atoms = struct {
     set: std.HashMapUnmanaged(*String, void, Ctx, 75) = .empty,
+    gone: u32 = 0,
     seed: u32 = 0x811c9dc5,
 
     const Ctx = struct {
@@ -503,6 +505,6 @@ pub const Atoms = struct {
     }
 
     pub fn remove(a: *Atoms, s: *String) void {
-        _ = a.set.removeContext(s, .{});
+        if (a.set.removeContext(s, .{})) churn.removed(&a.set, &a.gone, 1, Ctx{});
     }
 };

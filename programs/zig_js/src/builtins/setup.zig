@@ -110,8 +110,12 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
         .weak_set_prototype,      .weak_ref_prototype,         .fin_reg_prototype,          .array_buffer_prototype,   .shared_array_buffer_prototype,
         .typed_array_prototype,   .data_view_prototype,
     }) |s| _ = try plain(rt, r, s, .object_prototype);
-    r.get(.array_prototype).data = .array;
-    r.get(.string_prototype).data = .{ .string = rt.empty_string };
+    for ([_]Realm.Slot{ .array_prototype, .string_prototype }, [_]obj.Data{ .array, .{ .string = rt.empty_string } }) |s, d| {
+        const p = r.get(s);
+        std.debug.assert(p.shape.count == 0);
+        p.data = d;
+        p.shape = rt.root_shapes.get(.indexed);
+    }
     r.get(.number_prototype).data = .{ .number = 0 };
     r.get(.boolean_prototype).data = .{ .boolean = false };
     inline for (.{ .type_error_prototype, .range_error_prototype, .reference_error_prototype, .syntax_error_prototype, .eval_error_prototype, .uri_error_prototype, .aggregate_error_prototype }) |s|

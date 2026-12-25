@@ -117,6 +117,10 @@ pub const Key = union(enum) {
         };
     }
 
+    pub fn isString(k: Key, s: *const String) bool {
+        return k == .string and k.string == s;
+    }
+
     pub fn hash(k: Key) u32 {
         return switch (k) {
             .index => |i| i *% 0x9e3779b1,

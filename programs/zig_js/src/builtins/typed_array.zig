@@ -107,7 +107,11 @@ pub fn setElement(rt: *Runtime, t: *const obj.Typed, i: f64, x: Value) Error!voi
 /// The element's bits, zero-extended.
 pub fn toRaw(rt: *Runtime, k: Kind, x: Value) Error!u64 {
     if (k.isBig()) return bigint.low64(try toBigInt(rt, x));
-    const n = try rt.toNumber(x);
+    return numberToRaw(k, try rt.toNumber(x)).?;
+}
+
+/// Null for the BigInt kinds.
+pub fn numberToRaw(k: Kind, n: f64) ?u64 {
     return switch (k) {
         .i8, .u8, .i16, .u16, .i32, .u32 => number.toUint32(n),
         .u8c => blk: {
@@ -121,7 +125,7 @@ pub fn toRaw(rt: *Runtime, k: Kind, x: Value) Error!u64 {
         },
         .f32 => @as(u32, @bitCast(@as(f32, @floatCast(n)))),
         .f64 => @bitCast(n),
-        else => unreachable,
+        .i64, .u64 => null,
     };
 }
 
@@ -145,17 +149,32 @@ pub fn store(k: Kind, bytes: []u8, raw: u64, endian: std.builtin.Endian) void {
     }
 }
 
-pub fn load(rt: *Runtime, k: Kind, bytes: []const u8, endian: std.builtin.Endian) Error!Value {
-    const raw: u64 = switch (k.size()) {
+fn read(k: Kind, bytes: []const u8, endian: std.builtin.Endian) u64 {
+    return switch (k.size()) {
         1 => bytes[0],
         2 => std.mem.readInt(u16, bytes[0..2], endian),
         4 => std.mem.readInt(u32, bytes[0..4], endian),
         else => std.mem.readInt(u64, bytes[0..8], endian),
     };
-    return fromRaw(rt, k, raw);
+}
+
+pub fn load(rt: *Runtime, k: Kind, bytes: []const u8, endian: std.builtin.Endian) Error!Value {
+    return fromRaw(rt, k, read(k, bytes, endian));
+}
+
+/// Null for the BigInt kinds, whose values are allocated.
+pub fn loadNumber(k: Kind, bytes: []const u8) ?Value {
+    return rawNumber(k, read(k, bytes, .little));
 }
 
 pub fn fromRaw(rt: *Runtime, k: Kind, raw: u64) Error!Value {
+    return rawNumber(k, raw) orelse .{ .bigint = if (k == .i64)
+        try bigint.fromInt(rt, @as(i64, @bitCast(raw)))
+    else
+        try bigint.fromInt(rt, raw) };
+}
+
+fn rawNumber(k: Kind, raw: u64) ?Value {
     return switch (k) {
         .i8 => .num(@as(i8, @bitCast(@as(u8, @truncate(raw))))),
         .u8, .u8c => .num(@as(u8, @truncate(raw))),
@@ -165,7 +184,6 @@ pub fn fromRaw(rt: *Runtime, k: Kind, raw: u64) Error!Value {
         .u32 => .num(@as(u32, @truncate(raw))),
         .f32 => .{ .number = @as(f32, @bitCast(@as(u32, @truncate(raw)))) },
         .f64 => .{ .number = @bitCast(raw) },
-        .i64 => .{ .bigint = try bigint.fromInt(rt, @as(i64, @bitCast(raw))) },
-        .u64 => .{ .bigint = try bigint.fromInt(rt, raw) },
+        .i64, .u64 => null,
     };
 }

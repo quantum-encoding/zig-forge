@@ -256,6 +256,10 @@ pub fn declareGlobals(rt: *Runtime, d: *const bytecode.Decls) Error!void {
         if (r.lex.contains(n) or !try canDeclareFunction(rt, n)) continue;
         try createVar(rt, n, false);
     }
+    if (d.lexical.len != 0) {
+        rt.next_shape_id += 1;
+        r.lex_id = rt.next_shape_id;
+    }
     try r.lex.ensureUnusedCapacity(rt.gpa, @intCast(d.lexical.len));
     for (d.lexical) |x| r.lex.putAssumeCapacity(x.name, .{ .value = .empty, .constant = x.constant });
     for (d.vars) |n| try createVar(rt, n, false);

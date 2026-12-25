@@ -48,6 +48,7 @@ pub const Heap = struct {
     weaks: std.ArrayList(*Object) = .empty,
     /// WeakMap key -> the maps holding it; keeps ephemeron marking linear.
     ephemerons: std.AutoHashMapUnmanaged(*Cell, std.ArrayList(*Object)) = .empty,
+    ephemerons_gone: u32 = 0,
 
     pub fn allocator(h: *Heap) Allocator {
         return .{ .ptr = h, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
@@ -158,8 +159,8 @@ pub const Heap = struct {
         h.drain();
         trace.weak(h);
         h.sweep();
-        // Next collection after the live heap grows by half, but always before the limit.
-        h.threshold = @max(1 << 20, h.bytes +| h.bytes / 2);
+        // Next collection after the live heap doubles, but always before the limit.
+        h.threshold = @max(1 << 20, h.bytes *| 2);
         h.threshold = @min(h.threshold, @max(h.limit - h.limit / 16, h.bytes +| h.limit / 64));
         // A script near its memory limit can force one collection after another.
         if (!h.stress) trace.runtimeOf(h).charge(h.visited);

@@ -1,5 +1,6 @@
 //! What each cell kind points at, the root set, weak processing, and destruction.
 const std = @import("std");
+const churn = @import("churn.zig");
 const heap = @import("heap.zig");
 const v = @import("value.zig");
 const Runtime = @import("runtime.zig").Runtime;
@@ -72,7 +73,7 @@ pub fn weak(h: *Heap) void {
         h.weaks.items[w] = o;
         w += 1;
         switch (o.data) {
-            .weak_map, .weak_set => |d| pruneMap(&d.map),
+            .weak_map, .weak_set => |d| d.prune(),
             .weak_ref => |t| if (t) |c| if (!c.marked) {
                 o.data.weak_ref = null;
             },
@@ -96,6 +97,7 @@ pub fn weak(h: *Heap) void {
     h.weaks.shrinkRetainingCapacity(w);
     if (h.ephemerons.count() == 0) return;
     // Removing while iterating is safe: removal leaves a tombstone in place.
+    var gone: u32 = 0;
     var it = h.ephemerons.iterator();
     while (it.next()) |e| {
         const list = e.value_ptr;
@@ -109,13 +111,10 @@ pub fn weak(h: *Heap) void {
             if (e.key_ptr.*.marked) e.key_ptr.*.weak_key = false;
             list.deinit(h.allocator());
             h.ephemerons.removeByPtr(e.key_ptr);
+            gone += 1;
         }
     }
-}
-
-fn pruneMap(m: *std.AutoHashMapUnmanaged(*Cell, v.Value)) void {
-    var it = m.iterator();
-    while (it.next()) |e| if (!e.key_ptr.*.marked) m.removeByPtr(e.key_ptr);
+    if (gone != 0) churn.removed(&h.ephemerons, &h.ephemerons_gone, gone, std.hash_map.AutoContext(*Cell){});
 }
 
 pub fn detachShape(c: *Cell) void {

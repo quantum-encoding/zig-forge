@@ -34,7 +34,7 @@ fn thisGenerator(rt: *Runtime, c: *const Call) Error!*Object {
     return rt.throwType("next method called on incompatible receiver {f}", .{rt.fmtValue(c.this)});
 }
 
-fn generatorResume(rt: *Runtime, c: *const Call) Error!Value {
+pub fn generatorResume(rt: *Runtime, c: *const Call) Error!Value {
     const o = try thisGenerator(rt, c);
     const co = o.data.coroutine;
     const mode: Mode = @enumFromInt(c.native().magic);

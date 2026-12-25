@@ -1,11 +1,13 @@
 //! Objects and their internal methods (ECMA-262 section 10): ordinary objects, arrays, string
 //! wrappers, arguments, with dispatch to proxies, typed arrays and module namespaces.
 const std = @import("std");
+const churn = @import("churn.zig");
 const heap = @import("heap.zig");
 const v = @import("value.zig");
 const Runtime = @import("runtime.zig").Runtime;
 const Realm = @import("realm.zig").Realm;
 const Shape = @import("shape.zig").Shape;
+const cache = @import("cache.zig");
 const String = @import("string.zig").String;
 const Env = @import("env.zig").Env;
 const BigInt = @import("bigint.zig").BigInt;
@@ -65,6 +67,7 @@ pub const MapData = struct {
     pub const Entry = struct { key: Value, value: Value, seq: u64, live: bool = true };
     entries: std.ArrayList(Entry) = .empty,
     index: std.HashMapUnmanaged(Value, u32, KeyCtx, 75) = .empty,
+    gone: u32 = 0,
     next_seq: u64 = 0,
     /// Every entry before this one is a tombstone.
     first: usize = 0,
@@ -135,6 +138,7 @@ pub const MapData = struct {
 
     pub fn delete(m: *MapData, rt: *Runtime, key: Value) Error!bool {
         const kv = m.index.fetchRemoveContext(try canon(rt, key), .{ .seed = rt.atoms.seed }) orelse return false;
+        churn.removed(&m.index, &m.gone, 1, KeyCtx{ .seed = rt.atoms.seed });
         const e = &m.entries.items[kv.value];
         e.live = false;
         e.key = .undefined;
@@ -188,7 +192,27 @@ pub const MapData = struct {
 };
 
 pub const WeakData = struct {
-    map: std.AutoHashMapUnmanaged(*heap.Cell, Value) = .empty,
+    map: Map = .empty,
+    gone: u32 = 0,
+
+    const Map = std.AutoHashMapUnmanaged(*heap.Cell, Value);
+
+    pub fn remove(d: *WeakData, k: *heap.Cell) bool {
+        if (!d.map.remove(k)) return false;
+        churn.removed(&d.map, &d.gone, 1, std.hash_map.AutoContext(*heap.Cell){});
+        return true;
+    }
+
+    /// Drop the entries whose keys died.
+    pub fn prune(d: *WeakData) void {
+        var n: u32 = 0;
+        var it = d.map.iterator();
+        while (it.next()) |e| if (!e.key_ptr.*.marked) {
+            d.map.removeByPtr(e.key_ptr);
+            n += 1;
+        };
+        if (n != 0) churn.removed(&d.map, &d.gone, n, std.hash_map.AutoContext(*heap.Cell){});
+    }
 };
 
 pub const FinReg = struct {
@@ -336,6 +360,7 @@ pub const Sparse = struct {
     map: Map = .empty,
     /// The script picks the indices; the seed keeps it from picking ones that collide.
     seed: u32,
+    gone: u32 = 0,
 
     const Map = std.HashMapUnmanaged(u32, SparseItem, Ctx, 75);
     const Ctx = struct {
@@ -355,7 +380,9 @@ pub const Sparse = struct {
         return s.map.putContext(gpa, i, x, .{ .seed = s.seed });
     }
     pub fn remove(s: *Sparse, i: u32) bool {
-        return s.map.removeContext(i, .{ .seed = s.seed });
+        if (!s.map.removeContext(i, .{ .seed = s.seed })) return false;
+        churn.removed(&s.map, &s.gone, 1, Ctx{ .seed = s.seed });
+        return true;
     }
 };
 
@@ -394,7 +421,7 @@ pub const Object = struct {
     pub fn create(rt: *Runtime, proto: ?*Object, data: Data) Error!*Object {
         return rt.heap.create(Object, .object, .{
             .cell = undefined,
-            .shape = rt.root_shape,
+            .shape = rt.root_shapes.get(cache.Class.of(data)),
             .proto = proto,
             .data = data,
         });
@@ -409,8 +436,14 @@ pub const Object = struct {
         while (true) switch (f.data) {
             .closure => |c| return c.code.realm,
             .native => |n| return n.realm,
-            .bound => |b| f = b.target,
-            .proxy => |p| f = p.target orelse return rt.throwType("Cannot perform operation on a revoked proxy", .{}),
+            .bound => |b| {
+                try rt.tick(1);
+                f = b.target;
+            },
+            .proxy => |p| {
+                try rt.tick(1);
+                f = p.target orelse return rt.throwType("Cannot perform operation on a revoked proxy", .{});
+            },
             else => return rt.realm,
         };
     }
@@ -529,6 +562,24 @@ pub const Object = struct {
     pub fn put(o: *Object, rt: *Runtime, key: Key, value: Value, attr: Attr) Error!void {
         if (o.data == .array and key == .index and key.index >= o.array_len) o.array_len = key.index + 1;
         return o.rawPut(rt, key, value, attr);
+    }
+
+    /// Assign element `i` of an array when it is the next one and nothing on the prototype chain
+    /// can have a say. False: nothing was done.
+    pub fn appendDense(o: *Object, rt: *Runtime, i: u64, x: Value) Error!bool {
+        const f = o.flags;
+        if (o.data != .array or i != o.array_len or o.elements.items.len != i or o.sparse != null) return false;
+        if (!f.extensible or !f.length_writable or i == std.math.maxInt(u32)) return false;
+        var p = o.proto;
+        for (0..3) |_| {
+            const q = p orelse break;
+            if (q.data != .array and cache.Class.of(q.data) != .plain) return false;
+            if (q.elements.items.len != 0 or q.sparse != null) return false;
+            p = q.proto;
+        } else if (p != null) return false;
+        try o.elements.append(rt.gpa, x);
+        o.array_len += 1;
+        return true;
     }
 
     pub fn putAccessor(o: *Object, rt: *Runtime, key: Key, get_fn: ?*Object, set_fn: ?*Object, attr: Attr) Error!void {
@@ -948,6 +999,14 @@ pub const Object = struct {
 
     /// CreateDataPropertyOrThrow.
     pub fn createData(o: *Object, rt: *Runtime, key: Key, value: Value) Error!void {
+        if (o.data == .array and key == .index and o.sparse == null and o.flags.extensible) {
+            const i = key.index;
+            if (i == o.elements.items.len and (i < o.array_len or o.flags.length_writable)) {
+                try o.elements.append(rt.gpa, value);
+                o.array_len = @max(o.array_len, i + 1);
+                return;
+            }
+        }
         if (!try o.defineOwn(rt, key, Desc.data(value, .all)))
             return rt.throwType("Cannot define property '{f}'", .{rt.fmtKey(key)});
     }
