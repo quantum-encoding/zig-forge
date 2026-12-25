@@ -15,7 +15,11 @@ fn outcome(opts: js.Options, src: []const u8) !?js.Error {
 }
 
 fn expectString(src: []const u8, want: []const u8) !void {
-    const rt = try js.Runtime.create(t.allocator, .{ .instruction_limit = 10_000_000 });
+    return expectWith(.{ .instruction_limit = 10_000_000 }, src, want);
+}
+
+fn expectWith(opts: js.Options, src: []const u8, want: []const u8) !void {
+    const rt = try js.Runtime.create(t.allocator, opts);
     defer rt.destroy();
     rt.enter();
     defer rt.leave();
@@ -75,4 +79,52 @@ test "powers of ten are the nearest doubles" {
 
 test "comparing a BigInt with the largest doubles" {
     try expectString("[1n < Number.MAX_VALUE, 1n == Number.MAX_VALUE, -(2n**1023n) > -Number.MAX_VALUE].join()", "true,false,true");
+}
+
+// Gaps the mutation run found: each rule below could be broken with every test still green.
+
+test "values held only by native code survive a collection at every allocation" {
+    try expectWith(.{ .gc_stress = true, .instruction_limit = 10_000_000 },
+        \\var a = ['b', 'a', 'c'].map(x => ({ k: x + x })).sort((x, y) => x.k < y.k ? -1 : 1);
+        \\class A { #p = [1, 2]; get p() { return this.#p.concat([3]) } }
+        \\a.map(x => x.k).join() + 'x1y22'.replace(/\d+/g, m => '<' + m + '>') + JSON.stringify({ q: new A().p })
+    , "aa,bb,ccx<1>y<22>{\"q\":[1,2,3]}");
+}
+
+test "WeakMap values live exactly as long as their keys" {
+    try expectWith(.{ .gc_stress = true, .instruction_limit = 10_000_000 },
+        \\var w = new WeakMap(), k1 = {}, v = new WeakMap(), k2 = {};
+        \\w.set(k1, { n: 'one' }); v.set(k2, k1); w.set(k2, { n: 'two' });
+        \\for (var i = 0; i < 20; i++) [i, {}];
+        \\w.get(v.get(k2)).n + w.get(k2).n
+    , "onetwo");
+}
+
+test "loops that match nothing end, and lookahead is atomic" {
+    try expectString("JSON.stringify([/(a*)*/.exec('b'), /(?:a?)*?b/.exec('aab')[0], /(?:)*x/.exec('x')[0]])", "[[\"\",null],\"aab\",\"x\"]");
+    // The example in ECMA-262: the lookahead is not re-entered to try a shorter capture.
+    try expectString("/(?=(a+))a*b\\1/.exec('baaabac').join()", "aba,a");
+}
+
+test "exact halves round away from zero" {
+    try expectString("[2.5.toFixed(0), 1.25.toFixed(1), 0.5.toFixed(0), 1.45.toFixed(1), 25..toPrecision(1), 1.255.toExponential(2), (-2.5).toFixed(0)].join()", "3,1.3,1,1.4,3e+1,1.25e+0,-3");
+}
+
+test "the bytecode verifier refuses malformed code" {
+    const bytecode = @import("bytecode.zig");
+    const op = struct {
+        fn b(o: bytecode.Op) u8 {
+            return @intFromEnum(o);
+        }
+    }.b;
+    const bad = error.BadBytecode;
+    // Sound: two values at most, plus the verifier's margin of two.
+    try t.expectEqual(@as(u32, 4), try bytecode.verify(t.allocator, &.{ op(.undef), op(.dup), op(.pop), op(.ret_value) }));
+    // The join at 7 is reached with one value and with two.
+    try t.expectError(bad, bytecode.verify(t.allocator, &.{ op(.undef), op(.undef), op(.jt), 8, 0, 0, 0, op(.undef), op(.ret_value) }));
+    try t.expectError(bad, bytecode.verify(t.allocator, &.{op(.ret_value)})); // underflow
+    try t.expectError(bad, bytecode.verify(t.allocator, &.{op(.undef)})); // runs off the end
+    try t.expectError(bad, bytecode.verify(t.allocator, &.{ op(.jmp), 200, 0, 0, 0 })); // outside
+    try t.expectError(bad, bytecode.verify(t.allocator, &.{ op(.jmp), 0 })); // truncated operand
+    try t.expectError(bad, bytecode.verify(t.allocator, &.{255})); // no such instruction
 }
