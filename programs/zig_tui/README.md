@@ -98,3 +98,9 @@ screen, and every frame is checked against what the app drew. The renderer prope
 v1. Decisions and their reasons: `DECISIONS.md`. Mutation results: `MUTATIONS.md`.
 `tools/e2e_zig_agent.py` runs zig-tui on the real zig_agent runtime against the conformance
 fake provider (checked with the runtime at commit `5ddd41d3`: a full turn, and a cancel).
+
+### Known issues
+
+- Once, on a very busy host, a zig-tui whose terminal had been resized went on showing an earlier
+  size until the next key. It was not seen again in 38 repeats in an emulated machine and 120 on a
+  pseudo-terminal of macOS, and is not explained.
