@@ -440,6 +440,30 @@ pub const Decoder = struct {
         if (job.failed.load(.monotonic)) return error.InvalidBitstream;
     }
 
+    /// One 64-row band of a frame level filter.
+    const FilterJob = struct {
+        f: *Frame,
+        kind: enum { vertical_edges, horizontal_edges, cdef, restore },
+        deblocked: *const frame.Planes = undefined,
+        cdef: *const frame.Planes = undefined,
+        dst: *frame.Planes = undefined,
+
+        fn run(arg: *anyopaque, _: usize, index: usize) void {
+            const self: *FilterJob = @ptrCast(@alignCast(arg));
+            const f = self.f;
+            const first = index * 16;
+            const last = @min(first + 16, f.mi_rows);
+            switch (self.kind) {
+                .vertical_edges, .horizontal_edges => for (0..f.num_planes) |plane| {
+                    if (plane > 0 and f.hdr.lf.level[1 + plane] == 0) continue;
+                    deblock.filterRows(f, plane, @intFromBool(self.kind == .horizontal_edges), first, last);
+                },
+                .cdef => cdef.filterRows(cdef.default_lanes, f, self.deblocked, self.dst, first, last),
+                .restore => restore.restoreStripe(f, index, self.deblocked, self.cdef, self.dst),
+            }
+        }
+    };
+
     /// decode_frame_wrapup( ): deblocking, CDEF, super-resolution and loop restoration. Leaves the
     /// result in the picture.
     fn postFilter(self: *Decoder, f: *Frame) Error!void {
@@ -447,10 +471,14 @@ pub const Decoder = struct {
         const h = f.hdr;
         const c = f.seq.color;
         const size = h.size;
+        const ex = self.options.executor;
+        const sb_rows = (f.mi_rows + 15) >> 4;
         if (h.lf.level[0] != 0 or h.lf.level[1] != 0) {
-            for (0..f.num_planes) |plane| {
-                if (plane > 0 and h.lf.level[1 + plane] == 0) continue;
-                for (0..2) |pass| deblock.filterRows(f, plane, pass, 0, f.mi_rows);
+            // All vertical edges come before any horizontal one. Within a pass the edges are
+            // independent: no filter reads what another one changes.
+            for (0..2) |pass| {
+                var job: FilterJob = .{ .f = f, .kind = if (pass == 0) .vertical_edges else .horizontal_edges };
+                ex.run(sb_rows, &job, FilterJob.run);
             }
         }
         const use_cdef = f.seq.enable_cdef and !h.coded_lossless and !h.allow_intrabc;
@@ -467,7 +495,8 @@ pub const Decoder = struct {
         if (use_cdef) {
             extra = try clone(gpa, &pic.planes, width, height, c);
             deblocked = extra;
-            for (0..1) |_| cdef.filterRows(8, f, &deblocked, &pic.planes, 0, f.mi_rows);
+            var job: FilterJob = .{ .f = f, .kind = .cdef, .deblocked = &deblocked, .dst = &pic.planes };
+            ex.run(sb_rows, &job, FilterJob.run);
         }
         if (superres) {
             var up = try frame.allocPlanes(gpa, width, height, c.subsampling_x, c.subsampling_y, f.num_planes);
@@ -490,7 +519,8 @@ pub const Decoder = struct {
             frame.setVisible(&restored, size.upscaled_width, size.frame_height, c);
             if (extra[0].data.len == 0) deblocked = pic.planes;
             const stripes = (size.frame_height + 8 + 63) / 64;
-            for (0..stripes) |s| restore.restoreStripe(f, s, &deblocked, &pic.planes, &restored);
+            var job: FilterJob = .{ .f = f, .kind = .restore, .deblocked = &deblocked, .cdef = &pic.planes, .dst = &restored };
+            ex.run(stripes, &job, FilterJob.run);
             std.mem.swap(frame.Planes, &pic.planes, &restored);
             frame.freePlanes(gpa, &restored);
         }
@@ -511,6 +541,7 @@ pub const Decoder = struct {
                 &src[plane],
                 &dst[plane],
                 (size.frame_width + sx) >> sx,
+                (size.mi_cols * 4) >> sx,
                 (size.upscaled_width + sx) >> sx,
                 (size.frame_height + sy) >> sy,
                 f.bit_depth,

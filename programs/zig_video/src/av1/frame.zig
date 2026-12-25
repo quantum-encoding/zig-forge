@@ -104,6 +104,9 @@ pub const Picture = struct {
         errdefer self.destroy(gpa);
         const c = seq.color;
         self.planes = try allocPlanes(gpa, @max(size.upscaled_width, size.mi_cols * 4), size.mi_rows * 4, c.subsampling_x, c.subsampling_y, c.numPlanes());
+        // Intra block copy filters rows that are not decoded yet (with zero taps on them), and a
+        // hostile stream must never see old memory.
+        for (self.planes) |p| @memset(p.data, 0);
         setVisible(&self.planes, size.upscaled_width, size.frame_height, c);
         self.mvs = try gpa.alloc(SavedMv, @as(usize, size.mi_rows >> 1) * (size.mi_cols >> 1));
         self.segment_ids = try gpa.alloc(u8, @as(usize, size.mi_rows) * size.mi_cols);

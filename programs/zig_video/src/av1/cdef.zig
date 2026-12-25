@@ -5,6 +5,9 @@ const t = @import("tables.zig");
 const frame = @import("frame.zig");
 const Frame = frame.Frame;
 
+/// Samples filtered side by side; 1 is the scalar form.
+pub const default_lanes = 8;
+
 /// Marks samples outside the picture in the padded copy of a block.
 const absent: i16 = std.math.maxInt(i16);
 const pad = 2;
@@ -207,4 +210,36 @@ inline fn shifted(at: usize, o: isize) usize {
 inline fn offset(dir: u3, i: usize) isize {
     const d = t.cdef_directions[dir][i];
     return @as(isize, d[0]) * pad_stride + d[1];
+}
+
+test "vector CDEF equals the scalar one, bit for bit" {
+    var prng = std.Random.DefaultPrng.init(3);
+    const rand = prng.random();
+    for (0..2000) |i| {
+        const shift: u4 = if (i % 2 == 0) 0 else 2;
+        const max = (@as(i16, 256) << shift) - 1;
+        var buf: Padded = undefined;
+        for (&buf) |*v| v.* = if (rand.uintLessThan(u8, 8) == 0) absent else if (i % 3 == 0) (if (rand.boolean()) max else 0) else rand.intRangeAtMost(i16, 0, max);
+        const at = 2 * pad_stride + pad;
+        for (buf[at..][0..8]) |*v| v.* = @min(v.*, max);
+        const pri = @as(i32, rand.uintLessThan(u8, 16)) << shift;
+        const sec = @as(i32, ([4]u8{ 0, 1, 2, 4 })[rand.uintLessThan(usize, 4)]) << shift;
+        const damping = @as(i32, rand.intRangeAtMost(u8, 2, 6)) + shift;
+        const k: Strength = .{
+            .pri = pri,
+            .sec = sec,
+            .pri_shift = dampingShift(pri, damping),
+            .sec_shift = dampingShift(sec, damping),
+            .taps = t.cdef_pri_taps[@intCast((pri >> shift) & 1)],
+            .dir = rand.int(u3),
+        };
+        var a: [8]u16 = undefined;
+        var b: [8]u16 = undefined;
+        var c: [8]u16 = undefined;
+        filterRow(1, &buf, at, &a, k);
+        filterRow(8, &buf, at, &b, k);
+        filterRow(4, &buf, at, &c, k);
+        try std.testing.expectEqualSlices(u16, &a, &b);
+        try std.testing.expectEqualSlices(u16, &a, &c);
+    }
 }

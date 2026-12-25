@@ -16,7 +16,7 @@ def one(job):
         run = subprocess.run([zvideo, "md5", path], capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
         return path, 0, len(want), "timed out"
-    got = [l.split()[0] for l in run.stdout.splitlines()]
+    got = [l.split()[0] for l in run.stdout.splitlines() if not l.endswith("total")]
     good = 0
     while good < min(len(got), len(want)) and got[good] == want[good]:
         good += 1

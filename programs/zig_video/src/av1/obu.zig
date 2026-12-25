@@ -45,7 +45,7 @@ fn parseHeader(data: []const u8) Error!Header {
     if (b & 0x80 != 0) return error.InvalidBitstream; // obu_forbidden_bit
     var h: Header = .{
         .obu = .{
-            .type = @enumFromInt(@as(u4, @truncate(b >> 3))),
+            .type = @fromBackingInt(@intCast(@as(u4, @truncate(b >> 3)))),
             .has_extension = b & 4 != 0,
             .temporal_id = 0,
             .spatial_id = 0,

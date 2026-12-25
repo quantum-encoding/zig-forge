@@ -16,7 +16,8 @@ const max_block = 128;
 const max_ref = 2 * max_block + 16;
 
 pub const Scratch = struct {
-    preds: [2][max_block * max_block]i16,
+    /// 32 bits: with 10-bit samples a compound prediction can reach 36955 before it is rounded.
+    preds: [2][max_block * max_block]i32,
     mask: [max_block * max_block]u8,
     intermediate: [max_ref * max_block]i16,
     /// Reference block rebuilt with repeated borders when it leaves the picture.
@@ -239,7 +240,7 @@ fn scalePosition(d: *const TileDecoder, plane: usize, ref: i8, x: usize, y: usiz
 }
 
 /// block inter prediction process: `w` x `h` samples into `pred`, `max_block` per row.
-fn blockInter(d: *TileDecoder, plane: usize, ref: i8, pos: Position, w: usize, h: usize, filters: [2]u8, round1: u5, pred: []i16) void {
+fn blockInter(d: *TileDecoder, plane: usize, ref: i8, pos: Position, w: usize, h: usize, filters: [2]u8, round1: u5, pred: []i32) void {
     const s = &d.pred;
     const r = refPlane(d, plane, ref);
     const fx: i64 = pos.x & 1023;
@@ -273,7 +274,7 @@ fn blockInter(d: *TileDecoder, plane: usize, ref: i8, pos: Position, w: usize, h
         for (pred[y * max_block ..][0..w], 0..) |*out, c| {
             var sum: i32 = 0;
             for (taps, 0..) |tap, k| sum += @as(i32, tap) * s.intermediate[base + k * max_block + c];
-            out.* = @intCast((sum + rnd) >> round1);
+            out.* = (sum + rnd) >> round1;
         }
     }
 }
@@ -290,21 +291,21 @@ fn convolve(
     h: usize,
     round1: u5,
     tmp: []i16,
-    pred: []i16,
+    pred: []i32,
 ) void {
     for (0..h + 7) |y| {
         const src = win.data[y * win.stride ..][0 .. w + 7];
         const out = tmp[y * max_block ..][0..w];
-        filterRow(lanes, u16, out, src, 1, taps_x, 3);
+        filterRow(lanes, u16, i16, out, src, 1, taps_x, 3);
     }
     for (0..h) |y| {
         const src = tmp[y * max_block ..][0 .. 7 * max_block + w];
-        filterRow(lanes, i16, pred[y * max_block ..][0..w], src, max_block, taps_y, round1);
+        filterRow(lanes, i16, i32, pred[y * max_block ..][0..w], src, max_block, taps_y, round1);
     }
 }
 
 /// out[c] = Round2( sum of taps[k] * src[c + k * step], bits )
-fn filterRow(comptime lanes: comptime_int, comptime S: type, out: []i16, src: []const S, step: usize, taps: *const [8]i16, bits: u5) void {
+fn filterRow(comptime lanes: comptime_int, comptime S: type, comptime O: type, out: []O, src: []const S, step: usize, taps: *const [8]i16, bits: u5) void {
     const rnd = @as(i32, 1) << (bits - 1);
     var c: usize = 0;
     inline for (.{ lanes, 4, 1 }) |n| {
@@ -316,7 +317,7 @@ fn filterRow(comptime lanes: comptime_int, comptime S: type, out: []i16, src: []
                 const v: V = @as(@Vector(n, S), src[c + k * step ..][0..n].*);
                 sum += v * @as(V, @splat(taps[k]));
             }
-            out[c..][0..n].* = @as(@Vector(n, i16), @intCast(sum >> @splat(bits)));
+            out[c..][0..n].* = @as(@Vector(n, O), @intCast(sum >> @splat(bits)));
         }
     }
 }
@@ -326,7 +327,7 @@ test "vector convolution equals the scalar one, bit for bit" {
     const rand = prng.random();
     var src: [(64 + 8) * (64 + 8)]u16 = undefined;
     var tmp: [max_ref * max_block]i16 = undefined;
-    var a: [64 * max_block]i16 = @splat(0);
+    var a: [64 * max_block]i32 = @splat(0);
     var b = a;
     for (0..300) |i| {
         const max: u16 = if (i % 2 == 0) 255 else 1023;
@@ -340,12 +341,33 @@ test "vector convolution equals the scalar one, bit for bit" {
         const round1: u5 = if (rand.boolean()) 7 else 11;
         convolve(1, win, tx, ty, w, h, round1, &tmp, &a);
         convolve(default_lanes, win, tx, ty, w, h, round1, &tmp, &b);
-        try std.testing.expectEqualSlices(i16, &a, &b);
+        try std.testing.expectEqualSlices(i32, &a, &b);
     }
 }
 
+test "the largest possible 10-bit compound prediction fits" {
+    // Every sample at the extreme its tap wants, in both directions.
+    var src: [16 * 16]u16 = undefined;
+    var tmp: [max_ref * max_block]i16 = undefined;
+    var out: [max_block]i32 = undefined;
+    for (t.subpel_filters) |set| for (set) |taps| for ([_]bool{ false, true }) |invert| {
+        for (0..8) |y| for (0..8) |x| {
+            const positive = (taps[x] > 0) == (taps[y] > 0);
+            src[y * 16 + x] = if (positive != invert) 1023 else 0;
+        };
+        convolve(1, .{ .data = &src, .stride = 16 }, &taps, &taps, 1, 1, 7, &tmp, &out);
+        var want: i32 = 64;
+        for (taps, 0..) |ty, y| {
+            var row: i32 = 4;
+            for (taps, 0..) |tx, x| row += @as(i32, tx) * src[y * 16 + x];
+            want += ty * (row >> 3);
+        }
+        try std.testing.expectEqual(want >> 7, out[0]);
+    };
+}
+
 /// block warp process for every 8x8 part of the block.
-fn blockWarp(d: *TileDecoder, plane: usize, ref: i8, m: [6]i32, x: usize, y: usize, w: usize, h: usize, round1: u5, pred: []i16) void {
+fn blockWarp(d: *TileDecoder, plane: usize, ref: i8, m: [6]i32, x: usize, y: usize, w: usize, h: usize, round1: u5, pred: []i32) void {
     const f = d.f;
     const sx: u1 = if (plane > 0) f.ss_x else 0;
     const sy: u1 = if (plane > 0) f.ss_y else 0;
@@ -382,7 +404,7 @@ fn blockWarp(d: *TileDecoder, plane: usize, ref: i8, m: [6]i32, x: usize, y: usi
                     const taps = &t.warped_filters[@intCast(((at + 512) >> 10) + 64)];
                     var sum: i32 = 0;
                     for (taps, 0..) |tap, k| sum += @as(i32, tap) * tmp[i + k][j];
-                    pred[(by + i) * max_block + bx + j] = @intCast((sum + rnd1) >> round1);
+                    pred[(by + i) * max_block + bx + j] = (sum + rnd1) >> round1;
                 }
             }
         }
@@ -449,12 +471,12 @@ fn wedgeMask(mask: []u8, b: *const tile.Block, w: usize, h: usize) void {
     }
 }
 
-fn differenceMask(mask: []u8, p0: []const i16, p1: []const i16, w: usize, h: usize, shift: u5, inverse: bool) void {
+fn differenceMask(mask: []u8, p0: []const i32, p1: []const i32, w: usize, h: usize, shift: u5, inverse: bool) void {
     const rnd = (@as(u32, 1) << shift) >> 1;
     for (0..h) |i| {
         const at = i * max_block;
         for (mask[at..][0..w], p0[at..][0..w], p1[at..][0..w]) |*m, x, y| {
-            const diff = (@abs(@as(i32, x) - y) + rnd) >> shift;
+            const diff = (@abs(x - y) + rnd) >> shift;
             const v: u8 = @intCast(@min(64, 38 + diff / 16));
             m.* = if (inverse) 64 - v else v;
         }

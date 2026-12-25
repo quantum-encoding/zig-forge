@@ -546,7 +546,7 @@ const Parser = struct {
                 h.showable_frame = false;
                 return;
             }
-            h.frame_type = @enumFromInt(try r.int(u2, 2));
+            h.frame_type = @fromBackingInt(@intCast(try r.int(u2, 2)));
             h.show_frame = try r.flag();
             if (h.show_frame and has_point_info) try p.temporalPointInfo();
             h.showable_frame = if (h.show_frame) h.frame_type != .key else try r.flag();

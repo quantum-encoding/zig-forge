@@ -6,17 +6,18 @@ const header = @import("header.zig");
 const frame = @import("frame.zig");
 const Frame = frame.Frame;
 
-/// upscaling process for one plane; `src_w` is its coded width and `dst_w` the upscaled one.
-pub fn upscalePlane(src: *const frame.Plane, dst: *frame.Plane, src_w: usize, dst_w: usize, height: usize, bit_depth: u4) void {
+/// upscaling process for one plane; `src_w` is its coded width, `dst_w` the upscaled one, and
+/// `decoded_w` the width in whole 4x4 units, whose samples the filter may still read.
+pub fn upscalePlane(src: *const frame.Plane, dst: *frame.Plane, src_w: usize, decoded_w: usize, dst_w: usize, height: usize, bit_depth: u4) void {
     const down: i32 = @intCast(src_w);
     const up: i32 = @intCast(dst_w);
     const step = @divTrunc((down << 14) + @divTrunc(up, 2), up);
     const err = up * step - (down << 14);
     const initial = (@divTrunc(-((up - down) << 13) + @divTrunc(up, 2), up) + 128 - @divTrunc(err, 2)) & 0x3fff;
-    const max_x = down - 1;
+    const max_x: i32 = @intCast(decoded_w - 1);
     const max = (@as(i32, 1) << bit_depth) - 1;
     for (0..height) |y| {
-        const in = src.data[y * src.stride ..][0..src_w];
+        const in = src.data[y * src.stride ..][0..decoded_w];
         var pos: i32 = -(1 << 14) + initial;
         for (dst.data[y * dst.stride ..][0..dst_w]) |*o| {
             const px = pos >> 14;

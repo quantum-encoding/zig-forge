@@ -245,7 +245,6 @@ pub fn findTxSize(w: u32, h: u32) u8 {
     unreachable;
 }
 
-
 pub const TileDecoder = struct {
     f: *Frame,
     sd: SymbolDecoder,
@@ -383,7 +382,7 @@ pub const TileDecoder = struct {
         unit.type = switch (self.f.hdr.lr.type[plane]) {
             .wiener => if (sd.flag(&self.cdf.use_wiener)) .wiener else .none,
             .sgrproj => if (sd.flag(&self.cdf.use_sgrproj)) .sgrproj else .none,
-            else => @enumFromInt(sd.symbol(&self.cdf.restoration_type)),
+            else => @fromBackingInt(@intCast(sd.symbol(&self.cdf.restoration_type))),
         };
         switch (unit.type) {
             .wiener => for (&unit.wiener, &self.ref_lr_wiener[plane]) |*coefs, *refs| {
@@ -1528,7 +1527,7 @@ pub const TileDecoder = struct {
         if (h.force_integer_mv or b.num_samples == 0 or !h.allow_warped_motion or inter.isScaled(f, b.ref_frame[0])) {
             b.motion_mode = if (self.sd.flag(&self.cdf.use_obmc[b.size])) .obmc else .simple;
         } else {
-            b.motion_mode = @enumFromInt(self.sd.symbol(&self.cdf.motion_mode[b.size]));
+            b.motion_mode = @fromBackingInt(@intCast(self.sd.symbol(&self.cdf.motion_mode[b.size])));
         }
     }
 
@@ -1573,7 +1572,7 @@ pub const TileDecoder = struct {
         } else if (t.wedge_bits[b.size] == 0) {
             b.compound_type = .diffwtd;
         } else {
-            b.compound_type = @enumFromInt(sd.symbol(&k.compound_type[b.size]));
+            b.compound_type = @fromBackingInt(@intCast(sd.symbol(&k.compound_type[b.size])));
         }
         if (b.compound_type == .wedge) {
             b.wedge_index = sd.symbol(&k.wedge_index[b.size]);
@@ -1912,8 +1911,8 @@ pub const TileDecoder = struct {
         const width = @as(usize, 1) << bwl;
         const height: usize = t.tx_height[adj];
         const levels = &self.levels;
-        const base_off = &base_offsets[@intFromEnum(class)];
-        const br_off = &br_offsets[@intFromEnum(class)];
+        const base_off = &base_offsets[@backingInt(class)];
+        const br_off = &br_offsets[@backingInt(class)];
         const br_sz = @min(sz_ctx, 3);
         const base_cdf = &k.coeff_base[sz_ctx][ptype];
         const br_cdf = &k.coeff_br[br_sz][ptype];
