@@ -1,16 +1,16 @@
 {
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
-  "utilities": 131,
-  "converted": 129,
+  "utilities": 142,
+  "converted": 140,
   "text": 0,
   "pattern": 0,
   "files": 0,
   "system": 0,
   "decide": 2,
-  "aarch64_real": 114,
-  "aarch64_emulated": 9,
-  "aarch64_unknown": 1
+  "aarch64_real": 124,
+  "aarch64_emulated": 0,
+  "aarch64_unknown": 0
  },
  "utilities": [
   {
@@ -75,17 +75,18 @@
     "aarch64": {
      "cases": 214,
      "pass": 183,
-     "stderr_only": 28,
-     "fail": 3,
+     "stderr_only": 27,
+     "fail": 4,
      "unrepeatable": 0,
      "status": "run",
-     "machine": "emulated"
+     "machine": "real"
     }
    },
    "converted": true,
    "group": "done",
    "decision": null,
    "gaps": [
+    "on arm64 the sign of log(-1) is that of x86-64",
     "no arrays of arrays, |&, indirect calls, namespaces, @include or dynamic extensions",
     "rand() gives other numbers than gawk's",
     "cmd | getline counts in NR, as POSIX and gawk's manual say; gawk 5.2.1 leaves NR alone (deliberate)"
@@ -256,10 +257,10 @@
    "parity": {
     "x86_64": {
      "cases": 924,
-     "pass": 918,
+     "pass": 917,
      "stderr_only": 0,
      "fail": 6,
-     "unrepeatable": 0,
+     "unrepeatable": 1,
      "status": "run",
      "machine": "real"
     },
@@ -744,7 +745,7 @@
      "fail": 0,
      "unrepeatable": 0,
      "status": "run",
-     "machine": "emulated"
+     "machine": "real"
     }
    },
    "converted": true,
@@ -924,6 +925,17 @@
    "gaps": []
   },
   {
+   "tool": "zdiff",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": []
+  },
+  {
    "tool": "zdir",
    "builds": {
     "macos": true,
@@ -1031,6 +1043,17 @@
      "machine": "real"
     }
    },
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": []
+  },
+  {
+   "tool": "zdmesg",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
    "converted": true,
    "group": "done",
    "decision": null,
@@ -1497,6 +1520,17 @@
    ]
   },
   {
+   "tool": "zgroupadd",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": []
+  },
+  {
    "tool": "zgroups",
    "builds": {
     "macos": true,
@@ -1552,7 +1586,8 @@
      "stderr_only": 10,
      "fail": 4,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     },
     "aarch64": {
      "cases": 131,
@@ -1561,7 +1596,7 @@
      "fail": 4,
      "unrepeatable": 0,
      "status": "run",
-     "machine": "emulated"
+     "machine": "real"
     }
    },
    "converted": true,
@@ -1649,9 +1684,9 @@
    "parity": {
     "x86_64": {
      "cases": 8,
-     "pass": 6,
+     "pass": 8,
      "stderr_only": 0,
-     "fail": 2,
+     "fail": 0,
      "unrepeatable": 0,
      "status": "run",
      "machine": "real"
@@ -1688,9 +1723,9 @@
    "parity": {
     "x86_64": {
      "cases": 25,
-     "pass": 18,
+     "pass": 19,
      "stderr_only": 2,
-     "fail": 5,
+     "fail": 4,
      "unrepeatable": 0,
      "status": "run",
      "machine": "real"
@@ -1771,7 +1806,8 @@
      "stderr_only": 2,
      "fail": 1,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     },
     "aarch64": {
      "cases": 121,
@@ -2274,7 +2310,8 @@
      "stderr_only": 1,
      "fail": 6,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     },
     "aarch64": {
      "cases": 102,
@@ -2294,6 +2331,17 @@
     "a search without a result stays where it is, where util-linux's shows the next lines without a prompt (deliberate)",
     "can go back in piped input, which util-linux's cannot (deliberate)"
    ]
+  },
+  {
+   "tool": "zmount",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": []
   },
   {
    "tool": "zmv",
@@ -2372,7 +2420,7 @@
      "fail": 0,
      "unrepeatable": 1,
      "status": "run",
-     "machine": "emulated"
+     "machine": "real"
     }
    },
    "converted": true,
@@ -2608,6 +2656,17 @@
    "gaps": [
     "-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes"
    ]
+  },
+  {
+   "tool": "zpatch",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": []
   },
   {
    "tool": "zpathchk",
@@ -2956,7 +3015,7 @@
      "fail": 1,
      "unrepeatable": 0,
      "status": "run",
-     "machine": "emulated"
+     "machine": "real"
     }
    },
    "converted": true,
@@ -4014,21 +4073,21 @@
    "parity": {
     "x86_64": {
      "cases": 233,
-     "pass": 202,
+     "pass": 201,
      "stderr_only": 20,
      "fail": 11,
-     "unrepeatable": 0,
+     "unrepeatable": 1,
      "status": "run",
      "machine": "real"
     },
     "aarch64": {
      "cases": 233,
-     "pass": 202,
+     "pass": 201,
      "stderr_only": 20,
-     "fail": 11,
+     "fail": 12,
      "unrepeatable": 0,
      "status": "run",
-     "machine": "emulated"
+     "machine": "real"
     }
    },
    "converted": true,
@@ -4146,12 +4205,12 @@
     },
     "aarch64": {
      "cases": 48,
-     "pass": 41,
-     "stderr_only": 2,
+     "pass": 42,
+     "stderr_only": 1,
      "fail": 1,
      "unrepeatable": 4,
      "status": "run",
-     "machine": "emulated"
+     "machine": "real"
     }
    },
    "converted": true,
@@ -4298,7 +4357,8 @@
      "stderr_only": 1,
      "fail": 3,
      "unrepeatable": 0,
-     "status": "run"
+     "status": "run",
+     "machine": "real"
     }
    },
    "converted": true,
@@ -4465,6 +4525,17 @@
    "gaps": []
   },
   {
+   "tool": "zumount",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": []
+  },
+  {
    "tool": "zuname",
    "builds": {
     "macos": true,
@@ -4613,6 +4684,17 @@
    "gaps": []
   },
   {
+   "tool": "zunzip",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": []
+  },
+  {
    "tool": "zuptime",
    "builds": {
     "macos": true,
@@ -4644,6 +4726,39 @@
      "machine": "real"
     }
    },
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": []
+  },
+  {
+   "tool": "zuseradd",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": []
+  },
+  {
+   "tool": "zuserdel",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": []
+  },
+  {
+   "tool": "zusermod",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
    "converted": true,
    "group": "done",
    "decision": null,
@@ -4910,7 +5025,7 @@
      "fail": 11,
      "unrepeatable": 0,
      "status": "run",
-     "machine": "emulated"
+     "machine": "real"
     }
    },
    "converted": true,
@@ -4959,6 +5074,17 @@
    "gaps": []
   },
   {
+   "tool": "zzip",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": []
+  },
+  {
    "tool": "zzstd",
    "builds": {
     "macos": true,
@@ -4987,7 +5113,7 @@
      "fail": 13,
      "unrepeatable": 0,
      "status": "run",
-     "machine": "emulated"
+     "machine": "real"
     }
    },
    "converted": true,

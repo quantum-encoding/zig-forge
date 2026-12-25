@@ -34,7 +34,7 @@ GAPS = {
     "zseq": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)"],
     "znumfmt": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)"],
     "zprintf": ["same 80-bit numbers on every system; GNU on arm64 uses 128 bits, so long results differ there (deliberate)"],
-    "zawk": ["no arrays of arrays, |&, indirect calls, namespaces, @include or dynamic extensions", "rand() gives other numbers than gawk's",
+    "zawk": ["on arm64 the sign of log(-1) is that of x86-64", "no arrays of arrays, |&, indirect calls, namespaces, @include or dynamic extensions", "rand() gives other numbers than gawk's",
              "cmd | getline counts in NR, as POSIX and gawk's manual say; gawk 5.2.1 leaves NR alone (deliberate)"],
     "zregex": ["no back-references, look-around or lazy repetition (deliberate: time stays proportional to the text)"],
     "zgrep": ["-P has no recursion, \\p{...} properties or (*VERBS): they are errors", "no warnings about odd patterns such as a stray backslash", "-w with a pattern that also matches nothing selects a few lines more",
@@ -161,6 +161,8 @@ GAPS = {
     "zchgrp": ["as zchown"],
 }
 MARK = "../lib/convert-build.sh"
+# Written without libc from the start, with build files of their own.
+NEW = "zdiff zpatch zless zmount zumount zdmesg zuseradd zuserdel zusermod zgroupadd zunzip zzip".split()
 
 
 def main():
@@ -175,7 +177,7 @@ def main():
     group = {t: g for g, l in GROUPS.items() for t in l.split()}
     rows = []
     for t in tools():
-        conv = MARK in open(os.path.join(ROOT, t, "build.zig")).read()
+        conv = t in NEW or MARK in open(os.path.join(ROOT, t, "build.zig")).read()
         if conv + (t in group) + (t in DECIDE) != 1 and not (conv and t in group):
             sys.exit(f"status.py: {t} must be converted, in one group, or awaiting a decision")
         r = old.get(t, {"tool": t, "builds": {}, "libc_free": {}, "tests_macos": None, "parity": {}})
