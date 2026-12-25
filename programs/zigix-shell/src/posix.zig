@@ -138,7 +138,7 @@ fn wait(nohang: bool, stopped: bool) Error!?sysm.Wait {
     const WCONTINUED = if (mac) 0x10 else 8;
     var st: i32 = 0;
     const flags: u32 = @as(u32, @intFromBool(nohang)) | if (stopped) @as(u32, 2 | WCONTINUED) else 0;
-    const pid = try check(c.wait4(-1, &st, if (mac) @intCast(flags) else flags, null));
+    const pid = try check(c.wait4(-1, @ptrCast(&st), if (mac) @intCast(flags) else flags, null));
     if (pid == 0) return null;
     const s: u32 = @bitCast(st);
     const low = s & 0x7F;
