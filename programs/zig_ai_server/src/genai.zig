@@ -149,8 +149,8 @@ fn callGenai(allocator: std.mem.Allocator, api_key: []const u8, req: GenaiReques
         const escaped = try chat_mod.jsonEscape(allocator, content);
         defer allocator.free(escaped);
         const part = try std.fmt.allocPrint(allocator,
-            \\{{"role":"{s}","parts":[{{"text":"{s}"}}]}}
-        , .{ role, escaped });
+            \\{{"role":{f},"parts":[{{"text":"{s}"}}]}}
+        , .{ std.json.fmt(role, .{}), escaped });
         defer allocator.free(part);
         try payload.appendSlice(allocator, part);
     }

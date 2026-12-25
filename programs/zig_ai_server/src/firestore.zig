@@ -246,7 +246,7 @@ fn buildKeyDocument(allocator: std.mem.Allocator, key: types.ApiKey) ![]u8 {
 // ── Firestore Document Parsers ──────────────────────────────
 
 fn parseAccountDocument(body: []const u8) ?types.Account {
-    const parsed = std.json.parseFromSlice(FirestoreDocument, std.heap.c_allocator, body, .{
+    const parsed = std.json.parseFromSlice(FirestoreDocument, std.heap.smp_allocator, body, .{
         .ignore_unknown_fields = true,
         .allocate = .alloc_always,
     }) catch return null;

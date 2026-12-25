@@ -855,6 +855,8 @@ test {
     _ = @import("vision.zig");
     _ = @import("gcp.zig");
     _ = @import("vertex.zig");
+    _ = @import("chat.zig");
+    _ = @import("agent.zig");
     _ = @import("keys.zig");
     _ = apple_auth;
     _ = google_auth;

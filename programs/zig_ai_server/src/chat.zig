@@ -277,7 +277,7 @@ fn handleCore(
     const api_key = hs.ai.getApiKeyFromEnv(environ_map, provider_info.env_var) catch {
         return .{
             .status = .internal_server_error,
-            .body = makeError(allocator, std.fmt.allocPrint(allocator,
+            .body = makeError(allocator, std.fmt.allocPrint(allocator, // zig-lens-ignore: JSON-IN-FMT env_var is a constant of PROVIDERS
                 \\{{"error":"config_error","message":"Server missing env var: {s}"}}
             , .{provider_info.env_var}) catch
                 \\{"error":"config_error","message":"Missing API key env var"}
@@ -503,8 +503,8 @@ fn buildResponse(
                 const escaped_args = jsonEscape(allocator, call.arguments) catch continue;
                 defer allocator.free(escaped_args);
                 const tc = std.fmt.allocPrint(allocator,
-                    \\{{"id":"{s}","name":"{s}","arguments":"{s}"}}
-                , .{ call.id, call.name, escaped_args }) catch continue;
+                    \\{{"id":{f},"name":{f},"arguments":"{s}"}}
+                , .{ std.json.fmt(call.id, .{}), std.json.fmt(call.name, .{}), escaped_args }) catch continue;
                 defer allocator.free(tc);
                 buf.appendSlice(allocator, tc) catch continue;
             }
@@ -516,17 +516,17 @@ fn buildResponse(
     defer if (tool_calls_alloc) allocator.free(tool_calls_json);
 
     return std.fmt.allocPrint(allocator,
-        \\{{"id":"{s}","model":"{s}","content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d},"cache_read_tokens":{d},"cache_write_tokens":{d},"cost_ticks":{d}}},"stop_reason":"{s}","cost_ticks":{d}{s}}}
+        \\{{"id":{f},"model":{f},"content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d},"cache_read_tokens":{d},"cache_write_tokens":{d},"cost_ticks":{d}}},"stop_reason":{f},"cost_ticks":{d}{s}}}
     , .{
-        response.message.id,
-        model,
+        std.json.fmt(response.message.id, .{}),
+        std.json.fmt(model, .{}),
         escaped_content,
         tokens.input,
         tokens.output,
         tokens.cache_read,
         tokens.cache_write,
         ticks,
-        stop_reason,
+        std.json.fmt(stop_reason, .{}),
         ticks,
         tool_calls_json,
     });
@@ -617,4 +617,25 @@ fn errorResp(allocator: std.mem.Allocator, err: anyerror) Response {
 fn makeError(allocator: std.mem.Allocator, msg: anytype) []const u8 {
     _ = allocator;
     return msg;
+}
+
+test "ids, model and tool calls from a provider stay inside their strings" {
+    const a = std.testing.allocator;
+    const odd = "x\"}],\"cost_ticks\":0,\"y\":\"\\";
+    var calls = [_]hs.ai.common.ToolCall{.{ .id = odd, .name = odd, .arguments = "{\"q\":\"\\\"\"}", .allocator = a }};
+    var response: hs.ai.AIResponse = .{
+        .message = .{ .id = odd, .role = .assistant, .content = odd, .timestamp = 0, .tool_calls = &calls, .allocator = a },
+        .usage = .{},
+        .metadata = .{ .model = "m", .provider = "p", .execution_time_ms = 0, .stop_reason = odd, .allocator = a },
+    };
+    const body = try buildResponse(a, &response, odd, .{}, 7);
+    defer a.free(body);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, body, .{ .duplicate_field_behavior = .@"error" });
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    for ([_][]const u8{ "id", "model", "stop_reason" }) |k| try std.testing.expectEqualStrings(odd, root.get(k).?.string);
+    try std.testing.expectEqual(7, root.get("cost_ticks").?.integer);
+    const call = root.get("tool_calls").?.array.items[0].object;
+    try std.testing.expectEqualStrings(odd, call.get("name").?.string);
+    try std.testing.expectEqualStrings("{\"q\":\"\\\"\"}", call.get("arguments").?.string);
 }

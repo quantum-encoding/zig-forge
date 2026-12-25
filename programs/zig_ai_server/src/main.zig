@@ -40,7 +40,7 @@ pub const Config = struct {
 const SOCKET_IDLE_TIMEOUT_SECS: i64 = 30;
 
 pub fn main(init: std.process.Init) !void {
-    const allocator = std.heap.c_allocator;
+    const allocator = std.heap.smp_allocator;
     const environ_map = init.environ_map;
     var config = Config{};
 

@@ -16,23 +16,23 @@ fn uniqueDataDir(io: std.Io, name: []const u8) ![]u8 {
     const path = try std.fmt.bufPrint(&buf, "/tmp/zig_ai_wal_test_{s}_{d}", .{ name, n });
     Dir.cwd().deleteTree(io, path) catch {};
     try Dir.cwd().createDirPath(io, path);
-    return try std.heap.c_allocator.dupe(u8, path);
+    return try std.heap.smp_allocator.dupe(u8, path);
 }
 
 fn cleanup(io: std.Io, path: []const u8) void {
     Dir.cwd().deleteTree(io, path) catch {};
-    std.heap.c_allocator.free(path);
+    std.heap.smp_allocator.free(path);
 }
 
 test "WAL replay: account survives restart" {
-    var io_threaded: std.Io.Threaded = .init(std.heap.c_allocator, .{});
+    var io_threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
     const io = io_threaded.io();
     const data_dir = try uniqueDataDir(io, "account");
     defer cleanup(io, data_dir);
 
     // Phase 1: Create store, write an account, "crash" by dropping the store
     {
-        var store = store_mod.Store.init(std.heap.c_allocator, data_dir);
+        var store = store_mod.Store.init(std.heap.smp_allocator, data_dir);
         defer store.deinit();
 
         try store.createAccount(io, .{
@@ -47,7 +47,7 @@ test "WAL replay: account survives restart" {
     } // store goes out of scope — simulates crash
 
     // Phase 2: Fresh store, same data dir, recover from WAL
-    var store2 = store_mod.Store.init(std.heap.c_allocator, data_dir);
+    var store2 = store_mod.Store.init(std.heap.smp_allocator, data_dir);
     defer store2.deinit();
 
     const replayed = store2.recover(io);
@@ -65,13 +65,13 @@ test "WAL replay: account survives restart" {
 }
 
 test "WAL replay: multiple accounts + keys" {
-    var io_threaded: std.Io.Threaded = .init(std.heap.c_allocator, .{});
+    var io_threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
     const io = io_threaded.io();
     const data_dir = try uniqueDataDir(io, "multi");
     defer cleanup(io, data_dir);
 
     {
-        var store = store_mod.Store.init(std.heap.c_allocator, data_dir);
+        var store = store_mod.Store.init(std.heap.smp_allocator, data_dir);
         defer store.deinit();
 
         try store.createAccount(io, .{
@@ -106,7 +106,7 @@ test "WAL replay: multiple accounts + keys" {
     }
 
     // Recover
-    var store2 = store_mod.Store.init(std.heap.c_allocator, data_dir);
+    var store2 = store_mod.Store.init(std.heap.smp_allocator, data_dir);
     defer store2.deinit();
     const replayed = store2.recover(io);
     try testing.expectEqual(@as(u64, 3), replayed); // 2 accounts + 1 key
@@ -130,12 +130,12 @@ test "WAL replay: multiple accounts + keys" {
 }
 
 test "WAL replay: empty WAL returns 0 entries" {
-    var io_threaded: std.Io.Threaded = .init(std.heap.c_allocator, .{});
+    var io_threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
     const io = io_threaded.io();
     const data_dir = try uniqueDataDir(io, "empty");
     defer cleanup(io, data_dir);
 
-    var store = store_mod.Store.init(std.heap.c_allocator, data_dir);
+    var store = store_mod.Store.init(std.heap.smp_allocator, data_dir);
     defer store.deinit();
 
     const replayed = store.recover(io);
@@ -144,13 +144,13 @@ test "WAL replay: empty WAL returns 0 entries" {
 }
 
 test "WAL replay: corrupted entry stops replay" {
-    var io_threaded: std.Io.Threaded = .init(std.heap.c_allocator, .{});
+    var io_threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
     const io = io_threaded.io();
     const data_dir = try uniqueDataDir(io, "corrupt");
     defer cleanup(io, data_dir);
 
     {
-        var store = store_mod.Store.init(std.heap.c_allocator, data_dir);
+        var store = store_mod.Store.init(std.heap.smp_allocator, data_dir);
         defer store.deinit();
 
         try store.createAccount(io, .{
@@ -169,23 +169,23 @@ test "WAL replay: corrupted entry stops replay" {
     var wal_path_buf: [256]u8 = undefined;
     const wal_path = try std.fmt.bufPrint(&wal_path_buf, "{s}/wal.log", .{data_dir});
 
-    const existing = Dir.cwd().readFileAlloc(io, wal_path, std.heap.c_allocator, .unlimited) catch "";
-    defer if (existing.len > 0) std.heap.c_allocator.free(existing);
+    const existing = Dir.cwd().readFileAlloc(io, wal_path, std.heap.smp_allocator, .unlimited) catch "";
+    defer if (existing.len > 0) std.heap.smp_allocator.free(existing);
 
     var corrupted: std.ArrayListUnmanaged(u8) = .empty;
-    defer corrupted.deinit(std.heap.c_allocator);
-    try corrupted.appendSlice(std.heap.c_allocator, existing);
+    defer corrupted.deinit(std.heap.smp_allocator);
+    try corrupted.appendSlice(std.heap.smp_allocator, existing);
 
     // Append a WAL entry with header claiming payload_len=16 but bad CRC
     // [op=0x01][len=16 LE][crc=0xDEADBEEF LE][16 zero bytes]
     const bad_header = [_]u8{ 0x01, 0x10, 0x00, 0x00, 0x00, 0xEF, 0xBE, 0xAD, 0xDE };
-    try corrupted.appendSlice(std.heap.c_allocator, &bad_header);
-    try corrupted.appendSlice(std.heap.c_allocator, &@as([16]u8, @splat(0x00)));
+    try corrupted.appendSlice(std.heap.smp_allocator, &bad_header);
+    try corrupted.appendSlice(std.heap.smp_allocator, &@as([16]u8, @splat(0x00)));
 
     try Dir.cwd().writeFile(io, .{ .sub_path = wal_path, .data = corrupted.items });
 
     // Recovery should succeed at entry 1, stop at corrupted entry 2
-    var store2 = store_mod.Store.init(std.heap.c_allocator, data_dir);
+    var store2 = store_mod.Store.init(std.heap.smp_allocator, data_dir);
     defer store2.deinit();
 
     const replayed = store2.recover(io);

@@ -421,26 +421,26 @@ pub fn buildModelsJson(allocator: std.mem.Allocator) ![]u8 {
 
         if (has_token_pricing and has_unit_pricing) {
             const entry = try std.fmt.allocPrint(allocator,
-                \\{{"id":"{s}","provider":"{s}","display_name":"{s}","category":"{s}","context_window":"{s}","input_per_million":{s},"output_per_million":{s},"cached_per_million":{s},"per_unit_price":{s},"price_unit":"{s}","route":"{s}"
-            , .{ m.api_model_id, m.provider, m.display_name, m.category, m.context_window, in_str, out_str, cached_str, unit_str, m.price_unit, m.route });
+                \\{{"id":{f},"provider":{f},"display_name":{f},"category":{f},"context_window":{f},"input_per_million":{s},"output_per_million":{s},"cached_per_million":{s},"per_unit_price":{s},"price_unit":{f},"route":{f}
+            , .{ std.json.fmt(m.api_model_id, .{}), std.json.fmt(m.provider, .{}), std.json.fmt(m.display_name, .{}), std.json.fmt(m.category, .{}), std.json.fmt(m.context_window, .{}), in_str, out_str, cached_str, unit_str, std.json.fmt(m.price_unit, .{}), std.json.fmt(m.route, .{}) });
             defer allocator.free(entry);
             try buf.appendSlice(allocator, entry);
         } else if (has_token_pricing) {
             const entry = try std.fmt.allocPrint(allocator,
-                \\{{"id":"{s}","provider":"{s}","display_name":"{s}","category":"{s}","context_window":"{s}","input_per_million":{s},"output_per_million":{s},"cached_per_million":{s},"route":"{s}"
-            , .{ m.api_model_id, m.provider, m.display_name, m.category, m.context_window, in_str, out_str, cached_str, m.route });
+                \\{{"id":{f},"provider":{f},"display_name":{f},"category":{f},"context_window":{f},"input_per_million":{s},"output_per_million":{s},"cached_per_million":{s},"route":{f}
+            , .{ std.json.fmt(m.api_model_id, .{}), std.json.fmt(m.provider, .{}), std.json.fmt(m.display_name, .{}), std.json.fmt(m.category, .{}), std.json.fmt(m.context_window, .{}), in_str, out_str, cached_str, std.json.fmt(m.route, .{}) });
             defer allocator.free(entry);
             try buf.appendSlice(allocator, entry);
         } else if (has_unit_pricing) {
             const entry = try std.fmt.allocPrint(allocator,
-                \\{{"id":"{s}","provider":"{s}","display_name":"{s}","category":"{s}","per_unit_price":{s},"price_unit":"{s}","route":"{s}"
-            , .{ m.api_model_id, m.provider, m.display_name, m.category, unit_str, m.price_unit, m.route });
+                \\{{"id":{f},"provider":{f},"display_name":{f},"category":{f},"per_unit_price":{s},"price_unit":{f},"route":{f}
+            , .{ std.json.fmt(m.api_model_id, .{}), std.json.fmt(m.provider, .{}), std.json.fmt(m.display_name, .{}), std.json.fmt(m.category, .{}), unit_str, std.json.fmt(m.price_unit, .{}), std.json.fmt(m.route, .{}) });
             defer allocator.free(entry);
             try buf.appendSlice(allocator, entry);
         } else {
             const entry = try std.fmt.allocPrint(allocator,
-                \\{{"id":"{s}","provider":"{s}","display_name":"{s}","category":"{s}","route":"{s}"
-            , .{ m.api_model_id, m.provider, m.display_name, m.category, m.route });
+                \\{{"id":{f},"provider":{f},"display_name":{f},"category":{f},"route":{f}
+            , .{ std.json.fmt(m.api_model_id, .{}), std.json.fmt(m.provider, .{}), std.json.fmt(m.display_name, .{}), std.json.fmt(m.category, .{}), std.json.fmt(m.route, .{}) });
             defer allocator.free(entry);
             try buf.appendSlice(allocator, entry);
         }
@@ -455,9 +455,7 @@ pub fn buildModelsJson(allocator: std.mem.Allocator) ![]u8 {
 
         // A deprecated model carries its provider's shutdown date.
         for (retired_models) |r| if (std.mem.eql(u8, r.id, m.api_model_id)) {
-            try buf.appendSlice(allocator, ",\"deprecated_until\":\"");
-            try buf.appendSlice(allocator, r.date);
-            try buf.append(allocator, '"');
+            try buf.print(allocator, ",\"deprecated_until\":{f}", .{std.json.fmt(r.date, .{})});
         };
 
         try buf.append(allocator, '}');
@@ -489,8 +487,8 @@ pub fn buildPricingJson(allocator: std.mem.Allocator) ![]u8 {
         const unit_str = formatDollars(&unit_buf, m.per_unit_ticks);
 
         const entry = try std.fmt.allocPrint(allocator,
-            \\{{"id":"{s}","provider":"{s}","display_name":"{s}","input_per_million":{s},"output_per_million":{s},"per_unit_price":{s},"price_unit":"{s}"}}
-        , .{ m.api_model_id, m.provider, m.display_name, in_str, out_str, unit_str, m.price_unit });
+            \\{{"id":{f},"provider":{f},"display_name":{f},"input_per_million":{s},"output_per_million":{s},"per_unit_price":{s},"price_unit":{f}}}
+        , .{ std.json.fmt(m.api_model_id, .{}), std.json.fmt(m.provider, .{}), std.json.fmt(m.display_name, .{}), in_str, out_str, unit_str, std.json.fmt(m.price_unit, .{}) });
         defer allocator.free(entry);
         try buf.appendSlice(allocator, entry);
     }

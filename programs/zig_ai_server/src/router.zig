@@ -1429,8 +1429,8 @@ fn handleAccountBalance(allocator: std.mem.Allocator, auth: *const types.AuthCon
     const spent = auth.key.spent_ticks;
 
     return .{ .body = std.fmt.allocPrint(allocator,
-        \\{{"balance_ticks":{d},"spent_ticks":{d},"ticks_per_usd":{d},"account_id":"{s}","tier":"{s}"}}
-    , .{ balance, spent, ticks_per_usd, auth.account.id.slice(), auth.account.tier.toString() }) catch
+        \\{{"balance_ticks":{d},"spent_ticks":{d},"ticks_per_usd":{d},"account_id":{f},"tier":{f}}}
+    , .{ balance, spent, ticks_per_usd, std.json.fmt(auth.account.id.slice(), .{}), std.json.fmt(auth.account.tier.toString(), .{}) }) catch
         \\{"error":"internal"}
     };
 }

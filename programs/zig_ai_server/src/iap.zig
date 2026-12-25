@@ -235,7 +235,7 @@ var processed_lock: std.atomic.Value(u32) = .init(0);
 var processed: std.StringHashMapUnmanaged(void) = .empty;
 
 fn markProcessed(txn_id: []const u8) bool {
-    const a = std.heap.c_allocator;
+    const a = std.heap.smp_allocator;
     while (processed_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
     defer processed_lock.store(0, .release);
     if (processed.contains(txn_id)) return false;
@@ -249,7 +249,7 @@ fn markProcessed(txn_id: []const u8) bool {
 }
 
 fn unmarkProcessed(txn_id: []const u8) void {
-    const a = std.heap.c_allocator;
+    const a = std.heap.smp_allocator;
     while (processed_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
     defer processed_lock.store(0, .release);
     if (processed.fetchRemove(txn_id)) |kv| a.free(kv.key);

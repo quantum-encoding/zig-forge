@@ -47,3 +47,11 @@ Replay, from `programs/zig_ai_server`:
 | VISION-no-usage | billing | `src/vision.zig` | test | vision cost: cached input | red |
 | LIST-invalid-json | models | `src/models.zig` | test | the model list gives a deprecated model's | red |
 | LIST-no-date | models | `src/models.zig` | test | the model list gives a deprecated model's | red |
+| STRIPE-any-age | webhook | `src/stripe.zig` | test | a webhook is accepted within five minutes | red |
+| STRIPE-unsigned | webhook | `src/stripe.zig` | test | a webhook is accepted within five minutes | red |
+| STRIPE-first-v1-only | webhook | `src/stripe.zig` | test | a webhook is accepted within five minutes | red |
+| STRIPE-other-scheme | webhook | `src/stripe.zig` | test | a webhook is accepted within five minutes | red |
+| MAAS-schema-unchecked | json | `src/vertex.zig` | test | a tool schema that is not one JSON document | red |
+| MAAS-tool-choice | json | `src/vertex.zig` | test | tool names, descriptions and the tool choice | red |
+| CHAT-tool-name | json | `src/chat.zig` | test | ids, model and tool calls from a provider | red |
+| AGENT-arguments-unchecked | json | `src/agent.zig` | test | a tool call becomes one JSON object | red |

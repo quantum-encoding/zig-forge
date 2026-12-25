@@ -293,8 +293,8 @@ pub fn handle(
 
     // Start response object
     const header = std.fmt.allocPrint(allocator,
-        \\{{"id":"{s}","model":"{s}","stop_reason":"{s}",
-    , .{ response.message.id, req.model, stop_reason }) catch {
+        \\{{"id":{f},"model":{f},"stop_reason":{f},
+    , .{ std.json.fmt(response.message.id, .{}), std.json.fmt(req.model, .{}), std.json.fmt(stop_reason, .{}) }) catch {
         return .{ .status = .internal_server_error, .body =
             \\{"error":"internal","message":"Failed to build response"}
         };
@@ -314,9 +314,7 @@ pub fn handle(
         resp_buf.appendSlice(allocator, "\"tool_use\":[") catch {};
         for (response.message.tool_calls.?, 0..) |call, i| {
             if (i > 0) resp_buf.appendSlice(allocator, ",") catch {};
-            const tool_json = std.fmt.allocPrint(allocator,
-                \\{{"id":"{s}","name":"{s}","input":{s}}}
-            , .{ call.id, call.name, call.arguments }) catch continue;
+            const tool_json = toolUseJson(allocator, call.id, call.name, call.arguments) catch continue;
             defer allocator.free(tool_json);
             resp_buf.appendSlice(allocator, tool_json) catch {};
         }
@@ -337,4 +335,32 @@ pub fn handle(
     };
 
     return .{ .body = final };
+}
+
+/// One `tool_use` item. `arguments` is JSON text from the provider: it is
+/// passed on as it is when it is one complete document, else as a string.
+fn toolUseJson(allocator: std.mem.Allocator, id: []const u8, name: []const u8, arguments: []const u8) ![]u8 {
+    if (try std.json.validate(allocator, arguments)) return std.fmt.allocPrint(allocator,
+        \\{{"id":{f},"name":{f},"input":{s}}}
+    , .{ std.json.fmt(id, .{}), std.json.fmt(name, .{}), arguments });
+    return std.fmt.allocPrint(allocator,
+        \\{{"id":{f},"name":{f},"input":{f}}}
+    , .{ std.json.fmt(id, .{}), std.json.fmt(name, .{}), std.json.fmt(arguments, .{}) });
+}
+
+test "a tool call becomes one JSON object whatever the provider sent" {
+    const a = std.testing.allocator;
+    const odd = "x\",\"input\":{},\"y\":\"";
+    for ([_][]const u8{ "{\"path\":\"a\"}", "{\"path\":", "", "{}},{\"id\":\"z\"" }, 0..) |arguments, i| {
+        const text = try toolUseJson(a, odd, odd, arguments);
+        defer a.free(text);
+        const parsed = try std.json.parseFromSlice(std.json.Value, a, text, .{ .duplicate_field_behavior = .@"error" });
+        defer parsed.deinit();
+        const item = parsed.value.object;
+        try std.testing.expectEqual(3, item.count());
+        try std.testing.expectEqualStrings(odd, item.get("id").?.string);
+        if (i == 0) {
+            try std.testing.expectEqualStrings("a", item.get("input").?.object.get("path").?.string);
+        } else try std.testing.expectEqualStrings(arguments, item.get("input").?.string);
+    }
 }

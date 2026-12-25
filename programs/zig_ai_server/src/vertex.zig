@@ -507,8 +507,8 @@ fn callGemini(allocator: std.mem.Allocator, ctx: *gcp.GcpContext, req: VertexCha
         const escaped = try chat_mod.jsonEscape(allocator, content);
         defer allocator.free(escaped);
         const part = try std.fmt.allocPrint(allocator,
-            \\{{"role":"{s}","parts":[{{"text":"{s}"}}]}}
-        , .{ role, escaped });
+            \\{{"role":{f},"parts":[{{"text":"{s}"}}]}}
+        , .{ std.json.fmt(role, .{}), escaped });
         defer allocator.free(part);
         try payload.appendSlice(allocator, part);
     }
@@ -591,8 +591,8 @@ fn parseGeminiResponse(allocator: std.mem.Allocator, body: []u8, model: []const 
     defer allocator.free(escaped);
 
     const json = try std.fmt.allocPrint(allocator,
-        \\{{"model":"{s}","provider":"google","content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d},"cache_read_tokens":{d}}},"stop_reason":"end_turn"}}
-    , .{ model, escaped, tokens.input, tokens.output, tokens.cache_read });
+        \\{{"model":{f},"provider":"google","content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d},"cache_read_tokens":{d}}},"stop_reason":"end_turn"}}
+    , .{ std.json.fmt(model, .{}), escaped, tokens.input, tokens.output, tokens.cache_read });
 
     return .{ .json = json, .tokens = tokens };
 }
@@ -636,8 +636,8 @@ fn callMaas(allocator: std.mem.Allocator, ctx: *gcp.GcpContext, req: VertexChatR
         defer allocator.free(msg_escaped);
 
         const part = try std.fmt.allocPrint(allocator,
-            \\{{"role":"{s}","content":"{s}"}}
-        , .{ role, msg_escaped });
+            \\{{"role":{f},"content":"{s}"}}
+        , .{ std.json.fmt(role, .{}), msg_escaped });
         defer allocator.free(part);
         try payload.appendSlice(allocator, part);
     }
@@ -725,8 +725,8 @@ fn parseMaasResponse(allocator: std.mem.Allocator, body: []u8, model: []const u8
                                     const args_escaped = chat_mod.jsonEscape(allocator, fn_args) catch continue;
                                     defer allocator.free(args_escaped);
                                     const entry = std.fmt.allocPrint(allocator,
-                                        \\{{"id":"{s}","name":"{s}","arguments":"{s}"}}
-                                    , .{ tc_id, fn_name, args_escaped }) catch continue;
+                                        \\{{"id":{f},"name":{f},"arguments":"{s}"}}
+                                    , .{ std.json.fmt(tc_id, .{}), std.json.fmt(fn_name, .{}), args_escaped }) catch continue;
                                     defer allocator.free(entry);
                                     buf.appendSlice(allocator, entry) catch continue;
                                 }
@@ -754,8 +754,8 @@ fn parseMaasResponse(allocator: std.mem.Allocator, body: []u8, model: []const u8
     const provider = providerName(model);
     const stop = if (tc_alloc) "tool_use" else "end_turn";
     const json = try std.fmt.allocPrint(allocator,
-        \\{{"model":"{s}","provider":"{s}","content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d},"cache_read_tokens":{d}}},"stop_reason":"{s}"{s}}}
-    , .{ model, provider, escaped, tokens.input, tokens.output, tokens.cache_read, stop, tool_calls_json });
+        \\{{"model":{f},"provider":{f},"content":[{{"type":"text","text":"{s}"}}],"usage":{{"input_tokens":{d},"output_tokens":{d},"cache_read_tokens":{d}}},"stop_reason":{f}{s}}}
+    , .{ std.json.fmt(model, .{}), std.json.fmt(provider, .{}), escaped, tokens.input, tokens.output, tokens.cache_read, std.json.fmt(stop, .{}), tool_calls_json });
 
     return .{ .json = json, .tokens = tokens };
 }
@@ -774,19 +774,11 @@ fn callDedicated(allocator: std.mem.Allocator, ctx: *gcp.GcpContext, req: Vertex
     var payload: std.ArrayListUnmanaged(u8) = .empty;
     defer payload.deinit(allocator);
 
-    const me = try chat_mod.jsonEscape(allocator, req.model);
-    defer allocator.free(me);
-    try payload.appendSlice(allocator, "{\"model\":\"");
-    try payload.appendSlice(allocator, me);
-    try payload.appendSlice(allocator, "\",\"messages\":[");
+    try payload.print(allocator, "{{\"model\":{f},\"messages\":[", .{std.json.fmt(req.model, .{})});
 
     // System prompt
     const sys = req.system_prompt orelse "You are a helpful assistant. Respond in English unless the user explicitly writes in another language.";
-    const se = try chat_mod.jsonEscape(allocator, sys);
-    defer allocator.free(se);
-    try payload.appendSlice(allocator, "{\"role\":\"system\",\"content\":\"");
-    try payload.appendSlice(allocator, se);
-    try payload.appendSlice(allocator, "\"}");
+    try payload.print(allocator, "{{\"role\":\"system\",\"content\":{f}}}", .{std.json.fmt(sys, .{})});
 
     // Messages
     for (req.messages) |msg| {
@@ -794,11 +786,9 @@ fn callDedicated(allocator: std.mem.Allocator, ctx: *gcp.GcpContext, req: Vertex
         if (std.mem.eql(u8, msg.role, "system")) continue;
         try payload.append(allocator, ',');
         const role = if (std.mem.eql(u8, msg.role, "assistant")) "assistant" else "user";
-        const ce = try chat_mod.jsonEscape(allocator, content);
-        defer allocator.free(ce);
         const part = try std.fmt.allocPrint(allocator,
-            \\{{"role":"{s}","content":"{s}"}}
-        , .{ role, ce });
+            \\{{"role":{f},"content":{f}}}
+        , .{ std.json.fmt(role, .{}), std.json.fmt(content, .{}) });
         defer allocator.free(part);
         try payload.appendSlice(allocator, part);
     }
@@ -860,8 +850,8 @@ fn callGenai(allocator: std.mem.Allocator, req: VertexChatRequest, max_tokens: u
         const escaped = try chat_mod.jsonEscape(allocator, content);
         defer allocator.free(escaped);
         const part = try std.fmt.allocPrint(allocator,
-            \\{{"role":"{s}","parts":[{{"text":"{s}"}}]}}
-        , .{ role, escaped });
+            \\{{"role":{f},"parts":[{{"text":"{s}"}}]}}
+        , .{ std.json.fmt(role, .{}), escaped });
         defer allocator.free(part);
         try payload.appendSlice(allocator, part);
     }
@@ -1111,11 +1101,13 @@ fn buildStreamingRequest(
             const url = try std.fmt.allocPrint(allocator,
                 "https://{s}-aiplatform.googleapis.com/v1/projects/{s}/locations/{s}/publishers/google/models/{s}:streamGenerateContent",
                 .{ DEFAULT_REGION, ctx.project_id, DEFAULT_REGION, req.model });
+            errdefer allocator.free(url);
             const payload = try buildGeminiPayload(allocator, req, max_tokens);
             return .{ .url = url, .payload = payload, .use_gcp_auth = true };
         },
         .maas_openai => {
             const url = try buildMaasUrl(allocator, ctx.project_id);
+            errdefer allocator.free(url);
             const payload = try buildMaasPayload(allocator, req, max_tokens, true); // stream=true
             return .{ .url = url, .payload = payload, .use_gcp_auth = true };
         },
@@ -1124,6 +1116,7 @@ fn buildStreamingRequest(
             const url = try std.fmt.allocPrint(allocator,
                 "https://{s}-aiplatform.googleapis.com/v1/projects/{s}/locations/{s}/publishers/mistralai/models/{s}:streamRawPredict",
                 .{ MISTRAL_REGION, ctx.project_id, MISTRAL_REGION, req.model });
+            errdefer allocator.free(url);
             const payload = try buildMaasPayload(allocator, req, max_tokens, true);
             return .{ .url = url, .payload = payload, .use_gcp_auth = true };
         },
@@ -1131,6 +1124,7 @@ fn buildStreamingRequest(
             const ep = getDedicatedEndpoint(req.model) orelse return error.ApiRequestFailed;
             // Dedicated endpoints use same URL for streaming (SGLang handles stream param)
             const url = try buildDedicatedUrl(allocator, ctx.project_id, ep);
+            errdefer allocator.free(url);
             const payload = try buildMaasPayload(allocator, req, max_tokens, true);
             return .{ .url = url, .payload = payload, .use_gcp_auth = true };
         },
@@ -1139,6 +1133,7 @@ fn buildStreamingRequest(
             const url = try std.fmt.allocPrint(allocator,
                 "https://generativelanguage.googleapis.com/v1beta/models/{s}:streamGenerateContent?key={s}",
                 .{ req.model, api_key });
+            errdefer allocator.free(url);
             const payload = try buildGeminiPayload(allocator, req, max_tokens);
             return .{ .url = url, .payload = payload, .use_gcp_auth = false };
         },
@@ -1160,19 +1155,17 @@ fn buildGeminiPayload(allocator: std.mem.Allocator, req: VertexChatRequest, max_
         const escaped = try chat_mod.jsonEscape(allocator, content);
         defer allocator.free(escaped);
         const part = try std.fmt.allocPrint(allocator,
-            \\{{"role":"{s}","parts":[{{"text":"{s}"}}]}}
-        , .{ role, escaped });
+            \\{{"role":{f},"parts":[{{"text":"{s}"}}]}}
+        , .{ std.json.fmt(role, .{}), escaped });
         defer allocator.free(part);
         try payload.appendSlice(allocator, part);
     }
     try payload.appendSlice(allocator, "]");
 
     if (req.system_prompt) |sys| {
-        const se = try chat_mod.jsonEscape(allocator, sys);
-        defer allocator.free(se);
         const sp = try std.fmt.allocPrint(allocator,
-            \\,"systemInstruction":{{"parts":[{{"text":"{s}"}}]}}
-        , .{se});
+            \\,"systemInstruction":{{"parts":[{{"text":{f}}}]}}
+        , .{std.json.fmt(sys, .{})});
         defer allocator.free(sp);
         try payload.appendSlice(allocator, sp);
     }
@@ -1191,29 +1184,19 @@ fn buildMaasPayload(allocator: std.mem.Allocator, req: VertexChatRequest, max_to
     var payload: std.ArrayListUnmanaged(u8) = .empty;
     errdefer payload.deinit(allocator);
 
-    const me = try chat_mod.jsonEscape(allocator, req.model);
-    defer allocator.free(me);
-    try payload.appendSlice(allocator, "{\"model\":\"");
-    try payload.appendSlice(allocator, me);
-    try payload.appendSlice(allocator, "\",\"messages\":[");
+    try payload.print(allocator, "{{\"model\":{f},\"messages\":[", .{std.json.fmt(req.model, .{})});
 
     const sys = req.system_prompt orelse "You are a helpful assistant. Respond in English unless the user explicitly writes in another language.";
-    const se = try chat_mod.jsonEscape(allocator, sys);
-    defer allocator.free(se);
-    try payload.appendSlice(allocator, "{\"role\":\"system\",\"content\":\"");
-    try payload.appendSlice(allocator, se);
-    try payload.appendSlice(allocator, "\"}");
+    try payload.print(allocator, "{{\"role\":\"system\",\"content\":{f}}}", .{std.json.fmt(sys, .{})});
 
     for (req.messages) |msg| {
         const content = msg.content orelse continue;
         if (std.mem.eql(u8, msg.role, "system")) continue;
         try payload.append(allocator, ',');
         const role = if (std.mem.eql(u8, msg.role, "assistant")) "assistant" else "user";
-        const ce = try chat_mod.jsonEscape(allocator, content);
-        defer allocator.free(ce);
         const part = try std.fmt.allocPrint(allocator,
-            \\{{"role":"{s}","content":"{s}"}}
-        , .{ role, ce });
+            \\{{"role":{f},"content":{f}}}
+        , .{ std.json.fmt(role, .{}), std.json.fmt(content, .{}) });
         defer allocator.free(part);
         try payload.appendSlice(allocator, part);
     }
@@ -1232,9 +1215,11 @@ fn buildMaasPayload(allocator: std.mem.Allocator, req: VertexChatRequest, max_to
             for (tools, 0..) |tool, i| {
                 if (i > 0) try payload.append(allocator, ',');
                 const schema = tool.input_schema orelse "{}";
+                // The schema is copied as it is, so it has to be one complete document.
+                if (!try std.json.validate(allocator, schema)) return error.InvalidToolSchema;
                 const t = try std.fmt.allocPrint(allocator,
-                    \\{{"type":"function","function":{{"name":"{s}","description":"{s}","parameters":{s}}}}}
-                , .{ tool.name, tool.description, schema });
+                    \\{{"type":"function","function":{{"name":{f},"description":{f},"parameters":{s}}}}}
+                , .{ std.json.fmt(tool.name, .{}), std.json.fmt(tool.description, .{}), schema });
                 defer allocator.free(t);
                 try payload.appendSlice(allocator, t);
             }
@@ -1243,8 +1228,8 @@ fn buildMaasPayload(allocator: std.mem.Allocator, req: VertexChatRequest, max_to
             const raw_tc = req.tool_choice orelse "auto";
             const tc = if (std.mem.eql(u8, raw_tc, "any")) "required" else raw_tc;
             const tc_part = try std.fmt.allocPrint(allocator,
-                \\,"tool_choice":"{s}"
-            , .{tc});
+                \\,"tool_choice":{f}
+            , .{std.json.fmt(tc, .{})});
             defer allocator.free(tc_part);
             try payload.appendSlice(allocator, tc_part);
         }
@@ -1432,8 +1417,8 @@ pub fn handleListEndpoints(
     for (endpoints, 0..) |ep, i| {
         if (i > 0) buf.append(allocator, ',') catch continue;
         const entry = std.fmt.allocPrint(allocator,
-            \\{{"model_name":"{s}","endpoint_id":"{s}","region":"{s}","display_name":"{s}","active":{s}}}
-        , .{ ep.model_name, ep.endpoint_id, ep.region, ep.display_name, if (ep.active) "true" else "false" }) catch continue;
+            \\{{"model_name":{f},"endpoint_id":{f},"region":{f},"display_name":{f},"active":{s}}}
+        , .{ std.json.fmt(ep.model_name, .{}), std.json.fmt(ep.endpoint_id, .{}), std.json.fmt(ep.region, .{}), std.json.fmt(ep.display_name, .{}), if (ep.active) "true" else "false" }) catch continue;
         defer allocator.free(entry);
         buf.appendSlice(allocator, entry) catch continue;
     }
@@ -1456,8 +1441,8 @@ pub fn handleRemoveEndpoint(
 
     removeEndpoint(model_name);
     return .{ .body = std.fmt.allocPrint(allocator,
-        \\{{"status":"removed","model_name":"{s}"}}
-    , .{model_name}) catch
+        \\{{"status":"removed","model_name":{f}}}
+    , .{std.json.fmt(model_name, .{})}) catch
         \\{"status":"removed"}
     };
 }
@@ -1488,4 +1473,64 @@ test "every Vertex address names the project it is given" {
     try std.testing.expectEqualStrings("https://aiplatform.googleapis.com/v1beta1/projects/some-project/locations/global/endpoints/openapi/chat/completions", urls[1]);
     try std.testing.expectEqualStrings("https://europe-west4-aiplatform.googleapis.com/v1/projects/some-project/locations/europe-west4/endpoints/42:predict", urls[2]);
     try std.testing.expectEqualStrings("https://europe-west4-aiplatform.googleapis.com/v1/projects/some-project/locations/europe-west4/publishers/mistralai/models/codestral-2:rawPredict", urls[3]);
+}
+
+test "tool names, descriptions and the tool choice stay inside their strings" {
+    const a = std.testing.allocator;
+    const quoted = "say \"hi\" \\ \n";
+    const req: VertexChatRequest = .{
+        .model = "org/model",
+        .system_prompt = quoted,
+        .messages = &.{.{ .role = "user", .content = quoted }},
+        .tools = &.{.{ .name = "a\",\"x\":\"b", .description = quoted, .input_schema = "{\"type\":\"object\"}" }},
+        .tool_choice = "auto\"},\"max_tokens\":{\"",
+    };
+    const payload = try buildMaasPayload(a, req, 64, false);
+    defer a.free(payload);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, payload, .{ .duplicate_field_behavior = .@"error" });
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    try std.testing.expectEqualStrings("org/model", root.get("model").?.string);
+    for (root.get("messages").?.array.items) |m| try std.testing.expectEqualStrings(quoted, m.object.get("content").?.string);
+    const function = root.get("tools").?.array.items[0].object.get("function").?.object;
+    try std.testing.expectEqualStrings("a\",\"x\":\"b", function.get("name").?.string);
+    try std.testing.expectEqualStrings(quoted, function.get("description").?.string);
+    try std.testing.expectEqualStrings("object", function.get("parameters").?.object.get("type").?.string);
+    try std.testing.expectEqualStrings(req.tool_choice.?, root.get("tool_choice").?.string);
+    try std.testing.expectEqual(64, root.get("max_tokens").?.integer);
+}
+
+test "a tool schema that is not one JSON document is refused" {
+    const a = std.testing.allocator;
+    for ([_][]const u8{ "", "{", "{}}}],\"max_tokens\":9,\"x\":[{\"y\":{\"z\":{}", "{} {}" }) |schema| {
+        const req: VertexChatRequest = .{
+            .model = "org/model",
+            .messages = &.{.{ .role = "user", .content = "x" }},
+            .tools = &.{.{ .name = "t", .input_schema = schema }},
+        };
+        if (buildMaasPayload(a, req, 64, false)) |payload| {
+            a.free(payload);
+            return error.SchemaAccepted;
+        } else |err| try std.testing.expectEqual(error.InvalidToolSchema, err);
+    }
+}
+
+test "the Gemini payload carries text exactly once escaped" {
+    const a = std.testing.allocator;
+    const quoted = "say \"hi\" \\ \n\x01é";
+    const payload = try buildGeminiPayload(a, .{
+        .model = "gemini-x",
+        .system_prompt = quoted,
+        .messages = &.{ .{ .role = "user", .content = quoted }, .{ .role = "assistant", .content = quoted } },
+    }, 64);
+    defer a.free(payload);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, payload, .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    const contents = root.get("contents").?.array.items;
+    try std.testing.expectEqualStrings("user", contents[0].object.get("role").?.string);
+    try std.testing.expectEqualStrings("model", contents[1].object.get("role").?.string);
+    for (contents) |c| try std.testing.expectEqualStrings(quoted, c.object.get("parts").?.array.items[0].object.get("text").?.string);
+    const sys = root.get("systemInstruction").?.object.get("parts").?.array.items[0].object;
+    try std.testing.expectEqualStrings(quoted, sys.get("text").?.string);
 }

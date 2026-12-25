@@ -18,6 +18,8 @@
 //    STRIPE_WEBHOOK_SECRET, compared to the header's v1 in CONSTANT TIME
 //    (std.crypto.timing_safe.eql) — EQL-FOR-SECRETS. An unsigned/forged event
 //    is rejected before any crediting.
+//  - The signed timestamp must be within 5 minutes of this server's clock,
+//    Stripe's own default. Stripe signs every retry afresh.
 //  - `ticks` is trusted only AFTER signature verification: we set it at
 //    session creation and Stripe signs the event that echoes it back.
 //  - Idempotency: each Stripe session id credits at most once (in-memory
@@ -251,7 +253,8 @@ pub fn handleWebhook(
     defer allocator.free(body);
 
     const sig_header = headerValue(request, "stripe-signature") orelse return errStatus(.bad_request, "missing signature");
-    if (!verifySignature(allocator, sig_header, body, secret)) {
+    const now_s = @divFloor(types.nowMs(io), std.time.ms_per_s);
+    if (!webhookIsAuthentic(allocator, sig_header, body, secret, now_s)) {
         return .{ .status = .bad_request, .body = "{\"error\":\"invalid_signature\"}" };
     }
 
@@ -304,20 +307,29 @@ pub fn handleWebhook(
     return .{ .status = .ok, .body = "{\"received\":true,\"credited\":true}" };
 }
 
+/// Largest distance between the signed timestamp and our clock, in seconds:
+/// the default of Stripe's libraries (https://docs.stripe.com/webhooks).
+const SIGNATURE_TOLERANCE_S = 300;
+
+fn webhookIsAuthentic(allocator: std.mem.Allocator, sig_header: []const u8, body: []const u8, secret: []const u8, now_s: i64) bool {
+    if (!verifySignature(allocator, sig_header, body, secret)) return false;
+    const signed_at = std.fmt.parseInt(i64, signedTimestamp(sig_header) orelse return false, 10) catch return false;
+    return @abs(@as(i128, now_s) - signed_at) <= SIGNATURE_TOLERANCE_S;
+}
+
+/// The `t=` item of the header, as signed.
+fn signedTimestamp(sig_header: []const u8) ?[]const u8 {
+    var it = std.mem.splitScalar(u8, sig_header, ',');
+    while (it.next()) |kv| if (std.mem.startsWith(u8, kv, "t=")) return kv[2..];
+    return null;
+}
+
 /// Verify a Stripe-Signature header against the raw body. Header form:
 /// "t=<unix>,v1=<hex>,v0=<hex>". HMAC-SHA256 over "<t>.<body>" with the
-/// webhook secret must equal v1 (constant-time). Returns true iff valid.
+/// webhook secret must equal one of the v1 items (constant-time): while a
+/// secret is being rolled Stripe sends one per active secret.
 fn verifySignature(allocator: std.mem.Allocator, sig_header: []const u8, body: []const u8, secret: []const u8) bool {
-    var t_part: ?[]const u8 = null;
-    var v1_part: ?[]const u8 = null;
-    var it = std.mem.splitScalar(u8, sig_header, ',');
-    while (it.next()) |kv| {
-        if (std.mem.startsWith(u8, kv, "t=")) t_part = kv[2..];
-        if (std.mem.startsWith(u8, kv, "v1=")) v1_part = kv[3..];
-    }
-    const t = t_part orelse return false;
-    const v1_hex = v1_part orelse return false;
-    if (v1_hex.len != 64) return false; // SHA-256 hex
+    const t = signedTimestamp(sig_header) orelse return false;
 
     // signed_payload = "<t>.<body>"
     const signed = std.fmt.allocPrint(allocator, "{s}.{s}", .{ t, body }) catch return false;
@@ -327,10 +339,17 @@ fn verifySignature(allocator: std.mem.Allocator, sig_header: []const u8, body: [
     var mac: [HmacSha256.mac_length]u8 = undefined;
     HmacSha256.create(&mac, signed, secret);
 
-    // Decode v1 hex → 32 bytes, then constant-time compare (EQL-FOR-SECRETS).
-    var expected: [32]u8 = undefined;
-    _ = std.fmt.hexToBytes(&expected, v1_hex) catch return false;
-    return std.crypto.timing_safe.eql([32]u8, mac, expected);
+    var it = std.mem.splitScalar(u8, sig_header, ',');
+    while (it.next()) |kv| {
+        if (!std.mem.startsWith(u8, kv, "v1=")) continue;
+        const v1_hex = kv[3..];
+        if (v1_hex.len != 64) continue; // SHA-256 hex
+        // Decode v1 hex → 32 bytes, then constant-time compare (EQL-FOR-SECRETS).
+        var received: [32]u8 = undefined;
+        _ = std.fmt.hexToBytes(&received, v1_hex) catch continue;
+        if (std.crypto.timing_safe.eql([32]u8, mac, received)) return true;
+    }
+    return false;
 }
 
 // ── In-memory idempotency set ────────────────────────────────────────
@@ -348,7 +367,7 @@ fn unlockProcessed() void {
 /// Returns true if this session id was newly marked (caller should credit);
 /// false if it was already processed (skip).
 fn markProcessed(session_id: []const u8) bool {
-    const a = std.heap.c_allocator;
+    const a = std.heap.smp_allocator;
     lockProcessed();
     defer unlockProcessed();
     if (processed.contains(session_id)) return false;
@@ -363,7 +382,7 @@ fn markProcessed(session_id: []const u8) bool {
 }
 
 fn unmarkProcessed(session_id: []const u8) void {
-    const a = std.heap.c_allocator;
+    const a = std.heap.smp_allocator;
     lockProcessed();
     defer unlockProcessed();
     if (processed.fetchRemove(session_id)) |kv| a.free(kv.key);
@@ -476,4 +495,26 @@ test "Stripe webhook HMAC: RFC 4231 Test Case 7 vector accepts, tamper rejects" 
 
     // Negative 5: v1 not 64 hex chars → reject before any HMAC work.
     try std.testing.expect(!verifySignature(allocator, "t=" ++ t ++ ",v1=deadbeef", body, &secret));
+}
+
+test "a webhook is accepted within five minutes of its signature, for either active secret" {
+    const a = std.testing.allocator;
+    const body = "{\"id\":\"evt_1\",\"type\":\"checkout.session.completed\"}";
+    // openssl dgst -sha256 -hmac <secret> over "1700000000." ++ body (OpenSSL 4.1.1).
+    const current = "a13d4b1f9003bc2fb6c06224e878b6056185eaa50d40e1e7dc05517f8af41d7b"; // whsec_test_secret
+    const rolled = "d1f162c32f2ba1ce5fed78b2e844fa1c1475239d5a8f4a1693c70dae25d06ba2"; // whsec_old
+    const t = 1_700_000_000;
+    const both = "t=1700000000,v1=" ++ current ++ ",v1=" ++ rolled ++ ",v0=00";
+
+    for ([_]i64{ t, t + 300, t - 300 }) |now| {
+        try std.testing.expect(webhookIsAuthentic(a, both, body, "whsec_test_secret", now));
+        try std.testing.expect(webhookIsAuthentic(a, both, body, "whsec_old", now));
+    }
+    for ([_]i64{ t + 301, t - 301, 0, std.math.minInt(i64), std.math.maxInt(i64) }) |now| {
+        try std.testing.expect(!webhookIsAuthentic(a, both, body, "whsec_test_secret", now));
+    }
+    // The timestamp that is judged is the one that was signed.
+    try std.testing.expect(!webhookIsAuthentic(a, "t=1700009000,v1=" ++ current, body, "whsec_test_secret", 1_700_009_000));
+    try std.testing.expect(!webhookIsAuthentic(a, "t=1700000000,t=1700009000,v1=" ++ current, body, "whsec_test_secret", 1_700_009_000));
+    try std.testing.expect(!webhookIsAuthentic(a, "t=1700000000,v0=" ++ current, body, "whsec_test_secret", t));
 }

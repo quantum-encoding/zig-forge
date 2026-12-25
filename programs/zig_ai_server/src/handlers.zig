@@ -42,8 +42,8 @@ pub fn methodNotAllowed(_: *http.Server.Request, _: std.mem.Allocator) Response 
 /// Generic stub for endpoints that exist in the contract but aren't implemented yet
 pub fn stub(_: *http.Server.Request, allocator: std.mem.Allocator, endpoint: []const u8) Response {
     const body = std.fmt.allocPrint(allocator,
-        \\{{"error":"not_implemented","endpoint":"{s}","message":"This endpoint is registered but not yet implemented"}}
-    , .{endpoint}) catch
+        \\{{"error":"not_implemented","endpoint":{f},"message":"This endpoint is registered but not yet implemented"}}
+    , .{std.json.fmt(endpoint, .{})}) catch
         \\{"error":"not_implemented","message":"Endpoint not yet implemented"}
     ;
     return .{
