@@ -266,3 +266,20 @@ test "damaged records are refused, never read past their end" {
         decodeRecord(bad, &row) catch {};
     }
 }
+
+test "key order of two columns: the first decides before the second" {
+    const a = std.testing.allocator;
+    const firsts = [_]Value{ .{ .text = "a" }, .{ .text = "a\x00" }, .{ .text = "a\x00\x01" }, .{ .text = "a\x01" }, .{ .blob = "a" }, .{ .blob = "a\x00" }, .{ .int = 1 }, .null };
+    const seconds = [_]Value{ .null, .{ .int = -1 }, .{ .text = "" }, .{ .text = "z" }, .{ .blob = "\xff" } };
+    for (firsts) |x1| for (seconds) |x2| for (firsts) |y1| for (seconds) |y2| {
+        var kx: std.ArrayList(u8) = .empty;
+        defer kx.deinit(a);
+        var ky: std.ArrayList(u8) = .empty;
+        defer ky.deinit(a);
+        for ([_]Value{ x1, x2 }) |v| try encodeKey(&kx, a, v, .binary);
+        for ([_]Value{ y1, y2 }) |v| try encodeKey(&ky, a, v, .binary);
+        const first = value.order(x1, y1, .binary);
+        const want = if (first == .eq) value.order(x2, y2, .binary) else first;
+        try std.testing.expectEqual(want, std.mem.order(u8, kx.items, ky.items));
+    };
+}

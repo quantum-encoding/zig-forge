@@ -98,15 +98,18 @@ without its table. FROM subqueries and views are computed in full before they ar
 | anchor | where | result |
 |---|---|---|
 | sqllogictest, 8 scripts kept in the tree | `zig build test` | 1,372 records passed, 0 failed, 3 for other engines |
-| sqllogictest, the whole corpus: all 622 scripts of github.com/gregrahn/sqllogictest at c93ac416 | `tools/slt.sh` | CORPUS |
-| answers of sqlite3 3.55.0 to 361 hand-written statements | `zig build test` | all the same |
-| answers of sqlite3 3.55.0 to GENERATED generated statements | `zig build test` | all the same |
-| new generated statements against sqlite3 | `tools/diff.py` | DIFF |
+| sqllogictest, the whole corpus: all 622 scripts of github.com/gregrahn/sqllogictest at c93ac416 | `tools/slt.sh` | 5,939,851 records passed, 28 failed, 1,480,834 for other engines |
+| answers of sqlite3 3.55.0 to 368 hand-written statements | `zig build test` | all the same |
+| answers of sqlite3 3.55.0 to 814 generated statements | `zig build test` | all the same |
+| new generated statements against sqlite3 | `tools/diff.py` | seeds 310000 to 310999: 95,406 the same, 14 the same but for which of two equal values is shown, 0 different |
 | power loss on a simulated disk that tears and reorders writes | `zig build test` | every reopened database is a committed state and passes integrity_check |
 | random statements, tampered catalogs, rows and indexes, memory running out at every allocation | `zig build test` | no crash, no leak, no damage |
-| deliberate faults | `tools/mutate.py`, [MUTATIONS.md](MUTATIONS.md) | MUTANTS |
+| 40 deliberate faults | `tools/mutate.py` | the first full run is not finished; its results are not recorded yet |
 
-sqllogictest runs as the engine it calls `sqlite`.
+sqllogictest runs as the engine it calls `sqlite`. The 28 failures of the corpus are in four scripts of
+`evidence/`: `slt_lang_createtrigger` (20) and `slt_lang_droptrigger` (3), which need triggers;
+`slt_lang_createview` (4), which needs TEMP views; and one record of `slt_lang_aggfunc` that wants no
+rows from a `sum()` whose integers overflow, where zig_sql, like SQLite, reports the overflow.
 
 ```sh
 zig build test                  # all of the above but the corpus, diff.py and mutate.py
