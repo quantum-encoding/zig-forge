@@ -136,3 +136,54 @@ test "a yielded or returned value survives until its result object is made" {
         \\a.join() + b.length + c.r[0]
     , "1,2,3414");
 }
+
+const Embedder = struct {
+    calls: u32 = 0,
+    /// Rejections nobody has handled yet.
+    unhandled: i32 = 0,
+
+    fn from(ctx: ?*anyopaque) *Embedder {
+        return @ptrCast(@alignCast(ctx.?));
+    }
+    fn interrupt(ctx: ?*anyopaque) bool {
+        from(ctx).calls += 1;
+        return from(ctx).calls == 5;
+    }
+    fn now(_: ?*anyopaque) f64 {
+        return 1_000_000_000_000;
+    }
+    fn rejection(ctx: ?*anyopaque, _: *js.Runtime, _: js.Value, _: js.Value, handled: bool) void {
+        from(ctx).unhandled += if (handled) -1 else 1;
+    }
+    fn load(_: ?*anyopaque, rt: *js.Runtime, _: ?*js.Module, spec: *js.string.String) js.Error!*js.Module {
+        if (!(try spec.view(rt)).eqlAscii("answer")) return rt.throwType("no such module", .{});
+        return js.module.compile(rt, try js.string.fromUtf8(rt, "export default 42"));
+    }
+    fn add(rt: *js.Runtime, c: *const js.Call) js.Error!js.Value {
+        return .{ .number = try rt.toNumber(c.arg(0)) + try rt.toNumber(c.arg(1)) };
+    }
+};
+
+test "the host can interrupt a script that has no other limit" {
+    var e: Embedder = .{};
+    try t.expectEqual(@as(?js.Error, error.Terminated), try outcome(.{ .host = .{ .ctx = &e, .interrupt = Embedder.interrupt } }, "for(;;) try { for(;;); } catch {}"));
+    try t.expectEqual(@as(u32, 5), e.calls);
+}
+
+test "the host grants a clock, a function, a module loader and rejection reports" {
+    var e: Embedder = .{};
+    const rt = try js.Runtime.create(t.allocator, .{ .host = .{ .ctx = &e, .now = Embedder.now, .load_module = Embedder.load, .rejection = Embedder.rejection } });
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    const f = try js.function.newNative(rt, Embedder.add, "add", 2, 0, &.{});
+    try rt.realm.global.put(rt, .{ .string = try rt.intern(.{ .latin1 = "add" }) }, .{ .object = f }, .hidden);
+    _ = try js.evalScript(rt, "var got = [add(2, 3), Date.now()]; import('answer').then(m => got.push(m.default)); import('other').catch(e => got.push(e.message)); Promise.reject(1);");
+    try rt.runJobs();
+    const v = try js.evalScript(rt, "got.join()");
+    const s = try js.string.toUtf8(t.allocator, try v.string.view(rt));
+    defer t.allocator.free(s);
+    try t.expectEqualStrings("5,1000000000000,no such module,42", s);
+    // `import('other')` is reported rejected, then handled once `catch` is attached.
+    try t.expectEqual(@as(i32, 1), e.unhandled);
+}
