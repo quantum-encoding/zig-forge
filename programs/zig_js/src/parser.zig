@@ -1054,7 +1054,8 @@ pub const Parser = struct {
             .super_call = saved.super_call,
             .new_target = saved.new_target,
             .in_field = saved.in_field,
-            .in_static_block = saved.in_static_block,
+            // The ban on `await` stops at the arrow's body.
+            .in_static_block = false,
             .labels = p.labels.items.len,
         };
         if (p.tok.t != .arrow) return p.unexpected();
@@ -1441,9 +1442,10 @@ pub const Parser = struct {
             if (!f.has_param_exprs) f.has_param_exprs = try p.hasExpr(n);
         }
         f.body_scope = f.scope;
-        if (f.has_param_exprs and !expr_body) f.body_scope = try p.pushScope(.body);
+        if (f.has_param_exprs) f.body_scope = try p.pushScope(.body);
         if (expr_body) {
             f.expr_body = try p.assignExpr(p.no_in_at == f.pos, null);
+            try p.finishVarScope(f);
         } else {
             try p.advance();
             var list: std.ArrayList(*Node) = .empty;

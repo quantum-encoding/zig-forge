@@ -366,6 +366,8 @@ pub const ScopeInfo = struct {
     nslots: u16 = 0,
     /// Where a sloppy direct eval declares its `var`s: function, module, or strict eval.
     is_var_scope: bool = false,
+    /// Parameters with expressions: an eval among them may not redeclare what is bound here.
+    params: bool = false,
     /// Direct eval may add variables here.
     dynamic: bool = false,
     /// Slots that start undefined rather than uninitialized.

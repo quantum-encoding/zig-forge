@@ -378,7 +378,7 @@ const Gen = struct {
             s.nslots = @intCast(nslots);
             s.has_env = nslots > 0 or s.dynamic or s.kind == .module;
             if (s.has_env) {
-                var info: bytecode.ScopeInfo = .{ .nslots = s.nslots, .is_var_scope = s.isVarScope() and s.kind != .program and !(s.kind == .eval and !s.func.kind.strict), .dynamic = s.dynamic };
+                var info: bytecode.ScopeInfo = .{ .nslots = s.nslots, .is_var_scope = s.isVarScope() and s.kind != .program and !(s.kind == .eval and !s.func.kind.strict), .dynamic = s.dynamic, .params = s.kind == .function and s.func.body_scope != s };
                 var vars: std.ArrayList(bytecode.ScopeInfo.Var) = .empty;
                 var undef: std.ArrayList(u16) = .empty;
                 for (s.vars.keys(), s.vars.values()) |name, *x| {

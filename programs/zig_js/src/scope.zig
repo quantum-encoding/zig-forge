@@ -283,7 +283,10 @@ fn blocked(rt: *Runtime, start: ?*Env, name: *String) bool {
     const stop = varEnv(start);
     var env = start;
     while (env) |e| : (env = e.parent) {
-        if (!e.with) if (findVar(e, name)) |x| if (x.lexical and x.kind != .catch_param) return true;
+        if (!e.with) if (findVar(e, name)) |x| {
+            if (x.lexical and x.kind != .catch_param) return true;
+            if (e.info.?.params and x.kind == .variable) return true;
+        };
         if (e == stop) return false;
     }
     return rt.realm.lex.contains(name);

@@ -110,7 +110,11 @@ fn evalIn(rt: *Runtime, r: *js.Realm, x: Value) Error!Value {
     rt.realm = r;
     defer rt.realm = saved;
     const code = try js.compiler.compile(rt, try rt.toStr(x), .{});
-    return rt.call(.{ .object = try js.vm.newClosure(rt, code, null) }, .undefined, &.{});
+    return js.runScript(rt, code);
+}
+
+fn returnNull(_: *Runtime, _: *const js.Call) Error!Value {
+    return .null;
 }
 
 fn evalScript(rt: *Runtime, c: *const js.Call) Error!Value {
@@ -143,6 +147,9 @@ fn install(rt: *Runtime, r: *js.Realm) Error!*js.Object {
     const hidden: @import("zig_js").Attr = .hidden;
     inline for (.{ .{ "evalScript", evalScript, 1 }, .{ "createRealm", createRealm, 0 }, .{ "detachArrayBuffer", detach, 1 }, .{ "gc", gc, 0 } }) |x|
         try o.put(rt, .{ .string = try rt.intern(.{ .latin1 = x[0] }) }, .{ .object = try js.function.newNative(rt, x[1], x[0], x[2], 0, &.{}) }, hidden);
+    const dda = try js.function.newNative(rt, returnNull, "", 0, 0, &.{});
+    dda.flags.html_dda = true;
+    try o.put(rt, .{ .string = try rt.intern(.{ .latin1 = "IsHTMLDDA" }) }, .{ .object = dda }, hidden);
     try o.put(rt, rt.key(.global), .{ .object = r.global }, hidden);
     try r.global.put(rt, .{ .string = try rt.intern(.{ .latin1 = "$262" }) }, .{ .object = o }, hidden);
     try r.global.put(rt, .{ .string = try rt.intern(.{ .latin1 = "print" }) }, .{ .object = try js.function.newNative(rt, print, "print", 1, 0, &.{}) }, hidden);
@@ -205,8 +212,7 @@ fn execute(c: *Case, rt: *Runtime, m: *const Meta, path: []const u8, src: []cons
     const text = if (strict) try std.mem.concat(c.arena, u8, &.{ "\"use strict\";\n", src }) else src;
     const s = js.string.fromUtf8(rt, text) catch |e| return failure(c, rt, e, .runtime);
     const code = js.compiler.compile(rt, s, .{}) catch |e| return failure(c, rt, e, .parse);
-    const f = js.vm.newClosure(rt, code, null) catch |e| return failure(c, rt, e, .runtime);
-    _ = rt.call(.{ .object = f }, .undefined, &.{}) catch |e| return failure(c, rt, e, .runtime);
+    _ = js.runScript(rt, code) catch |e| return failure(c, rt, e, .runtime);
     rt.runJobs() catch |e| return failure(c, rt, e, .runtime);
     return .{ .phase = .none };
 }

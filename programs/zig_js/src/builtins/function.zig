@@ -200,7 +200,12 @@ pub fn returnUndefined(_: *Runtime, _: *const Call) Error!Value {
     return .undefined;
 }
 
-pub fn throwTypeError(rt: *Runtime, _: *const Call) Error!Value {
+pub fn throwTypeError(rt: *Runtime, c: *const Call) Error!Value {
+    // Sloppy plain functions have no `caller` or `arguments` of their own to report.
+    if (c.this == .object and c.this.object.data == .closure) {
+        const k = c.this.object.data.closure.code.kind;
+        if (!k.strict and !k.arrow and !k.method and !k.generator and !k.is_async) return .null;
+    }
     return rt.throwType("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them", .{});
 }
 
