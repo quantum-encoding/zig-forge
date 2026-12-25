@@ -21,6 +21,6 @@ if [ ! -d "$work/venv" ]; then
     python3 -m venv "$work/venv"
     "$work/venv/bin/pip" -q install "securesystemslib[crypto]==1.5.0" tuf==7.0.0 pytest==9.1.1 pytest-json-report==1.5.0
 fi
-(cd "$here" && "${ZIG:-$HOME/.local/zig-0.17.0-p2/zig}" build tuf-client -j4)
+(cd "$here" && "${ZIG:-$HOME/.local/zig-0.17.0-p2/zig}" build tuf-client -j2)
 cd "$work/suite"
 PATH="$here/tools:$PATH" "$work/venv/bin/python" -m pytest tuf_conformance --entrypoint "$here/zig-out/bin/tuf-client" -q -rA "$@"

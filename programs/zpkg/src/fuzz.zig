@@ -195,6 +195,7 @@ pub fn main(init: std.process.Init) !void {
     const seconds = if (args.len > 1) try std.fmt.parseInt(i64, args[1], 10) else 60;
     const first = if (args.len > 2) try std.fmt.parseInt(u64, args[2], 10) else 1 << 32;
     const buffer = try init.gpa.alloc(u8, memory);
+    defer init.gpa.free(buffer);
     const clock: std.Io.Clock = .awake;
     const start = clock.now(init.io).nanoseconds;
     var seed = first;
