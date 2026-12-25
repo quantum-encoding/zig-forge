@@ -10,7 +10,7 @@ mkdir -p "$R"/m/{ap,cs,sm,ex,hf} && cd "$R" || exit 99
 bad=0
 mk() { hdiutil create -quiet -size $2 -fs "$3" -volname zt$1 $R/$1.dmg && hdiutil attach -quiet -nobrowse -mountpoint $R/m/$1 $R/$1.dmg; }
 mk ap 2500m APFS; mk cs 100m "Case-sensitive APFS"; mk sm 60m APFS; mk ex 60m ExFAT; mk hf 60m HFS+
-trap 'cd /; for i in ap cs sm ex hf; do hdiutil detach -quiet $R/m/$i || hdiutil detach -quiet -force $R/m/$i; done' EXIT
+trap 'cd /; for i in ap cs sm ex hf; do mount | grep -q " $R/m/$i " && { hdiutil detach -quiet $R/m/$i || echo "still attached: $R/m/$i"; }; done' EXIT
 ok() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=$((bad + 1)); fi; }
 # 1 changes during the move
 mkdir s; echo old > s/edited; echo old > s/replaced; mkfile 700m s/zbig; $P/zmv s m/ap/ 2>e1 & p=$!; sleep 0.4; echo new >> s/edited; echo new > s/r2; mv -f s/r2 s/replaced; echo new > s/third; wait $p; r=$?
