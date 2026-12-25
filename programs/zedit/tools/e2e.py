@@ -72,7 +72,8 @@ class Session:
         self.tmux("send-keys", *k)
 
     def text(self, s):
-        self.tmux("send-keys", "-l", s)
+        # A final `;` would end tmux's command.
+        self.tmux("send-keys", "-l", s[:-1] + "\\;" if s.endswith(";") else s)
 
     def until(self, f, what, seconds=8):
         end = time.time() + seconds
@@ -431,6 +432,38 @@ def links_modes_and_owners():
     same(s.file("d/f"), b"+f\n")
     os.chmod(s.path("d"), 0o755)
     s.quit()
+    return s
+
+
+@check
+def colours_and_indentation():
+    code = b"const a = \"s\"; // c\nfn f() void {\n    x;\n}\n"
+    s = Session("colour", {"c.zig": code}, args=["--no-numbers", "c.zig"])
+    s.sees(" Zig 1:1/5")
+    row = s.tmux("capture-pane", "-p", "-e").decode().split("\n")[0]
+    # tmux's own account of the attributes: magenta, green, bright black.
+    for want in ("\x1b[35mconst", '\x1b[32m"s"', "\x1b[90m// c"):
+        assert want in row, f"{want!r} not in {row!r}"
+    s.keys("Down", "End", "Enter")
+    s.text("if (y) {")
+    s.keys("Enter")
+    s.text("z;")
+    s.keys("Enter")
+    s.text("}")
+    s.sees("    }")
+    s.keys("C-s")
+    s.sees("Saved")
+    want = code.replace(b"{\n", b"{\n    if (y) {\n        z;\n    }\n")
+    same(s.file("c.zig"), want)
+    s.keys("C-a", "Tab")
+    s.sees("    const a")
+    s.keys("BTab", "BTab")
+    s.sees("fn f() void")
+    # One undo for each press, however many lines it moved.
+    s.keys("C-z", "C-z", "C-z")
+    s.until(lambda: "[changed]" not in s.screen(), "the saved text again")
+    s.keys("C-q")
+    s.until(s.dead, "zedit ending")
     return s
 
 

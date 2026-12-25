@@ -35,6 +35,11 @@ Ctrl+G go to line:column. Shift with a movement selects; Alt+A does where Shift 
   Controls show as `^X`, C1 controls and invisible or direction-changing characters as `<202E>`,
   bytes that are not UTF-8 as a red U+FFFD, flags as two letters, a skin tone as `+`. The status
   line names the code points under the cursor.
+- **Colours and indentation.** Zig, shell, C, JSON, TOML and Markdown are recognised by name or
+  `#!` line and coloured in the terminal's own 16 colours. Tab, Enter and brackets follow the
+  indentation the file already has (tabs, or spaces and how many).
+- **Changes by other programs.** The file is looked at every 2 seconds and when the terminal gets
+  the focus. A change is announced; F5 loads it as an edit that Ctrl+Z takes back.
 - **Large files.** The first screen comes before the file is loaded; loading, searching and
   replacing run in slices, and Esc stops them. Saving does not yet: it holds the editor until done.
 - **Hostile input.** A cluster is cut at 1,024 code points; patterns, prompts and undo steps are
@@ -43,8 +48,10 @@ Ctrl+G go to line:column. Shift with a movement selects; Alt+A does where Shift 
 
 ## Not supported
 
-- Syntax colouring and detecting a file's indentation (the next milestone). Enter does repeat the
-  line's leading blanks; Tab inserts a tab.
+- Colouring of anything but the six languages above. The colouring is lexical: of several
+  here-documents on one shell line the first is followed, Markdown emphasis and HTML comments
+  count within one line, and a line is coloured up to 64 KiB. Far (over 64 MiB) into a file the
+  state is guessed from the lines just above.
 - Soft wrapping: long lines scroll sideways. Bidirectional reordering and shaping.
 - Encodings other than UTF-8; the bytes are kept but show as U+FFFD.
 - Regular expressions: back-references in the pattern, matches across lines, equivalence classes.
@@ -71,7 +78,7 @@ deletion moves descriptors, not text.
 ```sh
 zig build test                                             # everything but the terminal
 python3 -I tools/e2e.py zig-out/bin/zedit /path/to/tmux    # in a real terminal emulator
-python3 -I tools/mutate.py <zig> <scratch dir>             # MUTATIONS.md
+python3 -I tools/mutate.py <zig> <scratch dir>             # MUTATIONS.md: 76 of 76 caught
 ```
 
 | anchor | what is compared | result |
@@ -81,7 +88,9 @@ python3 -I tools/mutate.py <zig> <scratch dir>             # MUTATIONS.md
 | CPython `re`, asked exhaustively for every span [3] | leftmost-longest matches of 3,000 random patterns | 3,000 of 3,000 |
 | GNU grep 3.12 `-oE` [3] | the same patterns | 2,995; in the other 5 grep disagrees with CPython |
 | GNU sed 4.10 `-E s///g` [3] | what groups `\1`, `\2` hold | 2,976 of 2,994; the 18 others are repeated groups that can match nothing or hold an anchor, where sed departs from the POSIX rule |
-| tmux 3.8a | `tools/e2e.py`: screen, cursor, clipboard, terminal modes, files, `kill -9` | 13 of 13 scenarios |
+| `std.zig.Tokenizer` | colours of every token in 11 of this program's own source files and a page of odd cases | all tokens (over 30,000) |
+| `std.json.Scanner` | colours of every token of a document | all tokens |
+| tmux 3.8a | `tools/e2e.py`: screen, cursor, clipboard, terminal modes, files, `kill -9` | 14 of 14 scenarios, on the static x86_64 build and on the aarch64 one under qemu-user |
 | Linux, by ptrace | the program killed at each system call while saving: plain file, symbolic link, hard link | 177 of 177, nothing lost |
 
 The crash tests on a simulated disk (`src/save_test.zig`) stop at each of 343 operations over 12
@@ -89,9 +98,18 @@ scenarios and look at 4,752 states a disk could be in after a power cut (each na
 or not; unsynced data old, new, half written or zero). In every one the last recorded text is in
 the file or recovered. 2,648 more runs fail each operation with each kind of error.
 
-Fuzzed with random input on every `zig build test`: patterns and texts, damaged and forged
+Fuzzed with random input on every `zig build test`: patterns and texts, the colouring of any bytes
+in any state, damaged and forged
 journals, keys with mouse and pastes on random bytes at random screen sizes, and every
 allocation of a session failing in turn.
+
+The shell, C, TOML and Markdown colouring is checked only against examples marked up by hand; no
+outside reference was used for those four.
+
+On a 1 GiB file of 15 million lines (`tools/large_file.py`, the static ReleaseSafe build, a 16-core
+machine at a load of 36): first screen 37 ms, all loaded 5.1 s, to the end 5 ms, to the middle
+line 7 ms, a word found almost a whole file away 1.6 s, everything cut 0.9 s, that undone 6 ms, saved
+with fsync 5.7 s. Memory peaked at 2.5 GiB, the cut copy of the whole text included.
 
 [1] <https://www.unicode.org/Public/17.0.0/ucd/auxiliary/GraphemeBreakTest.txt>, sha256
 `e2d134d2c52919bace503ebb6a551c1855fe1a1faec18478c78fff254a1793ec`, © Unicode, Inc.,

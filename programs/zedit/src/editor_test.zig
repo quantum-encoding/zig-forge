@@ -49,6 +49,11 @@ const Rig = struct {
         while (r.e.busy()) try r.e.work();
         if (r.e.tabs.items.len == 0) return;
         r.cursor = try r.e.draw(&r.buf);
+        // Drawing may find that the colours here are not worked out yet.
+        while (r.e.busy()) {
+            try r.e.work();
+            r.cursor = try r.e.draw(&r.buf);
+        }
         // Whatever is drawn must be fit to send.
         const bytes = try r.renderer.frame(&r.buf);
         for (bytes) |b| try testing.expect(b >= 0x20 and b != 0x7F or b == 0x1B or b == '\r');
@@ -345,6 +350,20 @@ test "up and down keep the column through short lines, tabs and wide characters"
     try testing.expectEqualSlices(u16, &.{ 9, 2, 9, 8, 9 }, &cols);
 }
 
+test "a tab reaches to the next stop, wherever it begins" {
+    var r: Rig = undefined;
+    try r.init(40, 6);
+    defer r.deinit();
+    try r.open("t", "ab\tc\n\u{65E5}\td\n1234567\te\n");
+    try r.expectRow(0, "ab      c");
+    try r.expectRow(1, "\u{65E5}      d");
+    try r.expectRow(2, "1234567 e");
+    r.e.env.tab_width = 4;
+    try r.settle();
+    try r.expectRow(0, "ab  c");
+    try r.expectRow(2, "1234567 e");
+}
+
 test "long lines scroll sideways; past 64 KiB they still show and edit at the cursor" {
     var r: Rig = undefined;
     try r.init(40, 6);
@@ -579,6 +598,70 @@ test "out of memory anywhere in an action: nothing is lost and the editor goes o
     try testing.expect(failed > 15);
 }
 
+fn shows(r: *Rig, x: u16, y: u16, colour: tui.Color) !void {
+    const c = r.buf.get(x, y).?;
+    if (!c.style.fg.eql(colour)) {
+        std.debug.print("({}, {}) '{u}' is {any}, wanted {any}\n", .{ x, y, c.char, c.style.fg, colour });
+        return error.WrongColour;
+    }
+}
+
+test "colours: on screen, after edits above, and deep in a file" {
+    var r: Rig = undefined;
+    try r.init(60, 9);
+    defer r.deinit();
+    var s: std.ArrayListUnmanaged(u8) = .empty;
+    const a = r.arena.allocator();
+    try s.appendSlice(a, "int a;\n");
+    for (0..30_000) |_| try s.appendSlice(a, "return 1;\n");
+    try r.open("c.c", s.items);
+    try shows(&r, 0, 0, tui.Color.cyan);
+    try shows(&r, 0, 1, tui.Color.magenta);
+    try shows(&r, 7, 1, tui.Color.yellow);
+    try testing.expect(std.mem.indexOf(u8, try r.row(7), " C 1:1/") != null);
+    // A comment opened at the top reaches everything below, however far.
+    try r.keys("/*");
+    try shows(&r, 0, 1, tui.Color.bright_black);
+    try r.keys(ctrl.g ++ "25000\r");
+    try shows(&r, 0, 3, tui.Color.bright_black);
+    try r.keys(ctrl.z);
+    try shows(&r, 0, 3, tui.Color.magenta);
+    try r.keys("\x1b[1;5H");
+    try shows(&r, 0, 1, tui.Color.magenta);
+    // Saved under another name, it is another language.
+    try r.keys("\x1bs\x15/w/t.md\r");
+    try testing.expect(std.mem.indexOf(u8, try r.row(7), "Markdown") != null);
+}
+
+test "indentation: found in the file, repeated, one more after a bracket, one less before it" {
+    var r: Rig = undefined;
+    try r.init(60, 12);
+    defer r.deinit();
+    try r.open("i.zig", "fn f() void {\n  a;\n}\n");
+    try r.keys(end ++ "\rif (x) {\ry;\r}\rz;");
+    try r.expectText("fn f() void {\n  if (x) {\n    y;\n  }\n  z;\n  a;\n}\n");
+    // Undo takes the new line and its blanks together.
+    try r.keys("\r" ++ ctrl.z);
+    try r.expectText("fn f() void {\n  if (x) {\n    y;\n  }\n  z;\n  a;\n}\n");
+    // Tab goes to the next stop; whole lines move with a selection, and back.
+    try r.keys("\tq\t");
+    try r.expectText("fn f() void {\n  if (x) {\n    y;\n  }\n  z;  q \n  a;\n}\n");
+    try r.keys("\x7f\x7f\x7f\x7f");
+    try r.keys("\x1b[1;5H" ++ shift_down ++ shift_down ++ "\t");
+    try r.expectText("  fn f() void {\n    if (x) {\n    y;\n  }\n  z;\n  a;\n}\n");
+    try r.keys("\x1b[Z\x1b[Z");
+    try r.expectText("fn f() void {\nif (x) {\n    y;\n  }\n  z;\n  a;\n}\n");
+    try r.keys(ctrl.z ++ ctrl.z ++ ctrl.z);
+    try r.expectText("fn f() void {\n  if (x) {\n    y;\n  }\n  z;\n  a;\n}\n");
+    // Tabs where the file has tabs; nothing clever in plain text.
+    try r.open("m", "all: {\n\tcc");
+    try r.keys(end ++ "\r}" ++ down ++ end ++ "\r}");
+    try r.expectText("all: {\n}\n\tcc\n\t}");
+    try r.open("t.c", "\tif {");
+    try r.keys(end ++ "\r\r}");
+    try r.expectText("\tif {\n\t\t\n\t}");
+}
+
 test "fuzz: random keys, mouse and pastes on hostile text, on screens of any size" {
     var prng = std.Random.DefaultPrng.init(0xED17);
     const rand = prng.random();
@@ -595,7 +678,7 @@ test "fuzz: random keys, mouse and pastes on hostile text, on screens of any siz
         defer r.deinit();
         var s: [600]u8 = undefined;
         for (&s) |*b| b.* = if (rand.uintLessThan(u8, 8) == 0) '\n' else if (rand.boolean()) rand.int(u8) else 'a' + rand.uintLessThan(u8, 4);
-        try r.open("f", s[0..rand.uintLessThan(usize, s.len)]);
+        try r.open(([_][]const u8{ "f", "f.c", "f.md", "f.sh", "f.toml", "f.zig" })[round % 6], s[0..rand.uintLessThan(usize, s.len)]);
         for (0..400) |i| {
             try r.keys(some[rand.uintLessThan(usize, some.len)]);
             if (r.e.quit) break;

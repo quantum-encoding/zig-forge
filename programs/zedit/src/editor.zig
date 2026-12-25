@@ -18,6 +18,7 @@ const Journal = core.journal.Journal;
 const Regex = core.regex.Regex;
 const fs_mod = core.fs;
 const save_mod = core.save;
+const syntax = core.syntax;
 const Style = tui.Style;
 const Color = tui.Color;
 
@@ -87,6 +88,28 @@ pub const Tab = struct {
     first_unrecorded: ?u64 = null,
     last_edit: u64 = 0,
     recorded_revision: u64 = 0,
+    colours: syntax.Highlighter = .{},
+    indent: syntax.Indent = .{},
+
+    fn observer(t: *Tab) core.document.Observer {
+        return .{ .ctx = t, .changed = changed };
+    }
+
+    /// Every change of the text passes here: to the journal, and to the colours.
+    fn changed(ctx: *anyopaque, text: *const core.Text, off: u64, del: u64, ins: u64, new_group: bool) void {
+        const t: *Tab = @ptrCast(@alignCast(ctx)); // zig-lens-ignore: NAKED-POINTER-CAST the observer's own context
+        t.colours.changed(text.lineOf(off));
+        const j = t.journal.observer();
+        j.changed(j.ctx, text, off, del, ins, new_group);
+    }
+
+    /// Work out the language and the indentation from the name and the text.
+    fn study(t: *Tab) void {
+        var first: [128]u8 = undefined;
+        const n = t.doc.text.copy(0, first[0..@intCast(@min(first.len, t.doc.text.contentEnd(0)))]);
+        t.colours.setLanguage(syntax.detect(t.path orelse "", first[0..n]));
+        t.indent = syntax.detectIndent(&t.doc.text, t.colours.lang);
+    }
 
     fn line(t: *const Tab) u64 {
         return t.doc.text.lineOf(t.sel.head);
@@ -123,6 +146,8 @@ pub const Editor = struct {
     out: std.ArrayListUnmanaged(u8) = .empty,
     size: tui.Size = .{ .width = 80, .height = 24 },
     rows: std.ArrayListUnmanaged(Row) = .empty,
+    /// The line being drawn, with its colours.
+    scratch: syntax.Scratch = .{},
     now: u64 = 0,
     last_disk_check: u64 = 0,
     quit: bool = false,
@@ -218,7 +243,7 @@ pub const Editor = struct {
         errdefer j.deinit();
         try e.tabs.append(e.gpa, t);
         t.* = .{ .doc = doc, .path = own_path, .title = own_title, .journal = j };
-        t.doc.observer = t.journal.observer();
+        t.doc.observer = t.observer();
         e.active = e.tabs.items.len - 1;
         e.setMode(.edit);
         return t;
@@ -229,6 +254,7 @@ pub const Editor = struct {
         if (t.loader) |l| e.env.fs.close(l.h) catch {};
         t.doc.deinit();
         t.journal.deinit();
+        t.colours.deinit(e.gpa);
         e.gpa.free(t.title);
         if (t.path) |p| e.gpa.free(p);
         e.gpa.destroy(t);
@@ -298,9 +324,12 @@ pub const Editor = struct {
             const s = f.statHandle(x) catch st.?;
             t.loader = .{ .h = x, .hash = .init(0), .before = s };
             t.identity = s.identity();
+            // Colours from the first screen on; studied again when all of it is there.
+            t.colours.setLanguage(syntax.detect(path, ""));
             try e.load(t, slice_bytes);
         } else {
             e.say(false, "New file", .{});
+            t.study();
             e.lookForRecovery(t);
         }
     }
@@ -360,6 +389,7 @@ pub const Editor = struct {
         e.env.fs.close(l.h) catch {};
         t.loader = null;
         t.doc.detectNewline();
+        t.study();
         t.journal.setBase(.{ .size = t.doc.len(), .hash = l.hash.final() });
         if (!after.identity().eql(l.before.identity()) and !t.read_only) {
             e.say(true, "The file changed while it was being read; F5 reads it again", .{});
@@ -405,8 +435,9 @@ pub const Editor = struct {
             t.doc.deinit();
             t.doc = e.found.?.doc.?;
             e.found = null;
-            t.doc.observer = t.journal.observer();
+            t.doc.observer = t.observer();
             t.sel = .{};
+            t.study();
             t.journal.keepFound(&t.doc);
             t.recorded_revision = t.doc.revision;
             e.say(false, "Recovered. Ctrl+S writes it to the file; closing without saving discards it", .{});
@@ -423,7 +454,9 @@ pub const Editor = struct {
     pub fn busy(e: *const Editor) bool {
         if (e.job != null) return true;
         for (e.tabs.items) |t| if (t.loader != null) return true;
-        return false;
+        if (e.tabs.items.len == 0) return false;
+        const t = e.tabs.items[e.active];
+        return t.colours.behind(&t.doc.text, t.top);
     }
 
     /// Milliseconds until `tick` has something to do.
@@ -441,7 +474,9 @@ pub const Editor = struct {
             try e.load(t, slice_bytes);
             return;
         };
-        if (e.job != null) try e.runJob();
+        if (e.job != null) return e.runJob();
+        const t = e.tab();
+        if (t.colours.behind(&t.doc.text, t.top)) try t.colours.advance(e.gpa, &t.doc.text, 1 << 14);
     }
 
     pub fn tick(e: *Editor, now: u64) void {
@@ -597,6 +632,7 @@ pub const Editor = struct {
             if (t.path) |p| e.gpa.free(p);
             t.path = e.save_target;
             e.save_target = null;
+            t.study();
         }
         t.identity = r.identity;
         t.disk_changed = false;
@@ -921,7 +957,128 @@ pub const Editor = struct {
         while (n < got and (buf[nl.len + n] == ' ' or buf[nl.len + n] == '\t')) n += 1;
         t.doc.closeGroup();
         try e.insert(buf[0 .. nl.len + n], .other);
+        // One level more after an opening bracket, where that means something.
+        if (from > start and switch (t.colours.lang) {
+            .zig, .c, .json, .toml, .shell => true,
+            .plain, .markdown => false,
+        }) {
+            const last = t.doc.text.byteAt(from - 1).?;
+            if (last == '{' or last == '[' or last == '(') {
+                var unit: [16]u8 = undefined;
+                const u = e.indentUnit(&unit, 0);
+                const after: Selection = .at(t.sel.head + u.len);
+                try t.doc.replaceMore(t.sel.head, 0, u, after);
+                t.sel = after;
+            }
+        }
         t.doc.closeGroup();
+    }
+
+    /// What one press of Tab puts in at column `col`.
+    fn indentUnit(e: *Editor, buf: *[16]u8, col: u64) []const u8 {
+        const t = e.tab();
+        if (t.indent.tabs) return "\t";
+        const w = t.indent.width;
+        const n = w - @as(usize, @intCast(col % w));
+        @memset(buf[0..n], ' ');
+        return buf[0..n];
+    }
+
+    /// The lines the selection touches; a line it only reaches the start of is left out.
+    fn selectedLines(t: *const Tab) [2]u64 {
+        const first = t.doc.text.lineOf(t.sel.from());
+        var last = t.doc.text.lineOf(t.sel.to());
+        if (last > first and t.doc.text.lineStart(last).? == t.sel.to()) last -= 1;
+        return .{ first, last };
+    }
+
+    fn tabKey(e: *Editor) !void {
+        const t = e.tab();
+        const text = &t.doc.text;
+        const lines = selectedLines(t);
+        if (text.lineOf(t.sel.from()) != text.lineOf(t.sel.to())) return e.shiftLines(lines, true);
+        const from = t.sel.from();
+        const col = view.columnOf(text, text.startOfLine(from), from, e.env.tab_width) orelse 0;
+        var unit: [16]u8 = undefined;
+        try e.insert(e.indentUnit(&unit, col), .typing);
+    }
+
+    /// Indent or outdent whole lines, as one undo step, the selection staying on them.
+    fn shiftLines(e: *Editor, lines: [2]u64, in: bool) !void {
+        if (!e.editable()) return;
+        const t = e.tab();
+        const text = &t.doc.text;
+        var unit: [16]u8 = undefined;
+        const u = e.indentUnit(&unit, 0);
+        const before = t.sel;
+        var sel = t.sel;
+        t.doc.closeGroup();
+        var begun = false;
+        errdefer if (begun) {
+            _ = t.doc.undo() catch {};
+        };
+        var l = lines[1] + 1;
+        while (l > lines[0]) {
+            l -= 1;
+            const start = text.lineStart(l).?;
+            const end = text.contentEnd(l);
+            if (in and start == end) continue;
+            var del: u64 = 0;
+            if (!in) {
+                var lead: [16]u8 = undefined;
+                const s = lead[0..text.copy(start, lead[0..@intCast(@min(lead.len, end - start))])];
+                const most: usize = if (t.indent.tabs) e.env.tab_width else t.indent.width;
+                while (del < s.len and del < most and s[@intCast(del)] == ' ') del += 1;
+                if (del == 0 and s.len > 0 and s[0] == '\t') del = 1;
+                if (del == 0) continue;
+            }
+            const ins = if (in) u else "";
+            for ([_]*u64{ &sel.anchor, &sel.head }) |p| {
+                if (p.* > start or (in and p.* == start and !before.isEmpty() and p.* != before.from())) p.* = @max(start, p.* + ins.len -| del);
+            }
+            if (begun) {
+                try t.doc.replaceMore(start, del, ins, sel);
+            } else begun = try t.doc.replace(start, del, ins, .other, before, sel);
+        }
+        t.doc.closeGroup();
+        t.sel = sel;
+        t.goal = null;
+        t.scrolled = false;
+    }
+
+    /// `}` typed on a line of blanks goes one level back first.
+    fn closeBracket(e: *Editor, c: u21) !bool {
+        const t = e.tab();
+        if ((c != '}' and c != ']' and c != ')') or !t.sel.isEmpty() or t.read_only or t.loader != null) return false;
+        if (t.colours.lang == .plain or t.colours.lang == .markdown) return false;
+        const at = t.sel.head;
+        const start = t.doc.text.startOfLine(at);
+        var lead: [256]u8 = undefined;
+        if (at == start or at - start > lead.len) return false;
+        const s = lead[0..t.doc.text.copy(start, lead[0..@intCast(at - start)])];
+        for (s) |b| if (b != ' ' and b != '\t') return false;
+        var del: usize = 0;
+        if (s[s.len - 1] == '\t') del = 1 else while (del < t.indent.width and del < s.len and s[s.len - 1 - del] == ' ') del += 1;
+        // Only back from where the line above left off: a line already brought back stays.
+        const line_no = t.doc.text.lineOf(at);
+        if (line_no == 0) return false;
+        const above = t.doc.text.lineStart(line_no - 1).?;
+        var other: [256]u8 = undefined;
+        const o = other[0..t.doc.text.copy(above, &other)];
+        var n: usize = 0;
+        while (n < o.len and (o[n] == ' ' or o[n] == '\t')) n += 1;
+        const above_end = t.doc.text.contentEnd(line_no - 1);
+        const opens = above_end > above and std.mem.indexOfScalar(u8, "{[(", t.doc.text.byteAt(above_end - 1).?) != null;
+        if (s.len < n + @intFromBool(opens)) return false;
+        var b: [4]u8 = undefined;
+        t.doc.closeGroup();
+        const to = at - del + 1;
+        _ = try t.doc.replace(at - del, del, core.utf8.encode(c, &b), .other, t.sel, .at(to));
+        t.doc.closeGroup();
+        t.sel = .at(to);
+        t.goal = null;
+        t.scrolled = false;
+        return true;
     }
 
     fn undoRedo(e: *Editor, redo: bool) !void {
@@ -1334,11 +1491,12 @@ pub const Editor = struct {
                 else => {},
             } else {
                 var b: [4]u8 = undefined;
-                try e.insert(core.utf8.encode(c, &b), .typing);
+                if (!try e.closeBracket(c)) try e.insert(core.utf8.encode(c, &b), .typing);
             },
             .special => |s| switch (s) {
                 .enter => try e.enter(),
-                .tab => try e.insert("\t", .typing),
+                .tab => if (m.shift) try e.shiftLines(selectedLines(t), false) else try e.tabKey(),
+                .backtab => try e.shiftLines(selectedLines(t), false),
                 .backspace => if (m.alt or m.ctrl) try e.eraseTo(Document.wordLeft, .other) else try e.eraseTo(Document.left, .erasing),
                 .delete => if (m.alt or m.ctrl) try e.eraseTo(Document.wordRight, .other) else try e.eraseTo(Document.right, .erasing),
                 .left => if (m.ctrl or m.alt) e.sideways(Document.wordLeft, false, m.shift) else e.sideways(Document.left, false, m.shift),
@@ -1451,6 +1609,21 @@ pub const Editor = struct {
         const number: Style = .{ .fg = Color.bright_black };
         const special: Style = .{ .fg = Color.red };
         const bad: Style = .{ .fg = Color.white, .bg = Color.red };
+
+        /// The terminal's own sixteen colours, so its theme applies.
+        fn of(c: syntax.Class) Style {
+            return switch (c) {
+                .text => .{},
+                .keyword => .{ .fg = Color.magenta },
+                .type => .{ .fg = Color.cyan },
+                .constant, .number => .{ .fg = Color.yellow },
+                .string => .{ .fg = Color.green },
+                .escape => .{ .fg = Color.bright_green },
+                .comment => .{ .fg = Color.bright_black },
+                .special => .{ .fg = Color.blue },
+                .heading => .{ .fg = Color.cyan, .attrs = .{ .bold = true } },
+            };
+        }
     };
 
     /// Scroll so that the cursor shows, unless the view was moved on purpose.
@@ -1489,6 +1662,8 @@ pub const Editor = struct {
         var cursor: ?tui.Position = null;
         const cursor_line = t.line();
         e.rows.clearRetainingCapacity();
+        const scratch = &e.scratch;
+        var state = try t.colours.stateAt(e.gpa, text, t.top);
         for (0..rows) |i| {
             const y: u16 = top + @as(u16, @intCast(i));
             const line = t.top + i;
@@ -1511,6 +1686,7 @@ pub const Editor = struct {
                 if (at.off - start >= view.max_scan) at.off = end;
             }
             try e.rows.append(e.gpa, .{ .line = line, .off = at.off, .col = @max(at.col, 0), .end = end });
+            state = scratch.line(t.colours.lang, state, text, line);
             const cx = e.drawRow(b, y, gut, at, if (at.off - start > view.max_scan) at.col else t.left, start, end);
             if (line == cursor_line) if (cx) |x| {
                 cursor = .{ .x = x, .y = y };
@@ -1524,7 +1700,6 @@ pub const Editor = struct {
     /// Draw one line from `at`; `left` is the column at the text area's left edge. Returns
     /// where the cursor is, if on this row and in view.
     fn drawRow(e: *Editor, b: *tui.Buffer, y: u16, gut: u16, at: view.Place, left: u64, start: u64, end: u64) ?u16 {
-        _ = start;
         const t = e.tab();
         const from = t.sel.from();
         const to = t.sel.to();
@@ -1540,7 +1715,8 @@ pub const Editor = struct {
             var x = col;
             for (c.cells[0..c.n]) |cell| {
                 const w: u64 = if (cell.wide) 2 else 1;
-                var style: Style = if (cell.special) styles.special else .{};
+                const i = c.start - start;
+                var style: Style = if (cell.special) styles.special else if (i < e.scratch.len) styles.of(e.scratch.classes[@intCast(i)]) else .{};
                 if (selected) style = style.reverse();
                 if (x >= left and x + w <= right) {
                     b.set(gut + @as(u16, @intCast(x - left)), y, .{
@@ -1594,8 +1770,11 @@ pub const Editor = struct {
         const start = text.lineStart(line).?;
         const col = view.columnOf(text, start, t.sel.head, e.env.tab_width);
         var cb: [64]u8 = undefined;
-        const right = std.fmt.bufPrint(&rb, " {s} {s}{d}:{d}{s}/{d} ", .{
+        const lang = t.colours.lang.name();
+        const right = std.fmt.bufPrint(&rb, " {s} {s}{s}{s}{d}:{d}{s}/{d} ", .{
             e.underCursor(&cb),
+            lang,
+            if (lang.len > 0) " " else "",
             if (t.doc.newline == .crlf) "CRLF " else "",
             line + 1,
             (col orelse t.sel.head - start) + 1,

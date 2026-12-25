@@ -2,7 +2,7 @@ const std = @import("std");
 
 const Optimize = std.builtin.OptimizeMode;
 
-const suites = [_][]const u8{ "core_test", "regex_test", "search_test", "save_test", "editor_test" };
+const suites = [_][]const u8{ "core_test", "regex_test", "search_test", "save_test", "syntax_test", "editor_test" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -37,6 +37,8 @@ pub fn build(b: *std.Build) void {
         const rt = b.resolveTargetQuery(t[1]);
         const l: ?bool = if (rt.result.os.tag == .linux) null else true;
         const x = zedit(b, rt, optimize, l, tuiModule(b, rt, optimize, l));
+        // For images: no debug information, unless this is a debug build.
+        x.root_module.strip = optimize != Optimize.Debug;
         const inst = b.addInstallArtifact(x, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("cross/{s}", .{t[0]}) } } });
         cross_step.dependOn(&inst.step);
     }

@@ -703,7 +703,9 @@ pub const Search = struct {
                     n += 1;
                 },
                 .match => {
-                    if (s.best == null or start <= s.best.?.start) s.best = .{ .start = start, .end = s.pos };
+                    // `run` lets no thread that began after the best match get here, so this one
+                    // began at the same place and is longer, or is the first.
+                    s.best = .{ .start = start, .end = s.pos };
                 },
                 else => {
                     l.items[l.len] = .{ .pc = pc, .start = start };

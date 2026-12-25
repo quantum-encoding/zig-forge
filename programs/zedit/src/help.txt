@@ -13,6 +13,7 @@ EDITING
   Ctrl+V   paste what was copied here; the terminal's own paste also works
   Ctrl+K   cut the line             Ctrl+A   select everything
   Alt+Backspace, Ctrl+Delete        delete a word to the left, right
+  Tab, Shift+Tab                    indent, outdent (whole lines when selected)
 
 MOVING
   Ctrl+Left, Ctrl+Right   by word   Home     first character, then column 1

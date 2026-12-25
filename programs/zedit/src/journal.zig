@@ -582,7 +582,6 @@ pub fn replay(gpa: Allocator, bytes: []const u8, file: ?*const Document, file_ha
     var doc: ?Document = null;
     errdefer if (doc) |*d| d.deinit();
     var edits: usize = 0;
-    var in_file = false;
 
     const first = nextRecord(&rest) orelse return .nothing;
     if (first.tag != .base) return .nothing;
@@ -611,7 +610,6 @@ pub fn replay(gpa: Allocator, bytes: []const u8, file: ?*const Document, file_ha
                     try d.replay(op.off, op.del, b.b, op.new_group);
                 }
                 edits += 1;
-                in_file = false;
             },
             .saved => {
                 const size = b.int(u64) catch break;
@@ -619,13 +617,12 @@ pub fn replay(gpa: Allocator, bytes: []const u8, file: ?*const Document, file_ha
                 if (file != null and size == file_size and hash == file_hash) {
                     // The save happened: what follows is on top of the file as it is.
                     if (doc == null) doc = try copyOf(gpa, file.?, seed);
-                    in_file = true;
                 }
             },
         }
     }
     if (doc) |*d| {
-        const same = in_file or edits == 0 or
+        const same = edits == 0 or
             (file != null and d.len() == file_size and save.hashText(&d.text) == file_hash);
         if (same) {
             d.deinit();

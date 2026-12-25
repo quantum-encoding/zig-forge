@@ -153,15 +153,16 @@ test "lines: anchors, CRLF, bytes that are not UTF-8, plain text, case" {
 
 test "patterns that are refused, and why" {
     const cases = [_]struct { []const u8, regex.CompileError }{
-        .{ "a(b", error.UnmatchedParen },                                        .{ "a)b", error.UnmatchedParen },                           .{ "[ab", error.UnmatchedBracket },
-        .{ "[]", error.UnmatchedBracket },                                       .{ "[b-a]", error.BadRange },                               .{ "[[:nope:]]", error.BadClass },
-        .{ "[[:word:]]", error.BadClass },                                       .{ "a\\", error.TrailingBackslash },                        .{ "*a", error.NothingToRepeat },
-        .{ "a|+", error.NothingToRepeat },                                       .{ "{2}", error.NothingToRepeat },                          .{ "(a)\\1", error.BackReference },
-        .{ "a\\nb", error.Newline },                                             .{ "a\nb", error.Newline },                                 .{ "\\q", error.UnknownEscape },
-        .{ "a{3,2}", error.BadRepeat },                                          .{ "a{1001}", error.BadRepeat },                            .{ "\xFF", error.NotUtf8 },
-        .{ "[[=ab=]]", error.BadClass },                                         .{ "[[.", error.UnmatchedBracket },                         .{ "[a-", error.UnmatchedBracket },
-        .{ &repeat('(', 100), error.PatternTooComplex },                         .{ &repeat('a', 5000), error.PatternTooLong },              .{ "((((a{99}){99}){99}){99}){99}", error.PatternTooComplex },
-        .{ "((((a{0,99}){0,99}){0,99}){0,99}){0,99}", error.PatternTooComplex }, .{ &("a".* ++ repeat('*', 100)), error.PatternTooComplex },
+        .{ "a(b", error.UnmatchedParen },                 .{ "a)b", error.UnmatchedParen },                                        .{ "[ab", error.UnmatchedBracket },
+        .{ "[]", error.UnmatchedBracket },                .{ "[b-a]", error.BadRange },                                            .{ "[[:nope:]]", error.BadClass },
+        .{ "[[:word:]]", error.BadClass },                .{ "a\\", error.TrailingBackslash },                                     .{ "*a", error.NothingToRepeat },
+        .{ "a|+", error.NothingToRepeat },                .{ "{2}", error.NothingToRepeat },                                       .{ "(a)\\1", error.BackReference },
+        .{ "a\\nb", error.Newline },                      .{ "a\nb", error.Newline },                                              .{ "\\q", error.UnknownEscape },
+        .{ "a{3,2}", error.BadRepeat },                   .{ "a{1001}", error.BadRepeat },                                         .{ "\xFF", error.NotUtf8 },
+        .{ "[[=ab=]]", error.BadClass },                  .{ "[[.", error.UnmatchedBracket },                                      .{ "[a-", error.UnmatchedBracket },
+        .{ &repeat('(', 100), error.PatternTooComplex },  .{ &repeat('a', 5000), error.PatternTooLong },                           .{ "((((a{99}){99}){99}){99}){99}", error.PatternTooComplex },
+        // 29,403 instructions: over the limit of 20,000, but not by much.
+        .{ "((a{99}){99}){3}", error.PatternTooComplex }, .{ "((((a{0,99}){0,99}){0,99}){0,99}){0,99}", error.PatternTooComplex }, .{ &("a".* ++ repeat('*', 100)), error.PatternTooComplex },
     };
     for (cases) |c| {
         errdefer std.debug.print("{s}\n", .{c[0]});

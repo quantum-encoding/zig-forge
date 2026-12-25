@@ -283,8 +283,8 @@
   "id": "re-longest",
   "what": "the first match end is taken, not the longest",
   "file": "src/regex.zig",
-  "find": "if (s.best == null or start <= s.best.?.start) s.best",
-  "replace": "if (s.best == null) s.best",
+  "find": "                    s.best = .{ .start = start, .end = s.pos };",
+  "replace": "                    if (s.best == null) s.best = .{ .start = start, .end = s.pos };",
   "suites": [
    "regex_test"
   ]
@@ -374,7 +374,7 @@
   "what": "stopping a replacement keeps what was done",
   "file": "src/search.zig",
   "find": "        if (r.begun) _ = d.undo() catch {};\n",
-  "replace": "",
+  "replace": "        _ = d;\n",
   "suites": [
    "search_test"
   ]
@@ -403,8 +403,8 @@
   "id": "save-hardlink",
   "what": "a file with other links is replaced",
   "file": "src/save.zig",
-  "find": "        if (s.nlink > 1) return inPlace(f, req, path, s);\n",
-  "replace": "",
+  "find": "        if (s.nlink > 1) return inPlace",
+  "replace": "        if (s.nlink > 1000) return inPlace",
   "suites": [
    "save_test"
   ]
@@ -501,10 +501,10 @@
  },
  {
   "id": "journal-saved",
-  "what": "edits already saved are offered again",
+  "what": "the record of a save is ignored",
   "file": "src/journal.zig",
-  "find": "                    in_file = true;\n",
-  "replace": "",
+  "find": "if (file != null and size == file_size and hash == file_hash) {",
+  "replace": "if (file != null and size == file_size and hash == file_hash and false) {",
   "suites": [
    "save_test"
   ]
@@ -635,6 +635,126 @@
   "file": "src/editor.zig",
   "find": "        if (s.len > max_osc52) {",
   "replace": "        if (s.len > max_osc52 * 1000) {",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "syn-zig-escape",
+  "what": "an escaped quote ends a string",
+  "file": "src/syntax.zig",
+  "find": "            if (b == '\\\\') {\n                p.paint(2, .escape);\n            } else {\n                p.paint(1, class);",
+  "replace": "            if (false) {\n                p.paint(2, .escape);\n            } else {\n                p.paint(1, class);",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-zig-line-string",
+  "what": "`\\\\\\\\` lines are not strings",
+  "file": "src/syntax.zig",
+  "find": "        } else if (p.has(\"\\\\\\\\\")) {\n            p.rest(.string);\n",
+  "replace": "",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-json-key",
+  "what": "keys are coloured as values",
+  "file": "src/syntax.zig",
+  "find": "            if (p.at(n) == ':') {",
+  "replace": "            if (p.at(n) == ':' and false) {",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-c-comment",
+  "what": "a block comment ends with its line",
+  "file": "src/syntax.zig",
+  "find": "if (!p.until(\"*/\", .comment)) return .{ .mode = .block_comment };",
+  "replace": "if (!p.until(\"*/\", .comment)) return .{};",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-heredoc-word",
+  "what": "a here-document never ends",
+  "file": "src/syntax.zig",
+  "find": "if (s.len > 0 and hashWord(s) == state.hash) {",
+  "replace": "if (s.len > 0 and hashWord(s) == state.hash +% 1) {",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-fence-length",
+  "what": "any fence closes a longer one",
+  "file": "src/syntax.zig",
+  "find": "indent < 4 and run >= state.count and",
+  "replace": "indent < 4 and run >= 3 and",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-invalidate",
+  "what": "an edit leaves later lines' states as they were",
+  "file": "src/syntax.zig",
+  "find": "        if (h.marks.items.len > keep) h.marks.shrinkRetainingCapacity(@intCast(keep));",
+  "replace": "        if (h.marks.items.len > keep + (1 << 40)) h.marks.shrinkRetainingCapacity(@intCast(keep));",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "syn-indent",
+  "what": "spaces are always taken four at a time",
+  "file": "src/syntax.zig",
+  "find": "        if (n > widths[best]) best = w;",
+  "replace": "        if (n > widths[best]) best = 4;\n        _ = w;",
+  "suites": [
+   "syntax_test"
+  ]
+ },
+ {
+  "id": "ed-colour-observer",
+  "what": "the editor does not tell the colours of edits",
+  "file": "src/editor.zig",
+  "find": "        t.colours.changed(text.lineOf(off));\n",
+  "replace": "",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-journal-observer",
+  "what": "the editor does not tell the journal of edits",
+  "file": "src/editor.zig",
+  "find": "        j.changed(j.ctx, text, off, del, ins, new_group);\n",
+  "replace": "        _ = .{ j, text, off, del, ins, new_group };\n",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-outdent-group",
+  "what": "outdenting many lines takes many undos",
+  "file": "src/editor.zig",
+  "find": "                try t.doc.replaceMore(start, del, ins, sel);",
+  "replace": "                t.doc.closeGroup();\n                _ = try t.doc.replace(start, del, ins, .other, before, sel);",
+  "suites": [
+   "editor_test"
+  ]
+ },
+ {
+  "id": "ed-bracket",
+  "what": "a closing bracket stays at its line's depth",
+  "file": "src/editor.zig",
+  "find": "if (!try e.closeBracket(c)) try e.insert",
+  "replace": "try e.insert",
   "suites": [
    "editor_test"
   ]
