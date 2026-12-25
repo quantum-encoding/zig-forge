@@ -35,6 +35,10 @@ estimates that were not measured; where they disagree with status.json, status.j
   is out. To save such a folder now, use `ztar -c` without `--remove-files`, which keeps the `._`
   files as they are.
 - **Do not change tags** of files on such disks while they are being moved: `zmv` can lose the change.
+- **`ztar -x` on a Mac, onto a FAT32 or exFAT disk**: Finder tags and other extended attributes in an
+  archive that was made on a Mac are lost there without a word, and so is the resource fork of an old
+  Mac file. The files themselves are right, and the archive still has the rest. Extract onto a Mac
+  disk (APFS), or with Apple's `tar`, which keeps the tags.
 - **Old builds of `zmv`**, from before commit 5a31dccf, can lose files when moving between file
   systems, in some cases with exit status 0. Replace them. Moves within one file system were not
   affected. Builds from before commit b963bf60 can lose a tag, another extended attribute or an
