@@ -108,12 +108,34 @@ test "ext4 and ext2 made by mke2fs: every file, its content and its blocks as de
             try v.read(i, l.size / 2, part);
             try testing.expectEqualSlices(u8, content[@intCast(l.size / 2)..][0..part.len], part);
         }
-        try testing.expectEqual(26, count);
+        try testing.expectEqual(27, count);
         try testing.expectError(error.NotFound, v.find("zpkg/none"));
         try testing.expectError(error.NotFound, v.find("empty/x"));
+        // Nor is a file a directory, whatever is in it.
+        try testing.expectError(error.NotFound, v.find("posing/root/zpkg/state.0"));
         // Links are not followed.
         try testing.expectError(error.NotFound, v.find("link/state.0"));
         try testing.expectError(error.Damaged, v.whole(try v.find("holes")));
+    }
+}
+
+test "a file that goes on behind the end of the filesystem is not read, nor found for writing" {
+    for ([_][2][]const u8{ .{ data.ext4_fs, data.ext4_files }, .{ data.ext2_fs, data.ext2_files } }) |fs| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var m: Machine = try .init(arena.allocator(), fs[0]);
+        var v = try ext4.Volume.open(m.io().disk);
+        const g = try generation(1, fs[1]);
+        const i = try v.find(g.kernel.path);
+        const content = try arena.allocator().alloc(u8, @intCast(i.size));
+        try v.read(i, 0, content);
+        const slot = try v.find("zpkg/state.0");
+        _ = try v.whole(slot);
+        // The disk goes on, with something else on it.
+        v.blocks = (try v.blockOf(i, (i.size - 1) / v.block_size)).?;
+        try testing.expectError(error.Damaged, v.read(i, 0, content));
+        v.blocks = (try v.blockOf(slot, (slot.size - 1) / v.block_size)).?;
+        try testing.expectError(error.Damaged, v.whole(slot));
     }
 }
 
@@ -133,8 +155,12 @@ test "loader: three attempts at a trial, each written down first, then back for 
         try testing.expectEqual(0, m.writes);
         try m.put(0, 8, .{ .target = try generation(1, fs[1]) });
         try m.put(1, 9, .{ .status = .trial, .tries = 3, .target = try generation(2, fs[1]), .good = try generation(1, fs[1]) });
-        for ([_]u8{ 2, 1, 0 }) |left| {
+        for ([_]u8{ 2, 1, 0 }, 0..) |left, n| {
+            // The newest state is what a power cut during the write falls back on.
+            const newest = try m.at(if (n % 2 == 0) "zpkg/state.1" else "zpkg/state.0");
+            const before = m.image[newest..][0..state.file_size].*;
             try expectKernel(2, true, fs[1], boot.choose(m.io()));
+            try testing.expectEqualSlices(u8, &before, m.image[newest..][0..state.file_size]);
             try testing.expectEqual(left, (try m.get()).tries);
             try testing.expectEqual(2, (try m.get()).booted);
         }

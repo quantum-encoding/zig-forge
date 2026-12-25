@@ -329,7 +329,7 @@ if (parts > 32) return error.NotFound;
 === ext4-unwritten ext4.zig holes behind an extent are read as its next blocks
 if (into >= count or !written) return null;
 --->
-if (!written) return null;
+if ((into >= count and count == 0) or !written) return null;
 === ext4-whole ext4.zig a file in pieces passes for one in one piece
             if (try v.blockOf(i, n) != first + n) return error.Damaged;
 --->
@@ -354,3 +354,7 @@ if (!s.save(io, b.next) and found.status == .trial and found.tries > 3)
 u.fetcher.target(u.fetcher.ctx, name, target.length, &check.writer)
 --->
 u.fetcher.target(u.fetcher.ctx, name, std.math.maxInt(u64), &check.writer)
+=== ext4-bounds-pointer ext4.zig the same, for the block pointers of ext2
+        return if (p >= v.blocks) error.Damaged else p;
+--->
+        return p;

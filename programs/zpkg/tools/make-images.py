@@ -10,6 +10,7 @@ tests/vectors has a copy of one run.
 """
 import hashlib
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,8 @@ def contents(block, holes):
         "zpkg/store/1-base-1.0.0/boot/kernel": bytes(i * 7 % 251 for i in range(50000)),
         "zpkg/store/2-base-2.0.0/boot/kernel": bytes(i * 11 % 241 for i in range(61000)),
         "empty": b"",
+        # A file that reads as a directory in which "root" is inode 2.
+        "posing": struct.pack("<IHBB", 2, block, 4, 2) + b"root" + b"\0" * (block - 12),
         # Every other block is a hole: more extents than an inode has room for, and in ext2 blocks
         # behind two levels of pointers.
         "holes": b"".join((b"\0" if i % 2 else bytes([65 + i % 26])) * block for i in range(holes)) + b"end",
