@@ -258,6 +258,8 @@ pub const Parser = struct {
             else => true,
         };
         var depth: usize = 0;
+        // What may turn out to be commands can have parentheses in quotes.
+        var hidden: u8 = 0;
         while (true) {
             const c = try p.cur() orelse switch (ctx) {
                 .word, .doc => break,
@@ -276,12 +278,15 @@ pub const Parser = struct {
                     break;
                 },
                 .doc => {},
-                .arith => switch (c) {
+                .arith => if (c == '\'' or c == '"') {
+                    if (hidden == 0) hidden = c else if (hidden == c) hidden = 0;
+                } else if (hidden == 0) switch (c) {
                     '(' => depth += 1,
                     ')' => {
                         if (depth == 0) {
                             p.skip();
-                            if (try p.cur() != ')') return p.fail("missing '))'", .{});
+                            const n = try p.cur() orelse return p.unterminated("$((");
+                            if (n != ')') return p.fail("missing '))'", .{});
                             p.skip();
                             break;
                         }
@@ -338,7 +343,7 @@ pub const Parser = struct {
                     else => try b.add(true, c),
                 },
                 '$' => try p.dollar(&b, q),
-                '`' => try p.backquote(&b, q, ctx == .dquote or ctx == .brace_quoted),
+                '`' => try p.backquote(&b, q, ctx == .dquote or ctx == .brace_quoted or ctx == .doc),
                 else => try b.add(q, c),
             }
         }
@@ -546,10 +551,10 @@ pub const Parser = struct {
     const Saved = struct { top: *Frame, positions: []usize, line: u32, alias_next: bool };
 
     fn save(p: *Parser) Error!Saved {
-        var list: std.ArrayList(usize) = .empty;
+        var positions: std.ArrayList(usize) = .empty;
         var f: ?*Frame = p.top;
-        while (f) |x| : (f = x.parent) try list.append(p.a, x.pos);
-        return .{ .top = p.top, .positions = list.items, .line = p.line, .alias_next = p.alias_next };
+        while (f) |x| : (f = x.parent) try positions.append(p.a, x.pos);
+        return .{ .top = p.top, .positions = positions.items, .line = p.line, .alias_next = p.alias_next };
     }
 
     fn restore(p: *Parser, s: Saved) void {
@@ -578,10 +583,9 @@ pub const Parser = struct {
             if (p.lexUntil(.arith)) |w| {
                 return b.part(.{ .arith = .{ .word = w, .quoted = q } });
             } else |e| {
-                // $( (cmd) ) written without the space. Input that ended is no arithmetic either.
-                if (e != error.Syntax) return e;
+                // $( (cmd) ) written without the space.
+                if (e != error.Syntax or p.incomplete) return e;
                 p.err = "";
-                p.incomplete = false;
                 p.restore(s);
                 try p.not_arith.put(p.gpa, at, {});
             }
@@ -589,12 +593,17 @@ pub const Parser = struct {
         const frame = p.top;
         const start = frame.pos;
         const line = p.line;
-        const body = try p.nested();
+        // In double quotes the end is found without aliases, which come in when it runs.
+        const aliases = p.aliases;
+        const plainly = q and frame == p.top and aliases != null and aliases.?.count() > 0;
+        if (plainly) p.aliases = null;
+        defer p.aliases = aliases;
+        const inner = try p.nested();
         const sub = try p.a.create(ast.CmdSub);
         sub.* = .{
-            .body = body,
+            .body = inner,
             .text = if (frame == p.top) try p.a.dupe(u8, frame.text[start .. frame.pos - 1]) else null,
-            .alias_gen = p.alias_gen,
+            .alias_gen = if (plainly) ast.CmdSub.stale else p.alias_gen,
             .line = line,
             .quoted = q,
         };
@@ -673,7 +682,7 @@ pub const Parser = struct {
     }
 
     /// Mark the tilde-prefixes of a word; in an assignment they may follow any colon.
-    fn tildes(a: Allocator, w: Word, assignment: bool) Error!Word {
+    fn tildes(a: Allocator, w: Word, colons: bool) Error!Word {
         var any = false;
         for (w) |x| if (x == .lit and std.mem.indexOfScalar(u8, x.lit, '~') != null) {
             any = true;
@@ -689,10 +698,10 @@ pub const Parser = struct {
             var from: usize = 0;
             var at: usize = 0;
             while (at < s.len) : (at += 1) {
-                const starts = (at == 0 and i == 0) or (assignment and at > 0 and s[at - 1] == ':');
+                const starts = (at == 0 and i == 0) or (colons and at > 0 and s[at - 1] == ':');
                 if (s[at] != '~' or !starts) continue;
                 var end = at + 1;
-                while (end < s.len and s[end] != '/' and !(assignment and s[end] == ':')) end += 1;
+                while (end < s.len and s[end] != '/' and !(colons and s[end] == ':')) end += 1;
                 // The name must be all there, unquoted.
                 if (end == s.len and i + 1 < w.len) continue;
                 if (at > from) try out.append(a, .{ .lit = s[from..at] });
@@ -820,6 +829,8 @@ pub const Parser = struct {
         const frame = try p.a.create(Frame);
         frame.* = .{ .text = try p.a.dupe(u8, text), .pos = 0, .parent = p.top, .alias = word };
         p.top = frame;
+        // What an argument's alias yields is looked up as the argument was.
+        p.alias_next = p.tok_alias;
         p.tok = null;
         return true;
     }
@@ -841,6 +852,17 @@ pub const Parser = struct {
         while (true) {
             const t = try p.peek();
             if (p.tok_alias and try p.expandAlias()) continue;
+            return t;
+        }
+    }
+
+    /// The next token where the grammar has a place for one reserved word: that word is not
+    /// looked up. `anywhere` looks up others whatever came before.
+    fn argumentOr(p: *Parser, word: []const u8, anywhere: bool) Error!Tok {
+        while (true) {
+            const t = try p.peek();
+            if (isWord(t, word) or isWord(t, "do")) return t;
+            if ((anywhere or p.tok_alias) and try p.expandAlias()) continue;
             return t;
         }
     }
@@ -1017,11 +1039,13 @@ pub const Parser = struct {
                 separated = true;
             }
             try items.append(p.a, .{ .node = n, .background = t == .amp, .span = span });
-            if (multiline and try p.peek() == .newline) {
+            var after = try p.command();
+            // The newline may come out of an alias.
+            if (multiline and after == .newline) {
                 try p.newlines();
                 separated = true;
+                after = try p.command();
             }
-            const after = try p.command();
             if (!separated or after == .newline or endsList(after)) break;
         }
         if (items.items.len == 1 and !items.items[0].background) return items.items[0].node;
@@ -1135,13 +1159,13 @@ pub const Parser = struct {
         if (!ast.isName(n)) return p.fail("syntax error: bad for loop variable", .{});
         p.take();
         var words: ?[]const Word = null;
-        var t = try p.argument();
+        var t = try p.argumentOr("in", false);
         if (t == .semi) {
             p.take();
         } else {
             while (t == .newline) {
                 p.take();
-                t = try p.argument();
+                t = try p.argumentOr("in", false);
             }
             if (isWord(t, "in")) {
                 p.take();
@@ -1159,7 +1183,7 @@ pub const Parser = struct {
                 words = l.items;
             }
         }
-        try p.newlines();
+        while (try p.argumentOr("do", true) == .newline) p.take();
         return p.node(.{ .@"for" = .{ .name = n, .words = words, .body = try p.doGroup(), .line = line } });
     }
 
@@ -1167,10 +1191,10 @@ pub const Parser = struct {
         const w = try p.argument();
         if (w != .word) return p.unexpected(w);
         p.take();
-        var t = try p.argument();
+        var t = try p.argumentOr("in", false);
         while (t == .newline) {
             p.take();
-            t = try p.argument();
+            t = try p.argumentOr("in", false);
         }
         if (!isWord(t, "in")) return p.unexpected(t);
         p.take();

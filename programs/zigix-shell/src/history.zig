@@ -49,21 +49,21 @@ fn limitOf(sh: *Shell) usize {
     return @min(std.fmt.parseInt(usize, s, 10) catch 500, max_entries);
 }
 
-pub fn add(sh: *Shell, text: []const u8) Error!void {
+pub fn add(sh: *Shell, text: []const u8) error{OutOfMemory}!void {
     if (!sh.history.enabled) return;
     // The same command twice in a row is kept once.
     if (sh.history.last()) |l| if (std.mem.eql(u8, l, std.mem.trimEnd(u8, text, "\n"))) return;
     try sh.history.add(sh.gpa, text, limitOf(sh));
 }
 
-fn fileOf(sh: *Shell, a: Allocator) Error!?[:0]const u8 {
+fn fileOf(sh: *Shell, a: Allocator) error{OutOfMemory}!?[:0]const u8 {
     if (sh.get("HISTFILE")) |f| return if (f.len == 0) null else try a.dupeSentinel(u8, f, 0);
     const home = sh.get("HOME") orelse return null;
     if (home.len == 0 or home[0] != '/') return null;
     return try std.mem.concatWithSentinel(a, u8, &.{ std.mem.trimEnd(u8, home, "/"), "/.sh_history" }, 0);
 }
 
-pub fn load(sh: *Shell) Error!void {
+pub fn load(sh: *Shell) error{OutOfMemory}!void {
     sh.history.enabled = true;
     const m = sh.stk.mark();
     defer sh.stk.release(m);

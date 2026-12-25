@@ -186,7 +186,7 @@ fn ret(sh: *Shell, args: Args) Error!u8 {
     if (rest.len > 1) return usage(sh, "return: too many arguments", .{});
     if (rest.len > 0) {
         sh.status = @truncate(try count(sh, "return", rest[0]));
-    } else if (sh.in_trap and sh.functions == 0 and sh.dots == 0) sh.status = sh.trap_status;
+    } else if (sh.in_trap) sh.status = sh.trap_status;
     return error.Return;
 }
 
@@ -527,7 +527,7 @@ fn trap(sh: *Shell, args: Args) Error!u8 {
 
 fn showTrap(sh: *Shell, sig: u8, all: bool) Error!void {
     const s = &sh.signals[sig];
-    const t = (if (sig == 0) sh.exit_trap else s.trap orelse if (all and s.hard) "" else null) orelse {
+    const t: []const u8 = (if (sig == 0) sh.exit_trap else s.trap orelse if (all and s.hard) @as([]const u8, "") else null) orelse {
         if (all) try sh.print("trap -- - {s}\n", .{if (sig == 0) "EXIT" else jobs.signalName(sh, sig)});
         return;
     };
@@ -851,7 +851,7 @@ fn cd(sh: *Shell, args: Args) Error!u8 {
     if (dir[0] != '/' and !dotted) if (sh.get("CDPATH")) |cdpath| {
         var it = std.mem.splitScalar(u8, try a.dupe(u8, cdpath), ':');
         while (it.next()) |p| {
-            const try_dir = try std.mem.concatWithSentinel(a, u8, &.{ if (p.len == 0) "." else p, "/", dir }, 0);
+            const try_dir = try std.mem.concatWithSentinel(a, u8, &.{ if (p.len == 0) "." else p, if (std.mem.endsWith(u8, p, "/")) "" else "/", dir }, 0);
             const st = sh.sys.stat(try_dir, true) catch continue;
             if (st.kind != .dir) continue;
             if (p.len > 0) {

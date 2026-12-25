@@ -2,6 +2,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 const zsh = @import("zigix-shell");
 
+/// A signal the shell sends itself must end it as it would any program.
+pub const std_options: std.Options = .{ .enable_segfault_handler = false };
+
 pub fn main(init: std.process.Init.Minimal) void {
     const gpa = if (builtin.link_libc) std.heap.c_allocator else std.heap.smp_allocator;
     const sys = &zsh.posix.sys;

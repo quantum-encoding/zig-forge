@@ -84,9 +84,9 @@ pub const Table = struct {
         for (j.procs) |*p| {
             if (p.pid != w.pid) continue;
             if (p.status) |s| if (s == .exited or s == .signaled) continue;
-            const before = j.state();
+            const old_state = j.state();
             p.status = if (w.status == .continued) null else w.status;
-            if (j.state() != before) {
+            if (j.state() != old_state) {
                 j.told = false;
                 if (j.state() == .stopped) {
                     t.turns += 1;
@@ -363,11 +363,11 @@ const Waited = enum { child, none, signal };
 /// Wait for any child to change, or for a signal that has a trap.
 fn waitAny(sh: *Shell) Waited {
     const chld = sh.sys.n.chld;
-    const before = sh.sys.sigaction(chld, .catch_it) catch .default;
+    const old = sh.sys.sigaction(chld, .catch_it) catch .default;
     sh.sys.sigBlock(true);
     defer {
         sh.sys.sigBlock(false);
-        if (before != .catch_it) _ = sh.sys.sigaction(chld, before) catch {};
+        if (old != .catch_it) _ = sh.sys.sigaction(chld, old) catch {};
     }
     while (true) {
         if (sh.sys.wait(true, sh.jobctl)) |got| {

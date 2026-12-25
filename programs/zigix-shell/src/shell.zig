@@ -150,6 +150,8 @@ pub const Shell = struct {
     root_pid: Pid = 0,
     last_bg: ?Pid = null,
     subshell: bool = false,
+    /// This process was made for the redirections of an empty command.
+    subshell_redir: bool = false,
     login: bool = false,
 
     /// Within a condition: errors do not end the shell under `set -e`.
@@ -753,6 +755,7 @@ pub const Shell = struct {
 
     fn becomeSubshell(sh: *Shell, detached: bool) void {
         sh.subshell = true;
+        sh.in_trap = false;
         sh.jobctl = false;
         sh.jobs.inherited = true;
         for (&sh.signals) |*s| if (s.trap) |t| {
@@ -931,10 +934,9 @@ pub const Shell = struct {
         for (t.text) |c| if (!std.ascii.isDigit(c)) return error.BadFd;
         const from = std.fmt.parseInt(Fd, t.text, 10) catch return error.BadFd;
         if (sh.internal(from) != null) return error.BadFd;
-        if (from == t.fd) {
-            _ = sh.sys.fdCloexec(from) catch return error.BadFd;
-            return;
-        }
+        const mode = sh.sys.fdMode(from) catch return error.BadFd;
+        if (!(if (t.op == .dup_in) mode.read else mode.write)) return error.BadFd;
+        if (from == t.fd) return;
         try sh.sys.dup2(from, t.fd);
     }
 
@@ -1059,10 +1061,17 @@ pub const Shell = struct {
                     sh.status = 0;
                     return;
                 };
+                var ran = false;
+                defer if (!ran) {
+                    sh.status = 0;
+                };
                 while (true) : (i += 1) {
                     const item = x.items[i];
                     const last = !item.fallthrough or i + 1 == x.items.len;
-                    if (item.body) |b| try sh.run(b, tail and last) else sh.status = 0;
+                    if (item.body) |b| {
+                        ran = true;
+                        try sh.run(b, tail and last);
+                    }
                     if (last) break;
                 }
             },
@@ -1221,6 +1230,17 @@ pub const Shell = struct {
         for (s.args) |w| {
             if (w.decl) try args.append(a, try expand.single(sh, a, w.word)) else try expand.fields(sh, a, w.word, &args);
         }
+        // Redirections of no command are a subshell's; it matters if they assign.
+        if (args.items.len == 0 and s.assigns.len == 0 and !sh.subshell_redir) for (s.redirs) |r| {
+            if (!ast.mayAssign(r.target) and !(if (r.doc) |d| ast.mayAssign(d.body) else false)) continue;
+            const pid = try sh.fork(null, .substitution);
+            if (pid == 0) {
+                sh.subshell_redir = true;
+                sh.exitWith(sh.simple(s, true));
+            }
+            sh.status = sh.waitPid(pid);
+            return sh.check();
+        };
         const redirs = try sh.targets(a, s.redirs);
         const from = sh.saved.items.len;
 
@@ -1244,9 +1264,10 @@ pub const Shell = struct {
         const func = if (special) null else sh.funcs.get(name);
 
         const vars = sh.locals.items.len;
-        // A special built-in's assignments last.
+        // A special built-in's assignments last; those before `local` are the function's.
         const lasting = special and func == null;
-        defer if (!lasting) sh.restoreVars(vars);
+        const ours = s.assigns.len > 0 and !lasting and !(b != null and func == null and std.mem.eql(u8, name, "local"));
+        defer if (ours) sh.restoreVars(vars);
 
         if (func == null and b == null) {
             try sh.assignFor(a, s.assigns, .command);
@@ -1254,7 +1275,8 @@ pub const Shell = struct {
             return sh.external(args.items, redirs, tail);
         }
 
-        const is_exec = special and std.mem.eql(u8, name, "exec");
+        const is_exec = (special and std.mem.eql(u8, name, "exec")) or
+            (b != null and func == null and args.items.len > 1 and std.mem.eql(u8, name, "command") and std.mem.eql(u8, args.items[1], "exec"));
         if (!try sh.redirect(redirs, !is_exec)) {
             sh.restoreFds(from);
             sh.status = 2;

@@ -26,6 +26,8 @@ pub const Param = struct {
 };
 
 pub const CmdSub = struct {
+    /// An `alias_gen` that is never current: the source is always read again.
+    pub const stale = ~@as(u32, 0);
     body: *Program,
     /// The source, when it can be read again: aliases may differ when it runs.
     text: ?[]const u8,
@@ -75,6 +77,16 @@ pub const CaseItem = struct {
     body: ?*const Node,
     fallthrough: bool,
 };
+
+/// Whether expanding a word can change a variable: ${x=y} or arithmetic.
+pub fn mayAssign(w: Word) bool {
+    for (w) |p| switch (p) {
+        .arith => return true,
+        .param => |x| if (x.op == .assign or mayAssign(x.word)) return true,
+        else => {},
+    };
+    return false;
+}
 
 /// Where a command stands in Program.text, for `jobs`.
 pub const Span = struct { start: u32, end: u32 };

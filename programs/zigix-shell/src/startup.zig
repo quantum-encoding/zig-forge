@@ -427,10 +427,7 @@ const Host = struct {
         return if (back < h.len) h[h.len - 1 - back] else null;
     }
     fn completions(ctx: *anyopaque, a: Allocator, line: []const u8, at: usize) edit.Error!edit.Completions {
-        return complete.find(sh(ctx), a, line, at) catch |e| switch (e) {
-            error.OutOfMemory => error.OutOfMemory,
-            else => .{ .from = at, .list = &.{} },
-        };
+        return complete.find(sh(ctx), a, line, at);
     }
 };
 
@@ -529,10 +526,7 @@ fn once(sh: *Shell, p: *parser.Parser) (Error || error{Eof})!void {
     };
     if (!more) return error.Eof;
     const root = prog.root orelse return;
-    history.add(sh, prog.text) catch |e| switch (e) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => {},
-    };
+    try history.add(sh, prog.text);
     sh.program = prog;
     defer sh.program = null;
     try sh.run(root, false);

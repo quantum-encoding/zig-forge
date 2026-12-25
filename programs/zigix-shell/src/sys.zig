@@ -79,6 +79,8 @@ pub const Open = struct {
     directory: bool = false,
 };
 
+pub const FdMode = struct { read: bool, write: bool };
+
 pub const Kind = enum { file, dir, char, block, fifo, link, socket, unknown };
 
 pub const Stat = struct {
@@ -168,6 +170,7 @@ pub const Sys = struct {
     setCloexec: *const fn (Fd, bool) void,
     /// Whether the descriptor is open, and closed on exec.
     fdCloexec: *const fn (Fd) Error!bool,
+    fdMode: *const fn (Fd) Error!FdMode,
     pipe: *const fn () Error![2]Fd,
     /// Move the offset relative to where it is.
     seekBy: *const fn (Fd, i64) Error!void,

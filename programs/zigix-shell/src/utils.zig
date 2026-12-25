@@ -349,7 +349,7 @@ const Decimal = struct {
         const e: i32 = @intCast(bits >> 52 & 0x7FF);
         const f = bits & ((1 << 52) - 1);
         var mantissa = if (e == 0) f else f | 1 << 52;
-        var exp = @max(e, 1) - 1075;
+        var exp = @as(i32, @max(e, 1)) - 1075;
         while (exp < 0 and mantissa != 0 and mantissa & 1 == 0) : (exp += 1) mantissa >>= 1;
         // m / 2^k is m * 5^k / 10^k.
         var limbs: std.ArrayList(u32) = .empty;
@@ -833,7 +833,7 @@ pub fn kill(sh: *Shell, args: Args) Error!u8 {
         const o = rest[0];
         rest = rest[1..];
         if (std.mem.eql(u8, o, "--")) break :option;
-        if (o[1] == 'l' and o.len == 2) return names(sh, rest);
+        if (o[1] == 'l' and o.len == 2) return signalNames(sh, rest);
         var name = o[1..];
         if (o[1] == 's' or o[1] == 'n') {
             if (o.len > 2 and o[1] == 's' and builtins.signalNumber(sh, name) == null) {
@@ -886,7 +886,7 @@ fn signal(sh: *Shell, s: []const u8) ?u8 {
 }
 
 /// kill -l: every name, or the name for a number or an exit status.
-fn names(sh: *Shell, args: Args) Error!u8 {
+fn signalNames(sh: *Shell, args: Args) Error!u8 {
     if (args.len == 0) {
         for (sh.sys.signals) |s| try sh.print("{s}\n", .{s.name});
         return 0;

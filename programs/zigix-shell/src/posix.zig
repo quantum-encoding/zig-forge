@@ -100,6 +100,10 @@ fn setCloexec(fd: Fd, on: bool) void {
 fn fdCloexec(fd: Fd) Error!bool {
     return try fcntl(fd, c.F.GETFD, 0) & 1 != 0;
 }
+fn fdMode(fd: Fd) Error!sysm.FdMode {
+    const flags = try fcntl(fd, c.F.GETFL, 0) & 3;
+    return .{ .read = flags != 1, .write = flags != 0 };
+}
 fn pipe() Error![2]Fd {
     var p: [2]Fd = undefined;
     _ = try check(if (mac) std.c.pipe(&p) else linux.pipe2(&p, .{}));
@@ -195,6 +199,7 @@ fn actionOf(a: c.Sigaction) sysm.Action {
 }
 
 fn sigaction(sig: u8, act: sysm.Action) Error!sysm.Action {
+    if (sig == sys.n.kill or sig == sys.n.stop) return error.Inval;
     var old: c.Sigaction = undefined;
     // No SA_RESTART: a signal must end a read or a wait, so that its trap can run.
     const new: c.Sigaction = .{
@@ -210,6 +215,7 @@ fn sigaction(sig: u8, act: sysm.Action) Error!sysm.Action {
     return actionOf(old);
 }
 fn sigQuery(sig: u8) Error!sysm.Action {
+    if (sig == sys.n.kill or sig == sys.n.stop) return .default;
     var old: c.Sigaction = undefined;
     _ = try check(c.sigaction(@enumFromInt(sig), null, &old));
     return actionOf(old);
@@ -298,7 +304,7 @@ fn fstat(fd: Fd) Error!sysm.Stat {
 fn access(path: [:0]const u8, mode: u3) bool {
     if (mac) return std.c.faccessat(std.c.AT.FDCWD, path, mode, std.c.AT.EACCESS) == 0;
     const at: usize = @bitCast(@as(isize, linux.AT.FDCWD));
-    const r = linux.syscall4(.faccessat2, at, @intFromPtr(path.ptr), mode, linux.AT.EACCESS);
+    const r = linux.syscall4(.faccessat2, at, @intFromPtr(path.ptr), mode, 0x200);
     // Before Linux 5.8 the check is with the real ids.
     if (linux.errno(r) == .NOSYS) return linux.errno(linux.faccessat(linux.AT.FDCWD, path, mode, 0)) == .SUCCESS;
     return linux.errno(r) == .SUCCESS;
@@ -510,6 +516,7 @@ pub const sys: sysm.Sys = .{
     .dupHigh = dupHigh,
     .setCloexec = setCloexec,
     .fdCloexec = fdCloexec,
+    .fdMode = fdMode,
     .pipe = pipe,
     .seekBy = seekBy,
     .isatty = isatty,

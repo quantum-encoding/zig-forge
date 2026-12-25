@@ -35,10 +35,10 @@ const Exp = struct {
         try x.segs.append(x.a, .{ .kind = kind, .text = text });
     }
 
-    fn parts(x: *Exp, w: ast.Word, embedded: bool) Error!void {
+    fn parts(x: *Exp, w: ast.Word, within: bool) Error!void {
         try x.sh.guard.check();
         for (w) |p| switch (p) {
-            .lit => |s| try x.add(if (embedded) .split else .lit, s),
+            .lit => |s| try x.add(if (within) .split else .lit, s),
             .quoted => |s| try x.add(.quoted, s),
             .tilde => |user| if (x.sh.home(x.a, user)) |h|
                 try x.add(.quoted, h)
@@ -63,12 +63,12 @@ const Exp = struct {
         const missing = value == null or (p.colon and value.?.len == 0);
         switch (p.op) {
             .minus => if (missing) return x.embedded(p),
-            .plus => return if (missing) x.value(p, "") else x.embedded(p),
+            .plus => return if (missing) x.putValue(p, "") else x.embedded(p),
             .assign => if (missing) {
                 if (!ast.isName(p.name)) return sh.fatal("{s}: cannot be assigned to", .{p.name});
                 const v = try single(sh, x.a, p.word);
                 try sh.assign(p.name, v);
-                return x.value(p, v);
+                return x.putValue(p, v);
             },
             .question => if (missing) return x.complain(p),
             else => {},
@@ -78,13 +78,13 @@ const Exp = struct {
             break :blk "";
         };
         switch (p.op) {
-            .length => try x.value(p, try std.fmt.allocPrint(x.a, "{d}", .{length(v, sh.utf8)})),
-            .prefix_min, .prefix_max, .suffix_min, .suffix_max => try x.value(p, try x.trim(p, try x.trimmer(p), v)),
-            else => try x.value(p, v),
+            .length => try x.putValue(p, try std.fmt.allocPrint(x.a, "{d}", .{length(v, sh.utf8)})),
+            .prefix_min, .prefix_max, .suffix_min, .suffix_max => try x.putValue(p, try x.trim(p, try x.trimmer(p), v)),
+            else => try x.putValue(p, v),
         }
     }
 
-    fn value(x: *Exp, p: *const ast.Param, v: []const u8) Error!void {
+    fn putValue(x: *Exp, p: *const ast.Param, v: []const u8) Error!void {
         try x.add(if (p.quoted) .quoted else .split, v);
     }
 
@@ -119,9 +119,9 @@ const Exp = struct {
         const empty = args.len == 0 or (args.len == 1 and args[0].len == 0);
         const missing = args.len == 0 or (p.colon and empty);
         switch (p.op) {
-            .length => return x.value(p, try std.fmt.allocPrint(x.a, "{d}", .{args.len})),
+            .length => return x.putValue(p, try std.fmt.allocPrint(x.a, "{d}", .{args.len})),
             .minus => if (missing) return x.embedded(p),
-            .plus => return if (missing) x.value(p, "") else x.embedded(p),
+            .plus => return if (missing) x.putValue(p, "") else x.embedded(p),
             .question => if (missing) return x.complain(p),
             .assign => if (missing) return sh.fatal("{s}: cannot be assigned to", .{p.name}),
             else => {},
@@ -136,14 +136,14 @@ const Exp = struct {
             const sep = if (ifs.len == 0) "" else ifs[0..pattern.decode(ifs, sh.utf8).len];
             for (args, 0..) |arg, i| {
                 if (i > 0) try x.add(.quoted, sep);
-                try x.value(p, if (pat) |t| try x.trim(p, t, arg) else arg);
+                try x.putValue(p, if (pat) |t| try x.trim(p, t, arg) else arg);
             }
-            if (args.len == 0) try x.value(p, "");
+            if (args.len == 0) try x.putValue(p, "");
             return;
         }
         for (args, 0..) |arg, i| {
             if (i > 0) try if (x.fields) x.add(.brk, "") else x.add(.quoted, " ");
-            try x.value(p, if (pat) |t| try x.trim(p, t, arg) else arg);
+            try x.putValue(p, if (pat) |t| try x.trim(p, t, arg) else arg);
         }
     }
 };
