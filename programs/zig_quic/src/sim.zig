@@ -36,6 +36,8 @@ pub const Options = struct {
     retry_above: usize = 1000,
     suites: []const tls.CipherSuite = &.{ .aes_128_gcm_sha256, .aes_256_gcm_sha384, .chacha20_poly1305_sha256 },
     server_groups: ?[]const tls.NamedGroup = null,
+    /// For the connections alone; the simulation itself uses the other one.
+    connection_gpa: ?std.mem.Allocator = null,
     server_name: []const u8 = "quic.test",
     client_alpn: []const []const u8 = &.{"test"},
 };
@@ -92,7 +94,7 @@ pub const Sim = struct {
         s.server_config = o.server orelse .{ .entropy = entropy, .reset_key = @splat(2) };
         s.client_config.entropy = entropy;
         s.server_config.entropy = entropy;
-        try quic.pem.addRoots(gpa, &s.roots, certs.root, unix_now);
+        try quic.pem.addRoots(gpa, &s.roots, certs.quick_root, unix_now);
         errdefer s.roots.deinit(gpa);
         s.tls_client = .{
             .entropy = entropy,
@@ -102,16 +104,21 @@ pub const Sim = struct {
             .unix_seconds = unix_now,
             .cipher_suites = o.suites,
         };
-        s.credential = .{try tls.Credential.fromPem(gpa, certs.leaf, certs.leaf_key)};
+        s.credential = .{try tls.Credential.fromPem(gpa, certs.quick_leaf, certs.quick_leaf_key)};
         s.tls_server = .{ .entropy = entropy, .credentials = &s.credential, .alpn = &.{"test"} };
         if (o.server_groups) |g| s.tls_server.groups = g;
-        s.server = .init(gpa, .{
+        const conn_gpa = o.connection_gpa orelse gpa;
+        s.server = .init(conn_gpa, .{
             .config = &s.server_config,
             .tls = &s.tls_server,
             .token_key = @splat(3),
             .retry_above = o.retry_above,
         });
-        s.client = try .initClient(gpa, .{ .config = &s.client_config, .tls = &s.tls_client, .server = s.server_addr, .now = s.now });
+        s.client = quic.Connection.initClient(conn_gpa, .{ .config = &s.client_config, .tls = &s.tls_client, .server = s.server_addr, .now = s.now }) catch |e| {
+            s.server.deinit();
+            s.credential[0].deinit(gpa);
+            return e;
+        };
         return s;
     }
 
@@ -161,6 +168,11 @@ pub const Sim = struct {
     /// Send what there is, then move to the next arrival or deadline and handle it. False when
     /// nothing will ever happen again.
     pub fn step(s: *Sim) !bool {
+        return s.stepBefore(std.math.maxInt(u64));
+    }
+
+    /// `step`, but when nothing happens before `limit`, only move the clock there: false.
+    pub fn stepBefore(s: *Sim, limit: u64) !bool {
         try s.flush();
         var next: ?u64 = null;
         var arrival: ?usize = null;
@@ -175,7 +187,11 @@ pub const Sim = struct {
                 arrival = null;
             }
         };
-        const at = next orelse return false;
+        const at = next orelse limit;
+        if (at >= limit) {
+            if (limit != std.math.maxInt(u64)) s.now = @max(s.now, limit);
+            return false;
+        }
         s.now = @max(s.now, at);
         if (arrival) |a| {
             const f = s.flights.orderedRemove(a);

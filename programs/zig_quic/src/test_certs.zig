@@ -2,6 +2,10 @@
 //! as test keys in RFC 9500 (section 2.3), so everyone has them and they protect
 //! nothing. Never serve anything real with them.
 //!
+//! Interop uses `root` and `leaf`; the virtual-network tests use the `quick` ones, which are
+//! cheap to verify without optimisation: P-256 root, Ed25519 leaf with the key RFC 8410
+//! section 10.3 publishes.
+//!
 //! root: self-signed by the P-384 key; leaf: for localhost, quic.test, 127.0.0.1 and ::1, the
 //! P-256 key. Made with OpenSSL 4.1.1 (`openssl req -x509`, `openssl x509 -req -days 36500`).
 
@@ -42,4 +46,38 @@ pub const leaf_key =
     \\AwEHoUQDQgAEQiVI+I+3gv+17KN0RFLHKh5Vj71vc75eSOkyMsxFxbFsTNEMTLjV
     \\uKFxOelIgsiZJXKZNCX0FBmrfpCkKklCcg==
     \\-----END EC PRIVATE KEY-----
+;
+
+pub const quick_root =
+    \\-----BEGIN CERTIFICATE-----
+    \\MIIBgjCCASigAwIBAgIUWyMFtRDdrtK/qBkxUk3fcPOmjTcwCgYIKoZIzj0EAwIw
+    \\HjEcMBoGA1UEAwwTemlnX3F1aWMgcXVpY2sgcm9vdDAgFw0yNjEyMjUwNzU5NTla
+    \\GA8yMTI2MTIwMTA3NTk1OVowHjEcMBoGA1UEAwwTemlnX3F1aWMgcXVpY2sgcm9v
+    \\dDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABEIlSPiPt4L/teyjdERSxyoeVY+9
+    \\b3O+XkjpMjLMRcWxbEzRDEy41bihcTnpSILImSVymTQl9BQZq36QpCpJQnKjQjBA
+    \\MB0GA1UdDgQWBBRbcKeYF/ef9jfS9+PcRGwhCde71DAPBgNVHRMBAf8EBTADAQH/
+    \\MA4GA1UdDwEB/wQEAwIBBjAKBggqhkjOPQQDAgNIADBFAiBffj6J6PqS4dYRCsjk
+    \\cTGY47/uvdp5YarJiVMQcCU76wIhAMmWbSO2f1PsL1j+wwJBS7SiIImDRRuV6kc5
+    \\/fCTNIRF
+    \\-----END CERTIFICATE-----
+;
+
+pub const quick_leaf =
+    \\-----BEGIN CERTIFICATE-----
+    \\MIIBdjCCARugAwIBAgIUHc/FzE9FwR7AsjoDIDi3+nFcpzEwCgYIKoZIzj0EAwIw
+    \\HjEcMBoGA1UEAwwTemlnX3F1aWMgcXVpY2sgcm9vdDAgFw0yNjEyMjUwNzU5NTla
+    \\GA8yMTI2MTIwMTA3NTk1OVowFDESMBAGA1UEAwwJbG9jYWxob3N0MCowBQYDK2Vw
+    \\AyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuGjbjBsMDcGA1UdEQQw
+    \\MC6CCWxvY2FsaG9zdIIJcXVpYy50ZXN0hwR/AAABhxAAAAAAAAAAAAAAAAAAAAAB
+    \\MAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUF
+    \\BwMBMAoGCCqGSM49BAMCA0kAMEYCIQCfo6fBNgTQOhVuCtbudaTfA+geDyfWkHFR
+    \\vOUl20vzdQIhAOv1pY3gdJqTbfsXSKGmIy8jYrSfocNxVa4YK6ShIPZB
+    \\-----END CERTIFICATE-----
+;
+
+/// RFC 8410 section 10.3.
+pub const quick_leaf_key =
+    \\-----BEGIN PRIVATE KEY-----
+    \\MC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC
+    \\-----END PRIVATE KEY-----
 ;

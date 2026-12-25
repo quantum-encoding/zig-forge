@@ -155,7 +155,6 @@ const Item = union(enum) {
     new_cid: u64,
     retire_cid: u64,
     handshake_done,
-    path_challenge,
 };
 
 const SentPacket = struct {
@@ -248,7 +247,7 @@ const KeyPhase = struct {
     send_from: u64 = 0,
     /// A packet of the current phase was acknowledged: another update is allowed.
     confirmed: bool = false,
-    updated: bool = false,
+    updates: u64 = 0,
     /// Packets protected with the current send key.
     sealed: u64 = 0,
 
@@ -268,6 +267,8 @@ const Path = struct {
     challenge: [8]u8 = undefined,
     challenge_pending: bool = false,
     validate_by: ?u64 = null,
+    /// When to ask again: the answer to a PATH_CHALLENGE is sent once and may be lost.
+    challenge_again: u64 = 0,
 
     /// Bytes the 3x anti-amplification limit still allows (section 8.1).
     fn allowance(p: *const Path) u64 {
@@ -562,6 +563,12 @@ pub const Connection = struct {
         return true;
     }
 
+    /// `updateKeys` without its rules, so tests can play a peer that breaks them.
+    pub fn rotateKeysForTest(c: *Connection, now: u64) void {
+        if (!@import("builtin").is_test) @compileError("for tests only");
+        c.rotateKeys(now);
+    }
+
     fn rotateKeys(c: *Connection, now: u64) void {
         const k = &c.keys;
         const sp = c.space(.application);
@@ -577,7 +584,7 @@ pub const Connection = struct {
         k.recv_from = null;
         k.send_from = sp.next_pn;
         k.confirmed = false;
-        k.updated = true;
+        k.updates += 1;
         k.sealed = 0;
     }
 
@@ -694,7 +701,7 @@ pub const Connection = struct {
         };
         if (updated) {
             // Two updates in a row without waiting for a packet of ours (section 6.2).
-            if (c.keys.updated and c.keys.sealed == 0) return error.KeyUpdateError;
+            if (c.keys.updates > 0 and c.keys.sealed == 0) return error.KeyUpdateError;
             c.rotateKeys(now);
         }
         if (which == .application and u.first >> 2 & 1 == c.keys.phase) {
@@ -971,6 +978,7 @@ pub const Connection = struct {
         c.config.entropy.fill(&c.path.challenge);
         c.path.challenge_pending = true;
         c.path.validate_by = now + 3 * @max(c.ptoBase(.application), 2 * recovery.initial_rtt);
+        c.path.challenge_again = now + c.ptoBase(.application);
         try c.remote_cids.rotate();
         // Nothing is known about the new path (section 9.4).
         const in_flight = c.cc.in_flight;
@@ -1148,7 +1156,6 @@ pub const Connection = struct {
             },
             .retire_cid => |seq| try c.remote_cids.queueRetire(seq),
             .handshake_done => c.handshake_done_pending = true,
-            .path_challenge => c.path.challenge_pending = c.path.validate_by != null,
         }
     }
 
@@ -1217,7 +1224,7 @@ pub const Connection = struct {
             t = @min(t, a);
         };
         if (c.keys.prev_recv != null) t = @min(t, c.keys.prev_until);
-        if (c.path.validate_by) |v| t = @min(t, v);
+        if (c.path.validate_by) |v| t = @min(t, v, c.path.challenge_again);
         if (c.cc.hasRoom() and !c.amplificationBlocked() and c.hasAppData()) t = @min(t, c.cc.paceAt(now, c.rtt.smoothed));
         return if (t == std.math.maxInt(u64)) null else t;
     }
@@ -1249,6 +1256,10 @@ pub const Connection = struct {
             c.path = c.old_path orelse return c.finish(.{ .reason = .no_viable_path });
             c.old_path = null;
         };
+        if (c.path.validate_by != null and now >= c.path.challenge_again) {
+            c.path.challenge_pending = true;
+            c.path.challenge_again = now + c.ptoBase(.application);
+        }
         for (&c.spaces) |*s| if (s.ack_at) |t| {
             if (now >= t) s.ack_now = true;
         };
@@ -1509,7 +1520,7 @@ pub const Connection = struct {
             c.path_response = null;
             d.expand = true;
         };
-        if (c.path.challenge_pending and put(w, d, .{ .path_challenge = c.path.challenge }, .path_challenge)) {
+        if (c.path.challenge_pending and put(w, d, .{ .path_challenge = c.path.challenge }, null)) {
             c.path.challenge_pending = false;
             d.expand = true;
         }

@@ -14,16 +14,27 @@ pub fn build(b: *std.Build) void {
     mod.addImport("zig_tls", b.dependency("zig_tls", .{ .target = target, .optimize = optimize }).module("zig_tls"));
 
     const test_step = b.step("test", "Unit, vector, hostile-input and fuzz-seed tests; freestanding compile check");
-    // Three programs, so that they run side by side.
-    for ([_][]const u8{ "codec", "connection", "hostile" }) |name| {
+    const filter = b.option([]const u8, "test-filter", "Run only the tests whose name contains this");
+    // Whole handshakes take most of a second of curve arithmetic without optimisation, and the
+    // virtual-network tests do thousands. ReleaseSafe keeps every safety check.
+    const Optimize = std.builtin.OptimizeMode;
+    const heavy: Optimize = if (optimize == Optimize.Debug) Optimize.ReleaseSafe else optimize;
+    for ([_]struct { []const u8, Optimize }{ .{ "codec", optimize }, .{ "network", heavy } }) |t| {
+        const name, const mode = t;
+        const lib = b.createModule(.{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = mode });
+        lib.addImport("zig_tls", b.dependency("zig_tls", .{ .target = target, .optimize = mode }).module("zig_tls"));
         const suite_mod = b.createModule(.{
             .root_source_file = b.path(b.fmt("src/{s}_tests.zig", .{name})),
             .target = target,
-            .optimize = optimize,
+            .optimize = mode,
         });
-        suite_mod.addImport("zig_quic", mod);
+        suite_mod.addImport("zig_quic", lib);
         suite_mod.addAnonymousImport("rfc9001_appendix_a", .{ .root_source_file = b.path("testdata/rfc9001_appendix_a.txt") });
-        const suite = b.addTest(.{ .name = name, .root_module = suite_mod });
+        const suite = b.addTest(.{
+            .name = name,
+            .root_module = suite_mod,
+            .filters = if (filter) |f| b.dupeStrings(&.{f}) else &.{},
+        });
         test_step.dependOn(&b.addRunArtifact(suite).step);
     }
 
