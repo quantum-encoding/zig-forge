@@ -8,10 +8,11 @@ that does not compile, or a run that dies some other way, is a failure of the to
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <work-dir>      # from programs/zig_tls
 ```
 
-Recorded 25 Dec 2026 with the forge's patched Zig 0.17.0: 97 mutations, 97 red.
-That is two runs: a full one of 96, which caught 91, and a second one of the other five and one
-more, after the tests and snippets below were put right. Only tests and `tools/mutate.py`
-changed in between.
+Recorded 25 Dec 2026 with the forge's patched Zig 0.17.0: 106 mutations, 106 red.
+That is three runs: a full one of 96, which caught 91, and a second one of the other five and one
+more, after the tests and snippets below were put right, with only tests and `tools/mutate.py`
+changed in between; and a third of the nine `reserved-*`, written with credentials reserved for
+one protocol. The other 97 were not run again on that code.
 
 What the complete runs found, since closed:
 
@@ -124,3 +125,12 @@ What the complete runs found, since closed:
 | `t-scheme`: the scheme need not fit the key | `src/trust.zig` | red | 1: a certificate without its key is worth nothing |
 | `t-rsa-size`: RSA keys of any size are accepted | `src/trust.zig` | red | 1: good chains with every kind of key |
 | `c-compat-ccs`: no ChangeCipherSpec before the second flight | `src/connection.zig` | red | 2: RFC 8448 section 7 as the client: middlebox compatibility mode; every suite and group, with and without a retry; exporters and data agree |
+| `reserved-session`: a session stands in for a reserved credential | `src/handshake.zig` | red | 1: a reserved credential is shown even to a client with a session |
+| `reserved-protocol`: a reserved credential serves any protocol | `src/credentials.zig` | red | 1: a reserved credential is out of reach for everyone else |
+| `reserved-select-name`: a reserved credential answers for its name to anyone | `src/credentials.zig` | red | 1: a reserved credential is out of reach for everyone else |
+| `reserved-ticket`: tickets are issued under a reserved credential | `src/handshake.zig` | red | 2: a credential reserved for a protocol; a reserved credential is shown even to a client with a session |
+| `reserved-alone`: the protocol need not be offered alone | `src/messages.zig` | red | 2: a reserved credential is out of reach for everyone else; a retry does not change the choice of a reserved credential |
+| `reserved-select-fallback`: a reserved credential is a fallback | `src/credentials.zig` | red | 1: a reserved credential is out of reach for everyone else |
+| `reserved-scheme`: a reserved credential is used whatever the client can check | `src/handshake.zig` | red | 1: a reserved credential is out of reach for everyone else |
+| `reserved-host`: a reserved credential serves any name | `src/credentials.zig` | red | 1: a reserved credential is out of reach for everyone else |
+| `reserved-quic`: QUIC uses a reserved credential | `src/handshake.zig` | red | 1: QUIC does not use a reserved credential |

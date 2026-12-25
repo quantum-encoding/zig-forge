@@ -31,6 +31,22 @@ fn handle(req: *const zerve.Request, res: *zerve.Response) void {
     }
 }
 
+/// Renewed certificates are picked up within a second or two.
+fn watch(files: *zerve.TlsFiles) void {
+    var last: ?anyerror = null;
+    while (true) {
+        std.Io.sleep(files.io, .fromSeconds(1), .awake) catch return;
+        if (files.poll()) |changed| {
+            if (changed) std.debug.print("zerve: new certificate loaded\n", .{});
+            last = null;
+        } else |err| {
+            const e: anyerror = err;
+            if (last == null or last.? != e) std.debug.print("zerve: certificate not loaded, the old one stays: {s}\n", .{@errorName(e)});
+            last = e;
+        }
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     var port: u16 = 8080;
     var cert_path: ?[]const u8 = null;
@@ -48,29 +64,24 @@ pub fn main(init: std.process.Init) !void {
     if ((cert_path == null) != (key_path == null)) return error.CertAndKeyGoTogether;
 
     var config: zerve.Config = .{ .port = port };
-    var credentials: [1]zerve.tls.Credential = undefined;
     var ring: zerve.tls.tickets.Keyring = .{ .current = .generate(zerve.tls.system.entropy) };
-    var tls_config: zerve.tls.Config = undefined;
+    var live: zerve.LiveTls = undefined;
+    var files: zerve.TlsFiles = undefined;
     if (cert_path) |path| {
-        const a = init.arena.allocator();
-        const limit: std.Io.Limit = .limited(zerve.tls.credentials.max_pem_len);
-        const cwd = std.Io.Dir.cwd();
-        credentials[0] = try .fromPem(
-            a,
-            try cwd.readFileAlloc(init.io, path, a, limit),
-            try cwd.readFileAlloc(init.io, key_path.?, a, limit),
-        );
-        tls_config = .{
+        live = try .init(std.heap.smp_allocator, .{
             .entropy = zerve.tls.system.entropy,
             .clock = zerve.tls.system.clock,
-            .credentials = &credentials,
+            .credentials = &.{},
             .alpn = &.{"http/1.1"},
             .ticket_keys = &ring,
-        };
-        config.tls = &tls_config;
+        });
+        files = .{ .live = &live, .io = init.io, .chain_path = path, .key_path = key_path.? };
+        _ = try files.poll();
+        config.live_tls = &live;
+        (try std.Thread.spawn(.{}, watch, .{&files})).detach();
     }
 
     var server = zerve.Server.init(config, handle);
-    std.debug.print("zerve listening on {s}://0.0.0.0:{d} (workers = CPU count)\n", .{ if (config.tls != null) "https" else "http", port });
+    std.debug.print("zerve listening on {s}://0.0.0.0:{d} (workers = CPU count)\n", .{ if (config.live_tls != null) "https" else "http", port });
     try server.run();
 }

@@ -127,6 +127,8 @@ pub const Handshake = struct {
     session_id_len: u8 = 0,
     client_random: [32]u8 = @splat(0),
     chosen_alpn: ?[]const u8 = null,
+    /// The credential in use, when it is one reserved for the protocol the client offered.
+    reserved: ?*const cred.Credential = null,
     name_buf: [m.max_server_name_len]u8 = undefined,
     name_len: u8 = 0,
     peer_params: ?[]u8 = null,
@@ -268,9 +270,15 @@ pub const Handshake = struct {
         return hs.state == .connected;
     }
 
-    /// Valid from the first `secret` event on; points into `Config.alpn`.
+    /// Valid from the first `secret` event on; points into `Config`.
     pub fn alpn(hs: *const Handshake) ?[]const u8 {
         return hs.chosen_alpn;
+    }
+
+    /// The client got a credential that is reserved for its protocol (`Credential.alpn`), so
+    /// this connection is not for the server's usual one.
+    pub fn usesReserved(hs: *const Handshake) bool {
+        return hs.reserved != null;
     }
 
     /// The name the client asked for, whether or not a credential answers for it.
@@ -355,7 +363,13 @@ pub const Handshake = struct {
             hs.name_len = @intCast(n.len);
         }
         hs.chosen_alpn = null;
-        if (ch.alpn != null) {
+        hs.reserved = null;
+        if (!quic) if (ch.onlyAlpn()) |only| if (ch.server_name) |n| {
+            hs.reserved = cred.forProtocol(cfg.credentials, n, only);
+        };
+        if (hs.reserved) |c| {
+            hs.chosen_alpn = c.alpn;
+        } else if (ch.alpn != null) {
             for (cfg.alpn) |name| {
                 if (ch.offersAlpn(name)) {
                     hs.chosen_alpn = name;
@@ -454,17 +468,20 @@ pub const Handshake = struct {
         if (hs.state == .client_hello) hs.transcript = .init(h);
         hs.rememberSession(ch);
 
-        var offered = try hs.acceptPsk(ch);
+        // Who asks for a reserved credential wants to see it: no session stands in for it.
+        var offered = if (hs.reserved == null) try hs.acceptPsk(ch) else null;
         defer if (offered) |*p| p.psk.wipe();
         hs.resumed = offered != null;
-        hs.client_takes_tickets = ch.offersPskDhe();
+        hs.client_takes_tickets = ch.offersPskDhe() and hs.reserved == null;
         // Without a PSK the certificate must be one the client can verify; find out first.
-        const chosen: ?*const cred.Credential = if (offered != null) null else try cred.select(
-            hs.config.credentials,
-            hs.serverName(),
-            ch.signature_algorithms orelse return error.MissingExtension,
-            hs.config.strict_sni,
-        );
+        const chosen: ?*const cred.Credential = if (offered != null) null else chosen: {
+            const schemes = ch.signature_algorithms orelse return error.MissingExtension;
+            if (hs.reserved) |c| {
+                if (!schemes.contains(@backingInt(c.key.scheme()))) return error.HandshakeFailure;
+                break :chosen c;
+            }
+            break :chosen try cred.select(hs.config.credentials, hs.serverName(), schemes, hs.config.strict_sni);
+        };
         hs.transcript.update(ch.raw);
 
         var random: [32]u8 = undefined;

@@ -609,6 +609,7 @@ fn Quic(comptime Hs: type) type {
                 };
                 const k = &q.read[h[1]];
                 if (std.mem.readInt(u16, h[2..4], .big) != k.suite) return error.WrongSuite;
+                // zig-lens-ignore: EQL-FOR-SECRETS a test shim comparing its own keys with those BoringSSL's test runner sends
                 if (body.len < k.secret.len or !std.mem.eql(u8, body[0..k.secret.len], k.secret.slice())) return error.WrongSecret;
                 const data = body[k.secret.len..];
                 if (h[0] == 22) {

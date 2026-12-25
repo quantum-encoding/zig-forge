@@ -1,0 +1,33 @@
+Certificate:
+    Data:
+        Version: 3 (0x2)
+        Serial Number: 12648430 (0xc0ffee)
+        Signature Algorithm: ecdsa-with-SHA256
+        Issuer: CN=inter
+        Validity
+            Not Before: Jan  1 00:00:00 2025 GMT
+            Not After : Jan  1 00:00:00 2100 GMT
+        Subject: 
+        Subject Public Key Info:
+            Public Key Algorithm: id-ecPublicKey
+                Public-Key: (256 bit field, 128 bit security level)
+                pub:
+                    04:42:25:48:f8:8f:b7:82:ff:b5:ec:a3:74:44:52:c7:
+                    2a:1e:55:8f:bd:6f:73:be:5e:48:e9:32:32:cc:45:c5:
+                    b1:6c:4c:d1:0c:4c:b8:d5:b8:a1:71:39:e9:48:82:c8:
+                    99:25:72:99:34:25:f4:14:19:ab:7e:90:a4:2a:49:42:
+                    72
+                ASN1 OID: prime256v1
+                NIST CURVE: P-256
+        X509v3 extensions:
+            X509v3 Subject Alternative Name: 
+                DNS:example.com, DNS:www.example.com
+            X509v3 Extended Key Usage: 
+                TLS Web Server Authentication
+            X509v3 Authority Key Identifier: 
+                B2:D1:5D:6A:16:A4:79:C1:DD:4C:E4:55:26:76:67:47:C1:BB:E6:CA
+    Signature Algorithm: ecdsa-with-SHA256
+    Signature Value:
+        30:44:02:20:14:ff:9e:2a:51:4e:40:00:45:bf:04:fd:21:a1:93:ba:12:c4:82:3d:
+        87:6d:e8:2c:55:43:cf:b5:8a:b2:26:9a:02:20:5e:be:03:49:42:65:2f:1a:01:ba:
+        a6:c2:1e:b1:b4:25:19:b5:57:ca:67:ed:55:ce:09:4c:44:62:82:39:df:d1

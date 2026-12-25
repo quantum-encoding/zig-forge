@@ -535,3 +535,140 @@ test "every allocation failure is an error, not a leak or a crash" {
     const session = (try r.once(.{}))[0].?;
     try std.testing.checkAllAllocationFailures(gpa, run, .{ &r, session });
 }
+
+/// The rig with a third credential, for "acme-tls/1" and one name (RFC 8737).
+const Reserved = struct {
+    rig: Rig,
+    creds: [3]tls.Credential,
+
+    fn init(r: *Reserved) !void {
+        try r.rig.init();
+        errdefer r.rig.deinit();
+        // First in the list, where a fallback would look first.
+        r.creds = .{ try .fromPem(gpa, keys.p256_cert, keys.p256_pkcs8), r.rig.creds[0], r.rig.creds[1] };
+        r.creds[0].names = &.{"new.example.test"};
+        r.creds[0].alpn = "acme-tls/1";
+        r.rig.config.credentials = &r.creds;
+        r.rig.config.alpn = &.{ "h2", "http/1.1" };
+    }
+
+    fn deinit(r: *Reserved) void {
+        r.creds[0].deinit(gpa);
+        r.rig.deinit();
+    }
+
+    const Seen = struct { reserved: bool, alpn: ?[]const u8, resumed: bool, ticket: ?tc.Session, scheme: u16 };
+
+    fn once(r: *Reserved, hello: tc.Hello) !Seen {
+        var conn = try tls.Connection.init(gpa, &r.rig.config, .{});
+        defer conn.deinit();
+        var c = r.rig.client();
+        const ticket = try c.connect(&conn, hello);
+        try expect(conn.isHandshakeComplete());
+        const cert_at = std.mem.indexOf(u8, c.transcript_bytes.items, r.creds[1].chain[0]);
+        return .{
+            .reserved = conn.hs.usesReserved(),
+            .alpn = conn.hs.alpn(),
+            .resumed = conn.hs.resumed,
+            .ticket = ticket,
+            .scheme = if (cert_at != null) 0x0807 else 0x0403,
+        };
+    }
+};
+
+test "a credential reserved for a protocol" {
+    var r: Reserved = undefined;
+    try r.init();
+    defer r.deinit();
+    const only: tc.Hello = .{ .server_name = "new.example.test", .alpn = &.{"acme-tls/1"} };
+    const seen = try r.once(only);
+    try expect(seen.reserved and seen.scheme == 0x0403);
+    try expectEqualStrings("acme-tls/1", seen.alpn.?);
+    // No ticket for it, although the client takes them and others get them.
+    try expect(seen.ticket == null);
+    var strict = only;
+    strict.server_name = "NEW.example.test";
+    r.rig.config.strict_sni = true;
+    r.rig.config.require_alpn = true;
+    try expect((try r.once(strict)).reserved);
+}
+
+test "a reserved credential is out of reach for everyone else" {
+    var r: Reserved = undefined;
+    try r.init();
+    defer r.deinit();
+    const name = "new.example.test";
+    // With other protocols, without any, without a name, for another name: the usual ones.
+    for ([_]tc.Hello{
+        .{ .server_name = name, .alpn = &.{ "acme-tls/1", "h2" } },
+        .{ .server_name = name, .alpn = &.{ "http/1.1", "acme-tls/1" } },
+        .{ .server_name = name, .alpn = &.{"h2"} },
+        .{ .server_name = name },
+        .{ .server_name = "nobody.example.test" },
+        .{},
+    }) |hello| {
+        const seen = try r.once(hello);
+        try expect(!seen.reserved and seen.scheme == 0x0807);
+        try expect(seen.alpn == null or !std.mem.eql(u8, seen.alpn.?, "acme-tls/1"));
+        try expect(seen.ticket != null);
+    }
+    // The protocol alone, but for no name or another: refused, as any unknown protocol is.
+    try expectError(error.NoApplicationProtocol, r.once(.{ .alpn = &.{"acme-tls/1"} }));
+    try expectError(error.NoApplicationProtocol, r.once(.{ .server_name = "localhost", .alpn = &.{"acme-tls/1"} }));
+    try expectError(error.NoApplicationProtocol, r.once(.{ .server_name = name, .alpn = &.{ "acme-tls/1", "acme-tls/1" } }));
+    // A client that cannot check its key gets nothing else in its place.
+    try expectError(error.HandshakeFailure, r.once(.{ .server_name = name, .alpn = &.{"acme-tls/1"}, .schemes = &.{0x0807} }));
+    // Only the reserved credential fits, so nothing does.
+    try expectError(error.HandshakeFailure, r.once(.{ .server_name = name, .schemes = &.{0x0804} }));
+    r.rig.config.credentials = r.creds[0..1];
+    try expectError(error.HandshakeFailure, r.once(.{ .server_name = name }));
+    try expectError(error.HandshakeFailure, r.once(.{}));
+    r.rig.config.strict_sni = true;
+    try expectError(error.UnrecognizedName, r.once(.{ .server_name = name }));
+    r.rig.config.credentials = &r.creds;
+    try expectError(error.UnrecognizedName, r.once(.{ .server_name = name }));
+    r.rig.config.strict_sni = false;
+    r.rig.config.require_alpn = true;
+    try expectError(error.NoApplicationProtocol, r.once(.{ .server_name = name }));
+}
+
+test "a reserved credential is shown even to a client with a session" {
+    var r: Reserved = undefined;
+    try r.init();
+    defer r.deinit();
+    const session = (try r.once(.{ .server_name = "new.example.test" })).ticket.?;
+    try expect((try r.once(.{ .server_name = "new.example.test", .session = session })).resumed);
+    const seen = try r.once(.{ .server_name = "new.example.test", .alpn = &.{"acme-tls/1"}, .session = session });
+    try expect(!seen.resumed and seen.reserved and seen.ticket == null);
+}
+
+test "a retry does not change the choice of a reserved credential" {
+    var r: Reserved = undefined;
+    try r.init();
+    defer r.deinit();
+    for ([_]bool{ true, false }) |alone| {
+        const alpn: []const []const u8 = if (alone) &.{"acme-tls/1"} else &.{ "acme-tls/1", "h2" };
+        var conn = try tls.Connection.init(gpa, &r.rig.config, .{});
+        defer conn.deinit();
+        var c = r.rig.client();
+        try tc.send(&conn, try tc.plainRecord(c.a, 22, try c.hello(.{ .server_name = "new.example.test", .alpn = alpn, .shares = &.{} })));
+        var out = tc.Records{ .bytes = try c.take(&conn) };
+        try c.onRetry(out.next().?.body);
+        try expect(!conn.hs.usesReserved());
+        try tc.send(&conn, try tc.plainRecord(c.a, 22, try c.hello(.{ .server_name = "new.example.test", .alpn = alpn })));
+        _ = try c.finish(&conn);
+        try expect(conn.hs.retried and conn.isHandshakeComplete());
+        try expectEqual(alone, conn.hs.usesReserved());
+    }
+}
+
+test "QUIC does not use a reserved credential" {
+    var r: Reserved = undefined;
+    try r.init();
+    defer r.deinit();
+    var c = r.rig.client();
+    var hs = tls.Handshake.init(gpa, &r.rig.config, .{ .transport = .{ .quic = .{ .transport_parameters = "ours" } } });
+    defer hs.deinit();
+    const hello = try c.hello(.{ .server_name = "new.example.test", .alpn = &.{"acme-tls/1"}, .extra = &.{.{ .type = 0x39, .data = "theirs" }} });
+    try expectError(error.NoApplicationProtocol, hs.feed(.initial, hello));
+}

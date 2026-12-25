@@ -21,6 +21,7 @@ The client:
 The server:
 
 - **Certificates:** Ed25519 and ECDSA P-256, chosen by SNI and by what the client can verify. Chains from PEM; keys from PKCS#8 or SEC1 PEM. A key held elsewhere (an HSM, an agent) plugs in as `PrivateKey.external`.
+- **A certificate for one protocol:** a `Credential` with `alpn` set is used only for a client that offers that protocol alone, by a name the credential answers for. That is what `tls-alpn-01` (RFC 8737) needs. `hs.usesReserved()` says that a connection got one. No session tickets, and never over QUIC.
 - **Session tickets:** stateless, sealed with XChaCha20-Poly1305 under a key you rotate, always with a fresh key exchange (`psk_dhe_ke`), bound to the server name.
 
 The core does no I/O, reads no clock and makes no randomness; the caller passes an allocator, `Entropy` and `Clock`. `zig build test` compiles it for freestanding x86_64 and aarch64.
@@ -159,7 +160,7 @@ Run on Linux x86_64 with Zig 0.17.0 (`~/.local/zig-0.17.0-p2`), 25 Dec 2026.
 | OpenSSL 4.1.1 `s_client`, curl 8.24.0, Go 1.27.5, Python 3.14 (OpenSSL 3.5.10) as clients | 35 of 35 | `tools/interop.py <work-dir>` |
 | OpenSSL `s_server`, Go and Python as servers, exported keys compared | 32 of 32 | `tools/interop_client.py <work-dir>` |
 | chronyd 4.9 (GnuTLS) as an NTS server derives the same exported keys | yes | `../zntp/tools/chrony_nts_query.py` |
-| Mutation tests | 97 mutations, 97 caught, over two runs | `MUTATIONS.md` |
+| Mutation tests | 106 mutations, 106 caught, over three runs | `MUTATIONS.md` |
 
 Notes on those:
 

@@ -20,6 +20,7 @@ const http = @import("http.zig");
 const reactor_mod = @import("reactor.zig");
 const Reactor = reactor_mod.Reactor;
 const tls = @import("zig_tls");
+const LiveTls = @import("live_tls.zig").LiveTls;
 
 pub const Config = struct {
     /// An IPv4 address; `run` fails on anything else.
@@ -39,6 +40,9 @@ pub const Config = struct {
     /// Serve HTTPS (TLS 1.3 only) with this configuration instead of plain
     /// HTTP. It is shared by every worker and must outlive the server.
     tls: ?*const tls.Config = null,
+    /// The same, with certificates that can be replaced while the server runs.
+    /// Wins over `tls`.
+    live_tls: ?*LiveTls = null,
 };
 
 /// A request handler fills in `res`; the server serializes it onto the wire.
@@ -66,6 +70,8 @@ const Conn = struct {
     /// Present on a TLS listener. rbuf and wbuf then hold plaintext, and the
     /// ciphertext lives in here.
     tls: ?tls.Connection = null,
+    /// The certificates `tls` uses, when they come from `Config.live_tls`.
+    tls_set: ?*LiveTls.Set = null,
     /// When the connection began what it is doing now (see `Config.idle_timeout_ms`), in
     /// monotonic-clock nanoseconds, so a clock step can't defeat the limit.
     phase_start: u64 = 0,
@@ -219,7 +225,7 @@ fn workerMain(server: *Server, lfd: posix.socket_t) void {
         while (idx < n) : (idx += 1) {
             const ev = Reactor.decode(events[idx]);
             if (ev.udata == LISTENER_UDATA) {
-                if (!acceptAll(lfd, &reactor, &pool, server.config.tls)) {
+                if (!acceptAll(lfd, &reactor, &pool, &server.config)) {
                     // The listener stays readable: watching it would only burn the CPU.
                     reactor.del(lfd);
                     paused_at = monotonicNs();
@@ -270,7 +276,7 @@ fn sweepIdle(pool: *ConnPool, reactor: *Reactor, idle_ns: u64, now: u64) void {
 }
 
 /// False when the process is out of descriptors or memory: try again later.
-fn acceptAll(lfd: posix.socket_t, reactor: *Reactor, pool: *ConnPool, tls_config: ?*const tls.Config) bool {
+fn acceptAll(lfd: posix.socket_t, reactor: *Reactor, pool: *ConnPool, config: *const Config) bool {
     while (true) {
         const cfd_raw = c.accept(lfd, null, null);
         if (cfd_raw < 0) {
@@ -299,16 +305,29 @@ fn acceptAll(lfd: posix.socket_t, reactor: *Reactor, pool: *ConnPool, tls_config
         conn.draining = null;
         conn.next_free = null;
         conn.phase_start = monotonicNs();
-        conn.tls = if (tls_config) |config| tls.Connection.init(pool.allocator, config, .{}) catch {
-            conn.tls = null;
+        startTls(conn, pool.allocator, config) catch {
             closeFd(conn, pool);
             continue;
-        } else null;
+        };
         reactor.addRead(cfd, @intFromPtr(conn)) catch {
             closeFd(conn, pool);
             continue;
         };
     }
+}
+
+fn startTls(conn: *Conn, gpa: std.mem.Allocator, config: *const Config) !void {
+    conn.tls = null;
+    conn.tls_set = if (config.live_tls) |live| live.acquire() else null;
+    const tls_config = if (conn.tls_set) |set| &set.config else config.tls orelse return;
+    conn.tls = try .init(gpa, tls_config, .{});
+}
+
+/// A certificate authority looking at a tls-alpn-01 certificate (RFC 8737) has seen all
+/// it came for once the handshake is over: such a connection carries no requests.
+fn isChallengeCheck(conn: *const Conn) bool {
+    const t = if (conn.tls) |*t| t else return false;
+    return t.isHandshakeComplete() and t.hs.usesReserved();
 }
 
 fn onReadable(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler) void {
@@ -373,6 +392,10 @@ fn onReadableTls(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handl
         .blocked => return, // onWritable carries on
         .closed => return closeConn(conn, reactor, pool),
         .done => {},
+    }
+    if (isChallengeCheck(conn)) {
+        conn.keep_alive = false; // for onWritable, if the socket is full
+        return finish(conn, reactor, pool);
     }
     processAndRespond(conn, reactor, pool, handler);
 }
@@ -545,6 +568,8 @@ fn closeConn(conn: *Conn, reactor: *Reactor, pool: *ConnPool) void {
 fn closeFd(conn: *Conn, pool: *ConnPool) void {
     if (conn.tls) |*t| t.deinit(); // wipes its keys
     conn.tls = null;
+    if (conn.tls_set) |set| set.release(); // after the connection that points into it
+    conn.tls_set = null;
     _ = c.close(conn.fd);
     conn.fd = -1;
     pool.release(conn);
@@ -988,3 +1013,72 @@ test "HTTPS: verified handshake, keep-alive, pipelining, close_notify, and plain
     const n = c.read(plain, &buf, buf.len);
     try testing.expectEqualSlices(u8, &.{ 21, 3, 3, 0, 2, 2, 10 }, buf[0..@intCast(n)]); // unexpected_message
 }
+
+test "certificates are replaced under open connections" {
+    const gpa = testing.allocator;
+    var live: LiveTls = try .init(gpa, .{ .entropy = tls.system.entropy, .credentials = &.{} });
+    defer live.deinit();
+    const swap = struct {
+        fn f(l: *LiveTls, chain: []const u8, key: []const u8, reserved: ?[]const u8) !void {
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            errdefer arena.deinit();
+            const list = try arena.allocator().alloc(tls.Credential, 1);
+            list[0] = try .fromPem(arena.allocator(), chain, key);
+            list[0].alpn = reserved;
+            try l.replace(arena, list);
+        }
+    }.f;
+    try swap(&live, test_keys.p256_cert, test_keys.p256_pkcs8, null);
+    const port = try getFreePort();
+    var server = Server.init(.{ .host = "127.0.0.1", .port = port, .workers = 1, .idle_timeout_ms = 0, .live_tls = &live }, testHandler);
+    const th = try std.Thread.spawn(.{}, Server.run, .{&server});
+    defer {
+        server.stop();
+        th.join();
+    }
+    const old = try gpa.create(HttpsClient);
+    defer gpa.destroy(old);
+    try old.init(port);
+    defer _ = c.close(old.fd);
+    var buf: [2048]u8 = undefined;
+    try old.send("GET /ok HTTP/1.1\r\nHost: x\r\n\r\n");
+    _ = try old.receive(&buf, 5);
+
+    // The next set has an Ed25519 certificate only, which this client cannot verify, so its
+    // failure shows that new connections get the new set.
+    try swap(&live, test_keys.ed25519_cert, test_keys.ed25519, null);
+    const new = try gpa.create(HttpsClient);
+    defer gpa.destroy(new);
+    if (new.init(port)) |_| return error.OldCertificateServed else |_| {}
+    _ = c.close(new.fd);
+    // The connection from before goes on.
+    try old.send("GET /ok HTTP/1.1\r\nHost: x\r\n\r\n");
+    try testing.expect(std.mem.endsWith(u8, try old.receive(&buf, 5), "hello"));
+
+    // A tls-alpn-01 check: the handshake completes, a request on it is not answered.
+    try swap(&live, test_keys.p256_cert, test_keys.p256_pkcs8, "acme-tls/1");
+    const config: tls.ClientConfig = .{
+        .entropy = tls.system.entropy,
+        .server_name = "ec.example.test",
+        .trust = .{ .custom = .{ .verifyFn = acceptAny } },
+        .now = 1_800_000_000,
+        .alpn = &.{"acme-tls/1"},
+    };
+    var conn = try tls.ClientConnection.init(gpa, &config, .{});
+    defer conn.deinit();
+    var socket: tls.system.Socket = .{ .fd = try connectWithRetry(port) };
+    defer _ = c.close(socket.fd);
+    const s = tls.ClientStream(tls.system.Socket).init(&conn, &socket);
+    try s.handshake(null);
+    try testing.expectEqualStrings("acme-tls/1", conn.hs.alpn().?);
+    s.writeAll("GET /ok HTTP/1.1\r\nHost: x\r\n\r\n") catch {};
+    const n = s.read(&buf) catch 0;
+    try testing.expectEqual(0, n);
+    // Everyone else finds no certificate now, not the challenge's.
+    const other = try gpa.create(HttpsClient);
+    defer gpa.destroy(other);
+    if (other.init(port)) |_| return error.ChallengeCertificateServed else |_| {}
+    _ = c.close(other.fd);
+}
+
+fn acceptAny(_: ?*anyopaque, _: []const []const u8, _: []const u8, _: i64) tls.trust.Error!void {}

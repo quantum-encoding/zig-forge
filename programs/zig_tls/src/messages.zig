@@ -368,6 +368,13 @@ pub const ClientHello = struct {
         return false;
     }
 
+    /// The protocol, if the client offers exactly one.
+    pub fn onlyAlpn(ch: *const ClientHello) ?[]const u8 {
+        var r = Reader.init(ch.alpn orelse return null);
+        const name = r.vector(u8) catch return null;
+        return if (r.remaining() == 0) name else null;
+    }
+
     /// psk_dhe_ke, the only PSK mode this library speaks.
     pub fn offersPskDhe(ch: *const ClientHello) bool {
         return std.mem.indexOfScalar(u8, ch.psk_modes orelse return false, 1) != null;

@@ -91,6 +91,10 @@ pub const Credential = struct {
     /// Names this identity answers for, overriding the certificate's own when not empty. A
     /// leading "*." matches exactly one label.
     names: []const []const u8 = &.{},
+    /// For one ALPN protocol only, such as "acme-tls/1" (RFC 8737): used when a client offers
+    /// that protocol alone and names a host this identity answers for, and never otherwise.
+    /// `Config.alpn` need not list it. Not over QUIC.
+    alpn: ?[]const u8 = null,
     /// The parsed leaf; its slices point into `chain[0]`.
     leaf: ?Certificate.Parsed = null,
 
@@ -158,15 +162,25 @@ fn nameMatches(pattern: []const u8, host: []const u8) bool {
     return dot != 0 and std.ascii.eqlIgnoreCase(pattern[1..], host[dot..]);
 }
 
+/// The credential reserved for the one protocol the client offered, if there is one.
+pub fn forProtocol(list: []const Credential, host: []const u8, protocol: []const u8) ?*const Credential {
+    for (list) |*c| {
+        const own = c.alpn orelse continue;
+        if (std.mem.eql(u8, own, protocol) and c.answersFor(host)) return c;
+    }
+    return null;
+}
+
 pub const SelectError = error{ UnrecognizedName, HandshakeFailure };
 
 /// The first credential that answers for `host` with a scheme the client accepts; without
-/// one, the first acceptable credential at all, unless `strict`.
+/// one, the first acceptable credential at all, unless `strict`. Credentials reserved for a
+/// protocol do not count.
 pub fn select(list: []const Credential, host: ?[]const u8, schemes: U16List, strict: bool) SelectError!*const Credential {
     var name_known = false;
     if (host) |h| {
         for (list) |*c| {
-            if (!c.answersFor(h)) continue;
+            if (c.alpn != null or !c.answersFor(h)) continue;
             name_known = true;
             if (schemes.contains(@backingInt(c.key.scheme()))) return c;
         }
@@ -175,6 +189,7 @@ pub fn select(list: []const Credential, host: ?[]const u8, schemes: U16List, str
     // A known name whose key the client cannot verify gets no other host's certificate.
     if (name_known) return error.HandshakeFailure;
     for (list) |*c| {
+        if (c.alpn != null) continue;
         if (schemes.contains(@backingInt(c.key.scheme()))) return c;
     }
     return error.HandshakeFailure;

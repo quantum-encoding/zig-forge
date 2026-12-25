@@ -105,6 +105,18 @@ M = [
      "if (schemes.contains(@backingInt(c.key.scheme()))) return c;\n    }\n    return error", "return c;\n    }\n    return error"),
 ]
 M += [
+    # credentials reserved for one protocol
+    ("reserved-select-name", "a reserved credential answers for its name to anyone", CRED, "if (c.alpn != null or !c.answersFor(h)) continue;", "if (!c.answersFor(h)) continue;"),
+    ("reserved-select-fallback", "a reserved credential is a fallback", CRED, "if (c.alpn != null) continue;", ""),
+    ("reserved-host", "a reserved credential serves any name", CRED, "std.mem.eql(u8, own, protocol) and c.answersFor(host)", "std.mem.eql(u8, own, protocol) and host.len != 0"),
+    ("reserved-protocol", "a reserved credential serves any protocol", CRED, "std.mem.eql(u8, own, protocol) and c.answersFor(host)", "own.len != protocol.len + 99 and c.answersFor(host)"),
+    ("reserved-alone", "the protocol need not be offered alone", MSG, "return if (r.remaining() == 0) name else null;", "return name;"),
+    ("reserved-quic", "QUIC uses a reserved credential", HS, "if (!quic) if (ch.onlyAlpn())", "if (ch.onlyAlpn())"),
+    ("reserved-session", "a session stands in for a reserved credential", HS, "if (hs.reserved == null) try hs.acceptPsk(ch) else null", "try hs.acceptPsk(ch)"),
+    ("reserved-ticket", "tickets are issued under a reserved credential", HS, "ch.offersPskDhe() and hs.reserved == null", "ch.offersPskDhe()"),
+    ("reserved-scheme", "a reserved credential is used whatever the client can check", HS, "if (!schemes.contains(@backingInt(c.key.scheme()))) return error.HandshakeFailure;", ""),
+]
+M += [
     # the record layer, either side
     ("record-bound-padding", "padding may take a record past the limit", REC, "if (ct.len > max_plaintext + 1) return error.RecordOverflow;", ""),
     # the client

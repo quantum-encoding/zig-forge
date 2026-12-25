@@ -77,6 +77,24 @@ and what it does not support. TLS adds
 about 17 KiB per connection, allocated when it is accepted. Handlers cannot yet see whether a
 request came over TLS. The bench binary takes `--cert chain.pem --key key.pem`.
 
+### Replacing certificates while serving
+
+Set `Config.live_tls` instead of `tls`:
+
+```zig
+var live: zerve.LiveTls = try .init(gpa, tls_config); // its credentials are ignored
+var files: zerve.TlsFiles = .{ .live = &live, .io = io, .chain_path = "site.pem", .key_path = "site.pem" };
+_ = try files.poll(); // again every second or so, from any one thread
+var server = zerve.Server.init(.{ .port = 8443, .live_tls = &live }, handle);
+```
+
+`files.poll()` loads the files when they have changed; after an error the old certificate stays.
+`live.replace(arena, credentials)` takes credentials from anywhere else. Open connections go on
+with the certificate they began with, whose key is wiped when the last of them closes; new
+connections get the new one. Until there is a certificate, clients get an alert.
+
+`../zig_acme` gets and renews certificates for such a server.
+
 ## Limits & configuration
 
 `Config` (all fields optional):
@@ -88,6 +106,7 @@ request came over TLS. The bench binary takes `--cert chain.pem --key key.pem`.
 | `backlog` | `1024` | `listen()` backlog per worker. |
 | `idle_timeout_ms` | `30000` | The longest a connection may take for any one of: the TLS handshake and the wait for a first request, the wait for a next one, one request arriving, one response leaving. Progress does not extend it. `0` disables the limit. Monotonic clock. |
 | `tls` | `null` | Serve HTTPS with this `zig_tls` configuration. |
+| `live_tls` | `null` | Serve HTTPS with certificates that can be replaced; goes before `tls`. |
 | `max_connections` | `4096` | Per-worker live-connection ceiling, about 33 KiB each; `0` is unlimited. At the cap, new accepts are drained and closed immediately instead of growing the pool. |
 
 **Hard size ceiling.** The request **head and body share a fixed 16 KiB
@@ -104,6 +123,7 @@ a proxy in front of zerve.
 | `src/reactor.zig` | Readiness event loop. kqueue on macOS/BSD, epoll on Linux, behind one interface. |
 | `src/http.zig` | Allocation-free HTTP/1.1 request parser + response builder (with tests). |
 | `src/server.zig` | Server core: SO_REUSEPORT workers, accept loop, connection state machine, freelist pool. |
+| `src/live_tls.zig` | Certificates that can be replaced while serving (`LiveTls`, `TlsFiles`). |
 | `src/lib.zig` | Public module surface (`Server`, `Config`, `Handler`, `Request`, `Response`). |
 | `src/main.zig` | Benchmark binary serving `GET /api/devices`. |
 
