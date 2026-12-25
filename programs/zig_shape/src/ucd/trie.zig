@@ -17,7 +17,7 @@ pub fn Trie(comptime T: type, comptime Index: type, comptime Data: type) type {
             else
                 self.default;
             return switch (@typeInfo(T)) {
-                .@"enum" => @enumFromInt(v),
+                .@"enum" => @fromBackingInt(v),
                 .int => v,
                 else => @bitCast(v),
             };

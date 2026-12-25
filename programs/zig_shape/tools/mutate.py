@@ -62,7 +62,7 @@ MUTATIONS = [
     ("lb30", S, "LB30 for wide brackets", "y == .op and !b.wide) return true;", "y == .op) return true;"),
     ("lb30a", S, "flags break anywhere", "if (x == .ri and y == .ri and s.ri_odd)", "if (x == .ri and y == .ri and !s.ri_odd)"),
     # ---- scripts ----
-    ("script-bracket", I, "a closing bracket stays where it is", "if (!candidates.isSet(@intFromEnum(s))) break;", "if (!candidates.isSet(@intFromEnum(s))) continue;"),
+    ("script-bracket", I, "a closing bracket stays where it is", "if (!candidates.isSet(@backingInt(s))) break;", "if (!candidates.isSet(@backingInt(s))) continue;"),
     ("script-mark", I, "a mark can start a run", "if (i > start and extends(cp)) continue;", "if (i > start and extends(cp) and sc == .zyyy) continue;"),
     ("script-ext", I, "Script_Extensions ignored", "if (ext.len > 0) {\n", "if (ext.len > 200) {\n"),
 ]

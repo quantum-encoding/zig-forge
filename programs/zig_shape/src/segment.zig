@@ -39,8 +39,8 @@ pub const GraphemeState = struct {
 
     pub fn feed(s: *GraphemeState, cp: u32) void {
         const p = ucd.grapheme.get(cp);
-        const g: Gcb = @enumFromInt(p.gcb);
-        const incb: ucd.ConjunctBreak = @enumFromInt(p.incb);
+        const g: Gcb = @fromBackingInt(@intCast(p.gcb));
+        const incb: ucd.ConjunctBreak = @fromBackingInt(@intCast(p.incb));
         s.linked = incb == .linker or (s.linked and incb == .extend);
         s.pict = if (p.pict) .base else if (s.pict == .base and g == .extend) .base else if (s.pict == .base and g == .zwj) .joined else .no;
         s.ri_odd = g == .regional_indicator and !s.ri_odd;
@@ -49,7 +49,7 @@ pub const GraphemeState = struct {
 
     pub fn breakBefore(s: GraphemeState, cp: u32) bool {
         const p = ucd.grapheme.get(cp);
-        const g: Gcb = @enumFromInt(p.gcb);
+        const g: Gcb = @fromBackingInt(@intCast(p.gcb));
         const a = s.prev;
         if (a == .cr and g == .lf) return false; // GB3
         if (a == .control or a == .cr or a == .lf) return true; // GB4
@@ -63,7 +63,7 @@ pub const GraphemeState = struct {
             else => {},
         }
         if (a == .prepend) return false; // GB9b
-        if (s.linked and p.incb == @intFromEnum(ucd.ConjunctBreak.consonant)) return false; // GB9c
+        if (s.linked and p.incb == @backingInt(ucd.ConjunctBreak.consonant)) return false; // GB9c
         if (s.pict == .joined and p.pict) return false; // GB11
         return true;
     }
@@ -244,15 +244,15 @@ pub const Lines = struct {
     fn itemAt(self: *const Lines, start: usize) ?Item {
         if (start >= self.text.len) return null;
         const p: ucd.LineProps = @bitCast(ucd.line_palette[ucd.line.get(self.text[start])]);
-        var it: Item = .{ .class = @enumFromInt(p.class), .wide = p.wide, .extra = p.extra, .dotted = self.text[start] == 0x25CC };
+        var it: Item = .{ .class = @fromBackingInt(@intCast(p.class)), .wide = p.wide, .extra = p.extra, .dotted = self.text[start] == 0x25CC };
         var i = start + 1;
         it.zwj_last = it.class == .zwj;
         switch (it.class) {
             .bk, .cr, .lf, .nl, .sp, .zw => {},
             else => while (i < self.text.len) : (i += 1) { // LB9
                 const q: ucd.LineProps = @bitCast(ucd.line_palette[ucd.line.get(self.text[i])]);
-                if (q.class != @intFromEnum(Lb.cm) and q.class != @intFromEnum(Lb.zwj)) break;
-                it.zwj_last = q.class == @intFromEnum(Lb.zwj);
+                if (q.class != @backingInt(Lb.cm) and q.class != @backingInt(Lb.zwj)) break;
+                it.zwj_last = q.class == @backingInt(Lb.zwj);
             },
         }
         // LB10: a mark with nothing to sit on is a Latin letter.

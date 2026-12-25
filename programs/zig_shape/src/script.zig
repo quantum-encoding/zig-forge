@@ -24,7 +24,7 @@ pub fn extensions(cp: u32) []const Script {
 /// The script with an ISO 15924 code (`Arab`), any case; null if Unicode has no such value.
 pub fn fromTag(tag: [4]u8) ?Script {
     for (ucd.tags, 0..) |t, i| {
-        if (std.ascii.eqlIgnoreCase(&t, &tag)) return @enumFromInt(i);
+        if (std.ascii.eqlIgnoreCase(&t, &tag)) return @fromBackingInt(@intCast(i));
     }
     return null;
 }
@@ -59,7 +59,7 @@ pub const Runs = struct {
                 if (self.findCloser(cp)) |d| {
                     closing = d;
                     if (self.open[d].script) |s| {
-                        if (!candidates.isSet(@intFromEnum(s))) break;
+                        if (!candidates.isSet(@backingInt(s))) break;
                         candidates = single(s);
                         explicit = explicit orelse s;
                         narrowed = true;
@@ -72,10 +72,10 @@ pub const Runs = struct {
             }
             var set = Set.empty;
             if (ext.len > 0) {
-                for (ext) |s| set.set(@intFromEnum(s));
+                for (ext) |s| set.set(@backingInt(s));
             } else if (sc == .zyyy or sc == .zinh) {
                 set = Set.full;
-            } else set.set(@intFromEnum(sc));
+            } else set.set(@backingInt(sc));
             const both = candidates.intersectWith(set);
             if (both.findFirstSet() == null) {
                 if (i > start and extends(cp)) continue;
@@ -86,7 +86,7 @@ pub const Runs = struct {
             if (explicit == null and sc != .zyyy and sc != .zinh) explicit = sc;
             if (closerOf(cp)) |c| self.push(c);
         }
-        const script: Script = explicit orelse if (narrowed) @enumFromInt(candidates.findFirstSet().?) else .zyyy;
+        const script: Script = explicit orelse if (narrowed) @fromBackingInt(@intCast(candidates.findFirstSet().?)) else .zyyy;
         // Brackets opened in this run (only they still lack a script) belong to it.
         if (narrowed) for (self.open[0..self.depth]) |*o| {
             o.script = o.script orelse script;
@@ -97,7 +97,7 @@ pub const Runs = struct {
 
     fn single(s: Script) Set {
         var set = Set.empty;
-        set.set(@intFromEnum(s));
+        set.set(@backingInt(s));
         return set;
     }
 
@@ -123,7 +123,7 @@ pub const Runs = struct {
 
 /// Grapheme_Cluster_Break=Extend: part of the character before it, whatever its script.
 fn extends(cp: u32) bool {
-    return segment_ucd.grapheme.get(cp).gcb == @intFromEnum(segment_ucd.GraphemeBreak.extend);
+    return segment_ucd.grapheme.get(cp).gcb == @backingInt(segment_ucd.GraphemeBreak.extend);
 }
 
 fn bracketOf(cp: u32) ?bidi_ucd.Bracket {
