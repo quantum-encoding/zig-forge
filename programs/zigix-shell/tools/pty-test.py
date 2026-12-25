@@ -372,6 +372,29 @@ def t_trap_at_prompt(t):
     t.prompt()
 
 
+def t_dead_owner(t):
+    """The terminal's group is gone, and the shell's own has no one to bring it to the front."""
+    t.prompt()
+    t.send("exit\r")
+    t.ended()
+    os.close(t.fd)
+    t.buf = ""
+    t.pid, t.fd = pty.fork()
+    if t.pid == 0:
+        try:
+            p = os.fork()
+            if p == 0:
+                os.setpgid(0, 0)
+                signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTTOU])
+                os.tcsetpgrp(0, os.getpid())
+                os._exit(0)
+            os.waitpid(p, 0)
+            subprocess.run([t.shell, "-m", "-c", "echo began"])
+        finally:
+            os._exit(0)
+    t.expect("began", 5)
+
+
 def main():
     shell = os.path.abspath(sys.argv[1])
     tests = [(n[2:], f) for n, f in globals().items() if n.startswith("t_") and (len(sys.argv) < 3 or n[2:] in sys.argv[2:])]

@@ -490,14 +490,18 @@ pub fn enable(sh: *Shell, on: bool) void {
         sh.tty = sh.sys.dupHigh(fd, 10) catch -1;
         break;
     }
-    if (sh.tty >= 0) while (true) {
+    // Started in the background: wait to be brought to the front. SIGTTIN does nothing to a
+    // group that no one can bring there, so the tries are counted.
+    if (sh.tty >= 0) for (0..16) |_| {
         const owner = sh.sys.tcgetpgrp(sh.tty) catch {
             sh.sys.close(sh.tty);
             sh.tty = -1;
             break;
         };
         if (owner == sh.sys.getpgrp()) break;
-        // Started in the background: wait to be brought to the front.
+        // The owner may be gone, having left the terminal to nobody.
+        if (owner <= 1) break;
+        sh.sys.kill(-owner, 0) catch |e| if (e == error.Srch) break;
         sh.sys.kill(0, sh.sys.n.ttin) catch break;
     };
     sh.jobctl = true;

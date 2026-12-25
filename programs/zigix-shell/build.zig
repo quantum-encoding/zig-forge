@@ -59,6 +59,17 @@ pub fn build(b: *std.Build) void {
     const fuzz = b.addTest(.{ .root_module = fuzz_mod });
     test_step.dependOn(&b.addRunArtifact(fuzz).step);
 
+    const edit_mod = b.createModule(.{
+        .root_source_file = b.path("tests/edit.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = libc,
+    });
+    edit_mod.addImport("zigix-shell", mod);
+    const editor = b.addRunArtifact(b.addTest(.{ .root_module = edit_mod }));
+    test_step.dependOn(&editor.step);
+    b.step("test-edit", "The line editor's tests alone").dependOn(&editor.step);
+
     const fs_step = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const obj = b.addObject(.{

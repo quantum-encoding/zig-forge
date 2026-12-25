@@ -138,7 +138,7 @@ pub const Editor = struct {
                     },
                     20 => try e.swap(),
                     22 => if (try e.host.read(e.host.ctx, -1)) |x| try e.insert(&.{x}),
-                    else => if (c >= ' ') try e.typed(c),
+                    else => if (c >= 0xC0 and e.utf8) try e.character(c) else if (c >= ' ') try e.typed(c),
                 },
                 .up => try e.recall(true),
                 .down => try e.recall(false),
@@ -278,9 +278,17 @@ pub const Editor = struct {
         if (!plain) return e.draw();
         // At the end of the line, away from the margin, the character alone will do.
         const cols = e.host.columns(e.host.ctx);
-        const w = e.measure(e.prompt) + e.measure(e.line.items);
-        if (cols != 0 and w % cols == 0) return e.draw();
+        if (cols != 0 and e.place(e.line.items, e.place(e.prompt, .{}, cols), cols).col == cols) return e.draw();
         e.host.write(e.host.ctx, &.{c});
+    }
+
+    /// A character of several bytes goes in whole.
+    fn character(e: *Editor, first: u8) Error!void {
+        var b: [4]u8 = .{ first, 0, 0, 0 };
+        const n = std.unicode.utf8ByteSequenceLength(first) catch 1;
+        var k: usize = 1;
+        while (k < n) : (k += 1) b[k] = try e.host.read(e.host.ctx, key_gap) orelse break;
+        try e.insert(b[0..k]);
     }
 
     fn insert(e: *Editor, text: []const u8) Error!void {
@@ -495,20 +503,32 @@ pub const Editor = struct {
         };
     }
 
-    /// Columns a text takes as `show` writes it; terminal sequences in a prompt take none.
     fn measure(e: *Editor, s: []const u8) usize {
-        var n: usize = 0;
+        return e.place(s, .{}, 0).col;
+    }
+
+    const Pos = struct { row: usize = 0, col: usize = 0 };
+
+    /// Where the cursor is after a text that began at `from`. A wide character that does not
+    /// fit goes to the next row whole.
+    fn place(e: *Editor, s: []const u8, from: Pos, cols: usize) Pos {
+        var p = from;
         var i: usize = 0;
         while (i < s.len) {
-            if (s[i] == 0x1b) {
+            if (s[i] == 0x1b and s.ptr == e.prompt.ptr) {
                 i += sequence(s[i..]);
                 continue;
             }
             const d = pattern.decode(s[i..], e.utf8);
-            n += if (d.cp < ' ' or d.cp == 0x7F) 2 else if (d.cp >= 0x110000) 1 else width(d.cp);
             i += d.len;
+            const two = d.cp < ' ' or d.cp == 0x7F;
+            const w: usize = if (two or d.cp >= 0x110000 or (d.cp >= 0x80 and d.cp < 0xA0)) 1 else width(d.cp);
+            for (0..if (two) @as(usize, 2) else 1) |_| {
+                if (cols >= 2 and p.col + w > cols) p = .{ .row = p.row + 1 };
+                p.col += w;
+            }
         }
-        return n;
+        return p;
     }
 
     fn sequence(s: []const u8) usize {
@@ -541,23 +561,25 @@ pub const Editor = struct {
         const cols: usize = e.host.columns(e.host.ctx);
         e.out.clearRetainingCapacity();
         if (e.row > 0) try e.out.print(e.gpa, "\x1b[{d}A", .{e.row});
-        try e.out.appendSlice(e.gpa, "\r");
+        // Cleared first: a wide character that wraps leaves the cell at the margin alone.
+        try e.out.appendSlice(e.gpa, "\r\x1b[J");
         try e.out.appendSlice(e.gpa, e.prompt);
         try e.show(e.line.items);
-        const total = e.measure(e.prompt) + e.measure(e.line.items);
-        const here = e.measure(e.prompt) + e.measure(e.line.items[0..e.at]);
+        const start = e.place(e.prompt, .{}, cols);
+        var end = e.place(e.line.items, start, cols);
+        var here = e.place(e.line.items[0..e.at], start, cols);
         // At the margin the cursor hangs on the last column until something is written.
-        if (cols != 0 and total > 0 and total % cols == 0) try e.out.appendSlice(e.gpa, "\r\n");
-        try e.out.appendSlice(e.gpa, "\x1b[J");
-        if (here != total) {
-            const last = if (cols == 0) 0 else total / cols;
-            const row = if (cols == 0) 0 else here / cols;
-            const col = if (cols == 0) here else here % cols;
-            if (last > row) try e.out.print(e.gpa, "\x1b[{d}A", .{last - row});
-            try e.out.appendSlice(e.gpa, "\r");
-            if (col > 0) try e.out.print(e.gpa, "\x1b[{d}C", .{col});
+        if (cols != 0 and end.col == cols) {
+            try e.out.appendSlice(e.gpa, "\r\n");
+            end = .{ .row = end.row + 1 };
         }
-        e.row = if (cols == 0) 0 else here / cols;
+        if (cols != 0 and here.col == cols) here = .{ .row = here.row + 1 };
+        if (end.row > here.row) try e.out.print(e.gpa, "\x1b[{d}A", .{end.row - here.row});
+        if (end.row != here.row or end.col != here.col) {
+            try e.out.append(e.gpa, '\r');
+            if (here.col > 0) try e.out.print(e.gpa, "\x1b[{d}C", .{here.col});
+        }
+        e.row = here.row;
         e.host.write(e.host.ctx, e.out.items);
     }
 
