@@ -78,7 +78,9 @@ Live, by `tools/interop.py`, in unprivileged namespaces. Run on 25 Dec 2026 with
 They cover: IPv4 and IPv6 outside and inside, with and without PSK, either side initiating, packet
 sizes from 28 to 1420 bytes, 32 MiB of TCP each way with equal SHA-256, mismatched PSKs, roaming of
 either side, a spoofed inner source, and a clean exit.
-@SOAK@
+
+With `--soak`, against each of the three: 1000 pings over 200 seconds, across the rekey that
+came 120 to 121 seconds after the first handshake, and none lost.
 
 By `tools/config_compare.py`: 39 of 39 files are taken or refused as `wg setconf` does, with the
 same meaning; 7 that `wg` takes are refused on purpose; of 3000 generated addresses, zwg took the
@@ -88,7 +90,7 @@ Not anchored outside: the timer behaviour (tested on a simulated network against
 the whitepaper and wireguard-go) and being under load against a live peer (the cookie messages
 themselves are in the recorded sessions).
 
-Hostile input: every single-byte damage to each kind of message, and 3000 random or damaged
+Hostile input: a flipped bit in every byte of each kind of message, and 3000 random or damaged
 datagrams (200,000 in an optimised build), must change no session, move no endpoint and deliver
 nothing, after which the genuine messages must still work. Zig's fuzzer ran the datagram target
 121,129 times without a failure, reaching 1101 distinct paths.
