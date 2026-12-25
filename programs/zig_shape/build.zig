@@ -103,7 +103,7 @@ pub fn build(b: *std.Build) void {
     draw_mod.addImport("shape_vectors", shape_vectors);
     draw_mod.addImport("goldens", goldens);
     draw_mod.addOptions("build_options", opts);
-    const drawing = b.addTest(.{ .name = "drawing", .root_module = draw_mod, .use_llvm = true, .use_lld = true });
+    const drawing = b.addTest(.{ .name = "drawing", .root_module = draw_mod, .use_llvm = true, .use_lld = if (target.result.os.tag == .linux) true else null });
     const run_drawing = b.addRunArtifact(drawing);
     run_drawing.setCwd(b.path("."));
     if (update_goldens) run_drawing.has_side_effects = true;
