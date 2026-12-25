@@ -230,5 +230,293 @@
   "find": "            .follow_symlinks = false,\n",
   "replace": "",
   "suite": "std_storage_test"
+ },
+ {
+  "id": "pri-range",
+  "what": "a priority over 191 is accepted",
+  "file": "src/syslog.zig",
+  "find": "or n > 191)",
+  "replace": "or n > 999)",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "pri-zero",
+  "what": "a priority may start with 0",
+  "file": "src/syslog.zig",
+  "find": " or (i == 2 and s[1] == '0')",
+  "replace": "",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "5424-timestamp",
+  "what": "a bad timestamp is accepted",
+  "file": "src/syslog.zig",
+  "find": "_ = time.parse5424(t) catch return null;",
+  "replace": "_ = time.parse5424(t) catch 0;",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "5424-bracket",
+  "what": "an unescaped ']' in a value is accepted",
+  "file": "src/syslog.zig",
+  "find": "        ']' => return null,\n",
+  "replace": "",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "5424-bom",
+  "what": "the BOM stays in the text",
+  "file": "src/syslog.zig",
+  "find": "rest = rest[bom.len..];",
+  "replace": "rest = rest[0..];",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "5424-sd-name",
+  "what": "names in structured data may be longer than 32",
+  "file": "src/syslog.zig",
+  "find": "if (id == 0 or id > 32) return null;",
+  "replace": "if (id == 0) return null;",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "sd-escape",
+  "what": "a backslash before any character is removed",
+  "file": "src/syslog.zig",
+  "find": "    return c == '\"' or c == '\\\\' or c == ']';",
+  "replace": "    return c != 0;",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "bsd-host",
+  "what": "a hostname is taken for part of the text",
+  "file": "src/syslog.zig",
+  "find": "(bsdTag(rest[sp + 1 ..]) != null or isAddress(word))",
+  "replace": "isAddress(word)",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "bsd-address",
+  "what": "an address before a tagless message is not a hostname",
+  "file": "src/syslog.zig",
+  "find": "(bsdTag(rest[sp + 1 ..]) != null or isAddress(word))",
+  "replace": "bsdTag(rest[sp + 1 ..]) != null",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "time-offset",
+  "what": "the zone offset is added instead of subtracted",
+  "file": "src/time.zig",
+  "find": "    secs -= try c.offset();",
+  "replace": "    secs += try c.offset();",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "time-second-60",
+  "what": "a leap second is accepted",
+  "file": "src/time.zig",
+  "find": "if (s > 59) return error.InvalidTime; //",
+  "replace": "if (s > 60) return error.InvalidTime; //",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "time-civil",
+  "what": "centuries are not corrected",
+  "file": "src/time.zig",
+  "find": " - @divFloor(doe, 146096), 365)",
+  "replace": ", 365)",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "kmsg-escape",
+  "what": "kernel escapes are left in the text",
+  "file": "src/kmsg.zig",
+  "find": "s[i] == '\\\\' and s[i + 1] == 'x'",
+  "replace": "s[i] == 0 and s[i + 1] == 'x'",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "claims-kern",
+  "what": "a sender may use the kernel facility",
+  "file": "src/ingest.zig",
+  "find": "if (m.priority.facility == .kern) .user else m.priority.facility",
+  "replace": "m.priority.facility",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "claims-pid",
+  "what": "the sender's pid is stored as the attested one",
+  "file": "src/ingest.zig",
+  "find": "if (m.procid) |v| b.add(.claimed_pid, \"\", v);",
+  "replace": "if (m.procid) |v| b.addInt(.pid, std.fmt.parseInt(u32, v, 10) catch 0);",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "kmsg-source",
+  "what": "a record written by a process counts as the kernel",
+  "file": "src/ingest.zig",
+  "find": "if (r.priority.facility == .kern) .kernel else .kmsg",
+  "replace": ".kernel",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "kmsg-repeat",
+  "what": "kernel records are stored again after a restart",
+  "file": "src/ingest.zig",
+  "find": "            if (r.seq <= last) return;\n",
+  "replace": "            if (r.seq < last) return;\n",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "kmsg-gap",
+  "what": "overwritten kernel records are not mentioned",
+  "file": "src/ingest.zig",
+  "find": "if (r.seq > last + 1) in.note",
+  "replace": "if (r.seq < last) in.note",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "kmsg-time",
+  "what": "kernel records get the time they were read",
+  "file": "src/ingest.zig",
+  "find": "now.realtime -| age",
+  "replace": "now.realtime -| (age - age)",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "unit-removed",
+  "what": "a unit outlives its registration",
+  "file": "src/ingest.zig",
+  "find": "            in.unit_count -= 1;\n            in.units[i] = in.units[in.unit_count];\n",
+  "replace": "            _ = i;\n",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "line-limit",
+  "what": "a line is cut without saying so",
+  "file": "src/ingest.zig",
+  "find": "emit(ctx, s.buf[0..s.len], true);",
+  "replace": "emit(ctx, s.buf[0..s.len], false);",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "line-last",
+  "what": "an unfinished last line is lost",
+  "file": "src/ingest.zig",
+  "find": "if (s.len > 0) emit(ctx, s.buf[0..s.len], false);\n        s.len = 0;\n    }\n};",
+  "replace": "if (s.len > 0 and s.buf[0] != 'n') emit(ctx, s.buf[0..s.len], false);\n        s.len = 0;\n    }\n};",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "lost-uncounted",
+  "what": "entries that could not be written are not counted",
+  "file": "src/ingest.zig",
+  "find": "            in.lost += 1;\n            return;",
+  "replace": "            return;",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "limit-off",
+  "what": "the rate limit does nothing",
+  "file": "src/ratelimit.zig",
+  "find": "        if (s.level >= price) {\n            s.level -= price;",
+  "replace": "        if (s.level >= price) {\n            s.level -= 0;",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "limit-size",
+  "what": "size does not count towards the limit",
+  "file": "src/ratelimit.zig",
+  "find": "return @intCast(1 + bytes / 1024);",
+  "replace": "return @intCast(1 + bytes / (1 << 30));",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "limit-refill",
+  "what": "time under a thousandth of a unit is thrown away",
+  "file": "src/ratelimit.zig",
+  "find": "        if (gain == 0) return;\n        s.level = @intCast(@min(full, s.level + gain));\n",
+  "replace": "        s.level = @intCast(@min(full, s.level + gain));\n",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "limit-table",
+  "what": "senders beyond the table are not limited",
+  "file": "src/ratelimit.zig",
+  "find": "        return &l.overflow;\n",
+  "replace": "        l.overflow.level = @as(u64, l.options.burst) * milli;\n        return &l.overflow;\n",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "text-newline",
+  "what": "a newline is printed as it is",
+  "file": "src/render.zig",
+  "find": "        0...0x1f, '\\\\', 0x7f...0x9f => true,",
+  "replace": "        0...0x9, 0xb...0x1f, '\\\\', 0x7f...0x9f => true,",
+  "suite": "render_test"
+ },
+ {
+  "id": "text-backslash",
+  "what": "a backslash is not doubled",
+  "file": "src/render.zig",
+  "find": "        0...0x1f, '\\\\', 0x7f...0x9f => true,",
+  "replace": "        0...0x1f, 0x7f...0x9f => true,",
+  "suite": "render_test"
+ },
+ {
+  "id": "text-bidi",
+  "what": "text reordering characters are printed",
+  "file": "src/render.zig",
+  "find": "0x2028...0x202e, ",
+  "replace": "",
+  "suite": "render_test"
+ },
+ {
+  "id": "text-c1",
+  "what": "C1 control characters are printed",
+  "file": "src/render.zig",
+  "find": "0x7f...0x9f => true",
+  "replace": "0x7f => true",
+  "suite": "render_test"
+ },
+ {
+  "id": "filter-unit",
+  "what": "--unit matches a claimed name",
+  "file": "src/filter.zig",
+  "find": "if (f.unit) |u| if (!std.mem.eql(u8, u, v.get(.unit) orelse return false)) return false;",
+  "replace": "if (f.unit) |u| if (!std.mem.eql(u8, u, v.get(.unit) orelse v.get(.tag) orelse return false)) return false;",
+  "suite": "render_test"
+ },
+ {
+  "id": "bind-live",
+  "what": "a live socket is replaced",
+  "file": "src/linux.zig",
+  "find": " != .CONNREFUSED) return error.OtherDaemon;",
+  "replace": " == .BADF) return error.OtherDaemon;",
+  "suite": "linux_test"
+ },
+ {
+  "id": "bind-file",
+  "what": "a file in the way is removed",
+  "file": "src/linux.zig",
+  "find": "            if (st.mode & linux.S.IFMT != linux.S.IFSOCK) return error.NotASocket;\n",
+  "replace": "",
+  "suite": "linux_test"
+ },
+ {
+  "id": "no-passcred",
+  "what": "credentials are not asked for",
+  "file": "src/linux.zig",
+  "find": "        const on: u32 = 1;",
+  "replace": "        const on: u32 = 0;",
+  "suite": "linux_test"
+ },
+ {
+  "id": "receive-cut",
+  "what": "a cut datagram is not marked",
+  "file": "src/linux.zig",
+  "find": ".cut = msg.flags & linux.MSG.TRUNC != 0",
+  "replace": ".cut = false",
+  "suite": "linux_test"
  }
 ]

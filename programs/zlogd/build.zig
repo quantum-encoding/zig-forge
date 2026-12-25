@@ -39,6 +39,15 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(b.addExecutable(.{ .name = name, .root_module = m }));
     }
 
+    if (target.result.os.tag == .linux) {
+        const vm = b.addExecutable(.{ .name = "zlogd-vm-init", .root_module = b.createModule(.{
+            .root_source_file = b.path("src/vm_init.zig"),
+            .target = target,
+            .optimize = optimize,
+        }) });
+        b.step("vm-init", "PID 1 for tools/vm_test.py").dependOn(&b.addInstallArtifact(vm, .{}).step);
+    }
+
     const test_step = b.step("test", "Unit, vector, crash and fuzz tests; freestanding compile check");
     // One binary per file, so the slow ones run side by side. ReleaseSafe keeps every safety
     // check and makes the crash tests several times faster than Debug.
