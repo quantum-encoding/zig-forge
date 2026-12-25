@@ -6,7 +6,9 @@ described in [EVENT_TICKETS.md](EVENT_TICKETS.md).
 
 ## Data from older versions
 
-- Old shares and old pictures can still be read.
+- SLIP-39 words, pictures, and binary shares made since 19 October 2026 can still be read.
+- Binary shares made before then are refused as an old format. Recover the secret with the
+  version that made them, and split it again.
 - In old pictures the password was protected weakly: whoever had the picture could try
   tens of thousands of passwords a second. Hide such data again, in a new picture and with
   a new password. Copies of the old picture stay as weak as they were.

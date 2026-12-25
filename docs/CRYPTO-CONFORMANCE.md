@@ -18,7 +18,8 @@ is the separate constant-time (KyberSlash) guard.
 
 Status at the head of `m5/C231F69B` (2026-10-10, Apple M-series, Zig 0.16.0):
 **simd_crypto_ffi 417/417, zig-quantum-encryption 301/301, zsss 91/91, ct-check OK, corpora
-reproduce.**
+reproduce.** zsss has changed since: on 2026-12-25, with the forge's Zig 0.17.0, its `zig build test`
+passes on an Apple M-series Mac and its tests on x86_64 Linux. The other two were not run again for that.
 
 ## What is in scope
 
@@ -78,6 +79,10 @@ them, in `src/conformance.zig` (`zig build test`, or `zig build conformance` for
 |---|---|---|
 | SLIP-0039 generate / combine | Trezor `python-shamir-mnemonic` `vectors.json`, all 45 incl. the negative ones, plus the BIP-32 master xprv of each (`src/slip39_vectors_test.zig`, pre-existing) | **PASS** |
 | Plain Shamir split/combine `zsss_split` / `zsss_combine` (share format v2: random set id, SLIP-39-style HMAC digest shared with the secret, CRC per share) | no standard defines this format; `gnu_parity_test.zig` combines shares of the documented v2 payload made by an independent FIPS-197-anchored evaluator; property tests for below-threshold secrecy, wrong-set mixes, digest and extra-share checks, v1 refusal | **N/A (no external anchor for the format)** |
+| Data hidden in a picture with a password, format version 2, `zsss_stego_embed` / `zsss_stego_extract`: Argon2id (64 MiB, 3 passes, 1 lane) of the password, salted with SHA-256 of the picture's upper bits; HKDF-Expand-SHA256 for a key and an order per layer; ChaCha20 drives the shuffle; AES-256-GCM. The text at the top of `src/stego.zig` defines it | no standard defines this format; `tests/stego_v2.py` implements it from that text on Python's `cryptography` (OpenSSL's primitives): its values for the Argon2id root, a key and two orders are in `src/stego.zig`'s tests, and `tests/run_tests.sh` has each read what the other wrote. Every hidden bit changed one at a time is noticed | **N/A (no external anchor for the format)**; agrees with the independent implementation |
+| Pictures of format version 1 with a password: read, never written | pictures made by the earlier release on 64-bit and 32-bit (`src/testdata/v1-*.png`) open | n/a |
+| Ticket signatures `zsss_ticket_issue` / `zsss_ticket_verify`: Ed25519 over the ticket's text | std `Ed25519`; one ticket signed by OpenSSL through `cryptography` verifies, and zsss writes the same bytes from the same seed (`src/gnu_parity_test.zig`); no single changed bit of a ticket verifies | **PASS** (signature); the text format is not a standard |
+| Organizer's key file: AES-256-GCM of the seed under Argon2id of a password | round trip, wrong password and changed public key only | **N/A (no external anchor)** |
 
 ## Findings and fixes
 
@@ -168,7 +173,8 @@ per run):
 | BIP-0032 vector 5, bech32 decoding, BIP-0350 invalid addresses | no deserialiser or decoder in the C ABI (walletcore decodes in Rust) | — |
 | ECDSA verification | not exported; `std` verify refuses a zero digest (noted; the test uses a textbook verifier) | — |
 | HKDF-SHA3-256 published vectors | none exist; covered by ACVP HMAC-SHA3-256 + Rust `hkdf` differential | — |
-| Plain `zsss_split` format | not a standard | — |
+| Plain `zsss_split`, picture, ticket and key file formats | not standards | — |
+| zsss on Windows | compiled, never run | run its tests on a Windows machine |
 | `rng.zig` / `quantum_*` randomness | not KAT-testable; ML-DSA hedged signing now takes injected `rnd` for tests | — |
 | RustCrypto `ml-kem` / `ml-dsa` as a third ML-KEM/ML-DSA reference | std's independent implementation plus full ACVP was judged enough | add to `tools/crypto-refgen` |
 
