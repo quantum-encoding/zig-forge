@@ -1,0 +1,196 @@
+//! Damages SVG files and draws them, with every safety check on. One input in eight is made up
+//! instead: long chains of references, long attributes, long selectors, and many of each.
+//!
+//! usage: fuzz SECONDS SEED DIRECTORY...
+//!
+//! Prints the seed of each failure and the slowest drawing. Checked besides safety: memory is
+//! given back, colour never passes alpha, and the work limit bounds the time.
+
+const std = @import("std");
+const svg = @import("zig_svg");
+const zr = @import("zraster");
+
+const words = [_][]const u8{
+    "1e999",                   "-1e30",                      "1e-30",                "0",                  "-0",               "NaN",                   "999999999",        "100%",                   "1em",                                         "none",       "inherit",                               "url(#a)",   "url(#b)",             "#a",     "#b",       "currentColor",   "context-fill",
+    "<g>",                     "</g>",                       "<use href=\"#a\"/>",   "<use href=\"#b\"/>", "<mask id=\"a\">",  "<clipPath id=\"b\">",   "</mask>",          "</clipPath>",            "<pattern id=\"a\" width=\"1\" height=\"1\">", "</pattern>", "<symbol id=\"a\" viewBox=\"0 0 1 1\">", "</symbol>", "<svg width=\"1e9\">", "</svg>", "id=\"a\"", "id=\"b\"",       "transform=\"scale(1e9)\"",
+    "transform=\"rotate(1)\"", "stroke-dasharray=\"0.001\"", "stroke-width=\"1e9\"", "opacity=\"0.5\"",    "mask=\"url(#a)\"", "clip-path=\"url(#b)\"", "fill=\"url(#a)\"", "marker-mid=\"url(#a)\"", "style=\"",                                    "&#x10ffff;", "&amp;",                                 "<![CDATA[", "]]>",                 "<!--",   "-->",      "a9 9 0 1 1 9 9", "M0 0",
+    "Z",                       "q",                          "T",                    "C",
+};
+
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    const keep = init.arena.allocator();
+    const argv = try init.minimal.args.toSlice(keep);
+    if (argv.len < 4) return error.Usage;
+    const seconds = try std.fmt.parseInt(i64, argv[1], 10);
+    const seed = try std.fmt.parseInt(u64, argv[2], 10);
+    var files: std.ArrayList([]const u8) = .empty;
+    for (argv[3..]) |path| {
+        var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
+        defer dir.close(io);
+        var walker = try dir.walk(keep);
+        while (try walker.next(io)) |e| {
+            if (e.kind == .file and std.mem.endsWith(u8, e.path, ".svg")) try files.append(keep, try dir.readFileAlloc(io, e.path, keep, .limited(1 << 20)));
+        }
+    }
+    const from = std.Io.Clock.awake.now(io);
+    var count: u64 = 0;
+    var drawn: u64 = 0;
+    var parsed: u64 = 0;
+    var slowest: i96 = 0;
+    var slowest_seed: u64 = 0;
+    while (from.untilNow(io, .awake).nanoseconds < @as(i96, seconds) * std.time.ns_per_s) : (count += 1) {
+        const s = seed *% 1_000_003 +% count;
+        var prng: std.Random.DefaultPrng = .init(s);
+        const r = prng.random();
+        // Printed first, so that a crash names its input.
+        if (argv.len == 4 and std.mem.eql(u8, argv[1], "0")) std.debug.print("{d}\n", .{s});
+        var arena: std.heap.ArenaAllocator = .init(init.gpa);
+        defer arena.deinit();
+        const long = r.uintLessThan(u8, 8) == 0;
+        const source = if (long) try lengthy(arena.allocator(), r) else try damage(arena.allocator(), r, files.items);
+        last = s;
+        const start = std.Io.Clock.awake.now(io);
+        const got = try one(init.gpa, r, source);
+        parsed += @intFromBool(got != .refused);
+        drawn += @intFromBool(got == .drawn);
+        const took = start.untilNow(io, .awake).nanoseconds;
+        // The limits below are 0.15 s of work; what takes longer than this was not paid for.
+        if (took > 3 * std.time.ns_per_s) {
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = "unpaid.svg", .data = source });
+            @panic("much slower than the work allowed");
+        }
+        if (took > slowest) {
+            slowest = took;
+            slowest_seed = s;
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena.allocator(), "slowest-{d}.svg", .{seed}), .data = source });
+        }
+    }
+    std.debug.print("seed {d}: {d} inputs, {d} read, {d} drawn, slowest {d} ms ({d})\n", .{ seed, count, parsed, drawn, @divTrunc(slowest, 1_000_000), slowest_seed });
+}
+
+var last: u64 = 0;
+
+pub const panic = std.debug.FullPanic(struct {
+    fn f(message: []const u8, address: ?usize) noreturn {
+        std.debug.print("input {d}\n", .{last});
+        std.debug.defaultPanic(message, address);
+    }
+}.f);
+
+fn damage(a: std.mem.Allocator, r: std.Random, files: []const []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, files[r.uintLessThan(usize, files.len)]);
+    for (0..r.intRangeAtMost(usize, 1, 6)) |_| {
+        if (out.items.len == 0) break;
+        const at = r.uintLessThan(usize, out.items.len);
+        const len = @min(out.items.len - at, r.uintLessThan(usize, 60));
+        switch (r.uintLessThan(u8, 8)) {
+            0 => out.items[at] = r.int(u8),
+            1 => try out.insertSlice(a, at, words[r.uintLessThan(usize, words.len)]),
+            // A value, whole.
+            2, 3, 4 => {
+                const open = std.mem.indexOfScalarPos(u8, out.items, at, '"') orelse continue;
+                const close = std.mem.indexOfScalarPos(u8, out.items, open + 1, '"') orelse continue;
+                try out.replaceRange(a, open + 1, close - open - 1, words[r.uintLessThan(usize, 17)]);
+            },
+            5 => try out.replaceRange(a, at, len, ""),
+            6 => {
+                // A line of another file, or of this one.
+                const other = files[r.uintLessThan(usize, files.len)];
+                var lines = std.mem.splitScalar(u8, other, '\n');
+                var pick = r.uintLessThan(usize, 20);
+                while (lines.next()) |l| {
+                    if (pick == 0) {
+                        const here = std.mem.indexOfScalarPos(u8, out.items, at, '\n') orelse break;
+                        try out.insertSlice(a, here, l);
+                        break;
+                    }
+                    pick -= 1;
+                }
+            },
+            else => {
+                // A number, digit by digit.
+                const digit = std.mem.indexOfAnyPos(u8, out.items, at, "0123456789") orelse continue;
+                out.items[digit] = "0123456789.-e%"[r.uintLessThan(usize, 14)];
+            },
+        }
+    }
+    return out.items;
+}
+
+/// Up to about 300 KB. What grows with the product of two lengths takes far too long at this size.
+fn lengthy(a: std.mem.Allocator, r: std.Random) ![]u8 {
+    const ways = [_][]const u8{ "href", "clip-path", "mask", "fill", "stroke", "marker-mid", "marker-start", "style" };
+    const tags = [_][]const u8{ "g", "use", "clipPath", "mask", "pattern", "marker", "symbol", "linearGradient", "radialGradient", "svg", "switch", "path", "rect", "stop", "q", "image" };
+    const names = [_][]const u8{ "transform", "gradientTransform", "patternTransform", "class", "systemLanguage", "requiredFeatures", "d", "points", "stroke-dasharray", "fill", "href", "viewBox", "orient", "font-size", "style", "clip-path", "transform-origin", "preserveAspectRatio", "x", "q" };
+    const bits = [_][]const u8{ "scale(1)", "a ", " ", "fill:red;", "1 ", "M0 0C9 0 0 9 9 9", "url(#a)", "de,", "a", "none ", "h1" };
+    const joints = [_][]const u8{ "+", "~", " ", ">", ",", "" };
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='60'>");
+    if (r.boolean()) {
+        try out.appendSlice(a, "<style>");
+        const parts = [_][]const u8{ "*", ".a", ".z", "g", "path", "[q]", "[q*=ab]", "[class~=z]", ":first-child", "#c1", "q" };
+        const part = parts[r.uintLessThan(usize, parts.len)];
+        const joint = joints[r.uintLessThan(usize, joints.len)];
+        for (0..length(r)) |_| {
+            try out.appendSlice(a, part);
+            // Rules, or one long selector.
+            try out.appendSlice(a, if (joint.len == 0) "{fill:red}" else joint);
+        }
+        try out.appendSlice(a, "g{font:normal 9px x;opacity:inherit}</style>");
+    }
+    for (0..r.intRangeAtMost(usize, 1, 3)) |_| {
+        const tag = tags[r.uintLessThan(usize, tags.len)];
+        const way = ways[r.uintLessThan(usize, ways.len)];
+        const linked = std.mem.eql(u8, way, "href");
+        const inner = r.boolean();
+        const count = length(r);
+        for (0..count) |i| {
+            try out.print(a, "<{s} id='c{d}' width='9' height='9' ", .{ tag, i });
+            const next = if (r.uintLessThan(u8, 50) == 0) r.uintLessThan(usize, count) else i + 1;
+            if (inner) try out.print(a, "><path d='M0 0h9v9' ", .{});
+            if (linked and inner) try out.print(a, "/><use href='#c{d}'/></{s}>", .{ next, tag }) else {
+                try if (linked) out.print(a, "href='#c{d}'/>", .{next}) else out.print(a, "{s}='url(#c{d})'/>", .{ way, next });
+                if (inner) try out.print(a, "</{s}>", .{tag});
+            }
+        }
+    }
+    // One element with long attributes, shown many times.
+    try out.print(a, "<{s} id='p' ", .{tags[r.uintLessThan(usize, tags.len)]});
+    const from = out.items.len;
+    try out.print(a, "{s}='", .{names[r.uintLessThan(usize, names.len)]});
+    const bit = bits[r.uintLessThan(usize, bits.len)];
+    for (0..length(r)) |_| try out.appendSlice(a, bit);
+    try out.appendSlice(a, "'/>");
+    if (r.boolean()) try out.print(a, "<g {s}", .{try a.dupe(u8, out.items[from .. out.items.len - 2])}) else try out.appendSlice(a, "<g>");
+    if (std.mem.endsWith(u8, out.items, "'")) try out.appendSlice(a, ">");
+    const all = [_][]const u8{ "<use href='#p'/>", "<rect width='9' height='9' fill='url(#p)'/>", "<path d='M0 0h9v9' clip-path='url(#p)'/>", "<path d='M0 0h9v9' mask='url(#c0)'/>", "<rect width='9' height='9' stroke='url(#c0)'/>", "<path d='M0 0h1h1h1h1' marker-mid='url(#p)'/>", "<q/>x", "<use href='#c0'/>" };
+    const shown = all[r.uintLessThan(usize, all.len)];
+    for (0..length(r)) |_| try out.appendSlice(a, shown);
+    try out.appendSlice(a, "</g></svg>");
+    return out.items;
+}
+
+fn length(r: std.Random) usize {
+    return @as(usize, 1) << r.uintLessThan(u4, 13);
+}
+
+const Outcome = enum { refused, stopped, drawn };
+
+fn one(gpa: std.mem.Allocator, r: std.Random, source: []const u8) !Outcome {
+    // Now and then memory runs out.
+    var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = if (r.uintLessThan(u8, 8) == 0) r.uintLessThan(usize, 200) else std.math.maxInt(usize) });
+    const a = failing.allocator();
+    defer if (failing.allocated_bytes != failing.freed_bytes) @panic("memory not given back");
+    var s = svg.Svg.parse(a, source, .{ .max_work = 50_000_000 }) catch return .refused;
+    defer s.deinit(a);
+    var pixels: [96 * 64]u32 = @splat(0);
+    const surface = try svg.Surface.fromSlice(&pixels, 96, 64, 96);
+    s.draw(a, surface, .{ .max_work = 100_000_000, .max_memory = 32 << 20 }) catch return .stopped;
+    for (pixels) |p| {
+        const most = zr.color.alpha(p);
+        if (zr.color.red(p) > most or zr.color.green(p) > most or zr.color.blue(p) > most) @panic("colour passes alpha");
+    }
+    return .drawn;
+}

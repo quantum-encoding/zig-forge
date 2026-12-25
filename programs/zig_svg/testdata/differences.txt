@@ -1,0 +1,77 @@
+# resvg tests where more than 90 of the 300 x 300 pixels differ, and why that is accepted.
+# Read by tools/resvg-suite.zig, which fails on a difference that is not listed and on a listed
+# one that is gone.
+
+# The test's own text calls this undefined: loops may be broken at any point
+masking/mask/recursive-on-child
+masking/mask/recursive-on-inherited-marker
+masking/mask/recursive-on-self
+paint-servers/pattern/recursive-on-child
+painting/marker/recursive-5
+painting/marker/recursive-via-mask
+painting/marker/recursive-via-pattern
+
+# A pattern moved by part of a pixel: nearest here, smoothed there
+paint-servers/pattern/transform-and-patternTransform
+painting/context/with-pattern-in-use
+
+# Bounding box of turned content: tight here, box of a box there
+painting/context/with-pattern-objectBoundingBox-in-use
+
+# SVG 1.1 allows icc-color() after a colour; resvg refuses the value
+painting/fill/icc-color
+painting/fill/valid-FuncIRI-with-a-fallback-ICC-color
+
+# CSS Color 4 allows numbers and percentages together; resvg refuses the value
+painting/fill/rgba-0-127-0-50percent
+painting/fill/rgba-0-50percent-0-0.5
+
+# Units of CSS Values that resvg does not have
+shapes/rect/q-values
+shapes/rect/rem-values
+
+# SVG 2 13.7.3 puts a marker on the point of a closepath; resvg does not
+painting/marker/target-with-subpaths-2
+
+# Curves have fewer pieces in resvg, so its dashes drift; ours are tested against the arc length
+painting/stroke-dasharray/comma-ws-separator
+painting/stroke-dasharray/em-units
+painting/stroke-dasharray/even-count
+painting/stroke-dasharray/mm-units
+painting/stroke-dasharray/odd-count
+painting/stroke-dasharray/on-a-circle
+painting/stroke-dasharray/ws-separator
+painting/stroke-dashoffset/default
+painting/stroke-dashoffset/em-units
+painting/stroke-dashoffset/mm-units
+painting/stroke-dashoffset/negative-value
+painting/stroke-dashoffset/percent-units
+painting/stroke-dashoffset/px-units
+
+# Curves have fewer pieces in resvg
+painting/marker/on-ArcTo
+shapes/path/M-C
+shapes/path/invalid-transform
+
+# SVG 2 lets a symbol have a transform; the test follows SVG 1.1
+structure/symbol/with-transform
+
+# Entities declared in the document are refused
+structure/svg/attribute-value-via-ENTITY-reference
+structure/svg/elements-via-ENTITY-reference-1
+structure/svg/elements-via-ENTITY-reference-2
+structure/svg/elements-via-ENTITY-reference-3
+
+# resvg does not run this test; no size above zero is an error here
+structure/svg/negative-size
+structure/svg/zero-size
+
+# resvg does not run this test
+structure/svg/no-size
+structure/svg/not-UTF-8-encoding
+
+# Names a file, which is never read
+structure/image/recursive-2
+
+# An SVG picture is drawn at the final size here, and without a clip at its edge there
+structure/image/external-svg-with-transform

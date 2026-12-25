@@ -1,0 +1,11 @@
+.{
+    .name = .zig_svg,
+    .version = "0.1.0",
+    .fingerprint = 0xbef746a2b5eb2537,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "testdata", "tools", "README.md", "MUTATIONS.md" },
+    .dependencies = .{
+        .zraster = .{ .path = "../zraster" },
+        .zig_image = .{ .path = "../zig_image" },
+    },
+}
