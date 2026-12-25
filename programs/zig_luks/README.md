@@ -114,7 +114,7 @@ Error messages and `dump` never contain key material.
 ## Tests
 
 ```sh
-zig build test                                       # 43 tests: vectors, cryptsetup volumes, hostile headers, power cuts
+zig build test                                       # 44 tests: vectors, cryptsetup volumes, hostile headers, power cuts
 zig build fuzz --fuzz=300K                           # coverage-guided, on the metadata parser
 tools/interop.sh <empty dir> zig-out/bin/zluks       # both directions against the installed cryptsetup
 tools/cryptsetup_corpus.sh <empty dir> <zig>         # verdicts on cryptsetup's own malformed headers
@@ -125,7 +125,7 @@ Results on 25 Dec 2026, x86_64 Linux, the forge's patched Zig 0.17.0, cryptsetup
 
 | check | result |
 |---|---|
-| `zig build test` | 43 of 43 |
+| `zig build test` | 44 of 44, one of them the empty root block |
 | XTS vectors in it | 264: 240 NIST CAVP, 24 from OpenSSL's IEEE 1619 list |
 | Argon2 vectors in it | 2 from RFC 9106; the reference implementation's: 4 in Debug, 14 in release modes |
 | PBKDF2 vectors in it | 4: RFC 7914 (SHA-256) and RFC 6070 (SHA-1) |
