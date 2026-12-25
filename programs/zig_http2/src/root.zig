@@ -2,3 +2,12 @@
 
 pub const huffman = @import("huffman");
 pub const hpack = @import("hpack.zig");
+pub const frame = @import("frame.zig");
+pub const fields = @import("fields.zig");
+pub const connection = @import("connection.zig");
+pub const Connection = connection.Connection;
+pub const Config = connection.Config;
+pub const Event = connection.Event;
+pub const Clock = connection.Clock;
+pub const Field = hpack.Field;
+pub const ErrorCode = frame.ErrorCode;

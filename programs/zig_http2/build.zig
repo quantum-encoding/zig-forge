@@ -22,15 +22,13 @@ pub fn build(b: *std.Build) void {
     http2.addImport("huffman", huffman);
 
     const test_step = b.step("test", "Vectors, protocol, property and fuzz-corpus tests; freestanding compile check");
-    const tests_mod = b.createModule(.{
-        .root_source_file = b.path("src/tests.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    tests_mod.addImport("http2", http2);
-    tests_mod.addImport("huffman", huffman);
-    const tests = b.addTest(.{ .root_module = tests_mod });
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    // Two binaries, so that the long property tests run beside the rest.
+    for ([_][]const u8{ "src/tests.zig", "src/property_test.zig" }) |root| {
+        const m = b.createModule(.{ .root_source_file = b.path(root), .target = target, .optimize = optimize });
+        m.addImport("http2", http2);
+        m.addImport("huffman", huffman);
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    }
 
     const suite = b.addExecutable(.{ .name = "hpack-suite", .root_module = b.createModule(.{
         .root_source_file = b.path("src/hpack_suite.zig"),

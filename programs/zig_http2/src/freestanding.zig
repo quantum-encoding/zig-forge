@@ -11,4 +11,13 @@ comptime {
     _ = &http2.hpack.Encoder.init;
     _ = &http2.hpack.Encoder.encode;
     _ = &http2.hpack.Encoder.setLimit;
+
+    _ = &http2.Connection.init;
+    _ = &http2.Connection.receive;
+    _ = &http2.Connection.open;
+    _ = &http2.Connection.respond;
+    _ = &http2.Connection.sendData;
+    _ = &http2.Connection.sendTrailers;
+    _ = &http2.Connection.release;
+    _ = &http2.Connection.shutdown;
 }

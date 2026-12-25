@@ -1,0 +1,517 @@
+{
+ "source": "https://github.com/http2jp/http2-frame-test-case",
+ "commit": "5c67db0d4d68e1fb7d3a241d6e01fc04d981f465",
+ "cases": [
+  {
+   "file": "continuation/header.json",
+   "sha256": "e82e9fdee65a0f379f7e19fa397c0c5e01fd6b4ba1ea209bfcd442cac4d8ca53",
+   "case": {
+    "error": null,
+    "wire": "00000D090000000032746869732069732064756D6D79",
+    "frame": {
+     "length": 13,
+     "frame_payload": {
+      "header_block_fragment": "this is dummy"
+     },
+     "flags": 0,
+     "stream_identifier": 50,
+     "type": 9
+    },
+    "description": "normal continuation frame without header block fragment"
+   }
+  },
+  {
+   "file": "continuation/normal.json",
+   "sha256": "2512b953c20da592dbfce241322a652303f353ff03b544e352a918621436ba45",
+   "case": {
+    "error": null,
+    "wire": "000000090000000032",
+    "frame": {
+     "length": 0,
+     "frame_payload": {
+      "header_block_fragment": ""
+     },
+     "flags": 0,
+     "stream_identifier": 50,
+     "type": 9
+    },
+    "description": "normal continuation frame without header block fragment"
+   }
+  },
+  {
+   "file": "data/normal.json",
+   "sha256": "bb650a583303a1669a1223e4996792707af12e6090fa6f56a44a423361001517",
+   "case": {
+    "error": null,
+    "wire": "0000140008000000020648656C6C6F2C20776F726C6421486F77647921",
+    "frame": {
+     "length": 20,
+     "frame_payload": {
+      "data": "Hello, world!",
+      "padding_length": 6,
+      "padding": "Howdy!"
+     },
+     "flags": 8,
+     "stream_identifier": 2,
+     "type": 0
+    },
+    "description": "normal data frame"
+   }
+  },
+  {
+   "file": "error/data-frame-padding.json",
+   "sha256": "264fe954f86fad859061240449778bb5f153ca88933531902beeba7fb74b3afc",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "00000400080000000104AAAAAA",
+    "frame": null,
+    "description": "data frame with invalid amount of padding"
+   }
+  },
+  {
+   "file": "error/data-frame-size.json",
+   "sha256": "77a5556254868834eb8be29ade65cfb63be1042a9c20d9c575e47d427505b569",
+   "case": {
+    "error": [
+     6
+    ],
+    "wire": "0080000008000000020648656C6C6F2C20776F726C6421686F77647921",
+    "frame": null,
+    "description": "data frame with frame size error"
+   }
+  },
+  {
+   "file": "error/data-frame-stream.json",
+   "sha256": "b7cb8ce4d89073550ca6d89e66975721d6e6c09977c798717f0377f182fb7eff",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "000001000000000000AA",
+    "frame": null,
+    "description": "data frame with invalid stream identifier"
+   }
+  },
+  {
+   "file": "error/goaway-frame-size.json",
+   "sha256": "665d33184bd603fddf45527ebf73dd49ac3bb3fb865acccde16824a02d569aa8",
+   "case": {
+    "error": [
+     6
+    ],
+    "wire": "00000407000000000000000002",
+    "frame": null,
+    "description": "goaway frame of an invalid length"
+   }
+  },
+  {
+   "file": "error/goaway-frame-stream.json",
+   "sha256": "799dccb6b823bbeca6aaa77e880bd734ad4a9990b56ee680dc37bc61fb5a351f",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "0000080700000000010000000200000003",
+    "frame": null,
+    "description": "goaway frame with invalid stream identifier"
+   }
+  },
+  {
+   "file": "error/headers-frame-padding.json",
+   "sha256": "84369ddd7a57e57bcbcb5f619827ca4916b80fb35c8e894b2cc488691a68b0af",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "00000401080000000104AAAAAA",
+    "frame": null,
+    "description": "headers frame with invalid amount of padding"
+   }
+  },
+  {
+   "file": "error/headers-frame-stream.json",
+   "sha256": "5a779b6e0949168800ae6c7b27ff83699ae69fbe8c8fc25c83356b5951513c5f",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "000001010000000000AA",
+    "frame": null,
+    "description": "headers frame with invalid stream identifier"
+   }
+  },
+  {
+   "file": "error/ping-frame-size.json",
+   "sha256": "cf715ca4bc367c9db7dbb8b3394deb31d0f334f989ae23b38788400102bb9c13",
+   "case": {
+    "error": [
+     6
+    ],
+    "wire": "000004060000000000AAAAAAAA",
+    "frame": null,
+    "description": "ping frame of an invalid length"
+   }
+  },
+  {
+   "file": "error/ping-frame-stream.json",
+   "sha256": "be3309cf6d4212e232976636a9d0490e7d0ad9866d58a2512b84fe18288d2375",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "000008060100000001AAAAAAAAAAAAAAAA",
+    "frame": null,
+    "description": "ping frame with invalid stream identifier"
+   }
+  },
+  {
+   "file": "error/priority-frame-size.json",
+   "sha256": "a759e64c93abc380655aec24125b7579fe025dab746bb22e21723f2a13c0c8a5",
+   "case": {
+    "error": [
+     6
+    ],
+    "wire": "00000802000000000280000001FFAAAAAA",
+    "frame": null,
+    "description": "priority frame of an invalid length"
+   }
+  },
+  {
+   "file": "error/priority-frame-stream.json",
+   "sha256": "70626b4b09ec9eac1937c226663cfb98fe760eebb2356427cccf538e0223ccca",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "000005020000000000AAAAAAAABB",
+    "frame": null,
+    "description": "priority frame with invalid stream identifier"
+   }
+  },
+  {
+   "file": "error/push_promise-frame-padding.json",
+   "sha256": "5c2de15ece183bc9a0a359d11ce3b8eb65b13414f51ea7c0b28ed363f3201322",
+   "case": {
+    "error": [
+     1,
+     6
+    ],
+    "wire": "00000405080000000104AAAAAA",
+    "frame": null,
+    "description": "push_promise frame with invalid amount of padding"
+   }
+  },
+  {
+   "file": "error/push_promise-frame-promised_stream-odd.json",
+   "sha256": "61dca9e1335ca2cc65e8e4727e322696ac888db6ade9714fafb9420e41a0e339",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "00000405000000000100000001",
+    "frame": null,
+    "description": "push_promise frame with invalid (odd-numbered) promised stream identifier"
+   }
+  },
+  {
+   "file": "error/push_promise-frame-promised_stream-zero.json",
+   "sha256": "f01818f4a80f2b0f48049e47f195d98a10342f19a689d6d3ecea9916a4cf0dff",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "00000405000000000100000000",
+    "frame": null,
+    "description": "push_promise frame with invalid (zero) promised stream identifier"
+   }
+  },
+  {
+   "file": "error/push_promise-frame-stream.json",
+   "sha256": "ff36b9a3072e07be7ffd9cf3f97c66b994ad1b11c363d2d3be29f82e2035ded5",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "00000405000000000077777777",
+    "frame": null,
+    "description": "push_promise frame with invalid stream identifier"
+   }
+  },
+  {
+   "file": "error/rst_stream-frame-size.json",
+   "sha256": "e0faceb0ba02001cfdfa99886d703799dcd5e3c631748e4c14a43581677cfffe",
+   "case": {
+    "error": [
+     6
+    ],
+    "wire": "000008030000000002AAAAAAAABBBBBBBB",
+    "frame": null,
+    "description": "rst_stream frame of an invalid length"
+   }
+  },
+  {
+   "file": "error/rst_stream-frame-stream.json",
+   "sha256": "49ef9c25feae430f03a5e6f65f73bd3f55dc9747f97e67b0dd74bbed4aa223b2",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "000004030000000000AAAAAAAA",
+    "frame": null,
+    "description": "rst_stream frame with invalid stream identifier"
+   }
+  },
+  {
+   "file": "error/settings-frame-ack-size.json",
+   "sha256": "37a2ad669fd54b2da7df66b245297fe27e66fc6d73d0fdc4b62c3b7c2e8dbecf",
+   "case": {
+    "error": [
+     6
+    ],
+    "wire": "000006040100000000AAAABBBBBBBB",
+    "frame": null,
+    "description": "settings ack frame of an invalid length"
+   }
+  },
+  {
+   "file": "error/settings-frame-size.json",
+   "sha256": "35b2b568362765aa21ad24db0871bd086f8935aff055989a0fd4f65932ed94a5",
+   "case": {
+    "error": [
+     6
+    ],
+    "wire": "000008040000000000AAAABBBBBBBBCCCC",
+    "frame": null,
+    "description": "settings frame of an invalid length"
+   }
+  },
+  {
+   "file": "error/settings-frame-stream.json",
+   "sha256": "618dc2b3b96e01f93cfcb3fc256ca6aa3997898591fe17c76f7ef25d5d1bdf55",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "000006040000000001AAAABBBBBBBB",
+    "frame": null,
+    "description": "settings frame with invalid stream identifier"
+   }
+  },
+  {
+   "file": "error/window_update-frame-increment.json",
+   "sha256": "acecbdca9c17253800aae162e73481c07115d275f74131cfa69a65052fc7c62c",
+   "case": {
+    "error": [
+     1
+    ],
+    "wire": "00000408000000000100000000",
+    "frame": null,
+    "description": "window_update frame with invalid window size increment"
+   }
+  },
+  {
+   "file": "error/window_update-frame-size.json",
+   "sha256": "9b996c41ba1ecea7d5443df062b79eb9db2b21c0f67aefeec7584393b5f9c785",
+   "case": {
+    "error": [
+     6
+    ],
+    "wire": "0000020800000000015566",
+    "frame": null,
+    "description": "window_update frame of an invalid length"
+   }
+  },
+  {
+   "file": "goaway/normal.json",
+   "sha256": "73e0b6bea877b9777570232694a7b854b9c8db2a8a3f88b1345324bdb0bfbead",
+   "case": {
+    "error": null,
+    "wire": "0000170700000000000000001E00000009687061636B2069732062726F6B656E",
+    "frame": {
+     "length": 23,
+     "frame_payload": {
+      "error_code": 9,
+      "additional_debug_data": "hpack is broken",
+      "last_stream_id": 30
+     },
+     "flags": 0,
+     "stream_identifier": 0,
+     "type": 7
+    },
+    "description": "normal goaway frame"
+   }
+  },
+  {
+   "file": "headers/normal.json",
+   "sha256": "b9d8b5b89cfbfeaac2f71379f9ad4f02aa1b6a5031baa9e7ee3c0566092c4ff0",
+   "case": {
+    "error": null,
+    "wire": "00000D010400000001746869732069732064756D6D79",
+    "frame": {
+     "length": 13,
+     "frame_payload": {
+      "stream_dependency": null,
+      "weight": null,
+      "header_block_fragment": "this is dummy",
+      "padding_length": null,
+      "exclusive": null,
+      "padding": null
+     },
+     "flags": 4,
+     "stream_identifier": 1,
+     "type": 1
+    },
+    "description": "normal headers frame"
+   }
+  },
+  {
+   "file": "headers/priority.json",
+   "sha256": "1bd837c0e66e3362a5518e791cb8cdbb7217e54cde0aab5f999e1656f2fa65eb",
+   "case": {
+    "error": null,
+    "wire": "000023012C00000003108000001409746869732069732064756D6D79546869732069732070616464696E672E",
+    "frame": {
+     "length": 35,
+     "frame_payload": {
+      "stream_dependency": 20,
+      "weight": 10,
+      "header_block_fragment": "this is dummy",
+      "padding_length": 16,
+      "exclusive": true,
+      "padding": "This is padding."
+     },
+     "flags": 44,
+     "stream_identifier": 3,
+     "type": 1
+    },
+    "description": "normal headers frame including priority"
+   }
+  },
+  {
+   "file": "ping/normal.json",
+   "sha256": "34b05c1c3af789b87099aa6ab954280558c70d5d799e29646b611e78f5c6b804",
+   "case": {
+    "error": null,
+    "wire": "0000080600000000006465616462656566",
+    "frame": {
+     "length": 8,
+     "frame_payload": {
+      "opaque_data": "deadbeef"
+     },
+     "flags": 0,
+     "stream_identifier": 0,
+     "type": 6
+    },
+    "description": "normal ping frame"
+   }
+  },
+  {
+   "file": "priority/normal.json",
+   "sha256": "6c006a7684b4e96d1dc70394f4333e237efe706035e3a993550beb751fd3d176",
+   "case": {
+    "error": null,
+    "wire": "0000050200000000090000000B07",
+    "frame": {
+     "length": 5,
+     "frame_payload": {
+      "stream_dependency": 11,
+      "weight": 8,
+      "exclusive": false,
+      "padding_length": null,
+      "padding": null
+     },
+     "flags": 0,
+     "stream_identifier": 9,
+     "type": 2
+    },
+    "description": "normal priority frame"
+   }
+  },
+  {
+   "file": "push_promise/normal.json",
+   "sha256": "76e0778bbafb90465dfa472e7160b61bc001f8c69d3f82e8b5e16280078a1faf",
+   "case": {
+    "error": null,
+    "wire": "000018050C0000000A060000000C746869732069732064756D6D79486F77647921",
+    "frame": {
+     "length": 24,
+     "frame_payload": {
+      "header_block_fragment": "this is dummy",
+      "padding_length": 6,
+      "promised_stream_id": 12,
+      "padding": "Howdy!"
+     },
+     "flags": 12,
+     "stream_identifier": 10,
+     "type": 5
+    },
+    "description": "normal push promise frame"
+   }
+  },
+  {
+   "file": "rst_stream/normal.json",
+   "sha256": "9e5491badcdac20c90330e40c2942cf1f7abf5e9e78233978f9b433aa244eae5",
+   "case": {
+    "error": null,
+    "wire": "00000403000000000500000008",
+    "frame": {
+     "length": 4,
+     "frame_payload": {
+      "error_code": 8
+     },
+     "flags": 0,
+     "stream_identifier": 5,
+     "type": 3
+    },
+    "description": "normal rst stream frame"
+   }
+  },
+  {
+   "file": "settings/normal.json",
+   "sha256": "ce31b25d8c276de6dd1d8850301ff6caff0f4886c4607f1d42af0e9f88d5c766",
+   "case": {
+    "error": null,
+    "wire": "00000C040000000000000100002000000300001388",
+    "frame": {
+     "length": 12,
+     "frame_payload": {
+      "settings": [
+       [
+        1,
+        8192
+       ],
+       [
+        3,
+        5000
+       ]
+      ]
+     },
+     "flags": 0,
+     "stream_identifier": 0,
+     "type": 4
+    },
+    "description": "normal rst stream frame"
+   }
+  },
+  {
+   "file": "window_update/normal.json",
+   "sha256": "0fb7ba1547631e6dfbd495b18123900a2fdb1dd428121d7d610c8e17069785e8",
+   "case": {
+    "error": null,
+    "wire": "000004080000000032000003E8",
+    "frame": {
+     "length": 4,
+     "frame_payload": {
+      "window_size_increment": 1000
+     },
+     "flags": 0,
+     "stream_identifier": 50,
+     "type": 8
+    },
+    "description": "normal window update frame"
+   }
+  }
+ ]
+}
