@@ -6,6 +6,11 @@ the bottom; this file foregrounds the v1.0-track polish work.
 
 ## Unreleased — v1.0 polish
 
+### Fixed
+
+- A login is sent only to the server it is for: a redirect to another scheme, host or
+  port is followed without it. A redirect from https to http is an error.
+
 ### Remote-tracking & daily-driver porcelain
 
 - **`zigit fetch [REMOTE]`** — new command. Default remote is

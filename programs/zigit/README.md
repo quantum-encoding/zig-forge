@@ -42,6 +42,7 @@ zig build               # produces zig-out/bin/zigit
 zig build test          # in-tree unit tests, ~5 s
 zig build parity        # byte-for-byte checks vs real `git` (needs system git)
 ./tests/parity.sh       # the same parity harness, invoked directly
+./tests/redirect_login.py zig-out/bin/zigit   # clone, fetch and push through redirects
 ```
 
 The parity suite includes a network-dependent clone test against

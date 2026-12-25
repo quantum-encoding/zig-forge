@@ -29,7 +29,7 @@
 //
 // Returned result lifetimes: every returned slice is owned by the
 // caller and freed via `Result.deinit`. Callers feed `authorization`
-// to `extra_headers` on the next HTTPS request.
+// to net/smart_http.zig, which sends it to that server only.
 
 const std = @import("std");
 const Io = std.Io;

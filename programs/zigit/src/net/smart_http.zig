@@ -73,33 +73,81 @@ pub fn freeRefs(allocator: std.mem.Allocator, refs: []Ref) void {
 /// Most bytes a reply may hold; a pack arrives in one.
 const max_reply = 4 * 1024 * 1024 * 1024;
 
+/// How many redirects one request follows.
+const max_redirects = 3;
+
 /// One GET, or POST of `payload`, whose reply must be a complete 200.
-/// Redirects are followed for a GET only, as `std.http.Client.fetch` does.
+///
+/// Redirects are followed for a GET only. The login goes to the server it is meant for and
+/// to no other: a redirect to another scheme, host or port is followed without it. One from
+/// https to http is an error, since what comes back could be anybody's.
 fn exchange(
     allocator: std.mem.Allocator,
     io: Io,
     url: []const u8,
     headers: []const std.http.Header,
+    authorization: ?[]const u8,
     payload: ?[]const u8,
 ) ![]u8 {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
     var client: std.http.Client = .{ .allocator = allocator, .io = io };
     defer client.deinit();
-    var req = try client.request(if (payload == null) .GET else .POST, try std.Uri.parse(url), .{
-        .redirect_behavior = if (payload == null) .init(3) else .unhandled,
-        .extra_headers = headers,
-    });
-    defer req.deinit();
-    if (payload) |bytes| {
-        req.transfer_encoding = .{ .content_length = bytes.len };
-        var body = try req.sendBodyUnflushed(&.{});
-        try body.writer.writeAll(bytes);
-        try body.end();
-        try req.connection.?.flush();
-    } else try req.sendBodiless();
-    var redirect_buffer: [8 * 1024]u8 = undefined;
-    var response = try req.receiveHead(&redirect_buffer);
-    if (response.head.status != .ok) return error.HttpError;
-    return zig_inflate.readHttpBody(allocator, &response, max_reply);
+    var uri = try std.Uri.parse(url);
+    // std.http.Client (0.17.0) takes `privileged_headers` and never sends them, so the login
+    // is one of the plain ones, for as long as it may go.
+    const with_login = try arena.alloc(std.http.Header, headers.len + 1);
+    @memcpy(with_login[0..headers.len], headers);
+    with_login[headers.len] = .{ .name = "Authorization", .value = authorization orelse "" };
+    var send: []const std.http.Header = if (authorization == null) headers else with_login;
+
+    var redirects: usize = 0;
+    while (true) : (redirects += 1) {
+        var req = try client.request(if (payload == null) .GET else .POST, uri, .{
+            .redirect_behavior = .unhandled,
+            .extra_headers = send,
+        });
+        defer req.deinit();
+        if (payload) |bytes| {
+            req.transfer_encoding = .{ .content_length = bytes.len };
+            var body = try req.sendBodyUnflushed(&.{});
+            try body.writer.writeAll(bytes);
+            try body.end();
+            try req.connection.?.flush();
+        } else try req.sendBodiless();
+        var response = try req.receiveHead(&.{});
+        if (response.head.status == .ok) return zig_inflate.readHttpBody(allocator, &response, max_reply);
+
+        const location = response.head.location orelse return error.HttpError;
+        if (payload != null or response.head.status.class() != .redirect) return error.HttpError;
+        if (redirects == max_redirects) return error.TooManyRedirects;
+        // The new address is worked out in `room`, whose start holds `location`, and points
+        // into it and into the old one.
+        var room = try arena.alloc(u8, location.len + url.len + 8 * 1024);
+        @memcpy(room[0..location.len], location);
+        const next = uri.resolveInPlace(location.len, &room) catch return error.InvalidRedirect;
+        if (isHttps(uri) and !isHttps(next)) return error.RedirectFromHttpsToHttp;
+        if (!sameServer(uri, next)) send = headers;
+        uri = next;
+    }
+}
+
+fn isHttps(uri: std.Uri) bool {
+    return std.ascii.eqlIgnoreCase(uri.scheme, "https");
+}
+
+/// Whether both addresses have the same scheme, host and port: a login for one is one for
+/// the other.
+fn sameServer(a: std.Uri, b: std.Uri) bool {
+    if (!std.ascii.eqlIgnoreCase(a.scheme, b.scheme)) return false;
+    const default: u16 = if (isHttps(a)) 443 else 80;
+    if ((a.port orelse default) != (b.port orelse default)) return false;
+    var buffers: [2][Io.net.HostName.max_len]u8 = undefined;
+    const x = (a.host orelse return false).toRaw(&buffers[0]) catch return false;
+    const y = (b.host orelse return false).toRaw(&buffers[1]) catch return false;
+    return std.ascii.eqlIgnoreCase(x, y);
 }
 
 /// Run the v2 capability advertisement. We don't actually parse the
@@ -114,15 +162,9 @@ pub fn discoverV2(
     const url = try std.fmt.allocPrint(allocator, "{s}/info/refs?service=git-upload-pack", .{base_url});
     defer allocator.free(url);
 
-    var headers_buf: [2]std.http.Header = undefined;
-    headers_buf[0] = .{ .name = "Git-Protocol", .value = "version=2" };
-    var hlen: usize = 1;
-    if (authorization) |a| {
-        headers_buf[hlen] = .{ .name = "Authorization", .value = a };
-        hlen += 1;
-    }
-
-    const reply = try exchange(allocator, io, url, headers_buf[0..hlen], null);
+    const reply = try exchange(allocator, io, url, &.{
+        .{ .name = "Git-Protocol", .value = "version=2" },
+    }, authorization, null);
     defer allocator.free(reply);
 
     const bytes = reply;
@@ -173,17 +215,11 @@ pub fn lsRefs(
     try pkt_line.writeData(w, "ref-prefix refs/tags/\n");
     try pkt_line.writeFlush(w);
 
-    var headers_buf: [4]std.http.Header = undefined;
-    headers_buf[0] = .{ .name = "Content-Type", .value = "application/x-git-upload-pack-request" };
-    headers_buf[1] = .{ .name = "Accept", .value = "application/x-git-upload-pack-result" };
-    headers_buf[2] = .{ .name = "Git-Protocol", .value = "version=2" };
-    var hlen: usize = 3;
-    if (authorization) |a| {
-        headers_buf[hlen] = .{ .name = "Authorization", .value = a };
-        hlen += 1;
-    }
-
-    const reply = try exchange(allocator, io, url, headers_buf[0..hlen], req_body.written());
+    const reply = try exchange(allocator, io, url, &.{
+        .{ .name = "Content-Type", .value = "application/x-git-upload-pack-request" },
+        .{ .name = "Accept", .value = "application/x-git-upload-pack-result" },
+        .{ .name = "Git-Protocol", .value = "version=2" },
+    }, authorization, req_body.written());
     defer allocator.free(reply);
 
     return try parseRefList(allocator, reply);
@@ -268,17 +304,11 @@ pub fn fetch(
     try pkt_line.writeFlush(w);
 
     // Fetched bytes — the raw HTTP body, banded pkt-lines included.
-    var headers_buf: [4]std.http.Header = undefined;
-    headers_buf[0] = .{ .name = "Content-Type", .value = "application/x-git-upload-pack-request" };
-    headers_buf[1] = .{ .name = "Accept", .value = "application/x-git-upload-pack-result" };
-    headers_buf[2] = .{ .name = "Git-Protocol", .value = "version=2" };
-    var hlen: usize = 3;
-    if (authorization) |a| {
-        headers_buf[hlen] = .{ .name = "Authorization", .value = a };
-        hlen += 1;
-    }
-
-    const reply = try exchange(allocator, io, url, headers_buf[0..hlen], req_body.written());
+    const reply = try exchange(allocator, io, url, &.{
+        .{ .name = "Content-Type", .value = "application/x-git-upload-pack-request" },
+        .{ .name = "Accept", .value = "application/x-git-upload-pack-result" },
+        .{ .name = "Git-Protocol", .value = "version=2" },
+    }, authorization, req_body.written());
     defer allocator.free(reply);
 
     return try extractPackBytes(allocator, reply);
@@ -376,14 +406,7 @@ pub fn discoverV1ForReceive(
     const url = try std.fmt.allocPrint(allocator, "{s}/info/refs?service=git-receive-pack", .{base_url});
     defer allocator.free(url);
 
-    var headers_buf: [3]std.http.Header = undefined;
-    var n: usize = 0;
-    if (extra_authorization) |a| {
-        headers_buf[n] = .{ .name = "Authorization", .value = a };
-        n += 1;
-    }
-
-    const reply = try exchange(allocator, io, url, headers_buf[0..n], null);
+    const reply = try exchange(allocator, io, url, &.{}, extra_authorization, null);
     defer allocator.free(reply);
 
     return try parseV1RefAdvert(allocator, reply);
@@ -482,18 +505,10 @@ pub fn pushPack(
     try pkt_line.writeFlush(w);
     try w.writeAll(pack_bytes);
 
-    var headers_buf: [3]std.http.Header = undefined;
-    var n: usize = 0;
-    headers_buf[n] = .{ .name = "Content-Type", .value = "application/x-git-receive-pack-request" };
-    n += 1;
-    headers_buf[n] = .{ .name = "Accept", .value = "application/x-git-receive-pack-result" };
-    n += 1;
-    if (extra_authorization) |a| {
-        headers_buf[n] = .{ .name = "Authorization", .value = a };
-        n += 1;
-    }
-
-    const reply = try exchange(allocator, io, url, headers_buf[0..n], body_buf.written());
+    const reply = try exchange(allocator, io, url, &.{
+        .{ .name = "Content-Type", .value = "application/x-git-receive-pack-request" },
+        .{ .name = "Accept", .value = "application/x-git-receive-pack-result" },
+    }, extra_authorization, body_buf.written());
     defer allocator.free(reply);
 
     return try parsePushResponse(allocator, reply);
@@ -607,10 +622,29 @@ test "a damaged or truncated reply is an error" {
     defer server.finish();
     var buf: [64]u8 = undefined;
     const url = try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}/info/refs", .{server.port});
-    const good = try exchange(gpa, std.testing.io, url, &.{}, null);
+    const good = try exchange(gpa, std.testing.io, url, &.{}, null, null);
     defer gpa.free(good);
     try std.testing.expectEqualStrings(canned.plaintext, good);
-    try std.testing.expectError(error.ChecksumMismatch, exchange(gpa, std.testing.io, url, &.{}, "0000"));
-    try std.testing.expectError(error.Truncated, exchange(gpa, std.testing.io, url, &.{}, null));
-    try std.testing.expectError(error.IncompleteBody, exchange(gpa, std.testing.io, url, &.{}, "0000"));
+    try std.testing.expectError(error.ChecksumMismatch, exchange(gpa, std.testing.io, url, &.{}, null, "0000"));
+    try std.testing.expectError(error.Truncated, exchange(gpa, std.testing.io, url, &.{}, null, null));
+    try std.testing.expectError(error.IncompleteBody, exchange(gpa, std.testing.io, url, &.{}, null, "0000"));
+}
+
+test "a login is for one scheme, host and port" {
+    const same = [_][2][]const u8{
+        .{ "https://git.example/a", "https://git.example/b?c" },
+        .{ "https://git.example/a", "https://GIT.example:443/a" },
+        .{ "http://git.example:80/a", "http://git.example/a" },
+        .{ "http://127.0.0.1:8080/a", "http://127.0.0.1:8080/b" },
+    };
+    for (same) |c| try testing.expect(sameServer(try std.Uri.parse(c[0]), try std.Uri.parse(c[1])));
+    const other = [_][2][]const u8{
+        .{ "https://git.example/a", "https://elsewhere.example/a" },
+        .{ "https://git.example/a", "https://a.git.example/a" },
+        .{ "https://a.git.example/a", "https://git.example/a" },
+        .{ "https://git.example/a", "https://git.example:8443/a" },
+        .{ "http://git.example/a", "https://git.example/a" },
+        .{ "https://git.example/a", "http://git.example:443/a" },
+    };
+    for (other) |c| try testing.expect(!sameServer(try std.Uri.parse(c[0]), try std.Uri.parse(c[1])));
 }
