@@ -137,7 +137,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(wardenctl);
 
     // ============================================================
-    // V8.0: Embeddable Warden Module & Static Library
+    // V8.0: Static Library
     // ============================================================
 
     // libwarden_static.a - Static library for linking into applications
@@ -154,37 +154,6 @@ pub fn build(b: *std.Build) void {
     libwarden_static.root_module.link_libc = true;
     libwarden_static.root_module.addCMacro("_FORTIFY_SOURCE", "0");
     b.installArtifact(libwarden_static);
-
-    // warden module - Embeddable Zig module for programmatic control
-    // Programs can: @import("warden") to get protection APIs
-    const warden_embed_module = b.createModule(.{
-        .root_source_file = .{ .cwd_relative = "src/warden/warden.zig" },
-        .target = target,
-        .optimize = optimize,
-    });
-
-    // Example program showing embedded warden usage
-    const warden_example_module = b.createModule(.{
-        .root_source_file = .{ .cwd_relative = "src/warden/example.zig" },
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "warden", .module = warden_embed_module },
-        },
-    });
-    const warden_example = b.addExecutable(.{
-        .name = "warden-example",
-        .root_module = warden_example_module,
-    });
-    warden_example.root_module.link_libc = true;
-    // WORKAROUND: Disable _FORTIFY_SOURCE (same issue as libwarden; the warden
-    // module it imports @cImports fortified glibc headers)
-    warden_example.root_module.addCMacro("_FORTIFY_SOURCE", "0");
-    warden_embed_module.addCMacro("_FORTIFY_SOURCE", "0");
-    b.installArtifact(warden_example);
-
-    // Install the warden module source for external projects to import
-    b.installFile("src/warden/warden.zig", "include/warden.zig");
 
     // ============================================================
     // Tests
@@ -236,7 +205,6 @@ pub fn build(b: *std.Build) void {
         "src/zig_sentinel/emoji_database.zig",
         "src/zig_sentinel/emoji_sanitizer.zig",
         "src/zig_sentinel/multi_dimensional_detector.zig",
-        "src/warden/warden.zig",
         "src/input_sovereignty/input-guardian.zig",
         // TODO: re-add after fixing API drift, then verify on a
         // Linux host (this build.zig cross-pins to x86_64-linux):
