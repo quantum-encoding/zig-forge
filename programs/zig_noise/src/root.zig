@@ -258,7 +258,9 @@ pub fn Protocol(comptime pattern: Pattern, comptime hash_function: HashFunction)
             symmetric: SymmetricState,
             role: Role,
             s: ?KeyPair,
-            e: KeyPair,
+            /// Our ephemeral secret. The public key is computed when it is written, so refusing a
+            /// message costs a responder no key generation.
+            e: [key_length]u8,
             rs: ?[key_length]u8,
             re: ?[key_length]u8 = null,
             psk: ?[key_length]u8,
@@ -277,7 +279,7 @@ pub fn Protocol(comptime pattern: Pattern, comptime hash_function: HashFunction)
                     .symmetric = .init(),
                     .role = o.role,
                     .s = o.static,
-                    .e = .fromSecret(o.ephemeral_secret),
+                    .e = o.ephemeral_secret,
                     .rs = o.remote_static,
                     .psk = o.psk,
                 };
@@ -358,7 +360,7 @@ pub fn Protocol(comptime pattern: Pattern, comptime hash_function: HashFunction)
                     .se => initiator,
                     else => comptime unreachable,
                 };
-                const mine = if (mine_ephemeral) &hs.e.secret else &hs.s.?.secret;
+                const mine = if (mine_ephemeral) &hs.e else &hs.s.?.secret;
                 const theirs = if (theirs_ephemeral) &hs.re.? else &hs.rs.?;
                 var shared = try dh(mine, theirs);
                 defer crypto.secureZero(u8, &shared);
@@ -390,9 +392,10 @@ pub fn Protocol(comptime pattern: Pattern, comptime hash_function: HashFunction)
                 inline for (comptime pattern.messages(), 0..) |tokens, i| {
                     if (hs.step == i) inline for (tokens) |t| switch (t) {
                         .e => {
-                            out[pos..][0..key_length].* = next.e.public;
+                            const public = KeyPair.fromSecret(next.e).public;
+                            out[pos..][0..key_length].* = public;
                             pos += key_length;
-                            next.mixEphemeral(&next.e.public);
+                            next.mixEphemeral(&public);
                         },
                         .s => pos += try next.symmetric.encryptAndHash(&next.s.?.public, out[pos..]),
                         .psk => try next.mixPsk(),

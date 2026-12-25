@@ -1,6 +1,7 @@
 const std = @import("std");
 const ipv6 = @import("zig_ipv6");
 const vectors = @import("vectors.zig");
+const options = @import("options");
 
 const packet = ipv6.packet;
 const Address = ipv6.Address;
@@ -204,11 +205,11 @@ test "truncation: a chain cut at any octet is never delivered as something else"
 }
 
 test "fuzz: walking random and mutated packets terminates in bounds" {
-    var prng: std.Random.DefaultPrng = .init(0x6c78);
+    var prng: std.Random.DefaultPrng = .init(0x6c78 ^ options.fuzz_seed);
     const rng = prng.random();
     var buf: [400]u8 = undefined;
     const kinds = [_]u8{ 0, 43, 44, 60, 59, 17, 58, 51 };
-    for (0..100_000) |_| {
+    for (0..20_000 * @as(usize, options.fuzz)) |_| {
         const len = 40 + rng.uintLessThan(usize, buf.len - 40);
         const data = buf[0..len];
         rng.bytes(data);

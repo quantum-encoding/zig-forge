@@ -197,6 +197,8 @@ test "decoder: integers without end, or past 32 bits, are refused" {
     try Bench.expectErr(error.IntegerTooLarge, &(.{0xff} ++ @as([9]u8, @splat(0x80)) ++ .{0x01}));
     try Bench.expectErr(error.IntegerTooLarge, &.{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f });
     try Bench.expectErr(error.IntegerTooLarge, &.{ 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f });
+    // Six continuation octets that add nothing: small, and still refused.
+    try Bench.expectErr(error.IntegerTooLarge, &.{ 0xff, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00 });
     try Bench.expectErr(error.Truncated, &.{ 0xff, 0x80 });
     try Bench.expectErr(error.Truncated, &.{0xff});
 }
@@ -224,6 +226,16 @@ test "decoder: size updates only at the start of a block, never above our limit,
     try testing.expectError(error.MissingSizeUpdate, b.d.decode(&.{0x82}, &b.l));
     try b.d.decode(&.{ 0x3f, 0x45, 0x82 }, &b.l); // 100
     try b.d.decode(&.{0x82}, &b.l);
+    try testing.expectError(error.InvalidSizeUpdate, b.d.decode(&.{ 0x3f, 0x46 }, &b.l)); // 101
+}
+
+test "decoder: many small fields count 32 octets each against the list limit" {
+    var b = try Bench.init(4096);
+    defer b.deinit();
+    const block: [1000]u8 = @splat(0x82); // ":method: GET", 42 octets
+    try b.d.decode(&block, &b.l);
+    try testing.expect(b.l.too_large);
+    try testing.expectEqual(4096 / 42, b.l.count);
 }
 
 test "HPACK bomb: one-byte references to a big entry stop at the list limit; the table stays right" {

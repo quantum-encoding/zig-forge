@@ -22,15 +22,15 @@ pub fn build(b: *std.Build) void {
     http2.addImport("huffman", huffman);
 
     const test_step = b.step("test", "Vectors, protocol, property and fuzz-corpus tests; freestanding compile check");
-    const tests_mod = b.createModule(.{
-        .root_source_file = b.path("src/tests.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    tests_mod.addImport("http2", http2);
-    tests_mod.addImport("huffman", huffman);
-    const tests = b.addTest(.{ .root_module = tests_mod });
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    // Two binaries, so that the long property tests run beside the rest.
+    for ([_][2][]const u8{ .{ "test-unit", "src/tests.zig" }, .{ "test-property", "src/property_test.zig" } }) |x| {
+        const m = b.createModule(.{ .root_source_file = b.path(x[1]), .target = target, .optimize = optimize });
+        m.addImport("http2", http2);
+        m.addImport("huffman", huffman);
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = m }));
+        b.step(x[0], b.fmt("Only {s}", .{x[1]})).dependOn(&run.step);
+        test_step.dependOn(&run.step);
+    }
 
     const suite = b.addExecutable(.{ .name = "hpack-suite", .root_module = b.createModule(.{
         .root_source_file = b.path("src/hpack_suite.zig"),
@@ -41,6 +41,23 @@ pub fn build(b: *std.Build) void {
     const run_suite = b.addRunArtifact(suite);
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_suite.addPassthruArgs() else if (b.args) |a| run_suite.addArgs(a);
     b.step("hpack-suite", "Run a checkout of http2jp/hpack-test-case: -- <dir>").dependOn(&run_suite.step);
+
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "soak", "src/soak.zig", "soak" },
+        .{ "h2c-server", "examples/h2c_server.zig", "example-server" },
+        .{ "h2c-client", "examples/h2c_client.zig", "example-client" },
+    }) |x| {
+        const exe = b.addExecutable(.{ .name = x[0], .root_module = b.createModule(.{
+            .root_source_file = b.path(x[1]),
+            .target = target,
+            .optimize = optimize,
+        }) });
+        exe.root_module.addImport("http2", http2);
+        b.installArtifact(exe);
+        const run = b.addRunArtifact(exe);
+        if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+        b.step(x[2], b.fmt("Run {s}", .{x[1]})).dependOn(&run.step);
+    }
 
     const fs_step = freestandingCheck(b);
     test_step.dependOn(fs_step);

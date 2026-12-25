@@ -20,8 +20,11 @@ pub fn build(b: *std.Build) void {
     test_mod.addAnonymousImport("snow.json", .{ .root_source_file = b.path("vectors/snow.json") });
 
     const test_step = b.step("test", "Published vectors, hostile input, fuzz corpus; freestanding compile check");
+    // Zig's fuzzer needs coverage counters, which the self-hosted Debug backend does not emit.
+    const llvm = b.option(bool, "llvm", "Build the tests with LLVM; needed for --fuzz on x86_64 Linux");
+    const filter = b.option([]const []const u8, "test-filter", "Run only the tests whose name contains this") orelse &.{};
     const unit_step = b.step("unit", "The tests alone, without the freestanding compile check");
-    unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = test_mod })).step);
+    unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = test_mod, .use_llvm = llvm, .filters = filter })).step);
     test_step.dependOn(unit_step);
 
     const fs_step = b.step("freestanding", "Compile the library for x86_64-freestanding and aarch64-freestanding");

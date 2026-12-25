@@ -365,7 +365,7 @@ test "wipe leaves no key bytes" {
     const zero: [32]u8 = @splat(0);
     try testing.expect(both.ini.finished());
     try testing.expectEqual(zero, both.ini.symmetric.ck);
-    try testing.expectEqual(zero, both.ini.e.secret);
+    try testing.expectEqual(zero, both.ini.e);
 }
 
 // ---- fuzzing: Zig's fuzzer under `zig build test --fuzz`; otherwise the corpus ----

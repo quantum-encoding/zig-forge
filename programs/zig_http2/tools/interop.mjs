@@ -1,0 +1,181 @@
+// Both directions against implementations we did not write.
+//
+//     zig build -Doptimize=ReleaseSafe
+//     node tools/interop.mjs zig-out/bin [path to h2spec]
+//
+// Our server: h2spec (strict), curl --http2-prior-knowledge, Node's http2 client.
+// Our client: Node's http2 server. (curl and Node both sit on nghttp2; h2spec is Go.)
+// Prints one line for each check; exit 1 if any fails.
+
+import http2 from 'node:http2';
+import net from 'node:net';
+import { spawn, execFile } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const [bin, h2spec] = process.argv.slice(2);
+const results = { pass: 0, fail: 0 };
+const check = (name, ok, detail = '') => {
+  results[ok ? 'pass' : 'fail']++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ' ' + detail}`);
+};
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+const run = (cmd, args) => new Promise((resolve) =>
+  execFile(cmd, args, { timeout: 60000, encoding: 'buffer', maxBuffer: 1 << 28 }, (err, stdout, stderr) =>
+    resolve({ code: err ? err.code ?? 1 : 0, stdout, stderr })));
+const counted = (n) => Buffer.from(Uint8Array.from({ length: n }, (_, i) => i & 255));
+
+async function freePort() {
+  const s = net.createServer().listen(0, '127.0.0.1');
+  await once(s, 'listening');
+  const { port } = s.address();
+  s.close();
+  await once(s, 'close');
+  return port;
+}
+
+const port = await freePort();
+const server = spawn(join(bin, 'h2c-server'), [String(port)], { stdio: ['ignore', 'ignore', 'pipe'] });
+let log = '';
+server.stderr.on('data', (d) => { log += d; });
+for (let i = 0; i < 100 && !log.includes('listening'); i++) await sleep(50);
+const base = `http://127.0.0.1:${port}`;
+
+async function curlToOurs() {
+  const curl = (...a) => run('curl', ['-s', '-m', '30', '--http2-prior-knowledge', ...a]);
+  let r = await curl('-w', '%{http_version} %{http_code}', base + '/');
+  check('curl: GET', r.stdout.toString() === 'hello over HTTP/2\n2 200', r.stdout.toString());
+  r = await curl('-I', base + '/');
+  check('curl: HEAD', /^HTTP\/2 200/.test(r.stdout) && /content-length: 18/.test(r.stdout), r.stdout.toString());
+  const body = randomBytes(5_000_000);
+  const file = join(mkdtempSync(join(tmpdir(), 'h2interop-')), 'body');
+  writeFileSync(file, body);
+  r = await curl('--data-binary', '@' + file, base + '/echo');
+  check('curl: POST of 5 MB echoed', sha(r.stdout) === sha(body), String(r.stdout.length));
+  r = await curl(base + '/bytes/30000000');
+  check('curl: 30 MB streamed', sha(r.stdout) === sha(counted(30_000_000)), String(r.stdout.length));
+  r = await curl('--no-buffer', '-D', '-', base + '/trailers');
+  check('curl: trailers', /content\n/.test(r.stdout) && /x-checksum: abc/.test(r.stdout), r.stdout.toString());
+  r = await curl('-H', 'x-big: ' + 'a'.repeat(20000), base + '/fields');
+  check('curl: 20 kB field', r.stdout.toString().includes('x-big: ' + 'a'.repeat(20000)), String(r.stdout.length));
+  r = await curl('-w', '%{http_code}', '-H', 'x-big: ' + 'a'.repeat(31000), '-H', 'x-more: ' + 'b'.repeat(3000), base + '/');
+  check('curl: header list over the limit is 431', r.stdout.toString() === '431', r.stdout.toString());
+  r = await curl('--parallel', '--parallel-max', '50', ...Array.from({ length: 200 }, () => base + '/'));
+  check('curl: 200 requests, 50 at a time', r.stdout.toString() === 'hello over HTTP/2\n'.repeat(200), String(r.stdout.length));
+}
+
+function nodeRequest(session, headers, body, trailers) {
+  return new Promise((resolve, reject) => {
+    const req = session.request(headers, { endStream: body === undefined, waitForTrailers: !!trailers });
+    const chunks = [];
+    const out = {};
+    req.on('response', (h) => { out.headers = h; });
+    req.on('trailers', (t) => { out.trailers = t; });
+    req.on('data', (d) => chunks.push(d));
+    req.on('error', reject);
+    req.on('close', () => { out.body = Buffer.concat(chunks); resolve(out); });
+    if (trailers) req.on('wantTrailers', () => req.sendTrailers(trailers));
+    if (body !== undefined) req.end(body);
+  });
+}
+
+async function nodeToOurs() {
+  const session = http2.connect(base, { settings: { initialWindowSize: 1000, headerTableSize: 0, enablePush: false } });
+  session.on('error', () => {});
+  let r = await nodeRequest(session, { ':path': '/' });
+  check('node client: GET', r.headers[':status'] === 200 && r.body.toString() === 'hello over HTTP/2\n');
+  const bodies = Array.from({ length: 50 }, (_, i) => randomBytes(i * 3001));
+  const all = await Promise.all(bodies.map((b) => nodeRequest(session, { ':path': '/echo', ':method': 'POST' }, b)));
+  check('node client: 50 echoes at once through 1000-octet windows', all.every((x, i) => x.body.equals(bodies[i])));
+  r = await nodeRequest(session, { ':path': '/fields', ':method': 'POST' }, 'x', { 'x-t': 'end' });
+  check('node client: request trailers', r.body.toString().includes('trailer x-t: end'), r.body.toString());
+  r = await nodeRequest(session, { ':path': '/trailers' });
+  check('node client: response trailers', r.trailers?.['x-checksum'] === 'abc');
+  const rtt = await new Promise((resolve) => session.ping((err, ms) => resolve(err ? null : ms)));
+  check('node client: PING', rtt !== null);
+  session.close();
+
+  // CVE-2023-44487: open and cancel until the server has had enough.
+  const attacker = http2.connect(base);
+  let goaway = null;
+  attacker.on('goaway', (code) => { goaway = code; });
+  attacker.on('error', () => {});
+  await once(attacker, 'connect');
+  for (let i = 0; i < 60 && goaway === null && !attacker.destroyed; i++) {
+    for (let k = 0; k < 20; k++) {
+      try {
+        const q = attacker.request({ ':path': '/bytes/1000000' });
+        q.on('error', () => {});
+        setImmediate(() => q.close(http2.constants.NGHTTP2_CANCEL));
+      } catch { break; }
+    }
+    await sleep(5);
+  }
+  check('node client: rapid reset is answered ENHANCE_YOUR_CALM', goaway === http2.constants.NGHTTP2_ENHANCE_YOUR_CALM, String(goaway));
+  attacker.destroy();
+  r = await run('curl', ['-s', '-m', '10', '--http2-prior-knowledge', base + '/']);
+  check('and other connections are served after it', r.stdout.toString() === 'hello over HTTP/2\n');
+}
+
+async function specToOurs() {
+  if (!h2spec) return console.log('skip h2spec (no path given)');
+  const r = await run(h2spec, ['-h', '127.0.0.1', '-p', String(port), '--strict', '-o', '2']);
+  const text = r.stdout.toString();
+  const summary = text.match(/(\d+) tests, (\d+) passed, (\d+) skipped, (\d+) failed/);
+  if (summary && summary[4] !== '0') console.log(text.slice(text.indexOf('Failures:')));
+  check(`h2spec --strict: ${summary?.[0]}`, summary && summary[1] === summary[2]);
+}
+
+async function oursToNode() {
+  const s = http2.createServer({
+    // Node's default of 10 MB refuses three 8 MB answers at once, whoever asks.
+    maxSessionMemory: 100,
+    settings: { initialWindowSize: 5000, maxConcurrentStreams: 100 },
+  });
+  s.on('stream', (stream, headers) => {
+    stream.on('error', () => {});
+    const path = headers[':path'];
+    if (path === '/echo') {
+      stream.respond({ ':status': 200 });
+      stream.pipe(stream);
+    } else if (path === '/large') {
+      stream.additionalHeaders({ ':status': 103, link: '</a.css>' });
+      stream.respond({ ':status': 200, 'x-big': 'b'.repeat(20000) });
+      stream.end(counted(8_000_000));
+    } else if (path === '/trailers') {
+      stream.respond({ ':status': 200 }, { waitForTrailers: true });
+      stream.on('wantTrailers', () => stream.sendTrailers({ 'x-t': 'yes' }));
+      stream.end('content');
+    } else if (path === '/headers') {
+      stream.respond({ ':status': 200 });
+      stream.end(`${headers[':method']} ${headers[':scheme']} ${headers['user-agent']}`);
+    } else {
+      stream.respond({ ':status': 404 }, { endStream: true });
+    }
+  });
+  s.listen(0, '127.0.0.1');
+  await once(s, 'listening');
+  const p = String(s.address().port);
+  const ours = async (...a) => (await run(join(bin, 'h2c-client'), ['127.0.0.1', p, ...a]));
+  const line = (status, b) => `${status} ${b.length} ${sha(b)}\n`;
+  let r = await ours('/headers', '/none', '/trailers');
+  check('our client to node: GET, 404, trailers', r.stdout.toString() ===
+    line(200, Buffer.from('GET http zig_http2')) + line(404, Buffer.alloc(0)) + line(200, Buffer.from('content')) + 'trailer x-t: yes\n',
+    r.stdout.toString() + r.stderr.toString());
+  r = await ours('/large', '/large', '/large');
+  check('our client to node: 3 x 8 MB at once, after a 103', r.stdout.toString() === line(200, counted(8_000_000)).repeat(3), r.stdout.toString() + r.stderr.toString());
+  r = await ours(...Array(20).fill('/echo'), '--post-bytes', '200000');
+  check('our client to node: 20 posts of 200 kB through 5000-octet windows', r.stdout.toString() === line(200, counted(200_000)).repeat(20), r.stdout.toString() + r.stderr.toString());
+  s.close();
+}
+
+// Independent of each other, so all at once.
+await Promise.all([specToOurs(), curlToOurs(), nodeToOurs(), oursToNode()]);
+check('our server is still running', server.exitCode === null);
+server.kill();
+console.log(`${results.pass} passed, ${results.fail} failed`);
+process.exit(results.fail ? 1 : 0);

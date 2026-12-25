@@ -22,6 +22,10 @@ pub fn build(b: *std.Build) void {
     });
     suite_mod.addImport("zig_ipv6", mod);
     addVectors(b, suite_mod);
+    const options = b.addOptions();
+    options.addOption(u32, "fuzz", b.option(u32, "fuzz", "Length of the fuzz tests, in multiples of the default") orelse 1);
+    options.addOption(u64, "fuzz_seed", b.option(u64, "fuzz-seed", "Seed of the fuzz tests") orelse 0);
+    suite_mod.addOptions("options", options);
     const suite = b.addTest(.{
         .root_module = suite_mod,
         .filters = b.option([]const []const u8, "test-filter", "Run only tests whose name contains this") orelse &.{},
@@ -43,13 +47,25 @@ pub fn build(b: *std.Build) void {
         });
         freestanding.dependOn(&obj.step);
     }
+    // The TAP demonstration: Linux only, run by tools/demo.py.
+    if (target.result.os.tag == .linux) {
+        const demo_mod = b.createModule(.{
+            .root_source_file = b.path("demo/tap.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        demo_mod.addImport("zig_ipv6", mod);
+        const demo = b.addExecutable(.{ .name = "zig-ipv6-tap", .root_module = demo_mod });
+        b.step("demo", "Build the TAP demonstration").dependOn(&b.addInstallArtifact(demo, .{}).step);
+        test_step.dependOn(&demo.step);
+    }
     test_step.dependOn(freestanding);
     b.getInstallStep().dependOn(freestanding);
 }
 
 /// Every file in vectors/ is embedded under its own name.
 fn addVectors(b: *std.Build, m: *std.Build.Module) void {
-    for ([_][]const u8{ "addresses.tsv", "packets.tsv" }) |name| {
+    for ([_][]const u8{ "addresses.tsv", "packets.tsv", "linux_answers.tsv", "linux_startup.tsv", "linux_source.tsv", "messages.tsv" }) |name| {
         m.addAnonymousImport(name, .{ .root_source_file = b.path(b.fmt("vectors/{s}", .{name})) });
     }
 }

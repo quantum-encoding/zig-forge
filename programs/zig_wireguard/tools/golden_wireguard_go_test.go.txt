@@ -1,0 +1,163 @@
+// Records complete WireGuard sessions made by wireguard-go, every secret included.
+// Copy to wireguard-go/device/golden_test.go and run tools/make_golden.sh; not part of the build.
+package device
+
+import (
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"net/netip"
+	"os"
+	"testing"
+
+	"golang.org/x/crypto/chacha20poly1305"
+)
+
+type goldenPacket struct {
+	Counter   uint64 `json:"counter"`
+	Plaintext string `json:"plaintext"`
+	Datagram  string `json:"datagram"`
+}
+
+type goldenSession struct {
+	InitiatorStatic    string         `json:"initiator_static"`
+	ResponderStatic    string         `json:"responder_static"`
+	Psk                string         `json:"psk"`
+	InitiatorEphemeral string         `json:"initiator_ephemeral"`
+	ResponderEphemeral string         `json:"responder_ephemeral"`
+	Timestamp          string         `json:"timestamp"`
+	InitiatorIndex     uint32         `json:"initiator_index"`
+	ResponderIndex     uint32         `json:"responder_index"`
+	Initiation         string         `json:"initiation"`
+	Response           string         `json:"response"`
+	InitiatorSendKey   string         `json:"initiator_send_key"`
+	InitiatorRecvKey   string         `json:"initiator_recv_key"`
+	FromInitiator      []goldenPacket `json:"from_initiator"`
+	FromResponder      []goldenPacket `json:"from_responder"`
+	CookieSource       string         `json:"cookie_source"`
+	CookieSecret       string         `json:"cookie_secret"`
+	CookieNonce        string         `json:"cookie_nonce"`
+	CookieReply        string         `json:"cookie_reply"`
+	InitiationMac2     string         `json:"initiation_with_mac2"`
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func marshalled(t *testing.T, n int, f func([]byte) error) []byte {
+	b := make([]byte, n)
+	must(t, f(b))
+	return b
+}
+
+func seal(kp *Keypair, counter uint64, plaintext []byte) goldenPacket {
+	padded := append([]byte{}, plaintext...)
+	padded = append(padded, make([]byte, calculatePaddingSize(len(plaintext), 1420))...)
+	d := make([]byte, 16)
+	binary.LittleEndian.PutUint32(d[0:], MessageTransportType)
+	binary.LittleEndian.PutUint32(d[4:], kp.remoteIndex)
+	binary.LittleEndian.PutUint64(d[8:], counter)
+	var nonce [chacha20poly1305.NonceSize]byte
+	binary.LittleEndian.PutUint64(nonce[4:], counter)
+	d = kp.send.Seal(d, nonce[:], padded, nil)
+	return goldenPacket{counter, hex.EncodeToString(plaintext), hex.EncodeToString(d)}
+}
+
+func TestGolden(t *testing.T) {
+	inner := func(src, dst byte, n int) []byte {
+		p := make([]byte, n)
+		p[0] = 0x45
+		binary.BigEndian.PutUint16(p[2:], uint16(n))
+		p[8], p[9] = 64, 17
+		copy(p[12:], []byte{10, 0, 0, src, 10, 0, 0, dst})
+		for i := 20; i < n; i++ {
+			p[i] = byte(i)
+		}
+		return p
+	}
+	var sessions []goldenSession
+	for round := 0; round < 4; round++ {
+		dev1, dev2 := randDevice(t), randDevice(t)
+		p1, err := dev2.NewPeer(dev1.staticIdentity.privateKey.publicKey())
+		must(t, err)
+		p2, err := dev1.NewPeer(dev2.staticIdentity.privateKey.publicKey())
+		must(t, err)
+		p1.Start()
+		p2.Start()
+		var psk NoisePresharedKey
+		if round%2 == 1 {
+			for i := range psk {
+				psk[i] = byte(i*7 + round)
+			}
+		}
+		p1.handshake.presharedKey, p2.handshake.presharedKey = psk, psk
+
+		init, err := dev1.CreateMessageInitiation(p2)
+		must(t, err)
+		eph1 := p2.handshake.localEphemeral
+		initBytes := marshalled(t, MessageInitiationSize, init.marshal)
+		p2.cookieGenerator.AddMacs(initBytes)
+		if !dev2.cookieChecker.CheckMAC1(initBytes) {
+			t.Fatal("mac1")
+		}
+		if dev2.ConsumeMessageInitiation(init) == nil {
+			t.Fatal("initiation refused")
+		}
+		ts := p1.handshake.lastTimestamp
+		resp, err := dev2.CreateMessageResponse(p1)
+		must(t, err)
+		eph2 := p1.handshake.localEphemeral
+		respBytes := marshalled(t, MessageResponseSize, resp.marshal)
+		p1.cookieGenerator.AddMacs(respBytes)
+		if dev1.ConsumeMessageResponse(resp) == nil {
+			t.Fatal("response refused")
+		}
+
+		// The transport keys, recomputed the way BeginSymmetricSession does, for the record.
+		var k1, k2 [chacha20poly1305.KeySize]byte
+		KDF2(&k1, &k2, p2.handshake.chainKey[:], nil)
+		must(t, p1.BeginSymmetricSession())
+		must(t, p2.BeginSymmetricSession())
+		kp1 := p2.keypairs.current
+		kp2 := p1.keypairs.next.Load()
+
+		// A cookie exchange for the same initiation.
+		src := netip.MustParseAddrPort("192.0.2.7:51820")
+		if round >= 2 {
+			src = netip.MustParseAddrPort("[2001:db8::7]:4242")
+		}
+		srcBytes, _ := src.MarshalBinary()
+		reply, err := dev2.cookieChecker.CreateReply(initBytes, init.Sender, srcBytes)
+		must(t, err)
+		if !p2.cookieGenerator.ConsumeReply(reply) {
+			t.Fatal("cookie refused")
+		}
+		mac2Bytes := append([]byte{}, initBytes...)
+		p2.cookieGenerator.AddMacs(mac2Bytes)
+		if !dev2.cookieChecker.CheckMAC2(mac2Bytes, srcBytes) {
+			t.Fatal("mac2")
+		}
+
+		h := hex.EncodeToString
+		sessions = append(sessions, goldenSession{
+			InitiatorStatic: h(dev1.staticIdentity.privateKey[:]), ResponderStatic: h(dev2.staticIdentity.privateKey[:]),
+			Psk: h(psk[:]), InitiatorEphemeral: h(eph1[:]), ResponderEphemeral: h(eph2[:]), Timestamp: h(ts[:]),
+			InitiatorIndex: init.Sender, ResponderIndex: resp.Sender,
+			Initiation: h(initBytes), Response: h(respBytes), InitiatorSendKey: h(k1[:]), InitiatorRecvKey: h(k2[:]),
+			FromInitiator: []goldenPacket{seal(kp1, 0, nil), seal(kp1, 1, inner(1, 2, 20)), seal(kp1, 2, inner(1, 2, 33)), seal(kp1, 70000, inner(1, 2, 1420))},
+			FromResponder: []goldenPacket{seal(kp2, 0, inner(2, 1, 84)), seal(kp2, 5, inner(2, 1, 64))},
+			CookieSource:  src.String(), CookieSecret: h(dev2.cookieChecker.mac2.secret[:]), CookieNonce: h(reply.Nonce[:]),
+			CookieReply: h(marshalled(t, MessageCookieReplySize, reply.marshal)), InitiationMac2: h(mac2Bytes),
+		})
+	}
+	out, err := json.MarshalIndent(map[string]any{
+		"source":   "wireguard-go b3bc704ef0ee21a36298601a9e1e5ff90377ac52, recorded by tools/golden_wireguard_go_test.go.txt",
+		"sessions": sessions,
+	}, "", " ")
+	must(t, err)
+	must(t, os.WriteFile(os.Getenv("GOLDEN_OUT"), append(out, '\n'), 0o644))
+}
