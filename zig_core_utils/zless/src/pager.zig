@@ -90,6 +90,9 @@ pub const View = struct {
     matcher: ?Matcher = null,
     backward: bool = false,
     inverted: bool = false,
+    literal: bool = false,
+    /// Marks are off until the next search.
+    highlight_off: bool = false,
     marks: [52]?Place = @splat(null),
     /// Where the view was before the last jump.
     before: ?Place = null,
@@ -118,7 +121,12 @@ pub const View = struct {
     // ── Rows ────────────────────────────────────────────────────────────────
 
     fn textWidth(v: *const View) usize {
-        return @max(1, if (v.set.numbers) v.width -| 8 else v.width);
+        return if (v.numbered()) v.width - 8 else v.width;
+    }
+
+    /// Numbers are left out where nothing else would fit.
+    fn numbered(v: *const View) bool {
+        return v.set.numbers and v.width > 8;
     }
 
     fn options(v: *const View) layout.Options {
@@ -228,7 +236,6 @@ pub const View = struct {
             if (v.pad > 0) {
                 v.pad -= 1;
             } else v.top = (try v.after(v.top)) orelse return;
-            if (!past_end and foot == null) return;
         }
     }
 
@@ -308,12 +315,14 @@ pub const View = struct {
 
     // ── Searching ───────────────────────────────────────────────────────────
 
-    fn matches(v: *View, line: u64, row: usize) Error!bool {
+    /// Whether a line matches between two of its rows.
+    fn matches(v: *View, line: u64, row: usize, to_row: ?usize) Error!bool {
         const m = v.matcher orelse return false;
         const end = try v.d.lineEnd(line);
         const from = line + if (row > 0) (try v.lay(line)).rows[row].at else 0;
+        const to = if (to_row) |t| line + (try v.lay(line)).rows[t].at else end.text;
         _ = v.scratch.reset(.{ .retain_with_limit = 4 << 20 });
-        const text = try layout.plain(v.scratch.allocator(), try v.bytes(from, end.text), v.options());
+        const text = try layout.plain(v.scratch.allocator(), try v.bytes(from, to), v.options());
         return (m.find(m.ctx, text, 0) != null) != v.inverted;
     }
 
@@ -321,16 +330,23 @@ pub const View = struct {
     fn search(v: *View, n: usize, backwards: bool, repeated: bool) Error!void {
         // Nothing was found yet in the first line if it is not at the top.
         const again = repeated and (backwards or v.pad == 0);
+        v.markAgain();
         if (v.matcher == null) return v.say("No previous regular expression", .{});
         var left = @max(n, 1);
         var at: ?u64 = v.top.line;
         if (try v.d.atEnd(0)) at = null;
         if (backwards) {
             // A new search starts at the foot of the screen.
-            if (at) |x| at = if (again) try v.d.previous(x) else (try v.below(v.top, v.height -| v.pad -| 1)).place.line;
+            if (at) |x| at = if (again) (if (v.top.row > 0) x else try v.d.previous(x)) else foot: {
+                // Of a line that goes on below the screen only what is seen counts.
+                const last = (try v.below(v.top, v.height -| v.pad -| 1)).place;
+                const more = last.row + 1 < (try v.lay(last.line)).rows.len;
+                if (!more or try v.matches(last.line, 0, last.row + 1)) break :foot last.line;
+                break :foot try v.d.previous(last.line);
+            };
         } else if (at) |x| {
             // Of a line that begins above the screen only the rest counts.
-            if (!again and v.top.row > 0 and try v.matches(x, v.top.row)) left -= 1;
+            if (!again and v.top.row > 0 and try v.matches(x, v.top.row, null)) left -= 1;
             if (left == 0) return;
             if (again or v.top.row > 0) at = try v.d.next(x);
         }
@@ -338,7 +354,7 @@ pub const View = struct {
         while (at) |line| {
             seen += 1;
             if (seen % 256 == 0) try v.checkStop();
-            if (try v.matches(line, 0)) {
+            if (try v.matches(line, 0, null)) {
                 left -= 1;
                 if (left == 0) {
                     try v.note(line);
@@ -349,6 +365,36 @@ pub const View = struct {
             at = if (backwards) try v.d.previous(line) else try v.d.next(line);
         }
         try v.say("Pattern not found: {s}", .{v.pattern.items});
+    }
+
+    /// Undo ESC-u.
+    fn markAgain(v: *View) void {
+        if (!v.highlight_off) return;
+        v.set.highlight = true;
+        v.highlight_off = false;
+        v.redraw();
+    }
+
+    /// Whether the pattern is one; if not, that has been said.
+    fn compile(v: *View, text: []const u8, literal: bool) Error!bool {
+        const ignore = switch (v.set.case) {
+            .exact => false,
+            .ignore => true,
+            .smart => for (text) |c| {
+                if (std.ascii.isUpper(c)) break false;
+            } else true,
+        };
+        switch (v.host.compile(v.host.ctx, text, literal, ignore)) {
+            .matcher => |m| {
+                v.matcher = m;
+                v.literal = literal;
+                return true;
+            },
+            .wrong => |why| {
+                try v.say("{s}", .{why});
+                return false;
+            },
+        }
     }
 
     /// Search for what was typed, or again for the last pattern if that is nothing.
@@ -362,20 +408,9 @@ pub const View = struct {
             else => break,
         };
         if (text.len > 0) {
-            const ignore = switch (v.set.case) {
-                .exact => false,
-                .ignore => true,
-                .smart => for (text) |c| {
-                    if (std.ascii.isUpper(c)) break false;
-                } else true,
-            };
-            switch (v.host.compile(v.host.ctx, text, literal, ignore)) {
-                .matcher => |m| v.matcher = m,
-                .wrong => |why| return v.say("{s}", .{why}),
-            }
+            if (!try v.compile(text, literal)) return;
             v.pattern.clearRetainingCapacity();
             try v.pattern.appendSlice(v.a, text);
-            v.set.highlight = true;
             v.inverted = invert;
         }
         v.backward = backwards;
@@ -406,12 +441,11 @@ pub const View = struct {
 
     pub fn key(v: *View, c: u8) Error!Action {
         return v.take(c) catch |e| switch (e) {
-            error.Interrupted => {
-                try v.say("Interrupted", .{});
-                return .none;
-            },
-            error.ReadFailed => {
-                try v.say("Read error", .{});
+            error.Interrupted, error.ReadFailed => {
+                v.pending.clearRetainingCapacity();
+                v.count = null;
+                v.fresh = false;
+                try v.say("{s}", .{if (e == error.Interrupted) "Interrupted" else "Read error"});
                 return .none;
             },
             else => return e,
@@ -559,8 +593,8 @@ pub const View = struct {
                     try v.say("Cannot seek to that file position", .{});
                     return .none;
                 }
-                const at = (@as(u128, size) * @min(v.count orelse 0, 100) + 50) / 100;
-                const line = try v.d.lineStart(@intCast(@min(at, size -| 1)));
+                const at = ratio(size, @min(v.count orelse 0, 100), 100);
+                const line = try v.d.lineStart(@min(at, size -| 1));
                 try v.note(line);
                 v.goTo(line);
             },
@@ -589,6 +623,7 @@ pub const View = struct {
             .highlight => {
                 if (v.matcher == null) try v.say("No previous regular expression", .{});
                 v.set.highlight = !v.set.highlight;
+                v.highlight_off = !v.set.highlight;
                 v.redraw();
             },
             .status => try v.status(),
@@ -680,6 +715,9 @@ pub const View = struct {
                     .smart => "Ignore case in searches",
                     .ignore => "Ignore case in searches and in patterns",
                 }});
+                // The marks on the screen follow.
+                if (v.matcher != null) _ = try v.compile(v.pattern.items, v.literal);
+                v.markAgain();
             },
             's' => {
                 v.d.squeeze = !v.d.squeeze;
@@ -735,8 +773,16 @@ pub const View = struct {
         if (v.shift > 0) try to.print(v.a, "{s} (column {d})", .{ if (next == null) " " else "", v.shift + 1 });
     }
 
+    /// a * b / c to the nearest whole number, a half to the even one, as less does.
+    fn ratio(a: u64, b: u64, c: u64) u64 {
+        const n = @as(u128, a) * b;
+        const down = n / c;
+        const rest = (n - down * c) * 2;
+        return @intCast(if (rest > c or (rest == c and down % 2 == 1)) down + 1 else down);
+    }
+
     fn percent(part: u64, all: u64) u64 {
-        return @intCast((@as(u128, part) * 100 + all / 2) / @max(all, 1));
+        return ratio(part, 100, @max(all, 1));
     }
 
     // ── Drawing ─────────────────────────────────────────────────────────────
@@ -815,7 +861,7 @@ pub const View = struct {
         const l = try v.lay(c.line);
         const r = l.rows[index];
         const o = v.options();
-        if (v.set.numbers) {
+        if (v.numbered()) {
             var b: [24]u8 = undefined;
             const digits = std.fmt.bufPrint(&b, "{d}", .{c.number}) catch "?";
             try w.splatByteAll(' ', 7 -| digits.len);
@@ -848,6 +894,8 @@ pub const View = struct {
                 continue;
             }
             const room = o.width - used;
+            // The rest of a tab cut by the left edge can fill the row.
+            if (room == 0 and o.chop) break;
             if (cell.width > room or (o.chop and cell.width == room and moreAfter(cells))) {
                 if (o.chop) {
                     try now.change(w, .{});
@@ -864,7 +912,7 @@ pub const View = struct {
                 if (used > 0) break;
             }
             while (span < c.spans.len and c.spans[span].end <= cell.plain) span += 1;
-            const lit = span < c.spans.len and cell.plain < c.spans[span].end and cell.plain + cell.plain_len > c.spans[span].start;
+            const lit = span < c.spans.len and cell.plain + cell.plain_len > c.spans[span].start;
             try now.change(w, .{ .style = cells.style, .bold = cell.mark.bold, .under = cell.mark.under, .standout = lit != cell.mark.odd });
             if (cell.text.len == 0) {
                 try w.splatByteAll(' ', @min(cell.width, room));
@@ -915,16 +963,16 @@ pub const View = struct {
         } else if (v.following) {
             try b.appendSlice(v.a, "Waiting for data... (interrupt to abort)");
         } else if (v.count) |n| {
-            try w.print(":{d}", .{n});
-            return;
+            try b.print(v.a, ":{d}", .{n});
+            return v.safe(w, b.items, v.width);
         } else if (v.pending.items.len > 0) {
             const c = v.pending.items[0];
-            return switch (c) {
-                0x1b => w.writeAll(" ESC"),
-                'm' => w.writeAll("set mark: "),
-                '\'' => w.writeAll("goto mark: "),
-                else => w.writeByte(if (c >= 0x20 and c < 0x7f) c else ' '),
-            };
+            return v.safe(w, switch (c) {
+                0x1b => " ESC",
+                'm' => "set mark: ",
+                '\'' => "goto mark: ",
+                else => v.pending.items[0..1],
+            }, v.width);
         } else {
             try v.prompt(&b);
             if (b.items.len == 0) return w.writeByte(':');

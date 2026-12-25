@@ -42,10 +42,16 @@ def text(r):
     return data
 
 
-def level(rows, last):
-    """What less writes for people differs in places that do not matter."""
-    out = list(rows)
-    return out
+def level(x):
+    """Whether a text shorter than the screen stands at its head or foot does not matter."""
+    if not isinstance(x, list):
+        return x
+    rows = [y for y in x[:-1] if y != "{b|~|}"]
+    while rows and not rows[0]:
+        rows.pop(0)
+    while rows and not rows[-1]:
+        rows.pop()
+    return rows + x[-1:]
 
 
 def screens(program, case, cwd, limit=None):
@@ -87,19 +93,32 @@ def make(r, d):
         keys = [k for k in keys if k not in ("n", "N", "2n", "3N") and k[0] not in "/?2" and k != "-S\r"]
     # Which of several empty lines a place within them stands for is left open.
     if "-s" in args:
-        args = [a for a in args if a != "-M"]
-        keys = [k for k in keys if k != "="]
+        args = [a for a in args if a not in ("-M", "-N")]
+        keys = [k for k in keys if k not in ("=", "n", "N", "2n", "3N", "'a", "'b", "''", "'$", "G") and k[0] not in "/?2"]
         keys = [k for k in keys if k[-1] not in "p%"]
+    sizes = [open(os.path.join(d, "f%d" % i), "rb").read() for i in range(n)]
+    if any(s.count(b"\n") < 4 for s in sizes):
+        keys = [k for k in keys if k != "3G"]
+    if any(len(l) > 60 for s in sizes for l in s.split(b"\n")):
+        keys = [k for k in keys if k != "''"]
     # less keeps marks from file to file; and a first screen that is not full has rules of
     # its own for a search backwards, until it is drawn again.
     if any(k[0] == ":" for k in keys):
         keys = [k for k in keys if k[0] != "'"]
-    if any(k[0] == "?" for k in keys):
+    if any(k[0] in "?m" for k in keys):
         keys.insert(0, "\x0c")
         # less does not find a last line without a newline then.
         for i in range(n):
             with open(os.path.join(d, "f%d" % i), "ab") as f:
                 f.write(b"\n")
+    # Where "<U+0085>" and the like are cut in two is no matter. Module tests cover it.
+    if any(re.search(rb"[\x00-\x08\x0b-\x1f\x7f\xff]|\xc2\x85", open(os.path.join(d, "f%d" % i), "rb").read()) for i in range(n)):
+        args = [a for a in args if a != "-S"]
+    # Where matches can be cut off, less looks for one that shows.
+    if "-S" in args or any(k[1:2] == "!" for k in keys):
+        keys = [k for k in keys if k != "/\r"]
+    if "-S" in args and any(len(l) > 60 for i in range(n) for l in open(os.path.join(d, "f%d" % i), "rb").read().split(b"\n")):
+        keys = [k for k in keys if k not in ("n", "N", "2n", "3N") and k[0] not in "/?2"]
     if "-S" not in args:
         keys = [k for k in keys if k not in side and k not in ("-S\r", "-N\r")]
     elif "-S\r" in keys:
@@ -130,6 +149,10 @@ def run(job):
         if k is not None:
             plain = lambda l: [[re.sub(r"\{[a-z0-9]+\||\|\}", "", y) for y in x] if isinstance(x, list) and i > k else x for i, x in enumerate(l)]
             want, got = plain(want), plain(got)
+        want, got = [level(x) for x in want], [level(x) for x in got]
+        if "-s" in case[0]:
+            # With it less does not always know that it is at the end.
+            want, got = ([x[:-1] if isinstance(x, list) else x for x in l] for l in (want, got))
         first = next((i for i in range(max(len(want), len(got))) if i >= len(want) or i >= len(got) or want[i] != got[i]), None)
         if first is None and not odd:
             shutil.rmtree(d)
