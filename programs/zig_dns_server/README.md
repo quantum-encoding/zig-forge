@@ -72,7 +72,7 @@ try server.run();
 ## Status / limitations
 
 - ECDSA DNSSEC signing (`ecdsap256sha256`, `ecdsap384sha384`) is a placeholder — only Ed25519 signing is real.
-- DoT answers one query at a time per connection and does not pad responses (RFC 8467). `../zig_tls` has not been audited.
+- DoT answers one query at a time per connection and does not pad responses (RFC 8467). TLS is `../zig_tls` ([audit](../zig_tls/AUDIT.md)).
 - The TCP listener is bound but nothing accepts on it yet, and `--doh` only prints a banner line.
 - The zone parser and query path are not backed by external conformance vectors and are not audited for money- or auth-critical use.
 
