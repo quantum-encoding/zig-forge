@@ -111,7 +111,7 @@ M = [
     ("no-scrub", "repair leaves unreferenced key slot space alone", "volume.zig",
      "try v.wipe(entropy, at, gap_end - at);", "", "update"),
     ("stale-writer", "a header changed by someone else is overwritten", "volume.zig",
-     "if (now.seqid != v.binary.seqid or", "if (false and now.seqid != v.binary.seqid or false and", "update"),
+     "&now.salt, &v.binary.salt))\n            return error.ConcurrentUpdate;", "&now.salt, &v.binary.salt)) {}", "update"),
     ("last-slot", "the last key slot can be removed by accident", "volume.zig",
      "if (!others) return error.LastKeyslot;", "std.mem.doNotOptimizeAway(others);", "update"),
     ("foreign-key", "a slot can be made for a key that is not the volume's", "volume.zig",
