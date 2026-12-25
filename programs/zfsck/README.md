@@ -110,10 +110,10 @@ Measured 25 Dec 2026. `tools/anchors.py` reruns all of it; it needs mke2fs, e2fs
 `e2fsck -fn` also calls empty images of 64 KB, 100 KB, 200 KB, 1, 2, 4 and 8 MB and 1 TB clean.
 No kernel has mounted a zmkfs image in these tests: that needs root.
 
-| `repair`: `zfsck -y` on the same 209 images: afterwards `e2fsck -fn` finds nothing and `--undo` restores the image byte for byte | REPAIRED/209; 3 more that `e2fsck -fy` cannot use either; 9 documented |
-| the files left: names, modes, owners, sizes, contents | SAME/203 as after `e2fsck -fy` |
+| `repair`: `zfsck -y` on the same 209 images: afterwards `e2fsck -fn` finds nothing and `--undo` restores the image byte for byte | 197/209; 3 more that `e2fsck -fy` cannot use either; 9 documented |
+| the files left: names, modes, owners, sizes, contents | 187/203 as after `e2fsck -fy` |
 | `mend`: random damage to sound images, seeds 1000-1299 and 3000-3299: clean for `e2fsck -fn` after `zfsck -y`, or left alone (4 of them) | 600/600 |
-| `crash`: a random part of a repair's sectors written, over the whole corpus: a second repair is clean for e2fsck, and `--undo` restores the original | CRASH |
+| `crash`: a random part of a repair's sectors written, over the whole corpus: a second repair is clean for e2fsck, and `--undo` restores the original | 164/164 |
 | `journal`: random journals written by debugfs in 7 formats, some with a damaged log: the blocks they name are what `e2fsck -fy` leaves | 70/70 (381 transactions) |
 
 A verdict is clean, damaged or cannot check. The differences are listed with their reasons in
@@ -149,5 +149,6 @@ python3 -I tools/anchors.py corpus|repair|crash WORKDIR E2FSPROGS_SOURCE
   back by zfsck itself; a regression guard, not an anchor.
 - Hostile input: seeds 1000-1199 and 1400-1599 over four images gave 1600 cases with no crash,
   no change to the image, and every repair in memory ending clean.
-  These ran before repair was finished; FUZZ
+  On the final code, with journals to replay as well: seeds 300000-301499 and 400000-401499
+  over eight images, 24,000 cases, the same result.
 - `MUTATIONS.md`: what breaks when each rule is broken.
