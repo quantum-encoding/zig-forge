@@ -1,0 +1,14 @@
+//! Forces analysis of the core's entry points for the freestanding targets (build.zig).
+const http2 = @import("root.zig");
+
+comptime {
+    _ = &http2.huffman.encode;
+    _ = &http2.huffman.decode;
+    _ = &http2.huffman.encodedLen;
+    _ = &http2.hpack.Decoder.init;
+    _ = &http2.hpack.Decoder.decode;
+    _ = &http2.hpack.Decoder.setLimit;
+    _ = &http2.hpack.Encoder.init;
+    _ = &http2.hpack.Encoder.encode;
+    _ = &http2.hpack.Encoder.setLimit;
+}
