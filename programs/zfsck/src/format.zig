@@ -99,6 +99,9 @@ pub const Compat = struct {
     pub const fast_commit: u32 = 0x400;
     pub const stable_inodes: u32 = 0x800;
     pub const orphan_file: u32 = 0x1000;
+    /// What the checker understands well enough to judge, and so to repair.
+    pub const supported = dir_prealloc | imagic_inodes | has_journal | ext_attr | resize_inode | dir_index |
+        sparse_super2 | fast_commit | stable_inodes | orphan_file;
 };
 
 pub const Incompat = struct {
@@ -266,6 +269,7 @@ pub const max_extent_depth = 5;
 pub const xattr_magic: u32 = 0xEA020000;
 pub const max_block_size = 65536;
 pub const max_name = 255;
+pub const first_ino = 11;
 
 pub const GeometryError = error{
     BadMagic,
@@ -278,7 +282,6 @@ pub const GeometryError = error{
     BadDescSize,
     BadFirstDataBlock,
     BadBlocksCount,
-    BadFirstIno,
     BadReservedGdt,
     BadGroupCount,
     /// The filesystem needs a feature this library does not have.
@@ -303,7 +306,10 @@ pub const Geometry = struct {
     inodes_count: u32,
     groups: u32,
     inode_size: u32,
-    first_ino: u32,
+    /// The first number an ordinary file can have. The superblock has a field for it, but no
+    /// mkfs ever wrote another value; believing a damaged one would turn files into reserved
+    /// inodes, which have no names and no contents.
+    comptime first_ino: u32 = first_ino,
     desc_size: u32,
     desc_per_block: u32,
     desc_blocks: u32,
@@ -315,14 +321,19 @@ pub const Geometry = struct {
     ro_compat: u32,
     backup_bgs: [2]u32,
     hurd: bool,
+    /// Not revision 0: the superblock has feature fields.
+    dynamic: bool,
 
     pub fn parse(sb: *const [super_size]u8) GeometryError!Geometry {
         if (rd(u16, sb, S.magic_off) != magic) return error.BadMagic;
         const rev = rd(u32, sb, S.rev_level);
         if (rev > 1) return error.BadRevision;
-        const compat = if (rev == 0) 0 else rd(u32, sb, S.compat);
-        const incompat = if (rev == 0) 0 else rd(u32, sb, S.incompat);
-        const ro = if (rev == 0) 0 else rd(u32, sb, S.ro_compat);
+        const compat = rd(u32, sb, S.compat);
+        const incompat = rd(u32, sb, S.incompat);
+        const ro = rd(u32, sb, S.ro_compat);
+        // Revision 0 has no features. A filesystem with some is a later one whose number was
+        // damaged, and everything in it follows the later rules.
+        const dynamic = rev != 0 or compat | incompat | ro != 0;
         if (incompat & Incompat.journal_dev != 0) return error.JournalDevice;
         if (incompat & ~Incompat.supported != 0) return error.UnsupportedFeature;
 
@@ -336,9 +347,9 @@ pub const Geometry = struct {
             ratio = @as(u32, 1) << @intCast(log_cs - log_bs);
         } else if (log_cs != log_bs) return error.BadClusterSize;
 
-        const isz = if (rev == 0) 128 else rd(u16, sb, S.inode_size);
+        const isz_field = rd(u16, sb, S.inode_size);
+        const isz: u32 = if (!dynamic or (rev == 0 and isz_field == 0)) 128 else isz_field;
         if (isz < 128 or isz > bs or !std.math.isPowerOfTwo(isz)) return error.BadInodeSize;
-        const first_ino = if (rev == 0) 11 else rd(u32, sb, S.first_ino);
 
         const bpg = rd(u32, sb, S.blocks_per_group);
         const cpg = rd(u32, sb, S.clusters_per_group);
@@ -349,6 +360,9 @@ pub const Geometry = struct {
         // Every group holds its share of the inode tables, so inodes cannot outnumber what
         // the device has room for, whatever the superblock claims.
         if (ipg == 0 or ipg > bs * 8 or @as(u64, ipg) * isz > (@as(u64, bpg) - 1) * bs) return error.BadInodesPerGroup;
+
+        // The table fills its blocks, and its bitmap bytes; bitmaps are exchanged as bytes.
+        if (ipg % 8 != 0 or ipg % (bs / isz) != 0) return error.BadInodesPerGroup;
 
         var desc: u32 = 32;
         if (incompat & Incompat.@"64bit" != 0) {
@@ -365,8 +379,8 @@ pub const Geometry = struct {
         if (blocks <= fdb or blocks > 1 << 48) return error.BadBlocksCount;
         const groups = std.math.cast(u32, (blocks - fdb + bpg - 1) / bpg) orelse return error.BadGroupCount;
         const icount = std.math.mul(u32, groups, ipg) catch return error.BadGroupCount;
-        if (first_ino < 11 or first_ino > icount) return error.BadFirstIno;
-        const reserved = if (rev == 0) 0 else rd(u16, sb, S.reserved_gdt_blocks);
+        if (icount < first_ino) return error.BadInodesPerGroup;
+        const reserved = if (!dynamic) 0 else rd(u16, sb, S.reserved_gdt_blocks);
         if (reserved > bs / 4) return error.BadReservedGdt;
         const dpb = bs / desc;
         const hurd = rd(u32, sb, S.creator_os) == 1;
@@ -382,11 +396,10 @@ pub const Geometry = struct {
             .inodes_count = icount,
             .groups = groups,
             .inode_size = isz,
-            .first_ino = first_ino,
             .desc_size = desc,
             .desc_per_block = dpb,
             .desc_blocks = (groups - 1) / dpb + 1,
-            .itable_blocks = (ipg * isz + bs - 1) / bs,
+            .itable_blocks = @intCast((@as(u64, ipg) * isz + bs - 1) / bs),
             .reserved_gdt = reserved,
             .first_meta_bg = rd(u32, sb, S.first_meta_bg),
             .compat = compat,
@@ -394,6 +407,7 @@ pub const Geometry = struct {
             .ro_compat = ro,
             .backup_bgs = .{ rd(u32, sb, S.backup_bgs), rd(u32, sb, S.backup_bgs + 4) },
             .hurd = hurd,
+            .dynamic = dynamic,
         };
     }
 
@@ -405,6 +419,10 @@ pub const Geometry = struct {
     }
     pub fn hasRo(g: *const Geometry, bit: u32) bool {
         return g.ro_compat & bit != 0;
+    }
+    /// Whether the checker knows every feature. Reading needs only the incompatible ones.
+    pub fn understood(g: *const Geometry) bool {
+        return g.compat & ~Compat.supported == 0 and g.ro_compat & ~RoCompat.supported == 0;
     }
     pub fn metadataCsum(g: *const Geometry) bool {
         return g.ro_compat & RoCompat.metadata_csum != 0;
@@ -537,12 +555,12 @@ pub const Super = struct {
     }
 
     pub fn checksumOk(s: *const Super) bool {
-        if (s.get(u32, S.rev_level) == 0 or s.get(u32, S.ro_compat) & RoCompat.metadata_csum == 0) return true;
+        if (s.get(u32, S.ro_compat) & RoCompat.metadata_csum == 0) return true;
         return s.raw[S.checksum_type] == 1 and s.get(u32, S.checksum) == s.checksum();
     }
 
     pub fn seal(s: *Super) void {
-        if (s.get(u32, S.rev_level) == 0 or s.get(u32, S.ro_compat) & RoCompat.metadata_csum == 0) return;
+        if (s.get(u32, S.ro_compat) & RoCompat.metadata_csum == 0) return;
         s.set(u32, S.checksum, s.checksum());
     }
 

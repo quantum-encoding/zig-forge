@@ -4,6 +4,7 @@ const std = @import("std");
 const zfsck = @import("zfsck");
 const FileDevice = @import("file_device.zig").FileDevice;
 const Tree = @import("dir_source.zig").Tree;
+const guard = @import("guard.zig");
 
 const usage =
     \\usage: zmkfs [options] IMAGE SIZE
@@ -140,6 +141,10 @@ fn run(init: std.process.Init) !u8 {
     if (force) if (std.Io.Dir.cwd().statFile(io, path, .{})) |st| {
         if (st.kind != .file) {
             std.debug.print("zmkfs: {s} is not a regular file\n", .{path});
+            return 1;
+        }
+        if (try guard.refusal(arena, io, path)) |why| {
+            std.debug.print("zmkfs: {s}: {s}\n", .{ path, why });
             return 1;
         }
     } else |_| {};

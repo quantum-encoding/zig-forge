@@ -116,6 +116,23 @@ fn run(init: std.process.Init) !u8 {
         opt.until_clean = true;
         opt.want_lost_found = true;
     }
+    if (fix) switch (try zfsck.mmp.state(fd.device())) {
+        .free => {},
+        .held => {
+            std.debug.print("zfsck: {s}: marked as being checked by another machine; if it is not, 'tune2fs -f -E clear_mmp' removes the mark\n", .{name});
+            return 8;
+        },
+        .counting => |x| {
+            if (!quiet) try out.print("{s}: waiting {d} seconds to see whether it is mounted elsewhere\n", .{ name, x.wait });
+            try out.flush();
+            try std.Io.sleep(io, .fromSeconds(x.wait), .awake);
+            const then = try zfsck.mmp.state(fd.device());
+            if (then != .counting or then.counting.seq != x.seq) {
+                std.debug.print("zfsck: {s}: mounted on another machine\n", .{name});
+                return 8;
+            }
+        },
+    };
     var overlay: zfsck.Overlay = .init(gpa, fd.device());
     defer overlay.deinit();
     var log: zfsck.problem.Log = .{ .gpa = gpa };
@@ -127,7 +144,11 @@ fn run(init: std.process.Init) !u8 {
         return 8;
     };
     if (!quiet) try printLog(out, &log);
-    if (res.replayed) |r| try out.print("{s}: journal: {d} transactions, {d} blocks replayed{s}\n", .{ name, r.transactions, r.blocks, if (fix) "" else " in memory" });
+    if (res.replayed) |r| {
+        try out.print("{s}: journal: {d} transactions, {d} blocks", .{ name, r.transactions, r.blocks });
+        if (r.fast_commits != 0) try out.print(", {d} fast commits", .{r.fast_commits});
+        try out.print(" replayed{s}\n", .{if (fix) "" else " in memory"});
+    }
     var status: u8 = if (log.damage == 0) 0 else 4;
     var verdict: []const u8 = if (log.damage == 0) "clean" else "errors found";
     if (fix) {
@@ -144,6 +165,12 @@ fn run(init: std.process.Init) !u8 {
                     return 8;
                 };
                 defer undo_file.close(io);
+                // The undo file must still have its name after a power cut.
+                syncParent(io, undo_name) catch |e| {
+                    try out.flush();
+                    std.debug.print("zfsck: directory of {s}: {s}; the image was not changed\n", .{ undo_name, @errorName(e) });
+                    return 8;
+                };
                 const room = zfsck.repair.storeSize(pieces.len);
                 try undo_file.setLength(io, room);
                 var store: FileDevice = .{ .io = io, .file = undo_file, .size = room, .writable = true };
@@ -167,6 +194,14 @@ fn run(init: std.process.Init) !u8 {
     if (log.damage != 0) try out.print(", {d} problems", .{log.damage});
     try out.writeByte('\n');
     return status;
+}
+
+fn syncParent(io: std.Io, path: []const u8) !void {
+    // Opened for reading: a handle for lookups only cannot be synced.
+    var dir = try std.Io.Dir.cwd().openDir(io, std.fs.path.dirname(path) orelse ".", .{ .iterate = true });
+    defer dir.close(io);
+    const file: std.Io.File = .{ .handle = dir.handle, .flags = .{ .nonblocking = false } };
+    try file.sync(io);
 }
 
 fn takeBack(io: std.Io, out: *std.Io.Writer, name: []const u8, fd: *FileDevice, undo_name: []const u8, force: bool) !u8 {

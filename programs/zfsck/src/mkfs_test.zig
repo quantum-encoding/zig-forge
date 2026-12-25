@@ -222,3 +222,23 @@ test "bad trees are refused" {
     link[0].mode = Mode.lnk | 0o777;
     try testing.expectError(error.BadNode, T.go(&blank, &link));
 }
+
+test "a tree with a lost+found of its own" {
+    const when: mkfs.Time = .{ .sec = 1_600_000_000 };
+    var inner = [_]mkfs.Node{.{ .name = "kept", .mode = Mode.dir | 0o755, .mtime = when }};
+    var top = [_]mkfs.Node{.{ .name = "lost+found", .mode = Mode.dir | 0o700, .mtime = when, .children = &inner }};
+    var root: mkfs.Node = .{ .mode = Mode.dir | 0o755, .mtime = when, .children = &top };
+    for ([_]mkfs.Version{ .ext2, .ext4 }) |v| {
+        var p = base;
+        p.version = v;
+        var blank: Blank = .{};
+        var disk: zfsck.Overlay = .init(gpa, blank.device(8 << 20));
+        defer disk.deinit();
+        _ = try mkfs.make(gpa, disk.device(), p, &root);
+        try expectClean(disk.device());
+        var fs: zfsck.Fs = try .open(gpa, disk.device(), .{});
+        defer fs.deinit();
+        _ = try fs.resolve("/lost+found/kept");
+        try testing.expectEqual(11, try fs.resolve("/lost+found"));
+    }
+}

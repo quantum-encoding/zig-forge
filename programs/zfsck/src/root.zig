@@ -18,6 +18,8 @@ pub const crc = @import("crc.zig");
 pub const edit = @import("edit.zig");
 pub const repair = @import("repair.zig");
 pub const mkfs = @import("mkfs.zig");
+pub const mmp = @import("mmp.zig");
+pub const fast_commit = @import("fast_commit.zig");
 pub const xattr = @import("xattr.zig");
 
 test {

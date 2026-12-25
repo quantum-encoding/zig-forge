@@ -38,9 +38,12 @@ pub fn scan(c: *Checker) Error!void {
             if (i % per_block == 0) try c.fs.readBlock(table + i / per_block, block);
             const at = (i % per_block) * geo.inode_size;
             // An inode that was never written is all zero and has no checksum either.
-            if (bytes.isZero(block[at..][0..geo.inode_size])) continue;
+            // The resize inode is judged even so: its feature says it must exist.
+            const ino = g * geo.inodes_per_group + i + 1;
+            if (bytes.isZero(block[at..][0..geo.inode_size]) and
+                !(ino == Ino.resize and geo.hasCompat(f.Compat.resize_inode))) continue;
             @memcpy(raw, block[at..][0..geo.inode_size]);
-            var one: One = .{ .c = c, .n = .{ .ino = g * geo.inodes_per_group + i + 1, .raw = raw } };
+            var one: One = .{ .c = c, .n = .{ .ino = ino, .raw = raw } };
             try one.check();
         }
     }
@@ -185,11 +188,15 @@ const One = struct {
             n.set(u32, I.flags, n.flags() & ~IF.encrypt);
         }
         switch (n.kind()) {
-            f.Mode.chr, f.Mode.blk, f.Mode.fifo, f.Mode.sock => if (try o.reallyDir()) {
+            f.Mode.dir, f.Mode.reg, f.Mode.lnk => {},
+            else => if (try o.reallyDir()) {
                 try o.bad(.inode_is_dir);
                 n.set(u16, I.mode, f.Mode.dir | (n.mode() & 0o7777));
             },
-            else => {},
+        }
+        if (!n.isReg() and !n.isDir() and o.reallyFile()) {
+            try o.bad(.inode_mode);
+            n.set(u16, I.mode, f.Mode.reg | (n.mode() & 0o7777));
         }
         switch (n.kind()) {
             f.Mode.dir, f.Mode.reg => {},
@@ -438,19 +445,27 @@ const One = struct {
         return true;
     }
 
+    /// A special file, or a link too short to need a block, with an extent tree: only the
+    /// type can be wrong.
+    fn reallyFile(o: *One) bool {
+        const n = o.n;
+        if (!n.has(IF.extents) or n.has(IF.inline_data) or n.size() == 0 or (n.isLnk() and (n.size() >= I.block_len or n.has(IF.encrypt)))) return false;
+        const h = f.ExtentHeader.parse(n.blockArea()) catch return false;
+        return h.entries != 0 and h.depth <= f.max_extent_depth and
+            o.c.inRange(if (h.depth == 0) f.Extent.decode(n.blockArea()[12..24]).pblk else f.ExtentIndex.decode(n.blockArea()[12..24]).child);
+    }
+
     /// A special file whose first block is this inode's own "." and "..": a directory whose
     /// mode was damaged.
     fn reallyDir(o: *One) Error!bool {
         const c = o.c;
         const n = o.n;
-        var blk: u64 = rd(u32, n.blockArea(), 0);
-        if (n.has(IF.extents)) {
-            const h = f.ExtentHeader.parse(n.blockArea()) catch return false;
-            const e: f.Extent = .decode(n.blockArea()[12..24]);
-            if (h.depth != 0 or h.entries == 0 or e.lblk != 0) return false;
-            blk = e.pblk;
-        } else if (n.has(IF.inline_data)) return false;
-        if (blk == 0 or !c.inRange(blk) or c.isMeta(blk)) return false;
+        const m = c.fs.map(n, 0) catch |e| switch (e) {
+            error.InputOutput, error.OutOfMemory => return e,
+            else => return false,
+        };
+        const blk = m.pblk orelse return false;
+        if (!c.inRange(blk) or c.isMeta(blk)) return false;
         const buf = try c.fs.allocBlock();
         defer c.gpa.free(buf);
         try c.fs.readBlock(blk, buf);
@@ -535,13 +550,27 @@ const One = struct {
         if (c.truncate.contains(n.ino)) w.cut = (n.size() + geo.block_size - 1) >> geo.log_block_size;
         const kind = n.kind();
         const mapped = !n.has(IF.inline_data) and switch (kind) {
-            f.Mode.chr, f.Mode.blk, f.Mode.fifo, f.Mode.sock => false,
+            f.Mode.reg, f.Mode.dir => true,
             f.Mode.lnk => !fast,
-            else => true,
+            // Devices keep a number there, and reserved inodes without a type nothing at all.
+            else => false,
         };
         if (mapped) {
-            if (n.has(IF.extents)) try w.extentRoot() else try w.indirectRoot();
+            const area: [I.block_len]u8 = n.blockArea()[0..I.block_len].*;
+            (if (n.has(IF.extents)) w.extentRoot() else w.indirectRoot()) catch |e| switch (e) {
+                error.Junk => {
+                    try w.junk(area);
+                    o.dirty = true;
+                    return .keep;
+                },
+                else => |x| return x,
+            };
             if (w.dirty) o.dirty = true;
+            if (w.edited) {
+                const tree = try c.gpa.dupe(u64, w.tree.items);
+                errdefer c.gpa.free(tree);
+                try c.edits.append(c.gpa, .{ .ino = n.ino, .area = area, .tree = tree });
+            }
         }
         o.clusters += w.clusters;
 
@@ -605,6 +634,7 @@ const One = struct {
         if (!wrong) return;
         const want = mapped << geo.log_block_size;
         try c.report(.{ .kind = .inode_size, .ino = n.ino, .found = have, .expected = want });
+        if (want > have) try c.grown.put(c.gpa, n.ino, have);
         n.setSize(want);
         o.dirty = true;
     }
@@ -645,7 +675,10 @@ const One = struct {
         if (geo.metadataCsum() and rd(u32, buf, 16) != f.xattrBlockCsum(c.fs.seed, blk, buf)) {
             try c.report(.{ .kind = .xattr_block_checksum, .ino = n.ino, .block = blk });
             wr(u32, buf, 16, f.xattrBlockCsum(c.fs.seed, blk, buf));
-            if (!c.isMeta(blk)) try c.fs.writeBlock(blk, buf);
+            if (!c.used.get(geo.clusterOf(blk))) {
+                try c.keepOriginal(blk);
+                try c.fs.writeBlock(blk, buf);
+            }
         }
         try c.ea_blocks.put(c.gpa, blk, .{ .stored = rd(u32, buf, 4), .seen = 1, .clusters = 1 + vc });
         o.counted = blk;
@@ -663,7 +696,15 @@ const One = struct {
         }
         var w: Walk = .{ .c = c, .n = o.n, .is_dir = false, .bad_list = true };
         defer w.deinit();
-        try w.indirectRoot();
+        const area: [I.block_len]u8 = o.n.blockArea()[0..I.block_len].*;
+        w.indirectRoot() catch |e| switch (e) {
+            error.Junk => {
+                try w.junk(area);
+                o.dirty = true;
+                return .keep;
+            },
+            else => |x| return x,
+        };
         if (w.dirty) o.dirty = true;
         const sectors = (w.clusters) * (c.fs.geo.block_size / 512);
         if (o.n.sectors(&c.fs.geo) != sectors and o.n.sectors(&c.fs.geo) != 0) {
@@ -693,6 +734,14 @@ const One = struct {
             c.quiet_counts = true;
             return .keep;
         }
+        if (n.size() > geo.maxIndirect() << geo.log_block_size) {
+            const p: u64 = geo.ptrsPerBlock();
+            const want = (12 + p + p * p) << geo.log_block_size;
+            try c.report(.{ .kind = .inode_size, .ino = n.ino, .found = n.size(), .expected = want });
+            n.setSize(want);
+            o.dirty = true;
+        }
+        if (n.size() > 0x7fffffff) c.large_files = true;
         _ = try c.claim(dind);
         _ = try c.meta.set(geo.clusterOf(dind));
         const sectors = resizeBlocks(geo) * geo.cluster_ratio * (geo.block_size / 512);
@@ -749,6 +798,8 @@ fn resizeMapOk(c: *Checker, dind: u64) Error!bool {
     return true;
 }
 
+const JunkError = Error || error{Junk};
+
 /// Follows a file's block map, claiming every block and dropping what is invalid.
 const Walk = struct {
     c: *Checker,
@@ -765,6 +816,15 @@ const Walk = struct {
     /// The extent tree must be rewritten from `extents`.
     rewrite: bool = false,
     dirty: bool = false,
+    /// A block of `tree` was changed in place.
+    edited: bool = false,
+    /// A block of `tree` was already something else's. It must not be written to; the next
+    /// run corrects this file's own copy.
+    tree_shared: bool = false,
+    /// Claims of clusters that were already claimed, and the cost of reading such again.
+    repeats: u64 = 0,
+    /// Which entry of the inode is being followed.
+    root_slot: usize = 0,
     collapsed: bool = false,
     clusters: u64 = 0,
     last_lblk: i64 = -1,
@@ -791,16 +851,13 @@ const Walk = struct {
     }
 
     /// Accept one run of data blocks. False if it had to be dropped.
-    fn data(w: *Walk, e0: f.Extent) Error!bool {
+    fn data(w: *Walk, e0: f.Extent) JunkError!bool {
         const c = w.c;
         const geo = &c.fs.geo;
         var e = e0;
         const ratio = geo.cluster_ratio;
         const first = geo.clusterOf(e.pblk);
-        if (c.dup_budget == 0 and c.used.get(first)) {
-            try w.bad(.block_shared, e.pblk);
-            return false;
-        }
+        if (c.used.get(first) and try w.exhausted(e.pblk)) return false;
         if (w.is_dir and e.lblk > w.next_lblk) {
             // Readers skip holes but the kernel objects to them; close the gap.
             try w.bad(.dir_hole, w.next_lblk);
@@ -818,7 +875,7 @@ const Walk = struct {
         const last = geo.clusterOf(e.pblk + e.len - 1);
         for (first..last + 1) |k| {
             if (ratio > 1 and w.prev_cluster == k) continue;
-            _ = try c.claim(k * ratio);
+            if (!try c.claim(k * ratio)) w.repeats += 1;
             w.clusters += 1;
         }
         w.prev_cluster = last;
@@ -839,7 +896,7 @@ const Walk = struct {
 
     // ---- extent trees ----
 
-    fn extentRoot(w: *Walk) Error!void {
+    fn extentRoot(w: *Walk) JunkError!void {
         const root = w.n.blockArea();
         const h = f.ExtentHeader.parseDeep(root) catch {
             try w.bad(.extent_node, null);
@@ -853,9 +910,13 @@ const Walk = struct {
             w.rewrite = true;
         }
         try w.extentNode(root, h, 1 << 32);
-        if (w.rewrite or w.collapsed) {
+        if ((w.rewrite or w.collapsed) and !w.tree_shared) {
+            for (w.tree.items) |b| try w.c.keepOriginal(b);
+            var spare = try w.tree.clone(w.c.gpa);
+            defer spare.deinit(w.c.gpa);
+            w.edited = spare.items.len != 0;
             // What is left always fits in the tree blocks it came from.
-            var pool: Pool = .{ .c = w.c, .blocks = &w.tree, .fallback = false };
+            var pool: Pool = .{ .c = w.c, .blocks = &spare, .fallback = false };
             const before = w.tree.items.len;
             const used = edit.writeExtentTree(w.c.fs, w.n, w.extents.items, pool.source()) catch |e| switch (e) {
                 error.NoSpace => {
@@ -864,20 +925,24 @@ const Walk = struct {
                 },
                 else => return e,
             };
-            for (w.tree.items) |b| w.c.release(b);
+            for (spare.items) |b| w.c.release(b);
             w.clusters -= before - used;
             w.dirty = true;
         }
     }
 
-    fn extentNode(w: *Walk, node: []const u8, h: f.ExtentHeader, end: u64) Error!void {
+    fn extentNode(w: *Walk, node: []const u8, h: f.ExtentHeader, end: u64) JunkError!void {
         const c = w.c;
         const geo = &c.fs.geo;
         const child: []u8 = if (h.depth > 0) try c.fs.allocBlock() else &.{};
         defer c.gpa.free(child);
+        const top = node.ptr == w.n.blockArea().ptr;
         for (0..h.entries) |i| {
+            if (top) w.root_slot = i;
             const slot = node[12 + 12 * i ..][0..12];
-            const limit: u64 = if (i + 1 < h.entries) @min(end, rd(u32, node, 12 + 12 * (i + 1))) else end;
+            // The next entry bounds this one, unless it is the next one that is out of place.
+            const next: u64 = if (i + 1 < h.entries) rd(u32, node, 12 + 12 * (i + 1)) else end;
+            const limit = if (next > rd(u32, slot, 0)) @min(end, next) else end;
             if (h.depth == 0) {
                 var e: f.Extent = .decode(slot);
                 const kind: ?@import("problem.zig").Kind = if (e.len == 0 or !c.inRange(e.pblk) or e.len > geo.blocks_count - e.pblk)
@@ -913,9 +978,8 @@ const Walk = struct {
                 continue;
             }
             const taken = c.used.get(geo.clusterOf(x.child));
-            if (taken) c.dup_budget -|= geo.block_size / 12;
-            if (taken and c.dup_budget == 0) {
-                try w.bad(.block_shared, x.child);
+            if (taken) w.draw(geo.block_size / 12);
+            if (taken and try w.exhausted(x.child)) {
                 w.rewrite = true;
                 continue;
             }
@@ -938,8 +1002,7 @@ const Walk = struct {
                 try w.bad(.extent_node, x.child);
                 w.rewrite = true;
             }
-            if (c.isMeta(x.child)) w.rewrite = true;
-            _ = try c.claim(x.child);
+            if (!try c.claim(x.child)) w.tree_shared = true;
             w.clusters += 1;
             try w.tree.append(c.gpa, x.child);
             try w.extentNode(child, ch.?, limit);
@@ -948,7 +1011,7 @@ const Walk = struct {
 
     // ---- indirect blocks ----
 
-    fn indirectRoot(w: *Walk) Error!void {
+    fn indirectRoot(w: *Walk) JunkError!void {
         const p: u64 = w.c.fs.geo.ptrsPerBlock();
         const root = w.n.blockArea();
         var lblk: u64 = 0;
@@ -957,14 +1020,19 @@ const Walk = struct {
             const level: u32 = if (i < 12) 0 else @intCast(i - 11);
             if (level > 0) span = if (level == 1) p else span * p;
             const v = rd(u32, root, 4 * i);
+            w.root_slot = i;
             if (v != 0 and !try w.pointer(v, level, lblk, span)) {
                 wr(u32, root, 4 * i, 0);
                 w.dirty = true;
             }
             lblk += span;
         }
-        if (w.collapsed) {
-            var pool: Pool = .{ .c = w.c, .blocks = &w.tree, .fallback = false };
+        if (w.collapsed and !w.tree_shared) {
+            for (w.tree.items) |b| try w.c.keepOriginal(b);
+            var spare = try w.tree.clone(w.c.gpa);
+            defer spare.deinit(w.c.gpa);
+            w.edited = spare.items.len != 0;
+            var pool: Pool = .{ .c = w.c, .blocks = &spare, .fallback = false };
             const before = w.tree.items.len;
             const used = edit.writeIndirect(w.c.fs, w.n, w.extents.items, pool.source()) catch |e| switch (e) {
                 error.NoSpace => {
@@ -973,14 +1041,67 @@ const Walk = struct {
                 },
                 else => return e,
             };
-            for (w.tree.items) |b| w.c.release(b);
+            for (spare.items) |b| w.c.release(b);
             w.clusters -= before - used;
             w.dirty = true;
         }
     }
 
+    fn draw(w: *Walk, n: u32) void {
+        w.repeats += n;
+        w.c.dup_budget -|= n;
+    }
+
+    /// Whether no more repeated claims can be looked at. A file that makes too many is the
+    /// one at fault, and does not leave the others without.
+    fn exhausted(w: *Walk, blk: u64) JunkError!bool {
+        const c = w.c;
+        if (w.repeats > c.fs.geo.blocks_count / 4 + 1024) {
+            c.dup_budget +|= w.repeats;
+            w.repeats = 0;
+            return error.Junk;
+        }
+        if (c.dup_budget != 0) return false;
+        // Whose block this really is remains open, so this must not count as a repair.
+        c.gave_up = true;
+        try w.bad(.block_shared_unresolved, blk);
+        return true;
+    }
+
+    /// Give up a part of the mapping that repeats itself beyond all sense, named by its
+    /// place in the inode. What was read of it left claims behind, hence another run.
+    fn junk(w: *Walk, area: [I.block_len]u8) Error!void {
+        const c = w.c;
+        const root = w.n.blockArea();
+        @memcpy(root, &area);
+        for (w.tree.items) |b| if (c.originals.get(b)) |old| try c.fs.writeBlock(b, old);
+        try w.bad(.block_shared, null);
+        const i = w.root_slot;
+        if (w.n.has(IF.extents)) {
+            const n = rd(u16, root, 2);
+            std.mem.copyForwards(u8, root[12 + 12 * i ..], root[24 + 12 * i ..]);
+            @memset(root[root.len - 12 ..], 0);
+            wr(u16, root, 2, n - 1);
+        } else wr(u32, root, 4 * i, 0);
+        c.restart = true;
+    }
+
+    /// Whether a block could be one of pointers: read as one, somebody's data would claim
+    /// blocks all over the filesystem. A damaged one keeps what is good in it, but inside
+    /// the filesystem's own structures there is no benefit of the doubt.
+    fn pointers(w: *const Walk, buf: []const u8, in_metadata: bool) bool {
+        var some: u32 = 0;
+        var illegal: u32 = 0;
+        for (0..buf.len / 4) |i| {
+            const v = rd(u32, buf, 4 * i);
+            some += @intFromBool(v != 0);
+            illegal += @intFromBool(v != 0 and !w.c.inRange(v));
+        }
+        return if (in_metadata) illegal == 0 else illegal <= some - some / 4;
+    }
+
     /// Follow one pointer. False means the caller must zero it.
-    fn pointer(w: *Walk, blk: u32, level: u32, lblk: u64, span: u64) Error!bool {
+    fn pointer(w: *Walk, blk: u32, level: u32, lblk: u64, span: u64) JunkError!bool {
         const c = w.c;
         const geo = &c.fs.geo;
         if (!c.inRange(blk)) {
@@ -1007,15 +1128,16 @@ const Walk = struct {
             return w.data(.{ .lblk = @intCast(lblk), .len = 1, .pblk = blk });
         }
         const taken = c.used.get(geo.clusterOf(blk));
-        if (taken) c.dup_budget -|= geo.ptrsPerBlock();
-        if (taken and c.dup_budget == 0) {
-            try w.bad(.block_shared, blk);
-            return false;
-        }
+        if (taken) w.draw(geo.ptrsPerBlock());
+        if (taken and try w.exhausted(blk)) return false;
         const buf = try c.fs.allocBlock();
         defer c.gpa.free(buf);
         try c.fs.readBlock(blk, buf);
-        _ = try c.claim(blk);
+        if (!w.pointers(buf, c.isMeta(blk))) {
+            try w.bad(.block_illegal, blk);
+            return false;
+        }
+        if (!try c.claim(blk)) w.tree_shared = true;
         w.clusters += 1;
         try w.tree.append(c.gpa, blk);
         const sub = span / geo.ptrsPerBlock();
@@ -1029,7 +1151,11 @@ const Walk = struct {
         }
         // Never write through a pointer into something else's block. Shared blocks are
         // separated first, and the next run repairs the copy.
-        if (changed and !taken) try c.fs.writeBlock(blk, buf);
+        if (changed and !taken) {
+            try c.keepOriginal(blk);
+            w.edited = true;
+            try c.fs.writeBlock(blk, buf);
+        }
         return true;
     }
 };
@@ -1064,7 +1190,7 @@ pub fn fixRefcounts(c: *Checker) Error!void {
     for (list.items) |blk| {
         const e = c.ea_blocks.get(blk).?;
         if (!c.quiet_counts) try c.report(.{ .kind = .xattr_refcount, .block = blk, .found = e.stored, .expected = e.seen });
-        if (c.isMeta(blk)) continue;
+        if (c.dup.get(c.fs.geo.clusterOf(blk))) continue; // the copy is corrected
         try c.fs.readBlock(blk, buf);
         wr(u32, buf, 4, e.seen);
         if (c.fs.geo.metadataCsum()) wr(u32, buf, 16, f.xattrBlockCsum(c.fs.seed, blk, buf));
@@ -1072,7 +1198,7 @@ pub fn fixRefcounts(c: *Checker) Error!void {
     }
 }
 
-/// A file's mapping read back without judging it (pass 1 already did).
+/// A file's mapping read back. Pass 1 judged it, but its corrections may have been taken back.
 pub const Mapping = struct {
     extents: std.ArrayList(f.Extent) = .empty,
     tree: std.ArrayList(u64) = .empty,
@@ -1094,7 +1220,7 @@ pub const Mapping = struct {
         if (n.has(IF.inline_data)) return m;
         var budget: u64 = 2 * geo.blocks_count + 64;
         if (n.has(IF.extents)) {
-            const h = f.ExtentHeader.parse(n.blockArea()) catch return m;
+            const h = f.ExtentHeader.parseDeep(n.blockArea()) catch return m;
             try m.node(c, n.blockArea(), h, &budget);
         } else {
             const p: u64 = geo.ptrsPerBlock();
@@ -1116,14 +1242,18 @@ pub const Mapping = struct {
             const slot = b[12 + 12 * i ..][0..12];
             if (h.depth == 0) {
                 const e: f.Extent = .decode(slot);
-                if (e.len != 0 and c.inRange(e.pblk) and e.len <= c.fs.geo.blocks_count - e.pblk) try m.extents.append(c.gpa, e);
+                if (e.len == 0 or !c.inRange(e.pblk) or e.len > c.fs.geo.blocks_count - e.pblk) continue;
+                // Out of order, it was not claimed either; the next run says so again.
+                const list = m.extents.items;
+                if (list.len != 0 and e.lblk < list[list.len - 1].end()) continue;
+                try m.extents.append(c.gpa, e);
                 continue;
             }
             const x: f.ExtentIndex = .decode(slot);
             if (!c.inRange(x.child) or budget.* == 0) continue;
             budget.* -= 1;
             try c.fs.readBlock(x.child, child);
-            const ch = f.ExtentHeader.parse(child) catch continue;
+            const ch = f.ExtentHeader.parseDeep(child) catch continue;
             if (ch.depth != h.depth - 1) continue;
             try m.tree.append(c.gpa, x.child);
             try m.node(c, child, ch, budget);
@@ -1220,6 +1350,23 @@ fn separateOne(c: *Checker, n: f.Inode, owned: *Bitmap, moved_ea: *std.AutoHashM
 
     var m: Mapping = try .read(c, n);
     defer m.deinit(c.gpa);
+    // Nothing is read past the end of a file or directory (except verity's tree), so what is shared
+    // there is given up: whoever else claims it may need it. With it goes everything else
+    // past the end, since the mapping there is evidently wrong. The end is the one from
+    // before pass 1 moved it to cover these very blocks. (Blocks without any size are not
+    // judged by it: there the size looks like the damaged part.)
+    const size = c.grown.get(n.ino) orelse n.size();
+    var useful: u64 = std.math.maxInt(u64);
+    if (ratio == 1 and size != 0 and (n.isReg() or n.isDir()) and !n.has(IF.verity)) {
+        const end = (size - 1) / geo.block_size + 1;
+        scan: for (m.extents.items) |e| for (0..e.len) |i| {
+            if (e.lblk + i >= end and c.dup.get(e.pblk + i)) {
+                useful = end;
+                break :scan;
+            }
+        };
+    }
+    var given_up: u64 = 0;
     // Decide per cluster first, so that a file is either wholly fixed or left alone.
     var need: u64 = 0;
     var prev: ?u64 = null;
@@ -1237,6 +1384,12 @@ fn separateOne(c: *Checker, n: f.Inode, owned: *Bitmap, moved_ea: *std.AutoHashM
         }
         const misaligned = split or (e.lblk ^ e.pblk) & (ratio - 1) != 0;
         for (geo.clusterOf(e.pblk)..geo.clusterOf(e.pblk + e.len - 1) + 1) |k| {
+            if (ratio == 1 and e.lblk + (k - e.pblk) >= useful) {
+                given_up += 1;
+                if (first_shared == null) first_shared = k;
+                try moves.append(c.gpa, false);
+                continue;
+            }
             const move = if (ratio > 1 and prev == k and !misaligned)
                 moves.items[moves.items.len - 1]
             else
@@ -1257,17 +1410,20 @@ fn separateOne(c: *Checker, n: f.Inode, owned: *Bitmap, moved_ea: *std.AutoHashM
         if (c.dup.get(k) and (c.meta.get(k) or try owned.set(k))) {
             tree_moves = true;
             if (first_shared == null) first_shared = b;
-        } else try keep_tree.append(c.gpa, b);
+        } else if (!c.dup.get(k)) try keep_tree.append(c.gpa, b);
+        // A shared one that is this file's stays if the mapping stays. Else it is not written
+        // to: the others have yet to read it.
     }
-    if (need == 0 and !tree_moves) return changed;
+    if (need == 0 and !tree_moves and given_up == 0) return changed;
     // Splitting extents can grow the tree; m.tree.len again is room enough for a copy, and
     // the split adds at most two extents per moved cluster.
     const tree_room = m.tree.items.len + 2 * need / f.ExtentHeader.capacity(geo.block_size) + 6;
     if (c.freeClusters() < need + tree_room) {
         try c.report(.{ .kind = .block_shared_unresolved, .ino = n.ino, .block = first_shared, .expected = need });
+        c.unresolved = true;
         return changed;
     }
-    try c.report(.{ .kind = .block_shared, .ino = n.ino, .block = first_shared, .found = @max(need, 1) });
+    try c.report(.{ .kind = .block_shared, .ino = n.ino, .block = first_shared, .found = @max(need + given_up, 1) });
 
     const buf = try c.fs.allocBlock();
     defer c.gpa.free(buf);
@@ -1281,6 +1437,7 @@ fn separateOne(c: *Checker, n: f.Inode, owned: *Bitmap, moved_ea: *std.AutoHashM
         for (0..e.len) |i| {
             const old = e.pblk + i;
             const lblk = e.lblk + i;
+            if (lblk >= useful) continue;
             var to = old;
             if (moves.items[step + @as(usize, @intCast(geo.clusterOf(old) - k0))]) {
                 if (new_for != lblk / ratio) {
@@ -1303,6 +1460,7 @@ fn separateOne(c: *Checker, n: f.Inode, owned: *Bitmap, moved_ea: *std.AutoHashM
         }
         step += @intCast(geo.clusterOf(e.pblk + e.len - 1) - k0 + 1);
     }
+    if (given_up != 0) n.setSize(size);
     const old_tree = m.tree.items.len;
     var pool: Pool = .{ .c = c, .blocks = &keep_tree, .fallback = true };
     const used = if (n.has(IF.extents))
@@ -1310,6 +1468,6 @@ fn separateOne(c: *Checker, n: f.Inode, owned: *Bitmap, moved_ea: *std.AutoHashM
     else
         try edit.writeIndirect(c.fs, n, out.items, pool.source());
     const unit = ratio * (geo.block_size / 512);
-    n.setSectors(geo, n.sectors(geo) -| old_tree * unit + used * unit);
+    n.setSectors(geo, n.sectors(geo) -| (old_tree + given_up) * unit + used * unit);
     return true;
 }

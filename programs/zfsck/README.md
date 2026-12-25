@@ -30,7 +30,8 @@ Then, in this order, each step flushed before the next:
 3. the changes are written;
 4. the repaired superblock is written.
 
-Stopped at any point, the image can be restored with `--undo` or repaired afresh. `--undo`
+Stopped at any point, take the repair back with `--undo` and start again: that loses nothing.
+(Repairing the half-written image directly also ends clean, but may keep less.) `--undo`
 checks the undo file and that every sector still holds its old or its repaired contents before
 it writes anything; `-F` skips the second check.
 
@@ -74,7 +75,8 @@ per 16 KiB. `zmkfs` only writes regular files, and replaces one only with `-F`.
 
 Superblock, group descriptors, bitmaps and counts; every inode, its flags, size, block count,
 extent tree or indirect blocks; attributes; directories, their indexes and name hashes;
-connection to the root; link counts; the journal superblock; every metadata checksum
+connection to the root; link counts; the journal superblock; the multiple mount protection
+block; every metadata checksum
 (`metadata_csum` and `uninit_bg`). Every check is a full check; `-f` is accepted and ignored.
 
 Checking works on an in-memory copy-on-write overlay over a file opened read-only. Memory and
@@ -86,10 +88,14 @@ time are bounded by the size of the image.
   metadata_csum_seed. Attributes over one block. `-d` reads the host through Linux system
   calls; the library's `mkfs.make` takes a tree from anywhere.
 - Quota usage is neither checked nor updated (zfsck says so when there are quotas).
-- A damaged log is replayed up to the first damaged transaction, and no further.
-- Fast commits are not replayed: a journal that holds any is refused before anything is
-  written. External journals are not read. `-n` ignores the journal unless `--replay` is given,
-  as e2fsck does.
+- A damaged log is replayed up to the first transaction whose descriptor, revoke or commit
+  block is damaged. A data block that fails its own checksum is left out, and what follows it
+  is replayed, as e2fsck and the kernel do.
+- Fast commits with feature bits not known yet, or in a directory that is encrypted or kept
+  inside its inode: refused before anything is written. One that makes no sense for the
+  filesystem it is replayed on is left out, and zfsck says so.
+- External journals are not read. `-n` ignores the journal unless `--replay` is given, as e2fsck
+  does.
 - Shared blocks on a full filesystem: e2fsck makes room by deleting a file, zfsck gives up.
 - `-p` (preen), interactive questions, and rebuilding or compacting directories and extent
   trees that are not damaged.
@@ -107,15 +113,18 @@ debugfs, dumpe2fs and resize2fs.
 | `corpus`: the 209 images of e2fsprogs' own test suite that ship as `f_*`/`j_*` `image.gz`: verdict of a read-only check | 195/209 agree, 14 documented differences |
 | `corrupt`: random damage to sound images, seeds 5000-5399 | 397/400 verdicts agree, 3 documented stricter ones |
 | `mkfs`: zmkfs images over 18 option sets, 24 MB to 3 GB: clean for `e2fsck -fn`; dumpe2fs reads the label, UUID, features and hash seed asked for, group counts that match the bitmaps, and a backup superblock; type, mode, owner, links, size and mtime of every file as debugfs reads them equal lstat of the source; four files' contents, two attributes, a long link and a wide device number; the same bytes from a copy of the source; clean again after `resize2fs` doubles it | 18/18 |
-| `repair`: `zfsck -y` on the same 209 images: afterwards `e2fsck -fn` finds nothing and `--undo` restores the image byte for byte | 197/209; 3 more that `e2fsck -fy` cannot use either; 9 documented |
+| `repair`: `zfsck -y` on the same 209 images: afterwards `e2fsck -fn` finds nothing and `--undo` restores the image byte for byte | 198/209; 3 more that `e2fsck -fy` cannot use either; 8 documented |
 | exit status against the suite's own `expect.1`, for the 158 of them that are a plain repair | 148/158; the others are listed by the runner |
-| the files left: names, modes, owners, sizes, contents | 187/203 as after `e2fsck -fy` |
+| the files left: names, modes, owners, sizes, contents | 187/204 as after `e2fsck -fy` |
 | `mend`: random damage to sound images, seeds 1000-1299 and 3000-3299: clean for `e2fsck -fn` after `zfsck -y`, or left alone (4 of them) | 600/600 |
 | `crash`: a random part of a repair's sectors written, over the whole corpus: a second repair is clean for e2fsck, and `--undo` restores the original | 167/167 |
 | `journal`: random journals written by debugfs in 7 formats, some with a damaged log: the blocks they name are what `e2fsck -fy` leaves | 138/140 (833 transactions, 43 damaged logs); in the other 2 e2fsck discards a damaged log whole and zfsck replays the transactions before the damage |
+| `tools/fast_kernel.py`: a random workload on ext4 with fast commits, mounted by Linux 6.1; the image copied while in use: names, inode numbers, modes and links after `zfsck -y` are those the mounted filesystem had | 120/120 (seeds 1000-1059 and 2000-2059, 2106 fast commits) |
+
+In 10 of those 120 the kernel's own replay lost names or could not mount the copy, so what was
+mounted is the reference, not that replay.
 
 `e2fsck -fn` also calls empty images of 64 KB, 100 KB, 200 KB, 1, 2, 4 and 8 MB and 1 TB clean.
-No kernel has mounted a zmkfs image or a repaired one in these tests: that needs root.
 
 A verdict is clean, damaged or cannot check. The differences are listed with their reasons in
 `KNOWN` in `tools/anchors.py`: eight images where e2fsck reports damage, answers "no" and still
@@ -134,8 +143,10 @@ SHA-256 `fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b`.
 ```sh
 zig build test            # unit, golden images, injuries, a few hostile seeds, freestanding
 zig build fuzz && zig-out/bin/zfsck-fuzz FIRST COUNT
-python3 -I tools/anchors.py matrix|corrupt|mkfs|mend|journal WORKDIR
+python3 -I tools/anchors.py matrix|corrupt|mkfs|mend|journal|mmp WORKDIR
 python3 -I tools/anchors.py corpus|repair|crash WORKDIR E2FSPROGS_SOURCE
+python3 -I tools/survive.py WORKDIR [COUNT] [SEED]   # names and contents left, next to e2fsck -fy
+sudo python3 -I tools/fast_kernel.py WORKDIR [COUNT] [SEED]   # mounts images: use a spare machine
 ```
 
 - `src/testdata`: images made by mke2fs, trees read by debugfs and hashes computed by debugfs
@@ -143,6 +154,8 @@ python3 -I tools/anchors.py corpus|repair|crash WORKDIR E2FSPROGS_SOURCE
   the CRC RevEng catalogue.
 - `src/injuries.zig`: one precise injury per rule, which must be named and, in memory, repaired.
 - `src/testdata/journal_*`: journals written by debugfs with the blocks e2fsck leaves.
+- `src/fast_test.zig`: `journal_fast` was written by Linux and copied while mounted; its tree is
+  what Linux makes of it. The other fast commits there are built by hand.
 - `src/repair_test.zig`: power cuts during repair, where any subset of the sectors written since
   the last flush may have reached the image and the undo file; at every single write of a small
   repair, and at random ones over damaged images.

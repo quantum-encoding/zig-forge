@@ -5,7 +5,8 @@
 //! checking cannot modify an image, and what a check reports is exactly what a repair does.
 //!
 //! Work is bounded by the size of the image. Structures that refer to the same block over
-//! and over draw on `dup_budget`; when it runs out further repeats are dropped unread.
+//! and over draw on `dup_budget`: a file that takes too much of it loses that part of its
+//! mapping, and when it runs out all the same nothing is repaired.
 
 const std = @import("std");
 const f = @import("format.zig");
@@ -16,8 +17,10 @@ const edit = @import("edit.zig");
 const jnl = @import("journal.zig");
 const problem = @import("problem.zig");
 const reader = @import("fs.zig");
+const mmp = @import("mmp.zig");
 const inodes = @import("check_inodes.zig");
 const dirs = @import("check_dirs.zig");
+const locate = @import("locate.zig");
 const Bitmap = @import("bitmap.zig").Bitmap;
 const rd = bytes.rd;
 const wr = bytes.wr;
@@ -29,6 +32,8 @@ const Allocator = std.mem.Allocator;
 pub const Error = edit.Error || error{
     /// A fix changed something an earlier pass depends on; run again.
     Restart,
+    /// The journal has features this library does not know.
+    Unsupported,
 };
 
 pub const Options = struct {
@@ -37,6 +42,8 @@ pub const Options = struct {
     /// Create /lost+found when it is missing even if nothing needs it. A repair does, as
     /// e2fsck does; a check must not call its absence damage.
     want_lost_found: bool = false,
+    /// Bitmaps and counts are known to be behind: correct them without calling it damage.
+    quiet_counts: bool = false,
 };
 
 /// What pass 1 learned about an inode in use.
@@ -54,6 +61,8 @@ pub const Info = struct {
 };
 
 pub const DirInfo = struct {
+    /// Kept inside its inode.
+    inlined: bool = false,
     ino: u32,
     /// The directory whose entry names this one; 0 until found.
     parent: u32 = 0,
@@ -72,6 +81,18 @@ pub const EaBlock = struct {
     seen: u32,
     /// What each user is charged: the block and any values kept in other inodes.
     clusters: u64,
+};
+
+/// An entry to be removed: `ino`, in the directory at `dir` of `dir_list`.
+pub const Evicted = struct { dir: u32, ino: u32 };
+
+/// A file whose mapping blocks pass 1 changed in place.
+pub const Edit = struct {
+    ino: u32,
+    /// The mapping in the inode as it was.
+    area: [I.block_len]u8,
+    /// Every block of the mapping.
+    tree: []u64,
 };
 
 pub const Checker = struct {
@@ -96,6 +117,13 @@ pub const Checker = struct {
     dir_blocks: std.ArrayList(DirBlock) = .empty,
     ea_blocks: std.AutoHashMapUnmanaged(u64, EaBlock) = .empty,
     ea_refs: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+    /// What pass 1 corrects in a block it does while it cannot know yet whether a later file
+    /// claims the block too, perhaps as its data. So it keeps what was there.
+    originals: std.AutoHashMapUnmanaged(u64, []u8) = .empty,
+    edits: std.ArrayList(Edit) = .empty,
+    evicted: std.ArrayList(Evicted) = .empty,
+    /// The sizes of files that pass 1 made larger, as they were.
+    grown: std.AutoHashMapUnmanaged(u32, u64) = .empty,
     /// Orphans with links left: their blocks past the end are to be freed.
     truncate: std.AutoHashMapUnmanaged(u32, void) = .empty,
     /// Groups whose bitmaps or inode table must move once free space is known.
@@ -106,6 +134,10 @@ pub const Checker = struct {
     large_files: bool = false,
     /// Inodes that looked unused turned out not to be: finish looking, then start over.
     restart: bool = false,
+    /// Shared blocks were left unexamined: what this run wrote is no repair.
+    gave_up: bool = false,
+    /// There was no room to give every file its own copy of a shared block.
+    unresolved: bool = false,
 
     sb_dirty: bool = false,
     /// A change the backup copies need too.
@@ -134,6 +166,7 @@ pub const Checker = struct {
             .dup = dup,
             .meta = meta,
             .hosts = hosts,
+            .quiet_counts = opt.quiet_counts,
             .dup_budget = 2 * fs.geo.blocks_count + 65536,
             .inode_used = try .init(gpa, @as(u64, fs.geo.inodes_count) + 1),
         };
@@ -151,6 +184,13 @@ pub const Checker = struct {
         c.dir_blocks.deinit(c.gpa);
         c.ea_blocks.deinit(c.gpa);
         c.ea_refs.deinit(c.gpa);
+        var it = c.originals.valueIterator();
+        while (it.next()) |b| c.gpa.free(b.*);
+        c.originals.deinit(c.gpa);
+        for (c.edits.items) |e| c.gpa.free(e.tree);
+        c.edits.deinit(c.gpa);
+        c.evicted.deinit(c.gpa);
+        c.grown.deinit(c.gpa);
         c.truncate.deinit(c.gpa);
         c.relocate.deinit(c.gpa);
         c.bad_itable.deinit(c.gpa);
@@ -176,13 +216,17 @@ pub const Checker = struct {
         try c.metadataBlocks();
         try c.orphans();
         try inodes.scan(c);
+        if (c.restart) return error.Restart;
         try inodes.fixRefcounts(c);
         if (c.relocate.items.len != 0) {
             try c.relocateTables();
             return error.Restart;
         }
         if (c.any_dup and !c.fs.geo.hasRo(f.RoCompat.shared_blocks)) {
+            try c.restoreShared();
             if (try inodes.separateShared(c)) return error.Restart;
+            // Going on would write into blocks that others still use.
+            if (c.unresolved) c.gave_up = true;
         }
         try dirs.run(c);
         try c.bitmaps();
@@ -213,6 +257,41 @@ pub const Checker = struct {
     pub fn release(c: *Checker, blk: u64) void {
         const k = c.fs.geo.clusterOf(blk);
         if (!c.dup.get(k) and !c.meta.get(k)) c.used.clear(k);
+    }
+
+    /// Keep the contents of a block that pass 1 is about to change.
+    pub fn keepOriginal(c: *Checker, blk: u64) Error!void {
+        if (c.originals.contains(blk)) return;
+        const b = try c.fs.allocBlock();
+        errdefer c.gpa.free(b);
+        try c.fs.readBlock(blk, b);
+        try c.originals.put(c.gpa, blk, b);
+    }
+
+    /// Now that every claim is known, take back what was changed in shared blocks, and the
+    /// whole correction of the files it belonged to. Each file then gets its own copy of the
+    /// original, and the next run corrects that.
+    fn restoreShared(c: *Checker) Error!void {
+        var it = c.originals.iterator();
+        while (it.next()) |e| {
+            if (c.dup.get(c.fs.geo.clusterOf(e.key_ptr.*))) try c.fs.writeBlock(e.key_ptr.*, e.value_ptr.*);
+        }
+        const raw = try c.gpa.alloc(u8, c.fs.geo.inode_size);
+        defer c.gpa.free(raw);
+        for (c.edits.items) |e| {
+            const shared = for (e.tree) |b| {
+                if (c.dup.get(c.fs.geo.clusterOf(b))) break true;
+            } else false;
+            if (!shared) continue;
+            for (e.tree) |b| {
+                if (c.originals.get(b)) |old| try c.fs.writeBlock(b, old);
+                _ = try c.used.set(c.fs.geo.clusterOf(b));
+            }
+            const n = try c.fs.readInode(e.ino, raw);
+            if (n.links() == 0) continue;
+            @memcpy(n.blockArea(), &e.area);
+            try c.fs.writeInode(n);
+        }
     }
 
     /// A free block (the first of a free cluster), marked used.
@@ -294,9 +373,30 @@ pub const Checker = struct {
             c.sb_dirty = true;
             c.backups_dirty = true;
         }
+        if (geo.dynamic and sb.get(u32, S.rev_level) == 0) {
+            try c.report(.{ .kind = .super_revision });
+            sb.set(u32, S.rev_level, 1);
+            if (sb.get(u32, S.first_ino) == 0) sb.set(u32, S.first_ino, geo.first_ino);
+            if (sb.get(u16, S.inode_size) == 0) sb.set(u16, S.inode_size, 128);
+            c.sb_dirty = true;
+            c.backups_dirty = true;
+        }
+        if (sb.get(u32, S.rev_level) != 0 and sb.get(u32, S.first_ino) != geo.first_ino) {
+            try c.report(.{ .kind = .super_first_ino, .found = sb.get(u32, S.first_ino), .expected = geo.first_ino });
+            sb.set(u32, S.first_ino, geo.first_ino);
+            c.sb_dirty = true;
+            c.backups_dirty = true;
+        }
         if (sb.freeBlocks() > geo.blocks_count) {
             try c.report(.{ .kind = .super_free_blocks, .found = sb.freeBlocks() });
             sb.setFreeBlocks(0);
+        }
+        if (!geo.hasIncompat(f.Incompat.@"64bit") and sb.get(u16, S.desc_size) != 0 and sb.get(u16, S.desc_size) != 32) {
+            // Unused, but other programs refuse a strange value even so.
+            try c.report(.{ .kind = .super_desc_size, .found = sb.get(u16, S.desc_size), .expected = 0 });
+            sb.set(u16, S.desc_size, 0);
+            c.sb_dirty = true;
+            c.backups_dirty = true;
         }
         const reserved = sb.wide(S.r_blocks_count_lo, S.r_blocks_count_hi);
         if (reserved > geo.blocks_count / 2) {
@@ -383,66 +483,30 @@ pub const Checker = struct {
         c.backups_dirty = true;
     }
 
-    const Range = struct { lo: u64, hi: u64 };
-
-    /// Where a group's bitmaps and inode table may be: anywhere with flex_bg, else inside
-    /// the group itself.
-    fn tableRange(c: *const Checker, group: u32) Range {
-        const geo = &c.fs.geo;
-        if (geo.hasIncompat(f.Incompat.flex_bg)) return .{ .lo = @max(1, geo.first_data_block), .hi = geo.blocks_count };
-        return .{ .lo = @max(1, geo.groupFirst(group)), .hi = geo.groupEnd(group) };
+    /// What has to be right before the journal can be found, let alone written to.
+    pub fn beforeJournal(c: *Checker) Error!void {
+        if (try locate.rootFound(c.fs)) return;
+        try c.descriptors();
+        try c.flush();
     }
 
-    fn badLocations(c: *const Checker, descs: []u8) u32 {
-        const geo = &c.fs.geo;
-        var bad: u32 = 0;
-        for (0..geo.groups) |gi| {
-            const d: f.Desc = .{ .raw = descs[gi * geo.desc_size ..][0..geo.desc_size] };
-            const r = c.tableRange(@intCast(gi));
-            if (d.blockBitmap() < r.lo or d.blockBitmap() >= r.hi) bad += 1;
-            if (d.inodeBitmap() < r.lo or d.inodeBitmap() >= r.hi) bad += 1;
-            if (d.inodeTable() < r.lo or d.inodeTable() >= r.hi or geo.itable_blocks > r.hi - d.inodeTable()) bad += 1;
-        }
-        return bad;
-    }
-
-    /// If the descriptors point outside their groups, see whether a backup copy is better.
+    /// Settle where every group's tables are, and what its descriptor may be believed about.
     fn descriptors(c: *Checker) Error!void {
         const geo = &c.fs.geo;
-        const bad = c.badLocations(c.fs.descs);
-        if (bad != 0) {
-            const copy = try c.gpa.alloc(u8, c.fs.descs.len);
-            defer c.gpa.free(copy);
-            var group: u32 = 1;
-            var tries: u32 = 0;
-            while (group < geo.groups and tries < 4) : (group += 1) {
-                if (!geo.hasSuper(group)) continue;
-                tries += 1;
-                var ok = true;
-                for (0..geo.desc_blocks) |i| {
-                    c.fs.readBlock(geo.descBlock(@intCast(i), group), copy[i * geo.block_size ..][0..geo.block_size]) catch {
-                        ok = false;
-                        break;
-                    };
-                }
-                if (!ok or c.badLocations(copy) >= bad) continue;
-                try c.report(.{ .kind = .desc_from_backup, .group = group });
-                @memcpy(c.fs.descs, copy);
-                // A backup is written once and goes stale: its idea of what was never used
-                // cannot be believed.
-                for (0..geo.groups) |gi| c.distrust(@intCast(gi));
-                c.sb_dirty = true;
-                break;
-            }
-        }
+        try locate.settle(c);
         for (0..geo.groups) |gi| {
             const g: u32 = @intCast(gi);
             const d = c.fs.desc(g);
             if (!d.checksumOk(geo, &c.fs.sb, g)) {
-                if (bad == 0 or !c.log.has(.desc_from_backup)) try c.report(.{ .kind = .desc_checksum, .group = g });
+                try c.report(.{ .kind = .desc_checksum, .group = g });
                 c.distrust(g);
                 d.seal(geo, &c.fs.sb, g);
                 c.sb_dirty = true;
+            }
+            // The root lives there.
+            if (g == 0 and geo.groupCsum() and d.flags() & G.inode_uninit != 0) {
+                try c.report(.{ .kind = .desc_uninit_first, .group = g });
+                c.distrust(g);
             }
             const uninit = d.flags() & (G.inode_uninit | G.block_uninit) != 0 or d.itableUnused() != 0;
             if (!geo.groupCsum() and uninit) {
@@ -494,17 +558,18 @@ pub const Checker = struct {
         // on blocks, in a bitmap of their own.
         var tables: Bitmap = try .init(c.gpa, geo.blocks_count);
         defer tables.deinit();
-        const kinds = [_]problem.Kind{ .desc_block_bitmap, .desc_inode_bitmap, .desc_inode_table };
+        // The tables come first: where one collides with a bitmap, the bitmap can be rebuilt.
+        const kinds = [_]problem.Kind{ .desc_inode_table, .desc_block_bitmap, .desc_inode_bitmap };
         for (kinds, 0..) |kind, which| for (0..geo.groups) |gi| {
             const g: u32 = @intCast(gi);
             const d = c.fs.desc(g);
-            const r = c.tableRange(g);
+            const r = locate.range(geo, g);
             const at = switch (which) {
-                0 => d.blockBitmap(),
-                1 => d.inodeBitmap(),
-                else => d.inodeTable(),
+                0 => d.inodeTable(),
+                1 => d.blockBitmap(),
+                else => d.inodeBitmap(),
             };
-            const len: u64 = if (which == 2) geo.itable_blocks else 1;
+            const len: u64 = if (which == 0) geo.itable_blocks else 1;
             var good = at >= r.lo and at < r.hi and len <= r.hi - at;
             if (good) for (at..at + len) |b| {
                 if (tables.get(b) or c.isFixed(b)) {
@@ -515,12 +580,12 @@ pub const Checker = struct {
             if (!good) {
                 try c.report(.{ .kind = kind, .group = g, .block = at });
                 switch (which) {
-                    0 => d.setBlockBitmap(0),
-                    1 => d.setInodeBitmap(0),
-                    else => {
+                    0 => {
                         d.setInodeTable(0);
                         try c.bad_itable.put(c.gpa, g, {});
                     },
+                    1 => d.setBlockBitmap(0),
+                    else => d.setInodeBitmap(0),
                 }
                 const list = c.relocate.items;
                 if (std.mem.indexOfScalar(u32, list, g) == null) try c.relocate.append(c.gpa, g);
@@ -537,7 +602,22 @@ pub const Checker = struct {
             if (b <= geo.first_data_block or b >= geo.blocks_count) {
                 try c.report(.{ .kind = .mmp_block, .block = b });
                 c.setFeature(S.incompat, f.Incompat.mmp, false);
-            } else _ = try c.used.set(geo.clusterOf(b));
+            } else {
+                const twice = try c.used.set(geo.clusterOf(b));
+                var raw: [f.super_size]u8 = undefined;
+                const at = b << geo.log_block_size;
+                try c.fs.dev.read(at, &raw);
+                if (!mmp.sound(geo, c.fs.sb.csumSeed(), &raw)) {
+                    try c.report(.{ .kind = .mmp_block, .block = b });
+                    if (twice) {
+                        // Not its place: something of the filesystem's own is there.
+                        c.setFeature(S.incompat, f.Incompat.mmp, false);
+                    } else {
+                        mmp.reset(geo, &c.fs.sb, c.opt.now, &raw);
+                        try c.fs.dev.write(at, &raw);
+                    }
+                }
+            }
         }
     }
 
@@ -559,7 +639,7 @@ pub const Checker = struct {
         @memset(zero, 0);
         for (c.relocate.items) |g| {
             const d = c.fs.desc(g);
-            const r = c.tableRange(g);
+            const r = locate.range(geo, g);
             if (d.blockBitmap() == 0) {
                 const b = try c.findRun(r, geo.groupFirst(g), 1);
                 d.setBlockBitmap(b);
@@ -582,7 +662,7 @@ pub const Checker = struct {
     }
 
     /// `n` free blocks in a row inside `r`, preferably at or after `goal`, claimed.
-    fn findRun(c: *Checker, r: Range, goal: u64, n: u64) Error!u64 {
+    fn findRun(c: *Checker, r: locate.Range, goal: u64, n: u64) Error!u64 {
         const geo = &c.fs.geo;
         for ([_]u64{ @max(goal, r.lo), r.lo }) |from| {
             var start = from;
@@ -654,6 +734,7 @@ pub const Checker = struct {
                 try c.report(.{ .kind = .orphan_file });
                 c.setFeature(S.ro_compat, f.RoCompat.orphan_present, false);
             }
+            try c.formerOrphanFile(buf);
             return;
         }
         const ino = c.fs.sb.get(u32, S.orphan_file_inum);
@@ -672,6 +753,30 @@ pub const Checker = struct {
             c.quiet_counts = true;
         }
         if (present) c.setFeature(S.ro_compat, f.RoCompat.orphan_present, false);
+    }
+
+    /// Without the feature the superblock must not name an orphan file, and one that is still
+    /// there has no name, so nothing would ever free it.
+    fn formerOrphanFile(c: *Checker, buf: []u8) Error!void {
+        const geo = &c.fs.geo;
+        const ino = c.fs.sb.get(u32, S.orphan_file_inum);
+        if (ino == 0) return;
+        try c.report(.{ .kind = .orphan_file, .ino = ino });
+        c.fs.sb.set(u32, S.orphan_file_inum, 0);
+        c.sb_dirty = true;
+        if (ino < geo.first_ino or ino > geo.inodes_count or c.bad_itable.contains(geo.inodeGroup(ino))) return;
+        const n = c.fs.readInode(ino, buf) catch return;
+        if (!n.isReg() or n.size() < geo.block_size) return;
+        // The number may be the damaged part: only a file with the magic is one.
+        var mark: [4]u8 = undefined;
+        const got = c.fs.read(n, geo.block_size - 8, &mark) catch |e| switch (e) {
+            error.InputOutput, error.OutOfMemory => return e,
+            else => return,
+        };
+        if (got != 4 or rd(u32, &mark, 0) != orphan_magic) return;
+        @memset(n.raw, 0);
+        try c.fs.writeInode(n);
+        c.quiet_counts = true;
     }
 
     /// Returns whether the orphan file is unusable.
@@ -694,7 +799,9 @@ pub const Checker = struct {
             c.fs.readBlock(pblk, block) catch return true;
             if (rd(u32, block, end) != orphan_magic) return true;
             if (geo.metadataCsum() and rd(u32, block, end + 4) != crc.crc32c(crc.crc32cInt(seed, u64, pblk), block[0..end])) return true;
-            if (bytes.isZero(block[0..end])) continue;
+            // Without checksums the field is zero, and e2fsck compares even that.
+            const stale = !geo.metadataCsum() and rd(u32, block, end + 4) != 0;
+            if (bytes.isZero(block[0..end]) and !stale) continue;
             if (!present) {
                 try c.report(.{ .kind = .orphan_file, .ino = ino, .block = pblk });
             } else {
@@ -710,7 +817,7 @@ pub const Checker = struct {
                 }
             }
             @memset(block[0..end], 0);
-            wr(u32, block, end + 4, crc.crc32c(crc.crc32cInt(seed, u64, pblk), block[0..end]));
+            wr(u32, block, end + 4, if (geo.metadataCsum()) crc.crc32c(crc.crc32cInt(seed, u64, pblk), block[0..end]) else 0);
             try c.fs.writeBlock(pblk, block);
         }
         return false;

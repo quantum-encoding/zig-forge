@@ -34,9 +34,29 @@ pub fn run(c: *Checker) Error!void {
         try p.directory();
     }
     if (c.restart) return error.Restart;
-    for (0..c.dir_list.items.len) |i| if (c.dir_list.items[i].rebuild) try rebuild(c, @intCast(i), null);
+    try evict(c);
+    for (0..c.dir_list.items.len) |i| if (c.dir_list.items[i].rebuild) {
+        _ = try rebuild(c, @intCast(i), &.{});
+    };
     try connect(c);
     try linkCounts(c);
+}
+
+/// Remove the entries pass 2 decided against after it had left their directory.
+fn evict(c: *Checker) Error!void {
+    const list = c.evicted.items;
+    std.mem.sort(check.Evicted, list, {}, struct {
+        fn less(_: void, a: check.Evicted, b: check.Evicted) bool {
+            return if (a.dir != b.dir) a.dir < b.dir else a.ino < b.ino;
+        }
+    }.less);
+    var i: usize = 0;
+    while (i < list.len) {
+        var end = i;
+        while (end < list.len and list[end].dir == list[i].dir) end += 1;
+        try removeEntries(c, list[i].dir, list[i..end]);
+        i = end;
+    }
 }
 
 // ---- pass 2 ----
@@ -143,6 +163,7 @@ const Pass2 = struct {
         const c = p.c;
         const d = p.info();
         d.dotdot = rd(u32, n.blockArea(), 0);
+        d.inlined = true;
         if (c.info.getPtr(p.ino)) |i| i.refs += 1;
         var changed = try p.entries(n.blockArea()[4..], 1, null);
         const value = c.fs.inodeAttr(n, 7, "data") catch null;
@@ -175,6 +196,11 @@ const Pass2 = struct {
                 changed = true;
                 try salvage(p.arena, area, pos, prev, bs, c.fs.geo.inodes_count);
                 if (!recordOk(area, pos, bs)) break; // absorbed by the previous record
+            }
+            if (lblk == 0 and i == 0 and swallowsDotdot(area, bs)) {
+                try p.bad(.dir_dot, null);
+                wr(u16, area, 4, f.encodeRecLen(12, bs));
+                changed = true;
             }
             const len = f.decodeRecLen(rd(u16, area, pos + 4), bs);
             const e = area[pos..][0..len];
@@ -225,6 +251,13 @@ const Pass2 = struct {
                 try p.bad(.dir_dot, null);
                 p.info().rebuild = true;
             }
+        } else if (ino > c.fs.geo.inodes_count) {
+            // The right parent is known only later. Until then the block must be readable:
+            // this may be the directory that others get attached to.
+            try c.report(.{ .kind = .dir_parent, .ino = p.ino, .found = ino, .expected = Ino.root });
+            wr(u32, e, 0, Ino.root);
+            p.info().dotdot = Ino.root;
+            changed = true;
         } else p.info().dotdot = ino;
         if (try p.fileType(e, 2)) changed = true;
         return changed;
@@ -250,6 +283,16 @@ const Pass2 = struct {
         const geo = &c.fs.geo;
         const ino = rd(u32, e, 0);
         if (ino == 0) return false;
+        var changed = false;
+        if (!p.encrypted) {
+            // A length that takes in the padding: the name ends before it.
+            const len = std.mem.trimEnd(u8, e[8..][0..e[6]], "\x00").len;
+            if (len != 0 and len != e[6]) {
+                try c.report(.{ .kind = .dir_entry_name, .ino = p.ino, .found = ino });
+                e[6] = @intCast(len);
+                changed = true;
+            }
+        }
         const name = e[8..][0..e[6]];
         if (ino == p.ino) return p.drop(e, .dir_entry_self);
         if (ino != Ino.root and ino < geo.first_ino or ino > geo.inodes_count) return p.drop(e, .dir_entry_inode);
@@ -278,12 +321,13 @@ const Pass2 = struct {
         // encrypted in an encrypted directory must be.
         if (p.encrypted and (name.len < 16 or ((!target.encrypted or target.policy != p.policy) and (target.file_type == 1 or target.file_type == 2 or target.file_type == 7))))
             return p.drop(e, .dir_entry_encryption);
-        var changed = false;
         if (!p.encrypted) for (name) |*ch| if (ch.* == '/' or ch.* == 0) {
             if (!changed) try c.report(.{ .kind = .dir_entry_name, .ino = p.ino, .found = ino });
             ch.* = '.';
             changed = true;
         };
+        // Which must not make it one of the two special names.
+        if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) name[0] = '_';
         if (p.strict_names and !std.unicode.utf8ValidateSlice(name)) {
             try c.report(.{ .kind = .dir_entry_name, .ino = p.ino, .found = ino });
             for (name) |*ch| if (ch.* >= 0x80) {
@@ -294,8 +338,15 @@ const Pass2 = struct {
         if (target.file_type == 2) {
             const sub = &c.dir_list.items[c.dir_index.get(ino) orelse return p.drop(e, .dir_entry_unused)];
             if (sub.parent != 0) {
-                _ = try p.drop(e, .dir_entry_second_link);
-                return true;
+                // The directory itself knows which of the two is its parent.
+                const first = c.dir_index.get(sub.parent).?;
+                if (sub.parent == p.ino or c.dir_list.items[first].inlined or try dotdotOf(c, ino) != p.ino) {
+                    _ = try p.drop(e, .dir_entry_second_link);
+                    return true;
+                }
+                try c.report(.{ .kind = .dir_entry_second_link, .ino = sub.parent, .found = ino });
+                try c.evicted.append(c.gpa, .{ .dir = first, .ino = ino });
+                target.refs -= 1;
             }
             sub.parent = p.ino;
         }
@@ -391,6 +442,23 @@ const Pass2 = struct {
     }
 };
 
+/// The parent a directory names, or 0.
+fn dotdotOf(c: *Checker, ino: u32) Error!u32 {
+    const raw = try c.gpa.alloc(u8, c.fs.geo.inode_size);
+    defer c.gpa.free(raw);
+    const n = try c.fs.readInode(ino, raw);
+    if (n.has(IF.inline_data)) return rd(u32, n.blockArea(), 0);
+    const m = c.fs.map(n, 0) catch |e| switch (e) {
+        error.OutOfMemory, error.InputOutput => return e,
+        else => return 0,
+    };
+    const blk = m.pblk orelse return 0;
+    if (!c.inRange(blk)) return 0;
+    var head: [24]u8 = undefined;
+    try c.fs.dev.read(blk << c.fs.geo.log_block_size, &head);
+    return if (head[18] == 2 and head[20] == '.' and head[21] == '.') rd(u32, &head, 12) else 0;
+}
+
 fn recordOk(area: []const u8, pos: usize, bs: u32) bool {
     if (area.len - pos < 12) return false;
     const len = f.decodeRecLen(rd(u16, area, pos + 4), bs);
@@ -416,6 +484,17 @@ fn salvage(arena: std.mem.Allocator, area: []u8, pos: usize, prev: ?usize, bs: u
         if (good.isSet((at + len) / 4)) good.set(at / 4);
     }
     const rest = area.len - pos;
+    if (rest >= 12) {
+        // Where the length leads to a good record, only the name can be too long for it.
+        const len = f.decodeRecLen(rd(u16, area, pos + 4), bs);
+        if (len >= 12 and len % 4 == 0 and len <= rest and good.isSet((pos + len) / 4) and f.direntSize(area[pos + 6]) > len) {
+            const name = std.mem.trimEnd(u8, area[pos + 8 .. pos + @min(len, 8 + f.max_name)], "\x00");
+            if (rd(u32, area, pos) != 0 and plausibleName(name)) {
+                area[pos + 6] = @intCast(name.len);
+                return;
+            }
+        }
+    }
     const keep = rest >= 12 and blk: {
         const ino = rd(u32, area, pos);
         const name_len = area[pos + 6];
@@ -437,6 +516,13 @@ fn salvage(arena: std.mem.Allocator, area: []u8, pos: usize, prev: ?usize, bs: u
         area[pos + 7] = 0;
     }
     wr(u16, area, pos + 4, f.encodeRecLen(@intCast(next - pos), bs));
+}
+
+/// Whether a block begins with a "." whose length covers a ".." right behind it. No kernel
+/// writes that: only the length is wrong, and what it covers is still in use.
+fn swallowsDotdot(area: []const u8, bs: u32) bool {
+    return area.len >= 24 and area[6] == 1 and area[8] == '.' and f.decodeRecLen(rd(u16, area, 4), bs) > 12 and
+        rd(u32, area, 12) != 0 and area[18] == 2 and std.mem.eql(u8, area[20..22], "..") and recordOk(area, 12, bs);
 }
 
 fn plausibleName(name: []const u8) bool {
@@ -466,7 +552,7 @@ fn fixDataHash(n: f.Inode) void {
 fn gather(c: *Checker, arena: std.mem.Allocator, n: f.Inode, m: *const inodes.Mapping) Error!std.ArrayList(edit.DirEntry) {
     var out: std.ArrayList(edit.DirEntry) = .empty;
     const geo = &c.fs.geo;
-    var names: std.StringHashMapUnmanaged(void) = .empty;
+    var names: Names = .{};
     if (n.has(IF.inline_data)) {
         try gatherArea(c, arena, n.blockArea()[4..], &out, &names);
         if (c.fs.inodeAttr(n, 7, "data") catch null) |v| try gatherArea(c, arena, v, &out, &names);
@@ -480,30 +566,54 @@ fn gather(c: *Checker, arena: std.mem.Allocator, n: f.Inode, m: *const inodes.Ma
     return out;
 }
 
-fn gatherArea(c: *Checker, arena: std.mem.Allocator, area: []const u8, out: *std.ArrayList(edit.DirEntry), names: *std.StringHashMapUnmanaged(void)) Error!void {
+/// The names in a directory, for telling repeated ones apart.
+const Names = struct {
+    taken: std.StringHashMapUnmanaged(void) = .empty,
+    /// The number to try next for each stem, so that many repeats of a name take linear time.
+    next: std.StringHashMapUnmanaged(u32) = .empty,
+
+    const max_tag = 1 + 10; // "~" and the digits of a u32
+
+    /// `name` with a number behind it that makes it unique.
+    fn other(names: *Names, arena: std.mem.Allocator, name: []const u8) Error![]const u8 {
+        const stem = try names.next.getOrPut(arena, name[0..@min(name.len, f.max_name - max_tag)]);
+        if (!stem.found_existing) {
+            stem.key_ptr.* = try arena.dupe(u8, stem.key_ptr.*);
+            stem.value_ptr.* = 0;
+        }
+        var buf: [f.max_name]u8 = undefined;
+        while (true) {
+            var tag: [max_tag]u8 = undefined;
+            tag[0] = '~';
+            const t = tag[0 .. 1 + std.fmt.printInt(tag[1..], stem.value_ptr.*, 10, .lower, .{})];
+            stem.value_ptr.* +%= 1;
+            const len = @min(name.len, f.max_name - t.len);
+            @memcpy(buf[0..len], name[0..len]);
+            @memcpy(buf[len..][0..t.len], t);
+            const text = buf[0 .. len + t.len];
+            if (!names.taken.contains(text)) return arena.dupe(u8, text);
+        }
+    }
+};
+
+fn gatherArea(c: *Checker, arena: std.mem.Allocator, area: []const u8, out: *std.ArrayList(edit.DirEntry), names: *Names) Error!void {
     var pos: usize = 0;
     while (pos < area.len and recordOk(area, pos, c.fs.geo.block_size)) {
         const e = area[pos..];
         pos += f.decodeRecLen(rd(u16, e, 4), c.fs.geo.block_size);
         const ino = rd(u32, e, 0);
-        var name = e[8..][0..e[6]];
+        var name: []const u8 = e[8..][0..e[6]];
         if (ino == 0 or name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
-        var k: u32 = 0;
-        const base = name;
-        while (names.contains(name)) : (k += 1) {
-            var tag: [12]u8 = undefined;
-            const t = std.fmt.bufPrint(&tag, "~{d}", .{k}) catch return error.Corrupt;
-            name = try std.mem.concat(arena, u8, &.{ base[0..@min(base.len, f.max_name - t.len)], t });
-        }
-        name = try arena.dupe(u8, name);
-        try names.put(arena, name, {});
+        name = if (names.taken.contains(name)) try names.other(arena, name) else try arena.dupe(u8, name);
+        try names.taken.put(arena, name, {});
         try out.append(arena, .{ .ino = ino, .file_type = e[7], .name = name });
     }
 }
 
 /// Write a directory afresh from the entries it has, plus `extra`: compact, with good "."
 /// and "..", indexed when that is worth it. Reuses its blocks and allocates what is missing.
-fn rebuild(c: *Checker, index: u32, extra: ?edit.DirEntry) Error!void {
+/// False, and nothing written, when that cannot be done.
+fn rebuild(c: *Checker, index: u32, extra: []const edit.DirEntry) Error!bool {
     const geo = &c.fs.geo;
     var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
     defer arena_state.deinit();
@@ -511,11 +621,11 @@ fn rebuild(c: *Checker, index: u32, extra: ?edit.DirEntry) Error!void {
     const d = &c.dir_list.items[index];
     const n = try c.fs.readInode(d.ino, try arena.alloc(u8, geo.inode_size));
     // Names that carry a keyed hash beside them cannot be rewritten without the key.
-    if (n.has(IF.encrypt) and n.has(IF.casefold)) return;
+    if (n.has(IF.encrypt) and n.has(IF.casefold)) return false;
     var m: inodes.Mapping = try .read(c, n);
     defer m.deinit(c.gpa);
     var list = try gather(c, arena, n, &m);
-    if (extra) |e| try list.append(arena, e);
+    try list.appendSlice(arena, extra);
     const parent = if (d.parent != 0) d.parent else if (d.ino == Ino.root or d.dotdot == 0) Ino.root else d.dotdot;
     const can_index = geo.hasCompat(f.Compat.dir_index) and !n.has(IF.encrypt) and !n.has(IF.casefold);
     const def = c.fs.sb.raw[f.S.def_hash_version];
@@ -526,7 +636,7 @@ fn rebuild(c: *Checker, index: u32, extra: ?edit.DirEntry) Error!void {
         .seed = n.blockSeed(c.fs.seed),
         .index = if (can_index) (if (def <= 2) def else 1) else null,
         // /lost+found keeps its spare room.
-        .min_blocks = if (extra != null and list.items.len < 1000) @intCast(@min(@max(old_blocks, 1), 64)) else 1,
+        .min_blocks = if (extra.len != 0 and list.items.len < 1000) @intCast(@min(@max(old_blocks, 1), 64)) else 1,
     }, list.items);
     defer c.gpa.free(built.data);
     const blocks: u32 = @intCast(built.data.len / geo.block_size);
@@ -544,7 +654,7 @@ fn rebuild(c: *Checker, index: u32, extra: ?edit.DirEntry) Error!void {
     const need = (blocks + ratio - 1) / ratio;
     if (c.freeClusters() + old.items.len + m.tree.items.len < need + need / 80 + 8 and need > old.items.len) {
         try c.report(.{ .kind = .block_shared_unresolved, .ino = d.ino, .expected = need });
-        return;
+        return false;
     }
     var extents: std.ArrayList(f.Extent) = .empty;
     defer extents.deinit(c.gpa);
@@ -580,6 +690,7 @@ fn rebuild(c: *Checker, index: u32, extra: ?edit.DirEntry) Error!void {
     try c.fs.writeInode(n);
     d.dotdot = parent;
     d.rebuild = false;
+    return true;
 }
 
 /// Remove the `system.data` attribute, closing the gap its entry leaves.
@@ -602,46 +713,63 @@ fn dropInlineData(n: f.Inode) void {
     }
 }
 
-/// Put an entry into a directory that has room for it, else rewrite the directory.
-fn addEntry(c: *Checker, index: u32, e: edit.DirEntry) Error!void {
+/// Put entries into a directory: where it has room, and by rewriting it once for the rest.
+/// Returns how many of them are in, the first ones.
+fn addEntries(c: *Checker, index: u32, list: []const edit.DirEntry) Error!usize {
     const geo = &c.fs.geo;
     const d = c.dir_list.items[index];
     const raw = try c.gpa.alloc(u8, geo.inode_size);
     defer c.gpa.free(raw);
     const n = try c.fs.readInode(d.ino, raw);
-    if (n.has(IF.index) or n.has(IF.inline_data)) return rebuild(c, index, e);
-    var m: inodes.Mapping = try .read(c, n);
-    defer m.deinit(c.gpa);
-    const buf = try c.fs.allocBlock();
-    defer c.gpa.free(buf);
-    const need = f.direntSize(e.name.len);
-    const end: usize = geo.block_size - @as(usize, if (geo.metadataCsum()) f.dir_tail_size else 0);
-    for (m.extents.items) |x| for (0..x.len) |i| {
-        try c.fs.readBlock(x.pblk + i, buf);
-        var pos: usize = 0;
-        while (pos < end and recordOk(buf[0..end], pos, geo.block_size)) {
-            const len = f.decodeRecLen(rd(u16, buf, pos + 4), geo.block_size);
-            const own: u32 = if (rd(u32, buf, pos) == 0) 0 else f.direntSize(buf[pos + 6]);
-            if (len - own < need) {
-                pos += len;
-                continue;
+    var done: usize = 0;
+    if (!n.has(IF.index) and !n.has(IF.inline_data)) {
+        var m: inodes.Mapping = try .read(c, n);
+        defer m.deinit(c.gpa);
+        const buf = try c.fs.allocBlock();
+        defer c.gpa.free(buf);
+        const end: usize = geo.block_size - @as(usize, if (geo.metadataCsum()) f.dir_tail_size else 0);
+        for (m.extents.items) |x| for (0..x.len) |i| {
+            if (done == list.len) return done;
+            try c.fs.readBlock(x.pblk + i, buf);
+            const before = done;
+            var pos: usize = 0;
+            while (done < list.len and pos < end and recordOk(buf[0..end], pos, geo.block_size)) {
+                const e = list[done];
+                const len = f.decodeRecLen(rd(u16, buf, pos + 4), geo.block_size);
+                const own: u32 = if (rd(u32, buf, pos) == 0) 0 else f.direntSize(buf[pos + 6]);
+                if (len - own < f.direntSize(e.name.len)) {
+                    pos += len;
+                    continue;
+                }
+                if (own != 0) wr(u16, buf, pos + 4, f.encodeRecLen(own, geo.block_size));
+                pos += own;
+                wr(u32, buf, pos, e.ino);
+                wr(u16, buf, pos + 4, f.encodeRecLen(len - own, geo.block_size));
+                buf[pos + 6] = @intCast(e.name.len);
+                buf[pos + 7] = if (geo.hasIncompat(f.Incompat.filetype)) e.file_type else 0;
+                @memcpy(buf[pos + 8 ..][0..e.name.len], e.name);
+                done += 1;
             }
-            if (own != 0) wr(u16, buf, pos + 4, f.encodeRecLen(own, geo.block_size));
-            const at = pos + own;
-            wr(u32, buf, at, e.ino);
-            wr(u16, buf, at + 4, f.encodeRecLen(len - own, geo.block_size));
-            buf[at + 6] = @intCast(e.name.len);
-            buf[at + 7] = if (geo.hasIncompat(f.Incompat.filetype)) e.file_type else 0;
-            @memcpy(buf[at + 8 ..][0..e.name.len], e.name);
+            if (done == before) continue;
             if (geo.metadataCsum()) f.sealDirBlock(n.blockSeed(c.fs.seed), buf);
-            return c.fs.writeBlock(x.pblk + i, buf);
-        }
+            try c.fs.writeBlock(x.pblk + i, buf);
+        };
+        if (done == list.len) return done;
+    }
+    const all = rebuild(c, index, list[done..]) catch |e| switch (e) {
+        error.NoSpace => false,
+        else => return e,
     };
-    return rebuild(c, index, e);
+    return if (all) list.len else done;
 }
 
-/// Clear the entry of directory `index` that names `ino`.
 fn removeEntry(c: *Checker, index: u32, ino: u32) Error!void {
+    return removeEntries(c, index, &.{.{ .dir = index, .ino = ino }});
+}
+
+/// Clear the entries of directory `index` for the inodes in `list`, which is in their order.
+/// Not for directories inside their inode.
+fn removeEntries(c: *Checker, index: u32, list: []const check.Evicted) Error!void {
     const geo = &c.fs.geo;
     const d = c.dir_list.items[index];
     const raw = try c.gpa.alloc(u8, geo.inode_size);
@@ -656,15 +784,23 @@ fn removeEntry(c: *Checker, index: u32, ino: u32) Error!void {
     for (m.extents.items) |x| for (0..x.len) |i| {
         try c.fs.readBlock(x.pblk + i, buf);
         var pos: usize = 0;
+        var hit = false;
         while (pos < end and recordOk(buf[0..end], pos, geo.block_size)) {
             const name = buf[pos + 8 ..][0..buf[pos + 6]];
-            if (rd(u32, buf, pos) == ino and !std.mem.eql(u8, name, ".") and !std.mem.eql(u8, name, "..")) {
+            const found = std.sort.binarySearch(check.Evicted, list, rd(u32, buf, pos), struct {
+                fn order(ino: u32, e: check.Evicted) std.math.Order {
+                    return std.math.order(ino, e.ino);
+                }
+            }.order);
+            if (found != null and !std.mem.eql(u8, name, ".") and !std.mem.eql(u8, name, "..")) {
                 wr(u32, buf, pos, 0);
-                if (geo.metadataCsum()) f.sealDirBlock(n.blockSeed(c.fs.seed), buf);
-                return c.fs.writeBlock(x.pblk + i, buf);
+                hit = true;
             }
             pos += f.decodeRecLen(rd(u16, buf, pos + 4), geo.block_size);
         }
+        if (!hit) continue;
+        if (geo.metadataCsum()) f.sealDirBlock(n.blockSeed(c.fs.seed), buf);
+        try c.fs.writeBlock(x.pblk + i, buf);
     };
 }
 
@@ -707,6 +843,7 @@ fn connect(c: *Checker) Error!void {
     c.dir_list.items[root].parent = Ino.root;
     c.dir_list.items[root].connected = true;
     var lf: LostFound = .{ .c = c };
+    defer lf.waiting.deinit(c.gpa);
     if (c.opt.want_lost_found) _ = try lf.get();
     var path: std.ArrayList(u32) = .empty;
     defer path.deinit(c.gpa);
@@ -732,13 +869,14 @@ fn connect(c: *Checker) Error!void {
                     c.info.getPtr(d.ino).?.refs -|= 1;
                     c.dir_list.items[at].parent = 0;
                 }
-                if (try lf.attach(d.ino, 2)) |home| c.dir_list.items[at].parent = home;
+                try lf.waiting.append(c.gpa, .{ .ino = d.ino, .file_type = 2 });
                 break;
             }
             at = up.?;
         }
         for (path.items) |x| c.dir_list.items[x].connected = true;
     }
+    try lf.attach();
     for (0..c.dir_list.items.len) |k| {
         const d = c.dir_list.items[k];
         if (d.parent == 0) continue;
@@ -767,8 +905,9 @@ fn connect(c: *Checker) Error!void {
             continue;
         }
         try c.report(.{ .kind = .inode_unattached, .ino = ino });
-        if (try lf.attach(ino, info.file_type) != null) c.info.getPtr(ino).?.refs += 1;
+        try lf.waiting.append(c.gpa, .{ .ino = ino, .file_type = info.file_type });
     }
+    try lf.attach();
 }
 
 fn setDotdot(c: *Checker, ino: u32, parent: u32) Error!void {
@@ -800,7 +939,10 @@ const LostFound = struct {
     c: *Checker,
     index: ?u32 = null,
     failed: bool = false,
+    /// What is to be given a name.
+    waiting: std.ArrayList(Orphan) = .empty,
 
+    const Orphan = struct { ino: u32, file_type: u8 };
     const dir_name = "lost+found";
 
     /// The directory's place in `dir_list`, creating it if need be. Null if that failed.
@@ -843,35 +985,40 @@ const LostFound = struct {
         const i: u32 = @intCast(c.dir_list.items.len);
         try c.dir_list.append(c.gpa, .{ .ino = ino, .parent = Ino.root, .dotdot = Ino.root, .connected = true });
         try c.dir_index.put(c.gpa, ino, i);
-        try addEntry(c, root, .{ .ino = ino, .file_type = 2, .name = dir_name });
+        if (try addEntries(c, root, &.{.{ .ino = ino, .file_type = 2, .name = dir_name }}) == 0) return error.NoSpace;
         return i;
     }
 
-    /// Give an inode the name "#<number>" there; returns the directory's inode number.
-    fn attach(l: *LostFound, ino: u32, file_type: u8) Error!?u32 {
+    /// Give everything that waits the name "#<number>" there, all at once.
+    fn attach(l: *LostFound) Error!void {
         const c = l.c;
+        if (l.waiting.items.len == 0) return;
+        defer l.waiting.clearRetainingCapacity();
         // Without room for the directory, the root has to do.
         const i = try l.get() orelse c.dir_index.get(Ino.root).?;
         const home = c.dir_list.items[i].ino;
-        const buf = try c.gpa.alloc(u8, c.fs.geo.inode_size);
-        defer c.gpa.free(buf);
-        var name: [32]u8 = undefined;
-        var text = std.fmt.bufPrint(&name, "#{d}", .{ino}) catch return error.Corrupt;
-        var k: u32 = 0;
-        while (k < 1000) : (k += 1) {
-            const n = try c.fs.readInode(home, buf);
-            _ = c.fs.lookup(n, text) catch |e| switch (e) {
-                error.NotFound => break,
-                else => return e,
-            };
-            text = std.fmt.bufPrint(&name, "#{d}_{d}", .{ ino, k }) catch return error.Corrupt;
+        var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var taken: std.StringHashMapUnmanaged(void) = .empty;
+        {
+            const n = try c.fs.readInode(home, try arena.alloc(u8, c.fs.geo.inode_size));
+            var m: inodes.Mapping = try .read(c, n);
+            defer m.deinit(c.gpa);
+            for ((try gather(c, arena, n, &m)).items) |e| try taken.put(arena, e.name, {});
         }
-        addEntry(c, i, .{ .ino = ino, .file_type = file_type, .name = text }) catch |e| switch (e) {
-            error.NoSpace => return null,
-            else => return e,
-        };
-        if (file_type == 2) c.info.getPtr(ino).?.refs += 1;
-        return home;
+        const list = try arena.alloc(edit.DirEntry, l.waiting.items.len);
+        for (list, l.waiting.items) |*e, o| {
+            var name: []const u8 = try std.fmt.allocPrint(arena, "#{d}", .{o.ino});
+            var k: u32 = 0;
+            while (taken.contains(name)) : (k += 1) name = try std.fmt.allocPrint(arena, "#{d}_{d}", .{ o.ino, k });
+            e.* = .{ .ino = o.ino, .file_type = o.file_type, .name = name };
+        }
+        const done = try addEntries(c, i, list);
+        for (l.waiting.items[0..done]) |o| {
+            c.info.getPtr(o.ino).?.refs += 1;
+            if (o.file_type == 2) c.dir_list.items[c.dir_index.get(o.ino).?].parent = home;
+        }
     }
 };
 
@@ -916,7 +1063,7 @@ fn linkCounts(c: *Checker) Error!void {
             }
         }
         if (want == info.links) continue;
-        try c.report(.{ .kind = .link_count, .ino = ino, .found = info.links, .expected = want });
+        if (!c.opt.quiet_counts) try c.report(.{ .kind = .link_count, .ino = ino, .found = info.links, .expected = want });
         const n = try c.fs.readInode(ino, buf);
         n.set(u16, I.links, @intCast(@min(want, 65535)));
         try c.fs.writeInode(n);

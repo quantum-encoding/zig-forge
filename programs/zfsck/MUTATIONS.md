@@ -7,10 +7,10 @@ images and injuries; the random part is left out, so a catch is never luck). Rep
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR      # from programs/zfsck
 ```
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 61 mutations,
-61 red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 72 mutations,
+72 red.
 
-Seven survived at first, and each showed a weak test, not a wrong checker:
+Eight survived at first, and each showed a weak test, not a wrong checker:
 
 - `block-range`: the injury used a block number far outside the filesystem. It now uses the
   first one outside.
@@ -23,6 +23,8 @@ Seven survived at first, and each showed a weak test, not a wrong checker:
 - `undo-stale` and `undo-super`: the power cuts never met an undo store left over from another
   repair, nor a repair that leaves the superblock as it was. The test that cuts at every single
   write has both.
+- `fast-torn`: the test counted the commits that were replayed, not what they left behind. It
+  now compares the tree with that of a log that ends there.
 - `undo-crc`: a checksum per record repeated what the checksum over all records says. The
   redundant one was removed from the code.
 
@@ -77,7 +79,18 @@ looked caught. The runner now refuses to start unless the unmutated copy is gree
 | `mkfs-index-cut`: an index leaf's lower bound is one step off | `src/edit.zig` | red | 3: injuries to directories are named and repaired; test.a device full of old data; test.every version, block size and feature choice is clean and reads back (htree_checksum, htree_node, htree_range, htree_root) |
 | `mkfs-indirect`: indirect blocks are opened one entry late | `src/edit.zig` | red | 3: test.any size and options: refused or clean; test.every version, block size and feature choice is clean and reads back; test.tables of many groups: 3 GB, ext4 and ext3 |
 | `uninit-hosts`: a group with others' tables may be marked unwritten, and passes | `src/check.zig` | red | 1: test.a group that hosts other groups' tables must have a real bitmap |
-| `replay-fast`: fast commits are dropped without a word | `src/journal.zig` | red | 1: fast commits are refused before anything is replayed |
+| `replay-fast`: fast commits are dropped without a word | `src/journal.zig` | red | 10: nine tests of `fast_test.zig`; a power cut while fast commits are written: taken back and repaired again, all is there |
+| `fast-tid`: fast commits of another transaction are replayed | `src/fast_commit.zig` | red | 1: only whole commits of the next transaction count, and only of a kind that is known |
+| `fast-crc`: a damaged fast commit is replayed | `src/fast_commit.zig` | red | 1: only whole commits of the next transaction count, and only of a kind that is known |
+| `fast-torn`: a fast commit without its end is replayed | `src/journal.zig` | red | 1: only whole commits of the next transaction count, and only of a kind that is known |
+| `fast-features`: fast commits of an unknown kind are replayed | `src/fast_commit.zig` | red | 1: only whole commits of the next transaction count, and only of a kind that is known |
+| `fast-gone`: a file that lost its last name stays | `src/fast_commit.zig` | red | 2: fast commits written by Linux replay to what Linux makes of them; the last name lost is the end of a file, a rename is not |
+| `fast-reuse`: a number used again keeps the old file's blocks | `src/fast_commit.zig` | red | 1: a number used again is another file |
+| `fast-newdir`: a new directory's first block is read, though never recorded | `src/fast_commit.zig` | red | 1: fast commits written by Linux replay to what Linux makes of them |
+| `fast-table`: the unwritten part of an inode table is trusted | `src/fast_commit.zig` | red | 1: an inode table never written holds nothing |
+| `fast-room`: blocks of later operations are handed out | `src/fast_commit.zig` | red | 1: fast commits written by Linux replay to what Linux makes of them |
+| `fast-root`: an index root that ends like a leaf is damage | `src/fast_commit.zig` | red | 1: an index root that still ends like a leaf is no damage |
+| `fast-range`: a range may lie past the end of the filesystem | `src/fast_commit.zig` | red | 1: operations that make no sense are left out, and that is said |
 | `link-acl`: a link is judged after its attribute block is dropped | `src/check_inodes.zig` | red | 1: a repair keeps what can be kept |
 | `extent-deep`: a tree too deep is discarded | `src/check_inodes.zig` | red | 1: a repair keeps what can be kept |
 | `extent-max`: an implausible node size is accepted | `src/format.zig` | red | 1: injuries to extent trees are named and repaired (extent_node) |

@@ -230,6 +230,101 @@ test "a power cut at every single write, with an undo store left over from anoth
     try testing.expect(cut > 20);
 }
 
+test "a power cut while a replayed journal is written loses no transaction" {
+    inline for (.{ "journal_plain", "journal_v3" }) |name| {
+        const bytes = try hostile.inflate(gpa, @embedFile("testdata/" ++ name ++ ".img.gz"));
+        defer gpa.free(bytes);
+        var mem: zfsck.device.Mem = .{ .bytes = bytes, .read_only = true };
+        var overlay: zfsck.Overlay = undefined;
+        try testing.expect(try mend(mem.device(), &overlay));
+        defer overlay.deinit();
+        const pieces = try repair.plan(gpa, &overlay);
+        defer gpa.free(pieces);
+        const blank = try gpa.alloc(u8, @intCast(repair.storeSize(pieces.len)));
+        defer gpa.free(blank);
+        @memset(blank, 0);
+        var prng: std.Random.DefaultPrng = .init(11);
+        for (0..400) |round| {
+            var power: Power = .{ .random = prng.random(), .left = pieces.len * 2 + round % (pieces.len * 3) };
+            var disk: Disk = try .init(&power, bytes);
+            defer disk.deinit();
+            var store: Disk = try .init(&power, blank);
+            defer store.deinit();
+            power.disks = .{ &disk, &store };
+            overlay.base = disk.device();
+            defer overlay.base = mem.device();
+            repair.apply(&overlay, pieces, store.device()) catch {};
+            var after: zfsck.device.Mem = .{ .bytes = disk.durable, .read_only = true };
+            var second: zfsck.Overlay = undefined;
+            try testing.expect(try mend(after.device(), &second));
+            defer second.deinit();
+            var lines = std.mem.tokenizeAny(u8, @embedFile("testdata/" ++ name ++ ".blocks"), " \n");
+            while (lines.next()) |number| {
+                var data: [1024]u8 = undefined;
+                try second.device().read(try std.fmt.parseInt(u64, number, 10) * 1024, &data);
+                var sum: [32]u8 = undefined;
+                std.crypto.hash.sha2.Sha256.hash(&data, &sum, .{});
+                try testing.expectEqualStrings(lines.next().?, &std.fmt.bytesToHex(sum, .lower));
+            }
+        }
+    }
+}
+
+fn listing(d: zfsck.Device) ![]u8 {
+    var fs: zfsck.Fs = try .open(gpa, d, .{});
+    defer fs.deinit();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    try zfsck.list.tree(gpa, &fs, .{ .digest = true }, &out.writer);
+    return out.toOwnedSlice();
+}
+
+test "a power cut while fast commits are written: taken back and repaired again, all is there" {
+    // They are not replayed block by block, so half of the outcome is no basis to start from.
+    const bytes = try hostile.image(gpa, "journal_fast");
+    defer gpa.free(bytes);
+    var mem: zfsck.device.Mem = .{ .bytes = bytes, .read_only = true };
+    var overlay: zfsck.Overlay = undefined;
+    try testing.expect(try mend(mem.device(), &overlay));
+    defer overlay.deinit();
+    const want = try listing(overlay.device());
+    defer gpa.free(want);
+    const pieces = try repair.plan(gpa, &overlay);
+    defer gpa.free(pieces);
+    const blank = try gpa.alloc(u8, @intCast(repair.storeSize(pieces.len)));
+    defer gpa.free(blank);
+    @memset(blank, 0);
+    var prng: std.Random.DefaultPrng = .init(12);
+    var taken_back: usize = 0;
+    for (0..60) |round| {
+        var power: Power = .{ .random = prng.random(), .left = pieces.len + round * pieces.len / 15 };
+        var disk: Disk = try .init(&power, bytes);
+        defer disk.deinit();
+        var store: Disk = try .init(&power, blank);
+        defer store.deinit();
+        power.disks = .{ &disk, &store };
+        overlay.base = disk.device();
+        defer overlay.base = mem.device();
+        repair.apply(&overlay, pieces, store.device()) catch {};
+        var after: zfsck.device.Mem = .{ .bytes = disk.durable };
+        var saved: zfsck.device.Mem = .{ .bytes = store.durable, .read_only = true };
+        if (repair.undo(after.device(), saved.device(), false)) |_| {
+            taken_back += 1;
+        } else |e| switch (e) {
+            error.NoUndo, error.CorruptUndo => {}, // not written to yet
+            else => return e,
+        }
+        try testing.expectEqualSlices(u8, bytes, disk.durable);
+        var second: zfsck.Overlay = undefined;
+        try testing.expect(try mend(after.device(), &second));
+        defer second.deinit();
+        const have = try listing(second.device());
+        defer gpa.free(have);
+        try testing.expectEqualStrings(want, have);
+    }
+    try testing.expect(taken_back > 20);
+}
+
 test "undo refuses what it does not match" {
     const bytes = try hostile.image(gpa, "ext2");
     defer gpa.free(bytes);

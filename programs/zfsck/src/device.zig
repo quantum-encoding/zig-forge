@@ -61,6 +61,11 @@ pub const Overlay = struct {
     gpa: std.mem.Allocator,
     base: Device,
     pieces: std.AutoHashMapUnmanaged(u64, *[unit]u8) = .empty,
+    /// A piece that may reach the base only after all others: the superblock of a journal
+    /// that was replayed into the overlay.
+    late: ?u64 = null,
+    /// Set by every write that changes something; for the user to clear.
+    altered: bool = false,
 
     pub const unit = 1024;
 
@@ -78,6 +83,7 @@ pub const Overlay = struct {
         var it = o.pieces.valueIterator();
         while (it.next()) |p| o.gpa.destroy(p.*);
         o.pieces.clearRetainingCapacity();
+        o.late = null;
     }
 
     pub fn device(o: *Overlay) Device {
@@ -106,7 +112,10 @@ pub const Overlay = struct {
             const in: usize = @intCast(at % unit);
             const n = @min(unit - in, buf.len - pos);
             const p = try o.piece(at / unit);
-            @memcpy(p[in..][0..n], buf[pos..][0..n]);
+            if (!std.mem.eql(u8, p[in..][0..n], buf[pos..][0..n])) {
+                @memcpy(p[in..][0..n], buf[pos..][0..n]);
+                o.altered = true;
+            }
             pos += n;
         }
     }

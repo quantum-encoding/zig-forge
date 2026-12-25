@@ -1,6 +1,5 @@
 //! The jbd2 journal: checking its superblock, and replaying it. Everything in it is
-//! big-endian. Fast commits are recognised but not replayed; a journal that holds any is
-//! refused rather than half recovered.
+//! big-endian, except the fast commits behind the log, which `fast_commit.zig` carries out.
 
 const std = @import("std");
 const f = @import("format.zig");
@@ -9,6 +8,8 @@ const crc = @import("crc.zig");
 const dev = @import("device.zig");
 const reader = @import("fs.zig");
 const check = @import("check.zig");
+const problem = @import("problem.zig");
+const fast = @import("fast_commit.zig");
 const rd = bytes.rdBe;
 const wr = bytes.wrBe;
 const S = f.S;
@@ -62,7 +63,7 @@ pub const Error = dev.Error || error{
     BadInode,
     /// The journal superblock is damaged.
     BadSuper,
-    /// Features, fast commits or an external device this library does not handle.
+    /// Features or an external device this library does not handle.
     Unsupported,
 };
 
@@ -72,15 +73,23 @@ pub const Journal = struct {
     runs: std.ArrayList(f.Extent) = .empty,
     /// The superblock, one filesystem block.
     super: []u8,
+    /// `super` was corrected and has to be written.
+    corrected: bool = false,
     blocks: u32,
 
     pub fn open(fs: *const reader.Fs) Error!Journal {
+        return openAt(fs, fs.sb.get(u32, S.journal_inum));
+    }
+
+    fn openAt(fs: *const reader.Fs, ino: u32) Error!Journal {
+        const raw = try fs.gpa.alloc(u8, fs.geo.inode_size);
+        defer fs.gpa.free(raw);
+        return openInode(fs, fs.readInode(ino, raw) catch |e| return outer(e, error.BadInode));
+    }
+
+    fn openInode(fs: *const reader.Fs, n: f.Inode) Error!Journal {
         const gpa = fs.gpa;
         const geo = &fs.geo;
-        const ino = fs.sb.get(u32, S.journal_inum);
-        const raw = try gpa.alloc(u8, geo.inode_size);
-        defer gpa.free(raw);
-        const n = fs.readInode(ino, raw) catch |e| return outer(e, error.BadInode);
         const size = n.size() >> geo.log_block_size;
         if (!n.isReg() or n.links() == 0 or size < min_blocks or size > geo.blocks_count or size > 0xffffffff)
             return error.BadInode;
@@ -147,21 +156,45 @@ pub const Journal = struct {
         return rd(u32, j.super, J.start);
     }
 
+    /// Put right what does not change the meaning of the log: version 1 has no fields past
+    /// `errno`, and a journal inside its filesystem has one user.
+    fn normalise(j: *Journal) void {
+        const s = j.super;
+        if (rd(u32, s, 0) != magic) return;
+        switch (rd(u32, s, J.block_type)) {
+            Type.super_v1 => if (!bytes.isZero(s[J.compat..1024])) {
+                @memset(s[J.compat..1024], 0);
+                j.corrected = true;
+            },
+            Type.super_v2 => if (rd(u32, s, J.nr_users) > 1) {
+                wr(u32, s, J.nr_users, 1);
+                j.corrected = true;
+            },
+            else => {},
+        }
+    }
+
     /// Check the journal superblock.
     pub fn validate(j: *const Journal) Error!void {
         const s = j.super;
         const kind = rd(u32, s, J.block_type);
-        if (rd(u32, s, 0) != magic or (kind != Type.super_v1 and kind != Type.super_v2)) return error.BadSuper;
+        if (rd(u32, s, 0) != magic) return error.BadSuper;
+        if (kind != Type.super_v1 and kind != Type.super_v2) {
+            // Another kind of journal block is damage; a number nobody uses yet is the future.
+            return if (kind >= 1 and kind <= 5) error.BadSuper else error.Unsupported;
+        }
+        const unknown = rd(u32, s, J.incompat) & ~Incompat.known != 0 or rd(u32, s, J.ro_compat) != 0;
+        if (kind == Type.super_v2 and unknown) return error.Unsupported;
         if (rd(u32, s, J.block_size) != j.fs.geo.block_size) return error.BadSuper;
         const len = rd(u32, s, J.maxlen);
         const first = rd(u32, s, J.first);
         if (len < min_blocks or len > j.blocks or first == 0 or first >= len or j.start() >= len) return error.BadSuper;
         if (kind == Type.super_v2) {
-            if (rd(u32, s, J.incompat) & ~Incompat.known != 0 or rd(u32, s, J.ro_compat) != 0) return error.Unsupported;
             if (rd(u32, s, J.nr_users) > 1) return error.BadSuper; // only an external one is shared
             const both = Incompat.csum_v2 | Incompat.csum_v3;
             if (rd(u32, s, J.incompat) & both == both) return error.BadSuper;
             if (j.has(both)) {
+                if (rd(u32, s, J.compat) & Compat.checksum != 0) return error.BadSuper;
                 if (s[J.checksum_type] != 4 or rd(u32, s, J.checksum) != j.superCsum()) return error.BadSuper;
             }
             if (j.has(Incompat.fast_commit) and rd(u32, s, J.num_fc_blocks) >= len - first) return error.BadSuper;
@@ -199,6 +232,103 @@ pub fn formatSuper(buf: []u8, blocks: u32, geo: *const f.Geometry, uuid: *const 
     // mounts, and an all-default journal is one every version can read.
     @memcpy(buf[J.uuid..][0..16], uuid);
     wr(u32, buf, J.nr_users, 1);
+}
+
+// ---- finding the journal ----
+
+/// Whether the superblock says the journal is in this filesystem.
+fn internal(fs: *const reader.Fs) bool {
+    return fs.geo.hasCompat(f.Compat.has_journal) and fs.sb.get(u32, S.journal_inum) != 0;
+}
+
+/// The journal inode as the superblock remembers it: mke2fs and tune2fs leave a copy of its
+/// block map and size there for the day the inode itself is lost.
+fn remembered(fs: *const reader.Fs, raw: []u8) ?f.Inode {
+    if (fs.sb.raw[S.jnl_backup_type] != 1) return null;
+    @memset(raw, 0);
+    const n: f.Inode = .{ .ino = f.Ino.journal, .raw = raw };
+    n.set(u16, I.mode, f.Mode.reg | 0o600);
+    n.set(u16, I.links, 1);
+    @memcpy(n.blockArea(), fs.sb.raw[S.jnl_blocks..][0..I.block_len]);
+    n.set(u32, I.size_hi, fs.sb.get(u32, S.jnl_blocks + 15 * 4));
+    n.set(u32, I.size_lo, fs.sb.get(u32, S.jnl_blocks + 16 * 4));
+    // The copy has no flags. Pointers and an extent tree cannot be taken for each other: the
+    // tree's magic number is far below the first block any file can own on a disk with extents.
+    if (f.ExtentHeader.parse(n.blockArea())) |_| n.set(u32, I.flags, f.InodeFlags.extents) else |_| {}
+    return n;
+}
+
+/// Before anything is replayed or judged: settle which blocks are the journal. Returns
+/// whether it holds transactions to replay, whatever the recovery flag says; the flag lives
+/// in one superblock only, and the backups never have it.
+pub fn prepare(fs: *reader.Fs, log: *problem.Log) Error!bool {
+    if (!internal(fs)) return false;
+    // Early ext3 kept the journal in an ordinary file, so its number can be any; a number
+    // that leads to no journal is a damaged 8.
+    const inum = fs.sb.get(u32, S.journal_inum);
+    var own = try opened(Journal.openAt(fs, inum));
+    defer if (own) |*j| j.deinit();
+    var hidden = if (inum == f.Ino.journal) null else try opened(Journal.openAt(fs, f.Ino.journal));
+    defer if (hidden) |*j| j.deinit();
+    const raw = try fs.gpa.alloc(u8, fs.geo.inode_size);
+    defer fs.gpa.free(raw);
+    const n = remembered(fs, raw);
+    var copy = if (n) |x| try opened(Journal.openInode(fs, x)) else null;
+    defer if (copy) |*j| j.deinit();
+    var best: ?*Journal = null;
+    var most: u64 = 0;
+    for ([_]*?Journal{ &own, &hidden, &copy }) |x| {
+        const w = try worth(x);
+        if (w <= most) continue;
+        most = w;
+        best = &x.*.?;
+    }
+    const j = best orelse return false;
+    if (own == null or j != &own.?) {
+        try log.add(.{ .kind = .journal_inode, .ino = inum });
+        fs.sb.set(u32, S.journal_inum, f.Ino.journal);
+        // The superblock alone: sealing descriptors would vouch for damaged ones.
+        fs.sb.seal();
+        try fs.dev.write(f.super_offset, &fs.sb.raw);
+        if (copy != null and j == &copy.?) try writeRemembered(fs, n.?);
+    }
+    if (j.corrected) try j.writeSuper();
+    return j.start() != 0;
+}
+
+fn opened(r: Error!Journal) Error!?Journal {
+    return r catch |e| switch (e) {
+        error.InputOutput, error.OutOfMemory, error.ReadOnly => e,
+        else => null,
+    };
+}
+
+/// Refuse a journal with features this library does not know.
+pub fn supported(fs: *const reader.Fs) Error!void {
+    if (!internal(fs)) return;
+    var j = try opened(Journal.open(fs)) orelse return;
+    defer j.deinit();
+    j.validate() catch |e| if (e == error.Unsupported) return e;
+}
+
+fn writeRemembered(fs: *reader.Fs, n: f.Inode) Error!void {
+    if (n.raw.len > 128) n.set(u16, I.extra_isize, @min(32, @as(u16, @intCast(n.raw.len - 128))));
+    // Its indirect or extent blocks are charged to it as well; pass 1 counts them.
+    fs.writeInode(n) catch |e| return outer(e, error.BadInode);
+}
+
+/// How good a candidate is: 0 if it is no journal, else 1 and one for each complete
+/// transaction that can be read through it.
+fn worth(maybe: *?Journal) Error!u64 {
+    const j = if (maybe.*) |*x| x else return 0;
+    j.normalise();
+    j.validate() catch |e| return if (e == error.Unsupported) e else 0;
+    if (j.start() == 0) return 1;
+    var r: Run = try .init(j);
+    defer r.deinit();
+    var out: Replay = .{};
+    const from = rd(u32, j.super, J.sequence);
+    return 1 + @as(u64, try r.pass(.scan, from, from, &out) -% from);
 }
 
 // ---- checking (part of pass 0) ----
@@ -244,7 +374,8 @@ pub fn checkSuper(c: *check.Checker) check.Error!void {
         error.OutOfMemory => return error.OutOfMemory,
     };
     defer j.deinit();
-    j.validate() catch {
+    j.validate() catch |e| {
+        if (e == error.Unsupported) return error.Unsupported;
         try c.report(.{ .kind = .journal_super, .ino = inum });
         formatSuper(j.super, j.blocks, geo, sb.raw[S.uuid..][0..16]);
         j.writeSuper() catch return error.InputOutput;
@@ -255,10 +386,13 @@ pub fn checkSuper(c: *check.Checker) check.Error!void {
         if (recover) {
             try c.report(.{ .kind = .journal_needs_recovery });
         } else {
-            // Without the flag no kernel would replay it, so its contents are history.
             try c.report(.{ .kind = .journal_flag_clear });
-            j.retire(rd(u32, j.super, J.sequence)) catch return error.InputOutput;
+            c.setFeature(S.incompat, f.Incompat.recover, true);
         }
+    } else if (rd(u32, j.super, J.errno) != 0) {
+        // An error the kernel met earlier: it is what brought us here, and is dealt with.
+        wr(u32, j.super, J.errno, 0);
+        j.writeSuper() catch return error.InputOutput;
     }
 }
 
@@ -282,6 +416,13 @@ pub const Replay = struct {
     revoked: u64 = 0,
     /// A transaction that claimed to be complete failed its checksums; replay ended there.
     corrupt: bool = false,
+    /// Where the journal's superblock is, in bytes. Once it is on the disk the log is no
+    /// longer replayed, so it must get there after every block replayed from it.
+    super_at: u64 = 0,
+    /// Fast commits that continue the log, and their operations, for the caller to carry out
+    /// (`fast_commit.replay`) and free. Those are not in the filesystem yet.
+    fast_commits: u32 = 0,
+    fast_ops: []u8 = &.{},
 };
 
 /// Write every committed, unrevoked block to its place, then mark the journal empty and clear
@@ -291,35 +432,22 @@ pub fn replay(fs: *const reader.Fs) Error!Replay {
     var j: Journal = try .open(fs);
     defer j.deinit();
     try j.validate();
-    var r: Run = .{ .j = &j, .gpa = fs.gpa, .buf = try fs.allocBlock(), .data = undefined };
-    defer fs.gpa.free(r.buf);
-    r.data = try fs.allocBlock();
-    defer fs.gpa.free(r.data);
-    defer r.revoked.deinit(fs.gpa);
-    r.v3 = j.has(Incompat.csum_v3);
-    r.csums = r.v3 or j.has(Incompat.csum_v2);
-    r.wide = j.has(Incompat.@"64bit");
-    r.v1_csum = j.v2() and rd(u32, j.super, J.compat) & Compat.checksum != 0;
-    r.seed = crc.crc32c(~@as(u32, 0), j.super[J.uuid..][0..16]);
-    r.first = rd(u32, j.super, J.first);
-    r.last = rd(u32, j.super, J.maxlen);
-    if (j.has(Incompat.fast_commit)) {
-        const n = rd(u32, j.super, J.num_fc_blocks);
-        r.last -= if (n == 0) @min(256, r.last - r.first - 1) else n;
-    }
+    var r: Run = try .init(&j);
+    defer r.deinit();
     var out: Replay = .{};
+    errdefer fs.gpa.free(out.fast_ops);
     const from = rd(u32, j.super, J.sequence);
     var end = from;
     if (j.start() != 0) {
         end = try r.pass(.scan, from, from, &out);
-        // Nothing has been written yet. Replaying the log without the fast commits that
-        // follow it would lose what they hold, so that is refused, not done quietly.
-        if (j.has(Incompat.fast_commit) and try r.fastCommits(end)) return error.Unsupported;
+        // Before anything is written: ones of a kind not known here must stop all of it.
+        if (j.has(Incompat.fast_commit)) try r.fastCommits(end, &out);
         _ = try r.pass(.revoke, from, end, &out);
         _ = try r.pass(.replay, from, end, &out);
         out.transactions = end -% from;
     }
     try j.retire(end +% 1);
+    out.super_at = try j.physical(0) << fs.geo.log_block_size;
     // The superblock may just have been replayed over: edit what is on the device now.
     var sb: f.Super = undefined;
     try fs.dev.read(f.super_offset, &sb.raw);
@@ -346,19 +474,43 @@ const Run = struct {
 
     const Pass = enum { scan, revoke, replay };
 
-    /// Whether the area behind the log holds fast commits made after transaction `end` - 1.
-    /// The area begins one block past the log's end (and once began right at it).
-    fn fastCommits(r: *Run, end: u32) Error!bool {
-        for ([_]u32{ r.last, r.last + 1 }) |blk| {
-            if (blk >= r.j.blocks) continue;
-            try r.j.read(blk, r.data);
-            // A head tag, little-endian unlike the rest: type, length, features, transaction.
-            const tag = std.mem.readInt(u16, r.data[0..2], .little);
-            const len = std.mem.readInt(u16, r.data[2..4], .little);
-            const tid = std.mem.readInt(u32, r.data[8..12], .little);
-            if (tag == 0x0009 and len >= 8 and tid -% end < 1 << 31) return true;
+    fn init(j: *Journal) Error!Run {
+        const gpa = j.fs.gpa;
+        const buf = try j.fs.allocBlock();
+        errdefer gpa.free(buf);
+        var r: Run = .{ .j = j, .gpa = gpa, .buf = buf, .data = try j.fs.allocBlock() };
+        r.v3 = j.has(Incompat.csum_v3);
+        r.csums = r.v3 or j.has(Incompat.csum_v2);
+        r.wide = j.has(Incompat.@"64bit");
+        r.v1_csum = j.v2() and rd(u32, j.super, J.compat) & Compat.checksum != 0;
+        r.seed = crc.crc32c(~@as(u32, 0), j.super[J.uuid..][0..16]);
+        r.first = rd(u32, j.super, J.first);
+        r.last = rd(u32, j.super, J.maxlen);
+        if (j.has(Incompat.fast_commit)) {
+            const n = rd(u32, j.super, J.num_fc_blocks);
+            r.last -= if (n == 0) @min(256, r.last - r.first - 1) else n;
         }
-        return false;
+        return r;
+    }
+
+    fn deinit(r: *Run) void {
+        r.gpa.free(r.buf);
+        r.gpa.free(r.data);
+        r.revoked.deinit(r.gpa);
+    }
+
+    /// Collect the fast commits made after transaction `end` - 1. Their area begins one block
+    /// past the log's end.
+    fn fastCommits(r: *Run, end: u32, out: *Replay) Error!void {
+        var s: fast.Scan = .{ .gpa = r.gpa, .tid = end };
+        defer s.deinit();
+        var blk = r.last + 1;
+        while (blk < rd(u32, r.j.super, J.maxlen)) : (blk += 1) {
+            try r.j.read(blk, r.data);
+            if (!try s.block(r.data)) break;
+        }
+        out.fast_commits = s.commits;
+        out.fast_ops = try r.gpa.dupe(u8, s.ops.items[0..s.whole]);
     }
 
     fn step(r: *const Run, blk: *u32) void {

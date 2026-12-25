@@ -268,7 +268,10 @@ const Maker = struct {
         if (top.mode & f.Mode.fmt != f.Mode.dir) return error.BadNode;
         top.ino = Ino.root;
         try m.number(top);
-        try m.lostFound();
+        const own = for (top.children) |*c| {
+            if (c.ino == 11) break true;
+        } else false;
+        if (!own) try m.lostFound();
         try m.write(top, Ino.root, true);
         return m.finish();
     }

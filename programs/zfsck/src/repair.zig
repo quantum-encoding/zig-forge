@@ -8,7 +8,9 @@
 //!  2. The superblock is written back marked as having errors, then a flush: from here until
 //!     the end, nothing should take the filesystem for a sound one.
 //!  3. The changes, then a flush.
-//!  4. The repaired superblock, then a flush.
+//!  4. If a journal was replayed, its superblock, which says so, then a flush. Until then a
+//!     fresh repair replays the log again.
+//!  5. The repaired superblock, then a flush.
 //!
 //! Stopped anywhere, the device holds some mix of old and new sectors; `undo` puts back the
 //! old ones exactly, and a fresh repair starts from whatever is there.
@@ -106,10 +108,14 @@ pub fn apply(overlay: *dev.Overlay, pieces: []const u64, store: dev.Device) Erro
 
     try markBroken(base);
     for (pieces) |index| {
-        if (index == super_piece) continue;
+        if (index == super_piece or index == overlay.late) continue;
         try base.write(index * unit, overlay.pieces.get(index).?[0..overlay.pieceLen(index)]);
     }
     try base.flush();
+    if (overlay.late) |index| if (std.mem.indexOfScalar(u64, pieces, index) != null) {
+        try base.write(index * unit, overlay.pieces.get(index).?[0..overlay.pieceLen(index)]);
+        try base.flush();
+    };
     // Always written, changed or not: it was marked above.
     var super: [unit]u8 = undefined;
     try overlay.device().read(super_piece * unit, &super);

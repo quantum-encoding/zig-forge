@@ -48,6 +48,19 @@ pub const Bitmap = struct {
         return was;
     }
 
+    /// Set every bit that is set in `other`, which must be as long.
+    pub fn merge(b: *Bitmap, other: *const Bitmap) error{OutOfMemory}!void {
+        for (b.pages, other.pages) |*to, from| {
+            const q = from orelse continue;
+            if (to.*) |p| {
+                for (p, q) |*x, y| x.* |= y;
+            } else {
+                to.* = try b.gpa.create(Page);
+                to.*.?.* = q.*;
+            }
+        }
+    }
+
     pub fn clear(b: *Bitmap, i: u64) void {
         if (i >= b.len) return;
         const p = b.pages[@intCast(i / bits_per_page)] orelse return;

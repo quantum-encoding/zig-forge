@@ -9,6 +9,7 @@
     python3 -I tools/anchors.py mend    WORKDIR [COUNT] [SEED]
     python3 -I tools/anchors.py journal WORKDIR [COUNT] [SEED]
     python3 -I tools/anchors.py crash   WORKDIR E2FSPROGS_SOURCE [SEED]
+    python3 -I tools/anchors.py mmp     WORKDIR
 
 Run from programs/zfsck after `zig build`. WORKDIR holds scratch images (a few hundred MB
 at most) and must be outside the repository. Needs mke2fs, e2fsck and debugfs.
@@ -30,6 +31,8 @@ journal  random journals written by debugfs (7 formats, revokes, unfinished tran
 crash    the same images with only a random part of the repair's sectors written: repairing
          again must satisfy e2fsck, and --undo must restore the original. A third of the
          corpus per seed; seeds 0, 1 and 2 cover it.
+
+mmp      multiple mount protection set by debugfs: who refuses to repair, and what is left.
 
 Prints one line per disagreement and a total; exits 1 if anything disagrees that is not in
 the documented list (KNOWN below).
@@ -71,7 +74,6 @@ REPAIR_KNOWN = {
     "f_cloneblock_alloc_error": _FULL, "f_jnl_etb_alloc_fail": _FULL,
     "f_quota": _QUOTA, "f_quota_deallocate_inode": _QUOTA, "f_quota_invalid_inum": _QUOTA, "f_quota_shrinkdir": _QUOTA,
     "f_ext_journal": "external journal, which e2fsck insists on seeing",
-    "j_recover_fast_commit": "fast commits are not replayed; zfsck changes nothing rather than lose them",
     "f_inlinedata_repair": "an attribute block has two users; e2fsck overlooks the one that is an inline symlink",
 }
 
@@ -813,6 +815,68 @@ def crash(work, source, seed):
     return bad == 0
 
 
+def crc32c(crc, data):
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = crc >> 1 ^ (0x82F63B78 if crc & 1 else 0)
+    return crc
+
+
+# What debugfs sets, or the sequence number (debugfs itself sets that to "clean" when it
+# closes), and whether a repair goes ahead.
+MMP = [
+    ("clean", [], True), ("mounted once", 0x1234, True),
+    ("being checked", 0xe24d4d50, False), ("unknown", 0xe24d4d51, False),
+    ("bad magic", ["set_mmp_value magic 0x12345678"], True), ("bad checksum", ["set_mmp_value checksum 0x1"], True),
+]
+
+
+def mmp_one(work, i, opts, name, cmds, goes):
+    a, b = (os.path.join(work, f"mmp-{i}-{x}.img") for x in "ze")
+    undo = a + ".undo"
+    for p in (a, b, undo):
+        if os.path.exists(p):
+            os.replace(p, p + ".old")
+    run("mke2fs", "-q", "-F", "-t", "ext4", "-O", "mmp" + opts, "-E", "mmp_update_interval=1", a, "8M")
+    for c in ["set_super_value free_blocks_count 1"] + (cmds if isinstance(cmds, list) else []):
+        run("debugfs", "-w", "-R", c, a)
+    if isinstance(cmds, int):
+        with open(a, "r+b") as f:
+            sb = f.seek(1024) and f.read(1024)
+            at = int.from_bytes(sb[0x168:0x170], "little") * 1024
+            f.seek(at)
+            block = bytearray(f.read(1024))
+            block[4:8] = cmds.to_bytes(4, "little")
+            if not opts:
+                seed = crc32c(0xFFFFFFFF, sb[0x68:0x78])
+                block[1020:] = crc32c(seed, block[:1020]).to_bytes(4, "little")
+            f.seek(at)
+            f.write(block)
+    shutil.copyfile(a, b)
+    z = run(os.path.join(BIN, "zfsck"), "-y", "-z", undo, a)
+    e = run("e2fsck", "-fy", b)
+    after, text, _ = e2fsck_check(a)
+    problems = []
+    if (z.returncode < 8) != goes or (e.returncode < 8) != goes:
+        problems.append(f"zfsck={z.returncode} e2fsck={e.returncode}, expected {'a repair' if goes else 'a refusal'}")
+    if goes and (after or "MMP" in text and "? no" in text):
+        problems.append(f"e2fsck={after} after the repair: {text[-300:]}")
+    return name + opts, problems
+
+
+def mmp(work):
+    todo = [(work, i, o, *m) for i, (o, m) in enumerate((o, m) for o in ("", ",^metadata_csum") for m in MMP)]
+    bad = 0
+    with ThreadPoolExecutor(12) as pool:  # they mostly wait
+        for name, problems in pool.map(lambda t: mmp_one(*t), todo):
+            for p in problems:
+                print(f"{name}: {p}")
+            bad += bool(problems)
+    print(f"mmp: {len(todo) - bad}/{len(todo)} as with e2fsck")
+    return not bad
+
+
 def repair(work, source, only=()):
     tests = os.path.join(source, "tests")
     undo_dir = os.path.join(work, f"undo-{int(time.time())}-{os.getpid()}")
@@ -893,6 +957,8 @@ def main():
         ok = crash(work, sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 0)
     elif what == "repair":
         ok = repair(work, sys.argv[3], sys.argv[4:])
+    elif what == "mmp":
+        ok = mmp(work)
     elif what == "mkfs":
         ok = mkfs(work)
     elif what == "corrupt":

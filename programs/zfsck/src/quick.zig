@@ -3,4 +3,6 @@ test {
     _ = @import("injuries.zig");
     _ = @import("mkfs_test.zig");
     _ = @import("repair_test.zig");
+    _ = @import("preserve_test.zig");
+    _ = @import("fast_test.zig");
 }

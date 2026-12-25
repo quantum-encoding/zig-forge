@@ -658,29 +658,3 @@ test "a repair keeps what can be kept" {
         try std.testing.expectEqual(1, byte[0]);
     }
 }
-
-test "fast commits are refused before anything is replayed" {
-    const bytes = try hostile.inflate(gpa, @embedFile("testdata/journal_plain.img.gz"));
-    defer gpa.free(bytes);
-    var mem: zfsck.device.Mem = .{ .bytes = bytes };
-    var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
-    defer fs.deinit();
-    const raw = try gpa.alloc(u8, fs.geo.inode_size);
-    defer gpa.free(raw);
-    const n = try fs.readInode(8, raw);
-    const super: usize = @intCast((try fs.map(n, 0)).pblk.? * 1024);
-    // Version 2 with the fast commit feature: by default the last 256 blocks are its area,
-    // which starts one block in. The log holds transactions 1 to 4.
-    bytes[super + 0x2B] |= 0x20;
-    const area: usize = @intCast((try fs.map(n, 1024 - 256 + 1)).pblk.? * 1024);
-    @memcpy(bytes[area..][0..12], &[_]u8{ 9, 0, 8, 0, 0, 0, 0, 0, 5, 0, 0, 0 });
-    var overlay: zfsck.Overlay = .init(gpa, mem.device());
-    defer overlay.deinit();
-    var log: zfsck.problem.Log = .{ .gpa = gpa };
-    defer log.deinit();
-    try std.testing.expectError(error.Unsupported, zfsck.fsck.run(gpa, &overlay, .{ .replay = true }, &log));
-    try std.testing.expectEqual(0, overlay.pieces.count());
-    // Ones older than the log's end were already committed the ordinary way.
-    bytes[area + 8] = 4;
-    _ = try zfsck.fsck.run(gpa, &overlay, .{ .replay = true }, &log);
-}
