@@ -99,6 +99,8 @@ pub const Checker = struct {
     /// Groups whose bitmaps or inode table must move once free space is known.
     relocate: std.ArrayList(u32) = .empty,
     bad_itable: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    /// Groups that hold a bitmap or table of another group.
+    hosts: Bitmap,
     large_files: bool = false,
     /// Inodes that looked unused turned out not to be: finish looking, then start over.
     restart: bool = false,
@@ -119,6 +121,8 @@ pub const Checker = struct {
         errdefer dup.deinit();
         var meta: Bitmap = try .init(gpa, clusters);
         errdefer meta.deinit();
+        var hosts: Bitmap = try .init(gpa, fs.geo.groups);
+        errdefer hosts.deinit();
         return .{
             .gpa = gpa,
             .fs = fs,
@@ -127,6 +131,7 @@ pub const Checker = struct {
             .used = used,
             .dup = dup,
             .meta = meta,
+            .hosts = hosts,
             .dup_budget = 2 * fs.geo.blocks_count + 65536,
             .inode_used = try .init(gpa, @as(u64, fs.geo.inodes_count) + 1),
         };
@@ -136,6 +141,7 @@ pub const Checker = struct {
         c.used.deinit();
         c.dup.deinit();
         c.meta.deinit();
+        c.hosts.deinit();
         c.inode_used.deinit();
         c.info.deinit(c.gpa);
         c.dir_list.deinit(c.gpa);
@@ -507,6 +513,7 @@ pub const Checker = struct {
             for (at..at + len) |b| {
                 _ = try tables.set(b);
                 _ = try c.markMeta(b);
+                if (geo.groupOf(b) != g) _ = try c.hosts.set(geo.groupOf(b));
             }
         };
         if (geo.hasIncompat(f.Incompat.mmp)) {
@@ -774,7 +781,10 @@ pub const Checker = struct {
                 c.used.count(geo.clusterOf(geo.groupFirst(g)), geo.clusterOf(geo.groupFirst(g)) + n)
             else
                 c.inode_used.count(@as(u64, g) * geo.inodes_per_group + 1, @as(u64, g) * geo.inodes_per_group + 1 + n);
-            if (implied == actual) return;
+            // The kernel reconstructs such a bitmap from the group's own tables alone, so one
+            // that holds another group's tables must have been written out.
+            const own_only = which == .inode or !c.hosts.get(g);
+            if (implied == actual and own_only) return;
             if (!c.quiet_counts) try c.report(.{ .kind = if (which == .block) .block_uninit else .inode_uninit, .group = g });
         } else {
             try c.fs.readBlock(at, have);

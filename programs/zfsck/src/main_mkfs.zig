@@ -157,6 +157,8 @@ fn run(init: std.process.Init) !u8 {
         std.debug.print("zmkfs: {s}{s}{s}\n", .{ explain(e), if (tree.problem.len != 0) ": " else "", tree.problem });
         return 1;
     };
+    if (!r.journal and p.version != .ext2 and p.journal)
+        std.debug.print("zmkfs: {s} is too small for a journal; it has none\n", .{path});
     if (!quiet) std.debug.print("{s}: {t}, {d} blocks of {d} bytes ({d} free), {d} inodes ({d} free), UUID {s}\n", .{
         path, p.version, r.blocks, r.block_size, r.free_blocks, r.inodes, r.free_inodes, formatUuid(p.uuid),
     });

@@ -25,13 +25,14 @@ pub const Version = enum { ext2, ext3, ext4 };
 
 pub const Params = struct {
     version: Version = .ext4,
-    /// 1024, 2048 or 4096 (more needs a kernel with larger pages). 0: 4096, or 1024 below 4 MiB.
+    /// 1024, 2048 or 4096 (more needs a kernel with larger pages). 0: 4096, or 1024 below 16 MiB.
     block_size: u32 = 0,
     /// Inodes in total; 0 for one per `bytes_per_inode`, and at least what the tree needs.
     inodes: u32 = 0,
     bytes_per_inode: u32 = 16384,
     inode_size: u16 = 256,
-    /// Journal blocks; 0 for a size that suits the filesystem. ext3 and ext4 only.
+    /// Journal blocks; 0 for a size that suits the filesystem, which is none below 2048
+    /// blocks. ext3 and ext4 only.
     journal_blocks: u32 = 0,
     journal: bool = true,
     /// ext4 only.
@@ -100,7 +101,7 @@ pub const Error = edit.Error || f.GeometryError || error{
     FileTooLarge,
 };
 
-pub const Result = struct { blocks: u64, free_blocks: u64, inodes: u32, free_inodes: u32, block_size: u32 };
+pub const Result = struct { blocks: u64, free_blocks: u64, inodes: u32, free_inodes: u32, block_size: u32, journal: bool };
 
 const max_depth = 512;
 
@@ -115,7 +116,9 @@ pub fn make(gpa: Allocator, d: dev.Device, p: Params, root: ?*Node) Error!Result
     defer used.deinit();
     var meta: Bitmap = try .init(gpa, fs.geo.blocks_count);
     defer meta.deinit();
-    var m: Maker = .{ .gpa = gpa, .p = p, .fs = &fs, .used = &used, .meta = &meta };
+    var hosts: Bitmap = try .init(gpa, fs.geo.groups);
+    defer hosts.deinit();
+    var m: Maker = .{ .gpa = gpa, .p = p, .fs = &fs, .used = &used, .meta = &meta, .hosts = &hosts };
     return m.run(root);
 }
 
@@ -128,7 +131,7 @@ fn countNodes(n: *const Node, depth: u32) Error!u64 {
 
 /// Decide the geometry and write it into a superblock.
 fn layout(gpa: Allocator, d: dev.Device, p: Params, tree_inodes: u64) Error!reader.Fs {
-    const bs: u32 = if (p.block_size != 0) p.block_size else if (d.size < 4 << 20) 1024 else 4096;
+    const bs: u32 = if (p.block_size != 0) p.block_size else if (d.size < 16 << 20) 1024 else 4096;
     if (bs < 1024 or bs > f.max_block_size or !std.math.isPowerOfTwo(bs)) return error.BadParameter;
     if (p.inode_size < 128 or p.inode_size > bs or !std.math.isPowerOfTwo(p.inode_size)) return error.BadParameter;
     if (p.label.len > 16 or p.reserved_percent > 50 or p.bytes_per_inode < 1024) return error.BadParameter;
@@ -163,7 +166,8 @@ fn layout(gpa: Allocator, d: dev.Device, p: Params, tree_inodes: u64) Error!read
         var compat = f.Compat.ext_attr | f.Compat.dir_index;
         var incompat = f.Incompat.filetype;
         var ro = f.RoCompat.sparse_super | f.RoCompat.large_file;
-        if (p.version != .ext2 and p.journal) compat |= f.Compat.has_journal;
+        const room = p.journal_blocks != 0 or blocks >= 2 * jnl.min_blocks;
+        if (p.version != .ext2 and p.journal and room) compat |= f.Compat.has_journal;
         if (ext4) {
             incompat |= f.Incompat.extents | f.Incompat.flex_bg;
             if (p.@"64bit") incompat |= f.Incompat.@"64bit";
@@ -174,7 +178,7 @@ fn layout(gpa: Allocator, d: dev.Device, p: Params, tree_inodes: u64) Error!read
         var reserved: u32 = 0;
         if (p.resize_inode) {
             // Room to grow a thousandfold, or to 2^32 blocks.
-            const max = @min(blocks * 1024, 0xffffffff);
+            const max: u64 = @max(blocks, @min(blocks *| 1024, 0xffffffff));
             const dpb = bs / desc;
             const max_desc = ((max - fdb + bpg - 1) / bpg + dpb - 1) / dpb;
             reserved = @intCast(@min(max_desc - ((groups - 1) / dpb + 1), bs / 4));
@@ -244,6 +248,8 @@ const Maker = struct {
     used: *Bitmap,
     /// Blocks an unwritten block bitmap is understood to cover.
     meta: *Bitmap,
+    /// Groups that hold a table of another group.
+    hosts: *Bitmap,
     hint: u64 = 0,
     next_ino: u32 = 12,
 
@@ -333,6 +339,9 @@ const Maker = struct {
                 const d = m.fs.desc(@intCast(gi));
                 const len: u64 = if (which == 2) geo.itable_blocks else 1;
                 const at = try m.contiguous(geo.groupFirst(g0), end, len);
+                for (geo.groupOf(at)..geo.groupOf(at + len - 1) + 1) |host| if (host != gi) {
+                    _ = try m.hosts.set(host);
+                };
                 switch (which) {
                     0 => d.setBlockBitmap(at),
                     1 => d.setInodeBitmap(at),
@@ -686,7 +695,8 @@ const Maker = struct {
                 d.setItableUnused(geo.inodes_per_group - used_inodes);
                 if (used_inodes == 0) flags |= G.inode_uninit;
                 // The last group's bitmap needs its padding, so it is always written.
-                if (g + 1 < geo.groups and in_use == m.meta.count(first, first + n)) flags |= G.block_uninit;
+                // Nor can one that holds others' tables be left to the kernel to reconstruct.
+                if (g + 1 < geo.groups and !m.hosts.get(g) and in_use == m.meta.count(first, first + n)) flags |= G.block_uninit;
             }
             d.setFlags(flags);
             m.used.exportBits(first, n, buf);
@@ -704,7 +714,7 @@ const Maker = struct {
         m.fs.sb.set(u32, S.free_inodes, free_inodes);
         try check.writeSupers(m.fs, true);
         try m.fs.dev.flush();
-        return .{ .blocks = geo.blocks_count, .free_blocks = free_blocks, .inodes = geo.inodes_count, .free_inodes = free_inodes, .block_size = geo.block_size };
+        return .{ .blocks = geo.blocks_count, .free_blocks = free_blocks, .inodes = geo.inodes_count, .free_inodes = free_inodes, .block_size = geo.block_size, .journal = geo.hasCompat(f.Compat.has_journal) };
     }
 };
 

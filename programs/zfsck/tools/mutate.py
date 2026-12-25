@@ -53,6 +53,15 @@ M = [
     ("htree-missing", "a block may be missing from the index", "check_dirs.zig", "        if (p.ranges.count() != blocks.len) {", "        if (false and p.ranges.count() != blocks.len) {"),
     ("htree-csum", "index checksums are not compared", "check_dirs.zig", "            if (!f.dxCsumOk(seed, buf, if (b.lblk == 0) 0x20 else 8)) {", "            if (false and !f.dxCsumOk(seed, buf, if (b.lblk == 0) 0x20 else 8)) {"),
     ("journal-flag", "a dirty journal without the flag is accepted", "journal.zig", "            try c.report(.{ .kind = .journal_flag_clear });", "            if (false) try c.report(.{ .kind = .journal_flag_clear });"),
+    ("uninit-hosts", "a group with others' tables may be marked unwritten, and passes", "check.zig", "const own_only = which == .inode or !c.hosts.get(g);", "const own_only = which == .inode or !c.hosts.get(g) or true;"),
+    ("mkfs-hosts", "mkfs marks a group with others' tables unwritten", "mkfs.zig", "!m.hosts.get(g) and in_use", "in_use"),
+    ("mkfs-links", "mkfs does not count second names", "mkfs.zig", "                t.links += 1;\n", ""),
+    ("mkfs-holes", "mkfs stores zeros instead of leaving holes", "mkfs.zig", "                    if (bytes.isZero(data)) continue;\n", ""),
+    ("mkfs-order", "mkfs accepts unsorted or repeated names", "mkfs.zig", " or !std.mem.lessThan(u8, prev, c.name))", ")"),
+    ("mkfs-garbage", "mkfs leaves old data in the inode tables", "mkfs.zig", "if (!m.p.zeroed) for (at..at + len)", "if (false) for (at..at + len)"),
+    ("mkfs-leaf-tail", "directory blocks are sealed with a wrong seed", "edit.zig", "f.sealDirBlock(spec.seed, out.items[i * bs ..][0..bs]);", "f.sealDirBlock(spec.seed +% 1, out.items[i * bs ..][0..bs]);"),
+    ("mkfs-index-cut", "an index leaf's lower bound is one step off", "edit.zig", ".{ .hash = l.h.major | @intFromBool(cont),", ".{ .hash = (l.h.major +% 2) | @intFromBool(cont),"),
+    ("mkfs-indirect", "indirect blocks are opened one entry late", "edit.zig", "const id = lblk - rel % (span * p) + 1;", "const id = lblk - rel % (span * p) + 1 + @intFromBool(rel % p == 0);"),
 ]
 
 

@@ -4,6 +4,7 @@
     python3 -I tools/anchors.py matrix  WORKDIR
     python3 -I tools/anchors.py corpus  WORKDIR E2FSPROGS_SOURCE
     python3 -I tools/anchors.py corrupt WORKDIR [COUNT] [SEED]
+    python3 -I tools/anchors.py mkfs    WORKDIR
 
 Run from programs/zfsck after `zig build`. WORKDIR holds scratch images (a few hundred MB
 at most) and must be outside the repository. Needs mke2fs, e2fsck and debugfs.
@@ -13,6 +14,9 @@ matrix   mke2fs images over many feature sets: exit status, and every file's met
 corpus   the damaged images of e2fsprogs' own test suite (tests/*/image.gz, not shipped
          here): the exit status of a read-only check.
 corrupt  random damage to sound images: the exit status of a read-only check.
+mkfs     zmkfs images: e2fsck's verdict, debugfs against lstat of the source, contents and
+         attributes, the same bytes from a copy of the source, and e2fsck again after
+         resize2fs doubled them.
 
 Prints one line per disagreement and a total; exits 1 if anything disagrees that is not in
 the documented list (KNOWN below).
@@ -139,14 +143,14 @@ def make(work, name, opts, src, size="64M"):
     return image
 
 
-def debugfs_tree(image, src):
+def debugfs_tree(image, src, extra=()):
     """Every path with what debugfs reports: type, mode, uid, gid, links, size, mtime, ino."""
     paths = ["/"]
     for base, dirs, files in os.walk(src):
         rel = os.path.relpath(base, src)
         for n in dirs + files:
             paths.append("/" + os.path.normpath(os.path.join(rel, n)))
-    paths.append("/lost+found")
+    paths += ["/lost+found", *extra]
     script = "".join(f'stat "{p}"\n' for p in paths)
     text = subprocess.run(["debugfs", "-f", "-", image], input=script.encode(), stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, env=ENV).stdout.decode(errors="replace")
@@ -359,6 +363,124 @@ def corrupt(work, count, first):
     return other == 0
 
 
+MKFS = [
+    ("ext2 1k", "-t ext2 -b 1024", "24M"), ("ext2 2k", "-t ext2 -b 2048", "24M"), ("ext2 4k", "-t ext2 -b 4096", "24M"),
+    ("ext3 1k", "-t ext3 -b 1024", "24M"), ("ext3 4k", "-t ext3 -b 4096", "24M"),
+    ("ext4 1k", "-t ext4 -b 1024", "24M"), ("ext4 2k", "-t ext4 -b 2048", "24M"), ("ext4 4k", "-t ext4 -b 4096", "24M"),
+    ("ext4 plain", "-O ^metadata_csum,^64bit,^resize_inode,^has_journal", "24M"),
+    ("ext4 inode 128", "-O ^metadata_csum -I 128", "24M"), ("ext4 inode 1024", "-I 1024", "24M"),
+    ("ext4 many inodes", "-N 20000 -b 1024", "24M"), ("ext4 journal", "-J 2048 -b 1024", "24M"),
+    ("ext4 300M", "", "300M"), ("ext4 3G", "", "3G"), ("ext2 1k 100M", "-t ext2 -b 1024", "100M"),
+    ("ext4 odd size", "-b 1024", "24999K"), ("ext4 short last group", "-b 1024", "24630K"),
+]
+EPOCH = 1700000000
+SPEC = """/dev d 0755 0 0
+/dev/null c 0666 0 0 1 3
+/dev/wide b 0660 70000 6 300 70000
+/dev/fifo p 0600 0 0
+/big - 04755 3 4
+"""
+
+
+def mkfs_expected(src):
+    """The tree zmkfs was asked for, from lstat and SPEC. Inode numbers are not specified."""
+    names, inodes, out = {}, {}, {}
+    for base, dirs, files in os.walk(src):
+        rel = os.path.relpath(base, src)
+        for n in dirs + files + ([""] if base == src else []):
+            path = "/" + os.path.normpath(os.path.join(rel, n)) if n else "/"
+            st = os.lstat(os.path.join(base, n) if n else base)
+            names[path] = st
+            inodes.setdefault(st.st_ino, []).append(path)
+    for path, st in names.items():
+        kind = {0o100000: "-", 0o040000: "d", 0o120000: "l", 0o010000: "p"}[st.st_mode & 0o170000]
+        links = len(inodes[st.st_ino])
+        if kind == "d":
+            links = 2 + sum(1 for q, s in names.items() if q != "/" and os.path.dirname(q) == path and s.st_mode & 0o170000 == 0o040000)
+        out[path] = [kind, st.st_mode & 0o7777, 0, 0, links, st.st_size if kind != "d" else None, min(int(st.st_mtime), EPOCH)]
+    out["/"][4] += 2  # /dev and /lost+found
+    for q in inodes[names["/big"].st_ino]:
+        out[q][1:4] = [0o4755, 3, 4]
+    root_time = out["/"][6]
+    out["/dev"] = ["d", 0o755, 0, 0, 2, None, root_time]
+    out["/dev/null"] = ["c", 0o666, 0, 0, 1, 0, root_time]
+    out["/dev/wide"] = ["b", 0o660, 70000, 6, 1, 0, root_time]
+    out["/dev/fifo"] = ["p", 0o600, 0, 0, 1, 0, root_time]
+    out["/lost+found"] = ["d", 0o700, 0, 0, 2, None, EPOCH]
+    return out
+
+
+def debugfs(image, *commands):
+    text = "".join(c + "\n" for c in commands)
+    return subprocess.run(["debugfs", "-f", "-", image], input=text.encode(), stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env=ENV).stdout
+
+
+def debugfs_cat(image, path):
+    return subprocess.run(["debugfs", "-R", f"cat {path}", image], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env=ENV).stdout
+
+
+def mkfs_one(work, src, spec, name, opts, size):
+    slug = name.replace(" ", "-")
+    image, again = os.path.join(work, slug + ".img"), os.path.join(work, slug + ".2.img")
+    problems = []
+    for path, tree in ((image, src), (again, src + "-copy")):
+        p = run(os.path.join(BIN, "zmkfs"), "-q", "-F", *opts.split(), "-d", tree, "--spec", spec, "--owner", "0:0",
+                "--seed", "anchor", "--time", str(EPOCH), "-L", "anchor", path, size)
+        if p.returncode:
+            return [p.stdout.decode().strip()]
+    if run("cmp", image, again).returncode:
+        problems.append("the same input gave two different images")
+    e, text, _ = e2fsck_check(image)
+    if e or "? no" in text:
+        problems.append(f"e2fsck={e}: " + " | ".join(text.splitlines()[1:6]))
+    want = mkfs_expected(src)
+    got = {k: list(v[:7]) for k, v in debugfs_tree(image, src, ["/dev", "/dev/null", "/dev/wide", "/dev/fifo"]).items()}
+    for v in got.values():
+        if v[0] == "d":
+            v[5] = None  # a directory's size is the formatter's business
+    diff = [k for k in sorted(set(want) | set(got)) if want.get(k) != got.get(k)]
+    if diff:
+        problems.append(f"{len(diff)} entries differ, e.g. {diff[0]}: want {want.get(diff[0])}, debugfs says {got.get(diff[0])}")
+    for path in ("/big", "/sparse", "/a/b/c/small", "/many/file-00007-xxxxxxx"):
+        with open(src + path, "rb") as f:
+            if debugfs_cat(image, path) != f.read():
+                problems.append(f"contents of {path} differ")
+    ea = debugfs(image, "ea_get /big user.note", "ea_get /a user.big", "stat /dev/wide").decode(errors="replace")
+    ea += debugfs_cat(image, "/slow").decode(errors="replace")
+    for piece in ("x" * 50, "z" * 900, "y" * 200, "300:70000"):
+        if piece not in ea:
+            problems.append(f"debugfs does not show {piece[:12]}")
+    if "resize_inode" not in opts:
+        # Growing uses the resize inode's reserved blocks, so a wrong one cannot survive this.
+        grown = str(int(size[:-1]) * 2) + size[-1]
+        r = run("resize2fs", image, grown)
+        e, text, _ = e2fsck_check(image)
+        if r.returncode or e:
+            problems.append(f"after resize2fs to {grown} ({r.returncode}): e2fsck={e} " + " | ".join(text.splitlines()[1:4]))
+    for path in (image, again):
+        os.truncate(path, 0)
+    return problems
+
+
+def mkfs(work):
+    src = os.path.join(work, "src")
+    source_tree(src)
+    if not os.path.exists(src + "-copy"):
+        run("cp", "-a", src, src + "-copy")
+    spec = os.path.join(work, "spec")
+    with open(spec, "w") as f:
+        f.write(SPEC)
+    bad = 0
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for (name, _, _), problems in zip(MKFS, pool.map(lambda m: mkfs_one(work, src, spec, *m), MKFS)):
+            print(f"{'ok  ' if not problems else 'FAIL'} {name}" + "".join("\n     " + p[:400] for p in problems), flush=True)
+            bad += bool(problems)
+    print(f"mkfs: {len(MKFS) - bad}/{len(MKFS)} images are what was asked for, reproducible, and grow")
+    return bad == 0
+
+
 def klass(status):
     return "damaged" if status & 4 else "unusable" if status & 8 else "clean" if status == 0 else f"status {status}"
 
@@ -391,6 +513,8 @@ def main():
         ok = matrix(work)
     elif what == "corpus":
         ok = corpus(work, sys.argv[3])
+    elif what == "mkfs":
+        ok = mkfs(work)
     elif what == "corrupt":
         ok = corrupt(work, int(sys.argv[3]) if len(sys.argv) > 3 else 400, int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     else:
