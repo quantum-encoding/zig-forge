@@ -33,7 +33,12 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run.step);
         if (std.mem.eql(u8, name, "hostile")) {
             // Apart from `test`, so that --fuzz instruments and runs only this.
-            const fuzz = b.addTest(.{ .name = "fuzz", .root_module = suite_mod, .filters = &.{"fuzz:"} });
+            const fuzz = b.addTest(.{
+                .name = "fuzz",
+                .root_module = suite_mod,
+                .filters = &.{"fuzz:"},
+                .use_llvm = true, // the self-hosted backend emits no coverage points
+            });
             b.step("fuzz", "The coverage-guided fuzz test; add --fuzz=1M").dependOn(&b.addRunArtifact(fuzz).step);
         }
     }
