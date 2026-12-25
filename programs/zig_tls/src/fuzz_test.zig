@@ -6,6 +6,7 @@ const std = @import("std");
 const tls = @import("zig_tls");
 const tc = @import("test_client.zig");
 const keys = @import("test_keys.zig");
+const chains = @import("test_chains.zig");
 const vectors = @import("vectors.zig");
 const gpa = std.testing.allocator;
 
@@ -156,6 +157,128 @@ test "an authenticated client sending nonsense: 3000 connections" {
             conn.outputSent(conn.pendingOutput().len);
         }
     }
+}
+
+/// A client and the answers a real server gave it, to be altered. The client draws the same
+/// random numbers every time, so the same answers fit every new one.
+const ClientTarget = struct {
+    arena: std.heap.ArenaAllocator,
+    roots: tls.trust.Bundle = .empty,
+    config: tls.ClientConfig = undefined,
+    prng: tc.Prng = undefined,
+    hello: []const u8 = "",
+    flight: []const u8 = "",
+
+    fn init(t: *ClientTarget) !void {
+        t.* = .{ .arena = .init(gpa) };
+        const a = t.arena.allocator();
+        var chain: [2][]const u8 = undefined;
+        for (&chain, [_][]const u8{ chains.good_ed25519, chains.intermediate }) |*c, pem| {
+            var it = try tls.credentials.PemIterator.init(pem);
+            c.* = try (try it.next()).?.decode(a);
+        }
+        const now = 1_800_000_000;
+        try tls.trust.addRootsFromPem(gpa, &t.roots, chains.root, now);
+        t.config = .{ .entropy = t.prng.entropy(), .server_name = "good.test", .trust = .{ .roots = &t.roots }, .now = now, .alpn = &.{"h3"} };
+        const server_config: tls.Config = .{
+            .entropy = tls.system.entropy,
+            .credentials = &.{.{ .chain = &chain, .key = try tls.credentials.keyFromPem(a, keys.ed25519) }},
+            .alpn = &.{"h3"},
+        };
+        var c = try t.client();
+        defer c.deinit();
+        var server = tls.Handshake.init(gpa, &server_config, .{});
+        defer server.deinit();
+        try server.feed(.initial, c.nextEvent().?.write.bytes);
+        while (server.nextEvent()) |ev| if (ev == .write) {
+            if (ev.write.level == .initial) t.hello = try a.dupe(u8, ev.write.bytes) else t.flight = try a.dupe(u8, ev.write.bytes);
+        };
+        try std.testing.expect(try t.answer(t.hello, t.flight)); // unaltered, it completes
+    }
+
+    fn deinit(t: *ClientTarget) void {
+        t.roots.deinit(gpa);
+        t.arena.deinit();
+    }
+
+    fn client(t: *ClientTarget) !tls.ClientHandshake {
+        t.prng = .init(77);
+        var c = tls.ClientHandshake.init(gpa, &t.config, .{});
+        errdefer c.deinit();
+        try c.start();
+        return c;
+    }
+
+    /// Whether a fresh client that gets these answers completes.
+    fn answer(t: *ClientTarget, hello: []const u8, flight: []const u8) !bool {
+        var c = try t.client();
+        defer c.deinit();
+        while (c.nextEvent()) |_| {}
+        c.feed(.initial, hello) catch return false;
+        while (c.nextEvent()) |_| {}
+        c.feed(.handshake, flight) catch return false;
+        return c.isComplete();
+    }
+};
+
+test "mutated server messages: 20000 to the client, and none completes" {
+    var t: ClientTarget = undefined;
+    try t.init();
+    defer t.deinit();
+    var prng: std.Random.DefaultPrng = .init(0xc11e);
+    const r = prng.random();
+    var buf: [4096]u8 = undefined;
+    for (0..20_000 / share) |i| {
+        const of_hello = i % 2 == 0;
+        const seed = if (of_hello) t.hello else t.flight;
+        const m = mutate(r, seed, &buf);
+        if (of_hello and m.len >= 4 and i % 4 == 0) std.mem.writeInt(u24, m[1..4], @intCast(m.len - 4), .big);
+        if (std.mem.eql(u8, m, seed)) continue; // edits can cancel out
+        try std.testing.expect(!try t.answer(if (of_hello) m else t.hello, if (of_hello) t.flight else m));
+    }
+}
+
+test "fuzz: server messages to the client" {
+    var t: ClientTarget = undefined;
+    try t.init();
+    defer t.deinit();
+    try std.testing.fuzz(&t, struct {
+        fn one(target: *ClientTarget, smith: *std.testing.Smith) anyerror!void {
+            var buf: [600]u8 = undefined;
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var c = try target.client();
+            defer c.deinit();
+            while (c.nextEvent()) |_| {}
+            // Mostly the real ServerHello, so that the encrypted messages are reached.
+            const hello = if (smith.value(u8) % 4 != 0) target.hello else try tc.message(a, 2, buf[0..smith.slice(&buf)]);
+            c.feed(.initial, hello) catch return;
+            while (c.nextEvent()) |_| {}
+            var at: usize = 0;
+            while (at + 4 <= target.flight.len) {
+                const len = 4 + @as(usize, std.mem.readInt(u24, target.flight[at + 1 ..][0..3], .big));
+                const real = target.flight[at..][0..len];
+                at += len;
+                const msg = switch (smith.value(u8) % 6) {
+                    0 => try tc.message(a, real[0], buf[0..smith.slice(&buf)]),
+                    1 => changed: {
+                        const copy = try a.dupe(u8, real);
+                        copy[4 + smith.value(u16) % (copy.len - 4)] = smith.value(u8);
+                        break :changed copy;
+                    },
+                    else => real,
+                };
+                c.feed(.handshake, msg) catch return;
+                while (c.nextEvent()) |_| {}
+            }
+            for (0..3) |_| {
+                const kind: u8 = if (smith.value(bool)) 4 else 24;
+                c.feed(.application, try tc.message(a, kind, buf[0..smith.slice(&buf)])) catch return;
+                while (c.nextEvent()) |_| {}
+            }
+        }
+    }.one, .{});
 }
 
 /// A ClientHello with sound outer framing whose fields and extensions the fuzzer picks: bytes
