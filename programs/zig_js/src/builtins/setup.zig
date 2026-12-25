@@ -8,6 +8,9 @@ const generator = @import("generator.zig");
 const proxy = @import("proxy.zig");
 const object = @import("object.zig");
 const array = @import("array.zig");
+const text = @import("text.zig");
+const numbers = @import("numbers.zig");
+const collections = @import("collections.zig");
 const scope = @import("../scope.zig");
 const Runtime = @import("../runtime.zig").Runtime;
 const Realm = @import("../realm.zig").Realm;
@@ -162,6 +165,60 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
     try ap.put(rt, rt.sym(.unscopables), .{ .object = un }, .config);
     try methods(rt, r.get(.array_iterator_prototype), &.{.{ .name = "next", .f = array.iteratorNext }});
     try tag(rt, r.get(.array_iterator_prototype), "Array Iterator");
+
+    const strings = try class(rt, "String", text.constructor, 1, 0, r.get(.string_prototype));
+    try methods(rt, strings, &text.statics);
+    try methods(rt, r.get(.string_prototype), &text.methods);
+    // Annex B aliases are the same function objects.
+    inline for (.{ .{ "trimLeft", "trimStart" }, .{ "trimRight", "trimEnd" } }) |x|
+        try r.get(.string_prototype).put(rt, try keyOf(rt, x[0]), try r.get(.string_prototype).get(rt, try keyOf(rt, x[1])), .hidden);
+    try methods(rt, r.get(.string_iterator_prototype), &.{.{ .name = "next", .f = text.iteratorNext }});
+    try tag(rt, r.get(.string_iterator_prototype), "String Iterator");
+    try methods(rt, g, &text.globals);
+
+    const nc = try class(rt, "Number", numbers.constructor, 1, 0, r.get(.number_prototype));
+    try methods(rt, nc, &numbers.statics);
+    try methods(rt, r.get(.number_prototype), &numbers.methods);
+    inline for (numbers.constants) |x| try nc.put(rt, try keyOf(rt, x[0]), .{ .number = x[1] }, .none);
+    try methods(rt, g, &numbers.globals);
+    try methods(rt, g, &numbers.parsers);
+    for (numbers.parsers) |d| try nc.put(rt, try keyOf(rt, d.name), try g.get(rt, try keyOf(rt, d.name)), .hidden);
+    const bc = try class(rt, "BigInt", numbers.bigintConstructor, 1, 0, r.get(.bigint_prototype));
+    try methods(rt, bc, &numbers.bigint_statics);
+    try methods(rt, r.get(.bigint_prototype), &numbers.bigint_methods);
+    try tag(rt, r.get(.bigint_prototype), "BigInt");
+    const math = try rt.newObject();
+    try methods(rt, math, &numbers.math);
+    inline for (numbers.math_constants) |x| try math.put(rt, try keyOf(rt, x[0]), .{ .number = x[1] }, .none);
+    try tag(rt, math, "Math");
+    try g.put(rt, try keyOf(rt, "Math"), .{ .object = math }, .hidden);
+
+    inline for (.{
+        .{ "Map", collections.Which.map, Realm.Slot.map_prototype, &collections.map_methods },
+        .{ "Set", collections.Which.set, Realm.Slot.set_prototype, &collections.set_methods },
+        .{ "WeakMap", collections.Which.weak_map, Realm.Slot.weak_map_prototype, &collections.weak_map_methods },
+        .{ "WeakSet", collections.Which.weak_set, Realm.Slot.weak_set_prototype, &collections.weak_set_methods },
+    }) |x| {
+        const p = r.get(x[2]);
+        const c = try class(rt, x[0], collections.constructor, 0, @intFromEnum(x[1]), p);
+        try methods(rt, p, x[3]);
+        try tag(rt, p, x[0]);
+        if (x[1] == .map or x[1] == .set) try methods(rt, c, &.{.{ .name = "@@species", .f = function.returnThis, .kind = .getter }});
+    }
+    try r.get(.map_prototype).put(rt, rt.sym(.iterator), try r.get(.map_prototype).get(rt, try keyOf(rt, "entries")), .hidden);
+    const sv = try r.get(.set_prototype).get(rt, try keyOf(rt, "values"));
+    try r.get(.set_prototype).put(rt, try keyOf(rt, "keys"), sv, .hidden);
+    try r.get(.set_prototype).put(rt, rt.sym(.iterator), sv, .hidden);
+    try methods(rt, r.get(.map_iterator_prototype), &collections.map_iterator);
+    try tag(rt, r.get(.map_iterator_prototype), "Map Iterator");
+    try methods(rt, r.get(.set_iterator_prototype), &collections.set_iterator);
+    try tag(rt, r.get(.set_iterator_prototype), "Set Iterator");
+    _ = try class(rt, "WeakRef", collections.weakRefConstructor, 1, 0, r.get(.weak_ref_prototype));
+    try methods(rt, r.get(.weak_ref_prototype), &collections.weak_ref_methods);
+    try tag(rt, r.get(.weak_ref_prototype), "WeakRef");
+    _ = try class(rt, "FinalizationRegistry", collections.registryConstructor, 1, 0, r.get(.fin_reg_prototype));
+    try methods(rt, r.get(.fin_reg_prototype), &collections.registry_methods);
+    try tag(rt, r.get(.fin_reg_prototype), "FinalizationRegistry");
 
     const pc = try class(rt, "Promise", promise.constructor, 1, 0, r.get(.promise_prototype));
     r.slots.set(.promise, pc);

@@ -436,6 +436,16 @@ pub const Atoms = struct {
                 return make(rt, .{ .latin1 = buf }, buf.len);
             },
             .wide => |w| {
+                // Slices of a wide source are often plain ASCII; code that compares atoms
+                // with Latin-1 text relies on every atom being as narrow as it can be.
+                var bits: u16 = 0;
+                for (w) |u| bits |= u;
+                if (bits < 256) {
+                    const buf = try rt.gpa.alloc(u8, w.len);
+                    errdefer rt.gpa.free(buf);
+                    for (buf, w) |*o, u| o.* = @intCast(u);
+                    return make(rt, .{ .latin1 = buf }, buf.len);
+                }
                 const buf = try rt.gpa.dupe(u16, w);
                 errdefer rt.gpa.free(buf);
                 return make(rt, .{ .wide = buf }, buf.len);

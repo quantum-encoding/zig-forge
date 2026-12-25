@@ -290,7 +290,7 @@ pub const Data = union(enum) {
     proxy: struct { target: ?*Object, handler: ?*Object },
     namespace: *module.Module,
     array_iter: struct { target: ?*Object, index: u64 = 0, kind: IterKind },
-    map_iter: struct { target: ?*Object, seq: u64 = 0, kind: IterKind },
+    map_iter: struct { target: ?*Object, seq: u64 = 0, kind: IterKind, is_map: bool },
     string_iter: struct { string: *String, pos: u32 = 0 },
     regexp_iter: *struct { regexp: *Object, string: *String, global: bool, unicode: bool, done: bool },
     /// A sync iterator adapted for `for await`.
