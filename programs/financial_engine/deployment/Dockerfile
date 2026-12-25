@@ -1,31 +1,34 @@
 # Multi-stage build for Quantum Synapse Engine
+#
+#   docker build -f programs/financial_engine/deployment/Dockerfile .     # from the repository's root
+#
+# DOES NOT BUILD: src/multi_tenant_engine.zig has not been moved to Zig 0.17. See "What does not
+# build with Zig 0.17" in ../README.md.
 # Stage 1: Builder
 FROM ubuntu:22.04 AS builder
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y \
-    wget \
+    curl \
+    patch \
     xz-utils \
     build-essential \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Zig 0.16.0
+# Install the forge's Zig: the official 0.17.0, checked by checksum, with the forge's patches
 WORKDIR /opt
-RUN wget https://ziglang.org/builds/zig-linux-x86_64-0.16.0-dev.tar.xz && \
-    tar -xf zig-linux-x86_64-0.16.0-dev.tar.xz && \
-    mv zig-linux-x86_64-0.16.0-dev zig && \
-    rm zig-linux-x86_64-0.16.0-dev.tar.xz
+COPY scripts/patch-zig-0.17.sh scripts/zig-toolchain.sh scripts/sha256.sh scripts/zig-0.17.0-*.patch /opt/scripts/
+RUN /opt/scripts/patch-zig-0.17.sh --prefix /opt/zig
 
 ENV PATH="/opt/zig:${PATH}"
 
 # Copy source code
 WORKDIR /build
-COPY src/ ./src/
-COPY build.zig ./
+COPY programs/financial_engine/src/ ./src/
 
 # Build the engine with optimizations
-RUN zig build-exe src/multi_tenant_engine.zig \
+RUN zig build-exe src/multi_tenant_engine.zig -lc \
     -O ReleaseSafe \
     -femit-bin=quantum-synapse-engine
 
@@ -47,7 +50,7 @@ WORKDIR /app
 COPY --from=builder /build/quantum-synapse-engine /app/quantum-synapse-engine
 
 # Copy configuration
-COPY config/production.json /app/config/production.json
+COPY programs/financial_engine/config/production.json /app/config/production.json
 
 # Create volume mount points for persistent data
 VOLUME ["/var/log/quantum-synapse", "/var/lib/quantum-synapse"]

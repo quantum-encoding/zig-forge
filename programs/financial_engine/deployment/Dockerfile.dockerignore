@@ -1,0 +1,8 @@
+# Used instead of the root .dockerignore, which lets in only what zig_ai_server needs.
+*
+!scripts/patch-zig-0.17.sh
+!scripts/zig-toolchain.sh
+!scripts/sha256.sh
+!scripts/zig-0.17.0-*.patch
+!programs/financial_engine/src/
+!programs/financial_engine/config/

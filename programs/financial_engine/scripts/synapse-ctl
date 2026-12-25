@@ -76,7 +76,7 @@ start_daemon() {
         # Build Zig library
         echo "Building Zig HFT engine..."
         cd "$SCRIPT_DIR"
-        /home/rich/productions/codebase_navigator_expansion/zig-x86_64-linux-0.16.0-dev.23+47a2f2dda/zig build-lib \
+        "${ZIG:-$HOME/.local/zig-0.17.0-p2/zig}" build-lib -lc \
             src/c_api.zig -dynamic -O ReleaseFast -femit-bin=go-bridge/libc_api.so
         
         # Build Go daemon

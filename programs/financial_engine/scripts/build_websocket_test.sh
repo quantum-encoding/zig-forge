@@ -1,9 +1,10 @@
 #!/bin/bash
 
-# Build script for WebSocket test
+# Build script for WebSocket test. It cannot work: src/test_websocket.zig is not in this repository.
 echo "Building WebSocket test..."
 
-ZIG="/usr/local/zig-x86_64-linux-0.16.0/zig"
+# The forge's Zig (scripts/patch-zig-0.17.sh at the root of the repository).
+ZIG="${ZIG:-$HOME/.local/zig-0.17.0-p2/zig}"
 
 # Create zig-out/bin directory if it doesn't exist
 mkdir -p zig-out/bin

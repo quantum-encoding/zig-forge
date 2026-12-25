@@ -3,8 +3,8 @@ version: '3.8'
 services:
   quantum-synapse:
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ../../..
+      dockerfile: programs/financial_engine/deployment/Dockerfile
     image: quantum-synapse-engine:latest
     container_name: quantum-synapse-engine
     restart: unless-stopped

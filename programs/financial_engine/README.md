@@ -42,6 +42,12 @@ A plain `zig build` stops on these (Arch Linux, 24 December 2026). `@cImport`, w
 - `real-hft-system`: it needs libwebsockets, which that machine did not have; and `src/websocket_client.zig`, which it uses, has an `@cImport` too.
 - `zig build test`: the tests of `src/signal_broadcast.zig` and `src/order_sender.zig`.
 
+Nor do these, which `zig build` does not cover (25 December 2026):
+
+- `deployment/Dockerfile`: it installs the forge's Zig 0.17.0, then stops at `src/multi_tenant_engine.zig`, which needs `src/websocket_client.zig` (`@cImport` of libwebsockets, which the image does not install or link) and calls `std.process.getEnvVarOwned`, which is gone from std. Porting it is more than a small fix, so it has not been done.
+- `scripts/build_websocket_test.sh`: the file it builds, `src/test_websocket.zig`, is not in this repository.
+- `scripts/synapse-ctl start`, and the `zig build-lib src/c_api.zig` commands below: `src/c_api.zig` no longer fits the engine it wraps (`strategy_config` is not set, and the queue has no `dequeue`). The `go-bridge/` directory they need next is not in this repository.
+
 The other programs build, and so do the libraries by their own steps: `zig build core`, `ffi` and `coinbase-fix`.
 
 ### Installation
@@ -51,7 +57,7 @@ The other programs build, and so do the libraries by their own steps: `zig build
 cd /home/rich/productions/zig-financial-engine
 
 # Build the Zig HFT engine
-/path/to/zig build-lib src/c_api.zig -dynamic -O ReleaseFast -femit-bin=go-bridge/libc_api.so
+/path/to/zig build-lib src/c_api.zig -lc -dynamic -O ReleaseFast -femit-bin=go-bridge/libc_api.so
 
 # Build the Go components
 cd go-bridge
@@ -251,7 +257,7 @@ cat ~/.great-synapse/logs/startup.log
 ls -la go-bridge/libc_api.so
 
 # Rebuild if missing
-/path/to/zig build-lib src/c_api.zig -dynamic -O ReleaseFast -femit-bin=go-bridge/libc_api.so
+/path/to/zig build-lib src/c_api.zig -lc -dynamic -O ReleaseFast -femit-bin=go-bridge/libc_api.so
 
 # Set library path
 export LD_LIBRARY_PATH=/home/rich/productions/zig-financial-engine/go-bridge:$LD_LIBRARY_PATH
