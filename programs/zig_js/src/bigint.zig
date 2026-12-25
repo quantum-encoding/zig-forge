@@ -72,8 +72,8 @@ fn managedFloat(rt: *Runtime, x: f64) Error!Managed {
     if (e <= 0) {
         try m.set(mant >> @intCast(-e));
     } else {
-        try m.set(mant);
-        const src = m;
+        var src = try Managed.initSet(rt.gpa, mant);
+        defer src.deinit();
         try m.shiftLeft(&src, @intCast(e));
     }
     m.setSign(x > 0);

@@ -233,11 +233,16 @@ pub const Op = enum(u8) {
     annexb_global,
     import_call,
     import_meta,
+    /// Drop operands above the given depth: a generator resumed with `return` in the middle
+    /// of an expression.
+    cut,
+    /// Errors from here on belong to the caller's realm.
+    leave_realm,
     nop,
 
     pub fn fmt(op: Op) Fmt {
         return switch (op) {
-            .constant, .int, .bind_this, .get_global, .get_global_typeof, .put_global, .init_lex, .get_name, .get_name_typeof, .get_name_this, .resolve_name, .get_ref, .put_ref, .delete_name, .throw_const, .push_env, .get_field, .get_method, .set_field, .new_private, .new_array, .def_field, .regexp, .template, .closure, .def_global_fn, .def_eval_fn, .annexb_global => .u32,
+            .constant, .int, .bind_this, .get_global, .get_global_typeof, .put_global, .init_lex, .get_name, .get_name_typeof, .get_name_this, .resolve_name, .get_ref, .put_ref, .delete_name, .throw_const, .push_env, .get_field, .get_method, .set_field, .new_private, .new_array, .def_field, .regexp, .template, .closure, .def_global_fn, .def_eval_fn, .annexb_global, .cut => .u32,
             .rotl, .rotr, .pick, .def_private, .def_method, .fn_name, .make_args, .iter_step, .iter_rest, .aiter_return => .u8,
             .get_arg, .put_arg, .get_loc, .get_loc_check, .put_loc, .put_loc_check, .get_import, .rest_object, .call, .new, .rest, .get_this_env => .u16,
             .get_env, .get_env_check, .put_env, .put_env_check, .eval_call, .eval_spread => .u16_u16,
@@ -341,7 +346,17 @@ pub const Op = enum(u8) {
             .annexb_global => .{ 1, 0 },
             .import_call => .{ 2, 1 },
             .import_meta => .{ 0, 1 },
-            .nop => .{ 0, 0 },
+            .nop, .leave_realm, .cut => .{ 0, 0 },
+        };
+    }
+
+    /// Stack depth at the target of a jump taken at depth `d`.
+    pub fn jumpDepth(op: Op, d: u32) u32 {
+        return switch (op) {
+            .jt, .jf, .opt_chain_call, .ctor_result, .aiter_unwrap => d -| 1,
+            // The handler sees the exception; the subroutine its return address.
+            .push_handler, .iter_protect, .gosub => d + 1,
+            else => d,
         };
     }
 };
@@ -564,7 +579,8 @@ pub fn verify(gpa: std.mem.Allocator, ops: []const u8) VerifyError!u32 {
         const d = depths[start];
         const e = op.effect(n);
         if (d < e[0]) return error.BadBytecode;
-        const out = d - e[0] + e[1];
+        if (op == .cut and d < n) return error.BadBytecode;
+        const out = if (op == .cut) n else d - e[0] + e[1];
         max = @max(max, out + 2);
         switch (op) {
             .ret_value, .throw, .throw_error, .ret, .iter_close_throw, .throw_const => continue,
@@ -572,25 +588,12 @@ pub fn verify(gpa: std.mem.Allocator, ops: []const u8) VerifyError!u32 {
                 try s.flow(n, out);
                 continue;
             },
-            .jt, .jf => try s.flow(n, out),
-            .or_jmp, .and_jmp, .coalesce_jmp, .default_jmp => try s.flow(n, d),
-            .opt_chain => try s.flow(n, d),
-            .opt_chain_call => try s.flow(n, d - 1),
-            .ctor_result => try s.flow(n, d - 1),
-            // The handler sees the stack under the saved pair plus the exception.
-            .push_handler, .iter_protect => try s.flow(n, d + 1),
-            // The subroutine sees its return address and gives it back.
-            .gosub => try s.flow(n, d + 1),
-            .for_in_next => try s.flow(n, d),
-            .for_of_step => try s.flow(n, d),
-            .aiter_unwrap => try s.flow(n, d - 1),
-            .iter_done_jmp, .iter_call_return, .iter_call_throw => try s.flow(n, d),
             .yield => {
                 try s.flow(n, d);
                 const t = std.mem.readInt(u32, operand[4..8], .little);
                 if (t != no_label) try s.flow(t, d);
             },
-            else => {},
+            else => if (f == .label) try s.flow(n, op.jumpDepth(d)),
         }
         try s.flow(next, out);
     }

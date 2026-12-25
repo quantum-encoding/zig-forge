@@ -226,6 +226,7 @@ pub const Parser = struct {
                     if (!both_functions) return p.redeclared(name, pos);
                 }
                 if (s.hoisted.contains(name)) return p.redeclared(name, pos);
+                if (s.catch_body and s.parent.?.vars.contains(name)) return p.redeclared(name, pos);
                 if (s.kind == .body) if (s.parent.?.vars.get(name)) |x| {
                     if (x.is_param) return p.redeclared(name, pos);
                 };
@@ -500,6 +501,8 @@ pub const Parser = struct {
             .ident => |name| if (p.lx.strict and p.isEvalOrArguments(name))
                 return p.fail(n.pos, "Unexpected eval or arguments in strict mode", .{}),
             .member, .index, .private_member => {},
+            // Web compatibility: a call is accepted in sloppy code and throws when reached.
+            .call => if (p.lx.strict) return p.fail(n.pos, "Invalid left-hand side " ++ what, .{}),
             else => return p.fail(n.pos, "Invalid left-hand side " ++ what, .{}),
         }
     }
@@ -572,7 +575,10 @@ pub const Parser = struct {
                 },
                 else => try p.checkSimpleTarget(left, "in assignment"),
             }
-        } else try p.checkSimpleTarget(left, "in assignment");
+        } else {
+            if (kind != .op and left.data == .call) return p.fail(left.pos, "Invalid left-hand side in assignment", .{});
+            try p.checkSimpleTarget(left, "in assignment");
+        }
         if (cover.shorthand != none and cover.shorthand >= left.pos) cover.shorthand = none;
         cover.trailing_comma = saved.trailing_comma;
         cover.double_proto = saved.double_proto;
@@ -714,9 +720,7 @@ pub const Parser = struct {
                 try p.advance();
                 const arg = try p.unary(null);
                 try p.checkSimpleTarget(arg, "expression in prefix operation");
-                const n = try p.node(pos, .{ .update = .{ .inc = inc, .prefix = true, .arg = arg } });
-                if (p.tok.t == .star_star) return p.powError();
-                return n;
+                return p.node(pos, .{ .update = .{ .inc = inc, .prefix = true, .arg = arg } });
             },
             else => null,
         };
@@ -1559,15 +1563,17 @@ pub const Parser = struct {
             try p.checkBindingName(name.?, id.pos, .class);
             if (declaration) try p.declare(name.?, .class, id.pos);
         } else if (need_name) return p.unexpected();
-        const s = try p.pushScope(.class);
-        if (name) |n| try s.vars.put(p.arena, n, .{ .kind = .constant, .lexical = true, .init_pos = none });
-        c.* = .{ .name = name, .heritage = null, .constructor = null, .elements = &.{}, .scope = s, .pos = pos, .end = 0 };
+        const outer = try p.pushScope(.block);
+        if (name) |n| try outer.vars.put(p.arena, n, .{ .kind = .constant, .lexical = true, .init_pos = none });
+        c.* = .{ .name = name, .heritage = null, .constructor = null, .elements = &.{}, .scope = undefined, .name_scope = outer, .pos = pos, .end = 0 };
         if (try p.eatKw(.extends)) {
             const at = p.tok.start;
             const e = try p.primary(null);
             c.heritage = try p.subscripts(e, at, false, null);
             if (isArrow(c.heritage.?)) return p.unexpected();
         }
+        const s = try p.pushScope(.class);
+        c.scope = s;
         try p.expect(.lbrace);
         var els: std.ArrayList(ast.ClassElement) = .empty;
         // Private names may be declared twice only as a getter/setter pair.
@@ -1594,7 +1600,8 @@ pub const Parser = struct {
         try p.advance();
         c.elements = els.items;
         c.end = p.last_end;
-        if (name) |n| s.vars.getPtr(n).?.init_pos = p.last_end;
+        if (name) |n| outer.vars.getPtr(n).?.init_pos = p.last_end;
+        p.popScope();
         p.popScope();
         if (declaration) if (name) |n| {
             if (p.scope.vars.getPtr(n)) |x| x.init_pos = p.last_end;
@@ -1900,11 +1907,11 @@ pub const Parser = struct {
             },
             else => {},
         }
-        const e = try p.expression(false, null);
-        if (e.data == .ident and !e.paren and p.tok.t == .colon) {
-            // The label is not a reference.
-            _ = p.scope.refs.pop();
-            const name = e.data.ident;
+        // A label is not a reference, so it is recognized before an expression is read.
+        if (p.tok.t == .name and (try p.peek()).t == .colon) {
+            try p.checkReserved(p.tok);
+            const name = p.tok.str.?;
+            try p.advance();
             try p.advance();
             for (p.labels.items[p.ctx.labels..]) |l| if (l.name == name)
                 return p.fail(pos, "Label '{f}' has already been declared", .{p.rt.fmtStr(name)});
@@ -1939,6 +1946,7 @@ pub const Parser = struct {
             _ = p.labels.pop();
             return p.node(pos, .{ .labeled = .{ .label = name, .body = body } });
         }
+        const e = try p.expression(false, null);
         try p.semicolon();
         return p.node(pos, .{ .expr = e });
     }
@@ -2088,7 +2096,6 @@ pub const Parser = struct {
                     if (is_of or p.lx.strict or k != .@"var" or decls[0].target.data != .ident)
                         return p.fail(start.start, "for-{s} loop variable declaration may not have an initializer.", .{if (is_of) "of" else "in"});
                 }
-                if (is_of and k == .@"var") try p.checkCatchVar(decls[0].target);
                 return p.forInOf(pos, s, d, is_of, is_await);
             }
             if (is_await) return p.unexpected();
@@ -2124,26 +2131,6 @@ pub const Parser = struct {
         if (is_await) return p.unexpected();
         const init_stmt = try p.node(start.start, .{ .expr = e });
         return p.forRest(pos, s, init_stmt);
-    }
-
-    /// `catch (e) { for (var e of ...) }` stays an error even in Annex B.
-    fn checkCatchVar(p: *Parser, n: *Node) Error!void {
-        switch (n.data) {
-            .ident => |name| {
-                var s = p.scope;
-                while (!s.isVarScope()) : (s = s.parent.?) {
-                    if (s.vars.get(name)) |x| if (x.kind == .catch_param) return p.redeclared(name, n.pos);
-                }
-            },
-            .array_pattern => |els| for (els) |e| if (e) |x| try p.checkCatchVar(x),
-            .object_pattern => |o| {
-                for (o.props) |x| try p.checkCatchVar(x.value);
-                if (o.rest) |r| try p.checkCatchVar(r);
-            },
-            .default => |d| try p.checkCatchVar(d.target),
-            .rest => |r| try p.checkCatchVar(r),
-            else => {},
-        }
     }
 
     fn forRest(p: *Parser, pos: u32, s: *Scope, init_stmt: ?*Node) Error!*Node {
@@ -2213,7 +2200,10 @@ pub const Parser = struct {
                 param = t;
                 try p.expect(.rparen);
             }
-            handler = try p.block(s);
+            const inner = try p.pushScope(.block);
+            inner.catch_body = true;
+            handler = try p.block(inner);
+            p.popScope();
             p.popScope();
         }
         const fin = if (try p.eatKw(.finally)) try p.block(null) else null;

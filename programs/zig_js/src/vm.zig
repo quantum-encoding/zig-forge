@@ -163,8 +163,12 @@ fn pushCall(rt: *Runtime, f: Value, this: Value, args: []const Value) Error!void
 fn pushFrame(rt: *Runtime, o: *Object, argc: usize, new_target: ?*Object, entry: bool) Error!void {
     const c = &o.data.closure;
     const code = c.code;
-    if (code.kind.class_constructor and new_target == null)
+    if (code.kind.class_constructor and new_target == null) {
+        const realm = rt.realm;
+        rt.realm = code.realm;
+        defer rt.realm = realm;
         return rt.throwType("Class constructor {f} cannot be invoked without 'new'", .{rt.fmtStr(code.name)});
+    }
     const pad = @as(usize, code.nparams) -| argc;
     const need = pad + code.nlocals + code.max_stack + 8;
     if (rt.nframes == rt.frames.len or rt.stack.len - rt.sp < need) return rt.stackOverflow();
@@ -376,6 +380,8 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
             .false => push(rt, .{ .bool = false }),
             .empty => push(rt, .empty),
             .nop => {},
+            .cut => rt.sp = f.base + f.locals + f.code.nlocals + f.code.readU32(arg),
+            .leave_realm => rt.realm = f.prev_realm,
 
             .pop => rt.sp -= 1,
             .dup => push(rt, top(rt, 0).*),
@@ -851,7 +857,11 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                     rt.sp -= 1;
                     f.pc = f.code.readU32(arg);
                 },
-                else => return rt.throwType("Derived constructors may only return object or undefined", .{}),
+                else => {
+                    // The specification throws after leaving the constructor's context.
+                    rt.realm = f.prev_realm;
+                    return rt.throwType("Derived constructors may only return object or undefined", .{});
+                },
             },
             .throw => return rt.throwValue(pop(rt)),
             .throw_error => {

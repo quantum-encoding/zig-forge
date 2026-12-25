@@ -168,7 +168,7 @@ const Shared = struct {
     program: *ast.Program,
 };
 
-const Label = struct { pc: u32 = unbound, uses: std.ArrayList(u32) = .empty };
+const Label = struct { pc: u32 = unbound, depth: ?u32 = null, uses: std.ArrayList(u32) = .empty };
 const unbound = std.math.maxInt(u32);
 
 /// Something between here and the function's entry that a jump out must undo.
@@ -184,6 +184,9 @@ const Ctl = union(enum) {
     iter,
     async_iter,
 };
+
+/// A construct and the operand depth inside it.
+const Entry = struct { c: Ctl, depth: u32 };
 
 const Loc = union(enum) {
     arg: u16,
@@ -214,7 +217,9 @@ const Gen = struct {
     evals: std.ArrayList(bytecode.EvalContext) = .empty,
     lines: std.ArrayList(bytecode.Line) = .empty,
     locals: std.ArrayList(?*String) = .empty,
-    ctl: std.ArrayList(Ctl) = .empty,
+    ctl: std.ArrayList(Entry) = .empty,
+    /// Operand stack depth at this point of the code; the verifier checks it independently.
+    depth: u32 = 0,
     /// Labels immediately before the statement being compiled.
     pending_labels: std.ArrayList(*String) = .empty,
     /// Scripts and eval: local holding the completion value.
@@ -225,12 +230,24 @@ const Gen = struct {
 
     // Emission ----------------------------------------------------------------------------
 
+    fn pushCtl(g: *Gen, c: Ctl) Error!void {
+        try g.ctl.append(g.arena, .{ .c = c, .depth = g.depth });
+    }
+
+    fn track(g: *Gen, o: Op, n: u32) void {
+        // Unreachable code may not balance, so saturate; reachable code is verified later.
+        const e = o.effect(n);
+        g.depth = if (o == .cut) n else g.depth -| e[0] + e[1];
+    }
+
     fn op(g: *Gen, o: Op) Error!void {
+        g.track(o, 0);
         std.debug.assert(o.fmt() == .none);
         try g.ops.append(g.arena, @intFromEnum(o));
     }
 
     fn op8(g: *Gen, o: Op, n: u8) Error!void {
+        g.track(o, n);
         std.debug.assert(o.fmt() == .u8);
         try g.ops.appendSlice(g.arena, &.{ @intFromEnum(o), n });
     }
@@ -242,18 +259,21 @@ const Gen = struct {
     }
 
     fn op16(g: *Gen, o: Op, n: u16) Error!void {
+        g.track(o, n);
         std.debug.assert(o.fmt() == .u16);
         try g.ops.append(g.arena, @intFromEnum(o));
         try g.put(u16, n);
     }
 
     fn op32(g: *Gen, o: Op, n: u32) Error!void {
+        g.track(o, n);
         std.debug.assert(o.fmt() == .u32);
         try g.ops.append(g.arena, @intFromEnum(o));
         try g.put(u32, n);
     }
 
     fn op1616(g: *Gen, o: Op, a: u16, b: u16) Error!void {
+        g.track(o, a);
         std.debug.assert(o.fmt() == .u16_u16);
         try g.ops.append(g.arena, @intFromEnum(o));
         try g.put(u16, a);
@@ -261,6 +281,7 @@ const Gen = struct {
     }
 
     fn op832(g: *Gen, o: Op, a: u8, b: u32) Error!void {
+        g.track(o, a);
         std.debug.assert(o.fmt() == .u8_u32);
         try g.ops.appendSlice(g.arena, &.{ @intFromEnum(o), a });
         try g.put(u32, b);
@@ -273,6 +294,8 @@ const Gen = struct {
 
     fn jump(g: *Gen, o: Op, l: *Label) Error!void {
         std.debug.assert(o.fmt() == .label);
+        l.depth = o.jumpDepth(g.depth);
+        g.track(o, 0);
         try g.ops.append(g.arena, @intFromEnum(o));
         try g.labelRef(l);
     }
@@ -285,6 +308,7 @@ const Gen = struct {
 
     fn bind(g: *Gen, l: *Label) void {
         l.pc = @intCast(g.ops.items.len);
+        if (l.depth) |d| g.depth = d;
         for (l.uses.items) |at| std.mem.writeInt(u32, g.ops.items[at..][0..4], l.pc, .little);
     }
 
@@ -394,7 +418,7 @@ const Gen = struct {
         }
         if (s.has_env) {
             try g.op32(.push_env, s.info_index);
-            try g.ctl.append(g.arena, .env);
+            try g.pushCtl(.env);
         }
         for (s.vars.values()) |x| if (x.loc == .local and x.needs_tdz) {
             try g.op(.empty);
@@ -569,6 +593,14 @@ const Gen = struct {
                 try g.load(m.name);
                 return .private;
             },
+            .call => {
+                // Sloppy code may write `f() = 1`; it calls f, then throws.
+                try g.expr(n);
+                try g.op(.pop);
+                try g.throwError(.reference, "Invalid left-hand side in assignment");
+                try g.op(.undef);
+                return .{ .member = try g.nameKey(g.rt.empty_string) };
+            },
             else => return .{ .pattern = n },
         }
     }
@@ -720,7 +752,7 @@ const Gen = struct {
                 const fail = try g.newLabel();
                 const done = try g.newLabel();
                 try g.jump(.iter_protect, fail);
-                try g.ctl.append(g.arena, .iter);
+                try g.pushCtl(.iter);
                 for (els) |e| {
                     const x = e orelse {
                         try g.op8(.iter_step, 0);
@@ -1434,6 +1466,10 @@ const Gen = struct {
     fn class(g: *Gen, c: *ast.Class, name: ?*String, computed: bool) Error!void {
         try g.rt.checkStack();
         const s = c.scope;
+        try g.enterScope(c.name_scope);
+        if (c.heritage) |h| {
+            try g.expr(h);
+        } else try g.op(.undef);
         try g.enterScope(s);
         for (s.vars.keys(), s.vars.values()) |k, x| {
             if (x.kind == .internal and k.flat().at(0) == '#') {
@@ -1441,9 +1477,6 @@ const Gen = struct {
                 try g.initName(k);
             }
         }
-        if (c.heritage) |h| {
-            try g.expr(h);
-        } else try g.op(.undef);
         const cname = name orelse c.name orelse g.rt.empty_string;
         const code = if (c.constructor) |f| blk: {
             f.pos = c.pos;
@@ -1514,6 +1547,7 @@ const Gen = struct {
             try g.op(.pop);
         }
         try g.leaveScope(s);
+        try g.leaveScope(c.name_scope);
     }
 
     fn defaultConstructor(g: *Gen, c: *ast.Class, name: *String) Error!*Code {
@@ -1578,13 +1612,21 @@ const Gen = struct {
 
     // Generators --------------------------------------------------------------------------
 
+    fn emitYield(g: *Gen, on_return: *Label, on_throw: ?*Label) Error!void {
+        on_return.depth = g.depth;
+        try g.ops.append(g.arena, @intFromEnum(Op.yield));
+        try g.labelRef(on_return);
+        if (on_throw) |l| {
+            l.depth = g.depth;
+            try g.labelRef(l);
+        } else try g.put(u32, bytecode.no_label);
+    }
+
     /// [value] -> [received]
     fn yieldValue(g: *Gen) Error!void {
         const ret = try g.newLabel();
         const next = try g.newLabel();
-        try g.ops.append(g.arena, @intFromEnum(Op.yield));
-        try g.labelRef(ret);
-        try g.put(u32, bytecode.no_label);
+        try g.emitYield(ret, null);
         try g.jump(.jmp, next);
         g.bind(ret);
         if (g.func.kind.is_async) try g.op(.await);
@@ -1617,9 +1659,7 @@ const Gen = struct {
         try g.op(.check_iter_result);
         try g.jump(.iter_done_jmp, finished);
         if (is_async) try g.op(.iter_value);
-        try g.ops.append(g.arena, @intFromEnum(Op.yield));
-        try g.labelRef(on_return);
-        try g.labelRef(on_throw);
+        try g.emitYield(on_return, on_throw);
         try g.jump(.jmp, loop);
 
         g.bind(on_throw);
@@ -1655,13 +1695,12 @@ const Gen = struct {
         try g.op(.check_iter_result);
         try g.jump(.iter_done_jmp, returned);
         if (is_async) try g.op(.iter_value);
-        try g.ops.append(g.arena, @intFromEnum(Op.yield));
-        try g.labelRef(on_return);
-        try g.labelRef(on_throw);
+        try g.emitYield(on_return, on_throw);
         try g.jump(.jmp, loop);
         g.bind(no_return);
-        g.bind(returned);
+        if (is_async) try g.op(.await);
         try g.jump(.jmp, do_return);
+        g.bind(returned);
         g.bind(do_return);
         try g.dropUnder(3);
         try g.returnValue();
@@ -1718,8 +1757,12 @@ const Gen = struct {
 
     /// Emit the clean-up for leaving control entry `c`. The entry stays on the list: other
     /// paths still run inside it.
-    fn unwind(g: *Gen, c: Ctl) Error!void {
-        switch (c) {
+    fn unwind(g: *Gen, e: Entry) Error!void {
+        switch (e.c) {
+            .break_to, .continue_to, .env => {},
+            else => if (g.depth > e.depth) try g.op32(.cut, e.depth),
+        }
+        switch (e.c) {
             .break_to, .continue_to => {},
             .env => try g.op(.pop_env),
             .stack => |n| for (0..n) |_| try g.op(.pop),
@@ -1745,15 +1788,17 @@ const Gen = struct {
     fn returnValue(g: *Gen) Error!void {
         const items = g.ctl.items;
         var plain = true;
-        for (items) |c| switch (c) {
+        for (items) |e| switch (e.c) {
             .break_to, .continue_to, .env => {},
             else => plain = false,
         };
+        const depth = g.depth;
+        defer g.depth = depth -| 1;
         if (!plain) {
             while (g.ret_locals.items.len <= g.finally_depth) try g.ret_locals.append(g.arena, try g.newLocal(null));
             const l = g.ret_locals.items[g.finally_depth];
             try g.op16(.put_loc, l);
-            const saved = try g.arena.dupe(Ctl, items);
+            const saved = try g.arena.dupe(Entry, items);
             var i = saved.len;
             while (i > 0) {
                 i -= 1;
@@ -1770,6 +1815,7 @@ const Gen = struct {
             try g.jump(.ctor_result, l);
             try g.op(.ret_value);
             g.bind(l);
+            try g.op(.leave_realm);
             // The environment may already be popped; `.this` is then found by depth from here.
             try g.loadThisAfterUnwind(plain);
         }
@@ -1791,11 +1837,13 @@ const Gen = struct {
     }
 
     fn jumpOut(g: *Gen, is_break: bool, name: ?*String) Error!void {
-        const saved = try g.arena.dupe(Ctl, g.ctl.items);
+        const saved = try g.arena.dupe(Entry, g.ctl.items);
+        const depth = g.depth;
+        defer g.depth = depth;
         var i = saved.len;
         const dest: *Label = while (i > 0) {
             i -= 1;
-            switch (saved[i]) {
+            switch (saved[i].c) {
                 .break_to => |b| if (is_break) {
                     if (name) |n| {
                         if (std.mem.indexOfScalar(*String, b.names, n) != null) break b.label;
@@ -1960,7 +2008,7 @@ const Gen = struct {
                 const end = try g.newLabel();
                 try g.pending_labels.append(g.arena, l.label);
                 const names = try g.arena.dupe(*String, &.{l.label});
-                try g.ctl.append(g.arena, .{ .break_to = .{ .label = end, .names = names, .plain = true } });
+                try g.pushCtl(.{ .break_to = .{ .label = end, .names = names, .plain = true } });
                 try g.statement(l.body);
                 g.popCtl(1);
                 g.bind(end);
@@ -1975,7 +2023,7 @@ const Gen = struct {
                 try g.setCompletion();
                 try g.enterScope(s.scope);
                 try g.instantiateFunctions(s.scope);
-                try g.ctl.append(g.arena, .{ .break_to = .{ .label = end, .names = &.{}, .plain = false } });
+                try g.pushCtl(.{ .break_to = .{ .label = end, .names = &.{}, .plain = false } });
                 const labels = try g.arena.alloc(*Label, s.cases.len);
                 var default: *Label = end;
                 for (s.cases, labels) |c, *l| {
@@ -2000,7 +2048,7 @@ const Gen = struct {
                 try g.expr(s.object);
                 try g.setCompletion();
                 try g.op(.with_env);
-                try g.ctl.append(g.arena, .env);
+                try g.pushCtl(.env);
                 g.scope = s.scope;
                 try g.statement(s.body);
                 g.scope = s.scope.parent.?;
@@ -2012,8 +2060,8 @@ const Gen = struct {
     }
 
     fn pushLoop(g: *Gen, names: []const *String, cont: *Label, end: *Label) Error!void {
-        try g.ctl.append(g.arena, .{ .break_to = .{ .label = end, .names = names, .plain = false } });
-        try g.ctl.append(g.arena, .{ .continue_to = .{ .label = cont, .names = names } });
+        try g.pushCtl(.{ .break_to = .{ .label = end, .names = names, .plain = false } });
+        try g.pushCtl(.{ .continue_to = .{ .label = cont, .names = names } });
     }
 
     fn popCtl(g: *Gen, n: usize) void {
@@ -2090,9 +2138,9 @@ const Gen = struct {
         try g.loopHead(scope, left, right);
         try g.setCompletion();
         try g.op(.for_in_start);
-        try g.ctl.append(g.arena, .{ .break_to = .{ .label = end, .names = names, .plain = false } });
-        try g.ctl.append(g.arena, .{ .stack = 1 });
-        try g.ctl.append(g.arena, .{ .continue_to = .{ .label = cont, .names = names } });
+        try g.pushCtl(.{ .break_to = .{ .label = end, .names = names, .plain = false } });
+        try g.pushCtl(.{ .stack = 1 });
+        try g.pushCtl(.{ .continue_to = .{ .label = cont, .names = names } });
         g.bind(cont);
         try g.jump(.for_in_next, done);
         try g.enterScope(scope);
@@ -2116,9 +2164,9 @@ const Gen = struct {
         try g.setCompletion();
         try g.op(if (is_await) .get_async_iter else .get_iter);
         try g.jump(.iter_protect, fail);
-        try g.ctl.append(g.arena, .{ .break_to = .{ .label = end, .names = names, .plain = false } });
-        try g.ctl.append(g.arena, if (is_await) .async_iter else .iter);
-        try g.ctl.append(g.arena, .{ .continue_to = .{ .label = cont, .names = names } });
+        try g.pushCtl(.{ .break_to = .{ .label = end, .names = names, .plain = false } });
+        try g.pushCtl(if (is_await) .async_iter else .iter);
+        try g.pushCtl(.{ .continue_to = .{ .label = cont, .names = names } });
         g.bind(cont);
         if (is_await) {
             try g.op(.aiter_next);
@@ -2146,13 +2194,13 @@ const Gen = struct {
         try g.setCompletion();
         if (finalizer != null) {
             try g.jump(.push_handler, fin_throw);
-            try g.ctl.append(g.arena, .{ .finally = sub });
+            try g.pushCtl(.{ .finally = sub });
         }
         if (handler) |h| {
             const on_throw = try g.newLabel();
             const joined = try g.newLabel();
             try g.jump(.push_handler, on_throw);
-            try g.ctl.append(g.arena, .handler);
+            try g.pushCtl(.handler);
             try g.statement(block);
             g.popCtl(1);
             try g.op(.pop_handler);
@@ -2162,8 +2210,7 @@ const Gen = struct {
             const s = scope.?;
             try g.enterScope(s);
             if (param) |x| try g.bindValue(x, .init) else try g.op(.pop);
-            try g.instantiateFunctions(s);
-            try g.statements(h.data.block.body);
+            try g.statement(h);
             try g.leaveScope(s);
             g.bind(joined);
         } else try g.statement(block);
@@ -2179,7 +2226,7 @@ const Gen = struct {
         try g.op(.throw);
         // [x return-address]
         g.bind(sub);
-        try g.ctl.append(g.arena, .{ .stack = 2 });
+        try g.pushCtl(.{ .stack = 2 });
         g.finally_depth += 1;
         var saved: ?u16 = null;
         if (g.completion) |l| {

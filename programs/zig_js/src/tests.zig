@@ -49,3 +49,26 @@ test "without host capabilities nothing leaks in" {
     try expectString("Date.now() + ',' + new Date(0).getTimezoneOffset()", "0,0");
     try expectString("[typeof require, typeof process, typeof fetch, typeof console].join()", "undefined,undefined,undefined,undefined");
 }
+
+// Crashes the first whole test262 run found. Each was memory unsafety or a panic a script
+// could reach.
+
+test "return into a generator suspended in the middle of an expression" {
+    try expectString(
+        \\var log = '';
+        \\var it = { [Symbol.iterator]() { return this }, next() { return { done: false } }, return() { log += 'closed '; return {} } };
+        \\function* a() { [...{}[yield]] = it }
+        \\function* b() { try { [1, 2, yield 3, 4] } finally { log += 'fin ' } }
+        \\for (var g of [a(), b()]) { g.next(); log += g.return('r').value + ' ' }
+        \\log
+    , "closed r fin r ");
+}
+
+test "converting wrapped primitives in place" {
+    try expectString("JSON.stringify([new Number(8.5), new String('s')], null, new String('-'))", "[\n-8.5,\n-\"s\"\n]");
+    try expectString("'ab'.replace(/b/, { toString() { return 'X' } })", "aX");
+}
+
+test "comparing a BigInt with the largest doubles" {
+    try expectString("[1n < Number.MAX_VALUE, 1n == Number.MAX_VALUE, -(2n**1023n) > -Number.MAX_VALUE].join()", "true,false,true");
+}

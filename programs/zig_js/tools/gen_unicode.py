@@ -255,9 +255,9 @@ for f in rows("SpecialCasing.txt"):
     for dst, col in ((su, 3), (sl, 1)):
         seq = [int(x, 16) for x in f[col].split()]
         if len(seq) > 1:
-            dst += [cp] + (seq + [0, 0])[:3]
-sections["special_upper"] = put_u32(su)
-sections["special_lower"] = put_u32(sl)
+            dst.append([cp] + (seq + [0, 0])[:3])
+sections["special_upper"] = put_u32([x for r in sorted(su) for x in r])
+sections["special_lower"] = put_u32([x for r in sorted(sl) for x in r])
 
 idx, pool = [], []
 for cp in sorted(decomp):

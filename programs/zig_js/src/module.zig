@@ -320,7 +320,7 @@ pub fn evaluate(rt: *Runtime, start: *Module) Error!*Object {
         try promise.rejectPromise(rt, p, x);
         return p;
     };
-    if (m.async_order == 0) try promise.resolvePromise(rt, p, .undefined);
+    if (m.status == .evaluated and !m.failed) try promise.resolvePromise(rt, p, .undefined);
     return p;
 }
 
@@ -441,6 +441,18 @@ fn startImport(rt: *Runtime, referrer: ?*Module, spec: Value, options: Value, p:
         if (w != .undefined) return rt.throwType("Import attributes are not supported", .{});
     }
     const m = try hostLoad(rt, referrer, s);
+    // Evaluation waits for a job, so an import cannot run ahead of the modules around it.
+    try rt.enqueue(.{ .kind = .import, .realm = rt.realm, .value = .{ .object = p }, .module = m });
+}
+
+pub fn finishImport(rt: *Runtime, m: *Module, p: *Object) Error!void {
+    evaluateInto(rt, m, p) catch |e| {
+        if (e != error.Throw) return e;
+        try promise.rejectPromise(rt, p, try rt.catchValue());
+    };
+}
+
+fn evaluateInto(rt: *Runtime, m: *Module, p: *Object) Error!void {
     try link(rt, m);
     const done = try evaluate(rt, m);
     const ns = try getNamespace(rt, m);

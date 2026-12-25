@@ -686,7 +686,7 @@ fn thisView(rt: *Runtime, c: *const Call) Error!*obj.DataView {
 fn viewGetter(rt: *Runtime, c: *const Call) Error!Value {
     const d = try thisView(rt, c);
     if (c.native().magic == 0) return .{ .object = d.buffer };
-    if (d.buffer.data.array_buffer.detached) return detachedError(rt);
+    if (d.buffer.data.array_buffer.detached) return .zero;
     return .num(if (c.native().magic == 1) d.len.? else d.offset);
 }
 

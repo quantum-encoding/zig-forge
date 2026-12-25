@@ -347,7 +347,7 @@ fn replace(rt: *Runtime, c: *const Call) Error!Value {
     const s = try rt.toStr(c.arg(0));
     try rt.heap.root(&s.cell);
     var with = c.arg(1);
-    if (!with.isCallable()) with = .{ .string = try rt.toStr(with) };
+    if (!with.isCallable()) with = .str(try rt.toStr(with));
     try rt.rootValue(with);
     const flags = try flagsOf(rt, o);
     const global = try hasFlag(rt, flags, 'g');
@@ -380,7 +380,7 @@ fn replace(rt: *Runtime, c: *const Call) Error!Value {
         if (n > rt.stack.len) return rt.stackOverflow();
         for (0..n) |j| {
             var x = try r.get(rt, .{ .index = @intCast(j + 1) });
-            if (x != .undefined) x = .{ .string = try rt.toStr(x) };
+            if (x != .undefined) x = .str(try rt.toStr(x));
             try rt.rootValue(x);
             try args.append(rt.gpa, x);
         }
@@ -392,7 +392,7 @@ fn replace(rt: *Runtime, c: *const Call) Error!Value {
             if (groups != .undefined) try args.append(rt.gpa, groups);
             piece = try rt.toStr(try rt.call(with, .undefined, args.items));
         } else {
-            if (groups != .undefined) groups = .{ .object = try rt.toObject(groups) };
+            if (groups != .undefined) groups = .obj(try rt.toObject(groups));
             var sub: Builder = .init(rt);
             defer sub.deinit();
             try text.substitute(rt, &sub, try matched.view(rt), w, p, args.items, groups, try with.string.view(rt));

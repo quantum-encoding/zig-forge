@@ -176,7 +176,8 @@ pub fn runJob(rt: *Runtime, j: rtm.Job) Error!void {
                 _ = try rt.call(f[1], .undefined, &.{try rt.catchValue()});
             };
         },
-        .host, .finalizer => _ = try rt.call(j.a, .undefined, &.{j.value}),
+        .import => try @import("../module.zig").finishImport(rt, j.module.?, j.value.object),
+        .host => _ = try rt.call(j.a, .undefined, &.{j.value}),
     }
 }
 

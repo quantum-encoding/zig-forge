@@ -59,6 +59,18 @@ pub const Value = union(enum) {
         };
     }
 
+    /// Constructors taking the payload as an argument. `x = .{ .string = f(x) }` writes x's
+    /// tag before `f` reads it; `x = .str(f(x))` cannot.
+    pub fn str(s: *String) Value {
+        return .{ .string = s };
+    }
+    pub fn double(n: f64) Value {
+        return .{ .number = n };
+    }
+    pub fn obj(o: *Object) Value {
+        return .{ .object = o };
+    }
+
     pub fn from(o: ?*Object) Value {
         return if (o) |p| .{ .object = p } else .null;
     }

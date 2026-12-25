@@ -34,6 +34,8 @@ pub const Scope = struct {
     children: std.ArrayList(*Scope) = .empty,
     functions: std.ArrayList(*Node) = .empty,
     /// This scope or one inside the same function contains a direct eval.
+    /// The block of a `catch`, whose `let`s may not redeclare the parameter.
+    catch_body: bool = false,
     has_eval: bool = false,
     /// A sloppy direct eval may add variables to this `var` scope.
     dynamic: bool = false,
@@ -105,6 +107,9 @@ pub const Class = struct {
     constructor: ?*Function,
     elements: []ClassElement,
     scope: *Scope,
+    /// Holds the class's own name, visible to `extends`; `scope` inside it holds the private
+    /// names, which are not.
+    name_scope: *Scope,
     /// Function that runs instance field initializers and installs private methods.
     fields: ?*Function = null,
     /// Function that runs static field initializers and static blocks in order.

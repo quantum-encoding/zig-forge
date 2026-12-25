@@ -655,6 +655,7 @@ fn sort(rt: *Runtime, c: *const Call) Error!Value {
     if (f != .undefined and !f.isCallable()) return rt.throwType("The comparison function must be either a function or undefined", .{});
     const o = try rt.toObject(c.this);
     const n = try lengthOf(rt, o);
+    if (n < 2) return .{ .object = o };
     var list = try collect(rt, o, n, true);
     defer list.deinit(rt.gpa);
     try sortValues(rt, list.items, f);
@@ -662,8 +663,7 @@ fn sort(rt: *Runtime, c: *const Call) Error!Value {
     var i: u64 = list.items.len;
     while (i < n) : (i += 1) {
         try rt.tick(1);
-        const k = try indexKey(rt, i);
-        if (try o.has(rt, k)) try o.deleteOrThrow(rt, k);
+        try deleteAt(rt, o, i);
     }
     return .{ .object = o };
 }
@@ -744,16 +744,17 @@ pub fn iteratorNext(rt: *Runtime, c: *const Call) Error!Value {
     if (c.this != .object or c.this.object.data != .array_iter) return rt.throwType("next method called on incompatible receiver {f}", .{rt.fmtValue(c.this)});
     const it = &c.this.object.data.array_iter;
     const o = it.target orelse return rt.iterResult(.undefined, true);
+    // Reading the length may re-enter `next`; the index is the one from before that.
+    const i = it.index;
     const n: u64 = if (o.data == .typed_array)
         typed.length(o.data.typed_array) orelse return rt.throwType("Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer", .{})
     else
         try lengthOf(rt, o);
-    const i = it.index;
     if (i >= n) {
         it.target = null;
         return rt.iterResult(.undefined, true);
     }
-    it.index += 1;
+    it.index = i + 1;
     return rt.iterResult(switch (it.kind) {
         .keys => .num(i),
         .values => try getAt(rt, o, i),

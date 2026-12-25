@@ -190,11 +190,18 @@ fn revive(rt: *Runtime, holder: *Object, k: Key, f: Value) Error!Value {
         } else {
             var keys = try o.ownKeys(rt);
             defer keys.deinit(rt.gpa);
-            const inner = rt.heap.mark();
+            // The key list is fixed before the reviver can change the object.
+            var w: usize = 0;
             for (keys.items) |key| {
                 if (key == .symbol) continue;
                 const p = (try o.getOwn(rt, key)) orelse continue;
-                if (p.attr.enumerable) try reviveOne(rt, o, key, f);
+                if (!p.attr.enumerable) continue;
+                keys.items[w] = key;
+                w += 1;
+            }
+            const inner = rt.heap.mark();
+            for (keys.items[0..w]) |key| {
+                try reviveOne(rt, o, key, f);
                 rt.heap.release(inner);
             }
         }
@@ -240,9 +247,9 @@ const Writer = struct {
             x = try rt.call(w.replacer, .{ .object = h }, &.{ try rt.keyToValue(k), x });
         }
         if (x == .object) switch (x.object.data) {
-            .number => x = .{ .number = try rt.toNumber(x) },
-            .string => x = .{ .string = try rt.toStr(x) },
-            .boolean => |t| x = .{ .bool = t },
+            .number => x = .double(try rt.toNumber(x)),
+            .string => x = .str(try rt.toStr(x)),
+            .boolean => |t| x = if (t) .{ .bool = true } else .{ .bool = false },
             .bigint => |t| x = .{ .bigint = t },
             else => {},
         };
@@ -364,8 +371,8 @@ fn stringify(rt: *Runtime, c: *const Call) Error!Value {
     }
     var s = c.arg(2);
     if (s == .object) switch (s.object.data) {
-        .number => s = .{ .number = try rt.toNumber(s) },
-        .string => s = .{ .string = try rt.toStr(s) },
+        .number => s = .double(try rt.toNumber(s)),
+        .string => s = .str(try rt.toStr(s)),
         else => {},
     };
     try rt.rootValue(s);

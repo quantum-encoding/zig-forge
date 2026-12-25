@@ -178,7 +178,7 @@ pub const Options = struct {
 };
 
 pub const Job = struct {
-    pub const Kind = enum { reaction, thenable, finalizer, host };
+    pub const Kind = enum { reaction, thenable, import, host };
     kind: Kind,
     realm: ?*Realm,
     reaction: obj.Reaction = .{ .kind = .then },
@@ -187,6 +187,7 @@ pub const Job = struct {
     value: Value = .undefined,
     a: Value = .undefined,
     b: Value = .undefined,
+    module: ?*Module = null,
 };
 
 /// Work units between interrupt checks.
@@ -743,6 +744,7 @@ pub const Runtime = struct {
         h.visitValue(j.value);
         h.visitValue(j.a);
         h.visitValue(j.b);
+        if (j.module) |m| h.visit(&m.cell);
     }
 
     pub fn traceRoots(rt: *Runtime, h: *heap.Heap) void {

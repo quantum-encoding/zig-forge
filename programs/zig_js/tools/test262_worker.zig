@@ -77,6 +77,11 @@ fn read(c: *Case, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(c.io, path, c.arena, .limited(16 << 20));
 }
 
+fn clock(ctx: ?*anyopaque) f64 {
+    const c: *Case = @ptrCast(@alignCast(ctx.?));
+    return @floatFromInt(std.Io.Clock.real.now(c.io).toMilliseconds());
+}
+
 fn loadModule(ctx: ?*anyopaque, rt: *Runtime, referrer: ?*js.Module, spec: *js.string.String) Error!*js.Module {
     const c: *Case = @ptrCast(@alignCast(ctx.?));
     const name = try js.string.toUtf8(c.arena, try spec.view(rt));
@@ -282,7 +287,7 @@ fn work(init: std.process.Init) !void {
         for (modes) |strict| {
             var c: Case = .{ .io = init.io, .arena = arena, .root = root, .dir = std.fs.path.dirname(path).? };
             const rt = try Runtime.create(std.heap.smp_allocator, .{
-                .host = .{ .ctx = &c, .load_module = loadModule },
+                .host = .{ .ctx = &c, .load_module = loadModule, .now = clock },
                 .native_stack = 4 << 20,
                 .instruction_limit = if (stress) null else 200_000_000,
                 .gc_stress = stress,
