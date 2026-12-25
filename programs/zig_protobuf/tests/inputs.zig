@@ -1,0 +1,10 @@
+pub const shared = @embedFile("protos/shared.proto");
+pub const two = @embedFile("protos/two.proto");
+pub const three = @embedFile("protos/three.proto");
+pub const edition = @embedFile("protos/edition.proto");
+pub const names = @embedFile("protos/names.proto");
+pub const golden_shared = @embedFile("golden/descriptors-shared.pb");
+pub const golden_two = @embedFile("golden/descriptors-two.pb");
+pub const golden_three = @embedFile("golden/descriptors-three.pb");
+pub const golden_edition = @embedFile("golden/descriptors-edition.pb");
+pub const golden_names = @embedFile("golden/descriptors-names.pb");

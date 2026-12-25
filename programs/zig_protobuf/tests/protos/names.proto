@@ -1,0 +1,30 @@
+// Names that are awkward in Zig: compiled, not only generated.
+syntax = "proto3";
+package test.names;
+message type {
+  int32 error = 1;
+  int32 _pb = 2;
+  int32 _unknown = 3;
+  Nested nested = 4;
+  message Nested { int32 fn = 1; }
+  oneof union { int32 _defaults = 5; bool bool = 6; }
+  u8 uint8 = 7;
+  message u8 { .test.names.type type = 1; }
+  oneof the_name { int32 _ = 8; }
+  map<string, .test.names.type> test = 9;
+  message TheName {}
+  message anyopaque {
+    message type { int32 x = 1; }
+    type inner = 1;
+    .test.names.type outer = 2;
+  }
+}
+enum enum { zero = 0; _pb = 1; const = 2; while = 3; }
+message _rt { .test.names.enum enum = 1; }
+message _file { _i3 std = 1; }
+message _i3 { optional int32 x = 1; }
+service struct {
+  rpc _methods(type) returns (_rt);
+  rpc _service(_file) returns (_i3);
+  rpc pub(stream type) returns (type.u8);
+}

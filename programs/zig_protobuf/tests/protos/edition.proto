@@ -1,0 +1,19 @@
+edition = "2023";
+package test.edition;
+option features.field_presence = IMPLICIT;
+message Main {
+  int32 plain = 1;
+  int32 present = 2 [features.field_presence = EXPLICIT, default = 5];
+  int32 needed = 3 [features.field_presence = LEGACY_REQUIRED];
+  repeated int32 wide = 4 [features.repeated_field_encoding = EXPANDED];
+  string loose = 5 [features.utf8_validation = NONE];
+  Main framed = 6 [features.message_encoding = DELIMITED];
+  Closed closed = 7 [features.field_presence = EXPLICIT];
+  map<string, Main> all = 8 [features.utf8_validation = NONE];
+  oneof one { string a = 9; bytes b = 10; }
+  reserved old, older;
+  extensions 20 to 30;
+}
+enum Closed { option features.enum_type = CLOSED; FIRST = 3; SECOND = 4; }
+enum Open { NONE = 0; reserved gone; }
+extend Main { repeated Closed closed_ext = 20; }

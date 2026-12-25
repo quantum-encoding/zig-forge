@@ -1,0 +1,110 @@
+# zig_protobuf
+
+Encodes and decodes Protocol Buffers, in the binary and the JSON form, and compiles .proto
+files to Zig: a library and the command line tool `zprotoc`, in Zig without C, protoc or
+other packages.
+
+proto2, proto3 and edition 2023. The library has no input or output of its own: it takes the
+caller's allocator and buffers, and compiles for freestanding targets.
+
+## Use
+
+```zig
+// build.zig
+const zig_protobuf = @import("zig_protobuf");
+const dep = b.dependency("zig_protobuf", .{ .target = target, .optimize = optimize });
+const protobuf = dep.module("protobuf");
+exe.root_module.addImport("protobuf", protobuf);
+exe.root_module.addImport("protos", zig_protobuf.generate(b, dep.namedLazyPath("zprotoc"), protobuf, .{
+    .roots = &.{b.path("protos")}, // where imports are looked for
+    .files = &.{"shop/order.proto"},
+}));
+```
+
+```zig
+const pb = @import("protobuf");
+const Order = @import("protos").@"shop/order.proto".Order;
+
+const order: Order = .{ .id = 7, .lines = &.{.{ .name = "tea", .count = 2 }} };
+const bytes = try pb.encodeAlloc(gpa, order);
+
+var arena: std.heap.ArenaAllocator = .init(gpa); // what is decoded lives here
+defer arena.deinit();
+const back = try pb.decode(Order, arena.allocator(), bytes, .{});
+
+const text = try pb.json.encodeAlloc(gpa, order, .{});
+const again = try pb.json.decode(Order, arena.allocator(), text, .{});
+```
+
+The build runs `zprotoc` for the machine that builds, and again when a .proto file or one it
+imports is edited. By hand: `zprotoc -Iprotos --zig_out=src/gen --zig_index=protos.zig shop/order.proto`.
+
+## Messages
+
+Each message is a plain struct, and `.{}` is the empty message.
+
+| .proto | Zig |
+|---|---|
+| field without presence | `x: T = 0` |
+| field with presence, `required` | `x: ?T = null`; its default is `Order._defaults.x` |
+| message | `?*const M` |
+| `repeated` | `[]const T` |
+| `map<K, V>` | `pb.Map(K, V)`: `get`, `entries` |
+| `oneof` | `?Union = null` |
+| enum | a non-exhaustive `enum(i32)`; aliases are declarations |
+| extension | `X.get(arena, &msg, .{})`, `X.set(arena, &msg, value)` |
+| service | the path, kind and types of each method; it makes no calls |
+
+Fields this schema does not know are kept in `_unknown` and written again. Extensions are
+there too, so a wrong value in one shows at `get`, unless `DecodeOptions.extensions` lists
+the extension: then `decode` checks it.
+
+JSON needs to be told what an `Any` may hold and which extensions there are:
+`.{ .registry = .{ .messages = &.{pb.json.message(Order)}, .extensions = &.{pb.json.extension(X)} } }`.
+
+## Hostile input
+
+- Messages, groups and JSON nest 100 deep at most (`max_depth`), also when encoding.
+- A message takes 64 MiB of memory at most (`max_memory`); the arena it lives in takes blocks
+  that grow by half, so it can hold more than was asked of it. Small input can ask for a lot: two
+  octets make an empty submessage of some hundred octets. Set it to what a message of yours needs.
+- Lengths are held against what is left of the input before memory is taken.
+- Strings must be UTF-8 where the schema says so, when reading and when writing.
+- Time grows with the size of the input: `protobuf-fuzz time` measures 22 shapes of input
+  made to be slow.
+- JSON: a member twice, two members of a oneof, a key twice in a map, and unknown members
+  are refused (`ignore_unknown` allows the last).
+
+`zprotoc` reads files up to 64 MiB. A message with tens of thousands of oneofs takes it seconds.
+
+## Not supported
+
+- The text format, except in option values. JSPB.
+- Editions 2024 and later: `zprotoc` refuses such files.
+- Messages whose type is known only at run time, and protoc's plugins.
+- `source_code_info` in descriptor sets, and protoc's warnings.
+- gRPC.
+
+## Tests
+
+`zig build test` needs nothing from outside. It holds the library against the examples of the
+encoding guide, 40 messages as Google's Python runtime writes them, and descriptors as protoc
+writes them (`tests/golden`, made by `tools/record_goldens.py`); damages those messages with
+the input and all memory against unreadable pages; lets each allocation fail; and compiles
+the library for freestanding x86_64, aarch64 and riscv64. `MUTATIONS.md` says what it notices.
+
+Against programs that are not kept here, on x86_64 Linux on 25 December 2026:
+
+| Tool | Against | Result |
+|---|---|---|
+| `zig build conformance`, `conformance_test_runner --enforce_recommended --maximum_edition 2023` | the conformance suite of protobuf 37.1 | 5,786 pass, none fails; 4 skipped, of its unstable edition. The suite of the text format is skipped |
+| `tools/compare_protoc.py` | protoc 37.1, googleapis at 53f74ec4 | 7,558 of 7,558 files give the same descriptors, octet for octet |
+| `zprotoc --zig_out` | googleapis | 7,481 files of Zig, all as `zig fmt` has them; the 3,835 outside `ads/googleads` type-check in one program |
+| `tools/differential.py` | protoc 37.1, damaged .proto files | 15,600 in one run: both refuse 11,578, both give the same descriptors for 4,022 |
+| `zig build fuzz` | itself: what it writes, it reads again | 2.9 million damaged messages, half of them in a build without safety checks |
+
+`tools/differential.py` leaves out one difference on purpose: protoc accepts `= -{ ... }` as
+the value of an option and forgets the minus sign; `zprotoc` refuses it.
+
+`src/google` is generated from `protos` by `tools/regenerate.sh`, and a test compares the two.
+`protos/README.md` has the sources and checksums of Google's files.

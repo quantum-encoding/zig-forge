@@ -1,0 +1,47 @@
+// proto2, one of everything.
+syntax = "proto2";
+package test.two;
+import "google/protobuf/descriptor.proto";
+import public "shared.proto";
+option java_package = "a.b";
+option optimize_for = CODE_SIZE;
+option (file_note) = { text: "hello" n: [1, 2, 3] sub { deep: -4 } sub < deep: 0x10 > [test.two.extra]: 1.5e3 };
+message Main {
+  required int32 id = 1;
+  optional string name = 2 [default = "a\tb\"\303\251", (note).text = "x", (note).n = 7];
+  repeated sint64 zig = 3 [packed = true];
+  optional float ratio = 4 [default = 0.1];
+  optional double big = 5 [default = 1e300];
+  optional bytes raw = 6 [default = "\000\377z"];
+  optional Kind kind = 7 [default = TWO];
+  optional bool flag = 8 [default = true];
+  optional uint64 max = 9 [default = 18446744073709551615];
+  optional float inf = 10 [default = -inf];
+  oneof choice {
+    option (one_source) = "not in the descriptors"; option (one_note) = "o";
+    int32 number = 11;
+    Inner inner = 12;
+    group Pair = 13 { optional int32 a = 1; optional int32 b = 2; }
+  }
+  map<string, Inner> inners = 14;
+  map<int32, Kind> kinds = 15;
+  repeated group Item = 16 { required string key = 1; }
+  message Inner { optional Main parent = 1; optional .test.two.Main.Inner next = 2; }
+  enum Kind { option allow_alias = true; ZERO = 0; ONE = 1; TWO = 2; ZWEI = 2; MINUS = -5; reserved 10 to 20, 100 to max; reserved "NO"; }
+  extensions 100 to 199;
+  extensions 1000 to max [verification = UNVERIFIED];
+  reserved 50, 60 to 70;
+  reserved "gone", "lost";
+  extend Main { optional Main nested_ext = 101; }
+  optional fixed32 int32 = 17 [json_name = "other", deprecated = true];
+  optional int64 js = 18 [jstype = JS_STRING];
+}
+extend Main { optional int32 extra_int = 100; repeated string extra_strings = 102; }
+message Note { optional string text = 1; repeated int32 n = 2; repeated Sub sub = 3; message Sub { optional sint32 deep = 1; } extensions 10; }
+extend Note { optional double extra = 10; }
+extend google.protobuf.FileOptions { optional Note file_note = 50001; }
+extend google.protobuf.FieldOptions { optional Note note = 50002; }
+extend google.protobuf.OneofOptions { optional string one_note = 50003; optional string one_source = 50004 [retention = RETENTION_SOURCE]; }
+message Set { option message_set_wire_format = true; extensions 4 to max; }
+message SetItem { extend Set { optional SetItem item = 4242; } optional int32 x = 1; }
+service Calls { rpc One (Main) returns (Main.Inner); rpc Many (stream Main) returns (stream Shared) { option deprecated = true; option idempotency_level = IDEMPOTENT; } }

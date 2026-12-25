@@ -1,0 +1,41 @@
+// proto3, one of everything.
+syntax = "proto3";
+package test.three;
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/any.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/wrappers.proto";
+import "google/protobuf/field_mask.proto";
+import "shared.proto";
+message Main {
+  int32 id = 1;
+  optional int32 maybe = 2;
+  string name = 3;
+  bytes raw = 4;
+  repeated int32 numbers = 5;
+  repeated uint32 loose = 6 [packed = false];
+  Color color = 7;
+  repeated Color colors = 8;
+  Main child = 9;
+  repeated Main children = 10;
+  map<string, int64> counts = 11;
+  map<bool, Main> by_flag = 12;
+  oneof pick { string text = 13; Main main = 14; Color hue = 15; google.protobuf.NullValue none = 16; }
+  google.protobuf.Timestamp at = 17;
+  google.protobuf.Any any = 18;
+  google.protobuf.Struct tree = 19;
+  google.protobuf.Duration span = 20;
+  google.protobuf.Int64Value wide = 21;
+  google.protobuf.FieldMask mask = 22;
+  double real = 23;
+  sfixed64 fixed = 24;
+  test.two.Shared shared = 25;
+  float small = 26;
+  fixed64 huge = 27;
+  sint32 zig = 28;
+  bool flag = 29;
+  reserved 30 to 40; reserved "old";
+}
+enum Color { COLOR_NONE = 0; COLOR_RED = 1; COLOR_BLUE = 7; }
+service Greeter { rpc Hello (Main) returns (Main); rpc Up (stream Main) returns (Main) {} rpc Down (Main) returns (stream Main); }

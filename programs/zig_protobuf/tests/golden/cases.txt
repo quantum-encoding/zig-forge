@@ -1,0 +1,41 @@
+# protobuf for Python 7.37.1, libprotoc 37.1; tools/record_goldens.py
+test.three.Main		{}
+test.three.Main	08ffffffffffffffffff0110001a156e61c3af766520227122205c200a200120f09f9880220300fffee80101	{"id":-1,"maybe":0,"name":"naïve \"q\" \\ \n \u0001 😀","raw":"AP/+","flag":true}
+test.three.Main	2a1d0001ffffffffffffffffff01ffffffff0780808080f8ffffffff01ac023000307f30800130ffffffff0f	{"numbers":[0,1,-1,2147483647,-2147483648,300],"loose":[0,127,128,4294967295]}
+test.three.Main	380742030005017863	{"color":"COLOR_BLUE","colors":["COLOR_NONE",5,"COLOR_RED"],"hue":99}
+test.three.Main	4a064a044a02080352005202080152025200	{"child":{"child":{"child":{"id":3}}},"children":[{},{"id":1},{"children":[{}]}]}
+test.three.Main	5a0e0a016110808080808080808080015a0d0a017a10ffffffffffffffff7f5a060a02c3a910056206080112020801	{"counts":{"é":"5","a":"-9223372036854775808","z":"9223372036854775807"},"byFlag":{"true":{"id":1}}}
+test.three.Main	5a040a001000620408001200	{"counts":{"":"0"},"byFlag":{"false":{}}}
+test.three.Main	6a00	{"text":""}
+test.three.Main	7200	{"main":{}}
+test.three.Main	800100	{"none":null}
+test.three.Main	7800	{"hue":"COLOR_NONE"}
+test.three.Main	8a010b08a0debad90610c0a9d33aa2011608ffffffffffffffffff0110ffffffffffffffffff01	{"at":"2026-12-25T18:00:00.123Z","span":"-1.000000001s"}
+test.three.Main	8a010b088092b8c398feffffff01a201070880bcaece9709	{"at":"0001-01-01T00:00:00Z","span":"315576000000s"}
+test.three.Main	8a010d08ff82d1ffaf0710ff93ebdc03a20100	{"at":"9999-12-31T23:59:59.999999999Z","span":"0s"}
+test.three.Main	8a011108ffffffffffffffffff011080cab5ee01a201051080ade204	{"at":"1969-12-31T23:59:59.500Z","span":"0.010s"}
+test.three.Main	8a010608c0e9eec503	{"at":"2000-02-29T12:00:00Z"}
+test.three.Main	8a010b0880948de5f7ffffffff01	{"at":"1900-03-01T00:00:00Z"}
+test.three.Main	92012d0a23747970652e676f6f676c65617069732e636f6d2f746573742e74687265652e4d61696e120608071a02696e	{"any":{"@type":"type.googleapis.com/test.three.Main","id":7,"name":"in"}}
+test.three.Main	9201380a2c747970652e676f6f676c65617069732e636f6d2f676f6f676c652e70726f746f6275662e4475726174696f6e120808011080cab5ee01	{"any":{"@type":"type.googleapis.com/google.protobuf.Duration","value":"1.500s"}}
+test.three.Main	92015f0a27747970652e676f6f676c65617069732e636f6d2f676f6f676c652e70726f746f6275662e416e7912340a2e747970652e676f6f676c65617069732e636f6d2f676f6f676c652e70726f746f6275662e496e74333256616c756512020804	{"any":{"@type":"type.googleapis.com/google.protobuf.Any","value":{"@type":"type.googleapis.com/google.protobuf.Int32Value","value":4}}}
+test.three.Main	9a01470a070a0161120208000a330a0162122e322c0a0911000000000000f03f0a031a01780a0220010a122a100a0e0a016312091100000000000004c00a0232000a070a016412022a00	{"tree":{"a":null,"b":[1.0,"x",true,{"c":-2.5},[]],"d":{}}}
+test.three.Main	aa0100	{"wide":"0"}
+test.three.Main	aa010b08fbffffffffffffffff01	{"wide":"-5"}
+test.three.Main	b201140a01610a0f666f6f5f6261722e62617a5f717578	{"mask":"a,fooBar.bazQux"}
+test.three.Main	b9019c7500883ce4377ed501cdcccc3d	{"real":1e+300,"small":0.1}
+test.three.Main	b9010100000000000000d501fdff7f7f	{"real":5e-324,"small":3.402823e+38}
+test.three.Main	b9010000000000000080d50101000000	{"real":-0.0,"small":1.4013e-45}
+test.three.Main	b901000000000000f87fd501000080ff	{"real":"NaN","small":"-Infinity"}
+test.three.Main	b90100008054346f9d41d5010000804b	{"real":123456789.125,"small":16777216.0}
+test.three.Main	b9019a9999999999b93fd501f9021550	{"real":0.1,"small":10000000000.0}
+test.three.Main	c101ffffffffffffffffca01020801d901ffffffffffffffffe001ffffffff0f	{"fixed":"-1","shared":{"value":1},"huge":"18446744073709551615","zig":-2147483648}
+test.two.Main	0800	{"id":0}
+test.two.Main	080512001a0c0102ffffffffffffffffff01250000000038fbffffffffffffffff014000	{"id":5,"name":"","zig":["-1","1","-9223372036854775808"],"ratio":0.0,"kind":"MINUS","flag":false}
+test.two.Main	08016b080110ffffffffffffffffff016c83010a016b840183010a008401	{"id":1,"pair":{"a":1,"b":-1},"item":[{"key":"k"},{"key":""}]}
+test.two.Main	080172090a01781204120212007a0d08ffffffffffffffffff0110027a04080210008d01ffffffff900101	{"id":1,"inners":{"x":{"next":{"next":{}}}},"kinds":{"2":"ZERO","-1":"TWO"},"other":4294967295,"js":"1"}
+test.two.Main	0801a00609	{"id":1,"[test.two.extra_int]":9}
+test.two.Main	0801b2060161b20600	{"id":1,"[test.two.extra_strings]":["a",""]}
+test.edition.Main	1800	{"needed":0}
+test.edition.Main	0802100018012001200220ac022a016c33180233180334343804	{"plain":2,"present":0,"needed":1,"wide":[1,2,300],"loose":"l","framed":{"needed":2,"framed":{"needed":3}},"closed":"SECOND"}
+test.edition.Main	180142070a016b120218045201ffa201020304	{"needed":1,"all":{"k":{"needed":4}},"b":"/w==","[test.edition.closed_ext]":["FIRST","SECOND"]}
