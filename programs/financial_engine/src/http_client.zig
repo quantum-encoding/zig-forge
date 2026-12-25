@@ -56,6 +56,7 @@ pub const HttpClient = struct {
         const uri = try std.Uri.parse(url);
 
         var req = try self.client.request(.POST, uri, .{
+            .redirect_behavior = .not_allowed,
             .extra_headers = headers,
         });
         defer req.deinit();
@@ -86,6 +87,7 @@ pub const HttpClient = struct {
         const uri = try std.Uri.parse(url);
 
         var req = try self.client.request(.GET, uri, .{
+            .redirect_behavior = .not_allowed,
             .extra_headers = headers,
         });
         defer req.deinit();
@@ -112,6 +114,7 @@ pub const HttpClient = struct {
         const uri = try std.Uri.parse(url);
 
         var req = try self.client.request(.DELETE, uri, .{
+            .redirect_behavior = .not_allowed,
             .extra_headers = headers,
         });
         defer req.deinit();
@@ -147,4 +150,32 @@ test "a damaged or truncated reply is an error, never a result" {
     try std.testing.expectError(error.Truncated, client.get(url, &.{}));
     try std.testing.expectError(error.IncompleteBody, client.get(url, &.{}));
     try std.testing.expectError(error.ChecksumMismatch, client.delete(url, &.{}));
+}
+
+/// Answer one request with an empty redirect and keep the connection open for `hold`.
+fn serveRedirect(listener: *std.Io.net.Server, io: std.Io, hold: std.Io.Duration) void {
+    const stream = listener.accept(io) catch return;
+    defer stream.close(io);
+    var in_buffer: [4096]u8 = undefined;
+    var reader = stream.reader(io, &in_buffer);
+    var writer = stream.writer(io, &.{});
+    while (true) if ((reader.interface.takeDelimiterInclusive('\n') catch return).len == 2) break;
+    writer.interface.writeAll("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n") catch return;
+    io.sleep(hold, .awake) catch {};
+}
+
+test "a redirect is refused at once, on a connection the server keeps open" {
+    const io = std.testing.io;
+    const address = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var listener = try address.listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    const thread = try std.Thread.spawn(.{}, serveRedirect, .{ &listener, io, std.Io.Duration.fromSeconds(3) });
+    defer thread.join();
+    var buf: [64]u8 = undefined;
+    const start = std.Io.Timestamp.now(io, .awake);
+    var client: HttpClient = .init(std.testing.allocator);
+    defer client.deinit();
+    const url = try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}/v2/orders", .{listener.socket.address.ip4.port});
+    try std.testing.expectError(error.TooManyHttpRedirects, client.get(url, &.{}));
+    try std.testing.expect(start.durationTo(std.Io.Timestamp.now(io, .awake)).nanoseconds < 2 * std.time.ns_per_s);
 }

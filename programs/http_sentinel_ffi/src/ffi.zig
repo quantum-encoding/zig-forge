@@ -516,6 +516,7 @@ fn runHttp(ctx: *ReqCtx) void {
     defer client.deinit();
 
     var req = client.request(ctx.method, ctx.uri, .{
+        .redirect_behavior = .not_allowed,
         .extra_headers = ctx.extra_headers,
     }) catch |err| return ctx.failStage(err, .connection_failed);
     defer req.deinit();
@@ -977,7 +978,7 @@ const sock = struct {
         }
     }
 
-    const ServerMode = enum { gzip_ok, plain_ok, hang, echo_404 };
+    const ServerMode = enum { gzip_ok, plain_ok, hang, echo_404, redirect };
 
     const Server = struct {
         listener: net.Server,
@@ -1031,6 +1032,11 @@ const sock = struct {
                 var hdr: [256]u8 = undefined;
                 const h = std.fmt.bufPrint(&hdr, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{body.len}) catch return;
                 writeAll(conn, &.{ h, &body });
+            },
+            .redirect => {
+                // The connection stays open for a next request.
+                writeAll(conn, &.{"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n"});
+                std.Io.sleep(io, .fromSeconds(3), .awake) catch {};
             },
             .echo_404 => {
                 writeAll(conn, &.{"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope"});
@@ -1190,6 +1196,21 @@ test "loopback: a non-responsive server trips the request timeout" {
         @as(c_int, @intFromEnum(HttpSentinelError.timeout)),
         result,
     );
+}
+
+test "loopback: a redirect is request_failed at once, on a connection the server keeps open" {
+    var srv: sock.Server = undefined;
+    try sock.start(&srv, .redirect);
+    defer sock.stop(&srv);
+    sock.setEnv("HTTP_SENTINEL_TIMEOUT_MS", "1500");
+    defer sock.setEnv("HTTP_SENTINEL_TIMEOUT_MS", null);
+
+    var url_buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrintSentinel(&url_buf, "http://127.0.0.1:{d}/", .{srv.port}, 0);
+    var response_body: [256]u8 = undefined;
+    var response: HttpResponse = undefined;
+    const result = http_sentinel_get(url.ptr, null, 0, &response_body, response_body.len, &response);
+    try std.testing.expectEqual(@as(c_int, @intFromEnum(HttpSentinelError.request_failed)), result);
 }
 
 /// FFI panic seal: convert any panic into an immediate abort() so it can never

@@ -103,6 +103,7 @@ pub const Client = struct {
 
         // Create HTTP request with WebSocket upgrade headers
         var req = self.http_client.request(.GET, uri, .{
+            .redirect_behavior = .not_allowed,
             .extra_headers = &[_]http.Header{
                 .{ .name = "Upgrade", .value = "websocket" },
                 .{ .name = "Connection", .value = "Upgrade" },
@@ -467,4 +468,32 @@ test "the client connects, sends a message and closes" {
     }
     try std.testing.expect(!failed);
     try std.testing.expectEqualStrings("hello", &got);
+}
+
+/// Answer one request with an empty redirect and keep the connection open for `hold`.
+fn serveRedirect(listener: *net.Server, io: Io, hold: Io.Duration) void {
+    const stream = listener.accept(io) catch return;
+    defer stream.close(io);
+    var in_buffer: [4096]u8 = undefined;
+    var reader = stream.reader(io, &in_buffer);
+    var writer = stream.writer(io, &.{});
+    while (true) if ((reader.interface.takeDelimiterInclusive('\n') catch return).len == 2) break;
+    writer.interface.writeAll("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n") catch return;
+    io.sleep(hold, .awake) catch {};
+}
+
+test "a redirect is refused at once, on a connection the server keeps open" {
+    const io = std.testing.io;
+    const address = try net.IpAddress.parseIp4("127.0.0.1", 0);
+    var listener = try address.listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    const thread = try std.Thread.spawn(.{}, serveRedirect, .{ &listener, io, Io.Duration.fromSeconds(3) });
+    defer thread.join();
+    var buf: [64]u8 = undefined;
+    const start = Io.Timestamp.now(io, .awake);
+    var client: Client = try .init(std.testing.allocator);
+    defer client.deinit();
+    const url = try std.fmt.bufPrint(&buf, "ws://127.0.0.1:{d}/x", .{listener.socket.address.ip4.port});
+    try std.testing.expectError(error.TooManyHttpRedirects, client.connect(url));
+    try std.testing.expect(start.durationTo(Io.Timestamp.now(io, .awake)).nanoseconds < 2 * std.time.ns_per_s);
 }

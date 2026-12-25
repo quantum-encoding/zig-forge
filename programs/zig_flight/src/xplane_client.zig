@@ -107,7 +107,7 @@ pub const XPlaneClient = struct {
 
         const uri = std.Uri.parse(url) catch return Error.ApiError;
 
-        var req = self.http_client.request(.GET, uri, .{}) catch
+        var req = self.http_client.request(.GET, uri, .{ .redirect_behavior = .not_allowed }) catch
             return Error.ConnectionFailed;
         defer req.deinit();
 
@@ -203,6 +203,7 @@ pub const XPlaneClient = struct {
         _ = std.base64.standard.Encoder.encode(&ws_key, &random_bytes);
 
         var req = self.http_client.request(.GET, uri, .{
+            .redirect_behavior = .not_allowed,
             .extra_headers = &[_]http.Header{
                 .{ .name = "Upgrade", .value = "websocket" },
                 .{ .name = "Connection", .value = "Upgrade" },
