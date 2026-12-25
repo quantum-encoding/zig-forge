@@ -156,26 +156,24 @@ fn nameMatches(pattern: []const u8, host: []const u8) bool {
     return dot != 0 and std.ascii.eqlIgnoreCase(pattern[1..], host[dot..]);
 }
 
-pub const Selection = struct { credential: *const Credential, matched_name: bool };
-
 pub const SelectError = error{ UnrecognizedName, HandshakeFailure };
 
 /// The first credential that answers for `host` with a scheme the client accepts; without
 /// one, the first acceptable credential at all, unless `strict`.
-pub fn select(list: []const Credential, host: ?[]const u8, schemes: U16List, strict: bool) SelectError!Selection {
+pub fn select(list: []const Credential, host: ?[]const u8, schemes: U16List, strict: bool) SelectError!*const Credential {
     var name_known = false;
     if (host) |h| {
         for (list) |*c| {
             if (!c.answersFor(h)) continue;
             name_known = true;
-            if (schemes.contains(@backingInt(c.key.scheme()))) return .{ .credential = c, .matched_name = true };
+            if (schemes.contains(@backingInt(c.key.scheme()))) return c;
         }
         if (strict and !name_known) return error.UnrecognizedName;
     }
     // A known name whose key the client cannot verify gets no other host's certificate.
     if (name_known) return error.HandshakeFailure;
     for (list) |*c| {
-        if (schemes.contains(@backingInt(c.key.scheme()))) return .{ .credential = c, .matched_name = false };
+        if (schemes.contains(@backingInt(c.key.scheme()))) return c;
     }
     return error.HandshakeFailure;
 }

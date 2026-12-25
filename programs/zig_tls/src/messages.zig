@@ -66,6 +66,7 @@ pub const AlertDescription = enum(u8) {
     internal_error = 80,
     user_canceled = 90,
     missing_extension = 109,
+    unsupported_extension = 110,
     unrecognized_name = 112,
     no_application_protocol = 120,
     _,
@@ -82,6 +83,7 @@ pub const Error = error{
     DecryptError,
     ProtocolVersion,
     MissingExtension,
+    UnsupportedExtension,
     UnrecognizedName,
     NoApplicationProtocol,
     InternalError,
@@ -99,6 +101,7 @@ pub fn alertFor(e: Error) AlertDescription {
         error.DecryptError => .decrypt_error,
         error.ProtocolVersion => .protocol_version,
         error.MissingExtension => .missing_extension,
+        error.UnsupportedExtension => .unsupported_extension,
         error.UnrecognizedName => .unrecognized_name,
         error.NoApplicationProtocol => .no_application_protocol,
         error.InternalError, error.OutOfMemory => .internal_error,
@@ -186,7 +189,7 @@ pub const ClientHello = struct {
         var seen: std.StaticBitSet(1 << 16) = .empty;
         var er = Reader.init(ch.extensions);
         while (try nextExtension(&er)) |e| {
-            if (seen.isSet(e.type)) return error.IllegalParameter;
+            if (seen.isSet(e.type)) return error.DecodeError;
             seen.set(e.type);
             // RFC 8446 section 4.2.11: pre_shared_key must be the last extension.
             if (ch.psk != null) return error.IllegalParameter;

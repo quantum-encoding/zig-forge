@@ -96,7 +96,7 @@ fn talk(server: *const Server, stream: std.Io.net.Stream) !void {
     defer conn.deinit();
     const s = tls.Stream(tls.system.Socket).init(&conn, &socket);
     s.handshake(.{ .clock = tls.system.clock, .at_ms = tls.system.clock.now() + 10_000 }) catch |e| {
-        if (conn.peerAlert()) |d| std.debug.print("peer alert {d}\n", .{@intFromEnum(d)});
+        if (conn.peerAlert()) |d| std.debug.print("peer alert {d}\n", .{@backingInt(d)});
         return e;
     };
     if (server.key_update) try conn.updateKeys(true);

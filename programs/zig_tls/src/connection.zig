@@ -27,7 +27,7 @@ pub const Options = struct {
 };
 
 /// Early data this server never accepts but must step over (RFC 8446 section 4.2.10).
-const max_skipped_early_data = 16 * 1024 + 256;
+const max_skipped_early_data = 16 * 1024;
 /// Records that cost work and carry nothing: empty data, KeyUpdates, ChangeCipherSpecs,
 /// user_canceled alerts. This many in a row is an attack, not a client.
 const max_idle_records = 32;

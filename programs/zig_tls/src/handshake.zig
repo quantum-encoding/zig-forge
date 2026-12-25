@@ -347,6 +347,8 @@ pub const Handshake = struct {
         const quic = hs.options.transport == .quic;
         // RFC 9001 section 8.4: QUIC forbids the middlebox compatibility mode.
         if (quic and ch.session_id.len != 0) return error.IllegalParameter;
+        // RFC 9001 section 8.2: over anything but QUIC this extension is an error.
+        if (!quic and ch.extension(m.ext.quic_transport_parameters) != null) return error.UnsupportedExtension;
 
         const suite = for (cfg.cipher_suites) |s| {
             if (ch.cipher_suites.contains(@backingInt(s))) break s;
@@ -498,7 +500,7 @@ pub const Handshake = struct {
         hs.resumed = offered != null;
         hs.client_takes_tickets = ch.offersPskDhe();
         // Without a PSK the certificate must be one the client can verify; find out first.
-        const chosen: ?cred.Selection = if (offered != null) null else try cred.select(
+        const chosen: ?*const cred.Credential = if (offered != null) null else try cred.select(
             hs.config.credentials,
             hs.serverName(),
             ch.signature_algorithms orelse return error.MissingExtension,
@@ -540,9 +542,9 @@ pub const Handshake = struct {
 
         // EncryptedExtensions .. Finished
         start = hs.out.items.len;
-        try hs.writeEncryptedExtensions(ch, if (chosen) |c| c.matched_name else false);
+        try hs.writeEncryptedExtensions(ch);
         hs.transcript.update(hs.out.items[start..]);
-        if (chosen) |c| try hs.writeCertificate(c.credential);
+        if (chosen) |c| try hs.writeCertificate(c);
         const fin_start = hs.out.items.len;
         th = hs.transcript.peek();
         const mac = ks.finishedMac(h, hs.server_hs.slice(), th.slice());
@@ -562,7 +564,7 @@ pub const Handshake = struct {
         hs.state = .client_finished;
     }
 
-    fn writeEncryptedExtensions(hs: *Handshake, ch: *const m.ClientHello, name_used: bool) Error!void {
+    fn writeEncryptedExtensions(hs: *Handshake, ch: *const m.ClientHello) Error!void {
         const w = hs.writer();
         try w.int(u8, @backingInt(m.HandshakeType.encrypted_extensions));
         const message = try w.open(u24);
@@ -588,7 +590,9 @@ pub const Handshake = struct {
             try w.close(u16, names);
             try w.close(u16, e);
         }
-        if (name_used) {
+        // RFC 6066 section 3: acknowledged when it had a say in the certificate, and never on
+        // resumption.
+        if (ch.server_name != null and !hs.resumed) {
             try w.int(u16, m.ext.server_name);
             try w.int(u16, 0);
         }
