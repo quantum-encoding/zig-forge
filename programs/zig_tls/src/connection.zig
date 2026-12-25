@@ -247,10 +247,10 @@ pub const Connection = struct {
             return error.UnexpectedMessage;
         }
         const inner = p.open(header, body) catch |e| {
-            if (e == error.BadRecordMac and c.skip_budget != 0 and p.seq == 0) return c.skipEarlyData(body.len);
+            if (e == error.BadRecordMac and c.skip_budget != 0) return c.skipEarlyData(body.len);
             return e;
         };
-        c.skip_budget = 0;
+        c.skip_budget = 0; // the first record under the new keys ends the early data
         return c.onContent(inner.kind, inner.data);
     }
 

@@ -372,6 +372,19 @@ test "early data is stepped over, within a bound, and never delivered" {
         // With the handshake done the tolerance is over.
         try expectError(error.BadRecordMac, tc.send(&conn, &junk));
     };
+    // It ends with the first record that decrypts, even in the middle of the Finished.
+    {
+        var conn = try tls.Connection.init(gpa, &r.config, .{});
+        defer conn.deinit();
+        var c = r.client();
+        try tc.send(&conn, try tc.plainRecord(c.a, 22, try c.hello(.{ .early_data = true })));
+        var out: tc.Records = .{ .bytes = try c.take(&conn) };
+        try c.onServerHello(out.next().?.body);
+        try tc.send(&conn, &junk);
+        const fin = try c.onFlight((try c.open(&out)).data);
+        try tc.send(&conn, try c.seal(.handshake, fin[0..10]));
+        try expectError(error.BadRecordMac, tc.send(&conn, &junk));
+    }
     // Without the early_data extension there is none to begin with.
     var conn = try tls.Connection.init(gpa, &r.config, .{});
     defer conn.deinit();

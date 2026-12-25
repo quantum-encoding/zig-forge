@@ -6,7 +6,7 @@
 //     socket on the same addr:port via SO_REUSEPORT. The kernel load-balances
 //     incoming connections across the workers — no shared accept lock, no
 //     thundering herd, linear scaling across cores.
-//   - Each worker runs one kqueue event loop over its listener + its
+//   - Each worker runs one event loop (kqueue, or epoll on Linux) over its listener + its
 //     connections. Non-blocking everything; each connection is a small state
 //     machine (read → parse → handle → write → keep-alive).
 //   - Per-worker Conn freelist: connection structs (with inline read/write
@@ -17,7 +17,9 @@ const std = @import("std");
 const posix = std.posix;
 const c = std.c;
 const http = @import("http.zig");
-const Reactor = @import("reactor.zig").Reactor;
+const reactor_mod = @import("reactor.zig");
+const Reactor = reactor_mod.Reactor;
+const tls = @import("zig_tls");
 
 pub const Config = struct {
     host: []const u8 = "0.0.0.0",
@@ -34,6 +36,9 @@ pub const Config = struct {
     /// accepts are drained and closed immediately instead of growing the pool
     /// unbounded. 0 → unlimited (the historical behavior).
     max_connections: usize = 0,
+    /// Serve HTTPS (TLS 1.3 only) with this configuration instead of plain
+    /// HTTP. It is shared by every worker and must outlive the server.
+    tls: ?*const tls.Config = null,
 };
 
 /// A request handler fills in `res`; the server serializes it onto the wire.
@@ -53,6 +58,10 @@ const Conn = struct {
     wlen: usize = 0,
     wsent: usize = 0,
     keep_alive: bool = true,
+    /// Present on a TLS listener. rbuf and wbuf then hold plaintext, and the
+    /// ciphertext lives in here.
+    tls: ?tls.Connection = null,
+    accepted_at: u64 = 0,
     /// Monotonic-clock nanoseconds of the last read activity; drives the idle
     /// sweep. Monotonic (never wall-clock) so a clock step can't defeat the
     /// slow-loris guard.
@@ -63,6 +72,22 @@ const Conn = struct {
     /// list of in-use connections so the idle sweep can walk them in O(live).
     next_live: ?*Conn = null,
     prev_live: ?*Conn = null,
+
+    /// Part of a response still waits for the socket.
+    fn flushing(self: *const Conn) bool {
+        if (self.wsent < self.wlen) return true;
+        return if (self.tls) |*t| t.pendingOutput().len != 0 else false;
+    }
+
+    /// Move decrypted bytes into the request buffer.
+    fn takePlaintext(self: *Conn) !void {
+        const t = if (self.tls) |*t| t else return;
+        while (self.rlen < self.rbuf.len) {
+            const n = try t.read(self.rbuf[self.rlen..]);
+            if (n == 0) return;
+            self.rlen += n;
+        }
+    }
 };
 
 const ConnPool = struct {
@@ -145,7 +170,7 @@ fn workerMain(server: *Server) void {
     reactor.addRead(lfd, LISTENER_UDATA) catch return;
 
     var pool = ConnPool{ .allocator = std.heap.c_allocator, .max = server.config.max_connections };
-    var events: [EVENTS_CAP]c.Kevent = undefined;
+    var events: [EVENTS_CAP]reactor_mod.RawEvent = undefined;
 
     const idle_ns: u64 = @as(u64, server.config.idle_timeout_ms) * std.time.ns_per_ms;
     // With the sweep enabled, cap the poll timeout so an all-idle worker still
@@ -160,7 +185,7 @@ fn workerMain(server: *Server) void {
         while (idx < n) : (idx += 1) {
             const ev = Reactor.decode(events[idx]);
             if (ev.udata == LISTENER_UDATA) {
-                acceptAll(lfd, &reactor, &pool);
+                acceptAll(lfd, &reactor, &pool, server.config.tls);
                 continue;
             }
             const conn: *Conn = @ptrFromInt(ev.udata);
@@ -197,12 +222,15 @@ fn sweepIdle(pool: *ConnPool, reactor: *Reactor, idle_ns: u64, now: u64) void {
     var it = pool.live_head;
     while (it) |conn| {
         const next = conn.next_live; // capture before closeConn unlinks it
-        if (now -| conn.last_active >= idle_ns) closeConn(conn, reactor, pool);
+        // A TLS handshake gets one idle period in all: progress does not extend it, or a
+        // client could hold a connection open by sending a byte now and then.
+        const since = if (conn.tls) |*t| (if (t.isHandshakeComplete()) conn.last_active else conn.accepted_at) else conn.last_active;
+        if (now -| since >= idle_ns) closeConn(conn, reactor, pool);
         it = next;
     }
 }
 
-fn acceptAll(lfd: posix.socket_t, reactor: *Reactor, pool: *ConnPool) void {
+fn acceptAll(lfd: posix.socket_t, reactor: *Reactor, pool: *ConnPool, tls_config: ?*const tls.Config) void {
     while (true) {
         const cfd_raw = c.accept(lfd, null, null);
         if (cfd_raw < 0) {
@@ -214,6 +242,7 @@ fn acceptAll(lfd: posix.socket_t, reactor: *Reactor, pool: *ConnPool) void {
         const cfd: posix.socket_t = @intCast(cfd_raw);
         setNonblock(cfd);
         setNoDelay(cfd);
+        setNoSigpipe(cfd);
         const conn = pool.acquire() catch {
             _ = c.close(cfd);
             continue;
@@ -225,15 +254,22 @@ fn acceptAll(lfd: posix.socket_t, reactor: *Reactor, pool: *ConnPool) void {
         conn.keep_alive = true;
         conn.next_free = null;
         conn.last_active = monotonicNs();
-        reactor.addRead(cfd, @intFromPtr(conn)) catch {
+        conn.accepted_at = conn.last_active;
+        conn.tls = if (tls_config) |config| tls.Connection.init(pool.allocator, config, .{}) catch {
+            conn.tls = null;
             _ = c.close(cfd);
             pool.release(conn);
+            continue;
+        } else null;
+        reactor.addRead(cfd, @intFromPtr(conn)) catch {
+            closeFd(conn, pool);
             continue;
         };
     }
 }
 
 fn onReadable(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler) void {
+    if (conn.tls != null) return onReadableTls(conn, reactor, pool, handler);
     // Drain the socket into the read buffer.
     while (true) {
         if (conn.rlen == conn.rbuf.len) break; // buffer full — process what we have
@@ -253,9 +289,56 @@ fn onReadable(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler)
     processAndRespond(conn, reactor, pool, handler);
 }
 
+/// The TLS form of `onReadable`: socket → TLS record buffer → rbuf.
+fn onReadableTls(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler) void {
+    const t = &conn.tls.?;
+    while (true) {
+        conn.takePlaintext() catch return abortTls(conn, reactor, pool);
+        const buf = t.recvBuffer();
+        if (buf.len == 0) break; // rbuf is full, or the client has closed
+        const r = c.read(conn.fd, buf.ptr, buf.len);
+        if (r < 0) {
+            switch (lastErrno()) {
+                .AGAIN => break,
+                .INTR => continue,
+                else => return closeConn(conn, reactor, pool),
+            }
+        }
+        if (r == 0) return closeConn(conn, reactor, pool);
+        conn.last_active = monotonicNs();
+        t.received(@intCast(r)) catch return abortTls(conn, reactor, pool);
+    }
+    // Handshake messages, tickets and key updates go out before any response.
+    switch (flush(conn, reactor)) {
+        .blocked => return, // onWritable carries on
+        .closed => return closeConn(conn, reactor, pool),
+        .done => {},
+    }
+    processAndRespond(conn, reactor, pool, handler);
+}
+
+/// The TLS connection failed: send its alert if the socket takes it, and close.
+fn abortTls(conn: *Conn, reactor: *Reactor, pool: *ConnPool) void {
+    const out = conn.tls.?.pendingOutput();
+    if (out.len != 0) _ = sendBytes(conn.fd, out);
+    closeConn(conn, reactor, pool);
+}
+
+/// The response is out and the connection ends here. TLS says so first, so the
+/// client can tell the end from a cut.
+fn finish(conn: *Conn, reactor: *Reactor, pool: *ConnPool) void {
+    if (conn.tls) |*t| {
+        t.close(); // does nothing the second time
+        if (flush(conn, reactor) == .blocked) return; // onWritable comes back here
+    }
+    closeConn(conn, reactor, pool);
+}
+
 fn processAndRespond(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler) void {
-    while (conn.rlen > 0) {
-        if (conn.wsent < conn.wlen) return; // a response is still flushing
+    while (true) {
+        if (conn.flushing()) return;
+        conn.takePlaintext() catch return abortTls(conn, reactor, pool);
+        if (conn.rlen == 0) break;
 
         switch (http.parse(conn.rbuf[0..conn.rlen])) {
             .incomplete => {
@@ -264,14 +347,14 @@ fn processAndRespond(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: H
                 // Answer 431 and close instead of busy-spinning on a
                 // level-triggered readable socket that never drains.
                 if (conn.rlen == conn.rbuf.len) return respondError(conn, reactor, pool, 431);
-                return; // genuinely need more bytes
+                break; // genuinely need more bytes
             },
             .invalid => return respondError(conn, reactor, pool, 400),
             .ok => |req| {
                 // A declared body that cannot fit the fixed buffer can never be
                 // fully read → reject with 413 rather than parking the conn.
                 if (req.total_len > conn.rbuf.len) return respondError(conn, reactor, pool, 413);
-                if (req.total_len > conn.rlen) return; // body still arriving
+                if (req.total_len > conn.rlen) break; // body still arriving
 
                 var res = http.Response{};
                 handler(&req, &res);
@@ -294,13 +377,15 @@ fn processAndRespond(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: H
                     .blocked => return, // resume in onWritable
                     .closed => return closeConn(conn, reactor, pool),
                     .done => {
-                        if (!conn.keep_alive) return closeConn(conn, reactor, pool);
+                        if (!conn.keep_alive) return finish(conn, reactor, pool);
                         // keep-alive: loop to handle any pipelined request.
                     },
                 }
             },
         }
     }
+    // Everything the client sent before its close_notify has been answered.
+    if (conn.tls) |*t| if (t.peerClosed()) finish(conn, reactor, pool);
 }
 
 /// Emit a minimal error response (empty body, `Connection: close`) and tear the
@@ -320,16 +405,22 @@ fn respondError(conn: *Conn, reactor: *Reactor, pool: *ConnPool, status: u16) vo
 
     switch (flush(conn, reactor)) {
         .blocked => return, // onWritable closes once the head flushes (keep_alive=false)
-        else => return closeConn(conn, reactor, pool),
+        .closed => return closeConn(conn, reactor, pool),
+        .done => return finish(conn, reactor, pool),
     }
 }
 
 const FlushResult = enum { done, blocked, closed };
 
 fn flush(conn: *Conn, reactor: *Reactor) FlushResult {
-    while (conn.wsent < conn.wlen) {
-        const want = conn.wlen - conn.wsent;
-        const w = c.write(conn.fd, conn.wbuf[conn.wsent..conn.wlen].ptr, want);
+    while (conn.flushing()) {
+        const out = if (conn.tls) |*t| blk: {
+            // Encrypt the next part of the response once the last is out.
+            if (t.pendingOutput().len == 0)
+                conn.wsent += t.write(conn.wbuf[conn.wsent..conn.wlen]) catch return .closed;
+            break :blk t.pendingOutput();
+        } else conn.wbuf[conn.wsent..conn.wlen];
+        const w = sendBytes(conn.fd, out);
         if (w < 0) {
             switch (lastErrno()) {
                 .AGAIN => {
@@ -341,9 +432,16 @@ fn flush(conn: *Conn, reactor: *Reactor) FlushResult {
             }
         }
         if (w == 0) return .closed;
-        conn.wsent += @intCast(w);
+        if (conn.tls) |*t| t.outputSent(@intCast(w)) else conn.wsent += @intCast(w);
     }
     return .done;
+}
+
+/// write(2) that reports a client gone as EPIPE instead of killing the process
+/// with SIGPIPE. (Apple sockets get SO_NOSIGPIPE in `setNoSigpipe`.)
+fn sendBytes(fd: posix.socket_t, bytes: []const u8) isize {
+    const flags = if (@hasDecl(c.MSG, "NOSIGNAL")) c.MSG.NOSIGNAL else 0;
+    return c.send(fd, bytes.ptr, bytes.len, flags);
 }
 
 fn onWritable(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler) void {
@@ -351,7 +449,8 @@ fn onWritable(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler)
         .blocked => return,
         .closed => return closeConn(conn, reactor, pool),
         .done => {
-            if (!conn.keep_alive) return closeConn(conn, reactor, pool);
+            reactor.disableWrite(conn.fd, @intFromPtr(conn)) catch return closeConn(conn, reactor, pool);
+            if (!conn.keep_alive) return finish(conn, reactor, pool);
             processAndRespond(conn, reactor, pool, handler);
         },
     }
@@ -359,6 +458,12 @@ fn onWritable(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler)
 
 fn closeConn(conn: *Conn, reactor: *Reactor, pool: *ConnPool) void {
     reactor.del(conn.fd);
+    closeFd(conn, pool);
+}
+
+fn closeFd(conn: *Conn, pool: *ConnPool) void {
+    if (conn.tls) |*t| t.deinit(); // wipes its keys
+    conn.tls = null;
     _ = c.close(conn.fd);
     conn.fd = -1;
     pool.release(conn);
@@ -366,7 +471,7 @@ fn closeConn(conn: *Conn, reactor: *Reactor, pool: *ConnPool) void {
 
 /// Read the C library errno for the most recent failed syscall.
 fn lastErrno() c.E {
-    return @enumFromInt(c._errno().*);
+    return @fromBackingInt(@intCast(c._errno().*));
 }
 
 // ── socket setup ─────────────────────────────────────────────────────
@@ -412,16 +517,20 @@ fn parseIpv4(host: []const u8) u32 {
 }
 
 fn setNonblock(fd: posix.socket_t) void {
-    // macOS: O_NONBLOCK = 0x0004. Preserve existing flags.
     const flags = c.fcntl(fd, c.F.GETFL, @as(c_int, 0));
     if (flags < 0) return;
-    _ = c.fcntl(fd, c.F.SETFL, flags | @as(c_int, 0x0004));
+    _ = c.fcntl(fd, c.F.SETFL, flags | @as(c_int, @bitCast(posix.O{ .NONBLOCK = true })));
 }
 
 fn setNoDelay(fd: posix.socket_t) void {
     const one = std.mem.toBytes(@as(c_int, 1));
     // TCP_NODELAY = 1, IPPROTO_TCP = 6 — disable Nagle for low-latency replies.
     posix.setsockopt(fd, posix.IPPROTO.TCP, 1, &one) catch {};
+}
+
+fn setNoSigpipe(fd: posix.socket_t) void {
+    if (!@hasDecl(posix.SO, "NOSIGPIPE")) return;
+    posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.NOSIGPIPE, &std.mem.toBytes(@as(c_int, 1))) catch {};
 }
 
 // ── Tests ────────────────────────────────────────────────────────────
@@ -576,4 +685,82 @@ test "loopback integration: 200 + keep-alive, pipelined follow-up, 431 on oversi
     writeAll(fd2, &pad);
     const n3 = readResponse(fd2, &buf);
     try testing.expect(std.mem.indexOf(u8, buf[0..n3], "431") != null);
+}
+
+const test_keys = @import("zig_tls_test_keys");
+
+/// Zig's own TLS client over a blocking socket.
+const HttpsClient = struct {
+    fd: posix.socket_t,
+    reader: std.Io.net.Stream.Reader,
+    writer: std.Io.net.Stream.Writer,
+    client: std.crypto.tls.Client,
+    bufs: [4][std.crypto.tls.Client.min_buffer_len]u8,
+
+    fn init(self: *HttpsClient, port: u16) !void {
+        self.fd = try connectWithRetry(port);
+        const stream: std.Io.net.Stream = .{ .socket = .{ .handle = self.fd, .address = .{ .ip4 = .loopback(port) } } };
+        self.reader = stream.reader(testing.io, &self.bufs[0]);
+        self.writer = stream.writer(testing.io, &self.bufs[1]);
+        var entropy: [std.crypto.tls.Client.Options.entropy_len]u8 = undefined;
+        tls.system.entropy.fill(&entropy);
+        self.client = try .init(&self.reader.interface, &self.writer.interface, .{
+            .host = .{ .explicit = "ec.example.test" },
+            .ca = .self_signed,
+            .write_buffer = &self.bufs[2],
+            .read_buffer = &self.bufs[3],
+            .entropy = &entropy,
+            .realtime_now = .{ .nanoseconds = 1_800_000_000 * std.time.ns_per_s },
+        });
+    }
+
+    fn send(self: *HttpsClient, bytes: []const u8) !void {
+        try self.client.writer.writeAll(bytes);
+        try self.client.writer.flush();
+        try self.writer.interface.flush();
+    }
+
+    /// Read a head and a body of `body` bytes; returns both.
+    fn receive(self: *HttpsClient, out: []u8, body: usize) ![]u8 {
+        var n: usize = 0;
+        while (!std.mem.endsWith(u8, out[0..n], "\r\n\r\n")) : (n += 1) out[n] = try self.client.reader.takeByte();
+        try self.client.reader.readSliceAll(out[n..][0..body]);
+        return out[0 .. n + body];
+    }
+};
+
+test "HTTPS: verified handshake, keep-alive, pipelining, close_notify, and plain HTTP refused" {
+    const gpa = testing.allocator;
+    var cred = try tls.Credential.fromPem(gpa, test_keys.p256_cert, test_keys.p256_pkcs8);
+    defer cred.deinit(gpa);
+    const config: tls.Config = .{ .entropy = tls.system.entropy, .credentials = @as(*const [1]tls.Credential, &cred) };
+    const port = try getFreePort();
+    var server = Server.init(.{ .host = "127.0.0.1", .port = port, .workers = 1, .idle_timeout_ms = 0, .tls = &config }, testHandler);
+    const th = try std.Thread.spawn(.{}, Server.run, .{&server});
+    defer {
+        server.stop();
+        th.join();
+    }
+
+    const https = try gpa.create(HttpsClient);
+    defer gpa.destroy(https);
+    try https.init(port);
+    defer _ = c.close(https.fd);
+    var buf: [2048]u8 = undefined;
+    for (0..3) |_| {
+        try https.send("GET /ok HTTP/1.1\r\nHost: x\r\n\r\n");
+        const res = try https.receive(&buf, 5);
+        try testing.expect(std.mem.startsWith(u8, res, "HTTP/1.1 200 OK") and std.mem.endsWith(u8, res, "hello"));
+    }
+    try https.send("GET /ok HTTP/1.1\r\nHost: x\r\n\r\nGET /ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    _ = try https.receive(&buf, 5);
+    try testing.expect(std.mem.indexOf(u8, try https.receive(&buf, 5), "close") != null);
+    // The client reports a clean end only for a close_notify, never for a bare FIN.
+    try testing.expectError(error.EndOfStream, https.client.reader.takeByte());
+
+    const plain = try connectWithRetry(port);
+    defer _ = c.close(plain);
+    writeAll(plain, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n");
+    const n = c.read(plain, &buf, buf.len);
+    try testing.expectEqualSlices(u8, &.{ 21, 3, 3, 0, 2, 2, 10 }, buf[0..@intCast(n)]); // unexpected_message
 }

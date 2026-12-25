@@ -49,6 +49,7 @@ test "ClientHello: what is refused, and how" {
         .{ .{ .versions = &.{ 2, 0x03, 0x03 } }, error.ProtocolVersion },
         .{ .{ .versions = &.{ 3, 0x03, 0x04, 0x03 } }, error.DecodeError },
         .{ .{ .versions = &.{0} }, error.DecodeError },
+        .{ .{ .versions = &.{ 2, 0x03, 0x04, 0 } }, error.DecodeError }, // a byte after the list
         // 4.1.2: exactly the null compression method.
         .{ .{ .compression = &.{ 0, 1 } }, error.IllegalParameter },
         .{ .{ .compression = &.{1} }, error.IllegalParameter },
@@ -68,6 +69,8 @@ test "ClientHello: what is refused, and how" {
         // RFC 7748 section 6.1: a share that forces an all-zero secret.
         .{ .{ .shares = null, .extra = &.{.{ .type = 51, .data = &([_]u8{ 0, 36, 0, 0x1d, 0, 32 } ++ @as([32]u8, @splat(0))) }} }, error.IllegalParameter },
         .{ .{ .shares = null, .extra = &.{.{ .type = 51, .data = &.{ 0, 6, 0, 0x1d, 0, 2, 9, 9 } }} }, error.IllegalParameter },
+        // X25519's 32 bytes and one more.
+        .{ .{ .shares = null, .extra = &.{.{ .type = 51, .data = &([_]u8{ 0, 37, 0, 0x1d, 0, 33 } ++ @as([33]u8, @splat(9))) }} }, error.IllegalParameter },
         // A P-256 point off the curve.
         .{ .{ .shares = null, .extra = &.{.{ .type = 51, .data = &([_]u8{ 0, 69, 0, 0x17, 0, 65, 4 } ++ @as([64]u8, @splat(5))) }} }, error.IllegalParameter },
         .{ .{ .extra = &.{ .{ .type = 99, .data = "" }, .{ .type = 99, .data = "" } } }, error.DecodeError },
@@ -119,6 +122,28 @@ test "QUIC mode follows RFC 9001 section 8" {
     try refuse(&s, quic, .{ .extra = &.{theirs} }, error.NoApplicationProtocol);
     try refuse(&s, quic, .{ .alpn = &.{"h2"}, .extra = &.{theirs} }, error.NoApplicationProtocol);
     try refuse(&s, quic, .{ .alpn = &.{"h3"}, .extra = &.{theirs}, .session_id = "x" }, error.IllegalParameter);
+    // Fails after the client's parameters were queued as an event: that event must go too.
+    try refuse(&s, quic, .{ .alpn = &.{"h3"}, .extra = &.{theirs}, .schemes = null }, error.MissingExtension);
+}
+
+test "EncryptedExtensions holds nothing the client did not offer" {
+    var s: Server = undefined;
+    try s.init();
+    defer s.deinit();
+    for ([_]bool{ true, false }) |offered| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        var c: tc.Client = .{ .a = arena.allocator() };
+        var hs = tls.Handshake.init(std.testing.allocator, &s.config, .{ .encrypted_extensions = &.{.{ .type = 28, .data = "\x40\x01" }} });
+        defer hs.deinit();
+        try hs.feed(.initial, try c.hello(.{ .extra = if (offered) &.{.{ .type = 28, .data = "\x40\x01" }} else &.{} }));
+        _ = hs.nextEvent();
+        _ = hs.nextEvent();
+        _ = hs.nextEvent();
+        const flight = hs.nextEvent().?.write.bytes;
+        const want: []const u8 = if (offered) &.{ 8, 0, 0, 8, 0, 6, 0, 28, 0, 2, 0x40, 1 } else &.{ 8, 0, 0, 2, 0, 0 };
+        try std.testing.expectEqualSlices(u8, want, flight[0..want.len]);
+    }
 }
 
 /// A retry forced by offering no share, then a second hello that may differ.
