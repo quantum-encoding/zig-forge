@@ -1,0 +1,1155 @@
+=== default goal 0
+printf 'a: b ; @echo $@ from $^\nb: ; @echo $@\nc: ; @echo never\n' > Makefile
+make
+--- stdout
+b
+a from b
+=== makefile names 0
+echo 'all: ; @echo Makefile' > Makefile; make
+echo 'all: ; @echo GNUmakefile' > GNUmakefile; make
+echo 'all: ; @echo other' | make -f -
+--- stdout
+Makefile
+GNUmakefile
+other
+=== no makefile 2
+make; make foo; make -f none
+--- stdout
+make: *** No targets specified and no makefile found.  Stop.
+make: *** No rule to make target 'foo'.  Stop.
+make: none: No such file or directory
+make: *** No rule to make target 'none'.  Stop.
+=== assignment flavours 0
+cat > Makefile <<'X'
+a = $(b)
+c := $(b)
+b = 1
+d ::= [$(b)]
+e :::= $$x$(b)
+b = 2
+f ?= new
+a ?= not
+g = x
+g += y
+h := $(b)
+h += $(b)
+b = 3
+i != echo one; echo two
+all: ; @echo '$(a)|$(c)|$(d)|$(e)|$(f)|$(g)|$(h)|$(i)'
+X
+make; make b=9; b=7 make; b=7 make -e
+--- stdout
+3||[1]|$x1|new|x y|2 2|one two
+9|9|[9]|$x9|new|x y|9 9|one two
+3|7|[1]|$x1|new|x y|2 2|one two
+7|7|[7]|$x7|new|x y|7 7|one two
+=== define 0
+cat > Makefile <<'X'
+define two
+@echo one $(1)
+@echo 'two  $(1)'
+endef
+define e =
+endef
+define app +=
+x
+endef
+define app +=
+y
+endef
+define nest
+define in
+z
+endef
+endef
+$(eval $(nest))
+all: ; $(call two,A)
+	@echo '$(e)' '$(in)' '$(words $(app))'
+X
+make
+--- stdout
+one A
+two  A
+ z 2
+=== conditionals 0
+cat > Makefile <<'X'
+x = 1
+ifeq ($(x),1)
+r += eq
+else
+r += ne
+endif
+ifneq '$(x)' "2"
+  ifdef x
+    r += def
+  else ifdef y
+    r += y
+  endif
+else
+r += no
+endif
+ifndef y
+r += undef
+endif
+ifeq ($(y),2)
+r += 2
+else ifeq ($(x),1)
+r += elseif
+else
+r += last
+endif
+all: ; @echo $(r)
+X
+make; make x=2; make y=2; make x=
+--- stdout
+eq def undef elseif
+ne no undef last
+eq def 2
+ne undef last
+=== conditional errors 2
+printf 'ifdef x\n' > a; printf 'endif\n' > b; printf 'else\n' > c; printf 'ifeq (a\nendif\n' > d; printf 'ifdef a\nelse\nelse\nendif\n' > e; printf 'ifdef a b\nendif\n' > f
+for f in a b c d e f; do make -f $f; done
+--- stdout
+a:2: *** missing 'endif'.  Stop.
+b:1: *** extraneous 'endif'.  Stop.
+c:1: *** extraneous 'else'.  Stop.
+d:1: *** invalid syntax in conditional.  Stop.
+e:3: *** only one 'else' per conditional.  Stop.
+f:1: *** invalid syntax in conditional.  Stop.
+=== text functions 0
+cat > Makefile <<'X'
+s := a.c b.c  c.h	d
+$(info [$(subst a,A,aba)] [$(patsubst %.c,%.o,$(s))] [$(s:.c=.o)] [$(s:%.h=x%)] [$(strip  a  b )])
+$(info [$(findstring b,abc)] [$(findstring z,abc)] [$(filter %.c d,$(s))] [$(filter-out %.c,$(s))])
+$(info [$(sort c b a b)] [$(word 2,$(s))] [$(word 9,$(s))] [$(wordlist 2,3,$(s))] [$(words $(s))] [$(firstword $(s))] [$(lastword $(s))])
+$(info [$(patsubst a\%b,x,a%b)] [$(filter a%b%,a1b%)] [$(subst ,x,ab)] [$(patsubst %,<%>,a b)])
+all: ;@:
+X
+make
+--- stdout
+[AbA] [a.o b.o c.h d] [a.o b.o c.h d] [a.c b.c xc d] [a b]
+[b] [] [a.c b.c d] [c.h d]
+[a b c] [b.c] [] [b.c  c.h] [4] [a.c] [d]
+[x] [a1b%] [abx] [<a> <b>]
+=== file name functions 0
+cat > Makefile <<'X'
+f := src/a.c b.o /x/y. .hid d/ e/.f ../g.h/i
+$(info [$(dir $f)] [$(notdir $f)])
+$(info [$(suffix $f)] [$(basename $f)])
+$(info [$(addsuffix .x,$f)] [$(addprefix p/,$f)] [$(join a b c,1 2)] [$(join a,1 2 3)])
+$(info [$(wildcard *.c)] [$(wildcard zz)] [$(wildcard [ab].c d/?)] [$(notdir $(realpath a.c nope d/..//b.c))])
+$(info [$(patsubst $(CURDIR)/%,%,$(abspath a//b/../c ./d))] [$(abspath /../a/./b/..)])
+all: ;@:
+X
+mkdir d; touch b.c a.c d/x d/y; make
+--- stdout
+[src/ ./ /x/ ./ d/ e/ ../g.h/] [a.c b.o y. .hid  .f i]
+[.c .o . .hid .f] [src/a b /x/y  d/ e/ ../g.h/i]
+[src/a.c.x b.o.x /x/y..x .hid.x d/.x e/.f.x ../g.h/i.x] [p/src/a.c p/b.o p//x/y. p/.hid p/d/ p/e/.f p/../g.h/i] [a1 b2 c] [a1 2 3]
+[a.c b.c] [] [a.c b.c d/x d/y] [a.c b.c]
+[a/c d] [/a]
+=== logic functions 0
+cat > Makefile <<'X'
+e :=
+$(info [$(if x,yes,no)] [$(if  ,yes,no)] [$(if $e,yes)] [$(or $e,,b,$(error not evaluated))] [$(and a,b)] [$(and a,,$(error no))])
+$(info [$(intcmp 1,2,lt,eq,gt)] [$(intcmp 2,2,lt,eq,gt)] [$(intcmp 3,2,lt,eq,gt)] [$(intcmp 5,5)] [$(intcmp 5,6)] [$(intcmp -10,9,a,b)] [$(intcmp 00099999999999999999999999,99999999999999999999999,l,e,g)])
+all: ;@:
+X
+make
+--- stdout
+[yes] [no] [] [b] [b] []
+[lt] [eq] [gt] [5] [] [a] [e]
+=== foreach call let 0
+cat > Makefile <<'X'
+rev = $2 $1
+map = $(foreach a,$2,$(call $1,$a))
+up = <$1>
+$(info [$(foreach x,a b c,$x$x)] [$(call rev,a,b)] [$(call map,up,1 2)] [$(call none,1)])
+$(info [$(let a b,1 2 3,$b-$a)] [$(let a,,x$ay)] [$(call subst,a,b,aca)])
+n := 1 2 3 4 5
+fact = $(if $(filter 0,$1),x,$(call fact,$(words $(wordlist 2,$1,$(n)))) x)
+$(info $(words $(call fact,5)))
+deep = $0:$1:$(call other,$1$1):$2
+other = $0:$1:$2
+$(info $(call deep,a,b,c))
+all: ;@:
+X
+make
+--- stdout
+[aa bb cc] [b a] [<1> <2>] []
+[2 3-1] [xy] [bcb]
+6
+deep:a:other:aa::b
+=== value origin flavor 0
+cat > Makefile <<'X'
+r = $(s)
+s := 1
+$(info [$(value r)] [$(origin r) $(origin none) $(origin CC) $(origin HOME) $(origin c) $(origin @)] [$(flavor r) $(flavor s) $(flavor none)])
+override o = x
+$(info $(origin o) $(o))
+all: ;@:
+X
+make c=1 o=y
+--- stdout
+[$(s)] [file undefined default environment command line undefined] [recursive simple undefined]
+override x
+=== eval 0
+cat > Makefile <<'X'
+define rule
+$(1): $(1).in
+	@echo making $$@ from $$< $(1)
+endef
+$(foreach t,a b,$(eval $(call rule,$t)))
+%.in: ; @echo in $@
+$(eval x := 5)
+$(info $(x))
+.DEFAULT_GOAL := b
+X
+make; make a
+--- stdout
+5
+in b.in
+making b from b.in b
+5
+in a.in
+making a from a.in a
+=== shell function 0
+cat > Makefile <<'X'
+a := $(shell printf 'a\nb\n\n\n')
+$(info [$(a)] $(.SHELLSTATUS))
+b := $(shell exit 3)
+$(info [$(b)] $(.SHELLSTATUS))
+export E = exported
+$(info [$(shell echo $$E)])
+all: ;@:
+X
+make
+--- stdout
+[a b] 0
+[] 3
+[exported]
+=== file function 0
+cat > Makefile <<'X'
+$(file >f,one)$(file >>f,two)
+$(info [$(file <f)] [$(file <none)])
+$(file >g)
+all: ; @cat f; wc -c < g | tr -d ' '
+X
+make
+--- stdout
+[one
+two] []
+one
+two
+0
+=== error warning info 2
+printf '$(info i)\n$(warning w)\nall:; @echo $(warning in recipe)x\n\t@echo no $(error stop here)\n' > Makefile
+make; echo $?; printf '\n$(error at once)' > Makefile; make
+--- stdout
+i
+Makefile:2: w
+Makefile:3: in recipe
+Makefile:4: *** stop here.  Stop.
+2
+Makefile:2: *** at once.  Stop.
+=== wrong arguments 2
+for x in '$(word 0,a)' '$(word x,a)' '$(wordlist 0,1,a)' '$(wordlist 1,x,a)' '$(subst a)' '$(foreach a,b)' '$(intcmp a,b)' '$(word ,a)' '$(info' '${x' '$(wordlist 1,-1,a)' '$(file a)'; do
+echo "x := $x
+all:;@:" > Makefile; make; done
+--- stdout
+Makefile:1: *** first argument to 'word' function must be greater than 0.  Stop.
+Makefile:1: *** invalid first argument to 'word' function: 'x'.  Stop.
+Makefile:1: *** invalid first argument to 'wordlist' function: '0'.  Stop.
+Makefile:1: *** invalid second argument to 'wordlist' function: 'x'.  Stop.
+Makefile:1: *** insufficient number of arguments (1) to function 'subst'.  Stop.
+Makefile:1: *** insufficient number of arguments (2) to function 'foreach'.  Stop.
+Makefile:1: *** non-numeric first argument to 'intcmp' function: 'a'.  Stop.
+Makefile:1: *** invalid first argument to 'word' function: empty value.  Stop.
+Makefile:1: *** unterminated call to function 'info': missing ')'.  Stop.
+Makefile:1: *** unterminated variable reference.  Stop.
+Makefile:1: *** invalid second argument to 'wordlist' function: '-1'.  Stop.
+Makefile:1: *** file: invalid file operation: a.  Stop.
+=== recursive variable 2
+printf 'a = $(b)\nb = $(a)\nall: ; echo $(a)\n' > Makefile; make; printf 'a = $(a) x\n$(info $(a))\n' > Makefile; make
+--- stdout
+Makefile:1: *** Recursive variable 'a' references itself (eventually).  Stop.
+Makefile:1: *** Recursive variable 'a' references itself (eventually).  Stop.
+=== automatic variables 0
+cat > Makefile <<'X'
+d/x.o: a b a d/c | o1 o2 a
+	@echo '$@ $< $^ | $+ | $| | $? | $(@D) $(@F) $(<D) $(<F) $(^D) $(^F) $(+F) $(?F)'
+%.q: %.p a ; @echo '$@ $< $* $^ $(*D) $(*F)'
+a b d/c o1 o2 s/y.p: ;
+X
+make; make s/y.q
+--- stdout
+d/x.o a a b d/c | a b a d/c | o1 o2 | a b d/c | d x.o . a . . d a b c a b a c a b c
+s/y.q s/y.p s/y s/y.p a s y
+=== out of date 0
+cat > Makefile <<'X'
+t: a b ; @echo $?; touch t
+u: a | b ; @echo u $?
+X
+touch -t 202001010000 a b; touch -t 202001010001 t u; make; make u; touch -t 202001010002 b; make u; make; make
+--- stdout
+make: 't' is up to date.
+make: 'u' is up to date.
+make: 'u' is up to date.
+b
+make: 't' is up to date.
+=== order-only 0
+printf 'x: | dir ; @echo x; touch x\ndir: ; mkdir dir\ny: a | a ; @echo "$^ $|"\na:;\n' > Makefile; make; touch dir; make; make y
+--- stdout
+mkdir dir
+x
+make: 'x' is up to date.
+a 
+=== phony 0
+printf '.PHONY: clean\nclean: ; @echo cleaning\nx: clean ; @echo x\n' > Makefile; touch clean x; make clean; make x
+--- stdout
+cleaning
+cleaning
+x
+=== force and empty 0
+printf 'a: FORCE ; @echo a\nFORCE:\nb: c ; @echo b\nc: ;\n' > Makefile; touch a b; make a b; make c
+--- stdout
+a
+b
+make: 'c' is up to date.
+=== pattern rules 0
+cat > Makefile <<'X'
+all: a.o sub/b.o c.o
+%.o: %.c ; @echo C $< $@ $*
+%.o: %.s ; @echo S $< $@ $*
+sub/%.o: sub/%.c ; @echo SUB $*
+X
+mkdir sub; touch a.c a.s sub/b.c c.s; make
+--- stdout
+C a.c a.o a
+SUB b
+S c.s c.o c
+=== shortest stem 0
+printf 'all: lib/foo.o\n%%.o: %%.c ; @echo any\nlib/%%.o: lib/%%.c ; @echo lib\nlib/f%%.o: lib/f%%.c ; @echo f\n' > Makefile; mkdir lib; touch lib/foo.c; make
+--- stdout
+f
+=== patterns and dot slash 0
+printf 'all: k/a.s ./b.s c.t ./d.t\n./%%.s: ./%%.c ; @echo $@ $< $*\n./c.t ./d.t: ./%%.t: ./b.c ; @echo $@ $< $*\n' > Makefile; mkdir k; touch k/a.c b.c; make
+--- stdout
+k/a.s k/a.c k/a
+b.s b.c b
+c.t b.c c
+d.t b.c d
+=== chains and intermediates 0
+cat > Makefile <<'X'
+all: x.c3
+%.c3: %.c2 ; cp $< $@
+%.c2: %.c1 ; cp $< $@
+X
+touch x.c1; make; make; printf '.PRECIOUS: %%.c2\n' >> Makefile; make -W x.c1; ls
+--- stdout
+cp x.c1 x.c2
+cp x.c2 x.c3
+rm x.c2
+make: Nothing to be done for 'all'.
+cp x.c1 x.c2
+cp x.c2 x.c3
+Makefile
+x.c1
+x.c2
+x.c3
+=== secondary and notintermediate 0
+printf 'all: x.3\n%%.3: %%.2 ; cp $< $@\n%%.2: %%.1 ; cp $< $@\n' > Makefile; cp Makefile m2
+echo '.SECONDARY: x.2' >> Makefile; echo '.NOTINTERMEDIATE: %.2' >> m2
+touch x.1; make; ls; make; make -f m2 -B; ls
+--- stdout
+cp x.1 x.2
+cp x.2 x.3
+Makefile
+m2
+x.1
+x.2
+x.3
+make: Nothing to be done for 'all'.
+cp x.1 x.2
+cp x.2 x.3
+Makefile
+m2
+x.1
+x.2
+x.3
+=== match anything and terminal 0
+printf 'all: f g\n%%:: %%.t ; @echo T $@\n%%: %%.n ; @echo N $@\n' > Makefile; touch f.t g.n; make
+--- stdout
+T f
+N g
+=== cancel a rule 0
+printf '%%.o: %%.c\n%%.o: %%.x ; @echo mine\n' > Makefile; touch a.c a.x; make a.o; printf 'a.o: a.c\n' > Makefile; make -r a.o; make -n a.o CC=cc CFLAGS=-O
+--- stdout
+mine
+make: Nothing to be done for 'a.o'.
+cc -O   -c -o a.o a.c
+=== several targets of a pattern 0
+printf 'all: a.1 a.2\n%%.1 %%.2: %%.src ; @echo $@; touch $*.1 $*.2\n' > Makefile; touch a.src; make; make
+--- stdout
+a.1
+make: Nothing to be done for 'all'.
+=== grouped targets 0
+printf 'all: a b\na b &: ; @echo $@; touch a b\nc d: ; @echo $@\n' > Makefile; touch b; make; make; make c d
+--- stdout
+a
+make: Nothing to be done for 'all'.
+c
+d
+=== static pattern rules 0
+printf 'o = a.o b.o x.q\nall: $(o)\n$(filter %%.o,$(o)): %%.o: %%.c k ; @echo $* $^\n%%.c k x.q: ;\n' > Makefile; make
+printf 'a.o b.x: %%.o: %%.c ; @echo $@\n%%.c:;\n' > Makefile; make a.o
+--- stdout
+Makefile:4: *** mixed implicit and normal rules.  Stop.
+Makefile:1: target 'b.x' doesn't match the target pattern
+a.o
+=== suffix rules 2
+printf '.SUFFIXES: .in .out .c\n.in.out: ; @echo "$< $@ $*"\n.in: ; @echo single $@\n' > Makefile; touch a.in b.in; make a.out b
+printf '.SUFFIXES:\n.in.out: ; @echo no\n' > Makefile; make a.out
+--- stdout
+a.in a.out a
+single b
+make: *** No rule to make target 'a.out'.  Stop.
+=== double colon 2
+printf 'a:: b ; @echo 1 $?\na:: c ; @echo 2 $?\nb c: ;\nd:: ; @echo d1\nd:: ; @echo d2\n' > Makefile; touch b c; make a d
+printf 'a: ;\na:: ;\n' > Makefile; make
+--- stdout
+1 b
+2 c
+d1
+d2
+Makefile:2: *** target file 'a' has both : and :: entries.  Stop.
+=== override a recipe 0
+printf 'a: ; @echo 1\na: ; @echo 2\n' > Makefile; make
+--- stdout
+Makefile:2: warning: overriding recipe for target 'a'
+Makefile:1: warning: ignoring old recipe for target 'a'
+2
+=== default rule 0
+printf 'a: b ; @echo a\n.DEFAULT: ; @echo default $@ $<\n' > Makefile; make; make zz
+--- stdout
+default b b
+a
+default zz zz
+=== no rule 2
+printf 'a: b/none ; @echo a\n-include opt\n' > Makefile; make; make -k; make other; make -i; make -q nothing
+--- stdout
+make: *** No rule to make target 'b/none', needed by 'a'.  Stop.
+make: *** No rule to make target 'b/none', needed by 'a'.
+make: Target 'a' not remade because of errors.
+make: *** No rule to make target 'other'.  Stop.
+make: *** No rule to make target 'b/none', needed by 'a'.  Stop.
+make: *** No rule to make target 'nothing'.  Stop.
+=== circular 0
+printf 'a: b ; @echo a\nb: c ; @echo b\nc: a ; @echo c\nd: d ; @echo d\n' > Makefile; make; make d
+--- stdout
+make: Circular c <- a dependency dropped.
+c
+b
+a
+make: Circular d <- d dependency dropped.
+d
+=== target variables 0
+cat > Makefile <<'X'
+v = global
+all: a b p.x ; @echo $@ $(v) $(w)
+a: v = one
+a: w := $(v)$(v)
+b: v += more
+b: private w = secret
+b: c
+a b c: ; @echo $@ $(v) $(w)
+%.x: v := pattern $*
+p.x: ; @echo $@ '$(v)'
+o: override v = forced
+o: ; @echo $(v)
+X
+make; make o v=cmd; make a v=cmd
+--- stdout
+a one oneone
+c global more
+b global more secret
+p.x pattern 
+all global
+forced
+a cmd cmdcmd
+=== export 0
+cat > Makefile <<'X'
+A = a
+export B = b
+C = c
+export C
+D = d
+unexport B
+all: ; @echo "$$A|$$B|$$C|$$D|$$E"
+sub: export E = target
+sub: ; @echo "$$E $$HOME"
+X
+make; make sub; make A=cmd; D=env make; echo export >> Makefile; make
+--- stdout
+||c||
+target /home/u
+cmd||c||
+||c|d|
+a||c|d|
+=== recursion 0
+cat > Makefile <<'X'
+all: ; @echo level $(MAKELEVEL); $(MAKE) -C d x=1 y
+X
+mkdir d; echo 'y: ; @echo $(MAKELEVEL) $(x) $(origin x) $(notdir $(CURDIR)) $(MAKEFLAGS)' > d/Makefile
+make | sed "s,'/.*/d','D',"; make --no-print-directory z=2 'q=a b'; make -s -k
+--- stdout
+level 0
+make[1]: Entering directory 'D'
+1 1 command line d -- x=1
+make[1]: Leaving directory 'D'
+level 0
+1 1 command line d --no-print-directory -- x=1 z=2 q=a b
+level 0
+1 1 command line d ks -- x=1
+=== recursion with -n 0
+printf 'all:\n\t@echo no\n\t+@echo yes\n\t@$(MAKE) -f m2 --no-print-directory\n' > Makefile; echo 'x: ; echo sub' > m2; make -n; make -t; make -q; echo $?
+--- stdout
+echo no
+echo yes
+yes
+make -f m2 --no-print-directory
+echo sub
+yes
+touch x
+touch all
+0
+=== empty recipe under -n 0
+printf 'e =\na: b ; @echo a\nb: c ; $(e)\nc: ; @echo c\nd: ; :\n' > Makefile; touch -t 202001010001 a b; make -n; make -n d; make
+--- stdout
+echo c
+echo a
+:
+c
+=== recipe prefixes 0
+printf 'all:\n\t@echo quiet\n\techo loud\n\t-false\n\t@-exit 3\n\t- @ echo both\n\t@false\n\t@echo never\n' > Makefile; make; make -s; make -i; make -n
+--- stdout
+quiet
+echo loud
+loud
+false
+make: [Makefile:4: all] Error 1 (ignored)
+make: [Makefile:5: all] Error 3 (ignored)
+both
+make: *** [Makefile:7: all] Error 1
+quiet
+loud
+both
+make: *** [Makefile:7: all] Error 1
+quiet
+echo loud
+loud
+false
+make: [Makefile:4: all] Error 1 (ignored)
+make: [Makefile:5: all] Error 3 (ignored)
+both
+make: [Makefile:7: all] Error 1 (ignored)
+never
+echo quiet
+echo loud
+false
+exit 3
+echo both
+false
+echo never
+=== errors and -k 2
+printf 'all: a b c ; @echo all\na: ; @exit 4\nb: ; @echo b\nc: d ; @echo c\nd: ; @false\n' > Makefile; make; make -k; make -i; make -k b a
+--- stdout
+make: *** [Makefile:2: a] Error 4
+make: *** [Makefile:2: a] Error 4
+b
+make: *** [Makefile:5: d] Error 1
+make: Target 'all' not remade because of errors.
+make: [Makefile:2: a] Error 4 (ignored)
+b
+make: [Makefile:5: d] Error 1 (ignored)
+c
+all
+b
+make: *** [Makefile:2: a] Error 4
+=== delete on error 0
+printf '.DELETE_ON_ERROR:\na: ; @echo x > a; false\n' > Makefile; make; ls; printf 'a: ; @echo x > a; false\n' > Makefile; make; ls
+--- stdout
+make: *** [Makefile:2: a] Error 1
+make: *** Deleting file 'a'
+Makefile
+make: *** [Makefile:1: a] Error 1
+Makefile
+a
+=== question and touch 0
+printf 'a: b ; @echo a\nb: ; @echo b\n.PHONY: p\np: ; @echo p\n' > Makefile; make -q; echo $?; make -t; ls; make -q; echo $?; make -t p; make -q p; echo $?
+--- stdout
+1
+touch b
+touch a
+Makefile
+a
+b
+0
+make: Nothing to be done for 'p'.
+1
+=== always make and old new 0
+printf 'a: b c ; @echo a $?\nb c: ;\n' > Makefile; touch -t 202001010000 b c; touch -t 202001010001 a; make; make -B; make -W c; make -W b -W c; touch b; make -o b
+--- stdout
+make: 'a' is up to date.
+a b c
+a c
+a b c
+make: 'a' is up to date.
+=== silent ignore posix targets 2
+printf '.SILENT: a\n.IGNORE: b\nall: a b\na: ; echo a\nb: ; false\n' > Makefile; make
+printf '.POSIX:\nall: ; false; echo on\n\t@echo $(CC) $(CFLAGS)\n' > Makefile; make
+--- stdout
+a
+false
+make: [Makefile:5: b] Error 1 (ignored)
+false; echo on
+make: *** [Makefile:2: all] Error 1
+=== oneshell 0
+printf '.ONESHELL:\nall:\n\t@x=1\n\techo $$x\n\t-echo $$x$$x\n' > Makefile; make
+printf '.ONESHELL:\nall:\n\ty=1\n\t@echo $$y\n' > Makefile; make
+--- stdout
+1
+11
+y=1
+echo $y
+1
+=== shell and flags 0
+printf 'SHELL = /bin/echo\n.SHELLFLAGS = A B\nall: ; hello  "world" $$x\n' > Makefile; make
+printf 'all: ; @echo $(SHELL) $(.SHELLFLAGS)\n' > Makefile; SHELL=/bin/zz make
+--- stdout
+hello  "world" $x
+A B hello  "world" $x
+/bin/sh -c
+=== commands without a shell 2
+printf 'all:\n\techo a "b  c" '"'"'d e'"'"' f\\ g\n\tnonesuch x\n' > Makefile; make
+printf 'all: ; ./dir\nb: ; ./plain\n' > Makefile; mkdir dir; echo > plain; make; make b
+--- stdout
+echo a "b  c" 'd e' f\ g
+a b  c d e f g
+nonesuch x
+make: nonesuch: No such file or directory
+make: *** [Makefile:3: all] Error 127
+./dir
+make: ./dir: Permission denied
+make: *** [Makefile:1: all] Error 127
+./plain
+make: ./plain: Permission denied
+make: *** [Makefile:2: b] Error 127
+=== recipe continuation 0
+printf 'all:\n\t@echo a\\\nb \\\n\tc "d\\\n\te"\n\t@echo $(subst x,y,xx \\\n\t xz)\nv = 1 \\\n   2\\\n3\nw: ; @echo "$(v)"\n' > Makefile; make; make w; make -n
+--- stdout
+ab c de
+yy yz
+1 2 3
+echo a\
+b \
+c "d\
+e"
+echo yy yz
+=== comments and spaces 0
+cat > Makefile <<'X'
+a = x # comment
+b = y\#z
+c = $(a)|  # keep
+# whole line \
+continues here
+   d   =   e
+all: # comment ; not a recipe
+	@echo '$(a)|$(b)|$(c)|$(d)' # shell comment
+	# printed
+X
+make
+--- stdout
+x |y#z|x |  |e
+# printed
+=== recipe prefix 0
+printf '.RECIPEPREFIX = >\nall:\n>@echo custom\n>@echo 2\n.RECIPEPREFIX =\nb:\n\t@echo tab\n' > Makefile; make; make b
+--- stdout
+custom
+2
+tab
+=== include 2
+echo 'x = 1' > a.mk; echo 'y = $(x)2' > b.mk; mkdir i; echo 'z = i' > i/c.mk
+printf 'include *.mk\n-include none\nsinclude none2\ninclude c.mk\nall: ; @echo $(x) $(y) $(z) $(sort $(notdir $(MAKEFILE_LIST)))\n' > Makefile; make -I i; make
+--- stdout
+1 12 i Makefile a.mk b.mk c.mk
+Makefile:4: c.mk: No such file or directory
+make: *** No rule to make target 'c.mk'.  Stop.
+=== include made by a rule 0
+printf 'include gen.mk\nall: ; @echo $(g) $(MAKE_RESTARTS)\ngen.mk: src ; @echo generating; echo "g = made" > $@\nsrc: ; @touch src\n' > Makefile; make; make
+--- stdout
+generating
+made 1
+made
+=== include that cannot be made 0
+printf 'include gen.mk\nall: ; @echo no\ngen.mk: ; @echo trying; false\n' > Makefile; make; make -k
+printf -- '-include gen.mk other.mk\nall: ; @echo all\ngen.mk: ; @echo trying; false\nother.mk: ; @echo other; touch $@\n' > Makefile; make
+--- stdout
+trying
+Makefile:1: gen.mk: No such file or directory
+make: *** [Makefile:3: gen.mk] Error 1
+trying
+Makefile:1: gen.mk: No such file or directory
+make: *** [Makefile:3: gen.mk] Error 1
+Makefile:1: Failed to remake makefile 'gen.mk'.
+trying
+other
+trying
+all
+=== vpath 2
+printf 'vpath %%.c src:other\nVPATH = v\nall: a.o b.o h ; @echo $^\n%%.o: %%.c ; @echo $< $@\n' > Makefile; mkdir src other v; touch src/a.c other/b.c v/h; make
+printf 'vpath %%.c src\nvpath %%.c\nvpath\nall: a.c ;\n' > Makefile; make
+--- stdout
+src/a.c a.o
+other/b.c b.o
+a.o b.o v/h
+make: *** No rule to make target 'a.c', needed by 'all'.  Stop.
+=== vpath and out of date files 0
+printf 'VPATH = v\nall: x ; @echo $^\nx: y ; @echo make $@ from $^\ny: ;\n' > Makefile; mkdir v; touch -t 202001010000 v/y; touch -t 202001010001 v/x; make; touch -t 202001010002 v/y; make; make GPATH=v
+--- stdout
+v/x
+make x from v/y
+x
+make v/x from v/y
+v/x
+=== libraries 2
+printf 'VPATH = l\nall: -lfoo -lbar ; @echo $^\n.LIBPATTERNS = lib%%.so lib%%.a\n' > Makefile; mkdir l; touch l/libfoo.a libbar.a libbar.so; make; make .LIBPATTERNS='%.none x'
+--- stdout
+l/libfoo.a libbar.so
+make: .LIBPATTERNS element 'x' is not a pattern
+make: *** No rule to make target '-lfoo', needed by 'all'.  Stop.
+=== second expansion 0
+cat > Makefile <<'X'
+.SECONDEXPANSION:
+a_src = 1 2
+b_src = 3
+a b: $$($$@_src) ; @echo $@ $^
+%.o: $$(addsuffix .c,$$*) $$(@D)/k | $$(wildcard z) ; @echo $@ $^ '|' $|
+d/x.o: more
+1 2 3 more d/x.c d/k: ;
+X
+touch z; make a b d/x.o
+--- stdout
+a 1 2
+b 3
+d/x.o d/x.c d/k more | z
+=== wait and notparallel 0
+printf 'all: a .WAIT b\na: ; @sleep 0.2; echo a\nb: ; @echo b\n' > Makefile; make -j4
+printf '.NOTPARALLEL:\nall: a b\na: ; @sleep 0.2; echo a\nb: ; @echo b\n' > Makefile; make -j4
+printf '.NOTPARALLEL: all\nall: a b\na: ; @sleep 0.2; echo a\nb: ; @echo b\n' > Makefile; make -j4
+--- stdout
+a
+b
+a
+b
+a
+b
+=== jobs run together 0
+printf 'all: a b c\na: ; @while test ! -f go; do sleep 0.05; done; echo a\nb: ; @while test ! -f a.ok; do sleep 0.05; done; touch go; echo b\nc: ; @touch a.ok\n' > Makefile; make -j3 | sort
+--- stdout
+a
+b
+=== job server 0
+printf 'all: a b\na b: ; +@$(MAKE) --no-print-directory -f m2 N=$@\n' > Makefile; printf 'all: x y\nx: ; @while test ! -f y$(N); do sleep 0.05; done\ny: ; @touch y$(N)\n' > m2; make -j4; echo $?
+--- stdout
+0
+=== output sync 0
+printf 'all: a b\na: ; @echo a1; sleep 0.5; echo a2\nb: ; @sleep 0.2; echo b1; echo b2\n' > Makefile; make -j2 -Otarget; make -j2 -Oline; make -j2 -Orecurse
+--- stdout
+b1
+b2
+a1
+a2
+b1
+b2
+a1
+a2
+b1
+b2
+a1
+a2
+=== flags variables 0
+printf '$(info [$(MAKEFLAGS)] [$(MAKECMDGOALS)] [$(MAKE_COMMAND)] [$(MAKE)])\na b: ; @echo "$(MAKEFLAGS)"\n' > Makefile
+make -k -s a b; make -ki -j3 X=1 Y='a b' a | sed 's/fifo:[^ ]*/F/'; MAKEFLAGS=ks make a; MAKEFLAGS='-n Z=3' make b; make -Onone --no-silent -s a; make --warn-undefined-variables -I x a
+--- stdout
+[ks] [a b] [make] [make]
+ks
+ks
+[ik -j3 -- Y=a\ b X=1] [a] [make] [make]
+ik -j3 --jobserver-auth=F -- Y=a\ b X=1
+[ks] [a] [make] [make]
+ks
+[n -- Z=3] [b] [make] [make]
+echo "n -- Z=3"
+[s -Onone] [a] [make] [make]
+s -Onone
+[ -Ix --warn-undefined-variables] [a] [make] [make]
+ -Ix --warn-undefined-variables
+=== makeflags in the makefile 2
+printf 'MAKEFLAGS += -k -s\nall: a b\na: ; false\nb: ; echo b\n' > Makefile; make
+printf 'MAKEFLAGS += -r --no-print-directory\nall: x.o\n' > Makefile; touch x.c; make
+--- stdout
+make: *** [Makefile:3: a] Error 1
+b
+make: Target 'all' not remade because of errors.
+make: *** No rule to make target 'x.o', needed by 'all'.  Stop.
+=== undefined variables 0
+printf 'all: ; @echo $(none) $(origin none)$x\n' > Makefile; make --warn-undefined-variables
+--- stdout
+Makefile:1: warning: undefined variable 'none'
+Makefile:1: warning: undefined variable 'x'
+undefined
+=== directories 0
+mkdir -p a/b; printf 'all: ; @echo $(notdir $(CURDIR))\n' > a/b/Makefile; make -C a -C b --no-print-directory; make -C nope; make -w -C a/b | sed "s,'/.*/a/b','D',"
+--- stdout
+b
+make: Entering directory '@/w'
+make: *** nope: No such file or directory.  Stop.
+make: Leaving directory '@/w'
+make: Entering directory 'D'
+b
+make: Leaving directory 'D'
+=== eval option 0
+printf 'all: ; @echo $(x)\nz: ; @echo z\n' > Makefile; make --eval='x = e' --eval='new: ; @echo new $(x)'; make --eval='$(info hi)' z
+--- stdout
+new e
+hi
+z
+=== trace 0
+printf 'a: b ; @echo a\nb: ; @touch b\nc: ; echo $$HOME\n' > Makefile; make --trace; make --trace c
+--- stdout
+Makefile:2: update target 'b' due to: target does not exist
+touch b
+Makefile:1: update target 'a' due to: target does not exist
+echo a
+a
+Makefile:3: update target 'c' due to: target does not exist
+echo $HOME
+/home/u
+=== wildcards in rules 2
+touch b.x a.x; printf 'all: *.x ; @echo $^ $(wildcard ?.x)\nv = *.x\nw := $(wildcard *.none)\nq: ; @echo $(v) "$(w)" *.y\nz: *.y ;\n' > Makefile; make; make q; make z
+--- stdout
+a.x b.x a.x b.x
+a.x b.x  *.y
+make: *** No rule to make target '*.y', needed by 'z'.  Stop.
+=== special characters 0
+printf 'all: a\\ b c\\#d e%%f $$x ; @echo "$^" "$<"\na\\ b c\\#d e%%f $$x: ; @echo "[$@]"\n' > Makefile; make
+printf 'a\\:b: ; @echo "$@"\nc\\\\: ; @echo no\n' > Makefile; make
+--- stdout
+Makefile:2: *** mixed implicit and normal rules: deprecated syntax
+[a b]
+[c#d]
+[e%f]
+[]
+a b c#d e%f  a b
+a:b
+=== syntax errors 0
+for l in 'foo' '	@echo x' ': b' '= x' 'a b c' '  = 1' 'define x' 'endef' '$(x) = 1' 'a: b: c' 'a: %.o: %.c' '%.a b: c' 'include' 'export 1 = 2' 'define' 'undefine' 'override' 'vpath'; do echo "$l" > Makefile; echo "all: ;@echo ok" >> Makefile; make; done
+--- stdout
+Makefile:1: *** missing separator.  Stop.
+Makefile:1: *** recipe commences before first target.  Stop.
+ok
+Makefile:1: *** empty variable name.  Stop.
+Makefile:1: *** missing separator.  Stop.
+Makefile:1: *** empty variable name.  Stop.
+Makefile:1: *** missing 'endef', unterminated 'define'.  Stop.
+Makefile:1: *** missing separator.  Stop.
+Makefile:1: *** empty variable name.  Stop.
+Makefile:1: *** target pattern contains no '%'.  Stop.
+Makefile:1: target 'a' doesn't match the target pattern
+make: Nothing to be done for 'a'.
+Makefile:1: *** mixed implicit and normal rules.  Stop.
+ok
+ok
+Makefile:1: *** empty variable name.  Stop.
+Makefile:1: *** empty variable name.  Stop.
+Makefile:1: *** missing separator.  Stop.
+ok
+=== missing separator hints 2
+printf 'all:\n        @echo eight spaces\n' > Makefile; make; printf 'ifeq(a,b)\nendif\n' > Makefile; make
+--- stdout
+Makefile:2: *** missing separator (did you mean TAB instead of 8 spaces?).  Stop.
+Makefile:1: *** missing separator (ifeq/ifneq must be followed by whitespace).  Stop.
+=== undefine and override 0
+printf 'a = 1\nundefine a\nb = 2\noverride undefine c\noverride d += more\n$(info [$(flavor a)] [$(b)] [$(c)] [$(d)])\nall: ;@:\n' > Makefile; make b=5 c=6 d=7
+--- stdout
+[undefined] [5] [] [7 more]
+=== goals and features 0
+printf '$(info $(.DEFAULT_GOAL) $(filter else-if order-only jobserver second-expansion oneshell target-specific grouped-target,$(.FEATURES)))\na: ; @echo $(.DEFAULT_GOAL)\n' > Makefile; make
+--- stdout
+ target-specific order-only second-expansion else-if oneshell grouped-target jobserver
+a
+=== up to date messages 2
+printf 'a: ; @touch a\nb: a\nc: ;\n.PHONY: d\nd:\n' > Makefile; make; make; make b; make c; make d; make a b; make e
+--- stdout
+make: 'a' is up to date.
+make: Nothing to be done for 'b'.
+make: 'c' is up to date.
+make: Nothing to be done for 'd'.
+make: 'a' is up to date.
+make: Nothing to be done for 'b'.
+make: *** No rule to make target 'e'.  Stop.
+=== long lines 0
+printf 'd := 0 1 2 3 4 5 6 7 8 9\nl := $(foreach i,$d,$(foreach j,$d,$(foreach k,$d,$(foreach m,$d,w$i$j$k$m))))\n$(info $(words $l) $(lastword $(sort $l)) $(words $(filter-out %%7,$l)))\nall: ; @echo $(l) | wc -w | tr -d " "\n' > Makefile; make
+--- stdout
+10000 w9999 9000
+10000
+=== options 0
+for o in --bogus -Z -j0 -jx -j -Ox --debug=zz '-f' '-C' --shuffle=bad --old-file; do echo "all: ;@echo ok" > Makefile; make $o 2>&1 | head -2; done
+make --keep-g -s --old=x --just; make -- x=1 all; make -x=1 2>&1 | head -1
+--- stdout
+make: unrecognized option '--bogus'
+Usage: make [options] [target] ...
+make: invalid option -- 'Z'
+Usage: make [options] [target] ...
+make: the '-j' option requires a positive integer argument
+Usage: make [options] [target] ...
+make: the '-j' option requires a positive integer argument
+Usage: make [options] [target] ...
+ok
+make: *** unknown output-sync type 'x'.  Stop.
+make: *** unknown debug level specification 'zz'.  Stop.
+make: option requires an argument -- 'f'
+Usage: make [options] [target] ...
+make: option requires an argument -- 'C'
+Usage: make [options] [target] ...
+make: *** invalid shuffle mode: Invalid value: 'bad'.  Stop.
+make: option '--old-file' requires an argument
+Usage: make [options] [target] ...
+echo ok
+ok
+make: invalid option -- 'x'
+=== shuffle 0
+printf 'all: a b c ; @echo $^\na b c: ; @echo $@\n' > Makefile; make --shuffle=reverse; make --shuffle=none; make --shuffle=7 | sort
+--- stdout
+c
+b
+a
+a b c
+a
+b
+c
+a b c
+a
+a b c
+b
+c
+=== archives 2
+printf 'l.a: l.a(x.o y.o) ; @echo $? $^\n(%%): %% ; @echo add $%% $@ $< $*\n%%.o: ; @echo o $@\n' > Makefile; make
+--- stdout
+/bin/sh: 1: Syntax error: "(" unexpected
+make: *** [Makefile:3: l.a(x.o).o] Error 2
+=== environment makefiles 0
+echo 'e := from env' > e.mk; printf 'all: ; @echo $(e) $(words $(MAKEFILE_LIST))\n' > Makefile; MAKEFILES=e.mk make; MAKEFILES=none make
+--- stdout
+from env 2
+1
+=== dot slash names 0
+printf 'all: ./a b ; @echo $^\na ./b: ; @echo $@\n./c: ; @echo dot $@\n' > Makefile; make; make c ./c
+--- stdout
+a
+b
+a b
+dot c
+make: 'c' is up to date.
+=== blanks in patsubst without a wildcard 0
+printf '$(info [$(patsubst b,X,a  b  c)] [$(patsubst ,X,a b )] [$(patsubst a b,X,a b a  b xa b a bx a b)] [$(patsubst ,X,)] [$(patsubst b%%,X,a  b)])\nall:;@:\n' > Makefile; make
+--- stdout
+[a  X  c] [a b X] [X a  b xa b a bx X] [X] [a X]
+=== double colon without prerequisites 0
+printf 'a:: ; @echo 1\na:: b ; @echo 2\nb: ;\n' > Makefile; touch -t 202001010000 b; touch a; make; make -q; echo $?
+--- stdout
+1
+1
+=== environment made only when needed 0
+printf 'export A = $(A)\na:\n\t@:\n\t: x\nb:\n\t@:\n' > Makefile; make b; make a; make -n a
+--- stdout
+: x
+Makefile:1: *** Recursive variable 'A' references itself (eventually).  Stop.
+:
+: x
+=== places in define 2
+printf 'define A :=\n$(warning x)\n\n$(warning y)\nendef\ndefine B =\n$(info\nendef\n\n$(B)\nall:;@:\n' > Makefile; make
+--- stdout
+Makefile:5: x
+Makefile:5: y
+Makefile:6: *** unterminated call to function 'info': missing ')'.  Stop.
+=== lines of a recipe are counted joined 0
+printf 'a:\n\t-@: \\\n\t y\n\t-false\nb: ; -@: \\\n\t y\n\t-false\n' > Makefile; make a b
+--- stdout
+false
+make: [Makefile:3: a] Error 1 (ignored)
+false
+make: [Makefile:6: b] Error 1 (ignored)
+=== touch 0
+printf 'all: k.y k.z e l.y\n\t@echo all\n%%.y %%.z: ; echo\ne: ;\nr: ; +@echo r\n' > Makefile; make -t; make -t; make -t r; ls
+--- stdout
+touch k.y
+touch k.z
+touch e
+touch l.y
+touch all
+make: 'all' is up to date.
+r
+Makefile
+all
+e
+k.y
+k.z
+l.y
+=== group membership 0
+printf 'a b&:\n\t@echo 1\n\na c&:\n\t@echo 2\n\n' > Makefile; make c
+--- stdout
+Makefile:5: warning: overriding recipe for target 'a'
+Makefile:2: warning: ignoring old recipe for target 'a'
+Makefile:5: warning: overriding group membership for target 'a'
+2
+=== pattern rules replaced 2
+printf 'all: x.a y.a z.q\n%%.a %%.b: in ; @echo 1 $@\n%%.a %%.b: in ; @echo 2 $@\n%%.q: in ; @echo 1 $@\n%%.d %%.q: in ; @echo 2 $@\n' > Makefile; touch in; make -r; printf 'all: z.q\n%%.q: in ; @echo 1 $@\n%%.d %%.q: in\n' > Makefile; make -r
+--- stdout
+1 x.a
+1 y.a
+2 z.q
+make: *** No rule to make target 'z.q', needed by 'all'.  Stop.
+=== trace says nothing of makefiles 0
+printf 'include x.mk\nx.mk: ; @echo > $@\na: ; @echo a\n' > Makefile; make --trace a; make --debug=w -B a
+--- stdout
+Makefile:3: update target 'a' due to: target does not exist
+echo a
+a
+Makefile:3: update target 'a' due to: target does not exist
+a
+=== new files with -n 0
+printf 'Makefile: in ; @echo remade\nall: in ; @echo all\n' > Makefile; touch -t 202001010000 in; make -n -W in all; make -W in all
+--- stdout
+remade
+echo all
+remade
+all
+=== static pattern that does not match 0
+printf 'a.x b.o: %%.o: %%.c ; @echo "$@ [$*] [$^]"\n%%.c: ;\n' > Makefile; make a.x b.o
+--- stdout
+Makefile:1: target 'a.x' doesn't match the target pattern
+a.x [a.x] []
+b.o [b] [b.c]
+=== optional includes that fail 0
+printf -- '-include a.d b.d\nall: ; @echo all\na.d: ; @echo a; exit 1\nb.d: ; @echo b; exit 1\n' > Makefile; make; echo $?
+--- stdout
+a
+b
+all
+0
+=== condition without a name 0
+printf 'ifdef\nx = 1\nelse\nx = 2\nendif\nifndef $(none)\ny = 1\nendif\nall: ; @echo $x $y\n' > Makefile; make
+--- stdout
+2 1
+=== question and keep going 0
+printf 'a: ; @echo a\nb: none ;\nc: ; +@echo c\n' > Makefile; make -q a c; echo $?; make -qk b none2; echo $?
+--- stdout
+c
+1
+make: *** No rule to make target 'none', needed by 'b'.
+make: *** No rule to make target 'none2'.
+2
+=== an old file that is newer than its target 0
+printf 'a: b ; @echo a from $?\nb: c ; @echo b\nc: ;\n' > Makefile; touch -t 202001010000 a; touch -t 202001010001 b c; make -o b; make
+--- stdout
+make: 'a' is up to date.
+a from b
+=== question about lines that are shown 0
+printf 'a:\n\techo a >> log\nb: ; echo b >> log\n' > Makefile; make -q; echo $?; make -q b; echo $?; ls
+--- stdout
+1
+1
+Makefile
+=== prerequisites of the same age 0
+printf 'a: b c d ; @echo "[$?]"\n' > Makefile; touch -t 202001010000 a b d; touch -t 202001010001 c; make; touch -t 202001010000 c; make
+--- stdout
+[c]
+make: 'a' is up to date.
+=== an intermediate file that was there before 0
+printf 'all: x.c\n%%.c: %%.b ; cp $< $@\n%%.b: %%.a ; cp $< $@\n' > Makefile; touch -t 202001010000 x.b x.c; echo 1 > x.a; make; ls; touch y.a; make y.c; ls
+--- stdout
+cp x.a x.b
+cp x.b x.c
+Makefile
+x.a
+x.b
+x.c
+cp y.a y.b
+cp y.b y.c
+rm y.b
+Makefile
+x.a
+x.b
+x.c
+y.a
+y.c
+=== an intermediate target that was there before 0
+printf '.INTERMEDIATE: x.b y.b\nall: x.c y.c\nx.c: x.b ; cp x.b x.c\nx.b: x.a ; cp x.a x.b\ny.c: y.b ; cp y.b y.c\ny.b: x.a ; cp x.a y.b\n' > Makefile; touch -t 202001010000 x.b x.c; echo 1 > x.a; make; ls
+--- stdout
+cp x.a x.b
+cp x.b x.c
+cp x.a y.b
+cp y.b y.c
+rm y.b
+Makefile
+x.a
+x.b
+x.c
+y.c
+=== files that commands make are seen among many names 0
+printf 'n := $(foreach i,1 2 3 4 5 6 7 8 9,$(foreach j,1 2 3 4 5 6 7 8 9,q$i$j))\nall: $n x.o last.o\n\t@echo all\nq%%: ; @:\nx.o: ; @touch last.y7 && echo made\n%%.o: %%.y7 ; @echo $@ from $<\n$(foreach i,1 2 3 4 5 6 7 8 9,$(eval %%.o: %%.y$i$i ; @echo no))\nlast.o: x.o\n' > Makefile; make -r
+printf 'n := $(foreach i,1 2 3 4 5 6 7 8 9,$(foreach j,1 2 3 4 5 6 7 8 9,$(wildcard q$i$j)))\n$(shell touch late)\nall: ; @echo "[$n]" $(wildcard late q)\n' > Makefile; make -r
+--- stdout
+made
+last.o from last.y7
+all
+[                                                                                ] late
+=== a file that a command made, after many searches 0
+printf 'l := 1 2 3 4 5 6 7 8 9\n$(foreach i,$l,$(eval %%.o: %%.y$i ; @echo no))\n%%.o: %%.c ; @:\nall: $(foreach i,$l,p$i.o) x last.o ; @echo all\nx: ; @echo > last.c; echo made\n' > Makefile; for i in 1 2 3 4 5 6 7 8 9; do echo > p$i.c; done; make -r; echo $?
+--- stdout
+made
+all
+0
+=== nothing appended leaves the origin 0
+printf 'C += $(none)\nD +=\nE += x\noverride F +=\n$(foreach v,C D E F,$(info $v [$(origin $v)] $($v)))\nall:;@:\n' > Makefile; C=c D=d E=e F=f make -e; C=c D=d E=e F=f make
+--- stdout
+C [environment override] c
+D [environment] d
+E [environment override] e
+F [environment] f
+C [file] c 
+D [environment] d
+E [file] e x
+F [environment] f
+=== an optional include and an ignored failure 0
+printf 'none: x\nx: ; -false\n-include none\nall:;@echo all\n' > Makefile; make; make all; sed 's/^-include/include/' Makefile > m; make -f m; echo $?
+printf 'none: ; -false\n-include none two\ntwo: ; -false\nall:;@echo all\n' > Makefile; make all
+--- stdout
+false
+make: [Makefile:2: x] Error 1 (ignored)
+make: Nothing to be done for 'none'.
+false
+make: [Makefile:2: x] Error 1 (ignored)
+all
+false
+m:3: none: No such file or directory
+make: [m:2: x] Error 1 (ignored)
+make: Nothing to be done for 'none'.
+0
+false
+make: [Makefile:1: none] Error 1 (ignored)
+false
+make: [Makefile:3: two] Error 1 (ignored)
+all

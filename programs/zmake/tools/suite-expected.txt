@@ -1,0 +1,8 @@
+features/archives FAILED (15/16 passed)
+features/load N/A
+features/loadapi N/A
+features/vpathplus FAILED (3/4 passed)
+functions/guile N/A
+functions/shell FAILED (20/21 passed)
+targets/INTERMEDIATE FAILED (8/10 passed)
+1419 of 1424 passed
