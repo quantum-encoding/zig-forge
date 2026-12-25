@@ -1,0 +1,7 @@
+.{
+    .name = .zig_zstd,
+    .version = "0.1.0",
+    .fingerprint = 0xba97b3bdce6d938e,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tools", "vectors", "README.md", "MUTATIONS.md" },
+}

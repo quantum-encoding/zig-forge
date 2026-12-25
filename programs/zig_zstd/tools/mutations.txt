@@ -1,0 +1,35 @@
+# Values and steps of the formats, for the anchors to notice.
+tables ==> pub const repeat_default = [3]u32{ 1, 4, 8 } ==> pub const repeat_default = [3]u32{ 1, 8, 4 }
+frame ==> @as(u64, if (content_len == 2) 256 else 0) ==> @as(u64, 0)
+frame ==> window = base + base / 8 * (b[at] & 7) ==> window = base
+frame ==> .checksum = flags & 4 != 0 ==> .checksum = false
+block ==> switch (raw - 1 + @intFromBool(lits == 0)) ==> switch (raw - 1)
+block ==> if (k == 2) r2 else r0 - 1 ==> if (k == 2) r2 else r0
+block ==> d.now.repeat = .{ r0, r1, r2 } ==> d.now.repeat = .{ r0, r2, r1 }
+huffman ==> bits_max = 12 ==> bits_max = 11
+Xz ==> (0 -% d.packed_size) & 3 ==> (0 -% d.packed_size) & 1
+Xz ==> (0 -% d.index_size) & 3 ==> (0 -% d.index_size) & 1
+Xz ==> if (c >= 0xa0) d.core.lzma.reset() ==> if (c >= 0xc0) d.core.lzma.reset()
+filters ==> (to +% 0x800) & 0xfffff000 ==> to & 0xfffff000
+filters ==> (f.now(i) +% 8) ==> f.now(i)
+filters ==> (f.now(i) +% 4)) >> 1 ==> f.now(i)) >> 1
+filters ==> mask >> 1 <= 4 and mask >> 1 != 3 ==> true
+filters ==> if (x != 0 and x != 0xff) break ==> if (x != 1) break
+filters ==> (from +% 0x00020000) & 0x001c0000 != 0 ==> false
+filters ==> x >> 37 & 15 != 5 or x >> 9 & 7 != 0 ==> x >> 37 & 15 != 5
+lzma2 ==> const lit_mask = (@as(usize, 1) << d.lp) - 1 ==> const lit_mask = 0
+lzma2 ==> const pos_mask = (@as(usize, 1) << d.pb) - 1 ==> const pos_mask = 3
+lzma2 ==> if (state < 7) 9 else 11 ==> if (state < 7) 8 else 11
+lzma2 ==> @min(n - 2, 3) ==> @min(n - 2, 2)
+# The encoder, whose frames std decodes too.
+block_encode ==> if (offset == x.r[0] - 1) return 3 ==> if (offset == x.r[0]) return 3
+block_encode ==> if (offset != x.r[1]) x.r[2] = x.r[1] ==> x.r[2] = x.r[1]
+block_encode ==> return offset + 3 ==> return offset + 2
+Encoder ==> if (size_flag == 1) n - 256 else n ==> n
+Encoder ==> const single = if (e.size) |n| n <= window else false ==> const single = if (e.size) |n| n <= window or true else false
+Encoder ==> if (e.options.checksum) e.hash.update(b[from..to]) ==> if (e.options.checksum and !last) e.hash.update(b[from..to])
+fse_encode ==> while (zeros >= 3) : (zeros -= 3) { ==> while (zeros > 3) : (zeros -= 3) {
+fse_encode ==> const max = 2 * threshold - 1 - left ==> const max = 2 * threshold - left
+# Copies in whole pieces, near the end of what may be read or written.
+block ==> @min(lit_end + 1, (literals.room + 1) -| piece) ==> @max(1, @min(lit_end + 1, (literals.room + 1) -| piece))
+block ==> @min(end + 1, (w.out.len + 1) -| slack) ==> end + 1

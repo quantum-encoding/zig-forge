@@ -1,0 +1,19 @@
+# Commands of compare_cli.py where zzstd differs on purpose.
+# A number with something after it is refused, and not cut short.
+zstd --long=5x a
+# The message has the reason too.
+zstd --filelist nonames
+# .lzma files are not supported, and not in the list of suffixes.
+zstd -d z
+zstd -d a
+zstd -d a a2
+zstd -d x.unknown
+zstd -d .zst
+zstd -d d
+# The memory limit holds for frames that fit the input buffer too.
+zstd -d -M1024 z.zst
+# A cut file is not listed, whichever part is missing.
+zstd -l cut.zst
+# Damage in .xz files is reported in the words for .zst files.
+zstd -t xbad.xz
+zstd -t xcut.xz
