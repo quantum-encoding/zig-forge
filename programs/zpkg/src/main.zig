@@ -1,0 +1,243 @@
+//! The `zpkg` command.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const zpkg = @import("zpkg");
+const os = @import("os.zig");
+const fetch = @import("fetch.zig");
+const Io = std.Io;
+
+const usage =
+    \\usage: zpkg [--root DIR] [--repo URL] [--arch ARCH] COMMAND
+    \\
+    \\  init ROOT.json          start with an empty database and this trusted root
+    \\  update                  refresh the signed metadata
+    \\  install NAME[=VER]...   install packages and what they need
+    \\  remove NAME...          remove packages and what only they needed
+    \\  upgrade                 upgrade everything
+    \\  rollback [GENERATION]   go back to an earlier generation
+    \\  list                    installed packages
+    \\  search [TEXT]           available packages, as of the last update
+    \\  verify                  check every installed file
+    \\  status                  generations, and whether an update waits
+    \\  confirm                 keep the system update that is running
+    \\  activate                link the running generation (run at boot)
+    \\  gc                      delete unused generations and files
+    \\
+    \\The repository's address is the first line of /etc/zpkg/repo, or --repo:
+    \\http://, https:// or file://, with metadata/ and targets/ below it.
+    \\
+;
+
+const Exit = error{Reported};
+
+const App = struct {
+    arena: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    io: Io,
+    out: *Io.Writer,
+    err: *Io.Writer,
+    root: []const u8 = "/",
+    repo: ?[]const u8 = null,
+    arch: []const u8 = @tagName(builtin.cpu.arch),
+    /// The refresh's last network error.
+    detail: ?anyerror = null,
+
+    fn fail(app: *App, comptime fmt: []const u8, args: anytype) Exit {
+        app.err.print("zpkg: " ++ fmt ++ "\n", args) catch {};
+        return error.Reported;
+    }
+};
+
+pub fn main(init: std.process.Init) u8 {
+    var out_buf: [4096]u8 = undefined;
+    var err_buf: [1024]u8 = undefined;
+    var out = Io.File.stdout().writerStreaming(init.io, &out_buf);
+    var err = Io.File.stderr().writerStreaming(init.io, &err_buf);
+    var app: App = .{ .arena = init.arena.allocator(), .gpa = init.gpa, .io = init.io, .out = &out.interface, .err = &err.interface };
+    const ok = if (run(&app, init)) |_| true else |e| blk: {
+        if (e != error.Reported) explain(&app, e);
+        break :blk false;
+    };
+    out.interface.flush() catch return 1;
+    err.interface.flush() catch {};
+    return if (ok) 0 else 1;
+}
+
+fn run(app: *App, init: std.process.Init) !void {
+    const args = try init.minimal.args.toSlice(app.arena);
+    var i: usize = 1;
+    while (i < args.len and std.mem.startsWith(u8, args[i], "--")) : (i += 2) {
+        if (std.mem.eql(u8, args[i], "--help")) return app.out.writeAll(usage);
+        if (i + 1 >= args.len) return app.fail("{s} needs a value", .{args[i]});
+        const v = args[i + 1];
+        if (std.mem.eql(u8, args[i], "--root")) app.root = v //
+        else if (std.mem.eql(u8, args[i], "--repo")) app.repo = v //
+        else if (std.mem.eql(u8, args[i], "--arch")) app.arch = v //
+        else return app.fail("unknown option {s}", .{args[i]});
+    }
+    if (i >= args.len) {
+        try app.err.writeAll(usage);
+        return error.Reported;
+    }
+    const command = args[i];
+    const rest = args[i + 1 ..];
+
+    const dir = Io.Dir.cwd().openDir(app.io, app.root, .{ .iterate = true }) catch |e| return app.fail("{s}: {t}", .{ app.root, e });
+    var disk: os.OsFs = .{ .io = app.io, .root = dir };
+    var c: zpkg.client.Client = .{
+        .arena = app.arena,
+        .fs = disk.fs(),
+        .now = @intCast(@divFloor(Io.Clock.real.now(app.io).nanoseconds, std.time.ns_per_s)),
+        .config = .{ .arch = app.arch },
+    };
+    active = &c;
+
+    const Command = enum { init, update, install, remove, upgrade, rollback, list, search, verify, status, confirm, activate, gc };
+    const what = std.meta.stringToEnum(Command, command) orelse return app.fail("unknown command {s}", .{command});
+    const max_args: usize = switch (what) {
+        .install, .remove => std.math.maxInt(usize),
+        .init, .rollback, .search => 1,
+        else => 0,
+    };
+    if (rest.len > max_args or ((what == .init or what == .install or what == .remove) and rest.len == 0)) {
+        try app.err.writeAll(usage);
+        return error.Reported;
+    }
+
+    if (what == .init) {
+        const root = Io.Dir.cwd().readFileAlloc(app.io, rest[0], app.arena, .limited(zpkg.limits.max_root)) catch |e| return app.fail("{s}: {t}", .{ rest[0], e });
+        return c.setUp(root);
+    }
+    _ = try c.loadState(); // so that nobody makes a lock where there is no zpkg
+    const reads = what == .list or what == .search or what == .verify or what == .status;
+    if (!reads) {
+        // Held until the process ends.
+        _ = dir.createFile(app.io, zpkg.client.base ++ "/lock", .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |e| return switch (e) {
+            error.WouldBlock => app.fail("another zpkg is running", .{}),
+            else => app.fail("the lock: {t}", .{e}),
+        };
+    }
+
+    switch (what) {
+        .init => unreachable,
+        .update => {
+            const u = try refresh(app, &c);
+            try app.out.print("{d} packages, targets version {d}\n", .{ (try c.available(&u)).len, u.targets.version });
+        },
+        .install => {
+            const requests = try app.arena.alloc(zpkg.client.Request, rest.len);
+            for (rest, requests) |text, *r| r.* = zpkg.client.Request.parse(text) catch return app.fail("not a package: {s}", .{text});
+            var u = try refresh(app, &c);
+            try show(app, try c.install(&u, requests));
+        },
+        .upgrade => {
+            var u = try refresh(app, &c);
+            try show(app, try c.upgrade(&u));
+        },
+        .remove => {
+            const names = try app.arena.alloc([]const u8, rest.len);
+            for (rest, names) |a, *n| n.* = a;
+            try show(app, try c.remove(names));
+        },
+        .rollback => {
+            const to: ?u64 = if (rest.len == 0) null else std.fmt.parseInt(u64, rest[0], 10) catch return app.fail("not a generation: {s}", .{rest[0]});
+            try show(app, try c.rollback(to));
+        },
+        .list => for ((try c.list()).packages) |p|
+            try app.out.print("{s} {s}{s}{s}\n", .{ p.info.name, p.info.version, if (p.explicit) "" else " (dependency)", if (p.info.system) " (system)" else "" }),
+        .search => {
+            const u = try c.stored();
+            const all = try c.available(&u);
+            std.mem.sort(zpkg.resolve.Candidate, all, {}, struct {
+                fn lt(_: void, a: zpkg.resolve.Candidate, b: zpkg.resolve.Candidate) bool {
+                    const o = std.mem.order(u8, a.info.name, b.info.name);
+                    return if (o == .eq) zpkg.version.order(a.version, b.version) == .gt else o == .lt;
+                }
+            }.lt);
+            for (all) |a| {
+                if (rest.len == 1 and std.mem.indexOf(u8, a.info.name, rest[0]) == null and std.ascii.findIgnoreCase(a.info.description, rest[0]) == null) continue;
+                try app.out.print("{s} {s}  {s}\n", .{ a.info.name, a.info.version, a.info.description });
+            }
+        },
+        .verify => {
+            const bad = try c.verify();
+            for (bad) |line| try app.out.print("{s}\n", .{line});
+            if (bad.len != 0) return app.fail("{d} problems", .{bad.len});
+            try app.out.print("{d} packages verified\n", .{(try c.list()).packages.len});
+        },
+        .status => {
+            const s = try c.loadState();
+            try app.out.print("generation {d}", .{s.live().number});
+            if (s.good.number != 0 and s.good.number != s.live().number) try app.out.print(", before it {d}", .{s.good.number});
+            try app.out.writeAll("\n");
+            if (s.status == .trial) try app.out.print("update to {d}: {s}, {d} tries left\n", .{ s.target.number, if (s.booted == s.target.number) "running, not confirmed" else "waits for a restart", s.tries });
+            if (s.failed != 0) try app.out.print("update to {d} was given up\n", .{s.failed});
+            if (s.plan != 0) try app.out.writeAll("configuration not finished: run zpkg activate\n");
+        },
+        .confirm => try app.out.print("generation {d} confirmed\n", .{try c.confirm()}),
+        .activate => try app.out.print("generation {d}\n", .{(try c.activate()).number}),
+        .gc => try app.out.print("{d} deleted\n", .{try c.collect()}),
+    }
+}
+
+var active: ?*zpkg.client.Client = null;
+
+fn show(app: *App, r: zpkg.client.Result) !void {
+    if (r.generation == 0) return app.out.writeAll("nothing to do\n");
+    for (r.changes) |ch| {
+        if (ch.from == null) try app.out.print("+ {s} {s}\n", .{ ch.name, ch.to.? }) //
+        else if (ch.to == null) try app.out.print("- {s} {s}\n", .{ ch.name, ch.from.? }) //
+        else try app.out.print("~ {s} {s} -> {s}\n", .{ ch.name, ch.from.?, ch.to.? });
+    }
+    for (r.kept) |k| try app.out.print("kept your /{s}; the new one is /{s}.zpkg-new\n", .{ k, k });
+    try app.out.print("generation {d}{s}\n", .{ r.generation, if (r.restart) ": restart to use it" else "" });
+}
+
+fn refresh(app: *App, c: *zpkg.client.Client) !zpkg.tuf.Updater {
+    const url = app.repo orelse url: {
+        const text = try c.fs.readFile(app.arena, "etc/zpkg/repo", 4096) orelse return app.fail("no repository: /etc/zpkg/repo or --repo", .{});
+        break :url std.mem.trim(u8, std.mem.sliceTo(text, '\n'), " \r\t");
+    };
+    if (std.mem.startsWith(u8, url, "file://")) {
+        const f = try app.arena.create(fetch.DirFetcher);
+        f.* = .{ .io = app.io, .dir = Io.Dir.cwd().openDir(app.io, url["file://".len..], .{}) catch |e| return app.fail("{s}: {t}", .{ url, e }) };
+        return c.refresh(f.fetcher());
+    }
+    if (!std.mem.startsWith(u8, url, "http://") and !std.mem.startsWith(u8, url, "https://")) return app.fail("not a repository address: {s}", .{url});
+    const base = std.mem.trimEnd(u8, url, "/");
+    const f = try app.arena.create(fetch.HttpFetcher);
+    f.* = .init(app.gpa, app.io, try std.fmt.allocPrint(app.arena, "{s}/metadata", .{base}), try std.fmt.allocPrint(app.arena, "{s}/targets", .{base}));
+    // It lives as long as the process: packages are fetched with it after this.
+    return c.refresh(f.fetcher()) catch |e| {
+        if (e == error.FetchFailed) app.detail = f.last_error;
+        return e;
+    };
+}
+
+fn explain(app: *App, e: anyerror) void {
+    const c = active;
+    const r: zpkg.resolve.Report = if (c) |x| x.report else .{};
+    const by = if (r.needed_by.len != 0) r.needed_by else "you";
+    const told: Exit = switch (e) {
+        error.Unsatisfiable => app.fail("no version of {s} is what {s} asked for", .{ r.name, by }),
+        error.NotInstalled => app.fail("{s} is not installed", .{r.name}),
+        error.StillNeeded => app.fail("{s} is needed by {s}", .{ r.name, by }),
+        error.FileConflict => app.fail("two packages have {s}", .{if (c) |x| x.conflict else ""}),
+        error.NotSetUp => app.fail("not set up here: zpkg init ROOT.json", .{}),
+        error.AlreadySetUp => app.fail("already set up", .{}),
+        error.ClockWentBack => app.fail("the clock is behind the last update; set it first", .{}),
+        error.Expired => app.fail("the repository's metadata has expired", .{}),
+        error.Rollback => app.fail("the repository offers older metadata than seen before", .{}),
+        error.Unsigned => app.fail("metadata without enough valid signatures", .{}),
+        error.HashMismatch => app.fail("a file is not the one that was signed", .{}),
+        error.FetchFailed => if (app.detail) |d| app.fail("download failed: {t}", .{d}) else app.fail("download failed", .{}),
+        error.NotFound => app.fail("the repository lacks a file it lists", .{}),
+        error.UpdatePending => app.fail("a system update waits: restart, then zpkg confirm; or zpkg rollback", .{}),
+        error.NoUpdatePending => app.fail("no update to confirm", .{}),
+        error.NotBootedYet => app.fail("the update is not running yet: restart first", .{}),
+        error.NoSuchGeneration => app.fail("no such generation", .{}),
+        else => app.fail("{t}", .{e}),
+    };
+    std.debug.assert(told == error.Reported);
+}
