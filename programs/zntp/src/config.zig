@@ -10,9 +10,9 @@ pub const Server = struct { host: []const u8, port: u16 = 123, nts: bool = false
 /// more than the selection tolerates outside a leap day.
 pub const default_servers = [_]Server{
     .{ .host = "time.cloudflare.com" },
-    .{ .host = "nts.netnod.se" },
+    .{ .host = "ntp.se" },
     .{ .host = "ptbtime1.ptb.de" },
-    .{ .host = "time.nist.gov" },
+    .{ .host = "ntp1.npl.co.uk" },
     .{ .host = "ntp.nict.jp" },
 };
 

@@ -15,7 +15,8 @@ zntp daemon    # correct the clock, then keep it right
 ```
 
 It reads `/etc/zntp.conf` if there is one; `zntp.conf.example` lists every setting. Without
-servers in it, five public ones of different operators are used.
+servers in it, five public ones of different operators are used: Cloudflare, Netnod, PTB, NPL
+and NICT.
 
 `once` and `daemon` start as root and split in two. The network process gives up root (uid 65534,
 no capabilities) before it sends anything. The clock process has no sockets; it accepts four
@@ -44,7 +45,6 @@ whenever it is more than 128 ms wrong.
   servers. By default a strict majority of the *configured* servers must agree, so silencing
   honest servers does not hand the clock to the rest. Use at least four.
 - **Discipline** (`discipline.zig`, `frequency.zig`): when to step, slew or refuse, and a per-server estimate of the oscillator's error.
-
 - **NTS** (`nts.zig`): a library only, see below. Key establishment request and response,
   exporter inputs, retry intervals; packets with unique identifier, cookies (never sent twice),
   placeholders and AEAD_AES_SIV_CMAC_256 from `std.crypto`. Cookies are not kept on disk.
@@ -72,3 +72,7 @@ throwaway VM whose clock starts in 2020, against three chronyd servers and one t
 wrong. Run on 25 December 2026 (Alpine 3.25.1, aarch64): stepped from 2020 to the right second;
 a 19.8 ms error slewed to 11.6 ms in about 16 s; the drift file's frequency in the kernel; the
 network process with uid 65534 and no capabilities; both processes gone after one is killed.
+
+On Zigix, zinit runs `zntp daemon`. Run on 25 December 2026 under QEMU, x86_64 and aarch64, with
+the machine's clock at 2020 and the default servers: the service stepped the clock to the present,
+and an HTTPS fetch of letsencrypt.org that failed before `zntp once` returned 200 after it.
