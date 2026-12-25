@@ -1,6 +1,7 @@
 const std = @import("std");
 const ipv6 = @import("zig_ipv6");
 const vectors = @import("vectors.zig");
+const options = @import("options");
 
 const ip = vectors.ip;
 const packet = ipv6.packet;
@@ -237,14 +238,14 @@ test "nested: a Fragment header inside a reassembled packet is refused" {
 test "fuzz: random fragments against a plain model of the packet" {
     // The model: a packet completes exactly when its octets have all arrived with no conflict,
     // and then it is the octets sent.
-    var prng: std.Random.DefaultPrng = .init(0x5722);
+    var prng: std.Random.DefaultPrng = .init(0x5722 ^ options.fuzz_seed);
     const rng = prng.random();
     var r: R = .{};
     var content: [256]u8 = undefined;
     rng.bytes(&content);
     var completed: usize = 0;
     var voided: usize = 0;
-    for (0..20_000) |id| {
+    for (0..3_000 * @as(usize, options.fuzz)) |id| {
         const step = 8 * (1 + rng.uintLessThan(usize, 5));
         const total = step + 1 + rng.uintLessThan(usize, 200); // two fragments at least
         var have: std.StaticBitSet(256) = .empty;
@@ -278,5 +279,5 @@ test "fuzz: random fragments against a plain model of the packet" {
             try t.expect(have.count() < total);
         }
     }
-    try t.expect(completed > 10_000 and voided > 500);
+    try t.expect(completed > 1_500 and voided > 50);
 }

@@ -445,13 +445,15 @@ pub fn Host(comptime o: Options) type {
             if (n > max) oldest.?.state = .free;
         }
 
-        /// The link-layer address of `hop` is known: what waited for it can go.
-        fn release(h: *Self, hop: Address) void {
+        /// The link-layer address of `hop` is known: what waited for it can go, unless its
+        /// source address has expired meanwhile (RFC 4862 section 5.5.4).
+        fn release(h: *Self, now: u64, hop: Address) void {
             const e = h.neighbors.find(hop) orelse return;
             for (&h.frames) |*f| {
                 if (f.state != .waiting or !f.next_hop.eql(hop)) continue;
+                const src: Address = .{ .bytes = f.bytes[ethernet_header_len + 8 ..][0..16].* };
                 f.bytes[0..6].* = e.mac;
-                f.state = .ready;
+                f.state = if (h.addresses.isAssigned(now, src)) .ready else .free;
             }
         }
 
@@ -689,7 +691,7 @@ pub fn Host(comptime o: Options) type {
 
         fn learned(h: *Self, now: u64, addr: Address, lladdr: Mac) void {
             if (h.addresses.find(addr) != null) return; // a forgery, or our own coming back
-            if (h.neighbors.learn(now, addr, lladdr)) h.release(addr);
+            if (h.neighbors.learn(now, addr, lladdr)) h.release(now, addr);
         }
 
         fn solicited(h: *Self, now: u64, src: Address, ns: nd.Solicitation, multicast: bool) void {
@@ -711,7 +713,7 @@ pub fn Host(comptime o: Options) type {
         fn advertised(h: *Self, now: u64, na: nd.Advertisement) void {
             if (h.addresses.advertised(now, h.rng(), na.target, h.neighbors.retrans_ms)) return;
             const result = h.neighbors.advertised(now, na);
-            if (result.resolved) h.release(na.target);
+            if (result.resolved) h.release(now, na.target);
             if (result.router_lost) {
                 _ = h.routers.update(now, na.target, 0);
                 h.destinations.forgetNextHop(na.target);

@@ -361,20 +361,21 @@ pub fn Addresses(comptime capacity: usize) type {
         /// Do what is due. Call until it returns null.
         pub fn poll(a: *Self, now: u64, rng: std.Random, retrans_ms: u32) ?Action {
             const advance = a.regenAdvance(retrans_ms);
+            // First, and apart: a successor may land in any slot, and may itself be due now.
             for (&a.entries) |*slot| {
                 const e = if (slot.*) |*e| e else continue;
                 if (now >= e.valid_until) { // section 5.5.4
                     a.remove(e);
                     continue;
                 }
-                if (e.origin == .temporary and !e.replaced and e.preferred_until != route.forever and
-                    now +| advance >= e.preferred_until)
-                {
-                    e.replaced = true;
-                    if (a.settings.temporary and e.state != .duplicate) {
-                        if (a.publicOn(e.addr)) |public| a.addTemporary(now, rng, public.*, 0, retrans_ms);
-                    }
-                }
+                if (e.origin != .temporary or e.replaced or e.preferred_until == route.forever or
+                    now +| advance < e.preferred_until) continue;
+                e.replaced = true;
+                if (!a.settings.temporary or e.state == .duplicate) continue;
+                if (a.publicOn(e.addr)) |public| a.addTemporary(now, rng, public.*, 0, retrans_ms);
+            }
+            for (&a.entries) |*slot| {
+                const e = if (slot.*) |*e| e else continue;
                 if (e.state != .tentative or now < e.timer) continue;
                 if (!e.joined) {
                     e.joined = true;

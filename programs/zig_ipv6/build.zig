@@ -22,6 +22,10 @@ pub fn build(b: *std.Build) void {
     });
     suite_mod.addImport("zig_ipv6", mod);
     addVectors(b, suite_mod);
+    const options = b.addOptions();
+    options.addOption(u32, "fuzz", b.option(u32, "fuzz", "Length of the fuzz tests, in multiples of the default") orelse 1);
+    options.addOption(u64, "fuzz_seed", b.option(u64, "fuzz-seed", "Seed of the fuzz tests") orelse 0);
+    suite_mod.addOptions("options", options);
     const suite = b.addTest(.{
         .root_module = suite_mod,
         .filters = b.option([]const []const u8, "test-filter", "Run only tests whose name contains this") orelse &.{},
