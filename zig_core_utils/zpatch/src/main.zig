@@ -123,6 +123,7 @@ var control: Control = .existing;
 var prefix: ?[]const u8 = null;
 var base_prefix: ?[]const u8 = null;
 var suffix: ?[]const u8 = null;
+var suffix_typed = false;
 var batch = false;
 var force = false;
 var talk: enum { silent, normal, verbose } = .normal;
@@ -214,6 +215,7 @@ fn run(args: []const []const u8) u8 {
         .version => core.version(),
     };
     const names = p.operands.items;
+    suffix_typed = suffix != null;
     if (names.len > 2) {
         core.warn("{s}: extra operand", .{names[2]});
         tryHelp();
@@ -271,9 +273,8 @@ fn chooseControl(typed: ?[]const u8) void {
         if_mismatch = false;
         break :no .simple;
     };
-    // Asking for names in a certain way asks for backups with simple names.
-    if (prefix != null or base_prefix != null) control = .simple;
-    if (typed == null and v.len == 0 and suffix != null and core.getenv("SIMPLE_BACKUP_SUFFIX") == null) control = .simple;
+    // Asking for names in a certain way asks for simple ones.
+    if (prefix != null or base_prefix != null or suffix_typed) control = .simple;
 }
 
 // ── Files as they will be ───────────────────────────────────────────────────
@@ -300,9 +301,25 @@ fn findPending(path: []const u8) ?*Pending {
     return null;
 }
 
+/// What the patches before decided about the folders a file is in.
+fn above(path: []const u8) enum { nothing, file_there, file_gone } {
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, path, i, '/')) |k| : (i = k + 1) {
+        const x = findPending(path[0..k]) orelse continue;
+        return if (x.now == null) .file_gone else .file_there;
+    }
+    return .nothing;
+}
+
 /// A file as the patches before left it.
 fn current(path: []const u8, trust: safe.Trust) sys.Error!?safe.Content {
     if (findPending(path)) |x| return x.now;
+    if (trust == .patch) switch (above(path)) {
+        .nothing => {},
+        // Most of all a link that this patch makes.
+        .file_there => return error.ELOOP,
+        .file_gone => return null,
+    };
     return safe.read(gpa, path, trust);
 }
 
@@ -322,12 +339,26 @@ fn commitAll() void {
     if (dry) return;
     in_commit = true;
     // First what there will be, then what goes, so that a stop in between loses nothing.
-    for ([2]bool{ true, false }) |writing| {
-        for (pending.items) |x| if ((x.now != null) == writing) commit(x) catch |e|
-            fatal("Can't {s} file {f} : {s}", .{ if (writing) "write" else "remove", core.qf(x.path), core.errno.message(e) });
-    }
+    // Where a file takes the place of a folder or the other way round, that has to go
+    // first; those are tried again at the end.
+    var again: std.ArrayListUnmanaged(Pending) = .empty;
+    for (pending.items) |x| if (x.now != null) commit(x) catch |e| switch (e) {
+        error.EISDIR, error.ENOTDIR, error.ELOOP, error.ENOTEMPTY, error.EEXIST => again.append(gpa, x) catch core.oom(),
+        else => commitFailed(x, e),
+    };
+    for (pending.items) |x| if (x.now == null) commit(x) catch |e| commitFailed(x, e);
+    for (again.items) |x| commit(x) catch |e| commitFailed(x, e);
+    again.deinit(gpa);
     pending.clearRetainingCapacity();
     in_commit = false;
+}
+
+fn pruned(path: []const u8) void {
+    if (talk == .verbose) say.print("Removed empty directory {f}\n", .{core.qf(path)});
+}
+
+fn commitFailed(x: Pending, e: anyerror) noreturn {
+    fatal("Can't {s} file {f} : {s}", .{ if (x.now != null) "write" else "remove", core.qf(x.path), core.errno.message(e) });
 }
 
 fn commit(x: Pending) sys.Error!void {
@@ -335,8 +366,9 @@ fn commit(x: Pending) sys.Error!void {
         const p = safe.enter(x.path, x.trust, false) catch |e| return if (e == error.ENOENT) {} else e;
         defer p.close();
         if (x.want_backup) try keepOriginal(x, p);
+        if (talk == .verbose) say.print("Removing file {f}\n", .{core.qf(x.path)});
         sys.unlinkAt(p.dir, p.leaf) catch |e| if (e != error.ENOENT) return e;
-        if (x.prune and x.trust == .patch) safe.prune(x.path);
+        if (x.prune and x.trust == .patch) safe.prune(x.path, pruned);
         return;
     }
     const p = try safe.enter(x.path, x.trust, true);
@@ -402,6 +434,10 @@ const Target = struct {
     already_moved: bool = false,
     /// Said already why the file is left alone.
     refused: bool = false,
+    /// And nothing more is to be said about its hunks.
+    silent: bool = false,
+    /// No name in the patch is that of a file.
+    lost: bool = false,
 };
 
 /// Whether hunks are to be swapped now, and whether the rest of the file is skipped.
@@ -419,17 +455,17 @@ fn applyAll(parser: *patch.Parser, empty: bool) void {
             while (nextHunk(parser) != null) {}
             continue;
         }
-        if (talk == .verbose) say.print("Hmm...{s}  Looks like {s} to me...\n", .{
-            if (any) "  The next patch" else "",
-            switch (f.format) {
-                .unified => "a unified diff",
-                .context => "a context diff",
-                .normal => "a normal diff",
-            },
-        });
+        looks_like = if (any) "The next patch looks" else "Looks";
         any = true;
         applyFile(parser, f.*);
     }
+    if (!any and empty and output_file != null) if (operand) |path| {
+        // An empty patch changes nothing, but the output is still wanted.
+        const t: Target = .{ .path = path, .trust = .user, .old = readTarget(path, .user, .{}, &skip) };
+        announce(.{}, t);
+        if (t.old) |c| addOutput(c.bytes);
+    };
+    if (!any and empty and talk == .verbose) say.write("Hmm...  I can't seem to find a patch in there anywhere.\n");
     if (!any and !empty) fatal("Only garbage was found in the patch input.", .{});
     if (talk == .verbose and any) {
         if (parser.file.lead.len > 0) say.write("Hmm...  Ignoring the trailing garbage.\n");
@@ -442,8 +478,15 @@ fn nextFile(p: *patch.Parser) ?*const patch.File {
 }
 
 fn nextHunk(p: *patch.Parser) ?patch.Hunk {
-    return p.nextHunk() catch |e| parseFailed(p, e);
+    const h = p.nextHunk() catch |e| parseFailed(p, e);
+    if (!told_end and p.next >= p.text.count() and p.text.unfinished()) {
+        told_end = true;
+        say.write("patch unexpectedly ends in middle of line\n");
+    }
+    return h;
 }
+var told_end = false;
+var looks_like: []const u8 = "";
 
 fn parseFailed(p: *const patch.Parser, e: patch.Error) noreturn {
     if (e == error.OutOfMemory) core.oom();
@@ -480,17 +523,27 @@ fn applyFile(parser: *patch.Parser, f: patch.File) void {
     skip = false;
     apply_anyway = false;
 
-    if (f.indent > 0 and talk == .verbose) say.print("(Patch is indented {d} space{s}.)\n", .{ f.indent, if (f.indent == 1) "" else "s" });
-    if (talk == .verbose) leadingText(f);
-    if (f.strip_cr and talk != .silent) say.write("(Stripping trailing CRs from patch; use --binary to disable.)\n");
-
+    if (talk == .verbose) say.write("Hmm...");
     const t = choose(f);
+    // Nothing more is said about a file that the user does not want patched.
+    const dropped = skip and !t.lost and t.path == null;
+    if (talk == .verbose and !dropped) say.print("  {s} like {s} to me...\n", .{ looks_like, switch (f.format) {
+        .unified => "a unified diff",
+        .context => "a new-style context diff",
+        .normal => "a normal diff",
+    } });
+    if (f.strip_cr and talk != .silent and !dropped) say.write("(Stripping trailing CRs from patch; use --binary to disable.)\n");
+    if (t.lost) notFound(f);
+    if (f.indent > 0 and talk == .verbose and !dropped) say.print("(Patch is indented {d} space{s}.)\n", .{ f.indent, if (f.indent == 1) "" else "s" });
+    if ((talk == .verbose and !dropped) or t.lost) leadingText(f);
+    if (t.lost) askForFile();
+
     if (f.git) |g| if (g.binary) {
         while (nextHunk(parser) != null) {}
         const shown = t.path orelse "";
-        // A binary file that goes needs no contents to be sure of, except that it is it.
         if (g.modes[0] != null and f.absent[1] == .yes and !reverse and t.old != null) {
             say.print("{s} file {f}\nNot deleting file {f} as content differs from patch\n", .{ verb(), core.qf(shown), core.qf(shown) });
+            if (backup) decideBackup(t);
         } else say.print("File {f}: git binary diffs are not supported.\n", .{core.qf(shown)});
         status = @max(status, 1);
         return;
@@ -522,16 +575,19 @@ fn applyFile(parser: *patch.Parser, f: patch.File) void {
             const around = h.context();
             const most = @min(max_fuzz, @max(around[0], around[1]));
             while (true) {
-                const blocked = in_the_way and f.absent[@intFromBool(reverse)] == .yes and h.old_count == 0;
-                place = if (blocked) null else find(&applier, h, fuzz, t);
+                place = if (in_the_way and makesFile(f, h)) null else find(&applier, h, fuzz, t);
                 if (place != null) break;
                 if (hunks == 1 and fuzz == 0 and !force and !apply_anyway and reverse == reverse_asked) {
                     const other = h.reversed(a) catch core.oom();
-                    if (find(&applier, other, 0, t)) |there| {
+                    // One that only adds would fit anywhere, which says nothing.
+                    if (if (other.old_count > 0) find(&applier, other, 0, t) else null) |there| {
                         if (mayReverse("{s} patch detected!", .{if (reverse) "Unreversed" else "Reversed (or previously applied)"})) {
                             reverse = !reverse;
                             h = other;
-                            place = there;
+                            place = if (in_the_way and makesFile(f, h)) null else there;
+                            fuzz = 0;
+                            if (place == null) continue;
+                            inexact = true;
                             break;
                         }
                         apply_anyway = true;
@@ -555,14 +611,19 @@ fn applyFile(parser: *patch.Parser, f: patch.File) void {
             applier.change(h, x) catch |e| gaveUp(e, t);
         } else {
             failed += 1;
-            if (t.path != null and !t.refused and (talk == .verbose or (talk == .normal and !skip)))
-                say.print("Hunk #{d} {s} at {d}.\n", .{ hunks, if (skip) "ignored" else "FAILED", @as(i64, @intCast(h.old)) + applier.offset + applier.growth });
+            if (!t.silent and (talk == .verbose or (talk == .normal and !skip)))
+                say.print("Hunk #{d} {s} at {d}{s}.\n", .{ hunks, if (skip) "ignored" else "FAILED", @as(i64, @intCast(h.old)) + applier.growth, if (!skip and endingsDiffer(text, h)) " (different line endings)" else "" });
             kept_rejects.append(a, .{ .hunk = h, .shift = applier.growth }) catch core.oom();
         }
     }
 
-    if (failed > 0) {
+    if (failed > 0) status = @max(status, 1);
+    const result: ?[]const u8 = if (skip) null else applier.finish() catch |e| gaveUp(e, t);
+    if (result) |b| if (b.len > 0 and output_file == null and goesAway(f)) {
+        if (talk != .silent) say.print("Not deleting file {f} as content differs from patch\n", .{core.qf(t.path.?)});
         status = @max(status, 1);
+    };
+    if (failed > 0 and !t.silent) {
         say.print("{d} out of {d} hunk{s} {s}", .{ failed, hunks, if (hunks == 1) "" else "s", if (skip) "ignored" else "FAILED" });
         if (t.path) |path| if (!dry) saveRejects(f, path, t.trust, kept_rejects.items);
         say.byte('\n');
@@ -571,8 +632,31 @@ fn applyFile(parser: *patch.Parser, f: patch.File) void {
         if (hunks == 0 and t.path == null) status = @max(status, 1);
         return;
     }
-    if (hunks > 0 and failed == hunks and t.source == null) return;
-    settle(f, t, applier.finish() catch |e| gaveUp(e, t), failed > 0, inexact or failed > 0);
+    if (hunks > 0 and failed == hunks and t.source == null) {
+        if (output_file != null) return addOutput(text.bytes);
+        // Nothing changes, but a backup is made if one was asked for.
+        const keep = backup or (if_mismatch orelse !posix);
+        // There is nothing left to differ from the patch.
+        if (t.old != null and text.bytes.len == 0 and (goesAway(f) or remove_empty)) decide(t.path.?, t.trust, null, keep, true) else if (t.old != null and keep) decideBackup(t);
+        return;
+    }
+    settle(f, t, result.?, inexact or failed > 0);
+}
+
+/// Whether a hunk holds all of a file that does not exist before.
+fn makesFile(f: patch.File, h: patch.Hunk) bool {
+    return f.absent[@intFromBool(reverse)] == .yes and h.old_count == 0;
+}
+
+/// Whether the lines a hunk looks for end in CR LF and those of the file in LF alone, or
+/// the other way round.
+fn endingsDiffer(text: diff.Text, h: patch.Hunk) bool {
+    if (text.count() == 0) return false;
+    const have = std.mem.endsWith(u8, text.line(0), "\r\n");
+    for (h.lines) |l| {
+        if (l.op != .add and std.mem.endsWith(u8, l.text, "\r\n") != have) return true;
+    }
+    return false;
 }
 
 fn verb() []const u8 {
@@ -607,19 +691,29 @@ fn isLinkMode(m: ?u32) bool {
     return (m orelse return false) & 0o170000 == 0o120000;
 }
 
+fn decideBackup(t: Target) void {
+    if (dry) return;
+    commitAll();
+    const x: Pending = .{ .path = core.dupe(t.path.?), .trust = t.trust, .now = t.old, .want_backup = true };
+    const p = safe.enter(x.path, x.trust, false) catch return;
+    defer p.close();
+    keepOriginal(x, p) catch |e| fatal("Can't create a backup of file {f} : {s}", .{ core.qf(x.path), core.errno.message(e) });
+}
+
+/// Whether the file is to be removed because the patch says that there is none
+/// afterwards. POSIX leaves an empty one.
+fn goesAway(f: patch.File) bool {
+    return (!posix or remove_empty) and f.absent[1 - @as(usize, @intFromBool(reverse))] == .yes;
+}
+
 /// Decide the new state of the file.
-fn settle(f: patch.File, t: Target, bytes: []const u8, some_failed: bool, inexact: bool) void {
+fn settle(f: patch.File, t: Target, bytes: []const u8, inexact: bool) void {
     const path = t.path.?;
     if (output_file != null) return addOutput(bytes);
     const from = @intFromBool(reverse);
     const to = 1 - from;
     const want_backup = backup or (inexact and (if_mismatch orelse !posix));
-    const goes = f.absent[to] == .yes;
-    if (goes and bytes.len > 0 and !some_failed) {
-        if (talk != .silent) say.print("Not deleting file {f} as content differs from patch\n", .{core.qf(path)});
-        status = @max(status, 1);
-    }
-    if (bytes.len == 0 and ((goes and (!posix or f.git == null and remove_empty)) or remove_empty)) {
+    if (bytes.len == 0 and (goesAway(f) or remove_empty)) {
         if (t.old != null or findPending(path) != null) decide(path, t.trust, null, want_backup, true);
         return;
     }
@@ -697,12 +791,13 @@ fn saveRejects(f: patch.File, target: []const u8, target_trust: safe.Trust, list
 
 fn writeRejects(w: *std.Io.Writer, f: patch.File, list: []const Rejected) !void {
     const unified = (reject_format orelse f.format) == .unified;
-    if (f.index) |x| try w.print("Index: {s}{s}\n", .{ x.path, x.rest });
+    // It is not used, nor kept, where the header names both files.
+    if (f.index) |x| if (operand != null or posix or !namesBoth(f)) if (stripped(x)) |path| try w.print("Index: {s}{s}\n", .{ path, x.rest });
     const marks: [2][]const u8 = if (unified) .{ "---", "+++" } else .{ "***", "---" };
     for (marks, [2]usize{ @intFromBool(reverse), 1 - @as(usize, @intFromBool(reverse)) }) |m, k| {
         const n = f.names[k] orelse patch.Name{ .path = "/dev/null" };
         try w.print("{s} ", .{m});
-        try quoted(w, n.path);
+        try quoted(w, stripped(n) orelse "/dev/null");
         try w.print("{s}\n", .{n.rest});
     }
     for (list) |r| if (unified) try patch.reject.unified(w, r.hunk, r.shift) else try patch.reject.context(w, r.hunk, r.shift);
@@ -742,23 +837,45 @@ fn stripped(n: patch.Name) ?[]const u8 {
     return if (s.len == 0) null else s;
 }
 
-/// The name of a side if it may be used. Says so if it is a dangerous one.
+/// The name of a side if it may be used; a dangerous one is noted.
 fn usable(n: ?patch.Name, told: *std.ArrayListUnmanaged([]const u8)) ?[]const u8 {
     const s = stripped(n orelse return null) orelse return null;
-    if (safe.acceptable(s)) return s;
+    if (safe.acceptable(s)) return plain(s);
     for (told.items) |x| if (std.mem.eql(u8, x, s)) return null;
     told.append(core.arena, s) catch core.oom();
-    say.print("Ignoring potentially dangerous file name {f}\n", .{core.qf(s)});
     return null;
+}
+
+/// The name without "." and doubled slashes, so that a file has only one.
+fn plain(s: []const u8) ?[]const u8 {
+    const b = core.alloc(u8, s.len);
+    var n: usize = 0;
+    var it = std.mem.tokenizeScalar(u8, s, '/');
+    while (it.next()) |c| {
+        if (std.mem.eql(u8, c, ".")) continue;
+        if (n > 0) {
+            b[n] = '/';
+            n += 1;
+        }
+        @memcpy(b[n..][0..c.len], c);
+        n += c.len;
+    }
+    return if (n == 0) null else b[0..n];
 }
 
 const Candidate = struct {
     path: []const u8,
     exists: bool = false,
     empty: bool = true,
+    link: bool = false,
     /// Folders that would have to be made.
     new_dirs: usize = 0,
 };
+
+fn namesBoth(f: patch.File) bool {
+    for (f.names) |n| if (stripped(n orelse return false) == null) return false;
+    return true;
+}
 
 fn choose(f: patch.File) Target {
     if (operand) |path| {
@@ -771,20 +888,20 @@ fn choose(f: patch.File) Target {
     if (f.git) |g| if (g.move != .none) if (moving(f, g, &told)) |t| return t;
 
     var list: [3]?Candidate = .{ null, null, null };
-    for (&list, [3]?patch.Name{ f.names[0], f.names[1], f.index }) |*c, n| {
+    // "Index:" counts only where the header does not name both files.
+    const both = !posix and namesBoth(f);
+    for (&list, [3]?patch.Name{ f.names[0], f.names[1], if (both) null else f.index }) |*c, n| {
         const path = usable(n, &told) orelse continue;
         var x: Candidate = .{ .path = path };
+        const up = above(path);
+        if (up == .file_there) return invalidName(path);
         if (findPending(path)) |now| {
             x.exists = now.now != null;
             x.empty = if (now.now) |y| y.bytes.len == 0 else true;
-        } else {
+            x.link = if (now.now) |y| y.link else false;
+        } else if (up == .nothing) {
             const p = safe.enter(path, .patch, false) catch |e| {
-                if (e == error.ELOOP) {
-                    say.print("Invalid file name {f} -- skipping patch\n", .{core.qf(path)});
-                    status = @max(status, 1);
-                    // Nothing more is said about the hunks of such a file.
-                    return .{ .path = null, .refused = true };
-                }
+                if (e == error.ELOOP) return invalidName(path);
                 x.new_dirs = missingDirs(path);
                 c.* = x;
                 continue;
@@ -793,31 +910,41 @@ fn choose(f: patch.File) Target {
             if (sys.statAt(p.dir, p.leaf, .nofollow)) |st| {
                 x.exists = !st.isDir();
                 x.empty = st.size == 0;
+                x.link = st.isLink();
             } else |_| {}
         }
         c.* = x;
     }
+    if (list[0] == null and list[1] == null and list[2] == null) for (told.items) |s|
+        say.print("Ignoring potentially dangerous file name {f}\n", .{core.qf(s)});
     var pick: ?Candidate = null;
     if (posix) {
         for (list) |c| if (c != null and c.?.exists) {
             pick = c;
             break;
         };
+        if (pick == null) return .{ .lost = true };
     } else pick = best(list, .exists);
     const last = list[2] orelse list[1] orelse list[0];
-    if (last) |l| {
+    if (last) |l| if (!posix) {
         const x = pick orelse l;
-        if (mayBeReversed(f, x.path, pick == null, pick == null or x.empty) and pick == null) pick = l;
-    }
+        if (!x.link and mayBeReversed(f, x.path, pick == null, pick == null or x.empty) and pick == null) pick = l;
+    };
     if (pick == null and (f.absent[@intFromBool(reverse)] != .no or apply_anyway)) pick = best(list, .fewest_dirs);
-    if (skip and pick == null) pick = null;
+    if (skip) return .{};
     const c = pick orelse {
-        if (!skip) notFound(f);
-        return .{};
+        return .{ .lost = true };
     };
     var t: Target = .{ .path = c.path };
     t.old = readTarget(c.path, .patch, f, &t.refused);
     return t;
+}
+
+/// A name that leads through a link or a file.
+fn invalidName(path: []const u8) Target {
+    say.print("Invalid file name {f} -- skipping patch\n", .{core.qf(path)});
+    status = @max(status, 1);
+    return .{ .refused = true, .silent = true };
 }
 
 fn missingDirs(path: []const u8) usize {
@@ -878,6 +1005,7 @@ fn moving(f: patch.File, g: patch.File.Git, told: *std.ArrayListUnmanaged([]cons
 }
 
 fn original(path: []const u8, f: patch.File, refused: *bool, gone: *bool) ?safe.Content {
+    if (above(path) == .file_there) return readTarget(path, .patch, f, refused);
     const c = safe.read(gpa, path, .patch) catch return readTarget(path, .patch, f, refused);
     if (c) |x| return x;
     if (findPending(path)) |x| if (x.now) |y| return y;
@@ -926,16 +1054,17 @@ fn leadingText(f: patch.File) void {
 }
 
 fn notFound(f: patch.File) void {
-    say.print("can't find file to patch at input line {d}\n", .{f.at});
-    if (talk != .verbose and f.lead.len > 0) {
+    if (talk != .silent) say.print("can't find file to patch at input line {d}\n", .{f.at});
+    if (f.lead.len > 0 and talk != .silent)
         say.print("Perhaps you {s} -p or --strip option?\n", .{if (strip == null) "should have used the" else "used the wrong"});
-        leadingText(f);
-    }
+}
+
+fn askForFile() void {
     if (!force and !batch) {
         // Without a terminal the answers are empty ones, as with GNU.
         _ = ask("File to patch: ");
         _ = ask("Skip this patch? [y] ");
-        say.write("Skipping patch.\n");
+        if (talk != .silent) say.write("Skipping patch.\n");
     } else say.write("No file to patch.  Skipping patch.\n");
     skip = true;
 }

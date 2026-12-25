@@ -55,12 +55,8 @@ fn contextRange(w: *Writer, first: usize, count: usize, shift: i64) Writer.Error
     } else try w.print("{d}", .{from - @intFromBool(count == 0)});
 }
 
-/// The lines of one side, if any of them changed. A change with lines on both sides is
-/// marked with "!".
+/// The lines of one side. A change with lines on both sides is marked with "!".
 fn half(w: *Writer, h: Hunk, side: patch.Op) Writer.Error!void {
-    for (h.lines) |l| {
-        if (l.op == side) break;
-    } else return;
     var i: usize = 0;
     while (i < h.lines.len) {
         if (h.lines[i].op == .keep) {

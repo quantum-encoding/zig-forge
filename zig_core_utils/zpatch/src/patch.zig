@@ -267,16 +267,15 @@ pub const Parser = struct {
                 f.headed = .{ false, false };
             } else if (format == .unified) {
                 const h = unifiedHeader(s) orelse return p.bad(.malformed, i);
-                if (h.counts[0] == 0 and h.first[0] == 0 and f.absent[0] == .no) f.absent[0] = .maybe;
-                if (h.counts[1] == 0 and h.first[1] == 0 and f.absent[1] == .no) f.absent[1] = .maybe;
+                for (0..2) |k| rangeSays(&f.absent[k], h.counts[k] == 0 and h.first[k] == 0);
             } else {
-                if (firstIsZero(std.mem.trimStart(u8, p.text.line(i + 1), " \t")) and f.absent[0] == .no) f.absent[0] = .maybe;
+                rangeSays(&f.absent[0], firstIsZero(std.mem.trimStart(u8, p.text.line(i + 1), " \t")));
                 // The new range is only known once the old half has been read.
                 var j = i + 2;
                 while (j < n) : (j += 1) {
                     const t = std.mem.trimStart(u8, p.text.line(j), " \t");
                     if (isRange(t, "--- ", " ----")) {
-                        if (firstIsZero(t) and f.absent[1] == .no) f.absent[1] = .maybe;
+                        rangeSays(&f.absent[1], firstIsZero(t));
                         break;
                     }
                     if (std.mem.startsWith(u8, t, "********")) break;
@@ -306,6 +305,11 @@ pub const Parser = struct {
         return &p.file;
     }
 
+    /// A time at the epoch only means that there is no file if there are no lines either.
+    fn rangeSays(x: *Absent, empty: bool) void {
+        x.* = if (!empty) .no else if (x.* == .no) .maybe else x.*;
+    }
+
     fn wants(p: *const Parser, f: Format) bool {
         return p.only == null or p.only.? == f;
     }
@@ -330,6 +334,8 @@ pub const Parser = struct {
             c[c.len - 1] = '\n';
             t = c;
         }
+        // A patch that was cut off within a line does not mean that there is no newline.
+        if (!std.mem.endsWith(u8, t, "\n")) t = try std.mem.concat(p.a, u8, &.{ t, "\n" });
         if (p.starts(i + 1, "\\ ")) t = std.mem.cutSuffix(u8, t, "\n") orelse t;
         return t;
     }
@@ -345,7 +351,7 @@ pub const Parser = struct {
         while (left[0] > 0 or left[1] > 0) {
             const l = p.line(i) orelse {
                 // Empty lines at the end get lost in the mail.
-                if (left[0] != left[1] or left[0] > 2) return p.bad(.unexpected_end, i -| 1);
+                if (left[0] != left[1] or left[0] > 2 or p.text.unfinished()) return p.bad(.unexpected_end, i -| 1);
                 try lines.append(p.a, .{ .op = .keep, .text = "\n" });
                 left[0] -= 1;
                 left[1] -= 1;
@@ -374,6 +380,7 @@ pub const Parser = struct {
             i += 1;
             if (p.starts(i, "\\ ")) i += 1;
         }
+        try p.changesSomething(lines.items, i -| 1);
         p.next = i;
         return .{
             .old = h.first[0] + @intFromBool(h.counts[0] == 0),
@@ -384,6 +391,13 @@ pub const Parser = struct {
             .section = p.sectionOf(h.rest),
             .at = at + 1,
         };
+    }
+
+    fn changesSomething(p: *Parser, lines: []const Line, at: usize) error{BadPatch}!void {
+        for (lines) |l| {
+            if (l.op != .keep) return;
+        }
+        return p.bad(.malformed, at);
     }
 
     fn sectionOf(p: *const Parser, s: []const u8) []const u8 {
@@ -425,13 +439,14 @@ pub const Parser = struct {
                 try lines.append(p.a, .{ .op = .add, .text = b[y].text });
                 y += 1;
             } else {
-                if (x == a.len or y == b.len) return p.bad(.mangled, at);
-                if (!same(a[x].text, b[y].text)) return p.bad(.mangled, at);
+                if (x == a.len or y == b.len) return p.bad(.mangled, at + 1);
+                if (!same(a[x].text, b[y].text)) return p.bad(.mangled, at + 1);
                 try lines.append(p.a, .{ .op = .keep, .text = a[x].text });
                 x += 1;
                 y += 1;
             }
         }
+        try p.changesSomething(lines.items, i -| 1);
         p.next = i;
         const rest = std.mem.trimStart(u8, s, "*");
         return .{
@@ -452,9 +467,9 @@ pub const Parser = struct {
 
     fn unchanged(p: *Parser, from: []const Half.Entry, count: usize, at: usize) Error![]const Half.Entry {
         var out: std.ArrayListUnmanaged(Half.Entry) = .empty;
-        for (from) |l| if (l.mark == ' ') try out.append(p.a, l) else if (l.mark == '!') return p.bad(.mangled, at);
+        for (from) |l| if (l.mark == ' ') try out.append(p.a, l) else if (l.mark == '!') return p.bad(.mangled, at + 1);
         // "1" is how both one line and none after line 1 are written.
-        if (out.items.len != count and !(out.items.len == 0 and count == 1)) return p.bad(.mangled, at);
+        if (out.items.len != count and !(out.items.len == 0 and count == 1)) return p.bad(.mangled, at + 1);
         return out.items;
     }
 
@@ -467,7 +482,7 @@ pub const Parser = struct {
         while (out.items.len < r.count) {
             const l = p.line(i.*) orelse {
                 if (out.items.len == 0) break;
-                if (r.count - out.items.len > 2) return p.bad(.unexpected_end, i.* -| 1);
+                if (r.count - out.items.len > 2 or p.text.unfinished()) return p.bad(.unexpected_end, i.* -| 1);
                 try out.append(p.a, .{ .mark = ' ', .text = "\n" });
                 continue;
             };
@@ -513,6 +528,7 @@ pub const Parser = struct {
             var k: usize = 0;
             while (k < count) : (k += 1) {
                 const l = p.line(i) orelse return p.bad(.unexpected_end, i -| 1);
+                if (!std.mem.endsWith(u8, l, "\n")) return p.bad(.unexpected_end, i);
                 if (l.len < 2 or l[0] != mark or (l[1] != ' ' and l[1] != '\t' and l[1] != '\n' and l[1] != '\r')) return p.bad(.malformed, i);
                 const skip: usize = if (l[1] == ' ' or l[1] == '\t') 2 else 1;
                 try lines.append(p.a, .{ .op = op, .text = try p.body(i, skip) });
@@ -784,6 +800,12 @@ fn normalBody(s: []const u8) bool {
 /// Whether a header's time is the start of 1970 in some time zone.
 fn isEpoch(s: []const u8) bool {
     if (s.len < 19) return false;
+    // "Thu Jan  1 00:00:00 1970", as context diffs have it, says no zone: any will do.
+    if (s.len == 24 and s[3] == ' ' and s[19] == ' ') {
+        const eve = std.mem.eql(u8, s[4..11], "Dec 31 ") and std.mem.eql(u8, s[20..], "1969");
+        const day = std.mem.eql(u8, s[4..11], "Jan  1 ") and std.mem.eql(u8, s[20..], "1970");
+        return (eve or day) and std.mem.eql(u8, s[17..19], "00");
+    }
     const day1 = std.mem.startsWith(u8, s, "1970-01-01 ");
     if (!day1 and !std.mem.startsWith(u8, s, "1969-12-31 ")) return false;
     const t = s[11..];

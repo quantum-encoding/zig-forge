@@ -190,17 +190,23 @@ pub const Applier = struct {
             },
             .add => {
                 try p.copyUpTo(line);
-                try p.out.append(p.a, l.text);
+                try p.append(l.text);
             },
         };
         p.offset = place.offset;
         p.growth += @as(i64, @intCast(h.new_count)) - @as(i64, @intCast(h.old_count));
     }
 
+    /// A line without a newline can only be the last one: it gets one if more follows.
+    fn append(p: *Applier, s: []const u8) Error!void {
+        if (p.out.getLastOrNull()) |last| if (last.len > 0 and last[last.len - 1] != '\n') try p.out.append(p.a, "\n");
+        try p.out.append(p.a, s);
+    }
+
     fn copyUpTo(p: *Applier, line: usize) Error!void {
         const end = @min(line, p.text.count());
         if (p.settled >= end) return;
-        try p.out.append(p.a, p.text.bytes[p.text.starts[p.settled]..p.text.starts[end]]);
+        try p.append(p.text.bytes[p.text.starts[p.settled]..p.text.starts[end]]);
         p.settled = end;
     }
 

@@ -169,7 +169,7 @@ pub fn keep(from: Place, to: Place, c: Content) sys.Error!void {
 }
 
 /// Remove folders that have become empty, from the one the file was in upwards.
-pub fn prune(path: []const u8) void {
+pub fn prune(path: []const u8, tell: *const fn ([]const u8) void) void {
     var rest = path;
     while (std.mem.lastIndexOfScalar(u8, rest, '/')) |i| {
         rest = std.mem.trimEnd(u8, rest[0..i], "/");
@@ -178,6 +178,7 @@ pub fn prune(path: []const u8) void {
         defer p.close();
         if (std.mem.eql(u8, p.leaf, ".")) continue;
         sys.rmdirAt(p.dir, p.leaf) catch return;
+        tell(rest);
     }
 }
 
