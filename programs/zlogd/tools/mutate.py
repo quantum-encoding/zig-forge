@@ -26,7 +26,7 @@ MUTATIONS = json.load(open(os.path.join(HERE, "tools", "mutations.json"), encodi
 
 
 def run_suite(zig, tree, step="test"):
-    p = subprocess.Popen([zig, "build", step, "-j1", "--cache-dir", os.path.join(tree, ".cache")], cwd=tree,
+    p = subprocess.Popen([zig, "build", step, "-Dquick", "-j1", "--cache-dir", os.path.join(tree, ".cache")], cwd=tree,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                          start_new_session=True)
     try:

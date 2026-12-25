@@ -275,7 +275,15 @@ const Daemon = struct {
         }
         // What had already arrived, within reason.
         if (d.syslog_fd >= 0) for (0..4096) |_| if (!d.readSyslog()) break;
-        for (0..d.client_count) |i| _ = d.readClient(&d.clients[i]);
+        for (d.clients[0..d.client_count]) |*c| {
+            // An inherited pipe may be blocking, so ask before each read.
+            for (0..64) |_| {
+                var ready = [1]linux.pollfd{.{ .fd = c.fd, .events = linux.POLL.IN, .revents = 0 }};
+                sys.wait(&ready, 0) catch break;
+                if (ready[0].revents == 0 or !d.readClient(c)) break;
+            }
+            if (c.unit != null) c.lines.finish(Emit{ .d = d, .c = c }, Emit.line);
+        }
         d.in.tick(sys.now(), true);
         d.in.note(sys.now(), .info, "stopped", .{});
         d.sync(sys.now().monotonic);

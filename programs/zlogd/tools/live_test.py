@@ -182,6 +182,19 @@ def main(d):
     got = entries(d, "-u", "zlogd")
     check(any(e["message"] == f"{500 - kept} messages from uid {os.getuid()} were dropped by the rate limit" for e in got), "and says how many were dropped", got[-3:])
 
+    # -- inherited pipes, held open by init as well --
+    r, w = os.pipe()
+    z = Daemon(d, "--service", f"piped={r}", fds=(r,))
+    os.write(w, b"one\n<4>two\nno newline yet")
+    wait_for(d, 2, "-u", "piped")
+    check(z.stop() == 0, "stops although a service's pipe is still open")
+    got = [(e["message"], e["severity"]) for e in entries(d, "-u", "piped")]
+    check(got == [("one", "info"), ("two", "warning"), ("no newline yet", "info")], "service output over an inherited pipe", got)
+    z = Daemon(d, "--service", f"piped={r}", fds=(r,))
+    check(z.stop() == 0, "and with nothing in the pipe")
+    os.close(r)
+    os.close(w)
+
     # -- filters --
     everything = entries(d)
     check(entries(d, "-p", "err") == [e for e in everything if e["severity"] in ("emerg", "alert", "crit", "err")], "filter by priority")

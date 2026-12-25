@@ -51,7 +51,10 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Unit, vector, crash and fuzz tests; freestanding compile check");
     // One binary per file, so the slow ones run side by side. ReleaseSafe keeps every safety
     // check and makes the crash tests several times faster than Debug.
-    const test_optimize = if (optimize == Optimize.Debug) Optimize.ReleaseSafe else optimize;
+    // With -Dquick they are Debug from Zig's own backend instead: slower to run, but built in a
+    // fraction of the time, for trying one file.
+    const quick = b.option(bool, "quick", "Build the tests in Debug without LLVM") orelse false;
+    const test_optimize = if (quick) Optimize.Debug else if (optimize == Optimize.Debug) Optimize.ReleaseSafe else optimize;
     const test_core = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -67,7 +70,7 @@ pub fn build(b: *std.Build) void {
         m.addImport("zlog", test_core);
         if (std.mem.eql(u8, name, "syslog_test")) for (vectors) |v|
             m.addAnonymousImport(std.fs.path.basename(v), .{ .root_source_file = b.path(b.fmt("vectors/{s}", .{v})) });
-        const t = b.addTest(.{ .name = name, .root_module = m, .use_llvm = true, .use_lld = target.result.os.tag == .linux });
+        const t = b.addTest(.{ .name = name, .root_module = m, .use_llvm = !quick });
         const run = b.addRunArtifact(t);
         test_step.dependOn(&run.step);
         b.step(name, "Only this test file").dependOn(&run.step);
