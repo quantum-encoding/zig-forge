@@ -465,6 +465,9 @@ pub const Monitor = struct {
         analyzing = 5,
         writing = 6,
         done = 7,
+        /// Build output: reading each found folder's age and each project's
+        /// git state; `done` of `total` folders and projects.
+        checking = 8,
     };
 
     pub fn reset(self: *Monitor) void {

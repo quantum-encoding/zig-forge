@@ -449,6 +449,7 @@ pub fn scan(gpa: Allocator, io: Io, opts: Options) !Report {
         const paths = try a.alloc([]const u8, found.items.len);
         for (found.items, paths) |b, *p| p.* = b.path;
         try finder.scan(paths);
+        if (opts.monitor) |m| m.enter(.checking, 0);
 
         var by_path: std.StringHashMapUnmanaged(u32) = .empty;
         for (found.items, 0..) |b, i| try by_path.put(a, b.path, @intCast(i));
@@ -522,16 +523,26 @@ pub fn scan(gpa: Allocator, io: Io, opts: Options) !Report {
         if (b.project) |p| b.project = renumber[p];
     }
 
-    // --- may it go -------------------------------------------------------------
-    for (found.items) |*b| b.trash = checkFolder(gpa, opts, report.generated_at, b);
-
-    // --- git -------------------------------------------------------------------
     const git = gitinfo.Git.init(gpa, io, a, opts.git_exe);
     report.git_version = git.version;
+    if (opts.monitor) |m| m.enter(.checking, found.items.len + if (git.available()) sorted.len else 0);
+
+    // --- may it go -------------------------------------------------------------
+    try checkFolders(gpa, opts, report.generated_at, found.items);
+
+    // --- git -------------------------------------------------------------------
     if (git.available()) {
         const index = gitinfo.MainIndex.build(a, report.main_roots);
         var cache: std.StringHashMapUnmanaged(gitinfo.Checkout) = .empty;
-        for (sorted) |*p| p.facts = gitinfo.inspect(&git, a, p.path, &index, &cache);
+        for (sorted) |*p| {
+            if (cancelled(opts.monitor)) return error.Cancelled;
+            if (opts.monitor) |m| m.begin(0, p.path);
+            p.facts = gitinfo.inspect(&git, a, p.path, &index, &cache);
+            if (opts.monitor) |m| {
+                m.end(0);
+                _ = m.done.fetchAdd(1, .monotonic);
+            }
+        }
     }
 
     report.build_dirs = found.items;
@@ -967,11 +978,69 @@ fn setOf(dirs: []const BuildDir, members: []const usize) DuplicateSet {
 // May it go
 // ===========================================================================
 
+fn cancelled(monitor: ?*const types.Monitor) bool {
+    return if (monitor) |m| m.cancelled() else false;
+}
+
+/// `checkFolder` for every folder. Each is read whole again, which is most of
+/// a large scan's time, so the reading is spread over the workers.
+fn checkFolders(gpa: Allocator, opts: Options, now: i64, dirs: []BuildDir) !void {
+    const Reader = struct {
+        gpa: Allocator,
+        monitor: ?*types.Monitor,
+        dirs: []const BuildDir,
+        ages: []Age,
+        next: std.atomic.Value(usize) = .init(0),
+
+        fn work(self: *@This(), worker: usize) void {
+            var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+            defer arena_state.deinit();
+            // Reading must not download what is evicted to the cloud, as in the walk.
+            const previous = fast_walker.noMaterializeThisThread();
+            defer fast_walker.restoreMaterialize(previous);
+            while (!cancelled(self.monitor)) {
+                const i = self.next.fetchAdd(1, .monotonic);
+                if (i >= self.dirs.len) return;
+                const b = &self.dirs[i];
+                if (self.monitor) |m| m.begin(worker, b.path);
+                self.ages[i] = newestChange(arena_state.allocator(), b.path, b.dev, b.ino, self.monitor);
+                _ = arena_state.reset(.retain_capacity);
+                if (self.monitor) |m| {
+                    m.end(worker);
+                    _ = m.done.fetchAdd(1, .monotonic);
+                }
+            }
+        }
+    };
+    if (dirs.len == 0) return;
+    const ages = try gpa.alloc(Age, dirs.len);
+    defer gpa.free(ages);
+    var reader: Reader = .{ .gpa = gpa, .monitor = opts.monitor, .dirs = dirs, .ages = ages };
+
+    var threads: [max_readers - 1]std.Thread = undefined;
+    const wanted: usize = if (opts.threads != 0) opts.threads else std.Thread.getCpuCount() catch 4;
+    var spawned: usize = 0;
+    while (spawned < @min(wanted, max_readers, dirs.len) - 1) : (spawned += 1) {
+        threads[spawned] = std.Thread.spawn(.{}, Reader.work, .{ &reader, spawned + 1 }) catch break;
+    }
+    reader.work(0);
+    for (threads[0..spawned]) |t| t.join();
+    if (cancelled(opts.monitor)) return error.Cancelled;
+
+    for (dirs, ages) |*b, age| b.trash = judge(opts, now, b, age);
+}
+
+/// Each reader holds a descriptor for every level it is down.
+const max_readers = 16;
+
 fn checkFolder(gpa: Allocator, opts: Options, now: i64, b: *const BuildDir) Check {
-    var check: Check = .{};
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
-    const age = newestChange(arena_state.allocator(), b.path, b.dev, b.ino);
+    return judge(opts, now, b, newestChange(arena_state.allocator(), b.path, b.dev, b.ino, null));
+}
+
+fn judge(opts: Options, now: i64, b: *const BuildDir, age: Age) Check {
+    var check: Check = .{};
     check.newest_change = age.newest;
     check.refusal = refusal: {
         // Named by its own path: a folder reached through a link is not the
@@ -1033,8 +1102,9 @@ const Age = struct {
 /// folder at `path` and of everything in it, read through descriptors from
 /// the folder down (no path is resolved twice, no link or junction followed). The folder must still be the one
 /// scanned (`dev`, `ino`), and everything in it on its filesystem and
-/// readable; otherwise `problem` says what is wrong.
-fn newestChange(a: Allocator, path: []const u8, dev: u64, ino: u64) Age {
+/// readable; otherwise `problem` says what is wrong. Cancelling `monitor`
+/// ends the reading early, with a problem.
+fn newestChange(a: Allocator, path: []const u8, dev: u64, ino: u64, monitor: ?*const types.Monitor) Age {
     var age: Age = .{};
     const z = a.dupeSentinel(u8, path, 0) catch return .{ .problem = "out of memory" };
     const top_fd = libc.open(z.ptr, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, @as(libc.mode_t, 0));
@@ -1064,6 +1134,10 @@ fn newestChange(a: Allocator, path: []const u8, dev: u64, ino: u64) Age {
         _ = libc.closedir(o.dir);
     };
     while (stack.items.len > 0) {
+        if (cancelled(monitor)) {
+            age.problem = "the scan was cancelled";
+            break;
+        }
         const top_open = stack.items[stack.items.len - 1];
         const entry = libc.readdir(top_open.dir) orelse {
             _ = libc.closedir(top_open.dir);
@@ -1784,6 +1858,50 @@ test "clean finds build output by the core's rule, and copies of it by content" 
     defer parsed.deinit();
     try testing.expectEqualStrings(schema_version, parsed.value.object.get("schema").?.string);
     try testing.expectEqual(@as(usize, 8), parsed.value.object.get("build_dirs").?.array.items.len);
+}
+
+test "checking build folders counts them, gives the same ages on any number of threads, and stops when cancelled" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var f = try Fixture.init(a, "clean-checking");
+    defer f.deinit();
+    try buildFixture(&f);
+
+    var monitor: types.Monitor = .{};
+    var opts: Options = .{
+        .roots = &.{f.real},
+        .main_roots = &.{f.path(a, "no-main-roots")},
+        .guard_fn = Fixture.guard,
+        .guard_ctx = &f,
+        .git_exe = "/nonexistent/zdedupe/git",
+        .threads = 1,
+        .monitor = &monitor,
+    };
+    var one = try scan(testing.allocator, testing.io, opts);
+    defer one.deinit();
+    try testing.expectEqual(@intFromEnum(types.Monitor.Phase.checking), monitor.phase.load(.acquire));
+    try testing.expectEqual(@as(u64, 8), monitor.total.load(.acquire));
+    try testing.expectEqual(@as(u64, 8), monitor.done.load(.acquire));
+    try testing.expectEqual(@as(u64, 0), monitor.stalledNs());
+
+    opts.threads = 6;
+    var six = try scan(testing.allocator, testing.io, opts);
+    defer six.deinit();
+    try testing.expectEqual(one.build_dirs.len, six.build_dirs.len);
+    for (one.build_dirs) |b| {
+        const same = for (six.build_dirs) |s| {
+            if (std.mem.eql(u8, b.path, s.path)) break s;
+        } else return error.FolderMissing;
+        try testing.expect(b.trash.newest_change != null);
+        try testing.expectEqual(b.trash.newest_change, same.trash.newest_change);
+        try testing.expectEqual(b.trash.eligible, same.trash.eligible);
+    }
+
+    monitor.cancel();
+    const b = &one.build_dirs[0];
+    try testing.expect(newestChange(a, b.path, b.dev, b.ino, &monitor).problem != null);
+    try testing.expectError(error.Cancelled, checkFolders(testing.allocator, opts, 0, one.build_dirs));
 }
 
 test "clean --trash moves only old, unprotected build output under a root, rechecked just before" {

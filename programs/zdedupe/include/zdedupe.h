@@ -232,9 +232,11 @@ int zdedupe_add_exclude_path(zdedupe_ctx* ctx, const char* path);
 /**
  * Snapshot of a running scan. `phase` values:
  *   0 idle, 1 scanning (walking), 2 size grouping, 3 quick hashing,
- *   4 full hashing, 5 analyzing, 6 writing results, 7 done
+ *   4 full hashing, 5 analyzing, 6 writing results, 7 done, 8 checking
+ *   (zdedupe_clean_scan: the age of each build folder, the git state of each
+ *   project)
  * `done`/`total` count work items of the current phase (meaningful for the
- * hashing phases); `files_found` grows during the walk. `bytes_done` /
+ * hashing phases and for checking); `files_found` grows during the walk. `bytes_done` /
  * `bytes_total` are the hashing phases' reads in bytes; a sparse file counts
  * its whole size. A progress bar should follow bytes - one big file can hold
  * a phase up while the file count barely moves.
