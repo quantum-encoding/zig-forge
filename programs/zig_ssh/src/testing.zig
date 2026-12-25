@@ -78,3 +78,13 @@ pub fn everyAllocationFails(comptime f: fn (std.mem.Allocator) anyerror!void) !v
     }
     return error.TooManyAllocations;
 }
+
+/// A u8 is a byte, another number a uint32, a bool a boolean, text a string.
+pub fn put(w: *ssh.wire.Writer, parts: anytype) !void {
+    inline for (parts) |part| switch (@TypeOf(part)) {
+        u8 => try w.byte(part),
+        bool => try w.boolean(part),
+        comptime_int, u32 => try w.int(part),
+        else => try w.string(part),
+    };
+}

@@ -4,6 +4,8 @@
 
 `recordings/` holds the bytes that OpenSSH 10.6p2 (`VERSION`) sent to `tools/record.zig` on 127.0.0.1, made by `tools/record.sh`: `server.*` by sshd, `client.*` by ssh. Our side used the fixed randomness of `src/testing.zig`. OpenSSH was built from `openssh-10.6p2.tar.gz` of <https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/>.
 
+`keygen/` was made for these tests by OpenSSH 10.6p2: `ssh-keygen -t ed25519 -a 4 -Z aes256-gcm@openssh.com -N mekmitasdigoat -C gcm`.
+
 The vectors in `src/anchors_test.zig` are from:
 
 | Vector | Source |
@@ -12,9 +14,13 @@ The vectors in `src/anchors_test.zig` are from:
 | chacha20-poly1305 | draft-ietf-sshm-chacha20-poly1305-04 appendix A |
 | X25519 points of small order | <https://cr.yp.to/ecdh.html#validate> |
 
+The cases in `src/files_test.zig` are from `regress/unittests/hostkeys/test_iterate.c` (which host has which key) and `regress/unittests/match/tests.c` (patterns) of the same tag, but for those marked otherwise.
+
 SHA-256:
 
 ```
+6896947d952c0ffa9cfc676df6c666ce98e1dfe52d7d0224d9de3ea2d689bd7d  keygen/ed25519_gcm
+2ae64ca3905caf49c10df7246124aa36088dcb33ab5fae1710a40468ff1c5899  keygen/ed25519_gcm.pub
 74f95c1990e3512af471cf6fb58d08a8078bbab597e7ee86a7ccd233f6855fd1  openssh/ed25519_1
 db4f5c8f02bfe39588574741eefad7790ca6653d764b4c4ce84d2555f1a66bb3  openssh/ed25519_1_pw
 448630f4626b4dcaedc7cdc6b613b390b7185667852f0e9b24fa90ad93b0590e  openssh/ed25519_1.fp

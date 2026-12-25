@@ -76,6 +76,8 @@ pub const Error = error{
     OutputFull,
     /// Too many packets under one key.
     KeysExhausted,
+    /// The client did not manage to log in.
+    TooManyAttempts,
     /// After an error or a disconnect.
     Closed,
 };
@@ -354,7 +356,7 @@ pub const Transport = struct {
         var buf: [256]u8 = undefined;
         var w: wire.Writer = .init(&buf);
         w.byte(Message.disconnect) catch return;
-        w.int(@intFromEnum(reason)) catch return;
+        w.int(@backingInt(reason)) catch return;
         w.string(text[0..@min(text.len, 200)]) catch return;
         w.string("") catch return;
         t.sendPacket(w.written()) catch {};
@@ -367,8 +369,10 @@ pub const Transport = struct {
         // The length field counts towards the blocks only where it is encrypted with them, or
         // nothing is.
         const counted = 1 + payload.len + @as(usize, if (tag == 0) 4 else 0);
-        var padding = block - counted % block;
-        if (padding < min_padding) padding += block;
+        // Hides how long a password or an answer is.
+        const unit = if (payload[0] == 50 or payload[0] == 61) 128 else block;
+        var padding = unit - counted % unit;
+        if (padding < min_padding) padding += unit;
         const length = 1 + payload.len + padding;
 
         if (t.out_start > 64 << 10) {
@@ -419,6 +423,7 @@ pub const Transport = struct {
             error.NoCommonAlgorithm, error.KeyExchangeFailed, error.StrictKexRequired, error.BadSignature => .key_exchange_failed,
             error.HostKeyChanged => .host_key_not_verifiable,
             error.NotSsh => .protocol_version_not_supported,
+            error.TooManyAttempts => .no_more_auth_methods_available,
             error.OutOfMemory, error.SigningFailed, error.OutputFull => .by_application,
             else => .protocol_error,
         };
@@ -596,7 +601,7 @@ pub const Transport = struct {
     const macs = [_][]const u8{ "hmac-sha2-256-etm@openssh.com", "hmac-sha2-512-etm@openssh.com", "hmac-sha2-256" };
 
     fn sendKexInit(t: *Transport) Error!void {
-        const ours = @intFromEnum(t.role);
+        const ours = @backingInt(t.role);
         t.our_kexinit.clearRetainingCapacity();
         try t.our_kexinit.resize(t.gpa, 2048);
         var w: wire.Writer = .init(t.our_kexinit.items);
@@ -661,7 +666,7 @@ pub const Transport = struct {
         _ = try r.int();
         try r.end();
 
-        const theirs = 1 - @intFromEnum(t.role);
+        const theirs = 1 - @backingInt(t.role);
         if (!t.open) {
             for (strict_names) |pair| {
                 if (methods.contains(pair[theirs])) t.strict = true;

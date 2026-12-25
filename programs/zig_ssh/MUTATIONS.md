@@ -58,3 +58,63 @@ Each row breaks one check in the source; `red` means that the named tests then f
 | `src/transport.zig` | control characters in the version | hostile | red |
 | `src/transport.zig` | no limit on lines before the version | hostile | red |
 | `src/transport.zig` | no limit on the length of a line | hostile | red |
+| `src/client.zig` | success without having asked | login | red |
+| `src/client.zig` | signs with a key that was not offered | login | red |
+| `src/client.zig` | any algorithm for the offered key | login | red |
+| `src/client.zig` | session id not signed | login | red |
+| `src/client.zig` | no limit on questions | login | red |
+| `src/client.zig` | the number of answers may be wrong | login | red |
+| `src/client.zig` | two requests at once | login | red |
+| `src/client.zig` | any message once open | login | red |
+| `src/transport.zig` | a password shows its length | login | red |
+| `src/channels.zig` | more than the window is sent | login | red |
+| `src/channels.zig` | longer than the peer's packets | login | red |
+| `src/channels.zig` | window overflow | login | red |
+| `src/channels.zig` | more data than our window | login | red |
+| `src/channels.zig` | more data than a message may hold | login | red |
+| `src/channels.zig` | data after the end | login | red |
+| `src/channels.zig` | opened twice | login | red |
+| `src/channels.zig` | answers to nothing | login | red |
+| `src/channels.zig` | global answers to nothing | login | red |
+| `src/channels.zig` | answers in the wrong order | login | red |
+| `src/channels.zig` | the server may open channels | login | red |
+| `src/channels.zig` | close not answered | login | red |
+| `src/key_file.zig` | no limit on bcrypt's rounds | files | red (does not end) |
+| `src/key_file.zig` | GCM tag of a key file not checked | files | red |
+| `src/key_file.zig` | check numbers not compared | files | red |
+| `src/key_file.zig` | padding of a key file not checked | files | red |
+| `src/key_file.zig` | public key in the clear not compared | files | red |
+| `src/key_file.zig` | public key in the private part not compared | files | red |
+| `src/key_file.zig` | public key behind the seed not compared | files | red |
+| `src/known_hosts.zig` | revoked keys accepted | files | red |
+| `src/known_hosts.zig` | a changed key is an unknown one | files | red |
+| `src/known_hosts.zig` | exceptions ignored | files | red |
+| `src/known_hosts.zig` | hashed names not found | files | red |
+| `src/text.zig` | no way back to the last star | files | red |
+| `src/known_hosts.zig` | names that are patterns written | files | red |
+| `src/known_hosts.zig` | the port not part of the name | files | red |
+| `src/agent.zig` | the agent's signature not checked | files | red |
+| `src/agent.zig` | no limit on the agent's answer | files | red |
+| `src/text.zig` | control characters shown | files | red |
+| `src/text.zig` | directions of writing shown | files | red |
+| `src/cli/login.zig` | a changed host key goes on | interop:host_keys | red |
+| `src/cli/login.zig` | a revoked host key goes on | interop:host_keys | red |
+| `src/cli/login.zig` | an unknown host key without a question | interop:host_keys | red |
+| `src/cli/login.zig` | any answer is a yes | interop:host_keys | red |
+| `src/cli/login.zig` | passwords echoed | interop:asyncssh_password | red |
+| `src/cli/login.zig` | banner not filtered | interop:asyncssh_password | red |
+| `src/server.zig` | signature not checked | server | red |
+| `src/server.zig` | session id not in what is signed | server | red |
+| `src/server.zig` | a yes to an offer logs in | server | red |
+| `src/server.zig` | failures not counted | server | red |
+| `src/server.zig` | offers not counted | server | red |
+| `src/server.zig` | the user may change | server | red |
+| `src/server.zig` | any service | server | red |
+| `src/server.zig` | passwords where there are none | server | red |
+| `src/server.zig` | a change of password counts as a password | server | red |
+| `src/server.zig` | channels before the login | server | red (does not end) |
+| `src/server.zig` | requests after the login break the connection | server | red |
+| `src/channels.zig` | no limit on sessions | server | red |
+| `src/channels.zig` | any type of channel | server | red |
+| `src/channels.zig` | an exit status from the client | server | red |
+| `src/channels.zig` | data after our close is given out | server | red |

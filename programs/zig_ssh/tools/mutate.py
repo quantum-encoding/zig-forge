@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Breaks the source one check at a time and runs the tests, which must fail.
 
-mutate.py ZIG WORKDIR [-j N] [-k TEXT] [-o MUTATIONS.md]
+mutate.py ZIG WORKDIR [-j N] [-k TEXT] [-o MUTATIONS.md] [--openssh PREFIX]
 tools/mutations.json holds {"file", "what", "old", "new", "tests"}; `old` must occur once.
+A test is a suite of build.zig, or `interop:TEXT` for tools/interop.py -k TEXT, which needs OpenSSH.
 """
 import argparse, concurrent.futures as cf, json, pathlib, queue, shutil, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 p = argparse.ArgumentParser()
 p.add_argument("zig"); p.add_argument("work"); p.add_argument("-j", type=int, default=4)
-p.add_argument("-k", default=""); p.add_argument("-o")
+p.add_argument("-k", default=""); p.add_argument("-o"); p.add_argument("--openssh")
 a = p.parse_args()
 work = pathlib.Path(a.work)
 mutations = [m for m in json.loads((HERE / "tools/mutations.json").read_text()) if a.k in m["file"] + m["what"]]
@@ -25,8 +26,18 @@ def tree(i):
 
 def test(t, steps):
     """ok, red, or what went wrong instead"""
+    suites = ["test-" + s for s in steps if not s.startswith("interop:")]
+    for s in steps:
+        if s.startswith("interop:"):
+            r = subprocess.run([a.zig, "build", "--summary", "all"], cwd=t, capture_output=True, text=True, timeout=120)
+            if r.returncode:
+                return "does not compile: " + next(l for l in r.stderr.splitlines() if "error:" in l)
+            if subprocess.run([sys.executable, "tools/interop.py", "zig-out/bin", a.openssh, "-k", s[8:]], cwd=t, capture_output=True, timeout=240).returncode:
+                return "red"
+    if not suites:
+        return "ok"
     try:
-        r = subprocess.run([a.zig, "build", *steps, "-Dtest-optimize=debug", "--summary", "all"], cwd=t, capture_output=True, text=True, timeout=120)
+        r = subprocess.run([a.zig, "build", *suites, "-Dtest-optimize=debug", "--summary", "all"], cwd=t, capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         return "red (does not end)"
     if r.returncode == 0:
@@ -36,11 +47,13 @@ def test(t, steps):
     return "red"
 
 
+if not a.openssh and any(s.startswith("interop:") for m in mutations for s in m["tests"]):
+    sys.exit("some of these need --openssh PREFIX")
 trees = queue.Queue()
 for i in range(a.j):
     trees.put(tree(i))
 t = trees.get()
-base = test(t, sorted({"test-" + s for m in mutations for s in m["tests"]}))
+base = test(t, sorted({s for m in mutations for s in m["tests"]}))
 trees.put(t)
 if base != "ok":
     sys.exit(f"the tests fail without a mutation: {base}")
@@ -53,7 +66,7 @@ def one(m):
     t = trees.get()
     try:
         (t / m["file"]).write_text(text.replace(m["old"], m["new"]))
-        return test(t, ["test-" + s for s in m["tests"]])
+        return test(t, m["tests"])
     finally:
         (t / m["file"]).write_text(text)
         trees.put(t)

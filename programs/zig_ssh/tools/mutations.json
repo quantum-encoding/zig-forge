@@ -490,5 +490,545 @@
   "tests": [
    "hostile"
   ]
+ },
+ {
+  "file": "src/client.zig",
+  "what": "success without having asked",
+  "old": "if (!waited.forServer()) return error.ProtocolError;",
+  "new": "if (!waited.forServer() and payload[0] != Message.success) return error.ProtocolError;",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/client.zig",
+  "what": "signs with a key that was not offered",
+  "old": "or !key.eql(c.offered)) return",
+  "new": "or key.bytes.len == 0) return",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/client.zig",
+  "what": "any algorithm for the offered key",
+  "old": "!std.mem.eql(u8, algorithm, keys.algorithm) or !key",
+  "new": "algorithm.len == 0 or !key",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/client.zig",
+  "what": "session id not signed",
+  "old": "try w.string(&(c.t.session_id orelse return error.ProtocolError));",
+  "new": "try w.string(&@as([32]u8, @splat(0)));",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/client.zig",
+  "what": "no limit on questions",
+  "old": "if (count > max_prompts) return error.ProtocolError;",
+  "new": "",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/client.zig",
+  "what": "the number of answers may be wrong",
+  "old": "or answers.len != c.questions) return",
+  "new": "or answers.len > 32) return",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/client.zig",
+  "what": "two requests at once",
+  "old": "or c.waiting != .nothing) return error.ProtocolError;",
+  "new": "or c.waiting == .signature) return error.ProtocolError;",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/client.zig",
+  "what": "any message once open",
+  "old": "if (payload[0] < channels.Message.global_request) return error.ProtocolError;",
+  "new": "if (payload[0] < channels.Message.global_request) return null;",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "a password shows its length",
+  "old": "payload[0] == 50 or payload[0] == 61) 128",
+  "new": "payload[0] == 49 or payload[0] == 61) 128",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "more than the window is sent",
+  "old": "bytes.len - done, ch.send_window, ch.max_send, max_data",
+  "new": "bytes.len - done, @max(ch.send_window, 1), ch.max_send, max_data",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "longer than the peer's packets",
+  "old": "ch.send_window, ch.max_send, max_data",
+  "new": "ch.send_window, @max(ch.max_send, 5), max_data",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "window overflow",
+  "old": "std.math.add(u32, ch.send_window, try r.int()) catch return error.ProtocolError",
+  "new": "ch.send_window +| try r.int()",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "more data than our window",
+  "old": "or bytes.len > ch.receive_window) return error.ProtocolError;\n                ch.receive_window -= @intCast(bytes.len);",
+  "new": ") return error.ProtocolError;\n                ch.receive_window -|= @intCast(bytes.len);",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "more data than a message may hold",
+  "old": "ch.got_eof or bytes.len > max_data or",
+  "new": "ch.got_eof or",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "data after the end",
+  "old": "if (ch.got_eof or bytes.len",
+  "new": "if (bytes.len",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "opened twice",
+  "old": "if (opening != (ch.state == .opening)) return error.ProtocolError;",
+  "new": "if (opening and ch.state == .free) return error.ProtocolError;",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "answers to nothing",
+  "old": "if (ch.asked_len == 0) return error.ProtocolError;",
+  "new": "if (ch.asked_len == 0) return null;",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "global answers to nothing",
+  "old": "if (c.keepalives == 0) return error.ProtocolError;",
+  "new": "if (c.keepalives == 0) return null;",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "answers in the wrong order",
+  "old": "const asked = ch.asked[0];",
+  "new": "const asked = ch.asked[ch.asked_len - 1];",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "the server may open channels",
+  "old": "if (t.role == .client)\n            1",
+  "new": "if (t.role == .client and kind.len == 0)\n            1",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "close not answered",
+  "old": "if (!ch.sent_close) try c.sendInt(t, Message.close, ch.remote, null);\n                ch.* = .{};",
+  "new": "ch.* = .{};",
+  "tests": [
+   "login"
+  ]
+ },
+ {
+  "file": "src/key_file.zig",
+  "what": "no limit on bcrypt's rounds",
+  "old": "if (rounds > max_rounds) return error.TooManyRounds;\n        const pass",
+  "new": "const pass",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/key_file.zig",
+  "what": "GCM tag of a key file not checked",
+  "old": "catch return error.WrongPassphrase,",
+  "new": "catch {},",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/key_file.zig",
+  "what": "check numbers not compared",
+  "old": "if (try r.int() != try r.int()) return error.Mismatch;",
+  "new": "_ = try r.int();\n    _ = try r.int();",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/key_file.zig",
+  "what": "padding of a key file not checked",
+  "old": "if (byte != n & 0xff) return error.Malformed;",
+  "new": "if (byte == n & 0x100) return error.Malformed;",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/key_file.zig",
+  "what": "public key in the clear not compared",
+  "old": " or !std.mem.eql(u8, &right, &public.bytes))",
+  "new": " or public.bytes.len != 32)",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/key_file.zig",
+  "what": "public key in the private part not compared",
+  "old": "!std.mem.eql(u8, &right, &own_public) or ",
+  "new": "own_public.len != 32 or ",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/key_file.zig",
+  "what": "public key behind the seed not compared",
+  "old": " or !std.mem.eql(u8, &right, repeated)",
+  "new": " or repeated.len != 32",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/known_hosts.zig",
+  "what": "revoked keys accepted",
+  "old": ".revoked => if (same) return",
+  "new": ".revoked => if (same and number == 0) return",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/known_hosts.zig",
+  "what": "a changed key is an unknown one",
+  "old": "} else if (verdict == .unknown) {",
+  "new": "} else if (verdict == .unknown and number == 0) {",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/known_hosts.zig",
+  "what": "exceptions ignored",
+  "old": "if (globMatches(pattern[1..], name, .fold)) return false;",
+  "new": "if (globMatches(pattern[1..], name, .fold)) continue;",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/known_hosts.zig",
+  "what": "hashed names not found",
+  "old": "HmacSha1.create(&mac, name, &salt);",
+  "new": "HmacSha1.create(&mac, &salt, name);",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/text.zig",
+  "what": "no way back to the last star",
+  "old": "after += 1;\n            n = after;",
+  "new": "n += 1;",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/known_hosts.zig",
+  "what": "names that are patterns written",
+  "old": "if (c <= ' ' or c >= 0x7f or std.mem.indexOfScalar(u8, \"*?!,|#@\", c) != null) return error.BadName;",
+  "new": "if (c <= ' ' or c >= 0x7f) return error.BadName;",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/known_hosts.zig",
+  "what": "the port not part of the name",
+  "old": "if (port == 22)",
+  "new": "if (port != 0)",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/agent.zig",
+  "what": "the agent's signature not checked",
+  "old": "try key.verify(data, blob);",
+  "new": "if (blob.len < 64) return error.Malformed;\n    _ = .{ key, data };",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/agent.zig",
+  "what": "no limit on the agent's answer",
+  "old": "if (n > max_answer) return error.TooLong;",
+  "new": "",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/text.zig",
+  "what": "control characters shown",
+  "old": "0...8, 11...0x1f, 0x7f...0x9f => 0,",
+  "new": "0...8 => 0,",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/text.zig",
+  "what": "directions of writing shown",
+  "old": "0x061c, 0x200e, 0x200f, 0x2028...0x202e, 0x2066...0x2069 => 0,",
+  "new": "",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/cli/login.zig",
+  "what": "a changed host key goes on",
+  "old": ".changed => |old| return fail(",
+  "new": ".changed => |old| say(",
+  "tests": [
+   "interop:host_keys"
+  ]
+ },
+ {
+  "file": "src/cli/login.zig",
+  "what": "a revoked host key goes on",
+  "old": ".revoked => |r| return fail(",
+  "new": ".revoked => |r| say(",
+  "tests": [
+   "interop:host_keys"
+  ]
+ },
+ {
+  "file": "src/cli/login.zig",
+  "what": "an unknown host key without a question",
+  "old": "if (!o.accept_new) {",
+  "new": "if (!o.accept_new and o.batch) {",
+  "tests": [
+   "interop:host_keys"
+  ]
+ },
+ {
+  "file": "src/cli/login.zig",
+  "what": "any answer is a yes",
+  "old": "return std.mem.eql(u8, readLine(prompt, &buf, true) catch return false, \"yes\");",
+  "new": "return (readLine(prompt, &buf, true) catch return false).len != 0;",
+  "tests": [
+   "interop:host_keys"
+  ]
+ },
+ {
+  "file": "src/cli/login.zig",
+  "what": "passwords echoed",
+  "old": "mode.lflag.ECHO = echo;",
+  "new": "mode.lflag.ECHO = echo or true;",
+  "tests": [
+   "interop:asyncssh_password"
+  ]
+ },
+ {
+  "file": "src/cli/login.zig",
+  "what": "banner not filtered",
+  "old": "say(\"{f}\", .{shownLines(std.mem.trimEnd(u8, text, \"\\r\\n\"))})",
+  "new": "say(\"{s}\", .{std.mem.trimEnd(u8, text, \"\\r\\n\")})",
+  "tests": [
+   "interop:asyncssh_password"
+  ]
+ },
+ {
+  "file": "src/server.zig",
+  "what": "signature not checked",
+  "old": "key.verify(w.written(), sig) catch return s.refuse();",
+  "new": "_ = .{ &w, sig };",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/server.zig",
+  "what": "session id not in what is signed",
+  "old": "try w.string(&(s.t.session_id orelse return error.ProtocolError));",
+  "new": "try w.string(&@as([32]u8, @splat(0)));",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/server.zig",
+  "what": "a yes to an offer logs in",
+  "old": "s.asked = .key_offer;",
+  "new": "s.asked = .proof;",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/server.zig",
+  "what": "failures not counted",
+  "old": "if (s.failures >= s.config.max_failures) return error.TooManyAttempts;",
+  "new": "",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/server.zig",
+  "what": "offers not counted",
+  "old": "if (s.requests > max_requests) return error.TooManyAttempts;",
+  "new": "s.requests = 1;",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/server.zig",
+  "what": "the user may change",
+  "old": "if (!std.mem.eql(u8, name, s.user())) return error.ProtocolError;",
+  "new": "",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/server.zig",
+  "what": "any service",
+  "old": "if (!std.mem.eql(u8, try r.string(), \"ssh-connection\")) return error.ProtocolError;",
+  "new": "_ = try r.string();",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/server.zig",
+  "what": "passwords where there are none",
+  "old": "if (!s.config.passwords) return s.refuse();",
+  "new": "",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/server.zig",
+  "what": "a change of password counts as a password",
+  "old": "if (change) return s.refuse();",
+  "new": "",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/server.zig",
+  "what": "channels before the login",
+  "old": "if (payload[0] != Message.request) return error.ProtocolError;",
+  "new": "if (payload[0] != Message.request) return null;",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/server.zig",
+  "what": "requests after the login break the connection",
+  "old": "if (payload[0] == Message.request) return null;",
+  "new": "",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "no limit on sessions",
+  "old": "else if (in_use >= c.max_sessions)",
+  "new": "else if (in_use > c.max_sessions)",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "any type of channel",
+  "old": "else if (!std.mem.eql(u8, kind, \"session\"))",
+  "new": "else if (kind.len == 0)",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "an exit status from the client",
+  "old": "from_server != (t.role == .client)",
+  "new": "(from_server and t.role == .server and name.len == 0)",
+  "tests": [
+   "server"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "data after our close is given out",
+  "old": "if (ch.sent_close) return null;\n                ch.held",
+  "new": "ch.held",
+  "tests": [
+   "server"
+  ]
  }
 ]

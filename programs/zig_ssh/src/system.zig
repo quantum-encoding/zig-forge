@@ -82,3 +82,89 @@ pub fn writeAll(fd: fd_t, bytes: []const u8) error{IoFailed}!void {
         rest = rest[n..];
     }
 }
+
+/// Sends what fits at once. The descriptor itself may be blocking.
+pub fn sendNow(fd: fd_t, bytes: []const u8) IoError!usize {
+    const flags = std.posix.MSG.DONTWAIT;
+    while (true) {
+        const rc = if (is_linux) linux.sendto(fd, bytes.ptr, bytes.len, flags, null, 0) else std.c.send(fd, bytes.ptr, bytes.len, flags);
+        switch (if (is_linux) linux.errno(rc) else std.c.errno(rc)) {
+            .SUCCESS => return @intCast(rc),
+            .INTR => {},
+            .AGAIN => return error.WouldBlock,
+            else => return error.IoFailed,
+        }
+    }
+}
+
+pub const Poll = struct {
+    list: [8]std.posix.pollfd = undefined,
+    len: usize = 0,
+
+    /// The place of this descriptor in `list`.
+    pub fn add(p: *Poll, fd: fd_t, in: bool, out: bool) usize {
+        const POLL = std.posix.POLL;
+        p.list[p.len] = .{ .fd = fd, .events = (if (in) @as(i16, POLL.IN) else 0) | (if (out) @as(i16, POLL.OUT) else 0), .revents = 0 };
+        p.len += 1;
+        return p.len - 1;
+    }
+
+    /// Returns too when a signal comes or the time is up; -1 is no limit.
+    pub fn wait(p: *Poll, timeout_ms: i32) error{IoFailed}!void {
+        const rc = std.posix.system.poll(&p.list, @intCast(p.len), timeout_ms);
+        switch (std.posix.errno(rc)) {
+            .SUCCESS, .INTR, .AGAIN => {},
+            else => return error.IoFailed,
+        }
+    }
+
+    /// Something can be read, if only the end.
+    pub fn readable(p: *const Poll, i: usize) bool {
+        const POLL = std.posix.POLL;
+        return p.list[i].revents & (POLL.IN | POLL.HUP | POLL.ERR | POLL.NVAL) != 0;
+    }
+
+    pub fn writable(p: *const Poll, i: usize) bool {
+        const POLL = std.posix.POLL;
+        return p.list[i].revents & (POLL.OUT | POLL.HUP | POLL.ERR | POLL.NVAL) != 0;
+    }
+};
+
+pub fn terminalSize(fd: fd_t) ?std.posix.winsize {
+    var size: std.posix.winsize = undefined;
+    const request = if (is_linux) linux.T.IOCGWINSZ else std.c.T.IOCGWINSZ;
+    const rc = std.posix.system.ioctl(fd, request, if (is_linux) @intFromPtr(&size) else &size);
+    if (std.posix.errno(rc) != .SUCCESS or size.col == 0 or size.row == 0) return null;
+    return size;
+}
+
+pub fn isTerminal(fd: fd_t) bool {
+    _ = std.posix.tcgetattr(fd) catch return false;
+    return true;
+}
+
+pub const FileStat = struct { mode: u32, size: u64, user: u32, group: u32, links: u64, accessed: i64, modified: i64 };
+
+/// Of the file at `path`, from the directory `dir`; of `dir` itself if `path` is empty.
+pub fn stat(dir: fd_t, path: [:0]const u8, follow: bool) error{ FileNotFound, AccessDenied, IoFailed }!FileStat {
+    const AT = std.posix.AT;
+    if (is_linux) {
+        var s: linux.Statx = undefined;
+        const flags: u32 = if (path.len == 0) AT.EMPTY_PATH else if (follow) 0 else AT.SYMLINK_NOFOLLOW;
+        try statError(linux.errno(linux.statx(dir, path, flags, linux.STATX.BASIC_STATS, &s)));
+        return .{ .mode = s.mode, .size = s.size, .user = s.uid, .group = s.gid, .links = s.nlink, .accessed = s.atime.sec, .modified = s.mtime.sec };
+    }
+    var s: std.c.Stat = undefined;
+    const rc = if (path.len == 0) std.c.fstat(dir, &s) else std.c.fstatat(dir, path, &s, if (follow) 0 else AT.SYMLINK_NOFOLLOW);
+    try statError(std.c.errno(rc));
+    return .{ .mode = s.mode, .size = @intCast(s.size), .user = s.uid, .group = s.gid, .links = s.nlink, .accessed = s.atime().sec, .modified = s.mtime().sec };
+}
+
+fn statError(e: std.posix.E) error{ FileNotFound, AccessDenied, IoFailed }!void {
+    return switch (e) {
+        .SUCCESS => {},
+        .NOENT, .NOTDIR => error.FileNotFound,
+        .ACCES, .PERM => error.AccessDenied,
+        else => error.IoFailed,
+    };
+}

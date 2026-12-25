@@ -1,6 +1,6 @@
 # zig_ssh
 
-SSH 2 (RFC 4251 to 4254) in pure Zig, client and server, as a core without I/O. So far it has the transport layer; user authentication, channels and SFTP are not written yet.
+SSH 2 (RFC 4251 to 4254) in pure Zig, client and server, as a core without I/O, and `zssh`, a client for a terminal. SFTP is not written yet.
 
 ## What it does
 
@@ -9,12 +9,41 @@ SSH 2 (RFC 4251 to 4254) in pure Zig, client and server, as a core without I/O. 
 - **Ciphers:** chacha20-poly1305@openssh.com and aes256-gcm@openssh.com. AES comes first where the processor has instructions for it.
 - **Strict key exchange**, under its standard and its OpenSSH name. A peer without it can only have AES-GCM: `error.StrictKexRequired`.
 - **New keys** after 1 GiB or 2^31 packets in either direction, or when the caller asks (`rekey`). Messages sent meanwhile wait.
+- **Logging in** (`client`): publickey with Ed25519, password, and keyboard-interactive (RFC 4256). The signature may come from elsewhere, such as an agent.
+- **Letting in** (`server`): publickey with Ed25519, and password. The caller says who may; the signature is checked before it is asked. A yes to a key that was only offered logs nobody in. Refusals (6) and requests (30) are limited.
+- **Sessions** (`channels`): a pty, environment, shell, command or subsystem, window sizes, signals, exit status, flow control.
+- **Files:** OpenSSH private keys (`key_file`), read and written, with aes256-ctr or aes256-gcm under a passphrase; `known_hosts` with patterns, exceptions, hashed names, ports and `@revoked`.
+- **Agent** (`agent`): the keys an agent has, and signatures from it.
+- `text` makes what the other side says fit for a terminal.
 - EXT_INFO (RFC 8308) with `server-sig-algs`, and OpenSSH's ping.
 
 The core does no I/O, reads no clock and makes no randomness. The caller passes an allocator and `Entropy`. `zig build test` also generates code for freestanding x86_64 and aarch64. `system.zig` has randomness, a clock and descriptor I/O for programs with an operating system.
 
+## zssh
+
+```
+zssh [options] [user@]host [command...]
+```
+
+`zssh --help` lists the options. It reads no configuration file. Without `-i` it tries the keys of the agent and `~/.ssh/id_ed25519`.
+
+**Host keys.** An unknown host's key is shown and needs a typed `yes`, or `--accept-new`. A host whose key has changed is refused, with both fingerprints and the line of `known_hosts`; no option changes that. So is a revoked key.
+
+**Text from the server** that comes before the session (banner, questions, reasons) is shown with its control characters as `\xNN`. The output of the session itself goes to the terminal as it is, as with any terminal client.
+
+The exit status is the command's, or 255.
+
+## A server
+
+`tools/serve.zig` is a small one, for the tests: it starts no programs. [docs/zsshd.md](docs/zsshd.md) plans the change of Zigix's zsshd to this library. A server has to keep time itself: end a connection that is not logged in after a while, and answer wrong passwords late.
+
 ## What it does not do
 
+- As a server: no keyboard-interactive, no login that needs two methods, no environment from the client unless the caller takes it.
+- No forwarding: not of ports, sockets, X11 or the agent. A server that opens a channel is refused.
+- No changing of a password that the server calls expired.
+- `known_hosts`: `@cert-authority` lines are ignored. A host known only by RSA or ECDSA keys counts as unknown, and `zssh` says so.
+- Key files: Ed25519 only, one key in a file, and at most 4096 rounds of bcrypt.
 - No older algorithms: no RSA, DSA or ECDSA keys, no NIST curves, no finite-field Diffie-Hellman, no CBC, CTR or separate MACs. A server that has only those gets `error.NoCommonAlgorithm`. The three MAC names it sends are for peers that insist on a common one; they are never used.
 - No compression, no certificates, no security keys (`sk-`).
 - No packet longer than 35000 bytes, the least that RFC 4253 asks for.
@@ -52,6 +81,11 @@ After an error from `next`, `pendingOutput` holds the goodbye that tells the pee
 - `anchors`: RFC 4251's examples, the worked example of draft-ietf-sshm-chacha20-poly1305, X25519 points of small order, OpenSSH's test keys.
 - `recordings`: what OpenSSH 10.6p2 sent, as server and as client, with both key exchanges and both ciphers, played back to us; and the same with changed bits.
 - `transport`, `hostile`: both ends against each other, and peers that break one rule at a time.
+- `files`: OpenSSH's own test keys, `known_hosts` and pattern tests, and a key from ssh-keygen with aes256-gcm.
+- `login`: the client against a server written message by message, and arbitrary messages in each state.
+- `server`: the same for the server.
 - `fuzz`: damaged recordings, and arbitrary messages under the right keys.
+
+`tools/interop.py` runs `zssh` against OpenSSH's sshd and ssh-agent and against asyncssh, and OpenSSH's ssh and asyncssh against `tools/serve.zig`, on 127.0.0.1 with keys made for the run. It is not part of `zig build test`.
 
 `tools/record.sh` makes new recordings from an OpenSSH you name; a change to what we offer needs that. `tools/mutate.py` breaks the source one check at a time: see [MUTATIONS.md](MUTATIONS.md). Sources of the test data are in [testdata/README.md](testdata/README.md).

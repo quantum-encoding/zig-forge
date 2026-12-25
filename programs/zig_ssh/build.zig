@@ -1,7 +1,8 @@
 const std = @import("std");
 const Optimize = std.builtin.OptimizeMode;
 
-const suites = [_][]const u8{ "anchors", "transport", "recordings", "hostile", "fuzz" };
+const suites = [_][]const u8{ "anchors", "transport", "recordings", "hostile", "fuzz", "files", "login", "server" };
+const programs = [_][]const u8{"zssh"};
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -37,6 +38,16 @@ pub fn build(b: *std.Build) void {
     }
     test_step.dependOn(freestanding);
 
+    for (programs) |name| {
+        const root = b.createModule(options(b, b.fmt("src/cli/{s}.zig", .{name}), target, optimize));
+        root.addImport("zig_ssh", mod);
+        b.installArtifact(b.addExecutable(.{ .name = name, .root_module = root }));
+    }
+
+    const serve = b.createModule(options(b, "tools/serve.zig", target, optimize));
+    serve.addImport("zig_ssh", mod);
+    b.step("serve", "Build the server for tools/interop.py").dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "zig-ssh-serve", .root_module = serve }), .{}).step);
+
     // Records OpenSSH's side of a connection for the tests (tools/record.sh).
     const record = b.createModule(options(b, "tools/record.zig", target, optimize));
     record.addImport("zig_ssh", mod);
@@ -62,10 +73,10 @@ fn library(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarg
 
 fn testdata(b: *std.Build, mod: *std.Build.Module) void {
     for ([_][]const u8{
-        "openssh/ed25519_1",                              "openssh/ed25519_1_pw",                                      "openssh/ed25519_1.pub",                              "openssh/ed25519_1.fp",
-        "openssh/ed25519_2",                              "openssh/ed25519_2.pub",                                     "openssh/ed25519_2.fp",                               "openssh/known_hosts",
-        "recordings/host.pub",                            "recordings/server.mlkem768x25519-sha256.chacha20-poly1305", "recordings/server.mlkem768x25519-sha256.aes256-gcm", "recordings/server.curve25519-sha256.chacha20-poly1305",
-        "recordings/server.curve25519-sha256.aes256-gcm", "recordings/client.mlkem768x25519-sha256.chacha20-poly1305", "recordings/client.mlkem768x25519-sha256.aes256-gcm", "recordings/client.curve25519-sha256.chacha20-poly1305",
-        "recordings/client.curve25519-sha256.aes256-gcm",
+        "openssh/ed25519_1",                                  "openssh/ed25519_1_pw",                                  "openssh/ed25519_1.pub",                          "openssh/ed25519_1.fp",
+        "openssh/ed25519_2",                                  "openssh/ed25519_2.pub",                                 "openssh/ed25519_2.fp",                           "openssh/known_hosts",
+        "keygen/ed25519_gcm",                                 "keygen/ed25519_gcm.pub",                                "recordings/host.pub",                            "recordings/server.mlkem768x25519-sha256.chacha20-poly1305",
+        "recordings/server.mlkem768x25519-sha256.aes256-gcm", "recordings/server.curve25519-sha256.chacha20-poly1305", "recordings/server.curve25519-sha256.aes256-gcm", "recordings/client.mlkem768x25519-sha256.chacha20-poly1305",
+        "recordings/client.mlkem768x25519-sha256.aes256-gcm", "recordings/client.curve25519-sha256.chacha20-poly1305", "recordings/client.curve25519-sha256.aes256-gcm",
     }) |name| mod.addAnonymousImport(name, .{ .root_source_file = b.path(b.fmt("testdata/{s}", .{name})) });
 }
