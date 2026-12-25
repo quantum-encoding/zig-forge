@@ -1,0 +1,99 @@
+# file ==> text, which is there once ==> what replaces it
+blocks ==> b.indent() > 3 or b.line[b.next] != '>' ==> b.line[b.next] != '>'
+blocks ==> b.top().bare and ==> false and
+blocks ==> n >= f.len and scan ==> n >= 3 and scan
+blocks ==> if (b.indent() >= 4 or b.blank()) { ==> if (b.indent() >= 4) {
+blocks ==> .html => |how| if (how != .blank or !b.blank()) { ==> .html => |how| if (!b.blank()) {
+blocks ==> (c == '`' and std.mem.indexOfScalarPos(u8, text, n, '`') != null) ==> false
+blocks ==> .trim(u8, text[n..], " \t")) ==> .trim(u8, text[n..], ""))
+blocks ==> scan.htmlBlock(text, !paragraph) ==> scan.htmlBlock(text, true)
+blocks ==> (ordered and number != 1) ==> false
+blocks ==> space > 4 ==> space > 5
+blocks ==> level > 6 or ==> level > 7 or
+blocks ==> and n < 9 and ==> and n < 12 and
+blocks ==> f.marker != marker) { ==> false) {
+blocks ==> c.text[c.at - 1] != '\\' ==> true
+blocks ==> columns == 0 or n != columns ==> columns == 0 or n < columns
+blocks ==> if (b.spare_cells == 0) break; ==> if (b.spare_cells == 0) b.spare_cells = 1;
+blocks ==> b.number - 1 > parent.last_line ==> b.number - 1 >= parent.last_line
+blocks ==> if (b.loosened != none) b.doc.at(b.loosened).flags.loose = false; ==> {}
+blocks ==> if (d.c == 0 or !d.valid) { ==> if (!d.valid) {
+blocks ==> d.c == 0 or !d.valid ==> d.c == 0
+blocks ==> source[at] == '\n') at += 1; ==> source[at] == '\n') at += 0;
+blocks ==> parent.first != paragraph ==> paragraph == none
+blocks ==> ' ', 4 - b.column % 4) ==> ' ', 4)
+inlines ==> if (!active) return false; ==> if (!active and p.pos > p.s.len) return false;
+inlines ==> if (!b.image) p.inactive = p.brackets.items.len; ==> {}
+inlines ==> if (b.nested) return null; ==> {}
+inlines ==> try p.emphasis(b.delimiters); ==> {}
+inlines ==> (c != '_' or !right or mark_before) ==> true
+inlines ==> (c != '_' or !left or mark_after) ==> true
+inlines ==> (o.len + c.len) % 3 != 0 or c.len % 3 == 0 ==> true
+inlines ==> return o.len == c.len; ==> return true;
+inlines ==> if (c == '~' and end - at > 2) return true; ==> {}
+inlines ==> o.left >= 2 and c.left >= 2 ==> false
+inlines ==> * 6 + @as(usize, @intFromBool(d.can_open)) * 3 + d.len % 3 ==> * 6
+inlines ==> std.mem.trim(u8, s[start..end], " ").len > 0 ==> true
+inlines ==> i - start > 63 ==> i - start > 64
+inlines ==> i - from < 2) return null; ==> i - from < 1) return null;
+inlines ==> .only_references, s[at + 1 .. end] ==> .with_escapes, s[at + 1 .. end]
+inlines ==> m.text.start != n.text.start + n.text.len ==> false
+inlines ==> if (span.start & Document.decoded_bit != 0) return node; ==> {}
+autolink ==> if (u >= parts) return null; ==> if (u >= parts and at > s.len) return null;
+autolink ==> if (close <= open) break; ==> {}
+autolink ==> std.ascii.isAlphabetic(s[start - 1])) continue; ==> false) continue;
+autolink ==> if (dots == 0 or ==> if (
+autolink ==> if (end < s.len and s[end] == '@') return null; ==> {}
+scan ==> i - from <= 1000 ==> i - from <= 1001
+scan ==> if (open > parens_max) return null; ==> {}
+scan ==> if (blank) null else ==> 
+scan ==> if (to.after == at) return null; ==> {}
+scan ==> if (gap > to.after) if ==> if (gap >= to.after) if
+scan ==> if (end < s.len and s[end] != '\n') return null; ==> {}
+scan ==> if (i == v) return null; ==> {}
+References ==> if (size > r.budget) return null; ==> {}
+References ==> r.budget -= size; ==> {}
+References ==> or label.len > 999 ==> 
+References ==> if (!std.mem.eql(u8, r.labelOf(d), r.scratch.items)) return null; ==> {}
+root ==> if (source.len > @min(options.max_len, Options.longest)) return ==> if (source.len > Options.longest) return
+url ==> 0...' ', 0x7f => continue, ==> 0x7f => continue,
+url ==> std.ascii.toLower(c) ==> c
+url ==> '/', '?', '#', '\\' => return true, ==> '/', '?', '\\' => return true,
+url ==> (rest[t.len] == ';' or rest[t.len] == ',') ==> true
+url ==> isAlphanumeric(c) or ==> isAlphanumeric(c) or c == '"' or
+html ==> or prefix.len > 0 or url.isSafe(to, kind) ==> or kind == .link or kind == .image
+html ==> '>' => "&gt;", ==> '>' => ">",
+html ==> '"' => "&quot;", ==> '"' => "\"",
+html ==> if (s.len == name.len) return true; ==> {}
+html ==> if (e.enter) r.sanitizer.enter() else try r.sanitizer.leave(); ==> if (e.enter) r.sanitizer.enter();
+Sanitizer ==> if (z.open.items[i].scope != z.scope) return end; ==> {}
+Sanitizer ==> isDropped(name)) endOf(s, end, name) else end; ==> false) end else end;
+Sanitizer ==> !allows(e, which) or ==> !allows(e, which) and from > s.len or
+Sanitizer ==> or seen & bit != 0 ==> 
+Sanitizer ==> if (!ok) continue; ==> if (!ok and from > s.len) continue;
+Sanitizer ==> z.any_scheme or url.isSafe(v, .link) ==> true
+Sanitizer ==> z.any_scheme or url.isSafe(v, .image) ==> true
+Sanitizer ==> else => try html.escape(z.w, v), ==> else => try z.w.writeAll(v),
+Sanitizer ==> .href, .src => try html.writeAddress(z.w, v), ==> .href, .src => try z.w.writeAll(v),
+Sanitizer ==> if (name_end - start > buffer.len) return end; ==> {}
+Sanitizer ==> if (a.name.len > buffer.len) continue; ==> {}
+Sanitizer ==> s.len > 4) ==> s.len > 5)
+Sanitizer ==> '<' => "&lt;", ==> '<' => "<",
+Sanitizer ==> if (std.mem.indexOfPos(u8, s, at + 2, end)) |i| i + end.len else s.len ==> (std.mem.indexOfPos(u8, s, at + 2, end) orelse at) + end.len
+Sanitizer ==> return e == .br or e == .hr or e == .img or e == .wbr; ==> return e == .br or e == .hr or e == .img;
+terminal ==> 0...8, 0xb...0x1f, 0x7f...0x9f => try f.char(0xfffd), ==> 0...8, 0xb...0x1f => try f.char(0xfffd),
+terminal ==> 0x202a...0x202e, 0x2066...0x2069 => try f.number(d.c), ==> 
+terminal ==> if (!chars.isHidden(d.c)) try f.char(d.c) ==> try f.char(d.c)
+terminal ==> 0...8, 0xa...0x1f, 0x7f...0x9f => { ==> 0...8, 0xa...0x1a, 0x7f...0x9f => {
+terminal ==> if (chars.isHidden(d.c)) { ==> if (false) {
+terminal ==> if (c.right_to_left) try p.w.writeAll(left_to_right_mark); ==> {}
+terminal ==> if (!isAddress(doc, e.node)) try ==> if (false) try
+terminal ==> return std.mem.eql(u8, s, doc.slice(n.text)); ==> return true;
+terminal ==> f.change(.{}); ==> f.change(f.written);
+terminal ==> p.margins_width + m.width > p.o.width / 2 ==> false
+terminal ==> or f.word_width + width > f.width ==> 
+text ==> 0...8, 0xb...0x1f, 0x7f...0x9f => false, ==> 
+text ==> else => !chars.isHidden(d.c), ==> else => true,
+chars ==> value != 0 and value <= 0x10ffff ==> value <= 0x10ffff
+chars ==> const most: usize = if (hex) 6 else 7; ==> const most: usize = 7;
+chars ==> !(value >= 0xd800 and value < 0xe000) ==> true

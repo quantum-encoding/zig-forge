@@ -1,0 +1,7 @@
+.{
+    .name = .zig_markdown,
+    .version = "0.1.0",
+    .fingerprint = 0xf37dc1639f9ace64,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tools", "tests", "README.md", "MUTATIONS.md" },
+}
