@@ -142,7 +142,11 @@ test "fuzz" {
                     const at = (y.find(name) catch continue) orelse continue;
                     const lines = y.lines.items.len;
                     try y.set(at, n - 1, "v");
-                    try y.addMember(at, 3, "m");
+                    // A list that already holds what may not be written is refused, not passed on.
+                    y.addMember(at, 3, "m") catch |e| {
+                        try t.expectEqual(error.BadText, e);
+                        try t.expect(!accounts.isText(y.get(at, 3)));
+                    };
                     try t.expectEqual(lines, y.lines.items.len);
                     try t.expectEqual(n - 1, std.mem.count(u8, y.lines.items[at], ":"));
                 }
