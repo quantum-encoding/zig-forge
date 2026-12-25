@@ -262,6 +262,8 @@ const Device = struct {
     closed: bool = false,
     /// Endpoints the running Configure Endpoint command adds.
     adding: u32 = 0,
+    /// Endpoints it drops and adds again.
+    restarting: u32 = 0,
 
     const State = enum { free, enabling, open, closing };
 };
@@ -272,7 +274,7 @@ const Command = struct {
     dci: u8 = 0,
     deadline: u64 = 0,
 
-    const Kind = enum { none, enable_slot, address, evaluate, configure, hub_info, reset_endpoint, stop_endpoint, set_dequeue, disable_slot };
+    const Kind = enum { none, enable_slot, address, evaluate, configure, hub_info, restart, reset_endpoint, stop_endpoint, set_dequeue, disable_slot };
 };
 
 pub const Options = struct {
@@ -352,7 +354,8 @@ pub const Controller = struct {
     /// Stops the controller and frees everything. Transfers still queued are forgotten, not
     /// returned; `Host.deinit` follows.
     pub fn deinit(self: *Controller) void {
-        self.halt() catch {};
+        // Memory a controller still writes to must not go back.
+        self.halt() catch self.reset() catch {};
         for (self.devices) |*d| self.freeDevice(d);
         self.freeMemory();
         self.gpa.free(self.devices);
@@ -365,10 +368,12 @@ pub const Controller = struct {
             .portStatus = vPortStatus,
             .portAck = vPortAck,
             .portReset = vPortReset,
+            .portDisable = vPortDisable,
             .open = vOpen,
             .setMaxPacket0 = vSetMaxPacket0,
             .configure = vConfigure,
             .setHubInfo = vSetHubInfo,
+            .restartEndpoints = vRestartEndpoints,
             .close = vClose,
             .submit = vSubmit,
             .poll = vPoll,
@@ -614,7 +619,10 @@ pub const Controller = struct {
         if (c.reset) bits |= Portsc.c_reset | Portsc.c_warm_reset;
         if (c.over_current) bits |= Portsc.c_over_current;
         if (c.other) bits |= Portsc.c_link | Portsc.c_config;
-        self.writePort(port, self.readPort(port) & Portsc.keep | bits);
+        const v = self.readPort(port);
+        // Over-current switches the port off (§4.19.1.1); once it is over the port is powered again.
+        if (c.over_current and self.port_power and v & (Portsc.over_current | Portsc.power) == 0) bits |= Portsc.power;
+        self.writePort(port, v & Portsc.keep | bits);
     }
 
     fn portReset(self: *const Controller, port: u8) void {
@@ -690,8 +698,18 @@ pub const Controller = struct {
                 d.adding = 0;
                 self.finish(d, ok, code);
             },
+            .restart => {
+                // Refused or aborted, the endpoints are as they were (§4.6.6, §4.6.1.2).
+                for (d.endpoints[2..], 2..) |*e, n| if (d.restarting >> @intCast(n) & 1 != 0 and e.state == .moving) {
+                    e.state = .running;
+                    if (e.head != null and d.state == .open) self.doorbell(d.slot, @intCast(n));
+                };
+                d.restarting = 0;
+                self.finish(d, ok, code);
+            },
             .reset_endpoint => if (d.state == .open) self.moveDequeue(c.device, c.dci),
-            .stop_endpoint => if (d.state == .open) self.endpointStopped(c.device, c.dci),
+            // Aborted, it has stopped nothing: the controller may still be using the buffer.
+            .stop_endpoint => if (code == Code.command_aborted) self.die() else if (d.state == .open) self.endpointStopped(c.device, c.dci),
             .set_dequeue => if (d.state == .open) {
                 const e = &d.endpoints[c.dci];
                 if (e.state != .moving) return;
@@ -782,7 +800,9 @@ pub const Controller = struct {
         errdefer self.freeDevice(d);
         d.output = try self.alloc(page, page);
         d.input = try self.alloc(page, page);
-        d.endpoints[1] = .{ .state = .running, .ring = try .init(self), .max_packet = p.max_packet0 };
+        // Allocated before anything is stored: a half-written endpoint would be freed again.
+        const ring: Ring = try .init(self);
+        d.endpoints[1] = .{ .state = .running, .ring = ring, .max_packet = p.max_packet0 };
         try self.command(.{ .control = Trb.typeBits(Trb.Type.enable_slot) }, .{ .kind = .enable_slot, .device = index });
     }
 
@@ -840,13 +860,13 @@ pub const Controller = struct {
             };
             // Kept out of `running` until the controller has accepted it, but no longer
             // `disabled`, so that `freeDevice` finds the ring.
-            e.* = .{ .ring = try .init(self), .max_packet = c.max_packet };
-            e.state = .moving;
+            const ring: Ring = try .init(self);
+            e.* = .{ .state = .moving, .ring = ring, .max_packet = c.max_packet };
             d.adding |= @as(u32, 1) << @intCast(dci);
             last = @max(last, dci);
             const burst = @as(u32, c.max_burst) + 1;
             const esit: u32 = if (c.kind == .bulk) 0 else if (d.params.speed.isSuper() and c.bytes_per_interval != 0)
-                c.bytes_per_interval
+                @min(c.bytes_per_interval, c.max_packet * burst)
             else
                 c.max_packet * burst;
             const average: u16 = if (c.kind == .bulk) 3072 else @min(c.max_packet, 1024);
@@ -875,6 +895,37 @@ pub const Controller = struct {
         // Think time is only for the translator of a high-speed hub.
         if (d.params.speed == .high) self.word(in, 1, 2).* |= @as(u32, info.think_time) << 16;
         try self.slotCommand(Trb.Type.configure_endpoint, 0, in.phys, 0, .{ .kind = .hub_info, .device = index });
+    }
+
+    /// Reset Endpoint does this only for a halted endpoint; for others it is Configure Endpoint
+    /// with both the drop and the add flag (§4.6.8).
+    fn restartEndpoints(self: *Controller, index: u8, addresses: []const u8) hcd.OpenError!void {
+        if (index >= self.devices.len) return error.Invalid;
+        var mask: u32 = 0;
+        for (addresses) |a| {
+            const dci = dciOf(a);
+            const e = &self.devices[index].endpoints[dci];
+            if (dci < 2 or e.state == .disabled) return error.Invalid;
+            if (e.state != .running or e.head != null) return error.Busy;
+            mask |= @as(u32, 1) << @intCast(dci);
+        }
+        const d = try self.beginInput(index, .restart_endpoints, mask | 1);
+        errdefer d.operation = null;
+        const in = d.input.?;
+        self.word(in, 0, 0).* = mask;
+        for (2..32) |n| if (mask >> @intCast(n) & 1 != 0) {
+            const e = &d.endpoints[n];
+            for (0..5) |i| self.word(in, n + 1, i).* = self.word(d.output.?, n, i).*;
+            self.word(in, n + 1, 0).* &= ~@as(u32, 7); // the state is the controller's
+            const dequeue = e.ring.phys(e.ring.enqueue) | e.ring.cycle;
+            self.word(in, n + 1, 2).* = @truncate(dequeue);
+            self.word(in, n + 1, 3).* = @intCast(dequeue >> 32);
+        };
+        try self.slotCommand(Trb.Type.configure_endpoint, 0, in.phys, 0, .{ .kind = .restart, .device = index });
+        d.restarting = mask;
+        for (2..32) |n| if (mask >> @intCast(n) & 1 != 0) {
+            d.endpoints[n].state = .moving;
+        };
     }
 
     fn close(self: *Controller, index: u8) void {
@@ -1058,8 +1109,13 @@ pub const Controller = struct {
             Code.stall, Code.transaction, Code.split_transaction, Code.babble => self.resetEndpoint(index, dci),
             // TRB and data buffer errors leave it in the Error state, which only a new dequeue
             // pointer ends.
-            else => self.moveDequeue(index, dci),
+            else => if (self.isHalted(index, dci)) self.resetEndpoint(index, dci) else self.moveDequeue(index, dci),
         }
+    }
+
+    /// What the controller last wrote as the endpoint's state (§6.2.3).
+    fn isHalted(self: *const Controller, index: u8, dci: u8) bool {
+        return self.word(self.devices[index].output.?, dci, 0).* & 7 == 2;
     }
 
     fn resetEndpoint(self: *Controller, index: u8, dci: u8) void {
@@ -1080,9 +1136,14 @@ pub const Controller = struct {
     fn endpointStopped(self: *Controller, index: u8, dci: u8) void {
         const e = &self.devices[index].endpoints[dci];
         if (e.state != .stopping) return;
-        if (e.head) |t| if (self.platform.nowNs() >= t.hc.deadline_ns) self.giveBack(e, t, .timed_out, 0);
-        if (e.halted) return self.resetEndpoint(index, dci);
-        self.moveDequeue(index, dci);
+        const late = if (e.head) |t| self.platform.nowNs() >= t.hc.deadline_ns else false;
+        if (late) self.giveBack(e, e.head.?, .timed_out, 0);
+        // It may have halted by itself just before (§4.6.9).
+        if (e.halted or self.isHalted(index, dci)) return self.resetEndpoint(index, dci);
+        if (late) return self.moveDequeue(index, dci);
+        // The late one ended after all. The next may be half done, and goes on from there.
+        e.state = .running;
+        if (e.head != null) self.doorbell(self.devices[index].slot, dci);
     }
 
     // ---- poll ----
@@ -1118,10 +1179,10 @@ pub const Controller = struct {
         if (self.abort_deadline) |end| {
             if (now >= end) return self.die();
         } else if (self.commands.used > 0 and now >= self.pending[self.oldest].deadline) {
-            // The low half also carries bits 5..4, reserved; the pointer is ignored while the
-            // ring runs (§5.4.5).
             self.abort_deadline = now + abort_timeout_ns;
-            self.write64(self.op + Op.crcr, 1 << 2);
+            // The low half may stop the ring at once, and then the high half is no longer
+            // ignored but taken as the ring's address (§5.4.5): it must be the right one.
+            self.write64(self.op + Op.crcr, self.commands.dma.phys | 1 << 2);
         }
         for (self.devices, 0..) |*d, index| {
             if (d.state != .open) continue;
@@ -1238,6 +1299,10 @@ pub const Controller = struct {
     fn vPortAck(ctx: *anyopaque, port: u8, c: hcd.Change) void {
         me(ctx).portAck(port, c);
     }
+    fn vPortDisable(ctx: *anyopaque, port: u8) void {
+        const self = me(ctx);
+        self.writePort(port, self.readPort(port) & Portsc.keep | Portsc.enabled); // 1 clears it
+    }
     fn vPortReset(ctx: *anyopaque, port: u8) void {
         me(ctx).portReset(port);
     }
@@ -1252,6 +1317,9 @@ pub const Controller = struct {
     }
     fn vSetHubInfo(ctx: *anyopaque, device: u8, info: hcd.HubInfo) hcd.OpenError!void {
         return me(ctx).setHubInfo(device, info);
+    }
+    fn vRestartEndpoints(ctx: *anyopaque, device: u8, addresses: []const u8) hcd.OpenError!void {
+        return me(ctx).restartEndpoints(device, addresses);
     }
     fn vClose(ctx: *anyopaque, device: u8) void {
         me(ctx).close(device);

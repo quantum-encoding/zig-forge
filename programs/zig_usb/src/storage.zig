@@ -120,6 +120,8 @@ pub const Storage = struct {
     data: u64 = 0,
     data_actual: u32 = 0,
     csw_retried: bool = false,
+    /// All the data of the command REQUEST SENSE asks about went over.
+    whole: bool = false,
     recoveries: u8 = 0,
     tag: u32 = 0,
     blocks: u16 = 0,
@@ -129,7 +131,7 @@ pub const Storage = struct {
     dma: ?platform.Dma = null,
 
     pub const State = enum { free, running, stopped };
-    const Phase = enum { idle, max_lun, command, data, clear_data, status, clear_status, reset, reset_in, reset_out };
+    const Phase = enum { idle, max_lun, command, data, clear_data, status, clear_status, reset, reset_in, reset_out, restart, restarting };
     const Outcome = enum { passed, failed, broken };
 
     const cbw_at = 0;
@@ -198,7 +200,9 @@ pub const Storage = struct {
     // ---- choosing the next command ----
 
     pub fn tick(self: *Storage, host: *Host) void {
-        if (self.state != .running or self.phase != .idle) return;
+        if (self.state != .running) return;
+        if (self.phase == .restart) return self.restartPipes(host);
+        if (self.phase != .idle) return;
         // Round robin, so one busy unit does not starve its neighbours.
         for (1..max_luns + 1) |n| {
             const i: u8 = @intCast((self.lun + n) % max_luns);
@@ -210,6 +214,7 @@ pub const Storage = struct {
 
     pub fn timed(self: *const Storage) bool {
         if (self.state != .running) return false;
+        if (self.phase == .restart) return true;
         if (self.phase != .idle) return false; // the controller times the transfer
         for (&self.luns) |*l| switch (l.state) {
             .unused => {},
@@ -284,7 +289,8 @@ pub const Storage = struct {
         self.bulk(host, self.in, self.dma.?.phys + csw_at, scsi.csw_len, timeout);
     }
 
-    /// Reset recovery (Bulk-Only Transport §5.3.4): class reset, then both halts cleared.
+    /// Reset recovery (Bulk-Only Transport §5.3.4): class reset, then both halts cleared. That
+    /// starts the device's data toggles over, so the controller's have to follow.
     fn recover(self: *Storage, host: *Host) void {
         self.recoveries += 1;
         if (self.recoveries > max_recoveries) return host.deviceFailed(self.device);
@@ -297,7 +303,7 @@ pub const Storage = struct {
         if (self.state != .running or t.status == .gone) return;
         const ok = t.status == .ok;
         switch (self.phase) {
-            .idle => {},
+            .idle, .restart, .restarting => {},
             .max_lun => {
                 // Devices with one unit may stall this (§3.2).
                 var last: u8 = 0;
@@ -348,10 +354,25 @@ pub const Storage = struct {
             },
             .reset_out => {
                 if (!ok) return host.deviceFailed(self.device);
-                self.phase = .idle;
-                self.commandDone(host, .broken);
+                self.restartPipes(host);
             },
         }
+    }
+
+    fn restartPipes(self: *Storage, host: *Host) void {
+        self.phase = .restarting;
+        host.hc.restartEndpoints(self.device, &.{ self.in, self.out }) catch |e| switch (e) {
+            // Another interface of the device has the controller's ear; `tick` tries again.
+            error.Busy => self.phase = .restart,
+            else => host.deviceFailed(self.device),
+        };
+    }
+
+    pub fn onRestarted(self: *Storage, host: *Host, ok: bool) void {
+        if (self.state != .running or self.phase != .restarting) return;
+        if (!ok) return host.deviceFailed(self.device);
+        self.phase = .idle;
+        self.commandDone(host, .broken);
     }
 
     // ---- what a command's end means ----
@@ -370,6 +391,7 @@ pub const Storage = struct {
             .failed => {
                 // Write protection is asked for, not required; the sense is of no interest.
                 if (l.state == .mode) return self.ready(host, l, false);
+                self.whole = self.data_actual == self.command.length;
                 self.sensing = true;
                 return self.issue(host, scsi.requestSense(), self.dma.?.phys + small_at);
             },
@@ -491,7 +513,10 @@ pub const Storage = struct {
     fn requestFailed(self: *Storage, host: *Host, l: *Lun, meaning: scsi.Sense.Meaning) void {
         const r = l.head orelse return;
         const result: Result = switch (meaning) {
-            .good => return self.requestDone(host, l),
+            .good => {
+                self.data_actual = if (self.whole) self.command.length else 0;
+                return self.requestDone(host, l);
+            },
             .retry, .becoming_ready, .stopped => {
                 l.retries += 1;
                 if (l.retries <= max_retries) {

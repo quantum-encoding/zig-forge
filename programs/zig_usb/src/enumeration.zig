@@ -14,6 +14,8 @@ const host_mod = @import("host.zig");
 const Host = host_mod.Host;
 
 const control_timeout_ms = 1000;
+/// For all requests together: the others wait for the bus meanwhile.
+const enumeration_timeout_ns = 10_000 * platform.ns_per_ms;
 /// Tries of one request before the device is given up on (the port then resets and starts over).
 const max_attempts = 3;
 /// Configurations looked at for one with an interface we drive.
@@ -122,7 +124,8 @@ fn endpointConfig(e: descriptor.Endpoint, speed: hcd.Speed) hcd.EndpointConfig {
         .max_packet = e.maxPacket(),
         .interval = e.interval,
         .max_burst = switch (speed) {
-            .super, .super_plus => c.max_burst,
+            // USB 3.2 §9.6.7: at most three packets for an interrupt endpoint.
+            .super, .super_plus => if (periodic) @min(c.max_burst, 2) else c.max_burst,
             .high => if (periodic) @min(e.transactions(), 3) - 1 else 0,
             else => 0,
         },
@@ -134,6 +137,7 @@ pub const Enumerator = struct {
     step: Step = .idle,
     device: u8 = 0,
     attempts: u8 = 0,
+    give_up_at: u64 = 0,
     configuration: u8 = 0,
     language: u16 = 0x0409,
     transfer: hcd.Transfer = .{ .owner = .enumeration },
@@ -159,7 +163,7 @@ pub const Enumerator = struct {
 
     pub fn begin(self: *Enumerator, host: *Host, device: u8) void {
         const d = &host.devices[device];
-        self.* = .{ .dma = self.dma, .device = device, .step = .open };
+        self.* = .{ .dma = self.dma, .device = device, .step = .open, .give_up_at = host.now + enumeration_timeout_ns };
         host.hc.open(device, .{
             .speed = d.speed,
             .root_port = d.root_port,
@@ -171,6 +175,7 @@ pub const Enumerator = struct {
     }
 
     fn get(self: *Enumerator, host: *Host, step: Step, setup: hcd.Setup) void {
+        if (host.now >= self.give_up_at) return host.enumerationFailed(.no_response);
         if (self.step != step) self.attempts = 0;
         self.step = step;
         self.transfer = .{
@@ -212,6 +217,8 @@ pub const Enumerator = struct {
     }
 
     pub fn onTransfer(self: *Enumerator, host: *Host) void {
+        // Its device is on its way out, and what still comes back is of no interest.
+        if (self.step == .idle or self.step == .aborted) return;
         const t = &self.transfer;
         const d = &host.devices[self.device];
         const data = self.dma.bytes[0..t.actual];

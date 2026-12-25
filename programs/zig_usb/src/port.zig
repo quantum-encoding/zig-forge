@@ -10,6 +10,7 @@ const ms = @import("platform.zig").ns_per_ms;
 pub const debounce_ns = 100 * ms;
 /// A reset that has not ended by now never will.
 pub const reset_timeout_ns = 1000 * ms;
+const disable_timeout_ns = 500 * ms;
 /// USB 2.0 §7.1.7.5 asks for 10 ms of recovery after a reset; slow devices need more.
 pub const recovery_ns = 20 * ms;
 /// Attempts before the port is left alone until something is plugged in again.
@@ -32,6 +33,9 @@ pub const Port = struct {
         resetting,
         recovering,
         enumerating,
+        /// Being switched off, so that a device left at the default address does not answer in
+        /// the next one's place.
+        disabling,
         active,
         /// Gave up until the next connection.
         failed,
@@ -43,6 +47,7 @@ pub const Port = struct {
         /// `device`, and steps again.
         detach,
         reset,
+        disable,
         /// Create a device here and set `device`.
         enumerate,
     };
@@ -50,7 +55,7 @@ pub const Port = struct {
     /// True while this port has the bus to itself.
     pub fn holdsBus(self: *const Port) bool {
         return switch (self.state) {
-            .resetting, .recovering, .enumerating => true,
+            .resetting, .recovering, .enumerating, .disabling => true,
             else => false,
         };
     }
@@ -60,14 +65,14 @@ pub const Port = struct {
         return switch (self.state) {
             .debounce, .recovering => now >= self.deadline,
             .waiting => bus_free,
-            .resetting => true,
+            .resetting, .disabling => true,
             else => false,
         };
     }
 
     pub fn timed(self: *const Port) bool {
         return switch (self.state) {
-            .debounce, .recovering, .waiting, .resetting => true,
+            .debounce, .recovering, .waiting, .resetting, .disabling => true,
             else => false,
         };
     }
@@ -122,6 +127,10 @@ pub const Port = struct {
                 self.retry(now);
                 return .detach;
             },
+            // A SuperSpeed link is its device's own; nobody else hears what goes over it.
+            .disabling => if (!s.enabled or s.superspeed_port or now >= self.deadline) {
+                self.retry(now);
+            } else return .disable,
             .active => if (!s.enabled) {
                 // The hub or controller shut the port off (babble, link failure).
                 self.lost(now);
@@ -138,7 +147,10 @@ pub const Port = struct {
         if (ok) {
             self.state = .active;
             self.deadline = now + forgiven_after_ns;
-        } else self.retry(now);
+        } else {
+            self.state = .disabling;
+            self.deadline = now + disable_timeout_ns;
+        }
     }
 
     /// The device stopped answering; try it again from the reset on.

@@ -179,7 +179,7 @@ pub const Endpoint = struct {
     }
 
     pub fn transferType(self: Endpoint) TransferType {
-        return @fromBackingInt(@intCast(@as(u2, @truncate(self.attributes))));
+        return std.enums.values(TransferType)[self.attributes & 3];
     }
 
     /// Packet size in bytes (bits 10..0).
@@ -444,7 +444,8 @@ pub fn firstLanguage(bytes: []const u8) Error!u16 {
 }
 
 /// A string descriptor as UTF-8, cut to what fits in `out` on a character boundary. Unpaired
-/// surrogates become U+FFFD; control characters become '?', so the text is safe to print.
+/// surrogates become U+FFFD; control characters, invisible ones and those that turn the text
+/// round become '?', so the text is safe to print.
 pub fn stringToUtf8(bytes: []const u8, out: []u8) Error![]const u8 {
     const b = try header(bytes, Type.string, 2);
     if (b.len % 2 != 0) return error.BadLength;
@@ -462,7 +463,10 @@ pub fn stringToUtf8(bytes: []const u8, out: []u8) Error![]const u8 {
             }
         }
         if (cp >= 0xd800 and cp < 0xe000) cp = 0xfffd;
-        if (cp < 0x20 or (cp >= 0x7f and cp < 0xa0)) cp = '?';
+        switch (cp) {
+            0...0x1f, 0x7f...0x9f, 0xad, 0x61c, 0x180e, 0x200b...0x200f, 0x2028...0x202e, 0x2060...0x206f, 0xfeff, 0xfff9...0xfffb, 0xe0000...0xe0fff => cp = '?',
+            else => {},
+        }
         var utf8: [4]u8 = undefined;
         // Cannot fail: surrogates were replaced and nothing above U+10FFFF can be built here.
         const len = std.unicode.utf8Encode(cp, &utf8) catch break;

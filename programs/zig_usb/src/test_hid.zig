@@ -220,3 +220,53 @@ test "fuzz: report descriptors and reports" {
         }
     }.one, .{});
 }
+
+test "key arrays: too long ones are left out, and ranges may cross into the next page" {
+    var t: Trace = .{};
+    defer t.text.deinit(gpa);
+    var bytes: [300]u8 = @splat(0);
+    bytes[0] = 4;
+    for ([_]u8{ 255, 44 }, [_]u8{ 0, 1 }, [_][]const u8{ "+70004", "" }) |low, high, expected| {
+        var d = try report.parse(gpa, &.{ 5, 1, 9, 6, 0xa1, 1, 5, 7, 0x15, 0, 0x26, 0xff, 0, 0x19, 0, 0x29, 0xff, 0x75, 8, 0x96, low, high, 0x81, 0, 0xc0 });
+        defer d.deinit(gpa);
+        var k: input.Decoder = .{};
+        k.feed(&d, &bytes, t.sink());
+        try t.expect(expected);
+    }
+    // 7:0005 to 8:0003, a value past the keyboard page and back.
+    var d = try report.parse(gpa, &.{ 5, 1, 9, 6, 0xa1, 1, 0x15, 0, 0x26, 0xff, 0, 0x1b, 5, 0, 7, 0, 0x2b, 3, 0, 8, 0, 0x75, 8, 0x95, 1, 0x81, 0, 0xc0 });
+    defer d.deinit(gpa);
+    var k: input.Decoder = .{};
+    k.feed(&d, &.{2}, t.sink());
+    k.feed(&d, &.{0}, t.sink());
+    try t.expect("+70007 -70007 +70005");
+}
+
+test "the usage of any element, looked up and walked to" {
+    var prng: std.Random.DefaultPrng = .init(3);
+    const r = prng.random();
+    for (0..200) |_| {
+        var b: std.ArrayList(u8) = .empty;
+        defer b.deinit(gpa);
+        try b.appendSlice(gpa, &.{ 5, 1, 9, 6, 0xa1, 1, 0x15, 0, 0x26, 0xff, 0x7f, 0x75, 16, 0x95, 2, 5, 7 });
+        var total: u32 = 0;
+        for (0..r.intRangeAtMost(usize, 1, 40)) |_| {
+            const first = r.int(u8);
+            const last = r.intRangeAtMost(u8, first, 255);
+            if (r.boolean()) {
+                try b.appendSlice(gpa, &.{ 0x19, first, 0x29, last });
+                total += @as(u32, last - first) + 1;
+            } else {
+                try b.appendSlice(gpa, &.{ 9, first });
+                total += 1;
+            }
+        }
+        try b.appendSlice(gpa, &.{ 0x81, 0, 0xc0 });
+        var d = try report.parse(gpa, b.items);
+        defer d.deinit(gpa);
+        var walk = d.walk(d.fields[0]);
+        for (0..total) |i| try testing.expectEqual(walk.next().?, d.usage(d.fields[0], @intCast(i)).?);
+        try testing.expectEqual(null, d.usage(d.fields[0], total));
+        try testing.expectEqual(null, d.usage(d.fields[0], std.math.maxInt(u32)));
+    }
+}

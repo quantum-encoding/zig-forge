@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Break one rule at a time and see which test notices.
 
-    python3 -I tools/mutate.py ZIG [id ...]          # from programs/zig_usb
+    python3 -I tools/mutate.py [-j N] ZIG [id ...]   # from programs/zig_usb
 
 Works on a copy in $TMPDIR (about 1 GB with its build cache, left there), so the tree is never
 touched. Each mutation replaces one snippet
@@ -65,15 +65,83 @@ M = [
     ("xhci-abort-timeout", "a hung abort is waited for", "xhci.zig", "            if (now >= end) return self.die();\n", "            if (now >= end and now == 0) return self.die();\n", "xhci"),
     ("xhci-dead", "internal errors are ignored", "xhci.zig", "(sts_system_error | sts_controller_error | sts_halted) != 0) return self.die();", "(sts_system_error & sts_controller_error) != 0) return self.die();", "xhci"),
     ("xhci-context-size", "64-byte contexts are laid out as 32", "xhci.zig", "if (hcc & 4 != 0) 64 else 32", "if (hcc & 4 != 0) 32 else 32", "xhci"),
-    ("xhci-port-disable", "acknowledging a change writes back the enabled bit", "xhci.zig", "self.writePort(port, self.readPort(port) & Portsc.keep | bits);", "self.writePort(port, self.readPort(port) & (Portsc.keep | Portsc.enabled) | bits);", "xhci"),
+    ("xhci-port-disable", "acknowledging a change writes back the enabled bit", "xhci.zig", "self.writePort(port, v & Portsc.keep | bits);", "self.writePort(port, self.readPort(port) & (Portsc.keep | Portsc.enabled) | bits);", "xhci"),
     ("xhci-scratchpads", "the high bits of the scratchpad count are lost", "xhci.zig", "(p2 >> 21 & 31) << 5 | p2 >> 27", "(p2 >> 21 & 0) << 5 | p2 >> 27", "xhci"),
     ("xhci-slot-memory", "a slot's memory is freed while the controller has it", "xhci.zig", "        self.disableSlot(d, index);\n    }\n\n    /// Ends all", "        self.disableSlot(d, index);\n        if (d.input) |m| self.platform.dmaFree(m);\n        d.input = null;\n        if (d.output) |m| self.platform.dmaFree(m);\n        d.output = null;\n    }\n\n    /// Ends all", "xhci"),
     ("xhci-interval", "full-speed bInterval is taken as an exponent", "xhci.zig", ".low, .full => 3 + @as(u8, std.math.log2_int(u8, @max(c.interval, 1))),", ".low, .full => @min(c.interval, 15),", "xhci"),
 ]
 
+# The audit's own list (AUDIT.md), chosen without regard to the one above.
+M += [
+    ("a-sense-whole", "recovered means done, data or no data", "storage.zig", "self.data_actual = if (self.whole) self.command.length else 0;", "self.data_actual = self.command.length;", "storage"),
+    ("a-sense-never-whole", "recovered never means done", "storage.zig", "self.data_actual = if (self.whole) self.command.length else 0;", "self.data_actual = 0;", "storage"),
+    ("a-csw-min", "the residue is not subtracted from what arrived", "storage.zig", "@min(self.data_actual, self.command.length - csw.residue)", "self.data_actual", "storage"),
+    ("a-csw-signature", "a status without its signature is accepted", "scsi.zig", "    if (std.mem.readInt(u32, b[0..4], .little) != 0x53425355) return error.Invalid; // \"USBS\"\n", "", "storage"),
+    ("a-csw-phase", "a phase error is only a failed command", "scsi.zig", "        2 => return error.PhaseError,", "        2 => .failed,", "storage"),
+    ("a-csw-length", "a status of any length is read", "scsi.zig", "    if (b.len != csw_len) return error.Invalid;", "    if (b.len < csw_len - 1) return error.Invalid;", "storage"),
+    ("a-toggles", "the controller keeps its toggles after reset recovery", "storage.zig", "        self.phase = .restarting;\n        host.hc", "        self.phase = .restarting;\n        if (host.now > 0) return self.onRestarted(host, true);\n        host.hc", "adversary"),
+    ("a-toggles-busy", "a refused restart of the pipes is not tried again", "storage.zig", "            error.Busy => self.phase = .restart,", "            error.Busy => {},", "storage"),
+    ("a-reset-out", "only one halt is cleared in reset recovery", "storage.zig", "                self.phase = .reset_out;\n                self.control(host, request.clearEndpointHalt(self.out));", "                self.restartPipes(host);", "storage"),
+    ("a-csw-retry", "a stalled status is asked for again without end", "storage.zig", "t.status == .stalled and !self.csw_retried", "t.status == .stalled", "storage"),
+    ("a-luns", "the unit count is not capped", "storage.zig", "                if (last > 15) last = 0;\n", "                if (last > 15) last = 3;\n", "storage"),
+    ("a-zero-blocks", "a request for no blocks is taken", "storage.zig", "if (r.blocks == 0 or r.lba", "if (r.lba", "storage"),
+    ("a-spin-deadline", "a unit that is never ready is asked for ever", "storage.zig", "                if (host.now >= l.give_up_at) return drop(l);\n", "", "storage"),
+    ("a-retries", "a failing request is retried for ever", "storage.zig", "                if (l.retries <= max_retries) {\n                    l.wait_until", "                if (l.retries <= 200) {\n                    l.wait_until", "storage"),
+    ("a-bus-leak", "a device too many keeps the bus", "host.zig", "            p.enumerated(false, self.now);\n            if (ref.hub == null)", "            if (ref.hub == null)", "core"),
+    ("a-disable", "a failed device stays on at the default address", "port.zig", "            .disabling => if (!s.enabled or", "            .disabling => if (now > 0 or", "core"),
+    ("a-enum-deadline", "one enumeration may take as long as its retries last", "enumeration.zig", "        if (host.now >= self.give_up_at) return host.enumerationFailed(.no_response);\n", "", "core"),
+    ("a-disable-deadline", "a port that cannot be switched off keeps the bus", "port.zig", " or s.superspeed_port or now >= self.deadline) {", " or s.superspeed_port) {", "core"),
+    ("a-disable-held", "the bus is given back before the port is off", "host.zig", "|p| p.state == .disabling else false;", "|p| p.state == .disabling and self.now == 0 else false;", "core"),
+    ("a-turns", "the bus goes to whichever port answers first", "host.zig", ">= ahead * turn_ns;", ">= ahead * 0;", "core"),
+    ("a-turn-lapses", "a port that does not take its turn keeps it", "host.zig", "        return self.now -| self.bus_used_at >= ahead * turn_ns;", "        return ahead == 0;", "core"),
+    ("a-turn-one", "after one turn is missed it is every port for itself", "host.zig", ">= ahead * turn_ns;", ">= @min(ahead, 1) * turn_ns;", "core"),
+    ("a-late-news", "a leaving device is still enumerated", "enumeration.zig", "        if (self.step == .idle or self.step == .aborted) return;\n", "", "core"),
+    ("a-full-speed-hub", "a full-speed hub may have high-speed children", "host.zig", "            if (up.speed == .full and d.speed == .high) d.speed = .full;\n", "", "core"),
+    ("a-hub-power", "a hub port stays off after an over-current", "hub.zig", "self.power_after = s.changed.over_current and !s.over_current and !s.powered;", "self.power_after = false;", "core"),
+    ("a-hub-power-early", "a hub port is powered while the over-current lasts", "hub.zig", "s.changed.over_current and !s.over_current and !s.powered;", "s.changed.over_current and !s.powered;", "core"),
+    ("a-hub-mask", "a hub may report ports it does not have", "hub.zig", "map & self.portMask()", "map", "core"),
+    ("a-hub-errors", "a hub that fails is asked for ever", "hub.zig", "        if (self.errors >= max_errors) return self.fail(host);", "        if (self.errors >= 250) return self.fail(host);", "core"),
+    ("a-hub-status-errors", "a status pipe that fails is asked for ever", "hub.zig", "if (self.status_errors >= max_status_errors)", "if (self.status_errors >= 250)", "core"),
+    ("a-hub-short-status", "a short port status is read", "hub.zig", "if (!ok or data.len < 4) return self.controlError(host);", "if (!ok or data.len < 1) return self.controlError(host);", "core"),
+    ("a-port-recovery", "no recovery time after a reset", "port.zig", "            .recovering => if (now >= self.deadline) {", "            .recovering => if (now > 0) {", "core"),
+    ("a-port-reset-timeout", "a reset that never ends is waited for", "port.zig", "                } else if (now >= self.deadline) self.retry(now);", "                }", "core"),
+    ("a-port-disabled", "a port switched off under a device goes unnoticed", "port.zig", "                self.lost(now);\n                return .detach;", "                return .none;", "core"),
+    ("a-hid-errors", "a failing input pipe is asked for ever", "hid.zig", "        if (self.errors >= max_errors) return self.fail(host);", "        if (self.errors >= 250) return self.fail(host);", "core"),
+    ("a-hid-longest", "a report longer than the buffer is asked for", "hid.zig", "longest == 0 or longest > max_input", "longest == 0", "core"),
+    ("a-key-array-size", "an array of any size is walked", "input.zig", "    if (f.count > max_array) return;\n", "", "hid"),
+    ("a-key-array-short", "an array cut short is believed", "input.zig", "    if (f.value(bits, f.count - 1) == null) return; // cut short: says nothing reliable\n", "    if (f.value(bits, 0) == null) return;\n", "hid"),
+    ("a-usage-before", "a range starts one element late", "hid_report.zig", "@as(u64, u.last - u.first) + 1;", "@as(u64, u.last - u.first) + 2;", "hid"),
+    ("a-usage-end", "an element past the last usage gets one", "hid_report.zig", "            if (n <= r.last - r.first) return r.first + n;", "            return r.first +% n;", "hid"),
+    ("a-name", "invisible and turning characters stay in names", "descriptor.zig", ", 0x200b...0x200f, 0x2028...0x202e, 0x2060...0x206f", "", "descriptor"),
+    ("a-abort-pointer", "an abort clears the high half of the ring's address", "xhci.zig", "self.commands.dma.phys | 1 << 2);", "1 << 2);", "adversary"),
+    ("a-abort-renew", "commands behind an aborted one are blamed for it", "xhci.zig", "                for (&self.pending) |*c| c.deadline = renewed;\n", "                if (renewed == 0) return;\n", "adversary"),
+    ("a-stop-aborted", "a buffer comes back although Stop Endpoint was aborted", "xhci.zig", "if (code == Code.command_aborted) self.die() else if (d.state == .open) self.endpointStopped", "if (d.state == .open) self.endpointStopped", "adversary"),
+    ("a-disable-aborted", "memory is freed although Disable Slot was aborted", "xhci.zig", ".disable_slot => if (code == Code.command_aborted) self.die() else self.slotDisabled(d),", ".disable_slot => self.slotDisabled(d),", "adversary"),
+    ("a-open-ring", "endpoint 0 is marked before it has a ring", "xhci.zig", "        const ring: Ring = try .init(self);\n        d.endpoints[1] = .{ .state = .running, .ring = ring,", "        d.endpoints[1].state = .running;\n        const ring: Ring = try .init(self);\n        d.endpoints[1] = .{ .state = .running, .ring = ring,", "adversary"),
+    ("a-configure-ring", "an endpoint is marked before it has a ring", "xhci.zig", "            const ring: Ring = try .init(self);\n            e.* = .{ .state = .moving,", "            e.state = .moving;\n            d.adding |= @as(u32, 1) << @intCast(dci);\n            const ring: Ring = try .init(self);\n            e.* = .{ .state = .moving,", "adversary"),
+    ("a-stopped-halted", "an endpoint that halted while being stopped is not reset", "xhci.zig", "        if (e.halted or self.isHalted(index, dci)) return self.resetEndpoint", "        if (e.halted) return self.resetEndpoint", "adversary"),
+    ("a-stopped-rewind", "a transfer caught half done starts over", "xhci.zig", "        if (late) return self.moveDequeue(index, dci);", "        if (late or e.head != null) return self.moveDequeue(index, dci);", "adversary"),
+    ("a-restart-busy", "toggles are restarted under a running transfer", "xhci.zig", "            if (e.state != .running or e.head != null) return error.Busy;\n", "", "adversary"),
+    ("a-restart-dequeue", "a restarted endpoint begins at the wrong place", "xhci.zig", "const dequeue = e.ring.phys(e.ring.enqueue) | e.ring.cycle;", "const dequeue = e.ring.phys(0) | 1;", "adversary"),
+    ("a-super-esit", "a device's bytes per interval are believed", "xhci.zig", "@min(c.bytes_per_interval, c.max_packet * burst)", "c.bytes_per_interval", "xhci"),
+    ("a-interrupt-burst", "an interrupt endpoint may burst sixteen packets", "enumeration.zig", "if (periodic) @min(c.max_burst, 2) else c.max_burst", "c.max_burst", "xhci"),
+    ("a-root-power", "a root port stays off after an over-current", "xhci.zig", " == 0) bits |= Portsc.power;", " == 1) bits |= Portsc.power;", "adversary"),
+    ("a-slot-taken", "a slot number already in use is accepted", "xhci.zig", " and self.slot_device[slot] == no_device;", ";", "adversary"),
+    ("a-event-lost", "lost events are ignored", "xhci.zig", "if (trb.status >> 24 == 21) self.die()", "if (trb.status >> 24 == 99) self.die()", "adversary"),
+]
+
 
 def main():
-    zig, only = os.path.abspath(sys.argv[1]), set(sys.argv[2:])
+    args = sys.argv[1:]
+    if args[0] == "-j":  # N workers, each with a copy and a cache of its own
+        n, zig = int(args[1]), args[2]
+        names = args[3:] or [m[0] for m in M]
+        print("| mutation | file | result | tests red |\n|---|---|---|---|", flush=True)
+        workers = [subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), zig] + names[i::n], stdout=subprocess.PIPE, text=True) for i in range(n) if names[i::n]]
+        rows = [w.communicate()[0].splitlines()[2:] for w in workers]
+        print("\n".join(sorted(sum(rows, []), key=lambda r: names.index(r.split("`")[1]))))
+        sys.exit(max(w.returncode for w in workers))
+    zig, only = os.path.abspath(args[0]), set(args[1:])
     work = tempfile.mkdtemp(prefix="zusb-mut-")
     copy = work + "/p"
     shutil.copytree(HERE, copy, ignore=shutil.ignore_patterns(".zig-cache", "zig-out"))
@@ -90,7 +158,7 @@ def main():
             continue
         open(path, "w").write(text.replace(find, replace))
         try:
-            r = subprocess.run([zig, "build", "test-" + suite, "-j2", "--cache-dir", work + "/cache"], cwd=copy, capture_output=True, text=True, timeout=600)
+            r = subprocess.run([zig, "build", *("test-" + x for x in suite.split()), "-j2", "--cache-dir", work + "/cache"], cwd=copy, capture_output=True, text=True, timeout=600)
             out, code = r.stderr + r.stdout, r.returncode
         except subprocess.TimeoutExpired:
             out, code = "error: 'hang.test.(the suite did not end)' failed", 1

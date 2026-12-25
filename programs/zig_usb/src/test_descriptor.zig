@@ -258,3 +258,10 @@ test "fuzz: descriptors" {
         }
     }.one, .{});
 }
+
+test "a name cannot steer the terminal or the reader" {
+    // U+202E turns the text round, U+200B hides, U+2028 breaks the line.
+    const b = [_]u8{ 14, 3, 'a', 0, 0x2e, 0x20, 0x0b, 0x20, 0x28, 0x20, 0xff, 0xfe, 'b', 0 };
+    var buf: [32]u8 = undefined;
+    try testing.expectEqualStrings("a????b", try d.stringToUtf8(&b, &buf));
+}

@@ -330,3 +330,22 @@ test "intervals (xHCI table 6-12)" {
         try testing.expectEqual(x[1], usb.xhci.interval(c(x[0]), .high));
     }
 }
+
+test "a device cannot have more bandwidth set aside than its endpoint can use" {
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    var h = bench.superHub();
+    var config = bench.hub_ss_config;
+    config[27] = 15; // bMaxBurst, for an interrupt endpoint at most 2
+    config[29..31].* = .{ 0xff, 0xff }; // wBytesPerInterval
+    h.std_.configurations = &.{&config};
+    b.model.plug(5, h.device());
+    b.run(1500);
+    const context = for (b.model.slots) |s| {
+        if (s.addressed) break s.context;
+    } else return error.NoHub;
+    const e = b.platform.at(context + 3 * 32, 32); // endpoint 1 in
+    try testing.expectEqual(2, e[5]);
+    try testing.expectEqual(3 * 2, @as(u32, e[3]) << 16 | std.mem.readInt(u16, e[18..20], .little));
+}

@@ -214,12 +214,23 @@ pub const Hub = struct {
     silent: usize = 0,
     /// Control requests are never finished.
     mute: bool = false,
+    /// Ports cannot be switched off.
+    sticky: bool = false,
+    /// Asked this often before a control request is answered.
+    lag: usize = 0,
+    asked: usize = 0,
+    /// Changes reported once for ports there are not.
+    noise: u16 = 0,
+    /// Status reports that end in an error, and port statuses cut short.
+    failing_reports: usize = 0,
+    short_statuses: usize = 0,
 
     pub const HubPort = struct {
         child: ?Device = null,
         powered: bool = false,
         enabled: bool = false,
         change: u16 = 0,
+        over: bool = false,
         resets: usize = 0,
     };
 
@@ -243,6 +254,9 @@ pub const Hub = struct {
     fn control(ctx: *anyopaque, s: hcd.Setup, data: []u8) Reply {
         const self: *Hub = @ptrCast(@alignCast(ctx));
         if (self.mute) return .nak;
+        self.asked += 1;
+        if (self.asked <= self.lag) return .nak;
+        self.asked = 0;
         if (self.silent > 0) {
             self.silent -= 1;
             return .err;
@@ -276,13 +290,21 @@ pub const Hub = struct {
                         };
                     }
                 }
+                if (p.over) status |= 8;
                 var b: [4]u8 = undefined;
                 std.mem.writeInt(u16, b[0..2], status, .little);
                 std.mem.writeInt(u16, b[2..4], p.change, .little);
+                if (self.short_statuses > 0) {
+                    self.short_statuses -= 1;
+                    return send(b[0..2], data);
+                }
                 return send(&b, data);
             },
             3 => switch (s.value) {
-                8 => p.powered = true,
+                8 => {
+                    if (!p.powered and self.std_.configured != 0 and p.child != null) p.change |= 1;
+                    p.powered = true;
+                },
                 4 => {
                     p.resets += 1;
                     p.change |= 0x10;
@@ -293,7 +315,11 @@ pub const Hub = struct {
                 },
                 else => return .stall,
             },
-            1 => p.change &= ~(@as(u16, 1) << @intCast(s.value -% 16 & 15)),
+            1 => if (s.value == 1) {
+                p.enabled = p.enabled and self.sticky;
+            } else {
+                p.change &= ~(@as(u16, 1) << @intCast(s.value -% 16 & 15));
+            },
             else => return .stall,
         }
         return .{ .ok = 0 };
@@ -302,9 +328,14 @@ pub const Hub = struct {
     fn in(ctx: *anyopaque, endpoint: u8, data: []u8) Reply {
         const self: *Hub = @ptrCast(@alignCast(ctx));
         if (self.std_.halted & Standard.halt(endpoint) != 0) return .stall;
-        var map: u16 = 0;
+        if (self.failing_reports > 0) {
+            self.failing_reports -= 1;
+            return .err;
+        }
+        var map: u16 = self.noise;
+        self.noise = 0;
         for (self.ports[1 .. self.count + 1], 1..) |*p, n| {
-            if (p.powered and p.change != 0) map |= @as(u16, 1) << @intCast(n);
+            if ((p.powered or p.change & 8 != 0) and p.change != 0) map |= @as(u16, 1) << @intCast(n);
         }
         if (map == 0) return .nak;
         var b: [2]u8 = undefined;
@@ -334,6 +365,8 @@ pub const Disk = struct {
     /// Pending conditions, reported one per command.
     conditions: [8][3]u8 = undefined,
     conditions_len: usize = 0,
+    /// Reported for every command that asks for the medium.
+    always: ?[3]u8 = null,
 
     fault: Fault = .none,
     fault_count: usize = 0,
@@ -350,7 +383,7 @@ pub const Disk = struct {
     small: [64]u8 = undefined,
     offset: usize = 0,
 
-    pub const Fault = enum { none, bad_tag, bad_signature, short_csw, huge_residue, phase_error, stall_data, stall_csw, silent_data, stall_command, passed_short };
+    pub const Fault = enum { none, bad_tag, bad_signature, short_csw, huge_residue, phase_error, stall_data, stall_csw, silent_data, stall_command, passed_short, passed_residue, recovered };
 
     pub const vtable: Device.VTable = .{ .control = control, .in = in, .out = out };
 
@@ -410,6 +443,9 @@ pub const Disk = struct {
             const c = self.conditions[0];
             std.mem.copyForwards([3]u8, self.conditions[0..7], self.conditions[1..8]);
             self.conditions_len -= 1;
+            self.fail(c[0], c[1], c[2]);
+        } else if (cdb[0] != 0x03 and cdb[0] != 0x12 and self.always != null) {
+            const c = self.always.?;
             self.fail(c[0], c[1], c[2]);
         } else switch (cdb[0]) {
             0x00 => {},
@@ -514,6 +550,11 @@ pub const Disk = struct {
                 const n = @min(from.len, data.len);
                 @memcpy(data[0..n], from[0..n]);
                 self.residue = self.length - @as(u32, @intCast(n));
+                if (self.hit(.passed_residue)) self.residue = self.length;
+                if (n > 18 and self.hit(.recovered)) {
+                    self.status = 1;
+                    self.sense = .{ 1, 0x17, 0 };
+                }
                 return .{ .ok = n };
             },
             .status => {

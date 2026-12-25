@@ -20,6 +20,10 @@ const ms = platform.ns_per_ms;
 
 /// Hubs in a row below the root port that USB allows.
 pub const max_hub_tiers = 5;
+/// How long the bus is kept for the port whose turn it is.
+const turn_ns = 100 * ms;
+/// `diskId` counts them in a byte.
+const max_storages = 256 / @as(usize, storage_mod.max_luns);
 /// Controller restarts without an hour between them before the host gives up.
 const max_restarts = 5;
 /// Events taken from the controller in one `poll`; the rest wait for the next.
@@ -91,6 +95,8 @@ pub const Device = struct {
     configuration: u8 = 0,
     name_buf: [96]u8 = undefined,
     name_len: u8 = 0,
+    /// When a port of this hub last had the bus.
+    bus_used_at: u64 = 0,
 
     pub const State = enum { free, enumerating, active, closing };
 };
@@ -116,6 +122,9 @@ pub const Host = struct {
     root_dirty: std.StaticBitSet(256) = .empty,
     enumerator: enumeration.Enumerator,
     bus_owner: ?PortRef = null,
+    /// When the bus was last seen in use.
+    bus_used_at: u64 = 0,
+    root_used_at: [256]u64 = @splat(0),
     restarts: u8 = 0,
     last_restart: u64 = 0,
     failed: bool = false,
@@ -127,7 +136,7 @@ pub const Host = struct {
         errdefer gpa.free(hubs);
         const hids = try gpa.alloc(hid_mod.Hid, options.max_hids);
         errdefer gpa.free(hids);
-        const storages = try gpa.alloc(storage_mod.Storage, options.max_storage);
+        const storages = try gpa.alloc(storage_mod.Storage, @min(options.max_storage, max_storages));
         errdefer gpa.free(storages);
         const root = try gpa.alloc(Port, @as(usize, hc.portCount()) + 1);
         errdefer gpa.free(root);
@@ -176,6 +185,7 @@ pub const Host = struct {
     pub fn poll(self: *Host) ?u64 {
         self.now = self.platform.nowNs();
         if (self.failed) return null;
+        self.noteBusUse();
         self.hc.poll();
         var budget: usize = max_events_per_poll;
         self.takeEvents(&budget);
@@ -227,16 +237,61 @@ pub const Host = struct {
         return self.bus_owner == null and self.enumerator.step == .idle;
     }
 
+    /// Whether the bus is free and it is this port's turn. Turns go round the root ports, then
+    /// round the hubs behind one, then by age: a hub with something new on every port, or a tree
+    /// of them, takes one turn and not all. Whoever does not use its turn at once is passed over,
+    /// so that a hub that has stopped answering does not hold up the rest.
+    pub fn busFor(self: *const Host, p: *const Port, ref: PortRef) bool {
+        if (!self.busFree()) return false;
+        const mine = self.turnOf(p, ref);
+        var ahead: u64 = 0;
+        for (self.root[1..], 1..) |*o, n| {
+            if (o.state == .waiting and before(self.turnOf(o, .{ .hub = null, .port = @intCast(n) }), mine)) ahead += 1;
+        }
+        for (self.hubs) |*h| {
+            if (h.state == .free or h.state == .stopped) continue;
+            for (h.ports[1..], 1..) |*o, n| {
+                if (o.state != .waiting or !before(self.turnOf(o, .{ .hub = h.device, .port = @intCast(n) }), mine)) continue;
+                ahead += 1; // its ports count as one: it is the hub that acts or does not
+                break;
+            }
+        }
+        return self.now -| self.bus_used_at >= ahead * turn_ns;
+    }
+
+    /// When its root port and its hub last had the bus, and since when it waits.
+    fn turnOf(self: *const Host, p: *const Port, ref: PortRef) [3]u64 {
+        const hub = ref.hub orelse return .{ self.root_used_at[ref.port], 0, p.deadline };
+        const d = &self.devices[hub];
+        return .{ self.root_used_at[d.root_port], d.bus_used_at, p.deadline };
+    }
+
+    fn before(a: [3]u64, b: [3]u64) bool {
+        return std.mem.order(u64, &a, &b) == .lt;
+    }
+
+    fn noteBusUse(self: *Host) void {
+        if (self.busFree()) return;
+        self.bus_used_at = self.now;
+        const ref = self.bus_owner orelse return;
+        const hub = ref.hub orelse {
+            self.root_used_at[ref.port] = self.now;
+            return;
+        };
+        self.devices[hub].bus_used_at = self.now;
+        self.root_used_at[self.devices[hub].root_port] = self.now;
+    }
+
     /// Runs one port's machine and does what it asks, except sending the reset, which only the
     /// caller knows how to do.
     pub fn stepPort(self: *Host, p: *Port, ref: PortRef, status: hcd.PortStatus) Port.Action {
-        const free = self.busFree() or (if (self.bus_owner) |o| std.meta.eql(o, ref) else false);
+        const free = self.busFor(p, ref) or (if (self.bus_owner) |o| std.meta.eql(o, ref) else false);
         const action = p.step(status, self.now, free);
         if (p.holdsBus()) {
             self.bus_owner = ref;
         } else self.releaseBus(ref);
         switch (action) {
-            .none, .reset => {},
+            .none, .reset, .disable => {},
             .detach => {
                 const device = p.device.?;
                 p.device = null;
@@ -288,7 +343,7 @@ pub const Host = struct {
 
     fn tickRoot(self: *Host) void {
         for (self.root[1..], 1..) |*p, n| {
-            if (!self.root_dirty.isSet(n) and !p.wants(self.now, self.busFree())) continue;
+            if (!self.root_dirty.isSet(n) and !p.wants(self.now, self.busFor(p, .{ .hub = null, .port = @intCast(n) }))) continue;
             self.root_dirty.unset(n);
             const port: u8 = @intCast(n);
             const status = self.hc.portStatus(port);
@@ -301,6 +356,7 @@ pub const Host = struct {
                 action = self.stepPort(p, .{ .hub = null, .port = port }, again);
             }
             if (action == .reset) self.hc.portReset(port);
+            if (action == .disable) self.hc.portDisable(port);
         }
     }
 
@@ -309,13 +365,19 @@ pub const Host = struct {
     fn createDevice(self: *Host, p: *Port, ref: PortRef, speed_in: hcd.Speed) void {
         const index = for (self.devices, 0..) |*d, i| {
             if (d.state == .free) break i;
-        } else return p.enumerated(false, self.now);
+        } else {
+            p.enumerated(false, self.now);
+            if (ref.hub == null) self.root_dirty.set(ref.port);
+            return;
+        };
         const d = &self.devices[index];
         d.* = .{ .state = .enumerating, .parent = ref, .speed = speed_in };
         if (ref.hub) |hub| {
             const up = &self.devices[hub];
             // A SuperSpeed hub's downstream port runs at the hub's own speed.
             if (up.speed.isSuper()) d.speed = up.speed;
+            // Nothing below a full-speed hub is faster, whatever the hub says.
+            if (up.speed == .full and d.speed == .high) d.speed = .full;
             d.tier = up.tier + 1;
             d.root_port = up.root_port;
             d.route = up.route | @as(u20, @as(u4, @intCast(ref.port))) << @intCast(4 * (up.tier - 1));
@@ -345,7 +407,6 @@ pub const Host = struct {
             p.enumerated(false, self.now);
         }
         self.markDirty(d);
-        if (d.parent) |ref| self.releaseBus(ref);
         self.detach(device);
     }
 
@@ -408,7 +469,9 @@ pub const Host = struct {
             if (d.state == .closing or d.state == .free) continue;
             d.state = .closing;
             if (self.enumerator.step != .idle and self.enumerator.device == index) self.enumerator.step = .aborted;
-            if (d.parent) |ref| self.releaseBus(ref);
+            // A port that is being switched off keeps the bus until it is.
+            const held = if (self.portOf(d)) |p| p.state == .disabling else false;
+            if (d.parent) |ref| if (!held) self.releaseBus(ref);
             for (self.hubs) |*h| if (h.state != .free and h.device == index) {
                 h.stop();
                 // Each device is pushed once: it leaves its port as it goes on the stack, and
@@ -453,6 +516,8 @@ pub const Host = struct {
                 const ok = o.status == .ok;
                 if (o.op == .hub_info) {
                     if (self.hubOn(o.device)) |h| h.onHubInfo(self, ok);
+                } else if (o.op == .restart_endpoints) {
+                    for (self.storages) |*s| if (s.state != .free and s.device == o.device) s.onRestarted(self, ok);
                 } else if (self.enumerator.step != .idle and self.enumerator.device == o.device) {
                     self.enumerator.onOperation(self, o.op, ok);
                 }

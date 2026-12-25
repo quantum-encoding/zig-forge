@@ -11,7 +11,8 @@ no physical controller or device has been tried.
 
 ```sh
 zig build test             # vectors, simulated devices and controllers, hostile input, freestanding check
-zig build test-xhci        # one suite: descriptor, core, hid, storage, xhci, xhci_disk
+zig build test-xhci        # one suite: descriptor, core, hid, storage, xhci, xhci_disk, adversary
+zig build adversary -- 60  # hostile devices for that many seconds, a new seed for each life
 zig build image            # bare-metal images for x86_64 and aarch64
 zig build qemu             # the images against QEMU's devices, driven through QMP
 zig build recordings -Drecordings=FILE    # 136 real HID recordings (vectors/README.md)
@@ -71,9 +72,21 @@ Every byte from a device is untrusted. Descriptors are read through bounds check
 whole when they do not hold together. Devices, hubs, inputs and disks come from fixed tables; a
 report descriptor may make at most 512 fields, 2048 usage ranges, 32 nested collections and
 64 Kibit reports. Every request has a deadline and every retry a limit: a port gets three tries, a disk
-three reset recoveries, an input endpoint six errors. Names are made printable. A device can use
-up its own port and nothing else, except that enumeration is one at a time, so a device that
-never answers delays the others by its timeouts (about 9 s in all).
+three reset recoveries, an input endpoint six errors, and a whole enumeration ten seconds. Names are
+made printable, without characters that hide or turn the text round.
+
+Enumeration is one at a time, so devices can delay each other. The bus goes round the root ports
+in turns, then round the hubs behind one, so a hub with something new on every port takes one
+turn and not fifteen. A turn lasts about 3 s for a device that never answers and at most about
+11 s for one that answers just in time, plus 5 s when the controller's own Address Device command
+hangs on it. A port whose device failed is switched off before the bus moves on.
+
+An input report costs up to about 0.1 ms to decode (1024 bytes of single bits), and a high-speed
+device may send 8000 a second: poll on a timer if one device must not fill a CPU.
+
+What the stack cannot help: USB 2 has no authentication. A device can claim to be a keyboard and
+type, and one behind a hub hears what the host sends to its neighbours. Ask the user before
+trusting a new keyboard if that matters.
 
 ### When things go wrong
 
@@ -82,8 +95,10 @@ never answers delays the others by its timeouts (about 9 s in all).
 | stall, bus error, babble | the transfer comes back; Reset Endpoint and Set TR Dequeue Pointer; the driver clears the device's side |
 | a transfer past its deadline | Stop Endpoint, then the same |
 | a command that hangs | Command Abort; if that hangs too, controller reset |
+| Stop Endpoint or Disable Slot that had to be aborted | controller reset, since it may still be using the memory |
 | host system error, internal error, registers reading all ones | everything handed back, controller reset, devices found again; `controller_failed` when that fails |
-| a disk out of step | Bulk-Only reset recovery, then a port reset |
+| a disk out of step | Bulk-Only reset recovery with the data toggles started over on both sides, then a port reset |
+| a port switched off by an over-current | powered again once the over-current is over |
 
 ## What is checked, and against what
 
@@ -93,22 +108,25 @@ never answers delays the others by its timeouts (about 9 s in all).
 | hid-tools decoding the devices of its kernel tests | `zig build test` | 18 descriptors |
 | hid-tools decoding the recordings of bentiss/hid-devices | `zig build recordings` | 149 descriptors (136 recordings), 400,446 reports, 6,972,470 values; 26 keys named in remarks. 231 more reports are decoded but not compared: hid-tools misreads their descriptor |
 | QEMU 11.2's devices and controllers, both architectures | `zig build qemu` | 46 checks in 8 scenarios: keyboards, mice, tablets and disks, behind hubs and not, plugged and pulled, with a sector that cannot be read |
+| hid-tools decoding report descriptors made up at random (`tools/hid_vectors.py … random`) | `zig build recordings` | 100,000 descriptors, 640,364 reports, 7,590,398 values in the audit's run |
 
-`zig build test` runs 72 tests. Beside the anchors they cover enumeration, hubs five deep, hot
-unplugging at every moment, disks that break the transport in ten ways, and devices answering at
-random, over a scripted controller; and the xHCI driver over a register model that can hang
-commands, halt endpoints and die. The model was written by the same author as the driver, so it
-shows consistency with one reading of the specification; QEMU is the independent check.
-55 mutations are recorded in `MUTATIONS.md`.
+`zig build test` runs 107 tests. Beside the anchors they cover enumeration, hubs five deep, hot
+unplugging at every moment, disks that break the transport in twelve ways, and devices answering at
+random, over a scripted controller; and the xHCI driver over two register models. The first was
+written by the driver's author. The second (`testing/adversary.zig`) was written during the audit,
+from the specification alone: it moves single packets, keeps data toggles on both sides, takes
+each 32-bit register write by itself and refuses any access to memory the driver does not hold.
+QEMU is the third reading. 110 mutations are recorded in `MUTATIONS.md`, and `AUDIT.md` says what
+the audit did.
 
-Zig's coverage-guided fuzzer ran the descriptor parsers 200,751 times and the report descriptor
-parser with the input decoder 210,734 times without a failure:
+Zig's coverage-guided fuzzer ran the descriptor parsers 200,788 times and the report descriptor
+parser with the input decoder 208,956 times without a failure:
 
 ```sh
 zig build test-hid -Dllvm -Dtest-filter=fuzz: --fuzz=200K --cache-dir DIR    # and test-descriptor
 ```
 
-Starting from nothing, it reached few distinct paths (751 and 1,490). The deeper check is in the
+Starting from nothing, it reached few distinct paths (788 and 2,016). The deeper check is in the
 suite itself: 75,000 seeded random mutations of real descriptors, 100,000 random SCSI replies,
 and 150 runs of three devices answering at random.
 
@@ -118,12 +136,18 @@ and 150 runs of three devices answering at random.
 - Isochronous transfers, streams, UAS. A UAS disk is used through its Bulk-Only setting when
   that is setting 0, and otherwise not at all.
 - Interface settings other than 0; multiple transaction translators (a hub that has them runs with one).
+- CLEAR_TT_BUFFER after an error on a low- or full-speed device behind a high-speed hub: bulk and
+  control endpoints there may need the port reset that follows repeated errors.
 - Suspend, remote wakeup, link power management, USB role switching, xHCI debug capability.
 - Touchscreens, pens, gamepads; HID devices that need a feature report first. Key repeat and
   key maps are the consumer's.
 - Custom speed ids in the Supported Protocol capability; the default ones are assumed.
 - High-speed and SuperSpeed *hubs* have only been run in simulation: QEMU's hub is a USB 1.1 one.
 - Controllers whose page size is not 4 KiB, big-endian CPUs, DMA that is not cache coherent.
+- More than 254 housekeeping commands at once: with tables much larger than the default ones (32
+  devices, 8 hubs, 16 inputs, 8 disks), many endpoints failing together reset the controller.
+- A controller that cannot even be reset (`controller_failed`): requests are handed back, but it
+  may still write to their memory. Take away its bus mastering before using that again.
 - Disks with blocks other than 512, 1024, 2048 or 4096 bytes.
 
 ## Adoption plan for Zigix

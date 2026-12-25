@@ -31,7 +31,12 @@ pub const Error = error{
 pub const Kind = enum(u2) { input, output, feature };
 
 /// A usage is page << 16 | id.
-pub const UsageRange = struct { first: u32, last: u32 };
+pub const UsageRange = struct {
+    first: u32,
+    last: u32,
+    /// Usages in the ranges of the same field before this one.
+    before: u64,
+};
 
 pub const Field = struct {
     kind: Kind,
@@ -114,11 +119,18 @@ pub const Descriptor = struct {
     /// `i` (less the logical minimum) selects.
     pub fn usage(self: *const Descriptor, f: Field, i: u32) ?u32 {
         const list = self.usages[f.usage_start..][0..f.usage_len];
-        var left = i;
-        for (list) |r| {
-            const n = r.last - r.first; // one less than the count, so a full range cannot wrap
-            if (left <= n) return r.first + left;
-            left -= n + 1;
+        // Halving, not walking: a key array asks this for every value of every report, and a
+        // field can have hundreds of ranges.
+        var low: usize = 0;
+        var high = list.len;
+        while (low < high) {
+            const mid = low + (high - low) / 2;
+            if (list[mid].before <= i) low = mid + 1 else high = mid;
+        }
+        if (low > 0) {
+            const r = list[low - 1];
+            const n: u32 = @intCast(i - r.before);
+            if (n <= r.last - r.first) return r.first + n;
         }
         // "If there are more controls than usages, the last usage applies to the rest" (§6.2.2.8).
         if (f.flags.variable and list.len > 0) return list[list.len - 1].last;
@@ -254,7 +266,11 @@ const Parser = struct {
         if (self.fields.items.len == max_fields) return error.TooComplex;
         const start = self.usages.items.len;
         if (start + self.local_len > max_usages) return error.TooComplex;
-        for (self.local[0..self.local_len]) |u| try self.usages.append(self.gpa, .{ .first = u.first, .last = u.last });
+        var before: u64 = 0;
+        for (self.local[0..self.local_len]) |u| {
+            try self.usages.append(self.gpa, .{ .first = u.first, .last = u.last, .before = before });
+            before += @as(u64, u.last - u.first) + 1;
+        }
         try self.fields.append(self.gpa, .{
             .kind = kind,
             .report_id = g.report_id,

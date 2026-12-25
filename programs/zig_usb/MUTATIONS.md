@@ -4,10 +4,11 @@ Each mutation breaks one rule in a copy of the source and runs the suite that gu
 least one test must turn red. Reproduce with
 
 ```sh
-python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig      # from programs/zig_usb
+python3 -I tools/mutate.py -j 4 ~/.local/zig-0.17.0-p2/zig      # from programs/zig_usb
 ```
 
-Recorded 25 Dec 2026 with the forge's patched Zig 0.17.0: 55 mutations, 55 red.
+Recorded 25 Dec 2026 with the forge's patched Zig 0.17.0: 110 mutations, 110 red. The rows named
+`a-…` are the auditor's (`AUDIT.md`), chosen without regard to the others.
 
 The first runs did better work than the last. Nine mutations survived, and what they showed is
 now tested: a descriptor of unknown type running past the end, the extra-transaction bits of
@@ -15,8 +16,10 @@ wMaxPacketSize, a device swapped on a SuperSpeed port (enabled again before anyo
 usage page written after its usages, a report cut short while a key is held, a capacity just over
 2^64 bytes, and two about a transfer that ends short with another queued behind it. The ninth,
 `xhci-slot-memory`, survived because the register model ran commands the moment the doorbell
-rang; it now takes them up later, as hardware does. The rows named `xhci-…` and
-`host-deadline` were recorded after that change, the others just before it.
+rang; it now takes them up later, as hardware does.
+
+Of the auditor's first 47, 23 survived. 22 led to a new test. The other let a port event name any
+port number, which the host checks again, so it is not in the list.
 
 | mutation | file | result | tests red |
 |---|---|---|---|
@@ -30,12 +33,12 @@ rang; it now takes them up later, as hardware does. The rows named `xhci-…` an
 | `desc-max-packet`: wMaxPacketSize keeps its transaction bits | `src/descriptor.zig` | red | 1: wMaxPacketSize: size in bits 10..0, extra transactions in 12..11 (USB 2.0 table 9-13) |
 | `desc-mps0`: any bMaxPacketSize0 passes at full speed | `src/descriptor.zig` | red | 1: bMaxPacketSize0 by speed |
 | `plan-packet-size`: packet sizes the speed forbids are bound | `src/enumeration.zig` | red | 1: devices that describe themselves impossibly |
-| `enum-one-at-a-time`: two devices may be at the default address | `src/host.zig` | red | 1: one dead device does not hold up the others |
+| `enum-one-at-a-time`: two devices may be at the default address | `src/host.zig` | red | 5: a hub or keyboard whose reports only fail is reset, not asked for ever; a hub that does not take its turn on the bus loses it; a hub that keeps reporting new devices does not keep another hub's waiting; and 2 more |
 | `enum-mps0-update`: endpoint 0 keeps the assumed packet size | `src/enumeration.zig` | red | 1: full speed: endpoint 0 takes the size the device gives |
 | `enum-config-length`: a configuration longer than the buffer is asked for | `src/enumeration.zig` | red | 2: devices that describe themselves impossibly; hostile: devices answering at random never crash the host or leak |
-| `port-debounce`: no debounce | `src/port.zig` | red | 2: a keyboard: requests in the order USB asks for; one dead device does not hold up the others |
+| `port-debounce`: no debounce | `src/port.zig` | red | 1: a keyboard: requests in the order USB asks for |
 | `port-replaced`: a device swapped between two looks goes unnoticed | `src/port.zig` | red | 1: swapped on a SuperSpeed port, which is enabled again before anyone looks |
-| `port-tries`: a failing port is tried for ever | `src/port.zig` | red | 1: a port whose reset fails is tried again, then left alone |
+| `port-tries`: a failing port is tried for ever | `src/port.zig` | red | 3: a hub or keyboard whose reports only fail is reset, not asked for ever; a port is switched off before the bus is given to the next; a port whose reset fails is tried again, then left alone |
 | `hub-depth`: five hubs in a row are not the limit | `src/host.zig` | red | 1: a sixth hub in a row is attached but not driven |
 | `hub-children`: what hangs below a pulled hub is forgotten | `src/host.zig` | red | 3: a hub that goes quiet is reset, and its devices come back; hubs five deep, and what hangs below each when one is pulled; unplugged at every moment of enumeration, nothing leaks and the bus is free again |
 | `hub-tt`: the wrong translator is named below a second hub | `src/host.zig` | red | 1: a full-speed hub below a high-speed one shares its translator |
@@ -53,7 +56,7 @@ rang; it now takes them up later, as hardware does. The rows named `xhci-…` an
 | `pointer-range`: a coordinate outside the logical range is believed | `src/input.zig` | red | 1: boot mouse |
 | `csw-tag`: a status for another command is accepted | `src/scsi.zig` | red | 3: a transport beyond repair: the device is reset, and finally given up; a transport that goes wrong is brought back in step, and the data is right; status wrapper: only a meaningful one is believed |
 | `csw-residue`: a residue larger than the transfer is accepted | `src/scsi.zig` | red | 3: a transport that goes wrong is brought back in step, and the data is right; hostile: status wrappers, sense, inquiry and capacity bytes; status wrapper: only a meaningful one is believed |
-| `bot-short-passed`: a short read that says passed counts as complete | `src/storage.zig` | red | 1: a transport that goes wrong is brought back in step, and the data is right |
+| `bot-short-passed`: a short read that says passed counts as complete | `src/storage.zig` | red | 3: a transport that goes wrong is brought back in step, and the data is right; blocks the status takes back were not read; recovered, says the sense data, but the blocks never came: asked for again |
 | `bot-give-up`: reset recovery is repeated for ever | `src/storage.zig` | red | 1: a transport beyond repair: the device is reset, and finally given up |
 | `disk-bounds`: a request may run past the last block | `src/storage.zig` | red | 1: read, write, flush; bounds and splitting |
 | `disk-protected`: writes to a protected disk are sent | `src/storage.zig` | red | 1: coming up: slow, stopped, empty, protected, optical, absurd |
@@ -64,14 +67,69 @@ rang; it now takes them up later, as hardware does. The rows named `xhci-…` an
 | `xhci-td-size`: TD Size is always 0 | `src/xhci.zig` | red | 1: transfers are cut at 64 KiB boundaries with the packets left counted |
 | `xhci-stale-event`: an event for a finished transfer ends the next one | `src/xhci.zig` | red | 1: the second event of a short transfer does not touch the transfer behind it |
 | `xhci-residue`: a short packet counts as a full one | `src/xhci.zig` | red | 1: the second event of a short transfer does not touch the transfer behind it |
-| `xhci-reset-endpoint`: a halted endpoint is not reset | `src/xhci.zig` | red | 1: a stalled, broken or babbling input endpoint is recovered and keeps working |
+| `xhci-reset-endpoint`: a halted endpoint is not reset | `src/xhci.zig` | red | 2: a stalled, broken or babbling input endpoint is recovered and keeps working; an input endpoint that never recovers resets the device, then gives it up |
 | `xhci-timeout`: transfers never time out | `src/xhci.zig` | red | 2: a device that stops answering times out through Stop Endpoint; polling only when told to is enough, for silent devices too |
 | `host-deadline`: poll does not say when a request in flight must be timed out | `src/host.zig` | red | 1: polling only when told to is enough, for silent devices too |
 | `xhci-command-timeout`: a hung command is waited for | `src/xhci.zig` | red | 2: a hung command is aborted and the rest go on; an abort that hangs too brings a controller reset |
 | `xhci-abort-timeout`: a hung abort is waited for | `src/xhci.zig` | red | 1: an abort that hangs too brings a controller reset |
 | `xhci-dead`: internal errors are ignored | `src/xhci.zig` | red | 1: internal errors: everything handed back, controller reset, devices found again |
 | `xhci-context-size`: 64-byte contexts are laid out as 32 | `src/xhci.zig` | red | 1: keyboard, mouse, hub and disk at once, in both context sizes |
-| `xhci-port-disable`: acknowledging a change writes back the enabled bit | `src/xhci.zig` | red | 11: a device that stops answering times out through Stop Endpoint; a hung command is aborted and the rest go on; a refused command fails its device, not the controller; and 8 more |
+| `xhci-port-disable`: acknowledging a change writes back the enabled bit | `src/xhci.zig` | red | 12: a device cannot have more bandwidth set aside than its endpoint can use; a device that stops answering times out through Stop Endpoint; a hung command is aborted and the rest go on; and 9 more |
 | `xhci-scratchpads`: the high bits of the scratchpad count are lost | `src/xhci.zig` | red | 1: keyboard, mouse, hub and disk at once, in both context sizes |
 | `xhci-slot-memory`: a slot's memory is freed while the controller has it | `src/xhci.zig` | red | 6: a device that stops answering times out through Stop Endpoint; a refused command fails its device, not the controller; an input endpoint that never recovers resets the device, then gives it up; and 3 more |
 | `xhci-interval`: full-speed bInterval is taken as an exponent | `src/xhci.zig` | red | 1: intervals (xHCI table 6-12) |
+| `a-sense-whole`: recovered means done, data or no data | `src/storage.zig` | red | 1: recovered, says the sense data, but the blocks never came: asked for again |
+| `a-sense-never-whole`: recovered never means done | `src/storage.zig` | red | 1: recovered with all its blocks is done, and not asked for twice |
+| `a-csw-min`: the residue is not subtracted from what arrived | `src/storage.zig` | red | 1: blocks the status takes back were not read |
+| `a-csw-signature`: a status without its signature is accepted | `src/scsi.zig` | red | 2: a transport that goes wrong is brought back in step, and the data is right; status wrapper: only a meaningful one is believed |
+| `a-csw-phase`: a phase error is only a failed command | `src/scsi.zig` | red | 3: a transport that goes wrong is brought back in step, and the data is right; status wrapper: only a meaningful one is believed; the pipes are started over after reset recovery, when the controller has time |
+| `a-csw-length`: a status of any length is read | `src/scsi.zig` | red | 3: a transport that goes wrong is brought back in step, and the data is right; hostile: status wrappers, sense, inquiry and capacity bytes; status wrapper: only a meaningful one is believed |
+| `a-toggles`: the controller keeps its toggles after reset recovery | `src/storage.zig` | red | 1: reset recovery puts both sides' data toggles back in step |
+| `a-toggles-busy`: a refused restart of the pipes is not tried again | `src/storage.zig` | red | 1: the pipes are started over after reset recovery, when the controller has time |
+| `a-reset-out`: only one halt is cleared in reset recovery | `src/storage.zig` | red | 1: a transport that goes wrong is brought back in step, and the data is right |
+| `a-csw-retry`: a stalled status is asked for again without end | `src/storage.zig` | red | 1: a transport that goes wrong is brought back in step, and the data is right |
+| `a-luns`: the unit count is not capped | `src/storage.zig` | red | 1: an absurd number of units is taken for one |
+| `a-zero-blocks`: a request for no blocks is taken | `src/storage.zig` | red | 1: read, write, flush; bounds and splitting |
+| `a-spin-deadline`: a unit that is never ready is asked for ever | `src/storage.zig` | red | 1: a disk that is never ready is left alone after a while |
+| `a-retries`: a failing request is retried for ever | `src/storage.zig` | red | 1: conditions a disk reports |
+| `a-bus-leak`: a device too many keeps the bus | `src/host.zig` | red | 1: a device too many does not keep the bus |
+| `a-disable`: a failed device stays on at the default address | `src/port.zig` | red | 1: a port is switched off before the bus is given to the next |
+| `a-enum-deadline`: one enumeration may take as long as its retries last | `src/enumeration.zig` | red | 1: a device that answers only just in time does not hold the bus for long |
+| `a-disable-deadline`: a port that cannot be switched off keeps the bus | `src/port.zig` | red | 1: a port is switched off before the bus is given to the next |
+| `a-disable-held`: the bus is given back before the port is off | `src/host.zig` | red | 1: a port is switched off before the bus is given to the next |
+| `a-turns`: the bus goes to whichever port answers first | `src/host.zig` | red | 1: a hub that keeps reporting new devices does not keep another hub's waiting |
+| `a-turn-lapses`: a port that does not take its turn keeps it | `src/host.zig` | red | 1: a hub that does not take its turn on the bus loses it |
+| `a-turn-one`: after one turn is missed it is every port for itself | `src/host.zig` | red | 1: a hub that does not take its turn on the bus loses it |
+| `a-late-news`: a leaving device is still enumerated | `src/enumeration.zig` | red | 1: a request that fails as its device goes is not a refusal |
+| `a-full-speed-hub`: a full-speed hub may have high-speed children | `src/host.zig` | red | 1: below a full-speed hub nothing is faster than full speed |
+| `a-hub-power`: a hub port stays off after an over-current | `src/hub.zig` | red | 1: a hub port switched off by an over-current is powered again once that is over |
+| `a-hub-power-early`: a hub port is powered while the over-current lasts | `src/hub.zig` | red | 1: a hub port switched off by an over-current is powered again once that is over |
+| `a-hub-mask`: a hub may report ports it does not have | `src/hub.zig` | red | 1: a hub that reports ports it does not have, or half a status |
+| `a-hub-errors`: a hub that fails is asked for ever | `src/hub.zig` | red | 1: a hub that goes quiet is reset, and its devices come back |
+| `a-hub-status-errors`: a status pipe that fails is asked for ever | `src/hub.zig` | red | 1: a hub or keyboard whose reports only fail is reset, not asked for ever |
+| `a-hub-short-status`: a short port status is read | `src/hub.zig` | red | 1: a hub that reports ports it does not have, or half a status |
+| `a-port-recovery`: no recovery time after a reset | `src/port.zig` | red | 1: ten milliseconds between a reset and the first request (USB 2.0 7.1.7.5) |
+| `a-port-reset-timeout`: a reset that never ends is waited for | `src/port.zig` | red | 1: a reset that never ends does not keep the bus, and a port switched off is noticed |
+| `a-port-disabled`: a port switched off under a device goes unnoticed | `src/port.zig` | red | 1: a reset that never ends does not keep the bus, and a port switched off is noticed |
+| `a-hid-errors`: a failing input pipe is asked for ever | `src/hid.zig` | red | 1: a hub or keyboard whose reports only fail is reset, not asked for ever |
+| `a-hid-longest`: a report longer than the buffer is asked for | `src/hid.zig` | red | 1: a device whose reports are longer than there is room for is not listened to |
+| `a-key-array-size`: an array of any size is walked | `src/input.zig` | red | 1: key arrays: too long ones are left out, and ranges may cross into the next page |
+| `a-key-array-short`: an array cut short is believed | `src/input.zig` | red | 2: boot keyboard: modifiers, rollover, order (HID 1.11 appendix C); hostile: mutated real descriptors, random reports |
+| `a-usage-before`: a range starts one element late | `src/hid_report.zig` | red | 2: every value where hid-tools finds it; the usage of any element, looked up and walked to |
+| `a-usage-end`: an element past the last usage gets one | `src/hid_report.zig` | red | 2: every value where hid-tools finds it; the usage of any element, looked up and walked to |
+| `a-name`: invisible and turning characters stay in names | `src/descriptor.zig` | red | 1: a name cannot steer the terminal or the reader |
+| `a-abort-pointer`: an abort clears the high half of the ring's address | `src/xhci.zig` | red | 2: a command behind a hung one is not given up with it; after a command is aborted the next one is fetched from the ring, above 4 GiB too |
+| `a-abort-renew`: commands behind an aborted one are blamed for it | `src/xhci.zig` | red | 1: a command behind a hung one is not given up with it |
+| `a-stop-aborted`: a buffer comes back although Stop Endpoint was aborted | `src/xhci.zig` | red | 1: a buffer comes back only when the controller is done with it |
+| `a-disable-aborted`: memory is freed although Disable Slot was aborted | `src/xhci.zig` | red | 1: a slot that would not be given up: the controller is reset before its memory is reused |
+| `a-open-ring`: endpoint 0 is marked before it has a ring | `src/xhci.zig` | red | 1: DMA memory runs out at every allocation in turn: nothing is freed that was not given |
+| `a-configure-ring`: an endpoint is marked before it has a ring | `src/xhci.zig` | red | 1: DMA memory runs out at every allocation in turn: nothing is freed that was not given |
+| `a-stopped-halted`: an endpoint that halted while being stopped is not reset | `src/xhci.zig` | red | 1: an endpoint found halted when it is to be stopped is reset |
+| `a-stopped-rewind`: a transfer caught half done starts over | `src/xhci.zig` | red | 1: a transfer caught half done by its neighbour's timeout goes on where it was |
+| `a-restart-busy`: toggles are restarted under a running transfer | `src/xhci.zig` | red | 1: toggles are not started over under a transfer |
+| `a-restart-dequeue`: a restarted endpoint begins at the wrong place | `src/xhci.zig` | red | 2: an endpoint found halted when it is to be stopped is reset; reset recovery puts both sides' data toggles back in step |
+| `a-super-esit`: a device's bytes per interval are believed | `src/xhci.zig` | red | 1: a device cannot have more bandwidth set aside than its endpoint can use |
+| `a-interrupt-burst`: an interrupt endpoint may burst sixteen packets | `src/enumeration.zig` | red | 1: a device cannot have more bandwidth set aside than its endpoint can use |
+| `a-root-power`: a root port stays off after an over-current | `src/xhci.zig` | red | 1: a root port switched off by an over-current is powered again once that is over |
+| `a-slot-taken`: a slot number already in use is accepted | `src/xhci.zig` | red | 1: a controller that hands out a slot twice, or loses events |
+| `a-event-lost`: lost events are ignored | `src/xhci.zig` | red | 1: a controller that hands out a slot twice, or loses events |

@@ -18,7 +18,7 @@ pub fn build(b: *std.Build) void {
     // Coverage for `--fuzz` comes from LLVM; the self-hosted backend gives none.
     const llvm = b.option(bool, "llvm", "Build the tests with LLVM (needed for --fuzz)") orelse false;
     // One binary per file, so they run side by side.
-    for ([_][]const u8{ "descriptor", "core", "hid", "storage", "xhci", "xhci_disk" }) |name| {
+    for ([_][]const u8{ "descriptor", "core", "hid", "storage", "xhci", "xhci_disk", "adversary" }) |name| {
         const mod = b.createModule(.{
             .root_source_file = b.path(b.fmt("src/test_{s}.zig", .{name})),
             .target = target,
@@ -31,6 +31,19 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run.step);
         b.step(b.fmt("test-{s}", .{name}), "Only this suite").dependOn(&run.step);
     }
+
+    // Hostile devices for as long as asked: zig build adversary -- SECONDS [FIRST_SEED [LIVES]]
+    const adversary = b.addExecutable(.{ .name = "adversary", .use_llvm = true, .root_module = b.createModule(.{
+        .root_source_file = b.path("src/adversary_main.zig"),
+        .target = target,
+        .optimize = Optimize.ReleaseSafe,
+        .link_libc = true,
+    }) });
+    b.step("adversary-bin", "Build the hostile-device run").dependOn(&b.addInstallArtifact(adversary, .{}).step);
+    const run_adversary = b.addRunArtifact(adversary);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_adversary.addPassthruArgs() else if (b.args) |a| run_adversary.addArgs(a);
+    run_adversary.has_side_effects = true;
+    b.step("adversary", "Hostile devices on a second controller model, until the time is up").dependOn(&run_adversary.step);
 
     // The recordings carry no licence, so they are not in the repository: tools/hid_vectors.py
     // makes the file from a checkout (see vectors/README.md).

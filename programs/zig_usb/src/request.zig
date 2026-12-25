@@ -21,6 +21,7 @@ pub const msc_get_max_lun: u8 = 0xfe;
 
 /// Hub port features (USB 2.0 table 11-17, USB 3.2 table 10-17).
 pub const PortFeature = struct {
+    pub const enable: u16 = 1;
     pub const reset: u16 = 4;
     pub const power: u16 = 8;
     pub const c_connection: u16 = 16;

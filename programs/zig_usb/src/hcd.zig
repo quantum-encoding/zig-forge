@@ -181,7 +181,7 @@ pub const Change = packed struct(u8) {
     }
 };
 
-pub const Operation = enum { open, set_max_packet0, configure, hub_info, close };
+pub const Operation = enum { open, set_max_packet0, configure, hub_info, restart_endpoints, close };
 
 pub const Event = union(enum) {
     /// Something about this 1-based root port changed.
@@ -215,12 +215,18 @@ pub const Controller = struct {
         portAck: *const fn (*anyopaque, port: u8, Change) void,
         /// Starts a reset; its end shows in `portStatus` (and as a `.port` event).
         portReset: *const fn (*anyopaque, port: u8) void,
+        /// Switches a USB 2 port off until its next reset.
+        portDisable: *const fn (*anyopaque, port: u8) void,
         /// Gives the device a slot and an address. Ends with `.open`.
         open: *const fn (*anyopaque, device: u8, DeviceParams) OpenError!void,
         setMaxPacket0: *const fn (*anyopaque, device: u8, u16) OpenError!void,
         /// Makes these endpoints usable, replacing none (called once per device).
         configure: *const fn (*anyopaque, device: u8, []const EndpointConfig) OpenError!void,
         setHubInfo: *const fn (*anyopaque, device: u8, HubInfo) OpenError!void,
+        /// Starts the data toggles (USB 3: sequence numbers) of these endpoints over, to match a
+        /// device whose halts were just cleared (USB 2.0 §9.4.5). Refused as `Busy` while one
+        /// of them has a transfer.
+        restartEndpoints: *const fn (*anyopaque, device: u8, addresses: []const u8) OpenError!void,
         /// Ends every transfer of the device as `.gone` and frees its slot. Always accepted;
         /// ends with `.close`, after which the index may be used again.
         close: *const fn (*anyopaque, device: u8) void,
@@ -245,6 +251,9 @@ pub const Controller = struct {
     pub fn portAck(self: Controller, port: u8, c: Change) void {
         self.vtable.portAck(self.ctx, port, c);
     }
+    pub fn portDisable(self: Controller, port: u8) void {
+        self.vtable.portDisable(self.ctx, port);
+    }
     pub fn portReset(self: Controller, port: u8) void {
         self.vtable.portReset(self.ctx, port);
     }
@@ -259,6 +268,9 @@ pub const Controller = struct {
     }
     pub fn setHubInfo(self: Controller, device: u8, info: HubInfo) OpenError!void {
         return self.vtable.setHubInfo(self.ctx, device, info);
+    }
+    pub fn restartEndpoints(self: Controller, device: u8, addresses: []const u8) OpenError!void {
+        return self.vtable.restartEndpoints(self.ctx, device, addresses);
     }
     pub fn close(self: Controller, device: u8) void {
         self.vtable.close(self.ctx, device);

@@ -3,10 +3,12 @@
 
     python3 -I tools/hid_vectors.py HID_TOOLS PARSE_WHEEL descriptors > vectors/hid.txt
     python3 -I tools/hid_vectors.py HID_TOOLS PARSE_WHEEL recordings HID_DEVICES/events > recordings.txt
+    python3 -I tools/hid_vectors.py HID_TOOLS PARSE_WHEEL random COUNT SEED > random.txt
 
 `descriptors` takes the report descriptors of real and awkward devices written out in hid-tools'
 kernel tests and feeds each pseudo-random reports. `recordings` takes the hid-recorder files of
 https://github.com/bentiss/hid-devices: descriptors and the reports the devices really sent.
+`random` makes descriptors up; `zig build recordings -Drecordings=random.txt` compares them.
 
     D name
     R report descriptor
@@ -83,6 +85,104 @@ def descriptors():
                         emit(rdesc, data)
 
 
+def item(tag, v, signed=False, wide=None):
+    """A short item of the smallest size that holds the value, or a needlessly large one."""
+    for size in (1, 2, 4):
+        lo, hi = (-(1 << (8 * size - 1)), (1 << (8 * size - 1)) - 1) if signed else (0, (1 << (8 * size)) - 1)
+        if lo <= v <= hi and size >= (wide or 1):
+            return [tag | (size if size < 4 else 3)] + list((v & ((1 << (8 * size)) - 1)).to_bytes(size, "little"))
+    raise ValueError(v)
+
+
+def made_up(rng):
+    """One application collection with random fields, and the odd nesting, Push, Pop and page."""
+    pages = [1, 7, 9, 12, 13, 0xFF00]
+    out = item(0x04, 1) + item(0x08, rng.choice([2, 6])) + [0xA1, 1]
+    ids = rng.sample(range(1, 256), rng.randrange(1, 4)) if rng.random() < 0.6 else [None]
+    pushed = depth = 0
+    for rid in ids:
+        if rid is not None:
+            out += item(0x84, rid)
+        bits = 0
+        for _ in range(rng.randrange(1, 9)):
+            if rng.random() < 0.15 and depth < 5:
+                out += item(0x08, rng.randrange(1, 60)) + [0xA1, rng.choice([0, 2])]
+                depth += 1
+            if rng.random() < 0.1 and pushed < 3:
+                out += [0xA4]
+                pushed += 1
+            size = rng.choice([1, 1, 2, 3, 4, 7, 8, 8, 10, 12, 15, 16, 16, 24, 31, 32])
+            count = rng.randrange(1, 9)
+            out += item(0x04, rng.choice(pages), wide=rng.choice([1, 1, 2, 4]))
+            # A minimum the size can hold, so both sides mean the same by it.
+            # hid-tools reads a signed field of one bit as 0 or 1, Linux and the text as 0 or -1.
+            signed = size > 1 and rng.random() < 0.5
+            top = (1 << (size - 1)) - 1 if signed else (1 << min(size, 31)) - 1
+            low = -(1 << (size - 1)) if signed else 0
+            fields = [item(0x14, low, True), item(0x24, max(top, 0), True), item(0x74, size), item(0x94, count)]
+            rng.shuffle(fields)
+            out += sum(fields, [])
+            kind = rng.random()
+            if kind < 0.15:
+                out += [0x81, rng.choice([1, 3])]
+            else:
+                array = rng.random() < 0.3
+                first = rng.randrange(1, 200)
+                if array or rng.random() < 0.5:
+                    span = rng.randrange(1, 100) if array else rng.randrange(0, count + 3)
+                    if rng.random() < 0.2:
+                        page = rng.choice(pages) << 16
+                        out += item(0x18, page | first, wide=4) + item(0x28, page | first + span, wide=4)
+                    else:
+                        out += item(0x18, first) + item(0x28, first + span)
+                else:
+                    for _ in range(rng.randrange(1, count + 2)):
+                        wide = rng.random() < 0.2
+                        out += item(0x08, (rng.choice(pages) << 16 if wide else 0) | rng.randrange(1, 300), wide=4 if wide else 1)
+                out += item(0x80, 0 if array else rng.choice([2, 6]))
+            bits += size * count
+            if rng.random() < 0.15:  # an output or feature report between, which moves nothing
+                out += item(0x08, 1) + item(rng.choice([0x90, 0xB0]), 2)
+            if pushed and rng.random() < 0.3:
+                out += [0xB4]
+                pushed -= 1
+                if rid is not None:
+                    out += item(0x84, rid)
+            if depth and rng.random() < 0.3:
+                out += [0xC0]
+                depth -= 1
+        if bits % 8:
+            out += item(0x74, 8 - bits % 8) + item(0x94, 1) + [0x81, 1]
+    return out + [0xC0] * (depth + 1)
+
+
+def made_up_batch(args):
+    seed, count = args
+    rng, out, refused = random.Random(seed), io.StringIO(), 0
+    with contextlib.redirect_stdout(out):
+        for n in range(count):
+            raw = made_up(rng)
+            try:
+                rdesc = ReportDescriptor.from_bytes(raw)
+            except Exception:
+                refused += 1
+                continue
+            rdesc.judge = understood(rdesc)
+            print("D random %d/%d" % (seed, n))
+            print("R " + bytes(raw).hex())
+            for rid, report in sorted(rdesc.input_reports.items()):
+                for _ in range(4):
+                    data = [rng.randrange(256) for _ in range(report.size)]
+                    if report.numbered:
+                        data[0] = rid
+                    if rng.random() < 0.2:
+                        data = data[: rng.randrange(1, len(data) + 1)]
+                    emit(rdesc, data)
+    if refused:
+        sys.stderr.write("seed %d: hid-tools refused %d\n" % (seed, refused))
+    return out.getvalue()
+
+
 def recording(args):
     root, path = args
     out = io.StringIO()
@@ -115,6 +215,17 @@ def recordings(root):
             sys.stdout.write(text)
 
 
+def made_up_all(count, seed):
+    with multiprocessing.Pool(2) as pool:
+        for text in pool.imap(made_up_batch, [(seed + i, 500) for i in range((count + 499) // 500)]):
+            sys.stdout.write(text)
+
+
 if __name__ == "__main__":
     print("# Made by tools/hid_vectors.py; do not edit. V and A lines are hid-tools' decoding.")
-    recordings(sys.argv[4]) if mode == "recordings" else descriptors()
+    if mode == "random":
+        made_up_all(int(sys.argv[4]), int(sys.argv[5]))
+    elif mode == "recordings":
+        recordings(sys.argv[4])
+    else:
+        descriptors()

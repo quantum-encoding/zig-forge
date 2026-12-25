@@ -231,9 +231,9 @@ fn array(d: *const report.Descriptor, f: report.Field, bits: []const u8, keys: *
     }
     for (d.usages[f.usage_start..][0..f.usage_len]) |r| {
         if (r.first & page_mask == page_keyboard) {
-            const last = @min(r.last, page_keyboard | 0xff);
-            var u = r.first;
-            while (u <= last) : (u += 1) keys.unset(u & 0xff);
+            // As a range: a descriptor has room for hundreds of these, for every report.
+            const first = r.first & 0xffff;
+            if (first <= 0xff) keys.setRangeValue(.{ .start = first, .end = (@min(r.last, page_keyboard | 0xff) & 0xff) + 1 }, false);
         } else for (extra) |*e| {
             if (e.* >= r.first and e.* <= r.last) e.* = 0;
         }

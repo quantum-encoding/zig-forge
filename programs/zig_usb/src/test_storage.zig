@@ -145,7 +145,7 @@ test "a transport that goes wrong is brought back in step, and the data is right
             .stall_command,
             .stall_csw,
             => true,
-            .none, .stall_data, .passed_short => false,
+            .none, .stall_data, .passed_short, .passed_residue, .recovered => false,
         };
         try testing.expectEqual(recovers, r.disk.resets > 0);
         try testing.expectEqual(1, r.b.hc.ports[1].resets);
@@ -180,6 +180,81 @@ test "conditions a disk reports" {
         for (0..c.times) |_| r.disk.condition(c.sense[0], c.sense[1], c.sense[2]);
         try testing.expectEqual(c.result, try r.io(.read, 0, 1));
     }
+}
+
+test "recovered, says the sense data, but the blocks never came: asked for again" {
+    var r: Rig = undefined;
+    try r.init(plain);
+    defer r.deinit();
+    r.disk.condition(1, 0x17, 0);
+    @memset(r.mem.bytes[0..512], 0xee);
+    try testing.expectEqual(.ok, try r.io(.read, 7, 1));
+    try testing.expectEqualSlices(u8, r.memory[7 * 512 ..][0..512], r.mem.bytes[0..512]);
+    // A write whose data was refused is no more done than that.
+    r.disk.condition(1, 0x17, 0);
+    @memset(r.mem.bytes[0..512], 0xdd);
+    try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+    try testing.expect(std.mem.allEqual(u8, r.memory[7 * 512 ..][0..512], 0xdd));
+}
+
+test "recovered with all its blocks is done, and not asked for twice" {
+    var r: Rig = undefined;
+    try r.init(plain);
+    defer r.deinit();
+    r.disk.fault = .recovered;
+    r.disk.fault_count = 1;
+    const before = r.disk.commands;
+    try testing.expectEqual(.ok, try r.io(.read, 7, 1));
+    try testing.expectEqual(before + 2, r.disk.commands); // the read, and what went wrong
+}
+
+test "blocks the status takes back were not read" {
+    var r: Rig = undefined;
+    try r.init(plain);
+    defer r.deinit();
+    r.disk.fault = .passed_residue;
+    r.disk.fault_count = 1;
+    const before = r.disk.commands;
+    try testing.expectEqual(.ok, try r.io(.read, 7, 1));
+    try testing.expectEqual(before + 2, r.disk.commands); // asked for again
+}
+
+test "the pipes are started over after reset recovery, when the controller has time" {
+    var r: Rig = undefined;
+    try r.init(plain);
+    defer r.deinit();
+    r.disk.fault = .phase_error;
+    r.disk.fault_count = 1;
+    r.b.hc.busy_restarts = 3;
+    try testing.expectEqual(.ok, try r.io(.read, 7, 1));
+    try testing.expectEqual(1, r.b.hc.restarts);
+}
+
+test "an absurd number of units is taken for one" {
+    var r: Rig = undefined;
+    try r.init(struct {
+        fn f(d: *sim.Disk) void {
+            d.max_lun_stalls = false;
+            d.max_lun = 200;
+        }
+    }.f);
+    defer r.deinit();
+    r.b.run(500);
+    try r.b.log.expect(added);
+}
+
+test "a disk that is never ready is left alone after a while" {
+    var r: Rig = undefined;
+    try r.init(struct {
+        fn f(d: *sim.Disk) void {
+            d.always = .{ 2, 4, 1 };
+        }
+    }.f);
+    defer r.deinit();
+    r.b.run(35_000);
+    const asked = r.disk.commands;
+    r.b.run(5_000);
+    try testing.expectEqual(asked, r.disk.commands);
 }
 
 test "coming up: slow, stopped, empty, protected, optical, absurd" {

@@ -80,6 +80,8 @@ pub const RootPort = struct {
     device: ?sim.Device = null,
     enabled: bool = false,
     changed: hcd.Change = .{},
+    /// Resets here never end.
+    stuck: bool = false,
     resets: usize = 0,
 };
 
@@ -94,6 +96,9 @@ pub const Controller = struct {
     failing_opens: usize = 0,
     /// Resets that end with the port disabled.
     failing_resets: usize = 0,
+    /// Times `restartEndpoints` is refused as busy.
+    busy_restarts: usize = 0,
+    restarts: usize = 0,
     is_dead: bool = false,
     restart_fails: bool = false,
     /// Order of requests on the wire, for the tests that check it.
@@ -142,10 +147,12 @@ pub const Controller = struct {
             .portStatus = portStatus,
             .portAck = portAck,
             .portReset = portReset,
+            .portDisable = portDisable,
             .open = open,
             .setMaxPacket0 = setMaxPacket0,
             .configure = configure,
             .setHubInfo = setHubInfo,
+            .restartEndpoints = restartEndpoints,
             .close = close,
             .submit = submit,
             .poll = poll,
@@ -180,10 +187,15 @@ pub const Controller = struct {
         p.changed = @bitCast(@as(u8, @bitCast(p.changed)) & ~@as(u8, @bitCast(c)));
     }
 
+    fn portDisable(ctx: *anyopaque, n: u8) void {
+        me(ctx).ports[n].enabled = false;
+    }
+
     fn portReset(ctx: *anyopaque, n: u8) void {
         const self = me(ctx);
         const p = &self.ports[n];
         p.resets += 1;
+        if (p.stuck) return;
         p.changed.reset = true;
         if (self.failing_resets > 0) {
             self.failing_resets -= 1;
@@ -231,6 +243,17 @@ pub const Controller = struct {
         const self = me(ctx);
         self.slots[device].hub = info;
         self.push(.{ .operation = .{ .device = device, .op = .hub_info, .status = .ok } });
+    }
+
+    fn restartEndpoints(ctx: *anyopaque, device: u8, addresses: []const u8) hcd.OpenError!void {
+        const self = me(ctx);
+        for (self.queue.items) |t| if (t.device == device and t.setup == null) for (addresses) |a| if (a == t.endpoint) return error.Busy;
+        if (self.busy_restarts > 0) {
+            self.busy_restarts -= 1;
+            return error.Busy;
+        }
+        self.restarts += 1;
+        self.push(.{ .operation = .{ .device = device, .op = .restart_endpoints, .status = .ok } });
     }
 
     fn close(ctx: *anyopaque, device: u8) void {

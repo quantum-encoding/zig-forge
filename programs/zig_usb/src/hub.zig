@@ -63,6 +63,7 @@ pub const Hub = struct {
     /// Change features still to clear on `port`, then `after`.
     clears: [8]u16 = undefined,
     clears_len: u8 = 0,
+    power_after: bool = false,
     reset_after: bool = false,
     settle_until: u64 = 0,
     next_reset_poll: u64 = 0,
@@ -251,8 +252,10 @@ pub const Hub = struct {
                 self.addClear(F.c_config_error);
             } else self.addClear(F.c_suspend);
         }
-        // Over-current switches the port off (§11.12.5); power it again so it is not lost.
-        if (s.changed.over_current and !s.powered) self.dirty |= bit(self.port);
+        // Over-current switches the port off (§11.12.5); once it is over the port is powered
+        // again.
+        self.power_after = s.changed.over_current and !s.over_current and !s.powered;
+        if (action == .disable and !self.superspeed) self.addClear(F.enable);
         if (action == .detach) self.dirty |= bit(self.port);
         self.state = .clear;
         self.nextClear(host);
@@ -267,6 +270,11 @@ pub const Hub = struct {
         if (self.clears_len > 0) {
             self.clears_len -= 1;
             return self.send(host, request.clearPortFeature(self.port, self.clears[self.clears_len]));
+        }
+        if (self.power_after) {
+            self.power_after = false;
+            self.dirty |= bit(self.port);
+            return self.send(host, request.setPortFeature(self.port, F.power));
         }
         if (self.reset_after) {
             self.reset_after = false;
@@ -288,8 +296,8 @@ pub const Hub = struct {
             return self.send(host, request.clearEndpointHalt(self.status.endpoint));
         }
         for (self.ports[1 .. self.port_count + 1], 1..) |*p, n| {
-            if (!p.wants(host.now, host.busFree())) continue;
-            if (p.state == .resetting and host.now < self.next_reset_poll and host.now < p.deadline) continue;
+            if (!p.wants(host.now, host.busFor(p, .{ .hub = self.device, .port = @intCast(n) }))) continue;
+            if ((p.state == .resetting or p.state == .disabling) and host.now < self.next_reset_poll and host.now < p.deadline) continue;
             self.dirty |= bit(@intCast(n));
         }
         if (self.dirty == 0) return;

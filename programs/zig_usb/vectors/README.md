@@ -48,3 +48,7 @@ zig build recordings -Drecordings=rec.txt
 `493466437abb8a37edc1dd9397d9e612ec646e690a10965d1d23c491b40531a8` is the sha256 of
 `find events -name '*.hid' | LC_ALL=C sort | xargs -d '\n' sha256sum` there. Where a remark in a
 recording names the key that was pressed, the key event must name it too.
+
+`tools/hid_vectors.py HID_TOOLS PARSE_WHEEL random COUNT SEED` makes descriptors up instead and
+writes the same format. It leaves out one case the two decoders disagree on: hid-tools reads a
+signed field of one bit as 0 or 1, where HID 1.11 §6.2.2.7 and Linux have 0 or -1.
