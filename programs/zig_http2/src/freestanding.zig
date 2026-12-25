@@ -20,4 +20,11 @@ comptime {
     _ = &http2.Connection.sendTrailers;
     _ = &http2.Connection.release;
     _ = &http2.Connection.shutdown;
+
+    _ = &http2.Server.init;
+    _ = &http2.Server.receive;
+    _ = &http2.serve;
+    _ = &http2.Client.init;
+    _ = &http2.Client.fetch;
+    _ = &http2.Client.close;
 }

@@ -486,9 +486,9 @@ pub const Connection = struct {
             const stream_only = (e == error.FrameSize and h.type == .priority) or
                 (e == error.ZeroIncrement and h.stream != 0);
             if (!stream_only) return try c.fail(code, "malformed frame");
-            // RST_STREAM may not be sent for an idle stream (§6.4).
-            if (c.isIdle(h.stream)) return try c.fail(code, "malformed frame on an idle stream");
-            if (c.find(h.stream) == null) return c.overheadFrame();
+            // RST_STREAM may not be sent for an idle or closed stream (§5.1), and any stream
+            // error may be made a connection error (§5.4.1).
+            if (c.find(h.stream) == null) return try c.fail(code, "malformed frame on a stream that is not open");
             return try c.streamError(h.stream, code, true);
         };
         switch (parsed) {

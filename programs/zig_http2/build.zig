@@ -40,6 +40,22 @@ pub fn build(b: *std.Build) void {
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_suite.addPassthruArgs() else if (b.args) |a| run_suite.addArgs(a);
     b.step("hpack-suite", "Run a checkout of http2jp/hpack-test-case: -- <dir>").dependOn(&run_suite.step);
 
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "h2c-server", "examples/h2c_server.zig", "example-server" },
+        .{ "h2c-client", "examples/h2c_client.zig", "example-client" },
+    }) |x| {
+        const exe = b.addExecutable(.{ .name = x[0], .root_module = b.createModule(.{
+            .root_source_file = b.path(x[1]),
+            .target = target,
+            .optimize = optimize,
+        }) });
+        exe.root_module.addImport("http2", http2);
+        b.installArtifact(exe);
+        const run = b.addRunArtifact(exe);
+        if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+        b.step(x[2], b.fmt("Run {s}", .{x[1]})).dependOn(&run.step);
+    }
+
     const fs_step = freestandingCheck(b);
     test_step.dependOn(fs_step);
     b.getInstallStep().dependOn(fs_step);
