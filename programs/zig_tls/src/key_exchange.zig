@@ -8,52 +8,53 @@ const P256 = crypto.ecc.P256;
 const NamedGroup = @import("messages.zig").NamedGroup;
 const Entropy = @import("handshake.zig").Entropy;
 
-pub const Result = struct {
-    public: [65]u8 = undefined,
-    public_len: u8 = 0,
-    shared: [32]u8 = undefined,
+pub const KeyPair = struct {
+    group: NamedGroup,
+    secret: [32]u8,
+    public: [65]u8,
 
-    pub fn publicSlice(r: *const Result) []const u8 {
-        return r.public[0..r.public_len];
+    pub fn generate(group: NamedGroup, entropy: Entropy) error{InternalError}!KeyPair {
+        var kp: KeyPair = .{ .group = group, .secret = undefined, .public = undefined };
+        switch (group) {
+            .x25519 => {
+                entropy.fill(&kp.secret);
+                kp.public[0..32].* = X25519.recoverPublicKey(kp.secret);
+                return kp;
+            },
+            .secp256r1 => {
+                // Rejection sampling: one draw in 2^32 is out of range, so 16 misses in a row
+                // mean a broken random source, not bad luck.
+                for (0..16) |_| {
+                    entropy.fill(&kp.secret);
+                    P256.scalar.rejectNonCanonical(kp.secret, .big) catch continue;
+                    const point = P256.basePoint.mul(kp.secret, .big) catch continue; // zero scalar
+                    kp.public = point.toUncompressedSec1();
+                    return kp;
+                }
+                return error.InternalError;
+            },
+        }
     }
 
-    pub fn wipe(r: *Result) void {
-        crypto.secureZero(u8, &r.shared);
+    pub fn publicSlice(kp: *const KeyPair) []const u8 {
+        return kp.public[0..kp.group.publicLen()];
+    }
+
+    pub fn agree(kp: *const KeyPair, peer: []const u8) error{IllegalParameter}![32]u8 {
+        if (peer.len != kp.group.publicLen()) return error.IllegalParameter;
+        switch (kp.group) {
+            // std refuses an all-zero result (RFC 7748 section 6.1, RFC 8446 section 7.4.2).
+            .x25519 => return X25519.scalarmult(kp.secret, peer[0..32].*) catch return error.IllegalParameter,
+            .secp256r1 => {
+                if (peer[0] != 4) return error.IllegalParameter; // uncompressed only
+                const point = P256.fromSec1(peer) catch return error.IllegalParameter;
+                const q = point.mul(kp.secret, .big) catch return error.IllegalParameter;
+                return q.affineCoordinates().x.toBytes(.big);
+            },
+        }
+    }
+
+    pub fn wipe(kp: *KeyPair) void {
+        crypto.secureZero(u8, &kp.secret);
     }
 };
-
-/// Generate our ephemeral key and compute the shared secret with `peer` in one step, so the
-/// private key never outlives this call.
-pub fn exchange(group: NamedGroup, peer: []const u8, entropy: Entropy) error{ IllegalParameter, InternalError }!Result {
-    if (peer.len != group.publicLen()) return error.IllegalParameter;
-    var out: Result = .{};
-    var secret: [32]u8 = undefined;
-    defer crypto.secureZero(u8, &secret);
-    switch (group) {
-        .x25519 => {
-            entropy.fill(&secret);
-            out.public[0..32].* = X25519.recoverPublicKey(secret);
-            out.public_len = 32;
-            // std refuses an all-zero result (RFC 7748 section 6.1, RFC 8446 section 7.4.2).
-            out.shared = X25519.scalarmult(secret, peer[0..32].*) catch return error.IllegalParameter;
-        },
-        .secp256r1 => {
-            if (peer[0] != 4) return error.IllegalParameter; // uncompressed only
-            const point = P256.fromSec1(peer) catch return error.IllegalParameter;
-            // Rejection sampling: one draw in 2^32 is out of range, so 16 misses in a row
-            // mean a broken random source, not bad luck.
-            for (0..16) |_| {
-                entropy.fill(&secret);
-                P256.scalar.rejectNonCanonical(secret, .big) catch continue;
-                const mine = P256.basePoint.mul(secret, .big) catch continue; // zero scalar
-                out.public = mine.toUncompressedSec1();
-                out.public_len = 65;
-                const q = point.mul(secret, .big) catch return error.IllegalParameter;
-                out.shared = q.affineCoordinates().x.toBytes(.big);
-                return out;
-            }
-            return error.InternalError;
-        },
-    }
-    return out;
-}

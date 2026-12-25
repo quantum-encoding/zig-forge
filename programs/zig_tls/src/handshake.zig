@@ -16,6 +16,7 @@ const wire = @import("wire.zig");
 const kx = @import("key_exchange.zig");
 const cred = @import("credentials.zig");
 const tickets = @import("tickets.zig");
+const flight = @import("flight.zig");
 
 pub const CipherSuite = ks.CipherSuite;
 pub const Secret = ks.Secret;
@@ -89,23 +90,9 @@ pub const Options = struct {
     };
 };
 
-pub const Level = enum { initial, handshake, application };
-pub const Side = enum { client, server };
-
-pub const Event = union(enum) {
-    /// QUIC only: the client's quic_transport_parameters body. Valid until `deinit`.
-    peer_transport_parameters: []const u8,
-    /// QUIC only: call `setTransportParameters` to go on.
-    need_transport_parameters,
-    /// Handshake bytes to send at `level`. Valid until the next call that takes `*Handshake`
-    /// other than `nextEvent`.
-    write: struct { level: Level, bytes: []const u8 },
-    /// The traffic secret for what `side` sends at `level`, from this point in the event order
-    /// on. Copy or use it before the next `feed`; it may be replaced or wiped then.
-    secret: struct { level: Level, side: Side, suite: CipherSuite, secret: *const Secret },
-    /// The client's Finished checked out: the peer holds the keys and saw the same handshake.
-    complete,
-};
+pub const Level = flight.Level;
+pub const Side = flight.Side;
+pub const Event = flight.Event;
 
 pub const Handshake = struct {
     gpa: std.mem.Allocator,
@@ -114,10 +101,7 @@ pub const Handshake = struct {
     state: State = .client_hello,
 
     in: std.ArrayListUnmanaged(u8) = .empty,
-    out: std.ArrayListUnmanaged(u8) = .empty,
-    queue: [12]Queued = undefined,
-    queue_len: usize = 0,
-    queue_pos: usize = 0,
+    flight: flight.Flight = .{},
 
     suite: CipherSuite = .aes_128_gcm_sha256,
     group: m.NamedGroup = .x25519,
@@ -149,14 +133,6 @@ pub const Handshake = struct {
 
     const State = enum { client_hello, retry_hello, transport_parameters, client_finished, connected, failed };
 
-    const Queued = union(enum) {
-        peer_transport_parameters,
-        need_transport_parameters,
-        write: struct { level: Level, start: usize, end: usize },
-        secret: struct { level: Level, side: Side, secret: *const Secret },
-        complete,
-    };
-
     /// Allocates nothing yet.
     pub fn init(gpa: std.mem.Allocator, config: *const Config, options: Options) Handshake {
         return .{ .gpa = gpa, .config = config, .options = options };
@@ -165,7 +141,7 @@ pub const Handshake = struct {
     pub fn deinit(hs: *Handshake) void {
         hs.wipeSecrets();
         hs.in.deinit(hs.gpa);
-        hs.out.deinit(hs.gpa);
+        hs.flight.out.deinit(hs.gpa);
         if (hs.peer_params) |p| hs.gpa.free(p);
         hs.* = undefined;
     }
@@ -184,7 +160,7 @@ pub const Handshake = struct {
     pub fn feed(hs: *Handshake, level: Level, bytes: []const u8) Error!void {
         if (hs.state == .failed) return error.UnexpectedMessage;
         // Undrained events would be overwritten: a bug in the caller, not in the client.
-        if (hs.queue_pos != hs.queue_len) return hs.fail(error.InternalError);
+        if (!hs.flight.drained()) return hs.fail(error.InternalError);
         hs.resetEvents();
         hs.feedInner(level, bytes) catch |e| return hs.fail(e);
     }
@@ -258,30 +234,19 @@ pub const Handshake = struct {
     // ---- output ----
 
     pub fn nextEvent(hs: *Handshake) ?Event {
-        if (hs.queue_pos == hs.queue_len) return null;
-        defer hs.queue_pos += 1;
-        return switch (hs.queue[hs.queue_pos]) {
-            .peer_transport_parameters => .{ .peer_transport_parameters = hs.peer_params.? },
-            .need_transport_parameters => .need_transport_parameters,
-            .write => |w| .{ .write = .{ .level = w.level, .bytes = hs.out.items[w.start..w.end] } },
-            .secret => |s| .{ .secret = .{ .level = s.level, .side = s.side, .suite = hs.suite, .secret = s.secret } },
-            .complete => .complete,
-        };
+        return hs.flight.next(hs.suite, hs.peer_params);
     }
 
-    fn push(hs: *Handshake, q: Queued) void {
-        hs.queue[hs.queue_len] = q; // sized for the longest flight; tickets are bounded in `sendTickets`
-        hs.queue_len += 1;
+    fn push(hs: *Handshake, q: flight.Flight.Queued) void {
+        hs.flight.push(q);
     }
 
     fn pushWrite(hs: *Handshake, level: Level, start: usize) void {
-        hs.push(.{ .write = .{ .level = level, .start = start, .end = hs.out.items.len } });
+        hs.flight.pushWrite(level, start);
     }
 
     fn resetEvents(hs: *Handshake) void {
-        hs.queue_len = 0;
-        hs.queue_pos = 0;
-        hs.out.clearRetainingCapacity();
+        hs.flight.reset();
     }
 
     fn fail(hs: *Handshake, e: Error) Error {
@@ -316,13 +281,7 @@ pub const Handshake = struct {
     /// Keying material for the application (RFC 8446 section 7.5). Only once complete.
     pub fn exportKeyingMaterial(hs: *const Handshake, label: []const u8, context: []const u8, out: []u8) error{ NotComplete, InvalidLength }!void {
         if (hs.state != .connected) return error.NotComplete;
-        const h = hs.suite.hash();
-        if (label.len > 249 or out.len > 255 * 32) return error.InvalidLength;
-        const empty = h.digest("");
-        var s = ks.deriveSecret(h, hs.exporter.slice(), label, empty.slice());
-        defer s.wipe();
-        const ctx = h.digest(context);
-        ks.expandLabel(h, s.slice(), "exporter", ctx.slice(), out);
+        return ks.exportKeyingMaterial(hs.suite.hash(), hs.exporter.slice(), label, context, out);
     }
 
     // ---- ClientHello to server Finished ----
@@ -330,7 +289,7 @@ pub const Handshake = struct {
     /// QUIC: supply the server's transport parameters after `need_transport_parameters`, then
     /// drain events. The slice must stay valid until the handshake completes.
     pub fn setTransportParameters(hs: *Handshake, params: []const u8) Error!void {
-        if (hs.state != .transport_parameters or hs.queue_pos != hs.queue_len) return hs.fail(error.InternalError);
+        if (hs.state != .transport_parameters or !hs.flight.drained()) return hs.fail(error.InternalError);
         hs.resetEvents();
         hs.options.transport.quic.transport_parameters = params;
         hs.state = if (hs.retried) .retry_hello else .client_hello;
@@ -438,14 +397,14 @@ pub const Handshake = struct {
     }
 
     fn writer(hs: *Handshake) wire.Writer {
-        return .{ .gpa = hs.gpa, .list = &hs.out };
+        return hs.flight.writer(hs.gpa);
     }
 
     fn sendRetry(hs: *Handshake, ch: *const m.ClientHello) Error!void {
         hs.transcript = .initRetry(hs.suite.hash(), ch.raw);
         hs.rememberSession(ch);
         const w = hs.writer();
-        const start = hs.out.items.len;
+        const start = hs.flight.out.items.len;
         const body = try hs.openServerHello(&m.hello_retry_random);
         try w.int(u16, m.ext.key_share);
         try w.vector(u16, &std.mem.toBytes(std.mem.nativeToBig(u16, @backingInt(hs.group))));
@@ -456,7 +415,7 @@ pub const Handshake = struct {
             try w.close(u16, e);
         }
         try hs.closeServerHello(body);
-        hs.transcript.update(hs.out.items[start..]);
+        hs.transcript.update(hs.flight.out.items[start..]);
         hs.pushWrite(.initial, start);
         hs.retried = true;
         hs.state = .retry_hello;
@@ -510,11 +469,13 @@ pub const Handshake = struct {
 
         var random: [32]u8 = undefined;
         hs.config.entropy.fill(&random);
-        var dh = try kx.exchange(hs.group, share, hs.config.entropy);
+        var dh = try kx.KeyPair.generate(hs.group, hs.config.entropy);
         defer dh.wipe();
+        var shared = try dh.agree(share);
+        defer crypto.secureZero(u8, &shared);
 
         // ServerHello
-        var start = hs.out.items.len;
+        var start = hs.flight.out.items.len;
         const marks = try hs.openServerHello(&random);
         try w.int(u16, m.ext.key_share);
         const ks_ext = try w.open(u16);
@@ -527,13 +488,13 @@ pub const Handshake = struct {
             try w.int(u16, p.index);
         }
         try hs.closeServerHello(marks);
-        hs.transcript.update(hs.out.items[start..]);
+        hs.transcript.update(hs.flight.out.items[start..]);
         hs.pushWrite(.initial, start);
 
         // Handshake keys
         var schedule = ks.KeySchedule.init(h, if (offered) |*p| p.psk.slice() else null);
         defer schedule.wipe();
-        schedule.advance(&dh.shared);
+        schedule.advance(&shared);
         var th = hs.transcript.peek();
         hs.client_hs = schedule.derive("c hs traffic", th.slice());
         hs.server_hs = schedule.derive("s hs traffic", th.slice());
@@ -541,16 +502,16 @@ pub const Handshake = struct {
         hs.push(.{ .secret = .{ .level = .handshake, .side = .client, .secret = &hs.client_hs } });
 
         // EncryptedExtensions .. Finished
-        start = hs.out.items.len;
+        start = hs.flight.out.items.len;
         try hs.writeEncryptedExtensions(ch);
-        hs.transcript.update(hs.out.items[start..]);
+        hs.transcript.update(hs.flight.out.items[start..]);
         if (chosen) |c| try hs.writeCertificate(c);
-        const fin_start = hs.out.items.len;
+        const fin_start = hs.flight.out.items.len;
         th = hs.transcript.peek();
         const mac = ks.finishedMac(h, hs.server_hs.slice(), th.slice());
         try w.int(u8, @backingInt(m.HandshakeType.finished));
         try w.vector(u24, mac.slice());
-        hs.transcript.update(hs.out.items[fin_start..]);
+        hs.transcript.update(hs.flight.out.items[fin_start..]);
         hs.pushWrite(.handshake, start);
 
         // Application keys
@@ -602,7 +563,7 @@ pub const Handshake = struct {
 
     fn writeCertificate(hs: *Handshake, c: *const cred.Credential) Error!void {
         const w = hs.writer();
-        var start = hs.out.items.len;
+        var start = hs.flight.out.items.len;
         try w.int(u8, @backingInt(m.HandshakeType.certificate));
         const message = try w.open(u24);
         try w.int(u8, 0); // certificate_request_context
@@ -613,7 +574,7 @@ pub const Handshake = struct {
         }
         try w.close(u24, list);
         try w.close(u24, message);
-        hs.transcript.update(hs.out.items[start..]);
+        hs.transcript.update(hs.flight.out.items[start..]);
 
         const th = hs.transcript.peek();
         const context = "TLS 1.3, server CertificateVerify";
@@ -628,13 +589,13 @@ pub const Handshake = struct {
         var sig_buf: [cred.max_signature_len]u8 = undefined;
         const sig = c.key.sign(content[0 .. 64 + context.len + 1 + th.len], noise, &sig_buf) catch return error.InternalError;
 
-        start = hs.out.items.len;
+        start = hs.flight.out.items.len;
         try w.int(u8, @backingInt(m.HandshakeType.certificate_verify));
         const verify = try w.open(u24);
         try w.int(u16, @backingInt(c.key.scheme()));
         try w.vector(u16, sig);
         try w.close(u24, verify);
-        hs.transcript.update(hs.out.items[start..]);
+        hs.transcript.update(hs.flight.out.items[start..]);
     }
 
     // ---- resumption ----
@@ -710,7 +671,7 @@ pub const Handshake = struct {
         const ring = hs.config.ticket_keys orelse return;
         const clock = hs.config.clock orelse return;
         if (!hs.client_takes_tickets) return;
-        const start = hs.out.items.len;
+        const start = hs.flight.out.items.len;
         const w = hs.writer();
         for (0..@min(hs.config.tickets_per_connection, 8)) |i| {
             const nonce = [1]u8{@intCast(i)};
@@ -734,7 +695,7 @@ pub const Handshake = struct {
             try w.int(u16, 0); // no early_data extension: 0-RTT is never invited
             try w.close(u24, message);
         }
-        if (hs.out.items.len != start) hs.pushWrite(.application, start);
+        if (hs.flight.out.items.len != start) hs.pushWrite(.application, start);
     }
 
     fn onKeyUpdate(hs: *Handshake, msg: []const u8) Error!void {
@@ -747,7 +708,7 @@ pub const Handshake = struct {
     }
 
     fn queueKeyUpdate(hs: *Handshake, ask_peer: bool) Error!void {
-        const start = hs.out.items.len;
+        const start = hs.flight.out.items.len;
         try hs.writer().raw(&.{ @backingInt(m.HandshakeType.key_update), 0, 0, 1, @intFromBool(ask_peer) });
         hs.pushWrite(.application, start);
         hs.server_app = ks.nextTrafficSecret(hs.suite.hash(), hs.server_app.slice());
@@ -758,7 +719,7 @@ pub const Handshake = struct {
     /// Replace our sending keys, and with `ask_peer` have the client replace its own. TLS
     /// only: QUIC updates keys in its packet layer (RFC 9001 section 6).
     pub fn updateKeys(hs: *Handshake, ask_peer: bool) Error!void {
-        if (hs.state != .connected or hs.options.transport != .tls or hs.queue_pos != hs.queue_len) return hs.fail(error.InternalError);
+        if (hs.state != .connected or hs.options.transport != .tls or !hs.flight.drained()) return hs.fail(error.InternalError);
         hs.resetEvents();
         hs.queueKeyUpdate(ask_peer) catch |e| return hs.fail(e);
     }

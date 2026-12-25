@@ -1,7 +1,7 @@
-//! Blocking use of a `Connection` over anything that can receive and send bytes.
+//! Blocking use of a `Connection` or `ClientConnection` over anything that can receive and
+//! send bytes.
 
 const std = @import("std");
-const Connection = @import("connection.zig").Connection;
 const connection = @import("connection.zig");
 const Clock = @import("handshake.zig").Clock;
 
@@ -11,8 +11,16 @@ const Clock = @import("handshake.zig").Clock;
 ///     fn sendAll(t: *Transport, bytes: []const u8) !void
 ///
 /// Give the transport its own per-call timeout; `deadline` bounds the handshake as a whole,
-/// which a timeout per call does not (a client may send one byte at a time).
+/// which a timeout per call does not (a peer may send one byte at a time).
 pub fn Stream(comptime Transport: type) type {
+    return StreamFor(connection.Connection, Transport);
+}
+
+pub fn ClientStream(comptime Transport: type) type {
+    return StreamFor(connection.ClientConnection, Transport);
+}
+
+fn StreamFor(comptime Connection: type, comptime Transport: type) type {
     return struct {
         conn: *Connection,
         transport: *Transport,
@@ -26,13 +34,14 @@ pub fn Stream(comptime Transport: type) type {
         }
 
         pub fn handshake(s: Self, deadline: ?Deadline) !void {
+            try s.flush(); // a client speaks first
             while (!s.conn.isHandshakeComplete()) {
                 if (deadline) |d| if (d.clock.now() >= d.at_ms) return error.HandshakeTimeout;
                 if (!try s.fill()) return error.Truncated;
             }
         }
 
-        /// At least one byte, or zero once the client has closed properly. A stream that ends
+        /// At least one byte, or zero once the peer has closed properly. A stream that ends
         /// without close_notify is `error.Truncated`.
         pub fn read(s: Self, buf: []u8) !usize {
             if (buf.len == 0) return 0;

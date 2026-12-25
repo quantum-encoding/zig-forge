@@ -19,3 +19,12 @@ export fn zig_tls_freestanding_handshake(h: *tls.Handshake, buf: [*]const u8, le
     while (h.nextEvent()) |_| {}
     return 1;
 }
+
+export fn zig_tls_freestanding_client(c: *tls.ClientConnection, buf: [*]u8, len: usize) usize {
+    const n = c.recv(buf[0..len]) catch return 0;
+    _ = c.read(buf[0..len]) catch return 0;
+    _ = c.write(buf[0..len]) catch return 0;
+    c.hs.exportKeyingMaterial("x", "", buf[0..len]) catch return 0;
+    c.close();
+    return n;
+}

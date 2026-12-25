@@ -1,5 +1,5 @@
-//! TLS 1.3 handshake messages as a server sees them: a strict ClientHello parser and the
-//! constants both directions share. Slices point into the message; nothing is allocated.
+//! TLS 1.3 handshake messages: a strict ClientHello parser, and the constants and alerts both
+//! sides share. Slices point into the message; nothing is allocated.
 
 const std = @import("std");
 const Reader = @import("wire.zig").Reader;
@@ -59,7 +59,12 @@ pub const AlertDescription = enum(u8) {
     bad_record_mac = 20,
     record_overflow = 22,
     handshake_failure = 40,
+    bad_certificate = 42,
+    unsupported_certificate = 43,
+    certificate_expired = 45,
+    certificate_unknown = 46,
     illegal_parameter = 47,
+    unknown_ca = 48,
     decode_error = 50,
     decrypt_error = 51,
     protocol_version = 70,
@@ -86,6 +91,16 @@ pub const Error = error{
     UnsupportedExtension,
     UnrecognizedName,
     NoApplicationProtocol,
+    /// Malformed, wrongly signed, or issued by a certificate that may not issue it.
+    BadCertificate,
+    /// It is not for the name that was asked for.
+    CertificateNameMismatch,
+    /// A key or signature algorithm this library does not do, or not a server's certificate.
+    UnsupportedCertificate,
+    /// Expired, or not valid yet, by the time the caller gave.
+    CertificateExpired,
+    /// The chain does not end at any of the caller's roots.
+    UnknownCa,
     InternalError,
     OutOfMemory,
 };
@@ -104,6 +119,10 @@ pub fn alertFor(e: Error) AlertDescription {
         error.UnsupportedExtension => .unsupported_extension,
         error.UnrecognizedName => .unrecognized_name,
         error.NoApplicationProtocol => .no_application_protocol,
+        error.BadCertificate, error.CertificateNameMismatch => .bad_certificate,
+        error.UnsupportedCertificate => .unsupported_certificate,
+        error.CertificateExpired => .certificate_expired,
+        error.UnknownCa => .unknown_ca,
         error.InternalError, error.OutOfMemory => .internal_error,
     };
 }
@@ -123,6 +142,26 @@ pub const U16List = struct {
             if (std.mem.readInt(u16, l.bytes[i..][0..2], .big) == v) return true;
         }
         return false;
+    }
+};
+
+/// Extensions of a message a client receives: few, each at most once (RFC 8446 section 4.2).
+pub const ExtensionIterator = struct {
+    r: Reader,
+    seen: [16]u16 = undefined,
+    seen_len: usize = 0,
+
+    pub const Extension = struct { type: u16, data: []const u8 };
+
+    pub fn next(it: *ExtensionIterator) error{ DecodeError, IllegalParameter }!?Extension {
+        if (it.r.remaining() == 0) return null;
+        const t = try it.r.int(u16);
+        const data = try it.r.vector(u16);
+        if (std.mem.indexOfScalar(u16, it.seen[0..it.seen_len], t) != null) return error.IllegalParameter;
+        if (it.seen_len == it.seen.len) return error.DecodeError;
+        it.seen[it.seen_len] = t;
+        it.seen_len += 1;
+        return .{ .type = t, .data = data };
     }
 };
 

@@ -81,6 +81,8 @@ pub const LoadError = error{
 pub const max_chain_len = 16;
 /// Largest PEM file accepted, before any decoding.
 pub const max_pem_len = 1 << 20;
+/// The same for a file of trust anchors, which systems ship by the hundred.
+pub const max_bundle_len = 8 << 20;
 
 pub const Credential = struct {
     /// DER certificates, leaf first.
@@ -178,12 +180,12 @@ pub fn select(list: []const Credential, host: ?[]const u8, schemes: U16List, str
     return error.HandshakeFailure;
 }
 
-const PemBlock = struct {
+pub const PemBlock = struct {
     label: []const u8,
     body: []const u8,
 
     /// Base64 through std's constant-time codec: the body may be a private key.
-    fn decode(b: PemBlock, gpa: std.mem.Allocator) error{ OutOfMemory, BadPem }![]u8 {
+    pub fn decode(b: PemBlock, gpa: std.mem.Allocator) error{ OutOfMemory, BadPem }![]u8 {
         const packed_len = b: {
             var n: usize = 0;
             for (b.body) |c| if (!isSpace(c)) {
@@ -218,11 +220,16 @@ fn isSpace(c: u8) bool {
     return c == ' ' or c == '\n' or c == '\r' or c == '\t';
 }
 
-const PemIterator = struct {
+pub const PemIterator = struct {
     rest: []const u8,
 
+    pub fn init(pem: []const u8) error{BadCertificatePem}!PemIterator {
+        if (pem.len > max_bundle_len) return error.BadCertificatePem;
+        return .{ .rest = pem };
+    }
+
     /// Text outside blocks is ignored (RFC 7468 section 2); an unterminated block is an error.
-    fn next(it: *PemIterator) error{BadPem}!?PemBlock {
+    pub fn next(it: *PemIterator) error{BadPem}!?PemBlock {
         const begin = "-----BEGIN ";
         const dashes = "-----";
         const at = std.mem.indexOf(u8, it.rest, begin) orelse return null;

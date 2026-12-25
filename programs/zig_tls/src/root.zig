@@ -1,9 +1,11 @@
-//! zig_tls: the server side of TLS 1.3 (RFC 8446). See README.md for scope.
+//! zig_tls: TLS 1.3 (RFC 8446), server and client. See README.md for scope.
 //!
-//! - `Handshake`: the handshake alone, for QUIC or any other carrier of handshake bytes.
-//! - `Connection`: the handshake plus the record layer, sans-I/O.
-//! - `Stream`: a blocking wrapper for `Connection`.
-//! - `Credential`: certificate chain and key, from PEM.
+//! - `Handshake`, `ClientHandshake`: the handshake alone, for QUIC or any other carrier of
+//!   handshake bytes.
+//! - `Connection`, `ClientConnection`: the handshake plus the record layer, sans-I/O.
+//! - `Stream`, `ClientStream`: blocking wrappers for those.
+//! - `Credential`: a server's certificate chain and key, from PEM.
+//! - `trust`: how a client decides whether to believe a server.
 //! - `system`: randomness and a clock from the operating system.
 
 pub const handshake = @import("handshake.zig");
@@ -16,6 +18,12 @@ pub const Level = handshake.Level;
 pub const Side = handshake.Side;
 pub const Entropy = handshake.Entropy;
 pub const Clock = handshake.Clock;
+
+pub const client = @import("client.zig");
+pub const ClientHandshake = client.ClientHandshake;
+pub const ClientConfig = client.ClientConfig;
+pub const ClientOptions = client.ClientOptions;
+pub const trust = @import("trust.zig");
 
 pub const key_schedule = @import("key_schedule.zig");
 pub const CipherSuite = key_schedule.CipherSuite;
@@ -40,7 +48,9 @@ pub const tickets = @import("tickets.zig");
 pub const record = @import("record.zig");
 pub const connection = @import("connection.zig");
 pub const Connection = connection.Connection;
+pub const ClientConnection = connection.ClientConnection;
 pub const Stream = @import("stream.zig").Stream;
+pub const ClientStream = @import("stream.zig").ClientStream;
 
 /// Not for freestanding targets, which bring their own `Entropy` and `Clock`.
 pub const system = @import("system.zig");

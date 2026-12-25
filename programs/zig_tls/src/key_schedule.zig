@@ -151,11 +151,11 @@ pub fn hmac(h: Hash, key: []const u8, msg: []const u8) Secret {
 
 /// HKDF-Expand-Label (RFC 8446 section 7.1). `label` is without the "tls13 " prefix; QUIC's
 /// "quic key", "quic iv", "quic hp" and "quic ku" go through here too. `secret` must be
-/// `h.len()` bytes, `label` at most 249, `context` at most 255 and `out` at most 255 * 32.
+/// `h.len()` bytes, `label` at most 249, `context` at most 255 and `out` at most 255 hashes.
 pub fn expandLabel(h: Hash, secret: []const u8, label: []const u8, context: []const u8, out: []u8) void {
     const prefix = "tls13 ";
     std.debug.assert(secret.len == h.len());
-    std.debug.assert(label.len <= 255 - prefix.len and context.len <= 255 and out.len <= 255 * 32);
+    std.debug.assert(label.len <= 255 - prefix.len and context.len <= 255 and out.len <= 255 * h.len());
     var info: [2 + 1 + 255 + 1 + 255]u8 = undefined;
     std.mem.writeInt(u16, info[0..2], @intCast(out.len), .big);
     info[2] = @intCast(prefix.len + label.len);
@@ -219,6 +219,16 @@ pub fn finishedMac(h: Hash, base_key: []const u8, transcript_hash: []const u8) S
 /// The next application traffic secret after a KeyUpdate (RFC 8446 section 7.2).
 pub fn nextTrafficSecret(h: Hash, secret: []const u8) Secret {
     return deriveSecret(h, secret, "traffic upd", "");
+}
+
+/// Keying material for the application (RFC 8446 section 7.5) from the exporter master secret.
+pub fn exportKeyingMaterial(h: Hash, exporter_master: []const u8, label: []const u8, context: []const u8, out: []u8) error{InvalidLength}!void {
+    if (label.len > 249 or out.len > 255 * h.len()) return error.InvalidLength;
+    const empty = h.digest("");
+    var secret = deriveSecret(h, exporter_master, label, empty.slice());
+    defer secret.wipe();
+    const ctx = h.digest(context);
+    expandLabel(h, secret.slice(), "exporter", ctx.slice(), out);
 }
 
 /// The PSK a NewSessionTicket stands for (RFC 8446 section 4.6.1).

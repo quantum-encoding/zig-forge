@@ -65,6 +65,15 @@ pub fn build(b: *std.Build) void {
     const server = b.addExecutable(.{ .name = "zig-tls-server", .root_module = server_mod });
     b.installArtifact(server);
 
+    // Its counterpart, for tools/interop_client.py.
+    const client_mod = b.createModule(.{
+        .root_source_file = b.path("tools/client.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    client_mod.addImport("zig_tls", mod);
+    b.installArtifact(b.addExecutable(.{ .name = "zig-tls-client", .root_module = client_mod }));
+
     // The shim BoringSSL's test runner drives (tools/bogo.sh).
     const shim_mod = b.createModule(.{
         .root_source_file = b.path("tools/bogo_shim.zig"),
