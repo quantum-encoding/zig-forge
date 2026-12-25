@@ -9,8 +9,9 @@ caches):
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <work dir>
 ```
 
-Recorded 25 Dec 2026 with the patched Zig 0.17.0: 68 mutations, 68 red. The four `tls-` ones came
-with `src/secure.zig` and were run on their own; nothing the other 64 cover changed after them.
+Recorded 25 Dec 2026 with the patched Zig 0.17.0: 74 mutations, 74 red. The ten `tls-` ones break
+`src/secure.zig`, which came last, and were run on their own; nothing the other 64 cover changed
+after them. `tls-alert-write` survived at first: its test never had the server write.
 
 The first run had 54 red. Three of the other ten did not compile and were rewritten. Seven
 survived, and each showed a missing test, which was added: `int-cap`, `size-update-limit`,
@@ -82,7 +83,13 @@ survived, and each showed a missing test, which was added: `int-cap`, `size-upda
 | `source-close`: a source is not closed when its stream is reset | `src/server.zig` | red | 2: server: a reset in the middle frees the exchange; server: a source is read to its end, then trailers; a short one resets; both are closed once |
 | `client-limit`: response content is not limited | `src/client.zig` | red | 1: client: how a request can fail |
 | `client-goaway`: requests above GOAWAY's last stream are not marked for retry | `src/client.zig` | red | 1: client: how a request can fail |
-| `tls-truncated`: a TLS stream cut without close_notify passes for an end | `src/secure.zig` | red | 1: serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer |
-| `tls-alert`: the alert of a failed TLS connection is not sent | `src/secure.zig` | red | 1: serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer |
-| `tls-close`: close_notify is not sent | `src/secure.zig` | red | 1: serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer |
-| `tls-partial`: octets TLS did not take are lost | `src/secure.zig` | red | 1: serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer |
+| `tls-truncated`: a TLS stream cut without close_notify passes for an end | `src/secure.zig` | red | 2: SecureStream: the end, a cut, a bad record and a failed send are told apart, and failures stay; serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer |
+| `tls-alert`: the alert of a failed TLS connection is not sent | `src/secure.zig` | red | 3: SecureStream: the end, a cut, a bad record and a failed send are told apart, and failures stay; serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer; serveSecure: the alert for a bad record behind a good one goes out before any answer |
+| `tls-alert-write`: the same, when writing finds the failure | `src/secure.zig` | red | 1: serveSecure: the alert for a bad record behind a good one goes out before any answer |
+| `tls-close`: close_notify is not sent by the server | `src/secure.zig` | red | 1: serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer |
+| `tls-partial`: octets TLS did not take are lost | `src/secure.zig` | red | 2: SecureStream: a client's request and answer through small buffers, then close_notify; serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer |
+| `tls-client-close`: close_notify is not sent by the client | `src/secure.zig` | red | 1: SecureStream: a client's request and answer through small buffers, then close_notify |
+| `tls-client-end`: the client takes a cut or a bad record for a proper end | `src/secure.zig` | red | 1: SecureStream: the end, a cut, a bad record and a failed send are told apart, and failures stay |
+| `tls-client-resend`: a client goes on writing after half a record was sent | `src/secure.zig` | red | 1: SecureStream: the end, a cut, a bad record and a failed send are told apart, and failures stay |
+| `tls-client-reread`: a client goes on reading after a failure | `src/secure.zig` | red | 1: SecureStream: the end, a cut, a bad record and a failed send are told apart, and failures stay |
+| `tls-client-order`: what the writer has buffered is dropped | `src/secure.zig` | red | 1: SecureStream: a buffered writer keeps the order |

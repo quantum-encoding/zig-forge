@@ -49,6 +49,12 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     routes.addImport("http2", http2);
+    const requests = b.addModule("example-requests", .{
+        .root_source_file = b.path("examples/requests.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    requests.addImport("http2", http2);
 
     for ([_]struct { []const u8, []const u8, []const u8 }{
         .{ "soak", "src/soak.zig", "soak" },
@@ -62,6 +68,7 @@ pub fn build(b: *std.Build) void {
         }) });
         exe.root_module.addImport("http2", http2);
         exe.root_module.addImport("routes", routes);
+        exe.root_module.addImport("requests", requests);
         b.installArtifact(exe);
         const run = b.addRunArtifact(exe);
         if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);

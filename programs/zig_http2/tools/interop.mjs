@@ -2,11 +2,11 @@
 //
 //     zig build -Doptimize=ReleaseSafe
 //     (cd examples/tls && zig build -Doptimize=ReleaseSafe)
-//     node tools/interop.mjs zig-out/bin <h2spec or -> [examples/tls/zig-out/bin/h2-server]
+//     node tools/interop.mjs zig-out/bin <h2spec or -> [examples/tls/zig-out/bin]
 //
 // Our server over plain TCP, and with the third argument the same over TLS 1.3 with ALPN:
 // h2spec (strict), curl, Node's http2 client. The certificate is made here with openssl.
-// Our client: Node's http2 server. (curl and Node both sit on nghttp2; h2spec is Go.)
+// Our client, the same two ways: Node's http2 server, and over TLS servers it must refuse. (curl and Node both sit on nghttp2; h2spec is Go.)
 // Prints one line for each check; exit 1 if any fails.
 
 import http2 from 'node:http2';
@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const [bin, h2spec, tlsServer] = process.argv.slice(2);
+const [bin, h2spec, tlsBin] = process.argv.slice(2);
 const scratch = mkdtempSync(join(tmpdir(), 'h2interop-'));
 const results = { pass: 0, fail: 0 };
 const check = (name, ok, detail = '') => {
@@ -55,13 +55,19 @@ async function start(label, command, args, { scheme = 'http', curl, node = {}, s
 const targets = [await start('h2c', join(bin, 'h2c-server'), [], {
   curl: ['--http2-prior-knowledge', '-4'], node: { family: 4 },
 })];
-if (tlsServer) {
-  const [cert, key] = [join(scratch, 'cert.pem'), join(scratch, 'key.pem')];
+async function certificate(name, subject) {
+  const [cert, key] = [join(scratch, name + '-cert.pem'), join(scratch, name + '-key.pem')];
   const made = await run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '2',
-    '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', key, '-out', cert]);
+    '-subj', '/CN=' + subject, '-addext', 'subjectAltName=DNS:localhost', '-keyout', key, '-out', cert]);
   if (made.code !== 0) throw new Error(made.stderr.toString());
+  return { cert, key };
+}
+const [ours, impostor, stranger] = tlsBin
+  ? [await certificate('ours', 'localhost'), await certificate('impostor', 'localhost'), await certificate('stranger', 'stranger')] : [];
+if (tlsBin) {
+  const { cert, key } = ours;
   // Verified by curl and Node; h2spec has no way to be given a CA, hence -k.
-  targets.push(await start('tls', tlsServer, [cert, key], {
+  targets.push(await start('tls', join(tlsBin, 'h2-server'), [cert, key], {
     scheme: 'https', curl: ['--http2', '-4', '--cacert', cert], node: { family: 4, ca: readFileSync(cert) }, spec: ['-t', '-k'],
   }));
 }
@@ -153,12 +159,19 @@ async function specToOurs({ label, port, spec }) {
   check(`${label} h2spec --strict: ${summary?.[0]}`, summary && summary[1] === summary[2]);
 }
 
-async function oursToNode() {
-  const s = http2.createServer({
+// Our client, over TCP or over TLS: a function from port and arguments to what it did.
+const plainClient = (port, ...a) => run(join(bin, 'h2c-client'), ['127.0.0.1', String(port), ...a]);
+const tlsClient = (port, ...a) => run(join(tlsBin, 'h2-client'), ['127.0.0.1', String(port), 'localhost', ours.cert, ...a]);
+
+async function oursToNode(label, client, secure) {
+  const options = {
     // Node's default of 10 MB refuses three 8 MB answers at once, whoever asks.
     maxSessionMemory: 100,
     settings: { initialWindowSize: 5000, maxConcurrentStreams: 100 },
-  });
+  };
+  const s = secure
+    ? http2.createSecureServer({ ...options, cert: readFileSync(ours.cert), key: readFileSync(ours.key) })
+    : http2.createServer(options);
   s.on('stream', (stream, headers) => {
     stream.on('error', () => {});
     const path = headers[':path'];
@@ -182,18 +195,44 @@ async function oursToNode() {
   });
   s.listen(0, '127.0.0.1');
   await once(s, 'listening');
-  const p = String(s.address().port);
-  const ours = async (...a) => (await run(join(bin, 'h2c-client'), ['127.0.0.1', p, ...a]));
+  const fetch = (...a) => client(s.address().port, ...a);
   const line = (status, b) => `${status} ${b.length} ${sha(b)}\n`;
-  let r = await ours('/headers', '/none', '/trailers');
-  check('our client to node: GET, 404, trailers', r.stdout.toString() ===
-    line(200, Buffer.from('GET http zig_http2')) + line(404, Buffer.alloc(0)) + line(200, Buffer.from('content')) + 'trailer x-t: yes\n',
+  let r = await fetch('/headers', '/none', '/trailers');
+  check(label + ' our client to node: GET, 404, trailers', r.stdout.toString() ===
+    line(200, Buffer.from(`GET ${secure ? 'https' : 'http'} zig_http2`)) + line(404, Buffer.alloc(0)) + line(200, Buffer.from('content')) + 'trailer x-t: yes\n',
     r.stdout.toString() + r.stderr.toString());
-  r = await ours('/large', '/large', '/large');
-  check('our client to node: 3 x 8 MB at once, after a 103', r.stdout.toString() === line(200, counted(8_000_000)).repeat(3), r.stdout.toString() + r.stderr.toString());
-  r = await ours(...Array(20).fill('/echo'), '--post-bytes', '200000');
-  check('our client to node: 20 posts of 200 kB through 5000-octet windows', r.stdout.toString() === line(200, counted(200_000)).repeat(20), r.stdout.toString() + r.stderr.toString());
+  r = await fetch('/large', '/large', '/large');
+  check(label + ' our client to node: 3 x 8 MB at once, after a 103', r.stdout.toString() === line(200, counted(8_000_000)).repeat(3), r.stdout.toString() + r.stderr.toString());
+  r = await fetch(...Array(20).fill('/echo'), '--post-bytes', '200000');
+  check(label + ' our client to node: 20 posts of 200 kB through 5000-octet windows', r.stdout.toString() === line(200, counted(200_000)).repeat(20), r.stdout.toString() + r.stderr.toString());
   s.close();
+}
+
+// Our client to our server, and to servers it must not talk to: the handshake fails, by name.
+async function oursOverTls(port) {
+  let r = await tlsClient(port, '/', '/echo', '--post-bytes', '900000');
+  const [first, second] = r.stdout.toString().split('\n');
+  check('tls our client to our server', r.code === 0 && first?.startsWith('200 ') && second === `200 900000 ${sha(counted(900_000))}`,
+    r.stdout.toString() + r.stderr.toString());
+  const refuses = async (what, error, { cert, key }, name, ALPNProtocols) => {
+    let requests = 0;
+    const s = tls.createServer({ cert: readFileSync(cert), key: readFileSync(key), ALPNProtocols }, (c) => {
+      c.on('data', () => { requests++; });
+      c.on('error', () => {});
+    });
+    s.on('tlsClientError', () => {});
+    s.listen(0, '127.0.0.1');
+    await once(s, 'listening');
+    const got = await run(join(tlsBin, 'h2-client'), ['127.0.0.1', String(s.address().port), name, ours.cert, '/']);
+    check(`tls our client refuses ${what}`, got.code === 1 && requests === 0 && got.stderr.toString() === `handshake: ${error}\n`,
+      `${got.code} ${requests} ${got.stderr}`);
+    s.close();
+  };
+  await refuses('a certificate with no root of ours above it', 'UnknownCa', stranger, 'localhost', ['h2']);
+  // Its issuer has the name of our root, but not its key.
+  await refuses('a certificate that only looks like ours', 'BadCertificate', impostor, 'localhost', ['h2']);
+  await refuses('a certificate for another name', 'CertificateNameMismatch', ours, 'example.com', ['h2']);
+  await refuses('a server that chooses no protocol', 'NoApplicationProtocol', ours, 'localhost', undefined);
 }
 
 // ALPN, RFC 7301 and RFC 9113 §3.2: "h2" is agreed, and nothing else gets past the handshake.
@@ -215,7 +254,8 @@ async function alpn({ label, port, node }) {
 
 // Independent of each other, so all at once.
 await Promise.all([
-  oursToNode(),
+  oursToNode('h2c', plainClient, false),
+  ...(tlsBin ? [oursToNode('tls', tlsClient, true), oursOverTls(targets[1].port)] : []),
   ...targets.flatMap((t) => [specToOurs(t), curlToOurs(t), nodeToOurs(t)]),
   ...targets.filter((t) => t.label === 'tls').map(alpn),
 ]);

@@ -273,15 +273,28 @@ const FakeTls = struct {
     ending: bool = false,
     closed: usize = 0,
     fail_at: ?usize = null,
+    /// A bad record behind this many good octets: reading the last of them finds it, and the
+    /// next call says so.
+    good: usize = std.math.maxInt(usize),
+    failed: bool = false,
+
+    fn fail(t: *FakeTls) !void {
+        t.failed = true;
+        try t.out.appendSlice(testing.allocator, "ALERT");
+    }
 
     pub fn read(t: *FakeTls, buf: []u8) !usize {
+        if (t.failed) return error.BadRecord;
         const n = @min(buf.len, t.in_len);
         @memcpy(buf[0..n], t.in[0..n]);
         std.mem.copyForwards(u8, t.in[0 .. t.in_len - n], t.in[n..t.in_len]);
         t.in_len -= n;
+        t.good -= n;
+        if (t.good == 0) try t.fail();
         return n;
     }
     pub fn write(t: *FakeTls, bytes: []const u8) !usize {
+        if (t.failed) return error.BadRecord;
         const n = @min(bytes.len, 100 - @min(100, t.out.items.len));
         try t.out.appendSlice(testing.allocator, bytes[0..n]);
         return n;
@@ -292,7 +305,7 @@ const FakeTls = struct {
     pub fn received(t: *FakeTls, n: usize) !void {
         if (t.fail_at) |*left| {
             if (n >= left.*) {
-                try t.out.appendSlice(testing.allocator, "ALERT");
+                try t.fail();
                 return error.BadRecord;
             }
             left.* -= n;
@@ -320,6 +333,8 @@ const FakeSocket = struct {
     /// Whether close_notify follows the input.
     clean: bool,
     sent: std.ArrayList(u8) = .empty,
+    /// How often sending still works.
+    sends: usize = std.math.maxInt(usize),
 
     pub fn recv(s: *FakeSocket, buf: []u8) !usize {
         const n = @min(buf.len, s.input.len, 33);
@@ -329,6 +344,13 @@ const FakeSocket = struct {
         return n;
     }
     pub fn sendAll(s: *FakeSocket, bytes: []const u8) !void {
+        if (s.sends == 0) {
+            // Half of it left before the timeout, and the next try would work.
+            s.sends = std.math.maxInt(usize);
+            try s.sent.appendSlice(testing.allocator, bytes[0 .. bytes.len / 2]);
+            return error.Timeout;
+        }
+        s.sends -= 1;
         try s.sent.appendSlice(testing.allocator, bytes);
     }
 };
@@ -394,6 +416,143 @@ test "serveSecure: answers through small buffers, close_notify, truncation, a ba
     try testing.expectEqual(http2.ErrorCode.protocol_error, (try rude.result).?);
     try testing.expectEqual(http2.ErrorCode.protocol_error, rude.goaway.?);
     try testing.expectEqual(1, rude.closed);
+}
+
+test "serveSecure: the alert for a bad record behind a good one goes out before any answer" {
+    var peer: http2.Connection = try .init(testing.allocator, .client, .{}, rig.clock);
+    defer peer.deinit();
+    var app: App = .{};
+    var server: http2.Server = try .init(testing.allocator, .{}, rig.clock, app.handler());
+    defer server.deinit();
+    // The preface and SETTINGS, which the server has an answer to.
+    const input = peer.pendingOutput();
+    var tls: FakeTls = .{ .good = input.len };
+    defer tls.out.deinit(testing.allocator);
+    var socket: FakeSocket = .{ .tls = &tls, .input = input, .clean = false };
+    defer socket.sent.deinit(testing.allocator);
+    try testing.expectError(error.BadRecord, http2.serveSecure(&server, &tls, &socket));
+    try testing.expect(std.mem.endsWith(u8, socket.sent.items, "ALERT"));
+}
+
+const SecureClient = struct {
+    tls: FakeTls = .{},
+    socket: FakeSocket,
+    buffer: [50]u8 = undefined,
+    stream: http2.SecureStream(FakeTls, FakeSocket),
+    client: http2.Client,
+
+    fn init(x: *SecureClient, input: []const u8, clean: bool) !void {
+        x.* = .{ .socket = .{ .tls = &x.tls, .input = input, .clean = clean }, .stream = undefined, .client = undefined };
+        x.stream = .init(&x.tls, &x.socket, &x.buffer, &.{});
+        x.client = try .init(testing.allocator, &x.stream.reader, &x.stream.writer, .{}, rig.clock);
+    }
+    fn deinit(x: *SecureClient) void {
+        x.client.deinit();
+        x.socket.sent.deinit(testing.allocator);
+        x.tls.out.deinit(testing.allocator);
+    }
+};
+
+test "SecureStream: a client's request and answer through small buffers, then close_notify" {
+    var s = try Script.init();
+    defer s.conn.deinit();
+    try s.conn.headers(1, 0, &rig.ok);
+    try s.conn.put(.data, es, 1, &@as([3000]u8, @splat('d')));
+    var x: SecureClient = undefined;
+    try x.init(s.conn.in.items, true);
+    defer x.deinit();
+    const body: [30_000]u8 = @splat('u');
+    var r = try x.client.fetch(.{ .method = "POST", .authority = "a", .body = &body });
+    defer r.deinit();
+    try testing.expectEqual(3000, r.body.len);
+    try x.client.close();
+    try testing.expectEqual(0, x.tls.closed);
+    try x.stream.close();
+    try testing.expectEqual(1, x.tls.closed);
+
+    // All of the upload got there, whole and once.
+    var peer: http2.Connection = try .init(testing.allocator, .server, .{}, rig.clock);
+    defer peer.deinit();
+    var rest: []const u8 = x.socket.sent.items;
+    var uploaded: usize = 0;
+    var ended = false;
+    while (rest.len > 0) {
+        const got = try peer.receive(rest);
+        rest = rest[got.consumed..];
+        switch (got.event orelse continue) {
+            .data => |d| {
+                uploaded += d.bytes.len;
+                ended = d.end_stream;
+                try peer.release(d.stream, d.bytes.len);
+            },
+            .failed => return error.ClientBrokeTheProtocol,
+            else => {},
+        }
+    }
+    try testing.expectEqual(body.len, uploaded);
+    try testing.expect(ended);
+}
+
+test "SecureStream: the end, a cut, a bad record and a failed send are told apart, and failures stay" {
+    var s = try Script.init();
+    defer s.conn.deinit();
+    try s.conn.headers(1, 0, &rig.ok);
+    {
+        var x: SecureClient = undefined;
+        try x.init(s.conn.in.items, true);
+        defer x.deinit();
+        try testing.expectError(error.ConnectionLost, x.client.fetch(request));
+        try testing.expectEqual(null, x.stream.failure);
+    }
+    {
+        var x: SecureClient = undefined;
+        try x.init(s.conn.in.items, false);
+        defer x.deinit();
+        try testing.expectError(error.ReadFailed, x.client.fetch(request));
+        try testing.expectEqual(error.Truncated, x.stream.failure.?);
+        try testing.expectError(error.Truncated, x.stream.close());
+        try testing.expectEqual(0, x.tls.closed);
+    }
+    {
+        var x: SecureClient = undefined;
+        try x.init(s.conn.in.items, false);
+        defer x.deinit();
+        x.tls.fail_at = 10;
+        try testing.expectError(error.ReadFailed, x.client.fetch(request));
+        try testing.expectEqual(error.BadRecord, x.stream.failure.?);
+        try testing.expect(std.mem.endsWith(u8, x.socket.sent.items, "ALERT"));
+    }
+    {
+        var x: SecureClient = undefined;
+        try x.init(s.conn.in.items, false);
+        defer x.deinit();
+        x.socket.sends = 0;
+        try testing.expectError(error.WriteFailed, x.client.fetch(request));
+        try testing.expectEqual(error.Timeout, x.stream.failure.?);
+        const sent = x.socket.sent.items.len;
+        try testing.expect(sent > 0);
+        try testing.expectError(error.WriteFailed, x.client.fetch(request));
+        try testing.expectError(error.ReadFailed, x.stream.reader.peekGreedy(1));
+        try testing.expectError(error.Timeout, x.stream.close());
+        try testing.expectEqual(sent, x.socket.sent.items.len); // half a record is not followed by more
+    }
+}
+
+test "SecureStream: a buffered writer keeps the order" {
+    var tls: FakeTls = .{};
+    defer tls.out.deinit(testing.allocator);
+    var socket: FakeSocket = .{ .tls = &tls, .input = "", .clean = false };
+    defer socket.sent.deinit(testing.allocator);
+    var read_buffer: [1]u8 = undefined;
+    var write_buffer: [8]u8 = undefined;
+    var stream: http2.SecureStream(FakeTls, FakeSocket) = .init(&tls, &socket, &read_buffer, &write_buffer);
+    try stream.writer.writeAll("one");
+    try testing.expectEqual(0, socket.sent.items.len);
+    try stream.writer.writeAll(" and two");
+    try stream.writer.splatByteAll('.', 20);
+    try stream.writer.writeAll("end");
+    try stream.close();
+    try testing.expectEqualStrings("one and two" ++ "...................." ++ "end", socket.sent.items);
 }
 
 // ---- client ----

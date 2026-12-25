@@ -3,7 +3,7 @@
     .version = "0.1.0",
     .fingerprint = 0xde0bda421fd337fd,
     .minimum_zig_version = "0.17.0",
-    .paths = .{ "build.zig", "build.zig.zon", "h2_server.zig" },
+    .paths = .{ "build.zig", "build.zig.zon", "h2_server.zig", "h2_client.zig" },
     .dependencies = .{
         .zig_http2 = .{ .path = "../.." },
         .zig_tls = .{ .path = "../../../zig_tls" },

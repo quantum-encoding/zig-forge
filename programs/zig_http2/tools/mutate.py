@@ -90,10 +90,16 @@ M = [
     ("source-close", "a source is not closed when its stream is reset", S, "if (x.response) |r| if (r.source) |s| if (s.closeFn) |close| close(s.context);", ""),
     ("client-limit", "response content is not limited", L, "if (x.body.items.len + d.bytes.len > c.options.max_response_body) {", "if (false) {"),
     ("client-goaway", "requests above GOAWAY's last stream are not marked for retry", L, "if (x.outcome == null and x.id > g.last_stream) x.outcome = error.NotProcessed;", "if (x.id == 0 and g.last_stream == 0) x.outcome = error.NotProcessed;"),
-    ("tls-truncated", "a TLS stream cut without close_notify passes for an end", X, "if (got == 0) return error.Truncated;", "if (got == 0) return server.failure;"),
-    ("tls-alert", "the alert of a failed TLS connection is not sent", X, "flush(tls, transport) catch {}; // the alert; `e` is the error worth reporting", ""),
-    ("tls-close", "close_notify is not sent", X, "            tls.close();\n", ""),
-    ("tls-partial", "octets TLS did not take are lost", X, "try server.outputSent(n);", "std.mem.doNotOptimizeAway(n);\n            try server.outputSent(server.pendingOutput().len);"),
+    ("tls-truncated", "a TLS stream cut without close_notify passes for an end", X, "if (got == 0) return error.Truncated;", "if (got == 0) return 0;"),
+    ("tls-alert", "the alert of a failed TLS connection is not sent", X, "    flush(tls, transport) catch {};\n    return e;", "    if (@TypeOf(tls) == void) flush(tls, transport) catch {};\n    return e;"),
+    ("tls-alert-write", "the same, when writing finds the failure", X, "const n = tls.write(bytes) catch |e| return giveUp(tls, transport, e);", "const n = try tls.write(bytes);"),
+    ("tls-close", "close_notify is not sent by the server", X, "            tls.close();\n", ""),
+    ("tls-partial", "octets TLS did not take are lost", X, "    try flush(tls, transport);\n    return n;", "    try flush(tls, transport);\n    return bytes.len;"),
+    ("tls-client-close", "close_notify is not sent by the client", X, "            s.tls.close();\n", ""),
+    ("tls-client-end", "the client takes a cut or a bad record for a proper end", X, "                return error.ReadFailed;\n            };\n            if (n == 0)", "                return error.EndOfStream;\n            };\n            if (n == 0)"),
+    ("tls-client-resend", "a client goes on writing after half a record was sent", X, "            if (s.failure != null) return error.WriteFailed;\n", ""),
+    ("tls-client-reread", "a client goes on reading after a failure", X, "            if (s.failure != null) return error.ReadFailed;\n", ""),
+    ("tls-client-order", "what the writer has buffered is dropped", X, "            try s.sendAll(w.buffered());\n", ""),
 ]
 
 
