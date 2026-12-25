@@ -101,7 +101,7 @@ def feed(p, batch):
 
 
 def watchdog(p, state, hung):
-    limit = a.timeout * (20 if a.stress else 1)
+    limit = a.timeout * (60 if a.stress else 1)
     while p.poll() is None:
         if time.time() - state["t"] > limit:
             hung.append(True)

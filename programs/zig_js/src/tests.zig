@@ -128,3 +128,11 @@ test "the bytecode verifier refuses malformed code" {
     try t.expectError(bad, bytecode.verify(t.allocator, &.{ op(.jmp), 0 })); // truncated operand
     try t.expectError(bad, bytecode.verify(t.allocator, &.{255})); // no such instruction
 }
+
+test "a yielded or returned value survives until its result object is made" {
+    try expectWith(.{ .gc_stress = true, .instruction_limit = 10_000_000 },
+        \\function* g() { yield [1, 2].concat(3); yield 'a'.repeat(40) + 'b'; return { r: [4] } }
+        \\var i = g(), a = i.next().value, b = i.next().value, c = i.next().value;
+        \\a.join() + b.length + c.r[0]
+    , "1,2,3414");
+}

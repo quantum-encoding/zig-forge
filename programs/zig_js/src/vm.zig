@@ -258,7 +258,10 @@ pub fn resumeCoroutine(rt: *Runtime, o: *Object, mode: Mode, value: Value) Error
     rt.realm = code.realm;
     co.state = .running;
     co.signal = .none;
-    return run(rt, raise);
+    const r = try run(rt, raise);
+    // The value has left the stack; the caller will allocate before storing it.
+    try rt.rootValue(r);
+    return r;
 }
 
 // The loop --------------------------------------------------------------------------------
