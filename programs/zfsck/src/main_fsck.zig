@@ -155,8 +155,9 @@ fn run(init: std.process.Init) !u8 {
                 };
                 try out.print("{s}: {d} KiB written; undo file: {s}\n", .{ name, pieces.len, undo_name });
             }
-            // Recovering the journal, or a note acted upon, is a correction too.
-            if (log.damage != 0 or pieces.len != 0) {
+            // As in e2fsck, recovering the journal is routine; anything else written is a
+            // correction, even if it was only worth a note.
+            if (log.damage != 0 or (pieces.len != 0 and res.replayed == null)) {
                 status = 1;
                 verdict = "repaired";
             }

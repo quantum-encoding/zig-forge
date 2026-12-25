@@ -6,6 +6,7 @@
     python3 -I tools/anchors.py corrupt WORKDIR [COUNT] [SEED]
     python3 -I tools/anchors.py mkfs    WORKDIR
     python3 -I tools/anchors.py repair  WORKDIR E2FSPROGS_SOURCE [TEST ...]
+    python3 -I tools/anchors.py journal WORKDIR [COUNT] [SEED]
     python3 -I tools/anchors.py crash   WORKDIR E2FSPROGS_SOURCE [SEED]
 
 Run from programs/zfsck after `zig build`. WORKDIR holds scratch images (a few hundred MB
@@ -21,6 +22,8 @@ mkfs     zmkfs images: e2fsck's verdict, debugfs against lstat of the source, co
          resize2fs doubled them.
 repair   zfsck -y on the corpus: e2fsck -fn must find the result clean, --undo must restore the
          image byte for byte, and the files left are compared with those e2fsck -fy leaves.
+journal  random journals written by debugfs (7 formats, revokes, unfinished transactions, some
+         with a damaged log): the blocks they name must end up as e2fsck leaves them.
 crash    the same images with only a random part of the repair's sectors written: repairing
          again must satisfy e2fsck, and --undo must restore the original. A third of the
          corpus per seed; seeds 0, 1 and 2 cover it.
@@ -562,6 +565,91 @@ def repair_one(work, undo_dir, tests, name):
     return ("FAIL" if problems else "ok"), "; ".join(problems), trees
 
 
+JOURNALS = [
+    # name, mke2fs options, "jo" options
+    ("plain", "-O ^metadata_csum,^64bit", ""), ("64bit", "-O ^metadata_csum,64bit", ""),
+    ("csum v1", "-O ^metadata_csum,^64bit", "-c -v 1"),
+    ("csum v2", "-O ^metadata_csum,^64bit", "-c -v 2"), ("csum v2 64bit", "-O ^metadata_csum,64bit", "-c -v 2"),
+    ("csum v3", "-O ^metadata_csum,^64bit", "-c -v 3"), ("csum v3 64bit", "-O metadata_csum,64bit", "-c -v 3"),
+]
+
+
+def journal_script(work, slot, r):
+    """Transactions for debugfs: writes, rewrites, revokes, data that looks like a journal
+    block, and sometimes a last transaction without its commit."""
+    lines = []
+    free = r.sample(range(9000, 16000), 60)
+    for t in range(r.randrange(1, 9)):
+        blocks = sorted(r.sample(free, r.randrange(1, 40)))
+        data = os.path.join(work, f"jdata-{slot}-{t}")
+        with open(data, "wb") as f:
+            for _ in blocks:
+                f.write((b"\xc0\x3b\x39\x98" if r.random() < 0.3 else r.randbytes(4)) + r.randbytes(1020))
+        opts = "-b " + ",".join(map(str, blocks))
+        if r.random() < 0.4:
+            opts += " -r " + ",".join(map(str, r.sample(free, 5)))
+        lines.append((opts, data))
+    unfinished = r.random() < 0.3
+    return "".join(f"jw {'-c ' if unfinished and i == len(lines) - 1 else ''}{o} {d}\n" for i, (o, d) in enumerate(lines)), free
+
+
+def journal_one(work, name, opts, jopts, seed):
+    slot = threading.current_thread().name.rsplit("_")[-1]
+    r = random.Random(f"{name}{seed}")
+    mine, theirs = os.path.join(work, f"j-mine-{slot}.img"), os.path.join(work, f"j-theirs-{slot}.img")
+    open(mine, "wb").close()
+    run("mke2fs", "-q", "-F", "-t", "ext4", "-b", "1024", "-J", "size=2", *opts.split(), mine, "16M")
+    script, blocks = journal_script(work, slot, r)
+    subprocess.run(["debugfs", "-w", "-f", "-", mine], input=f"jo {jopts}\n{script}jc\n".encode(),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV)
+    damaged = r.random() < 0.3
+    if damaged:
+        # Flip a bit somewhere in the log proper.
+        text = debugfs(mine, "blocks <8>").decode()
+        log = [int(x) for x in re.findall(r"\b\d+\b", text)]
+        with open(mine, "r+b") as f:
+            at = r.choice(log[1:60]) * 1024 + r.randrange(1024)
+            f.seek(at)
+            b = f.read(1)
+            f.seek(at)
+            f.write(bytes([b[0] ^ 1 << r.randrange(8)]))
+    shutil.copyfile(mine, theirs)
+    text = debugfs(mine, "stats").decode()
+    dirty = "needs_recovery" in text
+    run("e2fsck", "-fy", theirs)
+    undo = os.path.join(work, f"undo-j-{int(time.time() * 1000)}-{slot}-{seed}")
+    z = run(os.path.join(BIN, "zfsck"), "-y", "-z", undo, mine)
+    if os.path.exists(undo):
+        os.truncate(undo, 0)
+    with open(mine, "rb") as a, open(theirs, "rb") as b:
+        x, y = a.read(), b.read()
+    wrong = [n for n in blocks if x[n * 1024:n * 1024 + 1024] != y[n * 1024:n * 1024 + 1024]]
+    touched = sum(1 for n in blocks if any(y[n * 1024:n * 1024 + 1024]))
+    e, _, _ = e2fsck_check(mine)
+    problems = []
+    if wrong:
+        problems.append(f"{len(wrong)} of {len(blocks)} blocks differ from e2fsck's, e.g. {wrong[0]}")
+    if e or z.returncode not in (0, 1):
+        problems.append(f"zfsck={z.returncode} then e2fsck={e}: {z.stdout.decode(errors='replace')[-200:]}")
+    return problems, dirty, damaged, touched
+
+
+def journal(work, count, first):
+    jobs = [(j, s) for s in range(first, first + count) for j in JOURNALS]
+    good = dirty = damaged = blocks = 0
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for ((name, _, _), seed), (problems, d, x, t) in zip(jobs, pool.map(lambda a: journal_one(work, *a[0], a[1]), jobs)):
+            good += not problems
+            dirty += d
+            damaged += x
+            blocks += t
+            if problems:
+                print(f"FAIL {name} seed {seed}{' (damaged log)' if x else ''}: " + "; ".join(problems), flush=True)
+    print(f"journal: {good}/{len(jobs)} journals written by debugfs replay to the same blocks as with e2fsck "
+          f"({dirty} needed recovery, {damaged} with a damaged log, {blocks} blocks written by replay)")
+    return good == len(jobs)
+
+
 def crash_one(work, undo_dir, tests, name, seed):
     """Repair, then fake a power cut: only some of the changed sectors reached the disk."""
     slot = threading.current_thread().name.rsplit("_")[-1]
@@ -683,6 +771,8 @@ def main():
         ok = matrix(work)
     elif what == "corpus":
         ok = corpus(work, sys.argv[3])
+    elif what == "journal":
+        ok = journal(work, int(sys.argv[3]) if len(sys.argv) > 3 else 12, int(sys.argv[4]) if len(sys.argv) > 4 else 0)
     elif what == "crash":
         ok = crash(work, sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 0)
     elif what == "repair":

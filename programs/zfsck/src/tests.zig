@@ -93,3 +93,49 @@ test "images e2fsck calls clean are clean" {
         try testing.expectEqual(0, changed.len);
     }
 }
+
+test "journals written by debugfs replay to the blocks e2fsck leaves" {
+    inline for (.{ "journal_plain", "journal_v1", "journal_v2", "journal_v3" }) |name| {
+        const bytes = try hostile.inflate(gpa, @embedFile("testdata/" ++ name ++ ".img.gz"));
+        defer gpa.free(bytes);
+        var mem: zfsck.device.Mem = .{ .bytes = bytes, .read_only = true };
+        var overlay: zfsck.Overlay = .init(gpa, mem.device());
+        defer overlay.deinit();
+        var log: zfsck.problem.Log = .{ .gpa = gpa };
+        defer log.deinit();
+        const res = try zfsck.fsck.run(gpa, &overlay, .{ .replay = true, .until_clean = true }, &log);
+        try testing.expect(res.clean and !log.has(.journal_corrupt));
+        // The fourth transaction has no commit.
+        try testing.expectEqual(3, res.replayed.?.transactions);
+        var lines = std.mem.tokenizeAny(u8, @embedFile("testdata/" ++ name ++ ".blocks"), " \n");
+        while (lines.next()) |number| {
+            const blk = try std.fmt.parseInt(u64, number, 10);
+            var data: [1024]u8 = undefined;
+            try overlay.device().read(blk * 1024, &data);
+            var sum: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(&data, &sum, .{});
+            const hex = std.fmt.bytesToHex(sum, .lower);
+            testing.expectEqualStrings(lines.next().?, &hex) catch |e| {
+                std.debug.print("{s}: block {d}\n", .{ name, blk });
+                return e;
+            };
+        }
+    }
+}
+
+test "a journal damaged by one bit is noticed when it has checksums" {
+    inline for (.{ "journal_v2", "journal_v3" }) |name| {
+        const clean = try hostile.inflate(gpa, @embedFile("testdata/" ++ name ++ ".img.gz"));
+        defer gpa.free(clean);
+        // The payload "two" + 0x01.. of block 3001 is unique; find it in the log.
+        const at = std.mem.indexOf(u8, clean, "two\x01\x01\x01\x01").?;
+        clean[at + 100] ^= 0x10;
+        var mem: zfsck.device.Mem = .{ .bytes = clean, .read_only = true };
+        var overlay: zfsck.Overlay = .init(gpa, mem.device());
+        defer overlay.deinit();
+        var log: zfsck.problem.Log = .{ .gpa = gpa };
+        defer log.deinit();
+        _ = try zfsck.fsck.run(gpa, &overlay, .{ .replay = true, .until_clean = true }, &log);
+        try testing.expect(log.has(.journal_corrupt));
+    }
+}

@@ -14,7 +14,7 @@ pub fn image(gpa: Allocator, comptime name: []const u8) ![]u8 {
     return inflate(gpa, @embedFile("testdata/" ++ name ++ ".img.gz"));
 }
 
-fn inflate(gpa: Allocator, gz: []const u8) ![]u8 {
+pub fn inflate(gpa: Allocator, gz: []const u8) ![]u8 {
     var in: std.Io.Reader = .fixed(gz);
     const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
     defer gpa.free(window);
