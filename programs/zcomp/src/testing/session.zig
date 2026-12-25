@@ -176,7 +176,7 @@ const Login = struct {
 
     fn toSession(l: *Login) !void {
         try l.p.init(l.scale, false);
-        try l.panel.init(testing.allocator, &.{ "Terminal", "Files", "Notes", "Counter" });
+        try l.panel.init(testing.allocator, &.{ "Terminal", "Files", "Monitor", "Notes", "Counter" });
         l.panel.setClock("09:41");
         l.done = false;
         l.bar = try l.p.w.launchWith(&l.panel.ui, l.panel.options(), &l.done, .{ .ctx = &l.panel, .f = panelStep });
@@ -229,10 +229,11 @@ const Login = struct {
                         l.end();
                         try l.toGreeter();
                     },
-                    .start => |i| if (i < 2) {
-                        // zterm_ui and zfiles_ui have their own goldens; here they are lines in the menu.
+                    .start => |i| if (i < 3) {
+                        // zterm_ui, zfiles_ui and zmonitor_ui have their own goldens; here they are lines
+                        // in the menu.
                         return error.NotInTheScript;
-                    } else if (i == 2) {
+                    } else if (i == 3) {
                         try l.bar.app.launched(l.p.w.nextPid());
                         try l.notes.init(testing.allocator);
                         l.has_notes = true;
