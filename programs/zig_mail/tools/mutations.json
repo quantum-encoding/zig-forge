@@ -425,5 +425,502 @@
   "compose.zig",
   "if (l.len != 0 and (l[0] == '.' or text.isWsp(l[l.len - 1]))) return false;",
   ""
+ ],
+ [
+  "tag-twice",
+  "a tag may come twice",
+  "tags.zig",
+  "if (l.get(name) != null or l.len == max) return error.BadTags;",
+  "if (l.len == max) return error.BadTags;"
+ ],
+ [
+  "tag-count",
+  "any number of tags",
+  "tags.zig",
+  "if (l.get(name) != null or l.len == max) return error.BadTags;",
+  "if (l.get(name) != null) return error.BadTags;"
+ ],
+ [
+  "tag-control",
+  "controls in values",
+  "tags.zig",
+  "if (text.isControl(c) and c != '\\r' and c != '\\n') return error.BadTags;",
+  "_ = c;"
+ ],
+ [
+  "number-long",
+  "numbers of any length",
+  "tags.zig",
+  "if (s.len == 0 or s.len > 19) return error.BadTags;",
+  ""
+ ],
+ [
+  "within-dot",
+  "xb.c is within b.c",
+  "dns.zig",
+  "return name.len == domain.len or name[name.len - domain.len - 1] == '.';",
+  "return true;"
+ ],
+ [
+  "rsa-length",
+  "signatures of another length",
+  "rsa.zig",
+  "if (signature.len != k.len) return false;",
+  "if (signature.len > k.len) return false;"
+ ],
+ [
+  "rsa-padding",
+  "only the hash is compared",
+  "rsa.zig",
+  "std.mem.eql(u8, em, got[got.len - k.len ..])",
+  "std.mem.eql(u8, em[em.len - 32 ..], got[got.len - 32 ..])"
+ ],
+ [
+  "rsa-small",
+  "private keys of any size",
+  "rsa.zig",
+  "k.public.bits < 1024 or ",
+  ""
+ ],
+ [
+  "rsa-der-length",
+  "a DER length past the end",
+  "rsa.zig",
+  "if (len > rest.len - head) return error.BadKey;",
+  ""
+ ],
+ [
+  "rsa-der-tail",
+  "bytes behind the key",
+  "rsa.zig",
+  "if (outer.i != der.len) return error.BadKey;",
+  ""
+ ],
+ [
+  "rsa-exponent",
+  "an exponent of one",
+  "rsa.zig",
+  " or exponent.len == 1 and exponent[0] == 1",
+  ""
+ ],
+ [
+  "rsa-check",
+  "a wrong signature gets out",
+  "rsa.zig",
+  "if (!k.public.verify(digest, signature)) return error.BadKey;",
+  ""
+ ],
+ [
+  "body-empty",
+  "empty lines at the end count",
+  "dkim.zig",
+  "            empty += 1;\n            continue;",
+  "            b.add(\"\\r\\n\");\n            empty = 0;\n            continue;"
+ ],
+ [
+  "body-short",
+  "a body shorter than l=",
+  "dkim.zig",
+  "if (limit) |n| if (n > b.total) return null;",
+  ""
+ ],
+ [
+  "header-order",
+  "the topmost field is taken",
+  "dkim.zig",
+  "        var i = fields.len;\n        while (i > 0) {\n            i -= 1;",
+  "        var j: usize = 0;\n        while (j < fields.len) : (j += 1) {\n            const i = j;"
+ ],
+ [
+  "header-taken",
+  "a field may be taken twice",
+  "dkim.zig",
+  "if (taken[i] or !fields[i].is(name)) continue;",
+  "if (!fields[i].is(name)) continue;"
+ ],
+ [
+  "from-signed",
+  "From need not be signed",
+  "dkim.zig",
+  "if (!tags.listHas(s.names, \"from\")) return with(r, .permerror, .from_not_signed);",
+  ""
+ ],
+ [
+  "expiry",
+  "signatures do not expire",
+  "dkim.zig",
+  "if (options.now > 0 and @as(u64, @intCast(options.now)) > x) return with(r, .policy, .expired);",
+  "_ = x;"
+ ],
+ [
+  "identity",
+  "i= may be anywhere",
+  "dkim.zig",
+  " or !dns.isWithin(i[at + 1 ..], s.domain)",
+  ""
+ ],
+ [
+  "body-hash",
+  "the body is not compared",
+  "dkim.zig",
+  "if (!std.mem.eql(u8, &bh, s.body_hash)) return with(r, .fail, .body_changed);",
+  "std.mem.doNotOptimizeAway(bh);"
+ ],
+ [
+  "partial-body",
+  "l= is as good as none",
+  "dkim.zig",
+  "if (s.length != null and !options.allow_partial_body) return with(r, .policy, .partial_body);",
+  ""
+ ],
+ [
+  "signature-count",
+  "any number of signatures",
+  "dkim.zig",
+  "if (out.items.len == options.max_signatures) break;",
+  ""
+ ],
+ [
+  "weak-key",
+  "512 bits are enough",
+  "dkim.zig",
+  "if (k.bits < 1024) return error.WeakKey;",
+  ""
+ ],
+ [
+  "key-hash",
+  "a key for SHA-1 only",
+  "dkim.zig",
+  "if (l.get(\"h\")) |h| if (!tags.listHas(h, \"sha256\")) return error.KeyRestricted;",
+  ""
+ ],
+ [
+  "key-service",
+  "a key for another service",
+  "dkim.zig",
+  "if (l.get(\"s\")) |s| if (!tags.listHas(s, \"email\") and !tags.listHas(s, \"*\")) return error.KeyRestricted;",
+  ""
+ ],
+ [
+  "key-strict",
+  "t=s is not looked at",
+  "dkim.zig",
+  "if (!std.ascii.eqlIgnoreCase(i, s.domain)) return with(r, .permerror, .key_restricted);",
+  "_ = i;"
+ ],
+ [
+  "key-many",
+  "the last of several keys",
+  "dkim.zig",
+  "            if (found != null) return error.BadKey;\n",
+  ""
+ ],
+ [
+  "sign-once",
+  "a second From can be added",
+  "dkim.zig",
+  "for (0..src.count(n) + 1) |_|",
+  "for (0..src.count(n)) |_|"
+ ],
+ [
+  "sign-domain",
+  "any domain is written",
+  "dkim.zig",
+  "if (!isHost(o.domain) or !isHost(o.selector)) return error.BadDomain;",
+  ""
+ ],
+ [
+  "arc-twice",
+  "a set may have two seals",
+  "arc.zig",
+  "if (place.* != null) out.broken = true;",
+  ""
+ ],
+ [
+  "arc-cv",
+  "cv is not looked at",
+  "arc.zig",
+  "if (!std.ascii.eqlIgnoreCase(cv, if (n == 1) \"none\" else \"pass\")) good = false;",
+  ""
+ ],
+ [
+  "arc-message",
+  "the newest signature is not checked",
+  "arc.zig",
+  "if (!try signatureHolds(a, src, sets.items[sets.len - 1].signature.?, resolver, true)) return r;",
+  ""
+ ],
+ [
+  "arc-seal-signed",
+  "a signature over a seal",
+  "arc.zig",
+  "if (tags.listHas(s.names, \"ARC-Seal\")) return false;",
+  ""
+ ],
+ [
+  "arc-seal-h",
+  "h= in a seal",
+  "arc.zig",
+  "if (l.get(\"h\") != null) return error.Syntax;",
+  ""
+ ],
+ [
+  "arc-seals",
+  "seals are not checked",
+  "arc.zig",
+  "if (!key.verify(&digest, signature)) return r;",
+  "std.mem.doNotOptimizeAway(signature); std.mem.doNotOptimizeAway(&digest); std.mem.doNotOptimizeAway(&key);"
+ ],
+ [
+  "arc-instance",
+  "instance 0 and 51",
+  "arc.zig",
+  "return if (n >= 1 and n <= max_sets) @intCast(n) else null;",
+  "return @intCast(std.math.clamp(n, 1, max_sets));"
+ ],
+ [
+  "arc-closed",
+  "a set is added to a closed chain",
+  "arc.zig",
+  "if (o.chain.closed) return error.ChainClosed;",
+  ""
+ ],
+ [
+  "arc-results",
+  "results may hold another field",
+  "arc.zig",
+  "if (!std.mem.eql(u8, whole.value, o.results) or checked.next() != null or checked.unterminated) return error.BadResults;",
+  "std.mem.doNotOptimizeAway(whole);"
+ ],
+ [
+  "arc-results-cr",
+  "results may hold controls",
+  "arc.zig",
+  "if (text.isControl(c) and c != '\\t') return error.BadResults;",
+  "_ = c;"
+ ],
+ [
+  "arc-partial",
+  "older signatures may have l=",
+  "arc.zig",
+  "if (s.length != null and !partial) return false;",
+  "_ = partial;"
+ ],
+ [
+  "spf-lookups",
+  "any number of lookups",
+  "spf.zig",
+  "if (c.lookups > max_lookups) return error.PermError;",
+  "if (c.lookups > 40) return error.PermError;"
+ ],
+ [
+  "spf-void",
+  "any number of empty answers",
+  "spf.zig",
+  "if (c.void_lookups > max_void_lookups) return error.PermError;",
+  ""
+ ],
+ [
+  "spf-hosts",
+  "an mx with any number of hosts",
+  "spf.zig",
+  "if (records.len > max_hosts) return error.PermError;",
+  ""
+ ],
+ [
+  "spf-two",
+  "the last of two records",
+  "spf.zig",
+  "            if (found != null) return error.PermError;\n",
+  ""
+ ],
+ [
+  "spf-include-none",
+  "including nothing is no match",
+  "spf.zig",
+  ".none => error.PermError,\n",
+  "\n"
+ ],
+ [
+  "spf-version",
+  "v=spf10 is v=spf1",
+  "spf.zig",
+  " or s.len > 6 and s[6] != ' '",
+  ""
+ ],
+ [
+  "spf-prefix",
+  "prefixes count whole bytes",
+  "spf.zig",
+  "if ((p ^ r) & mask != 0) return false;",
+  "if (left >= 8 and (p ^ r) & mask != 0) return false;"
+ ],
+ [
+  "spf-expand",
+  "macros grow without end",
+  "spf.zig",
+  "if (out.items.len > max_expanded) return error.PermError;",
+  ""
+ ],
+ [
+  "spf-explain-control",
+  "explanations hold controls",
+  "spf.zig",
+  "for (s) |b| if (b < ' ' or b >= 0x7f) return null;",
+  ""
+ ],
+ [
+  "spf-explain-included",
+  "the explanation of an included record",
+  "spf.zig",
+  "if (t.qualifier == .fail and !included) if",
+  "if (t.qualifier == .fail) if"
+ ],
+ [
+  "spf-toplabel",
+  "any last label",
+  "spf.zig",
+  "if (digits) return error.PermError;",
+  ""
+ ],
+ [
+  "spf-mapped",
+  "::ffff:1.2.3.4 is IPv6",
+  "spf.zig",
+  "return .{ .v4 = b[12..16].* };",
+  "return .{ .v6 = b };"
+ ],
+ [
+  "spf-ptr-forward",
+  "names of the client are believed",
+  "spf.zig",
+  "if (c.anyWithin(addresses, .{ .kind = .ptr, .qualifier = .pass })) try",
+  "std.mem.doNotOptimizeAway(addresses); try"
+ ],
+ [
+  "dmarc-version",
+  "v=dmarc1",
+  "dmarc.zig",
+  "!std.mem.eql(u8, v[1], \"DMARC1\")",
+  "!std.ascii.eqlIgnoreCase(v[1], \"DMARC1\")"
+ ],
+ [
+  "dmarc-two",
+  "the last of two records",
+  "dmarc.zig",
+  "if (found != null) return null; // several count as none",
+  ""
+ ],
+ [
+  "dmarc-stop",
+  "psd does not end the walk",
+  "dmarc.zig",
+  "if (r.psd != .u) break;",
+  ""
+ ],
+ [
+  "dmarc-jump",
+  "every label is asked",
+  "dmarc.zig",
+  "if (labels > 8) labels - 7 else 1",
+  "1"
+ ],
+ [
+  "dmarc-below",
+  "the suffix is the organization",
+  "dmarc.zig",
+  "std.mem.count(u8, f.domain, \".\") + 2",
+  "std.mem.count(u8, f.domain, \".\") + 1"
+ ],
+ [
+  "dmarc-strict",
+  "strict is relaxed",
+  "dmarc.zig",
+  "if (strict or !dns.isWithin(identifier, org)) return false;",
+  "if (strict and org.len == 0 or !dns.isWithin(identifier, org)) return false;"
+ ],
+ [
+  "dmarc-org",
+  "what is below is aligned",
+  "dmarc.zig",
+  "return std.ascii.eqlIgnoreCase(org, organizational(identifier, try walk(a, resolver, identifier)));",
+  "return organizational(identifier, try walk(a, resolver, identifier)).len != 0;"
+ ],
+ [
+  "dmarc-sp",
+  "sp is not looked at",
+  "dmarc.zig",
+  "if (record.sp) |sp| p = sp;",
+  ""
+ ],
+ [
+  "dmarc-np",
+  "np is for all subdomains",
+  "dmarc.zig",
+  "if (try resolver.query(a, q.author, .a) == .no_name) p = np;",
+  "p = np;"
+ ],
+ [
+  "dmarc-testing",
+  "t=y is not looked at",
+  "dmarc.zig",
+  "if (!record.testing) p else",
+  "if (true) p else"
+ ],
+ [
+  "dmarc-dns",
+  "a failing DNS is a failing message",
+  "dmarc.zig",
+  "    if (failed) {\n        r.status = .temperror;\n        return r;\n    }\n",
+  "    std.mem.doNotOptimizeAway(failed);\n"
+ ],
+ [
+  "dmarc-from",
+  "of two From fields the first",
+  "dmarc.zig",
+  "else => return error.ManyAuthors,\n    }\n    // Some",
+  "else => {},\n    }\n    // Some"
+ ],
+ [
+  "dmarc-from-cr",
+  "a bare CR in the header",
+  "dmarc.zig",
+  "if (root.defects.bare_cr) return error.BadAuthor;",
+  ""
+ ],
+ [
+  "dmarc-from-many",
+  "of two authors the last",
+  "dmarc.zig",
+  "return error.ManyAuthors;\n            domain",
+  "{};\n            domain"
+ ],
+ [
+  "results-quote",
+  "values are not quoted",
+  "authres.zig",
+  "if (plain and ats <= 1) return",
+  "if (plain or ats <= 1) return"
+ ],
+ [
+  "results-control",
+  "controls in values",
+  "authres.zig",
+  "if (text.isControl(c)) '?' else c",
+  "c"
+ ],
+ [
+  "results-keyword",
+  "any method and result",
+  "authres.zig",
+  "if (!isKeyword(s)) return error.BadValue;",
+  "_ = s;"
+ ],
+ [
+  "results-claims",
+  "a comment hides the host",
+  "authres.zig",
+  "    l.skip() catch return true;\n    var got",
+  "    var got"
  ]
 ]

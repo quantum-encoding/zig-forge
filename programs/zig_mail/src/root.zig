@@ -3,6 +3,7 @@
 //! - `Message`: a message read into its parts.
 //! - `compose`: a message written.
 //! - `address`, `date`, `param`, `header`, `encoded_word`, `codec`, `charset`: the pieces.
+//! - `dkim`, `spf`, `dmarc`, `arc`, `authres`: who a message is from, with the caller's `dns.Resolver`.
 
 pub const message = @import("message.zig");
 pub const Message = message.Message;
@@ -28,6 +29,16 @@ pub const codec = @import("codec.zig");
 pub const charset = @import("charset.zig");
 pub const text = @import("text.zig");
 
+pub const dkim = @import("dkim.zig");
+pub const spf = @import("spf.zig");
+pub const dmarc = @import("dmarc.zig");
+pub const arc = @import("arc.zig");
+pub const authres = @import("authres.zig");
+pub const dns = @import("dns.zig");
+pub const rsa = @import("rsa.zig");
+pub const tags = @import("tags.zig");
+pub const zone = @import("zone.zig");
+
 test {
     _ = message;
     _ = compose;
@@ -39,4 +50,13 @@ test {
     _ = codec;
     _ = charset;
     _ = text;
+    _ = dkim;
+    _ = spf;
+    _ = dmarc;
+    _ = arc;
+    _ = authres;
+    _ = dns;
+    _ = rsa;
+    _ = tags;
+    _ = zone;
 }

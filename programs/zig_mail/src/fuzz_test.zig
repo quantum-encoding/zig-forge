@@ -9,34 +9,7 @@ fn cases(comptime n: usize) usize {
     return n * @import("settings").fuzz_share / 100;
 }
 
-const Guarded = struct {
-    map: []align(std.heap.page_size_min) u8,
-    page: usize,
-
-    fn init(size: usize) !Guarded {
-        const page = std.heap.pageSize();
-        const len = std.mem.alignForward(usize, size, page) + page;
-        const map = try std.posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
-        if (std.c.mprotect(@ptrCast(@alignCast(map.ptr + len - page)), page, .{}) != 0) return error.Unexpected;
-        return .{ .map = map, .page = page };
-    }
-
-    /// The last `len` bytes before the unreadable page.
-    fn end(g: Guarded, len: usize) []u8 {
-        const all = g.map[0 .. g.map.len - g.page];
-        return all[all.len - len ..];
-    }
-
-    fn put(g: Guarded, s: []const u8) []const u8 {
-        const to = g.end(s.len);
-        @memcpy(to, s);
-        return to;
-    }
-
-    fn deinit(g: Guarded) void {
-        std.posix.munmap(g.map);
-    }
-};
+const Guarded = @import("guarded.zig").Guarded;
 
 fn testEntropy(_: ?*anyopaque, out: []u8) void {
     for (out, 0..) |*b, i| b.* = @truncate(i);
