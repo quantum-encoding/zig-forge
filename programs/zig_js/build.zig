@@ -27,5 +27,18 @@ pub fn build(b: *std.Build) void {
     b.step("worker", "Build only the test262 worker (tools/test262.py drives it)").dependOn(&worker.step);
 
     const unit = b.addTest(.{ .root_module = mod, .use_llvm = llvm, .use_lld = lld });
-    b.step("test", "Unit tests").dependOn(&b.addRunArtifact(unit).step);
+    const test_step = b.step("test", "Unit and containment tests; freestanding compile check");
+    test_step.dependOn(&b.addRunArtifact(unit).step);
+
+    // The engine must not touch an operating system: compile it where there is none.
+    const free = b.step("freestanding", "Compile the engine for x86_64-freestanding and aarch64-freestanding");
+    for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
+        const m = b.createModule(.{
+            .root_source_file = b.path("src/freestanding.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .freestanding, .abi = .none }),
+            .optimize = std.builtin.OptimizeMode.ReleaseSmall,
+        });
+        free.dependOn(&b.addObject(.{ .name = b.fmt("zig_js-{s}", .{@tagName(arch)}), .root_module = m }).step);
+    }
+    test_step.dependOn(free);
 }

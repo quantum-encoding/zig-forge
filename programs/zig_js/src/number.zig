@@ -262,7 +262,8 @@ pub fn toRadix(out: *[2300]u8, value: f64, radix: u8) []const u8 {
             if (fraction < delta) break;
         }
     }
-    while (integer >= 9007199254740992.0 and exponent(integer) > 0) {
+    // Stop one division before the integer fits in 53 bits, as V8 does.
+    while (exponent(integer / r) > 0) {
         integer /= r;
         ic -= 1;
         out[ic] = '0';
@@ -460,6 +461,74 @@ pub fn toPrecision(out: []u8, value: f64, p: i32) []const u8 {
         w.writeByte(d.at(i)) catch unreachable;
     }
     return w.buffered();
+}
+
+/// x ** y for finite x and y, x not 0 and y not 0. Computed with 113-bit significands and
+/// rounded once: std.math.pow is off by several units in the last place, enough to make
+/// 10 ** -5 differ from 1e-5.
+pub fn pow(x: f64, y: f64) f64 {
+    const is_int = y == @trunc(y);
+    if (x < 0 and !is_int) return std.math.nan(f64);
+    // Beyond 2^53 every double is even.
+    const odd = is_int and @abs(y) < 9007199254740992.0 and @as(i64, @intFromFloat(y)) & 1 == 1;
+    const sign: f64 = if (x < 0 and odd) -1 else 1;
+    const a: f128 = @abs(x);
+    if (a == 1) return sign;
+    if (is_int and @abs(y) <= 1 << 20) {
+        // Exact squaring steps keep the error near 2^-90 here. Reciprocals come last.
+        var n: u32 = @intFromFloat(@abs(y));
+        var base = a;
+        var r: f128 = 1;
+        while (true) {
+            if (n & 1 == 1) r *= base;
+            n >>= 1;
+            if (n == 0) break;
+            base *= base;
+        }
+        return sign * @as(f64, @floatCast(if (y < 0) 1 / r else r));
+    }
+    // Certain overflow or underflow; also keeps the exponent below in range.
+    const e = @as(f128, y) * log128(a);
+    if (e > 800) return sign * std.math.inf(f64);
+    if (e < -800) return sign * 0.0;
+    return sign * @as(f64, @floatCast(exp128(e)));
+}
+
+const ln2: f128 = 0.693147180559945309417232121458176568075500134360255;
+
+/// Natural logarithm of a positive normal f128.
+fn log128(x: f128) f128 {
+    const f = std.math.frexp(x);
+    var m = f.significand;
+    var k: f128 = @floatFromInt(f.exponent);
+    if (m < std.math.sqrt1_2) {
+        m *= 2;
+        k -= 1;
+    }
+    // 2 atanh(z), |z| <= 0.172: each term gains five bits.
+    const z = (m - 1) / (m + 1);
+    const zz = z * z;
+    var term = z;
+    var sum = z;
+    var i: f128 = 3;
+    while (i < 60) : (i += 2) {
+        term *= zz;
+        sum += term / i;
+    }
+    return k * ln2 + 2 * sum;
+}
+
+fn exp128(x: f128) f128 {
+    const k = @round(x / ln2);
+    const r = x - k * ln2;
+    var term: f128 = 1;
+    var sum: f128 = 1;
+    var i: f128 = 1;
+    while (i < 32) : (i += 1) {
+        term *= r / i;
+        sum += term;
+    }
+    return std.math.ldexp(sum, @intFromFloat(k));
 }
 
 /// ToInt32's modular reduction, as unsigned.

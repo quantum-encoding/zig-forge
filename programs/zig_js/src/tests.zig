@@ -69,6 +69,10 @@ test "converting wrapped primitives in place" {
     try expectString("'ab'.replace(/b/, { toString() { return 'X' } })", "aX");
 }
 
+test "powers of ten are the nearest doubles" {
+    try expectString("var bad = 0; for (var i = -300; i <= 300; i++) if (Math.pow(10, i) !== Number('1e' + i)) bad++; [bad, 10 ** -5, 2 ** 0.5, (-8) ** 3, (-8) ** 0.5, 2 ** -1074, 2 ** 1024].join()", "0,0.00001,1.4142135623730951,-512,NaN,5e-324,Infinity");
+}
+
 test "comparing a BigInt with the largest doubles" {
     try expectString("[1n < Number.MAX_VALUE, 1n == Number.MAX_VALUE, -(2n**1023n) > -Number.MAX_VALUE].join()", "true,false,true");
 }

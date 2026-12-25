@@ -1316,7 +1316,9 @@ pub fn power(a: f64, b: f64) f64 {
     if (b != b) return b;
     if (b == 0) return 1;
     if (@abs(a) == 1 and std.math.isInf(b)) return std.math.nan(f64);
-    return std.math.pow(f64, a, b);
+    // Zeros and infinities follow IEEE; everything else is computed exactly enough to round.
+    if (a == 0 or !std.math.isFinite(a) or !std.math.isFinite(b)) return std.math.pow(f64, a, b);
+    return number.pow(a, b);
 }
 
 fn arithSlow(rt: *Runtime, comptime op: Op, a: Value, b: Value) Error!Value {
