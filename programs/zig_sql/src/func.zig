@@ -161,7 +161,10 @@ pub fn call(h: *const Host, id: Id, args: []const Value, coll: value.Collation) 
         .sign => {
             const n: Value = switch (x) {
                 .int, .real => x,
-                .text => |t| if (num.parse(t).whole) x.toNumeric() else return .null,
+                .text => |t| switch (value.numericText(t, false)) {
+                    .text => return .null,
+                    else => |n| n,
+                },
                 else => return .null,
             };
             const r = n.asReal();
@@ -243,7 +246,8 @@ pub fn call(h: *const Host, id: Id, args: []const Value, coll: value.Collation) 
         .trim, .ltrim, .rtrim => {
             const t = (try x.asText(h.a)) orelse return .null;
             const set = if (args.len == 2) (try args[1].asText(h.a)) orelse return .null else " ";
-            return .{ .text = trimChars(t, set, id != .rtrim, id != .ltrim) };
+            // SQLite reads the set up to a NUL.
+            return .{ .text = trimChars(t, std.mem.sliceTo(set, 0), id != .rtrim, id != .ltrim) };
         },
         .min, .max => {
             var best = x;
@@ -269,7 +273,8 @@ pub fn call(h: *const Host, id: Id, args: []const Value, coll: value.Collation) 
             const s = (try x.asText(h.a)) orelse return .null;
             const from = (try args[1].asText(h.a)) orelse return .null;
             const to = (try args[2].asText(h.a)) orelse return .null;
-            if (from.len == 0) return .{ .text = s };
+            // In SQLite a pattern that begins with a NUL is an empty one.
+            if (from.len == 0 or from[0] == 0) return .{ .text = s };
             var out: std.ArrayList(u8) = .empty;
             var i: usize = 0;
             while (find_(s[i..], from)) |at| : (i += at + from.len) {
@@ -316,8 +321,10 @@ fn substr(h: *const Host, args: []const Value) Error!Value {
     const x = args[0];
     if (x == .null or args[1] == .null) return .null;
     if (args.len == 3 and args[2] == .null) return .null;
-    const s = try h.textOf(x);
+    const whole = try h.textOf(x);
     const bytes = x == .blob;
+    // As for length(), text ends at a NUL.
+    const s = if (bytes) whole else std.mem.sliceTo(whole, 0);
     const len: i128 = @intCast(if (bytes) s.len else countChars(s));
     // i128 leaves room for every sum below.
     var p1: i128 = args[1].asInt();
@@ -342,7 +349,9 @@ fn substr(h: *const Host, args: []const Value) Error!Value {
     return .{ .text = s[start..skipChars(s, start, to - from)] };
 }
 
-fn unhex(h: *const Host, t: []const u8, skip: []const u8) Error!Value {
+fn unhex(h: *const Host, text: []const u8, skip: []const u8) Error!Value {
+    // SQLite reads up to a NUL.
+    const t = std.mem.sliceTo(text, 0);
     const out = try h.a.alloc(u8, t.len / 2);
     var n: usize = 0;
     var it: Utf8 = .{ .s = t };

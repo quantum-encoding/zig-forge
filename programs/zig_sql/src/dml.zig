@@ -82,6 +82,8 @@ pub const Writer = struct {
     on_error: OnError = .abort,
     /// Rows written by the statement itself, cascades not counted.
     changed: i64 = 0,
+    /// The highest rowid given to a row of an AUTOINCREMENT table, stored or not.
+    tried: i64 = 0,
     cascaded: i64 = 0,
     depth: u32 = 0,
     cursor: *store.Cursor,
@@ -89,6 +91,7 @@ pub const Writer = struct {
     tmp: memory.Scratch,
     /// An index got its first cut key: the catalog must be read again.
     schema_changed: bool = false,
+    cut: bool = false,
 
     pub fn init(env: *ev.Env, enforce_fks: bool, later: *Suspects) Error!Writer {
         return .{
@@ -122,7 +125,8 @@ pub const Writer = struct {
         const vals = try env.a.alloc(Value, t.cols.len + 1);
         const q = p.source orelse {
             w.tmp.reset();
-            return w.insertOne(p, vals, null);
+            try w.insertOne(p, vals, null);
+            return w.keepTried(t);
         };
         const run = try exec.queryRun(env, q);
         try run.open(null);
@@ -131,7 +135,7 @@ pub const Writer = struct {
                 w.tmp.reset();
                 try w.insertOne(p, vals, row);
             }
-            return;
+            return w.keepTried(t);
         }
         // The SELECT may read what is about to be written: finish it first.
         var rows: std.ArrayList([]const Value) = .empty;
@@ -144,6 +148,18 @@ pub const Writer = struct {
             w.tmp.reset();
             try w.insertOne(p, vals, row);
         }
+        try w.keepTried(t);
+    }
+
+    /// AUTOINCREMENT does not give out again the rowids of rows that were skipped either.
+    fn keepTried(w: *Writer, t: *const schema.Table) Error!void {
+        if (t.autoincrement) try w.raiseMark(t, w.tried);
+    }
+
+    fn raiseMark(w: *Writer, t: *const schema.Table, id: i64) Error!void {
+        const k = store.objectSetting('a', t.id);
+        const high: i64 = @bitCast((try w.tx.getInt(&k)) orelse 0);
+        if (id > high) try w.tx.putInt(&k, @bitCast(id));
     }
 
     fn insertOne(w: *Writer, p: *const plan.Insert, vals: []Value, row: ?[]const Value) Error!void {
@@ -162,6 +178,7 @@ pub const Writer = struct {
         } else if (p.rowid_from) |c| id = try w.rowidFrom(row.?[c]);
         const rowid = id orelse try w.nextRowid(t);
         w.setRowid(t, vals, rowid);
+        if (t.autoincrement) w.tried = @max(w.tried, rowid);
 
         if (!try w.checkRow(t, vals, p.checks, p.defaults, p.conflict)) return;
         const verdict = try w.unique(t, vals, null, p.conflict, if (p.upsert) |*u| u else null);
@@ -200,6 +217,7 @@ pub const Writer = struct {
         if (t.autoincrement) if (try w.tx.getInt(&store.objectSetting('a', t.id))) |s| {
             max = @max(max orelse 0, @as(i64, @bitCast(s)));
         };
+        if (t.autoincrement and w.tried > 0) max = @max(max orelse 0, w.tried);
         if (max == std.math.maxInt(i64)) {
             // The end is taken: SQLite looks for a free one at random, and so do we.
             if (!t.autoincrement) for (0..100) |_| {
@@ -323,13 +341,22 @@ pub const Writer = struct {
     /// Primary key and UNIQUE. `self`: the rowid of the row being updated.
     fn unique(w: *Writer, t: *schema.Table, vals: []Value, self: ?i64, given: ?ast.Conflict, up: ?*const plan.Upsert) Error!Verdict {
         const n = t.cols.len;
+        // The key an ON CONFLICT names decides before any other.
+        if (up) |u| {
+            const clash: ?i64 = switch (u.target) {
+                .any => null,
+                .rowid => if (try w.rowExists(t, vals[n].int)) vals[n].int else null,
+                .index => |ix| try w.findEqual(ix, vals, self),
+            };
+            if (clash) |id| return if (u.set == null) .skip else .{ .update = id };
+        }
         // Rules that refuse go first, so that REPLACE deletes nothing in vain.
         for ([_]bool{ false, true }) |replacing| {
             const id = vals[n].int;
             if (self != id) {
                 const action = given orelse t.rowid_conflict orelse .abort;
                 if ((action == .replace) == replacing and try w.rowExists(t, id)) {
-                    if (up) |u| if (u.target != .index) return if (u.set == null) .skip else .{ .update = id };
+                    if (up) |u| if (u.target == .any) return if (u.set == null) .skip else .{ .update = id };
                     if (action == .ignore) return .skip;
                     if (!replacing) {
                         const name = if (t.rowid_col) |c| t.cols[c].name else "rowid";
@@ -343,7 +370,7 @@ pub const Writer = struct {
                 const action = given orelse ix.conflict orelse .abort;
                 if ((action == .replace) != replacing) continue;
                 const other = (try w.findEqual(ix, vals, self)) orelse continue;
-                if (up) |u| if (u.target == .any or (u.target == .index and u.target.index == ix))
+                if (up) |u| if (u.target == .any)
                     return if (u.set == null) .skip else .{ .update = other };
                 if (action == .ignore) return .skip;
                 if (!replacing) return w.uniqueFailed(ix, action);
@@ -378,6 +405,7 @@ pub const Writer = struct {
         var e = try w.cursor.seek(w.tx, key.items);
         while (e) |kv| : (e = try w.cursor.next()) {
             if (!std.mem.startsWith(u8, kv.key, key.items)) return null;
+            if (kv.key.len < key.items.len + 8) return w.corrupt();
             const id = codec.readOrderedInt(kv.key[kv.key.len - 8 ..][0..8]);
             if (id == self) continue;
             if (cut) {
@@ -420,21 +448,24 @@ pub const Writer = struct {
     pub fn addEntry(w: *Writer, ix: *const schema.Index, vals: []const Value) Error!void {
         var buf: [zdb.max_key]u8 = undefined;
         const key = try w.entryKey(&buf, ix, vals);
+        try w.markCut(ix);
         try w.tx.put(key, "");
     }
 
-    /// The whole key of a row's entry; notes when an index gets its first cut key.
+    /// Note when an index gets its first cut key: the one `entryKey` just made.
+    fn markCut(w: *Writer, ix: *const schema.Index) Error!void {
+        if (ix.long_keys or !w.cut) return;
+        const flag = store.objectSetting('k', ix.id);
+        if (try w.tx.get(&flag) != null) return;
+        try w.tx.put(&flag, "");
+        w.schema_changed = true;
+    }
+
+    /// The whole key of a row's entry; `cut` tells whether it had to be cut to fit.
     pub fn entryKey(w: *Writer, buf: *[zdb.max_key]u8, ix: *const schema.Index, vals: []const Value) Error![]const u8 {
         const tmp = w.tmp.allocator();
         var key: std.ArrayList(u8) = .empty;
-        const cut = try indexPrefix(&key, tmp, ix, vals);
-        if (cut and !ix.long_keys) {
-            const flag = store.objectSetting('k', ix.id);
-            if (try w.tx.get(&flag) == null) {
-                try w.tx.put(&flag, "");
-                w.schema_changed = true;
-            }
-        }
+        w.cut = try indexPrefix(&key, tmp, ix, vals);
         const n = key.items.len;
         @memcpy(buf[0..n], key.items);
         buf[n..][0..8].* = codec.orderedInt(vals[ix.table.cols.len].int);
@@ -462,11 +493,6 @@ pub const Writer = struct {
         if (t.rowid_col) |c| stored[c] = .null; // the key has it
         try codec.encodeRecord(&rec, tmp, stored);
         try w.tx.put(&store.rowKey(t.id, vals[n].int), rec.items);
-        if (t.autoincrement) {
-            const k = store.objectSetting('a', t.id);
-            const high: i64 = @bitCast((try w.tx.getInt(&k)) orelse 0);
-            if (vals[n].int > high) try w.tx.putInt(&k, @bitCast(vals[n].int));
-        }
     }
 
     /// Store a checked new row.
@@ -499,6 +525,7 @@ pub const Writer = struct {
             const now = try w.entryKey(&new_buf, ix, new);
             if (std.mem.eql(u8, was, now)) continue;
             if (!try w.tx.delete(was)) return w.corrupt();
+            try w.markCut(ix);
             try w.tx.put(now, "");
         }
         if (!w.enforce_fks) return;
@@ -583,7 +610,12 @@ pub const Writer = struct {
         defer c.destroy(w.env.gpa);
         const index: ?*schema.Index = next: for (t.indexes) |ix| {
             if (ix.cols.len < fk.cols.len) continue;
-            for (ix.cols[0..fk.cols.len], fk.cols, p.cols) |ic, fc, pc| if (ic.col != fc or ic.coll != p.table.cols[pc].coll) continue :next;
+            for (ix.cols[0..fk.cols.len], fk.cols, p.cols) |ic, fc, pc| {
+                const parent = p.table.cols[pc];
+                // Elsewhere children may hold the key in a form the index sorts apart.
+                const alike = t.cols[fc].aff == parent.aff or (t.cols[fc].aff.isNumeric() and parent.aff.isNumeric());
+                if (ic.col != fc or ic.coll != parent.coll or !alike) continue :next;
+            }
             break ix;
         } else null;
         var from: std.ArrayList(u8) = .empty;
@@ -597,12 +629,15 @@ pub const Writer = struct {
         while (e) |kv| : (e = try c.next()) {
             if (!std.mem.startsWith(u8, kv.key, from.items)) break;
             try w.env.tick();
+            if (if (index == null) kv.key.len != store.row_key_len else kv.key.len < store.row_key_len) return w.corrupt();
             const id = codec.readOrderedInt(kv.key[kv.key.len - 8 ..][0..8]);
             const bytes = if (index == null) kv.value else (try w.tx.get(&store.rowKey(t.id, id))) orelse return w.corrupt();
             codec.decodeRecord(bytes, row[0..t.cols.len]) catch return w.corrupt();
             w.setRowid(t, row, id);
-            const hit = for (fk.cols, p.cols, want) |fc, pc, v| {
-                if (row[fc] == .null or value.order(row[fc], v, p.table.cols[pc].coll) != .eq) break false;
+            // As when the child was stored: its value under the parent column's affinity.
+            const hit = for (fk.cols, p.cols, key) |fc, pc, v| {
+                const parent = p.table.cols[pc];
+                if (value.order(try parent.aff.apply(row[fc], tmp), v, parent.coll) != .eq) break false;
             } else true;
             if (!hit) continue;
             try ids.append(a, id);
@@ -613,7 +648,11 @@ pub const Writer = struct {
 
     /// A row was deleted (`new` null) or changed: act on the children that had its key.
     fn parentGone(w: *Writer, t: *schema.Table, old: []const Value, new: ?[]const Value) Error!void {
-        for (w.sch.fks) |fk| {
+        // Last defined first, as in SQLite: a RESTRICT may stand before or after a CASCADE.
+        var at = w.sch.fks.len;
+        while (at > 0) {
+            at -= 1;
+            const fk = w.sch.fks[at];
             if (!eqlName(fk.parent, t.name)) continue;
             const p = try w.parentOf(fk);
             // Work for one key must outlive the scratch of the rows it cascades to.
@@ -657,6 +696,8 @@ pub const Writer = struct {
                             };
                         }
                         try w.cascadeUpdate(fk.child, row, next);
+                        // Also when the value is the one it had, and its parent the one that goes.
+                        try (if (fk.deferred) w.later else &w.now).add(fk.child.id, n, .{ .child = next[fk.child.cols.len].int });
                     }
                 },
             }

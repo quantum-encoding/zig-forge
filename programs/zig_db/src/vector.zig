@@ -169,10 +169,11 @@ pub const Index = struct {
         };
     }
 
-    /// Insert or replace the vector for `id`.
+    /// Insert or replace the vector for `id`. Every number, and the vector's length, must be
+    /// finite as an f32.
     pub fn add(self: *const Index, txn: *Txn, id: u64, vec: []const f32) Error!void {
         if (vec.len != self.dim) return error.DimensionMismatch;
-        for (vec) |x| if (!std.math.isFinite(x)) return error.InvalidVector;
+        if (!std.math.isFinite(norm(vec))) return error.InvalidVector;
         const a = txn.allocator();
         const buf = try a.alloc(u8, self.encodedLen());
         defer a.free(buf);
@@ -190,7 +191,7 @@ pub const Index = struct {
         }
         try txn.putRaw(key, buf);
         if (!existed) {
-            c.count += 1;
+            c.count +|= 1;
             try self.writeConfig(txn, c);
         }
         if (c.graph) |gc| {
@@ -288,7 +289,7 @@ pub const Index = struct {
     /// more is slower and finds more. The scores of what it finds are exact.
     pub fn searchAnn(self: *const Index, txn: *Txn, query: []const f32, ef: u32, out: []Hit) Error!usize {
         if (query.len != self.dim) return error.DimensionMismatch;
-        for (query) |x| if (!std.math.isFinite(x)) return error.InvalidVector;
+        if (!std.math.isFinite(norm(query))) return error.InvalidVector;
         const gc = (try self.readConfig(txn)).graph orelse return error.NoAnnIndex;
         if (out.len == 0) return 0;
         const a = txn.allocator();
@@ -349,12 +350,12 @@ pub const Index = struct {
     /// many were found. Ties keep the smaller id first.
     pub fn search(self: *const Index, txn: *Txn, query: []const f32, metric: Metric, out: []Hit) Error!usize {
         if (query.len != self.dim) return error.DimensionMismatch;
-        for (query) |x| if (!std.math.isFinite(x)) return error.InvalidVector;
+        const qn = norm(query);
+        if (!std.math.isFinite(qn)) return error.InvalidVector;
         if (out.len == 0) return 0;
         const a = txn.allocator();
         const qbytes = try a.alloc(u8, self.dim);
         defer a.free(qbytes);
-        const qn = norm(query);
         const qq = if (self.kind == .i8) quantise(query, qbytes) else Quantised{ .scale = 0, .qnorm = 0 };
 
         var kb: [key_cap]u8 = undefined;
@@ -384,7 +385,8 @@ pub const Index = struct {
                     break :blk if (vq == 0 or qq.qnorm == 0) 0 else d / (qq.qnorm * vq);
                 },
             };
-            top.offer(id, score);
+            // A file can hold NaNs, which order against nothing.
+            top.offer(id, if (std.math.isNan(score)) -std.math.inf(f32) else score);
         }
         return top.len;
     }
@@ -411,11 +413,12 @@ const Quantised = struct { scale: f32, qnorm: f32 };
 fn quantise(vec: []const f32, out: []u8) Quantised {
     var maxabs: f32 = 0;
     for (vec) |x| maxabs = @max(maxabs, @abs(x));
-    if (maxabs == 0) {
+    const scale = maxabs / 127.0;
+    // Also when dividing the smallest numbers leaves nothing.
+    if (scale == 0) {
         @memset(out[0..vec.len], 0);
         return .{ .scale = 0, .qnorm = 0 };
     }
-    const scale = maxabs / 127.0;
     var sq: i64 = 0;
     for (vec, 0..) |x, i| {
         const q: i8 = @intFromFloat(std.math.clamp(@round(x / scale), -127, 127));

@@ -176,7 +176,8 @@ pub fn cellSizeAt(p: *const Page, off: usize) usize {
     if (kind(p) == .branch) return branch_cell_overhead + klen;
     const flags = p[off + 6];
     const vlen = rd32(p, off + 2);
-    return leaf_cell_overhead + klen + (if (flags & flag_big != 0) big_ptr_size else vlen);
+    // Saturating: `nodeSane` asks before `vlen` is known to be sound.
+    return @as(usize, if (flags & flag_big != 0) big_ptr_size else vlen) +| (leaf_cell_overhead + @as(usize, klen));
 }
 
 pub fn cell(p: *const Page, i: usize) []const u8 {
@@ -257,17 +258,19 @@ pub fn removeCell(p: *Page, i: usize) void {
     }
 }
 
-/// Check that every slot and cell lies inside the page and keys are in bounds, so the
-/// accessors above cannot read outside it. Run on every node read from storage.
+/// Check that every cell lies inside the page and apart from the others, that cells and dead
+/// space add up, and that pointers lead to older or equal pages, so that nothing above can
+/// leave the page and a pointer from storage never names a page being written. Run on every
+/// node read from storage.
 pub fn nodeSane(p: *const Page) bool {
     const k = kind(p);
     if (k != .branch and k != .leaf) return false;
     const n = count(p);
-    const lower = slotOff(n);
-    if (lower > size) return false;
     const up = upper(p);
-    if (up < lower or up > size) return false;
+    if (up < slotOff(n) or up > size) return false;
     if (k == .branch and n == 0) return false;
+    var taken: [size / 64]u64 = @splat(0);
+    var total: usize = frag(p);
     var i: usize = 0;
     while (i < n) : (i += 1) {
         const off = cellOffset(p, i);
@@ -275,12 +278,33 @@ pub fn nodeSane(p: *const Page) bool {
         if (off < up or off + hdr > size) return false;
         const klen = rd16(p, off);
         if (klen > max_key) return false;
-        if (off + cellSizeAt(p, off) > size) return false;
-        if (k == .leaf) {
-            if (p[off + 6] & flag_big != 0) {
-                if (rd32(p, off + 2) > max_value) return false;
-            } else if (cellSizeAt(p, off) > max_cell) return false;
+        const len = cellSizeAt(p, off);
+        if (len > size - off or !claim(&taken, off, len)) return false;
+        total += len;
+        if (k == .branch) {
+            if (!pointerSane(p, childAt(p, i))) return false;
+        } else switch (leafValue(p, i)) {
+            .inline_ => if (len > max_cell) return false,
+            .big => |b| if (b.len > max_value or !pointerSane(p, b.ptr)) return false,
         }
+    }
+    return total == size - up;
+}
+
+fn pointerSane(p: *const Page, to: Ptr) bool {
+    return to.pgno >= 2 and to.pgno < max_pgno and to.txn >= 1 and to.txn <= txnOf(p);
+}
+
+/// Mark `len` bytes from `off`; false if any was marked before.
+fn claim(taken: *[size / 64]u64, off: usize, len: usize) bool {
+    var at = off;
+    const end = off + len;
+    while (at < end) {
+        const n = @min(end - at, 64 - at % 64);
+        const mask = (@as(u64, std.math.maxInt(u64)) >> @intCast(64 - n)) << @intCast(at % 64);
+        if (taken[at / 64] & mask != 0) return false;
+        taken[at / 64] |= mask;
+        at += n;
     }
     return true;
 }
@@ -474,6 +498,127 @@ test "page: slotted insert, remove, compact keep key order and bytes" {
     try std.testing.expectEqual(before, used(&p));
     try std.testing.expectEqualStrings("q", leafValue(&p, 2).inline_);
     try std.testing.expect(nodeSane(&p));
+}
+
+test "page: each rule of a sane node, one at a time" {
+    const ok = std.testing.expect;
+    var buf: [size]u8 = undefined;
+    var empty: Page = @splat(0);
+    initNode(&empty, .leaf, 5, 9);
+    try ok(nodeSane(&empty));
+    var p = empty;
+    setUpper(&p, size + 8);
+    try ok(!nodeSane(&p));
+    initNode(&p, .branch, 5, 9);
+    try ok(!nodeSane(&p)); // a branch leads somewhere
+
+    // A cell may end with the page, even one that is all header.
+    try ok(insertCell(&p, 0, buildBranchCell(&buf, "", .{ .pgno = 2, .txn = 9 })));
+    try ok(nodeSane(&p));
+    const branch = p;
+    for ([_]Ptr{ .{ .pgno = 1, .txn = 9 }, .{ .pgno = max_pgno, .txn = 9 }, .{ .pgno = 2, .txn = 0 }, .{ .pgno = 2, .txn = 10 } }) |to| {
+        p = branch;
+        setChildAt(&p, 0, to);
+        try ok(!nodeSane(&p));
+    }
+    p = branch;
+    setChildAt(&p, 0, .{ .pgno = max_pgno - 1, .txn = 1 });
+    try ok(nodeSane(&p));
+
+    var leaf = empty;
+    const long_key: [max_key]u8 = @splat('k');
+    try ok(insertCell(&leaf, 0, buildLeafCell(&buf, "a", .{ .inline_ = "one" })));
+    try ok(insertCell(&leaf, 1, buildLeafCell(&buf, "b", .{ .inline_ = "two" })));
+    try ok(insertCell(&leaf, 2, buildLeafCell(&buf, &long_key, .{ .inline_ = "three" })));
+    try ok(nodeSane(&leaf));
+    p = leaf;
+    p[4] = @intFromEnum(Kind.overflow);
+    try ok(!nodeSane(&p));
+    p = leaf; // one byte of the key becomes one of the value, and the other way round
+    wr16(&p, cellOffset(&p, 2), max_key + 1);
+    wr32(&p, cellOffset(&p, 2) + 2, 4);
+    try ok(!nodeSane(&p));
+    p = leaf; // two slots, one cell
+    wr16(&p, slotOff(1), cellOffset(&p, 0));
+    try ok(!nodeSane(&p));
+    p = leaf; // a cell outside the cell area
+    const from = cellOffset(&p, 0);
+    std.mem.copyForwards(u8, p[2000..], leaf[from..][0..cellSizeAt(&leaf, from)]);
+    wr16(&p, slotOff(0), 2000);
+    try ok(!nodeSane(&p));
+    p = leaf; // a cell whose header, or whose value, leaves the page
+    wr16(&p, slotOff(0), size - 2);
+    try ok(!nodeSane(&p));
+    wr16(&p, size - 2, 0);
+    try ok(!nodeSane(&p));
+    p = leaf;
+    wr32(&p, from + 2, 4);
+    try ok(!nodeSane(&p));
+    p = leaf; // dead space that is not there
+    setFrag(&p, 1);
+    try ok(!nodeSane(&p));
+    p = leaf; // the cell area reaches into the slots; the sum is right
+    setFrag(&p, upper(&p) - header_size);
+    setUpper(&p, header_size);
+    try ok(!nodeSane(&p));
+
+    // The longest inline value, and one more byte.
+    for ([_]usize{ max_cell, max_cell + 1 }) |len| {
+        p = empty;
+        const at = size - len;
+        setCount(&p, 1);
+        setUpper(&p, @intCast(at));
+        wr16(&p, slotOff(0), @intCast(at));
+        wr16(&p, at, 1);
+        wr32(&p, at + 2, @intCast(len - leaf_cell_overhead - 1));
+        try ok(nodeSane(&p) == (len == max_cell));
+    }
+    // The longest value on pages of its own, and one more byte.
+    for ([_]u32{ max_value, max_value + 1 }) |len| {
+        p = empty;
+        try ok(insertCell(&p, 0, buildLeafCell(&buf, "v", .{ .big = .{ .len = len, .ptr = .{ .pgno = 7, .txn = 3 } } })));
+        try ok(nodeSane(&p) == (len == max_value));
+        if (len != max_value) continue;
+        p = empty;
+        try ok(insertCell(&p, 0, buildLeafCell(&buf, "v", .{ .big = .{ .len = len, .ptr = .{ .pgno = 1, .txn = 3 } } })));
+        try ok(!nodeSane(&p));
+    }
+}
+
+test "page: each rule of a metapage, one at a time" {
+    const m: Meta = .{ .txn = 7, .root = .{ .pgno = 2, .txn = 7 }, .free = Ptr.none, .free_count = 0, .page_count = 3, .entries = 1 };
+    var good: Page = undefined;
+    writeMeta(&good, 1, m);
+    try std.testing.expectEqual(m, readMeta(&good, 1).?);
+    try std.testing.expectEqual(MetaCheck.bad, metaCheck(&good, 0));
+    var p = good;
+    p[200] ^= 1;
+    try std.testing.expectEqual(MetaCheck.bad, metaCheck(&p, 1));
+    p = good;
+    p[32] ^= 1;
+    seal(&p);
+    try std.testing.expectEqual(MetaCheck.no_magic, metaCheck(&p, 1));
+    const Change = struct { at: usize, value: u64, sane: bool = false };
+    for ([_]Change{
+        .{ .at = 16, .value = 0 },
+        .{ .at = 16, .value = max_txn, .sane = true },
+        .{ .at = 16, .value = max_txn + 1 },
+        .{ .at = 40, .value = format_version + 1 | @as(u64, size) << 32 },
+        .{ .at = 40, .value = format_version | @as(u64, 2 * size) << 32 },
+        .{ .at = 88, .value = 1 },
+        .{ .at = 88, .value = 2, .sane = true },
+        .{ .at = 88, .value = max_pgno, .sane = true },
+        .{ .at = 88, .value = max_pgno + 1 },
+    }) |c| {
+        p = good;
+        wr64(&p, c.at, c.value);
+        seal(&p);
+        try std.testing.expectEqual(if (c.sane) MetaCheck.ok else MetaCheck.bad, metaCheck(&p, 1));
+    }
+    p = good;
+    p[4] = @intFromEnum(Kind.leaf);
+    seal(&p);
+    try std.testing.expectEqual(MetaCheck.bad, metaCheck(&p, 1));
 }
 
 test "page: inserts fill to the byte and then refuse" {

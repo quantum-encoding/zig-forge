@@ -115,7 +115,7 @@ pub fn run(gpa: Allocator, seed: u64, transactions: usize, crashes: usize) !Resu
         }
         if (!dev.dead) continue;
         out.crashes += 1;
-        const image = try dev.crashImage(rnd.enumValue(@TypeOf(@as(@typeInfo(@TypeOf(zdb.SimBlockDevice.crashImage)).@"fn".param_types[1].?, .random))));
+        const image = try dev.crashImage(rnd.enumValue(zdb.CrashStyle));
         defer gpa.free(image);
         var after = try zdb.SimBlockDevice.initFromImage(gpa, k, image);
         defer after.deinit();

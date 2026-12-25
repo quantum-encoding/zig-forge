@@ -91,6 +91,17 @@ pub fn build(b: *std.Build) void {
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) proc_run.addPassthruArgs() else if (b.args) |x| proc_run.addArgs(x);
     b.step("proc", "Run the multi-process test (args: seconds seed)").dependOn(&proc_run.step);
 
+    // Altered files with good checksums, and the replay side of tools/sqlite_diff.py.
+    const audit_mod = b.createModule(.{
+        .root_source_file = b.path("src/audit_main.zig"),
+        .target = target,
+        .optimize = if (optimize == Optimize.Debug) Optimize.ReleaseSafe else optimize,
+        .link_libc = if (is_linux) false else null,
+    });
+    audit_mod.addImport("zig_db_options", options_mod);
+    const audit_exe = b.addExecutable(.{ .name = "zig-db-audit", .root_module = audit_mod, .use_llvm = true });
+    b.step("audit", "Install zig-db-audit (hostile files; tools/sqlite_diff.py)").dependOn(&b.addInstallArtifact(audit_exe, .{}).step);
+
     // The test programs as static Linux binaries, to run in a VM or container.
     const linux_step = b.step("linux-tests", "Build zig-db-fuzz and zig-db-proc for x86_64- and aarch64-linux-none");
     for ([_][]const u8{ "x86_64-linux-none", "aarch64-linux-none" }) |triple| {
@@ -131,14 +142,6 @@ pub fn build(b: *std.Build) void {
         run.expectExitCode(1);
         mutants_step.dependOn(&run.step);
     }
-    {
-        // Rare: needs a kill before a sync, then a power loss inside the next open. The unit
-        // test "a commit whose writer was killed before its sync" goes straight for it.
-        const run = b.addRunArtifact(mutant_exe);
-        run.addArgs(&.{ "--mutation", "burn_before_sync", "--multi", "1", "--seed", "701", "--seeds", "200", "--ops", "3000" });
-        run.expectExitCode(1);
-        mutants_step.dependOn(&run.step);
-    }
     // Faults only real files, links and forks can show (0 s: without the random stress).
     const mutant_proc = procExe(b, target, mutant_options);
     for ([_][]const u8{ "ignore_foreign_pins", "trust_stale_lock_file", "skip_fork_check" }) |m| {
@@ -148,9 +151,11 @@ pub fn build(b: *std.Build) void {
         mutants_step.dependOn(&run.step);
     }
 
-    // Faults in the approximate index and in telling a creation cut short from a foreign
+    // Faults in making an adopted commit durable, in the approximate index and in telling a creation cut short from a foreign
     // file, against their unit tests.
     for ([_][2][]const u8{
+        .{ "trust_cached_commit", "crash sweep: every sync" },
+        .{ "burn_before_sync", "killed before its sync" },
         .{ "ann_no_backlinks", "ann: re" },
         .{ "ann_keep_links", "ann: re" },
         .{ "create_over_any_small", "creation:" },
@@ -191,6 +196,11 @@ pub fn build(b: *std.Build) void {
     multi_test.addArgs(if (soak) &.{ "--multi", "1", "--seed", "1000", "--seeds", "2000", "--ops", "5000" } else &.{ "--multi", "1", "--seed", "1000", "--seeds", "60", "--ops", "3000" });
     multi_test.expectExitCode(0);
     test_step.dependOn(&multi_test.step);
+
+    const hostile_test = b.addRunArtifact(audit_exe);
+    hostile_test.addArgs(if (soak) &.{ "hostile", "1000", "2000" } else &.{ "hostile", "1000", "20" });
+    hostile_test.expectExitCode(0);
+    test_step.dependOn(&hostile_test.step);
 
     // Host only: these run.
     if (target.query.isNative()) {

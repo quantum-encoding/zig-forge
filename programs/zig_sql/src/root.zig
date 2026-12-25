@@ -27,6 +27,9 @@ test {
     _ = @import("sql_test.zig");
     _ = @import("golden_test.zig");
     _ = @import("api_test.zig");
+    _ = @import("audit_fuzz.zig");
+    _ = @import("stack_test.zig");
+    _ = @import("audit_test.zig");
     _ = @import("crash_test.zig");
     _ = @import("hostile_test.zig");
 }

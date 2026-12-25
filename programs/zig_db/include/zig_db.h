@@ -68,7 +68,7 @@ enum {
     ZDB_EFORKED = -20    /* handle inherited through fork: open the database again */
 };
 
-/* zdb_open flags */
+/* zdb_open flags; any other bit is ZDB_EINVAL */
 #define ZDB_READ_ONLY 1u
 /* Darwin: commit with fsync instead of F_FULLFSYNC (survives an OS crash, not power loss). */
 #define ZDB_SYNC_FSYNC 2u

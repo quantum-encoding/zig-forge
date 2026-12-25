@@ -38,6 +38,10 @@ Different on purpose:
 - **`PRAGMA table_info`** shows `(expression)` for any default.
 - An **unknown setting name** in PRAGMA does nothing, as in SQLite, and that includes most of
   SQLite's own pragmas.
+- **`changes()`** counts a row once. SQLite also counts one that the same statement had removed
+  before reaching it: by a cascade, or by a REPLACE conflict in a WITHOUT ROWID table. DROP TABLE
+  sets it in SQLite and leaves it alone here. **`total_changes()`**: SQLite also counts what
+  foreign-key actions did in a statement that then failed.
 - **Names**: only `main` as a schema name.
 
 Refused with an error rather than half done: see "Not supported" in the README.
@@ -48,7 +52,8 @@ compares under each part's own affinity; without it, it uses the column's. zig_s
 does the latter, and the differential test asks sqlite3 with that optimisation off.
 
 Where SQL leaves the choice open, results may differ from SQLite's: row order without ORDER
-BY, the row a bare column of an aggregate query comes from (except beside a single min() or
+BY, the order in which an UPDATE OR IGNORE, REPLACE or FAIL visits its rows and so which of them
+win, the row a bare column of an aggregate query comes from (except beside a single min() or
 max()), rows that tie in an ORDER BY with LIMIT, and which of two equal values stands for both
 (1 or 1.0) in UNION, DISTINCT and GROUP BY.
 

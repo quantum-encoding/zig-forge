@@ -119,7 +119,7 @@ pub const Connection = struct {
     pub fn prepare(c: *Connection, sql: []const u8, end: ?*usize) Error!?*Statement {
         c.diag.clear();
         const st = try c.a.create(Statement);
-        st.* = .{ .c = c, .arena = .init(c.a), .budget = .{ .child = c.a, .limit = c.limits.memory }, .bound = .init(c.a), .sql = "" };
+        st.* = .{ .c = c, .arena = .init(c.a), .budget = .{ .child = c.a, .limit = c.limits.memory }, .planned = .init(c.a), .sql = "" };
         errdefer st.deinit();
         const r = parse.parseStatement(st.arena.allocator(), sql, &c.limits, &c.diag) catch |e| return c.explainError(e);
         if (end) |p| p.* = r.end;
@@ -304,10 +304,12 @@ pub const Connection = struct {
 /// it again. It recompiles itself when the schema changed.
 pub const Statement = struct {
     c: *Connection,
-    /// Syntax tree, source text and plan.
+    /// Syntax tree and source text.
     arena: std.heap.ArenaAllocator,
+    planned: std.heap.ArenaAllocator,
     budget: memory.Budget,
-    bound: std.heap.ArenaAllocator,
+    /// The bytes behind each parameter.
+    bound: [][]u8 = &.{},
     sql: []const u8,
     ast: *ast.Statement = undefined,
     plan: plan.Plan = undefined,
@@ -330,9 +332,17 @@ pub const Statement = struct {
     pub fn deinit(st: *Statement) void {
         st.reset();
         if (st.sch) |s| s.release();
-        st.bound.deinit();
+        st.freeBound();
+        st.planned.deinit();
         st.arena.deinit();
         st.c.a.destroy(st);
+    }
+
+    fn freeBound(st: *Statement) void {
+        for (st.bound) |*b| {
+            st.c.a.free(b.*);
+            b.* = &.{};
+        }
     }
 
     fn compile(st: *Statement, stmt: *ast.Statement, r: parse.Result) Error!void {
@@ -340,6 +350,9 @@ pub const Statement = struct {
         st.param_names = r.param_names;
         st.params = try st.arena.allocator().alloc(Value, r.params);
         @memset(st.params, .null);
+        const bound = try st.arena.allocator().alloc([]u8, r.params);
+        @memset(bound, &.{});
+        st.bound = bound;
         const c = st.c;
         if (!needsSchema(stmt)) {
             st.plan = .{ .other = stmt };
@@ -367,8 +380,11 @@ pub const Statement = struct {
         const cur = try store.Cursor.create(c.a);
         defer cur.destroy(c.a);
         var size: Sizes = .{ .tx = tx, .cur = cur };
+        // A plan has memory of its own, given back when the next one takes its place.
+        var arena = std.heap.ArenaAllocator.init(c.a);
+        errdefer arena.deinit();
         var b: bind.Binder = .{
-            .a = st.arena.allocator(),
+            .a = arena.allocator(),
             .sch = sch,
             .limits = &c.limits,
             .diag = &c.diag,
@@ -376,14 +392,17 @@ pub const Statement = struct {
             .sql = st.sql,
         };
         const p = try b.statement(target);
+        const rows = if (st.ast.* == .explain) try explain.rows(b.a, &p) else null;
+        std.mem.swap(std.heap.ArenaAllocator, &arena, &st.planned);
+        arena.deinit();
         const kept = sch.retain();
         if (st.sch) |old| old.release();
         st.sch = kept;
         st.ids = b.next_id;
         st.names = &.{};
         st.plan = p;
-        if (st.ast.* == .explain) {
-            st.plan = .{ .explain = try explain.rows(b.a, &p) };
+        if (rows) |r| {
+            st.plan = .{ .explain = r };
             st.names = &.{ "id", "parent", "detail" };
         } else if (p == .query) st.names = p.query.names;
     }
@@ -402,14 +421,28 @@ pub const Statement = struct {
     pub fn bindValue(st: *Statement, n: usize, v: Value) Error!void {
         if (st.running) return st.c.diag.fail(error.Misuse, "reset the statement before binding", .{});
         if (n < 1 or n > st.params.len) return st.c.diag.fail(error.Misuse, "no parameter {d}", .{n});
-        st.params[n - 1] = if (v == .real) Value.fromReal(v.real) else try v.dupe(st.bound.allocator());
+        const own = &st.bound[n - 1];
+        st.params[n - 1] = switch (v) {
+            .real => |r| Value.fromReal(r),
+            .text => |t| .{ .text = try st.copyParam(own, t) },
+            .blob => |b| .{ .blob = try st.copyParam(own, b) },
+            else => v,
+        };
+    }
+
+    /// Copy the bytes of a parameter; those it had before are given up.
+    fn copyParam(st: *Statement, to: *[]u8, bytes: []const u8) Error![]const u8 {
+        const new = try st.c.a.dupe(u8, bytes);
+        st.c.a.free(to.*);
+        to.* = new;
+        return new;
     }
 
     /// All parameters are NULL again.
     pub fn clearBindings(st: *Statement) void {
         if (st.running) st.reset();
         @memset(st.params, .null);
-        _ = st.bound.reset(.free_all);
+        st.freeBound();
     }
 
     pub fn columnCount(st: *const Statement) usize {
@@ -587,12 +620,28 @@ pub const Statement = struct {
         // Unfinished SELECTs hold this transaction too; they simply go on.
         var w = try dml.Writer.init(&st.env, c.foreign_keys, &c.suspects);
         defer w.deinit();
+        var settled = false;
+        errdefer switch (st.plan) {
+            .insert, .update, .delete => if (!settled) {
+                c.counters.changes = 0;
+            },
+            else => {},
+        };
         body(st, &w) catch |e| {
             // The message must outlive the clean-up.
-            const keep = c.diag;
+            var keep = c.diag;
             defer c.diag = keep;
+            // The rows before the failure stay, if their foreign keys hold: those are due at
+            // the end of the statement, and FAIL does not excuse them.
             if (e == error.Constraint and w.on_error == .fail) {
+                w.finish() catch |late| {
+                    keep = c.diag;
+                    if (!own) exec.closeAll(&st.env);
+                    st.undo(&w, own, mark);
+                    return late;
+                };
                 try st.settle(&w, own, mark);
+                settled = true;
                 return e;
             }
             if (own) {
@@ -614,15 +663,20 @@ pub const Statement = struct {
         w.finish() catch |e| {
             const keep = c.diag;
             defer c.diag = keep;
-            c.dropSchemaIf(w.schema_changed);
-            if (own) c.suspects.clear() else tx.rollbackTo(mark) catch {
-                w.cursor.close();
-                st.reset();
-                c.endTransaction();
-            };
+            st.undo(&w, own, mark);
             return e;
         };
         try st.settle(&w, own, mark);
+    }
+
+    fn undo(st: *Statement, w: *dml.Writer, own: bool, mark: usize) void {
+        const c = st.c;
+        c.dropSchemaIf(w.schema_changed);
+        if (own) c.suspects.clear() else st.env.tx.rollbackTo(mark) catch {
+            w.cursor.close();
+            st.reset();
+            c.endTransaction();
+        };
     }
 
     fn settle(st: *Statement, w: *dml.Writer, own: bool, mark: usize) Error!void {
@@ -685,6 +739,11 @@ pub const Statement = struct {
     fn newObjectId(st: *Statement) Error!u32 {
         const tx = st.env.tx;
         const id = std.math.cast(u32, (try tx.getInt(store.key_next_id)) orelse 1) orelse return error.Limit;
+        // A damaged counter must not put two objects in one place.
+        const cur = try store.Cursor.create(st.env.gpa);
+        defer cur.destroy(st.env.gpa);
+        if (try tx.get(&store.catalogKey(id)) != null or try tx.lastKey(cur, &store.tablePrefix(id)) != null or try tx.lastKey(cur, &store.indexPrefix(id)) != null)
+            return st.c.diag.fail(error.Corrupt, "object {d} exists already", .{id});
         try tx.putInt(store.key_next_id, @as(u64, id) + 1);
         return id;
     }

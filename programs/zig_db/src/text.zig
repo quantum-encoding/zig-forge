@@ -241,6 +241,9 @@ pub const Index = struct {
 
     /// Index `text` as document `doc`, replacing any earlier version of it.
     pub fn add(self: *const Index, txn: *Txn, doc: u64, text: []const u8) Error!void {
+        try txn.checkWrite();
+        // Postings, record and counts change together or not at all.
+        errdefer txn.failed = true;
         _ = try self.remove(txn, doc);
         const a = txn.allocator();
         var arena = std.heap.ArenaAllocator.init(a);
@@ -277,17 +280,19 @@ pub const Index = struct {
         std.mem.writeInt(u32, record.items[4..8], nterms, .little);
         try txn.putRaw(docKey(&kb, self.name(), doc), record.items);
         var s = try self.stats(txn);
-        s.docs += 1;
-        s.tokens += length;
+        s.docs +|= 1;
+        s.tokens +|= length;
         try self.putStats(txn, s);
     }
 
     /// Remove document `doc`; false if it was not indexed.
     pub fn remove(self: *const Index, txn: *Txn, doc: u64) Error!bool {
+        try txn.checkWrite();
         var kb: [key_cap]u8 = undefined;
         const a = txn.allocator();
         const rec = try a.dupe(u8, (try txn.getRaw(docKey(&kb, self.name(), doc))) orelse return false);
         defer a.free(rec);
+        errdefer txn.failed = true;
         if (rec.len < 8) return error.Corrupt;
         const length = std.mem.readInt(u32, rec[0..4], .little);
         const nterms = std.mem.readInt(u32, rec[4..8], .little);
@@ -296,7 +301,7 @@ pub const Index = struct {
         while (k < nterms) : (k += 1) {
             if (i >= rec.len) return error.Corrupt;
             const tl = rec[i];
-            if (i + 1 + tl + 4 > rec.len) return error.Corrupt;
+            if (tl > max_token or i + 1 + tl + 4 > rec.len) return error.Corrupt;
             const term = rec[i + 1 ..][0..tl];
             if (!try txn.deleteRaw(postingKey(&kb, self.name(), term, doc))) return error.Corrupt;
             i += 1 + tl + 4;
@@ -528,4 +533,61 @@ test "text: replace, remove and abort keep postings and stats consistent" {
     var r2 = try d.beginRead();
     defer r2.end();
     try std.testing.expectEqual(@as(usize, 2), try ix.search(&r2, "fox", &hits));
+}
+
+test "text: each rule of the stored records, one at a time" {
+    const T = std.testing;
+    var mem = @import("storage.zig").MemStorage.init(T.allocator);
+    defer mem.deinit();
+    const store = try db.Db.open(T.allocator, mem.storage(), .{});
+    defer store.close();
+    const ix = try Index.init("t");
+    // Document 1 is "ab": length 1, one term, then the term and how often it occurs.
+    const sound = [_]u8{ 1, 0, 0, 0, 1, 0, 0, 0, 2, 'a', 'b', 1, 0, 0, 0 };
+    const long = [_]u8{ 1, 0, 0, 0, 1, 0, 0, 0, max_token } ++ @as([max_token]u8, @splat('t')) ++ .{ 1, 0, 0, 0 };
+    const What = enum { record, posting, counts };
+    const cases = [_]struct { what: What, v: []const u8, sane: bool = false }{
+        .{ .what = .record, .v = &sound, .sane = true },
+        .{ .what = .record, .v = sound[0..0] },
+        .{ .what = .record, .v = sound[0..7] },
+        .{ .what = .record, .v = sound[0..8] },
+        .{ .what = .record, .v = sound[0..9] },
+        .{ .what = .record, .v = sound[0..14] },
+        .{ .what = .record, .v = &([_]u8{ 1, 0, 0, 0, 2 } ++ sound[5..].*) },
+        .{ .what = .record, .v = &([_]u8{ 2, 0, 0, 0 } ++ sound[4..].*) },
+        .{ .what = .record, .v = &(sound[0..10].* ++ .{ 'c', 1, 0, 0, 0 }) },
+        .{ .what = .counts, .v = &([_]u8{1} ++ @as([7]u8, @splat(0)) ++ .{1} ++ @as([7]u8, @splat(0))), .sane = true },
+        .{ .what = .counts, .v = &(@as([8]u8, @splat(0)) ++ .{1} ++ @as([7]u8, @splat(0))) },
+        .{ .what = .counts, .v = &([_]u8{1} ++ @as([15]u8, @splat(0))) },
+        .{ .what = .counts, .v = &([_]u8{1} ++ @as([14]u8, @splat(0))) },
+        .{ .what = .counts, .v = &([_]u8{1} ++ @as([7]u8, @splat(0)) ++ .{1} ++ @as([8]u8, @splat(0))) },
+        .{ .what = .posting, .v = &.{ 1, 0, 0, 0, 1, 0, 0, 0 }, .sane = true },
+        .{ .what = .posting, .v = &.{ 1, 0, 0, 0, 1, 0, 0 } },
+        .{ .what = .posting, .v = &.{ 1, 0, 0, 0, 1, 0, 0, 0, 0 } },
+    };
+    for (cases) |c| {
+        var w = try store.beginWrite();
+        defer w.abort();
+        try ix.add(&w, 1, "ab");
+        var kb: [key_cap]u8 = undefined;
+        try T.expectEqualSlices(u8, &sound, (try w.getRaw(docKey(&kb, "t", 1))).?);
+        try w.putRaw(switch (c.what) {
+            .record => docKey(&kb, "t", 1),
+            .posting => postingKey(&kb, "t", "ab", 1),
+            .counts => prefixKey(&kb, "t", sub_stats),
+        }, c.v);
+        errdefer std.debug.print("{t} {any}\n", .{ c.what, c.v });
+        var hits: [2]Hit = undefined;
+        const got: Error!usize = if (c.what == .posting) ix.search(&w, "ab", &hits) else if (ix.remove(&w, 1)) |there| @intFromBool(there) else |e| e;
+        if (c.sane) try T.expectEqual(@as(usize, 1), try got) else try T.expectError(error.Corrupt, got);
+    }
+    // A document without words, and the longest term there is.
+    var w = try store.beginWrite();
+    defer w.abort();
+    try ix.add(&w, 1, " ");
+    try T.expect(try ix.remove(&w, 1));
+    try ix.add(&w, 1, long[9..][0..max_token]);
+    var kb: [key_cap]u8 = undefined;
+    try T.expectEqualSlices(u8, &long, (try w.getRaw(docKey(&kb, "t", 1))).?);
+    try T.expect(try ix.remove(&w, 1));
 }

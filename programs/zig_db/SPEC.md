@@ -48,6 +48,12 @@ A page is accepted only if its checksum matches AND its `kind`, `pgno` and `txn`
 pointer that led to it expects. Anything else is `error.Corrupt`. The (`pgno`, `txn`) check is what
 rejects a stale page whose write was lost: its checksum is valid, its `txn` is not.
 
+A branch or leaf read from the file must also be sound: every cell inside the page and apart from
+the others, cell sizes plus `frag` equal to 4096 - `upper`, and every pointer in it with a pgno of 2
+or more and a `txn` from 1 up to the page's own. Walks are bounded by the length of the file, a
+writable open refuses a `page_count` above the pages in the file plus those on the freelist, and a
+cursor gives up with `error.Corrupt` when a leaf does not continue the key order.
+
 **Branch and leaf** are slotted pages: a `u16` slot array (cell offsets, in key order) grows up from
 byte 32, cells grow down from 4096 (`upper`), `frag` counts bytes of dead cells.
 
@@ -115,10 +121,12 @@ write could resurrect a page of the crashed attempt that passes every check. The
 at writable open takes id *W* durably before any data page is written; the first real transaction
 is *W+1*.
 
-Before that commit is written, one more `sync` makes the adopted commit itself durable. A writer
-that was killed (with the power still on) before its `sync` returned leaves a commit that reads
-back whole from the operating system's cache; the id-burning commit overwrites the metapage of the
-one before it, the last one the medium certainly has.
+Before that commit is written, the adopted commit itself is made durable: every page it wrote
+(tree, overflow, freelist) and its metapage are written again, unchanged, and synced. Its writer may
+have been killed (with the power still on) before its `sync` returned, or have seen the `sync` fail.
+The commit then reads back whole from the operating system's cache, and after a failed `fsync` Linux
+considers those pages written, so that another `sync` alone would not write them. The id-burning
+commit overwrites the metapage of the commit before, the last one the medium certainly has.
 
 **No valid candidate.** Creating a database writes metapage 0 with `txn` 1, syncs, and only then
 writes page 1 (the id-burning commit above). Metapage 0 of `txn` 1 is the same 4096 bytes in every
@@ -311,7 +319,8 @@ space that format version 1 leaves zero; readers of version 1 ignore them:
 - **A reader dies**: the kernel drops its pin; the next write transaction can reuse the pages.
 - **A writer dies before its commit wrote anything**: the kernel drops `WRITER`; nothing to repair.
 - **A writer dies, or fails, during its commit** (`inflight` set): the published commit *N* is intact,
-  since the attempt wrote only free pages and the other metapage. The next writer writes *N*'s state
+  since the attempt wrote only free pages and the other metapage. The next writer makes *N* durable as
+  in §5 and writes *N*'s state
   as a meta-only commit under an id above every id in the record and in either metapage, syncs, and
   publishes it. The attempt is discarded: `commit` never returned success for it. Readers keep
   reading *N* meanwhile and need no repair.

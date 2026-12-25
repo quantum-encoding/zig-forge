@@ -22,9 +22,10 @@ pub fn getVarint(bytes: []const u8, at: *usize) DecodeError!u64 {
     var v: u64 = 0;
     var shift: u7 = 0;
     while (true) : (shift += 7) {
-        if (at.* >= bytes.len or shift > 63) return error.Corrupt;
+        if (at.* >= bytes.len) return error.Corrupt;
         const b = bytes[at.*];
         at.* += 1;
+        // The tenth byte: one bit is left, and it must be the last.
         if (shift == 63 and b > 1) return error.Corrupt;
         v |= @as(u64, b & 0x7f) << @intCast(shift);
         if (b < 0x80) return v;

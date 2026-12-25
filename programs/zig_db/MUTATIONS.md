@@ -52,7 +52,8 @@ passes both.
 | `trim_pending_pages` | `compact` cuts off pages a snapshot still uses | 1, 399: snapshot reads `Corrupt` | not run |
 | `truncate_after_unlock` | `compact` truncates after giving up the writer lock | 11, 2847: `Corrupt`, another writer's pages were cut off | not run |
 | `truncate_short` | `compact` ends the file one page early | 1, 36: `Corrupt` | not run |
-| `burn_before_sync` | recovery overwrites the older metapage before the commit it adopted is durable | 724, 2857: reopen reports `Corrupt` (caught in 4 of 8 runs of 400 seeds; the unit test "a commit whose writer was killed before its sync" is the reliable guard) | needs a power loss |
+| `burn_before_sync` | recovery overwrites the older metapage before the commit it adopted is durable | rare in the simulation; unit test "a commit whose writer was killed before its sync": reopen reports `Corrupt` | needs a power loss |
+| `trust_cached_commit` | recovery syncs the commit it adopted without writing its pages again | unit test "crash sweep: every sync ..." (`crashsweep.zig`): a sync fails once, the file is opened again in the same boot, the power goes: `NotADatabase` | needs a failing disk |
 | `trust_stale_lock_file` | open trusts a lock file nobody holds | not modelled | red: opened through a hard link |
 | `skip_fork_check` | a forked child may use its parent's handle | not modelled | red |
 | `skip_lock_probe` | open does not test that locks exclude | unit test "a filesystem whose locks exclude nobody is refused" | needs such a filesystem |
@@ -127,3 +128,58 @@ x86_64 Linux; without a fault all of them pass.
 | `create_over_empty_only` | only an empty file counts as an unfinished creation | every torn or short first page; power lost at every write and sync |
 | `create_over_torn_garbage` | a file that begins like the first metapage counts, whatever follows | 4: torn pages of zeros no longer recover, and foreign files are taken |
 | `create_over_long` | so does one that reaches into the second page | foreign files of 1 to 8192 bytes |
+
+## From the audit of 25 December 2026
+
+Chosen by the auditor, not the author. x86_64 Linux, ReleaseSafe. "Added" marks a test written because
+the fault survived.
+
+| Fault in `src/db.zig` | Caught by |
+|---|---|
+| the handle goes on after a commit that failed | added: "a handle whose commit failed takes no more writes" |
+| a transaction that failed half way may commit | "text: an update that fails part way cannot be committed" |
+| abort keeps the free pages it took | added: "aborted transactions give back the free pages they took" |
+| a page copied on write is not freed | "overwrite workload reuses freed pages" |
+| deleting a long value keeps its pages | "compact: the file shrinks to what it holds" |
+| pages freed by a commit are reusable in it | "compact: an open snapshot keeps its pages" |
+| the pages of the previous free list are forgotten | "overwrite workload reuses freed pages" |
+| dirty pages are written without a checksum | "real file survives close and reopen" |
+| underfull pages are never merged | "compact: the file shrinks to what it holds" |
+| merged branches lose the key between them | "compact: the file shrinks to what it holds" |
+| merging forgets the room that key takes | added: "branches with separators as long as keys" |
+| a root with one child stays | added: "a tree that lost its entries is one leaf again" |
+| delete does not count | "thousands of keys split and merge" |
+| a run of free pages may have a gap | "overwrite workload reuses freed pages" |
+| an unfinished commit is not noticed | "simulated processes share a file" |
+| pages of the snapshot before the oldest are reused | "a reader holds its pages" |
+| a forked child may finish its parent's commit | `zig-db-proc`, "fork" |
+| freed pages count as older than they are | `zig-db-fuzz --multi 1`, seed 1 |
+| the free list is not checked for a page named twice | added: "a free list that names a page twice" |
+| a takeover ignores the id in the other metapage | nothing: see below |
+| a takeover ignores the id of the commit cut short | nothing: see below |
+
+The last two change no result in 300 seeds of the multi-process fuzzer. A takeover writes no data pages, so
+nothing on the disk can name the id it skipped; the code is a second line of defence.
+
+### Guards, one clause at a time
+
+Every `if (...) return` or `break` in `page`, `db`, `share`, `compact`, `ann`, `text`, `vector` and `locks`
+that ends in an error or a refusal: each clause removed in turn, each `>` moved by one. 176 in all, against the unit tests.
+
+- 76 red at once.
+- 68 red after tests were added that break one rule at a time: "page: each rule of ...", "recovery: a commit
+  that breaks one rule ...", "a damaged page of an older commit ...", "transaction ids end ...", "text:", "vector:"
+  and "ann: each rule of the stored records ...".
+- 32 stay green in the unit tests:
+
+| How many | What | Why |
+|---|---|---|
+| 2 | the fork check, the check of a stale lock file | need real processes: `skip_fork_check` and `trust_stale_lock_file` above are red in `zig-db-proc` |
+| 3 | filesystem questions the kernel does not answer | need another kernel |
+| 6 | a page number past the largest | every pointer was compared with the page count before |
+| 2 | the file grows past the largest page number | needs 2^50 pages |
+| 6 | a cell that does not fit after a split or merge | the split counted the bytes |
+| 3 | a free page out of range at commit | loading the list refused it |
+| 1 | the root outside the file when a commit is adopted | reading that page fails its checksum |
+| 3 | `delete` finds no key, a graph node is gone, a commit just checked fails when written again | the caller looked a moment before |
+| 6 | limits on loops, memory and ids moved by one | nothing sound comes that near |

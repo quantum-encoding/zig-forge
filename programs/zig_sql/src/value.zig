@@ -119,7 +119,7 @@ pub const Affinity = enum(u8) {
     real,
 
     pub fn isNumeric(a: Affinity) bool {
-        return @backingInt(a) >= @backingInt(Affinity.numeric);
+        return @intFromEnum(a) >= @intFromEnum(Affinity.numeric);
     }
 
     /// The affinity of a declared column type (datatype3.html, 3.1).

@@ -71,6 +71,7 @@ export fn zdb_open(path: ?[*:0]const u8, flags: u32, out: ?*?*Db) c_int {
     const o = out orelse return E_INVAL;
     o.* = null;
     const p = path orelse return E_INVAL;
+    if (flags & ~@as(u32, 1 | 2 | 4 | 8) != 0) return E_INVAL;
     const opts: zdb.Options = .{
         .read_only = flags & 1 != 0,
         .sync = if (flags & 2 != 0) .fsync else .full,

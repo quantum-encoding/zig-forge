@@ -7,7 +7,7 @@ approximate) and a BM25 full-text index, with a Zig module API and a C ABI.
 It runs on macOS, iOS, Linux and Zigix (static, no libc on Linux). `std` is the only
 dependency. The file format, commit protocol and guarantees are in [SPEC.md](SPEC.md); the
 choices behind them in [DECISIONS.md](DECISIONS.md); the fault-injection evidence in
-[MUTATIONS.md](MUTATIONS.md).
+[MUTATIONS.md](MUTATIONS.md); what an audit found and did not look at in [AUDIT.md](AUDIT.md).
 
 ## Guarantees
 
@@ -161,8 +161,8 @@ i7-11800H, Linux, ext4 on NVMe, load average about 2, ReleaseFast, Zig 0.17.0.
 Sharing the file costs about a microsecond per transaction, for the locks; `.exclusive` avoids
 nearly all of it. Gets and scans have medians 6% and 8% lower, inside the spread of the runs. On macOS
 (heavily loaded machine, five pairs) a shared read transaction took 3.6 us against 0.54, and a
-commit with plain `fsync` 0.124 ms against 0.107 at the median. A writable open does one more
-`fsync` than before.
+commit with plain `fsync` 0.124 ms against 0.107 at the median. A writable open does two
+`fsync`s and writes the pages of the last commit once more.
 
 ### Version 0.1.0 on macOS
 
@@ -183,14 +183,14 @@ Apple M5 Max, macOS 27.2, ReleaseFast, Zig 0.17.0, on a shared machine (load ave
 | BM25, 20k docs x 60 words, 3-term query | p50 0.40 ms, p99 7.3 ms |
 
 The crash-recovery soak (`zig build fuzz -- --seed 100000 --seeds 300 --ops 50000`):
-15M operations, 1.16M commits, 143k power losses, 43k bit flips; 0 data loss, 0
-undetected corruption.
+15M operations, 1.17M commits, 145k power losses, 44k bit flips; 0 data loss, 0
+undetected corruption (x86_64 Linux, 25 December 2026).
 
 ## Build
 
 ```sh
 zig build                       # libzig_db.a + include/zig_db.h
-zig build test                  # unit, anchor, threads, processes, C consumer, 500k fuzz operations
+zig build test                  # unit, anchor, crash sweep, hostile files, threads, processes, C consumer, 500k fuzz operations
 zig build test -Dsoak=true      # the 20M-operation soak
 zig build fuzz -- --seed 7 --seeds 1 --ops 20000   # reproduce a seed
 zig build proc -- 60 1          # real processes, real kills, for 60 s with seed 1

@@ -21,6 +21,7 @@ pub const Storage = storage.Storage;
 pub const Locks = @import("locks.zig").Locks;
 pub const MemStorage = storage.MemStorage;
 pub const SimBlockDevice = @import("sim.zig").SimBlockDevice;
+pub const CrashStyle = @import("sim.zig").CrashStyle;
 pub const FileStorage = @import("file.zig").FileStorage;
 pub const SyncMode = @import("file.zig").SyncMode;
 pub const unlink = @import("file.zig").unlink;
@@ -43,6 +44,9 @@ test {
     _ = @import("db.zig");
     _ = @import("db_test.zig");
     _ = @import("creation_test.zig");
+    _ = @import("verify.zig");
+    _ = @import("crashsweep.zig");
+    _ = @import("hostile_test.zig");
     _ = @import("fuzz_db.zig");
     _ = @import("fuzz_multi.zig");
     _ = @import("vector.zig");

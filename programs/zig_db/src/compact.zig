@@ -147,7 +147,7 @@ fn round(t: *Txn, kind: Mover.Kind, max_pages: u32) Error!u64 {
         .low = &low,
         .kind = kind,
         .cut = cut,
-        .nodes_left = t.page_count,
+        .nodes_left = @min(t.page_count, try db.filePages()),
         .max_pages = max_pages,
         .scratch = scratch,
     };

@@ -9,6 +9,9 @@ One line each: the question, the choice, why.
   transaction wrote; a torn or missing one sends recovery to the other meta (SPEC §4, §5).
 - **Stale pages from a crashed attempt with the same txn id?** Every writable open burns one txn id
   with a meta-only commit (two `fsync`s per open, the first for the adopted commit, none per commit).
+- **Adopted commit: sync it, or write it again?** Write its own pages again, then sync. After a failed
+  `fsync` Linux keeps the pages readable and marks them clean, so a later `fsync` reports success for
+  data the medium never got. The cost is that of the last transaction, once per writable open.
 - **File size on Linux without `fstat`?** `lseek(SEEK_END)`. Zig's `std.os.linux` has no kernel
   `struct stat` any more, hand-rolling one is anti-pattern 7, and the brief allows `lseek`.
 - **Named sub-databases?** No: a one-byte key prefix per namespace (user, vector, text) in one

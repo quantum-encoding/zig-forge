@@ -17,7 +17,7 @@ pub fn build(b: *std.Build) void {
     const slt = program(b, "zig-sql-slt", "src/slt.zig", target, Optimize.ReleaseFast, fast);
     b.step("slt-tool", "Install zig-sql-slt, the sqllogictest runner").dependOn(&b.addInstallArtifact(slt, .{}).step);
     const slt_run = b.addRunArtifact(slt);
-    slt_run.addPassthruArgs();
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) slt_run.addPassthruArgs() else if (b.args) |a| slt_run.addArgs(a);
     b.step("slt", "Run sqllogictest scripts (args: files)").dependOn(&slt_run.step);
 
     const test_options = b.addOptions();
@@ -34,6 +34,13 @@ pub fn build(b: *std.Build) void {
     for (scripts) |s| checked.addFileArg(b.path(b.fmt("src/testdata/slt/{s}.test", .{s})));
     checked.expectStdErrEqual("TOTAL scripts 8 clean 8 passed 1372 failed 0 skipped 3\n");
     test_step.dependOn(&checked.step);
+
+    // The shell finds the ends of statements itself. sqlite3 3.55.0 prints the same.
+    const typed = b.addRunArtifact(shell);
+    typed.setStdIn(.{ .bytes = @embedFile("src/testdata/shell.sql") });
+    typed.expectStdOutEqual("1\n3\n3\n5\n6\n8|a--b;|1\n");
+    typed.expectExitCode(1);
+    test_step.dependOn(&typed.step);
 
     // The core must compile without an operating system.
     const bare_step = b.step("freestanding", "Compile the core for x86_64- and aarch64-freestanding");

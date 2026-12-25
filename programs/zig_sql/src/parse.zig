@@ -304,7 +304,7 @@ const Parser = struct {
             const at = p.name_at;
             const cols = if (p.cur.kind == .lparen) try p.nameList() else null;
             try p.expectWord("as");
-            return .{ .create_view = try p.create(ast.CreateView{ .name = n, .name_at = at, .if_not_exists = ine, .columns = cols, .select = try p.select() }) };
+            return .{ .create_view = try p.create(ast.CreateView{ .name = n, .name_at = at, .if_not_exists = ine, .columns = cols, .select = try p.selectWith() }) };
         }
         return p.unexpected();
     }
@@ -347,7 +347,7 @@ const Parser = struct {
     }
 
     fn conflictAction(p: *Parser) Error!ast.Conflict {
-        inline for (@typeInfo(ast.Conflict).@"enum".field_names) |f| if (p.acceptWord(f)) return @field(ast.Conflict, f);
+        for (std.enums.values(ast.Conflict)) |c| if (p.acceptWord(@tagName(c))) return c;
         return p.unexpected();
     }
 
@@ -356,7 +356,7 @@ const Parser = struct {
         t.name = try p.objectName();
         t.name_at = p.name_at;
         if (p.acceptWord("as")) {
-            t.as_select = try p.select();
+            t.as_select = try p.selectWith();
             return t;
         }
         try p.expect(.lparen);

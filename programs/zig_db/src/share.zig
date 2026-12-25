@@ -156,10 +156,20 @@ pub const Share = struct {
 
     // ---- the record -----------------------------------------------------------------------
 
+    fn half(slot: *const [Record.size]u8) bool {
+        return Record.decode(slot) == null and !std.mem.allEqual(u8, slot, 0);
+    }
+
     /// The newest valid record whatever its nonce; null when neither slot is valid.
-    fn readAny(l: Locks) Error!?Record {
+    pub fn readAny(l: Locks) Error!?Record {
         var b: [locks_mod.state_size]u8 = undefined;
-        try l.read(&b);
+        var tries: u32 = 0;
+        // A slot caught half written may be the newest: taking the other would miss commits.
+        // One that stays that way belongs to a writer that died.
+        while (true) : (tries += 1) {
+            try l.read(&b);
+            if (tries == 3 or !(half(b[0..Record.size]) or half(b[Record.size..][0..Record.size]))) break;
+        }
         const r0 = Record.decode(b[0..Record.size]);
         const r1 = Record.decode(b[Record.size..][0..Record.size]);
         const a = r0 orelse return r1;

@@ -69,3 +69,41 @@ only tests were added in between.
 | `limit-nodes`: view expansion is not bounded | `src/bind.zig` | red | hostile: limits hold |
 | `rowid-bound`: a real rowid bound is rounded the wrong way | `src/exec.zig` | red | golden: queries |
 | `hash-chain`: a hash join finds only the first of several equal rows | `src/exec.zig` | red | golden: queries |
+
+## From the audit of 25 December 2026
+
+Chosen by the auditor, not the author. All 64 of `tools/mutate.py` were run again after the last change to
+the engine: all red. Of these 24, `replace-late`, `cascade-depth`, `undo-limit`, `cut-mark`, `codec-nan` and
+`offset-neg` survived at first and have tests since.
+
+| mutation | file | result | tests red |
+|---|---|---|---|
+| `chain-rollback`: a failed statement's undo marks are dropped under a savepoint | `src/conn.zig` | red | audit: cascades and the undo log stop at their limits; golden: foreign keys; golden: transactions and savepoints |
+| `own-suspects`: violations of an autocommitted statement with deferred keys pass | `src/conn.zig` | red | golden: foreign keys |
+| `cookie`: other connections are not told that the catalog changed | `src/conn.zig` | red | a table, rows, a query; api: a SELECT in progress and changes on the same connection; api: a prepared statement survives schema changes; api: column names are known before the first step and 37 more |
+| `upsert-target`: the key an upsert names does not decide first | `src/dml.zig` | red | audit: the key an upsert names decides first; golden: constraints, conflicts, upsert |
+| `replace-late`: REPLACE deletes before ABORT rules are checked | `src/dml.zig` | red | audit: a row that IGNORE refuses has not replaced another |
+| `null-clash`: rows with a NULL in a unique key clash | `src/dml.zig` | red | audit: a finished statement does nothing until it is reset; golden: constraints, conflicts, upsert; golden: generated statements; planner: the access path each condition gets |
+| `child-affinity`: children are compared without the parent's affinity | `src/dml.zig` | red | audit: children whose column has another type than the parent's |
+| `child-index`: an index of another affinity finds the children | `src/dml.zig` | red | audit: children whose column has another type than the parent's |
+| `child-index-coll`: an index of another collation finds the children | `src/dml.zig` | red | audit: children whose column has another type than the parent's |
+| `cascade-check`: a cascaded update is not looked at again | `src/dml.zig` | red | audit: SET DEFAULT to the parent that goes; RESTRICT before CASCADE |
+| `fk-order`: actions run in the order of definition | `src/dml.zig` | red | audit: SET DEFAULT to the parent that goes; RESTRICT before CASCADE |
+| `restrict-late`: RESTRICT waits like NO ACTION | `src/dml.zig` | red | audit: SET DEFAULT to the parent that goes; RESTRICT before CASCADE |
+| `cascade-depth`: cascades nest without bound | `src/dml.zig` | red | audit: cascades and the undo log stop at their limits |
+| `cut-mark`: an index's first cut key is not marked by UPDATE | `src/dml.zig` | red | audit: an UPDATE makes an index's first long key |
+| `cut-mark-insert`: nor by INSERT | `src/dml.zig` | red | api: keys too long for the store are cut and still right; audit: integrity_check reports a lost long-key mark |
+| `undo-limit`: the undo log is not bounded | `src/store.zig` | red | audit: cascades and the undo log stop at their limits |
+| `undo-absent`: undo leaves keys that were not there before | `src/store.zig` | red | audit: OR FAIL keeps rows only if their foreign keys hold; golden: generated statements; golden: transactions and savepoints; hostile: running out of memory anywhere leaks nothing and keeps the database whole |
+| `busy-as-io`: a busy writer is reported as an I/O error | `src/store.zig` | red | api: two connections: snapshots, busy writers, schema news |
+| `div-zero`: division by zero gives zero | `src/eval.zig` | red | golden: generated statements; golden: values, operators, functions |
+| `codec-nan`: a stored NaN is accepted | `src/codec.zig` | red | audit: a stored NaN is damage |
+| `offset-neg`: a negative OFFSET counts | `src/exec.zig` | red | audit: a negative OFFSET skips nothing |
+| `id-reuse`: an object id in use may be given out again | `src/conn.zig` | red | audit: a damaged object counter does not mix two tables |
+| `parse-depth`: nesting of parentheses is not bounded | `src/parse.zig` | red | nesting and height are bounded |
+| `expr-height`: height of an expression is not bounded | `src/parse.zig` | red | nesting and height are bounded |
+
+Besides these, 44 guards (`if` that ends in an error or a refusal, in `codec`, `dml`, `schema`, `conn`, `store`,
+`check` and `exec`) had each clause removed and each limit moved by one: 26 were red at once and 13 after
+tests were added. Three were redundant and are gone. Two change nothing: skipping an index
+lookup for an empty list only saves work, and no valid index entry is exactly 13 bytes long.

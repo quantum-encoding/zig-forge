@@ -37,7 +37,10 @@ pub fn database(env: *ev.Env) Error![]const []const u8 {
             rows += 1;
             w.tmp.reset();
             const id = codec.readOrderedInt(kv.key[5..13]);
-            const row = (w.readRow(t, id, w.tmp.allocator()) catch null) orelse {
+            const row = (w.readRow(t, id, w.tmp.allocator()) catch |err| switch (err) {
+                error.Corrupt => null,
+                else => return err,
+            }) orelse {
                 try note(env, &out, "row {d} of table {s} cannot be read", .{ id, t.name });
                 continue;
             };
@@ -45,7 +48,9 @@ pub fn database(env: *ev.Env) Error![]const []const u8 {
                 try note(env, &out, "NULL value in {s}.{s}", .{ t.name, col.name });
             for (t.indexes) |ix| {
                 var buf: [zdb.max_key]u8 = undefined;
-                if (try env.tx.get(try w.entryKey(&buf, ix, row)) == null)
+                const key = try w.entryKey(&buf, ix, row);
+                if (w.cut and !ix.long_keys) try note(env, &out, "index {s} lacks the mark for long keys", .{ix.name});
+                if (try env.tx.get(key) == null)
                     try note(env, &out, "row {d} missing from index {s}", .{ id, ix.name });
                 if (ix.unique and try w.hasDuplicate(ix, row)) try note(env, &out, "non-unique entry in index {s}", .{ix.name});
             }

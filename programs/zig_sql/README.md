@@ -10,7 +10,7 @@ file layout is in [SPEC.md](SPEC.md). `std` and the in-tree [zig_db](../zig_db) 
 dependencies. The core does no I/O of its own: storage, memory and the random seed come from the
 caller, and it compiles for freestanding targets.
 
-Unaudited: it is not in the forge's table of promoted libraries.
+Audited on 2026-12-25: [AUDIT.md](AUDIT.md) says what was checked, and what was not.
 
 ## Use
 
@@ -66,7 +66,8 @@ zig-out/bin/zig-sql -header -mode column app.db "SELECT * FROM note"
 ## Not supported
 
 Each of these is an error, never silently wrong: triggers; TEMP objects; ALTER TABLE; ATTACH; RIGHT
-and FULL JOIN; WITH RECURSIVE, and WITH before INSERT, UPDATE or DELETE; window functions; row
+and FULL JOIN; WITH RECURSIVE, and WITH before INSERT, UPDATE or DELETE (INSERT INTO t WITH ...
+SELECT works); window functions; row
 values; RETURNING; UPDATE ... FROM; ORDER BY and LIMIT on UPDATE and DELETE; partial and expression
 indexes; generated columns; STRICT and virtual tables; table-valued functions; date and time, JSON,
 math and printf functions; CURRENT_TIME and its kin; ORDER BY inside an aggregate; an aggregate over
@@ -85,8 +86,10 @@ C API.
 | columns, tables in a join | 2000, 64 |
 | text or blob | 64 MiB |
 | memory per statement | 1 GiB |
+| foreign key actions, one setting off the next | 64 |
 
-Sorting, grouping and hash joins work in memory; over the limit the statement fails.
+The deepest statement needs a stack of 2 MiB (8 in a Debug build); with less, lower `parse_depth`,
+`expr_height` and `select_depth`. Sorting, grouping and hash joins work in memory; over the limit the statement fails.
 `c.interrupt.store(true, .monotonic)` from any thread stops a running statement.
 
 The planner reads a table by rowid, by the leading columns of one index, or through a hash table
@@ -104,7 +107,11 @@ without its table. FROM subqueries and views are computed in full before they ar
 | new generated statements against sqlite3 | `tools/diff.py` | seeds 310000 to 310999: 95,406 the same, 14 the same but for which of two equal values is shown, 0 different |
 | power loss on a simulated disk that tears and reorders writes | `zig build test` | every reopened database is a committed state and passes integrity_check |
 | random statements, tampered catalogs, rows and indexes, memory running out at every allocation | `zig build test` | no crash, no leak, no damage |
-| 40 deliberate faults | `tools/mutate.py`, [MUTATIONS.md](MUTATIONS.md) | all caught; five only after tests were added for them |
+| constraints, foreign keys, upserts, savepoints, views and odd values against sqlite3 3.55.0, every table compared after every change | `tools/fuzz2.py` | 700 scripts (100 seeds from each of 5000, 100700, 105000, 205000, 305000, 600000, 700000): 199,300 statements the same, 1 the same but for order, 0 different |
+| every pair of parent and child column types, with and without an index | `zig build test` | the parent finds each child it accepted |
+| five processes writing one file, killed 1,127 times, and one reading | `tools/processes.py` | every committed move there once, every sum right |
+| the deepest statements the limits allow | `zig build test` | they fit in a stack of 8 MiB in Debug, 2 MiB optimised |
+| 64 deliberate faults, and 44 guards switched off clause by clause | `tools/mutate.py`, [MUTATIONS.md](MUTATIONS.md) | all caught or shown to change nothing; 24 only after tests were added for them |
 
 sqllogictest runs as the engine it calls `sqlite`. The 28 failures of the corpus are in four scripts of
 `evidence/`: `slt_lang_createtrigger` (20) and `slt_lang_droptrigger` (3), which need triggers;
@@ -116,9 +123,11 @@ zig build test                  # all of the above but the corpus, diff.py and m
 zig build test -Dsoak=true -Doptimize=ReleaseSafe -Dseed=1000   # long crash and fuzz loops
 zig build slt-tool && tools/slt.sh zig-out/bin/zig-sql-slt path/to/sqllogictest/test results 4
 python3 -I tools/diff.py --zig zig-out/bin/zig-sql --seed 1 --scripts 200
+python3 -I tools/fuzz2.py --help
+python3 -I tools/processes.py zig-out/bin/zig-sql 30
 python3 -I tools/mutate.py path/to/zig
 ```
 
-Built and run on x86_64 Linux with the forge's Zig 0.17.0. Not run on macOS or Zigix; the core
-compiles for x86_64 and aarch64 without an operating system. No performance measurements have
-been made.
+Built and run on x86_64 Linux with the forge's Zig 0.17.0. The unit tests also pass with Zig 0.16.0,
+and on an arm64 Mac. Not run on Zigix; the core compiles for x86_64 and aarch64 without an operating
+system. No performance measurements have been made.

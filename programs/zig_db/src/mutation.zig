@@ -52,6 +52,8 @@ pub const Mutation = enum {
     truncate_short,
     /// Recovery overwrites the older metapage before the commit it adopted is durable.
     burn_before_sync,
+    /// Recovery only syncs the commit it adopted, as if the cache still owed it to the medium.
+    trust_cached_commit,
     /// Any file of up to two pages without a valid metapage is made a new database.
     create_over_any_small,
     /// Only an empty file is: a creation cut short stays unusable.

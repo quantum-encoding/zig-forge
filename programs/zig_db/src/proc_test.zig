@@ -9,6 +9,7 @@ const locks = @import("locks.zig");
 const share = @import("share.zig");
 const clock = @import("clock.zig");
 const mutation = @import("mutation.zig");
+const verify = @import("verify.zig");
 
 const Db = zdb.Db;
 const raw_linux = builtin.os.tag == .linux and !builtin.link_libc;
@@ -718,22 +719,41 @@ fn shrinking() !void {
     if (try readGeneration(&t) != 5) return error.WrongData;
 }
 
+/// Holds a snapshot at all times, and moves on to the newest when told to.
 fn overlappingReader(path: []const u8) !void {
     const db = try Db.openPath(alloc, path, opts);
-    // Always at least one snapshot open, none of them for long.
     var a = try db.beginRead();
-    board.flag.store(1, .seq_cst);
-    while (board.flag.load(.seq_cst) < 2) {
-        clock.sleepNs(3_000_000);
+    var step: u64 = 1;
+    board.acked.store(step, .seq_cst);
+    while (true) {
+        const want = board.flag.load(.seq_cst);
+        if (want == handoff_done) break;
+        if (want <= step) {
+            clock.sleepNs(20_000);
+            continue;
+        }
         const b = try db.beginRead();
         a.end();
         a = b;
+        step = want;
+        board.acked.store(step, .seq_cst);
     }
     a.end();
     db.close();
 }
 
-/// Writers taking turns under readers that always overlap still reuse pages.
+const handoff_done = std.math.maxInt(u64);
+
+fn waitAcked(v: u64) !void {
+    const t0 = clock.nowNs();
+    while (board.acked.load(.seq_cst) < v) {
+        if (clock.nowNs() - t0 > 20 * std.time.ns_per_s) return error.ChildNeverReady;
+        clock.sleepNs(20_000);
+    }
+}
+
+/// Writers taking turns under readers that always overlap still reuse pages. The reader
+/// moves on after every fifth commit, never by the clock, so the file has one right size.
 fn handoffReuse() !void {
     board.* = .{};
     const p = try Path.make("handoff");
@@ -744,19 +764,34 @@ fn handoffReuse() !void {
     defer b.close();
     const kid = try spawn(overlappingReader, .{p.get()});
     errdefer kill9(kid);
-    try waitFlag(1);
-    var mid: u64 = 0;
+    try waitAcked(1);
+    var settled: u64 = 0;
     for (0..600) |i| {
         try commitGenerations(if (i % 2 == 0) a else b, 1);
-        // Slow enough for the reader to move on every few commits.
-        clock.sleepNs(500_000);
-        if (i == 300) mid = @max(a.meta.page_count, b.meta.page_count);
+        if (i % 5 == 4) {
+            const step = 2 + i / 5;
+            board.flag.store(step, .seq_cst);
+            try waitAcked(step);
+        }
+        if (i == 100) settled = @max(a.meta.page_count, b.meta.page_count);
     }
-    board.flag.store(2, .seq_cst);
+    board.flag.store(handoff_done, .seq_cst);
     if (wait(kid) != 0) return error.ReaderFailed;
     const end = @max(a.meta.page_count, b.meta.page_count);
-    print("  {d} pages after 300 hand-offs, {d} after 600\n", .{ mid, end });
-    if (end > mid + mid / 2) return error.FileKeepsGrowing;
+    const r = try wholeFile(p.get());
+    print("  {d} pages after 100 hand-offs, {d} after 600, {d} of them free\n", .{ settled, end, r.free });
+    if (end > settled) return error.FileKeepsGrowing;
+}
+
+/// Every page of the file on disk is in use or free, once (verify.zig).
+fn wholeFile(path: []const u8) !verify.Report {
+    const fd = try file.openFd(path, .{});
+    defer file.closeFd(fd);
+    var fs: file.FileStorage = .{ .fd = fd, .sync_mode = .fsync };
+    const image = try alloc.alloc(u8, @intCast(try fs.storage().size()));
+    defer alloc.free(image);
+    try fs.storage().read(image, 0);
+    return verify.check(alloc, image);
 }
 
 pub fn main(init: std.process.Init) !u8 {

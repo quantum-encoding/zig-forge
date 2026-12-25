@@ -809,7 +809,7 @@ const LoopRun = struct {
             },
             .index => |*ix| while (true) {
                 const e = (try s.entry(ix.reverse)) orelse {
-                    if (ix.in == null or s.at >= s.keys.len) return false;
+                    if (s.at >= s.keys.len) return false; // none without IN
                     try s.nextKey();
                     continue;
                 };

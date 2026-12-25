@@ -244,9 +244,12 @@ fn readLine(r: *std.Io.Reader, out: *std.ArrayList(u8), a: Allocator) !bool {
 const Complete = struct {
     state: enum { code, line_comment, block_comment, quoted } = .code,
     quote: u8 = 0,
+    /// The character before, 0 if it was part of a comment mark: each belongs to one mark only.
     prev: u8 = 0,
-    /// Nothing but blanks since the last semicolon.
+    /// Nothing but blanks and comments since the last semicolon.
     ended: bool = false,
+    /// `ended` before a character that may begin a comment.
+    ended_before: bool = false,
 
     /// Whether the text so far ends with a complete statement.
     fn feed(c: *Complete, text: []const u8) bool {
@@ -256,14 +259,15 @@ const Complete = struct {
 
     /// True when `ch` is a semicolon that ends a statement.
     fn one(c: *Complete, ch: u8) bool {
-        defer c.prev = ch;
+        const prev = c.prev;
+        c.prev = ch;
         switch (c.state) {
             .line_comment => if (ch == '\n') {
                 c.state = .code;
             },
-            .block_comment => if (ch == '/' and c.prev == '*') {
+            .block_comment => if (ch == '/' and prev == '*') {
                 c.state = .code;
-                return false;
+                c.prev = 0;
             },
             .quoted => if (ch == c.quote) {
                 c.state = .code;
@@ -278,17 +282,25 @@ const Complete = struct {
                     c.ended = true;
                     return true;
                 },
-                '-' => if (c.prev == '-') {
+                '-' => if (prev == '-') {
                     c.state = .line_comment;
+                    c.ended = c.ended_before;
                 } else {
+                    c.ended_before = c.ended;
                     c.ended = false;
                 },
-                '*' => if (c.prev == '/') {
+                '*' => if (prev == '/') {
                     c.state = .block_comment;
+                    c.prev = 0;
+                    c.ended = c.ended_before;
                 } else {
                     c.ended = false;
                 },
                 ' ', '\t', '\r', '\n' => {},
+                '/' => {
+                    c.ended_before = c.ended;
+                    c.ended = false;
+                },
                 else => c.ended = false,
             },
         }

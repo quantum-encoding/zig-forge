@@ -432,7 +432,8 @@ pub const Graph = struct {
                 try g.relink(nb, layer, ids.items);
             }
         };
-        if (g.cfg.entry.?.id == id) try g.replaceEntry(n);
+        const entry = g.cfg.entry orelse return error.Corrupt;
+        if (entry.id == id) try g.replaceEntry(n);
         n.dirty = false;
         var kb: vector.KeyBuf = undefined;
         if (!try g.txn.deleteRaw(vector.nodeKey(&kb, g.ix.name(), id))) return error.Corrupt;

@@ -520,7 +520,7 @@ pub const Db = struct {
         m.txn += 1;
         db.meta_slot = found.slot;
         // Published by a read-only first process, it may never have been synced.
-        try db.syncAdopted();
+        try db.syncAdopted(found.meta, found.slot);
         if (mutation.is(.no_takeover_burn)) {
             db.meta = found.meta;
         } else db.writeMetaAndSync(m) catch |e| {
@@ -553,6 +553,7 @@ pub const Db = struct {
         for (metas, 0..) |maybe, slot| {
             const m = maybe orelse continue;
             if (m.txn != txn) continue;
+            if (!m.root.isNone() and !ptrInBounds(m, m.root, 1)) return error.Corrupt;
             return .{ .meta = m, .slot = slot, .other_txn = if (metas[1 - slot]) |o| o.txn else 0 };
         }
         return error.Corrupt;
@@ -638,7 +639,7 @@ pub const Db = struct {
         if (metas[0] == null or (metas[1] != null and metas[1].?.txn > metas[0].?.txn)) order = .{ 1, 0 };
         for (order, 0..) |slot, rank| {
             const m = metas[slot] orelse continue;
-            if (try db.validateCommit(m)) {
+            if (try db.walkCommit(m, .check)) {
                 if (rank > 0) {
                     db.recovery.fell_back = true;
                     db.recovery.reason = .tree_invalid;
@@ -689,15 +690,29 @@ pub const Db = struct {
         var m = db.meta;
         if (m.txn >= page.max_txn - 2) return error.Corrupt;
         m.txn += 1;
-        // The adopted commit may be one whose writer died before its sync, readable only
-        // from the OS cache. The burn overwrites the commit before it, so this one has to
-        // reach the medium first.
-        if (!db.recovery.created) try db.syncAdopted();
+        // The burn overwrites the commit before the adopted one, so that has to be on the
+        // medium first.
+        if (!db.recovery.created) try db.syncAdopted(db.meta, db.meta_slot);
         try db.writeMetaAndSync(m);
     }
 
-    fn syncAdopted(db: *Db) Error!void {
-        if (!mutation.is(.burn_before_sync)) try db.storage.sync();
+    /// Make the commit `m`, found in `slot`, durable. Its writer may have died before its
+    /// sync, or seen the sync fail; then it can be read only from the OS cache, and after a
+    /// failed sync no later one writes those pages by itself. So write them once more.
+    fn syncAdopted(db: *Db, m: Meta, slot: u64) Error!void {
+        if (mutation.is(.burn_before_sync)) return;
+        if (!mutation.is(.trust_cached_commit)) {
+            if (!try db.walkCommit(m, .rewrite)) return error.Corrupt;
+            var buf: Page = undefined;
+            page.writeMeta(&buf, slot, m);
+            try db.storage.write(&buf, slot * page.size);
+        }
+        try db.storage.sync();
+    }
+
+    /// Pages the file has room for: a bound on every walk that no field in it can raise.
+    pub fn filePages(db: *Db) Error!u64 {
+        return pagesFor(try db.storage.size(), page.size);
     }
 
     fn ptrInBounds(m: Meta, p: Ptr, span: u64) bool {
@@ -705,16 +720,19 @@ pub const Db = struct {
             p.txn >= 1 and p.txn <= m.txn;
     }
 
-    /// Accept `m` only if every page its transaction wrote is intact (§5).
-    fn validateCommit(db: *Db, m: Meta) Error!bool {
+    const WalkMode = enum { check, rewrite };
+
+    /// Whether every page the transaction of `m` wrote is intact (§5). `.rewrite` also
+    /// writes each of them again, unchanged.
+    fn walkCommit(db: *Db, m: Meta, mode: WalkMode) Error!bool {
         if (!m.root.isNone()) {
             if (!ptrInBounds(m, m.root, 1)) return false;
             if (m.root.txn == m.txn) {
                 const scratch = try db.allocator.alloc(Page, max_depth);
                 defer db.allocator.free(scratch);
-                // A sound commit has at most one path to each of its pages.
-                var budget = m.page_count;
-                if (!try db.validateTree(m, m.root, scratch, 0, &budget)) return false;
+                // A sound commit has at most one path to each of its pages, all in the file.
+                var budget = @min(m.page_count, try db.filePages());
+                if (!try db.walkTree(m, m.root, scratch, 0, &budget, mode)) return false;
             }
         }
         if (m.free.isNone()) return m.free_count == 0;
@@ -724,29 +742,32 @@ pub const Db = struct {
         var p = m.free.pgno;
         var total: u64 = 0;
         var hops: u64 = 0;
+        const max_hops = @min(m.page_count, try db.filePages());
         while (p != 0) : (hops += 1) {
-            if (hops > m.page_count) return false;
+            if (hops > max_hops) return false;
             const ptr: Ptr = .{ .pgno = p, .txn = m.txn };
             if (!ptrInBounds(m, ptr, 1)) return false;
             if (!try db.readVerified(&buf, ptr, .freelist)) return false;
+            if (mode == .rewrite) try db.storage.write(&buf, p * page.size);
             total += page.count(&buf);
             p = page.next(&buf);
         }
         return total == m.free_count;
     }
 
-    fn validateTree(db: *Db, m: Meta, ptr: Ptr, scratch: []Page, depth: usize, budget: *u64) Error!bool {
+    fn walkTree(db: *Db, m: Meta, ptr: Ptr, scratch: []Page, depth: usize, budget: *u64, mode: WalkMode) Error!bool {
         if (depth >= max_depth or budget.* == 0) return false;
         budget.* -= 1;
         const buf = &scratch[depth];
         if (!try db.readVerified(buf, ptr, .tree)) return false;
+        if (mode == .rewrite) try db.storage.write(buf, ptr.pgno * page.size);
         const n = page.count(buf);
         var i: usize = 0;
         if (page.kind(buf) == .branch) {
             while (i < n) : (i += 1) {
                 const c = page.childAt(buf, i);
                 if (!ptrInBounds(m, c, 1)) return false;
-                if (c.txn == m.txn and !try db.validateTree(m, c, scratch, depth + 1, budget)) return false;
+                if (c.txn == m.txn and !try db.walkTree(m, c, scratch, depth + 1, budget, mode)) return false;
             }
             return true;
         }
@@ -764,6 +785,7 @@ pub const Db = struct {
                     while (j < span) : (j += 1) {
                         if (!try db.readVerified(&ov, .{ .pgno = b.ptr.pgno + j, .txn = b.ptr.txn }, .overflow)) return false;
                         if (page.count(&ov) != overflowChunk(b.len, j)) return false;
+                        if (mode == .rewrite) try db.storage.write(&ov, (b.ptr.pgno + j) * page.size);
                     }
                 },
             }
@@ -786,8 +808,9 @@ pub const Db = struct {
         var p = m.free;
         var hops: u64 = 0;
         var total: u64 = 0;
+        const max_hops = if (p.isNone()) 0 else @min(m.page_count, try db.filePages());
         while (!p.isNone()) : (hops += 1) {
-            if (hops > m.page_count or !ptrInBounds(m, p, 1)) return error.Corrupt;
+            if (hops > max_hops or !ptrInBounds(m, p, 1)) return error.Corrupt;
             if (!try db.readVerified(&buf, p, .freelist)) return error.Corrupt;
             try db.free_chain.append(a, p.pgno);
             const n = page.count(&buf);
@@ -806,6 +829,10 @@ pub const Db = struct {
             p = .{ .pgno = page.next(&buf), .txn = m.free.txn };
         }
         if (total != m.free_count) return error.Corrupt;
+        // Every page past the end of the file is free. Otherwise pages are missing, or the
+        // count is wrong and the next page would land far beyond the end: not a file to write.
+        // (Page 1 may not be there yet: a creation cut short.)
+        if (!db.opts.read_only and m.page_count > @max(2, try db.filePages()) +| total) return error.Corrupt;
 
         sort.heapSort(Aged, aged.items, {}, Aged.less);
         for (aged.items) |x| {
@@ -856,7 +883,7 @@ pub fn overflowPages(len: u64) u64 {
     return (len + page.overflow_capacity - 1) / page.overflow_capacity;
 }
 
-fn pagesFor(n: usize, per_page: usize) usize {
+fn pagesFor(n: u64, per_page: u64) u64 {
     return (n + per_page - 1) / per_page;
 }
 
@@ -985,10 +1012,12 @@ pub const Txn = struct {
     /// The value in the overflow run at `ptr`, assembled in `out`. `scan`: a cursor is
     /// walking values, so read ahead past this run.
     pub fn readOverflow(self: *Txn, ptr: Ptr, len: u32, out: *std.ArrayList(u8), scan: bool) Error![]const u8 {
-        try out.resize(self.alloc(), len);
         const span = overflowPages(len);
         if (ptr.pgno >= max_pgno) return error.Corrupt;
         const own = self.writable and ptr.txn == self.id;
+        // Memory for a long value only if the file is long enough to hold it.
+        if (!own and span > 64 and ptr.pgno + span > try self.db.filePages()) return error.Corrupt;
+        try out.resize(self.alloc(), len);
         if (!own and !(scan and span <= ra_pages / 2)) {
             // The whole run in one read.
             try self.run_buf.resize(self.alloc(), @intCast(span * page.size));
@@ -1086,9 +1115,15 @@ pub const Txn = struct {
             _ = self.db.free_ready.pop();
             return p;
         }
-        const p = self.page_count;
-        self.page_count += 1;
-        return p;
+        return self.extend(1);
+    }
+
+    /// `k` new pages at the end of the file.
+    fn extend(self: *Txn, k: u64) Error!u64 {
+        const first = self.page_count;
+        if (k > max_pgno - first) return error.NoSpace;
+        self.page_count = first + k;
+        return first;
     }
 
     /// `k` contiguous pages: a run from the free set, else the end of the file.
@@ -1109,12 +1144,12 @@ pub const Txn = struct {
                 }
             }
         }
-        const first = self.page_count;
-        self.page_count += k;
-        return first;
+        return self.extend(k);
     }
 
     pub fn addDirty(self: *Txn, no: u64) Error!*Page {
+        // A page can be handed out twice only if the freelist names it twice.
+        if (self.dirty.contains(no)) return error.Corrupt;
         const buf = try self.db.pool.get(self.alloc());
         self.dirty.put(self.alloc(), no, buf) catch |e| {
             self.db.pool.put(self.alloc(), buf);
@@ -1188,6 +1223,14 @@ pub const Txn = struct {
 
     fn putInner(self: *Txn, key: []const u8, value: []const u8) Error!void {
         self.gen +%= 1;
+        // `value` may lie in a page buffer of this transaction (what `get` returned), so it
+        // is copied before anything loads or changes a page.
+        var cell_buf: [page.max_cell]u8 = undefined;
+        const cell = if (page.needsOverflow(key.len, value.len)) blk: {
+            const ov = try self.writeOverflow(value);
+            break :blk page.buildLeafCell(&cell_buf, key, .{ .big = .{ .ptr = ov, .len = @intCast(value.len) } });
+        } else page.buildLeafCell(&cell_buf, key, .{ .inline_ = value });
+
         if (self.root.isNone()) {
             const leaf = try self.newNode(.leaf);
             self.root = .{ .pgno = page.pgno(leaf), .txn = self.id };
@@ -1196,12 +1239,6 @@ pub const Txn = struct {
         const leaf = path.levels[path.len - 1].page;
         const s = page.searchLeaf(leaf, key);
 
-        var cell_buf: [page.max_cell]u8 = undefined;
-        const cell = if (page.needsOverflow(key.len, value.len)) blk: {
-            const ov = try self.writeOverflow(value);
-            break :blk page.buildLeafCell(&cell_buf, key, .{ .big = .{ .ptr = ov, .len = @intCast(value.len) } });
-        } else page.buildLeafCell(&cell_buf, key, .{ .inline_ = value });
-
         if (s.found) {
             switch (page.leafValue(leaf, s.index)) {
                 .inline_ => {},
@@ -1209,7 +1246,7 @@ pub const Txn = struct {
             }
             page.removeCell(leaf, s.index);
         } else {
-            self.entries += 1;
+            self.entries +|= 1;
         }
         if (page.insertCell(leaf, s.index, cell)) return;
         try self.splitLeaf(&path, cell, s.index);
@@ -1490,7 +1527,9 @@ pub const Txn = struct {
         if (!self.writable) return self.end();
         // Pages taken from the free set go back; everything else this txn made is dropped.
         self.db.free_ready.appendSlice(self.alloc(), self.taken.items) catch {
-            // Out of memory: these pages leak until reopen (the on-disk freelist still has them).
+            // The next commit would leave these pages out of the freelist for good. (The list
+            // had room for them when they were taken, so this is not expected.)
+            self.db.poisoned = true;
         };
         self.releaseWrite();
     }
@@ -1563,8 +1602,7 @@ pub const Txn = struct {
                 try chain.append(a, p);
                 n -= 1;
             } else {
-                try chain.append(a, self.page_count);
-                self.page_count += 1;
+                try chain.append(a, try self.extend(1));
             }
         }
         const list = try a.alloc(u64, n);
@@ -1827,6 +1865,7 @@ pub const Cursor = struct {
     fn seekRawNoCheck(c: *Cursor, key: []const u8) Error!void {
         try c.txn.checkOpen();
         c.gen = c.txn.gen;
+        c.key_len = 0;
         c.depth = 0;
         c.positioned = false;
         var ptr = c.txn.root;
@@ -1857,14 +1896,16 @@ pub const Cursor = struct {
     fn descendEdge(c: *Cursor, edge: Edge) Error!void {
         try c.txn.checkOpen();
         c.gen = c.txn.gen;
+        c.key_len = 0;
         c.depth = 0;
         c.positioned = false;
         if (c.txn.root.isNone()) return;
-        try c.descendFrom(c.txn.root, edge);
+        if (!try c.descendFrom(c.txn.root, edge)) try c.nextLeafTo(edge);
     }
 
-    /// Push levels from `start` down to a leaf along the first or last child.
-    fn descendFrom(c: *Cursor, start: Ptr, edge: Edge) Error!void {
+    /// Push levels from `start` down to a leaf along the first or last child. False if that
+    /// leaf is empty.
+    fn descendFrom(c: *Cursor, start: Ptr, edge: Edge) Error!bool {
         var ptr = start;
         while (true) {
             if (c.depth == max_depth) return error.Corrupt;
@@ -1880,10 +1921,17 @@ pub const Cursor = struct {
             c.leaf = p.*;
             c.levels[c.depth] = .{ .ptr = ptr, .idx = i, .n = n };
             c.depth += 1;
-            c.positioned = n > 0;
-            if (n == 0 and edge == .first) try c.nextLeaf();
-            if (n == 0 and edge == .last) try c.prevLeaf();
-            return;
+            if (n == 0) return false;
+            // Keys that go on in one direction: no damaged tree can lead a cursor in circles.
+            const lo = page.keyAt(&c.leaf, 0);
+            const hi = page.keyAt(&c.leaf, n - 1);
+            if (n > 1 and !std.mem.lessThan(u8, lo, hi)) return error.Corrupt;
+            if (c.key_len > 0) {
+                const from = c.key_buf[0..c.key_len];
+                if (!(if (edge == .first) std.mem.lessThan(u8, from, lo) else std.mem.lessThan(u8, hi, from))) return error.Corrupt;
+            }
+            c.positioned = true;
+            return true;
         }
     }
 
@@ -1904,35 +1952,31 @@ pub const Cursor = struct {
 
     /// Move to the first entry of the next leaf (unpositioned at the end).
     fn nextLeaf(c: *Cursor) Error!void {
-        var d = c.depth - 1;
-        while (d > 0) {
-            d -= 1;
-            const lv = &c.levels[d];
-            if (lv.idx + 1 < lv.n) {
-                lv.idx += 1;
-                const p = try c.txn.load(lv.ptr, .tree);
-                const child = page.childAt(p, lv.idx);
-                c.depth = d + 1;
-                return c.descendFrom(child, .first);
-            }
-        }
-        c.positioned = false;
+        return c.nextLeafTo(.first);
     }
 
     fn prevLeaf(c: *Cursor) Error!void {
+        return c.nextLeafTo(.last);
+    }
+
+    /// The next leaf that has entries, forwards (to its first) or backwards (to its last).
+    fn nextLeafTo(c: *Cursor, edge: Edge) Error!void {
+        c.positioned = false;
+        var empty: u64 = 0;
         var d = c.depth - 1;
         while (d > 0) {
             d -= 1;
             const lv = &c.levels[d];
-            if (lv.idx > 0) {
-                lv.idx -= 1;
-                const p = try c.txn.load(lv.ptr, .tree);
-                const child = page.childAt(p, lv.idx);
-                c.depth = d + 1;
-                return c.descendFrom(child, .last);
-            }
+            if (if (edge == .first) lv.idx + 1 >= lv.n else lv.idx == 0) continue;
+            if (edge == .first) lv.idx += 1 else lv.idx -= 1;
+            const p = try c.txn.load(lv.ptr, .tree);
+            const child = page.childAt(p, lv.idx);
+            c.depth = d + 1;
+            if (try c.descendFrom(child, edge)) return;
+            empty += 1;
+            if (empty % 1024 == 0 and empty > @max(try c.txn.db.filePages(), c.txn.page_count)) return error.Corrupt;
+            d = c.depth - 1;
         }
-        c.positioned = false;
     }
 
     fn leafKey(c: *Cursor) []const u8 {

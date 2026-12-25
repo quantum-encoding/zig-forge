@@ -15,7 +15,7 @@ const T = std.testing;
 /// files cut short by older versions would no longer be recognised, and this turns red.
 fn firstPage() page.Page {
     var p: page.Page = @splat(0);
-    p[4] = @backingInt(page.Kind.meta);
+    p[4] = @intFromEnum(page.Kind.meta);
     p[16] = 1; // txn 1; pgno 0 stays zero
     p[32..40].* = "ZIGDBv1\x00".*;
     p[40] = 1; // format version

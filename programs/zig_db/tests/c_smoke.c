@@ -35,6 +35,7 @@ int main(void) {
     fclose(f);
     unlink(path);
 
+    if (zdb_open(path, 16u, &db) != ZDB_EINVAL || db != NULL) return 33;
     if (zdb_open(path, ZDB_READ_ONLY, &db) != ZDB_EACCESS || db != NULL) return 20;
     CHECK(zdb_open(path, ZDB_SYNC_FSYNC, &db));
     zdb_txn *w;

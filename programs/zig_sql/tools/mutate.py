@@ -11,8 +11,8 @@ import os, re, resource, shutil, signal, subprocess, sys, tempfile
 # A mutant may loop allocating. Every process of a run, the compiler included, gets this much
 # address space and no more; running into it is an ordinary allocation failure.
 MEMORY = 4 << 30
-# Mutants that are meant to be caught by running out of it: they remove a bound.
-UNBOUNDED = {"limit-nodes"}
+# Mutants that remove a bound, so that running out of it is one of the ways they are caught.
+UNBOUNDED = {"limit-nodes", "record-bounds"}
 
 
 def limit():
@@ -63,7 +63,7 @@ M = [
     ("fk-child", "a child without a parent is accepted", "dml.zig", "try list.add(fk.child.id, n, .{ .child = row[fk.child.cols.len].int });", "if (n > 1000) try list.add(fk.child.id, n, .{ .child = row[fk.child.cols.len].int });"),
     ("fk-parent", "a parent with children may be deleted", "dml.zig", ".no_action => try (if (fk.deferred) w.later else &w.now).add(fk.child.id, n, .{ .parent = key }),", ".no_action => std.mem.doNotOptimizeAway(n),"),
     ("fk-deferred", "deferred foreign keys are not checked at COMMIT", "conn.zig", "if (c.suspects.list.items.len > 0) try c.checkDeferred(t);", ""),
-    ("index-stale", "UPDATE leaves the old index entry", "dml.zig", "if (!try w.tx.delete(was)) return w.corrupt();\n            try w.tx.put(now, \"\");", "try w.tx.put(now, \"\");"),
+    ("index-stale", "UPDATE leaves the old index entry", "dml.zig", "if (!try w.tx.delete(was)) return w.corrupt();\n            try w.markCut(ix);", "try w.markCut(ix);"),
     ("undo", "a failed statement inside BEGIN is not undone", "conn.zig", "error.Io else tx.rollbackTo(mark);", "error.Io else tx.rollbackTo(tx.undo.items.len);"),
     ("undo-order", "undo restores the oldest change first and loses it", "store.zig", "if (u.old) |o| {\n                tx.txn.put(u.key, o)", "if (u.old) |o| {\n                if (tx.undo.items.len == mark + 1) tx.txn.put(u.key, \"\") catch {} else tx.txn.put(u.key, o)"),
     ("autocommit-split", "every statement inside BEGIN commits by itself", "conn.zig", "if (c.savepoints.items.len == 0) tx.dropUndo(mark);", "if (c.savepoints.items.len == 0) tx.dropUndo(mark);\n            if (c.savepoints.items.len == 0 and tx.refs == 2) {\n                w.cursor.close();\n                exec.closeAll(&st.env);\n                try tx.commit();\n                tx.release();\n                c.tx = null;\n                st.env.tx = try store.Tx.beginRead(c.a, c.db, &c.limits);\n            }"),
@@ -73,6 +73,31 @@ M = [
     ("limit-nodes", "view expansion is not bounded", "bind.zig", "if (b.nodes > b.limits.nodes)", "if (b.nodes == 0)"),
     ("rowid-bound", "a real rowid bound is rounded the wrong way", "exec.zig", "if (end == .lo) @floor(r) else @ceil(r)", "if (end == .lo) @ceil(r + 0.6) else @floor(r - 0.6)"),
     ("hash-chain", "a hash join finds only the first of several equal rows", "exec.zig", "s.chain = s.hash.next.items[s.chain];", "s.chain = Hash.end;"),
+    # From the audit of 2026-12-25.
+    ("chain-rollback", "a failed statement's undo marks are dropped under a savepoint", "conn.zig", "if (c.savepoints.items.len == 0) tx.dropUndo(mark);", "tx.dropUndo(mark);"),
+    ("own-suspects", "violations of an autocommitted statement with deferred keys pass", "conn.zig", "if (c.suspects.list.items.len > 0) try w.verify(&c.suspects);\n            exec", "exec"),
+    ("cookie", "other connections are not told that the catalog changed", "conn.zig", "if (w.schema_changed) try st.touchSchema();", ""),
+    ("upsert-target", "the key an upsert names does not decide first", "dml.zig", "if (clash) |id| return if (u.set == null) .skip", "if (clash) |id| if (id == std.math.minInt(i64)) return if (u.set == null) .skip"),
+    ("replace-late", "REPLACE deletes before ABORT rules are checked", "dml.zig", "for ([_]bool{ false, true }) |replacing|", "for ([_]bool{ true, false }) |replacing|"),
+    ("null-clash", "rows with a NULL in a unique key clash", "dml.zig", "for (ix.cols) |c| if (vals[c.col] == .null) return null;", ""),
+    ("child-affinity", "children are compared without the parent's affinity", "dml.zig", "value.order(try parent.aff.apply(row[fc], tmp), v, parent.coll)", "value.order(row[fc], v, parent.coll)"),
+    ("child-index", "an index of another affinity finds the children", "dml.zig", "or ic.coll != parent.coll or !alike)", "or ic.coll != parent.coll or (!alike and false))"),
+    ("child-index-coll", "an index of another collation finds the children", "dml.zig", "or ic.coll != parent.coll or !alike)", "or !alike)"),
+    ("cascade-check", "a cascaded update is not looked at again", "dml.zig", "try (if (fk.deferred) w.later else &w.now).add(fk.child.id, n, .{ .child = next[fk.child.cols.len].int });", ""),
+    ("fk-order", "actions run in the order of definition", "dml.zig", "            at -= 1;\n            const fk = w.sch.fks[at];", "            at -= 1;\n            const fk = w.sch.fks[w.sch.fks.len - 1 - at];"),
+    ("restrict-late", "RESTRICT waits like NO ACTION", "dml.zig", ".restrict => return w.violated(.abort, \"FOREIGN KEY constraint failed\", .{}),", ".restrict => try w.now.add(fk.child.id, n, .{ .parent = key }),"),
+    ("cascade-depth", "cascades nest without bound", "dml.zig", "if (w.depth > w.env.limits.cascade_depth)", "if (w.depth > w.env.limits.cascade_depth + 100000)"),
+    ("cut-mark", "an index's first cut key is not marked by UPDATE", "dml.zig", "            try w.markCut(ix);\n            try w.tx.put(now", "            try w.tx.put(now"),
+    ("cut-mark-insert", "nor by INSERT", "dml.zig", "        try w.markCut(ix);\n        try w.tx.put(key", "        try w.tx.put(key"),
+    ("undo-limit", "the undo log is not bounded", "store.zig", "if (tx.undo_bytes + size > tx.undo_limit)", "if (tx.undo_bytes + size > tx.undo_limit *| 1000)"),
+    ("undo-absent", "undo leaves keys that were not there before", "store.zig", "_ = tx.txn.delete(u.key) catch |e| return mapError(e);", ""),
+    ("busy-as-io", "a busy writer is reported as an I/O error", "store.zig", "error.WriterActive, error.Locked, error.TooManyReaders => error.Busy", "error.TooManyReaders => error.Busy, error.WriterActive, error.Locked => error.Io"),
+    ("div-zero", "division by zero gives zero", "eval.zig", "if (op == .div and q == 0) return .null;", "if (op == .div and q == 0) return .{ .real = 0 };"),
+    ("codec-nan", "a stored NaN is accepted", "codec.zig", "if (std.math.isNan(r)) return error.Corrupt;", ""),
+    ("offset-neg", "a negative OFFSET counts", "exec.zig", "@intCast(@max(try limitValue(env, try eval(env, x, &none, tmp)), 0))", "@abs(try limitValue(env, try eval(env, x, &none, tmp)))"),
+    ("id-reuse", "an object id in use may be given out again", "conn.zig", "if (try tx.get(&store.catalogKey(id)) != null or", "if (id == 0 and try tx.get(&store.catalogKey(id)) != null or id == 0 and"),
+    ("parse-depth", "nesting of parentheses is not bounded", "parse.zig", "if (p.depth > p.limits.parse_depth)", "if (p.depth > p.limits.parse_depth * 100)"),
+    ("expr-height", "height of an expression is not bounded", "parse.zig", "if (height > p.limits.expr_height)", "if (height > p.limits.expr_height * 100)"),
 ]
 
 # Stopping this script stops what it started: `run` cleans up on the way out.
