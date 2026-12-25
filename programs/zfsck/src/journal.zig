@@ -420,13 +420,15 @@ const Run = struct {
                     seq +%= 1;
                 },
                 Type.revoke => {
-                    if (which != .revoke) continue;
-                    if (!r.tailOk(b)) {
-                        out.corrupt = true;
-                        continue;
-                    }
                     const room = b.len - @as(usize, if (r.csums) 4 else 0);
-                    const used = @min(rd(u32, b, 0x0C), room);
+                    const used = rd(u32, b, 0x0C);
+                    if (which == .scan and (!r.tailOk(b) or used < 16 or used > room)) {
+                        // What it revokes is unknown, and replaying a block that was revoked
+                        // destroys whatever replaced it. The log is good up to here.
+                        out.corrupt = true;
+                        break;
+                    }
+                    if (which != .revoke) continue;
                     const size: usize = if (r.wide) 8 else 4;
                     var at: usize = 16;
                     while (at + size <= used) : (at += size) {

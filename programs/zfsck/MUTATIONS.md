@@ -7,8 +7,8 @@ images and injuries; the random part is left out, so a catch is never luck). Rep
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR      # from programs/zfsck
 ```
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 60 mutations,
-60 red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 61 mutations,
+61 red.
 
 Seven survived at first, and each showed a weak test, not a wrong checker:
 
@@ -91,3 +91,4 @@ looked caught. The runner now refuses to start unless the unmutated copy is gree
 | `undo-super`: the superblock is changed but not saved | `src/repair.zig` | red | 1: test.a power cut at every single write, with an undo store left over from another repair |
 | `undo-changed`: undo does not notice later writes | `src/repair.zig` | red | 1: test.undo refuses what it does not match |
 | `undo-crc`: damaged undo records are accepted | `src/repair.zig` | red | 1: test.undo refuses what it does not match |
+| `replay-revoke-len`: a revoke block of impossible length is trimmed | `src/journal.zig` | red | 1: a transaction with a damaged revoke block ends the replay |

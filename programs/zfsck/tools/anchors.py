@@ -18,7 +18,8 @@ matrix   mke2fs images over many feature sets: exit status, and every file's met
 corpus   the damaged images of e2fsprogs' own test suite (tests/*/image.gz, not shipped
          here): the exit status of a read-only check.
 corrupt  random damage to sound images: the exit status of a read-only check.
-mkfs     zmkfs images: e2fsck's verdict, debugfs against lstat of the source, contents and
+mkfs     zmkfs images: e2fsck's verdict, dumpe2fs's view of the superblock, groups and a
+         backup, debugfs against lstat of the source, contents and
          attributes, the same bytes from a copy of the source, and e2fsck again after
          resize2fs doubled them.
 repair   zfsck -y on the corpus: e2fsck -fn must find the result clean, --undo must restore the
@@ -492,6 +493,48 @@ def debugfs_cat(image, path):
                           stderr=subprocess.DEVNULL, env=ENV).stdout
 
 
+def dumpe2fs_view(image, opts, size):
+    """What dumpe2fs reads in a zmkfs image against what was asked for."""
+    text = run("dumpe2fs", image).stdout.decode(errors="replace")
+    head = dict(re.findall(r"^([A-Z][^:\n]+):\s+(.*?)\s*$", text.split("\n\n\n")[0], re.M))
+    kind = opts.split()[1] if opts.startswith("-t") else "ext4"
+    h = bytearray(hashlib.sha256(b"anchor").digest())
+    h[6], h[8] = h[6] & 0x0f | 0x40, h[8] & 0x3f | 0x80
+    uuid = "-".join(h[a:b].hex() for a, b in ((0, 4), (4, 6), (6, 8), (8, 10), (10, 16)))
+    seed = "-".join(h[16 + a:16 + b].hex() for a, b in ((0, 4), (4, 6), (6, 8), (8, 10), (10, 16)))
+    features = {"ext_attr", "dir_index", "filetype", "sparse_super", "large_file", "resize_inode"}
+    if kind != "ext2":
+        features.add("has_journal")
+    if kind == "ext4":
+        features |= {"extent", "64bit", "flex_bg", "huge_file", "dir_nlink", "extra_isize", "metadata_csum"}
+    if "-I 128" in opts:
+        features.discard("extra_isize")
+    features -= set(re.findall(r"\^(\w+)", opts))
+    want = {"Filesystem volume name": "anchor", "Filesystem UUID": uuid, "Directory Hash Seed": seed, "Filesystem state": "clean",
+            "Filesystem created": time.asctime(time.gmtime(EPOCH)), "Default directory hash": "half_md4"}
+    problems = [f"dumpe2fs: {k} is {head.get(k)!r}, not {v!r}" for k, v in want.items() if head.get(k) != v]
+    if set(head.get("Filesystem features", "").split()) != features:
+        problems.append("dumpe2fs: features differ: " + " ".join(sorted(features ^ set(head.get("Filesystem features", "").split()))))
+    groups = re.findall(r"^  (\d+) free blocks, (\d+) free inodes, (\d+) directories", text, re.M)
+    if sum(int(g[0]) for g in groups) != int(head["Free blocks"]) or sum(int(g[1]) for g in groups) != int(head["Free inodes"]):
+        problems.append("dumpe2fs: the groups' free counts do not add up to the superblock's")
+    # The lists come from the bitmaps, the counts from the descriptors.
+    for number, listed in zip(groups, re.findall(r"^  Free blocks: ?(.*)$", text, re.M)):
+        n = 0
+        for part in filter(None, listed.split(", ")):
+            a, _, b = part.partition("-")
+            n += int(b or a) - int(a) + 1
+        if n != int(number[0]):
+            problems.append(f"dumpe2fs: a group lists {n} free blocks and counts {number[0]}")
+            break
+    backup = re.search(r"Backup superblock at (\d+)", text)
+    if backup:
+        p = run("dumpe2fs", "-h", "-o", f"superblock={backup[1]}", "-o", f"blocksize={head['Block size']}", image)
+        if p.returncode or uuid not in p.stdout.decode(errors="replace"):
+            problems.append("dumpe2fs cannot use the backup superblock")
+    return problems
+
+
 def mkfs_one(work, src, spec, name, opts, size):
     slug = name.replace(" ", "-")
     image, again = os.path.join(work, slug + ".img"), os.path.join(work, slug + ".2.img")
@@ -506,6 +549,7 @@ def mkfs_one(work, src, spec, name, opts, size):
     e, text, _ = e2fsck_check(image)
     if e or "? no" in text:
         problems.append(f"e2fsck={e}: " + " | ".join(text.splitlines()[1:6]))
+    problems += dumpe2fs_view(image, opts, size)
     want = mkfs_expected(src)
     got = {k: list(v[:7]) for k, v in debugfs_tree(image, src, ["/dev", "/dev/null", "/dev/wide", "/dev/fifo"]).items()}
     for v in got.values():
@@ -586,8 +630,8 @@ def repair_one(work, undo_dir, tests, name):
     if z.returncode not in (0, 1):
         same = sha(mine) == before
         if z.returncode == 8 and same and run("e2fsck", "-fy", theirs, timeout=20).returncode & 8:
-            return "neither", "", None
-        return "refused", f"exit {z.returncode}: {text.strip().splitlines()[-1][:200]}" + ("" if same else " AND THE IMAGE CHANGED"), None
+            return "neither", "", None, z.returncode
+        return "refused", f"exit {z.returncode}: {text.strip().splitlines()[-1][:200]}" + ("" if same else " AND THE IMAGE CHANGED"), None, z.returncode
     problems = []
     e, etext, _ = e2fsck_check(mine)
     # Suggestions to store an extent tree more compactly are not damage.
@@ -613,7 +657,7 @@ def repair_one(work, undo_dir, tests, name):
         os.truncate(undo, 0)
     if sha(mine) != before:
         problems.append("undo did not restore the image")
-    return ("FAIL" if problems else "ok"), "; ".join(problems), trees
+    return ("FAIL" if problems else "ok"), "; ".join(problems), trees, z.returncode
 
 
 JOURNALS = [
@@ -668,7 +712,7 @@ def journal_one(work, name, opts, jopts, seed):
     shutil.copyfile(mine, theirs)
     text = debugfs(mine, "stats").decode()
     dirty = "needs_recovery" in text
-    run("e2fsck", "-fy", theirs)
+    said = run("e2fsck", "-fy", theirs).stdout
     commits = len(re.findall(r"type 2 \(commit", debugfs(mine, "logdump -a").decode()))
     undo = os.path.join(work, f"undo-j-{int(time.time() * 1000)}-{slot}-{seed}")
     z = run(os.path.join(BIN, "zfsck"), "-y", "-z", undo, mine)
@@ -680,27 +724,31 @@ def journal_one(work, name, opts, jopts, seed):
     touched = sum(1 for n in blocks if any(y[n * 1024:n * 1024 + 1024]))
     e, _, _ = e2fsck_check(mine)
     problems = []
-    if wrong:
+    # On some damage e2fsck throws the whole log away; zfsck replays what precedes the damage.
+    given_up = damaged and touched == 0 and b"Journal checksum error" in said and b"replay stopped there" in z.stdout
+    if wrong and not given_up:
         problems.append(f"{len(wrong)} of {len(blocks)} blocks differ from e2fsck's, e.g. {wrong[0]}")
     if e or z.returncode not in (0, 1):
         problems.append(f"zfsck={z.returncode} then e2fsck={e}: {z.stdout.decode(errors='replace')[-200:]}")
-    return problems, dirty, damaged, touched, commits
+    return problems, dirty, damaged, touched, commits, given_up
 
 
 def journal(work, count, first):
     jobs = [(j, s) for s in range(first, first + count) for j in JOURNALS]
-    good = dirty = damaged = blocks = commits = 0
+    good = dirty = damaged = blocks = commits = kept = 0
     with ThreadPoolExecutor(WORKERS) as pool:
-        for ((name, _, _), seed), (problems, d, x, t, k) in zip(jobs, pool.map(lambda a: journal_one(work, *a[0], a[1]), jobs)):
+        for ((name, _, _), seed), (problems, d, x, t, k, g) in zip(jobs, pool.map(lambda a: journal_one(work, *a[0], a[1]), jobs)):
             good += not problems
             dirty += d
             damaged += x
             blocks += t
             commits += k
+            kept += g
             if problems:
                 print(f"FAIL {name} seed {seed}{' (damaged log)' if x else ''}: " + "; ".join(problems), flush=True)
-    print(f"journal: {good}/{len(jobs)} journals written by debugfs replay to the same blocks as with e2fsck "
-          f"({dirty} needed recovery, {damaged} with a damaged log, {commits} committed transactions, {blocks} blocks written by replay)")
+    print(f"journal: {good - kept}/{len(jobs)} journals written by debugfs replay to the same blocks as with e2fsck, {len(jobs) - good} fail "
+          f"({dirty} needed recovery, {damaged} with a damaged log, {commits} committed transactions, {blocks} blocks written by replay; "
+          f"{kept} where e2fsck gives up a damaged log whole and zfsck replays the transactions before the damage)")
     return good == len(jobs)
 
 
@@ -773,10 +821,11 @@ def repair(work, source, only=()):
     names = [n for n in names if not only or n in only]
     count = {"ok": 0, "FAIL": 0, "refused": 0, "neither": 0}
     unexpected = same = compared = 0
-    differ = []
+    differ, exits = [], {}
     with ThreadPoolExecutor(WORKERS) as pool:
-        for name, (result, why, trees) in zip(names, pool.map(lambda n: repair_one(work, undo_dir, tests, n), names)):
+        for name, (result, why, trees, status) in zip(names, pool.map(lambda n: repair_one(work, undo_dir, tests, n), names)):
             count[result] += 1
+            exits[name] = status
             if trees is not None:
                 compared += 1
                 same += trees
@@ -789,6 +838,17 @@ def repair(work, source, only=()):
     print("same files as after e2fsck -fy: no for " + ", ".join(differ))
     print(f"repair: {count['ok']}/{len(names)} repaired, clean for e2fsck, and restored exactly by --undo; "
           f"{count['neither']} that e2fsck -fy cannot use either, {count['refused']} left alone, {count['FAIL']} failed")
+    # The suite's own expectation, where a test is just "repair this image".
+    plain = [n for n in names if not os.path.exists(os.path.join(tests, n, "script")) and os.path.exists(os.path.join(tests, n, "expect.1"))]
+    met = 0
+    for n in plain:
+        with open(os.path.join(tests, n, "expect.1"), errors="replace") as f:
+            expected = int(re.search(r"Exit status is (\d+)", f.read())[1])
+        if exits[n] == expected:
+            met += 1
+        else:
+            print(f"expect.1 of {n} says exit {expected}, zfsck -y {exits[n]}")
+    print(f"        {met}/{len(plain)} exit with the status the test suite's expect.1 records")
     print(f"        {same}/{compared} leave the same names, modes, owners, sizes and contents as e2fsck -fy")
     return unexpected == 0
 

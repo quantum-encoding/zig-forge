@@ -57,6 +57,7 @@ M = [
     ("link-acl", "a link is judged after its attribute block is dropped", "check_inodes.zig", "            f.Mode.lnk => !fast,\n", "            f.Mode.lnk => !(fast and reader.isFastLink(geo, n)),\n"),
     ("extent-deep", "a tree too deep is discarded", "check_inodes.zig", "            const ch = f.ExtentHeader.parseDeep(child) catch null;", "            const ch = f.ExtentHeader.parse(child) catch null;"),
     ("extent-max", "an implausible node size is accepted", "format.zig", "        return @as(usize, h.max) + 2 >= capacity(node_len);", "        return @as(usize, h.max) + 2 >= capacity(node_len) or true;"),
+    ("replay-revoke-len", "a revoke block of impossible length is trimmed", "journal.zig", "(!r.tailOk(b) or used < 16 or used > room)", "(!r.tailOk(b) or used < 16 or used > room * 100000000)"),
     ("replay-revoke", "revoked blocks are replayed", "journal.zig", "        if (r.revoked.get(target)) |by| if (by -% seq < 1 << 31) {", "        if (r.revoked.get(target)) |by| if (by == 0 and seq == 0) {"),
     ("replay-escape", "the escaped magic number is not restored", "journal.zig", "        if (flags & 1 != 0) wr(u32, r.data, 0, magic);\n", "        if (flags & 1 != 0) wr(u32, r.data, 0, 0);\n"),
     ("replay-uncommitted", "a transaction without a commit is replayed", "journal.zig", "            if (which != .scan and seq == end) break;", "            if (which != .scan and seq == end +% 1) break;"),

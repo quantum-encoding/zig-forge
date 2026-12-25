@@ -140,3 +140,19 @@ test "a journal damaged by one bit is noticed when it has checksums" {
         try testing.expect(log.has(.journal_corrupt));
     }
 }
+
+test "a transaction with a damaged revoke block ends the replay" {
+    const bytes = try hostile.inflate(gpa, @embedFile("testdata/journal_plain.img.gz"));
+    defer gpa.free(bytes);
+    // The revoke block of transaction 2: magic, type 5, sequence 2, then its length.
+    const at = std.mem.indexOf(u8, bytes, &.{ 0xc0, 0x3b, 0x39, 0x98, 0, 0, 0, 5, 0, 0, 0, 2 }).?;
+    bytes[at + 14] = 0xff;
+    var mem: zfsck.device.Mem = .{ .bytes = bytes, .read_only = true };
+    var overlay: zfsck.Overlay = .init(gpa, mem.device());
+    defer overlay.deinit();
+    var log: zfsck.problem.Log = .{ .gpa = gpa };
+    defer log.deinit();
+    const res = try zfsck.fsck.run(gpa, &overlay, .{ .replay = true, .until_clean = true }, &log);
+    try testing.expect(res.clean and log.has(.journal_corrupt));
+    try testing.expectEqual(1, res.replayed.?.transactions);
+}

@@ -86,6 +86,7 @@ time are bounded by the size of the image.
   metadata_csum_seed. Attributes over one block. `-d` reads the host through Linux system
   calls; the library's `mkfs.make` takes a tree from anywhere.
 - Quota usage is neither checked nor updated (zfsck says so when there are quotas).
+- A damaged log is replayed up to the first damaged transaction, and no further.
 - Fast commits are not replayed: a journal that holds any is refused before anything is
   written. External journals are not read. `-n` ignores the journal unless `--replay` is given,
   as e2fsck does.
@@ -97,31 +98,31 @@ time are bounded by the size of the image.
 
 ## Compared with e2fsprogs 1.47.4
 
-Measured 25 Dec 2026. `tools/anchors.py` reruns all of it; it needs mke2fs, e2fsck and debugfs.
+Measured 25 Dec 2026. `tools/anchors.py` reruns all of it; it needs mke2fs, e2fsck,
+debugfs, dumpe2fs and resize2fs.
 
 | comparison | result |
 |---|---|
 | `matrix`: mke2fs images over 29 feature sets: verdict, and every file's type, mode, owner, links, size, mtime, inode (debugfs) and contents (SHA-256) | 29/29 agree |
 | `corpus`: the 209 images of e2fsprogs' own test suite that ship as `f_*`/`j_*` `image.gz`: verdict of a read-only check | 195/209 agree, 14 documented differences |
 | `corrupt`: random damage to sound images, seeds 5000-5399 | 397/400 verdicts agree, 3 documented stricter ones |
-
-| `mkfs`: zmkfs images over 18 option sets, 24 MB to 3 GB: clean for `e2fsck -fn`; type, mode, owner, links, size and mtime of every file as debugfs reads them equal lstat of the source; four files' contents, two attributes, a long link and a wide device number; the same bytes from a copy of the source; clean again after `resize2fs` doubles it | 18/18 |
-
-`e2fsck -fn` also calls empty images of 64 KB, 100 KB, 200 KB, 1, 2, 4 and 8 MB and 1 TB clean.
-No kernel has mounted a zmkfs image in these tests: that needs root.
-
+| `mkfs`: zmkfs images over 18 option sets, 24 MB to 3 GB: clean for `e2fsck -fn`; dumpe2fs reads the label, UUID, features and hash seed asked for, group counts that match the bitmaps, and a backup superblock; type, mode, owner, links, size and mtime of every file as debugfs reads them equal lstat of the source; four files' contents, two attributes, a long link and a wide device number; the same bytes from a copy of the source; clean again after `resize2fs` doubles it | 18/18 |
 | `repair`: `zfsck -y` on the same 209 images: afterwards `e2fsck -fn` finds nothing and `--undo` restores the image byte for byte | 197/209; 3 more that `e2fsck -fy` cannot use either; 9 documented |
+| exit status against the suite's own `expect.1`, for the 158 of them that are a plain repair | 148/158; the others are listed by the runner |
 | the files left: names, modes, owners, sizes, contents | 187/203 as after `e2fsck -fy` |
 | `mend`: random damage to sound images, seeds 1000-1299 and 3000-3299: clean for `e2fsck -fn` after `zfsck -y`, or left alone (4 of them) | 600/600 |
-| `crash`: a random part of a repair's sectors written, over the whole corpus: a second repair is clean for e2fsck, and `--undo` restores the original | 164/164 |
-| `journal`: random journals written by debugfs in 7 formats, some with a damaged log: the blocks they name are what `e2fsck -fy` leaves | 70/70 (381 transactions) |
+| `crash`: a random part of a repair's sectors written, over the whole corpus: a second repair is clean for e2fsck, and `--undo` restores the original | 167/167 |
+| `journal`: random journals written by debugfs in 7 formats, some with a damaged log: the blocks they name are what `e2fsck -fy` leaves | 138/140 (833 transactions, 43 damaged logs); in the other 2 e2fsck discards a damaged log whole and zfsck replays the transactions before the damage |
+
+`e2fsck -fn` also calls empty images of 64 KB, 100 KB, 200 KB, 1, 2, 4 and 8 MB and 1 TB clean.
+No kernel has mounted a zmkfs image or a repaired one in these tests: that needs root.
 
 A verdict is clean, damaged or cannot check. The differences are listed with their reasons in
 `KNOWN` in `tools/anchors.py`: eight images where e2fsck reports damage, answers "no" and still
 exits 0; two where it gives up and zfsck finishes; one where it uses a backup superblock and
 exits 0; an extent tree deeper than the kernel accepts, which it calls an optimisation; an
-external journal; and quota usage, the one kind of damage in the corpus that zfsck misses. On four more
-images `e2fsck -fn` deadlocks after failing to write to its read-only file, and `e2fsck -fy` on
+external journal; and quota usage, the one kind of damage in the corpus that zfsck misses. On
+four more images `e2fsck -fn` deadlocks after failing to write to its read-only file, and `e2fsck -fy` on
 a copy stands in for it. Which problems are reported is not compared, only the verdict.
 
 The corpus is e2fsprogs' (GPL-2) and is not copied here:
@@ -149,6 +150,6 @@ python3 -I tools/anchors.py corpus|repair|crash WORKDIR E2FSPROGS_SOURCE
   back by zfsck itself; a regression guard, not an anchor.
 - Hostile input: seeds 1000-1199 and 1400-1599 over four images gave 1600 cases with no crash,
   no change to the image, and every repair in memory ending clean.
-  On the final code, with journals to replay as well: seeds 300000-301499 and 400000-401499
-  over eight images, 24,000 cases, the same result.
+  On the final code, with journals to replay as well: seeds 300000-301499, 400000-401499 and
+  500000-501499 over eight images, 36,000 cases, the same result.
 - `MUTATIONS.md`: what breaks when each rule is broken.
