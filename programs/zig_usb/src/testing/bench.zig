@@ -57,6 +57,7 @@ pub const Log = struct {
     text: std.ArrayList(u8) = .empty,
     disks: [64]?usb.storage.DiskInfo = @splat(null),
     last_key_source: u8 = 0,
+    inputs: [16]?usb.input.Info = @splat(null),
 
     pub fn sink(self: *Log) usb.Sink {
         return .{ .ctx = self, .call = call };
@@ -72,6 +73,9 @@ pub const Log = struct {
             .attached => |d| try self.text.print(gpa, "+ {x:0>4}:{x:0>4} port {d} route {x} {t}{s}{s}{s}\n", .{ d.vendor, d.product, d.root_port, d.route, d.speed, if (d.name.len > 0) " " else "", d.name, if (d.driven) "" else " (no driver)" }),
             .detached => try self.text.print(gpa, "-\n", .{}),
             .refused => |r| try self.text.print(gpa, "refused port {d} route {x}: {t}\n", .{ r.root_port, r.route, r.why }),
+            .input_added => |i| {
+                self.inputs[i.source] = i;
+            },
             .key => |k| {
                 self.last_key_source = k.source;
                 try self.text.print(gpa, "key {x} {s}\n", .{ k.usage, if (k.down) "down" else "up" });

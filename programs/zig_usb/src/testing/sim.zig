@@ -212,6 +212,8 @@ pub const Hub = struct {
     failing_resets: usize = 0,
     /// Times a control request goes unanswered.
     silent: usize = 0,
+    /// Control requests are never finished.
+    mute: bool = false,
 
     pub const HubPort = struct {
         child: ?Device = null,
@@ -240,6 +242,7 @@ pub const Hub = struct {
 
     fn control(ctx: *anyopaque, s: hcd.Setup, data: []u8) Reply {
         const self: *Hub = @ptrCast(@alignCast(ctx));
+        if (self.mute) return .nak;
         if (self.silent > 0) {
             self.silent -= 1;
             return .err;

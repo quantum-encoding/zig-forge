@@ -15,5 +15,5 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("{s}\n{t}\n", .{ diag.items, e });
         std.process.exit(1);
     };
-    std.debug.print("{d} descriptors, {d} reports, {d} values equal; {d} named keys right\n", .{ t.descriptors, t.reports, t.values, t.named_keys });
+    std.debug.print("{d} descriptors, {d} reports, {d} values equal; {d} named keys right; {d} reports hid-tools cannot judge\n", .{ t.descriptors, t.reports, t.values, t.named_keys, t.uncompared });
 }

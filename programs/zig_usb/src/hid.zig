@@ -29,6 +29,7 @@ pub const Hid = struct {
     index: u8 = 0,
     parsed: ?report.Descriptor = null,
     boot: bool = false,
+    announced: bool = false,
     decoder: input.Decoder = .{},
     attempts: u8 = 0,
     errors: u8 = 0,
@@ -151,7 +152,11 @@ pub const Hid = struct {
         if (longest == 0 or longest > max_input) return self.giveUp();
         self.in.buffer = self.dma.?.phys + max_descriptor;
         self.in.length = longest;
-        host.submit(&self.in) catch self.fail(host);
+        host.submit(&self.in) catch return self.fail(host);
+        if (self.announced) return;
+        self.announced = true;
+        const is = input.describe(&self.parsed.?);
+        host.emit(.{ .input_added = .{ .source = self.index, .device = self.device, .keyboard = is.keyboard, .pointer = is.pointer } });
     }
 
     pub fn onControl(self: *Hid, host: *Host) void {

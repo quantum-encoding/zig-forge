@@ -12,6 +12,7 @@ https://github.com/bentiss/hid-devices: descriptors and the reports the devices 
     R report descriptor
     # text       a remark in the recording, which there names the key just pressed
     E report     raw bytes
+    e report     the same, from a device whose descriptor hid-tools misreads: not compared
     V start size usage value       one element of a variable field; start counts the id byte
     A start size count value...    one array field
 """
@@ -22,7 +23,26 @@ sys.path[:0] = [tools, wheel]
 from hidtools.hid import ReportDescriptor  # noqa: E402
 
 
+def understood(rdesc):
+    """False when a main item has several usage ranges, or ranges and single usages. Linux adds
+    them all up in order; hid-tools remembers only the last range, so it is no judge."""
+    ranges = singles = 0
+    for i in rdesc.rdesc_items:
+        if i.item == "Usage Maximum":
+            ranges += 1
+        elif i.item == "Usage":
+            singles += 1
+        elif i.item in ("Input", "Output", "Feature", "Collection", "End Collection"):
+            if i.item == "Input" and (ranges > 1 or (ranges and singles)):
+                return False
+            ranges = singles = 0
+    return True
+
+
 def emit(rdesc, data):
+    if not rdesc.judge:
+        print("e " + bytes(data).hex())
+        return
     print("E " + bytes(data).hex())
     numbered = any(i.item == "Report ID" for i in rdesc.rdesc_items)
     rid = data[0] if numbered else -1
@@ -52,6 +72,7 @@ def descriptors():
                     continue
                 raw = ast.literal_eval(a.value)
                 rdesc = ReportDescriptor.from_bytes(raw)
+                rdesc.judge = understood(rdesc)
                 print("D hid-tools tests_kernel/%s %s" % (os.path.basename(path), node.name))
                 print("R " + bytes(raw).hex())
                 for rid, report in sorted(rdesc.input_reports.items()):
@@ -77,6 +98,7 @@ def recording(args):
                     sys.stderr.write("%s: %r\n" % (path, e))
                     rdesc = None
                     continue
+                rdesc.judge = understood(rdesc)
                 print("D " + os.path.relpath(path, root))
                 print("R " + bytes(raw).hex())
             elif line.startswith("E:") and rdesc:
@@ -88,10 +110,11 @@ def recording(args):
 
 def recordings(root):
     paths = [(root, p) for p in sorted(glob.glob(root + "/**/*.hid", recursive=True))]
-    with multiprocessing.Pool(4) as pool:
+    with multiprocessing.Pool(2) as pool:
         for text in pool.imap(recording, paths):
             sys.stdout.write(text)
 
 
-print("# Made by tools/hid_vectors.py; do not edit. V and A lines are hid-tools' decoding.")
-recordings(sys.argv[4]) if mode == "recordings" else descriptors()
+if __name__ == "__main__":
+    print("# Made by tools/hid_vectors.py; do not edit. V and A lines are hid-tools' decoding.")
+    recordings(sys.argv[4]) if mode == "recordings" else descriptors()

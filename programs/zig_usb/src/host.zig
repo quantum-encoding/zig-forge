@@ -55,6 +55,8 @@ pub const Event = union(enum) {
     detached: struct { device: u8 },
     /// A device was there but could not be brought up. It is tried `port.max_tries` times.
     refused: struct { root_port: u8, route: u20, why: enumeration.Failure },
+    /// An input interface is listening. It goes with its device; `detached` says so.
+    input_added: input.Info,
     key: input.Key,
     pointer: input.Pointer,
     disk_added: storage_mod.DiskInfo,
@@ -172,25 +174,34 @@ pub const Host = struct {
         if (self.failed) return null;
         self.hc.poll();
         var budget: usize = max_events_per_poll;
-        while (budget > 0) : (budget -= 1) {
-            const ev = self.hc.nextEvent() orelse break;
-            self.handle(ev);
-            if (self.failed) return null;
-        }
+        self.takeEvents(&budget);
+        if (self.failed) return null;
         self.tickRoot();
         for (self.hubs) |*h| h.tick(self);
         for (self.hids) |*h| h.tick(self);
         for (self.storages) |*s| s.tick(self);
-        return if (budget == 0) self.now else if (self.timed()) self.now + tick_ns else null;
+        // What the ticks started may have ended at once, and no interrupt will say so.
+        self.takeEvents(&budget);
+        if (self.failed) return null;
+        if (budget == 0 or self.root_dirty.findFirstSet() != null) return self.now;
+        const waiting = self.hc.deadline();
+        if (!self.timed()) return waiting;
+        return @min(self.now + tick_ns, waiting orelse std.math.maxInt(u64));
     }
 
+    fn takeEvents(self: *Host, budget: *usize) void {
+        while (budget.* > 0 and !self.failed) : (budget.* -= 1) {
+            self.handle(self.hc.nextEvent() orelse return);
+        }
+    }
+
+    /// Whether a driver or a port waits for time to pass. Requests in flight are the
+    /// controller's to time.
     fn timed(self: *const Host) bool {
         for (self.root[1..]) |*p| if (p.timed()) return true;
         for (self.hubs) |*h| if (h.timed()) return true;
         for (self.hids) |*h| if (h.timed()) return true;
         for (self.storages) |*s| if (s.timed()) return true;
-        // Requests in flight have deadlines the controller checks in its own poll.
-        for (self.devices) |*d| if (d.state == .enumerating or d.state == .closing) return true;
         return false;
     }
 

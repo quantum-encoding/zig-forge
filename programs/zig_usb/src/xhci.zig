@@ -373,6 +373,7 @@ pub const Controller = struct {
             .submit = vSubmit,
             .poll = vPoll,
             .nextEvent = vNextEvent,
+            .deadline = vDeadline,
             .restart = vRestart,
         } };
     }
@@ -658,8 +659,8 @@ pub const Controller = struct {
             self.abort_deadline = null;
             if (self.commands.used > 0) {
                 // Those behind it have waited through no fault of their own.
-                const deadline = self.platform.nowNs() + command_timeout_ns;
-                for (&self.pending) |*c| c.deadline = deadline;
+                const renewed = self.platform.nowNs() + command_timeout_ns;
+                for (&self.pending) |*c| c.deadline = renewed;
                 self.doorbell(0, 0);
             }
             return;
@@ -1211,6 +1212,18 @@ pub const Controller = struct {
         return null;
     }
 
+    fn deadline(self: *const Controller) ?u64 {
+        if (self.dead) return null;
+        var first: u64 = self.abort_deadline orelse if (self.commands.used > 0) self.pending[self.oldest].deadline else std.math.maxInt(u64);
+        for (self.devices) |*d| if (d.state == .open) for (d.endpoints[1..]) |*e| {
+            // An endpoint in any other state waits for a command, which has its own deadline.
+            if (e.state == .running) if (e.head) |t| {
+                first = @min(first, t.hc.deadline_ns);
+            };
+        };
+        return if (first == std.math.maxInt(u64)) null else first;
+    }
+
     // ---- the vtable ----
 
     fn me(ctx: *anyopaque) *Controller {
@@ -1251,6 +1264,9 @@ pub const Controller = struct {
     }
     fn vNextEvent(ctx: *anyopaque) ?hcd.Event {
         return me(ctx).nextEvent();
+    }
+    fn vDeadline(ctx: *anyopaque) ?u64 {
+        return me(ctx).deadline();
     }
     fn vRestart(ctx: *anyopaque) error{Failed}!void {
         return me(ctx).restart();

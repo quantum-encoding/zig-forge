@@ -228,6 +228,9 @@ pub const Controller = struct {
         /// Takes in what the hardware reports and runs timeouts.
         poll: *const fn (*anyopaque) void,
         nextEvent: *const fn (*anyopaque) ?Event,
+        /// When `poll` must next run even if nothing is heard, to time something out. Null
+        /// when nothing outstanding has a deadline.
+        deadline: *const fn (*anyopaque) ?u64,
         /// Resets a dead controller. All devices are forgotten; every transfer must have been
         /// taken back first.
         restart: *const fn (*anyopaque) error{Failed}!void,
@@ -268,6 +271,9 @@ pub const Controller = struct {
     }
     pub fn nextEvent(self: Controller) ?Event {
         return self.vtable.nextEvent(self.ctx);
+    }
+    pub fn deadline(self: Controller) ?u64 {
+        return self.vtable.deadline(self.ctx);
     }
     pub fn restart(self: Controller) error{Failed}!void {
         return self.vtable.restart(self.ctx);

@@ -20,6 +20,30 @@ const usage_pan: u32 = 0x000c0238;
 const system_first: u32 = 0x00010081;
 const system_last: u32 = 0x00010083;
 
+pub const Info = struct {
+    /// Names the interface in `Key.source` and `Pointer.source`.
+    source: u8,
+    device: u8,
+    /// It can send letters, and not just the odd media key.
+    keyboard: bool,
+    pointer: bool,
+};
+
+/// What a descriptor promises, for `Info`.
+pub fn describe(d: *const report.Descriptor) struct { keyboard: bool, pointer: bool } {
+    var letters = false;
+    var moves = false;
+    for (d.fields) |f| {
+        if (f.kind != .input) continue;
+        const pointing = f.application == app_mouse or f.application == app_pointer;
+        for (d.usages[f.usage_start..][0..f.usage_len]) |r| {
+            letters = letters or (r.first <= page_keyboard | 0x04 and r.last >= page_keyboard | 0x1d);
+            moves = moves or (pointing and f.flags.variable and r.first <= usage_x and r.last >= usage_x);
+        }
+    }
+    return .{ .keyboard = letters, .pointer = moves };
+}
+
 pub const Key = struct {
     /// Which input interface; `Host.setLeds` takes it.
     source: u8,

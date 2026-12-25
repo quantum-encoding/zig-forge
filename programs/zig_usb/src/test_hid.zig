@@ -107,6 +107,7 @@ test "through the stack: LEDs, absolute pointer, boot fallback" {
     var kb = bench.keyboard();
     b.hc.plug(1, kb.device());
     b.run(300);
+    try testing.expectEqual(usb.input.Info{ .source = 0, .device = 0, .keyboard = true, .pointer = false }, b.log.inputs[0].?);
     kb.push(&.{ 0, 0, 0x39, 0, 0, 0, 0, 0 });
     b.run(3);
     b.host.setLeds(b.log.last_key_source, .{ .caps_lock = true });
@@ -121,6 +122,7 @@ test "through the stack: LEDs, absolute pointer, boot fallback" {
     b.hc.plug(2, ms.device());
     b.run(300);
     try testing.expectEqual(0, ms.protocol.?);
+    try testing.expectEqual(usb.input.Info{ .source = 1, .device = 1, .keyboard = false, .pointer = true }, b.log.inputs[1].?);
     ms.push(&.{ 1, 3, 4 });
     b.run(3);
     try b.log.expect("+ 093a:2510 port 2 route 0 low\nmove 3,4 buttons 1 wheel 0\n");

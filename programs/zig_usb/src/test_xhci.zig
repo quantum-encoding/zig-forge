@@ -107,6 +107,36 @@ test "a device that stops answering times out through Stop Endpoint" {
     try testing.expectEqual(b.idleBlocks(), b.platform.blocks.items.len);
 }
 
+test "polling only when told to is enough, for silent devices too" {
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    const memory = try gpa.alloc(u8, 1 << 16);
+    defer gpa.free(memory);
+    var quiet = Quiet{};
+    var h = bench.hub();
+    var kb = bench.keyboard();
+    var disk = bench.disk(memory);
+    h.plug(2, kb.device());
+    b.model.plug(1, quiet.device());
+    b.model.plug(2, h.device());
+    b.model.plug(3, disk.device());
+    _ = b.runLazily(20_000);
+    const text = b.log.text.items;
+    try testing.expectEqual(3, std.mem.count(u8, text, "refused port 1 route 0: no_response\n"));
+    try testing.expectEqual(1, std.mem.count(u8, text, "+ 413c:2107 port 2 route 2 low Quiet Key\n"));
+    try testing.expectEqual(1, std.mem.count(u8, text, "disk 0: 128 x 512 Pocket Disk\n"));
+    // Everything has settled: with nothing to time, it is left alone.
+    try testing.expectEqual(null, b.host.poll());
+    try testing.expectEqual(1, b.runLazily(10_000));
+    // A hub that falls silent in mid-conversation is noticed by the clock alone.
+    b.log.text.clearRetainingCapacity();
+    h.mute = true;
+    h.ports[1].change = 0x10;
+    _ = b.runLazily(60_000);
+    try testing.expect(std.mem.startsWith(u8, b.log.text.items, "-\n-\n"));
+}
+
 const Quiet = struct {
     fn device(self: *Quiet) sim.Device {
         return .{ .ctx = self, .speed = .high, .vtable = &.{ .control = control, .in = in, .out = out } };

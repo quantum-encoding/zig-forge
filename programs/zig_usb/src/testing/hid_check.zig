@@ -4,7 +4,7 @@ const std = @import("std");
 const usb = @import("../root.zig");
 const report = usb.hid_report;
 
-pub const Totals = struct { descriptors: usize = 0, reports: usize = 0, values: usize = 0, named_keys: usize = 0 };
+pub const Totals = struct { descriptors: usize = 0, reports: usize = 0, uncompared: usize = 0, values: usize = 0, named_keys: usize = 0 };
 
 const Watch = struct {
     last_down: u32 = 0,
@@ -50,7 +50,7 @@ pub fn check(gpa: std.mem.Allocator, text: []const u8, diag: *std.ArrayList(u8))
                 if (watch.last_down != 0x70004 + @as(u32, l[2] - 'a')) return error.WrongKey;
                 t.named_keys += 1;
             },
-            'E' => {
+            'E', 'e' => {
                 var buf: [4096]u8 = undefined;
                 const bytes = try std.fmt.hexToBytes(&buf, l[2..]);
                 const start = lines.index orelse text.len;
@@ -63,12 +63,14 @@ pub fn check(gpa: std.mem.Allocator, text: []const u8, diag: *std.ArrayList(u8))
                 }
                 mine.clearRetainingCapacity();
                 try write(gpa, &parsed.?, bytes, &mine);
-                if (!std.mem.eql(u8, text[start..end], mine.items)) {
+                if (l[0] == 'e') {
+                    t.uncompared += 1;
+                } else if (!std.mem.eql(u8, text[start..end], mine.items)) {
                     try diag.print(gpa, "{s}\nreport {x}\nhid-tools:\n{s}\nhere:\n{s}\n", .{ l, bytes, text[start..end], mine.items });
                     return error.Mismatch;
                 }
                 decoder.feed(&parsed.?, bytes, .{ .ctx = &watch, .call = Watch.call });
-                t.reports += 1;
+                if (l[0] == 'E') t.reports += 1;
             },
             else => return error.BadVectorFile,
         }

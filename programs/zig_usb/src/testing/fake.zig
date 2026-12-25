@@ -150,6 +150,7 @@ pub const Controller = struct {
             .submit = submit,
             .poll = poll,
             .nextEvent = nextEvent,
+            .deadline = deadline,
             .restart = restart,
         } };
     }
@@ -291,6 +292,14 @@ pub const Controller = struct {
         const self = me(ctx);
         if (self.events.items.len == 0) return null;
         return self.events.orderedRemove(0);
+    }
+
+    fn deadline(ctx: *anyopaque) ?u64 {
+        var first: ?u64 = null;
+        for (me(ctx).queue.items) |t| if (t.timeout_ms != 0) {
+            first = @min(first orelse t.hc.deadline_ns, t.hc.deadline_ns);
+        };
+        return first;
     }
 
     fn restart(ctx: *anyopaque) error{Failed}!void {

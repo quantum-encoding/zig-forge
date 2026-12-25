@@ -40,6 +40,24 @@ pub const Bench = struct {
         }
     }
 
+    /// Runs as an interrupt-driven kernel would: `poll` only after an interrupt or at the time
+    /// it asked for. Returns how often it was called.
+    pub fn runLazily(self: *Bench, ms: u64) usize {
+        const end = self.platform.now + ms * 1_000_000;
+        var calls: usize = 0;
+        while (self.platform.now < end) {
+            const seen = self.model.interrupts;
+            const wake = self.host.poll() orelse end;
+            calls += 1;
+            while (self.platform.now < @min(wake, end)) {
+                self.platform.now += 1_000_000;
+                self.model.tick();
+                if (self.model.interrupts != seen) break;
+            }
+        }
+        return calls;
+    }
+
     pub fn dma(self: *Bench, len: usize) !usb.Dma {
         return self.platform.platform().dmaAlloc(len, 4096);
     }
