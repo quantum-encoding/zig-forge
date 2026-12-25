@@ -1,0 +1,198 @@
+One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet, "--->", its replacement.
+=== leading-zero bencode.zig numbers may begin with zeros
+            if (p.pos != start and p.input[start] == '0') return error.InvalidBencoding;
+--->
+=== minus-zero bencode.zig "-0" is a number
+        if (n == 0) return error.InvalidBencoding;
+--->
+=== no-digits bencode.zig a number without digits is zero
+        if (p.pos == start) return error.InvalidBencoding;
+--->
+=== key-order bencode.zig keys in any order
+                        if (std.mem.order(u8, last, key) != .lt) return error.KeyOrder;
+--->
+                        if (last.len > 1 << 40) return error.KeyOrder;
+=== key-twice bencode.zig a key twice
+                        if (std.mem.order(u8, last, key) != .lt) return error.KeyOrder;
+--->
+                        if (std.mem.order(u8, last, key) == .gt) return error.KeyOrder;
+=== depth-list bencode.zig lists of any depth
+            'l' => {
+                if (depth_left == 0) return error.TooDeep;
+                p.pos += 1;
+--->
+            'l' => {
+                p.pos += 1;
+                if (depth_left == 0) return p.value(0);
+=== values bencode.zig any number of values
+        p.values_left -= 1;
+--->
+=== trailing bencode.zig bytes after the value are ignored
+    if (p.len != input.len) return error.TrailingData;
+--->
+=== string-end bencode.zig a string longer than the input is cut
+        if (len > p.input.len - p.pos) return error.Truncated;
+        defer p.pos += @intCast(len);
+        return p.input[p.pos..][0..@intCast(len)];
+--->
+        const n = @min(len, p.input.len - p.pos);
+        defer p.pos += @intCast(n);
+        return p.input[p.pos..][0..@intCast(n)];
+=== pad-layer merkle.zig padding of the leaf layer on every layer
+            pad = parent(&pad, &pad);
+--->
+=== pad-base merkle.zig padding above pieces starts at the leaves
+        var pad = padding(a.base);
+--->
+        var pad = padding(0 * a.base);
+=== proof-index merkle.zig the side a hash is on does not matter
+        h = if (at & 1 == 0) parent(&h, uncle) else parent(uncle, &h);
+--->
+        h = if (index & 1 == 0) parent(&h, uncle) else parent(uncle, &h);
+=== proof-place merkle.zig a proof may leave the tree at its side
+    return at == 0 and std.mem.eql(u8, &h, root);
+--->
+    return std.mem.eql(u8, &h, root);
+=== dotdot path.zig ".." is a name
+    if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return error.UnsafePath;
+--->
+    if (name.len == 0 or std.mem.eql(u8, name, ".")) return error.UnsafePath;
+=== slash path.zig a slash in a name
+        0...0x1f, 0x7f...0x9f, '/', '\\' => return error.UnsafePath,
+--->
+        0...0x1f, 0x7f...0x9f, '\\' => return error.UnsafePath,
+=== control path.zig control characters in a name
+        0...0x1f, 0x7f...0x9f, '/', '\\' => return error.UnsafePath,
+--->
+        0, '/', '\\' => return error.UnsafePath,
+=== order path.zig plain byte order for paths
+        if (x == '/') return true;
+        if (y == '/') return false;
+--->
+=== version metainfo.zig any meta version is version 2
+        if (v != .int or v.int != 2) return error.UnsupportedVersion;
+--->
+        if (v != .int) return error.UnsupportedVersion;
+=== version-missing metainfo.zig a file tree without a meta version is ignored
+    if (!has_v2 and info.get("file tree") != null) return error.UnsupportedVersion;
+--->
+=== v1-half metainfo.zig version 1 files without version 1 hashes are ignored
+    if (!has_v1 and (info.get("files") != null or info.get("length") != null)) return error.InvalidPieces;
+--->
+=== piece-power metainfo.zig any piece length in version 2
+    if (has_v2 and (piece_length < merkle.block_length or @popCount(piece_length) != 1)) return error.InvalidPieceLength;
+--->
+=== pieces-length metainfo.zig too few version 1 hashes
+        if (pieces.len != count * 20) return error.InvalidPieces;
+--->
+=== piece-count metainfo.zig any number of pieces
+    if (count > limits.max_pieces) return error.TooManyPieces;
+--->
+    if (count > std.math.maxInt(u32)) return error.TooManyPieces;
+=== total metainfo.zig files beyond any length
+        if (file.end() > limits.max_total) return error.TooLarge;
+--->
+=== negative metainfo.zig a negative length is zero
+        if (n < 0) return error.InvalidFiles;
+--->
+        if (n < 0) return 0;
+=== conflicts metainfo.zig two files may meet
+    try checkConflicts(arena, files);
+--->
+=== conflict-below metainfo.zig a file may be where a directory is
+        if (std.mem.startsWith(u8, b, a) and (b.len == a.len or b[a.len] == '/')) return error.PathConflict;
+--->
+        if (std.mem.eql(u8, b, a)) return error.PathConflict;
+=== roots metainfo.zig one root for files of different lengths
+    if (has_v2) try checkRoots(arena, files);
+--->
+=== zero-root metainfo.zig a root of zeros
+                if (s.len != 32 or std.mem.eql(u8, s, &merkle.zero)) return error.InvalidFileTree;
+--->
+                if (s.len != 32) return error.InvalidFileTree;
+=== siblings metainfo.zig a file with entries beside it
+            if (leaf != .dict or node.entries.len != 1) return error.InvalidFileTree;
+--->
+            if (leaf != .dict) return error.InvalidFileTree;
+=== hybrid-length metainfo.zig the halves of a hybrid may differ in length
+        if (f.length != g.length or !std.mem.eql(u8, f.path, g.path)) return error.InconsistentHybrid;
+--->
+        if (!std.mem.eql(u8, f.path, g.path)) return error.InconsistentHybrid;
+=== hybrid-path metainfo.zig the halves of a hybrid may differ in names
+        if (f.length != g.length or !std.mem.eql(u8, f.path, g.path)) return error.InconsistentHybrid;
+--->
+        if (f.length != g.length) return error.InconsistentHybrid;
+=== hybrid-place metainfo.zig the halves of a hybrid may differ in alignment
+        if (f.length != 0 and f.offset != g.offset) return error.InconsistentHybrid;
+--->
+=== hybrid-count metainfo.zig version 2 may have more files
+    if (i != v2.len) return error.InconsistentHybrid;
+--->
+=== hybrid-no-padding metainfo.zig padding of no length
+            if (f.length == 0) return error.InconsistentHybrid;
+--->
+=== links metainfo.zig symbolic links become empty files
+            'l' => return error.SymlinksUnsupported,
+--->
+            'l' => {},
+=== v2-padding metainfo.zig padding in a file tree
+            if (a.padding) return error.InvalidPaddingFile;
+            const length
+--->
+            const length
+=== layer-root metainfo.zig a piece layer is not checked against the root
+    return std.mem.eql(u8, &merkle.rootOfLayer(hashes, layer), &f.root.?);
+--->
+    return true;
+=== layer-length metainfo.zig a piece layer of any length
+    if (hashes.len % 32 != 0 or hashes.len / 32 != merkle.layerLength(f.length, layer)) return false;
+--->
+    if (hashes.len < 32) return false;
+=== layer-unknown metainfo.zig a piece layer that belongs to no file
+        if (i == first) return error.InvalidPieceLayers;
+--->
+=== check-v1 metainfo.zig a hybrid's version 1 hashes are not looked at
+            if (!std.mem.eql(u8, &h.finalResult(), m.pieces[@as(usize, piece) * 20 ..][0..20])) return .bad;
+--->
+            if (m.v2 == null and !std.mem.eql(u8, &h.finalResult(), m.pieces[@as(usize, piece) * 20 ..][0..20])) return .bad;
+=== check-v2 metainfo.zig version 2 hashes are not looked at
+            if (!std.mem.eql(u8, &merkle.rootOfData(data, height), &root)) return .bad;
+--->
+            _ = .{ root, height };
+=== check-unknown metainfo.zig a piece without a known hash is good
+            const root = m.pieceRoot(piece) orelse return .unknown;
+--->
+            const root = m.pieceRoot(piece) orelse return .good;
+=== tracker-text metainfo.zig any characters in a tracker's URL
+    for (url) |c| if (c <= 0x20 or c >= 0x7f) return error.InvalidTrackers;
+--->
+=== magnet-twice magnet.zig two version 1 hashes in one link
+        if (m.v1 != null) return error.InvalidMagnet;
+--->
+=== magnet-multihash magnet.zig any kind of multihash
+ or !std.mem.eql(u8, text[0..4], "1220")) return
+--->
+) return
+=== create-short create.zig a file that became shorter
+        if (c.written != length) return error.LengthChanged;
+--->
+=== create-pad create.zig no padding behind the last file
+        if (c.options.format != .hybrid or c.inputs.len == 1) return 0;
+--->
+        if (c.options.format != .hybrid or file + 1 == c.inputs.len) return 0;
+=== store-links store.zig directories may be symbolic links
+        const options: Dir.OpenOptions = .{ .follow_symlinks = false };
+--->
+        const options: Dir.OpenOptions = .{};
+=== store-kind store.zig what is opened may be anything
+        if (before.kind != .file) return error.WrongFile;
+--->
+        _ = before;
+=== store-length store.zig a file with more behind its end is right
+            if (st.kind != .file or st.size != f.length) return false;
+--->
+            if (st.kind != .file or st.size < f.length) return false;
+=== store-truncate store.zig files are emptied when a download goes on
+                .exclusive = true,
+--->
+                .exclusive = false,

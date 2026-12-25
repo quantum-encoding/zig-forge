@@ -1,0 +1,8 @@
+.{
+    .name = .zig_bittorrent,
+    .version = "0.1.0",
+    .fingerprint = 0x9b6a78da660c810f,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "vectors", "README.md" },
+    .dependencies = .{},
+}
