@@ -9,6 +9,7 @@
         "src",
         "vectors",
         "README.md",
+        "zntp.conf.example",
     },
     .dependencies = .{},
 }

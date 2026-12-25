@@ -37,6 +37,8 @@ pub const Options = struct {
     }
 };
 
+pub const never: i64 = std.math.maxInt(i64);
+
 /// No configuration polls a server more often than every 16 s after the first burst.
 pub const poll_floor = 4;
 /// RFC 5905 MAXPOLL: 36 hours.
@@ -123,6 +125,8 @@ pub const Client = struct {
         return .{ .options = options, .sources = @splat(idle), .poll = options.min_poll };
     }
 
+    /// A server without an address yet is added with `now` = `never` and started later, so that
+    /// it counts towards the quorum from the beginning.
     pub fn add(c: *Client, now: i64, authenticated: bool) error{TooManySources}!usize {
         for (&c.sources, 0..) |*s, i| if (s.state == .free) {
             s.* = .{
@@ -135,6 +139,18 @@ pub const Client = struct {
             return i;
         };
         return error.TooManySources;
+    }
+
+    /// Begin again with a new address for this source, keeping nothing of the old one.
+    pub fn restart(c: *Client, source: usize, now: i64) void {
+        const s = &c.sources[source];
+        s.* = .{
+            .state = .active,
+            .authenticated = s.authenticated,
+            .next_at = now,
+            .min_poll = c.options.min_poll,
+            .poll = c.poll,
+        };
     }
 
     pub fn configured(c: *const Client) usize {
@@ -363,12 +379,6 @@ pub const Client = struct {
             s.filter.clear();
             s.track.clear();
         }
-    }
-
-    /// Whether every source that may still answer has had its first burst.
-    pub fn settled(c: *const Client) bool {
-        for (c.sources) |s| if (s.state == .active and (s.burst_left > 0 or s.nonce != null)) return false;
-        return true;
     }
 };
 

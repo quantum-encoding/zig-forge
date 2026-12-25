@@ -1,6 +1,6 @@
 # Mutation tests
 
-Each mutation breaks one rule in a scratch copy of the source and runs `zig build test` there.
+Each mutation breaks one rule in a scratch copy of the source and runs `zig build suite` there.
 Reproduce with:
 
 ```sh
@@ -47,10 +47,16 @@ each got a test.
 | `discipline-bound`: no sanity bound after boot | `src/discipline.zig` | red | 2: after boot a majority that turns absurd is refused; after the first update an offset over the threshold is slewed, not stepped |
 | `discipline-step-later`: large offsets are stepped after boot too | `src/discipline.zig` | red | 1: after the first update an offset over the threshold is slewed, not stepped |
 | `discipline-poll`: the interval never grows | `src/discipline.zig` | red | 1: a 50 ppm oscillator is learnt, and the clock is slewed, never stepped again |
-| `guard-bound`: the privileged side allows any number of large steps | `src/discipline.zig` | red | 1: the guard: one free step, then only bounded ones, never outside the window |
-| `guard-floor`: the privileged side sets times before the floor | `src/discipline.zig` | red | 1: the guard: one free step, then only bounded ones, never outside the window |
+| `guard-bound`: the privileged side allows any number of large steps | `src/discipline.zig` | red | 2: the clock process does what it is asked within its bounds and nothing else; the guard: one free step, then only bounded ones, never outside the window |
+| `guard-floor`: the privileged side sets times before the floor | `src/discipline.zig` | red | 2: the clock process does what it is asked within its bounds and nothing else; the guard: one free step, then only bounded ones, never outside the window |
 | `drift-range`: any drift file value is taken | `src/discipline.zig` | red | 1: drift files |
 | `field-min`: short extension fields are accepted | `src/packet.zig` | red | 1: extension fields: lengths are checked |
 | `field-overrun`: an extension field may pass the end | `src/packet.zig` | red | 2: extension fields: lengths are checked; random and mutated answers never crash the client |
+| `keeper-slew`: the clock process slews by any amount | `src/keeper.zig` | red | 1: the clock process does what it is asked within its bounds and nothing else |
+| `keeper-frequency`: the clock process takes any frequency | `src/keeper.zig` | red | 1: the clock process does what it is asked within its bounds and nothing else |
+| `keeper-step`: the clock process steps without asking the guard | `src/keeper.zig` | red | 1: the clock process does what it is asked within its bounds and nothing else |
+| `config-host`: any characters pass as a host name | `src/config.zig` | red | 2: configuration files; servers on the command line |
+| `config-root`: the network process may be configured to stay root | `src/config.zig` | red | 1: configuration files |
+| `config-poll`: a poll interval below the polite floor is accepted | `src/config.zig` | red | 1: configuration files |
 
-39 mutations, 39 red, 0 not.
+45 mutations, 45 red, 0 not.
