@@ -77,7 +77,11 @@ fn withFile(init: std.process.Init, up: bool, show: bool, path: []const u8, out:
         std.debug.print("zwg: {s}:{d}: {s}\n", .{ path, diagnostic.line, explain(e) });
         return 1;
     };
-    defer std.crypto.secureZero(u8, &c.private_key);
+    defer {
+        std.crypto.secureZero(u8, &c.private_key);
+        // The parser made this array in our arena; only the type says const.
+        for (@constCast(c.peers)) |*p| std.crypto.secureZero(u8, &p.preshared_key);
+    }
     if (show) try config.write(out, &c);
     try out.flush();
     if (!up) return 0;

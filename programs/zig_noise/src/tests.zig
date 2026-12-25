@@ -368,6 +368,76 @@ test "wipe leaves no key bytes" {
     try testing.expectEqual(zero, both.ini.e);
 }
 
+fn holds(haystack: []const u8, secret: *const [32]u8) bool {
+    return std.mem.find(u8, haystack, secret) != null;
+}
+
+test "wipe leaves none of the secrets a handshake was given or derived" {
+    var both = try newPair(.IKpsk2);
+    var msg: [256]u8 = undefined;
+    var out: [256]u8 = undefined;
+    const n = try both.ini.writeMessage("", &msg);
+    _ = try both.res.readMessage(msg[0..n], &out);
+    for ([_]*@TypeOf(both.ini){ &both.ini, &both.res }) |hs| {
+        const secret = [_][32]u8{ hs.symmetric.ck, hs.symmetric.cipher.?.key, hs.s.?.secret, hs.e, hs.psk.? };
+        for (&secret) |*x| try testing.expect(holds(std.mem.asBytes(hs), x));
+        hs.wipe();
+        for (&secret) |*x| try testing.expect(!holds(std.mem.asBytes(hs), x));
+    }
+    var t: noise.Transport = .{ .send = .{ .key = @splat(1) }, .recv = .{ .key = @splat(2) } };
+    t.wipe();
+    const zero: [32]u8 = @splat(0);
+    try testing.expectEqual(zero, t.send.key);
+    try testing.expectEqual(zero, t.recv.key);
+    var pair: noise.KeyPair = .fromSecret(secrets.i_static);
+    pair.wipe();
+    try testing.expectEqual(zero, pair.secret);
+}
+
+test "a wiped handshake yields no transport keys, no hash and no messages" {
+    var both = try newPair(.IK);
+    var msg: [256]u8 = undefined;
+    var out: [256]u8 = undefined;
+    var n = try both.ini.writeMessage("", &msg);
+    _ = try both.res.readMessage(msg[0..n], &out);
+    n = try both.res.writeMessage("", &msg);
+    _ = try both.ini.readMessage(msg[0..n], &out);
+    _ = try both.ini.split();
+    for ([_]*@TypeOf(both.ini){ &both.ini, &both.res }) |hs| {
+        hs.wipe();
+        try testing.expectError(error.HandshakeNotFinished, hs.split());
+        try testing.expectError(error.HandshakeNotFinished, hs.handshakeHash());
+        try testing.expectError(error.HandshakeFinished, hs.writeMessage("", &msg));
+        try testing.expectError(error.HandshakeFinished, hs.readMessage(msg[0..n], &out));
+    }
+}
+
+test "setPsk is refused by a pattern without one" {
+    var both = try newPair(.IK);
+    try testing.expectError(error.UnexpectedPsk, both.res.setPsk(secrets.psk));
+    try testing.expectEqual(null, both.res.psk);
+}
+
+test "the longest messages allowed are read as well as written" {
+    const a = testing.allocator;
+    const plain = try a.alloc(u8, 65535);
+    defer a.free(plain);
+    const sealed = try a.alloc(u8, 65535);
+    defer a.free(sealed);
+    const back = try a.alloc(u8, 65535);
+    defer a.free(back);
+    @memset(plain, 0x5a);
+    var both = try newPair(.NK);
+    try testing.expectEqual(65535, try both.ini.writeMessage(plain[0 .. 65535 - 48], sealed));
+    try testing.expectEqual(65535 - 48, try both.res.readMessage(sealed, back));
+    try testing.expectEqualSlices(u8, plain[0 .. 65535 - 48], back[0 .. 65535 - 48]);
+    var tx: noise.CipherState = .{ .key = @splat(1) };
+    var rx = tx;
+    try testing.expectEqual(65535, try tx.encrypt("", plain[0 .. 65535 - 16], sealed));
+    try testing.expectEqual(65535 - 16, try rx.decrypt("", sealed, back));
+    try testing.expectEqualSlices(u8, plain[0 .. 65535 - 16], back[0 .. 65535 - 16]);
+}
+
 // ---- fuzzing: Zig's fuzzer under `zig build test --fuzz`; otherwise the corpus ----
 
 /// Every reader state of one pattern, with the message each is waiting for.

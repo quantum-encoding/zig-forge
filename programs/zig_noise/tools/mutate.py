@@ -4,8 +4,8 @@
     python3 -I tools/mutate.py <zig> <work-dir> [mutation-id ...]
 
 Each mutation is applied to a fresh copy of the program under <work-dir>, so the source tree
-is never touched and nothing half-mutated can be committed. Two run at a time (each with
--j1). A mutation that does not compile, or whose snippet is not found exactly once, is an
+is never touched and nothing half-mutated can be committed. JOBS of them run at a time (2 unless
+set, each with -j1). A mutation that does not compile, or whose snippet is not found exactly once, is an
 error of this list and not a catch. Prints the table for MUTATIONS.md; exit 1 unless every
 mutation turned the suite red.
 """
@@ -14,6 +14,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -22,7 +23,7 @@ sys.path.insert(0, os.path.join(HERE, "tools"))
 from mutations import MUTATIONS  # noqa: E402
 
 
-WORKERS = 2
+WORKERS = int(os.environ.get("JOBS", "2"))
 
 
 def copy(src, dst):
@@ -42,9 +43,14 @@ def run(zig, work, m, slot):
         if text.count(m["find"]) != 1:
             return m, f"snippet occurs {text.count(m['find'])} times", []
         open(p, "w", encoding="utf-8").write(text.replace(m["find"], m["replace"]))
-    r = subprocess.run([zig, "build", "unit", "-j1", "--cache-dir", os.path.join(d, "cache")],
-                       cwd=tree, capture_output=True, text=True, timeout=600)
-    out = r.stdout + r.stderr
+    r = subprocess.Popen([zig, "build", "unit", "-j1", "--cache-dir", os.path.join(d, "cache")], cwd=tree,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", start_new_session=True)
+    try:
+        out, _ = r.communicate(timeout=300)
+    except subprocess.TimeoutExpired:
+        os.killpg(r.pid, signal.SIGKILL)  # the test process too, not only `zig build`
+        r.communicate()
+        return m, "hung for 300 s: mend the mutation", []
     if m is None:
         return m, "green" if r.returncode == 0 else out[-3000:], []
     failed = sorted(set(re.findall(r"error: '([^\n]*?)' (?:failed|timed out|terminated|logged)", out)))

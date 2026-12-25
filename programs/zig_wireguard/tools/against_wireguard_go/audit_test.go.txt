@@ -1,0 +1,790 @@
+//go:build go1.25
+
+package device
+
+// Audit harness: Device (Zig, through a line protocol) against this package, on a virtual clock.
+import (
+	"bufio"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"math/rand"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/ratelimiter"
+	"golang.zx2c4.com/wireguard/replay"
+	"golang.zx2c4.com/wireguard/tun/tuntest"
+)
+
+type drv struct {
+	in  io.WriteCloser
+	out *bufio.Reader
+	cmd *exec.Cmd
+}
+
+func newDrv(t testing.TB) *drv {
+	c := exec.Command(os.Getenv("DRIVER"))
+	in, _ := c.StdinPipe()
+	o, _ := c.StdoutPipe()
+	c.Stderr = os.Stderr
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return &drv{in, bufio.NewReaderSize(o, 1<<20), c}
+}
+func (d *drv) tell(f string, a ...any) { fmt.Fprintf(d.in, f+"\n", a...) }
+func (d *drv) line() string {
+	s, err := d.out.ReadString('\n')
+	if err != nil {
+		panic("driver died: " + err.Error())
+	}
+	return s[:len(s)-1]
+}
+
+type dgram struct {
+	to   netip.AddrPort
+	data []byte
+}
+type node interface {
+	recv(from netip.AddrPort, b []byte)
+	send(pkt []byte)
+	tick()
+	deadline() time.Time // zero: none
+	take() (tx []dgram, rx [][]byte)
+	outcome() string
+}
+
+// ---- Zig ----
+type zigNode struct {
+	d    *drv
+	id   int
+	tx   []dgram
+	rx   [][]byte
+	dl   time.Time
+	last string
+}
+
+func (z *zigNode) do(cmd, rest string) {
+	z.d.tell("%s %d %d %s", cmd, z.id, time.Now().UnixNano(), rest)
+	z.last = ""
+	for {
+		l := z.d.line()
+		switch l[0] {
+		case '.':
+			return
+		case 'd':
+			z.dl = time.Time{}
+			if l != "d -" {
+				n, _ := strconv.ParseInt(l[2:], 10, 64)
+				z.dl = time.Unix(0, n)
+			}
+		case 't':
+			f := strings.Fields(l)
+			b, _ := hex.DecodeString(f[2])
+			z.tx = append(z.tx, dgram{netip.MustParseAddrPort(f[1]), b})
+		case 'p':
+			b, _ := hex.DecodeString(l[2:])
+			z.rx = append(z.rx, b)
+			z.last = "packet"
+		case 'o':
+			z.last = l[2:]
+		}
+	}
+}
+func (z *zigNode) recv(from netip.AddrPort, b []byte) {
+	z.do("R", from.String()+" "+hex.EncodeToString(b))
+}
+func (z *zigNode) send(p []byte)       { z.do("S", hex.EncodeToString(p)) }
+func (z *zigNode) tick()               { z.do("T", "") }
+func (z *zigNode) deadline() time.Time { return z.dl }
+func (z *zigNode) outcome() string     { return z.last }
+func (z *zigNode) take() ([]dgram, [][]byte) {
+	a, b := z.tx, z.rx
+	z.tx, z.rx = nil, nil
+	return a, b
+}
+
+// ---- Go ----
+type ep struct{ a netip.AddrPort }
+
+func (e ep) ClearSrc()           {}
+func (e ep) SrcToString() string { return "" }
+func (e ep) DstToString() string { return e.a.String() }
+func (e ep) DstToBytes() []byte  { b, _ := e.a.MarshalBinary(); return b }
+func (e ep) DstIP() netip.Addr   { return e.a.Addr() }
+func (e ep) SrcIP() netip.Addr   { return netip.Addr{} }
+
+type bind struct {
+	in     chan dgram
+	out    chan dgram
+	closed chan struct{}
+}
+
+func (b *bind) Open(uint16) ([]conn.ReceiveFunc, uint16, error) {
+	b.closed = make(chan struct{})
+	c := b.closed
+	return []conn.ReceiveFunc{func(p [][]byte, s []int, e []conn.Endpoint) (int, error) {
+		select {
+		case <-c:
+			return 0, net.ErrClosed
+		case d := <-b.in:
+			s[0] = copy(p[0], d.data)
+			e[0] = ep{d.to}
+			return 1, nil
+		}
+	}}, 1, nil
+}
+func (b *bind) Close() error {
+	if b.closed != nil {
+		close(b.closed)
+		b.closed = nil
+	}
+	return nil
+}
+func (b *bind) SetMark(uint32) error { return nil }
+func (b *bind) BatchSize() int       { return 1 }
+func (b *bind) ParseEndpoint(s string) (conn.Endpoint, error) {
+	a, err := netip.ParseAddrPort(s)
+	return ep{a}, err
+}
+func (b *bind) Send(bufs [][]byte, e conn.Endpoint) error {
+	for _, x := range bufs {
+		b.out <- dgram{e.(ep).a, append([]byte(nil), x...)}
+	}
+	return nil
+}
+
+type goNode struct {
+	dev *Device
+	tun *tuntest.ChannelTUN
+	b   *bind
+	rx  chan []byte
+}
+
+func (g *goNode) recv(from netip.AddrPort, b []byte) { g.b.in <- dgram{from, b}; synctest.Wait() }
+func (g *goNode) send(p []byte)                      { g.tun.Outbound <- p; synctest.Wait() }
+func (g *goNode) tick()                              {}
+func (g *goNode) deadline() time.Time                { return time.Time{} }
+func (g *goNode) outcome() string                    { return "" }
+func (g *goNode) take() (tx []dgram, rx [][]byte) {
+	for {
+		select {
+		case d := <-g.b.out:
+			tx = append(tx, d)
+		case p := <-g.rx:
+			rx = append(rx, p)
+		default:
+			return
+		}
+	}
+}
+
+type peerCfg struct {
+	pub       NoisePublicKey
+	psk       [32]byte
+	ep        string
+	keepalive int
+	allowed   []string
+}
+
+func mkGo(t testing.TB, key NoisePrivateKey, ps []peerCfg) *goNode {
+	g := &goNode{tun: tuntest.NewChannelTUN(), b: &bind{in: make(chan dgram), out: make(chan dgram, 100000)}, rx: make(chan []byte, 100000)}
+	g.dev = NewDevice(g.tun.TUN(), g.b, NewLogger(LogLevelSilent, ""))
+	s := "private_key=" + hex.EncodeToString(key[:]) + "\n"
+	for _, p := range ps {
+		s += "public_key=" + hex.EncodeToString(p.pub[:]) + "\npreshared_key=" + hex.EncodeToString(p.psk[:]) + "\n"
+		if p.ep != "-" {
+			s += "endpoint=" + p.ep + "\n"
+		}
+		s += fmt.Sprintf("persistent_keepalive_interval=%d\n", p.keepalive)
+		for _, a := range p.allowed {
+			s += "allowed_ip=" + a + "\n"
+		}
+	}
+	go func() {
+		for {
+			select {
+			case p := <-g.tun.Inbound:
+				g.rx <- p
+			case <-g.dev.Wait():
+				return
+			}
+		}
+	}()
+	if err := g.dev.IpcSet(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.dev.Up(); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Wait()
+	return g
+}
+func mkZig(d *drv, id int, key NoisePrivateKey, load int, ps []peerCfg) *zigNode {
+	z := &zigNode{d: d, id: id}
+	// 'N' answers through drain as well
+	z.do("N", fmt.Sprintf("%s %d", hex.EncodeToString(key[:]), load))
+	for i, p := range ps {
+		z.do("P", fmt.Sprintf("%s %s %s %d", hex.EncodeToString(p.pub[:]), hex.EncodeToString(p.psk[:]), p.ep, p.keepalive))
+		for _, a := range p.allowed {
+			z.do("A", fmt.Sprintf("%d %s", i, a))
+		}
+	}
+	return z
+}
+
+var addrs = [2]netip.AddrPort{netip.MustParseAddrPort("198.51.100.1:1000"), netip.MustParseAddrPort("[2001:db8::2]:2000")}
+var inner = [2][4]byte{{10, 9, 0, 1}, {10, 9, 0, 2}}
+
+func ip4(from, to [4]byte, seq uint64, n int) []byte {
+	b := make([]byte, n)
+	b[0] = 0x45
+	binary.BigEndian.PutUint16(b[2:], uint16(n))
+	copy(b[12:], from[:])
+	copy(b[16:], to[:])
+	binary.BigEndian.PutUint64(b[20:], seq)
+	return b
+}
+
+type world struct {
+	n      [2]node
+	addr   [2]netip.AddrPort // where side i's datagrams come from
+	trace  []string
+	start  time.Time
+	sent   [2]map[uint64]int  // seq -> length, by sender
+	got    [2]map[uint64]bool // seq delivered at receiver
+	t      testing.TB
+	filter func(from int, d dgram) []dgram // what the network does with it
+	count  [2][5]int
+	anywhere bool // every datagram arrives, whatever address its sender believes in
+}
+
+// deliver runs until nobody has anything to say.
+func (w *world) settle() {
+	for quiet := 0; quiet < 2; {
+		quiet++
+		for i := range 2 {
+			tx, rx := w.n[i].take()
+			for _, p := range rx {
+				seq := binary.BigEndian.Uint64(p[20:])
+				if w.got[i][seq] {
+					w.t.Fatalf("seq %d delivered twice at %d", seq, i)
+				}
+				if n, ok := w.sent[1-i][seq]; !ok || n != len(p) || [4]byte(p[12:16]) != inner[1-i] {
+					w.t.Fatalf("seq %d at %d was never sent like that", seq, i)
+				}
+				w.got[i][seq] = true
+			}
+			for _, d := range tx {
+				quiet = 0
+				ty := d.data[0]
+				if ty == 4 && len(d.data) == 32 {
+					ty = 0
+				}
+				w.count[i][ty]++
+				w.trace = append(w.trace, fmt.Sprintf("%7.3f %d %s", time.Since(w.start).Seconds(), i, [5]string{"keepalive", "init", "resp", "cookie", "data"}[ty]))
+				for _, e := range w.filter(i, d) {
+					if w.anywhere || e.to == w.addr[1-i] {
+						w.n[1-i].recv(w.addr[i], e.data)
+					}
+				}
+			}
+		}
+	}
+}
+
+func (w *world) run(d time.Duration) {
+	end := time.Now().Add(d)
+	for {
+		now := time.Now()
+		next := now.Add(20 * time.Millisecond) // Go's timers show up within one step
+		for _, n := range w.n {
+			if x := n.deadline(); !x.IsZero() && x.Before(next) {
+				next = x
+			}
+		}
+		if next.After(end) {
+			next = end
+		}
+		if next.After(now) {
+			time.Sleep(next.Sub(now))
+		}
+		synctest.Wait()
+		for _, n := range w.n {
+			if x := n.deadline(); !x.IsZero() && !x.After(time.Now()) {
+				n.tick()
+			}
+		}
+		w.settle()
+		if !time.Now().Before(end) {
+			return
+		}
+	}
+}
+
+func (w *world) data(i int, seq uint64, n int) {
+	w.sent[i][seq] = n
+	w.n[i].send(ip4(inner[i], inner[1-i], seq, n))
+	w.settle()
+}
+
+func mkWorld(t testing.TB, d *drv, kind string, rng *rand.Rand, ka [2]int, load int, knows [2]bool) *world {
+	var k [2]NoisePrivateKey
+	var psk [32]byte
+	rng.Read(k[0][:])
+	rng.Read(k[1][:])
+	k[0].clamp()
+	k[1].clamp()
+	if rng.Intn(2) == 0 {
+		rng.Read(psk[:])
+	}
+	d.tell("X %d", rng.Uint32())
+	w := &world{t: t, start: time.Now(), addr: addrs}
+	w.filter = func(_ int, x dgram) []dgram { return []dgram{x} }
+	for i := range 2 {
+		w.sent[i], w.got[i] = map[uint64]int{}, map[uint64]bool{}
+		e := "-"
+		if knows[i] {
+			e = addrs[1-i].String()
+		}
+		pc := []peerCfg{{k[1-i].publicKey(), psk, e, ka[i], []string{netip.AddrFrom4(inner[1-i]).String() + "/32"}}}
+		if kind[i] == 'g' || kind[i] == 'G' {
+			w.n[i] = mkGo(t, k[i], pc)
+		} else {
+			w.n[i] = mkZig(d, i, k[i], load, pc)
+		}
+	}
+	return w
+}
+func (w *world) close() {
+	for _, n := range w.n {
+		if g, ok := n.(*goNode); ok {
+			g.dev.Close()
+		}
+	}
+	synctest.Wait()
+}
+
+func seeds(t testing.TB, def int) (int64, int) {
+	s, n := int64(1), def
+	if x := os.Getenv("SEED"); x != "" {
+		s, _ = strconv.ParseInt(x, 10, 64)
+	}
+	if x := os.Getenv("RUNS"); x != "" {
+		n, _ = strconv.Atoi(x)
+	}
+	return s, n
+}
+
+// The same schedule for all four pairings; what goes over the wire must have the same shape.
+func TestAuditTimers(t *testing.T) {
+	type ev struct {
+		at   time.Duration
+		side int
+		cut  int // 0 send, 1 cut both ways, 2 mend, 3 cut one way
+	}
+	d := newDrv(t)
+	first, n := seeds(t, 40)
+	bad := map[string]int{}
+	for s := first; s < first+int64(n); s++ {
+		plan := rand.New(rand.NewSource(s))
+		var evs []ev
+		ka := [2]int{[]int{0, 0, 25, 7}[plan.Intn(4)], []int{0, 0, 0, 40}[plan.Intn(4)]}
+		at := time.Duration(0)
+		for range 3 + plan.Intn(40) {
+			at += []time.Duration{100 * time.Millisecond, 3 * time.Second, 11 * time.Second, 33 * time.Second, 70 * time.Second, 185 * time.Second, 600 * time.Second}[plan.Intn(7)]
+			evs = append(evs, ev{at, plan.Intn(2), []int{0, 0, 0, 0, 0, 0, 1, 2, 2, 3}[plan.Intn(10)]})
+		}
+		res := map[string]*world{}
+		for _, kind := range []string{"gg", "gG", "gg3", "gz", "zg", "zz"} {
+			synctest.Test(t, func(t *testing.T) {
+				w := mkWorld(t, d, kind, rand.New(rand.NewSource(s)), ka, 1000000, [2]bool{true, true})
+				cut := [2]bool{}
+				w.filter = func(i int, x dgram) []dgram {
+					if cut[i] {
+						return nil
+					}
+					return []dgram{x}
+				}
+				w.settle()
+				for k, e := range evs {
+					w.run(e.at - time.Since(w.start))
+					switch e.cut {
+					case 0:
+						w.data(e.side, uint64(k), 60)
+					case 1:
+						cut = [2]bool{true, true}
+					case 2:
+						cut = [2]bool{}
+					case 3:
+						cut[e.side] = true
+					}
+				}
+				w.run(30 * time.Second)
+				w.close()
+				res[kind] = w
+			})
+		}
+		ref := res["gg"]
+		for _, kind := range []string{"gG", "gg3", "gz", "zg", "zz"} {
+			w := res[kind]
+			for i := range 2 {
+				lost := 0
+				for q := range ref.got[i] {
+					if !w.got[i][q] {
+						lost++
+					}
+				}
+				off := lost > 0
+				for ty := range 5 {
+					a, b := ref.count[i][ty], w.count[i][ty]
+					if diff := a - b; diff > 2+a/10 || diff < -2-a/10 {
+						off = true
+					}
+				}
+				if off {
+					bad[kind]++
+					fmt.Printf("seed %d %s side %d: counts ka/init/resp/cookie/data go-go %v here %v; packets go-go delivered and this did not: %d\n", s, kind, i, ref.count[i], w.count[i], lost)
+				}
+			}
+		}
+		if os.Getenv("TRACE") != "" {
+			for k, w := range res {
+				os.WriteFile(fmt.Sprintf("%s/trace-%d-%s", os.Getenv("TRACE"), s, k), []byte(strings.Join(w.trace, "\n")+"\n"), 0o644)
+			}
+		}
+	}
+	fmt.Printf("timers: %d schedules x 6 runs, sides that differ from go-go: %v\n", n, bad)
+}
+
+// Loss, duplication, reordering, replay of anything ever seen, damage, roaming: nothing may be
+// delivered twice or altered (settle checks), and the tunnel must work again afterwards.
+func TestAuditHostile(t *testing.T) {
+	d := newDrv(t)
+	first, n := seeds(t, 60)
+	delivered, hostile, out, loaded, cookies := 0, 0, map[string]int{}, 0, 0
+	for s := first; s < first+int64(n); s++ {
+		kind := []string{"gz", "zg", "zz"}[s%3]
+		synctest.Test(t, func(t *testing.T) {
+			rng := rand.New(rand.NewSource(s))
+			load := []int{1000000, 1000000, 3, 0}[rng.Intn(4)]
+			w := mkWorld(t, d, kind, rng, [2]int{0, 0}, load, [2]bool{true, rng.Intn(2) == 0})
+			if s%2 == 0 { // the Go side demands cookies for the whole run
+				for _, x := range w.n {
+					if g, ok := x.(*goNode); ok {
+						g.dev.rate.underLoadUntil.Store(time.Now().Add(100 * time.Hour).UnixNano())
+						loaded++
+					}
+				}
+			}
+			type held struct {
+				from int
+				d    dgram
+			}
+			var seen, late []held
+			calm := false
+			w.filter = func(i int, x dgram) []dgram {
+				if len(seen) < 400 {
+					seen = append(seen, held{i, x})
+				} else {
+					seen[rng.Intn(400)] = held{i, x}
+				}
+				if calm {
+					return []dgram{x}
+				}
+				switch rng.Intn(10) {
+				case 0:
+					return nil
+				case 1:
+					late = append(late, held{i, x})
+					return nil
+				case 2:
+					return []dgram{x, x}
+				}
+				return []dgram{x}
+			}
+			evil := netip.MustParseAddrPort("203.0.113.66:666")
+			inject := func(to int, from netip.AddrPort, b []byte) {
+				hostile++
+				w.n[to].recv(from, b)
+				if o := w.n[to].outcome(); o != "" {
+					out[o]++
+				}
+				w.settle()
+			}
+			seq := uint64(1)
+			for range 150 {
+				switch rng.Intn(12) {
+				case 0, 1, 2, 3:
+					w.data(rng.Intn(2), seq, 28+rng.Intn(1392))
+					seq++
+				case 4:
+					w.run([]time.Duration{10 * time.Millisecond, time.Second, 6 * time.Second, 50 * time.Second, 121 * time.Second, 200 * time.Second}[rng.Intn(6)])
+				case 5, 6: // replay from the genuine address or another
+					if len(seen) > 0 {
+						h := seen[rng.Intn(len(seen))]
+						f := w.addr[h.from]
+						if rng.Intn(2) == 0 {
+							f = evil
+						}
+						if h.d.data[0] == 4 || h.d.data[0] == 3 || rng.Intn(3) == 0 {
+							inject(1-h.from, f, h.d.data)
+						}
+					}
+				case 7: // deliver late ones in random order
+					rng.Shuffle(len(late), func(a, b int) { late[a], late[b] = late[b], late[a] })
+					for _, h := range late {
+						inject(1-h.from, w.addr[h.from], h.d.data)
+					}
+					late = nil
+				case 8, 9: // damage, with a good mac1 when it is a handshake
+					if len(seen) > 0 {
+						h := seen[rng.Intn(len(seen))]
+						b := append([]byte(nil), h.d.data...)
+						b[4+rng.Intn(len(b)-4)] ^= 1 << rng.Intn(8)
+						inject(1-h.from, evil, b)
+					}
+				case 10: // reflection
+					if len(seen) > 0 {
+						h := seen[rng.Intn(len(seen))]
+						inject(h.from, w.addr[1-h.from], h.d.data)
+					}
+				case 11: // roam
+					i := rng.Intn(2)
+					w.addr[i] = netip.AddrPortFrom(netip.AddrFrom4([4]byte{198, 51, 100, byte(rng.Intn(250))}), uint16(1+rng.Intn(65000)))
+				}
+			}
+			calm = true
+			w.anywhere = true
+			late = nil
+			// Both sides may have lost the other; each side talks for a while.
+			for range 10 {
+				w.data(0, seq, 60)
+				seq++
+				w.data(1, seq, 60)
+				seq++
+				w.run(20 * time.Second)
+			}
+			a, b := seq, seq+1
+			w.data(0, a, 60)
+			w.data(1, b, 60)
+			w.run(12 * time.Second)
+			if !w.got[1][a] || !w.got[0][b] {
+				fmt.Printf("seed %d %s load %d: no recovery (0->1 %v, 1->0 %v) addr %v\n", s, kind, load, w.got[1][a], w.got[0][b], w.addr)
+				t.Errorf("no recovery")
+			}
+			delivered += len(w.got[0]) + len(w.got[1])
+			cookies += w.count[0][3] + w.count[1][3]
+			w.close()
+		})
+	}
+	var ks []string
+	for k, v := range out {
+		ks = append(ks, fmt.Sprintf("%s %d", k, v))
+	}
+	sort.Strings(ks)
+	fmt.Printf("hostile: %d worlds (%d with Go under load, %d cookie replies in all), %d packets delivered, %d hostile datagrams; zig outcomes for those: %s\n", n, loaded, cookies, delivered, hostile, strings.Join(ks, ", "))
+}
+
+// Twin responders with one key: the same initiations, genuine, replayed, stale, too soon, must be
+// answered by both or by neither.
+func TestAuditTwinResponder(t *testing.T) {
+	d := newDrv(t)
+	first, n := seeds(t, 40)
+	yes, no := 0, 0
+	for s := first; s < first+int64(n); s++ {
+		synctest.Test(t, func(t *testing.T) {
+			rng := rand.New(rand.NewSource(s))
+			var rk, ik NoisePrivateKey
+			rng.Read(rk[:])
+			rng.Read(ik[:])
+			rk.clamp()
+			ik.clamp()
+			pc := []peerCfg{{ik.publicKey(), [32]byte{}, "-", 0, []string{"10.9.0.1/32"}}}
+			g := mkGo(t, rk, pc)
+			z := mkZig(d, 3, rk, 1000000, pc)
+			ini := mkGo(t, ik, []peerCfg{{rk.publicKey(), [32]byte{}, addrs[1].String(), 0, []string{"10.9.0.2/32"}}})
+			p := ini.dev.LookupPeer(rk.publicKey())
+			var made [][]byte
+			for range 60 {
+				if rng.Intn(2) == 0 || len(made) == 0 {
+					m, err := ini.dev.CreateMessageInitiation(p)
+					if err != nil {
+						t.Fatal(err)
+					}
+					b := make([]byte, MessageInitiationSize)
+					m.marshal(b)
+					p.cookieGenerator.AddMacs(b)
+					made = append(made, b)
+				}
+				b := append([]byte(nil), made[len(made)-1-rng.Intn(min(len(made), 4))]...)
+				if rng.Intn(6) == 0 {
+					b[rng.Intn(116)] ^= 1 << rng.Intn(8)
+					p.cookieGenerator.AddMacs(b)
+				}
+				time.Sleep([]time.Duration{time.Millisecond, 15 * time.Millisecond, 19 * time.Millisecond, 21 * time.Millisecond, 40 * time.Millisecond, time.Second}[rng.Intn(6)] + time.Duration(1+rng.Intn(1000)))
+				g.recv(addrs[0], b)
+				z.recv(addrs[0], b)
+				a, _ := g.take()
+				c, _ := z.take()
+				if len(a) != len(c) {
+					t.Fatalf("seed %d: go sent %d, zig sent %d (%s)", s, len(a), len(c), z.last)
+				}
+				if len(a) > 0 {
+					yes++
+				} else {
+					no++
+				}
+			}
+			g.dev.Close()
+			ini.dev.Close()
+			synctest.Wait()
+		})
+	}
+	fmt.Printf("twin responder: %d worlds, answered by both %d, by neither %d\n", n, yes, no)
+}
+
+func TestAuditReplayWindow(t *testing.T) {
+	d := newDrv(t)
+	s, n := seeds(t, 300000)
+	rng := rand.New(rand.NewSource(s))
+	var f replay.Filter
+	f.Reset()
+	d.tell("r")
+	last, yes := uint64(0), 0
+	for i := range n {
+		if rng.Intn(20000) == 0 {
+			f.Reset()
+			d.tell("r")
+			last = 0
+		}
+		var c uint64
+		switch rng.Intn(12) {
+		case 0:
+			c = last + uint64(rng.Intn(20000))
+		case 1:
+			c = last - uint64(rng.Intn(8300))
+		case 2:
+			c = last - 8128 + uint64(rng.Intn(5)) - 2
+		case 3:
+			c = last + 64*uint64(rng.Intn(130))
+		case 4:
+			if rng.Intn(300) == 0 {
+				c = RejectAfterMessages - uint64(rng.Intn(9000)) + 5
+			} else {
+				c = last
+			}
+		case 5:
+			c = last - uint64(rng.Intn(3))
+		default:
+			c = last + 1 + uint64(rng.Intn(3))
+		}
+		want := f.ValidateCounter(c, RejectAfterMessages)
+		d.tell("c %d", c)
+		if got := d.line() == "1"; got != want {
+			t.Fatalf("step %d counter %d last %d: go %v zig %v", i, c, last, want, got)
+		}
+		if want {
+			yes++
+			last = max(last, c)
+		}
+	}
+	fmt.Printf("replay window: %d counters agree, %d accepted\n", n, yes)
+}
+
+func TestAuditAllowedIPs(t *testing.T) {
+	d := newDrv(t)
+	s, n := seeds(t, 200000)
+	rng := rand.New(rand.NewSource(s))
+	var a AllowedIPs
+	var peers [40]*Peer
+	for i := range peers {
+		peers[i] = &Peer{}
+	}
+	hit := 0
+	mk := func() netip.Addr {
+		if rng.Intn(2) == 0 {
+			return netip.AddrFrom4([4]byte{byte(rng.Intn(4)) * 64, byte(rng.Intn(3)), byte(rng.Intn(2)) * 255, byte(rng.Intn(8))})
+		}
+		var b [16]byte
+		b[0] = 0x20 | byte(rng.Intn(2))
+		for _, i := range []int{1, 3, 7, 8, 12, 15} {
+			b[i] = byte(rng.Intn(3)) * 127
+		}
+		return netip.AddrFrom16(b)
+	}
+	for i := range n {
+		ip := mk()
+		if ip.Is4In6() {
+			continue
+		}
+		p := rng.Intn(len(peers))
+		switch rng.Intn(10) {
+		case 0, 1:
+			x := netip.PrefixFrom(ip, rng.Intn(ip.BitLen()+1))
+			a.Insert(x, peers[p])
+			d.tell("i %d %s", p, x)
+		case 2, 3:
+			x := netip.PrefixFrom(ip, rng.Intn(ip.BitLen()+1))
+			a.Remove(x, peers[p])
+			d.tell("e %d %s", p, x)
+		case 4:
+			if rng.Intn(30) == 0 {
+				a.RemoveByPeer(peers[p])
+				d.tell("p %d", p)
+			}
+		default:
+			w := a.Lookup(ip.AsSlice())
+			d.tell("l 0 %s", ip)
+			g := d.line()
+			if w == nil && g != "-" || w != nil && (g == "-" || peers[func() int { x, _ := strconv.Atoi(g); return x }()] != w) {
+				t.Fatalf("step %d %s: zig says %s", i, ip, g)
+			}
+			if w != nil {
+				hit++
+			}
+		}
+	}
+	fmt.Printf("allowed IPs: %d operations agree, %d lookups found a peer\n", n, hit)
+}
+
+func TestAuditRateLimiter(t *testing.T) {
+	d := newDrv(t)
+	s, n := seeds(t, 100000)
+	synctest.Test(t, func(t *testing.T) {
+		rng := rand.New(rand.NewSource(s))
+		var r ratelimiter.Ratelimiter
+		r.Init()
+		yes := 0
+		for i := range n {
+			time.Sleep(time.Duration(rng.Intn(9000000)*2 + 1)) // never exactly on a boundary, where Go and the kernel differ
+			var a netip.Addr
+			if k := byte(rng.Intn(6)); k < 3 {
+				a = netip.AddrFrom4([4]byte{192, 0, 2, k})
+			} else {
+				a = netip.AddrFrom16([16]byte{0x20, 1, 0xd, 0xb8, 0, 0, 0, k, 1})
+			}
+			want := r.Allow(a)
+			d.tell("a %d %s", time.Now().UnixNano(), netip.AddrPortFrom(a, uint16(rng.Intn(9)+1)))
+			if got := d.line() == "1"; got != want {
+				t.Fatalf("step %d %s: go %v zig %v", i, a, want, got)
+			}
+			if want {
+				yes++
+			}
+		}
+		r.Close()
+		fmt.Printf("rate limiter: %d agree, %d allowed\n", n, yes)
+	})
+}

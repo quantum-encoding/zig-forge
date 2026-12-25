@@ -1,0 +1,102 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/hex"
+	"fmt"
+	"math/rand"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/flynn/noise"
+)
+
+func must(e error) {
+	if e != nil {
+		panic(e)
+	}
+}
+func hx(b []byte) string {
+	if len(b) == 0 {
+		return "-"
+	}
+	return hex.EncodeToString(b)
+}
+func main() {
+	c := exec.Command(os.Args[1])
+	in, _ := c.StdinPipe()
+	o, _ := c.StdoutPipe()
+	c.Stderr = os.Stderr
+	must(c.Start())
+	r := bufio.NewReaderSize(o, 1<<20)
+	rng := rand.New(rand.NewSource(7))
+	key := func() []byte { b := make([]byte, 32); rng.Read(b); return b }
+	pats := map[string]noise.HandshakePattern{"NK": noise.HandshakeNK, "XX": noise.HandshakeXX, "IK": noise.HandshakeIK, "IKpsk2": noise.HandshakeIK}
+	names := []string{"NK", "XX", "IK", "IKpsk2"}
+	n := map[string]int{}
+	for i := range 4000 {
+		name := names[i%4]
+		hash, hn := noise.HashFunc(noise.HashBLAKE2s), "blake2s"
+		if i%8 >= 4 {
+			hash, hn = noise.HashSHA256, "sha256"
+		}
+		cs := noise.NewCipherSuite(noise.DH25519, noise.CipherChaChaPoly, hash)
+		pro := make([]byte, rng.Intn(200))
+		rng.Read(pro)
+		ei, er, psk := key(), key(), key()
+		si, _ := cs.GenerateKeypair(bytes.NewReader(key()))
+		sr, _ := cs.GenerateKeypair(bytes.NewReader(key()))
+		a := noise.Config{CipherSuite: cs, Random: bytes.NewReader(ei), Pattern: pats[name], Initiator: true, Prologue: pro}
+		b := noise.Config{CipherSuite: cs, Random: bytes.NewReader(er), Pattern: pats[name], Prologue: pro, StaticKeypair: sr}
+		if name != "NK" {
+			a.StaticKeypair = si
+		}
+		if name != "XX" {
+			a.PeerStatic = sr.Public
+		}
+		if name == "IKpsk2" {
+			a.PresharedKey, a.PresharedKeyPlacement, b.PresharedKey, b.PresharedKeyPlacement = psk, 2, psk, 2
+		}
+		ha, e := noise.NewHandshakeState(a)
+		must(e)
+		hb, e := noise.NewHandshakeState(b)
+		must(e)
+		hs := []*noise.HandshakeState{ha, hb}
+		msgs := 2
+		if name == "XX" {
+			msgs = 3
+		}
+		line := []string{name, hn, hx(pro), hx(ei), hx(er), hx(si.Private), hx(sr.Private), hx(psk)}
+		var want []string
+		var c0, c1 [2]*noise.CipherState
+		for m := range msgs {
+			p := make([]byte, []int{0, rng.Intn(100), rng.Intn(3000), rng.Intn(65000)}[rng.Intn(4)])
+			rng.Read(p)
+			line = append(line, hx(p))
+			out, x, y, e := hs[m%2].WriteMessage(nil, p)
+			must(e)
+			c0 = [2]*noise.CipherState{x, y}
+			_, x, y, e = hs[1-m%2].ReadMessage(nil, out)
+			must(e)
+			c1 = [2]*noise.CipherState{x, y}
+			want = append(want, hx(out))
+		}
+		_ = c1
+		t0, e := c0[0].Encrypt(nil, []byte("ad"), []byte("transport"))
+		must(e)
+		t1, e := c0[1].Encrypt(nil, []byte("ad"), []byte("transport"))
+		must(e)
+		want = append(want, hx(t0), hx(t1), hx(ha.ChannelBinding()))
+		fmt.Fprintln(in, strings.Join(line, " "))
+		got, e := r.ReadString('\n')
+		must(e)
+		if got != strings.Join(want, " ")+"\n" {
+			fmt.Println("DIFFER", i, name, hn)
+			os.Exit(1)
+		}
+		n[name+"/"+hn]++
+	}
+	fmt.Println("agree with flynn/noise, byte for byte:", n)
+}

@@ -1004,6 +1004,520 @@ test "device: every allocation failure is returned, and nothing leaks" {
     try testing.checkAllAllocationFailures(testing.allocator, allocationScenario, .{});
 }
 
+// ---- the audit's additions: rules nothing above depended on ----
+
+fn dropped(reason: wg.device.DropReason) wg.device.Received {
+    return .{ .dropped = reason };
+}
+
+/// One side's next datagram, copied out, without delivering it.
+fn take(n: *Net, side: Side, buf: *[2048]u8) ![]u8 {
+    return ((try n.dev[@backingInt(side)].pollTransmit(n.now, buf)) orelse return error.NothingToSend).bytes;
+}
+
+/// One side's data packet, sealed but not delivered.
+fn sealFrom(n: *Net, side: Side, buf: *[2048]u8) ![]u8 {
+    const i = @backingInt(side);
+    var packet: [100]u8 = undefined;
+    return (try n.dev[i].send(n.now, innerPacket(&packet, inner_ip[i], inner_ip[1 - i], 100), buf)).transmit.bytes;
+}
+
+test "network: handshake messages move the endpoint, refused ones do not" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    const moved = [2]wg.Endpoint{ .{ .v4 = .{ .addr = @splat(7), .port = 7 } }, .{ .v4 = .{ .addr = @splat(8), .port = 8 } } };
+    var a: [2048]u8 = undefined;
+    var b: [2048]u8 = undefined;
+    var packet: [100]u8 = undefined;
+    _ = try n.dev[0].send(n.now, innerPacket(&packet, inner_ip[0], inner_ip[1], 100), &a);
+    const initiation = try take(&n, .a, &a);
+    n.from = moved;
+    try testing.expectEqual(.none, try n.deliver(1, initiation));
+    try testing.expect(n.at(.b).endpoint.?.eql(moved[0]));
+    n.from[0] = addresses[0];
+    try testing.expectEqual(dropped(.replayed_handshake), try n.deliver(1, initiation));
+    try testing.expect(n.at(.b).endpoint.?.eql(moved[0]));
+
+    const response = try take(&n, .b, &b);
+    try testing.expectEqual(.none, try n.deliver(0, response));
+    try testing.expect(n.at(.a).endpoint.?.eql(moved[1]));
+    n.from[1] = addresses[1];
+    try testing.expectEqual(dropped(.unknown_index), try n.deliver(0, response));
+    try testing.expect(n.at(.a).endpoint.?.eql(moved[1]));
+}
+
+test "network: when both renew at once, the newest two sessions stay and the old one goes" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    try n.sendFrom(.a);
+    var old: [2][2048]u8 = undefined;
+    const late = [2][]u8{ try sealFrom(&n, .a, &old[0]), try sealFrom(&n, .b, &old[1]) };
+    n.setTime(n.now.mono + 181 * wire.second);
+    var bufs: [2][2048]u8 = undefined;
+    var messages: [2][]u8 = undefined;
+    for (0..2) |i| {
+        var packet: [100]u8 = undefined;
+        try testing.expectEqual(.queued, try n.dev[i].send(n.now, innerPacket(&packet, inner_ip[i], inner_ip[1 - i], 100), &bufs[i]));
+        messages[i] = try take(&n, @fromBackingInt(@intCast(i)), &bufs[i]);
+    }
+    for (0..2) |i| try testing.expectEqual(.none, try n.deliver(1 - i, messages[i]));
+    for (0..2) |i| messages[i] = try take(&n, @fromBackingInt(@intCast(i)), &bufs[i]);
+    for (0..2) |i| try testing.expectEqual(.none, try n.deliver(1 - i, messages[i]));
+    for (0..2) |i| {
+        const p = n.dev[i].peers.items[0].?;
+        try testing.expect(p.current != null and p.previous != null and p.next == null and p.pending == null);
+        try testing.expect(p.slots[p.current.?].initiator and !p.slots[p.previous.?].initiator);
+        try testing.expectEqual(2, n.dev[i].indices.count());
+        // The session both had before is gone, not merely expired.
+        try testing.expectEqual(dropped(.unknown_index), try n.deliver(i, late[1 - i]));
+    }
+    try n.settle();
+    try testing.expectEqual(.{ 1, 2 }, .{ n.delivered[0], n.delivered[1] });
+}
+
+test "network: a new initiation ends the responder's previous session" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    try n.sendFrom(.a);
+    var first: [2048]u8 = undefined;
+    const late = try sealFrom(&n, .a, &first);
+    for (0..2) |_| {
+        n.setTime(n.now.mono + 60 * wire.second);
+        n.at(.a).wanted = .fresh;
+        try n.dev[0].ready.put(testing.allocator, n.peer[0], {});
+        var buf: [2048]u8 = undefined;
+        try testing.expectEqual(.none, try n.deliver(1, try take(&n, .a, &buf)));
+        // Session section 6.2: whatever was `previous` or unconfirmed is dropped at once.
+        try testing.expect(n.at(.b).previous == null and n.at(.b).next != null);
+        try n.settle();
+    }
+    try testing.expectEqual(dropped(.unknown_index), try n.deliver(1, late));
+}
+
+test "device: a response counts only at the index of a handshake" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    try n.sendFrom(.a);
+    n.setTime(n.now.mono + 121 * wire.second);
+    var a: [2048]u8 = undefined;
+    var b: [2048]u8 = undefined;
+    _ = try sealFrom(&n, .a, &a);
+    try testing.expectEqual(.none, try n.deliver(1, try take(&n, .a, &a)));
+    const response = try take(&n, .b, &b);
+    const p = n.at(.a);
+    // Only mac1, which anybody can compute, covers the receiver index.
+    std.mem.writeInt(u32, response[8..12], p.slots[p.current.?].local_index, .little);
+    var stamper: wg.cookie.Stamper = .init(&n.dev[0].publicKey());
+    stamper.stamp(n.now.mono, response);
+    try testing.expectEqual(dropped(.unknown_index), try n.deliver(0, response));
+    std.mem.writeInt(u32, response[8..12], p.pending.?.local_index, .little);
+    stamper.stamp(n.now.mono, response);
+    try testing.expectEqual(.none, try n.deliver(0, response));
+}
+
+test "device: a random index already in use is not given out again" {
+    const e1: [32]u8 = @splat(0xe1);
+    const e2: [32]u8 = @splat(0xe2);
+    const script = @as([16]u8, @splat(0)) ++ e1 ++ "same" ++ "jitt" ++ e2 ++ "same" ++ "next" ++ "jitt";
+    var tr: TestRandom = .{ .script = script, .prng = .init(1) };
+    var d = try wg.Device.init(testing.allocator, .{ .private_key = @splat(5), .random = tr.random() });
+    defer d.deinit();
+    const now: wg.Now = .{ .mono = 0, .unix_seconds = 0 };
+    for ([_]u8{ 6, 7 }) |k| _ = try d.addPeer(now, .{
+        .public_key = std.crypto.dh.X25519.recoverPublicKey(@splat(k)),
+        .endpoint = addresses[1],
+        .persistent_keepalive = 9,
+    });
+    var out: [2048]u8 = undefined;
+    for ([_][]const u8{ "same", "next" }) |index| {
+        const t = (try d.pollTransmit(now, &out)).?;
+        try testing.expectEqualStrings(index, t.bytes[4..8]);
+    }
+    try testing.expectEqual(2, d.indices.count());
+}
+
+test "network: removing a peer in mid-session and mid-handshake frees its indices" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    try n.sendFrom(.a);
+    n.setTime(n.now.mono + 121 * wire.second);
+    var buf: [2048]u8 = undefined;
+    var other: [2048]u8 = undefined;
+    const late = try sealFrom(&n, .b, &other);
+    _ = try sealFrom(&n, .a, &buf);
+    _ = try take(&n, .a, &buf);
+    try testing.expectEqual(2, n.dev[0].indices.count());
+    n.dev[0].removePeer(n.peer[0]);
+    try testing.expectEqual(0, n.dev[0].indices.count());
+    try testing.expectEqual(dropped(.unknown_index), try n.deliver(0, late));
+}
+
+/// Looks for known secrets in every block that is given back.
+const Inspector = struct {
+    child: std.mem.Allocator,
+    secrets: []const [32]u8 = &.{},
+    found: usize = 0,
+
+    fn allocator(self: *Inspector) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn alloc(ctx: *anyopaque, len: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *Inspector = @ptrCast(@alignCast(ctx));
+        return self.child.rawAlloc(len, a, ra);
+    }
+    fn resize(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) bool {
+        return false;
+    }
+    fn remap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
+        return null;
+    }
+    fn free(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, ra: usize) void {
+        const self: *Inspector = @ptrCast(@alignCast(ctx));
+        for (self.secrets) |*x| if (std.mem.find(u8, m, x) != null) {
+            self.found += 1;
+        };
+        self.child.rawFree(m, a, ra);
+    }
+};
+
+test "device: a spent handshake, a replaced session and a removed peer leave no key behind" {
+    var inspector: Inspector = .{ .child = testing.allocator };
+    var n: Net = undefined;
+    try n.init(.{ .gpa = inspector.allocator() });
+    defer n.deinit();
+    var buf: [2048]u8 = undefined;
+    var packet: [100]u8 = undefined;
+    _ = try n.dev[0].send(n.now, innerPacket(&packet, inner_ip[0], inner_ip[1], 100), &buf);
+    const initiation = try take(&n, .a, &buf);
+    const p = n.at(.a);
+    const spent = [_][32]u8{ p.pending.?.hs.e, p.pending.?.hs.symmetric.ck, p.pending.?.hs.symmetric.cipher.?.key };
+    try testing.expectEqual(.none, try n.deliver(1, initiation));
+    try n.settle();
+    try testing.expect(p.current != null and p.pending == null);
+    for (&spent) |*x| try testing.expectEqual(null, std.mem.find(u8, std.mem.asBytes(p), x));
+
+    // An initiation that a newer one replaces.
+    n.link = .{ false, false };
+    n.setTime(n.now.mono + 121 * wire.second);
+    _ = try sealFrom(&n, .a, &buf);
+    _ = try take(&n, .a, &buf);
+    const replaced = p.pending.?.hs.e;
+    try n.advance(6);
+    try testing.expect(!std.mem.eql(u8, &replaced, &p.pending.?.hs.e));
+    try testing.expectEqual(null, std.mem.find(u8, std.mem.asBytes(p), &replaced));
+
+    const live = p.slots[p.current.?];
+    inspector.secrets = &.{ p.psk, live.send_key, live.receive_key, p.pending.?.hs.e };
+    n.dev[0].removePeer(n.peer[0]);
+    try testing.expectEqual(0, inspector.found);
+    inspector.secrets = &.{};
+}
+
+test "network: an unanswered handshake is forgotten after 90 s, though sessions the peer starts go on" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    n.link[0] = false;
+    try n.sendFrom(.a);
+    const e = n.at(.a).pending.?.hs.e;
+    n.link[0] = true;
+    n.dev[1].setEndpoint(n.peer[1], addresses[0]);
+    for (0..30) |_| {
+        try n.sendFrom(.b);
+        try n.advance(10);
+    }
+    try testing.expectEqual(1, n.sent[0][1]);
+    try testing.expect(n.at(.a).current != null);
+    try testing.expectEqual(null, n.at(.a).pending);
+    try testing.expectEqual(null, std.mem.find(u8, std.mem.asBytes(n.at(.a)), &e));
+}
+
+test "network: erasing old sessions leaves a handshake under way alone" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    try n.sendFrom(.a);
+    try n.advance(539);
+    var a: [2048]u8 = undefined;
+    var b: [2048]u8 = undefined;
+    var packet: [100]u8 = undefined;
+    try testing.expectEqual(.queued, try n.dev[0].send(n.now, innerPacket(&packet, inner_ip[0], inner_ip[1], 100), &a));
+    try testing.expectEqual(.none, try n.deliver(1, try take(&n, .a, &a)));
+    const response = try take(&n, .b, &b);
+    n.setTime(n.now.mono + 2 * wire.second);
+    try n.dev[0].tick(n.now);
+    try testing.expectEqual(.none, try n.deliver(0, response));
+    try n.settle();
+    try testing.expectEqual(2, n.delivered[1]);
+}
+
+test "network: a peer with a persistent keepalive connects as soon as it is given an endpoint" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    try n.dev[1].setPersistentKeepalive(n.now, n.peer[1], 25);
+    try n.advance(100);
+    try testing.expectEqual(0, n.sent[1][1]);
+    n.dev[1].setEndpoint(n.peer[1], addresses[0]);
+    try n.settle();
+    try testing.expect(n.dev[1].status(n.peer[1], n.now).?.has_session);
+    const before = n.sent[1][4];
+    try n.advance(26);
+    try testing.expectEqual(before + 1, n.sent[1][4]);
+    try n.dev[1].setPersistentKeepalive(n.now, n.peer[1], 0);
+    try n.advance(100);
+    try testing.expectEqual(before + 1, n.sent[1][4]);
+}
+
+test "network: a peer without an endpoint that is contacted first does not start a handshake of its own" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    try n.dev[1].setPersistentKeepalive(n.now, n.peer[1], 25);
+    try n.settle();
+    try n.sendFrom(.a);
+    try testing.expect(n.dev[1].status(n.peer[1], n.now).?.has_session);
+    try n.advance(100);
+    try testing.expectEqual(1, n.sent[0][1]);
+    try testing.expectEqual(0, n.sent[1][1]);
+}
+
+test "network: timers need no memory" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{});
+    var n: Net = undefined;
+    try n.init(.{ .gpa = failing.allocator() });
+    defer n.deinit();
+    try n.sendFrom(.a);
+    // From here on: b's first keepalive, handshakes, retries, giving up, erasure.
+    failing.fail_index = failing.alloc_index;
+    try n.advance(11);
+    try n.dev[0].setPersistentKeepalive(n.now, n.peer[0], 5);
+    try n.settle();
+    try n.advance(400);
+    n.link = .{ false, false };
+    try n.advance(800);
+    n.link = .{ true, true };
+    try n.advance(10);
+    try testing.expect(n.dev[0].status(n.peer[0], n.now).?.has_session);
+    try testing.expect(!failing.has_induced_failure);
+}
+
+test "network: an initiator that only receives renews each session, not just the first" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    try n.sendFrom(.a);
+    for (0..340) |_| {
+        try n.advance(1);
+        n.at(.a).send_keepalive_at = null;
+        n.at(.b).new_handshake_at = null;
+        try n.sendFrom(.b);
+    }
+    try testing.expectEqual(340, n.delivered[0]);
+    try testing.expectEqual(3, n.sent[0][1]);
+    try testing.expectEqual(0, n.sent[1][1]);
+}
+
+test "network: a responder does not renew a session because it is old" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    try n.sendFrom(.a);
+    n.setTime(n.now.mono + 170 * wire.second);
+    var buf: [2048]u8 = undefined;
+    try testing.expect((try n.deliver(1, try sealFrom(&n, .a, &buf))) == .packet);
+    try testing.expectEqual(null, try n.dev[1].pollTransmit(n.now, &buf));
+    try testing.expectEqual(.nothing, n.at(.b).wanted);
+}
+
+test "network: one keepalive answers all the data that arrived before it" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    try n.sendFrom(.a);
+    try n.advance(5);
+    try n.sendFrom(.a);
+    const before = n.sent[1][4];
+    try n.advance(6);
+    try testing.expectEqual(before + 1, n.sent[1][4]);
+    try n.advance(80);
+    try testing.expectEqual(before + 1, n.sent[1][4]);
+}
+
+test "network: after giving up, new traffic gets the full 20 attempts again, 5 to 5.334 s apart" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    n.link = .{ false, false };
+    var lowest: u64 = std.math.maxInt(u64);
+    var highest: u64 = 0;
+    for (1..3) |round| {
+        n.last_initiation = null;
+        try n.sendFrom(.a);
+        var last = n.last_initiation.?;
+        for (0..2400) |_| {
+            const end = n.now.mono + wire.second / 20;
+            n.setTime(end);
+            if (n.dev[0].nextDeadline()) |t| if (t <= end) try n.dev[0].tick(n.now);
+            try n.settle();
+            if (n.last_initiation.? != last) {
+                lowest = @min(lowest, n.last_initiation.? - last);
+                highest = @max(highest, n.last_initiation.? - last);
+                last = n.last_initiation.?;
+            }
+        }
+        try testing.expectEqual(20 * round, n.sent[0][1]);
+    }
+    try testing.expect(lowest >= 5 * wire.second and highest < 5400 * std.time.ns_per_ms);
+    try testing.expect(highest - lowest >= 100 * std.time.ns_per_ms);
+}
+
+test "network: a responder waits 5 s for its answer to be used before it initiates" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    n.link[1] = false;
+    try n.sendFrom(.a);
+    try testing.expectEqual(1, n.sent[1][2]);
+    n.link[0] = false;
+    try n.sendFrom(.b);
+    try n.advance(4);
+    try testing.expectEqual(0, n.sent[1][1]);
+    try n.advance(2);
+    try testing.expectEqual(1, n.sent[1][1]);
+}
+
+test "network: confirming a session flushes the responder's queue and ends its own attempts" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    n.dev[1].setEndpoint(n.peer[1], addresses[0]);
+    n.link[1] = false;
+    try n.sendFrom(.b);
+    n.link[1] = true;
+    const now = n.now.mono;
+    try testing.expectEqual(null, n.dev[1].status(n.peer[1], n.now).?.last_handshake);
+    try n.sendFrom(.a);
+    try testing.expectEqual(now, n.now.mono);
+    try testing.expectEqual(.{ 1, 1 }, .{ n.delivered[0], n.delivered[1] });
+    try testing.expectEqual(n.now.unix_seconds, n.dev[1].status(n.peer[1], n.now).?.last_handshake.?);
+    try n.advance(9);
+    try testing.expectEqual(1, n.sent[1][1]);
+}
+
+test "device: queued packets go before later ones, and packets over the MTU do not go" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    var out: [2048]u8 = undefined;
+    var buf: [1421]u8 = undefined;
+    const packet = innerPacket(&buf, inner_ip[0], inner_ip[1], 60);
+    packet[59] = 1;
+    try testing.expectEqual(.queued, try n.dev[0].send(n.now, packet, &out));
+    try testing.expectEqual(.none, try n.deliver(1, try take(&n, .a, &out)));
+    try testing.expectEqual(.none, try n.deliver(0, try take(&n, .b, &out)));
+    packet[59] = 2;
+    // The session is up, but the first packet has not left yet.
+    try testing.expectEqual(.queued, try n.dev[0].send(n.now, packet, &out));
+    for (1..3) |i| {
+        const got = try n.deliver(1, try take(&n, .a, &out));
+        _ = got;
+        try testing.expectEqual(i, n.delivered[1]);
+    }
+    try testing.expectEqual(wg.device.Sent{ .dropped = .too_big }, try n.dev[0].send(n.now, innerPacket(&buf, inner_ip[0], inner_ip[1], 1421), &out));
+    try testing.expect((try n.dev[0].send(n.now, innerPacket(&buf, inner_ip[0], inner_ip[1], 1420), &out)) == .transmit);
+}
+
+test "inner packets: every wrong length is refused, padding is allowed" {
+    const parse = wire.InnerPacket.parse;
+    var buf: [100]u8 = @splat(0);
+    buf[0] = 0x45;
+    for (0..buf.len) |have| for (0..buf.len + 3) |claimed| {
+        std.mem.writeInt(u16, buf[2..4], @intCast(claimed), .big);
+        const p = parse(buf[0..have]);
+        try testing.expectEqual(claimed >= 20 and claimed <= have, p != null);
+        if (p) |x| try testing.expectEqual(claimed, x.len);
+    };
+    buf = @splat(0);
+    buf[0] = 0x60;
+    for (0..buf.len) |have| for (0..buf.len) |payload| {
+        std.mem.writeInt(u16, buf[4..6], @intCast(payload), .big);
+        const p = parse(buf[0..have]);
+        try testing.expectEqual(payload + 40 <= have, p != null);
+        if (p) |x| try testing.expectEqual(payload + 40, x.len);
+    };
+    for (0..16) |version| if (version != 4 and version != 6) {
+        buf[0] = @intCast(version << 4 | 5);
+        try testing.expectEqual(null, parse(&buf));
+    };
+}
+
+test "network: a packet that lies about its length is authenticated and still not delivered" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    try n.sendFrom(.a);
+    // `send` refuses such a packet, so put it in the queue behind its back.
+    var buf: [100]u8 = undefined;
+    var out: [2048]u8 = undefined;
+    const packet = innerPacket(&buf, inner_ip[0], inner_ip[1], 100);
+    std.mem.writeInt(u16, packet[2..4], 113, .big);
+    try testing.expectEqual(wg.device.Sent{ .dropped = .not_ip }, try n.dev[0].send(n.now, packet, &out));
+    const p = n.at(.a);
+    try p.staged.append(testing.allocator, try testing.allocator.dupe(u8, packet));
+    try n.dev[0].ready.put(testing.allocator, p.id, {});
+    try testing.expectEqual(dropped(.not_ip), try n.deliver(1, try take(&n, .a, &out)));
+}
+
+test "cookies: a sender stops using one, and a receiver changes its secret, after 120 s" {
+    var tr: TestRandom = .{ .prng = .init(4) };
+    const public = std.crypto.dh.X25519.recoverPublicKey(@splat(9));
+    var c: wg.cookie.Checker = .init(&public);
+    var s: wg.cookie.Stamper = .init(&public);
+    var msg: [148]u8 = @splat(1);
+    const none: [16]u8 = @splat(0);
+    const start = 1000 * wire.second;
+    s.stamp(start, &msg);
+    try testing.expectEqual(none, msg[132..148].*);
+    var reply: [64]u8 = undefined;
+    try c.reply(start, tr.random(), &msg, 1, addresses[0], &reply);
+    try testing.expect(s.consume(start, &reply));
+    const later = start + wire.cookie_refresh_time;
+    s.stamp(later - 1, &msg);
+    try testing.expect(c.checkMac2(later - 1, &msg, addresses[0]));
+    const stamped = msg;
+    // A new secret: what the old one proved no longer counts.
+    try c.reply(later, tr.random(), &msg, 1, addresses[0], &reply);
+    try testing.expect(!c.checkMac2(later, &stamped, addresses[0]));
+    s.stamp(later, &msg);
+    try testing.expectEqual(none, msg[132..148].*);
+}
+
+test "rate limiter: one slot is held until its source is silent for a second, and tokens stop at five" {
+    var r = try wg.ratelimit.RateLimiter.init(testing.allocator, 1, @splat(9));
+    defer r.deinit(testing.allocator);
+    const one: wg.Endpoint = .{ .v4 = .{ .addr = .{ 32, 1, 13, 184 }, .port = 1 } };
+    // Its first eight bytes are the same as the IPv4 source's.
+    const other: wg.Endpoint = .{ .v6 = .{ .addr = [4]u8{ 32, 1, 13, 184 } ++ @as([12]u8, @splat(0)), .port = 1 } };
+    var now: u64 = 5 * wire.second;
+    try testing.expect(r.allow(now, one));
+    try testing.expect(!r.allow(now + wire.second - 1, other));
+    now += wire.second;
+    try testing.expect(r.allow(now, other));
+    // Another host of the same /64 spends the same tokens.
+    var neighbour = other;
+    neighbour.v6.addr[15] = 1;
+    now += 10 * wire.second;
+    for (0..5) |i| try testing.expect(r.allow(now, if (i % 2 == 0) neighbour else other));
+    try testing.expect(!r.allow(now, other));
+    try testing.expect(!r.allow(now, neighbour));
+}
+
 // ---- hostile input ----
 
 /// Both sides mid-session, with one of each genuine message between them.
@@ -1013,7 +1527,9 @@ const Hostile = struct {
     lengths: [4]usize = undefined,
 
     fn init(self: *Hostile) !void {
-        try self.n.init(.{});
+        // The clock stands still here, so any lower threshold would sooner or later put the
+        // devices under load, and the forgeries would meet the cookie check and nothing else.
+        try self.n.init(.{ .load_threshold = std.math.maxInt(u32) });
         try self.n.sendFrom(.a);
         self.n.setTime(self.n.now.mono + 121 * wire.second);
         var buf: [100]u8 = undefined;

@@ -6,12 +6,13 @@ messages that follow them.
 
 It is a freestanding-safe Zig module: no OS calls, no libc, no allocator, no dependencies.
 Messages go into and come out of caller buffers, and the caller supplies the random bytes.
-Every primitive is `std.crypto`'s. It has not had the forge's independent promotion audit.
+Every primitive is `std.crypto`'s. Audited on 25 Dec 2026: `AUDIT.md`.
 
 ```sh
 zig build test            # published vectors, hostile input, fuzz corpus, freestanding check
 zig build freestanding    # compile for x86_64-freestanding and aarch64-freestanding
 python3 -I tools/mutate.py <zig> <work-dir>    # mutation tests (MUTATIONS.md)
+tools/against_flynn/run.sh <zig> <work-dir>    # against another implementation (needs Go and a network)
 ```
 
 Built and tested with the forge's patched Zig 0.17.0 only.
@@ -48,7 +49,7 @@ What the caller must do:
   tolerates loss or reordering; `zig_wireguard` has its own transport for that.
 
 A refused message changes nothing: `readMessage` and `writeMessage` either succeed or leave the
-handshake as it was. Small-order public keys are refused. A key the pattern would not use (a PSK
+handshake as it was. A wiped handshake refuses every call that would use a key. Small-order public keys are refused. A key the pattern would not use (a PSK
 given to IK, say) is an error rather than ignored.
 
 ## Anchors
@@ -60,11 +61,15 @@ given to IK, say) is an error rather than ignored.
 
 `tools/extract_vectors.py` cuts these subsets out of the published files and refuses a source
 with another hash. Each message is compared byte for byte when written, and the *published*
-bytes are what the reader is given. snow's file has no IKpsk2 vector for these ciphers, so
-IKpsk2 rests on cacophony alone here; `zig_wireguard` runs it against other implementations.
+bytes are what the reader is given. snow's file has no IKpsk2 vector for these ciphers.
 
-16 tests in all; 30 mutations, all caught (`MUTATIONS.md`). Zig's fuzzer ran the handshake readers 37,557 times
-(`zig build unit -Dllvm --fuzz=15K`) without a failure; it only reached 42 distinct paths, since random bytes
+`tools/against_flynn/` ran 4000 handshakes with random keys, prologues and payloads up to 65,000
+bytes against [flynn/noise v1.1.0](https://github.com/flynn/noise), 500 for each pattern and hash:
+every message, both transport directions and the handshake hash were the same bytes. For IKpsk2 this
+is the second outside source.
+
+20 tests in all; 41 mutations, all caught (`MUTATIONS.md`). Zig's fuzzer ran the handshake readers 15,041 times
+(`zig build unit -Dllvm --fuzz=15K`) without a failure; it only reached 41 distinct paths, since random bytes
 seldom pass the first authentication tag.
 
 ## Not supported

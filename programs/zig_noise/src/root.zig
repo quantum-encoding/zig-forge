@@ -296,8 +296,9 @@ pub fn Protocol(comptime pattern: Pattern, comptime hash_function: HashFunction)
                 hs.psk = psk;
             }
 
+            /// No more messages: every one has been written or read, or the state was wiped.
             pub fn finished(hs: *const Handshake) bool {
-                return hs.step == message_count;
+                return hs.step >= message_count;
             }
 
             /// The peer's static key: known from the start, or received (and proven to be the
@@ -310,7 +311,7 @@ pub fn Protocol(comptime pattern: Pattern, comptime hash_function: HashFunction)
 
             /// Section 11.2: the channel-binding value, equal on both sides of a finished handshake.
             pub fn handshakeHash(hs: *const Handshake) error{HandshakeNotFinished}![hash_length]u8 {
-                if (!hs.finished()) return error.HandshakeNotFinished;
+                if (hs.step != message_count) return error.HandshakeNotFinished;
                 return hs.symmetric.h;
             }
 
@@ -449,7 +450,7 @@ pub fn Protocol(comptime pattern: Pattern, comptime hash_function: HashFunction)
             /// Section 5.2 `Split`, ordered by role. The handshake keeps its hash for channel
             /// binding; call `wipe` when that is no longer needed.
             pub fn split(hs: *const Handshake) error{HandshakeNotFinished}!Transport {
-                if (!hs.finished()) return error.HandshakeNotFinished;
+                if (hs.step != message_count) return error.HandshakeNotFinished;
                 var okm: [64]u8 = undefined;
                 defer crypto.secureZero(u8, &okm);
                 hs.symmetric.hkdf("", &okm);
@@ -461,10 +462,13 @@ pub fn Protocol(comptime pattern: Pattern, comptime hash_function: HashFunction)
                 };
             }
 
-            /// Overwrites every key the state holds. The state is unusable afterwards.
+            const wiped_step = std.math.maxInt(u8);
+
+            /// Overwrites every key the state holds. Afterwards every call that would use one is
+            /// an error; `split` in particular must not derive keys from the zeros left behind.
             pub fn wipe(hs: *Handshake) void {
                 crypto.secureZero(u8, std.mem.asBytes(hs));
-                hs.step = message_count;
+                hs.step = wiped_step;
             }
         };
     };

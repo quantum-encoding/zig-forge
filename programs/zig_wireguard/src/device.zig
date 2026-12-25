@@ -175,9 +175,9 @@ const Peer = struct {
     send_keepalive_at: ?u64 = null,
     new_handshake_at: ?u64 = null,
     zero_keys_at: ?u64 = null,
+    forget_pending_at: ?u64 = null,
     persistent_at: ?u64 = null,
     attempts: u32 = 0,
-    another_keepalive: bool = false,
     last_minute_handshake: bool = false,
 
     last_handshake: ?u64 = null,
@@ -193,8 +193,8 @@ const Peer = struct {
         return if (s.canSend(now)) s else null;
     }
 
-    fn deadlines(p: *Peer) [5]*?u64 {
-        return .{ &p.retransmit_at, &p.send_keepalive_at, &p.new_handshake_at, &p.zero_keys_at, &p.persistent_at };
+    fn deadlines(p: *Peer) [6]*?u64 {
+        return .{ &p.retransmit_at, &p.send_keepalive_at, &p.new_handshake_at, &p.zero_keys_at, &p.forget_pending_at, &p.persistent_at };
     }
 };
 
@@ -294,6 +294,9 @@ pub const Device = struct {
         };
         try d.by_key.put(d.gpa, o.public_key, id);
         errdefer _ = d.by_key.swapRemove(o.public_key);
+        // Room for a keepalive, so that no timer ever needs memory.
+        errdefer p.staged.deinit(d.gpa);
+        try p.staged.ensureTotalCapacity(d.gpa, 1);
         try d.startKeepalive(p, now, o.persistent_keepalive);
         d.peers.items[slot] = p;
         return id;
@@ -320,8 +323,11 @@ pub const Device = struct {
         return d.routes.remove(d.gpa, prefix, id);
     }
 
+    /// Call `pollTransmit` afterwards: a keepalive may have been waiting for an address.
     pub fn setEndpoint(d: *Device, id: PeerId, endpoint: ?Endpoint) void {
-        if (d.peer(id)) |p| p.endpoint = endpoint;
+        const p = d.peer(id) orelse return;
+        p.endpoint = endpoint;
+        d.markReady(p);
     }
 
     pub fn setPersistentKeepalive(d: *Device, now: Now, id: PeerId, seconds: u16) Error!void {
@@ -531,16 +537,14 @@ pub const Device = struct {
             p.current = p.next;
             p.next = null;
             onHandshakeComplete(p, now);
-            try d.markReady(p);
+            d.markReady(p);
         }
-        try d.refreshBeforeRejection(p, now);
+        d.refreshBeforeRejection(p, now);
         onAuthenticatedTraversal(p, now);
         p.new_handshake_at = null;
         if (n == 0) return .none;
 
-        if (p.send_keepalive_at == null) {
-            p.send_keepalive_at = now.mono +| wire.keepalive_timeout;
-        } else p.another_keepalive = true;
+        if (p.send_keepalive_at == null) p.send_keepalive_at = now.mono +| wire.keepalive_timeout;
         const inner = wire.InnerPacket.parse(plain) orelse return .{ .dropped = .not_ip };
         if (d.routes.lookup(inner.source) != p.id) return .{ .dropped = .source_not_allowed };
         return .{ .packet = .{ .peer = p.id, .bytes = plain[0..inner.len] } };
@@ -590,7 +594,7 @@ pub const Device = struct {
             p.new_handshake_at = now.mono +| wire.keepalive_timeout +| wire.rekey_timeout +| try d.jitter();
         // Section 6.2: the initiator renews an ageing session, whoever renews an overused one.
         if (s.send_counter >= wire.rekey_after_messages or (s.initiator and s.age(now.mono) >= wire.rekey_after_time))
-            try d.want(p, .fresh);
+            d.want(p, .fresh);
         return out[0..total];
     }
 
@@ -599,15 +603,15 @@ pub const Device = struct {
         const copy = try d.gpa.dupe(u8, packet);
         errdefer d.gpa.free(copy);
         try p.staged.append(d.gpa, copy);
-        if (p.sendable(now.mono) == null) try d.want(p, .fresh);
-        try d.markReady(p);
+        if (p.sendable(now.mono) == null) d.want(p, .fresh);
+        d.markReady(p);
     }
 
     /// A keepalive is an empty packet, and only worth sending when nothing else is.
     fn stageKeepalive(d: *Device, p: *Peer, now: Now) Error!void {
         if (p.staged.items.len == 0) return d.stage(p, now, "");
-        if (p.sendable(now.mono) == null) try d.want(p, .fresh);
-        try d.markReady(p);
+        if (p.sendable(now.mono) == null) d.want(p, .fresh);
+        d.markReady(p);
     }
 
     fn dropStaged(d: *Device, p: *Peer) void {
@@ -615,14 +619,14 @@ pub const Device = struct {
         p.staged.clearRetainingCapacity();
     }
 
-    fn want(d: *Device, p: *Peer, w: Wanted) Error!void {
+    fn want(d: *Device, p: *Peer, w: Wanted) void {
         if (p.wanted != .retry) p.wanted = w;
-        try d.markReady(p);
+        d.markReady(p);
     }
 
-    fn markReady(d: *Device, p: *Peer) Error!void {
-        // Capacity was reserved by `addPeer`.
-        try d.ready.put(d.gpa, p.id, {});
+    fn markReady(d: *Device, p: *Peer) void {
+        // `addPeer` reserved room for every peer.
+        d.ready.putAssumeCapacity(p.id, {});
     }
 
     /// The next datagram to put on the wire, or null. `out` must hold
@@ -645,15 +649,16 @@ pub const Device = struct {
     }
 
     fn pollPeer(d: *Device, p: *Peer, now: Now, out: []u8) Error!?Transmit {
+        // What is wanted stays wanted until there is an address to send to.
+        const to = p.endpoint orelse return null;
         if (p.wanted != .nothing) {
             const w = p.wanted;
-            if (try d.initiate(p, now, w, out)) |t| {
+            if (try d.initiate(p, to, now, w, out)) |t| {
                 p.wanted = .nothing;
                 return t;
             }
             p.wanted = .nothing;
         }
-        const to = p.endpoint orelse return null;
         if (p.staged.items.len == 0) return null;
         const s = p.sendable(now.mono) orelse return null;
         const packet = p.staged.items[0];
@@ -663,9 +668,8 @@ pub const Device = struct {
         return .{ .to = to, .bytes = bytes };
     }
 
-    fn initiate(d: *Device, p: *Peer, now: Now, w: Wanted, out: []u8) Error!?Transmit {
+    fn initiate(d: *Device, p: *Peer, to: Endpoint, now: Now, w: Wanted, out: []u8) Error!?Transmit {
         if (w == .fresh) p.attempts = 0;
-        const to = p.endpoint orelse return null;
         if (p.last_handshake_sent) |t| if (now.mono -| t < wire.rekey_timeout) {
             // Section 5.1: at most one initiation per rekey-timeout. Come back when it is over.
             if (p.retransmit_at == null) p.retransmit_at = t +| wire.rekey_timeout +| try d.jitter();
@@ -707,6 +711,7 @@ pub const Device = struct {
 
         d.forgetPending(p);
         p.pending = .{ .hs = hs, .local_index = index };
+        p.forget_pending_at = now.mono +| wire.rekey_attempt_time;
         p.last_sent_timestamp = stamp;
         p.last_handshake_sent = now.mono;
         p.sent_bytes +|= wire.initiation_size;
@@ -744,29 +749,22 @@ pub const Device = struct {
     fn tickPeer(d: *Device, p: *Peer, now: Now) Error!void {
         if (due(&p.retransmit_at, now)) {
             if (p.attempts > wire.rekey_attempt_time / wire.rekey_timeout) {
-                // Give up until there is new traffic, and forget the half-made handshake later.
+                // Give up until there is new traffic.
                 p.send_keepalive_at = null;
                 d.dropStaged(p);
-                if (p.zero_keys_at == null) p.zero_keys_at = now.mono +| wire.reject_after_time * 3;
             } else {
                 p.attempts += 1;
-                try d.want(p, .retry);
+                d.want(p, .retry);
             }
         }
-        if (due(&p.send_keepalive_at, now)) {
-            try d.stageKeepalive(p, now);
-            if (p.another_keepalive) {
-                p.another_keepalive = false;
-                p.send_keepalive_at = now.mono +| wire.keepalive_timeout;
-            }
-        }
+        if (due(&p.send_keepalive_at, now)) try d.stageKeepalive(p, now);
         // We sent data and heard nothing for keepalive + rekey timeout: the session is dead.
-        if (due(&p.new_handshake_at, now)) try d.want(p, .fresh);
-        if (due(&p.zero_keys_at, now)) {
-            d.forgetPending(p);
-            d.forgetSessions(p);
-        }
-        if (due(&p.persistent_at, now)) if (p.keepalive_interval > 0) try d.stageKeepalive(p, now);
+        if (due(&p.new_handshake_at, now)) d.want(p, .fresh);
+        if (due(&p.zero_keys_at, now)) d.forgetSessions(p);
+        // Its own deadline: sessions that the peer starts keep moving `zero_keys_at`, and an
+        // unanswered ephemeral key must not live on because of them.
+        if (due(&p.forget_pending_at, now)) d.forgetPending(p);
+        if (due(&p.persistent_at, now)) try d.stageKeepalive(p, now);
     }
 
     fn jitter(d: *Device) Error!u64 {
@@ -779,19 +777,20 @@ pub const Device = struct {
 
     fn onHandshakeComplete(p: *Peer, now: Now) void {
         p.retransmit_at = null;
+        p.wanted = .nothing;
         p.attempts = 0;
         p.last_minute_handshake = false;
         p.last_handshake = now.unix_seconds;
     }
 
     /// Section 6.2: an initiator that only receives renews the session shortly before it dies.
-    fn refreshBeforeRejection(d: *Device, p: *Peer, now: Now) Error!void {
+    fn refreshBeforeRejection(d: *Device, p: *Peer, now: Now) void {
         if (p.last_minute_handshake) return;
         const s = p.session(p.current) orelse return;
         if (!s.initiator) return;
         if (s.age(now.mono) >= wire.reject_after_time - wire.keepalive_timeout - wire.rekey_timeout) {
             p.last_minute_handshake = true;
-            try d.want(p, .fresh);
+            d.want(p, .fresh);
         }
     }
 
