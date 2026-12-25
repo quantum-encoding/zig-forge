@@ -7,10 +7,10 @@ images and injuries; the random part is left out, so a catch is never luck). Rep
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR      # from programs/zfsck
 ```
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 72 mutations,
-72 red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 85 mutations,
+85 red.
 
-Eight survived at first, and each showed a weak test, not a wrong checker:
+Nine survived at first, and each showed a weak test, not a wrong checker:
 
 - `block-range`: the injury used a block number far outside the filesystem. It now uses the
   first one outside.
@@ -25,6 +25,8 @@ Eight survived at first, and each showed a weak test, not a wrong checker:
   write has both.
 - `fast-torn`: the test counted the commits that were replayed, not what they left behind. It
   now compares the tree with that of a log that ends there.
+- `quota-path`: no test led an id to a leaf that had been read before and does not hold it. One
+  does now.
 - `undo-crc`: a checksum per record repeated what the checksum over all records says. The
   redundant one was removed from the code.
 
@@ -80,6 +82,19 @@ looked caught. The runner now refuses to start unless the unmutated copy is gree
 | `mkfs-indirect`: indirect blocks are opened one entry late | `src/edit.zig` | red | 3: test.any size and options: refused or clean; test.every version, block size and feature choice is clean and reads back; test.tables of many groups: 3 GB, ext4 and ext3 |
 | `uninit-hosts`: a group with others' tables may be marked unwritten, and passes | `src/check.zig` | red | 1: test.a group that hosts other groups' tables must have a real bitmap |
 | `replay-fast`: fast commits are dropped without a word | `src/journal.zig` | red | 10: nine tests of `fast_test.zig`; a power cut while fast commits are written: taken back and repaired again, all is there |
+| `quota-space`: wrong space in a quota file is accepted | `src/quota.zig` | red | 3: a grace period starts and ends with what it is about; a quota file is written as e2fsck writes it; wrong usage is corrected; limits and running grace periods stay |
+| `quota-inodes`: wrong inode counts in a quota file are accepted | `src/quota.zig` | red | 1: wrong usage is corrected; limits and running grace periods stay |
+| `quota-missing`: an owner without an entry is not missed | `src/quota.zig` | red | 2: a missing quota file is made from the inodes; damage to the structure is found, and costs no limit that can still be read |
+| `quota-limits`: limits are lost when a quota file is written | `src/quota.zig` | red | 5: a grace period starts and ends with what it is about; a quota file is written as e2fsck writes it; a quota file with a name goes to its reserved inode; damage to the structure is found, and costs no limit that can still be read; wrong usage is corrected; limits and running grace periods stay |
+| `quota-grace`: running grace periods start again | `src/quota.zig` | red | 1: wrong usage is corrected; limits and running grace periods stay |
+| `quota-grace-end`: a grace period outlives its cause | `src/quota.zig` | red | 2: a grace period starts and ends with what it is about; a quota file is written as e2fsck writes it |
+| `quota-path`: an entry may be where its id does not lead | `src/quota.zig` | red | 1: damage to the structure is found, and costs no limit that can still be read |
+| `quota-lost`: an entry nothing leads to is accepted | `src/quota.zig` | red | 1: damage to the structure is found, and costs no limit that can still be read |
+| `quota-circle`: a branch may be used twice | `src/quota.zig` | red | 1: damage to the structure is found, and costs no limit that can still be read |
+| `quota-free`: a leaf in use may be listed as free | `src/quota.zig` | red | 1: damage to the structure is found, and costs no limit that can still be read |
+| `quota-stranger`: any inode is believed to be a quota file | `src/quota.zig` | red | 1: a number that is no quota file's leaves the file alone |
+| `quota-values`: attribute values in inodes of their own are not counted | `src/quota.zig` | red | 5: a missing quota file is made from the inodes; a quota file is written as e2fsck writes it; damage to the structure is found, and costs no limit that can still be read; quota files kept by Linux are right, and hold what debugfs reads; wrong usage is corrected; limits and running grace periods stay |
+| `quota-self`: the project quota file is counted | `src/quota.zig` | red | 5: a missing quota file is made from the inodes; a quota file is written as e2fsck writes it; damage to the structure is found, and costs no limit that can still be read; quota files kept by Linux are right, and hold what debugfs reads; wrong usage is corrected; limits and running grace periods stay |
 | `fast-tid`: fast commits of another transaction are replayed | `src/fast_commit.zig` | red | 1: only whole commits of the next transaction count, and only of a kind that is known |
 | `fast-crc`: a damaged fast commit is replayed | `src/fast_commit.zig` | red | 1: only whole commits of the next transaction count, and only of a kind that is known |
 | `fast-torn`: a fast commit without its end is replayed | `src/journal.zig` | red | 1: only whole commits of the next transaction count, and only of a kind that is known |

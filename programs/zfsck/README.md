@@ -44,6 +44,9 @@ shared by several files are copied for each. Two things are dropped where e2fsck
 them: a journal whose inode is damaged (`tune2fs -j` adds a new one) and a damaged resize
 inode, which is only for growing online.
 
+A quota file that is wrong is written anew. Limits and grace periods are kept wherever they
+can still be read.
+
 ## Making images
 
 ```sh
@@ -75,7 +78,8 @@ per 16 KiB. `zmkfs` only writes regular files, and replaces one only with `-F`.
 
 Superblock, group descriptors, bitmaps and counts; every inode, its flags, size, block count,
 extent tree or indirect blocks; attributes; directories, their indexes and name hashes;
-connection to the root; link counts; the journal superblock; the multiple mount protection
+connection to the root; link counts; the quota files and what they say is in use; the journal
+superblock; the multiple mount protection
 block; every metadata checksum
 (`metadata_csum` and `uninit_bg`). Every check is a full check; `-f` is accepted and ignored.
 
@@ -87,7 +91,6 @@ time are bounded by the size of the image.
 - zmkfs: bigalloc, inline data, quotas, encryption, casefolding, meta_bg, the orphan file and
   metadata_csum_seed. Attributes over one block. `-d` reads the host through Linux system
   calls; the library's `mkfs.make` takes a tree from anywhere.
-- Quota usage is neither checked nor updated (zfsck says so when there are quotas).
 - A damaged log is replayed up to the first transaction whose descriptor, revoke or commit
   block is damaged. A data block that fails its own checksum is left out, and what follows it
   is replayed, as e2fsck and the kernel do.
@@ -109,17 +112,18 @@ debugfs, dumpe2fs and resize2fs.
 
 | comparison | result |
 |---|---|
-| `matrix`: mke2fs images over 29 feature sets: verdict, and every file's type, mode, owner, links, size, mtime, inode (debugfs) and contents (SHA-256) | 29/29 agree |
-| `corpus`: the 209 images of e2fsprogs' own test suite that ship as `f_*`/`j_*` `image.gz`: verdict of a read-only check | 195/209 agree, 14 documented differences |
+| `matrix`: mke2fs images over 33 feature sets: verdict, and every file's type, mode, owner, links, size, mtime, inode (debugfs) and contents (SHA-256) | 33/33 agree |
+| `corpus`: the 209 images of e2fsprogs' own test suite that ship as `f_*`/`j_*` `image.gz`: verdict of a read-only check | 196/209 agree, 13 documented differences |
 | `corrupt`: random damage to sound images, seeds 5000-5399 | 397/400 verdicts agree, 3 documented stricter ones |
 | `mkfs`: zmkfs images over 18 option sets, 24 MB to 3 GB: clean for `e2fsck -fn`; dumpe2fs reads the label, UUID, features and hash seed asked for, group counts that match the bitmaps, and a backup superblock; type, mode, owner, links, size and mtime of every file as debugfs reads them equal lstat of the source; four files' contents, two attributes, a long link and a wide device number; the same bytes from a copy of the source; clean again after `resize2fs` doubles it | 18/18 |
-| `repair`: `zfsck -y` on the same 209 images: afterwards `e2fsck -fn` finds nothing and `--undo` restores the image byte for byte | 198/209; 3 more that `e2fsck -fy` cannot use either; 8 documented |
+| `repair`: `zfsck -y` on the same 209 images: afterwards `e2fsck -fn` finds nothing and `--undo` restores the image byte for byte | 202/209; 3 more that `e2fsck -fy` cannot use either; 4 documented |
 | exit status against the suite's own `expect.1`, for the 158 of them that are a plain repair | 148/158; the others are listed by the runner |
 | the files left: names, modes, owners, sizes, contents | 187/204 as after `e2fsck -fy` |
 | `mend`: random damage to sound images, seeds 1000-1299 and 3000-3299: clean for `e2fsck -fn` after `zfsck -y`, or left alone (4 of them) | 600/600 |
 | `crash`: a random part of a repair's sectors written, over the whole corpus: a second repair is clean for e2fsck, and `--undo` restores the original | 167/167 |
 | `journal`: random journals written by debugfs in 7 formats, some with a damaged log: the blocks they name are what `e2fsck -fy` leaves | 138/140 (833 transactions, 43 damaged logs); in the other 2 e2fsck discards a damaged log whole and zfsck replays the transactions before the damage |
 | `tools/fast_kernel.py`: a random workload on ext4 with fast commits, mounted by Linux 6.1; the image copied while in use: names, inode numbers, modes and links after `zfsck -y` are those the mounted filesystem had | 120/120 (seeds 1000-1059 and 2000-2059, 2106 fast commits) |
+| `tools/quota_kernel.py`: quota files that Linux 6.1 kept during a random workload by many owners, with limits: right as they are; then, with random bytes in them changed, after `zfsck -y`: nothing for `e2fsck -fn` to find, and the usage that was there | 200/200 (seeds 0-39, 1000-1039, 2000-2039, 3000-3039 and 4000-4039, 14453 entries); 4537 of 4566 limits survived, 4229 with `e2fsck -fy` |
 
 In 10 of those 120 the kernel's own replay lost names or could not mount the copy, so what was
 mounted is the reference, not that replay.
@@ -129,8 +133,8 @@ mounted is the reference, not that replay.
 A verdict is clean, damaged or cannot check. The differences are listed with their reasons in
 `KNOWN` in `tools/anchors.py`: eight images where e2fsck reports damage, answers "no" and still
 exits 0; two where it gives up and zfsck finishes; one where it uses a backup superblock and
-exits 0; an extent tree deeper than the kernel accepts, which it calls an optimisation; an
-external journal; and quota usage, the one kind of damage in the corpus that zfsck misses. On
+exits 0; an extent tree deeper than the kernel accepts, which it calls an optimisation; and an
+external journal. On
 four more images `e2fsck -fn` deadlocks after failing to write to its read-only file, and `e2fsck -fy` on
 a copy stands in for it. Which problems are reported is not compared, only the verdict.
 
@@ -147,6 +151,7 @@ python3 -I tools/anchors.py matrix|corrupt|mkfs|mend|journal|mmp WORKDIR
 python3 -I tools/anchors.py corpus|repair|crash WORKDIR E2FSPROGS_SOURCE
 python3 -I tools/survive.py WORKDIR [COUNT] [SEED]   # names and contents left, next to e2fsck -fy
 sudo python3 -I tools/fast_kernel.py WORKDIR [COUNT] [SEED]   # mounts images: use a spare machine
+sudo python3 -I tools/quota_kernel.py WORKDIR [COUNT] [SEED]  # the same; needs setquota
 ```
 
 - `src/testdata`: images made by mke2fs, trees read by debugfs and hashes computed by debugfs
@@ -156,6 +161,8 @@ sudo python3 -I tools/fast_kernel.py WORKDIR [COUNT] [SEED]   # mounts images: u
 - `src/testdata/journal_*`: journals written by debugfs with the blocks e2fsck leaves.
 - `src/fast_test.zig`: `journal_fast` was written by Linux and copied while mounted; its tree is
   what Linux makes of it. The other fast commits there are built by hand.
+- `src/quota_test.zig`: quota files that Linux kept, what debugfs reads from them, and what
+  e2fsck makes of them, byte for byte.
 - `src/repair_test.zig`: power cuts during repair, where any subset of the sectors written since
   the last flush may have reached the image and the undo file; at every single write of a small
   repair, and at random ones over damaged images.

@@ -610,6 +610,68 @@ fn gatherArea(c: *Checker, arena: std.mem.Allocator, area: []const u8, out: *std
     }
 }
 
+/// Write `data` as the whole contents of a file, in the blocks it has as far as they go. `m` is
+/// its mapping. The caller sets the size and writes the inode. False: no room, nothing done.
+pub fn replaceContents(c: *Checker, n: f.Inode, m: *inodes.Mapping, data: []const u8) Error!bool {
+    const geo = &c.fs.geo;
+    const blocks: u32 = @intCast((data.len + geo.block_size - 1) / geo.block_size);
+    var old: std.ArrayList(u64) = .empty;
+    defer old.deinit(c.gpa);
+    const ratio = geo.cluster_ratio;
+    for (m.extents.items) |e| for (0..e.len) |i| {
+        // Whole clusters are taken over by their first block.
+        const b = e.pblk + i;
+        if (ratio == 1) try old.append(c.gpa, b) else if (old.items.len == 0 or geo.clusterOf(old.items[old.items.len - 1]) != geo.clusterOf(b))
+            try old.append(c.gpa, geo.clusterOf(b) * ratio);
+    };
+    std.mem.reverse(u64, old.items);
+    const need = (blocks + ratio - 1) / ratio;
+    if (c.freeClusters() + old.items.len + m.tree.items.len < need + need / 80 + 8 and need > old.items.len) {
+        try c.report(.{ .kind = .block_shared_unresolved, .ino = n.ino, .expected = need });
+        return false;
+    }
+    var extents: std.ArrayList(f.Extent) = .empty;
+    defer extents.deinit(c.gpa);
+    var base: u64 = 0;
+    for (0..blocks) |i| {
+        if (i % ratio == 0) base = old.pop() orelse try c.allocate();
+        const b = base + i % ratio;
+        const part = data[i * geo.block_size ..];
+        if (part.len >= geo.block_size) {
+            try c.fs.writeBlock(b, part[0..geo.block_size]);
+        } else {
+            const last = try c.fs.allocBlock();
+            defer c.gpa.free(last);
+            @memcpy(last[0..part.len], part);
+            @memset(last[part.len..], 0);
+            try c.fs.writeBlock(b, last);
+        }
+        if (extents.items.len > 0) {
+            const p = &extents.items[extents.items.len - 1];
+            if (p.pblk + p.len == b and p.len < f.Extent.max_len) {
+                p.len += 1;
+                continue;
+            }
+        }
+        try extents.append(c.gpa, .{ .lblk = @intCast(i), .len = 1, .pblk = b });
+    }
+    for (old.items) |b| c.release(b);
+    if (n.has(IF.inline_data)) dropInlineData(n);
+    var pool: inodes.Pool = .{ .c = c, .blocks = &m.tree, .fallback = true };
+    const tree = if (n.has(IF.extents) or n.has(IF.inline_data) and geo.hasIncompat(f.Incompat.extents))
+        try edit.writeExtentTree(c.fs, n, extents.items, pool.source())
+    else
+        try edit.writeIndirect(c.fs, n, extents.items, pool.source());
+    for (m.tree.items) |b| c.release(b);
+    if (n.has(IF.inline_data)) {
+        const extents_flag = if (geo.hasIncompat(f.Incompat.extents)) IF.extents else 0;
+        n.set(u32, I.flags, n.flags() & ~IF.inline_data | extents_flag);
+    }
+    const acl: u64 = if (n.fileAcl(geo) == 0) 0 else if (c.ea_blocks.get(n.fileAcl(geo))) |e| e.clusters else 1;
+    n.setSectors(geo, (need + tree + acl) * ratio * (geo.block_size / 512));
+    return true;
+}
+
 /// Write a directory afresh from the entries it has, plus `extra`: compact, with good "."
 /// and "..", indexed when that is worth it. Reuses its blocks and allocates what is missing.
 /// False, and nothing written, when that cannot be done.
@@ -639,54 +701,9 @@ fn rebuild(c: *Checker, index: u32, extra: []const edit.DirEntry) Error!bool {
         .min_blocks = if (extra.len != 0 and list.items.len < 1000) @intCast(@min(@max(old_blocks, 1), 64)) else 1,
     }, list.items);
     defer c.gpa.free(built.data);
-    const blocks: u32 = @intCast(built.data.len / geo.block_size);
-
-    var old: std.ArrayList(u64) = .empty;
-    defer old.deinit(c.gpa);
-    const ratio = geo.cluster_ratio;
-    for (m.extents.items) |e| for (0..e.len) |i| {
-        // Whole clusters are taken over by their first block.
-        const b = e.pblk + i;
-        if (ratio == 1) try old.append(c.gpa, b) else if (old.items.len == 0 or geo.clusterOf(old.items[old.items.len - 1]) != geo.clusterOf(b))
-            try old.append(c.gpa, geo.clusterOf(b) * ratio);
-    };
-    std.mem.reverse(u64, old.items);
-    const need = (blocks + ratio - 1) / ratio;
-    if (c.freeClusters() + old.items.len + m.tree.items.len < need + need / 80 + 8 and need > old.items.len) {
-        try c.report(.{ .kind = .block_shared_unresolved, .ino = d.ino, .expected = need });
-        return false;
-    }
-    var extents: std.ArrayList(f.Extent) = .empty;
-    defer extents.deinit(c.gpa);
-    var base: u64 = 0;
-    for (0..blocks) |i| {
-        if (i % ratio == 0) base = old.pop() orelse try c.allocate();
-        const b = base + i % ratio;
-        try c.fs.writeBlock(b, built.data[i * geo.block_size ..][0..geo.block_size]);
-        if (extents.items.len > 0) {
-            const p = &extents.items[extents.items.len - 1];
-            if (p.pblk + p.len == b and p.len < f.Extent.max_len) {
-                p.len += 1;
-                continue;
-            }
-        }
-        try extents.append(c.gpa, .{ .lblk = @intCast(i), .len = 1, .pblk = b });
-    }
-    for (old.items) |b| c.release(b);
-    if (n.has(IF.inline_data)) dropInlineData(n);
-    var pool: inodes.Pool = .{ .c = c, .blocks = &m.tree, .fallback = true };
-    const tree = if (n.has(IF.extents) or n.has(IF.inline_data) and geo.hasIncompat(f.Incompat.extents))
-        try edit.writeExtentTree(c.fs, n, extents.items, pool.source())
-    else
-        try edit.writeIndirect(c.fs, n, extents.items, pool.source());
-    for (m.tree.items) |b| c.release(b);
-    var fl = n.flags() & ~(IF.index | IF.inline_data);
-    if (n.has(IF.inline_data) and geo.hasIncompat(f.Incompat.extents)) fl |= IF.extents;
-    if (built.indexed) fl |= IF.index;
-    n.set(u32, I.flags, fl);
-    n.setSize(@as(u64, blocks) * geo.block_size);
-    const acl: u64 = if (n.fileAcl(geo) == 0) 0 else if (c.ea_blocks.get(n.fileAcl(geo))) |e| e.clusters else 1;
-    n.setSectors(geo, (need + tree + acl) * ratio * (geo.block_size / 512));
+    if (!try replaceContents(c, n, &m, built.data)) return false;
+    n.set(u32, I.flags, n.flags() & ~IF.index | if (built.indexed) IF.index else 0);
+    n.setSize(built.data.len);
     try c.fs.writeInode(n);
     d.dotdot = parent;
     d.rebuild = false;

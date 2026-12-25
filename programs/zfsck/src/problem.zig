@@ -23,7 +23,10 @@ pub const Kind = enum {
     super_journal_fields,
     super_reserved_gdt,
     super_quota_ino,
-    super_quota_unchecked,
+    quota_file,
+    quota_space,
+    quota_inodes,
+    quota_visible,
     super_orphan_head,
     super_future_time,
     super_error_state,
@@ -170,7 +173,10 @@ pub const Kind = enum {
             .super_journal_fields => "superblock journal fields contradict the feature flags",
             .super_reserved_gdt => "reserved descriptor blocks without a resize inode",
             .super_quota_ino => "superblock names an invalid quota inode",
-            .super_quota_unchecked => "quota usage is neither checked nor updated; e2fsck can do that",
+            .quota_file => "quota file is damaged",
+            .quota_space => "quota has the wrong space in use",
+            .quota_inodes => "quota has the wrong number of inodes in use",
+            .quota_visible => "quota file has a name; it belongs in its reserved inode",
             .super_orphan_head => "superblock names an invalid first orphan inode",
             .super_future_time => "superblock time is in the future",
             .super_error_state => "the kernel recorded errors in this filesystem",
@@ -293,7 +299,7 @@ pub const Kind = enum {
     /// Findings that are worth a line but are not damage: they do not affect the verdict.
     pub fn informational(k: Kind) bool {
         return switch (k) {
-            .journal_needs_recovery, .super_future_time, .super_error_state, .super_quota_unchecked, .dir_entry_no_type => true,
+            .journal_needs_recovery, .super_future_time, .super_error_state, .quota_visible, .dir_entry_no_type => true,
             else => false,
         };
     }
@@ -302,6 +308,8 @@ pub const Kind = enum {
 pub const Problem = struct {
     kind: Kind,
     ino: ?u32 = null,
+    /// A user, group or project.
+    id: ?u32 = null,
     group: ?u32 = null,
     block: ?u64 = null,
     found: ?u64 = null,
@@ -309,6 +317,7 @@ pub const Problem = struct {
 
     pub fn format(p: Problem, w: *std.Io.Writer) std.Io.Writer.Error!void {
         if (p.ino) |i| try w.print("inode {d}: ", .{i});
+        if (p.id) |i| try w.print("id {d}: ", .{i});
         if (p.group) |g| try w.print("group {d}: ", .{g});
         try w.writeAll(p.kind.text());
         if (p.block) |b| try w.print(" (block {d})", .{b});

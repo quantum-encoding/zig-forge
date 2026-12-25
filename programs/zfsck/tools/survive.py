@@ -257,7 +257,8 @@ def injure(m, r):
 
 BASES = [("s-ext2", "-t ext2 -b 1024 -N 768 -g 2048", "6M"), ("s-ext3", "-t ext3 -b 1024 -N 768 -g 2048 -J size=1", "6M"),
          ("s-ext4", "-t ext4 -b 1024 -N 768 -g 2048 -J size=1", "6M"), ("s-ext4-noflex", "-t ext4 -b 1024 -N 768 -O ^flex_bg,^64bit,^has_journal -g 2048", "6M"),
-         ("s-ext4-4k", "-t ext4 -b 4096 -N 512 -O ^has_journal", "4M")]
+         ("s-ext4-4k", "-t ext4 -b 4096 -N 512 -O ^has_journal", "4M"),
+         ("s-quota", "-t ext4 -b 1024 -N 768 -O quota,^has_journal -g 2048", "6M")]
 
 
 def tree(path):

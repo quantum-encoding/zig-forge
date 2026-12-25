@@ -1,6 +1,6 @@
 //! The checker. One engine both checks and repairs: it walks the filesystem in e2fsck's
 //! order (superblock and descriptors, inodes and blocks, directories, connectivity, link
-//! counts, bitmaps), and wherever it finds damage it logs it and writes the fix. The device
+//! counts, quotas, bitmaps), and wherever it finds damage it logs it and writes the fix. The device
 //! it writes to is always an `Overlay`; a read-only check simply throws the overlay away, so
 //! checking cannot modify an image, and what a check reports is exactly what a repair does.
 //!
@@ -18,6 +18,7 @@ const jnl = @import("journal.zig");
 const problem = @import("problem.zig");
 const reader = @import("fs.zig");
 const mmp = @import("mmp.zig");
+const quota = @import("quota.zig");
 const inodes = @import("check_inodes.zig");
 const dirs = @import("check_dirs.zig");
 const locate = @import("locate.zig");
@@ -214,6 +215,7 @@ pub const Checker = struct {
         try c.superblock();
         try c.descriptors();
         try c.metadataBlocks();
+        try quota.numbers(c);
         try c.orphans();
         try inodes.scan(c);
         if (c.restart) return error.Restart;
@@ -229,6 +231,7 @@ pub const Checker = struct {
             if (c.unresolved) c.gave_up = true;
         }
         try dirs.run(c);
+        if (!c.gave_up) try quota.run(c);
         try c.bitmaps();
         try c.flush();
     }
@@ -438,18 +441,6 @@ pub const Checker = struct {
             geo.reserved_gdt = 0;
             c.sb_dirty = true;
             c.backups_dirty = true;
-        }
-        if (geo.hasRo(f.RoCompat.quota)) {
-            if (!c.log.has(.super_quota_unchecked)) try c.report(.{ .kind = .super_quota_unchecked });
-            const wanted = [_]u32{ f.Ino.usr_quota, f.Ino.grp_quota, 0 };
-            for ([_]usize{ S.usr_quota_inum, S.grp_quota_inum, S.prj_quota_inum }, wanted) |off, want| {
-                const v = sb.get(u32, off);
-                // The project quota inode has no reserved number.
-                if (v == 0 or (if (want != 0) v == want else v >= geo.first_ino and v <= geo.inodes_count)) continue;
-                try c.report(.{ .kind = .super_quota_ino, .found = v, .expected = want });
-                sb.set(u32, off, want);
-                c.sb_dirty = true;
-            }
         }
         if (c.opt.now != 0) for ([_]usize{ S.mtime, S.wtime }) |off| {
             const v = sb.get(u32, off);

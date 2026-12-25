@@ -40,7 +40,7 @@ pub fn build(b: *std.Build) void {
     b.step("quick", "The golden image and injury tests only").dependOn(&b.addRunArtifact(quick).step);
 
     // Separate programs, so they run at the same time.
-    for ([_][]const u8{ "src/tests.zig", "src/injuries.zig", "src/mkfs_test.zig", "src/repair_test.zig", "src/preserve_test.zig", "src/fast_test.zig" }) |path| {
+    for ([_][]const u8{ "src/tests.zig", "src/injuries.zig", "src/mkfs_test.zig", "src/repair_test.zig", "src/preserve_test.zig", "src/fast_test.zig", "src/quota_test.zig" }) |path| {
         const suite = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path(path),
             .target = target,

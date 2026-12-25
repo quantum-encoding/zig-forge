@@ -8,7 +8,7 @@ const testing = std.testing;
 const gpa = testing.allocator;
 
 const hostile = @import("hostile.zig");
-const names = hostile.names;
+const names = [_][]const u8{ "ext2", "ext3", "ext4", "ext4_plain" };
 const image = hostile.image;
 
 test "directory hashes match debugfs dx_hash" {

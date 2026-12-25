@@ -64,15 +64,12 @@ KNOWN = {
     "f_zero_inode_size": "the primary superblock is unusable; e2fsck uses a backup and exits 0",
     "f_h_badroot": _GIVES_UP, "f_illitable": _GIVES_UP,
     "f_ext_journal": "external journal: not checked, and nothing here needs it",
-    "f_quota": "quota usage is not checked",
 }
 
 # Images zfsck -y leaves alone or incomplete, with the reason.
 _FULL = "no free blocks; e2fsck makes room by deleting a file, zfsck changes nothing and says so"
-_QUOTA = "quota usage is not updated"
 REPAIR_KNOWN = {
     "f_cloneblock_alloc_error": _FULL, "f_jnl_etb_alloc_fail": _FULL,
-    "f_quota": _QUOTA, "f_quota_deallocate_inode": _QUOTA, "f_quota_invalid_inum": _QUOTA, "f_quota_shrinkdir": _QUOTA,
     "f_ext_journal": "external journal, which e2fsck insists on seeing",
     "f_inlinedata_repair": "an attribute block has two users; e2fsck overlooks the one that is an inline symlink",
 }
@@ -153,6 +150,8 @@ MATRIX = [
     ("orphan-file", "-t ext4 -b 4096 -O orphan_file"), ("mmp", "-t ext4 -O mmp"),
     ("group-256", "-t ext4 -b 1024 -g 256 -O ^resize_inode"), ("no-filetype", "-t ext4 -O ^filetype"),
     ("no-dir-index", "-t ext4 -O ^dir_index"), ("tea", "-t ext4 -b 1024"), ("legacy", "-t ext4 -b 1024"),
+    ("quota", "-t ext4 -O quota"), ("quota-1k", "-t ext4 -b 1024 -O quota,^extent,^64bit"),
+    ("project", "-t ext4 -I 256 -O quota,project"), ("quota-values", "-t ext4 -O quota,ea_inode"),
 ]
 
 

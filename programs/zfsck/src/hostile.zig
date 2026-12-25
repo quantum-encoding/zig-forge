@@ -5,7 +5,7 @@ const std = @import("std");
 const zfsck = @import("zfsck");
 const Allocator = std.mem.Allocator;
 
-pub const names = [_][]const u8{ "ext2", "ext3", "ext4", "ext4_plain" };
+pub const names = [_][]const u8{ "ext2", "ext3", "ext4", "ext4_plain", "quota" };
 /// These have a log to replay first.
 pub const journal_names = [_][]const u8{ "journal_plain", "journal_v1", "journal_v2", "journal_v3", "journal_fast" };
 
@@ -140,13 +140,40 @@ fn twistFast(gpa: Allocator, r: std.Random, bytes: []u8) !void {
     putFast(bytes, area, 1024, tid, 0, all);
 }
 
+/// Damage in the quota files alone: numbers in a block of one of them become others.
+fn twistQuota(gpa: Allocator, r: std.Random, bytes: []u8) !void {
+    var mem: zfsck.device.Mem = .{ .bytes = bytes };
+    var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+    defer fs.deinit();
+    var raw: [256]u8 = undefined;
+    const n = try fs.readInode(([_]u32{ 3, 4, 12 })[r.uintLessThan(usize, 3)], &raw);
+    for (0..r.uintLessThan(usize, 5) + 1) |_| {
+        const lblk = r.uintLessThan(u64, n.size() / 1024);
+        const b = bytes[@intCast((try fs.map(n, @intCast(lblk))).pblk.? * 1024)..][0..1024];
+        var at: usize = 0;
+        for (0..200) |_| {
+            at = r.uintLessThan(usize, 256) * 4;
+            if (!std.mem.allEqual(u8, b[at..][0..4], 0)) break;
+        }
+        const v: u32 = switch (r.uintLessThan(u8, 4)) {
+            0 => r.int(u32),
+            1 => r.uintLessThan(u32, 26),
+            2 => std.mem.readInt(u32, b[at..][0..4], .little) ^ @as(u32, 1) << r.int(u5),
+            else => 0,
+        };
+        std.mem.writeInt(u32, b[at..][0..4], v, .little);
+    }
+}
+
 pub fn case(gpa: Allocator, stats: *Stats, name: []const u8, clean: []const u8, seed: u64) !void {
     var prng: std.Random.DefaultPrng = .init(seed);
     const bytes = try gpa.dupe(u8, clean);
     defer gpa.free(bytes);
     const fast = std.mem.eql(u8, name, "journal_fast");
     if (fast and seed % 4 != 0) try twistFast(gpa, prng.random(), bytes);
-    if (!fast or seed % 4 < 2) damage(prng.random(), bytes);
+    const quota = std.mem.eql(u8, name, "quota");
+    if (quota and seed % 4 != 0) try twistQuota(gpa, prng.random(), bytes);
+    if (!fast and !quota or seed % 4 < 2) damage(prng.random(), bytes);
     const before = std.hash.Wyhash.hash(0, bytes);
     var mem: zfsck.device.Mem = .{ .bytes = bytes, .read_only = true };
     // Whatever the reader does with it, it must return.
