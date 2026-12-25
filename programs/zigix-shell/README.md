@@ -51,7 +51,8 @@ of a completion to 5,000.
 
 ## Tests against others
 
-Run on 25 Dec 2026 on Linux x86_64, with Zig 0.17.0 (forge patch 2).
+Run on 25 Dec 2026 on Linux x86_64, with Zig 0.17.0 (forge patch 2). `zig build test` passes with Zig
+0.16.0 too, which Zigix is built with.
 
 **Yash 2.62's POSIX tests** (`tests/*-p.tst`, 122 files), by `tools/yash-posix.py`, with the same
 runner for each shell. The suite is GPL-2.0, so it is fetched and checked, not kept here:
@@ -76,8 +77,8 @@ python3 tools/yash-posix.py --work DIR --shell zig-out/bin/sh --expect tests/yas
 **dash and bash side by side**, by `tools/differential.py`: random scripts of the whole language,
 comparing output, files written, status and whether there was a complaint. Of 6,000 (seeds from
 2000, 10000, 20000 and 30000, 1,500 each), dash and bash agree on 4,893, and this shell does the
-same in all of them. They differ on 1,105; it does as one of them in 1,081 of these, and in the
-other 24 takes neither's side throughout. Two were not compared, because dash or bash did not end.
+same in all of them. They differ on 1,105; it does as one of them in 1,080 of these, and in the
+other 25 takes neither's side throughout. Two were not compared, because dash or bash did not end.
 dash 0.5.13.6 is http://gondor.apana.org.au/~herbert/dash/files/dash-0.5.13.6.tar.gz, SHA-256
 `26aac476f476cef391c600cb064417d82a5465d8fc7c4fd56158c276e86538c1`.
 
@@ -90,6 +91,14 @@ where dash does otherwise (`tests/cases-bash.txt`), and 2 for this shell's own l
 terminal, process groups, process states, terminal modes.
 
 **Mutations**: 41 of 41 noticed by the tests; see [MUTATIONS.md](MUTATIONS.md).
+
+**On Zigix** it is `/bin/sh` and the login shell. In QEMU, x86_64 with KVM and aarch64 emulated, by
+Zigix's `tools/shell-check.py`: 41 of 41 on both. That is editing, history, completion and job
+control on the console and over SSH, which gives it a pseudo-terminal; the 444 recorded scripts of
+`goldens.txt` and `cases.txt`; and the rescue shell. Zigix's `tools/shell-compare.py` also runs the
+6,937 scripts that compare the utilities Zigix ships with GNU's, under this shell. Leaving out the
+few that change from run to run, it does as busybox's shell on Linux in 6,862 of 6,875, and on Zigix
+as on Linux in 6,753 of 6,867; the 114 are differences of the kernels.
 
 ## Where dash and bash differ
 
