@@ -36,7 +36,7 @@ test "native loops are charged too" {
 }
 
 test "the memory limit stops a growing script" {
-    try t.expectEqual(@as(?js.Error, error.OutOfMemory), try outcome(.{ .memory_limit = 16 << 20 }, "var a = []; for (;;) a.push({ x: [1, 2, 3] })"));
+    try t.expectEqual(@as(?js.Error, error.OutOfMemory), try outcome(.{ .memory_limit = 16 << 20, .instruction_limit = 20_000_000 }, "var a = []; for (;;) a.push({ x: [1, 2, 3] })"));
 }
 
 test "runaway recursion is a RangeError scripts can catch" {

@@ -7,16 +7,36 @@ Each mutation edits one snippet, runs `zig build test`, then (if that stays gree
 test262 files named with it, and restores the source. The tree must be clean. Prints a
 Markdown table for MUTATIONS.md; exits 1 if a mutation survives or does not compile.
 """
-import os, subprocess, sys
+import os, resource, signal, subprocess, sys
 
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(here)
 zig, t262, only = sys.argv[1], sys.argv[2], sys.argv[3:]
 
+def limits():
+    # A mutant may remove the engine's own limits; the operating system's still hold.
+    resource.setrlimit(resource.RLIMIT_AS, (12 << 30, 12 << 30))
+    os.setsid()
+
+
+def run(cmd, seconds):
+    """(exit status, output); a mutant that never ends is killed with its children."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", preexec_fn=limits)
+    try:
+        out, _ = p.communicate(timeout=seconds)
+        return p.returncode, out
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        return None, p.communicate()[0]
+    except BaseException:
+        os.killpg(p.pid, signal.SIGKILL)
+        raise
+
+
 # name, file, old text, new text, what it breaks, test262 prefixes
 M = [
     ("fuel", "src/runtime.zig", "            if (left.* < need) {", "            if (false and left.* < need) {", "the instruction budget never runs out", []),
-    ("memory-limit", "src/heap.zig", "        if (len > h.limit or h.bytes > h.limit - len) return null;", "", "allocation ignores the memory limit", []),
+    ("memory-limit", "src/heap.zig", "        if (len > h.limit or h.bytes > h.limit - len) return null;", "        if (h.bytes > 2 << 30) return null;", "the memory limit is 2 GiB whatever the host asked for", []),
     ("native-stack", "src/runtime.zig", "        if (@frameAddress() < rt.native_limit) return rt.stackOverflow();", "        _ = rt;", "native recursion is unchecked", []),
     ("frames", "src/vm.zig", "rt.nframes == rt.frames.len or rt.stack.len - rt.sp < need", "rt.stack.len - rt.sp < need", "no limit on nested calls", []),
     ("sp-restore", "src/vm.zig", "            errdefer rt.sp = sp;\n            try pushCall(rt, f, this, args);", "            errdefer rt.sp = sp - 1;\n            try pushCall(rt, f, this, args);", "a throwing nested call corrupts the stack", ["built-ins/Array/prototype/map/"]),
@@ -51,23 +71,25 @@ for name, path, old, new, what, tests in M:
         continue
     try:
         open(path, "w").write(src.replace(old, new))
-        b = subprocess.run([zig, "build", "test", "worker", "-j2", "-Dllvm=false"], capture_output=True, text=True, timeout=900)
-        log = b.stderr
-        if "compilation errors" in log or ": error: " in log and "' failed" not in log:
-            result, by = "**did not compile**", log.split("error: ")[1].split("\n")[0]
-            bad += 1
-        elif b.returncode:
-            reds = [l.split("'")[1].replace("tests.test.", "") for l in log.splitlines() if l.startswith("error: '")]
-            result, by = "red", "unit: " + ("; ".join(reds) or "test process crashed")
+        # Compile first, so a hang can only be the mutant's tests.
+        rc, log = run([zig, "build", "worker", "-j2", "-Dllvm=false"], 600)
+        if rc != 0:
+            result, by = "**did not compile**", (log.split("error: ") + [""])[1].split("\n")[0]
         else:
-            result, by = "**survived**", ""
-            if tests:
-                r = subprocess.run([sys.executable, "-I", "tools/test262.py", t262, "zig-out/bin/test262-worker", "--jobs", "2"] + tests, capture_output=True, text=True)
-                line = r.stdout.splitlines()[0]
-                fails = int(line.split("fail ")[1].split()[0])
-                if fails:
-                    result, by = "red", "test262: %d files under %s" % (fails, ", ".join(tests))
-            bad += result != "red"
+            rc, log = run([zig, "build", "test", "-j2", "-Dllvm=false"], 240)
+            if rc is None:
+                result, by = "red", "unit: a test never ended"
+            elif rc:
+                reds = [l.split("'")[1].replace("tests.test.", "") for l in log.splitlines() if l.startswith("error: '")]
+                result, by = "red", "unit: " + ("; ".join(reds) or "test process crashed")
+            else:
+                result, by = "**survived**", ""
+                if tests:
+                    rc, log = run([sys.executable, "-I", "tools/test262.py", t262, "zig-out/bin/test262-worker", "--jobs", "2"] + tests, 1200)
+                    fails = int(log.split("fail ")[1].split()[0]) if "fail " in log else -1
+                    if fails:
+                        result, by = "red", "test262: %d files under %s" % (fails, ", ".join(tests))
+        bad += result != "red"
     finally:
         open(path, "w").write(src)
     print("| `%s`: %s | `%s` | %s | %s |" % (name, what, path, result, by), flush=True)
