@@ -25,9 +25,11 @@ zcut
 zdate
 zdd
 zdf
+zdiff
 zdir
 zdircolors
 zdirname
+zdmesg
 zdu
 zecho
 zenv
@@ -40,6 +42,7 @@ zfmt
 zfold
 zfree
 zgrep
+zgroupadd
 zgroups
 zgzip
 zhashsum
@@ -61,6 +64,7 @@ zmkfifo
 zmknod
 zmktemp
 zmore
+zmount
 zmv
 znice
 znl
@@ -116,11 +120,16 @@ ztrue
 ztruncate
 ztsort
 ztty
+zumount
 zuname
 zunexpand
 zuniq
 zunlink
+zunzip
 zuptime
+zuseradd
+zuserdel
+zusermod
 zusers
 zvdir
 zwc
@@ -129,4 +138,5 @@ zwhoami
 zxargs
 zxz
 zyes
+zzip
 zzstd

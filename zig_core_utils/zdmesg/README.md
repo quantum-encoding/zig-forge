@@ -17,8 +17,8 @@ A pager (`-H` is `-e` without one); JSON for `-w`; `terminal-colors.d`; `--force
 exactly six digits after the point, which no kernel writes, are not taken as times. Where a system
 has neither `/dev/kmsg` nor syslog(2), only `-F` and `-K` work.
 
-Controlling the running kernel, `-w` and reading its log were not tested beyond the refusal that a user
-without rights gets, which is the same as dmesg's.
+The log of a running kernel reads the same as with dmesg (`../audit/cases/zdmesg.t`). Clearing it and
+changing what goes to the console were tested only as far as the refusal that a user without rights gets.
 
 ## Tests
 

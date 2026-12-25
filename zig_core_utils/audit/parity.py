@@ -20,7 +20,8 @@ looks for processes of its own once more, and fails if there are any.
 
 Case files: audit/cases/<tool>.t
   # comment            !ref NAME       reference tool (default: name without z)
-  !setup ... !end      shell run before every following case
+  !setup ... !end      shell run before every following case, in a shell of its own
+  !define ... !end     functions for the cases that follow, in the shell of the case
   !none REASON         no reference tool exists; cases are not run
   $T args              a case: one bash command, $T is the tool under test
   [flag,flag] $T args  root: run as root; sorted: compare sorted stdout;
@@ -43,18 +44,22 @@ MARK = b"=\n"
 
 def parse(path):
     tool = os.path.basename(path)[:-2]
-    ref, setup, cases, none, block = tool[1:], "", [], None, None
+    ref, setup, define, cases, none, block = tool[1:], "", "", [], None, None
     for ln, line in enumerate(open(path), 1):
         s = line.rstrip("\n")
         if block is not None:
             if s == "!end":
-                setup, block = "\n".join(block), None
+                text, block = "\n".join(block), None
+                if defining:
+                    define = text + "\n"
+                else:
+                    setup = text
             else:
                 block.append(s)
         elif not s.strip() or s.startswith("#"):
             continue
-        elif s == "!setup":
-            block = []
+        elif s in ("!setup", "!define"):
+            block, defining = [], s == "!define"
         elif s.startswith("!ref "):
             ref = s[5:].strip()
         elif s.startswith("!none "):
@@ -62,7 +67,7 @@ def parse(path):
         else:
             m = re.match(r"\[([a-z0-9,]+)\] (.*)", s)
             fl, cmd = (set(m[1].split(",")), m[2]) if m else (set(), s)
-            cases.append({"line": ln, "cmd": cmd, "flags": fl, "setup": setup})
+            cases.append({"line": ln, "cmd": cmd, "flags": fl, "setup": setup, "define": define})
     return tool, ref, cases, none
 
 
@@ -248,7 +253,7 @@ def once(slot, case, exe, name):
         if case["setup"]:
             shell(case["setup"], d, env, pre, 60, fe, fe)
             fe.seek(0); fe.truncate()
-        rc = shell(case["cmd"], d, env, pre, 20, fo, fe)
+        rc = shell(case["define"] + case["cmd"], d, env, pre, 20, fo, fe)
         pos = os.lseek(fo.fileno(), 0, os.SEEK_CUR)
         end = os.lseek(fo.fileno(), 0, os.SEEK_END)
         fo.seek(0); fe.seek(0)

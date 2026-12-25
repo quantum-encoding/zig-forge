@@ -30,8 +30,9 @@ Loop devices (`-o loop`, or a file as source); helpers (`mount.nfs` and so on); 
 `remount` does not take options from fstab. On a system
 without mount(2) both programs can only list. macOS: listing does not work either, as there is no `/proc`.
 
-Mounting a disk was not tested: the tests run in a user namespace, where the kernel allows only tmpfs,
-bind mounts and the like. File systems are recognised in images only.
+The tests here run in a user namespace, where the kernel allows only tmpfs, bind mounts and the like.
+`../audit/cases/zmount.t` mounts ten real file systems from loop devices on a test machine and compares
+with util-linux; no disk of a real computer was mounted.
 
 ## Tests
 
