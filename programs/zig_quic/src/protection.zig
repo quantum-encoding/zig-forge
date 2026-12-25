@@ -67,18 +67,23 @@ pub const Secret = struct {
     }
 };
 
-/// HKDF-Expand-Label (RFC 8446 section 7.1) with an empty context.
+const max_label_len = 16;
+
+/// HKDF-Expand-Label (RFC 8446 section 7.1) with an empty context. `label` is one of this
+/// library's own, at most `max_label_len` bytes.
 pub fn expandLabel(suite: Suite, secret: []const u8, label: []const u8, out: []u8) void {
-    var info_buf: [2 + 1 + 6 + 32 + 1]u8 = undefined;
-    var w: wire.Writer = .init(&info_buf);
-    w.int(u16, @intCast(out.len)) catch unreachable;
-    w.byte(@intCast(6 + label.len)) catch unreachable;
-    w.bytes("tls13 ") catch unreachable;
-    w.bytes(label) catch unreachable;
-    w.byte(0) catch unreachable;
+    const prefix = "tls13 ";
+    // uint16 length, opaque label<7..255>, opaque context<0..255> (empty).
+    var info: [2 + 1 + prefix.len + max_label_len + 1]u8 = @splat(0);
+    const label_len = prefix.len + label.len;
+    std.mem.writeInt(u16, info[0..2], @intCast(out.len), .big);
+    info[2] = @intCast(label_len);
+    @memcpy(info[3..][0..prefix.len], prefix);
+    @memcpy(info[3 + prefix.len ..][0..label.len], label);
+    const hkdf_label = info[0 .. 3 + label_len + 1];
     switch (suite) {
-        .aes_256_gcm_sha384 => HkdfSha384.expand(out, w.written(), secret[0..48].*),
-        else => HkdfSha256.expand(out, w.written(), secret[0..32].*),
+        .aes_256_gcm_sha384 => HkdfSha384.expand(out, hkdf_label, secret[0..48].*),
+        else => HkdfSha256.expand(out, hkdf_label, secret[0..32].*),
     }
 }
 

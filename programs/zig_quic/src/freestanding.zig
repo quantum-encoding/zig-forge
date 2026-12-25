@@ -13,4 +13,24 @@ comptime {
     _ = &quic.frame.writeAck;
     _ = &quic.transport_params.Params.parse;
     _ = &quic.transport_params.Params.write;
+    _ = &quic.Connection.initClient;
+    _ = &quic.Connection.receive;
+    _ = &quic.Connection.poll;
+    _ = &quic.Connection.deadline;
+    _ = &quic.Connection.onTimeout;
+    _ = &quic.Connection.nextEvent;
+    _ = &quic.Connection.open;
+    _ = &quic.Connection.write;
+    _ = &quic.Connection.read;
+    _ = &quic.Connection.finishStream;
+    _ = &quic.Connection.resetStream;
+    _ = &quic.Connection.stopSending;
+    _ = &quic.Connection.close;
+    _ = &quic.Endpoint.init;
+    _ = &quic.Endpoint.deinit;
+    _ = &quic.Endpoint.receive;
+    _ = &quic.Endpoint.poll;
+    _ = &quic.Endpoint.nextEvent;
+    _ = &quic.Endpoint.deadline;
+    _ = &quic.Endpoint.onTimeout;
 }

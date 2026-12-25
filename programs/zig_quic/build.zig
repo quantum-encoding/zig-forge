@@ -11,17 +11,21 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    mod.addImport("zig_tls", b.dependency("zig_tls", .{ .target = target, .optimize = optimize }).module("zig_tls"));
 
     const test_step = b.step("test", "Unit, vector, hostile-input and fuzz-seed tests; freestanding compile check");
-    const suite_mod = b.createModule(.{
-        .root_source_file = b.path("src/tests.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    suite_mod.addImport("zig_quic", mod);
-    suite_mod.addAnonymousImport("rfc9001_appendix_a", .{ .root_source_file = b.path("testdata/rfc9001_appendix_a.txt") });
-    const suite = b.addTest(.{ .root_module = suite_mod });
-    test_step.dependOn(&b.addRunArtifact(suite).step);
+    // Three programs, so that they run side by side.
+    for ([_][]const u8{ "codec", "connection", "hostile" }) |name| {
+        const suite_mod = b.createModule(.{
+            .root_source_file = b.path(b.fmt("src/{s}_tests.zig", .{name})),
+            .target = target,
+            .optimize = optimize,
+        });
+        suite_mod.addImport("zig_quic", mod);
+        suite_mod.addAnonymousImport("rfc9001_appendix_a", .{ .root_source_file = b.path("testdata/rfc9001_appendix_a.txt") });
+        const suite = b.addTest(.{ .name = name, .root_module = suite_mod });
+        test_step.dependOn(&b.addRunArtifact(suite).step);
+    }
 
     const fs_step = freestandingCheck(b);
     test_step.dependOn(fs_step);
@@ -32,11 +36,10 @@ pub fn build(b: *std.Build) void {
 fn freestandingCheck(b: *std.Build) *std.Build.Step {
     const step = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
-        const m = b.createModule(.{
-            .root_source_file = b.path("src/freestanding.zig"),
-            .target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .freestanding, .abi = .none }),
-            .optimize = std.builtin.OptimizeMode.ReleaseSmall,
-        });
+        const t = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .freestanding, .abi = .none });
+        const small = std.builtin.OptimizeMode.ReleaseSmall;
+        const m = b.createModule(.{ .root_source_file = b.path("src/freestanding.zig"), .target = t, .optimize = small });
+        m.addImport("zig_tls", b.dependency("zig_tls", .{ .target = t, .optimize = small }).module("zig_tls"));
         const obj = b.addObject(.{ .name = b.fmt("zig_quic-{s}-freestanding", .{@tagName(arch)}), .root_module = m });
         step.dependOn(&obj.step);
     }
