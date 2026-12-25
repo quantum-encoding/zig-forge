@@ -143,7 +143,8 @@ A generation holding a different `system` package is not switched to; it is *tri
 
 On Zigix `zpkg` runs on one thread: the kernel ends a thread that std.Io interrupts, and the others then
 wait for ever (ledger B2054ACD). Without a second thread there is no timer to cancel a request, so a
-process timer ends `zpkg` when nothing has arrived for 60 seconds. That is safe at any point, being no
+process timer ends `zpkg` when nothing has arrived for 60 seconds, or when a file takes longer in all than
+elsewhere: 60 seconds for metadata, an hour for a package. That is safe at any point, being no
 worse than a power cut. `zpkg-init` has an entry point of its own, because the kernel gives its first
 process neither arguments nor an auxiliary vector (AD8F02FA): it executes itself once, and gets both.
 

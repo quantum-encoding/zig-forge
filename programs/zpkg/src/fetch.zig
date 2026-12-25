@@ -27,17 +27,32 @@ fn alarm(timeout_ns: u64) void {
     _ = linux.setitimer(0, &t, null);
 }
 
-/// Winds the alarm up again whenever something arrives.
+fn monotonic() u64 {
+    if (!one_thread) return 0;
+    var t: std.os.linux.timespec = undefined;
+    if (std.os.linux.clock_gettime(.MONOTONIC, &t) != 0) return std.math.maxInt(u64);
+    return @as(u64, @intCast(t.sec)) * std.time.ns_per_s + @as(u64, @intCast(t.nsec));
+}
+
+/// Winds the alarm up again whenever something arrives, but never past `end`: a server that
+/// trickles must not hold the lock either.
 const Winding = struct {
     out: *Io.Writer,
+    end: u64,
     writer: Io.Writer,
 
-    fn init(out: *Io.Writer, buffer: []u8) Winding {
-        return .{ .out = out, .writer = .{ .buffer = buffer, .vtable = &.{ .drain = drain } } };
+    fn init(out: *Io.Writer, timeout_ns: u64, buffer: []u8) Winding {
+        return .{ .out = out, .end = monotonic() +| timeout_ns, .writer = .{ .buffer = buffer, .vtable = &.{ .drain = drain } } };
+    }
+    fn wind(self: *Winding) error{WriteFailed}!void {
+        const left = self.end -| monotonic();
+        // The alarm counts whole seconds, and 0 would turn it off.
+        if (left < std.time.ns_per_s) return error.WriteFailed;
+        alarm(@min(left, stall_timeout));
     }
     fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
         const self: *Winding = @alignCast(@fieldParentPtr("writer", w));
-        alarm(stall_timeout);
+        try self.wind();
         try self.out.writeAll(w.buffered());
         w.end = 0;
         var n: usize = 0;
@@ -90,9 +105,9 @@ pub const HttpFetcher = struct {
         const url = try std.fmt.allocPrint(a, "{s}/{s}", .{ base, name });
         defer a.free(url);
         var buffer: [16384]u8 = undefined;
-        var winding: Winding = .init(out, &buffer);
+        var winding: Winding = .init(out, timeout, &buffer);
         var sink: Sink = .{ .out = if (one_thread) &winding.writer else out };
-        alarm(stall_timeout);
+        if (one_thread) winding.wind() catch return error.FetchFailed;
         defer alarm(0);
         // The length and digest in the metadata are of the file as it is.
         _ = f.client.requestStream(.GET, url, &.{}, null, .{ .ctx = &sink, .head = Sink.head }, .{
