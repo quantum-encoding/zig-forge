@@ -3,6 +3,7 @@ pub const Runtime = @import("runtime.zig").Runtime;
 pub const Options = @import("runtime.zig").Options;
 pub const Host = @import("runtime.zig").Host;
 pub const Value = @import("value.zig").Value;
+pub const Attr = @import("value.zig").Attr;
 pub const Error = @import("value.zig").Error;
 pub const Object = @import("object.zig").Object;
 pub const Call = @import("object.zig").Call;

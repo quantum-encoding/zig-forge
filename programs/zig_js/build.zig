@@ -20,6 +20,10 @@ pub fn build(b: *std.Build) void {
     run_mod.addImport("zig_js", mod);
     b.installArtifact(b.addExecutable(.{ .name = "zig-js-run", .root_module = run_mod, .use_llvm = llvm, .use_lld = lld }));
 
+    const worker_mod = b.createModule(.{ .root_source_file = b.path("tools/test262_worker.zig"), .target = target, .optimize = optimize });
+    worker_mod.addImport("zig_js", mod);
+    b.installArtifact(b.addExecutable(.{ .name = "test262-worker", .root_module = worker_mod, .use_llvm = llvm, .use_lld = lld }));
+
     const unit = b.addTest(.{ .root_module = mod, .use_llvm = llvm, .use_lld = lld });
     b.step("test", "Unit tests").dependOn(&b.addRunArtifact(unit).step);
 }

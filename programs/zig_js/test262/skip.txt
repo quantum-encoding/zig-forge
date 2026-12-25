@@ -1,0 +1,50 @@
+# Features the runner skips, each with its reason. Everything else runs.
+# Not in ECMAScript 2023:
+Intl.Era-monthcode proposal
+Intl.Locale-info proposal
+Intl.NumberFormat-v3 ECMA-402
+legacy-regexp proposal
+ShadowRealm proposal
+decorators proposal
+source-phase-imports proposal
+source-phase-imports-module-source proposal
+import-defer proposal
+export-defer proposal
+import-text proposal
+import-bytes proposal
+immutable-arraybuffer proposal
+nonextensible-applies-to-private proposal
+await-dictionary proposal
+error-stack-accessor proposal
+Iterator.prototype.join proposal
+regexp-buffer-boundaries proposal
+Array.fromAsync ES2026
+Atomics.pause ES2025
+Atomics.waitAsync ES2024
+array-grouping ES2024
+arraybuffer-transfer ES2024
+Error.isError ES2026
+explicit-resource-management ES2026
+Float16Array ES2025
+import-attributes ES2025
+json-modules ES2025
+iterator-chunking proposal
+iterator-helpers ES2025
+iterator-includes proposal
+iterator-sequencing ES2026
+joint-iteration proposal
+json-parse-with-source ES2026
+Math.sumPrecise ES2026
+promise-with-resolvers ES2024
+promise-try ES2025
+regexp-duplicate-named-groups ES2025
+RegExp.escape ES2025
+regexp-modifiers ES2025
+regexp-v-flag ES2024
+resizable-arraybuffer ES2024
+set-methods ES2025
+Temporal ES2026
+uint8array-base64 ES2026
+upsert ES2026
+# In ES2023, not implemented:
+tail-call-optimization proper tail calls; no mainstream engine but JavaScriptCore has them
