@@ -49,6 +49,8 @@ pub const Style = struct {
     image_filter: Filter = .bicubic,
     /// `color-interpolation: linearRGB`.
     linear: bool = false,
+    /// `color-interpolation-filters`.
+    linear_filters: bool = true,
     font_size: f64,
     font: fonts.Request = .{},
     small_caps: bool = false,
@@ -113,6 +115,7 @@ pub const Style = struct {
         if (d.get(id, .@"shape-rendering")) |v| s.smooth = !std.mem.eql(u8, v, "optimizeSpeed") and !std.mem.eql(u8, v, "crispEdges");
         if (d.get(id, .@"image-rendering")) |v| s.image_filter = filterOf(v);
         if (d.get(id, .@"color-interpolation")) |v| s.linear = std.mem.eql(u8, v, "linearRGB");
+        if (d.get(id, .@"color-interpolation-filters")) |v| s.linear_filters = !std.mem.eql(u8, v, "sRGB") and !std.mem.eql(u8, v, "auto");
         s.applyFont(d, id, diagonal);
     }
 

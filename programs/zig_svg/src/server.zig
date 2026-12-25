@@ -63,12 +63,12 @@ pub fn shaderFor(r: *Renderer, ink: render.Ink, opacity: f64, own: render.Space,
 const Made = union(enum) { painted: Painted, nothing, unusable };
 
 /// The element and those it takes missing attributes from.
-const Chain = struct {
+pub const Chain = struct {
     r: *Renderer,
     at: ?Id,
     left: usize = 64,
 
-    fn next(c: *Chain) error{TooComplex}!?Id {
+    pub fn next(c: *Chain) error{TooComplex}!?Id {
         const id = c.at orelse return null;
         if (c.left == 0) return null;
         c.left -= 1;
@@ -129,12 +129,12 @@ fn isAspect(v: []const u8) bool {
     return values.aspect(v) != null;
 }
 
-fn byBox(r: *Renderer, id: Id, name: Attr, without: bool) Error!bool {
+pub fn byBox(r: *Renderer, id: Id, name: Attr, without: bool) Error!bool {
     const at = try holder(r, id, name, isUnits) orelse return without;
     return std.mem.eql(u8, r.d.get(at, name).?, "objectBoundingBox");
 }
 
-fn coordinate(r: *Renderer, id: Id, name: Attr, by_box: bool, st: render.State, without: ?values.Length) Error!?f64 {
+pub fn coordinate(r: *Renderer, id: Id, name: Attr, by_box: bool, st: render.State, without: ?values.Length) Error!?f64 {
     const at = try holder(r, id, name, isLength);
     if (at) |a| if (!by_box) return r.length(a, name, st);
     const l = if (at) |a| r.d.length(a, name).? else without orelse return null;

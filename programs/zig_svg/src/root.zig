@@ -179,6 +179,7 @@ pub const Svg = struct {
             .fonts = s.fonts,
         };
         defer r.deinit();
+        if (t == .draw) r.reach = 2 * @as(i64, @max(t.draw.clip.width(), t.draw.clip.height()));
         try r.root(m, .{ s.width, s.height }, o.depth, t);
     }
 };
@@ -199,4 +200,5 @@ test {
     _ = @import("fonts.zig");
     _ = @import("vertical.zig");
     _ = @import("text.zig");
+    _ = @import("effect.zig");
 }

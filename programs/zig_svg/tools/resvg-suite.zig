@@ -59,7 +59,7 @@ pub fn main(init: std.process.Init) !void {
             try w.interface.print("{s}\t-\tno picture\n", .{name});
             continue;
         };
-        const why = expected(name, source);
+        const why = expected(name);
         var same = false;
         if (compare.run(gpa, source, wanted, &fonts)) |r| {
             same = r.different <= compare.allowed;
@@ -73,13 +73,11 @@ pub fn main(init: std.process.Init) !void {
     if (wrong > 0) std.process.exit(1);
 }
 
-const Why = enum { none, listed, filter };
+const Why = enum { none, listed };
 
-/// `filter` marks what is not drawn yet.
-fn expected(name: []const u8, source: []const u8) Why {
+fn expected(name: []const u8) Why {
     var lines = std.mem.tokenizeScalar(u8, svg.compare.differences, '\n');
     while (lines.next()) |l| if (std.mem.eql(u8, l, name)) return .listed;
-    if (std.mem.startsWith(u8, name, "filters/") or std.mem.indexOf(u8, source, "<filter") != null) return .filter;
     return .none;
 }
 

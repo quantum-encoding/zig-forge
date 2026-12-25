@@ -16,6 +16,7 @@ const server = @import("server.zig");
 const picture = @import("picture.zig");
 const marker = @import("marker.zig");
 const letters = @import("text.zig");
+const filters = @import("filter.zig");
 const zs = @import("zig_shape");
 const styles = @import("style.zig");
 const Style = styles.Style;
@@ -97,6 +98,8 @@ pub const Renderer = struct {
     nesting: u8 = 0,
     /// Bounds the stack, since every way down adds to `State.depth`.
     max_depth: u16 = max_depth,
+    /// Pixels beyond those that are seen from which a filter may still take something.
+    reach: i64 = 0,
     active: std.ArrayList(Id) = .empty,
     styles: std.AutoHashMapUnmanaged(Id, *const Style) = .empty,
     pictures: std.AutoHashMapUnmanaged(Id, ?*picture.Picture) = .empty,
@@ -302,8 +305,10 @@ pub const Renderer = struct {
             clip = null;
         };
         const mask = if (st.clip) null else d.link(id, .mask);
+        const filtered = !st.clip and d.has(id, .filter);
         if (mask) |k| if (d.tags[k] != .mask) return;
-        if (t == .measure or (opacity == 1 and mode == .normal and !isolate and clip == null and mask == null)) return r.content(id, tag, st, t);
+        if (t == .measure and filtered) return r.measureFiltered(id, tag, st, t.measure);
+        if (t == .measure or (opacity == 1 and mode == .normal and !isolate and clip == null and mask == null and !filtered)) return r.content(id, tag, st, t);
         if (opacity == 0) return;
         const canvas = t.draw;
         // Its own coordinates are those of the object bounding box.
@@ -311,14 +316,85 @@ pub const Renderer = struct {
         var plain = st;
         plain.m = .identity;
         try r.content(id, tag, plain, .{ .measure = &extent });
+        if (filtered) {
+            var own = (try r.throughFilter(id, tag, st, &extent, canvas)) orelse return;
+            defer r.drop(&own);
+            return r.finish(st, extent.box, clip, mask, opacity, mode, &own, canvas);
+        }
         const area = Clip.around(st.m.box(extent.ink).grow(1)).intersect(canvas.clip);
         if (area.isEmpty()) return;
         var own = try r.layer(area);
         defer r.drop(&own);
         try r.content(id, tag, st, .{ .draw = &own });
-        if (clip) |c| if (!try r.applyClip(c, st, extent.box, &own)) return;
-        if (mask) |k| if (!try r.applyMask(k, st, extent.box, &own)) return;
-        try r.composite(&own, canvas, opacity, mode);
+        try r.finish(st, extent.box, clip, mask, opacity, mode, &own, canvas);
+    }
+
+    fn finish(r: *Renderer, st: State, box: Box, clip: ?Id, mask: ?Id, opacity: f64, mode: shader.Blend, own: *const Canvas, canvas: *const Canvas) Error!void {
+        if (clip) |c| if (!try r.applyClip(c, st, box, own)) return;
+        if (mask) |k| if (!try r.applyMask(k, st, box, own)) return;
+        try r.composite(own, canvas, opacity, mode);
+    }
+
+    /// An element's content after its filter, on a layer of its own; null if none of it is seen.
+    noinline fn throughFilter(r: *Renderer, id: Id, tag: Tag, st: State, extent: *const Extent, canvas: *const Canvas) Error!?Canvas {
+        var plans: std.heap.ArenaAllocator = .init(r.gpa);
+        defer plans.deinit();
+        var asked = try filters.read(r, plans.allocator(), id, st, extent.box);
+        defer if (asked == .plan) asked.plan.release(r);
+        const seen = switch (asked) {
+            .nothing => extent.ink,
+            .hidden => return null,
+            .plan => |*p| p.region(),
+        };
+        const area = Clip.around(st.m.box(seen).grow(1)).intersect(canvas.clip);
+        if (area.isEmpty()) return null;
+        var own = try r.layer(area);
+        errdefer r.drop(&own);
+        if (asked != .plan) {
+            try r.content(id, tag, st, .{ .draw = &own });
+            return own;
+        }
+        const p = &asked.plan;
+        const need = p.source(r, area).intersect(.around(p.to.box(extent.ink).grow(1)));
+        var from: ?Canvas = null;
+        if (!need.isEmpty()) {
+            from = try r.layer(need);
+            errdefer r.drop(&from.?);
+            var inner = st;
+            inner.m = p.to;
+            try r.content(id, tag, inner, .{ .draw = &from.? });
+        }
+        try filters.run(r, p, from, st, &own);
+        return own;
+    }
+
+    /// What a filter shows lies in its region, wherever the element is.
+    noinline fn measureFiltered(r: *Renderer, id: Id, tag: Tag, st: State, e: *Extent) Error!void {
+        var own: Extent = .{};
+        try r.content(id, tag, st, .{ .measure = &own });
+        e.box = e.box.join(own.box);
+        // Turned back, a box is larger than the true one. Together with it, its region holds the
+        // region of every box inside.
+        const box = if (own.box.isEmpty()) own.box else (st.m.invert() orelse return).box(own.box);
+        var plans: std.heap.ArenaAllocator = .init(r.gpa);
+        defer plans.deinit();
+        switch (try filters.read(r, plans.allocator(), id, st, box)) {
+            .nothing => e.ink = e.ink.join(own.ink),
+            .hidden => {},
+            .plan => |*p| {
+                defer p.release(r);
+                e.ink = e.ink.join(st.m.box(p.region().join(box)));
+            },
+        }
+    }
+
+    /// A picture whose pixels do not lie on those of the canvas. `m` turns them.
+    pub fn bitmap(r: *Renderer, from: *const Canvas, back: Matrix, m: Matrix, to: *const Canvas) Error!void {
+        var edge: Path = .{};
+        defer edge.deinit(r.gpa);
+        try edge.rect(r.gpa, from.clip.box());
+        const s = from.surface;
+        try r.fill(&edge, m, .nonzero, .{ .bitmap = .{ .back = back, .pixels = s.pixels, .w = s.width, .h = s.height, .repeat = false, .filter = .bilinear } }, true, to);
     }
 
     /// The whole document, its size laid over the unit of `m`.

@@ -55,7 +55,7 @@ pub fn main(init: std.process.Init) !void {
         var arena: std.heap.ArenaAllocator = .init(init.gpa);
         defer arena.deinit();
         const long = r.uintLessThan(u8, 8) == 0;
-        const source = if (long) try lengthy(arena.allocator(), r) else try damage(arena.allocator(), r, files.items);
+        const source = if (long) (if (r.boolean()) try lengthy(arena.allocator(), r) else try filtered(arena.allocator(), r)) else try damage(arena.allocator(), r, files.items);
         last = s;
         var set = good;
         if (fonts.items.len > 0 and r.uintLessThan(u8, 16) == 0) {
@@ -143,8 +143,8 @@ fn damage(a: std.mem.Allocator, r: std.Random, files: []const []const u8) ![]u8 
 fn lengthy(a: std.mem.Allocator, r: std.Random) ![]u8 {
     const ways = [_][]const u8{ "href", "clip-path", "mask", "fill", "stroke", "marker-mid", "marker-start", "style" };
     const tags = [_][]const u8{ "g", "use", "clipPath", "mask", "pattern", "marker", "symbol", "linearGradient", "radialGradient", "svg", "switch", "path", "rect", "stop", "q", "image", "text", "tspan", "textPath", "tref" };
-    const names = [_][]const u8{ "transform", "gradientTransform", "patternTransform", "class", "systemLanguage", "requiredFeatures", "d", "points", "stroke-dasharray", "fill", "href", "viewBox", "orient", "font-size", "style", "clip-path", "transform-origin", "preserveAspectRatio", "x", "q", "dx", "rotate", "font-family", "font-weight", "letter-spacing", "baseline-shift", "text-decoration", "textLength", "writing-mode", "startOffset" };
-    const bits = [_][]const u8{ "scale(1)", "a ", " ", "fill:red;", "1 ", "M0 0C9 0 0 9 9 9", "url(#a)", "de,", "a", "none ", "h1", "underline ", "vertical-rl", "'x',", "bolder", "super" };
+    const names = [_][]const u8{ "filter", "values", "transform", "gradientTransform", "patternTransform", "class", "systemLanguage", "requiredFeatures", "d", "points", "stroke-dasharray", "fill", "href", "viewBox", "orient", "font-size", "style", "clip-path", "transform-origin", "preserveAspectRatio", "x", "q", "dx", "rotate", "font-family", "font-weight", "letter-spacing", "baseline-shift", "text-decoration", "textLength", "writing-mode", "startOffset" };
+    const bits = [_][]const u8{ "blur(1px) ", "url(#c0) ", "scale(1)", "a ", " ", "fill:red;", "1 ", "M0 0C9 0 0 9 9 9", "url(#a)", "de,", "a", "none ", "h1", "underline ", "vertical-rl", "'x',", "bolder", "super" };
     const joints = [_][]const u8{ "+", "~", " ", ">", ",", "" };
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='60'>");
@@ -189,6 +189,38 @@ fn lengthy(a: std.mem.Allocator, r: std.Random) ![]u8 {
     const shown = all[r.uintLessThan(usize, all.len)];
     for (0..length(r)) |_| try out.appendSlice(a, shown);
     try out.appendSlice(a, "</g></svg>");
+    return out.items;
+}
+
+/// A filter made of any steps with any numbers, on something small.
+fn filtered(a: std.mem.Allocator, r: std.Random) ![]u8 {
+    const tags = [_][]const u8{ "feBlend", "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix", "feDiffuseLighting", "feDisplacementMap", "feDropShadow", "feFlood", "feGaussianBlur", "feImage", "feMerge", "feMorphology", "feOffset", "feSpecularLighting", "feTile", "feTurbulence" };
+    const numbers = [_][]const u8{ "0", "1", "-1", ".5", "3", "7.5", "40", "300", "-300", "1e9", "-1e9", "1e30", "1e-30", "50%", "x", "" };
+    const names = [_][]const u8{ "x", "y", "width", "height", "dx", "dy", "stdDeviation", "radius", "scale", "baseFrequency", "numOctaves", "seed", "order", "targetX", "targetY", "divisor", "bias", "k1", "k2", "k3", "k4", "surfaceScale", "specularExponent", "specularConstant", "diffuseConstant", "values" };
+    const others = [_][]const u8{ "in='SourceAlpha'", "in='SourceGraphic'", "in2='r1'", "in='r3'", "in2='SourceGraphic'", "operator='dilate'", "operator='arithmetic'", "operator='xor'", "edgeMode='wrap'", "edgeMode='mirror'", "edgeMode='none'", "preserveAlpha='true'", "kernelMatrix='1 2 3 4 5 6 7 8 9'", "order='3 3'", "type='fractalNoise'", "type='hueRotate'", "type='saturate'", "stitchTiles='stitch'", "mode='hue'", "href='#e'", "href='#p'", "color-interpolation-filters='sRGB'", "xChannelSelector='R'", "yChannelSelector='G'", "flood-opacity='.5'" };
+    const inner = [_][]const u8{ "", "<feMergeNode in='r0'/><feMergeNode/>", "<fePointLight x='9' y='9' z='1e30'/>", "<feSpotLight x='20' y='20' z='9' limitingConeAngle='20' specularExponent='1e9'/>", "<feDistantLight azimuth='1e9' elevation='30'/>", "<feFuncR type='table' tableValues='1 0 1'/><feFuncA type='gamma' exponent='-1'/>", "<feFuncG type='discrete' tableValues='1e30 -1e30'/>" };
+    const pick = struct {
+        fn f(q: std.Random, list: []const []const u8) []const u8 {
+            return list[q.uintLessThan(usize, list.len)];
+        }
+    }.f;
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='60'><g id='p'><circle r='20' cx='30' cy='30' fill='red' opacity='.7'/></g><rect id='e' width='20' height='20' filter='url(#f)'/>");
+    try out.print(a, "<filter id='f' {s} {s}", .{ if (r.boolean()) "primitiveUnits='objectBoundingBox'" else "", if (r.boolean()) "filterUnits='userSpaceOnUse'" else "" });
+    for ([_][]const u8{ "x", "y", "width", "height" }) |n| if (r.uintLessThan(u8, 3) == 0) try out.print(a, " {s}='{s}'", .{ n, pick(r, &numbers) });
+    try out.appendSlice(a, ">");
+    for (0..r.intRangeAtMost(usize, 1, 8)) |i| {
+        const tag = pick(r, &tags);
+        try out.print(a, "<{s} result='r{d}'", .{ tag, i });
+        // Twice the same attribute would not be read at all.
+        const first = r.uintLessThan(usize, names.len);
+        for (0..r.uintLessThan(usize, 12)) |k| try out.print(a, " {s}='{s}{s}{s}'", .{ names[(first + k) % names.len], pick(r, &numbers), if (r.boolean()) " " else "", if (r.boolean()) pick(r, &numbers) else "" });
+        try out.print(a, " {s}>{s}</{s}>", .{ if (r.boolean()) pick(r, &others) else "", pick(r, &inner), tag });
+    }
+    try out.appendSlice(a, "</filter>");
+    const ways = [_][]const u8{ "", "transform='rotate(30)'", "transform='scale(-3 .01)'", "transform='skewX(80)'", "transform='scale(1e6)'", "opacity='.5'", "clip-path='url(#f)'" };
+    const uses = [_][]const u8{ "url(#f)", "url(#f) blur(3px)", "drop-shadow(1e9px 3px 2px red) url(#f)", "hue-rotate(1e30deg) url(#f) url(#f)" };
+    try out.print(a, "<g filter='{s}' {s}><use href='#p' filter='{s}' {s}/></g></svg>", .{ pick(r, &uses), pick(r, &ways), if (r.boolean()) pick(r, &uses) else "none", pick(r, &ways) });
     return out.items;
 }
 

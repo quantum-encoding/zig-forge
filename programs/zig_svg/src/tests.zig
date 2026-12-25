@@ -56,7 +56,7 @@ fn sameAsPictures(folder: []const u8, least: usize) !void {
 }
 
 test "resvg: stored files look like its pictures" {
-    try sameAsPictures("testdata/resvg", 350);
+    try sameAsPictures("testdata/resvg", 490);
 }
 
 test "resvg: text on a path looks like its pictures with exact lengths" {
@@ -491,16 +491,21 @@ test "the deepest drawing fits the stack that the README names" {
     defer arena.deinit();
     const fonts = try testFonts(&arena);
     for ([_][2][]const u8{
-        .{ "<pattern id='c{d}' width='9' height='9' patternUnits='userSpaceOnUse'><rect width='9' height='9' opacity='.9' fill='url(#c{d})'/></pattern>", "<rect width='9' height='9' fill='url(#c0)'/>" },
-        .{ "<g id='c{d}'><use href='#c{d}'/></g>", "<use href='#c0'/>" },
-        .{ "<pattern id='c{d}' width='9' height='9' patternUnits='userSpaceOnUse'><text y='9' opacity='.9' fill='url(#c{d})'>a</text></pattern>", "<rect width='9' height='9' fill='url(#c0)'/>" },
+        .{ "<pattern id='c{d}' width='9' height='9' patternUnits='userSpaceOnUse'><rect width='9' height='9' opacity='.9' fill='url(#c{n})'/></pattern>", "<rect width='9' height='9' fill='url(#c0)'/>" },
+        .{ "<g id='c{d}'><use href='#c{n}'/></g>", "<use href='#c0'/>" },
+        .{ "<pattern id='c{d}' width='9' height='9' patternUnits='userSpaceOnUse'><text y='9' opacity='.9' fill='url(#c{n})'>a</text></pattern>", "<rect width='9' height='9' fill='url(#c0)'/>" },
+        .{ "<g id='c{d}'><filter id='f{d}' x='0' y='0'><feImage href='#c{n}'/></filter><rect width='9' height='9' opacity='.9' filter='url(#f{d})'/></g>", "<use href='#c0'/>" },
     }) |form| {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(gpa);
         try out.appendSlice(gpa, head ++ "<defs>");
         for (0..200) |i| {
-            var parts = std.mem.splitSequence(u8, form[0], "{d}");
-            try out.print(gpa, "{s}{d}{s}{d}{s}", .{ parts.next().?, i, parts.next().?, i + 1, parts.next().? });
+            // `{d}` is the number of the element, `{n}` that of the next.
+            var rest = form[0];
+            while (std.mem.indexOfScalar(u8, rest, '{')) |at| : (rest = rest[at + 3 ..]) {
+                try out.print(gpa, "{s}{d}", .{ rest[0..at], if (rest[at + 1] == 'n') i + 1 else i });
+            }
+            try out.appendSlice(gpa, rest);
         }
         try out.print(gpa, "</defs>{s}</svg>", .{form[1]});
         const Run = struct {
@@ -544,11 +549,15 @@ test "nothing outside the document is named: only data URLs are pictures" {
 }
 
 test "every failed allocation is survived" {
-    const source = head ++ "<style>rect{opacity:.5}</style><clipPath id='c'><circle r='50'/></clipPath><linearGradient id='g'><stop/><stop offset='1'/></linearGradient>" ++
+    const plain = head ++ "<style>rect{opacity:.5}</style><clipPath id='c'><circle r='50'/></clipPath><linearGradient id='g'><stop/><stop offset='1'/></linearGradient>" ++
         "<marker id='m'><rect width='1' height='1'/></marker><pattern id='p' width='.1' height='.1'><rect width='5' height='5'/></pattern><mask id='k'><rect width='50' height='50' fill='#fff'/></mask>" ++
         "<g clip-path='url(#c)' mask='url(#k)'><rect id='r' width='40' height='40' fill='url(#g)' stroke='url(#p)' stroke-dasharray='3 1'/><path d='M0 0Q9 9 20 0' marker-mid='url(#m)' marker-end='url(#m)'/></g><use href='#r'/>" ++
         "<image width='10' height='10' href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Crect width='9' height='9'/%3E%3C/svg%3E\"/>" ++
         "<text y='30' font-size='20' text-decoration='underline' x='1 9' textLength='30'>a\u{65E5}<tspan font-family='serif'>b</tspan><textPath path='M0 9h9'>c</textPath><tref href='#t'/></text><text id='t'>a</text></svg>";
+    const filters = head ++ "<filter id='f'><feGaussianBlur stdDeviation='1' result='a'/><feGaussianBlur stdDeviation='4'/><feMorphology radius='2'/><feBlend in2='a'/><feTile/>" ++
+        "<feConvolveMatrix order='2' kernelMatrix='1 1 1 1'/><feComponentTransfer><feFuncR type='table' tableValues='0 1'/></feComponentTransfer><feSpecularLighting><fePointLight z='9'/></feSpecularLighting>" ++
+        "<feTurbulence/><feImage href='#p' result='b'/><feMerge><feMergeNode in='SourceGraphic'/><feMergeNode in='a'/><feMergeNode in='b'/></feMerge><feDisplacementMap in2='a' scale='3'/></filter><g id='p'><rect width='9' height='9'/></g>" ++
+        "<g transform='rotate(3)'><g filter='url(#f) drop-shadow(1px 1px 3px)'><rect width='40' height='40' fill='red'/></g></g></svg>";
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var dir = try Dir.cwd().openDir(testing.io, "testdata/fonts", .{});
@@ -556,7 +565,7 @@ test "every failed allocation is survived" {
     var files: [2][]const u8 = undefined;
     for (&files, [_][]const u8{ "NotoSerif-Regular.ttf", "MPLUS1p-Regular.ttf" }) |*f, name| f.* = try dir.readFileAlloc(testing.io, name, arena.allocator(), .limited(1 << 20));
     const run = struct {
-        fn f(a: std.mem.Allocator, bytes: []const []const u8) !void {
+        fn f(a: std.mem.Allocator, source: []const u8, bytes: []const []const u8) !void {
             var fonts: svg.Fonts = .{};
             defer fonts.deinit(a);
             for (bytes) |b| try fonts.add(a, b);
@@ -569,18 +578,20 @@ test "every failed allocation is survived" {
     }.f;
     // std.testing.checkAllAllocationFailures wants the same count every time, which growing in
     // place does not give.
-    var i: usize = 0;
-    while (true) : (i += 1) {
-        var failing: testing.FailingAllocator = .init(gpa, .{ .fail_index = i });
-        const result = run(failing.allocator(), &files);
-        try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
-        if (!failing.has_induced_failure) {
-            try result;
-            break;
+    for ([_][]const u8{ plain, filters }) |source| {
+        var i: usize = 0;
+        while (true) : (i += 1) {
+            var failing: testing.FailingAllocator = .init(gpa, .{ .fail_index = i });
+            const result = run(failing.allocator(), source, &files);
+            try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+            if (!failing.has_induced_failure) {
+                try result;
+                break;
+            }
+            try testing.expectError(error.OutOfMemory, result);
         }
-        try testing.expectError(error.OutOfMemory, result);
+        try testing.expect(i > 60);
     }
-    try testing.expect(i > 100);
 }
 
 test "coverage at the edge of the surface stays inside it" {
@@ -716,6 +727,14 @@ test "text: without fonts there is none, and a letter in no font is a box" {
     try testing.expect(inkOf(&try textPixels("<text y='50' font-size='20'>\u{13A0}</text>", &fonts)) > 50);
 }
 
+test "text: a letter comes from another font that shares a trait with the first" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const fonts = try testFonts(&arena);
+    // Only M PLUS 1p has it, which is not bold, but as upright and as wide.
+    try sameText("<text y='50' font-size='40' font-family='Noto Sans' font-weight='bold'>\u{65E5}</text>", "<text y='50' font-size='40' font-family='M PLUS 1p'>\u{65E5}</text>", &fonts);
+}
+
 test "hostile: text is paid for, and limited in length" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -796,4 +815,246 @@ test "hostile: text that measures nothing, or more than anything" {
         defer gpa.free(source);
         _ = try endWith(source, &fonts);
     }
+}
+
+// ---- filters ------------------------------------------------------------------------------------
+
+test "filters: a part looks as it does in the whole" {
+    const io = testing.io;
+    var dir = try Dir.cwd().openDir(io, "testdata/resvg/filters", .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(gpa);
+    defer walker.deinit();
+    const all = 200;
+    const part = 50;
+    var count: usize = 0;
+    var failed: usize = 0;
+    while (try walker.next(io)) |e| {
+        if (!std.mem.endsWith(u8, e.path, ".svg")) continue;
+        // A tile is as many whole pixels as it touches, and turned it touches others.
+        if (std.mem.eql(u8, e.path, "feTile/complex-transform.svg")) continue;
+        const source = try dir.readFileAlloc(io, e.path, gpa, .limited(1 << 20));
+        defer gpa.free(source);
+        var s: svg.Svg = try .parse(gpa, source, .{});
+        defer s.deinit(gpa);
+        const k = all / s.width;
+        var whole: [all * all]zr.Pixel = @splat(0);
+        try s.draw(gpa, try .fromSlice(&whole, all, all, all), .{ .matrix = .scale(k, k) });
+        for ([_]usize{ 20, 75, 130 }) |x0| for ([_]usize{ 20, 75, 130 }) |y0| {
+            var seen: [part * part]zr.Pixel = @splat(0);
+            try s.draw(gpa, try .fromSlice(&seen, part, part, part), .{ .matrix = svg.Matrix.translate(-@as(f64, @floatFromInt(x0)), -@as(f64, @floatFromInt(y0))).mul(.scale(k, k)) });
+            var far: u8 = 0;
+            for (seen, 0..) |p, i| {
+                const q = whole[(y0 + i / part) * all + x0 + i % part];
+                for (@as([4]u8, @bitCast(p)), @as([4]u8, @bitCast(q))) |a, b| far = @max(far, if (a > b) a - b else b - a);
+            }
+            // Turned, the pixels of the filter lie elsewhere between those of the canvas.
+            if (far > @as(u8, if (std.mem.indexOf(u8, e.path, "complex-transform") != null) 40 else 3)) {
+                std.debug.print("{s} at {d}, {d}: {d}\n", .{ e.path, x0, y0, far });
+                failed += 1;
+            }
+        };
+        count += 1;
+    }
+    try testing.expect(count > 100);
+    try testing.expectEqual(0, failed);
+}
+
+/// The middle of a drawing 100 by 100 of a rectangle with the filter `body`, from 30 to 70.
+fn filteredMiddle(body: []const u8, at: [2]usize) !zr.Pixel {
+    const source = try std.mem.concat(gpa, u8, &.{ head, "<filter id='f' x='0' y='0' width='100' height='100' filterUnits='userSpaceOnUse' color-interpolation-filters='sRGB'>", body, "</filter><rect x='30' y='30' width='40' height='40' fill='#c08040' filter='url(#f)'/></svg>" });
+    defer gpa.free(source);
+    var s: svg.Svg = try .parse(gpa, source, .{});
+    defer s.deinit(gpa);
+    var pixels: [100 * 100]zr.Pixel = @splat(0);
+    try s.draw(gpa, try .fromSlice(&pixels, 100, 100, 100), .{});
+    return pixels[at[1] * 100 + at[0]];
+}
+
+test "filters: values worked out from Filter Effects 1" {
+    const middle = [2]usize{ 50, 50 };
+    for ([_]struct { []const u8, [2]usize, zr.Pixel }{
+        .{ "<feOffset dx='-20' dy='10'/>", .{ 12, 78 }, 0xFFC08040 },
+        .{ "<feOffset dx='-20' dy='10'/>", .{ 55, 50 }, 0 },
+        // 5: a filter without primitives shows nothing.
+        .{ "", middle, 0 },
+        // 9.6: rows times (R G B A 1), clamped, and 9.6's luminance of 0.2126 R + 0.7152 G + 0.0722 B.
+        .{ "<feColorMatrix values='0 1 0 0 0  0 0 1 0 0  1 0 0 0 0  0 0 0 1 0'/>", middle, 0xFF8040C0 },
+        .{ "<feColorMatrix type='luminanceToAlpha'/>", middle, 0x89000000 },
+        // On colours that alpha is not multiplied into: half of red, at half.
+        .{ "<feFlood flood-color='red' flood-opacity='.5'/><feColorMatrix values='.5 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 1 0'/>", middle, 0x80400000 },
+        // 9.7: v = C' + (C - k/n) * n * (next - this); steps; slope and intercept; gamma.
+        .{ "<feComponentTransfer><feFuncG type='table' tableValues='0 1 0'/></feComponentTransfer>", middle, 0xFFC0FE40 },
+        .{ "<feComponentTransfer><feFuncB type='table' tableValues='0 1 0'/></feComponentTransfer>", middle, 0xFFC08080 },
+        .{ "<feComponentTransfer><feFuncR type='discrete' tableValues='0 .2 1 .4'/></feComponentTransfer>", middle, 0xFF668040 },
+        .{ "<feComponentTransfer><feFuncB type='linear' slope='2' intercept='.1'/></feComponentTransfer>", middle, 0xFFC0809A },
+        .{ "<feComponentTransfer><feFuncR type='gamma' amplitude='.5' exponent='2'/></feComponentTransfer>", middle, 0xFF488040 },
+        // 9.8: k1 i1 i2 + k2 i1 + k3 i2 + k4.
+        .{ "<feFlood flood-color='#408020' result='b'/><feComposite in='SourceGraphic' in2='b' operator='arithmetic' k1='1' k2='.25' k3='.5'/>", middle, 0xFF80A028 },
+        .{ "<feFlood flood-color='#fff' x='50' width='50' result='b'/><feComposite in='SourceGraphic' in2='b' operator='out'/>", .{ 45, 50 }, 0xFFC08040 },
+        .{ "<feFlood flood-color='#fff' x='50' width='50' result='b'/><feComposite in='SourceGraphic' in2='b' operator='out'/>", .{ 55, 50 }, 0 },
+        .{ "<feFlood flood-color='#fff' result='b'/><feComposite in='SourceGraphic' in2='b' operator='atop'/>", .{ 10, 10 }, 0xFFFFFFFF },
+        // 9.9: the kernel is turned by half a turn: its first weight takes the pixel to the lower right.
+        .{ "<feConvolveMatrix order='3' kernelMatrix='1 0 0 0 0 0 0 0 0'/>", .{ 29, 29 }, 0xFFC08040 },
+        .{ "<feConvolveMatrix order='3' kernelMatrix='1 0 0 0 0 0 0 0 0'/>", .{ 69, 50 }, 0 },
+        .{ "<feConvolveMatrix order='3' kernelMatrix='1 0 0 0 0 0 0 0 0'/>", .{ 28, 29 }, 0 },
+        // The target is the first pixel of the kernel, not the middle one.
+        .{ "<feConvolveMatrix order='3' targetX='0' targetY='0' kernelMatrix='1 0 0 0 0 0 0 0 0'/>", .{ 28, 28 }, 0xFFC08040 },
+        .{ "<feConvolveMatrix order='3' targetX='0' targetY='0' kernelMatrix='1 0 0 0 0 0 0 0 0'/>", .{ 27, 28 }, 0 },
+        // 9.11: P'(x, y) = P(x + scale (XC - .5), y + scale (YC - .5)).
+        .{ "<feFlood flood-color='#f00' result='m'/><feDisplacementMap in='SourceGraphic' in2='m' scale='40' xChannelSelector='R' yChannelSelector='R'/>", .{ 12, 12 }, 0xFFC08040 },
+        .{ "<feFlood flood-color='#f00' result='m'/><feDisplacementMap in='SourceGraphic' in2='m' scale='40' xChannelSelector='R' yChannelSelector='R'/>", .{ 55, 45 }, 0 },
+        // 9.17: a radius of 3 moves an edge by 3.
+        .{ "<feMorphology operator='dilate' radius='3 1'/>", .{ 27, 29 }, 0xFFC08040 },
+        .{ "<feMorphology operator='dilate' radius='3 1'/>", .{ 26, 50 }, 0 },
+        .{ "<feMorphology radius='3'/>", .{ 32, 50 }, 0 },
+        .{ "<feMorphology radius='3'/>", .{ 33, 50 }, 0xFFC08040 },
+        // 9.10: a flat surface lit from 30 degrees above has kd N.L = sin 30.
+        .{ "<feDiffuseLighting lighting-color='#80ff40'><feDistantLight elevation='30'/></feDiffuseLighting>", middle, 0xFF408020 },
+        // At the upper edge of the region the row above does not count: it is flat there.
+        .{ "<feDiffuseLighting y='30' height='40' lighting-color='#80ff40'><feDistantLight elevation='30'/></feDiffuseLighting>", .{ 50, 30 }, 0xFF408020 },
+        // 9.19: N.H = cos 30 for a light 60 degrees off the eye; squared, 3/4.
+        .{ "<feSpecularLighting specularExponent='2' lighting-color='#fff'><feDistantLight elevation='30'/></feSpecularLighting>", middle, 0xBFBFBFBF },
+        // 9.20: a tile of 10 by 10 from (30, 30) with its left half filled.
+        .{ "<feFlood x='30' y='30' width='5' height='10' flood-color='#c08040' result='a'/><feOffset x='30' y='30' width='10' height='10'/><feTile/>", .{ 93, 8 }, 0xFFC08040 },
+        .{ "<feFlood x='30' y='30' width='5' height='10' flood-color='#c08040' result='a'/><feOffset x='30' y='30' width='10' height='10'/><feTile/>", .{ 97, 8 }, 0 },
+        .{ "<feFlood flood-color='red' flood-opacity='.5' result='a'/><feMerge><feMergeNode in='a'/><feMergeNode in='SourceGraphic'/></feMerge>", .{ 10, 10 }, 0x80800000 },
+        // In linear light, half of white is 188.
+        .{ "<feFlood flood-color='#fff' result='w'/><feComposite in2='w' in='w' operator='arithmetic' k2='.5' k4='0' color-interpolation-filters='linearRGB' result='h'/><feColorMatrix color-interpolation-filters='sRGB' values='1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 1'/>", middle, 0xFFFFFFFF },
+        .{ "<feFlood flood-color='#fff' result='w'/><feColorMatrix color-interpolation-filters='linearRGB' values='.5 0 0 0 0 0 .5 0 0 0 0 0 .5 0 0 0 0 0 1 0'/>", middle, 0xFFBCBCBC },
+    }) |c| {
+        const got = try filteredMiddle(c[0], c[1]);
+        for (@as([4]u8, @bitCast(got)), @as([4]u8, @bitCast(c[2]))) |a, b| if ((if (a > b) a - b else b - a) > 1) {
+            std.debug.print("{s}: {x}, not {x}\n", .{ c[0], got, c[2] });
+            return error.Different;
+        };
+    }
+}
+
+test "hostile: filters are bounded by the canvas, whatever their region and radius" {
+    const big = "<filter id='f' x='-1e9' y='-1e9' width='2e9' height='2e9' filterUnits='userSpaceOnUse' primitiveUnits='userSpaceOnUse'>";
+    for ([_][]const u8{
+        "<feGaussianBlur stdDeviation='1e30'/>",
+        "<feMorphology radius='1e30'/>",
+        "<feMorphology operator='dilate' radius='1e30 1'/>",
+        "<feOffset dx='1e30' dy='-1e30'/>",
+        "<feDropShadow dx='-1e30' stdDeviation='1e30'/>",
+        "<feDisplacementMap in2='SourceGraphic' scale='-1e30'/>",
+        "<feTurbulence baseFrequency='1e30' numOctaves='1e30' seed='1e30' stitchTiles='stitch'/>",
+        "<feTurbulence baseFrequency='1e-30' numOctaves='3' seed='-1e30' stitchTiles='stitch'/>",
+        "<feTile/><feTile x='-1e9' width='1e9'/><feTile x='3' width='1e-9'/>",
+        "<feConvolveMatrix order='3' edgeMode='wrap' bias='1e30' divisor='1e-30' kernelMatrix='1 1 1 1 -1e30 1 1 1 1'/>",
+        "<feSpecularLighting surfaceScale='1e30' specularExponent='1e30'><feSpotLight x='1e30' z='-1e30' limitingConeAngle='1e30'/></feSpecularLighting>",
+        "<feDiffuseLighting><fePointLight/></feDiffuseLighting>",
+        "<feOffset dx='2e8' result='a'/><feOffset in='SourceGraphic' dx='-2e8'/><feBlend in2='a'/>",
+        "<feImage href='#f'/><feBlend in='SourceAlpha' in2='nowhere'/>",
+    }) |body| {
+        const source = try std.mem.concat(gpa, u8, &.{ head, big, body, "</filter><rect width='1e9' height='1e9' x='-3e8' fill='red' filter='url(#f)'/></svg>" });
+        defer gpa.free(source);
+        var s: svg.Svg = try .parse(gpa, source, .{});
+        defer s.deinit(gpa);
+        var pixels: [20 * 20]zr.Pixel = @splat(0);
+        // No more is looked at than five by five canvases, of four bytes a pixel.
+        const canvases = 25 * 20 * 20 * 4;
+        s.draw(gpa, try .fromSlice(&pixels, 20, 20, 20), .{ .max_memory = 6 * canvases, .max_work = 60_000_000 }) catch |e| {
+            std.debug.print("{s}: {t}\n", .{ body, e });
+            return e;
+        };
+    }
+}
+
+test "hostile: the steps of filters are paid for before anything is allocated" {
+    const Case = struct { []const u8, []const u8, usize, []const u8, []const u8 };
+    const plain = "<rect width='100' height='100' fill='red' filter='url(#f)'/>";
+    for ([_]Case{
+        .{ "small blurs", "<feGaussianBlur stdDeviation='1.9'/>", 1_000, "", plain },
+        .{ "large blurs", "<feGaussianBlur stdDeviation='90'/>", 1_000, "", plain },
+        .{ "windows", "<feMorphology radius='90'/>", 2_000, "", plain },
+        .{ "tiles", "<feTile/>", 2_000, "", plain },
+        .{ "octaves", "<feTurbulence baseFrequency='.1' numOctaves='99' result='t'/><feBlend in='t' in2='b' result='b'/>", 100, "", plain },
+        .{ "pictures", "<feImage href='#g' result='t'/><feBlend in='t' in2='b' result='b'/>", 500, "<defs><g id='g'><rect width='100' height='100'/><rect width='100' height='100'/></g></defs>", plain },
+        .{ "layers in one", "<feMergeNode in='SourceGraphic'/>", 3_000, "", plain },
+        .{ "lights", "<feSpecularLighting specularExponent='9'><feSpotLight z='9'/></feSpecularLighting>", 200, "", plain },
+        .{ "blending", "<feBlend mode='hue' in2='SourceGraphic'/>", 1_000, "", plain },
+        .{ "matrices", "<feColorMatrix type='saturate' values='.9'/>", 1_000, "", plain },
+        .{ "moved pixels", "<feDisplacementMap in2='SourceGraphic' scale='9'/>", 1_000, "", plain },
+    }) |c| {
+        const merge = std.mem.startsWith(u8, c[1], "<feMergeNode");
+        const source = try repeated(&.{ .{ head ++ "<filter id='f'>", 1 }, .{ if (merge) "<feMerge>" else "", 1 }, .{ c[1], c[2] }, .{ if (merge) "</feMerge>" else "", 1 }, .{ "</filter>", 1 }, .{ c[3], 1 }, .{ c[4], 1 }, .{ "</svg>", 1 } });
+        defer gpa.free(source);
+        testing.expectEqual(.too_complex, end(source)) catch |e| {
+            std.debug.print("{s}\n", .{c[0]});
+            return e;
+        };
+    }
+    // One step alone is refused without having been begun.
+    const weights = try repeated(&.{ .{ head ++ "<filter id='f'><feConvolveMatrix order='200' kernelMatrix='", 1 }, .{ "1 ", 40_000 }, .{ "'/></filter>" ++ plain ++ "</svg>", 1 } });
+    defer gpa.free(weights);
+    for ([_][]const u8{ weights, head ++ "<filter id='f'><feTurbulence baseFrequency='.1' numOctaves='99'/></filter>" ++ plain ++ "</svg>" }) |source| {
+        var s: svg.Svg = try .parse(gpa, source, .{});
+        defer s.deinit(gpa);
+        var pixels: [100 * 100]zr.Pixel = @splat(0);
+        const start = std.Io.Clock.awake.now(testing.io);
+        try testing.expectError(error.TooComplex, s.draw(gpa, try .fromSlice(&pixels, 100, 100, 100), .{ .max_work = 10_000_000 }));
+        try testing.expect(start.untilNow(testing.io, .awake).nanoseconds < std.time.ns_per_s);
+    }
+}
+
+test "filters: noise that is stitched goes on without a seam" {
+    for ([_]bool{ false, true }) |stitched| {
+        const source = try std.mem.concat(gpa, u8, &.{ head, "<filter id='f' x='0' y='0' width='100' height='100' filterUnits='userSpaceOnUse' color-interpolation-filters='sRGB'><feTurbulence type='fractalNoise' baseFrequency='.034 .027' stitchTiles='", if (stitched) "stitch" else "noStitch", "'/></filter><rect width='100' height='100' filter='url(#f)'/></svg>" });
+        defer gpa.free(source);
+        var s: svg.Svg = try .parse(gpa, source, .{});
+        defer s.deinit(gpa);
+        var pixels: [100 * 100]zr.Pixel = @splat(0);
+        try s.draw(gpa, try .fromSlice(&pixels, 100, 100, 100), .{});
+        // Alpha of the last column against the first, and of the last row against the first.
+        var most: u32 = 0;
+        for (0..100) |i| for ([2][2]usize{ .{ i * 100, i * 100 + 99 }, .{ i, 9900 + i } }) |k| {
+            const a = zr.color.alpha(pixels[k[0]]);
+            const b = zr.color.alpha(pixels[k[1]]);
+            most = @max(most, if (a > b) a - b else b - a);
+        };
+        if (stitched) try testing.expect(most < 20) else try testing.expect(most > 40);
+    }
+}
+
+test "filters: one that shows what it is on is left out there" {
+    const got = try filteredMiddle("<feImage href='#g'/></filter><g id='g'><rect width='100' height='100' fill='#204060' filter='url(#f)'/></g><filter id='unused'>", .{ 50, 50 });
+    try testing.expectEqual(0xFF204060, got);
+}
+
+test "hostile: what a filter is made of is paid for each time it is used" {
+    for ([_]struct { []const u8, usize, []const u8, []const u8, usize }{
+        .{ "<feOffset/>", 300, "", "<rect width='1' height='1' filter='url(#f)'/>", 1_000 },
+        .{ "<feMerge><feMergeNode/><feMergeNode/><feMergeNode/></feMerge>", 100, "", "<rect width='1' height='1' filter='url(#f)'/>", 1_000 },
+        // Read, but not needed for the last.
+        .{ "<feOffset/>", 1_000, "<feFlood/>", "<rect width='1' height='1' filter='url(#f)'/>", 1_000 },
+        .{ "<feFuncR type='gamma'/>", 100, "</feComponentTransfer>", "<rect width='1' height='1' filter='url(#f)'/>", 1_000 },
+        .{ "<feOffset/>", 1, "", "<rect width='1' height='1' filter='url(#f) url(#f) url(#f) url(#f)'/>", 10_000 },
+    }) |c| {
+        const inside = std.mem.startsWith(u8, c[0], "<feFunc");
+        const source = try repeated(&.{ .{ head ++ "<filter id='f'>", 1 }, .{ if (inside) "<feComponentTransfer>" else "", 1 }, .{ c[0], c[1] }, .{ c[2], 1 }, .{ "</filter>", 1 }, .{ c[3], c[4] }, .{ "</svg>", 1 } });
+        defer gpa.free(source);
+        testing.expectEqual(.too_complex, end(source)) catch |e| {
+            std.debug.print("{s} {s}\n", .{ c[0], c[3] });
+            return e;
+        };
+    }
+    // Functions on something without an area do nothing else than being read.
+    const functions = try repeated(&.{ .{ head ++ "<path id='p' d='M0 0h1' filter='", 1 }, .{ "blur() ", 100 }, .{ "'/>", 1 }, .{ "<use href='#p'/>", 1_000 }, .{ "</svg>", 1 } });
+    defer gpa.free(functions);
+    try testing.expectEqual(.too_complex, end(functions));
+    // Each level is measured once from every level above it, not twice from the next.
+    const nested = try repeated(&.{ .{ head ++ "<filter id='f'><feOffset/></filter>", 1 }, .{ "<g transform='rotate(9)' filter='url(#f)'>", 60 }, .{ "<path d='M0 0h1v1'/>", 1 }, .{ "</g>", 60 }, .{ "</svg>", 1 } });
+    defer gpa.free(nested);
+    try testing.expectEqual(.drawn, end(nested));
+    // A plan of very many steps takes from the same memory as the layers do.
+    const source = try repeated(&.{ .{ head ++ "<filter id='f'>", 1 }, .{ "<feOffset/>", 20_000 }, .{ "</filter><rect width='1' height='1' filter='url(#f)'/></svg>", 1 } });
+    defer gpa.free(source);
+    var s: svg.Svg = try .parse(gpa, source, .{});
+    defer s.deinit(gpa);
+    var pixels: [1]zr.Pixel = .{0};
+    try testing.expectError(error.TooComplex, s.draw(gpa, try .fromSlice(&pixels, 1, 1, 1), .{ .max_memory = 1 << 20 }));
+    try s.draw(gpa, try .fromSlice(&pixels, 1, 1, 1), .{});
 }

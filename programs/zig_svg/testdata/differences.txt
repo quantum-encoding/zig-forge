@@ -122,6 +122,7 @@ text/textPath/with-transform-on-a-referenced-path
 text/textPath/with-transform-outside-a-referenced-path
 text/textPath/with-underline
 text/textPath/writing-mode=tb
+text/textPath/with-filter
 
 # Variable fonts are drawn in their default form
 text/font-variation-settings/all-axes-combined
@@ -163,3 +164,20 @@ text/text/glyph-splitting
 
 # Text in a tile turned by less than a pixel: edges differ by up to 49 of 255
 paint-servers/pattern/text-child
+
+# resvg gives the last column or row of a region up where the region does not begin on a pixel: its
+# layer is as wide as the region, rounded up, from the first pixel it touches. With that rounding
+# all of these look the same here.
+filters/feConvolveMatrix/edgeMode=wrap-with-matrix-larger-than-target
+filters/feDiffuseLighting/complex-transform
+filters/feFlood/complex-transform
+filters/feOffset/complex-transform
+filters/fePointLight/complex-transform
+filters/feSpotLight/complex-transform
+filters/filter/on-a-thin-rect
+filters/filter/transform-on-shape-with-filter-region
+text/letter-spacing/filter-bbox
+text/text/filter-bbox
+
+# The nearest sample where a pixel lies exactly between two: the next here, the one before there.
+painting/image-rendering/on-feImage

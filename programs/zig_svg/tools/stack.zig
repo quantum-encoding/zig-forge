@@ -29,6 +29,9 @@ const forms = [_][3][]const u8{
     .{ "pattern on pattern", "<pattern id='c{d}' width='9' height='9' patternUnits='userSpaceOnUse'><rect width='9' height='9' opacity='.9' fill='url(#c{d})'/></pattern>", "<rect width='9' height='9' fill='url(#c0)'/>" },
     .{ "marker", "<marker id='c{d}' orient='9' markerUnits='userSpaceOnUse' markerWidth='9' markerHeight='9'><path d='M0 0H9V9' opacity='.9' marker-start='url(#c{d})'/></marker>", "<path d='M0 0H9V9' marker-start='url(#c0)'/>" },
     .{ "text", "<pattern id='c{d}' width='9' height='9' patternUnits='userSpaceOnUse'><text y='9' opacity='.9' fill='url(#c{d})'>a</text></pattern>", "<rect width='9' height='9' fill='url(#c0)'/>" },
+    .{ "g with a filter", "", "" },
+    .{ "g with a filter, turned", "", "" },
+    .{ "feImage", "<filter id='f{d}'><feImage href='#c{d}'/></filter>", "" },
     .{ "tspan", "", "" },
 };
 
@@ -122,6 +125,16 @@ fn chain(a: std.mem.Allocator, form: usize, depth: usize) ![]const u8 {
         for (0..depth) |_| try out.appendSlice(a, open);
         try out.appendSlice(a, "<rect width='9' height='9' stroke='red' stroke-dasharray='1'/>");
         for (0..depth) |_| try out.appendSlice(a, close);
+    } else if (std.mem.startsWith(u8, forms[form][0], "g with a filter")) {
+        try out.appendSlice(a, "<filter id='f'><feDropShadow/></filter>");
+        for (0..depth) |_| try out.appendSlice(a, if (std.mem.endsWith(u8, forms[form][0], "turned")) "<g filter='url(#f)' transform='rotate(1)'>" else "<g filter='url(#f)'>");
+        try out.appendSlice(a, "<rect width='9' height='9' stroke='red' stroke-dasharray='1'/>");
+        for (0..depth) |_| try out.appendSlice(a, "</g>");
+    } else if (std.mem.eql(u8, forms[form][0], "feImage")) {
+        // Only the first is shown.
+        try out.appendSlice(a, "<use href='#c0'/><defs>");
+        for (0..depth) |i| try out.print(a, "<filter id='f{d}' x='0' y='0'><feImage href='#c{d}'/></filter><rect id='c{d}' width='9' height='9' opacity='.9' filter='url(#f{d})'/>", .{ i, i + 1, i, i });
+        try out.appendSlice(a, "</defs>");
     } else if (form == forms.len - 1) {
         try out.appendSlice(a, "<text y='9'>");
         for (0..depth) |_| try out.appendSlice(a, "<tspan>");

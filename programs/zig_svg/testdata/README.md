@@ -1,4 +1,4 @@
-`resvg/`: 367 tests of resvg 0.51.0 with its pictures, unchanged: about five from each folder of
+`resvg/`: 506 tests of resvg 0.51.0 with its pictures, unchanged: about five from each folder of
 `crates/resvg/tests/tests`, spread evenly over those that match and name no other file, and those that MUTATIONS.md needed.
 
 - Source: https://github.com/linebender/resvg/archive/refs/tags/v0.51.0.tar.gz

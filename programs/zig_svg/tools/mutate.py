@@ -33,7 +33,7 @@ M = [
     ("use-loop", "render.zig", "if (!try r.enter(to)) return;", "try r.active.append(r.gpa, to);", H),
     ("element-work", "render.zig", "        try r.visit(id);\n        const tag = r.d.tags[id];", "const tag = r.d.tags[id];", H),
     ("layer-memory", "render.zig", "if (bytes > r.memory.*) return error.TooComplex;", "", H),
-    ("opacity", "render.zig", "try r.composite(&own, canvas, opacity, mode);", "try r.composite(&own, canvas, 1, mode);", R),
+    ("opacity", "render.zig", "try r.composite(own, canvas, opacity, mode);", "try r.composite(own, canvas, @max(1, opacity), mode);", R),
     ("blend-soft-light", "shader.zig", "b - (1 - 2 * s) * b * (1 - b)", "b - (1 - s) * b * (1 - b)", "blend:"),
     ("picture-nesting", "picture.zig", "if (r.nesting >= r.image_limits.max_nesting)", "if (false)", H),
     ("picture-measured", "picture.zig", ".nesting = r.nesting + 1,\n        .depth", ".nesting = 0,\n        .depth", H),
@@ -91,10 +91,54 @@ M = [
     ("font-slant", "fonts.zig", ".italic => .{ .italic, .oblique, .normal },", ".italic => .{ .normal, .oblique, .italic },", R),
     ("font-weight-order", "fonts.zig", "return sided(want, have, want <= 500);", "return sided(want, have, want <= 900);", "weights"),
     ("font-bolder", "style.zig", "if (parent < 350) 400", "if (parent < 250) 400", T),
-    ("font-instead-trait", "fonts.zig", "if (p.slant != first.slant and p.weight != first.weight and p.stretch != first.stretch) continue;", "if (p.slant != first.slant or p.weight != first.weight) continue;", None),
+    ("font-instead-trait", "fonts.zig", "if (p.slant != first.slant and p.weight != first.weight and p.stretch != first.stretch) continue;", "if (p.slant != first.slant or p.weight != first.weight) continue;", T),
     ("pictures-fonts", "picture.zig", ".{ .fonts = r.fonts }", ".{}", T),
     ("css-specificity", "css.zig", "return a.specificity < b.specificity;", "return a.specificity > b.specificity;", R),
     ("viewbox-slice", "values.zig", "if (a.slice) @max(sx, sy)", "if (a.slice) @min(sx, sy)", R),
+    ("filter-linear-light", "effect.zig", "} else if (s.linear != s.want) convert(out[a..b], s.want);", "}", R),
+    ("filter-last-linear", "filter.zig", "if (s.steps[made.len - 1].leaves) {", "if (false) {", R),
+    ("filter-colours-divided", "effect.zig", "const c = straight(p.*);\n            switch (op) {", "const c = [4]u8{ zr.color.red(p.*), zr.color.green(p.*), zr.color.blue(p.*), zr.color.alpha(p.*) };\n            switch (op) {", "filters"),
+    ("filter-table", "filter.zig", "break :blk from + (next - from) * rest;", "break :blk from + (next - from) * @floor(rest);", "filters"),
+    ("filter-arithmetic", "effect.zig", "@as(F4, @splat(k[0])) * x * y", "@as(F4, @splat(k[0])) * x", "filters"),
+    ("filter-atop", "effect.zig", "sum(zr.color.scale(s, da), zr.color.scale(d, 255 - sa))", "zr.color.scale(s, da)", "filters"),
+    ("filter-kernel-turned", "filter.zig", "std.mem.reverse(f32, v);", "", "filters"),
+    ("filter-kernel-target", "effect.zig", "@as(i64, @intCast(i)) - c.target[0], within.width()", "@as(i64, @intCast(i)), within.width()", "filters"),
+    ("filter-edge-mirror", "effect.zig", "2 * @as(i64, size) - 1 - k", "2 * @as(i64, size) - 2 - k", "convolution"),
+    ("filter-displace-middle", "effect.zig", "/ 255 - 0.5)));", "/ 255)));", "filters"),
+    ("filter-displace-straight", "effect.zig", "const c = straight(p.*);\n            var by", "const c = [4]u8{ zr.color.red(p.*), zr.color.green(p.*), zr.color.blue(p.*), zr.color.alpha(p.*) };\n            var by", R),
+    ("filter-tile-origin", "effect.zig", "@as(i64, @intCast(i)) - cell.x0, cell.width()", "@as(i64, @intCast(i)), cell.width()", "filters"),
+    ("filter-light-edges", "effect.zig", "if (y > within.y0) 1 else 0, 2,", "1, 2,", "filters"),
+    ("filter-light-half", "effect.zig", "unit(towards + V3{ 0, 0, 1 })", "towards", "filters"),
+    ("filter-light-cone", "effect.zig", "if (s.limit) |edge| {", "if (if (s.at[0] > 1e9) s.limit else null) |edge| {", R),
+    ("filter-noise-generator", "effect.zig", "16807 * @rem(v, 127773)", "16806 * @rem(v, 127773)", "noise"),
+    ("filter-stitch", "filter.zig", "and !step.cell.isEmpty()) step.cell", "and step.cell.x0 == -9) step.cell", "filters"),
+    ("filter-boxes", "effect.zig", "const e = d | 1;\n        return", "const e = d + 1;\n        return", "blur"),
+    ("filter-boxes-past-end", "effect.zig", "k *% (k + 1) / 2", "k *% k / 2", "blur"),
+    ("filter-window-blocks", "effect.zig", "if (i % w == 0) v else best(ahead[i - 1], v)", "best(if (i == 0) v else ahead[i - 1], v)", "morphology"),
+    ("filter-subregion-tile", "filter.zig", "if (t == .feTile or inputs.len == 0) from = region;", "if ((t == .feTile and inner) or inputs.len == 0) from = region;", R),
+    ("filter-units", "filter.zig", "const inner = try server.byBox(r, id, .primitiveUnits, false);", "const inner = false;", R),
+    ("filter-chain", "filter.zig", "if (d.first[at] != doc.none) break at;", "break at;", R),
+    ("filter-hidden", "filter.zig", "} else bad = true;", "} else bad = false;", "filters"),
+    ("filter-backwards-blur", "filter.zig", ".lines => |l| effect.grow(need, .{ l[0].reach(), l[1].reach() }),", ".lines => need,", "filters"),
+    ("filter-backwards-tile", "filter.zig", "const part = effect.repeated(need, cell);", "const part = if (cell.isEmpty()) cell else need;", "filters"),
+    ("filter-backwards-shadow", "filter.zig", "if (q.op == .shadow) {", "if (q.op == .shadow and q.uses > 9) {", "filters"),
+    ("filter-reach", "filter.zig", "const c = need.intersect(limit).intersect(area);", "const c = need.intersect(area);", H),
+    ("filter-far-parts", "filter.zig", "if (!w.need.isEmpty() and (all.width() > most or all.height() > most)) return;", "if (most == 0) return;", H),
+    ("filter-loop", "filter.zig", "if (std.mem.indexOfScalar(Id, r.active.items, k) != null) return .nothing;", "if (k == doc.none) return .nothing;", "filters"),
+    ("filter-window-limit", "effect.zig", ".most, .least => |*n| n.* = @min(n.*, all),", ".most, .least => |*n| n.* = @min(n.*, all * 4096),", H),
+    ("filter-line-work", "effect.zig", "try r.work.spend((area(from) + (width + across.more()) * from.height()) * across.cost() + (from.height() + height + down.more()) * width * down.cost());", "", H),
+    ("filter-kernel-work", "effect.zig", "try r.work.spend((area(out.clip) + @as(u64, wide - width) * out.clip.height()) *| c.cost());", "", H),
+    ("filter-octaves", "effect.zig", "n.octaves = @min(n.octaves, Noise.max_octaves);\n    try r.work.spend(area(out.clip) * n.cost() + 10_000);", "n.octaves = @min(n.octaves, Noise.max_octaves);\n    try r.work.spend(1);", H),
+    ("filter-light-work", "effect.zig", "try r.work.spend(area(out.clip) * l.cost());", "", H),
+    ("filter-pair-work", "effect.zig", "try r.work.spend(area(out.clip) * 30);", "", H),
+    ("filter-point-work", "effect.zig", "try r.work.spend(area(out.clip) * 25);\n    var y = out.clip.y0;\n    while (y < out.clip.y1) : (y += 1) {\n        const row = out.row(y, out.clip.x0, out.clip.x1);\n        if", "try r.work.spend(1);\n    var y = out.clip.y0;\n    while (y < out.clip.y1) : (y += 1) {\n        const row = out.row(y, out.clip.x0, out.clip.x1);\n        if", H),
+    ("filter-displace-work", "effect.zig", "try r.work.spend(area(out.clip) * 25);\n    var y = out.clip.y0;\n    while (y < out.clip.y1) : (y += 1) {\n        const row = out.row(y, out.clip.x0, out.clip.x1);\n        map", "try r.work.spend(1);\n    var y = out.clip.y0;\n    while (y < out.clip.y1) : (y += 1) {\n        const row = out.row(y, out.clip.x0, out.clip.x1);\n        map", H),
+    ("filter-merge-work", "effect.zig", "try r.work.spend(area(out.clip) * 8);\n    const line", "const line", H),
+    ("filter-tile-work", "effect.zig", "try r.work.spend(area(out.clip) * 8 + @as(u64, out.clip.height()) * (out.clip.width() / cell.width() + 1) * 20);", "try r.work.spend(1);", H),
+    ("filter-step-work", "filter.zig", "            try r.visit(k);\n            try r.work.spend(500);\n", "", H),
+    ("filter-table-work", "filter.zig", "try q.r.work.spend(256 * 40);", "", H),
+    ("filter-entry-work", "filter.zig", "        try r.work.spend(500);\n        try reader.take(", "        try reader.take(", H),
+    ("filter-plan-memory", "filter.zig", "const n = @as(u64, bytes) * 3;", "const n = @as(u64, bytes) * 0;", H),
     ("xml-end-tag", "xml.zig", "if (!std.mem.eql(u8, try p.name(), o.name)) {", "if ((try p.name()).len > o.name.len + 9) {", X),
     ("xml-prefix", "xml.zig", 'return p.fail("a prefix that is not declared");', "return p.s[0..0];", X),
     ("xml-less-than", "xml.zig", "return p.fail(\"'<' in an attribute value\");", "{}", X),
@@ -121,18 +165,26 @@ def run(m, zig, programs, work):
     args = [zig, "build", "unit", "-Ddebug-tests", "--cache-dir", os.path.join(work, name, "cache")]
     if only:
         args.append("-Dfilter=" + only)
+    try:
+        return name, verdict(args, copy)
+    finally:
+        # A cache is 200 MB, and there are more than a hundred.
+        shutil.rmtree(os.path.join(work, name, "cache"), ignore_errors=True)
+
+
+def verdict(args, copy):
     p = subprocess.Popen(args, cwd=copy, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, preexec_fn=limit, start_new_session=True)
     try:
-        err = p.communicate(timeout=120)[1]
+        err = p.communicate(timeout=240)[1]
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
         p.wait()
-        return name, "red (does not end)"
+        return "red (does not end)"
     if p.returncode == 0:
-        return name, "survived"
+        return "survived"
     if "compile test" in err and "errors" in err and "run test" in err and "transitive" in err:
-        return name, "DOES NOT COMPILE " + "".join(re.findall(r"error: .*", err)[:1])
-    return name, "red"
+        return "DOES NOT COMPILE " + "".join(re.findall(r"error: .*", err)[:1])
+    return "red"
 
 
 zig, programs, work = [os.path.abspath(a) for a in sys.argv[1:4]]
