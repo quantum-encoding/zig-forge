@@ -316,6 +316,8 @@ When run as a non-root user, `kill` returns EPERM for cross-uid targets — so t
 ---
 
 ## HIGH-15 — JSON / syslog / auditd messages are built without escaping attacker-influenced strings
+**`outputs.zig` was never called and is removed; its places below, and the one in the finding on log files, went with it. The other two remain.**
+
 **Files:**
 - `src/zig_sentinel/main.zig:963` (`logGrimoireMatch`)
 - `src/zig_sentinel/outputs.zig:218` (`SyslogOutput.send`)

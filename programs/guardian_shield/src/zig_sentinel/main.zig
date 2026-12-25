@@ -995,8 +995,7 @@ fn logGrimoireMatch(
     if (write_result < 0) return error.WriteError;
 }
 
-/// Options for sending alerts elsewhere. outputs.zig, which would do it, is not in use and does
-/// not compile with Zig 0.17.
+/// Options for sending alerts elsewhere, which this program cannot do.
 fn isAlertOutput(arg: []const u8) bool {
     for ([_][]const u8{ "--enable-syslog", "--enable-json-log", "--enable-auditd", "--enable-prometheus" }) |o| {
         if (std.mem.eql(u8, arg, o)) return true;
