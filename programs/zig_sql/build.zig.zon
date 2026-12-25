@@ -3,6 +3,6 @@
     .version = "0.1.0",
     .fingerprint = 0x666409ed8ecbf065,
     .minimum_zig_version = "0.17.0",
-    .paths = .{ "build.zig", "build.zig.zon", "src", "testdata", "README.md", "SPEC.md", "DECISIONS.md" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "SPEC.md", "DECISIONS.md", "MUTATIONS.md", "tools" },
     .dependencies = .{ .zig_db = .{ .path = "../zig_db" } },
 }

@@ -6,7 +6,30 @@
 Works on a copy in a temporary directory, so the tree is never left broken. A mutant that
 does not compile is a fault of this list, not a catch. Prints a table for MUTATIONS.md.
 """
-import os, re, shutil, subprocess, sys, tempfile
+import os, re, resource, shutil, signal, subprocess, sys, tempfile
+
+# A mutant may loop allocating. Every process of a run, the compiler included, gets this much
+# address space and no more; running into it is an ordinary allocation failure.
+MEMORY = 4 << 30
+# Mutants that are meant to be caught by running out of it: they remove a bound.
+UNBOUNDED = {"limit-nodes"}
+
+
+def limit():
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def run(cmd, cwd, seconds):
+    """Output and exit code; on a timeout the whole process group dies, not just zig."""
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=limit, start_new_session=True)
+    try:
+        return p.communicate(timeout=seconds)[0].decode("utf-8", "replace"), p.returncode
+    finally:
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+        p.wait()
+
 
 M = [
     # name, what it breaks, file, old, new
@@ -49,9 +72,11 @@ M = [
     ("limit-depth", "SELECT nesting is not bounded by its limit", "bind.zig", "if (b.depth > b.limits.select_depth)", "if (b.depth > b.limits.select_depth + 100000)"),
     ("limit-nodes", "view expansion is not bounded", "bind.zig", "if (b.nodes > b.limits.nodes)", "if (b.nodes == 0)"),
     ("rowid-bound", "a real rowid bound is rounded the wrong way", "exec.zig", "if (end == .lo) @floor(r) else @ceil(r)", "if (end == .lo) @ceil(r + 0.6) else @floor(r - 0.6)"),
-    ("hash-null", "NULL keys meet in a hash join", "exec.zig", "if (v == .null) continue :build;", ""),
+    ("hash-chain", "a hash join finds only the first of several equal rows", "exec.zig", "s.chain = s.hash.next.items[s.chain];", "s.chain = Hash.end;"),
 ]
 
+# Stopping this script stops what it started: `run` cleans up on the way out.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 zig, only = sys.argv[1], sys.argv[2:]
 work = tempfile.mkdtemp(prefix="zig-sql-mutants-")
@@ -66,16 +91,17 @@ for name, what, file, old, new in M:
     if text.count(old) < 1: sys.exit("%s: the code to change is not in %s" % (name, file))
     open(path, "w").write(text.replace(old, new, 1))
     try:
-        p = subprocess.run([zig, "build", "test", "-j2"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
-        out = p.stdout.decode("utf-8", "replace")
+        out, code = run([zig, "build", "test", "-j2"], root, 600)
         red = sorted(set(re.findall(r"error: '[a-z_]+\.test\.(.*?)' (?:failed|terminated|timed)", out)))
         if "TOTAL scripts" in out: red.append("sqllogictest scripts")
         broken = re.search(r"src/[a-z_]+\.zig:\d+:\d+: error: .*", out) if not red else None
-        result = "DOES NOT COMPILE " + broken.group(0) if broken else "red" if p.returncode else "SURVIVED"
+        result = "DOES NOT COMPILE " + broken.group(0) if broken else "red" if code else "SURVIVED"
+        if "OutOfMemory" in out and name not in UNBOUNDED: result = "RAN OUT OF MEMORY"
     except subprocess.TimeoutExpired:
         red, result = ["the suite hangs"], "red"
     open(path, "w").write(text)
     if result != "red": bad.append(name)
     print("| `%s`: %s | `src/%s` | %s | %s |" % (name, what, file, result, "; ".join(red[:4]) + (" and %d more" % (len(red) - 4) if len(red) > 4 else "")), flush=True)
 print("%d not caught: %s" % (len(bad), ", ".join(bad)) if bad else "all caught")
+shutil.rmtree(work, ignore_errors=True)
 sys.exit(1 if bad else 0)

@@ -104,7 +104,7 @@ without its table. FROM subqueries and views are computed in full before they ar
 | new generated statements against sqlite3 | `tools/diff.py` | seeds 310000 to 310999: 95,406 the same, 14 the same but for which of two equal values is shown, 0 different |
 | power loss on a simulated disk that tears and reorders writes | `zig build test` | every reopened database is a committed state and passes integrity_check |
 | random statements, tampered catalogs, rows and indexes, memory running out at every allocation | `zig build test` | no crash, no leak, no damage |
-| 40 deliberate faults | `tools/mutate.py` | the first full run is not finished; its results are not recorded yet |
+| 40 deliberate faults | `tools/mutate.py`, [MUTATIONS.md](MUTATIONS.md) | all caught; five only after tests were added for them |
 
 sqllogictest runs as the engine it calls `sqlite`. The 28 failures of the corpus are in four scripts of
 `evidence/`: `slt_lang_createtrigger` (20) and `slt_lang_droptrigger` (3), which need triggers;
