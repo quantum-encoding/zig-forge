@@ -360,6 +360,40 @@ test "receiving: the connection window ends the connection, and padding counts" 
     try r.expectFailed(.flow_control_error);
 }
 
+test "receiving: a stream opened before our SETTINGS were read has 65535 until they are" {
+    var r = try Rig.raw(.server, .{ .stream_window = 100 });
+    defer r.deinit();
+    try r.in.appendSlice(gpa, frame.client_preface);
+    try r.put(.settings, 0, 0, "");
+    try r.headers(1, 0, &post);
+    const some: [60]u8 = @splat('d');
+    for (0..3) |_| try r.put(.data, 0, 1, &some);
+    try r.put(.settings, flag.ack, 0, "");
+    try r.put(.data, 0, 1, &some); // 180 of 100 are used
+    var data: usize = 0;
+    while (r.in.items.len > 0) switch ((try r.next()) orelse continue) {
+        .data => |d| data += d.bytes.len,
+        .reset => |x| {
+            try testing.expectEqual(ErrorCode.flow_control_error, x.code);
+            try testing.expectEqual(180, data);
+            return;
+        },
+        else => {},
+    };
+    return error.WindowNotEnforced;
+}
+
+test "sending: the connection window holds when the stream's is larger" {
+    var r = try Rig.init(.server, .{ .max_output = 1 << 20 });
+    defer r.deinit();
+    try r.setting(.initial_window_size, 1 << 20);
+    try r.headers(1, es, &get);
+    try r.drain();
+    try r.c.respond(1, &ok, false);
+    const data: [100_000]u8 = @splat('x');
+    try testing.expectEqual(65535, try r.c.sendData(1, &data, true));
+}
+
 test "sending: both windows, a lowered initial window, and overflow" {
     var r = try Rig.init(.server, .{ .max_output = 1 << 20 });
     defer r.deinit();
@@ -425,13 +459,14 @@ test "streams over the limit are refused; after GOAWAY new ones are ignored" {
     try r.expectReset(5, .refused_stream);
     try r.c.shutdown();
     try testing.expectEqual(5, std.mem.readInt(u32, (try r.sent())[0].payload[0..4], .big));
-    try r.headers(7, 0, &post);
+    try r.headers(7, 0, &(post ++ .{f("x-new", "in the table")}));
     try r.put(.data, es, 7, "x");
     try testing.expectEqual(null, try r.next());
     try r.c.respond(1, &ok, true);
     try r.c.respond(3, &ok, true);
     try testing.expectEqual(0, r.c.streamCount());
     // The block was still decoded: the tables agree.
+    try testing.expectEqual(1, r.enc.table.count);
     try testing.expectEqual(r.enc.table.count, r.c.decoder.table.count);
 }
 
