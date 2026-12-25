@@ -11,7 +11,8 @@ pub const name_len = 21;
 
 pub fn segmentName(id: u64) [name_len]u8 {
     var b: [name_len]u8 = undefined;
-    _ = std.fmt.bufPrint(&b, "{x:0>16}.zlog", .{id}) catch unreachable;
+    for (b[0..16], 0..) |*c, i| c.* = "0123456789abcdef"[@as(u4, @truncate(id >> @intCast(60 - 4 * i)))];
+    b[16..].* = ".zlog".*;
     return b;
 }
 

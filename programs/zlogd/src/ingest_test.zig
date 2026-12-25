@@ -168,8 +168,8 @@ test "kernel records: source, time of the event, dictionary, gaps, no repeats" {
 const Lines = struct {
     out: std.ArrayList(u8) = .empty,
     fn emit(l: *Lines, line: []const u8, partial: bool) void {
-        l.out.appendSlice(testing.allocator, line) catch unreachable;
-        l.out.appendSlice(testing.allocator, if (partial) "~" else "|") catch unreachable;
+        l.out.appendSlice(testing.allocator, line) catch @panic("oom");
+        l.out.appendSlice(testing.allocator, if (partial) "~" else "|") catch @panic("oom");
     }
 };
 

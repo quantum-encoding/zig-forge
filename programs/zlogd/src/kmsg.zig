@@ -63,11 +63,12 @@ pub fn unescape(s: []const u8, out: []u8) []const u8 {
     var n: usize = 0;
     var i: usize = 0;
     while (i < s.len) {
-        if (s.len - i >= 4 and s[i] == '\\' and s[i + 1] == 'x' and std.ascii.isHex(s[i + 2]) and std.ascii.isHex(s[i + 3])) {
-            out[n] = std.fmt.parseInt(u8, s[i + 2 ..][0..2], 16) catch unreachable;
-            n += 1;
-            i += 4;
-            continue;
+        if (s.len - i >= 4 and s[i] == '\\' and s[i + 1] == 'x') {
+            if (std.fmt.hexToBytes(out[n..][0..1], s[i + 2 ..][0..2])) |_| {
+                n += 1;
+                i += 4;
+                continue;
+            } else |_| {}
         }
         out[n] = s[i];
         n += 1;

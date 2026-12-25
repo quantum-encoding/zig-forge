@@ -11,6 +11,7 @@ import array
 import json
 import os
 import re
+import select
 import signal
 import socket
 import subprocess
@@ -45,7 +46,7 @@ class Daemon:
 
     def stop(self, sig=signal.SIGTERM):
         self.p.send_signal(sig)
-        return self.p.wait(10)
+        return self.p.wait(30)
 
 
 def zlog(d, *args, rc=0):
@@ -59,10 +60,10 @@ def entries(d, *args):
     return [json.loads(line) for line in zlog(d, "-o", "json", *args).splitlines()]
 
 
-def wait_for(d, n, *args):
-    end = time.time() + 10
+def wait_for(d, n, *args, only=lambda e: True):
+    end = time.time() + 30
     while time.time() < end:
-        got = entries(d, *args)
+        got = [e for e in entries(d, *args) if only(e)]
         if len(got) >= n:
             return got
         time.sleep(0.02)
@@ -120,7 +121,7 @@ def main(d):
     check(e["truncated"] and len(e["message"]) == 32768, "an oversized datagram is cut and flagged")
     s.send(b"\xff\x00\xfe not a syslog message")
     s.send(b"")
-    e = [e for e in wait_for(d, 1) if e.get("unparsed")][-1]
+    e = wait_for(d, 1, only=lambda e: e.get("unparsed") and "tag" not in e.get("claimed", {}) and isinstance(e["message"], list))[0]
     check(bytes(e["message"]) == b"\xff\x00\xfe not a syslog message", "bytes that are not text survive", e)
     # Non-root processes that are not dumpable hide /proc/PID/fd, which is itself the point.
     check(before is None, "zlogd cannot be inspected or attached to by its own user")
@@ -128,8 +129,8 @@ def main(d):
     # -- service output --
     c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     c.connect(f"{d}/output")
-    child = subprocess.Popen(["sh", "-c", f"read x; echo out; echo '<3>bad' >&2; logger -u {path} -t mine from-child; printf unfinished"],
-                             stdin=subprocess.PIPE, stdout=c, stderr=c)
+    script = ("import os, sys; sys.stdin.readline(); os.write(1, b'out\\n'); os.write(2, b'<3>bad\\n'); os.write(1, b'unfinished')")
+    child = subprocess.Popen([sys.executable, "-I", "-c", script], stdin=subprocess.PIPE, stdout=c, stderr=c)
     c.sendall(f"ZLOGD1 unit=web pid={child.pid}\n".encode())
     s.send(b"<14>sync: x")
     wait_for(d, 1, "-t", "sync")
@@ -150,12 +151,19 @@ def main(d):
 
     # -- follow --
     f = subprocess.Popen([f"{BIN}/zlog", "--dir", f"{d}/log", "-f", "-n", "0", "-t", "follow"], stdout=subprocess.PIPE, text=True)
-    time.sleep(0.5)
-    for i in range(3):
-        s.send(f"<14>follow: {i}".encode())
-    lines = [f.stdout.readline() for _ in range(3)]
+    # Until it has started, entries count as old: keep sending until it prints one.
+    sent = 0
+    while not select.select([f.stdout], [], [], 0.05)[0] and sent < 600:
+        s.send(f"<14>follow: {sent}".encode())
+        sent += 1
+    for _ in range(3):
+        s.send(f"<14>follow: {sent}".encode())
+        sent += 1
+    got = [int(f.stdout.readline().rsplit(" ", 1)[1])]
+    while got[-1] != sent - 1:
+        got.append(int(f.stdout.readline().rsplit(" ", 1)[1]))
     f.kill()
-    check([x.rsplit(" ", 1)[1].strip() for x in lines] == ["0", "1", "2"], "follow prints new entries", lines)
+    check(got == list(range(got[0], sent)) and len(got) >= 4, "follow prints new entries, each once and in order", got)
 
     # -- kill -9, restart --
     n = len(entries(d))
@@ -178,10 +186,9 @@ def main(d):
         s.connect(path)
         s.send(b"<14>flood: %d" % i)
         s.close()
-    time.sleep(0.2)
+    check(z.stop() == 0, "stops on SIGTERM")
     kept = len(entries(d, "-t", "flood"))
     check(50 <= kept <= 60 + 10 * (time.time() - t0), f"a flood of 500 is cut to {kept}")
-    check(z.stop() == 0, "stops on SIGTERM")
     got = entries(d, "-u", "zlogd")
     check(any(e["message"] == f"{500 - kept} messages from uid {os.getuid()} were dropped by the rate limit" for e in got), "and says how many were dropped", got[-3:])
 

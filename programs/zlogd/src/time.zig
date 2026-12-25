@@ -44,15 +44,33 @@ pub const Precision = enum { seconds, micros, nanos };
 /// the length is fixed.
 pub fn format(buf: *[30]u8, realtime: i64, precision: Precision) []const u8 {
     const c = civil(realtime);
-    var w: std.Io.Writer = .fixed(buf);
-    w.print("{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}", .{ @as(u32, @intCast(c.year)), c.month, c.day, c.hour, c.minute, c.second }) catch unreachable;
-    switch (precision) {
-        .seconds => {},
-        .micros => w.print(".{d:0>6}", .{c.ns / 1000}) catch unreachable,
-        .nanos => w.print(".{d:0>9}", .{c.ns}) catch unreachable,
+    buf[0..20].* = "0000-00-00T00:00:00Z".*;
+    digits(buf[0..4], @intCast(c.year));
+    digits(buf[5..7], c.month);
+    digits(buf[8..10], c.day);
+    digits(buf[11..13], c.hour);
+    digits(buf[14..16], c.minute);
+    digits(buf[17..19], c.second);
+    const end: usize = switch (precision) {
+        .seconds => return buf[0..20],
+        .micros => 26,
+        .nanos => 29,
+    };
+    buf[19] = '.';
+    digits(buf[20..end], if (precision == .micros) c.ns / 1000 else c.ns);
+    buf[end] = 'Z';
+    return buf[0 .. end + 1];
+}
+
+/// `n` in decimal, filling `out` from the right with zeros in front.
+fn digits(out: []u8, n: u32) void {
+    var rest = n;
+    var i = out.len;
+    while (i > 0) {
+        i -= 1;
+        out[i] = '0' + @as(u8, @intCast(rest % 10));
+        rest /= 10;
     }
-    w.writeByte('Z') catch unreachable;
-    return w.buffered();
 }
 
 pub const Error = error{InvalidTime};

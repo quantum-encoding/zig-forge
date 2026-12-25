@@ -67,7 +67,7 @@ fn wait(pid: linux.pid_t) i32 {
 
 fn printStatus(pid: linux.pid_t) void {
     var path: [64]u8 = undefined;
-    const name = std.fmt.bufPrintSentinel(&path, "/proc/{d}/status", .{pid}, 0) catch unreachable;
+    const name = std.fmt.bufPrintSentinel(&path, "/proc/{d}/status", .{pid}, 0) catch return;
     const fd: linux.fd_t = @intCast(must("open status", linux.open(name, .{}, 0)));
     var b: [8192]u8 = undefined;
     const n = must("read status", linux.read(fd, &b, b.len));
@@ -99,7 +99,7 @@ fn sender(limit: u64) linux.pid_t {
     const fd = connect("/dev/log", linux.SOCK.DGRAM);
     var b: [400]u8 = undefined;
     for (1..limit + 1) |n| {
-        const head = std.fmt.bufPrint(&b, "<14>count: {d} ", .{n}) catch unreachable;
+        const head = std.fmt.bufPrint(&b, "<14>count: {d} ", .{n}) catch linux.exit(1);
         const len = head.len + n * 7 % 300;
         @memset(b[head.len..len], 'x');
         send(fd, b[0..len]);

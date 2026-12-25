@@ -182,7 +182,10 @@ pub const Ingest = struct {
                 b.add(.structured, item.id, "");
                 continue;
             };
-            const full = std.fmt.bufPrint(&name, "{s} {s}", .{ item.id, p.name }) catch unreachable;
+            const full = std.fmt.bufPrint(&name, "{s} {s}", .{ item.id, p.name }) catch {
+                b.flags.fields_dropped = true;
+                continue;
+            };
             var o = b.open(.structured, full) orelse continue;
             var u: syslog.Unescape = .{ .rest = p.escaped };
             const whole = while (u.next()) |piece| {
