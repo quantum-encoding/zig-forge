@@ -14,6 +14,8 @@ const collections = @import("collections.zig");
 const regexp = @import("regexp.zig");
 const json = @import("json.zig");
 const date = @import("date.zig");
+const binary = @import("binary.zig");
+const Kind = @import("typed_array.zig").Kind;
 const scope = @import("../scope.zig");
 const Runtime = @import("../runtime.zig").Runtime;
 const Realm = @import("../realm.zig").Realm;
@@ -201,6 +203,7 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
     try methods(rt, r.get(.regexp_prototype), &regexp.methods);
     try methods(rt, r.get(.regexp_iterator_prototype), &.{.{ .name = "next", .f = regexp.iteratorNext }});
     try tag(rt, r.get(.regexp_iterator_prototype), "RegExp String Iterator");
+    try binaryTypes(rt, r);
     const js = try rt.newObject();
     try methods(rt, js, &json.methods);
     try tag(rt, js, "JSON");
@@ -255,6 +258,48 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
     px.flags.constructor = true;
     try methods(rt, px, &proxy.statics);
     try g.put(rt, try keyOf(rt, "Proxy"), .{ .object = px }, .hidden);
+}
+
+fn binaryTypes(rt: *Runtime, r: *Realm) Error!void {
+    const g = r.global;
+    const species = [_]Def{.{ .name = "@@species", .f = function.returnThis, .kind = .getter }};
+    inline for (.{ .{ "ArrayBuffer", 0, Realm.Slot.array_buffer_prototype }, .{ "SharedArrayBuffer", 1, Realm.Slot.shared_array_buffer_prototype } }) |x| {
+        const p = r.get(x[2]);
+        const c = try class(rt, x[0], binary.bufferConstructor, 1, x[1], p);
+        if (x[1] == 0) {
+            r.slots.set(.array_buffer, c);
+            try methods(rt, c, &binary.buffer_statics);
+        }
+        try methods(rt, c, &species);
+        try methods(rt, p, &comptime binary.bufferMethods(x[1]));
+        try tag(rt, p, x[0]);
+    }
+
+    const tp = r.get(.typed_array_prototype);
+    const tc = try function.newNative(rt, binary.abstractConstructor, "TypedArray", 0, 0, &.{});
+    tc.flags.constructor = true;
+    r.slots.set(.typed_array, tc);
+    try tc.put(rt, rt.key(.prototype), .{ .object = tp }, .none);
+    try tp.put(rt, rt.key(.constructor), .{ .object = tc }, .hidden);
+    try methods(rt, tc, &binary.statics);
+    try methods(rt, tp, &binary.methods);
+    try tp.put(rt, rt.sym(.iterator), try tp.get(rt, try keyOf(rt, "values")), .hidden);
+    try tp.put(rt, rt.key(.toString), try r.get(.array_prototype).get(rt, rt.key(.toString)), .hidden);
+    for (std.enums.values(Kind)) |k| {
+        const p = try Object.create(rt, tp, .ordinary);
+        const c = try class(rt, k.name(), binary.constructor, 3, @intFromEnum(k), p);
+        c.proto = tc;
+        r.typed[@intFromEnum(k)] = .{ c, p };
+        for ([_]*Object{ c, p }) |o| try o.put(rt, try keyOf(rt, "BYTES_PER_ELEMENT"), .num(k.size()), .none);
+    }
+
+    _ = try class(rt, "DataView", binary.viewConstructor, 1, 0, r.get(.data_view_prototype));
+    try methods(rt, r.get(.data_view_prototype), &binary.view_methods);
+    try tag(rt, r.get(.data_view_prototype), "DataView");
+    const a = try rt.newObject();
+    try methods(rt, a, &binary.atomics);
+    try tag(rt, a, "Atomics");
+    try g.put(rt, try keyOf(rt, "Atomics"), .{ .object = a }, .hidden);
 }
 
 fn errors(rt: *Runtime, r: *Realm) Error!void {

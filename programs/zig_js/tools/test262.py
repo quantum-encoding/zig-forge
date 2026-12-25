@@ -8,6 +8,7 @@
     --sample N      every Nth file only
     --out FILE      write every result line there
     --update        rewrite the list of known failures; refused if the list would grow
+    --budget SEC    start no more work after SEC seconds; the result says it is incomplete
     --report FILE   write the per-directory table as Markdown
 
 A file counts once: it fails if any of its modes fails. Known failures live in
@@ -25,6 +26,7 @@ ap.add_argument("--jobs", type=int, default=2)
 ap.add_argument("--stress", action="store_true")
 ap.add_argument("--sample", type=int, default=1)
 ap.add_argument("--timeout", type=float, default=30)
+ap.add_argument("--budget", type=float, default=0)
 ap.add_argument("--out")
 ap.add_argument("--update", action="store_true")
 ap.add_argument("--report")
@@ -41,16 +43,19 @@ files = sorted(f for f in files if not f.startswith(("intl402/", "staging/")))
 if a.prefix:
     files = [f for f in files if f.startswith(tuple(a.prefix))]
 files = files[:: a.sample]
+if a.out and os.path.exists(a.out):
+    open(a.out, "w").close()  # never leave an older run's results behind
 
 work = queue.Queue()
-for i in range(0, len(files), 50):
-    work.put(files[i : i + 50])
+start = time.time()
+for i in range(0, len(files), 20):
+    work.put(files[i : i + 20])
 results, lock = [], threading.Lock()
 
 
 def run():
     cmd = [a.worker, a.root, os.path.join(here, "test262", "skip.txt")] + (["--stress"] if a.stress else [])
-    while True:
+    while not a.budget or time.time() - start < a.budget:
         try:
             batch = work.get_nowait()
         except queue.Empty:
