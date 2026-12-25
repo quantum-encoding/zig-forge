@@ -5,6 +5,7 @@
     python3 -I tools/anchors.py corpus  WORKDIR E2FSPROGS_SOURCE
     python3 -I tools/anchors.py corrupt WORKDIR [COUNT] [SEED]
     python3 -I tools/anchors.py mkfs    WORKDIR
+    python3 -I tools/anchors.py repair  WORKDIR E2FSPROGS_SOURCE
 
 Run from programs/zfsck after `zig build`. WORKDIR holds scratch images (a few hundred MB
 at most) and must be outside the repository. Needs mke2fs, e2fsck and debugfs.
@@ -17,6 +18,8 @@ corrupt  random damage to sound images: the exit status of a read-only check.
 mkfs     zmkfs images: e2fsck's verdict, debugfs against lstat of the source, contents and
          attributes, the same bytes from a copy of the source, and e2fsck again after
          resize2fs doubled them.
+repair   zfsck -y on the corpus: e2fsck -fn must find the result clean, --undo must restore the
+         image byte for byte, and the files left are compared with those e2fsck -fy leaves.
 
 Prints one line per disagreement and a total; exits 1 if anything disagrees that is not in
 the documented list (KNOWN below).
@@ -50,6 +53,9 @@ KNOWN = {
     "f_ext_journal": "external journal: not checked, and nothing here needs it",
     "f_quota": "quota usage is not checked",
 }
+
+# Images zfsck -y leaves alone or incomplete, with the reason.
+REPAIR_KNOWN = {}
 
 # The machine is shared, so no more than this many checks at once.
 WORKERS = 2
@@ -481,6 +487,94 @@ def mkfs(work):
     return bad == 0
 
 
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def survivors(image):
+    """What a user would find: path to type, mode, owner, size and contents."""
+    p = run(os.path.join(BIN, "zfsls"), "-c", image)
+    if p.returncode:
+        return None
+    out = {}
+    for line in p.stdout.decode().splitlines():
+        t = line.split(" ", 7)
+        size = t[4] if t[0][0] != "d" else "-"
+        out[t[7].split(" sha256=")[0]] = (t[0], t[1], t[2], size, t[7].partition(" sha256=")[2])
+    return out
+
+
+def repair_one(work, undo_dir, tests, name):
+    slot = threading.current_thread().name.rsplit("_")[-1]
+    mine, theirs = os.path.join(work, f"mine-{slot}.img"), os.path.join(work, f"theirs-{slot}.img")
+    for path in (mine, theirs):
+        with gzip.open(os.path.join(tests, name, "image.gz")) as i, open(path, "wb") as o:
+            copy_sparse(i, o)
+    before = sha(mine)
+    undo = os.path.join(undo_dir, name)
+    z = run(os.path.join(BIN, "zfsck"), "-y", "-z", undo, mine)
+    text = z.stdout.decode(errors="replace")
+    if z.returncode not in (0, 1):
+        same = sha(mine) == before
+        return "refused", f"exit {z.returncode}: {text.strip().splitlines()[-1][:200]}" + ("" if same else " AND THE IMAGE CHANGED"), None
+    problems = []
+    e, etext, _ = e2fsck_check(mine)
+    if e or "? no" in etext:
+        lines = [l for l in etext.splitlines()[1:] if l and not l.startswith("Pass")]
+        problems.append(f"e2fsck={e} after the repair: " + " | ".join(lines)[:300])
+    if run(os.path.join(BIN, "zfsck"), "-n", mine).returncode:
+        problems.append("zfsck -n finds more")
+    tree = survivors(mine)
+    try:
+        run("e2fsck", "-fy", theirs, timeout=20)
+        other = survivors(theirs)
+    except subprocess.TimeoutExpired:
+        other = None
+    trees = None
+    if tree is None:
+        problems.append("zfsls cannot read the result")
+    elif other is not None:
+        drop = {"/", "/lost+found"}
+        trees = {k: v for k, v in tree.items() if k not in drop} == {k: v for k, v in other.items() if k not in drop}
+    if z.returncode == 1:
+        run(os.path.join(BIN, "zfsck"), "--undo", undo, mine)
+        os.truncate(undo, 0)
+    if sha(mine) != before:
+        problems.append("undo did not restore the image")
+    return ("FAIL" if problems else "ok"), "; ".join(problems), trees
+
+
+def repair(work, source):
+    tests = os.path.join(source, "tests")
+    undo_dir = os.path.join(work, f"undo-{int(time.time())}")
+    os.makedirs(undo_dir)
+    names = [n for n in sorted(os.listdir(tests)) if n[0] in "fj" and os.path.exists(os.path.join(tests, n, "image.gz"))]
+    count = {"ok": 0, "FAIL": 0, "refused": 0}
+    unexpected = same = compared = 0
+    differ = []
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for name, (result, why, trees) in zip(names, pool.map(lambda n: repair_one(work, undo_dir, tests, n), names)):
+            count[result] += 1
+            if trees is not None:
+                compared += 1
+                same += trees
+                if not trees:
+                    differ.append(name)
+            if result != "ok":
+                known = REPAIR_KNOWN.get(name)
+                unexpected += known is None
+                print(f"{result} {name}: {why}" + (f" [known: {known}]" if known else ""), flush=True)
+    print("same files as after e2fsck -fy: no for " + ", ".join(differ))
+    print(f"repair: {count['ok']}/{len(names)} repaired, clean for e2fsck, and restored exactly by --undo; "
+          f"{count['refused']} refused, {count['FAIL']} failed")
+    print(f"        {same}/{compared} leave the same names, modes, owners, sizes and contents as e2fsck -fy")
+    return unexpected == 0
+
+
 def klass(status):
     return "damaged" if status & 4 else "unusable" if status & 8 else "clean" if status == 0 else f"status {status}"
 
@@ -513,6 +607,8 @@ def main():
         ok = matrix(work)
     elif what == "corpus":
         ok = corpus(work, sys.argv[3])
+    elif what == "repair":
+        ok = repair(work, sys.argv[3])
     elif what == "mkfs":
         ok = mkfs(work)
     elif what == "corrupt":

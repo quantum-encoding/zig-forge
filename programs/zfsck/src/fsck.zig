@@ -76,6 +76,7 @@ pub fn run(gpa: Allocator, overlay: *dev.Overlay, opt: Options, log: *problem.Lo
             res.blocks_used = res.blocks - fs.sb.freeBlocks();
             if (log.damage == before) {
                 res.clean = true;
+                if (opt.until_clean) try settle(&fs, opt.now, log.damage != 0 or res.replayed != null);
                 return res;
             }
             if (!opt.until_clean) return res;
@@ -87,6 +88,24 @@ pub fn run(gpa: Allocator, overlay: *dev.Overlay, opt: Options, log: *problem.Lo
     }
     if (opt.until_clean) return res;
     return error.NotConverging;
+}
+
+/// Record in the superblock that the filesystem was checked and is sound. Leaves a filesystem
+/// that needed nothing alone, so checking a clean one writes nothing.
+fn settle(fs: *reader.Fs, now: u32, repaired: bool) Error!void {
+    const sb = &fs.sb;
+    const S = f.S;
+    const state = sb.get(u16, S.state);
+    const sound = state & f.state_valid != 0 and state & f.state_error == 0;
+    if (sound and !repaired) return;
+    sb.set(u16, S.state, (state | f.state_valid) & ~f.state_error);
+    @memset(sb.raw[S.error_count..0x200], 0);
+    sb.set(u16, S.mnt_count, 0);
+    if (now != 0) {
+        sb.set(u32, S.lastcheck, now);
+        sb.set(u32, S.wtime, now);
+    }
+    try check.writeSupers(fs, false);
 }
 
 /// Open with the primary superblock, or the first backup that makes sense.

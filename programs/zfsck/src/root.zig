@@ -1,4 +1,4 @@
-//! ext2, ext3 and ext4 in pure Zig: a bounded reader, a checker and mkfs, for hosts with or without
+//! ext2, ext3 and ext4 in pure Zig: a bounded reader, a checker, repair and mkfs, for hosts with or without
 //! an operating system. The caller supplies the allocator, the storage (`Device`) and the
 //! time; see README.md for the exact scope.
 
@@ -16,6 +16,7 @@ pub const list = @import("list.zig");
 pub const hash = @import("hash.zig");
 pub const crc = @import("crc.zig");
 pub const edit = @import("edit.zig");
+pub const repair = @import("repair.zig");
 pub const mkfs = @import("mkfs.zig");
 pub const xattr = @import("xattr.zig");
 
