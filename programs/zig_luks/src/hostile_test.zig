@@ -1,0 +1,237 @@
+//! Headers made to hurt: every edit here carries a correct checksum, as an attacker's would.
+const std = @import("std");
+const luks = @import("zig_luks");
+const support = @import("testing_support.zig");
+const testing = std.testing;
+const gpa = testing.allocator;
+
+/// Limits low enough that a mutated cost cannot stall the tests.
+const context: luks.Context = .{ .gpa = gpa, .limits = .{
+    .pbkdf2_iterations = 2000,
+    .argon2_memory_kib = 2048,
+    .argon2_work_kib = 16384,
+    .argon2_lanes = 4,
+} };
+
+fn openEdited(gz: []const u8, from: []const u8, to: []const u8) !luks.Volume {
+    const image = try support.unpack(gz);
+    defer gpa.free(image);
+    const old = support.jsonOf(image);
+    if (std.mem.indexOf(u8, old, from) == null) return error.PatternNotFound;
+    const json = try std.mem.replaceOwned(u8, gpa, old, from, to);
+    defer gpa.free(json);
+    support.setJson(image, json);
+    var memory: luks.MemoryStorage = .{ .bytes = image };
+    return luks.Volume.open(context, memory.storage());
+}
+
+test "metadata that contradicts itself is refused" {
+    const cases = [_][2][]const u8{
+        // Areas: inside the header, past the key slot area, empty, overflowing, too small.
+        .{ "\"offset\":\"32768\"", "\"offset\":\"16384\"" },
+        .{ "\"size\":\"131072\"", "\"size\":\"491521\"" },
+        .{ "\"size\":\"131072\"", "\"size\":\"0\"" },
+        .{ "\"size\":\"131072\"", "\"size\":\"18446744073709551615\"" },
+        .{ "\"size\":\"131072\"", "\"size\":\"4096\"" },
+        .{ "\"offset\":\"32768\"", "\"offset\":\"32769\"" },
+        // Numbers that are not plain decimal.
+        .{ "\"size\":\"131072\"", "\"size\":\"+131072\"" },
+        .{ "\"size\":\"131072\"", "\"size\":\"131_072\"" },
+        .{ "\"size\":\"131072\"", "\"size\":131072" },
+        .{ "\"size\":\"131072\"", "\"size\":\"18446744073709551616\"" },
+        .{ "\"stripes\":4000", "\"stripes\":-4000" },
+        .{ "\"stripes\":4000", "\"stripes\":4e3" },
+        // Digests: owning nothing, or shorter than any real one.
+        .{ "\"keyslots\":[\"0\"]", "\"keyslots\":[]" },
+        .{ "\"keyslots\":[\"0\"]", "\"keyslots\":[\"1\"]" },
+        .{ "\"segments\":[\"0\"]", "\"segments\":[]" },
+        // Segments: over the header, misaligned.
+        .{ "\"offset\":\"524288\"", "\"offset\":\"32768\"" },
+        .{ "\"offset\":\"524288\"", "\"offset\":\"524289\"" },
+        .{ "\"sector_size\":512", "\"sector_size\":0" },
+        // Structure: a duplicate key, a second name for slot 0, an id out of range.
+        .{ "\"tokens\":{}", "\"tokens\":{},\"tokens\":{}" },
+        .{ "\"keyslots\":{\"0\"", "\"keyslots\":{\"00\"" },
+        .{ "\"keyslots\":{\"0\"", "\"keyslots\":{\"32\"" },
+        .{ "\"tokens\":{}", "\"tokens\":{\"0\":{\"type\":\"x\",\"keyslots\":[\"7\"]}}" },
+        .{ "\"json_size\":\"12288\"", "\"json_size\":\"12289\"" },
+        .{ "\"tokens\":{}", "\"tokens\":[]" },
+    };
+    for (cases) |c| {
+        testing.expectError(error.InvalidMetadata, openEdited(support.fixture_pbkdf2, c[0], c[1])) catch |err| {
+            std.debug.print("case {s} -> {s}\n", .{ c[0], c[1] });
+            return err;
+        };
+    }
+}
+
+test "a digest of length zero does not accept every passphrase" {
+    const image = try support.unpack(support.fixture_pbkdf2);
+    defer gpa.free(image);
+    const old = support.jsonOf(image);
+    const start = std.mem.indexOf(u8, old, "\"digest\":\"").? + 10;
+    const end = std.mem.indexOfScalarPos(u8, old, start, '"').?;
+    for ([_][]const u8{ "", "AA==", "AAAAAAAAAAAAAAAAAAAAAA==" }) |digest| {
+        const json = try std.mem.concat(gpa, u8, &.{ old[0..start], digest, old[end..] });
+        defer gpa.free(json);
+        const copy = try gpa.dupe(u8, image);
+        defer gpa.free(copy);
+        support.setJson(copy, json);
+        var memory: luks.MemoryStorage = .{ .bytes = copy };
+        try testing.expectError(error.InvalidMetadata, luks.Volume.open(context, memory.storage()));
+    }
+}
+
+fn expectUnlock(want: anyerror, from: []const u8, to: []const u8) !void {
+    var v = try openEditedKept(from, to);
+    defer v.deinit();
+    var key: luks.SecretKey = .{};
+    defer key.wipe();
+    try testing.expectError(want, v.volume.unlock(support.passphrase, null, &key));
+}
+
+const Kept = struct {
+    image: []u8,
+    memory: *luks.MemoryStorage,
+    volume: luks.Volume,
+    fn deinit(k: *Kept) void {
+        k.volume.deinit();
+        gpa.destroy(k.memory);
+        gpa.free(k.image);
+    }
+};
+
+fn openEditedKept(from: []const u8, to: []const u8) !Kept {
+    const image = try support.unpack(support.fixture_pbkdf2);
+    errdefer gpa.free(image);
+    const old = support.jsonOf(image);
+    if (std.mem.indexOf(u8, old, from) == null) return error.PatternNotFound;
+    const json = try std.mem.replaceOwned(u8, gpa, old, from, to);
+    defer gpa.free(json);
+    support.setJson(image, json);
+    const memory = try gpa.create(luks.MemoryStorage);
+    errdefer gpa.destroy(memory);
+    memory.* = .{ .bytes = image };
+    return .{ .image = image, .memory = memory, .volume = try .open(context, memory.storage()) };
+}
+
+test "costs, ciphers and requirements beyond this library are named, not obeyed" {
+    try expectUnlock(error.KdfLimitExceeded, "\"iterations\":1000", "\"iterations\":4294967295");
+    try expectUnlock(error.InvalidKdfParameters, "\"iterations\":1000", "\"iterations\":0");
+    try expectUnlock(error.UnsupportedKeyslot, "\"type\":\"pbkdf2\",\"hash\":\"sha512\"", "\"type\":\"pbkdf2\",\"hash\":\"whirlpool\"");
+    // The null cipher would store the volume key in the clear.
+    try expectUnlock(error.UnsupportedKeyslot, "\"encryption\":\"aes-xts-plain64\"", "\"encryption\":\"cipher_null-ecb\"");
+    try expectUnlock(error.UnsupportedRequirements, "\"keyslots_size\"", "\"requirements\":{\"mandatory\":[\"online-reencrypt-v2\"]},\"keyslots_size\"");
+
+    var null_cipher = try openEditedKept("\"encryption\":\"aes-xts-plain64\"", "\"encryption\":\"cipher_null-ecb\"");
+    defer null_cipher.deinit();
+    try testing.expectError(error.UnsupportedCipher, null_cipher.volume.layout());
+    var integrity = try openEditedKept("\"sector_size\":512", "\"sector_size\":512,\"integrity\":{\"type\":\"hmac(sha256)\",\"journal_encryption\":\"none\",\"journal_integrity\":\"none\"}");
+    defer integrity.deinit();
+    try testing.expectError(error.UnsupportedSegment, integrity.volume.layout());
+    var odd = try openEditedKept("\"sector_size\":512", "\"sector_size\":1536");
+    defer odd.deinit();
+    try testing.expectError(error.UnsupportedSectorSize, odd.volume.layout());
+}
+
+test "deep nesting and floods of tokens are refused before a tree is built" {
+    const area = try gpa.alloc(u8, 0x400000 - 4096);
+    defer gpa.free(area);
+    // Everything the parser may hold for a hostile 4 MiB header.
+    const budget = try gpa.alloc(u8, 1 << 20);
+    defer gpa.free(budget);
+    var fba: std.heap.FixedBufferAllocator = .init(budget);
+    for ([_][]const u8{ "[", "0,", "{\"a\":" }) |unit| {
+        @memset(area, 0);
+        const prefix = "{\"a\":[";
+        @memcpy(area[0..prefix.len], prefix);
+        var i: usize = prefix.len;
+        while (i + unit.len < area.len) : (i += unit.len) @memcpy(area[i..][0..unit.len], unit);
+        fba.reset();
+        try testing.expectError(error.InvalidMetadata, luks.metadata.Document.parse(fba.allocator(), area, 0x400000));
+    }
+}
+
+test "short storage at every interesting length is an error" {
+    const image = try support.unpack(support.fixture_pbkdf2);
+    defer gpa.free(image);
+    for ([_]usize{ 0, 1, 511, 4095, 4096, 0x3fff, 0x4000, 0x7fff, 0x8000, 0x8000 + 512, 524287 }) |n| {
+        var memory: luks.MemoryStorage = .{ .bytes = image[0..n] };
+        if (luks.Volume.open(context, memory.storage())) |opened| {
+            var v = opened;
+            v.deinit();
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
+}
+
+/// Open whatever this is and use everything it offers; errors are fine, crashes are not.
+fn exercise(image: []u8) !void {
+    var memory: luks.MemoryStorage = .{ .bytes = image };
+    var v = luks.Volume.open(context, memory.storage()) catch |err| {
+        return if (err == error.OutOfMemory) err else {};
+    };
+    defer v.deinit();
+    _ = v.label();
+    _ = v.uuid();
+    _ = v.subsystem();
+    _ = v.isDetached();
+    const area = try gpa.alloc(u8, @intCast(v.binary.hdr_size - luks.header.bin_size));
+    defer gpa.free(area);
+    v.doc.render(area) catch {};
+    if (v.layout()) |layout| {
+        var lower: luks.StorageDevice = .{ .storage = memory.storage() };
+        var scratch: [4096]u8 = undefined;
+        if (luks.CryptDevice.init(try lower.device(512), layout, &@as([32]u8, @splat(3)), &scratch)) |made| {
+            var crypt = made;
+            defer crypt.deinit();
+            const dev = crypt.device();
+            var one: [4096]u8 = undefined;
+            try dev.read(dev.sector_count - 1, one[0..dev.sector_size]);
+        } else |_| {}
+    } else |_| {}
+}
+
+test "mutated headers with correct checksums never crash (20000 mutants)" {
+    const pristine = try support.unpack(support.fixture_pbkdf2);
+    defer gpa.free(pristine);
+    const image = try gpa.dupe(u8, pristine);
+    defer gpa.free(image);
+    var prng: std.Random.DefaultPrng = .init(0x6c756b73);
+    const r = prng.random();
+    const json_len = support.jsonOf(pristine).len;
+    const interesting = "0123456789\"{}[]:,-e.\\\x00 abn";
+    for (0..20000) |_| {
+        @memcpy(image[0..0x8000], pristine[0..0x8000]);
+        const json = image[4096..][0..json_len];
+        for (0..r.intRangeAtMost(usize, 1, 4)) |_| switch (r.uintLessThan(u8, 5)) {
+            0 => json[r.uintLessThan(usize, json_len)] = interesting[r.uintLessThan(usize, interesting.len)],
+            1 => json[r.uintLessThan(usize, json_len)] ^= @as(u8, 1) << r.int(u3),
+            2 => { // copy a run elsewhere: duplicates and splices
+                const n = r.intRangeAtMost(usize, 1, 40);
+                const from = r.uintLessThan(usize, json_len - n);
+                const to = r.uintLessThan(usize, json_len - n);
+                std.mem.copyForwards(u8, json[to..][0..n], pristine[4096 + from ..][0..n]);
+            },
+            3 => { // change one digit
+                const at = std.mem.indexOfAnyPos(u8, json, r.uintLessThan(usize, json_len), "0123456789") orelse continue;
+                json[at] = r.intRangeAtMost(u8, '0', '9');
+            },
+            else => image[r.uintLessThan(usize, 512)] = r.int(u8), // binary header
+        };
+        @memcpy(image[0x4000 + 4096 ..][0..0x3000], image[4096..][0..0x3000]);
+        support.fixChecksums(image, 0x4000);
+        try exercise(image);
+    }
+}
+
+test "fuzz: any JSON area" {
+    try testing.fuzz({}, struct {
+        fn one(_: void, smith: *testing.Smith) !void {
+            var area: [0x3000]u8 = @splat(0);
+            _ = smith.slice(area[0 .. area.len - 1]);
+            var d = luks.metadata.Document.parse(gpa, &area, 0x4000) catch return;
+            d.deinit();
+        }
+    }.one, .{});
+}
