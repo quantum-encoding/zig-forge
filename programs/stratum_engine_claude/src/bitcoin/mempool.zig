@@ -292,6 +292,7 @@ pub const MempoolMonitor = struct {
         }
     }
 
+    // TODO(audit): migrate to programs/mempool_sniffer/src/bitcoin_protocol.zig
     fn processBuffer(self: *Self, data: []const u8, handshake_complete: *bool) !void {
         var offset: usize = 0;
 
@@ -443,6 +444,7 @@ pub const MempoolMonitor = struct {
         std.debug.print("📤 Sent sendheaders\n", .{});
     }
 
+    // TODO(audit): migrate to programs/mempool_sniffer/src/bitcoin_protocol.zig
     fn processInv(self: *Self, payload: []const u8) !void {
         var payload_offset: usize = 0;
         const inv_count = std.mem.readInt(u32, payload[payload_offset..][0..4], .little);

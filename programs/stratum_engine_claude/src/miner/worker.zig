@@ -274,6 +274,7 @@ pub const Worker = struct {
         }
 
         std.debug.print(
+            // zig-lens-ignore: JSON-IN-FMT the hash is hex digits
             \\{{"type":"hash","hash":"{s}","leading_zeros":{},"nonce":{},"worker":{}}}
             \\
         , .{ hash_hex, leading_zeros, nonce, worker_id });

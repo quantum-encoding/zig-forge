@@ -25,6 +25,12 @@ pub fn build(b: *std.Build) void {
 
     // Test step
     const test_all = b.step("test", "Run all tests");
+    const core_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("core/core.zig"),
+        .target = target,
+        .link_libc = true,
+    }) });
+    test_all.dependOn(&b.addRunArtifact(core_tests).step);
     testSubProject(b, "chronos-hook", test_all);
     if (!is_macos) {
         testSubProject(b, "cognitive-state-server", test_all);

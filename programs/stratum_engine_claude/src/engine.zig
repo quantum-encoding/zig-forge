@@ -200,6 +200,7 @@ pub const MiningEngine = struct {
 
             // Output JSON stats for dashboard integration
             std.debug.print(
+                // zig-lens-ignore: JSON-IN-FMT the unit is one of four constants
                 \\{{"type":"stats","hashrate":{d:.2},"unit":"{s}","accepted":{},"rejected":0,"uptime":{},"threads":{},"latency_us":{d:.2}}}
                 \\
             , .{

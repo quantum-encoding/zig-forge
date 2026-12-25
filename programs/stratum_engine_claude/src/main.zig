@@ -441,6 +441,7 @@ fn runDemo(allocator: std.mem.Allocator) !void {
         }
 
         std.debug.print(
+            // zig-lens-ignore: JSON-IN-FMT the unit is one of four constants
             \\{{"type":"stats","hashrate":{d:.2},"unit":"{s}","accepted":{},"rejected":0,"uptime":{},"threads":{}}}
             \\
         , .{ scaled_rate, unit, shares, uptime_seconds, num_threads });

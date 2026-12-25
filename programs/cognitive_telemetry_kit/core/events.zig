@@ -79,14 +79,25 @@ pub fn eventToJson(event: *const Event, buf: []u8) ?[]const u8 {
     const detail = event.detail orelse "";
     const agent = event.agent_id orelse "";
     return std.fmt.bufPrint(buf,
-        \\{{"ts":{d},"pid":{d},"kind":{d},"proc":"{s}","target":"{s}","detail":"{s}","agent":"{s}"}}
+        \\{{"ts":{d},"pid":{d},"kind":{d},"proc":{f},"target":{f},"detail":{f},"agent":{f}}}
     , .{
         event.timestamp_ns,
         event.pid,
         @intFromEnum(event.kind),
-        event.process_path,
-        target,
-        detail,
-        agent,
+        std.json.fmt(event.process_path, .{}),
+        std.json.fmt(target, .{}),
+        std.json.fmt(detail, .{}),
+        std.json.fmt(agent, .{}),
     }) catch null;
+}
+
+test "an event keeps its strings in JSON" {
+    const odd = "/a\"b\\c\nd";
+    var buf: [512]u8 = undefined;
+    const event: Event = .{ .timestamp_ns = 1, .pid = 2, .process_path = odd, .kind = .exec, .target_path = odd, .agent_id = odd };
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, eventToJson(&event, &buf).?, .{});
+    defer parsed.deinit();
+    const o = parsed.value.object;
+    for ([_][]const u8{ "proc", "target", "agent" }) |k| try std.testing.expectEqualStrings(odd, o.get(k).?.string);
+    try std.testing.expectEqualStrings("", o.get("detail").?.string);
 }

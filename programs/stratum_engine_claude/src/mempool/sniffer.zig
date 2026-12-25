@@ -403,6 +403,7 @@ fn sendGetData(sockfd: posix.socket_t, inv_type: u32, hash: [32]u8) !void {
 }
 
 // Handle full transaction and detect whales
+// TODO(audit): migrate to programs/mempool_sniffer/src/bitcoin_protocol.zig
 fn handleTransaction(payload: []const u8) !void {
     if (payload.len < 10) return; // Minimum tx size
 
@@ -476,6 +477,7 @@ fn handleTransaction(payload: []const u8) !void {
 }
 
 // Read variable-length integer (varint) from Bitcoin protocol
+// TODO(audit): migrate to programs/mempool_sniffer/src/bitcoin_protocol.zig
 fn readVarint(data: []const u8, offset: *usize) !usize {
     if (offset.* >= data.len) return error.InvalidVarint;
 

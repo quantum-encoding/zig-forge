@@ -43,17 +43,17 @@ pub fn parseDifficulty(json_str: []const u8) !f64 {
 /// Build mining.subscribe message
 pub fn buildSubscribe(buf: []u8, id: u32, user_agent: []const u8) ![]const u8 {
     return try std.fmt.bufPrint(buf,
-        \\{{"id":{},"method":"mining.subscribe","params":["{s}"]}}
+        \\{{"id":{},"method":"mining.subscribe","params":[{f}]}}
         \\
-    , .{ id, user_agent });
+    , .{ id, std.json.fmt(user_agent, .{}) });
 }
 
 /// Build mining.authorize message
 pub fn buildAuthorize(buf: []u8, id: u32, username: []const u8, password: []const u8) ![]const u8 {
     return try std.fmt.bufPrint(buf,
-        \\{{"id":{},"method":"mining.authorize","params":["{s}","{s}"]}}
+        \\{{"id":{},"method":"mining.authorize","params":[{f},{f}]}}
         \\
-    , .{ id, username, password });
+    , .{ id, std.json.fmt(username, .{}), std.json.fmt(password, .{}) });
 }
 
 /// Build mining.submit message
@@ -67,9 +67,9 @@ pub fn buildSubmit(
     nonce: u32,
 ) ![]const u8 {
     return try std.fmt.bufPrint(buf,
-        \\{{"id":{},"method":"mining.submit","params":["{s}","{s}","{s}","{x:0>8}","{x:0>8}"]}}
+        \\{{"id":{},"method":"mining.submit","params":[{f},{f},{f},"{x:0>8}","{x:0>8}"]}}
         \\
-    , .{ id, worker, job_id, extranonce2, ntime, nonce });
+    , .{ id, std.json.fmt(worker, .{}), std.json.fmt(job_id, .{}), std.json.fmt(extranonce2, .{}), ntime, nonce });
 }
 
 /// Check if message is a notification (no id field)
@@ -103,4 +103,32 @@ test "extract method" {
     const json = "{\"id\":null,\"method\":\"mining.notify\",\"params\":[...]}";
     const method = try extractMethod(json, &buf);
     try std.testing.expectEqualStrings("mining.notify", method);
+}
+
+test "requests carry the strings they were given" {
+    const a = std.testing.allocator;
+    const odd = "a\"b\\c\nd";
+    var buf: [512]u8 = undefined;
+    const requests = [_]struct { []const u8, usize }{
+        .{ try a.dupe(u8, try buildSubscribe(&buf, 1, odd)), 1 },
+        .{ try a.dupe(u8, try buildAuthorize(&buf, 2, odd, odd)), 2 },
+        .{ try a.dupe(u8, try buildSubmit(&buf, 3, odd, odd, odd, 0x4e86b9, 0x95791)), 3 },
+    };
+    defer for (requests) |r| a.free(r[0]);
+    for (requests) |r| {
+        try std.testing.expectEqual(1, std.mem.count(u8, r[0], "\n"));
+        const parsed = try std.json.parseFromSlice(std.json.Value, a, r[0], .{});
+        defer parsed.deinit();
+        for (parsed.value.object.get("params").?.array.items[0..r[1]]) |p| try std.testing.expectEqualStrings(odd, p.string);
+    }
+    try std.testing.expect(std.mem.endsWith(u8, requests[2][0], ",\"004e86b9\",\"00095791\"]}\n"));
+}
+
+// https://en.bitcoin.it/wiki/Stratum_mining_protocol: worker, job id, extranonce2, ntime, nonce
+test "a submit request has its parameters in the documented order" {
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "{\"id\":4,\"method\":\"mining.submit\",\"params\":[\"slush.miner1\",\"bf\",\"00000001\",\"504e86ed\",\"b2957c02\"]}\n",
+        try buildSubmit(&buf, 4, "slush.miner1", "bf", "00000001", 0x504e86ed, 0xb2957c02),
+    );
 }
