@@ -14,8 +14,8 @@ One line each: the question, the choice, why.
   data the medium never got. The cost is that of the last transaction, once per writable open.
 - **File size on Linux without `fstat`?** `lseek(SEEK_END)`. Zig's `std.os.linux` has no kernel
   `struct stat` any more, hand-rolling one is anti-pattern 7, and the brief allows `lseek`.
-- **Named sub-databases?** No: a one-byte key prefix per namespace (user, vector, text) in one
-  tree. One tree to validate and one root to publish.
+- **Named sub-databases?** No: a one-byte key prefix per namespace (user, vector, text, `zig_search`'s
+  `ns_search`) in one tree. One tree to validate and one root to publish.
 - **Overflow values: chained or contiguous?** Contiguous runs with a header and checksum per page:
   freeing needs only the pointer and length, reading is one run of pages.
 - **Freelist representation?** A page chain rewritten whole at each commit. Cost is
@@ -35,6 +35,8 @@ One line each: the question, the choice, why.
 - **A failed write or sync during commit?** The `Db` is poisoned; reopen decides which state won.
 - **Underfull pages after delete?** Merge with a sibling when both fit in one page; no
   redistribution. Bounded waste, simpler code.
+- **Where to split a leaf?** Nearest to half, except when the new cell is the last of its page: then
+  it starts the next page alone and the old one stays full, so keys written in order fill their pages.
 - **Leaf split separator?** The shortest prefix of the right page's first key that sorts above the
   left page's last key (higher branch fan-out, same correctness).
 - **Fuzzer's "previous commit" after an empty transaction?** The adapter reports whether a commit

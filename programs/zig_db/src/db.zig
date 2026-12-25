@@ -96,6 +96,8 @@ pub const max_value = page.max_value;
 pub const ns_user: u8 = 0x00;
 pub const ns_vector: u8 = 0x01;
 pub const ns_text: u8 = 0x02;
+/// Owned by programs/zig_search, which writes it with `putRaw`.
+pub const ns_search: u8 = 0x03;
 
 const reader_free: u64 = 0;
 const reader_claimed: u64 = std.math.maxInt(u64);
@@ -1328,7 +1330,9 @@ pub const Txn = struct {
         var copy: Page = undefined;
         var cells: [max_cells][]const u8 = undefined;
         const n = gatherCells(leaf, &copy, cell, at, &cells);
-        const s = chooseSplit(cells[0..n], 0);
+        // Keys that arrive in order go to the end of a page: leave it full, or every page of the
+        // run stays half empty.
+        const s = if (at == n - 1) at else chooseSplit(cells[0..n], 0);
 
         const no = page.pgno(leaf);
         page.initNode(leaf, .leaf, no, self.id);
@@ -1468,6 +1472,7 @@ pub const Txn = struct {
             const left = if (li == ci) node else try self.touchChild(parent, li);
             const right = if (ri == ci) node else try self.touchChild(parent, ri);
             const is_branch = page.kind(node) == .branch;
+            if (page.kind(left) != page.kind(right)) return error.Corrupt;
             const sep = page.keyAt(parent, ri);
             var need = page.used(left) + page.used(right);
             if (is_branch) need += sep.len;

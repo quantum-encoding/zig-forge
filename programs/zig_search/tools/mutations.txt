@@ -1,0 +1,173 @@
+=== fold-order unicode.zig Marks are not put in canonical order
+        if (c != 0) while (i > 0 and combiningClass(w.buf[i - 1]) > c) : (i -= 1) {
+--->
+        if (c == 1) while (i > 0 and combiningClass(w.buf[i - 1]) > c) : (i -= 1) {
+=== compose-blocked unicode.zig A blocked mark is composed all the same
+last == 0 or last >= c;
+--->
+last == 0 and last >= c;
+=== hangul unicode.zig Hangul syllables with a final are not composed
+b > t_base and b < t_base + 28)
+--->
+b > t_base and b < t_base + 1)
+=== ignorables unicode.zig Default ignorables of plane 14 stay
+        if (cp >= 0xE0000 and cp <= 0xE0FFF) return;
+--->
+        if (cp >= 0xE0000 and cp <= 0xE00FF) return;
+=== last-check codec.zig The sum of the gaps is not compared with the header
+        if (doc != b.last) return error.Corrupt;
+--->
+        if (doc < b.first) return error.Corrupt;
+=== impact-merge codec.zig Merged impacts keep the longer field
+        buf[at].len = buf[at + 1].len;
+--->
+=== impact-drop codec.zig The frontier ends after one impact
+        if (n > 0 and buf[n - 1].len <= x.len) continue;
+--->
+        if (n > 0) continue;
+=== last-change index.zig The first change to a document in a batch wins
+            if (n > 0 and changes[n - 1].doc == c.doc) n -= 1;
+--->
+            if (n > 0 and changes[n - 1].doc == c.doc) continue;
+=== last-block index.zig The term's last document is not looked up after its last block went
+else try m.lastBlock();
+--->
+else last;
+=== tokens-left index.zig Lengths of deleted documents stay in the average
+            t.* = std.math.sub(u64, t.*, len) catch return error.Corrupt;
+--->
+            t.* = std.math.sub(u64, t.*, len & 0) catch return error.Corrupt;
+=== idf search.zig The rarity of a term is smoothed otherwise
+        const ratio = (docs - n + 0.5) / (n + 0.5);
+--->
+        const ratio = (docs - n + 1) / (n + 1);
+=== k1 search.zig The factor k1 + 1 is left out
+        return .{ .scale = idf * w * boost * (k1 + 1),
+--->
+        return .{ .scale = idf * w * boost * k1,
+=== b search.zig Length does not count
+.per_word = k1 * s.options.b / average, .grid
+--->
+.per_word = 0 * average, .grid
+=== block-bound search.zig A block's bound is a fifth too low
+@max(t.max, t.w.bound(x.tf, x.len));
+--->
+@max(t.max, 0.8 * t.w.bound(x.tf, x.len));
+=== window-end search.zig A window outlasts its shortest block
+            last = @min(last, x.end);
+--->
+            last = if (last == none) x.end else @max(last, x.end);
+=== weak-share search.zig Common words may use more than the whole budget
+    const weak_share = 0.9;
+--->
+    const weak_share = 1.5;
+=== list-bound search.zig A list's bound is that of the chunk before
+.max = l.maxima[c], .end = last };
+--->
+.max = l.maxima[c -| 1], .end = last };
+=== grid search.zig Scores are not rounded to the grid
+        return (x + w.grid) - w.grid;
+--->
+        return x;
+=== excluded search.zig What is excluded comes back in a window
+            if (try excluded(s.nots, h.doc)) continue;
+--->
+=== phrase-gap search.zig Words of a phrase may stand a place too far
+                    here.items[n] = p + 1;
+--->
+                    here.items[n] = p + 2;
+=== phrase-prefix search.zig A prefix in a phrase may stand anywhere
+                    if (more.items[j] == p) f.tf += 1;
+--->
+                    if (more.items[j] >= p) f.tf += 1;
+=== ties search.zig Of equal scores the later document wins
+a.score == b.score and a.doc < b.doc);
+--->
+a.score == b.score and a.doc > b.doc);
+=== block-order search.zig A block before the target is used
+        if (t.block.last < target or (before
+--->
+        if ((before
+=== precedence query.zig AND binds no tighter than standing side by side
+        return .{ .role = .plain, .node = try p.group(items.items, .must) };
+--->
+        return .{ .role = .must, .node = try p.group(items.items, .must) };
+=== depth query.zig Nesting has no limit
+        if (depth > max_depth) return error.QueryTooDeep;
+--->
+        if (depth > max_query) return error.QueryTooDeep;
+=== same-length vectors.zig Vectors are not made equally long
+        y[x.len] = @floatCast(@sqrt(@max(0, most - sum)));
+--->
+        y[x.len] = 0;
+=== graph-score vectors.zig The graph's angle passes for the dot product
+                o.score = inner.dotF32(x, stored[4..]);
+--->
+=== too-long vectors.zig A vector longer than max_norm is taken
+        if (sum > most * (1 + 1e-6)) return error.VectorTooLong;
+--->
+=== stale-vector index.zig A replaced document keeps its old vector
+            try w.unpost(doc);
+            if (w.vectors) |*v| _ = try v.remove(w.txn, doc);
+--->
+            try w.unpost(doc);
+=== orphan-vector index.zig A deleted document leaves its vector
+        try w.unpost(doc);
+        if (w.vectors) |*v| _ = try v.remove(w.txn, doc);
+        try w.change
+--->
+        try w.unpost(doc);
+        try w.change
+=== rank-from hybrid.zig Ranks count from 0
+@floatFromInt(i + 1))),
+--->
+@floatFromInt(i))),
+=== stretch hybrid.zig Scores are divided but not moved
+(list[i].score - low) / span else 1;
+--->
+list[i].score / span else 1;
+=== tokens-top index.zig The count of words wraps
+= std.math.add(u64, w.stats.tokens[field], length) catch return error.Corrupt;
+--->
++%= length;
+=== df-top index.zig The count of a term's documents wraps
+            m.df = std.math.add(u32, m.df, @intCast(n)) catch return error.Corrupt;
+--->
+            m.df +%= @intCast(n);
+=== blocks-top index.zig The count of a term's blocks wraps
+            m.blocks = std.math.add(u32, m.blocks, 1) catch return error.Corrupt;
+--->
+            m.blocks +%= 1;
+=== overlap index.zig A block may begin before the last one ended
+        if (after) |x| if (b.first <= x) return error.Corrupt;
+--->
+        if (after) |x| if (b.last <= x) return error.Corrupt;
+=== overlap-by-one index.zig A block may begin where the last one ended
+        if (after) |x| if (b.first <= x) return error.Corrupt;
+--->
+        if (after) |x| if (b.first < x) return error.Corrupt;
+=== after-join index.zig Only a joined block is compared with the one before
+@min(left[0].doc, last), after);
+--->
+@min(left[0].doc, last), null);
+=== expansions search.zig Each prefix has the whole limit
+            e.s.expansions -= 1;
+--->
+=== matches search.zig Each match has the whole limit
+        s.matches -= @intCast(n);
+--->
+=== phrase-ends search.zig Places behind a phrase are not counted
+try s.spend(if (prefix) 1 + here.items.len else 1);
+--->
+try s.spend(1);
+=== batch-live main.zig A batch that was committed counts as open
+        b.writer.deinit();
+        b.live = false;
+    }
+--->
+        b.writer.deinit();
+    }
+=== controls main.zig Control characters from 80 to 9F are printed
+0x7F...0x9F,
+--->
+0x7F,

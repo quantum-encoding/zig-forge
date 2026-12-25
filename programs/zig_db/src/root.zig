@@ -15,6 +15,7 @@ pub const CompactOptions = @import("compact.zig").Options;
 pub const CompactResult = @import("compact.zig").Result;
 pub const Error = db.Error;
 pub const max_key = db.max_user_key;
+pub const ns_search = db.ns_search;
 pub const max_value = db.max_value;
 
 pub const Storage = storage.Storage;
