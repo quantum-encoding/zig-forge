@@ -1620,7 +1620,7 @@ pub const Parser = struct {
     }
 
     fn classElement(p: *Parser, c: *ast.Class) Error!?ast.ClassElement {
-        const start = p.tok.start;
+        var start = p.tok.start;
         var e: ast.ClassElement = .{ .kind = .method, .is_static = false };
         var is_async = false;
         var is_gen = false;
@@ -1635,6 +1635,8 @@ pub const Parser = struct {
             if (!endsElementName(n)) {
                 e.is_static = true;
                 try p.advance();
+                // `static` is not part of the method's source text.
+                start = p.tok.start;
                 name_tok = p.tok;
             }
         }

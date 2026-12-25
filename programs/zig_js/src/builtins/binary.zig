@@ -726,7 +726,7 @@ pub const view_methods = blk: {
 const Rmw = enum(u32) { add, @"and", exchange, @"or", sub, xor, load, store, compare_exchange };
 
 /// ValidateIntegerTypedArray, then the index.
-fn atomicTarget(rt: *Runtime, c: *const Call, waitable: bool) Error!struct { t: *obj.Typed, i: usize } {
+fn atomicTarget(rt: *Runtime, c: *const Call, waitable: bool, must_share: bool) Error!struct { t: *obj.Typed, i: usize } {
     const x = c.arg(0);
     if (x != .object or x.object.data != .typed_array) return rt.throwType("[object Object] is not an integer typed array.", .{});
     const t = x.object.data.typed_array;
@@ -736,6 +736,7 @@ fn atomicTarget(rt: *Runtime, c: *const Call, waitable: bool) Error!struct { t: 
     };
     if (!ok) return rt.throwType("[object Array] is not an integer typed array.", .{});
     const n = typed.length(t) orelse return detachedError(rt);
+    if (must_share and !t.buffer.data.array_buffer.shared) return rt.throwType("Atomics.wait requires a shared typed array", .{});
     const i = try rt.toIndex(c.arg(1));
     if (i >= n) return rt.throwRange("Invalid atomic access index", .{});
     return .{ .t = t, .i = @intCast(i) };
@@ -743,7 +744,7 @@ fn atomicTarget(rt: *Runtime, c: *const Call, waitable: bool) Error!struct { t: 
 
 fn atomic(rt: *Runtime, c: *const Call) Error!Value {
     const op: Rmw = @enumFromInt(c.native().magic);
-    const a = try atomicTarget(rt, c, false);
+    const a = try atomicTarget(rt, c, false, false);
     const k = a.t.kind;
     // The operand is converted to an integer first; that value is what `store` returns.
     var given: Value = .undefined;
@@ -788,15 +789,14 @@ fn isLockFree(rt: *Runtime, c: *const Call) Error!Value {
 
 /// This agent can never block: there is no other agent to wake it.
 fn wait(rt: *Runtime, c: *const Call) Error!Value {
-    const a = try atomicTarget(rt, c, true);
-    if (!a.t.buffer.data.array_buffer.shared) return rt.throwType("Atomics.wait requires a shared typed array", .{});
+    const a = try atomicTarget(rt, c, true, true);
     if (a.t.kind.isBig()) _ = try typed.toBigInt(rt, c.arg(2)) else _ = try rt.toInt32(c.arg(2));
     _ = try rt.toNumber(c.arg(3));
     return rt.throwType("Atomics.wait cannot be called in this context", .{});
 }
 
 fn notify(rt: *Runtime, c: *const Call) Error!Value {
-    _ = try atomicTarget(rt, c, true);
+    _ = try atomicTarget(rt, c, true, false);
     if (c.arg(2) != .undefined) _ = try rt.toInteger(c.arg(2));
     return .zero;
 }

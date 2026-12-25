@@ -1,0 +1,51 @@
+//! Containment and embedding tests: limits hold, and nothing leaks when they do.
+//! `Runtime.destroy` asserts that every byte was returned, so each test is a leak test too.
+const std = @import("std");
+const js = @import("root.zig");
+const t = std.testing;
+
+/// How the script ended: null when it completed.
+fn outcome(opts: js.Options, src: []const u8) !?js.Error {
+    const rt = try js.Runtime.create(t.allocator, opts);
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    _ = js.evalScript(rt, src) catch |e| return @as(?js.Error, e);
+    return null;
+}
+
+fn expectString(src: []const u8, want: []const u8) !void {
+    const rt = try js.Runtime.create(t.allocator, .{ .instruction_limit = 10_000_000 });
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    const v = js.evalScript(rt, src) catch return error.ScriptFailed;
+    const s = try js.string.toUtf8(t.allocator, try v.string.view(rt));
+    defer t.allocator.free(s);
+    try t.expectEqualStrings(want, s);
+}
+
+test "an endless loop ends with Terminated, and try/finally cannot catch it" {
+    try t.expectEqual(@as(?js.Error, error.Terminated), try outcome(.{ .instruction_limit = 100_000 }, "for(;;){}"));
+    try t.expectEqual(@as(?js.Error, error.Terminated), try outcome(.{ .instruction_limit = 100_000 }, "for(;;){ try { for(;;){} } catch (e) {} finally { continue } }"));
+}
+
+test "native loops are charged too" {
+    try t.expectEqual(@as(?js.Error, error.Terminated), try outcome(.{ .instruction_limit = 100_000 }, "Array.prototype.indexOf.call({length: 2**53 - 1}, 1)"));
+    try t.expectEqual(@as(?js.Error, error.Terminated), try outcome(.{ .instruction_limit = 1_000_000 }, "/(a*)*b/.test('a'.repeat(5000))"));
+}
+
+test "the memory limit stops a growing script" {
+    try t.expectEqual(@as(?js.Error, error.OutOfMemory), try outcome(.{ .memory_limit = 16 << 20 }, "var a = []; for (;;) a.push({ x: [1, 2, 3] })"));
+}
+
+test "runaway recursion is a RangeError scripts can catch" {
+    try expectString("function f() { return f() } try { f() } catch (e) { e.name }", "RangeError");
+    try expectString("var o = []; for (var i = 0; i < 1e5; i++) o = [o]; try { o.flat(Infinity); 'ok' } catch (e) { e.name }", "RangeError");
+    try expectString("try { eval('('.repeat(1e5)) } catch (e) { e.name }", "RangeError");
+}
+
+test "without host capabilities nothing leaks in" {
+    try expectString("Date.now() + ',' + new Date(0).getTimezoneOffset()", "0,0");
+    try expectString("[typeof require, typeof process, typeof fetch, typeof console].join()", "undefined,undefined,undefined,undefined");
+}

@@ -31,4 +31,5 @@ pub fn runScript(rt: *Runtime, code: *@import("bytecode.zig").Code) Error!Value 
 
 test {
     _ = @import("unicode.zig");
+    _ = @import("tests.zig");
 }
