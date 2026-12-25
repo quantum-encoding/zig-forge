@@ -25,6 +25,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(HERE, "zig-out", "bin")
@@ -33,15 +35,39 @@ ENV = dict(os.environ, LC_ALL="C", TZ="UTC", E2FSCK_CONFIG="/dev/null", MKE2FS_S
 # Verdicts that differ from e2fsck's on purpose, with the reason. See README.md.
 KNOWN = {}
 
+# The machine is shared, so no more than this many checks at once.
+WORKERS = 4
 
-def run(*args, **kw):
-    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=ENV, timeout=300, **kw)
+
+def run(*args, timeout=60):
+    return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          env=ENV, timeout=timeout)
+
+
+def e2fsck_check(image):
+    """(status, output, hung) of `e2fsck -fn`.
+
+    e2fsck 1.47.4 can deadlock under -n, after it fails to write to the image it opened
+    read-only. It is then asked again with -fy on a copy: having repaired something, or
+    failed to, means damaged (4).
+    """
+    try:
+        p = run("e2fsck", "-fn", image, timeout=5)
+        return p.returncode, p.stdout.decode(errors="replace"), False
+    except subprocess.TimeoutExpired:
+        copy = image + ".fy"
+        run("cp", "--sparse=always", image, copy)
+        try:
+            p = run("e2fsck", "-fy", copy, timeout=20)
+        finally:
+            os.truncate(copy, 0)
+        return (4 if p.returncode & 7 else p.returncode), p.stdout.decode(errors="replace"), True
 
 
 def verdicts(image):
-    e = run("e2fsck", "-fn", image)
+    status, text, _ = e2fsck_check(image)
     z = run(os.path.join(BIN, "zfsck"), "-n", image)
-    return e.returncode, z.returncode, e.stdout.decode(errors="replace"), z.stdout.decode(errors="replace")
+    return status, z.returncode, text, z.stdout.decode(errors="replace")
 
 
 def source_tree(path):
@@ -115,7 +141,7 @@ def debugfs_tree(image, src):
     out = {}
     for path, part in zip(paths, text.split("debugfs: stat ")[1:]):
         m = re.search(r"Inode: (\d+)\s+Type: (\S+(?: special)?)\s+Mode:\s+(\d+).*?User:\s+(\d+)\s+Group:\s+(\d+).*?"
-                      r"Size: (\d+).*?Links: (\d+).*? mtime: 0x([0-9a-f]+)", part, re.S)
+                      r"Size: (\d+).*?Links: (\d+).*?\smtime: 0x([0-9a-f]+)", part, re.S)
         if not m:
             sys.exit(f"cannot parse debugfs output for {path}: {part[:300]}")
         kind = {"regular": "-", "directory": "d", "symlink": "l", "FIFO": "p", "character special": "c",
@@ -138,62 +164,83 @@ def zfs_tree(image):
     return out, sums
 
 
+def matrix_one(work, src, name, opts):
+    image = make(work, name, opts, src)
+    e, z, _, ztext = verdicts(image)
+    problems = [] if e == z == 0 else [f"e2fsck={e} zfsck={z} {ztext.splitlines()[:1]}"]
+    mine, sums = zfs_tree(image)
+    if mine is None:
+        problems.append("zfsls: " + sums.strip())
+    else:
+        theirs = debugfs_tree(image, src)
+        if mine != theirs:
+            diff = [p for p in set(mine) | set(theirs) if mine.get(p) != theirs.get(p)]
+            problems.append(f"{len(diff)} entries differ, e.g. {diff[0]}: {mine.get(diff[0])} / {theirs.get(diff[0])}")
+        for p, s in sums.items():
+            with open(src + p, "rb") as f:
+                if hashlib.sha256(f.read()).hexdigest() != s:
+                    problems.append(f"contents differ: {p}")
+    os.truncate(image, 0)
+    return problems
+
+
 def matrix(work):
     src = os.path.join(work, "src")
     source_tree(src)
     bad = 0
-    for name, opts in MATRIX:
-        image = make(work, name, opts, src)
-        e, z, _, ztext = verdicts(image)
-        problems = [] if e == z == 0 else [f"e2fsck={e} zfsck={z} {ztext.splitlines()[:1]}"]
-        mine, sums = zfs_tree(image)
-        if mine is None:
-            problems.append("zfsls: " + sums.strip())
-        else:
-            theirs = debugfs_tree(image, src)
-            if mine != theirs:
-                diff = [p for p in set(mine) | set(theirs) if mine.get(p) != theirs.get(p)]
-                problems.append(f"{len(diff)} entries differ, e.g. {diff[0]}: {mine.get(diff[0])} / {theirs.get(diff[0])}")
-            for p, s in sums.items():
-                with open(src + p, "rb") as f:
-                    if hashlib.sha256(f.read()).hexdigest() != s:
-                        problems.append(f"contents differ: {p}")
-        print(f"{'ok  ' if not problems else 'FAIL'} {name}" + "".join("\n     " + p for p in problems))
-        bad += bool(problems)
-        os.truncate(image, 0)
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for (name, _), problems in zip(MATRIX, pool.map(lambda m: matrix_one(work, src, *m), MATRIX)):
+            print(f"{'ok  ' if not problems else 'FAIL'} {name}" + "".join("\n     " + p for p in problems), flush=True)
+            bad += bool(problems)
     print(f"matrix: {len(MATRIX) - bad}/{len(MATRIX)} feature sets agree")
     return bad == 0
 
 
+def corpus_one(work, tests, name):
+    image = os.path.join(work, f"corpus-{name}.img")
+    with gzip.open(os.path.join(tests, name, "image.gz")) as i, open(image, "wb") as o:
+        copy_sparse(i, o)
+    begin = time.monotonic()
+    status, text, hung = e2fsck_check(image)
+    middle = time.monotonic()
+    z = run(os.path.join(BIN, "zfsck"), "-n", image)
+    end = time.monotonic()
+    os.truncate(image, 0)
+    return status, z.returncode, text, z.stdout.decode(errors="replace"), hung, middle - begin, end - middle
+
+
 def corpus(work, source):
     tests = os.path.join(source, "tests")
-    total = agree = known = 0
-    for name in sorted(os.listdir(tests)):
-        gz = os.path.join(tests, name, "image.gz")
-        if not os.path.exists(gz) or name[0] not in "fj":
-            continue
-        image = os.path.join(work, "corpus.img")
-        with gzip.open(gz) as i, open(image, "wb") as o:
-            copy_sparse(i, o)
-        e, z, etext, ztext = verdicts(image)
-        total += 1
-        # e2fsck adds 8 (operational) or 32 to 4 in places; what is compared is clean,
-        # damaged, or not checkable.
-        if klass(e) == klass(z):
-            agree += 1
-        elif name in KNOWN:
-            known += 1
-            print(f"known {name}: e2fsck={e} zfsck={z}: {KNOWN[name]}")
-        else:
-            print(f"DIFF  {name}: e2fsck={e} zfsck={z}")
-            print("      e2fsck: " + " | ".join(etext.splitlines()[1:6])[:300])
-            print("      zfsck:  " + " | ".join(ztext.splitlines()[:4])[:300])
+    names = [n for n in sorted(os.listdir(tests)) if n[0] in "fj" and os.path.exists(os.path.join(tests, n, "image.gz"))]
+    agree = known = 0
+    slow, hangs = [], []
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for name, (e, z, etext, ztext, hung, et, zt) in zip(names, pool.map(lambda n: corpus_one(work, tests, n), names)):
+            if hung:
+                hangs.append(name)
+            elif max(et, zt) > 3:
+                slow.append(f"{name} (e2fsck {et:.0f}s, zfsck {zt:.0f}s)")
+            # 12 is errors left (4) by a run that gave up early (8): damaged.
+            if klass(e) == klass(z):
+                agree += 1
+            elif name in KNOWN:
+                known += 1
+                print(f"known {name}: e2fsck={e} zfsck={z}: {KNOWN[name]}")
+            else:
+                print(f"DIFF  {name}: e2fsck={e} zfsck={z}")
+                print("      e2fsck: " + " | ".join(etext.splitlines()[1:6])[:300])
+                print("      zfsck:  " + " | ".join(ztext.splitlines()[:4])[:300], flush=True)
+    if hangs:
+        print("e2fsck -fn hung, judged by -fy: " + ", ".join(hangs))
+    if slow:
+        print("slow: " + ", ".join(slow))
+    total = len(names)
     print(f"corpus: {agree}/{total} verdicts agree, {known} known differences, {total - agree - known} others")
     return total == agree + known
 
 
 def klass(status):
-    return "unusable" if status & 8 else "damaged" if status & 4 else "clean" if status == 0 else f"status {status}"
+    return "damaged" if status & 4 else "unusable" if status & 8 else "clean" if status == 0 else f"status {status}"
 
 
 def copy_sparse(i, o):
