@@ -26,6 +26,8 @@ pub const Coroutine = struct {
     suspend_pc: u32 = 0,
     /// async functions and modules: settled when the body completes.
     promise: ?*Object = null,
+    /// async generators: suspended at a yield, not an await.
+    yielded: bool = false,
     /// async generators: calls waiting their turn.
     queue: std.ArrayList(Request) = .empty,
 
