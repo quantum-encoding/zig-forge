@@ -45,9 +45,9 @@ passes; counts are exact.
 |---|---|---|
 | libaom v3.15.3 test vectors `av1-1-b8-*`, `av1-1-b10-*` (every vector in its list), per-frame `.md5` | 242 of 242 vectors, 611 of 611 frames | `tools/fetch_vectors.sh`, `tools/conformance.py`; 125 vectors (334 frames) in `zig build test` |
 | Argon conformance suite, profile 0, `md5_ref` of each stream's whole output, all layers | 889 of 889: core 764, core_special 55, not_annexb 15, not_annexb_special 55 | `tools/argon.py` |
-| streams from libaom, SVT-AV1 and rav1e with options the vectors lack, against dav1d 1.5.5 | 63 of 63 streams, 622 frames | `tools/cross_check.py`; 51 streams in `zig build test` |
+| streams from libaom, SVT-AV1 and rav1e with options the vectors lack, against dav1d 1.5.5 | 64 of 64 streams, 627 frames | `tools/cross_check.py`; 53 streams in `zig build test` |
 | headers against ffmpeg's `trace_headers` | 660 frame headers, 26,451 fields | `tools/check_headers.py` |
-| packets against ffprobe: IVF, WebM (known and unknown sizes), Matroska, MP4 (progressive, faststart, fragmented), OBU | 117 of 117 remuxed files, 1,377 packets | `tools/check_demux.py`; 6 files in `zig build test` |
+| packets against ffprobe: IVF, WebM (known and unknown sizes), Matroska, MP4 (progressive, faststart, fragmented), OBU | 117 of 117 remuxed files, 1,377 packets | `tools/check_demux.py`; 7 files in `zig build test` |
 | RGB against swscale (BT.601 limited range, nearest chroma) | largest difference 1 of 255, at 8 and 10 bits | by hand, one frame each |
 
 The 242 vectors by group: `b8-00-quantizer` 64, `b10-00-quantizer` 64, `b8-01-size` 100,

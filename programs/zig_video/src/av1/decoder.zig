@@ -47,7 +47,8 @@ pub const Options = struct {
     /// Frames with more luma samples than this are refused before anything is allocated for them.
     /// The default is the largest picture of the highest defined level (6.3).
     max_frame_samples: u64 = 35651584,
-    /// Index of the operating point to decode; out-of-range values select the last one.
+    /// Index of the operating point to decode; a stream without it is decoded at
+    /// point 0.
     operating_point: u5 = 0,
     /// Output every spatial layer instead of only the highest one in each temporal unit.
     all_layers: bool = false,
@@ -229,7 +230,8 @@ pub const Decoder = struct {
         if (s.color.bit_depth > 10) return error.Unsupported;
         if (self.seq == null) self.seq = try self.gpa.create(header.SequenceHeader);
         self.seq.?.* = s;
-        const op = @min(self.options.operating_point, s.operating_points_cnt - 1);
+        const wanted = self.options.operating_point;
+        const op = if (wanted < s.operating_points_cnt) wanted else 0;
         self.operating_point_idc = s.operating_points[op].idc;
     }
 

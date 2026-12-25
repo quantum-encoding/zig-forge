@@ -558,7 +558,6 @@ pub const TileDecoder = struct {
             .size = b.size,
             .y_mode = b.y_mode,
             .uv_mode = b.uv_mode,
-            .tx_size = b.tx_size,
             .segment_id = b.segment_id,
             .interp_filter = b.interp_filter,
             .palette_size = b.palette_size,

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Mutation tests: break one rule at a time and see which checks notice.
 
-usage: mutate.py ZIG WORKDIR [NAME_FILTER]        (from programs/zig_video)
+usage: mutate.py ZIG WORKDIR [NAME_FILTER [ARGON_DIR]]        (from programs/zig_video)
 
 Each mutant is built in a copy of the sources under WORKDIR (the tree itself is never touched) as
 a Debug `zvideo`, and run over the same files with the same expectations as `zig build test`:
 testdata/libaom (frame MD5s published by libaom), testdata/cross (dav1d's output) and
 testdata/containers (ffprobe's packet lists), smallest file first, up to the first one that turns
-red. A mutant that does not compile is an error of this
+red. With ARGON_DIR, a mutant those miss is tried on 40 streams of the Argon suite, which is too
+large to commit and has its own licence. A mutant that does not compile is an error of this
 list, not a caught mutant. Prints a table for MUTATIONS.md.
 """
 import glob, os, re, shutil, subprocess, sys
@@ -31,7 +32,7 @@ M = [
     ("intra-corner-filter", "av1/intra.zig", "and blk >= 24)", "and blk >= 32)"),
     ("intra-smooth-neighbour", "av1/tile.zig", "if (f.ss_y == 1 and b.mi_row & 1 == 1) r -= 1;", "if (f.ss_y == 1 and b.mi_row & 1 == 0) r -|= 0;"),
     ("intra-cfl-round", "av1/intra.zig", "(s + 32) >> 6;\n            d.*", "(s + 31) >> 6;\n            d.*"),
-    ("intra-recursive-round", "av1/intra.zig", "-((-s + 8) >> 4)", "((s + 8) >> 4)"),
+    ("intra-recursive-round", "av1/intra.zig", "else (s + 8) >> 4;", "else (s + 7) >> 4;"),
     ("above-right", "av1/tile.zig", "x == 0 or x - 1 < w;", "x == 0 or x - 1 <= w;"),
     ("palette-cache", "av1/tile.zig", "if (b.mi_row % 16 != 0 and b.avail_u)", "if (b.avail_u)"),
     ("palette-context", "av1/tile.zig", "scores[map[at - 65]] += 1;", "scores[map[at - 65]] += 2;"),
@@ -43,7 +44,8 @@ M = [
     ("dequant-shift", "av1/tile.zig", "3, 9, 10, 17, 18 => 1,", "3, 9, 10 => 1,"),
     ("dequant-clamp", "av1/tile.zig", "const dq_max = (@as(i32, 1) << (7", "const dq_max = (@as(i32, 1) << (6"),
     ("coef-golomb", "av1/tile.zig", "level = (x + 14) & 0xfffff;", "level = (x + 13) & 0xfffff;"),
-    ("coef-culmulative-level", "av1/tile.zig", "@memset(above, @intCast(@min(63, cul_level)));", "@memset(above, @intCast(@min(3, cul_level)));"),
+    ("coef-dc-category", "av1/tile.zig", "if (pos == 0) dc_category = if (negative) 1 else 2;", "if (pos == 0 and level < 15) dc_category = if (negative) 1 else 2;"),
+    ("coef-cumulative-level", "av1/tile.zig", "@memset(above, @intCast(@min(63, cul_level)));", "@memset(above, @intCast(@min(3, cul_level)));"),
     ("segment-id-context", "av1/tile.zig", "or prev_u == prev_l) 1 else 0;", ") 1 else 0;"),
     ("delta-q-clamp", "av1/tile.zig", "std.math.clamp(q, 1, 255)", "std.math.clamp(q, 0, 255)"),
     ("delta-lf", "av1/tile.zig", "self.delta_lf[i] = @intCast(std.math.clamp(v, -63, 63));", "self.delta_lf[i] = @intCast(std.math.clamp(v, 0, 63));"),
@@ -67,23 +69,23 @@ M = [
     ("small-block-filter", "av1/inter.zig", "if (len > 4) return filter;", "if (len > 2) return filter;"),
     ("deblock-chroma-size", "av1/deblock.zig", "if (plane > 0) .chroma else", ""),
     ("deblock-flat2", "av1/deblock.zig", "if (flat2) return wide(data, pos, step, 6, 1, 4);", "if (flat2) return wide(data, pos, step, 3, 0, 3);"),
-    ("deblock-previous-level", "av1/deblock.zig", "if (lvl == 0) lvl = filterLevel(f, prev, plane, pass);", ""),
-    ("cdef-variance", "av1/cdef.zig", "pri = (y_pri * (4 + strength) + 8) >> 4;", "pri = y_pri;"),
-    ("cdef-edge", "av1/cdef.zig", "const right: usize = if (x0 + w >= full_w) 0 else pad;", "const right: usize = pad;"),
+    ("deblock-previous-level", "av1/deblock.zig", "if (lvl == 0) lvl = filterLevel(f, prev, plane, pass);", "if (lvl == 0) lvl = 0 & filterLevel(f, prev, plane, pass);"),
+    ("cdef-variance", "av1/cdef.zig", "pri = (y_pri * (4 + strength) + 8) >> 4;", "pri = y_pri + 0 * strength;"),
+    ("cdef-edge", "av1/cdef.zig", "const right: usize = if (x0 + w >= full_w) 0 else pad;", "const right: usize = if (x0 + w >= full_w + 8) 0 else pad;"),
     ("cdef-uv-damping", "av1/cdef.zig", "uv_pri, uv_sec, damping - 1, uv_dir", "uv_pri, uv_sec, damping, uv_dir"),
     ("superres-edge", "av1/restore.zig", "@intCast(decoded_w - 1);", "down - 1;"),
     ("restore-stripe-rows", "av1/restore.zig", "sy = @max(start - 2, sy);", "sy = @max(start - 3, sy);"),
     ("restore-deblocked-rows", "av1/restore.zig", "sy = @min(end + 1, sy);\n            from = deblocked;", "sy = @min(end + 1, sy);"),
-    ("restore-wiener-clip", "av1/restore.zig", "std.math.clamp(s >> 3, -offset, limit - offset);", "(s >> 3) + 1;"),
+    ("restore-wiener-clip", "av1/restore.zig", "std.math.clamp(s >> 3, -offset, limit - offset);", "std.math.clamp(s >> 3, -offset, @divTrunc(limit, 4));"),
     ("restore-box-weight", "av1/restore.zig", "if (y & 1 == 1) {\n                    bits = 4;", "if (y & 1 == 1) {\n                    bits = 5;"),
     ("grain-overlap", "av1/grain.zig", "if (sx == 1) .{ 23, 22 }", "if (sx == 1) .{ 22, 23 }"),
     ("grain-random", "av1/grain.zig", "(num * 173 + 105) & 255", "(num * 173 + 106) & 255"),
     ("grain-chroma-luma", "av1/grain.zig", "luma[@min(lx + 1, luma.len - 1)] + 1) >> 1", "luma[@min(lx + 1, luma.len - 1)]) >> 1"),
-    ("grain-in-reference", "av1/grain.zig", "@memcpy(out, in);\n        return;", "@memset(out, in[0]);\n        return;"),
+    ("grain-absent-plane", "av1/grain.zig", "@memcpy(out, in);\n        return;", "@memset(out, in[0]);\n        return;"),
     ("output-highest-layer", "av1/decoder.zig", "if (!self.options.all_layers and items.len", "if (self.options.all_layers and items.len"),
     ("segment-map-kept", "av1/decoder.zig", "if (h.seg.enabled and !h.seg.update_map) {", "if (false) {"),
-    ("webm-cluster-time", "container/webm.zig", "std.math.add(i64, base, relative)", "std.math.add(i64, 0, relative)"),
-    ("mp4-composition-offset", "container/mp4.zig", "self.stsc.get(self.stsc_index + 1, 0) <= self.chunk + 1", "self.stsc.get(self.stsc_index + 1, 0) <= self.chunk"),
+    ("webm-cluster-time", "container/webm.zig", "std.math.add(i64, base, relative)", "std.math.add(i64, base, 0 * @as(i64, relative))"),
+    ("mp4-sample-to-chunk", "container/mp4.zig", "self.stsc.get(self.stsc_index + 1, 0) <= self.chunk + 1", "self.stsc.get(self.stsc_index + 1, 0) <= self.chunk"),
     ("mp4-run-offset", "container/mp4.zig", "self.base_offset = self.moof_offset;", "self.base_offset = 0;"),
 ]
 
@@ -96,19 +98,32 @@ def checks():
         out.append(("cross", f, open(f + ".md5").read().strip()))
     for f in sorted(glob.glob("testdata/containers/*.packets")):
         out.append(("containers", f[:-8], [l.strip() for l in open(f)]))
-    return sorted(out, key=lambda c: (c[0] != "containers", os.path.getsize(c[1])))
+        # They all hold this stream; a wrong offset shows only in the payload.
+        out.append(("payload", f[:-8], open("testdata/cross/screen-128.ivf.md5").read().strip()))
+    return sorted(out, key=lambda c: (c[0] not in ("containers", "payload"), os.path.getsize(c[1])))
+
+
+# dav1d 1.5.5 --oppoint 2 --alllayers 0; the test suite has all eight combinations.
+OPERATING_POINT = ("oppoint", "testdata/libaom/av1-1-b8-22-svc-L2T2-2.ivf", "8443d3cacdcee6b7ee3d699013845525")
+
+
+def argon_checks(root):
+    """The 39 smallest streams of profile0_core, and one that wraps a DC coefficient to zero."""
+    files = sorted(glob.glob(os.path.join(root, "profile0_core/streams/*.obu")), key=os.path.getsize)[:39]
+    files.append(os.path.join(root, "profile0_core/streams/test10289_9893.obu"))
+    return [("argon", f, open(f.replace("/streams/", "/md5_ref/")[:-4] + ".md5").read().split()[0]) for f in files]
 
 
 def passes(exe, check):
     kind, path, want = check
-    cmd = [exe, "packets" if kind == "containers" else "md5", path] + ([] if kind == "containers" else ["--threads", "1"])
+    cmd = [exe, "packets" if kind == "containers" else "md5", path] + ([] if kind == "containers" else ["--threads", "1"]) + (["--oppoint", "2"] if kind == "oppoint" else ["--all-layers"] if kind == "argon" else [])
     try:
         lines = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.splitlines()
     except subprocess.TimeoutExpired:
         return False
     if kind == "libaom":
         return [l.split()[0] for l in lines if not l.endswith("total")] == want
-    if kind == "cross":
+    if kind in ("cross", "payload", "oppoint", "argon"):
         return bool(lines) and lines[-1].split()[0] == want
     return [f"{l.split()[0]},{l.split()[2]}" for l in lines] == want
 
@@ -117,8 +132,9 @@ def main():
     zig, work = sys.argv[1], os.path.abspath(sys.argv[2])
     pat = sys.argv[3] if len(sys.argv) > 3 else ""
     todo = [("none", None, "", "")] + [m for m in M if re.search(pat, m[0])]
-    all_checks = checks()
-    survived = 0
+    all_checks = checks() + [OPERATING_POINT]
+    argon = argon_checks(sys.argv[4]) if len(sys.argv) > 4 else []
+    survived = broken = 0
     print("| mutation | file | result | first red check |\n|---|---|---|---|", flush=True)
     for name, file, old, new in todo:
         tree = os.path.join(work, "tree")
@@ -135,7 +151,9 @@ def main():
         b = subprocess.run([zig, "build", "-j2", "--cache-dir", os.path.join(work, "cache"), "--prefix", os.path.join(work, "out")],
                            cwd=tree, capture_output=True, text=True)
         if b.returncode:
-            sys.exit(f"{name} does not compile:\n{b.stderr[:1500]}")
+            print(f"| `{name}` | `src/{file}` | does not compile | |", flush=True)
+            broken += 1
+            continue
         exe = os.path.join(work, "out", "bin", "zvideo")
         red = []
         with ThreadPoolExecutor(2) as ex:
@@ -144,15 +162,17 @@ def main():
                 red = [c for c, ok in zip(part, ex.map(lambda c: passes(exe, c), part)) if not ok]
                 if red:
                     break
+            if file and not red:
+                red = [c for c, ok in zip(argon, ex.map(lambda c: passes(exe, c), argon)) if not ok]
         if name == "none":
             if red:
                 sys.exit(f"the unmutated tree fails: {red[0][1]}")
             print(f"| none | | green | all {len(all_checks)} pass |", flush=True)
             continue
         survived += not red
-        print(f"| `{name}` | `src/{file}` | {'red' if red else '**SURVIVED**'} | {os.path.basename(red[0][1]) if red else ''} |", flush=True)
-    print(f"\n{len(todo) - 1} mutations, {survived} survived")
-    sys.exit(survived > 0)
+        print(f"| `{name}` | `src/{file}` | {'red' if red else '**SURVIVED**'} | {('Argon ' if red[0][0] == 'argon' else '') + os.path.basename(red[0][1]) if red else ''} |", flush=True)
+    print(f"\n{len(todo) - 1} mutations, {survived} survived, {broken} did not compile")
+    sys.exit(survived + broken > 0)
 
 
 if __name__ == "__main__":

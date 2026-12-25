@@ -32,7 +32,6 @@ pub const ModeInfo = struct {
     size: u8 = 0,
     y_mode: u8 = 0,
     uv_mode: u8 = 0,
-    tx_size: u8 = 0,
     segment_id: u8 = 0,
     interp_filter: [2]u8 = @splat(0),
     palette_size: [2]u8 = @splat(0),
@@ -148,11 +147,6 @@ pub const LrUnit = struct {
     wiener: [2][3]i8 = @splat(@splat(0)),
     sgr_set: u4 = 0,
     sgr_xqd: [2]i8 = @splat(0),
-};
-
-pub const Dequant = struct {
-    /// [plane][0 = DC, 1 = AC]
-    q: [3][2]u32,
 };
 
 /// State shared by all tiles of the frame being decoded. Tiles write only the positions they

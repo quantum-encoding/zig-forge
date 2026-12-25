@@ -102,7 +102,33 @@ test "streams from three encoders match dav1d's output" {
         }
         try testing.expectEqualStrings((try corpus.expected(i))[0..32], &std.fmt.bytesToHex(h.finalResult(), .lower));
     }
-    try testing.expectEqual(51, corpus.data.items.len);
+    try testing.expectEqual(53, corpus.data.items.len);
+}
+
+test "operating points and spatial layers of a scalable stream match dav1d" {
+    var corpus = try Corpus.load("libaom");
+    defer corpus.arena.deinit();
+    const data = for (corpus.data.items, corpus.names.items) |d, n| {
+        if (std.mem.endsWith(u8, n, "svc-L2T2-2.ivf")) break d;
+    } else return error.MissingVector;
+    // dav1d 1.5.5: --oppoint N --alllayers 0, then --alllayers 1; MD5 of its raw output.
+    const want = [4][2]*const [32]u8{
+        .{ "4d86bc8f55bae0ac0e688fb7fa2fe741", "19a96386a3a061f64d52fea9f3906258" },
+        .{ "30f5b24f8aa7a8be78a9366ddb2b18d3", "6f583ab02505c0fb03271c631c0a1fe1" },
+        .{ "8443d3cacdcee6b7ee3d699013845525", "8443d3cacdcee6b7ee3d699013845525" },
+        .{ "c1b34078caaef0689157151890f5a656", "c1b34078caaef0689157151890f5a656" },
+    };
+    for (want, 0..) |row, op| for (row, [_]bool{ false, true }) |md5, all| {
+        var demux = try zv.container.Demuxer.init(data);
+        var dec = zv.Decoder.init(testing.allocator, .{ .operating_point = @intCast(op), .all_layers = all });
+        defer dec.deinit();
+        var h = std.crypto.hash.Md5.init(.{});
+        while (try demux.next()) |p| {
+            try dec.decode(p.data);
+            while (try dec.next()) |pic| hashPlanes(&h, pic, false);
+        }
+        try testing.expectEqualStrings(md5, &std.fmt.bytesToHex(h.finalResult(), .lower));
+    };
 }
 
 test "damaged streams: errors, never a crash or a leak" {
@@ -174,7 +200,7 @@ test "containers written by ffmpeg give ffprobe's packets" {
         const digest = h.finalResult();
         if (original) |o| try testing.expectEqualSlices(u8, &o, &digest) else original = digest;
     }
-    try testing.expectEqual(6, corpus.data.items.len);
+    try testing.expectEqual(7, corpus.data.items.len);
 }
 
 test "damaged containers: errors, never a crash" {
