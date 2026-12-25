@@ -53,20 +53,35 @@ The power-cut tests in `zig build test` cut a simulated disk.
 
 `tools/zpkg-test.py` in zigix-os boots Zigix under QEMU and does it all there: install over HTTP, a new kernel and
 base system on trial, `confirm`, `rollback`, three starts nobody confirms and the fall back, and SIGKILL to QEMU in
-the middle of upgrades, spread over the download and what comes after it. Run on 25 Dec 2026; x86_64 with KVM,
-aarch64 emulated:
+the middle of upgrades, spread over the download and what comes after it. An update that is left alone has to
+restart the machine by itself, and a confirmed one must not. Then the disk is damaged in one way after another, as
+listed below. Run on 25 Dec 2026; x86_64 with KVM, aarch64 emulated:
 
 | zigix-os | x86_64 | aarch64 |
 |---|---|---|
+| `2d54344`, with zpkg `c0abc977`: everything, 2 cuts | 60 of 60 | 60 of 60 |
 | `abf84f8`: 4 cuts, one right after the commit, one start from a damaged disk | 43 of 43 | 43 of 43 |
 | `7efbfd2`: many cuts | 72 of 72, 24 cuts: 23 times the old system, once the new | 47 of 47, 10 cuts: 6 old, 4 new |
+
+The rows below the first are of earlier versions of zpkg and of the test.
+
+| Damage | What has to happen |
+|---|---|
+| The filesystem is marked as damaged | The loader writes nothing and starts the confirmed system |
+| A state file has the blocks of another file | That file is untouched, the attempt is counted in the other state file |
+| A state file is gone | The attempts are counted, then the confirmed system starts |
+| An update's kernel cannot be started | The confirmed system starts at once |
+| The loader hangs in a trial | The firmware restarts the machine within ten minutes, and the attempt was counted |
+| The confirmed kernel is damaged | The system before it starts, and the state says so |
+| Neither kernel can be started | The EFI partition's kernel starts |
+| The newest state has an unknown version | The one before it counts, for the loader and for `zpkg` |
 
 After each cut the machine started the old system or the new one, whole, and `zpkg verify` found every file as signed.
 
 **After some cuts Zigix mounted the disk read-only**: 2 of 43 on x86_64 and 2 of 14 on aarch64, counting every run on
-those kernels and leaving out the damage done on purpose. Blocks of a file that was being written were marked free (ledger DDB0B037). The system runs and is the
-old or the new one, but nothing can be installed or confirmed until `e2fsck` has run from another system. After that,
-everything was as before.
+those kernels up to `abf84f8` and leaving out the damage done on purpose. Blocks of a file that was being written
+were marked free (ledger DDB0B037). The system runs and is the old or the new one, but nothing can be installed or
+confirmed until `e2fsck` has run from another system. After that, everything was as before.
 
 `tests/vectors/SOURCES.md` has each vector's origin and SHA-256, [MUTATIONS.md](MUTATIONS.md) what turns red when a
 check is removed.
