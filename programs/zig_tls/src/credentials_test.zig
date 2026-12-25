@@ -49,6 +49,102 @@ test "chain and key must belong together" {
     try std.testing.expectEqual(2, both.chain.len);
 }
 
+test "bounds on PEM, chains and signatures" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const C = tls.credentials;
+    // Too long by spaces alone.
+    const long = try a.alloc(u8, C.max_bundle_len + 1);
+    @memset(long, ' ');
+    @memcpy(long[0..keys.p256_cert.len], keys.p256_cert);
+    var fits = try tls.Credential.fromPem(gpa, long[0..C.max_pem_len], keys.p256_pkcs8);
+    fits.deinit(gpa);
+    try expectError(error.BadCertificatePem, tls.Credential.fromPem(gpa, long[0 .. C.max_pem_len + 1], keys.p256_pkcs8));
+    _ = try C.PemIterator.init(long[0..C.max_bundle_len]);
+    try expectError(error.BadCertificatePem, C.PemIterator.init(long));
+    @memset(long, ' ');
+    @memcpy(long[0..keys.p256_pkcs8.len], keys.p256_pkcs8);
+    _ = try C.keyFromPem(gpa, long[0..C.max_pem_len]);
+    try expectError(error.BadKeyPem, C.keyFromPem(gpa, long[0 .. C.max_pem_len + 1]));
+
+    var many: std.ArrayListUnmanaged(u8) = .empty;
+    for (0..C.max_chain_len) |_| try many.appendSlice(a, keys.p256_cert);
+    var c = try tls.Credential.fromPem(gpa, many.items, keys.p256_pkcs8);
+    c.deinit(gpa);
+    try many.appendSlice(a, keys.p256_cert);
+    try expectError(error.ChainTooLong, tls.Credential.fromPem(gpa, many.items, keys.p256_pkcs8));
+
+    for ([_][]const u8{
+        "-----BEGIN PRIVATE\nKEY-----\n-----END PRIVATE\nKEY-----" ++ keys.ed25519,
+        "-----BEGIN " ++ @as([65]u8, @splat('x')) ++ "-----\n-----END " ++ @as([65]u8, @splat('x')) ++ "-----" ++ keys.ed25519,
+    }) |pem| try expectError(error.BadKeyPem, C.keyFromPem(gpa, pem));
+    // No content; base64 that is not in fours.
+    for ([_][]const u8{ "", "MC4CA\n" }) |body| {
+        const block: C.PemBlock = .{ .label = "X", .body = body };
+        try expectError(error.BadPem, block.decode(gpa));
+    }
+
+    const Signer = struct {
+        fn sign(ctx: *anyopaque, _: []const u8, _: *[C.max_signature_len]u8) error{SigningFailed}!usize {
+            return @as(*const usize, @ptrCast(@alignCast(ctx))).*;
+        }
+    };
+    var out: [C.max_signature_len]u8 = undefined;
+    for ([_]struct { usize, bool }{ .{ 0, false }, .{ 1, true }, .{ C.max_signature_len, true }, .{ C.max_signature_len + 1, false } }) |case| {
+        var n = case[0];
+        const k: tls.PrivateKey = .{ .external = .{ .ctx = @ptrCast(&n), .scheme = .ed25519, .signFn = Signer.sign } };
+        if (case[1]) try std.testing.expectEqual(n, (try k.sign("", @splat(0), &out)).len) else try expectError(error.SigningFailed, k.sign("", @splat(0), &out));
+    }
+}
+
+/// One DER element with a short length.
+fn tlv(comptime tag: u8, comptime parts: []const []const u8) []const u8 {
+    const whole = comptime whole: {
+        var body: []const u8 = "";
+        for (parts) |p| body = body ++ p;
+        break :whole [_]u8{ tag, body.len } ++ body;
+    };
+    return whole;
+}
+
+test "keys with one thing wrong" {
+    const C = tls.credentials;
+    const v0 = "\x02\x01\x00";
+    const v1 = "\x02\x01\x01";
+    const v2 = "\x02\x01\x02";
+    const nothing = "\x05\x00";
+    const ed = "\x06\x03\x2b\x65\x70";
+    const ec = "\x06\x07\x2a\x86\x48\xce\x3d\x02\x01";
+    const p256 = "\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07";
+    const p384 = "\x06\x05\x2b\x81\x04\x00\x22";
+    const seed = comptime tlv(4, &.{tlv(4, &.{&@as([32]u8, @splat(1))})});
+    const scalar = comptime tlv(4, &.{&@as([32]u8, @splat(1))});
+    const sec1 = comptime tlv(0x30, &.{ v1, scalar });
+    const inner = comptime tlv(4, &.{sec1});
+    // As they should be (RFC 8410 section 7, RFC 5915 section 3).
+    _ = try C.keyFromPkcs8(tlv(0x30, &.{ v0, tlv(0x30, &.{ed}), seed }));
+    _ = try C.keyFromPkcs8(tlv(0x30, &.{ v0, tlv(0x30, &.{ ec, p256 }), inner }));
+    _ = try C.keyFromSec1(tlv(0x30, &.{ v1, scalar, tlv(0xa0, &.{p256}) }), false);
+    _ = try C.keyFromSec1(sec1, true);
+    for (comptime [_][]const u8{
+        tlv(0x30, &.{ v2, tlv(0x30, &.{ed}), seed }),
+        tlv(0x30, &.{ v0, tlv(0x30, &.{ ed, nothing }), seed }),
+        tlv(0x30, &.{ v0, tlv(0x30, &.{ ec, p256, nothing }), inner }),
+        tlv(0x30, &.{ v0, tlv(0x30, &.{ed}), seed }) ++ nothing,
+    }) |der| try expectError(error.BadKey, C.keyFromPkcs8(der));
+    try expectError(error.UnsupportedKey, C.keyFromPkcs8(tlv(0x30, &.{ v0, tlv(0x30, &.{ ec, p384 }), inner })));
+    for (comptime [_][]const u8{
+        sec1 ++ nothing,
+        tlv(0x30, &.{ v2, scalar }),
+        tlv(0x30, &.{ v1, tlv(4, &.{&@as([31]u8, @splat(1))}) }),
+        tlv(0x30, &.{ v1, tlv(4, &.{&@as([33]u8, @splat(1))}) }),
+        tlv(0x30, &.{ v1, tlv(4, &.{&@as([32]u8, @splat(0))}) }), // zero
+        tlv(0x30, &.{ v1, tlv(4, &.{&@as([32]u8, @splat(0xff))}) }), // above the order
+    }) |der| try expectError(error.BadKey, C.keyFromSec1(der, true));
+    try expectError(error.BadKey, C.keyFromSec1(sec1, false)); // no curve named
+}
+
 test "names come from the certificate" {
     var c = try tls.Credential.fromPem(gpa, keys.p256_cert, keys.p256_pkcs8);
     defer c.deinit(gpa);

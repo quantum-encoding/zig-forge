@@ -1,0 +1,31 @@
+# Cases of x509-limbo that `trust` judges otherwise on purpose; read by tools/limbo.zig.
+bettertls::pathbuilding::tc6*	36 certificates; at most 10 are looked at
+rfc5280::ca-as-leaf	keyUsage without digitalSignature cannot sign CertificateVerify
+pathlen::validation-ignores-pathlen-in-leaf	keyUsage without digitalSignature cannot sign CertificateVerify
+rfc5280::nc::permitted-dn-match	constraints on directory names are not compared, so refused
+rfc5280::nc::nc-forbids-same-chain-ica	two roots of one name: std's bundle keeps the first
+rfc9881::ml-dsa-44	no ML-DSA
+rfc9881::ml-dsa-65	no ML-DSA
+rfc9881::ml-dsa-87	no ML-DSA
+rfc5280::nc::permitted-dns-match-noncritical	enforced all the same, as the CA/Browser Forum allows
+rfc5280::nc::invalid-dnsname-leading-period	read as OpenSSL does: subdomains only
+webpki::cn::*	the common name is not looked at
+webpki::eku::ee-anyeku	anyExtendedKeyUsage includes serverAuth
+webpki::eku::ee-critical-eku	a rule for CAs
+webpki::eku::ee-without-eku	no extKeyUsage means any purpose (RFC 5280)
+webpki::eku::root-has-eku	a rule for CAs
+webpki::aki::*	key identifiers are hints; the signature decides
+rfc5280::aki::*	key identifiers are hints; the signature decides
+rfc5280::ski::*	key identifiers are hints; the signature decides
+rfc5280::serial::*	a rule for CAs; the serial number is not used
+rfc5280::san::underscore-dns	compared as bytes
+rfc5280::san::noncritical-with-empty-subject	the name is checked either way
+rfc5280::pc::ica-noncritical-pc	policies are not processed
+rfc5280::root-non-critical-basic-constraints	enforced either way
+rfc5280::leaf-ku-keycertsign	a rule for CAs
+rfc5280::ca-empty-subject	names are compared as bytes, empty ones too
+webpki::ee-basicconstraints-ca	a rule for CAs
+webpki::forbidden-rsa-key-not-divisible-by-8-in-leaf	2048 bits and more will do
+webpki::malformed-aia	authorityInfoAccess is not read
+webpki::san::public-suffix-*	no list of public suffixes
+webpki::san::san-critical-with-nonempty-subject	a rule for CAs

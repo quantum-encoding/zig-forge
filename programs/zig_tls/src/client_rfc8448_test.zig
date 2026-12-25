@@ -22,6 +22,11 @@ fn substitute(c: *tls.ClientConnection, hello: []const u8, group: tls.NamedGroup
     c.outputSent(c.pendingOutput().len);
 }
 
+fn isPinned(ctx: ?*anyopaque, chain: []const []const u8, _: []const u8, _: i64) tls.trust.Error!void {
+    const pinned: *const []const u8 = @ptrCast(@alignCast(ctx.?));
+    if (chain.len != 1 or !std.mem.eql(u8, chain[0], pinned.*)) return error.UnknownCa;
+}
+
 fn replay(section: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -30,17 +35,14 @@ fn replay(section: []const u8) !void {
     const compat = std.mem.eql(u8, section, "7");
     const certificate = try vectors.get(a, section, "{server} construct a Certificate handshake", "Certificate");
 
-    var roots: tls.trust.Bundle = .empty;
-    defer roots.deinit(gpa);
-    const now = 1_550_000_000; // February 2019, inside the certificate's ten years
-    try roots.bytes.appendSlice(gpa, certificate[11 .. certificate.len - 2]);
-    try roots.parseCert(gpa, 0, now);
+    var pinned: []const u8 = certificate[11 .. certificate.len - 2];
     var prng: tc.Prng = .init(1);
     const config: tls.ClientConfig = .{
         .entropy = prng.entropy(),
-        .server_name = "rsa", // what the certificate says; the RFC's client did not mind
-        .trust = .{ .roots = &roots },
-        .now = now,
+        .server_name = "server", // as in the RFC's ClientHello
+        // The certificate has no subjectAltName and 1024 bits, which no root would do for.
+        .trust = .{ .custom = .{ .ctx = @ptrCast(&pinned), .verifyFn = isPinned } },
+        .now = 1_550_000_000, // February 2019
         .groups = &.{ .x25519, .secp256r1 },
         .min_rsa_bits = 1024,
     };

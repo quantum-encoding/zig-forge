@@ -171,6 +171,7 @@ pub const ClientHello = struct {
     /// The whole message, header included.
     raw: []const u8,
     random: *const [32]u8,
+    legacy_version: u16,
     session_id: []const u8,
     cipher_suites: U16List,
     compression_methods: []const u8,
@@ -210,9 +211,9 @@ pub const ClientHello = struct {
     pub fn parse(msg: []const u8) error{ DecodeError, IllegalParameter }!ClientHello {
         var r = Reader.init(msg);
         _ = try r.take(4);
-        _ = try r.int(u16); // legacy_version: ignored, supported_versions decides
         var ch: ClientHello = .{
             .raw = msg,
+            .legacy_version = try r.int(u16),
             .random = (try r.take(32))[0..32],
             .session_id = try r.vector(u8),
             .cipher_suites = .{ .bytes = try r.vector(u16) },

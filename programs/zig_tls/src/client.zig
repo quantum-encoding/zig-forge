@@ -258,11 +258,11 @@ pub const ClientHandshake = struct {
         try w.vector(u8, &.{0});
 
         const extensions = try w.open(u16);
-        if (!isIpLiteral(cfg.server_name)) {
+        if (trust.Address.parse(cfg.server_name) == null) {
             const e = try openExtension(w, m.ext.server_name);
             const list = try w.open(u16);
             try w.int(u8, 0);
-            try w.vector(u16, cfg.server_name);
+            try w.vector(u16, trust.withoutRootDot(cfg.server_name));
             try w.close(u16, list);
             try w.close(u16, e);
         }
@@ -466,7 +466,7 @@ pub const ClientHandshake = struct {
         const quic = hs.options.transport == .quic;
         while (try it.next()) |e| switch (e.type) {
             m.ext.server_name => {
-                if (isIpLiteral(hs.config.server_name)) return error.UnsupportedExtension;
+                if (trust.Address.parse(hs.config.server_name) != null) return error.UnsupportedExtension;
                 if (e.data.len != 0) return error.DecodeError;
             },
             // Allowed here for information (RFC 8446 section 4.2.7); must still be well formed.
@@ -631,11 +631,6 @@ fn checkTicket(body: []const u8) Error!void {
     var it: m.ExtensionIterator = .{ .r = .init(try r.vector(u16)) };
     try r.finish();
     while (try it.next()) |_| {}
-}
-
-fn isIpLiteral(name: []const u8) bool {
-    if (std.mem.indexOfScalar(u8, name, ':') != null) return true;
-    return if (std.Io.net.Ip4Address.parse(name, 0)) |_| true else |_| false;
 }
 
 fn validName(name: []const u8) bool {

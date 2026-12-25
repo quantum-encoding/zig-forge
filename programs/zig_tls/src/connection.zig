@@ -62,6 +62,8 @@ fn ConnectionFor(comptime role: hsk.Side) type {
 
         out: std.ArrayListUnmanaged(u8) = .empty,
         out_sent: usize = 0,
+        /// Output up to and including the last KeyUpdate that has not gone out yet.
+        key_update_left: usize = 0,
 
         reader: ?Protector = null,
         writer: ?Protector = null,
@@ -150,10 +152,13 @@ fn ConnectionFor(comptime role: hsk.Side) type {
         pub fn outputSent(c: *Self, n: usize) void {
             c.out_sent += n;
             std.debug.assert(c.out_sent <= c.out.items.len);
+            if (c.key_update_left != 0) {
+                c.key_update_left -|= n;
+                if (c.key_update_left == 0) c.hs.keyUpdateSent();
+            }
             if (c.out_sent == c.out.items.len) {
                 c.out.clearRetainingCapacity();
                 c.out_sent = 0;
-                c.hs.keyUpdateSent();
             }
         }
 
@@ -319,6 +324,7 @@ fn ConnectionFor(comptime role: hsk.Side) type {
         }
 
         fn onAlert(c: *Self, data: []const u8) Error!void {
+            if (data.len == 0) return error.UnexpectedMessage;
             if (data.len != 2) return error.DecodeError;
             const description: m.AlertDescription = @fromBackingInt(@intCast(data[1]));
             // RFC 8446 section 6: the level is ignored; everything but these two is fatal.
@@ -340,8 +346,11 @@ fn ConnectionFor(comptime role: hsk.Side) type {
         fn pump(c: *Self) Error!void {
             while (c.hs.nextEvent()) |ev| switch (ev) {
                 .write => |w| {
-                    // The same appendix: a client's just before its second flight, which is either
-                    // the second ClientHello or its Finished.
+                    // RFC 8446 section 6.1: nothing follows our close_notify, not even the answer
+                    // to a KeyUpdate.
+                    if (c.closed) continue;
+                    // RFC 8446 appendix D.4: a client's just before its second flight, which is
+                    // either the second ClientHello or its Finished.
                     if (is_client and (w.level == .handshake or c.hs.retried)) try c.sendCompatCcs();
                     if (w.level == .initial) try c.appendPlain(.handshake, w.bytes) else {
                         var rest = w.bytes;
@@ -351,7 +360,8 @@ fn ConnectionFor(comptime role: hsk.Side) type {
                             rest = rest[n..];
                         }
                     }
-                    // RFC 8446 appendix D.4: a server's right after its first ServerHello or retry.
+                    if (c.hs.key_update_unsent) c.key_update_left = c.pendingOutput().len;
+                    // The same appendix: a server's right after its first ServerHello or retry.
                     if (!is_client and w.level == .initial) try c.sendCompatCcs();
                     if (!is_client and c.hs.state == .retry_hello and c.hs.early_data_offered) c.skip_budget = max_skipped_early_data;
                 },

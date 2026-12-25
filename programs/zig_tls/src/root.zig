@@ -57,5 +57,7 @@ pub const system = @import("system.zig");
 
 test {
     _ = @import("wire.zig");
+    _ = @import("key_exchange.zig");
     _ = credentials;
+    _ = trust;
 }

@@ -226,7 +226,6 @@ pub const PemBlock = struct {
             gpa.free(buf);
         }
         const out = b64.decode(buf, joined, .standard) catch return error.BadPem;
-        if (out.len == 0) return error.BadPem;
         return gpa.dupe(u8, out);
     }
 };

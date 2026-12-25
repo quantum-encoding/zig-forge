@@ -36,6 +36,7 @@ fn StreamFor(comptime Connection: type, comptime Transport: type) type {
         pub fn handshake(s: Self, deadline: ?Deadline) !void {
             try s.flush(); // a client speaks first
             while (!s.conn.isHandshakeComplete()) {
+                if (s.conn.failure) |e| return e;
                 if (deadline) |d| if (d.clock.now() >= d.at_ms) return error.HandshakeTimeout;
                 if (!try s.fill()) return error.Truncated;
             }

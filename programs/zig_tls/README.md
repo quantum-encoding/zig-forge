@@ -15,6 +15,8 @@ Both sides:
 The client:
 
 - **Always authenticates the server:** a chain to roots the caller gives, for the name asked for, valid at the time the caller gives, not barred from signing or from being a TLS server. Then the signature that proves the server has the key. A caller with other rules (a pinned key) writes them as `trust.Policy.custom`; there is no switch to accept anything.
+- **Names** (RFC 9525) come from subjectAltName alone: a host name matches a dNSName, `*` standing for one whole first label (also right above a top-level domain: there is no list of public suffixes), and an IP address matches an iPAddress. The common name is not looked at.
+- **Chains** (RFC 5280): certificates in any order, extra ones passed over, the root's own dates and limits included. Name constraints on host names and addresses are enforced at every CA. Signatures in the chain: ECDSA, Ed25519, or RSA from 2048 bits, with SHA-256 or better.
 - Server keys: Ed25519, ECDSA P-256 and P-384, RSA from 2048 bits (PSS).
 - When ALPN is offered, an answer is required unless `require_alpn` is off.
 
@@ -31,12 +33,14 @@ The core does no I/O, reads no clock and makes no randomness; the caller passes 
 - **No DTLS.**
 - **No TLS 1.2 or older.** Such peers get a `protocol_version` alert.
 - **The client does not resume sessions** (tickets are read past), and has no client certificate: a server that asks gets an empty one.
-- **No revocation checks** (OCSP, CRLs), no Certificate Transparency, and no name constraints: a chain with a critical extension `std.crypto.Certificate` does not know is refused. A certificate without subjectAltName is matched by its common name, as std does.
+- **No revocation checks** (OCSP, CRLs), no Certificate Transparency, no certificate policies. A chain with a critical extension this library does not know is refused.
+- **Name constraints on anything but host names and addresses** (directory names, mail addresses, URIs) are not compared: a chain that has them and a name of that kind is refused.
+- **Bounds on a chain:** 10 certificates, 32 signature checks. `Config.max_message_len` (32 KiB) bounds a ClientHello, so one with thousands of extensions is refused. Of two roots with the same subject name, `std.crypto.Certificate.Bundle` keeps the first.
 - **No 0-RTT.** Tickets never invite it. If a client sends early data anyway it is skipped, up to 16 KiB, and never delivered.
 - **No RSA keys in a server.** `std.crypto.ff` has constant-time modular exponentiation, but `std.crypto` has no RSA private-key operation, and this library does not write its own. RSA certificates work only through `PrivateKey.external`, with RSA-PSS-SHA256.
 - **A server does not ask for client certificates.** No post-quantum key exchange, no OCSP stapling, SCTs, certificate compression, raw public keys, ECH, GREASE or `record_size_limit`. Unknown extensions are ignored, as RFC 8446 requires.
 - Every `Connection` holds a 16 KiB record buffer.
-- **Not audited.** Constant time is inherited from `std.crypto` (X25519, P-256, ECDSA, AEADs, base64) and has not been measured here. On CPUs without AES instructions `std.crypto` uses table lookups with software mitigations; put `chacha20_poly1305_sha256` first in `Config.cipher_suites` there. Secrets are wiped from the structures that hold them; copies the compiler leaves in registers or on the stack are not.
+- **Constant time** is inherited from `std.crypto` (X25519, P-256, ECDSA, AEADs, base64) and has not been measured here. On CPUs without AES instructions `std.crypto` uses table lookups with software mitigations; put `chacha20_poly1305_sha256` first in `Config.cipher_suites` there. `deinit` wipes every secret from the structures that hold them, and a handshake that fails wipes its own at once; after a failure in the record layer the keys stay until `deinit`. Copies the compiler leaves in registers or on the stack are not wiped.
 
 ## Use
 
@@ -154,13 +158,16 @@ Run on Linux x86_64 with Zig 0.17.0 (`~/.local/zig-0.17.0-p2`), 25 Dec 2026.
 |---|---|---|
 | RFC 8448 traces, sections 3 (1-RTT), 5 (HelloRetryRequest, P-256) and 7 (compatibility mode), as the server and as the client: every byte sent and all secrets; section 4's PSK and binder | all match | `zig build test` |
 | RFC 8410 and RFC 9500 published keys | load, with the right public keys | `zig build test` |
-| 14 bad chains in the manner of badssl.com (expired, wrong name, untrusted, missing intermediate, …), made with OpenSSL, which agrees on which are bad | each refused for its own reason | `zig build test`, `tools/make_chains.sh` |
+| 14 bad chains in the manner of badssl.com (expired, wrong name, untrusted, missing intermediate, …), made with OpenSSL, which agrees on which are bad; 24 more cases for names, constraints, algorithms and path building | each accepted, or refused for its own reason | `zig build test`, `tools/make_chains.sh` |
+| x509-limbo at `815c1fbd` (with BetterTLS): 9,772 chains judged by `trust` | 9,718 as x509-limbo expects; 54 otherwise on purpose, each listed with its reason; 38 more ask for something it has no input for | `tools/limbo.sh <work-dir>` |
 | `std.crypto.tls.Client` against our server, every suite and group, P-256 certificate | 6 of 6 | `zig build test` |
 | BoringSSL's BoGo runner at `9ad24e37`, server and client tests, exact errors and alerts | 473 passed, 0 failed; 7,526 "unimplemented" | `tools/bogo.sh <work-dir>` |
 | OpenSSL 4.1.1 `s_client`, curl 8.24.0, Go 1.27.5, Python 3.14 (OpenSSL 3.5.10) as clients | 35 of 35 | `tools/interop.py <work-dir>` |
 | OpenSSL `s_server`, Go and Python as servers, exported keys compared | 32 of 32 | `tools/interop_client.py <work-dir>` |
 | chronyd 4.9 (GnuTLS) as an NTS server derives the same exported keys | yes | `../zntp/tools/chrony_nts_query.py` |
-| Mutation tests | 106 mutations, 106 caught, over three runs | `MUTATIONS.md` |
+| rustls 0.23.49, both ways: suites, groups, retry, resumption, ALPN, exported keys | 96 of 96 | see `AUDIT.md` |
+| tlsfuzzer at `51aad6e9`, against `tools/server.zig` | 18 scripts pass in full; the others ask for features listed above or for other alerts | see `AUDIT.md` |
+| Mutation tests | 126 written by hand, all caught; each of the 163 lines `if (…) return error.X;` switched off in turn, all caught | `MUTATIONS.md` |
 
 Notes on those:
 
@@ -168,6 +175,7 @@ Notes on those:
 - The RFC's server has an RSA key. The replay supplies the recorded CertificateVerify signature through `PrivateKey.external`, after checking that the right bytes were given to be signed, and passes through the two informational extensions the RFC's server adds to EncryptedExtensions. Section 4 itself (accepted 0-RTT) and section 6 (client certificates) are out of scope.
 - BoGo's "unimplemented" tests are DTLS, older versions, resuming clients and features listed above. The tests turned off, each with its reason, are in `tools/bogo_config.json`; most are extensions this server ignores, and a few are places where BoringSSL picks another alert.
 - Zig 0.17.0's `std.crypto.tls.Client` cannot verify Ed25519 server signatures (it offers the scheme, then refuses it), so those clients need the P-256 certificate. The suite pins that behaviour; OpenSSL, Go and BoGo cover Ed25519.
-- Hostile input: 40,000 mutated ClientHellos, 20,000 random connections, 3,000 authenticated clients sending nonsense, and 20,000 mutated server flights (none of which completes) on every `zig build test`, with safety checks on. With coverage guidance (`zig build test --fuzz=100K`): 202,449 runs over the two fuzz targets (messages to the server, messages to the client), no failure, 2,097 of 14,883 coverage points.
+- A client and a server on a simulated network that cuts, alters, drops and repeats bytes, with random calls on both sides (`zig build soak`, then `zig-tls-soak <seed> <seconds>`): 393,589 runs, no failure.
+- Hostile input: 40,000 mutated ClientHellos, 20,000 random connections, 3,000 authenticated clients sending nonsense, and 20,000 mutated server flights (none of which completes) on every `zig build test`, with safety checks on. With coverage guidance (`zig build test --fuzz=100K`): 202,705 runs over the two fuzz targets (messages to the server, messages to the client), no failure, 2,214 of 15,130 coverage points.
 
 `zig build test` builds the tests as ReleaseSafe; `-Dtest-optimize=debug` compiles sooner and does a twentieth of the fuzzing.

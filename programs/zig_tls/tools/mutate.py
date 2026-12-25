@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Break one rule at a time, run the suite, record what turned red.
 
-    python3 -I tools/mutate.py <zig> <work-dir> [mutation-id ...]
+    python3 -I tools/mutate.py <zig> <work-dir> [mutation-id | guards[:file] ...]
+
+`guards` stands for one mutation per `if (...) return error.X;` line in the source, each taking
+the check away; $JOBS (default 1) mutations run at a time, in a tree and cache each.
 
 Each mutation replaces one snippet (it must occur exactly once) in a private copy of this
 program under <work-dir>, so the tree is never touched, and runs
-`zig build test -Dtest-optimize=debug` there. One tree and one cache serve every mutation, one
-after the other. Only a named failing test counts as caught: a mutation that does not compile,
+`zig build test -Dtest-optimize=debug` there. Only a named failing test counts as caught: a mutation that does not compile,
 or a run that fails for any other reason (a full disk, say), is reported as invalid. Prints a Markdown table for MUTATIONS.md; exits
 1 if any mutation survived or was invalid.
 """
@@ -17,6 +19,8 @@ import shutil
 import signal
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HS, CONN, MSG, REC, KS, TIX, CRED, KX, CL, TR = ("src/%s.zig" % n for n in (
@@ -143,14 +147,34 @@ M += [
     ("c-quic-params", "QUIC works without the server's parameters", CL, "if (hs.peer_params == null) return error.MissingExtension;", "if (hs.peer_params == null) return;"),
     ("c-request-schemes", "a malformed certificate request is answered", CL, "if (!has_schemes) return error.MissingExtension;", "_ = &has_schemes;"),
     ("c-no-wipe", "secrets stay in memory after a failure", CL, "hs.flight.reset();\n        hs.wipeSecrets();", "hs.flight.reset();"),
-    ("c-address-sni", "an IP address is sent as a host name", CL, "if (!isIpLiteral(cfg.server_name)) {", "if (cfg.server_name.len != 0) {"),
+    ("c-address-sni", "an IP address is sent as a host name", CL, "if (trust.Address.parse(cfg.server_name) == null) {", "if (cfg.server_name.len != 0) {"),
     ("c-exporter", "the exporter uses another secret", CL, '"exp master"', '"res master"'),
-    ("t-name", "the certificate's name is not checked", TR, "leaf.verifyHostName(server_name) catch return error.CertificateNameMismatch;", "_ = .{ leaf, server_name };"),
-    ("t-root", "a chain that ends nowhere is trusted", TR, "    return error.UnknownCa;\n}\n\nfn parse", "}\n\nfn parse"),
-    ("t-path", "links between certificates are not checked", TR, "b.verify(cert, now) catch |e| return pathError(e);", "_ = b;"),
-    ("t-path-len", "the path length limit is ignored", TR, "if (cert.basic_constraints.path_len) |max| if (intermediates > max) return error.BadCertificate;", ""),
-    ("t-purpose", "a client's certificate serves a server", TR, "if (!cert.server_auth) return error.UnsupportedCertificate;", ""),
-    ("t-key-usage", "a key that may not sign does", TR, "if (!(maySign(cert) catch return error.BadCertificate)) return error.UnsupportedCertificate;", "_ = &maySign;"),
+    ("t-name", "the certificate's name is not checked", TR, "            try verifyName(chain[0], server_name);\n", ""),
+    ("t-root", "a chain that ends nowhere is trusted", TR, "if (!s.extend(1, 0)) return s.failure orelse error.UnknownCa;", "_ = s.extend(1, 0);"),
+    ("t-path", "links between certificates are not checked", TR, "subject.parsed.verify(c.parsed, now) catch |e| return pathError(e);", "_ = .{ now, &pathError };"),
+    ("t-path-len", "the path length limit is ignored", TR, "if (c.parsed.basic_constraints.path_len) |max| if (intermediates > max) return error.BadCertificate;", "_ = intermediates;"),
+    ("t-purpose", "a client's certificate serves a server", TR, "if (!s.path[0].parsed.server_auth) return error.UnsupportedCertificate;", ""),
+    ("t-purpose-ca", "a CA for clients issues a server's certificate", TR, "if (!issuer.parsed.server_auth) return error.UnsupportedCertificate;", ""),
+    ("t-algorithms", "chains signed with SHA-1 or SHA-224 are taken", TR, "            else => return error.UnsupportedCertificate,\n        }\n        if (c.parsed", "            else => {},\n        }\n        if (c.parsed"),
+    ("t-dns-address", "a dNSName may hold the address asked for", TR, ".dns => if (address == null and dnsMatches(name.value, host)) return,", ".dns => if (address == null or host.len != 0) if (dnsMatches(name.value, host)) return,"),
+    ("t-address", "any address of that length matches", TR, "std.mem.eql(u8, a.slice(), name.value)", "a.len == name.value.len"),
+    ("t-wildcard-empty", "a wildcard matches an empty label", TR, "return dot != 0 and std.ascii.eqlIgnoreCase(base, host[dot..]);", "return std.ascii.eqlIgnoreCase(base, host[dot..]);"),
+    ("t-constraints", "name constraints are ignored", TR, "        try checkNameConstraints(s.path[0 .. n + 1]);\n", ""),
+    ("t-constraints-root", "a root's name constraints are ignored", TR, "        try checkNameConstraints(s.path[0 .. n + 1]);\n", "        try checkNameConstraints(s.path[0..n]);\n"),
+    ("t-constraints-self", "a leaf that names itself as issuer escapes constraints", TR, "if (i != 0 and cert.parsed.isSelfIssued()) continue;", "if (i < 99 and cert.parsed.isSelfIssued()) continue;"),
+    ("t-constraints-rollover", "a CA's own new certificate is held to its constraints", TR, "if (i != 0 and cert.parsed.isSelfIssued()) continue;", "_ = i;"),
+    ("t-constraints-excluded", "excluded subtrees count for nothing", TR, "if (limited and inside == excluded) return", "if (limited and !inside and !excluded) return"),
+    ("t-constraints-wildcard", "a wildcard over an excluded name is fine", TR, "if (any and std.mem.startsWith(u8, name, \"*.\"))", "if (any and std.mem.startsWith(u8, name, \"*.*.\"))"),
+    ("t-constraints-label", "a constraint matches the end of a label", TR, "name.len > base.len and name[name.len - base.len - 1] == '.' and", "name.len > base.len and"),
+    ("t-constraints-other", "a constraint on another kind of name is passed over", TR, "                else => return error.UnsupportedCertificate,\n            } or inside", "                else => !excluded,\n            } or inside"),
+    ("t-critical", "an unknown critical extension is passed over", TR, "if (critical and !known) c.parsed", "if (critical and known and false) c.parsed"),
+    ("t-order", "a certificate too many in the chain is fatal", TR, "used.* or !std.mem.eql(u8, cert.parsed.subject(), issuer)", "used.*"),
+    ("legacy-version", "a ClientHello may say SSL 3.0", HS, "if (ch.legacy_version <= 0x0300) return error.ProtocolVersion;", ""),
+    ("empty-alert", "an alert without content is only malformed", CONN, "            if (data.len == 0) return error.UnexpectedMessage;\n            if (data.len != 2)", "            if (data.len != 2)"),
+    ("after-close", "a KeyUpdate is answered after close_notify", CONN, "                    if (c.closed) continue;\n", ""),
+    ("answer-when-empty", "a KeyUpdate request is answered again only once all output has gone", CONN, "if (c.key_update_left == 0) c.hs.keyUpdateSent();", "if (c.out_sent == c.out.items.len) c.hs.keyUpdateSent();"),
+    ("name-dot", "the server name is sent with the root's dot", CL, "trust.withoutRootDot(cfg.server_name)", "cfg.server_name"),
+    ("t-key-usage", "a key that may not sign does", TR, "if (!whole.may_sign) return error.UnsupportedCertificate;", ""),
     ("t-scheme", "the scheme need not fit the key", TR, "if (scheme != 0x0403) return error.IllegalParameter;", ""),
     ("t-rsa-size", "RSA keys of any size are accepted", TR, "if (parts.modulus.len * 8 < min_rsa_bits) return error.UnsupportedCertificate;", "_ = min_rsa_bits;"),
     ("c-compat-ccs", "no ChangeCipherSpec before the second flight", CONN, "if (is_client and (w.level == .handshake or c.hs.retried)) try c.sendCompatCcs();", ""),
@@ -160,21 +184,44 @@ M += [
 MEMORY_LIMIT = 8 << 30  # per process: a mutant that drops a bound must not take the machine
 
 
+GUARDED = (HS, CONN, MSG, REC, KS, TIX, CRED, KX, CL, TR)
+
+
+def guards(path):
+    """`if (check) return error.X;` becomes `if ((check) and never) return error.X;`."""
+    with open(os.path.join(HERE, path)) as f:
+        lines = f.read().split("\n")
+    for n, line in enumerate(lines):
+        for end in re.finditer(r"\) return error\.(\w+);", line):
+            depth, i = 1, end.start()
+            while depth and i:
+                i -= 1
+                depth += {")": 1, "(": -1}.get(line[i], 0)
+            if depth or line[max(0, i - 3):i] != "if ":
+                continue
+            check = line[i + 1:end.start()]
+            broken = line[:i + 1] + "(" + check + ") and @as(*const volatile bool, &false).*" + line[end.start():]
+            text = "\n".join(lines[:n] + [broken] + lines[n + 1:])
+            yield "guard:%s:%d" % (os.path.basename(path), n + 1), "no `%s`" % line.strip(), path, None, text
+
+
 def limit():
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
 
 
-def run(zig, work, mutation):
+def run(zig, work, mutation, count=1):
     mid, what, path, find, replace = mutation
     box = os.path.join(work, "tree")
     shutil.copytree(HERE, box, ignore=shutil.ignore_patterns(".zig-cache", "zig-out"), dirs_exist_ok=True)
     target = os.path.join(box, path)
-    with open(target) as f:
-        text = f.read()
-    if text.count(find) != 1:
-        return mid, what, path, "INVALID", "snippet occurs %d times" % text.count(find)
+    if find is not None:
+        with open(target) as f:
+            text = f.read()
+        if count is not None and text.count(find) != count:
+            return mid, what, path, "INVALID", "snippet occurs %d times" % text.count(find)
+        replace = text.replace(find, replace)
     with open(target, "w") as f:
-        f.write(text.replace(find, replace))
+        f.write(replace)
     cmd = [zig, "build", "test", "-j2", "-Dtest-optimize=debug", "--cache-dir", os.path.join(work, "cache")]
     p = subprocess.Popen(cmd, cwd=box, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=limit)
     try:
@@ -197,15 +244,34 @@ def run(zig, work, mutation):
 
 
 def main():
-    zig, work, only = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), set(sys.argv[3:])
-    os.makedirs(work, exist_ok=True)
+    zig, work, only = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3:]
     chosen = [m for m in M if not only or m[0] in only]
+    for path in GUARDED:
+        if "guards" in only or "guards:" + os.path.basename(path) in only:
+            chosen += guards(path)
+    jobs = int(os.environ.get("JOBS", "1"))
+    boxes = Queue()
+    for j in range(jobs):
+        box = os.path.join(work, str(j))
+        os.makedirs(box, exist_ok=True)
+        boxes.put(box)
+
+    def one(m):
+        box = boxes.get()
+        try:
+            return run(zig, box, m)
+        finally:
+            boxes.put(box)
+
+    green = run(zig, os.path.join(work, "0"), ("none", "nothing", TR, "const std", "const std"), count=None)
+    if green[3] != "SURVIVED":
+        sys.exit("the suite is red without any mutation: " + green[4])
     bad = 0
     print("| mutation | file | result | tests red |\n|---|---|---|---|")
-    for m in chosen:
-        mid, what, path, result, detail = run(zig, work, m)
-        bad += result != "red"
-        print("| `%s`: %s | `%s` | %s | %s |" % (mid, what, path, result, detail.replace("|", "\\|")), flush=True)
+    with ThreadPoolExecutor(jobs) as pool:
+        for mid, what, path, result, detail in pool.map(one, chosen):
+            bad += result != "red"
+            print("| `%s`: %s | `%s` | %s | %s |" % (mid, what.replace("|", "\\|"), path, result, detail.replace("|", "\\|")), flush=True)
     print("\n%d mutations, %d not caught" % (len(chosen), bad), file=sys.stderr)
     return 1 if bad else 0
 

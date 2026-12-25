@@ -79,6 +79,14 @@ test "ClientHello: what is refused, and how" {
         .{ .{ .server_name = "a\x00b" }, error.IllegalParameter },
         .{ .{ .server_name = "caf\xc3\xa9.test" }, error.IllegalParameter },
         .{ .{ .server_name = &@as([256]u8, @splat('a')) }, error.DecodeError },
+        .{ .{ .extra = &.{.{ .type = 0, .data = &.{ 0, 4, 1, 0, 1, 'a' } }} }, error.DecodeError }, // no host_name
+        // Vectors that RFC 8446 and RFC 7301 say are never empty.
+        .{ .{ .shares = null, .extra = &.{.{ .type = 51, .data = &.{ 0, 4, 0, 0x1d, 0, 0 } }} }, error.DecodeError },
+        .{ .{ .extra = &.{.{ .type = 16, .data = &.{ 0, 0 } }} }, error.DecodeError },
+        .{ .{ .psk_modes = null, .extra = &.{.{ .type = 45, .data = &.{0} }} }, error.DecodeError },
+        .{ .{ .extra = &.{.{ .type = 44, .data = &.{ 0, 0 } }} }, error.DecodeError },
+        .{ .{ .extra = &.{.{ .type = 41, .data = &.{ 0, 0, 0, 0 } }} }, error.DecodeError },
+        .{ .{ .extra = &.{.{ .type = 41, .data = &([_]u8{ 0, 6, 0, 0, 0, 0, 0, 0, 0, 33, 32 } ++ @as([32]u8, @splat(0))) }} }, error.DecodeError },
         // RFC 9001 section 8.2.
         .{ .{ .extra = &.{.{ .type = 0x39, .data = "" }} }, error.UnsupportedExtension },
         // 4.2.11: pre_shared_key last, modes present, as many binders as identities.
@@ -92,6 +100,19 @@ test "ClientHello: what is refused, and how" {
             std.debug.print("case {d}\n", .{i});
             return e;
         };
+    }
+
+    // Appendix D.5: legacy_version 0x0300 is refused, whatever supported_versions says. From
+    // 0x0301 on it is ignored (4.1.2).
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_]struct { u16, bool }{ .{ 0x0002, false }, .{ 0x0300, false }, .{ 0x0301, true }, .{ 0x0304, true }, .{ 0xffff, true } }) |case| {
+        var c: tc.Client = .{ .a = arena.allocator() };
+        const hello = try arena.allocator().dupe(u8, try c.hello(.{}));
+        std.mem.writeInt(u16, hello[4..6], case[0], .big);
+        var hs = tls.Handshake.init(std.testing.allocator, &s.config, .{});
+        defer hs.deinit();
+        if (case[1]) try hs.feed(.initial, hello) else try expectError(error.ProtocolVersion, hs.feed(.initial, hello));
     }
 }
 
@@ -204,6 +225,8 @@ test "message order, sizes and key changes at the core" {
         defer hs.deinit();
         try expectError(case[2], hs.feed(case[0], case[1]));
         try expectError(error.UnexpectedMessage, hs.feed(.initial, hello)); // and it stays dead
+        try expectError(error.UnexpectedMessage, hs.feed(.application, ""));
+        try std.testing.expectEqual(tls.alertFor(case[2]), hs.alert().?); // the first reason stands
     }
 
     // A wrong Finished, and one of the wrong length.

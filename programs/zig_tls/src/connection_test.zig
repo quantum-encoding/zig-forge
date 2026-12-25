@@ -253,6 +253,48 @@ test "nothing may interrupt a handshake message" {
     defer p.deinit();
     try tc.send(&p.conn, try p.c.seal(.handshake, &.{ 24, 0 }));
     try expectError(error.UnexpectedMessage, tc.send(&p.conn, try p.c.seal(.application_data, "x")));
+
+    // The client's Finished cut in two with a ChangeCipherSpec between, which is let through
+    // before and after it.
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    for ([_]bool{ true, false }) |inside| {
+        var conn: tls.Connection = try .init(gpa, &r.config, .{});
+        defer conn.deinit();
+        var c = r.client();
+        const fin = try untilFinished(&c, &conn);
+        const ccs = [_]u8{ 20, 3, 3, 0, 1, 1 };
+        if (!inside) try tc.send(&conn, &ccs);
+        try tc.send(&conn, try c.seal(.handshake, fin[0..10]));
+        if (inside) try expectError(error.UnexpectedMessage, tc.send(&conn, &ccs)) else {
+            try tc.send(&conn, try c.seal(.handshake, fin[10..]));
+            try expect(conn.isHandshakeComplete());
+        }
+    }
+}
+
+test "nothing of the application's before the handshake is over" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var conn: tls.Connection = try .init(gpa, &r.config, .{});
+    defer conn.deinit();
+    var c = r.client();
+    _ = try untilFinished(&c, &conn);
+    var out: [16]u8 = undefined;
+    try expectError(error.NotComplete, conn.hs.exportKeyingMaterial("EXPORTER-x", "", &out));
+    try expectEqual(0, try conn.write("x"));
+    try expectError(error.UnexpectedMessage, tc.send(&conn, try c.seal(.application_data, "x")));
+    try expectError(error.UnexpectedMessage, conn.read(&out));
+}
+
+/// Everything up to the client's Finished, which is returned and not sent.
+fn untilFinished(c: *tc.Client, conn: *tls.Connection) ![]const u8 {
+    try tc.send(conn, try tc.plainRecord(c.a, 22, try c.hello(.{})));
+    var out = tc.Records{ .bytes = try c.take(conn) };
+    try c.onServerHello(out.next().?.body);
+    return c.onFlight((try c.open(&out)).data);
 }
 
 test "floods of records that carry nothing are cut off" {
@@ -303,6 +345,14 @@ test "records that cannot be right" {
         defer p.deinit();
         const k: tls.record.ContentType = if (kind == .invalid) @fromBackingInt(@intCast(0)) else .change_cipher_spec;
         try expectError(error.UnexpectedMessage, tc.send(&p.conn, try p.c.seal(k, if (kind == .invalid) "" else "\x01")));
+    }
+
+    // RFC 8446 section 5.4: an alert or handshake record without content.
+    for ([_]tls.record.ContentType{ .alert, .handshake }) |kind| {
+        var p: Pair = undefined;
+        try p.init(.{});
+        defer p.deinit();
+        try expectError(error.UnexpectedMessage, tc.send(&p.conn, try p.c.seal(kind, "")));
     }
 
     // Content, type and padding may fill 2^14 + 1 bytes together and no more (RFC 8446 section
@@ -425,6 +475,7 @@ test "closing: close_notify, truncation, half-close, fatal alerts" {
     try expectEqual(3, try p.conn.write("bye"));
     p.conn.close();
     try expectError(error.ConnectionClosed, p.conn.write("more"));
+    try expectError(error.ConnectionClosed, p.conn.updateKeys(false));
     var out: tc.Records = .{ .bytes = try p.c.take(&p.conn) };
     try expectEqualStrings("bye", (try p.c.open(&out)).data);
     const alert = try p.c.open(&out);
@@ -474,6 +525,13 @@ test "exporters agree on both ends and differ by label and context" {
     var p: Pair = undefined;
     try p.init(.{});
     defer p.deinit();
+    // HKDF gives at most 255 blocks, and "tls13 " and the label fit in 255 bytes.
+    var long: [255 * 48 + 1]u8 = undefined;
+    const max = 255 * p.conn.hs.suite.hash().len();
+    try p.conn.hs.exportKeyingMaterial("x", "", long[0..max]);
+    try expectError(error.InvalidLength, p.conn.hs.exportKeyingMaterial("x", "", long[0 .. max + 1]));
+    try p.conn.hs.exportKeyingMaterial(&@as([249]u8, @splat('x')), "", long[0..32]);
+    try expectError(error.InvalidLength, p.conn.hs.exportKeyingMaterial(&@as([250]u8, @splat('x')), "", long[0..32]));
     var a: [32]u8 = undefined;
     var b: [32]u8 = undefined;
     try p.conn.hs.exportKeyingMaterial("EXPORTER-test", "ctx", &a);

@@ -53,7 +53,7 @@ pub const KeyPair = struct {
             },
             inline .secp256r1, .secp384r1 => |g| {
                 const Curve = CurveOf(g);
-                if (peer[0] != 4) return error.IllegalParameter; // uncompressed only
+                // Of the forms of a point only the uncompressed one has this length.
                 const point = Curve.fromSec1(peer) catch return error.IllegalParameter;
                 const q = point.mul(kp.secret[0..Curve.scalar.encoded_length].*, .big) catch return error.IllegalParameter;
                 return .fromSlice(&q.affineCoordinates().x.toBytes(.big));
@@ -72,4 +72,24 @@ fn CurveOf(comptime g: NamedGroup) type {
         .secp384r1 => crypto.ecc.P384,
         .x25519 => unreachable,
     };
+}
+
+test "a P-256 or P-384 share is an uncompressed point on the curve" {
+    inline for (.{ crypto.ecc.P256, crypto.ecc.P384 }, .{ NamedGroup.secp256r1, NamedGroup.secp384r1 }) |Curve, group| {
+        var kp: KeyPair = .{ .group = group };
+        kp.secret[Curve.scalar.encoded_length - 1] = 1;
+        const good = Curve.basePoint.toUncompressedSec1();
+        const shared = try kp.agree(&good);
+        try std.testing.expectEqualSlices(u8, good[1..][0..Curve.scalar.encoded_length], shared.slice());
+        for (0..256) |form| if (form != 4) {
+            var bad = good;
+            bad[0] = @intCast(form);
+            try std.testing.expectError(error.IllegalParameter, kp.agree(&bad));
+        };
+        var off = good;
+        off[good.len - 1] ^= 1;
+        try std.testing.expectError(error.IllegalParameter, kp.agree(&off));
+        try std.testing.expectError(error.IllegalParameter, kp.agree(good[0 .. good.len - 1]));
+        try std.testing.expectError(error.IllegalParameter, kp.agree(&Curve.basePoint.toCompressedSec1()));
+    }
 }

@@ -102,20 +102,25 @@ fn talk(server: *const Server, stream: std.Io.net.Stream) !void {
     if (server.key_update) try conn.updateKeys(true);
 
     var buf: [16 * 1024]u8 = undefined;
+    var have: usize = 0;
     while (true) {
-        const n = try s.read(&buf);
+        const n = try s.read(buf[have..]);
         if (n == 0) break;
-        if (std.mem.startsWith(u8, buf[0..n], "GET ")) {
+        have += n;
+        const got = buf[0..have];
+        if (std.mem.startsWith(u8, got, "GET ") or std.mem.startsWith(u8, "GET ", got)) {
+            // A request may come in any number of records.
+            if (have < buf.len and std.mem.indexOf(u8, got, "\r\n\r\n") == null) continue;
             var body: [512]u8 = undefined;
             const text = try std.fmt.bufPrint(&body, "suite={s} group={s} alpn={s} sni={s} resumed={}\n", .{
                 @tagName(conn.hs.suite), @tagName(conn.hs.group), conn.hs.alpn() orelse "-", conn.hs.serverName() orelse "-", conn.hs.resumed,
             });
-            var head: [128]u8 = undefined;
-            try s.writeAll(try std.fmt.bufPrint(&head, "HTTP/1.1 200 OK\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{text.len}));
-            try s.writeAll(text);
+            var reply: [640]u8 = undefined;
+            try s.writeAll(try std.fmt.bufPrint(&reply, "HTTP/1.1 200 OK\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ text.len, text }));
             break;
         }
-        try s.writeAll(buf[0..n]);
+        try s.writeAll(got);
+        have = 0;
     }
     try s.close();
 }

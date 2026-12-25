@@ -2,7 +2,7 @@
 //! says what was negotiated, sends standard input and prints what comes back.
 //!
 //!     zig-tls-client <ip> <port> <name> <roots.pem> [--alpn name]… [--suite aes128|aes256|chacha20]
-//!         [--groups x25519,p256] [--now unix-seconds] [--export label] [--key-update] [--send text]
+//!         [--groups x25519,p256,p384] [--now unix-seconds] [--export label] [--key-update] [--send text]
 //!
 //! `<roots.pem>` may be `system`. The first line of output is `ok …` or `error <name> [alert n]`.
 
@@ -39,7 +39,11 @@ pub fn main(init: std.process.Init) !void {
             config.cipher_suites = if (std.mem.eql(u8, v, "aes128")) &.{.aes_128_gcm_sha256} else if (std.mem.eql(u8, v, "aes256")) &.{.aes_256_gcm_sha384} else &.{.chacha20_poly1305_sha256};
         } else if (std.mem.eql(u8, arg, "--groups")) {
             var it = std.mem.splitScalar(u8, v, ',');
-            while (it.next()) |g| try groups.append(a, if (std.mem.eql(u8, g, "p256")) .secp256r1 else .x25519);
+            while (it.next()) |g| try groups.append(a, if (std.mem.eql(u8, g, "x25519"))
+                .x25519
+            else if (std.mem.eql(u8, g, "p256"))
+                .secp256r1
+            else if (std.mem.eql(u8, g, "p384")) .secp384r1 else return error.UnknownGroup);
             config.groups = groups.items;
         } else if (std.mem.eql(u8, arg, "--now")) {
             config.now = try std.fmt.parseInt(i64, v, 10);

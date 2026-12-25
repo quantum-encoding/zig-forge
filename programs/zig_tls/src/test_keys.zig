@@ -3,10 +3,11 @@
 //!
 //! - ed25519*: RFC 8410 section 10.3, https://www.rfc-editor.org/rfc/rfc8410.txt
 //!   sha256 90a0ff0b3dd661d3e26e1873f40f2ca8b41709a7bbd755a1ed3599c4746313d2
-//! - p256_sec1, p384_sec1, rsa: RFC 9500 sections 2.3 and 2.1, https://www.rfc-editor.org/rfc/rfc9500.txt
+//! - p256_sec1, p384_sec1, and the key in rsa: RFC 9500 sections 2.3 and 2.1,
+//!   https://www.rfc-editor.org/rfc/rfc9500.txt
 //!   sha256 838d15624be54dc05b5b803d1b7e117f3e15ad34337e83c1b24e9ce7bf0f2a1a
-//! - p256_pkcs8, ed25519_encrypted and the self-signed certificates: made from those keys with
-//!   OpenSSL 4.1.1 (`openssl pkcs8 -topk8`, `openssl req -x509 -days 36500`).
+//! - rsa and p256_pkcs8 (as PKCS#8), ed25519_encrypted and the self-signed certificates: made
+//!   from those keys with OpenSSL 4.1.1 (`openssl pkcs8 -topk8`, `openssl req -x509 -days 36500`).
 //!
 //! Copyright (c) IETF Trust and the persons identified as the documents' authors; Code
 //! Components under the Simplified BSD License.

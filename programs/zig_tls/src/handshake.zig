@@ -308,6 +308,8 @@ pub const Handshake = struct {
     fn onClientHello(hs: *Handshake, msg: []const u8) Error!void {
         const cfg = hs.config;
         const ch = try m.ClientHello.parse(msg);
+        // RFC 8446 appendix D.5. Any later version is ignored: supported_versions decides.
+        if (ch.legacy_version <= 0x0300) return error.ProtocolVersion;
         const versions = ch.supported_versions orelse return error.ProtocolVersion;
         if (!versions.contains(0x0304)) return error.ProtocolVersion;
         if (ch.compression_methods.len != 1 or ch.compression_methods[0] != 0) return error.IllegalParameter;

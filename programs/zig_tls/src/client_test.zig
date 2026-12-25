@@ -147,7 +147,7 @@ test "bad chains, in the manner of badssl.com" {
         .{ chains.not_yet_valid, mid, "good.test", error.CertificateExpired },
         .{ chains.self_signed, &.{}, "good.test", error.UnknownCa },
         .{ chains.good, &.{}, "good.test", error.UnknownCa }, // the intermediate is missing
-        .{ chains.good, &.{chains.other_root}, "good.test", error.BadCertificate }, // the wrong one is there
+        .{ chains.good, &.{chains.other_root}, "good.test", error.UnknownCa }, // the wrong one is there
         .{ chains.from_not_a_ca, &.{chains.not_a_ca}, "good.test", error.BadCertificate },
         .{ chains.too_deep, &.{ chains.below_path_zero, chains.path_zero }, "good.test", error.BadCertificate },
         .{ chains.client_only, mid, "good.test", error.UnsupportedCertificate },
@@ -183,6 +183,183 @@ test "bad chains, in the manner of badssl.com" {
     try expectError(error.UnknownCa, p.run());
     try expectEqual(error.PeerAlert, p.server_error.?);
     try expectEqual(tls.AlertDescription.unknown_ca, p.server.peerAlert().?);
+}
+
+test "chains: names, algorithms, constraints and the way to a root" {
+    const later = 1_900_000_000; // 2030, after `old_root`
+    const Case = struct {
+        leaf: []const u8,
+        others: []const []const u8 = &.{},
+        root: []const u8 = chains.root,
+        name: []const u8 = "good.test",
+        now: i64 = now,
+        want: ?anyerror = null,
+    };
+    const mid = &[_][]const u8{chains.intermediate};
+    const limited = &[_][]const u8{chains.limited};
+    const cases = [_]Case{
+        // RFC 9525 section 6: no common name, and an address is not a DNS name.
+        .{ .leaf = chains.cn_only, .others = mid, .want = error.CertificateNameMismatch },
+        .{ .leaf = chains.address_as_dns, .others = mid, .name = "192.0.2.1", .want = error.CertificateNameMismatch },
+        .{ .leaf = chains.good, .others = mid, .name = "good.test." },
+        .{ .leaf = chains.sha1, .want = error.BadCertificate }, // std does not know ECDSA with SHA-1
+        .{ .leaf = chains.sha224, .want = error.UnsupportedCertificate },
+        .{ .leaf = chains.from_small_ca, .others = &.{chains.small_ca}, .want = error.UnsupportedCertificate },
+        // The root's own dates and path length.
+        .{ .leaf = chains.from_old_root, .root = chains.old_root },
+        .{ .leaf = chains.from_old_root, .root = chains.old_root, .now = later, .want = error.CertificateExpired },
+        .{ .leaf = chains.from_new_root, .root = chains.new_root, .want = error.CertificateExpired },
+        .{ .leaf = chains.too_deep_for_root, .others = &.{chains.below_zero_root}, .root = chains.zero_root, .want = error.BadCertificate },
+        // RFC 5280 section 4.2.1.10.
+        .{ .leaf = chains.limited_inside, .others = limited },
+        .{ .leaf = chains.limited_outside, .others = limited, .want = error.BadCertificate },
+        .{ .leaf = chains.limited_excluded, .others = limited, .want = error.BadCertificate },
+        .{ .leaf = chains.limited_wildcard, .others = limited, .want = error.BadCertificate },
+        .{ .leaf = chains.limited_address, .others = limited, .want = error.BadCertificate },
+        .{ .leaf = chains.limited_email, .others = limited, .want = error.UnsupportedCertificate },
+        .{ .leaf = chains.below_next, .others = &.{ chains.limited_next, chains.limited } },
+        .{ .leaf = chains.limited_named_so, .others = limited, .want = error.BadCertificate },
+        .{ .leaf = chains.from_clients_ca, .others = &.{chains.clients_ca}, .want = error.UnsupportedCertificate },
+        .{ .leaf = chains.outside_root, .root = chains.limited_root, .want = error.BadCertificate },
+        .{ .leaf = chains.leaf_with_constraints, .others = mid, .want = error.BadCertificate },
+        // RFC 8446 section 4.4.2: any order, and some that lead nowhere.
+        .{ .leaf = chains.good, .others = &.{ chains.other_root, chains.not_a_ca, chains.loop, chains.intermediate } },
+        // Nine that each could have issued the other eight.
+        .{ .leaf = chains.from_loop, .others = &@as([9][]const u8, @splat(chains.loop)), .want = error.BadCertificate },
+        .{ .leaf = chains.good, .others = &@as([10][]const u8, @splat(chains.intermediate)), .want = error.BadCertificate },
+    };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var failed = false;
+    for (cases, 0..) |case, i| {
+        var roots: tls.trust.Bundle = .empty;
+        try tls.trust.addRootsFromPem(a, &roots, case.root, now);
+        const chain = try a.alloc([]const u8, 1 + case.others.len);
+        chain[0] = try der(a, case.leaf);
+        for (chain[1..], case.others) |*c, pem| c.* = try der(a, pem);
+        const got: ?anyerror = if (tls.trust.verify(.{ .roots = &roots }, chain, case.name, case.now)) |_| null else |e| e;
+        // Not `got != case.want`: Zig 0.17.0's x86_64 backend gets that wrong for `?anyerror`.
+        const same = if (got) |g| (if (case.want) |w| g == w else false) else case.want == null;
+        if (!same) {
+            failed = true;
+            std.debug.print("case {d}: {?t}, not {?t}\n", .{ i, got, case.want });
+        }
+    }
+    try expect(!failed);
+    var roots: tls.trust.Bundle = .empty;
+    try expectError(error.UnknownCa, tls.trust.verify(.{ .roots = &roots }, &.{}, "good.test", now));
+    try expectError(error.UnknownCa, tls.trust.verifyChain(&roots, &.{}, now));
+}
+
+test "a certificate is one DER element with each extension once and one algorithm" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const good = try a.dupe(u8, try der(a, chains.good));
+    _ = try tls.trust.PublicKey.fromCertificate(good, 2048);
+    try expectError(error.BadCertificate, tls.trust.PublicKey.fromCertificate(try std.mem.concat(a, u8, &.{ good, "\x00" }), 2048));
+    // extKeyUsage becomes a second keyUsage; then the outer algorithm another than the inner.
+    const eku = std.mem.indexOf(u8, good, "\x55\x1d\x25").?;
+    good[eku + 2] = 0x0f;
+    try expectError(error.BadCertificate, tls.trust.PublicKey.fromCertificate(good, 2048));
+    good[eku + 2] = 0x25;
+    const rsa = try a.dupe(u8, try der(a, chains.from_small_ca));
+    _ = try tls.trust.PublicKey.fromCertificate(rsa, 2048);
+    const sha256_rsa = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b";
+    rsa[std.mem.lastIndexOf(u8, rsa, sha256_rsa).? + sha256_rsa.len - 1] = 0x0c;
+    try expectError(error.BadCertificate, tls.trust.PublicKey.fromCertificate(rsa, 2048));
+}
+
+test "a name with the root's dot is sent and matched without it" {
+    var r: Rig = undefined;
+    try r.good();
+    defer r.deinit();
+    r.client.server_name = "good.test.";
+    var p = try r.connect();
+    defer p.deinit();
+    try std.testing.expectEqualStrings("good.test", p.server.hs.serverName().?);
+}
+
+test "close_notify is the last thing sent, and a steady writer still answers key updates" {
+    var r: Rig = undefined;
+    try r.good();
+    defer r.deinit();
+    var p = try r.connect();
+    defer p.deinit();
+    // The client never empties its output, yet two requests in turn get two answers.
+    for (0..2) |_| {
+        try p.server.updateKeys(true);
+        const ask = p.server.pendingOutput();
+        const before = p.client.pendingOutput().len;
+        try tc.sendTo(&p.client, ask);
+        p.server.outputSent(ask.len);
+        const answered = p.client.pendingOutput().len;
+        try expect(answered > before);
+        _ = try p.client.write("more");
+        try tc.sendTo(&p.server, p.client.pendingOutput()[0..answered]);
+        p.client.outputSent(answered);
+        try expect(p.client.pendingOutput().len != 0);
+    }
+    try p.server.updateKeys(true);
+    p.client.close();
+    const last = p.client.pendingOutput().len;
+    try tc.sendTo(&p.client, p.server.pendingOutput());
+    try expectEqual(last, p.client.pendingOutput().len);
+}
+
+test "a client configuration that cannot work is an error from Stream.handshake" {
+    var r: Rig = undefined;
+    try r.good();
+    defer r.deinit();
+    r.client.server_name = "";
+    const Nowhere = struct {
+        pub fn recv(_: *@This(), _: []u8) !usize {
+            return 0;
+        }
+        pub fn sendAll(_: *@This(), _: []const u8) !void {}
+    };
+    var c: tls.ClientConnection = try .init(gpa, &r.client, .{});
+    defer c.deinit();
+    var nowhere: Nowhere = .{};
+    try expectError(error.InternalError, tls.ClientStream(Nowhere).init(&c, &nowhere).handshake(null));
+}
+
+test "a key checks its own schemes only, and signatures of the right length" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Key = tls.trust.PublicKey;
+    const Case = struct { []const u8, []const u16 };
+    for ([_]Case{
+        .{ chains.good, &.{0x0403} },
+        .{ chains.good_p384, &.{0x0503} },
+        .{ chains.good_ed25519, &.{0x0807} },
+        .{ chains.good_rsa, &.{ 0x0804, 0x0805, 0x0806 } },
+    }) |case| {
+        const key = try Key.fromCertificate(try der(a, case[0]), 1024); // RFC 9500's RSA key
+        for (tls.trust.accepted_schemes ++ [_]u16{ 0x0203, 0x0603, 0x0808, 0x0809, 0 }) |scheme| {
+            const fits = std.mem.indexOfScalar(u16, case[1], scheme) != null;
+            for ([_]usize{ 0, 63, 64, 65, 127, 128, 129 }) |len| {
+                const sig: [129]u8 = @splat(0);
+                try expectError(if (fits) error.DecryptError else error.IllegalParameter, key.verifySignature(scheme, sig[0..len], &.{"x"}));
+            }
+        }
+    }
+
+    const signer = try tls.credentials.keyFromPem(gpa, keys.ed25519);
+    var out: [tls.credentials.max_signature_len]u8 = @splat(0);
+    _ = try signer.sign("both parts", @splat(0), &out);
+    const cert = try a.dupe(u8, try der(a, chains.good_ed25519));
+    const key = try Key.fromCertificate(cert, 2048);
+    try key.verifySignature(0x0807, out[0..64], &.{ "both ", "parts" });
+    try expectError(error.DecryptError, key.verifySignature(0x0807, out[0..65], &.{ "both ", "parts" }));
+
+    // Two octets of the key become a field of their own behind it.
+    const at = std.mem.indexOf(u8, cert, "\x03\x21\x00").?;
+    cert[at + 1] = 0x1f;
+    cert[at + 33 ..][0..2].* = .{ 5, 0 };
+    try expectError(error.BadCertificate, Key.fromCertificate(cert, 2048));
 }
 
 test "a certificate without its key is worth nothing" {
@@ -379,6 +556,9 @@ test "ServerHello: what is refused, and how" {
         try expectEqual(tls.alertFor(case[1]), s.c.alert().?);
         try expect(s.c.nextEvent() == null);
         try expect(std.mem.allEqual(u8, &s.c.key.?.secret, 0));
+        try expectError(error.UnexpectedMessage, s.c.feed(.initial, msg)); // it stays dead
+        try expectError(error.UnexpectedMessage, s.c.feed(.application, ""));
+        try expectEqual(tls.alertFor(case[1]), s.c.alert().?);
     }
 
     // One retry is all there is, and the suite must stay.
@@ -410,10 +590,15 @@ test "the encrypted flight: order, extensions, and every altered byte" {
         .{ "", error.NoApplicationProtocol },
         .{ "\x00\x10\x00\x05\x00\x03\x02h2", error.IllegalParameter }, // not offered
         .{ "\x00\x10\x00\x08\x00\x06\x02h3\x02h3", error.DecodeError }, // two answers
+        .{ "\x00\x10\x00\x03\x00\x01\x00", error.DecodeError }, // an empty one
         .{ "\x00\x33\x00\x00", error.IllegalParameter }, // key_share does not belong here
         .{ "\x00\x2a\x00\x00", error.UnsupportedExtension }, // early_data was not offered
         .{ "\x00\x39\x00\x00", error.UnsupportedExtension }, // QUIC's, over TLS
         .{ "\x00\x00\x00\x01x", error.DecodeError },
+        // supported_groups may come, but as a list of whole groups.
+        .{ "\x00\x0a\x00\x02\x00\x00", error.DecodeError },
+        .{ "\x00\x0a\x00\x03\x00\x01x", error.DecodeError },
+        .{ "\x00\x0a\x00\x04\x00\x02\x00\x1d", error.NoApplicationProtocol },
     };
     for (cases, 0..) |case, i| {
         var s: Script = .{};
@@ -426,6 +611,60 @@ test "the encrypted flight: order, extensions, and every altered byte" {
             return e;
         };
     }
+
+    // Certificate messages (RFC 8446 section 4.4.2).
+    const entry = "\x00\x00\x01x\x00\x00";
+    const lists = [_]Case{
+        .{ "\x01\x07\x00\x00\x06" ++ entry, error.IllegalParameter }, // a request's context
+        .{ "\x00\x00\x00\x00", error.DecodeError }, // no certificate
+        .{ "\x00\x00\x00\x05\x00\x00\x00\x00\x00", error.DecodeError }, // an empty one
+        .{ "\x00\x00\x00\x0a\x00\x00\x01x\x00\x04\x00\x05\x00\x00", error.UnsupportedExtension }, // stapled, not asked for
+        .{ "\x00\x00\x00\x06" ++ entry, error.BadCertificate },
+        .{ "\x00\x00\x00\x42" ++ entry ++ entry ++ entry ++ entry ++ entry ++ entry ++ entry ++ entry ++ entry ++ entry ++ entry, error.BadCertificate },
+    };
+    for (lists, 0..) |case, i| {
+        var s: Script = .{};
+        try s.init(.{});
+        defer s.deinit();
+        try s.c.feed(.initial, s.hello);
+        s.drain();
+        try s.c.feed(.handshake, s.message(0));
+        expectError(case[1], s.c.feed(.handshake, try tc.message(s.r.arena.allocator(), 11, case[0]))) catch |e| {
+            std.debug.print("certificate case {d}\n", .{i});
+            return e;
+        };
+    }
+
+    // A Finished that is wrong, or of another hash's length.
+    for ([_]struct { usize, tls.Error }{ .{ 0, error.DecryptError }, .{ 1, error.DecodeError } }) |case| {
+        var s: Script = .{};
+        try s.init(.{});
+        defer s.deinit();
+        try s.c.feed(.initial, s.hello);
+        s.drain();
+        for (0..3) |n| try s.c.feed(.handshake, s.message(n));
+        const zeros: [48]u8 = @splat(0);
+        const len = s.c.suite.hash().len() - case[0];
+        try expectError(case[1], s.c.feed(.handshake, try tc.message(s.r.arena.allocator(), 20, zeros[0..len])));
+        try expect(!s.c.isComplete());
+    }
+
+    // Answers to what this client did not ask: an address is not sent, nor an empty ALPN list.
+    for ([_][]const u8{ "\x00\x00\x00\x00", "\x00\x10\x00\x05\x00\x03\x02h3" }, 0..) |body, i| for ([_]bool{ true, false }) |asked| {
+        var s: Script = .{};
+        try s.init(.{});
+        defer s.deinit();
+        try s.c.feed(.initial, s.hello);
+        s.drain();
+        s.r.client.require_alpn = false;
+        if (!asked) if (i == 0) {
+            s.r.client.server_name = "192.0.2.1";
+        } else {
+            s.r.client.alpn = &.{};
+        };
+        const result = s.c.feed(.handshake, try a_ext(s.r.arena.allocator(), body));
+        if (asked) try result else try expectError(error.UnsupportedExtension, result);
+    };
 
     // Skipping or repeating a message. 0 EncryptedExtensions, 1 Certificate, 2 CertificateVerify, 3 Finished.
     for ([_][]const usize{ &.{1}, &.{ 0, 2 }, &.{ 0, 3 }, &.{ 0, 1, 3 }, &.{ 0, 0 }, &.{ 0, 1, 1 }, &.{ 0, 1, 2, 2 } }) |order| {
@@ -485,20 +724,32 @@ test "a client certificate request is answered with an empty one" {
     try expect(s.c.isComplete());
     try expect(std.mem.startsWith(u8, s.c.nextEvent().?.write.bytes, &.{ 11, 0, 0, 4, 0, 0, 0, 0, 20 }));
 
-    var t: Script = .{};
-    try t.init(.{});
-    defer t.deinit();
-    try t.c.feed(.initial, t.hello);
-    t.drain();
-    try t.c.feed(.handshake, t.message(0));
-    // Without signature_algorithms (RFC 8446 section 4.3.2).
-    try expectError(error.MissingExtension, t.c.feed(.handshake, &.{ 13, 0, 0, 3, 0, 0, 0 }));
+    const Case = struct { []const u8, tls.Error };
+    for ([_]Case{
+        .{ &.{ 13, 0, 0, 3, 0, 0, 0 }, error.MissingExtension }, // no signature_algorithms (RFC 8446 section 4.3.2)
+        .{ &.{ 13, 0, 0, 4, 1, 7, 0, 0 }, error.IllegalParameter }, // a context, during the handshake
+        .{ &.{ 13, 0, 0, 9, 0, 0, 6, 0, 13, 0, 2, 0, 0 }, error.DecodeError }, // no scheme
+        .{ &.{ 13, 0, 0, 10, 0, 0, 7, 0, 13, 0, 3, 0, 1, 4 }, error.DecodeError }, // half a scheme
+    }) |case| {
+        var t: Script = .{};
+        try t.init(.{});
+        defer t.deinit();
+        try t.c.feed(.initial, t.hello);
+        t.drain();
+        try t.c.feed(.handshake, t.message(0));
+        try expectError(case[1], t.c.feed(.handshake, case[0]));
+    }
 }
 
 test "QUIC mode as the client" {
     var s: Script = .{};
     try s.init(.{ .transport = .{ .quic = "ours" } });
     defer s.deinit();
+    var early: Script = .{};
+    try early.init(.{ .transport = .{ .quic = "ours" } });
+    defer early.deinit();
+    // A whole ServerHello, but in another level's stream.
+    try expectError(error.UnexpectedMessage, early.c.feed(.handshake, early.hello));
     try expectEqualStrings("ours", s.hs.peer_params.?);
     try expectEqual(0, s.c.session_id_len);
     try s.c.feed(.initial, s.hello);
@@ -527,14 +778,41 @@ test "QUIC mode as the client" {
     try expectError(error.InternalError, c.start()); // no ALPN
 }
 
+/// `n` empty extensions of types 100, 101, …
+fn numbered(comptime n: usize) [4 * n]u8 {
+    var out: [4 * n]u8 = @splat(0);
+    for (0..n) |i| out[4 * i + 1] = 100 + @as(u8, @intCast(i));
+    return out;
+}
+
+test "bounds and settings of the client" {
+    var r: Rig = undefined;
+    try r.good();
+    defer r.deinit();
+    var c: tls.ClientConnection = try .init(gpa, &r.client, .{});
+    defer c.deinit();
+    var out: [16]u8 = undefined;
+    try expectError(error.NotComplete, c.hs.exportKeyingMaterial("EXPORTER-x", "", &out));
+    r.client.max_message_len = 300; // the certificates are longer
+    try expectError(error.DecodeError, r.result());
+    r.client.max_message_len = 64 * 1024;
+    r.client.alpn = &.{""};
+    try expectError(error.InternalError, r.result());
+}
+
 test "tickets are read past, malformed ones refused, and other messages too" {
     const Case = struct { []const u8, ?tls.Error };
     for ([_]Case{
         .{ &.{ 4, 0, 0, 14, 0, 0, 0, 9, 1, 2, 3, 4, 0, 0, 1, 7, 0, 0 }, null },
         .{ &.{ 4, 0, 0, 13, 0, 0, 0, 9, 1, 2, 3, 4, 0, 0, 0, 0, 0 }, error.DecodeError },
+        // Sixteen extensions are remembered to find a second of one type; one more is too many.
+        .{ &([_]u8{ 4, 0, 0, 78, 0, 0, 0, 9, 1, 2, 3, 4, 0, 0, 1, 7, 0, 64 } ++ numbered(16)), null },
+        .{ &([_]u8{ 4, 0, 0, 82, 0, 0, 0, 9, 1, 2, 3, 4, 0, 0, 1, 7, 0, 68 } ++ numbered(17)), error.DecodeError },
         .{ &.{ 11, 0, 0, 1, 0 }, error.UnexpectedMessage },
         .{ &.{ 13, 0, 0, 1, 0 }, error.UnexpectedMessage },
         .{ &.{ 24, 0, 0, 1, 2 }, error.IllegalParameter },
+        .{ &.{ 24, 0, 0, 0 }, error.DecodeError },
+        .{ &.{ 24, 0, 0, 2, 0, 0 }, error.DecodeError },
         .{ &.{ 0, 0, 0, 0 }, error.UnexpectedMessage }, // HelloRequest
         // A good KeyUpdate, but a good ticket behind it under the old keys (RFC 8446 section 5.1).
         .{ &.{ 24, 0, 0, 1, 0 }, null },

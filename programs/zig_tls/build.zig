@@ -74,6 +74,28 @@ pub fn build(b: *std.Build) void {
     client_mod.addImport("zig_tls", mod);
     b.installArtifact(b.addExecutable(.{ .name = "zig-tls-client", .root_module = client_mod }));
 
+    // Certificate chains with known verdicts (tools/limbo.sh).
+    const limbo_mod = b.createModule(.{
+        .root_source_file = b.path("tools/limbo.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    limbo_mod.addImport("zig_tls", mod);
+    const limbo = b.addExecutable(.{ .name = "zig-tls-limbo", .root_module = limbo_mod });
+    b.step("limbo", "Build the runner for x509-limbo").dependOn(&b.addInstallArtifact(limbo, .{}).step);
+
+    // Client and server on a simulated network, for as long as one likes.
+    const soak_mod = b.createModule(.{
+        .root_source_file = b.path("tools/soak.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    soak_mod.addImport("zig_tls", mod);
+    soak_mod.addAnonymousImport("test_keys", .{ .root_source_file = b.path("src/test_keys.zig") });
+    soak_mod.addAnonymousImport("test_chains", .{ .root_source_file = b.path("src/test_chains.zig") });
+    const soak = b.addExecutable(.{ .name = "zig-tls-soak", .root_module = soak_mod });
+    b.step("soak", "Build the soak test").dependOn(&b.addInstallArtifact(soak, .{}).step);
+
     // The shim BoringSSL's test runner drives (tools/bogo.sh).
     const shim_mod = b.createModule(.{
         .root_source_file = b.path("tools/bogo_shim.zig"),
