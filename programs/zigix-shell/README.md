@@ -89,7 +89,7 @@ where dash does otherwise (`tests/cases-bash.txt`), and 2 for this shell's own l
 **Pseudo-terminal**: 21 of 21 on Linux and macOS, looking at the kernel's side as well: who has the
 terminal, process groups, process states, terminal modes.
 
-**Mutations**: see [MUTATIONS.md](MUTATIONS.md).
+**Mutations**: 41 of 41 noticed by the tests; see [MUTATIONS.md](MUTATIONS.md).
 
 ## Where dash and bash differ
 
