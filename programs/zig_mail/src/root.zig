@@ -3,6 +3,9 @@
 //! - `Message`: a message read into its parts.
 //! - `compose`: a message written.
 //! - `address`, `date`, `param`, `header`, `encoded_word`, `codec`, `charset`: the pieces.
+//! - `smtp`: a message sent, over the caller's `Transport`; `sasl`, `mta_sts`.
+//! - `smtp_server`: messages received.
+//! - `imap`: a mailbox read and changed; `imap_data`: what the server says about messages.
 //! - `dkim`, `spf`, `dmarc`, `arc`, `authres`: who a message is from, with the caller's `dns.Resolver`.
 
 pub const message = @import("message.zig");
@@ -39,6 +42,15 @@ pub const rsa = @import("rsa.zig");
 pub const tags = @import("tags.zig");
 pub const zone = @import("zone.zig");
 
+pub const line = @import("line.zig");
+pub const Transport = line.Transport;
+pub const sasl = @import("sasl.zig");
+pub const smtp = @import("smtp.zig");
+pub const smtp_server = @import("smtp_server.zig");
+pub const imap = @import("imap.zig");
+pub const imap_data = @import("imap_data.zig");
+pub const mta_sts = @import("mta_sts.zig");
+
 test {
     _ = message;
     _ = compose;
@@ -59,4 +71,11 @@ test {
     _ = rsa;
     _ = tags;
     _ = zone;
+    _ = line;
+    _ = sasl;
+    _ = smtp;
+    _ = smtp_server;
+    _ = imap;
+    _ = imap_data;
+    _ = mta_sts;
 }

@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const mail = @import("zig_mail");
+const Connection = @import("net.zig").Connection;
 
 const usage =
     \\zmail: read and write Internet mail
@@ -11,6 +12,9 @@ const usage =
     \\  zmail extract FILE DIR          save every part that has a file name into DIR
     \\  zmail write [options] < TEXT    a message, on standard output
     \\  zmail sign [options] [FILE]     the message with a DKIM signature, on standard output
+    \\  zmail send [options] [FILE]     hand a message to an SMTP server
+    \\  zmail imap [options]            the mailboxes on an IMAP server; with --mailbox its messages
+    \\                                  (identifier, size, subject); with --uid too, that message
     \\  zmail auth [options] [FILE]     check SPF, DKIM, DMARC and ARC; prints the results field
     \\
     \\Without FILE, or with "-", the message is read from standard input.
@@ -22,6 +26,21 @@ const usage =
     \\
     \\Options for sign:
     \\  --domain NAME, --selector NAME, --key FILE    PEM, RSA or Ed25519
+    \\
+    \\Options for send:
+    \\  --server NAME, --port N       default port 587, or 465 with --tls implicit
+    \\  --address ADDR                of the server; needed, as names are not looked up
+    \\  --tls starttls|implicit|none  default starttls
+    \\  --ca FILE                     PEM roots instead of the system's
+    \\  --user NAME, --password-file FILE
+    \\  --helo NAME                   this host's name, default localhost
+    \\  --from ADDR, --to ADDR        for the envelope; --to several times
+    \\
+    \\Options for imap:
+    \\  --mailbox NAME, --uid N       reading changes nothing, not even whether it was read
+    \\  --server, --port, --address, --tls, --ca, --user, --password-file
+    \\                                as for send; default port 993, or 143 with --tls starttls;
+    \\                                default --tls implicit, and none is not possible
     \\
     \\Options for auth:
     \\  --id NAME         this host, in the results
@@ -60,6 +79,19 @@ const Context = struct {
         return std.Io.Dir.cwd().readFileAlloc(c.io, path, c.a, .limited(max_message)) catch |e| fail("{s}: {s}", .{ path, @errorName(e) });
     }
 
+    fn entropy(c: *const Context) mail.Entropy {
+        return .{
+            .ctx = @constCast(&c.io),
+            .fillFn = struct {
+                fn f(ctx: ?*anyopaque, out: []u8) void {
+                    const io: *const std.Io = @ptrCast(@alignCast(ctx.?));
+                    // A boundary, an identifier or a nonce that can be guessed is worse than none.
+                    io.randomSecure(out) catch |e| fail("no randomness: {s}", .{@errorName(e)});
+                }
+            }.f,
+        };
+    }
+
     fn message(c: Context, path: []const u8) mail.Message {
         return mail.Message.parse(c.a, c.read(path), .{}) catch |e| fail("{s}: {s}", .{ path, @errorName(e) });
     }
@@ -95,6 +127,10 @@ pub fn main(init: std.process.Init) !u8 {
         try write(c, rest);
     } else if (std.mem.eql(u8, command, "sign")) {
         try sign(c, rest);
+    } else if (std.mem.eql(u8, command, "imap")) {
+        try readMailbox(c, rest);
+    } else if (std.mem.eql(u8, command, "send")) {
+        try send(c, rest);
     } else if (std.mem.eql(u8, command, "auth")) {
         try auth(c, rest);
     } else wrong("unknown command {s}; see zmail help", .{command});
@@ -250,17 +286,7 @@ fn write(c: Context, args: []const []const u8) !void {
         } else wrong("unknown option {s}", .{o});
     }
     if (draft.from.len == 0) wrong("--from is needed", .{});
-    var random: std.Io = c.io;
-    const entropy: mail.Entropy = .{
-        .ctx = &random,
-        .fillFn = struct {
-            fn f(ctx: ?*anyopaque, out: []u8) void {
-                const io: *std.Io = @ptrCast(@alignCast(ctx.?));
-                // A boundary or an identifier that can be guessed is worse than no message.
-                io.randomSecure(out) catch |e| fail("no randomness: {s}", .{@errorName(e)});
-            }
-        }.f,
-    };
+    const entropy = c.entropy();
     draft.message_id = mail.compose.messageId(c.a, entropy, domain orelse draft.from[0].domain) catch |e| wrong("--message-id-domain: {s}", .{@errorName(e)});
     parts.items[0] = .{ .text = .{ .text = c.read("-") } };
     draft.body = if (parts.items.len == 1) parts.items[0] else .{ .multipart = .{ .parts = parts.items } };
@@ -373,4 +399,111 @@ fn auth(c: Context, args: []const []const u8) !void {
     } else |e| std.debug.print("zmail: {s}: no DMARC check: {s}\n", .{ file, @errorName(e) });
     const results = mail.authres.write(c.a, o.id, try mail.authres.items(c.a, f)) catch |e| wrong("--id: {s}", .{@errorName(e)});
     try c.out.print("Authentication-Results: {s}\r\n", .{results});
+}
+
+fn connect(c: Context, address: []const u8, port: u16, name: []const u8, ca: []const u8) *Connection {
+    const n = c.a.create(Connection) catch @panic("out of memory");
+    n.open(c.a, c.io, address, port, name, if (ca.len == 0) null else c.read(ca)) catch |e| fail("{s} port {d}: {s}", .{ address, port, @errorName(e) });
+    return n;
+}
+
+fn encrypt(c: Context, n: *Connection) mail.Transport {
+    return n.encrypt(c.a) catch |e| fail("TLS with {s}: {s}", .{ n.config.server_name, @errorName(e) });
+}
+
+fn send(c: Context, args: []const []const u8) !void {
+    var o: struct { server: []const u8 = "", address: []const u8 = "", port: []const u8 = "", tls: []const u8 = "starttls", ca: []const u8 = "", user: []const u8 = "", @"password-file": []const u8 = "", helo: []const u8 = "localhost", from: []const u8 = "" } = .{};
+    var to: std.ArrayList([]const u8) = .empty;
+    var rest: std.ArrayList([]const u8) = .empty;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--to") and i + 1 < args.len) {
+            i += 1;
+            try to.append(c.a, args[i]);
+        } else try rest.append(c.a, args[i]);
+    }
+    const file = options(&o, rest.items);
+    const Mode = enum { starttls, implicit, none };
+    const mode = std.meta.stringToEnum(Mode, o.tls) orelse wrong("--tls {s}: starttls, implicit or none", .{o.tls});
+    if (o.server.len == 0 or o.address.len == 0 or to.items.len == 0) wrong("--server, --address and --to are needed", .{});
+    if (o.user.len != 0 and (mode == .none or o.@"password-file".len == 0)) wrong("--user needs TLS and --password-file", .{});
+    const port = if (o.port.len == 0) @as(u16, if (mode == .implicit) 465 else 587) else std.fmt.parseInt(u16, o.port, 10) catch wrong("--port {s}", .{o.port});
+    const m = c.read(file);
+
+    const n = connect(c, o.address, port, o.server, if (mode == .none) "/dev/null" else o.ca);
+    defer n.close();
+    var client: mail.smtp.Client = .init(if (mode == .implicit) encrypt(c, n) else n.plain());
+    client.hello(c.a, o.helo) catch |e| said(&client, "greeting", e);
+    if (mode == .starttls) {
+        client.startTls(c.a) catch |e| said(&client, "STARTTLS", e);
+        client.secured(encrypt(c, n));
+        client.hello(c.a, o.helo) catch |e| said(&client, "greeting", e);
+    }
+    if (o.user.len != 0) {
+        const password = std.mem.trimEnd(u8, c.read(o.@"password-file"), "\r\n");
+        client.login(c.a, .{ .user = o.user, .secret = .{ .password = password } }, c.entropy()) catch |e| said(&client, "login", e);
+    }
+    const r = client.send(c.a, .{ .from = o.from, .to = to.items }, m) catch |e| said(&client, "message", e);
+    client.quit(c.a);
+    var bad = !r.accepted;
+    for (to.items, r.recipients) |address, x| {
+        if (r.accepted and x.isPositive()) continue;
+        bad = true;
+        const why = if (x.code == 0 or x.isPositive()) r.reply else x;
+        std.debug.print("zmail: {s}: {d} {s}\n", .{ address, why.code, why.text });
+    }
+    if (bad) std.process.exit(1);
+    try c.out.print("{d} {s}\n", .{ r.reply.code, r.reply.text });
+}
+
+fn said(client: *const mail.smtp.Client, what: []const u8, e: anyerror) noreturn {
+    if (e == error.Refused) fail("{s}: {d} {s}", .{ what, client.refusal.code, client.refusal.text });
+    fail("{s}: {s}", .{ what, @errorName(e) });
+}
+
+fn readMailbox(c: Context, args: []const []const u8) !void {
+    var o: struct { server: []const u8 = "", address: []const u8 = "", port: []const u8 = "", tls: []const u8 = "implicit", ca: []const u8 = "", user: []const u8 = "", @"password-file": []const u8 = "", mailbox: []const u8 = "", uid: []const u8 = "" } = .{};
+    // `options` takes the one word that is no option for a file.
+    if (options(&o, args).len > 1) wrong("nothing goes behind the options", .{});
+    const Mode = enum { starttls, implicit };
+    const mode = std.meta.stringToEnum(Mode, o.tls) orelse wrong("--tls {s}: starttls or implicit", .{o.tls});
+    if (o.server.len == 0 or o.address.len == 0 or o.user.len == 0 or o.@"password-file".len == 0) wrong("--server, --address, --user and --password-file are needed", .{});
+    if (o.uid.len != 0 and o.mailbox.len == 0) wrong("--uid needs --mailbox", .{});
+    const port = if (o.port.len == 0) @as(u16, if (mode == .implicit) 993 else 143) else std.fmt.parseInt(u16, o.port, 10) catch wrong("--port {s}", .{o.port});
+    const uid = if (o.uid.len == 0) null else std.fmt.parseInt(u32, o.uid, 10) catch wrong("--uid {s}", .{o.uid});
+    const password = std.mem.trimEnd(u8, c.read(o.@"password-file"), "\r\n");
+
+    const n = connect(c, o.address, port, o.server, o.ca);
+    defer n.close();
+    var client: mail.imap.Client = .init(if (mode == .implicit) encrypt(c, n) else n.plain());
+    client.hello(c.a) catch |e| imapSaid(&client, "greeting", e);
+    if (mode == .starttls) {
+        client.startTls(c.a) catch |e| imapSaid(&client, "STARTTLS", e);
+        client.secured(encrypt(c, n));
+        client.hello(c.a) catch |e| imapSaid(&client, "greeting", e);
+    }
+    client.login(c.a, .{ .user = o.user, .secret = .{ .password = password } }, c.entropy()) catch |e| imapSaid(&client, "login", e);
+    defer client.logout(c.a);
+    if (o.mailbox.len == 0) {
+        const boxes = client.list(c.a, .{ .wire = "*" }) catch |e| imapSaid(&client, "list", e);
+        for (boxes) |b| if (b.isSelectable()) try c.out.print("{s}\n", .{b.text});
+        return;
+    }
+    const name = client.mailbox(c.a, o.mailbox) catch wrong("--mailbox: not a name", .{});
+    _ = client.select(c.a, name, true) catch |e| imapSaid(&client, "mailbox", e);
+    if (uid) |u| {
+        const got = client.fetch(c.a, &.{.one(u)}, .{ .sections = &.{.{}} }) catch |e| imapSaid(&client, "message", e);
+        if (got.len == 0) fail("no message {d}", .{u});
+        return c.out.writeAll(got[0].sections[0] orelse fail("the server did not send message {d}", .{u}));
+    }
+    const got = client.fetch(c.a, &.{.all}, .{ .envelope = true, .size = true }) catch |e| imapSaid(&client, "messages", e);
+    for (got) |m| {
+        const subject = if (m.envelope) |e| e.subject orelse "" else "";
+        try c.out.print("{d}\t{d}\t{s}\n", .{ m.uid, m.size orelse 0, try utf8(c, try mail.encoded_word.decode(c.a, subject)) });
+    }
+}
+
+fn imapSaid(client: *const mail.imap.Client, what: []const u8, e: anyerror) noreturn {
+    if (client.refusal.text.len != 0) fail("{s}: {s}", .{ what, client.refusal.text });
+    fail("{s}: {s}", .{ what, @errorName(e) });
 }

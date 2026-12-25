@@ -15,11 +15,16 @@ pub fn build(b: *std.Build) void {
 
     const mod = b.addModule("zig_mail", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
 
+    const tls = b.createModule(.{ .root_source_file = b.path("../zig_tls/src/root.zig"), .target = target, .optimize = optimize });
+    const mod_tls = b.addModule("zig_mail_tls", .{ .root_source_file = b.path("src/tls.zig"), .target = target, .optimize = optimize });
+    mod_tls.addImport("zig_mail", mod);
+    mod_tls.addImport("zig_tls", tls);
+
     const test_mod = b.createModule(.{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = test_optimize });
     test_mod.addAnonymousImport("rfc_auth.txt", .{ .root_source_file = b.path("testdata/rfc_auth.txt") });
     const test_step = b.step("test", "Vectors, damaged input and the freestanding check");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "unit", .root_module = test_mod })).step);
-    for ([_][]const u8{ "mime_test", "auth_test", "fuzz_test", "auth_fuzz_test" }) |name| {
+    for ([_][]const u8{ "mime_test", "auth_test", "fuzz_test", "auth_fuzz_test", "net_fuzz_test" }) |name| {
         const m = b.createModule(.{ .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})), .target = target, .optimize = test_optimize, .link_libc = if (std.mem.endsWith(u8, name, "fuzz_test")) true else null });
         m.addImport("zig_mail", test_mod);
         m.addOptions("settings", settings);
@@ -29,13 +34,17 @@ pub fn build(b: *std.Build) void {
 
     const tool = b.createModule(.{ .root_source_file = b.path("tools/zmail.zig"), .target = target, .optimize = optimize });
     tool.addImport("zig_mail", mod);
+    tool.addImport("zig_mail_tls", mod_tls);
+    tool.addImport("zig_tls", tls);
     b.installArtifact(b.addExecutable(.{ .name = "zmail", .root_module = tool }));
 
     // What the comparisons with other implementations drive; not installed by default.
     const compare = b.step("compare-tools", "Build the helpers of tools/compare*.py");
-    for ([_][]const u8{ "shape", "suite", "auth" }) |name| {
+    for ([_][]const u8{ "shape", "suite", "auth", "smtp", "smtpd", "imap" }) |name| {
         const m = b.createModule(.{ .root_source_file = b.path(b.fmt("tools/{s}.zig", .{name})), .target = target, .optimize = optimize });
         m.addImport("zig_mail", mod);
+        m.addImport("zig_mail_tls", mod_tls);
+        m.addImport("zig_tls", tls);
         compare.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = b.fmt("zig-mail-{s}", .{name}), .root_module = m }), .{}).step);
     }
 

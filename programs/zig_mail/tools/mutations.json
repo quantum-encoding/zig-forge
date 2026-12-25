@@ -922,5 +922,936 @@
   "authres.zig",
   "    l.skip() catch return true;\n    var got",
   "    var got"
+ ],
+ [
+  "line-lf",
+  "a LF alone ends a line",
+  "line.zig",
+  "if (have[i] == '\\n') return error.BadLine;",
+  "if (have[i] == '\\n') {\n                    in.start += i + 1;\n                    return have[0..i];\n                }"
+ ],
+ [
+  "line-cr",
+  "a CR in a line",
+  "line.zig",
+  "if (have[i + 1] != '\\n') return error.BadLine;",
+  ""
+ ],
+ [
+  "line-length",
+  "a full buffer is read into",
+  "line.zig",
+  "if (have.len == in.buf.len) return error.BadLine;",
+  "if (have.len == in.buf.len) return error.Closed;"
+ ],
+ [
+  "scram-nonce",
+  "the server's nonce is not compared",
+  "sasl.zig",
+  "nonce.len <= x.nonce_buf.len or !std.mem.startsWith(u8, nonce, &x.nonce_buf)",
+  "nonce.len <= x.nonce_buf.len"
+ ],
+ [
+  "scram-nonce-own",
+  "the server may add nothing",
+  "sasl.zig",
+  "nonce.len <= x.nonce_buf.len or ",
+  ""
+ ],
+ [
+  "scram-count",
+  "one iteration is enough",
+  "sasl.zig",
+  "n < min_iterations or ",
+  ""
+ ],
+ [
+  "scram-count-max",
+  "any number of iterations",
+  "sasl.zig",
+  " or n > max_iterations",
+  ""
+ ],
+ [
+  "scram-server",
+  "the server's signature is not compared",
+  "sasl.zig",
+  "if (!crypto.timing_safe.eql([32]u8, got, x.server_signature)) return error.ServerNotVerified;",
+  ""
+ ],
+ [
+  "scram-finish",
+  "a yes without the signature",
+  "sasl.zig",
+  "if (!x.verified) return error.ServerNotVerified",
+  "{}"
+ ],
+ [
+  "scram-y",
+  "a missing offer is not told",
+  "sasl.zig",
+  "else if (binding != null) \"y,,\" else \"n,,\"",
+  "else \"n,,\""
+ ],
+ [
+  "scram-escape",
+  "commas in names",
+  "sasl.zig",
+  "',' => try out.appendSlice(a, \"=2C\"),",
+  "',' => try out.append(a, ','),"
+ ],
+ [
+  "sasl-token",
+  "a token is sent as a password",
+  "sasl.zig",
+  ".PLAIN, .LOGIN => credentials.secret == .password,",
+  ".PLAIN, .LOGIN => true,"
+ ],
+ [
+  "sasl-control",
+  "controls in passwords",
+  "sasl.zig",
+  "for (secret) |c| if (c < ' ' or c == 0x7f) return error.BadCredentials;",
+  ""
+ ],
+ [
+  "login-clear",
+  "passwords over an open connection",
+  "smtp.zig",
+  "if (!c.in.transport.secure) return error.NotSecure;",
+  ""
+ ],
+ [
+  "starttls-injected",
+  "what follows the go-ahead is kept",
+  "smtp.zig",
+  "if (!c.in.isEmpty()) return error.BadReply;\n    }",
+  "}"
+ ],
+ [
+  "starttls-ignored",
+  "after STARTTLS it goes on in the clear",
+  "smtp.zig",
+  "c.state = .broken; // until `secured`",
+  ""
+ ],
+ [
+  "starttls-missing",
+  "STARTTLS without an offer",
+  "smtp.zig",
+  "if (!c.extensions.starttls) return error.Unsupported;",
+  ""
+ ],
+ [
+  "smtp-unasked",
+  "answers before the question",
+  "smtp.zig",
+  "if (!c.in.isEmpty()) {\n            c.state = .broken;\n            return error.BadReply;\n        }",
+  ""
+ ],
+ [
+  "smtp-dot",
+  "dots are not doubled",
+  "smtp.zig",
+  "if (l.text.len != 0 and l.text[0] == '.') {",
+  "if (false) {"
+ ],
+ [
+  "smtp-cr",
+  "bare CRs are sent",
+  "smtp.zig",
+  "std.mem.indexOfAny(u8, l.text, \"\\r\\x00\") != null",
+  "std.mem.indexOfScalar(u8, l.text, 0) != null"
+ ],
+ [
+  "smtp-long",
+  "lines of any length",
+  "smtp.zig",
+  "l.text.len > 998 or ",
+  "l.text.len > 999 or "
+ ],
+ [
+  "smtp-address",
+  "addresses are not checked",
+  "smtp.zig",
+  "for (atom) |c| if (c < 0x80 and !text.isAtext(c)) return error.BadAddress;",
+  ""
+ ],
+ [
+  "smtp-quoted",
+  "line ends in quoted local parts",
+  "smtp.zig",
+  "if (i == local.len - 1 or local[i] < ' ' or local[i] == 0x7f) return error.BadAddress;",
+  "if (i == local.len - 1) return error.BadAddress;"
+ ],
+ [
+  "smtp-name",
+  "any name in EHLO",
+  "smtp.zig",
+  "if (!isHostOrLiteral(name)) return error.BadName;",
+  ""
+ ],
+ [
+  "smtp-nobody",
+  "DATA without a recipient",
+  "smtp.zig",
+  "if (refused_by != null or good == 0) return",
+  "if (refused_by != null) return"
+ ],
+ [
+  "smtp-go",
+  "the message without a go-ahead",
+  "smtp.zig",
+  "if (go.code != 354) {",
+  "if (go.code >= 600) {"
+ ],
+ [
+  "smtp-maybe",
+  "a lost answer is a refusal",
+  "smtp.zig",
+  "error.TransportFailed, error.Closed => error.MaybeSent,\n",
+  ""
+ ],
+ [
+  "smtp-group",
+  "all recipients at once",
+  "smtp.zig",
+  "if (x.pipelining) 50 else 1",
+  "if (x.pipelining) 1000 else 1"
+ ],
+ [
+  "smtp-pipelining",
+  "pipelining without an offer",
+  "smtp.zig",
+  "if (x.pipelining) 50 else 1",
+  "50"
+ ],
+ [
+  "smtp-lines",
+  "answers without end",
+  "smtp.zig",
+  "for (0..max_lines) |_| {",
+  "while (true) {"
+ ],
+ [
+  "smtp-codes",
+  "codes that change in an answer",
+  "smtp.zig",
+  " or code != null and code.? != n",
+  ""
+ ],
+ [
+  "smtp-eight",
+  "eight bits without an offer",
+  "smtp.zig",
+  "if (utf8 and !x.utf8 or facts.eight_bit and !x.eight_bit) return error.Unsupported;",
+  ""
+ ],
+ [
+  "smtp-text",
+  "controls in answers",
+  "smtp.zig",
+  "if (b < ' ' or b >= 0x7f) '?' else b",
+  "b"
+ ],
+ [
+  "sts-two",
+  "of two records the last",
+  "mta_sts.zig",
+  "if (found != null) return null;",
+  ""
+ ],
+ [
+  "sts-wildcard",
+  "* stands for several labels",
+  "mta_sts.zig",
+  "const dot = std.mem.indexOfScalar(u8, h, '.') orelse continue;",
+  "const dot = std.mem.lastIndexOfScalar(u8, h[0 .. h.len -| m.len], '.') orelse std.mem.indexOfScalar(u8, h, '.') orelse continue;\n                if (std.ascii.endsWithIgnoreCase(h, m[1..])) return true;"
+ ],
+ [
+  "sts-wildcard-mx",
+  "any pattern",
+  "mta_sts.zig",
+  "if (!@import(\"dkim.zig\").isHost(host)) return error.BadPolicy;",
+  "if (host.len == 0) return error.BadPolicy;"
+ ],
+ [
+  "sts-version",
+  "any version",
+  "mta_sts.zig",
+  "if (!version and !eq(u8, value, \"STSv1\")) return error.BadPolicy;",
+  ""
+ ],
+ [
+  "sts-mx",
+  "enforce without a host",
+  "mta_sts.zig",
+  "if (!version or mx.items.len == 0 and m != .none) return error.BadPolicy;",
+  "if (!version) return error.BadPolicy;"
+ ],
+ [
+  "rx-lf",
+  "CRLF . LF ends a message",
+  "smtp_server.zig",
+  "                .dot => switch (c) {\n",
+  "                .dot => if (c == '\\n') {\n                    b.done = true;\n                    return n;\n                } else switch (c) {\n"
+ ],
+ [
+  "rx-bare-lf",
+  "a LF alone starts a line",
+  "smtp_server.zig",
+  "            '\\n' => b.bare = true,",
+  "            '\\n' => {\n                try b.put(a, \"\\n\");\n                b.state = .start;\n            },"
+ ],
+ [
+  "rx-bare-lf-kept",
+  "a LF alone is let through",
+  "smtp_server.zig",
+  "            '\\n' => b.bare = true,",
+  "            '\\n' => try b.put(a, \"\\n\"),"
+ ],
+ [
+  "rx-bare-cr",
+  "a CR alone is let through",
+  "smtp_server.zig",
+  "                } else {\n                    b.bare = true;\n                    try b.ordinary(a, c);",
+  "                } else {\n                    try b.ordinary(a, c);"
+ ],
+ [
+  "rx-bare-dot-cr",
+  "a dot and a CR alone",
+  "smtp_server.zig",
+  "                    b.bare = true;\n                    try b.ordinary(a, c);\n                },\n                .inside",
+  "                    try b.ordinary(a, c);\n                },\n                .inside"
+ ],
+ [
+  "rx-dots",
+  "dots stay doubled",
+  "smtp_server.zig",
+  "                    '.' => b.state = .dot,",
+  "                    '.' => {\n                        try b.put(a, \".\");\n                        b.state = .dot;\n                    },"
+ ],
+ [
+  "rx-refuse",
+  "a bare CR or LF is taken",
+  "smtp_server.zig",
+  "if (body.bare) {",
+  "if (false) {"
+ ],
+ [
+  "rx-size",
+  "messages of any size",
+  "smtp_server.zig",
+  "if (b.out.items.len + s.len > b.max) {",
+  "if (false) {"
+ ],
+ [
+  "rx-endless",
+  "reading without end",
+  "smtp_server.zig",
+  "if (body.seen > max *| 2 +| (1 << 20)) {",
+  "if (false) {"
+ ],
+ [
+  "rx-early-data",
+  "the message before the go-ahead",
+  "smtp_server.zig",
+  "if (try s.early()) return .closed;\n        try s.say(354",
+  "try s.say(354"
+ ],
+ [
+  "rx-early-tls",
+  "commands behind STARTTLS",
+  "smtp_server.zig",
+  "                if (try s.early()) return .closed;\n                try s.say(220",
+  "                try s.say(220"
+ ],
+ [
+  "rx-early-hello",
+  "commands behind EHLO",
+  "smtp_server.zig",
+  "                if (try s.early()) return .closed;\n                if (args.len > s.helo",
+  "                if (args.len > s.helo"
+ ],
+ [
+  "rx-tls-forget",
+  "what was said before TLS counts",
+  "smtp_server.zig",
+  "        s.helo_len = 0;\n        s.extended = false;\n        s.reset();",
+  "        s.reset();"
+ ],
+ [
+  "rx-tls-need",
+  "mail without TLS",
+  "smtp_server.zig",
+  "if (s.config.require_tls and !s.isSecure()) return s.bad(530, \"5.7.0 \", \"say STARTTLS first\");",
+  ""
+ ],
+ [
+  "rx-tls-again",
+  "STARTTLS inside TLS",
+  "smtp_server.zig",
+  "if (!s.config.starttls or s.isSecure()) return s.bad(",
+  "if (!s.config.starttls) return s.bad("
+ ],
+ [
+  "rx-errors",
+  "any number of bad commands",
+  "smtp_server.zig",
+  "s.errors >= s.config.max_errors or ",
+  ""
+ ],
+ [
+  "rx-idle",
+  "any number of commands",
+  "smtp_server.zig",
+  " or s.idle >= s.config.max_idle_commands",
+  ""
+ ],
+ [
+  "rx-guess",
+  "guessing addresses is free",
+  "smtp_server.zig",
+  "            s.errors += 1; // guessing addresses\n",
+  ""
+ ],
+ [
+  "rx-forgive",
+  "errors are never forgotten",
+  "smtp_server.zig",
+  "            s.errors = 0;\n",
+  ""
+ ],
+ [
+  "rx-recipients",
+  "any number of recipients",
+  "smtp_server.zig",
+  "if (s.to.items.len >= s.config.max_recipients) {",
+  "if (false) {"
+ ],
+ [
+  "rx-nobody",
+  "DATA without a recipient",
+  "smtp_server.zig",
+  "if (s.to.items.len == 0) return s.bad(503, \"5.5.1 \", \"say MAIL and RCPT first\");",
+  ""
+ ],
+ [
+  "rx-relay",
+  "the handler is not asked",
+  "smtp_server.zig",
+  "if (s.handler.recipientFn(s.handler.ctx, s, path.address)) |r| {",
+  "if (if (path.address.len == 0) s.handler.recipientFn(s.handler.ctx, s, path.address) else null) |r| {"
+ ],
+ [
+  "rx-address",
+  "addresses are not checked",
+  "smtp_server.zig",
+  "const needs = smtp.checkAddress(path.address) catch return s.bad(553, \"5.1.3 \", \"bad address\");",
+  "const needs = smtp.checkAddress(path.address) catch false;"
+ ],
+ [
+  "rx-utf8",
+  "UTF-8 addresses unasked",
+  "smtp_server.zig",
+  "if (needs and !s.utf8) return",
+  "if (needs and s.utf8 and !s.utf8) return"
+ ],
+ [
+  "rx-helo",
+  "any name in EHLO",
+  "smtp_server.zig",
+  " or !smtp.isHostOrLiteral(args)",
+  ""
+ ],
+ [
+  "rx-control",
+  "controls in commands",
+  "smtp_server.zig",
+  "for (l) |c| if (text.isControl(c)) return s.bad(501, \"5.5.2 \", \"control character\");",
+  ""
+ ],
+ [
+  "rx-code",
+  "the handler's code is not checked",
+  "smtp_server.zig",
+  "if (r.code >= 400 and r.code <= 599) r.code else 451",
+  "r.code"
+ ],
+ [
+  "rx-reply",
+  "line ends in answers",
+  "smtp_server.zig",
+  "if (c < ' ' or c >= 0x7f) '?' else c",
+  "c"
+ ],
+ [
+  "rx-browser",
+  "a browser may go on",
+  "smtp_server.zig",
+  "                try s.say(500, \"5.5.2 \", &.{\"this is SMTP\"});\n                return .closed;",
+  "                try s.say(500, \"5.5.2 \", &.{\"this is SMTP\"});\n                return null;"
+ ],
+ [
+  "rx-id",
+  "any identifier in Received",
+  "smtp_server.zig",
+  "for (id) |c| if (!std.ascii.isAlphanumeric(c)) return error.BadId;",
+  ""
+ ],
+ [
+  "ln-into-bare",
+  "lineInto takes a bare CR or LF",
+  "line.zig",
+  "if (cr != (have[n - 1] == '\\n')) return error.BadLine;",
+  ""
+ ],
+ [
+  "ln-into-max",
+  "lineInto takes any length",
+  "line.zig",
+  "if (out.items.len - start + n > max) return error.TooLarge;",
+  "if (max == 0) return error.TooLarge;"
+ ],
+ [
+  "im-tls-injected",
+  "what follows the go-ahead is kept",
+  "imap.zig",
+  "if (!c.in.isEmpty()) return error.BadResponse;",
+  ""
+ ],
+ [
+  "im-tls-state",
+  "after STARTTLS it goes on in the clear",
+  "imap.zig",
+  "c.state = .broken; // until `secured`",
+  ""
+ ],
+ [
+  "im-tls-preauth",
+  "let in before TLS",
+  "imap.zig",
+  "if (c.state != .ready) return c.broken(error.BadResponse);\n        if (!c.capabilities.starttls)",
+  "if (!c.capabilities.starttls)"
+ ],
+ [
+  "im-secure",
+  "a password in the clear",
+  "imap.zig",
+  "if (!c.in.transport.secure) return error.NotSecure;",
+  ""
+ ],
+ [
+  "im-login-disabled",
+  "LOGIN although it is disabled",
+  "imap.zig",
+  " or c.capabilities.login_disabled) return e;",
+  ") return e;"
+ ],
+ [
+  "im-finish",
+  "a yes without the server's signature",
+  "imap.zig",
+  "x.finish() catch |e| {\n                        c.state = .broken;\n                        return e;\n                    };",
+  ""
+ ],
+ [
+  "im-known",
+  "capabilities from before the login count",
+  "imap.zig",
+  "c.known = false;\n        if (sasl",
+  "if (sasl"
+ ],
+ [
+  "im-tag",
+  "any tag ends the command",
+  "imap.zig",
+  "if (!std.mem.eql(u8, s[0..space], std.fmt.bufPrint(&tag, \"A{d}\", .{c.tag}) catch unreachable)) return error.BadResponse;",
+  "_ = &tag;"
+ ],
+ [
+  "im-go",
+  "a go-ahead nobody asked for",
+  "imap.zig",
+  "if (!go) return c.broken(error.BadResponse);",
+  "if (!go) continue;"
+ ],
+ [
+  "im-stop",
+  "the literal is sent after a refusal",
+  "imap.zig",
+  "if (try c.until(cmd.a, sink, true)) |s| return if (s.kind == .ok) c.broken(error.BadResponse) else c.refused(s);",
+  "_ = try c.until(cmd.a, sink, true);"
+ ],
+ [
+  "im-wait",
+  "literals never wait",
+  "imap.zig",
+  "if (!at_once) try cmd.stops.append(cmd.a, cmd.bytes.items.len);",
+  ""
+ ],
+ [
+  "im-minus",
+  "LITERAL- of any length",
+  "imap.zig",
+  "x.literal_minus and s.len <= 4096",
+  "x.literal_minus"
+ ],
+ [
+  "im-quote",
+  "quotes are not escaped",
+  "imap.zig",
+  "if (c == '\"' or c == '\\\\') try cmd.raw(\"\\\\\");",
+  ""
+ ],
+ [
+  "im-crlf",
+  "line ends in quoted strings",
+  "imap.zig",
+  " or std.mem.indexOfAny(u8, s, \"\\r\\n\\x00\") != null",
+  ""
+ ],
+ [
+  "im-nul",
+  "NUL in literals",
+  "imap.zig",
+  "if (std.mem.indexOfScalar(u8, s, 0) != null) return error.BadArgument;",
+  ""
+ ],
+ [
+  "im-name",
+  "controls in names",
+  "imap.zig",
+  " or text.hasControl(name)",
+  ""
+ ],
+ [
+  "im-search",
+  "controls in searches",
+  "imap.zig",
+  "if (!std.unicode.utf8ValidateSlice(s) or text.hasControl(s)) return error.BadArgument;",
+  ""
+ ],
+ [
+  "im-keyword",
+  "any keyword",
+  "imap.zig",
+  "if (!data.isAtom(s)) return error.BadArgument;",
+  ""
+ ],
+ [
+  "im-charset",
+  "no CHARSET",
+  "imap.zig",
+  "if (!c.utf8 and !text.isAscii(cmd.bytes.items)) {",
+  "if (false) {"
+ ],
+ [
+  "im-charset-stop",
+  "CHARSET moves no literal",
+  "imap.zig",
+  "for (cmd.stops.items) |*s| s.* += charset.len;",
+  ""
+ ],
+ [
+  "im-group-stop",
+  "a group moves no literal",
+  "imap.zig",
+  "                    s.* -= 1;",
+  "                    s.* -= 0;"
+ ],
+ [
+  "im-uids",
+  "messages nobody asked for",
+  "imap.zig",
+  " or !contains(s.wanted, e.message.uid)",
+  ""
+ ],
+ [
+  "im-range",
+  "empty and wrong ranges",
+  "imap.zig",
+  "if (r.first == 0 or r.first > r.last) return error.BadArgument;",
+  "_ = r;"
+ ],
+ [
+  "im-merge",
+  "only the last answer on a message",
+  "imap.zig",
+  "s.out.items[at.value_ptr.*].merge(e.message);",
+  "s.out.items[at.value_ptr.*] = e.message;"
+ ],
+ [
+  "im-expunge-0",
+  "EXPUNGE of what is not there",
+  "imap.zig",
+  "if (n == 0 or n > c.exists) return error.BadResponse;",
+  ""
+ ],
+ [
+  "im-expunge-count",
+  "EXPUNGE does not count",
+  "imap.zig",
+  "c.exists -= 1;",
+  ""
+ ],
+ [
+  "im-uidplus",
+  "EXPUNGE by others' marks",
+  "imap.zig",
+  "if (!c.capabilities.uidplus) return error.Unsupported;",
+  ""
+ ],
+ [
+  "im-move",
+  "MOVE that the server has not",
+  "imap.zig",
+  "if (!c.capabilities.move) return error.Unsupported;",
+  ""
+ ],
+ [
+  "im-copyuid",
+  "lists of different length",
+  "imap.zig",
+  "if (count(from.items) != count(into.items)) return error.BadResponse;",
+  ""
+ ],
+ [
+  "im-copy-order",
+  "COPYUID sorted",
+  "imap.zig",
+  ".to = into.items }",
+  ".to = data.normalize(into.items) }"
+ ],
+ [
+  "im-esearch-tag",
+  "another command's ESEARCH",
+  "imap.zig",
+  "if (tag.len < 2 or tag[0] != 'A' or (data.parseNumber(u32, tag[1..]) catch 0) != s.tag) return false;",
+  "_ = tag;"
+ ],
+ [
+  "im-esearch-uid",
+  "numbers of the other kind",
+  "imap.zig",
+  "if (!uid) return error.BadResponse;",
+  ""
+ ],
+ [
+  "im-response",
+  "answers of any size",
+  "imap.zig",
+  "if (n > max - buf.items.len) return error.TooLarge;",
+  "if (max == 0) return error.TooLarge;"
+ ],
+ [
+  "im-command",
+  "any number of answers",
+  "imap.zig",
+  "budget = std.math.sub(usize, budget, buf.items.len) catch return c.broken(error.TooLarge);\n            const kept",
+  "budget = std.math.sub(usize, budget, buf.items.len) catch budget;\n            const kept"
+ ],
+ [
+  "im-items",
+  "any number of messages",
+  "imap.zig",
+  "if (s.out.items.len == s.c.limits.items) return error.TooLarge;\n                try s.out.append(m, e.message);",
+  "try s.out.append(m, e.message);"
+ ],
+ [
+  "im-kept",
+  "an answer's memory is used again",
+  "imap.zig",
+  "if (kept) buf = .empty;",
+  "if (kept and r == .tagged) buf = .empty;"
+ ],
+ [
+  "im-failure",
+  "nonsense is passed over",
+  "imap.zig",
+  "if (r == .tagged) return failure orelse r.tagged;",
+  "if (r == .tagged) return r.tagged;"
+ ],
+ [
+  "im-bye",
+  "BYE is passed over",
+  "imap.zig",
+  "if (s.kind == .bye) {",
+  "if (false) {"
+ ],
+ [
+  "im-text",
+  "controls in the server's text",
+  "imap.zig",
+  "try text.appendUtf8(a, &out, rest, .replace);",
+  "try text.appendUtf8(a, &out, rest, .keep);"
+ ],
+ [
+  "im-shown",
+  "controls in names to show",
+  "imap.zig",
+  "try text.appendUtf8(m, &shown, decoded, .replace);",
+  "try text.appendUtf8(m, &shown, decoded, .keep);"
+ ],
+ [
+  "im-select-state",
+  "a refused SELECT leaves the old one",
+  "imap.zig",
+  "        c.state = .authenticated;\n        c.exists = 0;\n",
+  ""
+ ],
+ [
+  "im-append-cr",
+  "a bare CR in a message",
+  "imap.zig",
+  "if (std.mem.indexOfAny(u8, l.text, \"\\r\\x00\") != null) return error.BadArgument;",
+  ""
+ ],
+ [
+  "im-append-empty",
+  "an empty message",
+  "imap.zig",
+  "if (bytes.items.len == 0) return error.BadArgument;",
+  ""
+ ],
+ [
+  "im-append-lf",
+  "LF is sent as it is",
+  "imap.zig",
+  "if (l.ended) try bytes.appendSlice(a, \"\\r\\n\");",
+  "if (l.ended) try bytes.appendSlice(a, \"\\n\");"
+ ],
+ [
+  "im-literal",
+  "a literal longer than the answer",
+  "imap_data.zig",
+  "if (n > l.s.len - l.i) return error.BadResponse;",
+  ""
+ ],
+ [
+  "im-quoted-end",
+  "a quoted string over lines",
+  "imap_data.zig",
+  "                '\\r', '\\n' => return error.BadResponse,\n                else => {},\n            };\n            const raw",
+  "                else => {},\n            };\n            const raw"
+ ],
+ [
+  "im-depth",
+  "structures of any depth",
+  "imap_data.zig",
+  "if (depth == max_depth) return error.BadResponse;",
+  ""
+ ],
+ [
+  "im-flag",
+  "any flag",
+  "imap_data.zig",
+  "if (!isAtom(if (o.len != 0 and o[0] == '\\\\') o[1..] else o)) return error.BadArgument;",
+  ""
+ ],
+ [
+  "im-field",
+  "any field name in a section",
+  "imap_data.zig",
+  "if (!isAtom(n) or std.mem.indexOfScalar(u8, n, ':') != null) return error.BadArgument;",
+  ""
+ ],
+ [
+  "im-origin",
+  "a piece from elsewhere",
+  "imap_data.zig",
+  "if (!std.meta.eql(origin, s.from)) return false;",
+  "_ = origin;"
+ ],
+ [
+  "im-echo",
+  "fields nobody asked for",
+  "imap_data.zig",
+  "            } else return false;\n        }\n        return count == s.names.len;",
+  "            }\n        }\n        return count == s.names.len;"
+ ],
+ [
+  "im-uid-0",
+  "the identifier 0",
+  "imap_data.zig",
+  "if (m.uid == 0) return error.BadResponse;",
+  ""
+ ],
+ [
+  "im-range-0",
+  "0 in a range",
+  "imap_data.zig",
+  "if (x == 0 or y == 0) return error.BadResponse;",
+  ""
+ ],
+ [
+  "im-find-0",
+  "part 0",
+  "imap_data.zig",
+  "if (n == 0) return null;",
+  "if (n == 0) return s;"
+ ],
+ [
+  "im-find-end",
+  "a part that is not there",
+  "imap_data.zig",
+  "if (n > body.children.len) return null;",
+  "if (n > body.children.len) return s;"
+ ],
+ [
+  "im-utf7-canon",
+  "names with two spellings",
+  "imap_data.zig",
+  "return if (std.mem.eql(u8, try encodeName(a, out.items), wire)) out.items else null;",
+  "return out.items;"
+ ],
+ [
+  "im-utf7-odd",
+  "half a character in a name",
+  "imap_data.zig",
+  "if (units.len % 2 != 0) return null;",
+  "if (units.len % 2 != 0) return \"\";"
+ ],
+ [
+  "im-date",
+  "dates that cannot be written",
+  "imap_data.zig",
+  "if (!d.writable()) return error.BadArgument;\n    var buf",
+  "if (!d.writable()) return;\n    var buf"
+ ],
+ [
+  "im-literal-end",
+  "the end of a literal is the head of another",
+  "imap.zig",
+  "start = buf.items.len;\n            try c.readLine",
+  "start = 0;\n            try c.readLine"
+ ],
+ [
+  "im-early-yes",
+  "a yes before the message was sent",
+  "imap.zig",
+  "if (try c.until(cmd.a, sink, true)) |s| return if (s.kind == .ok) c.broken(error.BadResponse) else c.refused(s);",
+  "if (try c.until(cmd.a, sink, true)) |s| return if (s.kind == .ok) s else c.refused(s);"
+ ],
+ [
+  "im-ranges",
+  "any number of ranges",
+  "imap.zig",
+  "if (out.items.len >= max) return error.TooLarge;",
+  "if (max == 0) return error.TooLarge;"
+ ],
+ [
+  "im-text-limit",
+  "any amount of text",
+  "imap.zig",
+  "c.limits.text -| c.text_read",
+  "c.limits.text"
+ ],
+ [
+  "im-text-reset",
+  "the text of all commands together",
+  "imap.zig",
+  "        var budget = c.limits.command;\n        c.text_read = 0;\n        var failure: ?Error = null;",
+  "        var budget = c.limits.command;\n        var failure: ?Error = null;"
  ]
 ]

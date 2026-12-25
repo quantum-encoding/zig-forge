@@ -44,3 +44,39 @@ export fn zig_mail_freestanding_auth(ptr: [*]const u8, len: usize, mem: [*]u8, m
     const sealed = mail.arc.seal(a, m, .{ .domain = author, .selector = "s", .key = key, .now = 0, .results = results, .chain = chain }) catch return 0;
     return signed.len + sealed.len;
 }
+
+export fn zig_mail_freestanding_net(mem: [*]u8, mem_len: usize, transport: *const mail.Transport, entropy: *const mail.Entropy, handler: *const mail.smtp_server.Handler) usize {
+    var fba: std.heap.FixedBufferAllocator = .init(mem[0..mem_len]);
+    const a = fba.allocator();
+    const me: mail.sasl.Credentials = .{ .user = "u", .secret = .{ .password = "p" } };
+    var c: mail.smtp.Client = .init(transport.*);
+    c.hello(a, "h.example") catch return 0;
+    c.startTls(a) catch return 0;
+    c.secured(transport.*);
+    c.login(a, me, entropy.*) catch return 0;
+    const sent = c.send(a, .{ .from = "", .to = &.{"b@b.example"} }, "x") catch return 0;
+    c.quit(a);
+    const policy = mail.mta_sts.Policy.parse(a, sent.reply.text) catch return 0;
+    if (!policy.allows("mx.example")) return 0;
+
+    var s: mail.smtp_server.Session = .init(a, &.{ .name = "h.example" }, handler.*, transport.*);
+    defer s.deinit();
+    _ = s.run() catch return 0;
+
+    var i: mail.imap.Client = .init(transport.*);
+    i.hello(a) catch return 0;
+    i.login(a, me, entropy.*) catch return 0;
+    const boxes = i.list(a, .{ .wire = "*" }) catch return 0;
+    _ = i.select(a, .inbox, true) catch return 0;
+    const found = i.search(a, &.{.unseen}) catch return 0;
+    const got = i.fetch(a, found, .{ .flags = true, .received = true, .envelope = true, .structure = true, .sections = &.{.{}} }) catch return 0;
+    i.store(a, found, .add, .{ .seen = true }) catch return 0;
+    _ = i.move(a, found, .inbox) catch return 0;
+    i.expunge(a, found) catch return 0;
+    _ = i.append(a, .inbox, "x", .{}, null) catch return 0;
+    i.idle(a) catch return 0;
+    i.idleNext(a) catch return 0;
+    i.idleDone(a) catch return 0;
+    i.logout(a);
+    return got.len + boxes.len;
+}
