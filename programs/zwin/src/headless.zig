@@ -142,7 +142,7 @@ pub fn run(gpa: std.mem.Allocator, options: win.Options, app: win.App, script: S
             surface.deinit(gpa);
             surface = sized;
             if (device) |d| {
-                const t = try d.texture(metal.pixel_format, px.w, px.h, true);
+                const t = try d.target(metal.pixel_format, px.w, px.h);
                 if (texture) |old| objc.release(old);
                 texture = t;
             }

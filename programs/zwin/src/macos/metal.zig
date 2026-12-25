@@ -73,13 +73,22 @@ pub const Device = struct {
 
     /// A 2D texture kernels can read and write. `shared` lets the CPU read it too.
     pub fn texture(d: Device, format: usize, w: usize, h: usize, shared: bool) error{OutOfMemory}!Id {
+        return d.make(format, w, h, 1 | 2, shared);
+    }
+
+    /// A picture in memory in place of the window's: render passes can draw into it as well, which
+    /// Metal wants to be told, and the CPU can read it.
+    pub fn target(d: Device, format: usize, w: usize, h: usize) error{OutOfMemory}!Id {
+        return d.make(format, w, h, 1 | 2 | 4, true);
+    }
+
+    fn make(d: Device, format: usize, w: usize, h: usize, usage: usize, shared: bool) error{OutOfMemory}!Id {
         const pool = objc.Pool.begin();
         defer pool.end();
         const mip: objc.Bool = 0;
         const desc = msg(Id, objc.class("MTLTextureDescriptor"), "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", .{ format, w, h, mip });
-        const read_write: usize = 1 | 2;
         const storage: usize = if (shared) 0 else 2;
-        msg(void, desc, "setUsage:", .{read_write});
+        msg(void, desc, "setUsage:", .{usage});
         msg(void, desc, "setStorageMode:", .{storage});
         return msg(?Id, d.device, "newTextureWithDescriptor:", .{desc}) orelse error.OutOfMemory;
     }
