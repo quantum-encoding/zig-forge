@@ -3,6 +3,9 @@
     .version = "0.1.0",
     .fingerprint = 0xfc398c3e3b0c1d10,
     .minimum_zig_version = "0.17.0",
-    .paths = .{ "build.zig", "build.zig.zon", "src", "protos", "tools", "tests", "README.md", "MUTATIONS.md" },
-    .dependencies = .{},
+    .paths = .{ "build.zig", "build.zig.zon", "src", "protos", "tools", "tests", "examples", "README.md", "MUTATIONS.md" },
+    .dependencies = .{
+        // For the module `grpc` alone.
+        .zig_http2 = .{ .path = "../zig_http2" },
+    },
 }

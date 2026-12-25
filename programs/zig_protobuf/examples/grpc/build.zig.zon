@@ -1,0 +1,11 @@
+.{
+    .name = .zig_protobuf_grpc_example,
+    .version = "0.1.0",
+    .fingerprint = 0xf62e8d71b74ee0cb,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "server.zig", "client.zig", "service.zig", "net.zig", "protos" },
+    .dependencies = .{
+        .zig_protobuf = .{ .path = "../.." },
+        .zig_tls = .{ .path = "../../../zig_tls" },
+    },
+}
