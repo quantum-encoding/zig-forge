@@ -81,6 +81,8 @@ pub const Options = struct {
     /// is the one GNU diff gives; the total grows only slowly with the size of the
     /// input, however it was chosen. Ignored with `minimal`.
     work: u64 = 1 << 29,
+    /// Set to the number of steps the search took.
+    steps: ?*u64 = null,
 };
 
 pub const Error = error{ OutOfMemory, TooManyLines };
@@ -207,6 +209,7 @@ pub fn compare(gpa: Allocator, a: Text, b: Text, o: Options) Error![]Change {
         .minimal = o.minimal,
     };
     try search.run(arena);
+    if (o.steps) |n| n.* = search.total + search.taken;
 
     slide(&side[0], &side[1]);
     slide(&side[1], &side[0]);
@@ -604,6 +607,7 @@ const Search = struct {
     /// Steps after which `limit` drops, how many were taken, and whether it has.
     work: u64,
     taken: u64 = 0,
+    total: u64 = 0,
     tired: bool = false,
 
     /// Equal lines in a row that make a stretch worth keeping.
@@ -724,6 +728,7 @@ const Search = struct {
             steps += @intCast(@max(f_max - f_min, 0) + @max(b_max - b_min, 0) + 2);
             s.taken += steps;
             if (s.taken >= s.work) {
+                s.total += s.taken;
                 s.taken = 0;
                 s.tired = true;
                 s.limit = @max(s.limit / 4, least);

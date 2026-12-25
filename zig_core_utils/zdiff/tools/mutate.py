@@ -47,7 +47,7 @@ MUTANTS = [
 
 
 def test(zig, src, d):
-    p = subprocess.run([zig, "test", os.path.join(src, "diff.zig"), "-OReleaseSafe", "--cache-dir", os.path.join(d, "cache")],
+    p = subprocess.run([zig, "test", os.path.join(src, "diff.zig"), "-fno-llvm", "--cache-dir", os.path.join(d, "cache")],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
     return p.returncode, p.stdout.decode("utf-8", "replace")
 
@@ -65,10 +65,11 @@ def one(job):
             return name, "STALE", what, "%d places" % text.count(old)
         open(path, "w").write(text.replace(old, new))
         code, out = test(zig, src, d)
-        red = re.findall(r"^\d+/\d+ (?:diff|render|tests)\.test\.?(.*?)\.\.\.FAIL", out, re.M)
-        red += ["crash: " + x for x in re.findall(r"^error: (?:while executing test|test) '(?:.*?\.test\.)?(.*?)'", out, re.M) if x not in red]
-        if "error: " in out and not red and "panic" not in out:
-            return name, "BROKEN", what, out[-300:].replace("\n", " ")
+        # A line "3/9 file.test.NAME..." that does not go on with OK is a failure or a crash.
+        names = re.findall(r"^\d+/\d+ \w+\.test[._](.*?)\.\.\.(OK|SKIP)?", out, re.M)
+        if not names:
+            return name, "BROKEN", what, "does not compile: " + out[:300].replace("\n", " ")
+        red = [n for n, ok in names if not ok]
         return name, "red" if code else "SURVIVED", what, "; ".join(red) or ("crash" if code else "")
     finally:
         shutil.rmtree(d, ignore_errors=True)

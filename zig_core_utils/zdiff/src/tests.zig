@@ -319,7 +319,9 @@ test "random texts stay cheap" {
     };
     const x: diff.Text = try .init(a, &bytes[0]);
     const y: diff.Text = try .init(a, &bytes[1]);
-    const changes = try diff.compare(a, x, y, .{ .work = 1 << 20 });
+    var taken: u64 = 0;
+    const changes = try diff.compare(a, x, y, .{ .work = 1 << 20, .steps = &taken });
+    try testing.expect(taken < 1 << 23);
     try testing.expectEqualStrings(&bytes[1], try apply(a, x, y, changes));
     // Still a useful answer: far less than everything changed.
     var steps: usize = 0;
