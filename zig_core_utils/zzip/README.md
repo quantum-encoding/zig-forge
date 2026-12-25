@@ -7,6 +7,7 @@ adds, replaces and deletes members of existing ones.
     zzip -ry archive . -x '*.o'        keep symbolic links, leave some out
     zzip -d archive 'dir/*'            delete
     zzip -u archive -r dir             only what is newer or new (-f: only newer)
+    zzip -f archive                    all of its members whose files are newer
     zzip -r - dir | ssh host ...       to a pipe
 
 Options, messages and the headers it writes follow Info-ZIP's zip 3.0. The format is the

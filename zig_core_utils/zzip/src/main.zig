@@ -78,15 +78,22 @@ fn run(args: []const []const u8) u8 {
     zone = .local();
     const to_stdout = std.mem.eql(u8, given, "-");
     log = if (to_stdout) core.errOut() else core.out;
-    if (names.items.len == 0) usageErr("no files given", .{});
     if (to_stdout and action != .add) usageErr("an archive on standard output cannot be changed", .{});
     // ".zip" is added to a name without a dot.
     const bare_name = std.mem.indexOfScalar(u8, core.copy.baseName(given), '.') == null;
     const target = if (to_stdout or !bare_name) given else std.mem.concat(core.arena, u8, &.{ given, ".zip" }) catch core.oom();
     if (!to_stdout) openOld(target);
+    if (names.items.len == 0) {
+        if (action == .add or action == .delete) usageErr("no files given", .{});
+        // Without names, what is in the archive is brought up to date.
+        if (old) |*z| for (z.entries) |*e| {
+            const p = zip.safePath(core.arena, e.name) catch continue;
+            if (sys.lstat(p)) |_| names.append(core.arena, p) catch core.oom() else |_| {}
+        };
+    }
     plan();
     if (work.items.len == 0 or !anything()) {
-        if (action == .freshen or action == .update) return status;
+        if (action == .freshen or action == .update) return if (status != 0) status else 12;
         core.warn("nothing to do: {f}", .{core.qf(target)});
         return 12;
     }
@@ -201,6 +208,8 @@ fn openOld(path: []const u8) void {
         core.dieErr(15, e, "{f}", .{core.qf(path)});
     };
     const st = sys.fstat(fd) catch |e| core.dieErr(15, e, "{f}", .{core.qf(path)});
+    // It is replaced and never written to, but one that may not be written to stays.
+    if (st.isReg()) sys.close(sys.open(path, .{ .mode = .rw }) catch |e| core.dieErr(15, e, "{f}", .{core.qf(path)}));
     if (!st.isReg()) core.die(15, "{f}: not a regular file", .{core.qf(path)});
     old_stat = st;
     old_input = .{ .fd = fd };
@@ -238,12 +247,13 @@ fn anything() bool {
 }
 
 fn plan() void {
+    const unwanted: []Pattern = if (action == .delete) core.arena.alloc(Pattern, names.items.len) catch core.oom() else &.{};
+    if (action == .delete) for (unwanted, names.items) |*p, n| {
+        p.* = .{ .text = n };
+    };
     if (old) |*z| for (z.entries) |*e| {
         if (action == .delete) {
-            var hit = false;
-            for (names.items) |n| if (core.glob.match(n, e.name, .{ .utf8 = core.utf8 })) {
-                hit = true;
-            };
+            const hit = matches(unwanted, e.name);
             if (hit and !matches(excluded.items, e.name)) {
                 say("deleting: {f}\n", .{Text{ .s = e.name }});
                 deletes = true;
@@ -254,6 +264,7 @@ fn plan() void {
         work.append(core.arena, .{ .name = e.name, .entry = e }) catch core.oom();
     };
     if (action == .delete) {
+        for (unwanted) |p| if (!p.seen) core.warn("warning: name not matched: {f}", .{core.qf(p.text)});
         // All of them: an archive of nothing, which says so.
         if (deletes and work.items.len == 0) {
             core.warn("warning: {f}: the archive is now empty", .{core.qf(old_name)});
@@ -472,8 +483,12 @@ fn write(path: ?[]const u8) void {
         var random: [12]u8 = undefined;
         core.fs.randomName(&random) catch |e| cannotWrite(e);
         const t = std.mem.concat(core.arena, u8, &.{ target_name[0..k], ".zzip-", &random }) catch core.oom();
-        fd = sys.open(t, .{ .mode = .rw, .create = true, .excl = true, .nofollow = true, .perm = 0o600 }) catch |e| cannotWrite(e);
+        // Noted first, so that a signal at any moment finds it.
         temporary = t;
+        fd = sys.open(t, .{ .mode = .rw, .create = true, .excl = true, .nofollow = true, .perm = 0o600 }) catch |e| {
+            temporary = null;
+            cannotWrite(e);
+        };
     }
     out = .{ .fd = fd, .seekable = path != null, .w = .{ .vtable = &.{ .drain = Output.drain }, .buffer = &out_buffer } };
 
@@ -495,6 +510,10 @@ fn write(path: ?[]const u8) void {
     if (old_stat) |s| sys.fchown(fd, s.uid, s.gid) catch {};
     sys.fsync(fd) catch |e| if (e != error.EINVAL and e != error.EOPNOTSUPP) cannotWrite(e);
     sys.closeChecked(fd) catch |e| cannotWrite(e);
+    // What another program put there meanwhile must not be lost.
+    const now: ?sys.Stat = sys.lstat(target_name) catch null;
+    if (if (old_stat) |s| now == null or !core.moved.unchanged(s, now.?) else now != null)
+        core.die(15, "{f}: changed by another program meanwhile, so it stays as it is", .{core.qf(target_name)});
     sys.renameAt(sys.cwd, temporary.?, sys.cwd, target_name, .replace) catch |e| cannotWrite(e);
     temporary = null;
 }

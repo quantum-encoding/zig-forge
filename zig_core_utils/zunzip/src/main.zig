@@ -542,8 +542,8 @@ fn below(path: []const u8) []const u8 {
 
 fn extract(es: []const *const Entry) void {
     if (into) |d| {
-        sys.mkdirAt(sys.cwd, d, 0o777) catch |e| if (e != error.EEXIST) core.dieErr(50, e, "cannot create directory {f}", .{core.qa(d)});
-        root = sys.open(d, .{ .directory = true }) catch |e| core.dieErr(50, e, "cannot open directory {f}", .{core.qa(d)});
+        sys.mkdirAt(sys.cwd, d, 0o777) catch |e| if (e != error.EEXIST) core.dieErr(if (e == error.ENOSPC) 50 else 2, e, "cannot create directory {f}", .{core.qa(d)});
+        root = sys.open(d, .{ .directory = true }) catch |e| core.dieErr(2, e, "cannot open directory {f}", .{core.qa(d)});
     } else root = sys.open(".", .{ .directory = true }) catch |e| core.dieErr(50, e, "cannot open the current directory", .{});
     inline for (.{ "HUP", "INT", "TERM", "PIPE" }) |s| {
         const n = comptime core.proc.sig(s);
@@ -740,8 +740,12 @@ fn regular(e: *const Entry, path: []const u8, at: At, replace: bool) void {
     const prefix = ".zunzip-";
     @memcpy(temporary_name[0..prefix.len], prefix);
     core.fs.randomName(temporary_name[prefix.len..]) catch |x| return failed(x, path);
-    const fd = sys.openAt(at.dir, &temporary_name, .{ .mode = .w, .create = true, .excl = true, .nofollow = true, .perm = 0o600 }) catch |x| return failed(x, path);
+    // Noted first, so that a signal at any moment finds it.
     temporary = .{ .dir = at.dir, .name = &temporary_name };
+    const fd = sys.openAt(at.dir, &temporary_name, .{ .mode = .w, .create = true, .excl = true, .nofollow = true, .perm = 0o600 }) catch |x| {
+        temporary = null;
+        return failed(x, path);
+    };
     var s: Sink = .init(fd);
     archive.extract(e, &s.w, &buffers) catch |x| {
         sys.close(fd);
@@ -760,7 +764,7 @@ fn regular(e: *const Entry, path: []const u8, at: At, replace: bool) void {
         sys.futimens(fd, t, t) catch {};
     }
     sys.closeChecked(fd) catch |x| return failed(x, path);
-    settle(at, replace) catch |x| return failed(x, path);
+    settle(at, replace or existing == .replace) catch |x| return failed(x, path);
     temporary = null;
 }
 
@@ -796,11 +800,14 @@ fn deferLink(e: *const Entry, path: []const u8, replace: bool) void {
 
 fn link(l: Link) void {
     const at = enter(l.path) orelse return;
-    const done = if (l.replace) replaced: {
+    const done = if (l.replace or existing == .replace) replaced: {
         // Never a moment without the name.
         core.fs.randomName(temporary_name[8..]) catch |x| break :replaced x;
-        sys.symlinkAt(l.target, at.dir, &temporary_name) catch |x| break :replaced x;
         temporary = .{ .dir = at.dir, .name = &temporary_name };
+        sys.symlinkAt(l.target, at.dir, &temporary_name) catch |x| {
+            temporary = null;
+            break :replaced x;
+        };
         sys.renameAt(at.dir, &temporary_name, at.dir, at.name, .replace) catch |x| {
             dropTemporary();
             break :replaced x;
