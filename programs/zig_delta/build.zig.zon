@@ -1,0 +1,10 @@
+.{
+    .name = .zig_delta,
+    .version = "0.1.0",
+    .fingerprint = 0xaf8827f817d49b98,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{
+        .zig_zstd = .{ .path = "../zig_zstd" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tools", "vectors", "README.md", "FORMAT.md", "MUTATIONS.md" },
+}

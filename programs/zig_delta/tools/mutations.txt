@@ -1,0 +1,24 @@
+# file, text, new text
+Applier ==> @memset(o[0..margin], 0); ==> {}
+Applier ==> @memset(o[margin + n ..], 0); ==> {}
+differences ==> m.into = @min(m.into + 1, 7); ==> m.into = @min(m.into + 1, 6);
+differences ==> wi.* + ((xi * wrong + (1 << 13)) >> 14) ==> wi.* + ((xi * wrong) >> 14)
+differences ==> @min(n + 1, 6) ==> @min(n + 1, 5)
+differences ==> * share[n] + (1 << 15)) >> 16) ==> * share[n]) >> 16)
+differences ==> (w >> 3 & 0x1ffffc)) ==> (w >> 3 & 0x1ffff8))
+differences ==> at +% ((w & 0x03ffffff) << 2) ==> at +% ((w & 0x03fffffe) << 2)
+differences ==> m.nonzero | 1 << 29 ==> m.nonzero | 1 << 28
+match ==> if (forward + back > gap) { ==> if (false) {
+suffix ==> (c == s[p] and j < at[c]) ==> (c == s[p] and j <= at[c])
+suffix ==> s[1] == 255 and x.text.len > 0 ==> false and x.text.len > 0
+merge ==> , .horizon = std.math.maxInt(usize) }; ==> };
+merge ==> a[i].a <= end) { ==> a[i].a < end or a[i].a == start) {
+merge ==> b[j].a <= end) { ==> b[j].a < end or b[j].a == start) {
+merge ==> between.len() <= 3 or ==> between.len() <= 2 or
+merge ==> between.len() <= 3 or ==> between.len() <= 4 or
+merge ==> or !hasWord(slice(t.ours, between)) ==> or !(hasWord(slice(t.ours, between)) or true)
+merge ==> (endsInCrLf(t.base, 0) orelse false) ==> (endsInCrLf(t.base, 0) orelse true)
+merge ==> (endsInCrLf(t.ours, h.ours.from -| 1) orelse true) ==> true
+merge ==> (endsInCrLf(t.theirs, h.theirs.from -| 1) orelse true) ==> true
+merge ==> '\n') try out.appendSlice(gpa, if (cr) "\r\n" else "\n"); ==> '\n') try out.appendSlice(gpa, if (cr and false) "\r\n" else "\n");
+merge ==> if (!t.same(h.ours, h.theirs)) try out ==> if (!t.same(h.ours, h.theirs) or true) try out
