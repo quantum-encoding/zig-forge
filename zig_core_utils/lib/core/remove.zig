@@ -22,6 +22,8 @@ pub const Options = struct {
     root: ?sys.Stat = null,
     /// Remove only what this says was copied elsewhere and has not changed since.
     moved: ?*core.moved.Moved = null,
+    /// Give up on an operand at the first problem.
+    once: bool = false,
 };
 
 const max_open = 32;
@@ -55,7 +57,7 @@ pub const Remover = struct {
         const bare = std.mem.trimEnd(u8, operand, "/");
         const slash = bare.len < operand.len and bare.len > 0;
         const st = sys.lstat(if (slash) bare else operand) catch |e| {
-            if (r.o.force and (e == error.ENOENT or e == error.ENOTDIR)) return;
+            if (r.o.force and (e == error.ENOENT or e == error.ENOTDIR) and !r.lostDisk(null)) return;
             return r.failed(e);
         };
         if (slash and !st.isDir()) {
@@ -64,14 +66,44 @@ pub const Remover = struct {
             return r.failed(if (target_dir and !r.o.recursive) error.EISDIR else error.ENOTDIR);
         }
         _ = r.one(sys.cwd, operand, st);
-        while (r.stack.items.len > 0) r.step();
+        while (r.stack.items.len > 0) {
+            if (r.o.moved) |m| if (m.away != null) return r.leave();
+            if (r.o.once and !r.ok) return r.leave();
+            r.step();
+        }
+    }
+
+    /// Give up on what is open.
+    fn leave(r: *Remover) void {
+        for (r.stack.items) |*x| {
+            if (x.fd >= 0) sys.close(x.fd);
+            x.mem.deinit();
+        }
+        r.stack.items.len = 0;
     }
 
     fn push(r: *Remover, s: []const u8) void {
         r.path.appendSlice(core.arena, s) catch core.oom();
     }
 
+    /// Whether a disk of the move has gone, with the originals or with the copies. Then
+    /// nothing else may be removed, and the caller says so once.
+    fn lostDisk(r: *Remover, e: ?sys.Error) bool {
+        const m = r.o.moved orelse return false;
+        if (m.away == null) for ([_]?core.moved.Place{ m.home, m.to }) |x| if (x) |p| if (p.isGone()) {
+            m.away = p.path;
+            break;
+        };
+        // The device can be gone before its folder is.
+        if (m.away == null) if (e) |x| if (core.moved.Place.says(x)) {
+            m.away = "";
+        };
+        if (m.away != null) r.ok = false;
+        return m.away != null;
+    }
+
     fn failed(r: *Remover, e: sys.Error) void {
+        if (r.lostDisk(e)) return;
         core.fail(e, "cannot remove {f}", .{core.qa(r.path.items)});
         r.ok = false;
     }
@@ -83,7 +115,10 @@ pub const Remover = struct {
             .copied => {},
             .needed => return false,
             .new, .changed => |x| {
-                if (x == .new)
+                if (r.lostDisk(m.trouble)) return false;
+                if (m.trouble) |e|
+                    core.fail(e, "cannot compare {f} with its copy, so it stays where it is", .{core.qa(r.path.items)})
+                else if (x == .new)
                     core.warn("{f} appeared during the move; it stays where it is", .{core.qa(r.path.items)})
                 else
                     core.warn("{f} changed after it was copied; it stays where it is", .{core.qa(r.path.items)});
@@ -93,16 +128,32 @@ pub const Remover = struct {
         };
         if (!st.isDir()) {
             if (!r.agree(dir, name, st, .remove)) return false;
+            var owner: ?*core.moved.Item = null;
+            if (r.o.moved) |m| switch (m.ownerOf(dir, name, r.path.items) catch |e| {
+                r.failed(e);
+                return false;
+            }) {
+                .none => {},
+                .item => |i| owner = i,
+                .changed => {
+                    core.warn("{f} stays with the file it belongs to, whose attributes have changed", .{core.qa(r.path.items)});
+                    r.ok = false;
+                    return false;
+                },
+            };
             const gone = if (r.o.moved) |m| core.moved.take(dir, name, st, m.items.get(r.path.items)) else if (sys.unlinkAt(dir, name)) |_| true else |e| e;
             if (!(gone catch |e| {
-                if (r.o.force and e == error.ENOENT and core.moved.isGone(dir, name)) return true;
+                if (r.o.force and e == error.ENOENT and core.moved.isGone(dir, name) and !r.lostDisk(null)) return true;
                 r.failed(e);
                 return false;
             })) {
+                if (r.lostDisk(null)) return false;
                 core.warn("{f} was changed or replaced after it was copied; it stays", .{core.qa(r.path.items)});
                 r.ok = false;
                 return false;
             }
+            // The mark of a file without attributes: one that gets any now is kept.
+            if (owner) |i| i.mark = @splat(0);
             if (r.o.moved) |m| m.removed(st);
             r.say("removed ");
             return true;
@@ -230,12 +281,7 @@ pub const Remover = struct {
                 up.fd = r.reopen(done.fd, up.st) catch |e| {
                     r.failed(e);
                     // The way back is lost; give up on this operand.
-                    for (r.stack.items) |*x| {
-                        if (x.fd >= 0) sys.close(x.fd);
-                        x.mem.deinit();
-                    }
-                    r.stack.items.len = 0;
-                    return;
+                    return r.leave();
                 };
             }
             parent = up.fd;
@@ -256,10 +302,11 @@ pub const Remover = struct {
         if (!r.agree(dir, name, st, .remove)) return false;
         if (r.o.moved) |m| {
             if (!(core.moved.take(dir, name, st, m.items.get(r.path.items)) catch |e| {
-                if (r.o.force and e == error.ENOENT and core.moved.isGone(dir, name)) return true;
+                if (r.o.force and e == error.ENOENT and core.moved.isGone(dir, name) and !r.lostDisk(null)) return true;
                 r.failed(e);
                 return false;
             })) {
+                if (r.lostDisk(null)) return false;
                 core.warn("{f} was changed or replaced after it was copied; it stays", .{core.qa(r.path.items)});
                 r.ok = false;
                 return false;

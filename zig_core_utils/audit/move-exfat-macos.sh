@@ -47,7 +47,7 @@ xattr -w user.late 1 ex/d/f3 2>/dev/null; wait $p; r=$?; ok "a late tag is somew
 for at in end 8 300; do
   mkdir ex/h$at; echo x > ex/h$at/f; xattr -w user.tag t ex/h$at/f
   perl -e '($p, $a) = @ARGV; open F, "+<", $p; binmode F; $a eq "end" ? seek F, 0, 2 : seek F, $a, 0; print F "hidden"; close F' ex/h$at/._f $at
-  $P/zmv ex/h$at ap/h$at; r=$?; ok "hidden bytes at $at (exit $r)" 'cat ex/h$at/._f ap/h$at/._f 2>/dev/null | grep -q hidden'
+  $P/zmv ex/h$at ap/h$at; r=$?; ok "hidden bytes at $at (exit $r)" '[ $r = 0 -a ! -e ex/h$at ] && grep -q hidden ap/h$at/._f'
 done
 
 # race LABEL WHAT INNER: move WHAT of a small tree while the tag of WHAT/INNER changes. If

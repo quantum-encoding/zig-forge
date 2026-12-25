@@ -29,6 +29,8 @@ estimates that were not measured; where they disagree with status.json, status.j
   Replace them. Present ones leave both files alone and say so.
 - **A new file `X` beside your own `._X` on such a disk**: macOS itself replaces `._X` as soon as any
   program makes `X`. The tools above look before they do; `zcp` and `zinstall` do not yet.
+- **Tags changed during a move on a Mac**: on exFAT and FAT32, a tag that is changed at the very
+  moment `zmv` moves its file can be lost, never the file's contents.
 - **Old builds of `ztar`** from before commit 2d08f195, extracting with `-x` on a Mac onto such a disk:
   Finder tags and other extended attributes in an archive made on a Mac are lost there without a word,
   and so is the resource fork of an old Mac file. The archive still has them: extract it again.
