@@ -1,0 +1,14 @@
+.{
+    .name = .zig_noise,
+    .version = "0.1.0",
+    .fingerprint = 0xc4624f0818ae7689,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "vectors",
+        "README.md",
+    },
+    .dependencies = .{},
+}
