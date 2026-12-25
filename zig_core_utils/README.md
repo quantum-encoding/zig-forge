@@ -22,19 +22,13 @@ estimates that were not measured; where they disagree with status.json, status.j
 
 ## Warning: tools that remove or replace files
 
-- **On a Mac, with FAT32 and exFAT disks** such as USB sticks: if a file of your own is named `._X`
-  and lies beside a file `X`, macOS deletes or overwrites `._X` when `X` is moved, replaced, deleted
-  or newly made, whichever program does it; Apple's `mv` loses it too. `zmv` of `X` alone, `zsed -i`
-  on `X`, `ztar -x` that writes `X`, `ztar` that makes or changes an archive called `X`, and
-  `zcurl -o X` do so without a word, as do `zgzip`, `zxz` and `zzstd` if the new file is called `X`.
-  Put `._X` somewhere else first; `zmv` can also move the whole folder.
-- **Old Mac files on FAT32 and exFAT disks**: some keep a resource fork or Finder information in
-  `._X` in an old form that macOS does not list. `zmv`, also of a whole folder, `zsed -i`, `zgzip`,
-  `zxz`, `zzstd` and `ztar --remove-files` lose both without a word when they move, replace or
-  remove `X`. The contents of `X` are safe. Keep the original disk as it is until a fixed version
-  is out. To save such a folder now, use `ztar -c` without `--remove-files`, which keeps the `._`
-  files as they are.
-- **Do not change tags** of files on such disks while they are being moved: `zmv` can lose the change.
+- **Old builds on a Mac with FAT32 and exFAT disks**, such as USB sticks: `zmv`, `zsed -i`, `ztar`,
+  `zcurl -o`, `zgzip`, `zxz` and `zzstd` from before commit d5bcbb4f can lose, without a word, a file
+  of your own named `._X` when they move, replace, remove or make `X` beside it, and the resource
+  fork or Finder information that old Macs keep there; `zmv` also tags that are changed meanwhile.
+  Replace them. Present ones leave both files alone and say so.
+- **A new file `X` beside your own `._X` on such a disk**: macOS itself replaces `._X` as soon as any
+  program makes `X`. The tools above look before they do; `zcp` and `zinstall` do not yet.
 - **`ztar -x` on a Mac, onto a FAT32 or exFAT disk**: Finder tags and other extended attributes in an
   archive that was made on a Mac are lost there without a word, and so is the resource fork of an old
   Mac file. The files themselves are right, and the archive still has the rest. Extract onto a Mac
