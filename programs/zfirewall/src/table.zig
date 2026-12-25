@@ -98,6 +98,8 @@ pub const Table = struct {
     n_limits: u8 = 0,
     n_skips: u8 = 0,
     n_text: u16 = 0,
+    /// Set by `lang.compile` when all of the text is in.
+    complete: bool = false,
     default_in: t.Verdict = .drop,
     default_out: t.Verdict = .accept,
 
@@ -109,6 +111,7 @@ pub const Table = struct {
         self.n_limits = 0;
         self.n_skips = 0;
         self.n_text = 0;
+        self.complete = false;
         self.default_in = .drop;
         self.default_out = .accept;
     }
@@ -142,9 +145,10 @@ pub const Table = struct {
         return false;
     }
 
-    /// Every index and length inside its pool, every value in range. A table that passes
-    /// cannot make `match` read out of bounds, whoever wrote it.
+    /// Finished, every index and length inside its pool, every value in range. A table that
+    /// passes cannot make `match` read out of bounds, whoever wrote it.
     pub fn valid(self: *const Table) bool {
+        if (!self.complete) return false;
         if (self.n_rules > max_rules or self.n_prefixes > max_prefixes or self.n_ports > max_ports or
             self.n_limits > max_limits or self.n_skips > max_skips or self.n_text > max_text) return false;
         for (self.prefixes[0..self.n_prefixes]) |p| if (p.len > p.addr.bits()) return false;
@@ -186,35 +190,41 @@ pub const Table = struct {
     }
 
     /// Whether every packet `b` matches is already matched by `a`. May say no when it is so;
-    /// never says yes when it is not.
-    pub fn covers(self: *const Table, a: *const Rule, b: *const Rule) bool {
+    /// never says yes when it is not. `work` is how many prefixes and ports it may compare; at
+    /// 0 it says no.
+    pub fn covers(self: *const Table, a: *const Rule, b: *const Rule, work: *u32) bool {
         if (a.limit != null or a.direction != b.direction) return false;
         if (!a.iface.isAny() and !a.iface.eql(b.iface)) return false;
         if (a.family != null and a.family != b.family) return false;
         if (a.protocol != null and a.protocol != b.protocol) return false;
         if (a.icmp_type != null and a.icmp_type != b.icmp_type) return false;
-        return self.addrsCover(a.src, b.src) and self.addrsCover(a.dst, b.dst) and
-            self.portsCover(a.sport, b.sport) and self.portsCover(a.dport, b.dport);
+        return self.portsCover(a.sport, b.sport, work) and self.portsCover(a.dport, b.dport, work) and
+            self.addrsCover(a.src, b.src, work) and self.addrsCover(a.dst, b.dst, work);
     }
 
-    fn addrsCover(self: *const Table, a: Span, b: Span) bool {
-        if (a.len == 0) return true;
-        if (b.len == 0) return false;
-        if (a.negated or b.negated) return std.meta.eql(a, b);
+    fn spend(work: *u32) bool {
+        work.* -|= 1;
+        return work.* != 0;
+    }
+
+    fn addrsCover(self: *const Table, a: Span, b: Span, work: *u32) bool {
+        if (a.len == 0 or std.meta.eql(a, b)) return true;
+        if (b.len == 0 or a.negated or b.negated) return false;
         for (self.prefixesOf(b)) |inner| {
             for (self.prefixesOf(a)) |outer| {
+                if (!spend(work)) return false;
                 if (outer.len <= inner.len and outer.contains(inner.addr)) break;
             } else return false;
         }
         return true;
     }
 
-    fn portsCover(self: *const Table, a: Span, b: Span) bool {
-        if (a.len == 0) return true;
-        if (b.len == 0) return false;
-        if (a.negated or b.negated) return std.meta.eql(a, b);
+    fn portsCover(self: *const Table, a: Span, b: Span, work: *u32) bool {
+        if (a.len == 0 or std.meta.eql(a, b)) return true;
+        if (b.len == 0 or a.negated or b.negated) return false;
         for (self.portsOf(b)) |inner| {
             for (self.portsOf(a)) |outer| {
+                if (!spend(work)) return false;
                 if (outer.first <= inner.first and outer.last >= inner.last) break;
             } else return false;
         }

@@ -254,3 +254,34 @@ test "a forged answer to a SYN carries no data past the filter" {
     try expect(tcp.step(c, 1, seg(300, 91, "SA", 1)) == .drop);
     try expect(tcp.step(c, 1, seg(300, 91, "A", 1)) == .drop);
 }
+
+test "after a refused attempt a stale answer has nothing left to clear" {
+    var c = tcp.begin(seg(100, 0, "S", 0)).?;
+    try pass(&c, 1, seg(300, 91, "A", 0)); // the opener will refute this one
+    try pass(&c, 1, seg(0, 101, "RA", 0));
+    try testing.expectEqual(tcp.Stage.closed, c.stage());
+    try expect(tcp.step(c, 1, seg(300, 91, "A", 0)) == .drop);
+    try expect(tcp.step(c, 1, seg(300, 91, "SA", 0)) == .drop);
+}
+
+test "a repeated SYN,ACK keeps its sequence number" {
+    const c = try established();
+    try expect(tcp.step(c, 1, seg(299, 100, "SA", 0)) == .pass);
+    try testing.expectEqual(tcp.Step{ .drop = .tcp_window }, tcp.step(c, 1, seg(298, 100, "SA", 0)));
+    try testing.expectEqual(tcp.Step{ .drop = .tcp_window }, tcp.step(c, 1, seg(500, 100, "SA", 0)));
+}
+
+test "simultaneous open: the other side's SYN offers its window at once" {
+    var c = tcp.begin(seg(100, 0, "S", 0)).?;
+    try pass(&c, 1, seg(300, 0, "S", 0));
+    try expect(tcp.step(c, 0, seg(101, 301, "A", 1000)) == .pass);
+    try expect(tcp.step(c, 0, seg(1102, 301, "A", 1)) == .drop);
+}
+
+test "a fragmented segment is held to the window once its length is known" {
+    const c = try established();
+    // A may send up to 100 + 1000, and one octet more as a probe.
+    try expect(tcp.extend(c, 0, 600, 501) != null);
+    try testing.expectEqual(1101, tcp.extend(c, 0, 600, 501).?.sides[0].end);
+    try testing.expectEqual(null, tcp.extend(c, 0, 600, 502));
+}

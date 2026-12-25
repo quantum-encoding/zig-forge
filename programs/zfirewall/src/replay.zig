@@ -10,7 +10,15 @@
 //! packet never reached the filter; `held` for a fragment kept until its datagram is whole,
 //! `lost` when it never will be.
 //! ~CLASS marks a packet this filter refuses on purpose though the kernel lets it through;
-//! the class is the `Reason` it must give.
+//! the class is the `Reason` it must give. tools/walk.py cannot tell beforehand: its ~tcp, ~quote
+//! and ~octets only allow this filter to refuse what the kernel accepts, with a reason that is
+//! counted. After such a TCP segment the two trackers differ, and the rest of the case is skipped.
+//! So it is after a SYN or RST that only the kernel refuses: a SYN on a live connection is for
+//! the receiver to answer (RFC 5961 section 4.2), one after the end is for the rules, and a RST
+//! is judged before its acknowledgement (RFC 9293 section 3.10.7.4). `only_there` counts them.
+//!
+//!     reload                          new rules follow; connections stay
+//!     forget                          connections and fragments are forgotten
 
 const std = @import("std");
 const zfw = @import("root.zig");
@@ -27,6 +35,10 @@ pub const Tally = struct {
     mismatches: usize = 0,
 };
 
+/// How often each reason was the only difference, for packets marked by tools/walk.py.
+pub var only_here: [zfw.firewall.n_reasons]usize = @splat(0);
+pub var only_there: usize = 0;
+
 pub const Mem = zfw.Memory(.{ .connections = 4096 });
 
 pub fn run(text: []const u8, mem: *Mem, log: ?*std.Io.Writer) !Tally {
@@ -35,6 +47,8 @@ pub fn run(text: []const u8, mem: *Mem, log: ?*std.Io.Writer) !Tally {
     var n_source: usize = 0;
     var loaded = false;
     var refused_piece = false;
+    var existing: zfw.Existing = .recheck;
+    var parted = false;
     var name: []const u8 = "";
     var fw = zfw.Firewall.init(mem.storage(), .{ .hash_key = @splat(7) });
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -49,6 +63,8 @@ pub fn run(text: []const u8, mem: *Mem, log: ?*std.Io.Writer) !Tally {
             n_source = 0;
             loaded = false;
             refused_piece = false;
+            existing = .recheck;
+            parted = false;
             tally.cases += 1;
             fw = .init(mem.storage(), .{ .hash_key = @splat(7) });
         } else if (std.mem.eql(u8, kind, "rule")) {
@@ -57,7 +73,15 @@ pub fn run(text: []const u8, mem: *Mem, log: ?*std.Io.Writer) !Tally {
             @memcpy(source[n_source..][0..r.len], r);
             source[n_source + r.len] = '\n';
             n_source += r.len + 1;
+        } else if (std.mem.eql(u8, kind, "reload")) {
+            n_source = 0;
+            loaded = false;
+            existing = .keep;
+        } else if (std.mem.eql(u8, kind, "forget")) {
+            fw.connections.clear();
+            fw.fragments.clear();
         } else if (std.mem.eql(u8, kind, "pkt")) {
+            if (parted) continue;
             const dir = std.meta.stringToEnum(zfw.Direction, words.next() orelse return error.BadVector) orelse return error.BadVector;
             const now = try std.fmt.parseInt(u64, words.next() orelse return error.BadVector, 10);
             const hex = words.next() orelse return error.BadVector;
@@ -65,7 +89,7 @@ pub fn run(text: []const u8, mem: *Mem, log: ?*std.Io.Writer) !Tally {
             const class = words.next();
             if (!loaded) {
                 var report: zfw.Report = .{};
-                fw.load(source[0..n_source], &report, .recheck, now) catch {
+                fw.load(source[0..n_source], &report, existing, now) catch {
                     if (log) |w| try w.print("{s}: rules: {d}:{d}: {s}\n", .{ name, report.line, report.column, report.problem.?.text() });
                     return error.BadVector;
                 };
@@ -87,7 +111,18 @@ pub fn run(text: []const u8, mem: *Mem, log: ?*std.Io.Writer) !Tally {
                 refused_piece = refused_piece or !got.accepted();
             } else {
                 if (got.accepted()) tally.accepts += 1 else tally.drops += 1;
-                if (class) |c| {
+                if (class != null and isOneOf(class.?, &.{ "~tcp", "~quote", "~octets" })) {
+                    if (std.mem.startsWith(u8, want, "accept") and !got.accepted() and got.rule == null and got.reason != .default_policy) {
+                        tally.stricter += 1;
+                        only_here[@intFromEnum(got.reason)] += 1;
+                        parted = std.mem.eql(u8, class.?, "~tcp");
+                    } else if (!agrees(got, want, refused_piece)) {
+                        const control = std.mem.eql(u8, class.?, "~tcp") and trace.packet != null and trace.packet.?.l4 == .tcp and (trace.packet.?.l4.tcp.flags.syn or trace.packet.?.l4.tcp.flags.rst);
+                        ok = ok and control;
+                        only_there += @intFromBool(control);
+                        parted = true;
+                    }
+                } else if (class) |c| {
                     tally.stricter += 1;
                     ok = ok and if (std.mem.eql(u8, c, "~datagram")) (refused_piece or !got.accepted()) else !got.accepted() and std.mem.eql(u8, @tagName(got.reason), c[1..]);
                 } else ok = ok and agrees(got, want, refused_piece);
@@ -103,6 +138,11 @@ pub fn run(text: []const u8, mem: *Mem, log: ?*std.Io.Writer) !Tally {
         } else return error.BadVector;
     }
     return tally;
+}
+
+fn isOneOf(s: []const u8, list: []const []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, s, x)) return true;
+    return false;
 }
 
 fn agrees(got: zfw.Decision, want: []const u8, refused_piece: bool) bool {

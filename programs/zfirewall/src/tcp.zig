@@ -192,9 +192,9 @@ fn answers(peer: *const Side, seg: Segment) bool {
 
 /// An answer to a SYN, but not to this one. The host must see it, because its RST is what
 /// clears the other side's leftover connection. Forged, it achieves nothing: it may carry no
-/// data and changes no state.
+/// data and changes no state. Once the attempt is over there is nothing left to clear.
 fn stale(c: *Connection, me: *const Side, seg: Segment) Step {
-    if (me.phase != .silent or seg.len != 0 or seg.flags.fin) return .{ .drop = .tcp_window };
+    if (c.reset or me.phase != .silent or seg.len != 0 or seg.flags.fin) return .{ .drop = .tcp_window };
     c.refuted = seg.ack;
     return .{ .pass = c.* };
 }

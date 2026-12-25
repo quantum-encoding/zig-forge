@@ -33,6 +33,7 @@ pub fn build(b: *std.Build) void {
                 .optimize = std.builtin.OptimizeMode.ReleaseSmall,
             }),
         });
+        _ = obj.getEmittedBin(); // without a user of the object, no code is generated
         fs_step.dependOn(&obj.step);
     }
     test_step.dependOn(fs_step);

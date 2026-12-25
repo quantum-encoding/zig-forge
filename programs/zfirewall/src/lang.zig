@@ -14,6 +14,8 @@ pub const max_sets = 64;
 pub const max_set_name = 31;
 pub const max_label = 63;
 pub const max_warnings = 16;
+/// Comparisons `compile` spends on finding rules that can never be reached: milliseconds.
+pub const max_lint_work = 1 << 22;
 
 pub const Problem = enum {
     source_too_long,
@@ -121,6 +123,8 @@ pub const Warning = struct {
         unreachable_rule,
         /// IPv6 is accepted somewhere, but neighbour solicitations are not let in.
         no_neighbour_discovery,
+        /// The search for unreachable rules stopped at `max_lint_work`.
+        not_all_compared,
     },
     /// Rule indexes; `by` is the earlier rule.
     rule: u16 = 0,
@@ -157,6 +161,7 @@ pub fn compile(source: []const u8, out: *Table, report: *Report) Error!void {
     if (source.len > max_source) return c.failAt(.source_too_long, 0);
     try c.advance();
     while (c.tok.kind != .eof) try c.statement();
+    out.complete = true;
     lint(out, report);
 }
 
@@ -759,12 +764,14 @@ pub fn icmpTypeName(family: t.Family, value: u8) ?[]const u8 {
 
 fn lint(out: *const Table, report: *Report) void {
     const rules = out.ruleSlice();
+    var work: u32 = max_lint_work;
     for (rules, 0..) |*r, i| {
-        for (rules[0..i], 0..) |*earlier, j| if (out.covers(earlier, r)) {
+        for (rules[0..i], 0..) |*earlier, j| if (out.covers(earlier, r, &work)) {
             report.warn(.{ .kind = .unreachable_rule, .rule = @intCast(i), .by = @intCast(j) });
             break;
         };
     }
+    if (work == 0) report.warn(.{ .kind = .not_all_compared });
     if (out.default_in == .accept) return;
     var any_v6 = false;
     for (rules) |*r| {

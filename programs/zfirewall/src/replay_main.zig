@@ -19,6 +19,10 @@ pub fn main(init: std.process.Init) !u8 {
         try out.writer.print("{s}: {d} cases, {d} packets: {d} accepted, {d} dropped ({d} on purpose), {d} fragments held, {d} mismatches\n", .{
             path, tally.cases, tally.packets, tally.accepts, tally.drops, tally.stricter, tally.held, tally.mismatches,
         });
+        for (replay.only_here, 0..) |n, i| if (n != 0) try out.writer.print("  {t}: {d}\n", .{ @as(@import("types.zig").Reason, @enumFromInt(i)), n });
+        if (replay.only_there != 0) try out.writer.print("  SYN or RST only the kernel refuses: {d}\n", .{replay.only_there});
+        replay.only_here = @splat(0);
+        replay.only_there = 0;
         try std.Io.File.stdout().writeStreamingAll(init.io, out.written());
         bad = bad or tally.mismatches != 0;
     }

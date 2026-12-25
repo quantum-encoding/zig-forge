@@ -140,5 +140,6 @@ pub fn writeWarnings(path: []const u8, tab: *const table.Table, r: *const lang.R
     for (r.warningSlice()) |x| switch (x.kind) {
         .unreachable_rule => try w.print("{s}:{d}: warning: never reached: the rule on line {d} already matches everything this one does\n", .{ path, tab.rules[x.rule].line, tab.rules[x.by].line }),
         .no_neighbour_discovery => try w.print("{s}: warning: IPv6 is let in, but not neighbour solicitations, so nobody can find this host over IPv6; add: accept in icmpv6 type neighbour-solicitation\n", .{path}),
+        .not_all_compared => try w.print("{s}: warning: too many addresses to look for every rule that can never be reached\n", .{path}),
     };
 }

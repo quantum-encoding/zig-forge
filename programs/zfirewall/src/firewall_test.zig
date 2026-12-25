@@ -301,7 +301,7 @@ test "fragments: a partial overlap condemns the datagram (RFC 5722)" {
     try expectEqual(t.Reason.fragment_overlap, piece(&fw, 136, 8, true, 60 * s));
 }
 
-test "fragments: a header split across fragments, and a full table" {
+test "fragments: a header split across fragments, and more datagrams than slots" {
     var fw = try start("accept in udp to port 53\naccept in tcp");
     var small = build(.{ .proto = 6, .frag = .{ 0, true }, .data = "1234" });
     // 16 bytes of TCP header in the first fragment (RFC 1858).
@@ -312,10 +312,9 @@ test "fragments: a header split across fragments, and a full table" {
     std.mem.writeInt(u16, b[10..12], ~packet.sum(b[0..20], 0), .big);
     small = &b;
     try expectEqual(t.Reason.fragment_header_split, fw.filter(small, at(.in, 0)).reason);
-    for (0..7) |i| {
+    for (0..20) |i| {
         const d = fw.filter(build(.{ .proto = 17, .dport = 53, .id = @intCast(i + 10), .frag = .{ 0, true }, .data = "" }), at(.in, 0));
-        try expectEqual(if (i < 6) i == 0 else false, d.reason == .rule);
-        if (i == 6) try expectEqual(t.Reason.fragment_table_full, d.reason);
+        try expectEqual(if (i == 0) t.Reason.rule else .connection, d.reason);
     }
 }
 
@@ -445,10 +444,25 @@ test "Linux nftables gives the same verdict on every recorded packet" {
         const tally = try replay.run(text, &replay_mem, &log.writer);
         if (tally.mismatches != 0) std.debug.print("{s}", .{log.written()});
         try expectEqual(0, tally.mismatches);
-        inline for (@typeInfo(replay.Tally).@"struct".field_names) |f| @field(total, f) += @field(tally, f);
+        inline for (.{ "cases", "packets", "accepts", "drops", "held", "stricter" }) |f| @field(total, f) += @field(tally, f);
     }
     // A corpus cut short must not pass for a clean one. README.md quotes these.
     try expectEqual(recorded, total);
 }
 
+test "Linux nftables on tools/walk.py's awkward packets: nothing refused there passes here" {
+    for ([_][]const u8{ @embedFile("testdata/walk.vec"), @embedFile("testdata/walk_tcp.vec") }, walked) |text, want| {
+        var log: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer log.deinit();
+        const tally = try replay.run(text, &replay_mem, &log.writer);
+        if (tally.mismatches != 0) std.debug.print("{s}", .{log.written()});
+        try expectEqual(want, tally);
+    }
+    try expectEqual(0, replay.only_there);
+}
+
+const walked = [2]replay.Tally{
+    .{ .cases = 25, .packets = 1176, .accepts = 694, .drops = 470, .held = 12, .stricter = 6 },
+    .{ .cases = 30, .packets = 233, .accepts = 196, .drops = 37, .held = 0, .stricter = 20 },
+};
 const recorded: replay.Tally = .{ .cases = 122, .packets = 2574, .accepts = 1325, .drops = 1110, .held = 139, .stricter = 63 };

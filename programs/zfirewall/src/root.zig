@@ -36,4 +36,5 @@ test {
     _ = @import("lang_test.zig");
     _ = @import("tcp_test.zig");
     _ = @import("firewall_test.zig");
+    _ = @import("audit_test.zig");
 }

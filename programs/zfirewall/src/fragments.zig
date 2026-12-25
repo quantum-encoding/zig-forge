@@ -85,11 +85,22 @@ pub const Table = struct {
         return null;
     }
 
-    /// Inbound datagrams may hold three quarters of the slots, so they cannot starve the host's own.
-    pub fn freeSlot(self: Table, d: t.Direction, now: u64) ?*Datagram {
-        const usable = if (d == .in) self.slots.len - self.slots.len / 4 else self.slots.len;
-        for (self.slots[0..usable]) |*s| if (!s.used or s.expires <= now) return s;
-        return null;
+    /// A slot for a new datagram. Without a free one the oldest inbound datagram gives way, so
+    /// that a flood of first fragments cannot shut others out until they expire; the host's own
+    /// give way only to each other.
+    ///
+    /// A datagram that starts afresh is judged again from its first fragment. What it can no
+    /// longer be compared with is what already passed: overlaps are then the receiving host's
+    /// to refuse.
+    pub fn slotFor(self: Table, d: t.Direction, now: u64) ?*Datagram {
+        var oldest: [2]?*Datagram = .{ null, null };
+        for (self.slots) |*s| {
+            if (!s.used or s.expires <= now) return s;
+            const o = &oldest[@intFromEnum(s.direction)];
+            if (o.* == null or s.expires < o.*.?.expires) o.* = s;
+        }
+        if (oldest[@intFromEnum(t.Direction.in)]) |s| return s;
+        return if (d == .out) oldest[@intFromEnum(t.Direction.out)] else null;
     }
 
     /// Remember an accepted first fragment.

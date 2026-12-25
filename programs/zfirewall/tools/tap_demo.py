@@ -8,6 +8,7 @@
 Everything runs under `unshare -Urn`: no privileges, and nothing here can see or change this
 machine's own interfaces or firewall. Exit status 0 when every check held.
 """
+import ctypes
 import os
 import socket
 import struct
@@ -60,6 +61,10 @@ def zfw(*args):
     return r.returncode, r.stdout + r.stderr
 
 
+# os.setns came with Python 3.12.
+setns = getattr(os, "setns", None) or ctypes.CDLL(None).setns
+
+
 class In:
     """Run a block with this thread inside another network namespace."""
 
@@ -69,11 +74,11 @@ class In:
     def __enter__(self):
         self.home = os.open("/proc/thread-self/ns/net", os.O_RDONLY)
         fd = os.open("/proc/%d/ns/net" % self.ns.pid, os.O_RDONLY)
-        os.setns(fd, 0)
+        setns(fd, 0)
         os.close(fd)
 
     def __exit__(self, *_):
-        os.setns(self.home, 0)
+        setns(self.home, 0)
         os.close(self.home)
 
 

@@ -38,6 +38,32 @@ pub const Addr = struct {
         return std.mem.readInt(u128, &a.bytes, .big);
     }
 
+    /// Loopback, and IPv4 written as IPv6 (RFC 4291 2.5.5.2): never on a link.
+    fn internal(a: Addr) bool {
+        return switch (a.family) {
+            .v4 => a.bytes[0] == 127,
+            .v6 => a.int() == 1 or a.int() >> 32 == 0xFFFF,
+        };
+    }
+
+    /// Whether a packet on a link may come from here. Multicast and broadcast addresses are
+    /// nobody's (RFC 1122 section 3.2.1.3, RFC 4291 section 2.7). The unspecified address is
+    /// DHCP's and duplicate address detection's.
+    pub fn mayBeSource(a: Addr) bool {
+        const group = switch (a.family) {
+            .v4 => a.bytes[0] & 0xF0 == 224 or a.int() >> 96 == 0xFFFFFFFF,
+            .v6 => a.bytes[0] == 0xFF,
+        };
+        return !group and !a.internal();
+    }
+
+    /// Whether a packet on a link may go there. Of IPv6 multicast, scope 0 is reserved and scope
+    /// 1 stays inside a host (RFC 4291 section 2.7).
+    pub fn mayBeDestination(a: Addr) bool {
+        if (a.family == .v6 and a.bytes[0] == 0xFF) return a.bytes[1] & 0x0F > 1;
+        return a.int() != 0 and !a.internal();
+    }
+
     pub fn bits(a: Addr) u8 {
         return if (a.family == .v4) 32 else 128;
     }
@@ -195,6 +221,7 @@ pub const Reason = enum(u8) {
     bad_l4_checksum,
     bad_tcp_flags,
     same_endpoints,
+    bad_address,
     // dropped before the rules: fragments
     fragment_bad,
     fragment_header_split,
@@ -231,6 +258,7 @@ pub const Reason = enum(u8) {
             .bad_l4_checksum => "its TCP, UDP or ICMP checksum is wrong",
             .bad_tcp_flags => "its TCP flags are a combination no real connection uses",
             .same_endpoints => "its source and destination are the same endpoint",
+            .bad_address => "its source or destination cannot be on any link",
             .fragment_bad => "its fragment offset or length is impossible",
             .fragment_header_split => "its first fragment does not hold the whole TCP, UDP or ICMP header",
             .fragment_without_first => "no first fragment of its datagram has been seen",

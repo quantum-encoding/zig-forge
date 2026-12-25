@@ -89,6 +89,8 @@ pub const Packet = struct {
     payload: []const u8,
     /// Set for a real fragment, not for an IPv6 atomic one (RFC 6946).
     fragment: ?Fragment = null,
+    /// There was an IPv6 Fragment header, atomic ones included.
+    fragment_header: bool = false,
 };
 
 pub const Result = union(enum) { ok: Packet, bad: Reason };
@@ -126,6 +128,7 @@ fn parse4(data: []const u8, options: Options) Result {
         .l4 = .other,
         .payload = data[header_len..total_len],
     };
+    if (!p.src.mayBeSource() or !p.dst.mayBeDestination()) return .{ .bad = .bad_address };
     const field = be16(data, 6);
     const more = field & 0x2000 != 0;
     const offset: u32 = @as(u32, field & 0x1FFF) * 8;
@@ -177,6 +180,7 @@ fn parse6(data: []const u8, options: Options) Result {
         .l4 = .other,
         .payload = &.{},
     };
+    if (!p.src.mayBeSource() or !p.dst.mayBeDestination()) return .{ .bad = .bad_address };
     const chain = walkExtensions(data[40..total_len], data[6], true);
     switch (chain) {
         .bad => |reason| return .{ .bad = reason },
@@ -184,6 +188,7 @@ fn parse6(data: []const u8, options: Options) Result {
             p.protocol = c.protocol;
             p.payload = data[40 + c.offset .. total_len];
             p.fragment = c.fragment;
+            p.fragment_header = c.fragment_header;
             if (c.none) {
                 p.l4 = .none;
                 return .{ .ok = p };
@@ -194,7 +199,7 @@ fn parse6(data: []const u8, options: Options) Result {
 }
 
 const Chain = union(enum) {
-    ok: struct { protocol: u8, offset: usize, fragment: ?Fragment, none: bool },
+    ok: struct { protocol: u8, offset: usize, fragment: ?Fragment, fragment_header: bool = false, none: bool },
     bad: Reason,
 };
 
@@ -209,8 +214,8 @@ fn walkExtensions(body: []const u8, first: u8, strict: bool) Chain {
     while (true) : (count += 1) {
         switch (next) {
             0, 43, 44, 51, 60 => {},
-            59 => return .{ .ok = .{ .protocol = 59, .offset = at, .fragment = fragment, .none = true } },
-            else => return .{ .ok = .{ .protocol = next, .offset = at, .fragment = fragment, .none = false } },
+            59 => return .{ .ok = .{ .protocol = 59, .offset = at, .fragment = fragment, .fragment_header = seen_fragment, .none = true } },
+            else => return .{ .ok = .{ .protocol = next, .offset = at, .fragment = fragment, .fragment_header = seen_fragment, .none = false } },
         }
         if (count == max_extension_headers) return .{ .bad = .bad_extension_header };
         if (body.len - at < 8) return .{ .bad = if (fragment != null) .fragment_header_split else .bad_extension_header };
@@ -248,7 +253,7 @@ fn walkExtensions(body: []const u8, first: u8, strict: bool) Chain {
                     } else {
                         fragment = .{ .id = be32(body, at + 4), .offset = offset, .len = @intCast(@min(rest, 65535)), .more = more };
                     }
-                    if (offset != 0) return .{ .ok = .{ .protocol = next, .offset = at + 8, .fragment = fragment, .none = false } };
+                    if (offset != 0) return .{ .ok = .{ .protocol = next, .offset = at + 8, .fragment = fragment, .fragment_header = true, .none = false } };
                 }
             },
             else => unreachable,
@@ -389,6 +394,7 @@ pub fn parseQuoted(family: t.Family, body: []const u8) ?Quoted {
             q.dport = be16(rest, 2);
         },
         t.proto.icmp, t.proto.icmpv6 => {
+            if (rest[1] != 0) return null; // a query or its answer has code 0, and nothing else is quoted
             q.icmp_type = rest[0];
             q.sport = be16(rest, 4);
         },

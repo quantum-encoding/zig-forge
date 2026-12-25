@@ -108,7 +108,7 @@ pub fn Memory(comptime sizes: struct { connections: u32 = 4096, fragments: u32 =
     };
 }
 
-pub const n_reasons = @typeInfo(t.Reason).@"enum".field_names.len;
+pub const n_reasons = std.enums.values(t.Reason).len;
 
 pub const Firewall = struct {
     tables: *[2]table.Table,
@@ -228,7 +228,7 @@ pub const Firewall = struct {
         // Neither is ever long enough to need fragmenting, and both act before the
         // reassembled checksum could be known.
         if (p.l4 == .tcp and (p.l4.tcp.flags.syn or p.l4.tcp.flags.rst)) return .drop(.fragment_bad);
-        const slot = self.fragments.freeSlot(meta.direction, meta.now) orelse return .drop(.fragment_table_full);
+        const slot = self.fragments.slotFor(meta.direction, meta.now) orelse return .drop(.fragment_table_full);
         const r = self.track(&p, data.len, meta, write, trace);
         if (write and r.decision.accepted()) {
             self.fragments.start(slot, meta.direction, &p, meta.now);
@@ -301,7 +301,8 @@ pub const Firewall = struct {
                         // RFC 4861 sections 6.1 and 7.1: hop limit 255 proves the sender is on
                         // this link.
                         const discovery = p.family == .v6 and m.type >= 133 and m.type <= 137;
-                        if (discovery and (p.hop_limit != 255 or m.code != 0)) return .{ .decision = .invalid(.icmp_unexpected) };
+                        // RFC 6980: and it is never fragmented.
+                        if (discovery and (p.hop_limit != 255 or m.code != 0 or p.fragment_header)) return .{ .decision = .invalid(.icmp_unexpected) };
                         return .{ .decision = self.ask(&subject, .untracked, meta.now, write, trace) };
                     },
                     .unwanted => return .{ .decision = .invalid(.icmp_unexpected) },
