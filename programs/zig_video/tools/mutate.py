@@ -108,9 +108,10 @@ OPERATING_POINT = ("oppoint", "testdata/libaom/av1-1-b8-22-svc-L2T2-2.ivf", "844
 
 
 def argon_checks(root):
-    """The 39 smallest streams of profile0_core, and one that wraps a DC coefficient to zero."""
-    files = sorted(glob.glob(os.path.join(root, "profile0_core/streams/*.obu")), key=os.path.getsize)[:39]
-    files.append(os.path.join(root, "profile0_core/streams/test10289_9893.obu"))
+    """The 38 smallest streams of profile0_core, one that predicts across an inner tile edge, and
+    one that wraps a DC coefficient to zero."""
+    files = sorted(glob.glob(os.path.join(root, "profile0_core/streams/*.obu")), key=os.path.getsize)[:38]
+    files += [os.path.join(root, "profile0_core/streams", n) for n in ("test10051.obu", "test10289_9893.obu")]
     return [("argon", f, open(f.replace("/streams/", "/md5_ref/")[:-4] + ".md5").read().split()[0]) for f in files]
 
 

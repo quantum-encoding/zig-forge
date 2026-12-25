@@ -70,11 +70,13 @@ Sources:
   `5e04f3f75e73a5898d7616c47c52f032144b8f80`; `tools/gen_tables.py` generates the tables from it
 
 Fuzzing: `zig build test` decodes 600 damaged streams and walks 20,000 damaged containers.
-The `fuzz` program (ReleaseSafe, 181 seed streams) ran 5,035 further cases on 25 Dec 2026 without
-a crash. Mutation tests: `tools/mutate.py`; results are in `MUTATIONS.md`.
+The `fuzz` program (ReleaseSafe, 184 seed streams, seed 2) ran 97,382 further cases in ten minutes
+on 25 Dec 2026: 79,057 temporal units decoded, 222,726 refused, no crash. Mutation tests are in
+`MUTATIONS.md`.
 
-Speed was not a goal of this version. In ReleaseSafe on one thread of a busy desktop, a
-1280x720 SVT-AV1 stream decoded at about 20 to 25 pictures per second.
+Speed was not a goal of this version. A 1280x720 SVT-AV1 stream with 4x2 tiles decoded at 31
+pictures per second on one thread and 61 on four, in ReleaseSafe, on a desktop busy with other
+work.
 
 ## What is not supported
 
@@ -95,9 +97,9 @@ Speed was not a goal of this version. In ReleaseSafe on one thread of a busy des
 Every length, count and position is checked against the data; container tables are walked in
 place and allocate nothing. Block recursion is at most six levels deep. Memory is bounded by
 `max_frame_samples` (default 35,651,584, the largest picture of AV1 level 6.3): a larger frame
-is refused before anything is allocated for it. Requirements of the specification that later stages rely on (motion
-vector range, intra block copy source, reference size ratio, segment ids, Golomb length) are
-errors when broken. Planes are cleared when allocated, so a stream cannot show old memory.
+is refused before anything is allocated for it. Requirements of the specification that later
+stages rely on (motion vector range, intra block copy source, reference size ratio, segment ids,
+Golomb length) are errors when broken. Planes are cleared when allocated, so a stream cannot show old memory.
 
 An error drops the frame being decoded and leaves the decoder usable. As with any video format,
 a few bytes can ask for a whole picture's worth of work; callers that care about time should
