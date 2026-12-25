@@ -1,0 +1,62 @@
+# <LF> is a line feed. Rules that are not "if (...) return error.", and values of the formats.
+bech32 ==> if (sum.state != 1) return error.MalformedBech32; ==> if (sum.state == 0) return error.MalformedBech32;
+bech32 ==> std.mem.lastIndexOfScalar(u8, text, '1') ==> std.mem.indexOfScalar(u8, text, '1')
+bech32 ==> const s = sum.state ^ 1; ==> const s = sum.state ^ 0x2bc830a3;
+wrap ==> pub const zero_nonce: [Aead.nonce_length]u8 = @splat(0); ==> pub const zero_nonce: [Aead.nonce_length]u8 = @splat(1);
+header ==> return std.crypto.timing_safe.eql([mac_length]u8, want, h.mac); ==> return want[0] == want[0];
+header ==> if (line.len < columns) return body.items; ==> if (line.len < columns or line.len == columns) return body.items;
+header ==> if (c < 33 or c > 126) return false; ==> if (c < 33 or c > 127) return false;
+header ==> if (n < columns / 4 * 3) return; ==> if (rest.len == 0) return;
+header ==> wrap.Hkdf.expand(&key, "header", prk); ==> wrap.Hkdf.expand(&key, "payload", prk);
+header ==> stanzas: usize = 1024, ==> stanzas: usize = 1023,
+header ==> arguments: usize = 129, ==> arguments: usize = 128,
+header ==> if (start == 0 and text.items.len >= intro.len) break; ==> if (start == 1) break;
+armor ==> if (n < line_bytes) d.state = .last; ==> if (n < line_bytes) d.state = .inside;
+armor ==> pub const max_whitespace = 1024; ==> pub const max_whitespace = 1023;
+armor ==> if (n > 0 and buf[n - 1] == '\r') n -= 1; ==> while (n > 0 and buf[n - 1] == '\r') n -= 1;
+armor ==> return if (n > columns) error.MalformedArmor else buf[0..n]; ==> return buf[0..n];
+armor ==> try d.nothingFollows(); ==> d.nothingFollows() catch {};
+armor ==> if (!std.ascii.isWhitespace(c)) return if (line_start) {} else error.MalformedArmor; ==> if (!std.ascii.isWhitespace(c)) return;
+armor ==> if (s.len > 0) try s.flushLine(); ==> try s.flushLine();
+x25519 ==> const info = "age-encryption.org/v1/X25519"; ==> const info = "age-encryption.org/v1/x25519";
+x25519 ==> wrap.Hkdf.extract(&(share.* ++ public.*), shared) ==> wrap.Hkdf.extract(&(public.* ++ share.*), shared)
+x25519 ==> .mixing = .classic, ==> .mixing = .post_quantum,
+hybrid ==> const info = "age-encryption.org/mlkem768x25519"; ==> const info = "age-encryption.org/v1/mlkem768x25519";
+hybrid ==> [_][]const u8{ shared_pq, shared_t, share, public, "\\.//^\\" } ==> [_][]const u8{ shared_t, shared_pq, share, public, "\\.//^\\" }
+hybrid ==> [_][]const u8{ shared_pq, shared_t, share, public, "\\.//^\\" } ==> [_][]const u8{ shared_pq, shared_t, public, share, "\\.//^\\" }
+hybrid ==> const suite = "HPKE\x64\x7a\x00\x01\x00\x03"; ==> const suite = "HPKE\x64\x7a\x00\x01\x00\x02";
+hybrid ==> return combine(&shared_pq, &shared_t, share, id.public[kem_public..]); ==> return combine(&shared_pq, &shared_pq, share, id.public[kem_public..]);
+hybrid ==> .nonce = labeledExpand(12, prk, "base_nonce", context), ==> .nonce = @splat(0),
+scrypt ==> const label = "age-encryption.org/v1/scrypt"; ==> const label = "age-encryption.org/v1/Scrypt";
+scrypt ==> label ++ salt, .{ ==> salt ++ label, .{
+scrypt ==> .mixing = .alone, ==> .mixing = .classic,
+scrypt ==> for (text) |c| if (!std.ascii.isDigit(c)) return error.InvalidStanza; ==> for (text) |c| if (c == 0) return error.InvalidStanza;
+scrypt ==> if (work_factor > @min(id.max_work_factor, 30)) ==> if (work_factor > id.max_work_factor)
+ssh_ed25519 ==> wrap.Hkdf.extract(&r.blob(), "") ==> wrap.Hkdf.extract("", &r.blob())
+ssh_ed25519 ==> wrap.Hkdf.extract(&(ephemeral_share.* ++ r.montgomery), &shared) ==> wrap.Hkdf.extract(&(r.montgomery ++ ephemeral_share.*), &shared)
+ssh_ed25519 ==> const info = "age-encryption.org/v1/ssh-ed25519"; ==> const info = "age-encryption.org/v1/X25519";
+ssh_ed25519 ==> hash[0..4]) ==> hash[4..8])
+ssh_ed25519 ==> .mixing = .classic, ==> .mixing = .post_quantum,
+ssh_ed25519 ==> if (std.mem.eql(u8, s.args[0], &r.fingerprint())) bytes else null; ==> if (std.mem.eql(u8, s.args[0], &r.fingerprint()) or true) bytes else null;
+ssh_ed25519 ==> wrap.open(out, s.body, &key, wrap.zero_nonce) catch false ==> try wrap.open(out, s.body, &key, wrap.zero_nonce)
+ssh_ed25519 ==> .scalar = hash[0..32].*, ==> .scalar = hash[32..64].*,
+file ==> n[11] = @intFromBool(last); ==> n[11] = @intFromBool(last) & 0;
+file ==> std.mem.writeInt(u88, n[0..11], p.chunk, .big); ==> std.mem.writeInt(u88, n[0..11], p.chunk, .little);
+file ==> if (e.len == chunk_length) try e.seal(false); ==> if (e.len == chunk_length) try e.seal(true);
+file ==> e.position.chunk += 1; ==> e.position.chunk += 2;
+file ==> d.position.chunk += 1; ==> d.position.chunk += 0;
+file ==> if (n < sealed_length or !d.openAs(sealed, false)) { ==> if (!d.openAs(sealed, false)) {
+file ==> d.state = .last; ==> d.state = .reading;
+file ==> .last => return d.end(), ==> .last => return null,
+file ==> .failed => |e| return e, ==> .failed => return null,
+file ==> if (!h.authentic(&file_key)) return error.HeaderNotAuthentic; ==> _ = h.authentic(&file_key);
+file ==> errdefer e.closed = true; ==> errdefer e.closed = false;
+file ==> e.closed = true;<LF>        secret.wipe ==> secret.wipe
+file ==> if (h.stanzas.len > 1 and std.mem.eql(u8, s.type, scrypt.stanza_type)) ==> if (h.stanzas.len > 99 and std.mem.eql(u8, s.type, scrypt.stanza_type))
+file ==> wrap.Hkdf.expand(out, "payload", prk); ==> wrap.Hkdf.expand(out, "Payload", prk);
+secret ==> std.crypto.secureZero(u8, &frame); ==> frame[0] = 0; std.mem.doNotOptimizeAway(&frame);
+secret ==> std.crypto.secureZero(u8, std.mem.asBytes(ptr)); ==> std.mem.doNotOptimizeAway(ptr);
+secret ==> defer burnStack();<LF>    return ==> return
+secret ==> @call(.never_inline, function ==> @call(.always_inline, function
+file ==> try secret.burning(seal, .{ e, true }); ==> try e.seal(true);
+file ==> e.gpa.destroy(e.secrets);<LF>        // Of writes that `finish` did not follow.<LF>        secret.burnStack(); ==> e.gpa.destroy(e.secrets);

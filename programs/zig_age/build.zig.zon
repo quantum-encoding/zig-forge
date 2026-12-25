@@ -1,0 +1,7 @@
+.{
+    .name = .zig_age,
+    .version = "0.1.0",
+    .fingerprint = 0x1c8273803ff7003f,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "testdata", "tools", "README.md", "MUTATIONS.md" },
+}
