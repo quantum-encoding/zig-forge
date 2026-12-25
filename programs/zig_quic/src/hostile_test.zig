@@ -453,24 +453,6 @@ test "TLS client: no changed byte of the server's flight goes unnoticed" {
     }
 }
 
-// ---- for `zig build test --fuzz` ----
-
-test "fuzz: packet, frame and transport parameter parsers" {
-    try testing.fuzz({}, fuzzParsers, .{ .corpus = &.{ "\xc0\x00\x00\x00\x01\x08", "\x02\x05\x00\x01\x00\x00\x00", "\x01\x01\x05" } });
-}
-
-fn fuzzParsers(_: void, smith: *testing.Smith) !void {
-    var buf: [512]u8 = undefined;
-    const b = buf[0..smith.slice(&buf)];
-    if (quic.packet.parse(b, 8)) |p| try testing.expect(p.len > 0 and p.len <= b.len) else |_| {}
-    _ = quic.transport_params.Params.parse(b, .server) catch {};
-    var it: quic.frame.Iterator = .init(b, .application);
-    while (it.next() catch null) |f| if (f == .ack) {
-        var r = f.ack.iterator();
-        while (r.next()) |x| try testing.expect(x.smallest <= x.largest);
-    };
-}
-
 test "TLS client: what EncryptedExtensions must and must not hold" {
     const alpn = [_]u8{ 0, 16, 0, 7, 0, 5, 4, 't', 'e', 's', 't' };
     const params = [_]u8{ 0, 0x39, 0, 2, 0x0f, 0 };

@@ -113,6 +113,15 @@ Everything a peer can make us remember has a bound:
 
 The extracted files name the RFC's URL and the sha256 of the text they were cut from.
 
+Zig's coverage-guided fuzzer ran 1,005,487 inputs through the packet, frame, transport
+parameter, QPACK and message parsers without a finding (25 Dec 2026):
+
+```sh
+zig build test-codec --fuzz=1M -Dtest-filter="fuzz: every" -Doptimize=ReleaseSafe
+```
+
+On x86_64 Linux it needs an optimised build; the Debug backend adds no coverage points.
+
 The rest are our own: whole connections on a virtual network with seeded loss, reordering,
 duplication and corruption (`src/sim.zig`); a peer with valid keys that breaks one rule at a
 time and must be answered with the RFC's error code (`src/hostile_test.zig`,

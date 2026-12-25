@@ -311,3 +311,35 @@ test "hostile: random bytes never crash the parsers, and what parses writes back
         };
     }
 }
+
+// ---- for `zig build test-codec --fuzz` ----
+
+test "fuzz: every parser of untrusted bytes" {
+    try testing.fuzz({}, fuzzParsers, .{ .corpus = &.{ "\xc0\x00\x00\x00\x01\x08", "\x02\x05\x00\x01\x00\x00\x00", "\x01\x01\x05" } });
+}
+
+fn fuzzParsers(_: void, smith: *testing.Smith) !void {
+    var buf: [512]u8 = undefined;
+    const b = buf[0..smith.slice(&buf)];
+    if (quic.packet.parse(b, 8)) |p| try testing.expect(p.len > 0 and p.len <= b.len) else |_| {}
+    _ = quic.transport_params.Params.parse(b, .server) catch {};
+    {
+        var d: quic.qpack.Decoder = .init(testing.allocator, 512, 2000);
+        defer d.deinit();
+        try d.onEncoderStream(&.{ 0x3f, 0xe1, 0x03, 0x41, 'a', 0x01, 'b' });
+        const cut = b.len / 2;
+        if (d.onEncoderStream(b[0..cut])) |_| {
+            var s: quic.qpack.Section = .{};
+            defer s.deinit(testing.allocator);
+            if (d.decode(0, b[cut..], &s)) |_| {
+                _ = quic.h3_message.checkRequest(s.fields.items) catch {};
+                _ = quic.h3_message.checkResponse(s.fields.items) catch {};
+            } else |_| {}
+        } else |_| {}
+    }
+    var it: quic.frame.Iterator = .init(b, .application);
+    while (it.next() catch null) |f| if (f == .ack) {
+        var r = f.ack.iterator();
+        while (r.next()) |x| try testing.expect(x.smallest <= x.largest);
+    };
+}
