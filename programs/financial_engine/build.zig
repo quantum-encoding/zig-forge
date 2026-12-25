@@ -463,6 +463,15 @@ pub fn build(b: *std.Build) void {
     });
     const run_hft_tenant_tests = b.addRunArtifact(hft_tenant_tests);
 
+    const runaway_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/runaway_protection.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+
     const http_client_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/http_client.zig"),
@@ -479,6 +488,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(signal_tests).step);
     test_step.dependOn(&b.addRunArtifact(order_sender_tests).step);
     test_step.dependOn(&run_hft_tenant_tests.step);
+    test_step.dependOn(&b.addRunArtifact(runaway_tests).step);
 
     // Standalone step for order_sender — signal_broadcast tests have
     // pre-existing compile failures unrelated to the order_sender Batch 4

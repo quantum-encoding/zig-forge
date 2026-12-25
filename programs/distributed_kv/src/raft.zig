@@ -29,10 +29,11 @@ const Mutex = struct {
     }
 };
 
-/// Get current time in milliseconds (Zig 0.16 compatible)
-fn currentTimeMs() i64 {
+/// Milliseconds since some fixed point. Timeouts are measured with it, so setting the
+/// system's date neither starts an election nor holds one off.
+fn monotonicMs() i64 {
     var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.REALTIME, &ts);
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
     return @as(i64, ts.sec) * 1000 + @divTrunc(ts.nsec, 1_000_000);
 }
 
@@ -342,7 +343,8 @@ pub const RaftNode = struct {
     // Timing
     election_timeout_ms: u64,
     last_heartbeat: i64,
-    random: std.Random,
+    prng: std.Random.DefaultPrng,
+    clock: *const fn () i64 = monotonicMs,
 
     // External interfaces
     transport: ?*Transport,
@@ -357,7 +359,7 @@ pub const RaftNode = struct {
         id: NodeId,
         config: ClusterConfig,
     ) RaftNode {
-        var prng = std.Random.DefaultPrng.init(@bitCast(currentTimeMs()));
+        var prng = std.Random.DefaultPrng.init(@as(u64, @bitCast(monotonicMs())) ^ (id *% 0x9e3779b97f4a7c15));
 
         return RaftNode{
             .allocator = allocator,
@@ -371,8 +373,8 @@ pub const RaftNode = struct {
             .last_applied = 0,
             .peer_states = .empty,
             .election_timeout_ms = ELECTION_TIMEOUT_MIN_MS + prng.random().uintLessThan(u64, ELECTION_TIMEOUT_MAX_MS - ELECTION_TIMEOUT_MIN_MS),
-            .last_heartbeat = currentTimeMs(),
-            .random = prng.random(),
+            .last_heartbeat = monotonicMs(),
+            .prng = prng,
             .transport = null,
             .state_machine = null,
             .wal_writer = null,
@@ -409,7 +411,7 @@ pub const RaftNode = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
 
-        const now = currentTimeMs();
+        const now = self.clock();
         const elapsed = @as(u64, @intCast(now - self.last_heartbeat));
 
         switch (self.state) {
@@ -437,7 +439,7 @@ pub const RaftNode = struct {
         self.current_term += 1;
         self.state = .candidate;
         self.voted_for = self.id;
-        self.last_heartbeat = currentTimeMs();
+        self.last_heartbeat = self.clock();
         self.resetElectionTimeout();
 
         // Persist vote
@@ -486,7 +488,7 @@ pub const RaftNode = struct {
     /// Transition to leader state
     fn becomeLeader(self: *RaftNode) void {
         self.state = .leader;
-        self.last_heartbeat = currentTimeMs();
+        self.last_heartbeat = self.clock();
 
         // Initialize peer states
         const last_index = self.getLastLogIndex();
@@ -495,7 +497,7 @@ pub const RaftNode = struct {
                 .next_index = last_index + 1,
                 .match_index = 0,
                 .vote_granted = false,
-                .last_contact = currentTimeMs(),
+                .last_contact = self.clock(),
             }) catch {};
         }
 
@@ -512,7 +514,7 @@ pub const RaftNode = struct {
         self.state = .follower;
         self.voted_for = null;
         self.resetElectionTimeout();
-        self.last_heartbeat = currentTimeMs();
+        self.last_heartbeat = self.clock();
     }
 
     /// Send heartbeat/append entries to all followers
@@ -553,7 +555,7 @@ pub const RaftNode = struct {
     /// Reset election timeout with randomization
     fn resetElectionTimeout(self: *RaftNode) void {
         self.election_timeout_ms = ELECTION_TIMEOUT_MIN_MS +
-            self.random.uintLessThan(u64, ELECTION_TIMEOUT_MAX_MS - ELECTION_TIMEOUT_MIN_MS);
+            self.prng.random().uintLessThan(u64, ELECTION_TIMEOUT_MAX_MS - ELECTION_TIMEOUT_MIN_MS);
     }
 
     // -------------------------------------------------------------------------
@@ -594,7 +596,7 @@ pub const RaftNode = struct {
         if (can_vote and log_ok) {
             self.voted_for = req.candidate_id;
             response.vote_granted = true;
-            self.last_heartbeat = currentTimeMs();
+            self.last_heartbeat = self.clock();
 
             // Persist vote
             if (self.wal_writer) |w| {
@@ -627,7 +629,7 @@ pub const RaftNode = struct {
                     .next_index = 1,
                     .match_index = 0,
                     .vote_granted = true,
-                    .last_contact = currentTimeMs(),
+                    .last_contact = self.clock(),
                 }) catch {};
             }
 
@@ -666,7 +668,7 @@ pub const RaftNode = struct {
             if (self.state != .follower or req.term > self.current_term) {
                 self.stepDown(req.term);
             }
-            self.last_heartbeat = currentTimeMs();
+            self.last_heartbeat = self.clock();
         }
 
         response.term = self.current_term;
@@ -737,7 +739,7 @@ pub const RaftNode = struct {
             const new_match = peer.next_index - 1 + MAX_ENTRIES_PER_RPC; // Approximate
             peer.match_index = @max(peer.match_index, @min(new_match, self.getLastLogIndex()));
             peer.next_index = peer.match_index + 1;
-            peer.last_contact = currentTimeMs();
+            peer.last_contact = self.clock();
 
             // Try to advance commit index
             self.advanceCommitIndex();
@@ -988,4 +990,40 @@ test "quorum calculation" {
     const nodes5 = [_]NodeId{ 1, 2, 3, 4, 5 };
     const config5 = ClusterConfig{ .nodes = &nodes5 };
     try std.testing.expectEqual(@as(usize, 3), config5.quorumSize());
+}
+
+var test_now: i64 = 0;
+fn testClock() i64 {
+    return test_now;
+}
+
+test "a follower calls an election when its timeout has passed, not before" {
+    const nodes = [_]NodeId{ 1, 2, 3 };
+    var raft = RaftNode.init(std.testing.allocator, 1, .{ .nodes = &nodes });
+    defer raft.deinit();
+    raft.clock = testClock;
+    test_now = 5_000;
+    raft.last_heartbeat = test_now;
+    const timeout: i64 = @intCast(raft.election_timeout_ms);
+
+    test_now += timeout - 1;
+    try raft.tick();
+    try std.testing.expectEqual(State.follower, raft.state);
+    test_now += 1;
+    try raft.tick();
+    try std.testing.expectEqual(State.candidate, raft.state);
+    try std.testing.expectEqual(@as(Term, 1), raft.current_term);
+    try std.testing.expectEqual(test_now, raft.last_heartbeat);
+    try std.testing.expect(raft.election_timeout_ms >= ELECTION_TIMEOUT_MIN_MS and raft.election_timeout_ms < ELECTION_TIMEOUT_MAX_MS);
+}
+
+test "timeouts are measured on the monotonic clock" {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    const before = @as(i64, ts.sec) * 1000;
+    const nodes = [_]NodeId{1};
+    var raft = RaftNode.init(std.testing.allocator, 1, .{ .nodes = &nodes });
+    defer raft.deinit();
+    try std.testing.expect(raft.last_heartbeat >= before and raft.last_heartbeat < before + 60_000);
+    try std.testing.expect(raft.clock() >= before and raft.clock() < before + 60_000);
 }

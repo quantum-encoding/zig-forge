@@ -142,6 +142,7 @@ fn demoMaps(stdout: anytype) !void {
     const value = try dec.read();
     var m = value.map;
     while (try m.next()) |entry| {
+        // zig-lens-ignore: JSON-IN-FMT a demo that prints its own constants
         try stdout.print("    \"{s}\": ", .{entry.key.string});
         switch (entry.value) {
             .string => |s| try stdout.print("\"{s}\"", .{s}),

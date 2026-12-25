@@ -1,10 +1,11 @@
 const std = @import("std");
 const Decimal = @import("decimal.zig").Decimal;
 
-/// Get current Unix timestamp (seconds since epoch) - Zig 0.16 compatible
-fn getTimestamp() i64 {
+/// Seconds since some fixed point. The limits are measured with it, so setting the
+/// system's date neither empties the order window nor resets the daily loss.
+fn monotonicSeconds() i64 {
     var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.REALTIME, &ts);
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
     return ts.sec;
 }
 
@@ -38,6 +39,7 @@ pub const RunawayProtection = struct {
 
     // Tracking for rate limiting
     order_timestamps: std.ArrayList(i64),
+    clock: *const fn () i64 = monotonicSeconds,
 
     pub fn init(allocator: std.mem.Allocator, limits: ProtectionLimits) Self {
         return .{
@@ -46,7 +48,7 @@ pub const RunawayProtection = struct {
             .daily_loss = Decimal.fromInt(0),
             .consecutive_losses = 0,
             .total_position_value = Decimal.fromInt(0),
-            .last_reset_time = getTimestamp(),
+            .last_reset_time = monotonicSeconds(),
             .is_halted = std.atomic.Value(bool).init(false),
             .halt_reason = null,
             .limits = limits,
@@ -85,7 +87,7 @@ pub const RunawayProtection = struct {
         }
 
         // Check order rate (orders per minute)
-        const now = getTimestamp();
+        const now = self.clock();
         try self.cleanOldTimestamps(now);
 
         if (self.order_timestamps.items.len >= self.limits.max_order_rate_per_minute) {
@@ -148,7 +150,7 @@ pub const RunawayProtection = struct {
 
     /// Check if we need to reset daily counters
     fn checkDailyReset(self: *Self) void {
-        const now = getTimestamp();
+        const now = self.clock();
         const hours_since_reset = @divTrunc(now - self.last_reset_time, 3600);
 
         if (hours_since_reset >= 24) {
@@ -265,4 +267,56 @@ pub fn main() !void {
     std.debug.print("  Position value: ${d:.2}/${d:.2}\n", .{status.position_value, status.max_position_value});
 
     std.debug.print("\n✅ All runaway protection tests passed!\n", .{});
+}
+
+var test_now: i64 = 0;
+fn testClock() i64 {
+    return test_now;
+}
+
+fn testProtection() RunawayProtection {
+    var p = RunawayProtection.init(std.testing.allocator, .{
+        .max_daily_trades = 100,
+        .max_daily_loss = Decimal.fromInt(50),
+        .max_consecutive_losses = 100,
+        .max_position_value = Decimal.fromInt(1000),
+        .max_order_rate_per_minute = 2,
+        .emergency_stop_loss_pct = 5,
+    });
+    test_now = 1_000;
+    p.clock = testClock;
+    p.last_reset_time = test_now;
+    return p;
+}
+
+test "no more orders in a minute than the limit" {
+    var p = testProtection();
+    defer p.deinit();
+    const one = Decimal.fromInt(1);
+    try std.testing.expect(try p.checkOrder(one, "X"));
+    try std.testing.expect(try p.checkOrder(one, "X"));
+    try std.testing.expect(!try p.checkOrder(one, "X"));
+    test_now += 60;
+    try std.testing.expect(!try p.checkOrder(one, "X"));
+    test_now += 1;
+    try std.testing.expect(try p.checkOrder(one, "X"));
+}
+
+test "the daily loss is kept for 24 hours" {
+    var p = testProtection();
+    defer p.deinit();
+    p.recordTrade(Decimal.fromInt(-40));
+    test_now += 24 * 3600 - 1;
+    try std.testing.expectEqual(-40, p.getStatus().daily_loss);
+    test_now += 1;
+    try std.testing.expectEqual(0, p.getStatus().daily_loss);
+}
+
+test "the limits are measured on the monotonic clock" {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    var p = RunawayProtection.init(std.testing.allocator, testProtection().limits);
+    defer p.deinit();
+    try std.testing.expect(p.last_reset_time >= ts.sec and p.last_reset_time < ts.sec + 60);
+    try std.testing.expect(p.clock() >= ts.sec and p.clock() < ts.sec + 60);
 }

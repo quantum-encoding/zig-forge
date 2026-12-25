@@ -7,6 +7,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const protocol = @import("protocol.zig");
+const random = @import("random.zig");
 const posix = std.posix;
 
 const is_linux = builtin.os.tag == .linux;
@@ -93,6 +94,12 @@ pub const ClientConfig = struct {
     pass: ?[]const u8 = null,
 };
 
+fn monotonicMs() i64 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    return @as(i64, ts.sec) * 1000 + @divTrunc(ts.nsec, 1_000_000);
+}
+
 pub const NatsClient = struct {
     fd: posix.socket_t,
     allocator: std.mem.Allocator,
@@ -103,6 +110,7 @@ pub const NatsClient = struct {
     config: ClientConfig,
     connected: bool,
     server_info: ?[]u8, // owned copy of server INFO json
+    clock: *const fn () i64 = monotonicMs,
 
     pub fn init(allocator: std.mem.Allocator, config: ClientConfig) !NatsClient {
         return .{
@@ -281,24 +289,23 @@ pub const NatsClient = struct {
     /// waits for a single response with timeout.
     pub fn request(self: *NatsClient, subject: []const u8, payload: []const u8, timeout_ms: u32) !Message {
         // Generate unique inbox subject
-        var inbox_buf: [64]u8 = undefined;
-        const inbox = std.fmt.bufPrint(&inbox_buf, "_INBOX.{d}.{d}", .{ @as(u64, @intCast(std.c.time(null))), self.next_sid }) catch return error.BufferTooSmall;
+        // Unique among all clients of the server: whoever subscribes to it gets the reply.
+        var id: [16]u8 = undefined;
+        try random.fill(&id);
+        const inbox = "_INBOX.".* ++ std.fmt.bytesToHex(id, .lower);
 
         // Subscribe to inbox via channel
-        const ch = try self.subscribeChannel(inbox, 1);
+        const ch = try self.subscribeChannel(&inbox, 1);
         defer {
             self.unsubscribe(ch.sid) catch {};
         }
 
         // Publish with reply-to
-        try self.publishWithReply(subject, inbox, payload);
+        try self.publishWithReply(subject, &inbox, payload);
 
         // Wait for response with timeout
-        const start = std.c.time(null);
-        const timeout_sec: i64 = @intCast(@as(u64, timeout_ms) / 1000);
-        const deadline = start + @max(timeout_sec, 1);
-
-        while (std.c.time(null) < deadline) {
+        const deadline = self.clock() + timeout_ms;
+        while (self.clock() < deadline) {
             try self.poll();
             if (ch.next()) |msg| {
                 return msg;
@@ -551,4 +558,45 @@ test "channel subscription max pending" {
     var msg2 = ch.next().?;
     defer msg2.deinit();
     try std.testing.expectEqualStrings("third", msg2.payload);
+}
+
+var test_now: i64 = 0;
+fn testClock() i64 {
+    test_now += 1;
+    return test_now;
+}
+
+test "a request waits its timeout, on an inbox of its own" {
+    const allocator = std.testing.allocator;
+    var subjects: [2][39]u8 = undefined;
+    for (&subjects) |*subject| {
+        var fds: [2]std.c.fd_t = undefined;
+        try std.testing.expectEqual(0, std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &fds));
+        defer _ = std.c.close(fds[1]);
+        var client = try NatsClient.init(allocator, .{});
+        defer client.deinit();
+        client.fd = fds[0];
+        client.clock = testClock;
+
+        test_now = 0;
+        try std.testing.expectError(error.Timeout, client.request("svc", "hi", 250));
+        // One reading sets the deadline, one ends the wait.
+        try std.testing.expectEqual(251, test_now);
+
+        var sent: [256]u8 = undefined;
+        const n: usize = @intCast(std.c.recv(fds[1], &sent, sent.len, 0));
+        try std.testing.expect(std.mem.startsWith(u8, sent[0..n], "SUB _INBOX."));
+        @memcpy(subject, sent[4..][0..39]);
+        for (subject[7..]) |c| try std.testing.expect(std.ascii.isHex(c));
+    }
+    try std.testing.expect(!std.mem.eql(u8, &subjects[0], &subjects[1]));
+}
+
+test "no request goes out without random bytes for its inbox" {
+    try random.expectRefusal(struct {
+        fn run() !void {
+            var client = try NatsClient.init(std.heap.page_allocator, .{});
+            _ = try client.request("svc", "hi", 1);
+        }
+    }.run);
 }
