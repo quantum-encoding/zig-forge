@@ -504,7 +504,9 @@ pub const Encoder = struct {
             const len = huffman.encodedLen(s);
             if (len <= s.len) {
                 const n = writeInt(out, 0x80, 7, @intCast(len));
-                return n + (huffman.encode(s, out[n..][0..len]) catch unreachable).len;
+                // It cannot fail with `len` octets of room; if it did, the plain form below
+                // is as valid.
+                if (huffman.encode(s, out[n..][0..len])) |e_out| return n + e_out.len else |_| {}
             }
         }
         const n = writeInt(out, 0x00, 7, @intCast(s.len));
