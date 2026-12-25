@@ -68,45 +68,19 @@ const Component = struct {
     ta: u8 = 0,
 };
 
-const Decoder = struct {
+/// The entropy-coded data, read bit by bit. Decoding a block works on a copy in a local, which the
+/// compiler keeps in registers; behind a pointer, every bit taken would go through memory.
+const Bits = struct {
     d: []const u8,
     i: usize = 2,
-    w: u32 = 0,
-    h: u32 = 0,
-    progressive: bool = false,
-    n: usize = 0,
-    comps: [4]Component = @splat(.{}),
-    hmax: u32 = 1,
-    vmax: u32 = 1,
-    quant: [4][64]u16 = @splat(@splat(1)),
-    dc: [4]Huffman = @splat(.{}),
-    ac: [4]Huffman = @splat(.{}),
-    restart: u32 = 0,
-    adobe: ?u8 = null,
-    blocks: u64 = 0,
-
     bits: u32 = 0,
     have: u6 = 0,
-    /// The entropy-coded data has run into a marker; zeros follow.
+    /// The data has run into a marker; zeros follow.
     marker: bool = false,
-    eob_run: u32 = 0,
 
-    fn word(s: *Decoder) Error!u16 {
-        if (s.d.len - s.i < 2) return error.BadImage;
-        s.i += 2;
-        return std.mem.readInt(u16, s.d[s.i - 2 ..][0..2], .big);
-    }
-
-    fn segment(s: *Decoder) Error![]const u8 {
-        const n = try s.word();
-        if (n < 2 or n - 2 > s.d.len - s.i) return error.BadImage;
-        s.i += n - 2;
-        return s.d[s.i - (n - 2) .. s.i];
-    }
-
-    // ---- entropy-coded data ----------------------------------------------------------------
-
-    fn fill(s: *Decoder) void {
+    /// By value, so that a reader held in a local can stay in registers.
+    fn filled(from: Bits) Bits {
+        var s = from;
         while (s.have <= 24) {
             var b: u8 = 0;
             if (!s.marker and s.i < s.d.len) {
@@ -124,11 +98,12 @@ const Decoder = struct {
             s.bits |= @as(u32, b) << @intCast(24 - s.have);
             s.have += 8;
         }
+        return s;
     }
 
-    fn take(s: *Decoder, n: u5) i32 {
+    inline fn take(s: *Bits, n: u5) i32 {
         if (n == 0) return 0;
-        if (s.have < n) s.fill();
+        if (s.have < n) s.* = s.filled();
         const v = s.bits >> @intCast(32 - @as(u6, n));
         s.bits <<= n;
         s.have -= n;
@@ -136,13 +111,13 @@ const Decoder = struct {
     }
 
     /// Read `n` bits as a signed value the JPEG way.
-    fn extend(s: *Decoder, n: u5) i32 {
+    inline fn extend(s: *Bits, n: u5) i32 {
         const v = s.take(n);
         return if (n > 0 and v < @as(i32, 1) << (n - 1)) v - (@as(i32, 1) << n) + 1 else v;
     }
 
-    fn symbol(s: *Decoder, h: *const Huffman) Error!u8 {
-        if (s.have < 16) s.fill();
+    inline fn symbol(s: *Bits, h: *const Huffman) Error!u8 {
+        if (s.have < 16) s.* = s.filled();
         const f = h.fast[s.bits >> 23];
         if (f != 0) {
             const len: u5 = @intCast(f >> 8);
@@ -161,15 +136,50 @@ const Decoder = struct {
         }
         return error.BadImage;
     }
+};
+
+const Decoder = struct {
+    in: Bits,
+    w: u32 = 0,
+    h: u32 = 0,
+    progressive: bool = false,
+    n: usize = 0,
+    comps: [4]Component = @splat(.{}),
+    hmax: u32 = 1,
+    vmax: u32 = 1,
+    quant: [4][64]u16 = @splat(@splat(1)),
+    dc: [4]Huffman = @splat(.{}),
+    ac: [4]Huffman = @splat(.{}),
+    restart: u32 = 0,
+    adobe: ?u8 = null,
+    blocks: u64 = 0,
+    eob_run: u32 = 0,
+
+    fn word(s: *Decoder) Error!u16 {
+        if (s.in.d.len - s.in.i < 2) return error.BadImage;
+        s.in.i += 2;
+        return std.mem.readInt(u16, s.in.d[s.in.i - 2 ..][0..2], .big);
+    }
+
+    fn segment(s: *Decoder) Error![]const u8 {
+        const n = try s.word();
+        if (n < 2 or n - 2 > s.in.d.len - s.in.i) return error.BadImage;
+        s.in.i += n - 2;
+        return s.in.d[s.in.i - (n - 2) .. s.in.i];
+    }
+
+    // ---- entropy-coded data ----------------------------------------------------------------
 
     fn baseline(s: *Decoder, c: *Component, b: *[64]i16) Error!void {
-        const t = try s.symbol(&s.dc[c.td]);
+        var in = s.in;
+        defer s.in = in;
+        const t = try in.symbol(&s.dc[c.td]);
         if (t > 15) return error.BadImage;
-        c.pred +%= s.extend(@intCast(t));
+        c.pred +%= in.extend(@intCast(t));
         b[0] = @truncate(c.pred);
         var k: usize = 1;
         while (k < 64) {
-            const rs = try s.symbol(&s.ac[c.ta]);
+            const rs = try in.symbol(&s.ac[c.ta]);
             const r = rs >> 4;
             const n: u5 = @intCast(rs & 15);
             if (n == 0) {
@@ -179,7 +189,7 @@ const Decoder = struct {
             }
             k += r;
             if (k > 63) return error.BadImage;
-            b[zigzag[k]] = @truncate(s.extend(n));
+            b[zigzag[k]] = @truncate(in.extend(n));
             k += 1;
         }
     }
@@ -187,13 +197,15 @@ const Decoder = struct {
     const Scan = struct { ss: usize, se: usize, ah: u4, al: u4 };
 
     fn progressiveBlock(s: *Decoder, c: *Component, b: *[64]i16, p: Scan) Error!void {
+        var in = s.in;
+        defer s.in = in;
         if (p.ss == 0) {
             if (p.ah == 0) {
-                const t = try s.symbol(&s.dc[c.td]);
+                const t = try in.symbol(&s.dc[c.td]);
                 if (t > 15) return error.BadImage;
-                c.pred +%= s.extend(@intCast(t));
+                c.pred +%= in.extend(@intCast(t));
                 b[0] = @truncate(c.pred << p.al);
-            } else if (s.take(1) == 1) b[0] |= @as(i16, 1) << p.al;
+            } else if (in.take(1) == 1) b[0] |= @as(i16, 1) << p.al;
             return;
         }
         if (p.ah == 0) {
@@ -203,12 +215,12 @@ const Decoder = struct {
             }
             var k = p.ss;
             while (k <= p.se) {
-                const rs = try s.symbol(&s.ac[c.ta]);
+                const rs = try in.symbol(&s.ac[c.ta]);
                 const r: u5 = @intCast(rs >> 4);
                 const n: u5 = @intCast(rs & 15);
                 if (n == 0) {
                     if (r < 15) {
-                        s.eob_run = (@as(u32, 1) << r) - 1 + @as(u32, @intCast(s.take(r)));
+                        s.eob_run = (@as(u32, 1) << r) - 1 + @as(u32, @intCast(in.take(r)));
                         return;
                     }
                     k += 16;
@@ -216,7 +228,7 @@ const Decoder = struct {
                 }
                 k += r;
                 if (k > 63) return error.BadImage;
-                b[zigzag[k]] = @truncate(s.extend(n) << p.al);
+                b[zigzag[k]] = @truncate(in.extend(n) << p.al);
                 k += 1;
             }
             return;
@@ -225,20 +237,20 @@ const Decoder = struct {
         const bit = @as(i16, 1) << p.al;
         var k = p.ss;
         if (s.eob_run == 0) while (k <= p.se) {
-            const rs = try s.symbol(&s.ac[c.ta]);
+            const rs = try in.symbol(&s.ac[c.ta]);
             var r: u5 = @intCast(rs >> 4);
             var value: i16 = 0;
             if (rs & 15 == 0) {
                 if (r < 15) {
-                    s.eob_run = (@as(u32, 1) << r) + @as(u32, @intCast(s.take(r)));
+                    s.eob_run = (@as(u32, 1) << r) + @as(u32, @intCast(in.take(r)));
                     break;
                 }
-            } else value = if (s.take(1) == 1) bit else -bit;
+            } else value = if (in.take(1) == 1) bit else -bit;
             while (k <= p.se) {
                 const q = &b[zigzag[k]];
                 k += 1;
                 if (q.* != 0) {
-                    s.refine(q, bit);
+                    refine(&in, q, bit);
                 } else {
                     if (r == 0) {
                         q.* = value;
@@ -251,14 +263,14 @@ const Decoder = struct {
         if (s.eob_run > 0) {
             while (k <= p.se) : (k += 1) {
                 const q = &b[zigzag[k]];
-                if (q.* != 0) s.refine(q, bit);
+                if (q.* != 0) refine(&in, q, bit);
             }
             s.eob_run -= 1;
         }
     }
 
-    fn refine(s: *Decoder, q: *i16, bit: i16) void {
-        if (s.take(1) == 1 and q.* & bit == 0) q.* +%= if (q.* > 0) bit else -bit;
+    inline fn refine(in: *Bits, q: *i16, bit: i16) void {
+        if (in.take(1) == 1 and q.* & bit == 0) q.* +%= if (q.* > 0) bit else -bit;
     }
 
     // ---- markers ---------------------------------------------------------------------------
@@ -367,25 +379,25 @@ const Decoder = struct {
             }
             if (s.blocks > limits.max_blocks) return error.TooLarge;
             // Nothing but padding is left once the data has ended.
-            if (s.marker and s.have == 0) return;
+            if (s.in.marker and s.in.have == 0) return;
         };
     }
 
     fn resetBits(s: *Decoder) void {
-        s.bits = 0;
-        s.have = 0;
-        s.marker = false;
+        s.in.bits = 0;
+        s.in.have = 0;
+        s.in.marker = false;
         s.eob_run = 0;
         for (&s.comps) |*c| c.pred = 0;
     }
 
     /// Move past the next restart marker. False when the scan ends first.
     fn nextRestart(s: *Decoder) bool {
-        while (s.i + 1 < s.d.len) : (s.i += 1) {
-            if (s.d[s.i] != 0xff) continue;
-            const m = s.d[s.i + 1];
+        while (s.in.i + 1 < s.in.d.len) : (s.in.i += 1) {
+            if (s.in.d[s.in.i] != 0xff) continue;
+            const m = s.in.d[s.in.i + 1];
             if (m >= 0xd0 and m <= 0xd7) {
-                s.i += 2;
+                s.in.i += 2;
                 s.resetBits();
                 return true;
             }
@@ -396,17 +408,17 @@ const Decoder = struct {
 
     fn run(s: *Decoder, gpa: Allocator) Error!void {
         var scans: usize = 0;
-        while (s.i + 1 < s.d.len) {
-            if (s.d[s.i] != 0xff) {
-                s.i += 1;
+        while (s.in.i + 1 < s.in.d.len) {
+            if (s.in.d[s.in.i] != 0xff) {
+                s.in.i += 1;
                 continue;
             }
-            const m = s.d[s.i + 1];
+            const m = s.in.d[s.in.i + 1];
             if (m == 0xff) {
-                s.i += 1;
+                s.in.i += 1;
                 continue;
             }
-            s.i += 2;
+            s.in.i += 2;
             switch (m) {
                 0, 1, 0xd0...0xd8 => {},
                 0xd9 => return,
@@ -513,7 +525,7 @@ fn pass(m: *[8]@Vector(8, f32)) void {
 }
 
 pub fn decode(gpa: Allocator, d: []const u8) Error!image.Image {
-    var s: Decoder = .{ .d = d };
+    var s: Decoder = .{ .in = .{ .d = d } };
     defer for (s.comps) |c| gpa.free(c.coef);
     try s.run(gpa);
     if (s.n == 0 or s.blocks == 0) return error.BadImage;
