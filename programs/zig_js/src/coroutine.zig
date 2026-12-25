@@ -32,13 +32,32 @@ pub const Coroutine = struct {
     yielded: bool = false,
     /// async generators: calls waiting their turn.
     queue: std.ArrayList(Request) = .empty,
+    /// The oldest request still waiting; those before it are settled.
+    queue_head: usize = 0,
+
+    pub fn waiting(c: *const Coroutine) []Request {
+        return c.queue.items[c.queue_head..];
+    }
+
+    pub fn popRequest(c: *Coroutine) Request {
+        const r = c.queue.items[c.queue_head];
+        c.queue_head += 1;
+        const left = c.waiting();
+        // Moving the rest down once half is settled keeps each pop constant on average.
+        if (left.len <= c.queue_head) {
+            std.mem.copyForwards(Request, c.queue.items[0..left.len], left);
+            c.queue.shrinkRetainingCapacity(left.len);
+            c.queue_head = 0;
+        }
+        return r;
+    }
 
     pub fn trace(c: *Coroutine, h: *heap.Heap) void {
         if (c.state != .running and c.state != .done) c.frame.trace(h);
         for (c.stack) |x| h.visitValue(x);
         if (c.promise) |p| h.visit(&p.cell);
         if (c.owner) |m| h.visit(&m.cell);
-        for (c.queue.items) |r| {
+        for (c.waiting()) |r| {
             h.visitValue(r.value);
             h.visit(&r.promise.cell);
         }

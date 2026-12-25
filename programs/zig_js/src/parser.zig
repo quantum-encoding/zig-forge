@@ -212,6 +212,7 @@ pub const Parser = struct {
             .@"var", .func_top => {
                 var c = s;
                 while (!c.isVarScope()) : (c = c.parent.?) {
+                    try p.rt.tick(8);
                     if (c.vars.get(name)) |x| if (x.lexical and x.kind != .catch_param) return p.redeclared(name, pos);
                     try c.hoisted.put(a, name, {});
                 }

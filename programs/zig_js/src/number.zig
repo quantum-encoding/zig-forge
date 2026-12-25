@@ -4,22 +4,15 @@ const std = @import("std");
 const unicode = @import("unicode.zig");
 const View = @import("string.zig").View;
 
-/// Decimal literal text (digits, optional point and exponent) to the nearest double.
-pub fn parseDecimal(s: []const u8) f64 {
-    // std refuses a trailing point ("1.") and a bare exponent base; normalize those.
-    return std.fmt.parseFloat(f64, s) catch blk: {
-        var buf: [64]u8 = undefined;
-        const dot = std.mem.indexOfScalar(u8, s, '.') orelse break :blk std.math.nan(f64);
-        // "123." or "123.e5": drop the point.
-        if (dot + 1 < s.len and s[dot + 1] >= '0' and s[dot + 1] <= '9') break :blk std.math.nan(f64);
-        if (s.len <= buf.len) {
-            @memcpy(buf[0..dot], s[0..dot]);
-            @memcpy(buf[dot .. s.len - 1], s[dot + 1 ..]);
-            break :blk std.fmt.parseFloat(f64, buf[0 .. s.len - 1]) catch std.math.nan(f64);
-        }
-        const mant = std.fmt.parseFloat(f64, s[0..dot]) catch break :blk std.math.nan(f64);
-        break :blk mant;
+/// Decimal literal text (digits, optional point and exponent) to the nearest double. The
+/// text is scratch: a point that no digit follows ("1.", "1.e5"), which std refuses, is taken out.
+pub fn parseDecimal(text: []u8) f64 {
+    var s = text;
+    if (std.mem.indexOfScalar(u8, s, '.')) |dot| if (dot + 1 == s.len or !isDigit(s[dot + 1])) {
+        std.mem.copyForwards(u8, s[dot .. s.len - 1], s[dot + 1 ..]);
+        s = s[0 .. s.len - 1];
     };
+    return std.fmt.parseFloat(f64, s) catch std.math.nan(f64);
 }
 
 /// Digits in `radix` (all valid) to the nearest double. Power-of-two radixes round exactly;

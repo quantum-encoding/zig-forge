@@ -44,6 +44,8 @@ pub fn compile(rt: *Runtime, source: *String, opts: Options) Error!*Code {
     }
     try rt.heap.root(&source.cell);
     const src = try source.view(rt);
+    // Reading, resolving and generating code, all linear in the text.
+    try rt.tick(@as(u64, src.len()) * 4);
     var p: parser.Parser = .init(rt, arena, src, .{ .mode = opts.mode, .strict = opts.strict }, &programs);
     p.eval_private = opts.private_names.len != 0;
     const prog = if (opts.mode == .function_params)
@@ -103,7 +105,7 @@ const Resolver = struct {
         for (s.children.items) |c| {
             const crossing = c.kind == .function;
             const inner = try r.resolve(c, if (crossing) c.func else func);
-            try r.rt.tick(inner.count());
+            try r.rt.tick(@as(u64, inner.count()) * 8);
             for (inner.keys(), inner.values()) |name, use|
                 try r.note(&m, name, .{ .captured = use.captured or crossing or c.kind == .with, .pos = use.pos });
         }
@@ -391,8 +393,9 @@ const Gen = struct {
             for (s.vars.keys(), s.vars.values()) |name, *x| {
                 if (isGlobalVar(s, x)) continue;
                 if (x.kind == .import) {
+                    if (imports == 65535) return g.tooMany("imports");
                     x.loc = .{ .env = imports };
-                    imports +|= 1;
+                    imports += 1;
                 } else if (x.captured) {
                     if (nslots >= 65535) return g.tooMany("variables");
                     x.loc = .{ .env = @intCast(nslots) };
@@ -2402,16 +2405,14 @@ const Gen = struct {
         if (s.kind != .program and !(s.kind == .eval and !g.func.kind.strict)) return;
         var lex: std.ArrayList(bytecode.Decls.Lex) = .empty;
         var vars: std.ArrayList(*String) = .empty;
-        var funcs: std.ArrayList(*String) = .empty;
-        var annexb: std.ArrayList(*String) = .empty;
+        var funcs: std.AutoArrayHashMapUnmanaged(*String, void) = .empty;
+        var annexb: std.AutoArrayHashMapUnmanaged(*String, void) = .empty;
         for (s.functions.items) |n| {
-            const name = n.data.function_decl.func.name.?;
-            if (std.mem.indexOfScalar(*String, funcs.items, name) == null) try funcs.append(g.arena, name);
-            try g.rt.tick(funcs.items.len / 16);
+            try funcs.put(g.arena, n.data.function_decl.func.name.?, {});
         }
         for (g.func.annexb.items) |n| {
             const d = n.data.function_decl;
-            if (d.annexb) try annexb.append(g.arena, d.func.name.?);
+            if (d.annexb) try annexb.put(g.arena, d.func.name.?, {});
         }
         for (s.vars.keys(), s.vars.values()) |name, x| {
             if (x.kind == .internal or x.is_function) continue;
@@ -2419,14 +2420,14 @@ const Gen = struct {
                 if (s.kind == .program) try lex.append(g.arena, .{ .name = name, .constant = x.kind == .constant });
             } else {
                 // A name only Annex B declares is created conditionally.
-                const conditional = std.mem.indexOfScalar(*String, annexb.items, name) != null and !s.hoisted.contains(name);
+                const conditional = annexb.contains(name) and !s.hoisted.contains(name);
                 if (!conditional) try vars.append(g.arena, name);
             }
         }
         code.decls.lexical = try gpa.dupe(bytecode.Decls.Lex, lex.items);
         code.decls.vars = try gpa.dupe(*String, vars.items);
-        code.decls.functions = try gpa.dupe(*String, funcs.items);
-        code.decls.annexb = try gpa.dupe(*String, annexb.items);
+        code.decls.functions = try gpa.dupe(*String, funcs.keys());
+        code.decls.annexb = try gpa.dupe(*String, annexb.keys());
     }
 
     fn function(sh: *Shared, parent: ?*Gen, f: *Function, name: *String) Error!*Code {

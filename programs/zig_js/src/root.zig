@@ -15,6 +15,8 @@ pub const function = @import("builtins/function.zig");
 pub const module = @import("module.zig");
 pub const compiler = @import("compiler.zig");
 pub const vm = @import("vm.zig");
+/// For test programs: an allocator that makes a use after free trap.
+pub const testing = @import("poison.zig");
 
 /// Run a script in the current realm and return its completion value, pinned to the current
 /// `enter`/`leave` bracket.
@@ -32,4 +34,5 @@ pub fn runScript(rt: *Runtime, code: *@import("bytecode.zig").Code) Error!Value 
 test {
     _ = @import("unicode.zig");
     _ = @import("tests.zig");
+    _ = @import("hostile_tests.zig");
 }

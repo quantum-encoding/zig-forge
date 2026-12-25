@@ -177,6 +177,7 @@ pub fn runJob(rt: *Runtime, j: rtm.Job) Error!void {
             };
         },
         .import => try @import("../module.zig").finishImport(rt, j.module.?, j.value.object),
+        .module => try @import("../module.zig").runSettled(rt, j.module.?, j.ok, j.value),
         .host => _ = try rt.call(j.a, .undefined, &.{j.value}),
     }
 }
@@ -196,18 +197,25 @@ pub fn runFinalizers(rt: *Runtime) Error!void {
 
 pub fn cleanup(rt: *Runtime, o: *Object, callback: Value) Error!void {
     const f = o.data.fin_reg;
-    var i: usize = 0;
-    while (i < f.items.items.len) {
-        if (f.items.items[i].target != null) {
-            i += 1;
-            continue;
+    const m = rt.heap.mark();
+    // A callback may take items away and so move unvisited ones back: go round again until a
+    // pass finds nothing.
+    var found = true;
+    while (found) {
+        found = false;
+        var i: usize = 0;
+        while (i < f.items.items.len) {
+            try rt.tick(1);
+            if (f.items.items[i].target != null) {
+                i += 1;
+                continue;
+            }
+            const item = f.items.swapRemove(i);
+            try rt.rootValue(item.held);
+            _ = try rt.call(callback, .undefined, &.{item.held});
+            rt.heap.release(m);
+            found = true;
         }
-        const item = f.items.orderedRemove(i);
-        try rt.rootValue(item.held);
-        _ = try rt.call(callback, .undefined, &.{item.held});
-        // The callback may have changed the list; start over.
-        i = 0;
-        try rt.tick(1);
     }
 }
 

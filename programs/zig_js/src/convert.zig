@@ -60,7 +60,10 @@ pub fn toNumber(rt: *Runtime, x: Value) Error!f64 {
         .undefined => std.math.nan(f64),
         .null => 0,
         .bool => |b| if (b) 1 else 0,
-        .string => |s| try number.fromString(rt.gpa, try s.view(rt)),
+        .string => |s| blk: {
+            try rt.tick(s.len / 2);
+            break :blk try number.fromString(rt.gpa, try s.view(rt));
+        },
         .symbol => rt.throwType("Cannot convert a Symbol value to a number", .{}),
         .bigint => rt.throwType("Cannot convert a BigInt value to a number", .{}),
         .object => toNumber(rt, try toPrimitive(rt, x, .number)),
@@ -158,7 +161,10 @@ pub fn strictEquals(rt: *Runtime, a: Value, b: Value) Error!bool {
         .bool => |x| x == b.bool,
         .object => |x| x == b.object,
         .symbol => |x| x == b.symbol,
-        .bigint => |x| x.eql(b.bigint),
+        .bigint => |x| blk: {
+            try rt.tick(x.limbs.len / 4);
+            break :blk x.eql(b.bigint);
+        },
         else => true,
     };
 }
@@ -214,6 +220,8 @@ pub fn less(rt: *Runtime, a: Value, b: Value, left_first: bool) Error!?bool {
         y = try toPrimitive(rt, b, .number);
         x = try toPrimitive(rt, a, .number);
     }
+    if (x == .string and y == .string) try rt.tick(@min(x.string.len, y.string.len) / 4);
+    if (x == .bigint) try rt.tick(x.bigint.limbs.len / 4);
     if (x == .string and y == .string) return (try x.string.view(rt)).order(try y.string.view(rt)) == .lt;
     if (x == .bigint and y == .string) {
         const n = (try bigint.fromString(rt, try y.string.view(rt))) orelse return null;

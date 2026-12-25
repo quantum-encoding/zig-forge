@@ -286,7 +286,9 @@ fn work(init: std.process.Init) !void {
         const modes: []const bool = if (m.module or m.raw or m.no_strict) &.{false} else if (m.only_strict) &.{true} else &.{ false, true };
         for (modes) |strict| {
             var c: Case = .{ .io = init.io, .arena = arena, .root = root, .dir = std.fs.path.dirname(path).? };
-            const rt = try Runtime.create(std.heap.smp_allocator, .{
+            var poison: js.testing.Poison = .{ .child = std.heap.smp_allocator };
+            defer poison.deinit();
+            const rt = try Runtime.create(if (stress) poison.allocator() else std.heap.smp_allocator, .{
                 .host = .{ .ctx = &c, .load_module = loadModule, .now = clock },
                 .native_stack = 4 << 20,
                 .instruction_limit = if (stress) null else 200_000_000,

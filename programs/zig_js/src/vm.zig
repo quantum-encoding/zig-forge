@@ -106,7 +106,12 @@ pub fn construct(rt: *Runtime, o: *Object, args: []const Value, new_target: *Obj
             try rt.rootValue(r);
             return r;
         },
-        .native => return callNative(rt, o, .undefined, args, new_target),
+        .native => {
+            const r = try callNative(rt, o, .undefined, args, new_target);
+            // Host functions are not bound by the language's rule, and every caller relies on it.
+            if (r != .object) return rt.throwType("Constructor returned {f}, not an object", .{rt.fmtValue(r)});
+            return r;
+        },
         .bound => |b| {
             const all = try boundArgs(rt, b, args);
             defer rt.gpa.free(all);
@@ -304,20 +309,29 @@ fn run(rt: *Runtime, raise: bool) Error!Value {
                     continue;
                 },
                 else => {
-                    while (rt.nframes > entry) {
-                        const f = &rt.frames[rt.nframes - 1];
-                        if (f.co) |c| c.data.coroutine.state = .done;
-                        popFrame(rt);
-                    }
+                    abandon(rt, entry);
                     return e;
                 },
             };
         }
         throwing = false;
-        switch (try unwind(rt, entry)) {
+        const u = unwind(rt, entry) catch |e| {
+            // Out of memory half way: the frames not yet left go too.
+            abandon(rt, entry);
+            return e;
+        };
+        switch (u) {
             .caught => {},
             .value => |x| return x,
         }
+    }
+}
+
+/// Leave every frame from `entry` up without running any of its code.
+fn abandon(rt: *Runtime, entry: usize) void {
+    while (rt.nframes > entry) {
+        if (rt.frames[rt.nframes - 1].co) |c| c.data.coroutine.state = .done;
+        popFrame(rt);
     }
 }
 
@@ -1255,10 +1269,10 @@ pub fn copyData(rt: *Runtime, dst: *Object, from: Value, excluded: []const Value
     defer keys.deinit(rt.gpa);
     var skip: std.HashMapUnmanaged(Key, void, Key.Context, 75) = .empty;
     defer skip.deinit(rt.gpa);
-    for (excluded) |x| try skip.putContext(rt.gpa, try rt.toKey(x), {}, .{});
+    for (excluded) |x| try skip.putContext(rt.gpa, try rt.toKey(x), {}, .{ .seed = rt.atoms.seed });
     const m = rt.heap.mark();
     for (keys.items) |k| {
-        if (skip.containsContext(k, .{})) continue;
+        if (skip.containsContext(k, .{ .seed = rt.atoms.seed })) continue;
         const p = (try src.getOwn(rt, k)) orelse continue;
         if (!p.attr.enumerable) continue;
         try dst.createData(rt, k, try src.getWith(rt, k, .{ .object = src }));
@@ -1520,9 +1534,11 @@ fn asyncReturn(rt: *Runtime, it: *Object) Error!?Value {
 fn forInStart(rt: *Runtime, x: Value) Error!*Object {
     const o: ?*Object = if (x.isNullish()) null else try rt.toObject(x);
     const d = try rt.gpa.create(obj.ForIn);
-    errdefer rt.gpa.destroy(d);
     d.* = .{ .object = o };
-    const it = try Object.create(rt, null, .{ .for_in = d });
+    const it = Object.create(rt, null, .{ .for_in = d }) catch |e| {
+        rt.gpa.destroy(d);
+        return e;
+    };
     if (o) |p| d.keys = try p.ownKeys(rt);
     return it;
 }
@@ -1537,9 +1553,9 @@ fn forInNext(rt: *Runtime, it: *Object) Error!?Value {
             d.pos += 1;
             try rt.tick(1);
             if (k == .symbol) continue;
-            if (d.seen.containsContext(k, .{})) continue;
+            if (d.seen.containsContext(k, .{ .seed = rt.atoms.seed })) continue;
             const p = (try o.getOwn(rt, k)) orelse continue;
-            try d.seen.putContext(rt.gpa, k, {}, .{});
+            try d.seen.putContext(rt.gpa, k, {}, .{ .seed = rt.atoms.seed });
             if (!p.attr.enumerable) continue;
             return try rt.keyToValue(k);
         }

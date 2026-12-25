@@ -77,22 +77,17 @@ pub const View = union(enum) {
         return h ^ (h >> 13);
     }
 
-    pub fn indexOf(hay: View, needle: View, from: usize) ?usize {
-        const n = needle.len();
-        const m = hay.len();
-        if (n > m or from > m - n) return null;
-        if (n == 0) return from;
-        if (hay == .latin1 and needle == .latin1)
-            return std.mem.indexOfPos(u8, hay.latin1, from, needle.latin1);
-        const first = needle.at(0);
-        var i = from;
-        while (i <= m - n) : (i += 1) {
-            if (hay.at(i) != first) continue;
-            var j: usize = 1;
-            while (j < n and hay.at(i + j) == needle.at(j)) j += 1;
-            if (j == n) return i;
+    /// How many units of `b` match `a` from position `at` on. `b` must fit there.
+    pub fn matching(a: View, at_: usize, b: View) usize {
+        switch (a) {
+            inline else => |x| switch (b) {
+                inline else => |y| {
+                    var j: usize = 0;
+                    while (j < y.len and x[at_ + j] == y[j]) j += 1;
+                    return j;
+                },
+            },
         }
-        return null;
     }
 
     /// An array index in canonical decimal form (0 to 2^32 - 2).
@@ -128,6 +123,12 @@ pub const String = struct {
     pub fn view(s: *String, rt: *Runtime) Error!View {
         if (s.data == .rope) try flatten(s, rt);
         return s.flat();
+    }
+
+    /// The hash of a flat string, computed once.
+    pub fn hashed(s: *String, seed: u32) u32 {
+        if (s.hash == 0) s.hash = s.flat().hash(seed);
+        return s.hash;
     }
 
     /// Contents of a string known to be flat (every atom is).
@@ -305,10 +306,36 @@ pub fn substring(rt: *Runtime, s: *String, a: usize, b: usize) Error!*String {
     return fromView(rt, (try s.view(rt)).slice(a, b));
 }
 
+/// The first `needle` in `hay` at or after `from`. Charges for every unit compared, as a
+/// repetitive text makes that the product of both lengths.
+pub fn find(rt: *Runtime, hay: View, needle: View, from: usize) Error!?usize {
+    const n = needle.len();
+    const m = hay.len();
+    if (n > m or from > m - n) return null;
+    if (n == 0) return from;
+    const first = needle.at(0);
+    var i = from;
+    while (i <= m - n) {
+        const next = switch (hay) {
+            .latin1 => |h| if (first > 0xff) null else std.mem.indexOfScalarPos(u8, h[0 .. m - n + 1], i, @intCast(first)),
+            .wide => |h| std.mem.indexOfScalarPos(u16, h[0 .. m - n + 1], i, first),
+        } orelse {
+            try rt.tick((m - i) / 16);
+            return null;
+        };
+        const k = hay.matching(next, needle);
+        try rt.tick(1 + (next - i) / 16 + k / 2);
+        if (k == n) return next;
+        i = next + 1;
+    }
+    return null;
+}
+
 pub fn eql(rt: *Runtime, a: *String, b: *String) Error!bool {
     if (a == b) return true;
     if (a.len != b.len) return false;
     if (a.atom and b.atom) return false;
+    try rt.tick(a.len / 16);
     return (try a.view(rt)).eql(try b.view(rt));
 }
 
@@ -400,6 +427,8 @@ pub const Builder = struct {
     }
 
     pub fn finish(b: *Builder) Error!*String {
+        // What it took to append the units one by one.
+        try b.rt.tick(b.len() / 4);
         return if (b.is_wide) fromUnits(b.rt, b.wide.items) else fromLatin1(b.rt, b.narrow.items);
     }
 };
@@ -432,7 +461,8 @@ pub const Atoms = struct {
 
     /// The atom spelled `v`, rooted in temps. `existing` is reused as the atom if none exists.
     pub fn intern(a: *Atoms, rt: *Runtime, v: View, existing: ?*String) Error!*String {
-        const h = v.hash(a.seed);
+        const h = if (existing) |s| s.hashed(a.seed) else v.hash(a.seed);
+        try rt.tick(v.len() / 4);
         if (a.set.getKeyAdapted(v, Adapted{ .h = h })) |s| {
             try rt.heap.root(&s.cell);
             return s;

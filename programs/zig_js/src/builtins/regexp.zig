@@ -261,7 +261,7 @@ fn flagGetter(rt: *Runtime, c: *const Call) Error!Value {
         return rt.throwType("RegExp flag getter called on non-RegExp object", .{});
     }
     const w = try o.data.regexp.flags.view(rt);
-    return .{ .bool = w.indexOf(.{ .latin1 = flag_chars[c.native().magic..][0..1] }, 0) != null };
+    return .{ .bool = try string.find(rt, w, .{ .latin1 = flag_chars[c.native().magic..][0..1] }, 0) != null };
 }
 
 fn advance(w: string.View, i: u64, unicode: bool) u64 {
@@ -270,7 +270,7 @@ fn advance(w: string.View, i: u64, unicode: bool) u64 {
 }
 
 fn hasFlag(rt: *Runtime, flags: *String, ch: u8) Error!bool {
-    return (try flags.view(rt)).indexOf(.{ .latin1 = &.{ch} }, 0) != null;
+    return try string.find(rt, try flags.view(rt), .{ .latin1 = &.{ch} }, 0) != null;
 }
 
 fn flagsOf(rt: *Runtime, o: *Object) Error!*String {
@@ -305,7 +305,7 @@ fn matchAll(rt: *Runtime, c: *const Call) Error!Value {
     const o = try thisObject(rt, c);
     const s = try rt.toStr(c.arg(0));
     try rt.heap.root(&s.cell);
-    const k = try convert.speciesConstructor(rt, o, (try rt.realm.global.get(rt, .{ .string = try rt.intern(.{ .latin1 = "RegExp" }) })).object);
+    const k = try convert.speciesConstructor(rt, o, rt.realm.get(.regexp));
     const flags = try flagsOf(rt, o);
     const re = (try rt.construct(k, &.{ .{ .object = o }, .{ .string = flags } }, k)).object;
     try setLastIndex(rt, re, try lastIndex(rt, o));
@@ -412,7 +412,7 @@ fn split(rt: *Runtime, c: *const Call) Error!Value {
     const o = try thisObject(rt, c);
     const s = try rt.toStr(c.arg(0));
     try rt.heap.root(&s.cell);
-    const k = try convert.speciesConstructor(rt, o, (try rt.realm.global.get(rt, .{ .string = try rt.intern(.{ .latin1 = "RegExp" }) })).object);
+    const k = try convert.speciesConstructor(rt, o, rt.realm.get(.regexp));
     const flags = try flagsOf(rt, o);
     const uni = try hasFlag(rt, flags, 'u');
     const nf = if (try hasFlag(rt, flags, 'y')) flags else try string.concat(rt, flags, try rt.charString('y'));

@@ -48,7 +48,9 @@ fn mutate(a: Allocator, r: std.Random, seeds: []const []const u8) ![]u8 {
 }
 
 fn one(src: []const u8, r: std.Random, module: bool) !void {
-    const rt = js.Runtime.create(std.heap.smp_allocator, .{
+    var poison: js.testing.Poison = .{ .child = std.heap.smp_allocator };
+    defer poison.deinit();
+    const rt = js.Runtime.create(poison.allocator(), .{
         // Small limits make every allocation and call a possible failure point.
         .memory_limit = (3 << 20) + r.uintLessThan(usize, 12 << 20),
         .instruction_limit = 1 + r.uintLessThan(u64, 400_000),

@@ -79,8 +79,7 @@ pub fn resumeAwait(rt: *Runtime, o: *Object, ok: bool, x: Value) Error!void {
 
 /// Settle the oldest request: `next` for a yield, `return` for completion.
 fn settleHead(rt: *Runtime, o: *Object, how: Mode, x: Value) Error!void {
-    const q = &o.data.coroutine.queue;
-    const r = q.orderedRemove(0);
+    const r = o.data.coroutine.popRequest();
     try rt.heap.root(&r.promise.cell);
     try rt.rootValue(x);
     switch (how) {
@@ -115,9 +114,9 @@ fn asyncStep(rt: *Runtime, o: *Object, mode: Mode, x: Value) Error!void {
 fn drain(rt: *Runtime, o: *Object) Error!void {
     const co = o.data.coroutine;
     try rt.checkStack();
-    while (co.queue.items.len > 0) {
+    while (co.waiting().len > 0) {
         try rt.tick(1);
-        const r = co.queue.items[0];
+        const r = co.waiting()[0];
         if (co.state == .start and r.mode != .next) finish(rt, co);
         if (co.state != .done) {
             co.yielded = false;
@@ -158,7 +157,7 @@ fn asyncGeneratorResume(rt: *Runtime, c: *const Call) Error!Value {
         .suspended => co.yielded,
         else => false,
     };
-    if (idle and co.queue.items.len == 1) try drain(rt, o);
+    if (idle and co.waiting().len == 1) try drain(rt, o);
     return out;
 }
 
@@ -179,6 +178,7 @@ fn syncCall(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 fn syncStep(rt: *Runtime, c: *const Call, p: *Object) Error!void {
+    if (c.this != .object or c.this.object.data != .sync_iter) return rt.throwType("next method called on incompatible receiver {f}", .{rt.fmtValue(c.this)});
     const s = c.this.object.data.sync_iter;
     const it: Value = .{ .object = s.iter };
     const mode: Mode = @enumFromInt(c.native().magic);

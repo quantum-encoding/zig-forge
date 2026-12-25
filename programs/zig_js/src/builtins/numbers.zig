@@ -115,13 +115,16 @@ pub const methods = [_]Def{
 // Globals ---------------------------------------------------------------------------------
 
 fn parseFloat(rt: *Runtime, c: *const Call) Error!Value {
-    return .{ .number = try number.parseFloatPrefix(rt.gpa, try (try rt.toStr(c.arg(0))).view(rt)) };
+    const s = try rt.toStr(c.arg(0));
+    try rt.tick(s.len / 2);
+    return .{ .number = try number.parseFloatPrefix(rt.gpa, try s.view(rt)) };
 }
 
 fn parseInt(rt: *Runtime, c: *const Call) Error!Value {
     const s = try rt.toStr(c.arg(0));
     try rt.heap.root(&s.cell);
     var r = try rt.toInt32(c.arg(1));
+    try rt.tick(s.len / 2);
     var w = number.trim(try s.view(rt));
     var sign: f64 = 1;
     if (w.len() > 0 and (w.at(0) == '+' or w.at(0) == '-')) {
@@ -137,7 +140,6 @@ fn parseInt(rt: *Runtime, c: *const Call) Error!Value {
     var n: usize = 0;
     while (n < w.len() and (number.digit(w.at(n)) orelse 99) < r) n += 1;
     if (n == 0) return .nan;
-    try rt.tick(n / 8);
     return .{ .number = sign * number.parseRadix(w.slice(0, n), @intCast(r)) };
 }
 

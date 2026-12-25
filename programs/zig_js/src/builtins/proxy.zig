@@ -84,6 +84,8 @@ pub fn getOwn(rt: *Runtime, o: *Object, k: Key) Error!?Prop {
         if (!c.attr.configurable or !try t.target.isExtensible(rt)) return broken(rt, "getOwnPropertyDescriptor", k);
         return null;
     }
+    // Reading the descriptor runs script, which may delete the property from the target.
+    if (cur) |c| try rt.rootValue(c.value);
     const ext = try t.target.isExtensible(rt);
     const d = try toDescriptor(rt, r);
     // CompletePropertyDescriptor.
@@ -179,7 +181,7 @@ pub fn ownKeys(rt: *Runtime, o: *Object) Error!std.ArrayList(Key) {
     for (list.items) |x| {
         if (x != .string and x != .symbol) return rt.throwType("{f} is not a valid property name", .{rt.fmtValue(x)});
         const k = try rt.toKey(x);
-        if ((try seen.getOrPutContext(gpa, k, .{})).found_existing)
+        if ((try seen.getOrPutContext(gpa, k, .{ .seed = rt.atoms.seed })).found_existing)
             return rt.throwType("'ownKeys' on proxy: trap returned duplicate entries", .{});
         try out.append(gpa, k);
     }
@@ -191,11 +193,11 @@ pub fn ownKeys(rt: *Runtime, o: *Object) Error!std.ArrayList(Key) {
     for (keys.items) |k| {
         const p = try t.target.getOwn(rt, k);
         if (p != null and !p.?.attr.configurable) {
-            if (!seen.removeContext(k, .{})) return rt.throwType("'ownKeys' on proxy: trap result did not include '{f}'", .{rt.fmtKey(k)});
+            if (!seen.removeContext(k, .{ .seed = rt.atoms.seed })) return rt.throwType("'ownKeys' on proxy: trap result did not include '{f}'", .{rt.fmtKey(k)});
         } else try configurable.append(gpa, k);
     }
     if (ext) return out;
-    for (configurable.items) |k| if (!seen.removeContext(k, .{}))
+    for (configurable.items) |k| if (!seen.removeContext(k, .{ .seed = rt.atoms.seed }))
         return rt.throwType("'ownKeys' on proxy: trap result did not include '{f}'", .{rt.fmtKey(k)});
     if (seen.size != 0) return rt.throwType("'ownKeys' on proxy: trap returned extra keys but proxy target is non-extensible", .{});
     return out;

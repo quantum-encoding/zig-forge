@@ -199,6 +199,7 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
     try g.put(rt, try keyOf(rt, "Math"), .{ .object = math }, .hidden);
 
     const rc = try class(rt, "RegExp", regexp.constructor, 2, 0, r.get(.regexp_prototype));
+    r.slots.set(.regexp, rc);
     try methods(rt, rc, &.{.{ .name = "@@species", .f = function.returnThis, .kind = .getter }});
     try methods(rt, r.get(.regexp_prototype), &regexp.methods);
     try methods(rt, r.get(.regexp_iterator_prototype), &.{.{ .name = "next", .f = regexp.iteratorNext }});
@@ -266,10 +267,8 @@ fn binaryTypes(rt: *Runtime, r: *Realm) Error!void {
     inline for (.{ .{ "ArrayBuffer", 0, Realm.Slot.array_buffer_prototype }, .{ "SharedArrayBuffer", 1, Realm.Slot.shared_array_buffer_prototype } }) |x| {
         const p = r.get(x[2]);
         const c = try class(rt, x[0], binary.bufferConstructor, 1, x[1], p);
-        if (x[1] == 0) {
-            r.slots.set(.array_buffer, c);
-            try methods(rt, c, &binary.buffer_statics);
-        }
+        r.slots.set(if (x[1] == 0) .array_buffer else .shared_array_buffer, c);
+        if (x[1] == 0) try methods(rt, c, &binary.buffer_statics);
         try methods(rt, c, &species);
         try methods(rt, p, &comptime binary.bufferMethods(x[1]));
         try tag(rt, p, x[0]);

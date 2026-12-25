@@ -36,9 +36,11 @@ pub fn constructor(rt: *Runtime, c: *const Call) Error!Value {
         },
         else => blk: {
             const d = try rt.gpa.create(obj.WeakData);
-            errdefer rt.gpa.destroy(d);
             d.* = .{};
-            const x = try Object.create(rt, proto, if (which == .weak_map) .{ .weak_map = d } else .{ .weak_set = d });
+            const x = Object.create(rt, proto, if (which == .weak_map) .{ .weak_map = d } else .{ .weak_set = d }) catch |e| {
+                rt.gpa.destroy(d);
+                return e;
+            };
             try rt.heap.weaks.append(rt.gpa, x);
             break :blk x;
         },
@@ -112,7 +114,7 @@ fn forEach(rt: *Runtime, c: *const Call) Error!Value {
     if (!c.arg(0).isCallable()) return rt.throwType("{f} is not a function", .{rt.fmtValue(c.arg(0))});
     var seq: u64 = 0;
     const m = rt.heap.mark();
-    while (d.at(seq)) |e| {
+    while (d.at(rt, seq)) |e| {
         seq = e.seq + 1;
         const k = e.key;
         _ = try rt.call(c.arg(0), c.arg(1), &.{ if (isMap(c)) e.value else k, k, c.this });
@@ -137,7 +139,7 @@ fn iteratorNext(rt: *Runtime, c: *const Call) Error!Value {
     if (c.this.object.data.map_iter.is_map != map) return wrong(rt, c);
     const o = it.target orelse return rt.iterResult(.undefined, true);
     const d = if (map) o.data.map else o.data.set;
-    const e = d.at(it.seq) orelse {
+    const e = d.at(rt, it.seq) orelse {
         it.target = null;
         return rt.iterResult(.undefined, true);
     };
@@ -223,6 +225,7 @@ fn weakPut(rt: *Runtime, c: *const Call) Error!Value {
         const g = try rt.heap.ephemerons.getOrPut(rt.gpa, k);
         if (!g.found_existing) g.value_ptr.* = .empty;
         const o = c.this.object;
+        try rt.tick(g.value_ptr.items.len / 2);
         if (std.mem.indexOfScalar(*Object, g.value_ptr.items, o) == null) try g.value_ptr.append(rt.gpa, o);
         k.weak_key = true;
     }
@@ -270,9 +273,11 @@ pub fn registryConstructor(rt: *Runtime, c: *const Call) Error!Value {
     if (!c.arg(0).isCallable()) return rt.throwType("FinalizationRegistry: cleanup must be callable", .{});
     const proto = try function.prototypeFor(rt, nt, .fin_reg_prototype);
     const f = try rt.gpa.create(obj.FinReg);
-    errdefer rt.gpa.destroy(f);
     f.* = .{ .cleanup = c.arg(0).object, .realm = rt.realm };
-    const o = try Object.create(rt, proto, .{ .fin_reg = f });
+    const o = Object.create(rt, proto, .{ .fin_reg = f }) catch |e| {
+        rt.gpa.destroy(f);
+        return e;
+    };
     try rt.heap.weaks.append(rt.gpa, o);
     return .{ .object = o };
 }
@@ -297,6 +302,7 @@ fn unregister(rt: *Runtime, c: *const Call) Error!Value {
     const t = weakCell(c.arg(0)) orelse return rt.throwType("Invalid unregisterToken", .{});
     var w: usize = 0;
     const before = f.items.items.len;
+    try rt.tick(before);
     for (f.items.items) |i| if (i.token != t) {
         f.items.items[w] = i;
         w += 1;

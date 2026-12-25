@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run test262 and tally it per directory.
 
-    python3 -I tools/test262.py <test262 dir> <worker exe> [options] [path prefix ...]
+    python3 -I tools/test262.py <test262 dir> <worker exe> [path prefix ...] [options]
 
     --jobs N        worker processes (default 2)
     --stress        collect garbage at every allocation

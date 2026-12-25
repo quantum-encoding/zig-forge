@@ -359,7 +359,7 @@ const Parser = struct {
             } else if (p.eat('<')) {
                 const name = (try p.groupName()) orelse return p.bad("Invalid capture group name");
                 for (p.names.items) |n| if (n == name) return p.bad("Duplicate capture group name");
-                try p.rt.tick(p.names.items.len / 16);
+                try p.rt.tick(p.names.items.len / 4);
                 node = try p.capture(name);
             } else return p.bad("Invalid group");
         } else node = try p.capture(null);
@@ -606,10 +606,12 @@ const Parser = struct {
     }
 
     fn finishSet(p: *Parser, r: *Ranges, negate: bool) CompileError![][2]u21 {
+        // Sorting, and later the table for the first 128 characters.
+        try p.rt.tick(200 + r.items.len * 8);
         normalize(r);
         if (p.flags.ignore_case) {
             const pairs = try casePairs(p.rt, p.flags.unicode);
-            try p.rt.tick(pairs.len / 16);
+            try p.rt.tick(pairs.len * 4);
             const s = r.items;
             var add: Ranges = .empty;
             var hit: std.AutoHashMapUnmanaged(u21, void) = .empty;
@@ -1090,6 +1092,7 @@ pub fn exec(rt: *Runtime, prog: *const Program, input: View, start: usize, stick
     // Under /u a start inside a surrogate pair means the pair.
     if (prog.flags.unicode and at > 0 and at < input.len() and input.codePoint(at - 1).len == 2) at -= 1;
     while (at <= input.len()) {
+        try rt.tick(regs.len / 8);
         @memset(regs, unset);
         m.stack.clearRetainingCapacity();
         if (try m.run(0, @intCast(at)) != null) {

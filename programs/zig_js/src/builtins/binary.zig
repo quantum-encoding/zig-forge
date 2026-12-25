@@ -74,11 +74,7 @@ fn bufferSlice(rt: *Runtime, c: *const Call) Error!Value {
     const a = try relative(rt, c.arg(0), b.len, 0);
     const end = try relative(rt, c.arg(1), b.len, b.len);
     const n = end -| a;
-    const default = if (shared)
-        (try rt.realm.get(.shared_array_buffer_prototype).get(rt, rt.key(.constructor))).object
-    else
-        rt.realm.get(.array_buffer);
-    const k = try convert.speciesConstructor(rt, c.this.object, default);
+    const k = try convert.speciesConstructor(rt, c.this.object, rt.realm.get(if (shared) .shared_array_buffer else .array_buffer));
     const out = try rt.construct(k, &.{.num(n)}, k);
     const d = try thisBuffer(rt, out, shared);
     if (d.detached or b.detached) return detachedError(rt);

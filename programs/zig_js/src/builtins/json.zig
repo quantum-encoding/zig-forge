@@ -164,6 +164,7 @@ const Parser = struct {
 fn parse(rt: *Runtime, c: *const Call) Error!Value {
     const s = try rt.toStr(c.arg(0));
     try rt.heap.root(&s.cell);
+    try rt.tick(s.len / 2);
     var p: Parser = .{ .rt = rt, .w = try s.view(rt) };
     const x = try p.value();
     p.space();
@@ -224,6 +225,7 @@ const Writer = struct {
     stack: std.ArrayList(*Object) = .empty,
 
     fn newline(w: *Writer) Error!void {
+        try w.rt.tick(w.stack.items.len);
         try w.b.unit('\n');
         for (w.stack.items) |_| try w.b.view(w.gap);
     }
@@ -323,6 +325,7 @@ const Writer = struct {
 };
 
 fn quote(b: *Builder, w: string.View) Error!void {
+    try b.rt.tick(w.len() / 2);
     try b.unit('"');
     var i: usize = 0;
     while (i < w.len()) {

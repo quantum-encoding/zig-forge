@@ -630,6 +630,7 @@ fn order(rt: *Runtime, a: Value, b: Value, cmp: Value) Error!f64 {
     }
     const x = try rt.toStr(a);
     const y = try rt.toStr(b);
+    try rt.tick(@min(x.len, y.len) / 4);
     return switch ((try x.view(rt)).order(try y.view(rt))) {
         .lt => -1,
         .eq => 0,

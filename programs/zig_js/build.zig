@@ -18,7 +18,8 @@ pub fn build(b: *std.Build) void {
 
     const run_mod = b.createModule(.{ .root_source_file = b.path("tools/run.zig"), .target = target, .optimize = optimize });
     run_mod.addImport("zig_js", mod);
-    b.installArtifact(b.addExecutable(.{ .name = "zig-js-run", .root_module = run_mod, .use_llvm = llvm, .use_lld = lld }));
+    const run = b.addExecutable(.{ .name = "zig-js-run", .root_module = run_mod, .use_llvm = llvm, .use_lld = lld });
+    b.installArtifact(run);
 
     const worker_mod = b.createModule(.{ .root_source_file = b.path("tools/test262_worker.zig"), .target = target, .optimize = optimize });
     worker_mod.addImport("zig_js", mod);
@@ -31,9 +32,15 @@ pub fn build(b: *std.Build) void {
     const fuzz = b.addInstallArtifact(b.addExecutable(.{ .name = "zig-js-fuzz", .root_module = fuzz_mod, .use_llvm = llvm, .use_lld = lld }), .{});
     b.step("fuzz", "Build the mutational fuzzer").dependOn(&fuzz.step);
 
+    const cost_mod = b.createModule(.{ .root_source_file = b.path("tools/cost.zig"), .target = target, .optimize = optimize });
+    cost_mod.addImport("zig_js", mod);
+    const cost = b.addInstallArtifact(b.addExecutable(.{ .name = "zig-js-cost", .root_module = cost_mod, .use_llvm = llvm, .use_lld = lld }), .{});
+    b.step("cost", "Build the tool that times hostile scripts under a fixed budget").dependOn(&cost.step);
+
     const unit = b.addTest(.{ .root_module = mod, .use_llvm = llvm, .use_lld = lld });
-    const test_step = b.step("test", "Unit and containment tests; freestanding compile check");
+    const test_step = b.step("test", "Unit and containment tests; compiles the tools and the freestanding engine");
     test_step.dependOn(&b.addRunArtifact(unit).step);
+    for ([_]*std.Build.Step.Compile{ run, worker.artifact, fuzz.artifact, cost.artifact }) |tool| test_step.dependOn(&tool.step);
 
     // The engine must not touch an operating system: compile it where there is none.
     const free = b.step("freestanding", "Compile the engine for x86_64-freestanding and aarch64-freestanding");

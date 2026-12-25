@@ -90,6 +90,7 @@ fn find(rt: *Runtime, start: ?*Env, name: *String) Error!Hit {
     const k: Key = .{ .string = name };
     var env = start;
     while (env) |e| : (env = e.parent) {
+        try rt.tick(1 + (if (e.info) |i| i.vars.len / 4 else 0));
         if (e.with) {
             if (internal) continue;
             const o = e.object.?;
@@ -100,7 +101,6 @@ fn find(rt: *Runtime, start: ?*Env, name: *String) Error!Hit {
         }
         if (!internal) if (e.object) |o| if (try o.hasOwn(rt, k)) return .{ .object = o };
         if (findVar(e, name)) |x| return .{ .slot = .{ .env = e, .info = x } };
-        try rt.tick(1);
     }
     return .global;
 }

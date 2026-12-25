@@ -178,7 +178,7 @@ pub const Options = struct {
 };
 
 pub const Job = struct {
-    pub const Kind = enum { reaction, thenable, import, host };
+    pub const Kind = enum { reaction, thenable, import, module, host };
     kind: Kind,
     realm: ?*Realm,
     reaction: obj.Reaction = .{ .kind = .then },
@@ -233,6 +233,8 @@ pub const Runtime = struct {
     /// Work units until the next slow check, and those left after it.
     fuel: u64 = 0,
     fuel_left: ?u64,
+    /// Work charged where nothing could be thrown, collected by the next `tick`.
+    debt: u64 = 0,
     prng: u64 = 0x2545f4914f6cdd1d,
     async_seq: u64 = 0,
     /// Objects being joined, to cut cycles.
@@ -254,10 +256,13 @@ pub const Runtime = struct {
         rt.atoms.seed = opts.hash_seed;
         rt.enter();
         defer rt.leave();
+        // The budget and the host's interrupt are for scripts, not for building the realm.
+        rt.fuel = std.math.maxInt(u64);
         rt.init(opts) catch return error.OutOfMemory;
         rt.heap.stress = opts.gc_stress;
         rt.fuel_left = opts.instruction_limit;
         rt.fuel = 0;
+        rt.debt = 0;
         return rt;
     }
 
@@ -330,10 +335,21 @@ pub const Runtime = struct {
         } else try rt.refuel(n);
     }
 
+    /// Charge work from a place that cannot fail, such as the allocator or the collector.
+    pub inline fn charge(rt: *Runtime, n: u64) void {
+        if (rt.fuel >= n) {
+            rt.fuel -= n;
+        } else {
+            rt.debt +|= n - rt.fuel;
+            rt.fuel = 0;
+        }
+    }
+
     fn refuel(rt: *Runtime, n: u64) Error!void {
         @branchHint(.cold);
-        const need = n - rt.fuel;
+        const need = n - rt.fuel +| rt.debt;
         rt.fuel = 0;
+        rt.debt = 0;
         if (rt.fuel_left) |*left| {
             if (left.* < need) {
                 left.* = 0;
@@ -350,6 +366,7 @@ pub const Runtime = struct {
     /// Replace the remaining instruction budget.
     pub fn setInstructionLimit(rt: *Runtime, n: ?u64) void {
         rt.fuel = 0;
+        rt.debt = 0;
         rt.fuel_left = n;
     }
 
@@ -697,6 +714,8 @@ pub const Runtime = struct {
         const m = rt.heap.mark();
         defer rt.heap.release(m);
         if (rt.jobs_head >= rt.jobs.items.len) {
+            // Between scripts nothing is mid-turn, so WeakRef targets need no more protection.
+            if (rt.nframes == 0) rt.kept_alive.clearRetainingCapacity();
             if (!rt.finalizers_pending) return false;
             rt.finalizers_pending = false;
             try promise.runFinalizers(rt);

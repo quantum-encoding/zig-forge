@@ -127,9 +127,9 @@ fn search(rt: *Runtime, c: *const Call) Error!Value {
     const p = try clampIndex(rt, c.arg(1), s.len, if (how == .ends) s.len else 0);
     const a = try s.view(rt);
     const b = try t.view(rt);
-    try rt.tick(s.len / 16);
+    if (how != .includes) try rt.tick(b.len() / 16);
     return .{ .bool = switch (how) {
-        .includes => a.indexOf(b, p) != null,
+        .includes => try string.find(rt, a, b, p) != null,
         .starts => b.len() <= a.len() - p and a.slice(p, p + b.len()).eql(b),
         .ends => b.len() <= p and a.slice(p - b.len(), p).eql(b),
     } };
@@ -139,8 +139,7 @@ fn indexOf(rt: *Runtime, c: *const Call) Error!Value {
     const s = try self(rt, c);
     const t = try rt.toStr(c.arg(0));
     const p = try clampIndex(rt, c.arg(1), s.len, 0);
-    try rt.tick(s.len / 16);
-    const i = (try s.view(rt)).indexOf(try t.view(rt), p) orelse return .num(-1);
+    const i = try string.find(rt, try s.view(rt), try t.view(rt), p) orelse return .num(-1);
     return .num(i);
 }
 
@@ -154,8 +153,9 @@ fn lastIndexOf(rt: *Runtime, c: *const Call) Error!Value {
     const a = try s.view(rt);
     const b = try t.view(rt);
     while (true) : (i -= 1) {
-        try rt.tick(1);
-        if (a.slice(i, i + b.len()).eql(b)) return .num(i);
+        const k = a.matching(i, b);
+        try rt.tick(1 + k / 2);
+        if (k == b.len()) return .num(i);
         if (i == 0) return .num(-1);
     }
 }
@@ -166,6 +166,7 @@ fn localeCompare(rt: *Runtime, c: *const Call) Error!Value {
     // Canonically equivalent strings compare equal; otherwise code unit order.
     const a = try normalized(rt, s, .nfc);
     const b = try normalized(rt, t, .nfc);
+    try rt.tick(@min(a.len, b.len) / 4);
     return .num(switch ((try a.view(rt)).order(try b.view(rt))) {
         .lt => @as(i32, -1),
         .eq => 0,
@@ -176,7 +177,7 @@ fn localeCompare(rt: *Runtime, c: *const Call) Error!Value {
 fn normalized(rt: *Runtime, s: *String, form: unicode.Form) Error!*String {
     const w = try s.view(rt);
     if (w == .latin1 and form == .nfc) return s;
-    try rt.tick(s.len / 4);
+    try rt.tick(@as(u64, s.len) * 4);
     var cps: std.ArrayList(u21) = .empty;
     defer cps.deinit(rt.gpa);
     var i: usize = 0;
@@ -244,6 +245,7 @@ fn repeat(rt: *Runtime, c: *const Call) Error!Value {
 pub fn substitute(rt: *Runtime, b: *Builder, matched: string.View, s: string.View, position: usize, captures: []const Value, groups: Value, template: string.View) Error!void {
     var i: usize = 0;
     const n = template.len();
+    try rt.tick(n / 4);
     while (i < n) {
         const ch = template.at(i);
         if (ch != '$' or i + 1 >= n) {
@@ -288,7 +290,7 @@ pub fn substitute(rt: *Runtime, b: *Builder, matched: string.View, s: string.Vie
                 }
             },
             '<' => {
-                const end = if (groups == .undefined) null else template.indexOf(.{ .latin1 = ">" }, i);
+                const end = if (groups == .undefined) null else try string.find(rt, template, .{ .latin1 = ">" }, i);
                 if (end) |e| {
                     const name = try string.fromView(rt, template.slice(i + 2, e));
                     const x = try groups.object.get(rt, try rt.toKeyString(name));
@@ -315,7 +317,7 @@ fn replace(rt: *Runtime, c: *const Call) Error!Value {
         if (all and try isRegExp(rt, pat)) {
             const f = try pat.object.get(rt, rt.key(.flags));
             if (f.isNullish()) return rt.throwType("flags is null or undefined", .{});
-            if ((try (try rt.toStr(f)).view(rt)).indexOf(.{ .latin1 = "g" }, 0) == null)
+            if (try string.find(rt, try (try rt.toStr(f)).view(rt), .{ .latin1 = "g" }, 0) == null)
                 return rt.throwType("replaceAll must be called with a global RegExp", .{});
         }
         if (try pat.object.getMethod(rt, rt.sym(.replace))) |f|
@@ -334,8 +336,8 @@ fn replace(rt: *Runtime, c: *const Call) Error!Value {
     var last: usize = 0;
     var from: usize = 0;
     const m = rt.heap.mark();
-    while (w.indexOf(needle, from)) |p| {
-        try rt.tick(1 + (p - from) / 16);
+    while (try string.find(rt, w, needle, from)) |p| {
+        try rt.tick(1);
         try b.view(w.slice(last, p));
         if (with == .string) {
             try substitute(rt, &b, needle, w, p, &.{.undefined}, .undefined, try with.string.view(rt));
@@ -362,7 +364,7 @@ fn matcher(rt: *Runtime, c: *const Call) Error!Value {
     if (pat == .object) {
         if (which == 1 and try isRegExp(rt, pat)) {
             const f = try pat.object.get(rt, rt.key(.flags));
-            if (f.isNullish() or (try (try rt.toStr(f)).view(rt)).indexOf(.{ .latin1 = "g" }, 0) == null)
+            if (f.isNullish() or try string.find(rt, try (try rt.toStr(f)).view(rt), .{ .latin1 = "g" }, 0) == null)
                 return rt.throwType("String.prototype.matchAll called with a non-global RegExp argument", .{});
         }
         if (try pat.object.getMethod(rt, k)) |f| return rt.call(.{ .object = f }, pat, &.{c.this});
@@ -427,8 +429,7 @@ fn split(rt: *Runtime, c: *const Call) Error!Value {
         return .{ .object = out };
     }
     var last: usize = 0;
-    while (w.indexOf(needle, last)) |p| {
-        try rt.tick(1 + (p - last) / 16);
+    while (try string.find(rt, w, needle, last)) |p| {
         try @import("array.zig").append(rt, out, str(try string.fromView(rt, w.slice(last, p))));
         rt.heap.release(m);
         if (out.array_len >= limit) return .{ .object = out };
@@ -441,7 +442,7 @@ fn split(rt: *Runtime, c: *const Call) Error!Value {
 fn changeCase(rt: *Runtime, c: *const Call) Error!Value {
     const upper = c.native().magic == 1;
     const s = try self(rt, c);
-    try rt.tick(s.len / 8);
+    try rt.tick(s.len);
     const w = try s.view(rt);
     var b: Builder = .init(rt);
     defer b.deinit();
@@ -492,11 +493,13 @@ fn trim(rt: *Runtime, c: *const Call) Error!Value {
     if (c.native().magic & 2 != 0) while (b > a and unicode.isSpace(w.at(b - 1))) {
         b -= 1;
     };
+    try rt.tick((a + w.len() - b) / 4);
     return str(try string.substring(rt, s, a, b));
 }
 
 fn wellFormed(rt: *Runtime, c: *const Call) Error!Value {
     const s = try self(rt, c);
+    try rt.tick(s.len / 2);
     const w = try s.view(rt);
     var b: Builder = .init(rt);
     defer b.deinit();
@@ -694,6 +697,7 @@ fn decode(rt: *Runtime, c: *const Call) Error!Value {
 
 fn escape(rt: *Runtime, c: *const Call) Error!Value {
     const w = try (try rt.toStr(c.arg(0))).view(rt);
+    try rt.tick(w.len());
     var b: Builder = .init(rt);
     defer b.deinit();
     for (0..w.len()) |i| {
@@ -707,6 +711,7 @@ fn escape(rt: *Runtime, c: *const Call) Error!Value {
 
 fn unescape(rt: *Runtime, c: *const Call) Error!Value {
     const w = try (try rt.toStr(c.arg(0))).view(rt);
+    try rt.tick(w.len());
     var b: Builder = .init(rt);
     defer b.deinit();
     var i: usize = 0;

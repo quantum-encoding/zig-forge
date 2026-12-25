@@ -1,0 +1,111 @@
+// Budget reference: plain interpretation.
+/*ref loop*/ for(;;);
+/*ref alloc*/ var a; for(;;) a = {};
+/*proto chain get*/ var o = {}; for (var i = 0; i < 1e5; i++) o = Object.create(o); for(;;) o.nope;
+/*proto chain has*/ var o = {}; for (var i = 0; i < 1e5; i++) o = Object.create(o); for(;;) 'nope' in o;
+/*proto chain set*/ var o = {}; for (var i = 0; i < 1e5; i++) o = Object.create(o); for(;;) Reflect.set(o, 'q', 1, 1);
+/*instanceof chain*/ var o = {}; for (var i = 0; i < 1e5; i++) o = Object.create(o); function F() {} for(;;) o instanceof F;
+/*sparse length*/ var a = []; for (var i = 0; i < 1e5; i++) a[i * 1000 + 1e6] = 1; for(;;) a.length = 4e9;
+/*sparse keys*/ var a = []; for (var i = 0; i < 1e5; i++) a[i * 1000 + 1e6] = 1; for(;;) Object.keys(a);
+/*sparse truncate*/ var a = []; for (var i = 0; i < 1e5; i++) a[i * 1000 + 1e6] = 1; for(;;) { a[4e9] = 1; a.length = 3e9 }
+/*map tombstones*/ var m = new Map; for (var i = 0; i < 2e5; i++) m.set(i, 1); for (var i = 0; i < 199999; i++) m.delete(i); for(;;) m.keys().next();
+/*map queue*/ var m = new Map; for (var i = 0; i < 1e5; i++) m.set(i, 1); for(;;) m.delete(m.keys().next().value);
+/*string eq*/ var a = 'x'.repeat(1e6), b = a + 'y', c = a + 'z'; for(;;) b == c;
+/*string lt*/ var a = 'x'.repeat(1e6), b = a + 'y', c = a + 'z'; for(;;) b < c;
+/*flatten*/ var a = 'x'.repeat(1e6); for(;;) (a + 'y').charCodeAt(0);
+/*map string key*/ var a = 'x'.repeat(1e6), m = new Map; for(;;) m.get(a);
+/*map same strings*/ var a = 'x'.repeat(1e6), m = new Map; for (var i = 0; i < 9; i++) m.set(a + i, 1); for(;;) m.get(a + 1);
+/*prop string key*/ var a = 'x'.repeat(1e6), o = {}; for(;;) o[a + 1];
+/*substring*/ var a = 'x'.repeat(1e6); for(;;) a.slice(1);
+/*indexOf*/ var a = 'a'.repeat(1e6), b = 'a'.repeat(5e5) + 'b'; for(;;) a.indexOf(b);
+/*lastIndexOf*/ var a = 'a'.repeat(1e6), b = 'b' + 'a'.repeat(5e5); for(;;) a.lastIndexOf(b);
+/*includes*/ var a = 'a'.repeat(1e6), b = 'a'.repeat(5e5) + 'b'; for(;;) a.includes(b);
+/*split*/ var a = 'a'.repeat(1e6), b = 'a'.repeat(5e5) + 'b'; for(;;) a.split(b);
+/*replaceAll*/ var a = 'a'.repeat(1e6), b = 'a'.repeat(5e5) + 'b'; for(;;) a.replaceAll(b, '');
+/*substitute*/ var s = '$<'.repeat(5e5); for(;;) 'a'.replace(/(?<n>a)/, s);
+/*startsWith*/ var a = 'x'.repeat(1e6); for(;;) a.startsWith(a);
+/*trim*/ var a = ' '.repeat(1e6); for(;;) a.trim();
+/*toNumber*/ var a = ' '.repeat(1e6); for(;;) +a;
+/*parseFloat*/ var a = '1'.repeat(1e6); for(;;) parseFloat(a);
+/*Number digits*/ var a = '1'.repeat(1e6); for(;;) Number(a);
+/*parseInt*/ var a = '1'.repeat(1e6); for(;;) parseInt(a, 7);
+/*upper*/ var a = 'x'.repeat(1e6); for(;;) a.toUpperCase();
+/*wellFormed*/ var a = 'x'.repeat(1e6); for(;;) a.isWellFormed();
+/*normalize*/ var a = 'x'.repeat(1e6); for(;;) a.normalize('NFD');
+/*escape*/ var a = 'x'.repeat(1e6); for(;;) escape(a);
+/*encodeURI*/ var a = 'x'.repeat(1e6); for(;;) encodeURI(a);
+/*localeCompare*/ var a = 'x'.repeat(1e6), b = a + 1; for(;;) a.localeCompare(b);
+/*json parse ws*/ var a = ' '.repeat(1e6) + '1'; for(;;) JSON.parse(a);
+/*json parse str*/ var a = '"' + 'x'.repeat(1e6) + '"'; for(;;) JSON.parse(a);
+/*json parse num*/ var a = '1'.repeat(1e6); for(;;) JSON.parse(a);
+/*json quote*/ var a = 'x'.repeat(1e6); for(;;) JSON.stringify(a);
+/*json indent*/ var o = 1; for (var i = 0; i < 1000; i++) o = [o]; for(;;) JSON.stringify(o, null, 10);
+/*eval comment*/ var a = '/*' + 'x'.repeat(1e6) + '*' + '/'; for(;;) (0, eval)(a);
+/*eval ws*/ var a = ' '.repeat(1e6); for(;;) (0, eval)(a);
+/*eval ident*/ var a = 'x'.repeat(1e6); for(;;) try { (0, eval)(a) } catch {}
+/*eval tokens*/ var a = '1;'.repeat(1e5); for(;;) (0, eval)(a);
+/*eval vars*/ var a = ''; for (var i = 0; i < 2e4; i++) a += 'var v' + i + ';'; for(;;) Function(a);
+/*eval nested fn*/ var a = ''; for (var i = 0; i < 5e3; i++) a += '{function f' + i + '(){}}'; for(;;) Function(a);
+/*eval nested var*/ var a = '{'.repeat(300) + 'var a;'.repeat(1e4) + '}'.repeat(300); for(;;) Function(a);
+/*regexp compile*/ var a = 'a'.repeat(1e5); for(;;) RegExp(a);
+/*regexp names*/ var a = ''; for (var i = 0; i < 2e3; i++) a += '(?<n' + i + '>a)\\k<n' + i + '>'; for(;;) RegExp(a);
+/*regexp class*/ var a = '['; for (var i = 0; i < 3e4; i++) a += String.fromCharCode(200 + i * 2 % 50000); a += ']'; for(;;) RegExp(a, 'i');
+/*regexp prop*/ for(;;) RegExp('[\\p{L}\\p{Lu}\\P{Ll}]', 'iu').test('a');
+/*regexp starts*/ var r = RegExp('(?:' + '()'.repeat(5000) + ')b'), s = 'a'.repeat(1e6); for(;;) r.exec(s);
+/*regexp nocase*/ var r = /(?:a|b)*c/i, s = 'ab'.repeat(1e5); for(;;) r.exec(s);
+/*regexp backref*/ var r = /^(a*)\1*b/, s = 'a'.repeat(1e5); for(;;) r.exec(s);
+/*regexp captures*/ var r = RegExp('()'.repeat(5000), 'g'), s = 'a'.repeat(1e5); for(;;) s.replace(r, '');
+/*new buffer*/ for(;;) new ArrayBuffer(1e7);
+/*failing buffer*/ for(;;) try { new ArrayBuffer(3e9) } catch {}
+/*buffer slice*/ var b = new ArrayBuffer(1e6); for(;;) b.slice(0);
+/*typed set*/ var b = new Uint8Array(1e6); for(;;) b.set(b);
+/*typed fill*/ var b = new Uint8Array(1e6); for(;;) b.fill(1);
+/*typed copyWithin*/ var b = new Uint8Array(1e6); for(;;) b.copyWithin(1, 0);
+/*typed key*/ var b = new Uint8Array(1), s = '1'.repeat(1e6); for(;;) b[s];
+/*bigint add*/ var a = 1n << 1000000n; for(;;) a + 1n;
+/*bigint mul*/ var a = (1n << 500000n) - 1n; for(;;) a * a;
+/*bigint div*/ var a = (1n << 1000000n) - 1n, b = (1n << 500000n) + 1n; for(;;) a / b;
+/*bigint shift*/ var a = 1n << 1000000n; for(;;) a >> 1n;
+/*bigint cmp*/ var a = 1n << 1000000n, b = a + 1n; for(;;) a < b;
+/*bigint str*/ var a = 1n << 1000000n; for(;;) a.toString();
+/*bigint parse*/ var a = '1'.repeat(300000); for(;;) BigInt(a);
+/*bigint parse big*/ var a = '1'.repeat(1000000); for(;;) try { BigInt(a) } catch {}
+/*bigint pow*/ for(;;) 3n ** 600000n;
+/*bigint hash*/ var a = 1n << 1000000n, m = new Map; for(;;) m.get(a);
+/*weak many maps*/ var k = {}, ms = []; for (var i = 0; i < 2e4; i++) ms.push(new WeakMap([[k, 1]])); for(;;) { ms[19999].delete(k); ms[19999].set(k, 1) }
+/*finreg unregister*/ var r = new FinalizationRegistry(() => 0), k = {}; for (var i = 0; i < 1e5; i++) r.register(k, 1, k); var z = {}; for(;;) r.unregister(z);
+/*async gen queue*/ var g = (async function*() { for(;;) yield 1 })(); for (var i = 0; i < 1e5; i++) g.next();
+/*array shift*/ var a = Array(1e5).fill(1); for(;;) { a.shift(); a.push(1) }
+/*array unshift*/ var a = Array(1e5).fill(1); for(;;) { a.unshift(1); a.pop() }
+/*array concat*/ var a = Array(1e5).fill(1); for(;;) a.concat(a);
+/*array splice*/ var a = Array(1e5).fill(1); for(;;) a.splice(0, 1, 1, 1).length && a.pop();
+/*array sort*/ var a = Array(1e5).fill(1); for(;;) a.sort();
+/*sort strings*/ var x = 'x'.repeat(1e5), a = []; for (var i = 0; i < 100; i++) a.push(x + i); for(;;) a.sort();
+/*join*/ var x = 'x'.repeat(1e6), a = [x, x]; for(;;) a.join();
+/*spread args*/ var a = Array(1e5).fill(1); for(;;) Math.max(...a);
+/*apply*/ var a = Array(1e5).fill(1); for(;;) Math.max.apply(null, a);
+/*bound chain*/ var f = () => 1; for (var i = 0; i < 500; i++) f = f.bind(null, 1); for(;;) f();
+/*bound args*/ var f = (() => 1).bind(null, ...Array(1e5).fill(1)); for(;;) f();
+/*env chain*/ var s = ''; for (var i = 0; i < 200; i++) s += '(function(){var v' + i + '=1;eval("");'; s += 'for(;;) typeof nope;' + '})()'.repeat(200); eval(s);
+/*with chain*/ eval('with({})'.repeat(200) + 'for(;;) typeof nope;');
+/*shape delete*/ var o = {}; for (var i = 0; i < 1e4; i++) o['k' + i] = 1; for(;;) { delete o.k5; o.k5 = 1 }
+/*define many*/ var o = {}; for (var i = 0; i < 1e4; i++) o['k' + i] = 1; for(;;) Object.freeze({ ...o });
+/*keys*/ var o = {}; for (var i = 0; i < 1e4; i++) o['k' + i] = 1; for(;;) Object.keys(o);
+/*for in*/ var o = {}; for (var i = 0; i < 1e4; i++) o['k' + i] = 1; for(;;) for (var k in o) break;
+/*gc pressure*/ var a = []; for (var i = 0; i < 3e5; i++) a.push({}); for(;;) ({});
+/*gc near limit*/ var a = []; try { for (;;) a.push(new ArrayBuffer(1e5)) } catch {} a.length -= 1; for(;;) ({ x: 1 });
+/*gc large live*/ var a = []; for (var i = 0; i < 2e5; i++) a.push([i]); for(;;) new ArrayBuffer(2e7);
+/*proxy keys*/ var p = new Proxy({}, { ownKeys: () => k }), k = []; for (var i = 0; i < 3e3; i++) k.push('k' + i); for(;;) Reflect.ownKeys(p);
+/*date parse*/ var a = ' '.repeat(1e6); for(;;) Date.parse(a);
+/*symbol for*/ var a = 'x'.repeat(1e6); for(;;) Symbol.for(a);
+/*tagged*/ var a = 'x'.repeat(1e6); for(;;) String.raw({ raw: [a, a] }, 1);
+/*error big*/ var a = 'x'.repeat(1e6); for(;;) try { null[a] } catch {}
+/*call nonfn*/ var a = 'x'.repeat(1e6); for(;;) try { a() } catch {}
+/*fn tostring*/ var f = Function('x'.repeat(1e6)); for(;;) f.toString();
+/*fn name*/ var a = 'x'.repeat(1e6); for(;;) ({ [a + 1]() {} });
+/*padStart*/ for(;;) 'a'.padStart(1e6, 'bc');
+/*repeat*/ for(;;) 'ab'.repeat(1e6);
+/*codepoints*/ var a = 'x'.repeat(1e6); for(;;) a.at(5) + a.codePointAt(4);
+/*atomics*/ var b = new Int32Array(new SharedArrayBuffer(8)); for(;;) Atomics.add(b, 0, 1);
+/*dstr rope walk*/ var s = 'x'; for (var i = 0; i < 1e5; i++) s = s + 'yy'; for(;;) (s + 'z').length;
+/*promises*/ var p = Promise.resolve(); (function f() { p.then(f); p.then(f) })();

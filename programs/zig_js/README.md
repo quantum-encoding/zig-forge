@@ -6,8 +6,8 @@ access to files, network, clock or randomness beyond what the host passes in.
 
 There is no JIT. Correctness and containment come before speed.
 
-**Status:** not audited and not in the forge's promoted table. This file states only what has
-been run.
+**Status:** audited, see `AUDIT.md`; not in the forge's promoted table. This file states only
+what has been run.
 
 ## Embedding
 
@@ -18,6 +18,7 @@ const rt = try js.Runtime.create(allocator, .{
     .memory_limit = 64 << 20,        // bytes, everything included
     .instruction_limit = 50_000_000, // work units, native loops included
     .native_stack = 512 << 10,       // must be well under the thread's stack
+    .hash_seed = random_u32,         // against scripts that aim for hash collisions
 });
 defer rt.destroy();
 
@@ -36,8 +37,15 @@ uses a fixed seed, and every `import` fails.
 
 ## Containment
 
-- Every bytecode instruction and every native loop charges the instruction budget; when it
-  runs out, or `interrupt` returns true, the script ends with `error.Terminated`.
+- Every bytecode instruction charges the instruction budget, and native work charges in
+  proportion to its size: loops, copies, allocation, garbage collection, compiling, regular
+  expressions, BigInt arithmetic. When the budget runs out, or `interrupt` returns true, the
+  script ends with `error.Terminated`. Work that cannot stop half-way (one collection, one
+  BigInt operation, one copy) is charged before or after it, so a script can overrun by one
+  such step. `tools/cost.zig` times 111 hostile one-line scripts under a fixed budget.
+- The memory limit covers everything the runtime allocates. Passing it ends the script with
+  `error.OutOfMemory`, which it cannot catch; so does a regular expression whose backtracking
+  needs more. The runtime stays sound and can be used again or destroyed.
 - JavaScript calls do not recurse on the native stack. Native recursion (parser, compiler,
   callbacks, proxies) is checked against `native_stack` and throws a RangeError.
 - Compiled bytecode is verified before it runs: every instruction must see one consistent
@@ -78,9 +86,9 @@ lists the known failures; the runner rejects any other failure and will not let 
 Recorded 25 Dec 2026 on x86_64 Linux: 49188 files, 40716 pass, 12 fail, 8460 skip. The 12
 failures use the ES2024 `v` flag without declaring the feature.
 
-With `--stress`, which collects garbage at every allocation, the same code gives the same
-result: 40716 pass, 12 fail. One of the passes, a test that decodes a million characters,
-exceeded the run's 30 minute limit per file and passed when rerun alone.
+With `--stress`, which collects garbage at every allocation and fills freed memory with a
+pattern that traps, 40714 pass and 12 fail. The other two, which decode a million characters
+one by one, passed the run's limit of 30 minutes per file.
 
 <details><summary>Per directory</summary>
 
@@ -187,11 +195,14 @@ exceeded the run's 30 minute limit per file and passed when rerun alone.
 
 ### Other checks
 
-- `tools/compare_numbers.py` compares number formatting and parsing with Node: 46794 results
+- `tools/differ.py` builds programs from a grammar (`tools/differ.js`) whose callbacks change
+  the arrays, maps and objects being worked on, and compares every result with Node's and
+  QuickJS's. Results: `AUDIT.md`.
+- `tools/compare_numbers.py` compares number formatting and parsing with Node: 265188 results
   over random bit patterns and edge values, none different from Node v26.15.1.
 - `tools/fuzz.zig` mutates scripts, modules, patterns and JSON under random memory,
-  instruction and stack limits: 114886 cases over 20 seeds, no crash and no leak.
-- `tools/mutate.py` breaks one rule at a time: 20 of 20 noticed, see `MUTATIONS.md`.
+  instruction and stack limits: 295824 cases over 2 seeds, no crash and no leak.
+- `tools/mutate.py` breaks one rule at a time: 65 of 65 noticed, see `MUTATIONS.md`.
 
 ## Data
 

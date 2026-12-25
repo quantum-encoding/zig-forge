@@ -82,16 +82,20 @@ fn managedFloat(rt: *Runtime, x: f64) Error!Managed {
 
 /// Digits in `radix`; null when empty or a digit does not belong.
 pub fn parse(rt: *Runtime, v: View, radix: u8) Error!?*BigInt {
-    const n = v.len();
-    if (n == 0) return null;
-    if (n > max_bits) return rt.throwRange("Maximum BigInt size exceeded", .{});
+    if (v.len() == 0) return null;
+    try rt.tick(v.len());
+    var zeros: usize = 0;
+    for (0..v.len()) |i| {
+        if ((number.digit(v.at(i)) orelse return null) >= radix) return null;
+        if (zeros == i and v.at(i) == '0') zeros = i + 1;
+    }
+    const n = v.len() - zeros;
+    if (n == 0) return try fromInt(rt, @as(i32, 0));
+    // The value is at least radix^(n - 1).
+    if (@as(f64, @floatFromInt(n - 1)) * @log2(@as(f64, @floatFromInt(radix))) > max_bits) return rt.throwRange("Maximum BigInt size exceeded", .{});
     const buf = try rt.gpa.alloc(u8, n);
     defer rt.gpa.free(buf);
-    for (buf, 0..) |*o, i| {
-        const c = v.at(i);
-        if ((number.digit(c) orelse return null) >= radix) return null;
-        o.* = @intCast(c);
-    }
+    for (buf, zeros..) |*o, i| o.* = @intCast(v.at(i));
     // std's conversion is quadratic; charge for it before starting.
     try rt.tick(n / 16 * (n / 16) / 8);
     var m = try Managed.init(rt.gpa);
@@ -141,6 +145,7 @@ pub fn binary(rt: *Runtime, op: Op, a: *BigInt, b: *BigInt) Error!*BigInt {
     const gpa = rt.gpa;
     try rt.heap.root(&a.cell);
     try rt.heap.root(&b.cell);
+    try rt.tick((a.limbs.len + b.limbs.len) / 2);
     // Views over the cells' limbs; std only reads through them.
     const x: Managed = .{ .allocator = gpa, .limbs = a.limbs, .metadata = meta(a) };
     const y: Managed = .{ .allocator = gpa, .limbs = b.limbs, .metadata = meta(b) };
@@ -202,6 +207,7 @@ fn meta(b: *const BigInt) usize {
 }
 
 pub fn negate(rt: *Runtime, a: *BigInt) Error!*BigInt {
+    try rt.tick(a.limbs.len / 4);
     try rt.heap.root(&a.cell);
     return fromConst(rt, a.toConst().negate());
 }
@@ -219,6 +225,7 @@ pub fn wrap(rt: *Runtime, a: *BigInt, bits: u64, signed: bool) Error!*BigInt {
         return rt.throwRange("Maximum BigInt size exceeded", .{});
     }
     try rt.heap.root(&a.cell);
+    try rt.tick(a.limbs.len);
     const x: Managed = .{ .allocator = rt.gpa, .limbs = a.limbs, .metadata = meta(a) };
     var r = try Managed.init(rt.gpa);
     defer r.deinit();

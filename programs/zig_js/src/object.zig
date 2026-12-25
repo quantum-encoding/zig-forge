@@ -66,6 +66,8 @@ pub const MapData = struct {
     entries: std.ArrayList(Entry) = .empty,
     index: std.HashMapUnmanaged(Value, u32, KeyCtx, 75) = .empty,
     next_seq: u64 = 0,
+    /// Every entry before this one is a tombstone.
+    first: usize = 0,
 
     pub const KeyCtx = struct {
         seed: u32,
@@ -75,7 +77,7 @@ pub const MapData = struct {
                 .null => 2,
                 .bool => |b| if (b) 3 else 4,
                 .number => |n| @bitCast(n),
-                .string => |s| s.flat().hash(c.seed),
+                .string => |s| s.hashed(c.seed),
                 .bigint => |b| b.hash(),
                 .symbol => |s| @intFromPtr(s),
                 .object => |o| @intFromPtr(o),
@@ -100,7 +102,11 @@ pub const MapData = struct {
     fn canon(rt: *Runtime, k: Value) Error!Value {
         switch (k) {
             .number => |n| return if (n == 0) .zero else if (n != n) .nan else k,
-            .string => |s| _ = try s.view(rt),
+            .string => |s| {
+                _ = try s.view(rt);
+                try rt.tick(if (s.hash == 0) s.len / 4 else s.len / 16);
+            },
+            .bigint => |b| try rt.tick(b.limbs.len),
             else => {},
         }
         return k;
@@ -133,15 +139,20 @@ pub const MapData = struct {
         e.live = false;
         e.key = .undefined;
         e.value = .undefined;
+        while (m.first < m.entries.items.len and !m.entries.items[m.first].live) m.first += 1;
+        if (m.entries.items.len > 32 and m.index.size < m.entries.items.len / 2) m.compact(rt);
         return true;
     }
 
     pub fn clear(m: *MapData, rt: *Runtime) void {
         m.entries.clearAndFree(rt.gpa);
         m.index.clearAndFree(rt.gpa);
+        m.first = 0;
     }
 
     fn compact(m: *MapData, rt: *Runtime) void {
+        rt.charge(m.entries.items.len);
+        m.first = 0;
         var w: usize = 0;
         for (m.entries.items) |e| if (e.live) {
             m.entries.items[w] = e;
@@ -154,16 +165,19 @@ pub const MapData = struct {
     }
 
     /// The first live entry with sequence number >= `seq`.
-    pub fn at(m: *MapData, seq: u64) ?*Entry {
-        var lo: usize = 0;
+    pub fn at(m: *MapData, rt: *Runtime, seq: u64) ?*Entry {
+        var lo: usize = m.first;
         var hi: usize = m.entries.items.len;
         while (lo < hi) {
             const mid = (lo + hi) / 2;
             if (m.entries.items[mid].seq < seq) lo = mid + 1 else hi = mid;
         }
+        const from = lo;
         while (lo < m.entries.items.len) : (lo += 1) {
-            if (m.entries.items[lo].live) return &m.entries.items[lo];
+            if (m.entries.items[lo].live) break;
         }
+        rt.charge(lo - from);
+        if (lo < m.entries.items.len) return &m.entries.items[lo];
         return null;
     }
 
@@ -318,7 +332,32 @@ pub const Helper = struct {
 };
 
 const SparseItem = struct { value: Value, attr: Attr };
-pub const Sparse = std.AutoHashMapUnmanaged(u32, SparseItem);
+pub const Sparse = struct {
+    map: Map = .empty,
+    /// The script picks the indices; the seed keeps it from picking ones that collide.
+    seed: u32,
+
+    const Map = std.HashMapUnmanaged(u32, SparseItem, Ctx, 75);
+    const Ctx = struct {
+        seed: u32,
+        pub fn hash(c: Ctx, i: u32) u64 {
+            return std.hash.int(@as(u64, c.seed) << 32 | i);
+        }
+        pub fn eql(_: Ctx, a: u32, b: u32) bool {
+            return a == b;
+        }
+    };
+
+    pub fn get(s: *const Sparse, i: u32) ?SparseItem {
+        return s.map.getContext(i, .{ .seed = s.seed });
+    }
+    pub fn put(s: *Sparse, gpa: std.mem.Allocator, i: u32, x: SparseItem) error{OutOfMemory}!void {
+        return s.map.putContext(gpa, i, x, .{ .seed = s.seed });
+    }
+    pub fn remove(s: *Sparse, i: u32) bool {
+        return s.map.removeContext(i, .{ .seed = s.seed });
+    }
+};
 
 /// Assigning past the end of the dense part by more than this goes to the sparse map.
 const max_gap = 1024;
@@ -404,7 +443,7 @@ pub const Object = struct {
     fn makeSparse(o: *Object, rt: *Runtime) Error!*Sparse {
         if (o.sparse) |s| return s;
         const s = try rt.gpa.create(Sparse);
-        s.* = .empty;
+        s.* = .{ .seed = rt.atoms.seed };
         o.sparse = s;
         return s;
     }
@@ -412,9 +451,9 @@ pub const Object = struct {
     /// Move the dense part into the sparse map, for attributes the dense part cannot hold.
     fn undense(o: *Object, rt: *Runtime) Error!*Sparse {
         const s = try o.makeSparse(rt);
-        try s.ensureUnusedCapacity(rt.gpa, @intCast(o.elements.items.len));
+        try s.map.ensureUnusedCapacityContext(rt.gpa, @intCast(o.elements.items.len), .{ .seed = s.seed });
         for (o.elements.items, 0..) |x, i| {
-            if (x != .empty) s.putAssumeCapacity(@intCast(i), .{ .value = x, .attr = .all });
+            if (x != .empty) s.map.putAssumeCapacityContext(@intCast(i), .{ .value = x, .attr = .all }, .{ .seed = s.seed });
         }
         o.elements.clearAndFree(rt.gpa);
         return s;
@@ -555,6 +594,7 @@ pub const Object = struct {
                     return p.value;
                 } else {
                     o = o.proto orelse return .undefined;
+                    try rt.tick(1);
                     continue;
                 },
                 else => {},
@@ -565,6 +605,7 @@ pub const Object = struct {
                 return it.value;
             }
             o = o.proto orelse return .undefined;
+            try rt.tick(1);
         }
     }
 
@@ -586,6 +627,7 @@ pub const Object = struct {
             }
             if (try o.getOwnNoProxy(rt, key) != null) return true;
             o = o.proto orelse return false;
+            try rt.tick(1);
         }
     }
 
@@ -643,6 +685,7 @@ pub const Object = struct {
                 break;
             }
             o = o.proto orelse break;
+            try rt.tick(1);
         }
         if (receiver != .object) return false;
         const r = receiver.object;
@@ -762,9 +805,10 @@ pub const Object = struct {
     pub fn setArrayLength(o: *Object, rt: *Runtime, n: u32) Error!bool {
         if (n < o.array_len) {
             if (o.sparse) |s| {
+                try rt.tick(s.map.capacity());
                 var doomed: std.ArrayList(u32) = .empty;
                 defer doomed.deinit(rt.gpa);
-                var it = s.iterator();
+                var it = s.map.iterator();
                 var stop: ?u32 = null;
                 while (it.next()) |e| if (e.key_ptr.* >= n) {
                     if (!e.value_ptr.attr.configurable) {
@@ -830,8 +874,10 @@ pub const Object = struct {
         for (o.elements.items, 0..) |x, i| if (x != .empty) out.appendAssumeCapacity(.{ .index = @intCast(i) });
         if (o.sparse) |s| {
             const start = out.items.len;
-            try out.ensureUnusedCapacity(gpa, s.count());
-            var it = s.keyIterator();
+            // The keys are also sorted.
+            try rt.tick(@as(u64, s.map.capacity()) * 8);
+            try out.ensureUnusedCapacity(gpa, s.map.count());
+            var it = s.map.keyIterator();
             // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
             while (it.next()) |i| out.appendAssumeCapacity(.{ .index = i.* });
             std.sort.pdq(Key, out.items[start..], {}, struct {
@@ -929,7 +975,7 @@ pub const Object = struct {
         for (o.slots.items) |x| h.visitValue(x);
         for (o.elements.items) |x| h.visitValue(x);
         if (o.sparse) |s| {
-            var it = s.valueIterator();
+            var it = s.map.valueIterator();
             while (it.next()) |x| h.visitValue(x.value);
         }
         switch (o.data) {
@@ -1017,7 +1063,7 @@ pub const Object = struct {
         o.slots.deinit(gpa);
         o.elements.deinit(gpa);
         if (o.sparse) |s| {
-            s.deinit(gpa);
+            s.map.deinit(gpa);
             gpa.destroy(s);
         }
         switch (o.data) {

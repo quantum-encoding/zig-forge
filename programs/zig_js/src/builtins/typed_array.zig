@@ -73,7 +73,8 @@ pub fn numericKey(rt: *Runtime, k: Key) Error!?f64 {
         .index => |i| return @floatFromInt(i),
         .symbol => return null,
         .string => |s| {
-            if (s.len == 0) return null;
+            // No longer text is the canonical form of a number.
+            if (s.len == 0 or s.len > number.max_string) return null;
             switch (s.flat().at(0)) {
                 '0'...'9', '-', 'I', 'N' => {},
                 else => return null,

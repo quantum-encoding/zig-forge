@@ -41,6 +41,8 @@ pub const Heap = struct {
     collections: u64 = 0,
     lists: [@typeInfo(Kind).@"enum".field_names.len]?*Cell = @splat(null),
     gray: ?*Cell = null,
+    /// Cells the current collection has marked or swept, to charge for it.
+    visited: u64 = 0,
     temps: std.ArrayList(*Cell) = .empty,
     /// Every live WeakMap, WeakSet, WeakRef and FinalizationRegistry.
     weaks: std.ArrayList(*Object) = .empty,
@@ -56,6 +58,8 @@ pub const Heap = struct {
         if (len > h.limit or h.bytes > h.limit - len) return null;
         const p = h.parent.rawAlloc(len, a, ra) orelse return null;
         h.bytes += len;
+        // Whatever is allocated is also filled, and later freed.
+        trace.runtimeOf(h).charge(len / 32);
         return p;
     }
 
@@ -71,6 +75,7 @@ pub const Heap = struct {
         const h: *Heap = @ptrCast(@alignCast(ctx));
         if (new > mem.len and (new - mem.len > h.limit or h.bytes > h.limit - (new - mem.len))) return null;
         const p = h.parent.rawRemap(mem, a, new, ra) orelse return null;
+        trace.runtimeOf(h).charge(new / 32);
         h.bytes = h.bytes - mem.len + new;
         return p;
     }
@@ -137,6 +142,7 @@ pub const Heap = struct {
 
     pub fn drain(h: *Heap) void {
         while (h.gray) |c| {
+            h.visited += 1;
             h.gray = c.gray;
             c.gray = null;
             trace.children(h, c);
@@ -146,6 +152,7 @@ pub const Heap = struct {
     pub fn collect(h: *Heap) void {
         if (h.disabled != 0) return;
         h.collections += 1;
+        h.visited = 0;
         for (h.temps.items) |c| h.visit(c);
         trace.roots(h);
         h.drain();
@@ -154,6 +161,8 @@ pub const Heap = struct {
         // Next collection after the live heap grows by half, but always before the limit.
         h.threshold = @max(1 << 20, h.bytes +| h.bytes / 2);
         h.threshold = @min(h.threshold, @max(h.limit - h.limit / 16, h.bytes +| h.limit / 64));
+        // A script near its memory limit can force one collection after another.
+        if (!h.stress) trace.runtimeOf(h).charge(h.visited);
     }
 
     fn sweep(h: *Heap) void {
@@ -163,6 +172,7 @@ pub const Heap = struct {
         for (&h.lists) |*list| {
             var link: *?*Cell = list;
             while (link.*) |c| {
+                h.visited += 1;
                 if (c.marked) {
                     c.marked = false;
                     link = &c.next;

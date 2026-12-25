@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Break one rule at a time and check that a test notices.
 
-    python3 -I tools/mutate.py <zig> <test262 dir> [name ...]
+    python3 -I tools/mutate.py <zig> <test262 dir> [--jobs N] [name ...]
 
-Each mutation edits one snippet, runs `zig build test`, then (if that stays green) the
-test262 files named with it, and restores the source. The tree must be clean. Prints a
-Markdown table for MUTATIONS.md; exits 1 if a mutation survives or does not compile.
+Each mutation edits one snippet in a copy of the program, runs `zig build test`, then (if that
+stays green) the test262 files named with it. N mutants run at a time. Prints a Markdown table
+for MUTATIONS.md; exits 1 if a mutation survives or does not compile.
 """
-import os, resource, signal, subprocess, sys
+import concurrent.futures, os, queue, resource, shutil, signal, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(here)
-zig, t262, only = sys.argv[1], sys.argv[2], sys.argv[3:]
+zig, t262, only = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3:]
+jobs = 1
+if only[:1] == ["--jobs"]:
+    jobs, only = int(only[1]), only[2:]
 
 def limits():
     # A mutant may remove the engine's own limits; the operating system's still hold.
@@ -19,9 +22,9 @@ def limits():
     os.setsid()
 
 
-def run(cmd, seconds):
+def run(cmd, seconds, cwd):
     """(exit status, output); a mutant that never ends is killed with its children."""
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", preexec_fn=limits)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", preexec_fn=limits, cwd=cwd)
     try:
         out, _ = p.communicate(timeout=seconds)
         return p.returncode, out
@@ -55,44 +58,107 @@ M = [
     ("array-length", "src/object.zig", "                    if (!o.flags.length_writable) return false;", "", "elements can pass a read-only length", ["built-ins/Array/length/", "built-ins/Object/defineProperty/"]),
     ("verify", "src/bytecode.zig", "            } else if (s.depths[pc] != depth) return error.BadBytecode;", "            }", "the verifier accepts inconsistent stack depths", []),
     ("job-order", "src/runtime.zig", "        const j = rt.jobs.items[rt.jobs_head];", "        std.mem.swap(Job, &rt.jobs.items[rt.jobs_head], &rt.jobs.items[rt.jobs.items.len - 1]);\n        const j = rt.jobs.items[rt.jobs_head];", "promise jobs run last-in first-out", ["built-ins/Promise/"]),
+
+    # The audit's own set (AUDIT.md): containment first, then language rules that containment leans on.
+    ("host-construct", "src/vm.zig", "            if (r != .object) return rt.throwType(\"Constructor returned {f}, not an object\", .{rt.fmtValue(r)});\n", "", "a host constructor may return a primitive", []),
+    ("arg-room", "src/vm.zig", "    if (rt.stack.len - rt.sp < args.len + 2) return rt.stackOverflow();\n", "", "a long argument list overruns the value stack", []),
+    ("resume-room", "src/vm.zig", " or rt.stack.len - rt.sp < co.stack.len + code.max_stack + 8) return", ") return", "resuming a generator near the end of the value stack overruns it", []),
+    ("result-root", "src/vm.zig", "    rt.heap.release(m);\n    try rt.rootValue(r);\n    return r;\n}\n\nfn pushCall", "    rt.heap.release(m);\n    return r;\n}\n\nfn pushCall", "a native result is unrooted", []),
+    ("fill-check", "src/builtins/binary.zig", "    const now = typed.length(t) orelse return detachedError(rt);\n    const b = bytesOf(t);", "    const now = typed.length(t) orelse n;\n    const b = bytesOf(t);", "fill writes to a buffer detached while converting", ["built-ins/TypedArray/prototype/fill/"]),
+    ("copy-check", "src/builtins/binary.zig", "    const now = typed.length(o.data.typed_array) orelse return detachedError(rt);\n    count = @min(count, now -| src, now -| to);", "    const now = typed.length(o.data.typed_array) orelse n;\n    count = @min(count, now -| src, now -| to);", "copyWithin copies in a buffer detached while converting", ["built-ins/TypedArray/prototype/copyWithin/"]),
+    ("atomic-check", "src/builtins/binary.zig", "    const n = typed.length(a.t) orelse return detachedError(rt);\n    if (a.i >= n) return rt.throwRange(\"Invalid atomic access index\", .{});\n", "", "Atomics write to a buffer detached while converting", ["built-ins/Atomics/"]),
+    ("element-check", "src/builtins/typed_array.zig", "    const raw = try toRaw(rt, t.kind, x);\n    if (!validIndex(t, i)) return;\n", "    if (!validIndex(t, i)) return;\n    const raw = try toRaw(rt, t.kind, x);\n", "an element is stored without a check after converting", ["built-ins/TypedArrayConstructors/internals/Set/"]),
+    ("view-bound", "src/builtins/binary.zig", "    if (i + kind.size() > d.len.?) return", "    if (i > d.len.?) return", "DataView reads past its end", ["built-ins/DataView/prototype/getFloat64/"]),
+    ("view-detach", "src/builtins/binary.zig", "    if (b.detached) return detachedError(rt);\n    if (i + kind.size()", "    if (i + kind.size()", "DataView ignores a detached buffer", ["built-ins/DataView/prototype/setUint8/"]),
+    ("view-order", "src/builtins/binary.zig", "    const proto = try function.prototypeFor(rt, nt, .data_view_prototype);\n    if (b.detached) return detachedError(rt);", "    const proto = try function.prototypeFor(rt, nt, .data_view_prototype);", "a DataView is made over a buffer detached by the prototype getter", ["built-ins/DataView/"]),
+    ("typed-bound", "src/builtins/binary.zig", "off + n * kind.size() > b.len) return", "n * kind.size() > b.len) return", "a typed array may start past the room it needs", ["built-ins/TypedArrayConstructors/ctors/"]),
+    ("slice-small", "src/builtins/binary.zig", "    if (d.len < n) return rt.throwType(\"Species constructor returned a too small ArrayBuffer\", .{});\n", "", "ArrayBuffer slice writes past a small species result", ["built-ins/ArrayBuffer/prototype/slice/"]),
+    ("species-small", "src/builtins/binary.zig", "    if (min) |n| if (lengthNow(r) < n) return", "    if (min) |n| if (n > 1 << 40) return", "a typed array species result may be too small", ["built-ins/TypedArray/prototype/slice/", "built-ins/TypedArray/prototype/map/"]),
+    ("species-kind", "src/builtins/binary.zig", "    if (r.data.typed_array.kind.isBig() != kind.isBig()) return", "    if (false) return", "BigInt and Number elements mix through species", ["built-ins/TypedArray/prototype/"]),
+    ("remap-limit", "src/heap.zig", "        if (new > mem.len and (new - mem.len > h.limit or h.bytes > h.limit - (new - mem.len))) return null;", "", "growing in place escapes the memory limit", []),
+    ("alloc-charge", "src/heap.zig", "        trace.runtimeOf(h).charge(len / 32);\n", "", "allocation is free of charge", []),
+    ("collect-charge", "src/heap.zig", "        if (!h.stress) trace.runtimeOf(h).charge(h.visited);\n", "", "collection is free of charge", []),
+    ("debt", "src/runtime.zig", "            rt.debt +|= n - rt.fuel;\n", "", "work charged past the current slice is forgotten", []),
+    ("interrupt", "src/runtime.zig", "        if (rt.host.interrupt) |f| if (f(rt.host.ctx)) return error.Terminated;\n", "", "the host cannot interrupt", []),
+    ("weak-ref", "src/trace.zig", "                o.data.weak_ref = null;\n", "", "WeakRef keeps a dead cell", []),
+    ("detach-shape", "src/heap.zig", "        while (s) |c| : (s = c.next) if (!c.marked) trace.detachShape(c);\n", "        while (s) |c| : (s = c.next) {}\n", "a shape table keeps a dead transition", []),
+    ("rope-trace", "src/trace.zig", "                h.visit(&r[1].cell);\n", "", "the right half of a rope is not marked", []),
+    ("proxy-root", "src/builtins/proxy.zig", "    if (cur) |c| try rt.rootValue(c.value);\n", "", "a target's value is unrooted while the descriptor is read", []),
+    ("proxy-revoke", "src/builtins/proxy.zig", "    try rt.heap.root(&h.cell);\n    try rt.heap.root(&t.cell);\n", "", "revoking inside a trap frees target and handler", []),
+    ("proxy-define", "src/builtins/proxy.zig", "    if (fixed and c.attr.configurable) return broken(rt, \"defineProperty\", k);\n", "", "a proxy may claim a non-configurable property", ["built-ins/Proxy/defineProperty/"]),
+    ("proxy-keys", "src/builtins/proxy.zig", ".found_existing)\n            return rt.throwType(\"'ownKeys' on proxy: trap returned duplicate entries\", .{});", ".found_existing) {}", "ownKeys may repeat a key", ["built-ins/Proxy/ownKeys/"]),
+    ("proxy-has", "src/builtins/proxy.zig", "|c| if (!c.attr.configurable or !try t.target.isExtensible(rt)) return broken(rt, \"has\", k);", "|c| if (!c.attr.configurable) return broken(rt, \"has\", k);", "a proxy hides a property of a non-extensible target", ["built-ins/Proxy/has/"]),
+    ("json-depth", "src/builtins/json.zig", "    fn value(p: *Parser) Error!Value {\n        try p.rt.checkStack();\n", "    fn value(p: *Parser) Error!Value {\n", "JSON.parse recursion is unchecked", []),
+    ("json-out-depth", "src/builtins/json.zig", "        const rt = w.rt;\n        try rt.checkStack();\n", "        const rt = w.rt;\n", "JSON.stringify recursion is unchecked", []),
+    ("regexp-depth", "src/regexp.zig", "    fn disjunction(p: *Parser) CompileError!*Node {\n        try p.rt.checkStack();\n", "    fn disjunction(p: *Parser) CompileError!*Node {\n", "pattern nesting is unchecked", []),
+    ("regexp-tick", "src/regexp.zig", "        while (true) {\n            try m.rt.tick(1);\n            const ok = switch", "        while (true) {\n            const ok = switch", "matching is free of charge", []),
+    ("string-max", "src/string.zig", "    const n = @as(usize, a.len) + b.len;\n    if (n > max_len) return rt.throwRange(\"Invalid string length\", .{});\n", "    const n = @as(usize, a.len) + b.len;\n", "concatenation passes the string length limit", []),
+    ("bigint-cap", "src/bigint.zig", "    if (c.bitCountAbs() > max_bits) return", "    if (false) return", "a result may pass the size limit", []),
+    ("bigint-exp", "src/bigint.zig", "            if (@as(u64, n) * (base_bits -| 1) > max_bits) return", "            if (false) return", "exponentiation works before it checks the size", []),
+    ("bigint-shl", "src/bigint.zig", "n == null or n.? > max_bits) return", "n == null) return", "a shift works before it checks the size", []),
+    ("map-first", "src/object.zig", "        while (m.first < m.entries.items.len and !m.entries.items[m.first].live) m.first += 1;\n", "", "a Map used as a queue is scanned from its start", []),
+    ("map-clear", "src/object.zig", "        m.index.clearAndFree(rt.gpa);\n        m.first = 0;", "        m.index.clearAndFree(rt.gpa);", "a cleared Map hides new entries", ["built-ins/Map/prototype/"]),
+    ("ops-end", "src/bytecode.zig", "        if (next > ops.len) return error.BadBytecode;\n", "        if (next > ops.len + 8) return error.BadBytecode;\n", "the verifier accepts an operand past the end", []),
+    ("underflow", "src/bytecode.zig", "        if (d < e[0]) return error.BadBytecode;\n", "        if (d < e[0]) continue;\n", "the verifier accepts an operand stack underflow", []),
+    ("promise-once", "src/builtins/promise.zig", "    if (flag.data.boolean) return .undefined;\n", "", "resolving functions work twice", ["built-ins/Promise/"]),
+    ("promise-self", "src/builtins/promise.zig", "    if (x.object == o) {", "    if (false) {", "a promise resolved with itself waits for itself", ["built-ins/Promise/"]),
+    ("compatible-value", "src/object.zig", "                if (d.value) |x| if (!sameValueFlat(x, c.value)) return false;\n", "", "a frozen value can be redefined", ["built-ins/Object/defineProperty/"]),
+    ("import-limit", "src/compiler.zig", "                    if (imports == 65535) return g.tooMany(\"imports\");\n", "", "import slots wrap around", []),
+    ("reference-brand", "src/builtins/generator.zig", "    if (c.this != .object or c.this.object.data != .sync_iter) return", "    if (c.this != .object) return", "a sync iterator step trusts its receiver", []),
 ]
 
-if subprocess.run(["git", "diff", "--quiet", "--", "."]).returncode:
-    sys.exit("the tree has uncommitted changes")
+
+SKIP = shutil.ignore_patterns(".zig-cache", "zig-out")
+top = tempfile.mkdtemp(prefix="mutate")
+trees = queue.Queue()
+
+
+def build(tree, step, seconds):
+    # A directory of its own for each worker: the local cache lives in it.
+    return run([zig, "build", step, "-j2", "-Dllvm=false"], seconds, tree)
+
+
+def judge(m):
+    name, path, old, new, what, tests = m
+    tree = trees.get()
+    path_in_tree = os.path.join(tree, path)
+    src = open(os.path.join(here, path)).read()
+    try:
+        if src.count(old) != 1:
+            return "**snippet found %d times**" % src.count(old), ""
+        open(path_in_tree, "w").write(src.replace(old, new))
+        # Compile first, so a hang can only be the mutant's tests.
+        rc, log = build(tree, "worker", 600)
+        if rc != 0:
+            return "**did not compile**", (log.split("error: ") + [""])[1].split("\n")[0]
+        rc, log = build(tree, "test", 900)
+        if rc is None:
+            return "red", "unit: a test never ended"
+        if rc:
+            reds = sorted({l.split("'")[1].replace("hostile_tests.", "").replace("tests.", "").replace("test.", "") for l in log.splitlines() if l.startswith("error: '")})
+            return "red", "unit: " + ("; ".join(reds) or "test process crashed")
+        if tests:
+            rc, log = run([sys.executable, "-I", "tools/test262.py", t262, "zig-out/bin/test262-worker"] + tests + ["--jobs", "2"], 1200, tree)
+            fails = int(log.split("fail ")[1].split()[0]) if "fail " in log else -1
+            if fails < 0:
+                return "**no test262 summary**", log[-80:].replace("\n", " ")
+            if fails:
+                return "red", "test262: %d files under %s" % (fails, ", ".join(tests))
+        return "**survived**", ""
+    finally:
+        open(path_in_tree, "w").write(src)
+        trees.put(tree)
+
+
+for i in range(jobs):
+    shutil.copytree(here, os.path.join(top, str(i)), ignore=SKIP)
+    trees.put(os.path.join(top, str(i)))
+todo = [m for m in M if not only or m[0] in only]
 bad = 0
 print("| mutation | file | result | noticed by |\n|---|---|---|---|")
-for name, path, old, new, what, tests in M:
-    if only and name not in only:
-        continue
-    src = open(path).read()
-    if src.count(old) != 1:
-        print("| `%s` | `%s` | **snippet found %d times** | |" % (name, path, src.count(old)))
-        bad += 1
-        continue
-    try:
-        open(path, "w").write(src.replace(old, new))
-        # Compile first, so a hang can only be the mutant's tests.
-        rc, log = run([zig, "build", "worker", "-j2", "-Dllvm=false"], 600)
-        if rc != 0:
-            result, by = "**did not compile**", (log.split("error: ") + [""])[1].split("\n")[0]
-        else:
-            rc, log = run([zig, "build", "test", "-j2", "-Dllvm=false"], 240)
-            if rc is None:
-                result, by = "red", "unit: a test never ended"
-            elif rc:
-                reds = [l.split("'")[1].replace("tests.test.", "") for l in log.splitlines() if l.startswith("error: '")]
-                result, by = "red", "unit: " + ("; ".join(reds) or "test process crashed")
-            else:
-                result, by = "**survived**", ""
-                if tests:
-                    rc, log = run([sys.executable, "-I", "tools/test262.py", t262, "zig-out/bin/test262-worker", "--jobs", "2"] + tests, 1200)
-                    fails = int(log.split("fail ")[1].split()[0]) if "fail " in log else -1
-                    if fails < 0:
-                        result, by = "**no test262 summary**", log[-80:].replace("\n", " ")
-                    elif fails:
-                        result, by = "red", "test262: %d files under %s" % (fails, ", ".join(tests))
+with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+    for m, (result, by) in zip(todo, pool.map(judge, todo)):
         bad += result != "red"
-    finally:
-        open(path, "w").write(src)
-    print("| `%s`: %s | `%s` | %s | %s |" % (name, what, path, result, by), flush=True)
+        print("| `%s`: %s | `%s` | %s | %s |" % (m[0], m[4], m[1], result, by), flush=True)
+print("\n%d mutations, %d red" % (len(todo), len(todo) - bad))
 sys.exit(1 if bad else 0)

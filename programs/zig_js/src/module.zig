@@ -204,11 +204,13 @@ fn initialize(rt: *Runtime, m: *Module) Error!void {
         _ = try requireExport(rt, m, r, n);
     };
     const b = try rt.gpa.alloc(Binding, m.imports.len);
-    errdefer rt.gpa.free(b);
-    for (b, m.imports) |*d, i| d.* = if (i.name) |n|
-        try requireExport(rt, m, i.request, n)
-    else
-        .{ .module = m.loaded[i.request].?, .slot = null };
+    {
+        errdefer rt.gpa.free(b);
+        for (b, m.imports) |*d, i| d.* = if (i.name) |n|
+            try requireExport(rt, m, i.request, n)
+        else
+            .{ .module = m.loaded[i.request].?, .slot = null };
+    }
     rt.gpa.free(m.bindings);
     m.bindings = b;
     const f = try vm.newClosure(rt, m.code.?, null);
@@ -304,19 +306,20 @@ pub fn evaluate(rt: *Runtime, start: *Module) Error!*Object {
     var m = start;
     if (m.status == .evaluating_async or m.status == .evaluated) m = m.root orelse m;
     if (m.promise) |p| return p;
+    if (m.status == .new or m.status == .linking) return rt.throwType("The module is not linked", .{});
     const p = try promise.newPromise(rt);
     m.promise = p;
     var d: Dfs = .{ .rt = rt };
     defer d.stack.deinit(rt.gpa);
     d.evaluate(m) catch |e| {
-        if (e != error.Throw) return e;
-        const x = try rt.catchValue();
+        const x = if (e == error.Throw) try rt.catchValue() else .undefined;
         for (d.stack.items) |s| {
             s.status = .evaluated;
             s.failed = true;
             s.failure = x;
             s.root = s;
         }
+        if (e != error.Throw) return e;
         try promise.rejectPromise(rt, p, x);
         return p;
     };
@@ -339,9 +342,20 @@ pub fn resumeModule(rt: *Runtime, o: *Object, mode: Mode, x: Value) Error!void {
     const m = o.data.coroutine.owner.?;
     _ = vm.resumeCoroutine(rt, o, mode, x) catch |e| {
         if (e != error.Throw) return e;
-        return rejected(rt, m, try rt.catchValue());
+        return settled(rt, m, false, try rt.catchValue());
     };
-    if (o.data.coroutine.state == .done) try fulfilled(rt, m);
+    if (o.data.coroutine.state == .done) try settled(rt, m, true, .undefined);
+}
+
+/// An asynchronous body ended. Its importers hear of it from a job, never from inside the
+/// evaluation that started it: a body need not reach an `await` it contains.
+fn settled(rt: *Runtime, m: *Module, ok: bool, x: Value) Error!void {
+    try rt.heap.root(&m.cell);
+    try rt.enqueue(.{ .kind = .module, .realm = m.code.?.realm, .ok = ok, .value = x, .module = m });
+}
+
+pub fn runSettled(rt: *Runtime, m: *Module, ok: bool, x: Value) Error!void {
+    return if (ok) fulfilled(rt, m) else rejected(rt, m, x);
 }
 
 fn rejected(rt: *Runtime, start: *Module, x: Value) Error!void {

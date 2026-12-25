@@ -33,9 +33,9 @@ pub const Scope = struct {
     refs: std.ArrayList(Ref) = .empty,
     children: std.ArrayList(*Scope) = .empty,
     functions: std.ArrayList(*Node) = .empty,
-    /// This scope or one inside the same function contains a direct eval.
     /// The block of a `catch`, whose `let`s may not redeclare the parameter.
     catch_body: bool = false,
+    /// This scope or one inside the same function contains a direct eval.
     has_eval: bool = false,
     /// A sloppy direct eval may add variables to this `var` scope.
     dynamic: bool = false,

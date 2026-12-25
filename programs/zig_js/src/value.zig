@@ -126,7 +126,11 @@ pub const Key = union(enum) {
     }
 
     pub const Context = struct {
-        pub fn hash(_: Context, k: Key) u64 {
+        /// Strings are hashed with the runtime's seed already. A table whose keys a script
+        /// picks among the indices needs it too, or the script can pick colliding ones.
+        seed: u32 = 0,
+        pub fn hash(c: Context, k: Key) u64 {
+            if (k == .index) return std.hash.int(@as(u64, c.seed) << 32 | k.index);
             return @as(u64, k.hash()) *% 0x9e3779b97f4a7c15;
         }
         pub fn eql(_: Context, a: Key, b: Key) bool {
