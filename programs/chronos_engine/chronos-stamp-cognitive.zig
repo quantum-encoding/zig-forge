@@ -64,7 +64,7 @@ fn queryCognitiveStateFromDB(
     var env = try buildScrubbedEnv(allocator, parent_env);
     defer env.deinit();
 
-    var result = std.process.run(allocator, io, .{
+    const result = std.process.run(allocator, io, .{
         .argv = &.{GET_COGNITIVE_STATE_PATH},
         .environ_map = &env,
         .stdout_limit = .limited(65536),

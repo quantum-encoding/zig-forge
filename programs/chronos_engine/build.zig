@@ -216,6 +216,61 @@ pub fn build(b: *std.Build) void {
         });
         b.installArtifact(cognitive_graph);
 
+        // The hand bindings against the installed headers. Apart from `test`, because only this
+        // needs dbus-1, libbpf and sqlite3 headers.
+        const check_mod = b.createModule(.{
+            .root_source_file = b.path("bindings_check.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        for ([_][]const u8{ "dbus-1", "bpf", "sqlite3" }) |lib| check_mod.linkSystemLibrary(lib, .{});
+        for ([_][2][]const u8{
+            .{ "dbus_h", "#include <dbus/dbus.h>\n" },
+            .{ "bpf_h", "#include <bpf/bpf.h>\n#include <bpf/libbpf.h>\n#include <linux/bpf.h>\n" },
+            .{ "sqlite3_h", "#include <sqlite3.h>\n" },
+        }) |h| {
+            const header = b.addTranslateC(.{
+                .root_source_file = b.addWriteFiles().add(b.fmt("{s}.h", .{h[0]}), h[1]),
+                .target = target,
+                .optimize = optimize,
+            });
+            for ([_][]const u8{ "/usr/include", "/usr/include/dbus-1.0", "/usr/lib/dbus-1.0/include" }) |dir| {
+                header.addSystemIncludePath(.{ .cwd_relative = dir });
+            }
+            check_mod.addImport(h[0], header.createModule());
+        }
+        // translate-c cannot show structs with bit-fields.
+        const fields = [_][]const u8{ "id", "key_size", "value_size", "max_entries", "map_flags", "name", "ifindex", "btf_vmlinux_value_type_id", "netns_dev", "netns_ino", "btf_id", "btf_key_type_id", "btf_value_type_id", "btf_vmlinux_id", "map_extra", "hash", "hash_size" };
+        var offsets: []const u8 = "";
+        for (fields) |f| offsets = b.fmt("{s}offsetof(struct bpf_map_info, {s}), ", .{ offsets, f });
+        check_mod.addCSourceFile(.{ .file = b.addWriteFiles().add("layout.c", b.fmt(
+            \\#include <stddef.h>
+            \\#include <dbus/dbus.h>
+            \\#include <linux/bpf.h>
+            \\const size_t chronos_dbus_error[3] = {{sizeof(DBusError), offsetof(DBusError, message), offsetof(DBusError, padding1)}};
+            \\const size_t chronos_map_info[19] = {{sizeof(struct bpf_map_info), {s}sizeof(((struct bpf_map_info *)0)->name)}};
+            \\
+        , .{offsets})) });
+        for ([_][]const u8{ "/usr/include/dbus-1.0", "/usr/lib/dbus-1.0/include" }) |dir| check_mod.addSystemIncludePath(.{ .cwd_relative = dir });
+        const check_step = b.step("check-bindings", "Compare the hand bindings with the installed C headers");
+        check_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "bindings", .root_module = check_mod })).step);
+
+        // Earlier daemons and clients, and the macOS programs, which run here too. Not installed
+        // by default; built by this step so that they keep compiling.
+        const extras = b.step("extras", "Build and install the programs that the default build leaves out");
+        for ([_][]const u8{ "chronos-stamp-macos", "chronos-run", "chronos-stamp", "chronos-ctl-dbus", "chronos-ctl-client", "chronosd", "chronosd-dbus", "chronosd-dbus-test", "conductor-dbus-bridge" }) |name| {
+            const m = b.createModule(.{
+                .root_source_file = b.path(b.fmt("{s}.zig", .{name})),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+            });
+            if (std.mem.indexOf(u8, name, "bus") != null or std.mem.eql(u8, name, "chronos-stamp")) m.linkSystemLibrary("dbus-1", .{});
+            if (std.mem.startsWith(u8, name, "conductor")) m.linkSystemLibrary("bpf", .{});
+            extras.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = name, .root_module = m }), .{}).step);
+        }
+
         // eBPF program: cognitive-oracle.bpf.c → cognitive-oracle.bpf.o
         // Compile eBPF program with clang (requires clang, bpftool, linux headers)
         const compile_ebpf = b.addSystemCommand(&[_][]const u8{

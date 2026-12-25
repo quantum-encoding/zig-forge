@@ -18,12 +18,8 @@ const dbus_if = @import("dbus_interface.zig");
 const dbus = @import("dbus_bindings.zig");
 const cognitive_states = @import("cognitive_states.zig");
 
-const c = @cImport({
-    @cInclude("bpf/libbpf.h");
-    @cInclude("bpf/bpf.h");
-    @cInclude("linux/bpf.h");
-    @cInclude("sqlite3.h");
-});
+const c = @import("libbpf.zig");
+const sql3 = @import("libsqlite3.zig");
 
 const VERSION = "2.1.0"; // Session-based aggregation
 const MAX_COMM_LEN = 16;
@@ -117,7 +113,7 @@ pub const CognitiveWatcher = struct {
     allocator: std.mem.Allocator,
     running: std.atomic.Value(bool),
     dbus_conn: ?dbus.DBusConnection,
-    db: ?*c.sqlite3,
+    db: ?*sql3.sqlite3,
     events_processed: u64,
     sessions_saved: u64,
     // Track sessions per PID (simple fixed array for up to 8 concurrent Claude processes)
@@ -140,12 +136,12 @@ pub const CognitiveWatcher = struct {
         }
 
         // Initialize SQLite database
-        var db: ?*c.sqlite3 = null;
-        const rc = c.sqlite3_open(DB_PATH, &db);
-        if (rc != c.SQLITE_OK) {
-            std.debug.print("⚠️  Failed to open database: {s}\n", .{c.sqlite3_errmsg(db)});
+        var db: ?*sql3.sqlite3 = null;
+        const rc = sql3.sqlite3_open(DB_PATH, &db);
+        if (rc != sql3.SQLITE_OK) {
+            std.debug.print("⚠️  Failed to open database: {s}\n", .{sql3.sqlite3_errmsg(db)});
             std.debug.print("   Continuing without database persistence\n", .{});
-            if (db != null) _ = c.sqlite3_close(db);
+            if (db != null) _ = sql3.sqlite3_close(db);
             db = null;
         } else {
             std.debug.print("✓ Database opened: {s}\n", .{DB_PATH});
@@ -184,13 +180,13 @@ pub const CognitiveWatcher = struct {
     }
 
     /// Initialize database schema
-    fn initSchema(db: *c.sqlite3) !void {
+    fn initSchema(db: *sql3.sqlite3) !void {
         // Enable WAL mode for better concurrency (allows reads while writing)
         var err_msg: [*c]u8 = null;
-        var rc = c.sqlite3_exec(db, "PRAGMA journal_mode=WAL;", null, null, &err_msg);
-        if (rc != c.SQLITE_OK and err_msg != null) {
+        var rc = sql3.sqlite3_exec(db, "PRAGMA journal_mode=WAL;", null, null, &err_msg);
+        if (rc != sql3.SQLITE_OK and err_msg != null) {
             std.debug.print("WAL mode warning: {s}\n", .{err_msg});
-            c.sqlite3_free(err_msg);
+            sql3.sqlite3_free(err_msg);
             err_msg = null;
         }
 
@@ -212,11 +208,11 @@ pub const CognitiveWatcher = struct {
             \\CREATE INDEX IF NOT EXISTS idx_sessions_time ON cognitive_sessions(start_time);
         ;
 
-        rc = c.sqlite3_exec(db, schema, null, null, &err_msg);
-        if (rc != c.SQLITE_OK) {
+        rc = sql3.sqlite3_exec(db, schema, null, null, &err_msg);
+        if (rc != sql3.SQLITE_OK) {
             if (err_msg != null) {
                 std.debug.print("SQL error: {s}\n", .{err_msg});
-                c.sqlite3_free(err_msg);
+                sql3.sqlite3_free(err_msg);
             }
             return error.SchemaInitFailed;
         }
@@ -241,35 +237,35 @@ pub const CognitiveWatcher = struct {
             \\VALUES (?, ?, ?, ?, ?, ?, ?)
         ;
 
-        var stmt: ?*c.sqlite3_stmt = null;
-        var rc = c.sqlite3_prepare_v2(db, sql, -1, &stmt, null);
-        if (rc != c.SQLITE_OK) {
-            std.debug.print("⚠️  Failed to prepare session insert: {s}\n", .{c.sqlite3_errmsg(db)});
+        var stmt: ?*sql3.sqlite3_stmt = null;
+        var rc = sql3.sqlite3_prepare_v2(db, sql, -1, &stmt, null);
+        if (rc != sql3.SQLITE_OK) {
+            std.debug.print("⚠️  Failed to prepare session insert: {s}\n", .{sql3.sqlite3_errmsg(db)});
             return;
         }
-        defer _ = c.sqlite3_finalize(stmt);
+        defer _ = sql3.sqlite3_finalize(stmt);
 
         const s = stmt.?;
-        _ = c.sqlite3_bind_int(s, 1, @intCast(session.pid));
+        _ = sql3.sqlite3_bind_int(s, 1, @intCast(session.pid));
 
         const state = session.getState();
-        _ = c.sqlite3_bind_text(s, 2, state.ptr, @intCast(state.len), c.SQLITE_TRANSIENT);
+        _ = sql3.sqlite3_bind_text(s, 2, state.ptr, @intCast(state.len), sql3.SQLITE_TRANSIENT);
 
         if (tools_str.len > 0) {
-            _ = c.sqlite3_bind_text(s, 3, tools_str.ptr, @intCast(tools_str.len), c.SQLITE_TRANSIENT);
+            _ = sql3.sqlite3_bind_text(s, 3, tools_str.ptr, @intCast(tools_str.len), sql3.SQLITE_TRANSIENT);
         } else {
-            _ = c.sqlite3_bind_null(s, 3);
+            _ = sql3.sqlite3_bind_null(s, 3);
         }
 
-        _ = c.sqlite3_bind_int(s, 4, @intCast(session.tool_count));
-        _ = c.sqlite3_bind_int64(s, 5, session.start_time);
-        _ = c.sqlite3_bind_int64(s, 6, now);
+        _ = sql3.sqlite3_bind_int(s, 4, @intCast(session.tool_count));
+        _ = sql3.sqlite3_bind_int64(s, 5, session.start_time);
+        _ = sql3.sqlite3_bind_int64(s, 6, now);
 
         const duration = now - session.start_time;
-        _ = c.sqlite3_bind_int64(s, 7, duration);
+        _ = sql3.sqlite3_bind_int64(s, 7, duration);
 
-        rc = c.sqlite3_step(s);
-        if (rc == c.SQLITE_DONE) {
+        rc = sql3.sqlite3_step(s);
+        if (rc == sql3.SQLITE_DONE) {
             self.sessions_saved += 1;
             std.debug.print("💾 SESSION SAVED: PID={d} State=\"{s}\" Tools=[{s}] Duration={d}s\n", .{
                 session.pid,
@@ -278,7 +274,7 @@ pub const CognitiveWatcher = struct {
                 duration,
             });
         } else {
-            std.debug.print("⚠️  Failed to insert session: {s}\n", .{c.sqlite3_errmsg(db)});
+            std.debug.print("⚠️  Failed to insert session: {s}\n", .{sql3.sqlite3_errmsg(db)});
         }
     }
 
@@ -294,7 +290,7 @@ pub const CognitiveWatcher = struct {
             conn.deinit();
         }
         if (self.db) |db| {
-            _ = c.sqlite3_close(db);
+            _ = sql3.sqlite3_close(db);
         }
         std.debug.print("🔮 Cognitive Watcher shutdown complete\n", .{});
         std.debug.print("   Events processed: {d}\n", .{self.events_processed});

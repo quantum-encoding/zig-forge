@@ -99,7 +99,7 @@ pub const PhiTimestamp = struct {
     /// Parse Phi timestamp from string (for log replay/analysis)
     pub fn parse(allocator: std.mem.Allocator, timestamp_str: []const u8) !PhiTimestamp {
         // Split by "::" delimiter
-        var parts = std.mem.split(u8, timestamp_str, "::");
+        var parts = std.mem.splitSequence(u8, timestamp_str, "::");
 
         const utc_str = parts.next() orelse return error.InvalidFormat;
         const agent_id_str = parts.next() orelse return error.InvalidFormat;

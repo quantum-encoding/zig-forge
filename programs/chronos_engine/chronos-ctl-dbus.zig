@@ -43,11 +43,10 @@ const dbus = @import("dbus_bindings.zig");
 
 const VERSION = "2.0.0-dbus";
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.c_allocator;
 
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     if (args.len < 2) {
         printUsage();
@@ -57,7 +56,7 @@ pub fn main() !void {
     const command = args[1];
 
     // Determine bus type from environment or default to SYSTEM
-    const bus_type = if (std.posix.getenv("CHRONOS_USE_SESSION_BUS")) |_|
+    const bus_type = if (std.c.getenv("CHRONOS_USE_SESSION_BUS")) |_|
         dbus.BusType.SESSION
     else
         dbus.BusType.SYSTEM;

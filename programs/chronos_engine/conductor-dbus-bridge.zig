@@ -50,9 +50,7 @@ const std = @import("std");
 const dbus = @import("dbus_interface.zig");
 const conductor_daemon = @import("conductor-daemon.zig");
 
-const c = @cImport({
-    @cInclude("dbus/dbus.h");
-});
+const c = @import("libdbus.zig");
 
 /// D-Bus Bridge for The Conductor's Strategic Intelligence
 pub const ConductorDBusBridge = struct {
@@ -61,7 +59,7 @@ pub const ConductorDBusBridge = struct {
     conductor: *conductor_daemon.ConductorDaemon,
 
     pub fn init(allocator: std.mem.Allocator, conductor: *conductor_daemon.ConductorDaemon) !ConductorDBusBridge {
-        // DBusError is opaque in cimport, use aligned byte buffer
+        // DBusError is opaque in libdbus.zig, use aligned byte buffer
         var dbus_error_buf: [64]u8 align(@alignOf(usize)) = undefined;
         const dbus_error: *c.DBusError = @ptrCast(&dbus_error_buf);
         c.dbus_error_init(dbus_error);

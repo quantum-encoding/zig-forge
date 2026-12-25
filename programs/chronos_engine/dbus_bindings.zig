@@ -43,15 +43,10 @@
 
 const std = @import("std");
 
-// Import D-Bus C library
-// Note: dbus headers are in /usr/include/dbus-1.0/
-// Use -I flag when compiling: zig build-exe -I/usr/include/dbus-1.0 -I/usr/lib/dbus-1.0/include -lc -ldbus-1
-pub const c = @cImport({
-    @cDefine("DBUS_COMPILATION", "1");
-    @cInclude("dbus/dbus.h");
-});
+// The C library itself, bound by hand in libdbus.zig. Link with -lc -ldbus-1.
+pub const c = @import("libdbus.zig");
 
-/// Manual DBusError definition (Zig @cImport treats it as opaque)
+/// DBusError with its fields, which libdbus.zig leaves out
 /// Matches struct in /usr/include/dbus-1.0/dbus/dbus-errors.h
 pub const DBusError = extern struct {
     name: [*c]const u8,

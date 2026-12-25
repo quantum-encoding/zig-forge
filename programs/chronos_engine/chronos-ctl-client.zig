@@ -43,11 +43,10 @@ const ChronosClient = @import("chronos_client.zig").ChronosClient;
 
 const VERSION = "1.0.0-client";
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.c_allocator;
 
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     if (args.len < 2) {
         try printUsage();

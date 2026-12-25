@@ -64,14 +64,17 @@ if [ "$(uname -s 2>/dev/null)" != "Linux" ]; then
 fi
 
 echo "-- checking prerequisites --"
-# zig 0.16+
-if ! command -v zig >/dev/null 2>&1; then
+# The forge's patched Zig 0.17.0 (scripts/patch-zig-0.17.sh) where it is installed, else the zig
+# on PATH. CHRONOS_DAEMON_ZIG=/path/to/zig overrides.
+DAEMON_ZIG="${CHRONOS_DAEMON_ZIG:-$HOME/.local/zig-0.17.0-p2/zig}"
+[ -n "${CHRONOS_DAEMON_ZIG:-}" ] || [ -x "$DAEMON_ZIG" ] || DAEMON_ZIG=zig
+if ! command -v "$DAEMON_ZIG" >/dev/null 2>&1; then
   fail "zig not found (required: Zig 0.16+)" "install Zig 0.16+ from https://ziglang.org/download/"
 else
-  ZV="$(zig version)"; ZMAJ="${ZV%%.*}"; ZREST="${ZV#*.}"; ZMIN="${ZREST%%[!0-9]*}"
+  ZV="$("$DAEMON_ZIG" version)"; ZMAJ="${ZV%%.*}"; ZREST="${ZV#*.}"; ZMIN="${ZREST%%[!0-9]*}"
   if [ "$ZMAJ" -eq 0 ] && [ "${ZMIN:-0}" -lt 16 ]; then
     fail "zig $ZV is too old (engine uses the Zig 0.16 std API)" "install Zig 0.16+ from https://ziglang.org/download/"
-  else note "zig $ZV"; fi
+  else note "zig $ZV ($DAEMON_ZIG)"; fi
 fi
 
 # libdbus-1 dev (the daemon links -ldbus-1).
@@ -107,10 +110,6 @@ fi
 # ---------------------------------------------------------------------------
 # Build the engine. This compiles all engine artifacts (including the daemon).
 # ---------------------------------------------------------------------------
-# The engine targets an older 0.16.0-dev std API (verified ≈dev.2510), not
-# stable 0.16.0. Point CHRONOS_DAEMON_ZIG at a matching Zig to build it; else
-# fall back to whatever `zig` is on PATH (which will fail loudly if stable).
-DAEMON_ZIG="${CHRONOS_DAEMON_ZIG:-zig}"
 
 if [ "$SKIP_BUILD" = 0 ]; then
   echo ""
@@ -119,9 +118,9 @@ if [ "$SKIP_BUILD" = 0 ]; then
     echo "" >&2
     echo "ERROR: '$DAEMON_ZIG build' failed in $ENGINE_SRC. The D-Bus daemon tier could not" >&2
     echo "  be built on this machine. Known causes (see INSTALL.md):" >&2
-    echo "    - wrong Zig: the engine needs ~0.16.0-dev.2510, NOT stable 0.16.0." >&2
+    echo "    - wrong Zig: the engine is built with the forge's 0.17.0 (scripts/patch-zig-0.17.sh)." >&2
     echo "      Retry with CHRONOS_DAEMON_ZIG=/path/to/that/zig install-daemon.sh" >&2
-    echo "    - bleeding-edge glibc/gcc (gcc-16 .sframe CRT; fortify __builtin_va_arg_pack)." >&2
+    echo "    - bleeding-edge glibc/gcc (gcc-16 .sframe CRT)." >&2
     echo "    - a missing dev library listed above." >&2
     echo "  The git-provenance tier (install.sh) needs NONE of this and is unaffected." >&2
     exit 1

@@ -46,33 +46,22 @@
 
 const std = @import("std");
 const protocol = @import("socket_protocol.zig");
-const net = std.net;
-const posix = std.posix;
+const Stream = @import("unix_socket.zig").Stream;
 
 pub const ChronosClient = struct {
     allocator: std.mem.Allocator,
-    stream: ?net.Stream,
+    stream: ?Stream,
     socket_path: []const u8,
 
     /// Connect to Chronos daemon
     pub fn connect(allocator: std.mem.Allocator) !ChronosClient {
         // Try default path first, then fallback
-        const socket_path = blk: {
-            std.fs.cwd().access(protocol.DEFAULT_SOCKET_PATH, .{}) catch {
-                break :blk protocol.FALLBACK_SOCKET_PATH;
-            };
-            break :blk protocol.DEFAULT_SOCKET_PATH;
-        };
+        const socket_path: [:0]const u8 = if (std.c.access(protocol.DEFAULT_SOCKET_PATH, std.c.F_OK) == 0)
+            protocol.DEFAULT_SOCKET_PATH
+        else
+            protocol.FALLBACK_SOCKET_PATH;
 
-        // Create Unix domain socket
-        const sockfd = try posix.socket(posix.AF.UNIX, posix.SOCK.STREAM, 0);
-        errdefer _ = std.c.close(sockfd);
-
-        // Connect to daemon
-        const address = try net.Address.initUnix(socket_path);
-        try posix.connect(sockfd, &address.any, address.getOsSockLen());
-
-        const stream = net.Stream{ .handle = sockfd };
+        const stream = try Stream.connect(socket_path);
 
         return ChronosClient{
             .allocator = allocator,
@@ -93,9 +82,10 @@ pub const ChronosClient = struct {
     fn sendCommand(self: *ChronosClient, command: []const u8) ![]u8 {
         const stream = self.stream orelse return error.NotConnected;
 
-        // Send command
-        try stream.writeAll(command);
-        try stream.writeAll("\n");
+        // One write: the daemon answers the first piece it reads and hangs up.
+        const line = try std.mem.concat(self.allocator, u8, &.{ command, "\n" });
+        defer self.allocator.free(line);
+        try stream.writeAll(line);
 
         // Read response
         var buf: [protocol.MAX_MESSAGE_LEN]u8 = undefined;

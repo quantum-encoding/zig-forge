@@ -38,8 +38,9 @@ assumption, no sudo where it isn't needed.
 ## Prerequisites
 
 **Tier 1 (`install.sh`):**
-- **Zig 0.16+** — builds the hook binary and the daemon-free stamp. Get it from
-  <https://ziglang.org/download/>.
+- **Zig** — builds the hook binary and the daemon-free stamp. The script uses the
+  forge's patched 0.17.0 (`scripts/patch-zig-0.17.sh`) if it is installed, else the
+  `zig` on PATH, which must be 0.16 or later. `ZIG=/path/to/zig` overrides.
 - **git**, **bash**.
 - **python3** — used to edit `~/.claude/settings.json` **structurally and safely**
   (back up → parse → mutate one node → atomic write). Skip it with `--no-wire-hook`
@@ -58,19 +59,11 @@ glibc CRT. macOS builds native. Override with `CHRONOS_ZIG_TARGET` (e.g.
 
 > **Note — the daemon has stricter build requirements than tier 1.** It links
 > `libdbus-1` (a system library), so it **cannot** use the static-musl path —
-> it builds against **glibc**. Two things to know:
->
-> 1. **Zig version.** The engine source targets an **older `0.16.0-dev`** std
->    API (`std.Io`, `std.process.Init`, the `std.process.run(allocator, io, …)`
->    signature) — verified to resolve at **≈`0.16.0-dev.2510`**. Stable
->    `0.16.0` *removed/changed* those, and older dev builds (≤`dev.1859`) don't
->    have `std.process.Init` yet. Build the daemon with a Zig from that dev
->    window (set `CHRONOS_DAEMON_ZIG=/path/to/zig`), not stable.
-> 2. **glibc.** On a very new box the glibc↔Zig `translate-c` path can fail two
->    ways: the gcc-16 `.sframe` CRT relocation (see tier-1 note), and a fortify
->    header using `__builtin_va_arg_pack` (`bits/stdio2.h`) that Zig's C parser
->    doesn't implement. Both are toolchain-version issues, not source bugs;
->    a mainstream glibc/gcc builds cleanly.
+> it builds against **glibc**. It is built and tested with the forge's patched
+> Zig 0.17.0 (`scripts/patch-zig-0.17.sh`), which the script picks up from
+> `~/.local/zig-0.17.0-p2`; set `CHRONOS_DAEMON_ZIG=/path/to/zig` for another.
+> The C libraries are bound by hand, so their headers are not read by the build,
+> only checked for by the script.
 >
 > The daemon is an **optional add-on** — the git-provenance tier that
 > quantum-diary detects (tier 1) needs none of this.

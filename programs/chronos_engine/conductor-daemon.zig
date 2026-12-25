@@ -77,12 +77,13 @@ const UnixAddress = struct {
     }
 };
 
-const c = @cImport({
-    @cInclude("bpf/libbpf.h");
-    @cInclude("bpf/bpf.h");
-    @cInclude("linux/bpf.h");
-    @cInclude("errno.h");
-});
+const c = @import("libbpf.zig");
+
+fn unixSeconds() i64 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.REALTIME, &ts);
+    return ts.sec;
+}
 
 const VERSION = "1.0.0";
 const MAX_FILENAME_LEN = 256;
@@ -110,9 +111,9 @@ pub const OracleEvent = extern struct {
 };
 
 /// Behavioral Correlation - The Conductor's Analytical Framework
-const BehavioralCorrelation = struct {
+pub const BehavioralCorrelation = struct {
     /// Process Execution Chain
-    const ProcessChain = struct {
+    pub const ProcessChain = struct {
         pid: u32,
         parent_pid: u32,
         grandparent_pid: u32,
@@ -125,7 +126,7 @@ const BehavioralCorrelation = struct {
     };
 
     /// Behavioral Pattern
-    const BehavioralPattern = struct {
+    pub const BehavioralPattern = struct {
         pattern_id: []const u8,
         description: []const u8,
         severity: Severity,
@@ -140,7 +141,7 @@ const BehavioralCorrelation = struct {
     };
 
     /// Correlation Rule
-    const CorrelationRule = struct {
+    pub const CorrelationRule = struct {
         rule_id: []const u8,
         event_types: []const EventType,
         time_window: u64, // nanoseconds
@@ -392,15 +393,13 @@ pub const ConductorDaemon = struct {
         std.debug.print("   ---\n", .{});
 
         // Log to Chronos
-        _ = try self.logger.log(
-            "behavioral_alert",
-            "TRIGGERED",
-            try std.fmt.allocPrint(self.allocator, "Rule: {s}, Matches: {d}, PID: {d}", .{
-                rule.rule_id,
-                match_count,
-                trigger_event.pid,
-            })
-        );
+        const details = try std.fmt.allocPrint(self.allocator, "Rule: {s}, Matches: {d}, PID: {d}", .{
+            rule.rule_id,
+            match_count,
+            trigger_event.pid,
+        });
+        defer self.allocator.free(details);
+        self.allocator.free(try self.logger.log("behavioral_alert", "TRIGGERED", details));
     }
 
     /// Consume events from Oracle's ring buffer
@@ -422,8 +421,8 @@ pub const ConductorDaemon = struct {
         };
         defer c.ring_buffer__free(ring_buffer);
 
-        const start_time = std.time.timestamp();
-        while (std.time.timestamp() - start_time < duration_seconds) {
+        const start_time = unixSeconds();
+        while (unixSeconds() - start_time < duration_seconds) {
             const poll_result = c.ring_buffer__poll(ring_buffer, 100); // 100ms timeout
             if (poll_result < 0) {
                 std.debug.print("❌ Ring buffer poll error: {d}\n", .{poll_result});
@@ -534,15 +533,15 @@ pub const ConductorDaemon = struct {
             },
 
             .get_tick => {
-                const tick = self.clock.getTick();
-                const response = try protocol.formatOk(self.allocator, try std.fmt.allocPrint(self.allocator, "{d}", .{tick}));
+                var digits: [20]u8 = undefined;
+                const response = try protocol.formatOk(self.allocator, try std.fmt.bufPrint(&digits, "{d}", .{self.clock.getTick()}));
                 defer self.allocator.free(response);
                 try writeAllFd(fd, response);
             },
 
             .next_tick => {
-                const tick = try self.clock.nextTick();
-                const response = try protocol.formatOk(self.allocator, try std.fmt.allocPrint(self.allocator, "{d}", .{tick}));
+                var digits: [20]u8 = undefined;
+                const response = try protocol.formatOk(self.allocator, try std.fmt.bufPrint(&digits, "{d}", .{try self.clock.nextTick()}));
                 defer self.allocator.free(response);
                 try writeAllFd(fd, response);
             },

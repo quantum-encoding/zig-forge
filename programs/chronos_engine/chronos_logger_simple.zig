@@ -50,22 +50,24 @@ pub const ChronosLogger = struct {
         };
     }
 
-    pub fn deinit(self: *ChronosLogger) void {
+    pub fn deinit(_: *ChronosLogger) void {
         // No cleanup needed for mock
     }
 
     /// Generate a Phi timestamp (UTC::AGENT::TICK)
     pub fn stamp(self: *ChronosLogger) ![]u8 {
+        var ts: std.c.timespec = undefined;
+        _ = std.c.clock_gettime(.REALTIME, &ts);
         const timestamp = try std.fmt.allocPrint(self.allocator, "MOCK_TIMESTAMP::{s}::{d}", .{
             self.agent_id,
-            std.time.milliTimestamp(),
+            @as(i64, ts.sec) * std.time.ms_per_s + @divTrunc(@as(i64, ts.nsec), std.time.ns_per_ms),
         });
         return timestamp;
     }
 
     /// Log an event with automatic Phi timestamp
     /// Returns: Phi timestamp
-    pub fn log(self: *ChronosLogger, action: []const u8, status: []const u8, details: []const u8) ![]u8 {
+    pub fn log(self: *ChronosLogger, action: []const u8, status: []const u8, _: []const u8) ![]u8 {
         const timestamp = try self.stamp();
         errdefer self.allocator.free(timestamp);
 

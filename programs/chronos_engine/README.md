@@ -48,9 +48,35 @@ Every action gets a **Phi Timestamp** with three components:
 ### Build
 
 ```bash
-cd src/chronos-engine
-zig build-exe chronos-ctl.zig
+zig build                  # with the forge's patched Zig 0.17.0 (scripts/patch-zig-0.17.sh)
+zig build extras           # also the earlier daemons and clients, and the macOS programs
+zig build test test-conductor
+zig build check-bindings   # libdbus.zig, libbpf.zig and libsqlite3.zig against the C headers
 ```
+
+The Linux programs link libdbus-1, libbpf and sqlite3. Zig 0.17 has no `@cImport`, so those
+libraries are bound by hand; only `check-bindings` needs their headers.
+
+`tools/compare.py <old binaries> <new binaries>` runs two builds on the same inputs, each in a
+sandbox with its own clock file and D-Bus daemon, and shows every difference. On 25 December 2026
+it found none in 307 runs between this source built with Zig 0.16.0 and with 0.17.0.
+
+### Known faults, kept as they are
+
+The move to Zig 0.17 changed no behaviour. These were there before it:
+
+- The nanoseconds of a timestamp have a plus sign in them (`…:23.+802728810Z`), padded in front of
+  it when they are few (`…:05.00+357809Z`). That is not ISO 8601, and `PhiTimestamp.parse` drops
+  the fraction of a second when it reads one back.
+- `chronos-stamp-cognitive` and `chronos-stamp-cognitive-direct` print the stamp on standard error.
+  `chronos-hook` reads standard output, so with them it writes `[FALLBACK]` commits.
+  `chronos-stamp-macos`, which the installer installs as `chronos-stamp` on Linux too, prints on
+  standard output.
+- `chronos-stamp-cognitive-direct` looks for a BPF map named `latest_state_by_pid`; the kernel keeps
+  15 characters of a name, so it cannot find it. Its walk up the process tree reads the process
+  group where it means the parent.
+- `config/org.jesternet.Chronos.conf` does not allow `GetCognitiveState` or `UpdateCognitiveState`.
+- The test in `cognitive_metrics.zig`, which no build step runs, fails.
 
 ### Usage
 

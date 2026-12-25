@@ -332,6 +332,7 @@ fn eql(a: []const u8, b: []const u8) bool {
 }
 
 fn stateFilePath(buf: *[64]u8, pid: c_int) [:0]const u8 {
+    // zig-lens-ignore: CATCH-UNREACHABLE 21 characters and at most 11 digits always fit in 64
     return std.fmt.bufPrintSentinel(buf, "/tmp/cognitive-state-{d}", .{pid}, 0) catch unreachable;
 }
 

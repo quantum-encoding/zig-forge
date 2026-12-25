@@ -150,20 +150,18 @@ pub const ChronosDaemon = struct {
 
         while (self.running.load(.acquire)) {
             // Scan /proc for claude-code processes
-            const proc_fd = std.posix.openatZ(c.AT.FDCWD, "/proc", .{ .ACCMODE = .RDONLY, .DIRECTORY = true }, 0) catch {
+            const proc_dir = c.opendir("/proc") orelse {
                 var sleep_ts = linux.timespec{ .sec = 1, .nsec = 0 };
                 _ = linux.nanosleep(&sleep_ts, null);
                 continue;
             };
-            var proc_dir = std.fs.Dir{ .fd = proc_fd };
-            defer proc_dir.close();
+            defer _ = c.closedir(proc_dir);
 
-            var iter = proc_dir.iterate();
-            while (iter.next() catch null) |entry| {
+            while (c.readdir(proc_dir)) |entry| {
                 // Check if directory name is a PID (numeric)
-                if (entry.kind != .directory) continue;
+                if (entry.type != c.DT.DIR) continue;
 
-                const pid = std.fmt.parseInt(std.posix.pid_t, entry.name, 10) catch continue;
+                const pid = std.fmt.parseInt(std.posix.pid_t, std.mem.sliceTo(&entry.name, 0), 10) catch continue;
 
                 // Read cmdline to check if it's claude
                 var cmdline_buf: [4096]u8 = undefined;

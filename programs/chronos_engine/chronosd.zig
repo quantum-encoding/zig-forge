@@ -51,8 +51,7 @@ const chronos = @import("chronos.zig");
 const phi = @import("phi_timestamp.zig");
 const dbus = @import("dbus_interface.zig");
 const protocol = @import("socket_protocol.zig");
-const net = std.net;
-const posix = std.posix;
+const Stream = @import("unix_socket.zig").Stream;
 
 const VERSION = "1.0.0";
 
@@ -129,27 +128,16 @@ pub const ChronosDaemon = struct {
         std.debug.print("🕐 Using socket path: {s}\n", .{socket_path});
 
         // Remove old socket if it exists
-        std.fs.cwd().deleteFile(socket_path) catch {};
+        _ = std.c.unlink(socket_path);
 
-        // Create Unix domain socket using lower-level posix APIs
-        const sockfd = try posix.socket(posix.AF.UNIX, posix.SOCK.STREAM, 0);
-        errdefer _ = std.c.close(sockfd);
-
-        std.debug.print("🕐 Socket created, fd={d}\n", .{sockfd});
-
-        const address = try net.Address.initUnix(socket_path);
-        std.debug.print("🕐 Address initialized\n", .{});
-
-        try posix.bind(sockfd, &address.any, address.getOsSockLen());
-        std.debug.print("🕐 Socket bound\n", .{});
-
-        try posix.listen(sockfd, 128); // backlog
-        std.debug.print("🕐 Socket listening\n", .{});
+        const listener = try Stream.listen(socket_path, 128);
+        errdefer listener.close();
+        std.debug.print("🕐 Socket listening, fd={d}\n", .{listener.handle});
 
         // Set socket permissions (0666 - all users can connect)
-        posix.fchmod(sockfd, 0o666) catch |err| {
-            std.debug.print("⚠️  Failed to set socket permissions: {any}\n", .{err});
-        };
+        if (std.c.fchmod(listener.handle, 0o666) != 0) {
+            std.debug.print("⚠️  Failed to set socket permissions\n", .{});
+        }
 
         std.debug.print("🕐 Chronos Daemon v{s} running\n", .{VERSION});
         std.debug.print("   Socket: {s}\n", .{socket_path});
@@ -158,15 +146,10 @@ pub const ChronosDaemon = struct {
 
         // Accept loop
         while (self.running.load(.acquire)) {
-            var client_addr: posix.sockaddr = undefined;
-            var client_addr_len: posix.socklen_t = @sizeOf(posix.sockaddr);
-
-            const client_fd = posix.accept(sockfd, &client_addr, &client_addr_len, 0) catch |err| {
+            const client_stream = listener.accept() catch |err| {
                 std.debug.print("⚠️  Accept error: {any}\n", .{err});
                 continue;
             };
-
-            const client_stream = net.Stream{ .handle = client_fd };
 
             // Handle connection in same thread (simple blocking model)
             self.handleConnection(client_stream) catch |err| {
@@ -176,12 +159,12 @@ pub const ChronosDaemon = struct {
         }
 
         // Cleanup
-        _ = std.c.close(sockfd);
-        std.fs.cwd().deleteFile(socket_path) catch {};
+        listener.close();
+        _ = std.c.unlink(socket_path);
     }
 
     /// Handle a client connection
-    fn handleConnection(self: *ChronosDaemon, stream: net.Stream) !void {
+    fn handleConnection(self: *ChronosDaemon, stream: Stream) !void {
         var buf: [protocol.MAX_MESSAGE_LEN]u8 = undefined;
 
         // Read command (line-delimited)
@@ -271,7 +254,7 @@ pub const ChronosDaemon = struct {
                 self.shutdown();
             },
 
-            .unknown => {
+            .status, .unknown => {
                 const response = try protocol.formatErr(self.allocator, "Unknown command");
                 defer self.allocator.free(response);
                 try stream.writeAll(response);

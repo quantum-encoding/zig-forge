@@ -10,12 +10,7 @@ const std = @import("std");
 const client = @import("chronos_client_dbus.zig");
 const dbus = @import("dbus_bindings.zig");
 
-const c = @cImport({
-    @cInclude("bpf/bpf.h");
-    @cInclude("bpf/libbpf.h");
-    @cInclude("linux/bpf.h");
-    @cInclude("stdio.h");
-});
+const c = @import("libbpf.zig");
 
 /// Absolute path to the installed helper (see cognitive_telemetry_kit
 /// chronos-hook install.sh, which installs it here). Using an absolute path
@@ -69,7 +64,7 @@ fn runGetCognitiveState(
     else
         &.{GET_COGNITIVE_STATE_PATH};
 
-    var result = std.process.run(allocator, io, .{
+    const result = std.process.run(allocator, io, .{
         .argv = argv,
         .environ_map = &env,
         .stdout_limit = .limited(65536),
@@ -232,7 +227,9 @@ fn readLatestStateFromMap(allocator: std.mem.Allocator, map_fd: c_int, target_pi
 }
 
 pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
+    // One stamp and out, so nothing is freed on the way. Not `init.gpa`: a safe build of Zig 0.17
+    // reports what is left on standard error, which is where the stamp goes.
+    const allocator = init.arena.allocator();
     const io = init.io;
     const parent_env = init.environ_map;
 

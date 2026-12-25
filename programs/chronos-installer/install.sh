@@ -100,20 +100,26 @@ echo "   prefix=$PREFIX  settings=$SETTINGS  wire-hook=$WIRE_HOOK"
 echo ""
 echo "-- checking prerequisites --"
 
-# zig — the required version is read from the hook kit's build (it targets the
+# The forge's patched Zig 0.17.0 (scripts/patch-zig-0.17.sh) where it is installed, else the zig
+# on PATH. ZIG=/path/to/zig overrides.
+if [ -z "${ZIG:-}" ]; then
+  ZIG="$HOME/.local/zig-0.17.0-p2/zig"
+  [ -x "$ZIG" ] || ZIG=zig
+fi
+# The required version is read from the hook kit's build (it targets the
 # Zig 0.16 std API; see chronos-hook/README.md "Built with Zig 0.16").
 REQUIRED_ZIG_MAJOR=0
 REQUIRED_ZIG_MINOR=16
-if ! command -v zig >/dev/null 2>&1; then
+if ! command -v "$ZIG" >/dev/null 2>&1; then
   fail "zig not found (required: Zig ${REQUIRED_ZIG_MAJOR}.${REQUIRED_ZIG_MINOR}+)" \
        "install Zig ${REQUIRED_ZIG_MAJOR}.${REQUIRED_ZIG_MINOR}+ from https://ziglang.org/download/ and put it on PATH"
 else
-  ZV="$(zig version)"; ZMAJ="${ZV%%.*}"; ZREST="${ZV#*.}"; ZMIN="${ZREST%%[!0-9]*}"
+  ZV="$("$ZIG" version)"; ZMAJ="${ZV%%.*}"; ZREST="${ZV#*.}"; ZMIN="${ZREST%%[!0-9]*}"
   if [ "$ZMAJ" -eq 0 ] && [ "${ZMIN:-0}" -lt "$REQUIRED_ZIG_MINOR" ]; then
     fail "zig $ZV is too old (chronos-hook uses the Zig ${REQUIRED_ZIG_MAJOR}.${REQUIRED_ZIG_MINOR} std API)" \
          "install Zig ${REQUIRED_ZIG_MAJOR}.${REQUIRED_ZIG_MINOR}+ from https://ziglang.org/download/"
   else
-    note "zig $ZV"
+    note "zig $ZV ($ZIG)"
   fi
 fi
 
@@ -148,11 +154,11 @@ STAGE="$SCRIPT_DIR/.stage"
 if [ "$SKIP_BUILD" = 0 ]; then
   echo ""
   echo "-- building chronos-hook (zig build, target=$ZIG_TARGET) --"
-  ( cd "$HOOK_SRC" && zig build -Doptimize=ReleaseSafe "${BUILD_TARGET[@]}" )
+  ( cd "$HOOK_SRC" && "$ZIG" build -Doptimize=ReleaseSafe "${BUILD_TARGET[@]}" )
 
   echo "-- building chronos-stamp (daemon-free, from chronos-stamp-macos.zig) --"
   mkdir -p "$STAGE"
-  ( cd "$ENGINE_SRC" && zig build-exe chronos-stamp-macos.zig -lc -O ReleaseSafe \
+  ( cd "$ENGINE_SRC" && "$ZIG" build-exe chronos-stamp-macos.zig -lc -O ReleaseSafe \
         "${EXE_TARGET[@]}" -femit-bin="$STAGE/chronos-stamp" )
 fi
 

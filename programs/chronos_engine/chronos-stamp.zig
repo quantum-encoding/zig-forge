@@ -39,11 +39,10 @@ const std = @import("std");
 const client = @import("chronos_client_dbus.zig");
 const dbus = @import("dbus_bindings.zig");
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.c_allocator;
 
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     if (args.len < 2) {
         std.debug.print("Usage: chronos-stamp AGENT-ID [ACTION]\n", .{});
@@ -65,13 +64,14 @@ pub fn main() !void {
     defer allocator.free(timestamp);
 
     // Capture session context (Claude Code project directory or equivalent)
-    const session = std.posix.getenv("CLAUDE_PROJECT_DIR") orelse
-                    std.posix.getenv("PROJECT_ROOT") orelse
-                    "UNKNOWN-SESSION";
+    const session = if (std.c.getenv("CLAUDE_PROJECT_DIR") orelse std.c.getenv("PROJECT_ROOT")) |s|
+        std.mem.span(s)
+    else
+        "UNKNOWN-SESSION";
 
     // Capture present working directory (spatial dimension)
     var pwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const pwd = std.fs.cwd().realpath(".", &pwd_buf) catch "UNKNOWN-PWD";
+    const pwd = if (std.c.getcwd(&pwd_buf, pwd_buf.len) != null) std.mem.sliceTo(&pwd_buf, 0) else "UNKNOWN-PWD";
 
     // Output format: [CHRONOS] timestamp::[SESSION]::[PWD] → action
     // Four-dimensional chronicle: UTC::AGENT::TICK::[SESSION]::[PWD]
