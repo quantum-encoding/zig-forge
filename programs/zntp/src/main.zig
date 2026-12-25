@@ -7,6 +7,9 @@ const time = zntp.time;
 const config = zntp.config;
 const keeper = zntp.keeper;
 const Io = std.Io;
+const tls = @import("zig_tls");
+const ke = @import("ke.zig");
+const nts = zntp.nts;
 const IpAddress = Io.net.IpAddress;
 
 const usage =
@@ -81,8 +84,12 @@ pub fn main(init: std.process.Init) !void {
         cfg.server_count = chosen.server_count;
         cfg.min_agree = null;
     }
-    // Never fall back to unauthenticated answers where authentication was asked for.
-    for (cfg.list()) |s| if (s.nts) refuse("server {s}: NTS is not available in this build", .{s.host});
+    // Read while still root: the file may not be readable afterwards.
+    var roots: tls.trust.Bundle = .empty;
+    for (cfg.list()) |s| if (s.nts) {
+        loadRoots(init.io, arena, &roots, cfg.trusted_certs);
+        break;
+    };
 
     var start_ppb: i64 = 0;
     var ask: ?os.Pipes = null;
@@ -110,8 +117,23 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    var loop = Loop.init(cfg, init.io, ask, can_slew, start_ppb);
+    var loop = Loop.init(cfg, init.gpa, init.io, &roots, ask, can_slew, start_ppb);
     std.process.exit(loop.run(what, limit));
+}
+
+/// Unix seconds to judge certificates by. A clock from before this program was made is wrong for
+/// certain, so the floor is the better guess.
+fn certificateTime() i64 {
+    return @max(@divFloor(os.wall(), time.ns_per_s), time.default_floor);
+}
+
+fn loadRoots(io: Io, arena: std.mem.Allocator, roots: *tls.trust.Bundle, path: ?[]const u8) void {
+    const now = certificateTime();
+    if (path) |p| {
+        const pem = Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(tls.credentials.max_bundle_len)) catch |e| refuse("cannot read {s}: {t}", .{ p, e });
+        tls.trust.addRootsFromPem(arena, roots, pem, now) catch |e| refuse("{s}: {t}", .{ p, e });
+    } else roots.rescan(arena, io, .{ .nanoseconds = @as(i96, now) * time.ns_per_s }) catch |e| refuse("cannot read the system's certificates: {t}", .{e});
+    if (roots.map.count() == 0) refuse("no certificates to check NTS servers against", .{});
 }
 
 /// The privileged process: serve until the network process ends.
@@ -132,14 +154,32 @@ const Peer = struct {
     lookup_at: i64 = 0,
     lookup_wait: i64 = 5 * time.ns_per_s,
     requests_at_lookup: u64 = 0,
+    /// Keys and cookies of an NTS server; without them it is not asked.
+    session: ?nts.Session = null,
+    /// Key establishments that failed in a row.
+    failures: u32 = 0,
+
+    fn dropSession(p: *Peer) void {
+        if (p.session) |*s| {
+            std.crypto.secureZero(u8, &s.c2s);
+            std.crypto.secureZero(u8, &s.s2c);
+        }
+        p.session = null;
+    }
 };
+
+/// For connecting, the TLS handshake and the answer. Longer than a slow path needs, short enough
+/// that a dead server does not hold up the others for long.
+const establish_timeout = 5 * time.ns_per_s;
 
 const Loop = struct {
     client: zntp.Client,
     discipline: zntp.Discipline,
     peers: [zntp.client.max_sources]Peer = undefined,
     count: usize,
+    gpa: std.mem.Allocator,
     io: Io,
+    roots: *const tls.trust.Bundle,
     ask: ?os.Pipes,
     can_slew: bool,
     synchronized: bool = false,
@@ -147,7 +187,7 @@ const Loop = struct {
     applied_ppb: i64,
     saved_at: i64,
 
-    fn init(cfg: config.Config, io: Io, ask: ?os.Pipes, can_slew: bool, start_ppb: i64) Loop {
+    fn init(cfg: config.Config, gpa: std.mem.Allocator, io: Io, roots: *const tls.trust.Bundle, ask: ?os.Pipes, can_slew: bool, start_ppb: i64) Loop {
         const list = cfg.list();
         var l: Loop = .{
             .client = zntp.Client.init(.{
@@ -163,7 +203,9 @@ const Loop = struct {
                 .step_only = !can_slew,
             }),
             .count = list.len,
+            .gpa = gpa,
             .io = io,
+            .roots = roots,
             .ask = ask,
             .can_slew = can_slew,
             .applied_ppb = 0,
@@ -171,7 +213,7 @@ const Loop = struct {
         };
         l.client.frequency = @as(f64, @floatFromInt(start_ppb)) / 1e9;
         for (list, 0..) |s, i| {
-            _ = l.client.add(zntp.client.never, false) catch refuse("too many servers", .{});
+            _ = l.client.add(zntp.client.never, s.nts) catch refuse("too many servers", .{});
             l.peers[i] = .{ .server = s };
         }
         return l;
@@ -235,11 +277,17 @@ const Loop = struct {
                 l.hangUp(i);
                 continue;
             };
-            const outcome = l.client.receive(i, datagram, arrived, false);
+            const verified = if (l.peers[i].session) |*s| s.verify(datagram) != .bad else false;
+            const outcome = l.client.receive(i, datagram, arrived, verified);
             if (l.client.sources[i].nonce == null) l.hangUp(i);
             switch (outcome) {
-                .sample => l.correct(),
+                .sample => {
+                    l.peers[i].failures = 0;
+                    l.correct();
+                },
                 .kiss_denied => say("{s} refuses to serve us; not asking again", .{l.peers[i].server.host}),
+                // The server no longer knows our keys (RFC 8915 section 5.7).
+                .kiss_nts_nak => l.renew(i),
                 .kiss_rate => say("{s} asks for fewer requests", .{l.peers[i].server.host}),
                 else => {},
             }
@@ -257,11 +305,54 @@ const Loop = struct {
         l.hangUp(r.source);
         const fd = os.connectUdp(p.address orelse return) catch return;
         p.fd = fd;
+        var buf: [zntp.packet.max_datagram]u8 = undefined;
+        const datagram: []const u8 = if (!p.server.nts) &r.header else protected: {
+            // Out of cookies: every answer since the last eight requests was lost.
+            const s = if (p.session) |*s| s else return l.renew(r.source);
+            break :protected s.protect(&r.header, os.random, &buf) catch return l.renew(r.source);
+        };
         l.client.sent(r.source, os.raw());
-        if (!os.send(fd, &r.header)) l.hangUp(r.source);
+        if (!os.send(fd, datagram)) l.hangUp(r.source);
         // Eight polls in vain: the name may have a new address.
         const s = &l.client.sources[r.source];
         if (s.reach == 0 and s.requests >= p.requests_at_lookup + 8) p.lookup_at = os.raw();
+    }
+
+    /// Forget an NTS server's keys and establish new ones, but not at once every time.
+    fn renew(l: *Loop, i: usize) void {
+        const p = &l.peers[i];
+        l.hangUp(i);
+        p.dropSession();
+        p.failures +|= 1;
+        p.lookup_at = os.raw() +| if (p.failures == 1) 0 else @as(i64, nts.retryDelay(p.failures - 1)) * time.ns_per_s;
+    }
+
+    /// Where to ask an NTS server for the time, with fresh keys for it in `p.session`.
+    fn establish(l: *Loop, p: *Peer) ?IpAddress {
+        const at = resolve(l.io, p.server.host, p.server.nts_port) orelse {
+            if (p.failures == 0) say("{s}: no address", .{p.server.host});
+            return null;
+        };
+        var made = attempt(l, p, at) catch |e| {
+            if (p.failures == 0) say("{s}: no NTS keys: {t}", .{ p.server.host, e });
+            return null;
+        };
+        defer made.wipe();
+        const port = made.port orelse p.server.port;
+        const address = if (made.host()) |h| resolve(l.io, h, port) orelse return null else moved: {
+            var same = at;
+            same.setPort(port);
+            break :moved same;
+        };
+        p.dropSession();
+        p.session = made.session;
+        return address;
+    }
+
+    fn attempt(l: *Loop, p: *const Peer, at: IpAddress) !ke.Established {
+        var stream = try os.Stream.connect(at, os.raw() +| establish_timeout);
+        defer stream.close();
+        return ke.establish(l.gpa, &stream, .{ .host = p.server.host, .roots = l.roots, .now = certificateTime() });
     }
 
     /// Resolve names that are due, but not while an answer is on its way: a slow lookup would
@@ -274,20 +365,26 @@ const Loop = struct {
                 p.lookup_at = zntp.client.never;
                 continue;
             }
-            const found = resolve(l.io, p.server);
+            const found = if (p.server.nts) l.establish(p) else resolve(l.io, p.server.host, p.server.port);
             if (found) |a| if (l.taken(a, i)) {
                 say("{s} is the same machine as another server; not used", .{p.server.host});
                 p.lookup_at = os.raw() +| 3600 * time.ns_per_s;
                 continue;
             };
             if (found == null) {
+                p.failures +|= 1;
+                if (p.server.nts) { // RFC 8915 section 4.2
+                    p.lookup_at = os.raw() +| @as(i64, nts.retryDelay(p.failures)) * time.ns_per_s;
+                    continue;
+                }
                 p.lookup_at = os.raw() +| p.lookup_wait;
                 p.lookup_wait = @min(p.lookup_wait * 2, 1024 * time.ns_per_s);
                 continue;
             }
             p.lookup_at = zntp.client.never;
             p.lookup_wait = 5 * time.ns_per_s;
-            if (p.address == null or !std.meta.eql(p.address, found)) {
+            // With new keys a request in flight can no longer be answered.
+            if (p.server.nts or p.address == null or !std.meta.eql(p.address, found)) {
                 p.address = found;
                 l.client.restart(i, os.raw());
             }
@@ -309,8 +406,8 @@ const Loop = struct {
         const agree = @popCount(e.truechimers);
         if (l.ask == null) {
             if (l.synchronized) return;
-            say("the clock is {s} by {d:.6} s, error at most {d:.6} s, {d} of {d} servers agree", .{
-                if (offset < 0) "fast" else "slow", @abs(time.toSeconds(offset)), e.distance, agree, l.count,
+            say("the clock is {s} by {d:.6} s, error at most {d:.6} s, {d} of {d} servers agree, {d} authenticated", .{
+                if (offset < 0) "fast" else "slow", @abs(time.toSeconds(offset)), e.distance, agree, l.count, l.authenticated(e.truechimers),
             });
             l.synchronized = true;
             return;
@@ -346,6 +443,12 @@ const Loop = struct {
         l.client.setPoll(l.discipline.poll);
     }
 
+    fn authenticated(l: *const Loop, truechimers: u16) usize {
+        var n: usize = 0;
+        for (l.peers[0..l.count], 0..) |p, i| n += @intFromBool(p.server.nts and truechimers >> @intCast(i) & 1 != 0);
+        return n;
+    }
+
     fn ppb(l: *const Loop) i64 {
         return @intFromFloat(@round(std.math.clamp(l.client.frequency, -zntp.frequency.max, zntp.frequency.max) * 1e9));
     }
@@ -366,13 +469,13 @@ const Loop = struct {
     }
 };
 
-fn resolve(io: Io, server: config.Server) ?IpAddress {
-    if (IpAddress.parse(server.host, server.port)) |a| return a else |_| {}
-    const name = Io.net.HostName.init(server.host) catch return null;
+fn resolve(io: Io, host: []const u8, port: u16) ?IpAddress {
+    if (IpAddress.parse(host, port)) |a| return a else |_| {}
+    const name = Io.net.HostName.init(host) catch return null;
     for ([_]IpAddress.Family{ .ip4, .ip6 }) |family| {
         var storage: [16]Io.net.HostName.LookupResult = undefined;
         var queue: Io.Queue(Io.net.HostName.LookupResult) = .init(&storage);
-        name.lookup(io, &queue, .{ .port = server.port, .family = family }) catch continue;
+        name.lookup(io, &queue, .{ .port = port, .family = family }) catch continue;
         while (queue.getOneUncancelable(io)) |r| switch (r) {
             .address => |a| return a,
             .canonical_name => {},

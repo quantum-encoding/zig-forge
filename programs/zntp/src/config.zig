@@ -4,7 +4,14 @@ const std = @import("std");
 const client = @import("client.zig");
 const time = @import("time.zig");
 
-pub const Server = struct { host: []const u8, port: u16 = 123, nts: bool = false };
+pub const Server = struct {
+    host: []const u8,
+    port: u16 = 123,
+    /// Authenticated (RFC 8915), or not used at all.
+    nts: bool = false,
+    /// Where NTS keys are established, over TCP.
+    nts_port: u16 = 4460,
+};
 
 /// Public servers of five operators, none of which smears leap seconds against the others by
 /// more than the selection tolerates outside a leap day.
@@ -25,6 +32,8 @@ pub const Config = struct {
     /// Largest change after boot, seconds.
     sanity_bound: u32 = 1000,
     drift_file: ?[]const u8 = "/var/lib/zntp.drift",
+    /// PEM file with the certificates NTS servers must chain to; null for the system's.
+    trusted_certs: ?[]const u8 = null,
     /// User and group of the process that talks to the network.
     user_id: u32 = 65534,
 
@@ -56,14 +65,19 @@ pub fn parse(text: []const u8, problem: *Problem) Error!Config {
         const value = words.next() orelse return fail(problem, "a value is missing");
         if (std.mem.eql(u8, key, "server")) {
             var s: Server = .{ .host = value };
+            var nts_port_given = false;
             if (!validHost(value)) return fail(problem, "not a host name or address");
             while (words.next()) |option| {
                 if (std.mem.eql(u8, option, "nts")) {
                     s.nts = true;
                 } else if (std.mem.eql(u8, option, "port")) {
                     s.port = try number_(u16, words.next() orelse "", 1, 65535, problem);
+                } else if (std.mem.eql(u8, option, "ntsport")) {
+                    s.nts_port = try number_(u16, words.next() orelse "", 1, 65535, problem);
+                    nts_port_given = true;
                 } else return fail(problem, "unknown server option");
             }
+            if (nts_port_given and !s.nts) return fail(problem, "ntsport without nts");
             c.addServer(s) catch return fail(problem, "too many servers");
             continue;
         }
@@ -82,6 +96,9 @@ pub fn parse(text: []const u8, problem: *Problem) Error!Config {
                 if (value[0] != '/' or value.len > 200) return fail(problem, "not an absolute path");
                 c.drift_file = value;
             }
+        } else if (std.mem.eql(u8, key, "trustedcerts")) {
+            if (value[0] != '/') return fail(problem, "not an absolute path");
+            c.trusted_certs = value;
         } else if (std.mem.eql(u8, key, "userid")) {
             c.user_id = try number_(u32, value, 1, 65535, problem);
         } else return fail(problem, "unknown setting");

@@ -1,9 +1,9 @@
 //! Network Time Security (RFC 8915): the key establishment messages and the protection of NTP
 //! packets, for AEAD_AES_SIV_CMAC_256.
 //!
-//! The TLS 1.3 connection is the caller's. It must offer and require the ALPN protocol `alpn`,
-//! verify the server's certificate, and export keys (RFC 8446 §7.5) with `exporter_label` and
-//! `exporterContext`. std.crypto.tls.Client has neither ALPN nor an exporter; see README.md.
+//! The TLS 1.3 connection is the caller's (the program's is `ke.zig`). It must offer and require
+//! the ALPN protocol `alpn`, verify the server's certificate, and export keys (RFC 8446 §7.5)
+//! with `exporter_label` and `exporterContext`.
 
 const std = @import("std");
 const packet = @import("packet.zig");
@@ -74,7 +74,8 @@ pub const Response = struct {
     /// Host to ask for the time; null means the one that established the keys. Points into the
     /// message.
     server: ?[]const u8 = null,
-    port: u16 = 123,
+    /// Null: the usual one.
+    port: ?u16 = null,
 };
 
 pub const ResponseError = error{
@@ -131,8 +132,9 @@ pub fn parseResponse(bytes: []const u8) ResponseError!Response {
             .port => {
                 if (port_seen or len != 2) return error.Malformed;
                 port_seen = true;
-                r.port = std.mem.readInt(u16, body[0..2], .big);
-                if (r.port == 0) return error.Malformed;
+                const port = std.mem.readInt(u16, body[0..2], .big);
+                if (port == 0) return error.Malformed;
+                r.port = port;
             },
             _ => if (critical) return error.UnknownCritical,
         }

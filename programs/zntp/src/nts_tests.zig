@@ -91,7 +91,7 @@ test "key establishment with chronyd" {
     const r = try nts.parseResponse(answer);
     try testing.expectEqual(@as(usize, 8), r.cookie_count);
     for (r.cookies[0..8]) |c| try testing.expectEqual(@as(u16, 96), c.len);
-    try testing.expectEqual(@as(u16, 21411), r.port); // "port" in chronyd's configuration
+    try testing.expectEqual(@as(?u16, 21411), r.port); // "port" in chronyd's configuration
     try testing.expectEqual(@as(?[]const u8, null), r.server);
     for (0..answer.len) |n| try testing.expectError(error.Incomplete, nts.parseResponse(answer[0..n]));
 
@@ -111,7 +111,7 @@ test "key establishment answers that must be refused" {
     _ = try nts.parseResponse(next_ntp ++ aead_siv ++ "\x40\x00\x00\x01x" ++ cookie_12 ++ end);
     const named = try nts.parseResponse(next_ntp ++ aead_siv ++ "\x00\x06\x00\x09a.example" ++ "\x00\x07\x00\x02\x10\x00" ++ cookie_12 ++ end);
     try testing.expectEqualStrings("a.example", named.server.?);
-    try testing.expectEqual(@as(u16, 4096), named.port);
+    try testing.expectEqual(@as(?u16, 4096), named.port);
 
     const Case = struct { want: nts.ResponseError, bytes: []const u8 };
     const cases = [_]Case{

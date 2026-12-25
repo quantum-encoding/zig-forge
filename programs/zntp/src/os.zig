@@ -117,6 +117,80 @@ pub fn send(fd: Fd, bytes: []const u8) bool {
     return posix.errno(n) == .SUCCESS and n == bytes.len;
 }
 
+/// A TCP connection as `zig_tls` wants its transport, all of it within one deadline.
+pub const Stream = struct {
+    fd: Fd,
+    /// On the raw clock.
+    deadline: i64,
+
+    pub const Error = error{ TimedOut, ConnectionFailed };
+
+    pub fn connect(peer: IpAddress, deadline: i64) Error!Stream {
+        const family: u32 = if (peer == .ip4) posix.AF.INET else posix.AF.INET6;
+        const made = system.socket(family, posix.SOCK.STREAM, 0);
+        if (posix.errno(made) != .SUCCESS) return error.ConnectionFailed;
+        const s: Stream = .{ .fd = @intCast(made), .deadline = deadline };
+        errdefer s.close();
+        const flags = system.fcntl(s.fd, posix.F.GETFL, @as(usize, 0));
+        if (posix.errno(flags) != .SUCCESS) return error.ConnectionFailed;
+        const nonblock: u32 = @bitCast(posix.O{ .NONBLOCK = true });
+        if (posix.errno(system.fcntl(s.fd, posix.F.SETFL, @as(usize, @intCast(flags)) | nonblock)) != .SUCCESS) return error.ConnectionFailed;
+        const a, const len = Address.from(peer);
+        switch (posix.errno(system.connect(s.fd, &a.any, len))) {
+            .SUCCESS => return s,
+            .INPROGRESS, .INTR => {},
+            else => return error.ConnectionFailed,
+        }
+        try s.ready(posix.POLL.OUT);
+        // Connected if it has a peer; otherwise the attempt failed.
+        var whom: Address = undefined;
+        var whom_len: posix.socklen_t = @sizeOf(Address);
+        if (posix.errno(system.getpeername(s.fd, &whom.any, &whom_len)) != .SUCCESS) return error.ConnectionFailed;
+        return s;
+    }
+
+    fn ready(s: Stream, events: i16) Error!void {
+        while (true) {
+            const left = s.deadline -| raw();
+            if (left <= 0) return error.TimedOut;
+            var fds = [1]posix.pollfd{.{ .fd = s.fd, .events = events, .revents = 0 }};
+            wait(&fds, @intCast(@min(@divFloor(left + 999_999, 1_000_000), 60_000)));
+            if (fds[0].revents != 0) return;
+        }
+    }
+
+    pub fn recv(s: *Stream, buf: []u8) Error!usize {
+        while (true) {
+            try s.ready(posix.POLL.IN);
+            const n = system.recvfrom(s.fd, buf.ptr, buf.len, 0, null, null);
+            switch (posix.errno(n)) {
+                .SUCCESS => return @intCast(n),
+                .INTR, .AGAIN => {},
+                else => return error.ConnectionFailed,
+            }
+        }
+    }
+
+    pub fn sendAll(s: *Stream, bytes: []const u8) Error!void {
+        // Not to be killed by SIGPIPE; macOS has a socket option for that instead.
+        const flags = if (@hasDecl(posix.MSG, "NOSIGNAL")) posix.MSG.NOSIGNAL else 0;
+        var rest = bytes;
+        while (rest.len != 0) {
+            try s.ready(posix.POLL.OUT);
+            const n = system.sendto(s.fd, rest.ptr, rest.len, flags, null, 0);
+            switch (posix.errno(n)) {
+                .SUCCESS => rest = rest[@intCast(n)..],
+                .INTR, .AGAIN => {},
+                else => return error.ConnectionFailed,
+            }
+        }
+    }
+
+    pub fn close(s: Stream) void {
+        _ = system.close(s.fd);
+    }
+};
+
 /// Null when nothing was there or the peer's host refused the packet.
 pub fn receive(fd: Fd, buf: []u8) ?[]u8 {
     const n = system.recvfrom(fd, buf.ptr, buf.len, posix.MSG.DONTWAIT, null, null);

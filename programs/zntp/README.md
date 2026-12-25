@@ -49,33 +49,52 @@ whenever it is more than 128 ms wrong.
   majority still agree within bounds that allow for it, and the clock is wrong by ten times those
   bounds, it is stepped roughly at once and corrected again when a good estimate comes.
 - **Discipline** (`discipline.zig`, `frequency.zig`): when to step, slew or refuse, and a per-server estimate of the oscillator's error.
-- **NTS** (`nts.zig`): a library only, see below. Key establishment request and response,
-  exporter inputs, retry intervals; packets with unique identifier, cookies (never sent twice),
-  placeholders and AEAD_AES_SIV_CMAC_256 from `std.crypto`. Cookies are not kept on disk.
+- **NTS** (`nts.zig`): key establishment request and response, exporter inputs, retry intervals;
+  packets with unique identifier, cookies (never sent twice), placeholders and
+  AEAD_AES_SIV_CMAC_256 from `std.crypto`. Cookies are not kept on disk.
 
-- **NTS** (`nts.zig`): a library only, see below. Key establishment request and response,
-  exporter inputs, retry intervals; packets with unique identifier, cookies (never sent twice),
-  placeholders and AEAD_AES_SIV_CMAC_256 from `std.crypto`. Cookies are not kept on disk.
+## Authenticated time
+
+A server marked `nts` in the configuration (RFC 8915) is asked with Network Time Security or not
+at all. The program gets its keys over TLS 1.3 from `../zig_tls` (`src/ke.zig`): the server's
+certificate must chain to the system's roots, or to those in `trustedcerts`, and be for the
+configured name. When the server says it no longer knows the keys, or eight requests go
+unanswered, new ones are established.
+
+```
+server time.cloudflare.com nts
+server nts.example.net nts ntsport 4460
+```
+
+- Certificates are checked against the clock being corrected. Before the build date it is
+  certainly wrong and that date is used instead; a machine that boots further off than its
+  servers' certificates reach gets no time from them until other servers have set the clock.
+  There is no option to skip the check.
+- Key establishment takes up to 5 s per server and nothing else happens meanwhile, except that no
+  answer is outstanding then.
+- The certificates are read once, at start.
 
 ## Not supported
 
 - Server, symmetric, broadcast and manycast modes; NTPv3 and older; interleaved mode (RFC 9769).
 - Symmetric-key MACs and Autokey. Without NTS, an attacker on the path can forge answers.
 - Leap seconds are parsed but not announced to the system.
-- NTS (RFC 8915) end to end. `src/nts.zig` has the key establishment messages and the packet
-  protection, but the keys come from a TLS 1.3 connection with ALPN and a key exporter, and
-  neither `std.crypto.tls.Client` (0.17.0) nor anything in this repository has those. Until
-  then a server marked `nts` in the configuration is an error, never asked without NTS.
+- NTS server mode, other AEADs, and keeping cookies between runs.
 - Setting the clock on macOS. Kernel receive timestamps. Noticing a suspend: restart zntp.
 
 ## Tests
 
-`zig build test` (53 tests, all passing on 25 December 2026) runs the vectors, the simulated networks (lying, silent, lossy and rate-limiting
+`zig build test` (56 tests, all passing on 25 December 2026) runs the vectors, key establishment against `zig_tls`'s server in the same process, the simulated networks (lying, silent, lossy and rate-limiting
 servers, wrong and drifting clocks, the 2036 wrap), hostile input and the freestanding compile.
 `zig build test --fuzz` fuzzes the answer path. Sources of the expected values are in
 `ANCHORS.md`, the mutation tests in `MUTATIONS.md`.
 
 Last fuzz run: 100,000 inputs, no crash, before the rough correction was added (it reads no input).
+
+`tools/chrony_nts_query.py` runs `zntp query` against a live chronyd 4.9 with NTS on loopback: 6 of
+6 on 25 December 2026. chronyd's own copy of the session keys, opened from a cookie with the key
+it dumps, equals what zntp exported; the time is authenticated; an untrusted certificate, a wrong
+name or no key establishment gives no time; and new keys follow when the server loses the old ones.
 
 `tools/linux_vm.sh` with `tools/farm.py` runs the program as root on a real Linux kernel in a
 throwaway VM whose clock starts in 2020, against three chronyd servers and one that is an hour

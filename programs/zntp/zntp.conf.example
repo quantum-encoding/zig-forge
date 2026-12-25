@@ -4,6 +4,14 @@
 #server time.cloudflare.com
 #server 192.0.2.1 port 123
 
+# Authenticated (Network Time Security, RFC 8915): never asked without it. The certificate is
+# checked against the clock, so a machine that starts without the time needs other servers too.
+#server time.cloudflare.com nts
+#server nts.example.net nts ntsport 4460
+
+# Certificates NTS servers must chain to, instead of the system's.
+#trustedcerts /etc/zntp-roots.pem
+
 # Poll interval, log2 seconds: 6 is 64 s, 10 is 1024 s. At least 4.
 minpoll 6
 maxpoll 10
