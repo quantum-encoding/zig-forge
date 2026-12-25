@@ -1,0 +1,442 @@
+# One block per mutation: "@ id | file | what it breaks", then the exact source lines to find
+# (each after "-") and what replaces them (each after "+").
+
+# ---- addresses ----
+@ parse-trailing-colon | src/address.zig | a single trailing ':' is accepted
+-            if (i == text.len) return error.InvalidAddress; // a single trailing ':'
++            if (i == text.len) break;
+@ parse-two-gaps | src/address.zig | "::" may appear twice
+-                if (gap != null) return error.InvalidAddress;
++
+@ parse-full-gap | src/address.zig | "::" may stand for no group at all
+-            if (n > 7) return error.InvalidAddress;
++
+@ parse-v4-zero | src/address.zig | leading zeros in an embedded IPv4 address are accepted
+-        if (i - start > 1 and text[start] == '0') return error.InvalidAddress;
++
+@ format-single-zero | src/address.zig | one zero group is shortened to "::"
+-        var best_len: usize = 1; // a single zero group is not shortened (section 4.2.2)
++        var best_len: usize = 0;
+@ format-last-run | src/address.zig | the last of equal zero runs is shortened, not the first
+-            if (run_len > best_len) {
++            if (run_len >= best_len and run_len > 1) {
+@ format-mapped | src/address.zig | IPv4-mapped addresses lose the dotted form
+-        if (a.isV4Mapped()) return w.print("::ffff:{d}.{d}.{d}.{d}", .{
++        if (a.isV4Mapped() and a.bytes[15] == 77) return w.print("::ffff:{d}.{d}.{d}.{d}", .{
+@ link-local-mask | src/address.zig | link-local is fe80::/16, not /10
+-        return a.bytes[0] == 0xfe and a.bytes[1] & 0xc0 == 0x80;
++        return a.bytes[0] == 0xfe and a.bytes[1] == 0x80;
+@ prefix-bit | src/address.zig | containment is one bit too generous
+-        return p.addr.commonPrefixLen(a) >= p.len;
++        return p.addr.commonPrefixLen(a) + 1 >= p.len;
+@ eui64-ulbit | src/address.zig | the universal/local bit is not inverted
+-    return .{ mac[0] ^ 0x02, mac[1], mac[2], 0xff, 0xfe, mac[3], mac[4], mac[5] };
++    return .{ mac[0], mac[1], mac[2], 0xff, 0xfe, mac[3], mac[4], mac[5] };
+@ reserved-iid | src/address.zig | the reserved anycast identifiers are allowed
+-        (v >= 0xfdff_ffff_ffff_ff80 and v <= 0xfdff_ffff_ffff_ffff);
++        (v == 0xfdff_ffff_ffff_ffff);
+
+# ---- checksums ----
+@ checksum-odd | src/checksum.zig | an odd slice does not carry into the next
+-            c.odd = true;
++            c.odd = false;
+@ checksum-carry | src/checksum.zig | the end-around carry is folded once
+-        while (s >> 16 != 0) s = (s & 0xffff) + (s >> 16);
++        s = ((s & 0xffff) + (s >> 16)) & 0xffff;
+@ checksum-protocol | src/checksum.zig | the pseudo-header leaves out the Next Header
+-        c.sum += next_header;
++        c.sum += next_header & 0;
+
+# ---- headers ----
+@ header-version | src/packet.zig | the version is not checked
+-        if (first >> 28 != 6) return error.NotIpv6;
++
+@ header-padding | src/packet.zig | link-layer padding is taken as payload
+-            .bytes = data[0..total],
++            .bytes = data,
+@ hbh-anywhere | src/packet.zig | Hop-by-Hop Options are accepted after another header
+-        if (next == proto.hop_by_hop and at != header_len) {
++        if (next == proto.hop_by_hop and at != header_len and b.len == 0) {
+@ routing-segments | src/packet.zig | a Routing header with segments left is skipped
+-            proto.routing => if (b[at + 3] != 0) {
++            proto.routing => if (b[at + 3] == 77) {
+@ routing-pointer | src/packet.zig | the problem points at the header, not the Routing Type
+-                return .{ .problem = .{ .code = .erroneous_field, .pointer = @intCast(at + 2) } };
++                return .{ .problem = .{ .code = .erroneous_field, .pointer = @intCast(at) } };
+@ option-discard | src/packet.zig | action 01 skips the option
+-            1 => return .{ .stop = .{ .discard = .option } },
++            1 => {},
+@ option-multicast | src/packet.zig | action 11 also answers multicast
+-                .even_multicast = kind >> 6 == 2,
++                .even_multicast = true,
+@ limit-headers | src/packet.zig | no limit on the number of headers
+-        if (headers > limits.max_headers) return .{ .discard = .limit };
++
+@ limit-bytes | src/packet.zig | no limit on header octets
+-        if (at + len - header_len > limits.max_header_bytes) return .{ .discard = .limit };
++
+@ limit-options | src/packet.zig | one option more than the limit is read
+-        if (count > limits.max_options) return .{ .stop = .{ .discard = .limit } };
++        if (count > limits.max_options + 1) return .{ .stop = .{ .discard = .limit } };
+@ padn-contents | src/packet.zig | PadN may carry data
+-            if (padding > 7 or !std.mem.allEqual(u8, data, 0)) return .{ .stop = .{ .discard = .limit } };
++            if (padding > 7) return .{ .stop = .{ .discard = .limit } };
+@ header-truncated | src/packet.zig | a header may run past the packet
+-        if (len > b.len - at) return .{ .discard = .truncated };
++
+@ nested-fragment | src/packet.zig | a Fragment header inside a reassembled packet is followed
+-            if (fragmented) return .{ .discard = .nested_fragment };
++
+
+# ---- reassembly ----
+@ overlap | src/reassembly.zig | overlapping fragments are taken
+-                if (start < have.end and have.start < end) return voidSlot(s, .overlap);
++
+@ overlap-voids | src/reassembly.zig | an overlap drops only the one fragment
+-            s.state = .void_until_timeout;
++            s.state = .collecting;
+@ duplicate-content | src/reassembly.zig | a duplicate's octets are not compared
+-                    if (same_end and std.mem.eql(u8, kept, data)) return .pending;
++                    if (same_end or kept.len == 0) return .pending;
+@ duplicate-end | src/reassembly.zig | a duplicate may change whether it is the last
+-                    if (same_end and std.mem.eql(u8, kept, data)) return .pending;
++                    if ((same_end or true) and std.mem.eql(u8, kept, data)) return .pending;
+@ past-end | src/reassembly.zig | fragments beyond the last one are taken
+-            if (s.total) |total| if (!f.header.more or end > total) return voidSlot(s, .inconsistent);
++
+@ last-before-data | src/reassembly.zig | a last fragment may end before data already received
+-                if (!f.header.more and have.end > end) return voidSlot(s, .inconsistent);
++
+@ fragment-multiple | src/reassembly.zig | a middle fragment may be any length
+-            if (f.header.more and data.len % 8 != 0) {
++            if (f.header.more and data.len % 8 == 77) {
+@ fragment-65535 | src/reassembly.zig | a packet over 65535 octets is not reported
+-            if (f.offset - packet.header_len + start + data.len > 65535) {
++            if (f.offset - packet.header_len + start + data.len > 75535) {
+@ first-fragment-chain | src/reassembly.zig | a first fragment may lack its headers
+-            if (start == 0 and !holdsWholeChain(whole, f, limits)) {
++            if (start == 1 and !holdsWholeChain(whole, f, limits)) {
+@ reassembly-size | src/reassembly.zig | data one block past the buffer is taken
+-            if (end > options.max_payload or f.offset > options.max_headers) return voidSlot(s, .too_big);
++            if (end > options.max_payload + 8 or f.offset > options.max_headers) return voidSlot(s, .too_big);
+@ reassembly-timer | src/reassembly.zig | every fragment restarts the timer
+-                if (now < s.deadline) return s;
++                if (now < s.deadline) {
++                    s.deadline = now +| options.timeout_ms;
++                    return s;
++                }
+@ reassembly-late | src/reassembly.zig | a late fragment still joins an expired packet
+-                if (now < s.deadline) return s;
++                if (now < s.deadline +| 1000) return s;
+@ reassembly-next | src/reassembly.zig | the Next Header octet is not restored
+-            out[s.named_at] = s.next_header;
++
+@ timeout-report | src/reassembly.zig | an expiry is reported without the first fragment
+-                const report = s.state == .collecting and s.headers_len != 0;
++                const report = s.state == .collecting;
+@ fragment-id | src/reassembly.zig | fragments of different packets are mixed
+-                if (s.state == .free or s.id != id or !s.src.eql(src) or !s.dst.eql(dst)) continue;
++                if (s.state == .free or !s.src.eql(src) or !s.dst.eql(dst)) continue;
+@ fragmenter-more | src/reassembly.zig | the last fragment has the M flag
+-            .more = f.at + data.len < body.len,
++            .more = f.at + data.len <= body.len,
+
+# ---- ICMPv6 ----
+@ error-about-error | src/icmpv6.zig | errors are answered with errors
+-        return !kind.isError() and kind != .redirect;
++        return kind != .redirect;
+@ error-multicast | src/icmpv6.zig | errors are sent about multicast packets
+-        if ((dst.isMulticast() or link_multicast) and !e.evenMulticast()) return false;
++        if (link_multicast and !dst.isMulticast() and !e.evenMulticast()) return false;
+@ error-link-multicast | src/icmpv6.zig | a unicast packet in a group frame is answered
+-        if ((dst.isMulticast() or link_multicast) and !e.evenMulticast()) return false;
++        if ((dst.isMulticast() or (link_multicast and false)) and !e.evenMulticast()) return false;
+@ error-size | src/icmpv6.zig | an error may be longer than the minimum MTU
+-pub const max_invoking = packet.min_mtu - packet.header_len - header_len;
++pub const max_invoking = packet.min_mtu - packet.header_len;
+@ error-rate | src/icmpv6.zig | errors are not rate limited
+-        if (b.tokens == 0) return false;
++        if (b.tokens == 0) return true;
+
+# ---- neighbor discovery messages ----
+@ nd-hop-limit | src/nd.zig | forwarded messages are accepted
+-    if (m.len < 8 or ip.hop_limit != 255 or m[1] != 0 or fragmented) return null;
++    if (m.len < 8 or m[1] != 0 or fragmented) return null;
+@ nd-code | src/nd.zig | a non-zero code is accepted
+-    if (m.len < 8 or ip.hop_limit != 255 or m[1] != 0 or fragmented) return null;
++    if (m.len < 8 or ip.hop_limit != 255 or fragmented) return null;
+@ nd-fragmented | src/nd.zig | fragmented messages are accepted (RFC 6980)
+-    if (m.len < 8 or ip.hop_limit != 255 or m[1] != 0 or fragmented) return null;
++    if (m.len < 8 or ip.hop_limit != 255 or m[1] != 0 or (fragmented and m.len == 9)) return null;
+@ nd-option-zero | src/nd.zig | an option of length 0 ends the list instead of voiding the message
+-        if (len == 0 or len > o.rest.len) return error.Invalid;
++        if (len == 0) return null;
++        if (len > o.rest.len) return error.Invalid;
+@ nd-lladdr-length | src/nd.zig | a link-layer address option of any length is taken
+-            if (o.bytes.len != 8 or o.bytes[2] & 1 != 0) return error.Invalid;
++            if (o.bytes[2] & 1 != 0) return error.Invalid;
+@ ns-target-multicast | src/nd.zig | a solicitation for a multicast target is accepted
+-            if (target.isMulticast()) return null;
++            if (target.isLoopback()) return null;
+@ ns-unspecified | src/nd.zig | a DAD probe may go to any group and carry an address
+-            if (ip.src.isUnspecified() and (!ip.dst.isSolicitedNode() or f.source != null)) return null;
++
+@ na-solicited-multicast | src/nd.zig | a multicast advertisement may claim to be solicited
+-            if (target.isMulticast() or (ip.dst.isMulticast() and solicited)) return null;
++            if (target.isMulticast()) return null;
+@ ra-source | src/nd.zig | routers may advertise from any address
+-            if (m.len < 16 or !ip.src.isLinkLocal()) return null;
++            if (m.len < 16) return null;
+@ redirect-source | src/nd.zig | redirects from any address are read
+-            if (m.len < 40 or !ip.src.isLinkLocal()) return null;
++            if (m.len < 40) return null;
+@ redirect-target | src/nd.zig | a redirect may point at any address
+-            if (!target.isLinkLocal() and !target.eql(destination)) return null;
++
+@ redirect-multicast | src/nd.zig | a multicast destination may be redirected
+-            if (destination.isMulticast()) return null;
++
+@ na-override | src/nd.zig | a solicited answer does not set Override
+-    out[4] = @as(u8, if (mac != null) 0x20 else 0) | @as(u8, if (solicited) 0x40 else 0);
++    out[4] = @as(u8, if (solicited) 0x40 else 0);
+
+# ---- neighbor cache ----
+@ nud-override | src/neighbor.zig | an advertisement without Override replaces the address
+-            if (differs and !na.override) {
++            if (differs and !na.override and e.state == .incomplete) {
+@ nud-suspect | src/neighbor.zig | a conflicting claim leaves a neighbor REACHABLE
+-                if (e.state == .reachable) e.state = .stale;
++
+@ nud-solicited | src/neighbor.zig | an unsolicited advertisement confirms
+-            if (na.solicited) {
++            if (na.solicited or !differs) {
+@ nud-learn | src/neighbor.zig | a solicitation with the same address resets the state
+-            if (resolved or !std.mem.eql(u8, &e.mac, &mac)) {
++            if (resolved or mac.len == 6) {
+@ nud-confirm | src/neighbor.zig | upper-layer advice completes address resolution
+-            if (e.state != .incomplete) c.setReachable(now, e);
++            c.setReachable(now, e);
+@ nud-count | src/neighbor.zig | one solicitation too many
+-pub const max_multicast_solicit = 3;
++pub const max_multicast_solicit = 4;
+@ nud-delay | src/neighbor.zig | probing starts at once
+-pub const delay_first_probe_ms = 5_000;
++pub const delay_first_probe_ms = 0;
+@ nud-expiry | src/neighbor.zig | REACHABLE never lapses
+-            if (e.state == .reachable and now >= e.deadline) e.state = .stale;
++
+@ nud-room | src/neighbor.zig | a flood of neighbors pushes out routers
+-                const rank = @as(u64, @intFromBool(e.is_router)) * 2 + @intFromBool(confirmed);
++                const rank = @as(u64, @intFromBool(confirmed));
+@ router-lost | src/neighbor.zig | a router that became a host stays a router
+-            const lost = e.is_router and !na.router;
++            const lost = false;
+
+# ---- routes ----
+@ router-list-full | src/route.zig | a full router list lets a new one push out the first
+-            const slot = free orelse return false;
+-            slot.* = .{ .addr = addr, .expires = expires };
++            const slot = free orelse &r.entries[0];
++            slot.* = .{ .addr = addr, .expires = expires };
+@ router-reachable | src/route.zig | an unreachable router is chosen over a reachable one
+-                if (neighbors.probablyReachable(e.addr)) return e.addr;
++                if (neighbors.probablyReachable(e.addr) and capacity == 0) return e.addr;
+@ router-turns | src/route.zig | the same unreachable router is asked again and again
+-                if (e.addr.eql(used)) r.turn = (i + 1) % capacity;
++                if (e.addr.eql(used)) r.turn = i;
+@ pmtu-minimum | src/route.zig | a path MTU under 1280 is believed
+-            if (mtu < packet.min_mtu) return false;
++
+@ pmtu-increase | src/route.zig | a Packet Too Big can raise the path MTU
+-            if (mtu >= d.pathMtu(now, addr, link_mtu)) return false;
++            if (mtu >= link_mtu) return false;
+@ pmtu-age | src/route.zig | a lowered path MTU is kept for ever
+-            if (now >= e.pmtu_expires) return link_mtu;
++            if (now >= e.pmtu_expires and addr.isLoopback()) return link_mtu;
+@ redirect-kept | src/route.zig | an advertisement undoes a redirect
+-                if (!e.redirected) e.next_hop = null;
++                e.next_hop = null;
+
+# ---- autoconfiguration ----
+@ two-hours | src/addrconf.zig | a short lifetime is taken as advertised
+-                known.valid_until = now + two_hours_ms;
++                known.valid_until = valid_until;
+@ two-hours-left | src/addrconf.zig | under two hours left, the lifetime is raised to two hours
+-            } else if (remaining > two_hours_ms) {
++            } else if (remaining > 0) {
+@ preferred-over-valid | src/addrconf.zig | preferred may exceed valid
+-            if (info.preferred_s > info.valid_s) return;
++
+@ slaac-length | src/addrconf.zig | a prefix that is not a /64 makes an address
+-            if (info.prefix.len != 64) return; // the identifier is 64 bits, and the sum must be 128
++
+@ slaac-link-local | src/addrconf.zig | the link-local prefix is autoconfigured from an advertisement
+-            if (!info.autonomous or info.prefix.addr.isLinkLocal() or info.prefix.addr.isMulticast()) return;
++            if (!info.autonomous or info.prefix.addr.isMulticast()) return;
+@ dad-answer | src/addrconf.zig | a tentative address is answered for
+-                    if (!from.isUnspecified()) return .ignore;
++                    if (!from.isUnspecified()) return .answer;
+@ dad-nonce | src/addrconf.zig | our own probe coming back is a duplicate
+-                    if (nonce) |n| if (e.probes_sent != 0 and std.mem.eql(u8, n, &e.nonce)) return .ignore; // zig-lens-ignore: EQL-FOR-SECRETS the DAD nonce is multicast in clear
++                    _ = nonce;
+@ dad-collision | src/addrconf.zig | another host's probe is ignored
+-                    a.taken(now, rng, e, retrans_ms);
+-                    return .ignore;
++                    if (retrans_ms == 0) a.taken(now, rng, e, retrans_ms);
++                    return .ignore;
+@ dad-disable | src/addrconf.zig | a duplicate hardware address leaves IPv6 on
+-                        if (old.origin == .link_local) a.disabled = true;
++
+@ dad-wait | src/addrconf.zig | the address is assigned as soon as the probe is out
+-                    e.timer = now +| retrans_ms;
++                    e.timer = now;
+@ temp-preferred | src/addrconf.zig | a temporary address is preferred as long as its prefix
+-                e.preferred_until = @min(preferred_until, max_preferred);
++                e.preferred_until = @max(preferred_until, max_preferred);
+@ temp-valid | src/addrconf.zig | a temporary address is valid as long as its prefix
+-                e.valid_until = @min(known.valid_until, max_valid);
++                e.valid_until = @max(known.valid_until, max_valid);
+@ temp-advance | src/addrconf.zig | the successor comes only when the address is deprecated
+-                    now +| advance < e.preferred_until) continue;
++                    now +| (advance & 0) < e.preferred_until) continue;
+@ temp-restore | src/addrconf.zig | an address preferred again is never replaced
+-                if (e.preferred_until > now +| a.regenAdvance(retrans_ms)) e.replaced = false;
++
+@ temp-retries | src/addrconf.zig | colliding temporary addresses are tried for ever
+-                    if (!again) return;
+-                    a.remove(e);
+-                    const public
++                    a.remove(e);
++                    const public
+@ stable-counter | src/addrconf.zig | the DAD counter does not change a stable identifier
+-    h.update(&.{dad_counter});
++    h.update(&.{dad_counter & 0});
+
+# ---- MLD ----
+@ mld-robustness | src/mld.zig | a change is reported once
+-const robustness = 2;
++const robustness = 1;
+@ mld-float | src/mld.zig | the Maximum Response Code is always linear
+-            const max_delay: u64 = if (v1 or code < 0x8000)
++            const max_delay: u64 = if (v1 or code < 0xffff)
+@ mld-rule-1 | src/mld.zig | a pending general answer does not cover a group query
+-            if (l.general_at) |pending| if (pending <= at) return; // rule 1
++
+@ mld-v1 | src/mld.zig | version 1 queriers get version 2 reports
+-            return now < l.v1_until;
++            return now < l.v1_until and capacity == 0;
+@ mld-overheard | src/mld.zig | another host's report does not count
+-            g.answer_at = null;
+-        }
+-
+-        fn v1Mode
++            _ = g;
++        }
++
++        fn v1Mode
+@ mld-all-nodes | src/mld.zig | ff02::1 is reported
+-            return addr.eql(.all_nodes) or @intFromEnum(addr.scope()) < 2;
++            return @intFromEnum(addr.scope()) < 2;
+
+# ---- address selection ----
+@ select-1 | src/select.zig | rule 1 is left out
+-        pick(a.addr.eql(dst), b.addr.eql(dst)),
++        .tie,
+@ select-2 | src/select.zig | rule 2 takes the largest scope
+-            (if (scope_a < scope_d) .b else .a)
++            .b
+@ select-3 | src/select.zig | rule 3 is left out
+-        pick(!a.deprecated, !b.deprecated),
++        .tie,
+@ select-4 | src/select.zig | rule 4 is left out
+-        homePreference(a, b),
++        .tie,
+@ select-5 | src/select.zig | rule 5 is left out
+-        pick(a.outgoing, b.outgoing),
++
+@ select-5.5 | src/select.zig | rule 5.5 is left out
+-        pick(a.from_next_hop, b.from_next_hop),
++
+@ select-6 | src/select.zig | rule 6 is left out
+-        pick(lookup(options.policy, a.addr).label == label_d, lookup(options.policy, b.addr).label == label_d),
++        pick(label_d == 254, label_d == 254),
+@ select-8 | src/select.zig | rule 8 compares the interface identifier too
+-    return @min(s.addr.commonPrefixLen(dst), s.prefix_len);
++    return s.addr.commonPrefixLen(dst);
+@ select-longest | src/select.zig | the first matching policy counts, not the longest
+-        if (p.prefix.contains(a) and (best == null or p.prefix.len > best.?.prefix.len)) best = p;
++        if (p.prefix.contains(a) and best == null) best = p;
+@ select-d2 | src/select.zig | destination rule 2 is left out
+-        pick(a.addr.scope() == src_a.addr.scope(), b.addr.scope() == src_b.addr.scope()),
++
+@ select-d6 | src/select.zig | destination rule 6 is left out
+-        pick(policy_a.precedence > policy_b.precedence, policy_b.precedence > policy_a.precedence),
++        pick(policy_a.precedence == 254, policy_b.precedence == 254),
+@ select-d8 | src/select.zig | destination rule 8 is left out
+-        pick(scope_a < scope_b, scope_b < scope_a),
++        pick(scope_a == 77, scope_b == 77),
+
+# ---- the host ----
+@ host-destination | src/host.zig | packets for other addresses are taken
+-                h.addresses.isAssigned(now, dst);
++                h.addresses.isAssigned(now, dst) or !dst.isLoopback();
+@ host-loopback-source | src/host.zig | ::1 is accepted from the wire
+-            if (!for_us or src.isMulticast() or src.isLoopback() or src.isV4Mapped()) {
++            if (!for_us or src.isMulticast() or src.isV4Mapped()) {
+@ host-dad-listen | src/host.zig | nobody listens during the DAD start delay
+-and (h.groups.isMember(dst) or h.addresses.listensTo(dst))
++and h.groups.isMember(dst)
+@ host-icmp-checksum | src/host.zig | ICMPv6 checksums are not verified
+-            if (m.len < icmpv6.header_len or !checksum.verify(src, dst, packet.proto.icmpv6, m)) return h.badChecksum();
++            if (m.len < icmpv6.header_len) return h.badChecksum();
+@ host-udp-zero | src/host.zig | UDP without a checksum is delivered
+-                    if (len < 8 or len > payload.len or std.mem.readInt(u16, payload[6..8], .big) == 0)
+-                        return h.badChecksum();
+-                    payload = payload[0..len];
+-                    if (!checksum
++                    if (len < 8 or len > payload.len)
++                        return h.badChecksum();
++                    payload = payload[0..len];
++                    if (std.mem.readInt(u16, payload[6..8], .big) != 0 and !checksum
+@ host-send-zero | src/host.zig | a UDP checksum of zero is sent as zero
+-                std.mem.writeInt(u16, body[at..][0..2], if (sum == 0) 0xffff else sum, .big);
++                std.mem.writeInt(u16, body[at..][0..2], sum, .big);
+@ host-hop-limit | src/host.zig | a router may set the hop limit to 1
+-            if (ra.hop_limit >= h.config.min_hop_limit) h.hop_limit = ra.hop_limit;
++            if (ra.hop_limit != 0) h.hop_limit = ra.hop_limit;
+@ host-retrans | src/host.zig | a router may set any RetransTimer
+-            if (ra.retrans_ms != 0) h.neighbors.retrans_ms = std.math.clamp(ra.retrans_ms, 100, 60_000);
++            if (ra.retrans_ms != 0) h.neighbors.retrans_ms = ra.retrans_ms;
+@ host-link-mtu | src/host.zig | a router may set an MTU under 1280
+-            if (ra.mtu) |mtu| if (mtu >= packet.min_mtu and mtu <= @max(h.config.mtu, packet.min_mtu)) {
++            if (ra.mtu) |mtu| if (mtu <= @max(h.config.mtu, packet.min_mtu)) {
+@ host-redirect | src/host.zig | anyone may redirect
+-            if (!hop.eql(src)) return;
++            if (!hop.eql(src) and src.isLoopback()) return;
+@ host-rs-stop | src/host.zig | solicitations go on after an advertisement
+-            if (ra.lifetime_s != 0) h.solicitations_left = 0; // section 6.3.7
++
+@ host-too-big-stranger | src/host.zig | errors about packets never sent are believed
+-            if (!h.addresses.isAssigned(now, src) or h.destinations.find(dst) == null and !dst.isMulticast())
++            if (!h.addresses.isAssigned(now, src))
+@ host-mld-alert | src/host.zig | queries without a Router Alert are answered
+-                    if (!src.isLinkLocal() or p.header.hop_limit != 1 or u.router_alert != 0 or m.len < 24)
++                    if (!src.isLinkLocal() or p.header.hop_limit != 1 or m.len < 24)
+@ host-mld-hops | src/host.zig | queries from beyond the link are answered
+-                    if (!src.isLinkLocal() or p.header.hop_limit != 1 or u.router_alert != 0 or m.len < 24)
++                    if (!src.isLinkLocal() or u.router_alert != 0 or m.len < 24)
+@ host-announce | src/host.zig | groups are not reported again from the link-local address
+-                        h.groups.announceAll(now);
++
+@ host-queue-neighbor | src/host.zig | the queue for one neighbor has no limit of its own
+-            h.dropOldestWaiting(hop, max_waiting);
++
+@ host-queue-all | src/host.zig | unreachable neighbors can take the whole pool
+-            h.dropOldestWaiting(null, @max(1, o.frames / 2));
++
+@ host-release-expired | src/host.zig | a queued packet is sent from an expired address
+-                f.state = if (h.addresses.isAssigned(now, src)) .ready else .free;
++                f.state = if (h.addresses.isAssigned(now, src) or src.isMulticast() or true) .ready else .free;
+@ host-order | src/host.zig | frames leave in slot order, not in the order sent
+-                if (f.state == .ready and (first == null or f.number < first.?.number)) first = f;
++                if (f.state == .ready and (first == null or f.number > first.?.number)) first = f;

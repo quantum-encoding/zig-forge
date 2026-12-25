@@ -1,0 +1,16 @@
+.{
+    .name = .zig_ipv6,
+    .version = "0.1.0",
+    .fingerprint = 0x4d2ea7cfda9ab93a,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "demo",
+        "tests",
+        "vectors",
+        "README.md",
+    },
+    .dependencies = .{},
+}

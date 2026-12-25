@@ -1,0 +1,74 @@
+# zntp
+
+An NTPv4 client (RFC 5905, client mode only) in pure Zig: a program that sets a Linux or Zigix clock at boot and keeps it right, and the state machine it is built on.
+
+The state machine (`src/root.zig`) does no I/O, reads no clock and allocates nothing; the caller
+supplies datagrams, a raw monotonic clock and a random source. It compiles for x86_64 and aarch64
+freestanding.
+
+## The program
+
+```sh
+zntp query     # show how wrong the clock is; needs no rights, changes nothing (also on macOS)
+zntp once      # correct the clock and exit
+zntp daemon    # correct the clock, then keep it right
+```
+
+It reads `/etc/zntp.conf` if there is one; `zntp.conf.example` lists every setting. Without
+servers in it, five public ones of different operators are used.
+
+`once` and `daemon` start as root and split in two. The network process gives up root (uid 65534,
+no capabilities) before it sends anything. The clock process has no sockets; it accepts four
+requests over a pipe (step, slew, set frequency, save drift) and checks each: one step of any size to a
+time after the floor, then nothing beyond `maxchange` (1000 s). An offset over 128 ms is stepped
+at start; everything later is slewed by the kernel at up to 500 ppm. If the servers later agree on
+a change beyond `maxchange`, the clock is left alone and a line is logged; restart zntp to accept it.
+
+Where the kernel has no `adjtimex` (Zigix today), the clock cannot be slewed: it is stepped
+whenever it is more than 128 ms wrong.
+
+## The state machine
+
+- **Packets** (`packet.zig`): the 48-byte header, extension field framing (RFC 7822).
+- **Eras** (`time.zig`): 32-bit NTP seconds are resolved against a fixed floor (a build-time
+  date), not the local clock, so a machine that boots in 1970 reads times after February 2036
+  correctly. Times are believed for 68 years after the floor; earlier ones are refused.
+- **On-wire checks** (`client.zig`): requests carry only a random 64-bit transmit timestamp
+  (draft-ietf-ntp-data-minimization), an answer must echo it, counts once, and must have
+  consistent timestamps. A forged packet does not cancel the request it failed to match.
+- **Kiss-o'-death**: DENY and RSTR stop the server for good, RATE lengthens its interval each
+  time. Both must match the outstanding request.
+- **Polling**: four samples two seconds apart, then every 64 to 1024 s by default; never faster
+  than 16 s; a silent server is asked less and less often.
+- **Filter and selection** (`filter.zig`, `select.zig`): RFC 5905 sections 10 and 11.2, up to 16
+  servers. By default a strict majority of the *configured* servers must agree, so silencing
+  honest servers does not hand the clock to the rest. Use at least four.
+- **Discipline** (`discipline.zig`, `frequency.zig`): when to step, slew or refuse, and a per-server estimate of the oscillator's error.
+
+- **NTS** (`nts.zig`): a library only, see below. Key establishment request and response,
+  exporter inputs, retry intervals; packets with unique identifier, cookies (never sent twice),
+  placeholders and AEAD_AES_SIV_CMAC_256 from `std.crypto`. Cookies are not kept on disk.
+
+## Not supported
+
+- Server, symmetric, broadcast and manycast modes; NTPv3 and older; interleaved mode (RFC 9769).
+- Symmetric-key MACs and Autokey. Without NTS, an attacker on the path can forge answers.
+- Leap seconds are parsed but not announced to the system.
+- NTS (RFC 8915) end to end. `src/nts.zig` has the key establishment messages and the packet
+  protection, but the keys come from a TLS 1.3 connection with ALPN and a key exporter, and
+  neither `std.crypto.tls.Client` (0.17.0) nor anything in this repository has those. Until
+  then a server marked `nts` in the configuration is an error, never asked without NTS.
+- Setting the clock on macOS. Kernel receive timestamps. Noticing a suspend: restart zntp.
+
+## Tests
+
+`zig build test` runs the vectors, the simulated networks (lying, silent, lossy and rate-limiting
+servers, wrong and drifting clocks, the 2036 wrap), hostile input and the freestanding compile.
+`zig build test --fuzz` fuzzes the answer path. Sources of the expected values are in
+`ANCHORS.md`, the mutation tests in `MUTATIONS.md`.
+
+`tools/linux_vm.sh` with `tools/farm.py` runs the program as root on a real Linux kernel in a
+throwaway VM whose clock starts in 2020, against three chronyd servers and one that is an hour
+wrong. Run on 25 December 2026 (Alpine 3.25.1, aarch64): stepped from 2020 to the right second;
+a 19.8 ms error slewed to 11.6 ms in about 16 s; the drift file's frequency in the kernel; the
+network process with uid 65534 and no capabilities; both processes gone after one is killed.

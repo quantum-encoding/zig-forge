@@ -21,6 +21,15 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
 
+    // DNS over TLS runs on the in-tree TLS 1.3 server.
+    const tls_module = b.createModule(.{
+        .root_source_file = b.path("../zig_tls/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    dns_module.addImport("zig_tls", tls_module);
+    dns_module.addAnonymousImport("zig_tls_test_keys", .{ .root_source_file = b.path("../zig_tls/src/test_keys.zig") }); // tests only
+
     // =========================================================================
     // DNS SERVER EXECUTABLE
     // =========================================================================
@@ -55,6 +64,9 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+
+    test_module.addImport("zig_tls", tls_module);
+    test_module.addAnonymousImport("zig_tls_test_keys", .{ .root_source_file = b.path("../zig_tls/src/test_keys.zig") });
 
     const lib_tests = b.addTest(.{
         .root_module = test_module,

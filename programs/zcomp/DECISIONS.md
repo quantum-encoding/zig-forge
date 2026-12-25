@@ -30,6 +30,11 @@ made, and the kernel says which process a connection is from, so there is no tok
 program could copy. It holds for one window, for ten seconds, and only while the user presses
 nothing: a key or button that goes down in between was meant for something else.
 
+**Pasting is a key, not a request.** Any program in front of the user could otherwise read what was
+copied elsewhere, a password perhaps, at the next key they press. The compositor knows the three
+ways to paste by key and lets the program that got the key read once. A "Paste" in a menu needs
+the user to press one of them; if that is ever too little, the compositor has to draw the button.
+
 **The Super key by itself opens the panel's menu, and no program sees it.** Terminals and toolkits
 use it only together with other keys, and then it reaches them as a modifier.
 

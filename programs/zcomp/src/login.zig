@@ -88,6 +88,20 @@ pub const Greeter = struct {
         self.again(words catch "Too many attempts.");
     }
 
+    /// Nothing is taken until `ready`: the machine has no random numbers yet, and may have no
+    /// source of them.
+    pub fn noRandom(self: *Greeter) void {
+        self.busy = true;
+        self.password.setText("");
+        self.say("Waiting: this computer has no random numbers.", self.ui.theme.danger);
+    }
+
+    pub fn ready(self: *Greeter) void {
+        self.busy = false;
+        self.say("", self.ui.theme.ink2);
+        self.ui.setFocus(self.name.widget());
+    }
+
     fn key(ctx: *anyopaque, _: zui.event.Key) bool {
         const self: *Greeter = @ptrCast(@alignCast(ctx));
         return self.busy;

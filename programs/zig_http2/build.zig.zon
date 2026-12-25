@@ -1,0 +1,16 @@
+.{
+    .name = .zig_http2,
+    .version = "0.1.0",
+    .fingerprint = 0x6e6cd81463a0e24,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "examples",
+        "tools",
+        "README.md",
+        "MUTATIONS.md",
+    },
+    .dependencies = .{},
+}
