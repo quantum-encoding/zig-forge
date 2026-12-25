@@ -100,23 +100,24 @@ f6cfe54cd505f466e555b5194c93c56d1ec1b4b39695dbf9bb30211292ad5ef0  uuf-50-2.cnf
 cake_lpr, whose code is verified, and if wanted to lrat-check and drat-trim.
 `tools/compare_maxsat.py` compares optima with RC2 of PySAT 1.9.dev27: the same on 300 random
 problems of up to 40 variables, and each printed model costs what it should. `zig build fuzz`
-builds the fuzzer; part of its runs have a page that faults around every allocation.
+builds the fuzzer; part of its runs have a page that faults around every allocation. On 25 December
+2026 it ran for an hour, half of it built without safety checks: 846,498 seeds, no failure.
 [MUTATIONS.md](MUTATIONS.md) records which faults in the code the tests notice.
 
 ## Speed
 
-Measured on 25 December 2026, Intel i7-11800H, Linux 7.3.10, ReleaseFast, other work on the
-machine at the same time, so roughly. `tools/compare.py ./zsat DIR --reference cadical
---cake cake_lpr`; CaDiCaL is 3.1.1. `zsat` includes checking its own proof. No answer
-differed, and cake_lpr accepted every refutation.
+Measured on 25 December 2026, ReleaseFast, with `tools/compare.py ./zsat DIR --reference
+cadical --cake cake_lpr --timeout 60 --jobs 2`; CaDiCaL is 3.1.1. The time of `zsat` includes
+checking its own proof. No answer differed, and cake_lpr accepted every refutation. The
+machine was a rented e2-standard-4 (AMD EPYC 7B12, Debian 12) with nothing else running; the
+first row is from an i7-11800H, `--jobs 2 --timeout 30`, with other work on it.
 
-| Formulas | Solved | zsat | CaDiCaL |
-|---|---|---|---|
-| [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) bf, bmc, logistics, parity without par32 | 41 of 41 | 6.8 s | 7.6 s |
-| SATLIB uf250 (20) and uuf250 (12), random | 32 of 32 | 184.6 s | 81.1 s |
-
-Of 39 formulas of the SAT Competition 2023 (main track, small files), an earlier build solved
-10 in 60 s each, CaDiCaL 12.
+| Formulas | zsat solved | zsat | CaDiCaL solved | CaDiCaL |
+|---|---|---|---|---|
+| [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) bf, bmc, logistics, parity without par32 | 41 of 41 | 6.8 s | 41 | 7.6 s |
+| SATLIB uf250, random, satisfiable | 100 of 100 | 154.2 s | 100 | 39.4 s |
+| SATLIB uuf250, random, unsatisfiable | 100 of 100 | 1083.9 s | 100 | 529.3 s |
+| [SAT Competition 2023](https://benchmark-database.de/getinstances?query=track%3Dmain_2023&context=cnf), 39 of the smaller files of the main track | 10 of 39 | 1870.3 s | 13 | 1716.1 s |
 
 ## Not supported
 
