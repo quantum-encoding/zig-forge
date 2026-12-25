@@ -26,6 +26,11 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&worker.step);
     b.step("worker", "Build only the test262 worker (tools/test262.py drives it)").dependOn(&worker.step);
 
+    const fuzz_mod = b.createModule(.{ .root_source_file = b.path("tools/fuzz.zig"), .target = target, .optimize = optimize });
+    fuzz_mod.addImport("zig_js", mod);
+    const fuzz = b.addInstallArtifact(b.addExecutable(.{ .name = "zig-js-fuzz", .root_module = fuzz_mod, .use_llvm = llvm, .use_lld = lld }), .{});
+    b.step("fuzz", "Build the mutational fuzzer").dependOn(&fuzz.step);
+
     const unit = b.addTest(.{ .root_module = mod, .use_llvm = llvm, .use_lld = lld });
     const test_step = b.step("test", "Unit and containment tests; freestanding compile check");
     test_step.dependOn(&b.addRunArtifact(unit).step);
