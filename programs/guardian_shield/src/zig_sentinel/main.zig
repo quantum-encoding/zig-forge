@@ -37,7 +37,6 @@ const std = @import("std");
 const time_compat = @import("time_compat.zig");
 const baseline = @import("baseline.zig");
 const anomaly = @import("anomaly.zig");
-const outputs = @import("outputs.zig");
 const correlation = @import("correlation.zig");
 const grimoire = @import("grimoire.zig");
 
@@ -122,20 +121,6 @@ pub fn main(init: std.process.Init) !void {
     var detection_threshold: f64 = 3.0; // 3σ threshold (99.7% confidence)
     var load_baselines: bool = true;    // Load existing baselines on startup
 
-    // Phase 4: Output configuration
-    var enable_syslog: bool = false;
-    var syslog_host: []const u8 = "127.0.0.1";
-    var syslog_port: u16 = 514;
-    var enable_json_log: bool = false;
-    var json_log_path: []const u8 = "/var/log/zig-sentinel/alerts.json";
-    _ = 10 * 1024 * 1024; // json_log_max_size: reserved for future use
-    var enable_auditd: bool = false;
-    var auditd_socket: []const u8 = "/var/run/auditd.sock";
-    var enable_prometheus: bool = false;
-    var prometheus_port: u16 = 9091;
-    var enable_webhook: bool = false;
-    var webhook_url: []const u8 = "";
-
     // Emoji Guardian configuration
     var enable_emoji_scan: bool = false;
     var emoji_log_path: []const u8 = "/var/log/zig-sentinel/emoji_anomalies.json";
@@ -183,29 +168,9 @@ pub fn main(init: std.process.Init) !void {
             detection_threshold = try std.fmt.parseFloat(f64, value);
         } else if (std.mem.eql(u8, arg, "--no-load-baselines")) {
             load_baselines = false;
-        } else if (std.mem.eql(u8, arg, "--enable-syslog")) {
-            enable_syslog = true;
-        } else if (std.mem.startsWith(u8, arg, "--syslog-host=")) {
-            syslog_host = arg[14..];
-        } else if (std.mem.startsWith(u8, arg, "--syslog-port=")) {
-            const value = arg[14..];
-            syslog_port = try std.fmt.parseInt(u16, value, 10);
-        } else if (std.mem.eql(u8, arg, "--enable-json-log")) {
-            enable_json_log = true;
-        } else if (std.mem.startsWith(u8, arg, "--json-log-path=")) {
-            json_log_path = arg[16..];
-        } else if (std.mem.eql(u8, arg, "--enable-auditd")) {
-            enable_auditd = true;
-        } else if (std.mem.startsWith(u8, arg, "--auditd-socket=")) {
-            auditd_socket = arg[16..];
-        } else if (std.mem.eql(u8, arg, "--enable-prometheus")) {
-            enable_prometheus = true;
-        } else if (std.mem.startsWith(u8, arg, "--prometheus-port=")) {
-            const value = arg[18..];
-            prometheus_port = try std.fmt.parseInt(u16, value, 10);
-        } else if (std.mem.startsWith(u8, arg, "--webhook-url=")) {
-            webhook_url = arg[14..];
-            enable_webhook = true;
+        } else if (isAlertOutput(arg)) {
+            // The name only: a web address can contain a secret.
+            std.debug.print("zig-sentinel: WARNING: {s} has no effect: this version sends no alerts to syslog, auditd, Prometheus, a JSON log or a web address\n", .{arg[0 .. std.mem.indexOfScalar(u8, arg, '=') orelse arg.len]});
         } else if (std.mem.eql(u8, arg, "--enable-emoji-scan")) {
             enable_emoji_scan = true;
         } else if (std.mem.startsWith(u8, arg, "--emoji-log-path=")) {
@@ -1028,6 +993,23 @@ fn logGrimoireMatch(
 
     const write_result = c.write(fd, json.ptr, json.len);
     if (write_result < 0) return error.WriteError;
+}
+
+/// Options for sending alerts elsewhere. outputs.zig, which would do it, is not in use and does
+/// not compile with Zig 0.17.
+fn isAlertOutput(arg: []const u8) bool {
+    for ([_][]const u8{ "--enable-syslog", "--enable-json-log", "--enable-auditd", "--enable-prometheus" }) |o| {
+        if (std.mem.eql(u8, arg, o)) return true;
+    }
+    for ([_][]const u8{ "--syslog-host=", "--syslog-port=", "--json-log-path=", "--auditd-socket=", "--prometheus-port=", "--webhook-url=" }) |o| {
+        if (std.mem.startsWith(u8, arg, o)) return true;
+    }
+    return false;
+}
+
+test "options for alerts that are not sent" {
+    for ([_][]const u8{ "--enable-syslog", "--webhook-url=https://example.com/x", "--json-log-path=/x" }) |a| try std.testing.expect(isAlertOutput(a));
+    for ([_][]const u8{ "--enable-grimoire", "--webhook-url", "--grimoire-log=/x", "" }) |a| try std.testing.expect(!isAlertOutput(a));
 }
 
 fn printUsage(prog_name: []const u8) void {
