@@ -256,6 +256,15 @@ pub fn fromUtf8(rt: *Runtime, bytes: []const u8) Error!*String {
     return b.finish();
 }
 
+/// UTF-8 bytes of a code point; a surrogate or out-of-range value becomes U+FFFD.
+pub fn encodeUtf8(cp: u21, buf: *[4]u8) []const u8 {
+    const n = std.unicode.utf8Encode(cp, buf) catch {
+        buf[0..3].* = .{ 0xef, 0xbf, 0xbd };
+        return buf[0..3];
+    };
+    return buf[0..n];
+}
+
 /// UTF-8 for the host; lone surrogates become U+FFFD. The caller frees the result.
 pub fn toUtf8(gpa: std.mem.Allocator, v: View) error{OutOfMemory}![]u8 {
     var out: std.ArrayList(u8) = .empty;
@@ -264,10 +273,8 @@ pub fn toUtf8(gpa: std.mem.Allocator, v: View) error{OutOfMemory}![]u8 {
     while (i < v.len()) {
         const c = v.codePoint(i);
         i += c.len;
-        const cp: u21 = if (c.cp >= 0xd800 and c.cp < 0xe000) 0xfffd else c.cp;
         var buf: [4]u8 = undefined;
-        const n = std.unicode.utf8Encode(cp, &buf) catch unreachable;
-        try out.appendSlice(gpa, buf[0..n]);
+        try out.appendSlice(gpa, encodeUtf8(c.cp, &buf));
     }
     return out.toOwnedSlice(gpa);
 }
@@ -328,6 +335,7 @@ pub const Builder = struct {
     fn widen(b: *Builder) Error!void {
         if (b.is_wide) return;
         try b.wide.ensureTotalCapacity(b.rt.gpa, b.narrow.items.len + 16);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
         for (b.narrow.items) |c| b.wide.appendAssumeCapacity(c);
         b.narrow.clearAndFree(b.rt.gpa);
         b.is_wide = true;
@@ -353,12 +361,13 @@ pub const Builder = struct {
         try b.room(s.len);
         if (!b.is_wide) return b.narrow.appendSlice(b.rt.gpa, s);
         try b.wide.ensureUnusedCapacity(b.rt.gpa, s.len);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
         for (s) |c| b.wide.appendAssumeCapacity(c);
     }
 
     pub fn print(b: *Builder, comptime fmt: []const u8, args: anytype) Error!void {
         var buf: [64]u8 = undefined;
-        try b.latin1(std.fmt.bufPrint(&buf, fmt, args) catch unreachable);
+        try b.latin1(std.fmt.bufPrint(&buf, fmt, args) catch return b.rt.throwInternal("formatted piece too long", .{}));
     }
 
     pub fn view(b: *Builder, v: View) Error!void {
@@ -371,6 +380,7 @@ pub const Builder = struct {
                 if (bits > 0xff) try b.widen();
                 if (b.is_wide) return b.wide.appendSlice(b.rt.gpa, s);
                 try b.narrow.ensureUnusedCapacity(b.rt.gpa, s.len);
+                // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
                 for (s) |u| b.narrow.appendAssumeCapacity(@intCast(u));
             },
         }

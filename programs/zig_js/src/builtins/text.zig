@@ -646,8 +646,7 @@ fn encode(rt: *Runtime, c: *const Call) Error!Value {
         }
         if (p.cp >= 0xd800 and p.cp < 0xe000) return uriError(rt);
         var buf: [4]u8 = undefined;
-        const n = std.unicode.utf8Encode(p.cp, &buf) catch unreachable;
-        for (buf[0..n]) |x| try hexByte(&b, x);
+        for (string.encodeUtf8(p.cp, &buf)) |x| try hexByte(&b, x);
     }
     return str(try b.finish());
 }

@@ -35,6 +35,7 @@ pub const PropList = struct {
             };
             p.map.putAssumeCapacityContext(e.key, @intCast(n), .{});
         }
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
         p.entries.appendAssumeCapacity(e);
     }
 

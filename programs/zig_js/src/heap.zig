@@ -94,6 +94,7 @@ pub const Heap = struct {
         p.* = init;
         p.cell = .{ .kind = kind, .next = h.lists[@intFromEnum(kind)] };
         h.lists[@intFromEnum(kind)] = &p.cell;
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
         h.temps.appendAssumeCapacity(&p.cell);
         return p;
     }

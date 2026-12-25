@@ -1745,9 +1745,11 @@ pub const Parser = struct {
     }
 
     fn tempName(p: *Parser) Error!*String {
-        var buf: [16]u8 = undefined;
         p.temp_count += 1;
-        return p.rt.intern(.{ .latin1 = std.fmt.bufPrint(&buf, ".t{d}", .{p.temp_count}) catch unreachable });
+        var b: string.Builder = .init(p.rt);
+        defer b.deinit();
+        try b.print(".t{d}", .{p.temp_count});
+        return p.rt.internString(try b.finish());
     }
 
     /// At the `{` of `static { ... }`.

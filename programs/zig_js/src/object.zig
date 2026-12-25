@@ -122,6 +122,7 @@ pub const MapData = struct {
         if (m.entries.items.len >= std.math.maxInt(u32) / 2) return rt.throwRange("Map maximum size exceeded", .{});
         try m.entries.ensureUnusedCapacity(rt.gpa, 1);
         try m.index.putContext(rt.gpa, k, @intCast(m.entries.items.len), ctx);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
         m.entries.appendAssumeCapacity(.{ .key = k, .value = value, .seq = m.next_seq });
         m.next_seq += 1;
     }
@@ -432,7 +433,9 @@ pub const Object = struct {
                     }
                     if (o.sparse == null and i - n <= max_gap) {
                         try o.elements.ensureTotalCapacity(rt.gpa, i + 1);
+                        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
                         while (o.elements.items.len < i) o.elements.appendAssumeCapacity(.empty);
+                        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
                         o.elements.appendAssumeCapacity(value);
                         return;
                     }
@@ -457,6 +460,7 @@ pub const Object = struct {
                 try o.slots.ensureUnusedCapacity(rt.gpa, 1);
                 if (o.shape.deleted > 16 and o.shape.deleted > o.shape.count / 2) o.shape.compact(rt, &o.slots);
                 const next = try o.shape.add(rt, key, attr);
+                // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
                 o.slots.appendAssumeCapacity(value);
                 o.shape = next;
             },
@@ -820,12 +824,15 @@ pub const Object = struct {
         };
         try rt.tick(virtual + o.elements.items.len + o.shape.count);
         try out.ensureUnusedCapacity(gpa, virtual + o.elements.items.len + o.shape.count);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
         for (0..virtual) |i| out.appendAssumeCapacity(.{ .index = @intCast(i) });
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
         for (o.elements.items, 0..) |x, i| if (x != .empty) out.appendAssumeCapacity(.{ .index = @intCast(i) });
         if (o.sparse) |s| {
             const start = out.items.len;
             try out.ensureUnusedCapacity(gpa, s.count());
             var it = s.keyIterator();
+            // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
             while (it.next()) |i| out.appendAssumeCapacity(.{ .index = i.* });
             std.sort.pdq(Key, out.items[start..], {}, struct {
                 fn lt(_: void, a: Key, b: Key) bool {

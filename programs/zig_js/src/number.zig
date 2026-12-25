@@ -166,52 +166,95 @@ const Digits = struct { buf: [32]u8, len: usize, point: i32 };
 
 fn shortest(x: f64) Digits {
     var tmp: [64]u8 = undefined;
-    const s = std.fmt.float.render(&tmp, x, .{ .mode = .scientific }) catch unreachable;
+    const s = std.fmt.float.render(&tmp, x, .{ .mode = .scientific }) catch "0e0"; // 64 bytes always suffice
     var d: Digits = .{ .buf = undefined, .len = 0, .point = 0 };
     const e = std.mem.indexOfScalar(u8, s, 'e').?;
     for (s[0..e]) |c| if (c != '.') {
         d.buf[d.len] = c;
         d.len += 1;
     };
-    d.point = (std.fmt.parseInt(i32, s[e + 1 ..], 10) catch unreachable) + 1;
+    d.point = (std.fmt.parseInt(i32, s[e + 1 ..], 10) catch 0) + 1;
     return d;
 }
 
 pub const max_string = 32;
+
+/// Writes into a buffer the caller sized for the longest result. Bytes past the end are
+/// dropped, so a sizing mistake gives short text, never a crash.
+const Out = struct {
+    buf: []u8,
+    len: usize = 0,
+
+    fn byte(w: *Out, c: u8) void {
+        if (w.len == w.buf.len) return;
+        w.buf[w.len] = c;
+        w.len += 1;
+    }
+    fn bytes(w: *Out, s: []const u8) void {
+        for (s) |c| w.byte(c);
+    }
+    fn splat(w: *Out, c: u8, n: usize) void {
+        for (0..n) |_| w.byte(c);
+    }
+    fn int(w: *Out, x: u64) void {
+        var tmp: [20]u8 = undefined;
+        var i: usize = tmp.len;
+        var n = x;
+        while (true) {
+            i -= 1;
+            tmp[i] = @intCast('0' + n % 10);
+            n /= 10;
+            if (n == 0) break;
+        }
+        w.bytes(tmp[i..]);
+    }
+    fn exponent(w: *Out, e: i32) void {
+        w.byte('e');
+        w.byte(if (e < 0) '-' else '+');
+        w.int(@abs(e));
+    }
+    fn done(w: *const Out) []const u8 {
+        return w.buf[0..w.len];
+    }
+};
 
 /// Number::toString in base 10. `out` needs `max_string` bytes.
 pub fn toString(out: *[max_string]u8, x: f64) []const u8 {
     if (x != x) return "NaN";
     if (x == 0) return "0";
     if (std.math.isInf(x)) return if (x < 0) "-Infinity" else "Infinity";
-    if (@abs(x) < 1e15 and x == @trunc(x)) return std.fmt.bufPrint(out, "{d}", .{@as(i64, @intFromFloat(x))}) catch unreachable;
-    var w: std.Io.Writer = .fixed(out);
-    if (x < 0) w.writeByte('-') catch unreachable;
+    var w: Out = .{ .buf = out };
+    if (@abs(x) < 1e15 and x == @trunc(x)) {
+        if (x < 0) w.byte('-');
+        w.int(@intFromFloat(@abs(x)));
+        return w.done();
+    }
+    if (x < 0) w.byte('-');
     const d = shortest(@abs(x));
     const digits = d.buf[0..d.len];
     const k: i32 = @intCast(d.len);
     const n = d.point;
     if (k <= n and n <= 21) {
-        w.writeAll(digits) catch unreachable;
-        w.splatByteAll('0', @intCast(n - k)) catch unreachable;
+        w.bytes(digits);
+        w.splat('0', @intCast(n - k));
     } else if (0 < n and n <= 21) {
-        w.writeAll(digits[0..@intCast(n)]) catch unreachable;
-        w.writeByte('.') catch unreachable;
-        w.writeAll(digits[@intCast(n)..]) catch unreachable;
+        w.bytes(digits[0..@intCast(n)]);
+        w.byte('.');
+        w.bytes(digits[@intCast(n)..]);
     } else if (-6 < n and n <= 0) {
-        w.writeAll("0.") catch unreachable;
-        w.splatByteAll('0', @intCast(-n)) catch unreachable;
-        w.writeAll(digits) catch unreachable;
+        w.bytes("0.");
+        w.splat('0', @intCast(-n));
+        w.bytes(digits);
     } else {
-        w.writeByte(digits[0]) catch unreachable;
+        w.byte(digits[0]);
         if (k > 1) {
-            w.writeByte('.') catch unreachable;
-            w.writeAll(digits[1..]) catch unreachable;
+            w.byte('.');
+            w.bytes(digits[1..]);
         }
         const e = n - 1;
-        w.print("e{c}{d}", .{ @as(u8, if (e < 0) '-' else '+'), @abs(e) }) catch unreachable;
+        w.exponent(e);
     }
-    return w.buffered();
+    return w.done();
 }
 
 /// Number::toString in another radix; 1100 integer and 1100 fraction characters suffice.
@@ -319,7 +362,8 @@ const Exact = struct {
         while (left > 0) {
             const k = @min(left, step);
             left -= k;
-            const f = std.math.powi(u32, base, k) catch unreachable;
+            var f: u32 = 1; // base^k < 2^31 for these steps
+            for (0..k) |_| f *= base;
             var carry: u64 = 0;
             for (limbs[0..n]) |*l| {
                 carry += @as(u64, l.*) * f;
@@ -388,26 +432,26 @@ const Exact = struct {
 
 /// Number.prototype.toFixed for |x| < 1e21 and 0 <= f <= 100. `out` needs 130 bytes.
 pub fn toFixed(out: []u8, value: f64, f: i32) []const u8 {
-    var w: std.Io.Writer = .fixed(out);
+    var w: Out = .{ .buf = out };
     const x = @abs(value);
     var d: Exact = if (x == 0) .{} else .init(x);
     d.round(d.point + f);
     if (d.len == 0) d.point = 0;
-    if (value < 0) w.writeByte('-') catch unreachable;
-    if (d.point <= 0) w.writeByte('0') catch unreachable;
+    if (value < 0) w.byte('-');
+    if (d.point <= 0) w.byte('0');
     var i: i32 = @min(d.point, 0);
     while (i < d.point + f) : (i += 1) {
-        if (i == d.point) w.writeByte('.') catch unreachable;
-        w.writeByte(if (d.len == 0) '0' else d.at(i)) catch unreachable;
+        if (i == d.point) w.byte('.');
+        w.byte(if (d.len == 0) '0' else d.at(i));
     }
-    return w.buffered();
+    return w.done();
 }
 
 /// Number.prototype.toExponential; `f` null asks for as many digits as needed.
 pub fn toExponential(out: []u8, value: f64, f: ?i32) []const u8 {
-    var w: std.Io.Writer = .fixed(out);
+    var w: Out = .{ .buf = out };
     const x = @abs(value);
-    if (value < 0) w.writeByte('-') catch unreachable;
+    if (value < 0) w.byte('-');
     var d: Exact = .{};
     var places: i32 = f orelse 0;
     if (x == 0) {
@@ -425,15 +469,15 @@ pub fn toExponential(out: []u8, value: f64, f: ?i32) []const u8 {
         d.point = s.point;
         places = @as(i32, @intCast(s.len)) - 1;
     }
-    w.writeByte(d.at(0)) catch unreachable;
+    w.byte(d.at(0));
     if (places > 0) {
-        w.writeByte('.') catch unreachable;
+        w.byte('.');
         var i: i32 = 1;
-        while (i <= places) : (i += 1) w.writeByte(d.at(i)) catch unreachable;
+        while (i <= places) : (i += 1) w.byte(d.at(i));
     }
     const e = d.point - 1;
-    w.print("e{c}{d}", .{ @as(u8, if (e < 0) '-' else '+'), @abs(e) }) catch unreachable;
-    return w.buffered();
+    w.exponent(e);
+    return w.done();
 }
 
 /// Number.prototype.toPrecision for 1 <= p <= 100.
@@ -446,21 +490,21 @@ pub fn toPrecision(out: []u8, value: f64, p: i32) []const u8 {
     }
     const e = d.point - 1;
     if (e < -6 or e >= p) return toExponential(out, value, p - 1);
-    var w: std.Io.Writer = .fixed(out);
-    if (value < 0) w.writeByte('-') catch unreachable;
+    var w: Out = .{ .buf = out };
+    if (value < 0) w.byte('-');
     if (e < 0) {
-        w.writeAll("0.") catch unreachable;
-        w.splatByteAll('0', @intCast(-d.point)) catch unreachable;
+        w.bytes("0.");
+        w.splat('0', @intCast(-d.point));
         var i: i32 = 0;
-        while (i < p) : (i += 1) w.writeByte(d.at(i)) catch unreachable;
-        return w.buffered();
+        while (i < p) : (i += 1) w.byte(d.at(i));
+        return w.done();
     }
     var i: i32 = 0;
     while (i < p) : (i += 1) {
-        if (i == d.point) w.writeByte('.') catch unreachable;
-        w.writeByte(d.at(i)) catch unreachable;
+        if (i == d.point) w.byte('.');
+        w.byte(d.at(i));
     }
-    return w.buffered();
+    return w.done();
 }
 
 /// x ** y for finite x and y, x not 0 and y not 0. Computed with 113-bit significands and

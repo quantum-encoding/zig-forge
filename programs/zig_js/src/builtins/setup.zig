@@ -36,15 +36,15 @@ pub fn keyOf(rt: *Runtime, name: []const u8) Error!Key {
 pub fn methods(rt: *Runtime, o: *Object, defs: []const Def) Error!void {
     for (defs) |d| {
         const k = try keyOf(rt, d.name);
-        var buf: [64]u8 = undefined;
-        const base = if (std.mem.startsWith(u8, d.name, "@@")) std.fmt.bufPrint(&buf, "[Symbol.{s}]", .{d.name[2..]}) catch unreachable else d.name;
-        var full: [80]u8 = undefined;
-        const name = switch (d.kind) {
-            .method => base,
-            .getter => std.fmt.bufPrint(&full, "get {s}", .{base}) catch unreachable,
-            .setter => std.fmt.bufPrint(&full, "set {s}", .{base}) catch unreachable,
-        };
-        const f = try function.newNative(rt, d.f, name, d.len, d.magic, &.{});
+        var name: @import("../string.zig").Builder = .init(rt);
+        defer name.deinit();
+        if (d.kind != .method) try name.latin1(if (d.kind == .getter) "get " else "set ");
+        if (std.mem.startsWith(u8, d.name, "@@")) {
+            try name.latin1("[Symbol.");
+            try name.latin1(d.name[2..]);
+            try name.unit(']');
+        } else try name.latin1(d.name);
+        const f = try function.newNativeNamed(rt, d.f, try rt.internString(try name.finish()), d.len, d.magic, &.{});
         if (d.kind == .method) {
             try o.put(rt, k, .{ .object = f }, .hidden);
             continue;

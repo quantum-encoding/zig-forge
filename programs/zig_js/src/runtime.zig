@@ -270,8 +270,7 @@ pub const Runtime = struct {
         for (std.enums.values(Name)) |n| rt.names.set(n, try rt.atoms.intern(rt, .{ .latin1 = @tagName(n) }, null));
         rt.root_shape = try Shape.createRoot(rt);
         for (std.enums.values(WellKnown)) |s| {
-            var buf: [40]u8 = undefined;
-            const d = try string.fromLatin1(rt, std.fmt.bufPrint(&buf, "Symbol.{s}", .{@tagName(s)}) catch unreachable);
+            const d = try string.concat(rt, try string.fromLatin1(rt, "Symbol."), try string.fromLatin1(rt, @tagName(s)));
             rt.symbols.set(s, try rt.newSymbol(d));
         }
         rt.ready = true;
@@ -430,8 +429,7 @@ pub const Runtime = struct {
                 const c = s.codePoint(i);
                 i += c.len;
                 var buf: [4]u8 = undefined;
-                const len = std.unicode.utf8Encode(if (c.cp >= 0xd800 and c.cp < 0xe000) 0xfffd else c.cp, &buf) catch unreachable;
-                try w.writeAll(buf[0..len]);
+                try w.writeAll(string.encodeUtf8(c.cp, &buf));
             }
         }
     };
