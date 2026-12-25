@@ -62,7 +62,7 @@ M = [
     ("undo-stale", "an old undo header is not wiped first", "repair.zig", "    try store.write(0, &header);\n    try store.flush();\n    for (pieces, 0..)", "    for (pieces, 0..)"),
     ("undo-super", "the superblock is changed but not saved", "repair.zig", "    if (changed.len == 0 or std.mem.indexOfScalar(u64, changed, super_piece) != null) return changed;", "    if (changed.len != std.math.maxInt(usize)) return changed;"),
     ("undo-changed", "undo does not notice later writes", "repair.zig", "            if (!is_old and rd(u32", "            if (false and !is_old and rd(u32"),
-    ("undo-crc", "a damaged undo record is accepted", "repair.zig", "        if (rd(u32, &rec, 16) != crc.crc32c(~@as(u32, 0), rec[24..])) return error.CorruptUndo;\n", ""),
+    ("undo-crc", "damaged undo records are accepted", "repair.zig", "    if (sum != rd(u32, &header, 32)) return error.CorruptUndo;\n", ""),
     ("uninit-hosts", "a group with others' tables may be marked unwritten, and passes", "check.zig", "const own_only = which == .inode or !c.hosts.get(g);", "const own_only = which == .inode or !c.hosts.get(g) or true;"),
     ("mkfs-hosts", "mkfs marks a group with others' tables unwritten", "mkfs.zig", "!m.hosts.get(g) and in_use", "in_use"),
     ("mkfs-links", "mkfs does not count second names", "mkfs.zig", "                t.links += 1;\n", ""),

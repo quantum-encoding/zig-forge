@@ -39,7 +39,7 @@ pub const Error = dev.Error || error{
 /// Store layout, little-endian: a 1024-byte header, then one record per changed piece.
 ///
 ///     header: magic[8] version:u32 unit:u32 device_size:u64 records:u64 records_crc:u32 header_crc:u32
-///     record: index:u64 new_crc[2]:u32 old_crc:u32 pad:u32 old[1024]
+///     record: index:u64 new_crc[2]:u32 pad:u64 old[1024]
 const magic = "ZFSCKUND";
 const version = 1;
 const header_size = 1024;
@@ -90,7 +90,6 @@ pub fn apply(overlay: *dev.Overlay, pieces: []const u64, store: dev.Device) Erro
         wr(u32, &rec, 8, crc.crc32c(~@as(u32, 0), new[0..@min(len, sector)]));
         wr(u32, &rec, 12, crc.crc32c(~@as(u32, 0), new[@min(len, sector)..len]));
         try base.read(index * unit, rec[24..][0..len]);
-        wr(u32, &rec, 16, crc.crc32c(~@as(u32, 0), rec[24..]));
         sum = crc.crc32c(sum, &rec);
         try store.write(header_size + @as(u64, i) * record_size, &rec);
     }
@@ -151,7 +150,6 @@ pub fn undo(base: dev.Device, store: dev.Device, force: bool) Error!Undone {
         try store.read(header_size + @as(u64, i) * record_size, &rec);
         sum = crc.crc32c(sum, &rec);
         const at = try place(&rec, base.size);
-        if (rd(u32, &rec, 16) != crc.crc32c(~@as(u32, 0), rec[24..])) return error.CorruptUndo;
         if (force or at / unit == super_piece) continue; // the superblock had a third state
         const len: usize = @intCast(@min(unit, base.size - at));
         try base.read(at, now[0..len]);

@@ -172,6 +172,64 @@ test "power cuts anywhere in a repair: undo restores the original, or a new repa
     try testing.expect(cuts > 80);
 }
 
+test "a power cut at every single write, with an undo store left over from another repair" {
+    const bytes = try hostile.image(gpa, "ext2");
+    defer gpa.free(bytes);
+    var mem: zfsck.device.Mem = .{ .bytes = bytes, .read_only = true };
+    // Three changed blocks, and nothing in the superblock: it is still rewritten on the way.
+    var overlay: zfsck.Overlay = .init(gpa, mem.device());
+    defer overlay.deinit();
+    for ([_]u64{ 700, 900, 901 }) |b| try overlay.device().write(b * 1024 + 10, "changed");
+    const pieces = try repair.plan(gpa, &overlay);
+    defer gpa.free(pieces);
+    try testing.expectEqualSlices(u64, &.{ 1, 700, 900, 901 }, pieces);
+
+    // A finished store for the same device whose contents would be wrong to restore.
+    const stale = try gpa.alloc(u8, @intCast(repair.storeSize(pieces.len)));
+    defer gpa.free(stale);
+    {
+        const other = try gpa.dupe(u8, bytes);
+        defer gpa.free(other);
+        @memset(other[700 * 1024 ..][0..1024], 0xEE);
+        var disk: zfsck.device.Mem = .{ .bytes = other };
+        var store: zfsck.device.Mem = .{ .bytes = stale };
+        overlay.base = disk.device();
+        defer overlay.base = mem.device();
+        try repair.apply(&overlay, pieces, store.device());
+    }
+
+    var prng: std.Random.DefaultPrng = .init(3);
+    var cut: u64 = 0;
+    while (true) : (cut += 1) {
+        var finished = true;
+        for (0..4) |_| {
+            var power: Power = .{ .random = prng.random(), .left = cut };
+            var disk: Disk = try .init(&power, bytes);
+            defer disk.deinit();
+            var store: Disk = try .init(&power, stale);
+            defer store.deinit();
+            power.disks = .{ &disk, &store };
+            overlay.base = disk.device();
+            defer overlay.base = mem.device();
+            repair.apply(&overlay, pieces, store.device()) catch {
+                finished = false;
+            };
+            var after: zfsck.device.Mem = .{ .bytes = disk.durable };
+            var saved: zfsck.device.Mem = .{ .bytes = store.durable, .read_only = true };
+            if (repair.undo(after.device(), saved.device(), false)) |_| {} else |e| switch (e) {
+                error.NoUndo => {},
+                // Cut before the old store was even wiped: it still describes the other
+                // repair, and is refused because the device does not match it.
+                error.DeviceChanged => try testing.expect(cut < 2),
+                else => return e,
+            }
+            if (!std.mem.eql(u8, bytes, after.bytes)) return error.NotRestored;
+        }
+        if (finished) break;
+    }
+    try testing.expect(cut > 20);
+}
+
 test "undo refuses what it does not match" {
     const bytes = try hostile.image(gpa, "ext2");
     defer gpa.free(bytes);
