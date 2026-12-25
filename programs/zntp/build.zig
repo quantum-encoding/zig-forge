@@ -47,6 +47,17 @@ pub fn build(b: *std.Build) void {
     ke_probe.root_module.addImport("ke", ke_only);
     b.step("ke-probe", "Build the helper of tools/chrony_nts_query.py").dependOn(&b.addInstallArtifact(ke_probe, .{}).step);
 
+    const fuzz_probe = b.addExecutable(.{ .name = "fuzz-probe", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/fuzz_probe.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    const network = b.createModule(.{ .root_source_file = b.path("src/sim.zig"), .target = target, .optimize = optimize });
+    network.addImport("zntp", mod);
+    fuzz_probe.root_module.addImport("zntp", mod);
+    fuzz_probe.root_module.addImport("sim", network);
+    b.step("fuzz-probe", "Build the helper of tools/fuzz_model.py").dependOn(&b.addInstallArtifact(fuzz_probe, .{}).step);
+
     const test_step = b.step("test", "Vectors, simulated networks, hostile input; freestanding compile check");
     const suite_mod = b.createModule(.{
         .root_source_file = b.path("src/tests.zig"),

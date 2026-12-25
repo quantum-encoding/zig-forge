@@ -351,6 +351,8 @@ pub fn split() Side {
 /// Give up root for good, or end the program.
 pub fn dropPrivileges(id: u32) void {
     const none = [0]linux.gid_t{};
+    // Not on every kernel; the ids below are what counts.
+    _ = linux.prctl(@intFromEnum(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0);
     if (linux.errno(linux.setgroups(0, &none)) != .SUCCESS or
         linux.errno(linux.setresgid(id, id, id)) != .SUCCESS or
         linux.errno(linux.setresuid(id, id, id)) != .SUCCESS) fatal("cannot give up root", .{});

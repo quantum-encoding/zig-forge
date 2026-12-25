@@ -13,6 +13,8 @@ pub const stages = 8;
 pub const max_dispersion: f64 = 16;
 /// Assumed frequency tolerance, seconds per second.
 pub const phi: f64 = 15e-6;
+/// What an oscillator may well be off by, either way, while nobody has measured it, seconds per second.
+pub const unmeasured: f64 = 100e-6;
 
 pub const Sample = struct {
     /// Raw clock when the answer arrived.
@@ -55,13 +57,14 @@ pub const Filter = struct {
         return null;
     }
 
-    /// `frequency` is how much faster than the raw clock true time runs, seconds per second.
-    pub fn evaluate(f: *const Filter, now: i64, frequency: f64, precision: f64) ?Estimate {
+    /// `frequency` is how much faster than the raw clock true time runs, seconds per second, and
+    /// `unsure` the width of what it may be: an old sample has to be that much quicker to count.
+    pub fn evaluate(f: *const Filter, now: i64, frequency: f64, unsure: f64, precision: f64) ?Estimate {
         var list: [stages]Sample = undefined;
         var n: usize = 0;
         for (f.ring) |slot| if (slot) |s| {
             var i = n;
-            while (i > 0 and list[i - 1].delay > s.delay) : (i -= 1) list[i] = list[i - 1];
+            while (i > 0 and cost(list[i - 1], now, unsure) > cost(s, now, unsure)) : (i -= 1) list[i] = list[i - 1];
             list[i] = s;
             n += 1;
         };
@@ -90,6 +93,10 @@ pub const Filter = struct {
             .jitter = @max(jitter, precision),
             .samples = n,
         };
+    }
+
+    fn cost(s: Sample, now: i64, unsure: f64) f64 {
+        return s.delay + unsure * time.toSeconds(now -| s.at);
     }
 
     fn carried(s: Sample, now: i64, frequency: f64) i64 {

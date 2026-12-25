@@ -92,19 +92,36 @@ pub fn formatDrift(buf: []u8, ppb: i64) error{NoSpaceLeft}![]const u8 {
 pub const Guard = struct {
     floor: i64,
     sanity_bound: i64,
+    /// The clock has been corrected once.
     stepped: bool = false,
+    /// How far later steps have moved the clock, less `sanity_bound` for every hour since.
+    moved: u64 = 0,
+    /// Raw clock when `moved` was worked out.
+    moved_at: i64 = 0,
 
-    /// Whether the wall clock may be set from `wall` to `target` (Unix nanoseconds).
-    pub fn allowStep(g: *Guard, wall: i64, target: i64) bool {
+    const forget_ns: u128 = 3600 * time.ns_per_s;
+
+    /// Whether the wall clock may be set from `wall` to `target` (Unix nanoseconds) at `raw` on
+    /// the raw clock. After the first correction all steps in an hour share one bound.
+    pub fn allowStep(g: *Guard, raw: i64, wall: i64, target: i64) bool {
         const low = g.floor * time.ns_per_s;
         const high = (g.floor + time.window_seconds) * time.ns_per_s;
         if (target < low or target >= high) return false;
-        if (g.stepped and @abs(target -| wall) > g.sanity_bound) return false;
+        if (g.stepped) {
+            const forgotten = @as(u128, @intCast(@max(0, raw -| g.moved_at))) * @as(u64, @intCast(g.sanity_bound)) / forget_ns;
+            const moved = g.moved -| (std.math.cast(u64, forgotten) orelse std.math.maxInt(u64));
+            const after = moved +| @abs(target -| wall);
+            if (after > g.sanity_bound) return false;
+            g.moved = after;
+        }
+        g.moved_at = raw;
         g.stepped = true;
         return true;
     }
-    pub fn allowSlew(g: *const Guard, delta: i64) bool {
-        return @abs(delta) <= g.sanity_bound;
+    pub fn allowSlew(g: *Guard, delta: i64) bool {
+        if (@abs(delta) > g.sanity_bound) return false;
+        g.stepped = true;
+        return true;
     }
     pub fn allowFrequency(ppb: i64) bool {
         return @abs(ppb) <= max_frequency_ppb;

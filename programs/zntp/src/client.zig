@@ -45,7 +45,8 @@ pub const poll_floor = 4;
 pub const poll_ceiling = 17;
 
 const reply_timeout = 2 * time.ns_per_s;
-const burst_spacing = 2 * time.ns_per_s;
+/// Longer than the timeout, so there is a moment without an answer outstanding.
+const burst_spacing = reply_timeout + 100 * std.time.ns_per_ms;
 const burst_samples = 4;
 const burst_requests = 8;
 /// Polls without an answer before the interval starts to grow.
@@ -70,6 +71,8 @@ pub const Outcome = enum {
     kiss_rate,
     kiss_nts_nak,
     kiss_other,
+    /// Kiss-o'-death that anyone on the path could have made; see `unprotectedKiss`.
+    kiss_unconfirmed,
 };
 
 pub const Source = struct {
@@ -80,6 +83,8 @@ pub const Source = struct {
     track: frequency.Track = .{},
     /// The random transmit timestamp of the outstanding request.
     nonce: ?u64 = null,
+    /// An unprotected kiss-o'-death and the request it answered.
+    kiss: ?struct { code: packet.Kiss, nonce: u64 } = null,
     sent_at: i64 = 0,
     next_at: i64 = 0,
     min_poll: u5,
@@ -97,6 +102,14 @@ pub const Source = struct {
     samples: u64 = 0,
 
     pub const State = enum { free, active, denied };
+
+    /// What RATE asks for: a longer interval each time, and at least `asked`.
+    fn slowDown(s: *Source, asked: u5) void {
+        s.min_poll = @min(@max(s.min_poll + 1, asked), poll_ceiling);
+        s.poll = @max(s.poll, s.min_poll);
+        s.burst_left = 0;
+        s.next_at = @max(s.next_at, s.sent_at +| seconds(s.poll));
+    }
 };
 
 pub const Request = struct { source: usize, header: [packet.header_len]u8 };
@@ -118,6 +131,8 @@ pub const Client = struct {
     sources: [max_sources]Source,
     /// Frequency error of the raw clock, seconds per second.
     frequency: f64 = 0,
+    /// How wide the range is that it may be in.
+    frequency_unsure: f64 = 2 * filter.unmeasured,
     /// The interval the discipline wants, log2 seconds.
     poll: u5,
 
@@ -230,7 +245,37 @@ pub const Client = struct {
         c.sources[source].sent_at = at;
     }
 
-    /// `verified`: nts.Session.verify did not call the datagram bad. It only matters for a
+    /// An NTS server that does not know our keys can only answer without protection, and then so
+    /// can anyone on the path. The request stays outstanding; `confirmedKiss` reports the kiss if
+    /// no protected answer comes (RFC 8915 §5.7). For datagrams nts.Session.verify calls `kiss`.
+    pub fn unprotectedKiss(c: *Client, source: usize, datagram: []const u8) Outcome {
+        const s = &c.sources[source];
+        const nonce = s.nonce orelse return .ignored_no_request;
+        if (s.state != .active) return .ignored_no_request;
+        if (datagram.len < packet.header_len) return .ignored_malformed;
+        const h = packet.Header.decode(datagram[0..packet.header_len]);
+        if (h.mode != .server or h.version != 4) return .ignored_malformed;
+        if (h.origin.raw != nonce) return .ignored_wrong_origin;
+        const code = packet.kiss(h) orelse return .ignored_unauthenticated;
+        if (code == .other) return .ignored_unauthenticated;
+        s.kiss = .{ .code = code, .nonce = nonce };
+        return .kiss_unconfirmed;
+    }
+
+    /// A server whose last word on a request that is over was an unprotected kiss-o'-death. RATE
+    /// has already been obeyed; for the others the caller establishes new keys, at intervals.
+    pub fn confirmedKiss(c: *Client) ?struct { source: usize, code: packet.Kiss } {
+        for (&c.sources, 0..) |*s, i| {
+            const k = s.kiss orelse continue;
+            if (s.nonce == k.nonce) continue;
+            s.kiss = null;
+            if (k.code == .rate) s.slowDown(0);
+            return .{ .source = i, .code = k.code };
+        }
+        return null;
+    }
+
+    /// `verified`: nts.Session.verify called the datagram authentic. It only matters for a
     /// source added as authenticated.
     pub fn receive(c: *Client, source: usize, datagram: []const u8, arrived: i64, verified: bool) Outcome {
         const s = &c.sources[source];
@@ -244,19 +289,14 @@ pub const Client = struct {
         if (packet.kiss(h)) |code| {
             if (s.authenticated and !verified) return .ignored_unauthenticated;
             s.nonce = null;
+            s.kiss = null;
             switch (code) {
                 .deny, .restrict => {
                     s.state = .denied;
-                    s.filter.clear();
-                    s.reach = 0;
                     return .kiss_denied;
                 },
                 .rate => {
-                    const asked: u5 = @intCast(std.math.clamp(h.poll, 0, poll_ceiling));
-                    s.min_poll = @min(@max(s.min_poll + 1, asked), poll_ceiling);
-                    s.poll = @max(s.poll, s.min_poll);
-                    s.burst_left = 0;
-                    s.next_at = @max(s.next_at, s.sent_at +| seconds(s.poll));
+                    s.slowDown(@intCast(std.math.clamp(h.poll, 0, poll_ceiling)));
                     return .kiss_rate;
                 },
                 .nts_nak => return .kiss_nts_nak,
@@ -267,6 +307,7 @@ pub const Client = struct {
 
         // The answer is used up whatever it says, so replaying it does nothing.
         s.nonce = null;
+        s.kiss = null;
         if (h.leap == packet.Header.leap_unsynchronized or h.stratum >= 16) {
             s.leap = packet.Header.leap_unsynchronized;
             return .rejected_unsynchronized;
@@ -318,7 +359,7 @@ pub const Client = struct {
     }
 
     /// The estimate, or where there is none a rough one, if the wall clock is wrong by at least
-    /// ten times the rough one's bound. Where the raw clock loses ticks a server's samples
+    /// ten times the rough one's bound, so that it can only get better. Where the raw clock loses ticks a server's samples
     /// contradict each other by seconds; that is no reason to leave a clock wrong by years.
     pub fn correction(c: *const Client, now: i64, wall_minus_raw: i64) ?Estimate {
         if (c.estimate(now)) |e| return e;
@@ -349,10 +390,15 @@ pub const Client = struct {
             n += 1;
         }
         const r = selection.select(list[0..n], c.quorum()) orelse return null;
+        // Only one in the majority need be honest, and it may be the one whose sample is oldest.
+        var widest: f64 = 0;
+        for (list[0..n]) |l| if (r.truechimers >> @intCast(l.id) & 1 != 0) {
+            widest = @max(widest, l.distance);
+        };
         return .{
             .unix_minus_raw = reference +| time.fromSeconds(r.offset),
-            .jitter = r.distance,
-            .distance = r.distance,
+            .jitter = widest,
+            .distance = widest,
             .truechimers = r.truechimers,
             .survivors = r.survivors,
             .rough = true,
@@ -367,7 +413,7 @@ pub const Client = struct {
         for (c.sources, 0..) |s, i| {
             if (s.state != .active or s.reach == 0) continue;
             if (s.leap == packet.Header.leap_unsynchronized or s.stratum == 0 or s.stratum >= 16) continue;
-            const e = s.filter.evaluate(now, c.frequency, c.options.precision) orelse continue;
+            const e = s.filter.evaluate(now, c.frequency, c.frequency_unsure, c.options.precision) orelse continue;
             const distance = @max(0.01, s.root_delay + e.delay) / 2 + s.root_dispersion + e.dispersion + e.jitter;
             if (distance > c.options.max_distance + filter.phi * time.exp2(s.poll)) continue;
             if (n == 0) reference = e.server_minus_raw;
@@ -390,20 +436,30 @@ pub const Client = struct {
         };
     }
 
-    /// Take the frequency error of the raw clock from the servers in `survivors`, each weighted
-    /// by how well its line fits. False while none is known well enough.
-    pub fn learnFrequency(c: *Client, survivors: u16) bool {
-        var sum: f64 = 0;
-        var weights: f64 = 0;
+    /// Take the frequency error of the raw clock from the servers in `truechimers`, but follow them
+    /// only as far as more of them agree than can be wrong. How well a line fits is no measure of a
+    /// server's honesty. False while too few slopes are known well enough.
+    pub fn learnFrequency(c: *Client, truechimers: u16) bool {
+        var slopes: [max_sources]f64 = undefined;
+        var n: usize = 0;
         for (&c.sources, 0..) |*s, i| {
-            if (survivors >> @intCast(i) & 1 == 0) continue;
+            if (truechimers >> @intCast(i) & 1 == 0) continue;
             const f = s.track.fit() orelse continue;
-            const w = 1 / (f.err * f.err);
-            sum += w * f.slope;
-            weights += w;
+            slopes[n] = f.slope;
+            n += 1;
         }
-        if (weights == 0) return false;
-        c.frequency = sum / weights;
+        const all = c.configured();
+        const wrong = @min(all -| c.quorum(), (all -| 1) / 2);
+        if (n <= wrong) return false;
+        std.sort.insertion(f64, slopes[0..n], {}, std.sort.asc(f64));
+        // One honest server at least says no less than `low`, and one no more than `high`.
+        const low = slopes[n - 1 - wrong];
+        const high = slopes[wrong];
+        c.frequency = if (low < high)
+            std.math.clamp(c.frequency, low, high)
+        else
+            (slopes[(n - 1) / 2] + slopes[n / 2]) / 2;
+        c.frequency_unsure = @min(@abs(high - low), 2 * filter.unmeasured);
         return true;
     }
 

@@ -1,8 +1,8 @@
 //! The process that may set the clock, and what the network process may ask of it.
 //!
 //! It reads fixed-size requests from a pipe and applies `Guard` to each, so a network process
-//! under an attacker's control can at worst set the clock once and then move it in bounded
-//! amounts. `Clock` is the real one (os.zig) or a test's.
+//! under an attacker's control can at worst set the clock once, if it has not been corrected yet,
+//! and then move it by a bounded amount per hour. `Clock` is the real one (os.zig) or a test's.
 
 const std = @import("std");
 const time = @import("time.zig");
@@ -32,7 +32,8 @@ pub fn handle(guard: *discipline.Guard, clock: anytype, request: Request) Status
 fn apply(guard: *discipline.Guard, clock: anytype, request: Request) (ClockError || error{Refused})!void {
     switch (@as(Op, @enumFromInt(request.op))) {
         .step => {
-            if (!guard.allowStep(clock.wall(), request.value +| clock.raw())) return error.Refused;
+            const raw = clock.raw();
+            if (!guard.allowStep(raw, clock.wall(), request.value +| raw)) return error.Refused;
             try clock.set(request.value);
         },
         .slew => {

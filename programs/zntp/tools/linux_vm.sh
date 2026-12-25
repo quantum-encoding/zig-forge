@@ -1,12 +1,12 @@
 #!/bin/sh
 # Run zntp as root on a real Linux kernel in a throwaway VM whose clock starts in 2020.
 #
-#   tools/linux_vm.sh <kernel> <Alpine initramfs> <static aarch64 zntp> <work dir>
+#   tools/linux_vm.sh <kernel> <Alpine initramfs> <static zntp> <work dir> [aarch64|x86_64]
 #
-# Needs qemu-system-aarch64 and tools/farm.py running on the host. The guest has no disk;
+# Needs qemu-system-<machine> and tools/farm.py running on the host. The guest has no disk;
 # its console is printed, ending with "vm-check done".
 set -eu
-kernel=$1; base=$2; bin=$3; work=$4
+kernel=$1; base=$2; bin=$3; work=$4; machine=${5:-aarch64}
 root=$work/root
 mkdir -p "$root/zntp"
 cp "$bin" "$root/zntp/zntp"
@@ -52,6 +52,10 @@ INIT
 chmod +x "$root/init"
 (cd "$root" && find . | cpio -o -H newc 2>/dev/null | gzip -1) > "$work/extra.gz"
 cat "$base" "$work/extra.gz" > "$work/initrd"
-exec qemu-system-aarch64 -machine virt -accel hvf -accel tcg -cpu max -m 512 -smp 1 -nographic -no-reboot \
-  -rtc base=2020-01-01T00:00:00 -kernel "$kernel" -initrd "$work/initrd" -append "console=ttyAMA0 quiet" \
+case $machine in
+aarch64) set -- -machine virt -accel hvf -accel tcg; console=ttyAMA0 ;;
+x86_64) set -- -accel kvm -accel tcg; console=ttyS0 ;;
+esac
+exec "qemu-system-$machine" "$@" -cpu max -m 512 -smp 1 -nographic -no-reboot \
+  -rtc base=2020-01-01T00:00:00 -kernel "$kernel" -initrd "$work/initrd" -append "console=$console quiet" \
   -netdev user,id=n0,restrict=off -device virtio-net-pci,netdev=n0 -device virtio-rng-pci </dev/null

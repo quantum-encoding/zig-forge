@@ -129,6 +129,9 @@ test "key establishment answers that must be refused" {
         .{ .want = error.NotOffered, .bytes = next_ntp ++ "\x80\x04\x00\x00" ++ cookie_12 ++ end },
         .{ .want = error.NotOffered, .bytes = next_ntp ++ "\x80\x04\x00\x02\x00\x1e" ++ cookie_12 ++ end },
         .{ .want = error.NoCookies, .bytes = next_ntp ++ aead_siv ++ end },
+        // No extension field can carry it: RFC 7822 wants 16 bytes with the head, in fours.
+        .{ .want = error.NoCookies, .bytes = next_ntp ++ aead_siv ++ "\x00\x05\x00\x08abcdefgh" ++ end },
+        .{ .want = error.NoCookies, .bytes = next_ntp ++ aead_siv ++ "\x00\x05\x00\x0dabcdefghijklm" ++ end },
         .{ .want = error.ServerError, .bytes = next_ntp ++ aead_siv ++ "\x80\x03\x00\x02\x00\x01" ++ cookie_12 ++ end },
     };
     for (cases, 0..) |case, i| {
@@ -239,6 +242,61 @@ test "a source with NTS takes nothing from unverified packets" {
     try testing.expectEqual(.sample, c.receive(0, answer, 1_000_000_000, ok));
 }
 
+test "an unprotected kiss: the protected answer still counts, and without one it is acted on later" {
+    var l: Line = .{};
+    const ms = std.time.ns_per_ms;
+    for ([_]*const [4]u8{ "NTSN", "DENY", "RSTR", "RATE" }) |code| {
+        var s = try recorded(&l, 0);
+        const answer = l.words[2];
+        var c = try zntp.Client.init(.{ .floor = 1_700_000_000 });
+        _ = try c.add(0, true);
+        var prng = std.Random.DefaultPrng.init(1);
+        _ = c.next(0, prng.random()).?;
+        c.sources[0].nonce = 0x0123456789abcdef;
+        const fresh = c;
+
+        // Made by someone who saw the request: right origin, right unique identifier, no key.
+        var forged: [84]u8 = @splat(0);
+        forged[0..48].* = answer[0..48].*;
+        forged[1] = 0;
+        forged[2] = 17;
+        forged[12..16].* = code.*;
+        forged[48..84].* = "\x01\x04\x00\x24".* ++ s.unique_id;
+        for (0..2) |_| {
+            try testing.expectEqual(nts.Verdict.kiss, s.verify(&forged));
+            try testing.expectEqual(.kiss_unconfirmed, c.unprotectedKiss(0, &forged));
+        }
+        try testing.expect(c.confirmedKiss() == null);
+        var other = forged;
+        other[24] ^= 1;
+        try testing.expectEqual(.ignored_wrong_origin, c.unprotectedKiss(0, &other));
+
+        const waiting = c;
+        try testing.expectEqual(nts.Verdict.authentic, s.verify(answer));
+        try testing.expectEqual(.sample, c.receive(0, answer, 1000 * ms, true));
+        try testing.expect(c.confirmedKiss() == null);
+        try testing.expectEqual(fresh.sources[0].min_poll, c.sources[0].min_poll);
+
+        // Nothing else came.
+        c = waiting;
+        try testing.expectEqual(0, c.expired(5000 * ms).?);
+        const k = c.confirmedKiss().?;
+        try testing.expectEqual(packet.kiss(packet.Header.decode(forged[0..48])).?, k.code);
+        try testing.expect(c.confirmedKiss() == null);
+        try testing.expectEqual(.active, c.sources[0].state);
+        // One step slower, not the 36 hours the packet asks for.
+        const slower: u5 = if (k.code == .rate) 1 else 0;
+        try testing.expectEqual(fresh.sources[0].min_poll + slower, c.sources[0].min_poll);
+        if (k.code == .rate) try testing.expect(c.sources[0].next_at >= 128_000 * ms and c.sources[0].next_at < 300_000 * ms);
+
+        // Or the next request went out first.
+        c = waiting;
+        _ = c.next(200_000 * ms, prng.random()).?;
+        try testing.expectEqual(k.code, c.confirmedKiss().?.code);
+        try testing.expect(c.sources[0].nonce != null);
+    }
+}
+
 test "requests with the largest cookies fit a datagram; without cookies there is none" {
     var s: nts.Session = .{ .c2s = @splat(1), .s2c = @splat(2) };
     for (&s.cookies) |*c| c.* = .{ .len = nts.max_cookie_len, .bytes = @splat(7) };
@@ -265,6 +323,29 @@ test "an answer sealed with the right key but without the unique identifier is r
     d[48..56].* = .{ 0x04, 0x04, 0, 40, 0, 16, 0, 16 };
     Siv.encrypt(&.{}, d[72..88], &.{}, d[0..48], d[56..72], s.s2c);
     try testing.expectEqual(nts.Verdict.bad, s.verify(&d));
+}
+
+test "two unique identifiers, a kiss with none, and more cookies than there is room for" {
+    var l: Line = .{};
+    var s = try recorded(&l, 0);
+    const id = "\x01\x04\x00\x24".* ++ s.unique_id;
+    var d: [160]u8 = @splat(0);
+    d[0..48].* = l.words[2][0..48].*;
+    d[48..84].* = id;
+    d[84..120].* = id;
+    d[120..128].* = .{ 0x04, 0x04, 0, 40, 0, 16, 0, 16 };
+    Siv.encrypt(&.{}, d[144..160], &.{}, d[0..120], d[128..144], s.s2c);
+    try testing.expectEqual(nts.Verdict.bad, s.verify(&d));
+
+    s.count = nts.max_cookies;
+    const first = s.cookies[0];
+    try testing.expectEqual(nts.Verdict.authentic, s.verify(l.words[2]));
+    try testing.expectEqual(nts.max_cookies, s.count);
+    try testing.expectEqualSlices(u8, first.slice(), s.cookies[0].slice());
+
+    try l.read("nak", 0);
+    s.outstanding = true;
+    try testing.expectEqual(nts.Verdict.bad, s.verify(l.words[1][0..48]));
 }
 
 test "random and mutated NTS input never crashes" {

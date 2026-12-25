@@ -4,7 +4,7 @@
     python3 -I tools/mutate.py <zig> <scratch dir> [--chronyd <path>] [mutation-id ...]
 
 Each mutation replaces one exact snippet (it must occur once) in a copy of src/ under the
-scratch dir, so the working tree is never touched. Four run at a time, one compiler job each.
+scratch dir, so the working tree is never touched. Four (or MUTATE_JOBS) run at a time, one compiler job each.
 A mutation that does not compile is a fault of this list, not a catch. Prints the table for
 MUTATIONS.md; exit 1 if one survived or did not compile. With --chronyd, only the rules of LIVE,
 one after another, against tools/chrony_nts_query.py.
@@ -13,6 +13,7 @@ import concurrent.futures as cf
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -62,10 +63,14 @@ def run(m):
             return live(m, d)
         finally:
             shutil.copy(path, target)
+    # A session of its own, so that a test that hangs is stopped and not only the build it runs under.
+    p = subprocess.Popen([zig, "build", "ke" if m[1] == "ke.zig" else "suite", "-j1"], cwd=d,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     try:
-        p = subprocess.run([zig, "build", "ke" if m[1] == "ke.zig" else "suite", "-j1"], cwd=d, capture_output=True, text=True, timeout=120)
-        out = p.stderr + p.stdout
+        out = p.communicate(timeout=120)[0]
     except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
         return m, "red", ["(hung: timed out)"]
     finally:
         shutil.copy(path, target)
@@ -95,7 +100,7 @@ def live(m, d):
 todo = [m for m in (LIVE if chronyd else MUTATIONS) if not only or m[0] in only]
 bad = 0
 print("| mutation | file | result | tests red |\n|---|---|---|---|")
-with cf.ThreadPoolExecutor(1 if chronyd else 4) as pool:
+with cf.ThreadPoolExecutor(1 if chronyd else int(os.environ.get("MUTATE_JOBS", "4"))) as pool:
     for m, result, red in pool.map(run, todo):
         bad += result != "red"
         print(f"| `{m[0]}`: {m[2]} | `src/{m[1]}` | {result} | {len(red)}: {'; '.join(red)} |", flush=True)

@@ -104,7 +104,7 @@ test "an answer from chronyd: header, origin check and offset" {
     c.sources[0].nonce = 0x0123456789abcdef;
     c.sent(0, t1);
     try testing.expectEqual(zntp.client.Outcome.sample, c.receive(0, &answer, t4, false));
-    const e = c.sources[0].filter.evaluate(t4, 0, 1e-9).?;
+    const e = c.sources[0].filter.evaluate(t4, 0, 0, 1e-9).?;
     try testing.expect(@abs(e.server_minus_raw) <= @divFloor(t4 - t1, 2) + 1);
     try testing.expect(e.delay <= time.toSeconds(t4 - t1));
 }
@@ -163,7 +163,7 @@ test "RFC 5905 section 10: dispersion of an empty, filling and full filter" {
     var last: f64 = 16;
     for (0..8) |i| {
         f.push(.{ .at = 0, .server_minus_raw = 0, .delay = 0.01, .dispersion = 0.001 });
-        const e = f.evaluate(0, 0, 1e-6).?;
+        const e = f.evaluate(0, 0, 0, 1e-6).?;
         // "each time a valid tuple is shifted into the register, the dispersion drops by a
         // little less than half"
         if (i < 4) try testing.expect(e.dispersion < 0.52 * last and e.dispersion > 0.47 * last);
@@ -178,7 +178,7 @@ test "the filter takes the sample with the shortest round trip, and jitter aroun
     f.push(.{ .at = 0, .server_minus_raw = 9_000_000, .delay = 0.05, .dispersion = 0 });
     f.push(.{ .at = 1, .server_minus_raw = 1_000_000, .delay = 0.01, .dispersion = 0 });
     f.push(.{ .at = 2, .server_minus_raw = 5_000_000, .delay = 0.03, .dispersion = 0 });
-    const e = f.evaluate(2, 0, 1e-6).?;
+    const e = f.evaluate(2, 0, 0, 1e-6).?;
     try testing.expectEqual(@as(i64, 1_000_000), e.server_minus_raw);
     // sqrt(((9-1)^2 + (5-1)^2) / (3-1)) ms, RFC 5905 §10's formula by hand.
     try testing.expectApproxEqAbs(@sqrt(@as(f64, 40)) * 1e-3, e.jitter, 1e-9);
@@ -187,8 +187,8 @@ test "the filter takes the sample with the shortest round trip, and jitter aroun
 test "error bounds of an old sample grow by 15 ppm" {
     var f: zntp.filter.Filter = .{};
     for (0..8) |_| f.push(.{ .at = 0, .server_minus_raw = 0, .delay = 0.01, .dispersion = 0 });
-    const now = f.evaluate(0, 0, 1e-6).?.dispersion;
-    const later = f.evaluate(1000 * s_ns, 0, 1e-6).?.dispersion;
+    const now = f.evaluate(0, 0, 0, 1e-6).?.dispersion;
+    const later = f.evaluate(1000 * s_ns, 0, 0, 1e-6).?.dispersion;
     try testing.expectApproxEqRel(@as(f64, 0.015 * 255.0 / 256.0), later - now, 1e-6);
 }
 
@@ -251,6 +251,34 @@ test "an answer with the wrong origin is ignored and the real one still counts" 
     h.origin.raw = 0;
     try testing.expectEqual(.ignored_wrong_origin, w.give(h, 5 * ms));
     try testing.expectEqual(.sample, w.give(w.answer(), 10 * ms));
+}
+
+test "a server that loses its own source, or gets another address, starts from nothing" {
+    var w = try Wire.init();
+    try testing.expectEqual(.sample, w.give(w.answer(), 10 * ms));
+    w.send(3 * s_ns);
+    try testing.expectEqual(.sample, w.give(w.answer(), 3 * s_ns + 10 * ms));
+    const now = 3 * s_ns + 20 * ms;
+    var moved = w.client;
+    moved.sources[0].authenticated = true;
+    moved.restart(0, now);
+    try testing.expect(moved.sources[0].filter.newest() == null);
+    try testing.expectEqual(0, moved.sources[0].reach);
+    try testing.expect(moved.sources[0].authenticated);
+
+    w.send(6 * s_ns);
+    var h = w.answer();
+    h.leap = 3;
+    try testing.expectEqual(.rejected_unsynchronized, w.give(h, 6 * s_ns + 10 * ms));
+    try testing.expectEqual(3, w.client.sources[0].leap);
+}
+
+test "a server cannot excuse a wrong hold time with a coarse clock" {
+    var w = try Wire.init();
+    var h = w.answer();
+    h.precision = 20;
+    h.transmit = .fromUnix(Wire.truth + 100 * s_ns);
+    try testing.expectEqual(.rejected_timestamps, w.give(h, 10 * ms));
 }
 
 test "a forged kiss-o'-death with the wrong origin does nothing" {
@@ -382,6 +410,17 @@ test "RATE lengthens the interval every time and stops the burst; DENY and RSTR 
     }
 }
 
+test "what a server said before it refused us does not count" {
+    var servers: [1]sim.Server = @splat(.{});
+    var s = try sim.Sim.init(&servers, truth0, 0, .{}, .{}, 1);
+    s.run(minute);
+    try testing.expect(s.client.estimate(s.raw) != null);
+    servers[0].behaviour = .{ .kiss = "DENY" };
+    s.run(10 * minute);
+    try testing.expect(s.client.estimate(s.raw) == null);
+    try testing.expect(s.client.correction(s.raw, 0) == null);
+}
+
 // ---- whole system, simulated ----
 
 const truth0: i64 = (time.default_floor + 40 * 86_400) * s_ns;
@@ -432,8 +471,8 @@ test "a rough estimate needs a majority, the end of the burst and an error far b
     try testing.expectEqual(@as(u32, 0), s.steps);
 
     var honest: [4]sim.Server = @splat(.{});
-    // Almost right when the burst ends, six seconds in.
-    s = try sim.Sim.init(&honest, truth0, truth0 + 3600 * ms, .{}, .{}, 7);
+    // Almost right when the burst ends, 6.3 seconds in.
+    s = try sim.Sim.init(&honest, truth0, truth0 + 3780 * ms, .{}, .{}, 7);
     s.drift = 0.6;
     s.run(8 * s_ns);
     try testing.expectEqual(@as(u32, 0), s.steps);
@@ -518,6 +557,50 @@ test "a 50 ppm oscillator is learnt, and the clock is slewed, never stepped agai
     }
 }
 
+test "before the oscillator's error is known the clock follows fresh samples" {
+    // So much noise that the error is not known for hours, and one quick answer now and then.
+    for (0..20) |seed| {
+        var servers: [3]sim.Server = @splat(.{ .out = 20 * ms, .back = 20 * ms, .noise = 40 * ms });
+        var s = try sim.Sim.init(&servers, truth0, truth0, .{}, .{}, seed);
+        s.drift = 100e-6;
+        for (1..60) |k| {
+            s.run(@as(i64, @intCast(k)) * 5 * minute);
+            errdefer std.debug.print("seed {d} after {d} min, frequency {d}\n", .{ seed, k * 5, s.client.frequency });
+            try within(s.wallError(), 250 * ms);
+        }
+    }
+}
+
+test "an old honest answer does not vouch for a liar" {
+    for (0..40) |seed| {
+        var servers: [3]sim.Server = @splat(.{ .noise = 3 * ms, .loss = 40 });
+        servers[seed % 3].behaviour = .{ .liar = 5 * s_ns };
+        var s = try sim.Sim.init(&servers, truth0, truth0, .{}, .{ .step_only = true }, seed);
+        s.drift = 65e-6;
+        for (1..25) |k| {
+            s.run(@as(i64, @intCast(k)) * 10 * minute);
+            errdefer std.debug.print("seed {d} after {d} min\n", .{ seed, k * 10 });
+            try within(s.wallError(), 500 * ms);
+        }
+    }
+}
+
+test "a server whose drift hides the oscillator's error does not make it known" {
+    // Four of nine are wrong; the fourth drifts as the oscillator does.
+    for (0..20) |seed| {
+        var servers: [9]sim.Server = @splat(.{ .noise = 1 * ms, .loss = 10 });
+        for (servers[0..3]) |*v| v.behaviour = .silent;
+        servers[3].behaviour = .{ .ramp = -116e-6 };
+        var s = try sim.Sim.init(&servers, truth0, 0, .{}, .{}, seed);
+        s.drift = 116.2e-6;
+        for (1..25) |k| {
+            s.run(@as(i64, @intCast(k)) * 10 * minute);
+            errdefer std.debug.print("seed {d} after {d} min\n", .{ seed, k * 10 });
+            try within(s.wallError(), 250 * ms);
+        }
+    }
+}
+
 test "where the clock can only be stepped it stays within the step threshold" {
     var servers: [4]sim.Server = @splat(.{});
     var s = try sim.Sim.init(&servers, truth0, 0, .{}, .{ .step_only = true }, 6);
@@ -568,6 +651,20 @@ test "polling is polite" {
 
 // ---- discipline and guard ----
 
+test "RFC 5905 section 11.2.2: the outlier goes, and a lower stratum leads" {
+    var list: [4]zntp.select.Candidate = undefined;
+    // All agree within their distances; the last is further from the others than they are among themselves.
+    for (&list, [_]f64{ 0, 0.001, 0.002, 0.04 }, 0..) |*c, offset, i| c.* = .{ .id = i, .offset = offset, .distance = 0.1, .jitter = 1e-6, .stratum = 2 };
+    const r = zntp.select.select(&list, 1).?;
+    try testing.expectEqual(@as(u16, 0b1111), r.truechimers);
+    try testing.expectEqual(@as(u16, 0b0111), r.survivors);
+
+    list[0].stratum = 3;
+    list[0].distance = 0.05;
+    list[1].distance = 0.09;
+    try testing.expectEqual(0.09, zntp.select.select(list[0..2], 1).?.distance);
+}
+
 test "a frequency is reported only when the line fits" {
     var clean: zntp.frequency.Track = .{};
     var noisy: zntp.frequency.Track = .{};
@@ -593,15 +690,75 @@ test "after the first update an offset over the threshold is slewed, not stepped
 
 test "the guard: one free step, then only bounded ones, never outside the window" {
     var g: zntp.Guard = .{ .floor = time.default_floor, .sanity_bound = 1000 * s_ns };
-    try testing.expect(!g.allowStep(0, 0));
-    try testing.expect(!g.allowStep(0, (time.default_floor - 1) * s_ns));
-    try testing.expect(!g.allowStep(0, std.math.maxInt(i64)));
-    try testing.expect(g.allowStep(0, truth0));
-    try testing.expect(!g.allowStep(truth0, truth0 + 1001 * s_ns));
-    try testing.expect(g.allowStep(truth0, truth0 - 999 * s_ns));
+    try testing.expect(!g.allowStep(0, 0, 0));
+    try testing.expect(!g.allowStep(0, 0, (time.default_floor - 1) * s_ns));
+    try testing.expect(!g.allowStep(0, 0, std.math.maxInt(i64)));
+    try testing.expect(g.allowStep(0, 0, truth0));
+    try testing.expect(!g.allowStep(0, truth0, truth0 + 1001 * s_ns));
+    try testing.expect(g.allowStep(0, truth0, truth0 - 999 * s_ns));
     try testing.expect(!g.allowSlew(1001 * s_ns));
     try testing.expect(!g.allowSlew(std.math.minInt(i64)));
     try testing.expect(!zntp.Guard.allowFrequency(500_001));
+}
+
+test "the guard: many steps move the clock no further than one may, per hour" {
+    var g: zntp.Guard = .{ .floor = time.default_floor, .sanity_bound = 1000 * s_ns };
+    try testing.expect(g.allowStep(0, 0, truth0));
+    var wall = truth0;
+    for (0..10_000) |i| {
+        const raw = @as(i64, @intCast(i)) * 100 * ms;
+        if (g.allowStep(raw, wall, wall + 900 * s_ns)) wall += 900 * s_ns;
+    }
+    // 1000 s pass: the bound, and 1000/3600 of it again.
+    try testing.expectEqual(truth0 + 900 * s_ns, wall);
+    try testing.expect(!g.allowStep(1000 * s_ns, wall, wall - 900 * s_ns)); // back counts as well
+    try testing.expect(g.allowStep(1000 * s_ns, wall, wall + 370 * s_ns));
+    try testing.expect(!g.allowStep(1000 * s_ns, wall, wall + 10 * s_ns));
+    // An hour later there is room for one more, but no more than one saved up.
+    try testing.expect(g.allowStep(100 * hour, wall, wall + 1000 * s_ns));
+    try testing.expect(!g.allowStep(100 * hour, wall, wall + s_ns));
+    // A raw clock that goes back gives nothing.
+    try testing.expect(!g.allowStep(0, wall, wall + s_ns));
+}
+
+test "the guard: a clock that was right enough to slew has no free step left" {
+    var g: zntp.Guard = .{ .floor = time.default_floor, .sanity_bound = 1000 * s_ns };
+    try testing.expect(!g.allowSlew(1001 * s_ns));
+    try testing.expect(!g.stepped);
+    try testing.expect(g.allowSlew(5 * ms));
+    try testing.expect(!g.allowStep(0, truth0, truth0 + 86_400 * s_ns));
+    try testing.expect(g.allowStep(0, truth0, truth0 + 5 * s_ns));
+}
+
+test "a perfect line over a few minutes is no measure of the frequency" {
+    var t: zntp.frequency.Track = .{};
+    for (0..16) |k| t.add(@as(i64, @intCast(k)) * 31 * s_ns, @as(i64, @intCast(k)) * 31 * 50_000);
+    try testing.expect(t.fit() == null);
+}
+
+test "one server with a perfect line does not set the frequency" {
+    var c = try zntp.Client.init(.{});
+    for (0..3) |i| {
+        _ = try c.add(0, false);
+        for (0..16) |k| {
+            const at = @as(i64, @intCast(k)) * 64 * s_ns;
+            // Two honest ones at 20 ppm with half a millisecond of noise; one at 400 ppm without.
+            const noise: i64 = if (k * (i + 3) % 5 < 2) 500_000 else 0;
+            c.sources[i].track.add(at, if (i == 1) @divExact(at, 2500) else @divExact(at, 50_000) + noise);
+        }
+    }
+    try testing.expect(c.learnFrequency(0b111));
+    try testing.expectApproxEqAbs(@as(f64, 20e-6), c.frequency, 2e-6);
+    try testing.expect(!c.learnFrequency(0));
+    // Alone it says nothing, though the others are not known well enough yet.
+    c.frequency = 0;
+    try testing.expect(!c.learnFrequency(0b010));
+
+    // Two of five, with only one honest slope known: no further than that one.
+    for (0..2) |_| _ = try c.add(0, false);
+    c.sources[2].track = c.sources[1].track;
+    try testing.expect(c.learnFrequency(0b111));
+    try testing.expectApproxEqAbs(@as(f64, 20e-6), c.frequency, 2e-6);
 }
 
 test "drift files" {
@@ -802,6 +959,7 @@ test "extension fields: lengths are checked" {
         .{ .bytes = &([_]u8{ 1, 4, 0, 16 } ++ zeros), .ok = true },
         .{ .bytes = &([_]u8{ 1, 4, 0, 20 } ++ zeros), .ok = false }, // past the end
         .{ .bytes = &([_]u8{ 1, 4, 0, 15 } ++ zeros), .ok = false }, // not a multiple of 4
+        .{ .bytes = &([_]u8{ 1, 4, 0, 17 } ++ zeros ++ zeros), .ok = false },
         .{ .bytes = &([_]u8{ 1, 4, 0, 12 } ++ zeros), .ok = false }, // RFC 7822: at least 16
         .{ .bytes = &([_]u8{ 1, 4, 0, 0 } ++ zeros), .ok = false },
         .{ .bytes = &.{ 1, 4 }, .ok = false },

@@ -11,6 +11,8 @@ pub const Behaviour = union(enum) {
     honest,
     /// Time wrong by this many nanoseconds.
     liar: i64,
+    /// Right at boot, then wrong by this many seconds more every second.
+    ramp: f64,
     silent,
     /// Kiss-o'-death with this code to every request.
     kiss: *const [4]u8,
@@ -138,7 +140,7 @@ pub const Sim = struct {
             },
             .slew => s.slew_left = offset,
         }
-        if (!e.rough and s.client.learnFrequency(e.survivors) and !s.discipline.options.step_only) s.wall_frequency = s.client.frequency;
+        if (!e.rough and s.client.learnFrequency(e.truechimers) and !s.discipline.options.step_only) s.wall_frequency = s.client.frequency;
         s.client.setPoll(s.discipline.poll);
     }
 
@@ -172,7 +174,12 @@ pub const Sim = struct {
             .honest => {},
             .silent => return,
             .honest_until => |t| if (s.raw > t) return,
-            .liar => |by| {
+            .liar, .ramp => {
+                const by = switch (v.behaviour) {
+                    .liar => |by| by,
+                    .ramp => |rate| time.fromSeconds(rate * time.toSeconds(s.raw)),
+                    else => unreachable,
+                };
                 h.reference = .fromUnix(at_server + by - 5_000_000_000);
                 h.receive = .fromUnix(at_server + by);
                 h.transmit = .fromUnix(at_server + by + 20_000);

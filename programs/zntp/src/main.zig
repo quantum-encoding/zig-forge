@@ -158,6 +158,8 @@ const Peer = struct {
     session: ?nts.Session = null,
     /// Key establishments that failed in a row.
     failures: u32 = 0,
+    /// `address` is not this server's own: its key establishment named another.
+    redirected: bool = false,
 
     fn dropSession(p: *Peer) void {
         if (p.session) |*s| {
@@ -212,6 +214,7 @@ const Loop = struct {
             .saved_at = os.raw(),
         };
         l.client.frequency = @as(f64, @floatFromInt(start_ppb)) / 1e9;
+        if (start_ppb != 0) l.client.frequency_unsure = 0; // measured before
         for (list, 0..) |s, i| {
             _ = l.client.add(zntp.client.never, s.nts) catch refuse("too many servers", .{});
             l.peers[i] = .{ .server = s };
@@ -235,6 +238,16 @@ const Loop = struct {
                 if (!l.synchronized) l.correct();
             }
             if (mode != .daemon and l.synchronized) return 0;
+            while (l.client.confirmedKiss()) |k| switch (k.code) {
+                // It no longer knows our keys (RFC 8915 section 5.7).
+                .nts_nak => l.renew(k.source, .keep),
+                .deny, .restrict => {
+                    say("{s} refuses to serve us with these keys", .{l.peers[k.source].server.host});
+                    l.renew(k.source, .drop);
+                },
+                .rate => say("{s} asks for fewer requests", .{l.peers[k.source].server.host}),
+                .other => {},
+            };
             while (l.client.next(os.raw(), os.random)) |r| l.transmit(r);
 
             var wake = l.client.nextWake() orelse zntp.client.never;
@@ -272,13 +285,15 @@ const Loop = struct {
         for (fds[0..sockets], who[0..sockets]) |f, i| {
             if (f.revents == 0) continue;
             var buf: [zntp.packet.max_datagram]u8 = undefined;
-            const datagram = os.receive(f.fd, &buf) orelse {
-                // The network says nobody is there; the request times out by itself.
-                l.hangUp(i);
+            // The network may say that nobody is there, but anyone can say that: the answer may
+            // still come, and without one the request times out by itself.
+            const datagram = os.receive(f.fd, &buf) orelse continue;
+            const verdict: nts.Verdict = if (l.peers[i].session) |*s| s.verify(datagram) else .bad;
+            if (verdict == .kiss) {
+                _ = l.client.unprotectedKiss(i, datagram);
                 continue;
-            };
-            const verified = if (l.peers[i].session) |*s| s.verify(datagram) != .bad else false;
-            const outcome = l.client.receive(i, datagram, arrived, verified);
+            }
+            const outcome = l.client.receive(i, datagram, arrived, verdict == .authentic);
             if (l.client.sources[i].nonce == null) l.hangUp(i);
             switch (outcome) {
                 .sample => {
@@ -286,8 +301,7 @@ const Loop = struct {
                     l.correct();
                 },
                 .kiss_denied => say("{s} refuses to serve us; not asking again", .{l.peers[i].server.host}),
-                // The server no longer knows our keys (RFC 8915 section 5.7).
-                .kiss_nts_nak => l.renew(i),
+                .kiss_nts_nak => l.renew(i, .keep),
                 .kiss_rate => say("{s} asks for fewer requests", .{l.peers[i].server.host}),
                 else => {},
             }
@@ -310,7 +324,7 @@ const Loop = struct {
             // Without keys an attempt at new ones is due already; to renew here would put it off.
             const s = if (p.session) |*s| s else return;
             // Out of cookies: every answer since the last eight requests was lost.
-            break :protected s.protect(&r.header, os.random, &buf) catch return l.renew(r.source);
+            break :protected s.protect(&r.header, os.random, &buf) catch return l.renew(r.source, .drop);
         };
         l.client.sent(r.source, os.raw());
         if (!os.send(fd, datagram)) l.hangUp(r.source);
@@ -319,11 +333,13 @@ const Loop = struct {
         if (s.reach == 0 and s.requests >= p.requests_at_lookup + 8) p.lookup_at = os.raw();
     }
 
-    /// Forget an NTS server's keys and establish new ones, but not at once every time.
-    fn renew(l: *Loop, i: usize) void {
+    /// Establish new keys with an NTS server, but not at once every time. The old ones are used
+    /// until then if they are kept.
+    fn renew(l: *Loop, i: usize, old: enum { keep, drop }) void {
         const p = &l.peers[i];
         l.hangUp(i);
-        p.dropSession();
+        if (old == .drop) p.dropSession();
+        if (p.lookup_at != zntp.client.never) return; // arranged already
         p.failures +|= 1;
         p.lookup_at = os.raw() +| if (p.failures == 1) 0 else @as(i64, nts.retryDelay(p.failures - 1)) * time.ns_per_s;
     }
@@ -347,6 +363,7 @@ const Loop = struct {
         };
         p.dropSession();
         p.session = made.session;
+        p.redirected = made.host() != null;
         return address;
     }
 
@@ -367,10 +384,13 @@ const Loop = struct {
                 continue;
             }
             const found = if (p.server.nts) l.establish(p) else resolve(l.io, p.server.host, p.server.port);
-            if (found) |a| if (l.taken(a, i)) {
-                say("{s} is the same machine as another server; not used", .{p.server.host});
-                p.lookup_at = os.raw() +| 3600 * time.ns_per_s;
-                continue;
+            if (found) |a| if (l.taken(a, i)) |other| {
+                // One machine under two names must not have two votes. It keeps the vote of its
+                // own name, whoever else points at it.
+                const loser = if (l.peers[other].redirected and !p.redirected) other else i;
+                say("{s} is the same machine as another server; not used", .{l.peers[loser].server.host});
+                l.setAside(loser);
+                if (loser == i) continue;
             };
             if (found == null) {
                 p.failures +|= 1;
@@ -393,10 +413,20 @@ const Loop = struct {
         }
     }
 
-    /// One machine under two names must not have two votes.
-    fn taken(l: *const Loop, address: IpAddress, except: usize) bool {
-        for (l.peers[0..l.count], 0..) |p, i| if (i != except and std.meta.eql(p.address, @as(?IpAddress, address))) return true;
-        return false;
+    /// The other server that is asked at this address.
+    fn taken(l: *const Loop, address: IpAddress, except: usize) ?usize {
+        for (l.peers[0..l.count], 0..) |p, i| if (i != except and std.meta.eql(p.address, @as(?IpAddress, address))) return i;
+        return null;
+    }
+
+    /// Do not ask a server, and forget what it said, until its name is looked up again.
+    fn setAside(l: *Loop, i: usize) void {
+        const p = &l.peers[i];
+        l.hangUp(i);
+        p.dropSession();
+        p.address = null;
+        p.lookup_at = os.raw() +| 3600 * time.ns_per_s;
+        l.client.restart(i, zntp.client.never);
     }
 
     fn correct(l: *Loop) void {
@@ -434,7 +464,7 @@ const Loop = struct {
             if (action == .slew) "slewing" else "off", time.toSeconds(offset), agree, l.count,
         });
 
-        if (!e.rough and l.client.learnFrequency(e.survivors)) {
+        if (!e.rough and l.client.learnFrequency(e.truechimers)) {
             if (l.can_slew) l.setFrequency();
             if (now - l.saved_at >= 3600 * time.ns_per_s) {
                 l.saved_at = now;

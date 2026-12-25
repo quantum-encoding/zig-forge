@@ -39,14 +39,14 @@ for name, host in (("server", "localhost"), ("other", "stranger")):
 
 class OnPath(threading.Thread):
     """Where chronyd sends its clients for the time: relays, and changes answers if told to.
-    With `nak` it says instead that the server does not know the keys."""
+    With `deny` it says instead that the server refuses to serve, after which zntp drops its keys."""
 
     def __init__(self):
         super().__init__(daemon=True)
         self.front = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
         self.front.bind(("::1", NTP))
         self.shift = 0
-        self.nak = False
+        self.deny = False
         self.shortest = 10**6
         self.relayed = 0
         self.start()
@@ -55,9 +55,9 @@ class OnPath(threading.Thread):
         while True:
             request, who = self.front.recvfrom(4096)
             self.shortest = min(self.shortest, len(request))
-            if self.nak:
+            if self.deny:
                 self.relayed += 1
-                header = b"\xe4\x00\x06\xe8" + bytes(8) + b"NTSN" + bytes(8) + request[40:48] + bytes(16)
+                header = b"\xe4\x00\x06\xe8" + bytes(8) + b"DENY" + bytes(8) + request[40:48] + bytes(16)
                 self.front.sendto(header + request[48:84], who)  # with its unique identifier
                 continue
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as back:
@@ -133,7 +133,7 @@ try:
     code, out = query(NTS, TRUST, limit="8")
     check("no time from answers changed on their way", code == 3 and path.relayed >= 3 and "agree," not in out, (out, path.relayed))
 
-    path.shift, path.relayed, path.nak = 0, 0, True
+    path.shift, path.relayed, path.deny = 0, 0, True
     with open(f"{work}/zntp.conf", "w") as f:
         f.write("\n".join([NTS, TRUST, "driftfile none"]) + "\n")
     p = subprocess.Popen([zntp, "-c", f"{work}/zntp.conf", "-t", "75", "query"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -142,7 +142,7 @@ try:
     server.kill()
     server.wait()
     time.sleep(25)
-    path.nak = False
+    path.deny = False
     server = start("ntsntpserver ::1")
     out = p.communicate(timeout=90)[0]
     check("time again after the server was away for a while", p.returncode == 0 and "1 authenticated" in out, out)

@@ -167,8 +167,8 @@ const authenticator_len = 4 + 4 + nonce_len + Siv.tag_length;
 pub const Verdict = enum {
     /// Made by the server for this request: pass it on as verified.
     authentic,
-    /// An unprotected kiss-o'-death carrying this request's unique identifier: pass it on as
-    /// verified.
+    /// An unprotected kiss-o'-death carrying this request's unique identifier. Whoever saw the
+    /// request can make one: for `Client.unprotectedKiss`, and the protected answer may still come.
     kiss,
     /// Drop it.
     bad,
@@ -236,11 +236,7 @@ pub const Session = struct {
             else => {},
         };
         const h = packet.Header.decode(datagram[0..packet.header_len]);
-        if (mine and packet.kiss(h) != null) {
-            s.outstanding = false;
-            return .kiss;
-        }
-        return .bad;
+        return if (mine and packet.kiss(h) != null) .kiss else .bad;
     }
 
     fn open(s: *Session, associated: []const u8, body: []const u8) bool {
