@@ -90,6 +90,8 @@ test "RFC 5424 §6.3.3: escapes, and a backslash that escapes nothing stays" {
 test "RFC 5424 grammar: messages that break it are kept whole" {
     for ([_][]const u8{
         "1 2003-08-24T05:14:15.000000003-07:00 h a p m - text", // §6.2.3.1 example 5
+        "1 2003-13-24T05:14:15Z h a p m - text", // month 13
+        "1 yesterday h a p m - text",
         "1 - - - - -", // no STRUCTURED-DATA
         "1 -  a p m - text", // empty HOSTNAME
         "1 - h a p " ++ repeat("m", 33) ++ " - text",
