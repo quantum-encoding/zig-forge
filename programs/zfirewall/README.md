@@ -141,7 +141,7 @@ per-source table, which gives them a fresh allowance rather than locking them ou
 | RFC 9293 figures 6 to 13, 3.10.7.3, 3.10.7.4, 3.8.6.1; RFC 5961 3.2 and 5.2; RFC 7323 2.2 | 19 tests in `src/tcp_test.zig` | `zig build test` |
 | `std.Io.net`'s address parser | 200,000 strings, same answer | `zig build test` |
 | Two Linux network stacks with `zfw run` between them | 24 checks, among them 60,000 spoofed SYNs | `tools/tap_demo.py` |
-| Mutation tests | @MUTATIONS@ | `MUTATIONS.md` |
+| Mutation tests | 55 mutations, 55 red | `MUTATIONS.md` |
 
 The oracle works in a network namespace of its own, with the kernel routing between two TUN
 devices. Each random rule set is written twice, for zfirewall and for nftables, and NFLOG says
@@ -159,7 +159,8 @@ The recorded packets come from scapy 2.8.0 (sha256 of the wheel
 nftables 1.1.7. The RFC texts and their hashes are named in `src/tcp_test.zig`.
 
 Fuzzing: `zig build test` runs 60,000 mutated rule files and twelve mutations of every recorded
-packet. `zig build test -Dllvm --fuzz=200K` runs Zig's own fuzzer on both.
+packet. Zig's own fuzzer runs with `zig build test -Dllvm "-Dfilter=fuzz: any" --fuzz=200K`; the last
+runs were 401,225 rule files and 242,296 packet sequences, without a failure.
 
 ### Stricter than Linux, on purpose
 

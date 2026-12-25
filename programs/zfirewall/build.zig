@@ -14,7 +14,8 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Unit, RFC, kernel-oracle, fuzz-seed and tool tests; freestanding compile check");
     // `zig build test --fuzz` needs LLVM's coverage counters: pass -Dllvm with it.
     const llvm = b.option(bool, "llvm", "Compile the tests with LLVM (needed for --fuzz)") orelse false;
-    const unit = b.addTest(.{ .name = "core", .use_llvm = if (llvm) true else null, .root_module = b.createModule(.{
+    const filters = b.option([]const []const u8, "filter", "Run only tests whose name contains this") orelse &.{};
+    const unit = b.addTest(.{ .name = "core", .use_llvm = if (llvm) true else null, .filters = filters, .root_module = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,

@@ -347,12 +347,33 @@ fn agree(fw: *firewall.Firewall, data: []const u8, meta: firewall.Meta) !void {
     try expectEqual(dry, fw.filter(data, meta));
 }
 
+/// Make the outer header true, so that random bytes get as far as what is behind it. The hosts
+/// are few, so that packets also meet each other's connections.
+fn repair(b: []u8, v4: bool) void {
+    if (v4 and b.len >= 20) {
+        b[0] = 0x45 + (b[0] & 1);
+        const header: usize = @as(usize, b[0] & 15) * 4;
+        if (b.len < header) return;
+        std.mem.writeInt(u16, b[2..4], @intCast(b.len), .big);
+        b[12..16].* = .{ 192, 0, 2, b[12] & 1 };
+        b[16..20].* = .{ 192, 0, 2, b[16] & 1 };
+        b[10..12].* = .{ 0, 0 };
+        std.mem.writeInt(u16, b[10..12], ~packet.sum(b[0..header], 0), .big);
+    } else if (b.len >= 40) {
+        b[0] = 0x60;
+        std.mem.writeInt(u16, b[4..6], @intCast(b.len - 40), .big);
+        @memset(b[8..23], 1);
+        @memset(b[24..39], 1);
+    }
+}
+
 fn fuzzPackets(_: void, smith: *testing.Smith) anyerror!void {
     var fw = try start(busy_rules);
     var now: u64 = 0;
     while (!smith.eos()) {
         var buf: [256]u8 = undefined;
         const data = buf[0..smith.slice(&buf)];
+        if (smith.value(bool)) repair(data, smith.value(bool));
         now +|= smith.value(u32);
         var meta = at(if (smith.value(bool)) .in else .out, now);
         meta.verify_checksum = smith.value(bool);
