@@ -2,6 +2,8 @@ const std = @import("std");
 
 const Optimize = std.builtin.OptimizeMode;
 
+const suites = [_][]const u8{ "core_test", "regex_test", "search_test" };
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -14,17 +16,24 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    const test_step = b.step("test", "Unit, property, anchor and fuzz-seed tests; freestanding compile check");
-    const unit = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/tests.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-        .use_llvm = if (target.result.os.tag == .linux) true else null,
-        .use_lld = if (target.result.os.tag == .linux) true else null,
-    });
-    test_step.dependOn(&b.addRunArtifact(unit).step);
+    const test_step = b.step("test", "Every suite, and the freestanding compile check");
+    const unit_step = b.step("unit", "Every suite, without the freestanding compile check");
+    test_step.dependOn(unit_step);
+    // One binary each, so they build and run side by side.
+    for (suites) |name| {
+        const suite = b.addTest(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})),
+                .target = target,
+                .optimize = optimize,
+            }),
+            // Debug builds that link libc need LLVM and LLD on current glibc (CLAUDE.md).
+            .use_llvm = if (target.result.os.tag == .linux) true else null,
+            .use_lld = if (target.result.os.tag == .linux) true else null,
+        });
+        unit_step.dependOn(&b.addRunArtifact(suite).step);
+    }
 
     const fs_step = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {

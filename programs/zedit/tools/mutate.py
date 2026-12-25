@@ -35,7 +35,7 @@ def limited(cmd, cwd, seconds):
 
 
 def run_suite(zig, tree):
-    rc, out, hung = limited([zig, "build", "test", "-j1", "--cache-dir", os.path.join(tree, "cache")], tree, 300)
+    rc, out, hung = limited([zig, "build", "unit", "-j2", "--cache-dir", os.path.join(tree, "cache")], tree, 300)
     if hung:
         return "red", ["(hangs)"], out
     tests = sorted(set(re.findall(r"error: '(.+?)' (?:failed|terminated|timed)", out)))
