@@ -335,6 +335,7 @@ var watching = false;
 
 fn onSignal(n: c_int) callconv(.c) void {
     for (group[0..group_len]) |g| sys.unlinkAt(g.at.dir, g.temp) catch {};
+    dropLate();
     if (temporary) |t| sys.unlinkAt(t.dir, t.name) catch {};
     const s: u8 = @intCast(n);
     sys.onSignal(s, .default) catch {};
@@ -343,11 +344,66 @@ fn onSignal(n: c_int) callconv(.c) void {
     sys.exit(128 +| s);
 }
 
+// ── The files in which macOS keeps attributes ───────────────────────────────
+
+// On FAT and exFAT macOS keeps the tags of "f" in "._f", and writes that anew when "f" is
+// made. Archives from a Mac have "._f" first. So it waits, complete, under a temporary name
+// until all else is there; then it tells macOS the tags of "f".
+
+/// `temp` is relative to directory `base` of -C, as `path` is.
+const Late = struct { base: usize, path: []const u8, temp: []const u8 };
+var late: std.ArrayListUnmanaged(Late) = .empty;
+/// Those of `late` that still have their temporary names begin here.
+var late_from: usize = 0;
+
+fn dropLate() void {
+    for (late.items[@min(late_from, late.items.len)..]) |l| sys.unlinkAt(handles.items[l.base] orelse continue, l.temp) catch {};
+}
+
+fn comesLate(at: At) bool {
+    const k = if (std.mem.lastIndexOfScalar(u8, at.name, '/')) |i| i + 1 else 0;
+    if (core.moved.companionOf(at.name[k..]) == null) return false;
+    const fd = if (at.dir == sys.cwd) sys.open(".", .{ .directory = true }) catch return false else at.dir;
+    defer if (at.dir == sys.cwd) sys.close(fd);
+    const kind = sys.darwinFsType(fd) catch return false;
+    const name = std.mem.sliceTo(&kind, 0);
+    return std.mem.eql(u8, name, "msdos") or std.mem.eql(u8, name, "exfat");
+}
+
+/// Let the finished temporary file wait for the end.
+fn joinLate(path: []const u8) void {
+    const folder = path[0..if (std.mem.lastIndexOfScalar(u8, path, '/')) |k| k + 1 else 0];
+    const t = temporary.?.name;
+    const name = t[if (std.mem.lastIndexOfScalar(u8, t, '/')) |k| k + 1 else 0..];
+    const temp = std.mem.concat(core.arena, u8, &.{ folder, name }) catch core.oom();
+    late.append(core.arena, .{ .base = current.?, .path = core.dupe(path), .temp = temp }) catch core.oom();
+    temporary = null;
+}
+
+fn finishLate() void {
+    for (late.items) |l| {
+        enterDir(l.base);
+        // Only then is there no temporary name left to remove.
+        defer late_from += 1;
+        const at = enter(l.path) orelse {
+            sys.unlinkAt(sys.cwd, l.temp) catch {};
+            continue;
+        };
+        const k = if (std.mem.lastIndexOfScalar(u8, l.temp, '/')) |i| i + 1 else 0;
+        const n = if (std.mem.lastIndexOfScalar(u8, at.name, '/')) |i| i + 1 else 0;
+        const t: At = .{ .dir = at.dir, .name = std.mem.concat(core.arena, u8, &.{ at.name[0..n], l.temp[k..] }) catch core.oom() };
+        if (rename(t, at, l.path, "Cannot open")) useNow(at, l.path);
+    }
+    late.clearRetainingCapacity();
+    late_from = 0;
+}
+
 /// The program gives up: nobody else will know the temporary files.
 fn dropAll() void {
     for (group[0..group_len]) |g| {
         sys.unlinkAt(g.at.dir, g.temp) catch {};
     }
+    dropLate();
     if (temporary) |t| sys.unlinkAt(t.dir, t.name) catch {};
     if (group_len > 0) core.warn("{d} files that were complete are not extracted; the existing ones stay", .{group_len});
 }
@@ -362,7 +418,9 @@ fn beside(at: At) At {
     watching = true;
     var r: [8]u8 = undefined;
     sys.random(&r) catch |e| c.fatal("Cannot choose a temporary name: {s}", .{core.errno.message(e)});
-    const name = std.fmt.bufPrint(&temporary_name, "{s}.ztar-{x:0>16}", .{ if (std.mem.lastIndexOfScalar(u8, at.name, '/')) |k| at.name[0 .. k + 1] else "", std.mem.readInt(u64, &r, .little) }) catch c.fatal("{f}: {s}", .{ c.sh(at.name), core.errno.message(error.ENAMETOOLONG) });
+    const k = if (std.mem.lastIndexOfScalar(u8, at.name, '/')) |i| i + 1 else 0;
+    // macOS makes no file of attributes for one that begins as such.
+    const name = std.fmt.bufPrint(&temporary_name, "{s}{s}.ztar-{x:0>16}", .{ at.name[0..k], if (core.moved.companionOf(at.name[k..]) != null) "._" else "", std.mem.readInt(u64, &r, .little) }) catch c.fatal("{f}: {s}", .{ c.sh(at.name), core.errno.message(error.ENAMETOOLONG) });
     return .{ .dir = at.dir, .name = name };
 }
 
@@ -664,6 +722,11 @@ fn begin(m: *const Member, at: At, path: []const u8, comptime what: []const u8, 
         // It came between the look and the attempt.
         if (mayTake(m, at, path, what) == .leave) return null;
     }
+    return makeBeside(at, path, context, make, failed);
+}
+
+/// Make something under a temporary name beside `at`.
+fn makeBeside(at: At, path: []const u8, context: anytype, comptime make: anytype, comptime failed: anytype) ?At {
     while (true) {
         const t = beside(at);
         make(context, t) catch |e| {
@@ -702,7 +765,11 @@ fn openExisting(at: At) ?sys.fd_t {
 fn regular(m: *const Member, path: []const u8) format.Failure!void {
     const at = enter(path) orelse return;
     var fd: sys.fd_t = undefined;
-    if (openExisting(at)) |x| {
+    const waits = comesLate(at);
+    if (waits) {
+        if (mayTake(m, at, path, "Cannot open") == .leave) return;
+        _ = makeBeside(at, path, NewFile{ .fd = &fd, .perm = 0o600 }, NewFile.make, NewFile.failed) orelse return;
+    } else if (openExisting(at)) |x| {
         fd = x;
         const st = sys.fstat(fd) catch |e| return c.failure(path, "Cannot stat", e);
         if (clashes(at, path, st)) return sys.close(fd);
@@ -715,13 +782,13 @@ fn regular(m: *const Member, path: []const u8) format.Failure!void {
     var ok = true;
     store(m, fd, path, &ok) catch |e| {
         sys.close(fd);
-        if (temporary != null) core.warn("{f}: incomplete in the archive; the existing file stays", .{c.sh(path)});
+        if (temporary != null and statOf(at) != null) core.warn("{f}: incomplete in the archive; the existing file stays", .{c.sh(path)});
         dropTemporary();
         return e;
     };
     attributes(m, .{ .fd = fd }, path);
     // The old file goes only when the new one would survive a loss of power.
-    if (temporary != null and ok and joinGroup(m, fd, at, path)) return;
+    if (temporary != null and ok and !waits and joinGroup(m, fd, at, path)) return;
     if (temporary != null and ok) sys.flushDrive(fd) catch |e| {
         ok = false;
         c.failure(path, "Cannot flush", e);
@@ -733,6 +800,7 @@ fn regular(m: *const Member, path: []const u8) format.Failure!void {
     if (temporary != null) {
         // The existing file is better than half of the new one.
         if (!ok) return dropTemporary();
+        if (waits) return joinLate(path);
         if (!putInPlace(at, path, "Cannot open")) return;
     }
     useNow(at, path);
@@ -1003,6 +1071,7 @@ fn special(m: *const Member, path: []const u8) void {
 /// The last steps: waiting links, then attributes of directories, innermost first.
 fn settle() void {
     finishGroup();
+    finishLate();
     leavePlace();
     for (waiting.items) |*w| {
         enterDir(w.base);

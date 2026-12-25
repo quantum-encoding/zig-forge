@@ -1,0 +1,455 @@
+//! The core over a scripted controller: enumeration, hubs, and what happens when devices or the
+//! controller do not play along.
+
+const std = @import("std");
+const usb = @import("root.zig");
+const sim = @import("testing/sim.zig");
+const bench = @import("testing/bench.zig");
+const Bench = bench.Bench;
+const testing = std.testing;
+
+test "a keyboard: requests in the order USB asks for" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var kb = bench.keyboard();
+    b.hc.plug(1, kb.device());
+    b.run(90);
+    try testing.expectEqual(0, b.hc.ports[1].resets); // still debouncing
+    b.run(200);
+    try b.log.expect("+ 413c:2107 port 1 route 0 low Quiet Key\n");
+    const expected = [_][5]u16{
+        .{ 0x80, 6, 0x0100, 0, 8 },
+        .{ 0x80, 6, 0x0100, 0, 18 },
+        .{ 0x80, 6, 0x0200, 0, 9 },
+        .{ 0x80, 6, 0x0200, 0, 34 },
+        .{ 0x80, 6, 0x0300, 0, 255 },
+        .{ 0x80, 6, 0x0302, 0x0409, 255 },
+        .{ 0x00, 9, 1, 0, 0 },
+        .{ 0x81, 6, 0x2200, 0, 63 },
+        .{ 0x21, 11, 1, 0, 0 },
+        .{ 0x21, 10, 0, 0, 0 },
+    };
+    for (expected, b.hc.log.items) |e, s| {
+        try testing.expectEqual(e, [5]u16{ s.request_type, s.request, s.value, s.index, s.length });
+    }
+    try testing.expectEqual(expected.len, b.hc.log.items.len);
+}
+
+test "full speed: endpoint 0 takes the size the device gives" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    const dev = sim.deviceDescriptor(0x200, 0, 32, 1, 2, 0);
+    var kb = bench.keyboard();
+    kb.std_.device = &dev;
+    kb.speed = .full;
+    b.hc.plug(1, kb.device());
+    b.run(300);
+    try b.log.expect("+ 0001:0002 port 1 route 0 full\n");
+    try testing.expectEqual(32, b.hc.slots[0].max_packet0);
+}
+
+test "unplug and plug again" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var kb = bench.keyboard();
+    for (0..3) |_| {
+        b.hc.plug(1, kb.device());
+        b.run(300);
+        kb.push(&.{ 0, 0, 4, 0, 0, 0, 0, 0 });
+        b.run(5);
+        // The key held when it is pulled out comes up.
+        b.hc.plug(1, null);
+        b.run(5);
+        try b.log.expect("+ 413c:2107 port 1 route 0 low Quiet Key\nkey 70004 down\nkey 70004 up\n-\n");
+    }
+    try testing.expectEqual(1, b.platform.blocks.items.len); // only the enumeration buffer
+}
+
+test "a device swapped between two looks at the port is a new device" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var kb = bench.keyboard();
+    var ms = bench.mouse();
+    b.hc.plug(1, kb.device());
+    b.run(300);
+    b.hc.plug(1, ms.device());
+    b.run(300);
+    try b.log.expect("+ 413c:2107 port 1 route 0 low Quiet Key\n-\n+ 093a:2510 port 1 route 0 low\n");
+}
+
+test "swapped on a SuperSpeed port, which is enabled again before anyone looks" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var first = bench.superHub();
+    var second = bench.superHub();
+    b.hc.plug(1, first.device());
+    b.run(1000);
+    b.hc.plug(1, second.device());
+    b.run(1000);
+    try b.log.expect("+ 174c:3074 port 1 route 0 super\n-\n+ 174c:3074 port 1 route 0 super\n");
+    try testing.expect(second.ports[1].powered);
+}
+
+test "hubs five deep, and what hangs below each when one is pulled" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var hubs: [6]sim.Hub = @splat(bench.hub());
+    var kb = bench.keyboard();
+    for (0..5) |i| hubs[i].plug(2, hubs[i + 1].device());
+    hubs[4].ports[2] = .{};
+    hubs[4].plug(3, kb.device());
+    b.hc.plug(1, hubs[0].device());
+    b.run(4000);
+    try b.log.expect(
+        \\+ 05e3:0608 port 1 route 0 high
+        \\+ 05e3:0608 port 1 route 2 high
+        \\+ 05e3:0608 port 1 route 22 high
+        \\+ 05e3:0608 port 1 route 222 high
+        \\+ 05e3:0608 port 1 route 2222 high
+        \\+ 413c:2107 port 1 route 32222 low Quiet Key
+        \\
+    );
+    // The low-speed keyboard is translated for by the hub it hangs from.
+    try testing.expectEqual(4, b.hc.slots[5].params.tt.?.hub);
+    try testing.expectEqual(3, b.hc.slots[5].params.tt.?.port);
+    try testing.expectEqual(4, b.hc.slots[0].hub.?.ports);
+    try testing.expectEqual(1, b.hc.slots[0].hub.?.think_time);
+    // Pull the third hub out of the second.
+    hubs[1].plug(2, null);
+    b.run(100);
+    try b.log.expect("-\n-\n-\n-\n");
+    b.hc.plug(1, null);
+    b.run(10);
+    try b.log.expect("-\n-\n");
+    try testing.expectEqual(1, b.platform.blocks.items.len);
+}
+
+test "a full-speed hub below a high-speed one shares its translator" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var top = bench.hub();
+    var low = bench.hub();
+    low.speed = .full;
+    var kb = bench.keyboard();
+    low.plug(1, kb.device());
+    top.plug(4, low.device());
+    b.hc.plug(2, top.device());
+    b.run(1500);
+    try testing.expectEqual(0, b.hc.slots[2].params.tt.?.hub);
+    try testing.expectEqual(4, b.hc.slots[2].params.tt.?.port);
+    try testing.expectEqual(0x14, b.hc.slots[2].params.route);
+}
+
+test "SuperSpeed hub: depth, and ports that need no reset" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var top = bench.superHub();
+    var below = bench.superHub();
+    top.plug(1, below.device());
+    b.hc.plug(1, top.device());
+    b.run(1500);
+    try b.log.expect("+ 174c:3074 port 1 route 0 super\n+ 174c:3074 port 1 route 1 super\n");
+    try testing.expectEqual(0, top.depth.?);
+    try testing.expectEqual(1, below.depth.?);
+    try testing.expectEqual(0, b.hc.ports[1].resets);
+    try testing.expectEqual(0, top.ports[1].resets);
+}
+
+test "a sixth hub in a row is attached but not driven" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var hubs: [7]sim.Hub = @splat(bench.hub());
+    for (0..6) |i| hubs[i].plug(1, hubs[i + 1].device());
+    b.hc.plug(1, hubs[0].device());
+    b.run(5000);
+    try testing.expectEqual(6, std.mem.count(u8, b.log.text.items, "+ 05e3"));
+    try testing.expect(!hubs[5].ports[1].powered);
+}
+
+test "a port whose reset fails is tried again, then left alone" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var kb = bench.keyboard();
+    b.hc.failing_resets = 2;
+    b.hc.plug(1, kb.device());
+    b.run(1000);
+    try b.log.expect("+ 413c:2107 port 1 route 0 low Quiet Key\n");
+    b.hc.plug(1, null);
+    b.run(10);
+    b.log.text.clearRetainingCapacity();
+    b.hc.failing_resets = 100;
+    b.hc.ports[1].resets = 0;
+    b.hc.plug(1, kb.device());
+    b.run(5000);
+    try testing.expectEqual(usb.port.max_tries, b.hc.ports[1].resets);
+    // Plugging something in starts afresh.
+    b.hc.failing_resets = 0;
+    b.hc.plug(1, null);
+    b.run(10);
+    b.hc.plug(1, kb.device());
+    b.run(300);
+    try b.log.expect("+ 413c:2107 port 1 route 0 low Quiet Key\n");
+}
+
+test "the same through a hub" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var h = bench.hub();
+    var kb = bench.keyboard();
+    h.failing_resets = 2;
+    h.plug(3, kb.device());
+    b.hc.plug(1, h.device());
+    b.run(1500);
+    try b.log.expect("+ 05e3:0608 port 1 route 0 high\n+ 413c:2107 port 1 route 3 low Quiet Key\n");
+    try testing.expectEqual(3, h.ports[3].resets);
+}
+
+test "one dead device does not hold up the others" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var dead = Silent{};
+    var kb = bench.keyboard();
+    b.hc.plug(1, dead.device());
+    b.hc.plug(2, kb.device());
+    b.run(12_000);
+    try b.log.expect(
+        \\refused port 1 route 0: no_response
+        \\+ 413c:2107 port 2 route 0 low Quiet Key
+        \\refused port 1 route 0: no_response
+        \\refused port 1 route 0: no_response
+        \\
+    );
+}
+
+/// Never answers anything.
+const Silent = struct {
+    fn device(self: *Silent) sim.Device {
+        return .{ .ctx = self, .speed = .full, .vtable = &.{ .control = control, .in = in, .out = out } };
+    }
+    fn control(_: *anyopaque, _: usb.hcd.Setup, _: []u8) sim.Reply {
+        return .nak;
+    }
+    fn in(_: *anyopaque, _: u8, _: []u8) sim.Reply {
+        return .nak;
+    }
+    fn out(_: *anyopaque, _: u8, _: []const u8) sim.Reply {
+        return .nak;
+    }
+};
+
+fn refusal(device: *const [18]u8, config: []const u8, why: []const u8) !void {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var kb = bench.keyboard();
+    kb.std_.device = device;
+    kb.std_.configurations = &.{config};
+    b.hc.plug(1, kb.device());
+    b.run(300);
+    var line = std.mem.splitScalar(u8, b.log.text.items, '\n');
+    try testing.expectEqualStrings(why, line.first());
+}
+
+test "devices that describe themselves impossibly" {
+    var dev = bench.keyboard_device;
+    dev[7] = 0;
+    try refusal(&dev, &bench.keyboard_config, "refused port 1 route 0: bad_device_descriptor");
+    dev = bench.keyboard_device;
+    dev[17] = 0;
+    try refusal(&dev, &bench.keyboard_config, "refused port 1 route 0: bad_device_descriptor");
+    // A configuration nobody can use leaves the device attached and idle.
+    var config = bench.keyboard_config;
+    config[4] = 9;
+    try refusal(&bench.keyboard_device, &config, "+ 413c:2107 port 1 route 0 low Quiet Key (no driver)");
+    config = bench.keyboard_config;
+    config[2..4].* = .{ 0xff, 0xff }; // 65535 bytes
+    try refusal(&bench.keyboard_device, &config, "+ 413c:2107 port 1 route 0 low Quiet Key (no driver)");
+    config = bench.keyboard_config;
+    config[31] = 9; // more than a low-speed endpoint can carry
+    try refusal(&bench.keyboard_device, &config, "+ 413c:2107 port 1 route 0 low Quiet Key (no driver)");
+}
+
+test "the configuration with something to drive is chosen" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var dev = bench.keyboard_device;
+    dev[17] = 2;
+    const vendor = [_]u8{ 9, 2, 18, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 0, 255, 0, 0, 0 };
+    var second = bench.keyboard_config;
+    second[5] = 7;
+    var kb = bench.keyboard();
+    kb.std_.device = &dev;
+    kb.std_.configurations = &.{ &vendor, &second };
+    b.hc.plug(1, kb.device());
+    b.run(300);
+    try b.log.expect("+ 413c:2107 port 1 route 0 low Quiet Key\n");
+    try testing.expectEqual(7, kb.std_.configured);
+}
+
+test "a hub that goes quiet is reset, and its devices come back" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var h = bench.hub();
+    var kb = bench.keyboard();
+    h.plug(3, kb.device());
+    b.hc.plug(1, h.device());
+    b.run(1500);
+    b.log.text.clearRetainingCapacity();
+    h.silent = 5;
+    h.ports[1].change = 0x10; // something to ask about
+    b.run(3000);
+    try b.log.expect("-\n-\n+ 05e3:0608 port 1 route 0 high\n+ 413c:2107 port 1 route 3 low Quiet Key\n");
+}
+
+test "a dead controller is restarted and everything found again" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var h = bench.hub();
+    var kb = bench.keyboard();
+    h.plug(3, kb.device());
+    b.hc.plug(1, h.device());
+    b.run(1500);
+    b.log.text.clearRetainingCapacity();
+    b.hc.die();
+    b.run(1500);
+    try b.log.expect("-\n-\nrestarted\n+ 05e3:0608 port 1 route 0 high\n+ 413c:2107 port 1 route 3 low Quiet Key\n");
+    // Dying at any moment of enumeration is no different.
+    for (0..40) |i| {
+        b.hc.plug(1, null);
+        b.run(20);
+        b.hc.plug(1, h.device());
+        b.run(100 + i * 11);
+        b.hc.die();
+        b.host.restarts = 0;
+        b.run(1500);
+        try testing.expect(std.mem.endsWith(u8, b.log.text.items, "+ 05e3:0608 port 1 route 0 high\n+ 413c:2107 port 1 route 3 low Quiet Key\n"));
+    }
+    b.hc.restart_fails = true;
+    b.hc.die();
+    b.run(10);
+    try testing.expect(std.mem.endsWith(u8, b.log.text.items, "failed\n"));
+    try testing.expectEqual(null, b.host.poll());
+}
+
+test "tables full, DMA memory gone: refused, not crashed" {
+    var b: Bench = undefined;
+    try b.init(.{ .max_devices = 3, .max_hubs = 1, .max_hids = 1 });
+    defer b.deinit();
+    var h = bench.hub();
+    var kbs: [4]sim.Hid = @splat(bench.keyboard());
+    for (&kbs, 1..) |*k, n| h.plug(@intCast(n), k.device());
+    b.hc.plug(1, h.device());
+    b.run(6000);
+    try testing.expectEqual(3, std.mem.count(u8, b.log.text.items, "+ "));
+    b.platform.limit = 0;
+    var kb = bench.keyboard();
+    b.hc.plug(1, null);
+    b.run(10);
+    b.hc.plug(2, kb.device());
+    b.run(500);
+    b.platform.limit = 100;
+}
+
+test "unplugged at every moment of enumeration, nothing leaks and the bus is free again" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    for (0..60) |i| {
+        var h = bench.hub();
+        var kb = bench.keyboard();
+        h.plug(3, kb.device());
+        b.hc.plug(1, h.device());
+        b.run(100 + i * 9);
+        b.hc.plug(1, null);
+        b.run(10);
+        try testing.expect(b.host.busFree());
+        try testing.expectEqual(1, b.platform.blocks.items.len);
+        for (b.host.devices) |d| try testing.expectEqual(.free, d.state);
+    }
+}
+
+/// Answers everything with random bytes, lengths and refusals.
+const Chaos = struct {
+    r: std.Random,
+    speed: usb.hcd.Speed,
+    base: *sim.Hid,
+
+    fn device(self: *Chaos) sim.Device {
+        return .{ .ctx = self, .speed = self.speed, .vtable = &.{ .control = control, .in = in, .out = out } };
+    }
+    fn mangle(self: *Chaos, reply: sim.Reply, data: []u8) sim.Reply {
+        switch (self.r.uintLessThan(u8, 24)) {
+            0 => return .stall,
+            1 => return .err,
+            2 => return .babble,
+            3 => return .{ .ok = self.r.uintAtMost(usize, data.len) },
+            4 => {
+                self.r.bytes(data);
+                return .{ .ok = data.len };
+            },
+            5, 6 => if (data.len > 0) {
+                data[self.r.uintLessThan(usize, data.len)] = self.r.int(u8);
+            },
+            else => {},
+        }
+        return reply;
+    }
+    fn control(ctx: *anyopaque, s: usb.hcd.Setup, data: []u8) sim.Reply {
+        const self: *Chaos = @ptrCast(@alignCast(ctx));
+        return self.mangle(self.base.device().control(s, data), data);
+    }
+    fn in(ctx: *anyopaque, _: u8, data: []u8) sim.Reply {
+        const self: *Chaos = @ptrCast(@alignCast(ctx));
+        self.r.bytes(data);
+        return self.mangle(.{ .ok = data.len }, data);
+    }
+    fn out(ctx: *anyopaque, _: u8, data: []const u8) sim.Reply {
+        const self: *Chaos = @ptrCast(@alignCast(ctx));
+        return if (self.r.uintLessThan(u8, 8) == 0) .stall else .{ .ok = data.len };
+    }
+};
+
+test "hostile: devices answering at random never crash the host or leak" {
+    var prng: std.Random.DefaultPrng = .init(0x6368_616f);
+    const r = prng.random();
+    var attached: usize = 0;
+    for (0..150) |_| {
+        var b: Bench = undefined;
+        try b.init(.{});
+        defer b.deinit();
+        var kinds: [3]sim.Hid = .{ bench.keyboard(), bench.mouse(), bench.keyboard() };
+        kinds[2].std_.device = &bench.hub_device;
+        kinds[2].std_.configurations = &.{&bench.hub_config};
+        if (r.boolean()) {
+            kinds[2].std_.device = &bench.disk_device;
+            kinds[2].std_.configurations = &.{&bench.disk_config};
+        }
+        var chaos: [3]Chaos = undefined;
+        for (&chaos, &kinds, 1..) |*c, *k, n| {
+            c.* = .{ .r = r, .speed = if (n == 3) .high else .low, .base = k };
+            b.hc.plug(@intCast(n), c.device());
+        }
+        b.run(1500);
+        attached += std.mem.count(u8, b.log.text.items, "+ ");
+        for (1..4) |n| b.hc.plug(@intCast(n), null);
+        b.run(10);
+        try testing.expectEqual(1, b.platform.blocks.items.len);
+        try testing.expect(b.host.busFree());
+    }
+    try testing.expect(attached > 200);
+}

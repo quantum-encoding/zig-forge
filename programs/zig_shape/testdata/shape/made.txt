@@ -1,0 +1,312 @@
+reverse:bbc/l0	reverse.ttf	0	Latn	l						cluster-level=0,show-flags		62 62 63		3=0+430|3=1+430#3|3=2+430#3	
+reverse:bbc/l1	reverse.ttf	0	Latn	l						cluster-level=1,show-flags		62 62 63		3=0+430|3=1+430#3|3=2+430#3	
+reverse:bbc/l2	reverse.ttf	0	Latn	l						cluster-level=2,show-flags		62 62 63		3=0+430|3=1+430#3|3=2+430#3	
+reverse:bbc/l3	reverse.ttf	0	Latn	l						cluster-level=3,show-flags		62 62 63		3=0+430|3=1+430#3|3=2+430#3	
+reverse:bbc/r0	reverse.ttf	0	Latn	r						cluster-level=0,show-flags		62 62 63		3=2+430|2=1+420#2|2=0+420#2	
+reverse:bbc/r1	reverse.ttf	0	Latn	r						cluster-level=1,show-flags		62 62 63		3=2+430|2=1+420#2|2=0+420#2	
+reverse:bbc/r2	reverse.ttf	0	Latn	r						cluster-level=2,show-flags		62 62 63		3=2+430|2=1+420#2|2=0+420#2	
+reverse:bbc/r3	reverse.ttf	0	Latn	r						cluster-level=3,show-flags		62 62 63		3=2+430|2=1+420#2|2=0+420#2	
+reverse:abbcb/l0	reverse.ttf	0	Latn	l						cluster-level=0,show-flags		61 62 62 63 62		1=0+410|3=1+430|3=2+430#3|3=3+430#3|2=4+420#2	
+reverse:abbcb/l1	reverse.ttf	0	Latn	l						cluster-level=1,show-flags		61 62 62 63 62		1=0+410|3=1+430|3=2+430#3|3=3+430#3|2=4+420#2	
+reverse:abbcb/l2	reverse.ttf	0	Latn	l						cluster-level=2,show-flags		61 62 62 63 62		1=0+410|3=1+430|3=2+430#3|3=3+430#3|2=4+420#2	
+reverse:abbcb/l3	reverse.ttf	0	Latn	l						cluster-level=3,show-flags		61 62 62 63 62		1=0+410|3=1+430|3=2+430#3|3=3+430#3|2=4+420#2	
+reverse:abbcb/r0	reverse.ttf	0	Latn	r						cluster-level=0,show-flags		61 62 62 63 62		3=4+430#3|3=3+430|2=2+420#2|2=1+420#2|1=0+410#2	
+reverse:abbcb/r1	reverse.ttf	0	Latn	r						cluster-level=1,show-flags		61 62 62 63 62		3=4+430#3|3=3+430|2=2+420#2|2=1+420#2|1=0+410#2	
+reverse:abbcb/r2	reverse.ttf	0	Latn	r						cluster-level=2,show-flags		61 62 62 63 62		3=4+430#3|3=3+430|2=2+420#2|2=1+420#2|1=0+410#2	
+reverse:abbcb/r3	reverse.ttf	0	Latn	r						cluster-level=3,show-flags		61 62 62 63 62		3=4+430#3|3=3+430|2=2+420#2|2=1+420#2|1=0+410#2	
+reverse:bcbbbc/l0	reverse.ttf	0	Latn	l						cluster-level=0,show-flags		62 63 62 62 62 63		3=0+430|3=1+430#3|3=2+430|3=3+430#3|3=4+430#3|3=5+430#3	
+reverse:bcbbbc/l1	reverse.ttf	0	Latn	l						cluster-level=1,show-flags		62 63 62 62 62 63		3=0+430|3=1+430#3|3=2+430|3=3+430#3|3=4+430#3|3=5+430#3	
+reverse:bcbbbc/l2	reverse.ttf	0	Latn	l						cluster-level=2,show-flags		62 63 62 62 62 63		3=0+430|3=1+430#3|3=2+430|3=3+430#3|3=4+430#3|3=5+430#3	
+reverse:bcbbbc/l3	reverse.ttf	0	Latn	l						cluster-level=3,show-flags		62 63 62 62 62 63		3=0+430|3=1+430#3|3=2+430|3=3+430#3|3=4+430#3|3=5+430#3	
+reverse:bcbbbc/r0	reverse.ttf	0	Latn	r						cluster-level=0,show-flags		62 63 62 62 62 63		3=5+430|3=4+430#3|3=3+430#3|3=2+430#3|3=1+430|2=0+420#2	
+reverse:bcbbbc/r1	reverse.ttf	0	Latn	r						cluster-level=1,show-flags		62 63 62 62 62 63		3=5+430|3=4+430#3|3=3+430#3|3=2+430#3|3=1+430|2=0+420#2	
+reverse:bcbbbc/r2	reverse.ttf	0	Latn	r						cluster-level=2,show-flags		62 63 62 62 62 63		3=5+430|3=4+430#3|3=3+430#3|3=2+430#3|3=1+430|2=0+420#2	
+reverse:bcbbbc/r3	reverse.ttf	0	Latn	r						cluster-level=3,show-flags		62 63 62 62 62 63		3=5+430|3=4+430#3|3=3+430#3|3=2+430#3|3=1+430|2=0+420#2	
+reverse:bb/l0	reverse.ttf	0	Latn	l						cluster-level=0,show-flags		62 62		2=0+420#2|2=1+420#2	
+reverse:bb/l1	reverse.ttf	0	Latn	l						cluster-level=1,show-flags		62 62		2=0+420#2|2=1+420#2	
+reverse:bb/l2	reverse.ttf	0	Latn	l						cluster-level=2,show-flags		62 62		2=0+420#2|2=1+420#2	
+reverse:bb/l3	reverse.ttf	0	Latn	l						cluster-level=3,show-flags		62 62		2=0+420#2|2=1+420#2	
+reverse:bb/r0	reverse.ttf	0	Latn	r						cluster-level=0,show-flags		62 62		2=1+420#2|2=0+420#2	
+reverse:bb/r1	reverse.ttf	0	Latn	r						cluster-level=1,show-flags		62 62		2=1+420#2|2=0+420#2	
+reverse:bb/r2	reverse.ttf	0	Latn	r						cluster-level=2,show-flags		62 62		2=1+420#2|2=0+420#2	
+reverse:bb/r3	reverse.ttf	0	Latn	r						cluster-level=3,show-flags		62 62		2=1+420#2|2=0+420#2	
+grow:abc/l0	grow.ttf	0	Latn	l						cluster-level=0,show-flags		61 62 63		1=0+410|7=0+470|5=1+450#3|6=2+460#3	
+grow:abc/l1	grow.ttf	0	Latn	l						cluster-level=1,show-flags		61 62 63		1=0+410|7=0+470|5=1+450#3|6=2+460#3	
+grow:abc/l2	grow.ttf	0	Latn	l						cluster-level=2,show-flags		61 62 63		1=0+410|7=0+470|5=1+450#3|6=2+460#3	
+grow:abc/l3	grow.ttf	0	Latn	l						cluster-level=3,show-flags		61 62 63		1=0+410|7=0+470|5=1+450#3|6=2+460#3	
+grow:abc/r0	grow.ttf	0	Latn	r						cluster-level=0,show-flags		61 62 63		3=2+430|2=1+420|1=0+410	
+grow:abc/r1	grow.ttf	0	Latn	r						cluster-level=1,show-flags		61 62 63		3=2+430|2=1+420|1=0+410	
+grow:abc/r2	grow.ttf	0	Latn	r						cluster-level=2,show-flags		61 62 63		3=2+430|2=1+420|1=0+410	
+grow:abc/r3	grow.ttf	0	Latn	r						cluster-level=3,show-flags		61 62 63		3=2+430|2=1+420|1=0+410	
+grow:aabcc/l0	grow.ttf	0	Latn	l						cluster-level=0,show-flags		61 61 62 63 63		1=0+410|1=1+410|7=1+470|5=2+450#3|6=3+460#3|3=4+430	
+grow:aabcc/l1	grow.ttf	0	Latn	l						cluster-level=1,show-flags		61 61 62 63 63		1=0+410|1=1+410|7=1+470|5=2+450#3|6=3+460#3|3=4+430	
+grow:aabcc/l2	grow.ttf	0	Latn	l						cluster-level=2,show-flags		61 61 62 63 63		1=0+410|1=1+410|7=1+470|5=2+450#3|6=3+460#3|3=4+430	
+grow:aabcc/l3	grow.ttf	0	Latn	l						cluster-level=3,show-flags		61 61 62 63 63		1=0+410|1=1+410|7=1+470|5=2+450#3|6=3+460#3|3=4+430	
+grow:aabcc/r0	grow.ttf	0	Latn	r						cluster-level=0,show-flags		61 61 62 63 63		3=4+430|3=3+430|2=2+420|1=1+410|1=0+410	
+grow:aabcc/r1	grow.ttf	0	Latn	r						cluster-level=1,show-flags		61 61 62 63 63		3=4+430|3=3+430|2=2+420|1=1+410|1=0+410	
+grow:aabcc/r2	grow.ttf	0	Latn	r						cluster-level=2,show-flags		61 61 62 63 63		3=4+430|3=3+430|2=2+420|1=1+410|1=0+410	
+grow:aabcc/r3	grow.ttf	0	Latn	r						cluster-level=3,show-flags		61 61 62 63 63		3=4+430|3=3+430|2=2+420|1=1+410|1=0+410	
+grow:abcabc/l0	grow.ttf	0	Latn	l						cluster-level=0,show-flags		61 62 63 61 62 63		1=0+410|7=0+470|5=1+450#3|6=2+460#3|1=3+410|7=3+470|5=4+450#3|6=5+460#3	
+grow:abcabc/l1	grow.ttf	0	Latn	l						cluster-level=1,show-flags		61 62 63 61 62 63		1=0+410|7=0+470|5=1+450#3|6=2+460#3|1=3+410|7=3+470|5=4+450#3|6=5+460#3	
+grow:abcabc/l2	grow.ttf	0	Latn	l						cluster-level=2,show-flags		61 62 63 61 62 63		1=0+410|7=0+470|5=1+450#3|6=2+460#3|1=3+410|7=3+470|5=4+450#3|6=5+460#3	
+grow:abcabc/l3	grow.ttf	0	Latn	l						cluster-level=3,show-flags		61 62 63 61 62 63		1=0+410|7=0+470|5=1+450#3|6=2+460#3|1=3+410|7=3+470|5=4+450#3|6=5+460#3	
+grow:abcabc/r0	grow.ttf	0	Latn	r						cluster-level=0,show-flags		61 62 63 61 62 63		3=5+430|2=4+420|1=3+410|3=2+430|2=1+420|1=0+410	
+grow:abcabc/r1	grow.ttf	0	Latn	r						cluster-level=1,show-flags		61 62 63 61 62 63		3=5+430|2=4+420|1=3+410|3=2+430|2=1+420|1=0+410	
+grow:abcabc/r2	grow.ttf	0	Latn	r						cluster-level=2,show-flags		61 62 63 61 62 63		3=5+430|2=4+420|1=3+410|3=2+430|2=1+420|1=0+410	
+grow:abcabc/r3	grow.ttf	0	Latn	r						cluster-level=3,show-flags		61 62 63 61 62 63		3=5+430|2=4+420|1=3+410|3=2+430|2=1+420|1=0+410	
+shrink:abcb/l0	shrink.ttf	0	Latn	l						cluster-level=0,show-flags		61 62 63 62		8=0+480|6=2+460#3|5=3+450#3	
+shrink:abcb/l1	shrink.ttf	0	Latn	l						cluster-level=1,show-flags		61 62 63 62		8=0+480|6=2+460#3|5=3+450#3	
+shrink:abcb/l2	shrink.ttf	0	Latn	l						cluster-level=2,show-flags		61 62 63 62		8=0+480|6=2+460#3|5=3+450#3	
+shrink:abcb/l3	shrink.ttf	0	Latn	l						cluster-level=3,show-flags		61 62 63 62		8=0+480|6=2+460#3|5=3+450#3	
+shrink:abcb/r0	shrink.ttf	0	Latn	r						cluster-level=0,show-flags		61 62 63 62		2=3+420|3=2+430|2=1+420|1=0+410	
+shrink:abcb/r1	shrink.ttf	0	Latn	r						cluster-level=1,show-flags		61 62 63 62		2=3+420|3=2+430|2=1+420|1=0+410	
+shrink:abcb/r2	shrink.ttf	0	Latn	r						cluster-level=2,show-flags		61 62 63 62		2=3+420|3=2+430|2=1+420|1=0+410	
+shrink:abcb/r3	shrink.ttf	0	Latn	r						cluster-level=3,show-flags		61 62 63 62		2=3+420|3=2+430|2=1+420|1=0+410	
+shrink:aabcbb/l0	shrink.ttf	0	Latn	l						cluster-level=0,show-flags		61 61 62 63 62 62		1=0+410|8=1+480|6=3+460#3|5=4+450#3|2=5+420	
+shrink:aabcbb/l1	shrink.ttf	0	Latn	l						cluster-level=1,show-flags		61 61 62 63 62 62		1=0+410|8=1+480|6=3+460#3|5=4+450#3|2=5+420	
+shrink:aabcbb/l2	shrink.ttf	0	Latn	l						cluster-level=2,show-flags		61 61 62 63 62 62		1=0+410|8=1+480|6=3+460#3|5=4+450#3|2=5+420	
+shrink:aabcbb/l3	shrink.ttf	0	Latn	l						cluster-level=3,show-flags		61 61 62 63 62 62		1=0+410|8=1+480|6=3+460#3|5=4+450#3|2=5+420	
+shrink:aabcbb/r0	shrink.ttf	0	Latn	r						cluster-level=0,show-flags		61 61 62 63 62 62		2=5+420|2=4+420|3=3+430|2=2+420|1=1+410|1=0+410	
+shrink:aabcbb/r1	shrink.ttf	0	Latn	r						cluster-level=1,show-flags		61 61 62 63 62 62		2=5+420|2=4+420|3=3+430|2=2+420|1=1+410|1=0+410	
+shrink:aabcbb/r2	shrink.ttf	0	Latn	r						cluster-level=2,show-flags		61 61 62 63 62 62		2=5+420|2=4+420|3=3+430|2=2+420|1=1+410|1=0+410	
+shrink:aabcbb/r3	shrink.ttf	0	Latn	r						cluster-level=3,show-flags		61 61 62 63 62 62		2=5+420|2=4+420|3=3+430|2=2+420|1=1+410|1=0+410	
+delete:cabc/l0	delete.ttf	0	Latn	l						cluster-level=0,show-flags		63 61 62 63		3=0+430|5=2+450#3|3=3+430#3	
+delete:cabc/l1	delete.ttf	0	Latn	l						cluster-level=1,show-flags		63 61 62 63		3=0+430|5=2+450#3|3=3+430#3	
+delete:cabc/l2	delete.ttf	0	Latn	l						cluster-level=2,show-flags		63 61 62 63		3=0+430|5=2+450#3|3=3+430#3	
+delete:cabc/l3	delete.ttf	0	Latn	l						cluster-level=3,show-flags		63 61 62 63		3=0+430|5=2+450#3|3=3+430#3	
+delete:cabc/r0	delete.ttf	0	Latn	r						cluster-level=0,show-flags		63 61 62 63		3=3+430|2=2+420|1=1+410|3=0+430	
+delete:cabc/r1	delete.ttf	0	Latn	r						cluster-level=1,show-flags		63 61 62 63		3=3+430|2=2+420|1=1+410|3=0+430	
+delete:cabc/r2	delete.ttf	0	Latn	r						cluster-level=2,show-flags		63 61 62 63		3=3+430|2=2+420|1=1+410|3=0+430	
+delete:cabc/r3	delete.ttf	0	Latn	r						cluster-level=3,show-flags		63 61 62 63		3=3+430|2=2+420|1=1+410|3=0+430	
+delete:abc/l0	delete.ttf	0	Latn	l						cluster-level=0,show-flags		61 62 63		1=0+410#2|2=1+420#2|3=2+430#2	
+delete:abc/l1	delete.ttf	0	Latn	l						cluster-level=1,show-flags		61 62 63		1=0+410#2|2=1+420#2|3=2+430#2	
+delete:abc/l2	delete.ttf	0	Latn	l						cluster-level=2,show-flags		61 62 63		1=0+410#2|2=1+420#2|3=2+430#2	
+delete:abc/l3	delete.ttf	0	Latn	l						cluster-level=3,show-flags		61 62 63		1=0+410#2|2=1+420#2|3=2+430#2	
+delete:abc/r0	delete.ttf	0	Latn	r						cluster-level=0,show-flags		61 62 63		3=2+430|2=1+420|1=0+410	
+delete:abc/r1	delete.ttf	0	Latn	r						cluster-level=1,show-flags		61 62 63		3=2+430|2=1+420|1=0+410	
+delete:abc/r2	delete.ttf	0	Latn	r						cluster-level=2,show-flags		61 62 63		3=2+430|2=1+420|1=0+410	
+delete:abc/r3	delete.ttf	0	Latn	r						cluster-level=3,show-flags		61 62 63		3=2+430|2=1+420|1=0+410	
+delete:cabcabc/l0	delete.ttf	0	Latn	l						cluster-level=0,show-flags		63 61 62 63 61 62 63		3=0+430|5=2+450#3|3=3+430#3|5=5+450#3|3=6+430#3	
+delete:cabcabc/l1	delete.ttf	0	Latn	l						cluster-level=1,show-flags		63 61 62 63 61 62 63		3=0+430|5=2+450#3|3=3+430#3|5=5+450#3|3=6+430#3	
+delete:cabcabc/l2	delete.ttf	0	Latn	l						cluster-level=2,show-flags		63 61 62 63 61 62 63		3=0+430|5=2+450#3|3=3+430#3|5=5+450#3|3=6+430#3	
+delete:cabcabc/l3	delete.ttf	0	Latn	l						cluster-level=3,show-flags		63 61 62 63 61 62 63		3=0+430|5=2+450#3|3=3+430#3|5=5+450#3|3=6+430#3	
+delete:cabcabc/r0	delete.ttf	0	Latn	r						cluster-level=0,show-flags		63 61 62 63 61 62 63		3=6+430|2=5+420|1=4+410|3=3+430|2=2+420|1=1+410|3=0+430	
+delete:cabcabc/r1	delete.ttf	0	Latn	r						cluster-level=1,show-flags		63 61 62 63 61 62 63		3=6+430|2=5+420|1=4+410|3=3+430|2=2+420|1=1+410|3=0+430	
+delete:cabcabc/r2	delete.ttf	0	Latn	r						cluster-level=2,show-flags		63 61 62 63 61 62 63		3=6+430|2=5+420|1=4+410|3=3+430|2=2+420|1=1+410|3=0+430	
+delete:cabcabc/r3	delete.ttf	0	Latn	r						cluster-level=3,show-flags		63 61 62 63 61 62 63		3=6+430|2=5+420|1=4+410|3=3+430|2=2+420|1=1+410|3=0+430	
+cursive:abc/l0	cursive.ttf	0	Latn	l						cluster-level=0,show-flags		61 62 63		1=0+410#2|2=1@-20,180+380#3|3=2@-30,230+400#3	
+cursive:abc/l1	cursive.ttf	0	Latn	l						cluster-level=1,show-flags		61 62 63		1=0+410#2|2=1@-20,180+380#3|3=2@-30,230+400#3	
+cursive:abc/l2	cursive.ttf	0	Latn	l						cluster-level=2,show-flags		61 62 63		1=0+410#2|2=1@-20,180+380#3|3=2@-30,230+400#3	
+cursive:abc/l3	cursive.ttf	0	Latn	l						cluster-level=3,show-flags		61 62 63		1=0+410#2|2=1@-20,180+380#3|3=2@-30,230+400#3	
+cursive:abc/r0	cursive.ttf	0	Latn	r						cluster-level=0,show-flags		61 62 63		3=2+390#3|2=1@-20,-50+380#3|1=0@-10,-30+400	
+cursive:abc/r1	cursive.ttf	0	Latn	r						cluster-level=1,show-flags		61 62 63		3=2+390#3|2=1@-20,-50+380#3|1=0@-10,-30+400	
+cursive:abc/r2	cursive.ttf	0	Latn	r						cluster-level=2,show-flags		61 62 63		3=2+390#3|2=1@-20,-50+380#3|1=0@-10,-30+400	
+cursive:abc/r3	cursive.ttf	0	Latn	r						cluster-level=3,show-flags		61 62 63		3=2+390#3|2=1@-20,-50+380#3|1=0@-10,-30+400	
+cursive:cba/l0	cursive.ttf	0	Latn	l						cluster-level=0,show-flags		63 62 61		3=0+390#2|2=1@-20,-50+380#3|1=2@-10,-30+400#3	
+cursive:cba/l1	cursive.ttf	0	Latn	l						cluster-level=1,show-flags		63 62 61		3=0+390#2|2=1@-20,-50+380#3|1=2@-10,-30+400#3	
+cursive:cba/l2	cursive.ttf	0	Latn	l						cluster-level=2,show-flags		63 62 61		3=0+390#2|2=1@-20,-50+380#3|1=2@-10,-30+400#3	
+cursive:cba/l3	cursive.ttf	0	Latn	l						cluster-level=3,show-flags		63 62 61		3=0+390#2|2=1@-20,-50+380#3|1=2@-10,-30+400#3	
+cursive:cba/r0	cursive.ttf	0	Latn	r						cluster-level=0,show-flags		63 62 61		1=2+410#3|2=1@-20,180+380#3|3=0@-30,230+400	
+cursive:cba/r1	cursive.ttf	0	Latn	r						cluster-level=1,show-flags		63 62 61		1=2+410#3|2=1@-20,180+380#3|3=0@-30,230+400	
+cursive:cba/r2	cursive.ttf	0	Latn	r						cluster-level=2,show-flags		63 62 61		1=2+410#3|2=1@-20,180+380#3|3=0@-30,230+400	
+cursive:cba/r3	cursive.ttf	0	Latn	r						cluster-level=3,show-flags		63 62 61		1=2+410#3|2=1@-20,180+380#3|3=0@-30,230+400	
+cursive:aabb/l0	cursive.ttf	0	Latn	l						cluster-level=0,show-flags		61 61 62 62		1=0+410#2|1=1@-10,100+400#3|2=2@-20,280+380#3|2=3@-20,380+400#3	
+cursive:aabb/l1	cursive.ttf	0	Latn	l						cluster-level=1,show-flags		61 61 62 62		1=0+410#2|1=1@-10,100+400#3|2=2@-20,280+380#3|2=3@-20,380+400#3	
+cursive:aabb/l2	cursive.ttf	0	Latn	l						cluster-level=2,show-flags		61 61 62 62		1=0+410#2|1=1@-10,100+400#3|2=2@-20,280+380#3|2=3@-20,380+400#3	
+cursive:aabb/l3	cursive.ttf	0	Latn	l						cluster-level=3,show-flags		61 61 62 62		1=0+410#2|1=1@-10,100+400#3|2=2@-20,280+380#3|2=3@-20,380+400#3	
+cursive:aabb/r0	cursive.ttf	0	Latn	r						cluster-level=0,show-flags		61 61 62 62		2=3+400#3|2=2@-20,100+380#3|1=1@-10,120+400#3|1=0@-10,220+400	
+cursive:aabb/r1	cursive.ttf	0	Latn	r						cluster-level=1,show-flags		61 61 62 62		2=3+400#3|2=2@-20,100+380#3|1=1@-10,120+400#3|1=0@-10,220+400	
+cursive:aabb/r2	cursive.ttf	0	Latn	r						cluster-level=2,show-flags		61 61 62 62		2=3+400#3|2=2@-20,100+380#3|1=1@-10,120+400#3|1=0@-10,220+400	
+cursive:aabb/r3	cursive.ttf	0	Latn	r						cluster-level=3,show-flags		61 61 62 62		2=3+400#3|2=2@-20,100+380#3|1=1@-10,120+400#3|1=0@-10,220+400	
+cursive:abdc/l0	cursive.ttf	0	Latn	l						cluster-level=0,show-flags		61 62 64 63		1=0+410#2|2=1@-20,180+400#3|4=2+440#2|3=3+430#2	
+cursive:abdc/l1	cursive.ttf	0	Latn	l						cluster-level=1,show-flags		61 62 64 63		1=0+410#2|2=1@-20,180+400#3|4=2+440#2|3=3+430#2	
+cursive:abdc/l2	cursive.ttf	0	Latn	l						cluster-level=2,show-flags		61 62 64 63		1=0+410#2|2=1@-20,180+400#3|4=2+440#2|3=3+430#2	
+cursive:abdc/l3	cursive.ttf	0	Latn	l						cluster-level=3,show-flags		61 62 64 63		1=0+410#2|2=1@-20,180+400#3|4=2+440#2|3=3+430#2	
+cursive:abdc/r0	cursive.ttf	0	Latn	r						cluster-level=0,show-flags		61 62 64 63		3=3+430#2|4=2+440#2|2=1+400#3|1=0@-10,20+400	
+cursive:abdc/r1	cursive.ttf	0	Latn	r						cluster-level=1,show-flags		61 62 64 63		3=3+430#2|4=2+440#2|2=1+400#3|1=0@-10,20+400	
+cursive:abdc/r2	cursive.ttf	0	Latn	r						cluster-level=2,show-flags		61 62 64 63		3=3+430#2|4=2+440#2|2=1+400#3|1=0@-10,20+400	
+cursive:abdc/r3	cursive.ttf	0	Latn	r						cluster-level=3,show-flags		61 62 64 63		3=3+430#2|4=2+440#2|2=1+400#3|1=0@-10,20+400	
+cursive-rtl:abc/l0	cursive-rtl.ttf	0	Latn	l						cluster-level=0,show-flags		61 62 63		1=0@0,-230+410#2|2=1@-20,-50+380#3|3=2@-30,0+400#3	
+cursive-rtl:abc/l1	cursive-rtl.ttf	0	Latn	l						cluster-level=1,show-flags		61 62 63		1=0@0,-230+410#2|2=1@-20,-50+380#3|3=2@-30,0+400#3	
+cursive-rtl:abc/l2	cursive-rtl.ttf	0	Latn	l						cluster-level=2,show-flags		61 62 63		1=0@0,-230+410#2|2=1@-20,-50+380#3|3=2@-30,0+400#3	
+cursive-rtl:abc/l3	cursive-rtl.ttf	0	Latn	l						cluster-level=3,show-flags		61 62 63		1=0@0,-230+410#2|2=1@-20,-50+380#3|3=2@-30,0+400#3	
+cursive-rtl:abc/r0	cursive-rtl.ttf	0	Latn	r						cluster-level=0,show-flags		61 62 63		3=2@0,30+390#3|2=1@-20,-20+380#3|1=0@-10,0+400	
+cursive-rtl:abc/r1	cursive-rtl.ttf	0	Latn	r						cluster-level=1,show-flags		61 62 63		3=2@0,30+390#3|2=1@-20,-20+380#3|1=0@-10,0+400	
+cursive-rtl:abc/r2	cursive-rtl.ttf	0	Latn	r						cluster-level=2,show-flags		61 62 63		3=2@0,30+390#3|2=1@-20,-20+380#3|1=0@-10,0+400	
+cursive-rtl:abc/r3	cursive-rtl.ttf	0	Latn	r						cluster-level=3,show-flags		61 62 63		3=2@0,30+390#3|2=1@-20,-20+380#3|1=0@-10,0+400	
+cursive-rtl:cba/l0	cursive-rtl.ttf	0	Latn	l						cluster-level=0,show-flags		63 62 61		3=0@0,30+390#2|2=1@-20,-20+380#3|1=2@-10,0+400#3	
+cursive-rtl:cba/l1	cursive-rtl.ttf	0	Latn	l						cluster-level=1,show-flags		63 62 61		3=0@0,30+390#2|2=1@-20,-20+380#3|1=2@-10,0+400#3	
+cursive-rtl:cba/l2	cursive-rtl.ttf	0	Latn	l						cluster-level=2,show-flags		63 62 61		3=0@0,30+390#2|2=1@-20,-20+380#3|1=2@-10,0+400#3	
+cursive-rtl:cba/l3	cursive-rtl.ttf	0	Latn	l						cluster-level=3,show-flags		63 62 61		3=0@0,30+390#2|2=1@-20,-20+380#3|1=2@-10,0+400#3	
+cursive-rtl:cba/r0	cursive-rtl.ttf	0	Latn	r						cluster-level=0,show-flags		63 62 61		1=2@0,-230+410#3|2=1@-20,-50+380#3|3=0@-30,0+400	
+cursive-rtl:cba/r1	cursive-rtl.ttf	0	Latn	r						cluster-level=1,show-flags		63 62 61		1=2@0,-230+410#3|2=1@-20,-50+380#3|3=0@-30,0+400	
+cursive-rtl:cba/r2	cursive-rtl.ttf	0	Latn	r						cluster-level=2,show-flags		63 62 61		1=2@0,-230+410#3|2=1@-20,-50+380#3|3=0@-30,0+400	
+cursive-rtl:cba/r3	cursive-rtl.ttf	0	Latn	r						cluster-level=3,show-flags		63 62 61		1=2@0,-230+410#3|2=1@-20,-50+380#3|3=0@-30,0+400	
+cursive-rtl:aabb/l0	cursive-rtl.ttf	0	Latn	l						cluster-level=0,show-flags		61 61 62 62		1=0@0,-380+410#2|1=1@-10,-280+400#3|2=2@-20,-100+380#3|2=3@-20,0+400#3	
+cursive-rtl:aabb/l1	cursive-rtl.ttf	0	Latn	l						cluster-level=1,show-flags		61 61 62 62		1=0@0,-380+410#2|1=1@-10,-280+400#3|2=2@-20,-100+380#3|2=3@-20,0+400#3	
+cursive-rtl:aabb/l2	cursive-rtl.ttf	0	Latn	l						cluster-level=2,show-flags		61 61 62 62		1=0@0,-380+410#2|1=1@-10,-280+400#3|2=2@-20,-100+380#3|2=3@-20,0+400#3	
+cursive-rtl:aabb/l3	cursive-rtl.ttf	0	Latn	l						cluster-level=3,show-flags		61 61 62 62		1=0@0,-380+410#2|1=1@-10,-280+400#3|2=2@-20,-100+380#3|2=3@-20,0+400#3	
+cursive-rtl:aabb/r0	cursive-rtl.ttf	0	Latn	r						cluster-level=0,show-flags		61 61 62 62		2=3@0,-220+400#3|2=2@-20,-120+380#3|1=1@-10,-100+400#3|1=0@-10,0+400	
+cursive-rtl:aabb/r1	cursive-rtl.ttf	0	Latn	r						cluster-level=1,show-flags		61 61 62 62		2=3@0,-220+400#3|2=2@-20,-120+380#3|1=1@-10,-100+400#3|1=0@-10,0+400	
+cursive-rtl:aabb/r2	cursive-rtl.ttf	0	Latn	r						cluster-level=2,show-flags		61 61 62 62		2=3@0,-220+400#3|2=2@-20,-120+380#3|1=1@-10,-100+400#3|1=0@-10,0+400	
+cursive-rtl:aabb/r3	cursive-rtl.ttf	0	Latn	r						cluster-level=3,show-flags		61 61 62 62		2=3@0,-220+400#3|2=2@-20,-120+380#3|1=1@-10,-100+400#3|1=0@-10,0+400	
+cursive-rtl:abdc/l0	cursive-rtl.ttf	0	Latn	l						cluster-level=0,show-flags		61 62 64 63		1=0@0,-180+410#2|2=1@-20,0+400#3|4=2+440#2|3=3+430#2	
+cursive-rtl:abdc/l1	cursive-rtl.ttf	0	Latn	l						cluster-level=1,show-flags		61 62 64 63		1=0@0,-180+410#2|2=1@-20,0+400#3|4=2+440#2|3=3+430#2	
+cursive-rtl:abdc/l2	cursive-rtl.ttf	0	Latn	l						cluster-level=2,show-flags		61 62 64 63		1=0@0,-180+410#2|2=1@-20,0+400#3|4=2+440#2|3=3+430#2	
+cursive-rtl:abdc/l3	cursive-rtl.ttf	0	Latn	l						cluster-level=3,show-flags		61 62 64 63		1=0@0,-180+410#2|2=1@-20,0+400#3|4=2+440#2|3=3+430#2	
+cursive-rtl:abdc/r0	cursive-rtl.ttf	0	Latn	r						cluster-level=0,show-flags		61 62 64 63		3=3+430#2|4=2+440#2|2=1@0,-20+400#3|1=0@-10,0+400	
+cursive-rtl:abdc/r1	cursive-rtl.ttf	0	Latn	r						cluster-level=1,show-flags		61 62 64 63		3=3+430#2|4=2+440#2|2=1@0,-20+400#3|1=0@-10,0+400	
+cursive-rtl:abdc/r2	cursive-rtl.ttf	0	Latn	r						cluster-level=2,show-flags		61 62 64 63		3=3+430#2|4=2+440#2|2=1@0,-20+400#3|1=0@-10,0+400	
+cursive-rtl:abdc/r3	cursive-rtl.ttf	0	Latn	r						cluster-level=3,show-flags		61 62 64 63		3=3+430#2|4=2+440#2|2=1@0,-20+400#3|1=0@-10,0+400	
+cursive-both:abc/l0	cursive-both.ttf	0	Latn	l						cluster-level=0,show-flags		61 62 63		1=0@0,-230+410#2|2=1@-20,-50+380#3|3=2@-30,0+400#3	
+cursive-both:abc/l1	cursive-both.ttf	0	Latn	l						cluster-level=1,show-flags		61 62 63		1=0@0,-230+410#2|2=1@-20,-50+380#3|3=2@-30,0+400#3	
+cursive-both:abc/l2	cursive-both.ttf	0	Latn	l						cluster-level=2,show-flags		61 62 63		1=0@0,-230+410#2|2=1@-20,-50+380#3|3=2@-30,0+400#3	
+cursive-both:abc/l3	cursive-both.ttf	0	Latn	l						cluster-level=3,show-flags		61 62 63		1=0@0,-230+410#2|2=1@-20,-50+380#3|3=2@-30,0+400#3	
+cursive-both:abc/r0	cursive-both.ttf	0	Latn	r						cluster-level=0,show-flags		61 62 63		3=2@0,50+390#3|2=1@-20,0+380#3|1=0@-10,20+400	
+cursive-both:abc/r1	cursive-both.ttf	0	Latn	r						cluster-level=1,show-flags		61 62 63		3=2@0,50+390#3|2=1@-20,0+380#3|1=0@-10,20+400	
+cursive-both:abc/r2	cursive-both.ttf	0	Latn	r						cluster-level=2,show-flags		61 62 63		3=2@0,50+390#3|2=1@-20,0+380#3|1=0@-10,20+400	
+cursive-both:abc/r3	cursive-both.ttf	0	Latn	r						cluster-level=3,show-flags		61 62 63		3=2@0,50+390#3|2=1@-20,0+380#3|1=0@-10,20+400	
+cursive-both:abcb/l0	cursive-both.ttf	0	Latn	l						cluster-level=0,show-flags		61 62 63 62		1=0@0,-180+410#2|2=1@-20,0+380#3|3=2@-30,50+360#3|2=3@-20,0+400#3	
+cursive-both:abcb/l1	cursive-both.ttf	0	Latn	l						cluster-level=1,show-flags		61 62 63 62		1=0@0,-180+410#2|2=1@-20,0+380#3|3=2@-30,50+360#3|2=3@-20,0+400#3	
+cursive-both:abcb/l2	cursive-both.ttf	0	Latn	l						cluster-level=2,show-flags		61 62 63 62		1=0@0,-180+410#2|2=1@-20,0+380#3|3=2@-30,50+360#3|2=3@-20,0+400#3	
+cursive-both:abcb/l3	cursive-both.ttf	0	Latn	l						cluster-level=3,show-flags		61 62 63 62		1=0@0,-180+410#2|2=1@-20,0+380#3|3=2@-30,50+360#3|2=3@-20,0+400#3	
+cursive-both:abcb/r0	cursive-both.ttf	0	Latn	r						cluster-level=0,show-flags		61 62 63 62		2=3+400#3|3=2@-30,50+360#3|2=1@-20,0+380#3|1=0@-10,20+400	
+cursive-both:abcb/r1	cursive-both.ttf	0	Latn	r						cluster-level=1,show-flags		61 62 63 62		2=3+400#3|3=2@-30,50+360#3|2=1@-20,0+380#3|1=0@-10,20+400	
+cursive-both:abcb/r2	cursive-both.ttf	0	Latn	r						cluster-level=2,show-flags		61 62 63 62		2=3+400#3|3=2@-30,50+360#3|2=1@-20,0+380#3|1=0@-10,20+400	
+cursive-both:abcb/r3	cursive-both.ttf	0	Latn	r						cluster-level=3,show-flags		61 62 63 62		2=3+400#3|3=2@-30,50+360#3|2=1@-20,0+380#3|1=0@-10,20+400	
+cursive-both:bacb/l0	cursive-both.ttf	0	Latn	l						cluster-level=0,show-flags		62 61 63 62		2=0+400#2|1=1@-10,20+400#3|3=2@0,50+390#2|2=3@-20,0+400#3	
+cursive-both:bacb/l1	cursive-both.ttf	0	Latn	l						cluster-level=1,show-flags		62 61 63 62		2=0+400#2|1=1@-10,20+400#3|3=2@0,50+390#2|2=3@-20,0+400#3	
+cursive-both:bacb/l2	cursive-both.ttf	0	Latn	l						cluster-level=2,show-flags		62 61 63 62		2=0+400#2|1=1@-10,20+400#3|3=2@0,50+390#2|2=3@-20,0+400#3	
+cursive-both:bacb/l3	cursive-both.ttf	0	Latn	l						cluster-level=3,show-flags		62 61 63 62		2=0+400#2|1=1@-10,20+400#3|3=2@0,50+390#2|2=3@-20,0+400#3	
+cursive-both:bacb/r0	cursive-both.ttf	0	Latn	r						cluster-level=0,show-flags		62 61 63 62		2=3@0,-50+400#3|3=2@-30,0+400#2|1=1+410#3|2=0@-20,180+400#2	
+cursive-both:bacb/r1	cursive-both.ttf	0	Latn	r						cluster-level=1,show-flags		62 61 63 62		2=3@0,-50+400#3|3=2@-30,0+400#2|1=1+410#3|2=0@-20,180+400#2	
+cursive-both:bacb/r2	cursive-both.ttf	0	Latn	r						cluster-level=2,show-flags		62 61 63 62		2=3@0,-50+400#3|3=2@-30,0+400#2|1=1+410#3|2=0@-20,180+400#2	
+cursive-both:bacb/r3	cursive-both.ttf	0	Latn	r						cluster-level=3,show-flags		62 61 63 62		2=3@0,-50+400#3|3=2@-30,0+400#2|1=1+410#3|2=0@-20,180+400#2	
+mark-components:afag/l0	mark-components.ttf	0	Latn	l						cluster-level=0,show-flags		61 66 61 67		8=0+480#2|6=0@-185,720+0#2|7=3@-186,719+0#3	
+mark-components:afag/l1	mark-components.ttf	0	Latn	l						cluster-level=1,show-flags		61 66 61 67		8=0+480#2|6=0@-185,720+0#2|7=3@-186,719+0#3	
+mark-components:afag/l2	mark-components.ttf	0	Latn	l						cluster-level=2,show-flags		61 66 61 67		8=0+480#2|6=1@-185,720+0#3|7=3@-186,719+0#3	
+mark-components:afag/l3	mark-components.ttf	0	Latn	l						cluster-level=3,show-flags		61 66 61 67		8=0+480#2|6=1@-185,720+0#3|7=3@-186,719+0#3	
+mark-components:afag/r0	mark-components.ttf	0	Latn	r						cluster-level=0,show-flags		61 66 61 67		7=3+0#2|8=0+480#2|6=0@-185,720+0#2	
+mark-components:afag/r1	mark-components.ttf	0	Latn	r						cluster-level=1,show-flags		61 66 61 67		7=3+0#2|8=0+480#2|6=0@-185,720+0#2	
+mark-components:afag/r2	mark-components.ttf	0	Latn	r						cluster-level=2,show-flags		61 66 61 67		7=3+0#2|8=2+480#3|6=1@-185,720+0#3	
+mark-components:afag/r3	mark-components.ttf	0	Latn	r						cluster-level=3,show-flags		61 66 61 67		7=3+0#2|8=2+480#3|6=1@-185,720+0#3	
+mark-components:affag/l0	mark-components.ttf	0	Latn	l						cluster-level=0,show-flags		61 66 66 61 67		8=0+480#2|6=0@-185,720+0#2|6=0@-182,870+0#2|7=4@-186,719+0#3	
+mark-components:affag/l1	mark-components.ttf	0	Latn	l						cluster-level=1,show-flags		61 66 66 61 67		8=0+480#2|6=0@-185,720+0#2|6=0@-182,870+0#2|7=4@-186,719+0#3	
+mark-components:affag/l2	mark-components.ttf	0	Latn	l						cluster-level=2,show-flags		61 66 66 61 67		8=0+480#2|6=1@-185,720+0#3|6=2@-182,870+0#3|7=4@-186,719+0#3	
+mark-components:affag/l3	mark-components.ttf	0	Latn	l						cluster-level=3,show-flags		61 66 66 61 67		8=0+480#2|6=1@-185,720+0#3|6=2@-182,870+0#3|7=4@-186,719+0#3	
+mark-components:affag/r0	mark-components.ttf	0	Latn	r						cluster-level=0,show-flags		61 66 66 61 67		7=4+0#2|8=0+480#2|6=0@-185,720+0#2|6=0@-182,870+0#2	
+mark-components:affag/r1	mark-components.ttf	0	Latn	r						cluster-level=1,show-flags		61 66 66 61 67		7=4+0#2|8=0+480#2|6=0@-185,720+0#2|6=0@-182,870+0#2	
+mark-components:affag/r2	mark-components.ttf	0	Latn	r						cluster-level=2,show-flags		61 66 66 61 67		7=4+0#2|8=3+480#3|6=2@-185,720+0#3|6=1@-182,870+0#3	
+mark-components:affag/r3	mark-components.ttf	0	Latn	r						cluster-level=3,show-flags		61 66 66 61 67		7=4+0#2|8=3+480#3|6=2@-185,720+0#3|6=1@-182,870+0#3	
+mark-components:afg/l0	mark-components.ttf	0	Latn	l						cluster-level=0,show-flags		61 66 67		1=0+410#2|6=1@-215,700+0#3|7=2@-213,849+0#3	
+mark-components:afg/l1	mark-components.ttf	0	Latn	l						cluster-level=1,show-flags		61 66 67		1=0+410#2|6=1@-215,700+0#3|7=2@-213,849+0#3	
+mark-components:afg/l2	mark-components.ttf	0	Latn	l						cluster-level=2,show-flags		61 66 67		1=0+410#2|6=1@-215,700+0#3|7=2@-213,849+0#3	
+mark-components:afg/l3	mark-components.ttf	0	Latn	l						cluster-level=3,show-flags		61 66 67		1=0+410#2|6=1@-215,700+0#3|7=2@-213,849+0#3	
+mark-components:afg/r0	mark-components.ttf	0	Latn	r						cluster-level=0,show-flags		61 66 67		7=2+0#3|6=1@4,160+0#2|1=0+410#2	
+mark-components:afg/r1	mark-components.ttf	0	Latn	r						cluster-level=1,show-flags		61 66 67		7=2+0#3|6=1@4,160+0#2|1=0+410#2	
+mark-components:afg/r2	mark-components.ttf	0	Latn	r						cluster-level=2,show-flags		61 66 67		7=2+0#3|6=1@4,160+0#2|1=0+410#2	
+mark-components:afg/r3	mark-components.ttf	0	Latn	r						cluster-level=3,show-flags		61 66 67		7=2+0#3|6=1@4,160+0#2|1=0+410#2	
+mark-components:aafg/l0	mark-components.ttf	0	Latn	l						cluster-level=0,show-flags		61 61 66 67		8=0+480#2|6=2@-185,720+0#3|7=3@-183,869+0#3	
+mark-components:aafg/l1	mark-components.ttf	0	Latn	l						cluster-level=1,show-flags		61 61 66 67		8=0+480#2|6=2@-185,720+0#3|7=3@-183,869+0#3	
+mark-components:aafg/l2	mark-components.ttf	0	Latn	l						cluster-level=2,show-flags		61 61 66 67		8=0+480#2|6=2@-185,720+0#3|7=3@-183,869+0#3	
+mark-components:aafg/l3	mark-components.ttf	0	Latn	l						cluster-level=3,show-flags		61 61 66 67		8=0+480#2|6=2@-185,720+0#3|7=3@-183,869+0#3	
+mark-components:aafg/r0	mark-components.ttf	0	Latn	r						cluster-level=0,show-flags		61 61 66 67		7=3+0#3|6=2@4,160+0#2|8=0+480	
+mark-components:aafg/r1	mark-components.ttf	0	Latn	r						cluster-level=1,show-flags		61 61 66 67		7=3+0#3|6=2@4,160+0#2|8=0+480	
+mark-components:aafg/r2	mark-components.ttf	0	Latn	r						cluster-level=2,show-flags		61 61 66 67		7=3+0#3|6=2@4,160+0#2|8=1+480#3	
+mark-components:aafg/r3	mark-components.ttf	0	Latn	r						cluster-level=3,show-flags		61 61 66 67		7=3+0#3|6=2@4,160+0#2|8=1+480#3	
+mark-components:bfgaf/l0	mark-components.ttf	0	Latn	l						cluster-level=0,show-flags		62 66 67 61 66		2=0+420#2|6=1@-215,710+0#3|7=2@-213,859+0#3|1=3+410#2|6=4@-215,700+0#3	
+mark-components:bfgaf/l1	mark-components.ttf	0	Latn	l						cluster-level=1,show-flags		62 66 67 61 66		2=0+420#2|6=1@-215,710+0#3|7=2@-213,859+0#3|1=3+410#2|6=4@-215,700+0#3	
+mark-components:bfgaf/l2	mark-components.ttf	0	Latn	l						cluster-level=2,show-flags		62 66 67 61 66		2=0+420#2|6=1@-215,710+0#3|7=2@-213,859+0#3|1=3+410#2|6=4@-215,700+0#3	
+mark-components:bfgaf/l3	mark-components.ttf	0	Latn	l						cluster-level=3,show-flags		62 66 67 61 66		2=0+420#2|6=1@-215,710+0#3|7=2@-213,859+0#3|1=3+410#2|6=4@-215,700+0#3	
+mark-components:bfgaf/r0	mark-components.ttf	0	Latn	r						cluster-level=0,show-flags		62 66 67 61 66		6=4+0#2|1=3+410#3|7=2@-216,699+0#3|6=1@-212,859+0#2|2=0+420#2	
+mark-components:bfgaf/r1	mark-components.ttf	0	Latn	r						cluster-level=1,show-flags		62 66 67 61 66		6=4+0#2|1=3+410#3|7=2@-216,699+0#3|6=1@-212,859+0#2|2=0+420#2	
+mark-components:bfgaf/r2	mark-components.ttf	0	Latn	r						cluster-level=2,show-flags		62 66 67 61 66		6=4+0#2|1=3+410#3|7=2@-216,699+0#3|6=1@-212,859+0#2|2=0+420#2	
+mark-components:bfgaf/r3	mark-components.ttf	0	Latn	r						cluster-level=3,show-flags		62 66 67 61 66		6=4+0#2|1=3+410#3|7=2@-216,699+0#3|6=1@-212,859+0#2|2=0+420#2	
+mark-components:afagfg/l0	mark-components.ttf	0	Latn	l						cluster-level=0,show-flags		61 66 61 67 66 67		8=0+480#2|6=0@-185,720+0#2|7=3@-186,719+0#3|6=4@-182,879+0#3|7=5@-180,1028+0#3	
+mark-components:afagfg/l1	mark-components.ttf	0	Latn	l						cluster-level=1,show-flags		61 66 61 67 66 67		8=0+480#2|6=0@-185,720+0#2|7=3@-186,719+0#3|6=4@-182,879+0#3|7=5@-180,1028+0#3	
+mark-components:afagfg/l2	mark-components.ttf	0	Latn	l						cluster-level=2,show-flags		61 66 61 67 66 67		8=0+480#2|6=1@-185,720+0#3|7=3@-186,719+0#3|6=4@-182,879+0#3|7=5@-180,1028+0#3	
+mark-components:afagfg/l3	mark-components.ttf	0	Latn	l						cluster-level=3,show-flags		61 66 61 67 66 67		8=0+480#2|6=1@-185,720+0#3|7=3@-186,719+0#3|6=4@-182,879+0#3|7=5@-180,1028+0#3	
+mark-components:afagfg/r0	mark-components.ttf	0	Latn	r						cluster-level=0,show-flags		61 66 61 67 66 67		7=5+0#3|6=4@4,160+0#3|7=3@6,309+0#2|8=0+480#2|6=0@-185,720+0#2	
+mark-components:afagfg/r1	mark-components.ttf	0	Latn	r						cluster-level=1,show-flags		61 66 61 67 66 67		7=5+0#3|6=4@4,160+0#3|7=3@6,309+0#2|8=0+480#2|6=0@-185,720+0#2	
+mark-components:afagfg/r2	mark-components.ttf	0	Latn	r						cluster-level=2,show-flags		61 66 61 67 66 67		7=5+0#3|6=4@4,160+0#3|7=3@6,309+0#2|8=2+480#3|6=1@-185,720+0#3	
+mark-components:afagfg/r3	mark-components.ttf	0	Latn	r						cluster-level=3,show-flags		61 66 61 67 66 67		7=5+0#3|6=4@4,160+0#3|7=3@6,309+0#2|8=2+480#3|6=1@-185,720+0#3	
+mark-three:afaga/l0	mark-three.ttf	0	Latn	l						cluster-level=0,show-flags		61 66 61 67 61		9=0+490#2|6=0@-195,720+0#2|7=0@-196,719+0#2	
+mark-three:afaga/l1	mark-three.ttf	0	Latn	l						cluster-level=1,show-flags		61 66 61 67 61		9=0+490#2|6=0@-195,720+0#2|7=0@-196,719+0#2	
+mark-three:afaga/l2	mark-three.ttf	0	Latn	l						cluster-level=2,show-flags		61 66 61 67 61		9=0+490#2|6=1@-195,720+0#3|7=3@-196,719+0#3	
+mark-three:afaga/l3	mark-three.ttf	0	Latn	l						cluster-level=3,show-flags		61 66 61 67 61		9=0+490#2|6=1@-195,720+0#3|7=3@-196,719+0#3	
+mark-three:afaga/r0	mark-three.ttf	0	Latn	r						cluster-level=0,show-flags		61 66 61 67 61		9=0+490#2|7=0@-196,719+0#2|6=0@-195,720+0#2	
+mark-three:afaga/r1	mark-three.ttf	0	Latn	r						cluster-level=1,show-flags		61 66 61 67 61		9=0+490#2|7=0@-196,719+0#2|6=0@-195,720+0#2	
+mark-three:afaga/r2	mark-three.ttf	0	Latn	r						cluster-level=2,show-flags		61 66 61 67 61		9=4+490#3|7=3@-196,719+0#3|6=1@-195,720+0#3	
+mark-three:afaga/r3	mark-three.ttf	0	Latn	r						cluster-level=3,show-flags		61 66 61 67 61		9=4+490#3|7=3@-196,719+0#3|6=1@-195,720+0#3	
+mark-three:affaga/l0	mark-three.ttf	0	Latn	l						cluster-level=0,show-flags		61 66 66 61 67 61		9=0+490#2|6=0@-195,720+0#2|6=0@-192,870+0#2|7=0@-196,719+0#2	
+mark-three:affaga/l1	mark-three.ttf	0	Latn	l						cluster-level=1,show-flags		61 66 66 61 67 61		9=0+490#2|6=0@-195,720+0#2|6=0@-192,870+0#2|7=0@-196,719+0#2	
+mark-three:affaga/l2	mark-three.ttf	0	Latn	l						cluster-level=2,show-flags		61 66 66 61 67 61		9=0+490#2|6=1@-195,720+0#3|6=2@-192,870+0#3|7=4@-196,719+0#3	
+mark-three:affaga/l3	mark-three.ttf	0	Latn	l						cluster-level=3,show-flags		61 66 66 61 67 61		9=0+490#2|6=1@-195,720+0#3|6=2@-192,870+0#3|7=4@-196,719+0#3	
+mark-three:affaga/r0	mark-three.ttf	0	Latn	r						cluster-level=0,show-flags		61 66 66 61 67 61		9=0+490#2|7=0@-196,719+0#2|6=0@-195,720+0#2|6=0@-192,870+0#2	
+mark-three:affaga/r1	mark-three.ttf	0	Latn	r						cluster-level=1,show-flags		61 66 66 61 67 61		9=0+490#2|7=0@-196,719+0#2|6=0@-195,720+0#2|6=0@-192,870+0#2	
+mark-three:affaga/r2	mark-three.ttf	0	Latn	r						cluster-level=2,show-flags		61 66 66 61 67 61		9=5+490#3|7=4@-196,719+0#3|6=2@-195,720+0#3|6=1@-192,870+0#3	
+mark-three:affaga/r3	mark-three.ttf	0	Latn	r						cluster-level=3,show-flags		61 66 66 61 67 61		9=5+490#3|7=4@-196,719+0#3|6=2@-195,720+0#3|6=1@-192,870+0#3	
+mark-three:afagga/l0	mark-three.ttf	0	Latn	l						cluster-level=0,show-flags		61 66 61 67 67 61		9=0+490#2|6=0@-195,720+0#2|7=0@-196,719+0#2|7=0@-193,878+0#2	
+mark-three:afagga/l1	mark-three.ttf	0	Latn	l						cluster-level=1,show-flags		61 66 61 67 67 61		9=0+490#2|6=0@-195,720+0#2|7=0@-196,719+0#2|7=0@-193,878+0#2	
+mark-three:afagga/l2	mark-three.ttf	0	Latn	l						cluster-level=2,show-flags		61 66 61 67 67 61		9=0+490#2|6=1@-195,720+0#3|7=3@-196,719+0#3|7=4@-193,878+0#3	
+mark-three:afagga/l3	mark-three.ttf	0	Latn	l						cluster-level=3,show-flags		61 66 61 67 67 61		9=0+490#2|6=1@-195,720+0#3|7=3@-196,719+0#3|7=4@-193,878+0#3	
+mark-three:afagga/r0	mark-three.ttf	0	Latn	r						cluster-level=0,show-flags		61 66 61 67 67 61		9=0+490#2|7=0@-196,719+0#2|7=0@-193,878+0#2|6=0@-195,720+0#2	
+mark-three:afagga/r1	mark-three.ttf	0	Latn	r						cluster-level=1,show-flags		61 66 61 67 67 61		9=0+490#2|7=0@-196,719+0#2|7=0@-193,878+0#2|6=0@-195,720+0#2	
+mark-three:afagga/r2	mark-three.ttf	0	Latn	r						cluster-level=2,show-flags		61 66 61 67 67 61		9=5+490#3|7=4@-196,719+0#3|7=3@-193,878+0#3|6=1@-195,720+0#3	
+mark-three:afagga/r3	mark-three.ttf	0	Latn	r						cluster-level=3,show-flags		61 66 61 67 67 61		9=5+490#3|7=4@-196,719+0#3|7=3@-193,878+0#3|6=1@-195,720+0#3	
+mark-three:aafga/l0	mark-three.ttf	0	Latn	l						cluster-level=0,show-flags		61 61 66 67 61		9=0+490#2|6=0@-195,720+0#2|7=0@-193,869+0#2	
+mark-three:aafga/l1	mark-three.ttf	0	Latn	l						cluster-level=1,show-flags		61 61 66 67 61		9=0+490#2|6=0@-195,720+0#2|7=0@-193,869+0#2	
+mark-three:aafga/l2	mark-three.ttf	0	Latn	l						cluster-level=2,show-flags		61 61 66 67 61		9=0+490#2|6=2@-195,720+0#3|7=3@-193,869+0#3	
+mark-three:aafga/l3	mark-three.ttf	0	Latn	l						cluster-level=3,show-flags		61 61 66 67 61		9=0+490#2|6=2@-195,720+0#3|7=3@-193,869+0#3	
+mark-three:aafga/r0	mark-three.ttf	0	Latn	r						cluster-level=0,show-flags		61 61 66 67 61		9=0+490#2|7=0@-196,719+0#2|6=0@-192,879+0#2	
+mark-three:aafga/r1	mark-three.ttf	0	Latn	r						cluster-level=1,show-flags		61 61 66 67 61		9=0+490#2|7=0@-196,719+0#2|6=0@-192,879+0#2	
+mark-three:aafga/r2	mark-three.ttf	0	Latn	r						cluster-level=2,show-flags		61 61 66 67 61		9=4+490#3|7=3@-196,719+0#3|6=2@-192,879+0#3	
+mark-three:aafga/r3	mark-three.ttf	0	Latn	r						cluster-level=3,show-flags		61 61 66 67 61		9=4+490#3|7=3@-196,719+0#3|6=2@-192,879+0#3	
+feature-off:abcb/l0	feature-off.ttf	0	Latn	l					6C696761:0:0:4294967295	cluster-level=0,show-flags		61 62 63 62		1=0+410|2=1+420|3=2+430|2=3+420	
+feature-off:abcb/l1	feature-off.ttf	0	Latn	l					6C696761:0:0:4294967295	cluster-level=1,show-flags		61 62 63 62		1=0+410|2=1+420|3=2+430|2=3+420	
+feature-off:abcb/l2	feature-off.ttf	0	Latn	l					6C696761:0:0:4294967295	cluster-level=2,show-flags		61 62 63 62		1=0+410|2=1+420|3=2+430|2=3+420	
+feature-off:abcb/l3	feature-off.ttf	0	Latn	l					6C696761:0:0:4294967295	cluster-level=3,show-flags		61 62 63 62		1=0+410|2=1+420|3=2+430|2=3+420	
+feature-off:abcb/r0	feature-off.ttf	0	Latn	r					6C696761:0:0:4294967295	cluster-level=0,show-flags		61 62 63 62		2=3+420|3=2+430|2=1+420|1=0+410	
+feature-off:abcb/r1	feature-off.ttf	0	Latn	r					6C696761:0:0:4294967295	cluster-level=1,show-flags		61 62 63 62		2=3+420|3=2+430|2=1+420|1=0+410	
+feature-off:abcb/r2	feature-off.ttf	0	Latn	r					6C696761:0:0:4294967295	cluster-level=2,show-flags		61 62 63 62		2=3+420|3=2+430|2=1+420|1=0+410	
+feature-off:abcb/r3	feature-off.ttf	0	Latn	r					6C696761:0:0:4294967295	cluster-level=3,show-flags		61 62 63 62		2=3+420|3=2+430|2=1+420|1=0+410	
+feature-range:abcb/l0	feature-range.ttf	0	Latn	l					6C696761:0:1:3	cluster-level=0,show-flags		61 62 63 62		1=0+410|2=1+420|3=2+430|5=3+450	
+feature-range:abcb/l1	feature-range.ttf	0	Latn	l					6C696761:0:1:3	cluster-level=1,show-flags		61 62 63 62		1=0+410|2=1+420|3=2+430|5=3+450	
+feature-range:abcb/l2	feature-range.ttf	0	Latn	l					6C696761:0:1:3	cluster-level=2,show-flags		61 62 63 62		1=0+410|2=1+420|3=2+430|5=3+450	
+feature-range:abcb/l3	feature-range.ttf	0	Latn	l					6C696761:0:1:3	cluster-level=3,show-flags		61 62 63 62		1=0+410|2=1+420|3=2+430|5=3+450	
+feature-range:abcb/r0	feature-range.ttf	0	Latn	r					6C696761:0:1:3	cluster-level=0,show-flags		61 62 63 62		5=3+450|3=2+430|2=1+420|1=0+410	
+feature-range:abcb/r1	feature-range.ttf	0	Latn	r					6C696761:0:1:3	cluster-level=1,show-flags		61 62 63 62		5=3+450|3=2+430|2=1+420|1=0+410	
+feature-range:abcb/r2	feature-range.ttf	0	Latn	r					6C696761:0:1:3	cluster-level=2,show-flags		61 62 63 62		5=3+450|3=2+430|2=1+420|1=0+410	
+feature-range:abcb/r3	feature-range.ttf	0	Latn	r					6C696761:0:1:3	cluster-level=3,show-flags		61 62 63 62		5=3+450|3=2+430|2=1+420|1=0+410	
+feature-range:bbbb/l0	feature-range.ttf	0	Latn	l					6C696761:0:1:3	cluster-level=0,show-flags		62 62 62 62		5=0+450|2=1+420|2=2+420|5=3+450	
+feature-range:bbbb/l1	feature-range.ttf	0	Latn	l					6C696761:0:1:3	cluster-level=1,show-flags		62 62 62 62		5=0+450|2=1+420|2=2+420|5=3+450	
+feature-range:bbbb/l2	feature-range.ttf	0	Latn	l					6C696761:0:1:3	cluster-level=2,show-flags		62 62 62 62		5=0+450|2=1+420|2=2+420|5=3+450	
+feature-range:bbbb/l3	feature-range.ttf	0	Latn	l					6C696761:0:1:3	cluster-level=3,show-flags		62 62 62 62		5=0+450|2=1+420|2=2+420|5=3+450	
+feature-range:bbbb/r0	feature-range.ttf	0	Latn	r					6C696761:0:1:3	cluster-level=0,show-flags		62 62 62 62		5=3+450|2=2+420|2=1+420|5=0+450	
+feature-range:bbbb/r1	feature-range.ttf	0	Latn	r					6C696761:0:1:3	cluster-level=1,show-flags		62 62 62 62		5=3+450|2=2+420|2=1+420|5=0+450	
+feature-range:bbbb/r2	feature-range.ttf	0	Latn	r					6C696761:0:1:3	cluster-level=2,show-flags		62 62 62 62		5=3+450|2=2+420|2=1+420|5=0+450	
+feature-range:bbbb/r3	feature-range.ttf	0	Latn	r					6C696761:0:1:3	cluster-level=3,show-flags		62 62 62 62		5=3+450|2=2+420|2=1+420|5=0+450	
+feature-range-on:abcb/l0	feature-range-on.ttf	0	Latn	l					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=0,show-flags		61 62 63 62		1=0+410|5=1+450|6=2+460|2=3+420	
+feature-range-on:abcb/l1	feature-range-on.ttf	0	Latn	l					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=1,show-flags		61 62 63 62		1=0+410|5=1+450|6=2+460|2=3+420	
+feature-range-on:abcb/l2	feature-range-on.ttf	0	Latn	l					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=2,show-flags		61 62 63 62		1=0+410|5=1+450|6=2+460|2=3+420	
+feature-range-on:abcb/l3	feature-range-on.ttf	0	Latn	l					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=3,show-flags		61 62 63 62		1=0+410|5=1+450|6=2+460|2=3+420	
+feature-range-on:abcb/r0	feature-range-on.ttf	0	Latn	r					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=0,show-flags		61 62 63 62		2=3+420|6=2+460|5=1+450|1=0+410	
+feature-range-on:abcb/r1	feature-range-on.ttf	0	Latn	r					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=1,show-flags		61 62 63 62		2=3+420|6=2+460|5=1+450|1=0+410	
+feature-range-on:abcb/r2	feature-range-on.ttf	0	Latn	r					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=2,show-flags		61 62 63 62		2=3+420|6=2+460|5=1+450|1=0+410	
+feature-range-on:abcb/r3	feature-range-on.ttf	0	Latn	r					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=3,show-flags		61 62 63 62		2=3+420|6=2+460|5=1+450|1=0+410	
+feature-range-on:bbbb/l0	feature-range-on.ttf	0	Latn	l					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=0,show-flags		62 62 62 62		2=0+420|5=1+450|5=2+450|2=3+420	
+feature-range-on:bbbb/l1	feature-range-on.ttf	0	Latn	l					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=1,show-flags		62 62 62 62		2=0+420|5=1+450|5=2+450|2=3+420	
+feature-range-on:bbbb/l2	feature-range-on.ttf	0	Latn	l					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=2,show-flags		62 62 62 62		2=0+420|5=1+450|5=2+450|2=3+420	
+feature-range-on:bbbb/l3	feature-range-on.ttf	0	Latn	l					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=3,show-flags		62 62 62 62		2=0+420|5=1+450|5=2+450|2=3+420	
+feature-range-on:bbbb/r0	feature-range-on.ttf	0	Latn	r					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=0,show-flags		62 62 62 62		2=3+420|5=2+450|5=1+450|2=0+420	
+feature-range-on:bbbb/r1	feature-range-on.ttf	0	Latn	r					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=1,show-flags		62 62 62 62		2=3+420|5=2+450|5=1+450|2=0+420	
+feature-range-on:bbbb/r2	feature-range-on.ttf	0	Latn	r					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=2,show-flags		62 62 62 62		2=3+420|5=2+450|5=1+450|2=0+420	
+feature-range-on:bbbb/r3	feature-range-on.ttf	0	Latn	r					6C696761:0:0:4294967295,6C696761:1:1:3	cluster-level=3,show-flags		62 62 62 62		2=3+420|5=2+450|5=1+450|2=0+420	
+feature-last-wins:abcb/l0	feature-last-wins.ttf	0	Latn	l					6C696761:0:1:3,6C696761:1:0:4294967295	cluster-level=0,show-flags		61 62 63 62		1=0+410|5=1+450|6=2+460|5=3+450	
+feature-last-wins:abcb/l1	feature-last-wins.ttf	0	Latn	l					6C696761:0:1:3,6C696761:1:0:4294967295	cluster-level=1,show-flags		61 62 63 62		1=0+410|5=1+450|6=2+460|5=3+450	
+feature-last-wins:abcb/l2	feature-last-wins.ttf	0	Latn	l					6C696761:0:1:3,6C696761:1:0:4294967295	cluster-level=2,show-flags		61 62 63 62		1=0+410|5=1+450|6=2+460|5=3+450	
+feature-last-wins:abcb/l3	feature-last-wins.ttf	0	Latn	l					6C696761:0:1:3,6C696761:1:0:4294967295	cluster-level=3,show-flags		61 62 63 62		1=0+410|5=1+450|6=2+460|5=3+450	
+feature-last-wins:abcb/r0	feature-last-wins.ttf	0	Latn	r					6C696761:0:1:3,6C696761:1:0:4294967295	cluster-level=0,show-flags		61 62 63 62		5=3+450|6=2+460|5=1+450|1=0+410	
+feature-last-wins:abcb/r1	feature-last-wins.ttf	0	Latn	r					6C696761:0:1:3,6C696761:1:0:4294967295	cluster-level=1,show-flags		61 62 63 62		5=3+450|6=2+460|5=1+450|1=0+410	
+feature-last-wins:abcb/r2	feature-last-wins.ttf	0	Latn	r					6C696761:0:1:3,6C696761:1:0:4294967295	cluster-level=2,show-flags		61 62 63 62		5=3+450|6=2+460|5=1+450|1=0+410	
+feature-last-wins:abcb/r3	feature-last-wins.ttf	0	Latn	r					6C696761:0:1:3,6C696761:1:0:4294967295	cluster-level=3,show-flags		61 62 63 62		5=3+450|6=2+460|5=1+450|1=0+410	

@@ -36,7 +36,7 @@ const Mutex = struct {
 };
 
 // Cross-platform socket wrapper functions for Zig 0.16
-fn createSocket(sock_type: u32) !posix.fd_t {
+pub fn createSocket(sock_type: u32) !posix.fd_t {
     switch (builtin.os.tag) {
         .linux => {
             const result = linux.socket(linux.AF.INET, sock_type, 0);
@@ -52,7 +52,7 @@ fn createSocket(sock_type: u32) !posix.fd_t {
     }
 }
 
-fn bindSocket(sock: posix.fd_t, addr: *const posix.sockaddr.in) !void {
+pub fn bindSocket(sock: posix.fd_t, addr: *const posix.sockaddr.in) !void {
     switch (builtin.os.tag) {
         .linux => {
             const result = linux.bind(@intCast(sock), @ptrCast(addr), @sizeOf(posix.sockaddr.in));
@@ -64,7 +64,7 @@ fn bindSocket(sock: posix.fd_t, addr: *const posix.sockaddr.in) !void {
     }
 }
 
-fn listenSocket(sock: posix.fd_t, backlog: u31) !void {
+pub fn listenSocket(sock: posix.fd_t, backlog: u31) !void {
     switch (builtin.os.tag) {
         .linux => {
             const result = linux.listen(@intCast(sock), backlog);
@@ -76,7 +76,7 @@ fn listenSocket(sock: posix.fd_t, backlog: u31) !void {
     }
 }
 
-fn setsockoptReuseAddr(sock: posix.fd_t) void {
+pub fn setsockoptReuseAddr(sock: posix.fd_t) void {
     const enable: c_int = 1;
     switch (builtin.os.tag) {
         .linux => {
@@ -147,7 +147,7 @@ const ZoneStore = zone_mod.ZoneStore;
 // Helper Functions
 // ═══════════════════════════════════════════════════════════════════════════
 
-fn parseAddr(addr_str: []const u8, port: u16) !std.posix.sockaddr.in {
+pub fn parseAddr(addr_str: []const u8, port: u16) !std.posix.sockaddr.in {
     var ip: [4]u8 = undefined;
     var iter = std.mem.splitScalar(u8, addr_str, '.');
     var i: usize = 0;
@@ -344,7 +344,7 @@ pub const QueryHandler = struct {
                     ns_count = 1;
                 }
                 // Update RCODE to NXDOMAIN
-                response_buf[3] = (response_buf[3] & 0xF0) | @intFromEnum(Rcode.name_error);
+                response_buf[3] = (response_buf[3] & 0xF0) | @backingInt(Rcode.name_error);
             } else {
                 // NODATA - name exists but no matching type
                 if (zone.getSOA()) |soa| {
@@ -386,7 +386,7 @@ pub const QueryHandler = struct {
                 .z = false,
                 .ad = false,
                 .cd = false,
-                .rcode = @intFromEnum(rcode),
+                .rcode = @backingInt(rcode),
             },
             .qd_count = 0,
             .an_count = 0,
@@ -722,8 +722,8 @@ pub const ResponseCache = struct {
     pub fn makeKey(name: *const Name, qtype: RecordType, qclass: Class) u64 {
         var hasher = std.hash.Wyhash.init(0);
         hasher.update(name.data[0..name.len]);
-        hasher.update(std.mem.asBytes(&@intFromEnum(qtype)));
-        hasher.update(std.mem.asBytes(&@intFromEnum(qclass)));
+        hasher.update(std.mem.asBytes(&@backingInt(qtype)));
+        hasher.update(std.mem.asBytes(&@backingInt(qclass)));
         return hasher.final();
     }
 };

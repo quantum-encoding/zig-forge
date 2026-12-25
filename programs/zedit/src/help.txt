@@ -1,0 +1,43 @@
+zedit - a plain text editor. This is a page of its own: Ctrl+W closes it.
+
+FILES
+  Ctrl+S   save                     Alt+S    save under another name
+  Ctrl+O   open                     Ctrl+N   new text
+  Ctrl+W   close this text          Ctrl+Q   quit
+  F5       load the file from disk again (Ctrl+Z goes back)
+  Alt+,  Alt+.   (Ctrl+PgUp, Ctrl+PgDn)   previous, next text
+
+EDITING
+  Ctrl+Z   undo                     Ctrl+Y   redo
+  Ctrl+C   copy                     Ctrl+X   cut
+  Ctrl+V   paste what was copied here; the terminal's own paste also works
+  Ctrl+K   cut the line             Ctrl+A   select everything
+  Alt+Backspace, Ctrl+Delete        delete a word to the left, right
+  Tab, Shift+Tab                    indent, outdent (whole lines when selected)
+
+MOVING
+  Ctrl+Left, Ctrl+Right   by word   Home     first character, then column 1
+  Ctrl+Home, Ctrl+End     start and end of the text
+  Ctrl+Up, Ctrl+Down      scroll without moving the cursor
+  Ctrl+G   go to a line, or line:column
+  Shift with any of these selects. Where Shift+arrows do not work, Alt+A
+  starts selecting and moving extends it; Esc stops.
+
+FINDING
+  Ctrl+F   find                     Ctrl+R   find and replace
+  F3 or Alt+N   next                Shift+F3 or Alt+P   previous
+  In the prompt: Alt+R switches regular expressions, Alt+C ignores case.
+  Regular expressions are POSIX extended ones, as in grep -E:
+    .  [a-z]  [[:alpha:]]  ^  $  ( )  |  *  +  ?  {2,5}  \w \s \d \b \< \>
+  In the replacement & is the match, \1 to \9 the groups, \n a new line.
+
+SCREEN
+  Alt+L    line numbers             Alt+M    mouse on or off
+  Ctrl+L   draw the screen again    Alt+H    this page (or F1)
+
+What you see in red stands for something that is not printable: ^A for a
+control character, <202E> for an invisible one, a question-mark diamond for a byte
+that is not UTF-8. The file keeps them as they are.
+
+Unsaved text is recorded every few seconds. If zedit or the machine goes
+down, opening the file again offers it back.

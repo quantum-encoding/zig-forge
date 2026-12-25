@@ -1,0 +1,312 @@
+U CREATE TABLE emp(id INTEGER PRIMARY KEY, name TEXT, dept INT, pay REAL, boss INT)
+
+
+U CREATE TABLE dept(id INTEGER PRIMARY KEY, title TEXT COLLATE NOCASE)
+
+
+U INSERT INTO dept VALUES(1,'Eng'),(2,'ops'),(3,'Empty')
+
+
+U INSERT INTO emp VALUES(1,'ann',1,100.5,NULL),(2,'bob',1,80,1),(3,'cy',2,70,1),(4,'di',2,70,3),(5,'ed',NULL,NULL,3)
+
+
+U CREATE INDEX emp_dept ON emp(dept, pay)
+
+
+Q SELECT e.name, d.title FROM emp e LEFT JOIN dept d ON d.id = e.dept ORDER BY e.id
+'ann','Eng'
+'bob','Eng'
+'cy','ops'
+'di','ops'
+'ed',NULL
+
+Q SELECT d.title, count(e.id), sum(e.pay), avg(e.pay) FROM dept d LEFT JOIN emp e ON e.dept = d.id GROUP BY d.id ORDER BY 1
+'Empty',0,NULL,NULL
+'Eng',2,180.5,90.25
+'ops',2,140.0,70.0
+
+U SELECT title FROM dept WHERE title = 'OPS'
+'ops'
+
+Q SELECT title FROM dept ORDER BY title
+'Empty'
+'Eng'
+'ops'
+
+Q SELECT title FROM dept WHERE title IN ('ENG','empty') ORDER BY 1
+'Empty'
+'Eng'
+
+Q SELECT a.name, b.name FROM emp a, emp b WHERE a.boss = b.id AND b.pay > 90 ORDER BY 1
+'bob','ann'
+'cy','ann'
+
+Q SELECT name FROM emp e WHERE pay = (SELECT max(pay) FROM emp WHERE dept = e.dept) ORDER BY 1
+'ann'
+'cy'
+'di'
+
+Q SELECT name FROM emp e WHERE NOT EXISTS (SELECT 1 FROM emp x WHERE x.boss = e.id) ORDER BY 1
+'bob'
+'di'
+'ed'
+
+Q SELECT dept, count(*) c FROM emp GROUP BY dept HAVING c > 1 ORDER BY dept
+1,2
+2,2
+
+U SELECT * FROM emp NATURAL JOIN dept
+1,'ann',1,100.5,NULL,'Eng'
+2,'bob',1,80.0,1,'ops'
+3,'cy',2,70.0,1,'Empty'
+
+Q SELECT * FROM emp JOIN dept USING(id) ORDER BY id
+1,'ann',1,100.5,NULL,'Eng'
+2,'bob',1,80.0,1,'ops'
+3,'cy',2,70.0,1,'Empty'
+
+Q SELECT id, dept.id FROM emp JOIN dept USING(id) ORDER BY 1
+1,1
+2,2
+3,3
+
+Q SELECT name AS n FROM emp WHERE n > 'b' ORDER BY n DESC LIMIT 2 OFFSET 1
+'di'
+'cy'
+
+Q SELECT name FROM emp ORDER BY pay DESC, name DESC
+'ann'
+'bob'
+'di'
+'cy'
+'ed'
+
+Q SELECT name FROM emp ORDER BY pay NULLS LAST, name
+'cy'
+'di'
+'bob'
+'ann'
+'ed'
+
+Q SELECT DISTINCT dept FROM emp ORDER BY dept DESC
+2
+1
+NULL
+
+U SELECT count(DISTINCT dept), count(dept), count(*) FROM emp
+2,4,5
+
+Q SELECT total(pay), sum(boss), group_concat(name, '/') FROM (SELECT * FROM emp ORDER BY name DESC)
+320.5,8,'ed/di/cy/bob/ann'
+
+U SELECT sum(pay) FILTER (WHERE dept = 1), count(*) FILTER (WHERE pay IS NULL) FROM emp
+180.5,1
+
+U SELECT max(pay), name FROM emp
+100.5,'ann'
+
+Q SELECT min(name), pay FROM emp GROUP BY dept ORDER BY 1
+'ann',100.5
+'cy',70.0
+'ed',NULL
+
+U SELECT count(*) FROM emp WHERE 0
+0
+
+U SELECT sum(pay), max(name) FROM emp WHERE 0
+NULL,NULL
+
+U SELECT dept FROM emp WHERE 0 GROUP BY dept
+
+
+Q SELECT 1 UNION SELECT 1 UNION SELECT '1' ORDER BY 1
+1
+'1'
+
+U SELECT id FROM emp EXCEPT SELECT boss FROM emp INTERSECT SELECT 2
+2
+
+Q SELECT id FROM emp UNION ALL SELECT id FROM dept ORDER BY id DESC LIMIT 3
+5
+4
+3
+
+Q SELECT name FROM emp UNION SELECT title FROM dept ORDER BY name COLLATE NOCASE
+'ann'
+'bob'
+'cy'
+'di'
+'ed'
+'Empty'
+'Eng'
+'ops'
+
+U SELECT 1, 2 UNION SELECT 3
+ERROR
+
+Q SELECT name FROM emp ORDER BY 2
+ERROR
+
+U SELECT nosuch FROM emp
+ERROR
+
+U SELECT emp.nosuch FROM emp
+ERROR
+
+U SELECT id FROM emp, dept
+ERROR
+
+U SELECT count(sum(id)) FROM emp
+ERROR
+
+U SELECT name FROM emp WHERE sum(id) > 1
+ERROR
+
+U SELECT nosuchfn(1)
+ERROR
+
+U SELECT abs(1,2)
+ERROR
+
+U SELECT x.* FROM emp
+ERROR
+
+Q WITH hi AS (SELECT * FROM emp WHERE pay > 75), lo(n) AS (SELECT name FROM hi) SELECT n FROM lo ORDER BY 1
+'ann'
+'bob'
+
+U WITH d AS (SELECT 1 AS a) SELECT * FROM d a JOIN d b ON a.a = b.a
+1,1
+
+U CREATE VIEW v(who, wage) AS SELECT name, pay FROM emp WHERE pay NOT NULL
+
+
+Q SELECT * FROM v WHERE wage < 90 ORDER BY who
+'bob',80.0
+'cy',70.0
+'di',70.0
+
+Q SELECT v.who, e.id FROM v JOIN emp e ON e.name = v.who ORDER BY 2 DESC
+'di',4
+'cy',3
+'bob',2
+'ann',1
+
+U CREATE VIEW vv AS SELECT who FROM v UNION SELECT title FROM dept
+
+
+U SELECT count(*) FROM vv
+7
+
+U INSERT INTO v VALUES(1,2)
+ERROR
+
+U DROP VIEW v
+
+
+U SELECT * FROM vv
+ERROR
+
+Q SELECT * FROM (VALUES(1,'a'),(2,'b')) ORDER BY 1 DESC
+2,'b'
+1,'a'
+
+U SELECT column1 + 1 FROM (VALUES(1),(2)) WHERE column1 > 1
+3
+
+U SELECT id FROM emp WHERE dept = 1 AND pay > 90
+1
+
+Q SELECT id FROM emp WHERE dept = 2 AND pay BETWEEN 60 AND 70 ORDER BY id
+3
+4
+
+Q SELECT id FROM emp WHERE dept IN (2, 1, 1) AND pay >= 80 ORDER BY id
+1
+2
+
+U SELECT id FROM emp WHERE dept IS NULL
+5
+
+Q SELECT id FROM emp WHERE id > 2.5 AND id < 4.5 ORDER BY id DESC
+4
+3
+
+Q SELECT id FROM emp WHERE id > '3' ORDER BY id
+4
+5
+
+Q SELECT id FROM emp WHERE id < 'x' ORDER BY id
+1
+2
+3
+4
+5
+
+Q SELECT id FROM emp WHERE id IN ('2', 3.0, 4.5, NULL) ORDER BY id
+2
+3
+
+Q SELECT name FROM emp WHERE name LIKE '%D%' ORDER BY 1
+'di'
+'ed'
+
+Q SELECT (SELECT name FROM emp WHERE id = d.id) FROM dept d ORDER BY id
+'ann'
+'bob'
+'cy'
+
+U SELECT (SELECT id, name FROM emp)
+ERROR
+
+Q SELECT CASE WHEN pay > 75 THEN 'hi' WHEN pay THEN 'lo' END FROM emp ORDER BY id
+'hi'
+'hi'
+'lo'
+'lo'
+NULL
+
+U SELECT 1 IN (), NULL IN (), NULL IN (SELECT 1 WHERE 0), 1 IN (NULL, 1), 2 IN (NULL, 1), 2 NOT IN (NULL, 1)
+0,0,0,1,NULL,NULL
+
+U SELECT NULL AND 0, NULL AND 1, NULL OR 1, NULL OR 0, NOT NULL, NULL IS NULL, NULL = NULL, NULL IS NOT 1
+0,NULL,1,NULL,NULL,1,NULL,1
+
+U SELECT rowid, oid, _rowid_ FROM dept WHERE rowid = 2
+2,2,2
+
+Q SELECT a.id, b.id, c.id FROM dept a LEFT JOIN emp b ON b.id = a.id + 3 LEFT JOIN dept c ON c.id = b.dept ORDER BY 1
+1,4,2
+2,5,NULL
+3,NULL,NULL
+
+Q SELECT a.id, b.id FROM dept a LEFT JOIN emp b ON b.id = a.id AND a.id > 1 WHERE b.id IS NULL ORDER BY 1
+1,NULL
+
+U UPDATE emp SET pay = (SELECT avg(pay) FROM emp) WHERE pay IS NULL
+
+
+U SELECT id, pay FROM emp WHERE id = 5
+5,80.125
+
+U UPDATE emp SET name = upper(name), dept = dept + 1 WHERE dept = 1
+
+
+Q SELECT * FROM emp ORDER BY id
+1,'ANN',2,100.5,NULL
+2,'BOB',2,80.0,1
+3,'cy',2,70.0,1
+4,'di',2,70.0,3
+5,'ed',NULL,80.125,3
+
+U DELETE FROM emp WHERE id IN (SELECT boss FROM emp)
+
+
+Q SELECT id FROM emp ORDER BY id
+2
+4
+5
+
+U PRAGMA integrity_check
+'ok'
+

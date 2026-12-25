@@ -81,12 +81,12 @@ const Group = struct {
     }
 };
 
-/// Told of every operation, in order: the recovery journal. Replaying the same operations
-/// on the same starting text gives the same text and the same history.
+/// Told of every change to the text, undo and redo included, right after it is made: the
+/// recovery journal. The bytes put in are at `off` in the text. Making the same changes to the
+/// same starting text gives the same text.
 pub const Observer = struct {
     ctx: *anyopaque,
-    onReplace: *const fn (*anyopaque, off: u64, del: u64, ins: []const u8, kind: Kind, new_group: bool) void,
-    onStep: *const fn (*anyopaque, redo: bool) void,
+    changed: *const fn (*anyopaque, text: *const Text, off: u64, del: u64, ins: u64, new_group: bool) void,
 };
 
 pub const Document = struct {
@@ -175,10 +175,20 @@ pub const Document = struct {
         return true;
     }
 
-    /// Repeat an operation an `Observer` was told of.
-    pub fn replay(d: *Document, off: u64, del: u64, ins: []const u8, kind: Kind, new_group: bool) Error!void {
-        const after: Selection = .at(off + ins.len);
-        try d.apply(off, del, ins, kind, new_group or d.applied == 0, .at(off + del), after);
+    /// Make a change an `Observer` was told of.
+    pub fn replay(d: *Document, off: u64, del: u64, ins: []const u8, new_group: bool) Error!void {
+        try d.apply(off, del, ins, .other, new_group or d.applied == 0, .at(off + del), .at(off + ins.len));
+    }
+
+    /// Append a copy of `bytes`, which may be of any length. Not an edit.
+    pub fn appendCopy(d: *Document, bytes: []const u8) Error!void {
+        var rest = bytes;
+        while (rest.len > 0) {
+            const part = try d.gpa.dupe(u8, rest[0..@min(rest.len, 1 << 20)]);
+            errdefer d.gpa.free(part);
+            try d.appendLoaded(part);
+            rest = rest[part.len..];
+        }
     }
 
     /// Add a change to the group the last `replace` made (one action, many places).
@@ -213,7 +223,7 @@ pub const Document = struct {
                         g.after = after;
                         d.text.insertPieces(off, inserted.items);
                         d.revision += 1;
-                        if (d.observer) |o| o.onReplace(o.ctx, off, del, ins, kind, false);
+                        d.tell(off, del, ins.len, false);
                         return;
                     }
                 }
@@ -257,7 +267,11 @@ pub const Document = struct {
             d.groups.items[d.applied - 1].after = after;
         }
         d.revision += 1;
-        if (d.observer) |o| o.onReplace(o.ctx, off, del, ins, kind, new_group);
+        d.tell(off, del, ins.len, new_group);
+    }
+
+    fn tell(d: *const Document, off: u64, del: u64, ins: u64, new_group: bool) void {
+        if (d.observer) |o| o.changed(o.ctx, &d.text, off, del, ins, new_group);
     }
 
     fn dropRedo(d: *Document) void {
@@ -297,9 +311,10 @@ pub const Document = struct {
             const c = g.changes.items[i];
             d.text.discard(c.off, c.inserted_len);
             d.text.insertPieces(c.off, c.removed);
+            d.tell(c.off, c.inserted_len, c.removed_len, i + 1 == g.changes.items.len);
         }
         d.applied -= 1;
-        d.stepped(false);
+        d.stepped();
         return g.before;
     }
 
@@ -308,19 +323,19 @@ pub const Document = struct {
         if (!d.canRedo()) return null;
         const g = &d.groups.items[d.applied];
         try d.reserveFor(g);
-        for (g.changes.items) |c| {
+        for (g.changes.items, 0..) |c, i| {
             d.text.discard(c.off, c.removed_len);
             d.text.insertPieces(c.off, c.inserted);
+            d.tell(c.off, c.removed_len, c.inserted_len, i == 0);
         }
         d.applied += 1;
-        d.stepped(true);
+        d.stepped();
         return g.after;
     }
 
-    fn stepped(d: *Document, redone: bool) void {
+    fn stepped(d: *Document) void {
         d.open = false;
         d.revision += 1;
-        if (d.observer) |o| o.onStep(o.ctx, redone);
     }
 
     fn reserveFor(d: *Document, g: *const Group) Error!void {

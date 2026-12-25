@@ -3,9 +3,9 @@
 
     python3 -I tools/mutate.py <zig> <work-dir> [mutation-id ...]
 
-Run from programs/zedit. The source tree is never touched: each of four workers has a copy of
+Run from programs/zedit. The source tree is never touched: each of two workers has a copy of
 this program (and links to its siblings) under <work-dir>, outside the repository. A mutation
-replaces one exact snippet, which must occur exactly once, and runs `zig build test`. One that
+replaces one exact snippet, which must occur exactly once, and runs the suites it names, or all of them. One that
 does not compile is reported as invalid, not as caught. Prints a Markdown table for
 MUTATIONS.md; exit 1 if any mutation left the suite green or did not compile.
 """
@@ -20,7 +20,7 @@ import sys
 import threading
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WORKERS = 4
+WORKERS = 2
 
 
 def limited(cmd, cwd, seconds):
@@ -34,8 +34,8 @@ def limited(cmd, cwd, seconds):
         return -1, p.communicate()[0], True
 
 
-def run_suite(zig, tree):
-    rc, out, hung = limited([zig, "build", "test", "-j1", "--cache-dir", os.path.join(tree, "cache")], tree, 300)
+def run_suite(zig, tree, suite=("unit",)):
+    rc, out, hung = limited([zig, "build", *suite, "-j1", "--cache-dir", os.path.join(tree, "cache")], tree, 300)
     if hung:
         return "red", ["(hangs)"], out
     tests = sorted(set(re.findall(r"error: '(.+?)' (?:failed|terminated|timed)", out)))
@@ -71,7 +71,7 @@ def worker(zig, base, jobs, results, lock):
         path = os.path.join(tree, m["file"])
         original = open(path, encoding="utf-8").read()
         open(path, "w", encoding="utf-8").write(original.replace(m["find"], m["replace"]))
-        verdict, tests, out = run_suite(zig, tree)
+        verdict, tests, out = run_suite(zig, tree, m.get("suites", ["unit"]))
         open(path, "w", encoding="utf-8").write(original)
         with lock:
             print(f"{m['id']}: {verdict}; {len(tests)} tests", file=sys.stderr, flush=True)

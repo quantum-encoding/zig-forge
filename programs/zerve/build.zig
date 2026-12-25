@@ -9,10 +9,17 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/lib.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true, // kqueue/kevent via std.c
+        .link_libc = true, // sockets via std.c
     });
 
     // Benchmark binary — serves the Anton Putra /api/devices endpoint.
+    // The optional HTTPS listener (Config.tls).
+    zerve.addImport("zig_tls", b.createModule(.{
+        .root_source_file = b.path("../zig_tls/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    }));
+
     const exe_module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -32,6 +39,7 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run.step);
 
     const tests = b.addTest(.{ .root_module = zerve });
+    zerve.addAnonymousImport("zig_tls_test_keys", .{ .root_source_file = b.path("../zig_tls/src/test_keys.zig") }); // tests only
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run zerve tests");
     test_step.dependOn(&run_tests.step);

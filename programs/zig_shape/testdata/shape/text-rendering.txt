@@ -1,0 +1,108 @@
+text-rendering-tests/CMAP-1:2	TestCMAP14.otf	0	Hani	l		1000				ned,remove-default-ignorables		82A6		1	
+text-rendering-tests/CMAP-1:3	TestCMAP14.otf	0	Hani	l		1000				ned,remove-default-ignorables		82A6 E0100		1	
+text-rendering-tests/CMAP-1:4	TestCMAP14.otf	0	Hani	l		1000				ned,remove-default-ignorables		82A6 E0101		2	
+text-rendering-tests/CMAP-1:5	TestCMAP14.otf	0	Hani	l		1000				ned,remove-default-ignorables		82A6 E0102		1	
+text-rendering-tests/CMAP-2:2	TestCMAP14.otf	0	Zyyy	l		1000				ned,remove-default-ignorables		2269		4	
+text-rendering-tests/CMAP-2:3	TestCMAP14.otf	0	Zyyy	l		1000				ned,remove-default-ignorables		2269 FE00		3	
+text-rendering-tests/CMAP-4:2	TestCMAP13.ttf	0	Latn	l		1000				ned,remove-default-ignorables		55		1	
+text-rendering-tests/CMAP-4:3	TestCMAP13.ttf	0	Cher	l		1000				ned,remove-default-ignorables		13EF		2	
+text-rendering-tests/CMAP-4:4	TestCMAP13.ttf	0	Xsux	l		1000				ned,remove-default-ignorables		1203C		3	
+text-rendering-tests/CMAP-4:5	TestCMAP13.ttf	0	Zyyy	l		1000				ned,remove-default-ignorables		1FA00		4	
+text-rendering-tests/GLYF-1:2	TestGLYFOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		123		3	
+text-rendering-tests/GPOS-1:2	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		104 4A		40|10@732,0	
+text-rendering-tests/GPOS-1:3	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		104 67		40|17@692,0	
+text-rendering-tests/GPOS-1:4	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		104 123		40|42@692,0	
+text-rendering-tests/GPOS-1:5	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		104 6A		40|19@752,0	
+text-rendering-tests/GPOS-1:6	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		104 237		40|25@752,0	
+text-rendering-tests/GPOS-1:7	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		51 237		12|25@734,0	
+text-rendering-tests/GPOS-1:8	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		105 6A		43|19@588,0	
+text-rendering-tests/GPOS-1:9	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		105 237		43|25@588,0	
+text-rendering-tests/GPOS-1:10	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		67 237		17|25@563,0	
+text-rendering-tests/GPOS-1:11	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		123 237		42|25@563,0	
+text-rendering-tests/GPOS-1:12	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		131 237		24|25@334,0	
+text-rendering-tests/GPOS-1:13	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		173 237		44|25@656,0	
+text-rendering-tests/GPOS-1:14	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		76 237		21|25@587,0	
+text-rendering-tests/GPOS-1:15	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		56 61		13|14@594,0	
+text-rendering-tests/GPOS-1:16	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		56 E1		13|51@594,0	
+text-rendering-tests/GPOS-1:17	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		56 105		13|43@594,0	
+text-rendering-tests/GPOS-1:18	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		56 66		13|16@634,0	
+text-rendering-tests/GPOS-1:19	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		56 FB02		13|29@634,0	
+text-rendering-tests/GPOS-1:20	TestGPOSOne.ttf	0	Latn	l		1000				ned,remove-default-ignorables		56 2E		13|2@504,0	
+text-rendering-tests/GPOS-2:2	TestGPOSTwo.otf	0	Zyyy	l		1000				ned,remove-default-ignorables		25EF		1	
+text-rendering-tests/GPOS-2:3	TestGPOSTwo.otf	0	Zyyy	l		1000				ned,remove-default-ignorables		263C		2	
+text-rendering-tests/GPOS-2:4	TestGPOSTwo.otf	0	Zyyy	l		1000				ned,remove-default-ignorables		25EF 263C		1|2	
+text-rendering-tests/GPOS-3:2	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1208		1	
+text-rendering-tests/GPOS-3:3	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1208 135E		1|25@303,0	
+text-rendering-tests/GPOS-3:4	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1208 135F		1|23@303,0	
+text-rendering-tests/GPOS-3:5	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1208 135D		1|24@303,0	
+text-rendering-tests/GPOS-4:2	TestGPOSThree.ttf	0	Latn	l		1000				ned,remove-default-ignorables		75 308 301		2|3@529,-31|4@537,138	
+text-rendering-tests/GPOS-4:3	TestGPOSThree.ttf	0	Latn	l		1000				ned,remove-default-ignorables		75 308 304		2|3@529,-31|5@526,138	
+text-rendering-tests/GPOS-4:4	TestGPOSThree.ttf	0	Latn	l		1000				ned,remove-default-ignorables		75 308 308		2|3@529,-31|3@529,138	
+text-rendering-tests/GPOS-4:5	TestGPOSThree.ttf	0	Latn	l		1000				ned,remove-default-ignorables		75 308 308 308		2|3@529,-31|3@529,138|3@529,307	
+text-rendering-tests/GPOS-5:2	TestGPOSFour.ttf	0	Arab	r		1000		wght=100		ned,remove-default-ignorables		634 652		12@663,144|5	
+text-rendering-tests/GPOS-5:3	TestGPOSFour.ttf	0	Arab	r		1000		wght=300		ned,remove-default-ignorables		634 652		12@680,165|5	
+text-rendering-tests/GPOS-5:4	TestGPOSFour.ttf	0	Arab	r		1000		wght=600		ned,remove-default-ignorables		634 652		12@730,246|5	
+text-rendering-tests/GPOS-5:5	TestGPOSFour.ttf	0	Arab	r		1000		wght=700		ned,remove-default-ignorables		634 652		12@750,282|5	
+text-rendering-tests/GPOS-5:6	TestGPOSFour.ttf	0	Arab	r		1000		wght=900		ned,remove-default-ignorables		634 652		12@784,351|5	
+text-rendering-tests/GSUB-1:2	TestGSUBOne.otf	0	Latn	l		1000				ned,remove-default-ignorables		61 20 61		2|3@500,0|1@1000,0	
+text-rendering-tests/GSUB-2:2	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1373		5	
+text-rendering-tests/GSUB-2:3	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		136B		3	
+text-rendering-tests/GSUB-2:4	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1375		6	
+text-rendering-tests/GSUB-2:5	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		136D		4	
+text-rendering-tests/GSUB-2:6	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1373 136B		10|18@621,0	
+text-rendering-tests/GSUB-2:7	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1375 136D		11|19@662,0	
+text-rendering-tests/GSUB-2:8	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		137B		7	
+text-rendering-tests/GSUB-2:9	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1373 136B 137B		10|13@621,0|22@1102,0	
+text-rendering-tests/GSUB-2:10	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1373 136B 137B 1373 136B		10|13@621,0|17@1102,0|15@1489,0|18@2110,0	
+text-rendering-tests/GSUB-2:11	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1373 136B 137B 1375 136D		10|13@621,0|17@1102,0|16@1489,0|19@2157,0	
+text-rendering-tests/GSUB-2:12	TestShapeEthi.ttf	0	Ethi	l		1000				ned,remove-default-ignorables		1375 136D 137B 1373 136B		11|14@662,0|17@1203,0|15@1590,0|18@2211,0	
+text-rendering-tests/GSUB-3:2	TestGSUBThree.ttf	0	Latn	l								6C 6F 6C		*	
+text-rendering-tests/KERN-1:2	TestKERNOne.otf	0	Latn	l		1000				ned,remove-default-ignorables		131 54 75 54 75 54 131		2|1|3@400,0|1@600,0|3@1000,0|1@1200,0|2@1600,0	
+text-rendering-tests/KERN-2:2	TestKERNOne.otf	0	Latn	l		1000				ned,remove-default-ignorables		75 131 131 54 131 131 54 131 131 75		3|2@400,0|2@1100,0|1@1100,0|2@1500,0|2@2200,0|1@2200,0|2@2600,0|2@3300,0|3@3500,0	
+text-rendering-tests/SFNT-1:2	TestSFNTOne.otf	0	Latn	l		1000				ned,remove-default-ignorables		41		2	
+text-rendering-tests/SFNT-1:3	TestSFNTOne.otf	0	Latn	l		1000				ned,remove-default-ignorables		42		3	
+text-rendering-tests/SFNT-2:2	TestSFNTTwo.ttf	0	Latn	l		1000				ned,remove-default-ignorables		41		2	
+text-rendering-tests/SFNT-2:3	TestSFNTTwo.ttf	0	Latn	l		1000				ned,remove-default-ignorables		42		3	
+text-rendering-tests/SHBALI-3:2	NotoSansBalinese-Regular.ttf	0	Bali	l		1000				ned,remove-default-ignorables		1B66 1B6B		102|107@560,-10	
+text-rendering-tests/SHBALI-3:3	NotoSansBalinese-Regular.ttf	0	Bali	l		1000				ned,remove-default-ignorables		1B66 1B6C		102|108@573,49	
+text-rendering-tests/SHBALI-3:4	NotoSansBalinese-Regular.ttf	0	Bali	l		1000				ned,remove-default-ignorables		1B66 1B6D		102|109@652,-10	
+text-rendering-tests/SHBALI-3:5	NotoSansBalinese-Regular.ttf	0	Bali	l		1000				ned,remove-default-ignorables		1B66 1B6E		102|110@652,-98	
+text-rendering-tests/SHBALI-3:6	NotoSansBalinese-Regular.ttf	0	Bali	l		1000				ned,remove-default-ignorables		1B66 1B6F		102|111@667,-10	
+text-rendering-tests/SHBALI-3:7	NotoSansBalinese-Regular.ttf	0	Bali	l		1000				ned,remove-default-ignorables		1B66 1B70		102|112@667,-10	
+text-rendering-tests/SHBALI-3:8	NotoSansBalinese-Regular.ttf	0	Bali	l		1000				ned,remove-default-ignorables		1B66 1B71		102|113@667,-10	
+text-rendering-tests/SHBALI-3:9	NotoSansBalinese-Regular.ttf	0	Bali	l		1000				ned,remove-default-ignorables		1B66 1B72		102|114@667,-10	
+text-rendering-tests/SHBALI-3:10	NotoSansBalinese-Regular.ttf	0	Bali	l		1000				ned,remove-default-ignorables		1B66 1B73		102|115@599,-10	
+text-rendering-tests/SHKNDA-1:2	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CB2 CCD CB2 CBF		250|126@757,0	
+text-rendering-tests/SHKNDA-1:3	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		C9F CCD CB8 CCD		194|130@1021,0	
+text-rendering-tests/SHKNDA-1:4	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CB3 CBF		257	
+text-rendering-tests/SHKNDA-1:5	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CA1 CBF		235	
+text-rendering-tests/SHKNDA-1:6	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CAE CC6		295	
+text-rendering-tests/SHKNDA-1:7	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CB0 CBF		249	
+text-rendering-tests/SHKNDA-1:8	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		C96 CCD CAF CC6		272|124@846,0	
+text-rendering-tests/SHKNDA-1:9	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CAB CCD CB0 CBF		244|125@735,0	
+text-rendering-tests/SHKNDA-1:10	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CA8 CC6		290	
+text-rendering-tests/SHKNDA-1:11	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		C97 CBF		225	
+text-rendering-tests/SHKNDA-1:12	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CB7 CCD C9F CBF		253|109@746,0	
+text-rendering-tests/SHKNDA-1:13	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CAF CBF C82		248|73@1252,0	
+text-rendering-tests/SHKNDA-1:14	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		C9A CC0		228|35@766,0	
+text-rendering-tests/SHKNDA-1:15	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CA8 CBF		242	
+text-rendering-tests/SHKNDA-1:16	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		C97 CCD CB2 CBF		225|126@621,0	
+text-rendering-tests/SHKNDA-1:17	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CB7 CBF		253	
+text-rendering-tests/SHKNDA-1:18	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		C97 CC6		273	
+text-rendering-tests/SHKNDA-1:19	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CA6 CCD CB5 CBF		240|127@740,0	
+text-rendering-tests/SHKNDA-1:20	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CA4 CC0		238|35@613,0	
+text-rendering-tests/SHKNDA-1:21	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CAE CBF		247	
+text-rendering-tests/SHKNDA-1:22	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CB2 CBF		250	
+text-rendering-tests/SHKNDA-1:23	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		C97 CBF		225	
+text-rendering-tests/SHKNDA-1:24	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CA8 CCD		203	
+text-rendering-tests/SHKNDA-1:25	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CAC CBF		245	
+text-rendering-tests/SHKNDA-1:26	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CB2 CBF		250	
+text-rendering-tests/SHKNDA-1:27	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CA8 CCD CA8 CBF C82		242|118@678,0|73@755,0	
+text-rendering-tests/SHKNDA-1:28	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CB2 CCD CB2 CBF		250|126@757,0	
+text-rendering-tests/SHKNDA-1:29	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CA7 CBF		241	
+text-rendering-tests/SHKNDA-1:30	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CAA CCC		168|34@739,0	
+text-rendering-tests/SHKNDA-1:31	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CB5 CBF C82		251|73@749,0	
+text-rendering-tests/SHKNDA-1:32	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CA1 CBF		235	
+text-rendering-tests/SHKNDA-1:33	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		C9F CBF		233	
+text-rendering-tests/SHKNDA-1:34	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CA8 CBF		242	
+text-rendering-tests/SHKNDA-1:35	NotoSerifKannada-Regular.ttf	0	Knda	l		1000				ned,remove-default-ignorables		CA7 CBF		241	

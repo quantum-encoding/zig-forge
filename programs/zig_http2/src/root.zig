@@ -16,3 +16,4 @@ pub const Server = server.Server;
 pub const serve = server.serve;
 pub const client = @import("client.zig");
 pub const Client = client.Client;
+pub const serveSecure = @import("secure.zig").serveSecure;

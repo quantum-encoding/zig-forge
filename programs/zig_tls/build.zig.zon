@@ -1,0 +1,16 @@
+.{
+    .name = .zig_tls,
+    .version = "0.1.0",
+    .fingerprint = 0x114f7e810ce22c5c,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "testdata",
+        "tools",
+        "README.md",
+        "MUTATIONS.md",
+    },
+    .dependencies = .{},
+}

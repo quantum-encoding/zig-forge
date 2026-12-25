@@ -1,523 +1,375 @@
-//! DNS over TLS (DoT) Implementation
-//!
-//! Implements RFC 7858 - DNS over Transport Layer Security
-//!
-//! Features:
-//! - TLS 1.3 with modern cipher suites
-//! - TCP length-prefixed DNS messages
-//! - Connection reuse and keep-alive
-//! - ALPN for protocol negotiation
-//! - Session resumption support
+//! DNS over TLS (RFC 7858): DNS messages with a two-byte length in front, inside TLS 1.3 from
+//! the in-tree zig_tls. One thread per connection, bounded in number and in time.
 
 const std = @import("std");
-const time_compat = @import("../time_compat.zig");
-const types = @import("../protocol/types.zig");
-const parser = @import("../protocol/parser.zig");
+const tls = @import("zig_tls");
+const srv = @import("../server/server.zig");
 
-const Header = types.Header;
-const Parser = parser.Parser;
-const Builder = parser.Builder;
+/// RFC 7858 section 3.1 registers "dot"; offering it is optional for clients.
+pub const alpn = [_][]const u8{"dot"};
 
-pub const DoTError = error{
-    TlsHandshakeFailed,
-    ConnectionClosed,
-    InvalidMessage,
-    MessageTooLarge,
-    Timeout,
-    CertificateError,
-    PrivateKeyError,
-    OutOfMemory,
-};
+const max_message = std.math.maxInt(u16);
+const min_message = 12; // a DNS header
 
-/// DoT server configuration
 pub const DoTConfig = struct {
-    /// Port to listen on (default: 853)
+    listen_addr: []const u8 = "0.0.0.0",
     port: u16 = 853,
-    /// Bind address
-    bind_address: [4]u8 = .{ 0, 0, 0, 0 },
-    /// TLS certificate file path (PEM format)
-    cert_file: ?[]const u8 = null,
-    /// TLS private key file path (PEM format)
-    key_file: ?[]const u8 = null,
-    /// Connection timeout in seconds
-    timeout_secs: u32 = 30,
-    /// Idle timeout for keep-alive connections
-    idle_timeout_secs: u32 = 300,
-    /// Maximum message size
-    max_message_size: usize = 65535,
-    /// Enable session resumption
-    enable_session_resumption: bool = true,
-    /// Max concurrent connections
-    max_connections: u32 = 1000,
-    /// Minimum TLS version (1.2 or 1.3)
-    min_tls_version: TlsVersion = .tls_1_3,
-
-    pub const TlsVersion = enum {
-        tls_1_2,
-        tls_1_3,
-    };
+    /// Certificates, tickets and randomness. Must outlive the server.
+    tls: *const tls.Config,
+    /// Further clients are turned away while this many are connected.
+    max_connections: u32 = 256,
+    /// For the whole handshake.
+    handshake_timeout_ms: u32 = 10_000,
+    /// From one answer to the end of the next query, so a slow sender cannot hold a slot.
+    idle_timeout_ms: u32 = 30_000,
 };
 
-/// TLS connection state for a DoT client
-pub const DoTConnection = struct {
-    socket: std.posix.socket_t,
-    tls_state: TlsState,
-    recv_buf: [65535 + 2]u8 = undefined, // Max DNS message + 2-byte length prefix
-    recv_len: usize = 0,
-    last_activity: i64 = 0,
-
-    pub const TlsState = struct {
-        handshake_complete: bool = false,
-        session_id: [32]u8 = undefined,
-        master_secret: [48]u8 = undefined,
-        client_random: [32]u8 = undefined,
-        server_random: [32]u8 = undefined,
-        cipher_suite: CipherSuite = .tls_aes_128_gcm_sha256,
-    };
-
-    pub const CipherSuite = enum(u16) {
-        tls_aes_128_gcm_sha256 = 0x1301,
-        tls_aes_256_gcm_sha384 = 0x1302,
-        tls_chacha20_poly1305_sha256 = 0x1303,
-    };
-
-    pub fn readMessage(self: *DoTConnection) !?[]const u8 {
-        // Read more data if needed
-        if (self.recv_len < 2) {
-            const n = std.posix.recv(self.socket, self.recv_buf[self.recv_len..], 0) catch |err| {
-                if (err == error.WouldBlock) return null;
-                return err;
-            };
-            if (n == 0) return DoTError.ConnectionClosed;
-            self.recv_len += n;
-        }
-
-        // Check if we have the full message
-        if (self.recv_len < 2) return null;
-
-        const msg_len = @as(u16, self.recv_buf[0]) << 8 | self.recv_buf[1];
-        const total_len = @as(usize, msg_len) + 2;
-
-        if (msg_len > 65535 - 2) return DoTError.MessageTooLarge;
-
-        // Need more data
-        if (self.recv_len < total_len) {
-            const n = std.posix.recv(self.socket, self.recv_buf[self.recv_len..], 0) catch |err| {
-                if (err == error.WouldBlock) return null;
-                return err;
-            };
-            if (n == 0) return DoTError.ConnectionClosed;
-            self.recv_len += n;
-
-            if (self.recv_len < total_len) return null;
-        }
-
-        // Return message (without length prefix)
-        const message = self.recv_buf[2..total_len];
-
-        // Shift remaining data
-        if (self.recv_len > total_len) {
-            std.mem.copyForwards(u8, &self.recv_buf, self.recv_buf[total_len..self.recv_len]);
-            self.recv_len -= total_len;
-        } else {
-            self.recv_len = 0;
-        }
-
-        self.last_activity = time_compat.timestamp();
-        return message;
-    }
-
-    pub fn writeMessage(self: *DoTConnection, message: []const u8) !void {
-        if (message.len > 65535) return DoTError.MessageTooLarge;
-
-        // Write length prefix
-        var len_buf: [2]u8 = undefined;
-        len_buf[0] = @truncate(message.len >> 8);
-        len_buf[1] = @truncate(message.len);
-
-        _ = try std.posix.send(self.socket, &len_buf, 0);
-        _ = try std.posix.send(self.socket, message, 0);
-
-        self.last_activity = time_compat.timestamp();
-    }
-};
-
-/// DoT server handling DNS over TLS requests
 pub const DoTServer = struct {
     allocator: std.mem.Allocator,
     config: DoTConfig,
+    /// Only reads the zones, so every connection may use it at once.
+    handler: *srv.QueryHandler,
     socket: ?std.posix.socket_t = null,
-    running: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    handler: *const fn ([]const u8, []u8) usize, // DNS query handler
-    connections: std.ArrayList(*DoTConnection),
+    running: std.atomic.Value(bool) = .init(false),
+    active: std.atomic.Value(u32) = .init(0),
     stats: Stats = .{},
 
     pub const Stats = struct {
-        total_connections: u64 = 0,
-        active_connections: u32 = 0,
-        queries_received: u64 = 0,
-        responses_sent: u64 = 0,
-        tls_errors: u64 = 0,
+        connections: std.atomic.Value(u64) = .init(0),
+        turned_away: std.atomic.Value(u64) = .init(0),
+        tls_failures: std.atomic.Value(u64) = .init(0),
+        queries_answered: std.atomic.Value(u64) = .init(0),
     };
 
-    const Self = @This();
-
-    pub fn init(
-        allocator: std.mem.Allocator,
-        config: DoTConfig,
-        handler: *const fn ([]const u8, []u8) usize,
-    ) Self {
-        return Self{
-            .allocator = allocator,
-            .config = config,
-            .handler = handler,
-            .connections = std.ArrayList(*DoTConnection).init(allocator),
-        };
+    pub fn init(allocator: std.mem.Allocator, config: DoTConfig, handler: *srv.QueryHandler) DoTServer {
+        return .{ .allocator = allocator, .config = config, .handler = handler };
     }
 
-    pub fn deinit(self: *Self) void {
-        self.stop();
-
-        // Close all connections
-        for (self.connections.items) |conn| {
-            _ = std.c.close(conn.socket);
-            self.allocator.destroy(conn);
-        }
-        self.connections.deinit();
-
-        if (self.socket) |sock| {
-            _ = std.c.close(sock);
-            self.socket = null;
-        }
-    }
-
-    pub fn start(self: *Self) !void {
-        // Create TCP socket
-        const sock = try std.posix.socket(
-            std.posix.AF.INET,
-            std.posix.SOCK.STREAM,
-            0,
-        );
-        errdefer _ = std.c.close(sock);
-
-        // Set socket options
-        const reuse: i32 = 1;
-        try std.posix.setsockopt(
-            sock,
-            std.posix.SOL.SOCKET,
-            std.posix.SO.REUSEADDR,
-            std.mem.asBytes(&reuse),
-        );
-
-        // Bind to address
-        const addr = std.net.Address.initIp4(self.config.bind_address, self.config.port);
-        try std.posix.bind(sock, &addr.any, addr.getOsSockLen());
-
-        // Listen for connections
-        try std.posix.listen(sock, 128);
-
+    /// Bind and listen.
+    pub fn start(self: *DoTServer) !void {
+        const sock = try srv.createSocket(std.posix.SOCK.STREAM);
+        errdefer closeSocket(sock);
+        srv.setsockoptReuseAddr(sock);
+        const addr = try srv.parseAddr(self.config.listen_addr, self.config.port);
+        try srv.bindSocket(sock, &addr);
+        try srv.listenSocket(sock, 128);
         self.socket = sock;
         self.running.store(true, .release);
+    }
 
-        std.debug.print("DoT server listening on {d}.{d}.{d}.{d}:{d}\n", .{
-            self.config.bind_address[0],
-            self.config.bind_address[1],
-            self.config.bind_address[2],
-            self.config.bind_address[3],
-            self.config.port,
-        });
-
-        // Accept loop
+    /// Accept connections until `stop`.
+    pub fn run(self: *DoTServer) !void {
+        const sock = self.socket orelse return error.NotStarted;
         while (self.running.load(.acquire)) {
-            // Clean up idle connections
-            self.cleanupIdleConnections();
-
-            // Check if we have room for more connections
-            if (self.connections.items.len >= self.config.max_connections) {
-                std.time.sleep(10 * std.time.ns_per_ms);
+            if (!waitReadable(sock, tick_ms)) continue;
+            const client = std.c.accept(sock, null, null);
+            if (client < 0) continue;
+            if (self.active.load(.acquire) >= self.config.max_connections) {
+                _ = self.stats.turned_away.fetchAdd(1, .monotonic);
+                closeSocket(client);
                 continue;
             }
-
-            const client = std.posix.accept(sock, null, null) catch |err| {
-                if (err == error.WouldBlock or !self.running.load(.acquire)) continue;
-                return err;
+            _ = self.active.fetchAdd(1, .acq_rel);
+            // The default stack: parsing one message puts megabytes of records on it.
+            const thread = std.Thread.spawn(.{}, serve, .{ self, client }) catch {
+                _ = self.active.fetchSub(1, .acq_rel);
+                closeSocket(client);
+                continue;
             };
-
-            // Handle new connection
-            self.handleNewConnection(client) catch |err| {
-                std.debug.print("DoT connection error: {}\n", .{err});
-                _ = std.c.close(client);
-            };
+            thread.detach();
         }
     }
 
-    pub fn stop(self: *Self) void {
+    /// Safe from a signal handler. `run` and every connection return within `tick_ms` or so.
+    pub fn stop(self: *DoTServer) void {
         self.running.store(false, .release);
     }
 
-    fn handleNewConnection(self: *Self, client: std.posix.socket_t) !void {
-        // Create connection object
-        const conn = try self.allocator.create(DoTConnection);
-        conn.* = DoTConnection{
-            .socket = client,
-            .tls_state = .{},
-            .last_activity = time_compat.timestamp(),
+    /// Call after `run` has returned. Waits for the connections to end.
+    pub fn deinit(self: *DoTServer) void {
+        self.stop();
+        while (self.active.load(.acquire) != 0) _ = waitReadable(-1, 5);
+        if (self.socket) |s| closeSocket(s);
+        self.socket = null;
+    }
+
+    fn serve(self: *DoTServer, client: std.posix.socket_t) void {
+        defer _ = self.active.fetchSub(1, .acq_rel);
+        defer closeSocket(client);
+        _ = self.stats.connections.fetchAdd(1, .monotonic);
+        self.converse(client) catch {};
+    }
+
+    fn converse(self: *DoTServer, client: std.posix.socket_t) !void {
+        var transport: Transport = .{ .socket = .{ .fd = client }, .running = &self.running };
+        const send_timeout: std.posix.timeval = .{ .sec = 10, .usec = 0 };
+        try std.posix.setsockopt(client, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, std.mem.asBytes(&send_timeout));
+        var conn = try tls.Connection.init(self.allocator, self.config.tls, .{});
+        defer conn.deinit();
+        const stream = tls.Stream(Transport).init(&conn, &transport);
+        transport.setDeadline(self.config.handshake_timeout_ms);
+        stream.handshake(null) catch |e| {
+            _ = self.stats.tls_failures.fetchAdd(1, .monotonic);
+            return e;
         };
 
-        // Perform TLS handshake
-        try self.performTlsHandshake(conn);
-
-        try self.connections.append(conn);
-        self.stats.total_connections += 1;
-        self.stats.active_connections += 1;
-
-        // Handle queries on this connection
-        while (self.running.load(.acquire)) {
-            const message = conn.readMessage() catch |err| {
-                if (err == DoTError.ConnectionClosed) break;
-                std.debug.print("DoT read error: {}\n", .{err});
-                break;
-            };
-
-            if (message) |query| {
-                self.stats.queries_received += 1;
-
-                // Process DNS query
-                var response_buf: [65535]u8 = undefined;
-                const response_len = self.handler(query, &response_buf);
-
-                if (response_len > 0) {
-                    conn.writeMessage(response_buf[0..response_len]) catch |err| {
-                        std.debug.print("DoT write error: {}\n", .{err});
-                        break;
-                    };
-                    self.stats.responses_sent += 1;
-                }
-            } else {
-                // No complete message yet, check for timeout
-                const idle_time = time_compat.timestamp() - conn.last_activity;
-                if (idle_time > self.config.idle_timeout_secs) break;
-
-                std.time.sleep(10 * std.time.ns_per_ms);
-            }
+        const query = try self.allocator.alloc(u8, max_message);
+        defer self.allocator.free(query);
+        const reply = try self.allocator.alloc(u8, 2 + max_message);
+        defer self.allocator.free(reply);
+        while (true) {
+            transport.setDeadline(self.config.idle_timeout_ms);
+            var prefix: [2]u8 = undefined;
+            if (!try readExactly(stream, &prefix)) break;
+            const len = std.mem.readInt(u16, &prefix, .big);
+            if (len < min_message) break; // nothing to take an ID from, so nothing to answer
+            if (!try readExactly(stream, query[0..len])) break;
+            const n = self.handler.handleQuery(query[0..len], reply[2..]) catch break;
+            if (n == 0) break;
+            // RFC 7858 section 3.3: length and message together, in one record.
+            std.mem.writeInt(u16, reply[0..2], @intCast(n), .big);
+            try stream.writeAll(reply[0 .. 2 + n]);
+            _ = self.stats.queries_answered.fetchAdd(1, .monotonic);
         }
-
-        // Remove connection from list
-        for (self.connections.items, 0..) |c, i| {
-            if (c == conn) {
-                _ = self.connections.swapRemove(i);
-                break;
-            }
-        }
-
-        _ = std.c.close(conn.socket);
-        self.allocator.destroy(conn);
-        self.stats.active_connections -= 1;
+        try stream.close();
     }
 
-    fn performTlsHandshake(self: *Self, conn: *DoTConnection) !void {
-        // Simplified TLS 1.3 handshake
-        // In production, this would use a proper TLS library
-
-        // Read ClientHello
-        var client_hello: [512]u8 = undefined;
-        const hello_len = std.posix.recv(conn.socket, &client_hello, 0) catch return DoTError.TlsHandshakeFailed;
-        if (hello_len < 5) return DoTError.TlsHandshakeFailed;
-
-        // Verify TLS record header
-        if (client_hello[0] != 0x16) return DoTError.TlsHandshakeFailed; // Handshake
-        if (client_hello[1] != 0x03) return DoTError.TlsHandshakeFailed; // TLS major version
-
-        // Generate server random.
-        // std.crypto.random was removed in Zig 0.16; arc4random_buf (libc CSPRNG)
-        // is the drop-in replacement (build.zig links libc).
-        std.c.arc4random_buf(&conn.tls_state.server_random, conn.tls_state.server_random.len);
-
-        // Extract client random (bytes 11-42 of ClientHello)
-        if (hello_len >= 43) {
-            @memcpy(&conn.tls_state.client_random, client_hello[11..43]);
+    /// False when the client closed before the first byte.
+    fn readExactly(stream: tls.Stream(Transport), buf: []u8) !bool {
+        var at: usize = 0;
+        while (at < buf.len) {
+            const n = try stream.read(buf[at..]);
+            if (n == 0) return if (at == 0) false else error.Truncated;
+            at += n;
         }
-
-        // Send ServerHello + other handshake messages
-        const server_hello = buildServerHello(&conn.tls_state.server_random, self.config.min_tls_version);
-        _ = std.posix.send(conn.socket, &server_hello, 0) catch return DoTError.TlsHandshakeFailed;
-
-        // Wait for client Finished
-        var finished_buf: [64]u8 = undefined;
-        _ = std.posix.recv(conn.socket, &finished_buf, 0) catch return DoTError.TlsHandshakeFailed;
-
-        // Send server Finished
-        const server_finished = buildServerFinished();
-        _ = std.posix.send(conn.socket, &server_finished, 0) catch return DoTError.TlsHandshakeFailed;
-
-        conn.tls_state.handshake_complete = true;
-    }
-
-    fn cleanupIdleConnections(self: *Self) void {
-        const now = time_compat.timestamp();
-        var i: usize = 0;
-
-        while (i < self.connections.items.len) {
-            const conn = self.connections.items[i];
-            const idle_time = now - conn.last_activity;
-
-            if (idle_time > self.config.idle_timeout_secs) {
-                _ = std.c.close(conn.socket);
-                self.allocator.destroy(conn);
-                _ = self.connections.swapRemove(i);
-                self.stats.active_connections -= 1;
-            } else {
-                i += 1;
-            }
-        }
+        return true;
     }
 };
 
-/// Build a minimal TLS ServerHello message
-fn buildServerHello(server_random: *const [32]u8, min_version: DoTConfig.TlsVersion) [128]u8 {
-    var msg: [128]u8 = undefined;
-    var pos: usize = 0;
+const tick_ms = 250;
 
-    // TLS record header
-    msg[pos] = 0x16; // Handshake
-    pos += 1;
-    msg[pos] = 0x03; // TLS 1.2 for compatibility (actual version in extension)
-    msg[pos + 1] = 0x03;
-    pos += 2;
+/// The client socket, with an overall deadline that arriving bytes do not extend.
+const Transport = struct {
+    socket: tls.system.Socket,
+    running: *const std.atomic.Value(bool),
+    deadline_ms: u64 = 0,
 
-    // Record length (placeholder)
-    const record_len_pos = pos;
-    pos += 2;
-
-    // Handshake header
-    msg[pos] = 0x02; // ServerHello
-    pos += 1;
-
-    // Handshake length (placeholder)
-    const handshake_len_pos = pos;
-    pos += 3;
-
-    // Server version
-    msg[pos] = 0x03;
-    msg[pos + 1] = if (min_version == .tls_1_3) 0x04 else 0x03;
-    pos += 2;
-
-    // Server random
-    @memcpy(msg[pos .. pos + 32], server_random);
-    pos += 32;
-
-    // Session ID length (0 for TLS 1.3)
-    msg[pos] = 0x00;
-    pos += 1;
-
-    // Cipher suite (TLS_AES_128_GCM_SHA256)
-    msg[pos] = 0x13;
-    msg[pos + 1] = 0x01;
-    pos += 2;
-
-    // Compression method (null)
-    msg[pos] = 0x00;
-    pos += 1;
-
-    // Extensions length (placeholder)
-    const ext_len_pos = pos;
-    pos += 2;
-
-    // Supported versions extension (for TLS 1.3)
-    if (min_version == .tls_1_3) {
-        msg[pos] = 0x00;
-        msg[pos + 1] = 0x2b; // supported_versions
-        pos += 2;
-        msg[pos] = 0x00;
-        msg[pos + 1] = 0x02; // length
-        pos += 2;
-        msg[pos] = 0x03;
-        msg[pos + 1] = 0x04; // TLS 1.3
-        pos += 2;
+    fn setDeadline(t: *Transport, from_now_ms: u32) void {
+        t.deadline_ms = tls.system.clock.now() + from_now_ms;
     }
 
-    // Key share extension (placeholder)
-    msg[pos] = 0x00;
-    msg[pos + 1] = 0x33; // key_share
-    pos += 2;
-    msg[pos] = 0x00;
-    msg[pos + 1] = 0x02; // length
-    pos += 2;
-    msg[pos] = 0x00;
-    msg[pos + 1] = 0x17; // secp256r1
-    pos += 2;
-
-    // Fill in lengths
-    const ext_len = pos - ext_len_pos - 2;
-    msg[ext_len_pos] = @truncate(ext_len >> 8);
-    msg[ext_len_pos + 1] = @truncate(ext_len);
-
-    const handshake_len = pos - handshake_len_pos - 3;
-    msg[handshake_len_pos] = 0;
-    msg[handshake_len_pos + 1] = @truncate(handshake_len >> 8);
-    msg[handshake_len_pos + 2] = @truncate(handshake_len);
-
-    const record_len = pos - record_len_pos - 2;
-    msg[record_len_pos] = @truncate(record_len >> 8);
-    msg[record_len_pos + 1] = @truncate(record_len);
-
-    return msg;
-}
-
-/// Build server Finished message
-fn buildServerFinished() [64]u8 {
-    var msg: [64]u8 = undefined;
-
-    // TLS record header
-    msg[0] = 0x14; // ChangeCipherSpec
-    msg[1] = 0x03;
-    msg[2] = 0x03;
-    msg[3] = 0x00;
-    msg[4] = 0x01;
-    msg[5] = 0x01;
-
-    // Followed by encrypted Finished (placeholder)
-    msg[6] = 0x16; // Handshake
-    msg[7] = 0x03;
-    msg[8] = 0x03;
-
-    // Length and content (simplified)
-    var i: usize = 9;
-    while (i < 64) : (i += 1) {
-        msg[i] = 0x00;
+    pub fn recv(t: *Transport, buf: []u8) !usize {
+        while (true) {
+            if (!t.running.load(.acquire)) return error.ServerStopping;
+            const now = tls.system.clock.now();
+            if (now >= t.deadline_ms) return error.Timeout;
+            if (waitReadable(t.socket.fd, @intCast(@min(t.deadline_ms - now, tick_ms)))) return t.socket.recv(buf);
+        }
     }
 
-    return msg;
+    pub fn sendAll(t: *Transport, bytes: []const u8) !void {
+        return t.socket.sendAll(bytes);
+    }
+};
+
+/// poll() skips a negative descriptor, which makes this a plain wait.
+fn waitReadable(fd: std.posix.fd_t, timeout_ms: i32) bool {
+    var fds = [1]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
+    return (std.posix.poll(&fds, timeout_ms) catch 0) != 0;
 }
 
-// =============================================================================
-// TESTS
-// =============================================================================
-
-test "DoT length prefix encoding" {
-    // Test that we correctly handle length-prefixed messages
-    const message = [_]u8{ 0x00, 0x00, 0x01, 0x00 }; // Minimal DNS query start
-
-    var len_buf: [2]u8 = undefined;
-    const len: u16 = @intCast(message.len);
-    len_buf[0] = @truncate(len >> 8);
-    len_buf[1] = @truncate(len);
-
-    try std.testing.expectEqual(@as(u8, 0x00), len_buf[0]);
-    try std.testing.expectEqual(@as(u8, 0x04), len_buf[1]);
+fn closeSocket(fd: std.posix.socket_t) void {
+    _ = std.c.close(fd);
 }
 
-test "build server hello" {
-    var random: [32]u8 = undefined;
-    @memset(&random, 0xAB);
+// ═══════════════════════════════════════════════════════════════════════════
+// Tests
+// ═══════════════════════════════════════════════════════════════════════════
 
-    const hello = buildServerHello(&random, .tls_1_3);
+const testing = std.testing;
+const test_keys = @import("zig_tls_test_keys");
+const zone_mod = @import("../zones/zone.zig");
+const types = @import("../protocol/types.zig");
+const parser = @import("../protocol/parser.zig");
 
-    // Verify TLS record header
-    try std.testing.expectEqual(@as(u8, 0x16), hello[0]); // Handshake
-    try std.testing.expectEqual(@as(u8, 0x03), hello[1]); // TLS major
-    try std.testing.expectEqual(@as(u8, 0x03), hello[2]); // TLS minor (1.2 compat)
+const Rig = struct {
+    zones: zone_mod.ZoneStore,
+    handler: srv.QueryHandler,
+    cred: tls.Credential,
+    tls_config: tls.Config,
+    server: DoTServer,
+    thread: std.Thread,
+    port: u16,
 
-    // Verify handshake type
-    try std.testing.expectEqual(@as(u8, 0x02), hello[5]); // ServerHello
+    fn init(r: *Rig, tweak: struct { max_connections: u32 = 4, idle_timeout_ms: u32 = 5000 }) !void {
+        const gpa = testing.allocator;
+        r.zones = .init(gpa);
+        errdefer r.zones.deinit();
+        var zone = zone_mod.Zone.init(gpa, try types.Name.fromString("example.com"));
+        var record: zone_mod.ZoneRecord = .{ .name = try types.Name.fromString("www.example.com"), .rtype = .A, .ttl = 60 };
+        record.rdata[0..4].* = .{ 192, 0, 2, 7 };
+        record.rdlength = 4;
+        try zone.addRecord(record);
+        try r.zones.addZone(zone);
+        r.handler = .init(&r.zones, .{});
+        r.cred = try .fromPem(gpa, test_keys.p256_cert, test_keys.p256_pkcs8);
+        errdefer r.cred.deinit(gpa);
+        r.tls_config = .{
+            .entropy = tls.system.entropy,
+            .credentials = @as(*const [1]tls.Credential, &r.cred),
+            .alpn = &alpn,
+        };
+        r.server = .init(gpa, .{
+            .listen_addr = "127.0.0.1",
+            .port = 0,
+            .tls = &r.tls_config,
+            .max_connections = tweak.max_connections,
+            .idle_timeout_ms = tweak.idle_timeout_ms,
+        }, &r.handler);
+        try r.server.start();
+        errdefer r.server.deinit();
+        var addr: std.posix.sockaddr.in = undefined;
+        var len: std.posix.socklen_t = @sizeOf(std.posix.sockaddr.in);
+        if (std.c.getsockname(r.server.socket.?, @ptrCast(&addr), &len) != 0) return error.GetsocknameFailed;
+        r.port = std.mem.bigToNative(u16, addr.port);
+        r.thread = try std.Thread.spawn(.{}, DoTServer.run, .{&r.server});
+    }
+
+    fn deinit(r: *Rig) void {
+        r.server.stop();
+        r.thread.join();
+        r.server.deinit();
+        r.cred.deinit(testing.allocator);
+        r.zones.deinit();
+    }
+
+    fn connect(r: *Rig) !std.posix.socket_t {
+        const fd = try srv.createSocket(std.posix.SOCK.STREAM);
+        errdefer closeSocket(fd);
+        const addr = try srv.parseAddr("127.0.0.1", r.port);
+        if (std.c.connect(fd, @ptrCast(&addr), @sizeOf(std.posix.sockaddr.in)) != 0) return error.ConnectFailed;
+        return fd;
+    }
+};
+
+/// Zig's own TLS client on a loopback socket.
+const TestClient = struct {
+    fd: std.posix.socket_t,
+    reader: std.Io.net.Stream.Reader,
+    writer: std.Io.net.Stream.Writer,
+    client: std.crypto.tls.Client,
+    bufs: [4][std.crypto.tls.Client.min_buffer_len]u8,
+
+    fn init(t: *TestClient, r: *Rig) !void {
+        t.fd = try r.connect();
+        errdefer closeSocket(t.fd);
+        const stream: std.Io.net.Stream = .{ .socket = .{ .handle = t.fd, .address = .{ .ip4 = .loopback(r.port) } } };
+        t.reader = stream.reader(testing.io, &t.bufs[0]);
+        t.writer = stream.writer(testing.io, &t.bufs[1]);
+        var entropy: [std.crypto.tls.Client.Options.entropy_len]u8 = undefined;
+        tls.system.entropy.fill(&entropy);
+        t.client = try .init(&t.reader.interface, &t.writer.interface, .{
+            .host = .{ .explicit = "ec.example.test" },
+            .ca = .self_signed,
+            .write_buffer = &t.bufs[2],
+            .read_buffer = &t.bufs[3],
+            .entropy = &entropy,
+            .realtime_now = .{ .nanoseconds = 1_800_000_000 * std.time.ns_per_s },
+        });
+    }
+
+    fn send(t: *TestClient, bytes: []const u8) !void {
+        try t.client.writer.writeAll(bytes);
+        try t.client.writer.flush();
+        try t.writer.interface.flush();
+    }
+
+    fn receive(t: *TestClient, buf: []u8) ![]u8 {
+        const len = try t.client.reader.takeInt(u16, .big);
+        try t.client.reader.readSliceAll(buf[0..len]);
+        return buf[0..len];
+    }
+};
+
+fn framedQuery(buf: []u8, id: u16) ![]u8 {
+    var b = parser.Builder.init(buf[2..]);
+    var flags = std.mem.zeroes(@FieldType(types.Header, "flags"));
+    flags.rd = true;
+    try b.writeHeader(.{ .id = id, .flags = flags, .qd_count = 1, .an_count = 0, .ns_count = 0, .ar_count = 0 });
+    try b.writeQuestion(.{ .name = try types.Name.fromString("www.example.com"), .qtype = .A, .qclass = .IN });
+    std.mem.writeInt(u16, buf[0..2], @intCast(b.pos), .big);
+    return buf[0 .. 2 + b.pos];
+}
+
+fn expectAnswer(reply: []const u8, id: u16) !void {
+    const m = try parser.Message.parse(reply);
+    try testing.expectEqual(id, m.header.id);
+    try testing.expectEqual(1, m.header.an_count);
+    try testing.expect(std.mem.indexOf(u8, reply, &.{ 192, 0, 2, 7 }) != null);
+}
+
+test "DoT: queries whole, pipelined and in pieces, over a verified TLS 1.3 connection" {
+    var r: Rig = undefined;
+    try r.init(.{});
+    defer r.deinit();
+    const c = try testing.allocator.create(TestClient);
+    defer testing.allocator.destroy(c);
+    try c.init(&r);
+    defer closeSocket(c.fd);
+    var out: [1024]u8 = undefined;
+    var a: [128]u8 = undefined;
+    var b: [128]u8 = undefined;
+
+    const one = try framedQuery(&a, 1);
+    try c.send(one);
+    try expectAnswer(try c.receive(&out), 1);
+    var two: [256]u8 = undefined;
+    const q2 = try framedQuery(&a, 2);
+    const q3 = try framedQuery(&b, 3);
+    @memcpy(two[0..q2.len], q2);
+    @memcpy(two[q2.len..][0..q3.len], q3);
+    try c.send(two[0 .. q2.len + q3.len]);
+    try expectAnswer(try c.receive(&out), 2);
+    try expectAnswer(try c.receive(&out), 3);
+    for (try framedQuery(&a, 4)) |byte| try c.send(&.{byte});
+    try expectAnswer(try c.receive(&out), 4);
+
+    // Too short to be DNS: a clean close, which the client only reports for a close_notify.
+    try c.send(&.{ 0, 1, 0 });
+    try testing.expectError(error.EndOfStream, c.client.reader.takeByte());
+}
+
+test "DoT: plaintext, silence and too many clients" {
+    var r: Rig = undefined;
+    try r.init(.{ .max_connections = 1, .idle_timeout_ms = 300 });
+    defer r.deinit();
+    var buf: [128]u8 = undefined;
+    {
+        const fd = try r.connect();
+        defer closeSocket(fd);
+        var s: tls.system.Socket = .{ .fd = fd };
+        try s.sendAll(try framedQuery(&buf, 9)); // DNS over TCP on the TLS port
+        const n = try s.recv(&buf);
+        try testing.expectEqual(21, buf[0]); // an alert, never an answer
+        try testing.expect(n == 7);
+    }
+    while (r.server.active.load(.acquire) != 0) _ = waitReadable(-1, 5);
+
+    const c = try testing.allocator.create(TestClient);
+    defer testing.allocator.destroy(c);
+    try c.init(&r);
+    defer closeSocket(c.fd);
+    // The only slot is taken, so the next connection is closed at once.
+    const second = try r.connect();
+    defer closeSocket(second);
+    var s: tls.system.Socket = .{ .fd = second };
+    try testing.expectEqual(0, try s.recv(&buf));
+    try testing.expectEqual(1, r.server.stats.turned_away.load(.monotonic));
+    // And the silent one is dropped when its time is up.
+    try testing.expectEqual(0, r.server.stats.queries_answered.load(.monotonic));
+    var waited: usize = 0;
+    while (r.server.active.load(.acquire) != 0) : (waited += 1) {
+        try testing.expect(waited < 400);
+        _ = waitReadable(-1, 10);
+    }
 }

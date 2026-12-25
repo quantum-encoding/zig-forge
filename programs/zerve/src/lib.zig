@@ -1,7 +1,7 @@
 // zerve — a high-performance, evented HTTP/1.1 server core for Zig.
 //
-// Concurrency model: SO_REUSEPORT multi-worker, one kqueue (macOS/BSD) event
-// loop per worker, non-blocking sockets, per-connection state machine, and a
+// Concurrency model: SO_REUSEPORT multi-worker, one event loop per
+// worker (kqueue on macOS/BSD, epoll on Linux), non-blocking sockets, per-connection state machine, and a
 // per-worker connection freelist (zero per-request heap alloc at steady state).
 // This is the evented design the thread-per-connection AI gateway can't match
 // on the Anton Putra benchmark.
@@ -18,6 +18,9 @@ const http = @import("http.zig");
 pub const Server = server.Server;
 pub const Config = server.Config;
 pub const Handler = server.Handler;
+
+/// zig_tls, for building the `Config.tls` that turns a listener into HTTPS.
+pub const tls = @import("zig_tls");
 
 pub const Request = http.Request;
 pub const Response = http.Response;

@@ -9,4 +9,9 @@
         "src",
         "README.md",
     },
+    // Only `zig_shape_draw` and the tests use these; `zig_shape` itself depends on nothing.
+    .dependencies = .{
+        .zfont = .{ .path = "../zfont" },
+        .zraster = .{ .path = "../zraster" },
+    },
 }

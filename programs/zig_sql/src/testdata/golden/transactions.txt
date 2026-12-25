@@ -1,0 +1,194 @@
+U CREATE TABLE t(a INTEGER PRIMARY KEY, b)
+
+
+U BEGIN
+
+
+U INSERT INTO t VALUES(1,'one')
+
+
+U BEGIN
+ERROR
+
+U SAVEPOINT s1
+
+
+U INSERT INTO t VALUES(2,'two')
+
+
+U SAVEPOINT s2
+
+
+U UPDATE t SET b='changed'
+
+
+U DELETE FROM t WHERE a=1
+
+
+U SELECT * FROM t
+2,'changed'
+
+U ROLLBACK TO s2
+
+
+Q SELECT * FROM t ORDER BY a
+1,'one'
+2,'two'
+
+U INSERT INTO t VALUES(3,'three'),(1,'dup')
+ERROR
+
+Q SELECT * FROM t ORDER BY a
+1,'one'
+2,'two'
+
+U RELEASE s1
+
+
+U ROLLBACK TO s2
+ERROR
+
+U COMMIT
+
+
+Q SELECT * FROM t ORDER BY a
+1,'one'
+2,'two'
+
+U COMMIT
+ERROR
+
+U ROLLBACK
+ERROR
+
+U SAVEPOINT outer1
+
+
+U INSERT INTO t VALUES(4,'four')
+
+
+U SAVEPOINT outer1
+
+
+U INSERT INTO t VALUES(5,'five')
+
+
+U ROLLBACK TO outer1
+
+
+U RELEASE outer1
+
+
+U RELEASE outer1
+
+
+U ROLLBACK
+ERROR
+
+Q SELECT * FROM t ORDER BY a
+1,'one'
+2,'two'
+4,'four'
+
+U BEGIN
+
+
+U CREATE TABLE u(x)
+
+
+U CREATE INDEX ub ON t(b)
+
+
+U INSERT INTO u VALUES(1)
+
+
+U SELECT * FROM u
+1
+
+U SAVEPOINT d
+
+
+U DROP TABLE u
+
+
+U SELECT * FROM u
+ERROR
+
+U ROLLBACK TO d
+
+
+U SELECT * FROM u
+1
+
+U DROP INDEX ub
+
+
+U CREATE TABLE v(x, y)
+
+
+U INSERT INTO v VALUES(1,2)
+
+
+U ROLLBACK
+
+
+U SELECT * FROM u
+ERROR
+
+U SELECT * FROM v
+ERROR
+
+U SELECT name FROM sqlite_schema
+'t'
+
+U CREATE TABLE u(x, y, z)
+
+
+U INSERT INTO u VALUES(1,2,3)
+
+
+U SELECT * FROM u
+1,2,3
+
+U BEGIN IMMEDIATE
+
+
+U DELETE FROM t
+
+
+U END
+
+
+U SELECT count(*) FROM t
+0
+
+U BEGIN
+
+
+U INSERT INTO t VALUES(1, 1)
+
+
+U INSERT INTO t SELECT a+1, b FROM t
+
+
+U INSERT INTO t SELECT a+2, b FROM t
+
+
+U INSERT INTO t SELECT a+3, b FROM t
+ERROR
+
+U SELECT count(*) FROM t
+4
+
+U INSERT INTO t SELECT a+4, b FROM t
+
+
+U SELECT count(*), max(a) FROM t
+8,8
+
+U COMMIT
+
+
+U PRAGMA integrity_check
+'ok'
+

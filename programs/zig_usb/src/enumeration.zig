@@ -1,0 +1,314 @@
+//! Taking one device from "the port is enabled" to "its drivers run". Only one device is
+//! enumerated at a time (USB 2.0 §9.1.1.4: one device at the default address), so there is one
+//! of these per host, with one transfer and one buffer.
+//!
+//!     open → first 8 bytes → packet size → device descriptor → configuration n (header, all)
+//!          → strings → endpoints in the controller → SET_CONFIGURATION → drivers
+
+const std = @import("std");
+const descriptor = @import("descriptor.zig");
+const hcd = @import("hcd.zig");
+const request = @import("request.zig");
+const platform = @import("platform.zig");
+const host_mod = @import("host.zig");
+const Host = host_mod.Host;
+
+const control_timeout_ms = 1000;
+/// Tries of one request before the device is given up on (the port then resets and starts over).
+const max_attempts = 3;
+/// Configurations looked at for one with an interface we drive.
+const max_configurations = 8;
+/// Interfaces bound on one device.
+pub const max_binds = 8;
+
+pub const Failure = enum {
+    controller_refused,
+    no_response,
+    bad_device_descriptor,
+
+    configure_refused,
+};
+
+pub const Bind = struct {
+    kind: enum { hub, hid, storage },
+    interface: descriptor.Interface,
+    in: descriptor.Endpoint,
+    out: ?descriptor.Endpoint = null,
+    report_length: u16 = 0,
+};
+
+/// Whether an endpoint's packet size is one its speed allows (USB 2.0 §5.5-5.8, USB 3.2 §9.6.6).
+/// A controller given anything else misbehaves, so such an interface is not bound.
+pub fn packetSizeAllowed(e: descriptor.Endpoint, speed: hcd.Speed) bool {
+    const n = e.maxPacket();
+    return switch (e.transferType()) {
+        .bulk => switch (speed) {
+            .low => false,
+            .full => n == 8 or n == 16 or n == 32 or n == 64,
+            .high => n == 512,
+            .super, .super_plus => n == 1024,
+        },
+        .interrupt => n != 0 and n <= @as(u16, switch (speed) {
+            .low => 8,
+            .full => 64,
+            else => 1024,
+        }),
+        else => false,
+    };
+}
+
+/// The interfaces of a configuration this stack drives, setting 0 only.
+pub fn plan(c: descriptor.Configuration, speed: hcd.Speed, out: *[max_binds]Bind) []Bind {
+    var n: usize = 0;
+    var used: u32 = 0;
+    var numbers: std.StaticBitSet(256) = .empty;
+    var it = c.settings();
+    while (it.next() catch null) |s| {
+        if (n == out.len) break;
+        const i = s.interface;
+        if (i.alternate != 0 or numbers.isSet(i.number)) continue;
+        const b: Bind = switch (i.class) {
+            descriptor.Class.hub => .{
+                .kind = .hub,
+                .interface = i,
+                .in = s.find(.in, .interrupt) orelse continue,
+            },
+            descriptor.Class.hid => blk: {
+                const raw = s.classDescriptor(descriptor.Type.hid) orelse continue;
+                const h = descriptor.Hid.parse(raw) catch continue;
+                break :blk .{
+                    .kind = .hid,
+                    .interface = i,
+                    .in = s.find(.in, .interrupt) orelse continue,
+                    .report_length = h.report_length,
+                };
+            },
+            descriptor.Class.mass_storage => blk: {
+                // SCSI transparent command set over Bulk-Only Transport.
+                if (i.subclass != 6 or i.protocol != 0x50) continue;
+                break :blk .{
+                    .kind = .storage,
+                    .interface = i,
+                    .in = s.find(.in, .bulk) orelse continue,
+                    .out = s.find(.out, .bulk) orelse continue,
+                };
+            },
+            else => continue,
+        };
+        if (!packetSizeAllowed(b.in, speed)) continue;
+        if (b.out) |o| if (!packetSizeAllowed(o, speed)) continue;
+        // Two interfaces naming one endpoint cannot both have it.
+        var mask = endpointBit(b.in);
+        if (b.out) |o| mask |= endpointBit(o);
+        if (used & mask != 0) continue;
+        used |= mask;
+        numbers.set(i.number);
+        out[n] = b;
+        n += 1;
+    }
+    return out[0..n];
+}
+
+fn endpointBit(e: descriptor.Endpoint) u32 {
+    return @as(u32, 1) << (@as(u5, e.number()) | if (e.direction() == .in) @as(u5, 16) else 0);
+}
+
+fn endpointConfig(e: descriptor.Endpoint, speed: hcd.Speed) hcd.EndpointConfig {
+    const c = e.companion orelse descriptor.Endpoint.Companion{ .max_burst = 0, .attributes = 0, .bytes_per_interval = 0 };
+    const periodic = e.transferType() == .interrupt;
+    return .{
+        .address = e.address,
+        .kind = e.transferType(),
+        .max_packet = e.maxPacket(),
+        .interval = e.interval,
+        .max_burst = switch (speed) {
+            .super, .super_plus => c.max_burst,
+            .high => if (periodic) @min(e.transactions(), 3) - 1 else 0,
+            else => 0,
+        },
+        .bytes_per_interval = c.bytes_per_interval,
+    };
+}
+
+pub const Enumerator = struct {
+    step: Step = .idle,
+    device: u8 = 0,
+    attempts: u8 = 0,
+    configuration: u8 = 0,
+    language: u16 = 0x0409,
+    transfer: hcd.Transfer = .{ .owner = .enumeration },
+    dma: platform.Dma,
+    binds_buf: [max_binds]Bind = undefined,
+    binds: u8 = 0,
+
+    pub const Step = enum {
+        idle,
+        open,
+        first_eight,
+        packet_size,
+        device_descriptor,
+        configuration_header,
+        configuration,
+        language,
+        product,
+        endpoints,
+        set_configuration,
+        /// The device is being torn down; idle again once it has closed.
+        aborted,
+    };
+
+    pub fn begin(self: *Enumerator, host: *Host, device: u8) void {
+        const d = &host.devices[device];
+        self.* = .{ .dma = self.dma, .device = device, .step = .open };
+        host.hc.open(device, .{
+            .speed = d.speed,
+            .root_port = d.root_port,
+            .route = d.route,
+            .tt = if (d.tt) |t| .{ .hub = t.hub, .port = t.port } else null,
+            .max_packet0 = d.max_packet0,
+        }) catch return host.enumerationFailed(.controller_refused);
+        d.opened = true;
+    }
+
+    fn get(self: *Enumerator, host: *Host, step: Step, setup: hcd.Setup) void {
+        if (self.step != step) self.attempts = 0;
+        self.step = step;
+        self.transfer = .{
+            .device = self.device,
+            .setup = setup,
+            .buffer = self.dma.phys,
+            .length = setup.length,
+            .timeout_ms = control_timeout_ms,
+            .owner = .enumeration,
+        };
+        host.submit(&self.transfer) catch host.enumerationFailed(.controller_refused);
+    }
+
+    pub fn onOperation(self: *Enumerator, host: *Host, op: hcd.Operation, ok: bool) void {
+        const d = &host.devices[self.device];
+        switch (self.step) {
+            .open => if (op == .open) {
+                if (!ok) return host.enumerationFailed(.no_response);
+                self.get(host, .first_eight, request.getDescriptor(descriptor.Type.device, 0, 0, 8));
+            },
+            .packet_size => if (op == .set_max_packet0) {
+                if (!ok) return host.enumerationFailed(.controller_refused);
+                self.getDevice(host);
+            },
+            .endpoints => if (op == .configure) {
+                if (!ok) return host.enumerationFailed(.configure_refused);
+                self.get(host, .set_configuration, request.setConfiguration(d.configuration));
+            },
+            else => {},
+        }
+    }
+
+    fn getDevice(self: *Enumerator, host: *Host) void {
+        self.get(host, .device_descriptor, request.getDescriptor(descriptor.Type.device, 0, 0, descriptor.Device.size));
+    }
+
+    fn getConfigurationHeader(self: *Enumerator, host: *Host) void {
+        self.get(host, .configuration_header, request.getDescriptor(descriptor.Type.configuration, self.configuration, 0, descriptor.Configuration.size));
+    }
+
+    pub fn onTransfer(self: *Enumerator, host: *Host) void {
+        const t = &self.transfer;
+        const d = &host.devices[self.device];
+        const data = self.dma.bytes[0..t.actual];
+        const optional = self.step == .language or self.step == .product;
+        switch (t.status) {
+            .ok => {},
+            .stalled => if (!optional) return self.again(host),
+            .bus_error, .babble, .timed_out, .controller_error => if (!optional) return self.again(host),
+            .gone => return, // closing; the core finishes that
+            .pending => unreachable,
+        }
+        const ok = t.status == .ok;
+        switch (self.step) {
+            .idle, .aborted, .open, .packet_size, .endpoints => {},
+            .first_eight => {
+                if (data.len < 8 or data[1] != descriptor.Type.device) return self.again(host);
+                const mps = descriptor.maxPacket0(data[7], d.speed) catch
+                    return host.enumerationFailed(.bad_device_descriptor);
+                if (mps == d.max_packet0) return self.getDevice(host);
+                d.max_packet0 = mps;
+                self.step = .packet_size;
+                host.hc.setMaxPacket0(self.device, mps) catch return host.enumerationFailed(.controller_refused);
+            },
+            .device_descriptor => {
+                d.descriptor = descriptor.Device.parse(data) catch |e| switch (e) {
+                    error.Truncated => return self.again(host),
+                    else => return host.enumerationFailed(.bad_device_descriptor),
+                };
+                self.getConfigurationHeader(host);
+            },
+            .configuration_header => {
+                const c = descriptor.Configuration.parseHeader(data) catch return self.nextConfiguration(host);
+                if (c.total_length > self.dma.bytes.len) return self.nextConfiguration(host);
+                self.get(host, .configuration, request.getDescriptor(descriptor.Type.configuration, self.configuration, 0, c.total_length));
+            },
+            .configuration => {
+                const c = descriptor.Configuration.parse(data) catch return self.nextConfiguration(host);
+                const binds = plan(c, d.speed, &self.binds_buf);
+                if (binds.len == 0 or c.value == 0) return self.nextConfiguration(host);
+                self.binds = @intCast(binds.len);
+                d.configuration = c.value;
+                self.strings(host);
+            },
+            .language => {
+                if (!ok) return self.endpoints(host);
+                self.language = descriptor.firstLanguage(data) catch return self.endpoints(host);
+                self.get(host, .product, request.getDescriptor(descriptor.Type.string, d.descriptor.product_string, self.language, 255));
+            },
+            .product => {
+                if (ok) {
+                    const text = descriptor.stringToUtf8(data, &d.name_buf) catch d.name_buf[0..0];
+                    d.name_len = @intCast(text.len);
+                }
+                self.endpoints(host);
+            },
+            .set_configuration => host.enumerationDone(self.binds_buf[0..self.binds]),
+        }
+    }
+
+    fn again(self: *Enumerator, host: *Host) void {
+        self.attempts += 1;
+        if (self.attempts >= max_attempts) return host.enumerationFailed(.no_response);
+        self.get(host, self.step, self.transfer.setup.?);
+    }
+
+    fn nextConfiguration(self: *Enumerator, host: *Host) void {
+        const d = &host.devices[self.device];
+        self.configuration += 1;
+        if (self.configuration < @min(d.descriptor.configurations, max_configurations))
+            return self.getConfigurationHeader(host);
+        // Nothing here for us. The device stays addressed and unconfigured, which draws at most
+        // 100 mA and holds the port quiet.
+        d.configuration = 0;
+        self.binds = 0;
+        self.strings(host);
+    }
+
+    fn strings(self: *Enumerator, host: *Host) void {
+        const d = &host.devices[self.device];
+        if (d.descriptor.product_string == 0) return self.endpoints(host);
+        self.get(host, .language, request.getDescriptor(descriptor.Type.string, 0, 0, 255));
+    }
+
+    fn endpoints(self: *Enumerator, host: *Host) void {
+        const d = &host.devices[self.device];
+        if (self.binds == 0) return host.enumerationDone(&.{});
+        var list: [max_binds * 2]hcd.EndpointConfig = undefined;
+        var n: usize = 0;
+        for (self.binds_buf[0..self.binds]) |b| {
+            list[n] = endpointConfig(b.in, d.speed);
+            n += 1;
+            if (b.out) |o| {
+                list[n] = endpointConfig(o, d.speed);
+                n += 1;
+            }
+        }
+        self.step = .endpoints;
+        host.hc.configure(self.device, list[0..n]) catch return host.enumerationFailed(.configure_refused);
+    }
+};
