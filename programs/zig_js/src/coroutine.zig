@@ -26,6 +26,8 @@ pub const Coroutine = struct {
     suspend_pc: u32 = 0,
     /// async functions and modules: settled when the body completes.
     promise: ?*Object = null,
+    /// Module bodies: the module to notify.
+    owner: ?*@import("module.zig").Module = null,
     /// async generators: suspended at a yield, not an await.
     yielded: bool = false,
     /// async generators: calls waiting their turn.
@@ -35,6 +37,7 @@ pub const Coroutine = struct {
         if (c.state != .running and c.state != .done) c.frame.trace(h);
         for (c.stack) |x| h.visitValue(x);
         if (c.promise) |p| h.visit(&p.cell);
+        if (c.owner) |m| h.visit(&m.cell);
         for (c.queue.items) |r| {
             h.visitValue(r.value);
             h.visit(&r.promise.cell);
