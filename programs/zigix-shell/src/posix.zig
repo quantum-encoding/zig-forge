@@ -202,7 +202,7 @@ fn tcsetpgrp(fd: Fd, group: Pid) Error!void {
 // ---- Signals ----
 
 fn kill(pid: Pid, sig: u8) Error!void {
-    _ = try check(c.kill(pid, @enumFromInt(@intCast(sig))));
+    _ = try check(c.kill(pid, @enumFromInt(sig)));
 }
 
 fn onSignal(sig: SIG) callconv(.c) void {
@@ -227,13 +227,13 @@ fn sigaction(sig: u8, act: sysm.Action) Error!sysm.Action {
         .mask = std.mem.zeroes(c.sigset_t),
         .flags = 0,
     };
-    _ = try check(c.sigaction(@enumFromInt(@intCast(sig)), &new, &old));
+    _ = try check(c.sigaction(@enumFromInt(sig), &new, &old));
     return actionOf(old);
 }
 fn sigQuery(sig: u8) Error!sysm.Action {
     if (sig == sys.n.kill or sig == sys.n.stop) return .default;
     var old: c.Sigaction = undefined;
-    _ = try check(c.sigaction(@enumFromInt(@intCast(sig)), null, &old));
+    _ = try check(c.sigaction(@enumFromInt(sig), null, &old));
     return actionOf(old);
 }
 fn sigBlock(on: bool) void {
