@@ -101,8 +101,10 @@ pub const Store = struct {
         return file;
     }
 
-    /// Create what is missing, with its whole length, and give everything its length.
-    pub fn prepare(s: *Store) Error!void {
+    /// Create what is missing, with its whole length, and give everything its length. Tells
+    /// whether some file was there before.
+    pub fn prepare(s: *Store) Error!bool {
+        var found = false;
         for (s.m.files) |*f| {
             if (f.padding) continue;
             const dir, const name = try s.parent(f.path, true);
@@ -113,6 +115,7 @@ pub const Store = struct {
                 .permissions = .fromMode(if (f.executable) 0o755 else 0o644),
             }) catch |e| switch (e) {
                 error.PathAlreadyExists => blk: {
+                    found = true;
                     const st = dir.statFile(s.io, name, .{ .follow_symlinks = false }) catch |e2| return mapped(e2);
                     if (st.kind != .file) return error.WrongFile;
                     if (st.size == f.length) continue;
@@ -123,6 +126,7 @@ pub const Store = struct {
             defer file.close(s.io);
             file.setLength(s.io, f.length) catch |e| return mapped(e);
         }
+        return found;
     }
 
     /// Fill `out` from `begin` on in `piece`; padding is zeros.

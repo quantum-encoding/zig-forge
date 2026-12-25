@@ -74,7 +74,7 @@ test "pieces copied from one store to another make the same files" {
         const buffer = try a.alloc(u8, m.piece_length);
         try testing.expectEqual(.bad, try to.check(0, buffer));
         try testing.expect(!try to.lengthsRight());
-        try to.prepare();
+        _ = try to.prepare();
         for (0..m.piece_count) |i| {
             const piece: u32 = @intCast(i);
             try testing.expectEqual(.good, try from.check(piece, buffer));
@@ -82,7 +82,7 @@ test "pieces copied from one store to another make the same files" {
             try testing.expectEqual(.good, try to.check(piece, buffer));
         }
         try to.sync();
-        try to.prepare(); // keeps what is there
+        _ = try to.prepare(); // keeps what is there
         try testing.expectEqual(.good, try to.check(0, buffer));
         try testing.expect(try to.lengthsRight());
         try testing.expectEqualSlices(u8, big, try dst.readFileAlloc(testing.io, "t.part/x/big", a, .unlimited));
@@ -94,7 +94,7 @@ test "pieces copied from one store to another make the same files" {
         try longer.setLength(testing.io, 6);
         longer.close(testing.io);
         try testing.expect(!try to.lengthsRight());
-        try to.prepare();
+        _ = try to.prepare();
         try testing.expect(try to.lengthsRight());
         // Padding is not a file.
         try testing.expectError(error.FileNotFound, dst.statFile(testing.io, "t.part/.pad", .{}));
@@ -180,7 +180,7 @@ test "the executable bit travels" {
         const m = try make(arena.allocator(), &s, "t", format);
         var st: Store = .init(testing.io, s.dir, &m, "copy", true);
         defer st.deinit();
-        try st.prepare();
+        _ = try st.prepare();
         defer s.dir.deleteTree(testing.io, "copy") catch {};
         const x = try s.dir.statFile(testing.io, "copy/a", .{});
         const y = try s.dir.statFile(testing.io, "copy/b", .{});

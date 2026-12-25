@@ -280,7 +280,7 @@ fn fromInfo(arena: Allocator, info: Dict) Error!Metainfo {
         const tree = info.getDict("file tree") orelse return error.InvalidFileTree;
         const single = if (has_v1) info.get("length") != null else isSingle(tree);
         const from_tree = try r.filesV2(tree, single);
-        if (has_v1) try merge(files, from_tree) else files = from_tree;
+        if (has_v1) try merge(files, from_tree, r.piece_length) else files = from_tree;
     }
 
     var total: u64 = 0;
@@ -446,7 +446,7 @@ const Reader = struct {
 
 /// Give the version 1 files of a hybrid their roots, if both halves mean the same files at the
 /// same places.
-fn merge(v1: []File, v2: []const File) Error!void {
+fn merge(v1: []File, v2: []const File, piece_length: u32) Error!void {
     var i: usize = 0;
     for (v1) |*f| {
         if (f.padding) {
@@ -462,6 +462,10 @@ fn merge(v1: []File, v2: []const File) Error!void {
         f.root = g.root;
     }
     if (i != v2.len) return error.InconsistentHybrid;
+    // A piece of nothing but padding would have no hash in version 2.
+    var end: u64 = 0;
+    for (v2) |*g| end = @max(end, g.end());
+    if (v1.len != 0 and v1[v1.len - 1].end() > std.mem.alignForward(u64, end, piece_length)) return error.InconsistentHybrid;
 }
 
 fn checkConflicts(arena: Allocator, files: []const File) Error!void {

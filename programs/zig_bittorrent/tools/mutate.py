@@ -35,7 +35,7 @@ def main():
     slots = queue.Queue()
     for i in range(WORKERS):
         top = os.path.join(work, f"copy{i}")
-        for d in ("zig_bittorrent", "zig_noise"):
+        for d in ("zig_bittorrent", "zig_noise", "http_sentinel", "zig_inflate"):
             if os.path.isdir(os.path.join(HERE, "..", d)):
                 shutil.copytree(os.path.join(HERE, "..", d), os.path.join(top, d), ignore=shutil.ignore_patterns(".zig-cache", "zig-out"), dirs_exist_ok=True)
         slots.put(os.path.join(top, "zig_bittorrent"))
@@ -54,7 +54,7 @@ def main():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(source.replace(old, new))
             try:
-                p = subprocess.run([zig, "build", "suite", "-j2"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, env=env)
+                p = subprocess.run([zig, "build", "suite", "-j2", "-Drounds=40"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240, env=env)
                 out = p.stdout.decode(errors="replace")
             except subprocess.TimeoutExpired:
                 return name, file, what, "red", ["(no end)"]
@@ -62,7 +62,7 @@ def main():
                 return name, file, what, "INVALID: does not compile", []
             red = sorted(set(re.findall(r"\w+\.test\.(.+?)' (?:failed|leaked|terminated|crashed|timed)", out)))
             if p.returncode and not red:
-                red = ["(crash)"]
+                return name, file, what, "INVALID: no test failed, the build did", []
             with open(os.path.join(work, name + ".log"), "w", encoding="utf-8") as f:
                 f.write(out)
             return name, file, what, "red" if red else "SURVIVED", red
@@ -71,6 +71,10 @@ def main():
                 f.write(source)
             slots.put(tree)
 
+    # Unchanged it has to pass, or red means nothing.
+    probe = one(("unchanged", "root.zig", "", "pub const limits", "pub const limits"))
+    if probe[3] != "SURVIVED":
+        sys.exit(f"the unchanged source fails: {probe}")
     bad = 0
     print("| mutation | file | result | tests red |\n|---|---|---|---|", flush=True)
     with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:

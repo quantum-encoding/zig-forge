@@ -131,6 +131,10 @@ One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet,
 === hybrid-no-padding metainfo.zig padding of no length
             if (f.length == 0) return error.InconsistentHybrid;
 --->
+=== hybrid-tail metainfo.zig pieces of nothing but padding
+    if (v1.len != 0 and v1[v1.len - 1].end() > std.mem.alignForward(u64, end, piece_length)) return error.InconsistentHybrid;
+--->
+    end += piece_length;
 === links metainfo.zig symbolic links become empty files
             'l' => return error.SymlinksUnsupported,
 --->
@@ -196,3 +200,285 @@ One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet,
                 .exclusive = true,
 --->
                 .exclusive = false,
+=== wire-long wire.zig messages of any length
+    if (n > max) return error.ProtocolError;
+--->
+    _ = max;
+=== wire-block wire.zig blocks of any length are asked for
+    if (r.length == 0 or r.length > block_length) return error.ProtocolError;
+--->
+    if (r.length == 0) return error.ProtocolError;
+=== wire-hashes wire.zig any number of hashes in an answer
+            if (b.len - 48 != @as(usize, r.length + r.uncles()) * 32) return error.ProtocolError;
+--->
+=== swarm-self swarm.zig a connection to oneself
+        if (std.mem.eql(u8, &h.peer_id, &s.options.peer_id)) return error.Duplicate;
+--->
+=== swarm-crossed swarm.zig both crossed connections are closed
+            if (!crossed or p.outgoing != mine_stays) return error.Duplicate;
+--->
+            if (!crossed or p.outgoing != mine_stays or true) return error.Duplicate;
+=== swarm-bitfield-length swarm.zig a bitfield of any length
+        if (b.len != merkle.parts(n, 8)) return error.ProtocolError;
+--->
+        if (b.len < merkle.parts(n, 8)) return error.ProtocolError;
+=== swarm-bitfield-spare swarm.zig bits behind the last piece
+        if (@as(u8, @truncate(b[b.len - 1] & (@as(u16, 1) << spare) - 1)) != 0) return error.ProtocolError;
+--->
+        _ = spare;
+=== swarm-bitfield-late swarm.zig a bitfield at any time
+                if (!first) return error.ProtocolError;
+                if (s.storage == null) {
+                    p.early_bitfield
+--->
+                if (s.storage == null) {
+                    p.early_bitfield
+=== swarm-have swarm.zig a piece that does not exist
+                if (piece >= p.have.bit_length) return error.ProtocolError;
+                s.learn(p, piece);
+--->
+                if (piece >= p.have.bit_length) return;
+                s.learn(p, piece);
+=== swarm-unasked swarm.zig data nobody asked for is no offence
+            if (p.answers() or p.unasked > max_pipeline) return error.ProtocolError;
+--->
+=== swarm-check swarm.zig pieces are stored unchecked
+        if (s.m.?.check(piece, a.data) != .good) {
+--->
+        if (false) {
+=== swarm-solo swarm.zig a bad piece is fetched from several again
+.solo = s.suspect.isSet(piece), .begun_at = now };
+--->
+.begun_at = now };
+=== swarm-culprit swarm.zig whoever sent the last block is to blame
+                if (f != a.from[0]) break null;
+--->
+                if (f != a.from[0]) break @as(?@TypeOf(f), a.from[0]);
+=== swarm-request-end swarm.zig requests over the end of a piece
+        if (b.begin >= length or b.length > length - b.begin) return error.ProtocolError;
+--->
+        if (b.begin >= length) return error.ProtocolError;
+=== swarm-choked swarm.zig choked peers are served
+        if (p.choked or !s.have.isSet(b.piece) or s.failed) return s.refuse(p, b);
+--->
+        if (!s.have.isSet(b.piece) or s.failed) return s.refuse(p, b);
+=== swarm-missing swarm.zig pieces that are not there are served
+        if (p.choked or !s.have.isSet(b.piece) or s.failed) return s.refuse(p, b);
+--->
+        if (p.choked or s.failed) return s.refuse(p, b);
+=== swarm-refusals swarm.zig refusals without end
+        if (waiting(p) > output_mark * 2) return error.ProtocolError;
+        if (p.answers()) try s.send(p, .{ .reject = b });
+--->
+        if (p.answers()) try s.send(p, .{ .reject = b });
+=== swarm-queue swarm.zig requests without end
+        if (p.queue.items.len == max_queue) return error.ProtocolError;
+--->
+=== swarm-hash-queue swarm.zig hash requests without end
+                if (!p.v2 or p.hash_queue.items.len == max_queue) return error.ProtocolError;
+--->
+                if (!p.v2) return error.ProtocolError;
+=== swarm-hashes-proof swarm.zig hashes are believed
+        if (!merkle.proves(top, r.index / r.length, hashes[own.len..], &r.root)) return s.close(p, .bad_data);
+--->
+        _ = top;
+=== swarm-hashes-unasked swarm.zig hashes nobody asked for
+        if (!want.eql(&r)) return error.ProtocolError;
+        s.unaskHashes(p);
+        const own
+--->
+        if (!want.eql(&r) and want.length == 0) return error.ProtocolError;
+        s.unaskHashes(p);
+        const own
+=== swarm-metadata swarm.zig metadata is believed
+        if (!right) {
+--->
+        if (false and !right) {
+=== swarm-metadata-served swarm.zig metadata as often as asked
+        if (piece >= count or p.metadata_served >= 2 * count or waiting(p) > output_mark) return
+--->
+        if (piece >= count) return
+=== swarm-private swarm.zig peers of a private torrent are passed on
+        return s.options.peer_exchange and s.m != null and !s.private;
+--->
+        return s.options.peer_exchange and s.m != null;
+=== swarm-pex-often swarm.zig peer lists as often as they like
+                if (p.pex_heard_at) |t| if (now - t < pex_interval / 2) return error.ProtocolError;
+--->
+=== swarm-snub swarm.zig requests that are never answered are waited for
+                p.snubbed = true;
+                p.useful_at = now;
+                s.release(p);
+--->
+                p.snubbed = true;
+                p.useful_at = now;
+=== swarm-leaf-work swarm.zig leaf hashes without end
+        if (p.leaf_work > max_leaf_work) return error.Refused;
+--->
+=== swarm-version swarm.zig a version 1 answer to a version 2 question
+        if (p.outgoing and p.asked_v2 and version == .v1) return error.WrongTorrent;
+--->
+=== swarm-upgrade swarm.zig a hybrid's hashes are waited for over version 1
+            if (o.outgoing and !o.v2 and !s.m.?.layersCompleteCached()) {
+--->
+            if (false) {
+=== swarm-unusable swarm.zig metadata that cannot be used is fetched again
+            else => return s.fail(.metadata),
+--->
+            else => return,
+=== address-port address.zig port 0 can be connected to
+    if (port(a) == 0) return false;
+--->
+=== address-group address.zig many hosts at once can be connected to
+        .ip4 => |x| return x.bytes[0] != 0 and x.bytes[0] < 224,
+--->
+        .ip4 => |x| return x.bytes[0] != 0,
+=== address-mapped address.zig a mapped address is another host
+    if (a != .ip6) return a;
+--->
+    if (true) return a;
+=== channel-trust channel.zig every key is trusted
+            } else return error.UntrustedKey;
+--->
+            }
+=== channel-long channel.zig messages of any length
+            if (n > most) return error.ChannelFailed;
+--->
+            if (n > most and most == 0) return error.ChannelFailed;
+=== tracker-local announce.zig any address of this machine and its network
+        client.address_policy = if (a.local) .default else .public_only;
+--->
+        client.address_policy = .default;
+=== tracker-allowed announce.zig private addresses are refused to a user who allows them
+        client.address_policy = if (a.local) .default else .public_only;
+--->
+        client.address_policy = .public_only;
+=== swarm-metadata-slow swarm.zig as long as metadata comes at all it is waited for
+            if (now -| md.begun_at <= patience(p.metadata_tries)) return;
+--->
+            if (md.begun_at <= now) return;
+=== swarm-metadata-turn swarm.zig the slow one is asked for metadata again
+        p.metadata_turn = now;
+--->
+        p.metadata_turn = 0;
+=== swarm-solo-slow swarm.zig a peer keeps a piece it is to deliver alone
+            if (now -| a.solo_at <= patience(a.solo_tries)) continue;
+--->
+            if (a.solo_at <= now) continue;
+=== swarm-solo-late swarm.zig who was late with a piece gets it again
+                if (q.late < p.late) return false;
+--->
+                if (q.late < p.late) return true;
+=== swarm-solo-choke swarm.zig a piece given up with a choke is not counted
+                    p.late +|= 1;
+--->
+                    p.late +|= 0;
+=== swarm-solo-new swarm.zig a new connection is as good as one that has sent much
+                if (q.downloaded > p.downloaded) return false;
+--->
+                if (q.downloaded > p.downloaded) return true;
+=== swarm-three swarm.zig three slow peers keep a block
+@as(u8, if (now -| a.begun_at > request_timeout) max_asked else 3)
+--->
+@as(u8, if (now < a.begun_at) max_asked else 3)
+=== tracker-scheme tracker.zig any scheme
+    if (!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https")) return false;
+--->
+=== tracker-interval tracker.zig a tracker is asked as often as it says
+@as(Time, std.math.clamp(r.interval, least_interval, most_interval)) * 1000;
+--->
+@as(Time, r.interval) * 1000;
+=== tracker-front tracker.zig the order in a tier never changes
+        tier[0] = url;
+--->
+        tier[0] = tier[0];
+=== tracker-pause tracker.zig no pause when all have failed
+        t.next_at = now + t.retry;
+--->
+        t.next_at = now;
+=== tracker-peers tracker.zig any number of peers
+ and peers.items.len < max_peers) try
+--->
+) try
+=== tracker-event tracker.zig an event that came meanwhile is lost
+        if (t.pending == sent) t.pending = .none;
+--->
+        _ = sent;
+        t.pending = .none;
+=== tracker-reason tracker.zig whatever the tracker says is shown
+    for (text) |c| if (c < 0x20 or c >= 0x7f) return "(no readable reason)";
+--->
+=== tracker-lonely tracker.zig asked again at once when nobody is there
+        if (t.current == null or now < t.early_at or now >= t.next_at) return;
+--->
+        if (t.current == null) return;
+=== utp-window utp.zig more is sent than the window allows
+            if (s.in_flight != 0 and s.in_flight + size > limit) break;
+--->
+            if (s.in_flight != 0 and s.in_flight + size > limit + max_window) break;
+=== utp-delay utp.zig delay does not matter
+        const off: i64 = target_delay - @as(i64, @min(std.mem.min(u32, &s.queueing), 10 * target_delay));
+--->
+        const off: i64 = target_delay - @as(i64, @min(std.mem.min(u32, &s.queueing), 0));
+=== utp-twice utp.zig the round trip is measured with packets that were sent twice
+        if (p.times == 1) s.measured
+--->
+        s.measured
+=== utp-early utp.zig lost after two that came later
+if (later >= 3) s.lose
+--->
+if (later >= 2) s.lose
+=== utp-again utp.zig sent again for every acknowledgement
+        if (p.lost or (p.times > 1 and now -| p.at < @as(Micros, @intCast(s.rtt + s.rtt_var)))) return;
+--->
+        if (p.lost or now == 0) return;
+=== utp-ack utp.zig any acknowledgement is believed
+        if (!fresh and s.oldest -% 1 -% h.ack > ring) return;
+--->
+=== utp-reset utp.zig any reset is believed
+            if (fresh) s.state = .closed;
+--->
+            s.state = .closed;
+=== utp-held utp.zig a connection may hold any number of bytes
+        if (s.receiveWindow() < p.payload.len or (distance
+--->
+        if ((distance
+=== utp-held-all utp.zig all connections together may hold any number of bytes
+ or (distance != 1 and spare < p.payload.len)) return;
+--->
+ or (distance != 1 and spare > 1 << 40)) return;
+=== utp-half utp.zig strangers may take all the places
+            if (half >= @max(m.max_sockets / 4, 1)) return false;
+--->
+=== utp-syn utp.zig a connection is there before the other side has shown its address
+        if (was == .accepted and s.state == .connected) {
+--->
+        if (was != .closed and s.state != .closed) {
+=== utp-end utp.zig data behind the end
+        if (s.fin_at) |f| if (f -% s.ack < distance) return;
+--->
+=== utp-from utp.zig packets from any address
+        for (m.sockets.items) |s| if (s.receive_id == id and address.eql(s.to, from)) return s;
+--->
+        for (m.sockets.items) |s| if (s.receive_id == id or address.eql(s.to, from)) return s;
+=== utp-sack utp.zig the mask begins one packet early
+            const k: u16 = @intCast(i * 8 + bit + 1);
+--->
+            const k: u16 = @intCast(i * 8 + bit);
+=== utp-extension utp.zig extensions longer than the packet
+            if (rest.len < 2 or rest.len - 2 < rest[1]) return null;
+--->
+            if (rest.len < 2) return null;
+=== utp-patience utp.zig a peer without room is given up
+        if (!waits) s.timeouts += 1;
+--->
+        s.timeouts += 1;
+=== utp-give-up utp.zig silence is waited for without end
+        if (s.timeouts > @as(u8
+--->
+        if (s.timeouts == 255 and s.timeouts > @as(u8
+=== utp-guess utp.zig a number near the right one shows an address
+            if (!fresh) return;
+            s.state = .connected;
+--->
+            s.state = .connected;

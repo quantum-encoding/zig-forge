@@ -1,22 +1,36 @@
 # zig_bittorrent
 
 `zig_bittorrent` reads and writes torrent files (BitTorrent version 1, version 2 and hybrids) and
-magnet links, and checks stored files against them. `zbt` is its command line tool.
+magnet links, and exchanges the files with peers over TCP. `zbt` is its command line tool, meant
+for moving large files between machines of one's own.
 
-It does not transfer anything yet: there is no peer protocol, tracker client or DHT in it.
+Peers are the ones you name, those that connect, and those that trackers and other peers tell of.
+There is no DHT in it. Peers are named by address; only trackers may have host names.
 
 The library is pure Zig without dependencies. It uses the caller's allocator and has no input or
-output, clock or randomness of its own; it compiles for freestanding x86_64 and aarch64. Built and
-tested with the forge's patched Zig 0.17.0 only.
+output, clock or randomness of its own; it compiles for freestanding x86_64 and aarch64. The tool
+adds `programs/zig_noise` for encryption and `programs/http_sentinel` for trackers. Built and tested with the forge's patched Zig 0.17.0 only.
 
 ```sh
 zig build test            # vectors, damaged input, stored files, freestanding check
 zig build -Doptimize=ReleaseSafe
 
-zbt create --hybrid --tracker http://tracker.internal/announce images/
+zbt create --hybrid --tracker https://tracker.example.com/announce images/
 zbt show images.torrent
 zbt magnet images.torrent
 zbt verify images.torrent /srv    # checks /srv/images
+
+zbt seed -d /srv images.torrent                              # on 10.0.0.1, port 6881
+zbt get -d /srv --peer 10.0.0.1:6881 images.torrent          # or its magnet link, in quotes
+zbt get -d /srv --peers fleet.txt --listen 0.0.0.0:6881 --stay images.torrent
+```
+
+Encrypted, among machines that know each other's keys:
+
+```sh
+zbt key ~/.zbt-key >> trust.txt       # on each machine; then give all of them the whole trust.txt
+zbt seed --key ~/.zbt-key --trust trust.txt -d /srv images.torrent
+zbt get --key ~/.zbt-key --trust trust.txt -d /srv --peer 10.0.0.1:6881 images.torrent
 ```
 
 ## What it does
@@ -28,9 +42,45 @@ zbt verify images.torrent /srv    # checks /srv/images
 | `metainfo` | BEP 3, 12, 27, 47 (padding, executable), 52 | Reading, with every rule that ties the parts of a torrent together. Version 2 piece layers are checked against the files' roots. |
 | `create` | BEP 52 | Version 2 (the default), 1 or hybrid. The same files give the same bytes. |
 | `magnet` | BEP 9 | `btih` in hexadecimal and base32, `btmh`. |
+| `wire` | BEP 3, 6, 10, 52 | The handshake and messages between peers. |
+| `swarm` | BEP 3, 6 (without allowed-fast sets), 9, 10, 11, 27, 52 | One torrent and its peers: what to ask whom, whom to serve, metadata and piece hashes from peers, peer exchange. The caller moves the bytes and tells the time. |
+| `tracker` | BEP 3, 7, 12, 23 | Announces over HTTP and HTTPS: the URL, the answer in both forms, tiers, when to ask again. No UDP trackers (BEP 15), no scrape. |
+| `utp` | BEP 29 | Connections over UDP that give way to other traffic: acknowledgements, resending, the window by delay. No path MTU search: packets have at most 1200 bytes. |
 
-`src/store.zig`, part of the tool, keeps a torrent's files below one directory. It opens paths one
-name at a time and follows no symbolic link.
+The tool's own parts: `src/store.zig` keeps a torrent's files below one directory, opens paths one
+name at a time and follows no symbolic link. `src/net.zig` is one thread with one poll loop.
+`src/channel.zig` is the encrypted connection, `src/announce.zig` one request to a tracker.
+
+## Exchanging
+
+- A piece is stored, announced and served only after its hash has been checked. A piece that fails
+  is fetched again from one peer alone; whoever delivers a wrong one alone is left, and its
+  address is refused for ten minutes.
+- A download is called `NAME.zbt-part` until all of it is there, and is then given its name. It goes
+  on where it ended, after all pieces on the disk have been checked again. If NAME exists it is
+  checked and never written to.
+- `seed` reads and checks everything before it serves anything.
+- `--utp` adds uTP on the same port number and tries it first, then TCP and uTP in turn. Without it no
+  UDP port is opened.
+- The torrent's trackers are asked unless `--no-trackers` or `--closed` is given. They learn this
+  machine's address and which torrent it has. Trackers and the places they redirect to must have
+  public addresses; `--local-trackers` allows private ones and this machine's own, for torrents
+  you trust. Zigix has no second thread for trackers yet, so none are asked there.
+- A private torrent (BEP 27) never takes peers from other peers or passes them on, and changes all
+  of them when another tracker takes over. With `--closed` no torrent does, and
+  only the addresses given can connect.
+- With `--key`, every connection is Noise XX (25519, ChaChaPoly, BLAKE2s) with the peer protocol
+  inside, and both sides need a key from the other's `--trust` list. This is not BitTorrent's
+  own obfuscation, and other programs do not speak it. Without `--key` nothing is encrypted, and
+  whoever reaches the port and knows the torrent's hash can fetch it.
+- A peer that is slow with metadata, or with a piece that failed its check before, keeps it for half a
+  minute if another peer could deliver it, and longer when every peer has been that slow.
+- One peer can hold at most a few MiB of memory. Unfinished pieces take up to 64 MiB for each
+  torrent, or two pieces if that is more.
+
+Not there: rate limits, choosing files, web seeds, super-seeding, allowed-fast sets, BitTorrent's
+obfuscation (MSE). A hybrid known only by its version 1 hash needs a peer that speaks version 2.
+While `zbt` checks a disk it does nothing else.
 
 ## Stricter than other programs
 
@@ -61,5 +111,12 @@ Good to know:
 | Random trees | the reference creator and libtorrent 2.1.3 | `tools/create_compare.py`: 1277 trees in both formats on 25 Dec 2026, the same bytes |
 | Damaged torrents | libtorrent 2.1.3 | `tools/read_compare.py`: 80,000 on 25 Dec 2026, which found three rules missing here; since then none is accepted here and refused there, but for files beyond libtorrent's largest |
 | Examples | BEP 3, BEP 9 | `zig build test` |
+| Exchanges | libtorrent 2.1.3 | `tools/interop.py`: 49 cases in network namespaces, both directions, every version, torrent files and magnet links, chains of five, peer exchange, a peer that serves damaged data, interruption, encryption, closed groups, trackers (with Debian's opentracker), uTP with and without loss, strangers that send noise, nothing or too many requests |
+
+`src/swarm_tests.zig` lets swarms talk to each other through memory with liars, floods, damaged and
+disordered messages and failing allocations; there the author's code judges itself.
+
+Speed, measured on 25 Dec 2026 on one machine (e2-standard-4, AMD EPYC 7B12) over loopback between
+files in memory: 1 GB in 2.8 s, ReleaseFast, version 2, `zbt get --quiet` from one `zbt seed`.
 
 `tools/make_vectors.py` writes both vector files. Mutation tests: `MUTATIONS.md`.

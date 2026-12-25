@@ -450,6 +450,12 @@ test "the halves of a hybrid have to agree" {
         errdefer std.debug.print("edit {d}\n", .{i});
         try testing.expectError(error.InconsistentHybrid, metainfo.parse(a, try edited(a, name, true, edits)));
     }
+    // Padding behind the last file: up to the end of its piece and no further.
+    const last = "d6:lengthi0e4:pathl1:eee";
+    for ([_][]const u8{ "", "d4:attr1:p6:lengthi16384e4:pathl4:.pad5:16384ee" }) |more| {
+        const m2 = metainfo.parse(a, try edited(a, name, true, &.{.{ last, try std.mem.concat(a, u8, &.{ last, more }) }}));
+        if (more.len == 0) _ = try m2 else try testing.expectError(error.InconsistentHybrid, m2);
+    }
     // Contents that are right in version 2 and wrong in version 1.
     const m = try metainfo.parse(a, try edited(a, "one", true, &.{}));
     const data = try contents(a, 0, 1);

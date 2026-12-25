@@ -19,15 +19,24 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     }), .use_llvm = true, .use_lld = if (linux) true else null });
     exe.root_module.addImport("zig_bittorrent", core);
+    const noise = b.dependency("zig_noise", .{ .target = target, .optimize = optimize }).module("zig_noise");
+    exe.root_module.addImport("zig_noise", noise);
+    const sentinel = b.dependency("http_sentinel", .{ .target = target, .optimize = optimize }).module("http-sentinel");
+    exe.root_module.addImport("http-sentinel", sentinel);
     b.installArtifact(exe);
 
     const test_step = b.step("test", "Vectors, hostile input, stored files; freestanding compile check");
     const suite = b.step("suite", "Only the tests, without the compile checks (tools/mutate.py)");
     test_step.dependOn(suite);
     const filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name has this in it") orelse &.{};
-    for ([_][]const u8{ "core_tests", "store_tests" }) |name| {
+    const config = b.addOptions();
+    config.addOption(u32, "rounds", b.option(u32, "rounds", "Random exchanges in swarm_tests (250)") orelse 250);
+    for ([_][]const u8{ "core_tests", "swarm_tests", "tracker_tests", "announce_tests", "utp_tests", "channel_tests", "store_tests" }) |name| {
         const m = b.createModule(.{ .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})), .target = target, .optimize = optimize });
         m.addImport("zig_bittorrent", core);
+        m.addImport("zig_noise", noise);
+        m.addOptions("config", config);
+        if (std.mem.eql(u8, name, "announce_tests")) m.addImport("http-sentinel", sentinel);
         m.addAnonymousImport("vectors", .{ .root_source_file = b.path("vectors/vectors.zig") });
         const t = b.addTest(.{ .name = name, .root_module = m, .filters = filters, .use_llvm = true, .use_lld = if (linux) true else null });
         suite.dependOn(&b.addRunArtifact(t).step);

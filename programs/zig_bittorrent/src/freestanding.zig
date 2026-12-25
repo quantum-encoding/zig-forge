@@ -23,7 +23,42 @@ fn run(a: std.mem.Allocator, input: []const u8) !c_int {
     try c.write(input);
     try c.endFile();
     try c.finish(&w);
+    try exchange(a, m, input);
     return @intCast(m.piece_count);
 }
+
+fn exchange(a: std.mem.Allocator, m: bt.Metainfo, input: []const u8) !void {
+    var prng: std.Random.DefaultPrng = .init(input.len);
+    var s: bt.swarm.Swarm = try .init(a, .{ .metainfo = m }, .{ .peer_id = @splat(0) }, prng.random());
+    defer s.deinit();
+    var have: std.DynamicBitSetUnmanaged = try .initEmpty(a, m.piece_count);
+    var none: u8 = 0;
+    try s.start(.{ .ctx = &none, .readFn = read, .writeFn = write }, &have, 0);
+    const id = try s.add(false, bt.address.parse("10.0.0.1:1"), 0);
+    try s.receive(id, input, 1);
+    try s.sent(id, s.output(id).len, 2);
+    try s.tick(3);
+    while (s.nextEvent()) |_| {}
+    try s.remove(id, 4);
+
+    var mux: bt.utp.Mux = .{ .gpa = a, .random = prng.random(), .max_sockets = 4 };
+    defer mux.deinit();
+    const u = try mux.connect(bt.address.parse("10.0.0.1:1").?, 0);
+    _ = try mux.receive(u.to, input, 1);
+    _ = try u.send(a, input);
+    _ = try mux.flush(.{ .ctx = &none, .sendFn = drop }, 2);
+    _ = mux.accepted();
+    mux.release(u, 3);
+    mux.sweep();
+}
+
+fn drop(_: *anyopaque, _: bt.address.Address, _: []const u8) bool {
+    return true;
+}
+
+fn read(_: *anyopaque, _: u32, _: u32, out: []u8) error{StorageFailed}!void {
+    @memset(out, 0);
+}
+fn write(_: *anyopaque, _: u32, _: []const u8) error{StorageFailed}!void {}
 
 pub const panic = std.debug.no_panic;

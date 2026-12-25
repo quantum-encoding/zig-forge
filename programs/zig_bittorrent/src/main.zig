@@ -5,6 +5,9 @@ const builtin = @import("builtin");
 const bt = @import("zig_bittorrent");
 const store = @import("store.zig");
 const scan = @import("scan.zig");
+const net = @import("net.zig");
+const os = @import("os.zig");
+const channel = @import("channel.zig");
 const Io = std.Io;
 
 const usage =
@@ -20,6 +23,23 @@ const usage =
     \\  show FILE                what is in a torrent file
     \\  magnet FILE              its magnet link
     \\  verify FILE [DIR]        check the files below DIR (.) against it
+    \\  get [OPTIONS] FILE|MAGNET...    download from peers
+    \\  seed [OPTIONS] FILE...          check the data and serve it
+    \\      -d DIR               where the data is or goes (.)
+    \\      --peer ADDR:PORT     may be repeated; [ADDR]:PORT for IPv6
+    \\      --peers FILE         one ADDR:PORT per line
+    \\      --listen ADDR:PORT   may be repeated (seed: 0.0.0.0:6881; get: none)
+    \\      --utp                uTP as well as TCP; it gives way to other traffic
+    \\      --closed             only the peers given
+    \\      --local-trackers     trackers may have private addresses
+    \\      --no-trackers        do not ask the torrent's trackers
+    \\      --key FILE           encrypt, with this secret key
+    \\      --trust FILE         public keys of the others, one per line
+    \\      --stay               get: serve after the download
+    \\      --timeout SECONDS    get: give up after so long without progress
+    \\      --slots N            peers served at one time (8)
+    \\      --quiet
+    \\  key FILE                 make a secret key; prints the public key
     \\
 ;
 
@@ -71,7 +91,7 @@ fn run(app: *App, args: []const [:0]const u8) !void {
         try app.err.writeAll(usage);
         return error.Reported;
     }
-    const command = std.meta.stringToEnum(enum { create, show, magnet, verify, help, @"--help", @"-h" }, args[0]) orelse
+    const command = std.meta.stringToEnum(enum { create, show, magnet, verify, get, seed, key, help, @"--help", @"-h" }, args[0]) orelse
         return app.fail("no command \"{s}\"; see zbt help", .{args[0]});
     const rest = args[1..];
     switch (command) {
@@ -86,6 +106,9 @@ fn run(app: *App, args: []const [:0]const u8) !void {
             if (rest.len == 0 or rest.len > 2) return app.fail("verify wants a torrent file and a directory", .{});
             try verify(app, rest[0], if (rest.len == 2) rest[1] else ".");
         },
+        .get => try transfer(app, rest, false),
+        .seed => try transfer(app, rest, true),
+        .key => try makeKey(app, rest),
         .help, .@"--help", .@"-h" => try app.out.writeAll(usage),
     }
 }
@@ -181,4 +204,131 @@ fn verify(app: *App, name: []const u8, below: []const u8) !void {
     if (!lengths) try app.out.writeAll("a file is missing or has another length\n");
     try app.out.print("{d} of {d} pieces good\n", .{ m.piece_count - bad, m.piece_count });
     if (bad != 0 or !lengths) return error.Reported;
+}
+
+/// Lines of a small text file, without empty ones and comments.
+fn lines(app: *App, name: []const u8) !std.ArrayList([]const u8) {
+    const text = Io.Dir.cwd().readFileAlloc(app.io, name, app.arena, .limited(1 << 20)) catch |e| return app.fail("{s}: {t}", .{ name, e });
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.tokenizeScalar(u8, text, '\n');
+    while (it.next()) |line| {
+        const t = std.mem.trim(u8, line[0 .. std.mem.indexOfScalar(u8, line, '#') orelse line.len], " \t\r");
+        if (t.len != 0) try out.append(app.arena, t);
+    }
+    return out;
+}
+
+fn oneKey(app: *App, name: []const u8, text: []const u8) !channel.Key {
+    var k: channel.Key = undefined;
+    if (text.len != 64) return app.fail("{s}: a key is 64 hexadecimal digits", .{name});
+    _ = std.fmt.hexToBytes(&k, text) catch return app.fail("{s}: a key is 64 hexadecimal digits", .{name});
+    return k;
+}
+
+fn makeKey(app: *App, args: []const [:0]const u8) !void {
+    if (args.len != 1) return app.fail("key: one file name is wanted", .{});
+    var secret: channel.Key = undefined;
+    defer std.crypto.secureZero(u8, &secret);
+    os.random.bytes(&secret);
+    const pair: channel.KeyPair = .fromSecret(secret);
+    const file = Io.Dir.cwd().createFile(app.io, args[0], .{ .exclusive = true, .permissions = .fromMode(0o600) }) catch |e| return app.fail("{s}: {t}", .{ args[0], e });
+    defer file.close(app.io);
+    var text = std.fmt.bytesToHex(secret, .lower) ++ "\n".*;
+    defer std.crypto.secureZero(u8, &text);
+    file.writeStreamingAll(app.io, &text) catch |e| return app.fail("{s}: {t}", .{ args[0], e });
+    try app.out.print("{x}\n", .{&pair.public});
+}
+
+fn address(app: *App, text: []const u8) !bt.address.Address {
+    return bt.address.parse(text) orelse app.fail("not an address and port: {s}", .{text});
+}
+
+fn transfer(app: *App, args: []const [:0]const u8, seeding: bool) !void {
+    var o: net.Options = .{ .log = app.err, .stay = seeding };
+    var listen: std.ArrayList(bt.address.Address) = .empty;
+    var peers: std.ArrayList(bt.address.Address) = .empty;
+    var trust: std.ArrayList(channel.Key) = .empty;
+    var given: std.ArrayList([]const u8) = .empty;
+    var below: []const u8 = ".";
+    const Flag = enum { @"-d", @"--peer", @"--peers", @"--listen", @"--closed", @"--utp", @"--no-trackers", @"--local-trackers", @"--key", @"--trust", @"--stay", @"--timeout", @"--slots", @"--quiet" };
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        const flag = std.meta.stringToEnum(Flag, a) orelse {
+            if (a.len > 1 and a[0] == '-') return app.fail("no option \"{s}\"", .{a});
+            try given.append(app.arena, a);
+            continue;
+        };
+        switch (flag) {
+            .@"--closed" => o.closed = true,
+            .@"--utp" => o.utp = true,
+            .@"--stay" => o.stay = true,
+            .@"--no-trackers" => o.trackers = false,
+            .@"--local-trackers" => o.local_trackers = true,
+            .@"--quiet" => o.log = null,
+            else => {
+                i += 1;
+                if (i == args.len) return app.fail("{s} wants a value", .{a});
+                const v = args[i];
+                switch (flag) {
+                    .@"-d" => below = v,
+                    .@"--peer" => try peers.append(app.arena, try address(app, v)),
+                    .@"--peers" => for ((try lines(app, v)).items) |l| try peers.append(app.arena, try address(app, l)),
+                    .@"--listen" => try listen.append(app.arena, try address(app, v)),
+                    .@"--key" => {
+                        const st = Io.Dir.cwd().statFile(app.io, v, .{}) catch |e| return app.fail("{s}: {t}", .{ v, e });
+                        if (st.permissions.toMode() & 0o077 != 0) return app.fail("{s}: others can read this key", .{v});
+                        const l = try lines(app, v);
+                        if (l.items.len != 1) return app.fail("{s}: one key is wanted", .{v});
+                        o.key = .fromSecret(try oneKey(app, v, l.items[0]));
+                    },
+                    .@"--trust" => for ((try lines(app, v)).items) |l| try trust.append(app.arena, try oneKey(app, v, l)),
+                    .@"--timeout" => o.patience = 1000 * @as(u64, std.fmt.parseInt(u32, v, 10) catch return app.fail("not a number of seconds: {s}", .{v})),
+                    .@"--slots" => {
+                        o.upload_slots = std.fmt.parseInt(u16, v, 10) catch 0;
+                        if (o.upload_slots == 0) return app.fail("not a number of peers: {s}", .{v});
+                    },
+                    else => unreachable,
+                }
+            },
+        }
+    }
+    if (given.items.len == 0) return app.fail("which torrent?", .{});
+    if ((o.key == null) != (trust.items.len == 0)) return app.fail("--key and --trust go together", .{});
+    if (o.closed and peers.items.len == 0) return app.fail("--closed wants --peer or --peers", .{});
+    if (seeding and listen.items.len == 0) try listen.append(app.arena, bt.address.parse("0.0.0.0:6881").?);
+    o.listen = listen.items;
+    o.trust = trust.items;
+
+    const dir = Io.Dir.cwd().openDir(app.io, below, .{}) catch |e| return app.fail("{s}: {t}", .{ below, e });
+    defer dir.close(app.io);
+    os.catchSignals();
+    var s = net.Session.init(app.gpa, app.arena, app.io, o) catch |e| return app.fail("cannot listen: {t}", .{e});
+    defer s.deinit();
+    for (given.items) |name| {
+        if (std.ascii.startsWithIgnoreCase(name, "magnet:")) {
+            if (seeding) return app.fail("seed wants a torrent file", .{});
+            const link = bt.magnet.parse(app.arena, name) catch |e| return app.fail("magnet link: {t}", .{e});
+            var all: std.ArrayList(bt.address.Address) = .empty;
+            try all.appendSlice(app.arena, peers.items);
+            // Names are not looked up. A closed group is only who the user says.
+            if (!o.closed) for (link.peers) |p| if (bt.address.parse(p)) |a| try all.append(app.arena, a);
+            const tiers = try app.arena.alloc([]const []const u8, link.trackers.len);
+            for (link.trackers, tiers) |*t, *tier| tier.* = t[0..1];
+            _ = try s.add(.{ .hashes = .{ .v1 = link.v1, .v2 = link.v2 } }, dir, all.items, tiers);
+            continue;
+        }
+        const m = try app.load(name);
+        const j = try s.add(.{ .metainfo = m }, dir, peers.items, m.trackers);
+        (if (seeding) s.seed(j) else s.fetch(j)) catch |e| return app.fail("{s}: {t}", .{ name, e });
+        if (o.log) |w| {
+            try w.print("{s}: {d} of {d} pieces\n", .{ j.swarm.m.?.name, j.swarm.have_count, j.swarm.m.?.piece_count });
+            try w.flush();
+        }
+    }
+    s.run() catch |e| {
+        // A seed runs until it is told to stop.
+        if (e == error.Stopped and seeding) return;
+        return app.fail("{t}", .{e});
+    };
 }

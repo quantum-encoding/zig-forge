@@ -4,5 +4,8 @@
     .fingerprint = 0x9b6a78da660c810f,
     .minimum_zig_version = "0.17.0",
     .paths = .{ "build.zig", "build.zig.zon", "src", "vectors", "README.md" },
-    .dependencies = .{},
+    .dependencies = .{
+        .zig_noise = .{ .path = "../zig_noise" },
+        .http_sentinel = .{ .path = "../http_sentinel" },
+    },
 }
