@@ -41,4 +41,29 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(exe);
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
     b.step("run", "Run " ++ tool).dependOn(&run.step);
+
+    const step = b.step("test", "Run the module's tests and compare the program with GNU diff");
+    const tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/diff.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = libc,
+        }),
+        // The own linker of Zig 0.17 cannot take glibc's start files; see CLAUDE.md.
+        .use_llvm = if (target.result.os.tag == .linux) true else null,
+        .use_lld = if (target.result.os.tag == .linux) true else null,
+    });
+    step.dependOn(&b.addRunArtifact(tests).step);
+    // A few seconds each; run the scripts by hand for longer. Without GNU diff they
+    // say so and pass.
+    for ([_][]const []const u8{ &.{}, &.{"--trees"} }) |more| {
+        const c = b.addSystemCommand(&.{ "python3", "-I" });
+        c.addFileArg(b.path("test/compare_gnu.py"));
+        c.addArtifactArg(exe);
+        c.addArgs(&.{ "--seconds", "4", "--seed", "1" });
+        c.addArgs(more);
+        c.has_side_effects = true;
+        step.dependOn(&c.step);
+    }
 }

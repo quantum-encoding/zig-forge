@@ -9,8 +9,8 @@
 //! slid to join their neighbours. The choices are the same as GNU's, so the output
 //! is too, until `Options.work` runs out on hostile input.
 //!
-//! Time is O((N+M)D) at worst and bounded by about `work` steps on top of linear time;
-//! memory is O(N+M).
+//! Time is O((N+M)D) for D changed lines, and `work` bounds what D can cost; memory is
+//! O(N+M).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -76,9 +76,11 @@ pub const Options = struct {
     /// Keeps chosen input from filling one chain of the line table. Never affects
     /// the result.
     seed: u64 = 0,
-    /// Steps the search may take before it settles for quick, coarser answers.
-    /// Ignored with `minimal`.
-    work: u64 = 1 << 32,
+    /// Steps the search may take before it looks a quarter as far for each middle
+    /// point, and again each time as many are used up. Up to the first time the result
+    /// is the one GNU diff gives; the total grows only slowly with the size of the
+    /// input, however it was chosen. Ignored with `minimal`.
+    work: u64 = 1 << 29,
 };
 
 pub const Error = error{ OutOfMemory, TooManyLines };
@@ -201,7 +203,7 @@ pub fn compare(gpa: Allocator, a: Text, b: Text, o: Options) Error![]Change {
         .zero = side[1].kept.len + 1,
         .limit = costLimit(diagonals),
         .speed_large = o.speed_large,
-        .work = if (o.minimal) std.math.maxInt(u64) else o.work,
+        .work = if (o.minimal) std.math.maxInt(u64) else @max(o.work, 1),
         .minimal = o.minimal,
     };
     try search.run(arena);
@@ -599,13 +601,15 @@ const Search = struct {
     limit: usize,
     speed_large: bool,
     minimal: bool,
-    /// Steps left before `limit` drops.
+    /// Steps after which `limit` drops, how many were taken, and whether it has.
     work: u64,
+    taken: u64 = 0,
+    tired: bool = false,
 
     /// Equal lines in a row that make a stretch worth keeping.
     const long = 20;
-    /// The limit once the work allowed is used up.
-    const tired = 64;
+    /// The limit does not drop below this.
+    const least = 16;
 
     const Box = struct { x0: i32, x1: i32, y0: i32, y1: i32, minimal: bool };
     const Middle = struct { x: i32, y: i32, low_minimal: bool, high_minimal: bool };
@@ -643,6 +647,13 @@ const Search = struct {
 
     /// A point that a shortest path through the box crosses, or a good guess at one.
     fn middle(s: *Search, b: Box) Middle {
+        // The one hot loop. Its indices do not depend on what the lines say, only on the
+        // box: x stays in x0..x1 and x - d in y0..y1 where a line is looked at, and
+        // diagonals stay one step around the box at most. These hold the arrays to it.
+        std.debug.assert(b.x0 >= 0 and b.x0 <= b.x1 and b.x1 <= s.x.len);
+        std.debug.assert(b.y0 >= 0 and b.y0 <= b.y1 and b.y1 <= s.y.len);
+        std.debug.assert(s.zero > s.y.len and s.forward.len == s.zero + s.x.len + 2 and s.backward.len == s.forward.len);
+        @setRuntimeSafety(false);
         const fd = s.forward.ptr + s.zero;
         const bd = s.backward.ptr + s.zero;
         const at = struct {
@@ -711,13 +722,18 @@ const Search = struct {
             }
 
             steps += @intCast(@max(f_max - f_min, 0) + @max(b_max - b_min, 0) + 2);
-            s.work -|= steps;
-            if (b.minimal and s.work > 0) continue;
+            s.taken += steps;
+            if (s.taken >= s.work) {
+                s.taken = 0;
+                s.tired = true;
+                s.limit = @max(s.limit / 4, least);
+            }
+            if (b.minimal and !s.tired) continue;
             if (s.speed_large and cost > 200 and long_run) {
                 if (s.goodStretch(b, fd, f_min, f_max, f_mid, cost, .forward)) |m| return m;
                 if (s.goodStretch(b, bd, b_min, b_max, b_mid, cost, .backward)) |m| return m;
             }
-            if (cost < s.limit and (s.work > 0 or cost < tired)) continue;
+            if (cost < s.limit) continue;
 
             // Too expensive: take the point that got furthest from its end.
             var f_best: i64 = -1;
@@ -846,4 +862,5 @@ fn slide(s: *Side, other: *const Side) void {
 
 test {
     _ = render;
+    _ = @import("tests.zig");
 }

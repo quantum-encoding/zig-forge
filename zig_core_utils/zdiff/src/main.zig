@@ -37,6 +37,8 @@ const help =
     \\      --no-dereference          compare symbolic links, not what they point to
     \\  -N, --new-file                treat absent files as empty
     \\  -P, --unidirectional-new-file  treat absent first files as empty
+    \\      --ignore-file-name-case   ignore case when comparing file names
+    \\      --no-ignore-file-name-case  consider case when comparing file names
     \\  -x, --exclude=PAT             exclude files that match PAT
     \\  -X, --exclude-from=FILE       exclude files that match any pattern in FILE
     \\  -S, --starting-file=FILE      start with FILE when comparing directories
@@ -69,7 +71,7 @@ pub fn main(i: core.Init) u8 {
 
 const trouble = 2;
 
-const O = enum { normal, brief, same, context, context_n, unified, unified_n, c_function, section, label, color, palette, expand, initial_tab, tabsize, bare_empty, recursive, no_deref, new_file, new_second, exclude, exclude_from, starting, case, tabs, trailing, amount, all_space, blank_lines, matching, strip_cr, text, minimal, horizon, speed, digit, old, tty, help, version };
+const O = enum { normal, brief, same, context, context_n, unified, unified_n, c_function, section, label, color, palette, expand, initial_tab, tabsize, bare_empty, recursive, no_deref, new_file, new_second, exclude, exclude_from, starting, name_case, no_name_case, case, tabs, trailing, amount, all_space, blank_lines, matching, strip_cr, text, minimal, horizon, speed, digit, old, tty, help, version };
 const P = core.opts.Parser(O);
 const options = [_]P.Opt{
     .{ .id = .normal, .l = "normal" },
@@ -97,6 +99,8 @@ const options = [_]P.Opt{
     .{ .id = .exclude, .s = 'x', .l = "exclude", .arg = .required },
     .{ .id = .exclude_from, .s = 'X', .l = "exclude-from", .arg = .required },
     .{ .id = .starting, .s = 'S', .l = "starting-file", .arg = .required },
+    .{ .id = .name_case, .l = "ignore-file-name-case" },
+    .{ .id = .no_name_case, .l = "no-ignore-file-name-case" },
     .{ .id = .case, .s = 'i', .l = "ignore-case" },
     .{ .id = .tabs, .s = 'E', .l = "ignore-tab-expansion" },
     .{ .id = .trailing, .s = 'Z', .l = "ignore-trailing-space" },
@@ -139,6 +143,7 @@ var follow: sys.Follow = .follow;
 var new_file = false;
 var new_second = false;
 var excluded: std.ArrayListUnmanaged([]const u8) = .empty;
+var fold_names = false;
 var starting: ?[]const u8 = null;
 var labels: [2]?[]const u8 = .{ null, null };
 /// The options as typed, for the line above each file's changes.
@@ -192,7 +197,7 @@ const Patterns = struct {
 
     fn add(p: *Patterns, s: []const u8) void {
         // Checked one by one, so that the message names the wrong one.
-        _ = compile(&.{s}) catch |e| core.die(trouble, "{f}: {s}", .{ core.q(s), core.regex.message(e) });
+        _ = compile(&.{s}) catch |e| core.die(trouble, "'{s}': {s}", .{ s, core.regex.message(e) });
         p.list.append(core.arena, s) catch core.oom();
     }
 
@@ -282,6 +287,8 @@ fn run(args: []const []const u8) u8 {
             .exclude => excluded.append(core.arena, o.value.?) catch core.oom(),
             .exclude_from => excludeFrom(o.value.?),
             .starting => starting = o.value.?,
+            .name_case => fold_names = true,
+            .no_name_case => fold_names = false,
             .case => compare_options.ignore_case = true,
             .tabs => space.tabs = true,
             .trailing => space.trailing = true,
@@ -433,11 +440,10 @@ fn lastPart(path: []const u8) []const u8 {
 fn compareTop(a: []const u8, b: []const u8) u8 {
     var f: [2]File = undefined;
     var absent: [2]?anyerror = .{ null, null };
-    for (&f, &absent, [2][]const u8{ a, b }, 0..) |*x, *err, name, i| {
+    for (&f, &absent, [2][]const u8{ a, b }) |*x, *err, name| {
         x.* = topFile(name) catch |e| {
             err.* = e;
             x.* = .{ .dir = sys.cwd, .name = name, .shown = name, .st = null };
-            if (e == error.ENOENT and (new_file or (new_second and i == 0))) continue;
             continue;
         };
     }
@@ -458,14 +464,36 @@ fn compareTop(a: []const u8, b: []const u8) u8 {
             core.warn("cannot compare {f} to a directory", .{core.q("-")});
             return trouble;
         }
-        const path = core.join(f[i].shown, lastPart(o.shown));
-        f[i] = topFile(path) catch |e| {
-            core.fail(e, "{f}", .{core.qf(path)});
-            return trouble;
-        };
+        f[i] = inside(f[i], lastPart(o.shown)) orelse return trouble;
         break;
     }
     return comparePair(f[0], f[1], null);
+}
+
+/// The file called `name` in a directory given as an operand, which can be standard
+/// input. Null if there is none, which has then been reported.
+fn inside(d: File, name: []const u8) ?File {
+    var leaf = name;
+    var from: sys.fd_t = 0;
+    if (d.name) |dir| if (sys.openAt(sys.cwd, dir, .{ .directory = true })) |fd| {
+        from = fd;
+    } else |e| {
+        core.fail(e, "{f}", .{core.qf(d.shown)});
+        return null;
+    };
+    if (fold_names) if (sys.statAt(from, name, .nofollow)) |_| {} else |_| {
+        const all = entries(core.arena, from, false) catch &.{};
+        for (all) |n| if (orderNames(n, name) == .eq) {
+            leaf = n;
+            break;
+        };
+    };
+    const shown = core.join(d.shown, leaf);
+    const st = sys.statAt(from, leaf, follow) catch |e| {
+        core.fail(e, "{f}", .{core.qf(shown)});
+        return null;
+    };
+    return .{ .dir = from, .name = leaf, .shown = shown, .st = st };
 }
 
 fn comparePair(a: File, b: File, up: ?*const Level) u8 {
@@ -604,18 +632,49 @@ fn skipped(name: []const u8) bool {
     return false;
 }
 
+fn orderNames(a: []const u8, b: []const u8) std.math.Order {
+    if (!fold_names) return sys.collate(a, b);
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < a.len and j < b.len) {
+        const x = diff.decode(a, i, core.utf8);
+        const y = diff.decode(b, j, core.utf8);
+        // A byte that is no character comes after all that are.
+        const p = if (x.bad) @as(u32, x.c) + 0x110000 else fold.lower(x.c);
+        const q = if (y.bad) @as(u32, y.c) + 0x110000 else fold.lower(y.c);
+        if (p != q) return std.math.order(p, q);
+        i += x.len;
+        j += y.len;
+    }
+    return std.math.order(a.len - i, b.len - j);
+}
+
+/// Several names can be equal but for case. Of those, let the ones that are really the
+/// same be compared with each other.
+fn preferSame(names: [][]const u8, at: usize, wanted: []const u8) bool {
+    for (names[at..]) |*n| {
+        if (orderNames(n.*, wanted) != .eq) return false;
+        if (std.mem.eql(u8, n.*, wanted)) {
+            std.mem.swap([]const u8, n, &names[at]);
+            return true;
+        }
+    }
+    return false;
+}
+
 /// The names in a directory in order, without the excluded ones.
-fn entries(a: std.mem.Allocator, fd: sys.fd_t, top: bool) sys.Error![]const []const u8 {
+fn entries(a: std.mem.Allocator, fd: sys.fd_t, top: bool) sys.Error![][]const u8 {
     var d: sys.Dir = .{ .fd = fd };
     var names: std.ArrayListUnmanaged([]const u8) = .empty;
     while (try d.nextChild()) |e| {
         if (skipped(e.name)) continue;
-        if (top) if (starting) |s| if (sys.collate(e.name, s) == .lt) continue;
+        if (top) if (starting) |s| if (orderNames(e.name, s) == .lt) continue;
         names.append(a, a.dupe(u8, e.name) catch core.oom()) catch core.oom();
     }
     std.mem.sortUnstable([]const u8, names.items, {}, struct {
         fn less(_: void, x: []const u8, y: []const u8) bool {
-            return sys.collate(x, y) == .lt;
+            const o = orderNames(x, y);
+            return if (o == .eq) std.mem.lessThan(u8, x, y) else o == .lt;
         }
     }.less);
     return names.items;
@@ -646,7 +705,7 @@ fn compareDirs(a: File, b: File, up: ?*const Level) u8 {
 
     var fds: [2]?sys.fd_t = .{ null, null };
     defer for (fds) |fd| if (fd) |x| sys.close(x);
-    var names: [2][]const []const u8 = .{ &.{}, &.{} };
+    var names: [2][][]const u8 = .{ &.{}, &.{} };
     var status: u8 = 0;
     for (level.dirs, &fds, &names) |f, *fd, *n| {
         if (f.st == null) continue;
@@ -666,33 +725,36 @@ fn compareDirs(a: File, b: File, up: ?*const Level) u8 {
     var i: usize = 0;
     var j: usize = 0;
     while ((i < names[0].len or j < names[1].len) and !core.out.failed()) {
-        const order: std.math.Order = if (i == names[0].len) .gt else if (j == names[1].len) .lt else sys.collate(names[0][i], names[1][j]);
+        const order: std.math.Order = if (i == names[0].len) .gt else if (j == names[1].len) .lt else orderNames(names[0][i], names[1][j]);
+        if (order == .eq and !std.mem.eql(u8, names[0][i], names[1][j]) and !preferSame(names[1], j, names[0][i]))
+            _ = preferSame(names[0], i, names[1][j]);
         const here = [2]bool{ order != .gt, order != .lt };
         const name = if (here[0]) names[0][i] else names[1][j];
         if (here[0]) i += 1;
         if (here[1]) j += 1;
-        status = @max(status, compareEntry(&level, fds, here, name));
+        const other = if (order == .eq) names[1][j - 1] else name;
+        status = @max(status, compareEntry(&level, fds, here, .{ name, other }));
     }
     return status;
 }
 
-fn compareEntry(level: *const Level, fds: [2]?sys.fd_t, here: [2]bool, name: []const u8) u8 {
+fn compareEntry(level: *const Level, fds: [2]?sys.fd_t, here: [2]bool, name: [2][]const u8) u8 {
     if (!(here[0] and here[1]) and !new_file and !(new_second and here[1])) {
-        only(level, if (here[0]) 0 else 1, name);
+        only(level, if (here[0]) 0 else 1, name[0]);
         return 1;
     }
     var arena_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena_state.deinit();
     var f: [2]File = undefined;
-    for (&f, level.dirs, fds, here) |*x, dir, fd, is_here| {
+    for (&f, level.dirs, fds, here, name) |*x, dir, fd, is_here, n| {
         const sep: []const u8 = if (std.mem.endsWith(u8, dir.shown, "/")) "" else "/";
         x.* = .{
             .dir = fd orelse sys.cwd,
-            .name = name,
-            .shown = std.mem.concat(arena_state.allocator(), u8, &.{ dir.shown, sep, name }) catch core.oom(),
+            .name = n,
+            .shown = std.mem.concat(arena_state.allocator(), u8, &.{ dir.shown, sep, n }) catch core.oom(),
             .st = null,
         };
-        if (is_here) x.st = sys.statAt(x.dir, name, follow) catch |e| {
+        if (is_here) x.st = sys.statAt(x.dir, n, follow) catch |e| {
             core.fail(e, "{f}", .{core.qf(x.shown)});
             return trouble;
         };

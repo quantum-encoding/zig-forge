@@ -94,17 +94,20 @@ def case(r, d, trees):
     env = {"LC_ALL": loc, "TZ": r.choice(["UTC0", "Europe/Paris", "XYZ-5:30"]), "TERM": "xterm", "PATH": "/usr/bin"}
     args = list(r.choice(STYLES))
     if trees:
-        # lib/core quotes a path with both ' and an inner # or ~ in another way than GNU.
-        without = set(r.choice(["'", "#~"]))
-        names = [n for n in NAMES if not set(n) & without]
-        tree(r, os.path.join(d, "x"), names)
-        tree(r, os.path.join(d, "y"), names)
-        for f in ("-r", "-r", "-N", "-P", "-q", "-s", "--no-dereference", "-xa", "-x*:*", "-Sb", "-i"):
+        for f in ("-r", "-r", "-N", "-P", "-q", "-s", "--no-dereference", "-xa", "-x*:*", "-Sb", "-i", "--ignore-file-name-case"):
             if r.random() < .3:
                 args.append(f)
         # GNU cannot read a link that is absent and says so; zdiff says "Only in".
         if "--no-dereference" in args:
             args = [a for a in args if a not in ("-N", "-P")]
+        # lib/core quotes a path with both ' and an inner # or ~ in another way than GNU.
+        without = set(r.choice(["'", "#~"]))
+        # GNU leaves names that differ only in case in the order of the directory.
+        if "--ignore-file-name-case" in args:
+            without.add("b")
+        names = [n for n in NAMES if not set(n) & without]
+        tree(r, os.path.join(d, "x"), names)
+        tree(r, os.path.join(d, "y"), names)
     else:
         for name, s in zip("xy", texts(r)):
             with open(os.path.join(d, name), "wb") as f:
@@ -116,6 +119,9 @@ def case(r, d, trees):
         # (3.12; not in the C locale), and [[:alpha:]] of lib/core is only close to glibc's.
         if loc != "C":
             args = [a for a in args if a not in ("-Z", "-p")]
+        # Together they make GNU tell <tab>b from <space><tab>b, which -E alone does not.
+        if "-Z" in args:
+            args = [a for a in args if a != "-E"]
         if r.random() < .1:
             args += ["--label", "one", "--label=t w\"o"][: r.choice([2, 3])]
     r.shuffle(args) if not any(a.startswith("--label") for a in args) else None
@@ -158,8 +164,9 @@ def main():
     p.add_argument("--seed", type=int, default=random.randrange(10 ** 6))
     p.add_argument("--trees", action="store_true")
     o = p.parse_args()
-    if b"GNU diffutils" not in subprocess.run([o.gnu, "--version"], stdout=subprocess.PIPE).stdout:
-        sys.exit("not GNU diff: %s" % o.gnu)
+    if not o.gnu or b"GNU diffutils" not in subprocess.run([o.gnu, "--version"], stdout=subprocess.PIPE).stdout:
+        print("skipped: there is no GNU diff here")
+        return
     keep = tempfile.mkdtemp(prefix="zdiff-")
     jobs = [(o.seed * 1000 + j, o.seconds, os.path.abspath(o.zdiff), o.gnu, o.trees, keep) for j in range(o.jobs)]
     with ProcessPoolExecutor(o.jobs) as x:
