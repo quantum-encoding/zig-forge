@@ -25,4 +25,7 @@ test {
     _ = @import("func.zig");
     _ = @import("memory.zig");
     _ = @import("sql_test.zig");
+    _ = @import("golden_test.zig");
+    _ = @import("crash_test.zig");
+    _ = @import("hostile_test.zig");
 }

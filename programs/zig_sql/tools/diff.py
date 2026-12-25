@@ -133,7 +133,9 @@ class Gen:
         cs = self.names(t)
         if self.chance(.2): cs = cs[1:]
         verb = self.pick("INSERT", "INSERT", "INSERT OR IGNORE", "INSERT OR REPLACE", "REPLACE", "INSERT OR FAIL")
-        rows = ", ".join("(%s)" % ", ".join(self.lit() for _ in cs) for _ in range(self.r.randint(1, 5)))
+        # Near the largest rowid, SQLite picks new ones at random: nothing to compare.
+        first = lambda c: self.lit().replace("9223372036854775806", "77") if c == "a" else self.lit()
+        rows = ", ".join("(%s)" % ", ".join(first(c) for c in cs) for _ in range(self.r.randint(1, 5)))
         if self.chance(.1) and verb == "INSERT":
             c = cs[0]
             return "INSERT INTO %s(%s) VALUES %s ON CONFLICT DO NOTHING" % (t, ", ".join(cs), rows)
@@ -274,7 +276,7 @@ def main():
                 same += 1
                 continue
             diffs += 1
-            print("--- seed %d statement %d\n%s;\nsqlite3: %s\nzig-sql: %s" % (seed, i, q, only(x, y), only(y, x)))
+            print("--- seed %d statement %d\n%s;\nsqlite3: %s\nzig-sql: %s" % (seed, i, q, only(x, y), only(y, x)), flush=True)
             if diffs >= a.stop or i >= len(ours): break
         if diffs >= a.stop: break
     print("seeds %d..%d: %d statements the same (%d of them errors in both), %d different" % (a.seed, seed, same, errors, diffs))
@@ -284,4 +286,4 @@ def main():
     return 1 if diffs else 0
 
 
-sys.exit(main())
+if __name__ == "__main__": sys.exit(main())

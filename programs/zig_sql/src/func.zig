@@ -250,7 +250,8 @@ pub fn call(h: *const Host, id: Id, args: []const Value, coll: value.Collation) 
             for (args) |v| {
                 if (v == .null) return .null;
                 const o = value.order(v, best, coll);
-                if (o == if (id == .min) std.math.Order.lt else std.math.Order.gt) best = v;
+                // Of equal values, min() takes the last and max() the first, as in SQLite.
+                if (if (id == .min) o != .gt else o == .gt) best = v;
             }
             return best;
         },
@@ -305,7 +306,10 @@ pub fn escapeChar(h: *const Host, v: Value) Error!?u21 {
 
 pub fn matches(h: *const Host, glob: bool, pattern: []const u8, s: []const u8, escape: ?u21) Error!bool {
     if (pattern.len > h.limits.pattern_length) return h.diag.fail(error.TooBig, "LIKE or GLOB pattern too complex", .{});
-    return if (glob) globMatch(pattern, s) else likeMatch(pattern, s, escape);
+    // Both end at a NUL byte, as they do in SQLite.
+    const p = pattern[0 .. std.mem.findScalar(u8, pattern, 0) orelse pattern.len];
+    const t = s[0 .. std.mem.findScalar(u8, s, 0) orelse s.len];
+    return if (glob) globMatch(p, t) else likeMatch(p, t, escape);
 }
 
 fn substr(h: *const Host, args: []const Value) Error!Value {

@@ -200,7 +200,14 @@ pub const Writer = struct {
         if (t.autoincrement) if (try w.tx.getInt(&store.objectSetting('a', t.id))) |s| {
             max = @max(max orelse 0, @as(i64, @bitCast(s)));
         };
-        if (max == std.math.maxInt(i64)) return w.diag.fail(error.NoSpace, "no rowid left in table {s}", .{t.name});
+        if (max == std.math.maxInt(i64)) {
+            // The end is taken: SQLite looks for a free one at random, and so do we.
+            if (!t.autoincrement) for (0..100) |_| {
+                const id = w.env.random.intRangeAtMost(i64, 1, std.math.maxInt(i64) / 2);
+                if (!try w.rowExists(t, id)) return id;
+            };
+            return w.diag.fail(error.NoSpace, "no rowid left in table {s}", .{t.name});
+        }
         return if (max) |m| m + 1 else 1;
     }
 

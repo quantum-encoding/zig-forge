@@ -602,6 +602,7 @@ pub const Statement = struct {
                 c.dropSchemaIf(w.schema_changed);
                 // Without a clean undo only giving up the whole transaction is safe.
                 undone catch {
+                    w.cursor.close();
                     st.reset();
                     c.endTransaction();
                 };
@@ -613,6 +614,7 @@ pub const Statement = struct {
             defer c.diag = keep;
             c.dropSchemaIf(w.schema_changed);
             if (own) c.suspects.clear() else tx.rollbackTo(mark) catch {
+                w.cursor.close();
                 st.reset();
                 c.endTransaction();
             };

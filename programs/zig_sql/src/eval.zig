@@ -242,9 +242,10 @@ fn binary(env: *Env, op: ast.BinaryOp, l: Value, r: Value, tmp: Allocator) Error
             const y = r.toNumeric();
             if (x == .int and y == .int) if (intMath(op, x.int, y.int)) |v| return v;
             if (op == .rem) {
-                const d = y.asInt();
+                // From the operands themselves: '1e3x' is 1 here, though it adds as 1000.0.
+                const d = r.asInt();
                 if (d == 0) return .null;
-                return .{ .real = @floatFromInt(if (d == -1) 0 else @rem(x.asInt(), d)) };
+                return .{ .real = @floatFromInt(if (d == -1) 0 else @rem(l.asInt(), d)) };
             }
             const p = x.asReal();
             const q = y.asReal();

@@ -382,7 +382,8 @@ fn sorted(sel: *plan.Select, order: Order, has_limit: bool) bool {
     const lead = sel.result[order[0].col].localCol() orelse return false;
     if (lead.src != l.src) return false;
     if (lead.col == src.ncols and (l.access == .scan or l.access == .rowid_range)) {
-        // Rowids are unique: nothing after the first key matters.
+        // Rowids are unique: keys after the first matter only if they read another table.
+        if (!onlyFrom(sel, l.src, order)) return false;
         switch (l.access) {
             .scan => |*s| s.reverse = desc,
             .rowid_range => |*r| r.reverse = desc,
@@ -405,6 +406,13 @@ fn sorted(sel: *plan.Select, order: Order, has_limit: bool) bool {
     return false;
 }
 
+/// One row of `src` may meet many of the other tables, which these keys then cannot order.
+fn onlyFrom(sel: *const plan.Select, src: u16, order: Order) bool {
+    if (sel.loops.len == 1) return true;
+    for (order) |k| if (sel.result[k.col].refs != @as(u64, 1) << @intCast(src)) return false;
+    return true;
+}
+
 fn covers(sel: *const plan.Select, src: u16, rowid: u16, ix: *const schema.Index, fixed: usize, order: Order) bool {
     if (ix.long_keys) return false;
     var at = fixed;
@@ -413,7 +421,7 @@ fn covers(sel: *const plan.Select, src: u16, rowid: u16, ix: *const schema.Index
         if (c.src != src) return false;
         for (ix.cols[0..fixed]) |f| if (f.col == c.col and f.coll == k.coll) continue :keys;
         if (k.desc != order[0].desc or k.nulls_first == k.desc) return false;
-        if (at == ix.cols.len) return c.col == rowid;
+        if (at == ix.cols.len) return c.col == rowid and onlyFrom(sel, src, order);
         if (ix.cols[at].col != c.col or ix.cols[at].coll != k.coll) return false;
         at += 1;
     }
