@@ -2128,7 +2128,9 @@ test "zterm_create_in starts the shell in the directory asked for, and refuses a
     try std.testing.expect(zterm_create_in(6, 40, "/bin/sh", "relative/dir", null) == null);
     const h = zterm_create_in(6, 60, "/bin/sh", "/usr/share", null) orelse return error.CreateFailed;
     defer zterm_destroy(h);
-    const ask = "pwd\n";
+    // The answer may come on the prompt's own line, when this is typed before the prompt
+    // is there. What is typed is on the screen too, but without the folder's name.
+    const ask = "echo \"in:$(pwd -P):\"\n";
     _ = zterm_send(h, ask, ask.len);
     var buf: [32 * 1024]u8 = undefined;
     var seen = false;
@@ -2136,7 +2138,7 @@ test "zterm_create_in starts the shell in the directory asked for, and refuses a
     while (!seen and tries < 200) : (tries += 1) {
         _ = zterm_pump(h, 25);
         const n = zterm_view_frame(h, true, &buf, buf.len);
-        if (n > 0 and std.mem.indexOf(u8, buf[0..@intCast(n)], "\"text\":\"/usr/share\"") != null) seen = true;
+        if (n > 0 and std.mem.indexOf(u8, buf[0..@intCast(n)], "in:/usr/share:") != null) seen = true;
     }
     try std.testing.expect(seen);
 }
