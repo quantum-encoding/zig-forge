@@ -71,7 +71,9 @@ pub fn build(b: *std.Build) void {
     ke_mod.addImport("zig_tls", tlsModule(b, target, Optimize.ReleaseSafe));
     ke_mod.addAnonymousImport("test_keys", .{ .root_source_file = b.path("../zig_tls/src/test_keys.zig") });
     ke_mod.addAnonymousImport("test_chains", .{ .root_source_file = b.path("../zig_tls/src/test_chains.zig") });
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "ke", .root_module = ke_mod, .use_llvm = true, .use_lld = target.result.os.tag == .linux })).step);
+    const ke_step = b.step("ke", "Only the key establishment tests (tools/mutate.py)");
+    ke_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "ke", .root_module = ke_mod, .use_llvm = true, .use_lld = target.result.os.tag == .linux })).step);
+    test_step.dependOn(ke_step);
 
     const fs_step = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {

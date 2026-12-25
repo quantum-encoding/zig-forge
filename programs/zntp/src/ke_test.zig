@@ -41,15 +41,14 @@ const Loopback = struct {
         if (l.request.items.len >= nts.request.len and !l.answered) {
             l.answered = true;
             // In two records, so the client has to put them together.
-            const half = l.answer.len / 2;
-            _ = try l.server.write(l.answer[0..half]);
-            _ = try l.server.write(l.answer[half..]);
+            var left = l.answer;
+            while (left.len != 0) left = left[try l.server.write(left[0..@min(left.len, @max(l.answer.len / 2, 1), 16000)])..];
             if (l.hang_up) l.server.close();
         }
     }
 };
 
-fn run(answer: []const u8, options: struct { alpn: []const u8 = nts.alpn, host: []const u8 = "good.test", root: []const u8 = chains.root, hang_up: bool = false }) !void {
+fn run(answer: []const u8, options: struct { alpn: []const u8 = nts.alpn, host: []const u8 = "good.test", root: []const u8 = chains.root, hang_up: bool = false, now: i64 = now }) !void {
     const gpa = testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -72,7 +71,7 @@ fn run(answer: []const u8, options: struct { alpn: []const u8 = nts.alpn, host: 
     var loop: Loopback = .{ .server = &server, .answer = answer, .hang_up = options.hang_up };
     defer loop.request.deinit(gpa);
 
-    var e = try ke.establish(gpa, &loop, .{ .host = options.host, .roots = &roots, .now = now });
+    var e = try ke.establish(gpa, &loop, .{ .host = options.host, .roots = &roots, .now = options.now });
     defer e.wipe();
     try testing.expectEqualSlices(u8, &nts.request, loop.request.items);
     // The server's end of the exporter must give the same two keys, in these roles.
@@ -97,6 +96,7 @@ test "keys, cookies, server and port from a whole exchange" {
 test "no keys from a server that is not the right one, or does not speak NTS" {
     try testing.expectError(error.CertificateNameMismatch, run(good_answer, .{ .host = "other.test" }));
     try testing.expectError(error.UnknownCa, run(good_answer, .{ .root = chains.other_root }));
+    try testing.expectError(error.CertificateExpired, run(good_answer, .{ .now = 32_000_000_000 }));
     // The server's own no_application_protocol alert.
     try testing.expectError(error.PeerAlert, run(good_answer, .{ .alpn = "h2" }));
 }
@@ -105,4 +105,11 @@ test "answers that end early or say no" {
     try testing.expectError(error.Incomplete, run(good_answer[0 .. good_answer.len - 4], .{ .hang_up = true }));
     try testing.expectError(error.Truncated, run(good_answer[0 .. good_answer.len - 4], .{}));
     try testing.expectError(error.ServerError, run("\x80\x02\x00\x02\x00\x01\x80\x00\x00\x00", .{}));
+}
+
+test "an answer without end is given up" {
+    // Records a client does not know and may ignore, for longer than any answer may be.
+    var endless: [17][4096]u8 = @splat(@splat(0));
+    for (&endless) |*record| record[0..4].* = "\x00\x63\x0f\xfc".*;
+    try testing.expectError(error.ResponseTooLong, run(std.mem.sliceAsBytes(&endless), .{}));
 }

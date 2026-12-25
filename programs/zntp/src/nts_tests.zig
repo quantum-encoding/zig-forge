@@ -307,3 +307,59 @@ test "random and mutated NTS input never crashes" {
         try testing.expect(s.count <= nts.max_cookies);
     }
 }
+
+test "fuzz: key establishment answers" {
+    try testing.fuzz({}, struct {
+        fn one(_: void, smith: *testing.Smith) !void {
+            var buf: [512]u8 = undefined;
+            const n = smith.slice(&buf);
+            try answer(buf[0..n]);
+            // The same bytes as changes to chronyd's answer, which get past the first records.
+            var l: Line = .{};
+            try l.read("ke", 0);
+            var good: [2048]u8 = undefined;
+            const len = l.words[1].len;
+            @memcpy(good[0..len], l.words[1]);
+            var i: usize = 0;
+            while (i + 2 < n) : (i += 3) good[std.mem.readInt(u16, buf[i..][0..2], .little) % len] ^= buf[i + 2];
+            try answer(good[0..len]);
+        }
+        fn answer(bytes: []const u8) !void {
+            const r = nts.parseResponse(bytes) catch return;
+            if (r.server) |h| try testing.expect(h.len != 0 and h.len <= 253);
+            if (r.port) |p| try testing.expect(p != 0);
+            const s: nts.Session = .init(@splat(1), @splat(2), &r);
+            try testing.expect(s.count != 0 and s.count <= nts.max_cookies);
+        }
+    }.one, .{});
+}
+
+test "fuzz: protected answers" {
+    try testing.fuzz({}, struct {
+        fn one(_: void, smith: *testing.Smith) !void {
+            var buf: [512]u8 = undefined;
+            const n = smith.slice(&buf);
+            var l: Line = .{};
+            var s = try recorded(&l, 0);
+            const before = s.count;
+            var d: [2048]u8 = undefined;
+            const len = l.words[2].len;
+            @memcpy(d[0..len], l.words[2]);
+            var i: usize = 0;
+            while (i + 2 < n) : (i += 3) d[std.mem.readInt(u16, buf[i..][0..2], .little) % len] ^= buf[i + 2];
+            // Nobody without the key makes an answer that counts.
+            if (s.verify(d[0..len]) == .authentic) try testing.expectEqualSlices(u8, l.words[2], d[0..len]) else try testing.expectEqual(before, s.count);
+            // A server that has the key and seals anything at all.
+            s = try recorded(&l, 0);
+            const inner = buf[0 .. n & ~@as(usize, 3)];
+            d[48..84].* = "\x01\x04\x00\x24".* ++ s.unique_id;
+            std.mem.writeInt(u16, d[84..86], 0x0404, .big);
+            std.mem.writeInt(u16, d[86..88], @intCast(40 + inner.len), .big);
+            std.mem.writeInt(u16, d[88..90], 16, .big);
+            std.mem.writeInt(u16, d[90..92], @intCast(16 + inner.len), .big);
+            Siv.encrypt(d[124..][0..inner.len], d[108..124], inner, d[0..84], d[92..108], s.s2c);
+            try testing.expectEqual(nts.Verdict.authentic, s.verify(d[0 .. 124 + inner.len]));
+            try testing.expect(s.count <= nts.max_cookies);
+        }
+    }.one, .{});
+}

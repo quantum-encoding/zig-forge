@@ -84,17 +84,19 @@ server nts.example.net nts ntsport 4460
 
 ## Tests
 
-`zig build test` (56 tests, all passing on 25 December 2026) runs the vectors, key establishment against `zig_tls`'s server in the same process, the simulated networks (lying, silent, lossy and rate-limiting
+`zig build test` (59 tests, all passing on 25 December 2026) runs the vectors, key establishment against `zig_tls`'s server in the same process, the simulated networks (lying, silent, lossy and rate-limiting
 servers, wrong and drifting clocks, the 2036 wrap), hostile input and the freestanding compile.
-`zig build test --fuzz` fuzzes the answer path. Sources of the expected values are in
+`zig build suite --fuzz` fuzzes three paths: plain answers, key establishment answers and protected answers. Sources of the expected values are in
 `ANCHORS.md`, the mutation tests in `MUTATIONS.md`.
 
-Last fuzz run: 100,000 inputs, no crash, before the rough correction was added (it reads no input).
+Last fuzz run, 25 December 2026: 302,350 inputs over the three (`--fuzz=100K`), no crash.
 
-`tools/chrony_nts_query.py` runs `zntp query` against a live chronyd 4.9 with NTS on loopback: 6 of
-6 on 25 December 2026. chronyd's own copy of the session keys, opened from a cookie with the key
+`tools/chrony_nts_query.py` runs `zntp query` against a live chronyd 4.9 with NTS on loopback: 10 of
+10 on 25 December 2026. chronyd's own copy of the session keys, opened from a cookie with the key
 it dumps, equals what zntp exported; the time is authenticated; an untrusted certificate, a wrong
-name or no key establishment gives no time; and new keys follow when the server loses the old ones.
+name or no key establishment gives no time; an answer changed on
+its way counts for nothing; new keys follow when the server loses the old ones, also after an outage;
+and no request goes out in the clear.
 
 `tools/linux_vm.sh` with `tools/farm.py` runs the program as root on a real Linux kernel in a
 throwaway VM whose clock starts in 2020, against three chronyd servers and one that is an hour

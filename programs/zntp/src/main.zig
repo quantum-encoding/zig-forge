@@ -307,8 +307,9 @@ const Loop = struct {
         p.fd = fd;
         var buf: [zntp.packet.max_datagram]u8 = undefined;
         const datagram: []const u8 = if (!p.server.nts) &r.header else protected: {
+            // Without keys an attempt at new ones is due already; to renew here would put it off.
+            const s = if (p.session) |*s| s else return;
             // Out of cookies: every answer since the last eight requests was lost.
-            const s = if (p.session) |*s| s else return l.renew(r.source);
             break :protected s.protect(&r.header, os.random, &buf) catch return l.renew(r.source);
         };
         l.client.sent(r.source, os.raw());

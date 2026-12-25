@@ -1,6 +1,7 @@
 # Mutation tests
 
-Each mutation breaks one rule in a scratch copy of the source and runs `zig build suite` there.
+Each mutation breaks one rule in a scratch copy of the source and runs `zig build suite` there, or
+`zig build ke` for `src/ke.zig`.
 Reproduce with:
 
 ```sh
@@ -9,8 +10,9 @@ python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <scratch dir>
 
 Recorded 25 December 2026 with the patched forge Zig 0.17.0. The first run found five survivors
 (`wire-zero`, `poll-override`, `select-midpoint-count`, `frequency-error`, `discipline-step-later`);
-each got a test. Later survivors that got one: `nts-no-id`, `nts-size`, `rough-first`. The table is one
-run over the whole source.
+each got a test. Later survivors that got one: `nts-no-id`, `nts-size`, `rough-first`, `live-plain`.
+The last led to a defect, now `live-postponed`: polls without keys kept putting off the attempt at new
+ones. The table is one run of all 81.
 
 | mutation | file | result | tests red |
 |---|---|---|---|
@@ -62,11 +64,11 @@ run over the whole source.
 | `nts-unique-id`: the unique identifier is not compared | `src/nts.zig` | red | 1: chronyd's NTS NAK is a kiss, and only for the request it answers |
 | `nts-no-id`: an answer without a unique identifier is taken | `src/nts.zig` | red | 1: an answer sealed with the right key but without the unique identifier is refused |
 | `nts-tag`: a wrong authentication tag is ignored | `src/nts.zig` | red | 1: chronyd's answer with any byte changed is refused and changes nothing |
-| `nts-direction`: requests are protected with the server's key | `src/nts.zig` | red | 7: a source with NTS takes nothing from unverified packets; an answer sealed with the right key but without the unique identifier is refused; chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing; fields after the authenticator are not used; random and mutated NTS input never crashes; requests chronyd accepted, and its answers: cookies are made up to eight |
-| `nts-associated`: the cookie is not covered by the authenticator | `src/nts.zig` | red | 7: a source with NTS takes nothing from unverified packets; an answer sealed with the right key but without the unique identifier is refused; chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing; fields after the authenticator are not used; random and mutated NTS input never crashes; requests chronyd accepted, and its answers: cookies are made up to eight |
+| `nts-direction`: requests are protected with the server's key | `src/nts.zig` | red | 8: a source with NTS takes nothing from unverified packets; an answer sealed with the right key but without the unique identifier is refused; chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing; fields after the authenticator are not used; fuzz: protected answers; random and mutated NTS input never crashes; requests chronyd accepted, and its answers: cookies are made up to eight |
+| `nts-associated`: the cookie is not covered by the authenticator | `src/nts.zig` | red | 8: a source with NTS takes nothing from unverified packets; an answer sealed with the right key but without the unique identifier is refused; chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing; fields after the authenticator are not used; fuzz: protected answers; random and mutated NTS input never crashes; requests chronyd accepted, and its answers: cookies are made up to eight |
 | `nts-unprotected`: an answer without an authenticator is taken | `src/nts.zig` | red | 2: chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing |
 | `nts-replay`: an answer is accepted twice | `src/nts.zig` | red | 1: requests chronyd accepted, and its answers: cookies are made up to eight |
-| `nts-cookie-reuse`: a cookie is sent more than once | `src/nts.zig` | red | 8: a source with NTS takes nothing from unverified packets; an answer sealed with the right key but without the unique identifier is refused; chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing; fields after the authenticator are not used; random and mutated NTS input never crashes; requests chronyd accepted, and its answers: cookies are made up to eight; requests with the largest cookies fit a datagram; without cookies there is none |
+| `nts-cookie-reuse`: a cookie is sent more than once | `src/nts.zig` | red | 9: a source with NTS takes nothing from unverified packets; an answer sealed with the right key but without the unique identifier is refused; chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing; fields after the authenticator are not used; fuzz: protected answers; random and mutated NTS input never crashes; requests chronyd accepted, and its answers: cookies are made up to eight; requests with the largest cookies fit a datagram; without cookies there is none |
 | `nts-placeholders`: lost cookies are not asked for again | `src/nts.zig` | red | 4: chronyd's NTS NAK is a kiss, and only for the request it answers; chronyd's answer with any byte changed is refused and changes nothing; requests chronyd accepted, and its answers: cookies are made up to eight; requests with the largest cookies fit a datagram; without cookies there is none |
 | `nts-size`: a request may be larger than a datagram | `src/nts.zig` | red | 1: requests with the largest cookies fit a datagram; without cookies there is none |
 | `nts-client`: an unverified answer counts for an NTS source | `src/client.zig` | red | 1: a source with NTS takes nothing from unverified packets |
@@ -85,5 +87,36 @@ run over the whole source.
 | `rough-age`: an old rough sample is as good as a new one | `src/client.zig` | red | 1: a raw clock that loses ticks still gets the year right |
 | `rough-newest`: the rough sample is the oldest | `src/filter.zig` | red | 1: two colluding liars of four: no majority, the clock is left alone |
 | `rough-first`: a rough first step counts as the first good one | `src/discipline.zig` | red | 1: after a rough step the first good estimate still steps |
+| `tls-alpn`: the protocol is not named to the server | `src/ke.zig` | red | 1: test.no keys from a server that is not the right one, or does not speak NTS |
+| `tls-name`: the certificate may be for any name | `src/ke.zig` | red | 1: test.no keys from a server that is not the right one, or does not speak NTS |
+| `tls-time`: certificates are not judged by the time given | `src/ke.zig` | red | 1: test.no keys from a server that is not the right one, or does not speak NTS |
+| `tls-roles`: the two keys are exchanged | `src/ke.zig` | red | 1: test.keys, cookies, server and port from a whole exchange |
+| `tls-label`: keys are exported under another label | `src/ke.zig` | red | 1: test.keys, cookies, server and port from a whole exchange |
+| `tls-pieces`: an answer in pieces is not put together | `src/ke.zig` | red | 3: test.an answer without end is given up; test.answers that end early or say no; test.keys, cookies, server and port from a whole exchange |
+| `tls-endless`: an answer without end is not given up as one | `src/ke.zig` | red | 1: test.an answer without end is given up |
+| `tls-server`: the server the answer names is not used | `src/ke.zig` | red | 1: test.keys, cookies, server and port from a whole exchange |
+| `tls-port`: the port the answer names is not used | `src/ke.zig` | red | 1: test.keys, cookies, server and port from a whole exchange |
+| `tls-close`: the connection is left open | `src/ke.zig` | red | 1: test.keys, cookies, server and port from a whole exchange |
 
-71 mutations, 71 red, 0 not.
+81 mutations, 81 red.
+
+## Against chronyd
+
+Rules of the program itself, each run through `tools/chrony_nts_query.py`:
+
+```sh
+python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <scratch dir> --chronyd <path>
+```
+
+| mutation | file | result | tests red |
+|---|---|---|---|
+| `live-verify`: an answer that fails its authentication is used | `src/main.zig` | red | 1: no time from answers changed on their way |
+| `live-required`: a server marked nts needs no authentication | `src/main.zig` | red | 1: no time from answers changed on their way |
+| `live-plain`: without keys the server is asked in the clear | `src/main.zig` | red | 1: no request in the clear, also without keys |
+| `live-postponed`: every poll without keys puts off the next attempt at them | `src/main.zig` | red | 1: time again after the server was away for a while |
+| `live-fallback`: an NTS server is looked up without establishing keys | `src/main.zig` | red | 8: zntp query gets authenticated time from chronyd; no time from an untrusted certificate; no time under a name the certificate does not have; no time, and no plain NTP instead, without key establishment; the server chronyd names is asked instead; no time from answers changed on their way; time again after the server was away for a while; new keys after the server lost the old ones (NTS NAK) |
+| `live-nak`: keys the server lost are kept | `src/main.zig` | red | 1: new keys after the server lost the old ones (NTS NAK) |
+| `live-name`: the certificate is checked for another name than the configured one | `src/main.zig` | red | 1: no time under a name the certificate does not have |
+| `live-named`: the server chronyd names is not asked | `src/main.zig` | red | 2: the server chronyd names is asked instead; no time from answers changed on their way |
+
+8 mutations, 8 red.
