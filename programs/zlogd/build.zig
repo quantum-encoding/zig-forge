@@ -1,6 +1,20 @@
 const std = @import("std");
 const Optimize = std.builtin.OptimizeMode;
 
+/// Test vectors by file name (vectors/README.md).
+const vectors = [_][]const u8{
+    "times.txt",
+    "senders/logger-default.bin",
+    "senders/logger-tag-id.bin",
+    "senders/logger-3164.bin",
+    "senders/logger-5424.bin",
+    "senders/logger-5424-notime.bin",
+    "senders/logger-5424-sd.bin",
+    "senders/glibc-pid.bin",
+    "senders/glibc-newline.bin",
+    "senders/glibc-nopid.bin",
+};
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -22,15 +36,19 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = test_optimize,
     });
-    for ([_][]const u8{ "log_test", "crash_test", "std_storage_test" }) |name| {
+    for ([_][]const u8{ "log_test", "crash_test", "crash_unsynced_test", "std_storage_test", "syslog_test", "ingest_test" }) |name| {
         const m = b.createModule(.{
             .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})),
             .target = target,
             .optimize = test_optimize,
         });
         m.addImport("zlog", test_core);
+        if (std.mem.eql(u8, name, "syslog_test")) for (vectors) |v|
+            m.addAnonymousImport(std.fs.path.basename(v), .{ .root_source_file = b.path(b.fmt("vectors/{s}", .{v})) });
         const t = b.addTest(.{ .name = name, .root_module = m, .use_llvm = true, .use_lld = target.result.os.tag == .linux });
-        test_step.dependOn(&b.addRunArtifact(t).step);
+        const run = b.addRunArtifact(t);
+        test_step.dependOn(&run.step);
+        b.step(name, "Only this test file").dependOn(&run.step);
     }
 
     // An OS call, libc or std.fs use in the core fails here.

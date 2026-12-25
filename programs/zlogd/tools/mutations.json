@@ -4,202 +4,231 @@
   "what": "a frame with a wrong checksum is read",
   "file": "src/format.zig",
   "find": "if (std.mem.readInt(u32, b[52..56], .little) != crc.final()) return .invalid;",
-  "replace": "_ = crc.final();"
+  "replace": "_ = crc.final();",
+  "suite": "log_test"
  },
  {
   "id": "frame-crc-head",
   "what": "the checksum does not cover the frame head",
   "file": "src/format.zig",
   "find": "    var crc = Crc32c.init();\n    crc.update(b[0..52]);\n",
-  "replace": "    var crc = Crc32c.init();\n"
+  "replace": "    var crc = Crc32c.init();\n",
+  "suite": "log_test"
  },
  {
   "id": "frame-cross-block",
   "what": "a frame may cross a block boundary",
   "file": "src/format.zig",
   "find": "return if (frameLen(payload_len) <= left) end else end + left;",
-  "replace": "_ = left;\n    return end;"
+  "replace": "_ = .{ left, payload_len };\n    return end;",
+  "suite": "log_test"
  },
  {
   "id": "frame-length",
   "what": "the payload length is not limited",
   "file": "src/format.zig",
   "find": "    if (payload_len > max_payload) return .invalid;\n    const len = frameLen(payload_len);\n    if (len > b.len) return .invalid;\n",
-  "replace": "    const len = @min(frameLen(payload_len), b.len);\n"
+  "replace": "    const len = @min(frameLen(payload_len), b.len);\n",
+  "suite": "log_test"
  },
  {
   "id": "chain-order",
   "what": "the chain leaves out the previous value",
   "file": "src/format.zig",
   "find": "    h.update(prev);\n",
-  "replace": "    _ = prev;\n"
+  "replace": "    _ = prev;\n",
+  "suite": "log_test"
  },
  {
   "id": "chain-payload",
   "what": "the chain leaves out the payload",
   "file": "src/format.zig",
   "find": "    h.update(&n);\n    h.update(payload);\n",
-  "replace": "    h.update(&n);\n"
+  "replace": "    h.update(&n);\n",
+  "suite": "log_test"
  },
  {
   "id": "resync-anywhere",
   "what": "after damage the reader looks for the next frame magic instead of the next block",
   "file": "src/reader.zig",
   "find": "                .invalid => bad = true,",
-  "replace": "                .invalid => {\n                    r.pos += 8;\n                    while (r.pos + 4 <= r.have and !std.mem.eql(u8, r.buf[r.pos..][0..4], \"zRec\")) r.pos += 8;\n                    if (r.pos + 4 <= r.have) continue;\n                    r.pos = @intCast(here % format.block_len);\n                    bad = true;\n                },"
+  "replace": "                .invalid => {\n                    r.pos += 8;\n                    while (r.pos + 4 <= r.have and !std.mem.eql(u8, r.buf[r.pos..][0..4], \"zRec\")) r.pos += 8;\n                    if (r.pos + 4 <= r.have) continue;\n                    r.pos = @intCast(here % format.block_len);\n                    bad = true;\n                },",
+  "suite": "log_test"
  },
  {
   "id": "damage-silent",
   "what": "damage is skipped without a report",
   "file": "src/reader.zig",
   "find": "            if (bad) return .{ .damage",
-  "replace": "            if (bad and r.buf.len == 0) return .{ .damage"
+  "replace": "            if (bad and r.buf.len == 0) return .{ .damage",
+  "suite": "log_test"
  },
  {
   "id": "seq-backwards",
   "what": "an old entry behind a newer one is accepted",
   "file": "src/reader.zig",
   "find": "if (f.seq > r.last_seq)",
-  "replace": "if (f.seq > 0)"
+  "replace": "if (f.seq > 0)",
+  "suite": "log_test"
  },
  {
   "id": "recover-no-cut",
   "what": "the torn tail is left in place and written after",
   "file": "src/log.zig",
   "find": "            try l.storage.truncate(id, end);\n            try l.storage.sync(id);\n            l.segments[index].size = end;\n",
-  "replace": "            l.segments[index].size = end;\n"
+  "replace": "            l.segments[index].size = end;\n",
+  "suite": "log_test"
  },
  {
   "id": "recover-cut-everything",
   "what": "whole entries behind a damaged one are cut off",
   "file": "src/log.zig",
   "find": "                if (format.holdsFrameMagic(l.scratch[0..n])) {",
-  "replace": "                if (n == 0) {"
+  "replace": "                if (n == 0) {",
+  "suite": "log_test"
  },
  {
   "id": "recover-pad-magic",
   "what": "a torn frame in a new block is taken for whole entries",
   "file": "src/log.zig",
   "find": " at = boundary;",
-  "replace": " at = end;"
+  "replace": " at = end;",
+  "suite": "log_test"
  },
  {
   "id": "recover-seq",
   "what": "numbering restarts after recovery",
   "file": "src/log.zig",
   "find": "                    l.seq = e.seq;\n",
-  "replace": "                    l.seq = 0;\n"
+  "replace": "                    l.seq = 0;\n",
+  "suite": "log_test"
  },
  {
   "id": "recover-chain",
   "what": "the chain restarts after recovery",
   "file": "src/log.zig",
   "find": "                    l.chain = e.chain;\n",
-  "replace": ""
+  "replace": "",
+  "suite": "log_test"
  },
  {
   "id": "torn-header",
   "what": "a half-made segment is kept",
   "file": "src/log.zig",
   "find": "if (newest and r.header == null and seg.size <= format.header_len)",
-  "replace": "if (newest and r.header == null and seg.size < 1)"
+  "replace": "if (newest and r.header == null and seg.size < 1)",
+  "suite": "log_test"
  },
  {
   "id": "rotate-header-sync",
   "what": "the header of a new segment is not synced",
   "file": "src/log.zig",
   "find": "        try l.storage.sync(id);\n        try l.storage.syncNames();\n",
-  "replace": "        try l.storage.syncNames();\n"
+  "replace": "        try l.storage.syncNames();\n",
+  "suite": "crash_unsynced_test"
  },
  {
   "id": "rotate-names-sync",
   "what": "the name of a new segment is not synced",
   "file": "src/log.zig",
   "find": "        try l.storage.syncNames();\n",
-  "replace": ""
+  "replace": "",
+  "suite": "crash_unsynced_test"
  },
  {
   "id": "rotate-no-sync",
   "what": "rotation does not sync the old segment",
   "file": "src/log.zig",
   "find": "        l.sync() catch {};\n",
-  "replace": "        l.dirty = false;\n"
+  "replace": "        l.dirty = false;\n",
+  "suite": "crash_unsynced_test"
  },
  {
   "id": "append-no-undo",
   "what": "a write that failed half way is left",
   "file": "src/log.zig",
   "find": "            l.storage.truncate(id, l.end) catch {\n                l.closed = true;\n            };\n",
-  "replace": ""
+  "replace": "",
+  "suite": "log_test"
  },
  {
   "id": "append-undo-failed",
   "what": "the segment stays open when the undo fails",
   "file": "src/log.zig",
   "find": "            l.storage.truncate(id, l.end) catch {\n                l.closed = true;\n            };",
-  "replace": "            l.storage.truncate(id, l.end) catch {};"
+  "replace": "            l.storage.truncate(id, l.end) catch {};",
+  "suite": "log_test"
  },
  {
   "id": "sync-failed",
   "what": "the segment is used again after a failed sync",
   "file": "src/log.zig",
   "find": "        l.storage.sync(l.segments[l.count - 1].id) catch |err| {\n            l.closed = true;",
-  "replace": "        l.storage.sync(l.segments[l.count - 1].id) catch |err| {"
+  "replace": "        l.storage.sync(l.segments[l.count - 1].id) catch |err| {",
+  "suite": "log_test"
  },
  {
   "id": "limit-total",
   "what": "the total size limit is not applied",
   "file": "src/log.zig",
   "find": "(total > l.options.total_max or ",
-  "replace": "("
+  "replace": "(",
+  "suite": "log_test"
  },
  {
   "id": "limit-count",
   "what": "the segment count limit is not applied",
   "file": "src/log.zig",
   "find": " or l.count - drop >= l.options.segments_max)",
-  "replace": ")"
+  "replace": ")",
+  "suite": "log_test"
  },
  {
   "id": "limit-segment",
   "what": "a segment grows past its limit",
   "file": "src/log.zig",
   "find": "l.closed or at + len > l.options.segment_max",
-  "replace": "l.closed or at > l.options.segment_max"
+  "replace": "l.closed or at > l.options.segment_max",
+  "suite": "log_test"
  },
  {
   "id": "verify-altered",
   "what": "a wrong chain value is not reported",
   "file": "src/verify.zig",
   "find": "if (chain) |c| if (!std.mem.eql(u8, &format.chainEntry(&c, e.seq, e.payload), &e.chain)) {",
-  "replace": "if (chain) |c| if (c[0] != c[0]) {"
+  "replace": "if (chain) |c| if (c[0] != c[0]) {",
+  "suite": "log_test"
  },
  {
   "id": "verify-missing",
   "what": "missing entries are not reported",
   "file": "src/verify.zig",
   "find": "if (last_seq) |s| if (h.first_seq > s +| 1) {",
-  "replace": "if (last_seq) |s| if (h.first_seq < s) {"
+  "replace": "if (last_seq) |s| if (h.first_seq < s) {",
+  "suite": "log_test"
  },
  {
   "id": "verify-expect",
   "what": "a recorded head is not compared",
   "file": "src/verify.zig",
   "find": "if (std.mem.eql(u8, &x.chain, &e.chain)) {",
-  "replace": "if (x.seq == e.seq) {"
+  "replace": "if (x.seq == e.seq) {",
+  "suite": "log_test"
  },
  {
   "id": "entry-value-length",
   "what": "a field value may run past the entry",
   "file": "src/entry.zig",
   "find": "if (payload.len - pos < name_len or payload.len - pos - name_len < value_len) return error.InvalidEntry;",
-  "replace": "if (payload.len - pos < name_len) return error.InvalidEntry;"
+  "replace": "if (payload.len - pos < name_len) return error.InvalidEntry;",
+  "suite": "log_test"
  },
  {
   "id": "storage-symlink",
   "what": "a symbolic link is followed",
   "file": "src/std_storage.zig",
   "find": "            .follow_symlinks = false,\n",
-  "replace": ""
+  "replace": "",
+  "suite": "std_storage_test"
  }
 ]

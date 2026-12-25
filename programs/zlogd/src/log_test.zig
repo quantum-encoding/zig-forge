@@ -106,6 +106,23 @@ test "damage in the middle costs the rest of its block and is reported" {
     try testing.expectEqual(100, rep.head.seq);
 }
 
+test "an older frame after a newer one is damage, not an entry" {
+    var s: Small = undefined;
+    try s.init(small);
+    defer s.arena.deinit();
+    for (1..4) |n| try s.append(n, 64);
+    // Put a copy of the first frame, valid in itself, over the third.
+    const f = s.file(1);
+    const len = (f.len - format.header_len) / 3;
+    const first = f[format.header_len..][0..len];
+    @memcpy(f[format.header_len + 2 * len ..], first);
+    var buf: [format.block_len]u8 = undefined;
+    var r = try zlog.SegmentReader.open(s.disk.storage(), 1, &buf);
+    try testing.expectEqual(1, (try r.next()).entry.seq);
+    try testing.expectEqual(2, (try r.next()).entry.seq);
+    try testing.expectEqual(len, (try r.next()).end.unfinished);
+}
+
 test "recovery keeps whole entries that lie behind a damaged one in the last block" {
     var s: Small = undefined;
     try s.init(small);

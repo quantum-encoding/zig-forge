@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Break one rule at a time, run the suite, record what turned red.
+"""Break one rule at a time, run the tests, record what turned red.
 
     python3 -I tools/mutate.py <zig> [mutation-id ...]
 
 Each mutation replaces one exact snippet (it must occur exactly once) in a private copy of this
 directory, so the source tree is never touched and four mutations run at once. A mutation that
-does not compile is a fault of the list, not a catch. Prints a Markdown table for MUTATIONS.md;
+does not compile is a fault of the list, not a catch. The test file a mutation names runs first;
+if that stays green the whole suite runs, so "tests red" lists that file's tests only. Prints a Markdown table for MUTATIONS.md;
 exit 1 if any mutation left the suite green or did not compile.
 """
 import concurrent.futures
@@ -24,8 +25,8 @@ WORKERS = 4
 MUTATIONS = json.load(open(os.path.join(HERE, "tools", "mutations.json"), encoding="utf-8"))
 
 
-def run_suite(zig, tree):
-    p = subprocess.Popen([zig, "build", "test", "-j1", "--cache-dir", os.path.join(tree, ".cache")], cwd=tree,
+def run_suite(zig, tree, step="test"):
+    p = subprocess.Popen([zig, "build", step, "-j1", "--cache-dir", os.path.join(tree, ".cache")], cwd=tree,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                          start_new_session=True)
     try:
@@ -63,7 +64,10 @@ def main():
         original = open(path, encoding="utf-8").read()
         open(path, "w", encoding="utf-8").write(original.replace(m["find"], m["replace"]))
         try:
-            rc, tests, out = run_suite(zig, t)
+            # The file expected to catch it first; the whole suite before calling it a survivor.
+            rc, tests, out = run_suite(zig, t, m["suite"])
+            if rc == 0:
+                rc, tests, out = run_suite(zig, t)
         finally:
             open(path, "w", encoding="utf-8").write(original)
         if "compilation errors" in out:

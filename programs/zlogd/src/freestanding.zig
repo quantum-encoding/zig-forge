@@ -9,4 +9,11 @@ comptime {
     _ = &zlog.SegmentReader.next;
     _ = &zlog.entry.View.decode;
     _ = &zlog.entry.Builder.finish;
+    _ = &zlog.Ingest.datagram;
+    _ = &zlog.Ingest.kernel;
+    _ = &zlog.Ingest.output;
+    _ = &zlog.Ingest.tick;
+    _ = &zlog.ingest.lastKernelSeq;
+    _ = &zlog.time.parseUser;
+    _ = &zlog.time.format;
 }
