@@ -1,15 +1,14 @@
-/// Zig 0.16 compatibility layer for time functions
-/// Replaces removed std.time.timestamp() and std.time.milliTimestamp()
+//! The time of day, which std.time no longer has.
 const std = @import("std");
 
-/// Get current Unix timestamp in seconds (replaces std.time.timestamp())
+/// Seconds since 1970; 0 if the clock cannot be read.
 pub fn timestamp() i64 {
-    const ts = std.posix.clock_gettime(.REALTIME) catch return 0;
-    return ts.sec;
+    return @divFloor(milliTimestamp(), std.time.ms_per_s);
 }
 
-/// Get current time in milliseconds since epoch (replaces std.time.milliTimestamp())
+/// Milliseconds since 1970; 0 if the clock cannot be read.
 pub fn milliTimestamp() i64 {
-    const ts = std.posix.clock_gettime(.REALTIME) catch return 0;
-    return ts.sec * 1000 + @divTrunc(ts.nsec, std.time.ns_per_ms);
+    var ts: std.c.timespec = undefined;
+    if (std.c.clock_gettime(.REALTIME, &ts) != 0) return 0;
+    return @as(i64, ts.sec) * std.time.ms_per_s + @divTrunc(ts.nsec, std.time.ns_per_ms);
 }

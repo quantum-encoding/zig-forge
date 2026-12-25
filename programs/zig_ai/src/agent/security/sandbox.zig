@@ -127,7 +127,7 @@ pub const Sandbox = struct {
     pub fn getPlatformInfo(self: *const Sandbox) []const u8 {
         return switch (self.platform) {
             .linux => "zig_jail (seccomp + namespaces)",
-            .macos => "libmacwarden (DYLD interposition) - TOCTOU possible",
+            .macos => "no enforcement (validation only)",
             .other => "no enforcement (validation only)",
         };
     }

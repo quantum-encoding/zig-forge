@@ -1,5 +1,7 @@
 # Guardian Shield — Red-Team Audit
 
+`libwarden`, `libwarden_fork`, `wardenctl`, `libmacwarden`, `crucible/` and `gui/` are removed; what is said below about them is closed.
+
 **Scope:** Linux x86_64 daemon surface (`zig_sentinel`, `wardenctl`, `libwarden`, `libwarden_fork`, `input_sovereignty/input-guardian`, `guardian_observer`).
 **Out of scope:** `libmacwarden` and `network-filter` (macOS-only). `crucible/`, `gui/`, eBPF C kernel side beyond user-space loaders.
 **Build target:** glibc 2.39 / x86_64 / Linux (per `build.zig`). `_FORTIFY_SOURCE=0` is forced for `libwarden*`.

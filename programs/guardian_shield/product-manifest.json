@@ -2,70 +2,74 @@
   "name": "Guardian Shield",
   "slug": "guardian-shield",
   "category": "security",
-  "tagline": "Multi-Layered Linux Security Framework",
-  "description": "Comprehensive Linux security system implementing defense-in-depth through three independent protection layers: user-space LD_PRELOAD interception (The Warden), kernel-level LSM BPF execution control (The Inquisitor), and filesystem immutability (The Vault). Battle-tested and operational with kernel-level veto authority.",
-
+  "tagline": "Kernel-level containment for AI coding agents on Linux",
+  "description": "Guardian Shield v9 keeps AI coding agents, and the build tools they start, away from the files you name. The Linux kernel enforces it through BPF-LSM. Other programs on the machine are not affected.",
   "features": [
-    "User-space LD_PRELOAD interception blocking dangerous commands (rm, shred, dd)",
-    "Kernel-level LSM BPF execution control with -EPERM veto authority",
-    "Process-aware security policies with path-based protection rules",
-    "Cannot be bypassed by systemd, cron, or direct syscalls",
-    "Configurable blocking vs monitoring modes with real-time enforcement",
-    "BPF CO-RE support for cross-kernel compatibility"
+    "Blocks deleting, renaming, changing and creating files in the places you name",
+    "Blocks reading of credentials",
+    "Applies to everything an agent starts, whatever language or system call it uses",
+    "Protects its own files and settings",
+    "Tested on Debian, Ubuntu and Arch Linux kernels from 6.1 to 7.3",
+    "Says in its documentation what it does not cover"
   ],
-
   "stats": {
-    "primary": "3-layer defense",
+    "primary": "Enforced in the kernel",
     "secondary": [
       {
-        "label": "Protection Layers",
-        "value": "User-space + Kernel-space + Filesystem"
+        "label": "Mechanism",
+        "value": "BPF-LSM"
       },
       {
-        "label": "Bypass Resistance",
-        "value": "Systemd, cron, direct syscall proof"
+        "label": "Applies to",
+        "value": "AI agents and what they start"
       },
       {
-        "label": "Response Time",
-        "value": "Pre-execution blocking (nanoseconds)"
+        "label": "Kernels tested",
+        "value": "6.1 to 7.3"
       }
     ]
   },
-
   "status": "production",
-
   "availability": {
     "type": "open-source",
     "badge": "Open Source"
   },
-
   "technology": {
-    "languages": ["Zig", "C"],
-    "platforms": ["Linux"],
-    "architectures": ["CPU"]
+    "languages": [
+      "Zig",
+      "C"
+    ],
+    "platforms": [
+      "Linux"
+    ],
+    "architectures": [
+      "CPU"
+    ]
   },
-
   "links": {
-    "repository": "https://github.com/quantumencoding/guardian-shield",
-    "documentation": "https://github.com/quantumencoding/guardian-shield/blob/main/README.md",
+    "repository": "https://github.com/quantum-encoding/zig-forge/tree/main/programs/guardian_shield",
+    "documentation": "https://github.com/quantum-encoding/zig-forge/blob/main/programs/guardian_shield/README.md",
     "contact": "/contact"
   },
-
   "media": {
     "placeholder": "GUARDIAN SHIELD",
     "thumbnail": "/images/products/guardian-shield-thumb.png",
     "hero": "/images/products/guardian-shield-hero.png"
   },
-
   "integration": {
-    "relatedProducts": ["ai-code-guardian", "zig-sentinel", "zig-jail"],
-    "apis": ["CLI"]
+    "relatedProducts": [
+      "ai-code-guardian",
+      "zig-sentinel",
+      "zig-jail"
+    ],
+    "apis": [
+      "CLI"
+    ]
   },
-
   "metadata": {
     "createdDate": "2025-10-01",
-    "lastUpdated": "2025-11-05T20:00:00Z",
-    "version": "7.1.0",
+    "lastUpdated": "2026-12-25T00:00:00Z",
+    "version": "9.0",
     "priority": 90,
     "featured": true,
     "searchKeywords": [
@@ -73,14 +77,12 @@
       "eBPF",
       "LSM BPF",
       "kernel security",
-      "LD_PRELOAD",
-      "defense in depth",
-      "execution control"
+      "execution control",
+      "AI agents"
     ],
     "generatedBy": "claude-code-main-agent",
     "investigationTimestamp": "2025-11-05T20:00:00Z"
   },
-
   "licensing": {
     "license": "MIT",
     "copyright": "© 2025 Guardian Shield Contributors"

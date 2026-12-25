@@ -49,8 +49,6 @@ scripts/test_*
 *.log
 
 # Local config (don't commit actual production configs)
-warden-config.json
-!warden-config.example.json
 
 # Temporary / deploy artifacts
 *.tmp

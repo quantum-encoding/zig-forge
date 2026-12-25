@@ -119,7 +119,7 @@ $ zig-port-scanner invalid.host
 This port scanner is designed to work alongside other zig_forge security components:
 
 - **zig-sentinel**: eBPF-based syscall monitoring
-- **libwarden**: Process-aware filesystem protection
+- **Guardian Shield v9**: keeps AI agents away from the files you name
 - **grok-warden-v2**: Dynamic security policy enforcement
 
 When monitoring AI coding agents, this scanner can detect if an agent attempts to:

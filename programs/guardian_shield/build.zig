@@ -14,44 +14,6 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     // ============================================================
-    // Core Security Libraries
-    // ============================================================
-
-    // libwarden.so - Filesystem protection via syscall interception
-    const libwarden_module = b.createModule(.{
-        .root_source_file = .{ .cwd_relative = "src/libwarden/main.zig" },
-        .target = target,
-        .optimize = optimize,
-    });
-    const libwarden = b.addLibrary(.{
-        .name = "warden",
-        .root_module = libwarden_module,
-        .linkage = .dynamic,
-    });
-    libwarden.root_module.link_libc = true;
-    // WORKAROUND: Undefine and redefine _FORTIFY_SOURCE to avoid __builtin_va_arg_pack issues
-    // Zig 0.16.0-dev automatically adds -D_FORTIFY_SOURCE=2 for ReleaseSafe builds,
-    // but translate-c doesn't support the GCC builtins used by glibc 2.42+ fortified headers
-    libwarden.root_module.addCMacro("_FORTIFY_SOURCE", "0");
-    b.installArtifact(libwarden);
-
-    // libwarden_fork.so - Fork bomb protection
-    const libwarden_fork_module = b.createModule(.{
-        .root_source_file = .{ .cwd_relative = "src/libwarden_fork/main.zig" },
-        .target = target,
-        .optimize = optimize,
-    });
-    const libwarden_fork = b.addLibrary(.{
-        .name = "warden-fork",
-        .root_module = libwarden_fork_module,
-        .linkage = .dynamic,
-    });
-    libwarden_fork.root_module.link_libc = true;
-    // WORKAROUND: Disable _FORTIFY_SOURCE (same issue as libwarden)
-    libwarden_fork.root_module.addCMacro("_FORTIFY_SOURCE", "0");
-    b.installArtifact(libwarden_fork);
-
-    // ============================================================
     // Optional Monitoring Tools
     // ============================================================
 
@@ -75,7 +37,7 @@ pub fn build(b: *std.Build) void {
         sentinel.root_module.addLibraryPath(.{ .cwd_relative = debian_lib });
     } else |_| {}
     sentinel.root_module.addIncludePath(.{ .cwd_relative = "/usr/include" });
-    // WORKAROUND: Disable _FORTIFY_SOURCE (same issue as libwarden)
+    // WORKAROUND: Disable _FORTIFY_SOURCE against fortified glibc headers
     sentinel.root_module.addCMacro("_FORTIFY_SOURCE", "0");
     b.installArtifact(sentinel);
 
@@ -97,8 +59,8 @@ pub fn build(b: *std.Build) void {
         .root_module = hardware_detector_module,
     });
     hardware_detector_exe.root_module.link_libc = true;
-    // WORKAROUND: Disable _FORTIFY_SOURCE (same translate-c issue as libwarden;
-    // only bit under ReleaseSafe/ReleaseFast, where Zig injects -D_FORTIFY_SOURCE=2)
+    // WORKAROUND: Disable _FORTIFY_SOURCE against fortified glibc headers
+    // (only bites under ReleaseSafe/ReleaseFast, where Zig injects -D_FORTIFY_SOURCE=2)
     hardware_detector_exe.root_module.addCMacro("_FORTIFY_SOURCE", "0");
     b.installArtifact(hardware_detector_exe);
 
@@ -113,75 +75,13 @@ pub fn build(b: *std.Build) void {
         .root_module = adaptive_loader_module,
     });
     adaptive_loader_exe.root_module.link_libc = true;
-    // WORKAROUND: Disable _FORTIFY_SOURCE (same issue as libwarden)
+    // WORKAROUND: Disable _FORTIFY_SOURCE against fortified glibc headers
     adaptive_loader_exe.root_module.addCMacro("_FORTIFY_SOURCE", "0");
     b.installArtifact(adaptive_loader_exe);
 
     // ============================================================
-    // V8.0: wardenctl - Guardian Shield Control CLI
-    // ============================================================
-
-    // wardenctl - Runtime configuration management tool
-    const wardenctl_module = b.createModule(.{
-        .root_source_file = .{ .cwd_relative = "src/wardenctl/main.zig" },
-        .target = target,
-        .optimize = optimize,
-    });
-    const wardenctl = b.addExecutable(.{
-        .name = "wardenctl",
-        .root_module = wardenctl_module,
-    });
-    wardenctl.root_module.link_libc = true;
-    // WORKAROUND: Disable _FORTIFY_SOURCE (same issue as libwarden)
-    wardenctl.root_module.addCMacro("_FORTIFY_SOURCE", "0");
-    b.installArtifact(wardenctl);
-
-    // ============================================================
-    // V8.0: Static Library
-    // ============================================================
-
-    // libwarden_static.a - Static library for linking into applications
-    const libwarden_static_module = b.createModule(.{
-        .root_source_file = .{ .cwd_relative = "src/libwarden/main.zig" },
-        .target = target,
-        .optimize = optimize,
-    });
-    const libwarden_static = b.addLibrary(.{
-        .name = "warden_static",
-        .root_module = libwarden_static_module,
-        .linkage = .static,
-    });
-    libwarden_static.root_module.link_libc = true;
-    libwarden_static.root_module.addCMacro("_FORTIFY_SOURCE", "0");
-    b.installArtifact(libwarden_static);
-
-    // ============================================================
     // Tests
     // ============================================================
-
-    const lib_tests_module = b.createModule(.{
-        .root_source_file = .{ .cwd_relative = "src/libwarden/main.zig" },
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-    lib_tests_module.addCMacro("_FORTIFY_SOURCE", "0");
-    const lib_tests = b.addTest(.{
-        .root_module = lib_tests_module,
-    });
-    const run_lib_tests = b.addRunArtifact(lib_tests);
-
-    const fork_tests_module = b.createModule(.{
-        .root_source_file = .{ .cwd_relative = "src/libwarden_fork/main.zig" },
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-    fork_tests_module.addCMacro("_FORTIFY_SOURCE", "0");
-    const fork_tests = b.addTest(.{
-        .root_module = fork_tests_module,
-    });
-    const run_fork_tests = b.addRunArtifact(fork_tests);
 
     // Grimoire tests
     const grimoire_tests_module = b.createModule(.{
@@ -213,8 +113,6 @@ pub fn build(b: *std.Build) void {
     };
 
     const test_step = b.step("test", "Run all tests");
-    test_step.dependOn(&run_lib_tests.step);
-    test_step.dependOn(&run_fork_tests.step);
     test_step.dependOn(&run_grimoire_tests.step);
 
     // The same module as the program: it needs libbpf.

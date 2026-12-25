@@ -324,7 +324,7 @@ pub const InputGuardian = struct {
     fn monitorLinuxDevice(self: *Self, device_path: []const u8, duration_sec: ?u32) !void {
         std.log.info("Opening input device: {s}", .{device_path});
 
-        const fd = try std.posix.open(device_path, .{ .ACCMODE = .RDONLY }, 0);
+        const fd = try std.posix.openat(std.posix.AT.FDCWD, device_path, .{ .ACCMODE = .RDONLY }, 0);
         defer _ = std.c.close(fd);
 
         std.log.info("Input Guardian activated", .{});

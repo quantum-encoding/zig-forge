@@ -65,9 +65,8 @@ sudo apt install evtest
 ### Build
 
 ```bash
-cd guardian-shield
-zig build-exe src/input-sovereignty/input-guardian.zig \
-    -femit-bin=./zig-out/bin/input-guardian
+cd programs/guardian_shield/src/input_sovereignty
+zig build
 ```
 
 ### List Input Devices

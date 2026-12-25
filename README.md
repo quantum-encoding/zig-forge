@@ -72,7 +72,7 @@ zig-forge/
 | **zig_endpoint_sec** | Apple EndpointSecurity client — clang-anchored bindings for the macOS 27 SDK, `Client`/`Message`/`Event`, AUTH responses, muting. | `libendpoint_sec.a`, `es-tap` | Complete |
 | **zig_darwin_kit** | Apple C-framework helpers — ObjC block ABI, mach time, audit tokens, macOS version, `malloc`-owned out-params. | `libdarwin_kit.a` | Complete |
 | **zig_secret_scanner** | Secret detection — 50+ patterns (AWS, GitHub, Stripe, etc.), entropy analysis, git hooks, SARIF output. | `zss` | Complete |
-| **guardian_shield** | Linux security framework — seccomp-BPF, LD_PRELOAD, eBPF monitoring, fork bomb prevention. | `zig-sentinel` | Complete |
+| **guardian_shield** | Guardian Shield v9: the Linux kernel (BPF-LSM) keeps AI coding agents away from the files you name. Also eBPF monitoring. | `guardian_shield_loader`, `zig_sentinel` | Complete |
 | **zig_jail** | Syscall sandbox — seccomp-BPF, namespaces, capability dropping, security profiles. | `zig-jail` | Complete |
 | **zig_port_scanner** | TCP port scanner — multi-threaded, service detection, poll()-based non-blocking I/O. | `zig-port-scanner` | Complete |
 | **electrum_ffi** | Electrum wallet FFI — scripthash computation, JSON-RPC request framing, response parsing (no networking). | `libelectrum_ffi.a` | Complete |
