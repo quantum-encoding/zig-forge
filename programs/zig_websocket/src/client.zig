@@ -33,7 +33,7 @@ pub const Client = struct {
     pub fn init(allocator: Allocator) !Client {
         const io_threaded = try allocator.create(Io.Threaded);
         io_threaded.* = Io.Threaded.init(allocator, .{
-            .environ = .{ .block = std.mem.span(std.c.environ) },
+            .environ = .{ .block = .{ .slice = std.mem.span(std.c.environ) } },
         });
 
         return .{
@@ -48,7 +48,8 @@ pub const Client = struct {
 
     pub fn deinit(self: *Client) void {
         if (self.connection) |conn| {
-            conn.destroy(self.io_threaded.io());
+            conn.closing = true;
+            self.http_client.connection_pool.release(conn, self.io_threaded.io());
         }
         self.http_client.deinit();
         self.io_threaded.deinit();
@@ -103,14 +104,11 @@ pub const Client = struct {
         };
         errdefer req.deinit();
 
-        // Send the upgrade request headers (GET has no body)
-        // For WebSocket upgrade, we just need to flush the headers
-        if (req.connection) |conn| {
-            conn.flush() catch |err| {
-                std.debug.print("WebSocket: Failed to flush: {any}\n", .{err});
-                return err;
-            };
-        }
+        // Send the upgrade request (GET has no body)
+        req.sendBodiless() catch |err| {
+            std.debug.print("WebSocket: Failed to send request: {any}\n", .{err});
+            return err;
+        };
 
         // Receive response head
         const response = req.receiveHead(&.{}) catch |err| {
@@ -300,7 +298,8 @@ pub const Client = struct {
         self.sendFrame(.close, &[_]u8{ 0x03, 0xe8 }) catch {}; // 1000 = normal closure
 
         if (self.connection) |conn| {
-            conn.destroy(self.io_threaded.io());
+            conn.closing = true;
+            self.http_client.connection_pool.release(conn, self.io_threaded.io());
             self.connection = null;
         }
 
@@ -407,4 +406,54 @@ test "URL parsing ws with port" {
     try std.testing.expectEqual(@as(u16, 8080), parsed.port);
     try std.testing.expectEqualStrings("/ws", parsed.path);
     try std.testing.expect(!parsed.use_tls);
+}
+
+test "the client connects, sends a message and closes" {
+    const gpa = std.testing.allocator;
+    const Server = struct {
+        /// Answer the upgrade and return the first frame's masked bytes, unmasked, in `out`.
+        fn serve(listener: *net.Server, io: Io, out: *[5]u8, failed: *bool) void {
+            one(listener, io, out) catch {
+                failed.* = true;
+            };
+        }
+        fn one(listener: *net.Server, io: Io, out: *[5]u8) !void {
+            const stream = try listener.accept(io);
+            defer stream.close(io);
+            var in_buffer: [4096]u8 = undefined;
+            var reader = stream.reader(io, &in_buffer);
+            var writer = stream.writer(io, &.{});
+            var key: [24]u8 = undefined;
+            while (true) {
+                const line = std.mem.trimEnd(u8, try reader.interface.takeDelimiterInclusive('\n'), "\r\n");
+                if (line.len == 0) break;
+                const name = "sec-websocket-key: ";
+                if (std.ascii.startsWithIgnoreCase(line, name)) key = line[name.len..][0..24].*;
+            }
+            const accept = try Handshake.generateAccept(std.testing.allocator, &key);
+            defer std.testing.allocator.free(accept);
+            try writer.interface.print("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n" ++
+                "Connection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\n\r\n", .{accept});
+            const frame = try reader.interface.takeArray(2 + 4 + 5);
+            for (out, frame[6..], 0..) |*to, byte, i| to.* = byte ^ frame[2 + i % 4];
+        }
+    };
+    const io = std.testing.io;
+    const address = try net.IpAddress.parseIp4("127.0.0.1", 0);
+    var listener = try address.listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    var got: [5]u8 = undefined;
+    var failed = false;
+    const thread = try std.Thread.spawn(.{}, Server.serve, .{ &listener, io, &got, &failed });
+    {
+        defer thread.join();
+        var client: Client = try .init(gpa);
+        defer client.deinit();
+        var buf: [64]u8 = undefined;
+        try client.connect(try std.fmt.bufPrint(&buf, "ws://127.0.0.1:{d}/x", .{listener.socket.address.ip4.port}));
+        try client.sendText("hello");
+        client.close();
+    }
+    try std.testing.expect(!failed);
+    try std.testing.expectEqualStrings("hello", &got);
 }
