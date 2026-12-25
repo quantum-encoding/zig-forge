@@ -43,6 +43,7 @@ pub fn build(b: *std.Build) void {
     b.step("hpack-suite", "Run a checkout of http2jp/hpack-test-case: -- <dir>").dependOn(&run_suite.step);
 
     for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "soak", "src/soak.zig", "soak" },
         .{ "h2c-server", "examples/h2c_server.zig", "example-server" },
         .{ "h2c-client", "examples/h2c_client.zig", "example-client" },
     }) |x| {

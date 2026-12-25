@@ -10,6 +10,23 @@ const get = rig.get;
 const post = rig.post;
 const Field = http2.Field;
 
+/// Run `function` with its first allocation failing, then its second, until none is left to
+/// fail. std.testing.checkAllAllocationFailures wants the same count every time, and an arena
+/// that can sometimes grow in place does not have one.
+fn failEach(comptime function: anytype, args: anytype) !void {
+    for (0..1000) |i| {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = i });
+        const result = @call(.auto, function, .{failing.allocator()} ++ args);
+        try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        if (!failing.has_induced_failure) {
+            try testing.expect(i > 10); // it did allocate
+            return result;
+        }
+        try testing.expectError(error.OutOfMemory, result);
+    }
+    return error.NeverRanOut;
+}
+
 // ---- server ----
 
 const App = struct {
@@ -232,6 +249,8 @@ fn session(gpa: std.mem.Allocator) !void {
     _ = try s.peer.sendData(id, "body", false);
     try s.peer.sendTrailers(id, &.{f("t", "1")});
     try s.settle();
+    // The handler allocates too, and its failure is a 500, not the end of the connection.
+    if (s.at(id).status == 500) return error.OutOfMemory;
     try testing.expectEqual(200, s.at(id).status);
     _ = try s.ask("GET", "/source");
     _ = try s.ask("GET", "/split");
@@ -239,7 +258,7 @@ fn session(gpa: std.mem.Allocator) !void {
 }
 
 test "server: every allocation may fail, and nothing leaks" {
-    try testing.checkAllAllocationFailures(testing.allocator, session, .{});
+    try failEach(session, .{});
 }
 
 // ---- client ----
@@ -379,5 +398,5 @@ test "client: every allocation may fail, and nothing leaks" {
     try s.conn.headers(1, 0, &(rig.ok ++ .{f("x", "y")}));
     try s.conn.put(.data, 0, 1, "content");
     try s.conn.headers(1, es, &.{f("t", "1")});
-    try testing.checkAllAllocationFailures(testing.allocator, fetchOnce, .{s.conn.in.items});
+    try failEach(fetchOnce, .{s.conn.in.items});
 }
