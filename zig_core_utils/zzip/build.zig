@@ -59,4 +59,12 @@ pub fn build(b: *std.Build) void {
     c.addArtifactArg(exe);
     c.has_side_effects = true;
     anchors.dependOn(&c.step);
+
+    const big = b.step("anchors-big", "The same with files of 4 GiB, which takes minutes and 4.3 GB");
+    const g = b.addSystemCommand(&.{ "python3", "-I" });
+    g.addFileArg(b.path("test/anchors.py"));
+    g.addArtifactArg(exe);
+    g.addArg("--big");
+    g.has_side_effects = true;
+    big.dependOn(&g.step);
 }

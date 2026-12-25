@@ -1,0 +1,17 @@
+[
+{"id": "one-pass", "what": "the header is not filled in after the data", "file": "src/main.zig", "suite": "anchors", "find": "    out.goTo(n.offset);\n    ok(zip.writeLocal(&out.w, n), n.name);\n    out.goTo(end);", "replace": "    out.goTo(end);"},
+{"id": "zip64-late", "what": "large files get the small header", "file": "src/main.zig", "suite": "anchors-big", "find": "n.zip64 = force64 or f.stdin or f.st.size >= 0xfff00000;", "replace": "n.zip64 = false;"},
+{"id": "in-place", "what": "the archive is not written to another file first: it is removed before the new one is there", "file": "src/main.zig", "suite": "anchors", "find": "    if (path == null) return;\n\n    sys.fchmod", "replace": "    if (path == null) return;\n    sys.unlinkAt(sys.cwd, target_name) catch {};\n    sys.exit(3);\n    sys.fchmod"},
+{"id": "leftover", "what": "a failure leaves the temporary file", "file": "src/main.zig", "suite": "anchors", "find": "        core.at_exit = &dropTemporary;\n", "replace": ""},
+{"id": "signal-leftover", "what": "a signal leaves the temporary file", "file": "src/main.zig", "suite": "anchors", "find": "fn onSignal(n: c_int) callconv(.c) void {\n    dropTemporary();", "replace": "fn onSignal(n: c_int) callconv(.c) void {"},
+{"id": "itself", "what": "the archive takes itself in", "file": "src/main.zig", "suite": "anchors", "find": "if (old_stat) |o| if (o.same(v.st)) continue;", "replace": ""},
+{"id": "dotdot", "what": "names keep ..", "file": "src/main.zig", "suite": "anchors", "find": "if (std.mem.eql(u8, c, \"..\")) {\n        from = it.index;", "replace": "if (std.mem.eql(u8, c, \"..\")) {\n        from = 0;"},
+{"id": "same-name", "what": "two files of one name: the second is lost in silence", "file": "src/main.zig", "suite": "anchors", "find": "        if (f.st.same(file.st)) return;", "replace": "        if (f.st.same(file.st) or f.st.size > 0) return;"},
+{"id": "encrypted-flag", "what": "the descriptor flag of encrypted members is cleared", "file": "src/main.zig", "suite": "anchors", "find": "if (!later) n.flags &= ~zip.flag_descriptor;", "replace": "n.flags &= ~zip.flag_descriptor;"},
+{"id": "stream-stored", "what": "stored members of a stream have no length in front", "file": "src/main.zig", "suite": "anchors", "find": "if (n.method == zip.stored and !f.stdin) {", "replace": "if (n.method == zip.stored and f.stdin) {"},
+{"id": "front", "what": "what stands before the archive is dropped", "file": "src/main.zig", "suite": "anchors", "find": "if (old) |*z| if (z.before > 0) copyFront(z);", "replace": ""},
+{"id": "junk-after", "what": "bytes after the archive are dropped in silence", "file": "src/main.zig", "suite": "anchors", "find": "    if (old.?.after > 0) core.die", "replace": "    if (old.?.after > 1 << 40) core.die"},
+{"id": "store-larger", "what": "data that grows stays compressed", "file": "src/main.zig", "suite": "anchors", "find": "if (n.csize < n.size or !out.seekable or f.stdin) return true;", "replace": "if (n.csize != n.size + 1 << 40) return true;"},
+{"id": "update-older", "what": "-u replaces members that are newer", "file": "src/main.zig", "suite": "anchors", "find": "if (action != .add and file.st.mtime.sec <= timeOf(w.entry.?)) return;", "replace": ""},
+{"id": "dos-round", "what": "times are rounded down to even seconds", "file": "src/main.zig", "suite": "anchors", "find": ".sec = st.mtime.sec +| @mod(st.mtime.sec, 2) }", "replace": ".sec = st.mtime.sec }"}
+]

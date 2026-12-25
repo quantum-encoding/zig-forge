@@ -471,13 +471,11 @@ fn write(path: ?[]const u8) void {
         temporary = t;
     }
     out = .{ .fd = fd, .seekable = path != null, .w = .{ .vtable = &.{ .drain = Output.drain }, .buffer = &out_buffer } };
-    const own = if (path != null) sys.fstat(fd) catch |e| cannotWrite(e) else null;
 
     if (old) |*z| if (z.before > 0) copyFront(z);
     var directory: std.Io.Writer.Allocating = .init(core.arena);
     var count: u64 = 0;
     for (work.items) |*w| {
-        if (w.file) |f| if (own) |o| if (o.same(f.st)) continue;
         const n = (if (w.file) |f| addFile(w, f) else addOld(w.entry.?)) orelse continue;
         ok(zip.writeCentral(&directory.writer, &n), w.name);
         count += 1;

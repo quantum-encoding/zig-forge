@@ -4,10 +4,10 @@ Info-ZIP's zip makes of the same files.
 
     zig build anchors            or      python3 -I test/anchors.py PATH-OF-ZZIP [--big]
 
-Needs zip, unzip and python3. --big adds files of 4 GiB and more: sparse ones, but a
-stored archive takes 4.3 GB below $TMPDIR, and it all takes minutes. Works in a new directory there.
+Needs zip, unzip and python3. With --big it tests files of about 4 GiB
+instead: sparse ones, but one archive takes 4.3 GB below $TMPDIR. Works in a new directory there.
 """
-import os, random, shutil, stat, struct, subprocess, sys, tempfile, zipfile
+import concurrent.futures, os, random, shutil, stat, struct, subprocess, sys, tempfile, zipfile
 
 EXE = os.path.abspath(sys.argv[1])
 BIG = "--big" in sys.argv
@@ -191,7 +191,9 @@ def main(tmp):
 
     f = out("to a pipe", "-ry", "-", ".")
     check("to a pipe: contents", f.read("zeros") == bytes(3000000) and f.read("noise") == open(src + "/noise", "rb").read())
-    out("to a pipe, stored", "-ry0", "-", ".")
+    f = out("to a pipe, stored", "-ry0", "-", ".")
+    # Nobody could see where stored data ends if only what follows it said so.
+    check("to a pipe, stored: sizes in front", all(i.flag_bits & 8 == 0 for i in f.infolist()))
     out("to a pipe, zip64", "-ry", "--force-zip64", "-", ".")
     f = out("from a pipe to a pipe", "-", "-", stdin=b"in" * 1000)
     check("from a pipe to a pipe: contents", f.read("-") == b"in" * 1000)
@@ -266,26 +268,47 @@ def main(tmp):
     check("66000 members: unzip", run("unzip", "-tq", b)[0] == 0)
     shutil.rmtree(many)
 
-    if BIG:
-        big = fresh(tmp + "/big")
-        for n, size in {"exact": 1 << 32, "less": (1 << 32) - 1, "five": 5 << 30}.items():
-            with open(f"{big}/{n}", "wb") as f:
-                f.truncate(size)
+
+def big(tmp):
+    """One file of 4 GiB, a little less or more, and a small one after it."""
+    def one(name, size, option):
+        d = f"{tmp}/{name}"
+        os.mkdir(d)
+        with open(d + "/large", "wb") as f:
+            f.truncate(size)
+            f.seek(size - 4)
+            f.write(b"last")
+        open(d + "/after", "w").write("after it")
+        r = run(EXE, option, "-q", "a.zip", "large", "after", cwd=d)
+        check(name + ": status", r[0] == 0, r)
+        z = zipfile.ZipFile(d + "/a.zip")
+        check(name + ": size", z.getinfo("large").file_size == size)
+        check(name + ": after", z.read("after") == b"after it")
+        with z.open("large") as f:
+            if option == "-0":
                 f.seek(size - 4)
-                f.write(b"last")
-        open(big + "/after", "w").write("after them all")
-        for o, names in {"-1": ["exact", "less", "five", "after"], "-0": ["less", "after"]}.items():
-            if os.path.exists(b):
-                os.unlink(b)
-            r = run(EXE, o, "-q", b, *names, cwd=big)
-            check(f"4 GiB and more, {o}", r[0] == 0, r)
-            sound(f"4 GiB and more, {o}", b)
-            check(f"4 GiB and more, {o}: the last", zipfile.ZipFile(b).read("after") == b"after them all")
+            n = 0
+            while b := f.read(1 << 22):
+                n, end = n + len(b), b[-4:]
+            # Read to its end, so CPython has compared the CRC as well.
+            check(name + ": contents", end == b"last" and (option == "-0" or n == size))
+        if name not in INFO_ZIP_CANNOT:
+            r = run("unzip", "-tq", "a.zip", "after", cwd=d)
+            check(name + ": unzip", r[0] == 0, r)
+        shutil.rmtree(d)
+
+    # Of 4 GiB - 1, as many bytes as mean "see the ZIP64 field", unzip 6.0 loses the offset of the
+    # next member. CPython and zunzip find it; for libarchive's archive of that size it fails, too.
+    INFO_ZIP_CANNOT = {"stored, 4 GiB - 1"}
+    jobs = [("deflated, 4 GiB - 1", (1 << 32) - 1, "-1"), ("deflated, 4 GiB", 1 << 32, "-1"), ("deflated, 5 GiB", 5 << 30, "-1"),
+            ("stored, 4 GiB - 1", (1 << 32) - 1, "-0")]
+    with concurrent.futures.ThreadPoolExecutor(4) as ex:
+        list(ex.map(lambda j: one(*j), jobs))
 
 
 tmp = tempfile.mkdtemp(prefix="zzip-anchors-")
 try:
-    main(tmp)
+    big(tmp) if BIG else main(tmp)
 finally:
     subprocess.run(["chmod", "-R", "u+rwx", tmp])
     shutil.rmtree(tmp, ignore_errors=True)

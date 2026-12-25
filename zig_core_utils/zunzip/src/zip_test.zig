@@ -421,6 +421,7 @@ test "links that stay below the directory" {
         // Harmless on paper; but "a" may be a link to "." or to anywhere deeper.
         .{ "l", "a/..", false },
         .{ "b/l", "a/../..", false },
+        .{ "b/l", "a/..", false },
         .{ "l", "a\x00", false },
     }) |c| {
         errdefer std.debug.print("{s} -> {s}\n", .{ c[0], c[1] });
@@ -461,6 +462,43 @@ test "code page 437 and separators of Windows" {
     try t.expectEqualStrings("a/b", z.entries[1].name);
     try t.expectEqualStrings("a\\b", z.entries[2].name);
     try t.expectEqualStrings("a/b\\c", z.entries[3].name);
+}
+
+test "the Unicode Path field counts only for the name it was made from" {
+    var env: Env = try .init();
+    defer env.deinit();
+    const a = env.arena.allocator();
+    var good: [11]u8 = "up\x07\x00\x01....\xc3\xa9".*;
+    std.mem.writeInt(u32, good[5..9], std.hash.Crc32.hash("?"), .little);
+    var b: Build = .{ .out = .init(a) };
+    try b.add(.{ .name = "?", .extra_central = &good }, "");
+    try b.add(.{ .name = "!", .extra_central = &good }, "");
+    const bytes: []const u8 = try b.end();
+    const z = try env.open(&bytes);
+    try t.expectEqualStrings("é", z.entries[0].name);
+    try t.expectEqualStrings("!", z.entries[1].name);
+}
+
+test "the descriptor is that of the program that made dd.zip" {
+    var env: Env = try .init();
+    defer env.deinit();
+    const bytes: []const u8 = @embedFile("testdata/go/dd.zip");
+    const z = try env.open(&bytes);
+    const e = &z.entries[0];
+    var b: [16]u8 = undefined;
+    var w: Writer = .fixed(&b);
+    try zip.writeDescriptor(&w, &.{ .name = "", .crc = e.crc, .csize = e.csize, .size = e.size });
+    try t.expectEqualSlices(u8, bytes[@intCast(e.limit - 16)..@intCast(e.limit)], w.buffered());
+}
+
+test "the order of ZIP64 numbers" {
+    // APPNOTE 4.5.3: original size, compressed size, offset, each only if it is needed.
+    var b: [128]u8 = undefined;
+    var w: Writer = .fixed(&b);
+    try zip.writeCentral(&w, &.{ .name = "n", .size = 1 << 40, .csize = 1 << 39, .offset = 1 << 38, .zip64 = true });
+    const f = zip.field(w.buffered()[47..], 1).?;
+    try t.expectEqual(24, f.len);
+    for ([_]u64{ 1 << 40, 1 << 39, 1 << 38 }, 0..) |want, i| try t.expectEqual(want, std.mem.readInt(u64, f[i * 8 ..][0..8], .little));
 }
 
 /// Open and read everything; any error is fine, a crash or endless work is not.

@@ -1,0 +1,16 @@
+[
+{"id": "remount-drops", "what": "remounting drops nosuid and so on", "file": "src/main.zig", "suite": "anchors", "find": "o.over(now.flags() | super) | ms.remount", "replace": "o.over(super) | ms.remount"},
+{"id": "bind-flags", "what": "the flags of a bind mount are lost, as the kernel loses them", "file": "src/main.zig", "suite": "anchors", "find": "    if (o.changesMount()) {", "replace": "    if (false) {"},
+{"id": "bind-keeps", "what": "a bind mount with options loses those of its source", "file": "src/main.zig", "suite": "anchors", "find": "if (kernel.at(mountsOrDie(), target)) |m| m.flags() else 0;", "replace": "if (kernel.at(mountsOrDie(), target)) |m| m.flags() & 0 else 0;"},
+{"id": "later-wins", "what": "the first of two options wins", "file": "src/mnt.zig", "suite": "test", "find": "            o.set |= flags;\n            o.clear &= ~flags;", "replace": "            o.set |= flags & ~o.clear;"},
+{"id": "quotes", "what": "commas in quotes divide", "file": "src/mnt.zig", "suite": "test", "find": "if (it.rest[i] == '\"') quoted = !quoted;", "replace": "if (it.rest[i] == '\"') quoted = false;"},
+{"id": "user-restricts", "what": "\"user\" does not imply nosuid,nodev,noexec", "file": "src/mnt.zig", "suite": "test", "find": "o.apply(ms.nosuid | ms.nodev | if (key[0] == 'u') ms.noexec else 0, true);", "replace": ""},
+{"id": "unknown-x-mount", "what": "X-mount. options that are not known are passed over", "file": "src/mnt.zig", "suite": "test", "find": "                // Asks for something: to go on without it would be wrong.\n                o.unsupported = w;", "replace": "                // Nothing."},
+{"id": "octal", "what": "\\\\040 is not decoded", "file": "src/mnt.zig", "suite": "test", "find": "            b[n] = c;\n            i += 4;\n            continue;", "replace": "            b[n] = s[i] + (c & 0);\n            i += 1;\n            continue;"},
+{"id": "journal", "what": "the journal of ext3 is taken for a file system", "file": "src/mnt.zig", "suite": "test", "find": "        if (incompat & 8 != 0) return null;\n", "replace": ""},
+{"id": "ext4", "what": "ext4 is taken for ext3", "file": "src/mnt.zig", "suite": "test", "find": "if (four) \"ext4\" else", "replace": ""},
+{"id": "negated", "what": "-t noext4 selects ext4", "file": "src/mnt.zig", "suite": "test", "find": "return !none;\n        // \"fuse\"", "replace": "return true;\n        // \"fuse\""},
+{"id": "noauto", "what": "-a mounts what is marked noauto", "file": "src/main.zig", "suite": "anchors", "find": "l.isSwap() or root or o.noauto or", "replace": "l.isSwap() or root or"},
+{"id": "already", "what": "-a mounts again what is mounted", "file": "src/main.zig", "suite": "anchors", "find": "if (isMounted(mountsOrDie(), src, l, &o)) {", "replace": "if (false) {"},
+{"id": "nofail", "what": "-a fails for a missing device that may be missing", "file": "src/main.zig", "suite": "anchors", "find": "if (e == error.ENOENT or e == error.ENXIO) continue;", "replace": "if (e == error.ENXIO) continue;"}
+]
