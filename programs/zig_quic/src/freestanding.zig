@@ -33,4 +33,18 @@ comptime {
     _ = &quic.Endpoint.nextEvent;
     _ = &quic.Endpoint.deadline;
     _ = &quic.Endpoint.onTimeout;
+    _ = &quic.h3.Connection.onQuic;
+    _ = &quic.h3.Connection.nextEvent;
+    _ = &quic.h3.Connection.sendRequest;
+    _ = &quic.h3.Connection.sendResponse;
+    _ = &quic.h3.Connection.sendBody;
+    _ = &quic.h3.Connection.sendTrailers;
+    _ = &quic.h3.Connection.readBody;
+    _ = &quic.h3.Connection.finish;
+    _ = &quic.h3.Connection.cancel;
+    _ = &quic.h3.Connection.goaway;
+    _ = &quic.qpack.Decoder.onEncoderStream;
+    _ = &quic.qpack.Decoder.decode;
+    _ = &quic.qpack.Encoder.encode;
+    _ = &quic.qpack.Encoder.onDecoderStream;
 }

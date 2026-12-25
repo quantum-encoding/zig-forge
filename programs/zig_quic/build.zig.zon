@@ -12,5 +12,6 @@
     },
     .dependencies = .{
         .zig_tls = .{ .path = "../zig_tls" },
+        .zig_http2 = .{ .path = "../zig_http2" },
     },
 }

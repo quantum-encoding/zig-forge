@@ -131,7 +131,7 @@ const Entry = struct {
     /// Encoder only: field sections not yet acknowledged that refer to it.
     refs: u32 = 0,
 
-    fn name(e: *const Entry) []const u8 {
+    pub fn name(e: *const Entry) []const u8 {
         return e.bytes[0..e.name_len];
     }
 
@@ -166,7 +166,7 @@ const Table = struct {
         return t.inserted - t.live().len;
     }
 
-    fn get(t: *const Table, absolute: u64) ?*Entry {
+    pub fn get(t: *const Table, absolute: u64) ?*Entry {
         if (absolute >= t.inserted or absolute < t.oldest()) return null;
         return &t.live()[@intCast(absolute - t.oldest())];
     }

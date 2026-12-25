@@ -3,4 +3,5 @@
 test {
     _ = @import("codec_test.zig");
     _ = @import("protection_test.zig");
+    _ = @import("qpack_test.zig");
 }

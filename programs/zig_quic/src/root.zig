@@ -12,6 +12,10 @@ pub const Event = connection.Event;
 pub const endpoint = @import("endpoint.zig");
 pub const Endpoint = endpoint.Endpoint;
 pub const tls_client = @import("tls_client.zig");
+pub const h3 = @import("h3.zig");
+pub const h3_message = @import("h3_message.zig");
+pub const qpack = @import("qpack.zig");
+
 pub const pem = @import("pem.zig");
 pub const tls = @import("zig_tls");
 

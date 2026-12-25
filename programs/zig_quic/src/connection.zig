@@ -2048,6 +2048,12 @@ pub const Connection = struct {
         return room;
     }
 
+    /// Ask for a `writable` event although there is some room, because it is not enough.
+    pub fn wantRoom(c: *Connection, id: u64) void {
+        const s = c.map.get(id) orelse return;
+        if (s.send) |*h| h.wants_room = h.buf.buffered() > 0;
+    }
+
     /// No more bytes will be written.
     pub fn finishStream(c: *Connection, id: u64) WriteError!void {
         const s = c.map.get(id) orelse return error.UnknownStream;
