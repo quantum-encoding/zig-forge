@@ -363,6 +363,10 @@ pub const Runtime = struct {
         return .{ .string = rt.names.get(n) };
     }
 
+    pub inline fn emptyKey(rt: *const Runtime) Key {
+        return .{ .string = rt.empty_string };
+    }
+
     pub inline fn sym(rt: *const Runtime, s: WellKnown) Key {
         return .{ .symbol = rt.symbols.get(s) };
     }

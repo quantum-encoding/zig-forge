@@ -15,6 +15,10 @@ pub fn main(init: std.process.Init) !void {
         if (rt.exception == .object) if (rt.exception.object.privateGet(rt.key(.message))) |p| std.debug.print("  {f}\n", .{rt.fmtValue(p.value)});
         return;
     };
-    std.debug.print("{f}\n", .{rt.fmtValue(r)});
+    if (r == .string) {
+        const text = try js.string.toUtf8(init.gpa, try r.string.view(rt));
+        defer init.gpa.free(text);
+        std.debug.print("{s}\n", .{text});
+    } else std.debug.print("{f}\n", .{rt.fmtValue(r)});
     try rt.runJobs();
 }

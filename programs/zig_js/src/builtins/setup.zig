@@ -11,6 +11,9 @@ const array = @import("array.zig");
 const text = @import("text.zig");
 const numbers = @import("numbers.zig");
 const collections = @import("collections.zig");
+const regexp = @import("regexp.zig");
+const json = @import("json.zig");
+const date = @import("date.zig");
 const scope = @import("../scope.zig");
 const Runtime = @import("../runtime.zig").Runtime;
 const Realm = @import("../realm.zig").Realm;
@@ -192,6 +195,22 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
     inline for (numbers.math_constants) |x| try math.put(rt, try keyOf(rt, x[0]), .{ .number = x[1] }, .none);
     try tag(rt, math, "Math");
     try g.put(rt, try keyOf(rt, "Math"), .{ .object = math }, .hidden);
+
+    const rc = try class(rt, "RegExp", regexp.constructor, 2, 0, r.get(.regexp_prototype));
+    try methods(rt, rc, &.{.{ .name = "@@species", .f = function.returnThis, .kind = .getter }});
+    try methods(rt, r.get(.regexp_prototype), &regexp.methods);
+    try methods(rt, r.get(.regexp_iterator_prototype), &.{.{ .name = "next", .f = regexp.iteratorNext }});
+    try tag(rt, r.get(.regexp_iterator_prototype), "RegExp String Iterator");
+    const js = try rt.newObject();
+    try methods(rt, js, &json.methods);
+    try tag(rt, js, "JSON");
+    try g.put(rt, try keyOf(rt, "JSON"), .{ .object = js }, .hidden);
+    const dc = try class(rt, "Date", date.constructor, 7, 0, r.get(.date_prototype));
+    try methods(rt, dc, &date.statics);
+    try methods(rt, r.get(.date_prototype), &date.methods);
+    try r.get(.date_prototype).put(rt, try keyOf(rt, "toGMTString"), try r.get(.date_prototype).get(rt, try keyOf(rt, "toUTCString")), .hidden);
+    const dp = try function.newNative(rt, date.toPrimitive, "[Symbol.toPrimitive]", 1, 0, &.{});
+    try r.get(.date_prototype).put(rt, rt.sym(.toPrimitive), .{ .object = dp }, .config);
 
     inline for (.{
         .{ "Map", collections.Which.map, Realm.Slot.map_prototype, &collections.map_methods },

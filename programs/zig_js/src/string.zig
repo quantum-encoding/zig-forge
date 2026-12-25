@@ -380,6 +380,15 @@ pub const Builder = struct {
         try b.view(try s.view(b.rt));
     }
 
+    /// A point `restore` can cut back to.
+    pub fn save(b: *const Builder) usize {
+        return b.len();
+    }
+
+    pub fn restore(b: *Builder, n: usize) void {
+        if (b.is_wide) b.wide.shrinkRetainingCapacity(n) else b.narrow.shrinkRetainingCapacity(n);
+    }
+
     pub fn finish(b: *Builder) Error!*String {
         return if (b.is_wide) fromUnits(b.rt, b.wide.items) else fromLatin1(b.rt, b.narrow.items);
     }
