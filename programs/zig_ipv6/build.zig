@@ -47,6 +47,18 @@ pub fn build(b: *std.Build) void {
         });
         freestanding.dependOn(&obj.step);
     }
+    // The TAP demonstration: Linux only, run by tools/demo.py.
+    if (target.result.os.tag == .linux) {
+        const demo_mod = b.createModule(.{
+            .root_source_file = b.path("demo/tap.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        demo_mod.addImport("zig_ipv6", mod);
+        const demo = b.addExecutable(.{ .name = "zig-ipv6-tap", .root_module = demo_mod });
+        b.step("demo", "Build the TAP demonstration").dependOn(&b.addInstallArtifact(demo, .{}).step);
+        test_step.dependOn(&demo.step);
+    }
     test_step.dependOn(freestanding);
     b.getInstallStep().dependOn(freestanding);
 }
