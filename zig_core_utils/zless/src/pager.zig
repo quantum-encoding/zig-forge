@@ -332,6 +332,7 @@ pub const View = struct {
         const again = repeated and (backwards or v.pad == 0);
         v.markAgain();
         if (v.matcher == null) return v.say("No previous regular expression", .{});
+        if (repeated and backwards and v.pad > 0) return v.say("Nothing to search", .{});
         var left = @max(n, 1);
         var at: ?u64 = v.top.line;
         if (try v.d.atEnd(0)) at = null;
