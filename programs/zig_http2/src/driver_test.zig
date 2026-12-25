@@ -141,7 +141,7 @@ const Session = struct {
     }
 
     fn ask(s: *Session, method: []const u8, path: []const u8) !Seen {
-        const id = try s.peer.open(&.{ f(":method", method), f(":scheme", "http"), f(":path", path) }, true);
+        const id = try s.peer.open(&.{ f(":method", method), f(":scheme", "http"), f(":path", path), f(":authority", "x") }, true);
         try s.settle();
         return s.at(id).*;
     }
@@ -206,6 +206,90 @@ test "server: content over the limits is 413 or 503 without the handler, and the
     try testing.expect(s.server.buffered <= 3500);
 }
 
+/// Counts the octets in use, and the most there were.
+const Meter = struct {
+    child: std.mem.Allocator,
+    now: usize = 0,
+    peak: usize = 0,
+
+    fn allocator(m: *Meter) std.mem.Allocator {
+        return .{ .ptr = m, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn change(m: *Meter, old: usize, new: usize) void {
+        m.now = m.now - old + new;
+        m.peak = @max(m.peak, m.now);
+    }
+    fn alloc(p: *anyopaque, n: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const m: *Meter = @ptrCast(@alignCast(p));
+        const got = m.child.rawAlloc(n, a, ra) orelse return null;
+        m.change(0, n);
+        return got;
+    }
+    fn resize(p: *anyopaque, b: []u8, a: std.mem.Alignment, n: usize, ra: usize) bool {
+        const m: *Meter = @ptrCast(@alignCast(p));
+        if (!m.child.rawResize(b, a, n, ra)) return false;
+        m.change(b.len, n);
+        return true;
+    }
+    fn remap(p: *anyopaque, b: []u8, a: std.mem.Alignment, n: usize, ra: usize) ?[*]u8 {
+        const m: *Meter = @ptrCast(@alignCast(p));
+        const got = m.child.rawRemap(b, a, n, ra) orelse return null;
+        m.change(b.len, n);
+        return got;
+    }
+    fn free(p: *anyopaque, b: []u8, a: std.mem.Alignment, ra: usize) void {
+        const m: *Meter = @ptrCast(@alignCast(p));
+        m.child.rawFree(b, a, ra);
+        m.change(b.len, 0);
+    }
+};
+
+test "server: what content takes in memory stays near what is counted for it" {
+    var app: App = .{};
+    var meter: Meter = .{ .child = testing.allocator };
+    var server = try http2.Server.init(meter.allocator(), .{}, rig.clock, app.handler());
+    defer server.deinit();
+    var peer = try http2.Connection.init(testing.allocator, .client, .{}, rig.clock);
+    defer peer.deinit();
+    const fixed = meter.now;
+    var ids: [8]u31 = undefined;
+    for (&ids) |*id| id.* = try peer.open(&post, false);
+    const part: [5000]u8 = @splat('p');
+    var sent: usize = 0;
+    while (sent < 7_000_000) {
+        const before = sent;
+        for (ids) |id| {
+            sent += try peer.sendData(id, &part, false);
+            const up = peer.pendingOutput();
+            try server.receive(up);
+            peer.outputSent(up.len);
+            var down = server.pendingOutput();
+            const n = down.len;
+            while (down.len > 0) down = down[(try peer.receive(down)).consumed..];
+            try server.outputSent(n);
+        }
+        if (sent == before) return error.Stuck;
+    }
+    try testing.expect(server.buffered >= sent);
+    errdefer std.debug.print("counted {d}, peak {d}\n", .{ server.buffered, meter.peak - fixed });
+    // Half as much again for lists that grow, and one old copy while it is moved.
+    try testing.expect(meter.peak - fixed <= server.buffered / 4 * 7 + 1_000_000);
+}
+
+test "server: the fields of requests that never end are counted too" {
+    var app: App = .{};
+    var s = try Session.init(testing.allocator, &app, .{ .max_buffered = 1000 });
+    defer s.deinit();
+    var refused: usize = 0;
+    for (0..20) |_| {
+        const id = try s.peer.open(&post, false);
+        try s.settle();
+        refused += @intFromBool(s.at(id).status == 503);
+        try testing.expect(s.server.buffered <= 1000);
+    }
+    try testing.expect(refused >= 10 and refused < 20);
+}
+
 test "server: header list over the limit is 431; shutdown finishes what is open" {
     var app: App = .{};
     var s = try Session.init(testing.allocator, &app, .{ .connection = .{ .max_header_list_size = 1000 } });
@@ -231,7 +315,7 @@ test "server: a reset in the middle frees the exchange" {
     var app: App = .{};
     var s = try Session.init(testing.allocator, &app, .{ .connection = .{ .max_output = 100 } });
     defer s.deinit();
-    const id = try s.peer.open(&.{ f(":method", "GET"), f(":scheme", "http"), f(":path", "/source") }, true);
+    const id = try s.peer.open(&.{ f(":method", "GET"), f(":scheme", "http"), f(":path", "/source"), f(":authority", "x") }, true);
     try s.server.receive(s.peer.pendingOutput());
     s.peer.outputSent(s.peer.pendingOutput().len);
     try testing.expectEqual(1, s.server.exchanges.items.len);
@@ -379,7 +463,7 @@ fn secured(input: []const u8, clean: bool, fail_at: ?usize) !Secured {
     @memcpy(&r.tail, socket.sent.items[socket.sent.items.len - 5 ..]);
     var peer: http2.Connection = try .init(testing.allocator, .client, .{}, rig.clock);
     defer peer.deinit();
-    _ = try peer.open(&.{ f(":method", "GET"), f(":scheme", "https"), f(":path", "/source") }, true);
+    _ = try peer.open(&.{ f(":method", "GET"), f(":scheme", "https"), f(":path", "/source"), f(":authority", "x") }, true);
     var rest: []const u8 = socket.sent.items;
     while (rest.len > 0) {
         const got = try peer.receive(rest);
@@ -396,7 +480,7 @@ fn secured(input: []const u8, clean: bool, fail_at: ?usize) !Secured {
 test "serveSecure: answers through small buffers, close_notify, truncation, a bad record, a bad peer" {
     var peer: http2.Connection = try .init(testing.allocator, .client, .{}, rig.clock);
     defer peer.deinit();
-    _ = try peer.open(&.{ f(":method", "GET"), f(":scheme", "https"), f(":path", "/source") }, true);
+    _ = try peer.open(&.{ f(":method", "GET"), f(":scheme", "https"), f(":path", "/source"), f(":authority", "x") }, true);
     const input = peer.pendingOutput();
 
     const clean = try secured(input, true, null);
@@ -651,6 +735,24 @@ test "client: how a request can fail" {
         defer s.conn.deinit();
         try s.conn.put(.goaway, 0, 0, "\x00\x00\x00\x00\x00\x00\x00\x00");
         try expectOutcome(error.NotProcessed, &s, .{});
+    }
+    { // GOAWAY names the last stream that may have been processed, and that one is answered.
+        var s = try Script.init();
+        defer s.conn.deinit();
+        try s.conn.put(.goaway, 0, 0, "\x00\x00\x00\x01\x00\x00\x00\x00");
+        try s.conn.headers(1, es, &rig.ok);
+        var x: Fixture = undefined;
+        try x.init(testing.allocator, s.conn.in.items, .{});
+        defer x.deinit();
+        var got = try x.client.fetch(request);
+        defer got.deinit();
+        try testing.expectEqual(200, got.status);
+    }
+    { // Without the answer it is lost, not safe to send again.
+        var s = try Script.init();
+        defer s.conn.deinit();
+        try s.conn.put(.goaway, 0, 0, "\x00\x00\x00\x01\x00\x00\x00\x00");
+        try expectOutcome(error.ConnectionLost, &s, .{});
     }
     {
         var s = try Script.init();

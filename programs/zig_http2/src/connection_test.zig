@@ -112,7 +112,7 @@ test "client: stream numbers, 1xx, HEAD, and no DATA where there can be none" {
     var r = try Rig.init(.client, .{});
     defer r.deinit();
     try testing.expectEqual(1, try r.c.open(&get, true));
-    try testing.expectEqual(3, try r.c.open(&.{ f(":method", "HEAD"), f(":scheme", "http"), f(":path", "/") }, true));
+    try testing.expectEqual(3, try r.c.open(&.{ f(":method", "HEAD"), f(":scheme", "http"), f(":path", "/"), f(":authority", "x") }, true));
     try r.headers(1, 0, &.{f(":status", "100")});
     try testing.expectEqual(100, (try r.next()).?.informational.head.status);
     try r.headers(1, 0, &ok);
@@ -169,7 +169,7 @@ test "a large header block goes out as HEADERS and CONTINUATION, and comes in so
     for (frames) |x| try s.put(x.h.type, x.h.flags, x.h.stream, x.payload);
     const e = (try s.next()).?.request;
     try testing.expect(e.end_stream);
-    try testing.expectEqualStrings(&big, e.fields[3].value);
+    try testing.expectEqualStrings(&big, e.fields[4].value);
 }
 
 // ---- stream states, §5.1 ----
@@ -383,6 +383,44 @@ test "receiving: a stream opened before our SETTINGS were read has 65535 until t
     return error.WindowNotEnforced;
 }
 
+test "receiving: DATA on a stream that was reset still returns the connection window" {
+    var r = try Rig.init(.server, .{ .connection_window = 65535 });
+    defer r.deinit();
+    try r.headers(1, 0, &post);
+    try r.drain();
+    try r.c.reset(1, .cancel);
+    const part: [16384]u8 = @splat('x');
+    var given: usize = 0;
+    for (0..20) |_| { // five windows of it
+        try r.put(.data, 0, 1, &part);
+        try testing.expectEqual(null, try r.next());
+        for (try r.sent()) |s| if (s.h.type == .window_update and s.h.stream == 0) {
+            given += std.mem.readInt(u32, s.payload[0..4], .big);
+        };
+    }
+    try testing.expectEqual(20 * 16384, given);
+}
+
+test "receiving: a window under 65535 is given back though the peer passed it before reading our SETTINGS" {
+    var r = try Rig.raw(.server, .{ .stream_window = 16384 });
+    defer r.deinit();
+    try r.in.appendSlice(gpa, frame.client_preface);
+    try r.put(.settings, 0, 0, "");
+    try r.headers(1, 0, &post);
+    const part: [10_000]u8 = @splat('x');
+    try r.put(.data, 0, 1, &part);
+    try r.put(.data, 0, 1, &part);
+    try r.put(.settings, flag.ack, 0, "");
+    while (r.in.items.len > 0) if (try r.next()) |e| if (e == .data) try r.c.release(1, e.data.bytes.len);
+    // The peer has 16384 - 20000 left. All of it was released, so it must hear of 20000 more:
+    // nothing else will happen that could tell it.
+    var given: u32 = 0;
+    for (try r.sent()) |s| {
+        if (s.h.type == .window_update and s.h.stream == 1) given += std.mem.readInt(u32, s.payload[0..4], .big);
+    }
+    try testing.expectEqual(20_000, given);
+}
+
 test "sending: the connection window holds when the stream's is larger" {
     var r = try Rig.init(.server, .{ .max_output = 1 << 20 });
     defer r.deinit();
@@ -421,6 +459,34 @@ test "sending: both windows, a lowered initial window, and overflow" {
     try testing.expectEqual(ErrorCode.flow_control_error, (try r.next()).?.reset.code);
     try r.word(.window_update, 0, frame.max_window);
     try r.expectFailed(.flow_control_error);
+}
+
+test "sending: a new initial window may not take a stream past 2^31-1" {
+    var r = try Rig.init(.server, .{});
+    defer r.deinit();
+    try r.headers(1, 0, &post);
+    try r.word(.window_update, 1, frame.max_window - 65535);
+    try r.drain();
+    try r.setting(.initial_window_size, 65536);
+    try r.expectFailed(.flow_control_error);
+}
+
+test "WINDOW_UPDATE: the reserved bit is ignored, and two for each DATA frame are free" {
+    var r = try Rig.init(.server, .{ .overhead = .{ .burst = 10, .per_second = 0 } });
+    defer r.deinit();
+    try r.headers(1, es, &get);
+    try r.drain();
+    try r.c.respond(1, &ok, false);
+    try testing.expectEqual(1, try r.c.sendData(1, "x", false));
+    const before = r.c.send_window;
+    var left: usize = 0;
+    // Ten less the SETTINGS and its acknowledgement of `init`, and two free ones.
+    while (left < 100) : (left += 1) {
+        try r.word(.window_update, 0, (1 << 31) | 5);
+        if ((try r.next()).? == .failed) break;
+    }
+    try testing.expectEqual(10, left);
+    try testing.expectEqual(before + 5 * 10, r.c.send_window);
 }
 
 test "sending: end of stream needs no window, and output is bounded" {
@@ -466,7 +532,7 @@ test "streams over the limit are refused; after GOAWAY new ones are ignored" {
     try r.c.respond(3, &ok, true);
     try testing.expectEqual(0, r.c.streamCount());
     // The block was still decoded: the tables agree.
-    try testing.expectEqual(1, r.enc.table.count);
+    try testing.expectEqual(2, r.enc.table.count); // :authority, x-new
     try testing.expectEqual(r.enc.table.count, r.c.decoder.table.count);
 }
 
@@ -537,6 +603,17 @@ test "CONTINUATION flood: too many frames, or too many octets" {
         try r.put(.continuation, 0, 1, &junk);
         try r.expectFailed(.enhance_your_calm);
     }
+    for ([_]usize{ 500, 501 }) |n| { // the limit itself is allowed, one more is not
+        var r = try Rig.init(.server, .{ .max_header_block = 1000 });
+        defer r.deinit();
+        const junk: [501]u8 = @splat(0x20); // table size updates
+        try r.put(.headers, es, 1, junk[0..500]);
+        try r.put(.continuation, flag.end_headers, 1, junk[0..n]);
+        if (n > 500) try r.expectFailed(.enhance_your_calm) else {
+            try r.drain();
+            try r.expectReset(1, .protocol_error); // it held no request
+        }
+    }
     { // One frame over the limit does not get past it either.
         var r = try Rig.init(.server, .{ .max_header_block = 1000 });
         defer r.deinit();
@@ -556,6 +633,55 @@ test "HPACK bomb: a list over the limit is reported without its fields; the stre
     try r.put(.headers, es | flag.end_headers, 3, &bomb);
     try testing.expectEqual(3, (try r.next()).?.request_too_large.stream);
     try r.c.respond(3, &.{f(":status", "431")}, true);
+}
+
+/// A 4000-octet name into the table, then `n` times two octets that insert it again.
+fn reinsertions(a: std.mem.Allocator, n: usize) ![]const u8 {
+    const b = try a.alloc(u8, 1 + 3 + 4000 + 1 + 2 * n);
+    b[0..4].* = .{ 0x40, 0x7f, 0xa1, 0x1e }; // literal, new name of 127 + 0x21 + (0x1e << 7) = 4000
+    @memset(b[4..][0..4000], 'a');
+    b[4004] = 0;
+    for (0..n) |i| b[4005 + 2 * i ..][0..2].* = .{ 0x7e, 0 }; // literal, name of entry 62, empty value
+    return b;
+}
+
+test "HPACK: the octets a block makes the table copy are bounded by the block and the list limit" {
+    // 20 entries are over the list limit alone, and the stream can still be answered.
+    {
+        var r = try Rig.init(.server, .{});
+        defer r.deinit();
+        try r.put(.headers, flag.end_headers | es, 1, try reinsertions(r.arena.allocator(), 20));
+        try testing.expectEqual(1, (try r.next()).?.request_too_large.stream);
+        // The table followed: its one entry is that name.
+        try testing.expectEqual(1, r.c.decoder.table.count);
+        try r.c.respond(1, &.{f(":status", "431")}, true);
+    }
+    var r = try Rig.init(.server, .{});
+    defer r.deinit();
+    try r.put(.headers, flag.end_headers | es, 1, try reinsertions(r.arena.allocator(), 6000));
+    try r.expectFailed(.enhance_your_calm);
+}
+
+test "header lists over the limit are counted like the frames that carry nothing" {
+    var r = try Rig.init(.server, .{ .overhead = .{ .burst = 10, .per_second = 1 } });
+    defer r.deinit();
+    const block = try reinsertions(r.arena.allocator(), 20);
+    var id: u31 = 1;
+    while (id < 50) : (id += 2) try r.put(.headers, flag.end_headers | es, id, block);
+    var answered: usize = 0;
+    while (try r.next()) |e| switch (e) {
+        .request_too_large => |q| {
+            answered += 1;
+            try r.c.respond(q.stream, &.{f(":status", "431")}, true);
+        },
+        .failed => |x| {
+            try testing.expectEqual(.enhance_your_calm, x.code);
+            try testing.expect(answered >= 5 and answered <= 10);
+            return;
+        },
+        else => return error.Unexpected,
+    };
+    return error.NeverFailed;
 }
 
 test "floods of frames that carry nothing: PING, SETTINGS, PRIORITY, empty DATA, WINDOW_UPDATE, unknown" {

@@ -13,7 +13,12 @@ Recorded 25 Dec 2026 with the patched Zig 0.17.0: 74 mutations, 74 red. The ten 
 `src/secure.zig`, which came last, and were run on their own; nothing the other 64 cover changed
 after them. `tls-alert-write` survived at first: its test never had the server write.
 
-The first run had 54 red. Three of the other ten did not compile and were rewritten. Seven
+The 48 `audit-` ones were written for the audit of 25 Dec 2026 ([AUDIT.md](AUDIT.md)), and all
+122 were run against the version it left. Eight of the 48 survived at first. Seven showed a
+missing test, which was added: `audit-12`, `-21`, `-26`, `-34`, `-36`, `-44`, `-48`. The eighth,
+number 47, showed a condition that could not be true; it is gone, and so is the mutation.
+
+The first run of the author's had 54 red. Three of the other ten did not compile and were rewritten. Seven
 survived, and each showed a missing test, which was added: `int-cap`, `size-update-limit`,
 `bomb-limit`, `send-conn-window`, `ack-window`, `ignored-hpack`, `buffer-limit`.
 
@@ -93,3 +98,56 @@ survived, and each showed a missing test, which was added: `int-cap`, `size-upda
 | `tls-client-resend`: a client goes on writing after half a record was sent | `src/secure.zig` | red | 1: SecureStream: the end, a cut, a bad record and a failed send are told apart, and failures stay |
 | `tls-client-reread`: a client goes on reading after a failure | `src/secure.zig` | red | 1: SecureStream: the end, a cut, a bad record and a failed send are told apart, and failures stay |
 | `tls-client-order`: what the writer has buffered is dropped | `src/secure.zig` | red | 1: SecureStream: a buffered writer keeps the order |
+
+## Written for the audit
+
+| mutation | file | result |
+|---|---|---|
+| `audit-01`: stall: nothing announced at the acknowledgement | `src/connection.zig` | red |
+| `audit-02`: excess insertions unbounded | `src/hpack.zig` | red |
+| `audit-03`: too-large lists not counted | `src/connection.zig` | red |
+| `audit-04`: no authority accepted | `src/fields.zig` | red |
+| `audit-05`: content-length in trailers | `src/fields.zig` | red |
+| `audit-06`: host in trailers | `src/fields.zig` | red |
+| `audit-07`: authority not checked | `src/fields.zig` | red |
+| `audit-08`: pseudo after regular in a response | `src/fields.zig` | red |
+| `audit-09`: length digit overflow by add | `src/fields.zig` | red |
+| `audit-10`: proxy-connection allowed | `src/fields.zig` | red |
+| `audit-11`: DEL in a value | `src/fields.zig` | red |
+| `audit-12`: reserved bit kept out only of streams | `src/frame.zig` | red |
+| `audit-13`: SETTINGS on a stream | `src/frame.zig` | red |
+| `audit-14`: PING on a stream | `src/frame.zig` | red |
+| `audit-15`: RST_STREAM on stream 0 | `src/frame.zig` | red |
+| `audit-16`: SETTINGS acknowledgement with content | `src/frame.zig` | red |
+| `audit-17`: SETTINGS length not checked | `src/frame.zig` | red |
+| `audit-18`: oversized frame accepted | `src/connection.zig` | red |
+| `audit-19`: stream window not charged | `src/connection.zig` | red |
+| `audit-20`: connection window not charged | `src/connection.zig` | red |
+| `audit-21`: DATA on a refused stream not given back | `src/connection.zig` | red |
+| `audit-22`: DATA past END_STREAM accepted | `src/connection.zig` | red |
+| `audit-23`: window update not added to the stream | `src/connection.zig` | red |
+| `audit-24`: connection send window overflow | `src/connection.zig` | red |
+| `audit-25`: stream send window overflow | `src/connection.zig` | red |
+| `audit-26`: initial window overflow | `src/connection.zig` | red |
+| `audit-27`: lower stream number accepted | `src/connection.zig` | red |
+| `audit-28`: even stream accepted | `src/connection.zig` | red |
+| `audit-29`: concurrent streams off by one | `src/connection.zig` | red |
+| `audit-30`: trailers with a wrong length | `src/connection.zig` | red |
+| `audit-31`: END_STREAM on the head with a length | `src/connection.zig` | red |
+| `audit-32`: peer resets not counted | `src/connection.zig` | red |
+| `audit-33`: our resets not counted | `src/connection.zig` | red |
+| `audit-34`: fragments past the block | `src/connection.zig` | red |
+| `audit-35`: CONTINUATION count off | `src/connection.zig` | red |
+| `audit-36`: window credit never spent | `src/connection.zig` | red |
+| `audit-37`: max_output ignored | `src/connection.zig` | red |
+| `audit-38`: peer frame size ignored for DATA | `src/connection.zig` | red |
+| `audit-39`: dynamic index one off | `src/hpack.zig` | red |
+| `audit-40`: integer near u32 wraps | `src/hpack.zig` | red |
+| `audit-41`: never-indexed not kept | `src/hpack.zig` | red |
+| `audit-42`: credentials indexed | `src/hpack.zig` | red |
+| `audit-43`: body limit | `src/server.zig` | red |
+| `audit-44`: buffer limit for heads | `src/server.zig` | red |
+| `audit-45`: handler sees an unfinished request | `src/server.zig` | red |
+| `audit-46`: response limit | `src/client.zig` | red |
+| `audit-48`: goaway loses processed requests | `src/client.zig` | red |
+| `audit-49`: empty authority | `src/fields.zig` | red |

@@ -6,7 +6,8 @@ any stream of octets the caller supplies.
 Pure Zig, no C, no package dependencies. The protocol core makes no OS calls: the caller passes
 the allocator, the octets and a clock. It compiles for `x86_64-freestanding` and
 `aarch64-freestanding` (checked by `zig build test`). Built and tested with the forge's patched
-Zig 0.17.0 on x86_64 Linux; nothing else has been run. Unaudited.
+Zig 0.17.0 on x86_64 Linux and arm64 macOS; nothing else has been run. Audited:
+[AUDIT.md](AUDIT.md).
 
 | build module | what is in it |
 |---|---|
@@ -55,9 +56,9 @@ Each is a field of `Config` (or `server.Options`) and has a test. Going past one
 |---|---|---|---|
 | rapid reset, CVE-2023-44487; and making the server reset, CVE-2025-8671 | `resets` | 200 at once, then 33/s | connection |
 | CONTINUATION flood | `max_continuations`, `max_header_block` | 8 frames, 32 KiB | connection |
-| HPACK bomb | `max_header_list_size` | 32 KiB, counted as RFC 9113 §6.5.2 | request answered 431; the connection goes on |
+| HPACK bomb | `max_header_list_size` | 32 KiB, counted as RFC 9113 §6.5.2 | request answered 431; the connection goes on, unless there are many (`overhead`) or the block makes the table copy more than 4 times the limit and the block together |
 | memory held by compression | `header_table_size`, `encoder_table_size` | 4 KiB each | the peer cannot raise them |
-| PING, SETTINGS, PRIORITY, empty DATA, WINDOW_UPDATE and unknown-frame floods | `overhead` | 1000 at once, then 200/s | connection |
+| PING, SETTINGS, PRIORITY, empty DATA, WINDOW_UPDATE and unknown-frame floods, header lists over the limit | `overhead` | 1000 at once, then 200/s | connection |
 | replies the peer never reads | `max_queued_replies` | 1000 frames | connection |
 | too many streams | `max_concurrent_streams` | 100 | REFUSED_STREAM |
 | request smuggling, response splitting | `fields.zig` | always on | malformed request: RST_STREAM, never reaches the handler |
@@ -65,7 +66,8 @@ Each is a field of `Config` (or `server.Options`) and has a test. Going past one
 
 Header validation refuses more than §8.2.1 requires: names must be RFC 9110 tokens, values may
 hold no control but tab, `content-length` must be one plain number that matches the content,
-`host` must agree with `:authority`, and `:path` may hold no blank, control or `#`. The same
+`host` must agree with `:authority`, an http or https request must have one of them, trailers
+may hold neither `content-length` nor `host`, and `:path` may hold no blank, control or `#`. The same
 checks run on what we send.
 
 ## Not supported
@@ -95,6 +97,7 @@ checks run on what we send.
 | the same, whole checkout | `zig build hpack-suite -- <dir>` | 446 of 446 stories, 47,142 blocks, 548,382 fields |
 | [http2-frame-test-case](https://github.com/http2jp/http2-frame-test-case) `5c67db0d4d68e1fb7d3a241d6e01fc04d981f465` (MIT) | all of it: 12 valid and 22 invalid frames, sha256 of each file in the bundle | 34 of 34, `zig build test` |
 | [python-hpack](https://pypi.org/project/hpack/) 4.2.0, wheel sha256 `858ac0b02280fa582b5080d68db0899c62a80375e0e5413a74970c5e518b6986` | decodes what our encoder wrote for the suite's 32 raw stories, `tools/check_encoder.py` | 3,384 of 3,384 blocks |
+| [nghttp2](https://nghttp2.org) 1.52.0 (Debian 12's library) | `tools/diff_nghttp2.py`: generated conversations, valid and broken, to our server connection and to nghttp2's; what the application is given is compared | 13,464,800 conversations, no unexplained difference |
 | [h2spec](https://github.com/summerwind/h2spec) 2.6.0, release tarball sha256 `157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318` | `--strict` against the example servers | plain TCP: 147 of 147; TLS 1.3: 147 of 147; none skipped |
 | curl 8.24.0 (nghttp2 1.72.0, OpenSSL 4.1.1), Node 26.15.1 | curl and Node's client to our server, over plain TCP and over TLS with the certificate verified; ALPN chosen and refused; a real rapid reset; our client to Node's server the same two ways and to ours over TLS; our client refusing an unknown issuer, a forged one, a wrong name and a server without "h2" | 46 of 46 checks |
 
@@ -105,12 +108,19 @@ zig build -Doptimize=ReleaseSafe && (cd examples/tls && zig build -Doptimize=Rel
 node tools/interop.mjs zig-out/bin <h2spec> examples/tls/zig-out/bin
 ```
 
-Tests of our own: 69 in `zig build test` (Debug and ReleaseSafe), among them 300 connections of
-echoed requests under random cuts and windows, 40,000 mutated conversations, 200,000 mutated
-header blocks, and the server and client with each allocation failing in turn. 74 mutations,
-all caught ([MUTATIONS.md](MUTATIONS.md)).
+The nghttp2 row is run with
 
-`zig build soak -Doptimize=ReleaseSafe -- 20 7` ran 20,872,000 mutated conversations without a
-panic or a broken bound. That mutator is blind: Zig's coverage-guided fuzzer
-(`zig build test --fuzz`) has targets here but has not completed a run, because the machine
-this was written on does not let it delete its corpus files.
+```sh
+python3 tools/diff_nghttp2.py zig-out/bin/trace <seed> <seconds>
+```
+
+Tests of our own: 78 in `zig build test` (Debug, ReleaseSafe and ReleaseFast), among them 300
+connections of echoed requests under random cuts and windows, 40,000 mutated conversations,
+200,000 mutated header blocks, and the server and client with each allocation failing in turn.
+122 mutations, all caught ([MUTATIONS.md](MUTATIONS.md)).
+
+`zig build soak -Doptimize=ReleaseSafe -- 45 99` ran 34,194,000 mutated conversations without a
+panic or a broken bound. Zig's coverage-guided fuzzer has two targets here:
+`zig build test-unit -Doptimize=ReleaseSafe --fuzz=600K` (header blocks) and the same with
+`test-property` (whole conversations). It needs a release mode: Debug has no coverage data on
+x86_64. 611,592 and 600,258 runs found no failure, and few new paths: the coverage hardly grew.

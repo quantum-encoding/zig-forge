@@ -17,8 +17,8 @@ const still: http2.Clock = .{ .nowFn = noTime };
 fn f(name: []const u8, value: []const u8) http2.Field {
     return .{ .name = name, .value = value };
 }
-const get = [_]http2.Field{ f(":method", "GET"), f(":scheme", "http"), f(":path", "/") };
-const post = [_]http2.Field{ f(":method", "POST"), f(":scheme", "http"), f(":path", "/") };
+const get = [_]http2.Field{ f(":method", "GET"), f(":scheme", "http"), f(":path", "/"), f(":authority", "x") };
+const post = [_]http2.Field{ f(":method", "POST"), f(":scheme", "http"), f(":path", "/"), f(":authority", "x") };
 const ok = [_]http2.Field{f(":status", "200")};
 
 /// Writes frames into a fixed buffer.

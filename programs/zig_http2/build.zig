@@ -58,6 +58,7 @@ pub fn build(b: *std.Build) void {
 
     for ([_]struct { []const u8, []const u8, []const u8 }{
         .{ "soak", "src/soak.zig", "soak" },
+        .{ "trace", "src/trace.zig", "trace" },
         .{ "h2c-server", "examples/h2c_server.zig", "example-server" },
         .{ "h2c-client", "examples/h2c_client.zig", "example-client" },
     }) |x| {

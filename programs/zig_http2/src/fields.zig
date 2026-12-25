@@ -18,7 +18,8 @@ pub const Request = struct {
     method: []const u8,
     /// Empty for CONNECT.
     scheme: []const u8 = "",
-    /// From :authority, or Host when there is no :authority; empty when there is neither.
+    /// From :authority, or Host when there is no :authority. Empty only for a scheme other than
+    /// http and https.
     authority: []const u8 = "",
     /// Empty for CONNECT.
     path: []const u8 = "",
@@ -158,7 +159,7 @@ pub fn request(list: []const Field) Error!Request {
     var r: Request = .{ .method = method orelse return error.Malformed, .content_length = regular.content_length };
     if (!isToken(r.method)) return error.Malformed;
     if (authority) |a| {
-        if (!validAuthority(a)) return error.Malformed;
+        if (a.len == 0 or !validAuthority(a)) return error.Malformed;
         // §8.3.1: they must name the same thing, or a proxy and an origin may differ on whose
         // request this is.
         if (regular.host) |h| if (!std.ascii.eqlIgnoreCase(h, a)) return error.Malformed;
@@ -166,13 +167,15 @@ pub fn request(list: []const Field) Error!Request {
     } else if (regular.host) |h| r.authority = h;
 
     if (r.isConnect()) { // §8.5
-        if (scheme != null or path != null or authority == null or authority.?.len == 0) return error.Malformed;
+        if (scheme != null or path != null or authority == null) return error.Malformed;
         return r;
     }
     r.scheme = scheme orelse return error.Malformed;
     r.path = path orelse return error.Malformed;
     if (r.scheme.len == 0 or !std.ascii.isAlphabetic(r.scheme[0])) return error.Malformed;
     for (r.scheme) |c| if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '-' and c != '.') return error.Malformed;
+    // RFC 9110 §4.2: an http URI without a host is invalid. HTTP/1.1 would have no Host for it.
+    if (r.authority.len == 0 and (std.ascii.eqlIgnoreCase(r.scheme, "http") or std.ascii.eqlIgnoreCase(r.scheme, "https"))) return error.Malformed;
     const asterisk = eql(u8, r.path, "*") and eql(u8, r.method, "OPTIONS");
     if (!asterisk and (r.path.len == 0 or r.path[0] != '/')) return error.Malformed;
     if (!validPath(r.path)) return error.Malformed;
@@ -199,8 +202,10 @@ pub fn response(list: []const Field) Error!Response {
     return .{ .status = n, .content_length = regular.content_length };
 }
 
-/// §8.1: no pseudo-header fields.
+/// §8.1: no pseudo-header fields. RFC 9110 §6.5.1: nor what frames or routes a message, which
+/// was decided before the content.
 pub fn trailers(list: []const Field) Error!void {
     var regular: Regular = .{};
     for (list) |f| try regular.add(f); // a name with ':' is no token
+    if (regular.content_length != null or regular.host != null) return error.Malformed;
 }

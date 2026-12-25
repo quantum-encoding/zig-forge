@@ -141,6 +141,6 @@ pub const Rig = struct {
 pub fn f(name: []const u8, value: []const u8) http2.Field {
     return .{ .name = name, .value = value };
 }
-pub const get = [_]http2.Field{ f(":method", "GET"), f(":scheme", "http"), f(":path", "/") };
-pub const post = [_]http2.Field{ f(":method", "POST"), f(":scheme", "http"), f(":path", "/") };
+pub const get = [_]http2.Field{ f(":method", "GET"), f(":scheme", "http"), f(":path", "/"), f(":authority", "x") };
+pub const post = [_]http2.Field{ f(":method", "POST"), f(":scheme", "http"), f(":path", "/"), f(":authority", "x") };
 pub const ok = [_]http2.Field{f(":status", "200")};

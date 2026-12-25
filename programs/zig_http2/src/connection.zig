@@ -67,7 +67,7 @@ pub const Config = struct {
     /// variant that makes the server do the resetting (CVE-2025-8671). Server only.
     resets: Rate = .{ .burst = 200, .per_second = 33 },
     /// Frames that carry nothing: PING, SETTINGS, PRIORITY, empty DATA, unknown types, 1xx
-    /// responses, and WINDOW_UPDATE beyond two for each DATA frame we sent.
+    /// responses, header lists over `max_header_list_size`, and WINDOW_UPDATE beyond two for each DATA frame we sent.
     overhead: Rate = .{ .burst = 1000, .per_second = 200 },
 };
 
@@ -634,7 +634,11 @@ pub const Connection = struct {
     /// compression state belongs to the connection (§4.3).
     fn blockIn(c: *Connection, id: u31, end: bool, self_dependent: bool, block: []const u8) Allocator.Error!?Event {
         if (block.len > c.config.max_header_block) return try c.fail(.enhance_your_calm, "header block too large");
-        c.decoder.decode(block, &c.list) catch return try c.fail(.compression_error, "header block does not decode");
+        c.decoder.decode(block, &c.list) catch |e| return switch (e) {
+            error.TooManyInsertions => try c.fail(.enhance_your_calm, "header block costs too much to decode"),
+            else => try c.fail(.compression_error, "header block does not decode"),
+        };
+        if (c.list.too_large) if (try c.overheadFrame()) |e| return e;
         if (c.isIgnored(id)) {
             c.last_peer = @max(c.last_peer, id); // no longer idle
             return null;
@@ -797,7 +801,11 @@ pub const Connection = struct {
             c.settings_acked = true;
             c.decoder.setLimit(c.config.header_table_size);
             const change = @as(i64, c.config.stream_window) - frame.default_window;
-            for (c.streams[0..c.count]) |*s| s.recv_window += change;
+            for (c.streams[0..c.count]) |*s| {
+                s.recv_window += change;
+                // With a smaller window, what was too little to announce may be all of it.
+                if (s.recv_open) try c.giveBackStream(s, 0);
+            }
             return null;
         }
         var it: frame.SettingIterator = .{ .rest = records };

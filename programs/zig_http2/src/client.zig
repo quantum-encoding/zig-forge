@@ -235,7 +235,7 @@ pub const Client = struct {
                 // §8.1: NO_ERROR after a complete response only stops the upload.
                 if (x.outcome != null) return;
                 c.last_reset = r.code;
-                x.outcome = if (r.code == .refused_stream and r.by_peer) error.NotProcessed else error.StreamReset;
+                x.outcome = if (r.code == .refused_stream) error.NotProcessed else error.StreamReset;
             },
             .goaway => |g| for (c.exchanges.items) |x| {
                 if (x.outcome == null and x.id > g.last_stream) x.outcome = error.NotProcessed;

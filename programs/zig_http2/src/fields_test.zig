@@ -20,7 +20,7 @@ test "requests that are well formed" {
     try testing.expectEqual(12, r.content_length);
     const h = try fields.request(&.{ f(":method", "GET"), f(":scheme", "http"), f(":path", "/"), f("host", "h:80") });
     try testing.expectEqualStrings("h:80", h.authority);
-    _ = try fields.request(&.{ f(":method", "OPTIONS"), f(":scheme", "http"), f(":path", "*") });
+    _ = try fields.request(&.{ f(":method", "OPTIONS"), f(":scheme", "http"), f(":path", "*"), f("host", "h") });
     const c = try fields.request(&.{ f(":method", "CONNECT"), f(":authority", "[::1]:443") });
     try testing.expect(c.isConnect());
     _ = try fields.request(&(get ++ .{ f("x", ""), f("y", "a\tb \x80\xff"), f("cookie", "a=1"), f("cookie", "b=2") }));
@@ -87,7 +87,29 @@ test "pseudo-header fields that make a request malformed" {
     for (bad, 0..) |b, i| {
         errdefer std.debug.print("accepted #{d}\n", .{i});
         try testing.expectError(error.Malformed, fields.request(b));
+        // With an authority too, so that its absence is not what is refused.
+        for (b) |x| {
+            if (std.mem.eql(u8, x.name, ":authority") or std.mem.eql(u8, x.value, "CONNECT")) break;
+        } else {
+            var list: [8]F = undefined;
+            list[0] = f(":authority", "a");
+            @memcpy(list[1..][0..b.len], b);
+            try testing.expectError(error.Malformed, fields.request(list[0 .. b.len + 1]));
+        }
     }
+}
+
+test "an http or https request names its host (RFC 9110 §4.2.1, §4.2.2)" {
+    for ([_][]const u8{ "http", "https", "HTTPS" }) |scheme| {
+        const list = [_]F{ f(":method", "GET"), f(":scheme", scheme), f(":path", "/") };
+        try testing.expectError(error.Malformed, fields.request(&list));
+        try testing.expectError(error.Malformed, fields.request(&(list ++ .{f(":authority", "")})));
+        try testing.expectError(error.Malformed, fields.request(&(list ++ .{f("host", "")})));
+        _ = try fields.request(&(list ++ .{f("host", "h")}));
+    }
+    // Another scheme may have none, but not an empty one.
+    try testing.expectError(error.Malformed, fields.request(&.{ f(":method", "GET"), f(":scheme", "coap"), f(":authority", ""), f(":path", "/") }));
+    _ = try fields.request(&.{ f(":method", "GET"), f(":scheme", "coap"), f(":path", "/") });
 }
 
 test "responses and trailers" {
@@ -103,4 +125,7 @@ test "responses and trailers" {
     try fields.trailers(&.{f("grpc-status", "0")});
     try testing.expectError(error.Malformed, fields.trailers(&.{f(":status", "200")}));
     try testing.expectError(error.Malformed, fields.trailers(&.{f("transfer-encoding", "chunked")}));
+    // RFC 9110 §6.5.1: not a place for framing or routing.
+    try testing.expectError(error.Malformed, fields.trailers(&.{f("content-length", "0")}));
+    try testing.expectError(error.Malformed, fields.trailers(&.{f("host", "x")}));
 }

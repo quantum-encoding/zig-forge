@@ -72,6 +72,7 @@ const Exchange = struct {
     arena: std.heap.ArenaAllocator,
     head: fields_mod.Request,
     fields: []const Field,
+    /// Not in the arena, which would keep every size it grew through.
     body: std.ArrayList(u8) = .empty,
     trailers: []const Field = &.{},
     /// Counted against `max_buffered`.
@@ -88,6 +89,7 @@ const Exchange = struct {
 
     fn destroy(x: *Exchange, gpa: Allocator) void {
         if (x.response) |r| if (r.source) |s| if (s.closeFn) |close| close(s.context);
+        x.body.deinit(gpa);
         x.arena.deinit();
         gpa.destroy(x);
     }
@@ -170,7 +172,7 @@ pub const Server = struct {
                 if (x.response != null) return;
                 if (x.body.items.len + d.bytes.len > s.options.max_request_body) return s.refuse(d.stream, "413");
                 if (s.buffered + d.bytes.len > s.options.max_buffered) return s.refuse(d.stream, "503");
-                try x.body.appendSlice(x.arena.allocator(), d.bytes);
+                try x.body.appendSlice(s.gpa, d.bytes);
                 x.buffered += d.bytes.len;
                 s.buffered += d.bytes.len;
                 if (d.end_stream) try s.answer(x);

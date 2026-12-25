@@ -1,9 +1,10 @@
 //! HPACK, RFC 7541: a decoder and an encoder, each with a bounded dynamic table.
 //!
 //! Every allocation is made in `init` and its size comes from the caller's limits, so nothing
-//! a peer sends makes this file allocate. The decoder's work is linear in the block it is
-//! given; what a block may expand to is bounded by the `FieldList` it writes to (the defence
-//! against HPACK bombs: one-byte references to a large table entry).
+//! a peer sends makes this file allocate. What a block may expand to is bounded by the
+//! `FieldList` it writes to (the defence against HPACK bombs: one-byte references to a large
+//! table entry). Past that the table is still kept up to date, and what that copies is bounded
+//! too, so the decoder's work is linear in the block and the list limit together.
 
 const std = @import("std");
 const huffman = @import("huffman");
@@ -195,6 +196,8 @@ pub const FieldList = struct {
     /// The block held more than `max_size`. The fields past it were decoded, so the dynamic
     /// table is right and the connection can go on, but they are not in the list.
     too_large: bool = false,
+    /// Octets copied for the dynamic table alone since then.
+    excess: usize = 0,
 
     /// `max_size` is the largest header list accepted (SETTINGS_MAX_HEADER_LIST_SIZE).
     pub fn init(gpa: Allocator, max_size: u32) Allocator.Error!FieldList {
@@ -215,6 +218,7 @@ pub const FieldList = struct {
         l.count = 0;
         l.size = 0;
         l.too_large = false;
+        l.excess = 0;
     }
 
     /// Valid until the list is cleared or decoded into again.
@@ -223,7 +227,8 @@ pub const FieldList = struct {
     }
 };
 
-/// Every one of these is a connection error of type COMPRESSION_ERROR (RFC 9113 §4.3).
+/// Every one of these is a connection error, of type COMPRESSION_ERROR (RFC 9113 §4.3) but for
+/// the last.
 pub const DecodeError = IntError || error{
     /// Index 0, or past the end of both tables.
     InvalidIndex,
@@ -234,6 +239,9 @@ pub const DecodeError = IntError || error{
     /// We lowered the limit and the peer acknowledged it, but the next block did not start
     /// with a size update (§4.2).
     MissingSizeUpdate,
+    /// The block is over the list limit and goes on to insert large entries by two-octet
+    /// references: ENHANCE_YOUR_CALM.
+    TooManyInsertions,
 };
 
 pub const Decoder = struct {
@@ -347,7 +355,10 @@ pub const Decoder = struct {
         if (!index) return;
         // No room in the list, but the table must still follow the peer's. What does not fit
         // in `scratch` does not fit in the table either, and empties it.
-        if (try copyPair(name, value, d.scratch)) |pair| {
+        const pair_or_null = try copyPair(name, value, d.scratch);
+        list.excess += if (pair_or_null) |pair| pair.octets.len else d.scratch.len;
+        if (list.excess > 4 * (list.max_size + block.len)) return error.TooManyInsertions;
+        if (pair_or_null) |pair| {
             d.table.insert(pair.octets[0..pair.name_len], pair.octets[pair.name_len..]);
         } else {
             d.table.evictTo(0);
