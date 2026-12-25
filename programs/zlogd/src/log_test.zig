@@ -495,3 +495,29 @@ test "fuzz: entry decoder" {
         while (it.next()) |f| std.mem.doNotOptimizeAway(f);
     }
 }
+
+test "growth: exactly what appending adds, with padding and new segments" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var disk: SimDisk = .{ .arena = arena.allocator(), .record = false };
+    const l = try arena.allocator().create(zlog.Log);
+    try l.open(disk.storage(), .{ .segment_max = 5 * format.block_len, .total_max = 1 << 40, .segments_max = 4000 }, support.boot, 1);
+    var prng = std.Random.DefaultPrng.init(8);
+    const rng = prng.random();
+    var buf: [entry.max_len]u8 = undefined;
+    var before = fileBytes(l);
+    for (1..600) |n| {
+        const payload = support.makeEntry(&buf, n, if (rng.boolean()) rng.uintLessThan(usize, 300) else rng.uintLessThan(usize, 32_000));
+        const want = l.growth(payload.len);
+        _ = try l.append(payload, 1);
+        try testing.expectEqual(want, fileBytes(l) - before);
+        before = fileBytes(l);
+    }
+    try testing.expect(l.count > 10);
+}
+
+fn fileBytes(l: *const zlog.Log) u64 {
+    var n: u64 = 0;
+    for (l.segments[0..l.count]) |s| n += s.size;
+    return n;
+}

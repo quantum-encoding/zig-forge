@@ -157,6 +157,14 @@ pub const Log = struct {
         l.dirty = true;
     }
 
+    /// How much larger appending `payload_len` bytes makes the log, padding included.
+    pub fn growth(l: *const Log, payload_len: usize) u64 {
+        const len = format.frameLen(payload_len);
+        const at = format.placeFrame(l.end, payload_len);
+        if (!l.closed and at + len <= l.options.segment_max) return at + len - l.end;
+        return format.placeFrame(format.header_len, payload_len) + len;
+    }
+
     /// Append one encoded entry. On an error nothing was appended and the log is still usable.
     pub fn append(l: *Log, payload: []const u8, now: i64) AppendError!u64 {
         if (payload.len > format.max_payload) return error.EntryTooLong;

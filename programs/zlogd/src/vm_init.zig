@@ -129,13 +129,102 @@ fn copyKmsg() void {
     _ = linux.close(in);
 }
 
+fn sendAs(uid: u32, text: []const u8) noreturn {
+    _ = must("setresuid", linux.setresuid(uid, uid, uid));
+    const fd = connect("/dev/log", linux.SOCK.DGRAM);
+    send(fd, text);
+    linux.exit(0);
+}
+
+/// Send with a descriptor attached.
+fn sendWithDescriptor(fd: linux.fd_t, text: []const u8) void {
+    var control: [24]u8 align(8) = @splat(0);
+    const head: *linux.cmsghdr = @ptrCast(&control);
+    head.* = .{ .len = @sizeOf(linux.cmsghdr) + 4, .level = linux.SOL.SOCKET, .type = linux.SCM.RIGHTS };
+    @memcpy(control[@sizeOf(linux.cmsghdr)..][0..4], std.mem.asBytes(&fd));
+    const iov = [1]std.posix.iovec_const{.{ .base = text.ptr, .len = text.len }};
+    const msg: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
+    _ = must("sendmsg", linux.sendmsg(fd, &msg, 0));
+}
+
+fn descriptors(pid: linux.pid_t) usize {
+    var path: [40]u8 = undefined;
+    var n: usize = 0;
+    for (0..256) |i| {
+        const p = std.fmt.bufPrintSentinel(&path, "/proc/{d}/fd/{d}", .{ pid, i }, 0) catch return 0;
+        var target: [64]u8 = undefined;
+        n += @intFromBool(linux.errno(linux.readlink(p, &target, target.len)) == .SUCCESS);
+    }
+    return n;
+}
+
+/// A registered process sends and ends while zlogd is held up, and another gets its number and
+/// sends too, before zlogd looks at either.
+fn reuse() noreturn {
+    _ = must("mount /disk", linux.mount("tmp", "/disk", "tmpfs", 0, 0));
+    // So that numbers come round soon.
+    const max: linux.fd_t = @intCast(must("open pid_max", linux.open("/proc/sys/kernel/pid_max", .{ .ACCMODE = .WRONLY }, 0)));
+    send(max, "400");
+    _ = linux.close(max);
+    const z = startZlogd("990:991");
+    say("READY {}", .{z.ready});
+    var go: [2]linux.fd_t = undefined;
+    _ = must("pipe", linux.pipe2(&go, .{ .CLOEXEC = true }));
+    const web: linux.pid_t = @intCast(must("fork", linux.fork()));
+    if (web == 0) {
+        var b: [1]u8 = undefined;
+        _ = linux.read(go[0], &b, 1);
+        sendAs(1234, "<14>a: from the unit");
+    }
+    const c = connect("/run-output", linux.SOCK.STREAM);
+    var line: [60]u8 = undefined;
+    send(c, std.fmt.bufPrint(&line, "ZLOGD1 unit=web pid={d}\n", .{web}) catch "");
+    sleep(300);
+    const open = descriptors(z.pid);
+    _ = linux.kill(z.pid, .STOP);
+    send(go[1], "x");
+    _ = wait(web);
+    const again = for (0..2000) |_| {
+        const pid: linux.pid_t = @intCast(must("fork", linux.fork()));
+        if (pid == 0) {
+            if (linux.getpid() == web) {
+                _ = must("setresuid", linux.setresuid(1235, 1235, 1235));
+                const fd = connect("/dev/log", linux.SOCK.DGRAM);
+                send(fd, "<14>a: from another");
+                for (0..8) |_| sendWithDescriptor(fd, "<14>a: with a descriptor");
+            }
+            linux.exit(0);
+        }
+        _ = wait(pid);
+        if (pid == web) break true;
+    } else false;
+    say("REUSED {}", .{again});
+    _ = linux.kill(z.pid, .CONT);
+    sleep(500);
+    say("DESCRIPTORS {d} {d}", .{ open, descriptors(z.pid) });
+    _ = linux.kill(z.pid, .TERM);
+    say("STOPPED {d}", .{wait(z.pid)});
+    const show = must("fork", linux.fork());
+    if (show == 0) {
+        _ = linux.execve("/zlog", &[_:null]?[*:0]const u8{ "/zlog", "-o", "json", "-t", "a", "--dir", "/disk/log" }, &env);
+        linux.exit(127);
+    }
+    _ = wait(@intCast(show));
+    powerOff();
+}
+
 pub fn main(init: std.process.Init.Minimal) void {
     var second = false;
+    var numbers = false;
     var it = init.args.iterate();
-    while (it.next()) |a| second = second or std.mem.eql(u8, a, "phase2");
+    while (it.next()) |a| {
+        second = second or std.mem.eql(u8, a, "phase2");
+        numbers = numbers or std.mem.eql(u8, a, "reuse");
+    }
 
     _ = must("mount /dev", linux.mount("dev", "/dev", "devtmpfs", 0, 0));
     _ = must("mount /proc", linux.mount("proc", "/proc", "proc", 0, 0));
+    if (numbers) reuse();
     _ = must("mount /disk", linux.mount("/dev/vda", "/disk", "ext4", 0, 0));
 
     if (!second) {

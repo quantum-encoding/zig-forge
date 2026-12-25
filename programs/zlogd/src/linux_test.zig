@@ -53,6 +53,48 @@ const Pair = struct {
     }
 };
 
+/// Receive, and close the sender's pidfd.
+fn take(p: *Pair, buf: []u8) sys.SysError!sys.Received {
+    const r = try sys.receive(p.rx, buf);
+    if (r.process >= 0) sys.close(r.process);
+    return r;
+}
+
+test "a datagram comes with the process that sent it" {
+    var p: Pair = .{};
+    try p.init();
+    defer p.deinit();
+    const me: sys.fd_t = try sys.openProcess(@intCast(linux.getpid()));
+    defer sys.close(me);
+    // Another process that sends, and is gone and its number free when the datagram is read.
+    const child = linux.fork();
+    if (child == 0) {
+        _ = linux.write(p.tx, "x", 1);
+        linux.exit(0);
+    }
+    var status: i32 = 0;
+    const other: sys.fd_t = try sys.openProcess(@intCast(child));
+    defer sys.close(other);
+    _ = linux.waitpid(@intCast(child), &status, 0);
+    var buf: [8]u8 = undefined;
+    const theirs = try sys.receive(p.rx, &buf);
+    defer if (theirs.process >= 0) sys.close(theirs.process);
+    try testing.expectEqual(@as(u32, @intCast(child)), theirs.from.?.pid);
+    try p.send("y", &.{});
+    const mine = try sys.receive(p.rx, &buf);
+    defer if (mine.process >= 0) sys.close(mine.process);
+    if (sys.sameProcess(me, me) == null or mine.process < 0) {
+        std.debug.print("this kernel cannot tell; not tested\n", .{});
+        return;
+    }
+    try testing.expectEqual(true, sys.sameProcess(me, mine.process));
+    try testing.expectEqual(false, sys.sameProcess(other, mine.process));
+    if (theirs.process >= 0) {
+        try testing.expectEqual(true, sys.sameProcess(other, theirs.process));
+        try testing.expectEqual(false, sys.sameProcess(me, theirs.process));
+    } else std.debug.print("this kernel does not name a sender that is gone\n", .{});
+}
+
 test "receive: the kernel's credentials; attached descriptors are never kept" {
     var p: Pair = .{};
     try p.init();
@@ -61,14 +103,14 @@ test "receive: the kernel's credentials; attached descriptors are never kept" {
     const before = try openDescriptors();
     for (0..20) |_| {
         try p.send("hello", &.{ p.rx, p.tx, p.tx });
-        const r = try sys.receive(p.rx, &buf);
+        const r = try take(&p, &buf);
         try testing.expectEqualStrings("hello", buf[0..r.len]);
         try testing.expectEqual(@as(u32, @intCast(linux.getpid())), r.from.?.pid);
         try testing.expectEqual(linux.getuid(), r.from.?.uid);
         try testing.expectEqual(linux.getgid(), r.from.?.gid);
     }
     try testing.expectEqual(before, try openDescriptors());
-    try testing.expectError(error.WouldBlock, sys.receive(p.rx, &buf));
+    try testing.expectError(error.WouldBlock, take(&p, &buf));
 }
 
 test "receive: a datagram longer than the buffer is marked cut" {
@@ -77,9 +119,9 @@ test "receive: a datagram longer than the buffer is marked cut" {
     defer p.deinit();
     var buf: [8]u8 = undefined;
     try p.send("exactly8", &.{});
-    try testing.expect(!(try sys.receive(p.rx, &buf)).cut);
+    try testing.expect(!(try take(&p, &buf)).cut);
     try p.send("nine byte", &.{});
-    const r = try sys.receive(p.rx, &buf);
+    const r = try take(&p, &buf);
     try testing.expect(r.cut and r.len == 8);
 }
 

@@ -12,30 +12,40 @@ const sec = std.time.ns_per_s;
 const Rig = struct {
     arena: std.heap.ArenaAllocator,
     disk: sim.SimDisk,
+    user_disk: sim.SimDisk,
     log: *zlog.Log,
+    users: *zlog.Log,
     in: *zlog.Ingest,
     now: ingest.Now = .{ .realtime = 1_700_000_000 * sec, .monotonic = 100 * sec },
 
     fn init(r: *Rig, limits: zlog.ratelimit.Options) !void {
-        r.* = .{ .arena = .init(testing.allocator), .disk = undefined, .log = undefined, .in = undefined };
+        r.* = .{ .arena = .init(testing.allocator), .disk = undefined, .user_disk = undefined, .log = undefined, .users = undefined, .in = undefined };
         const a = r.arena.allocator();
         r.disk = .{ .arena = a, .record = false };
         r.log = try a.create(zlog.Log);
         try r.log.open(r.disk.storage(), .{}, support.boot, 1);
+        r.user_disk = .{ .arena = a, .record = false };
+        r.users = try a.create(zlog.Log);
+        try r.users.open(r.user_disk.storage(), .{}, support.boot, 1);
         r.in = try a.create(zlog.Ingest);
-        r.in.* = .init(r.log, support.boot, limits);
+        r.in.* = .init(r.log, r.users, support.boot, limits);
     }
     fn deinit(r: *Rig) void {
         r.arena.deinit();
     }
-    /// Every entry stored so far.
+    /// Every entry stored so far, those of the users after the others.
     fn entries(r: *Rig) ![]entry.View {
+        const system = try r.stream(.system);
+        return std.mem.concat(r.arena.allocator(), entry.View, &.{ system, try r.stream(.user) });
+    }
+    fn stream(r: *Rig, which: entry.Stream) ![]entry.View {
         const a = r.arena.allocator();
+        const storage = if (which == .user) r.user_disk.storage() else r.disk.storage();
         var out: std.ArrayList(entry.View) = .empty;
         var ids: [64]u64 = undefined;
         const buf = try a.create([zlog.format.block_len]u8);
-        for (try r.disk.storage().list(&ids)) |id| {
-            var sr = try zlog.SegmentReader.open(r.disk.storage(), id, buf);
+        for (try storage.list(&ids)) |id| {
+            var sr = try zlog.SegmentReader.open(storage, id, buf);
             while (true) switch (try sr.next()) {
                 .entry => |e| try out.append(a, try .decode(try a.dupe(u8, e.payload))),
                 .damage => return error.Damage,
@@ -381,16 +391,172 @@ test "entries lost to a full disk are counted and reported once there is room" {
     try r.init(.{});
     defer r.deinit();
     r.in.datagram(r.now, bob, "<14>a: before", false);
-    r.disk.capacity = 0;
+    r.user_disk.capacity = 0;
     for (0..7) |_| r.in.datagram(r.now, bob, "<14>a: lost", false);
     r.in.tick(r.now, false);
-    try testing.expectEqual(7, r.in.lost);
-    r.disk.capacity = std.math.maxInt(u64);
+    try testing.expectEqual([2]u64{ 0, 7 }, r.in.lost);
+    r.user_disk.capacity = std.math.maxInt(u64);
     r.in.tick(r.now, false);
-    const all = try r.entries();
+    var all = try r.stream(.user);
     try testing.expectEqual(2, all.len);
     try eqs("7 messages were lost: writing to the log failed", all[1].get(.message).?);
     try testing.expect(!r.in.needsTick());
+
+    // Again and again: not more often than once a minute.
+    for (0..60) |_| {
+        r.user_disk.capacity = 0;
+        r.in.datagram(r.now, bob, "<14>a: lost", false);
+        r.user_disk.capacity = std.math.maxInt(u64);
+        r.in.tick(r.now, false);
+        r.now.monotonic += sec;
+    }
+    try testing.expect(r.in.needsTick());
+    r.in.tick(r.now, false);
+    all = try r.stream(.user);
+    try testing.expectEqual(3, all.len);
+    try eqs("60 messages were lost: writing to the log failed", all[2].get(.message).?);
+    try testing.expectEqual(0, (try r.stream(.system)).len);
+}
+
+const root: ingest.Credentials = .{ .pid = 5, .uid = 0, .gid = 0 };
+const hour = 3600 * sec;
+
+fn has(all: []const entry.View, message: []const u8) bool {
+    for (all) |v| if (std.mem.eql(u8, v.get(.message).?, message)) return true;
+    return false;
+}
+
+test "nothing users send removes what the kernel, root and units said" {
+    var r: Rig = undefined;
+    try r.init(.{ .burst = 1_000_000, .per_second = 1_000_000 });
+    defer r.deinit();
+    try r.log.open(r.disk.storage(), support.small, support.boot, 1);
+    try r.users.open(r.user_disk.storage(), support.small, support.boot, 1);
+    r.in.addUnit(77, ingest.Unit.init("web").?);
+    r.in.datagram(r.now, root, "<14>a: from root", false);
+    r.in.datagram(r.now, bob, "<14>a: from the unit", false);
+    r.in.kernel(r.now, "4,1,5,-;from the kernel\n");
+    r.in.note(r.now, .info, "from zlogd", .{});
+    for (0..400) |i| {
+        var text: [8000]u8 = @splat('x');
+        r.in.datagram(r.now, .{ .pid = 100, .uid = @intCast(1000 + i % 20), .gid = 1 }, &text, false);
+        r.in.datagram(r.now, null, &text, false);
+    }
+    try testing.expect(r.users.removed_segments > 5);
+    try testing.expectEqual(0, r.log.removed_segments);
+    const all = try r.stream(.system);
+    try testing.expectEqual(4, all.len);
+    for ([_][]const u8{ "from root", "from the unit", "from the kernel", "from zlogd" }) |m| try testing.expect(has(all, m));
+}
+
+test "one user fills a small part of the users' log a day, however large the messages" {
+    for ([_]usize{ 10, 1000, 32 * 1024 }) |len| for ([_]u32{ 1, 65_536 }) |uids| {
+        var r: Rig = undefined;
+        const day_space = 512 * 1024;
+        try r.init(.{ .per_day = day_space });
+        defer r.deinit();
+        try r.users.open(r.user_disk.storage(), .{ .segment_max = day_space, .total_max = 8 * day_space }, support.boot, 1);
+        r.in.datagram(r.now, bob, "<14>a: still here", false);
+        const text: [32 * 1024]u8 = @splat('x');
+        var uid: u32 = 0;
+        const hours: usize = if (uids == 1) 5 * 24 else 24;
+        const before = grown(r.users);
+        for (0..hours) |_| {
+            for (0..500) |_| {
+                // One user's own number, or all of a range of subordinate ones.
+                uid = (uid + 257) % uids;
+                r.in.datagram(r.now, .{ .pid = 100, .uid = if (uids == 1) 1002 else 100_000 + uid, .gid = 1 }, text[0..len], false);
+            }
+            r.now.monotonic += hour;
+            r.in.tick(r.now, false);
+        }
+        errdefer std.debug.print("messages of {d} from {d} uids: {d} bytes\n", .{ len, uids, grown(r.users) - before });
+        try testing.expect(has(try r.stream(.user), "still here"));
+        // What it may have at once and then every day; a range counts as at most two users.
+        const most: u64 = if (uids == 1) 6 * day_space else 4 * day_space;
+        try testing.expect(grown(r.users) - before <= most);
+        if (uids == 1) try testing.expect(grown(r.users) - before > most / 3 or len == 10);
+    };
+}
+
+fn grown(l: *const zlog.Log) u64 {
+    var n: u64 = 0;
+    for (l.segments[0..l.count]) |s| n += s.size;
+    return n;
+}
+
+test "what the daily limit drops is reported, once an hour and out of the same space" {
+    var r: Rig = undefined;
+    try r.init(.{ .burst = 1_000_000, .per_second = 1_000_000, .per_day = 128 * 1024 });
+    defer r.deinit();
+    const text: [1000]u8 = @splat('x');
+    for (0..200) |_| r.in.datagram(r.now, bob, &text, false);
+    const kept = (try r.stream(.user)).len;
+    try testing.expect(kept > 100 and kept < 128);
+    r.now.monotonic += 60 * sec;
+    r.in.tick(r.now, false);
+    try testing.expectEqual(kept, (try r.stream(.user)).len);
+    try testing.expect(r.in.needsTick());
+    // Others are not affected.
+    r.in.datagram(r.now, .{ .pid = 9, .uid = 1002, .gid = 1 }, "<14>a: another", false);
+    r.now.monotonic += hour;
+    r.in.tick(r.now, false);
+    var b: [100]u8 = undefined;
+    try eqs(try std.fmt.bufPrint(&b, "{d} messages from uid 1001 were dropped by the daily limit", .{200 - kept}), (try r.last()).get(.message).?);
+    try testing.expect(!r.in.needsTick());
+    try testing.expectEqual(0, (try r.stream(.system)).len);
+    // Half a day later about half of it is there again.
+    r.now.monotonic += 11 * hour;
+    const before = (try r.stream(.user)).len;
+    for (0..200) |_| r.in.datagram(r.now, bob, &text, false);
+    const more = (try r.stream(.user)).len - before;
+    try testing.expect(more > kept / 3 and more < kept * 2 / 3);
+    r.in.datagram(r.now, .{ .pid = 9, .uid = 200_000, .gid = 1 }, &text, false);
+    for (0..200) |_| r.in.datagram(r.now, .{ .pid = 9, .uid = 200_001, .gid = 1 }, &text, false);
+    r.in.tick(r.now, true);
+    const all = try r.stream(.user);
+    try testing.expect(std.mem.endsWith(u8, all[all.len - 1].get(.message).?, "from uids 196608 to 262143 were dropped by the daily limit"));
+}
+
+test "a sender that has used its day's space is not forgotten for others" {
+    const T = zlog.ratelimit.Limiter;
+    var l = T.init(.{ .burst = 10, .per_second = 1, .per_day = 100_000 });
+    const k: zlog.ratelimit.Key = .{ .kind = .user, .id = 1 };
+    try testing.expect(l.take(k, 90_000, 0));
+    // The rate is full again long before the space is, and nothing waits to be reported.
+    for (0..2 * T.table_len) |i| _ = l.allow(.{ .kind = .user, .id = 1000 + i }, 1, 60 * sec);
+    try testing.expect(!l.take(k, 90_000, 60 * sec));
+}
+
+test "a report takes its space from the sender it is about" {
+    // One byte a second.
+    var l = zlog.ratelimit.Limiter.init(.{ .per_day = 86_400 });
+    const k: zlog.ratelimit.Key = .{ .kind = .user, .id = 1 };
+    const spare = zlog.ratelimit.Limiter.report_cost;
+    try testing.expect(l.take(k, 86_400 - spare, 0));
+    try testing.expect(!l.take(k, 1, 0));
+    try testing.expectEqual(1, l.report(0, true).?.entries);
+    try testing.expect(!l.take(k, 1, 100 * sec));
+    try testing.expect(l.take(k, 1, (spare + 1) * sec));
+}
+
+test "a crowd of users leaves the system's senders their own limits" {
+    var r: Rig = undefined;
+    try r.init(.{ .burst = 10, .per_second = 1 });
+    defer r.deinit();
+    for (0..1000) |i| for (0..20) |_| r.in.datagram(r.now, .{ .pid = 9, .uid = @intCast(1000 + i), .gid = 1 }, "<14>a: x", false);
+    for (0..10) |_| r.in.datagram(r.now, root, "<14>a: from root", false);
+    try testing.expectEqual(10, (try r.stream(.system)).len);
+}
+
+test "a process that only has a unit's old number does not speak for it" {
+    var r: Rig = undefined;
+    try r.init(.{});
+    defer r.deinit();
+    r.in.addUnit(77, ingest.Unit.init("web").?);
+    r.in.datagram(r.now, .{ .pid = 77, .uid = 1001, .gid = 1, .reused = true }, "<14>a: x", false);
+    try testing.expectEqual(0, (try r.stream(.system)).len);
+    try testing.expectEqual(null, (try r.last()).get(.unit));
 }
 
 test "fuzz: anything received leaves a log that verifies" {
@@ -416,9 +582,10 @@ test "fuzz: anything received leaves a log that verifies" {
             else => r.in.output(r.now, &web, 1, b[0..n], false, &line),
         }
     }
-    try testing.expectEqual(0, r.in.lost);
+    try testing.expectEqual([2]u64{ 0, 0 }, r.in.lost);
     var c: support.Counts = .{};
-    const rep = try support.verify(&r.disk, &c, null);
+    var total: u64 = 0;
+    for ([_]*sim.SimDisk{ &r.disk, &r.user_disk }) |disk| total += (try support.verify(disk, &c, null)).entries;
     try testing.expectEqual(support.Counts{}, c);
-    try testing.expect(rep.entries > 19_000);
+    try testing.expect(total > 19_000);
 }

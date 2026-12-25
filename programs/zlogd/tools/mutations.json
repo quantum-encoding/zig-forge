@@ -411,7 +411,7 @@
   "id": "lost-uncounted",
   "what": "entries that could not be written are not counted",
   "file": "src/ingest.zig",
-  "find": "            in.lost += 1;\n            return;",
+  "find": "            in.lost[@backingInt(stream)] += 1;\n            return;",
   "replace": "            return;",
   "suite": "ingest_test"
  },
@@ -595,8 +595,8 @@
   "id": "limit-by-pid",
   "what": "each process has a rate limit of its own",
   "file": "src/ingest.zig",
-  "find": ".id = c.uid }",
-  "replace": ".id = c.pid }",
+  "find": "userKey(c.uid) else",
+  "replace": "userKey(c.pid) else",
   "suite": "ingest_test"
  },
  {
@@ -611,15 +611,15 @@
   "id": "report-early",
   "what": "dropped messages are reported one by one",
   "file": "src/ratelimit.zig",
-  "find": "(!all and now -| s.since < report_ns)",
-  "replace": "(!all and now < s.since)",
+  "find": "(all or now -| s.since >= report_ns)",
+  "replace": "(all or now >= s.since)",
   "suite": "ingest_test"
  },
  {
   "id": "report-overflow",
   "what": "what the shared bucket drops is not reported",
   "file": "src/ratelimit.zig",
-  "find": "return due(&l.overflow, now, all);",
+  "find": "return l.due(&l.overflow, now, all);",
   "replace": "return null;",
   "suite": "ingest_test"
  },
@@ -856,11 +856,11 @@
   "suite": "linux_test"
  },
  {
-  "id": "receive-roomy",
-  "what": "there is room for descriptors a sender attaches",
+  "id": "receive-rights",
+  "what": "descriptors a sender attaches stay open",
   "file": "src/linux.zig",
-  "find": "    var control: [cmsg_space]u8",
-  "replace": "    var control: [cmsg_space * 4]u8",
+  "find": "linux.SCM.RIGHTS => for (0..data.len / @sizeOf(fd_t))",
+  "replace": "linux.SCM.RIGHTS => for (0..data.len / 4096)",
   "suite": "linux_test"
  },
  {
@@ -878,5 +878,157 @@
   "find": "return before + after < 8;",
   "replace": "return before + after < 100;",
   "suite": "syslog_test"
+ },
+ {
+  "id": "stream-root",
+  "what": "what root says is kept with the users' messages",
+  "file": "src/ingest.zig",
+  "find": "unit != null or (from != null and from.?.uid == 0)",
+  "replace": "unit != null",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "stream-unit",
+  "what": "what a unit says in datagrams is kept with the users' messages",
+  "file": "src/ingest.zig",
+  "find": "if (unit != null or (from != null",
+  "replace": "if ((from != null",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "stream-unknown",
+  "what": "a datagram without credentials is the system's",
+  "file": "src/ingest.zig",
+  "find": "(from != null and from.?.uid == 0)",
+  "replace": "(from == null or from.?.uid == 0)",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "stream-one",
+  "what": "users' messages go to the system's log",
+  "file": "src/ingest.zig",
+  "find": "const log = if (stream == .user) in.users else in.log;",
+  "replace": "const log = in.log;",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "stream-table",
+  "what": "users share the system's table of limits",
+  "file": "src/ingest.zig",
+  "find": "const limiter = if (stream == .user) &in.user_limiter else &in.limiter;",
+  "replace": "const limiter = if (stream == .user and key.id == 1) &in.user_limiter else &in.limiter;",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "stream-notes",
+  "what": "what the limits dropped of a user's is noted in the system's log",
+  "file": "src/ingest.zig",
+  "find": "in.noteIn(.user, now, .warning, \"{d} messages from uid {d} were",
+  "replace": "in.noteIn(.system, now, .warning, \"{d} messages from uid {d} were",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "day-off",
+  "what": "no limit by the day",
+  "file": "src/ingest.zig",
+  "find": "if (stream == .user and !limiter.take(",
+  "replace": "if (stream == .user and now.monotonic == 1 and !limiter.take(",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "day-payload",
+  "what": "padding and frames are not counted",
+  "file": "src/ingest.zig",
+  "find": "in.users.growth(payload.len)",
+  "replace": "payload.len",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "day-range",
+  "what": "each number of a range has a limit of its own",
+  "file": "src/ingest.zig",
+  "find": "if (uid < 1 << 16) uid else uid & 0xffff_0000",
+  "replace": "uid",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "day-refill",
+  "what": "the day's space comes back in an hour",
+  "file": "src/ratelimit.zig",
+  "find": "l.options.per_day * milli / std.time.ns_per_day",
+  "replace": "l.options.per_day * milli / std.time.ns_per_hour",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "day-never",
+  "what": "the day's space never comes back",
+  "file": "src/ratelimit.zig",
+  "find": "if (space != 0) {",
+  "replace": "if (space == 1 << 100) {",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "day-forgotten",
+  "what": "a sender that has used its space is forgotten when the table is full",
+  "file": "src/ratelimit.zig",
+  "find": " and s.space == l.options.per_day *| milli)",
+  "replace": ")",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "day-silent",
+  "what": "what the daily limit drops is not counted",
+  "file": "src/ratelimit.zig",
+  "find": "        s.refused += 1;\n",
+  "replace": "        s.refused = 0;\n",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "day-report-early",
+  "what": "it is reported like the other limit",
+  "file": "src/ratelimit.zig",
+  "find": "now -| s.refused_since >= day_report_ns",
+  "replace": "now -| s.refused_since >= report_ns",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "day-report-free",
+  "what": "reports do not count as the sender's",
+  "file": "src/ratelimit.zig",
+  "find": "            s.space -|= report_cost * milli;\n",
+  "replace": "",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "lost-flood",
+  "what": "losses are reported every time",
+  "file": "src/ingest.zig",
+  "find": "now.monotonic -| in.lost_reported.? >= lost_report_ns",
+  "replace": "now.monotonic >= in.lost_reported.?",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "reused-ignored",
+  "what": "a later process with the number of a unit has its name",
+  "file": "src/ingest.zig",
+  "find": "if (c.reused) null else in.unitOf(c.pid)",
+  "replace": "in.unitOf(c.pid)",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "growth-padding",
+  "what": "the padding before an entry is not counted",
+  "file": "src/log.zig",
+  "find": "return at + len - l.end;",
+  "replace": "return len;",
+  "suite": "log_test"
+ },
+ {
+  "id": "growth-header",
+  "what": "a new file's header is not counted",
+  "file": "src/log.zig",
+  "find": "return format.placeFrame(format.header_len, payload_len) + len;",
+  "replace": "return len;",
+  "suite": "log_test"
  }
 ]

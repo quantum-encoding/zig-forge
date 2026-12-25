@@ -14,7 +14,9 @@ zig build test                         # all tests, and the core compiled for fr
 python3 -I tools/live_test.py zig-out/bin            # the programs, with logger(1) and glibc sending
 zig build vm-init && python3 -I tools/vm_test.py zig-out/bin   # as root in a VM: /dev/kmsg, power cuts
 python3 -I tools/fuzz_senders.py zig-out/bin         # hostile messages, against a second reading of the RFCs
+python3 -I tools/fuzz_merge.py zig-out/bin           # the order in which zlog prints the two logs
 python3 -I tools/fuzz_damage.py zig-out/bin          # damaged files; as root with `50 1 full`: a full disk
+python3 -I tools/vm_test.py zig-out/bin reuse <kernel>          # process numbers used again, on a kernel with pidfds for senders
 sudo unshare -pf --mount-proc python3 -I tools/root_test.py zig-out/bin   # started as root; process numbers used again
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig          # mutation tests (MUTATIONS.md)
 ```
@@ -28,6 +30,9 @@ zlog -u web -f                  # follow one service
 zlog -b -1 -k                   # the kernel's messages of the previous boot
 zlog -o json | jq .message
 ```
+
+The log is two logs: the system's in the directory itself, and what ordinary users send in its
+subdirectory `user` (see Limits). `zlog` reads both and prints them as one, oldest first.
 
 `zlogd` run without arguments, or `zlog -h`, prints all options.
 
@@ -58,7 +63,11 @@ A log is only useful if it keeps what the system knows apart from what a sender 
 - Facility `kern` from a process becomes `user`. Records a process wrote to `/dev/kmsg` have
   the source `kmsg`, not `kernel`.
 - A process with root or `CAP_SYS_ADMIN` can send any pid, and with `CAP_SETUID` any uid; the
-  kernel allows it. A pid may also have been reused by the time someone looks.
+  kernel allows it.
+- A pid can be used again. Where the kernel attaches the sender's pidfd to a datagram and gives each
+  process an inode of its own, a later process with a unit's old pid does not get its name; this was
+  run on Linux 7.3.9. There a datagram with a descriptor attached never carries a unit. On older kernels, 6.1 among them, it can get it if zlogd has not yet seen the
+  unit's process end.
 - Fields are stored with their lengths, so a newline, a NUL or a complete forged entry in a
   message is just part of that message. In text output control characters, bytes that are not
   UTF-8 and characters that reorder text are escaped, so an entry is always one line. JSON output writes those characters as
@@ -72,11 +81,20 @@ A log is only useful if it keeps what the system knows apart from what a sender 
 | line of service output | 8 KiB, then continued in the next entry, flagged `partial` |
 | entry | 48 KiB and 96 fields; more is left out, flagged `fields_dropped` |
 | rate per sender | 500 units/s, 10000 at once; an entry costs 1 + 1 per KiB |
-| log file, all files, count | 16 MiB, 256 MiB, 1024; the oldest go first |
+| the system's log: file, all files, count | 16 MiB, 256 MiB, 1024; the oldest go first |
+| the users' log: all files | 64 MiB (`--user-size`), in files of at most an eighth of that |
+| space in it per user | an eighth of it at once and per day (`--user-daily`) |
 | output connections | 128, including `--service`; more wait |
 
 A sender is a unit, or else a uid: all processes of one user share a bucket, root's daemons too
 unless they are registered. The kernel has its own. What was dropped is counted in the log.
+
+What the kernel, root, registered units and zlogd itself say is in the system's log, everything else
+in the users' log, so nothing an ordinary user sends removes an entry of the system. In the users' log
+one user cannot push out the others quickly, but eight that use all their space at once can. Uids
+from 65536 count together in ranges of 65536, as one user may own a whole range (subuid(5)); more than
+256 users share what is left over. The day's space counts what entries take in the file, padding included.
+It is kept in memory: it is whole again when zlogd restarts.
 
 ## What survives a crash
 
@@ -93,7 +111,7 @@ This rests on `fsync` telling the truth. On macOS `fsync` does not empty the dri
 
 ## File format
 
-A directory of segments named `<16 hex digits>.zlog`. All integers are little-endian. A segment
+Each of the two logs is a directory of segments named `<16 hex digits>.zlog`. All integers are little-endian. A segment
 is divided into blocks of 65536 bytes, counted from its start; no frame crosses a block boundary,
 and the space left before one is zero.
 
@@ -142,7 +160,8 @@ last value of the file before. `zlog verify` recomputes all of it.
 - It does **not** stop, or show, an attacker who can write the files and knows the format. The
   chain has no key: they change an entry and recompute everything after it, or cut off the end.
 - To see that, record the head somewhere they cannot reach, regularly: `zlog head` prints
-  `NUMBER:VALUE`, and `zlog verify --expect NUMBER:VALUE` later proves that the entries up to
+  `NUMBER:VALUE` for the system's log and `user/NUMBER:VALUE` for the users', and
+  `zlog verify --expect NUMBER:VALUE`, once for each, later proves that the entries up to
   that number, as far as they are still in the log, are the ones that were there then. Nothing
   records heads for you.
 - Entries after the last recorded head have no such protection. Old files removed for space
@@ -193,4 +212,6 @@ x86_64 and aarch64 freestanding.
 - Fuzzing: random and mutated input for every parser and for whole segment files.
 - Hostile senders, damaged files and a disk that fills up, against the running programs, checked by
   readers that share no code with them (`tools/fuzz_senders.py`, `tools/fuzz_damage.py`).
-- 110 deliberate defects ([MUTATIONS.md](MUTATIONS.md)). [AUDIT.md](AUDIT.md) is a second look by someone else.
+- The order of the two logs: pairs written by a program that shares no code with zlogd, with several
+  boots and wrong clocks (`tools/fuzz_merge.py`).
+- 129 deliberate defects ([MUTATIONS.md](MUTATIONS.md)). [AUDIT.md](AUDIT.md) is a second look by someone else.

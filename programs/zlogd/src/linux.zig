@@ -77,6 +77,8 @@ pub fn bind(path: []const u8, kind: enum { datagram, stream }, mode: linux.mode_
         // is no connection to ask SO_PEERCRED about.) Set before bind, so none comes without.
         const on: u32 = 1;
         _ = try check(linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.PASSCRED, std.mem.asBytes(&on), @sizeOf(u32)));
+        // And with the process itself, where the kernel can (Linux 6.5).
+        senders_known = linux.errno(linux.setsockopt(fd, linux.SOL.SOCKET, SO_PASSPIDFD, std.mem.asBytes(&on), @sizeOf(u32))) == .SUCCESS;
     }
     // Linux gives the file the descriptor's mode less the umask, so it has the right one from the
     // start and nothing is done to the path a second time.
@@ -92,17 +94,32 @@ pub fn umask(mode: u32) u32 {
     return @intCast(linux.syscall1(.umask, mode) & 0o777);
 }
 
-pub const Received = struct { len: usize, cut: bool, from: ?Credentials };
+const SO_PASSPIDFD = 76;
+const SCM_PIDFD = 4;
+var senders_known = false;
+
+pub const Received = struct {
+    len: usize,
+    cut: bool,
+    from: ?Credentials,
+    /// A pidfd of the sender, for the caller to close; -1 if the kernel gave none.
+    process: fd_t = -1,
+    /// The kernel names senders, but this one left no room for that.
+    hidden: bool = false,
+};
 
 const ucred = extern struct { pid: i32, uid: u32, gid: u32 };
-const cmsg_space = std.mem.alignForward(usize, @sizeOf(linux.cmsghdr) + @sizeOf(ucred), @sizeOf(usize));
+
+fn cmsgSpace(len: usize) usize {
+    return std.mem.alignForward(usize, @sizeOf(linux.cmsghdr) + len, @sizeOf(usize));
+}
 
 /// Receive one datagram without waiting.
 pub fn receive(fd: fd_t, buf: []u8) SysError!Received {
     var iov = [1]std.posix.iovec{.{ .base = buf.ptr, .len = buf.len }};
-    // Room for the credentials and nothing else. `bind` asks for them and the kernel puts them
-    // first, so descriptors a sender attaches do not fit, and it closes them itself.
-    var control: [cmsg_space]u8 align(@alignOf(linux.cmsghdr)) = undefined;
+    // Room for what `bind` asked for. The credentials come first, but a descriptor that a sender
+    // attaches comes before the pidfd and can take its place (seen on Linux 7.3.9).
+    var control: [cmsgSpace(@sizeOf(ucred)) + cmsgSpace(@sizeOf(fd_t))]u8 align(@alignOf(linux.cmsghdr)) = undefined;
     var msg: linux.msghdr = .{
         .name = null,
         .namelen = 0,
@@ -113,17 +130,48 @@ pub fn receive(fd: fd_t, buf: []u8) SysError!Received {
         .flags = 0,
     };
     const n = try check(linux.recvmsg(fd, &msg, linux.MSG.DONTWAIT | linux.MSG.CMSG_CLOEXEC));
-    var r: Received = .{ .len = n, .cut = msg.flags & linux.MSG.TRUNC != 0, .from = null };
-    if (msg.controllen < @sizeOf(linux.cmsghdr)) return r;
-    const head: *const linux.cmsghdr = @ptrCast(&control);
-    if (head.level != linux.SOL.SOCKET or head.len > msg.controllen) return r;
-    const data = control[@sizeOf(linux.cmsghdr)..@max(head.len, @sizeOf(linux.cmsghdr))];
-    if (head.type == linux.SCM.CREDENTIALS and data.len >= @sizeOf(ucred)) {
-        const c = std.mem.bytesToValue(ucred, data[0..@sizeOf(ucred)]);
-        r.from = .{ .pid = @intCast(@max(0, c.pid)), .uid = c.uid, .gid = c.gid };
+    var r: Received = .{ .len = n, .cut = msg.flags & linux.MSG.TRUNC != 0, .from = null, .hidden = senders_known };
+    var at: usize = 0;
+    const end = @min(msg.controllen, control.len);
+    while (end - at >= @sizeOf(linux.cmsghdr)) {
+        const head = std.mem.bytesToValue(linux.cmsghdr, control[at..][0..@sizeOf(linux.cmsghdr)]);
+        if (head.len < @sizeOf(linux.cmsghdr) or head.len > end - at) break;
+        const data = control[at + @sizeOf(linux.cmsghdr) .. at + head.len];
+        if (head.level == linux.SOL.SOCKET) switch (head.type) {
+            linux.SCM.CREDENTIALS => if (data.len >= @sizeOf(ucred)) {
+                const c = std.mem.bytesToValue(ucred, data[0..@sizeOf(ucred)]);
+                r.from = .{ .pid = @intCast(@max(0, c.pid)), .uid = c.uid, .gid = c.gid };
+            },
+            // An error number instead when the sender is gone and the kernel cannot name it.
+            SCM_PIDFD => if (data.len >= @sizeOf(fd_t)) {
+                r.hidden = false;
+                r.process = @max(-1, std.mem.bytesToValue(fd_t, data[0..@sizeOf(fd_t)]));
+            },
+            linux.SCM.RIGHTS => for (0..data.len / @sizeOf(fd_t)) |i| {
+                close(std.mem.bytesToValue(fd_t, data[i * @sizeOf(fd_t) ..][0..@sizeOf(fd_t)]));
+            },
+            else => {},
+        };
+        at = @min(end, at + cmsgSpace(data.len));
     }
     return r;
 }
+
+/// Whether two pidfds are of one process. Null where the kernel does not give each process an
+/// inode of its own (before Linux 6.9).
+pub fn sameProcess(a: fd_t, b: fd_t) ?bool {
+    var ino: [2]u64 = undefined;
+    for ([_]fd_t{ a, b }, &ino) |fd, *out| {
+        var fs: [16]u64 = undefined; // struct statfs; its first field is the type
+        if (linux.errno(linux.syscall2(.fstatfs, @intCast(fd), @intFromPtr(&fs))) != .SUCCESS or fs[0] != pidfs_magic) return null;
+        var st: linux.Statx = undefined;
+        if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .INO = true }, &st)) != .SUCCESS) return null;
+        out.* = st.ino;
+    }
+    return ino[0] == ino[1];
+}
+
+const pidfs_magic = 0x5049_4446;
 
 /// Accept a connection and ask the kernel who made it (SO_PEERCRED).
 pub fn accept(fd: fd_t) SysError!struct { fd: fd_t, from: Credentials } {

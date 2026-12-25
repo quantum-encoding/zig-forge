@@ -80,8 +80,8 @@ def main(d):
     z = Daemon(d)
     check(z.ok, "starts and reports ready")
 
-    modes = {n: oct(os.stat(f"{d}/{n}").st_mode & 0o777) for n in ("log", "log/0000000000000001.zlog", "log/lock", "dev-log", "output")}
-    check(list(modes.values()) == ["0o750", "0o640", "0o600", "0o666", "0o600"], "file modes: the group reads, nobody else", modes)
+    modes = {n: oct(os.stat(f"{d}/{n}").st_mode & 0o777) for n in ("log", "log/user", "log/0000000000000001.zlog", "log/user/0000000000000001.zlog", "log/lock", "dev-log", "output")}
+    check(list(modes.values()) == ["0o750", "0o750", "0o640", "0o640", "0o600", "0o666", "0o600"], "file modes: the group reads, nobody else", modes)
 
     # -- identity --
     p = subprocess.Popen(["logger", "-u", path, "-t", "sshd", "--id=1", "-p", "auth.err", "failed login"])
@@ -207,20 +207,20 @@ def main(d):
     os.close(w)
 
     # -- follow while files are rotated --
-    z = Daemon(d, "--segment-size", "131072", "--total-size", "100000000", "--rate", "1000000", "--burst", "1000000")
+    z = Daemon(d, "--segment-size", "131072", "--user-size", "100000000", "--rate", "1000000", "--burst", "1000000")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     s.connect(path)
     s.send(b"<14>rot: start")
     wait_for(d, 1, "-t", "rot")
     f = subprocess.Popen([f"{BIN}/zlog", "--dir", f"{d}/log", "-f", "-t", "rot"], stdout=subprocess.PIPE, text=True)
     f.stdout.readline()
-    files = len(os.listdir(f"{d}/log"))
+    files = len(os.listdir(f"{d}/log/user"))
     writer = threading.Thread(target=lambda: [s.send(b"<14>rot: %d %s" % (i, b"y" * 700)) for i in range(2000)])
     writer.start()
     got = [int(f.stdout.readline().split(": ")[1].split()[0]) for _ in range(2000)]
     writer.join()
     f.kill()
-    made = len(os.listdir(f"{d}/log")) - files
+    made = len(os.listdir(f"{d}/log/user")) - files
     check(got == list(range(2000)) and made > 8, f"follow misses and repeats nothing across {made} new files")
     z.stop()
 
@@ -237,21 +237,43 @@ def main(d):
     check({e["boot"] for e in everything} == {boot}, "the kernel's boot id")
 
     # -- the files, read without zlogd's code --
-    p = subprocess.run([sys.executable, "-I", f"{TOOLS}/check_log.py", f"{d}/log"], capture_output=True, text=True)
-    check(p.returncode == 0, "check_log.py accepts every byte", p.stderr)
-    raw = [json.loads(x) for x in p.stdout.splitlines()]
-    check([r["seq"] for r in raw] == [int(e["seq"]) for e in everything], "and finds the same entries")
-    messages = [dict((f[0], f[2]) for f in r["fields"])["message"] for r in raw]
-    same = [m == e["message"] for m, e in zip(messages, everything) if isinstance(e["message"], str)]
-    check(all(same), "with the same messages")
+    for stream, part in (("system", "log"), ("user", "log/user")):
+        p = subprocess.run([sys.executable, "-I", f"{TOOLS}/check_log.py", f"{d}/{part}"], capture_output=True, text=True)
+        check(p.returncode == 0, f"check_log.py accepts every byte of {part}", p.stderr)
+        raw = [json.loads(x) for x in p.stdout.splitlines()]
+        mine = [e for e in everything if e["stream"] == stream]
+        check(len(raw) > 5 and [r["seq"] for r in raw] == [int(e["seq"]) for e in mine], "and finds the same entries")
+        messages = [dict((f[0], f[2]) for f in r["fields"])["message"] for r in raw]
+        check(all(m == e["message"] for m, e in zip(messages, mine) if isinstance(e["message"], str)), "with the same messages")
+        ordinary = [e for e in mine if e["source"] == "syslog" and "unit" not in e]
+        check(bool(ordinary) == (stream == "user"), "what an ordinary user sends is kept apart")
+    check([int(e["monotonic_ns"]) for e in everything] == sorted(int(e["monotonic_ns"]) for e in everything), "both together in order")
 
     # -- tamper evidence --
     out = zlog(d, "verify")
-    check("0 problems" in out and "no key" in out, "verify", out)
-    head = zlog(d, "head").strip()
-    check("has the expected chain value" in zlog(d, "verify", "--expect", head), "verify against a recorded head")
-    wrong = re.sub(r":(.)", lambda m: ":" + ("1" if m[1] == "0" else "0"), head)
-    check("not the one whose chain value" in zlog(d, "verify", "--expect", wrong, rc=1), "a different head is refused")
+    check(out.count(" 0 problems") == 2 and out.count("no key") == 2, "verify", out)
+    heads = zlog(d, "head").split()
+    check(len(heads) == 2 and heads[1].startswith("user/"), "a head for each", heads)
+    for i, head in enumerate(heads):
+        check("has the expected chain value" in zlog(d, "verify", "--expect", head), "verify against a recorded head")
+        wrong = re.sub(r":(.)", lambda m: ":" + ("1" if m[1] == "0" else "0"), head)
+        check("not the one whose chain value" in zlog(d, "verify", "--expect", heads[1 - i], "--expect", wrong, rc=1), "a different head is refused")
+
+    # -- limits by the day --
+    z = Daemon(d, "--user-size", "1048576", "--user-daily", "131072", "--rate", "1000000", "--burst", "1000000")
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    s.connect(path)
+    for i in range(3000):
+        s.send(b"<14>much: %d %s" % (i, b"z" * 1000))
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.connect(f"{d}/output")
+    c.sendall(b"ZLOGD1 unit=other pid=0\nstill heard\n")
+    c.close()
+    wait_for(d, 1, "-u", "other")
+    z.stop()
+    kept = len(entries(d, "-t", "much"))
+    check(100 < kept < 128, f"of 3 MB from one user {kept} KB are kept")
+    check(any(e["message"] == f"{3000 - kept} messages from uid {os.getuid()} were dropped by the daily limit" for e in entries(d, "-u", "zlogd")), "and it says so")
     print(f"{passed} checks passed")
 
 

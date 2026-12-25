@@ -64,6 +64,10 @@ pub const Flags = packed struct(u8) {
     _reserved: u4 = 0,
 };
 
+/// Which log an entry is in: `user` holds what ordinary users send, `system` everything else, so
+/// that no user can push out what the system logged.
+pub const Stream = enum { system, user };
+
 pub const FieldId = enum(u8) {
     message = 1,
 

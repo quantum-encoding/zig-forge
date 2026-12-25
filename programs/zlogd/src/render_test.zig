@@ -48,7 +48,7 @@ test "JSON: attested and claimed apart, repeated names kept, not UTF-8 as number
     var buf: [entry.max_len]u8 = undefined;
     var out: [2048]u8 = undefined;
     var w: std.Io.Writer = .fixed(&out);
-    try zlog.render.json(&w, 9007199254740993, &try sample(&buf, "a \"b\"\n\x00"));
+    try zlog.render.json(&w, .system, 9007199254740993, &try sample(&buf, "a \"b\"\n\x00"));
     try testing.expectEqual(1, std.mem.countScalar(u8, w.buffered(), '\n'));
     const v = try std.json.parseFromSlice(std.json.Value, testing.allocator, w.buffered(), .{});
     defer v.deinit();
@@ -65,7 +65,7 @@ test "JSON: attested and claimed apart, repeated names kept, not UTF-8 as number
     try eqs("w", sd[1].array.items[1].string);
 
     w = .fixed(&out);
-    try zlog.render.json(&w, 1, &try sample(&buf, "\xffA"));
+    try zlog.render.json(&w, .system, 1, &try sample(&buf, "\xffA"));
     const x = try std.json.parseFromSlice(std.json.Value, testing.allocator, w.buffered(), .{});
     defer x.deinit();
     try testing.expectEqual(255, x.value.object.get("message").?.array.items[0].integer);
@@ -80,7 +80,7 @@ test "JSON: nothing that moves a terminal's cursor or reorders text is written r
     b.addMessage(message);
     b.add(.tag, "", "t\u{9b}m");
     b.add(.structured, "a@1 k", "\u{202e}v");
-    try zlog.render.json(&w, 1, &try entry.View.decode(b.finish()));
+    try zlog.render.json(&w, .system, 1, &try entry.View.decode(b.finish()));
     var it = (try std.unicode.Utf8View.init(std.mem.trimEnd(u8, w.buffered(), "\n"))).iterator();
     while (it.nextCodepoint()) |c| switch (c) {
         0...0x1f, 0x7f...0x9f, 0x202e, 0x2028, 0xfeff, 0xe0041 => return error.Raw,

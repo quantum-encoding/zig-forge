@@ -77,19 +77,23 @@ def salvage(d):
 
 
 def shown(d):
-    p = subprocess.run([f"{BIN}/zlog", "-o", "json", "--dir", d], capture_output=True, timeout=30)
+    """What `zlog` prints of the log in `d`, a stream of its parent when that has two."""
+    whole = os.path.basename(d) == "user"
+    p = subprocess.run([f"{BIN}/zlog", "-o", "json", "--dir", os.path.dirname(d) if whole else d], capture_output=True, timeout=30)
     assert p.returncode == 0, f"zlog: exit {p.returncode}, {p.stderr[-800:]}; seed {SEED}"
     # A message that is not UTF-8 is an array of its bytes.
-    return [(int(e["seq"]), e["message"].encode() if isinstance(e["message"], str) else bytes(e["message"])) for e in map(json.loads, p.stdout.splitlines())]
+    return [(int(e["seq"]), e["message"].encode() if isinstance(e["message"], str) else bytes(e["message"])) for e in map(json.loads, p.stdout.splitlines()) if not whole or e["stream"] == "user"]
 
 
 user = None  # with "full": who zlogd runs as
+# Where what this script sends is kept: root's messages are the system's.
+LOG = "log" if os.getuid() == 0 else "log/user"
 
 
 def start(d, *extra):
     r, w = os.pipe()
     p = subprocess.Popen([f"{BIN}/zlogd", "--dir", f"{d}/log", "--socket", f"{d}/s", "--kmsg", "none", "--ready-fd", str(w), "--rate", "4000000000",
-                          "--burst", "4000000000", *extra], pass_fds=(w,), stderr=subprocess.PIPE, user=user)
+                          "--burst", "4000000000", "--user-size", str(1 << 34), "--user-daily", str(1 << 40), *extra], pass_fds=(w,), stderr=subprocess.PIPE, user=user)
     os.close(w)
     ready = os.read(r, 1)
     os.close(r)
@@ -176,29 +180,29 @@ def damaged(tmp):
     end = time.time() + SECONDS
     while time.time() < end:
         write_log(f"{tmp}/base")
-        whole = salvage(f"{tmp}/base/log")
-        assert whole == shown(f"{tmp}/base/log"), f"an undamaged log is read differently; seed {SEED}"
+        whole = salvage(f"{tmp}/base/{LOG}")
+        assert whole == shown(f"{tmp}/base/{LOG}"), f"an undamaged log is read differently; seed {SEED}"
         for name in ["0000000000000001.zlog"]:
-            data = open(f"{tmp}/base/log/{name}", "rb").read()
+            data = open(f"{tmp}/base/{LOG}/{name}", "rb").read()
             frames[:] = [data[m.start():m.start() + 400] for m in re.finditer(b"zRec", data)][:20]
         for _ in range(12):
             runs += 1
             shutil.copytree(f"{tmp}/base/log", f"{tmp}/x/log")
-            damage(f"{tmp}/x/log")
-            before = salvage(f"{tmp}/x/log")
+            damage(f"{tmp}/x/{LOG}")
+            before = salvage(f"{tmp}/x/{LOG}")
             real = set(whole)
             assert all(e in real for e in before), f"the damage made an entry; seed {SEED}, run {runs}"
-            got = shown(f"{tmp}/x/log")
+            got = shown(f"{tmp}/x/{LOG}")
             assert got == before, f"zlog shows {len(got)} entries, {len(before)} are there; seed {SEED}, run {runs}"
             p, s = start(f"{tmp}/x", "--segment-size", str(2 * BLOCK), "--total-size", str(1 << 34))
             new = [message() for _ in range(rng.randrange(12))]
             for m in new:
                 s.send(m)
             stop(p)
-            after = salvage(f"{tmp}/x/log")
+            after = salvage(f"{tmp}/x/{LOG}")
             assert after[:len(before)] == before, f"entries are gone after a restart; seed {SEED}, run {runs}"
             assert [m for _, m in after[len(before):] if m in set(new)] == new, f"new entries are missing; seed {SEED}, run {runs}"
-            assert shown(f"{tmp}/x/log") == after, f"read differently after a restart; seed {SEED}, run {runs}"
+            assert shown(f"{tmp}/x/{LOG}") == after, f"read differently after a restart; seed {SEED}, run {runs}"
             kept += len(before)
             shutil.rmtree(f"{tmp}/x")
         shutil.rmtree(f"{tmp}/base")

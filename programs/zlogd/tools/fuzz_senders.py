@@ -174,7 +174,7 @@ def datagram():
 def start(d):
     r, w = os.pipe()
     p = subprocess.Popen([f"{BIN}/zlogd", "--dir", f"{d}/log", "--socket", f"{d}/s", "--kmsg", "none", "--ready-fd", str(w), "--rate", "4000000000", "--burst",
-                          "4000000000", "--segment-size", str(rng.choice([1 << 20, 3 << 20])), "--total-size", str(1 << 36)], pass_fds=(w,))
+                          "4000000000", "--user-size", str(1 << 36), "--user-daily", str(1 << 40), "--segment-size", str(rng.choice([1 << 20, 3 << 20])), "--total-size", str(1 << 36)], pass_fds=(w,))
     os.close(w)
     assert os.read(r, 1) == b"\n", f"zlogd did not start; seed {SEED}"
     os.close(r)
@@ -204,7 +204,7 @@ def main(d, seconds):
     p.send_signal(signal.SIGTERM)
     assert p.wait(30) == 0, f"zlogd ended with {p.returncode}; seed {SEED}"
 
-    c = subprocess.Popen([sys.executable, "-I", f"{TOOLS}/check_log.py", f"{d}/log"], stdout=subprocess.PIPE, text=True)
+    c = subprocess.Popen([sys.executable, "-I", f"{TOOLS}/check_log.py", f"{d}/log/user" if os.getuid() else f"{d}/log"], stdout=subprocess.PIPE, text=True)
     n = 0
     for line in c.stdout:
         e = json.loads(line)

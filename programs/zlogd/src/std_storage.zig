@@ -9,6 +9,9 @@ const File = Io.File;
 
 pub const name_len = 21;
 
+/// Where in the log directory the entries of ordinary users are: a log of its own.
+pub const user_dir = "user";
+
 pub fn segmentName(id: u64) [name_len]u8 {
     var b: [name_len]u8 = undefined;
     for (b[0..16], 0..) |*c, i| c.* = "0123456789abcdef"[@as(u4, @truncate(id >> @intCast(60 - 4 * i)))];
@@ -24,6 +27,12 @@ pub fn parseName(name: []const u8) ?u64 {
         else => return null,
     };
     return std.fmt.parseInt(u64, name[0..16], 16) catch null;
+}
+
+pub fn syncDir(io: Io, dir: Dir) !void {
+    // A directory is synced like a file.
+    const f: File = .{ .handle = dir.handle, .flags = .{ .nonblocking = false } };
+    try f.sync(io);
 }
 
 pub const DirStorage = struct {
@@ -143,9 +152,7 @@ pub const DirStorage = struct {
 
     fn syncNames(ctx: *anyopaque) Error!void {
         const d = self(ctx);
-        // A directory is synced like a file.
-        const f: File = .{ .handle = d.dir.handle, .flags = .{ .nonblocking = false } };
-        f.sync(d.io) catch |err| return map(err);
+        syncDir(d.io, d.dir) catch |err| return map(err);
     }
 
     fn remove(ctx: *anyopaque, id: u64) Error!void {

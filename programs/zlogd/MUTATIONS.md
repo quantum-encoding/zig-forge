@@ -9,8 +9,8 @@ python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig      # from programs/zlogd
 
 The list is `tools/mutations.json`. The test file named there runs first and the whole suite only if
 that stays green, so "tests red" counts that file's tests. Recorded 25 Dec 2026 with Zig 0.17.0 (patched
-forge toolchain): 110 mutations, 110 red; the 65 up to `receive-cut` are the author's, the rest the
-audit's (AUDIT.md). `recover-dirty` was run again after it got its test. `MUTATE_JOBS=5` runs five
+forge toolchain): 129 mutations, 129 red; the 65 up to `receive-cut` are the author's, the rest the
+audit's (AUDIT.md). Those of `src/linux.zig` were run again after its last change. `MUTATE_JOBS=5` runs five
 at a time.
 
 Four mutations survived at first and showed what the tests missed:
@@ -24,6 +24,10 @@ Four mutations survived at first and showed what the tests missed:
 The audit's list had two more: `trim-nul`, as no captured datagram ended with a NUL, and
 `recover-dirty`, as nothing checked that entries found on opening are synced. A third survivor was
 code that could not run, and is gone.
+
+Of the 19 for the two logs (from `stream-root` on) two survived at first: `day-forgotten`, as nothing
+filled the table after a sender had used its space, and `day-report-free`, as nothing looked at what a
+report costs.
 
 The tests found two defects while they were being written: recovery took a torn frame that had been
 moved to the next block for whole entries, and formatting the smallest possible time overflowed. The live
@@ -54,7 +58,7 @@ test found that SIGTERM hung while a service's inherited pipe was open.
 | `sync-failed`: the segment is used again after a failed sync | `src/log.zig` | red | 1: after a failed sync the segment is not trusted again |
 | `limit-total`: the total size limit is not applied | `src/log.zig` | red | 1: size limits: the total stays under the maximum and the oldest go first |
 | `limit-count`: the segment count limit is not applied | `src/log.zig` | red | 1: the segment count limit holds |
-| `limit-segment`: a segment grows past its limit | `src/log.zig` | red | 2: a full disk during rotation leaves no half-made segment; size limits: the total stays under the maximum and the oldest go first |
+| `limit-segment`: a segment grows past its limit | `src/log.zig` | red | 3: a full disk during rotation leaves no half-made segment; growth: exactly what appending adds, with padding and new segments; size limits: the total stays under the maximum and the oldest go first |
 | `verify-altered`: a wrong chain value is not reported | `src/verify.zig` | red | 1: chain: an entry changed with a correct checksum is found, and rewriting the rest is found only by a recorded head |
 | `verify-missing`: missing entries are not reported | `src/verify.zig` | red | 1: chain: removed entries and segments are found |
 | `verify-expect`: a recorded head is not compared | `src/verify.zig` | red | 1: chain: an entry changed with a correct checksum is found, and rewriting the rest is found only by a recorded head |
@@ -94,7 +98,7 @@ test found that SIGTERM hung while a service's inherited pipe was open.
 | `filter-unit`: --unit matches a claimed name | `src/filter.zig` | red | 1: filter |
 | `bind-live`: a live socket is replaced | `src/linux.zig` | red | 1: bind: replaces a dead socket, not a live one, not a file, and sets the mode |
 | `bind-file`: a file in the way is removed | `src/linux.zig` | red | 1: bind: replaces a dead socket, not a live one, not a file, and sets the mode |
-| `no-passcred`: credentials are not asked for | `src/linux.zig` | red | 1: receive: the kernel's credentials; attached descriptors are never kept |
+| `no-passcred`: credentials are not asked for | `src/linux.zig` | red | 2: a datagram comes with the process that sent it; receive: the kernel's credentials; attached descriptors are never kept |
 | `receive-cut`: a cut datagram is not marked | `src/linux.zig` | red | 1: receive: a datagram longer than the buffer is marked cut |
 | `json-c1`: JSON output carries C1 controls and reordering marks raw | `src/render.zig` | red | 1: JSON: nothing that moves a terminal's cursor or reorders text is written raw, and the string is the same |
 | `json-pair`: a surrogate pair is computed wrongly | `src/render.zig` | red | 1: JSON: nothing that moves a terminal's cursor or reorders text is written raw, and the string is the same |
@@ -105,7 +109,7 @@ test found that SIGTERM hung while a service's inherited pipe was open.
 | `kernel-length`: a kernel record of any length is unescaped into the buffer | `src/ingest.zig` | red | 1: kernel records: injected priorities, records that are too long, and a flood |
 | `kernel-limit`: kernel messages are not rate limited | `src/ingest.zig` | red | 1: kernel records: injected priorities, records that are too long, and a flood |
 | `urgent`: critical messages do not hurry the sync | `src/ingest.zig` | red | 1: service output: unit, severity prefix |
-| `limit-by-pid`: each process has a rate limit of its own | `src/ingest.zig` | red | 1: rate limit: one sender's flood is cut and reported, others are not touched |
+| `limit-by-pid`: each process has a rate limit of its own | `src/ingest.zig` | red | 2: rate limit: one sender's flood is cut and reported, others are not touched; what the daily limit drops is reported, once an hour and out of the same space |
 | `register-extra`: words after a registration are ignored | `src/ingest.zig` | red | 1: registration lines |
 | `report-early`: dropped messages are reported one by one | `src/ratelimit.zig` | red | 1: rate limit: one sender's flood is cut and reported, others are not touched |
 | `report-overflow`: what the shared bucket drops is not reported | `src/ratelimit.zig` | red | 1: rate limit: more senders than the table holds |
@@ -138,6 +142,25 @@ test found that SIGTERM hung while a service's inherited pipe was open.
 | `storage-mode`: everybody can read the log | `src/std_storage.zig` | red | 1: a log in a real directory: append, reopen, rotate, verify, mode 0640 |
 | `bind-path-mode`: the socket gets a mode of its own instead of the one asked for | `src/linux.zig` | red | 1: bind: replaces a dead socket, not a live one, not a file, and sets the mode |
 | `bind-umask`: the umask takes away the right to send | `src/linux.zig` | red | 1: bind: replaces a dead socket, not a live one, not a file, and sets the mode |
-| `receive-roomy`: there is room for descriptors a sender attaches | `src/linux.zig` | red | 1: receive: the kernel's credentials; attached descriptors are never kept |
+| `receive-rights`: descriptors a sender attaches stay open | `src/linux.zig` | red | 1: receive: the kernel's credentials; attached descriptors are never kept |
 | `seq-end`: numbering goes past the largest number | `src/log.zig` | red | 1: a log whose numbers are used up refuses entries |
 | `address-groups`: an address may have more than eight groups | `src/syslog.zig` | red | 1: an address after the timestamp is the sender's host |
+| `stream-root`: what root says is kept with the users' messages | `src/ingest.zig` | red | 2: a crowd of users leaves the system's senders their own limits; nothing users send removes what the kernel, root and units said |
+| `stream-unit`: what a unit says in datagrams is kept with the users' messages | `src/ingest.zig` | red | 2: a registered process's datagrams carry its unit until it is removed; nothing users send removes what the kernel, root and units said |
+| `stream-unknown`: a datagram without credentials is the system's | `src/ingest.zig` | red | 1: nothing users send removes what the kernel, root and units said |
+| `stream-one`: users' messages go to the system's log | `src/ingest.zig` | red | 6: a crowd of users leaves the system's senders their own limits; a process that only has a unit's old number does not speak for it; entries lost to a full disk are counted and reported once there is room; and 3 more |
+| `stream-table`: users share the system's table of limits | `src/ingest.zig` | red | 4: a crowd of users leaves the system's senders their own limits; one user fills a small part of the users' log a day, however large the messages; rate limit: one sender's flood is cut and reported, others are not touched; and 1 more |
+| `stream-notes`: what the limits dropped of a user's is noted in the system's log | `src/ingest.zig` | red | 2: rate limit: one sender's flood is cut and reported, others are not touched; what the daily limit drops is reported, once an hour and out of the same space |
+| `day-off`: no limit by the day | `src/ingest.zig` | red | 2: one user fills a small part of the users' log a day, however large the messages; what the daily limit drops is reported, once an hour and out of the same space |
+| `day-payload`: padding and frames are not counted | `src/ingest.zig` | red | 1: one user fills a small part of the users' log a day, however large the messages |
+| `day-range`: each number of a range has a limit of its own | `src/ingest.zig` | red | 2: one user fills a small part of the users' log a day, however large the messages; what the daily limit drops is reported, once an hour and out of the same space |
+| `day-refill`: the day's space comes back in an hour | `src/ratelimit.zig` | red | 3: a report takes its space from the sender it is about; one user fills a small part of the users' log a day, however large the messages; what the daily limit drops is reported, once an hour and out of the same space |
+| `day-never`: the day's space never comes back | `src/ratelimit.zig` | red | 3: a report takes its space from the sender it is about; one user fills a small part of the users' log a day, however large the messages; what the daily limit drops is reported, once an hour and out of the same space |
+| `day-forgotten`: a sender that has used its space is forgotten when the table is full | `src/ratelimit.zig` | red | 1: a sender that has used its day's space is not forgotten for others |
+| `day-silent`: what the daily limit drops is not counted | `src/ratelimit.zig` | red | 2: a report takes its space from the sender it is about; what the daily limit drops is reported, once an hour and out of the same space |
+| `day-report-early`: it is reported like the other limit | `src/ratelimit.zig` | red | 1: what the daily limit drops is reported, once an hour and out of the same space |
+| `day-report-free`: reports do not count as the sender's | `src/ratelimit.zig` | red | 1: a report takes its space from the sender it is about |
+| `lost-flood`: losses are reported every time | `src/ingest.zig` | red | 1: entries lost to a full disk are counted and reported once there is room |
+| `reused-ignored`: a later process with the number of a unit has its name | `src/ingest.zig` | red | 1: a process that only has a unit's old number does not speak for it |
+| `growth-padding`: the padding before an entry is not counted | `src/log.zig` | red | 1: growth: exactly what appending adds, with padding and new segments |
+| `growth-header`: a new file's header is not counted | `src/log.zig` | red | 1: growth: exactly what appending adds, with padding and new segments |

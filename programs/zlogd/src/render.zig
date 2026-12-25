@@ -77,13 +77,14 @@ pub fn short(w: *Writer, v: *const entry.View) Writer.Error!void {
 }
 
 /// Every field, one per line, under a line with the entry's number.
-pub fn verbose(w: *Writer, seq: u64, v: *const entry.View) Writer.Error!void {
+pub fn verbose(w: *Writer, stream: entry.Stream, seq: u64, v: *const entry.View) Writer.Error!void {
     var tb: [30]u8 = undefined;
-    try w.print("entry {d}\n  time: {s}\n  boot: {x} +{d}.{d:0>6}s\n  source: {t}\n  priority: {t}.{t}\n", .{
-        seq,                                         time.format(&tb, v.head.realtime, .nanos),
-        v.head.boot,                                 v.head.monotonic / std.time.ns_per_s,
-        v.head.monotonic % std.time.ns_per_s / 1000, v.head.source,
-        v.head.facility,                             v.head.severity,
+    try w.print("entry {s}{d}\n  time: {s}\n  boot: {x} +{d}.{d:0>6}s\n  source: {t}\n  priority: {t}.{t}\n", .{
+        if (stream == .user) "user/" else "",      seq,
+        time.format(&tb, v.head.realtime, .nanos), v.head.boot,
+        v.head.monotonic / std.time.ns_per_s,      v.head.monotonic % std.time.ns_per_s / 1000,
+        v.head.source,                             v.head.facility,
+        v.head.severity,
     });
     var it = v.iterate();
     while (it.next()) |f| {
@@ -98,11 +99,13 @@ pub fn verbose(w: *Writer, seq: u64, v: *const entry.View) Writer.Error!void {
 
 /// One JSON object on one line. What the sender claims about itself is under "claimed", apart
 /// from what the kernel and init attest. Numbers that can pass 2^53 are strings.
-pub fn json(w: *Writer, seq: u64, v: *const entry.View) Writer.Error!void {
+pub fn json(w: *Writer, stream: entry.Stream, seq: u64, v: *const entry.View) Writer.Error!void {
     var js: std.json.Stringify = .{ .writer = w };
     var tb: [30]u8 = undefined;
     const h = v.head;
     try js.beginObject();
+    try js.objectField("stream");
+    try js.write(@tagName(stream));
     try js.objectField("seq");
     try js.print("\"{d}\"", .{seq});
     try js.objectField("time");

@@ -18,7 +18,13 @@ pub const Now = struct {
 };
 
 /// The sender as the kernel reports it.
-pub const Credentials = struct { pid: u32, uid: u32, gid: u32 };
+pub const Credentials = struct {
+    pid: u32,
+    uid: u32,
+    gid: u32,
+    /// Another process had this number when its unit was registered, or may have had.
+    reused: bool = false,
+};
 
 pub const Unit = struct {
     len: u8 = 0,
@@ -97,17 +103,29 @@ pub const LineSplitter = struct {
 
 pub const self_unit = "zlogd";
 
+/// Who a user's entries are counted against. Ids from 65536 up count by their upper half: a user
+/// may have a whole range of those (subuid(5)).
+pub fn userKey(uid: u32) ratelimit.Key {
+    return .{ .kind = .user, .id = if (uid < 1 << 16) uid else uid & 0xffff_0000 };
+}
+
 pub const Ingest = struct {
+    /// What the kernel, root and units say, and zlogd itself.
     log: *Log,
+    /// What everyone else says.
+    users: *Log,
     boot: [16]u8,
     limiter: ratelimit.Limiter,
+    /// Apart, so that no number of users takes the system's places in the table.
+    user_limiter: ratelimit.Limiter,
     /// Processes init has named, so their datagrams carry the unit too.
     units: [max_units]struct { pid: u32, unit: Unit } = undefined,
     unit_count: usize = 0,
     /// The last kernel record stored, in this boot.
     kernel_seq: ?u64 = null,
-    /// Entries that could not be written since the last report.
-    lost: u64 = 0,
+    /// Entries that could not be written since the last report, by stream.
+    lost: [2]u64 = @splat(0),
+    lost_reported: ?u64 = null,
     sync_failures_reported: u64 = 0,
     /// An entry of severity crit or worse waits to be synced.
     urgent: bool = false,
@@ -118,8 +136,11 @@ pub const Ingest = struct {
     /// The kernel's own limit for one record is 8 KiB.
     pub const kmsg_max = 8192;
 
-    pub fn init(log: *Log, boot: [16]u8, limits: ratelimit.Options) Ingest {
-        return .{ .log = log, .boot = boot, .limiter = .init(limits) };
+    /// `limits.per_day` applies to users only.
+    pub fn init(log: *Log, users: *Log, boot: [16]u8, limits: ratelimit.Options) Ingest {
+        var system = limits;
+        system.per_day = 0;
+        return .{ .log = log, .users = users, .boot = boot, .limiter = .init(system), .user_limiter = .init(limits) };
     }
 
     pub fn addUnit(in: *Ingest, pid: u32, unit: Unit) void {
@@ -149,9 +170,11 @@ pub const Ingest = struct {
     /// A datagram from /dev/log. `cut`: it was longer than what was received.
     pub fn datagram(in: *Ingest, now: Now, from: ?Credentials, bytes: []const u8, cut: bool) void {
         if (bytes.len == 0) return;
-        const unit = if (from) |c| in.unitOf(c.pid) else null;
-        const key: ratelimit.Key = if (unit) |u| unitKey(u) else if (from) |c| .{ .kind = .user, .id = c.uid } else .{ .kind = .other, .id = 0 };
-        if (!in.limiter.allow(key, ratelimit.cost(bytes.len), now.monotonic)) return;
+        const unit = if (from) |c| if (c.reused) null else in.unitOf(c.pid) else null;
+        const key: ratelimit.Key = if (unit) |u| unitKey(u) else if (from) |c| userKey(c.uid) else .{ .kind = .other, .id = 0 };
+        const stream: entry.Stream = if (unit != null or (from != null and from.?.uid == 0)) .system else .user;
+        const limiter = if (stream == .user) &in.user_limiter else &in.limiter;
+        if (!limiter.allow(key, ratelimit.cost(bytes.len), now.monotonic)) return;
 
         const m = syslog.parse(bytes);
         var b = entry.Builder.init(&in.buf, .{
@@ -193,7 +216,9 @@ pub const Ingest = struct {
             } else true;
             if (whole) o.close();
         }
-        in.store(&b, now, m.priority.severity);
+        const payload = b.finish();
+        if (stream == .user and !limiter.take(key, in.users.growth(payload.len), now.monotonic)) return;
+        in.store(stream, payload, now, m.priority.severity);
     }
 
     fn addCredentials(b: *entry.Builder, from: ?Credentials) void {
@@ -232,7 +257,7 @@ pub const Ingest = struct {
             if (d.key.len == 0) continue;
             b.add(.kernel_dict, d.key, kmsg_mod.unescape(d.value, &in.text));
         }
-        in.store(&b, now, r.priority.severity);
+        in.store(.system, b.finish(), now, r.priority.severity);
     }
 
     /// One line a service wrote, or a piece of one. A leading `<0>` to `<7>` sets the severity of
@@ -259,11 +284,16 @@ pub const Ingest = struct {
         b.add(.unit, "", unit.name());
         if (pid != 0) b.addInt(.pid, pid);
         b.addMessage(text);
-        in.store(&b, now, severity);
+        in.store(.system, b.finish(), now, severity);
     }
 
     /// Something zlogd itself has to say. Not rate limited; the callers are.
     pub fn note(in: *Ingest, now: Now, severity: entry.Severity, comptime fmt: []const u8, args: anytype) void {
+        in.noteIn(.system, now, severity, fmt, args);
+    }
+
+    /// What users can cause goes with what they say.
+    fn noteIn(in: *Ingest, stream: entry.Stream, now: Now, severity: entry.Severity, comptime fmt: []const u8, args: anytype) void {
         var text: [512]u8 = undefined;
         var w: std.Io.Writer = .fixed(&text);
         w.print(fmt, args) catch {};
@@ -279,12 +309,13 @@ pub const Ingest = struct {
         });
         b.add(.unit, "", self_unit);
         b.addMessage(w.buffered());
-        in.store(&b, now, severity);
+        in.store(stream, b.finish(), now, severity);
     }
 
-    fn store(in: *Ingest, b: *entry.Builder, now: Now, severity: entry.Severity) void {
-        _ = in.log.append(b.finish(), now.realtime) catch {
-            in.lost += 1;
+    fn store(in: *Ingest, stream: entry.Stream, payload: []const u8, now: Now, severity: entry.Severity) void {
+        const log = if (stream == .user) in.users else in.log;
+        _ = log.append(payload, now.realtime) catch {
+            in.lost[@backingInt(stream)] += 1;
             return;
         };
         if (@backingInt(severity) <= @backingInt(entry.Severity.crit)) in.urgent = true;
@@ -307,22 +338,38 @@ pub const Ingest = struct {
                 },
             }
         }
-        if (in.lost > 0) {
-            const n = in.lost;
-            in.lost = 0;
-            in.note(now, .err, "{d} messages were lost: writing to the log failed", .{n});
-            // The note itself failed: keep the count, without the note.
-            if (in.lost > 0) in.lost = n;
+        while (in.user_limiter.report(now.monotonic, all)) |s| {
+            const n = s.entries;
+            const why = if (s.limit == .day) "daily" else "rate";
+            if (s.key.kind != .user) {
+                in.noteIn(.user, now, .warning, "{d} messages from other senders were dropped by the {s} limit", .{ n, why });
+            } else if (s.key.id < 1 << 16) {
+                in.noteIn(.user, now, .warning, "{d} messages from uid {d} were dropped by the {s} limit", .{ n, s.key.id, why });
+            } else in.noteIn(.user, now, .warning, "{d} messages from uids {d} to {d} were dropped by the {s} limit", .{ n, s.key.id, s.key.id + 0xffff, why });
         }
-        if (in.log.sync_failures > in.sync_failures_reported) {
-            const n = in.log.sync_failures - in.sync_failures_reported;
-            in.sync_failures_reported = in.log.sync_failures;
+        // A disk that fills up again and again must not fill the log with this.
+        if (all or in.lost_reported == null or now.monotonic -| in.lost_reported.? >= lost_report_ns) for ([_]entry.Stream{ .system, .user }) |stream| {
+            const lost = &in.lost[@backingInt(stream)];
+            const n = lost.*;
+            if (n == 0) continue;
+            lost.* = 0;
+            in.noteIn(stream, now, .err, "{d} messages were lost: writing to the log failed", .{n});
+            // The note itself failed: keep the count, without the note.
+            if (lost.* > 0) lost.* = n else in.lost_reported = now.monotonic;
+        };
+        const failures = in.log.sync_failures + in.users.sync_failures;
+        if (failures > in.sync_failures_reported) {
+            const n = failures - in.sync_failures_reported;
+            in.sync_failures_reported = failures;
             in.note(now, .err, "syncing the log failed {d} times; the entries just before this may not survive a crash", .{n});
         }
     }
 
+    const lost_report_ns = 60 * std.time.ns_per_s;
+
     pub fn needsTick(in: *const Ingest) bool {
-        return in.lost > 0 or in.limiter.pending() or in.log.sync_failures > in.sync_failures_reported;
+        return in.lost[0] + in.lost[1] > 0 or in.limiter.pending() or in.user_limiter.pending() or
+            in.log.sync_failures + in.users.sync_failures > in.sync_failures_reported;
     }
 };
 

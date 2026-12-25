@@ -19,6 +19,9 @@ const usage =
     \\  --kmsg PATH           kernel messages (default /dev/kmsg); "none" to leave them out
     \\  --segment-size BYTES  size of one log file (default 16777216)
     \\  --total-size BYTES    size of all of them; the oldest are removed (default 268435456)
+    \\  --user-size BYTES     the same for what ordinary users send, which is kept apart
+    \\                        (default 67108864)
+    \\  --user-daily BYTES    how much of that one user may fill in a day (default an eighth)
     \\  --rate N, --burst N   units a sender gets per second, and may use at once
     \\                        (default 500 and 10000; an entry costs 1 plus 1 per KiB)
     \\  --sync-ms N           longest time before an entry is synced to disk (default 1000)
@@ -40,6 +43,8 @@ const Config = struct {
     output_socket: ?[]const u8 = null,
     kmsg: ?[:0]const u8 = "/dev/kmsg",
     options: zlog.log.Options = .{},
+    user_size: u64 = 64 * 1024 * 1024,
+    user_daily: ?u64 = null,
     limits: zlog.ratelimit.Options = .{},
     sync_ns: u64 = std.time.ns_per_s,
     boot: ?[16]u8 = null,
@@ -68,7 +73,7 @@ fn orNone(s: [:0]const u8) ?[:0]const u8 {
 fn parseArgs(c: *Config, it: *std.process.Args.Iterator) error{Usage}!void {
     _ = it.next();
     while (it.next()) |arg| {
-        const Option = enum { @"--dir", @"--user", @"--socket", @"--output-socket", @"--service", @"--kmsg", @"--segment-size", @"--total-size", @"--rate", @"--burst", @"--sync-ms", @"--boot-id", @"--ready-fd" };
+        const Option = enum { @"--dir", @"--user", @"--socket", @"--output-socket", @"--service", @"--kmsg", @"--segment-size", @"--total-size", @"--user-size", @"--user-daily", @"--rate", @"--burst", @"--sync-ms", @"--boot-id", @"--ready-fd" };
         const opt = std.meta.stringToEnum(Option, arg) orelse return error.Usage;
         const v = it.next() orelse return error.Usage;
         switch (opt) {
@@ -93,6 +98,8 @@ fn parseArgs(c: *Config, it: *std.process.Args.Iterator) error{Usage}!void {
             .@"--kmsg" => c.kmsg = orNone(v),
             .@"--segment-size" => c.options.segment_max = try number(u64, v),
             .@"--total-size" => c.options.total_max = try number(u64, v),
+            .@"--user-size" => c.user_size = try number(u64, v),
+            .@"--user-daily" => c.user_daily = try number(u64, v),
             .@"--rate" => c.limits.per_second = try number(u32, v),
             .@"--burst" => c.limits.burst = try number(u32, v),
             .@"--sync-ms" => c.sync_ns = @as(u64, try number(u32, v)) * std.time.ns_per_ms,
@@ -100,7 +107,18 @@ fn parseArgs(c: *Config, it: *std.process.Args.Iterator) error{Usage}!void {
             .@"--ready-fd" => c.ready_fd = try number(u31, v),
         }
     }
-    if (c.dir.len == 0 or !c.options.valid()) return error.Usage;
+    if (c.dir.len == 0 or !c.options.valid() or !userOptions(c).valid()) return error.Usage;
+    // Less than two blocks would not hold a single long entry.
+    c.limits.per_day = c.user_daily orelse @max(c.user_size / 8, 2 * zlog.format.block_len);
+    if (c.limits.per_day < 2 * zlog.format.block_len or c.limits.per_day > 1 << 50) return error.Usage;
+}
+
+fn userOptions(c: *const Config) zlog.log.Options {
+    var o = c.options;
+    o.total_max = c.user_size;
+    // Files are removed whole, so there have to be several.
+    o.segment_max = @max(2 * zlog.format.block_len, @min(o.segment_max, c.user_size / 8));
+    return o;
 }
 
 /// One stream of a service's output.
@@ -135,6 +153,7 @@ const Daemon = struct {
     config: Config,
     io: Io,
     log: zlog.Log,
+    users: zlog.Log,
     in: zlog.Ingest,
     syslog_fd: sys.fd_t = -1,
     output_fd: sys.fd_t = -1,
@@ -149,7 +168,14 @@ const Daemon = struct {
 
     /// Returns whether there may be more to read.
     fn readSyslog(d: *Daemon) bool {
-        const r = sys.receive(d.syslog_fd, &d.buf) catch return false;
+        var r = sys.receive(d.syslog_fd, &d.buf) catch return false;
+        defer if (r.process >= 0) sys.close(r.process);
+        if (r.from) |*from| for (d.clients[0..d.client_count]) |*c| {
+            if (c.named and c.pid == from.pid and c.process >= 0) {
+                from.reused = r.hidden or (r.process >= 0 and !(sys.sameProcess(c.process, r.process) orelse true));
+                break;
+            }
+        };
         d.in.datagram(sys.now(), r.from, d.buf[0..r.len], r.cut);
         return true;
     }
@@ -259,6 +285,7 @@ const Daemon = struct {
     fn sync(d: *Daemon, now: u64) void {
         // A failure is counted by the log and reported by `tick`.
         d.log.sync() catch {};
+        d.users.sync() catch {};
         d.in.urgent = false;
         d.last_sync = now;
         d.dirty_since = null;
@@ -266,7 +293,7 @@ const Daemon = struct {
 
     /// Sync if it is time; returns how long until it will be.
     fn syncWhenDue(d: *Daemon) ?u64 {
-        if (!d.log.dirty) return null;
+        if (!d.log.dirty and !d.users.dirty) return null;
         const now = sys.now().monotonic;
         const since = d.dirty_since orelse now;
         d.dirty_since = since;
@@ -354,6 +381,16 @@ fn openDir(io: Io, c: *const Config, root: bool) !Io.Dir {
         return error.WrongOwner;
     }
     return dir;
+}
+
+/// Inside a directory that only zlogd's user can write.
+fn openUserDir(io: Io, dir: Io.Dir) !Io.Dir {
+    dir.createDir(io, std_storage.user_dir, .fromMode(0o750)) catch |err| if (err != error.PathAlreadyExists) return err;
+    const d = try dir.openDir(io, std_storage.user_dir, .{ .iterate = true, .follow_symlinks = false });
+    errdefer d.close(io);
+    // The name must be durable before what is stored under it is called so.
+    try std_storage.syncDir(io, dir);
+    return d;
 }
 
 /// Too large for a stack.
@@ -445,16 +482,26 @@ fn start(c: *Config) !void {
         complain("opening the log in {s}: {t}", .{ c.dir, err });
         return error.Reported;
     };
-    d.in = .init(&d.log, boot, c.limits);
+    const user_dir = openUserDir(d.io, dir) catch |err| {
+        complain("{s}/{s}: {t}", .{ c.dir, std_storage.user_dir, err });
+        return error.Reported;
+    };
+    var user_files: std_storage.DirStorage = .{ .io = d.io, .dir = user_dir, .writable = true };
+    d.users.open(user_files.storage(), userOptions(c), boot, sys.now().realtime) catch |err| {
+        complain("opening the log in {s}/{s}: {t}", .{ c.dir, std_storage.user_dir, err });
+        return error.Reported;
+    };
+    d.in = .init(&d.log, &d.users, boot, c.limits);
     if (d.kmsg_fd >= 0) {
         var ids: [zlog.log.segments_cap]u64 = undefined;
         d.in.kernel_seq = try ingest.lastKernelSeq(storage, try storage.list(&ids), boot, d.buf[0..zlog.format.block_len]);
     }
     d.in.note(sys.now(), .info, "started", .{});
-    const r = d.log.recovery;
-    if (r.cut > 0) d.in.note(sys.now(), .warning, "the last shutdown was not clean: {d} bytes of an unfinished write were removed", .{r.cut});
-    if (r.removed_empty) d.in.note(sys.now(), .warning, "the last shutdown was not clean: an unfinished new log file was removed", .{});
-    if (r.damaged) d.in.note(sys.now(), .err, "the previous log file is damaged; it was left as it is and a new one was started", .{});
+    for ([_]zlog.log.Recovery{ d.log.recovery, d.users.recovery }, [_][]const u8{ "", " of users' messages" }) |r, whose| {
+        if (r.cut > 0) d.in.note(sys.now(), .warning, "the last shutdown was not clean: {d} bytes of an unfinished write were removed{s}", .{ r.cut, whose });
+        if (r.removed_empty) d.in.note(sys.now(), .warning, "the last shutdown was not clean: an unfinished new log file{s} was removed", .{whose});
+        if (r.damaged) d.in.note(sys.now(), .err, "the previous log file{s} is damaged; it was left as it is and a new one was started", .{whose});
+    }
     if (no_unix) d.in.note(sys.now(), .warning, "this kernel has no UNIX sockets: nothing sent with syslog(3) is recorded", .{});
     if (kmsg_failed) d.in.note(sys.now(), .warning, "{s} could not be opened: no kernel messages are recorded", .{c.kmsg.?});
     if (c.ready_fd) |fd| {

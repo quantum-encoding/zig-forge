@@ -3,11 +3,13 @@
 
     zig build vm-init -Doptimize=safe && zig build -Doptimize=safe
     python3 -I tools/vm_test.py zig-out/bin [cuts]
+    python3 -I tools/vm_test.py zig-out/bin reuse <kernel>
 
 Needs qemu-system-x86_64 with KVM, a readable kernel with virtio-blk and ext4 built in, and
 e2fsprogs; no root. Each round boots a new disk, stops the machine dead (SIGKILL to qemu, which
 loses whatever the guest had not flushed to its disk) while messages pour in, boots it again on
-what is left, and reads the disk from outside with debugfs.
+what is left, and reads the disk from outside with debugfs. The second form needs no disk, but a
+kernel that attaches a pidfd of the sender even when that has ended (7.3.9 does): a process that gets a unit's old number must not get its name.
 """
 import concurrent.futures
 import json
@@ -22,9 +24,10 @@ import threading
 import time
 
 BIN = os.path.abspath(sys.argv[1])
-CUTS = int(sys.argv[2]) if len(sys.argv) > 2 else 6
+REUSE = sys.argv[3] if sys.argv[2:3] == ["reuse"] else None
+CUTS = int(sys.argv[2]) if len(sys.argv) > 2 and not REUSE else 6
 TOOLS = os.path.dirname(os.path.abspath(__file__))
-KERNEL = f"/usr/lib/modules/{os.uname().release}/vmlinuz"
+KERNEL = REUSE or f"/usr/lib/modules/{os.uname().release}/vmlinuz"
 
 
 def need(ok, what, detail=""):
@@ -36,16 +39,18 @@ def boot(disk, initrd, phase, stop=None):
     """Run the machine; `stop(line)` returning a number of seconds cuts the power after them."""
     p = subprocess.Popen(["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "256", "-nographic", "-no-reboot", "-nic", "none",
                           "-kernel", KERNEL, "-initrd", initrd, "-append", f"console=ttyS0 loglevel=1 printk.devkmsg=on panic=-1 {phase}",
-                          "-drive", f"file={disk},format=raw,if=virtio"],
+                          *(["-drive", f"file={disk},format=raw,if=virtio"] if disk else [])],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     guard = threading.Timer(90, p.kill)
     guard.start()
     lines = []
     for raw in p.stdout:
+        if not raw.endswith(b"\n"):
+            break  # the cut came in the middle of a line
         line = raw.decode("utf-8", "replace").strip()
-        if "@@ " not in line:
+        if "@@ " not in line and '{"stream"' not in line:
             continue
-        lines.append(line.split("@@ ", 1)[1])
+        lines.append(line.split("@@ ", 1)[-1])
         after = stop(lines[-1]) if stop else None
         if after is not None:
             time.sleep(after)
@@ -97,8 +102,9 @@ def one(i, work):
     log = f"{d}/out/log"
     v = subprocess.run([f"{BIN}/zlog", "verify", "--dir", log], capture_output=True, text=True)
     need(v.returncode == 0, "verify after the cut", v.stdout + v.stderr)
-    c = subprocess.run([sys.executable, "-I", f"{TOOLS}/check_log.py", log], capture_output=True, text=True)
-    need(c.returncode == 0, "check_log.py after the cut", c.stderr)
+    for part in (log, f"{log}/user"):
+        c = subprocess.run([sys.executable, "-I", f"{TOOLS}/check_log.py", part], capture_output=True, text=True)
+        need(c.returncode == 0 and c.stdout, "check_log.py after the cut", c.stderr)
     entries = [json.loads(x) for x in subprocess.run([f"{BIN}/zlog", "-o", "json", "--dir", log], capture_output=True, text=True).stdout.splitlines()]
     boots = list(dict.fromkeys(e["boot"] for e in entries))
     need(len(boots) == 2, "two boots", boots)
@@ -137,15 +143,29 @@ def one(i, work):
     return f"ok   cut {i}: after message {cut_at}, kept {kept} (at least {safe} synced), {len(got)} kernel records; {note or 'nothing torn'}"
 
 
+def reuse(work):
+    lines = boot(None, f"{work}/initrd.cpio", "reuse")
+    need("READY true" in lines and "REUSED true" in lines and "STOPPED 0" in lines, "two processes with one number", lines)
+    got = {e["message"]: (e["uid"], e.get("unit"), e["stream"]) for e in (json.loads(x[x.index("{"):]) for x in lines if '{"stream"' in x)}
+    need(got == {"from the unit": (1234, "web", "system"), "from another": (1235, None, "user"), "with a descriptor": (1235, None, "user")}, "only the unit's process has its name", got)
+    # One less at most: the connection of the unit's process, if zlogd has closed it.
+    before, after = next(map(int, x.split()[1:]) for x in lines if x.startswith("DESCRIPTORS"))
+    need(0 < after <= before, "zlogd keeps no descriptor a sender attached", (before, after))
+    print("ok   the unit's last words have its name, those of the next process with its number do not")
+
+
 def main(work):
     root = f"{work}/initrd"
     for x in ("dev", "proc", "disk"):
         os.makedirs(f"{root}/{x}")
     shutil.copy(f"{BIN}/zlogd-vm-init", f"{root}/init")
     shutil.copy(f"{BIN}/zlogd", f"{root}/zlogd")
-    names = "\n".join(["dev", "proc", "disk", "init", "zlogd"])
+    shutil.copy(f"{BIN}/zlog", f"{root}/zlog")
+    names = "\n".join(["dev", "proc", "disk", "init", "zlogd", "zlog"])
     with open(f"{work}/initrd.cpio", "wb") as f:
         subprocess.run(["cpio", "-o", "-H", "newc", "-R", "0:0", "--quiet"], input=names.encode(), stdout=f, cwd=root, check=True)
+    if REUSE:
+        return reuse(work)
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         for line in pool.map(lambda i: one(i, work), range(CUTS)):
             print(line, flush=True)
