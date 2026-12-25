@@ -42,6 +42,8 @@ CASES = [
     ("a link inside, and a file through it", ["-p1"], GIT_LINK.format("l", "sub") + GIT_FILE.format("l/x"), {}, {"says": "Invalid file name l/x", "sub/x": None}),
     ("a new file where there is one", ["-p0"], NEW.format("f"), {}, {"f": "one\n"}),
     ("of two files that exist, the one in the nearer folder", ["-p0"], NEW.format("longer-name") + "--- sub/f\n+++ longer-name\n@@ -1 +1 @@\n-owned\n+two\n", {}, {"sub/f": "one\n", "longer-name": "two\n"}),
+    ("undoing a copy leaves the original", ["-p1", "-R"], "diff --git a/f b/sub/g\nsimilarity index 60%\ncopy from f\ncopy to sub/g\nindex 1..2 100644\n--- a/f\n+++ b/sub/g\n@@ -1 +1 @@\n-one\n+two\n", {"made": {"sub/g": "two\n"}}, {"f": "one\n", "sub/g": None}),
+    ("undoing a copy that has changed since", ["-p1", "-R"], "diff --git a/f b/sub/g\nsimilarity index 100%\ncopy from f\ncopy to sub/g\n", {"made": {"sub/g": "mine\n"}}, {"f": "one\n", "sub/g": "mine\n", "says": "Not deleting file sub/g"}),
     ("two changes and a backup", ["-p0", "-b"], "--- f\n+++ f\n@@ -1 +1 @@\n-one\n+two\n--- f\n+++ f\n@@ -1 +1 @@\n-two\n+three\n", {}, {"f": "three\n", "f.orig": "one\n"}),
     ("a good link", ["-p1"], GIT_LINK.format("sub/l", "../f") + GIT_FILE.format("ok"), {}, {"ok": "owned\n"}),
 ]
@@ -66,6 +68,10 @@ def main():
             os.makedirs(os.path.join(d, "sub"))
             for p, s in (("secret", "secret\n"), ("out/secret", "secret\n"), ("in/f", "one\n"), ("in/sub/f", "one\n")):
                 with open(os.path.join(top, p), "w") as f:
+                    f.write(s)
+            links = dict(links)
+            for p, s in links.pop("made", {}).items():
+                with open(os.path.join(d, p), "w") as f:
                     f.write(s)
             for p, to in links.items():
                 os.makedirs(os.path.dirname(os.path.join(d, p)) or ".", exist_ok=True)

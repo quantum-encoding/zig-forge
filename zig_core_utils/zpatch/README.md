@@ -45,6 +45,8 @@ names may touch is the caller's to decide. `src/tests.zig` shows how the parts f
   rule holds: fewest folders first. GNU 2.8.1 can find neither.
 - A hunk that would fit reversed is offered as "Reversed" in fewer cases: only where
   undoing it would work.
+- Undoing a git patch that copies a file takes the copy away. GNU patch changes the
+  original instead.
 - In a dry run, later patches see what earlier ones would have done.
 
 ## Tests
@@ -56,9 +58,25 @@ the GNU patch installed, if there is one. For a longer one:
 
 It makes files and patches (with GNU diff) and compares words, exit status and every file
 left behind. It skips cases where GNU patch is known to be wrong and prints their number;
-the script names each reason. `src/testdata/gnu-patch.txt` holds 120 cases with the
-results of GNU patch 2.8.1 (`tools/gen_vectors.py`). Of the 49 test files of GNU patch
-2.8, 42 pass. The others:
+the script names each reason. About one patch in 10,000 still differs, where GNU patch adds
+the lines of a "new" file to one that is there, or where the folder of an empty backup
+changes which name it takes next. On 25 Dec 2026: 17,359 patches, 16 with other words or
+files, all since explained by those two, by `--posix`, or by the reasons in the script.
+
+    test/compare_history.py ZPATCH REPO...
+
+applies git's own diff of each commit forwards and backwards, and the changes of files to
+versions before the ones they were made for, next to GNU patch. On 25 Dec 2026, over this
+repository and another one: 2443 commits (157 left out: binary files, links, submodules)
+and 8171 changes, of which 5351 fitted and 2820 did not; 0 differ.
+
+`src/testdata/gnu-patch.txt` holds 120 cases with the
+results of GNU patch 2.8.1 (`tools/gen_vectors.py`).
+
+    test/gnu_suite.sh ZPATCH patch-2.8/tests
+
+runs GNU patch's own tests: of 49 files 42 pass, 6 fail, 1 is skipped (GNU patch itself
+fails 3 in the same runner). Those that do not pass:
 
 | test | why |
 |---|---|

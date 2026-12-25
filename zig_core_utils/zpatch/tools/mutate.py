@@ -24,6 +24,8 @@ MUTANTS = [
     ("strip-count", M, "while (left > 0) : (left -= 1) {", "while (left > 1) : (left -= 1) {", "one component too few is stripped"),
     ("in-the-way", M, "place = if (in_the_way and makesFile(f, h)) null else find(", "place = find(", "a new file is added to one that is there"),
     ("deletes", M, "if (bytes.len == 0 and (goesAway(f) or remove_empty)) {", "if (goesAway(f) or remove_empty) {", "a file is removed though it has other contents"),
+    ("undo-copy", M, "if (g.move == .copy and reverse) {", "if (g.move == .copy and reverse and f.at == 1 << 40) {", "undoing a copy changes the original"),
+    ("undo-changed-copy", M, "if (original_now != null and std.mem.eql(u8, now.bytes, original_now.?.bytes)) {", "if (original_now != null and now.bytes.len < 1 << 40) {", "undoing a copy removes it though it has changed"),
     ("backup", M, "if (got.found_existing) return;", "if (got.found_existing and x.path.len > 1 << 20) return;", "a second backup replaces the first"),
     ("status", M, "    if (failed > 0) status = @max(status, 1);\n", "", "failed hunks do not show in the exit status"),
     ("in-order", A, "const lowest: i64 = @as(i64, @intCast(p.settled)) + 1;", "const lowest: i64 = 1;", "a hunk may go before lines already changed"),

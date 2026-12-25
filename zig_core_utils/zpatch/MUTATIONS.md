@@ -6,7 +6,7 @@ those in the program (`main.zig`, `safe.zig`) run `test/safety.py` and three sec
 
     python3 tools/mutate.py ~/.local/zig-0.17.0-p2/zig
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 33 mutations, 33 red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 35 mutations, 35 red.
 
 The first run caught 20. Three mutants did not compile; ten survived. What they led to:
 
@@ -14,6 +14,9 @@ The first run caught 20. Three mutants did not compile; ten survived. What they 
   held, so nothing showed. It now also checks what is in the folder and what is said.
 - The module had no test for places before the expected one, for ties, for hunks out of
   order, or for the order of lines in an undone hunk. Each has one with GNU patch's answer.
+
+The two about undone copies came with that rule, after the history of real repositories had
+shown it to be missing.
 
 | mutation | result | tests red |
 |---|---|---|
@@ -29,7 +32,9 @@ The first run caught 20. Three mutants did not compile; ten survived. What they 
 | `strip-count`: one component too few is stripped | red | safety: a good link; a good patch after a bad one; a link inside, and a file through it; comparison with GNU patch |
 | `in-the-way`: a new file is added to one that is there | red | safety: a new file where there is one |
 | `deletes`: a file is removed though it has other contents | red | comparison with GNU patch |
-| `backup`: a second backup replaces the first | red | safety: two changes and a backup |
+| `undo-copy`: undoing a copy changes the original | red | safety: undoing a copy leaves the original; undoing a copy that has changed since |
+| `undo-changed-copy`: undoing a copy removes it though it has changed | red | safety: undoing a copy that has changed since |
+| `backup`: a second backup replaces the first | red | safety: two changes and a backup; comparison with GNU patch |
 | `status`: failed hunks do not show in the exit status | red | comparison with GNU patch |
 | `in-order`: a hunk may go before lines already changed | red | the place nearest to the expected one, never before an earlier hunk |
 | `settled`: deleted lines stay | red | the results of GNU patch 2.8 on 120 patches; manual: a context and a normal diff, forwards and backwards; the place nearest to the expected one, never before an earlier hunk; blanks can be ignored |

@@ -242,6 +242,7 @@ fn run(args: []const []const u8) u8 {
     parser.only = only;
     parser.binary = binary;
     applyAll(&parser, bytes.len == 0);
+    removeCopies();
     commitAll();
     finishOutput();
     say.flush();
@@ -432,6 +433,9 @@ const Target = struct {
     /// The file that is copied or renamed, if that is another one.
     source: ?[]const u8 = null,
     already_moved: bool = false,
+    /// The file is a copy that is to go: what is left of it once the hunks are undone is
+    /// what it was copied from.
+    copy_of: ?[]const u8 = null,
     /// Said already why the file is left alone.
     refused: bool = false,
     /// And nothing more is to be said about its hunks.
@@ -518,7 +522,10 @@ const Shown = struct {
 
 fn applyFile(parser: *patch.Parser, f: patch.File) void {
     const a = file_state.allocator();
-    if (f.git == null) commitAll();
+    if (f.git == null) {
+        removeCopies();
+        commitAll();
+    }
     reverse = reverse_asked;
     skip = false;
     apply_anyway = false;
@@ -636,10 +643,13 @@ fn applyFile(parser: *patch.Parser, f: patch.File) void {
         if (output_file != null) return addOutput(text.bytes);
         // Nothing changes, but a backup is made if one was asked for.
         const keep = backup or (if_mismatch orelse !posix);
+        if (t.copy_of != null) return if (t.old != null and keep) decideBackup(t);
         // There is nothing left to differ from the patch.
         if (t.old != null and text.bytes.len == 0 and (goesAway(f) or remove_empty)) decide(t.path.?, t.trust, null, keep, true) else if (t.old != null and keep) decideBackup(t);
         return;
     }
+    hunks_seen = hunks;
+    some_failed = failed > 0;
     settle(f, t, result.?, inexact or failed > 0);
 }
 
@@ -706,10 +716,41 @@ fn goesAway(f: patch.File) bool {
     return (!posix or remove_empty) and f.absent[1 - @as(usize, @intFromBool(reverse))] == .yes;
 }
 
+/// Exact copies that a reversed git patch takes away once all of it has been read.
+const Copy = struct { path: []const u8, original: []const u8, want_backup: bool };
+var copies: std.ArrayListUnmanaged(Copy) = .empty;
+
+fn removeCopies() void {
+    for (copies.items) |c| {
+        const now = current(c.path, .patch) catch null orelse continue;
+        const original_now = current(c.original, .patch) catch null;
+        if (original_now != null and std.mem.eql(u8, now.bytes, original_now.?.bytes)) {
+            decide(c.path, .patch, null, c.want_backup, true);
+            continue;
+        }
+        if (talk != .silent) say.print("Not deleting file {f} as content differs from patch\n", .{core.qf(c.path)});
+        status = @max(status, 1);
+    }
+    copies.clearRetainingCapacity();
+}
+
+/// How the hunks of the current file went.
+var hunks_seen: usize = 0;
+var some_failed = false;
+
 /// Decide the new state of the file.
 fn settle(f: patch.File, t: Target, bytes: []const u8, inexact: bool) void {
     const path = t.path.?;
     if (output_file != null) return addOutput(bytes);
+    if (t.copy_of) |original_path| {
+        const want = backup or (inexact and (if_mismatch orelse !posix));
+        if (t.old == null or some_failed) return;
+        // With hunks it is known to be the copy by their fitting. Without, its contents
+        // must be those of the original, which a later part of the patch may still undo.
+        if (hunks_seen > 0) return decide(path, t.trust, null, want, true);
+        copies.append(gpa, .{ .path = core.dupe(path), .original = core.dupe(original_path), .want_backup = want }) catch core.oom();
+        return;
+    }
     const from = @intFromBool(reverse);
     const to = 1 - from;
     const want_backup = backup or (inexact and (if_mismatch orelse !posix));
@@ -992,10 +1033,14 @@ fn moving(f: patch.File, g: patch.File.Git, told: *std.ArrayListUnmanaged([]cons
     const from = @intFromBool(reverse);
     const source = usable(f.names[from], told) orelse return null;
     const path = usable(f.names[1 - from], told) orelse return null;
-    // Undoing a copy leaves the original alone and only takes the copy away; that is
-    // what a patch between the two names already says.
-    if (g.move == .copy and reverse) return null;
     if (std.mem.eql(u8, source, path)) return null;
+    if (g.move == .copy and reverse) {
+        // Undoing a copy takes the copy away and leaves the original alone. In a reversed
+        // patch the copy is the "source".
+        var t: Target = .{ .path = source, .copy_of = path };
+        t.old = readTarget(source, .patch, f, &t.refused);
+        return t;
+    }
     var t: Target = .{ .path = path, .source = source };
     var gone = false;
     // The source as it was before this patch, which may have changed it already.

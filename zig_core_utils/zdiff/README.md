@@ -50,6 +50,13 @@ installed, if there is one. For longer runs:
 
     test/compare_gnu.py ZDIFF --seconds 60 [--trees]
     test/compare_history.py ZDIFF REPO...
+    test/gnu_suite.sh ZDIFF diffutils-3.12/tests
+
+Results of 25 Dec 2026, against GNU diff 3.12: 31,007 generated pairs in one run, 0
+differ; 10,348 changed files from the history of this repository and another one, 0
+differ, and GNU patch gets the new version from each; of GNU's own 27 tests of diff 24
+pass, 2 are skipped (they need valgrind and another kernel) and `large-subopt` fails, as
+GNU expects of its own diff.
 
 `src/testdata/gnu-diff.txt` holds hashes of what GNU diff 3.12 answers for 208 generated
 pairs (`tools/gen_vectors.py`). `src/fold.zig` holds glibc's lower case table
