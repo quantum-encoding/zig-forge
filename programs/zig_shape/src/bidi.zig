@@ -628,7 +628,8 @@ pub fn visualOrder(levels: []const u8, order: []u32) void {
     }
 }
 
-fn reorder(comptime T: type, items: []T, comptime levelOf: fn (T) u8) void {
+/// L2 over any items with a level.
+pub fn reorder(comptime T: type, items: []T, comptime levelOf: fn (T) u8) void {
     var highest: u8 = 0;
     var lowest_odd: u8 = 255;
     for (items) |it| {

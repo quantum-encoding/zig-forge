@@ -5,7 +5,7 @@
 
 Run from anywhere. Each worker owns a private copy of this program (and the siblings its build
 reads) under <work-dir>, so the tree you edit is never touched. Each mutation replaces one exact
-snippet (it must occur exactly once), runs `zig build test`, and records the tests that failed.
+snippet (it must occur exactly once), runs `zig build test-unicode` or `test-shape`, and records the tests that failed.
 A mutation that does not compile is an error in the list, not a catch. Prints a Markdown table
 for MUTATIONS.md; exit 1 if any mutation left the suite green or did not compile.
 """
@@ -21,9 +21,13 @@ import threading
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROGRAMS = os.path.dirname(HERE)
 SIBLINGS = ["zfont", "zraster", "zig_tui"]
-WORKERS = 4
+WORKERS = 2
 
 B, S, I = "src/bidi.zig", "src/segment.zig", "src/script.zig"
+A, L, P, N, F = "src/apply.zig", "src/layout.zig", "src/plan.zig", "src/normalize.zig", "src/face.zig"
+AR, IN, HE, TH, SY, SH, U = ("src/arabic.zig", "src/indic.zig", "src/hebrew.zig", "src/thai.zig", "src/syllabic.zig",
+                             "src/shape.zig", "src/buffer.zig")
+UNICODE = {B, S, I}  # tested by `zig build test-unicode`; the rest by `zig build test-shape`
 MUTATIONS = [
     # ---- bidi ----
     ("bidi-depth", B, "one embedding level too few", "pub const max_depth = 125;", "pub const max_depth = 124;"),
@@ -65,6 +69,48 @@ MUTATIONS = [
     ("script-bracket", I, "a closing bracket stays where it is", "if (!candidates.isSet(@backingInt(s))) break;", "if (!candidates.isSet(@backingInt(s))) continue;"),
     ("script-mark", I, "a mark can start a run", "if (i > start and extends(cp)) continue;", "if (i > start and extends(cp) and sc == .zyyy) continue;"),
     ("script-ext", I, "Script_Extensions ignored", "if (ext.len > 0) {\n", "if (ext.len > 200) {\n"),
+    # ---- lookups ----
+    ("flag-ignore", A, "LookupFlag ignores nothing", "if (g & props & LookupFlag.ignore != 0) return false;", "if (g & props & LookupFlag.ignore == 0xFFFF) return false;"),
+    ("flag-attachment", A, "MarkAttachmentType ignored", "return props & 0xFF00 == g & 0xFF00;", "return props & 0xFF00 != 0;"),
+    ("flag-filter-set", A, "mark filtering sets let everything through", "return c.gdef.markSetCovers(props >> 16, i.glyph);", "return c.gdef.markSetCovers(props >> 16, i.glyph) or true;"),
+    ("coverage-range", L, "coverage ranges lose their last glyph", "else if (gid > t.u16At(rec + 2)) lo", "else if (gid >= t.u16At(rec + 2)) lo"),
+    ("class-default", L, "a glyph past format 1 classes has the last class", "gid - start >= t.u16At(4)) return 0;", "gid - start > t.u16At(4)) return 0;"),
+    ("gsub1-modulo", A, "SingleSubst does not wrap at 65536", "1 => (gid +% t.u16At(4)) & 0xFFFF,", "1 => gid +% t.u16At(4),"),
+    ("gsub4-order", A, "ligature components start one late", "const n: usize = t.u16At(2);\n        if (!b.ok or n == 0) return false;", "const n: usize = t.u16At(2) -| 1;\n        if (!b.ok or n == 0) return false;"),
+    ("context-records", A, "nested lookups run at the first glyph", "if (!b.moveTo(in.at[seq])) break;", "if (!b.moveTo(in.at[0])) break;"),
+    ("context-growth", A, "positions are not moved when a nested lookup grows the text", "                next += n;\n                count += n;\n", "                next += 0;\n                count += 0;\n"),
+    ("chain-backtrack", A, "backtrack is not matched", "for (0..count) |i| if (!s.prev(values.at(i), start)) return false;", "for (0..count) |i| if (!s.prev(values.at(i), start)) break;"),
+    ("chain-lookahead", A, "lookahead is not matched", "for (0..count) |i| if (!s.next(values.at(i), end)) return false;", "for (0..count) |i| if (!s.next(values.at(i), end)) break;"),
+    ("reverse-chain", L, "GSUB 8 runs forwards", "l.subtable(0).kind == 8;", "l.subtable(0).kind == 88;"),
+    ("extension", L, "extension lookups are not followed", "return .{ .kind = inner, .d = t.at32(4) };", "return .{ .kind = inner, .d = t.at16(4) };"),
+    ("gpos1-format2", A, "SinglePos format 2 always takes the first value", "8 + @as(usize, i) * valueSize(format)", "8 + @as(usize, i & 0) * valueSize(format)"),
+    ("gpos2-second", A, "a pair with a second value does not skip it", "b.idx = j + 1;\n        } else b.idx = j;", "b.idx = j;\n        } else b.idx = j;"),
+    ("gpos2-classes", A, "PairPos classes swapped", "(@as(usize, k1) * c2 + k2)", "(@as(usize, k2) * c2 + k1)"),
+    ("gpos3-rtl", A, "cursive attachment ignores RightToLeft", "if (c.props & LookupFlag.right_to_left == 0) {", "if (c.props & LookupFlag.right_to_left == 0 or true) {"),
+    ("gpos5-component", A, "marks go on the last component", "if (id != 0 and id == m.ligId() and m.ligComp() > 0)", "if (id != 0 and id == m.ligId() and m.ligComp() > 99)"),
+    ("gpos6-component", A, "marks on different components attach to each other", "m.ligId() == 0 or m.ligComp() == g.ligComp()", "m.ligId() == 0 or m.ligComp() <= 99"),
+    ("mark-advance", A, "marks forget the advance between", "p.x_offset -|= q.x_advance;\n                p.y_offset -|= q.y_advance;\n            }\n        } else for (pos[j + 1", "p.x_offset -|= 0 & q.x_advance;\n                p.y_offset -|= q.y_advance;\n            }\n        } else for (pos[j + 1"),
+    ("nesting", A, "nested lookups may go one deeper than allowed, for ever", "if (c.nesting == 0) {", "if (c.nesting == 0 and c.b.len == 0) {"),
+    # ---- plan, characters ----
+    ("plan-order", P, "lookups run in feature order", "return x.index < y.index;", "return x.index < y.index and false;"),
+    ("plan-stage", P, "a feature off by the caller stays on", "f[j].max_value = i.max_value;\n", "f[j].max_value = @max(1, i.max_value);\n"),
+    ("script-tag", "src/tags.zig", "only first-version Indic tags", "l.add(second);\n", "if (s == .mymr) l.add(second);\n"),
+    ("cmap-delta", F, "cmap 4 ignores idDelta", "if (range == 0) return c +% delta;", "if (range == 0) return c;"),
+    ("round", F, "positions round half away from zero", "return toInt(@floor(v + 0.5));", "return toInt(@trunc(v));"),
+    ("normalize-order", N, "marks are not sorted", "b.sort(i, end, classKey);", "if (end == 0) b.sort(i, end, classKey);"),
+    ("normalize-compose", N, "nothing is composed", "if (font.glyph(whole)) |g| {", "if (if (whole == 0) font.glyph(whole) else null) |g| {"),
+    ("ignorables", SH, "ZWJ and its like stay visible", "i.glyph = invisible.?;", "i.glyph = i.glyph;"),
+    ("cluster-merge", U, "clusters keep the later value", "cluster = @min(cluster, i.cluster);\n        if (cluster != info[end - 1].cluster) {", "cluster = @max(cluster, i.cluster);\n        if (cluster != info[end - 1].cluster) {"),
+    # ---- scripts ----
+    ("arabic-medial", AR, "medial forms are initial", ".{ s(n, n, 0), s(n, .isol, 2), s(.medi, .fina, 1), s(.medi, .fina, 3),", ".{ s(n, n, 0), s(n, .isol, 2), s(.init, .fina, 1), s(.init, .fina, 3),"),
+    ("arabic-marks", AR, "hamza marks are not moved forward", "0x0654, 0x0655, 0x0658,", "0x0658,"),
+    ("indic-reph", IN, "the reph stays where Ra was", "        const at = rephTarget(d, info, start, end, base);\n", "        const at = @min(start, rephTarget(d, info, start, end, base));\n"),
+    ("indic-matra", IN, "left vowel signs stay at the start of the syllable", "if (start < at and info[at].aux != Pos.PRE_M) {", "if (start < at and info[at].aux == 200) {"),
+    ("indic-zwj", IN, "halant and ZWJ do not ask for a half form", "} else if (start < i and info[i].category == Cat.ZWJ and", "} else if (start < i and info[i].category == Cat.ZWNJ and"),
+    ("indic-circle", SY, "no dotted circle in broken syllables", "if (last == g.syllable or g.syllable & 0x0F != c.broken) {", "if (last == g.syllable or g.syllable & 0x0F != 77) {"),
+    ("vowel-constraint", SY, "imitated vowels pass", "if (list[lo].c == 0) return 1;", "if (list[lo].c == 0) return 0;"),
+    ("hebrew-meteg", HE, "meteg stays after the second vowel", "b.rotateRight(i - 1, i);", "b.rotateRight(i, i);"),
+    ("thai-sara-am", TH, "NIKHAHIT stays above the tone mark", "while (start > 0 and isAboveBase(o[start - 1].glyph)) start -= 1;", "while (start > 0 and isAboveBase(o[start - 1].glyph) and start > end) start -= 1;"),
 ]
 
 
@@ -105,8 +151,9 @@ def main():
 
     def worker(n):
         tree = copy_tree(work, n)
-        cmd = [zig, "build", "test", "-j1", "--cache-dir", os.path.join(work, f"cache-{os.getpid()}-{n}")]
-        out, rc = limited(cmd, tree, 600)
+        base = [zig, "build", "-j1", "--cache-dir", os.path.join(work, f"cache-{os.getpid()}-{n}")]
+        steps = sorted({"test-unicode" if m[1] in UNICODE else "test-shape" for m in todo})
+        out, rc = limited(base + steps, tree, 900)
         if rc != 0:
             print(out[-3000:], file=sys.stderr)
             rows["not green before mutating"] = None
@@ -119,9 +166,9 @@ def main():
             full = os.path.join(tree, path)
             src = open(full, encoding="utf-8").read()
             open(full, "w", encoding="utf-8").write(src.replace(find, repl))
-            out, rc = limited(cmd, tree, 600)
+            out, rc = limited(base + ["test-unicode" if path in UNICODE else "test-shape"], tree, 900)
             open(full, "w", encoding="utf-8").write(src)
-            tests = sorted({t.split("test.", 1)[-1] for t in re.findall(r"error: '([^']+)' (?:failed|terminated)", out)})
+            tests = sorted({t.split("test.", 1)[-1] for t in re.findall(r"^error: '(.+)' (?:failed|terminated)", out, flags=re.M)})
             invalid = rc != 0 and not tests
             with lock:
                 rows[mid] = "**invalid**" if invalid else "red" if rc else "**survived**", tests
