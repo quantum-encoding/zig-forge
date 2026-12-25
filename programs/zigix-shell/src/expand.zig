@@ -37,11 +37,12 @@ const Exp = struct {
 
     fn parts(x: *Exp, w: ast.Word, within: bool) Error!void {
         try x.sh.guard.check();
-        for (w) |p| switch (p) {
+        for (w, 1..) |p, i| switch (p) {
             .lit => |s| try x.add(if (within) .split else .lit, s),
             .quoted => |s| try x.add(.quoted, s),
             .tilde => |user| if (x.sh.home(x.a, user)) |h|
-                try x.add(.quoted, h)
+                // ~/x does not double the slash.
+                try x.add(.quoted, if (std.mem.endsWith(u8, h, "/") and i < w.len and w[i] == .lit and std.mem.startsWith(u8, w[i].lit, "/")) h[0 .. h.len - 1] else h)
             else {
                 try x.add(.lit, "~");
                 try x.add(.lit, user);
@@ -59,7 +60,8 @@ const Exp = struct {
         const sh = x.sh;
         if (p.op == .bad) return sh.fatal("bad substitution", .{});
         if (p.name[0] == '@' or p.name[0] == '*') return x.list(p);
-        const value = try sh.param(x.a, p.name);
+        // A copy: the command may change the variable before it is done with the text.
+        const value = if (try sh.param(x.a, p.name)) |v| try x.a.dupe(u8, v) else null;
         const missing = value == null or (p.colon and value.?.len == 0);
         switch (p.op) {
             .minus => if (missing) return x.embedded(p),
@@ -115,7 +117,8 @@ const Exp = struct {
     /// $@ and $*.
     fn list(x: *Exp, p: *const ast.Param) Error!void {
         const sh = x.sh;
-        const args = sh.args;
+        const args = try x.a.dupe([]const u8, sh.args);
+        for (args) |*s| s.* = try x.a.dupe(u8, s.*);
         const empty = args.len == 0 or (args.len == 1 and args[0].len == 0);
         const missing = args.len == 0 or (p.colon and empty);
         switch (p.op) {
@@ -165,7 +168,8 @@ pub fn evaluate(sh: *Shell, text: []const u8) Error!i64 {
                 s.fatal("{s}: parameter not set", .{name}) catch {};
                 return error.Fatal;
             }
-            return v;
+            // Evaluating the text may assign to the variable it came from.
+            return if (v) |t| try s.stk.allocator().dupe(u8, t) else null;
         }
         fn set(ctx: *anyopaque, name: []const u8, v: i64) arith.Error!void {
             const s: *Shell = @ptrCast(@alignCast(ctx));

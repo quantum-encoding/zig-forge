@@ -147,6 +147,8 @@ pub const Shell = struct {
     status: u8 = 0,
     /// Of the last command substitution, for a command without a name.
     sub_status: ?u8 = null,
+    /// Commands left to run; none more leaves the shell. For an embedder that must not wait.
+    steps: ?u64 = null,
     root_pid: Pid = 0,
     last_bg: ?Pid = null,
     subshell: bool = false,
@@ -551,7 +553,6 @@ pub const Shell = struct {
         }
         sh.sys.close(fds[0]);
         sh.sub_status = sh.waitPid(pid);
-        sh.status = sh.sub_status.?;
         if (failed) return error.OutOfMemory;
         return std.mem.trimEnd(u8, out.items, "\n");
     }
@@ -971,6 +972,10 @@ pub const Shell = struct {
 
     pub fn run(sh: *Shell, n: *const Node, tail: bool) Error!void {
         try sh.guard.check();
+        if (sh.steps) |*left| {
+            if (left.* == 0) return error.Exit;
+            left.* -= 1;
+        }
         if (sh.opts.noexec and !sh.opts.interactive) return;
         switch (n.*) {
             .simple => |*s| try sh.simple(s, tail),
@@ -1266,7 +1271,7 @@ pub const Shell = struct {
         const vars = sh.locals.items.len;
         // A special built-in's assignments last; those before `local` are the function's.
         const lasting = special and func == null;
-        const ours = s.assigns.len > 0 and !lasting and !(b != null and func == null and std.mem.eql(u8, name, "local"));
+        const ours = s.assigns.len > 0 and !lasting and !(sh.functions > 0 and b != null and func == null and std.mem.eql(u8, name, "local"));
         defer if (ours) sh.restoreVars(vars);
 
         if (func == null and b == null) {
