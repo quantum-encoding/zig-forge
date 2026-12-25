@@ -9,7 +9,7 @@ scripts, the editor's tests, the fuzzer (300 scripts a seed), and tools/pty-test
 marked `pty`. One that does not compile is a mistake here, not a catch. Prints a Markdown table;
 exit 1 if any survived or was invalid.
 """
-import argparse, concurrent.futures, os, queue, re, shutil, signal, subprocess, sys, tempfile
+import argparse, concurrent.futures, os, queue, re, resource, shutil, signal, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 E, S, P, A, J, G, D, X = "expand", "shell", "parser", "arith", "jobs", "pattern", "edit", "posix"
@@ -63,23 +63,27 @@ def source(tree, f):
     return os.path.join(tree, "src", f + ".zig")
 
 
-def run(cmd, cwd, limit, env=None):
-    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True, env=env)
+def tame():
+    """A mutant may use all the memory there is."""
+    resource.setrlimit(resource.RLIMIT_AS, (8 << 30, 8 << 30))
+
+
+def run(cmd, cwd, limit):
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True, preexec_fn=tame)
     try:
-        return p.returncode if p.poll() is not None else None, p.communicate(timeout=limit)[0], p.returncode
+        out = p.communicate(timeout=limit)[0]
+        return out, p.returncode
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
-        return None, p.communicate()[0], "timeout"
+        return p.communicate()[0], "timeout"
 
 
 def test(zig, tree, tty):
     """The names of what failed, or None when it did not compile."""
-    # A mutant may use all the memory there is.
-    limit = "ulimit -v 8000000; exec \"$@\""
-    _, out, code = run(["bash", "-c", limit, "-", zig, "build", "-j2", "-Dfuzz=300", "--summary", "all"], tree, 300)
+    out, code = run([zig, "build", "-j2", "-Dfuzz=300", "--summary", "all"], tree, 300)
     if code != 0:
         return None, out
-    _, out, code = run(["bash", "-c", limit, "-", zig, "build", "-j2", "-Dfuzz=300", "test", "--summary", "all"], tree, 300)
+    out, code = run([zig, "build", "-j2", "-Dfuzz=300", "test", "--summary", "all"], tree, 300)
     red = sorted(set(re.findall(r"error: '([^']+)'", out)))
     red += ["script " + s for s in re.findall(r"(?m)^FAILED (.+?)(?::.*)?$", out)]
     if code == "timeout":
@@ -89,7 +93,7 @@ def test(zig, tree, tty):
             return None, out
         red.append("zig build test")
     if tty:
-        _, out, code = run([sys.executable, "-I", "tools/pty-test.py", "zig-out/bin/sh", *tty.split()], tree, 200)
+        out, code = run([sys.executable, "-I", "tools/pty-test.py", "zig-out/bin/sh", *tty.split()], tree, 200)
         red += ["pty " + n for n in re.findall(r"(?m)^FAILED (\w+)", out)]
         if code == "timeout":
             red.append("pty time limit")

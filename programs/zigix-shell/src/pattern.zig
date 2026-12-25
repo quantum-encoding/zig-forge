@@ -43,7 +43,7 @@ pub fn unquote(a: Allocator, p: []const u8) ![]u8 {
     var i: usize = 0;
     while (i < p.len) : (i += 1) {
         if (p[i] == '\\' and i + 1 < p.len) i += 1;
-        out.appendAssumeCapacity(p[i]);
+        try out.append(a, p[i]);
     }
     return out.items;
 }

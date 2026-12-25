@@ -174,7 +174,8 @@ pub fn evaluate(sh: *Shell, text: []const u8) Error!i64 {
         fn set(ctx: *anyopaque, name: []const u8, v: i64) arith.Error!void {
             const s: *Shell = @ptrCast(@alignCast(ctx));
             var buf: [24]u8 = undefined;
-            s.assign(name, std.fmt.bufPrint(&buf, "{d}", .{v}) catch unreachable) catch return error.Fatal;
+            const digits = std.fmt.bufPrint(&buf, "{d}", .{v}) catch return error.Fatal;
+            s.assign(name, digits) catch return error.Fatal;
         }
     };
     var e: arith.Eval = .{ .s = text, .env = .{ .ctx = sh, .get = E.get, .set = E.set }, .guard = sh.guard };

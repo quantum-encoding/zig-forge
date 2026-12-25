@@ -25,6 +25,9 @@ class Term:
         e.update(env or {})
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
+            # Whoever started this may ignore some, as a shell does for its background jobs.
+            for n in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP, signal.SIGPIPE, signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU):
+                signal.signal(n, signal.SIG_DFL)
             os.chdir(d)
             os.execve(shell, [os.path.basename(shell), *args], e)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -81,14 +84,18 @@ class Term:
         return out
 
     def front(self):
-        return os.tcgetpgrp(self.fd)
+        if sys.platform != "darwin":
+            return os.tcgetpgrp(self.fd)
+        # The master does not tell on macOS.
+        return int(subprocess.run(["ps", "-o", "tpgid=", "-p", str(self.pid)], capture_output=True, text=True).stdout or 0)
 
     def until(self, what, f, t=10):
         end = time.monotonic() + t
         while time.monotonic() < end:
             if f():
                 return
-            time.sleep(0.02)
+            # The shell may be waiting for its output to be taken.
+            self.pump(0.02)
         raise Failed(what)
 
     def close(self):
@@ -174,6 +181,7 @@ def t_history(t):
 def t_history_again(t):
     with open(t.d + "/hist", "w") as f:
         f.write("echo from before\n")
+    t.prompt()
     t.close()
     n = Term(t.shell, t.d)
     t.pid, t.fd, t.buf = n.pid, n.fd, ""
@@ -222,14 +230,14 @@ def t_interrupt(t):
     t.send(C("C"))
     t.prompt()
     t.run("echo $?", "^130")
-    t.send("while :; do :; done\r")
-    time.sleep(0.3)
+    t.send("while echo $((n += 1)); do :; done\r")
+    t.expect("\n5\r\n")
     t.send(C("C"))
     t.prompt()
     t.send("for i in 1 2 3; do sleep 100; echo next; done\r")
     t.until("sleep has no terminal", lambda: t.front() != t.pid)
-    t.send(C("C"))
     t.expect("done")
+    t.send(C("C"))
     if "next" in t.expect(r"(?s)(.*?)" + re.escape(PS1)).group(1):
         raise Failed("the loop went on after Ctrl-C")
 
@@ -287,6 +295,10 @@ def t_background_read(t):
     t.prompt()
     t.run("cat &", r"\[1\]")
     t.until("cat is not stopped by SIGTTIN", lambda: "Stopped" in t.run("jobs"))
+    if sys.platform == "darwin":
+        # Its cat gives up with EINTR when continued, under dash too.
+        t.run("kill -9 %1")
+        return
     t.send("fg\r")
     t.until("no terminal", lambda: t.front() != t.pid)
     t.send("typed\r")
@@ -370,6 +382,15 @@ def t_trap_at_prompt(t):
     t.send("way\r")
     t.expect(r"\r\nhalfway\r\n")
     t.prompt()
+
+
+def t_notify(t):
+    t.prompt()
+    t.run("set -b; sleep 1 &")
+    t.send("echo typ")
+    t.expect(r"\[1\] ?\+? +Done.*sleep 1", 20)
+    t.send("ing\r")
+    t.expect(r"\r\ntyping\r\n")
 
 
 def t_dead_owner(t):

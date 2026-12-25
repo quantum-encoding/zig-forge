@@ -666,6 +666,8 @@ pub const Shell = struct {
             .ignore
         else if (own and sig == n.int)
             .catch_it
+        else if (own and sig == n.chld and sh.opts.notify)
+            .catch_it
         else if (own and (sig == n.quit or sig == n.term))
             .ignore
         else if (sh.jobctl and (sig == n.tstp or sig == n.ttin or sig == n.ttou))
@@ -755,6 +757,10 @@ pub const Shell = struct {
     /// joins `group`, or begins it.
     pub fn fork(sh: *Shell, group: ?*Pid, kind: Kind) Error!Pid {
         sh.flush();
+        // A key typed at once must reach the child under its own signal actions, not the ones
+        // it has from this shell.
+        sh.sys.sigBlock(true);
+        defer sh.sys.sigBlock(false);
         const pid = sh.sys.fork() catch |e| return sh.fatal("cannot fork: {s}", .{sysm.message(e)});
         if (sh.jobctl) if (group) |g| {
             const self = if (pid == 0) sh.sys.getpid() else pid;
@@ -863,9 +869,8 @@ pub const Shell = struct {
 
     fn saveFd(sh: *Shell, fd: Fd, from: usize) Error!void {
         for (sh.saved.items[from..]) |s| if (s.fd == fd) return;
-        try sh.saved.ensureUnusedCapacity(sh.gpa, 1);
-        const copy: Fd = sh.sys.dupHigh(fd, 10) catch -1;
-        sh.saved.appendAssumeCapacity(.{ .fd = fd, .copy = copy });
+        try sh.saved.append(sh.gpa, .{ .fd = fd, .copy = -1 });
+        sh.saved.items[sh.saved.items.len - 1].copy = sh.sys.dupHigh(fd, 10) catch -1;
     }
 
     pub fn restoreFds(sh: *Shell, from: usize) void {

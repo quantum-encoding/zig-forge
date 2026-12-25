@@ -173,7 +173,7 @@ fn importEnv(sh: *Shell, env: []const ?[*:0]const u8) Error!void {
     if (sh.get("PS4") == null) try sh.assign("PS4", "+ ");
     if (sh.get("PATH") == null) try sh.assign("PATH", default_path);
     var buf: [24]u8 = undefined;
-    try sh.assign("PPID", std.fmt.bufPrint(&buf, "{d}", .{sh.sys.getppid()}) catch unreachable);
+    try sh.assign("PPID", std.fmt.bufPrint(&buf, "{d}", .{sh.sys.getppid()}) catch return error.OutOfMemory);
     const here = if (sh.get("PWD")) |p| namesHere(sh, p) else false;
     if (!here) {
         var cwd: [4096]u8 = undefined;
@@ -390,11 +390,16 @@ const Host = struct {
         const s = sh(ctx);
         var b: [1]u8 = undefined;
         while (true) {
-            if (ms >= 0 and !s.sys.poll(0, ms)) return null;
-            const n = s.sys.read(0, &b) catch |e| switch (e) {
-                error.Intr => {
-                    const speaks = s.trapPending() or (s.opts.notify and sysm.pending[s.sys.n.chld]);
-                    if (!speaks) continue;
+            if (ms >= 0) {
+                if (!s.sys.poll(0, ms)) return null;
+            } else {
+                s.applySignal(s.sys.n.chld);
+                // Blocked, so that none comes between the look and the wait.
+                s.sys.sigBlock(true);
+                const speaks = s.trapPending() or (s.opts.notify and sysm.pending[s.sys.n.chld]);
+                if (!speaks) s.sys.waitRead(0);
+                s.sys.sigBlock(false);
+                if (speaks) {
                     s.sys.rawMode(0, false) catch {};
                     s.writeAll(2, "\r\n") catch {};
                     if (s.opts.notify) jobs.report(s) catch {};
@@ -404,11 +409,11 @@ const Host = struct {
                     };
                     s.sys.rawMode(0, true) catch {};
                     return null;
-                },
-                error.Again => {
-                    _ = s.sys.poll(0, -1);
-                    continue;
-                },
+                }
+                if (!s.sys.poll(0, 0)) continue;
+            }
+            const n = s.sys.read(0, &b) catch |e| switch (e) {
+                error.Intr, error.Again => continue,
                 else => return error.Failed,
             };
             return if (n == 0) error.Failed else b[0];

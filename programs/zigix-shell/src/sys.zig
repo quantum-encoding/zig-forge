@@ -227,6 +227,9 @@ pub const Sys = struct {
     winsize: *const fn (Fd) ?Winsize,
     /// Whether input is there within `ms`; false also when a signal arrived.
     poll: *const fn (Fd, ms: i32) bool,
+    /// With signals blocked: let them through and wait until there is something to read or one
+    /// has come.
+    waitRead: *const fn (Fd) void,
 };
 
 /// ulimit's letters, what each counts in, and what it is.

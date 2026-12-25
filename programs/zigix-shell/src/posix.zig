@@ -15,6 +15,7 @@ const SIG = if (mac) std.c.SIG else linux.SIG;
 
 const suspend_c = struct {
     extern "c" fn sigsuspend(*const std.c.sigset_t) c_int;
+    extern "c" fn pselect(c_int, ?*[32]u32, ?*[32]u32, ?*[32]u32, ?*const std.c.timespec, *const std.c.sigset_t) c_int;
     extern "c" fn getpgrp() Pid;
     extern "c" fn tcgetpgrp(Fd) Pid;
     extern "c" fn tcsetpgrp(Fd, Pid) c_int;
@@ -183,7 +184,7 @@ fn tcgetpgrp(fd: Fd) Error!Pid {
 /// for the shell's own changes.
 fn blockTtou() c.sigset_t {
     var set = if (mac) @as(c.sigset_t, 0) else linux.sigemptyset();
-    (if (mac) std.c.sigaddset else linux.sigaddset)(&set, .TTOU);
+    if (mac) _ = std.c.sigaddset(&set, .TTOU) else linux.sigaddset(&set, .TTOU);
     var old = set;
     _ = c.sigprocmask(SIG.BLOCK, &set, &old);
     return old;
@@ -461,7 +462,7 @@ var saved: ?c.termios = null;
 
 fn rawMode(fd: Fd, on: bool) Error!void {
     if (!on) {
-        if (before_raw) |*t| _ = c.tcsetattr(fd, .DRAIN, t);
+        if (before_raw) |*t| _ = c.tcsetattr(fd, .NOW, t);
         before_raw = null;
         return;
     }
@@ -477,7 +478,7 @@ fn rawMode(fd: Fd, on: bool) Error!void {
     t.iflag.IXON = false;
     t.cc[@intFromEnum(c.V.MIN)] = 1;
     t.cc[@intFromEnum(c.V.TIME)] = 0;
-    _ = try check(c.tcsetattr(fd, .DRAIN, &t));
+    _ = try check(c.tcsetattr(fd, .NOW, &t));
 }
 fn saveTty(fd: Fd) void {
     saved = getattr(fd);
@@ -485,7 +486,7 @@ fn saveTty(fd: Fd) void {
 fn restoreTty(fd: Fd) void {
     const old = blockTtou();
     defer unblock(old);
-    if (saved) |*t| _ = c.tcsetattr(fd, .DRAIN, t);
+    if (saved) |*t| _ = c.tcsetattr(fd, .NOW, t);
 }
 fn winsize(fd: Fd) ?sysm.Winsize {
     var w = std.mem.zeroes(std.posix.winsize);
@@ -497,6 +498,21 @@ fn winsize(fd: Fd) ?sysm.Winsize {
 fn poll(fd: Fd, ms: i32) bool {
     var p = [1]c.pollfd{.{ .fd = fd, .events = 1, .revents = 0 }};
     return (check(c.poll(&p, 1, ms)) catch 0) > 0;
+}
+
+fn waitRead(fd: Fd) void {
+    const none = std.mem.zeroes(c.sigset_t);
+    if (mac) {
+        // It has no ppoll. Descriptors here are far below the 1024 of an fd_set.
+        var set: [32]u32 = @splat(0);
+        if (fd < 0 or fd >= 1024) return;
+        const n: u32 = @bitCast(fd);
+        set[n / 32] = @as(u32, 1) << @as(u5, @truncate(n));
+        _ = suspend_c.pselect(fd + 1, &set, null, null, null, &none);
+        return;
+    }
+    var p = [1]c.pollfd{.{ .fd = fd, .events = 1, .revents = 0 }};
+    _ = linux.syscall5(.ppoll, @intFromPtr(&p), 1, 0, @intFromPtr(&none), @sizeOf(linux.sigset_t));
 }
 
 fn signal(comptime n: u8, comptime name: []const u8) sysm.Signal {
@@ -572,6 +588,7 @@ pub const sys: sysm.Sys = .{
     .restoreTty = restoreTty,
     .winsize = winsize,
     .poll = poll,
+    .waitRead = waitRead,
 };
 
 /// Bytes of native stack this process may use.

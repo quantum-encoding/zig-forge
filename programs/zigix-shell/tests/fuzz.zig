@@ -134,6 +134,7 @@ const fake = struct {
     fn poll(_: i32, _: i32) bool {
         return false;
     }
+    fn waitRead(_: i32) void {}
 
     const table: sysm.Sys = .{
         .signals = &.{ .{ .num = 1, .name = "HUP" }, .{ .num = 2, .name = "INT" }, .{ .num = 9, .name = "KILL" }, .{ .num = 15, .name = "TERM" }, .{ .num = 17, .name = "CHLD" } },
@@ -185,6 +186,7 @@ const fake = struct {
         .restoreTty = tty,
         .winsize = winsize,
         .poll = poll,
+        .waitRead = waitRead,
     };
 };
 

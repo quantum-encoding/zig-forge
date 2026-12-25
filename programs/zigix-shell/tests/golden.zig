@@ -77,7 +77,7 @@ fn spawn(argv: []const [:0]const u8, dir: [:0]const u8, out: ?[:0]const u8) u8 {
             sys.dup2(err, 2) catch {};
         }
         sys.setLimit('t', .{ .soft = 20, .hard = 20 }) catch {};
-        const v = a.allocSentinel(?[*:0]const u8, argv.len, null) catch unreachable;
+        const v = a.allocSentinel(?[*:0]const u8, argv.len, null) catch die("out of memory", .{});
         for (argv, v) |s, *p| p.* = s.ptr;
         const env = [_:null]?[*:0]const u8{ "PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=/home/u" };
         sys.exec(argv[0], v, &env) catch {};

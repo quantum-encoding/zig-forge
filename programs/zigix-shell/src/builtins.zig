@@ -464,7 +464,7 @@ fn getopts(sh: *Shell, args: Args) Error!u8 {
 
 fn place(sh: *Shell, ind: usize, at: usize) Error!void {
     var buf: [20]u8 = undefined;
-    const s = std.fmt.bufPrint(&buf, "{d}", .{ind}) catch unreachable;
+    const s = std.fmt.bufPrint(&buf, "{d}", .{ind}) catch return error.OutOfMemory;
     if (!std.mem.eql(u8, sh.get("OPTIND") orelse "", s)) try sh.assign("OPTIND", s);
     sh.optpos = at;
 }

@@ -514,8 +514,11 @@ pub const Parser = struct {
                     },
                     'u', 'U' => {
                         const v = try p.digits(16, if (e == 'u') 4 else 8);
-                        const cp: u21 = if (v.value > 0x10FFFF) 0xFFFD else @intCast(v.value);
-                        n = std.unicode.utf8Encode(cp, &out) catch std.unicode.utf8Encode(0xFFFD, &out) catch unreachable;
+                        const cp = std.math.cast(u21, v.value) orelse 0xFFFD;
+                        n = std.unicode.utf8Encode(cp, &out) catch blk: {
+                            out[0..3].* = "\u{FFFD}".*;
+                            break :blk 3;
+                        };
                     },
                     '0'...'7' => {
                         p.top.pos -= 1;
