@@ -22,7 +22,7 @@ const Pair = struct {
     fn init(p: *Pair) !void {
         var r: [8]u8 = undefined;
         testing.io.random(&r);
-        p.path = try std.fmt.bufPrintSentinel(&p.path_buf, "/tmp/zlogd-test-{x}", .{r}, 0);
+        p.path = try std.fmt.bufPrintSentinel(&p.path_buf, "{s}/zlogd-test-{x}", .{ testing.environ.getPosix("TMPDIR") orelse "/tmp", r }, 0);
         p.rx = try sys.bind(p.path, .datagram, 0o600);
         p.tx = @intCast(linux.socket(linux.AF.UNIX, linux.SOCK.DGRAM, 0));
         var a: linux.sockaddr.un = .{ .path = @splat(0) };
