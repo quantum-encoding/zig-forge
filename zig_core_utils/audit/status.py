@@ -216,7 +216,8 @@ def main():
     rows = []
     for t in tools():
         conv = t in NEW or MARK in open(os.path.join(ROOT, t, "build.zig")).read()
-        if conv + (t in group) + (t in DECIDE) != 1 and not (conv and t in group):
+        # A converted one may still wait for a decision, as on whether to ship it.
+        if not conv and (t in group) + (t in DECIDE) != 1:
             sys.exit(f"status.py: {t} must be converted, in one group, or awaiting a decision")
         r = old.get(t, {"tool": t, "builds": {}, "libc_free": {}, "tests_macos": None, "parity": {}})
         r["converted"] = conv
