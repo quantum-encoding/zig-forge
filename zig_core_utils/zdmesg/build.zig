@@ -42,7 +42,8 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run " ++ tool).dependOn(&run.step);
 
     const step = b.step("test", "Run the tests that need no other program");
-    const unit = b.addTest(.{ .root_module = b.createModule(.{
+    // LLVM, as the fuzzer sees what is reached only in its code.
+    const unit = b.addTest(.{ .use_llvm = true, .root_module = b.createModule(.{
         .root_source_file = b.path("src/kmsg.zig"),
         .target = target,
         .optimize = optimize,

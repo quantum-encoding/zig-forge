@@ -31,7 +31,8 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run " ++ tool).dependOn(&run.step);
 
     const step = b.step("test", "Run the tests that need no other program");
-    const unit = b.addTest(.{ .root_module = p.module("src/accounts.zig", &.{}) });
+    // LLVM, as the fuzzer sees what is reached only in its code.
+    const unit = b.addTest(.{ .use_llvm = true, .root_module = p.module("src/accounts.zig", &.{}) });
     step.dependOn(&b.addRunArtifact(unit).step);
     // It must keep building where there is no operating system.
     const free = b.addObject(.{ .name = "accounts-freestanding", .root_module = b.createModule(.{

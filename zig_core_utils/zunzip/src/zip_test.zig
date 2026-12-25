@@ -549,12 +549,12 @@ test "damaged archives do no harm" {
 
 test "fuzz" {
     const F = struct {
-        fn one(env: *Env, s: *t.Smith) !void {
+        fn one(_: void, s: *t.Smith) !void {
+            var env: Env = try .init();
+            defer env.deinit();
             var b: [4096]u8 = undefined;
-            chew(env, b[0..s.slice(&b)]);
+            chew(&env, b[0..s.slice(&b)]);
         }
     };
-    var env: Env = try .init();
-    defer env.deinit();
-    try t.fuzz(&env, F.one, .{ .corpus = &.{ go_test, @embedFile("testdata/go/dd.zip"), @embedFile("testdata/go/zip64.zip") } });
+    try t.fuzz({}, F.one, .{ .corpus = &.{ go_test, @embedFile("testdata/go/dd.zip"), @embedFile("testdata/go/zip64.zip") } });
 }
