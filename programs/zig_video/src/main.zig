@@ -20,6 +20,7 @@ const usage =
     \\  --no-grain         leave film grain out
     \\  --oppoint N        operating point of a scalable stream (default 0)
     \\  --all-layers       output every spatial layer
+    \\  --max-samples N    refuse frames with more luma samples than this (default 35651584)
     \\
 ;
 
@@ -57,6 +58,8 @@ fn parseArgs(argv: []const []const u8) ?Args {
                 a.threads = n;
             } else if (std.mem.eql(u8, arg, "--frames")) {
                 a.frames = n;
+            } else if (std.mem.eql(u8, arg, "--max-samples")) {
+                a.options.max_frame_samples = n;
             } else if (std.mem.eql(u8, arg, "--oppoint")) {
                 a.options.operating_point = std.math.cast(u5, n) orelse return null;
             } else return null;

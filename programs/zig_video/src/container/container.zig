@@ -79,7 +79,8 @@ pub const AnnexBStream = struct {
         var it: obu.AnnexBIterator = .{ .data = tu };
         var n: usize = 0;
         while (it.next() catch return error.InvalidContainer) |o| : (n += 1) {
-            if ((n == 0) != (o.type == .temporal_delimiter)) return error.InvalidContainer;
+            // Later delimiters break the annex's rule, but the Argon suite has units with them.
+            if (n == 0 and o.type != .temporal_delimiter) return error.InvalidContainer;
         }
         if (n < 2) return error.InvalidContainer;
         return .{ .data = data };

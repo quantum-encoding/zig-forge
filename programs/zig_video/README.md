@@ -36,7 +36,45 @@ zig build test                    # everything below that is marked "in zig buil
 zig build fuzz                    # zig-out/bin/fuzz SECONDS SEED testdata/libaom testdata/cross
 ```
 
-@@RESULTS@@
+## What was run
+
+Decoding is compared by MD5 with decoders and vectors this project did not write. All of it
+passes; counts are exact.
+
+| anchor | result | where |
+|---|---|---|
+| libaom v3.15.3 test vectors `av1-1-b8-*`, `av1-1-b10-*` (every vector in its list), per-frame `.md5` | 242 of 242 vectors, 611 of 611 frames | `tools/fetch_vectors.sh`, `tools/conformance.py`; 125 vectors (334 frames) in `zig build test` |
+| Argon conformance suite, profile 0, `md5_ref` of each stream's whole output, all layers | 889 of 889: core 764, core_special 55, not_annexb 15, not_annexb_special 55 | `tools/argon.py` |
+| streams from libaom, SVT-AV1 and rav1e with options the vectors lack, against dav1d 1.5.5 | 63 of 63 streams, 622 frames | `tools/cross_check.py`; 51 streams in `zig build test` |
+| headers against ffmpeg's `trace_headers` | 660 frame headers, 26,451 fields | `tools/check_headers.py` |
+| packets against ffprobe: IVF, WebM (known and unknown sizes), Matroska, MP4 (progressive, faststart, fragmented), OBU | 117 of 117 remuxed files, 1,377 packets | `tools/check_demux.py`; 6 files in `zig build test` |
+| RGB against swscale (BT.601 limited range, nearest chroma) | largest difference 1 of 255, at 8 and 10 bits | by hand, one frame each |
+
+The 242 vectors by group: `b8-00-quantizer` 64, `b10-00-quantizer` 64, `b8-01-size` 100,
+`02-allintra`, `03-sizeup`, `03-sizedown`, `04-cdfupdate`, `05-mv`, `06-mfmv`,
+`16-intra_only-intrabc-extreme-dv`, `22-svc-L1T2`, `22-svc-L2T1-2`, `22-svc-L2T2-2`, and
+`23-film_grain-50` and `24-monochrome` at both depths.
+
+Outside the Main profile, Argon's `profile1_not_annexb` (4:4:4) gives 14 of 14, and
+`profile_switching` 2 of 7: the other five contain 12-bit sequences, which are refused. The rest
+of the profile 1 and 2 sets was not run. Nor were Argon's stress, error and large scale tile sets,
+which the mirror leaves out.
+
+Sources:
+
+- vectors: `https://storage.googleapis.com/aom-test-data/<name>`, checked against libaom's own
+  SHA-1 list; SHA-256 of the committed ones in `testdata/libaom/SHA256SUMS`
+- Argon: `https://streams.videolan.org/argon/argon.tar.zst`, 2,604,963,881 bytes, SHA-512
+  `36fa7be8dd16d226...bbce3a77` as published beside it
+- specification: `https://github.com/AOMediaCodec/av1-spec` commit
+  `5e04f3f75e73a5898d7616c47c52f032144b8f80`; `tools/gen_tables.py` generates the tables from it
+
+Fuzzing: `zig build test` decodes 600 damaged streams and walks 20,000 damaged containers.
+The `fuzz` program (ReleaseSafe, 181 seed streams) ran 5,035 further cases on 25 Dec 2026 without
+a crash. Mutation tests: `tools/mutate.py`; results are in `MUTATIONS.md`.
+
+Speed was not a goal of this version. In ReleaseSafe on one thread of a busy desktop, a
+1280x720 SVT-AV1 stream decoded at about 20 to 25 pictures per second.
 
 ## What is not supported
 
