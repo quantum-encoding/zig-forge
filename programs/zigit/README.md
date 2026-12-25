@@ -50,6 +50,10 @@ random repositories, and `tests/replay_merges.py zig-out/bin/zigit REPOSITORY`
 does the merges of a real one again. The tests work in folders of their own,
 which go to the trash at the end.
 
+**All of these throw work away, so run them only on a machine that can be thrown
+away itself**, such as a virtual machine. They refuse to start without
+`ZIGIT_TESTS_ON_A_THROWAWAY_MACHINE=yes`. `zig build test` can run anywhere.
+
 The parity suite includes a network-dependent clone test against
 `https://github.com/octocat/Spoon-Knife` (skipped if offline) and
 local push/fetch/pull tests that spin up a Python wrapper around

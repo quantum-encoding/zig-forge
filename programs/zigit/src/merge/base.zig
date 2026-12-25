@@ -9,8 +9,8 @@ const LooseStore = @import("../object/loose_store.zig").LooseStore;
 
 const Seen = std.AutoArrayHashMapUnmanaged([20]u8, bool);
 
-/// The best common ancestors of `b` and any of `as`. Empty if they share no history. The
-/// caller owns the result.
+/// The best common ancestors of `b` and any of `as`, the oldest first, which is the order git
+/// merges them in. Empty if they share no history. The caller owns the result.
 pub fn best(gpa: Allocator, store: *LooseStore, as: []const Oid, b: Oid) ![]Oid {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
@@ -45,7 +45,27 @@ pub fn best(gpa: Allocator, store: *LooseStore, as: []const Oid, b: Oid) ![]Oid 
     for (seen.keys(), seen.values()) |x, common| {
         if (common and !covered.contains(x)) try out.append(gpa, .{ .bytes = x });
     }
+    if (out.items.len > 1) {
+        const dates = try arena.alloc(i64, out.items.len);
+        for (out.items, dates) |x, *d| d.* = try dateOf(gpa, store, x);
+        // Few enough for this, and those of one second keep their order.
+        for (1..dates.len) |n| {
+            var k = n;
+            while (k > 0 and dates[k - 1] > dates[k]) : (k -= 1) {
+                std.mem.swap(i64, &dates[k - 1], &dates[k]);
+                std.mem.swap(Oid, &out.items[k - 1], &out.items[k]);
+            }
+        }
+    }
     return out.toOwnedSlice(gpa);
+}
+
+fn dateOf(gpa: Allocator, store: *LooseStore, commit: Oid) !i64 {
+    var x = try store.read(gpa, commit);
+    defer x.deinit(gpa);
+    var parsed = try commit_mod.parse(gpa, x.payload);
+    defer parsed.deinit(gpa);
+    return (try commit_mod.parseIdent(parsed.committer_line)).when_unix;
 }
 
 fn parentsOf(arena: Allocator, gpa: Allocator, store: *LooseStore, known: *std.AutoHashMapUnmanaged([20]u8, []const Oid), commit: [20]u8) ![]const Oid {

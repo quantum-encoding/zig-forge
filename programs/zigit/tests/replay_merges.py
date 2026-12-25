@@ -5,6 +5,8 @@
 
 REPOSITORY is only cloned from. Every merge gets a clone of its own, so the disk needs room
 for N working trees. git's answer comes from `git merge-tree`, without looking for renames.
+
+Runs only on a machine that can be thrown away, with ZIGIT_TESTS_ON_A_THROWAWAY_MACHINE=yes.
 """
 import argparse, collections, os, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

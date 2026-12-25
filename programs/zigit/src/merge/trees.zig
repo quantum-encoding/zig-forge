@@ -406,7 +406,11 @@ test "of several common ancestors only the best count" {
     var store: LooseStore = .init(tmp.dir, io);
     const Make = struct {
         fn commit(a: Allocator, s: *LooseStore, name: []const u8, ps: []const Oid) !Oid {
-            const who: commit_mod.Author = .{ .name = "a", .email = "a", .when_unix = 1 };
+            return at(a, s, name, ps, 1);
+        }
+
+        fn at(a: Allocator, s: *LooseStore, name: []const u8, ps: []const Oid, when: i64) !Oid {
+            const who: commit_mod.Author = .{ .name = "a", .email = "a", .when_unix = when };
             const p = try commit_mod.serialize(a, .{ .tree_oid = .{ .bytes = @splat(0) }, .parent_oids = ps, .author = who, .committer = who, .message = name });
             const oid = @import("../object/mod.zig").computeOid(.commit, p);
             try s.write(a, .commit, p, oid);
@@ -422,7 +426,13 @@ test "of several common ancestors only the best count" {
     const ours = try Make.commit(arena, &store, "ours", &.{ side, c });
     const theirs = try Make.commit(arena, &store, "theirs", &.{b});
     try testing.expectEqualSlices(Oid, &.{b}, try best(arena, &store, &.{ours}, theirs));
-    // Each merged the other: two bases.
+    // Each merged the other: two bases, the older one first from either side.
+    const late = try Make.at(arena, &store, "late", &.{root}, 9);
+    const early = try Make.at(arena, &store, "early", &.{root}, 5);
+    const l = try Make.commit(arena, &store, "l", &.{ late, early });
+    const e = try Make.commit(arena, &store, "e", &.{ early, late });
+    try testing.expectEqualSlices(Oid, &.{ early, late }, try best(arena, &store, &.{l}, e));
+    try testing.expectEqualSlices(Oid, &.{ early, late }, try best(arena, &store, &.{e}, l));
     const x = try Make.commit(arena, &store, "x", &.{ ours, theirs });
     const y = try Make.commit(arena, &store, "y", &.{ theirs, ours });
     try testing.expectEqual(2, (try best(arena, &store, &.{x}, y)).len);

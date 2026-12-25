@@ -13,7 +13,14 @@
 #
 # Exits non-zero on the first divergence and prints a diff.
 
+# These tests throw work away, zigit's and git's, in folders they make. One wrong path would be
+# enough to do that to somebody's files, so they run only where nobody would miss anything.
 set -u
+if [ "${ZIGIT_TESTS_ON_A_THROWAWAY_MACHINE:-}" != yes ]; then
+    echo "These tests throw work away. Run them on a machine that can be thrown away itself," >&2
+    echo "with ZIGIT_TESTS_ON_A_THROWAWAY_MACHINE=yes." >&2
+    exit 2
+fi
 
 ZIGIT_BIN="${ZIGIT_BIN:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/bin/zigit}"
 [[ -x "$ZIGIT_BIN" ]] || { echo "ERROR: zigit binary not found at $ZIGIT_BIN — run \`zig build\` first" >&2; exit 2; }
@@ -43,11 +50,27 @@ check() {
     fi
 }
 
-WORK="$(mktemp -d -t zigit-parity-XXXXXX)"
+# Only in a folder that was made here just now, and that is nobody's home or around one.
+OWNER_HOME="${HOME:?}"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/zigit-parity-XXXXXX")" || exit 2
+WORK="$(cd "${WORK:?}" && pwd -P)" || exit 2
+case "$WORK" in
+    */zigit-parity-??????) ;;
+    *) echo "'$WORK' is not a work folder made for this run" >&2; exit 2 ;;
+esac
+case "$(cd "$OWNER_HOME" && pwd -P)/" in
+    "$WORK"/*) echo "'$WORK' is around the home folder" >&2; exit 2 ;;
+esac
+[ -d "$WORK" ] && [ ! -L "$WORK" ] && [ -O "$WORK" ] && [ -z "$(ls -A "$WORK")" ] ||
+    { echo "'$WORK' is not a new folder" >&2; exit 2; }
+readonly WORK OWNER_HOME
+mkdir "$WORK/home"
+export HOME="$WORK/home"
+
 # At the end all of it goes to the trash, or stays where it is if there is no such command.
 put_away() {
-    if command -v trash >/dev/null 2>&1; then trash "$WORK"
-    elif command -v gio >/dev/null 2>&1; then gio trash "$WORK"
+    if command -v trash >/dev/null 2>&1; then HOME="$OWNER_HOME" trash "${WORK:?}"
+    elif command -v gio >/dev/null 2>&1; then HOME="$OWNER_HOME" gio trash "${WORK:?}"
     else echo "left in $WORK"; fi
 }
 trap put_away EXIT
@@ -57,6 +80,11 @@ DISCARDED=0
 discard() {
     local f
     for f in "$@"; do
+        case "$f" in
+            *..* ) echo "will not move '$f'" >&2; exit 2 ;;
+            "${WORK:?}"/?*) ;;
+            *) echo "'$f' is not in the work folder" >&2; exit 2 ;;
+        esac
         if [ -e "$f" ] || [ -L "$f" ]; then
             DISCARDED=$((DISCARDED + 1))
             mkdir -p "$WORK/discarded"
@@ -1442,7 +1470,7 @@ echo "24. credentials + URL classification"
 
 # (a) ssh:// URLs are classified at clone time and rejected with a
 #     specific message rather than a cryptic HTTP fetch failure.
-ssh_clone_msg=$("$ZIGIT_BIN" clone ssh://git@github.com/foo/bar.git /tmp/zigit-no 2>&1; echo "exit=$?")
+ssh_clone_msg=$("$ZIGIT_BIN" clone ssh://git@github.com/foo/bar.git "$WORK/zigit-no" 2>&1; echo "exit=$?")
 case "$ssh_clone_msg" in
     *"ssh:// and git@host:path transports aren't implemented"*exit=1*)
         check "clone rejects ssh:// with a clear message" "ok" "ok" ;;
@@ -1450,7 +1478,7 @@ case "$ssh_clone_msg" in
 esac
 
 # (b) Same for SCP-like form.
-scp_clone_msg=$("$ZIGIT_BIN" clone git@github.com:foo/bar.git /tmp/zigit-no 2>&1; echo "exit=$?")
+scp_clone_msg=$("$ZIGIT_BIN" clone git@github.com:foo/bar.git "$WORK/zigit-no" 2>&1; echo "exit=$?")
 case "$scp_clone_msg" in
     *"ssh:// and git@host:path transports aren't implemented"*exit=1*)
         check "clone rejects git@host:path with a clear message" "ok" "ok" ;;
@@ -1458,7 +1486,7 @@ case "$scp_clone_msg" in
 esac
 
 # (c) git:// URLs get their own specific message.
-git_clone_msg=$("$ZIGIT_BIN" clone git://example.com/foo.git /tmp/zigit-no 2>&1; echo "exit=$?")
+git_clone_msg=$("$ZIGIT_BIN" clone git://example.com/foo.git "$WORK/zigit-no" 2>&1; echo "exit=$?")
 case "$git_clone_msg" in
     *"git:// transport isn't implemented"*exit=1*)
         check "clone rejects git:// with a clear message" "ok" "ok" ;;

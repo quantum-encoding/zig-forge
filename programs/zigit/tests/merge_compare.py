@@ -20,6 +20,8 @@ at all when it refuses.
 
 git runs with merge.renames=false: zigit does not look for renames. Prints how often each kind
 of outcome came up, so that a comparison that compares nothing is noticed.
+
+Runs only on a machine that can be thrown away, with ZIGIT_TESTS_ON_A_THROWAWAY_MACHINE=yes.
 """
 import argparse, collections, os, random, shutil, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -263,6 +265,11 @@ def merge(i, r, G, Z, start, committed, changed, dirty, nothing_lost):
     if gc != zc: return fail(i, "exit status", (gc, go, ge), (zc, zo, ze))
     if "distinct types" in go: count["merge: kinds differ, both conflict"] += 1; return
     moved = "Fast" in go or "up to date" in go
+    if zc: drawn_otherwise(G, g, z)
+    # A file that was staged and is not on disk any more: git can drop it from the index in a
+    # fast-forward. zigit keeps what the user staged.
+    for n in [n for n in changed if moved and n not in g["index"] and n not in start["files"] and start["index"].get(n) is not None and z["index"].get(n) == start["index"][n]]:
+        g["index"][n] = z["index"][n]; count["merge: zigit keeps a staged file that git drops"] += 1
     if not compare(i, "merge", g, z, ["files", "index", "merging"] + ["head"] * moved): return
     if zc == 0:
         if moved: count["merge: fast-forward"] += 1; return
@@ -294,6 +301,20 @@ def merge(i, r, G, Z, start, committed, changed, dirty, nothing_lost):
         count["merge: conflict settled and committed"] += 1
 
 
+def drawn_otherwise(G, g, z):
+    """git and zigit do not always see the same lines as moved or kept, so the same conflict can
+    have other borders. That is right as long as every line that a side added is there; then
+    zigit's text is taken for git's."""
+    for n, s in g["index"].items():
+        a, b = g["files"].get(n), z["files"].get(n)
+        if set(s) != {1, 2, 3} or z["index"].get(n) != s or None in (a, b) or a == b or a[0] != b[0]: continue
+        side = [collections.Counter(subprocess.run([opt.git, "cat-file", "blob", s[k][1]], cwd=G, env=ENV, capture_output=True, check=True).stdout.splitlines()) for k in (1, 2, 3)]
+        there = collections.Counter(b[1].splitlines())
+        if not b"<<<<<<< HEAD" in b[1] or (side[1] - side[0]) - there or (side[2] - side[0]) - there: continue
+        g["files"][n] = b
+        count["merge: the same conflict with other borders"] += 1
+
+
 def same_commit(i, G, Z, how):
     for q in ("HEAD^{tree}", "HEAD^1", "HEAD^2"):
         a, b = git(G, "rev-parse", q, ok=True)[1], git(Z, "rev-parse", q)[1]
@@ -304,6 +325,9 @@ def same_commit(i, G, Z, how):
 def rebase(i, G, Z, start, nothing_lost):
     merges = git(Z, "log", "--merges", "--format=%h", "topic..main", ok=True)[1]
     gc, go, ge = git(G, "rebase", "topic"); zc, zo, ze = run(Z, zigit, "rebase", "topic"); z = state(Z)
+    if zc and gc == 0 and "previously applied" in ge:
+        if compare(i, "rebase refused, but changed something", start, z, start): count["rebase: git skips what is applied, zigit refuses"] += 1
+        return
     if zc:
         if not compare(i, "rebase refused, but changed something", start, z, start): return
         count["rebase: both refuse or conflict" if gc else "rebase: only zigit refuses, over merges"] += 1
@@ -313,6 +337,7 @@ def rebase(i, G, Z, start, nothing_lost):
     if merges: count["rebase: of merges, not compared"] += 1; return
     if gc: return fail(i, "git does not rebase", (go, ge), (zo, ze))
     if not compare(i, "rebase", state(G), z, ["files", "index"]): return
+    if "previously applied" in ge: count["rebase: git skips what is applied, the same files"] += 1; return
     a, b = (git(x, "log", "--format=%T %an %ae %at %cn %s", "HEAD", ok=True)[1] for x in (G, Z))
     if a != b: return fail(i, "rebased commits", a, b)
     count["rebase: the same commits"] += 1

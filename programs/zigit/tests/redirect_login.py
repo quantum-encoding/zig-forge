@@ -5,24 +5,25 @@
 
 Two git servers on this machine. One asks for a login, made up here, and answers the first
 request of each command with a redirect; the other notes what it is sent. Needs git with
-git-http-backend.
+git-http-backend. Runs only on a machine that can be thrown away (work_folder.py).
 
 --https also runs the first server with a certificate made for the occasion, which is
 APPENDED to TRUST_STORE (/etc/ssl/certs/ca-certificates.crt), where zigit looks for roots.
 Give it in a throwaway container only. Needs openssl.
 """
-import base64, os, ssl, subprocess, sys, tempfile, threading
+import base64, os, ssl, subprocess, sys, threading
 from http.server import ThreadingHTTPServer
 
 ZIGIT = os.path.abspath(sys.argv[1])
-work = tempfile.mkdtemp(prefix="zigit-redirect-")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from work_folder import WorkFolder
+work = WorkFolder("zigit-redirect-").path
 bare = os.path.join(work, "bare")
 exec_path = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, check=True).stdout.strip()
 os.environ.update(
     GIT_PROJECT_ROOT=bare, GIT_HTTP_BACKEND=os.path.join(exec_path, "git-http-backend"), HOME=work,
     GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="t@example.invalid",
     GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="t@example.invalid")
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from git_http_server import Handler
 
 LOGIN = "made-up:not-a-token"
