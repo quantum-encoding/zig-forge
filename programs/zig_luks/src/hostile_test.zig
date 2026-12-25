@@ -268,13 +268,38 @@ test "mutated headers with correct checksums never crash (20000 mutants)" {
     for (results) |result| try result;
 }
 
-test "fuzz: any JSON area" {
-    try testing.fuzz({}, struct {
-        fn one(_: void, smith: *testing.Smith) !void {
-            var area: [0x3000]u8 = @splat(0);
-            _ = smith.slice(area[0 .. area.len - 1]);
-            var d = luks.metadata.Document.parse(gpa, &area, 0x4000) catch return;
-            d.deinit();
+/// One fuzz input: edits to cryptsetup's metadata, or an area made from nothing.
+fn fuzzMetadata(real: []const u8, smith: *testing.Smith) !void {
+    var area: [0x3000]u8 = @splat(0);
+    if (smith.value(u8) == 0) {
+        _ = smith.slice(area[0 .. area.len - 1]);
+    } else {
+        @memcpy(area[0..real.len], real);
+        for (0..smith.valueRangeAtMost(u8, 1, 8)) |_| {
+            var piece: [24]u8 = undefined;
+            const n = smith.slice(&piece);
+            const at = smith.valueRangeAtMost(u16, 0, @intCast(real.len));
+            @memcpy(area[at..][0..n], piece[0..n]);
         }
-    }.one, .{});
+    }
+    var d = luks.metadata.Document.parse(gpa, &area, 0x4000) catch return;
+    defer d.deinit();
+    // What was accepted must survive being written and changed.
+    var copy = d.clone(gpa) catch |err| switch (err) {
+        error.MetadataTooLarge => return,
+        else => return err,
+    };
+    defer copy.deinit();
+    try testing.expectEqual(d.keyslots.len, copy.keyslots.len);
+    if (copy.keyslots.len != 0) {
+        const id = copy.keyslots.items[0].id;
+        try copy.removeKeyslot(id);
+        try testing.expect(copy.keyslot(id) == null);
+    }
+}
+
+test "fuzz: metadata" {
+    const image = try support.unpack(support.fixture_pbkdf2);
+    defer gpa.free(image);
+    try testing.fuzz(support.jsonOf(image), fuzzMetadata, .{});
 }
