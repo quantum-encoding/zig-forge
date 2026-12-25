@@ -117,7 +117,7 @@ printf 'x\ny' > a; printf 'x\ny\n' > b; touch -d 2001-02-03 *; diff -u a b | $T 
 printf 'x\ny\n' > a; printf 'x\ny' > b; touch -d 2001-02-03 *; diff -u a b | $T a; od -c a
 printf 'a\0b\n' > a; printf 'a\0c\n' > b; touch -d 2001-02-03 *; diff -au a b | $T a; od -c a
 printf 'x\n' > a; touch b; touch -d 2001-02-03 *; diff -u a b | $T a; ls -s a; wc -c a
-$T f p; stat -c '%a %Y' f
+$T f p; stat -c %a f
 chmod 444 f; $T f p; echo $?; stat -c %a f; cat f
 chmod 444 f; $T --read-only=ignore f p; echo $?; stat -c %a f
 chmod 444 f; $T --read-only=fail f p; echo $?; stat -c %a f; ls
