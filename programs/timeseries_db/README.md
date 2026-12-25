@@ -17,9 +17,9 @@ maps timestamps to row offsets for time-range queries.
   100 (2 decimal places) and delta-encoded as `i32`, with the per-column scaled
   base value persisted in the header. The price path uses `@Vector(4, ...)` SIMD
   for the delta step (`src/compression/delta.zig`).
-- **B-tree index** — timestamp → row-offset index with range queries, rebuilt in
-  memory on insert (`src/index/btree.zig`).
-- **`tsdb` CLI** — command-line front end (`src/cli.zig`).
+- **B-tree index** — timestamp → row-offset index with range queries, built in
+  memory on insert and on the first query of a file (`src/index/btree.zig`).
+- **`tsdb` CLI** — `write` imports CSV, `query` prints a time range as CSV (`src/cli.zig`).
 
 Not implemented: concurrent/lock-free reads, write-ahead log, compaction,
 resampling/aggregation, replication, and a SQL-like query layer. No benchmark

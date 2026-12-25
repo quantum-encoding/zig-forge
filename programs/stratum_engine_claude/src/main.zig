@@ -65,7 +65,7 @@ pub fn main(init: std.process.Init) !void {
         \\╔═══════════════════════════════════════════════════╗
         \\║   ZIG STRATUM ENGINE v{s}                    ║
         \\║   High-Performance Bitcoin Mining Client         ║
-        \\║   Built with Zig 0.16 - Bleeding Edge            ║
+        \\║   CPU miner in Zig                               ║
         \\╚═══════════════════════════════════════════════════╝
         \\
         \\
@@ -80,9 +80,29 @@ pub fn main(init: std.process.Init) !void {
     }
     const args = args_list.items;
 
-    if (args.len < 4) {
+    const mode: ?enum { benchmark, demo } = if (args.len < 2)
+        null
+    else if (std.mem.eql(u8, args[1], "--benchmark"))
+        .benchmark
+    else if (std.mem.eql(u8, args[1], "--demo"))
+        .demo
+    else
+        null;
+    if (mode == null and args.len < 4) {
         try printUsage(stdout);
-        return;
+        try stdout.flush();
+        if (args.len == 2 and (std.mem.eql(u8, args[1], "--help") or std.mem.eql(u8, args[1], "-h"))) return;
+        std.process.exit(1);
+    }
+    if (mode) |m| {
+        try detectCPUCapabilities(stdout);
+        try stdout.print("\n", .{});
+        try stdout.flush();
+        switch (m) {
+            .benchmark => try runBenchmark(stdout, allocator),
+            .demo => try runDemo(allocator),
+        }
+        return stdout.flush();
     }
 
     const pool_url = args[1];
@@ -98,19 +118,6 @@ pub fn main(init: std.process.Init) !void {
 
     // Flush initial output
     try std.Io.Writer.flush(&stdout_writer.interface);
-
-    // Check for benchmark mode
-    if (std.mem.eql(u8, pool_url, "--benchmark")) {
-        try runBenchmark(stdout, allocator);
-        try std.Io.Writer.flush(&stdout_writer.interface);
-        return;
-    }
-
-    // Check for demo mode (hash visualization without pool)
-    if (std.mem.eql(u8, pool_url, "--demo")) {
-        try runDemo(allocator);
-        return;
-    }
 
     // Create and run mining engine
     const cpu_count = try std.Thread.getCpuCount();
@@ -128,7 +135,7 @@ pub fn main(init: std.process.Init) !void {
     engine.run() catch |err| {
         try stdout.print("\n⚠️  Mining stopped: {s}\n", .{@errorName(err)});
         try std.Io.Writer.flush(&stdout_writer.interface);
-        return;
+        std.process.exit(1);
     };
 }
 
@@ -145,8 +152,6 @@ fn printUsage(writer: anytype) !void {
         \\  stratum-engine stratum+tcp://solo.ckpool.org:3333 bc1qminer.worker1 x
         \\
         \\Options:
-        \\  --threads N     Number of mining threads (default: CPU cores)
-        \\  --cpu-affinity  Pin threads to physical cores
         \\  --benchmark     Run SHA256d benchmark and exit
         \\  --demo          Run hash visualization demo (no pool connection)
         \\

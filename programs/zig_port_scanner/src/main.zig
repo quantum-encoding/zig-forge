@@ -440,18 +440,22 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             printUsage(args[0]);
             return;
-        } else if (std.mem.startsWith(u8, arg, "-p=")) {
-            parsed_config.port_spec = arg[std.mem.indexOf(u8, arg, "=").? + 1 ..];
-        } else if (std.mem.startsWith(u8, arg, "-t=")) {
-            parsed_config.timeout_ms = try std.fmt.parseInt(u32, arg[std.mem.indexOf(u8, arg, "=").? + 1 ..], 10);
-        } else if (std.mem.startsWith(u8, arg, "-j=")) {
-            parsed_config.thread_count = try std.fmt.parseInt(usize, arg[std.mem.indexOf(u8, arg, "=").? + 1 ..], 10);
-        } else if (std.mem.eql(u8, arg, "-v")) {
+        } else if (optionValue(arg, "-p", "--ports")) |value| {
+            parsed_config.port_spec = value;
+        } else if (optionValue(arg, "-t", "--timeout")) |value| {
+            parsed_config.timeout_ms = try std.fmt.parseInt(u32, value, 10);
+        } else if (optionValue(arg, "-j", "--threads")) |value| {
+            parsed_config.thread_count = try std.fmt.parseInt(usize, value, 10);
+        } else if (std.mem.eql(u8, arg, "-v") or std.mem.eql(u8, arg, "--verbose")) {
             parsed_config.verbose = true;
-        } else if (std.mem.eql(u8, arg, "-c")) {
+        } else if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--closed")) {
             parsed_config.show_closed = true;
         } else if (!std.mem.startsWith(u8, arg, "-")) {
             parsed_config.host = arg;
+        } else {
+            std.debug.print("Unknown option: {s}\n", .{arg});
+            printUsage(args[0]);
+            std.process.exit(1);
         }
     }
 
@@ -522,6 +526,14 @@ pub fn main(init: std.process.Init) !void {
     for (threads) |thread| thread.join();
     try printResults(&config);
     std.debug.print("\n✅ Scan complete\n\n", .{});
+}
+
+/// The value of `-x=VALUE` or `--long=VALUE`.
+pub fn optionValue(arg: []const u8, short: []const u8, long: []const u8) ?[]const u8 {
+    const eq = std.mem.indexOfScalar(u8, arg, '=') orelse return null;
+    const name = arg[0..eq];
+    if (!std.mem.eql(u8, name, short) and !std.mem.eql(u8, name, long)) return null;
+    return arg[eq + 1 ..];
 }
 
 fn handleSignal(_: posix.SIG) callconv(.c) void {

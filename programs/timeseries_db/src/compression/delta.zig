@@ -39,6 +39,14 @@ pub fn decodeTimestamps(input: []align(1) const i64, output: []i64) !void {
     }
 }
 
+/// The nearest integer: 100.29 * 100 is a little less than 10029. Bounded so that the
+/// difference of two results fits an i64 too.
+fn scaled(value: f64, scale: f64) !i64 {
+    const x = @round(value * scale);
+    if (!(@abs(x) < 1 << 53)) return error.PriceOutOfRange;
+    return @intFromFloat(x);
+}
+
 /// Delta-encode prices with scaling
 /// Converts [50000.00, 50000.50, 50001.00] →
 ///          [5000000, 50, 50] (scaled by 100 for 2 decimal places)
@@ -47,15 +55,15 @@ pub fn encodePrices(input: []const f64, output: []i32, scale: f64) !i64 {
     if (output.len < input.len) return error.OutputTooSmall;
 
     // Scale and store first price as base
-    const base = @as(i64, @intFromFloat(input[0] * scale));
+    const base = try scaled(input[0], scale);
 
     // Store deltas
     output[0] = 0; // Placeholder for base (stored separately)
 
     var i: usize = 1;
     while (i < input.len) : (i += 1) {
-        const curr_scaled = @as(i64, @intFromFloat(input[i] * scale));
-        const prev_scaled = @as(i64, @intFromFloat(input[i - 1] * scale));
+        const curr_scaled = try scaled(input[i], scale);
+        const prev_scaled = try scaled(input[i - 1], scale);
         const delta = curr_scaled - prev_scaled;
 
         if (delta > std.math.maxInt(i32) or delta < std.math.minInt(i32)) {
@@ -92,7 +100,7 @@ pub fn encodePricesSIMD(input: []const f64, output: []i32, scale: f64) !i64 {
     if (input.len == 0) return 0;
     if (output.len < input.len) return error.OutputTooSmall;
 
-    const base = @as(i64, @intFromFloat(input[0] * scale));
+    const base = try scaled(input[0], scale);
     output[0] = 0;
 
     // Check for SIMD support
@@ -123,8 +131,11 @@ fn encodePricesAVX2(input: []const f64, output: []i32, scale: f64, base: i64) !i
 
         // Scale
         const scale_vec: @Vector(4, f64) = @splat(scale);
-        const curr_scaled = curr_vec * scale_vec;
-        const prev_scaled = prev_vec * scale_vec;
+        const curr_scaled = @round(curr_vec * scale_vec);
+        const prev_scaled = @round(prev_vec * scale_vec);
+
+        const limit: @Vector(4, f64) = @splat(1 << 53);
+        if (!@reduce(.And, @abs(curr_scaled) < limit) or !@reduce(.And, @abs(prev_scaled) < limit)) return error.PriceOutOfRange;
 
         // Convert to i64
         const curr_i64: @Vector(4, i64) = @intFromFloat(curr_scaled);
@@ -133,18 +144,17 @@ fn encodePricesAVX2(input: []const f64, output: []i32, scale: f64, base: i64) !i
         // Calculate deltas
         const deltas = curr_i64 - prev_i64;
 
-        // Store (truncate to i32)
-        output[i] = @intCast(deltas[0]);
-        output[i + 1] = @intCast(deltas[1]);
-        output[i + 2] = @intCast(deltas[2]);
-        output[i + 3] = @intCast(deltas[3]);
+        output[i] = std.math.cast(i32, deltas[0]) orelse return error.DeltaOverflow;
+        output[i + 1] = std.math.cast(i32, deltas[1]) orelse return error.DeltaOverflow;
+        output[i + 2] = std.math.cast(i32, deltas[2]) orelse return error.DeltaOverflow;
+        output[i + 3] = std.math.cast(i32, deltas[3]) orelse return error.DeltaOverflow;
     }
 
     // Handle remaining values
     while (i < input.len) : (i += 1) {
-        const curr_scaled = @as(i64, @intFromFloat(input[i] * scale));
-        const prev_scaled = @as(i64, @intFromFloat(input[i - 1] * scale));
-        output[i] = @intCast(curr_scaled - prev_scaled);
+        const curr_scaled = try scaled(input[i], scale);
+        const prev_scaled = try scaled(input[i - 1], scale);
+        output[i] = std.math.cast(i32, curr_scaled - prev_scaled) orelse return error.DeltaOverflow;
     }
 
     return base;
@@ -248,4 +258,28 @@ test "estimate compressed size" {
 
     // ~2:1 compression
     try std.testing.expect(ratio > 1.9 and ratio < 2.1);
+}
+
+test "every price with two decimals comes back" {
+    const n = 20000;
+    var prices: [n]f64 = undefined;
+    for (&prices, 0..) |*price, i| price.* = @as(f64, @floatFromInt(i)) / 100.0;
+    var encoded: [n]i32 = undefined;
+    var decoded: [n]f64 = undefined;
+    inline for (.{ encodePrices, encodePricesSIMD }) |encode| {
+        const base = try encode(&prices, &encoded, 100.0);
+        try decodePrices(&encoded, &decoded, base, 100.0);
+        try std.testing.expectEqualSlices(f64, &prices, &decoded);
+    }
+}
+
+test "a price that does not fit is an error" {
+    var encoded: [6]i32 = undefined;
+    inline for (.{ encodePrices, encodePricesSIMD }) |encode| {
+        for ([_]f64{ std.math.nan(f64), std.math.inf(f64), 1e300 }) |bad| {
+            try std.testing.expectError(error.PriceOutOfRange, encode(&.{bad}, &encoded, 100.0));
+            try std.testing.expectError(error.PriceOutOfRange, encode(&.{ 1, 2, bad, 3, 4, 5 }, &encoded, 100.0));
+        }
+        try std.testing.expectError(error.DeltaOverflow, encode(&.{ 1, 2, 1e9, 3, 4, 5 }, &encoded, 100.0));
+    }
 }

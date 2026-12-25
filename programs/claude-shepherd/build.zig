@@ -54,10 +54,16 @@ pub fn build(b: *std.Build) void {
         "-D__TARGET_ARCH_x86",
         "-I",
         "src/ebpf",
-        "-c",
-        "src/ebpf/shepherd.bpf.c",
-        "-o",
     });
+    // The running kernel's own types; CO-RE relocates the offsets on other kernels.
+    const vmlinux_cmd = b.addSystemCommand(&.{ "bpftool", "btf", "dump", "file", "/sys/kernel/btf/vmlinux", "format", "c" });
+    const vmlinux_dir = b.addWriteFiles();
+    _ = vmlinux_dir.addCopyFile(vmlinux_cmd.captureStdOut(.{}), "vmlinux.h");
+    bpf_cmd.addArg("-I");
+    bpf_cmd.addDirectoryArg(vmlinux_dir.getDirectory());
+    bpf_cmd.addArg("-c");
+    bpf_cmd.addFileArg(b.path("src/ebpf/shepherd.bpf.c"));
+    bpf_cmd.addArg("-o");
     const bpf_output = bpf_cmd.addOutputFileArg("shepherd.bpf.o");
     bpf_step.dependOn(&bpf_cmd.step);
 

@@ -102,7 +102,7 @@ fn playCommand(allocator: std.mem.Allocator, file_path: []const u8, extra_args: 
             if (eq_preset == null) {
                 std.debug.print("Unknown EQ preset: {s}\n", .{preset_name});
                 std.debug.print("Valid presets: flat, bass, treble, vocal, electronic, rock, jazz, classical\n", .{});
-                return;
+                return error.UnknownEqPreset;
             }
             i += 1;
         }
@@ -112,9 +112,20 @@ fn playCommand(allocator: std.mem.Allocator, file_path: []const u8, extra_args: 
     std.debug.print("=====================================\n\n", .{});
 
     // Initialize engine
-    var engine = AudioEngine.init(allocator, .{
+    // There is no resampler, so the device runs at the file's rate.
+    const sample_rate = rate: {
+        var decoder = lib.WavDecoder.open(file_path) catch |err| {
+            std.debug.print("Error loading file '{s}': {}\n", .{ file_path, err });
+            return err;
+        };
+        defer decoder.close();
+        break :rate decoder.getSampleRate();
+    };
+
+    var engine: AudioEngine = undefined;
+    engine.init(allocator, .{
         .device = device,
-        .sample_rate = 48000,
+        .sample_rate = sample_rate,
         .channels = 2,
         .period_frames = 256,
         .periods = 2,
@@ -122,7 +133,7 @@ fn playCommand(allocator: std.mem.Allocator, file_path: []const u8, extra_args: 
     }) catch |err| {
         std.debug.print("Error initializing audio engine: {}\n", .{err});
         std.debug.print("Make sure ALSA is installed and audio device is available.\n", .{});
-        return;
+        return err;
     };
     defer engine.deinit();
 
@@ -136,7 +147,7 @@ fn playCommand(allocator: std.mem.Allocator, file_path: []const u8, extra_args: 
     // Load file
     engine.loadFile(file_path) catch |err| {
         std.debug.print("Error loading file '{s}': {}\n", .{ file_path, err });
-        return;
+        return err;
     };
 
     std.debug.print("File: {s}\n", .{file_path});
@@ -147,7 +158,7 @@ fn playCommand(allocator: std.mem.Allocator, file_path: []const u8, extra_args: 
     // Start playback
     engine.play() catch |err| {
         std.debug.print("Error starting playback: {}\n", .{err});
-        return;
+        return err;
     };
 
     // Progress display loop
@@ -213,7 +224,7 @@ fn devicesCommand(allocator: std.mem.Allocator) !void {
 fn infoCommand(file_path: []const u8) !void {
     var decoder = WavDecoder.open(file_path) catch |err| {
         std.debug.print("Error opening file '{s}': {}\n", .{ file_path, err });
-        return;
+        return err;
     };
     defer decoder.close();
 

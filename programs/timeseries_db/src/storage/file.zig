@@ -198,7 +198,7 @@ pub const FileStorage = struct {
 
     /// Get slice of mapped memory
     pub fn getSlice(self: *const FileStorage, offset: usize, len: usize) ![]const u8 {
-        if (offset + len > self.mmap_len) {
+        if (offset > self.mmap_len or len > self.mmap_len - offset) {
             return error.OffsetOutOfBounds;
         }
         return self.mmap_ptr[offset .. offset + len];

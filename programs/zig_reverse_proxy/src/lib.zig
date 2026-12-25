@@ -96,6 +96,8 @@ pub const SecurityHeadersMiddleware = middleware.SecurityHeadersMiddleware;
 // WASM Edge Functions
 // =============================================================================
 
+pub const config_file = @import("config.zig");
+
 pub const edge = @import("wasm/edge.zig");
 pub const EdgeConfig = edge.EdgeConfig;
 pub const EdgeRequest = edge.EdgeRequest;
@@ -276,7 +278,8 @@ pub const ProxyServer = struct {
         var request_data = std.ArrayListUnmanaged(u8).empty;
         defer request_data.deinit(self.allocator);
 
-        recvFullMessage(self.allocator, client_socket, &request_data, false) catch |err| {
+        _ = recvFullMessage(self.allocator, client_socket, &request_data, .request) catch |err| {
+            if (err == error.ConnectionClosed) return;
             const status = if (err == error.MessageTooLarge)
                 "HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n"
             else
@@ -284,9 +287,6 @@ pub const ProxyServer = struct {
             _ = c.send(client_socket, status.ptr, status.len, 0);
             return;
         };
-
-        // Peer closed with nothing to say.
-        if (request_data.items.len == 0) return;
 
         _ = self.bytes_received.fetchAdd(request_data.items.len, .monotonic);
         _ = self.total_requests.fetchAdd(1, .monotonic);
@@ -316,9 +316,9 @@ pub const ProxyServer = struct {
             var response_data = std.ArrayListUnmanaged(u8).empty;
             defer response_data.deinit(self.allocator);
 
-            try self.proxyToBackend(target.backend, &request, &response_data);
+            try self.proxyToBackend(target.backend, &request, request_data.items.len, &response_data);
 
-            _ = c.send(client_socket, response_data.items.ptr, response_data.items.len, 0);
+            try sendAll(client_socket, response_data.items);
             _ = self.bytes_sent.fetchAdd(response_data.items.len, .monotonic);
             return;
         }
@@ -338,7 +338,7 @@ pub const ProxyServer = struct {
 
     /// Proxy request to backend. Appends the full HTTP response (or an error
     /// response) into `response_data`.
-    fn proxyToBackend(self: *ProxyServer, pool: *BackendPool, request: *const Request, response_data: *std.ArrayListUnmanaged(u8)) !void {
+    fn proxyToBackend(self: *ProxyServer, pool: *BackendPool, request: *const Request, request_len: usize, response_data: *std.ArrayListUnmanaged(u8)) !void {
         // Get backend
         const be = pool.nextBackend() orelse {
             return appendErrorResponse(self.allocator, response_data, 503, "Service Unavailable");
@@ -349,24 +349,24 @@ pub const ProxyServer = struct {
             be.markFailure();
             return appendErrorResponse(self.allocator, response_data, 502, "Bad Gateway");
         };
-        defer be.releaseConnection(conn, request.keep_alive);
+        var reusable = false;
+        defer be.releaseConnection(conn, reusable);
 
         // Build forwarded request
-        var forward_buf: [65536]u8 = undefined;
-        var builder = Builder.init(&forward_buf);
+        const forward_buf = try self.allocator.alloc(u8, request_len + 4096);
+        defer self.allocator.free(forward_buf);
+        var builder = Builder.init(forward_buf);
         try builder.writeRequest(request);
 
         // Send to backend
         const start_time = getTimeNs();
-        const msg = builder.message();
-        if (c.send(conn.socket, msg.ptr, msg.len, 0) < 0) {
+        sendAll(conn.socket, builder.message()) catch {
             be.markFailure();
             return appendErrorResponse(self.allocator, response_data, 502, "Bad Gateway");
-        }
+        };
 
-        // Read the full response with a framing-aware read loop (Content-Length,
-        // chunked, or close-delimited) — never a single truncating recv.
-        recvFullMessage(self.allocator, conn.socket, response_data, true) catch {
+        const expect: Expect = if (request.method == .HEAD) .head_response else .response;
+        reusable = recvFullMessage(self.allocator, conn.socket, response_data, expect) catch {
             be.markFailure();
             response_data.clearRetainingCapacity();
             return appendErrorResponse(self.allocator, response_data, 502, "Bad Gateway");
@@ -459,85 +459,154 @@ pub const ServerStats = struct {
 // Helper Functions
 // =============================================================================
 
-/// Hard upper bound on a single buffered HTTP message (headers + body). Prevents
-/// an unbounded read loop from being turned into a memory-exhaustion DoS.
+/// Upper bound on one buffered HTTP message, headers and body.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Per-syscall receive chunk size for the framing-aware read loop.
+/// Per-syscall receive chunk size.
 const RECV_CHUNK_SIZE: usize = 64 * 1024;
 
-const Framing = struct {
-    content_length: ?usize = null,
-    chunked: bool = false,
+const Expect = enum {
+    request,
+    response,
+    /// The answer to HEAD: its framing headers describe a body that does not come.
+    head_response,
 };
 
-/// Scan an HTTP header block (everything before the terminating CRLF CRLF, not
-/// including it) for the framing headers needed by the read loop.
-fn scanFraming(header_block: []const u8) Framing {
-    var framing = Framing{};
-    var it = std.mem.splitSequence(u8, header_block, "\r\n");
-    _ = it.next(); // skip request/status line
-    while (it.next()) |line| {
-        if (line.len == 0) continue;
-        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
-        const name = std.mem.trim(u8, line[0..colon], " \t");
-        const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
-        if (std.ascii.eqlIgnoreCase(name, "Content-Length")) {
-            framing.content_length = std.fmt.parseInt(usize, value, 10) catch null;
-        } else if (std.ascii.eqlIgnoreCase(name, "Transfer-Encoding")) {
-            if (std.ascii.findIgnoreCase(value, "chunked") != null) framing.chunked = true;
-        }
-    }
-    return framing;
-}
+/// Finds where one HTTP message ends in the bytes received so far (RFC 9112 §6.3).
+const Framing = struct {
+    expect: Expect,
+    body: union(enum) {
+        headers,
+        length: usize,
+        chunked,
+        until_close,
+    } = .headers,
+    /// Start of what is not yet accounted for: the headers, the body, or the next chunk.
+    pos: usize = 0,
+    /// The peer can take another request on the same connection.
+    persistent: bool = false,
 
-/// Read a complete HTTP message from `socket` into `out`, framing-aware.
-///
-/// The loop reads until the header terminator is seen, determines the body
-/// framing (Content-Length, chunked, or connection-close), and keeps reading
-/// until the full body has arrived. This replaces the old single unlooped recv
-/// that truncated any message exceeding one kernel read / 64 KiB.
+    /// The message's length, or null while more bytes are needed.
+    fn end(self: *Framing, data: []const u8) !?usize {
+        while (true) switch (self.body) {
+            .headers => {
+                const len = std.mem.indexOfPos(u8, data, self.pos, "\r\n\r\n") orelse return null;
+                const block = data[self.pos..len];
+                self.pos = len + 4;
+                try self.readHeaders(block);
+            },
+            .length => |n| {
+                const total = std.math.add(usize, self.pos, n) catch return error.MessageTooLarge;
+                if (total > MAX_MESSAGE_BYTES) return error.MessageTooLarge;
+                return if (data.len >= total) total else null;
+            },
+            .chunked => {
+                const line_end = std.mem.indexOfPos(u8, data, self.pos, "\r\n") orelse return null;
+                const line = data[self.pos..line_end];
+                const digits = std.mem.trim(u8, line[0 .. std.mem.indexOfScalar(u8, line, ';') orelse line.len], " \t");
+                const size = std.fmt.parseInt(usize, digits, 16) catch return error.InvalidChunk;
+                if (size > MAX_MESSAGE_BYTES) return error.MessageTooLarge;
+                if (size == 0) {
+                    // The trailers end with an empty line, which may follow at once.
+                    const last = std.mem.indexOfPos(u8, data, line_end, "\r\n\r\n") orelse return null;
+                    return last + 4;
+                }
+                const next = line_end + 2 + size + 2;
+                if (data.len < next) return null;
+                if (!std.mem.eql(u8, data[next - 2 .. next], "\r\n")) return error.InvalidChunk;
+                self.pos = next;
+            },
+            .until_close => return null,
+        };
+    }
+
+    fn readHeaders(self: *Framing, block: []const u8) !void {
+        var it = std.mem.splitSequence(u8, block, "\r\n");
+        const start = it.first();
+        var length: ?usize = null;
+        var chunked = false;
+        self.persistent = std.mem.startsWith(u8, start, "HTTP/1.1");
+        while (it.next()) |line| {
+            const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+            const name = std.mem.trim(u8, line[0..colon], " \t");
+            const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
+            if (std.ascii.eqlIgnoreCase(name, "Content-Length")) {
+                const n = std.fmt.parseInt(usize, value, 10) catch return error.InvalidContentLength;
+                if (length != null and length.? != n) return error.InvalidContentLength;
+                length = n;
+            } else if (std.ascii.eqlIgnoreCase(name, "Transfer-Encoding")) {
+                chunked = std.ascii.endsWithIgnoreCase(value, "chunked");
+                // Without a final `chunked` nobody can tell where a request ends.
+                if (self.expect == .request and !chunked) return error.UnsupportedEncoding;
+            } else if (std.ascii.eqlIgnoreCase(name, "Connection")) {
+                if (std.ascii.eqlIgnoreCase(value, "close")) self.persistent = false;
+            }
+        }
+        const status = if (self.expect == .request) "" else blk: {
+            var parts = std.mem.tokenizeScalar(u8, start, ' ');
+            _ = parts.next();
+            break :blk parts.next() orelse return error.InvalidResponse;
+        };
+        // An interim answer: the real one follows it.
+        if (status.len == 3 and status[0] == '1' and !std.mem.eql(u8, status, "101")) return;
+
+        const bodiless = self.expect == .head_response or
+            std.mem.eql(u8, status, "101") or std.mem.eql(u8, status, "204") or std.mem.eql(u8, status, "304");
+        self.body = if (bodiless)
+            .{ .length = 0 }
+        else if (chunked)
+            .chunked
+        else if (length) |n|
+            .{ .length = n }
+        else if (self.expect == .request)
+            .{ .length = 0 }
+        else
+            .until_close;
+        if (self.body == .until_close) self.persistent = false;
+    }
+};
+
+/// Reads one complete HTTP message from `socket` into `out`. Nothing at all is
+/// `error.ConnectionClosed`, a part of one `error.TruncatedMessage`. Returns whether the
+/// peer can take another request on this connection.
 fn recvFullMessage(
     allocator: std.mem.Allocator,
     socket: posix.socket_t,
     out: *std.ArrayListUnmanaged(u8),
-    is_response: bool,
-) !void {
+    expect: Expect,
+) !bool {
     var chunk: [RECV_CHUNK_SIZE]u8 = undefined;
-    var header_end: ?usize = null;
-    var framing: Framing = .{};
+    var framing: Framing = .{ .expect = expect };
 
     while (true) {
         const r = c.recv(socket, &chunk, chunk.len, 0);
-        if (r < 0) return error.RecvFailed;
-        if (r == 0) break; // peer closed the connection
+        if (r < 0) {
+            if (c.errno(r) == .INTR) continue;
+            return error.RecvFailed;
+        }
+        if (r == 0) {
+            if (framing.body == .until_close) return false;
+            return if (out.items.len == 0) error.ConnectionClosed else error.TruncatedMessage;
+        }
         const n: usize = @intCast(r);
-
         if (out.items.len + n > MAX_MESSAGE_BYTES) return error.MessageTooLarge;
         try out.appendSlice(allocator, chunk[0..n]);
 
-        // Detect end of headers once.
-        if (header_end == null) {
-            if (std.mem.indexOf(u8, out.items, "\r\n\r\n")) |idx| {
-                header_end = idx + 4;
-                framing = scanFraming(out.items[0..idx]);
-            }
+        if (try framing.end(out.items)) |len| {
+            const exact = out.items.len == len;
+            out.shrinkRetainingCapacity(len);
+            return framing.persistent and exact;
         }
+    }
+}
 
-        if (header_end) |he| {
-            if (framing.content_length) |body_len| {
-                // Bounded by an explicit length — stop once we have it all.
-                if (out.items.len >= he + body_len) break;
-            } else if (framing.chunked) {
-                // Chunked: stop once the zero-length terminating chunk arrives.
-                if (std.mem.indexOf(u8, out.items[he - 2 ..], "0\r\n\r\n") != null) break;
-            } else if (!is_response) {
-                // A request with neither Content-Length nor chunked has no body.
-                break;
-            }
-            // A response with no framing headers is delimited by connection
-            // close: keep reading until the peer closes (loop continues).
-        }
+fn sendAll(socket: posix.socket_t, bytes: []const u8) !void {
+    var rest = bytes;
+    while (rest.len > 0) {
+        const n = c.send(socket, rest.ptr, rest.len, 0);
+        if (n < 0 and c.errno(n) == .INTR) continue;
+        if (n <= 0) return error.SendFailed;
+        rest = rest[@intCast(n)..];
     }
 }
 
@@ -622,6 +691,85 @@ test {
     _ = edge;
     _ = loadbalancer;
     _ = middleware;
+    _ = config_file;
+}
+
+/// What the reader makes of `wire` when it arrives one byte at a time, then the end.
+fn received(expect: Expect, wire: []const u8, out: *std.ArrayListUnmanaged(u8)) !bool {
+    var fds: [2]c.fd_t = undefined;
+    if (c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &fds) != 0) return error.SkipZigTest;
+    defer _ = c.close(fds[0]);
+    const writer = try std.Thread.spawn(.{}, struct {
+        fn run(fd: c.fd_t, bytes: []const u8) void {
+            for (bytes) |*byte| if (c.write(fd, @ptrCast(byte), 1) != 1) break;
+            _ = c.close(fd);
+        }
+    }.run, .{ fds[1], wire });
+    defer writer.join();
+    return recvFullMessage(std.testing.allocator, fds[0], out, expect);
+}
+
+fn expectMessage(expect: Expect, wire: []const u8, len: usize) !void {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    defer out.deinit(std.testing.allocator);
+    _ = try received(expect, wire, &out);
+    try std.testing.expectEqualStrings(wire[0..len], out.items);
+}
+
+test "a message ends where RFC 9112 6.3 says" {
+    const length = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+    try expectMessage(.response, length, length.len);
+    try expectMessage(.response, length ++ "HTTP/1.1", length.len);
+    // The data of the first chunk looks like the last chunk.
+    const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nA;x=y\r\n10\r\n\r\nabcd\r\n3\r\nxyz\r\n0\r\nT: 1\r\n\r\n";
+    try expectMessage(.response, chunked, chunked.len);
+    const closed = "HTTP/1.0 200 OK\r\n\r\nuntil the end";
+    try expectMessage(.response, closed, closed.len);
+    // These have no body, whatever the headers say.
+    const head = "HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n";
+    try expectMessage(.head_response, head, head.len);
+    const not_modified = "HTTP/1.1 304 Not Modified\r\nContent-Length: 5000\r\n\r\n";
+    try expectMessage(.response, not_modified, not_modified.len);
+    const interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n";
+    try expectMessage(.response, interim, interim.len);
+    const post = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n";
+    try expectMessage(.request, post, post.len);
+    var parser = Parser.init(post);
+    try std.testing.expectEqualStrings("2\r\nhi\r\n0\r\n\r\n", (try parser.parseRequest()).body);
+    const get = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    try expectMessage(.request, get, get.len);
+}
+
+test "a message that is cut or malformed is an error" {
+    const cases = [_]struct { anyerror, []const u8 }{
+        .{ error.ConnectionClosed, "" },
+        .{ error.TruncatedMessage, "HTTP/1.1 200 OK\r\n" },
+        .{ error.TruncatedMessage, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhell" },
+        .{ error.TruncatedMessage, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nxyz\r\n" },
+        .{ error.InvalidChunk, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n" },
+        .{ error.InvalidChunk, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nabc\r\n" },
+        .{ error.InvalidContentLength, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello" },
+        .{ error.MessageTooLarge, "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n" },
+    };
+    for (cases) |case| {
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        defer out.deinit(std.testing.allocator);
+        try std.testing.expectError(case[0], received(.response, case[1], &out));
+    }
+}
+
+test "a connection is kept only for a peer that keeps it" {
+    const cases = [_]struct { bool, []const u8 }{
+        .{ true, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n" },
+        .{ false, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" },
+        .{ false, "HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n" },
+        .{ false, "HTTP/1.1 200 OK\r\n\r\nx" },
+    };
+    for (cases) |case| {
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        defer out.deinit(std.testing.allocator);
+        try std.testing.expectEqual(case[0], try received(.response, case[1], &out));
+    }
 }
 
 test "proxy server initialization" {

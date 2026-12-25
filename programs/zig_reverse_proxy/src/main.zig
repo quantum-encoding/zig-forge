@@ -37,8 +37,8 @@ const proxy = @import("proxy");
 
 const CliConfig = struct {
     config_file: ?[]const u8 = null,
-    listen_port: u16 = 8080,
-    listen_addr: []const u8 = "0.0.0.0",
+    listen_port: ?u16 = null,
+    listen_addr: ?[]const u8 = null,
     worker_threads: u32 = 0,
     verbose: bool = false,
 };
@@ -63,14 +63,24 @@ pub fn main(init: std.process.Init) !void {
     // Setup signal handlers
     setupSignalHandlers();
 
-    // Log startup
+    const file: ?proxy.config_file.Config = if (cli.config_file) |path|
+        loadConfig(init.arena.allocator(), init.io, path) catch |err| {
+            std.log.err("Failed to load {s}: {}", .{ path, err });
+            std.process.exit(1);
+        }
+    else
+        null;
+    const listen: proxy.config_file.Listen = if (file) |f| f.listen else .{};
+    const listen_addr = cli.listen_addr orelse listen.addr orelse "0.0.0.0";
+    const listen_port = cli.listen_port orelse listen.port orelse 8080;
+
     std.log.info("Quantum Edge Proxy starting...", .{});
-    std.log.info("Listen: {s}:{d}", .{ cli.listen_addr, cli.listen_port });
+    std.log.info("Listen: {s}:{d}", .{ listen_addr, listen_port });
 
     // Create server
     var server = proxy.ProxyServer.init(allocator, .{
-        .listen_addr = cli.listen_addr,
-        .listen_port = cli.listen_port,
+        .listen_addr = listen_addr,
+        .listen_port = listen_port,
         .worker_threads = cli.worker_threads,
         .access_log = cli.verbose,
     });
@@ -79,19 +89,10 @@ pub fn main(init: std.process.Init) !void {
     // Store global reference for signal handler
     global_server = &server;
 
-    // Load configuration if provided
-    if (cli.config_file) |config_path| {
-        loadConfig(&server, config_path) catch |err| {
-            std.log.err("Failed to load config: {}", .{err});
-            std.process.exit(1);
-        };
-    } else {
-        // Setup default route for testing
-        setupDefaultRoutes(&server) catch |err| {
-            std.log.err("Failed to setup routes: {}", .{err});
-            std.process.exit(1);
-        };
-    }
+    (if (file) |f| proxy.config_file.apply(f, &server) else setupDefaultRoutes(&server)) catch |err| {
+        std.log.err("Failed to setup routes: {}", .{err});
+        std.process.exit(1);
+    };
 
     // Print route summary
     printRoutes(&server);
@@ -181,66 +182,9 @@ fn printUsage() void {
 // Configuration Loading
 // =============================================================================
 
-fn loadConfig(server: *proxy.ProxyServer, path: []const u8) !void {
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const allocator = server.allocator;
-
-    // Use readFileAlloc for simpler file reading (Zig 0.16.1859)
-    const data = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, std.Io.Limit.limited(10 * 1024 * 1024));
-    defer allocator.free(data);
-
-    // Parse JSON configuration
-    try parseJsonConfig(server, data);
-
-    std.log.info("Loaded configuration from: {s}", .{path});
-}
-
-fn parseJsonConfig(server: *proxy.ProxyServer, data: []const u8) !void {
-    // Simple JSON parser for configuration
-    // In production, would use a proper JSON library
-
-    // Find backends section
-    if (findJsonSection(data, "backends")) |backends_section| {
-        try parseBackendsSection(server, backends_section);
-    }
-
-    // Find routes section
-    if (findJsonSection(data, "routes")) |routes_section| {
-        try parseRoutesSection(server, routes_section);
-    }
-}
-
-fn findJsonSection(data: []const u8, key: []const u8) ?[]const u8 {
-    // Find "key": and return content after it
-    var search_buf: [256]u8 = undefined;
-    const search_key = std.fmt.bufPrint(&search_buf, "\"{s}\"", .{key}) catch return null;
-
-    if (std.mem.indexOf(u8, data, search_key)) |pos| {
-        // Find the colon and opening bracket
-        const after_key = data[pos + search_key.len ..];
-        if (std.mem.indexOf(u8, after_key, ":")) |colon_pos| {
-            return after_key[colon_pos + 1 ..];
-        }
-    }
-    return null;
-}
-
-fn parseBackendsSection(server: *proxy.ProxyServer, _: []const u8) !void {
-    // Simplified - would parse JSON properly in production
-    // For now, create a default pool
-    const pool = try server.createPool("default");
-    try pool.addBackend(.{
-        .host = "127.0.0.1",
-        .port = 8081,
-    });
-}
-
-fn parseRoutesSection(server: *proxy.ProxyServer, _: []const u8) !void {
-    // Simplified - would parse JSON properly in production
-    // For now, setup default route
-    if (server.getPool("default")) |pool| {
-        try server.getRouter().addPrefix("/", pool);
-    }
+fn loadConfig(arena: std.mem.Allocator, io: std.Io, path: []const u8) !proxy.config_file.Config {
+    const data = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(10 * 1024 * 1024));
+    return proxy.config_file.parse(arena, data);
 }
 
 fn setupDefaultRoutes(server: *proxy.ProxyServer) !void {

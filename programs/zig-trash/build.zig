@@ -8,12 +8,12 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
     });
 
     // macOS: link Objective-C runtime + Foundation for NSFileManager
     if (target.result.os.tag == .macos) {
         mod.linkFramework("Foundation", .{});
-        mod.link_libc = true;
     }
 
     const exe = b.addExecutable(.{
@@ -30,13 +30,9 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/tier1_anchors.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
     });
-    if (target.result.os.tag == .macos) {
-        test_mod.linkFramework("Foundation", .{});
-        test_mod.link_libc = true;
-    } else {
-        test_mod.link_libc = true;
-    }
+    if (target.result.os.tag == .macos) test_mod.linkFramework("Foundation", .{});
 
     const unit_tests = b.addTest(.{ .root_module = test_mod });
     const run_unit_tests = b.addRunArtifact(unit_tests);

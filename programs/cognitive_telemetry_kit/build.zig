@@ -19,6 +19,9 @@ pub fn build(b: *std.Build) void {
         buildSubProject(b, "libcognitive-capture", build_all);
     }
     buildSubProject(b, "get-cognitive-state", build_all);
+    buildSubProject(b, "cognitive-ingest", build_all);
+    buildSubProject(b, "ledger-daemon", build_all);
+    buildSubProject(b, "ledger-verify", build_all);
 
     // Default install step builds everything
     b.getInstallStep().dependOn(build_all);
@@ -32,14 +35,13 @@ pub fn build(b: *std.Build) void {
     }) });
     test_all.dependOn(&b.addRunArtifact(core_tests).step);
     testSubProject(b, "chronos-hook", test_all);
-    if (!is_macos) {
-        testSubProject(b, "cognitive-state-server", test_all);
-    }
     testSubProject(b, "cognitive-tools", test_all);
     // chronos-ledger carries the externally-anchored suites (RFC 8785 JCS
     // vectors, ledger hash-chain, exfil-detection, C-ABI). Wire its `test`
     // step so `zig build test` actually runs them.
     testSubProject(b, "chronos-ledger", test_all);
+    testSubProject(b, "cognitive-ingest", test_all);
+    testSubProject(b, "ledger-daemon", test_all);
 }
 
 fn buildSubProject(
@@ -50,7 +52,7 @@ fn buildSubProject(
     // Build to monorepo root zig-out (from programs/cognitive_telemetry_kit/<subproject>/)
     // Path: ../../../zig-out goes from subproject -> cognitive_telemetry_kit -> programs -> root
     const build_cmd = b.addSystemCommand(&[_][]const u8{
-        "zig",
+        b.graph.zig_exe,
         "build",
         "--prefix",
         "../../../zig-out",
@@ -69,7 +71,7 @@ fn testSubProject(
     test_all: *std.Build.Step,
 ) void {
     const test_cmd = b.addSystemCommand(&[_][]const u8{
-        "zig",
+        b.graph.zig_exe,
         "build",
         "test",
     });

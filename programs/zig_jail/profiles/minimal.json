@@ -28,7 +28,17 @@
       "rt_sigprocmask",
       "rt_sigreturn",
       "exit",
-      "exit_group"
+      "exit_group",
+      "execve",
+      "access",
+      "arch_prctl",
+      "pread64",
+      "set_tid_address",
+      "set_robust_list",
+      "rseq",
+      "prlimit64",
+      "getrandom",
+      "futex"
     ],
 
     "blocked": [
@@ -48,7 +58,6 @@
       "socket",
       "bind",
       "connect",
-      "execve",
       "fork",
       "clone",
       "ptrace",

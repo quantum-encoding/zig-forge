@@ -7,17 +7,30 @@
 //! and detects new, modified, and deleted files on each scan.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
-// Use libc's stat structure and the libc-provided `fstatat`. `std.c.Stat` carries
-// the correct per-OS/arch layout, and `std.c.fstatat` resolves to the `$INODE64`
-// symbol on x86_64 macOS (the hand-rolled `extern "c" fn lstat` bound plain `_lstat`,
-// which is the legacy 32-bit-inode layout on Intel Macs → misaligned mtime reads).
-const Stat = std.c.Stat;
+/// What a scan compares.
+const Stat = struct {
+    mode: u32,
+    mtime_sec: isize,
+    mtime_nsec: isize,
+};
 
-/// lstat semantics (do not follow the final symlink) via libc `fstatat` with
-/// AT_SYMLINK_NOFOLLOW, keeping the same signature/return convention (0 on success).
-fn lstat(path: [*:0]const u8, buf: *Stat) c_int {
-    return std.c.fstatat(std.c.AT.FDCWD, path, buf, std.c.AT.SYMLINK_NOFOLLOW);
+/// lstat semantics: the final symlink is not followed. Null when the path cannot be read.
+/// Linux goes through statx because `std.c` has no struct stat there; elsewhere
+/// `std.c.fstatat` picks the 64-bit-inode symbol on Intel Macs.
+fn lstat(path: [*:0]const u8) ?Stat {
+    if (builtin.os.tag == .linux) {
+        const linux = std.os.linux;
+        var st: linux.Statx = undefined;
+        const rc = linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .MODE = true, .MTIME = true }, &st);
+        if (linux.errno(rc) != .SUCCESS) return null;
+        return .{ .mode = st.mode, .mtime_sec = @intCast(st.mtime.sec), .mtime_nsec = @intCast(st.mtime.nsec) };
+    }
+    var st: std.c.Stat = undefined;
+    if (std.c.fstatat(std.c.AT.FDCWD, path, &st, std.c.AT.SYMLINK_NOFOLLOW) != 0) return null;
+    const mtime = st.mtime();
+    return .{ .mode = st.mode, .mtime_sec = @intCast(mtime.sec), .mtime_nsec = @intCast(mtime.nsec) };
 }
 
 /// Millisecond clock used for debounce accounting.
@@ -144,9 +157,9 @@ pub const Watcher = struct {
         defer self.allocator.free(root_z);
         @memcpy(root_z, root);
 
-        var root_stat: Stat = undefined;
-        if (lstat(root_z.ptr, &root_stat) == 0 and isRegular(root_stat.mode)) {
-            try self.checkFile(root, &root_stat, now_ms, &changed, &seen);
+        const root_stat = lstat(root_z.ptr);
+        if (root_stat != null and isRegular(root_stat.?.mode)) {
+            try self.checkFile(root, &root_stat.?, now_ms, &changed, &seen);
             // Check for deleted files
             try self.checkDeleted(&seen, &changed);
             self.initial_scan_done = true;
@@ -197,9 +210,8 @@ pub const Watcher = struct {
             if (!matches) return;
         }
 
-        const mtime = stat_buf.mtime();
-        const mtime_sec: isize = @intCast(mtime.sec);
-        const mtime_nsec: isize = @intCast(mtime.nsec);
+        const mtime_sec = stat_buf.mtime_sec;
+        const mtime_nsec = stat_buf.mtime_nsec;
 
         if (self.files.getEntry(path)) |kv| {
             // Mark as seen using the map-owned key, NOT the caller's transient
@@ -331,11 +343,10 @@ pub const Watcher = struct {
                 defer self.allocator.free(path_z);
                 @memcpy(path_z, full_path);
 
-                var stat_buf: Stat = undefined;
-                if (lstat(path_z.ptr, &stat_buf) != 0) {
+                const stat_buf = lstat(path_z.ptr) orelse {
                     self.allocator.free(full_path);
                     continue;
-                }
+                };
 
                 if (isDir(stat_buf.mode)) {
                     // Push to stack for later traversal
@@ -358,13 +369,13 @@ pub const Watcher = struct {
     }
 };
 
-const S_IFMT: std.c.mode_t = 0o170000;
+const S_IFMT: u32 = 0o170000;
 
-fn isRegular(mode: std.c.mode_t) bool {
+fn isRegular(mode: u32) bool {
     return (mode & S_IFMT) == 0o100000;
 }
 
-fn isDir(mode: std.c.mode_t) bool {
+fn isDir(mode: u32) bool {
     return (mode & S_IFMT) == 0o040000;
 }
 
@@ -499,8 +510,7 @@ const TestDir = struct {
         const z = try self.dupeZ(p);
         defer self.allocator.free(z);
 
-        var st: Stat = undefined;
-        if (lstat(z.ptr, &st) != 0) return; // already gone
+        const st = lstat(z.ptr) orelse return; // already gone
         if (!isDir(st.mode)) {
             _ = std.c.unlink(z.ptr);
             return;

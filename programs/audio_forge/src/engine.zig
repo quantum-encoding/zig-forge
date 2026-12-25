@@ -82,8 +82,9 @@ pub const AudioEngine = struct {
 
     const Self = @This();
 
-    /// Initialize the audio engine
-    pub fn init(allocator: Allocator, config: Config) !Self {
+    /// Initialize the audio engine in place: the DSP graph and the audio thread keep
+    /// pointers into it, so it must not move before `deinit`.
+    pub fn init(self: *Self, allocator: Allocator, config: Config) !void {
         // Create ring buffer
         var rb = try AudioRingBuffer.init(
             allocator,
@@ -108,7 +109,7 @@ pub const AudioEngine = struct {
         const dsp_graph = DspGraph.init(sample_rate_f, @intCast(config.channels));
         const eq = ParametricEq.init(sample_rate_f);
 
-        var self = Self{
+        self.* = .{
             .allocator = allocator,
             .config = config,
             .ring_buffer = rb,
@@ -132,9 +133,7 @@ pub const AudioEngine = struct {
         self.dsp_graph.addProcessor(&self.eq_node);
 
         // Set audio callback
-        self.backend.setCallback(audioCallback, &self);
-
-        return self;
+        self.backend.setCallback(audioCallback, self);
     }
 
     /// Load an audio file
@@ -252,7 +251,7 @@ pub const AudioEngine = struct {
         }
 
         const frame = @as(u64, @intFromFloat(seconds * @as(f64, @floatFromInt(self.file_sample_rate))));
-        try self.decoder.?.seek(frame);
+        self.decoder.?.seek(frame);
 
         // Clear ring buffer
         self.ring_buffer.reset();
@@ -311,11 +310,15 @@ pub const AudioEngine = struct {
 
     /// Decoder thread - reads from file and writes to ring buffer
     fn decoderThread(self: *Self) void {
-        var dec = &(self.decoder orelse return);
+        const dec = if (self.decoder) |*d| d else return;
 
         // Decode buffer (larger than ring buffer period for efficiency)
         var decode_buf: [4096]f32 = undefined;
         const channels: usize = self.config.channels;
+        const file_channels: usize = self.file_channels;
+        var mapped_buf: [4096]f32 = undefined;
+        // Both buffers hold this many frames, whichever side has more channels.
+        const max_frames = decode_buf.len / @max(channels, file_channels);
 
         while (!self.stop_decoder.load(.acquire)) {
             // Check if decoder has reached EOF
@@ -330,7 +333,7 @@ pub const AudioEngine = struct {
 
             // Check ring buffer space
             const available = self.ring_buffer.availableWrite();
-            if (available < decode_buf.len / channels) {
+            if (available < max_frames) {
                 // Buffer full, wait a bit
                 var ts: linux.timespec = .{ .sec = 0, .nsec = 1_000_000 }; // 1ms
                 _ = linux.nanosleep(&ts, null);
@@ -338,7 +341,7 @@ pub const AudioEngine = struct {
             }
 
             // Decode frames
-            const frames_decoded = dec.decode(&decode_buf) catch |err| {
+            const frames_decoded = dec.decode(decode_buf[0 .. max_frames * file_channels]) catch |err| {
                 std.log.err("Decode error: {}", .{err});
                 break;
             };
@@ -348,8 +351,8 @@ pub const AudioEngine = struct {
             }
 
             // Write to ring buffer
-            const samples_decoded = frames_decoded * channels;
-            const frames_written = self.ring_buffer.write(decode_buf[0..samples_decoded]);
+            const mapped = mapChannels(decode_buf[0 .. frames_decoded * file_channels], file_channels, &mapped_buf, channels);
+            const frames_written = self.ring_buffer.write(mapped);
 
             if (frames_written < frames_decoded) {
                 std.log.warn("Ring buffer overflow: wrote {d}/{d} frames", .{
@@ -411,9 +414,30 @@ pub const AudioEngine = struct {
     }
 };
 
+/// Interleaved `in` with `from` channels as interleaved samples with `to` channels: mono goes
+/// to every channel, otherwise channels are matched by position and missing ones are silent.
+fn mapChannels(in: []const f32, from: usize, out: []f32, to: usize) []const f32 {
+    const frames = in.len / from;
+    for (0..frames) |frame| {
+        for (0..to) |channel| {
+            const source = if (from == 1) 0 else channel;
+            out[frame * to + channel] = if (source < from) in[frame * from + source] else 0;
+        }
+    }
+    return out[0 .. frames * to];
+}
+
 // =============================================================================
 // Tests
 // =============================================================================
+
+test "channels are mapped from the file to the output" {
+    var out: [8]f32 = undefined;
+    try std.testing.expectEqualSlices(f32, &.{ 1, 1, 2, 2 }, mapChannels(&.{ 1, 2 }, 1, &out, 2));
+    try std.testing.expectEqualSlices(f32, &.{ 1, 2, 3, 4 }, mapChannels(&.{ 1, 2, 3, 4 }, 2, &out, 2));
+    try std.testing.expectEqualSlices(f32, &.{ 1, 2, 4, 5 }, mapChannels(&.{ 1, 2, 3, 4, 5, 6 }, 3, &out, 2));
+    try std.testing.expectEqualSlices(f32, &.{ 1, 2, 0 }, mapChannels(&.{ 1, 2 }, 2, &out, 3));
+}
 
 test "engine config defaults" {
     const config = Config{};

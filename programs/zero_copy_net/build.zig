@@ -56,6 +56,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("examples/tcp_echo.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
     });
     tcp_echo_module.addImport("net", net_module);
 

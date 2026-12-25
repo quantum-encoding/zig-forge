@@ -40,9 +40,25 @@ fn listenSocket(fd: posix.fd_t, backlog: u31) !void {
 
 const Connection = struct {
     fd: posix.socket_t,
-    recv_buf: ?*BufferPool.Buffer = null,
+    recv_buf: *BufferPool.Buffer,
     send_buf: ?*BufferPool.Buffer = null,
-    state: enum { active, closing },
+    /// send_buf holds data[sent..queued], accepted by send() and not yet by the kernel.
+    sent: usize = 0,
+    queued: usize = 0,
+    recv_pending: bool = false,
+    send_pending: bool = false,
+    /// Shut down; closed once the kernel is done with both buffers.
+    closing: bool = false,
+};
+
+/// What a completion belongs to, carried in its user_data.
+const Tag = packed struct(u64) {
+    fd: i32,
+    op: enum(u32) { accept, recv, send },
+
+    fn of(cqe: linux.io_uring_cqe) Tag {
+        return @bitCast(cqe.user_data);
+    }
 };
 
 pub const TcpServer = struct {
@@ -53,6 +69,9 @@ pub const TcpServer = struct {
     pool: *BufferPool,
     listener_fd: posix.socket_t = -1,
     connections: std.AutoHashMap(posix.socket_t, Connection),
+    /// Operations submitted whose completion has not been read.
+    pending: usize = 0,
+    stopping: bool = false,
 
     // Callbacks (user-provided)
     on_accept: ?*const fn (fd: posix.socket_t) void = null,
@@ -97,146 +116,155 @@ pub const TcpServer = struct {
         };
     }
 
+    /// Shuts every socket down and waits for the kernel to give the pool's buffers back.
     pub fn deinit(self: *Self) void {
-        if (self.listener_fd != -1) {
-            closeSocket(self.listener_fd);
-        }
+        self.on_accept = null;
+        self.on_data = null;
+        self.on_close = null;
+        self.stopping = true;
+        _ = linux.shutdown(@intCast(self.listener_fd), linux.SHUT.RDWR);
+        var it = self.connections.valueIterator();
+        while (it.next()) |conn| shutdownConnection(conn);
+        while (self.pending > 0) self.runOnce() catch |err| switch (err) {
+            error.SignalInterrupt => continue,
+            else => break,
+        };
 
-        // Close all connections
-        var it = self.connections.iterator();
-        while (it.next()) |entry| {
-            closeSocket(entry.key_ptr.*);
-            if (entry.value_ptr.recv_buf) |buf| {
-                self.pool.release(buf);
-            }
-            if (entry.value_ptr.send_buf) |buf| {
-                self.pool.release(buf);
-            }
+        closeSocket(self.listener_fd);
+        it = self.connections.valueIterator();
+        while (it.next()) |conn| {
+            closeSocket(conn.fd);
+            self.pool.release(conn.recv_buf);
+            if (conn.send_buf) |buf| self.pool.release(buf);
         }
         self.connections.deinit();
     }
 
     /// Start accepting connections
     pub fn start(self: *Self) !void {
-        // Submit accept operation
+        try self.submitAccept();
+    }
+
+    fn submitAccept(self: *Self) !void {
         const sqe = try self.ring.get_sqe();
-        sqe.prep_accept(self.listener_fd, null, null, 0);
-        sqe.user_data = 0; // Special user_data for accept
+        sqe.prep_accept(self.listener_fd, null, null, linux.SOCK.CLOEXEC);
+        try self.submit(sqe, .{ .fd = self.listener_fd, .op = .accept });
+    }
+
+    fn submitRecv(self: *Self, conn: *Connection) !void {
+        const sqe = try self.ring.get_sqe();
+        sqe.prep_recv(conn.fd, conn.recv_buf.data, 0);
+        conn.recv_pending = true;
+        try self.submit(sqe, .{ .fd = conn.fd, .op = .recv });
+    }
+
+    fn submitSend(self: *Self, conn: *Connection) !void {
+        const sqe = try self.ring.get_sqe();
+        sqe.prep_send(conn.fd, conn.send_buf.?.data[conn.sent..conn.queued], linux.MSG.NOSIGNAL);
+        conn.send_pending = true;
+        try self.submit(sqe, .{ .fd = conn.fd, .op = .send });
+    }
+
+    fn submit(self: *Self, sqe: *linux.io_uring_sqe, tag: Tag) !void {
+        sqe.user_data = @bitCast(tag);
+        self.pending += 1;
         _ = try self.ring.submit();
     }
 
     /// Run event loop once (process one completion)
     pub fn runOnce(self: *Self) !void {
         _ = try self.ring.submit_and_wait(1);
-        var cqe = try self.ring.copy_cqe();
-        defer self.ring.cqe_seen(&cqe);
+        const cqe = try self.ring.copy_cqe(); // also marks it as seen
+        self.pending -= 1;
 
-        if (cqe.res < 0) {
-            std.debug.print("Operation failed: {d}\n", .{cqe.res});
-            return;
-        }
+        const tag = Tag.of(cqe);
+        if (tag.op == .accept) return self.accepted(cqe.res);
 
-        // Check if this is an accept completion
-        if (cqe.user_data == 0) {
-            const client_fd: posix.socket_t = @intCast(cqe.res);
-            try self.handleAccept(client_fd);
-
-            // Re-arm accept
-            const sqe = try self.ring.get_sqe();
-            sqe.prep_accept(self.listener_fd, null, null, 0);
-            sqe.user_data = 0;
-            _ = try self.ring.submit();
-            return;
-        }
-
-        // Otherwise it's a recv completion
-        const fd: posix.socket_t = @intCast(cqe.user_data);
-        const conn = self.connections.getPtr(fd) orelse return;
-
-        if (cqe.res == 0) {
-            // Connection closed
-            try self.closeConnection(fd);
-            return;
-        }
-
-        // Data received
-        const bytes_read: usize = @intCast(cqe.res);
-        if (conn.recv_buf) |buf| {
-            const data = buf.data[0..bytes_read];
-
-            // Call user callback
-            if (self.on_data) |callback| {
-                callback(fd, data);
-            }
-
-            // Re-arm recv
-            const sqe = try self.ring.get_sqe();
-            sqe.prep_recv(fd, buf.data, 0);
-            sqe.user_data = @intCast(fd);
-            _ = try self.ring.submit();
+        const conn = self.connections.getPtr(tag.fd) orelse return;
+        switch (tag.op) {
+            .accept => unreachable,
+            .recv => {
+                conn.recv_pending = false;
+                if (cqe.res <= 0 or conn.closing) return self.closeConnection(conn);
+                if (self.on_data) |callback| callback(conn.fd, conn.recv_buf.data[0..@intCast(cqe.res)]);
+                try self.submitRecv(conn);
+            },
+            .send => {
+                conn.send_pending = false;
+                if (cqe.res <= 0 or conn.closing) return self.closeConnection(conn);
+                conn.sent += @intCast(cqe.res);
+                if (conn.sent < conn.queued) return self.submitSend(conn);
+                conn.sent = 0;
+                conn.queued = 0;
+            },
         }
     }
 
-    fn handleAccept(self: *Self, client_fd: posix.socket_t) !void {
-        // Allocate recv buffer
-        const buf = self.pool.acquire() orelse return error.NoBuffer;
-
-        try self.connections.put(client_fd, .{
-            .fd = client_fd,
-            .recv_buf = buf,
-            .state = .active,
-        });
-
-        // Submit recv operation
-        const sqe = try self.ring.get_sqe();
-        sqe.prep_recv(client_fd, buf.data, 0);
-        sqe.user_data = @intCast(client_fd);
-        _ = try self.ring.submit();
-
-        // Call user callback
-        if (self.on_accept) |callback| {
-            callback(client_fd);
+    fn accepted(self: *Self, res: i32) !void {
+        if (self.stopping) {
+            if (res >= 0) closeSocket(res);
+            return;
         }
+        if (res < 0) {
+            std.debug.print("Accept failed: {d}\n", .{res});
+        } else self.addConnection(res) catch |err| {
+            std.debug.print("Connection refused: {}\n", .{err});
+        };
+        try self.submitAccept();
     }
 
-    fn closeConnection(self: *Self, fd: posix.socket_t) !void {
-        if (self.connections.fetchRemove(fd)) |kv| {
-            const conn = kv.value;
-            closeSocket(fd);
-
-            if (conn.recv_buf) |buf| {
-                self.pool.release(buf);
-            }
-            if (conn.send_buf) |buf| {
-                self.pool.release(buf);
-            }
-
-            if (self.on_close) |callback| {
-                callback(fd);
-            }
+    fn addConnection(self: *Self, fd: posix.socket_t) !void {
+        {
+            errdefer closeSocket(fd);
+            const buf = self.pool.acquire() orelse return error.NoBuffer;
+            errdefer self.pool.release(buf);
+            try self.connections.put(fd, .{ .fd = fd, .recv_buf = buf });
         }
+        const conn = self.connections.getPtr(fd).?;
+        self.submitRecv(conn) catch |err| {
+            if (!conn.recv_pending) self.closeConnection(conn);
+            return err;
+        };
+        if (self.on_accept) |callback| callback(fd);
     }
 
-    /// Send data to a connection
+    fn shutdownConnection(conn: *Connection) void {
+        if (conn.closing) return;
+        conn.closing = true;
+        _ = linux.shutdown(@intCast(conn.fd), linux.SHUT.RDWR);
+    }
+
+    /// Ends the connection now, or when its last operation in the kernel completes.
+    fn closeConnection(self: *Self, conn: *Connection) void {
+        shutdownConnection(conn);
+        if (conn.recv_pending or conn.send_pending) return;
+
+        const closed = conn.*;
+        _ = self.connections.remove(closed.fd);
+        closeSocket(closed.fd);
+        self.pool.release(closed.recv_buf);
+        if (closed.send_buf) |buf| self.pool.release(buf);
+        if (self.on_close) |callback| callback(closed.fd);
+    }
+
+    /// Queue data for a connection. It is copied, and sent in order with what was queued
+    /// before. `error.MessageTooLarge`: it can never fit in a buffer. `error.NoBuffer`: it
+    /// does not fit now; try again when earlier data has been sent.
     pub fn send(self: *Self, fd: posix.socket_t, data: []const u8) !void {
         const conn = self.connections.getPtr(fd) orelse return error.ConnectionNotFound;
+        if (conn.closing) return error.ConnectionNotFound;
+        if (data.len == 0) return;
 
-        // Get or allocate send buffer
         if (conn.send_buf == null) {
             conn.send_buf = self.pool.acquire() orelse return error.NoBuffer;
         }
-
-        const buf = conn.send_buf.?;
-        // Bound the copy against the pooled buffer size. `data` originates from
-        // the C/Rust FFI (`zcn_server_send` forwards an arbitrary `len`); without
-        // this check a `data.len > buffer_size` call is an out-of-bounds heap
-        // write (S3) — panic in safe builds, silent corruption in ReleaseFast.
-        if (data.len > buf.data.len) return error.MessageTooLarge;
-        @memcpy(buf.data[0..data.len], data);
-
-        const sqe = try self.ring.get_sqe();
-        sqe.prep_send(fd, buf.data[0..data.len], 0);
-        _ = try self.ring.submit();
+        const buf = conn.send_buf.?.data;
+        // `data` may come from the C API with any length.
+        if (data.len > buf.len) return error.MessageTooLarge;
+        if (data.len > buf.len - conn.queued) return error.NoBuffer;
+        @memcpy(buf[conn.queued..][0..data.len], data);
+        conn.queued += data.len;
+        if (!conn.send_pending) try self.submitSend(conn);
     }
 };
 
@@ -244,17 +272,110 @@ pub const TcpServer = struct {
 // Tests
 // ====================================================================
 
-test "tcp server bind/listen" {
-    if (@import("builtin").is_test) return error.SkipZigTest;
+const EchoTest = struct {
+    var server: ?*TcpServer = null;
+    var open: usize = 0;
+    var closed: usize = 0;
 
-    var ring = try IoUring.init(256, 0);
+    fn onAccept(_: posix.socket_t) void {
+        open += 1;
+    }
+    fn onData(fd: posix.socket_t, data: []u8) void {
+        // In two parts, so that the second is queued while the first is in flight.
+        server.?.send(fd, data[0 .. data.len / 2]) catch |err| std.debug.panic("{}", .{err});
+        server.?.send(fd, data[data.len / 2 ..]) catch |err| std.debug.panic("{}", .{err});
+    }
+    fn onClose(_: posix.socket_t) void {
+        closed += 1;
+    }
+
+    const rounds = 200;
+
+    fn client(port: u16, seed: u8, failed: *std.atomic.Value(bool)) void {
+        exchange(port, seed) catch failed.store(true, .release);
+    }
+    fn exchange(port: u16, seed: u8) !void {
+        const fd = try connect(port);
+        defer closeSocket(fd);
+        var out: [512]u8 = undefined;
+        for (0..rounds) |round| {
+            for (&out, 0..) |*byte, i| byte.* = @truncate(i *% 7 +% round +% seed);
+            const len = 1 + (round * 37) % out.len;
+            if (linux.sendto(fd, &out, len, linux.MSG.NOSIGNAL, null, 0) != len) return error.ShortWrite;
+            var in: [512]u8 = undefined;
+            var have: usize = 0;
+            while (have < len) {
+                const n = linux.read(fd, in[have..].ptr, len - have);
+                if (linux.errno(n) != .SUCCESS or n == 0) return error.ConnectionLost;
+                have += n;
+            }
+            try testing.expectEqualSlices(u8, out[0..len], in[0..len]);
+        }
+    }
+    fn connect(port: u16) !posix.socket_t {
+        const fd = try createSocket(linux.SOCK.STREAM | linux.SOCK.CLOEXEC);
+        errdefer closeSocket(fd);
+        const timeout: linux.timeval = .{ .sec = 10, .usec = 0 };
+        _ = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.RCVTIMEO, std.mem.asBytes(&timeout), @sizeOf(linux.timeval));
+        const addr = linux.sockaddr.in{ .port = std.mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+        if (linux.errno(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.in))) != .SUCCESS) return error.ConnectFailed;
+        return fd;
+    }
+    fn portOf(fd: posix.socket_t) !u16 {
+        var addr: linux.sockaddr.in = undefined;
+        var len: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+        if (linux.errno(linux.getsockname(fd, @ptrCast(&addr), &len)) != .SUCCESS) return error.NoAddress;
+        return std.mem.bigToNative(u16, addr.port);
+    }
+};
+
+test "clients get back what they sent, in order, over many rounds" {
+    var ring = IoUring.init(64, 0) catch return error.SkipZigTest;
     defer ring.deinit();
-
-    var pool = try BufferPool.init(testing.allocator, 4096, 1024);
+    var pool = try BufferPool.init(testing.allocator, 1024, 16);
     defer pool.deinit();
-
     var server = try TcpServer.init(testing.allocator, &ring, &pool, "127.0.0.1", 0);
     defer server.deinit();
+    EchoTest.server = &server;
+    EchoTest.open = 0;
+    EchoTest.closed = 0;
+    server.on_accept = &EchoTest.onAccept;
+    server.on_data = &EchoTest.onData;
+    server.on_close = &EchoTest.onClose;
+    try server.start();
 
-    try testing.expect(server.listener_fd != -1);
+    const port = try EchoTest.portOf(server.listener_fd);
+    var failed: std.atomic.Value(bool) = .init(false);
+    var threads: [4]std.Thread = undefined;
+    for (&threads, 0..) |*thread, i| thread.* = try std.Thread.spawn(.{}, EchoTest.client, .{ port, @as(u8, @intCast(i)), &failed });
+    while (EchoTest.closed < threads.len) try server.runOnce();
+    for (threads) |thread| thread.join();
+
+    try testing.expect(!failed.load(.acquire));
+    try testing.expectEqual(threads.len, EchoTest.open);
+    try testing.expectEqual(0, server.connections.count());
+    try testing.expectEqual(0, pool.getStats().in_use);
+}
+
+test "a server with open connections gives every buffer back" {
+    var ring = IoUring.init(64, 0) catch return error.SkipZigTest;
+    defer ring.deinit();
+    var pool = try BufferPool.init(testing.allocator, 1024, 2);
+    defer pool.deinit();
+    {
+        var server = try TcpServer.init(testing.allocator, &ring, &pool, "127.0.0.1", 0);
+        defer server.deinit();
+        try server.start();
+        const port = try EchoTest.portOf(server.listener_fd);
+        var fds: [3]posix.socket_t = undefined;
+        for (&fds) |*fd| fd.* = try EchoTest.connect(port);
+        defer for (fds) |fd| closeSocket(fd);
+        // Two buffers, three clients: the third is refused and the server goes on accepting.
+        for (fds) |_| try server.runOnce();
+        try testing.expectEqual(2, server.connections.count());
+        var it = server.connections.keyIterator();
+        const large: [1025]u8 = @splat(0);
+        try testing.expectError(error.NoBuffer, server.send(it.next().?.*, &large));
+    }
+    try testing.expectEqual(0, pool.getStats().in_use);
 }

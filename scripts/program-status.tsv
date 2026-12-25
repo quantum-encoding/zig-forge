@@ -1,0 +1,349 @@
+async_scheduler	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+async_scheduler	x86_64-linux	run	pass	the benchmark finishes	d4ced104
+async_scheduler	x86_64-linux	test	pass	18/18 tests passed	d4ced104
+audio_forge	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+audio_forge	x86_64-linux	run	pass	reads a WAV written by Python	d4ced104
+audio_forge	x86_64-linux	test	pass	79/79 tests passed	d4ced104
+cerberus	x86_64-linux	build	none	no build.zig	d4ced104
+chaos_engineering	x86_64-linux	build	none	no build.zig	d4ced104
+chronos-installer	x86_64-linux	build	none	no build.zig	d4ced104
+chronos_engine	aarch64-macos	build	pass	7/7 steps succeeded	98479f62
+chronos_engine	aarch64-macos	run	pass	the clock counts up, and the graph of mock data is well-formed XML	98479f62
+chronos_engine	aarch64-macos	test	pass		98479f62
+chronos_engine	x86_64-linux	build	pass	15/15 steps succeeded	98479f62
+chronos_engine	x86_64-linux	run	pass	the clock counts up, and the graph of mock data is well-formed XML	98479f62
+chronos_engine	x86_64-linux	test	pass		98479f62
+claude-shepherd	x86_64-linux	build	pass	11/11 steps succeeded	d4ced104
+claude-shepherd	x86_64-linux	run	pass	both programs answer, and the CLI says when no daemon runs	d4ced104
+claude-shepherd	x86_64-linux	test	pass	12/12 tests passed	d4ced104
+cognitive_telemetry_kit	aarch64-macos	build	pass	9/9 steps succeeded	c1d74e1e
+cognitive_telemetry_kit	aarch64-macos	test	pass		c1d74e1e
+cognitive_telemetry_kit	x86_64-linux	build	pass	9/9 steps succeeded	98479f62
+cognitive_telemetry_kit	x86_64-linux	test	pass	22/22 tests passed	98479f62
+cross-bin	x86_64-linux	build	none	no build.zig	d4ced104
+distributed_kv	x86_64-linux	build	pass	7/7 steps succeeded	98479f62
+distributed_kv	x86_64-linux	run	pass	one node starts and elects itself leader; its client says when nothing listens	98479f62
+distributed_kv	x86_64-linux	test	pass	22/22 tests passed	98479f62
+duck_agent_scribe	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+duck_agent_scribe	x86_64-linux	run	pass	one agent from init to complete, its manifest parsed by Python	d4ced104
+duck_agent_scribe	x86_64-linux	test	pass	11/11 tests passed	d4ced104
+duck_cache_scribe	aarch64-macos	build	pass	3/3 steps succeeded	cc6c609d
+duck_cache_scribe	aarch64-macos	test	pass	2/2 tests passed	cc6c609d
+duck_cache_scribe	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+duck_cache_scribe	x86_64-linux	test	pass	2/2 tests passed	d4ced104
+electrum_ffi	x86_64-linux	build	pass	4/4 steps succeeded	d4ced104
+electrum_ffi	x86_64-linux	test	pass	63/63 tests passed	d4ced104
+financial_engine	x86_64-linux	build	pass	26/26 steps succeeded	98479f62
+financial_engine	x86_64-linux	run	pass	the trading simulation runs to its end	98479f62
+financial_engine	x86_64-linux	test	pass	21/21 tests passed	98479f62
+gcp_auth	x86_64-linux	build	pass	1/1 steps succeeded	d4ced104
+gcp_auth	x86_64-linux	test	pass	49/49 tests passed	d4ced104
+graphics_lab	aarch64-macos	build	pass	9/9 steps succeeded	c1d74e1e
+graphics_lab	aarch64-macos	test	pass	16/16 tests passed	c1d74e1e
+graphics_lab	x86_64-linux	build	pass	9/9 steps succeeded	d4ced104
+graphics_lab	x86_64-linux	test	pass	16/16 tests passed	d4ced104
+guardian_shield	x86_64-linux	build	pass	18/18 steps succeeded	d4ced104
+guardian_shield	x86_64-linux	test	pass	35/35 tests passed	d4ced104
+http_sentinel	x86_64-linux	build	pass	15/15 steps succeeded	d4ced104
+http_sentinel	x86_64-linux	test	pass	11 passed, 0 failed out of 11	d4ced104
+http_sentinel_ffi	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+http_sentinel_ffi	x86_64-linux	test	pass	18/20 tests passed (2 skipped)	d4ced104
+hydra	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+hydra	x86_64-linux	run	pass	finds no GPU driver and says so	d4ced104
+hydra	x86_64-linux	test	pass	6/7 tests passed (1 skipped)	d4ced104
+jesternet-server	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+jesternet-server	x86_64-linux	run	pass	answers /healthz, and refuses notifications without a login	d4ced104
+jesternet-server	x86_64-linux	test	pass	49/49 tests passed	d4ced104
+lockfree_queue	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+lockfree_queue	x86_64-linux	test	pass	39/39 tests passed	d4ced104
+market_data_parser	x86_64-linux	build	pass	9/9 steps succeeded	d4ced104
+market_data_parser	x86_64-linux	run	pass	the order book and the Binance message examples	d4ced104
+market_data_parser	x86_64-linux	test	pass	16/16 tests passed	d4ced104
+memory_pool	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+memory_pool	x86_64-linux	test	pass	122/122 tests passed	d4ced104
+mempool_sniffer	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+mempool_sniffer	x86_64-linux	test	pass	151/151 tests passed	d4ced104
+qai_chat	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+qai_chat	x86_64-linux	test	pass	22/22 tests passed	d4ced104
+quantum_curl	x86_64-linux	build	pass	9/9 steps succeeded	d4ced104
+quantum_curl	x86_64-linux	run	pass	three requests from a JSON Lines file reach a Python server	d4ced104
+quantum_curl	x86_64-linux	test	pass	18/18 tests passed	d4ced104
+quantum_seed_vault	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+quantum_seed_vault	x86_64-linux	run	pass	help answers	d4ced104
+quantum_seed_vault	x86_64-linux	test	pass	10/10 tests passed	d4ced104
+register_forge	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+register_forge	x86_64-linux	run	pass	the demo output is Zig that parses	d4ced104
+register_forge	x86_64-linux	test	pass	28/28 tests passed	d4ced104
+simd_crypto_ffi	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+simd_crypto_ffi	x86_64-linux	test	fail	error: 'conformance.test.paths: the scalar build has no SIMD/crypto-extension path, the native build has them' failed:	d4ced104
+stratum_engine_claude	x86_64-linux	build	pass	23/23 steps succeeded	98479f62
+stratum_engine_claude	x86_64-linux	run	pass	its SHA-256d benchmark runs, and without arguments it says how to use it	98479f62
+stratum_engine_claude	x86_64-linux	test	pass	47/47 tests passed	98479f62
+stratum_engine_grok	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+stratum_engine_grok	x86_64-linux	test	pass	4/4 tests passed	d4ced104
+timeseries_db	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+timeseries_db	x86_64-linux	run	pass	candles written from CSV come back in a range query	d4ced104
+timeseries_db	x86_64-linux	test	pass	20/20 tests passed	d4ced104
+variable_tester	x86_64-linux	build	pass	19/19 steps succeeded	d4ced104
+variable_tester	x86_64-linux	run	pass	a thousand tasks go through the worker pool	d4ced104
+variable_tester	x86_64-linux	test	pass	2/2 tests passed	d4ced104
+warp_gate	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+warp_gate	x86_64-linux	run	pass	help and status answer	d4ced104
+warp_gate	x86_64-linux	test	pass	26/26 tests passed	d4ced104
+wasm_runtime	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+wasm_runtime	x86_64-linux	run	pass	runs a module assembled by hand: _start returns; info and validate accept it, a cut file is refused	d4ced104
+wasm_runtime	x86_64-linux	test	pass	46/46 tests passed	d4ced104
+zats	x86_64-linux	build	pass	7/7 steps succeeded	98479f62
+zats	x86_64-linux	run	pass	a message goes from zats-pub through zats-server to zats-sub	98479f62
+zats	x86_64-linux	test	pass	189/189 tests passed	98479f62
+zbrowse	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zbrowse	x86_64-linux	test	pass	111/111 tests passed	d4ced104
+zcomp	x86_64-linux	build	pass	6/6 steps succeeded	d4ced104
+zcomp	x86_64-linux	test	pass	127/127 tests passed	d4ced104
+zdedupe	aarch64-macos	build	pass	5/5 steps succeeded	98479f62
+zdedupe	aarch64-macos	run	pass	finds the pair of equal files and not the third	98479f62
+zdedupe	aarch64-macos	test	pass	2058/2181 tests passed (123 skipped)	98479f62
+zdedupe	x86_64-linux	build	pass	5/5 steps succeeded	98479f62
+zdedupe	x86_64-linux	run	pass	finds the pair of equal files and not the third	98479f62
+zdedupe	x86_64-linux	test	pass	2075/2301 tests passed (226 skipped)	98479f62
+zedit	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zedit	x86_64-linux	run	pass	opens a file, takes a letter, saves and quits	2a0feafc
+zedit	x86_64-linux	test	pass	64/64 tests passed	d4ced104
+zero_copy_net	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zero_copy_net	x86_64-linux	run	pass	tcp-echo returns 40 KB to each of three clients	d4ced104
+zero_copy_net	x86_64-linux	test	pass	23/26 tests passed (3 skipped)	d4ced104
+zerve	x86_64-linux	build	pass	3/3 steps succeeded	98479f62
+zerve	x86_64-linux	test	pass	36/36 tests passed	98479f62
+zfiles_ui	x86_64-linux	build	pass	1/1 steps succeeded	d4ced104
+zfiles_ui	x86_64-linux	test	pass	28/28 tests passed	d4ced104
+zfirewall	x86_64-linux	build	pass	6/6 steps succeeded	d4ced104
+zfirewall	x86_64-linux	test	pass	52/52 tests passed	d4ced104
+zfont	x86_64-linux	build	pass	6/6 steps succeeded	d4ced104
+zfont	x86_64-linux	test	pass	37/37 tests passed	d4ced104
+zfsck	x86_64-linux	build	pass	10/10 steps succeeded	d4ced104
+zfsck	x86_64-linux	run	pass	e2fsprogs finds nothing wrong with an image it made, and neither does zfsck	d4ced104
+zfsck	x86_64-linux	test	pass	31/31 tests passed	d4ced104
+zig-code-query-native	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig-code-query-native	x86_64-linux	run	pass	says which login it needs	d4ced104
+zig-code-query-native	x86_64-linux	test	pass	10/10 tests passed	d4ced104
+zig-ingest	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig-ingest	x86_64-linux	run	pass	a dry run over its own source finds its functions	d4ced104
+zig-ingest	x86_64-linux	test	pass	9/9 tests passed	d4ced104
+zig-qrcode	x86_64-linux	build	pass	21/21 steps succeeded	d4ced104
+zig-qrcode	x86_64-linux	run	pass	writes a PNG and an SVG code	d4ced104
+zig-qrcode	x86_64-linux	test	pass	50/50 tests passed	d4ced104
+zig-quantum-encryption	x86_64-linux	build	pass	33/33 steps succeeded	d4ced104
+zig-quantum-encryption	x86_64-linux	run	pass	the secrets tool stores, lists and returns a value, and refuses a wrong passphrase	d4ced104
+zig-quantum-encryption	x86_64-linux	test	pass	301/301 tests passed	d4ced104
+zig-trash	aarch64-macos	build	pass	3/3 steps succeeded	98479f62
+zig-trash	aarch64-macos	run	pass	a file goes to the trash and comes back	98479f62
+zig-trash	aarch64-macos	test	pass	10/10 tests passed	98479f62
+zig-trash	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig-trash	x86_64-linux	run	pass	a file goes to the trash and comes back	d4ced104
+zig-trash	x86_64-linux	test	pass	10/10 tests passed	d4ced104
+zig2asm	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig2asm	x86_64-linux	run	pass	compiles a function to assembly and to LLVM IR	d4ced104
+zig2asm	x86_64-linux	test	pass	38/38 tests passed	d4ced104
+zig_acme	x86_64-linux	build	pass	5/5 steps succeeded	98479f62
+zig_acme	x86_64-linux	test	pass	36/36 tests passed	98479f62
+zig_agent	x86_64-linux	build	pass	12/12 steps succeeded	d4ced104
+zig_agent	x86_64-linux	run	pass	its own conformance run against recorded providers	d4ced104
+zig_agent	x86_64-linux	test	pass	23/23 tests passed	d4ced104
+zig_ai	x86_64-linux	build	pass	7/7 steps succeeded	d4ced104
+zig_ai	x86_64-linux	test	pass	116/117 tests passed (1 skipped)	d4ced104
+zig_ai_server	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_ai_server	x86_64-linux	test	pass	244/244 tests passed	d4ced104
+zig_base58	x86_64-linux	build	pass	7/7 steps succeeded	d4ced104
+zig_base58	x86_64-linux	run	pass	the genesis block address and Bitcoin Core's vector	d4ced104
+zig_base58	x86_64-linux	test	pass	24/24 tests passed	d4ced104
+zig_bloom	x86_64-linux	build	pass	7/7 steps succeeded	d4ced104
+zig_bloom	x86_64-linux	run	pass	the demo runs	d4ced104
+zig_bloom	x86_64-linux	test	pass	50/50 tests passed	d4ced104
+zig_chaos_rocket	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_chaos_rocket	x86_64-linux	run	pass	the scripted scenarios, one named scenario and a short fuzz run	d4ced104
+zig_chaos_rocket	x86_64-linux	test	pass	35/35 tests passed	d4ced104
+zig_charts	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_charts	x86_64-linux	run	pass	the demo runs, and every SVG it leaves is well-formed XML	d4ced104
+zig_charts	x86_64-linux	test	pass	46/46 tests passed	d4ced104
+zig_cron	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_cron	x86_64-linux	run	pass	a one-second task runs more than once	d4ced104
+zig_cron	x86_64-linux	test	pass	10/10 tests passed	d4ced104
+zig_csv2json	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_csv2json	x86_64-linux	run	pass	quoted CSV fields come out as the JSON Python reads from the same file	d4ced104
+zig_csv2json	x86_64-linux	test	pass	116/116 tests passed	d4ced104
+zig_darwin_kit	aarch64-macos	build	pass	3/3 steps succeeded	cc6c609d
+zig_darwin_kit	aarch64-macos	test	pass	24/24 tests passed	cc6c609d
+zig_darwin_kit	x86_64-linux	build	none	macOS only	98479f62
+zig_darwin_kit	x86_64-linux	test	none	macOS only	98479f62
+zig_db	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_db	x86_64-linux	test	pass	57/57 tests passed	d4ced104
+zig_dns_server	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_dns_server	x86_64-linux	run	pass	serves a zone; Python's own query gets the A record, an unknown name gets NXDOMAIN	d4ced104
+zig_dns_server	x86_64-linux	test	pass	28/28 tests passed	d4ced104
+zig_docx	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_docx	x86_64-linux	run	pass	Markdown to DOCX and back; Python's zipfile and XML parser read it	d4ced104
+zig_docx	x86_64-linux	test	pass	143/143 tests passed	d4ced104
+zig_dpdk	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_dpdk	x86_64-linux	run	pass	the buffer pool and ring self-checks run	d4ced104
+zig_dpdk	x86_64-linux	test	pass	175/176 tests passed (1 skipped)	d4ced104
+zig_endpoint_sec	aarch64-macos	build	pass	7/7 steps succeeded	cc6c609d
+zig_endpoint_sec	aarch64-macos	test	pass	29/29 tests passed	cc6c609d
+zig_endpoint_sec	x86_64-linux	build	none	macOS only	98479f62
+zig_endpoint_sec	x86_64-linux	test	none	macOS only	98479f62
+zig_flight	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_flight	x86_64-linux	test	pass	95/95 tests passed	d4ced104
+zig_hal	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_hal	x86_64-linux	test	pass	31/31 tests passed	d4ced104
+zig_http2	x86_64-linux	build	pass	12/12 steps succeeded	2a0feafc
+zig_http2	x86_64-linux	test	pass	78/78 tests passed	2a0feafc
+zig_humanize	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_humanize	x86_64-linux	run	pass	the demo runs	d4ced104
+zig_humanize	x86_64-linux	test	pass	33/33 tests passed	d4ced104
+zig_image	x86_64-linux	build	pass	3/3 steps succeeded	2a0feafc
+zig_image	x86_64-linux	test	pass	19/19 tests passed	2a0feafc
+zig_inference	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_inference	x86_64-linux	run	pass	refuses a file that is not a model	d4ced104
+zig_inference	x86_64-linux	test	pass	58/58 tests passed	d4ced104
+zig_inflate	x86_64-linux	build	pass	1/1 steps succeeded	d4ced104
+zig_inflate	x86_64-linux	test	pass	17/17 tests passed	d4ced104
+zig_ipv6	x86_64-linux	build	pass	4/4 steps succeeded	d4ced104
+zig_ipv6	x86_64-linux	test	pass	96/96 tests passed	d4ced104
+zig_jail	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_jail	x86_64-linux	run	pass	runs a program under the minimal profile and refuses an unknown profile	d4ced104
+zig_jail	x86_64-linux	test	pass	44/44 tests passed	d4ced104
+zig_js	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_js	x86_64-linux	run	pass	a script runs to its end, and what one throws is reported	d4ced104
+zig_js	x86_64-linux	test	pass	19/19 tests passed	d4ced104
+zig_jwt	x86_64-linux	build	pass	7/7 steps succeeded	d4ced104
+zig_jwt	x86_64-linux	run	pass	the demo runs	d4ced104
+zig_jwt	x86_64-linux	test	pass	48/48 tests passed	d4ced104
+zig_legend	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_legend	x86_64-linux	run	pass	the demo runs	d4ced104
+zig_legend	x86_64-linux	test	pass	34/34 tests passed	d4ced104
+zig_lens	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_lens	x86_64-linux	run	pass	JSON that Python reads; --strict fails on a shell child and passes a clean file	d4ced104
+zig_lens	x86_64-linux	test	pass	78/78 tests passed	d4ced104
+zig_luks	x86_64-linux	build	pass	6/6 steps succeeded	98479f62
+zig_luks	x86_64-linux	run	pass	a volume opens with its passphrase and not with another, and gives back what was written	98479f62
+zig_luks	x86_64-linux	test	pass	63/63 tests passed	98479f62
+zig_metrics	x86_64-linux	build	pass	7/7 steps succeeded	d4ced104
+zig_metrics	x86_64-linux	run	pass	the demo runs	d4ced104
+zig_metrics	x86_64-linux	test	pass	19/19 tests passed	d4ced104
+zig_msgpack	x86_64-linux	build	pass	7/7 steps succeeded	98479f62
+zig_msgpack	x86_64-linux	run	pass	the demo runs	98479f62
+zig_msgpack	x86_64-linux	test	pass	121/121 tests passed	98479f62
+zig_noise	x86_64-linux	build	pass	4/4 steps succeeded	2a0feafc
+zig_noise	x86_64-linux	test	pass	20/20 tests passed	2a0feafc
+zig_pdf_engine	x86_64-linux	build	pass	11/11 steps succeeded	d4ced104
+zig_pdf_engine	x86_64-linux	run	pass	reads the text of a PDF put together by hand	d4ced104
+zig_pdf_engine	x86_64-linux	test	pass	90/90 tests passed	d4ced104
+zig_pdf_generator	x86_64-linux	build	pass	10/10 steps succeeded	d4ced104
+zig_pdf_generator	x86_64-linux	run	pass	an invoice and a presentation; pdftotext reads the invoice, and a sealed copy verifies until it is changed	d4ced104
+zig_pdf_generator	x86_64-linux	test	fail	error: 'stack_tests.test.every document draws on a small thread' terminated with signal ABRT with stderr:	d4ced104
+zig_port_scanner	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_port_scanner	x86_64-linux	run	pass	finds the one port that listens	d4ced104
+zig_port_scanner	x86_64-linux	test	pass	33/33 tests passed	d4ced104
+zig_quic	x86_64-linux	build	pass	8/8 steps succeeded	d4ced104
+zig_quic	x86_64-linux	test	pass	93/93 tests passed	d4ced104
+zig_ratelimit	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_ratelimit	x86_64-linux	run	pass	the demo runs	d4ced104
+zig_ratelimit	x86_64-linux	test	pass	66/66 tests passed	d4ced104
+zig_reverse_proxy	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_reverse_proxy	x86_64-linux	run	pass	pages from the backends named in the config file come through unchanged, again and again	d4ced104
+zig_reverse_proxy	x86_64-linux	test	pass	29/29 tests passed	d4ced104
+zig_secret_scanner	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_secret_scanner	x86_64-linux	run	pass	finds a planted key and passes a clean file	d4ced104
+zig_secret_scanner	x86_64-linux	test	pass	31/31 tests passed	d4ced104
+zig_shape	x86_64-linux	build	pass	4/4 steps succeeded	d4ced104
+zig_shape	x86_64-linux	test	pass	24/24 tests passed	d4ced104
+zig_silicon	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_silicon	x86_64-linux	run	pass	writes SVG that an XML parser reads	d4ced104
+zig_silicon	x86_64-linux	test	pass	22/22 tests passed	d4ced104
+zig_socket	x86_64-linux	build	pass	7/7 steps succeeded	d4ced104
+zig_socket	x86_64-linux	run	pass	the RFC 6455 handshake answer, and the TCP demo	d4ced104
+zig_socket	x86_64-linux	test	pass	51/51 tests passed	d4ced104
+zig_sql	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_sql	x86_64-linux	run	pass	arithmetic, a join and an error	d4ced104
+zig_sql	x86_64-linux	test	pass	36/36 tests passed	d4ced104
+zig_ssh	x86_64-linux	build	pass	3/3 steps succeeded	2a0feafc
+zig_ssh	x86_64-linux	test	pass	65/65 tests passed	2a0feafc
+zig_tls	x86_64-linux	build	pass	5/5 steps succeeded	98479f62
+zig_tls	x86_64-linux	test	pass	64/64 tests passed	98479f62
+zig_token_service	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_token_service	x86_64-linux	run	pass	the demo issues and checks tokens	d4ced104
+zig_token_service	x86_64-linux	test	pass	48/48 tests passed	d4ced104
+zig_toml	x86_64-linux	build	pass	7/7 steps succeeded	d4ced104
+zig_toml	x86_64-linux	run	pass	reads a TOML file	d4ced104
+zig_toml	x86_64-linux	test	pass	123/123 tests passed	d4ced104
+zig_tui	x86_64-linux	build	pass	7/7 steps succeeded	d4ced104
+zig_tui	x86_64-linux	run	pass	the widget demo draws and quits on q	2a0feafc
+zig_tui	x86_64-linux	test	pass	126/126 tests passed	d4ced104
+zig_usb	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_usb	x86_64-linux	test	pass	72/72 tests passed	d4ced104
+zig_uuid	x86_64-linux	build	pass	7/7 steps succeeded	d4ced104
+zig_uuid	x86_64-linux	run	pass	v5 and v3 UUIDs equal Python's, v7 sorts by time	d4ced104
+zig_uuid	x86_64-linux	test	pass	23/23 tests passed	d4ced104
+zig_video	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_video	x86_64-linux	test	pass	14/14 tests passed	d4ced104
+zig_voidnote_keys	x86_64-linux	build	pass	1/1 steps succeeded	d4ced104
+zig_voidnote_keys	x86_64-linux	test	pass	15/15 tests passed	d4ced104
+zig_watch	aarch64-macos	build	pass	3/3 steps succeeded	cc6c609d
+zig_watch	aarch64-macos	run	pass	a changed file runs the command, an unchanged tree does not	cc6c609d
+zig_watch	aarch64-macos	test	pass	26/26 tests passed	cc6c609d
+zig_watch	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_watch	x86_64-linux	run	pass	a changed file runs the command, an unchanged tree does not	d4ced104
+zig_watch	x86_64-linux	test	pass	26/26 tests passed	d4ced104
+zig_websocket	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zig_websocket	x86_64-linux	run	pass	the RFC 6455 handshake answer and the "Hello" frame	d4ced104
+zig_websocket	x86_64-linux	test	pass	40/40 tests passed	d4ced104
+zig_wireguard	x86_64-linux	build	pass	6/6 steps succeeded	2a0feafc
+zig_wireguard	x86_64-linux	run	pass	a key pair as OpenSSL computes it	2a0feafc
+zig_wireguard	x86_64-linux	test	pass	65/65 tests passed	2a0feafc
+zig_xlsx	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zig_xlsx	x86_64-linux	run	pass	a workbook written by Python comes out as JSON	d4ced104
+zig_xlsx	x86_64-linux	test	pass	42/42 tests passed	d4ced104
+zigit	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zigit	x86_64-linux	run	pass	git accepts a repository that zigit wrote	d4ced104
+zigit	x86_64-linux	test	pass	200/200 tests passed	d4ced104
+zigix-shell	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zigix-shell	x86_64-linux	run	pass	a pipeline, a loop and an exit code	d4ced104
+zigix-shell	x86_64-linux	test	pass	13/13 tests passed	d4ced104
+zigix_chat	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zigix_chat	x86_64-linux	run	pass	says what it needs when there is no key	d4ced104
+zigix_chat	x86_64-linux	test	pass	9/10 tests passed (1 skipped)	d4ced104
+zigix_desktop	x86_64-linux	build	pass	3/3 steps succeeded	2a0feafc
+zigix_desktop	x86_64-linux	run	pass	draws and quits on Ctrl+Alt+Q	2a0feafc
+zigix_desktop	x86_64-linux	test	none	no test step	2a0feafc
+zigix_monitor	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zigix_monitor	x86_64-linux	run	pass	draws and quits on q	2a0feafc
+zigix_monitor	x86_64-linux	test	pass	9/9 tests passed	d4ced104
+zigix_tsdb	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zigix_tsdb	x86_64-linux	run	pass	the dashboard and /api/stats answer	d4ced104
+zigix_tsdb	x86_64-linux	test	pass	6/6 tests passed	d4ced104
+zlogd	x86_64-linux	build	pass	5/5 steps succeeded	d4ced104
+zlogd	x86_64-linux	run	pass	a message sent with logger comes back from zlog	d4ced104
+zlogd	x86_64-linux	test	fail	src/syslog_test.zig:200:41: error: failed opening "logger-default.bin": FileNotFound	d4ced104
+zmonitor_ui	x86_64-linux	build	pass	1/1 steps succeeded	d4ced104
+zmonitor_ui	x86_64-linux	test	pass	12/12 tests passed	d4ced104
+zntp	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zntp	x86_64-linux	test	pass	59/59 tests passed	d4ced104
+zpkg	x86_64-linux	build	pass	7/7 steps succeeded	d4ced104
+zpkg	x86_64-linux	test	pass	45/45 tests passed	d4ced104
+zplay	aarch64-macos	build	pass	8/8 steps succeeded	c1d74e1e
+zplay	aarch64-macos	test	pass	32/32 tests passed	c1d74e1e
+zplay	x86_64-linux	build	pass	8/8 steps succeeded	d4ced104
+zplay	x86_64-linux	test	pass	32/32 tests passed	d4ced104
+zraster	x86_64-linux	build	pass	6/6 steps succeeded	d4ced104
+zraster	x86_64-linux	test	pass	81/81 tests passed	d4ced104
+zterm_plex	x86_64-linux	build	pass	9/9 steps succeeded	d4ced104
+zterm_plex	x86_64-linux	test	fail	error: 'capi.test.zterm_create_in starts the shell in the directory asked for, and refuses a relative one' failed:	d4ced104
+zterm_ui	x86_64-linux	build	pass	1/1 steps succeeded	d4ced104
+zterm_ui	x86_64-linux	test	pass	25/25 tests passed	d4ced104
+zui	x86_64-linux	build	pass	6/6 steps succeeded	d4ced104
+zui	x86_64-linux	test	pass	42/42 tests passed	d4ced104
+zwin	aarch64-macos	build	pass	3/3 steps succeeded	c1d74e1e
+zwin	aarch64-macos	test	pass		c1d74e1e
+zwin	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
+zwin	x86_64-linux	test	pass	6/11 tests passed (5 skipped)	d4ced104
+zwp	x86_64-linux	build	pass	4/4 steps succeeded	d4ced104
+zwp	x86_64-linux	test	pass	67/67 tests passed	d4ced104

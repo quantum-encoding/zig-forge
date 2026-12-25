@@ -21,6 +21,13 @@ const TEST_TIMEOUT_MS = 5000; // Longer timeout for tests
 // PORT PARSING TESTS
 // ============================================================================
 
+test "options are read under both of their names" {
+    try testing.expectEqualStrings("80", main.optionValue("-p=80", "-p", "--ports").?);
+    try testing.expectEqualStrings("80,81", main.optionValue("--ports=80,81", "-p", "--ports").?);
+    try testing.expectEqual(null, main.optionValue("--port=80", "-p", "--ports"));
+    try testing.expectEqual(null, main.optionValue("-p", "-p", "--ports"));
+}
+
 test "parse single port" {
     const allocator = std.heap.c_allocator;
 

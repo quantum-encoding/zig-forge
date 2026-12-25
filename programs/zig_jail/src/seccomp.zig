@@ -440,6 +440,7 @@ pub fn buildSeccompFilter(allocator: std.mem.Allocator, profile: *const profile_
     return try filter_list.toOwnedSlice(allocator);
 }
 
+/// The filter holds for the caller as soon as this returns.
 pub fn installSeccompFilter(filter: []const sock_filter) !void {
     const no_new_privs_ret = linux.prctl(@intFromEnum(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0);
     if (no_new_privs_ret != 0) {
@@ -466,8 +467,6 @@ pub fn installSeccompFilter(filter: []const sock_filter) !void {
         std.debug.print("[zig-jail] ⚠️  prctl(PR_SET_SECCOMP) failed: errno={d}\n", .{errno_val});
         return error.SeccompInstallFailed;
     }
-
-    std.debug.print("[zig-jail] 🛡️  seccomp-BPF filter installed ({d} instructions)\n", .{filter.len});
 }
 
 // =============================================================================

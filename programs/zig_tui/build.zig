@@ -60,7 +60,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/demo.zig"),
             .target = target,
             .optimize = optimize,
-            .link_libc = libc,
+            .link_libc = true,
         }),
     });
     demo.root_module.addImport("zig_tui", lib_mod);

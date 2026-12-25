@@ -10,9 +10,26 @@ const json = std.json;
 // =============================================================================
 
 // ZeroMQ C bindings
-const c = @cImport({
-    @cInclude("zmq.h");
-});
+// libzmq bound by hand with zmq.h's prototypes and values; every handle is an opaque pointer.
+const c = struct {
+    const ZMQ_PUB: c_int = 1;
+    const ZMQ_SUB: c_int = 2;
+    const ZMQ_SUBSCRIBE: c_int = 6;
+    const ZMQ_LINGER: c_int = 17;
+    const ZMQ_SNDHWM: c_int = 23;
+    const ZMQ_RCVHWM: c_int = 24;
+    const ZMQ_DONTWAIT: c_int = 1;
+    const ZMQ_SNDMORE: c_int = 2;
+    extern "c" fn zmq_ctx_new() ?*anyopaque;
+    extern "c" fn zmq_ctx_destroy(context: ?*anyopaque) c_int;
+    extern "c" fn zmq_socket(context: ?*anyopaque, type: c_int) ?*anyopaque;
+    extern "c" fn zmq_close(socket: ?*anyopaque) c_int;
+    extern "c" fn zmq_setsockopt(socket: ?*anyopaque, option: c_int, optval: ?*const anyopaque, optvallen: usize) c_int;
+    extern "c" fn zmq_bind(socket: ?*anyopaque, endpoint: [*c]const u8) c_int;
+    extern "c" fn zmq_connect(socket: ?*anyopaque, endpoint: [*c]const u8) c_int;
+    extern "c" fn zmq_send(socket: ?*anyopaque, buf: ?*const anyopaque, len: usize, flags: c_int) c_int;
+    extern "c" fn zmq_recv(socket: ?*anyopaque, buf: ?*anyopaque, len: usize, flags: c_int) c_int;
+};
 
 // =============================================================================
 // Time Utilities (Zig 0.16 compatible)

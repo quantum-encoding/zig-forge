@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const Candle = @import("main.zig").Candle;
+const TSDB = @import("main.zig").TSDB;
 const storage = @import("storage/file.zig");
 const compression = @import("compression/delta.zig");
 const btree = @import("index/btree.zig");
@@ -145,43 +146,31 @@ fn cmdWrite(allocator: std.mem.Allocator, io: std.Io, symbol: []const u8, csv_fi
     const count = candles.items.len;
     std.debug.print("Parsed {} candles\n", .{count});
 
-    // Create database file
-    const db_filename = try std.fmt.allocPrint(allocator, "{s}.tsdb", .{symbol});
-    defer allocator.free(db_filename);
+    if (count == 0) return error.NoCandles;
 
-    const initial_size = 1024 * 1024; // 1MB initial
-    var store = try storage.FileStorage.create(io, db_filename, initial_size);
-    defer store.deinit();
+    var db = try TSDB.init(io, allocator, ".");
+    defer db.deinit();
+    try db.insert(symbol, candles.items);
 
-    // Update header
-    const header = store.getHeader();
-    header.row_count = count;
-
-    try store.flush();
-
-    std.debug.print("✅ Imported {} candles to {s}\n", .{ count, db_filename });
-    std.debug.print("   File size: {} bytes\n", .{store.mmap_len});
+    std.debug.print("✅ Imported {} candles to {s}.tsdb\n", .{ count, symbol });
 }
 
+/// Prints the candles as CSV, in the format `write` reads.
 fn cmdQuery(allocator: std.mem.Allocator, io: std.Io, symbol: []const u8, start: i64, end: i64) !void {
-    const db_filename = try std.fmt.allocPrint(allocator, "{s}.tsdb", .{symbol});
-    defer allocator.free(db_filename);
-
-    var store = storage.FileStorage.open(io, db_filename, false) catch |err| {
-        std.debug.print("Error: Could not open database {s}: {}\n", .{ db_filename, err });
+    var db = try TSDB.init(io, allocator, ".");
+    defer db.deinit();
+    const candles = db.query(symbol, start, end, allocator) catch |err| {
+        std.debug.print("Error: Could not read {s}.tsdb: {}\n", .{ symbol, err });
         return err;
     };
-    defer store.deinit();
+    defer allocator.free(candles);
 
-    const header = store.getHeaderConst();
-
-    std.debug.print("Querying {s} from {} to {}\n", .{ symbol, start, end });
-    std.debug.print("Database has {} rows\n", .{header.row_count});
-
-    // For now, just print database info
-    // Full implementation would decompress and return candles
-    std.debug.print("Query would return candles in time range\n", .{});
-    std.debug.print("(Full query implementation requires integrated compression + index)\n", .{});
+    var buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(io, &buffer);
+    const w = &stdout.interface;
+    try w.writeAll("timestamp,open,high,low,close,volume\n");
+    for (candles) |x| try w.print("{d},{d:.2},{d:.2},{d:.2},{d:.2},{d:.2}\n", .{ x.timestamp, x.open, x.high, x.low, x.close, x.volume });
+    try w.flush();
 }
 
 fn cmdInfo(allocator: std.mem.Allocator, io: std.Io, symbol: []const u8) !void {

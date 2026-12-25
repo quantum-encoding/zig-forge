@@ -57,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: --nodes requires a value\n", .{});
-                return;
+                std.process.exit(1);
             }
             nodes = args[i];
             continue;
@@ -67,11 +67,11 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: --ttl requires a value\n", .{});
-                return;
+                std.process.exit(1);
             }
             ttl_ms = std.fmt.parseInt(u64, args[i], 10) catch {
                 std.debug.print("Error: Invalid TTL value\n", .{});
-                return;
+                std.process.exit(1);
             };
             continue;
         }
@@ -80,11 +80,11 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: --limit requires a value\n", .{});
-                return;
+                std.process.exit(1);
             }
             limit = std.fmt.parseInt(u32, args[i], 10) catch {
                 std.debug.print("Error: Invalid limit value\n", .{});
-                return;
+                std.process.exit(1);
             };
             continue;
         }
@@ -116,13 +116,13 @@ pub fn main(init: std.process.Init) !void {
 
     if (node_list.items.len == 0) {
         std.debug.print("Error: No valid node addresses\n", .{});
-        return;
+        std.process.exit(1);
     }
 
     // Create client
     var client = lib.Client.init(allocator, node_list.items) catch |err| {
         std.debug.print("Error: Failed to create client: {}\n", .{err});
-        return;
+        std.process.exit(1);
     };
     defer client.deinit();
 
@@ -130,29 +130,29 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, cmd, "get")) {
         if (cmd_args.items.len < 1) {
             std.debug.print("Error: get requires a key\n", .{});
-            return;
+            std.process.exit(1);
         }
         executeGet(&client, cmd_args.items[0]);
     } else if (std.mem.eql(u8, cmd, "set")) {
         if (cmd_args.items.len < 2) {
             std.debug.print("Error: set requires key and value\n", .{});
-            return;
+            std.process.exit(1);
         }
         executeSet(&client, cmd_args.items[0], cmd_args.items[1], ttl_ms);
     } else if (std.mem.eql(u8, cmd, "delete") or std.mem.eql(u8, cmd, "del")) {
         if (cmd_args.items.len < 1) {
             std.debug.print("Error: delete requires a key\n", .{});
-            return;
+            std.process.exit(1);
         }
         executeDelete(&client, cmd_args.items[0]);
     } else if (std.mem.eql(u8, cmd, "cas")) {
         if (cmd_args.items.len < 3) {
             std.debug.print("Error: cas requires key, version, and value\n", .{});
-            return;
+            std.process.exit(1);
         }
         const version = std.fmt.parseInt(u64, cmd_args.items[1], 10) catch {
             std.debug.print("Error: Invalid version number\n", .{});
-            return;
+            std.process.exit(1);
         };
         executeCas(&client, cmd_args.items[0], version, cmd_args.items[2], ttl_ms);
     } else if (std.mem.eql(u8, cmd, "list") or std.mem.eql(u8, cmd, "keys")) {
@@ -161,7 +161,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, cmd, "exists")) {
         if (cmd_args.items.len < 1) {
             std.debug.print("Error: exists requires a key\n", .{});
-            return;
+            std.process.exit(1);
         }
         executeExists(&client, cmd_args.items[0]);
     } else {
@@ -179,15 +179,15 @@ fn executeGet(client: *lib.Client, key: []const u8) void {
             },
             lib.ClientError.NoLeader => {
                 std.debug.print("Error: No leader available\n", .{});
-                return;
+                std.process.exit(1);
             },
-            lib.ClientError.AllNodesFailed => {
+            lib.ClientError.AllNodesFailed, lib.ClientError.ConnectionFailed => {
                 std.debug.print("Error: All nodes unreachable\n", .{});
-                return;
+                std.process.exit(1);
             },
             else => {
                 std.debug.print("Error: {}\n", .{err});
-                return;
+                std.process.exit(1);
             },
         }
     };
@@ -202,15 +202,15 @@ fn executeSet(client: *lib.Client, key: []const u8, value: []const u8, ttl_ms: ?
         switch (err) {
             lib.ClientError.NoLeader => {
                 std.debug.print("Error: No leader available\n", .{});
-                return;
+                std.process.exit(1);
             },
-            lib.ClientError.AllNodesFailed => {
+            lib.ClientError.AllNodesFailed, lib.ClientError.ConnectionFailed => {
                 std.debug.print("Error: All nodes unreachable\n", .{});
-                return;
+                std.process.exit(1);
             },
             else => {
                 std.debug.print("Error: {}\n", .{err});
-                return;
+                std.process.exit(1);
             },
         }
     };
@@ -223,15 +223,15 @@ fn executeDelete(client: *lib.Client, key: []const u8) void {
         switch (err) {
             lib.ClientError.NoLeader => {
                 std.debug.print("Error: No leader available\n", .{});
-                return;
+                std.process.exit(1);
             },
-            lib.ClientError.AllNodesFailed => {
+            lib.ClientError.AllNodesFailed, lib.ClientError.ConnectionFailed => {
                 std.debug.print("Error: All nodes unreachable\n", .{});
-                return;
+                std.process.exit(1);
             },
             else => {
                 std.debug.print("Error: {}\n", .{err});
-                return;
+                std.process.exit(1);
             },
         }
     };
@@ -248,15 +248,15 @@ fn executeCas(client: *lib.Client, key: []const u8, version: u64, value: []const
         switch (err) {
             lib.ClientError.NoLeader => {
                 std.debug.print("Error: No leader available\n", .{});
-                return;
+                std.process.exit(1);
             },
-            lib.ClientError.AllNodesFailed => {
+            lib.ClientError.AllNodesFailed, lib.ClientError.ConnectionFailed => {
                 std.debug.print("Error: All nodes unreachable\n", .{});
-                return;
+                std.process.exit(1);
             },
             else => {
                 std.debug.print("Error: {}\n", .{err});
-                return;
+                std.process.exit(1);
             },
         }
     };
@@ -273,15 +273,15 @@ fn executeList(allocator: std.mem.Allocator, client: *lib.Client, prefix: []cons
         switch (err) {
             lib.ClientError.NoLeader => {
                 std.debug.print("Error: No leader available\n", .{});
-                return;
+                std.process.exit(1);
             },
-            lib.ClientError.AllNodesFailed => {
+            lib.ClientError.AllNodesFailed, lib.ClientError.ConnectionFailed => {
                 std.debug.print("Error: All nodes unreachable\n", .{});
-                return;
+                std.process.exit(1);
             },
             else => {
                 std.debug.print("Error: {}\n", .{err});
-                return;
+                std.process.exit(1);
             },
         }
     };
@@ -303,7 +303,7 @@ fn executeList(allocator: std.mem.Allocator, client: *lib.Client, prefix: []cons
 fn executeExists(client: *lib.Client, key: []const u8) void {
     const exists = client.exists(key) catch |err| {
         std.debug.print("Error: {}\n", .{err});
-        return;
+        std.process.exit(1);
     };
 
     if (exists) {

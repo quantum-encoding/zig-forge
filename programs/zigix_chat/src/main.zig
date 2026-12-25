@@ -106,6 +106,11 @@ pub fn main() !void {
     const key_ptr: ?[*:0]const u8 = posix.getenv("ANTHROPIC_API_KEY");
     if (key_ptr != null) {
         const key_slice = std.mem.sliceTo(key_ptr.?, 0);
+        if (key_slice.len > api_key_storage.len) {
+            const too_long = "Error: ANTHROPIC_API_KEY is too long\n";
+            _ = posix.write(2, too_long, too_long.len);
+            std.process.exit(1);
+        }
         @memcpy(api_key_storage[0..key_slice.len], key_slice);
         api_key_len = key_slice.len;
     } else {
@@ -126,7 +131,7 @@ pub fn main() !void {
     if (api_key_len == 0) {
         const err_msg = "Error: Set ANTHROPIC_API_KEY env var or create /etc/anthropic_key\n";
         _ = posix.write(2, err_msg, err_msg.len);
-        return;
+        std.process.exit(1);
     }
 
     // Load TSDB host IP from /etc/tsdb_host (format: "10.164.15.xxx")

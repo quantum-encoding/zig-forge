@@ -1,6 +1,6 @@
 # zig_reverse_proxy
 
-An HTTP/1.1 reverse proxy library and CLI (`edge-proxy`) written in Zig 0.16, providing request routing, backend connection pooling, load balancing, and a small middleware chain.
+An HTTP/1.1 reverse proxy library and CLI (`edge-proxy`) written in Zig, providing request routing, backend connection pooling, load balancing, and a small middleware chain.
 
 ## What it does
 
@@ -13,7 +13,7 @@ An HTTP/1.1 reverse proxy library and CLI (`edge-proxy`) written in Zig 0.16, pr
 
 ## Build
 
-The only supported toolchain is Zig 0.16.0.
+Builds with Zig 0.17.0 and 0.16.0.
 
 ```sh
 zig build            # build the edge-proxy executable
@@ -25,6 +25,6 @@ zig build test       # run the library unit tests
 
 This is an in-tree, unaudited library. Per the repository `CLAUDE.md`, treat it as
 quarantined for money-/auth-touching consumers until it appears on the canonical
-promoted list. Known open issues (see the upgrade roadmap) include body-truncation
-on large responses, missing `Content-Length`/`Transfer-Encoding` conflict rejection
-(request-smuggling surface), and connection-pool lifetime bugs.
+promoted list. Known limits: one client at a time (the accept loop is
+serial), one request per client connection, whole messages buffered up to 16 MiB, no
+timeouts, backends by IPv4 address only, no TLS, and health checks are not run.

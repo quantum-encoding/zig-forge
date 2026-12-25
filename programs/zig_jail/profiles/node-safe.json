@@ -10,6 +10,7 @@
     "comment": "Default to SECCOMP_RET_KILL - stricter than Python due to Node.js ecosystem risks",
 
     "allowed": [
+      "execve",
       "read",
       "write",
       "open",
@@ -197,7 +198,6 @@
       "shutdown",
       "setsockopt",
       "getsockopt",
-      "execve",
       "execveat",
       "fork",
       "vfork"

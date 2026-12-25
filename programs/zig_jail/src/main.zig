@@ -161,7 +161,7 @@ pub fn main(init: std.process.Init) !void {
     // Fork: child process will be sandboxed
     const pid = std.os.linux.fork();
 
-    if (pid < 0) {
+    if (linux.errno(pid) != .SUCCESS) {
         std.debug.print("[zig-jail] ⚠️  fork() failed\n", .{});
         return error.ForkFailed;
     }
@@ -182,36 +182,23 @@ pub fn main(init: std.process.Init) !void {
             try capabilities_mod.applyCapabilities(caps, allocator);
         }
 
-        // Install seccomp filter
-        try seccomp_mod.installSeccompFilter(filter);
+        const argv = try allocator.allocSentinel(?[*:0]const u8, command_args.len, null);
+        for (command_args, argv) |arg, *slot| slot.* = (try allocator.dupeSentinel(u8, arg, 0)).ptr;
 
         std.debug.print("[zig-jail] 🚀 Launching sandboxed process...\n\n", .{});
         std.debug.print("============================================================\n\n", .{});
 
-        // Convert args to null-terminated C strings for execve
-        // argv needs to be null-terminated array
-        const argv = try allocator.alloc(?[*:0]const u8, command_args.len + 1);
-        defer allocator.free(argv);
-
-        for (command_args, 0..) |cmd_arg, i| {
-            const c_str = try allocator.dupeSentinel(u8, cmd_arg, 0);
-            argv[i] = c_str.ptr;
-        }
-        argv[command_args.len] = null; // Null terminate the array
-
-        // Get path (first arg)
-        const path = try allocator.dupeSentinel(u8, command_args[0], 0);
-
-        // execve - this replaces the current process
-        // Use linux syscall directly since std.process.execve was removed
-        const result = linux.execve(
-            path.ptr,
-            @ptrCast(argv.ptr),
-            @ptrCast(std.c.environ),
-        );
-        // execve only returns on error
-        std.debug.print("[zig-jail] ⚠️  execve failed: {d}\n", .{result});
-        return error.ExecFailed;
+        // From here the profile holds for this process too, and few profiles allow what
+        // std.debug.print uses: nothing but execve, and a bare write when that fails.
+        try seccomp_mod.installSeccompFilter(filter);
+        const result = linux.execve(argv[0].?, argv.ptr, @ptrCast(std.c.environ));
+        const message: []const u8 = switch (linux.errno(result)) {
+            .NOENT => "[zig-jail] ⚠️  execve failed: no such file\n",
+            .ACCES, .PERM => "[zig-jail] ⚠️  execve failed: not permitted\n",
+            else => "[zig-jail] ⚠️  execve failed\n",
+        };
+        _ = linux.write(2, message.ptr, message.len);
+        linux.exit_group(127);
     } else {
         // Parent process: wait for child
         var status: u32 = 0;

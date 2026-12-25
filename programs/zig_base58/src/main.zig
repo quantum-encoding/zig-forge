@@ -49,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
         if (args.len < 3) {
             try stderr.print("Error: encode requires data argument\n", .{});
             try stderr.flush();
-            return;
+            std.process.exit(1);
         }
         const data = args[2];
         const encoded = try base58.encode(arena, data);
@@ -62,13 +62,13 @@ pub fn main(init: std.process.Init) !void {
         if (args.len < 3) {
             try stderr.print("Error: decode requires data argument\n", .{});
             try stderr.flush();
-            return;
+            std.process.exit(1);
         }
         const encoded = args[2];
         const decoded = base58.decode(arena, encoded) catch |err| {
             try stderr.print("Error: failed to decode: {}\n", .{err});
             try stderr.flush();
-            return;
+            std.process.exit(1);
         };
         try stdout.print("{s}\n", .{decoded});
         try stdout.flush();
@@ -79,7 +79,7 @@ pub fn main(init: std.process.Init) !void {
         if (args.len < 3) {
             try stderr.print("Error: check-encode requires data argument\n", .{});
             try stderr.flush();
-            return;
+            std.process.exit(1);
         }
         const data = args[2];
         const encoded = try base58.encodeCheck(arena, data);
@@ -92,13 +92,13 @@ pub fn main(init: std.process.Init) !void {
         if (args.len < 3) {
             try stderr.print("Error: check-decode requires data argument\n", .{});
             try stderr.flush();
-            return;
+            std.process.exit(1);
         }
         const encoded = args[2];
         const decoded = base58.decodeCheck(arena, encoded) catch |err| {
             try stderr.print("Error: checksum verification failed: {}\n", .{err});
             try stderr.flush();
-            return;
+            std.process.exit(1);
         };
         try stdout.print("{s}\n", .{decoded});
         try stdout.flush();

@@ -382,27 +382,9 @@ fn handleComplete(allocator: mem.Allocator, args: []const []const u8) !void {
     const manifest_content = try readFile(allocator, manifest_path);
     defer allocator.free(manifest_content);
 
-    // Parse JSON
-    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, manifest_content, .{});
-    defer parsed.deinit();
-
-    // Update execution.status field
-    if (parsed.value.object.getPtr("execution")) |execution_ptr| {
-        if (execution_ptr.* == .object) {
-            try execution_ptr.object.put(allocator, "status", std.json.Value{ .string = status });
-            try execution_ptr.object.put(allocator, "completed_at", std.json.Value{ .string = timestamp });
-        }
-    }
-
-    // Write updated manifest back
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    defer out.deinit();
-    var stringify: std.json.Stringify = .{
-        .writer = &out.writer,
-        .options = .{ .whitespace = .indent_2 },
-    };
-    try stringify.write(parsed.value);
-    try writeFile(manifest_path, out.written());
+    const updated = try completedManifest(allocator, manifest_content, status, timestamp);
+    defer allocator.free(updated);
+    try writeFile(manifest_path, updated);
 
     const status_marker = mem.eql(u8, status, "SUCCESS");
     std.debug.print("{s} Agent {s} marked as {s} in manifest.json\n", .{
@@ -410,6 +392,37 @@ fn handleComplete(allocator: mem.Allocator, args: []const []const u8) !void {
         agent_id.?,
         status,
     });
+}
+
+/// The manifest with its execution marked `status` at `timestamp`.
+fn completedManifest(allocator: mem.Allocator, manifest: []const u8, status: []const u8, timestamp: []const u8) ![]u8 {
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, manifest, .{});
+    defer parsed.deinit();
+    if (parsed.value != .object) return error.InvalidManifest;
+
+    if (parsed.value.object.getPtr("execution")) |execution| {
+        if (execution.* == .object) {
+            // The object's storage belongs to the parser's arena, so only the arena may grow it.
+            const arena = parsed.arena.allocator();
+            try execution.object.put(arena, "status", .{ .string = status });
+            try execution.object.put(arena, "completed_at", .{ .string = timestamp });
+        }
+    }
+    return std.json.Stringify.valueAlloc(allocator, parsed.value, .{ .whitespace = .indent_2 });
+}
+
+test "a manifest without completed_at is completed" {
+    const manifest =
+        \\{"execution":{"status":"RUNNING","turns":1,"a":1,"b":2,"c":3,"d":4,"e":5,"f":6}}
+    ;
+    const out = try completedManifest(std.testing.allocator, manifest, "SUCCESS", "2026-01-02T03:04:05.006Z");
+    defer std.testing.allocator.free(out);
+    const back = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, out, .{});
+    defer back.deinit();
+    const execution = back.value.object.get("execution").?.object;
+    try std.testing.expectEqualStrings("SUCCESS", execution.get("status").?.string);
+    try std.testing.expectEqualStrings("2026-01-02T03:04:05.006Z", execution.get("completed_at").?.string);
+    try std.testing.expectError(error.InvalidManifest, completedManifest(std.testing.allocator, "[]", "FAILED", ""));
 }
 
 fn handleBatchComplete(allocator: mem.Allocator, args: []const []const u8) !void {

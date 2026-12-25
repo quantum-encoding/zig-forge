@@ -1,7 +1,7 @@
 const std = @import("std");
-const c = @cImport({
-    @cInclude("libwebsockets.h");
-});
+// Translated by build.zig from include/libwebsockets_c.h: the context and connect-info
+// structs are passed by value and differ between library versions.
+const c = @import("libwebsockets_c");
 
 // Workaround for LWS_PRE macro issue in Zig 0.16
 const LWS_PRE = 16;

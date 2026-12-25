@@ -255,7 +255,7 @@ fn cmdList(allocator: std.mem.Allocator, io: Io, args_iter: *std.process.Args.It
     const info_path = getInfoDir(allocator) orelse return;
     defer allocator.free(info_path);
 
-    const info_dir = Dir.openDirAbsolute(io, info_path, .{ .iterate = true }) catch return;
+    const info_dir = openRecords(io, info_path) orelse return;
     defer @constCast(&info_dir).close(io);
     var iter = info_dir.iterate();
 
@@ -468,7 +468,7 @@ fn emptyOlderThan(allocator: std.mem.Allocator, io: Io, trash_path: []const u8, 
         to_delete.deinit(allocator);
     }
 
-    const dir = Dir.openDirAbsolute(io, info_path, .{ .iterate = true }) catch return;
+    const dir = openRecords(io, info_path) orelse return;
     defer @constCast(&dir).close(io);
     var iter = dir.iterate();
     while (iter.next(io) catch null) |entry| {
@@ -529,7 +529,7 @@ fn emptyAll(allocator: std.mem.Allocator, io: Io, trash_path: []const u8, info_p
     }
 
     {
-        const dir = Dir.openDirAbsolute(io, info_path, .{ .iterate = true }) catch return;
+        const dir = openRecords(io, info_path) orelse return;
         defer @constCast(&dir).close(io);
         var iter = dir.iterate();
         while (iter.next(io) catch null) |entry| {
@@ -698,7 +698,7 @@ fn cmdRestore(allocator: std.mem.Allocator, io: Io, args_iter: *std.process.Args
         matches.deinit(allocator);
     }
 
-    const dir = Dir.openDirAbsolute(io, info_path, .{ .iterate = true }) catch return;
+    const dir = openRecords(io, info_path) orelse return;
     defer @constCast(&dir).close(io);
     var iter = dir.iterate();
     while (iter.next(io) catch null) |entry| {
@@ -890,63 +890,75 @@ const trashLinux = if (builtin.os.tag == .linux) struct {
         const info_dir = try std.fmt.allocPrint(allocator, "{s}/.local/share/Trash/info", .{home_s});
         defer allocator.free(info_dir);
 
-        // Ensure directories exist
-        const files_z = try allocator.dupeSentinel(u8, files_dir, 0);
-        defer allocator.free(files_z);
-        _ = c.mkdir(files_z, 0o700);
-        const info_dir_z = try allocator.dupeSentinel(u8, info_dir, 0);
-        defer allocator.free(info_dir_z);
-        _ = c.mkdir(info_dir_z, 0o700);
-
-        // Determine trash filename (handle collisions)
-        const basename = std.fs.path.basename(path);
-        var final_name = try allocator.dupe(u8, basename);
-
-        var suffix: u32 = 2;
-        while (true) {
-            const dest = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ files_dir, final_name });
-            defer allocator.free(dest);
-            const dest_z = try allocator.dupeSentinel(u8, dest, 0);
-            defer allocator.free(dest_z);
-            if (c.access(dest_z, 0) == 0) {
-                allocator.free(final_name);
-                final_name = try std.fmt.allocPrint(allocator, "{s}.{d}", .{ basename, suffix });
-                suffix += 1;
-                if (suffix > 10000) return error.TooManyCollisions;
-            } else break;
-        }
-
-        // Move the file
-        const dest_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ files_dir, final_name });
-        defer allocator.free(dest_path);
-
-        const src_z = try allocator.dupeSentinel(u8, path, 0);
-        defer allocator.free(src_z);
-        const dst_z = try allocator.dupeSentinel(u8, dest_path, 0);
-        defer allocator.free(dst_z);
-
-        if (c.rename(src_z, dst_z) != 0) return error.RenameFailed;
-
-        // Write .trashinfo
-        const info_file = try std.fmt.allocPrint(allocator, "{s}/{s}.trashinfo", .{ info_dir, final_name });
-        defer allocator.free(info_file);
+        try makePath(allocator, files_dir);
+        try makePath(allocator, info_dir);
 
         const encoded = try encodeTrashPath(allocator, path);
         defer allocator.free(encoded);
-
         const now = timestampToIso8601();
         const content = try std.fmt.allocPrint(allocator, "[Trash Info]\nPath={s}\nDeletionDate={s}\n", .{ encoded, &now });
         defer allocator.free(content);
+        const src_z = try allocator.dupeSentinel(u8, path, 0);
+        defer allocator.free(src_z);
 
-        const info_file_z = try allocator.dupeSentinel(u8, info_file, 0);
-        defer allocator.free(info_file_z);
+        const basename = std.fs.path.basename(path);
+        var suffix: u32 = 1;
+        while (suffix <= 10000) : (suffix += 1) {
+            const name = if (suffix == 1)
+                try allocator.dupe(u8, basename)
+            else
+                try std.fmt.allocPrint(allocator, "{s}.{d}", .{ basename, suffix });
+            var keep = false;
+            defer if (!keep) allocator.free(name);
 
-        // Write using C file API
-        const fp = c.fopen(info_file_z, "w") orelse return error.FileOpenFailed;
-        _ = c.fwrite(content.ptr, 1, content.len, fp);
-        _ = c.fclose(fp);
+            const info_z = try std.fmt.allocPrintSentinel(allocator, "{s}/{s}.trashinfo", .{ info_dir, name }, 0);
+            defer allocator.free(info_z);
+            const dst_z = try std.fmt.allocPrintSentinel(allocator, "{s}/{s}", .{ files_dir, name }, 0);
+            defer allocator.free(dst_z);
 
-        return final_name;
+            // The spec's order: creating the .trashinfo exclusively reserves the name, and the
+            // file moves only once the record that restores it is written.
+            const fd = c.open(info_z, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, @as(c.mode_t, 0o600));
+            if (fd < 0) switch (c.errno(fd)) {
+                .EXIST => continue,
+                else => return error.FileOpenFailed,
+            };
+            errdefer _ = c.unlink(info_z);
+            const written = writeAll(fd, content);
+            if (c.close(fd) != 0 or !written) return error.WriteFailed;
+
+            // A file left there without a record keeps its name.
+            if (c.access(dst_z, 0) == 0) {
+                _ = c.unlink(info_z);
+                continue;
+            }
+            if (c.rename(src_z, dst_z) != 0) return error.RenameFailed;
+            keep = true;
+            return name;
+        }
+        return error.TooManyCollisions;
+    }
+
+    fn writeAll(fd: c.fd_t, bytes: []const u8) bool {
+        var rest = bytes;
+        while (rest.len > 0) {
+            const n = c.write(fd, rest.ptr, rest.len);
+            if (n < 0 and c.errno(n) == .INTR) continue;
+            if (n <= 0) return false;
+            rest = rest[@intCast(n)..];
+        }
+        return true;
+    }
+
+    /// `mkdir -p` with mode 0700. A folder that cannot be made shows as the error of the open.
+    fn makePath(allocator: std.mem.Allocator, path: []const u8) !void {
+        var end: usize = 0;
+        while (end < path.len) {
+            end = std.mem.indexOfScalarPos(u8, path, end + 1, '/') orelse path.len;
+            const part = try allocator.dupeSentinel(u8, path[0..end], 0);
+            defer allocator.free(part);
+            _ = c.mkdir(part, 0o700);
+        }
     }
 }.call else unreachable;
 
@@ -1079,6 +1091,19 @@ fn getTrashDir(allocator: std.mem.Allocator) ?[]const u8 {
     } else {
         return std.fmt.allocPrint(allocator, "{s}/.local/share/Trash/files", .{home}) catch null;
     }
+}
+
+/// The folder of the records, or null while nothing has been trashed. Any other failure
+/// must not look like an empty trash.
+fn openRecords(io: Io, path: []const u8) ?Dir {
+    return Dir.openDirAbsolute(io, path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => {
+            wErr("trash: cannot read {s}: {s}\n", .{ path, @errorName(err) });
+            if (builtin.os.tag == .macos) wErr("macOS lets only apps with Full Disk Access read the Trash.\n", .{});
+            std.process.exit(1);
+        },
+    };
 }
 
 fn getInfoDir(allocator: std.mem.Allocator) ?[]const u8 {

@@ -284,6 +284,10 @@ pub const Parser = struct {
             if (self.pos + len > self.data.len) return error.IncompleteMessage;
             request.body = self.data[self.pos .. self.pos + len];
             self.pos += len;
+        } else if (request.is_chunked) {
+            // Still in its chunks, for a peer that gets the same Transfer-Encoding.
+            request.body = self.data[self.pos..];
+            self.pos = self.data.len;
         }
 
         return request;

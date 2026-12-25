@@ -86,11 +86,6 @@ pub fn build(b: *std.Build) void {
         .root_module = bench_module,
     });
     bench_exe.root_module.link_libc = true;
-    bench_exe.root_module.linkSystemLibrary("cuda", .{});
-    bench_exe.root_module.linkSystemLibrary("cudart", .{});
-    bench_exe.root_module.linkSystemLibrary("nvrtc", .{});
-    bench_exe.root_module.addIncludePath(.{ .cwd_relative = "/opt/cuda/include" });
-    bench_exe.root_module.addLibraryPath(.{ .cwd_relative = "/opt/cuda/lib64" });
 
     b.installArtifact(bench_exe);
 

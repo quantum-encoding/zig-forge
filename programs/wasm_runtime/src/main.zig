@@ -50,6 +50,7 @@ pub fn main(init: std.process.Init) !void {
     } else {
         printErr("Unknown command: {s}\n", .{cmd});
         printUsage();
+        std.process.exit(1);
     }
 }
 
@@ -75,7 +76,7 @@ fn printUsage() void {
 fn runCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (args.len < 3) {
         printErr("Error: missing WASM file path\n", .{});
-        return;
+        std.process.exit(1);
     }
 
     const path = args[2];
@@ -85,14 +86,14 @@ fn runCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const io = std.Io.Threaded.global_single_threaded.io();
     const data = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, std.Io.Limit.limited(100 * 1024 * 1024)) catch |err| {
         printErr("Error: cannot read file '{s}': {}\n", .{ path, err });
-        return;
+        std.process.exit(1);
     };
     defer allocator.free(data);
 
     // Parse module
     var module = wasm_runtime.parse(allocator, data) catch |err| {
         printErr("Error: failed to parse WASM module: {}\n", .{err});
-        return;
+        std.process.exit(1);
     };
     defer module.deinit();
 
@@ -111,7 +112,7 @@ fn runCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
         "main"
     else {
         printErr("Error: no _start or main function exported\n", .{});
-        return;
+        std.process.exit(1);
     };
 
     // Create WASI instance
@@ -119,7 +120,7 @@ fn runCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
         .args = wasm_args,
     }) catch |err| {
         printErr("Error: failed to instantiate module: {}\n", .{err});
-        return;
+        std.process.exit(1);
     };
     defer wasi_instance.deinit();
 
@@ -131,18 +132,19 @@ fn runCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     // Run
     const exit_code = wasi_instance.run() catch |err| {
         printErr("Error: execution failed: {}\n", .{err});
-        return;
+        std.process.exit(1);
     };
 
     if (exit_code != 0) {
         printErr("Process exited with code: {d}\n", .{exit_code});
+        std.process.exit(@truncate(@as(u32, @bitCast(exit_code))));
     }
 }
 
 fn infoCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (args.len < 3) {
         printErr("Error: missing WASM file path\n", .{});
-        return;
+        std.process.exit(1);
     }
 
     const path = args[2];
@@ -151,14 +153,14 @@ fn infoCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const io = std.Io.Threaded.global_single_threaded.io();
     const data = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, std.Io.Limit.limited(100 * 1024 * 1024)) catch |err| {
         printErr("Error: cannot read file '{s}': {}\n", .{ path, err });
-        return;
+        std.process.exit(1);
     };
     defer allocator.free(data);
 
     // Parse module
     var module = wasm_runtime.parse(allocator, data) catch |err| {
         printErr("Error: failed to parse WASM module: {}\n", .{err});
-        return;
+        std.process.exit(1);
     };
     defer module.deinit();
 
@@ -245,7 +247,7 @@ fn infoCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
 fn validateCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (args.len < 3) {
         printErr("Error: missing WASM file path\n", .{});
-        return;
+        std.process.exit(1);
     }
 
     const path = args[2];
@@ -254,14 +256,14 @@ fn validateCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
     const io = std.Io.Threaded.global_single_threaded.io();
     const data = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, std.Io.Limit.limited(100 * 1024 * 1024)) catch |err| {
         printErr("Error: cannot read file '{s}': {}\n", .{ path, err });
-        return;
+        std.process.exit(1);
     };
     defer allocator.free(data);
 
     // Parse module (validation happens during parsing)
     var module = wasm_runtime.parse(allocator, data) catch |err| {
         printErr("INVALID: {}\n", .{err});
-        return;
+        std.process.exit(1);
     };
     defer module.deinit();
 

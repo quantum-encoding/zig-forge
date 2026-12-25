@@ -1,4 +1,3 @@
-// TODO(zig-0.17): @cImport of mbedtls/libwebsockets/zmq (by-value lws/mbedtls context structs) needs hand bindings; deps absent here, broken at 0.16 baseline too
 const std = @import("std");
 const Optimize = std.builtin.OptimizeMode;
 
@@ -218,6 +217,13 @@ pub fn build(b: *std.Build) void {
     });
 
     // Link with libwebsockets for real WebSocket connectivity
+    const websockets_c = b.addTranslateC(.{
+        .root_source_file = b.path("include/libwebsockets_c.h"),
+        .target = target,
+        .optimize = Optimize.ReleaseFast,
+        .link_libc = true,
+    });
+    real_hft_exe.root_module.addImport("libwebsockets_c", websockets_c.createModule());
     real_hft_exe.root_module.linkSystemLibrary("websockets", .{});
     real_hft_exe.root_module.linkSystemLibrary("zmq", .{});
     real_hft_exe.root_module.link_libc = true;

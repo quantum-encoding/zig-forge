@@ -228,41 +228,55 @@ pub const TSDB = struct {
         // Flush changes to disk
         try file_store.flush();
 
-        // Build B-tree index from timestamps
-        var btree = try index.BTree.init(self.allocator);
-        for (timestamps, 0..) |ts, i| {
-            try btree.insert(ts, @intCast(i));
-        }
+        try self.setIndex(symbol, timestamps);
+    }
 
-        // Store index in map (using a copy of symbol as key)
-        const symbol_copy = try self.allocator.dupe(u8, symbol);
-        try self.indexes.put(symbol_copy, btree);
+    fn setIndex(self: *TSDB, symbol: []const u8, timestamps: []const i64) !void {
+        var btree = try index.BTree.init(self.allocator);
+        errdefer btree.deinit();
+        for (timestamps, 0..) |ts, i| try btree.insert(ts, @intCast(i));
+
+        const slot = try self.indexes.getOrPut(symbol);
+        if (slot.found_existing) {
+            slot.value_ptr.deinit();
+        } else {
+            slot.key_ptr.* = self.allocator.dupe(u8, symbol) catch |err| {
+                self.indexes.removeByPtr(slot.key_ptr);
+                return err;
+            };
+        }
+        slot.value_ptr.* = btree;
     }
 
     /// Query candles in time range
     pub fn query(self: *TSDB, symbol: []const u8, start: i64, end: i64, allocator: std.mem.Allocator) ![]Candle {
-        // Get the B-tree index for this symbol
-        const btree = self.indexes.get(symbol) orelse return error.SymbolNotFound;
-
-        // Perform range query on B-tree
-        const entries = try btree.rangeQuery(start, end, allocator);
-        defer allocator.free(entries);
-
-        if (entries.len == 0) {
-            return allocator.alloc(Candle, 0);
-        }
-
-        // Open storage file
         const file_path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.tsdb", .{ self.data_dir, symbol });
         defer self.allocator.free(file_path);
 
-        var file_store = try storage.FileStorage.open(self.io, file_path, false);
+        var file_store = storage.FileStorage.open(self.io, file_path, false) catch |err| switch (err) {
+            error.FileNotFound => return error.SymbolNotFound,
+            else => return err,
+        };
         defer file_store.deinit();
 
         const header = file_store.getHeaderConst();
+        if (header.row_count > file_store.mmap_len / @sizeOf(i64)) return error.InvalidFile;
+
+        // A file written by an earlier process has no index here yet.
+        if (!self.indexes.contains(symbol)) {
+            const column = try file_store.getSlice(header.column_offsets[0], header.row_count * @sizeOf(i64));
+            const timestamps = try self.allocator.alloc(i64, header.row_count);
+            defer self.allocator.free(timestamps);
+            try compression.decodeTimestamps(std.mem.bytesAsSlice(i64, column), timestamps);
+            try self.setIndex(symbol, timestamps);
+        }
+
+        const entries = try self.indexes.getPtr(symbol).?.rangeQuery(start, end, allocator);
+        defer allocator.free(entries);
 
         // Allocate result array
         var results = try allocator.alloc(Candle, entries.len);
+        errdefer allocator.free(results);
 
         // Read and decode columns
         const ts_data = try file_store.getSlice(header.column_offsets[0], header.row_count * @sizeOf(i64));
@@ -482,4 +496,26 @@ test "end-to-end: insert then query returns exact known prices across btree spli
     defer allocator.free(first);
     try std.testing.expectEqual(@as(usize, 1), first.len);
     try std.testing.expectEqual(@as(f64, 50000.00), first[0].open);
+}
+
+test "a second process reads what the first one wrote, and a rewrite replaces it" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const data_dir = "/tmp/tsdb_reopen";
+    std.Io.Dir.cwd().deleteTree(io, data_dir) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, data_dir) catch {};
+
+    const old = [_]Candle{ Candle.init(10, 100.29, 2, 1, 1.15, 7), Candle.init(20, 100.57, 2, 1, 1.16, 8) };
+    {
+        var db = try TSDB.init(io, allocator, data_dir);
+        defer db.deinit();
+        try db.insert("X", old[0..1]);
+        try db.insert("X", &old);
+    }
+    var db = try TSDB.init(io, allocator, data_dir);
+    defer db.deinit();
+    const rows = try db.query("X", 0, 100, allocator);
+    defer allocator.free(rows);
+    try std.testing.expectEqualSlices(Candle, &old, rows);
+    try std.testing.expectError(error.SymbolNotFound, db.query("Y", 0, 100, allocator));
 }

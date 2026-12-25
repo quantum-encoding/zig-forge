@@ -799,7 +799,8 @@ audio_forge/
 
 ### Basic Playback
 ```zig
-const engine = try AudioEngine.init(allocator, .{
+var engine: AudioEngine = undefined;
+try engine.init(allocator, .{
     .backend = .alsa,
     .sample_rate = 48000,
     .buffer_size = 256,

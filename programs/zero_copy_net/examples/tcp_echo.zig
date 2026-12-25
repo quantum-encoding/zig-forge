@@ -10,6 +10,8 @@ const TcpServer = net.TcpServer;
 const BufferPool = net.BufferPool;
 const IoUring = net.IoUring;
 
+var echo_server: ?*TcpServer = null;
+
 pub fn main() !void {
     const allocator = std.heap.c_allocator;
 
@@ -26,6 +28,7 @@ pub fn main() !void {
     defer server.deinit();
 
     // Set up echo callback
+    echo_server = &server;
     server.on_data = &echoCallback;
     server.on_accept = &acceptCallback;
     server.on_close = &closeCallback;
@@ -55,8 +58,7 @@ fn acceptCallback(fd: std.posix.socket_t) void {
 
 fn echoCallback(fd: std.posix.socket_t, data: []u8) void {
     std.debug.print("[→] Received {d} bytes from fd={d}: {s}\n", .{ data.len, fd, data });
-    // In a real implementation, we'd call server.send(fd, data) here
-    // But for now, just verify we can receive data
+    echo_server.?.send(fd, data) catch |err| std.debug.print("[!] fd={d}: {}\n", .{ fd, err });
 }
 
 fn closeCallback(fd: std.posix.socket_t) void {

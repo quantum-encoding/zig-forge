@@ -82,6 +82,14 @@ pub const PooledConnection = struct {
     pub fn isAlive(self: *const PooledConnection) bool {
         return self.socket >= 0;
     }
+
+    /// An idle connection is good for another request while the backend has neither closed
+    /// it nor sent anything on it.
+    fn isIdle(self: *const PooledConnection) bool {
+        var byte: [1]u8 = undefined;
+        const n = c.recv(self.socket, &byte, 1, c.MSG.PEEK | c.MSG.DONTWAIT);
+        return n < 0 and c.errno(n) == .AGAIN;
+    }
 };
 
 // =============================================================================
@@ -140,6 +148,10 @@ pub const Backend = struct {
         // 1. Reuse an idle, still-open pooled connection.
         for (self.connections.items) |*conn| {
             if (!conn.in_use and conn.isAlive()) {
+                if (!conn.isIdle()) {
+                    conn.close();
+                    continue;
+                }
                 conn.in_use = true;
                 conn.last_used_ns = getTimeNs();
                 _ = self.active_connections.fetchAdd(1, .monotonic);
@@ -333,7 +345,7 @@ fn getTimeNs() u64 {
     return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
 }
 
-fn parseAddr(addr_str: []const u8, port: u16) !c.sockaddr.in {
+pub fn parseAddr(addr_str: []const u8, port: u16) !c.sockaddr.in {
     var ip: [4]u8 = undefined;
     var iter = std.mem.splitScalar(u8, addr_str, '.');
     var i: usize = 0;

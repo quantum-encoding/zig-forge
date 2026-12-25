@@ -47,6 +47,7 @@ fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: Optimize, p
     inline for (.{ "png.zig", "jpeg.zig" }) |f| _ = files.addCopyFile(b.path("../zbrowse/src/image/" ++ f), f);
     const picture = b.createModule(.{ .root_source_file = files.addCopyFile(b.path("src/picture/picture.zig"), "picture.zig"), .target = target, .optimize = optimize });
     picture.addImport("zraster", zraster);
+    picture.addImport("zig_inflate", b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig"), .target = target, .optimize = optimize }));
     m.addImport("picture", picture);
     const zfont = b.dependency("zfont", .{ .target = target, .optimize = optimize });
     m.addImport("zfont", zfont.module("zfont"));

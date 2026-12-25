@@ -204,7 +204,7 @@ fn buildProgram(
 
     // Build the program in its directory
     const build_cmd = b.addSystemCommand(&[_][]const u8{
-        "zig",
+        b.graph.zig_exe,
         "build",
         "--prefix",
         "../../zig-out",
@@ -227,7 +227,7 @@ fn testProgram(
     const program_dir = b.fmt("programs/{s}", .{name});
 
     const test_cmd = b.addSystemCommand(&[_][]const u8{
-        "zig",
+        b.graph.zig_exe,
         "build",
         "test",
     });

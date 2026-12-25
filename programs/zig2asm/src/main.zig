@@ -199,6 +199,8 @@ fn buildArgv(allocator: std.mem.Allocator, opts: Options) ![]const []const u8 {
     // Don't emit default bin for asm/llvm-ir
     if (opts.emit != .obj) {
         try cmd.append(allocator, try allocator.dupe(u8, "-fno-emit-bin"));
+        // Zig's own backends, the default of Debug builds on x86_64, write neither.
+        try cmd.append(allocator, try allocator.dupe(u8, "-fllvm"));
     }
 
     return cmd.toOwnedSlice(allocator);
@@ -470,14 +472,14 @@ test "buildArgv: emit assembly, defaults" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const argv = try buildArgv(arena.allocator(), .{ .input_path = "hello.zig", .emit = .assembly });
-    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-O", "Debug", "-femit-asm=hello.s", "-fno-emit-bin" }, argv);
+    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-O", "Debug", "-femit-asm=hello.s", "-fno-emit-bin", "-fllvm" }, argv);
 }
 
 test "buildArgv: emit llvm-ir, defaults" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const argv = try buildArgv(arena.allocator(), .{ .input_path = "hello.zig", .emit = .llvm_ir });
-    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-O", "Debug", "-femit-llvm-ir=hello.ll", "-fno-emit-bin" }, argv);
+    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-O", "Debug", "-femit-llvm-ir=hello.ll", "-fno-emit-bin", "-fllvm" }, argv);
 }
 
 test "buildArgv: emit obj omits -fno-emit-bin and uses -femit-bin" {
@@ -495,7 +497,7 @@ test "buildArgv: -target is inserted before -O when set" {
         .emit = .assembly,
         .target = "aarch64-macos-none",
     });
-    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-target", "aarch64-macos-none", "-O", "Debug", "-femit-asm=hello.s", "-fno-emit-bin" }, argv);
+    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-target", "aarch64-macos-none", "-O", "Debug", "-femit-asm=hello.s", "-fno-emit-bin", "-fllvm" }, argv);
 }
 
 test "buildArgv: explicit -o output path overrides derived stem" {
@@ -506,7 +508,7 @@ test "buildArgv: explicit -o output path overrides derived stem" {
         .output_path = "out/custom.s",
         .emit = .assembly,
     });
-    try expectArgv(&.{ "zig", "build-obj", "src/foo.zig", "-O", "Debug", "-femit-asm=out/custom.s", "-fno-emit-bin" }, argv);
+    try expectArgv(&.{ "zig", "build-obj", "src/foo.zig", "-O", "Debug", "-femit-asm=out/custom.s", "-fno-emit-bin", "-fllvm" }, argv);
 }
 
 test "buildArgv: opt level flows into -O and stem strips directory + extension" {
@@ -529,7 +531,7 @@ test "buildArgv: -mcpu is inserted after -target and before -O" {
         .target = "aarch64-macos-none",
         .mcpu = "apple_m1",
     });
-    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-target", "aarch64-macos-none", "-mcpu", "apple_m1", "-O", "Debug", "-femit-asm=hello.s", "-fno-emit-bin" }, argv);
+    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-target", "aarch64-macos-none", "-mcpu", "apple_m1", "-O", "Debug", "-femit-asm=hello.s", "-fno-emit-bin", "-fllvm" }, argv);
 }
 
 test "buildArgv: -mcpu without -target still emitted before -O" {
@@ -540,7 +542,7 @@ test "buildArgv: -mcpu without -target still emitted before -O" {
         .emit = .assembly,
         .mcpu = "baseline",
     });
-    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-mcpu", "baseline", "-O", "Debug", "-femit-asm=hello.s", "-fno-emit-bin" }, argv);
+    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-mcpu", "baseline", "-O", "Debug", "-femit-asm=hello.s", "-fno-emit-bin", "-fllvm" }, argv);
 }
 
 test "buildArgv: --strip adds -fstrip after -O" {
@@ -551,7 +553,7 @@ test "buildArgv: --strip adds -fstrip after -O" {
         .emit = .assembly,
         .strip = true,
     });
-    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-O", "Debug", "-fstrip", "-femit-asm=hello.s", "-fno-emit-bin" }, argv);
+    try expectArgv(&.{ "zig", "build-obj", "hello.zig", "-O", "Debug", "-fstrip", "-femit-asm=hello.s", "-fno-emit-bin", "-fllvm" }, argv);
 }
 
 test "buildArgv: mcpu + strip + obj combine in canonical order" {

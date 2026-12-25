@@ -6,9 +6,16 @@ const Decimal = @import("decimal.zig").Decimal;
 // helpers, no allocPrint+{s} concatenation. Batch 9.
 
 // ZeroMQ C bindings
-const c = @cImport({
-    @cInclude("zmq.h");
-});
+// libzmq bound by hand with zmq.h's prototypes and values; every handle is an opaque pointer.
+const c = struct {
+    const ZMQ_PUSH: c_int = 8;
+    extern "c" fn zmq_ctx_new() ?*anyopaque;
+    extern "c" fn zmq_ctx_destroy(context: ?*anyopaque) c_int;
+    extern "c" fn zmq_socket(context: ?*anyopaque, type: c_int) ?*anyopaque;
+    extern "c" fn zmq_close(socket: ?*anyopaque) c_int;
+    extern "c" fn zmq_connect(socket: ?*anyopaque, endpoint: [*c]const u8) c_int;
+    extern "c" fn zmq_send(socket: ?*anyopaque, buf: ?*const anyopaque, len: usize, flags: c_int) c_int;
+};
 
 /// Maximum JSON payload size we are willing to build on the stack. 1 KiB
 /// is plenty for a single order — symbol is bounded, action is one of

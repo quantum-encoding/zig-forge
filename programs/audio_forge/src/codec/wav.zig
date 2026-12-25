@@ -144,8 +144,7 @@ pub const WavDecoder = struct {
                 found_data = true;
             } else {
                 // Skip unknown chunk (pad to word boundary)
-                const skip_size = (chunk_size + 1) & ~@as(u32, 1);
-                self.file_pos += @intCast(skip_size);
+                self.file_pos += @as(u64, chunk_size) + (chunk_size & 1);
             }
         }
     }
@@ -166,8 +165,7 @@ pub const WavDecoder = struct {
         // Skip any extra format bytes
         if (chunk_size > 16) {
             const extra = chunk_size - 16;
-            const skip_size = (extra + 1) & ~@as(u32, 1);
-            self.file_pos += @intCast(skip_size);
+            self.file_pos += @as(u64, extra) + (extra & 1);
         }
 
         // Validate format
@@ -193,6 +191,11 @@ pub const WavDecoder = struct {
             return error.InvalidChannelCount;
         }
 
+        // The decoder sizes its reads by block_align and its conversions by channels and depth.
+        if (self.block_align != self.channels * (self.bits_per_sample / 8)) {
+            return error.InvalidFmtChunk;
+        }
+
         if (self.sample_rate == 0 or self.sample_rate > 384000) {
             return error.InvalidSampleRate;
         }
@@ -207,6 +210,7 @@ pub const WavDecoder = struct {
         const remaining_frames = (self.data_size - self.bytes_read) / bytes_per_frame;
         const frames_to_read = @min(frame_capacity, remaining_frames);
 
+        if (remaining_frames == 0) self.bytes_read = self.data_size;
         if (frames_to_read == 0) return 0;
 
         const bytes_to_read = frames_to_read * bytes_per_frame;
@@ -224,9 +228,12 @@ pub const WavDecoder = struct {
         };
 
         const actual_bytes = try self.readAll(raw_buf);
-        if (actual_bytes == 0) return 0;
-
         const actual_frames = actual_bytes / bytes_per_frame;
+        if (actual_frames == 0) {
+            // The file is shorter than its header says: this is its end.
+            self.bytes_read = self.data_size;
+            return 0;
+        }
         self.bytes_read += actual_bytes;
 
         // Convert to float32 based on format
@@ -381,6 +388,69 @@ pub const WavDecoder = struct {
 // =============================================================================
 // Tests
 // =============================================================================
+
+/// A WAV file with one fmt and one data chunk, opened from a temporary directory.
+fn testWav(tmp: *std.testing.TmpDir, channels: u16, bits: u16, block_align: u16, data_size: u32, data: []const u8) !WavDecoder {
+    var bytes: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer bytes.deinit();
+    const w = &bytes.writer;
+    try w.writeAll("RIFF\x00\x00\x00\x00WAVEfmt ");
+    try w.writeInt(u32, 16, .little);
+    try w.writeInt(u16, 1, .little);
+    try w.writeInt(u16, channels, .little);
+    try w.writeInt(u32, 8000, .little);
+    try w.writeInt(u32, 8000 * @as(u32, block_align), .little);
+    try w.writeInt(u16, block_align, .little);
+    try w.writeInt(u16, bits, .little);
+    try w.writeAll("data");
+    try w.writeInt(u32, data_size, .little);
+    try w.writeAll(data);
+    const io = std.testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.wav", .data = bytes.written() });
+    var path: [Io.Dir.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPathFile(io, "a.wav", &path);
+    return WavDecoder.open(path[0..len]);
+}
+
+test "wav: 16-bit samples of a file" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var decoder = try testWav(&tmp, 2, 16, 4, 8, &.{ 0, 0x40, 0, 0xC0, 0xFF, 0x7F, 0, 0x80 });
+    defer decoder.close();
+    var out: [16]f32 = undefined;
+    try std.testing.expectEqual(2, try decoder.decode(&out));
+    try std.testing.expectEqualSlices(f32, &.{ 0.5, -0.5, 32767.0 / 32768.0, -1 }, out[0..4]);
+    try std.testing.expect(decoder.isEof());
+}
+
+test "wav: a file that is shorter than its header says ends" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var decoder = try testWav(&tmp, 1, 16, 2, 1000, &.{ 1, 0, 2, 0 });
+    defer decoder.close();
+    var out: [16]f32 = undefined;
+    try std.testing.expectEqual(2, try decoder.decode(&out));
+    try std.testing.expectEqual(0, try decoder.decode(&out));
+    try std.testing.expect(decoder.isEof());
+}
+
+test "wav: a last partial frame ends the file" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var decoder = try testWav(&tmp, 1, 16, 2, 3, &.{ 1, 0, 2 });
+    defer decoder.close();
+    var out: [16]f32 = undefined;
+    try std.testing.expectEqual(1, try decoder.decode(&out));
+    try std.testing.expectEqual(0, try decoder.decode(&out));
+    try std.testing.expect(decoder.isEof());
+}
+
+test "wav: a block size that does not fit the format is refused" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_]u16{ 0, 1, 3, 65535 }) |block_align|
+        try std.testing.expectError(error.InvalidFmtChunk, testWav(&tmp, 1, 16, block_align, 4, &.{ 1, 0, 2, 0 }));
+}
 
 test "wav decoder structure size" {
     // Ensure reasonable struct size
