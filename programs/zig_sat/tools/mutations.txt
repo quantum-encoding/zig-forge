@@ -1,0 +1,88 @@
+# The checker: each refusal.
+Checker ==> if (c.falsified.items[l.index()] == c.step) return; ==> if (false) return;
+Checker ==> if (open != null and open.? != l) return ==> if (false) return
+Checker ==> if (f[l.not().index()] == c.step) return c.fail(id, .hint_not_unit); ==> if (false) return c.fail(id, .hint_not_unit);
+Checker ==> if (!try c.follow(id, u64, hints)) return c.fail(id, .no_conflict); ==> _ = try c.follow(id, u64, hints);
+Checker ==> if (lits.len == 0) return c.fail(id, .no_conflict); ==> if (lits.len == 0) return c.add(id, lits);
+Checker ==> if (other <= before) return ==> if (false) return
+Checker ==> if (!with) return ==> if (false) return
+Checker ==> if (!holds and !try c.follow(id, i64, hints[at + 1 .. end])) return ==> if (false) return
+Checker ==> if (parts == 0) return ==> if (true) break; if (parts == 0) return
+Checker ==> c.falsified.items[l.index()] = 0; ==> _ = l;
+Checker ==> for (lits) |l| c.falsified.items[l.index()] = c.step; ==> for (lits) |l| c.falsified.items[l.not().index()] = c.step;
+Checker ==> if (given.len != have.len) return ==> if (false) return
+Checker ==> if (a == l.not()) break; ==> if (a.v == l.v) break;
+Checker ==> if (lits.len == 0) c.refuted = true; ==> c.refuted = true;
+# Search and learning.
+Solver ==> c[k] = lie; ==> c[k] = other;
+Solver ==> if (s.levels.items[l.v] > s.levels.items[c[second].v]) second = i; ==> if (s.levels.items[l.v] < s.levels.items[c[second].v]) second = i;
+Solver ==> s.next_propagate = @min(s.next_propagate, start); ==> s.next_propagate = start + 1;
+Solver ==> if (l == 0 or x.source or x.removable) continue; ==> if (l == 0 or x.source or x.removable or x.needed) continue;
+Solver ==> if (f.next == c.len) { ==> if (f.next + 1 == c.len) {
+Solver ==> return p[a] > p[b]; ==> return p[a] < p[b];
+Solver ==> for (s.used_units.items) |v| s.hints.appendAssumeCapacity(s.units.items[v]); ==> for (s.used_units.items) |v| _ = v;
+Solver ==> if (s.seen.items[v].removed) s.chain(v); ==> if (false) s.chain(v);
+Solver ==> for (s.lits(reason)) |q| if (q != l) try ==> for (s.lits(reason)) |q| if (q == l) try
+Solver ==> if (!f.redundant or f.reason or ==> if (!f.redundant or
+Solver ==> s.reasons.items[l.v] = new; ==> s.reasons.items[l.v] = ref;
+Solver ==> if (is_reason) { ==> if (is_reason and false) {
+Solver ==> if (tautology or s.valueOf(l) > 0) { ==> if ((tautology and false) or s.valueOf(l) > 0) {
+Solver ==> if (i != 0 and c[i - 1] == l) { ==> if (false) {
+Solver ==> for (c) |l| if (s.states.items[l.v] == .eliminated) try simplify.restore(s, l.v); ==> for (c) |l| if (false) try simplify.restore(s, l.v);
+Solver ==> s.frozen.items[l.v] = true; ==> s.frozen.items[l.v] = false;
+Solver ==> for (s.learnt.items) |l| try s.failed.append(gpa, l.not()); ==> for (s.learnt.items[1..]) |l| try s.failed.append(gpa, l.not());
+Solver ==> try s.failed.appendSlice(gpa, &.{ a.not(), a }); ==> try s.failed.appendSlice(gpa, &.{a});
+Solver ==> if (s.exhausted()) |why| return .{ .unknown = why };\n            continue; ==> continue;
+order ==> s.step *= 1e-150; ==> 
+order ==> if (q.search == v) q.search = if (l.prev != none) l.prev else l.next; ==> 
+Limited ==> new - old <= self.max -| self.used ==> new - old <= self.max
+# Simplification.
+simplify ==> model[r.v] = while ==> model[r.v] = !while
+simplify ==> var i = e.records.items.len;\n        while (i > 0) {\n            i -= 1;\n            const r = e.records.items[i]; ==> var i: usize = 0;\n        while (i < e.records.items.len) {\n            defer i += 1;\n            const r = e.records.items[i];
+simplify ==> if (!r.live) continue; ==> 
+simplify ==> if (p.marks.items[l.not().index()]) return; ==> 
+simplify ==> try s.discard(ref, s.options.single_shot); ==> try s.discard(ref, true);
+simplify ==> if (i == 0 or !s.options.single_shot) try x.save ==> if (i == 0) try x.save
+simplify ==> if (same == c.len) { ==> if (same + 1 >= c.len) {
+simplify ==> if (extra != null and s.valueOf(extra.?) == 0) try s.hint(because); ==> if (extra != null and s.valueOf(extra.?) > 0) try s.hint(because);
+simplify ==> or s.frozen.items[v] or ==> or
+simplify ==> if (s.states.items[l.v] == .eliminated) {\n            try s.discard(ref, true); ==> if (s.states.items[l.v] == .eliminated and false) {\n            try s.discard(ref, true);
+simplify ==> s.queue.append(v); ==> 
+simplify ==> s.n_eliminated -= 1; ==> 
+# Equivalent literals.
+equivalence ==> p.low[l.index()] = @min(p.low[l.index()], p.met[b.index()]); ==> p.low[l.index()] = p.met[b.index()] + 1;
+equivalence ==> p.met[x.index()] = closed; ==> p.met[x.index()] = 1;
+equivalence ==> if (s.frozen.items[l.v]) { ==> if (s.frozen.items[l.v] and false) {
+equivalence ==> if (y == r.not()) { ==> if (y == r.not() and false) {
+equivalence ==> p.to[l.not().index()] = r.not(); ==> p.to[l.not().index()] = r;
+equivalence ==> if (p.to[l.index()] != l) try s.hint(p.because[l.index()]); ==> 
+equivalence ==> if (i != 0 and new[n - 1] == l) continue; ==> 
+equivalence ==> if (i != 0 and new[n - 1] == l.not()) return s.discard(ref, true); ==> 
+equivalence ==> s.setId(ref, id); ==> 
+equivalence ==> .lits = &.{ l.not(), r } }, ==> .lits = &.{ l.not(), r.not() } },
+equivalence ==> try s.scratch.append(s.gpaOf(), ==> try s.scratch.append(p.gpa,
+# Vivification.
+vivify ==> if (s.trail.items[s.control.items[keep]] != sorted[keep].not()) break; ==> 
+vivify ==> s.detach(ref); ==> 
+vivify ==> s.setUnit(l.not(), id); ==> s.setUnit(l, id);
+# Formats.
+proof ==> var n = l.index() + 2; ==> var n = l.index();
+proof ==> n & 0x7f | 0x80 ==> n & 0x7f
+dimacs ==> if (c.read < c.clauses) return ==> if (false) return
+dimacs ==> if (c.read == c.clauses) return i.bad ==> if (false) return i.bad
+dimacs ==> if (l.v >= c.vars) return ==> if (l.v >= c.vars and false) return
+dimacs ==> n = std.math.mul(u63, n, 10) catch return i.bad("the number is too large"); ==> n = n *% 10;
+dimacs ==> if (weight.? >= h.top) ==> if (weight.? > h.top)
+types ==> if (n == 0 or @abs(n) > max_vars) return null; ==> if (n == 0) return null;
+# Counting and weighing.
+cardinality ==> if (k == 1 and lits.len <= 5) { ==> if (k <= 2 and lits.len <= 5) {
+cardinality ==> const new = @min(n.inputs, k + 1); ==> const new = @min(n.inputs, k);
+cardinality ==> var j = (old + 1) -| i; ==> var j = (old + 2) -| i;
+cardinality ==> try atMost(s, gpa, others, lits.len - k); ==> try atMost(s, gpa, others, lits.len - k + 1);
+cores ==> if (i < fixed.*) still += 1; ==> if (i <= fixed.*) still += 1;
+cores ==> core.insertAssumeCapacity(0, l); ==> core.insertAssumeCapacity(0, l.not());
+MaxSat ==> m.lower += least; ==> m.lower += 1;
+MaxSat ==> try m.wish(b.counter, b.k + 1, least); ==> try m.wish(b.counter, b.k + 2, least);
+MaxSat ==> try m.wish(m.counters.items.len - 1, 1, least); ==> 
+MaxSat ==> if (m.upper != null and m.upper.? <= cost) return; ==> if (m.upper != null) return;
+MaxSat ==> m.weights.items[l.index()] += weight; ==> m.weights.items[l.index()] = weight;

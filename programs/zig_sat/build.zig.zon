@@ -1,0 +1,7 @@
+.{
+    .name = .zig_sat,
+    .version = "0.1.0",
+    .fingerprint = 0x3fca83eac00c7cba,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tools", "examples", "README.md", "MUTATIONS.md" },
+}
