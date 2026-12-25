@@ -39,3 +39,13 @@ pub const Row = struct {
         return std.fmt.parseInt(T, r.str(), 0) catch @panic("bad integer in a vector file");
     }
 };
+
+/// One of scapy's frames in messages.tsv, by name.
+pub fn message(name: []const u8, buf: *[2048]u8) []const u8 {
+    var rows: Rows = .init(@embedFile("messages.tsv"));
+    while (rows.next()) |r| {
+        var row = r;
+        if (std.mem.eql(u8, row.str(), name)) return row.hex(buf);
+    }
+    @panic("no such message vector");
+}

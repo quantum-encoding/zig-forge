@@ -49,7 +49,7 @@ pub fn build(b: *std.Build) void {
 
 /// Every file in vectors/ is embedded under its own name.
 fn addVectors(b: *std.Build, m: *std.Build.Module) void {
-    for ([_][]const u8{ "addresses.tsv", "packets.tsv" }) |name| {
+    for ([_][]const u8{ "addresses.tsv", "packets.tsv", "linux_answers.tsv", "linux_startup.tsv", "linux_source.tsv", "messages.tsv" }) |name| {
         m.addAnonymousImport(name, .{ .root_source_file = b.path(b.fmt("vectors/{s}", .{name})) });
     }
 }

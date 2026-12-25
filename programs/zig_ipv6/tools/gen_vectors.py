@@ -174,4 +174,121 @@ def packets():
         % scapy.__version__, rows)
 
 
-{"addresses": addresses, "packets": packets}[sys.argv[1]]()
+# ---- neighbor discovery and MLD messages, as Ethernet frames ----
+
+def messages():
+    import scapy
+    from scapy.layers.inet import UDP
+    from scapy.layers.inet6 import (ICMPv6MLDMultAddrRec, ICMPv6MLQuery, ICMPv6MLQuery2, ICMPv6MLReport,
+                                    ICMPv6MLDone, ICMPv6MLReport2, ICMPv6ND_NA, ICMPv6ND_NS, ICMPv6ND_RA,
+                                    ICMPv6ND_Redirect, ICMPv6ND_RS, ICMPv6NDOptDstLLAddr, ICMPv6NDOptMTU,
+                                    ICMPv6NDOptPrefixInfo, ICMPv6NDOptRDNSS, ICMPv6NDOptRedirectedHdr,
+                                    ICMPv6NDOptSrcLLAddr, ICMPv6PacketTooBig, IPv6, IPv6ExtHdrHopByHop,
+                                    PadN, RouterAlert)
+    from scapy.layers.l2 import Ether
+    host_mac, router_mac, other_mac = "02:00:00:00:00:01", "02:00:00:00:00:fe", "02:00:00:00:00:77"
+    host_ll, router_ll = "fe80::ff:fe00:1", "fe80::fe"
+    rows = []
+
+    def add(name, p):
+        rows.append((name, bytes(p).hex()))
+
+    def group(dst, src=router_ll, mac=router_mac, hlim=255):
+        low = ipaddress.IPv6Address(dst).packed[12:]
+        return Ether(src=mac, dst="33:33:" + ":".join("%02x" % b for b in low)) / IPv6(src=src, dst=dst, hlim=hlim)
+
+    def ra(options, src=router_ll, **k):
+        p = group("ff02::1", src=src) / ICMPv6ND_RA(**k)
+        for o in options:
+            p = p / o
+        return p
+    sll = ICMPv6NDOptSrcLLAddr(lladdr=router_mac)
+    pio = lambda prefix, plen=64, L=1, A=1, valid=86400, pref=14400: ICMPv6NDOptPrefixInfo(
+        prefix=prefix, prefixlen=plen, L=L, A=A, validlifetime=valid, preferredlifetime=pref)
+
+    add("ra-full", ra([sll, ICMPv6NDOptMTU(mtu=1400), pio("2001:db8:1::"), pio("2001:db8:2::", A=0),
+                       ICMPv6NDOptRDNSS(dns=["2001:db8::53"], lifetime=600)],
+                      chlim=61, M=0, O=1, routerlifetime=1800, reachabletime=20000, retranstimer=2000))
+    add("ra-bare", ra([], routerlifetime=1800))
+    add("ra-lifetime-0", ra([sll], routerlifetime=0))
+    add("ra-other-router", ra([ICMPv6NDOptSrcLLAddr(lladdr=other_mac)], src="fe80::77", routerlifetime=1800))
+    add("ra-global-source", ra([sll, pio("2001:db8:1::")], src="2001:db8::fe", routerlifetime=1800))
+    add("ra-hostile-values", ra([sll, ICMPv6NDOptMTU(mtu=1279), pio("2001:db8:3::", valid=100, pref=101),
+                                 pio("fe80::"), pio("ff02::"), pio("2001:db8:4::", plen=65), pio("2001:db8:5::", plen=129),
+                                 pio("2001:db8:6::", valid=0, pref=0)],
+                                chlim=1, routerlifetime=1800, reachabletime=3600001, retranstimer=1))
+    add("ra-mtu-9000", ra([sll, ICMPv6NDOptMTU(mtu=9000)], routerlifetime=1800))
+    for name, valid, pref in (("short", 60, 60), ("3h", 10800, 10800), ("5h", 18000, 18000), ("preferred-0", 86400, 0),
+                              ("infinite", 0xFFFFFFFF, 0xFFFFFFFF), ("week", 604800, 604800), ("withdrawn", 0, 0)):
+        add("ra-prefix-" + name, ra([sll, pio("2001:db8:1::", valid=valid, pref=pref)], routerlifetime=1800))
+
+    na = lambda R, S, O, mac, tgt="2001:db8:1::77", src=None, dst=host_ll: Ether(src=other_mac, dst=host_mac) / IPv6(
+        src=src or tgt, dst=dst, hlim=255) / ICMPv6ND_NA(tgt=tgt, R=R, S=S, O=O) / (
+        ICMPv6NDOptDstLLAddr(lladdr=mac) if mac else b"")
+    for r in (0, 1):
+        for s in (0, 1):
+            for o in (0, 1):
+                for label, mac in (("same", other_mac), ("diff", "02:00:00:00:00:78"), ("none", None)):
+                    add("na-R%d-S%d-O%d-%s" % (r, s, o, label), na(r, s, o, mac))
+    add("na-router-is-host", na(0, 1, 1, router_mac, tgt=router_ll))
+    add("na-dad-defend", group("ff02::1", src=host_ll, mac=other_mac) / ICMPv6ND_NA(tgt=host_ll, R=0, S=0, O=1) /
+        ICMPv6NDOptDstLLAddr(lladdr=other_mac))
+    add("na-solicited-multicast", group("ff02::1", src=host_ll, mac=other_mac) / ICMPv6ND_NA(tgt=host_ll, R=0, S=1, O=1))
+    add("ns-dad-collision", group("ff02::1:ff00:1", src="::", mac=other_mac) / ICMPv6ND_NS(tgt=host_ll))
+    add("ns-resolving-tentative", group("ff02::1:ff00:1", src="fe80::77", mac=other_mac) / ICMPv6ND_NS(tgt=host_ll) /
+        ICMPv6NDOptSrcLLAddr(lladdr=other_mac))
+
+    sent = IPv6(src=host_ll, dst="2001:db8:9::9") / UDP(sport=9, dport=9)
+    redirect = lambda tgt, dst="2001:db8:9::9", src=router_ll, lladdr="02:00:00:00:00:55", hlim=255: Ether(
+        src=router_mac, dst=host_mac) / IPv6(src=src, dst=host_ll, hlim=hlim) / ICMPv6ND_Redirect(tgt=tgt, dst=dst) / \
+        ICMPv6NDOptDstLLAddr(lladdr=lladdr) / ICMPv6NDOptRedirectedHdr(pkt=sent)
+    add("redirect-router", redirect("fe80::55"))
+    add("redirect-on-link", redirect("2001:db8:9::9"))
+    add("redirect-global-target", redirect("2001:db8:9::1"))
+    add("redirect-multicast", redirect("fe80::55", dst="ff0e::1"))
+    add("redirect-not-the-router", redirect("fe80::55", src="fe80::66"))
+    add("redirect-global-source", redirect("fe80::55", src="2001:db8::fe"))
+    add("redirect-forwarded", redirect("fe80::55", hlim=254))
+    add("redirect-unknown-destination", redirect("fe80::55", dst="2001:db8:8::8"))
+
+    big = lambda mtu, dst="2001:db8:9::9", src=host_ll: Ether(src=router_mac, dst=host_mac) / IPv6(
+        src="2001:db8:ffff::1", dst=src) / ICMPv6PacketTooBig(mtu=mtu) / IPv6(src=src, dst=dst) / UDP(sport=9, dport=9)
+    for mtu in (1279, 1280, 1400, 1450, 1500, 65535, 70000):
+        add("too-big-%d" % mtu, big(mtu))
+    add("too-big-stranger", big(1300, dst="2001:db8:7::7"))
+
+    ra_hbh = IPv6ExtHdrHopByHop(options=[RouterAlert(value=0), PadN(optdata=b"")])
+    q = lambda dst="ff02::1", src=router_ll, hlim=1: group(dst, src=src, hlim=hlim)
+    add("mld2-general", q() / ra_hbh / ICMPv6MLQuery2(mrd=1000, QRV=2, QQIC=125))
+    add("mld2-general-float", q() / ra_hbh / ICMPv6MLQuery2(mrd=0x9234, QRV=2, QQIC=125))
+    add("mld2-group", q("ff0e::7") / ra_hbh / ICMPv6MLQuery2(mrd=1000, mladdr="ff0e::7"))
+    add("mld2-sources", q("ff0e::7") / ra_hbh / ICMPv6MLQuery2(mrd=1000, mladdr="ff0e::7",
+                                                               sources=["2001:db8::a", "2001:db8::b"]))
+    add("mld2-sources-many", q("ff0e::7") / ra_hbh / ICMPv6MLQuery2(
+        mrd=1000, mladdr="ff0e::7", sources=["2001:db8::%x" % i for i in range(1, 20)]))
+    add("mld1-general", q() / ra_hbh / ICMPv6MLQuery(mrd=1000))
+    add("mld-no-router-alert", q() / ICMPv6MLQuery2(mrd=1000))
+    add("mld-hop-limit-2", q(hlim=2) / ra_hbh / ICMPv6MLQuery2(mrd=1000))
+    add("mld-global-source", q(src="2001:db8::fe") / ra_hbh / ICMPv6MLQuery2(mrd=1000))
+    add("mld1-overheard", group("ff0e::7", src="fe80::77", mac=other_mac, hlim=1) / ra_hbh / ICMPv6MLReport(mladdr="ff0e::7"))
+
+    # What the host should send, for byte comparison.
+    ours = lambda dst, hlim=255, src=host_ll: group(dst, src=src, mac=host_mac, hlim=hlim)
+    add("want-ns-multicast", ours("ff02::1:ff00:77") / ICMPv6ND_NS(tgt="fe80::77") / ICMPv6NDOptSrcLLAddr(lladdr=host_mac))
+    add("want-ns-unicast", Ether(src=host_mac, dst=other_mac) / IPv6(src=host_ll, dst="fe80::77", hlim=255) /
+        ICMPv6ND_NS(tgt="fe80::77") / ICMPv6NDOptSrcLLAddr(lladdr=host_mac))
+    add("want-rs", ours("ff02::2") / ICMPv6ND_RS() / ICMPv6NDOptSrcLLAddr(lladdr=host_mac))
+    rec = lambda t, g, s=(): ICMPv6MLDMultAddrRec(rtype=t, dst=g, sources=list(s))
+    rep = lambda *r: ours("ff02::16", hlim=1) / ra_hbh / ICMPv6MLReport2(records=list(r))
+    add("want-mld2-join", rep(rec(4, "ff0e::7")))
+    add("want-mld2-leave", rep(rec(3, "ff0e::7")))
+    add("want-mld2-current", rep(rec(2, "ff02::1:ff00:1"), rec(2, "ff0e::7")))
+    add("want-mld2-group", rep(rec(2, "ff0e::7")))
+    add("want-mld2-sources", rep(rec(1, "ff0e::7", ["2001:db8::a", "2001:db8::b"])))
+    add("want-mld1-report", ours("ff0e::7", hlim=1) / ra_hbh / ICMPv6MLReport(mladdr="ff0e::7"))
+    add("want-mld1-done", ours("ff02::2", hlim=1) / ra_hbh / ICMPv6MLDone(mladdr="ff0e::7"))
+    out("messages.tsv", "scapy %s, tools/gen_vectors.py. name, Ethernet frame. The host is %s, %s; the router %s, %s"
+        % (scapy.__version__, host_mac, host_ll, router_mac, router_ll), rows)
+
+
+{"addresses": addresses, "packets": packets, "messages": messages}[sys.argv[1]]()
