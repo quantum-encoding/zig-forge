@@ -7,6 +7,7 @@ const dhcp = @import("zig_dhcp");
 const ip4 = dhcp.ip4;
 const journal = dhcp.journal;
 const Address = ip4.Address;
+const Address6 = dhcp.v6.Address;
 
 pub const Fd = i32;
 pub const Error = error{SystemError};
@@ -188,13 +189,67 @@ pub fn sendUdp(fd: Fd, to: Address, port: u16, payload: []const u8) Error!void {
     _ = try check(linux.sendto(fd, payload.ptr, payload.len, 0, @ptrCast(&a), @sizeOf(linux.sockaddr.in)));
 }
 
+/// A UDP socket over IPv6 on `port` of one interface.
+pub const Udp6 = struct {
+    fd: Fd,
+    index: u32,
+
+    /// Hears multicast to `groups` too.
+    pub fn open(i: *const Interface, port: u16, groups: []const Address6) Error!Udp6 {
+        const ipv6 = linux.IPPROTO.IPV6;
+        const fd: Fd = @intCast(try check(linux.socket(linux.AF.INET6, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0)));
+        errdefer close(fd);
+        const on = std.mem.asBytes(&@as(i32, 1));
+        try option(fd, linux.SOL.SOCKET, linux.SO.BINDTODEVICE, i.name());
+        try option(fd, ipv6, 26, on); // IPV6_V6ONLY
+        try option(fd, ipv6, 49, on); // IPV6_RECVPKTINFO
+        try option(fd, ipv6, 17, std.mem.asBytes(&i.index)); // IPV6_MULTICAST_IF
+        const a = sockaddr(.unspecified, 0, port);
+        _ = try check(linux.bind(fd, @ptrCast(&a), @sizeOf(linux.sockaddr.in6)));
+        // struct ipv6_mreq
+        for (groups) |g| try option(fd, ipv6, 20, &(g.bytes ++ std.mem.toBytes(i.index)));
+        return .{ .fd = fd, .index = i.index };
+    }
+    fn sockaddr(a: Address6, index: u32, port: u16) linux.sockaddr.in6 {
+        return .{ .port = std.mem.nativeToBig(u16, port), .flowinfo = 0, .addr = a.bytes, .scope_id = if (a.isLinkLocal() or a.isMulticast()) index else 0 };
+    }
+
+    pub const Received = struct { bytes: []const u8, src: Address6, dst: Address6 };
+
+    /// Null when there is nothing more. What did not fit comes back empty.
+    pub fn receive(s: Udp6, buf: []u8) ?Received {
+        var from: linux.sockaddr.in6 = undefined;
+        var iov = [1]std.posix.iovec{.{ .base = buf.ptr, .len = buf.len }};
+        var control: [64]u8 align(8) = undefined;
+        var m: linux.msghdr = .{ .name = @ptrCast(&from), .namelen = @sizeOf(linux.sockaddr.in6), .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
+        const n = linux.recvmsg(s.fd, &m, linux.MSG.TRUNC);
+        const nothing: Received = .{ .bytes = "", .src = .unspecified, .dst = .unspecified };
+        switch (linux.errno(n)) {
+            .SUCCESS => {},
+            .INTR => return nothing,
+            else => return null,
+        }
+        // struct cmsghdr with IPV6_PKTINFO, then struct in6_pktinfo.
+        if (n > buf.len or m.controllen < 36 or std.mem.readInt(i32, control[12..16], .native) != 50) return nothing;
+        return .{ .bytes = buf[0..n], .src = .{ .bytes = from.addr }, .dst = .{ .bytes = control[16..32].* } };
+    }
+
+    pub fn send(s: Udp6, to: Address6, port: u16, payload: []const u8) Error!void {
+        const a = sockaddr(to, s.index, port);
+        _ = try check(linux.sendto(s.fd, payload.ptr, payload.len, 0, @ptrCast(&a), @sizeOf(linux.sockaddr.in6)));
+    }
+};
+
 // ---- rtnetlink ----
 
 pub const Netlink = struct {
     fd: Fd,
     seq: u32 = 0,
 
-    /// `groups`: 1 to hear of links that change.
+    /// Groups for `open`.
+    pub const link_changes = 1;
+    pub const address6_changes = 0x100;
+
     pub fn open(groups: u32) Error!Netlink {
         const nonblock: u32 = if (groups != 0) linux.SOCK.NONBLOCK else 0;
         const fd: Fd = @intCast(try check(linux.socket(linux.AF.NETLINK, linux.SOCK.RAW | linux.SOCK.CLOEXEC | nonblock, 0)));
@@ -214,6 +269,96 @@ pub const Netlink = struct {
             .INTR => {},
             else => return some,
         };
+    }
+
+    pub const Address6Event = struct {
+        index: u32,
+        address: Address6,
+        /// Checked for duplicates, or being used while that goes on.
+        usable: bool,
+        /// Taken away because another host has it.
+        duplicate: bool,
+    };
+
+    /// Calls `f(context, event)` for every IPv6 address in what is waiting. Returns whether
+    /// there was anything.
+    pub fn drainAddresses(n: *Netlink, context: anytype, comptime f: fn (@TypeOf(context), Address6Event) void) bool {
+        var buf: [16384]u8 align(4) = undefined;
+        var some = false;
+        while (true) {
+            const rc = linux.read(n.fd, &buf, buf.len);
+            switch (linux.errno(rc)) {
+                .SUCCESS => {
+                    some = true;
+                    _ = addresses(buf[0..rc], context, f);
+                },
+                .NOBUFS => some = true,
+                .INTR => {},
+                else => return some,
+            }
+        }
+    }
+
+    /// The same for every IPv6 address there is.
+    pub fn listAddresses(n: *Netlink, context: anytype, comptime f: fn (@TypeOf(context), Address6Event) void) Error!void {
+        n.seq += 1;
+        var q: [24]u8 align(4) = @splat(0);
+        std.mem.writeInt(u32, q[0..4], q.len, .native);
+        std.mem.writeInt(u16, q[4..6], 22, .native); // RTM_GETADDR
+        std.mem.writeInt(u16, q[6..8], 0x301, .native); // NLM_F_REQUEST | NLM_F_DUMP
+        std.mem.writeInt(u32, q[8..12], n.seq, .native);
+        q[16] = linux.AF.INET6;
+        const to: linux.sockaddr.nl = .{ .pid = 0, .groups = 0 };
+        _ = try check(linux.sendto(n.fd, &q, q.len, 0, @ptrCast(&to), @sizeOf(linux.sockaddr.nl)));
+        var buf: [16384]u8 align(4) = undefined;
+        while (true) {
+            const rc = linux.read(n.fd, &buf, buf.len);
+            if (linux.errno(rc) == .INTR) continue;
+            const len = try check(rc);
+            if (len < 16 or addresses(buf[0..len], context, f)) return;
+        }
+    }
+
+    /// True at the end of a dump.
+    fn addresses(all: []const u8, context: anytype, comptime f: fn (@TypeOf(context), Address6Event) void) bool {
+        var rest = all;
+        while (rest.len >= 16) {
+            const len = std.mem.readInt(u32, rest[0..4], .native);
+            const kind = std.mem.readInt(u16, rest[4..6], .native);
+            if (len < 16 or len > rest.len) return true;
+            // NLMSG_ERROR, NLMSG_DONE
+            if (kind == 2 or kind == 3) return true;
+            const m = rest[16..len];
+            rest = rest[@min(rest.len, std.mem.alignForward(usize, len, 4))..];
+            // RTM_NEWADDR, RTM_DELADDR; struct ifaddrmsg, then attributes.
+            if ((kind != 20 and kind != 21) or m.len < 8 or m[0] != linux.AF.INET6) continue;
+            var flags: u32 = m[2];
+            var address: ?Address6 = null;
+            var at = m[8..];
+            while (at.len >= 4) {
+                const n = std.mem.readInt(u16, at[0..2], .native);
+                if (n < 4 or n > at.len) break;
+                const v = at[4..n];
+                switch (std.mem.readInt(u16, at[2..4], .native)) {
+                    1 => if (v.len == 16) {
+                        address = .{ .bytes = v[0..16].* };
+                    },
+                    8 => if (v.len == 4) {
+                        flags = std.mem.readInt(u32, v[0..4], .native);
+                    },
+                    else => {},
+                }
+                at = at[@min(at.len, std.mem.alignForward(usize, n, 4))..];
+            }
+            // IFA_F_DADFAILED 8, IFA_F_TENTATIVE 0x40, IFA_F_OPTIMISTIC 4
+            f(context, .{
+                .index = std.mem.readInt(u32, m[4..8], .native),
+                .address = address orelse continue,
+                .usable = kind == 20 and flags & 8 == 0 and (flags & 0x40 == 0 or flags & 4 != 0),
+                .duplicate = flags & 8 != 0,
+            });
+        }
+        return false;
     }
 
     const Message = struct {
@@ -274,6 +419,22 @@ pub const Netlink = struct {
         var m: Message = .{};
         m.bytes(&(.{ linux.AF.INET, len, 0, 0 } ++ std.mem.toBytes(index)));
         m.attribute(2, &a.bytes);
+        try n.ask(&m, 21, 0);
+    }
+
+    /// Add an address of its own, which says nothing about its neighbours, or give it new
+    /// lifetimes in seconds.
+    pub fn setAddress6(n: *Netlink, index: u32, a: Address6, preferred: u32, valid: u32) Error!void {
+        var m: Message = .{};
+        m.bytes(&(.{ linux.AF.INET6, 128, 0, 0 } ++ std.mem.toBytes(index)));
+        m.attribute(1, &a.bytes);
+        m.attribute(6, std.mem.sliceAsBytes(&[4]u32{ preferred, valid, 0, 0 }));
+        try n.ask(&m, 20, create_or_replace);
+    }
+    pub fn removeAddress6(n: *Netlink, index: u32, a: Address6) Error!void {
+        var m: Message = .{};
+        m.bytes(&(.{ linux.AF.INET6, 128, 0, 0 } ++ std.mem.toBytes(index)));
+        m.attribute(1, &a.bytes);
         try n.ask(&m, 21, 0);
     }
 

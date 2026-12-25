@@ -1,24 +1,26 @@
 # zig_dhcp
 
-A DHCPv4 client and a DHCPv4 server in pure Zig: cores without I/O that take frames, the time and
-random numbers and give back frames to send and settings to apply, and `zdhcp`, a program for Linux
-built on them. DHCPv6 is not in it yet.
+DHCP clients and servers for IPv4 and IPv6 in pure Zig: cores without I/O that take messages, the
+time and random numbers and give back messages to send and settings to apply, and `zdhcp`, a program
+for Linux built on them.
 
-The client gets an address, checks that nobody else uses it, renews, rebinds, declines and
-releases it. The server gives out addresses on its own links and behind relays; a lease is on disk
-before the client hears of it. The cores allocate nothing after `Server.init`, call no OS and
-compile for freestanding targets. SLAAC is in `../zig_ipv6`.
+The clients get an address, renew, rebind, decline and release it; the DHCPv6 one also gets a
+delegated prefix, or settings only. The servers give out addresses, and prefixes, on their own links
+and behind relays; a lease is on disk before the client hears of it. The cores allocate nothing
+after `Server.init`, call no OS and compile for freestanding targets. SLAAC and duplicate detection
+for IPv6 are in `../zig_ipv6`, which is the only import.
 
 ## The program
 
 ```sh
 zig build -Doptimize=safe          # zig-out/bin/zdhcp; on Linux static, without libc
 sudo zdhcp client eth0 --resolv /etc/resolv.conf --state /var/lib/zdhcp/eth0
+sudo zdhcp client6 eth0 --prefix 56          # or --stateless, --no-address
 sudo zdhcp server zdhcp.toml
 zdhcp check zdhcp.toml ; zdhcp leases /var/lib/zdhcp/leases
 ```
 
-`zdhcp --help` lists the client's options. On macOS only `check` and `leases` work.
+`zdhcp --help` lists the clients' options. On macOS only `check` and `leases` work.
 
 ```toml
 lease_file = "/var/lib/zdhcp/leases"   # and .lock and .new beside it
@@ -51,9 +53,39 @@ code = 66
 text = "tftp.example.net"              # or hex = "..."
 ```
 
+For DHCPv6 there are `[[subnet6]]` tables, in the same file or another, served by the same process:
+
+```toml
+lease_file6 = "/var/lib/zdhcp/leases6" # not the same file as lease_file
+duid = "00030001025e00005301"          # the server's identifier; else made of the first MAC address
+
+[[subnet6]]
+interface = "eth0"
+network = "2001:db8:1::/64"
+ranges = ["2001:db8:1::1000-2001:db8:1::ffff:ffff"]
+delegations = ["2001:db8:8000::/40 56"]   # prefixes of length 56 out of this one
+dns = ["2001:db8::53"]
+search = ["example.net"]
+lease = 7200                           # also preferred, crowded_lease, max_leases (4096), refresh
+rapid_commit = false                   # only where there is one server
+preference = 0                         # also known_only, authoritative, relays, [[subnet6.option]]
+
+[[subnet6.host]]
+duid = "0003000102005e005301"
+address = "2001:db8:1::10"
+prefix = "2001:db8:9000::/48"
+```
+
+`client6` sets addresses as /128: what is on the link, and the default route, come from router
+advertisements, which the kernel handles and `zdhcp` does not send. Delegated prefixes are printed
+and given to the script; dividing them among interfaces is the script's work, and routing them to the
+client is the work of whoever runs the server's router.
+
 A script (`--script`) is started directly, without a shell, with `bound`, `renewed` or `lost` as its
 argument and the settings in `ZDHCP_ADDRESS`, `_PREFIX`, `_SERVER`, `_LEASE`, `_ROUTERS`, `_ROUTES`,
-`_DNS`, `_NTP`, `_SEARCH`, `_DOMAIN`, `_HOSTNAME`, `_MTU`, `_INTERFACE`. It has 30 seconds.
+`_DNS`, `_NTP`, `_SEARCH`, `_DOMAIN`, `_HOSTNAME`, `_MTU`, `_INTERFACE`. It has 30 seconds. From
+`client6` it gets `ZDHCP_ADDRESSES` and `_PREFIXES` (each `address/length,preferred,valid`, in seconds),
+`_SERVER` (the DUID), `_DNS`, `_SEARCH`, `_INTERFACE`, and the event can be `settings`.
 
 ## The library
 
@@ -73,6 +105,10 @@ while (c.poll(now, &buf)) |o| switch (o) {
 };
 ```
 
+`dhcp.v6.Client` is used the same way, but takes and gives UDP payloads: the IP stack below sends them
+from its link-local address to `ff02::1:2` port 547, checks new addresses for duplicates and reports
+one with `client.conflict(now, address)`. `tests/v6_test.zig` runs it on two `zig_ipv6` hosts.
+
 `Server.receive(now, request, &out)` answers one message or returns null, with the reason in
 `note`. Its `Storage` is four functions; `src/linux.zig` has one for files.
 
@@ -83,11 +119,14 @@ while (c.poll(now, &buf)) |o| switch (o) {
 | `src/frame.zig` | Ethernet, ARP, IPv4, UDP | |
 | `src/client.zig` | the client | RFC 2131 4.4, 4361, 6842, 7844, 5227 2.1 |
 | `src/server.zig` | the server | RFC 2131 4.3, 3046 2.2, 6842 |
-| `src/table.zig`, `src/journal.zig` | leases in memory and on disk | |
+| `src/v6/message.zig` | DHCPv6 messages, options, relay envelopes | RFC 8415 7 to 9, 21, 3646 |
+| `src/v6/client.zig` | the DHCPv6 client | RFC 8415 15, 16, 18.2, 7844 4 |
+| `src/v6/server.zig` | the DHCPv6 server | RFC 8415 13, 16, 18.3, 19.3 |
+| `src/table.zig`, `src/journal.zig` | leases in memory and on disk, for both | |
 
 ## What is checked
 
-Everyone on the link is taken to be hostile. DHCPv4 has no authentication, so whoever answers
+Everyone on the link is taken to be hostile. DHCP has no authentication in use, so whoever answers
 first with the right transaction id is the server; the cores limit what that is worth.
 
 - **Client.** Transaction ids come from the caller's random numbers. Answers must have the id, the
@@ -101,7 +140,15 @@ first with the right transaction id is the server; the cores limit what that is 
   than a fifth of a pool is free, first leases last 10 minutes. At most a quarter of a pool
   can be declined. Asking for a renewal again and again costs no writes. Answers go only to
   configured relays and to addresses inside the subnet. All tables have a fixed size.
-- **Not stopped:** a client that changes its MAC with every request can take every free address, and
+- **DHCPv6 client.** Answers must have the transaction id and this client's DUID and IAID, come to the
+  link-local address, and bring only what was asked for. Addresses and prefixes must be ones that can be
+  used, lifetimes in order and at least 60 seconds, T1 no sooner than 30 seconds. At most 20 messages in
+  a burst, then one a second. `--server` listens to one DUID, which can be forged.
+- **DHCPv6 server.** New addresses and prefixes are picked with a secret, not in order. A message gets
+  at most four addresses and four prefixes. A lease can be released and declined only from the
+  link-local address that got it. Relayed messages are taken only from configured agents, at most 8
+  deep. The limits on short pools, declines, offers and writes are those of the DHCPv4 server.
+- **Not stopped:** a client that changes its MAC or DUID with every request can take every free address, and
   a host on the link can answer in the server's name. That takes port security and DHCP snooping
   in the switch.
 
@@ -118,16 +165,19 @@ and with `SIGKILL`, not by cutting the power of a machine.
 
 ## Tests
 
-`zig build test`: 59 tests and the freestanding compile. The Zig is the forge's patched 0.17.0.
+`zig build test`: 101 tests and the freestanding compile. The Zig is the forge's patched 0.17.0.
 
 | Anchor | Compared |
 |---|---|
 | Wireshark 4.0.17 (`tshark`) | 23 recorded messages of dnsmasq, ISC dhcpd and dhclient, Kea, udhcpd, udhcpc, dhcpcd and zdhcp: same options, octet for octet (`vectors/captured.tsv`, made by `tools/vectors.py`) |
+| Wireshark 4.0.17 | 36 DHCPv6 messages of dnsmasq (server and relay), Kea, dhclient, dhcpcd, dhcp6c and zdhcp: the same type, identifiers, addresses, prefixes, times, status and settings (`vectors/captured6.tsv`) |
 | RFC 3396 8, 3397 3, 3442 | their examples |
 | RFC 2131 4.1, 4.3, tables 3 and 4 | which fields and options, which answer in which state |
+| RFC 8415 15, 16, 18; 7844 4 | times between tries, what is discarded, which answer to which message, what an anonymous client sends |
+| `../zig_ipv6` | the client and server over its UDP, multicast and duplicate detection, with a conflict |
 
 **Against other programs:** `tools/live.py` runs `zdhcp` in network namespaces with each of them. On
-25 Dec 2026, on Debian 12: 39 checks, 0 failed.
+25 Dec 2026, on Debian 12: 72 checks, 0 failed.
 
 | | with | checked |
 |---|---|---|
@@ -137,15 +187,22 @@ and with `SIGKILL`, not by cutting the power of a machine.
 | server | udhcpc (BusyBox 1.35) | settings, renewal, the server killed and restarted, release |
 | server | ISC dhclient 4.4.3, dhcpcd 9.4.1 | an address with its settings, classless routes |
 | server | dnsmasq as relay | an address and a renewal |
+| client6 | dnsmasq 2.90 | settings, renewal, release; settings only, anonymously, beside SLAAC; conflict and decline |
+| client6 | Kea 2.2.0 | an address and a prefix with rapid commit; giving both up when the server is gone; a prefix only, anonymously |
+| server, v6 | ISC dhclient 4.4.3 | an address, a prefix, settings, release |
+| server, v6 | dhcpcd 9.4.1 | an address and a prefix, the server killed and restarted, renewal |
+| server, v6 | WIDE dhcp6c | an address and a prefix |
+| server, v6 | dnsmasq as relay | an address and a renewal |
+| both | each other | reservations, v4 and v6 in one process, the link going down and up |
 
 ```sh
-sudo python3 -I tools/live.py zig-out/bin/zdhcp        # 97 seconds
+sudo python3 -I tools/live.py zig-out/bin/zdhcp        # 93 seconds
 ```
 
-**Power cuts:** 200 random lives with writes that fail at any point (`tests/power_test.zig`).
-**Hostile input:** 60,000 invented messages to a server and 3,000 client lives, with every input
-ending at an unreadable page. Longer: `zig build suite -Doptimize=safe -Dtest-filter=fuzz -Dfuzz=60 -Dfuzz-seed=1`.
-**Mutations:** 72 rules broken one at a time, each noticed by a test (`MUTATIONS.md`).
+**Power cuts:** 200 random lives with writes that fail at any point, and 100 with DHCPv6.
+**Hostile input:** for each protocol 60,000 invented messages to a server and 3,000 client lives, with
+every input ending at an unreadable page. Longer: `zig build suite -Doptimize=safe -Dtest-filter=fuzz -Dfuzz=60 -Dfuzz-seed=1`.
+**Mutations:** 128 rules broken one at a time, each noticed by a test (`MUTATIONS.md`).
 
 RFC texts, `https://www.rfc-editor.org/rfc/rfcNNNN.txt`, sha256:
 
@@ -154,9 +211,11 @@ RFC texts, `https://www.rfc-editor.org/rfc/rfcNNNN.txt`, sha256:
     3396 1093f376d3937e151cda05567f3b60ce29487c4c010ad77483001e70bfa49623
     3397 00493047cb4915db7753ab959dc7c1c5311a940c73f54a5cf1223345653a3177
     3442 1601791a4a22d08ebb205b4dab88b034e376bdd4c233fb8458b1daeb371e5a0c
+    3646 d96648fe122539da800d23ff128d21e3fc962bdc034d571b1b863ce60a1c6a93
     4361 84a37802e74aad730cabcbf5fa3051c8d02ad286c6c46a044b0491bb765637d4
     6842 fa5ee87eac46d97d8e4c6448e5588e9d5f87624622a45137de384873dbe87c4f
     7844 359b456e9be5acaa618d654aa10f0d330696e8c2cf9a09ca6c143df7881fa3c8
+    8415 3a3540c90ef2da48caa5cba627455025ef8cff6d1f988c6d0a83305485e4aa0a
 
 ## Where it differs from the RFCs
 
@@ -167,10 +226,18 @@ RFC texts, `https://www.rfc-editor.org/rfc/rfcNNNN.txt`, sha256:
 - Without `identifier`, the client identifier is the MAC address, as most clients send, not the
   DUID that RFC 4361 asks for. The program has no option for a DUID.
 - The server does not look whether an address is in use before it offers it.
+- DHCPv6: the default DUID is made of the MAC address (type 3), so it changes with the network card.
+- DHCPv6: when one of several leases is lost to a conflict, the client asks for another after a minute.
+- DHCPv6: IAs beyond the fourth of a kind get no answer at all, not a status.
+- DHCPv6: a release or decline from another link-local address is answered with success, but ignored.
 
 ## Not supported
 
-- DHCPv6. IPv6 router advertisements.
+- DHCPv6: Reconfigure and authentication, temporary addresses (IA_TA), the unicast option, FQDN (RFC
+  4704), NTP servers (RFC 5908), leasequery, exclusion of a prefix (RFC 6603), a relay agent. More than
+  one address per IA from the server. A state file for the client: after a restart the server
+  knows it by its DUID.
+- Sending router advertisements; starting `client6` by their M and O flags.
 - Authentication (RFC 3118), forced renewal (RFC 3203), rapid commit (RFC 4039), leasequery,
   failover between servers, dynamic DNS, DHCPINFORM as a client, BOOTP clients.
 - Link layers other than Ethernet, VLAN tags, IP fragments.
@@ -211,6 +278,16 @@ another host, and the kernel uses it without end. There is no retransmission.
 7. **Test.** QEMU against its own server first; then a TAP with `zdhcp server` and `lease = 120`,
    and see a renewal after a minute, the address given up after the server is stopped, and another
    one after a restart of the server with other ranges; then Google Cloud.
+
+**DHCPv6** comes after steps 1 to 7 of the plan in `../zig_ipv6/README.md`, which give the kernel a
+link-local address, SLAAC and UDP. Then `net/dhcp6.zig`: a `dhcp.v6.Client`, used like the one above
+under the same lock as `ipv6.host`. Call `start` once `host.addresses.linkLocal()` is there, when a router
+advertisement has the M flag, or `inform` when it has only the O flag; `zig_ipv6` does not report the
+flags today, so that is a small addition there. `.send`: `host.send` to `message.servers` from port 546 to
+547, with `checksum_at = 6`. Datagrams to port 546: `client.receive`, if they came to the link-local
+address. `.bound`: `host.addAddress(now, address, 128)`, and remove what is no longer in the lease; when an
+entry's state becomes `.duplicate`, remove it and call `client.conflict`. The test "over zig_ipv6" in
+`tests/v6_test.zig` does all of this.
 
 A server on Zigix needs `src/linux.zig` replaced: a raw socket, and a `Storage` whose `append` is
 durable, which takes `fsync` to reach the disk.

@@ -106,6 +106,8 @@ pub const Lost = enum {
     released,
     /// By `start` without a previous address.
     abandoned,
+    /// DHCPv6 only: another host has the address.
+    conflict,
 };
 
 pub const Event = union(enum) {
@@ -622,7 +624,8 @@ fn sameSettings(a: *const Lease, b: *const Lease) bool {
         std.mem.eql(u8, std.mem.sliceAsBytes(a.ntp.slice()), std.mem.sliceAsBytes(b.ntp.slice())) and
         sameRoutes(a.routes.slice(), b.routes.slice()) and
         sameName(&a.domain, &b.domain) and sameName(&a.host_name, &b.host_name) and
-        a.search.len == b.search.len and for (a.search.slice(), b.search.slice()) |*x, *y| {
+        a.search.len == b.search.len and for (a.search.slice(), b.search.slice()) |*x, *y|
+    {
         if (!std.mem.eql(u8, x.slice(), y.slice())) break false;
     } else true;
 }

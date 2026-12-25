@@ -6,30 +6,31 @@ const dhcp = @import("zig_dhcp");
 const sys = @import("linux.zig");
 const config = @import("config.zig");
 const main = @import("main.zig");
+const daemon6 = @import("daemon6.zig");
 const ip4 = dhcp.ip4;
 const Address = ip4.Address;
 const Lease = dhcp.client.Lease;
 const refuse = main.refuse;
 
-fn say(comptime fmt: []const u8, args: anytype) void {
+pub fn say(comptime fmt: []const u8, args: anytype) void {
     std.debug.print(fmt ++ "\n", args);
 }
-fn must(comptime what: []const u8, v: anytype) @typeInfo(@TypeOf(v)).error_union.payload {
+pub fn must(comptime what: []const u8, v: anytype) @typeInfo(@TypeOf(v)).error_union.payload {
     return v catch |e| {
         if (e == error.SystemError) refuse(what ++ ": {t}", .{sys.last_error});
         refuse(what ++ ": {t}", .{e});
     };
 }
-fn warn(comptime what: []const u8, v: sys.Error!void) void {
+pub fn warn(comptime what: []const u8, v: sys.Error!void) void {
     v catch say("zdhcp: " ++ what ++ ": {t}", .{sys.last_error});
 }
 
 /// Milliseconds for poll(2) until `deadline`.
-fn waitTime(now: u64, deadline: u64) i32 {
+pub fn waitTime(now: u64, deadline: u64) i32 {
     if (deadline == dhcp.client.never) return -1;
     return @intCast(@min(deadline -| now, 60_000));
 }
-fn wait(fds: []linux.pollfd, ms: i32) void {
+pub fn wait(fds: []linux.pollfd, ms: i32) void {
     for (fds) |*f| f.revents = 0;
     if (linux.errno(linux.poll(fds.ptr, @intCast(fds.len), ms)) != .SUCCESS) for (fds) |*f| {
         f.revents = 0;
@@ -150,7 +151,7 @@ const ClientRun = struct {
     }
 };
 
-fn joined(a: std.mem.Allocator, items: anytype) ![]const u8 {
+pub fn joined(a: std.mem.Allocator, items: anytype) ![]const u8 {
     var w: std.Io.Writer.Allocating = .init(a);
     for (items, 0..) |x, i| try w.writer.print("{s}{f}", .{ if (i == 0) "" else " ", x });
     return w.written();
@@ -195,7 +196,7 @@ pub fn client(a: std.mem.Allocator, name: []const u8, o: main.ClientOptions) !vo
     must("random numbers", sys.fillRandom(&seed));
     var prng: std.Random.DefaultCsprng = .init(seed);
     const signals = must("signals", sys.openSignals());
-    var links = must("netlink", sys.Netlink.open(1));
+    var links = must("netlink", sys.Netlink.open(sys.Netlink.link_changes));
     var r: ClientRun = .{
         .a = a,
         .o = o,
@@ -325,64 +326,87 @@ const Records = struct {
     }
 };
 
+/// A server with its lease file open. `S` is the DHCPv4 or the DHCPv6 one, `options` what it
+/// needs beside the time, the seed and the storage.
+pub fn start(comptime S: type, a: std.mem.Allocator, path: []const u8, wall: u64, options: anytype) !*S {
+    const store = try a.create(sys.Store);
+    store.* = must("lease file", sys.Store.open(a, path));
+    const opened = linux.open(store.file.path, .{ .NOFOLLOW = true, .CLOEXEC = true }, 0);
+    var records: Records = .{ .fd = if (linux.errno(opened) == .NOENT) -1 else @intCast(must("lease file", sys.check(opened))) };
+    var o: S.Options = undefined;
+    inline for (comptime std.meta.fieldNames(@TypeOf(options))) |f| @field(o, f) = @field(options, f);
+    must("random numbers", sys.fillRandom(&o.seed));
+    o.now = (wall + sys.boottime()) / 1000;
+    o.storage = store.storage();
+    const s = try a.create(S);
+    s.* = must("cannot start", S.init(a, o, &records));
+    if (records.fd >= 0) sys.close(records.fd);
+    return s;
+}
+
+/// Not more than one line a second of each kind that matters.
+pub const Notes = struct {
+    last: [2]u64 = .{ 0, 0 },
+
+    /// Whether to tell of it.
+    pub fn due(n: *Notes, note: dhcp.server.Note, now: u64) bool {
+        const kind: usize = switch (note) {
+            .storage_failed => 0,
+            .pool_full, .conflict => 1,
+            else => return false,
+        };
+        defer n.last[kind] = now;
+        return n.last[kind] != now;
+    }
+};
+
 const Link = struct { interface: sys.Interface, packets: sys.PacketSocket, udp: sys.Fd };
 
 pub fn server(a: std.mem.Allocator, c: config.Config) !void {
     const links = try a.alloc(Link, c.interfaces.len);
-    const fds = try a.alloc(linux.pollfd, links.len + 1);
-    fds[links.len] = .{ .fd = must("signals", sys.openSignals()), .events = linux.POLL.IN, .revents = 0 };
+    const links6 = try daemon6.open(a, c.interfaces6);
+    const fds = try a.alloc(linux.pollfd, links.len + links6.len + 1);
+    const signals = &fds[links.len + links6.len];
+    signals.* = .{ .fd = must("signals", sys.openSignals()), .events = linux.POLL.IN, .revents = 0 };
     for (links, c.interfaces, fds[0..links.len]) |*l, name, *f| {
         l.interface = must("interface", sys.Interface.open(name));
         l.packets = must("packet socket", sys.PacketSocket.open(&l.interface, 67, false));
         l.udp = must("UDP port 67", sys.openUdp(&l.interface, 67));
         f.* = .{ .fd = l.packets.fd, .events = linux.POLL.IN, .revents = 0 };
     }
+    for (links6, fds[links.len..][0..links6.len]) |*l, *f| f.* = .{ .fd = l.udp.fd, .events = linux.POLL.IN, .revents = 0 };
     if (c.user) |id| must("cannot give up root", sys.dropRoot(id));
 
-    const store = try a.create(sys.Store);
-    store.* = must("lease file", sys.Store.open(a, c.lease_file));
-    const opened = linux.open(store.file.path, .{ .NOFOLLOW = true, .CLOEXEC = true }, 0);
-    var records: Records = .{ .fd = if (linux.errno(opened) == .NOENT) -1 else @intCast(must("lease file", sys.check(opened))) };
     // The wall clock's time at start, then a clock that nothing sets.
     const wall = sys.walltime() -| sys.boottime();
-    var seed: [16]u8 = undefined;
-    must("random numbers", sys.fillRandom(&seed));
-    var s = must("cannot start", dhcp.Server.init(a, .{
-        .subnets = c.subnets,
-        .seed = seed,
-        .now = (wall + sys.boottime()) / 1000,
-        .storage = store.storage(),
-    }, &records));
-    if (records.fd >= 0) sys.close(records.fd);
-    say("serving {d} subnets, {d} bindings", .{ c.subnets.len, s.table.len });
+    const s4 = if (links.len != 0) try start(dhcp.Server, a, c.lease_file, wall, .{ .subnets = c.subnets }) else null;
+    const s6 = if (links6.len != 0) try start(dhcp.v6.Server, a, c.lease_file6, wall, .{
+        .subnets = c.subnets6,
+        .duid = c.duid orelse try a.dupe(u8, &dhcp.v6.message.duidOf(links6[0].interface.mac)),
+    }) else null;
+    say("serving {d} subnets, {d} bindings", .{ c.subnets.len + c.subnets6.len, (if (s4) |s| s.table.len else 0) + if (s6) |s| s.table.len else 0 });
 
-    var last_note: [2]u64 = .{ 0, 0 };
+    var notes: Notes = .{};
+    var notes6: Notes = .{};
     while (true) {
         wait(fds, -1);
-        if (fds[links.len].revents != 0) return;
-        for (links, 0..) |*l, i| {
-            if (fds[i].revents == 0) continue;
-            for (0..64) |_| {
-                var buf: [2048]u8 = undefined;
-                const got = l.packets.receive(&buf) orelse break;
-                const f = dhcp.frame.parse(got.bytes, got.checksum) orelse continue;
-                if (f != .udp) continue;
-                const now = (wall + sys.boottime()) / 1000;
-                var frame: [dhcp.frame.max_frame]u8 = undefined;
-                const reply = s.receive(now, .{ .link = @intCast(i), .mac = f.udp.src_mac, .src = f.udp.src, .payload = f.udp.payload }, frame[dhcp.frame.headers..][0..dhcp.message.max_len]);
-                if (s.note != .none) {
-                    // Not more than one line a second of each kind that matters.
-                    const kind: usize = switch (s.note) {
-                        .storage_failed => 0,
-                        .pool_full, .conflict => 1,
-                        else => continue,
-                    };
-                    if (last_note[kind] != now) say("{t}: {s}", .{ s.note, ip4.macText(f.udp.src_mac) });
-                    last_note[kind] = now;
-                }
-                if (reply) |r| send(l, &frame, &r) catch {};
-            }
-        }
+        if (signals.revents != 0) return;
+        for (links, 0..) |*l, i| if (fds[i].revents != 0) serve(s4.?, l, @intCast(i), wall, &notes);
+        for (links6, 0..) |*l, i| if (fds[links.len + i].revents != 0) daemon6.serve(s6.?, l, @intCast(i), wall, &notes6);
+    }
+}
+
+fn serve(s: *dhcp.Server, l: *const Link, link: u32, wall: u64, notes: *Notes) void {
+    for (0..64) |_| {
+        var buf: [2048]u8 = undefined;
+        const got = l.packets.receive(&buf) orelse break;
+        const f = dhcp.frame.parse(got.bytes, got.checksum) orelse continue;
+        if (f != .udp) continue;
+        const now = (wall + sys.boottime()) / 1000;
+        var frame: [dhcp.frame.max_frame]u8 = undefined;
+        const reply = s.receive(now, .{ .link = link, .mac = f.udp.src_mac, .src = f.udp.src, .payload = f.udp.payload }, frame[dhcp.frame.headers..][0..dhcp.message.max_len]);
+        if (notes.due(s.note, now)) say("{t}: {s}", .{ s.note, ip4.macText(f.udp.src_mac) });
+        if (reply) |r| send(l, &frame, &r) catch {};
     }
 }
 

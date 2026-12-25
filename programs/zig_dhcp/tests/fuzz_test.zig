@@ -53,20 +53,20 @@ fn invent(random: std.Random, xid: u32, mac: dhcp.ip4.Mac, op: u8, buf: *[messag
 }
 
 /// The octets at the very end of a page, with an unreadable page behind them.
-const Edge = struct {
+pub const Edge = struct {
     memory: []align(std.heap.page_size_min) u8,
     const page = std.heap.page_size_max;
 
-    fn init() !Edge {
+    pub fn init() !Edge {
         const m = try std.posix.mmap(null, 3 * page, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
         // PROT_NONE. Raw, as std has no portable wrapper.
         if (std.posix.errno(std.posix.system.mprotect(@ptrCast(@alignCast(m.ptr + 2 * page)), page, .{})) != .SUCCESS) return error.NoGuard;
         return .{ .memory = m };
     }
-    fn deinit(e: Edge) void {
+    pub fn deinit(e: Edge) void {
         std.posix.munmap(e.memory);
     }
-    fn place(e: Edge, bytes: []const u8) []u8 {
+    pub fn place(e: Edge, bytes: []const u8) []u8 {
         const to = e.memory[2 * page - bytes.len ..][0..bytes.len];
         @memcpy(to, bytes);
         return to;
