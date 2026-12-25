@@ -4,7 +4,7 @@
     python3 -I tools/mutate.py <zig> <work-dir> [mutation-id ...]
 
 Each mutation is applied to a fresh copy of the program under <work-dir>, so the source tree
-is never touched and nothing half-mutated can be committed. Four run at a time (each with
+is never touched and nothing half-mutated can be committed. Two run at a time (each with
 -j1). A mutation that does not compile, or whose snippet is not found exactly once, is an
 error of this list and not a catch. Prints the table for MUTATIONS.md; exit 1 unless every
 mutation turned the suite red.
@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(HERE, "tools"))
 from mutations import MUTATIONS  # noqa: E402
 
 
-WORKERS = 4
+WORKERS = 2
 
 
 def copy(src, dst):

@@ -260,6 +260,18 @@ test "replay window: wireguard-go replay_test.go / kernel selftest/counter.c" {
     try testing.expect(w.accept(W.size + 1, limit));
 }
 
+test "replay window: a jump clears every block it skips, whatever was marked before" {
+    for ([_]u64{ 1, 63, 64, 65, 8191, 8192, 8193, 3 * 8192 + 5 }) |jump| {
+        var w: wg.replay.Window = .{};
+        for (0..8192) |i| try testing.expect(w.accept(i, wire.reject_after_messages));
+        const top = 8191 + jump;
+        try testing.expect(w.accept(top, wire.reject_after_messages));
+        for (top - wg.replay.Window.size..top) |i| {
+            try testing.expectEqual(i > 8191, w.accept(i, wire.reject_after_messages));
+        }
+    }
+}
+
 const Trie = struct {
     t: wg.allowed_ips.AllowedIps = .{},
 
@@ -901,6 +913,24 @@ test "network: packets reordered across a rekey still arrive" {
     try n.sendFrom(.a);
     try testing.expectEqual(2, n.sent[0][1]);
     try testing.expect((try n.deliver(1, held)) == .packet);
+    // And towards the initiator, whose old session the response has just replaced.
+    const from_b = (try n.dev[1].send(n.now, innerPacket(&buf, inner_ip[1], inner_ip[0], 100), &late)).transmit.bytes;
+    n.setTime(n.now.mono + 121 * wire.second);
+    try n.sendFrom(.a);
+    try testing.expectEqual(3, n.sent[0][1]);
+    try testing.expect((try n.deliver(0, from_b)) == .packet);
+}
+
+test "network: however much is sent, at most one initiation leaves in 5 s" {
+    var n: Net = undefined;
+    try n.init(.{});
+    defer n.deinit();
+    n.link = .{ false, false };
+    for (0..4) |_| {
+        for (0..5) |_| try n.sendFrom(.a);
+        try n.advance(1);
+    }
+    try testing.expectEqual(1, n.sent[0][1]);
 }
 
 test "device: the oldest staged packet goes when the queue is full" {
@@ -1028,6 +1058,13 @@ const Hostile = struct {
         try testing.expectEqual(keys, self.sessionKeys());
         for (&self.n.dev) |*d| d.outbox_len = 0;
     }
+
+    /// Forgeries must not have used up the handshake or the packet they imitated.
+    fn genuineStillWork(self: *Hostile) !void {
+        try testing.expect((try self.n.deliver(1, self.genuine[3][0..self.lengths[3]])) == .packet);
+        try testing.expectEqual(.none, try self.n.deliver(0, self.genuine[2][0..64]));
+        try testing.expectEqual(.none, try self.n.deliver(0, self.genuine[1][0..92]));
+    }
 };
 
 test "hostile: every single-bit change of every genuine message is refused and changes nothing" {
@@ -1041,11 +1078,7 @@ test "hostile: every single-bit change of every genuine message is refused and c
         if (i < 2 and byte >= h.lengths[i] - 16) continue;
         try h.feed(m[0..h.lengths[i]]);
     };
-    // The genuine ones still work afterwards.
-    _ = try h.n.deliver(1, h.genuine[3][0..h.lengths[3]]);
-    try testing.expectEqual(.none, try h.n.deliver(0, h.genuine[2][0..64]));
-    try testing.expectEqual(.none, try h.n.deliver(0, h.genuine[1][0..92]));
-    try testing.expectEqual(2, h.n.delivered[1]);
+    try h.genuineStillWork();
 }
 
 test "hostile: random bytes, and random damage to genuine messages (3000 in Debug, 200000 optimised)" {
@@ -1079,17 +1112,33 @@ test "hostile: random bytes, and random damage to genuine messages (3000 in Debu
         }
         try h.feed(buf[0..len]);
     }
+    try h.genuineStillWork();
 }
 
 fn fuzzOne(h: *Hostile, smith: *testing.Smith) anyerror!void {
     var buf: [512]u8 = undefined;
-    const n = smith.slice(&buf);
-    // Let the fuzzer choose fields freely, but reach past mac1.
-    if ((n == 148 or n == 92) and smith.value(bool)) {
-        var s: wg.cookie.Stamper = .init(&h.n.dev[if (n == 148) 1 else 0].publicKey());
-        s.stamp(0, buf[0..n]);
-        if (std.mem.eql(u8, buf[8 .. n - 32], h.genuine[if (n == 148) 0 else 1][8 .. n - 32])) return;
+    // Raw bytes hardly ever get past the first checks, so mostly start from a genuine message:
+    // damage some fields, make its mac1 good again, and cut or extend it.
+    const base = smith.valueRangeAtMost(u8, 0, 4);
+    if (base == 4) {
+        const n = smith.slice(&buf);
+        return h.feed(buf[0..n]);
     }
+    var n = h.lengths[base];
+    @memcpy(buf[0..n], h.genuine[base][0..n]);
+    // The sender index of a handshake is covered by mac1 alone, and mac2 is not checked here.
+    const first: usize = if (base < 2) 8 else 0;
+    const end = if (base < 2) n - 32 else n;
+    for (0..smith.valueRangeAtMost(u8, 1, 6)) |_| {
+        const at = first + smith.valueRangeAtMost(u16, 0, @intCast(end - first - 1));
+        buf[at] ^= smith.value(u8);
+    }
+    if (base < 2 and smith.value(bool)) {
+        var s: wg.cookie.Stamper = .init(&h.n.dev[1 - base].publicKey());
+        s.stamp(0, buf[0..n]);
+    }
+    if (smith.value(bool)) n = smith.valueRangeAtMost(u16, 0, @intCast(n));
+    if (base < 2 and std.mem.eql(u8, buf[8 .. @max(n, 40) - 32], h.genuine[base][8 .. @max(n, 40) - 32]) and n == h.lengths[base]) return;
     try h.feed(buf[0..n]);
 }
 
@@ -1098,4 +1147,128 @@ test "fuzz: datagrams" {
     try h.init();
     defer h.n.deinit();
     try testing.fuzz(&h, fuzzOne, .{});
+}
+
+// ---- configuration files ----
+
+const config = wg.config;
+
+const example_config =
+    \\# from wg-quick(8), with numeric endpoints
+    \\[Interface]
+    \\Address = 10.200.100.8/24, fd00::8/64
+    \\PrivateKey = oK56DE9Ue9zK76rAc8pBl6opph+1v36lm7cXXsQKrQM=
+    \\ListenPort=51820
+    \\FwMark = 0xca6c
+    \\MTU = 1380
+    \\table = off
+    \\
+    \\[peer]
+    \\publickey = GtL7fZc/bLnqZldpVofMCD6hDjrK28SsdLxevJ+qtKU=   # hub
+    \\PresharedKey = /UwcSPg38hW/D9Y3tcS1FOV0K1wuURMbS0sesJEP5ak=
+    \\AllowedIPs = 0.0.0.0/0
+    \\AllowedIPs = ::/0, 10.1.2.3
+    \\Endpoint = [2001:db8::5]:51820
+    \\PersistentKeepalive = 25
+;
+
+test "config: every supported key, comments, spacing and case" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var diag: config.Diagnostic = .{};
+    const c = try config.parse(arena.allocator(), example_config, &diag);
+    try testing.expectEqual(51820, c.listen_port);
+    try testing.expectEqual(0xca6c, c.fwmark);
+    try testing.expectEqual(1380, c.mtu.?);
+    try testing.expectEqual(.off, c.table);
+    try testing.expectEqual(2, c.addresses.len);
+    try testing.expectEqual(1, c.peers.len);
+    const p = c.peers[0];
+    try testing.expectEqual(25, p.persistent_keepalive);
+    try testing.expectEqual(3, p.allowed_ips.len);
+    try testing.expectEqual(32, p.allowed_ips[2].cidr);
+    try testing.expect(p.endpoint.?.eql(.{ .v6 = .{ .addr = try hexArray(16, "20010db8000000000000000000000005"), .port = 51820 } }));
+}
+
+test "config: what is wrong, and on which line" {
+    const key = "PrivateKey = oK56DE9Ue9zK76rAc8pBl6opph+1v36lm7cXXsQKrQM=\n";
+    const pub_key = "PublicKey = GtL7fZc/bLnqZldpVofMCD6hDjrK28SsdLxevJ+qtKU=\n";
+    const cases = [_]struct { []const u8, config.Error, usize }{
+        .{ "", error.MissingPrivateKey, 1 },
+        .{ "[Interface]\nListenPort = 1\n", error.MissingPrivateKey, 3 },
+        .{ key, error.KeyOutsideSection, 1 },
+        .{ "[Interfaces]\n", error.UnknownSection, 1 },
+        .{ "[Interface]\n[Interface]\n", error.DuplicateSection, 2 },
+        .{ "[Interface]\n" ++ key ++ key, error.DuplicateKey, 3 },
+        .{ "[Interface]\nPostUp = iptables -A x\n", error.UnsupportedKey, 2 },
+        .{ "[Interface]\nDNS = 1.1.1.1\n", error.UnsupportedKey, 2 },
+        .{ "[Interface]\nTable = 1234\n", error.UnsupportedKey, 2 },
+        .{ "[Interface]\nPublicKey = x\n", error.UnknownKey, 2 },
+        .{ "[Interface]\nPrivateKey\n", error.MissingValue, 2 },
+        .{ "[Interface]\nPrivateKey =\n", error.MissingValue, 2 },
+        .{ "[Interface]\nPrivateKey = oK56DE9Ue9zK76rAc8pBl6opph+1v36lm7cXXsQKrQN=\n", error.InvalidKey, 2 },
+        .{ "[Interface]\nListenPort = 65536\n", error.InvalidPort, 2 },
+        .{ "[Interface]\nListenPort = +1\n", error.InvalidPort, 2 },
+        .{ "[Interface]\nMTU = 100\n", error.InvalidNumber, 2 },
+        .{ "[Interface]\nAddress = 10.0.0.1/33\n", error.InvalidAddress, 2 },
+        .{ "[Interface]\nAddress = 10.0.0.01\n", error.InvalidAddress, 2 },
+        .{ "[Interface]\n" ++ key ++ "[Peer]\nAllowedIPs = ::/0\n", error.MissingPublicKey, 5 },
+        .{ "[Interface]\n" ++ key ++ "[Peer]\n" ++ pub_key ++ "Endpoint = example.com:1\n", error.InvalidEndpoint, 5 },
+        .{ "[Interface]\n" ++ key ++ "[Peer]\n" ++ pub_key ++ "[Peer]\n" ++ pub_key, error.DuplicatePeer, 7 },
+        .{ "[Interface]\n" ++ key ++ "[Peer]\n" ++ pub_key ++ "PersistentKeepalive = 1_0\n", error.InvalidNumber, 5 },
+    };
+    for (cases) |c| {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        var diag: config.Diagnostic = .{};
+        testing.expectError(c[1], config.parse(arena.allocator(), c[0], &diag)) catch |e| {
+            std.debug.print("config: {s}\n", .{c[0]});
+            return e;
+        };
+        try testing.expectEqual(c[2], diag.line);
+    }
+}
+
+fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
+    var buf: [2048]u8 = undefined;
+    const n = smith.slice(&buf);
+    try parseWhatever(buf[0..n]);
+}
+
+/// Whatever is accepted must print as something that parses to the same thing.
+fn parseWhatever(text: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: config.Diagnostic = .{};
+    const c = config.parse(a, text, &diag) catch |e| return if (e == error.OutOfMemory) e;
+    var one: std.Io.Writer.Allocating = .init(a);
+    try config.write(&one.writer, &c);
+    const again = try config.parse(a, one.written(), &diag);
+    var two: std.Io.Writer.Allocating = .init(a);
+    try config.write(&two.writer, &again);
+    try testing.expectEqualStrings(one.written(), two.written());
+}
+
+test "fuzz: configuration files" {
+    try testing.fuzz({}, fuzzConfig, .{ .corpus = &.{example_config} });
+}
+
+test "hostile: damaged configuration files and addresses never crash the parser" {
+    var prng = std.Random.DefaultPrng.init(0x636f6e66);
+    const rng = prng.random();
+    const alphabet = "0123456789abcdef:.:/[],= #\n-+_%x";
+    for (0..5000) |_| {
+        var buf: [example_config.len]u8 = example_config.*;
+        for (0..rng.intRangeAtMost(usize, 1, 6)) |_| {
+            const at = rng.uintLessThan(usize, buf.len);
+            buf[at] = if (rng.boolean()) alphabet[rng.uintLessThan(usize, alphabet.len)] else rng.int(u8);
+        }
+        try parseWhatever(buf[0..rng.uintAtMost(usize, buf.len)]);
+        var addr: [50]u8 = undefined;
+        const n = rng.uintAtMost(usize, addr.len);
+        for (addr[0..n]) |*c| c.* = alphabet[rng.uintLessThan(usize, 21)];
+        _ = config.parsePrefix(addr[0..n]) catch {};
+        _ = config.parseEndpoint(addr[0..n]) catch {};
+    }
 }

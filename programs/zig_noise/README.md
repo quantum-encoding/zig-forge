@@ -63,7 +63,9 @@ with another hash. Each message is compared byte for byte when written, and the 
 bytes are what the reader is given. snow's file has no IKpsk2 vector for these ciphers, so
 IKpsk2 rests on cacophony alone here; `zig_wireguard` runs it against other implementations.
 
-16 tests in all; 30 mutations, all caught (`MUTATIONS.md`).
+16 tests in all; 30 mutations, all caught (`MUTATIONS.md`). Zig's fuzzer ran the handshake readers 37,557 times
+(`zig build unit -Dllvm --fuzz=15K`) without a failure; it only reached 42 distinct paths, since random bytes
+seldom pass the first authentication tag.
 
 ## Not supported
 

@@ -7,6 +7,7 @@ pub const replay = @import("replay.zig");
 pub const ratelimit = @import("ratelimit.zig");
 pub const allowed_ips = @import("allowed_ips.zig");
 pub const device = @import("device.zig");
+pub const config = @import("config.zig");
 
 pub const Device = device.Device;
 pub const Random = device.Random;
