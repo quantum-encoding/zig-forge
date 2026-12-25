@@ -101,6 +101,7 @@ const visible = @import("main.zig");
 const view = @import("view.zig");
 const config = @import("config.zig");
 const sys = @import("sys.zig");
+const fdlimit = @import("fdlimit.zig");
 const winpty = if (sys.is_windows) @import("pty_windows.zig") else struct {};
 
 pub const VERSION = "0.3.0";
@@ -168,12 +169,16 @@ fn cwrite(fd: sys.fd_t, bytes: []const u8) void {
 }
 
 /// Connections the kernel queues for the server while its single-threaded
-/// loop is busy. The loop accepts one per listener per wake, and a viewer
-/// opens one `view` stream per visible pane: thirty tiles connecting at once
-/// overflowed a queue of 16, and on macOS a connect to a full unix-socket
-/// queue fails at once with ECONNREFUSED, which a client reads as "zterm is
-/// not running". 128 is macOS's default kern.ipc.somaxconn.
-const listen_backlog = 128;
+/// loop is busy. A front end opens one `view` stream per visible pane, all at
+/// once, and on macOS a connect to a full unix-socket queue fails at once with
+/// ECONNREFUSED, which a client reads as "zterm is not running". The kernel
+/// takes less if its own limit is lower: kern.ipc.somaxconn is 128 on macOS,
+/// net.core.somaxconn 4096 on Linux.
+const listen_backlog = 1024;
+
+/// How long the loop goes on accepting clients that wait before it looks after
+/// the panes again. One that connects and says nothing takes longer by itself.
+const accept_ns: u64 = 20 * std.time.ns_per_ms;
 
 fn paccept(lfd: sys.fd_t) !sys.fd_t {
     // Windows: no process inherits a socket (panes start with bInheritHandles
@@ -872,8 +877,17 @@ const Server = struct {
     /// Bytes a client sent after its request line, for a request that turns
     /// the connection into a stream (`view`): they are its first input.
     trailing: []const u8 = &.{},
+    /// Let go to serve a request; panes, viewers and attaches never use it up.
+    reserve: fdlimit.Reserve = .{},
+    /// The descriptor limit in force, for messages.
+    fd_limit: u64 = 0,
+    /// Holds the sentence of `tooMany`.
+    why_buf: [240]u8 = undefined,
+    /// The last accept failed: the log has been told.
+    accept_failed: bool = false,
 
     fn deinit(self: *Server) void {
+        self.reserve.release();
         // Doors first: once the loop has stopped nothing answers them, and a
         // pane teardown that stalls or dies must not leave a dead door that
         // callers keep probing.
@@ -979,6 +993,40 @@ const Server = struct {
         std.debug.print("zterm server: runner door (baton) on {s}\n", .{path});
     }
 
+    // ── descriptors ──────────────────────────────────────────────────────────────────────────────────
+
+    /// Accept a connection, with the reserve let go: a client is answered even
+    /// when panes and viewers have used up every other descriptor. Without it
+    /// accept() fails, and macOS drops the client without a word.
+    fn acceptClient(self: *Server, lfd: sys.fd_t) ?sys.fd_t {
+        self.reserve.release();
+        const conn = paccept(lfd) catch {
+            if (!self.accept_failed) std.debug.print("zterm server: a client could not be accepted ({s})\n", .{if (sys.is_windows) "accept failed" else @tagName(posix.errno(-1))});
+            self.accept_failed = true;
+            return null;
+        };
+        self.accept_failed = false;
+        return conn;
+    }
+
+    /// Why one more pane, viewer or attach cannot be had.
+    fn tooMany(self: *Server) []const u8 {
+        return std.fmt.bufPrint(&self.why_buf, "too many panes and viewers: {d} panes and {d} clients use up this server's {d} descriptors; close some, or start it with a higher limit", .{
+            self.panes.items.len, self.viewers.items.len + self.attaches.items.len, self.fd_limit,
+        }) catch "too many panes and viewers for this server's descriptor limit";
+    }
+
+    /// What a message being typed keeps back for other requests.
+    const reserve_for_others = fdlimit.Reserve.size / 2;
+
+    /// Whether a sender's connection may stay open until its text is typed.
+    /// These end by themselves within seconds and may use half of the reserve.
+    fn mayWait(self: *Server) bool {
+        return self.reserve.fill() >= reserve_for_others;
+    }
+
+    const busy_now = "too many open connections and panes to take a message now; try again";
+
     // ── panes ────────────────────────────────────────────────────────────────────────────────────────
 
     fn findPane(self: *Server, id: u64) ?*Pane {
@@ -1019,6 +1067,12 @@ const Server = struct {
 
     /// Spawn a pane. Returns the pane id, or a sentence saying why not.
     fn spawn(self: *Server, o: SpawnOpts, why: *[]const u8) ?u64 {
+        // Both ends of the terminal. The first look, as a folder cannot be
+        // told from a file either without a descriptor.
+        if (!self.reserve.roomFor(2)) {
+            why.* = self.tooMany();
+            return null;
+        }
         if (o.cwd) |d| {
             if (!std.fs.path.isAbsolute(d) or !isDirectory(d)) {
                 why.* = "cwd is not an absolute path to an existing directory";
@@ -1050,7 +1104,9 @@ const Server = struct {
         var id: u64 = 0;
         const h = capi.createInArgv(o.rows, o.cols, o.argv, o.cwd, true, o.env, &id) orelse {
             if (name_copy) |n| self.alloc.free(n);
-            why.* = if (o.argv.len > 0) "could not start the program in a new PTY" else "could not start a shell in a new PTY";
+            why.* = if (pty.noneLeft())
+                "too many panes: the system has no more terminals to give (macOS: sysctl kern.tty.ptmx_max; Linux: kernel.pty.max)"
+            else if (o.argv.len > 0) "could not start the program in a new PTY" else "could not start a shell in a new PTY";
             return null;
         };
         const fd = capi.zterm_pty_fd(h);
@@ -1243,17 +1299,33 @@ const Server = struct {
             // Clients with a request (or an attach).
             for (self.listeners.items[0..nl], 0..) |l, k| {
                 if ((pfds.items[k].revents & sys.POLL.IN) == 0) continue;
-                const conn = paccept(l.fd) catch continue;
-                // Without a receive timeout, a client that connects and sends
-                // nothing (nc -U) blocks this single-threaded loop forever —
-                // every pane stops draining. Same 500ms guard ctl.zig has
-                // always had; the send timeout bounds a client that stops
-                // reading its answer.
-                sys.setSockTimeouts(conn, 500, 2000);
-                const keep = self.handleConn(conn) catch .close;
-                if (keep == .close) pclose(conn);
+                const start = nowNs();
+                while (true) {
+                    if (!self.serveNext(l.fd)) break;
+                    if (nowNs() -% start >= accept_ns) break;
+                    var more = [1]sys.pollfd{.{ .fd = l.fd, .events = sys.POLL.IN, .revents = 0 }};
+                    if ((sys.poll(&more, 0) catch 0) == 0 or more[0].revents & sys.POLL.IN == 0) break;
+                }
             }
         }
+    }
+
+    /// Accept one client and serve its request. False when there was none.
+    fn serveNext(self: *Server, lfd: sys.fd_t) bool {
+        defer _ = self.reserve.fill();
+        const conn = self.acceptClient(lfd) orelse return false;
+        // Without a receive timeout, a client that connects and sends
+        // nothing (nc -U) blocks this single-threaded loop forever —
+        // every pane stops draining. Same 500ms guard ctl.zig has
+        // always had; the send timeout bounds a client that stops
+        // reading its answer.
+        sys.setSockTimeouts(conn, 500, 2000);
+        const keep = self.handleConn(conn) catch |e| failed: {
+            self.reply(conn, .{ .ok = false, .@"error" = @errorName(e) });
+            break :failed .close;
+        };
+        if (keep == .close) pclose(conn);
+        return true;
     }
 
     // ── requests ─────────────────────────────────────────────────────────────────────────────────────
@@ -1324,7 +1396,10 @@ const Server = struct {
             if (text.len > 0) _ = capi.zterm_send(p.handle, text.ptr, text.len);
             cwrite(conn, "ok\n");
         } else if (std.mem.eql(u8, cmd, "enter")) {
-            const id = std.fmt.parseInt(u64, it.next() orelse "", 10) catch return .close;
+            const id = std.fmt.parseInt(u64, it.next() orelse "", 10) catch {
+                cwrite(conn, "err usage: enter <id>\n");
+                return .close;
+            };
             const p = self.findPane(id) orelse {
                 cwrite(conn, "err no such pane\n");
                 return .close;
@@ -1332,14 +1407,20 @@ const Server = struct {
             _ = capi.zterm_send(p.handle, "\r", 1);
             cwrite(conn, "ok\n");
         } else if (std.mem.eql(u8, cmd, "capture")) {
-            const id = std.fmt.parseInt(u64, it.next() orelse "", 10) catch return .close;
+            const id = std.fmt.parseInt(u64, it.next() orelse "", 10) catch {
+                cwrite(conn, "err usage: capture <id>\n");
+                return .close;
+            };
             const p = self.findPane(id) orelse {
                 cwrite(conn, "err no such pane\n");
                 return .close;
             };
             try ctl.writeCapture(conn, p.spane(), self.alloc, 0, false);
         } else if (std.mem.eql(u8, cmd, "kill")) {
-            const id = std.fmt.parseInt(u64, it.next() orelse "", 10) catch return .close;
+            const id = std.fmt.parseInt(u64, it.next() orelse "", 10) catch {
+                cwrite(conn, "err usage: kill <id>\n");
+                return .close;
+            };
             cwrite(conn, if (self.killPane(id)) "ok\n" else "err no such pane\n");
         } else if (std.mem.eql(u8, cmd, "attach")) {
             // attach <id> [rows cols] — the connection becomes a raw PTY relay
@@ -1352,6 +1433,12 @@ const Server = struct {
                 cwrite(conn, "err no such pane\n");
                 return .close;
             };
+            if (!self.reserve.roomFor(0)) {
+                cwrite(conn, "err ");
+                cwrite(conn, self.tooMany());
+                cwrite(conn, "\n");
+                return .close;
+            }
             if (it.next()) |rows_s| {
                 if (it.next()) |cols_s| {
                     const rows = std.fmt.parseInt(u16, rows_s, 10) catch 0;
@@ -1453,6 +1540,10 @@ const Server = struct {
             };
             if (p.hup) {
                 cwrite(conn, "{\"ok\":false,\"error\":\"pane has exited\"}\n");
+                return .close;
+            }
+            if (!self.mayWait()) {
+                self.reply(conn, .{ .ok = false, .@"error" = busy_now });
                 return .close;
             }
             const text = jsonStr(v, "text") orelse "";
@@ -1576,6 +1667,10 @@ const Server = struct {
                 self.reply(conn, .{ .ok = false, .receipt = "failed", .@"error" = why, .door = door });
                 return .close;
             }
+            if (!self.mayWait()) {
+                self.reply(conn, .{ .ok = false, .receipt = "failed", .@"error" = busy_now, .door = door });
+                return .close;
+            }
             const formatted = try formatInjection(self.alloc, jsonStr(v, "from_node") orelse "", jsonStr(v, "from_agent") orelse "", jsonStr(v, "text") orelse "");
             defer self.alloc.free(formatted);
             const payload = try scrubForPaste(self.alloc, formatted);
@@ -1667,6 +1762,10 @@ const Server = struct {
             cwrite(conn, "{\"t\":\"error\",\"error\":\"no such pane\"}\n");
             return .close;
         };
+        if (!self.reserve.roomFor(0)) {
+            self.reply(conn, .{ .t = "error", .@"error" = self.tooMany() });
+            return .close;
+        }
         const watch = jsonBool(v, "watch") orelse false;
         const rows = clampDim(jsonInt(v, "rows"), 0);
         const cols = clampDim(jsonInt(v, "cols"), 0);
@@ -2493,6 +2592,8 @@ fn runServer(alloc: std.mem.Allocator, opts: ServerOptions) !void {
         .frame_ms = opts.frame_ms,
     };
     defer srv.deinit();
+    srv.fd_limit = fdlimit.raise();
+    if (!sys.is_windows) pty.reaper.prepare();
 
     const path = try ctl.socketPath(alloc);
     srv.listenOn(path, .control) catch |e| {
@@ -2500,6 +2601,7 @@ fn runServer(alloc: std.mem.Allocator, opts: ServerOptions) !void {
         return e;
     };
     std.debug.print("zterm server: listening on {s}\n", .{path});
+    if (!sys.is_windows) std.debug.print("zterm server: room for {d} open descriptors; each pane and viewer takes one\n", .{srv.fd_limit});
     // The runner door is an addition to the control socket, not a condition
     // of serving: without it baton cannot SEE this pool, but every pane verb
     // still works. Degrade loudly rather than refuse to start.
@@ -2672,14 +2774,22 @@ fn runClient(alloc: std.mem.Allocator, args: []const []const u8) !void {
 
     // Stream the response to stdout until EOF.
     var buf: [8192]u8 = undefined;
+    var answered = false;
     while (true) {
         const n = sys.read(fd, &buf) catch break;
         if (n == 0) break;
+        answered = true;
         if (sys.is_windows) {
             winpty.writeStdout(buf[0..n]);
         } else {
             _ = pwrite(1, buf[0..n]) catch break;
         }
+    }
+    // Every request has an answer, so a connection that ends without one is a
+    // failure, not an empty result.
+    if (!answered) {
+        std.debug.print("zterm: the server ended the connection without an answer\n", .{});
+        std.process.exit(1);
     }
 }
 
@@ -3365,6 +3475,7 @@ test {
     // these; lib.zig's suite imports neither.
     _ = ctl;
     _ = view;
+    _ = fdlimit;
 }
 
 test "a burst of viewers fits in the listen queue while the loop is busy" {

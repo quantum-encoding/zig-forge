@@ -35,6 +35,8 @@ if sys.platform == "darwin":
                     os.path.join(HERE, "fixtures", "fake_agent", "claude.c")], check=True)
 env = dict(os.environ, HOME=home, SHELL="/bin/sh", ZTERM_SOCKET=ctl_sock, BATON_HOME=bh,
            PATH=agent_dir + ":" + os.environ["PATH"])
+# A pane is a login shell, and Debian's /etc/profile sets PATH anew.
+open(os.path.join(home, ".profile"), "w").write(f'PATH="{agent_dir}:$PATH"\n')
 env.pop("BATON_AGENT_EXES", None)
 env.pop("ZTERM_RUNNER_SOCKET", None)   # the runner door is the temp BATON_HOME's
 env["WEZTERM_PANE"] = "77"; env["ZTERM_PANE"] = "88"   # must NOT reach any pane

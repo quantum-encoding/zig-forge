@@ -17,6 +17,8 @@ const c = std.c;
 
 const is_darwin = builtin.os.tag.isDarwin();
 const is_windows = builtin.os.tag == .windows;
+const fdlimit = @import("fdlimit.zig");
+const sys = @import("sys.zig");
 const windows_pty = if (is_windows) @import("pty_windows.zig") else struct {};
 
 /// libc ioctl — used for the portable winsize / controlling-terminal requests.
@@ -96,22 +98,33 @@ const posix_reaper = struct {
         if (is_darwin) adoptDarwin(pid) else adoptLinux(pid);
     }
 
+    /// Open what the reaper needs now, rather than when the first pane is
+    /// closed: a server full of panes may have no descriptor left then.
+    pub fn prepare() void {
+        if (!is_darwin) return;
+        mutex.lock();
+        defer mutex.unlock();
+        startLocked();
+    }
+
+    fn startLocked() void {
+        if (started) return;
+        kq = c.kqueue();
+        if (kq < 0) return;
+        _ = c.fcntl(kq, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
+        if (std.Thread.spawn(.{}, runDarwin, .{})) |th| {
+            th.detach();
+            started = true;
+        } else |_| {
+            _ = std.c.close(kq);
+            kq = -1;
+        }
+    }
+
     fn adoptDarwin(pid: posix.pid_t) void {
         mutex.lock();
         defer mutex.unlock();
-        if (!started) {
-            kq = c.kqueue();
-            if (kq >= 0) {
-                _ = c.fcntl(kq, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
-                if (std.Thread.spawn(.{}, runDarwin, .{})) |th| {
-                    th.detach();
-                    started = true;
-                } else |_| {
-                    _ = std.c.close(kq);
-                    kq = -1;
-                }
-            }
-        }
+        startLocked();
         if (!started) {
             // No reaper available: a non-blocking attempt is all that is
             // safe here; the kernel keeps a zombie at worst.
@@ -222,8 +235,22 @@ const posix_reaper = struct {
                 }
                 _ = std.c.close(pfd);
             } else {
-                _ = c.kill(-pid, posix.SIG.KILL);
-                _ = c.kill(pid, posix.SIG.KILL);
+                // No descriptor to be had, or an old kernel: ask again and
+                // again, so that the child has its grace all the same.
+                const end = monotonicMs() + REAP_GRACE_MS;
+                while (c.waitpid(pid, null, c.W.NOHANG) == 0) {
+                    if (monotonicMs() >= end) {
+                        _ = c.kill(-pid, posix.SIG.KILL);
+                        _ = c.kill(pid, posix.SIG.KILL);
+                        _ = c.waitpid(pid, null, 0);
+                        break;
+                    }
+                    sys.sleepMs(20);
+                }
+                mutex.lock();
+                defer mutex.unlock();
+                _ = pending.remove(pid);
+                return;
             }
             // The child has exited or been SIGKILLed: this returns promptly.
             _ = c.waitpid(pid, null, 0);
@@ -233,6 +260,16 @@ const posix_reaper = struct {
         mutex.unlock();
     }
 };
+
+/// Whether the system refuses to give another terminal, however many
+/// descriptors are left. A guess when one is returned just now.
+pub fn noneLeft() bool {
+    if (is_windows) return false;
+    const fd = c.open("/dev/ptmx", .{ .ACCMODE = .RDWR, .NOCTTY = true, .CLOEXEC = true });
+    if (fd < 0) return true;
+    _ = c.close(fd);
+    return false;
+}
 
 /// Platform-dependent ioctl request numbers. The winsize + controlling-terminal
 /// requests have different encodings on Linux vs Darwin.
@@ -470,6 +507,7 @@ const PosixPty = struct {
                 if (c.chdir(dir) != 0) std.c._exit(126);
             }
 
+            fdlimit.restoreInChild();
             // `path` is absolute; execve does no PATH search.
             _ = c.execve(path, argv, envp);
             // If we reach here, exec failed

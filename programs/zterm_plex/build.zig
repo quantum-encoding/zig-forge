@@ -176,6 +176,10 @@ pub fn build(b: *std.Build) void {
     const view_qa_cmd = b.addSystemCommand(&.{ "python3", "tests/zterm_view_qa.py" });
     view_qa_cmd.step.dependOn(b.getInstallStep());
     qa_step.dependOn(&view_qa_cmd.step);
+    // The server when it runs out of descriptors, and that it raises its limit.
+    const fd_qa_cmd = b.addSystemCommand(&.{ "python3", "tests/zterm_fd_qa.py" });
+    fd_qa_cmd.step.dependOn(b.getInstallStep());
+    qa_step.dependOn(&fd_qa_cmd.step);
 
     // ==========================================================================
     // Tests

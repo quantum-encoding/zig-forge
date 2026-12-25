@@ -18,6 +18,7 @@ const c = std.c;
 const lib = @import("lib.zig");
 const ctl = @import("ctl.zig");
 const sys = @import("sys.zig");
+const fdlimit = @import("fdlimit.zig");
 const winpty = if (sys.is_windows) @import("pty_windows.zig") else struct {};
 
 /// Standard input for the terminal calls (the Windows versions use the
@@ -160,6 +161,7 @@ pub fn run(allocator: std.mem.Allocator, session_name: []const u8) !void {
 
 
 fn runServer(allocator: std.mem.Allocator, session_name: []const u8) !void {
+    _ = fdlimit.raise();
     // Get terminal size (kept current via SIGWINCH below)
     var size = lib.pty.getTerminalSize(STDIN) catch lib.Winsize{
         .ws_row = 24,
