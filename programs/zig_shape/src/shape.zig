@@ -13,6 +13,7 @@ const normalize = @import("normalize.zig");
 const fallback = @import("fallback.zig");
 const apply = @import("apply.zig");
 const kern = @import("kern.zig");
+const variations = @import("variations.zig");
 const seg_ucd = @import("ucd/segment.zig");
 
 pub const Error = error{
@@ -193,11 +194,16 @@ fn fractions(plan: *const Plan, b: *Buffer) void {
 fn position(plan: *const Plan, font: *const Font, b: *Buffer) void {
     b.clearPositions();
     const horizontal = b.direction.horizontal();
+    var sized = font.*;
     for (b.text(), b.positions()) |i, *p| {
+        // With the budget gone, advances are those of the default instance.
+        if (b.ops < 0) sized.coords = &.{};
+        var work: usize = 0;
+        defer b.charge(work / variations.work_per_unit);
         if (horizontal) {
-            p.x_advance = font.hAdvance(i.glyph);
+            p.x_advance = sized.hAdvanceCounted(i.glyph, &work);
         } else {
-            p.y_advance = font.vAdvance(i.glyph);
+            p.y_advance = sized.vAdvanceCounted(i.glyph, &work);
             const o = font.vOrigin(i.glyph);
             p.x_offset = 0 -| o[0];
             p.y_offset = 0 -| o[1];
@@ -208,7 +214,7 @@ fn position(plan: *const Plan, font: *const Font, b: *Buffer) void {
     const adjust = plan.adjust_mark_positioning_when_zeroing and !b.direction.backward();
     if (plan.zero_marks and plan.shaper.zero_marks == .gdef_early) zeroMarks(b, adjust);
     if (plan.apply_gpos) plan.run(1, font, b);
-    if (plan.apply_kern) kern.Kern.init(plan.face.kern).apply(font, b, plan.kern_mask);
+    if (plan.apply_kern) kern.Kern.init(plan.face.kern).apply(font, b, plan.kern_mask, plan.apply_gpos);
     if (plan.zero_marks and plan.shaper.zero_marks == .gdef_late) zeroMarks(b, adjust);
 
     if (b.scratch.has_default_ignorables and !b.options.preserve_default_ignorables and !b.options.remove_default_ignorables) {

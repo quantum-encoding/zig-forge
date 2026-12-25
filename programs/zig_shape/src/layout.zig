@@ -138,6 +138,15 @@ pub const Lookup = struct {
         return .{ .kind = inner, .d = t.at32(4) };
     }
 
+    /// Do all subtables of an extension lookup have one kind? The first decides which way the
+    /// lookup runs, so one that mixes them is no lookup at all.
+    pub fn uniform(l: Lookup) bool {
+        if (l.d.u16At(0) != @as(u16, if (l.gpos) 9 else 7)) return true;
+        const kind = l.d.at16(6).u16At(2);
+        for (1..@max(1, l.count())) |i| if (l.d.at16(6 + i * 2).u16At(2) != kind) return false;
+        return true;
+    }
+
     /// GSUB type 8 runs from the end of the text.
     pub fn reverse(l: Lookup) bool {
         return !l.gpos and l.count() > 0 and l.subtable(0).kind == 8;

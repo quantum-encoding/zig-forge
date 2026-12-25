@@ -7,8 +7,7 @@ Myanmar, Hangul and the scripts of the Universal Shaping Engine.
 
 Unicode 18.0.0 (UAX #9, #14, #24, #29). Shaping follows HarfBuzz 15.2.0, which uses the same
 Unicode version: the behaviour, and in places the structure, come from reading its source
-(`testdata/licenses/LICENSE-HARFBUZZ.txt`). Nothing here has been audited; it is not in the
-"Promoted libraries" table.
+(`testdata/licenses/LICENSE-HARFBUZZ.txt`). `AUDIT.md` records the audit of 25 Dec 2026.
 
 The core makes no OS calls and links no libc: callers pass in the allocator and the font's bytes.
 `zig build freestanding` compiles it for `x86_64-freestanding` and `aarch64-freestanding`.
@@ -17,6 +16,7 @@ The core makes no OS calls and links no libc: callers pass in the allocator and 
 zig build test                  # all vectors in testdata/, the sample, fuzz seeds, freestanding check
 zig build test-unicode          # only the Unicode conformance files
 zig build test-shape            # only the shaping vectors and damaged fonts
+zig build test-limits           # only the work and arithmetic limits
 zig build test --fuzz           # Zig's fuzzer
 zig build test-draw -Dupdate-goldens=true                     # redraw goldens/sample.png
 zig build hb-conformance -- <vectors.txt> <font directory>    # HarfBuzz's whole test suite, below
@@ -86,16 +86,16 @@ Glyphs, clusters and positions must match exactly, and the break flags where a t
 |---|---|---|
 | `aots` (Annotated OpenType Specification; also in `zig build test`) | 276 | 276 |
 | `text-rendering-tests` (108 of them also in `zig build test`) | 334 | 437 |
-| `in-house` | 5,395 | 5,663 |
-| **total** | **6,005** | **6,376** |
+| `in-house` | 5,397 | 5,663 |
+| **total** | **6,007** | **6,376** |
 
-326 of the 371 failures use a font with Apple's `morx`, `kerx` or `trak` tables, which are not
+326 of the 369 failures use a font with Apple's `morx`, `kerx` or `trak` tables, which are not
 supported. Over the other fonts, by script:
 
 | script | passed | of | | script | passed | of |
 |---|---|---|---|---|---|---|
 | Common (digits, spaces, `aots`) | 4,221 | 4,229 | | Thai | 38 | 38 |
-| Latin | 381 | 407 | | Marchen | 35 | 35 |
+| Latin | 383 | 407 | | Marchen | 35 | 35 |
 | Devanagari | 188 | 188 | | Malayalam | 32 | 32 |
 | Arabic | 145 | 155 | | Syriac | 28 | 28 |
 | Khmer | 136 | 136 | | Hangul, Gurmukhi, Lao | 26 each | 26 each |
@@ -107,10 +107,10 @@ supported. Over the other fonts, by script:
 | Han | 46 | 46 | | Tamil | 6 | 6 |
 | Gujarati | 39 | 39 | | 22 others | 85 | 85 |
 
-What the 45 failures are: glyph boxes of bitmap, COLR and CFF glyphs (14); Arabic fonts from before
+What the 43 failures are: glyph boxes of bitmap, COLR and CFF glyphs (14); Arabic fonts from before
 Unicode, with their own encodings (14); LookupVariations, a newer kind of feature variation (6);
 advances or ascenders that vary only in `gvar` or `MVAR` (3); synthetic slant and bold (2);
-`unsafe_to_concat` in fonts with cross-stream kerning, kerning off (2); and one each for
+and one each for
 state-machine kerning, a Mac resource-fork font, Zawgyi-encoded Myanmar, and a font whose damaged
 GSUB HarfBuzz discards whole and this reader partly uses.
 
@@ -122,21 +122,36 @@ scales and four cluster levels. 120 Noto and Liberation Regular fonts, 25,920 st
 clusters, positions and all break flags agree on every one. 753 strings with Noto Sans Devanagari,
 Naskh Arabic, Sans Hebrew and Sans Thai, sentences included, are in `zig build test`.
 
-So are 312 cases on tiny fonts (`tools/hb_made_fonts.py`) for rules the other packed suites do not
+So are 592 cases on tiny fonts (`tools/hb_made_fonts.py`) for rules the other packed suites do not
 reach: reverse chaining, contexts that grow or shrink the text, cursive chains, marks on ligature
-components, features over a range. The expected results are libharfbuzz's again.
+components, features over a range, the limits of a match. The expected results are libharfbuzz's again.
+
+The audit repeated this with the 210 Regular fonts of Debian's `fonts-noto-core`, `-ui-core` and
+`fonts-liberation2` and a new seed: 22,287 of 22,287 strings agree.
+
+### Random fonts against libharfbuzz
+
+`tools/hb_random_fonts.py` makes well-formed fonts with random tables: every lookup type and format,
+flags, mark filtering sets, extension and nested lookups, `kern`, variation data, and features for
+15 scripts of every shaper. The last run, eight seeds of 600 fonts, agrees with libharfbuzz on
+57,600 of 57,600 strings. Runs with other seeds found one difference, where this package does not
+follow HarfBuzz: a reverse chaining lookup leaves HarfBuzz's cursor before the text, and a merge of clusters that
+follows (reordering in Indic and USE scripts, monotone cluster levels) then does not take in the rest
+of a cluster it touches. Here it does. 416 cases, picked because they expose mutations, are in
+`zig build test`.
 
 ### Damaged fonts
 
 Any bytes are accepted as a font. Reads outside a table give zero, counts are clamped to the table,
-and work is limited: about 8,000 rules, subtables and glyph moves per character (the most expensive
-real font measured needs 1,200), after which `shape` returns `error.TooComplex` and leaves the
-buffer in a valid state. Nested lookups stop at 64 levels, matches at 64 glyphs.
+and work is limited: about 8,000 units per character (the most expensive real font measured needs
+1,200), after which `shape` returns `error.TooComplex` and leaves the buffer in a valid state. A
+unit is a rule or subtable tried, a glyph moved, 8 glyphs compared or skipped, or 16 region axes
+read for a variation. Nested lookups stop at 64 levels, matches at 64 glyphs.
 
 `zig build test` shapes 1,500 damaged copies of fonts, fails every allocation once, and has fuzz
-targets for the Unicode algorithms and for fonts. `zig build fuzz-fonts` over 18 real fonts ran 2,605
-damaged copies (three texts each) in a debug build without a crash or a leak; the slowest took
-1.6 s on a heavily loaded machine. See `MUTATIONS.md` for what breaking the code does.
+targets for the Unicode algorithms and for fonts. `zig build fuzz-fonts` over 450 random fonts ran
+5,213,586 damaged copies (three texts each) in ReleaseSafe without a crash or a leak; the slowest
+took 198 ms. See `MUTATIONS.md` for what breaking the code does.
 
 ## Not supported
 

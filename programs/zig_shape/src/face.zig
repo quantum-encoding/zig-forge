@@ -360,11 +360,11 @@ pub const Font = struct {
 
     /// Font units to positions, rounded.
     pub fn scaleX(f: *const Font, v: i32) i32 {
-        return saturate((v * f.mult(f.x_scale) + 32768) >> 16);
+        return saturate((v *| f.mult(f.x_scale) +| 32768) >> 16);
     }
 
     pub fn scaleY(f: *const Font, v: i32) i32 {
-        return saturate((v * f.mult(f.y_scale) + 32768) >> 16);
+        return saturate((v *| f.mult(f.y_scale) +| 32768) >> 16);
     }
 
     pub fn scaleXf(f: *const Font, v: i32) f32 {
@@ -375,8 +375,8 @@ pub const Font = struct {
         return @as(f32, @floatFromInt(v)) * (@as(f32, @floatFromInt(f.y_scale)) / @as(f32, @floatFromInt(f.face.upem)));
     }
 
-    fn varied(f: *const Font, advance: u16, table: Data, gid: u32) i32 {
-        const d = variations.advanceDelta(table, gid, f.coords);
+    fn varied(f: *const Font, advance: u16, table: Data, gid: u32, work: *usize) i32 {
+        const d = variations.advanceDelta(table, gid, f.coords, work);
         return @max(0, @as(i32, advance) +| round(d));
     }
 
@@ -385,12 +385,23 @@ pub const Font = struct {
     }
 
     pub fn hAdvance(f: *const Font, gid: u32) i32 {
-        return f.scaleX(f.varied(f.face.hmtx.advance(gid), f.face.hvar, gid));
+        var work: usize = 0;
+        return f.hAdvanceCounted(gid, &work);
+    }
+
+    /// `work` grows by what reading the variation data took (variations.delta).
+    pub fn hAdvanceCounted(f: *const Font, gid: u32, work: *usize) i32 {
+        return f.scaleX(f.varied(f.face.hmtx.advance(gid), f.face.hvar, gid, work));
     }
 
     /// Negative: vertical text runs down.
     pub fn vAdvance(f: *const Font, gid: u32) i32 {
-        if (f.face.vmtx.present()) return f.scaleY(-f.varied(f.face.vmtx.advance(gid), f.face.vvar, gid));
+        var work: usize = 0;
+        return f.vAdvanceCounted(gid, &work);
+    }
+
+    pub fn vAdvanceCounted(f: *const Font, gid: u32, work: *usize) i32 {
+        if (f.face.vmtx.present()) return f.scaleY(-f.varied(f.face.vmtx.advance(gid), f.face.vvar, gid, work));
         const e = f.ascDesc();
         return e[1] -| e[0];
     }

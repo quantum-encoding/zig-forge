@@ -5,7 +5,8 @@
 
 Run from anywhere. Each worker owns a private copy of this program (and the siblings its build
 reads) under <work-dir>, so the tree you edit is never touched. Each mutation replaces one exact
-snippet (it must occur exactly once), runs `zig build test-unicode` or `test-shape`, and records the tests that failed.
+snippet (it must occur exactly once), runs `zig build test-unicode` or `test-shape test-limits`, and
+records the tests that failed. WORKERS in the environment sets how many run at once (2).
 A mutation that does not compile is an error in the list, not a catch. Prints a Markdown table
 for MUTATIONS.md; exit 1 if any mutation left the suite green or did not compile.
 """
@@ -21,12 +22,13 @@ import threading
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROGRAMS = os.path.dirname(HERE)
 SIBLINGS = ["zfont", "zraster", "zig_tui"]
-WORKERS = 2
+WORKERS = int(os.environ.get("WORKERS", "2"))
 
 B, S, I = "src/bidi.zig", "src/segment.zig", "src/script.zig"
 A, L, P, N, F = "src/apply.zig", "src/layout.zig", "src/plan.zig", "src/normalize.zig", "src/face.zig"
 AR, IN, HE, TH, SY, SH, U = ("src/arabic.zig", "src/indic.zig", "src/hebrew.zig", "src/thai.zig", "src/syllabic.zig",
                              "src/shape.zig", "src/buffer.zig")
+V, K = "src/variations.zig", "src/kern.zig"
 UNICODE = {B, S, I}  # tested by `zig build test-unicode`; the rest by `zig build test-shape`
 MUTATIONS = [
     # ---- bidi ----
@@ -111,6 +113,54 @@ MUTATIONS = [
     ("vowel-constraint", SY, "imitated vowels pass", "if (list[lo].c == 0) return 1;", "if (list[lo].c == 0) return 0;"),
     ("hebrew-meteg", HE, "meteg stays after the second vowel", "b.rotateRight(i - 1, i);", "b.rotateRight(i, i);"),
     ("thai-sara-am", TH, "NIKHAHIT stays above the tone mark", "while (start > 0 and isAboveBase(o[start - 1].glyph)) start -= 1;", "while (start > 0 and isAboveBase(o[start - 1].glyph) and start > end) start -= 1;"),
+    # ---- audit of 25 Dec 2026: rules the list above leaves out ----
+    ("audit-skip-zwj", A, "a context does not see past ZWJ", ".ignore_zwj = context or c.auto_zwj,", ".ignore_zwj = c.auto_zwj,"),
+    ("audit-skip-hidden", A, "positioning stops at hidden characters", ".ignore_hidden = gpos,", ".ignore_hidden = false,"),
+    ("audit-context-mask", A, "a context sees only glyphs the feature is on for", ".mask = if (context) std.math.maxInt(u32) else c.mask,", ".mask = c.mask,"),
+    ("audit-syllable", A, "matches run across syllables", "if (s.syllable != 0 and s.syllable != i.syllable) return .no_match;", "if (s.syllable == 255 and s.syllable != i.syllable) return .no_match;"),
+    ("audit-record-seq", A, "a nested lookup may aim one past the match", "if (seq >= count or in.at[seq] >= orig) {", "if (seq > count or in.at[seq] >= orig) {"),
+    ("audit-match-max", A, "a ligature may have more components than a match holds", "if (count == 0 or count > max_context) return false;", "if (count == 0) return false;"),
+    ("audit-lig-attached", A, "a loose glyph ligates with one attached to a component", "} else if (g.ligId() != 0 and g.ligComp() != 0 and g.ligId() != id) return false;", "} else if (g.ligId() == 255) return false;"),
+    ("audit-components", A, "every glyph counts as one component", "r.components += g.ligCountInLigation();", "r.components += 1;"),
+    ("audit-shrink", A, "a match may end before its nested lookup", "if (e < here) {", "if (e < here - 100) {"),
+    ("audit-grow-max", A, "a match may grow past what it holds", "if (n + count > max_context) break;", "if (n + count > max_context * 2) break;"),
+    ("audit-multiple-class", A, "a decomposed ligature stays a ligature", "const class: u16 = if (b.cur().isLigature()) Props.base else 0;", "const class: u16 = 0;"),
+    ("audit-multiple-comp", A, "the parts of a decomposition are not numbered", "if (id == 0) b.cur().setLigMark", "if (id == 255) b.cur().setLigMark"),
+    ("audit-alternate", A, "an alternate that is not there picks the last", "if (k > n or k == 0) return false;", "if (k == 0) return false;\n        k = @min(k, n);"),
+    ("audit-ligate-base", A, "a base and marks become a ligature", "const is_ligature = !(marks_follow and (first.isBase() or first.isMark()));", "const is_ligature = !(marks_follow and first.isMark());"),
+    ("audit-ligate-after", A, "marks after the last component keep their number", "if (!is_mark and last_id != 0) {", "if (is_mark and last_id != 0) {"),
+    ("audit-reverse-nested", A, "reverse chaining runs as a nested lookup", "c.nesting != max_nesting) return false;", "c.nesting > max_nesting) return false;"),
+    ("audit-vertical-advance", A, "vertical advances grow the wrong way", "p.y_advance -|= f.scaleY(v);", "p.y_advance +|= f.scaleY(v);"),
+    ("audit-pair-flags", A, "a pair of zeros is unsafe to break", "if (a or z) b.unsafeToBreak(b.idx, j + 1) else b.unsafeToConcat(b.idx, j + 1);", "if (a or z or j > 0) b.unsafeToBreak(b.idx, j + 1);"),
+    ("audit-pair-next", A, "a pair with a second value does not reach the glyph after", "b.unsafeToBreak(b.idx, j + 2);", "b.unsafeToBreak(b.idx, j + 1);"),
+    ("audit-cursive-down", A, "downward cursive entries forget the offset", "const d = round(en[1]) +| pos[j].y_offset;", "const d = round(en[1]);"),
+    ("audit-cursive-pair", A, "two glyphs may hang from each other", "if (pos[parent].chain == 0 -| pos[child].chain) {", "if (pos[parent].chain == 0x7000) {"),
+    ("audit-cursive-parent", A, "re-parenting runs through the new parent", "if (j < 0 or j >= pos.len or j == new_parent or", "if (j < 0 or j >= pos.len or (j == new_parent and j > 1 << 40) or"),
+    ("audit-props-restored", A, "a nested lookup's flags stay on", "        c.props = saved;\n        c.nesting += 1;", "        if (saved == 0x10000000) c.props = saved;\n        c.nesting += 1;"),
+    ("audit-mark-set-missing", A, "a mark filtering set that is not there filters all", "and props >> 16 >= c.gdef.markSetCount())", "and props >> 16 >= 77 + c.gdef.markSetCount())"),
+    ("audit-peek-second", A, "a rule that fails on the second glyph reports the first", "unsafe = second + 1;", "unsafe = first + 1;"),
+    ("audit-charge-delta", A, "variation data in value records is free", "            c.b.charge(work / variations.work_per_unit);\n", ""),
+    ("audit-charge-ahead", A, "lookahead is free", "        defer c.b.charge((s.idx + 1 - from) / steps_per_unit);\n", ""),
+    ("audit-charge-back", A, "backtrack is free", "defer c.b.charge((from - s.idx) / steps_per_unit);", "_ = from;"),
+    ("audit-uniform-nested", A, "a nested extension lookup may mix kinds", "if (!c.b.ok or !l.uniform()) return false;", "if (!c.b.ok) return false;"),
+    ("audit-uniform", P, "an extension lookup may mix kinds", "if (budget > 0 and !l.lookup.uniform()) l.lookup = .empty;", ""),
+    ("audit-digest-wrap", L, "a coverage range that wraps in the digest loses a bit", "(hi +% (hi -% lo)) -% @intFromBool(hi < lo)", "(hi +% (hi -% lo))"),
+    ("audit-scale-x", F, "horizontal positions wrap", "(v *| f.mult(f.x_scale) +| 32768)", "(v *% f.mult(f.x_scale) +% 32768)"),
+    ("audit-scale-y", F, "vertical positions wrap", "(v *| f.mult(f.y_scale) +| 32768)", "(v *% f.mult(f.y_scale) +% 32768)"),
+    ("audit-condition-budget", V, "variation data read by conditions is free", "            budget.* -|= @intCast(work / work_per_unit);\n", ""),
+    ("audit-condition-range", V, "a condition's range loses its end", "v <= @as(i32, c.i16At(6)) << 2;", "v < @as(i32, c.i16At(6)) << 2;"),
+    ("audit-condition-first", V, "a later record adds to the first that holds", "        return null;\n    }\n    return null;\n}\n\nfn allHold", "    }\n    return null;\n}\n\nfn allHold"),
+    ("audit-hvar-map", V, "glyphs past the advance map are read past its end", "@as(usize, @min(gid, count - 1)) * width", "@as(usize, gid) * width"),
+    ("audit-tent-invalid", V, "a region through zero scales", "    if (start < 0 and end > 0) return 1;\n", ""),
+    ("audit-kern-concat", K, "a run with kerning off is safe to join", "        b.unsafeToConcat(0, std.math.maxInt(usize));\n", ""),
+    ("audit-kern-gpos", K, "cross-stream kerning joins GPOS", "            if (s.cross_stream and with_gpos) continue;\n", "            if (s.cross_stream and with_gpos and s.format == 9) continue;\n"),
+    ("audit-kern-half", K, "half a kern rounds to zero", "const d1 = d >> 1;", "const d1 = @divTrunc(d, 2);"),
+    ("audit-kern-marks", K, "marks come between a pair", "                if (info[j].glyph_props & Props.mark != 0) continue;\n", ""),
+    ("audit-default-axes", A, "a font at its default position still reads variations", ".varies = variations.active(font.coords)", ".varies = font.coords.len > 0"),
+    ("audit-spent-widths", SH, "a run that failed early has default widths", "if (b.ops < 0) sized.coords = &.{};", "if (!b.ok) sized.coords = &.{};"),
+    ("audit-spent-varied", SH, "a run past its budget goes on reading variations", "if (b.ops < 0) sized.coords = &.{};", ""),
+    ("audit-advance-charge", SH, "variation data in advances is free", "defer b.charge(work / variations.work_per_unit);", ""),
+    ("audit-length", U, "the text may grow without end", "if (n > b.max_len) {", "if (n > b.max_len *| 1000) {"),
 ]
 
 
@@ -123,6 +173,10 @@ def limited(cmd, cwd, seconds):
         os.killpg(p.pid, signal.SIGKILL)
         p.communicate()
         return "error: 'the suite' failed (hangs)", 1
+
+
+def steps_of(path):
+    return ["test-unicode"] if path in UNICODE else ["test-shape", "test-limits"]
 
 
 def copy_tree(work, n):
@@ -152,7 +206,7 @@ def main():
     def worker(n):
         tree = copy_tree(work, n)
         base = [zig, "build", "-j1", "--cache-dir", os.path.join(work, f"cache-{os.getpid()}-{n}")]
-        steps = sorted({"test-unicode" if m[1] in UNICODE else "test-shape" for m in todo})
+        steps = sorted({s for m in todo for s in steps_of(m[1])})
         out, rc = limited(base + steps, tree, 900)
         if rc != 0:
             print(out[-3000:], file=sys.stderr)
@@ -166,7 +220,7 @@ def main():
             full = os.path.join(tree, path)
             src = open(full, encoding="utf-8").read()
             open(full, "w", encoding="utf-8").write(src.replace(find, repl))
-            out, rc = limited(base + ["test-unicode" if path in UNICODE else "test-shape"], tree, 900)
+            out, rc = limited(base + steps_of(path), tree, 900)
             open(full, "w", encoding="utf-8").write(src)
             tests = sorted({t.split("test.", 1)[-1] for t in re.findall(r"^error: '(.+)' (?:failed|terminated)", out, flags=re.M)})
             invalid = rc != 0 and not tests

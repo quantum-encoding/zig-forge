@@ -4,7 +4,8 @@
     python3 -I tools/hb_made_fonts.py <font output directory> > vectors.txt
 
 The fonts are ours; what they do to the text is libharfbuzz 15.2.0's word. Letters a, b, c ... map
-to glyphs 1, 2, 3 ... Each text is shaped in both directions at every cluster level.
+to glyphs 1, 2, 3 ... Each text is shaped in both directions, some of them
+vertically too, at every cluster level.
 """
 import ctypes
 import os
@@ -54,14 +55,14 @@ def ligature(parts, lig):
 
 
 def chain(back, inp, ahead, records):
-    """Chained context, format 3; each position is one glyph."""
+    """Chained context, format 3; each position is one glyph, or several."""
     n = 2 + sum(2 + 2 * len(x) for x in (back, inp, ahead)) + 2 + 4 * len(records)
     out, tail = U16(3), b""
     for part in (list(reversed(back)), inp, ahead):
         out += U16(len(part))
         for g in part:
             out += U16(n + len(tail))
-            tail += coverage(g)
+            tail += coverage(*(g if isinstance(g, tuple) else (g,)))
     out += U16(len(records), *(x for r in records for x in r))
     return out + tail
 
@@ -104,7 +105,31 @@ def mark_attach(marks, bases):
     return U16(1, o, o + len(mcov), 1, o + len(mcov) + len(bcov), o + len(mcov) + len(bcov) + len(marr)) + mcov + bcov + marr + barr
 
 
-def font(gsub=None, gpos=None, marks=(), ligatures=()):
+def mark_to_ligature(marks, ligs):
+    """MarkLigPos with one class; `ligs` gives each ligature's anchors by component."""
+    mk, lk = sorted(marks), sorted(ligs)
+    mcov, lcov = coverage(*mk), coverage(*lk)
+    marr, tail = U16(len(mk)), b""
+    for k in mk:
+        marr += U16(0, 2 + 4 * len(mk) + len(tail))
+        tail += anchor(*marks[k])
+    marr += tail
+    larr, tail = U16(len(lk)), b""
+    for k in lk:
+        larr += U16(2 + 2 * len(lk) + len(tail))
+        n = len(ligs[k])
+        tail += U16(n, *(2 + 2 * n + 6 * i for i in range(n))) + b"".join(anchor(*a) for a in ligs[k])
+    larr += tail
+    o = 12
+    return U16(1, o, o + len(mcov), 1, o + len(mcov) + len(lcov), o + len(mcov) + len(lcov) + len(marr)) + mcov + lcov + marr + larr
+
+
+def place(g, x, y):
+    """SinglePos: move one glyph."""
+    return U16(1, 10, 3, x, y) + coverage(g)
+
+
+def font(gsub=None, gpos=None, marks=(), ligatures=(), gdef=True):
     n = 13
     classes = [3 if g in marks else 2 if g in ligatures else 1 for g in range(1, n)]
     t = {
@@ -115,6 +140,8 @@ def font(gsub=None, gpos=None, marks=(), ligatures=()):
         b"hmtx": b"".join(U16(0 if g in marks else 400 + 10 * g, 0) for g in range(n)),
         b"maxp": struct.pack(">IH", 0x00005000, n),
     }
+    if not gdef:
+        del t[b"GDEF"]
     if gsub:
         t[b"GSUB"] = gsub
     if gpos:
@@ -127,6 +154,7 @@ def font(gsub=None, gpos=None, marks=(), ligatures=()):
 
 
 RTL_FLAG = 1
+VERTICAL = {"cursive", "cursive-rtl", "cursive-moved"}
 SWASH = {1: ((10, 50), (410, 150)), 2: ((20, -30), (400, 70)), 3: ((30, 20), (390, -80))}
 FONTS = {
     # Reverse chaining: b becomes c before c, so a run of b's before a c all change.
@@ -173,6 +201,48 @@ FONTS.update({
 })
 
 
+def extension(kind, sub):
+    return U16(1, kind, 0, 8) + sub
+
+
+# Limits and corners of matching: what fits, and what a nested lookup may do.
+FONTS.update({
+    "longest": (font(gsub=table(b"rlig", [0], [lookup(4, 0, ligature([1] * 64, 8))])), ["a" * 64, "a" * 63]),
+    "too-long": (font(gsub=table(b"rlig", [0], [lookup(4, 0, ligature([1] * 65, 8))])), ["a" * 65]),
+    # The second action would grow the match past 64 glyphs, and ends it.
+    "grow-past": (font(gsub=table(b"rlig", [0], [
+        lookup(6, 0, chain([], [1, 1], [], [(0, 1), (1, 1), (0, 2)])), lookup(2, 0, multiple(1, [1] * 40)), lookup(1, 0, single({1: 5}))])), ["aab"]),
+    # A nested ligature eats glyphs past the end of the match that called it.
+    # Starting over from an earlier glyph would change the first one twice.
+    "eat-past": (font(gsub=table(b"rlig", [0], [
+        lookup(6, 0, chain([], [(1, 4), (2, 8)], [], [(0, 2), (1, 1)])), lookup(4, 0, ligature([2, 3, 3], 8)), lookup(1, 0, single({1: 4, 4: 5}))])), ["abcc", "abccabccb"]),
+    # Ligatures made of ligatures, with marks between, after and on them.
+    "ligature-of-ligatures": (font(
+        gsub=table(b"rlig", [0, 1, 2], [
+            lookup(4, 8, ligature([1, 1], 8)), lookup(4, 8, ligature([8, 2], 9), ligature([3, 8], 10)), lookup(4, 8, ligature([10, 4], 11))]),
+        gpos=table(b"mark", [0], [lookup(5, 0, mark_to_ligature({6: (5, 0), 7: (6, 1)}, {
+            8: [(100, 700), (300, 710)], 9: [(100, 720), (300, 730), (500, 740)], 10: [(110, 750), (310, 760), (510, 770)],
+            11: [(120, 780), (320, 790), (520, 800), (720, 810)]}))]),
+        marks=(6, 7), ligatures=(8, 9, 10, 11)), ["caafdg", "cafadfg", "afagbf", "cfafag", "aafbg", "caafg", "cagaf"]),
+    # A glyph on its own must not join a mark that sits on a component of a ligature.
+    "ligature-over-attached": (font(
+        gsub=table(b"rlig", [0, 1], [lookup(4, 8, ligature([1, 1], 8)), lookup(4, 4, ligature([3, 6], 11))]),
+        marks=(6, 7), ligatures=(8,)), ["cafa", "cf", "caaf"]),
+    # Without GDEF the shaper remembers what is a ligature, and that its parts are not.
+    "ligature-apart": (font(
+        gsub=table(b"rlig", [0, 1, 2], [lookup(4, 0, ligature([1, 1], 8)), lookup(2, 0, multiple(8, [1, 2])), lookup(1, 4, single({1: 5, 2: 6, 8: 7}))]),
+        gdef=False), ["aa", "aab", "ab"]),
+    "cursive-moved": (font(gpos=table(b"curs", [0, 1], [
+        lookup(1, 0, place(1, 7, 11), place(2, 13, 17), place(3, 19, 23)), lookup(3, 0, cursive(SWASH))])), ["abc", "cbaa"]),
+    "reverse-nested": (font(gsub=table(b"rlig", [0], [
+        lookup(6, 0, chain([], [2], [], [(0, 1)])), lookup(8, 0, reverse_chain(2, 3, 5))])), ["bc", "abcb"]),
+    "extension-mixed": (font(gsub=table(b"rlig", [0], [
+        lookup(7, 0, extension(1, single({1: 5})), extension(2, multiple(2, [3, 4])))])), ["ab"]),
+    "extension-mixed-nested": (font(gsub=table(b"rlig", [0], [
+        lookup(6, 0, chain([], [1], [], [(0, 1)])), lookup(7, 0, extension(1, single({1: 5})), extension(2, multiple(2, [3, 4])))])), ["ab"]),
+})
+
+
 def main():
     import importlib.util
     spec = importlib.util.spec_from_file_location("oracle", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hb_real_fonts.py"))
@@ -195,7 +265,7 @@ def main():
         f = hb.hb_font_create(hb.hb_face_create(hb.hb_blob_create_from_file(path.encode()), 0))
         hb.hb_ot_font_set_funcs(f)
         for text in texts:
-            for d, code in (("l", 4), ("r", 5)):
+            for d, code in (("l", 4), ("r", 5), ("t", 6), ("b", 7))[:4 if name in VERTICAL else 2]:
                 for level in range(4):
                     t = [ord(c) for c in text]
                     hb.hb_buffer_clear_contents(buf)

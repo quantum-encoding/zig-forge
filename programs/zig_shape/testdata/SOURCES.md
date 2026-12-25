@@ -37,6 +37,7 @@ replaced by glyph numbers (looked up by libharfbuzz); nothing else is changed.
 | `text-rendering` | HarfBuzz 15.2.0 `test/shape/data/text-rendering-tests`: the GSUB, GPOS, KERN, CMAP, SFNT, GLYF, SHBALI-3 and SHKNDA-1 files, from Unicode's text-rendering-tests | Apache 2.0 (`licenses/NOTICE-TEXT-RENDERING-TESTS.txt`) |
 | `noto` | libharfbuzz 15.2.0's output for four Noto fonts (`tools/hb_real_fonts.py`, seed 7) | fonts: SIL OFL 1.1 (`licenses/OFL-NOTO.txt`) |
 | `made` | libharfbuzz 15.2.0's output for tiny fonts written by `tools/hb_made_fonts.py`, one per rule the other packs do not reach | the fonts are this repository's |
+| `random` | libharfbuzz 15.2.0's output for random fonts written by `tools/hb_random_fonts.py` (seeds 400 to 407 and 604), chosen because they expose mutations | the fonts are this repository's |
 
 HarfBuzz: <https://github.com/harfbuzz/harfbuzz>, tag 15.2.0, commit
 `ed51d202cfd0c29372d3ee056eb0dc715688a410`. Its in-house tests use subsets of many fonts under

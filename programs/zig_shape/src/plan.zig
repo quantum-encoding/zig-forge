@@ -412,6 +412,8 @@ pub const Plan = struct {
             var budget: usize = max_coverage_work;
             for (list.items) |*l| {
                 l.lookup = t.lookup(l.index);
+                budget -|= l.lookup.count();
+                if (budget > 0 and !l.lookup.uniform()) l.lookup = .empty;
                 l.digest = l.lookup.digest(&budget);
             }
             p.lookups[i] = try list.toOwnedSlice(gpa);

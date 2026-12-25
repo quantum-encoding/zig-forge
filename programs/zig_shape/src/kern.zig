@@ -136,13 +136,18 @@ pub const Kern = struct {
         return false;
     }
 
-    pub fn apply(k: Kern, font: *const Font, b: *Buffer, mask: u32) void {
+    /// `with_gpos`: GPOS has positioned the text too, and then only simple kerning along the line
+    /// is added to it.
+    pub fn apply(k: Kern, font: *const Font, b: *Buffer, mask: u32, with_gpos: bool) void {
+        // Two runs may kern where they meet, even if nothing in this one does.
+        b.unsafeToConcat(0, std.math.maxInt(usize));
         if (mask == 0) return;
         var seen_cross = false;
         var it = k.subtables();
         while (it.next()) |s| {
             if (s.variation or s.format == 1 or s.format > 3) continue;
             if (s.horizontal != b.direction.horizontal()) continue;
+            if (s.cross_stream and with_gpos) continue;
             if (s.cross_stream and !seen_cross) {
                 seen_cross = true;
                 // A cross-stream shift carries on to the glyphs after it.
@@ -161,7 +166,6 @@ pub const Kern = struct {
     }
 
     fn kernRun(s: Sub, font: *const Font, b: *Buffer, mask: u32) void {
-        b.unsafeToConcat(0, std.math.maxInt(usize));
         b.charge(b.len);
         const info = b.text();
         const pos = b.positions();

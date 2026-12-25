@@ -24,6 +24,9 @@ const variations = @import("variations.zig");
 
 pub const max_nesting = 64;
 pub const max_context = 64;
+/// Glyphs looked at in a context that count as one unit of the budget. A rule can ask for 65,535
+/// of them on each side.
+const steps_per_unit = 8;
 
 /// What a value in a rule is compared with.
 const Matcher = union(enum) {
@@ -71,9 +74,11 @@ pub const Context = struct {
     /// MarkBase and MarkLig: the last base found, and how far the search has looked.
     last_base: ?usize = null,
     last_base_until: usize = 0,
+    /// Some axis is away from its default, so VariationIndex tables count.
+    varies: bool = false,
 
     pub fn init(font: *const Font, b: *Buffer, table: *const layout.Table, gdef: *const layout.Gdef) Context {
-        return .{ .font = font, .b = b, .table = table, .gdef = gdef };
+        return .{ .font = font, .b = b, .table = table, .gdef = gdef, .varies = variations.active(font.coords) };
     }
 
     pub const Settings = struct { mask: u32, auto_zwnj: bool, auto_zwj: bool, per_syllable: bool, random: bool };
@@ -142,11 +147,11 @@ pub const Context = struct {
             c.b.ok = false;
             return false;
         }
-        c.b.charge(1);
-        if (!c.b.ok) return false;
+        const l = c.table.lookup(index);
+        c.b.charge(1 + l.count() / 16);
+        if (!c.b.ok or !l.uniform()) return false;
         c.nesting -= 1;
         const saved = c.props;
-        const l = c.table.lookup(index);
         c.setProps(l.props());
         const r = c.at(l);
         c.props = saved;
@@ -227,17 +232,17 @@ pub const Context = struct {
                 switch (s.match(b.info[s.idx], value)) {
                     .skip => continue,
                     .match => {
-                        b.charge((s.idx - start - 1) / 32);
+                        b.charge((s.idx - start - 1) / steps_per_unit);
                         return true;
                     },
                     .no_match => {
-                        b.charge((s.idx - start - 1) / 32);
+                        b.charge((s.idx - start - 1) / steps_per_unit);
                         unsafe.* = s.idx + 1;
                         return false;
                     },
                 }
             }
-            b.charge((s.idx - start) / 32);
+            b.charge((s.idx - start) / steps_per_unit);
             unsafe.* = b.len;
             return false;
         }
@@ -252,17 +257,17 @@ pub const Context = struct {
                 switch (s.match(o[s.idx], value)) {
                     .skip => continue,
                     .match => {
-                        b.charge((start - s.idx - 1) / 32);
+                        b.charge((start - s.idx - 1) / steps_per_unit);
                         return true;
                     },
                     .no_match => {
-                        b.charge((start - s.idx - 1) / 32);
+                        b.charge((start - s.idx - 1) / steps_per_unit);
                         unsafe.* = @max(1, s.idx) - 1;
                         return false;
                     },
                 }
             }
-            b.charge((start - s.idx) / 32);
+            b.charge((start - s.idx) / steps_per_unit);
             unsafe.* = 0;
             return false;
         }
@@ -327,6 +332,8 @@ pub const Context = struct {
         start.* = c.b.backtrackLen();
         if (count == 0) return true;
         var s = Skipper.init(c, true, m, start.*);
+        const from = s.idx;
+        defer c.b.charge((from - s.idx) / steps_per_unit);
         for (0..count) |i| if (!s.prev(values.at(i), start)) return false;
         start.* = s.idx;
         return true;
@@ -336,6 +343,7 @@ pub const Context = struct {
         end.* = from;
         if (count == 0) return true;
         var s = Skipper.init(c, true, m, from - 1);
+        defer c.b.charge((s.idx + 1 - from) / steps_per_unit);
         for (0..count) |i| if (!s.next(values.at(i), end)) return false;
         end.* = s.idx + 1;
         return true;
@@ -869,7 +877,7 @@ pub const Context = struct {
             }
         }
         if (format & 0xF0 == 0) return any;
-        const varies = f.coords.len > 0;
+        const varies = c.varies;
         const use_x = f.x_ppem != 0 or varies;
         const use_y = f.y_ppem != 0 or varies;
         if (!use_x and !use_y) return any;
@@ -908,7 +916,10 @@ pub const Context = struct {
     fn device(c: *Context, d: Data, ppem: u16, scale: i32) f32 {
         const format = d.u16At(4);
         if (format == 0x8000) {
-            const v = variations.delta(c.gdef.var_store, d.u16At(0), d.u16At(2), c.font.coords);
+            if (!c.b.ok) return 0;
+            var work: usize = 0;
+            const v = variations.delta(c.gdef.var_store, d.u16At(0), d.u16At(2), c.font.coords, &work);
+            c.b.charge(work / variations.work_per_unit);
             return v * @as(f32, @floatFromInt(scale)) / @as(f32, @floatFromInt(c.font.face.upem));
         }
         if (format < 1 or format > 3 or ppem == 0) return 0;
@@ -1001,7 +1012,7 @@ pub const Context = struct {
         var x = f.scaleXf(t.i16At(2));
         var y = f.scaleYf(t.i16At(4));
         if (t.u16At(0) == 3) {
-            const varies = f.coords.len > 0;
+            const varies = c.varies;
             if (f.x_ppem != 0 or varies) x += c.device(t.at16(6), f.x_ppem, f.x_scale);
             if (f.y_ppem != 0 or varies) y += c.device(t.at16(8), f.y_ppem, f.y_scale);
         }
@@ -1057,17 +1068,12 @@ pub const Context = struct {
                 pos[i].x_offset -|= d;
                 pos[j].x_advance = round(en[0]) +| pos[j].x_offset;
             },
-            .ttb => {
+            // A vertical run is turned to run down before any lookup (shape.nativeDirection).
+            .ttb, .btt => {
                 pos[i].y_advance = round(ex[1]) +| pos[i].y_offset;
                 const d = round(en[1]) +| pos[j].y_offset;
                 pos[j].y_advance -|= d;
                 pos[j].y_offset -|= d;
-            },
-            .btt => {
-                const d = round(ex[1]) +| pos[i].y_offset;
-                pos[i].y_advance -|= d;
-                pos[i].y_offset -|= d;
-                pos[j].y_advance = round(en[1]);
             },
         }
         // Across the line, the child follows its parent; which is which is a lookup flag.

@@ -13,6 +13,9 @@ const tag = data.tag;
 /// Region axes evaluated for one delta; real fonts stay in the hundreds.
 const max_region_work = 1 << 16;
 
+/// Region axes that count as one unit of a work budget.
+pub const work_per_unit = 16;
+
 fn at(coords: []const i32, axis: usize) i32 {
     return if (axis < coords.len) coords[axis] else 0;
 }
@@ -60,7 +63,12 @@ fn holds(c: Data, store: Data, coords: []const i32, depth: u8, budget: *u32) boo
             return v >= @as(i32, c.i16At(4)) << 2 and v <= @as(i32, c.i16At(6)) << 2;
         },
         // A variable value above zero.
-        2 => return @as(f32, @floatFromInt(c.i16At(2))) + @floor(delta(store, c.u16At(4), c.u16At(6), coords) + 0.5) > 0,
+        2 => {
+            var work: usize = 0;
+            const d = delta(store, c.u16At(4), c.u16At(6), coords, &work);
+            budget.* -|= @intCast(work / work_per_unit);
+            return @as(f32, @floatFromInt(c.i16At(2))) + @floor(d + 0.5) > 0;
+        },
         // All of a list, any of a list.
         3, 4 => |format| {
             const any = format == 4;
@@ -80,8 +88,9 @@ fn at24(d: Data, field: usize) Data {
     return if (o == 0) .empty else d.from(o);
 }
 
-/// A delta from an ItemVariationStore, in font units.
-pub fn delta(store: Data, outer: u16, inner: u16, coords: []const i32) f32 {
+/// A delta from an ItemVariationStore, in font units. `work` grows by the region axes read, for
+/// the caller to hold against a budget.
+pub fn delta(store: Data, outer: u16, inner: u16, coords: []const i32, work: *usize) f32 {
     if (store.u16At(0) != 1 or outer >= store.u16At(6)) return 0;
     const sub = store.at32(8 + @as(usize, outer) * 4);
     if (inner >= sub.u16At(0)) return 0;
@@ -98,7 +107,7 @@ pub fn delta(store: Data, outer: u16, inner: u16, coords: []const i32) f32 {
     const regions = store.at32(2);
     var sum: f32 = 0;
     for (0..n) |i| {
-        const s = regionScalar(regions, sub.u16At(6 + i * 2), coords);
+        const s = regionScalar(regions, sub.u16At(6 + i * 2), coords, work);
         if (s == 0) continue;
         const off = if (i < words) row + i * big else row + words * big + (i - words) * small;
         const v: i32 = if (i < words)
@@ -110,7 +119,8 @@ pub fn delta(store: Data, outer: u16, inner: u16, coords: []const i32) f32 {
     return sum;
 }
 
-fn regionScalar(regions: Data, region: u16, coords: []const i32) f32 {
+fn regionScalar(regions: Data, region: u16, coords: []const i32, work: *usize) f32 {
+    work.* += 1;
     const axes = regions.u16At(0);
     if (region >= regions.u16At(2)) return 0;
     const base = 4 + @as(usize, region) * axes * 6;
@@ -118,6 +128,7 @@ fn regionScalar(regions: Data, region: u16, coords: []const i32) f32 {
     // the loop still has to look, but never past the table.
     var v: f32 = 1;
     for (0..regions.clamp(base, axes, 6)) |i| {
+        work.* += 1;
         const r = base + i * 6;
         v *= tent(@as(i32, regions.i16At(r)) << 2, @as(i32, regions.i16At(r + 2)) << 2, @as(i32, regions.i16At(r + 4)) << 2, at(coords, i));
         if (v == 0) return 0;
@@ -140,7 +151,7 @@ fn tent(start: i32, peak: i32, end: i32, c: i32) f32 {
 }
 
 /// Change of an advance through HVAR or VVAR, in font units.
-pub fn advanceDelta(t: Data, gid: u32, coords: []const i32) f32 {
+pub fn advanceDelta(t: Data, gid: u32, coords: []const i32, work: *usize) f32 {
     if (t.u16At(0) != 1 or !active(coords)) return 0;
     var outer: u16 = 0;
     var inner: u16 = @intCast(@min(gid, 0xFFFF));
@@ -159,7 +170,7 @@ pub fn advanceDelta(t: Data, gid: u32, coords: []const i32) f32 {
             inner = @truncate(v & ((@as(u32, 1) << bits) - 1));
         }
     }
-    return delta(t.at32(4), outer, inner, coords);
+    return delta(t.at32(4), outer, inner, coords, work);
 }
 
 pub const Setting = struct { tag: Tag, value: f32 };

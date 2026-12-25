@@ -3,7 +3,8 @@
 //! The vectors and fonts are in testdata/shape (sources and licences in testdata/SOURCES.md):
 //! HarfBuzz's Annotated OpenType Specification tests, one small font per lookup type and rule;
 //! the parts of Unicode's text-rendering-tests that are about GSUB, GPOS, kern and cmap; and
-//! what libharfbuzz makes of four Noto fonts, and of tiny ones made for what the others miss. tools/hb_conformance.zig runs the rest.
+//! what libharfbuzz makes of four Noto fonts, of tiny ones made for what the others miss, and of
+//! random well-formed ones (tools/hb_random_fonts.py). tools/hb_conformance.zig runs the rest.
 const std = @import("std");
 const shape = @import("zig_shape");
 const conformance = @import("conformance.zig");
@@ -84,7 +85,11 @@ test "libharfbuzz on Noto Devanagari, Arabic, Hebrew and Thai: glyphs, clusters,
 }
 
 test "libharfbuzz on made fonts: reverse chaining, growing contexts, cursive chains, mark components, features" {
-    try runPack(vectors.made_index, vectors.made_fonts, vectors.made, 312);
+    try runPack(vectors.made_index, vectors.made_fonts, vectors.made, 592);
+}
+
+test "libharfbuzz on random fonts: every lookup type and format, every shaper, variable fonts" {
+    try runPack(vectors.random_index, vectors.random_fonts, vectors.random, 416);
 }
 
 test "fuzz seeds: damaged fonts never crash, leak or run away" {

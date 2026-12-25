@@ -73,6 +73,16 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_shaping.step);
     b.step("test-shape", "Only the shaping vectors and fuzz seeds").dependOn(&run_shaping.step);
 
+    const limit_mod = b.createModule(.{
+        .root_source_file = b.path("src/limit_tests.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    limit_mod.addImport("zig_shape", mod);
+    const run_limits = b.addRunArtifact(b.addTest(.{ .name = "limits", .root_module = limit_mod }));
+    test_step.dependOn(&run_limits.step);
+    b.step("test-limits", "Only the work and arithmetic limits").dependOn(&run_limits.step);
+
     const golden_files = b.addWriteFiles();
     _ = golden_files.addCopyFile(b.path("goldens/manifest.txt"), "manifest.txt");
     const goldens = b.createModule(.{ .root_source_file = golden_files.add("goldens.zig", "pub const manifest = @embedFile(\"manifest.txt\");\n") });

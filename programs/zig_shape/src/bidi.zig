@@ -174,11 +174,8 @@ fn firstStrong(classes: []const Class, matching: []const u32, start: usize, isol
             .l => return 0,
             .r, .al => return 1,
             .lri, .rli, .fsi => {
-                if (matching[i] == none) {
-                    // Unmatched: skip to the end of the paragraph.
-                    while (i < classes.len and classes[i] != .b) i += 1;
-                    return null;
-                }
+                // Unmatched: it reaches to the end of the paragraph.
+                if (matching[i] == none) return null;
                 i = matching[i];
             },
             // Matched initiators inside were jumped over, so this PDI is ours or closes nothing.
