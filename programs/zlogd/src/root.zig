@@ -12,6 +12,8 @@ pub const syslog = @import("syslog.zig");
 pub const kmsg = @import("kmsg.zig");
 pub const ratelimit = @import("ratelimit.zig");
 pub const ingest = @import("ingest.zig");
+pub const filter = @import("filter.zig");
+pub const render = @import("render.zig");
 
 pub const Log = log.Log;
 pub const Storage = storage.Storage;

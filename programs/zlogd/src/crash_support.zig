@@ -57,7 +57,7 @@ pub fn recoverAndCheck(run: *const Run, disk: *SimDisk, l: *zlog.Log, durable: u
     const before = try readBack(disk, run.lens.items);
     try l.open(disk.storage(), small, boot, 2);
     const after = try readBack(disk, run.lens.items);
-    if (after.count > 0 or durable > 0) try testing.expect(after.last >= durable);
+    if (durable > 0) try testing.expect(after.last >= durable and after.hole > durable);
     // Recovery itself loses nothing that was readable, except old segments for room.
     try testing.expectEqual(before.last, after.last);
     if (in_order) try testing.expectEqual(0, after.gaps);

@@ -36,7 +36,7 @@ pub fn parsePriority(s: []const u8) ?struct { priority: Priority, len: usize } {
     }
     if (i == 1 or i > 4 or i == s.len or n > 191) return null;
     return .{
-        .priority = .{ .facility = @enumFromInt(n >> 3), .severity = @enumFromInt(n & 7) },
+        .priority = .{ .facility = @fromBackingInt(@intCast(n >> 3)), .severity = @fromBackingInt(@intCast(n & 7)) },
         .len = i + 1,
     };
 }

@@ -10,8 +10,30 @@ const std = @import("std");
 pub const Severity = enum(u3) { emerg, alert, crit, err, warning, notice, info, debug };
 
 pub const Facility = enum(u5) {
-    kern, user, mail, daemon, auth, syslog, lpr, news, uucp, cron, authpriv, ftp,
-    ntp, audit, alert, clock, local0, local1, local2, local3, local4, local5, local6, local7,
+    kern,
+    user,
+    mail,
+    daemon,
+    auth,
+    syslog,
+    lpr,
+    news,
+    uucp,
+    cron,
+    authpriv,
+    ftp,
+    ntp,
+    audit,
+    alert,
+    clock,
+    local0,
+    local1,
+    local2,
+    local3,
+    local4,
+    local5,
+    local6,
+    local7,
 
     pub const count = 24;
 };
@@ -69,11 +91,11 @@ pub const FieldId = enum(u8) {
     _,
 
     pub fn attested(id: FieldId) bool {
-        const n = @intFromEnum(id);
+        const n = @backingInt(id);
         return n >= 16 and n < 32;
     }
     pub fn named(id: FieldId) bool {
-        return @intFromEnum(id) >= 64;
+        return @backingInt(id) >= 64;
     }
     /// The value is a little-endian u64.
     pub fn isInt(id: FieldId) bool {
@@ -152,9 +174,9 @@ pub const Builder = struct {
         std.mem.writeInt(i64, buf[0..8], head.realtime, .little);
         std.mem.writeInt(u64, buf[8..16], head.monotonic, .little);
         buf[16..32].* = head.boot;
-        buf[32] = @intFromEnum(head.severity);
-        buf[33] = @intFromEnum(head.facility);
-        buf[34] = @intFromEnum(head.source);
+        buf[32] = @backingInt(head.severity);
+        buf[33] = @backingInt(head.facility);
+        buf[34] = @backingInt(head.source);
         return .{ .buf = buf, .len = head_len, .flags = head.flags };
     }
 
@@ -167,7 +189,7 @@ pub const Builder = struct {
             b.flags.fields_dropped = true;
             return null;
         }
-        b.buf[b.len] = @intFromEnum(id);
+        b.buf[b.len] = @backingInt(id);
         b.buf[b.len + 1] = @intCast(name.len);
         @memcpy(b.buf[b.len + field_head_len ..][0..name.len], name);
         return .{ .b = b, .start = b.len, .end = b.len + field_head_len + name.len };
@@ -236,7 +258,7 @@ pub const View = struct {
         if (payload.len < head_len or payload.len > max_len) return error.InvalidEntry;
         if (payload[32] > 7 or payload[33] >= Facility.count) return error.InvalidEntry;
         const source: Source = switch (payload[34]) {
-            1...5 => @enumFromInt(payload[34]),
+            1...5 => @fromBackingInt(@intCast(payload[34])),
             else => return error.InvalidEntry,
         };
         const flags: Flags = @bitCast(payload[35]);
@@ -248,7 +270,7 @@ pub const View = struct {
         var seen: u64 = 0;
         for (0..n) |_| {
             if (payload.len - pos < field_head_len) return error.InvalidEntry;
-            const id: FieldId = @enumFromInt(payload[pos]);
+            const id: FieldId = @fromBackingInt(@intCast(payload[pos]));
             const name_len: usize = payload[pos + 1];
             const value_len: usize = std.mem.readInt(u32, payload[pos + 2 ..][0..4], .little);
             pos += field_head_len;
@@ -257,7 +279,7 @@ pub const View = struct {
                 if (!validName(payload[pos..][0..name_len])) return error.InvalidEntry;
             } else {
                 if (name_len != 0) return error.InvalidEntry;
-                const bit = @as(u64, 1) << @intCast(@intFromEnum(id));
+                const bit = @as(u64, 1) << @intCast(@backingInt(id));
                 if (seen & bit != 0) return error.InvalidEntry;
                 seen |= bit;
             }
@@ -270,8 +292,8 @@ pub const View = struct {
                 .realtime = std.mem.readInt(i64, payload[0..8], .little),
                 .monotonic = std.mem.readInt(u64, payload[8..16], .little),
                 .boot = payload[16..32].*,
-                .severity = @enumFromInt(payload[32]),
-                .facility = @enumFromInt(payload[33]),
+                .severity = @fromBackingInt(@intCast(payload[32])),
+                .facility = @fromBackingInt(@intCast(payload[33])),
                 .source = source,
                 .flags = flags,
             },
@@ -305,7 +327,7 @@ pub const Iterator = struct {
         const value_len: usize = std.mem.readInt(u32, it.rest[2..6], .little);
         const name = it.rest[field_head_len..][0..name_len];
         const value = it.rest[field_head_len + name_len ..][0..value_len];
-        const f: Field = .{ .id = @enumFromInt(it.rest[0]), .name = name, .value = value };
+        const f: Field = .{ .id = @fromBackingInt(@intCast(it.rest[0])), .name = name, .value = value };
         it.rest = it.rest[field_head_len + name_len + value_len ..];
         return f;
     }

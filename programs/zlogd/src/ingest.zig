@@ -238,7 +238,7 @@ pub const Ingest = struct {
         var severity: entry.Severity = .info;
         var text = line;
         if (line.len >= 3 and line[0] == '<' and line[2] == '>' and line[1] >= '0' and line[1] <= '7') {
-            severity = @enumFromInt(line[1] - '0');
+            severity = @fromBackingInt(@intCast(line[1] - '0'));
             text = line[3..];
         }
         var b = entry.Builder.init(&in.buf, .{
@@ -281,7 +281,7 @@ pub const Ingest = struct {
             in.lost += 1;
             return;
         };
-        if (@intFromEnum(severity) <= @intFromEnum(entry.Severity.crit)) in.urgent = true;
+        if (@backingInt(severity) <= @backingInt(entry.Severity.crit)) in.urgent = true;
     }
 
     /// Report what was left out. Call every few seconds while `needsTick`, and with `all` before

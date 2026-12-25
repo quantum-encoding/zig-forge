@@ -24,7 +24,14 @@ pub fn makeEntry(buf: *[entry.max_len]u8, n: u64, len: usize) []const u8 {
     return b.finish();
 }
 
-pub const Seen = struct { first: u64 = 0, last: u64 = 0, count: u64 = 0, gaps: u64 = 0 };
+pub const Seen = struct {
+    first: u64 = 0,
+    last: u64 = 0,
+    count: u64 = 0,
+    gaps: u64 = 0,
+    /// The first entry missing after `first`.
+    hole: u64 = std.math.maxInt(u64),
+};
 
 /// Read everything; each entry must be exactly the one appended under its number.
 pub fn readBack(disk: *SimDisk, lens: []const usize) !Seen {
@@ -43,7 +50,10 @@ pub fn readBack(disk: *SimDisk, lens: []const usize) !Seen {
                 try testing.expectEqualSlices(u8, makeEntry(&want, n, lens[n - 1]), e.payload);
                 if (s.count == 0) s.first = n else {
                     try testing.expect(n > s.last);
-                    if (n != s.last + 1) s.gaps += 1;
+                    if (n != s.last + 1) {
+                        s.gaps += 1;
+                        s.hole = @min(s.hole, s.last + 1);
+                    }
                 }
                 s.last = n;
                 s.count += 1;

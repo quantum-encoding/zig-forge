@@ -118,8 +118,8 @@ test "RFC 5424 §6.2.3.1 timestamps" {
     try testing.expectEqual(1065910455_003_000_000, try time.parse5424("2003-10-11T22:14:15.003Z"));
     try testing.expectEqual(1061727255_000_003_000, try time.parse5424("2003-08-24T05:14:15.000003-07:00"));
     for ([_][]const u8{
-        "2003-08-24T05:14:15.000000003-07:00", "2003-08-24t05:14:15Z", "2003-08-24T05:14:15z", "2003-08-24T05:14:60Z",
-        "2003-02-29T00:00:00Z",                "2003-13-01T00:00:00Z", "2003-08-24T24:00:00Z", "2003-08-24T05:14:15.Z",
+        "2003-08-24T05:14:15.000000003-07:00", "2003-08-24t05:14:15Z", "2003-08-24T05:14:15z",  "2003-08-24T05:14:60Z",
+        "2003-02-29T00:00:00Z",                "2003-13-01T00:00:00Z", "2003-08-24T24:00:00Z",  "2003-08-24T05:14:15.Z",
         "2003-08-24T05:14:15",                 "9999-01-01T00:00:00Z", "2003-08-24T05:14:15Z ", "",
     }) |bad| try testing.expectError(error.InvalidTime, time.parse5424(bad));
 }
@@ -162,7 +162,7 @@ test "RFC 3164 §5.4 examples" {
 
     const two = syslog.parse("Use the BFG!");
     try testing.expectEqual(false, two.has_priority);
-    try testing.expectEqual(13, @as(u32, @intFromEnum(two.priority.facility)) * 8 + @intFromEnum(two.priority.severity));
+    try testing.expectEqual(13, @as(u32, @backingInt(two.priority.facility)) * 8 + @backingInt(two.priority.severity));
     try eqs("Use the BFG!", two.text);
     const relayed = syslog.parse("<13>Feb  5 17:32:18 10.0.0.99 Use the BFG!");
     try expectField("Feb  5 17:32:18", relayed.timestamp);

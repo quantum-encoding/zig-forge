@@ -16,4 +16,8 @@ comptime {
     _ = &zlog.ingest.lastKernelSeq;
     _ = &zlog.time.parseUser;
     _ = &zlog.time.format;
+    _ = &zlog.filter.Filter.matches;
+    _ = &zlog.render.short;
+    _ = &zlog.render.verbose;
+    _ = &zlog.render.json;
 }

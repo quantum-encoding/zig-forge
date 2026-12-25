@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""zlogd and zlog as programs, with senders zlogd's author did not write. Linux, no root needed.
+
+    zig build -Doptimize=safe && python3 -I tools/live_test.py zig-out/bin
+
+logger(1) and glibc's syslog(3) send; the kernel supplies credentials; CPython's json reads what
+`zlog -o json` prints and tools/check_log.py reads the files without zlogd's code. Everything
+lives in a temporary directory; the system's own log is not touched.
+"""
+import array
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+BIN = os.path.abspath(sys.argv[1])
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+passed = 0
+
+
+def check(ok, what, detail=""):
+    global passed
+    if not ok:
+        sys.exit(f"FAIL {what}\n{detail}")
+    passed += 1
+    print(f"ok   {what}", flush=True)
+
+
+class Daemon:
+    def __init__(self, d, *extra, fds=()):
+        self.d = d
+        r, w = os.pipe()
+        self.p = subprocess.Popen([f"{BIN}/zlogd", "--dir", f"{d}/log", "--socket", f"{d}/dev-log",
+                                   "--output-socket", f"{d}/output", "--kmsg", "none", "--ready-fd", str(w), *extra],
+                                  pass_fds=(w, *fds), stderr=subprocess.PIPE, text=True)
+        os.close(w)
+        ready = os.read(r, 1)
+        os.close(r)
+        self.ok = ready == b"\n"
+
+    def stop(self, sig=signal.SIGTERM):
+        self.p.send_signal(sig)
+        return self.p.wait(10)
+
+
+def zlog(d, *args, rc=0):
+    p = subprocess.run([f"{BIN}/zlog", *args, "--dir", f"{d}/log"], capture_output=True, text=True, timeout=30)
+    if p.returncode != rc:
+        sys.exit(f"zlog {args}: exit {p.returncode}\n{p.stdout[-2000:]}{p.stderr}")
+    return p.stdout
+
+
+def entries(d, *args):
+    return [json.loads(line) for line in zlog(d, "-o", "json", *args).splitlines()]
+
+
+def wait_for(d, n, *args):
+    end = time.time() + 10
+    while time.time() < end:
+        got = entries(d, *args)
+        if len(got) >= n:
+            return got
+        time.sleep(0.02)
+    sys.exit(f"FAIL waited for {n} entries {args}, have {len(got)}")
+
+
+def logger(d, *args):
+    subprocess.run(["logger", "-u", f"{d}/dev-log", *args], check=True)
+
+
+def main(d):
+    path = f"{d}/dev-log"
+    z = Daemon(d)
+    check(z.ok, "starts and reports ready")
+
+    # -- identity --
+    p = subprocess.Popen(["logger", "-u", path, "-t", "sshd", "--id=1", "-p", "auth.err", "failed login"])
+    p.wait()
+    e = wait_for(d, 1, "-t", "sshd")[0]
+    check((e["pid"], e["uid"], e["gid"]) == (p.pid, os.getuid(), os.getgid()), "the kernel's pid, uid and gid", e)
+    check(e["claimed"]["pid"] == "1" and "unit" not in e, "the sender's own claims are kept apart", e)
+    check((e["facility"], e["severity"], e["message"]) == ("auth", "err", "failed login"), "priority and text")
+    check(entries(d, "-u", "sshd") == [], "a claimed name does not match --unit")
+
+    logger(d, "--rfc5424", "-t", "app", "--msgid", "ID47", "--sd-id", "zoo@32473", "--sd-param", 'say="a \\"b\\""', "structured")
+    e = wait_for(d, 1, "-t", "app")[0]
+    check(["zoo@32473 say", 'a "b"'] in e["structured"] and e["claimed"]["msgid"] == "ID47", "RFC 5424 from logger", e)
+
+    glibc = ("import syslog; syslog.openlog('glibc', syslog.LOG_PID, syslog.LOG_DAEMON);"
+             "syslog.syslog(syslog.LOG_CRIT, 'first\\n<0>Jan  1 00:00:00 kernel: forged second line');"
+             "syslog.syslog(syslog.LOG_ERR, 'uml \\u00e4\\u202e\\x1b[2J')")
+    subprocess.run(["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--bind", d, "/tmp", "--symlink", "/tmp/dev-log",
+                    "/dev/log", sys.executable, "-I", "-c", glibc], check=True)
+    got = wait_for(d, 2, "-t", "glibc")
+    check(got[0]["message"] == "first\n<0>Jan  1 00:00:00 kernel: forged second line", "glibc syslog(3): a newline is data", got)
+    text = zlog(d, "-t", "glibc").splitlines()
+    check(len(text) == 2 and "first\\n<0>Jan" in text[0], "and one line of text output", text)
+    check("ä" in text[1] and "\\u{202e}\\x1b[2J" in text[1], "terminal control and text reordering are escaped", text)
+
+    # -- hostile datagrams --
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    s.connect(path)
+    before = len(os.listdir(f"/proc/{z.p.pid}/fd")) if os.access(f"/proc/{z.p.pid}/fd", os.R_OK) else None
+    with open("/dev/null") as f:
+        for _ in range(50):
+            s.sendmsg([b"<14>fds: here are some descriptors"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [f.fileno()] * 20))])
+    got = wait_for(d, 50, "-t", "fds")
+    check(all(e["pid"] == os.getpid() for e in got), "datagrams carrying descriptors are stored with the right sender")
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
+    s.send(b"<14>big: " + b"x" * 100_000)
+    e = wait_for(d, 1, "-t", "big")[0]
+    check(e["truncated"] and len(e["message"]) == 32768, "an oversized datagram is cut and flagged")
+    s.send(b"\xff\x00\xfe not a syslog message")
+    s.send(b"")
+    e = [e for e in wait_for(d, 1) if e.get("unparsed")][-1]
+    check(bytes(e["message"]) == b"\xff\x00\xfe not a syslog message", "bytes that are not text survive", e)
+    # Non-root processes that are not dumpable hide /proc/PID/fd, which is itself the point.
+    check(before is None, "zlogd cannot be inspected or attached to by its own user")
+
+    # -- service output --
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.connect(f"{d}/output")
+    child = subprocess.Popen(["sh", "-c", f"read x; echo out; echo '<3>bad' >&2; logger -u {path} -t mine from-child; printf unfinished"],
+                             stdin=subprocess.PIPE, stdout=c, stderr=c)
+    c.sendall(f"ZLOGD1 unit=web pid={child.pid}\n".encode())
+    s.send(b"<14>sync: x")
+    wait_for(d, 1, "-t", "sync")
+    child.communicate(b"\n")
+    c.close()
+    got = wait_for(d, 3, "-u", "web")
+    check([(e["message"], e["severity"]) for e in got] == [("out", "info"), ("bad", "err"), ("unfinished", "info")], "service output by unit", got)
+    check(all(e["source"] == "output" and e["pid"] == child.pid for e in got), "with the pid init registered")
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.connect(f"{d}/output")
+    c.sendall(b"GET / HTTP/1.0\n")
+    check(c.recv(1) == b"", "a connection without a registration is closed")
+    c.close()
+
+    # -- one writer, one socket --
+    other = Daemon(d)
+    check(not other.ok and "another daemon" in other.p.communicate()[1], "a second daemon does not take over the socket")
+
+    # -- follow --
+    f = subprocess.Popen([f"{BIN}/zlog", "--dir", f"{d}/log", "-f", "-n", "0", "-t", "follow"], stdout=subprocess.PIPE, text=True)
+    time.sleep(0.5)
+    for i in range(3):
+        s.send(f"<14>follow: {i}".encode())
+    lines = [f.stdout.readline() for _ in range(3)]
+    f.kill()
+    check([x.rsplit(" ", 1)[1].strip() for x in lines] == ["0", "1", "2"], "follow prints new entries", lines)
+
+    # -- kill -9, restart --
+    n = len(entries(d))
+    check(z.stop(signal.SIGKILL) == -9, "killed")
+    check(len(entries(d)) == n, "a kill loses nothing already received")
+    newest = sorted(x for x in os.listdir(f"{d}/log") if x.endswith(".zlog"))[-1]
+    with open(f"{d}/log/{newest}", "ab") as fh:
+        fh.write(b"zRec" + b"\x40" * 100)
+    z = Daemon(d)
+    check(z.ok, "starts again over the dead socket and a torn write")
+    got = entries(d)
+    check(len(got) == n + 2 and "104 bytes of an unfinished write" in got[-1]["message"], "and says what it removed", got[-2:])
+
+    # -- rate limit --
+    z.stop()
+    z = Daemon(d, "--rate", "10", "--burst", "50")
+    t0 = time.time()
+    for i in range(500):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        s.connect(path)
+        s.send(b"<14>flood: %d" % i)
+        s.close()
+    time.sleep(0.2)
+    kept = len(entries(d, "-t", "flood"))
+    check(50 <= kept <= 60 + 10 * (time.time() - t0), f"a flood of 500 is cut to {kept}")
+    check(z.stop() == 0, "stops on SIGTERM")
+    got = entries(d, "-u", "zlogd")
+    check(any(e["message"] == f"{500 - kept} messages from uid {os.getuid()} were dropped by the rate limit" for e in got), "and says how many were dropped", got[-3:])
+
+    # -- filters --
+    everything = entries(d)
+    check(entries(d, "-p", "err") == [e for e in everything if e["severity"] in ("emerg", "alert", "crit", "err")], "filter by priority")
+    mid = everything[len(everything) // 2]["time"]
+    # zlog takes microseconds (RFC 5424), so compare at that precision.
+    cut = mid[:26] + "Z"
+    check(entries(d, "--since", cut) == [e for e in everything if e["time"][:26] >= cut[:26]], "filter by time")
+    check(entries(d, "-n", "7") == everything[-7:], "the last N")
+    check(entries(d, "-b", "0") == everything and len(zlog(d, "boots").splitlines()) == 1, "filter by boot")
+    boot = open("/proc/sys/kernel/random/boot_id").read().strip().replace("-", "")
+    check({e["boot"] for e in everything} == {boot}, "the kernel's boot id")
+
+    # -- the files, read without zlogd's code --
+    p = subprocess.run([sys.executable, "-I", f"{TOOLS}/check_log.py", f"{d}/log"], capture_output=True, text=True)
+    check(p.returncode == 0, "check_log.py accepts every byte", p.stderr)
+    raw = [json.loads(x) for x in p.stdout.splitlines()]
+    check([r["seq"] for r in raw] == [int(e["seq"]) for e in everything], "and finds the same entries")
+    messages = [dict((f[0], f[2]) for f in r["fields"])["message"] for r in raw]
+    same = [m == e["message"] for m, e in zip(messages, everything) if isinstance(e["message"], str)]
+    check(all(same), "with the same messages")
+
+    # -- tamper evidence --
+    out = zlog(d, "verify")
+    check("0 problems" in out and "no key" in out, "verify", out)
+    head = zlog(d, "head").strip()
+    check("has the expected chain value" in zlog(d, "verify", "--expect", head), "verify against a recorded head")
+    wrong = re.sub(r":(.)", lambda m: ":" + ("1" if m[1] == "0" else "0"), head)
+    check("not the one whose chain value" in zlog(d, "verify", "--expect", wrong, rc=1), "a different head is refused")
+    print(f"{passed} checks passed")
+
+
+with tempfile.TemporaryDirectory(prefix="zlogd-live-") as tmp:
+    main(tmp)

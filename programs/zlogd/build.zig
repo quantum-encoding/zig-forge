@@ -21,11 +21,23 @@ pub fn build(b: *std.Build) void {
 
     // The core: freestanding-safe, no libc, no allocation. Storage, clock and randomness come
     // from the caller.
-    _ = b.addModule("zlog", .{
+    const mod = b.addModule("zlog", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
     });
+
+    // The programs. zlogd is Linux only; zlog reads a log anywhere std.Io works.
+    for ([_][]const u8{ "zlogd", "zlog" }) |name| {
+        if (std.mem.eql(u8, name, "zlogd") and target.result.os.tag != .linux) continue;
+        const m = b.createModule(.{
+            .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})),
+            .target = target,
+            .optimize = optimize,
+        });
+        m.addImport("zlog", mod);
+        b.installArtifact(b.addExecutable(.{ .name = name, .root_module = m }));
+    }
 
     const test_step = b.step("test", "Unit, vector, crash and fuzz tests; freestanding compile check");
     // One binary per file, so the slow ones run side by side. ReleaseSafe keeps every safety
@@ -36,7 +48,8 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = test_optimize,
     });
-    for ([_][]const u8{ "log_test", "crash_test", "crash_unsynced_test", "std_storage_test", "syslog_test", "ingest_test" }) |name| {
+    for ([_][]const u8{ "log_test", "crash_test", "crash_unsynced_test", "std_storage_test", "syslog_test", "ingest_test", "render_test", "linux_test" }) |name| {
+        if (std.mem.eql(u8, name, "linux_test") and target.result.os.tag != .linux) continue;
         const m = b.createModule(.{
             .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})),
             .target = target,

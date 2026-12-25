@@ -129,7 +129,7 @@ test "a registered process's datagrams carry its unit until it is removed" {
 
 test "registration lines" {
     for ([_][]const u8{
-        "", "ZLOGD1", "ZLOGD1 unit=a", "ZLOGD1 unit= pid=1", "ZLOGD1 unit=a pid=", "ZLOGD1 unit=a pid=-1", "ZLOGD1 unit=a pid=99999999999",
+        "",                      "ZLOGD1",                "ZLOGD1 unit=a",        "ZLOGD1 unit= pid=1",  "ZLOGD1 unit=a pid=",   "ZLOGD1 unit=a pid=-1",    "ZLOGD1 unit=a pid=99999999999",
         "ZLOGD1 unit=a pid=1 x", "ZLOGD1 unit=a/b pid=1", "ZLOGD1 unit=.a pid=1", "ZLOGD2 unit=a pid=1", "ZLOGD1  unit=a pid=1", "ZLOGD1 unit=a\x00 pid=1",
     }) |bad| try testing.expect(ingest.Registration.parse(bad) == null);
     try testing.expectEqual(4294967295, ingest.Registration.parse("ZLOGD1 unit=a pid=4294967295").?.pid);

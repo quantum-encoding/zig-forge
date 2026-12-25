@@ -50,7 +50,7 @@ pub fn parse(s: []const u8) ?Record {
     const nl = std.mem.findScalar(u8, body, '\n') orelse body.len;
     return .{
         // Facilities past local7 can be injected through /dev/kmsg; count them as local7.
-        .priority = .{ .facility = @enumFromInt(@min(pri >> 3, 23)), .severity = @enumFromInt(pri & 7) },
+        .priority = .{ .facility = @fromBackingInt(@intCast(@min(pri >> 3, 23))), .severity = @fromBackingInt(@intCast(pri & 7)) },
         .seq = seq,
         .monotonic_us = us,
         .text = body[0..nl],
