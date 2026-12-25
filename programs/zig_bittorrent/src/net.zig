@@ -30,6 +30,11 @@ pub const Options = struct {
     local_trackers: bool = false,
     /// uTP (BEP 29) as well as TCP. It gives way to other traffic.
     utp: bool = false,
+    /// Look for peers with the DHT (BEP 5), beginning with these nodes. A closed session never does.
+    dht: bool = false,
+    dht_nodes: []const Address = &.{},
+    /// Also nodes and peers on private addresses and on this machine.
+    local_dht: bool = false,
     /// Go on serving after everything is there.
     stay: bool = false,
     /// Give up after so many milliseconds without a new byte.
@@ -57,6 +62,9 @@ pub const Job = struct {
     targets: std.ArrayList(Target) = .empty,
     trackers: ?bt.tracker.Trackers = null,
     announce: ?*Announce = null,
+    /// When to ask the DHT, and how long to wait after that while nobody is found.
+    dht_at: u64 = 0,
+    dht_wait: u64 = 10_000,
     done: bool = false,
     failure: ?anyerror = null,
     progress_at: u64 = 0,
@@ -85,11 +93,12 @@ pub const Job = struct {
     }
 };
 
-/// A UDP port and the uTP connections on it.
+/// A UDP port with the uTP connections and the DHT node on it.
 const Port = struct {
     fd: os.Fd,
     ip6: bool,
     mux: bt.utp.Mux,
+    dht: ?bt.dht.Dht = null,
     /// The system takes no more for now.
     full: bool = false,
 
@@ -130,6 +139,8 @@ const ban_time = 10 * 60_000;
 const max_undecided = 64;
 const max_connecting = 16;
 const max_targets = 500;
+/// Between two announcements to the DHT, whose nodes forget after half an hour.
+const dht_interval = 15 * 60_000;
 
 pub const Session = struct {
     gpa: Allocator,
@@ -146,6 +157,7 @@ pub const Session = struct {
     jobs: std.ArrayList(*Job) = .empty,
     conns: std.ArrayList(*Conn) = .empty,
     banned: std.ArrayList(struct { host: Address, until: u64 }) = .empty,
+    searches: std.ArrayList(struct { job: *Job, port: *Port, number: u32 }) = .empty,
     polls: std.ArrayList(os.Poll) = .empty,
     data: std.ArrayList(u8) = .empty,
     buffer: []u8,
@@ -173,10 +185,10 @@ pub const Session = struct {
             };
             const own = os.localAddress(fd) orelse a;
             if (s.port == 0) s.port = bt.address.port(own);
-            if (options.utp) try s.openPort(own, true);
+            if (options.utp or s.wantsDht()) try s.openPort(own, options.utp);
         }
         // Without a listener too there has to be a port to send from.
-        if (options.utp) for ([_]Address{ .{ .ip4 = .{ .bytes = @splat(0), .port = 0 } }, .{ .ip6 = .{ .bytes = @splat(0), .port = 0 } } }) |any| {
+        if (options.utp or s.wantsDht()) for ([_]Address{ .{ .ip4 = .{ .bytes = @splat(0), .port = 0 } }, .{ .ip6 = .{ .bytes = @splat(0), .port = 0 } } }) |any| {
             if (s.portFor(any) == null) s.openPort(any, false) catch |e| if (e == error.OutOfMemory) return e;
         };
         return s;
@@ -189,6 +201,16 @@ pub const Session = struct {
         const p = try s.gpa.create(Port);
         p.* = .{ .fd = fd, .ip6 = a == .ip6, .mux = .{ .gpa = s.gpa, .random = s.random.random(), .max_sockets = s.options.max_connections, .listening = listening } };
         s.ports.appendBounded(p) catch return error.OutOfMemory;
+        // One node for each kind of address is enough.
+        for (s.ports.items) |x| if (x.dht != null and x.ip6 == p.ip6) return;
+        if (!s.wantsDht()) return;
+        p.dht = .init(s.gpa, null, .{ .ip6 = p.ip6, .local = s.options.local_dht }, s.random.random(), os.now());
+        // The port is in the list, which frees it.
+        for (s.options.dht_nodes) |x| p.dht.?.addStart(x) catch return;
+    }
+
+    fn wantsDht(s: *const Session) bool {
+        return s.options.dht and !s.options.closed;
     }
 
     fn portFor(s: *const Session, a: Address) ?*Port {
@@ -207,6 +229,7 @@ pub const Session = struct {
         }
         for (s.ports.items) |p| {
             p.mux.deinit();
+            if (p.dht) |*d| d.deinit();
             os.close(p.fd);
             s.gpa.destroy(p);
         }
@@ -223,6 +246,7 @@ pub const Session = struct {
         s.conns.deinit(s.gpa);
         s.listeners.deinit(s.gpa);
         s.banned.deinit(s.gpa);
+        s.searches.deinit(s.gpa);
         s.polls.deinit(s.gpa);
         s.data.deinit(s.gpa);
         s.gpa.free(s.buffer);
@@ -251,6 +275,7 @@ pub const Session = struct {
             .max_peers = s.options.max_connections,
             .upload_slots = s.options.upload_slots,
             .peer_exchange = !s.options.closed,
+            .dht_port = if (s.wantsDht()) s.port else 0,
         }, s.random.random()) };
         errdefer j.swarm.deinit();
         errdefer j.targets.deinit(s.gpa);
@@ -369,6 +394,7 @@ pub const Session = struct {
         };
         if (now -| s.ticked_at >= 1000) try s.tick(now);
         try s.events(now);
+        try s.dhtEvents();
         for (s.conns.items) |c| try s.flush(c, now);
         try s.sweep(now);
         try s.flushPorts();
@@ -394,6 +420,11 @@ pub const Session = struct {
         for (0..256) |_| {
             const bytes, const from = os.receiveFrom(p.fd, s.buffer[0..2048]) orelse break;
             if (!s.welcome(from)) continue;
+            // No uTP packet begins with this, and every one of the DHT does.
+            if (bytes.len != 0 and bytes[0] == 'd') {
+                if (p.dht) |*d| try d.receive(from, bytes, p.sink(), now);
+                continue;
+            }
             _ = try p.mux.receive(from, bytes, os.micros());
         }
         while (p.mux.accepted()) |x| {
@@ -414,6 +445,52 @@ pub const Session = struct {
             }
             if (x.ended or x.state == .closed) c.dead = true;
         }
+    }
+
+    // ---- the DHT ----
+
+    fn askDht(s: *Session, j: *Job, now: u64) !void {
+        if (now < j.dht_at or j.swarm.private or j.swarm.failed) return;
+        // Not told before it is known that the torrent is not private.
+        const port: ?u16 = if (s.port != 0 and j.swarm.m != null) s.port else null;
+        var asked = false;
+        for (s.ports.items) |p| {
+            const d = &(p.dht orelse continue);
+            if (d.nodeCount() == 0) continue;
+            for ([2]?[20]u8{ j.swarm.v1, if (j.swarm.v2) |h| h[0..20].* else null }) |h| {
+                try s.searches.ensureUnusedCapacity(s.gpa, 1);
+                const number = d.findPeers(h orelse continue, port) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.TooManySearches => return,
+                };
+                s.searches.appendBounded(.{ .job = j, .port = p, .number = number }) catch return error.OutOfMemory;
+                asked = true;
+            }
+        }
+        if (!asked) return;
+        const alone = !j.done and j.swarm.peerCount() == 0;
+        j.dht_at = now + if (alone) j.dht_wait else dht_interval;
+        if (alone) j.dht_wait = @min(j.dht_wait * 2, dht_interval);
+    }
+
+    fn dhtEvents(s: *Session) !void {
+        for (s.ports.items) |p| if (p.dht) |*d| while (d.nextEvent()) |e| {
+            const number = switch (e) {
+                inline else => |x| x.search,
+            };
+            const i = for (s.searches.items, 0..) |*x, i| {
+                if (x.port == p and x.number == number) break i;
+            } else continue;
+            const j = s.searches.items[i].job;
+            switch (e) {
+                .peer => |x| if (!j.swarm.private) try s.found(j, x.address),
+                .done => |x| {
+                    s.log("{s}: DHT, {d} nodes answered", .{ j.name(), x.answered });
+                    d.forget(number);
+                    _ = s.searches.swapRemove(i);
+                },
+            }
+        };
     }
 
     fn flushPorts(s: *Session) !void {
@@ -452,9 +529,11 @@ pub const Session = struct {
 
     fn tick(s: *Session, now: u64) !void {
         s.ticked_at = now;
+        for (s.ports.items) |p| if (p.dht) |*d| try d.tick(p.sink(), now);
         for (s.jobs.items) |j| {
             try j.swarm.tick(now);
             try s.askTrackers(j, now);
+            try s.askDht(j, now);
             if (j.swarm.complete()) s.partFromSeeds(j);
             try s.dial(j, now);
             if (j.swarm.downloaded > j.seen or (j.done and s.options.stay)) {
@@ -612,8 +691,9 @@ pub const Session = struct {
             if (t.busy or now < t.next_at or s.isBanned(t.address)) continue;
             var c: Conn = .{ .fd = -1, .phase = .connecting, .outgoing = true, .address = t.address, .job = j, .since = now };
             // One after the other: it may speak only one of them, or a firewall pass only one.
-            t.utp_next = !t.utp_next;
-            if (if (!t.utp_next) s.portFor(t.address) else null) |p| {
+            // A port that is only there for the DHT is not for this.
+            t.utp_next = s.options.utp and !t.utp_next;
+            if (if (s.options.utp and !t.utp_next) s.portFor(t.address) else null) |p| {
                 const x = p.mux.connect(t.address, os.micros()) catch |e| {
                     if (e == error.OutOfMemory) return error.OutOfMemory;
                     later(t, now);
@@ -817,6 +897,8 @@ pub const Session = struct {
             .piece => {},
             .metadata => {
                 s.log("{s}: metadata received", .{j.name()});
+                // The DHT can be told of it now, if it is not private.
+                j.dht_at = 0;
                 try s.fetch(j);
             },
             .complete => try s.finish(j),
@@ -825,6 +907,7 @@ pub const Session = struct {
                 .metadata => error.UnusableTorrent,
             },
             .found => |a| try s.found(j, a),
+            .dht_node => |a| for (s.ports.items) |x| if (x.dht) |*d| try d.addStart(a),
             .close => |x| for (s.conns.items) |c| {
                 if (c.job != j or c.phase != .open or c.peer != x.peer) continue;
                 c.ending = x.reason;

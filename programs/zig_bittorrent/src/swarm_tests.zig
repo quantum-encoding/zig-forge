@@ -76,6 +76,7 @@ const Node = struct {
     write_fails: bool = false,
     read_fails: bool = false,
     found: std.ArrayList(bt.address.Address) = .empty,
+    nodes: std.ArrayList(bt.address.Address) = .empty,
     closed: [std.enums.values(bt.swarm.Reason).len]u32 = @splat(0),
 
     fn storage(n: *Node) bt.swarm.Storage {
@@ -139,14 +140,14 @@ const Net = struct {
     }
 
     const Kind = enum { seed, leech, magnet };
-    fn add(net: *Net, kind: Kind, options: struct { pex: bool = true, slots: u32 = 8, magnet: enum { both, v1, v2 } = .both, no_layers: bool = false }) !*Node {
+    fn add(net: *Net, kind: Kind, options: struct { pex: bool = true, slots: u32 = 8, magnet: enum { both, v1, v2 } = .both, no_layers: bool = false, dht_port: u16 = 0 }) !*Node {
         const n = try net.a.create(Node);
         const store = try net.a.alloc(u8, net.t.data.len);
         if (kind == .seed) @memcpy(store, net.t.data) else @memset(store, 0);
         var id: [20]u8 = undefined;
         net.prng.random().bytes(&id);
         var m = try net.t.parse(net.a);
-        const o: bt.swarm.Options = .{ .peer_id = id, .listen_port = 7000, .max_peers = 16, .upload_slots = options.slots, .peer_exchange = options.pex, .piece_memory = 1 << 20 };
+        const o: bt.swarm.Options = .{ .peer_id = id, .listen_port = 7000, .max_peers = 16, .upload_slots = options.slots, .peer_exchange = options.pex, .dht_port = options.dht_port, .piece_memory = 1 << 20 };
         if (options.no_layers) m = blk: {
             var bare = try bt.metainfo.parseInfo(net.a, m.info);
             bare.trackers = m.trackers;
@@ -218,6 +219,7 @@ const Net = struct {
                 },
                 .failed => n.failed = true,
                 .found => |a| try n.found.append(net.a, a),
+                .dht_node => |a| try n.nodes.append(net.a, a),
                 .close => |c| {
                     n.closed[@backingInt(c.reason)] += 1;
                     for (net.links.items) |*l| for (0..2) |side| {
@@ -423,6 +425,26 @@ test "peers are told about peers, and never those of a private torrent" {
             try testing.expect(bt.address.eql(x.found.items[0], y.where()));
             try testing.expect(bt.address.eql(y.found.items[0], x.where()));
         }
+    }
+}
+
+test "peers are told of the DHT node, and never those of a private torrent" {
+    for ([_]bool{ false, true }) |private| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const t = try torrent(arena.allocator(), .{ .private = private });
+        var net: Net = .init(arena.allocator(), &t, 5);
+        defer net.deinit();
+        const s = try net.add(.seed, .{ .dht_port = 7001 });
+        const x = try net.add(.leech, .{ .dht_port = 7002 });
+        const y = try net.add(.leech, .{});
+        try net.connect(x, s);
+        try net.connect(y, s);
+        for (0..1000) |_| try net.step();
+        try testing.expectEqual(0, y.nodes.items.len);
+        // The one that dialled knows an address to put the port on.
+        try testing.expectEqual(@as(usize, if (private) 0 else 1), x.nodes.items.len);
+        if (!private) try testing.expect(bt.address.eql(x.nodes.items[0], bt.address.withPort(s.where(), 7001)));
     }
 }
 

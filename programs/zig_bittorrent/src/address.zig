@@ -68,6 +68,45 @@ pub fn plausible(a: Address) bool {
     }
 }
 
+const Block = struct { bytes: []const u8, bits: u8 };
+
+/// What IANA's registries of special addresses call not globally reachable, and what is no host.
+const not_public4 = [_]Block{
+    .{ .bytes = &.{0}, .bits = 8 },              .{ .bytes = &.{10}, .bits = 8 },
+    .{ .bytes = &.{ 100, 64 }, .bits = 10 },     .{ .bytes = &.{127}, .bits = 8 },
+    .{ .bytes = &.{ 169, 254 }, .bits = 16 },    .{ .bytes = &.{ 172, 16 }, .bits = 12 },
+    .{ .bytes = &.{ 192, 0, 0 }, .bits = 24 },   .{ .bytes = &.{ 192, 0, 2 }, .bits = 24 },
+    .{ .bytes = &.{ 192, 88, 99 }, .bits = 24 }, .{ .bytes = &.{ 192, 168 }, .bits = 16 },
+    .{ .bytes = &.{ 198, 18 }, .bits = 15 },     .{ .bytes = &.{ 198, 51, 100 }, .bits = 24 },
+    .{ .bytes = &.{ 203, 0, 113 }, .bits = 24 }, .{ .bytes = &.{224}, .bits = 3 },
+};
+const not_public6 = [_]Block{
+    .{ .bytes = &.{ 0x20, 0x01, 0 }, .bits = 23 }, .{ .bytes = &.{ 0x20, 0x01, 0x0d, 0xb8 }, .bits = 32 },
+    .{ .bytes = &.{ 0x20, 0x02 }, .bits = 16 },    .{ .bytes = &.{ 0x3f, 0xff, 0 }, .bits = 20 },
+};
+
+fn within(bytes: []const u8, blocks: []const Block) bool {
+    for (blocks) |b| {
+        const whole = b.bits / 8;
+        if (!std.mem.eql(u8, bytes[0..whole], b.bytes[0..whole])) continue;
+        const rest: u3 = @intCast(b.bits % 8);
+        if (rest == 0 or (bytes[whole] ^ b.bytes[whole]) >> @intCast(8 - @as(u4, rest)) == 0) return true;
+    }
+    return false;
+}
+
+/// Whether it is one host in the world, and not one of this machine or its network.
+pub fn isPublic(a: Address) bool {
+    switch (unmap(a)) {
+        .ip4 => |x| return !within(&x.bytes, &not_public4),
+        .ip6 => |x| {
+            // An IPv4 address behind a translator (RFC 6052).
+            if (std.mem.eql(u8, x.bytes[0..12], &[_]u8{ 0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0 })) return !within(x.bytes[12..16], &not_public4);
+            return x.bytes[0] & 0xe0 == 0x20 and !within(&x.bytes, &not_public6);
+        },
+    }
+}
+
 /// "1.2.3.4:5" or "[::1]:5"; no names.
 pub fn parse(text: []const u8) ?Address {
     const colon = std.mem.lastIndexOfScalar(u8, text, ':') orelse return null;

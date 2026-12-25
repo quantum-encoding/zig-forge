@@ -5,8 +5,9 @@ import libtorrent as lt
 role, what, where, ip = sys.argv[1:5]
 options = [a for a in sys.argv[5:] if a.startswith("--")]
 peers = [a for a in sys.argv[5:] if not a.startswith("--")]
+nodes = [a[6:] for a in options if a.startswith("--dht=")]
 s = lt.session({
-    "listen_interfaces": ip + ":6881", "enable_dht": False, "enable_lsd": False, "enable_upnp": False, "enable_natpmp": False,
+    "listen_interfaces": ip + ":6881", "enable_dht": bool(nodes), "dht_bootstrap_nodes": ",".join(nodes), "dht_restrict_routing_ips": False, "dht_restrict_search_ips": False, "enable_lsd": False, "enable_upnp": False, "enable_natpmp": False,
     "enable_outgoing_utp": "--utp" in options, "enable_incoming_utp": "--utp" in options,
     "enable_outgoing_tcp": "--utp" not in options, "enable_incoming_tcp": "--utp" not in options,
     "disable_hash_checks": "--believe" in options,

@@ -50,6 +50,17 @@ fn exchange(a: std.mem.Allocator, m: bt.Metainfo, input: []const u8) !void {
     _ = mux.accepted();
     mux.release(u, 3);
     mux.sweep();
+
+    const sink: bt.utp.Sink = .{ .ctx = &none, .sendFn = drop };
+    var d: bt.dht.Dht = .init(a, null, .{}, prng.random(), 0);
+    defer d.deinit();
+    try d.addStart(u.to);
+    try d.receive(u.to, input, sink, 1);
+    const item: bt.dht.Item = .{ .value = "1:x" };
+    _ = d.putItem(&item) catch 0;
+    _ = d.findPeers(@splat(0), 1) catch 0;
+    try d.tick(sink, 2);
+    while (d.nextEvent()) |_| {}
 }
 
 fn drop(_: *anyopaque, _: bt.address.Address, _: []const u8) bool {

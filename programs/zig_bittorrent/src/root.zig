@@ -14,5 +14,6 @@ pub const swarm = @import("swarm.zig");
 pub const address = @import("address.zig");
 pub const tracker = @import("tracker.zig");
 pub const utp = @import("utp.zig");
+pub const dht = @import("dht.zig");
 
 pub const Metainfo = metainfo.Metainfo;

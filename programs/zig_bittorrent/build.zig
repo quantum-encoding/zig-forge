@@ -31,7 +31,7 @@ pub fn build(b: *std.Build) void {
     const filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name has this in it") orelse &.{};
     const config = b.addOptions();
     config.addOption(u32, "rounds", b.option(u32, "rounds", "Random exchanges in swarm_tests (250)") orelse 250);
-    for ([_][]const u8{ "core_tests", "swarm_tests", "tracker_tests", "announce_tests", "utp_tests", "channel_tests", "store_tests" }) |name| {
+    for ([_][]const u8{ "core_tests", "swarm_tests", "tracker_tests", "announce_tests", "utp_tests", "dht_tests", "channel_tests", "store_tests" }) |name| {
         const m = b.createModule(.{ .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})), .target = target, .optimize = optimize });
         m.addImport("zig_bittorrent", core);
         m.addImport("zig_noise", noise);

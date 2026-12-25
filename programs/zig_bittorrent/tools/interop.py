@@ -156,6 +156,18 @@ def cases():
     yield "encrypted", encrypted
     yield "closed", closed
     yield "closed-utp", lambda: closed("--utp")
+    for seed in ("zbt", "lt"):
+        for get in ("zbt", "lt"):
+            yield f"dht-{seed}-to-{get}", lambda seed=seed, get=get: over_dht(seed, get)
+    yield "dht-magnet", lambda: over_dht("lt", "zbt", link=True)
+    yield "dht-magnet-announced", dht_announced
+    yield "dht-through-zbt", lambda: over_dht("lt", "lt", node="zbt")
+    yield "dht-private", dht_private
+    for signed in (False, True):
+        kind = "signed" if signed else "plain"
+        yield f"item-{kind}-to-lt", lambda signed=signed: item_to_lt(signed)
+        yield f"item-{kind}-from-lt", lambda signed=signed: item_from_lt(signed)
+    yield "item-replaced", item_replaced
     for v in ("v1", "v2", "hybrid"):
         yield f"tracker-{v}", lambda v=v: tracker(v)
     yield "tracker-early", early
@@ -556,6 +568,130 @@ def hostile():
     memory = int(next(l for l in open(f"/proc/{s.pid}/status") if l.startswith("VmHWM")).split()[1])
     print(f"      seed's memory at most {memory >> 10} MiB")
     assert memory < 300 << 10
+
+
+def dht_node(i, *a):
+    return start(i, PYTHON, "-W", "ignore", "-I", f"{HERE}/lt_dht.py", f"10.77.0.{i + 1}", *a, name=f"node{i}")
+
+
+def said(name, text, seconds=60):
+    """The first line of a log with this text."""
+    end = time.time() + seconds
+    while time.time() < end:
+        for l in open(f"{case_dir}/{name}.log", errors="replace"):
+            if text in l:
+                return l.strip()
+        time.sleep(0.2)
+    raise AssertionError(f"{name} did not say {text!r} in {seconds} s")
+
+
+def over_dht(seed, get, link=False, node="lt"):
+    """Nobody is told about anybody: they only know the same DHT node."""
+    t = torrent("data", "hybrid")
+    if node == "lt":
+        dht_node(0)
+    else:
+        # Some other torrent, and its DHT node.
+        zbt(0, "seed", "--dht", "--local-dht", "--no-trackers", "--listen", at(0), "-d", f"{WORK}/src", torrent("single", "v2"))
+        torrent("data", "hybrid")
+    time.sleep(1)
+    if seed == "zbt":
+        zbt(1, "seed", "--local-dht", "--dht-node", at(0), "--no-trackers", "--listen", at(1), "-d", f"{WORK}/src", t)
+    else:
+        lt(1, "seed", t, f"{WORK}/src", f"--dht={at(0)}")
+    time.sleep(3)
+    out = fresh("out")
+    w = magnet(t) if link else t
+    if get == "zbt":
+        p = zbt(2, "get", "--local-dht", "--dht-node", at(0), "--no-trackers", "--listen", at(2), "-d", out, w)
+    else:
+        p = lt(2, "get", w, out, f"--dht={at(0)}")
+    assert finish(p, 90) == 0, "get failed"
+    same(out)
+
+
+def dht_announced():
+    """Who began with a magnet link is found by others as soon as it has the metadata."""
+    t = torrent("data", "v2")
+    dht_node(0)
+    time.sleep(1)
+    lt(1, "seed", t, f"{WORK}/src")
+    zbt(2, "get", "--stay", "--local-dht", "--dht-node", at(0), "--no-trackers", "--listen", at(2), "--peer", at(1), "-d", fresh("out"), magnet(t))
+    said("node0", "10.77.0.3", 15)
+
+
+def dht_private():
+    t = f"{case_dir}/private.torrent"
+    sh(ZBT, "create", "--private", "--piece-length", "65536", "-o", t, f"{WORK}/src/data")
+    dht_node(0)
+    time.sleep(1)
+    zbt(1, "seed", "--local-dht", "--dht-node", at(0), "--no-trackers", "--listen", at(1), "-d", f"{WORK}/src", t)
+    time.sleep(3)
+    # Not without a word about the private address either.
+    assert finish(zbt(2, "get", "--dht-node", at(0), "-d", fresh("none"), t, name="refused")) != 0
+    said("refused", "--local-dht allows it", 1)
+    p = zbt(2, "get", "--local-dht", "--dht-node", at(0), "--no-trackers", "--listen", at(2), "--timeout", "15", "-d", fresh("out"), t)
+    assert finish(p, 40) != 0, "a private torrent was found"
+    log = open(f"{case_dir}/node0.log").read()
+    assert "nodes" in log and "announce" not in log, "a private torrent was announced"
+
+
+def item_get(i, *a):
+    p = zbt(i, "item", "get", "--local-dht", "--dht-node", at(0), *a, name="get")
+    assert finish(p, 40) == 0, "item get failed"
+    return open(f"{case_dir}/get.log").read()
+
+
+def item_put(i, *a, name="put"):
+    p = zbt(i, "item", "put", "--local-dht", "--dht-node", at(0), *a, name=name)
+    return finish(p, 40), open(f"{case_dir}/{name}.log").read()
+
+
+def item_to_lt(signed):
+    dht_node(0)
+    time.sleep(1)
+    more = []
+    if signed:
+        sh(ZBT, "key", f"{case_dir}/key")
+        more = ["--key", f"{case_dir}/key", "--seq", "7", "--salt", "channel"]
+    code, log = item_put(1, *more, "Hello World!")
+    assert code == 0, "item put failed"
+    name = log.split()[0]
+    if not signed:
+        assert name == "e5f96f6f38320f0f33959cb4d3d656452117aadb", "not the target in BEP 44"
+        dht_node(2, at(0), "--get", name)
+    else:
+        dht_node(2, at(0), "--get-signed", name, "--salt", "channel")
+    said("node2", "Hello World!")
+
+
+def item_from_lt(signed):
+    dht_node(0)
+    time.sleep(1)
+    if signed:
+        dht_node(2, at(0), "--put-signed", "Hello World!", "--salt", "foobar")
+        said("node2", "dht_put_alert")
+        out = item_get(1, "--salt", "foobar", "77ff84905a91936367c01360803104f92432fcd904a43511876df5cdf3e7e548")
+    else:
+        dht_node(2, at(0), "--put", "Hello World!")
+        said("node2", "dht_put_alert")
+        out = item_get(1, "e5f96f6f38320f0f33959cb4d3d656452117aadb")
+    assert "Hello World!" in out, out
+
+
+def item_replaced():
+    dht_node(0)
+    time.sleep(1)
+    sh(ZBT, "key", f"{case_dir}/key")
+    key = ["--key", f"{case_dir}/key"]
+    code, log = item_put(1, *key, "--seq", "1", "one")
+    assert code == 0, log
+    code, log = item_put(1, *key, "--seq", "2", "two", name="put2")
+    assert code == 0, log
+    code, more = item_put(1, *key, "--seq", "1", "one", name="put3")
+    assert code != 0 and "number 2 is stored already" in more, more
+    out = item_get(3, log.split()[0])
+    assert "two" in out and "number 2" in out, out
 
 
 if os.geteuid() != 0:

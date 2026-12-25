@@ -5,6 +5,7 @@ const std = @import("std");
 const bt = @import("zig_bittorrent");
 const Announce = @import("announce.zig").Announce;
 const testing = std.testing;
+const net_policy = @import("http-sentinel").net_policy;
 
 const Server = struct {
     io: std.Io,
@@ -87,5 +88,32 @@ test "a tracker on this machine or its network is asked only if the user allows 
         errdefer std.debug.print("{s}: {s}\n", .{ path, why });
         try testing.expect(ok);
         try testing.expectEqual(came, server.came.load(.monotonic));
+    }
+}
+
+test "public addresses are the same ones to the DHT and to http_sentinel" {
+    var prng: std.Random.DefaultPrng = .init(1);
+    const r = prng.random();
+    const starts6 = [_][4]u8{ .{ 0x20, 1, 0, 0 }, .{ 0x20, 1, 1, 0xff }, .{ 0x20, 1, 2, 0 }, .{ 0x20, 1, 0x0d, 0xb8 }, .{ 0x20, 1, 0x0d, 0xb9 }, .{ 0x20, 2, 1, 1 }, .{ 0x3f, 0xff, 0x0f, 1 }, .{ 0x3f, 0xff, 0x10, 1 }, .{ 0, 0x64, 0xff, 0x9b }, .{ 0, 0, 0, 0 }, .{ 0xfe, 0x80, 0, 0 }, .{ 0xfd, 0, 0, 0 }, .{ 0x2a, 0, 0, 0 } };
+    var public: usize = 0;
+    // Every IPv4 network of 24 bits where some are special, and samples of the rest.
+    for (0..1 << 24) |i| {
+        const first: u8 = @intCast(i >> 16);
+        if (std.mem.indexOfScalar(u8, &.{ 0, 10, 100, 127, 169, 172, 192, 198, 203, 224 }, first) == null and i % 257 != 0) continue;
+        var a: bt.address.Address = .{ .ip4 = .{ .bytes = undefined, .port = 1 } };
+        std.mem.writeInt(u32, &a.ip4.bytes, @as(u32, @intCast(i)) << 8 | 1, .big);
+        const want = !net_policy.isSpecialPurpose(a);
+        if (bt.address.isPublic(a) != want) return error.Different;
+        public += @intFromBool(want);
+    }
+    try testing.expect(public > 300_000);
+    for (0..200_000) |_| {
+        var a: bt.address.Address = .{ .ip6 = .{ .bytes = undefined, .port = 1 } };
+        r.bytes(&a.ip6.bytes);
+        if (r.boolean()) a.ip6.bytes[0..4].* = starts6[r.uintLessThan(usize, starts6.len)];
+        if (r.boolean()) @memset(a.ip6.bytes[4..10], 0);
+        if (r.boolean()) a.ip6.bytes[10..12].* = if (r.boolean()) .{ 0, 0 } else .{ 0xff, 0xff };
+        if (r.boolean()) a.ip6.bytes[12] = ([_]u8{ 10, 127, 8, 192 })[r.uintLessThan(usize, 4)];
+        try testing.expectEqual(!net_policy.isSpecialPurpose(a), bt.address.isPublic(a));
     }
 }

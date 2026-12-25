@@ -8,6 +8,7 @@ const scan = @import("scan.zig");
 const net = @import("net.zig");
 const os = @import("os.zig");
 const channel = @import("channel.zig");
+const items = @import("item.zig");
 const Io = std.Io;
 
 const usage =
@@ -30,6 +31,9 @@ const usage =
     \\      --peers FILE         one ADDR:PORT per line
     \\      --listen ADDR:PORT   may be repeated (seed: 0.0.0.0:6881; get: none)
     \\      --utp                uTP as well as TCP; it gives way to other traffic
+    \\      --dht                look for peers with a DHT too
+    \\      --dht-node ADDR:PORT a node to begin with; may be repeated
+    \\      --local-dht          its nodes may have private addresses
     \\      --closed             only the peers given
     \\      --local-trackers     trackers may have private addresses
     \\      --no-trackers        do not ask the torrent's trackers
@@ -39,6 +43,13 @@ const usage =
     \\      --timeout SECONDS    get: give up after so long without progress
     \\      --slots N            peers served at one time (8)
     \\      --quiet
+    \\  item get [OPTIONS] HEX   a small text from a DHT, by its hash or its key
+    \\  item put [OPTIONS] TEXT  store one, for about two hours
+    \\      --dht-node ADDR:PORT a node to begin with; may be repeated
+    \\      --local-dht          its nodes may have private addresses
+    \\      --key FILE           put: sign it, so that it can be replaced
+    \\      --seq N              put: with --key, higher than the last one
+    \\      --salt TEXT          tells apart the items of one key
     \\  key FILE                 make a secret key; prints the public key
     \\
 ;
@@ -91,7 +102,7 @@ fn run(app: *App, args: []const [:0]const u8) !void {
         try app.err.writeAll(usage);
         return error.Reported;
     }
-    const command = std.meta.stringToEnum(enum { create, show, magnet, verify, get, seed, key, help, @"--help", @"-h" }, args[0]) orelse
+    const command = std.meta.stringToEnum(enum { create, show, magnet, verify, get, seed, item, key, help, @"--help", @"-h" }, args[0]) orelse
         return app.fail("no command \"{s}\"; see zbt help", .{args[0]});
     const rest = args[1..];
     switch (command) {
@@ -108,6 +119,7 @@ fn run(app: *App, args: []const [:0]const u8) !void {
         },
         .get => try transfer(app, rest, false),
         .seed => try transfer(app, rest, true),
+        .item => try item(app, rest),
         .key => try makeKey(app, rest),
         .help, .@"--help", .@"-h" => try app.out.writeAll(usage),
     }
@@ -225,6 +237,92 @@ fn oneKey(app: *App, name: []const u8, text: []const u8) !channel.Key {
     return k;
 }
 
+fn secretKey(app: *App, name: []const u8) !channel.Key {
+    const st = Io.Dir.cwd().statFile(app.io, name, .{}) catch |e| return app.fail("{s}: {t}", .{ name, e });
+    if (st.permissions.toMode() & 0o077 != 0) return app.fail("{s}: others can read this key", .{name});
+    const l = try lines(app, name);
+    if (l.items.len != 1) return app.fail("{s}: one key is wanted", .{name});
+    return oneKey(app, name, l.items[0]);
+}
+
+fn checkNodes(app: *App, nodes: []const bt.address.Address, local: bool) !void {
+    for (nodes) |a| if (!local and !bt.address.isPublic(a)) return app.fail("{f}: a private address; --local-dht allows it", .{a});
+}
+
+fn item(app: *App, args: []const [:0]const u8) !void {
+    if (args.len == 0) return app.fail("item: get or put?", .{});
+    const putting = std.mem.eql(u8, args[0], "put");
+    if (!putting and !std.mem.eql(u8, args[0], "get")) return app.fail("item: get or put?", .{});
+    var nodes: std.ArrayList(bt.address.Address) = .empty;
+    var given: ?[]const u8 = null;
+    var key: ?channel.Key = null;
+    var seq: ?i64 = null;
+    var salt: []const u8 = "";
+    var local = false;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        const flag = std.meta.stringToEnum(enum { @"--dht-node", @"--local-dht", @"--key", @"--seq", @"--salt" }, a) orelse {
+            if (a.len > 1 and a[0] == '-') return app.fail("item: no option \"{s}\"", .{a});
+            if (given != null) return app.fail("item: one text or number only", .{});
+            given = a;
+            continue;
+        };
+        if (flag == .@"--local-dht") {
+            local = true;
+            continue;
+        }
+        i += 1;
+        if (i == args.len) return app.fail("{s} wants a value", .{a});
+        switch (flag) {
+            .@"--local-dht" => unreachable,
+            .@"--dht-node" => try nodes.append(app.arena, try address(app, args[i])),
+            .@"--key" => key = try secretKey(app, args[i]),
+            .@"--seq" => seq = std.fmt.parseInt(u63, args[i], 10) catch return app.fail("not a number: {s}", .{args[i]}),
+            .@"--salt" => salt = args[i],
+        }
+    }
+    const text = given orelse return app.fail("item: which one?", .{});
+    if (nodes.items.len == 0) return app.fail("item: --dht-node is wanted", .{});
+    try checkNodes(app, nodes.items, local);
+    if (salt.len > bt.dht.max_salt) return app.fail("--salt has at most {d} bytes", .{bt.dht.max_salt});
+    if ((key == null) != (seq == null) or (!putting and key != null)) return app.fail("--key and --seq go together, with put", .{});
+    if (putting and key == null and salt.len != 0) return app.fail("--salt goes with --key", .{});
+    os.catchSignals();
+
+    if (!putting) {
+        var target: bt.dht.Id = undefined;
+        if (text.len == 64) {
+            target = bt.dht.targetOf(&try oneKey(app, "item", text), salt);
+        } else if (text.len != 40 or salt.len != 0) {
+            return app.fail("item: 40 digits of a hash or 64 of a key are wanted", .{});
+        } else _ = std.fmt.hexToBytes(&target, text) catch return app.fail("not hexadecimal: {s}", .{text});
+        const got = items.run(app.gpa, app.arena, nodes.items, local, .{ .get = .{ .target = target, .salt = salt } }, 30_000) catch |e| return app.fail("{t}", .{e});
+        const x = got.item orelse return app.fail("not found; {d} nodes answered", .{got.answered});
+        if (x.signed) |s| try app.err.print("number {d}\n", .{s.seq});
+        // Anyone can store anything: nothing in it reaches the terminal as it is.
+        const v = try bt.bencode.parse(app.arena, x.value, .{});
+        try app.out.print("{f}\n", .{std.ascii.hexEscape(if (v == .string) v.string else x.value, .lower)});
+        return;
+    }
+    const value = try std.fmt.allocPrint(app.arena, "{d}:{s}", .{ text.len, text });
+    if (value.len > bt.dht.max_value) return app.fail("item: {d} bytes at most", .{bt.dht.max_value - 4});
+    var x: bt.dht.Item = .{ .value = value, .salt = salt };
+    if (key) |*k| {
+        // Not the same key for two purposes.
+        var seed: [32]u8 = undefined;
+        std.crypto.auth.hmac.sha2.HmacSha256.create(&seed, "zbt item", k);
+        defer std.crypto.secureZero(u8, &seed);
+        const pair = std.crypto.sign.Ed25519.KeyPair.generateDeterministic(seed) catch return app.fail("this key cannot be used", .{});
+        x.signed = bt.dht.sign(pair, salt, seq.?, value) catch return app.fail("cannot sign", .{});
+    }
+    const got = items.run(app.gpa, app.arena, nodes.items, local, .{ .put = &x }, 30_000) catch |e| return app.fail("{t}", .{e});
+    if (got.stored == 0) return app.fail("no node to store it on; {d} answered", .{got.answered});
+    if (got.item) |y| if (y.signed) |s| if (s.seq != seq.?) return app.fail("number {d} is stored already", .{s.seq});
+    if (x.signed) |*s| try app.out.print("{x}\n", .{&s.key}) else try app.out.print("{x}\n", .{&x.target()});
+    try app.err.print("sent to {d} nodes\n", .{got.stored});
+}
+
 fn makeKey(app: *App, args: []const [:0]const u8) !void {
     if (args.len != 1) return app.fail("key: one file name is wanted", .{});
     var secret: channel.Key = undefined;
@@ -247,10 +345,11 @@ fn transfer(app: *App, args: []const [:0]const u8, seeding: bool) !void {
     var o: net.Options = .{ .log = app.err, .stay = seeding };
     var listen: std.ArrayList(bt.address.Address) = .empty;
     var peers: std.ArrayList(bt.address.Address) = .empty;
+    var nodes: std.ArrayList(bt.address.Address) = .empty;
     var trust: std.ArrayList(channel.Key) = .empty;
     var given: std.ArrayList([]const u8) = .empty;
     var below: []const u8 = ".";
-    const Flag = enum { @"-d", @"--peer", @"--peers", @"--listen", @"--closed", @"--utp", @"--no-trackers", @"--local-trackers", @"--key", @"--trust", @"--stay", @"--timeout", @"--slots", @"--quiet" };
+    const Flag = enum { @"-d", @"--peer", @"--peers", @"--listen", @"--closed", @"--utp", @"--dht", @"--dht-node", @"--local-dht", @"--no-trackers", @"--local-trackers", @"--key", @"--trust", @"--stay", @"--timeout", @"--slots", @"--quiet" };
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -262,6 +361,8 @@ fn transfer(app: *App, args: []const [:0]const u8, seeding: bool) !void {
         switch (flag) {
             .@"--closed" => o.closed = true,
             .@"--utp" => o.utp = true,
+            .@"--dht" => o.dht = true,
+            .@"--local-dht" => o.local_dht = true,
             .@"--stay" => o.stay = true,
             .@"--no-trackers" => o.trackers = false,
             .@"--local-trackers" => o.local_trackers = true,
@@ -275,13 +376,8 @@ fn transfer(app: *App, args: []const [:0]const u8, seeding: bool) !void {
                     .@"--peer" => try peers.append(app.arena, try address(app, v)),
                     .@"--peers" => for ((try lines(app, v)).items) |l| try peers.append(app.arena, try address(app, l)),
                     .@"--listen" => try listen.append(app.arena, try address(app, v)),
-                    .@"--key" => {
-                        const st = Io.Dir.cwd().statFile(app.io, v, .{}) catch |e| return app.fail("{s}: {t}", .{ v, e });
-                        if (st.permissions.toMode() & 0o077 != 0) return app.fail("{s}: others can read this key", .{v});
-                        const l = try lines(app, v);
-                        if (l.items.len != 1) return app.fail("{s}: one key is wanted", .{v});
-                        o.key = .fromSecret(try oneKey(app, v, l.items[0]));
-                    },
+                    .@"--dht-node" => try nodes.append(app.arena, try address(app, v)),
+                    .@"--key" => o.key = .fromSecret(try secretKey(app, v)),
                     .@"--trust" => for ((try lines(app, v)).items) |l| try trust.append(app.arena, try oneKey(app, v, l)),
                     .@"--timeout" => o.patience = 1000 * @as(u64, std.fmt.parseInt(u32, v, 10) catch return app.fail("not a number of seconds: {s}", .{v})),
                     .@"--slots" => {
@@ -296,6 +392,10 @@ fn transfer(app: *App, args: []const [:0]const u8, seeding: bool) !void {
     if (given.items.len == 0) return app.fail("which torrent?", .{});
     if ((o.key == null) != (trust.items.len == 0)) return app.fail("--key and --trust go together", .{});
     if (o.closed and peers.items.len == 0) return app.fail("--closed wants --peer or --peers", .{});
+    if (nodes.items.len != 0) o.dht = true;
+    try checkNodes(app, nodes.items, o.local_dht);
+    o.dht_nodes = nodes.items;
+    if (o.closed and o.dht) return app.fail("--closed and --dht exclude each other", .{});
     if (seeding and listen.items.len == 0) try listen.append(app.arena, bt.address.parse("0.0.0.0:6881").?);
     o.listen = listen.items;
     o.trust = trust.items;

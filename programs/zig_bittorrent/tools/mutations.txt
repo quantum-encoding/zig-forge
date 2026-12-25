@@ -482,3 +482,170 @@ if (later >= 2) s.lose
             s.state = .connected;
 --->
             s.state = .connected;
+=== dht-own-id dht.zig an identity that does not fit the address
+    return id[0] == p[0] and id[1] == p[1] and (id[2] ^ p[2]) & 0xf8 == 0;
+--->
+    return id[0] == p[0] and id[1] == p[1];
+=== dht-enforce dht.zig any identity gets into the table
+        if (d.options.enforce and !idFits(&n.id, n.address)) return;
+        const b =
+--->
+        const b =
+=== dht-verify dht.zig signatures are not checked
+verify(signedBytes(&buffer, salt, s.seq, value), key) catch return false;
+--->
+verify(signedBytes(&buffer, salt, s.seq, value), key) catch return true;
+=== dht-salt dht.zig the salt is not signed
+    if (salt.len != 0) w.print(
+--->
+    if (salt.len == 1) w.print(
+=== dht-from dht.zig an answer from anywhere
+std.mem.eql(u8, &q.tid, t) and address.eql(q.to, from)
+--->
+std.mem.eql(u8, &q.tid, t)
+=== dht-tid dht.zig an answer to no question
+std.mem.eql(u8, &q.tid, t) and address.eql(q.to, from)
+--->
+q.tid.len == t.len and address.eql(q.to, from)
+=== dht-private-node dht.zig outsiders name nodes in this network
+            if (mayName(from, a)) try d.consider
+--->
+            if (mayName(if (isLocal(a)) a else from, a)) try d.consider
+=== dht-private-peer dht.zig outsiders name peers in this network
+            if (d.usable(a) and mayName(from, a)) try d.tell
+--->
+            if (d.usable(a) and mayName(a, a)) try d.tell
+=== dht-found-target dht.zig a plain item that is not the one asked for
+        } else if (!std.mem.eql(u8, &targetOfValue(value), &s.target)) return;
+--->
+        }
+=== dht-found-signed dht.zig an item signed by someone else
+            if (!std.mem.eql(u8, &targetOf(&y.key, s.salt), &s.target) or !verify(y, s.salt, value)) return;
+--->
+            if (!verify(y, s.salt, value)) return;
+=== dht-found-forged dht.zig an item with a wrong signature is found
+            if (!std.mem.eql(u8, &targetOf(&y.key, s.salt), &s.target) or !verify(y, s.salt, value)) return;
+--->
+            if (!std.mem.eql(u8, &targetOf(&y.key, s.salt), &s.target)) return;
+=== dht-found-old dht.zig an older item replaces a newer one that was found
+            if (s.signed) |old| if (old.seq >= y.seq) return;
+
+--->
+=== dht-token dht.zig any token is right
+        return new or old;
+--->
+        return new or old or g.len == 8;
+=== dht-token-old dht.zig a token is right for one period only
+        return new or old;
+--->
+        return new or (old and new);
+=== dht-secret dht.zig tokens are right for ever
+            d.random.bytes(&d.secrets[0]);
+--->
+=== dht-put-old dht.zig an older item replaces a newer one
+                if (y.seq < z.seq or (y.seq == z.seq and !std.mem.eql(u8, old.value, value))) return .old;
+--->
+                if (y.seq < 0) return .old;
+=== dht-put-forged dht.zig an item with a wrong signature is kept
+        if (x) |*y| if (!verify(y, salt, value)) return .signature;
+--->
+=== dht-cas dht.zig compare and swap without comparing
+                if (a.get("cas") != null and a.getInt("cas") != z.seq) return .changed;
+--->
+=== dht-items dht.zig one host fills the store
+        if (own >= d.options.max_items / 4) return .full;
+--->
+=== dht-torrents dht.zig one host names all the torrents
+            if (own >= d.options.max_torrents / 4) return false;
+--->
+=== dht-peers dht.zig any number of peers of a torrent
+        if (own >= 8 or list.items.len >= d.options.max_peers) return false;
+--->
+        if (own >= 8) return false;
+=== dht-peers-host dht.zig one host with any number of ports
+        if (own >= 8 or list.items.len >= d.options.max_peers) return false;
+--->
+        if (list.items.len >= d.options.max_peers) return false;
+=== dht-rate dht.zig answers without end
+        if (d.budget < max_packet) return;
+--->
+        d.budget = @max(d.budget, max_packet);
+=== dht-read-only dht.zig a read-only node answers
+        if (d.options.read_only) return;
+--->
+=== dht-ro dht.zig a read-only node is asked whether the question is its own
+if (!read_only and d.proof
+--->
+if ((read_only or !read_only) and d.proof
+=== dht-queries dht.zig questions that nobody answers stay
+            const q = d.queries.swapRemove(i);
+            if (q.id) |*id| d.silent(id, q.to, now);
+--->
+            const q = d.queries.items[i];
+            i += 1;
+            if (q.id) |*id| d.silent(id, q.to, now);
+=== dht-again dht.zig the first nodes are asked once
+        if (d.started_at) |t| if (now -| t < d.start_wait) return;
+--->
+        if (d.started_at != null) return;
+=== dht-reping dht.zig a lost packet excludes a node
+            if (c.fails != 0 and d.queries
+--->
+            if (c.fails > 9 and d.queries
+=== dht-vote dht.zig one other node says what this one's address is
+            if (n >= 4 and n * 2 > all)
+--->
+            if (n >= 1 and n * 2 > all)
+=== dht-takeover dht.zig an identity can be taken over
+                if (c.good(now)) return;
+--->
+=== dht-host dht.zig one host with many identities
+            if (!isLocal(n.address) and sameHost(c.node.address, n.address)) return;
+        };
+        const new
+--->
+        };
+        const new
+=== swarm-dht-private swarm.zig peers of a private torrent are told of the DHT
+        return s.options.dht_port != 0 and s.m != null and !s.private;
+--->
+        return s.options.dht_port != 0 and s.m != null;
+=== dht-loopback dht.zig the network names nodes on this machine
+        if (isLoopback(a)) return isLoopback(from);
+--->
+=== dht-local dht.zig nodes with private addresses need no permission
+ and (d.options.local or address.isPublic(a));
+--->
+;
+=== dht-room dht.zig long answers to anyone
+        const x = d.proof(from, now) orelse return question;
+--->
+        const x = d.proof(from, now) orelse return max_packet;
+=== dht-hold dht.zig nobody is asked whether the question is theirs
+        if (d.held.items.len >= max_held or
+--->
+        if (d.held.items.len >= 0 or
+=== dht-hold-each dht.zig one address fills the room for questions
+        if (own >= max_held_each) return false;
+--->
+        if (own >= max_held) return false;
+=== dht-hold-late dht.zig questions are kept for ever
+now -| d.held.items[0].at >= query_timeout)
+--->
+now < d.held.items[0].at)
+=== dht-each dht.zig long answers without end once an address has answered
+        return if (x.sent + max_packet > each_rate) question else max_packet;
+--->
+        return if (x.sent > 1 << 40) question else max_packet;
+=== dht-proof-time dht.zig what an address has proved is good for ever
+return if (now -| x.at <= proof_time) x else null;
+--->
+return if (now >= x.at) x else null;
+=== dht-pad dht.zig a read-only node's questions are short
+        if (d.options.read_only and q.method != .ping) {
+--->
+        if (d.options.read_only and q.method == .ping) {
+=== address-public address.zig shared addresses are public
+    .{ .bytes = &.{ 100, 64 }, .bits = 10 },
+--->
+    .{ .bytes = &.{ 100, 64 }, .bits = 16 },

@@ -36,6 +36,8 @@ pub const Options = struct {
     piece_memory: usize = 64 << 20,
     /// Tell peers about peers (BEP 11). A private torrent never does.
     peer_exchange: bool = true,
+    /// The UDP port of this program's DHT node, for peers (BEP 5). Zero if there is none.
+    dht_port: u16 = 0,
     /// The largest info dictionary accepted from peers.
     max_metadata: u32 = 16 << 20,
 };
@@ -66,6 +68,8 @@ pub const Event = union(enum) {
     close: struct { peer: PeerId, reason: Reason },
     /// A peer that another peer knows.
     found: Address,
+    /// A peer's DHT node.
+    dht_node: Address,
     /// Nothing more will be exchanged.
     failed: enum {
         storage,
@@ -122,6 +126,7 @@ const Peer = struct {
     address: ?Address = null,
     /// Where it can be connected to.
     listening: ?Address = null,
+    dht: bool = false,
     peer_id: [20]u8 = @splat(0),
 
     in: std.ArrayList(u8) = .empty,
@@ -546,7 +551,7 @@ pub const Swarm = struct {
 
     fn sendHandshake(s: *Swarm, p: *Peer, version: Version) Allocator.Error!void {
         const h: wire.Handshake = .{
-            .reserved = .{ .extensions = true, .fast = true, .v2 = s.v2 != null and s.v1 != null },
+            .reserved = .{ .extensions = true, .fast = true, .v2 = s.v2 != null and s.v1 != null, .dht = s.dhtAllowed() },
             .hash = switch (version) {
                 .v1 => s.v1.?,
                 .v2 => s.v2.?[0..20].*,
@@ -627,6 +632,7 @@ pub const Swarm = struct {
         p.peer_id = h.peer_id;
         p.fast = h.reserved.fast;
         p.extensions = h.reserved.extensions;
+        p.dht = h.reserved.dht;
         p.v2 = version == .v2;
         if (!p.sent_handshake) {
             // Offered both, take the newer one.
@@ -651,6 +657,7 @@ pub const Swarm = struct {
             }
         } else if (p.fast) try s.send(p, .have_none);
         if (p.extensions) try s.sendExtensions(p);
+        if (p.dht and s.dhtAllowed()) try s.send(p, .{ .port = s.options.dht_port });
         try s.unchokeFree(p);
     }
 
@@ -684,6 +691,10 @@ pub const Swarm = struct {
         return s.options.peer_exchange and s.m != null and !s.private;
     }
 
+    fn dhtAllowed(s: *const Swarm) bool {
+        return s.options.dht_port != 0 and s.m != null and !s.private;
+    }
+
     fn handle(s: *Swarm, p: *Peer, message: wire.Message, now: Time) PeerError!void {
         const first = !p.begun;
         switch (message) {
@@ -693,7 +704,12 @@ pub const Swarm = struct {
             else => p.begun = true,
         }
         switch (message) {
-            .keep_alive, .port, .unknown => {},
+            .keep_alive, .unknown => {},
+            // Once from each peer.
+            .port => |n| if (p.dht and n != 0 and s.dhtAllowed()) if (p.address) |a| {
+                p.dht = false;
+                try s.events.append(s.gpa, .{ .dht_node = address.withPort(a, n) });
+            },
             .choke => {
                 p.choking_us = true;
                 // Without the fast extension everything asked for is off.

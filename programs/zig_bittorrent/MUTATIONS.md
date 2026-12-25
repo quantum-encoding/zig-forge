@@ -7,7 +7,7 @@ One that does not compile is a mistake in the list, not a catch. Reproduce with:
 WORKERS=2 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR [mutation-id ...]
 ```
 
-Recorded 25 Dec 2026 with Zig 0.17.0-p2: 123 mutations, 123 red. They were run in groups as the parts were
+Recorded 25 Dec 2026 with Zig 0.17.0-p2: 165 mutations, 165 red. They were run in groups as the parts were
 written, not all at once on the last source; a mutation whose rule or test changed was run again.
 
 What the first runs were for: of the first 50, 11 survived, about `meta version`, the halves of a hybrid, version 1
@@ -15,8 +15,9 @@ hashes and a file that is too long. Of those for the exchange 14 survived: block
 a second connection to itself, a piece that is fetched again from one peer, metadata and unanswered requests, the work that
 hash requests cost, addresses that cannot be connected to. Of those for uTP and the encrypted channel, 5: round trips
 measured with packets sent twice, resets, data behind the end, acknowledgements, long messages. The code was right in each
-place and had no test that could tell; each got one. One more, about a torrent without pieces, showed code that could not
-be reached, which is gone.
+place and had no test that could tell; each got one. Of those for the DHT 12: who
+gets into its table, what one host may store, what is believed of an answer. Two more, about a torrent without
+pieces and very short questions to the DHT, showed code that could not matter, which is gone.
 
 | mutation | file | result | tests red |
 |---|---|---|---|
@@ -143,3 +144,45 @@ be reached, which is gone.
 | `utp-patience`: a peer without room is given up | `src/utp.zig` | red | 1: a full receiver is waited for |
 | `utp-give-up`: silence is waited for without end | `src/utp.zig` | red | 1: nobody answers |
 | `utp-guess`: a number near the right one shows an address | `src/utp.zig` | red | 1: the packets of BEP 29 |
+| `dht-own-id`: an identity that does not fit the address | `src/dht.zig` | red | 1: BEP 42: identities and addresses |
+| `dht-enforce`: any identity gets into the table | `src/dht.zig` | red | 1: answers to a search are checked |
+| `dht-verify`: signatures are not checked | `src/dht.zig` | red | 3: BEP 44: signatures and targets; answers to a search are checked; storing items: BEP 44's rules |
+| `dht-salt`: the salt is not signed | `src/dht.zig` | red | 1: BEP 44: signatures and targets |
+| `dht-from`: an answer from anywhere | `src/dht.zig` | red | 1: the packets of BEP 5 |
+| `dht-tid`: an answer to no question | `src/dht.zig` | red | 1: answers to a search are checked |
+| `dht-private-node`: outsiders name nodes in this network | `src/dht.zig` | red | 2: nodes of this machine and its network are for those who allow them; what others say is bounded, and not believed |
+| `dht-private-peer`: outsiders name peers in this network | `src/dht.zig` | red | 1: answers to a search are checked |
+| `dht-found-target`: a plain item that is not the one asked for | `src/dht.zig` | red | 1: answers to a search are checked |
+| `dht-found-signed`: an item signed by someone else | `src/dht.zig` | red | 1: answers to a search are checked |
+| `dht-found-forged`: an item with a wrong signature is found | `src/dht.zig` | red | 1: answers to a search are checked |
+| `dht-found-old`: an older item replaces a newer one that was found | `src/dht.zig` | red | 2: a network: peers and items are found by everyone; answers to a search are checked |
+| `dht-token`: any token is right | `src/dht.zig` | red | 1: the packets of BEP 5 |
+| `dht-token-old`: a token is right for one period only | `src/dht.zig` | red | 1: a network: peers and items are found by everyone |
+| `dht-secret`: tokens are right for ever | `src/dht.zig` | red | 1: the packets of BEP 5 |
+| `dht-put-old`: an older item replaces a newer one | `src/dht.zig` | red | 1: storing items: BEP 44's rules |
+| `dht-put-forged`: an item with a wrong signature is kept | `src/dht.zig` | red | 1: storing items: BEP 44's rules |
+| `dht-cas`: compare and swap without comparing | `src/dht.zig` | red | 1: storing items: BEP 44's rules |
+| `dht-items`: one host fills the store | `src/dht.zig` | red | 1: storing items: BEP 44's rules |
+| `dht-torrents`: one host names all the torrents | `src/dht.zig` | red | 1: announcements have limits, for all and for each host |
+| `dht-peers`: any number of peers of a torrent | `src/dht.zig` | red | 1: announcements have limits, for all and for each host |
+| `dht-peers-host`: one host with any number of ports | `src/dht.zig` | red | 1: announcements have limits, for all and for each host |
+| `dht-rate`: answers without end | `src/dht.zig` | red | 1: what others say is bounded, and not believed |
+| `dht-read-only`: a read-only node answers | `src/dht.zig` | red | 1: the packets of BEP 5 |
+| `dht-ro`: a read-only node is asked whether the question is its own | `src/dht.zig` | red | 1: storing items: BEP 44's rules |
+| `dht-queries`: questions that nobody answers stay | `src/dht.zig` | red | 1: who is in the table |
+| `dht-again`: the first nodes are asked once | `src/dht.zig` | red | 1: a network: peers and items are found by everyone |
+| `dht-reping`: a lost packet excludes a node | `src/dht.zig` | red | 1: who is in the table |
+| `dht-vote`: one other node says what this one's address is | `src/dht.zig` | red | 1: what others say is bounded, and not believed |
+| `dht-takeover`: an identity can be taken over | `src/dht.zig` | red | 1: who is in the table |
+| `dht-host`: one host with many identities | `src/dht.zig` | red | 1: who is in the table |
+| `swarm-dht-private`: peers of a private torrent are told of the DHT | `src/swarm.zig` | red | 1: peers are told of the DHT node, and never those of a private torrent |
+| `dht-loopback`: the network names nodes on this machine | `src/dht.zig` | red | 1: nodes of this machine and its network are for those who allow them |
+| `dht-local`: nodes with private addresses need no permission | `src/dht.zig` | red | 1: nodes of this machine and its network are for those who allow them |
+| `dht-room`: long answers to anyone | `src/dht.zig` | red | 2: the packets of BEP 5; whoever may not have asked gets no more than was sent |
+| `dht-hold`: nobody is asked whether the question is theirs | `src/dht.zig` | red | 4: a network: peers and items are found by everyone; the packets of BEP 5; two nodes with IPv6; and 1 more |
+| `dht-hold-each`: one address fills the room for questions | `src/dht.zig` | red | 1: whoever may not have asked gets no more than was sent |
+| `dht-hold-late`: questions are kept for ever | `src/dht.zig` | red | 1: whoever may not have asked gets no more than was sent |
+| `dht-each`: long answers without end once an address has answered | `src/dht.zig` | red | 1: whoever may not have asked gets no more than was sent |
+| `dht-proof-time`: what an address has proved is good for ever | `src/dht.zig` | red | 1: whoever may not have asked gets no more than was sent |
+| `dht-pad`: a read-only node's questions are short | `src/dht.zig` | red | 1: whoever may not have asked gets no more than was sent |
+| `address-public`: shared addresses are public | `src/address.zig` | red | 1: public addresses are the same ones to the DHT and to http_sentinel |
