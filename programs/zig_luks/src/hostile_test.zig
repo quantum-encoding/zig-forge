@@ -30,6 +30,7 @@ test "metadata that contradicts itself is refused" {
         // Areas: inside the header, past the key slot area, empty, overflowing, too small.
         .{ "\"offset\":\"32768\"", "\"offset\":\"16384\"" },
         .{ "\"size\":\"131072\"", "\"size\":\"491521\"" },
+        .{ "\"size\":\"131072\"", "\"size\":\"492032\"" }, // one sector too long
         .{ "\"size\":\"131072\"", "\"size\":\"0\"" },
         .{ "\"size\":\"131072\"", "\"size\":\"18446744073709551615\"" },
         .{ "\"size\":\"131072\"", "\"size\":\"4096\"" },

@@ -140,7 +140,7 @@ M = [
 def run(zig, work, corpus, m):
     name, what, file, find, replace, suite = m
     root = os.path.join(work, name)
-    shutil.copytree(os.path.join(HERE, "src"), os.path.join(root, "src"))
+    shutil.copytree(os.path.join(HERE, "src"), os.path.join(root, "src"), dirs_exist_ok=True)
     path = os.path.join(root, "src", file)
     text = open(path, encoding="utf-8").read()
     if text.count(find) != 1:
@@ -173,7 +173,7 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("zig")
     a.add_argument("work")
-    a.add_argument("--jobs", type=int, default=3)
+    a.add_argument("--jobs", type=int, default=2)
     a.add_argument("--log")
     a.add_argument("--corpus", help="a finished work dir of tools/cryptsetup_corpus.sh")
     a.add_argument("ids", nargs="*")

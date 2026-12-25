@@ -29,7 +29,13 @@ pub fn build(b: *std.Build) void {
         });
         suite_mod.addImport("zig_luks", mod);
         const suite = b.addTest(.{ .name = name, .root_module = suite_mod });
-        test_step.dependOn(&b.addRunArtifact(suite).step);
+        const run = b.addRunArtifact(suite);
+        test_step.dependOn(&run.step);
+        if (std.mem.eql(u8, name, "hostile")) {
+            // Apart from `test`, so that --fuzz instruments and runs only this.
+            const fuzz = b.addTest(.{ .name = "fuzz", .root_module = suite_mod, .filters = &.{"fuzz:"} });
+            b.step("fuzz", "The coverage-guided fuzz test; add --fuzz=1M").dependOn(&b.addRunArtifact(fuzz).step);
+        }
     }
 
     const exe = b.addExecutable(.{ .name = "zluks", .root_module = b.createModule(.{
