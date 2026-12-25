@@ -35,28 +35,10 @@ extern "c" fn time(t: ?*i64) i64;
 extern "c" fn lseek(fd: c_int, offset: i64, whence: c_int) i64;
 const SEEK_SET: c_int = 0;
 
-// Stat structure (simplified, just need ino)
-const Stat = extern struct {
-    st_dev: u64,
-    st_ino: u64,
-    st_nlink: u64,
-    st_mode: u32,
-    st_uid: u32,
-    st_gid: u32,
-    __pad0: u32,
-    st_rdev: u64,
-    st_size: i64,
-    st_blksize: i64,
-    st_blocks: i64,
-    st_atime: i64,
-    st_atime_nsec: i64,
-    st_mtime: i64,
-    st_mtime_nsec: i64,
-    st_ctime: i64,
-    st_ctime_nsec: i64,
-    __unused: [3]i64,
-};
-extern "c" fn fstat(fd: c_int, buf: *Stat) c_int;
+fn inodeOf(fd: c_int) !u64 {
+    const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    return (try file.stat(std.Io.Threaded.global_single_threaded.io())).inode;
+}
 
 /// Parsed chronos log entry
 pub const ChronosEntry = struct {
@@ -117,12 +99,11 @@ pub const ChronosWatcher = struct {
         };
         defer _ = c.close(fd);
 
-        // Check if file rotated (inode changed) using fstat
-        var stat: Stat = undefined;
-        if (fstat(@intCast(fd), &stat) != 0) return;
-        if (stat.st_ino != self.last_inode) {
+        // Check if file rotated (inode changed)
+        const inode = inodeOf(fd) catch return;
+        if (inode != self.last_inode) {
             self.last_position = 0;
-            self.last_inode = stat.st_ino;
+            self.last_inode = inode;
         }
 
         // Seek to last position
@@ -433,4 +414,15 @@ test "pid extraction" {
     const pid = watcher.extractPid(line);
     try std.testing.expect(pid != null);
     try std.testing.expectEqual(@as(u32, 12345), pid.?);
+}
+
+test "an open file is told from another by its inode" {
+    const null_fd = c.open("/dev/null", c.O_RDONLY, @as(c_uint, 0));
+    defer _ = c.close(null_fd);
+    const root_fd = c.open("/", c.O_RDONLY, @as(c_uint, 0));
+    defer _ = c.close(root_fd);
+    const again = c.open("/", c.O_RDONLY, @as(c_uint, 0));
+    defer _ = c.close(again);
+    try std.testing.expect(try inodeOf(null_fd) != try inodeOf(root_fd));
+    try std.testing.expectEqual(try inodeOf(root_fd), try inodeOf(again));
 }

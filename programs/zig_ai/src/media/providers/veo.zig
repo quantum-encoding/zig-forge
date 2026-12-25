@@ -44,8 +44,8 @@ pub fn generateVeo(
 
     // Build parameters part
     const params = try std.fmt.allocPrint(allocator,
-        \\,"parameters":{{"aspectRatio":"{s}","durationSeconds":{d},"resolution":"{s}"}}
-    , .{ aspect_ratio, duration, resolution });
+        \\,"parameters":{{"aspectRatio":{f},"durationSeconds":{d},"resolution":{f}}}
+    , .{ std.json.fmt(aspect_ratio, .{}), duration, std.json.fmt(resolution, .{}) });
     defer allocator.free(params);
 
     const payload = try std.fmt.allocPrint(allocator,

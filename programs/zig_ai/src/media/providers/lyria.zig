@@ -22,16 +22,6 @@ const LyriaSession = lyria_ws.LyriaSession;
 const WeightedPrompt = lyria_ws.WeightedPrompt;
 const MusicConfig = lyria_ws.MusicConfig;
 
-// Extern C functions. `system` was previously declared here but never
-// invoked from this file (Batch 30 audit); dropped to close the
-// SHELL-CHILD opt-in. `popen` remains because the two getGcloudAccessToken
-// / getGcpProjectId helpers below still shell out through it; that's a
-// separate cleanup target (popen→argv-mode Child.init, queued).
-// zig-lens-ignore: SHELL-CHILD popen helpers are the next batch's target; this declaration is the opt-in.
-extern "c" fn popen(command: [*:0]const u8, mode: [*:0]const u8) ?*std.c.FILE;
-extern "c" fn pclose(stream: *std.c.FILE) c_int;
-extern "c" fn fgets(buf: [*]u8, size: c_int, stream: *std.c.FILE) ?[*]u8;
-
 // ============================================================================
 // API Constants
 // ============================================================================
@@ -198,56 +188,44 @@ pub fn generateLyria(
 
 /// Get access token from gcloud CLI
 fn getGcloudAccessToken(allocator: Allocator) ![]u8 {
-    const cmd = "gcloud auth print-access-token 2>/dev/null";
-
-    const pipe = popen(cmd, "r") orelse return error.PopenFailed;
-    defer _ = pclose(pipe);
-
-    var buffer: [2048]u8 = undefined;
-    const result = fgets(&buffer, buffer.len, pipe);
-
-    if (result == null) {
-        return error.ReadFailed;
-    }
-
-    // Find end of token (newline or null)
-    var len: usize = 0;
-    while (len < buffer.len and buffer[len] != 0 and buffer[len] != '\n' and buffer[len] != '\r') {
-        len += 1;
-    }
-
-    if (len == 0) {
-        return error.EmptyToken;
-    }
-
-    return allocator.dupe(u8, buffer[0..len]);
+    return firstLineOf(allocator, &.{ "gcloud", "auth", "print-access-token" });
 }
 
 /// Get project ID from gcloud config
 fn getGcloudProjectId(allocator: Allocator) ![]u8 {
-    const cmd = "gcloud config get-value project 2>/dev/null";
+    return firstLineOf(allocator, &.{ "gcloud", "config", "get-value", "project" });
+}
 
-    const pipe = popen(cmd, "r") orelse return error.PopenFailed;
-    defer _ = pclose(pipe);
-
-    var buffer: [256]u8 = undefined;
-    const result = fgets(&buffer, buffer.len, pipe);
-
-    if (result == null) {
-        return error.ReadFailed;
+/// The first line a program prints; an error if it fails or prints none.
+fn firstLineOf(allocator: Allocator, argv: []const []const u8) ![]u8 {
+    var threaded: std.Io.Threaded = .init(allocator, .{
+        .environ = .{ .block = .{ .slice = @ptrCast(std.mem.span(std.c.environ)) } },
+    });
+    defer threaded.deinit();
+    const result = try std.process.run(allocator, threaded.io(), .{
+        .argv = argv,
+        .stdout_limit = .limited(16 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+    });
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    switch (result.term) {
+        .exited => |code| if (code != 0) return error.CommandFailed,
+        else => return error.CommandFailed,
     }
+    const end = std.mem.indexOfAny(u8, result.stdout, "\r\n") orelse result.stdout.len;
+    if (end == 0) return error.EmptyOutput;
+    return allocator.dupe(u8, result.stdout[0..end]);
+}
 
-    // Find end of project ID (newline or null)
-    var len: usize = 0;
-    while (len < buffer.len and buffer[len] != 0 and buffer[len] != '\n' and buffer[len] != '\r') {
-        len += 1;
-    }
-
-    if (len == 0) {
-        return error.EmptyProjectId;
-    }
-
-    return allocator.dupe(u8, buffer[0..len]);
+test "a program is run with its arguments as they are, and its first line is taken" {
+    const a = std.testing.allocator;
+    const line = try firstLineOf(a, &.{ "echo", "a;b $HOME `id`\nsecond" });
+    defer a.free(line);
+    try std.testing.expectEqualStrings("a;b $HOME `id`", line);
+    try std.testing.expectError(error.EmptyOutput, firstLineOf(a, &.{"true"}));
+    try std.testing.expectError(error.CommandFailed, firstLineOf(a, &.{"false"}));
+    try std.testing.expectError(error.FileNotFound, firstLineOf(a, &.{"no-such-program-here"}));
 }
 
 fn decodeBase64(allocator: Allocator, encoded: []const u8) ![]u8 {

@@ -166,9 +166,7 @@ Still to wire:
 - `*/iap/google-play/verify` (Android Publisher service-account OAuth — stubbed 501).
 - `/qai/v1/licenses/*` (signed-license minting — the in-repo ML-DSA/Ed25519 lib can provide the key).
 - **Note:** a payment is credited once per data directory: the id and the
-  credit are one entry of the WAL in `data/`, and snapshots keep the ids. They
-  are not in Firestore, so a deployment whose disk does not outlive the process,
-  or with more than one instance, needs a shared record as well.
+  credit are one entry of the WAL in `data/`, and snapshots keep the ids.
 
 ### 6. App-specific SaaS verticals — partially done; rest hit a DATA-OWNERSHIP boundary
 Done via the generic CRUD layer (new owner-scoped collections, no coupling):

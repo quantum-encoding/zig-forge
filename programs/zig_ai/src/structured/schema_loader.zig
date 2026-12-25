@@ -24,20 +24,8 @@ extern "c" fn fclose(stream: *FILE) c_int;
 extern "c" fn fread(ptr: [*]u8, size: usize, nmemb: usize, stream: *FILE) usize;
 extern "c" fn fseek(stream: *FILE, offset: c_long, whence: c_int) c_int;
 extern "c" fn ftell(stream: *FILE) c_long;
-extern "c" fn opendir(name: [*:0]const u8) ?*anyopaque;
-extern "c" fn closedir(dirp: *anyopaque) c_int;
-extern "c" fn readdir(dirp: *anyopaque) ?*Dirent;
 const SEEK_END: c_int = 2;
 const SEEK_SET: c_int = 0;
-
-const Dirent = extern struct {
-    d_ino: u64,
-    d_seekoff: u64,
-    d_reclen: u16,
-    d_namlen: u16,
-    d_type: u8,
-    d_name: [1024]u8,
-};
 
 pub const SchemaLoader = struct {
     allocator: std.mem.Allocator,
@@ -103,14 +91,11 @@ pub const SchemaLoader = struct {
 
     /// Load schemas from a directory
     fn loadFromDirectory(self: *SchemaLoader, dir_path: [:0]const u8) !void {
-        const dir = opendir(dir_path) orelse return error.OpenDirFailed;
-        defer _ = closedir(dir);
+        const dir = std.c.opendir(dir_path) orelse return error.OpenDirFailed;
+        defer _ = std.c.closedir(dir);
 
-        while (readdir(dir)) |entry| {
-            const name_len = entry.d_namlen;
-            if (name_len == 0) continue;
-
-            const name = entry.d_name[0..name_len];
+        while (std.c.readdir(dir)) |entry| {
+            const name = std.mem.sliceTo(&entry.name, 0);
 
             // Skip . and ..
             if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
@@ -167,7 +152,7 @@ pub const SchemaLoader = struct {
 
         // Extract schema and re-serialize to JSON string
         const schema_value = root.object.get("schema") orelse return error.InvalidSchema;
-        const schema_json = try stringifyJson(self.allocator, schema_value);
+        const schema_json = try std.json.Stringify.valueAlloc(self.allocator, schema_value, .{});
         errdefer self.allocator.free(schema_json);
 
         // Create schema struct
@@ -179,7 +164,9 @@ pub const SchemaLoader = struct {
         };
 
         // Add to map (overwrites if exists - user schemas override project)
-        if (self.schemas.getPtr(name)) |existing| {
+        // Its name is the key too, so the entry goes before the memory does.
+        if (self.schemas.fetchRemove(name)) |old| {
+            var existing = old.value;
             existing.deinit();
         }
         try self.schemas.put(name, schema);
@@ -209,87 +196,35 @@ pub const SchemaLoader = struct {
     }
 };
 
-/// Stringify a JSON value back to a string
-fn stringifyJson(allocator: std.mem.Allocator, value: std.json.Value) ![]u8 {
-    var list: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer list.deinit(allocator);
-
-    try stringifyJsonValue(allocator, &list, value);
-
-    return list.toOwnedSlice(allocator);
-}
-
-fn stringifyJsonValue(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(u8), value: std.json.Value) !void {
-    switch (value) {
-        .null => try list.appendSlice(allocator, "null"),
-        .bool => |b| try list.appendSlice(allocator, if (b) "true" else "false"),
-        .integer => |i| {
-            var buf: [32]u8 = undefined;
-            const str = try std.fmt.bufPrint(&buf, "{d}", .{i});
-            try list.appendSlice(allocator, str);
-        },
-        .float => |f| {
-            var buf: [64]u8 = undefined;
-            const str = try std.fmt.bufPrint(&buf, "{d}", .{f});
-            try list.appendSlice(allocator, str);
-        },
-        .number_string => |s| try list.appendSlice(allocator, s),
-        .string => |s| {
-            try list.append(allocator, '"');
-            for (s) |c| {
-                switch (c) {
-                    '"' => try list.appendSlice(allocator, "\\\""),
-                    '\\' => try list.appendSlice(allocator, "\\\\"),
-                    '\n' => try list.appendSlice(allocator, "\\n"),
-                    '\r' => try list.appendSlice(allocator, "\\r"),
-                    '\t' => try list.appendSlice(allocator, "\\t"),
-                    else => {
-                        if (c < 0x20) {
-                            var buf: [6]u8 = undefined;
-                            const hex = try std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{c});
-                            try list.appendSlice(allocator, hex);
-                        } else {
-                            try list.append(allocator, c);
-                        }
-                    },
-                }
-            }
-            try list.append(allocator, '"');
-        },
-        .array => |arr| {
-            try list.append(allocator, '[');
-            for (arr.items, 0..) |item, i| {
-                if (i > 0) try list.append(allocator, ',');
-                try stringifyJsonValue(allocator, list, item);
-            }
-            try list.append(allocator, ']');
-        },
-        .object => |obj| {
-            try list.append(allocator, '{');
-            var first = true;
-            var iter = obj.iterator();
-            while (iter.next()) |entry| {
-                if (!first) try list.append(allocator, ',');
-                first = false;
-
-                // Key
-                try list.append(allocator, '"');
-                try list.appendSlice(allocator, entry.key_ptr.*);
-                try list.append(allocator, '"');
-                try list.append(allocator, ':');
-
-                // Value
-                try stringifyJsonValue(allocator, list, entry.value_ptr.*);
-            }
-            try list.append(allocator, '}');
-        },
-    }
-}
-
 test "SchemaLoader basic" {
     const allocator = std.testing.allocator;
     var loader = SchemaLoader.init(allocator);
     defer loader.deinit();
 
     try std.testing.expectEqual(@as(usize, 0), loader.count());
+}
+
+test "schemas are found by file name, and the later one of a name wins" {
+    const a = std.testing.allocator;
+    var buf: [128]u8 = undefined;
+    const dir = try std.fmt.bufPrintSentinel(&buf, "/tmp/zig_ai_schema_test_{x}", .{std.testing.random_seed}, 0);
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    var d = try std.Io.Dir.cwd().createDirPathOpen(io, dir, .{});
+    defer d.close(io);
+    const long = "a-schema-with-a-rather-long-file-name.json";
+    try d.writeFile(io, .{ .sub_path = long, .data = "{\"name\":\"one\",\"schema\":{\"a\\\"b\":{\"type\":\"string\"}}}" });
+    try d.writeFile(io, .{ .sub_path = "x.json", .data = "{\"name\":\"two\",\"schema\":{}}" });
+    try d.writeFile(io, .{ .sub_path = "x.txt", .data = "{\"name\":\"three\",\"schema\":{}}" });
+
+    var loader = SchemaLoader.init(a);
+    defer loader.deinit();
+    try loader.loadFromDirectory(dir);
+    try loader.loadFromDirectory(dir);
+    try std.testing.expectEqual(2, loader.count());
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, loader.get("one").?.schema_json, .{});
+    defer parsed.deinit();
+    try std.testing.expect(parsed.value.object.get("a\"b") != null);
 }

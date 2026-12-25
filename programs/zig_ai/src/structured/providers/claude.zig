@@ -68,9 +68,9 @@ fn buildPayload(allocator: std.mem.Allocator, model: []const u8, request: types.
 
     // Build full payload with output_config.format (Opus 4.6+)
     const full_payload = try std.fmt.allocPrint(allocator,
-        \\{{"model":"{s}","max_tokens":{d},"messages":[{{"role":"user","content":"{s}"}}],"output_config":{{"format":{{"type":"json_schema","schema":{s}}}}}{s}}}
+        \\{{"model":{f},"max_tokens":{d},"messages":[{{"role":"user","content":"{s}"}}],"output_config":{{"format":{{"type":"json_schema","schema":{s}}}}}{s}}}
     , .{
-        model,
+        std.json.fmt(model, .{}),
         request.max_tokens,
         escaped_prompt.items,
         request.schema.schema_json,
@@ -197,4 +197,21 @@ test "the text block is found after a thinking block, and a reply that broke the
     try std.testing.expectError(types.StructuredError.InvalidResponse, parseResponse(a,
         \\{"content":[{"type":"text","text":"{"}],"stop_reason":"schema_enforcement_failed"}
     ));
+}
+
+test "the payload keeps the strings it was given" {
+    const a = std.testing.allocator;
+    const odd = "a\"b\\c\nd";
+    var name = odd.*;
+    var schema_json = "{\"type\":\"object\"}".*;
+    const schema: types.Schema = .{ .name = &name, .description = null, .schema_json = &schema_json, .allocator = a };
+    const payload = try buildPayload(a, odd, .{ .prompt = odd, .system_prompt = odd, .schema = &schema, .max_tokens = 9 });
+    defer a.free(payload);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, payload, .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    try std.testing.expectEqualStrings(odd, root.get("model").?.string);
+    const messages = root.get("messages").?.array.items;
+    try std.testing.expectEqualStrings(odd, messages[messages.len - 1].object.get("content").?.string);
+    try std.testing.expectEqualStrings(odd, root.get("system").?.string);
 }

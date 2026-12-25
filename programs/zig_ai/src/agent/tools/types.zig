@@ -625,8 +625,8 @@ pub fn formatToolsForClaude(allocator: std.mem.Allocator, enabled_tools: []const
             first = false;
 
             const tool_json = try std.fmt.allocPrint(allocator,
-                \\{{"name":"{s}","description":"{s}","input_schema":{s}}}
-            , .{ tool.name, tool.description, tool.input_schema });
+                \\{{"name":{f},"description":{f},"input_schema":{s}}}
+            , .{ std.json.fmt(tool.name, .{}), std.json.fmt(tool.description, .{}), tool.input_schema });
             defer allocator.free(tool_json);
             try result.appendSlice(allocator, tool_json);
         }
@@ -653,8 +653,8 @@ pub fn formatToolsForOpenAI(allocator: std.mem.Allocator, enabled_tools: []const
             first = false;
 
             const tool_json = try std.fmt.allocPrint(allocator,
-                \\{{"type":"function","function":{{"name":"{s}","description":"{s}","parameters":{s}}}}}
-            , .{ tool.name, tool.description, tool.input_schema });
+                \\{{"type":"function","function":{{"name":{f},"description":{f},"parameters":{s}}}}}
+            , .{ std.json.fmt(tool.name, .{}), std.json.fmt(tool.description, .{}), tool.input_schema });
             defer allocator.free(tool_json);
             try result.appendSlice(allocator, tool_json);
         }

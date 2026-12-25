@@ -37,7 +37,7 @@ const BenchmarkResult = struct {
     pub fn toJson(self: *const BenchmarkResult, writer: *std.Io.Writer) !void {
         try writer.print(
             \\{{
-            \\  "name": "{s}",
+            \\  "name": {f},
             \\  "total_requests": {d},
             \\  "successful_requests": {d},
             \\  "failed_requests": {d},
@@ -55,7 +55,7 @@ const BenchmarkResult = struct {
             \\  }}
             \\}}
         , .{
-            self.name,
+            std.json.fmt(self.name, .{}),
             self.total_requests,
             self.successful_requests,
             self.failed_requests,

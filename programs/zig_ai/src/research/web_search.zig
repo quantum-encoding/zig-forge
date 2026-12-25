@@ -83,14 +83,14 @@ fn buildPayload(allocator: std.mem.Allocator, model: []const u8, request: types.
         })})
     else
         try std.fmt.allocPrint(allocator,
-            \\,"thinkingConfig":{{"thinkingLevel":"{s}"}}
-        , .{switch (request.thinking) {
+            \\,"thinkingConfig":{{"thinkingLevel":{f}}}
+        , .{std.json.fmt(switch (request.thinking) {
             // The Pro, Carbon and Neon models have no "minimal".
             .off => if (std.mem.indexOf(u8, model, "helium") != null or std.mem.indexOf(u8, model, "flash") != null) "minimal" else "low",
             .low => "low",
             .medium => "medium",
             .high => "high",
-        }});
+        }, .{})});
     const thinking_part: []const u8 = thinking_part_owned orelse "";
     defer if (thinking_part_owned) |s| allocator.free(s);
 

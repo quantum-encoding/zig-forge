@@ -543,9 +543,31 @@ fn initAgent(allocator: std.mem.Allocator, name: []const u8, sandbox_root: []con
     const canonical_root = security.canonicalizePath(allocator, sandbox_root) catch sandbox_root;
     defer if (canonical_root.ptr != sandbox_root.ptr) allocator.free(canonical_root);
 
-    const content = try std.fmt.allocPrint(allocator,
+    const content = try agentConfigJson(allocator, name, canonical_root);
+    defer allocator.free(content);
+
+    const file_z = try allocator.allocSentinel(u8, file_path.len, 0);
+    defer allocator.free(file_z);
+    @memcpy(file_z, file_path);
+
+    const file = std.c.fopen(file_z.ptr, "wb") orelse {
+        std.debug.print("Error: Failed to create config file\n", .{});
+        return;
+    };
+    defer _ = std.c.fclose(file);
+
+    _ = std.c.fwrite(content.ptr, 1, content.len, file);
+
+    std.debug.print("Created agent config: {s}\n", .{file_path});
+}
+
+/// The config file of a new agent. Caller owns the result.
+fn agentConfigJson(allocator: std.mem.Allocator, name: []const u8, root: []const u8) ![]u8 {
+    const output = try std.fmt.allocPrint(allocator, "{s}/output", .{root});
+    defer allocator.free(output);
+    return std.fmt.allocPrint(allocator,
         \\{{
-        \\  "agent_name": "{s}",
+        \\  "agent_name": {f},
         \\  "description": "AI coding assistant",
         \\
         \\  "provider": {{
@@ -555,8 +577,8 @@ fn initAgent(allocator: std.mem.Allocator, name: []const u8, sandbox_root: []con
         \\  }},
         \\
         \\  "sandbox": {{
-        \\    "root": "{s}",
-        \\    "writable_paths": ["{s}", "{s}/output"],
+        \\    "root": {f},
+        \\    "writable_paths": [{f}, {f}],
         \\    "allow_network": false
         \\  }},
         \\
@@ -576,22 +598,25 @@ fn initAgent(allocator: std.mem.Allocator, name: []const u8, sandbox_root: []con
         \\
         \\  "system_prompt": "You are a helpful coding assistant. Write generated files to the output/ directory."
         \\}}
-    , .{ name, canonical_root, canonical_root, canonical_root });
-    defer allocator.free(content);
+    , .{ std.json.fmt(name, .{}), std.json.fmt(root, .{}), std.json.fmt(root, .{}), std.json.fmt(output, .{}) });
+}
 
-    const file_z = try allocator.allocSentinel(u8, file_path.len, 0);
-    defer allocator.free(file_z);
-    @memcpy(file_z, file_path);
-
-    const file = std.c.fopen(file_z.ptr, "wb") orelse {
-        std.debug.print("Error: Failed to create config file\n", .{});
-        return;
-    };
-    defer _ = std.c.fclose(file);
-
-    _ = std.c.fwrite(content.ptr, 1, content.len, file);
-
-    std.debug.print("Created agent config: {s}\n", .{file_path});
+test "a new agent's config has its name and folders as they were given" {
+    const a = std.testing.allocator;
+    const odd = "/a\"b\\c\nd";
+    const text = try agentConfigJson(a, odd, odd);
+    defer a.free(text);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, text, .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    try std.testing.expectEqualStrings(odd, root.get("agent_name").?.string);
+    const sandbox = root.get("sandbox").?.object;
+    try std.testing.expectEqualStrings(odd, sandbox.get("root").?.string);
+    const writable = sandbox.get("writable_paths").?.array.items;
+    try std.testing.expectEqual(2, writable.len);
+    try std.testing.expectEqualStrings(odd, writable[0].string);
+    try std.testing.expectEqualStrings(odd ++ "/output", writable[1].string);
+    try std.testing.expect(!sandbox.get("allow_network").?.bool);
 }
 
 fn createDefaultConfig(allocator: std.mem.Allocator, sandbox_root: []const u8) !config.AgentConfig {

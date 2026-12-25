@@ -64,7 +64,7 @@ fn buildPayload(allocator: std.mem.Allocator, request: types.SearchRequest) ![]u
 
     // Opening + model
     try buf.appendSlice(allocator, "{\"model\":\"");
-    try buf.appendSlice(allocator, model);
+    try escapeJsonString(allocator, &buf, model);
 
     // Input array — system prompt (if any) + user message
     // xAI does NOT support `instructions` — system prompts go in the input array
@@ -137,12 +137,12 @@ fn buildPayload(allocator: std.mem.Allocator, request: types.SearchRequest) ![]u
             }
             if (request.from_date) |fd| {
                 try buf.appendSlice(allocator, ",\"from_date\":\"");
-                try buf.appendSlice(allocator, fd);
+                try escapeJsonString(allocator, &buf, fd);
                 try buf.append(allocator, '"');
             }
             if (request.to_date) |td| {
                 try buf.appendSlice(allocator, ",\"to_date\":\"");
-                try buf.appendSlice(allocator, td);
+                try escapeJsonString(allocator, &buf, td);
                 try buf.append(allocator, '"');
             }
             if (request.enable_image_understanding) {
@@ -371,4 +371,19 @@ fn escapeJsonString(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(
             },
         }
     }
+}
+
+test "the search payload keeps the strings it was given" {
+    const a = std.testing.allocator;
+    const odd = "a\"b\\c\nd";
+    const payload = try buildPayload(a, .{ .query = odd, .model = odd, .instructions = odd, .mode = .x_search, .from_date = odd, .to_date = odd });
+    defer a.free(payload);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, payload, .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    try std.testing.expectEqualStrings(odd, root.get("model").?.string);
+    for (root.get("input").?.array.items) |m| try std.testing.expectEqualStrings(odd, m.object.get("content").?.string);
+    const tool = root.get("tools").?.array.items[0].object;
+    try std.testing.expectEqualStrings(odd, tool.get("from_date").?.string);
+    try std.testing.expectEqualStrings(odd, tool.get("to_date").?.string);
 }

@@ -218,6 +218,7 @@ const Masker = struct {
                         }
                     }
                     _ = st;
+                    // zig-lens-ignore: JSON-IN-FMT both are constants of this file
                     try o.print(ar, "\"{s}\":\"{s}\"", .{ k, ph });
                     i = j;
                     continue :outer;

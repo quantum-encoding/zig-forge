@@ -408,4 +408,7 @@ test "signal handler sets g_running to false" {
 // state model tests they build on) would never execute.
 test {
     _ = @import("export.zig");
+    _ = @import("config.zig");
+    _ = @import("watcher/chronos.zig");
+    _ = @import("policy/engine.zig");
 }

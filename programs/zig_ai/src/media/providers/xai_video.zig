@@ -43,8 +43,8 @@ pub fn generateGrokVideo(
     defer allocator.free(escaped_prompt);
 
     const payload = try std.fmt.allocPrint(allocator,
-        \\{{"prompt":"{s}","model":"{s}","duration":{d}}}
-    , .{ escaped_prompt, model, duration });
+        \\{{"prompt":"{s}","model":{f},"duration":{d}}}
+    , .{ escaped_prompt, std.json.fmt(model, .{}), duration });
     defer allocator.free(payload);
 
     // POST to start video generation

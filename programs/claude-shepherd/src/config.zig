@@ -64,37 +64,14 @@ pub const Config = struct {
     }
 
     pub fn save(self: *const Config, allocator: std.mem.Allocator, path: []const u8) !void {
-        _ = allocator;
-        // Serialize config to JSON and write to file
-        var buf: [2048]u8 = undefined;
-        const json = std.fmt.bufPrint(&buf,
-            \\{{
-            \\  "log_level": "{s}",
-            \\  "chronos_log_path": "{s}",
-            \\  "socket_path": "{s}",
-            \\  "poll_interval_ms": {d},
-            \\  "max_concurrent_claudes": {d},
-            \\  "auto_approve_timeout_ms": {d}
-            \\}}
-        , .{
-            @tagName(self.log_level),
-            self.chronos_log_path,
-            self.socket_path,
-            self.poll_interval_ms,
-            self.max_concurrent_claudes,
-            self.auto_approve_timeout_ms,
-        }) catch return error.OutOfMemory;
+        const json = try std.json.Stringify.valueAlloc(allocator, self.*, .{ .whitespace = .indent_2 });
+        defer allocator.free(json);
 
-        // Ensure parent directory exists
-        const dir_end = std.mem.lastIndexOf(u8, path, "/");
-        if (dir_end) |end| {
-            const dir_path = path[0..end];
-            std.fs.cwd().makePath(dir_path) catch {};
-        }
-
-        var file = try std.fs.cwd().createFile(path, .{});
-        defer file.close();
-        try file.writeAll(json);
+        var threaded: std.Io.Threaded = .init(allocator, .{});
+        defer threaded.deinit();
+        const io = threaded.io();
+        if (std.fs.path.dirname(path)) |dir| try std.Io.Dir.cwd().createDirPath(io, dir);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = json });
     }
 };
 
@@ -185,4 +162,28 @@ test "Config defaults" {
     const cfg = Config{};
     try std.testing.expectEqual(@as(u32, 100), cfg.poll_interval_ms);
     try std.testing.expectEqual(@as(u32, 8), cfg.max_concurrent_claudes);
+}
+
+test "a saved config has its values as they were" {
+    const a = std.testing.allocator;
+    const odd = "/a\"b\\c\nd";
+    var buf: [128]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&buf, "/tmp/claude_shepherd_test_{x}", .{std.testing.random_seed});
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    const path = try std.fs.path.join(a, &.{ dir, "x", "config.json" });
+    defer a.free(path);
+
+    const cfg: Config = .{ .chronos_log_path = odd, .log_level = .@"error", .poll_interval_ms = 7 };
+    try cfg.save(a, path);
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 16));
+    defer a.free(text);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, text, .{});
+    defer parsed.deinit();
+    const o = parsed.value.object;
+    try std.testing.expectEqualStrings(odd, o.get("chronos_log_path").?.string);
+    try std.testing.expectEqualStrings("error", o.get("log_level").?.string);
+    try std.testing.expectEqual(7, o.get("poll_interval_ms").?.integer);
 }

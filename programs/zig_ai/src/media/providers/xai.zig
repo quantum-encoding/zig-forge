@@ -50,8 +50,8 @@ pub fn generateGrokImage(
     const count = @min(request.count, 10);
 
     const payload = try std.fmt.allocPrint(allocator,
-        \\{{"model":"{s}","prompt":"{s}","n":{d},"response_format":"b64_json"}}
-    , .{ grok_image, escaped_prompt, count });
+        \\{{"model":{f},"prompt":"{s}","n":{d},"response_format":"b64_json"}}
+    , .{ std.json.fmt(grok_image, .{}), escaped_prompt, count });
     defer allocator.free(payload);
 
 
@@ -163,8 +163,8 @@ pub fn editGrokImage(
     const count = @min(request.count, 10);
 
     const payload = try std.fmt.allocPrint(allocator,
-        \\{{"model":"grok-imagine-image","prompt":"{s}","n":{d},"response_format":"b64_json","image":{{"url":"{s}","type":"image_url"}}}}
-    , .{ escaped_prompt, count, image_data_uri });
+        \\{{"model":"grok-imagine-image","prompt":"{s}","n":{d},"response_format":"b64_json","image":{{"url":{f},"type":"image_url"}}}}
+    , .{ escaped_prompt, count, std.json.fmt(image_data_uri, .{}) });
     defer allocator.free(payload);
 
     // Make HTTP request

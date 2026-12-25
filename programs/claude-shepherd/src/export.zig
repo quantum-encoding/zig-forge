@@ -86,7 +86,7 @@ pub const JsonExporter = struct {
         }
 
         var json_buf: [256]u8 = undefined;
-        const json = std.fmt.bufPrint(&json_buf, "{{\n  \"daemon_running\": true,\n  \"mode\": \"{s}\",\n  \"active_agents\": {d},\n  \"pending_permissions\": {d}\n}}\n", .{ mode, active_count, pending_count }) catch return;
+        const json = std.fmt.bufPrint(&json_buf, "{{\n  \"daemon_running\": true,\n  \"mode\": {f},\n  \"active_agents\": {d},\n  \"pending_permissions\": {d}\n}}\n", .{ std.json.fmt(mode, .{}), active_count, pending_count }) catch return;
 
         writeFile(STATUS_FILE, json);
     }

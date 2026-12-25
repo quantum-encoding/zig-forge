@@ -316,12 +316,12 @@ pub fn saveVideo(
         defer allocator.free(metadata_path);
 
         const json_str = try std.fmt.allocPrint(allocator,
-            \\{{"job_id":"{s}","provider":"{s}","model":"{s}","prompt":"{s}","processing_time_ms":{d},"size_bytes":{d}}}
+            \\{{"job_id":{f},"provider":"{s}","model":{f},"prompt":{f},"processing_time_ms":{d},"size_bytes":{d}}}
         , .{
-            response.job_id,
+            std.json.fmt(response.job_id, .{}),
             @tagName(response.provider),
-            response.model_used,
-            response.original_prompt,
+            std.json.fmt(response.model_used, .{}),
+            std.json.fmt(response.original_prompt, .{}),
             response.processing_time_ms,
             data.len,
         });
@@ -401,12 +401,12 @@ pub fn saveMusic(
         defer allocator.free(bpm_str);
 
         const json_str = try std.fmt.allocPrint(allocator,
-            \\{{"job_id":"{s}","provider":"{s}","model":"{s}","prompt":"{s}","processing_time_ms":{d},"size_bytes":{d},"bpm":{s}}}
+            \\{{"job_id":{f},"provider":"{s}","model":{f},"prompt":{f},"processing_time_ms":{d},"size_bytes":{d},"bpm":{s}}}
         , .{
-            response.job_id,
+            std.json.fmt(response.job_id, .{}),
             @tagName(response.provider),
-            response.model_used,
-            response.original_prompt,
+            std.json.fmt(response.model_used, .{}),
+            std.json.fmt(response.original_prompt, .{}),
             response.processing_time_ms,
             data.len,
             bpm_str,
@@ -450,23 +450,15 @@ fn saveMetadata(allocator: Allocator, response: *ImageResponse, store_dir: []con
         .images = image_metas,
     };
 
-    // Format revised_prompt for JSON
-    const revised_str = if (metadata.revised_prompt) |rp|
-        try std.fmt.allocPrint(allocator, "\"{s}\"", .{rp})
-    else
-        try allocator.dupe(u8, "null");
-    defer allocator.free(revised_str);
-
-    // Serialize to JSON manually (simpler than std.json for this struct)
     const json_str = try std.fmt.allocPrint(allocator,
-        \\{{"job_id":"{s}","provider":"{s}","model":"{s}","timestamp":{d},"original_prompt":"{s}","revised_prompt":{s},"processing_time_ms":{d},"image_count":{d}}}
+        \\{{"job_id":{f},"provider":{f},"model":{f},"timestamp":{d},"original_prompt":{f},"revised_prompt":{f},"processing_time_ms":{d},"image_count":{d}}}
     , .{
-        metadata.job_id,
-        metadata.provider,
-        metadata.model,
+        std.json.fmt(metadata.job_id, .{}),
+        std.json.fmt(metadata.provider, .{}),
+        std.json.fmt(metadata.model, .{}),
         metadata.timestamp,
-        metadata.original_prompt,
-        revised_str,
+        std.json.fmt(metadata.original_prompt, .{}),
+        std.json.fmt(metadata.revised_prompt, .{}),
         metadata.processing_time_ms,
         metadata.images.len,
     });
@@ -762,4 +754,46 @@ test "resolveStorageConfig disable_central_store" {
 
     try std.testing.expect(!resolved.config.use_central_store);
     try std.testing.expect(!resolved.config.save_metadata);
+}
+
+test "the saved metadata has the prompt as it was given" {
+    const a = std.testing.allocator;
+    const odd = "a\"b\\c\nd";
+    var buf: [128]u8 = undefined;
+    const root = try std.fmt.bufPrint(&buf, "/tmp/zig_ai_storage_test_{x}", .{std.testing.random_seed});
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
+    try std.Io.Dir.cwd().createDirPath(io, root);
+    const config: StorageConfig = .{ .store_path = root, .local_path = root };
+
+    inline for (.{ .{ VideoResponse, saveVideo, "videos" }, .{ MusicResponse, saveMusic, "tracks" }, .{ ImageResponse, saveImage, "images" } }, 0..) |case, i| {
+        var response: case[0] = undefined;
+        response.job_id = try a.dupe(u8, "job");
+        response.provider = @enumFromInt(0);
+        response.original_prompt = try a.dupe(u8, odd);
+        response.model_used = try a.dupe(u8, odd);
+        response.processing_time_ms = 5;
+        response.allocator = a;
+        @field(response, case[2]) = &.{};
+        if (@hasField(case[0], "bpm")) response.bpm = 90;
+        if (@hasField(case[0], "revised_prompt")) response.revised_prompt = try a.dupe(u8, odd);
+        defer response.deinit();
+        try case[1](a, &response, "data", if (i == 2) .png else if (i == 1) .wav else .mp4, config);
+
+        const saved = @field(response, case[2])[0].store_path;
+        const path = try std.fs.path.join(a, &.{ std.fs.path.dirname(saved).?, "metadata.json" });
+        defer a.free(path);
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 16));
+        defer a.free(text);
+        const parsed = try std.json.parseFromSlice(std.json.Value, a, text, .{});
+        defer parsed.deinit();
+        const o = parsed.value.object;
+        try std.testing.expectEqualStrings(odd, o.get("model").?.string);
+        try std.testing.expectEqualStrings(odd, o.get(if (i == 2) "original_prompt" else "prompt").?.string);
+        if (i == 1) try std.testing.expectEqual(90, o.get("bpm").?.integer);
+        if (i == 2) try std.testing.expectEqualStrings(odd, o.get("revised_prompt").?.string);
+        try std.testing.expectEqual(5, o.get("processing_time_ms").?.integer);
+    }
 }

@@ -53,17 +53,17 @@ pub const Session = struct {
     pub fn save(self: *const Session, path: []const u8) !void {
         const content = try std.fmt.allocPrint(self.allocator,
             \\{{
-            \\  "id": "{s}",
+            \\  "id": {f},
             \\  "created_at": {d},
-            \\  "goal": "{s}",
+            \\  "goal": {f},
             \\  "total_input_tokens": {d},
             \\  "total_output_tokens": {d},
             \\  "plan": {s}
             \\}}
         , .{
-            self.id,
+            std.json.fmt(self.id, .{}),
             self.created_at,
-            self.goal,
+            std.json.fmt(self.goal, .{}),
             self.total_input_tokens,
             self.total_output_tokens,
             self.plan_json,
@@ -139,3 +139,18 @@ pub const Session = struct {
         };
     }
 };
+
+test "a session file has the goal as it was given" {
+    const a = std.testing.allocator;
+    const odd = "a\"b\\c\nd";
+    var buf: [128]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&buf, "/tmp/zig_ai_session_test_{x}", .{std.testing.random_seed}, 0);
+    defer _ = std.c.unlink(path);
+    const session: Session = .{ .id = "s", .created_at = 3, .goal = odd, .plan_json = "{\"tasks\":[]}", .total_input_tokens = 1, .total_output_tokens = 2, .allocator = a };
+    try session.save(path);
+    var loaded = try Session.load(a, path);
+    defer loaded.deinit();
+    try std.testing.expectEqualStrings(odd, loaded.goal);
+    try std.testing.expectEqualStrings("{\"tasks\":[]}", loaded.plan_json);
+    try std.testing.expectEqual(2, loaded.total_output_tokens);
+}

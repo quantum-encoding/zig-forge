@@ -63,29 +63,29 @@ fn buildPayload(allocator: std.mem.Allocator, model: []const u8, request: types.
 
     // Add user's system prompt if provided
     if (request.system_prompt) |sys| {
-        try escapeJsonString(allocator, &system_content, sys);
-        try system_content.appendSlice(allocator, "\\n\\n");
+        try system_content.appendSlice(allocator, sys);
+        try system_content.appendSlice(allocator, "\n\n");
     }
 
     // Add schema instructions
-    try system_content.appendSlice(allocator, "You must output valid JSON that matches this schema:\\n");
-    try escapeJsonString(allocator, &system_content, request.schema.schema_json);
+    try system_content.appendSlice(allocator, "You must output valid JSON that matches this schema:\n");
+    try system_content.appendSlice(allocator, request.schema.schema_json);
 
     // Add description if available
     if (request.schema.description) |desc| {
-        try system_content.appendSlice(allocator, "\\n\\nSchema description: ");
-        try escapeJsonString(allocator, &system_content, desc);
+        try system_content.appendSlice(allocator, "\n\nSchema description: ");
+        try system_content.appendSlice(allocator, desc);
     }
 
     // Add instruction to output only JSON
-    try system_content.appendSlice(allocator, "\\n\\nIMPORTANT: Output ONLY the JSON object, nothing else. No markdown, no explanation.");
+    try system_content.appendSlice(allocator, "\n\nIMPORTANT: Output ONLY the JSON object, nothing else. No markdown, no explanation.");
 
     // Build full payload with response_format
     const full_payload = try std.fmt.allocPrint(allocator,
-        \\{{"model":"{s}","messages":[{{"role":"system","content":"{s}"}},{{"role":"user","content":"{s}"}}],"max_tokens":{d},"response_format":{{"type":"json_object"}}}}
+        \\{{"model":{f},"messages":[{{"role":"system","content":{f}}},{{"role":"user","content":"{s}"}}],"max_tokens":{d},"response_format":{{"type":"json_object"}}}}
     , .{
-        model,
-        system_content.items,
+        std.json.fmt(model, .{}),
+        std.json.fmt(system_content.items, .{}),
         escaped_prompt.items,
         request.max_tokens,
     });
@@ -205,4 +205,22 @@ fn handleErrorResponse(status: std.http.Status) types.StructuredError {
         .bad_request => types.StructuredError.InvalidRequest,
         else => types.StructuredError.ServerError,
     };
+}
+
+test "the payload keeps the strings it was given" {
+    const a = std.testing.allocator;
+    const odd = "a\"b\\c\nd";
+    var name = odd.*;
+    var schema_json = "{\"type\":\"object\"}".*;
+    const schema: types.Schema = .{ .name = &name, .description = null, .schema_json = &schema_json, .allocator = a };
+    const payload = try buildPayload(a, odd, .{ .prompt = odd, .system_prompt = odd, .schema = &schema, .max_tokens = 9 });
+    defer a.free(payload);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, payload, .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    try std.testing.expectEqualStrings(odd, root.get("model").?.string);
+    const messages = root.get("messages").?.array.items;
+    try std.testing.expectEqualStrings(odd, messages[messages.len - 1].object.get("content").?.string);
+    try std.testing.expectEqualStrings(odd ++ "\n\nYou must output valid JSON that matches this schema:\n{\"type\":\"object\"}" ++
+        "\n\nIMPORTANT: Output ONLY the JSON object, nothing else. No markdown, no explanation.", messages[0].object.get("content").?.string);
 }

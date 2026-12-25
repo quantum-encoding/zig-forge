@@ -914,7 +914,7 @@ fn formatResultJsonl(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(
     }
     if (r.model) |m| {
         try out.appendSlice(allocator, ",\"model\":\"");
-        try out.appendSlice(allocator, m);
+        try client.escapeJsonString(allocator, out, m);
         try out.append(allocator, '"');
     }
     if (r.input_tokens > 0 or r.output_tokens > 0) {
@@ -928,7 +928,7 @@ fn formatResultJsonl(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(
     }
     if (r.error_type) |et| {
         try out.appendSlice(allocator, ",\"error_type\":\"");
-        try out.appendSlice(allocator, et);
+        try client.escapeJsonString(allocator, out, et);
         try out.append(allocator, '"');
     }
     if (r.error_message) |em| {
@@ -1112,4 +1112,27 @@ pub fn printHelp() void {
         \\  xAI (20%% off):        Grok 4.7 1.60/4.80, Grok 4.3 1.00/2.00
         \\
     , .{});
+}
+
+test "a result line keeps the strings of the result file" {
+    const a = std.testing.allocator;
+    const odd = "a\"b\\c\nd";
+    var text = odd.*;
+    const r: types.BatchResultItem = .{
+        .custom_id = &text,
+        .result_type = .succeeded,
+        .model = &text,
+        .content = &text,
+        .error_type = &text,
+        .error_message = &text,
+        .allocator = a,
+    };
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    defer out.deinit(a);
+    try formatResultJsonl(a, &out, &r);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, out.items, .{});
+    defer parsed.deinit();
+    for ([_][]const u8{ "custom_id", "model", "content", "error_type", "error_message" }) |k| {
+        try std.testing.expectEqualStrings(odd, parsed.value.object.get(k).?.string);
+    }
 }

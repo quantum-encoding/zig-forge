@@ -73,12 +73,12 @@ fn generateGptImageInternal(
     // GPT-Image models use output_format instead of response_format
     const payload = if (request.background) |bg|
         try std.fmt.allocPrint(allocator,
-            \\{{"model":"{s}","prompt":"{s}","n":{d},"size":"{s}","quality":"{s}","output_format":"png","background":"{s}"}}
-        , .{ model, escaped_prompt, count, size, quality_str, bg.toString() })
+            \\{{"model":{f},"prompt":"{s}","n":{d},"size":{f},"quality":{f},"output_format":"png","background":{f}}}
+        , .{ std.json.fmt(model, .{}), escaped_prompt, count, std.json.fmt(size, .{}), std.json.fmt(quality_str, .{}), std.json.fmt(bg.toString(), .{}) })
     else
         try std.fmt.allocPrint(allocator,
-            \\{{"model":"{s}","prompt":"{s}","n":{d},"size":"{s}","quality":"{s}","output_format":"png"}}
-        , .{ model, escaped_prompt, count, size, quality_str });
+            \\{{"model":{f},"prompt":"{s}","n":{d},"size":{f},"quality":{f},"output_format":"png"}}
+        , .{ std.json.fmt(model, .{}), escaped_prompt, count, std.json.fmt(size, .{}), std.json.fmt(quality_str, .{}) });
     defer allocator.free(payload);
 
     // Make HTTP request

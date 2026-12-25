@@ -46,8 +46,8 @@ pub fn generateSora(
     defer allocator.free(escaped_prompt);
 
     const payload = try std.fmt.allocPrint(allocator,
-        \\{{"model":"{s}","prompt":"{s}","size":"{s}","seconds":"{s}"}}
-    , .{ model, escaped_prompt, size, duration_str });
+        \\{{"model":{f},"prompt":"{s}","size":{f},"seconds":{f}}}
+    , .{ std.json.fmt(model, .{}), escaped_prompt, std.json.fmt(size, .{}), std.json.fmt(duration_str, .{}) });
     defer allocator.free(payload);
 
     // Make HTTP request to start video generation

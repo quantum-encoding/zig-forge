@@ -75,12 +75,12 @@ fn buildPayload(allocator: std.mem.Allocator, model: []const u8, request: types.
 
     // Build full payload with response_format
     const full_payload = try std.fmt.allocPrint(allocator,
-        \\{{"model":"{s}","messages":[{s}],"max_tokens":{d},"response_format":{{"type":"json_schema","json_schema":{{"name":"{s}","schema":{s},"strict":true}}}}}}
+        \\{{"model":{f},"messages":[{s}],"max_tokens":{d},"response_format":{{"type":"json_schema","json_schema":{{"name":{f},"schema":{s},"strict":true}}}}}}
     , .{
-        model,
+        std.json.fmt(model, .{}),
         messages.items,
         request.max_tokens,
-        request.schema.name,
+        std.json.fmt(request.schema.name, .{}),
         request.schema.schema_json,
     });
 
@@ -190,4 +190,22 @@ fn handleErrorResponse(status: std.http.Status) types.StructuredError {
         .bad_request => types.StructuredError.InvalidRequest,
         else => types.StructuredError.ServerError,
     };
+}
+
+test "the payload keeps the strings it was given" {
+    const a = std.testing.allocator;
+    const odd = "a\"b\\c\nd";
+    var name = odd.*;
+    var schema_json = "{\"type\":\"object\"}".*;
+    const schema: types.Schema = .{ .name = &name, .description = null, .schema_json = &schema_json, .allocator = a };
+    const payload = try buildPayload(a, odd, .{ .prompt = odd, .system_prompt = odd, .schema = &schema, .max_tokens = 9 });
+    defer a.free(payload);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, payload, .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    try std.testing.expectEqualStrings(odd, root.get("model").?.string);
+    try std.testing.expectEqualStrings(odd, root.get("response_format").?.object.get("json_schema").?.object.get("name").?.string);
+    const messages = root.get("messages").?.array.items;
+    try std.testing.expectEqualStrings(odd, messages[messages.len - 1].object.get("content").?.string);
+    try std.testing.expectEqualStrings(odd, messages[0].object.get("content").?.string);
 }
