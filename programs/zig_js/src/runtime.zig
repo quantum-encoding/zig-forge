@@ -229,6 +229,8 @@ pub const Runtime = struct {
     fuel_left: ?u64,
     prng: u64 = 0x2545f4914f6cdd1d,
     async_seq: u64 = 0,
+    /// Case-folding pairs for RegExp /i and /iu, built on first use.
+    case_pairs: [2]?[]const [2]u21 = .{ null, null },
 
     const slice_units = 4096;
 
@@ -280,6 +282,7 @@ pub const Runtime = struct {
         rt.symbol_registry.deinit(gpa);
         rt.heap.deinit();
         rt.atoms.set.deinit(gpa);
+        for (rt.case_pairs) |c| if (c) |x| gpa.free(x);
         gpa.free(rt.stack);
         gpa.free(rt.frames);
         std.debug.assert(rt.heap.bytes == 0);
