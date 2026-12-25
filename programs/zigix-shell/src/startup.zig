@@ -177,7 +177,7 @@ fn importEnv(sh: *Shell, env: []const ?[*:0]const u8) Error!void {
     const here = if (sh.get("PWD")) |p| namesHere(sh, p) else false;
     if (!here) {
         var cwd: [4096]u8 = undefined;
-        if (sh.sys.getcwd(&cwd)) |p| try sh.assign("PWD", p) else |_| try sh.unset("PWD");
+        if (sh.sys.getcwd(&cwd)) |p| try sh.assignExported("PWD", p) else |_| try sh.unset("PWD");
     }
 }
 

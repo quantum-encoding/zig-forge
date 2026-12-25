@@ -337,6 +337,12 @@ pub const Shell = struct {
         return e.value_ptr;
     }
 
+    /// For PWD and OLDPWD, which programs are told of: pwd -L needs the name that led here.
+    pub fn assignExported(sh: *Shell, name: []const u8, value: []const u8) Error!void {
+        try sh.assign(name, value);
+        (try sh.slot(name)).exported = true;
+    }
+
     pub fn assign(sh: *Shell, name: []const u8, value: []const u8) Error!void {
         const v = try sh.slot(name);
         if (v.readonly) return sh.fatal("{s}: is read only", .{name});

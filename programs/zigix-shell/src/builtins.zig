@@ -887,8 +887,8 @@ fn cd(sh: *Shell, args: Args) Error!u8 {
         sh.warn("cd: {s}: {s}", .{ dir, sysm.message(e) });
         return 2;
     }
-    try sh.assign("OLDPWD", old_copy);
-    try sh.assign("PWD", new);
+    try sh.assignExported("OLDPWD", old_copy);
+    try sh.assignExported("PWD", new);
     if (tell) try sh.print("{s}\n", .{new});
     return 0;
 }

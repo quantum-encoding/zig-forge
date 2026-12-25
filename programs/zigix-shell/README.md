@@ -82,7 +82,7 @@ dash 0.5.13.6 is http://gondor.apana.org.au/~herbert/dash/files/dash-0.5.13.6.ta
 `26aac476f476cef391c600cb064417d82a5465d8fc7c4fd56158c276e86538c1`.
 
 **Recorded scripts**, part of `zig build test`: 400 random scripts on which dash and bash agree
-(`tests/goldens.txt`), 44 written ones likewise (`tests/cases.txt`), 2 with bash's answer alone
+(`tests/goldens.txt`), 45 written ones likewise (`tests/cases.txt`), 2 with bash's answer alone
 where dash does otherwise (`tests/cases-bash.txt`), and 2 for this shell's own limits
 (`tests/cases-own.txt`).
 
