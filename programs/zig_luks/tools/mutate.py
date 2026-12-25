@@ -19,7 +19,10 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# id, what it breaks, file, snippet, replacement, suite
+# Suites a mutant is tried on, one after the other, when nothing says which should notice.
+ANY = "rules,hostile,open,update,sector"
+
+# id, what it breaks, file, snippet, replacement, suite or suites
 M = [
     # ciphers
     ("xts-poly", "the tweak is reduced with 0x86", "xts.zig", "* 0x87)", "* 0x86)", "vectors"),
@@ -94,7 +97,10 @@ M = [
     ("ignore-priority", "slots marked \"ignore\" are tried", "volume.zig",
      "[_]metadata.Priority{ .prefer, .normal }", "[_]metadata.Priority{ .prefer, .normal, .ignore }", "open"),
     ("unbound-slot", "the key of an unbound slot is taken for the volume key", "metadata.zig",
-     "return g.segments != 0;", "return g.segments != 0 or true;", "open"),
+     "return g.keyslots >> id & 1 == 1;", "return g.keyslots >> id & 1 == 1 or true;", "open"),
+    ("digest-salt", "a digest salt of another size is used", "metadata.zig",
+     "if (try decodeBase64(try string(o, \"salt\"), &salt) != salt_size) return error.InvalidMetadata;",
+     "_ = try decodeBase64(try string(o, \"salt\"), &salt);", ANY),
     # updates
     ("update-in-place", "the only good header copy is overwritten first", "volume.zig",
      "if (v.redundancy == .primary_only) .secondary else .primary;", "if (v.redundancy == .primary_only) .primary else .secondary;", "crash"),
@@ -111,11 +117,11 @@ M = [
     ("no-scrub", "repair leaves unreferenced key slot space alone", "volume.zig",
      "try v.wipe(entropy, at, gap_end - at);", "", "update"),
     ("stale-writer", "a header changed by someone else is overwritten", "volume.zig",
-     "&now.salt, &v.binary.salt))\n            return error.ConcurrentUpdate;", "&now.salt, &v.binary.salt)) {}", "update"),
+     "&now.salt, &v.binary.salt))\n            return error.ConcurrentUpdate;", "&now.salt, &v.binary.salt)) {}", "rules"),
     ("last-slot", "the last key slot can be removed by accident", "volume.zig",
      "if (!others) return error.LastKeyslot;", "std.mem.doNotOptimizeAway(others);", "update"),
     ("foreign-key", "a slot can be made for a key that is not the volume's", "volume.zig",
-     "if (g.segments != 0 and try v.matches(&c, key)) break g.id;", "if (g.segments != 0 and (try v.matches(&c, key) or true)) break g.id;", "update"),
+     "if (!try v.matches(&check, key)) return error.WrongVolumeKey;", "_ = try v.matches(&check, key);", "update"),
     ("weak-kdf", "PBKDF2 with one iteration is accepted for new slots", "volume.zig",
      "p.iterations < 1000 or ", "", "update"),
     ("format-keeps-old", "format leaves the old content before the data", "volume.zig",
@@ -134,10 +140,82 @@ M = [
      "if (layout.offset % lower.sector_size != 0) return error.UnsupportedSectorSize;", "sector"),
     ("scratch-wiped", "the last plaintext-derived sector stays in the scratch buffer", "sector.zig",
      "std.crypto.secureZero(u8, c.scratch);", "", "sector"),
+    # ---- second set, written by the audit of 25 Dec 2026 (AUDIT.md) ----
+    ("limit-lanes", "no ceiling on Argon2 lanes", "kdf.zig", "a.lanes > limits.argon2_lanes or ", "", "vectors"),
+    ("lanes-u24", "more lanes than Argon2 defines reach the primitive", "kdf.zig", "a.lanes > std.math.maxInt(u24) or ", "", "vectors"),
+    ("lanes-memory", "less than 8 blocks per lane is accepted", "kdf.zig", " or a.memory_kib / 8 < a.lanes", "", "vectors"),
+    ("time-zero", "zero Argon2 passes are accepted", "kdf.zig", "a.time == 0 or ", "", "vectors"),
+    ("long-password", "a password longer than a block is cut, not hashed", "kdf.zig", "H.hash(password, &short, .{});", "short = password[0..H.digest_length].*;", "vectors"),
+    ("version", "a LUKS1 header is parsed as LUKS2", "header.zig", "if (std.mem.readInt(u16, raw[6..8], .big) != 2) return error.UnsupportedVersion;", "", ANY),
+    ("header-size", "any header size is accepted", "header.zig", "if (std.mem.indexOfScalar(u64, &sizes, hdr_size) == null) return error.InvalidHeader;",
+     "if (hdr_size < 8192 or hdr_size > max_size) return error.InvalidHeader;", ANY + ",corpus"),
+    ("header-offset", "a copy may claim to be somewhere else", "header.zig", "if (std.mem.readInt(u64, raw[256..264], .big) != offset) return error.InvalidHeader;", "", ANY + ",corpus"),
+    ("secondary-size", "the second copy's size need not match its place", "header.zig", "if (offset != (if (copy == .primary) 0 else hdr_size)) return error.InvalidHeader;", "", ANY + ",corpus"),
+    ("json-size", "json_size may contradict the header", "metadata.zig", 'if (try decimal(config, "json_size") != d.hdr_size - header.bin_size) return error.InvalidMetadata;', "", ANY),
+    ("keyslots-limit", "no ceiling on the key slot area", "metadata.zig", "d.keyslots_size > max_keyslots_area or ", "", ANY + ",corpus"),
+    ("keyslots-align", "the key slot area need not be whole blocks", "metadata.zig", " or d.keyslots_size % 4096 != 0", "", ANY + ",corpus"),
+    ("area-align", "a slot area may start inside a sector", "metadata.zig", "a.offset % 512 != 0 or ", "", ANY),
+    ("area-size-align", "a slot area may end inside a sector", "metadata.zig", " or a.size % 512 != 0", "", ANY),
+    ("segment-gap", "segment names may have gaps", "metadata.zig", "if (s.id >= all.len) return error.InvalidMetadata;", "", ANY + ",corpus"),
+    ("segment-backup", "backup segments may come first", "metadata.zig", "if (s.backup != (s.id >= regular)) return error.InvalidMetadata;", "", ANY + ",corpus"),
+    ("segment-digest", "a segment no digest covers is accepted", "metadata.zig", "if (owners == 0) return error.InvalidMetadata;", "std.mem.doNotOptimizeAway(owners);", ANY),
+    ("segment-overlap", "segments may overlap", "metadata.zig", "if (o.offset >= s.offset and o.offset < end) return error.InvalidMetadata;", "std.mem.doNotOptimizeAway(end);", ANY + ",corpus"),
+    ("segment-dynamic", "a segment without a size may be followed by another", "metadata.zig", "if (s.size == null and s.id != regular - 1) return error.InvalidMetadata;", "", ANY + ",corpus"),
+    ("segment-align", "data may start inside a sector", "metadata.zig", "if (s.offset % 512 != 0) return error.InvalidMetadata;", "", ANY),
+    ("segment-sectors", "a segment need not be whole crypt sectors", "metadata.zig", "if (s.size) |n| if (n % s.sector_size != 0) return error.InvalidMetadata;", "", ANY + ",corpus"),
+    ("dangling-reference", "references to absent slots are accepted", "metadata.zig", "or !target.contains(v.string)", "or (!target.contains(v.string) and v.string.len == 0)", ANY),
+    ("priority-range", "priority 3 reaches the enum", "metadata.zig", "if (p > 2) return error.InvalidMetadata;", "", ANY),
+    ("stripes", "a slot with another stripe count is tried as if it had 4000", "metadata.zig", "stripes != af.stripes or ", "stripes == 0 or ", ANY),
+    ("salt-size", "a short salt is used with whatever follows it", "metadata.zig", " or salt_len != salt_size", " or salt_len == 0", ANY),
+    ("data-digest", "any digest of the data will do, not the first", "metadata.zig",
+     "return g.keyslots >> id & 1 == 1;", "return g.keyslots >> id & 1 == 1 or (d.digestOfKeyslot(id) orelse return false).segments & 1 == 1;", ANY),
+    ("prefer-first", "preferred slots are tried last", "volume.zig", "[_]metadata.Priority{ .prefer, .normal }", "[_]metadata.Priority{ .normal, .prefer }", ANY),
+    ("passphrase-limit", "a passphrase of any length is hashed", "volume.zig", "if (passphrase.len > max_passphrase) return error.PassphraseTooLong;\n        if (only)", "if (only)", ANY),
+    ("unbound-explicit", "an unbound slot opens when named", "volume.zig", "if (!v.doc.isBound(id)) return error.UnboundKeyslot;", "", ANY),
+    ("reason", "a slot that could not be tried is reported as a wrong passphrase", "volume.zig", "if (err != error.WrongPassphrase) reason = err;", "std.mem.doNotOptimizeAway(&reason);", ANY),
+    ("add-requirements", "slots are added to a volume with unknown requirements", "volume.zig",
+     "if (v.doc.requirements.len != 0) return error.UnsupportedRequirements;\n        try options.check(passphrase);", "try options.check(passphrase);", ANY),
+    ("remove-requirements", "slots are removed from a volume with unknown requirements", "volume.zig",
+     "if (v.doc.requirements.len != 0) return error.UnsupportedRequirements;\n        const slot = v.doc", "const slot = v.doc", ANY),
+    ("repair-requirements", "a volume with unknown requirements is scrubbed", "volume.zig",
+     "if (v.doc.requirements.len != 0) return error.UnsupportedRequirements;\n        if (v.redundancy", "if (v.redundancy", ANY),
+    ("layout-requirements", "data of a volume with unknown requirements is decrypted", "volume.zig",
+     "if (v.doc.requirements.len != 0) return error.UnsupportedRequirements;\n        if (v.doc.segments.len != 1)", "if (v.doc.segments.len != 1)", ANY),
+    ("layout-segments", "the first of several segments is taken for the data", "volume.zig", "if (v.doc.segments.len != 1) return error.UnsupportedSegment;", "", ANY),
+    ("remove-no-wipe", "removing a slot only delists it", "volume.zig",
+     "        try v.checkCurrent();\n        try v.wipe(entropy, area.offset, area.size);\n        try v.commit(entropy, &next);",
+     "        try v.checkCurrent();\n        std.mem.doNotOptimizeAway(area);\n        try v.commit(entropy, &next);", ANY),
+    ("writable-first", "an update that cannot be written is found out after the first write", "volume.zig",
+     "try next.putKeyslot(id, digest, n);\n        try v.checkWritable(&next);", "try next.putKeyslot(id, digest, n);", ANY),
+    ("writable-first-remove", "a slot is wiped before finding out that the header cannot be written", "volume.zig",
+     "try next.removeKeyslot(id);\n        try v.checkWritable(&next);", "try next.removeKeyslot(id);", ANY),
+    ("half-updated", "a volume whose update failed half way goes on writing", "volume.zig", "if (other.binary.seqid > v.binary.seqid) return error.ConcurrentUpdate;", "", "crash"),
+    ("backup-damaged", "a damaged header is backed up", "volume.zig", "if (v.redundancy != .both) return error.HeaderDamaged;", "", ANY),
+    ("restore-size", "a header is restored to storage too small for it", "volume.zig",
+     "if (try storage.size() < @max(end, source.doc.segments.items[0].offset)) return error.EndOfStorage;", "", ANY),
+    ("weak-random", "a random source that repeats itself makes a key", "volume.zig",
+     "if (secret.eqlConstantTime(key.bytes[0 .. key.len / 2], key.bytes[key.len / 2 .. key.len])) return error.EntropyUnavailable;", "", ANY),
+    ("same-salts", "both header copies get one salt", "volume.zig", "binary.salt = salts[@backingInt(copy)];", "binary.salt = salts[0];", ANY),
+    ("uuid-version", "the UUID is not marked version 4", "volume.zig", "b[6] = b[6] & 0x0f | 0x40;", "", ANY),
+    ("detached", "a detached header is not recognised", "volume.zig", "if (!s.backup and s.offset == 0) return true;", "std.mem.doNotOptimizeAway(s);", ANY),
+    ("find-area", "a new slot may land on the next one", "metadata.zig", "if (at < end and k.area.offset < at + size) {", "if (at < end and k.area.offset <= at) {", ANY),
+    ("allocator-wipes", "freed key material is not wiped", "secret.zig", "std.crypto.secureZero(u8, memory);", "", "root"),
+    ("cipher-wiped", "the key schedule stays in memory", "sector.zig", "c.cipher.wipe();", "", ANY),
+    ("xts-unit", "a data unit over 2^20 blocks is accepted", "xts.zig", " or src.len > max_unit", "", "rules"),
+    ("iv-wrap", "sector numbers stop instead of wrapping at 2^64", "xts.zig", "n +%= sector_size / 512;", "n +|= sector_size / 512;", "rules"),
 ]
 
 
 def run(zig, work, corpus, m):
+    """The first suite that notices decides."""
+    for suite in m[5].split(","):
+        r = run_suite(zig, work, corpus, m[:5] + (suite,))
+        if r[1] != "survived":
+            return r[0], r[1], f"{suite}: {r[2]}" if "," in m[5] else r[2]
+    return r
+
+
+def run_suite(zig, work, corpus, m):
     name, what, file, find, replace, suite = m
     root = os.path.join(work, name)
     shutil.copytree(os.path.join(HERE, "src"), os.path.join(root, "src"), dirs_exist_ok=True)
@@ -146,14 +224,17 @@ def run(zig, work, corpus, m):
     if text.count(find) != 1:
         return name, "invalid", f"snippet occurs {text.count(find)} times"
     open(path, "w", encoding="utf-8").write(text.replace(find, replace))
-    entry = "corpus.zig" if suite == "corpus" else f"{suite}_test.zig"
+    entry = {"corpus": "corpus.zig", "root": "root.zig"}.get(suite, f"{suite}_test.zig")
     base = [zig, "build-exe" if suite == "corpus" else "test", "--dep", "zig_luks", f"-Mroot=src/{entry}",
             "-Mzig_luks=src/root.zig", "--cache-dir", "cache"]
     if suite == "corpus":
         if not corpus:
             return name, "invalid", "needs --corpus"
         base += ["--name", "check"]
-    p = subprocess.run(base, cwd=root, capture_output=True, text=True, errors="replace", timeout=900)
+    try:
+        p = subprocess.run(base, cwd=root, capture_output=True, text=True, errors="replace", timeout=300)
+    except subprocess.TimeoutExpired:
+        return name, "red", "a test never finishes"
     out = p.stdout + p.stderr
     if suite == "corpus" and p.returncode == 0:
         p = subprocess.run([os.path.join(root, "check"), os.path.join(corpus, "images"), os.path.join(corpus, "expect.txt")],

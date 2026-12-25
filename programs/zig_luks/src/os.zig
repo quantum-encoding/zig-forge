@@ -113,6 +113,10 @@ pub const SecretPages = struct {
         return .{ .memory = memory, .locked = locked };
     }
 
+    pub fn warn(s: *const SecretPages) void {
+        if (!s.locked) std.debug.print("zluks: warning: cannot lock memory; keys may reach swap\n", .{});
+    }
+
     pub fn deinit(s: *SecretPages) void {
         std.crypto.secureZero(u8, s.memory);
         if (s.locked) std.process.unlockMemory(s.memory) catch {};

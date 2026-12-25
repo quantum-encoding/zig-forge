@@ -24,7 +24,8 @@ const usage =
     \\  --slot N              use only this key slot, or put the new key there
     \\  --header FILE         the header is detached, in FILE; IMAGE holds only data
     \\  --force               format over existing content; remove the last slot; restore a header
-    \\                        that cannot be compared with the present one
+    \\                        that cannot be compared with the present one; repair an image that
+    \\                        starts with something other than a LUKS2 header
     \\ new key slots:
     \\  --pbkdf argon2id|argon2i|pbkdf2   (argon2id)
     \\  --memory KIB (1048576)  --time N (4)  --threads N (4)  --iterations N (pbkdf2: 1000000)
@@ -101,6 +102,7 @@ pub fn main(init: std.process.Init) u8 {
             error.HeaderDamaged => "one header copy is damaged or stale; run repair first",
             error.BackupMismatch => "the backup belongs to another volume or layout",
             error.NothingToCompare => "the image has no readable header to compare with; --force restores anyway",
+            error.ForeignContent => "the image starts with something other than a LUKS2 header; repair --force overwrites it",
             error.StorageTooSmall => "the image is too small for the header and one sector of data",
             else => @errorName(err),
         };
@@ -173,6 +175,7 @@ const App = struct {
             const stat = try file.stat(a.io);
             const limit: usize = if (stat.kind == .file and stat.size <= luks.volume.max_passphrase) @intCast(stat.size) else max_stdin_key;
             pages.* = try .init(limit + 1);
+            pages.*.?.warn();
             const buf = pages.*.?.memory[0 .. limit + 1];
             var n: usize = 0;
             while (n < buf.len) {
@@ -187,6 +190,7 @@ const App = struct {
             return buf[0..n];
         }
         pages.* = try .init(1024);
+        pages.*.?.warn();
         const first = try os.prompt(a.io, text, pages.*.?.memory[0..512]);
         if (confirm) {
             const again = try os.prompt(a.io, "Again: ", pages.*.?.memory[512..1024]);
@@ -230,7 +234,7 @@ fn run(init: std.process.Init, args: []const [:0]const u8) !u8 {
     var entropy: os.SystemEntropy = .{ .io = io };
     var secrets: Secrets = .{ .key = try .init(@sizeOf(luks.SecretKey)) };
     defer secrets.deinit();
-    if (!secrets.key.locked) std.debug.print("zluks: warning: cannot lock memory; keys may reach swap\n", .{});
+    secrets.key.warn();
     const key: *luks.SecretKey = @ptrCast(secrets.key.memory.ptr);
     key.* = .{};
     var app: App = .{
@@ -262,6 +266,10 @@ fn run(init: std.process.Init, args: []const [:0]const u8) !u8 {
     defer v.deinit();
     if (v.redundancy != .both and command != .repair)
         std.debug.print("zluks: warning: the {s} header copy is damaged or stale; run repair\n", .{if (v.redundancy == .primary_only) "secondary" else "primary"});
+
+    // Every change to key slots rewrites both header copies, so it repairs as well.
+    if (modifies and command != .write and !(command == .repair and o.force) and v.redundancy == .secondary_only)
+        try refuseForeign(header_file.storage());
 
     switch (command) {
         .format, .restore => unreachable, // handled above
@@ -305,8 +313,14 @@ fn run(init: std.process.Init, args: []const [:0]const u8) !u8 {
             var lower: luks.StorageDevice = .{ .storage = if (data_file) |*f| f.storage() else header_file.storage() };
             var chunk: os.SecretPages = try .init(2 * chunk_size);
             defer chunk.deinit();
+            chunk.warn();
             const device = try lower.device(512);
-            var crypt: luks.CryptDevice = try .init(device, try v.layout(), key.slice(), chunk.memory[0..chunk_size]);
+            // The key schedule in it is as good as the key.
+            var crypt_pages: os.SecretPages = try .init(@sizeOf(luks.CryptDevice));
+            defer crypt_pages.deinit();
+            crypt_pages.warn();
+            const crypt: *luks.CryptDevice = @ptrCast(crypt_pages.memory.ptr);
+            crypt.* = try .init(device, try v.layout(), key.slice(), chunk.memory[0..chunk_size]);
             defer crypt.deinit();
             const buf = chunk.memory[chunk_size..][0..chunk_size];
             if (command == .read) try readData(&app, crypt.device(), buf) else try writeData(&app, crypt.device(), buf);
@@ -351,7 +365,7 @@ fn format(a: *App, image: []const u8) !u8 {
     const passphrase = try a.newPassphrase();
     var file: os.FileStorage = if (o.size) |n| try .create(a.io, path, n) else try .open(a.io, path, .write);
     defer file.close();
-    if (o.size == null and !o.force and !try isBlank(file.storage(), options.data_offset))
+    if (o.size == null and !o.force and !try isBlank(file.storage(), options))
         return fail("{s} is not empty; --force destroys what it holds", .{path});
     var v = try luks.format(a.ctx, file.storage(), a.entropy, passphrase, options);
     defer v.deinit();
@@ -359,9 +373,21 @@ fn format(a: *App, image: []const u8) !u8 {
     return 0;
 }
 
+/// The primary copy is unusable. A damaged LUKS2 header or zeros may be written over; anything
+/// else may be a filesystem made on top of an old volume whose second copy is still there.
+fn refuseForeign(s: luks.Storage) !void {
+    var first: [luks.header.bin_size]u8 = undefined;
+    try s.read(0, &first);
+    if (std.mem.startsWith(u8, &first, "LUKS\xba\xbe\x00\x02") or std.mem.allEqual(u8, &first, 0)) return;
+    return error.ForeignContent;
+}
+
 /// Whether the part a format overwrites, and the first MiB of data after it, is all zeros.
-fn isBlank(s: luks.Storage, data_offset: u64) !bool {
-    const end = @min(try s.size(), data_offset + (17 << 20));
+fn isBlank(s: luks.Storage, o: luks.FormatOptions) !bool {
+    // Out of range sizes saturate here and are refused by `format`.
+    const header_end = 2 *| o.metadata_size +| (o.keyslots_size orelse 16 << 20);
+    const written = if (o.data_offset == 0) header_end else o.data_offset;
+    const end = @min(try s.size(), written +| (1 << 20));
     var buf: [64 * 1024]u8 = undefined;
     var at: u64 = 0;
     while (at < end) {

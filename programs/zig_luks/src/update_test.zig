@@ -304,3 +304,45 @@ test "repair rewrites the damaged copy and scrubs what no slot refers to" {
         try expectOpens(memory.storage(), support.passphrase, 0);
     }
 }
+
+test "a header that cannot be written again is refused before anything is touched" {
+    const image = try support.unpack(support.fixture_pbkdf2);
+    defer gpa.free(image);
+    for ([_]usize{ 0, 0x4000 }) |at| std.mem.writeInt(u64, image[at + 16 ..][0..8], std.math.maxInt(u64), .big);
+    support.fixChecksums(image, 0x4000);
+    var memory: luks.MemoryStorage = .{ .bytes = image };
+    var rng: support.TestEntropy = .init(10);
+    var key: luks.SecretKey = .{};
+    defer key.wipe();
+    var v = try openFixture(&memory, &key);
+    defer v.deinit();
+    const before = try gpa.dupe(u8, image);
+    defer gpa.free(before);
+    try testing.expectError(error.MetadataTooLarge, v.addKey(rng.entropy(), &key, "x", null, cheap));
+    try testing.expectEqualSlices(u8, before, image);
+    try testing.expectError(error.MetadataTooLarge, v.changeKey(rng.entropy(), support.passphrase, null, "x", cheap));
+    try testing.expectError(error.MetadataTooLarge, v.removeKey(rng.entropy(), 0, .{ .allow_last = true }));
+    try testing.expectEqualSlices(u8, before, image);
+}
+
+test "metadata with no room for another slot is refused before anything is written" {
+    const image = try support.unpack(support.fixture_pbkdf2);
+    defer gpa.free(image);
+    const old = support.jsonOf(image);
+    const filler = try gpa.alloc(u8, 0x3000 - old.len - 100);
+    defer gpa.free(filler);
+    @memset(filler, 'f');
+    const json = try std.mem.concat(gpa, u8, &.{ old[0 .. old.len - 1], ",\"filler\":\"", filler, "\"}" });
+    defer gpa.free(json);
+    support.setJson(image, json);
+    var memory: luks.MemoryStorage = .{ .bytes = image };
+    var rng: support.TestEntropy = .init(11);
+    var key: luks.SecretKey = .{};
+    defer key.wipe();
+    var v = try openFixture(&memory, &key);
+    defer v.deinit();
+    const before = try gpa.dupe(u8, image);
+    defer gpa.free(before);
+    try testing.expectError(error.MetadataTooLarge, v.addKey(rng.entropy(), &key, "x", null, cheap));
+    try testing.expectEqualSlices(u8, before, image);
+}

@@ -12,7 +12,6 @@ const af = @import("af.zig");
 const xts = @import("xts.zig");
 
 pub const max_keyslots = 32;
-pub const max_tokens = 32;
 pub const max_segments = 32;
 pub const max_digests = 32;
 pub const max_keyslots_area = 128 * 1024 * 1024;
@@ -59,8 +58,7 @@ pub const Digest = struct {
     pub const Check = struct {
         hash: Hash,
         iterations: u32,
-        salt: [64]u8,
-        salt_len: u8,
+        salt: [salt_size]u8,
         digest: [64]u8,
         digest_len: u8,
     };
@@ -153,10 +151,17 @@ pub const Document = struct {
         return null;
     }
 
-    /// Whether slot `id` holds the key of the data, which a digest says by naming a segment.
+    /// The digest of the key that segment 0, the data, is encrypted with. When several digests
+    /// name the segment the first in the file counts, as in cryptsetup.
+    pub fn dataDigest(d: *const Document) ?*const Digest {
+        for (d.digests.items[0..d.digests.len]) |*g| if (g.segments & 1 == 1) return g;
+        return null;
+    }
+
+    /// Whether slot `id` holds the key of the data.
     pub fn isBound(d: *const Document, id: u5) bool {
-        const g = d.digestOfKeyslot(id) orelse return false;
-        return g.segments != 0;
+        const g = d.dataDigest() orelse return false;
+        return g.keyslots >> id & 1 == 1;
     }
 
     /// Write the JSON text, NUL-padded, into a whole JSON area.
@@ -347,7 +352,7 @@ pub const Document = struct {
 
         for (keyslots.keys(), keyslots.values()) |key, v| try d.keyslots.add(try parseKeyslot(try index(key), try asObject(v)));
 
-        if (tokens.count() > max_tokens) return error.InvalidMetadata;
+        // `index` leaves no more than 32 names.
         for (tokens.keys(), tokens.values()) |key, v| {
             _ = try index(key);
             const t = try asObject(v);
@@ -401,7 +406,6 @@ pub const Document = struct {
 
     fn validateSegments(d: *const Document) Error!void {
         const all = d.segments.slice();
-        if (all.len == 0) return error.InvalidMetadata;
         // Keys run 0..n-1 with every backup segment after every regular one.
         var regular: usize = 0;
         for (all) |s| {
@@ -485,9 +489,10 @@ fn asArray(v: Value) error{InvalidMetadata}![]const Value {
 fn object(o: std.json.ObjectMap, name: []const u8) error{InvalidMetadata}!std.json.ObjectMap {
     return asObject(o.get(name) orelse return error.InvalidMetadata);
 }
+/// No field of LUKS2 may be an empty string.
 fn string(o: std.json.ObjectMap, name: []const u8) error{InvalidMetadata}![]const u8 {
     const v = o.get(name) orelse return error.InvalidMetadata;
-    return if (v == .string) v.string else error.InvalidMetadata;
+    return if (v == .string and v.string.len != 0) v.string else error.InvalidMetadata;
 }
 fn digits(comptime T: type, s: []const u8) error{InvalidMetadata}!T {
     // parseInt alone would take "+1" and "1_0".
@@ -595,7 +600,9 @@ fn parseDigest(id: u5, o: std.json.ObjectMap, keyslots: std.json.ObjectMap, segm
     const hash = Hash.parse(try string(o, "hash"));
     var c: Digest.Check = undefined;
     c.iterations = try integer(o, "iterations");
-    c.salt_len = try decodeBase64(try string(o, "salt"), &c.salt);
+    var salt: [64]u8 = undefined;
+    if (try decodeBase64(try string(o, "salt"), &salt) != salt_size) return error.InvalidMetadata;
+    c.salt = salt[0..salt_size].*;
     c.digest_len = try decodeBase64(try string(o, "digest"), &c.digest);
     c.hash = hash orelse return g;
     // A short digest would accept wrong keys. 20 bytes is what a converted LUKS1 header has.
@@ -623,7 +630,6 @@ fn parseSegment(id: u5, o: std.json.ObjectMap) error{InvalidMetadata}!Segment {
     if (std.mem.eql(u8, s.type, "crypt")) {
         s.iv_tweak = try decimal(o, "iv_tweak");
         s.encryption = try string(o, "encryption");
-        if (s.encryption.len == 0) return error.InvalidMetadata;
         s.sector_size = try integer(o, "sector_size");
         if (s.sector_size == 0 or s.sector_size % 512 != 0) return error.InvalidMetadata;
         if (s.size) |n| if (n % s.sector_size != 0) return error.InvalidMetadata;

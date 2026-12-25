@@ -81,7 +81,7 @@ const Oracle = struct {
         h.update(passphrase);
         h.update(&how.salt); // random per slot, so it stands for the whole description
         h.update(@tagName(how.kdf));
-        h.update(digest.salt[0..digest.salt_len]);
+        h.update(&digest.salt);
         h.update(digest.digest[0..digest.digest_len]);
         h.update(image[@intCast(slot.area.offset)..][0..@intCast(slot.area.size)]);
         var state: [32]u8 = undefined;
@@ -220,4 +220,25 @@ test "power cut while removing a key" {
 test "power cut while repairing either copy" {
     try cutEverywhere(.repair, 0);
     try cutEverywhere(.repair, 0x4000);
+}
+
+test "after a failed update the same volume refuses to write until it is opened again" {
+    // Secondary damaged, so it is written first; then the disk fails before the primary.
+    const image = try start(0x4000);
+    defer gpa.free(image);
+    var disk: RecordingDisk = .{ .image = try gpa.dupe(u8, image) };
+    defer disk.deinit();
+    var rng: support.TestEntropy = .init(22);
+    var v = try luks.Volume.open(context, disk.storage());
+    defer v.deinit();
+    var key: luks.SecretKey = .{};
+    defer key.wipe();
+    _ = try v.unlock("other", null, &key);
+    disk.steps_left = 4; // key material, sync, secondary, sync
+    try testing.expectError(error.InputOutput, v.addKey(rng.entropy(), &key, "new", null, support.cheap));
+    disk.steps_left = std.math.maxInt(usize);
+    try testing.expectError(error.ConcurrentUpdate, v.addKey(rng.entropy(), &key, "newer", null, support.cheap));
+    var again = try luks.Volume.open(context, disk.storage());
+    defer again.deinit();
+    try testing.expectEqual(@as(u5, 2), try again.unlock("new", null, &key));
 }

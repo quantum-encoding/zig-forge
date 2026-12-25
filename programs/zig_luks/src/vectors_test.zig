@@ -154,3 +154,31 @@ test "KDF costs over the limits are refused before any work" {
     a.memory_kib = 31;
     try testing.expectError(error.InvalidKdfParameters, check(.{ .argon2 = a }, .{}));
 }
+
+test "KDF: more lanes than Argon2 defines is an error even when the caller's limits allow it" {
+    const max = std.math.maxInt(u32);
+    const limits: luks.kdf.Limits = .{ .argon2_memory_kib = max, .argon2_lanes = max, .argon2_work_kib = std.math.maxInt(u64) };
+    const a: luks.Kdf = .{ .argon2 = .{ .time = 1, .memory_kib = 1 << 27, .lanes = 1 << 24 } };
+    try testing.expectError(error.InvalidKdfParameters, luks.kdf.check(a, limits));
+}
+
+test "PBKDF2: passwords longer than a hash block, against OpenSSL" {
+    // hashlib.pbkdf2_hmac(name, b"k" * n, b"0123456789abcdef" * 2, iterations, 32), OpenSSL 3.0.
+    // The first takes minutes when every iteration hashes the whole password again.
+    const cases = .{
+        .{ luks.Hash.sha256, 65536, 20000, "093dcfcebaede0e62969782ef1c5bc3044373304092cafe76ce7f436937e57a2" },
+        .{ luks.Hash.sha512, 129, 2000, "de220853d2603c2afd62e888a7d84a392fc63a2602f1c31ebef2de96aa89f00e" },
+        .{ luks.Hash.@"sha3-256", 137, 1000, "e56a06c3c322d86591bb8f6febd7aabc5256ddc6a6225396a88fc10ab113ec54" },
+        .{ luks.Hash.@"blake2b-512", 200, 1000, "4a3297f15fc024709f4dabb5e24454f2af02fbfc7e2b9e5a7eb6dd082f7a9876" },
+    };
+    inline for (cases) |c| {
+        const password = try gpa.alloc(u8, c[1]);
+        defer gpa.free(password);
+        @memset(password, 'k');
+        var want: [32]u8 = undefined;
+        _ = try unhex(&want, c[3]);
+        var got: [32]u8 = undefined;
+        try derive(.{ .pbkdf2 = .{ .hash = c[0], .iterations = c[2] } }, password, "0123456789abcdef0123456789abcdef", &got);
+        try testing.expectEqualSlices(u8, &want, &got);
+    }
+}

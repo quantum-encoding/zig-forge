@@ -166,3 +166,26 @@ test "running out of memory anywhere is an error, not a leak or a crash" {
         }
     }.run, .{image});
 }
+
+test "a slot of a second digest for the same data is not taken for the volume key" {
+    const image = try support.unpack(support.fixture_pbkdf2);
+    defer gpa.free(image);
+    // Two digests name segment 0. As in cryptsetup the first one says which key the data has;
+    // the slot belongs to the second.
+    const old = support.jsonOf(image);
+    const start = std.mem.indexOf(u8, old, "\"digests\":{\"0\":").? + "\"digests\":{\"0\":".len;
+    const end = std.mem.indexOfScalarPos(u8, old, start, '}').? + 1;
+    const digest = old[start..end];
+    const no_slots = try std.mem.replaceOwned(u8, gpa, digest, "\"keyslots\":[\"0\"]", "\"keyslots\":[]");
+    defer gpa.free(no_slots);
+    const json = try std.mem.concat(gpa, u8, &.{ old[0..start], no_slots, ",\"1\":", digest, old[end..] });
+    defer gpa.free(json);
+    support.setJson(image, json);
+    var memory: luks.MemoryStorage = .{ .bytes = image };
+    var v = try luks.Volume.open(context(), memory.storage());
+    defer v.deinit();
+    var key: luks.SecretKey = .{};
+    defer key.wipe();
+    try testing.expectError(error.WrongPassphrase, v.unlock(support.passphrase, null, &key));
+    try testing.expectError(error.UnboundKeyslot, v.unlock(support.passphrase, 0, &key));
+}

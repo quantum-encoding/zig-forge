@@ -46,7 +46,8 @@ pub fn check(kdf: Kdf, limits: Limits) error{ KdfLimitExceeded, InvalidKdfParame
             if (a.time == 0 or a.lanes == 0) return error.InvalidKdfParameters;
             if (a.lanes > limits.argon2_lanes or a.memory_kib > limits.argon2_memory_kib) return error.KdfLimitExceeded;
             if (@as(u64, a.time) * a.memory_kib > limits.argon2_work_kib) return error.KdfLimitExceeded;
-            if (a.memory_kib / 8 < a.lanes) return error.InvalidKdfParameters;
+            // RFC 9106 allows 2^24 - 1 lanes, each of at least 8 blocks.
+            if (a.lanes > std.math.maxInt(u24) or a.memory_kib / 8 < a.lanes) return error.InvalidKdfParameters;
         },
     }
 }
@@ -66,8 +67,19 @@ pub fn derive(
     try check(kdf, limits);
     switch (kdf) {
         .pbkdf2 => |p| switch (p.hash) {
-            inline else => |t| std.crypto.pwhash.pbkdf2(out, password, salt, p.iterations, std.crypto.auth.hmac.Hmac(Hash.Type(t))) catch
-                return error.InvalidKdfParameters,
+            inline else => |t| {
+                const H = Hash.Type(t);
+                // HMAC replaces a key longer than a block by its hash. std does so again in every
+                // iteration, which a key file of megabytes turns into hours.
+                var short: [H.digest_length]u8 = undefined;
+                defer std.crypto.secureZero(u8, &short);
+                const key = if (password.len > H.block_length) blk: {
+                    H.hash(password, &short, .{});
+                    break :blk @as([]const u8, &short);
+                } else password;
+                std.crypto.pwhash.pbkdf2(out, key, salt, p.iterations, std.crypto.auth.hmac.Hmac(H)) catch
+                    return error.InvalidKdfParameters;
+            },
         },
         .argon2 => |a| {
             var wiping: secret.WipingAllocator = .{ .child = gpa };

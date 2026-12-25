@@ -231,7 +231,7 @@ pub const Volume = struct {
         var computed: [64]u8 = @splat(0);
         defer std.crypto.secureZero(u8, &computed);
         const out = computed[0..check.digest_len];
-        try kdf.derive(v.ctx.gpa, v.ctx.io, .{ .pbkdf2 = .{ .hash = check.hash, .iterations = check.iterations } }, v.ctx.limits, key.slice(), check.salt[0..check.salt_len], out);
+        try kdf.derive(v.ctx.gpa, v.ctx.io, .{ .pbkdf2 = .{ .hash = check.hash, .iterations = check.iterations } }, v.ctx.limits, key.slice(), &check.salt, out);
         return secret.eqlConstantTime(out, check.digest[0..check.digest_len]);
     }
 
@@ -246,12 +246,12 @@ pub const Volume = struct {
     pub fn addKey(v: *Volume, entropy: Entropy, key: *const SecretKey, passphrase: []const u8, id: ?u5, options: SlotOptions) UpdateError!u5 {
         if (v.doc.requirements.len != 0) return error.UnsupportedRequirements;
         try options.check(passphrase);
-        const digest = for (v.doc.digests.slice()) |g| {
-            if (g.check) |c| if (g.segments != 0 and try v.matches(&c, key)) break g.id;
-        } else return error.WrongVolumeKey;
+        const digest = v.doc.dataDigest() orelse return error.WrongVolumeKey;
+        const check = digest.check orelse return error.UnsupportedKeyslot;
+        if (!try v.matches(&check, key)) return error.WrongVolumeKey;
         const slot = id orelse try v.doc.freeKeyslotId();
         if (v.doc.keyslot(slot) != null) return error.KeyslotInUse;
-        try v.writeSlot(entropy, slot, digest, key, passphrase, options);
+        try v.writeSlot(entropy, slot, digest.id, key, passphrase, options);
         return slot;
     }
 
@@ -284,6 +284,7 @@ pub const Volume = struct {
         var next = try v.doc.clone(v.ctx.gpa);
         errdefer next.deinit();
         try next.removeKeyslot(id);
+        try v.checkWritable(&next);
         try v.checkCurrent();
         try v.wipe(entropy, area.offset, area.size);
         try v.commit(entropy, &next);
@@ -341,6 +342,7 @@ pub const Volume = struct {
         var next = try v.doc.clone(v.ctx.gpa);
         errdefer next.deinit();
         try next.putKeyslot(id, digest, n);
+        try v.checkWritable(&next);
         try v.checkCurrent();
 
         var derived: SecretKey = .{ .len = max_area_key };
@@ -355,9 +357,18 @@ pub const Volume = struct {
         try v.commit(entropy, &next);
     }
 
-    /// The copy this volume was read from must still be there with the same sequence number.
+    /// Whether `next` can be written at all, asked before anything on the storage changes.
+    fn checkWritable(v: *const Volume, next: *const metadata.Document) error{ OutOfMemory, MetadataTooLarge }!void {
+        const area = try v.ctx.gpa.alloc(u8, @intCast(next.hdr_size - header.bin_size));
+        defer v.ctx.gpa.free(area);
+        try next.render(area);
+        _ = try nextSeqid(v.binary.seqid);
+    }
+
+    /// The copy this volume was read from must still be there with the same sequence number, and
+    /// the other must not hold a newer header, which an update that failed half way leaves.
     /// This narrows, not closes, the window for two writers; the caller holds a lock for that.
-    fn checkCurrent(v: *const Volume) (Storage.Error || error{ConcurrentUpdate})!void {
+    fn checkCurrent(v: *const Volume) (Storage.Error || error{ ConcurrentUpdate, OutOfMemory })!void {
         const copy: header.Copy = if (v.redundancy == .secondary_only) .secondary else .primary;
         const offset = if (copy == .primary) 0 else v.binary.hdr_size;
         var raw: [header.bin_size]u8 = undefined;
@@ -365,6 +376,12 @@ pub const Volume = struct {
         const now = header.Binary.parse(&raw, copy, offset) catch return error.ConcurrentUpdate;
         if (now.seqid != v.binary.seqid or !std.mem.eql(u8, &now.uuid, &v.binary.uuid) or !std.mem.eql(u8, &now.salt, &v.binary.salt))
             return error.ConcurrentUpdate;
+        var other = load(v.ctx.gpa, v.storage, copy.other(), if (copy == .primary) v.binary.hdr_size else 0) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return, // damaged, which `redundancy` already says
+        };
+        defer other.doc.deinit();
+        if (other.binary.seqid > v.binary.seqid) return error.ConcurrentUpdate;
     }
 
     /// Write `next` as the volume's metadata and take it over. On error `next` stays the caller's.
@@ -464,8 +481,7 @@ fn writeCopies(
     const json_area = copy_bytes[header.bin_size..];
     try doc.render(json_area);
     var binary = old;
-    // 2^64 updates cannot happen; a hostile header can still claim they did.
-    binary.seqid = std.math.add(u64, old.seqid, 1) catch return error.MetadataTooLarge;
+    binary.seqid = try nextSeqid(old.seqid);
     binary.hdr_size = doc.hdr_size;
     var salts: [2][64]u8 = undefined;
     try entropy.fill(std.mem.asBytes(&salts));
@@ -477,6 +493,11 @@ fn writeCopies(
     }
     binary.salt = salts[@backingInt(header.Copy.primary)];
     return binary;
+}
+
+/// 2^64 updates cannot happen; a hostile header can still claim they did.
+fn nextSeqid(seqid: u64) error{MetadataTooLarge}!u64 {
+    return std.math.add(u64, seqid, 1) catch error.MetadataTooLarge;
 }
 
 fn copyRange(gpa: Allocator, from: Storage, to: Storage, start: u64, end: u64) (Storage.Error || error{OutOfMemory})!void {

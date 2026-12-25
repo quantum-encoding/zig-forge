@@ -57,6 +57,9 @@ test "metadata that contradicts itself is refused" {
         .{ "\"tokens\":{}", "\"tokens\":{\"0\":{\"type\":\"x\",\"keyslots\":[\"7\"]}}" },
         .{ "\"json_size\":\"12288\"", "\"json_size\":\"12289\"" },
         .{ "\"tokens\":{}", "\"tokens\":[]" },
+        // Empty strings where a name belongs; cryptsetup refuses them as well.
+        .{ "\"stripes\":4000,\"hash\":\"sha512\"", "\"stripes\":4000,\"hash\":\"\"" },
+        .{ "\"encryption\":\"aes-xts-plain64\"", "\"encryption\":\"\"" },
     };
     for (cases) |c| {
         testing.expectError(error.InvalidMetadata, openEdited(support.fixture_pbkdf2, c[0], c[1])) catch |err| {
@@ -302,4 +305,22 @@ test "fuzz: metadata" {
     const image = try support.unpack(support.fixture_pbkdf2);
     defer gpa.free(image);
     try testing.fuzz(support.jsonOf(image), fuzzMetadata, .{});
+}
+
+test "a digest salt of any size but 32 bytes is refused" {
+    const image = try support.unpack(support.fixture_pbkdf2);
+    defer gpa.free(image);
+    const old = support.jsonOf(image);
+    const digests = std.mem.indexOf(u8, old, "\"digests\":").?;
+    const start = std.mem.indexOfPos(u8, old, digests, "\"salt\":\"").? + 8;
+    const end = std.mem.indexOfScalarPos(u8, old, start, '"').?;
+    for ([_][]const u8{ "", "AAAA", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }) |salt| {
+        const json = try std.mem.concat(gpa, u8, &.{ old[0..start], salt, old[end..] });
+        defer gpa.free(json);
+        const copy = try gpa.dupe(u8, image);
+        defer gpa.free(copy);
+        support.setJson(copy, json);
+        var memory: luks.MemoryStorage = .{ .bytes = copy };
+        try testing.expectError(error.InvalidMetadata, luks.Volume.open(context, memory.storage()));
+    }
 }
