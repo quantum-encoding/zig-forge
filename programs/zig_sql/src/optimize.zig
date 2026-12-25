@@ -67,6 +67,8 @@ const Planner = struct {
     sizes: []f64,
     /// Constraints per table.
     cons: [][]Constraint,
+    /// Passes over the table being chosen for: rows of the loops around it.
+    outer: f64 = 1,
 
     fn bit(i: usize) u64 {
         return @as(u64, 1) << @intCast(i);
@@ -159,32 +161,31 @@ const Planner = struct {
 
         // Conditions the access did not count still thin the rows out.
         var thin: f64 = 1;
-        for (p.terms, 0..) |t, i| {
+        for (p.terms) |t| {
             if (t.x.refs & bit(s) == 0 or t.x.refs & ~(bound | bit(s)) != 0) continue;
             if (t.left != null and t.left != @as(u16, @intCast(s))) continue;
             thin *= if (t.x.op == .cmp and t.x.op.cmp.op == .eq) 0.1 else 0.4;
-            _ = i;
         }
         best.rows = @min(best.rows, @max(n * thin, 0.01));
         if (p.kinds[s] == .left) best.rows = @max(best.rows, 1);
         return best;
     }
 
-    fn offer(best: *Choice, c: Choice) void {
-        if (c.cost + c.setup < best.cost + best.setup) best.* = c;
+    /// Take `c` if it is less work over all passes; setting up is paid once.
+    fn offer(p: *const Planner, best: *Choice, c: Choice) void {
+        if (c.setup + p.outer * c.cost < best.setup + p.outer * best.cost) best.* = c;
     }
 
     fn tryRowid(p: *Planner, best: *Choice, cons: []const Constraint, rowid: u16, n: f64, bound: u64) Error!void {
-        _ = p;
         var lo: ?plan.Bound = null;
         var hi: ?plan.Bound = null;
         for (cons) |*c| {
             if (c.col != rowid or !rhsReady(c, bound)) continue;
             switch (c.op) {
-                .eq, .is => offer(best, .{ .access = .{ .rowid_eq = c.rhs }, .setup = 0, .cost = 1.1, .rows = 1 }),
+                .eq, .is => p.offer(best, .{ .access = .{ .rowid_eq = c.rhs }, .setup = 0, .cost = 1.1, .rows = 1 }),
                 .in => {
                     const k: f64 = @floatFromInt(c.list.len);
-                    offer(best, .{ .access = .{ .rowid_in = c.list }, .setup = 0, .cost = 1.1 * k, .rows = @min(k, n) });
+                    p.offer(best, .{ .access = .{ .rowid_in = c.list }, .setup = 0, .cost = 1.1 * k, .rows = @min(k, n) });
                 },
                 .gt, .ge => if (lo == null) {
                     lo = .{ .x = c.rhs, .inclusive = c.op == .ge };
@@ -196,7 +197,7 @@ const Planner = struct {
         }
         if (lo == null and hi == null) return;
         const part: f64 = if (lo != null and hi != null) 0.1 else 0.35;
-        offer(best, .{ .access = .{ .rowid_range = .{ .lo = lo, .hi = hi } }, .setup = 0, .cost = n * part + 1, .rows = n * part });
+        p.offer(best, .{ .access = .{ .rowid_range = .{ .lo = lo, .hi = hi } }, .setup = 0, .cost = n * part + 1, .rows = n * part });
     }
 
     fn fits(ix: *const schema.Index, at: usize, c: *const Constraint, bound: u64) bool {
@@ -244,7 +245,7 @@ const Planner = struct {
         access.eq = eq.items;
         if (one_row) rows = 1;
         // Every entry found costs a second lookup, for its row.
-        offer(best, .{ .access = .{ .index = access }, .setup = 0, .cost = 1.2 * times + rows * 2, .rows = rows });
+        p.offer(best, .{ .access = .{ .index = access }, .setup = 0, .cost = 1.2 * times + rows * 2, .rows = rows });
     }
 
     fn tryHash(p: *Planner, best: *Choice, cons: []const Constraint, n: f64, bound: u64) Error!void {
@@ -265,9 +266,9 @@ const Planner = struct {
             rows *= 0.1;
         }
         if (own.items.len == 0) return;
-        offer(best, .{
+        p.offer(best, .{
             .access = .{ .hash = .{ .own = own.items, .probe = probe.items, .affs = affs.items, .colls = colls.items } },
-            // Building pays off only over many passes; the caller weighs it against them.
+            // Building pays off only over several passes.
             .setup = 1.5 * n,
             .cost = 1 + rows,
             .rows = rows,
@@ -294,6 +295,7 @@ const Planner = struct {
                 if (step == 0) if (first) |f| if (f != s) continue;
                 // A LEFT JOIN comes after everything written before it.
                 if (p.kinds[s] == .left and bound & (bit(s) - 1) != bit(s) - 1) continue;
+                p.outer = outer;
                 const c = try p.choose(s, bound);
                 const score = c.setup + outer * c.cost + outer * c.rows;
                 if (score < best_score) {

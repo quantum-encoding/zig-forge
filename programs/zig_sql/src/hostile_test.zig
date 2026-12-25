@@ -6,6 +6,7 @@ const sql = @import("root.zig");
 const zdb = @import("zig_db");
 const store = @import("store.zig");
 const Bench = @import("sql_test.zig").Bench;
+const options = @import("test_options");
 const T = std.testing;
 
 const words = [_][]const u8{
@@ -37,7 +38,7 @@ pub fn soup(b: *Bench, seed: u64, n: usize) !void {
 }
 
 test "hostile: random statements" {
-    for (0..4) |seed| {
+    for (options.seed..options.seed + if (options.soak) 200 else 4) |seed| {
         var b = try Bench.init();
         defer b.deinit();
         try b.c.exec("CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT, c UNIQUE); CREATE TABLE u(a, b); CREATE INDEX tb ON t(b); INSERT INTO t VALUES(1,'x',2),(2,'y',NULL),(3,NULL,x'00'); INSERT INTO u VALUES(1,2),(NULL,'x')");
@@ -51,9 +52,9 @@ test "hostile: tampered rows, entries and catalogs give errors, not crashes" {
         "UPDATE t SET b = b || 'z'",            "DELETE FROM t WHERE c IS NULL",        "PRAGMA integrity_check",                        "SELECT * FROM sqlite_schema",
         "CREATE INDEX extra ON t(c, b)",        "SELECT count(*) FROM t JOIN v USING (a)", "REINDEX",                                      "DROP TABLE t",
     };
-    var prng = std.Random.DefaultPrng.init(99);
+    var prng = std.Random.DefaultPrng.init(options.seed);
     const rnd = prng.random();
-    for (0..250) |_| {
+    for (0..if (options.soak) 20000 else 250) |_| {
         var b = try Bench.init();
         defer b.deinit();
         try b.c.exec("CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT, c UNIQUE CHECK (c <> 7)); CREATE INDEX tb ON t(b); CREATE VIEW v AS SELECT a, b FROM t; INSERT INTO t VALUES(1,'x',2),(2,'y',NULL),(3,NULL,x'00')");

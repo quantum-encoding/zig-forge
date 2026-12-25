@@ -17,7 +17,7 @@ sqlite = sys.argv[1] if len(sys.argv) > 1 else "sqlite3"
 for path in sorted(glob.glob(os.path.join(here, "../src/testdata/scripts/*.sql"))):
     with open(path, encoding="utf-8") as f:
         script = [(l.rstrip("\n").rstrip(";"), "ORDER BY" in l.upper()) for l in f if l.strip()]
-    answers, _ = diff.run([sqlite, "-batch", "-init", "/dev/null", "-quote", ":memory:"], script)
+    answers, _ = diff.run([sqlite, "-batch", "-init", "/dev/null", "-quote", ":memory:"], script, diff.SQLITE_PROLOGUE)
     # An unterminated literal swallows the marker after it: such a line is always an error.
     while len(answers) < len(script): answers.append(["Parse error"])
     out = os.path.join(here, "../src/testdata/golden", os.path.basename(path)[:-4] + ".txt")

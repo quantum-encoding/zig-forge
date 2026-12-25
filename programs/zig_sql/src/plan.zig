@@ -176,8 +176,13 @@ pub const SortKey = struct { col: u16, desc: bool, nulls_first: bool, coll: Coll
 pub const Query = struct {
     id: u32,
     names: [][]const u8,
+    /// Affinities of the columns when the query stands in FROM.
     affs: []Affinity,
+    /// Affinity of the first column when the query stands in an expression.
+    value_aff: Affinity = .none,
     colls: []Collation,
+    /// Columns whose collation is settled: the leftmost SELECT that has one decides.
+    ranked: []bool = &.{},
     /// Reads columns of an enclosing SELECT: must run again for each of its rows.
     correlated: bool,
     vol: bool,
@@ -222,9 +227,10 @@ pub const Update = struct {
     /// Finds the rowids.
     query: *Query,
     set: []Assignment,
+    /// OR REPLACE puts these where NOT NULL forbids the new NULL.
+    defaults: []?*X,
     checks: []Check,
     conflict: ?ast.Conflict,
-    id: u32,
 };
 
 pub const Delete = struct { table: *schema.Table, query: *Query };

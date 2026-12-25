@@ -42,6 +42,11 @@ Different on purpose:
 
 Refused with an error rather than half done: see "Not supported" in the README.
 
+One place where SQLite disagrees with itself: a condition on a column of a UNION ALL subquery whose
+parts have different affinities. SQLite's push-down optimisation moves the condition into the parts and
+compares under each part's own affinity; without it, it uses the column's. zig_sql always
+does the latter, and the differential test asks sqlite3 with that optimisation off.
+
 Where SQL leaves the choice open, results may differ from SQLite's: row order without ORDER
 BY, the row a bare column of an aggregate query comes from (except beside a single min() or
 max()), rows that tie in an ORDER BY with LIMIT, and which of two equal values stands for both

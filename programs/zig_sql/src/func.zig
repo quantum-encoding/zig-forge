@@ -185,7 +185,7 @@ pub fn call(h: *const Host, id: Id, args: []const Value, coll: value.Collation) 
         },
         .unicode => {
             const t = (try x.asText(h.a)) orelse return .null;
-            if (t.len == 0) return .null;
+            if (t.len == 0 or t[0] == 0) return .null; // a NUL ends the text here
             var it: Utf8 = .{ .s = t };
             return .{ .int = it.next().? };
         },

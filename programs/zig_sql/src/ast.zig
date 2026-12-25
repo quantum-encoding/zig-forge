@@ -217,7 +217,8 @@ pub const Statement = union(enum) {
     savepoint: []const u8,
     release: []const u8,
     rollback_to: []const u8,
-    reindex,
+    /// Null: every index.
+    reindex: ?[]const u8,
     analyze,
     vacuum,
     pragma: Pragma,

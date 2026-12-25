@@ -6,9 +6,10 @@
 
 Each script makes tables with random schemas, indexes and rows, then mixes queries with
 changes. Every statement's rows (`quote` mode, so types show) and whether it failed must be
-the same. Rows are compared in order only when an ORDER BY fixes it.
+the same. Rows are compared in order only when an ORDER BY fixes it. Results that differ only
+in which of two equal numbers they show (1 or 1.0) are counted apart.
 """
-import argparse, os, random, subprocess, sys, tempfile
+import argparse, os, random, re, subprocess, sys, tempfile
 
 MARK = "=====%d"
 
@@ -160,7 +161,12 @@ class Gen:
             a = "q%d" % self.next()
             src = t if not self.chance(.12) else "(SELECT * FROM %s WHERE %s)" % (t, self.expr([(t, self.names(t))], 2))
             before = list(scope)
-            scope.append((a, self.names(t)))
+            names = self.names(t)
+            if self.chance(.06):
+                names = ["m", "n"]
+                part = lambda: "SELECT %s AS m, %s AS n FROM %s" % (self.expr([(t, self.names(t))], 2), self.col([(t, self.names(t))]), t)
+                src = "(%s%s)" % (part(), "".join(" %s %s" % (self.pick("UNION", "UNION ALL"), part()) for _ in range(r.randint(0, 2))))
+            scope.append((a, names))
             if i == 0: frm = "%s AS %s" % (src, a)
             else:
                 k = r.random()
@@ -226,11 +232,13 @@ class Gen:
         return out
 
 
-def run(cmd, script):
-    text = "".join("%s;\nSELECT '%s';\n" % (q, MARK % i) for i, (q, _) in enumerate(script))
+def run(cmd, script, prologue=""):
+    text = prologue + "".join("%s;\nSELECT '%s';\n" % (q, MARK % i) for i, (q, _) in enumerate(script))
     p = subprocess.run(cmd, input=text.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
     results, cur, want = [], [], 0
-    for line in p.stdout.decode("latin-1").split("\n"):
+    out = p.stdout.decode("latin-1")
+    if prologue: out = out.split("'START'\n", 1)[1]
+    for line in out.split("\n"):
         if line == "'" + MARK % want + "'":
             results.append(cur)
             cur, want = [], want + 1
@@ -238,10 +246,20 @@ def run(cmd, script):
     return results, p.returncode
 
 
+# Moving an outer condition into the parts of a UNION ALL subquery changes which affinity it is
+# compared under, so SQLite's answer then depends on its optimizer. Ask it without that.
+SQLITE_PROLOGUE = ".testctrl optimizations 4096\nSELECT 'START';\n"
+
+
 def canon(rows, ordered):
     """Failures compare as failures: messages differ between versions of SQLite too."""
     if any("rror" in l.split(":")[0] and not l.startswith("'") for l in rows): return ["ERROR"]
     return rows if ordered else sorted(rows)
+
+
+def loose(rows):
+    """1 and 1.0 are equal: SQL leaves open which of them stands for a group or comes first."""
+    return [re.sub(r"(?<![\w'.])(-?\d+)\.0(?!\d)", r"\1", l) for l in rows]
 
 
 def only(x, y):
@@ -260,12 +278,13 @@ def main():
     ap.add_argument("--stop", type=int, default=5, help="stop after this many differences")
     ap.add_argument("--save")
     a = ap.parse_args()
-    same = diffs = errors = 0
+    same = ties = diffs = errors = 0
     saved = []
     for seed in range(a.seed, a.seed + a.scripts):
         script = Gen(seed).script(a.steps)
-        theirs, _ = run([a.sqlite, "-batch", "-init", "/dev/null", "-quote", ":memory:"], script)
+        theirs, _ = run([a.sqlite, "-batch", "-init", "/dev/null", "-quote", ":memory:"], script, SQLITE_PROLOGUE)
         ours, code = run([a.zig, "-mode", "quote"], script)
+        if a.save: saved.append(("NEW DATABASE", False, []))
         if len(theirs) != len(script): sys.exit("seed %d: sqlite3 answered %d of %d" % (seed, len(theirs), len(script)))
         for i, (q, ordered) in enumerate(script):
             x = canon(theirs[i], ordered)
@@ -275,12 +294,15 @@ def main():
             if x == y:
                 same += 1
                 continue
+            if loose(x) == loose(y) or (not ordered and sorted(loose(x)) == sorted(loose(y))):
+                ties += 1
+                continue
             diffs += 1
             print("--- seed %d statement %d\n%s;\nsqlite3: %s\nzig-sql: %s" % (seed, i, q, only(x, y), only(y, x)), flush=True)
             if diffs >= a.stop or i >= len(ours): break
         if diffs >= a.stop: break
-    print("seeds %d..%d: %d statements the same (%d of them errors in both), %d different" % (a.seed, seed, same, errors, diffs))
-    if a.save and not diffs:
+    print("seeds %d..%d: %d statements the same (%d of them errors in both), %d the same but for 1 against 1.0, %d different" % (a.seed, seed, same, errors, ties, diffs))
+    if a.save and not diffs and not ties:
         with open(a.save, "w", encoding="latin-1") as f:
             for q, ordered, x in saved: f.write("%s %s\n%s\n\n" % ("Q" if ordered else "U", q, "\n".join(x)))
     return 1 if diffs else 0

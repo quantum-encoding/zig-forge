@@ -6,6 +6,7 @@
 const std = @import("std");
 const sql = @import("root.zig");
 const zdb = @import("zig_db");
+const options = @import("test_options");
 const Allocator = std.mem.Allocator;
 
 const setup = [_][]const u8{
@@ -142,11 +143,12 @@ pub fn run(gpa: Allocator, seed: u64, transactions: usize, crashes: usize) !Resu
 
 test "crash: every reopened database is a committed state" {
     var total: Result = .{};
-    for (1..5) |seed| {
+    for (options.seed..options.seed + if (options.soak) 400 else 4) |seed| {
         const r = try run(std.testing.allocator, seed, 25, 20);
         total.crashes += r.crashes;
         total.in_flight += r.in_flight;
     }
     // The harness must really have cut writes, on both sides of the commit point.
     try std.testing.expect(total.crashes > 60 and total.in_flight > 0);
+    if (options.soak) std.debug.print("crash soak: {d} crashes, {d} recovered the transaction in flight\n", .{ total.crashes, total.in_flight });
 }

@@ -87,10 +87,9 @@ pub const QueryRun = struct {
     /// Rows still to skip and to deliver; null = no limit.
     skip: u64 = 0,
     left: ?u64 = null,
-    /// Result kept between evaluations of an uncorrelated subquery, while the data it read
-    /// has not changed.
+    /// Result kept between evaluations of an uncorrelated subquery: it runs once per
+    /// statement, also when that statement changes what it read.
     memo: union(enum) { none, scalar: Value, any: bool, set: Set } = .none,
-    memo_gen: u64 = 0,
 
     const Set = struct { keys: KeySet, has_null: bool, aff: value.Affinity, coll: value.Collation };
 
@@ -99,7 +98,6 @@ pub const QueryRun = struct {
         _ = r.arena.reset(.retain_capacity);
         r.order.reset();
         r.memo = .none;
-        r.memo_gen = env.tx.txn.gen;
         r.parent = parent;
         r.rows = null;
         r.at = 0;
@@ -197,12 +195,18 @@ pub const QueryRun = struct {
 
     /// Drop duplicates, and rows whose membership in `other` is not `want`; sort by value.
     fn toSet(r: *QueryRun, a: Allocator, rows: *std.ArrayList([]const Value), other: ?*const KeySet, want: bool) Error!void {
-        var seen: KeySet = .empty;
+        var seen: std.StringHashMapUnmanaged(usize) = .empty;
         var out: std.ArrayList(Keyed) = .empty;
         for (rows.items) |row| {
             const k = try r.rowKey(a, row);
             if (other) |o| if (o.contains(k) != want) continue;
-            if ((try seen.getOrPut(a, k)).found_existing) continue;
+            const g = try seen.getOrPut(a, k);
+            if (g.found_existing) {
+                // Of equal rows (1 and 1.0) UNION keeps the last, as SQLite does.
+                if (other == null) out.items[g.value_ptr.*].row = row;
+                continue;
+            }
+            g.value_ptr.* = out.items.len;
             try out.append(a, .{ .key = k, .row = row });
         }
         std.mem.sortUnstable(Keyed, out.items, {}, struct {
@@ -228,7 +232,7 @@ pub const QueryRun = struct {
     // ---- as part of an expression -------------------------------------------------------
 
     fn fresh(r: *QueryRun) bool {
-        return !r.q.correlated and !r.q.vol and r.memo_gen == r.env.tx.txn.gen;
+        return !r.q.correlated and !r.q.vol;
     }
 
     /// EXISTS
@@ -689,7 +693,7 @@ const LoopRun = struct {
     fn materialize(s: *LoopRun) Error!void {
         const env = s.r.env;
         const again = s.src.kind == .query and s.src.kind.query.correlated;
-        if (s.built and !again and s.built_gen == env.tx.txn.gen) return;
+        if (s.built and !again) return;
         _ = s.arena.reset(.retain_capacity);
         const a = s.arena.allocator();
         var rows: std.ArrayList([]const Value) = .empty;

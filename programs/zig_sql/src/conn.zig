@@ -667,7 +667,7 @@ pub const Statement = struct {
     fn changeSchema(st: *Statement, w: *dml.Writer) Error!void {
         const tx = w.tx;
         switch (st.ast.*) {
-            .reindex => return st.reindex(w),
+            .reindex => |name| return st.reindex(w, name),
             else => {},
         }
         if (try tx.get(store.key_format) == null) try tx.put(store.key_format, store.format_text);
@@ -833,10 +833,22 @@ pub const Statement = struct {
         }
     }
 
-    fn reindex(st: *Statement, w: *dml.Writer) Error!void {
+    /// The indexes of a table, one index, every index under a collation, or all.
+    fn reindex(st: *Statement, w: *dml.Writer, name: ?[]const u8) Error!void {
+        const coll = if (name) |n| value.Collation.named(n) else null;
+        if (name) |n| if (coll == null) {
+            const o = st.env.sch.find(n);
+            if (o == null or o.? == .view) return st.c.diag.fail(error.Sql, "unable to identify the object to be reindexed", .{});
+        };
         for (st.env.sch.entries) |e| {
             const o = st.env.sch.find(e.name) orelse continue;
             if (o != .index) continue;
+            if (coll) |c| {
+                const uses = for (o.index.cols) |ic| {
+                    if (ic.coll == c) break true;
+                } else false;
+                if (!uses) continue;
+            } else if (name) |n| if (!eqlName(n, e.name) and !eqlName(n, e.table)) continue;
             try w.tx.deletePrefix(w.cursor, &store.indexPrefix(o.index.id));
             try st.fillIndex(w, o.index);
         }

@@ -241,8 +241,7 @@ const Parser = struct {
             return .{ .release = try p.name() };
         }
         if (p.acceptWord("reindex")) {
-            if (p.cur.kind != .semi and p.cur.kind != .eof) _ = try p.objectName();
-            return .reindex;
+            return .{ .reindex = if (p.cur.kind != .semi and p.cur.kind != .eof) try p.objectName() else null };
         }
         if (p.acceptWord("analyze")) {
             if (p.cur.kind != .semi and p.cur.kind != .eof) _ = try p.objectName();

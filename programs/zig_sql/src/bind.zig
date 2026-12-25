@@ -252,9 +252,9 @@ pub const Binder = struct {
             .table = t,
             .query = q,
             .set = try b.assignments(u.set, t, &scope),
+            .defaults = try b.defaultsOf(t),
             .checks = try b.checksOf(t),
             .conflict = if (u.conflict_given) u.conflict else null,
-            .id = b.newId(),
         });
     }
 
@@ -284,6 +284,8 @@ pub const Binder = struct {
         var none: Scope = .{ .parent = null };
         if (s.limit) |e| q.limit = try b.expr(e, &none);
         if (s.offset) |e| q.offset = try b.expr(e, &none);
+        // The result columns of every part, for their common affinity.
+        var parts: std.ArrayList([]const *X) = .empty;
         for (s.cores, cores) |*c, *out| {
             out.op = c.op;
             const first = c.op == .first;
@@ -292,16 +294,70 @@ pub const Binder = struct {
                 .values => |rows| out.body = .{ .values = .{ .id = b.newId(), .rows = try b.values(rows, parent, q, first) } },
             }
             const width = switch (out.body) {
-                .select => |x| x.result.len,
+                .select => |x| x.visible,
                 .values => |v| v.rows[0].len,
             };
+            switch (out.body) {
+                .select => |x| try parts.append(b.a, x.result),
+                .values => |v| for (v.rows) |row| try parts.append(b.a, row),
+            }
             if (!first and width != q.ncols()) {
                 const names = std.EnumArray(ast.Compound, []const u8).init(.{ .first = "", .union_ = "UNION", .union_all = "UNION ALL", .intersect = "INTERSECT", .except = "EXCEPT" });
                 return b.diag.fail(error.Sql, "SELECTs to the left and right of {s} do not have the same number of result columns", .{names.get(c.op)});
             }
         }
+        for (q.affs, 0..) |*f, i| f.* = commonAffinity(parts.items, i);
+        q.value_aff = parts.items[parts.items.len - 1][0].aff;
         if (s.order_by.len > 0 and (s.cores.len > 1 or s.cores[0].body == .values)) try b.compoundOrder(s, q);
         return q;
+    }
+
+    /// The affinity of column `i` of a compound query in FROM: that of the first part that
+    /// has one, unless other parts may yield values it would convert (SQLite's
+    /// sqlite3SubqueryColumnTypes).
+    fn commonAffinity(parts: []const []const *X, i: usize) Affinity {
+        var classes: Classes = .{};
+        var at: usize = 0;
+        while (parts[at][i].aff == .none and at + 1 < parts.len) : (at += 1) classes.add(classesOf(parts[at][i]));
+        const aff = parts[at][i].aff;
+        if (parts.len == 1 or aff == .none or aff == .blob) return aff;
+        for (parts[at + 1 ..]) |p| classes.add(classesOf(p[i]));
+        if (aff == .text) return if (classes.number) .blob else .text;
+        if (classes.text) return .blob;
+        return if (parts[0][i].op == .cast) .numeric else aff;
+    }
+
+    /// The storage classes an expression may yield, as far as its form tells.
+    const Classes = struct {
+        number: bool = false,
+        text: bool = false,
+
+        fn add(c: *Classes, o: Classes) void {
+            c.number = c.number or o.number;
+            c.text = c.text or o.text;
+        }
+    };
+
+    fn classesOf(x: *const X) Classes {
+        const all: Classes = .{ .number = true, .text = true };
+        return switch (x.op) {
+            .lit => |v| switch (v) {
+                .null, .blob => .{},
+                .text => .{ .text = true },
+                .int, .real => .{ .number = true },
+            },
+            .param, .agg, .call => all,
+            .col, .scalar, .cast => if (x.aff.isNumeric()) .{ .number = true } else if (x.aff == .text) .{ .text = true } else all,
+            .unary => |u| if (u.op == .pos) classesOf(u.e) else .{ .number = true },
+            .binary => |b| if (b.op == .concat) .{ .text = true } else .{ .number = true },
+            .case => |c| blk: {
+                var out: Classes = .{};
+                for (c.whens) |w| out.add(classesOf(w.then));
+                if (c.else_) |e| out.add(classesOf(e));
+                break :blk out;
+            },
+            else => .{ .number = true },
+        };
     }
 
     fn values(b: *Binder, rows: [][]*ast.Expr, parent: ?*Scope, q: *plan.Query, first: bool) Error![][]*X {
@@ -317,7 +373,7 @@ pub const Binder = struct {
             const names = try b.a.alloc([]const u8, rows[0].len);
             for (names, 1..) |*n, i| n.* = try std.fmt.allocPrint(b.a, "column{d}", .{i});
             try b.describe(q, names, out[0]);
-        }
+        } else collate(q, out[0]);
         return out;
     }
 
@@ -325,10 +381,19 @@ pub const Binder = struct {
         q.names = names;
         q.affs = try b.a.alloc(Affinity, names.len);
         q.colls = try b.a.alloc(Collation, names.len);
-        for (cols[0..names.len], q.affs, q.colls) |x, *f, *c| {
-            f.* = x.aff;
+        q.ranked = try b.a.alloc(bool, names.len);
+        @memset(q.colls, .binary);
+        @memset(q.ranked, false);
+        collate(q, cols);
+    }
+
+    /// Let one more SELECT of a compound settle the collations still open.
+    fn collate(q: *plan.Query, cols: []const *X) void {
+        const n = @min(q.ranked.len, cols.len);
+        for (cols[0..n], q.ranked[0..n], q.colls[0..n]) |x, *done, *c| if (!done.* and x.coll_rank != .none) {
             c.* = x.coll;
-        }
+            done.* = true;
+        };
     }
 
     fn simpleSelect(b: *Binder, s: *ast.Simple, parent: ?*Scope, q: *plan.Query, order_by: ?[]ast.OrderTerm, first: bool) Error!*plan.Select {
@@ -445,7 +510,7 @@ pub const Binder = struct {
             group = .{ .keys = keys, .calls = aggs.items, .having = having, .row_of = if (extremes == 1) row_of else null, .bare = scope.bare };
         } else if (having != null) return b.diag.fail(error.Sql, "HAVING clause on a non-aggregate query", .{});
 
-        if (first) try b.describe(q, names.items, result.items);
+        if (first) try b.describe(q, names.items, result.items) else collate(q, result.items[0..visible]);
         q.order = order.items;
         q.correlated = q.correlated or scope.correlated;
         q.vol = q.vol or scope.vol;
@@ -850,7 +915,7 @@ pub const Binder = struct {
                 inherit(&x, &.{k});
                 const q = try b.subquery(n.select, scope, &x);
                 try b.oneColumn(q);
-                x.op = .{ .in_query = .{ .e = k, .q = q, .not = n.not, .aff = Affinity.ofComparison(k.aff, q.affs[0]), .coll = k.coll } };
+                x.op = .{ .in_query = .{ .e = k, .q = q, .not = n.not, .aff = Affinity.ofComparison(k.aff, q.value_aff), .coll = k.coll } };
             },
             .like => |n| {
                 const k = try b.expr(n.e, scope);
@@ -887,7 +952,7 @@ pub const Binder = struct {
                 const q = try b.subquery(s, scope, &x);
                 try b.oneColumn(q);
                 x.op = .{ .scalar = q };
-                x.aff = q.affs[0];
+                x.aff = q.value_aff;
             },
         }
         return b.mk(x);

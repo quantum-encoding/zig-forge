@@ -231,7 +231,7 @@ pub const Writer = struct {
             const old = (try w.readRow(p.table, id, tmp)) orelse continue;
             var rows = [_][]const Value{old};
             var f: ev.Frame = .{ .parent = null, .rows = &rows };
-            try w.updateOne(p.table, old, p.set, p.checks, null, p.conflict, &f);
+            try w.updateOne(p.table, old, p.set, p.checks, p.defaults, p.conflict, &f);
         }
     }
 
