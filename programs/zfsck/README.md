@@ -1,9 +1,9 @@
 # zfsck
 
-`zfsck` reads ext2, ext3 and ext4 filesystem images and checks them read-only, with
-e2fsck's exit codes, in pure Zig.
+`zfsck` makes ext2, ext3 and ext4 filesystem images, reads them, and checks them read-only
+with e2fsck's exit codes, in pure Zig.
 
-It is a library (`@import("zfsck")`) and two programs. The core needs no operating system: the
+It is a library (`@import("zfsck")`) and three programs. The core needs no operating system: the
 caller supplies the allocator, the storage (`Device`: read, write, flush at byte offsets) and
 the time. It compiles for `x86_64-freestanding` and `aarch64-freestanding`.
 
@@ -14,8 +14,35 @@ zfsls -c IMAGE            # list the tree with SHA-256 sums; -x adds attributes
 zfsls IMAGE /path/file    # copy a file out
 ```
 
-**It cannot repair or create filesystems yet.** The checker already computes repairs, but
-only in memory, and nothing writes them to an image.
+**It cannot repair a filesystem yet.** The checker already computes repairs, but only in
+memory, and nothing writes them to an image.
+
+## Making images
+
+```sh
+zmkfs root.img 1G                                      # empty ext4
+zmkfs -d rootfs --owner 0:0 --spec dev.txt root.img 1G # from a directory, as anyone
+zmkfs --time 1700000000 --seed zigix-1 -d rootfs root.img 1G   # reproducible
+```
+
+`-d` copies files, directories, symbolic and hard links, fifos, sockets, device nodes, modes,
+owners, times (to the nanosecond) and attributes, ACLs included. Runs of zero blocks become
+holes. A spec file sets owners and modes and adds directories, fifos and devices, so none of
+it needs root:
+
+```
+/dev         d 0755 0 0
+/dev/console c 0600 0 5 5 1
+/etc/shadow  - 0600 0 0
+```
+
+With `--time` (or `SOURCE_DATE_EPOCH`) and `--seed` the image depends only on the input: no
+file is newer than the given time, and names are ordered by their bytes, not by the host.
+Without `--seed` the UUID and hash seed are random.
+
+Defaults: ext4 with extents, 64bit, flex_bg, metadata_csum, a journal, an index for large
+directories and room to grow; 4096-byte blocks (1024 below 16 MiB), 256-byte inodes, one inode
+per 16 KiB. `zmkfs` only writes regular files, and replaces one only with `-F`.
 
 ## What is checked
 
@@ -29,6 +56,9 @@ time are bounded by the size of the image.
 
 ## Not supported
 
+- zmkfs: bigalloc, inline data, quotas, encryption, casefolding, meta_bg, the orphan file and
+  metadata_csum_seed. Attributes over one block. `-d` reads the host through Linux system
+  calls; the library's `mkfs.make` takes a tree from anywhere.
 - Quota usage is not compared with the quota files.
 - Journals: fast commits are not replayed (refused if present); external journals are not read.
 - Replay is covered by no external comparison yet. Without `--replay` the journal is not used,
@@ -47,6 +77,11 @@ Measured 25 Dec 2026. `tools/anchors.py` reruns all of it; it needs mke2fs, e2fs
 | `corpus`: the 209 images of e2fsprogs' own test suite that ship as `f_*`/`j_*` `image.gz`: verdict of a read-only check | 195/209 agree, 14 documented differences |
 | `corrupt`: random damage to sound images, seeds 5000-5399 | 397/400 verdicts agree, 3 documented stricter ones |
 
+| `mkfs`: zmkfs images over 18 option sets, 24 MB to 3 GB: clean for `e2fsck -fn`; type, mode, owner, links, size and mtime of every file as debugfs reads them equal lstat of the source; four files' contents, two attributes, a long link and a wide device number; the same bytes from a copy of the source; clean again after `resize2fs` doubles it | 18/18 |
+
+`e2fsck -fn` also calls empty images of 64 KB, 100 KB, 200 KB, 1, 2, 4 and 8 MB and 1 TB clean.
+No kernel has mounted a zmkfs image in these tests: that needs root.
+
 A verdict is clean, damaged or cannot check. The differences are listed with their reasons in
 `KNOWN` in `tools/anchors.py`: eight images where e2fsck reports damage, answers "no" and still
 exits 0; two where it gives up and zfsck finishes; one where it uses a backup superblock and
@@ -64,7 +99,7 @@ SHA-256 `fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b`.
 ```sh
 zig build test            # unit, golden images, injuries, a few hostile seeds, freestanding
 zig build fuzz && zig-out/bin/zfsck-fuzz FIRST COUNT
-python3 -I tools/anchors.py matrix|corrupt WORKDIR
+python3 -I tools/anchors.py matrix|corrupt|mkfs WORKDIR
 python3 -I tools/anchors.py corpus WORKDIR E2FSPROGS_SOURCE
 ```
 
@@ -72,6 +107,8 @@ python3 -I tools/anchors.py corpus WORKDIR E2FSPROGS_SOURCE
   (`tools/gen_fixtures.py`; versions and sums in `SOURCES`). CRC values are from RFC 3720 and
   the CRC RevEng catalogue.
 - `src/injuries.zig`: one precise injury per rule, which must be named and, in memory, repaired.
+- `src/mkfs_test.zig`: mkfs in memory over versions, sizes and random options, checked and read
+  back by zfsck itself; a regression guard, not an anchor.
 - Hostile input: seeds 1000-1199 and 1400-1599 over four images gave 1600 cases with no crash,
   no change to the image, and every repair in memory ending clean.
 - `MUTATIONS.md`: what breaks when each rule is broken.

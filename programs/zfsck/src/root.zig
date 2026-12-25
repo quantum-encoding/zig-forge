@@ -1,4 +1,4 @@
-//! ext2, ext3 and ext4 in pure Zig: a bounded reader and a checker, for hosts with or without
+//! ext2, ext3 and ext4 in pure Zig: a bounded reader, a checker and mkfs, for hosts with or without
 //! an operating system. The caller supplies the allocator, the storage (`Device`) and the
 //! time; see README.md for the exact scope.
 

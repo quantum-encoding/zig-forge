@@ -132,6 +132,27 @@ test "tables of many groups: 3 GB, ext4 and ext3" {
     }
 }
 
+test "a group that hosts other groups' tables must have a real bitmap" {
+    var blank: Blank = .{};
+    var disk: zfsck.Overlay = .init(gpa, blank.device(3 << 30));
+    defer disk.deinit();
+    var p = base;
+    p.bytes_per_inode = 1 << 20;
+    _ = try mkfs.make(gpa, disk.device(), p, null);
+    var fs: zfsck.Fs = try .open(gpa, disk.device(), .{});
+    defer fs.deinit();
+    // Group 16 starts the second flexible group, so it has the tables of eight.
+    const d = fs.desc(16);
+    d.setFlags(d.flags() | zfsck.format.G.block_uninit);
+    try zfsck.check.writeSupers(&fs, false);
+    var overlay: zfsck.Overlay = .init(gpa, disk.device());
+    defer overlay.deinit();
+    var log: zfsck.problem.Log = .{ .gpa = gpa };
+    defer log.deinit();
+    const res = try zfsck.fsck.run(gpa, &overlay, .{ .until_clean = true }, &log);
+    try testing.expect(log.damage == 1 and log.has(.block_uninit) and res.clean);
+}
+
 test "a device full of old data" {
     var p = base;
     p.zeroed = false;

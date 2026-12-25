@@ -7,10 +7,10 @@ images and injuries; the random part is left out, so a catch is never luck). Rep
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR      # from programs/zfsck
 ```
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 37 mutations,
-37 red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 46 mutations,
+46 red.
 
-Three survived at first, and each showed a weak test, not a wrong checker:
+Four survived at first, and each showed a weak test, not a wrong checker:
 
 - `block-range`: the injury used a block number far outside the filesystem. It now uses the
   first one outside.
@@ -18,6 +18,8 @@ Three survived at first, and each showed a weak test, not a wrong checker:
   reported. The injury now shifts a record so that alignment is the only thing wrong.
 - `htree-twice`: naming one leaf twice left another unnamed, which the count check reported.
   The injury now adds an entry; `htree-missing` was added for the count check itself.
+- `uninit-hosts`: only e2fsck had caught this fault, in a 3 GB zmkfs image; the suite had no
+  such image. It has one now.
 
 | mutation | file | result | tests red |
 |---|---|---|---|
@@ -58,3 +60,12 @@ Three survived at first, and each showed a weak test, not a wrong checker:
 | `htree-missing`: a block may be missing from the index | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (htree_node) |
 | `htree-csum`: index checksums are not compared | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (htree_checksum) |
 | `journal-flag`: a dirty journal without the flag is accepted | `src/journal.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired (journal_flag_clear) |
+| `mkfs-hosts`: mkfs marks a group with others' tables unwritten | `src/mkfs.zig` | red | 1: test.tables of many groups: 3 GB, ext4 and ext3 |
+| `mkfs-links`: mkfs does not count second names | `src/mkfs.zig` | red | 2: test.a device full of old data; test.every version, block size and feature choice is clean and reads back |
+| `mkfs-holes`: mkfs stores zeros instead of leaving holes | `src/mkfs.zig` | red | 1: test.every version, block size and feature choice is clean and reads back |
+| `mkfs-order`: mkfs accepts unsorted or repeated names | `src/mkfs.zig` | red | 1: test.bad trees are refused |
+| `mkfs-garbage`: mkfs leaves old data in the inode tables | `src/mkfs.zig` | red | 1: test.a device full of old data |
+| `mkfs-leaf-tail`: directory blocks are sealed with a wrong seed | `src/edit.zig` | red | 4: test.a device full of old data; test.any size and options: refused or clean; test.every version, block size and feature choice is clean and reads back; test.tables of many groups: 3 GB, ext4 and ext3 |
+| `mkfs-index-cut`: an index leaf's lower bound is one step off | `src/edit.zig` | red | 3: injuries to directories are named and repaired; test.a device full of old data; test.every version, block size and feature choice is clean and reads back (htree_checksum, htree_node, htree_range, htree_root) |
+| `mkfs-indirect`: indirect blocks are opened one entry late | `src/edit.zig` | red | 3: test.any size and options: refused or clean; test.every version, block size and feature choice is clean and reads back; test.tables of many groups: 3 GB, ext4 and ext3 |
+| `uninit-hosts`: a group with others' tables may be marked unwritten, and passes | `src/check.zig` | red | 1: test.a group that hosts other groups' tables must have a real bitmap |
