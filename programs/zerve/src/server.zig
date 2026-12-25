@@ -22,20 +22,20 @@ const Reactor = reactor_mod.Reactor;
 const tls = @import("zig_tls");
 
 pub const Config = struct {
+    /// An IPv4 address; `run` fails on anything else.
     host: []const u8 = "0.0.0.0",
     port: u16 = 8080,
     /// 0 → auto-detect (CPU count).
     workers: usize = 0,
     backlog: u31 = 1024,
-    /// Close a connection that has been idle (no bytes read) for longer than
-    /// this. Guards against slow-loris / half-open connection holds. 0 disables
-    /// the sweep. Active connections update their timer on every read, so a
-    /// busy keep-alive connection is never reaped.
+    /// The longest a connection may spend on any one of: its TLS handshake together with
+    /// the wait for the first request, the wait for a next request, one request arriving, one
+    /// response leaving. Progress does not extend it, so a client that sends or reads an
+    /// octet now and then is closed too. 0 disables the limit.
     idle_timeout_ms: u32 = 30_000,
-    /// Ceiling on live connections **per worker**. When reached, further
-    /// accepts are drained and closed immediately instead of growing the pool
-    /// unbounded. 0 → unlimited (the historical behavior).
-    max_connections: usize = 0,
+    /// Ceiling on live connections **per worker**; each takes about 33 KiB. When reached,
+    /// further connections are accepted and closed immediately. 0 → unlimited.
+    max_connections: usize = 4096,
     /// Serve HTTPS (TLS 1.3 only) with this configuration instead of plain
     /// HTTP. It is shared by every worker and must outlive the server.
     tls: ?*const tls.Config = null,
@@ -47,6 +47,11 @@ pub const Handler = *const fn (req: *const http.Request, res: *http.Response) vo
 const READ_CAP: usize = 16 * 1024;
 const WRITE_CAP: usize = 16 * 1024;
 const EVENTS_CAP: usize = 512;
+/// How long a worker that is out of descriptors or memory leaves the listener alone.
+const ACCEPT_PAUSE_MS = 100;
+/// Input read and dropped after an error response, so that closing does not reset the
+/// connection while the response is on its way (RFC 9112 §9.6).
+const DRAIN_CAP: usize = 1 << 20;
 
 const LISTENER_UDATA: usize = 0; // connections are heap pointers → never 0
 
@@ -61,11 +66,15 @@ const Conn = struct {
     /// Present on a TLS listener. rbuf and wbuf then hold plaintext, and the
     /// ciphertext lives in here.
     tls: ?tls.Connection = null,
-    accepted_at: u64 = 0,
-    /// Monotonic-clock nanoseconds of the last read activity; drives the idle
-    /// sweep. Monotonic (never wall-clock) so a clock step can't defeat the
-    /// slow-loris guard.
-    last_active: u64 = 0,
+    /// When the connection began what it is doing now (see `Config.idle_timeout_ms`), in
+    /// monotonic-clock nanoseconds, so a clock step can't defeat the limit.
+    phase_start: u64 = 0,
+    /// The client will send nothing more; what it sent is still answered.
+    peer_done: bool = false,
+    /// 100 Continue was sent for the request now arriving.
+    continued: bool = false,
+    /// An error was answered: input is dropped until the client closes. Octets so far.
+    draining: ?usize = null,
     /// Freelist link (valid only while pooled).
     next_free: ?*Conn = null,
     /// Live-list links (valid only while acquired) — an intrusive doubly-linked
@@ -79,13 +88,19 @@ const Conn = struct {
         return if (self.tls) |*t| t.pendingOutput().len != 0 else false;
     }
 
+    /// `n` octets were added to the request buffer.
+    fn arrived(self: *Conn, n: usize) void {
+        if (self.rlen == 0 and n != 0) self.phase_start = monotonicNs();
+        self.rlen += n;
+    }
+
     /// Move decrypted bytes into the request buffer.
     fn takePlaintext(self: *Conn) !void {
         const t = if (self.tls) |*t| t else return;
         while (self.rlen < self.rbuf.len) {
             const n = try t.read(self.rbuf[self.rlen..]);
             if (n == 0) return;
-            self.rlen += n;
+            self.arrived(n);
         }
     }
 };
@@ -124,6 +139,15 @@ const ConnPool = struct {
         conn.next_free = self.free;
         self.free = conn;
     }
+
+    /// Close what is still open, and free everything.
+    fn deinit(self: *ConnPool) void {
+        while (self.live_head) |conn| closeFd(conn, self);
+        while (self.free) |conn| {
+            self.free = conn.next_free;
+            self.allocator.destroy(conn);
+        }
+    }
 };
 
 pub const Server = struct {
@@ -136,21 +160,33 @@ pub const Server = struct {
     }
 
     /// Start the workers and block serving. Returns when `stop()` is called
-    /// (or never, for a foreground server).
+    /// (or never, for a foreground server), or at once with an error when the
+    /// address cannot be listened on.
     pub fn run(self: *Server) !void {
+        const gpa = std.heap.c_allocator;
         const n = if (self.config.workers != 0) self.config.workers else (std.Thread.getCpuCount() catch 1);
 
-        var threads: std.ArrayListUnmanaged(std.Thread) = .empty;
-        defer threads.deinit(std.heap.c_allocator);
+        // Every worker's listener before any worker, so that a failure is the caller's to see.
+        const listeners = try gpa.alloc(posix.socket_t, n);
+        defer gpa.free(listeners);
+        var opened: usize = 0;
+        errdefer for (listeners[0..opened]) |fd| {
+            _ = c.close(fd);
+        };
+        while (opened < n) : (opened += 1) listeners[opened] = try createListener(self.config);
 
-        // Spawn n-1 background workers; run one inline on this thread.
-        var i: usize = 1;
-        while (i < n) : (i += 1) {
-            const t = std.Thread.spawn(.{}, workerMain, .{self}) catch break;
-            threads.append(std.heap.c_allocator, t) catch t.detach();
+        const threads = try gpa.alloc(std.Thread, n - 1);
+        defer gpa.free(threads);
+
+        // Spawn n-1 background workers; run one inline on this thread. A listener without a
+        // worker would take connections that nobody answers.
+        var spawned: usize = 0;
+        while (spawned < threads.len) : (spawned += 1) {
+            threads[spawned] = std.Thread.spawn(.{}, workerMain, .{ self, listeners[spawned + 1] }) catch break;
         }
-        workerMain(self);
-        for (threads.items) |t| t.join();
+        for (listeners[spawned + 1 ..]) |fd| _ = c.close(fd);
+        workerMain(self, listeners[0]);
+        for (threads[0..spawned]) |t| t.join();
     }
 
     pub fn stop(self: *Server) void {
@@ -158,11 +194,7 @@ pub const Server = struct {
     }
 };
 
-fn workerMain(server: *Server) void {
-    const lfd = createListener(server.config) catch |e| {
-        std.debug.print("zerve worker: listen failed: {s}\n", .{@errorName(e)});
-        return;
-    };
+fn workerMain(server: *Server, lfd: posix.socket_t) void {
     defer _ = c.close(lfd);
 
     var reactor = Reactor.init() catch return;
@@ -170,6 +202,8 @@ fn workerMain(server: *Server) void {
     reactor.addRead(lfd, LISTENER_UDATA) catch return;
 
     var pool = ConnPool{ .allocator = std.heap.c_allocator, .max = server.config.max_connections };
+    defer pool.deinit();
+    var paused_at: ?u64 = null;
     var events: [EVENTS_CAP]reactor_mod.RawEvent = undefined;
 
     const idle_ns: u64 = @as(u64, server.config.idle_timeout_ms) * std.time.ns_per_ms;
@@ -180,12 +214,16 @@ fn workerMain(server: *Server) void {
     var last_sweep: u64 = if (idle_ns == 0) 0 else monotonicNs();
 
     while (server.running.load(.acquire)) {
-        const n = reactor.poll(&events, poll_ms);
+        const n = reactor.poll(&events, if (paused_at == null) poll_ms else @min(poll_ms, ACCEPT_PAUSE_MS));
         var idx: usize = 0;
         while (idx < n) : (idx += 1) {
             const ev = Reactor.decode(events[idx]);
             if (ev.udata == LISTENER_UDATA) {
-                acceptAll(lfd, &reactor, &pool, server.config.tls);
+                if (!acceptAll(lfd, &reactor, &pool, server.config.tls)) {
+                    // The listener stays readable: watching it would only burn the CPU.
+                    reactor.del(lfd);
+                    paused_at = monotonicNs();
+                }
                 continue;
             }
             const conn: *Conn = @ptrFromInt(ev.udata);
@@ -195,6 +233,10 @@ fn workerMain(server: *Server) void {
                 onReadable(conn, &reactor, &pool, server.handler);
             }
         }
+
+        if (paused_at) |since| if (monotonicNs() -| since >= ACCEPT_PAUSE_MS * std.time.ns_per_ms) {
+            if (reactor.addRead(lfd, LISTENER_UDATA)) paused_at = null else |_| {}
+        };
 
         // Idle sweep — bounded to at most once per (poll_ms/2) so a busy worker
         // doesn't walk the live list on every event batch.
@@ -216,30 +258,30 @@ fn monotonicNs() u64 {
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
-/// Close every live connection idle for at least `idle_ns`. Runs off the
+/// Close every connection that has spent `idle_ns` on one thing. Runs off the
 /// worker's own poll wakeup, so it needs no separate timer fd.
 fn sweepIdle(pool: *ConnPool, reactor: *Reactor, idle_ns: u64, now: u64) void {
     var it = pool.live_head;
     while (it) |conn| {
         const next = conn.next_live; // capture before closeConn unlinks it
-        // A TLS handshake gets one idle period in all: progress does not extend it, or a
-        // client could hold a connection open by sending a byte now and then.
-        const since = if (conn.tls) |*t| (if (t.isHandshakeComplete()) conn.last_active else conn.accepted_at) else conn.last_active;
-        if (now -| since >= idle_ns) closeConn(conn, reactor, pool);
+        if (now -| conn.phase_start >= idle_ns) closeConn(conn, reactor, pool);
         it = next;
     }
 }
 
-fn acceptAll(lfd: posix.socket_t, reactor: *Reactor, pool: *ConnPool, tls_config: ?*const tls.Config) void {
+/// False when the process is out of descriptors or memory: try again later.
+fn acceptAll(lfd: posix.socket_t, reactor: *Reactor, pool: *ConnPool, tls_config: ?*const tls.Config) bool {
     while (true) {
         const cfd_raw = c.accept(lfd, null, null);
         if (cfd_raw < 0) {
             switch (lastErrno()) {
                 .INTR => continue, // interrupted — retry the accept
-                else => return, // EAGAIN (drained) or transient — wait for next wakeup
+                .MFILE, .NFILE, .NOBUFS, .NOMEM => return false,
+                else => return true, // EAGAIN (drained) or that one connection's — wait for next wakeup
             }
         }
         const cfd: posix.socket_t = @intCast(cfd_raw);
+        setCloexec(cfd);
         setNonblock(cfd);
         setNoDelay(cfd);
         setNoSigpipe(cfd);
@@ -252,13 +294,14 @@ fn acceptAll(lfd: posix.socket_t, reactor: *Reactor, pool: *ConnPool, tls_config
         conn.wlen = 0;
         conn.wsent = 0;
         conn.keep_alive = true;
+        conn.peer_done = false;
+        conn.continued = false;
+        conn.draining = null;
         conn.next_free = null;
-        conn.last_active = monotonicNs();
-        conn.accepted_at = conn.last_active;
+        conn.phase_start = monotonicNs();
         conn.tls = if (tls_config) |config| tls.Connection.init(pool.allocator, config, .{}) catch {
             conn.tls = null;
-            _ = c.close(cfd);
-            pool.release(conn);
+            closeFd(conn, pool);
             continue;
         } else null;
         reactor.addRead(cfd, @intFromPtr(conn)) catch {
@@ -269,9 +312,12 @@ fn acceptAll(lfd: posix.socket_t, reactor: *Reactor, pool: *ConnPool, tls_config
 }
 
 fn onReadable(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler) void {
+    // Nothing is read while a response waits, so this is an error or a hang-up: writing tells.
+    if (conn.flushing()) return onWritable(conn, reactor, pool, handler);
+    if (conn.draining != null) return drain(conn, reactor, pool);
     if (conn.tls != null) return onReadableTls(conn, reactor, pool, handler);
     // Drain the socket into the read buffer.
-    while (true) {
+    while (!conn.peer_done) {
         if (conn.rlen == conn.rbuf.len) break; // buffer full — process what we have
         const want = conn.rbuf.len - conn.rlen;
         const r = c.read(conn.fd, conn.rbuf[conn.rlen..].ptr, want);
@@ -282,11 +328,23 @@ fn onReadable(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler)
                 else => return closeConn(conn, reactor, pool),
             }
         }
-        if (r == 0) return closeConn(conn, reactor, pool); // peer closed
-        conn.rlen += @intCast(r);
-        conn.last_active = monotonicNs(); // reset idle timer on read progress
+        if (r == 0) conn.peer_done = true else conn.arrived(@intCast(r));
     }
     processAndRespond(conn, reactor, pool, handler);
+}
+
+/// After an error response: read and drop, until the client has closed or sent too much.
+fn drain(conn: *Conn, reactor: *Reactor, pool: *ConnPool) void {
+    while (true) {
+        const r = c.read(conn.fd, &conn.rbuf, conn.rbuf.len);
+        if (r < 0) switch (lastErrno()) {
+            .AGAIN => return,
+            .INTR => continue,
+            else => return closeConn(conn, reactor, pool),
+        };
+        conn.draining.? += @intCast(r);
+        if (r == 0 or conn.draining.? > DRAIN_CAP) return closeConn(conn, reactor, pool);
+    }
 }
 
 /// The TLS form of `onReadable`: socket → TLS record buffer → rbuf.
@@ -304,8 +362,10 @@ fn onReadableTls(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handl
                 else => return closeConn(conn, reactor, pool),
             }
         }
-        if (r == 0) return closeConn(conn, reactor, pool);
-        conn.last_active = monotonicNs();
+        if (r == 0) {
+            conn.peer_done = true;
+            break;
+        }
         t.received(@intCast(r)) catch return abortTls(conn, reactor, pool);
     }
     // Handshake messages, tickets and key updates go out before any response.
@@ -331,7 +391,9 @@ fn finish(conn: *Conn, reactor: *Reactor, pool: *ConnPool) void {
         t.close(); // does nothing the second time
         if (flush(conn, reactor) == .blocked) return; // onWritable comes back here
     }
-    closeConn(conn, reactor, pool);
+    if (conn.draining == null or conn.peer_done or c.shutdown(conn.fd, c.SHUT.WR) != 0)
+        return closeConn(conn, reactor, pool);
+    drain(conn, reactor, pool);
 }
 
 fn processAndRespond(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler) void {
@@ -350,20 +412,36 @@ fn processAndRespond(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: H
                 break; // genuinely need more bytes
             },
             .invalid => return respondError(conn, reactor, pool, 400),
+            .refused => |status| return respondError(conn, reactor, pool, status),
             .ok => |req| {
                 // A declared body that cannot fit the fixed buffer can never be
                 // fully read → reject with 413 rather than parking the conn.
                 if (req.total_len > conn.rbuf.len) return respondError(conn, reactor, pool, 413);
-                if (req.total_len > conn.rlen) break; // body still arriving
+                if (req.total_len > conn.rlen) { // body still arriving
+                    if (!req.expect_continue or conn.continued) break;
+                    conn.continued = true;
+                    const interim = "HTTP/1.1 100 Continue\r\n\r\n";
+                    @memcpy(conn.wbuf[0..interim.len], interim);
+                    conn.wlen = interim.len;
+                    conn.wsent = 0;
+                    switch (flush(conn, reactor)) {
+                        .blocked => return, // onWritable comes back here
+                        .closed => return closeConn(conn, reactor, pool),
+                        .done => break,
+                    }
+                }
+                conn.continued = false;
 
                 var res = http.Response{};
                 handler(&req, &res);
                 conn.keep_alive = req.keep_alive;
 
-                const wn = http.writeResponse(&conn.wbuf, &res, conn.keep_alive) orelse
-                    return closeConn(conn, reactor, pool); // response too big for buffer
+                // The handler's answer does not fit the buffer, or is not a response.
+                const wn = http.writeResponseTo(&conn.wbuf, &res, conn.keep_alive, req.method) orelse
+                    return respondError(conn, reactor, pool, 500);
                 conn.wlen = wn;
                 conn.wsent = 0;
+                conn.phase_start = monotonicNs();
 
                 // Consume this request's bytes (shift any pipelined remainder).
                 if (req.total_len < conn.rlen) {
@@ -379,29 +457,31 @@ fn processAndRespond(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: H
                     .done => {
                         if (!conn.keep_alive) return finish(conn, reactor, pool);
                         // keep-alive: loop to handle any pipelined request.
+                        conn.phase_start = monotonicNs();
                     },
                 }
             },
         }
     }
-    // Everything the client sent before its close_notify has been answered.
-    if (conn.tls) |*t| if (t.peerClosed()) finish(conn, reactor, pool);
+    // Everything the client sent before it closed has been answered.
+    if (conn.peer_done or (if (conn.tls) |*t| t.peerClosed() else false)) finish(conn, reactor, pool);
 }
 
 /// Emit a minimal error response (empty body, `Connection: close`) and tear the
-/// connection down. Used for oversized heads (431), oversized bodies (413), and
-/// malformed input (400) — none of which may keep-alive.
+/// connection down: after it, where the next request would begin is not known.
 fn respondError(conn: *Conn, reactor: *Reactor, pool: *ConnPool, status: u16) void {
     var res = http.Response{};
     res.status = status;
     res.content_type = "text/plain; charset=utf-8";
     res.body = ""; // the status line already carries the reason phrase
     conn.keep_alive = false;
+    conn.draining = 0;
 
     const wn = http.writeResponse(&conn.wbuf, &res, false) orelse
         return closeConn(conn, reactor, pool);
     conn.wlen = wn;
     conn.wsent = 0;
+    conn.phase_start = monotonicNs();
 
     switch (flush(conn, reactor)) {
         .blocked => return, // onWritable closes once the head flushes (keep_alive=false)
@@ -451,6 +531,7 @@ fn onWritable(conn: *Conn, reactor: *Reactor, pool: *ConnPool, handler: Handler)
         .done => {
             reactor.disableWrite(conn.fd, @intFromPtr(conn)) catch return closeConn(conn, reactor, pool);
             if (!conn.keep_alive) return finish(conn, reactor, pool);
+            if (!conn.continued) conn.phase_start = monotonicNs();
             processAndRespond(conn, reactor, pool, handler);
         },
     }
@@ -477,10 +558,12 @@ fn lastErrno() c.E {
 // ── socket setup ─────────────────────────────────────────────────────
 
 fn createListener(config: Config) !posix.socket_t {
+    const host = try parseIpv4(config.host);
     const fd_raw = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
     if (fd_raw < 0) return error.SocketFailed;
     const fd: posix.socket_t = @intCast(fd_raw);
     errdefer _ = c.close(fd);
+    setCloexec(fd);
 
     const one = std.mem.toBytes(@as(c_int, 1));
     try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.REUSEADDR, &one);
@@ -493,7 +576,7 @@ fn createListener(config: Config) !posix.socket_t {
 
     var addr = c.sockaddr.in{
         .port = std.mem.nativeToBig(u16, config.port),
-        .addr = parseIpv4(config.host),
+        .addr = host,
     };
     if (c.bind(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) < 0) return error.BindFailed;
     if (c.listen(fd, config.backlog) < 0) return error.ListenFailed;
@@ -501,19 +584,22 @@ fn createListener(config: Config) !posix.socket_t {
 }
 
 /// Parse a dotted-quad IPv4 host into a network-byte-order address word.
-/// Anything that isn't a clean a.b.c.d falls back to INADDR_ANY (0.0.0.0).
-fn parseIpv4(host: []const u8) u32 {
-    var octets: [4]u8 = .{ 0, 0, 0, 0 };
+fn parseIpv4(host: []const u8) error{InvalidHost}!u32 {
+    var octets: [4]u8 = undefined;
     var it = std.mem.splitScalar(u8, host, '.');
-    var i: usize = 0;
-    while (it.next()) |part| : (i += 1) {
-        if (i >= 4) return 0;
-        octets[i] = std.fmt.parseInt(u8, part, 10) catch return 0;
+    for (&octets) |*o| {
+        const part = it.next() orelse return error.InvalidHost;
+        for (part) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidHost;
+        o.* = std.fmt.parseInt(u8, part, 10) catch return error.InvalidHost;
     }
-    if (i != 4) return 0;
+    if (it.next() != null) return error.InvalidHost;
     // Bytes are already in wire order (octets[0] is the high byte on the wire);
     // bitcast preserves that memory layout into the sockaddr's addr field.
     return @bitCast(octets);
+}
+
+fn setCloexec(fd: posix.socket_t) void {
+    _ = c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
 }
 
 fn setNonblock(fd: posix.socket_t) void {
@@ -537,13 +623,14 @@ fn setNoSigpipe(fd: posix.socket_t) void {
 
 const testing = std.testing;
 
-test "parseIpv4 accepts dotted-quad, falls back to INADDR_ANY otherwise" {
-    try testing.expectEqual(@as(u32, @bitCast([4]u8{ 127, 0, 0, 1 })), parseIpv4("127.0.0.1"));
-    try testing.expectEqual(@as(u32, @bitCast([4]u8{ 0, 0, 0, 0 })), parseIpv4("0.0.0.0"));
-    try testing.expectEqual(@as(u32, 0), parseIpv4("not.an.ip")); // non-numeric octet
-    try testing.expectEqual(@as(u32, 0), parseIpv4("1.2.3")); // too few octets
-    try testing.expectEqual(@as(u32, 0), parseIpv4("1.2.3.4.5")); // too many octets
-    try testing.expectEqual(@as(u32, 0), parseIpv4("999.0.0.0")); // octet overflows u8
+test "parseIpv4 takes a dotted quad and nothing else" {
+    try testing.expectEqual(@as(u32, @bitCast([4]u8{ 127, 0, 0, 1 })), try parseIpv4("127.0.0.1"));
+    try testing.expectEqual(@as(u32, 0), try parseIpv4("0.0.0.0"));
+    // Listening on every interface is never the answer to an address not understood.
+    for ([_][]const u8{ "", "localhost", "::1", "1.2.3", "1.2.3.4.5", "999.0.0.0", "+1.2.3.4", "1_0.2.3.4", "1..2.3" }) |h|
+        try testing.expectError(error.InvalidHost, parseIpv4(h));
+    var server = Server.init(.{ .host = "localhost", .port = 0, .workers = 1 }, testHandler);
+    try testing.expectError(error.InvalidHost, server.run());
 }
 
 test "ConnPool enforces max_connections and reuses freed conns" {
@@ -685,6 +772,143 @@ test "loopback integration: 200 + keep-alive, pipelined follow-up, 431 on oversi
     writeAll(fd2, &pad);
     const n3 = readResponse(fd2, &buf);
     try testing.expect(std.mem.indexOf(u8, buf[0..n3], "431") != null);
+}
+
+/// A server on a thread, for as long as the test runs.
+const Running = struct {
+    server: Server,
+    thread: std.Thread,
+    port: u16,
+
+    fn start(self: *Running, idle_timeout_ms: u32) !void {
+        self.port = try getFreePort();
+        self.server = Server.init(.{ .host = "127.0.0.1", .port = self.port, .workers = 1, .idle_timeout_ms = idle_timeout_ms }, testHandler);
+        self.thread = try std.Thread.spawn(.{}, runServer, .{&self.server});
+    }
+    fn runServer(s: *Server) void {
+        s.run() catch |e| std.debug.print("server: {s}\n", .{@errorName(e)});
+    }
+    fn stop(self: *Running) void {
+        self.server.stop();
+        self.thread.join();
+    }
+};
+
+/// Everything until the server closes; null if it had not after two seconds (`connectWithRetry`).
+fn readToEnd(fd: posix.socket_t, buf: []u8) ?[]u8 {
+    var n: usize = 0;
+    while (true) {
+        const r = c.read(fd, buf[n..].ptr, buf.len - n);
+        if (r < 0) return null;
+        if (r == 0) return buf[0..n];
+        n += @intCast(r);
+    }
+}
+
+test "a client that sends all it has and half-closes is answered, then the connection ends" {
+    var s: Running = undefined;
+    try s.start(0);
+    defer s.stop();
+    const fd = try connectWithRetry(s.port);
+    defer _ = c.close(fd);
+    writeAll(fd, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\nHEAD /ok HTTP/1.1\r\nHost: x\r\n\r\n");
+    _ = c.shutdown(fd, c.SHUT.WR);
+    var buf: [1024]u8 = undefined;
+    const got = readToEnd(fd, &buf) orelse return error.StillOpen;
+    // "hello" once: the answer to HEAD ends with its head.
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, got, "HTTP/1.1 200 OK\r\n"));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, got, "hello"));
+    try testing.expect(std.mem.endsWith(u8, got, "\r\n\r\n"));
+}
+
+test "100 Continue is sent once, before the content, and not for content that will be refused" {
+    var s: Running = undefined;
+    try s.start(0);
+    defer s.stop();
+    var buf: [1024]u8 = undefined;
+    const fd = try connectWithRetry(s.port);
+    defer _ = c.close(fd);
+    writeAll(fd, "PUT /ok HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 4\r\nConnection: close\r\n\r\n");
+    try testing.expectEqualStrings("HTTP/1.1 100 Continue\r\n\r\n", buf[0..readResponse(fd, &buf)]);
+    writeAll(fd, "ab");
+    sleepMs(20);
+    writeAll(fd, "cd");
+    const got = readToEnd(fd, &buf) orelse return error.StillOpen;
+    try testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 200 OK\r\n"));
+
+    const big = try connectWithRetry(s.port);
+    defer _ = c.close(big);
+    writeAll(big, "PUT /ok HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 99999\r\n\r\n");
+    try testing.expect(std.mem.startsWith(u8, buf[0..readResponse(big, &buf)], "HTTP/1.1 413 "));
+}
+
+test "a request that keeps arriving slowly is cut off; a connection that is used is not" {
+    var s: Running = undefined;
+    try s.start(300);
+    defer s.stop();
+    const slow = try connectWithRetry(s.port);
+    defer _ = c.close(slow);
+    const busy = try connectWithRetry(s.port);
+    defer _ = c.close(busy);
+    var buf: [1024]u8 = undefined;
+    writeAll(slow, "GET /ok HTTP/1.1\r\nHost: x\r\nX: ");
+    for (0..10) |_| { // 1000 ms, never 300 ms without an octet
+        sleepMs(100);
+        writeAll(slow, "a");
+        writeAll(busy, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n");
+        try testing.expect(std.mem.startsWith(u8, buf[0..readResponse(busy, &buf)], "HTTP/1.1 200 "));
+    }
+    writeAll(slow, "\r\n\r\n");
+    try testing.expect(c.read(slow, &buf, buf.len) <= 0);
+}
+
+test "the time a connection waited does not count against the request" {
+    var s: Running = undefined;
+    try s.start(2000);
+    defer s.stop();
+    const fd = try connectWithRetry(s.port);
+    defer _ = c.close(fd);
+    var buf: [1024]u8 = undefined;
+    for (0..8) |i| { // the request arrives in the second half; other traffic keeps the worker awake
+        if (i == 4) writeAll(fd, "GET /ok HTTP/1.1\r\n");
+        sleepMs(300);
+        const other = try connectWithRetry(s.port);
+        defer _ = c.close(other);
+        writeAll(other, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n");
+        _ = readResponse(other, &buf);
+    }
+    writeAll(fd, "Host: x\r\n\r\n");
+    try testing.expect(std.mem.startsWith(u8, buf[0..readResponse(fd, &buf)], "HTTP/1.1 200 "));
+}
+
+test "an error response is followed by a clean end, though the client was still sending" {
+    var s: Running = undefined;
+    try s.start(0);
+    defer s.stop();
+    const fd = try connectWithRetry(s.port);
+    defer _ = c.close(fd);
+    // One write, more than the server's buffer: it answers with input still unread, and
+    // closing then would reset the connection.
+    const head = "PUT /ok HTTP/1.1\r\nHost: x\r\nContent-Length: 200000\r\n\r\n";
+    var request: [60_000]u8 = @splat('z');
+    @memcpy(request[0..head.len], head);
+    writeAll(fd, &request);
+    sleepMs(50);
+    _ = c.shutdown(fd, c.SHUT.WR);
+    var buf: [1024]u8 = undefined;
+    const got = readToEnd(fd, &buf) orelse return error.ConnectionReset;
+    try testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 413 "));
+}
+
+test "run reports an address that is taken" {
+    const port = try getFreePort();
+    const fd: posix.socket_t = @intCast(c.socket(c.AF.INET, c.SOCK.STREAM, 0));
+    defer _ = c.close(fd);
+    var addr = loopbackAddr(port);
+    try testing.expectEqual(@as(c_int, 0), c.bind(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)));
+    try testing.expectEqual(@as(c_int, 0), c.listen(fd, 1));
+    var server = Server.init(.{ .host = "127.0.0.1", .port = port, .workers = 2 }, testHandler);
+    try testing.expectError(error.BindFailed, server.run());
 }
 
 const test_keys = @import("zig_tls_test_keys");

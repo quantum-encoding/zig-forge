@@ -1,8 +1,10 @@
 # zerve
 
-A high-performance, evented HTTP/1.1 server core for Zig — non-blocking sockets,
-one readiness event loop per worker, and a per-connection state machine, built to
-compete with Zap/Actix on the Anton Putra throughput benchmark.
+`zerve` is an HTTP/1.1 server core for Zig: it reads requests, calls one handler function and
+writes its response, over plain TCP or TLS 1.3. Non-blocking sockets, one readiness event loop
+per worker, and a per-connection state machine.
+
+It serves no files, has no routing, and does not speak HTTP/2. Audited: [AUDIT.md](AUDIT.md).
 
 This is the design the thread-per-connection `std.http.Server` model (used by the
 `zig_ai_server` gateway) structurally can't match: no thread-per-connection, no
@@ -41,10 +43,16 @@ accept lock, no per-request heap allocation at steady state.
 - Keep-alive (1.1 default) and `Connection: close`, request **pipelining**
 - `TCP_NODELAY`, configurable backlog and worker count
 - Allocation-free response builder
-- **DoS hardening:** a request head larger than the read buffer gets a `431`
-  (not a busy-spin), a body that can't fit gets a `413`, a per-connection
-  **idle timeout** reaps slow-loris / half-open connections, and an optional
-  **`max_connections`** ceiling bounds the per-worker connection pool
+- `Expect: 100-continue`, `HEAD`, half-closed clients, absolute-form targets
+- **Strict framing:** a request that RFC 9112 does not allow is answered `400` and the
+  connection closed, never repaired: more than one `Content-Length` or one that is not plain
+  digits, a blank before a colon, a folded line, a stray CR, LF or NUL, a missing or second
+  `Host`. `Transfer-Encoding` is not supported: `411` for chunked, `501` for another coding,
+  `400` beside a `Content-Length`
+- **Bounded:** a request head larger than the read buffer gets a `431`, a body that can't
+  fit gets a `413`, each step of a connection has one `idle_timeout_ms` in all, and
+  `max_connections` bounds the per-worker connection pool. Out of descriptors, a worker
+  stops accepting for 100 ms at a time
 - Response-header-injection guard on `Response.content_type`
 
 - **HTTPS** (TLS 1.3 only) through the in-tree `zig_tls`: set `Config.tls`
@@ -65,7 +73,7 @@ var server = zerve.Server.init(.{ .port = 8443, .tls = &tls_config }, handle);
 
 The listener is then HTTPS and nothing else: a client that speaks plain HTTP or TLS 1.2 gets
 an alert. Certificates are Ed25519 or ECDSA P-256; `../zig_tls/README.md` has the full scope
-and what it does not support. A handshake must finish within one `idle_timeout_ms`. TLS adds
+and what it does not support. TLS adds
 about 17 KiB per connection, allocated when it is accepted. Handlers cannot yet see whether a
 request came over TLS. The bench binary takes `--cert chain.pem --key key.pem`.
 
@@ -75,12 +83,12 @@ request came over TLS. The bench binary takes `--cert chain.pem --key key.pem`.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `host` / `port` | `0.0.0.0:8080` | Bind address (IPv4). |
+| `host` / `port` | `0.0.0.0:8080` | Bind address, a dotted IPv4 address. `run` returns an error for anything else, and when it cannot listen. |
 | `workers` | `0` (= CPU count) | SO_REUSEPORT worker threads. |
 | `backlog` | `1024` | `listen()` backlog per worker. |
-| `idle_timeout_ms` | `30000` | Close a connection idle (no read progress) this long. `0` disables the sweep. The timer is monotonic-clock based, so a clock step can't defeat it; an actively-served keep-alive connection resets it on every read and is never reaped. |
+| `idle_timeout_ms` | `30000` | The longest a connection may take for any one of: the TLS handshake and the wait for a first request, the wait for a next one, one request arriving, one response leaving. Progress does not extend it. `0` disables the limit. Monotonic clock. |
 | `tls` | `null` | Serve HTTPS with this `zig_tls` configuration. |
-| `max_connections` | `0` (= unlimited) | Per-worker live-connection ceiling. At the cap, new accepts are drained and closed immediately instead of growing the pool. |
+| `max_connections` | `4096` | Per-worker live-connection ceiling, about 33 KiB each; `0` is unlimited. At the cap, new accepts are drained and closed immediately instead of growing the pool. |
 
 **Hard size ceiling.** The request **head and body share a fixed 16 KiB
 per-connection buffer.** A header block that exceeds it is answered with `431
@@ -123,15 +131,18 @@ pub fn main(init: std.process.Init) !void {
 
 ```sh
 zig build              # build the zerve-bench binary
-zig build test         # run the parser/response test suite
+zig build test         # parser, response and loopback tests
 zig build run          # serve on 0.0.0.0:8080 (workers = CPU count)
 zig build run -- 9000  # override the port
 ```
 
-Measured with `ab -k -n 20000 -c 50` on Linux x86_64 (16 threads, ReleaseSafe, client on the
-same machine): 42,000 requests/s over HTTP and 31,000 over HTTPS, none failed. With a new
-connection per request: 6,400/s over HTTP and 600/s over HTTPS (a P-256 certificate). An older
-Debug figure on macOS/arm64: 53,800 requests/s over HTTP.
+Measured 25 Dec 2026 with ab (`-c 50`, 20,000 requests; 5,000 for the last) on a cloud VM with 8
+vCPUs (e2-standard-8), ReleaseSafe, client on the same machine, none failed: 77,100 requests/s
+over HTTP and 45,300 over HTTPS with `-k`; with a new connection per request 12,600/s over HTTP
+and 1,270/s over HTTPS (a P-256 certificate).
+
+Checks against a running server and against Node's parser: `tools/wire_probe.py`,
+`tools/diff_node.py`.
 
 ## Platform
 
@@ -141,6 +152,8 @@ Debug figure on macOS/arm64: 53,800 requests/s over HTTP.
 ## Scope / not yet
 
 - No chunked **request** body decoding (responses use `Content-Length`).
+- `CONNECT` is answered `501`. Handlers see the method, target and path, not the header fields.
+- The path is not percent-decoded or normalised: a handler that maps it to files must do both.
 - Request head **and** body must fit the 16 KiB per-connection buffer; larger
   requests are rejected with `431`/`413` (see *Limits* above), not spooled.
 - HTTP/1.1 only.

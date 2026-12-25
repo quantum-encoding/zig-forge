@@ -10,8 +10,8 @@
 //    once it has fired, so an idle keep-alive connection never sits in the
 //    writable set burning wakeups. kqueue does that itself (ONESHOT); epoll has
 //    one registration per fd, so the server calls `disableWrite` when the write
-//    side is done. While a write waits, epoll watches for nothing else: input
-//    that cannot be processed yet would otherwise wake the loop forever.
+//    side is done. While a write waits, neither backend watches for input:
+//    what cannot be processed yet would otherwise wake the loop forever.
 //  - `udata` carries a tagged pointer to the connection (or 0 for a listener),
 //    so event dispatch is O(1) with no fd→object map.
 
@@ -136,13 +136,17 @@ const Kqueue = struct {
         try self.change(fd, c.EVFILT.READ, c.EV.ADD | c.EV.ENABLE, udata);
     }
 
-    /// Arm a one-shot write filter on `fd` (used only when a write blocked).
+    /// Arm a one-shot write filter on `fd` (used only when a write blocked), and stop
+    /// watching for input until `disableWrite`.
     pub fn enableWrite(self: *Kqueue, fd: i32, udata: usize) !void {
+        try self.change(fd, c.EVFILT.READ, c.EV.DISABLE, udata);
         try self.change(fd, c.EVFILT.WRITE, c.EV.ADD | c.EV.ENABLE | c.EV.ONESHOT, udata);
     }
 
-    /// Nothing to do: the write filter is one-shot.
-    pub fn disableWrite(_: *Kqueue, _: i32, _: usize) !void {}
+    /// The write filter is one-shot, so it is gone already.
+    pub fn disableWrite(self: *Kqueue, fd: i32, udata: usize) !void {
+        try self.change(fd, c.EVFILT.READ, c.EV.ENABLE, udata);
+    }
 
     /// Drop a connection's filters. Deleting the read filter is enough — the
     /// write filter is one-shot and self-clears; closing the fd removes the
