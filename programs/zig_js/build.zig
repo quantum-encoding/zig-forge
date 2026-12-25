@@ -22,7 +22,9 @@ pub fn build(b: *std.Build) void {
 
     const worker_mod = b.createModule(.{ .root_source_file = b.path("tools/test262_worker.zig"), .target = target, .optimize = optimize });
     worker_mod.addImport("zig_js", mod);
-    b.installArtifact(b.addExecutable(.{ .name = "test262-worker", .root_module = worker_mod, .use_llvm = llvm, .use_lld = lld }));
+    const worker = b.addInstallArtifact(b.addExecutable(.{ .name = "test262-worker", .root_module = worker_mod, .use_llvm = llvm, .use_lld = lld }), .{});
+    b.getInstallStep().dependOn(&worker.step);
+    b.step("worker", "Build only the test262 worker (tools/test262.py drives it)").dependOn(&worker.step);
 
     const unit = b.addTest(.{ .root_module = mod, .use_llvm = llvm, .use_lld = lld });
     b.step("test", "Unit tests").dependOn(&b.addRunArtifact(unit).step);
