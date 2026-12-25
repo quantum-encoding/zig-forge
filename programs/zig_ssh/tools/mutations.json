@@ -1,0 +1,494 @@
+[
+ {
+  "file": "src/wire.zig",
+  "what": "mpint keeps leading zeros",
+  "old": "while (n.len != 0 and n[0] == 0) n = n[1..];",
+  "new": "while (n.len > 40) n = n[1..];",
+  "tests": [
+   "anchors"
+  ]
+ },
+ {
+  "file": "src/wire.zig",
+  "what": "mpint without the sign byte",
+  "old": "n[0] & 0x80 != 0",
+  "new": "n[0] & 0x80 == 0x55",
+  "tests": [
+   "anchors"
+  ]
+ },
+ {
+  "file": "src/wire.zig",
+  "what": "empty names in a name-list",
+  "old": "if (c == ',' and previous == ',') return error.Malformed;",
+  "new": "",
+  "tests": [
+   "anchors"
+  ]
+ },
+ {
+  "file": "src/wire.zig",
+  "what": "name-list may end in a comma",
+  "old": "if (previous == ',') return error.Malformed;",
+  "new": "",
+  "tests": [
+   "anchors"
+  ]
+ },
+ {
+  "file": "src/wire.zig",
+  "what": "control characters in names",
+  "old": "if (c <= ' ' or c >= 0x7f) return error.Malformed;",
+  "new": "",
+  "tests": [
+   "anchors"
+  ]
+ },
+ {
+  "file": "src/wire.zig",
+  "what": "trailing bytes accepted",
+  "old": "if (r.pos != r.buf.len) return error.Malformed;",
+  "new": "_ = r;",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/cipher.zig",
+  "what": "chacha20 payload starts at block 0",
+  "old": "ChaCha.xor(packet[4..], packet[4..], 1, k.packet, nonce);\n                polyTag(tag",
+  "new": "ChaCha.xor(packet[4..], packet[4..], 0, k.packet, nonce);\n                polyTag(tag",
+  "tests": [
+   "anchors"
+  ]
+ },
+ {
+  "file": "src/cipher.zig",
+  "what": "chacha20 keys swapped",
+  "old": ".packet = key[0..32].*, .length = key[32..64].*",
+  "new": ".packet = key[32..64].*, .length = key[0..32].*",
+  "tests": [
+   "anchors"
+  ]
+ },
+ {
+  "file": "src/cipher.zig",
+  "what": "sequence number little-endian",
+  "old": "std.mem.writeInt(u64, &n, sequence, .big);",
+  "new": "std.mem.writeInt(u64, &n, sequence, .little);",
+  "tests": [
+   "anchors"
+  ]
+ },
+ {
+  "file": "src/cipher.zig",
+  "what": "chacha20 tag not checked",
+  "old": "if (!std.crypto.timing_safe.eql([tag_length]u8, expected, tag)) return error.CorruptPacket;",
+  "new": "if (tag[0] == expected[0] and tag[0] != tag[0]) return error.CorruptPacket;",
+  "tests": [
+   "anchors",
+   "transport"
+  ]
+ },
+ {
+  "file": "src/cipher.zig",
+  "what": "GCM tag not checked",
+  "old": "catch\n                    return error.CorruptPacket",
+  "new": "catch {}",
+  "tests": [
+   "transport"
+  ]
+ },
+ {
+  "file": "src/cipher.zig",
+  "what": "GCM nonce does not advance",
+  "old": "+% 1, .big",
+  "new": "+% 0, .big",
+  "tests": [
+   "recordings"
+  ]
+ },
+ {
+  "file": "src/cipher.zig",
+  "what": "GCM counter in the wrong bytes",
+  "old": ".big) +% 1, .big",
+  "new": ".big) +% (1 << 32), .big",
+  "tests": [
+   "recordings"
+  ]
+ },
+ {
+  "file": "src/kex.zig",
+  "what": "hybrid secrets in the wrong order",
+  "old": "h.update(pq);\n        h.update(classical);",
+  "new": "h.update(classical);\n        h.update(pq);",
+  "tests": [
+   "recordings"
+  ]
+ },
+ {
+  "file": "src/kex.zig",
+  "what": "hybrid secret as an mpint",
+  "old": "w.string(&k) catch",
+  "new": "w.mpint(&k) catch",
+  "tests": [
+   "recordings"
+  ]
+ },
+ {
+  "file": "src/kex.zig",
+  "what": "point of small order accepted",
+  "old": "X25519.scalarmult(secret.*, public.*) catch return error.KeyExchangeFailed;\n    if (std.crypto.timing_safe.eql([32]u8, k, @splat(0))) return error.KeyExchangeFailed;",
+  "new": "X25519.scalarmult(secret.*, public.*) catch @as([32]u8, @splat(0));",
+  "tests": [
+   "anchors"
+  ]
+ },
+ {
+  "file": "src/kex.zig",
+  "what": "client value of the wrong length",
+  "old": "if (init.len != max_init_length) return error.KeyExchangeFailed;",
+  "new": "if (init.len != max_init_length) return .fromHybrid(&x_secret, &x_secret);",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/kex.zig",
+  "what": "exchange hash leaves out a KEXINIT",
+  "old": "t.client_kexinit, t.server_kexinit,",
+  "new": "t.client_kexinit, t.client_kexinit,",
+  "tests": [
+   "recordings"
+  ]
+ },
+ {
+  "file": "src/kex.zig",
+  "what": "second key block without the first",
+  "old": "h.update(out[0..done]);",
+  "new": "h.update(out[0..0]);",
+  "tests": [
+   "recordings"
+  ]
+ },
+ {
+  "file": "src/kex.zig",
+  "what": "key letter ignored",
+  "old": "h.update(&.{letter});",
+  "new": "h.update(&.{letter & 0xf0});",
+  "tests": [
+   "recordings"
+  ]
+ },
+ {
+  "file": "src/keys.zig",
+  "what": "signature not checked",
+  "old": "Ed25519.Signature.fromBytes(sig).verify(message, pk) catch return error.BadSignature;",
+  "new": "_ = .{ message, pk, sig };",
+  "tests": [
+   "recordings",
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "strict: messages of other layers in the exchange",
+  "old": "if (only_kex) return error.ProtocolError;",
+  "new": "_ = only_kex;",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "strict: something before KEXINIT",
+  "old": "if (t.strict and !first_packet) return error.ProtocolError;",
+  "new": "if (t.strict and !first_packet) {}",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "strict: send sequence not reset",
+  "old": "if (t.strict) t.tx.sequence = 0;",
+  "new": "",
+  "tests": [
+   "recordings",
+   "transport"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "strict: receive sequence not reset",
+  "old": "if (t.strict) t.rx.sequence = 0;",
+  "new": "",
+  "tests": [
+   "recordings",
+   "transport"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "strict: our own names count for the peer's",
+  "old": "if (methods.contains(pair[theirs])) t.strict = true;",
+  "new": "if (methods.contains(pair[1 - theirs])) t.strict = true;",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "chacha20 without strict key exchange",
+  "old": "            return error.StrictKexRequired;",
+  "new": "            {}",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "wrong guess not skipped",
+  "old": "t.skip_guess = guessed and",
+  "new": "t.skip_guess = false and guessed and",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "right guess skipped",
+  "old": "!(std.mem.eql(u8, methods.first(), t.config.methods[0].name()) and",
+  "new": "!(false and",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "compression not negotiated",
+  "old": "if (!comp_cs.contains(\"none\") or !comp_sc.contains(\"none\")) return error.NoCommonAlgorithm;",
+  "new": "_ = .{ comp_cs, comp_sc };",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "host key algorithm not negotiated",
+  "old": "if (!host_keys.contains(keys.algorithm)) return error.NoCommonAlgorithm;",
+  "new": "",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "server's order decides",
+  "old": "while (it.next()) |name| {\n                    const a = T.fromName(name) orelse continue;\n                    if (std.mem.indexOfScalar(T, ours, a) != null) return a;\n                }",
+  "new": "_ = &it;\n                for (ours) |a| if (theirs.contains(a.name())) return a;",
+  "tests": [
+   "transport"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "NEWKEYS at any time",
+  "old": "if (t.stage != .newkeys) return error.ProtocolError;",
+  "new": "if (t.stage != .newkeys) return null;",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "KEXINIT twice",
+  "old": "if (t.stage != .idle) return error.ProtocolError;",
+  "new": "if (t.stage != .idle) return null;",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "keys renewed before there is a user",
+  "old": "if (t.open and !t.authenticated) return error.ProtocolError;",
+  "new": "",
+  "tests": [
+   "hostile",
+   "transport"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "upper layers during the exchange",
+  "old": "Message.service_request, Message.service_accept, 50...127 => {\n                if (exchanging) return error.ProtocolError;",
+  "new": "Message.service_request, Message.service_accept, 50...127 => {",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "EXT_INFO at any time",
+  "old": "if (!in_place and !again) return error.ProtocolError;",
+  "new": "_ = .{ in_place, again };",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "host key may change",
+  "old": "if (!known.eql(host_key)) return error.HostKeyChanged;",
+  "new": "_ = known;",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "host key signature not looked at",
+  "old": "try host_key.verify(&h, signature);",
+  "new": "_ = signature;",
+  "tests": [
+   "recordings",
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "no wait for the word on the host key",
+  "old": "t.stage = .decision;\n        return",
+  "new": "try t.sendNewKeys();\n        return",
+  "tests": [
+   "transport"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "no limit on a packet's length",
+  "old": "if (l > max_packet) return error.PacketTooLong;",
+  "new": "",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "length not in whole blocks",
+  "old": "if (counted % t.rx.state.blockLength() != 0) return error.Malformed;",
+  "new": "_ = counted;",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "padding too short",
+  "old": "if (padding < min_padding or padding > length - 2)",
+  "new": "if (padding > length - 2)",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "padding longer than the packet",
+  "old": "if (padding < min_padding or padding > length - 2)",
+  "new": "if (padding < min_padding or padding > length - 1)",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "no limit on output",
+  "old": "if (t.out.items.len - t.out_start > t.config.max_output) return error.OutputFull;",
+  "new": "",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "no limit on packets under one key",
+  "old": "if (d.packets == std.math.maxInt(u32)) return error.KeysExhausted;",
+  "new": "if (d.packets == std.math.maxInt(u32)) d.packets = 0;",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "keys not renewed by bytes",
+  "old": "t.tx.bytes >= t.config.rekey_bytes or t.rx.bytes >= t.config.rekey_bytes or",
+  "new": "",
+  "tests": [
+   "transport"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "keys not renewed by packets",
+  "old": "t.tx.packets >= t.config.rekey_packets or t.rx.packets >= t.config.rekey_packets",
+  "new": "false",
+  "tests": [
+   "transport"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "messages do not wait for new keys",
+  "old": "        if (t.sending_held) {",
+  "new": "        if (t.sending_held and payload.len == 0) {",
+  "tests": [
+   "transport"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "a session id for each exchange",
+  "old": "if (t.session_id == null) t.session_id = h.*;",
+  "new": "t.session_id = h.*;",
+  "tests": [
+   "transport"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "a client may say 1.99",
+  "old": "!(t.role == .client and std.mem.startsWith",
+  "new": "!(std.mem.startsWith",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "control characters in the version",
+  "old": "for (line) |c| if (c < ' ' or c > '~') return error.NotSsh;",
+  "new": "",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "no limit on lines before the version",
+  "old": "if (t.role == .server or t.preamble > max_preamble) return error.NotSsh;",
+  "new": "if (t.role == .server) return error.NotSsh;",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "no limit on the length of a line",
+  "old": "if (have.len > 8192) return error.NotSsh;",
+  "new": "",
+  "tests": [
+   "hostile"
+  ]
+ }
+]
