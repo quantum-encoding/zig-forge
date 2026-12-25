@@ -115,9 +115,24 @@ test "structure that does not hold together is refused" {
     try expectConfig(error.BadStructure, 10, 0x0b); // endpoint before any interface
 }
 
+test "a descriptor nobody parses may not run past the end either" {
+    var b = [_]u8{ 9, 2, 23, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 0, 255, 0, 0, 0, 5, 0x24, 1, 2, 3 };
+    _ = try d.Configuration.parse(&b);
+    b[18] = 6;
+    try testing.expectError(error.Truncated, d.Configuration.parse(&b));
+}
+
 test "an endpoint address may not repeat within a setting" {
     const b = [_]u8{ 9, 2, 32, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 2, 255, 0, 0, 0, 7, 5, 0x81, 2, 64, 0, 0, 7, 5, 0x81, 2, 64, 0, 0 };
     try testing.expectError(error.BadStructure, d.Configuration.parse(&b));
+}
+
+test "wMaxPacketSize: size in bits 10..0, extra transactions in 12..11 (USB 2.0 table 9-13)" {
+    const e = try d.Endpoint.parse(&.{ 7, 5, 0x81, 3, 0x00, 0x14, 4 });
+    try testing.expectEqual(1024, e.maxPacket());
+    try testing.expectEqual(3, e.transactions());
+    try testing.expect(usb.enumeration.packetSizeAllowed(e, .high));
+    try testing.expect(!usb.enumeration.packetSizeAllowed(e, .full));
 }
 
 test "a companion needs an endpoint and a burst of at most 16" {

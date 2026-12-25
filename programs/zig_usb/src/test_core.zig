@@ -81,6 +81,20 @@ test "a device swapped between two looks at the port is a new device" {
     try b.log.expect("+ 413c:2107 port 1 route 0 low Quiet Key\n-\n+ 093a:2510 port 1 route 0 low\n");
 }
 
+test "swapped on a SuperSpeed port, which is enabled again before anyone looks" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var first = bench.superHub();
+    var second = bench.superHub();
+    b.hc.plug(1, first.device());
+    b.run(1000);
+    b.hc.plug(1, second.device());
+    b.run(1000);
+    try b.log.expect("+ 174c:3074 port 1 route 0 super\n-\n+ 174c:3074 port 1 route 0 super\n");
+    try testing.expect(second.ports[1].powered);
+}
+
 test "hubs five deep, and what hangs below each when one is pulled" {
     var b: Bench = undefined;
     try b.init(.{});

@@ -88,6 +88,8 @@ test "capacities" {
     var long: [32]u8 = @splat(0xff);
     long[8..12].* = .{ 0, 0, 2, 0 };
     try testing.expectError(error.Unsupported, scsi.parseCapacity16(&long)); // bytes past 2^64
+    long[0] = 0; // 2^56 blocks of 2^9 bytes
+    try testing.expectError(error.Unsupported, scsi.parseCapacity16(&long));
     long[0..2].* = .{ 0, 0x0f };
     try testing.expectEqual(1 << 52, (try scsi.parseCapacity16(&long)).blocks);
 }

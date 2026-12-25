@@ -56,10 +56,18 @@ test "boot keyboard: modifiers, rollover, order (HID 1.11 appendix C)" {
     try t.expect("-700e1");
     k.feed(&d, &.{ 0, 0, 5, 0, 0, 0, 0, 0 }, t.sink());
     try t.expect("-70004");
-    k.feed(&d, &.{ 0, 0, 5 }, t.sink()); // cut short
+    k.feed(&d, &.{ 0, 0, 0 }, t.sink()); // cut short: the key held is not let go
     try t.expect("");
     k.releaseAll(t.sink());
     try t.expect("-70005");
+}
+
+test "a usage page written after its usages covers them, as Linux has it" {
+    // Consumer page in force, usage 30, 31, then Generic Desktop, then the item.
+    var d = try report.parse(gpa, &.{ 0x05, 0x0c, 0x09, 0x30, 0x09, 0x31, 0x05, 0x01, 0x75, 8, 0x95, 2, 0x81, 6 });
+    defer d.deinit(gpa);
+    try testing.expectEqual(0x10030, d.usage(d.fields[0], 0).?);
+    try testing.expectEqual(0x10031, d.usage(d.fields[0], 1).?);
 }
 
 test "boot mouse" {

@@ -94,12 +94,12 @@ never answers delays the others by its timeouts (about 9 s in all).
 | hid-tools decoding the recordings of bentiss/hid-devices | `zig build recordings` | 149 descriptors (136 recordings), 400,446 reports, 6,972,470 values; 26 keys named in remarks. 231 more reports are decoded but not compared: hid-tools misreads their descriptor |
 | QEMU 11.2's devices and controllers, both architectures | `zig build qemu` | @QEMU@ |
 
-`zig build test` runs @TESTS@ tests. Beside the anchors they cover enumeration, hubs five deep, hot
+`zig build test` runs 72 tests. Beside the anchors they cover enumeration, hubs five deep, hot
 unplugging at every moment, disks that break the transport in ten ways, and devices answering at
 random, over a scripted controller; and the xHCI driver over a register model that can hang
 commands, halt endpoints and die. The model was written by the same author as the driver, so it
 shows consistency with one reading of the specification; QEMU is the independent check.
-@MUTATIONS@ mutations are recorded in `MUTATIONS.md`.
+55 mutations are recorded in `MUTATIONS.md`.
 
 The parsers have fuzz tests (`std.testing.fuzz`) that `zig build test` runs on their seeds only;
 the hostile-input tests in the suite are seeded random mutation of real descriptors (75,000

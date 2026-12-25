@@ -287,6 +287,34 @@ test "transfers are cut at 64 KiB boundaries with the packets left counted" {
     b.model.halted = false;
 }
 
+test "the second event of a short transfer does not touch the transfer behind it" {
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    const memory = try gpa.alloc(u8, 1 << 16);
+    defer gpa.free(memory);
+    var disk = bench.disk(memory);
+    b.model.plug(1, disk.device());
+    b.run(500);
+    const mem = try b.dma(70_000);
+    defer b.platform.platform().dmaFree(mem);
+    // Two TRBs, 100 bytes arrive: §4.10.1.1 has the controller report the first TRB as short
+    // and then the last one too, by when the next transfer is at the head of the queue.
+    disk.state = .data_in;
+    disk.reply = memory[0..100];
+    disk.length = 70_000;
+    var first: usb.hcd.Transfer = .{ .device = 0, .endpoint = 0x81, .buffer = mem.phys, .length = 70_000 };
+    var second: usb.hcd.Transfer = .{ .device = 0, .endpoint = 0x81, .buffer = mem.phys, .length = 13 };
+    try b.host.submit(&first);
+    try b.host.submit(&second);
+    b.run(5);
+    try testing.expectEqual(.ok, first.status);
+    try testing.expectEqual(100, first.actual);
+    try testing.expectEqual(.ok, second.status);
+    try testing.expectEqual(13, second.actual);
+    try testing.expectEqualStrings("USBS", mem.bytes[0..4]);
+}
+
 test "intervals (xHCI table 6-12)" {
     const c = struct {
         fn f(n: u8) usb.hcd.EndpointConfig {

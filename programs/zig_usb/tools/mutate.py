@@ -3,7 +3,8 @@
 
     python3 -I tools/mutate.py ZIG [id ...]          # from programs/zig_usb
 
-Works on a copy in $TMPDIR, so the tree is never touched. Each mutation replaces one snippet
+Works on a copy in $TMPDIR (about 1 GB with its build cache, left there), so the tree is never
+touched. Each mutation replaces one snippet
 that must occur exactly once, runs the suite named with it (`zig build test-<suite>`), and must
 turn at least one test red. A mutation that does not compile is an error of this list, not a
 catch. Prints the table for MUTATIONS.md; exit 1 if any survived or did not compile.
@@ -20,7 +21,7 @@ M = [
     ("desc-endpoint-count", "fewer endpoints than declared are accepted", "descriptor.zig", "        if (s.endpoints_len != s.interface.endpoint_count) return error.BadStructure;\n", "", "descriptor"),
     ("desc-endpoint-twice", "one address may name two endpoints", "descriptor.zig", "                    if (addresses & bit != 0) return error.BadStructure;\n", "", "descriptor"),
     ("desc-endpoint-zero", "endpoint number 0 is accepted", "descriptor.zig", "        if (e.address & 0x0f == 0 or e.address & 0x70 != 0)", "        if (e.address & 0x70 != 0)", "descriptor"),
-    ("desc-max-packet", "wMaxPacketSize keeps its transaction bits", "descriptor.zig", "self.max_packet_raw & 0x7ff", "self.max_packet_raw & 0x1fff", "xhci"),
+    ("desc-max-packet", "wMaxPacketSize keeps its transaction bits", "descriptor.zig", "self.max_packet_raw & 0x7ff", "self.max_packet_raw & 0x1fff", "descriptor"),
     ("desc-mps0", "any bMaxPacketSize0 passes at full speed", "descriptor.zig", "            8, 16, 32, 64 => raw,\n            else => error.BadValue,", "            else => raw,", "descriptor"),
     ("plan-packet-size", "packet sizes the speed forbids are bound", "enumeration.zig", "        if (!packetSizeAllowed(b.in, speed)) continue;\n", "", "core"),
     ("enum-one-at-a-time", "two devices may be at the default address", "host.zig", "return self.bus_owner == null and self.enumerator.step == .idle;", "return self.enumerator.step == .idle;", "core"),
@@ -41,7 +42,7 @@ M = [
     ("hid-report-bits", "a report may be any size", "hid_report.zig", "        if (bits > max_report_bits - offset) return error.TooComplex;\n", "", "hid"),
     ("hid-value-bounds", "a field past the end of a short report reads as zero", "hid_report.zig", "        if (at + self.size > bits.len * 8) return null;\n        var v", "        if (at + self.size > bits.len * 8) return 0;\n        var v", "hid"),
     ("key-rollover", "ErrorRollOver releases every key", "input.zig", "and u & 0xffff >= 1 and u & 0xffff <= 3) return;", "and u & 0xffff > 0xffff) return;", "hid"),
-    ("key-array-order", "a key array overrides the modifier bits", "input.zig", "            if (f.kind == .input and f.report_id == id and !f.flags.variable) array(d, f, bits, &keys, &extra);\n        }\n", "        }\n        defer for (d.fields) |f| {\n            if (f.kind == .input and f.report_id == id and !f.flags.variable) array(d, f, bits, &self.keys, &self.extra);\n        };\n", "hid"),
+    ("key-array-order", "a key array overrides the modifier bits", "input.zig", "            if (f.kind != .input or f.report_id != id or !f.flags.variable) continue;\n", "            if (f.kind != .input or f.report_id != id) continue;\n            if (!f.flags.variable) {\n                array(d, f, bits, &keys, &extra);\n                continue;\n            }\n", "hid"),
     ("key-release-on-unplug", "keys stay down when the keyboard goes", "hid.zig", "        self.decoder.releaseAll(self.sink(host));\n", "        _ = host;\n", "core"),
     ("pointer-range", "a coordinate outside the logical range is believed", "input.zig", "                    if (v < f.logical_min or v > f.logical_max) continue;\n", "", "hid"),
     ("csw-tag", "a status for another command is accepted", "scsi.zig", "    if (std.mem.readInt(u32, b[4..8], .little) != tag) return error.Invalid;\n", "    _ = tag;\n", "storage"),
@@ -55,13 +56,13 @@ M = [
     ("xhci-link-toggle", "the cycle bit is not toggled at the end of a ring", "xhci.zig", "                self.enqueue = 0;\n                self.cycle ^= 1;", "                self.enqueue = 0;", "xhci_disk"),
     ("xhci-boundary", "a TRB may cross a 64 KiB boundary", "xhci.zig", "@min(left, 0x10000 - @as(u32, @intCast(at & 0xffff)))", "@min(left, 0x10000)", "xhci"),
     ("xhci-td-size", "TD Size is always 0", "xhci.zig", "piece | td_size << 17", "piece | (td_size & 0) << 17", "xhci"),
-    ("xhci-stale-event", "an event for a finished transfer ends the next one", "xhci.zig", "        if (offset >= t.hc.count) return;\n", "        if (offset >= t.hc.count) return self.giveBack(e, t, .ok, 0);\n", "xhci_disk"),
+    ("xhci-stale-event", "an event for a finished transfer ends the next one", "xhci.zig", "        if (offset >= t.hc.count) return;\n", "        if (offset >= t.hc.count) return self.giveBack(e, t, .ok, 0);\n", "xhci"),
     ("xhci-residue", "a short packet counts as a full one", "xhci.zig", "self.bytesThrough(e, t, offset) -| residue;", "self.bytesThrough(e, t, offset) -| (residue & 0);", "xhci"),
     ("xhci-reset-endpoint", "a halted endpoint is not reset", "xhci.zig", "Code.babble => self.resetEndpoint(index, dci),", "Code.babble => self.devices[index].endpoints[dci].state = .running,", "xhci"),
     ("xhci-timeout", "transfers never time out", "xhci.zig", "if (e.state != .running or now < t.hc.deadline_ns) continue;", "if (e.state != .running or now < t.hc.deadline_ns or now > 0) continue;", "xhci"),
     ("host-deadline", "poll does not say when a request in flight must be timed out", "host.zig", "        const waiting = self.hc.deadline();", "        const waiting: ?u64 = null;", "xhci"),
     ("xhci-command-timeout", "a hung command is waited for", "xhci.zig", "else if (self.commands.used > 0 and now >= self.pending[self.oldest].deadline)", "else if (self.commands.used > 0 and now == 0)", "xhci"),
-    ("xhci-abort-timeout", "a hung abort is waited for", "xhci.zig", "            if (now >= end) return self.die();\n", "            if (now == 0 and end > 0) return self.die();\n", "xhci"),
+    ("xhci-abort-timeout", "a hung abort is waited for", "xhci.zig", "            if (now >= end) return self.die();\n", "            if (now >= end and now == 0) return self.die();\n", "xhci"),
     ("xhci-dead", "internal errors are ignored", "xhci.zig", "(sts_system_error | sts_controller_error | sts_halted) != 0) return self.die();", "(sts_system_error & sts_controller_error) != 0) return self.die();", "xhci"),
     ("xhci-context-size", "64-byte contexts are laid out as 32", "xhci.zig", "if (hcc & 4 != 0) 64 else 32", "if (hcc & 4 != 0) 32 else 32", "xhci"),
     ("xhci-port-disable", "acknowledging a change writes back the enabled bit", "xhci.zig", "self.writePort(port, self.readPort(port) & Portsc.keep | bits);", "self.writePort(port, self.readPort(port) & (Portsc.keep | Portsc.enabled) | bits);", "xhci"),
@@ -95,6 +96,8 @@ def main():
             out, code = "error: 'hang.test.(the suite did not end)' failed", 1
         finally:
             open(path, "w").write(text)
+        if re.search(r"DiskQuota|NoSpaceLeft|quota exceeded", out):
+            sys.exit("out of disk space in %s; results from here on would mean nothing" % work)
         red = sorted(set(re.findall(r"error: '[\w.]*?\.test\.(.*?)' (?:failed|leaked|terminated|crashed|logged)", out)))
         if not red and code and re.search(r"panic|terminated|signal|crash", out):
             red = ["(the suite crashed)"]

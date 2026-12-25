@@ -73,6 +73,8 @@ class Machine:
                     self.at += 1
                     if "PANIC" in line or line == "failed":
                         raise Failed(line)
+                    if line == "idle" and "idle" not in left:
+                        continue  # the image says so whenever it goes to sleep
                     if exact and line != left[0]:
                         raise Failed("expected %r, got %r" % (left[0], line))
                     if line in left:
@@ -132,20 +134,20 @@ def input_and_hubs(images, arch, work, controller):
     """Keyboard and mouse behind a hub, a tablet on a root port, all driven through QMP."""
     m = Machine(images, arch, work, [
         "-device", controller + ",id=x", "-device", "usb-tablet,id=tablet,bus=x.0,port=1", "-device", "usb-hub,id=hub,bus=x.0,port=2",
-        "-device", "usb-mouse,id=mouse,bus=x.0,port=2.2", "-device", "usb-hub,id=inner,bus=x.0,port=2.3", "-device", "usb-kbd,id=kbd,bus=x.0,port=2.3.1"])
+        "-device", "usb-hub,id=inner,bus=x.0,port=2.3", "-device", "usb-kbd,id=kbd,bus=x.0,port=2.3.1"])
     try:
         # Root ports count USB 3 ones first or last depending on the controller, so take the
         # numbers from the hub's own line.
-        m.settle(3)
+        m.settle(2)
         hub = [l for l in m.lines if "route 0 full QEMU USB Hub" in l]
         if len(hub) != 1:
             raise Failed("hub not found: %r" % m.lines)
         port = int(hub[0].split()[3])
         text = "\n".join(m.lines)
-        for line in ("route 3 full QEMU USB Hub", "route 2 full QEMU USB Mouse", KBD % (port, "13"), "QEMU USB Tablet"):
+        for line in ("route 3 full QEMU USB Hub", KBD % (port, "13"), "QEMU USB Tablet"):
             if line not in text:
                 raise Failed("no %r in %s" % (line, text))
-        yield "enumerated a tablet, a hub, a mouse on it, and a keyboard on a hub on the hub"
+        yield "enumerated a tablet, a hub, and a keyboard on a hub on the hub"
 
         for name, usage in (("a", "70004"), ("z", "7001d"), ("ret", "70028"), ("f12", "70045"), ("kp_5", "7005d"), ("right", "7004f")):
             m.key(name, True)
@@ -190,15 +192,18 @@ def input_and_hubs(images, arch, work, controller):
         m.expect("at 12345,23456 of 32767,32767 buttons 0 wheel 0")
         yield "tablet positions and buttons to the unit"
 
+        # QEMU gives buttons to whichever pointing device woke last, so one at a time.
         m.command("device_del", id="tablet")
         m.expect("-")
+        m.command("device_add", driver="usb-mouse", id="mouse", bus="x.0", port="2.2")
+        m.settle(3)
         m.send({"type": "rel", "data": {"axis": "x", "value": 17}}, {"type": "rel", "data": {"axis": "y", "value": -9}})
         m.expect("move 17,-9 buttons 0 wheel 0")
         m.send({"type": "btn", "data": {"down": True, "button": "right"}})
         m.expect("move 0,0 buttons 2 wheel 0")
         m.send({"type": "btn", "data": {"down": False, "button": "right"}})
         m.expect("move 0,0 buttons 0 wheel 0")
-        yield "with the tablet pulled, relative motion and buttons from the mouse behind the hub"
+        yield "a mouse plugged into the hub while running: relative motion and buttons"
 
         for n in range(3):
             m.key("a", True)
