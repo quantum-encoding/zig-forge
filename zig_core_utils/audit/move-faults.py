@@ -10,7 +10,8 @@ at every call, and once with every write that claims success but writes nothing,
 or at the target; a target that was there must be as it was or be the complete new file; and
 success may only be claimed when all has arrived and nothing is left over. An error while
 flushing must be reported and keep the source, and whatever keeps a temporary name must be
-named in a message. Where systemd
+named in a message. Then a tree and a file are moved while one of the two disks goes away
+before each call that uses it: what is said about each must be true, and said once. Where systemd
 empties /dev/shm of a user's files at logout, stay logged in meanwhile. Works in one new
 folder on each side and leaves both, some hundred MB, behind. The status is 1 if anything failed.
 """
@@ -169,6 +170,79 @@ def note(ok, text):
     n += 1; bad += not ok
     if not ok or A.v: print("ok  " if ok else "BAD ", text, flush=True)
 
+def lost_layout(side, name):
+    """A tree and two files to move from or to the disk that will go away, and all its paths."""
+    here, there = (DST, SRC) if side == "from" else (SRC, DST)
+    s, d = f"{here}/{name}-s", f"{there}/{name}-d"; os.mkdir(d)
+    for x in ("a/t/sub", "b"): os.makedirs(f"{s}/{x}")
+    for n in ("one", "two", "sub/three"): write(f"{s}/a/t/{n}", n.encode() * 900, n.encode())
+    for n in ("f", "g"): write(f"{s}/b/{n}", n.encode() * 900, n.encode())
+    top = s if side == "from" else d; dev = os.stat(top).st_dev; paths = []
+    for at, ds, fs in os.walk(top): paths += [at, at + "/"] + [f"{at}/{n}" for n in fs]
+    if side == "to": paths += [f"{d}/{n}" for n in ("t", "f", "g")]
+    up = os.path.dirname(top)
+    while os.stat(up).st_dev == dev:
+        paths += [up, up.rstrip("/") + "/"]
+        if up == "/": break
+        up = os.path.dirname(up)
+    return [f"{s}/a/t", f"{s}/b/f", f"{s}/b/g"], d, [x for p in paths for x in ("-P", p)]
+
+
+def lost_run(side, name, faults):
+    ops, d, paths = lost_layout(side, name); log = f"{SRC}/{name}.trace"
+    r = S.run(["strace", "-qq", "-o", log, *paths, *[x for f in faults for x in ("-e", "inject=" + f)], Z, *ops, d + "/"], stdin=S.DEVNULL, capture_output=True)
+    err = [l for l in r.stderr.decode(errors="replace").splitlines() if not l.startswith("strace: Requested path")]
+    with open(log, errors="replace") as f: calls = [m.group(1) for l in f if (m := re.match(r"(\w+)\(", l))]
+    return ops, d, r.returncode, err, calls, "INJECTED" in open(log, errors="replace").read()
+
+
+def lost_verdict(side, ops, d, code, err):
+    warned.on = False
+    def full(root, n): return all(read(f"{root}/{x}", x.encode()) == x.encode() * 900 for x in ("one", "two", "sub/three")) if n == "t" else read(root, n.encode()) == n.encode() * 900
+    names = [os.path.basename(o) for o in ops]; came = [n for n in names if full(f"{d}/{n}", n)]
+    for o, n in zip(ops, names):
+        if n not in came and not full(o, n): return f"{n} is whole at neither side"
+        if n not in came and os.path.lexists(f"{d}/{n}"): return f"an incomplete {n} has the name of the target"
+    if side == "from" and leftovers(d): return "the unfinished copy stays on the disk that is still there"
+    if code == 0: return None if len(came) == 3 and not any(os.path.lexists(o) for o in ops) else "success, but not all was moved"
+    # An original that has another name for a moment, and cannot get its own back, is named.
+    err = [l for l in err if "cannot give '.zmv-old-" not in l]
+    if len(err) != 1: return f"{len(err)} lines"
+    if "went away" not in err[0]: return "the lost disk is not named"
+    m = re.search(r"'([^']*)' has arrived", err[0])
+    if m and os.path.basename(m.group(1)) not in came: return "says that something arrived that did not"
+    told = re.search(r"(\d+) files? w\w+ not moved", err[0]); rest = re.search(r"'([^']*)'(?: and the (\d+) after it)? w\w+ not moved", err[0])
+    if m: kept = ops[ops.index(m.group(1)) + 1:]
+    elif rest: kept = ops[ops.index(rest.group(1)):]
+    else: kept = next((ops[i:] for i in range(3) if told and sum(3 if n == "t" else 1 for n in names[i:]) == int(told.group(1))), None)
+    if kept is None or (kept and not told and not rest) or (not kept and (told or rest or not m)): return "does not say correctly what was not moved"
+    if rest and int(rest.group(2) or 0) != len(kept) - 1: return "counts the operands that were not moved wrongly"
+    for o, n in zip(ops, names):
+        if o in kept and not full(o, n): return f"says that {n} is untouched, which it is not"
+        # The copy may have its name on the lost disk already, but was not flushed there.
+        if o in kept and n in came and side == "from": return f"says that {n} was not moved, but it has arrived"
+        if o not in kept and n not in came: return f"does not say that {n} was not moved"
+        if o not in kept and not (m and m.group(1) == o) and os.path.lexists(o): return f"does not say that originals of {n} remain"
+    return None
+
+
+def lose(side, stays):
+    """Let every call on one disk fail from a certain one on, for each such call. With
+    `stays` its folders can still be looked at, as Linux leaves them where it was mounted."""
+    ops, d, code, err, calls, _ = lost_run(side, f"lost-{side}-{stays:d}-plain", [])
+    note(code == 0 and not err and len(calls) > 50, f"lost {side}: {len(calls)} calls without a fault, exit {code} {err}")
+    names = sorted(set(calls) - SKIP - {"close"} - ({"statx", "fstat", "newfstatat"} if stays else set()))
+    def at(i):
+        # A path on the lost disk is not found; what is open or on its way there fails.
+        faults = [f"{c}:error={'ENOENT' if 'stat' in c and c != 'fstat' else 'ENXIO'}:when={calls[:i].count(c) + 1}+" for c in names]
+        ops, d, code, err, _, hit = lost_run(side, f"lost-{side}-{stays:d}-{i}", faults)
+        return i, (lost_verdict(side, ops, d, code, err) if hit else None), code, err
+    with F.ThreadPoolExecutor(4) as pool:
+        # Before the first call it is a disk that was never there.
+        for i, wrong, code, err in pool.map(at, range(2 if side == "to" else 1, len(calls))):
+            note(wrong is None, f"lost {side}{', folder stays,' if stays else ''} before call {i} {calls[i]}: {wrong or ''} (exit {code}) {err[:3]}")
+
+
 remains = collections.Counter()
 with F.ThreadPoolExecutor(4) as pool:
     for kind in ("file", "over", "backup", "tree"):
@@ -179,6 +253,8 @@ with F.ThreadPoolExecutor(4) as pool:
         for r in pool.map(lambda j: run(kind, f"{kind}-{j[0]}", j[1]), enumerate(jobs)):
             note(r[2] is None, f"{r[0]} {r[1]}: {r[2] or ''} (exit {r[3]}) {r[5][:200] if r[2] else ''}")
             if r[4]: remains[(kind, re.sub(r":when.*", "", r[1]))] += 1
+for side in ("from", "to"):
+    for stays in (False, True): lose(side, stays)
 for (kind, what), k in sorted(remains.items()): print(f"left a temporary name and said so: {kind} {what} {k} times")
 print(f"{n} checks, {bad} bad; files in {SRC} and {DST}")
 sys.exit(bad > 0)

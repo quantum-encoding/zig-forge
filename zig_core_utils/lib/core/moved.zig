@@ -18,19 +18,40 @@ pub fn idOf(s: Stat) Id {
 /// lost. What was mounted there then has another device or none.
 pub const Place = struct {
     path: []const u8,
+    /// The same without links, to find what is left above it.
+    real: []const u8,
     dev: u64,
 
     pub fn of(path: []const u8) ?Place {
         const st = sys.stat(path) catch return null;
-        return .{ .path = core.dupe(path), .dev = st.dev() };
+        const p = core.dupe(path);
+        return .{ .path = p, .real = core.fs.canonical(path, .all, false) catch p, .dev = st.dev() };
     }
 
+    /// A folder that somebody renamed or removed is missing as well, but then the nearest
+    /// one above it that still exists is on the same disk.
     pub fn isGone(p: Place) bool {
-        const st = sys.stat(p.path) catch |e| return switch (e) {
-            error.ENOENT, error.ENOTDIR, error.ENXIO, error.ENODEV, error.EIO, error.ENOTCONN, error.ESTALE, error.ETIMEDOUT => true,
-            else => false,
-        };
-        return st.dev() != p.dev;
+        var at = p.path;
+        var up = p.real;
+        while (true) {
+            const st = sys.stat(at) catch |e| switch (e) {
+                error.ENOENT, error.ENOTDIR => {
+                    if (up.len == 0) return true;
+                    at = up;
+                    const k = std.mem.lastIndexOfScalar(u8, up, '/') orelse 0;
+                    up = if (up.len == 1) "" else up[0..@max(k, 1)];
+                    continue;
+                },
+                error.EIO, error.ESTALE, error.ETIMEDOUT => return true,
+                else => return says(e),
+            };
+            return st.dev() != p.dev;
+        }
+    }
+
+    /// Whether an error means by itself that a disk is gone.
+    pub fn says(e: anyerror) bool {
+        return e == error.ENXIO or e == error.ENODEV or e == error.ENOTCONN;
     }
 };
 
@@ -57,9 +78,14 @@ pub const Moved = struct {
     gone: std.ArrayListUnmanaged(Id) = .empty,
     /// Whether the originals are on a file system that numbers files afresh.
     renumbers: ?bool = null,
-    /// Where the originals are, and whether their disk went away while they were removed.
+    /// Where the originals and the copies are.
     home: ?Place = null,
-    away: bool = false,
+    to: ?Place = null,
+    /// Set once one of these disks went away while originals were removed: its folder, or
+    /// "" if it is not known which.
+    away: ?[]const u8 = null,
+    /// Why `check` could not compare a file with its copy, if that made it `changed`.
+    trouble: ?sys.Error = null,
 
     /// `needed`: it holds the attributes of a file that stayed.
     pub const Finding = enum { copied, new, changed, needed };
@@ -72,6 +98,7 @@ pub const Moved = struct {
 
     /// Whether `name` in `dir`, called `path` in the move, is still what was copied.
     pub fn check(m: *Moved, dir: sys.fd_t, name: []const u8, path: []const u8, st: Stat) Finding {
+        m.trouble = null;
         const i = m.items.get(path) orelse return .new;
         if (st.kind() != i.st.kind()) return .changed;
         // What is inside a directory is checked by itself. Another number means that it
@@ -86,12 +113,19 @@ pub const Moved = struct {
         if (st.same(i.st)) {
             const quiet = st.ctime.order(i.st.ctime) == .eq or m.touched.contains(idOf(st));
             if (!quiet or !unchanged(i.st, st)) return .changed;
-            return if (!i.recent or alike(dir, name, st, i.dst)) .copied else .changed;
+            return if (!i.recent or m.matches(dir, name, st, i.dst)) .copied else .changed;
         }
         // FAT gives a file a new number when it is looked up again. Elsewhere this is
         // another file. It can be the copy itself, with the original's contents, if
         // both names lead to one place, as through an overlay.
-        return if (m.renumbered(path) and unchanged(i.st, st) and alike(dir, name, st, i.dst)) .copied else .changed;
+        return if (m.renumbered(path) and unchanged(i.st, st) and m.matches(dir, name, st, i.dst)) .copied else .changed;
+    }
+
+    fn matches(m: *Moved, dir: sys.fd_t, name: []const u8, st: Stat, dst: []const u8) bool {
+        return alike(dir, name, st, dst) catch |e| {
+            m.trouble = e;
+            return false;
+        };
     }
 
     /// Whether files where `path` is may get new numbers while nothing happens to them.
@@ -188,10 +222,7 @@ pub fn take(dir: sys.fd_t, name0: []const u8, st: Stat, item: ?Item) sys.Error!b
         (if (!same) null else if (if (st.isDir()) sys.rmdirAt(dir, aside) else sys.unlinkAt(dir, aside)) |_| return true else |x| x)
     else |x|
         x;
-    putBack(dir, aside, name) catch |x| {
-        core.fail(x, "cannot give {f} its name {f} back", .{ core.qa(aside), core.qa(name) });
-        return false;
-    };
+    putBack(dir, aside, name) catch |x| core.fail(x, "cannot give {f} its name {f} back", .{ core.qa(aside), core.qa(name) });
     return if (e) |x| x else false;
 }
 
@@ -482,22 +513,21 @@ pub fn unchanged(a: Stat, b: Stat) bool {
         a.mtime.order(b.mtime) == .eq and a.rdev_major == b.rdev_major and a.rdev_minor == b.rdev_minor;
 }
 
-fn alike(dir: sys.fd_t, name: []const u8, st: Stat, dst: []const u8) bool {
+fn alike(dir: sys.fd_t, name: []const u8, st: Stat, dst: []const u8) sys.Error!bool {
     if (st.isLink()) {
         var x: [4096]u8 = undefined;
         var y: [4096]u8 = undefined;
-        const a = sys.readlinkAt(dir, name, &x) catch return false;
-        const b = sys.readlinkAt(sys.cwd, dst, &y) catch return false;
+        const a = try sys.readlinkAt(dir, name, &x);
+        const b = try sys.readlinkAt(sys.cwd, dst, &y);
         return std.mem.eql(u8, a, b);
     }
     if (!st.isReg()) return true;
-    const a = sys.openAt(dir, name, .{ .nofollow = true, .nonblock = true }) catch return false;
+    const a = try sys.openAt(dir, name, .{ .nofollow = true, .nonblock = true });
     defer sys.close(a);
-    const now = sys.fstat(a) catch return false;
-    if (!now.same(st)) return false;
-    const b = sys.open(dst, .{ .nofollow = true, .nonblock = true }) catch return false;
+    if (!(try sys.fstat(a)).same(st)) return false;
+    const b = try sys.open(dst, .{ .nofollow = true, .nonblock = true });
     defer sys.close(b);
-    return sameContents(a, b) catch false;
+    return sameContents(a, b);
 }
 
 var left: [131072]u8 align(4096) = undefined;
@@ -630,4 +660,25 @@ test "a file is set aside in its own directory, and one that is not the same com
     while (try d.nextChild()) |e| try std.testing.expectEqual(1, e.name.len);
     try std.testing.expect(try takeAway(sys.cwd, f, try sys.lstat(f)));
     try std.testing.expectError(error.ENOENT, sys.lstat(f));
+}
+
+test "a folder that was renamed or removed does not count as a lost disk" {
+    core.arena = std.heap.page_allocator;
+    const base = core.getenvTest("TMPDIR") orelse "/tmp";
+    const top = core.join(base, try std.fmt.allocPrint(core.arena, "zcu-place-{d}-{d}", .{ sys.getpid(), sys.now(.mono).nsec }));
+    try sys.mkdirAt(sys.cwd, top, 0o700);
+    defer {
+        var r: core.remove.Remover = .{ .o = .{ .recursive = true, .force = true } };
+        r.remove(top);
+    }
+    const a = core.join(top, "a");
+    const b = core.join(a, "b");
+    for ([_][]const u8{ a, b }) |d| try sys.mkdirAt(sys.cwd, d, 0o700);
+    var p = Place.of(b).?;
+    try std.testing.expect(!p.isGone());
+    try sys.renameAt(sys.cwd, a, sys.cwd, core.join(top, "c"), .noreplace);
+    try std.testing.expect(!p.isGone());
+    // As when the folder that is left is where the disk was mounted.
+    p.dev += 1;
+    try std.testing.expect(p.isGone());
 }

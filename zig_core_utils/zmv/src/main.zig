@@ -43,19 +43,32 @@ pub fn main(i: core.Init) u8 {
     return core.start(i, "zmv", help, run);
 }
 
-/// Say once that a disk went away, and what that means for the files not moved.
-fn stopped(c: *copy.Copier, rest: []const []const u8, arrived: bool) void {
-    const disk = if (c.taken.away) c.taken.home.?.path else c.away.?;
-    const which: []const u8 = if (disk.len > 0) "the disk of " else "a disk";
-    const name = if (disk.len > 0) std.fmt.allocPrint(core.arena, "{f}", .{core.qa(if (disk.len > 1) std.mem.trimEnd(u8, disk, "/") else disk)}) catch core.oom() else "";
-    if (arrived) return core.warn("{s}{s} went away; what was to be moved from it has arrived, but originals are still on it", .{ which, name });
+/// Say once that a disk went away, and what that means for each operand from here on.
+/// `arrived` is one that was copied completely, but whose originals did not all go.
+fn stopped(c: *copy.Copier, arrived: ?[]const u8, rest: []const []const u8) void {
+    const disk = c.taken.away orelse c.away.?.path;
+    const which = if (disk.len > 0) print("the disk of {f}", .{core.qa(if (disk.len > 1) std.mem.trimEnd(u8, disk, "/") else disk)}) else "a disk";
+    const f = arrived orelse return core.warn("{s} went away; {s}", .{ which, untouched(rest) });
+    core.warn("{s} went away; {f} has arrived, but not all of its originals were removed{s}{s}", .{ which, core.qa(f), if (rest.len > 0) "; " else "", if (rest.len > 0) untouched(rest) else "" });
+}
+
+/// How much is in operands that were not moved: files, if all of them can still be counted.
+fn untouched(rest: []const []const u8) []const u8 {
     var files: usize = 0;
+    var all = true;
     var w: core.fs.Walk = .{ .operands = rest, .recurse = true };
-    while (w.next()) |e| if (e.kind == .node) {
-        files += 1;
+    while (w.next()) |e| switch (e.kind) {
+        .node => files += 1,
+        .pre, .post, .cycle => {},
+        .no_stat, .unreadable => all = false,
     };
-    if (files == 0) return core.warn("{s}{s} went away; the files on it were not moved", .{ which, name });
-    core.warn("{s}{s} went away; {d} file{s} not moved and {s} untouched", .{ which, name, files, if (files == 1) " was" else "s were", if (files == 1) "is" else "are" });
+    if (all and files > 0) return print("{d} file{s} not moved and {s} untouched", .{ files, if (files == 1) " was" else "s were", if (files == 1) "is" else "are" });
+    if (rest.len == 1) return print("{f} was not moved and is untouched", .{core.qa(rest[0])});
+    return print("{f} and the {d} after it were not moved and are untouched", .{ core.qa(rest[0]), rest.len - 1 });
+}
+
+fn print(comptime fmt: []const u8, args: anytype) []const u8 {
+    return std.fmt.allocPrint(core.arena, fmt, args) catch core.oom();
 }
 
 const O = enum { backup, b, exchange, force, interactive, no_clobber, no_copy, strip, suffix, target, no_target, update, u, verbose, context, debug, help, version };
@@ -136,9 +149,9 @@ fn run(args: []const []const u8) u8 {
         const dst = if (t.dir) |d| copy.into(d, f) else t.last;
         // The source goes only after a complete copy to another file system.
         const arrived = c.move(f, dst);
-        if (arrived) gone.remove(f);
-        if (c.away != null or c.taken.away) {
-            stopped(&c, t.files[n + @intFromBool(arrived) ..], arrived);
+        if (arrived and c.away == null) gone.remove(f);
+        if (c.away != null or c.taken.away != null) {
+            stopped(&c, if (arrived) f0 else null, t.files[n + @intFromBool(arrived) ..]);
             break;
         }
         if (arrived) c.settled();
