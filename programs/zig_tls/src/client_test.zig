@@ -511,6 +511,14 @@ test "QUIC mode as the client" {
     try expect(s.c.nextEvent().? == .complete);
     try expectError(error.UnexpectedMessage, s.c.feed(.application, &.{ 24, 0, 0, 1, 0 }));
 
+    // A server that answers ALPN but sends no transport parameters (RFC 9001 section 8.2).
+    var t: Script = .{};
+    try t.init(.{ .transport = .{ .quic = "ours" } });
+    defer t.deinit();
+    try t.c.feed(.initial, t.hello);
+    t.drain();
+    try expectError(error.MissingExtension, t.c.feed(.handshake, "\x08\x00\x00\x0b\x00\x09\x00\x10\x00\x05\x00\x03\x02h3"));
+
     var r: Rig = undefined;
     try r.good();
     defer r.deinit();
@@ -528,6 +536,9 @@ test "tickets are read past, malformed ones refused, and other messages too" {
         .{ &.{ 13, 0, 0, 1, 0 }, error.UnexpectedMessage },
         .{ &.{ 24, 0, 0, 1, 2 }, error.IllegalParameter },
         .{ &.{ 0, 0, 0, 0 }, error.UnexpectedMessage }, // HelloRequest
+        // A good KeyUpdate, but a good ticket behind it under the old keys (RFC 8446 section 5.1).
+        .{ &.{ 24, 0, 0, 1, 0 }, null },
+        .{ &.{ 24, 0, 0, 1, 0, 4, 0, 0, 14, 0, 0, 0, 9, 1, 2, 3, 4, 0, 0, 1, 7, 0, 0 }, error.UnexpectedMessage },
     }) |case| {
         var r: Rig = undefined;
         try r.good();

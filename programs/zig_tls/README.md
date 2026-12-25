@@ -1,26 +1,39 @@
 # zig_tls
 
-The server side of TLS 1.3 (RFC 8446) in pure Zig: a transport-agnostic handshake core, a record layer on top of it, and a blocking stream wrapper, using only primitives from `std.crypto`.
+TLS 1.3 (RFC 8446), server and client, in pure Zig: transport-agnostic handshake cores, a record layer on top of them, and blocking stream wrappers, using only primitives from `std.crypto`.
 
-There is no client here, no TLS 1.2 and no 0-RTT.
+There is no TLS 1.2 and no 0-RTT, and the client does not resume sessions.
 
 ## What it does
 
-- **Cipher suites:** AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305. **Key exchange:** X25519 and P-256, with HelloRetryRequest when the client guessed wrong.
-- **Certificates:** Ed25519 and ECDSA P-256, chosen by SNI and by what the client can verify. Chains from PEM; keys from PKCS#8 or SEC1 PEM. A key held elsewhere (an HSM, an agent) plugs in as `PrivateKey.external`.
+Both sides:
+
+- **Cipher suites:** AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305. **Key exchange:** X25519, P-256 and P-384 (a server takes P-384 only if `Config.groups` lists it), with HelloRetryRequest when the client guessed wrong.
 - **ALPN**, key updates in both directions (automatic before the AES-GCM record limit), `close_notify`, keying material exporters.
-- **Session tickets:** stateless, sealed with XChaCha20-Poly1305 under a key you rotate, always with a fresh key exchange (`psk_dhe_ke`), bound to the server name.
 - **QUIC** carriage of the handshake (RFC 9001), without records.
+
+The client:
+
+- **Always authenticates the server:** a chain to roots the caller gives, for the name asked for, valid at the time the caller gives, not barred from signing or from being a TLS server. Then the signature that proves the server has the key. A caller with other rules (a pinned key) writes them as `trust.Policy.custom`; there is no switch to accept anything.
+- Server keys: Ed25519, ECDSA P-256 and P-384, RSA from 2048 bits (PSS).
+- When ALPN is offered, an answer is required unless `require_alpn` is off.
+
+The server:
+
+- **Certificates:** Ed25519 and ECDSA P-256, chosen by SNI and by what the client can verify. Chains from PEM; keys from PKCS#8 or SEC1 PEM. A key held elsewhere (an HSM, an agent) plugs in as `PrivateKey.external`.
+- **Session tickets:** stateless, sealed with XChaCha20-Poly1305 under a key you rotate, always with a fresh key exchange (`psk_dhe_ke`), bound to the server name.
 
 The core does no I/O, reads no clock and makes no randomness; the caller passes an allocator, `Entropy` and `Clock`. `zig build test` compiles it for freestanding x86_64 and aarch64.
 
 ## What it does not do
 
-- **No client side**, no DTLS.
-- **No TLS 1.2 or older.** Such clients get a `protocol_version` alert.
+- **No DTLS.**
+- **No TLS 1.2 or older.** Such peers get a `protocol_version` alert.
+- **The client does not resume sessions** (tickets are read past), and has no client certificate: a server that asks gets an empty one.
+- **No revocation checks** (OCSP, CRLs), no Certificate Transparency, and no name constraints: a chain with a critical extension `std.crypto.Certificate` does not know is refused. A certificate without subjectAltName is matched by its common name, as std does.
 - **No 0-RTT.** Tickets never invite it. If a client sends early data anyway it is skipped, up to 16 KiB, and never delivered.
-- **No RSA keys.** `std.crypto.ff` has constant-time modular exponentiation, but `std.crypto` has no RSA private-key operation, and this library does not write its own. RSA certificates work only through `PrivateKey.external`, with RSA-PSS-SHA256.
-- **No client certificates**, no P-384 or post-quantum key exchange, no OCSP stapling, SCTs, certificate compression, raw public keys, ECH, GREASE or `record_size_limit`. Unknown extensions are ignored, as RFC 8446 requires.
+- **No RSA keys in a server.** `std.crypto.ff` has constant-time modular exponentiation, but `std.crypto` has no RSA private-key operation, and this library does not write its own. RSA certificates work only through `PrivateKey.external`, with RSA-PSS-SHA256.
+- **A server does not ask for client certificates.** No post-quantum key exchange, no OCSP stapling, SCTs, certificate compression, raw public keys, ECH, GREASE or `record_size_limit`. Unknown extensions are ignored, as RFC 8446 requires.
 - Every `Connection` holds a 16 KiB record buffer.
 - **Not audited.** Constant time is inherited from `std.crypto` (X25519, P-256, ECDSA, AEADs, base64) and has not been measured here. On CPUs without AES instructions `std.crypto` uses table lookups with software mitigations; put `chacha20_poly1305_sha256` first in `Config.cipher_suites` there. Secrets are wiped from the structures that hold them; copies the compiler leaves in registers or on the stack are not.
 
@@ -53,7 +66,27 @@ try s.writeAll("hello");
 try s.close();
 ```
 
-In an event loop, use `Connection` directly:
+A client, the same way:
+
+```zig
+var roots: tls.trust.Bundle = .empty; // std.crypto.Certificate.Bundle
+defer roots.deinit(gpa);
+try roots.rescan(gpa, io, now); // the system's, or tls.trust.addRootsFromPem(gpa, &roots, pem, seconds)
+const config: tls.ClientConfig = .{
+    .entropy = tls.system.entropy,
+    .server_name = "example.com", // or an IP address
+    .trust = .{ .roots = &roots },
+    .now = seconds, // Unix time, for certificate validity
+    .alpn = &.{"h2"},
+};
+var conn = try tls.ClientConnection.init(gpa, &config, .{});
+defer conn.deinit();
+const s = tls.ClientStream(tls.system.Socket).init(&conn, &socket);
+try s.handshake(deadline); // error.UnknownCa, .CertificateExpired, .CertificateNameMismatch, …
+try conn.hs.exportKeyingMaterial("EXPORTER-my-label", context, &key);
+```
+
+In an event loop, use `Connection` or `ClientConnection` directly:
 
 | Call | When |
 |---|---|
@@ -64,7 +97,7 @@ In an event loop, use `Connection` directly:
 | `transportClosed()` | end of stream; `error.Truncated` without a `close_notify` |
 | `close()` | queues `close_notify` |
 
-`tools/server.zig` is a complete small server.
+`tools/server.zig` and `tools/client.zig` are complete small programs.
 
 ## The handshake core, for QUIC and other carriers
 
@@ -108,6 +141,8 @@ Event order for a full handshake: `write initial` (ServerHello), `secret handsha
 
 QUIC mode (`.transport = .quic`) follows RFC 9001: a non-empty `legacy_session_id` is refused (`illegal_parameter`), a missing `quic_transport_parameters` is `missing_extension`, no ALPN overlap or no ALPN at all is `no_application_protocol`, a TLS KeyUpdate is `unexpected_message`, and tickets never carry `max_early_data_size`. ChangeCipherSpec belongs to the record layer, so it does not exist here.
 
+`ClientHandshake` has the same shape. `init(gpa, *const ClientConfig, ClientOptions)`, then `start()` queues the ClientHello; `.transport = .{ .quic = our_transport_parameters }`. Its events: `write initial`; after the ServerHello `secret handshake server` and `client`; then, once the server's certificate and Finished check out, `peer_transport_parameters`, `write handshake`, `secret application server` and `client`, `complete`.
+
 Rules for the caller: act on events in order; copy or use a `secret` before the next call; do not move the `Handshake` while events are pending.
 
 ## Evidence
@@ -116,18 +151,22 @@ Run on Linux x86_64 with Zig 0.17.0 (`~/.local/zig-0.17.0-p2`), 25 Dec 2026.
 
 | Anchor | Result | How |
 |---|---|---|
-| RFC 8448 traces, sections 3 (1-RTT), 5 (HelloRetryRequest, P-256) and 7 (compatibility mode): every byte the server sends and its secrets; section 4's PSK and binder | all match | `zig build test` |
+| RFC 8448 traces, sections 3 (1-RTT), 5 (HelloRetryRequest, P-256) and 7 (compatibility mode), as the server and as the client: every byte sent and all secrets; section 4's PSK and binder | all match | `zig build test` |
 | RFC 8410 and RFC 9500 published keys | load, with the right public keys | `zig build test` |
-| `std.crypto.tls.Client`, every suite and group, P-256 certificate | 6 of 6 | `zig build test` |
-| BoringSSL's BoGo runner at `9ad24e37`, exact errors and alerts | 222 passed, 0 failed; 7,868 "unimplemented" | `tools/bogo.sh <work-dir>` |
-| OpenSSL 4.1.1 `s_client`, curl 8.24.0, Go 1.27.5, Python 3.14 (OpenSSL 3.5.10) | 35 of 35 | `tools/interop.py <work-dir>` |
-| Mutation tests | 61 of 61 caught | `MUTATIONS.md` |
+| 14 bad chains in the manner of badssl.com (expired, wrong name, untrusted, missing intermediate, …), made with OpenSSL, which agrees on which are bad | each refused for its own reason | `zig build test`, `tools/make_chains.sh` |
+| `std.crypto.tls.Client` against our server, every suite and group, P-256 certificate | 6 of 6 | `zig build test` |
+| BoringSSL's BoGo runner at `9ad24e37`, server and client tests, exact errors and alerts | 473 passed, 0 failed; 7,526 "unimplemented" | `tools/bogo.sh <work-dir>` |
+| OpenSSL 4.1.1 `s_client`, curl 8.24.0, Go 1.27.5, Python 3.14 (OpenSSL 3.5.10) as clients | 35 of 35 | `tools/interop.py <work-dir>` |
+| OpenSSL `s_server`, Go and Python as servers, exported keys compared | 32 of 32 | `tools/interop_client.py <work-dir>` |
+| chronyd 4.9 (GnuTLS) as an NTS server derives the same exported keys | yes | `../zntp/tools/chrony_nts_query.py` |
+| Mutation tests | 97 mutations, 97 caught, over two runs | `MUTATIONS.md` |
 
 Notes on those:
 
+- As the client, the RFC's ClientHello and private key stand in for ours, since the RFC's client offers extensions this one has no use for.
 - The RFC's server has an RSA key. The replay supplies the recorded CertificateVerify signature through `PrivateKey.external`, after checking that the right bytes were given to be signed, and passes through the two informational extensions the RFC's server adds to EncryptedExtensions. Section 4 itself (accepted 0-RTT) and section 6 (client certificates) are out of scope.
-- BoGo's "unimplemented" tests are clients, DTLS, older versions and features listed above. The tests turned off, each with its reason, are in `tools/bogo_config.json`; most are extensions this server ignores, and a few are places where BoringSSL picks another alert.
+- BoGo's "unimplemented" tests are DTLS, older versions, resuming clients and features listed above. The tests turned off, each with its reason, are in `tools/bogo_config.json`; most are extensions this server ignores, and a few are places where BoringSSL picks another alert.
 - Zig 0.17.0's `std.crypto.tls.Client` cannot verify Ed25519 server signatures (it offers the scheme, then refuses it), so those clients need the P-256 certificate. The suite pins that behaviour; OpenSSL, Go and BoGo cover Ed25519.
-- Hostile input: 40,000 mutated ClientHellos, 20,000 random connections and 3,000 authenticated clients sending nonsense on every `zig build test`, with safety checks on. With coverage guidance (`zig build test --fuzz=200K`): 202,468 runs of a target that builds a well-framed ClientHello and picks its fields, extensions and following records, no failure, reaching 1,278 of the 12,426 instrumented points in the test binary (which also holds the test client and the standard library).
+- Hostile input: 40,000 mutated ClientHellos, 20,000 random connections, 3,000 authenticated clients sending nonsense, and 20,000 mutated server flights (none of which completes) on every `zig build test`, with safety checks on. With coverage guidance (`zig build test --fuzz=100K`): 202,449 runs over the two fuzz targets (messages to the server, messages to the client), no failure, 2,097 of 14,883 coverage points.
 
 `zig build test` builds the tests as ReleaseSafe; `-Dtest-optimize=debug` compiles sooner and does a twentieth of the fuzzing.

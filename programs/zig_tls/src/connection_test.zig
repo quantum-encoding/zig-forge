@@ -305,6 +305,24 @@ test "records that cannot be right" {
         try expectError(error.UnexpectedMessage, tc.send(&p.conn, try p.c.seal(k, if (kind == .invalid) "" else "\x01")));
     }
 
+    // Content, type and padding may fill 2^14 + 1 bytes together and no more (RFC 8446 section
+    // 5.4). Sealed by hand, since `seal` does not pad. The first nonce is the IV itself.
+    for ([_]usize{ (1 << 14) + 1, (1 << 14) + 2 }) |inner_len| {
+        const Aead = std.crypto.aead.aes_gcm.Aes128Gcm;
+        var o: tls.record.Protector = .init(.aes_128_gcm_sha256, &@as([32]u8, @splat(5)));
+        const body = try gpa.alloc(u8, inner_len + 16);
+        defer gpa.free(body);
+        @memset(body, 0);
+        body[0] = 'x';
+        body[1] = 23;
+        var header = [_]u8{ 23, 3, 3, 0, 0 };
+        std.mem.writeInt(u16, header[3..5], @intCast(body.len), .big);
+        Aead.encrypt(body[0..inner_len], body[inner_len..][0..16], body[0..inner_len], &header, o.iv, o.key[0..16].*);
+        if (inner_len == (1 << 14) + 1) {
+            try expectEqualStrings("x", (try o.open(&header, body)).data);
+        } else try expectError(error.RecordOverflow, o.open(&header, body));
+    }
+
     // A replayed record is a wrong sequence number.
     var p: Pair = undefined;
     try p.init(.{});
@@ -419,6 +437,15 @@ test "closing: close_notify, truncation, half-close, fatal alerts" {
     try expectError(error.PeerAlert, tc.send(&q.conn, try q.c.seal(.alert, &.{ 2, 48 })));
     try expectEqual(48, @backingInt(q.conn.peerAlert().?));
     try expectEqual(0, q.conn.pendingOutput().len); // an alert is not answered with an alert
+
+    // Before the handshake is over, close_notify is a failure and not a quiet end.
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var early: tls.Connection = try .init(gpa, &r.config, .{});
+    defer early.deinit();
+    try expectError(error.PeerAlert, tc.send(&early, &.{ 21, 3, 3, 0, 2, 1, 0 }));
+    try expectEqual(0, @backingInt(early.peerAlert().?));
 }
 
 test "output is bounded and input waits for the reader" {
