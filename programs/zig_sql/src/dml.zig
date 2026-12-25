@@ -192,17 +192,16 @@ pub const Writer = struct {
 
     fn nextRowid(w: *Writer, t: *const schema.Table) Error!i64 {
         const last = try w.tx.lastKey(w.cursor, &store.tablePrefix(t.id));
-        var max: i64 = 0;
+        var max: ?i64 = null;
         if (last) |k| {
             if (k.len != store.row_key_len) return w.corrupt();
             max = codec.readOrderedInt(k[5..13]);
         }
         if (t.autoincrement) if (try w.tx.getInt(&store.objectSetting('a', t.id))) |s| {
-            max = @max(max, @as(i64, @bitCast(s)));
+            max = @max(max orelse 0, @as(i64, @bitCast(s)));
         };
         if (max == std.math.maxInt(i64)) return w.diag.fail(error.NoSpace, "no rowid left in table {s}", .{t.name});
-        // SQLite numbers from 1 whatever negative rowids there are.
-        return @max(max, 0) + 1;
+        return if (max) |m| m + 1 else 1;
     }
 
     fn upsert(w: *Writer, p: *const plan.Insert, new: []Value, old_id: i64) Error!void {
@@ -376,10 +375,10 @@ pub const Writer = struct {
             if (id == self) continue;
             if (cut) {
                 const row = (try w.readRow(ix.table, id, tmp)) orelse return w.corrupt();
-                const same = for (ix.cols) |c| {
+                const equal = for (ix.cols) |c| {
                     if (value.order(row[c.col], vals[c.col], c.coll) != .eq) break false;
                 } else true;
-                if (!same) continue;
+                if (!equal) continue;
             }
             return id;
         }

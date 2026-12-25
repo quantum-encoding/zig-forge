@@ -159,7 +159,7 @@ pub const Affinity = enum(u8) {
                 else => return v,
             },
             .numeric, .integer => switch (v) {
-                .real => |r| return exactInt(r),
+                .real => |r| return exactInt(r, false),
                 .text => |t| return numericText(t, true),
                 else => return v,
             },
@@ -175,10 +175,11 @@ pub const Affinity = enum(u8) {
     }
 };
 
-/// A real with an integer value becomes that integer.
-fn exactInt(r: f64) Value {
+/// A real with an integer value becomes that integer (the least one only if it was not text:
+/// SQLite's rule, kept to the letter).
+fn exactInt(r: f64, from_text: bool) Value {
     const i = num.realToInt(r);
-    if (i > std.math.minInt(i64) and i < std.math.maxInt(i64) and @as(f64, @floatFromInt(i)) == r) return .{ .int = i };
+    if ((i > std.math.minInt(i64) or !from_text) and i < std.math.maxInt(i64) and @as(f64, @floatFromInt(i)) == r) return .{ .int = i };
     return .{ .real = r };
 }
 
@@ -190,7 +191,7 @@ fn numericText(t: []const u8, try_int: bool) Value {
         const i = num.parseInt(t);
         if (!i.overflow) return .{ .int = i.value };
     }
-    return if (try_int) exactInt(p.value) else .{ .real = p.value };
+    return if (try_int) exactInt(p.value, true) else .{ .real = p.value };
 }
 
 /// CAST(v AS type).
@@ -205,7 +206,7 @@ pub fn cast(v: Value, aff: Affinity, a: Allocator) Allocator.Error!Value {
             .int, .real => return v,
             .text, .blob => |t| {
                 const n = (Value{ .text = t }).toNumeric();
-                return if (n == .real) exactInt(n.real) else n;
+                return if (n == .real) exactInt(n.real, true) else n;
             },
             .null => unreachable,
         },

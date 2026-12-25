@@ -288,7 +288,7 @@ pub const Binder = struct {
             out.op = c.op;
             const first = c.op == .first;
             switch (c.body) {
-                .select => |*simple| out.body = .{ .select = try b.simple(simple, parent, q, if (s.cores.len == 1) s.order_by else null, first) },
+                .select => |*simple| out.body = .{ .select = try b.simpleSelect(simple, parent, q, if (s.cores.len == 1) s.order_by else null, first) },
                 .values => |rows| out.body = .{ .values = .{ .id = b.newId(), .rows = try b.values(rows, parent, q, first) } },
             }
             const width = switch (out.body) {
@@ -331,7 +331,7 @@ pub const Binder = struct {
         }
     }
 
-    fn simple(b: *Binder, s: *ast.Simple, parent: ?*Scope, q: *plan.Query, order_by: ?[]ast.OrderTerm, first: bool) Error!*plan.Select {
+    fn simpleSelect(b: *Binder, s: *ast.Simple, parent: ?*Scope, q: *plan.Query, order_by: ?[]ast.OrderTerm, first: bool) Error!*plan.Select {
         const id = b.newId();
         const n = s.from.len;
         if (n > b.limits.from_items or n > 64) return b.diag.fail(error.Limit, "at most {d} tables in a join", .{@min(b.limits.from_items, 64)});
@@ -340,7 +340,7 @@ pub const Binder = struct {
         scope.merged = try b.a.alloc([]const []const u8, n);
         const kinds = try b.a.alloc(ast.JoinKind, n);
         for (s.from, scope.sources, scope.merged, kinds) |*f, *src, *m, *k| {
-            src.* = try b.source(f, parent, &scope);
+            src.* = try b.fromSource(f, parent, &scope);
             m.* = &.{};
             k.* = f.join;
         }
@@ -521,7 +521,7 @@ pub const Binder = struct {
         return null;
     }
 
-    fn source(b: *Binder, f: *ast.FromItem, parent: ?*Scope, scope: *Scope) Error!plan.Source {
+    fn fromSource(b: *Binder, f: *ast.FromItem, parent: ?*Scope, scope: *Scope) Error!plan.Source {
         switch (f.source) {
             .select => |s| return b.querySource(try b.query(s, parent), f.alias orelse "", null, scope),
             .table => |t| {

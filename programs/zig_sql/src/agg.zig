@@ -56,7 +56,8 @@ const State = struct {
         const x = v.toNumeric();
         // Text counts as an integer only when all of it is one.
         const whole = switch (v) {
-            .text, .blob => |t| num.parseInt(t).whole,
+            .text => |t| num.parseInt(t).whole,
+            .blob => false,
             else => true,
         };
         if (x == .int and whole) {
@@ -166,7 +167,7 @@ pub const Groups = struct {
                         },
                         else => {},
                     }
-                    if (s.g.row_of == i and s.g.bare and !fresh) try s.keepRow(n, f);
+                    if (s.g.row_of != null and s.g.row_of.? == i and s.g.bare and !fresh) try s.keepRow(n, f);
                 },
                 .group_concat => {
                     const t = (try v.asText(tmp)).?;

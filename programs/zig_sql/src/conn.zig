@@ -481,7 +481,7 @@ pub const Statement = struct {
     fn start(st: *Statement) Error!void {
         const c = st.c;
         switch (st.plan) {
-            .query => |_| {
+            .query => {
                 try st.enter(false);
                 const r = try exec.queryRun(&st.env, st.plan.query);
                 try r.open(null);
@@ -920,7 +920,7 @@ pub const Statement = struct {
             }
             try st.enter(false);
             st.names = &.{"foreign_keys"};
-            return st.list(&.{&.{Value.fromBool(c.foreign_keys)}});
+            return st.setRows(&.{&.{Value.fromBool(c.foreign_keys)}});
         }
         if (eqlName(p.name, "table_info")) {
             try st.enter(false);
@@ -952,7 +952,7 @@ pub const Statement = struct {
         st.done = true;
     }
 
-    fn list(st: *Statement, rows: []const []const Value) Error!void {
+    fn setRows(st: *Statement, rows: []const []const Value) Error!void {
         const out = try st.env.a.alloc([]const Value, rows.len);
         for (rows, out) |r, *o| o.* = try st.env.a.dupe(Value, r);
         st.listed = out;

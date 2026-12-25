@@ -236,7 +236,7 @@ fn binary(env: *Env, op: ast.BinaryOp, l: Value, r: Value, tmp: Allocator) Error
         .bit_and => return .{ .int = l.asInt() & r.asInt() },
         .bit_or => return .{ .int = l.asInt() | r.asInt() },
         .shl => return .{ .int = shift(l.asInt(), r.asInt()) },
-        .shr => return .{ .int = shift(l.asInt(), -|r.asInt()) },
+        .shr => return .{ .int = shift(l.asInt(), 0 -| r.asInt()) },
         .add, .sub, .mul, .div, .rem => {
             const x = l.toNumeric();
             const y = r.toNumeric();
