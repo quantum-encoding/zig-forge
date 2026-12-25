@@ -121,7 +121,7 @@ M = [
     ("format-keeps-old", "format leaves the old content before the data", "volume.zig",
      "try storage.write(at, &zeros);", "{}", "update"),
     ("restore-seqid", "a restored header can lose against the one it replaces", "volume.zig",
-     "binary.seqid = @max(binary.seqid, current.binary.seqid);", "", "update"),
+     "binary.seqid = @max(binary.seqid, current.binary.seqid);", "binary.seqid +|= 0;", "update"),
     ("restore-foreign", "another volume's backup is restored without force", "volume.zig",
      "if (!same and !options.force) return error.BackupMismatch;", "std.mem.doNotOptimizeAway(same);", "update"),
     # sector layer
