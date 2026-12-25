@@ -41,12 +41,12 @@ pub fn main(init: std.process.Init) !void {
         key_log = try .open(init.io, path);
         config.key_log = key_log.keyLog();
     }
-    const tls_config: quic.tls_client.Config = .{
+    const tls_config: tls.ClientConfig = .{
         .entropy = entropy,
         .server_name = name,
         .alpn = &.{h3.alpn},
-        .roots = &roots,
-        .unix_seconds = unix,
+        .trust = .{ .roots = &roots },
+        .now = unix,
     };
     var local = quic.udp.any;
     if (std.mem.startsWith(u8, &server.ip, quic.udp.parseAddress("0.0.0.0", 0).?.ip[0..12])) local.ip = quic.udp.parseAddress("0.0.0.0", 0).?.ip;

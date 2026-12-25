@@ -18,7 +18,6 @@ const recovery = @import("recovery.zig");
 const ranges = @import("ranges.zig");
 const streams = @import("stream.zig");
 const cids = @import("cids.zig");
-const tls_client = @import("tls_client.zig");
 const Params = @import("transport_params.zig").Params;
 const buffers = @import("stream_buffer.zig");
 
@@ -278,7 +277,7 @@ const Path = struct {
 };
 
 const Tls = union(enum) {
-    client: tls_client.Handshake,
+    client: tls.ClientHandshake,
     server: tls.Handshake,
 };
 
@@ -375,7 +374,7 @@ pub const Connection = struct {
     pub const ClientOptions = struct {
         config: *const Config,
         /// Must outlive the connection.
-        tls: *const tls_client.Config,
+        tls: *const tls.ClientConfig,
         server: Address,
         now: u64,
     };
@@ -387,12 +386,12 @@ pub const Connection = struct {
         errdefer c.destroy();
         c.path.validated = true;
         const tp = c.writeParams(null);
-        c.hs = .{ .client = .init(gpa, o.tls, tp) };
+        c.hs = .{ .client = .init(gpa, o.tls, .{ .transport = .{ .quic = tp } }) };
         c.installInitialKeys(dcid);
         c.hs.client.start() catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
-            // Bad configuration, such as a server name too long to encode.
-            error.HandshakeFailed => {
+            // Bad configuration, such as a server name too long to encode, or no ALPN.
+            else => {
                 c.fail(o.now, error.TlsAlert);
                 return c;
             },
@@ -450,7 +449,7 @@ pub const Connection = struct {
         };
         // A valid (empty) handshake either way, so `destroy` works from here on.
         c.hs = switch (role) {
-            .client => .{ .client = .init(gpa, undefined, "") },
+            .client => .{ .client = .init(gpa, undefined, .{}) },
             .server => .{ .server = .init(gpa, undefined, .{}) },
         };
         errdefer c.destroy();
@@ -889,8 +888,7 @@ pub const Connection = struct {
                 .application => .application,
             };
             switch (c.hs) {
-                .client => |*h| h.feed(level, ready) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.TlsAlert,
-                .server => |*h| h.feed(level, ready) catch return error.TlsAlert,
+                inline else => |*h| h.feed(level, ready) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.TlsAlert,
             }
             sp.crypto_recv.consume(ready.len);
             if (c.role == .server and c.client_random == null) c.client_random = c.hs.server.client_random;
@@ -1722,8 +1720,7 @@ pub const Connection = struct {
         const code: u64 = switch (e) {
             error.OutOfMemory => @backingInt(errors.Code.internal_error),
             error.TlsAlert => errors.cryptoError(switch (c.hs) {
-                .client => |*h| h.alert() orelse 80,
-                .server => |*h| if (h.alert()) |a| @backingInt(a) else 80,
+                inline else => |*h| if (h.alert()) |a| @backingInt(a) else 80,
             }),
             else => |v| @backingInt(errors.codeOf(v)),
         };

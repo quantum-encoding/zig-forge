@@ -7,9 +7,10 @@ The core does no I/O: datagrams and the time go in; datagrams, a deadline and ev
 The caller supplies the allocator, the clock and the randomness, so it also compiles for
 freestanding targets. `src/udp.zig` is a thin socket layer for Linux and macOS.
 
-It uses two libraries of this repository: `zig_tls` (the server's TLS 1.3 handshake, and the
-key schedule) and `zig_http2` (the Huffman code). The client's TLS handshake is here
-(`src/tls_client.zig`). Every cryptographic primitive is `std.crypto`'s.
+It uses two libraries of this repository: `zig_tls` (the TLS 1.3 handshake of both sides, and
+the key schedule) and `zig_http2` (the Huffman code). A client is set up with a
+`quic.tls.ClientConfig`, a server with a `quic.tls.Config`. Every cryptographic primitive is
+`std.crypto`'s.
 
 Not independently audited yet.
 
@@ -50,10 +51,10 @@ macOS code paths compile only; nothing was run there.
 
 ## What is in it
 
-- Handshake with AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305; X25519 and P-256;
-  HelloRetryRequest. The client always authenticates the server: ECDSA P-256 and P-384,
+- Handshake with AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305; X25519, P-256 and
+  P-384; HelloRetryRequest. The client always authenticates the server: ECDSA P-256 and P-384,
   Ed25519 and RSA-PSS (2048, 3072 and 4096 bits), chain, name, dates and key usage. There is no
-  switch to turn that off.
+  switch to turn that off; a program with rules of its own writes them as a `custom` policy.
 - Retry with encrypted, address-bound, expiring tokens; the 3x anti-amplification limit;
   Version Negotiation; stateless reset both ways.
 - Loss detection, probe timeouts, NewReno, persistent congestion, pacing.

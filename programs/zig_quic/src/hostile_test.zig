@@ -350,7 +350,7 @@ test "running out of memory anywhere closes cleanly and leaks nothing" {
 /// server sends; `cut` is how many bytes are handed over at a time.
 const TlsPair = struct {
     s: *Sim,
-    client: quic.tls_client.Handshake,
+    client: quic.tls.ClientHandshake,
     server: quic.tls.Handshake,
     tp: [64]u8 = undefined,
 
@@ -412,7 +412,7 @@ const TlsPair = struct {
 fn tlsPair(s: *Sim) TlsPair {
     return .{
         .s = s,
-        .client = .init(testing.allocator, &s.tls_client, &.{ 0x0f, 0 }),
+        .client = .init(testing.allocator, &s.tls_client, .{ .transport = .{ .quic = &.{ 0x0f, 0 } } }),
         .server = .init(testing.allocator, &s.tls_server, .{ .transport = .{ .quic = .{ .transport_parameters = &.{ 0x0f, 0 } } } }),
     };
 }
@@ -447,7 +447,7 @@ test "TLS client: no changed byte of the server's flight goes unnoticed" {
         defer p.server.deinit();
         const result = p.run(at, prng.random().intRangeAtMost(u8, 1, 255), 4096);
         // A longer length field just waits for the rest; everything else is an error.
-        if (result) |_| {} else |e| try testing.expect(e == error.HandshakeFailed or e == error.ServerFailed);
+        if (result) |_| {} else |e| try testing.expect(e == error.ServerFailed or p.client.alert() != null);
         try testing.expect(!p.server.isComplete());
         try testing.expect(!p.client.isComplete());
     }
@@ -486,8 +486,8 @@ test "TLS client: what EncryptedExtensions must and must not hold" {
         msg[0..6].* = .{ 8, 0, 0, @intCast(c.ext.len + 2), 0, @intCast(c.ext.len) };
         @memcpy(msg[6..][0..c.ext.len], c.ext);
         if (c.alert) |a| {
-            try testing.expectError(error.HandshakeFailed, p.client.feed(.handshake, msg[0 .. 6 + c.ext.len]));
-            try testing.expectEqual(a, p.client.alert().?);
+            if (p.client.feed(.handshake, msg[0 .. 6 + c.ext.len])) |_| return error.Accepted else |_| {}
+            try testing.expectEqual(a, @backingInt(p.client.alert().?));
         } else try p.client.feed(.handshake, msg[0 .. 6 + c.ext.len]);
     }
 }

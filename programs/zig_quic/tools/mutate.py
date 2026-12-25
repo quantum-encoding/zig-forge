@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def m(id, tests, what, file, find, replace=""):
-    return dict(id=id, tests=tests, what=what, file="src/" + file, find=find, replace=replace)
+    return dict(id=id, tests=tests, what=what, file=os.path.normpath("src/" + file), find=find, replace=replace)
 
 
 # All of the codec tests, or else the network tests whose name contains the text: whole
@@ -78,13 +78,13 @@ MUTATIONS = [
     m("no-probe", "tail loss is probed", "nothing is sent on a probe timeout", "connection.zig", "            c.onPto(p.which) catch |e| return c.fail(now, e);\n", "            c.pto_count += 1;\n"),
     m("cc-no-halve", "window halves", "congestion does not shrink the window", "recovery.zig", "c.ssthresh = c.window / 2;", "c.ssthresh = c.window;"),
     m("rtt-min", "round-trip time", "the peer's delay may push a sample below the minimum", "recovery.zig", "if (sample >= r.min + ack_delay) sample - ack_delay else sample", "sample -| ack_delay"),
-    # the client's TLS
-    m("tls-finished", "TLS client: no changed", "the server's Finished is not checked", "tls_client.zig", "        if (!want.eql(msg[4..])) return error.DecryptError;\n", "        _ = want;\n"),
-    m("tls-cert-verify", "impostor with the server's certificate", "CertificateVerify is not checked", "tls_client.zig", "        try verifySignature(&hs.server_key.?, scheme, sig, &parts);\n", "        if (scheme == 0) try verifySignature(&hs.server_key.?, scheme, sig, &parts);\n"),
-    m("tls-name", "cannot authenticate", "the server's name is not checked", "tls_client.zig", "                subject.verifyHostName(hs.config.server_name) catch return error.BadCertificate;\n"),
-    m("tls-root", "cannot authenticate", "any chain is trusted", "tls_client.zig", "        if (!trusted) return error.UnknownCa;\n"),
-    m("tls-path-len", "an issuer that may not sign", "a chain may be deeper than its issuers allow", "tls_client.zig", "                    if (intermediates > max) return error.BadCertificate;\n", "                    _ = max;\n"),
-    m("tls-alpn", "what EncryptedExtensions", "the server need not pick a protocol", "tls_client.zig", "        if (hs.chosen_alpn == null) return error.NoApplicationProtocol;\n"),
+    # the client's TLS, which is zig_tls's: that our own tests would notice too
+    m("tls-finished", "TLS client: no changed", "the server's Finished is not checked", "../../zig_tls/src/client.zig", "        if (!want.eql(msg[4..])) return error.DecryptError;\n", "        _ = want;\n"),
+    m("tls-cert-verify", "impostor with the server's certificate", "CertificateVerify is not checked", "../../zig_tls/src/client.zig", "        try hs.server_key.?.verifySignature(", "        if (scheme == 0) try hs.server_key.?.verifySignature("),
+    m("tls-name", "cannot authenticate", "the server's name is not checked", "../../zig_tls/src/trust.zig", "            leaf.verifyHostName(server_name) catch return error.CertificateNameMismatch;\n", "            _ = leaf;\n"),
+    m("tls-root", "cannot authenticate", "any chain is trusted", "../../zig_tls/src/trust.zig", "    return error.UnknownCa;\n}", "}"),
+    m("tls-path-len", "an issuer that may not sign", "a chain may be deeper than its issuers allow", "../../zig_tls/src/trust.zig", "if (intermediates > max) return error.BadCertificate;", "{\n                _ = max;\n            }"),
+    m("tls-alpn", "what EncryptedExtensions", "the server need not pick a protocol", "../../zig_tls/src/client.zig", "(quic or hs.config.require_alpn)) return", "(!quic and hs.config.require_alpn)) return"),
     # HTTP/3
     m("h3-settings-first", "connection errors", "the control stream may start with any frame", "h3.zig", "            if (t != frame_type.settings) return error.MissingSettings;\n"),
     m("h3-critical", "connection errors", "a critical stream may end", "h3.zig", "                        .control, .encoder, .decoder => error.ClosedCriticalStream,", "                        .control, .encoder, .decoder => {},"),

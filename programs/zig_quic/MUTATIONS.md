@@ -28,6 +28,9 @@ The first run had 63 of 67 red. What the other four showed:
 checked in the forge's patched std (`Certificate.Parsed.isCa`), out of this tool's reach. In a
 copy of std without the CA half of it, and then without the keyCertSign half, the same test was red.
 
+The client's TLS handshake has since moved to `zig_tls`. The six `tls-` mutations now break its
+source and were run again on 25 Dec 2026: 6 red.
+
 Two bugs were found by other tests and have a mutation to keep them out: `challenge-once` (a
 lost PATH_RESPONSE left a new path unvalidated for good) and `h3-body-event` (a body was
 announced before its bytes were there, which kept the event loop spinning; found by curl).
@@ -84,12 +87,12 @@ announced before its bytes were there, which kept the event loop spinning; found
 | `no-probe`: nothing is sent on a probe timeout | `src/connection.zig` | red | 1: recovery: a tail loss is probed after about one PTO, not after a timeout of seconds |
 | `cc-no-halve`: congestion does not shrink the window | `src/recovery.zig` | red | 1: congestion: the window halves on loss, once per round trip, and persistent congestion floors it |
 | `rtt-min`: the peer's delay may push a sample below the minimum | `src/recovery.zig` | red | 1: round-trip time: the arithmetic of RFC 9002 section 5.3 and 6.2.1 |
-| `tls-finished`: the server's Finished is not checked | `src/tls_client.zig` | red | 1: TLS client: no changed byte of the server's flight goes unnoticed |
-| `tls-cert-verify`: CertificateVerify is not checked | `src/tls_client.zig` | red | 1: an impostor with the server's certificate but not its key is refused |
-| `tls-name`: the server's name is not checked | `src/tls_client.zig` | red | 1: the client refuses a server it cannot authenticate, with the right alert |
-| `tls-root`: any chain is trusted | `src/tls_client.zig` | red | 1: the client refuses a server it cannot authenticate, with the right alert |
-| `tls-path-len`: a chain may be deeper than its issuers allow | `src/tls_client.zig` | red | 1: an issuer that may not sign, or not that deep a chain, is refused |
-| `tls-alpn`: the server need not pick a protocol | `src/tls_client.zig` | red | 1: TLS client: what EncryptedExtensions must and must not hold |
+| `tls-finished`: the server's Finished is not checked | `../zig_tls/src/client.zig` | red | 1: TLS client: no changed byte of the server's flight goes unnoticed |
+| `tls-cert-verify`: CertificateVerify is not checked | `../zig_tls/src/client.zig` | red | 1: an impostor with the server's certificate but not its key is refused |
+| `tls-name`: the server's name is not checked | `../zig_tls/src/trust.zig` | red | 1: the client refuses a server it cannot authenticate, with the right alert |
+| `tls-root`: any chain is trusted | `../zig_tls/src/trust.zig` | red | 1: the client refuses a server it cannot authenticate, with the right alert |
+| `tls-path-len`: a chain may be deeper than its issuers allow | `../zig_tls/src/trust.zig` | red | 1: an issuer that may not sign, or not that deep a chain, is refused |
+| `tls-alpn`: the server need not pick a protocol | `../zig_tls/src/client.zig` | red | 1: TLS client: what EncryptedExtensions must and must not hold |
 | `h3-settings-first`: the control stream may start with any frame | `src/h3.zig` | red | 1: connection errors: each rule with its code |
 | `h3-critical`: a critical stream may end | `src/h3.zig` | red | 1: connection errors: each rule with its code |
 | `h3-frame-cut`: a frame cut short by the end is ignored | `src/h3.zig` | red | 1: connection errors: each rule with its code |

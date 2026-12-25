@@ -2,7 +2,8 @@
 //!
 //! - `Connection`: one connection, client or server, without I/O.
 //! - `Endpoint`: a server's connections behind one socket, without I/O.
-//! - `tls_client`: the client's TLS 1.3 handshake; the server's is zig_tls's.
+//! - `tls`: zig_tls, whose handshakes both roles use; `tls.ClientConfig` and `tls.Config` set
+//!   them up.
 //! - the rest: the codecs those are made of.
 pub const connection = @import("connection.zig");
 pub const Connection = connection.Connection;
@@ -11,7 +12,6 @@ pub const Address = connection.Address;
 pub const Event = connection.Event;
 pub const endpoint = @import("endpoint.zig");
 pub const Endpoint = endpoint.Endpoint;
-pub const tls_client = @import("tls_client.zig");
 pub const h3 = @import("h3.zig");
 pub const h3_message = @import("h3_message.zig");
 pub const qpack = @import("qpack.zig");

@@ -61,7 +61,7 @@ pub const Sim = struct {
     client_config: quic.Config,
     server_config: quic.Config,
     roots: std.crypto.Certificate.Bundle = .empty,
-    tls_client: quic.tls_client.Config,
+    tls_client: tls.ClientConfig,
     credential: [1]tls.Credential,
     tls_server: tls.Config,
     client_addr: Address = address(1, 40_000),
@@ -100,8 +100,8 @@ pub const Sim = struct {
             .entropy = entropy,
             .server_name = o.server_name,
             .alpn = o.client_alpn,
-            .roots = &s.roots,
-            .unix_seconds = unix_now,
+            .trust = .{ .roots = &s.roots },
+            .now = unix_now,
             .cipher_suites = o.suites,
         };
         s.credential = .{try tls.Credential.fromPem(gpa, certs.quick_leaf, certs.quick_leaf_key)};

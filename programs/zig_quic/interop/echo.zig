@@ -104,12 +104,12 @@ fn client(gpa: std.mem.Allocator, config: *const quic.Config, name: []const u8, 
     var roots: std.crypto.Certificate.Bundle = .empty;
     defer roots.deinit(gpa);
     try quic.pem.addRoots(gpa, &roots, certs.root, unix);
-    const tls_config: quic.tls_client.Config = .{
+    const tls_config: tls.ClientConfig = .{
         .entropy = config.entropy,
         .server_name = name,
         .alpn = &alpn,
-        .roots = &roots,
-        .unix_seconds = unix,
+        .trust = .{ .roots = &roots },
+        .now = unix,
     };
     const socket: quic.udp.Socket = try .open(.{ .ip = quic.udp.parseAddress("0.0.0.0", 0).?.ip, .port = 0 });
     defer socket.close();

@@ -304,8 +304,8 @@ test "the client refuses a server it cannot authenticate, with the right alert" 
         const s = try Sim.create(testing.allocator, c.o);
         defer s.destroy();
         var none: std.crypto.Certificate.Bundle = .empty;
-        if (!c.roots) s.tls_client.roots = &none;
-        s.tls_client.unix_seconds = c.unix;
+        if (!c.roots) s.tls_client.trust = .{ .roots = &none };
+        s.tls_client.now = c.unix;
         var e: Echo = .{ .s = s };
         defer e.deinit();
         try e.until(isServerClosed);
