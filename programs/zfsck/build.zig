@@ -12,7 +12,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    for ([_][2][]const u8{ .{ "zfsck", "src/main_fsck.zig" }, .{ "zfsls", "src/main_ls.zig" } }) |x| {
+    for ([_][2][]const u8{ .{ "zfsck", "src/main_fsck.zig" }, .{ "zfsls", "src/main_ls.zig" }, .{ "zmkfs", "src/main_mkfs.zig" } }) |x| {
         const exe = b.addExecutable(.{ .name = x[0], .root_module = b.createModule(.{
             .root_source_file = b.path(x[1]),
             .target = target,

@@ -16,6 +16,7 @@ pub const list = @import("list.zig");
 pub const hash = @import("hash.zig");
 pub const crc = @import("crc.zig");
 pub const edit = @import("edit.zig");
+pub const mkfs = @import("mkfs.zig");
 pub const xattr = @import("xattr.zig");
 
 test {
