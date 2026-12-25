@@ -138,14 +138,15 @@ pub const transport = struct {
 
     pub const DoTServer = dot.DoTServer;
     pub const DoTConfig = dot.DoTConfig;
-    pub const DoTConnection = dot.DoTConnection;
-    pub const DoTError = dot.DoTError;
 };
 
 pub const DoHServer = transport.DoHServer;
 pub const DoHConfig = transport.DoHConfig;
 pub const DoTServer = transport.DoTServer;
 pub const DoTConfig = transport.DoTConfig;
+
+/// The TLS 1.3 server behind DoT, for building `DoTConfig.tls`.
+pub const tls = @import("zig_tls");
 
 // =============================================================================
 // CONSTANTS
@@ -237,8 +238,12 @@ test "parser basic query" {
         0x00, 0x00, // NSCOUNT=0
         0x00, 0x00, // ARCOUNT=0
         // Question: example.com A IN
-        0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
-        0x03, 'c', 'o', 'm',
+        0x07, 'e',
+        'x',  'a',
+        'm',  'p',
+        'l',  'e',
+        0x03, 'c',
+        'o',  'm',
         0x00, // End of name
         0x00, 0x01, // Type A
         0x00, 0x01, // Class IN
