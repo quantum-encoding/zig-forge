@@ -203,6 +203,7 @@ const One = struct {
             .links = n.links(),
             .file_type = f.Mode.dirType(n.mode()),
             .ea_inode = n.has(IF.ea_inode),
+            .encrypted = n.has(IF.encrypt),
         });
         return .keep;
     }
@@ -443,13 +444,11 @@ const One = struct {
         const buf = try c.fs.allocBlock();
         defer c.gpa.free(buf);
         var text: []const u8 = n.blockArea();
-        const no_blocks = n.sectors(geo) == if (n.fileAcl(geo) != 0) @as(u64, geo.block_size) * geo.cluster_ratio / 512 else 0;
-        if (no_blocks and text_len < I.block_len) {
-            if (n.has(IF.extents)) {
-                try o.bad(.inode_flag_extents);
-                n.set(u32, I.flags, n.flags() & ~IF.extents);
-            }
-        } else {
+        if (reader.noBlocks(geo, n) and text_len < I.block_len and n.has(IF.extents)) {
+            try o.bad(.inode_flag_extents);
+            n.set(u32, I.flags, n.flags() & ~IF.extents);
+        }
+        if (!reader.isFastLink(geo, n)) {
             var blk: u64 = rd(u32, text, 0);
             if (n.has(IF.extents)) {
                 const h = f.ExtentHeader.parse(text) catch return false;
@@ -753,7 +752,7 @@ const Walk = struct {
         }
         const last = geo.clusterOf(e.pblk + e.len - 1);
         for (first..last + 1) |k| {
-            if (w.prev_cluster == k) continue;
+            if (ratio > 1 and w.prev_cluster == k) continue;
             _ = try c.claim(k * ratio);
             w.clusters += 1;
         }
@@ -919,7 +918,7 @@ const Walk = struct {
         if (level == 0) {
             if (w.bad_list) {
                 // A bad block inside the metadata is a fact about the disk, not a claim.
-                if (!c.isMeta(blk)) _ = try c.claim(blk);
+                if (c.isMeta(blk)) try w.bad(.bad_block_metadata, blk) else _ = try c.claim(blk);
                 w.clusters += 1;
                 return true;
             }
@@ -1143,12 +1142,12 @@ fn separateOne(c: *Checker, n: f.Inode, owned: *Bitmap, moved_ea: *std.AutoHashM
     for (m.extents.items) |e| {
         const misaligned = (e.lblk ^ e.pblk) & (ratio - 1) != 0;
         for (geo.clusterOf(e.pblk)..geo.clusterOf(e.pblk + e.len - 1) + 1) |k| {
-            const move = if (prev == k and !misaligned)
+            const move = if (ratio > 1 and prev == k and !misaligned)
                 moves.items[moves.items.len - 1]
             else
                 misaligned or (c.dup.get(k) and (c.meta.get(k) or try owned.set(k)));
             if (move) {
-                if (prev != k or misaligned) need += 1;
+                if (ratio == 1 or prev != k or misaligned) need += 1;
                 if (first_shared == null) first_shared = k * ratio;
             }
             try moves.append(c.gpa, move);

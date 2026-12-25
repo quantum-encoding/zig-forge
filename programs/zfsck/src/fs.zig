@@ -372,6 +372,13 @@ pub fn isFastLink(geo: *const f.Geometry, n: f.Inode) bool {
     if (n.size() >= I.block_len) return false;
     // An extents flag means there is a tree in the block area, not text.
     if (n.has(f.InodeFlags.extents)) return false;
+    // With values in other inodes the block count includes those, and says nothing; the
+    // kernel then goes by the size alone.
+    return geo.hasIncompat(f.Incompat.ea_inode) or noBlocks(geo, n);
+}
+
+/// Whether the inode is charged for no block other than its attribute block.
+pub fn noBlocks(geo: *const f.Geometry, n: f.Inode) bool {
     const acl: u64 = if (n.fileAcl(geo) != 0) geo.block_size * @as(u64, geo.cluster_ratio) / 512 else 0;
     return n.sectors(geo) == acl;
 }

@@ -72,6 +72,7 @@ pub const Kind = enum {
     root_not_dir,
     root_missing,
     bad_blocks_inode,
+    bad_block_metadata,
     resize_inode,
     // Block mapping
     block_illegal,
@@ -109,6 +110,8 @@ pub const Kind = enum {
     dir_entry_dup_dot,
     dir_entry_name,
     dir_entry_type,
+    dir_entry_no_type,
+    dir_entry_encryption,
     dir_entry_second_link,
     dir_entry_duplicate,
     dir_entry_ea_inode,
@@ -205,6 +208,7 @@ pub const Kind = enum {
             .root_not_dir => "root inode is not a directory",
             .root_missing => "root directory is missing",
             .bad_blocks_inode => "bad blocks inode is invalid",
+            .bad_block_metadata => "filesystem metadata lies on a block listed as bad",
             .resize_inode => "resize inode is invalid",
             .block_illegal => "block number is outside the filesystem",
             .block_too_far => "block lies past the largest size for this file type",
@@ -239,6 +243,8 @@ pub const Kind = enum {
             .dir_entry_dup_dot => "second '.' or '..' entry",
             .dir_entry_name => "entry has an empty name or illegal characters",
             .dir_entry_type => "entry has the wrong file type",
+            .dir_entry_no_type => "entry does not record its file type",
+            .dir_entry_encryption => "entry in an encrypted directory is not encrypted",
             .dir_entry_second_link => "second entry for a directory",
             .dir_entry_duplicate => "duplicate entry name",
             .dir_entry_ea_inode => "entry names an attribute value inode",
@@ -271,7 +277,7 @@ pub const Kind = enum {
     /// Findings that are worth a line but are not damage: they do not affect the verdict.
     pub fn informational(k: Kind) bool {
         return switch (k) {
-            .journal_needs_recovery, .super_future_time, .super_error_state => true,
+            .journal_needs_recovery, .super_future_time, .super_error_state, .dir_entry_no_type => true,
             else => false,
         };
     }

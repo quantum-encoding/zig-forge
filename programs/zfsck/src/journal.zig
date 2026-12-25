@@ -158,13 +158,14 @@ pub const Journal = struct {
         if (len < min_blocks or len > j.blocks or first == 0 or first >= len or j.start() >= len) return error.BadSuper;
         if (kind == Type.super_v2) {
             if (rd(u32, s, J.incompat) & ~Incompat.known != 0 or rd(u32, s, J.ro_compat) != 0) return error.Unsupported;
+            if (rd(u32, s, J.nr_users) > 1) return error.BadSuper; // only an external one is shared
             const both = Incompat.csum_v2 | Incompat.csum_v3;
             if (rd(u32, s, J.incompat) & both == both) return error.BadSuper;
             if (j.has(both)) {
                 if (s[J.checksum_type] != 4 or rd(u32, s, J.checksum) != j.superCsum()) return error.BadSuper;
             }
             if (j.has(Incompat.fast_commit) and rd(u32, s, J.num_fc_blocks) >= len - first) return error.BadSuper;
-        }
+        } else if (!bytes.isZero(s[J.compat..1024])) return error.BadSuper; // version 1 ends there
     }
 
     /// Mark the journal empty, so nothing is replayed again.

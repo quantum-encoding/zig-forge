@@ -222,7 +222,8 @@ const Pass2 = struct {
     fn fileType(p: *Pass2, e: []u8, actual: u8) Error!bool {
         const want = if (p.c.fs.geo.hasIncompat(f.Incompat.filetype)) actual else 0;
         if (e[7] == want) return false;
-        try p.c.report(.{ .kind = .dir_entry_type, .ino = p.ino, .found = e[7], .expected = want });
+        // "Unknown" is a legal answer that only costs readers a lookup.
+        try p.c.report(.{ .kind = if (e[7] == 0) .dir_entry_no_type else .dir_entry_type, .ino = p.ino, .found = e[7], .expected = want });
         e[7] = want;
         return true;
     }
@@ -262,6 +263,10 @@ const Pass2 = struct {
         };
         if (target.special) return p.drop(e, .dir_entry_inode);
         if (target.ea_inode and c.ea_refs.contains(ino)) return p.drop(e, .dir_entry_ea_inode);
+        // Ciphertext names are padded to at least one cipher block, and whatever can be
+        // encrypted in an encrypted directory must be.
+        if (p.encrypted and (name.len < 16 or (!target.encrypted and (target.file_type == 1 or target.file_type == 2 or target.file_type == 7))))
+            return p.drop(e, .dir_entry_encryption);
         var changed = false;
         if (!p.encrypted) for (name) |*ch| if (ch.* == '/' or ch.* == 0) {
             if (!changed) try c.report(.{ .kind = .dir_entry_name, .ino = p.ino, .found = ino });

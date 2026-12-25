@@ -48,6 +48,7 @@ pub const Info = struct {
     /// Not reachable by name and not expected to be.
     special: bool = false,
     ea_inode: bool = false,
+    encrypted: bool = false,
 };
 
 pub const DirInfo = struct {
@@ -322,6 +323,17 @@ pub const Checker = struct {
             geo.reserved_gdt = 0;
             c.sb_dirty = true;
             c.backups_dirty = true;
+        }
+        if (geo.hasRo(f.RoCompat.quota)) {
+            const wanted = [_]u32{ f.Ino.usr_quota, f.Ino.grp_quota, 0 };
+            for ([_]usize{ S.usr_quota_inum, S.grp_quota_inum, S.prj_quota_inum }, wanted) |off, want| {
+                const v = sb.get(u32, off);
+                // The project quota inode has no reserved number.
+                if (v == 0 or (if (want != 0) v == want else v >= geo.first_ino and v <= geo.inodes_count)) continue;
+                try c.report(.{ .kind = .super_quota_ino, .found = v, .expected = want });
+                sb.set(u32, off, want);
+                c.sb_dirty = true;
+            }
         }
         if (c.opt.now != 0) for ([_]usize{ S.mtime, S.wtime }) |off| {
             const v = sb.get(u32, off);

@@ -33,7 +33,18 @@ BIN = os.path.join(HERE, "zig-out", "bin")
 ENV = dict(os.environ, LC_ALL="C", TZ="UTC", E2FSCK_CONFIG="/dev/null", MKE2FS_SKIP_PROGRESS="1")
 
 # Verdicts that differ from e2fsck's on purpose, with the reason. See README.md.
-KNOWN = {}
+_SILENT = "e2fsck reports damage and answers 'no', yet exits 0"
+_GIVES_UP = "e2fsck gives up; zfsck finishes and reports the damage"
+KNOWN = {
+    "f_bad_gdt_csum": _SILENT, "f_extra_journal": _SILENT, "f_jnl_32bit": _SILENT, "f_readonly_fsck": _SILENT,
+    "f_sb_extra_isize": _SILENT, "f_uninit_disable": _SILENT, "f_uninit_enable": _SILENT,
+    "f_first_meta_bg_too_big": _SILENT,
+    "f_extent_too_deep": "the tree is deeper than the kernel accepts; e2fsck calls that an optimisation",
+    "f_zero_inode_size": "the primary superblock is unusable; e2fsck uses a backup and exits 0",
+    "f_h_badroot": _GIVES_UP, "f_illitable": _GIVES_UP,
+    "f_ext_journal": "external journal: not checked, and nothing here needs it",
+    "f_quota": "quota usage is not checked",
+}
 
 # The machine is shared, so no more than this many checks at once.
 WORKERS = 4
