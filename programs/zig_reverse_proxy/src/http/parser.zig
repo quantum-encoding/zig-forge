@@ -202,7 +202,34 @@ pub const ParseError = error{
     IncompleteMessage,
     InvalidContentLength,
     ConflictingFraming,
+    UnsupportedEncoding,
 };
+
+/// Content-Length and chunk sizes are digits and nothing else (RFC 9112 §6.2, §7.1).
+/// `std.fmt.parseInt` also takes a sign and underscores, which the next server may read as
+/// another number or not at all.
+pub fn parseDigits(text: []const u8, base: u8) ?usize {
+    if (text.len == 0) return null;
+    var n: usize = 0;
+    for (text) |ch| {
+        const digit = std.fmt.charToDigit(ch, base) catch return null;
+        n = std.math.mul(usize, n, base) catch return null;
+        n = std.math.add(usize, n, digit) catch return null;
+    }
+    return n;
+}
+
+/// Whether the last coding of a Transfer-Encoding value is exactly `chunked`.
+pub fn endsInChunked(value: []const u8) bool {
+    const start = if (std.mem.lastIndexOfScalar(u8, value, ',')) |comma| comma + 1 else 0;
+    return std.ascii.eqlIgnoreCase(std.mem.trim(u8, value[start..], " \t"), "chunked");
+}
+
+/// CR, LF or NUL inside a line. The line is forwarded as it came, and to a server that ends
+/// lines at LF it would be two.
+pub fn hasStrayControl(line: []const u8) bool {
+    return std.mem.indexOfAny(u8, line, "\r\n\x00") != null;
+}
 
 pub const Parser = struct {
     data: []const u8,
@@ -248,13 +275,15 @@ pub const Parser = struct {
                 if (std.ascii.eqlIgnoreCase(h.name, "Content-Length")) {
                     if (seen_cl) return error.ConflictingFraming;
                     seen_cl = true;
-                    request.content_length = std.fmt.parseInt(usize, h.value, 10) catch return error.InvalidContentLength;
+                    request.content_length = parseDigits(h.value, 10) orelse return error.InvalidContentLength;
                 }
             }
         }
 
-        if (request.getHeader("Transfer-Encoding")) |te| {
-            request.is_chunked = std.ascii.findIgnoreCase(te, "chunked") != null;
+        for (request.headers[0..request.header_count]) |h| {
+            if (!std.ascii.eqlIgnoreCase(h.name, "Transfer-Encoding")) continue;
+            if (request.is_chunked or !std.ascii.eqlIgnoreCase(h.value, "chunked")) return error.UnsupportedEncoding;
+            request.is_chunked = true;
         }
 
         // Content-Length + Transfer-Encoding on the same message is ambiguous
@@ -320,11 +349,11 @@ pub const Parser = struct {
 
         // Extract special headers
         if (response.getHeader("Content-Length")) |cl| {
-            response.content_length = std.fmt.parseInt(usize, cl, 10) catch return error.InvalidContentLength;
+            response.content_length = parseDigits(cl, 10) orelse return error.InvalidContentLength;
         }
 
         if (response.getHeader("Transfer-Encoding")) |te| {
-            response.is_chunked = std.mem.indexOf(u8, te, "chunked") != null;
+            response.is_chunked = endsInChunked(te);
         }
 
         // Connection handling
@@ -366,6 +395,7 @@ pub const Parser = struct {
 
             // Empty line marks end of headers
             if (line.len == 0) break;
+            if (hasStrayControl(line)) return error.InvalidHeader;
 
             // Find colon separator
             const colon = std.mem.indexOf(u8, line, ":") orelse return error.InvalidHeader;
@@ -603,4 +633,40 @@ test "build request" {
 
     try std.testing.expect(std.mem.startsWith(u8, result, "GET /test HTTP/1.1\r\n"));
     try std.testing.expect(std.mem.indexOf(u8, result, "Host: example.com\r\n") != null);
+}
+
+test "a Content-Length is digits only" {
+    const bad = [_][]const u8{ "", "+5", "-0", "1_0", "0x5", "5 5", "5,5", "5a", "99999999999999999999999" };
+    inline for (bad) |value| {
+        var request = Parser.init("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: " ++ value ++ "\r\n\r\n0123456789");
+        try std.testing.expectError(error.InvalidContentLength, request.parseRequest());
+        var response = Parser.init("HTTP/1.1 200 OK\r\nContent-Length: " ++ value ++ "\r\n\r\n0123456789");
+        try std.testing.expectError(error.InvalidContentLength, response.parseResponse());
+    }
+    var good = Parser.init("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 010\r\n\r\n0123456789");
+    try std.testing.expectEqualStrings("0123456789", (try good.parseRequest()).body);
+}
+
+test "a request's Transfer-Encoding is chunked, once, or refused" {
+    const bad = [_][]const u8{ "xchunked", "chunkedx", "gzip, chunked", "chunked, chunked", "chunked, gzip", "identity", "", "chunked\r\nTransfer-Encoding: chunked", "chunked\r\nTransfer-Encoding: gzip" };
+    inline for (bad) |value| {
+        var parser = Parser.init("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: " ++ value ++ "\r\n\r\n0\r\n\r\n");
+        try std.testing.expectError(error.UnsupportedEncoding, parser.parseRequest());
+    }
+    var good = Parser.init("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: Chunked\r\n\r\n0\r\n\r\n");
+    try std.testing.expect((try good.parseRequest()).is_chunked);
+}
+
+test "a response is chunked when its last coding is" {
+    inline for (.{ .{ "chunked", true }, .{ "gzip, chunked", true }, .{ "xchunked", false }, .{ "chunked, gzip", false } }) |case| {
+        var parser = Parser.init("HTTP/1.1 200 OK\r\nTransfer-Encoding: " ++ case[0] ++ "\r\n\r\n");
+        try std.testing.expectEqual(case[1], (try parser.parseResponse()).is_chunked);
+    }
+}
+
+test "a header line has no CR, LF or NUL inside" {
+    inline for (.{ "\n", "\r", "\x00" }) |ch| {
+        var parser = Parser.init("GET / HTTP/1.1\r\nHost: a\r\nX: 1" ++ ch ++ "Content-Length: 5\r\n\r\n");
+        try std.testing.expectError(error.InvalidHeader, parser.parseRequest());
+    }
 }

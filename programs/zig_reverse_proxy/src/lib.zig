@@ -503,8 +503,9 @@ const Framing = struct {
             .chunked => {
                 const line_end = std.mem.indexOfPos(u8, data, self.pos, "\r\n") orelse return null;
                 const line = data[self.pos..line_end];
-                const digits = std.mem.trim(u8, line[0 .. std.mem.indexOfScalar(u8, line, ';') orelse line.len], " \t");
-                const size = std.fmt.parseInt(usize, digits, 16) catch return error.InvalidChunk;
+                if (http.hasStrayControl(line)) return error.InvalidChunk;
+                const digits = std.mem.trimEnd(u8, line[0 .. std.mem.indexOfScalar(u8, line, ';') orelse line.len], " \t");
+                const size = http.parseDigits(digits, 16) orelse return error.InvalidChunk;
                 if (size > MAX_MESSAGE_BYTES) return error.MessageTooLarge;
                 if (size == 0) {
                     // The trailers end with an empty line, which may follow at once.
@@ -523,21 +524,24 @@ const Framing = struct {
     fn readHeaders(self: *Framing, block: []const u8) !void {
         var it = std.mem.splitSequence(u8, block, "\r\n");
         const start = it.first();
+        if (http.hasStrayControl(start)) return error.InvalidHeader;
         var length: ?usize = null;
         var chunked = false;
         self.persistent = std.mem.startsWith(u8, start, "HTTP/1.1");
         while (it.next()) |line| {
+            if (http.hasStrayControl(line)) return error.InvalidHeader;
             const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
             const name = std.mem.trim(u8, line[0..colon], " \t");
             const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
             if (std.ascii.eqlIgnoreCase(name, "Content-Length")) {
-                const n = std.fmt.parseInt(usize, value, 10) catch return error.InvalidContentLength;
+                const n = http.parseDigits(value, 10) orelse return error.InvalidContentLength;
                 if (length != null and length.? != n) return error.InvalidContentLength;
                 length = n;
             } else if (std.ascii.eqlIgnoreCase(name, "Transfer-Encoding")) {
-                chunked = std.ascii.endsWithIgnoreCase(value, "chunked");
-                // Without a final `chunked` nobody can tell where a request ends.
-                if (self.expect == .request and !chunked) return error.UnsupportedEncoding;
+                // Whatever else a request says here, the backend may end it elsewhere.
+                if (self.expect == .request and (chunked or !std.ascii.eqlIgnoreCase(value, "chunked")))
+                    return error.UnsupportedEncoding;
+                chunked = http.endsInChunked(value);
             } else if (std.ascii.eqlIgnoreCase(name, "Connection")) {
                 if (std.ascii.eqlIgnoreCase(value, "close")) self.persistent = false;
             }
@@ -756,6 +760,39 @@ test "a message that is cut or malformed is an error" {
         defer out.deinit(std.testing.allocator);
         try std.testing.expectError(case[0], received(.response, case[1], &out));
     }
+}
+
+test "sizes and codings that another server reads differently are refused" {
+    const response = "HTTP/1.1 200 OK\r\n";
+    const request = "POST / HTTP/1.1\r\nHost: a\r\n";
+    const chunks = "Transfer-Encoding: chunked\r\n\r\n";
+    const cases = [_]struct { Expect, anyerror, []const u8 }{
+        .{ .response, error.InvalidContentLength, response ++ "Content-Length: +5\r\n\r\nhello" },
+        .{ .response, error.InvalidContentLength, response ++ "Content-Length: 1_0\r\n\r\n0123456789" },
+        .{ .request, error.InvalidContentLength, request ++ "Content-Length: +5\r\n\r\nhello" },
+        .{ .request, error.InvalidContentLength, request ++ "Content-Length: 1_0\r\n\r\n0123456789" },
+        .{ .response, error.InvalidChunk, response ++ chunks ++ "+5\r\nhello\r\n0\r\n\r\n" },
+        .{ .request, error.InvalidChunk, request ++ chunks ++ "+5\r\nhello\r\n0\r\n\r\n" },
+        .{ .request, error.InvalidChunk, request ++ chunks ++ "1_0\r\n0123456789abcdef\r\n0\r\n\r\n" },
+        .{ .request, error.InvalidChunk, request ++ chunks ++ " 5\r\nhello\r\n0\r\n\r\n" },
+        .{ .request, error.InvalidChunk, request ++ chunks ++ ";x\r\n\r\n" },
+        .{ .request, error.InvalidChunk, request ++ chunks ++ "5;a\nb\r\nhello\r\n0\r\n\r\n" },
+        .{ .request, error.UnsupportedEncoding, request ++ "Transfer-Encoding: xchunked\r\n\r\n0\r\n\r\n" },
+        .{ .request, error.UnsupportedEncoding, request ++ "Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n" },
+        .{ .request, error.UnsupportedEncoding, request ++ "Transfer-Encoding: chunked\r\n" ++ chunks ++ "0\r\n\r\n" },
+        .{ .request, error.InvalidHeader, request ++ "X: 1\nContent-Length: 5\r\n\r\nhello" },
+        .{ .response, error.InvalidHeader, response ++ "X: 1\nContent-Length: 5\r\n\r\nhello" },
+    };
+    for (cases) |case| {
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        defer out.deinit(std.testing.allocator);
+        try std.testing.expectError(case[1], received(case[0], case[2], &out));
+    }
+    // A response's codings before the last are the client's to undo.
+    const gzip = response ++ "Transfer-Encoding: gzip, chunked\r\n\r\nA\r\n0123456789\r\n0\r\n\r\n";
+    try expectMessage(.response, gzip, gzip.len);
+    const unknown = response ++ "Transfer-Encoding: xchunked\r\n\r\n0\r\n\r\nmore";
+    try expectMessage(.response, unknown, unknown.len);
 }
 
 test "a connection is kept only for a peer that keeps it" {
