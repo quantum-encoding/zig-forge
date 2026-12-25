@@ -770,8 +770,8 @@ pub const Parser = struct {
         return p.subscripts(base, pos, false, if (may_arrow) .{ refs, kids } else null);
     }
 
-    fn subscripts(p: *Parser, first: *Node, pos: u32, no_calls: bool, arrow: ?[2]usize) Error!*Node {
-        const maybe_async = arrow != null and first.data == .ident and !first.paren and
+    fn subscripts(p: *Parser, first: *Node, pos: u32, no_calls: bool, arrow_marks: ?[2]usize) Error!*Node {
+        const maybe_async = arrow_marks != null and first.data == .ident and !first.paren and
             first.data.ident == p.rt.atom(.async) and first.end - first.pos == 5 and !p.tok.nl_before;
         var e = first;
         var chained = false;
@@ -803,7 +803,7 @@ pub const Parser = struct {
                         try p.checkArrowParams(&cover);
                         if (p.ctx.await_ident_pos != none) return p.fail(p.ctx.await_ident_pos, "Unexpected reserved word", .{});
                         p.ctx = saved;
-                        return p.arrow(pos, args, true, arrow.?);
+                        return p.arrow(pos, args, true, arrow_marks.?);
                     }
                     try p.checkCover(&cover);
                     if (saved.yield_pos != none) p.ctx.yield_pos = saved.yield_pos;
@@ -1019,9 +1019,9 @@ pub const Parser = struct {
         if (p.ctx.await_pos != none) return p.fail(p.ctx.await_pos, "Illegal await-expression in formal parameters of async function", .{});
     }
 
-    fn arrow(p: *Parser, pos: u32, params: []*Node, is_async: bool, marks: [2]usize) Error!*Node {
+    fn arrow(p: *Parser, pos: u32, param_list: []*Node, is_async: bool, marks: [2]usize) Error!*Node {
         // In async arrows an `await` identifier among the parameters is an error.
-        for (params) |n| {
+        for (param_list) |n| {
             if (n.data == .spread) {
                 n.data = .{ .rest = n.data.spread };
                 if (n.data.rest.data == .assign) return p.badTarget(n);
@@ -1041,7 +1041,7 @@ pub const Parser = struct {
         for (s.children.items) |c| c.parent = s;
         try outer.children.append(p.arena, s);
         f.scope = s;
-        f.params = params;
+        f.params = param_list;
         p.scope = s;
         const saved = p.ctx;
         p.ctx = .{
@@ -1241,7 +1241,7 @@ pub const Parser = struct {
         }
         const base = if (p.isKw(.new)) try p.newExpr() else try p.primary(null);
         const callee = try p.subscripts(base, start, true, null);
-        const args = if (p.tok.t == .lparen) try p.arguments(null) else &.{};
+        const args: []*Node = if (p.tok.t == .lparen) try p.arguments(null) else &.{};
         return p.node(pos, .{ .new = .{ .callee = callee, .args = args } });
     }
 

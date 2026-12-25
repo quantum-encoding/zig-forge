@@ -318,7 +318,7 @@ fn finish(rt: *Runtime, how: Combinator, resolve: Value, reject: Value, values: 
 
 // Prototype -------------------------------------------------------------------------------
 
-fn then(rt: *Runtime, c: *const Call) Error!Value {
+fn thenFn(rt: *Runtime, c: *const Call) Error!Value {
     if (c.this != .object or c.this.object.data != .promise)
         return rt.throwType("Method Promise.prototype.then called on incompatible receiver {f}", .{rt.fmtValue(c.this)});
     const o = c.this.object;
@@ -372,7 +372,7 @@ pub const statics = [_]Def{
     .{ .name = "resolve", .f = resolveOrReject, .len = 1, .magic = 1 },
 };
 pub const methods = [_]Def{
-    .{ .name = "then", .f = then, .len = 2 },
+    .{ .name = "then", .f = thenFn, .len = 2 },
     .{ .name = "catch", .f = catchFn, .len = 1 },
     .{ .name = "finally", .f = finallyFn, .len = 1 },
 };

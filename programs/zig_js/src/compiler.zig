@@ -2082,7 +2082,7 @@ const Gen = struct {
         try g.leaveScope(scope);
     }
 
-    fn forIn(g: *Gen, scope: *Scope, left: *Node, right: *Node, body: *Node) Error!void {
+    fn forIn(g: *Gen, scope: *Scope, left: *Node, right: *Node, loop_body: *Node) Error!void {
         const names = try g.takeLabels();
         const cont = try g.newLabel();
         const end = try g.newLabel();
@@ -2097,7 +2097,7 @@ const Gen = struct {
         try g.jump(.for_in_next, done);
         try g.enterScope(scope);
         try g.bindLoop(left);
-        try g.statement(body);
+        try g.statement(loop_body);
         try g.leaveScope(scope);
         try g.jump(.jmp, cont);
         g.bind(done);
@@ -2106,7 +2106,7 @@ const Gen = struct {
         g.bind(end);
     }
 
-    fn forOf(g: *Gen, scope: *Scope, left: *Node, right: *Node, body: *Node, is_await: bool) Error!void {
+    fn forOf(g: *Gen, scope: *Scope, left: *Node, right: *Node, loop_body: *Node, is_await: bool) Error!void {
         const names = try g.takeLabels();
         const cont = try g.newLabel();
         const end = try g.newLabel();
@@ -2127,7 +2127,7 @@ const Gen = struct {
         } else try g.jump(.for_of_step, done);
         try g.enterScope(scope);
         try g.bindLoop(left);
-        try g.statement(body);
+        try g.statement(loop_body);
         try g.leaveScope(scope);
         try g.jump(.jmp, cont);
         g.popCtl(3);

@@ -189,6 +189,9 @@ pub const Job = struct {
     b: Value = .undefined,
 };
 
+/// Work units between interrupt checks.
+const slice_units = 4096;
+
 pub const Runtime = struct {
     heap: heap.Heap,
     gpa: std.mem.Allocator,
@@ -198,6 +201,7 @@ pub const Runtime = struct {
     symbols: std.EnumArray(WellKnown, *v.Symbol) = undefined,
     /// False until every entry of `names` and `symbols` is set.
     ready: bool = false,
+    has_realm: bool = false,
     root_shape: *Shape = undefined,
     empty_string: *String = undefined,
     chars: [256]?*String = @splat(null),
@@ -215,6 +219,7 @@ pub const Runtime = struct {
     /// Source position of the last uncaught throw, for diagnostics.
     jobs: std.ArrayList(Job) = .empty,
     jobs_head: usize = 0,
+    current_job: ?Job = null,
     finalizers_pending: bool = false,
     /// WeakRef targets observed in the current job.
     kept_alive: std.ArrayList(*heap.Cell) = .empty,
@@ -231,8 +236,6 @@ pub const Runtime = struct {
     async_seq: u64 = 0,
     /// Case-folding pairs for RegExp /i and /iu, built on first use.
     case_pairs: [2]?[]const [2]u21 = .{ null, null },
-
-    const slice_units = 4096;
 
     pub fn create(parent: std.mem.Allocator, opts: Options) error{OutOfMemory}!*Runtime {
         const rt = try parent.create(Runtime);
@@ -719,7 +722,6 @@ pub const Runtime = struct {
         rt.kept_alive.clearRetainingCapacity();
         return true;
     }
-    current_job: ?Job = null,
 
     /// Run jobs until none are left.
     pub fn runJobs(rt: *Runtime) Error!void {

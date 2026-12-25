@@ -1,0 +1,8 @@
+.{
+    .name = .zig_js,
+    .version = "0.1.0",
+    .fingerprint = 0x18569fa44e90386b,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tools", "README.md", "UNICODE-LICENSE.txt" },
+    .dependencies = .{},
+}
