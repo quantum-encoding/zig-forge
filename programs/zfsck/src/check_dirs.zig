@@ -55,6 +55,9 @@ const Pass2 = struct {
     /// Names are hashed or encrypted in ways this library does not reproduce.
     opaque_names: bool = false,
     encrypted: bool = false,
+    policy: u32 = 0,
+    /// Names must be valid UTF-8.
+    strict_names: bool = false,
     range_reported: bool = false,
 
     fn info(p: *Pass2) *DirInfo {
@@ -71,6 +74,8 @@ const Pass2 = struct {
         const raw = try p.arena.alloc(u8, geo.inode_size);
         const n = try c.fs.readInode(p.ino, raw);
         p.encrypted = n.has(IF.encrypt);
+        if (c.info.get(p.ino)) |x| p.policy = x.policy;
+        p.strict_names = n.has(IF.casefold) and !p.encrypted and rd(u16, &c.fs.sb.raw, 0x27E) & 1 != 0;
         p.opaque_names = p.encrypted or n.has(IF.casefold);
         if (n.has(IF.inline_data)) return p.inlineDir(n);
         const seed = n.blockSeed(c.fs.seed);
@@ -203,6 +208,12 @@ const Pass2 = struct {
             return if (ino == 0) false else null;
         }
         var changed = false;
+        if (e.len > 8 + want.len and e[8 + want.len] != 0) {
+            // Old kernels took the name for a C string.
+            try p.bad(if (i == 0) .dir_dot else .dir_dotdot, null);
+            e[8 + want.len] = 0;
+            changed = true;
+        }
         if (i == 0) {
             if (c.info.getPtr(p.ino)) |x| x.refs += 1;
             if (ino != p.ino) {
@@ -265,7 +276,7 @@ const Pass2 = struct {
         if (target.ea_inode and c.ea_refs.contains(ino)) return p.drop(e, .dir_entry_ea_inode);
         // Ciphertext names are padded to at least one cipher block, and whatever can be
         // encrypted in an encrypted directory must be.
-        if (p.encrypted and (name.len < 16 or (!target.encrypted and (target.file_type == 1 or target.file_type == 2 or target.file_type == 7))))
+        if (p.encrypted and (name.len < 16 or ((!target.encrypted or target.policy != p.policy) and (target.file_type == 1 or target.file_type == 2 or target.file_type == 7))))
             return p.drop(e, .dir_entry_encryption);
         var changed = false;
         if (!p.encrypted) for (name) |*ch| if (ch.* == '/' or ch.* == 0) {
@@ -273,6 +284,13 @@ const Pass2 = struct {
             ch.* = '.';
             changed = true;
         };
+        if (p.strict_names and !std.unicode.utf8ValidateSlice(name)) {
+            try c.report(.{ .kind = .dir_entry_name, .ino = p.ino, .found = ino });
+            for (name) |*ch| if (ch.* >= 0x80) {
+                ch.* = '.';
+            };
+            changed = true;
+        }
         if (target.file_type == 2) {
             const sub = &c.dir_list.items[c.dir_index.get(ino) orelse return p.drop(e, .dir_entry_unused)];
             if (sub.parent != 0) {
@@ -809,13 +827,17 @@ const LostFound = struct {
             else => return e,
         };
         if (there) |ino| {
-            if (c.dir_index.get(ino)) |i| return i;
-            // Something else has the name. It gives it up and is found nameless below.
+            const encrypted = if (c.info.get(ino)) |x| x.encrypted else false;
+            if (c.dir_index.get(ino)) |i| if (!encrypted) return i;
+            // Something else has the name, or a directory nobody can add plain names to. It
+            // gives the name up and is found nameless in the next run.
             try c.report(.{ .kind = .lost_found, .ino = ino });
             try removeEntry(c, root, ino);
-            if (c.info.getPtr(ino)) |x| x.refs -|= 1;
-        } else try c.report(.{ .kind = .lost_found });
+            return error.Restart;
+        }
         const ino = try c.allocateInode();
+        // Said only once it can be done: a full filesystem without one is not damaged.
+        try c.report(.{ .kind = .lost_found });
         try makeDir(c, ino, Ino.root, 0o700);
         try c.info.put(c.gpa, ino, .{ .links = 2, .refs = 2, .file_type = 2 });
         const i: u32 = @intCast(c.dir_list.items.len);

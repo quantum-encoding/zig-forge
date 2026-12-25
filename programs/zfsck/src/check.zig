@@ -49,6 +49,8 @@ pub const Info = struct {
     special: bool = false,
     ea_inode: bool = false,
     encrypted: bool = false,
+    /// Digest of the encryption policy: its context without the file's own nonce.
+    policy: u32 = 0,
 };
 
 pub const DirInfo = struct {
@@ -354,6 +356,12 @@ pub const Checker = struct {
     }
 
     pub fn setFeature(c: *Checker, off: usize, bit: u32, on: bool) void {
+        if (on and c.fs.sb.get(u32, S.rev_level) == 0) {
+            // Revision 0 has no feature fields; revision 1 with these values is the same thing.
+            c.fs.sb.set(u32, S.rev_level, 1);
+            c.fs.sb.set(u32, S.first_ino, 11);
+            c.fs.sb.set(u16, S.inode_size, 128);
+        }
         const v = c.fs.sb.get(u32, off);
         c.fs.sb.set(u32, off, if (on) v | bit else v & ~bit);
         const g = &c.fs.geo;

@@ -5,7 +5,7 @@
     python3 -I tools/anchors.py corpus  WORKDIR E2FSPROGS_SOURCE
     python3 -I tools/anchors.py corrupt WORKDIR [COUNT] [SEED]
     python3 -I tools/anchors.py mkfs    WORKDIR
-    python3 -I tools/anchors.py repair  WORKDIR E2FSPROGS_SOURCE
+    python3 -I tools/anchors.py repair  WORKDIR E2FSPROGS_SOURCE [TEST ...]
 
 Run from programs/zfsck after `zig build`. WORKDIR holds scratch images (a few hundred MB
 at most) and must be outside the repository. Needs mke2fs, e2fsck and debugfs.
@@ -520,10 +520,13 @@ def repair_one(work, undo_dir, tests, name):
     text = z.stdout.decode(errors="replace")
     if z.returncode not in (0, 1):
         same = sha(mine) == before
+        if z.returncode == 8 and same and run("e2fsck", "-fy", theirs, timeout=20).returncode & 8:
+            return "neither", "", None
         return "refused", f"exit {z.returncode}: {text.strip().splitlines()[-1][:200]}" + ("" if same else " AND THE IMAGE CHANGED"), None
     problems = []
     e, etext, _ = e2fsck_check(mine)
-    if e or "? no" in etext:
+    # Suggestions to store an extent tree more compactly are not damage.
+    if e or any("? no" in l and "Optimize?" not in l for l in etext.splitlines()):
         lines = [l for l in etext.splitlines()[1:] if l and not l.startswith("Pass")]
         problems.append(f"e2fsck={e} after the repair: " + " | ".join(lines)[:300])
     if run(os.path.join(BIN, "zfsck"), "-n", mine).returncode:
@@ -548,12 +551,13 @@ def repair_one(work, undo_dir, tests, name):
     return ("FAIL" if problems else "ok"), "; ".join(problems), trees
 
 
-def repair(work, source):
+def repair(work, source, only=()):
     tests = os.path.join(source, "tests")
     undo_dir = os.path.join(work, f"undo-{int(time.time())}")
     os.makedirs(undo_dir)
     names = [n for n in sorted(os.listdir(tests)) if n[0] in "fj" and os.path.exists(os.path.join(tests, n, "image.gz"))]
-    count = {"ok": 0, "FAIL": 0, "refused": 0}
+    names = [n for n in names if not only or n in only]
+    count = {"ok": 0, "FAIL": 0, "refused": 0, "neither": 0}
     unexpected = same = compared = 0
     differ = []
     with ThreadPoolExecutor(WORKERS) as pool:
@@ -564,13 +568,13 @@ def repair(work, source):
                 same += trees
                 if not trees:
                     differ.append(name)
-            if result != "ok":
+            if result not in ("ok", "neither"):
                 known = REPAIR_KNOWN.get(name)
                 unexpected += known is None
                 print(f"{result} {name}: {why}" + (f" [known: {known}]" if known else ""), flush=True)
     print("same files as after e2fsck -fy: no for " + ", ".join(differ))
     print(f"repair: {count['ok']}/{len(names)} repaired, clean for e2fsck, and restored exactly by --undo; "
-          f"{count['refused']} refused, {count['FAIL']} failed")
+          f"{count['neither']} that e2fsck -fy cannot use either, {count['refused']} left alone, {count['FAIL']} failed")
     print(f"        {same}/{compared} leave the same names, modes, owners, sizes and contents as e2fsck -fy")
     return unexpected == 0
 
@@ -608,7 +612,7 @@ def main():
     elif what == "corpus":
         ok = corpus(work, sys.argv[3])
     elif what == "repair":
-        ok = repair(work, sys.argv[3])
+        ok = repair(work, sys.argv[3], sys.argv[4:])
     elif what == "mkfs":
         ok = mkfs(work)
     elif what == "corrupt":

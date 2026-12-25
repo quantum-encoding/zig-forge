@@ -16,6 +16,8 @@ pub const Options = struct {
 pub const Error = reader.Error || std.Io.Writer.Error;
 
 const max_depth = 512;
+/// A sparse file can claim terabytes of zeros; nobody wants to wait for their hash.
+const max_digest = 1 << 30;
 
 /// Write the tree below the root to `w`:
 ///
@@ -74,7 +76,9 @@ const Lister = struct {
             try l.w.writeAll(" -> ");
             try escape(l.w, try l.fs.readLink(n, t));
         }
-        if (letter == '-' and l.opt.digest) {
+        if (letter == '-' and l.opt.digest and n.size() > max_digest) {
+            try l.w.writeAll(" sha256=too-large");
+        } else if (letter == '-' and l.opt.digest) {
             var h: std.crypto.hash.sha2.Sha256 = .init(.{});
             const chunk = try gpa.alloc(u8, 65536);
             defer gpa.free(chunk);

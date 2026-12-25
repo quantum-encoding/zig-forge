@@ -155,8 +155,8 @@ fn run(init: std.process.Init) !u8 {
                 };
                 try out.print("{s}: {d} KiB written; undo file: {s}\n", .{ name, pieces.len, undo_name });
             }
-            // Recovering the journal is a correction too.
-            if (log.damage != 0 or (res.replayed != null and pieces.len != 0)) {
+            // Recovering the journal, or a note acted upon, is a correction too.
+            if (log.damage != 0 or pieces.len != 0) {
                 status = 1;
                 verdict = "repaired";
             }

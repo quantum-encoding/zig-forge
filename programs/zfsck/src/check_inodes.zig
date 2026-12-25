@@ -57,6 +57,7 @@ const One = struct {
     dirty: bool = false,
     /// Clusters charged to the inode so far.
     clusters: u64 = 0,
+    policy: u32 = 0,
 
     const Keep = enum { keep, drop };
 
@@ -174,6 +175,13 @@ const One = struct {
             n.set(u32, I.flags, n.flags() & ~IF.encrypt);
         }
         switch (n.kind()) {
+            f.Mode.chr, f.Mode.blk, f.Mode.fifo, f.Mode.sock => if (try o.reallyDir()) {
+                try o.bad(.inode_is_dir);
+                n.set(u16, I.mode, f.Mode.dir | (n.mode() & 0o7777));
+            },
+            else => {},
+        }
+        switch (n.kind()) {
             f.Mode.dir, f.Mode.reg => {},
             f.Mode.lnk => if (!try o.linkOk()) {
                 try o.bad(.inode_symlink);
@@ -204,6 +212,7 @@ const One = struct {
             .file_type = f.Mode.dirType(n.mode()),
             .ea_inode = n.has(IF.ea_inode),
             .encrypted = n.has(IF.encrypt),
+            .policy = o.policy,
         });
         return .keep;
     }
@@ -385,12 +394,7 @@ const One = struct {
 
     fn encryptionOk(o: *One) Error!bool {
         const c = o.c;
-        const ctxOk = struct {
-            fn f(v: []const u8) bool {
-                return v.len == 28 and v[0] == 1 or v.len == 40 and v[0] == 2;
-            }
-        }.f;
-        if (c.fs.inodeAttr(o.n, 9, "c") catch null) |v| return ctxOk(v);
+        if (c.fs.inodeAttr(o.n, 9, "c") catch null) |v| return o.context(v);
         const acl = o.n.fileAcl(&c.fs.geo);
         if (acl == 0 or !c.inRange(acl)) return false;
         const buf = try c.fs.allocBlock();
@@ -398,9 +402,36 @@ const One = struct {
         try c.fs.readBlock(acl, buf);
         var it = reader.blockAttrs(buf) catch return false;
         while (it.next() catch return false) |a| {
-            if (a.index == 9 and std.mem.eql(u8, a.name, "c")) return ctxOk(it.value(a) catch return false);
+            if (a.index == 9 and std.mem.eql(u8, a.name, "c")) return o.context(it.value(a) catch return false);
         }
         return false;
+    }
+
+    fn context(o: *One, v: []const u8) bool {
+        if (!(v.len == 28 and v[0] == 1 or v.len == 40 and v[0] == 2)) return false;
+        o.policy = @import("crc.zig").crc32c(~@as(u32, 0), v[0 .. v.len - 16]);
+        return true;
+    }
+
+    /// A special file whose first block is this inode's own "." and "..": a directory whose
+    /// mode was damaged.
+    fn reallyDir(o: *One) Error!bool {
+        const c = o.c;
+        const n = o.n;
+        var blk: u64 = rd(u32, n.blockArea(), 0);
+        if (n.has(IF.extents)) {
+            const h = f.ExtentHeader.parse(n.blockArea()) catch return false;
+            const e: f.Extent = .decode(n.blockArea()[12..24]);
+            if (h.depth != 0 or h.entries == 0 or e.lblk != 0) return false;
+            blk = e.pblk;
+        } else if (n.has(IF.inline_data)) return false;
+        if (blk == 0 or !c.inRange(blk) or c.isMeta(blk)) return false;
+        const buf = try c.fs.allocBlock();
+        defer c.gpa.free(buf);
+        try c.fs.readBlock(blk, buf);
+        return rd(u32, buf, 0) == n.ino and rd(u16, buf, 4) == 12 and buf[6] == 1 and buf[8] == '.' and
+            rd(u32, buf, 12) != 0 and rd(u32, buf, 12) <= c.fs.geo.inodes_count and rd(u16, buf, 16) >= 12 and
+            rd(u16, buf, 16) % 4 == 0 and buf[18] == 2 and std.mem.eql(u8, buf[20..22], "..");
     }
 
     fn special(o: *One) Error!Keep {
@@ -439,7 +470,7 @@ const One = struct {
         }
         if (n.has(IF.inline_data)) {
             const v = c.fs.inodeAttr(n, 7, "data") catch return false;
-            return text_len <= I.block_len or text_len <= I.block_len + (v orelse return false).len;
+            return text_len == I.block_len + (v orelse return false).len;
         }
         const buf = try c.fs.allocBlock();
         defer c.gpa.free(buf);
@@ -745,7 +776,10 @@ const Walk = struct {
             e.lblk = @intCast(w.next_lblk);
             w.collapsed = true;
         }
-        if (ratio > 1 and (e.lblk ^ e.pblk) & (ratio - 1) != 0) {
+        // A logical cluster lives in one physical cluster, at matching offsets.
+        const split = w.prev_cluster != null and w.last_lblk >= 0 and
+            @as(u64, @intCast(w.last_lblk)) / ratio == e.lblk / ratio and w.prev_cluster.? != first;
+        if (ratio > 1 and ((e.lblk ^ e.pblk) & (ratio - 1) != 0 or split)) {
             try w.bad(.block_misaligned, e.pblk);
             _ = try c.dup.set(first);
             c.any_dup = true;
@@ -917,8 +951,13 @@ const Walk = struct {
         if (w.cut) |cut| if (lblk >= cut) return false;
         if (level == 0) {
             if (w.bad_list) {
-                // A bad block inside the metadata is a fact about the disk, not a claim.
-                if (c.isMeta(blk)) try w.bad(.bad_block_metadata, blk) else _ = try c.claim(blk);
+                if (c.isMeta(blk)) {
+                    // Moving the metadata off it would risk more than believing the drive
+                    // has long since remapped the sector.
+                    try w.bad(.bad_block_metadata, blk);
+                    return false;
+                }
+                _ = try c.claim(blk);
                 w.clusters += 1;
                 return true;
             }
@@ -1139,8 +1178,16 @@ fn separateOne(c: *Checker, n: f.Inode, owned: *Bitmap, moved_ea: *std.AutoHashM
     var first_shared: ?u64 = null;
     var moves: std.ArrayList(bool) = .empty; // one per cluster-run step, in walk order
     defer moves.deinit(c.gpa);
-    for (m.extents.items) |e| {
-        const misaligned = (e.lblk ^ e.pblk) & (ratio - 1) != 0;
+    for (m.extents.items, 0..) |e, i| {
+        const before: ?f.Extent = if (i > 0) m.extents.items[i - 1] else null;
+        // The second part of a logical cluster that is in two physical ones; both parts move.
+        const split = ratio > 1 and before != null and (before.?.end() - 1) / ratio == e.lblk / ratio and
+            geo.clusterOf(before.?.pblk + before.?.len - 1) != geo.clusterOf(e.pblk);
+        if (split and !moves.items[moves.items.len - 1]) {
+            moves.items[moves.items.len - 1] = true;
+            need += 1;
+        }
+        const misaligned = split or (e.lblk ^ e.pblk) & (ratio - 1) != 0;
         for (geo.clusterOf(e.pblk)..geo.clusterOf(e.pblk + e.len - 1) + 1) |k| {
             const move = if (ratio > 1 and prev == k and !misaligned)
                 moves.items[moves.items.len - 1]
