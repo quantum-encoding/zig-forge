@@ -47,6 +47,11 @@ GAPS = {
              "a file that is missing gives status 18 also if others were added; zip succeeds (deliberate)", "names never start with .. (deliberate)",
              "a changed archive is a new file, so other hard links keep the old one; zip writes into it", "keeps the owner of an archive that root changes (deliberate)",
              "an archive that another program changed meanwhile is left alone (deliberate)", "-d of all members leaves an empty archive"],
+    "zless": ["runs no other program: no LESSOPEN, !, |, v or s (deliberate)", "no tags, filter (&), brackets, history, lesskey files or prompt strings",
+              "a file that cannot be read, an option it does not know, or output that cannot be written gives status 1, also when other files were shown (deliberate)",
+              "in LESS, options it does not have are passed over", "reads a pipe with a name without -f",
+              "after +KEYS, -p, :n and :x the prompt does not name the file at first", "words and prompts follow less 710, so some differ from 668's",
+              "-E shows a file that fits on the screen until the next key; less ends at once"],
     "zmount": ["no loop devices, helpers such as mount.nfs, mounts by users or ID-mapped mounts", "a device cannot be mounted twice at the same place, which util-linux 2.41 allows",
                "says less about why the kernel refused"],
     "zumount": ["a device that is mounted in several places is refused without -A; util-linux takes one of them (deliberate)", "-d does not free a loop device that was not set up to free itself",
@@ -192,6 +197,9 @@ GAPS = {
 }
 MARK = "../lib/convert-build.sh"
 # Written without libc from the start, with build files of their own.
+# What holds for every utility, and changed for all of them at once.
+NOTES = ["Output that cannot be written counts in the exit status also when the status is 1 already, as for differences found by zdiff or no match in zgrep: "
+         "the larger of the two is given, as GNU's tools do (dc9aee47, 25 Dec 2026; before that the 1 stayed)"]
 NEW = "zdiff zpatch zless zmount zumount zdmesg zuseradd zuserdel zusermod zgroupadd zunzip zzip".split()
 
 
@@ -246,7 +254,7 @@ def main():
     n["aarch64_unknown"] = sum(p.get("status") == "run" and "machine" not in p for p in seen)
     with open(path, "w") as f:
         json.dump({"reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
-                   "counts": n, "utilities": rows}, f, indent=1)
+                   "counts": n, "notes": NOTES, "utilities": rows}, f, indent=1)
         f.write("\n")
     print(n)
 

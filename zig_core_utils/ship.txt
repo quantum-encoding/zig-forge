@@ -54,6 +54,7 @@ zinstall
 zjoin
 zjq
 zkill
+zless
 zlink
 zln
 zlogname

@@ -1,8 +1,8 @@
 {
  "reference": "GNU coreutils 9.7, findutils 4.10, grep 3.11, sed 4.9, gawk 5.2.1, tar 1.35, procps 4.0.4",
  "counts": {
-  "utilities": 142,
-  "converted": 140,
+  "utilities": 143,
+  "converted": 141,
   "text": 0,
   "pattern": 0,
   "files": 0,
@@ -12,6 +12,9 @@
   "aarch64_emulated": 0,
   "aarch64_unknown": 0
  },
+ "notes": [
+  "Output that cannot be written counts in the exit status also when the status is 1 already, as for differences found by zdiff or no match in zgrep: the larger of the two is given, as GNU's tools do (dc9aee47, 25 Dec 2026; before that the 1 stayed)"
+ ],
  "utilities": [
   {
    "tool": "zarch",
@@ -89,6 +92,7 @@
     "on arm64 the sign of log(-1) is that of x86-64",
     "no arrays of arrays, |&, indirect calls, namespaces, @include or dynamic extensions",
     "rand() gives other numbers than gawk's",
+    "a division by zero gives status 2; gawk 5.2.1 gives 1",
     "cmd | getline counts in NR, as POSIX and gawk's manual say; gawk 5.2.1 leaves NR alone (deliberate)"
    ]
   },
@@ -128,7 +132,8 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "-l above 512 is an error; GNU 9.7 quietly uses 512"
+    "-l above 512 is an error; GNU 9.7 quietly uses 512 (deliberate)",
+    "a checksum line with two blanks before the bracket is not read"
    ]
   },
   {
@@ -572,8 +577,8 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "-l above 512 is an error; GNU 9.7 quietly uses 512",
-    "untagged base64 BLAKE2b lines verify; GNU 9.7 refuses them",
+    "-l above 512 is an error; GNU 9.7 quietly uses 512 (deliberate)",
+    "untagged base64 BLAKE2b lines verify; GNU 9.7 refuses them (deliberate)",
     "no sha2 and sha3 names, which GNU has since 9.8"
    ]
   },
@@ -933,7 +938,11 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no -e, -n, -y, -D, -l, --from-file, --to-file or the --*-format options",
+    "words follow diffutils 3.12, so messages about links and names in quotes differ from 3.10's",
+    "after about 500 million steps the result can be longer than GNU's; --minimal lifts the limit (deliberate)"
+   ]
   },
   {
    "tool": "zdir",
@@ -1009,7 +1018,9 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "-p prints a shorter list, without gaps and comments of GNU's"
+   ]
   },
   {
    "tool": "zdirname",
@@ -1057,7 +1068,10 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no pager; no JSON for -w; no terminal-colors.d",
+    "changing the kernel's log or its level was not compared"
+   ]
   },
   {
    "tool": "zdu",
@@ -1435,7 +1449,7 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "counts UTF-8 characters and has -c, as GNU 9.10 does; 9.7 counts bytes"
+    "counts UTF-8 characters and has -c, as GNU 9.10 does; 9.7 counts bytes (deliberate)"
    ]
   },
   {
@@ -1528,7 +1542,9 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no -K"
+   ]
   },
   {
    "tool": "zgroups",
@@ -1603,7 +1619,8 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "a damaged file does not stop work on the files after it",
+    "a damaged file does not stop work on the files after it (deliberate)",
+    "a little more of a damaged file is written before the error",
     "no separate zgunzip program: link that name to zgzip"
    ]
   },
@@ -1745,6 +1762,8 @@
    "decision": null,
    "gaps": [
     "finds names and addresses in /etc/hosts only",
+    "a wrong option gives status 1, where Debian's gives 255",
+    "output that cannot be written is an error (deliberate)",
     "-a, -A, -I, -y and -b are missing"
    ]
   },
@@ -1947,6 +1966,26 @@
    "gaps": [
     "kill -123 is refused: write -- before a process group; procps 4.0.4 reads only its first digit, so that means process -1 (deliberate)",
     "-l of an unknown signal fails, and -l 137 names the signal of an exit status, as shells do (deliberate)"
+   ]
+  },
+  {
+   "tool": "zless",
+   "builds": {},
+   "libc_free": {},
+   "tests_macos": null,
+   "parity": {},
+   "converted": true,
+   "group": "done",
+   "decision": null,
+   "gaps": [
+    "runs no other program: no LESSOPEN, !, |, v or s (deliberate)",
+    "no tags, filter (&), brackets, history, lesskey files or prompt strings",
+    "a file that cannot be read, an option it does not know, or output that cannot be written gives status 1, also when other files were shown (deliberate)",
+    "in LESS, options it does not have are passed over",
+    "reads a pipe with a name without -f",
+    "after +KEYS, -p, :n and :x the prompt does not name the file at first",
+    "words and prompts follow less 710, so some differ from 668's",
+    "-E shows a file that fits on the screen until the next key; less ends at once"
    ]
   },
   {
@@ -2341,7 +2380,11 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no loop devices, helpers such as mount.nfs, mounts by users or ID-mapped mounts",
+    "a device cannot be mounted twice at the same place, which util-linux 2.41 allows",
+    "says less about why the kernel refused"
+   ]
   },
   {
    "tool": "zmv",
@@ -2615,7 +2658,7 @@
    "decision": null,
    "gaps": [
     "after a file that cannot be read GNU 9.7 prints zeros in place of the next one; here its contents are shown (deliberate)",
-    "-w0 is refused, where GNU 9.7 crashes; -S with -N shows the right offset"
+    "-w0 is refused, where GNU 9.7 crashes; -S with -N shows the right offset (deliberate)"
    ]
   },
   {
@@ -2654,7 +2697,7 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes"
+    "-d takes whole UTF-8 characters, as GNU 9.10 does; 9.7 takes bytes (deliberate)"
    ]
   },
   {
@@ -2666,7 +2709,15 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no ed scripts (-e), --merge, -D, -Z, -T, -g, --quoting-style or binary git patches",
+    "a patch never leads through a symbolic link, nor makes one that leads outside; GNU's does if the link stays below (deliberate)",
+    "a hunk that ends too early or has mangled numbers is an error before anything is said about the file (deliberate)",
+    "-o gives the new file no right that the patched one lacks; GNU's makes it 600 (deliberate)",
+    "new mode 104777 in a git patch gives 777; GNU's ignores it",
+    "-V none makes no backup with -b; GNU's makes a numbered one (deliberate)",
+    "rejects of a normal diff always have the form of a context diff (deliberate)"
+   ]
   },
   {
    "tool": "zpathchk",
@@ -3024,6 +3075,7 @@
    "gaps": [
     "needs /proc",
     "no thread listing and no signal format",
+    "takes a list of numbers without -p, which procps refuses",
     "-H and --forest order trees by pid"
    ]
   },
@@ -3848,7 +3900,8 @@
    "group": "done",
    "decision": null,
    "gaps": [
-    "a number that is too large is an error; GNU 9.7 cuts it",
+    "a number that is too large is an error; GNU 9.7 cuts it (deliberate)",
+    "stty 0 succeeds on a pseudo-terminal",
     "speeds outside the classic list are shown as 0 on Linux"
    ]
   },
@@ -4216,7 +4269,9 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "output that cannot be written is an error with status 125 (deliberate)"
+   ]
   },
   {
    "tool": "ztimeout",
@@ -4533,7 +4588,11 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "a device that is mounted in several places is refused without -A; util-linux takes one of them (deliberate)",
+    "-d does not free a loop device that was not set up to free itself",
+    "with -a, nothing to do is success"
+   ]
   },
   {
    "tool": "zuname",
@@ -4692,7 +4751,13 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no encryption, methods other than stored and deflated, archives in several files, or -a, -L, -X, -K, -M, -W and the variable UNZIP",
+    "a name with .., a link that leads out and members that share bytes are refused, with status 2 (deliberate)",
+    "an archive that grows beyond 1 GiB and 200 times its size needs --max-size (deliberate)",
+    "output that cannot be written is an error; unzip 6.0 succeeds (deliberate)",
+    "bytes after the archive are always mentioned (deliberate)"
+   ]
   },
   {
    "tool": "zuptime",
@@ -4740,7 +4805,14 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no ranges in /etc/subuid and subgid, -D, -K, -Z or --badname",
+    "names have at most 32 bytes (deliberate)",
+    "makes a mailbox unless CREATE_MAIL_SPOOL is no",
+    "-N needs GROUP in /etc/default/useradd or -g",
+    "a name that is left in /etc/shadow is refused, as its password would work again (deliberate)",
+    "a home that is a symbolic link gives status 12 (deliberate)"
+   ]
   },
   {
    "tool": "zuserdel",
@@ -4751,7 +4823,10 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "entries in /etc/subuid and subgid stay",
+    "-r keeps a home that holds another user's or a mount, and what is mounted below it; shadow-utils deletes that (deliberate)"
+   ]
   },
   {
    "tool": "zusermod",
@@ -4762,7 +4837,12 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "-m does not move a home to another file system",
+    "a wrong date is an error; shadow-utils 4.17 takes the 13th month (deliberate)",
+    "no change is success without a word",
+    "-d with -m makes the folders above the new home (deliberate)"
+   ]
   },
   {
    "tool": "zusers",
@@ -5082,7 +5162,16 @@
    "converted": true,
    "group": "done",
    "decision": null,
-   "gaps": []
+   "gaps": [
+    "no encryption, -m, -T, -F, -z, -l, -n, -t, -b or split archives",
+    "messages go to standard error; zip's go to standard output",
+    "a file that is missing gives status 18 also if others were added; zip succeeds (deliberate)",
+    "names never start with .. (deliberate)",
+    "a changed archive is a new file, so other hard links keep the old one; zip writes into it",
+    "keeps the owner of an archive that root changes (deliberate)",
+    "an archive that another program changed meanwhile is left alone (deliberate)",
+    "-d of all members leaves an empty archive"
+   ]
   },
   {
    "tool": "zzstd",
@@ -5121,7 +5210,9 @@
    "decision": null,
    "gaps": [
     "decompresses only; no --list",
-    "no dictionaries"
+    "no dictionaries",
+    "a file that cannot be written whole is removed, and a pipe refused (deliberate)",
+    "of a damaged block nothing is written; zstd writes some of it"
    ]
   }
  ]
