@@ -162,7 +162,8 @@ def run(zig, work, corpus, m):
         return name, "survived", ""
     if re.search(r"^src/\S+: error: ", out, re.M):
         return name, "invalid", re.search(r"^src/\S+: error: .*", out, re.M)[0]
-    failed = re.findall(r"^\d+/\d+ \w+\.test\.(.+?)\.\.\.(?!OK)", out, re.M)
+    # "error logs detected" is the runner's own complaint, after another test failed and leaked.
+    failed = re.findall(r"^\d+/\d+ \w+\.test\.(.+?)\.\.\.(?!OK|.*error logs detected)", out, re.M)
     return name, "red" if failed else "invalid", "; ".join(failed[:3]) or out[-300:].replace("\n", " ")
 
 

@@ -63,6 +63,8 @@ test "metadata that contradicts itself is refused" {
             return err;
         };
     }
+    // Renamed wherever it is referred to, slot "00" would be consistent, and a second slot 0.
+    try testing.expectError(error.InvalidMetadata, openEdited(support.fixture_pbkdf2, "\"0\"", "\"00\""));
 }
 
 test "a digest of length zero does not accept every passphrase" {
@@ -134,22 +136,45 @@ test "costs, ciphers and requirements beyond this library are named, not obeyed"
     try testing.expectError(error.UnsupportedSectorSize, odd.volume.layout());
 }
 
-test "deep nesting and floods of tokens are refused before a tree is built" {
-    const area = try gpa.alloc(u8, 0x400000 - 4096);
-    defer gpa.free(area);
-    // Everything the parser may hold for a hostile 4 MiB header.
-    const budget = try gpa.alloc(u8, 1 << 20);
-    defer gpa.free(budget);
-    var fba: std.heap.FixedBufferAllocator = .init(budget);
-    for ([_][]const u8{ "[", "0,", "{\"a\":" }) |unit| {
-        @memset(area, 0);
-        const prefix = "{\"a\":[";
-        @memcpy(area[0..prefix.len], prefix);
-        var i: usize = prefix.len;
-        while (i + unit.len < area.len) : (i += unit.len) @memcpy(area[i..][0..unit.len], unit);
-        fba.reset();
-        try testing.expectError(error.InvalidMetadata, luks.metadata.Document.parse(fba.allocator(), area, 0x400000));
+/// Parse the fixture's metadata with one extra, well-formed and otherwise legal field.
+fn parseWith(comptime open: []const u8, middle: []const u8, comptime close: []const u8, repeat: usize) !void {
+    const image = try support.unpack(support.fixture_pbkdf2);
+    defer gpa.free(image);
+    const size = 0x400000;
+    // The room for a flood needs the largest header, so everything behind it moves back.
+    var json = try gpa.dupe(u8, support.jsonOf(image));
+    defer gpa.free(json);
+    for ([_][2][]const u8{
+        .{ "\"json_size\":\"12288\"", "\"json_size\":\"4190208\"" },
+        .{ "\"offset\":\"32768\"", "\"offset\":\"8388608\"" },
+        .{ "\"offset\":\"524288\"", "\"offset\":\"16777216\"" },
+    }) |edit| {
+        const next = try std.mem.replaceOwned(u8, gpa, json, edit[0], edit[1]);
+        gpa.free(json);
+        json = next;
     }
+    const area = try gpa.alloc(u8, size - luks.header.bin_size);
+    defer gpa.free(area);
+    @memset(area, 0);
+    var w: std.Io.Writer = .fixed(area);
+    try w.print("{s},\"extra\":[", .{json[0 .. json.len - 1]});
+    for (0..repeat) |_| try w.writeAll(open);
+    try w.writeAll(middle);
+    for (0..repeat) |_| try w.writeAll(close);
+    try w.writeAll("]}");
+    var d = try luks.metadata.Document.parse(gpa, area, size);
+    d.deinit();
+}
+
+test "nesting and token floods: well-formed JSON is refused past the limits and not before" {
+    // The document and "extra" are two levels already.
+    try parseWith("[", "", "]", 30);
+    try testing.expectError(error.InvalidMetadata, parseWith("[", "", "]", 31));
+    try testing.expectError(error.InvalidMetadata, parseWith("[", "", "]", 2_000_000));
+    try testing.expectError(error.InvalidMetadata, parseWith("{\"a\":", "0", "}", 500_000));
+    try parseWith("0,", "0", "", 65_000);
+    try testing.expectError(error.InvalidMetadata, parseWith("0,", "0", "", 66_000));
+    try testing.expectError(error.InvalidMetadata, parseWith("0,", "0", "", 2_000_000));
 }
 
 test "short storage at every interesting length is an error" {
