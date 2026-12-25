@@ -25,6 +25,7 @@
 const std = @import("std");
 const toml = @import("zig_toml");
 const models = @import("../models.zig");
+const zig_shapes = @import("zig_shapes.zig");
 
 // ── Public types ──────────────────────────────────────────────────
 
@@ -64,12 +65,39 @@ pub const RuleKind = enum {
     /// listed in `line_groups`. Useful for argv-pair patterns
     /// ([\"sh\", \"-c\"], [\"bash\", \"-c\"] …).
     line_groups,
+    /// Zig only, token level (`zig_shapes.zig`): a placeholder that can print
+    /// a quote inside a string of a JSON-shaped format literal.
+    json_format,
+    /// Zig only, token level: a literal that ends inside an open JSON string,
+    /// followed by a write of a value that is not escaped.
+    json_piecewise,
+    /// Zig only, token level: a shell literal followed by its `-c` flag,
+    /// across lines.
+    shell_argv,
+    /// Zig only, token level: `mem.eql` / `memcmp` on an operand whose name
+    /// identifies a secret, in any function.
+    secret_compare,
+
+    /// The token-level shape this kind reports, if it is one.
+    pub fn shape(self: RuleKind) ?zig_shapes.Shape {
+        return switch (self) {
+            .json_format => .json_string_placeholder,
+            .json_piecewise => .json_open_string,
+            .shell_argv => .shell_dash_c,
+            .secret_compare => .secret_operand_compare,
+            .line_match, .enclosing_fn, .enclosing_fn_with_body, .line_groups => null,
+        };
+    }
 
     pub fn fromString(s: []const u8) ?RuleKind {
         if (std.mem.eql(u8, s, "line_match")) return .line_match;
         if (std.mem.eql(u8, s, "enclosing_fn")) return .enclosing_fn;
         if (std.mem.eql(u8, s, "enclosing_fn_with_body")) return .enclosing_fn_with_body;
         if (std.mem.eql(u8, s, "line_groups")) return .line_groups;
+        if (std.mem.eql(u8, s, "json_format")) return .json_format;
+        if (std.mem.eql(u8, s, "json_piecewise")) return .json_piecewise;
+        if (std.mem.eql(u8, s, "shell_argv")) return .shell_argv;
+        if (std.mem.eql(u8, s, "secret_compare")) return .secret_compare;
         return null;
     }
 };
@@ -104,6 +132,9 @@ pub const Rule = struct {
     // Window lookahead for line_match (and the variants).
     window_lines: u8 = 0,
     window_contains_any: [][]const u8 = &.{},
+
+    /// Leave out Zig `test` blocks.
+    skip_tests: bool = false,
 
     // Enclosing-function constraints.
     require_secret_function: bool = false,
@@ -214,6 +245,10 @@ fn parseOneRule(arena: std.mem.Allocator, t: *toml.Table) LoadError!Rule {
         if (v != .integer) return error.SchemaInvalid;
         r.window_lines = std.math.cast(u8, v.integer) orelse return error.SchemaInvalid;
     }
+    if (t.get("skip_tests")) |v| {
+        if (v != .boolean) return error.SchemaInvalid;
+        r.skip_tests = v.boolean;
+    }
     if (t.get("require_secret_function")) |v| {
         if (v != .boolean) return error.SchemaInvalid;
         r.require_secret_function = v.boolean;
@@ -288,6 +323,8 @@ fn optionalGroupArray(arena: std.mem.Allocator, t: *toml.Table, key: []const u8)
 pub const ScanContext = struct {
     full_source: []const u8,
     report: *models.FileReport,
+    /// Token scan of a Zig file; null for other languages.
+    shapes: ?*const zig_shapes.Scan = null,
     /// Lookup of secret-named enclosing functions / spawn bodies.
     /// `null` means "not yet computed"; the engine fills these in
     /// lazily so unused rules don't pay for the analysis.
@@ -313,6 +350,8 @@ pub fn ruleMatches(
         .enclosing_fn => blk: {
             if (!lineFilterFires(rule, ctx.full_source, line, line_offset)) break :blk false;
             if (rule.require_secret_function) {
+                // In Zig the tokens tell whether two run-time values are compared.
+                if (ctx.shapes) |s| if (!s.has(.value_compare, line_offset, line_offset + line.len)) break :blk false;
                 resolveEnclosingFn(ctx, line_number);
                 if (!ctx.enclosing_fn_is_secret) break :blk false;
             }
@@ -327,6 +366,8 @@ pub fn ruleMatches(
             break :blk true;
         },
         .line_groups => groupsAllPresent(rule, line),
+        // Reported from the token scan, not line by line.
+        .json_format, .json_piecewise, .shell_argv, .secret_compare => false,
     };
 }
 
@@ -480,10 +521,14 @@ fn functionBodyMentionsSpawn(source: []const u8, fn_info: *const models.Function
     const body = functionBodyRange(source, fn_info);
     if (std.mem.indexOf(u8, body, "process.Child") != null) return true;
     if (std.mem.indexOf(u8, body, "process.run") != null) return true;
+    if (std.mem.indexOf(u8, body, "process.spawn") != null) return true;
+    if (std.mem.indexOf(u8, body, "process.replace") != null) return true;
     if (std.mem.indexOf(u8, body, "Child.init") != null) return true;
     if (std.mem.indexOf(u8, body, "Child.spawn") != null) return true;
     if (containsIdent(body, "execve")) return true;
     if (containsIdent(body, "execvp")) return true;
+    if (containsIdent(body, "posix_spawn")) return true;
+    if (containsIdent(body, "posix_spawnp")) return true;
     return false;
 }
 
@@ -561,7 +606,7 @@ fn pairIsSecret(a: []const u8, b: []const u8) bool {
     return false;
 }
 
-fn identNamesSecret(ident: []const u8) bool {
+pub fn identNamesSecret(ident: []const u8) bool {
     var buf: [max_subtokens][]const u8 = undefined;
     const toks = splitIdentSubtokens(ident, &buf);
     for (toks) |t| {

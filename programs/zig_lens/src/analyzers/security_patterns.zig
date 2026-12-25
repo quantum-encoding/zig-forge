@@ -30,6 +30,7 @@
 const std = @import("std");
 const models = @import("../models.zig");
 const engine = @import("rule_engine.zig");
+const zig_shapes = @import("zig_shapes.zig");
 
 // ── Embedded default ruleset ──────────────────────────────────────
 
@@ -175,9 +176,30 @@ pub fn analyze(
     const set = active_set orelse return;
     if (set.rules.len == 0) return;
 
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const shapes: ?zig_shapes.Scan = if (report.language == .zig)
+        try zig_shapes.scan(arena_state.allocator(), source, engine.identNamesSecret)
+    else
+        null;
+
     var ctx = engine.ScanContext{
         .full_source = source,
         .report = report,
+        .shapes = if (shapes) |*s| s else null,
+    };
+    const test_file = isTestFile(report.relative_path);
+
+    if (shapes) |s| for (set.rules) |*rule| {
+        const shape = rule.kind.shape() orelse continue;
+        for (s.hits) |hit| {
+            if (hit.shape != shape) continue;
+            if (rule.skip_tests and (test_file or s.inTest(hit.offset))) continue;
+            const start = if (std.mem.lastIndexOfScalar(u8, source[0..hit.offset], '\n')) |nl| nl + 1 else 0;
+            const end = std.mem.indexOfScalarPos(u8, source, hit.offset, '\n') orelse source.len;
+            const number: u32 = @intCast(std.mem.count(u8, source[0..start], "\n") + 1);
+            try appendFinding(allocator, rule, &ctx, source[start..end], number, start);
+        }
     };
 
     var line_start: usize = 0;
@@ -198,7 +220,8 @@ pub fn analyze(
             ctx.enclosing_fn_spawn_known = false;
             ctx.enclosing_fn_has_spawn = false;
 
-            try scanLine(allocator, &ctx, set.rules, line, line_number, line_start);
+            const in_test = test_file or if (shapes) |*s| s.inTest(line_start + leadingBlanks(line)) else false;
+            try scanLine(allocator, &ctx, set.rules, line, line_number, line_start, in_test);
 
             line_number += 1;
             line_start = i + 1;
@@ -213,6 +236,7 @@ fn scanLine(
     line: []const u8,
     line_number: u32,
     line_offset: usize,
+    in_test: bool,
 ) !void {
     const t = std.mem.trim(u8, line, " \t\r");
     // Comment lines (Zig //, Python/shell #) carry pattern text as
@@ -223,6 +247,7 @@ fn scanLine(
     if (std.mem.startsWith(u8, t, "\\\\")) return;
 
     for (rules) |*rule| {
+        if (rule.skip_tests and in_test) continue;
         if (engine.ruleMatches(rule, ctx, line, line_number, line_offset)) {
             try appendFinding(allocator, rule, ctx, line, line_number, line_offset);
         }
@@ -238,6 +263,10 @@ fn appendFinding(
     line_offset: usize,
 ) !void {
     if (hasIgnoreDirective(ctx.full_source, line_offset, line, rule.id)) return;
+    // Two entries may share an id and see the same line; one finding is enough.
+    for (ctx.report.security_findings.items) |f| {
+        if (f.line == line_number and std.mem.eql(u8, f.rule_id, rule.id)) return;
+    }
 
     const snip = try snippetOf(allocator, line);
     const conf: models.FindingConfidence = switch (rule.confidence) {
@@ -254,6 +283,26 @@ fn appendFinding(
         .message = try allocator.dupe(u8, rule.message),
         .snippet = snip,
     });
+}
+
+/// `foo_test.zig`, `foo_tests.zig`, `tests.zig`, `test_foo.zig`, or anything
+/// under a `test`, `tests` or `testing` directory.
+fn isTestFile(path: []const u8) bool {
+    var it = std.mem.splitScalar(u8, path, '/');
+    while (it.next()) |part| {
+        if (it.peek() != null) {
+            for ([_][]const u8{ "test", "tests", "testing" }) |d| if (std.mem.eql(u8, part, d)) return true;
+            continue;
+        }
+        const stem = part[0 .. std.mem.lastIndexOfScalar(u8, part, '.') orelse part.len];
+        return std.mem.eql(u8, stem, "tests") or std.mem.startsWith(u8, stem, "test_") or
+            std.mem.endsWith(u8, stem, "_test") or std.mem.endsWith(u8, stem, "_tests");
+    }
+    return false;
+}
+
+fn leadingBlanks(line: []const u8) usize {
+    return std.mem.indexOfNone(u8, line, " \t\r") orelse line.len;
 }
 
 const max_snippet_bytes: usize = 200;
@@ -312,7 +361,7 @@ fn lineIgnoresRule(line: []const u8, rule_id: []const u8) bool {
 
 // ── Tests ────────────────────────────────────────────────────────
 
-test "loadDefault: parses embedded ruleset, 11 entries, 9 unique ids" {
+test "loadDefault: parses embedded ruleset, 16 entries, 12 unique ids" {
     try loadDefault(std.testing.allocator);
     defer {
         if (active_set) |*s| s.deinit();
@@ -325,12 +374,12 @@ test "loadDefault: parses embedded ruleset, 11 entries, 9 unique ids" {
         active_arena = null;
         active_coverage = &[_]RuleCoverage{};
     }
-    // 11 rule entries: SHELL-CHILD has three complementary shapes
+    // 16 rule entries: EQL-FOR-SECRETS has two, SHELL-CHILD four complementary shapes
     // (/bin/sh in enclosing fn + spawn primitive; sh/-c pair on
-    // argv line; std.c.system / extern "c" fn system / popen). 9
+    // argv line; token pair; std.c.system / extern fn / popen). 12
     // unique IDs surface in the coverage panel.
-    try std.testing.expectEqual(@as(usize, 11), active_set.?.rules.len);
-    try std.testing.expectEqual(@as(usize, 9), active_coverage.len);
+    try std.testing.expectEqual(@as(usize, 16), active_set.?.rules.len);
+    try std.testing.expectEqual(@as(usize, 12), active_coverage.len);
 }
 
 test "analyze: default rules still flag JSON-IN-FMT" {

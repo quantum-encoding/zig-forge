@@ -44,7 +44,7 @@ fn analyzeFixture(arena: std.mem.Allocator, source: [:0]const u8) !models.FileRe
     var report = models.FileReport.init();
     report.language = .zig;
 
-    var ast = try std.zig.Ast.parse(arena, source, .zig);
+    var ast = try std.zig.Ast.parse(arena, source, if (@hasDecl(std.zig.Ast, "ParseOptions")) .{ .mode = .zig } else .zig);
     // Populate report.functions so the enclosing-fn rules
     // (EQL-FOR-SECRETS, SHELL-CHILD shape (a)) can resolve scope
     // exactly as they do on a real file.
@@ -255,4 +255,85 @@ test "fixture/negative BLIND-CAST clean on std.math.cast" {
     defer close(&c);
     var report = try analyzeFixture(c.arena.allocator(), @embedFile("security_fixtures/negative/blind_cast.fixture"));
     try expectAbsent(&report, "BLIND-CAST");
+}
+
+// ── Token-level rules ────────────────────────────────────────────────
+
+const TokenCase = struct { file: []const u8, rule: []const u8, lines: []const u32 };
+
+/// Each fixture, and the exact lines the rule must point at.
+const token_cases = [_]TokenCase{
+    .{ .file = "positive/json_in_fmt_multiline", .rule = "JSON-IN-FMT", .lines = &.{7} },
+    .{ .file = "positive/json_in_fmt_print", .rule = "JSON-IN-FMT", .lines = &.{6} },
+    .{ .file = "positive/json_in_fmt_mixed", .rule = "JSON-IN-FMT", .lines = &.{6} },
+    .{ .file = "positive/json_piecewise", .rule = "JSON-PIECEWISE", .lines = &.{5} },
+    .{ .file = "positive/shell_child_spawn", .rule = "SHELL-CHILD", .lines = &.{7} },
+    .{ .file = "positive/eql_for_secrets_operand", .rule = "EQL-FOR-SECRETS", .lines = &.{7} },
+    .{ .file = "positive/tls_verify_off", .rule = "TLS-VERIFY-OFF", .lines = &.{ 6, 7 } },
+    .{ .file = "positive/libc_stat_abi", .rule = "LIBC-STAT-ABI", .lines = &.{3} },
+    .{ .file = "negative/json_in_fmt_safe", .rule = "JSON-IN-FMT", .lines = &.{} },
+    .{ .file = "negative/json_in_fmt_safe", .rule = "JSON-PIECEWISE", .lines = &.{} },
+    .{ .file = "negative/eql_for_secrets_public", .rule = "EQL-FOR-SECRETS", .lines = &.{} },
+    .{ .file = "negative/libc_stat_abi", .rule = "LIBC-STAT-ABI", .lines = &.{} },
+    .{ .file = "negative/shell_child_flags", .rule = "SHELL-CHILD", .lines = &.{} },
+    .{ .file = "negative/tls_verify_off", .rule = "TLS-VERIFY-OFF", .lines = &.{} },
+};
+
+test "token rules report exactly the expected lines" {
+    var c = try open();
+    defer close(&c);
+    inline for (token_cases) |case| {
+        const report = try analyzeFixture(c.arena.allocator(), @embedFile("security_fixtures/" ++ case.file ++ ".fixture"));
+        var lines: std.ArrayListUnmanaged(u32) = .empty;
+        for (report.security_findings.items) |f| {
+            if (std.mem.eql(u8, f.rule_id, case.rule)) try lines.append(c.arena.allocator(), f.line);
+        }
+        std.testing.expectEqualSlices(u32, case.lines, lines.items) catch |e| {
+            std.debug.print("{s}: {s}\n", .{ case.file, case.rule });
+            return e;
+        };
+    }
+}
+
+test "findings in a test file are left out by rules that skip tests" {
+    var c = try open();
+    defer close(&c);
+    const source = @embedFile("security_fixtures/positive/json_in_fmt.fixture");
+    for ([_][]const u8{ "src/space_test.zig", "src/tests.zig", "tests/run.zig", "test_run.zig" }) |path| {
+        var report = models.FileReport.init();
+        report.relative_path = path;
+        try security_patterns.analyze(c.arena.allocator(), source, &report);
+        try expectAbsent(&report, "JSON-IN-FMT");
+    }
+    for ([_][]const u8{ "src/latest.zig", "src/contest/run.zig", "src/testimony.zig" }) |path| {
+        var report = models.FileReport.init();
+        report.relative_path = path;
+        try security_patterns.analyze(c.arena.allocator(), source, &report);
+        try expectGating(&report, "JSON-IN-FMT");
+    }
+}
+
+test "every truncation of every fixture is scanned without a crash" {
+    var c = try open();
+    defer close(&c);
+    inline for (token_cases) |case| {
+        const source = @embedFile("security_fixtures/" ++ case.file ++ ".fixture");
+        var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer scratch.deinit();
+        for (0..source.len) |n| {
+            _ = scratch.reset(.retain_capacity);
+            var report = models.FileReport.init();
+            try security_patterns.analyze(scratch.allocator(), source[0..n], &report);
+            report = models.FileReport.init();
+            try security_patterns.analyze(scratch.allocator(), source[n..], &report);
+        }
+    }
+}
+
+test "a directory that cannot be opened is an error, not an empty scan" {
+    try std.testing.expectError(error.FileNotFound, @import("scanner.zig").scanDirectory(
+        std.testing.allocator,
+        std.testing.io,
+        "no-such-directory-for-zig-lens",
+    ));
 }

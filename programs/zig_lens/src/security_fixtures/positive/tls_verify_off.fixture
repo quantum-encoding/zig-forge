@@ -1,0 +1,9 @@
+// std.crypto.tls.Client.Options: both checks have an off value.
+const std = @import("std");
+
+pub fn connect(in: *std.Io.Reader, out: *std.Io.Writer) !std.crypto.tls.Client {
+    return std.crypto.tls.Client.init(in, out, .{
+        .host = .no_verification,
+        .ca = .no_verification,
+    });
+}

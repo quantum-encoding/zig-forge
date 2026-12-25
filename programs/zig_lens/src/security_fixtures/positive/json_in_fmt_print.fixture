@@ -1,0 +1,8 @@
+// Printed straight to
+// a writer, one member at a time; the key comes from the input.
+const std = @import("std");
+
+pub fn member(w: *std.Io.Writer, key: []const u8, n: u64) !void {
+    try w.print("    \"{s}\": ", .{key});
+    try w.print("{d}", .{n});
+}

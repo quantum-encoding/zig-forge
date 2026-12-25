@@ -1,0 +1,7 @@
+const std = @import("std");
+
+pub fn inode(fd: std.c.fd_t) !u64 {
+    var st: std.c.Stat = undefined;
+    if (std.c.fstatat(fd, ".", &st, 0) != 0) return error.StatFailed;
+    return st.ino;
+}

@@ -1,0 +1,3 @@
+// (zig-forge/CLAUDE.md anti-pattern 7).
+const Stat = extern struct { st_dev: i32, st_mode: u16, st_nlink: u16, st_ino: u64 };
+extern "c" fn fstat(fd: c_int, buf: *Stat) c_int;

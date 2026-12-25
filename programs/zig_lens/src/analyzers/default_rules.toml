@@ -28,23 +28,47 @@ summary         = "Hand-formatted JSON in printf-style format strings"
 severity        = "high"
 confidence      = "high"
 gate            = true
-kind            = "line_match"
-message         = "allocPrint/bufPrint used to build JSON — hand-formatted JSON does not escape interpolated values (use std.json.Stringify)"
-contains_ident_any    = ["allocPrint", "bufPrint"]
-window_lines          = 4
-window_contains_any   = ['{{\"', '\":\"', '\":{', ',\"']
+kind            = "json_format"
+skip_tests      = true
+message         = "a string is printed into JSON without escaping — a quote or backslash in it breaks or forges the document (use std.json.Stringify, or std.json.fmt for one value)"
 covers          = """
-allocPrint / bufPrint where the format string contains JSON
-shape markers ({{\"…\":\"…\"}}, \":[, etc.).
+Zig format literals of any `*print*` call, of any call that passes an
+argument tuple after the literal, and of named constants, on one line, on
+several \\\\ lines or joined with ++: the literal has a JSON object key and
+a placeholder that can print a quote ({s}, {c}, {u}, {f}, {any}, {}) stands
+inside a quoted string.
 """
 does_not_cover  = """
-Hand-built SQL (\"WHERE id={s}\"), XML, YAML, URL path segments,
-HTML, shell-command strings outside std.process.Child, JSON
-construction through std.ArrayList.appendSlice + literals
-(\"\\\"name\\\":\\\"\" then escape-less write), or any other
-structured format. Each is a sibling injection class that
-needs its own rule. A green JSON-IN-FMT scan does NOT mean
-injection-safe.
+Numeric, hex and {t} placeholders (they cannot print a quote), arguments
+that are visibly escaped (a name containing `escape`), hex, @tagName,
+@errorName or a choice of literals, and `test` blocks. A {s} outside quotes
+(`"key":{s}`), which must be complete JSON already. JSON written piecewise
+with writeAll / appendSlice and an unescaped value between the pieces.
+Arrays of strings without a key. Other formats: SQL, XML, YAML, URLs, HTML.
+A green JSON-IN-FMT scan does NOT mean injection-safe.
+"""
+
+# ---------------------------------------------------------------------
+# JSON-PIECEWISE — the same injection written in pieces. Advisory: the
+# scanner sees the two writes, not where the value comes from.
+# ---------------------------------------------------------------------
+[[rule]]
+id              = "JSON-PIECEWISE"
+summary         = "Value written into an open JSON string without escaping"
+severity        = "high"
+confidence      = "medium"
+gate            = false
+kind            = "json_piecewise"
+skip_tests      = true
+message         = "advisory: this literal opens a JSON string and the next write puts a value in it unescaped — write the value with std.json.Stringify"
+covers          = """
+A literal passed to writeAll / write / append* / print that ends inside a
+JSON string value, when the next statement writes something other than a
+literal or an escaped, base64 or hex value.
+"""
+does_not_cover  = """
+Pieces separated by a branch or a loop, and values escaped earlier under a
+name that does not say so (reported although correct).
 """
 
 # ---------------------------------------------------------------------
@@ -83,7 +107,7 @@ confidence      = "high"
 gate            = true
 kind            = "enclosing_fn"
 message         = "non-constant-time comparison in a function whose name or parameters identify a secret — use std.crypto.timing_safe.eql or security.constantTimeEql"
-contains_any    = ["std.mem.eql"]
+contains_any    = ["mem.eql"]
 contains_ident_any        = ["memcmp"]
 not_contains_ident_any    = ["constantTimeEql", "timing_safe"]
 require_secret_function   = true
@@ -108,6 +132,114 @@ loops over byte arrays. Comparisons via the `!=` operator
 on slices. Cross-file flow (the eql is in a different file
 than the function whose name signals the secret context).
 For these the gate cannot replace human review.
+"""
+
+# ---------------------------------------------------------------------
+# EQL-FOR-SECRETS (b) — the operand itself is named after a secret,
+# whatever the function is called.
+# ---------------------------------------------------------------------
+[[rule]]
+id              = "EQL-FOR-SECRETS"
+summary         = "Non-constant-time comparison of a value named after a secret"
+severity        = "high"
+confidence      = "high"
+gate            = true
+kind            = "secret_compare"
+skip_tests      = true
+message         = "non-constant-time comparison of a value whose name identifies a secret — check the length, then std.crypto.timing_safe.eql"
+covers          = """
+`mem.eql` (also through `const mem = std.mem`) and memcmp where one operand
+is a variable or field named after a secret, in any function.
+"""
+does_not_cover  = """
+Comparison with a string literal, values with neutral names (`expected`,
+`got`, `tag`, `mac`, `digest`), and `test` blocks.
+"""
+
+# ---------------------------------------------------------------------
+# TLS-VERIFY-OFF — certificate or host-name checks turned off, in the
+# spellings other than mbedTLS's.
+# ---------------------------------------------------------------------
+[[rule]]
+id              = "TLS-VERIFY-OFF"
+summary         = "TLS certificate or host-name verification turned off"
+severity        = "critical"
+confidence      = "high"
+gate            = true
+kind            = "line_match"
+skip_tests      = true
+message         = "TLS verification is turned off here — any machine on the path can answer as the server"
+contains_any    = [
+  ".no_verification",
+  "InsecureSkipVerify: true",
+  "InsecureSkipVerify = true",
+  ".dangerous()",
+  "danger_accept_invalid_certs(true)",
+  "danger_accept_invalid_hostnames(true)",
+  "rejectUnauthorized: false",
+]
+contains_ident_any = ["SSL_VERIFY_NONE"]
+covers          = """
+std.crypto.tls `.no_verification`, OpenSSL SSL_VERIFY_NONE, Go
+InsecureSkipVerify, rustls `dangerous()`, reqwest danger_accept_invalid_*,
+Node rejectUnauthorized.
+"""
+does_not_cover  = """
+A verify callback that always succeeds, a numeric 0, a flag read at run
+time, and curl -k on a command line.
+"""
+
+# ---------------------------------------------------------------------
+# LIBC-STAT-ABI — unsuffixed libc symbols whose x86_64 macOS versions
+# use the 32-bit-inode layout.
+# ---------------------------------------------------------------------
+[[rule]]
+id              = "LIBC-STAT-ABI"
+summary         = "Hand-declared stat-family function bound to its unsuffixed symbol"
+severity        = "high"
+confidence      = "high"
+gate            = true
+kind            = "line_match"
+message         = "on x86_64 macOS this symbol is the legacy 32-bit-inode ABI and fills the struct differently — use std.c.fstatat + std.c.Stat, std.c.opendir/readdir"
+contains_any    = [
+  'extern "c" fn stat(',
+  'extern "c" fn lstat(',
+  'extern "c" fn fstat(',
+  'extern "c" fn fstatat(',
+  'extern "c" fn readdir(',
+  'extern "c" fn readdir_r(',
+  'extern "c" fn scandir(',
+  'extern "c" fn statfs(',
+  'extern "c" fn fstatfs(',
+  'extern "c" fn getmntinfo(',
+]
+covers          = """
+`extern "c" fn` declarations of the functions that have a separate
+$INODE64 symbol on x86_64 macOS.
+"""
+does_not_cover  = """
+Declarations through @extern, a hand-written struct passed to a std.c
+function, and wrong field offsets in general.
+"""
+
+# ---------------------------------------------------------------------
+# SHELL-CHILD (d) — a shell literal and its -c flag next to each other in
+# an argument list, on one line or several.
+# ---------------------------------------------------------------------
+[[rule]]
+id              = "SHELL-CHILD"
+summary         = "Shell -c in an argument list"
+severity        = "critical"
+confidence      = "high"
+gate            = true
+kind            = "shell_argv"
+message         = "a shell is started with -c — the next argument is parsed by the shell; pass the program and its arguments as an argv"
+covers          = """
+Any path or name of sh, bash, zsh, dash, ksh, ash or fish followed by -c or
+a cluster ending in c (-lc), in any Zig list or call.
+"""
+does_not_cover  = """
+A shell name held in a variable, and an argv filled element by element.
 """
 
 # ---------------------------------------------------------------------
@@ -234,6 +366,7 @@ gate            = true
 kind            = "line_match"
 message         = "catch unreachable aborts the host process on any non-panic error path — propagate via !T instead"
 contains_any    = ["catch unreachable"]
+skip_tests      = true
 covers          = """
 Any line containing the literal token pair `catch unreachable`.
 In parsers, network clients, crypto, FFI surfaces, or anywhere a

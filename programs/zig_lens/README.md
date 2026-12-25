@@ -189,6 +189,7 @@ src/
 │   ├── quality.zig          Doc coverage, test density, TODO/FIXME/HACK markers
 │   ├── security_patterns.zig  Security anti-pattern scanner — active ruleset + per-line scan + inline suppression
 │   ├── rule_engine.zig      Data-driven rule schema + TOML loader + line/enclosing-fn/group matchers
+│   ├── zig_shapes.zig       Token-level detectors for Zig: JSON in format strings, shell -c argv, secret comparison
 │   └── default_rules.toml    Embedded default ruleset (JSON-IN-FMT, SHELL-CHILD, EQL-FOR-SECRETS, …)
 ├── graph/
 │   ├── builder.zig          Dependency graph construction — nodes, edges, fan-in/fan-out, hubs, orphans
@@ -213,7 +214,10 @@ src/
 
 ## Building
 
-Requires Zig 0.16.0-dev or later.
+Built and tested with the forge's patched Zig 0.17.0 (`scripts/zig-toolchain.sh`).
+
+`--strict` exits 2 on a gating finding, on a path that cannot be opened, and on a file that could not be scanned.
+Fixtures for every rule are in `src/security_fixtures/`; the mutation record is `MUTATIONS.md`.
 
 ```bash
 zig build

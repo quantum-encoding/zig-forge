@@ -43,15 +43,13 @@ pub fn scanDirectory(
 ) !std.ArrayListUnmanaged(FileEntry) {
     var entries: std.ArrayListUnmanaged(FileEntry) = .empty;
 
-    var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch {
-        return entries;
-    };
+    var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
     defer dir.close(io);
 
-    var walker = dir.walk(allocator) catch return entries;
+    var walker = try dir.walk(allocator);
     defer walker.deinit();
 
-    while (walker.next(io) catch null) |entry| {
+    while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
 
         const lang = detectLanguage(entry.basename) orelse continue;

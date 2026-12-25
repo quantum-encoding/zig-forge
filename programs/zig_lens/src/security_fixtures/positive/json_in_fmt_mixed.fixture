@@ -1,0 +1,7 @@
+// One value is
+// escaped, its neighbours in the same literal are not.
+const std = @import("std");
+
+pub fn call(a: std.mem.Allocator, id: []const u8, name: []const u8, escaped_args: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"arguments\":\"{s}\",\"n\":{d}}}", .{ id, escaped_args, name.len });
+}

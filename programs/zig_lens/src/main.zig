@@ -195,7 +195,10 @@ pub fn main(init: std.process.Init) !void {
     const entries = if (is_single_file)
         try scanner.scanSingleFile(allocator, config.target_path)
     else
-        try scanner.scanDirectory(allocator, io, config.target_path);
+        scanner.scanDirectory(allocator, io, config.target_path) catch |err| {
+            std.debug.print("zig-lens: cannot scan '{s}': {s}\n", .{ config.target_path, @errorName(err) });
+            std.process.exit(2);
+        };
 
     // Build project report
     var report = models.ProjectReport.init();
@@ -203,6 +206,7 @@ pub fn main(init: std.process.Init) !void {
     report.root_path = config.target_path;
 
     // Parse and analyze each file
+    var unscanned: u32 = 0;
     for (entries.items) |entry| {
         var file_report = models.FileReport.init();
         file_report.path = entry.path;
@@ -214,6 +218,7 @@ pub fn main(init: std.process.Init) !void {
             .zig => {
                 const result = parser.parseFile(allocator, io, entry.path) catch {
                     file_report.parse_error = true;
+                    unscanned += 1;
                     try report.files.append(allocator, file_report);
                     continue;
                 };
@@ -240,17 +245,17 @@ pub fn main(init: std.process.Init) !void {
                 // Unsafe operations analysis
                 unsafe_ops.analyze(allocator, &ast, &file_report) catch {};
 
-                // Security anti-pattern scan (text-based — see
-                // analyzers/security_patterns.zig). Failures here
-                // are swallowed: a security-scanner pass that
-                // OOM'd shouldn't fail the whole report; the
-                // missing findings will simply be absent.
-                security_patterns.analyze(allocator, source, &file_report) catch {};
+                // The report goes on without this file's findings, but
+                // --strict must not pass on a file it did not scan.
+                security_patterns.analyze(allocator, source, &file_report) catch {
+                    unscanned += 1;
+                };
             },
             .rust, .c, .python, .javascript, .go => {
                 // Read source file for line-based analysis
                 const source = readSourceFile(io, allocator, entry.path) catch {
                     file_report.parse_error = true;
+                    unscanned += 1;
                     try report.files.append(allocator, file_report);
                     continue;
                 };
@@ -288,7 +293,9 @@ pub fn main(init: std.process.Init) !void {
                 // shows up wherever printf-style formatting builds
                 // JSON, /bin/sh-as-argv applies anywhere that
                 // exec's a shell).
-                security_patterns.analyze(allocator, source, &file_report) catch {};
+                security_patterns.analyze(allocator, source, &file_report) catch {
+                    unscanned += 1;
+                };
             },
         }
 
@@ -342,6 +349,10 @@ pub fn main(init: std.process.Init) !void {
     // contribute to the strict exit code — that's the whole point of
     // the data-driven ruleset's confidence + gate fields.
     if (config.strict) {
+        if (unscanned > 0) {
+            std.debug.print("\nzig-lens --strict: {d} file(s) could not be scanned; failing.\n", .{unscanned});
+            std.process.exit(2);
+        }
         var gating: u32 = 0;
         var advisory: u32 = 0;
         for (report.files.items) |f| {

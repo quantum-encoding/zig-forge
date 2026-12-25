@@ -1,0 +1,5 @@
+const std = @import("std");
+
+pub fn connect(in: *std.Io.Reader, out: *std.Io.Writer, host: []const u8, bundle: std.crypto.Certificate.Bundle) !std.crypto.tls.Client {
+    return std.crypto.tls.Client.init(in, out, .{ .host = .{ .explicit = host }, .ca = .{ .bundle = bundle } });
+}

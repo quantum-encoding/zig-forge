@@ -1,0 +1,42 @@
+// Shapes that cannot put a quote into the document, and text that is not JSON.
+const std = @import("std");
+const MODEL = "claude-opus";
+const Kind = enum { a, b };
+
+pub fn numbers(b: []u8, n: u64, id: [4]u8) ![]const u8 {
+    return std.fmt.bufPrint(b, "{{\"n\":{d},\"id\":\"{x}\"}}", .{ n, &id });
+}
+pub fn constants(b: []u8, k: Kind, on: bool) ![]const u8 {
+    return std.fmt.bufPrint(b, "{{\"model\":\"{s}\",\"kind\":\"{s}\",\"on\":\"{s}\"}}", .{ MODEL, @tagName(k), if (on) "yes" else "no" });
+}
+pub fn encoded(w: *std.Io.Writer, name: []const u8) !void {
+    try w.print("{{\"name\":{f}}}", .{std.json.fmt(name, .{})});
+}
+pub fn needle(b: []u8, key: []const u8) ![]const u8 {
+    return std.fmt.bufPrint(b, "\"{s}\":", .{key});
+}
+pub fn message(w: *std.Io.Writer, path: []const u8, err: anyerror) !void {
+    try w.print("cannot open \"{s}\": {s}\n", .{ path, @errorName(err) });
+}
+pub fn template() []const u8 {
+    const text =
+        \\{
+        \\  "title": "Agreement of {{date}}",
+        \\  "name": "x"
+        \\}
+    ;
+    return text;
+}
+pub fn pieces(w: *std.Io.Writer, name: []const u8) !void {
+    try w.writeAll("{\"name\":\"");
+    try writeEscaped(w, name);
+    try w.writeAll("\"}");
+}
+pub fn lines(w: *std.Io.Writer, name: []const u8) !void {
+    try w.writeAll("{\"version\":1}");
+    try w.writeAll(name);
+}
+test "expected document" {
+    const want = try std.fmt.allocPrint(std.testing.allocator, "{{\"dir\":\"{s}\"}}", .{dir});
+    std.testing.allocator.free(want);
+}

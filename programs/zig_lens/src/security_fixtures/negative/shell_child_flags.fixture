@@ -1,0 +1,12 @@
+// `-c` belongs to git here, and the shell names are a file-type table.
+const std = @import("std");
+const shells = [_][]const u8{ "sh", "bash", "zsh" };
+
+pub fn status(io: std.Io) !void {
+    var child = try std.process.spawn(io, .{ .argv = &.{ "git", "-c", "core.fsmonitor=false", "status" } });
+    _ = try child.wait(io);
+}
+pub fn trace(io: std.Io, script: []const u8) !void {
+    var child = try std.process.spawn(io, .{ .argv = &.{ "sh", "-x", script } });
+    _ = try child.wait(io);
+}

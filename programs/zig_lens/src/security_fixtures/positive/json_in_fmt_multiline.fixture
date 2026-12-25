@@ -1,0 +1,10 @@
+// The format string is a multi-line literal, so no line of it
+// carries `allocPrint` and the values start two lines further down.
+const std = @import("std");
+
+pub fn authorize(a: std.mem.Allocator, id: u64, username: []const u8, password: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a,
+        \\{{"id":{},"method":"mining.authorize","params":["{s}","{s}"]}}
+        \\
+    , .{ id, username, password });
+}

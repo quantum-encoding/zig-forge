@@ -1,0 +1,13 @@
+// std.process.spawn is
+// the Zig 0.16+ way to start a child; the argv has one element per line.
+const std = @import("std");
+
+pub fn run(io: std.Io, command: []const u8) !void {
+    const argv = [_][]const u8{
+        "/bin/sh",
+        "-c",
+        command,
+    };
+    var child = try std.process.spawn(io, .{ .argv = &argv });
+    _ = try child.wait(io);
+}
