@@ -15,6 +15,8 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Vectors, simulated devices and controllers, hostile input; freestanding check");
     const filters = b.option([]const []const u8, "test-filter", "Only tests whose name contains this") orelse &.{};
+    // Coverage for `--fuzz` comes from LLVM; the self-hosted backend gives none.
+    const llvm = b.option(bool, "llvm", "Build the tests with LLVM (needed for --fuzz)") orelse false;
     // One binary per file, so they run side by side.
     for ([_][]const u8{ "descriptor", "core", "hid", "storage", "xhci", "xhci_disk" }) |name| {
         const mod = b.createModule(.{
@@ -24,7 +26,7 @@ pub fn build(b: *std.Build) void {
         });
         mod.addAnonymousImport("descriptor_vectors", .{ .root_source_file = b.path("vectors/descriptors.txt") });
         mod.addAnonymousImport("hid_vectors", .{ .root_source_file = b.path("vectors/hid.txt") });
-        const tests = b.addTest(.{ .name = name, .root_module = mod, .filters = filters });
+        const tests = b.addTest(.{ .name = name, .root_module = mod, .filters = filters, .use_llvm = if (llvm) true else null });
         const run = b.addRunArtifact(tests);
         test_step.dependOn(&run.step);
         b.step(b.fmt("test-{s}", .{name}), "Only this suite").dependOn(&run.step);

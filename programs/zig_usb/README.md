@@ -101,9 +101,16 @@ commands, halt endpoints and die. The model was written by the same author as th
 shows consistency with one reading of the specification; QEMU is the independent check.
 55 mutations are recorded in `MUTATIONS.md`.
 
-The parsers have fuzz tests (`std.testing.fuzz`) that `zig build test` runs on their seeds only;
-the hostile-input tests in the suite are seeded random mutation of real descriptors (75,000
-inputs), 100,000 random SCSI replies, and 150 runs of three devices answering at random.
+Zig's coverage-guided fuzzer ran the descriptor parsers 200,751 times and the report descriptor
+parser with the input decoder 210,734 times without a failure:
+
+```sh
+zig build test-hid -Dllvm -Dtest-filter=fuzz: --fuzz=200K --cache-dir DIR    # and test-descriptor
+```
+
+Starting from nothing, it reached few distinct paths (751 and 1,490). The deeper check is in the
+suite itself: 75,000 seeded random mutations of real descriptors, 100,000 random SCSI replies,
+and 150 runs of three devices answering at random.
 
 ## Not supported
 
