@@ -65,9 +65,9 @@ pub const Texture = struct {
             for (y0..y1) |j| for (x0..x1) |i| {
                 sum += texel(a.pixels[j * a.w + i], srgb);
             };
-            var c = sum / all(@floatFromInt((x1 - x0) * (y1 - y0)));
-            if (srgb) c = .{ glb.encode(c[0]), glb.encode(c[1]), glb.encode(c[2]), c[3] };
-            const q: @Vector(4, u32) = @intFromFloat(@min(@max(c, all(0)), all(1)) * all(255) + all(0.5));
+            const c = sum / all(@floatFromInt((x1 - x0) * (y1 - y0)));
+            var q: @Vector(4, u32) = @intFromFloat(@min(@max(c, all(0)), all(1)) * all(255) + all(0.5));
+            if (srgb) q = .{ byte(c[0]), byte(c[1]), byte(c[2]), q[3] };
             b.pixels[y * b.w + x] = q[3] << 24 | q[0] << 16 | q[1] << 8 | q[2];
         };
     }
@@ -117,6 +117,43 @@ const light = table: {
     }
     break :table t;
 };
+/// The least light that rounds to each byte as sRGB, then one that nothing reaches. Made by the
+/// compiler, so that every platform shrinks a picture to the same texels: `pow` ends in the C
+/// library's `expf` in some builds and not in others, and they differ in the last digit.
+const steps = table: {
+    @setEvalBranchQuota(1_000_000);
+    var t: [257]f32 = undefined;
+    t[0] = 0;
+    t[256] = std.math.inf(f32);
+    // Floats from 0 up are in the order of their bits.
+    var low: u32 = 0;
+    for (t[1..256], 1..) |*x, k| {
+        var high: u32 = @bitCast(@as(f32, 1));
+        while (low < high) {
+            const mid = low + (high - low) / 2;
+            if (glb.encode(@bitCast(mid)) * 255 + 0.5 >= k) high = mid else low = mid + 1;
+        }
+        x.* = @bitCast(low);
+    }
+    break :table t;
+};
+/// The byte for the least light in each part of the range. The parts are narrower than any step.
+const parts = 4096;
+const first = table: {
+    @setEvalBranchQuota(100_000);
+    var t: [parts + 1]u8 = undefined;
+    var k: u8 = 0;
+    for (&t, 0..) |*x, i| {
+        while (k < 255 and steps[k + 1] <= @as(f32, @floatFromInt(i)) / parts) k += 1;
+        x.* = k;
+    }
+    break :table t;
+};
+/// Light from 0 up, as an sRGB byte.
+inline fn byte(x: f32) u32 {
+    const k: u32 = first[@intFromFloat(@min(x, 1) * parts)];
+    return k + @intFromBool(x >= steps[k + 1]);
+}
 inline fn texel(c: u32, srgb: bool) V {
     const alpha = @as(f32, @floatFromInt(c >> 24)) / 255;
     if (srgb) return .{ light[c >> 16 & 255], light[c >> 8 & 255], light[c & 255], alpha };
@@ -146,6 +183,22 @@ pub const Material = struct {
         has: u32 = 0,
     };
 };
+
+test "light becomes the byte its curve rounds to" {
+    const t = std.testing;
+    try t.expectEqual(@as(u32, 0), byte(0));
+    try t.expectEqual(@as(u32, 255), byte(1));
+    try t.expectEqual(@as(u32, 255), byte(1.0001));
+    for (1..256) |k| {
+        const x = steps[k];
+        try t.expectEqual(@as(u32, @intCast(k)), byte(x));
+        try t.expectEqual(@as(u32, @intCast(k - 1)), byte(std.math.nextAfter(f32, x, 0)));
+        // The curve worked out at run time may be off in the last digit, not by more.
+        try t.expectApproxEqAbs(@as(f32, @floatFromInt(k)) - 0.5, glb.encode(x) * 255, 1e-3);
+    }
+    // Every byte comes back from its own light.
+    for (light, 0..) |x, k| try t.expectEqual(@as(u32, @intCast(k)), byte(x));
+}
 
 test "halving keeps the light, and reading between texels wraps as asked" {
     const t = std.testing;
