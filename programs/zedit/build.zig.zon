@@ -1,0 +1,13 @@
+.{
+    .name = .zedit,
+    .version = "0.1.0",
+    .fingerprint = 0xd5310e754c586c7b,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "README.md",
+    },
+    .dependencies = .{},
+}

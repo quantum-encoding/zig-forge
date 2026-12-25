@@ -1,0 +1,11 @@
+//! The editor's core: no operating system calls, no libc, allocators passed in. Compiles for
+//! a freestanding target (`zig build freestanding`).
+
+pub const utf8 = @import("utf8.zig");
+pub const unicode = @import("unicode.zig");
+pub const text = @import("text.zig");
+pub const document = @import("document.zig");
+
+pub const Text = text.Text;
+pub const Document = document.Document;
+pub const Selection = document.Selection;

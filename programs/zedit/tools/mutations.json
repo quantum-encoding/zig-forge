@@ -1,0 +1,198 @@
+[
+ {
+  "id": "gb3",
+  "what": "CR and LF are two clusters",
+  "file": "src/unicode.zig",
+  "find": "    if (A == .cr and B == .lf) return .joined; // GB3\n",
+  "replace": ""
+ },
+ {
+  "id": "gb6",
+  "what": "Hangul L does not join a vowel",
+  "file": "src/unicode.zig",
+  "find": "if (B == .l or B == .v or B == .lv or B == .lvt) return .joined, // GB6",
+  "replace": "if (B == .l or B == .lv or B == .lvt) return .joined, // GB6"
+ },
+ {
+  "id": "gb8",
+  "what": "Hangul LVT does not join a trailing consonant",
+  "file": "src/unicode.zig",
+  "find": ".lvt, .t => if (B == .t)",
+  "replace": ".t => if (B == .t)"
+ },
+ {
+  "id": "gb9a",
+  "what": "spacing marks start a cluster",
+  "file": "src/unicode.zig",
+  "find": "B == .extend or B == .zwj or B == .spacing_mark",
+  "replace": "B == .extend or B == .zwj"
+ },
+ {
+  "id": "gb9b",
+  "what": "a prepended mark stands alone",
+  "file": "src/unicode.zig",
+  "find": "    if (A == .prepend) return .joined; // GB9b\n",
+  "replace": ""
+ },
+ {
+  "id": "gb9c",
+  "what": "Indic conjuncts are split",
+  "file": "src/unicode.zig",
+  "find": "(p.incb == .consonant and self.conjunct == .linked) or",
+  "replace": ""
+ },
+ {
+  "id": "gb9c-linker",
+  "what": "any extender links a conjunct",
+  "file": "src/unicode.zig",
+  "find": ".extend => self.conjunct,",
+  "replace": ".extend => if (self.conjunct == .none) .none else .linked,"
+ },
+ {
+  "id": "gb11",
+  "what": "joined emoji are split",
+  "file": "src/unicode.zig",
+  "find": "(p.pict and self.pict == .joined) or",
+  "replace": ""
+ },
+ {
+  "id": "gb12",
+  "what": "every pair of regional indicators joins",
+  "file": "src/unicode.zig",
+  "find": "(p.gcb == .regional and self.regional_odd)",
+  "replace": "(p.gcb == .regional)"
+ },
+ {
+  "id": "utf8-overlong",
+  "what": "overlong three-byte forms decode",
+  "file": "src/utf8.zig",
+  "find": "        0xE0 => 0xA0,\n",
+  "replace": ""
+ },
+ {
+  "id": "utf8-surrogate",
+  "what": "surrogates decode",
+  "file": "src/utf8.zig",
+  "find": "        0xED => 0x9F,\n",
+  "replace": ""
+ },
+ {
+  "id": "utf8-max",
+  "what": "values above U+10FFFF decode",
+  "file": "src/utf8.zig",
+  "find": "        0xF4 => 0x8F,\n",
+  "replace": ""
+ },
+ {
+  "id": "utf8-c0",
+  "what": "0xC0 and 0xC1 start a sequence",
+  "file": "src/utf8.zig",
+  "find": "b0 < 0xC2 or",
+  "replace": "b0 < 0xC0 or"
+ },
+ {
+  "id": "utf8-back",
+  "what": "backwards, a sequence longer than its lead says is accepted",
+  "file": "src/utf8.zig",
+  "find": "if (u.valid and u.len == back) return u;",
+  "replace": "if (u.valid) return u;"
+ },
+ {
+  "id": "text-newlines-cut",
+  "what": "a cut piece keeps all its newlines",
+  "file": "src/text.zig",
+  "find": ".newlines = p.newlines - head },",
+  "replace": ".newlines = p.newlines },"
+ },
+ {
+  "id": "text-extend-gap",
+  "what": "a piece grows over bytes that do not follow it",
+  "file": "src/text.zig",
+  "find": "q.chunk != p.chunk or q.start + q.len != p.start or",
+  "replace": "q.chunk != p.chunk or"
+ },
+ {
+  "id": "text-piece-cross",
+  "what": "sequences crossing a piece are not put together",
+  "file": "src/text.zig",
+  "find": "if (s[0] < 0x80 or s.len >= 4) return",
+  "replace": "if (s[0] < 0x80 or s.len >= 1) return"
+ },
+ {
+  "id": "text-piece-cross-back",
+  "what": "the same, backwards",
+  "file": "src/text.zig",
+  "find": "if (s[s.len - 1] < 0x80 or s.len >= 4) break",
+  "replace": "if (s[s.len - 1] < 0x80 or s.len >= 1) break"
+ },
+ {
+  "id": "text-heap",
+  "what": "new pieces all get the same priority",
+  "file": "src/text.zig",
+  "find": ".pri = @truncate((t.rng *% 0x2545F4914F6CDD1D) >> 32),",
+  "replace": ".pri = 1,"
+ },
+ {
+  "id": "text-crlf-end",
+  "what": "the end of a CRLF line is after its CR",
+  "file": "src/text.zig",
+  "find": "t.byteAt(nl - 1) == '\\r') return nl - 1;",
+  "replace": "t.byteAt(nl - 1) == '\\r') return nl;"
+ },
+ {
+  "id": "text-cluster-cap",
+  "what": "no limit on a cluster",
+  "file": "src/text.zig",
+  "find": "while (n < max_cluster) : (n += 1)",
+  "replace": "while (n < 1 << 30) : (n += 1)"
+ },
+ {
+  "id": "text-delete-rollback",
+  "what": "a deletion that runs out of memory loses the text",
+  "file": "src/text.zig",
+  "find": "            t.root = t.merge(a[0], t.merge(b[0], b[1]));\n            return e;",
+  "replace": "            t.root = t.merge(a[0], b[1]);\n            return e;"
+ },
+ {
+  "id": "doc-typing-group",
+  "what": "every key is its own undo step",
+  "file": "src/document.zig",
+  "find": "const joins = d.open and kind != .other",
+  "replace": "const joins = false and d.open and kind != .other"
+ },
+ {
+  "id": "doc-save-group",
+  "what": "typing after a save joins the step before it",
+  "file": "src/document.zig",
+  "find": "        d.saved_id = d.currentId();\n        d.open = false;",
+  "replace": "        d.saved_id = d.currentId();"
+ },
+ {
+  "id": "doc-redo-kept",
+  "what": "a new edit keeps the old redo steps",
+  "file": "src/document.zig",
+  "find": "        d.dropRedo();\n        d.text.insertPieces",
+  "replace": "        d.text.insertPieces"
+ },
+ {
+  "id": "doc-undo-order",
+  "what": "a group's changes are undone first to last",
+  "file": "src/document.zig",
+  "find": "            const c = g.changes.items[i];\n            d.text.discard(c.off, c.inserted_len);",
+  "replace": "            const c = g.changes.items[g.changes.items.len - 1 - i];\n            d.text.discard(c.off, c.inserted_len);"
+ },
+ {
+  "id": "doc-oom-text",
+  "what": "a failed edit does not put the deleted text back",
+  "file": "src/document.zig",
+  "find": "            d.text.insertPieces(off, removed.items);\n            return e;",
+  "replace": "            return e;"
+ },
+ {
+  "id": "doc-crlf-detect",
+  "what": "the line ending is always LF",
+  "file": "src/document.zig",
+  "find": "== '\\r') .crlf else .lf",
+  "replace": "== '\\r') .lf else .lf"
+ }
+]

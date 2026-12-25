@@ -1,0 +1,62 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    // The Huffman code of RFC 7541 Appendix B: one file, no imports. QPACK (RFC 9204) uses the
+    // same code, so it is a module of its own.
+    const huffman = b.addModule("huffman", .{
+        .root_source_file = b.path("src/huffman.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    // HPACK and the HTTP/2 connection: freestanding-safe, no OS calls, no libc; the caller
+    // passes the allocator, the bytes and the clock.
+    const http2 = b.addModule("http2", .{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    http2.addImport("huffman", huffman);
+
+    const test_step = b.step("test", "Vectors, protocol, property and fuzz-corpus tests; freestanding compile check");
+    const tests_mod = b.createModule(.{
+        .root_source_file = b.path("src/tests.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    tests_mod.addImport("http2", http2);
+    tests_mod.addImport("huffman", huffman);
+    const tests = b.addTest(.{ .root_module = tests_mod });
+    test_step.dependOn(&b.addRunArtifact(tests).step);
+
+    const suite = b.addExecutable(.{ .name = "hpack-suite", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/hpack_suite.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    suite.root_module.addImport("http2", http2);
+    const run_suite = b.addRunArtifact(suite);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_suite.addPassthruArgs() else if (b.args) |a| run_suite.addArgs(a);
+    b.step("hpack-suite", "Run a checkout of http2jp/hpack-test-case: -- <dir>").dependOn(&run_suite.step);
+
+    const fs_step = freestandingCheck(b);
+    test_step.dependOn(fs_step);
+    b.getInstallStep().dependOn(fs_step);
+}
+
+/// Compile the core for freestanding targets, so an OS call or libc use in it fails the build.
+fn freestandingCheck(b: *std.Build) *std.Build.Step {
+    const step = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
+    for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
+        const t = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .freestanding, .abi = .none });
+        const huffman = b.createModule(.{ .root_source_file = b.path("src/huffman.zig"), .target = t, .optimize = std.builtin.OptimizeMode.ReleaseSmall });
+        const core = b.createModule(.{ .root_source_file = b.path("src/freestanding.zig"), .target = t, .optimize = std.builtin.OptimizeMode.ReleaseSmall });
+        core.addImport("huffman", huffman);
+        const obj = b.addObject(.{ .name = b.fmt("http2-{s}-freestanding", .{@tagName(arch)}), .root_module = core });
+        step.dependOn(&obj.step);
+    }
+    return step;
+}
