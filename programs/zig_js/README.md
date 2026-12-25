@@ -78,7 +78,9 @@ lists the known failures; the runner rejects any other failure and will not let 
 Recorded 25 Dec 2026 on x86_64 Linux: 49188 files, 40716 pass, 12 fail, 8460 skip. The 12
 failures use the ES2024 `v` flag without declaring the feature.
 
-<!-- stress -->
+With `--stress`, which collects garbage at every allocation, the same code gives the same
+result: 40716 pass, 12 fail. One of the passes, a test that decodes a million characters,
+exceeded the run's 30 minute limit per file and passed when rerun alone.
 
 <details><summary>Per directory</summary>
 
