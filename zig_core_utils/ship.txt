@@ -1,6 +1,6 @@
 # Utilities build-all.sh --arch builds, one per line. A utility listed here must build.
 # Left out on purpose:
-#   zsudo: authenticates through PAM and runs set-id; needs its own security review first
+#   zsudo: runs set-user-ID; not until its security review is complete
 #   zchroot: left out of images for now
 #   zclip: needs a desktop's clipboard
 #   zchcon, zruncon: never run yet on a system with SELinux

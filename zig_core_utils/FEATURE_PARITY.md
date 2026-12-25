@@ -192,11 +192,12 @@ All sha*sum utilities are missing: --strict, --warn, --ignore-missing, --zero
 | zpkill | pkill | Partial | Core options, missing advanced filters |
 | zruncon | runcon | Full | All options (requires SELinux) |
 | zstdbuf | stdbuf | Basic | Uses env vars instead of LD_PRELOAD |
-| zsudo | sudo | None | Not ready for use; refuses to run set-user-ID |
+| zsudo | doas | Own rules | Under review; not in any release |
 | ztimeout | timeout | Full | Comprehensive implementation |
 
 ### Detailed: zsudo
-Not ready for use; do not install. It refuses to run as a set-user-ID program.
+A tool of its own, after `doas`: `/etc/zsudo.conf`, `-u USER` and `--check FILE`. It takes neither
+sudo's options nor `/etc/sudoers`, and does not use PAM. Under review; not in any release.
 
 ---
 

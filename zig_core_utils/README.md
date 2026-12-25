@@ -263,7 +263,7 @@ Benchmarked on Samsung 990 EVO Pro NVMe (7400 MB/s), Intel Core i9, 17,854 files
 | `zpkill` | Kill processes by name | `pkill` | Partial |
 | `zruncon` | Run with SELinux context | `runcon` | Full |
 | `zstdbuf` | Modify stdio buffering | `stdbuf` | Basic |
-| `zsudo` | Execute as root/other user | `sudo` | Not ready for use |
+| `zsudo` | Execute as root/other user | `doas` | Own rules; under review |
 | `ztimeout` | Run with time limit | `timeout` | Full |
 
 ### Miscellaneous Utilities (22 utilities)
@@ -514,9 +514,12 @@ zwc file.txt
 
 ### zsudo - Privilege Elevation
 
-**Not ready for use. Do not install it.** zsudo refuses to run as a set-user-ID program, so an
-installed copy cannot run anything as another user. It is left out of `ship.txt`, `install.sh` and
-the packages.
+Runs a command as another user, by the rules in `/etc/zsudo.conf` and with your own password. It is
+a small, strict tool of its own, like `doas`, and does not read `/etc/sudoers`. It does not use PAM.
+See [zsudo/README.md](zsudo/README.md).
+
+**Under review: do not install it on a machine that matters.** It is left out of `ship.txt`,
+`install.sh` and the packages.
 
 ### zxargs - Parallel Command Execution
 
@@ -1420,7 +1423,7 @@ zig_core_utils/
 ├── zstat/                 # Display file status
 ├── zstdbuf/               # Modify stdio buffering
 ├── zstty/                 # Terminal settings
-├── zsudo/                 # Execute as root/other user (not ready for use)
+├── zsudo/                 # Execute as root/other user (under review)
 ├── zsum/                  # Checksum and count blocks
 ├── zsync/                 # Synchronize filesystems
 ├── zsys/                  # System information

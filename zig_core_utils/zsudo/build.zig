@@ -1,45 +1,58 @@
+//! Written by ../lib/convert-build.sh. Links no libc on Linux; see ../GUIDE.md.
 const std = @import("std");
+
+const tool = "zsudo";
+/// A shell script with the comparison tests, for tools that have no Zig ones.
+const script: ?[]const u8 = null;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // macOS has no stable system call interface, so only there libSystem is used.
+    const libc = target.result.os.tag != .linux;
+    const strip = b.option(bool, "strip", "Leave out symbols and debug information") orelse false;
 
+    const core = b.createModule(.{
+        .root_source_file = b.path("../lib/core/core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = libc,
+        .strip = strip,
+    });
     const exe = b.addExecutable(.{
-        .name = "zsudo",
+        .name = tool,
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .link_libc = true,
+            .link_libc = libc,
+            .strip = strip,
+            .imports = &.{.{ .name = "core", .module = core }},
         }),
     });
-
-    // Link PAM for authentication
-    // macOS has PAM in the system SDK; Linux also needs pam_misc
-    exe.root_module.linkSystemLibrary("pam", .{});
-    if (exe.rootModuleTarget().os.tag != .macos) {
-        exe.root_module.linkSystemLibrary("pam_misc", .{});
-    }
-
     b.installArtifact(exe);
 
-    // ---- Tests ----------------------------------------------------------
-    // Externally-anchored parity tests (see src/gnu_parity_test.zig). The test
-    // module imports main.zig, so it must link the same system libraries.
-    const test_module = b.createModule(.{
+    const run = b.addRunArtifact(exe);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
+    b.step("run", "Run " ++ tool).dependOn(&run.step);
+
+    // The tests run the built program next to the GNU one and compare results.
+    const step = b.step("test", "Run the GNU comparison tests");
+    if (script) |s| {
+        const c = b.addSystemCommand(&.{"bash"});
+        c.addFileArg(b.path(s));
+        c.addArtifactArg(exe);
+        step.dependOn(&c.step);
+        return;
+    }
+    const options = b.addOptions();
+    options.addOptionPath(tool ++ "_exe", exe.getEmittedBin());
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/gnu_parity_test.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-    });
-    test_module.linkSystemLibrary("pam", .{});
-    if (exe.rootModuleTarget().os.tag != .macos) {
-        test_module.linkSystemLibrary("pam_misc", .{});
-    }
-
-    const unit_tests = b.addTest(.{ .root_module = test_module });
-    const run_unit_tests = b.addRunArtifact(unit_tests);
-
-    const test_step = b.step("test", "Run externally-anchored parity tests");
-    test_step.dependOn(&run_unit_tests.step);
+    }) });
+    tests.root_module.addOptions("build_options", options);
+    step.dependOn(&b.addRunArtifact(tests).step);
 }
