@@ -5,10 +5,15 @@ pub const container = @import("container/container.zig");
 pub const bits = @import("av1/bits.zig");
 pub const obu = @import("av1/obu.zig");
 pub const header = @import("av1/header.zig");
+pub const decoder = @import("av1/decoder.zig");
+
+pub const Decoder = decoder.Decoder;
+pub const Output = decoder.Output;
 
 test {
     _ = container;
-    _ = bits;
-    _ = obu;
-    _ = header;
+    _ = decoder;
+    _ = @import("av1/symbol.zig");
+    _ = @import("av1/transform.zig");
+    _ = @import("av1/inter.zig");
 }
