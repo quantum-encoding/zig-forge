@@ -59,7 +59,7 @@ test "return into a generator suspended in the middle of an expression" {
         \\var it = { [Symbol.iterator]() { return this }, next() { return { done: false } }, return() { log += 'closed '; return {} } };
         \\function* a() { [...{}[yield]] = it }
         \\function* b() { try { [1, 2, yield 3, 4] } finally { log += 'fin ' } }
-        \\for (var g of [a(), b()]) { g.next(); log += g.return('r').value + ' ' }
+        \\for (var g of [a(), b()]) { g.next(); var r = g.return('r').value; log += r + ' ' }
         \\log
     , "closed r fin r ");
 }
