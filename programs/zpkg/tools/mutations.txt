@@ -357,4 +357,4 @@ u.fetcher.target(u.fetcher.ctx, name, std.math.maxInt(u64), &check.writer)
 === ext4-bounds-pointer ext4.zig the same, for the block pointers of ext2
         return if (p >= v.blocks) error.Damaged else p;
 --->
-        return p;
+        return if (p == 0 and p >= v.blocks) error.Damaged else p;
