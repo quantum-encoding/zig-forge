@@ -107,7 +107,7 @@ M = [
      "        try v.writeSlot(entropy, slot, v.doc.digestOfKeyslot(slot).?.id, &key, new, options);\n        try v.wipe(entropy, area.offset, area.size);",
      "        try v.wipe(entropy, area.offset, area.size);\n        try v.writeSlot(entropy, slot, v.doc.digestOfKeyslot(slot).?.id, &key, new, options);", "crash"),
     ("no-wipe-change", "the old material stays after a change", "volume.zig",
-     "        try v.wipe(entropy, area.offset, area.size);\n        return slot;", "        return slot;", "update"),
+     "        try v.wipe(entropy, area.offset, area.size);\n        return slot;", "        std.mem.doNotOptimizeAway(area);\n        return slot;", "update"),
     ("no-scrub", "repair leaves unreferenced key slot space alone", "volume.zig",
      "try v.wipe(entropy, at, gap_end - at);", "", "update"),
     ("stale-writer", "a header changed by someone else is overwritten", "volume.zig",
