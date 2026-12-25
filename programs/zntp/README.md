@@ -44,6 +44,10 @@ whenever it is more than 128 ms wrong.
 - **Filter and selection** (`filter.zig`, `select.zig`): RFC 5905 sections 10 and 11.2, up to 16
   servers. By default a strict majority of the *configured* servers must agree, so silencing
   honest servers does not hand the clock to the rest. Use at least four.
+- **Rough correction** (`Client.correction`): where the raw clock itself is unsteady, as when an
+  emulator drops timer ticks, samples contradict each other and no precise estimate exists. If a
+  majority still agree within bounds that allow for it, and the clock is wrong by ten times those
+  bounds, it is stepped roughly at once and corrected again when a good estimate comes.
 - **Discipline** (`discipline.zig`, `frequency.zig`): when to step, slew or refuse, and a per-server estimate of the oscillator's error.
 - **NTS** (`nts.zig`): a library only, see below. Key establishment request and response,
   exporter inputs, retry intervals; packets with unique identifier, cookies (never sent twice),
@@ -80,3 +84,7 @@ network process with uid 65534 and no capabilities; both processes gone after on
 On Zigix, zinit runs `zntp daemon`. Run on 25 December 2026 under QEMU, x86_64 and aarch64, with
 the machine's clock at 2020 and the default servers: the service stepped the clock to the present,
 and an HTTPS fetch of letsencrypt.org that failed before `zntp once` returned 200 after it.
+
+The same day a loaded x86_64 guest whose timer lost ticks showed the clock staying at 2020 for as
+long as it ran; the rough correction above is the answer to that. With it, and with every system
+call traced to the serial port, nine starts in a row from 2020 were right after 7 to 22 s.

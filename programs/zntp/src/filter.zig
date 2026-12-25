@@ -50,6 +50,11 @@ pub const Filter = struct {
         f.* = .{};
     }
 
+    pub fn newest(f: *const Filter) ?Sample {
+        for (1..stages + 1) |back| if (f.ring[(f.head + stages - back) % stages]) |s| return s;
+        return null;
+    }
+
     /// `frequency` is how much faster than the raw clock true time runs, seconds per second.
     pub fn evaluate(f: *const Filter, now: i64, frequency: f64, precision: f64) ?Estimate {
         var list: [stages]Sample = undefined;

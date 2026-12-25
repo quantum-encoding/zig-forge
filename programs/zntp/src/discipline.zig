@@ -4,6 +4,7 @@
 const std = @import("std");
 const time = @import("time.zig");
 const frequency = @import("frequency.zig");
+const client = @import("client.zig");
 
 pub const max_frequency_ppb: i64 = @intFromFloat(frequency.max * 1e9);
 
@@ -35,6 +36,11 @@ pub const Discipline = struct {
 
     pub fn init(options: Options) Discipline {
         return .{ .options = options, .poll = options.min_poll };
+    }
+
+    /// update(), but a rough first estimate steps and leaves the free first step to a good one.
+    pub fn act(d: *Discipline, offset: i64, e: client.Estimate) Action {
+        return if (e.rough and !d.synchronized) .step else d.update(offset, e.jitter);
     }
 
     /// `offset`: true time minus wall clock, nanoseconds; `jitter` in seconds.

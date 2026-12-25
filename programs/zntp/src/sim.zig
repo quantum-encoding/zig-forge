@@ -73,6 +73,11 @@ pub const Sim = struct {
     pub fn truth(s: *const Sim) i64 {
         return s.truth_at_zero + s.raw + time.fromSeconds(s.drift * time.toSeconds(s.raw));
     }
+    /// Change the raw clock's error from here on.
+    pub fn setDrift(s: *Sim, drift: f64) void {
+        s.truth_at_zero += time.fromSeconds((s.drift - drift) * time.toSeconds(s.raw));
+        s.drift = drift;
+    }
     pub fn wall(s: *const Sim) i64 {
         return s.wall_offset + s.raw;
     }
@@ -107,7 +112,7 @@ pub const Sim = struct {
             s.raw = @max(at, s.raw);
             s.advanceWall();
 
-            while (s.client.expired(s.raw)) |_| {}
+            while (s.client.expired(s.raw)) |_| if (!s.discipline.synchronized) s.react();
             while (s.client.next(s.raw, random)) |r| s.transmit(r);
             for (&s.flight) |*f| if (f.*) |d| if (d.at <= s.raw) {
                 f.* = null;
@@ -117,9 +122,9 @@ pub const Sim = struct {
     }
 
     fn react(s: *Sim) void {
-        const e = s.client.estimate(s.raw) orelse return;
+        const e = s.client.correction(s.raw, s.wall_offset) orelse return;
         const offset = e.unix_minus_raw - s.wall_offset;
-        switch (s.discipline.update(offset, e.jitter)) {
+        switch (s.discipline.act(offset, e)) {
             .none => {},
             .refuse => {
                 s.refusals += 1;
@@ -133,7 +138,7 @@ pub const Sim = struct {
             },
             .slew => s.slew_left = offset,
         }
-        if (s.client.learnFrequency(e.survivors) and !s.discipline.options.step_only) s.wall_frequency = s.client.frequency;
+        if (!e.rough and s.client.learnFrequency(e.survivors) and !s.discipline.options.step_only) s.wall_frequency = s.client.frequency;
         s.client.setPoll(s.discipline.poll);
     }
 

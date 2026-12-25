@@ -187,7 +187,12 @@ const Loop = struct {
                 say("no agreement on the time from {d} servers, {d} needed", .{ l.count, l.client.quorum() });
                 return exit_no_time;
             }
-            while (l.client.expired(now)) |i| l.hangUp(i);
+            while (l.client.expired(now)) |i| {
+                l.hangUp(i);
+                // The last request of a burst may be the one that gets no answer.
+                if (!l.synchronized) l.correct();
+            }
+            if (mode != .daemon and l.synchronized) return 0;
             while (l.client.next(os.raw(), os.random)) |r| l.transmit(r);
 
             var wake = l.client.nextWake() orelse zntp.client.never;
@@ -298,8 +303,9 @@ const Loop = struct {
 
     fn correct(l: *Loop) void {
         const now = os.raw();
-        const e = l.client.estimate(now) orelse return;
-        const offset = e.unix_minus_raw -| (os.wall() -| os.raw());
+        const wall_minus_raw = os.wall() -| os.raw();
+        const e = l.client.correction(now, wall_minus_raw) orelse return;
+        const offset = e.unix_minus_raw -| wall_minus_raw;
         const agree = @popCount(e.truechimers);
         if (l.ask == null) {
             if (l.synchronized) return;
@@ -310,7 +316,7 @@ const Loop = struct {
             return;
         }
         const first = !l.synchronized;
-        const action = l.discipline.update(offset, e.jitter);
+        const action = l.discipline.act(offset, e);
         const status: keeper.Status = switch (action) {
             .none => .done,
             .step => l.request(.step, e.unix_minus_raw),
@@ -325,12 +331,12 @@ const Loop = struct {
         l.refusing = false;
         l.synchronized = true;
         if (action == .step) {
-            say("clock stepped by {d:.6} s, {d} of {d} servers agree", .{ time.toSeconds(offset), agree, l.count });
+            say("clock stepped {s}by {d:.6} s, {d} of {d} servers agree", .{ if (e.rough) "roughly " else "", time.toSeconds(offset), agree, l.count });
         } else if (first) say("clock {s} by {d:.6} s, {d} of {d} servers agree", .{
             if (action == .slew) "slewing" else "off", time.toSeconds(offset), agree, l.count,
         });
 
-        if (l.client.learnFrequency(e.survivors)) {
+        if (!e.rough and l.client.learnFrequency(e.survivors)) {
             if (l.can_slew) l.setFrequency();
             if (now - l.saved_at >= 3600 * time.ns_per_s) {
                 l.saved_at = now;

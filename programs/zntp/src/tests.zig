@@ -403,6 +403,61 @@ test "boot with a clock at 1970: one step, then the right time" {
     }
 }
 
+test "a raw clock that loses ticks still gets the year right" {
+    // Measured in an emulated Zigix: over a third of the time lost while busy booting, 1.2 %
+    // afterwards.
+    for ([_]f64{ 0.012, 0.1, 0.5, -0.3 }) |later| for ([_]u8{ 0, 20 }) |loss| for ([_]bool{ true, false }) |step_only| {
+        var servers: [5]sim.Server = @splat(.{ .loss = loss });
+        servers[4].behaviour = .silent;
+        var s = try sim.Sim.init(&servers, truth0, 0, .{}, .{ .step_only = step_only }, 5);
+        s.drift = 0.6;
+        // A sixth, whose name has no address yet.
+        _ = try s.client.add(zntp.client.never, false);
+        s.run(20 * s_ns);
+        errdefer std.debug.print("later {d} loss {d}: {d} steps, off by {d} s\n", .{ later, loss, s.steps, time.toSeconds(s.wallError()) });
+        try testing.expect(s.steps > 0);
+        try within(s.wallError(), 20 * s_ns);
+        s.setDrift(later);
+        s.run(30 * minute);
+        try within(s.wallError(), hour);
+    };
+}
+
+test "a rough estimate needs a majority, the end of the burst and an error far beyond its bound" {
+    // Two liars of four, a year apart from the truth.
+    var servers: [4]sim.Server = .{ .{}, .{}, .{ .behaviour = .{ .liar = 365 * 24 * hour } }, .{ .behaviour = .{ .liar = 365 * 24 * hour } } };
+    var s = try sim.Sim.init(&servers, truth0, 0, .{}, .{}, 6);
+    s.drift = 0.6;
+    s.run(30 * minute);
+    try testing.expectEqual(@as(u32, 0), s.steps);
+
+    var honest: [4]sim.Server = @splat(.{});
+    // Almost right when the burst ends, six seconds in.
+    s = try sim.Sim.init(&honest, truth0, truth0 + 3600 * ms, .{}, .{}, 7);
+    s.drift = 0.6;
+    s.run(8 * s_ns);
+    try testing.expectEqual(@as(u32, 0), s.steps);
+
+    s = try sim.Sim.init(&honest, truth0, 0, .{}, .{}, 8);
+    s.drift = 0.6;
+    s.run(1 * s_ns);
+    try testing.expectEqual(@as(u32, 0), s.steps);
+}
+
+test "after a rough step the first good estimate still steps" {
+    var servers: [4]sim.Server = @splat(.{});
+    var s = try sim.Sim.init(&servers, truth0, 0, .{}, .{}, 9);
+    s.drift = 0.6;
+    s.run(7 * s_ns);
+    try testing.expectEqual(@as(u32, 1), s.steps);
+    s.run(10 * s_ns);
+    s.setDrift(0);
+    try testing.expect(@abs(s.wallError()) > s_ns);
+    s.run(20 * minute);
+    try testing.expectEqual(@as(u32, 2), s.steps);
+    try within(s.wallError(), 5 * ms);
+}
+
 test "one lying server of four, by a second or by twenty years, moves nothing" {
     for ([_]i64{ s_ns, -s_ns, 20 * 365 * 86_400 * s_ns, 300 * ms }) |lie| for (0..4) |who| {
         var servers: [4]sim.Server = @splat(.{});
@@ -662,12 +717,12 @@ test "configuration files" {
     try testing.expectEqualStrings(plain.drift_file.?, example.drift_file.?);
 
     for ([_][]const u8{
-        "server",                      "server a;b",               "server -x",
-        "server a port 0",             "server a port 70000",      "server a prot 1",
-        "minpoll 3",                   "maxpoll 18",               "minpoll 9\nmaxpoll 8",
-        "minsources 0",                "server a\nminsources 2",   "maxchange 0",
-        "driftfile relative",          "userid 0",                 "unknown 1",
-        "minpoll 6 7",                 "minpoll -6",               "server a\x00b",
+        "server",             "server a;b",             "server -x",
+        "server a port 0",    "server a port 70000",    "server a prot 1",
+        "minpoll 3",          "maxpoll 18",             "minpoll 9\nmaxpoll 8",
+        "minsources 0",       "server a\nminsources 2", "maxchange 0",
+        "driftfile relative", "userid 0",               "unknown 1",
+        "minpoll 6 7",        "minpoll -6",             "server a\x00b",
     }) |bad| {
         errdefer std.debug.print("accepted: {s}\n", .{bad});
         try testing.expectError(error.BadConfig, zntp.config.parse(bad, &problem));

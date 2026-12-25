@@ -109,6 +109,8 @@ pub const Estimate = struct {
     distance: f64,
     truechimers: u16,
     survivors: u16,
+    /// Good to a few seconds only.
+    rough: bool = false,
 };
 
 pub const Client = struct {
@@ -313,6 +315,48 @@ pub const Client = struct {
             s.next_at = s.sent_at +| seconds(s.poll);
         }
         return .sample;
+    }
+
+    /// The estimate, or where there is none a rough one, if the wall clock is wrong by at least
+    /// ten times the rough one's bound. Where the raw clock loses ticks a server's samples
+    /// contradict each other by seconds; that is no reason to leave a clock wrong by years.
+    pub fn correction(c: *const Client, now: i64, wall_minus_raw: i64) ?Estimate {
+        if (c.estimate(now)) |e| return e;
+        const e = c.rough(now) orelse return null;
+        return if (@abs(time.toSeconds(e.unix_minus_raw -| wall_minus_raw)) >= 10 * e.distance) e else null;
+    }
+
+    /// From the newest sample of each server, once no burst is under way. True time is taken to
+    /// run at up to twice the raw clock's rate since the sample.
+    fn rough(c: *const Client, now: i64) ?Estimate {
+        var list: [max_sources]selection.Candidate = undefined;
+        var n: usize = 0;
+        var reference: i64 = 0;
+        for (c.sources, 0..) |s, i| {
+            if (s.state != .active) continue;
+            if (s.burst_left > 0 and s.next_at != never) return null;
+            if (s.reach == 0) continue;
+            if (s.leap == packet.Header.leap_unsynchronized or s.stratum == 0 or s.stratum >= 16) continue;
+            const e = s.filter.newest() orelse continue;
+            if (n == 0) reference = e.server_minus_raw;
+            list[n] = .{
+                .id = i,
+                .offset = time.toSeconds(e.server_minus_raw -| reference),
+                .distance = (s.root_delay + e.delay) / 2 + s.root_dispersion + e.dispersion + @max(0, time.toSeconds(now -| e.at)),
+                .jitter = c.options.precision,
+                .stratum = s.stratum,
+            };
+            n += 1;
+        }
+        const r = selection.select(list[0..n], c.quorum()) orelse return null;
+        return .{
+            .unix_minus_raw = reference +| time.fromSeconds(r.offset),
+            .jitter = r.distance,
+            .distance = r.distance,
+            .truechimers = r.truechimers,
+            .survivors = r.survivors,
+            .rough = true,
+        };
     }
 
     /// The time according to the majority, or null while there is none.
