@@ -92,7 +92,7 @@ pub const Sim = struct {
         s.server_config = o.server orelse .{ .entropy = entropy, .reset_key = @splat(2) };
         s.client_config.entropy = entropy;
         s.server_config.entropy = entropy;
-        try addPem(gpa, &s.roots, certs.root);
+        try quic.pem.addRoots(gpa, &s.roots, certs.root, unix_now);
         errdefer s.roots.deinit(gpa);
         s.tls_client = .{
             .entropy = entropy,
@@ -195,16 +195,3 @@ pub const Sim = struct {
         return true;
     }
 };
-
-pub fn addPem(gpa: std.mem.Allocator, bundle: *std.crypto.Certificate.Bundle, pem: []const u8) !void {
-    const begin = "-----BEGIN CERTIFICATE-----";
-    const end = "-----END CERTIFICATE-----";
-    const from = std.mem.find(u8, pem, begin).? + begin.len;
-    const to = std.mem.find(u8, pem, end).?;
-    const decoder = std.base64.standard.decoderWithIgnore(" \r\n");
-    const start: u32 = @intCast(bundle.bytes.items.len);
-    try bundle.bytes.ensureUnusedCapacity(gpa, to - from);
-    const n = try decoder.decode(bundle.bytes.unusedCapacitySlice(), pem[from..to]);
-    bundle.bytes.items.len += n;
-    try bundle.parseCert(gpa, start, unix_now);
-}

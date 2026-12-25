@@ -1,5 +1,5 @@
 //! Certificates for tests and local interop, and the key of the leaf. The keys were published
-//! as test keys in RFC 9500 (sections 2.3 and 2.4), so everyone has them and they protect
+//! as test keys in RFC 9500 (section 2.3), so everyone has them and they protect
 //! nothing. Never serve anything real with them.
 //!
 //! root: self-signed by the P-384 key; leaf: for localhost, quic.test, 127.0.0.1 and ::1, the

@@ -27,6 +27,17 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(suite).step);
     }
 
+    // Peers for interop/run.py.
+    const interop = b.step("interop-peers", "Build the programs interop/run.py runs");
+    const certs = b.createModule(.{ .root_source_file = b.path("src/test_certs.zig") });
+    for ([_][]const u8{"echo"}) |name| {
+        const m = b.createModule(.{ .root_source_file = b.path(b.fmt("interop/{s}.zig", .{name})), .target = target, .optimize = optimize });
+        m.addImport("zig_quic", mod);
+        m.addImport("test_certs", certs);
+        const exe = b.addExecutable(.{ .name = b.fmt("interop-{s}", .{name}), .root_module = m });
+        interop.dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
+
     const fs_step = freestandingCheck(b);
     test_step.dependOn(fs_step);
     b.getInstallStep().dependOn(fs_step);

@@ -12,7 +12,11 @@ pub const Event = connection.Event;
 pub const endpoint = @import("endpoint.zig");
 pub const Endpoint = endpoint.Endpoint;
 pub const tls_client = @import("tls_client.zig");
+pub const pem = @import("pem.zig");
 pub const tls = @import("zig_tls");
+
+/// Not for freestanding targets, which bring their own network.
+pub const udp = @import("udp.zig");
 
 pub const wire = @import("wire.zig");
 pub const errors = @import("errors.zig");

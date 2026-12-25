@@ -2027,6 +2027,16 @@ pub const Connection = struct {
         return n;
     }
 
+    /// How many bytes `write` would take now. When 0, `writable` follows.
+    pub fn writeRoom(c: *Connection, id: u64) error{UnknownStream}!usize {
+        const s = c.map.get(id) orelse return error.UnknownStream;
+        const h = if (s.send) |*x| x else return error.UnknownStream;
+        if (h.reset != null or h.fin) return 0;
+        const room = c.config.stream_send_buffer -| h.buf.buffered();
+        if (room == 0) h.wants_room = true;
+        return room;
+    }
+
     /// No more bytes will be written.
     pub fn finishStream(c: *Connection, id: u64) WriteError!void {
         const s = c.map.get(id) orelse return error.UnknownStream;
