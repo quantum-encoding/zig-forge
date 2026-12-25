@@ -99,7 +99,7 @@ without its table. FROM subqueries and views are computed in full before they ar
 |---|---|---|
 | sqllogictest, 8 scripts kept in the tree | `zig build test` | 1,372 records passed, 0 failed, 3 for other engines |
 | sqllogictest, the whole corpus: all 622 scripts of github.com/gregrahn/sqllogictest at c93ac416 | `tools/slt.sh` | 5,939,851 records passed, 28 failed, 1,480,834 for other engines |
-| answers of sqlite3 3.55.0 to 368 hand-written statements | `zig build test` | all the same |
+| answers of sqlite3 3.55.0 to 397 hand-written statements | `zig build test` | all the same |
 | answers of sqlite3 3.55.0 to 814 generated statements | `zig build test` | all the same |
 | new generated statements against sqlite3 | `tools/diff.py` | seeds 310000 to 310999: 95,406 the same, 14 the same but for which of two equal values is shown, 0 different |
 | power loss on a simulated disk that tears and reorders writes | `zig build test` | every reopened database is a committed state and passes integrity_check |

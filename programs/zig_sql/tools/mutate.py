@@ -38,7 +38,7 @@ M = [
     ("not-null", "NOT NULL is not checked", "dml.zig", "if (vals[i] != .null) continue;\n            var action", "if (vals[i] != .null or i >= 0) continue;\n            var action"),
     ("check", "CHECK constraints are not enforced", "dml.zig", "if ((try ev.eval(w.env, c.x, &f, tmp)).truth() != false) continue;", "if ((try ev.eval(w.env, c.x, &f, tmp)).truth() != null) continue;"),
     ("fk-child", "a child without a parent is accepted", "dml.zig", "try list.add(fk.child.id, n, .{ .child = row[fk.child.cols.len].int });", "if (n > 1000) try list.add(fk.child.id, n, .{ .child = row[fk.child.cols.len].int });"),
-    ("fk-parent", "a parent with children may be deleted", "dml.zig", ".no_action => try (if (fk.deferred) w.later else &w.now).add(fk.child.id, n, .{ .parent = key }),", ".no_action => {},"),
+    ("fk-parent", "a parent with children may be deleted", "dml.zig", ".no_action => try (if (fk.deferred) w.later else &w.now).add(fk.child.id, n, .{ .parent = key }),", ".no_action => std.mem.doNotOptimizeAway(n),"),
     ("fk-deferred", "deferred foreign keys are not checked at COMMIT", "conn.zig", "if (c.suspects.list.items.len > 0) try c.checkDeferred(t);", ""),
     ("index-stale", "UPDATE leaves the old index entry", "dml.zig", "if (!try w.tx.delete(was)) return w.corrupt();\n            try w.tx.put(now, \"\");", "try w.tx.put(now, \"\");"),
     ("undo", "a failed statement inside BEGIN is not undone", "conn.zig", "error.Io else tx.rollbackTo(mark);", "error.Io else tx.rollbackTo(tx.undo.items.len);"),

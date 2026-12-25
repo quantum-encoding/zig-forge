@@ -307,6 +307,125 @@ Q SELECT id FROM emp ORDER BY id
 4
 5
 
+U CREATE TABLE lt(k, n)
+
+
+U CREATE TABLE rt(k, x)
+
+
+U CREATE INDEX rtx ON rt(x)
+
+
+U INSERT INTO lt VALUES(1,'a'),(2,'b'),(3,'c')
+
+
+U INSERT INTO rt VALUES(1,5),(2,NULL),(9,6)
+
+
+Q SELECT lt.k, rt.k, x FROM lt LEFT JOIN rt ON rt.k = lt.k WHERE x IS NULL ORDER BY 1
+2,2,NULL
+3,NULL,NULL
+
+Q SELECT lt.k, rt.k, x FROM lt LEFT JOIN rt ON rt.k = lt.k WHERE x IS NOT 5 ORDER BY 1
+2,2,NULL
+3,NULL,NULL
+
+Q SELECT lt.k, rt.k, x FROM lt LEFT JOIN rt ON rt.k = lt.k AND x IS NULL ORDER BY 1
+1,NULL,NULL
+2,2,NULL
+3,NULL,NULL
+
+U CREATE TABLE num(n INT)
+
+
+U CREATE TABLE txt(b TEXT)
+
+
+U CREATE INDEX txtb ON txt(b)
+
+
+U INSERT INTO num VALUES(5),(6)
+
+
+U INSERT INTO txt VALUES('5'),('05'),('5.0'),('x'),('6')
+
+
+Q SELECT n, b FROM num LEFT JOIN txt ON b = n ORDER BY 1, 2
+5,'05'
+5,'5'
+5,'5.0'
+6,'6'
+
+Q SELECT n, b FROM num LEFT JOIN txt ON b > n ORDER BY 1, 2
+5,'6'
+5,'x'
+6,'x'
+
+Q SELECT b FROM txt WHERE b = 5 ORDER BY 1
+'5'
+
+Q SELECT b FROM txt WHERE b = CAST(5 AS INT) ORDER BY 1
+'05'
+'5'
+'5.0'
+
+U CREATE TABLE head(id INTEGER PRIMARY KEY, g)
+
+
+U CREATE TABLE line(hid INT, v INT)
+
+
+U CREATE INDEX headg ON head(g)
+
+
+U INSERT INTO head VALUES(1,'x'),(2,'x'),(3,'y')
+
+
+U INSERT INTO line VALUES(1,1),(1,3),(1,2),(2,5),(2,9),(3,4),(3,8)
+
+
+Q SELECT id, v FROM head LEFT JOIN line ON hid = id ORDER BY id, v DESC
+1,3
+1,2
+1,1
+2,9
+2,5
+3,8
+3,4
+
+Q SELECT id, v FROM head LEFT JOIN line ON hid = id ORDER BY id DESC, v
+3,4
+3,8
+2,5
+2,9
+1,1
+1,2
+1,3
+
+Q SELECT g, id, v FROM head LEFT JOIN line ON hid = id WHERE g = 'x' ORDER BY g, id, v DESC
+'x',1,3
+'x',1,2
+'x',1,1
+'x',2,9
+'x',2,5
+
+Q SELECT g, id, v FROM head LEFT JOIN line ON hid = id ORDER BY g, id, v DESC LIMIT 4
+'x',1,3
+'x',1,2
+'x',1,1
+'x',2,9
+
+U SELECT max(v), hid FROM line
+9,2
+
+Q SELECT g, max(v), id FROM head JOIN line ON hid = id GROUP BY g ORDER BY g
+'x',9,2
+'y',8,3
+
+Q SELECT g, min(v), v + 1, id FROM head JOIN line ON hid = id GROUP BY g ORDER BY g DESC
+'y',4,5,3
+'x',1,2,1
+
 U PRAGMA integrity_check
 'ok'
 
