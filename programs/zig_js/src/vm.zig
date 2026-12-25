@@ -270,6 +270,14 @@ inline fn top(rt: *Runtime, n: usize) *Value {
     return &rt.stack[rt.sp - 1 - n];
 }
 
+/// Overwrite a stack slot. The value is passed by copy on purpose: assigning a union literal
+/// whose payload is computed from the same slot would write the tag before reading it, and a
+/// collection meanwhile would see the half-written slot.
+inline fn setTop(rt: *Runtime, n: usize, x: Value) void {
+    const copy = x;
+    rt.stack[rt.sp - 1 - n] = copy;
+}
+
 /// Set on a `catch_target` that sits under an iterator record and preserves it.
 const keep_iter: u32 = 1 << 31;
 
@@ -444,7 +452,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
             .put_ref => {
                 try scope.putRef(rt, top(rt, 1).*, keyName(f, arg), top(rt, 0).*, f.code.kind.strict);
                 const x = pop(rt);
-                top(rt, 0).* = x;
+                setTop(rt, 0, x);
             },
             .delete_name => push(rt, .{ .bool = try scope.deleteName(rt, f.env, keyName(f, arg)) }),
             .throw_const => return rt.throwType("Assignment to constant variable.", .{}),
@@ -470,31 +478,31 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 const k = f.code.keys[f.code.readU32(arg)];
                 const x = top(rt, 0).*;
                 const r = if (x == .object) try x.object.getWith(rt, k, x) else try rt.getV(x, k);
-                top(rt, 0).* = r;
+                setTop(rt, 0, r);
             },
             .get_method => {
                 const k = f.code.keys[f.code.readU32(arg)];
                 const x = top(rt, 0).*;
                 const r = if (x == .object) try x.object.getWith(rt, k, x) else try rt.getV(x, k);
-                top(rt, 0).* = r;
+                setTop(rt, 0, r);
                 push(rt, x);
             },
             .set_field => {
                 const k = f.code.keys[f.code.readU32(arg)];
                 try setProperty(rt, top(rt, 1).*, k, top(rt, 0).*, f.code.kind.strict);
                 const x = pop(rt);
-                top(rt, 0).* = x;
+                setTop(rt, 0, x);
             },
             .get_elem => {
                 const r = try getElem(rt, top(rt, 1).*, top(rt, 0).*);
                 rt.sp -= 1;
-                top(rt, 0).* = r;
+                setTop(rt, 0, r);
             },
             .get_elem_method => {
                 const o = top(rt, 1).*;
                 const r = try getElem(rt, o, top(rt, 0).*);
-                top(rt, 1).* = r;
-                top(rt, 0).* = o;
+                setTop(rt, 1, r);
+                setTop(rt, 0, o);
             },
             .set_elem => {
                 const o = top(rt, 2).*;
@@ -505,7 +513,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                     try setProperty(rt, o, try rt.toKey(k), x, f.code.kind.strict);
                 }
                 rt.sp -= 2;
-                top(rt, 0).* = x;
+                setTop(rt, 0, x);
             },
             .to_key => {
                 const o = top(rt, 1).*;
@@ -521,23 +529,23 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 const ok = try o.delete(rt, k);
                 if (!ok and f.code.kind.strict) return rt.throwType("Cannot delete property '{f}'", .{rt.fmtKey(k)});
                 rt.sp -= 1;
-                top(rt, 0).* = .{ .bool = ok };
+                setTop(rt, 0, .{ .bool = ok });
             },
             .in => {
                 const o = top(rt, 0).*;
                 if (o != .object) return rt.throwType("Cannot use 'in' operator to search for a key in {f}", .{rt.fmtValue(o)});
                 const r = try o.object.has(rt, try rt.toKey(top(rt, 1).*));
                 rt.sp -= 1;
-                top(rt, 0).* = .{ .bool = r };
+                setTop(rt, 0, .{ .bool = r });
             },
             .instanceof => {
                 const r = try convert.instanceOf(rt, top(rt, 1).*, top(rt, 0).*);
                 rt.sp -= 1;
-                top(rt, 0).* = .{ .bool = r };
+                setTop(rt, 0, .{ .bool = r });
             },
             .home_proto => {
                 const h = top(rt, 0).*;
-                top(rt, 0).* = if (h == .object) Value.from(try h.object.getProto(rt)) else .undefined;
+                setTop(rt, 0, if (h == .object) Value.from(try h.object.getProto(rt)) else .undefined);
             },
             .get_super => {
                 const base = top(rt, 1).*;
@@ -545,7 +553,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 if (base != .object) return rt.throwType("Cannot read properties of {f} (reading '{f}')", .{ rt.fmtValue(base), rt.fmtKey(k) });
                 const r = try base.object.getWith(rt, k, top(rt, 2).*);
                 rt.sp -= 2;
-                top(rt, 0).* = r;
+                setTop(rt, 0, r);
             },
             .set_super => {
                 const base = top(rt, 2).*;
@@ -555,25 +563,25 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 if (!ok and f.code.kind.strict) return rt.throwType("Cannot assign to read only property '{f}'", .{rt.fmtKey(k)});
                 const x = top(rt, 0).*;
                 rt.sp -= 3;
-                top(rt, 0).* = x;
+                setTop(rt, 0, x);
             },
             .get_private => {
                 const r = try getPrivate(rt, top(rt, 1).*, top(rt, 0).symbol);
                 rt.sp -= 1;
-                top(rt, 0).* = r;
+                setTop(rt, 0, r);
             },
             .set_private => {
                 try setPrivate(rt, top(rt, 2).*, top(rt, 1).symbol, top(rt, 0).*);
                 const x = top(rt, 0).*;
                 rt.sp -= 2;
-                top(rt, 0).* = x;
+                setTop(rt, 0, x);
             },
             .has_private => {
                 const o = top(rt, 1).*;
                 if (o != .object) return rt.throwType("Cannot use 'in' operator to search for '{f}' in {f}", .{ rt.fmtKey(.{ .symbol = top(rt, 0).symbol }), rt.fmtValue(o) });
                 const r = o.object.privateGet(.{ .symbol = top(rt, 0).symbol }) != null;
                 rt.sp -= 1;
-                top(rt, 0).* = .{ .bool = r };
+                setTop(rt, 0, .{ .bool = r });
             },
             .def_private => {
                 try defPrivate(rt, top(rt, 2).object, top(rt, 1).symbol, top(rt, 0).*, ops[arg]);
@@ -636,7 +644,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
             .set_home => {
                 const m = pop(rt);
                 m.object.data.closure.home = top(rt, 0).object;
-                top(rt, 0).* = m;
+                setTop(rt, 0, m);
             },
             .set_proto_lit => {
                 const p = pop(rt);
@@ -662,7 +670,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
             .closure => push(rt, .{ .object = try newClosure(rt, f.code.codes[f.code.readU32(arg)], f.env) }),
             .define_class => {
                 const c = try defineClass(rt, f.code.codes[f.code.readU32(arg + 1)], f.env, ops[arg] != 0, top(rt, 0).*);
-                top(rt, 0).* = .{ .object = c[0] };
+                setTop(rt, 0, .{ .object = c[0] });
                 push(rt, .{ .object = c[1] });
             },
             .set_fields => {
@@ -673,7 +681,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 const this = top(rt, 0).*;
                 if (top(rt, 1).object.data.closure.fields) |m| _ = try rt.call(.{ .object = m }, this, &.{});
                 rt.sp -= 1;
-                top(rt, 0).* = this;
+                setTop(rt, 0, this);
             },
             .check_unbound => if (pop(rt) != .empty) return rt.throwReference("Super constructor may only be called once", .{}),
             .bind_this => try scope.bindThis(rt, f.env, keyName(f, arg), top(rt, 0).*),
@@ -683,7 +691,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 const b = top(rt, 0).*;
                 const r: Value = if (a == .number and b == .number) .{ .number = a.number + b.number } else try add(rt, a, b);
                 rt.sp -= 1;
-                top(rt, 0).* = r;
+                setTop(rt, 0, r);
             },
             inline .sub, .mul, .div, .mod, .exp, .bit_and, .bit_or, .bit_xor, .shl, .sar, .shr => |o| {
                 const a = top(rt, 1).*;
@@ -693,14 +701,14 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 else
                     try arithSlow(rt, o, a, b);
                 rt.sp -= 1;
-                top(rt, 0).* = r;
+                setTop(rt, 0, r);
             },
             .eq, .ne, .seq, .sne => {
                 const a = top(rt, 1).*;
                 const b = top(rt, 0).*;
                 const same = if (op == .eq or op == .ne) try rt.looseEquals(a, b) else try rt.strictEquals(a, b);
                 rt.sp -= 1;
-                top(rt, 0).* = .{ .bool = same == (op == .eq or op == .seq) };
+                setTop(rt, 0, .{ .bool = same == (op == .eq or op == .seq) });
             },
             inline .lt, .le, .gt, .ge => |o| {
                 const a = top(rt, 1).*;
@@ -717,32 +725,32 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                     else => (try convert.less(rt, a, b, true)) == false,
                 };
                 rt.sp -= 1;
-                top(rt, 0).* = .{ .bool = r };
+                setTop(rt, 0, .{ .bool = r });
             },
             .neg => {
                 const x = try rt.toNumeric(top(rt, 0).*);
-                top(rt, 0).* = if (x == .bigint) .{ .bigint = try bigint.negate(rt, x.bigint) } else .{ .number = -x.number };
+                setTop(rt, 0, if (x == .bigint) .{ .bigint = try bigint.negate(rt, x.bigint) } else .{ .number = -x.number });
             },
-            .plus => top(rt, 0).* = .{ .number = try rt.toNumber(top(rt, 0).*) },
-            .not => top(rt, 0).* = .{ .bool = !rt.toBoolean(top(rt, 0).*) },
+            .plus => setTop(rt, 0, .{ .number = try rt.toNumber(top(rt, 0).*) }),
+            .not => setTop(rt, 0, .{ .bool = !rt.toBoolean(top(rt, 0).*) }),
             .bit_not => {
                 const x = try rt.toNumeric(top(rt, 0).*);
-                top(rt, 0).* = if (x == .bigint)
+                setTop(rt, 0, if (x == .bigint)
                     .{ .bigint = try bigint.addSmall(rt, try bigint.negate(rt, x.bigint), -1) }
                 else
-                    .num(~number.toInt32(x.number));
+                    .num(~number.toInt32(x.number)));
             },
-            .typeof => top(rt, 0).* = .{ .string = convert.typeOf(rt, top(rt, 0).*) },
+            .typeof => setTop(rt, 0, .{ .string = convert.typeOf(rt, top(rt, 0).*) }),
             .inc, .dec => {
                 const x = try rt.toNumeric(top(rt, 0).*);
                 const d: i32 = if (op == .inc) 1 else -1;
-                top(rt, 0).* = if (x == .bigint)
+                setTop(rt, 0, if (x == .bigint)
                     .{ .bigint = try bigint.addSmall(rt, x.bigint, d) }
                 else
-                    .{ .number = x.number + @as(f64, @floatFromInt(d)) };
+                    .{ .number = x.number + @as(f64, @floatFromInt(d)) });
             },
-            .to_numeric => top(rt, 0).* = try rt.toNumeric(top(rt, 0).*),
-            .to_string => top(rt, 0).* = .{ .string = try rt.toStr(top(rt, 0).*) },
+            .to_numeric => setTop(rt, 0, try rt.toNumeric(top(rt, 0).*)),
+            .to_string => setTop(rt, 0, .{ .string = try rt.toStr(top(rt, 0).*) }),
 
             .jmp => f.pc = f.code.readU32(arg),
             .jt => if (rt.toBoolean(pop(rt))) {
@@ -772,12 +780,12 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 rt.sp -= 1;
             },
             .opt_chain => if (top(rt, 0).isNullish()) {
-                top(rt, 0).* = .undefined;
+                setTop(rt, 0, .undefined);
                 f.pc = f.code.readU32(arg);
             },
             .opt_chain_call => if (top(rt, 1).isNullish()) {
                 rt.sp -= 1;
-                top(rt, 0).* = .undefined;
+                setTop(rt, 0, .undefined);
                 f.pc = f.code.readU32(arg);
             },
 
@@ -801,7 +809,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
             },
             .super_ctor => {
                 const p = try top(rt, 0).object.getProto(rt);
-                top(rt, 0).* = Value.from(p);
+                setTop(rt, 0, Value.from(p));
             },
             .eval_call, .eval_spread => {
                 const n = if (op == .eval_call) f.code.readU16(arg) else try unpackArgs(rt);
@@ -869,13 +877,13 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
             .check_iter_result => if (top(rt, 0).* != .object)
                 return rt.throwType("Iterator result {f} is not an object", .{rt.fmtValue(top(rt, 0).*)}),
 
-            .for_in_start => top(rt, 0).* = .{ .object = try forInStart(rt, top(rt, 0).*) },
+            .for_in_start => setTop(rt, 0, .{ .object = try forInStart(rt, top(rt, 0).*) }),
             .for_in_next => if (try forInNext(rt, top(rt, 0).object)) |k| push(rt, k) else {
                 f.pc = f.code.readU32(arg);
             },
             .get_iter => {
                 const it = try Iterator.init(rt, top(rt, 0).*);
-                top(rt, 0).* = .{ .object = it.object };
+                setTop(rt, 0, .{ .object = it.object });
                 push(rt, it.next_method);
                 push(rt, .{ .bool = false });
             },
@@ -883,7 +891,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 const x = top(rt, 0).*;
                 const m = try rt.asMethod(try rt.getV(x, rt.sym(.asyncIterator)), rt.sym(.asyncIterator));
                 const it = if (m) |g| try Iterator.fromMethod(rt, x, g) else try generator.asyncFromSync(rt, try Iterator.init(rt, x));
-                top(rt, 0).* = .{ .object = it.object };
+                setTop(rt, 0, .{ .object = it.object });
                 push(rt, it.next_method);
                 push(rt, .{ .bool = false });
             },
@@ -928,7 +936,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 return rt.throwValue(x);
             },
             .aiter_next => {
-                top(rt, 0).* = .{ .bool = true };
+                setTop(rt, 0, .{ .bool = true });
                 push(rt, try rt.call(top(rt, 1).*, top(rt, 2).*, &.{}));
             },
             .aiter_unwrap => {
@@ -939,8 +947,8 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                     f.pc = f.code.readU32(arg);
                 } else {
                     const x = try r.object.get(rt, rt.key(.value));
-                    top(rt, 1).* = .{ .bool = false };
-                    top(rt, 0).* = x;
+                    setTop(rt, 1, .{ .bool = false });
+                    setTop(rt, 0, x);
                 }
             },
             .aiter_return => {
@@ -957,21 +965,21 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
             },
             .iter_send => {
                 const r = try rt.call(top(rt, 2).*, top(rt, 3).*, &.{top(rt, 0).*});
-                top(rt, 0).* = r;
+                setTop(rt, 0, r);
             },
             .iter_done_jmp => {
                 const r = top(rt, 0).object;
                 if (rt.toBoolean(try r.get(rt, rt.key(.done)))) {
-                    top(rt, 0).* = try r.get(rt, rt.key(.value));
+                    setTop(rt, 0, try r.get(rt, rt.key(.value)));
                     f.pc = f.code.readU32(arg);
                 }
             },
-            .iter_value => top(rt, 0).* = try top(rt, 0).object.get(rt, rt.key(.value)),
+            .iter_value => setTop(rt, 0, try top(rt, 0).object.get(rt, rt.key(.value))),
             .iter_call_return, .iter_call_throw => {
                 const it = top(rt, 3).object;
                 const k = rt.key(if (op == .iter_call_return) .@"return" else .throw);
                 if (try it.getMethod(rt, k)) |m| {
-                    top(rt, 0).* = try rt.call(.{ .object = m }, .{ .object = it }, &.{top(rt, 0).*});
+                    setTop(rt, 0, try rt.call(.{ .object = m }, .{ .object = it }, &.{top(rt, 0).*}));
                 } else f.pc = f.code.readU32(arg);
             },
 
@@ -1056,7 +1064,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
             .import_call => {
                 const r = try module.dynamicImport(rt, f.code.module, top(rt, 1).*, top(rt, 0).*);
                 rt.sp -= 1;
-                top(rt, 0).* = r;
+                setTop(rt, 0, r);
             },
             .import_meta => push(rt, .{ .object = try module.importMeta(rt, f.code.module.?) }),
         }
@@ -1116,7 +1124,7 @@ fn newOp(rt: *Runtime, argc: usize) Error!void {
     const nt = top(rt, argc).*.object;
     if (callee.object.data == .closure) {
         const this = try constructThis(rt, callee.object, nt);
-        top(rt, argc).* = this;
+        setTop(rt, argc, this);
         return pushFrame(rt, callee.object, argc, nt, false);
     }
     const r = try construct(rt, callee.object, rt.stack[rt.sp - argc .. rt.sp], nt);
@@ -1176,7 +1184,7 @@ fn toKeyInPlace(rt: *Runtime) Error!void {
     const x = top(rt, 0).*;
     // Numbers and strings already convert the same way every time.
     if (x == .string or x == .symbol or x == .number) return;
-    top(rt, 0).* = try rt.keyToValue(try rt.toKey(x));
+    setTop(rt, 0, try rt.keyToValue(try rt.toKey(x)));
 }
 
 fn getPrivate(rt: *Runtime, x: Value, s: *v.Symbol) Error!Value {

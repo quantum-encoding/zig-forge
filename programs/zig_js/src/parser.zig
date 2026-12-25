@@ -463,7 +463,9 @@ pub const Parser = struct {
                 // The target became a pattern when the assignment itself was parsed, but only
                 // parameters exclude member expressions.
                 if (binding) try p.checkBindingShape(a.target);
-                n.data = .{ .default = .{ .target = a.target, .value = a.value } };
+                const target = a.target;
+                const value = a.value;
+                n.data = .{ .default = .{ .target = target, .value = value } };
             },
             .default => |d| try p.toPattern(d.target, binding),
             .array_pattern, .object_pattern => if (binding) try p.checkBindingShape(n),
@@ -1023,7 +1025,8 @@ pub const Parser = struct {
         // In async arrows an `await` identifier among the parameters is an error.
         for (param_list) |n| {
             if (n.data == .spread) {
-                n.data = .{ .rest = n.data.spread };
+                const inner = n.data.spread;
+                n.data = .{ .rest = inner };
                 if (n.data.rest.data == .assign) return p.badTarget(n);
                 try p.toPattern(n.data.rest, true);
             } else if (n.data != .rest) try p.toPattern(n, true);
