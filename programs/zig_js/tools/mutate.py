@@ -21,7 +21,7 @@ M = [
     ("frames", "src/vm.zig", "rt.nframes == rt.frames.len or rt.stack.len - rt.sp < need", "rt.stack.len - rt.sp < need", "no limit on nested calls", []),
     ("sp-restore", "src/vm.zig", "            errdefer rt.sp = sp;\n            try pushCall(rt, f, this, args);", "            errdefer rt.sp = sp - 1;\n            try pushCall(rt, f, this, args);", "a throwing nested call corrupts the stack", ["built-ins/Array/prototype/map/"]),
     ("cut", "src/vm.zig", "            .cut => rt.sp = f.base", "            .cut => if (false) {} else rt.sp = @max(rt.sp, f.base", "operands survive a generator return", []),
-    ("temps", "src/heap.zig", "        h.temps.appendAssumeCapacity(&p.cell);\n        return p;", "        return p;", "new cells are not rooted", []),
+    ("temps", "src/heap.zig", "        for (h.temps.items) |c| h.visit(c);\n", "", "values only native code holds are collected", []),
     ("weak-value", "src/trace.zig", "            if (m.data.weak_map.map.get(c)) |x| h.visitValue(x);", "            _ = m;", "WeakMap values die while their key lives", ["built-ins/WeakMap/"]),
     ("tdz", "src/compiler.zig", "(use.captured or use.pos < x.init_pos or s.kind == .switch_block)) x.needs_tdz = true;", "(false and use.captured)) x.needs_tdz = true;", "uninitialized bindings read as undefined", ["language/statements/let/"]),
     ("redeclare", "src/parser.zig", "                    if (!both_functions) return p.redeclared(name, pos);", "                    _ = both_functions;", "let may be declared twice", ["language/block-scope/syntax/redeclaration/"]),
