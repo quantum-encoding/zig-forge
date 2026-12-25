@@ -19,7 +19,7 @@ pub fn tmpPath(buf: []u8, label: []const u8) ![]const u8 {
     return std.fmt.bufPrint(buf, "{s}/zig-db-{s}-{x}.db", .{ base, label, std.mem.readInt(u64, &rnd, .little) }) catch return error.TestBufferTooSmall;
 }
 
-fn removeDb(path: []const u8) void {
+pub fn removeDb(path: []const u8) void {
     var b: [600]u8 = undefined;
     file.unlink(std.fmt.bufPrint(&b, "{s}-lock", .{path}) catch return) catch {};
     file.unlink(path) catch {};

@@ -8,6 +8,7 @@ const sim = @import("sim.zig");
 const file = @import("file.zig");
 const page = @import("page.zig");
 const tmpPath = @import("db_test.zig").tmpPath;
+const removeDb = @import("db_test.zig").removeDb;
 const T = std.testing;
 
 /// The page `Db.initFresh` writes first, spelled out here on its own: if that ever changes,
@@ -207,11 +208,7 @@ test "creation: small damaged databases are refused, not started over" {
 test "creation: openPath leaves foreign files alone in every mode" {
     var pb: [512]u8 = undefined;
     const path = try tmpPath(&pb, "foreign");
-    defer {
-        var lb: [600]u8 = undefined;
-        file.unlink(std.fmt.bufPrint(&lb, "{s}-lock", .{path}) catch unreachable) catch {};
-        file.unlink(path) catch {};
-    }
+    defer removeDb(path);
     var text: [8192]u8 = undefined;
     for (&text, 0..) |*c, i| c.* = "not a database. "[i % 16];
     for ([_]usize{ 1, 9, 511, 4096, 4097, 8192 }) |n| {
