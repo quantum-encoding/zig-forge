@@ -31,7 +31,7 @@ def slot():
         with lock:
             slots.dir = os.path.join(scratch, f"w{next(counter)}")
         os.makedirs(slots.dir, exist_ok=True)
-        for name in ("build.zig", "build.zig.zon"):
+        for name in ("build.zig", "build.zig.zon", "zntp.conf.example"):
             shutil.copy(os.path.join(HERE, name), slots.dir)
         for name in ("src", "vectors"):
             shutil.copytree(os.path.join(HERE, name), os.path.join(slots.dir, name), dirs_exist_ok=True)
@@ -48,7 +48,7 @@ def run(m):
     with open(target, "w") as f:
         f.write(source.replace(m[3], m[4]))
     try:
-        p = subprocess.run([zig, "build", "test", "-j1"], cwd=d, capture_output=True, text=True, timeout=120)
+        p = subprocess.run([zig, "build", "suite", "-j1"], cwd=d, capture_output=True, text=True, timeout=120)
         out = p.stderr + p.stdout
     except subprocess.TimeoutExpired:
         return m, "red", ["(hung: timed out)"]

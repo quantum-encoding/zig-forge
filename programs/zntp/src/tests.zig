@@ -556,6 +556,134 @@ test "drift files" {
     try testing.expectEqualStrings("12.345\n", try zntp.discipline.formatDrift(&buf, 12_345));
 }
 
+// ---- the privileged process ----
+
+const FakeClock = struct {
+    wall_ns: i64 = 0,
+    raw_ns: i64 = 5 * s_ns,
+    slewed: i64 = 0,
+    ppb: i64 = 0,
+    saved: ?i64 = null,
+    writes: usize = 0,
+
+    pub fn raw(c: *FakeClock) i64 {
+        return c.raw_ns;
+    }
+    pub fn wall(c: *FakeClock) i64 {
+        return c.wall_ns;
+    }
+    pub fn set(c: *FakeClock, unix_minus_raw: i64) zntp.keeper.ClockError!void {
+        c.wall_ns = unix_minus_raw + c.raw_ns;
+        c.writes += 1;
+    }
+    pub fn slew(c: *FakeClock, delta: i64) zntp.keeper.ClockError!void {
+        c.slewed = delta;
+        c.writes += 1;
+    }
+    pub fn setFrequency(c: *FakeClock, ppb: i64) zntp.keeper.ClockError!void {
+        c.ppb = ppb;
+        c.writes += 1;
+    }
+    pub fn saveDrift(c: *FakeClock, ppb: i64) zntp.keeper.ClockError!void {
+        c.saved = ppb;
+        c.writes += 1;
+    }
+};
+
+test "the clock process does what it is asked within its bounds and nothing else" {
+    var guard: zntp.Guard = .{ .floor = time.default_floor, .sanity_bound = 1000 * s_ns };
+    var clock: FakeClock = .{};
+    const ask = struct {
+        fn f(g: *zntp.Guard, c: *FakeClock, op: zntp.keeper.Op, value: i64) zntp.keeper.Status {
+            return zntp.keeper.handle(g, c, .{ .op = @intFromEnum(op), .value = value });
+        }
+    }.f;
+    try testing.expectEqual(.refused, ask(&guard, &clock, .step, 0));
+    try testing.expectEqual(.done, ask(&guard, &clock, .step, truth0));
+    try testing.expectEqual(truth0 + 5 * s_ns, clock.wall_ns);
+    try testing.expectEqual(.refused, ask(&guard, &clock, .step, truth0 + 86_400 * s_ns));
+    try testing.expectEqual(.done, ask(&guard, &clock, .slew, -3 * ms));
+    try testing.expectEqual(@as(i64, -3 * ms), clock.slewed);
+    try testing.expectEqual(.done, ask(&guard, &clock, .frequency, -12_345));
+    try testing.expectEqual(.done, ask(&guard, &clock, .save_drift, 77));
+    try testing.expectEqual(@as(?i64, 77), clock.saved);
+
+    const before = clock;
+    try testing.expectEqual(.refused, ask(&guard, &clock, .slew, std.math.minInt(i64)));
+    try testing.expectEqual(.refused, ask(&guard, &clock, .frequency, 500_001));
+    try testing.expectEqual(.refused, ask(&guard, &clock, .save_drift, std.math.minInt(i64)));
+    var prng = std.Random.DefaultPrng.init(3);
+    for (0..1000) |_| {
+        const op = prng.random().int(u64);
+        if (op >= 1 and op <= 4) continue;
+        const r: zntp.keeper.Request = .{ .op = op, .value = prng.random().int(i64) };
+        try testing.expectEqual(.refused, zntp.keeper.handle(&guard, &clock, r));
+    }
+    try testing.expectEqual(before, clock);
+}
+
+// ---- configuration ----
+
+test "configuration files" {
+    var problem: zntp.config.Problem = .{};
+    const c = try zntp.config.parse(
+        \\# comment
+        \\server time.example port 1234   # trailing comment
+        \\server 2001:db8::1 nts
+        \\minpoll 5
+        \\maxpoll 9
+        \\minsources 2
+        \\maxchange 60
+        \\driftfile none
+        \\userid 123
+        \\
+    , &problem);
+    try testing.expectEqual(@as(usize, 2), c.list().len);
+    try testing.expectEqualStrings("time.example", c.list()[0].host);
+    try testing.expectEqual(@as(u16, 1234), c.list()[0].port);
+    try testing.expect(c.list()[1].nts and !c.list()[0].nts);
+    try testing.expectEqual(@as(u5, 5), c.min_poll);
+    try testing.expectEqual(@as(?usize, 2), c.min_agree);
+    try testing.expectEqual(@as(u32, 60), c.sanity_bound);
+    try testing.expectEqual(@as(?[]const u8, null), c.drift_file);
+    try testing.expectEqual(@as(u32, 123), c.user_id);
+    try testing.expect((try zntp.config.parse("", &problem)).list().len >= 4);
+    // The example file says it holds the defaults.
+    const example = try zntp.config.parse(@embedFile("zntp.conf.example"), &problem);
+    const plain: zntp.config.Config = .{};
+    try testing.expectEqual(plain.min_poll, example.min_poll);
+    try testing.expectEqual(plain.max_poll, example.max_poll);
+    try testing.expectEqual(plain.sanity_bound, example.sanity_bound);
+    try testing.expectEqual(plain.user_id, example.user_id);
+    try testing.expectEqualStrings(plain.drift_file.?, example.drift_file.?);
+
+    for ([_][]const u8{
+        "server",                      "server a;b",               "server -x",
+        "server a port 0",             "server a port 70000",      "server a prot 1",
+        "minpoll 3",                   "maxpoll 18",               "minpoll 9\nmaxpoll 8",
+        "minsources 0",                "server a\nminsources 2",   "maxchange 0",
+        "driftfile relative",          "userid 0",                 "unknown 1",
+        "minpoll 6 7",                 "minpoll -6",               "server a\x00b",
+    }) |bad| {
+        errdefer std.debug.print("accepted: {s}\n", .{bad});
+        try testing.expectError(error.BadConfig, zntp.config.parse(bad, &problem));
+        try testing.expect(problem.text.len > 0 and problem.line > 0);
+    }
+    var many: [17 * 9]u8 = undefined;
+    for (0..17) |i| @memcpy(many[i * 9 ..][0..9], "server a\n");
+    try testing.expectError(error.BadConfig, zntp.config.parse(&many, &problem));
+}
+
+test "servers on the command line" {
+    const parse = zntp.config.parseServer;
+    try testing.expectEqual(@as(u16, 123), parse("a.example").?.port);
+    try testing.expectEqual(@as(u16, 99), parse("10.0.0.1:99").?.port);
+    try testing.expectEqualStrings("::1", parse("::1").?.host);
+    try testing.expectEqual(@as(u16, 99), parse("[::1]:99").?.port);
+    for ([_][]const u8{ "", ":1", "a:", "a:0", "a:x", "[::1", "[::1]9", "a b", "[]:1" }) |bad|
+        try testing.expect(parse(bad) == null);
+}
+
 // ---- hostile input ----
 
 fn feed(bytes: []const u8) !void {
@@ -597,6 +725,13 @@ test "fuzz: answers" {
             var buf: [256]u8 = undefined;
             const n = smith.slice(&buf);
             try feed(buf[0..n]);
+            // The same bytes as changes to a good answer, which get past the first checks.
+            const w = try Wire.init();
+            var good: [96]u8 = @splat(0);
+            w.answer().encode(good[0..48]);
+            var i: usize = 0;
+            while (i + 1 < n) : (i += 2) good[buf[i] % good.len] ^= buf[i + 1];
+            try feed(&good);
         }
     }.one, .{});
 }
