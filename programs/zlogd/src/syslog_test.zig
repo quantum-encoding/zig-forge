@@ -188,6 +188,13 @@ test "RFC 3164 §5.4 examples" {
     try expectField("Oct 22 10:52:12", relayed4.timestamp);
 }
 
+test "a tag of 64 bytes and a pid of 32 are the longest" {
+    const pid = repeat("p", 32);
+    try expectField(pid, syslog.parse("<13>" ++ repeat("t", 64) ++ "[" ++ pid ++ "]: x").procid);
+    try expectField(null, syslog.parse("<13>t[" ++ pid ++ "p]: x").tag);
+    try expectField(null, syslog.parse("<13>" ++ repeat("t", 65) ++ ": x").tag);
+}
+
 test "priorities: RFC 5424 §6.2.1" {
     try testing.expectEqual(syslog.Priority{ .facility = .kern, .severity = .emerg }, syslog.parsePriority("<0>").?.priority);
     try testing.expectEqual(syslog.Priority{ .facility = .local4, .severity = .notice }, syslog.parsePriority("<165>").?.priority);
@@ -232,6 +239,21 @@ test "datagrams captured from util-linux logger" {
     const sd = syslog.parse(@embedFile("logger-5424-sd.bin"));
     try testing.expect(std.mem.endsWith(u8, try flatten(&buf, sd.structured), "zoo@32473\nzoo@32473 tiger=hungry\nzoo@32473 say=a \"b\" \\ ]\nmanager@32473\nmanager@32473 onMeeting=yes\n"));
     try eqs("structured", sd.text);
+}
+
+test "an address after the timestamp is the sender's host" {
+    const lead = "<13>Oct 11 22:14:15 ";
+    inline for (.{ "10.0.0.99", "fe80::1", "::", "1:2:3:4:5:6:7:8", "::2:3:4:5:6:7:8", "::ffff:1.2.3.4", "::ffff:1", "64:ff9b::1.2.3.4", "1:2:3:4:5:6:1.2.3.4", "1::" }) |good|
+        try expectField(good, syslog.parse(lead ++ good ++ " text").hostname);
+    inline for (.{ "10.0.0.999", "1:2:3:4:5:6:7:8:9", "::1:2:3:4:5:6:7:8", "1::2::3", "host", ":", "1:", "1.2.3", "1.2.3.04", "1.2.3.4::", "1:2:3:4:5:6:7:1.2.3.4", "fe80::1%lo", "12345::" }) |bad|
+        try expectField(null, syslog.parse(lead ++ bad ++ " text").hostname);
+}
+
+test "the NUL and newlines a message ends with are not part of it" {
+    // glibc sends the NUL when its socket is a stream (misc/syslog.c).
+    const m = syslog.parse("<13>Oct 11 22:14:15 su: one\ntwo\n\x00");
+    try eqs("one\ntwo", m.text);
+    try eqs("\x00x", syslog.parse("\x00x\n\n").text);
 }
 
 test "datagrams captured from glibc syslog(3)" {

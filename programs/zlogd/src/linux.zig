@@ -78,12 +78,13 @@ pub fn bind(path: []const u8, kind: enum { datagram, stream }, mode: linux.mode_
         const on: u32 = 1;
         _ = try check(linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.PASSCRED, std.mem.asBytes(&on), @sizeOf(u32)));
     }
-    // Nobody can open it between bind and chmod.
-    _ = umask(0o777);
-    defer _ = umask(0o027);
+    // Linux gives the file the descriptor's mode less the umask, so it has the right one from the
+    // start and nothing is done to the path a second time.
+    _ = try check(linux.fchmod(fd, mode));
+    const old = umask(0);
+    defer _ = umask(old);
     _ = try check(linux.bind(fd, @ptrCast(&a), @sizeOf(linux.sockaddr.un)));
     if (kind == .stream) _ = try check(linux.listen(fd, 16));
-    _ = try check(linux.fchmodat(linux.AT.FDCWD, pathOf(&a), mode));
     return fd;
 }
 
@@ -99,8 +100,8 @@ const cmsg_space = std.mem.alignForward(usize, @sizeOf(linux.cmsghdr) + @sizeOf(
 /// Receive one datagram without waiting.
 pub fn receive(fd: fd_t, buf: []u8) SysError!Received {
     var iov = [1]std.posix.iovec{.{ .base = buf.ptr, .len = buf.len }};
-    // Room for the credentials and nothing else: descriptors a sender attaches do not fit, and
-    // the kernel then closes them instead of handing them to us.
+    // Room for the credentials and nothing else. `bind` asks for them and the kernel puts them
+    // first, so descriptors a sender attaches do not fit, and it closes them itself.
     var control: [cmsg_space]u8 align(@alignOf(linux.cmsghdr)) = undefined;
     var msg: linux.msghdr = .{
         .name = null,
@@ -120,9 +121,6 @@ pub fn receive(fd: fd_t, buf: []u8) SysError!Received {
     if (head.type == linux.SCM.CREDENTIALS and data.len >= @sizeOf(ucred)) {
         const c = std.mem.bytesToValue(ucred, data[0..@sizeOf(ucred)]);
         r.from = .{ .pid = @intCast(@max(0, c.pid)), .uid = c.uid, .gid = c.gid };
-    } else if (head.type == linux.SCM.RIGHTS) {
-        var i: usize = 0;
-        while (i + 4 <= data.len) : (i += 4) close(std.mem.readInt(i32, data[i..][0..4], .native));
     }
     return r;
 }
@@ -136,6 +134,16 @@ pub fn accept(fd: fd_t) SysError!struct { fd: fd_t, from: Credentials } {
     _ = try check(linux.getsockopt(c, linux.SOL.SOCKET, linux.SO.PEERCRED, @ptrCast(&cred), &len));
     if (len != @sizeOf(ucred)) return error.Failed;
     return .{ .fd = c, .from = .{ .pid = @intCast(@max(0, cred.pid)), .uid = cred.uid, .gid = cred.gid } };
+}
+
+/// A descriptor that becomes readable when the process ends.
+pub fn openProcess(pid: u32) error{ Gone, NotSupported }!fd_t {
+    const rc = linux.pidfd_open(std.math.cast(linux.pid_t, pid) orelse return error.Gone, 0);
+    return switch (linux.errno(rc)) {
+        .SUCCESS => @intCast(rc),
+        .SRCH, .INVAL => error.Gone,
+        else => error.NotSupported,
+    };
 }
 
 pub fn read(fd: fd_t, buf: []u8) SysError!usize {

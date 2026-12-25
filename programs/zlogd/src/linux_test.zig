@@ -104,6 +104,45 @@ test "bind: replaces a dead socket, not a live one, not a file, and sets the mod
     try testing.expectError(error.NameTooLong, sys.bind(&long, .stream, 0o600));
 }
 
+/// Puts a link to `victim` in the place of whatever appears at `path`, again and again.
+const Swapper = struct {
+    path: [:0]const u8,
+    aside: [:0]const u8,
+    victim: [:0]const u8,
+    stop: std.atomic.Value(bool) = .init(false),
+    fn run(s: *Swapper) void {
+        while (!s.stop.load(.monotonic)) {
+            if (linux.errno(linux.rename(s.path, s.aside)) == .SUCCESS) _ = linux.symlink(s.victim, s.path);
+        }
+    }
+};
+
+test "bind: the mode goes to the socket, never to a file someone puts in its place" {
+    var r: [8]u8 = undefined;
+    testing.io.random(&r);
+    const tmp = testing.environ.getPosix("TMPDIR") orelse "/tmp";
+    var b: [3][120]u8 = undefined;
+    var names: [3][:0]const u8 = undefined;
+    for (&names, &b, [_][]const u8{ "path", "aside", "victim" }) |*n, *buf, what| n.* = try std.fmt.bufPrintSentinel(buf, "{s}/zlogd-{s}-{x}", .{ tmp, what, r }, 0);
+    defer for (names) |n| {
+        _ = linux.unlinkat(linux.AT.FDCWD, n, 0);
+    };
+    const cwd = std.Io.Dir.cwd();
+    try cwd.writeFile(testing.io, .{ .sub_path = names[2], .data = "private", .flags = .{ .permissions = .fromMode(0o600) } });
+    var s: Swapper = .{ .path = names[0], .aside = names[1], .victim = names[2] };
+    const t = try std.Thread.spawn(.{}, Swapper.run, .{&s});
+    defer {
+        s.stop.store(true, .monotonic);
+        t.join();
+    }
+    for (0..20_000) |_| {
+        _ = linux.unlinkat(linux.AT.FDCWD, names[0], 0);
+        if (sys.bind(names[0], .datagram, 0o666)) |fd| sys.close(fd) else |_| {}
+        const st = try cwd.statFile(testing.io, names[2], .{});
+        try testing.expectEqual(0o600, st.permissions.toMode() & 0o777);
+    }
+}
+
 test "boot ids" {
     try testing.expect(sys.bootId() != null);
     try testing.expectEqual([_]u8{ 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef }, sys.parseBootId("01234567-89ab-cdef-0123-456789abcdef").?);

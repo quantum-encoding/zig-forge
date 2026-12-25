@@ -1,6 +1,5 @@
 //! A token bucket per sender, in a table of fixed size. An entry costs one unit plus one per
-//! KiB, so neither many small messages nor a few large ones let one sender push everybody else's
-//! entries out of the size limit.
+//! KiB, so the space a sender can fill per second is bounded for small messages and large ones.
 const std = @import("std");
 
 pub const Options = struct {

@@ -242,7 +242,7 @@ fn bsdTag(s: []const u8) ?Tag {
     if (s[i] == '[') {
         const start = i + 1;
         i = start;
-        while (i < s.len and i - start <= 32 and s[i] > 32 and s[i] < 127 and s[i] != ']') i += 1;
+        while (i < s.len and i - start < 32 and s[i] > 32 and s[i] < 127 and s[i] != ']') i += 1;
         if (i == s.len or s[i] != ']' or i == start) return null;
         pid = s[start..i];
         i += 1;
@@ -289,6 +289,37 @@ fn parseBsd(s: []const u8) Message {
     return m;
 }
 
+/// The text forms of RFC 1123 §2.1 and RFC 4291 §2.2, without a zone.
 fn isAddress(word: []const u8) bool {
-    if (std.Io.net.IpAddress.parse(word, 0)) |_| return true else |_| return false;
+    if (isIp4(word)) return true;
+    if (std.mem.findScalar(u8, word, ':') == null) return false;
+    const gap = std.mem.find(u8, word, "::") orelse return groups(word, true) == 8;
+    const before = groups(word[0..gap], false) orelse return false;
+    const after = groups(word[gap + 2 ..], true) orelse return false;
+    return before + after < 8;
+}
+
+/// How many groups of 16 bits; an IPv4 address at the end (if it may be there) is two.
+fn groups(s: []const u8, ip4: bool) ?usize {
+    if (s.len == 0) return 0;
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, s, ':');
+    while (it.next()) |g| {
+        if (ip4 and it.peek() == null and isIp4(g)) return n + 2;
+        if (g.len == 0 or g.len > 4) return null;
+        for (g) |c| if (!std.ascii.isHex(c)) return null;
+        n += 1;
+    }
+    return n;
+}
+
+fn isIp4(s: []const u8) bool {
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, s, '.');
+    while (it.next()) |part| : (n += 1) {
+        if (part.len == 0 or part.len > 3 or (part.len > 1 and part[0] == '0')) return false;
+        for (part) |c| if (!std.ascii.isDigit(c)) return false;
+        if ((std.fmt.parseInt(u16, part, 10) catch return false) > 255) return false;
+    }
+    return n == 4;
 }

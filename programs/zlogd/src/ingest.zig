@@ -235,15 +235,18 @@ pub const Ingest = struct {
         in.store(&b, now, r.priority.severity);
     }
 
-    /// One line a service wrote. A leading `<0>` to `<7>` sets the severity (sd-daemon(3)).
-    pub fn output(in: *Ingest, now: Now, unit: *const Unit, pid: u32, line: []const u8, partial: bool) void {
-        if (!in.limiter.allow(unitKey(unit), ratelimit.cost(line.len), now.monotonic)) return;
-        var severity: entry.Severity = .info;
+    /// One line a service wrote, or a piece of one. A leading `<0>` to `<7>` sets the severity of
+    /// the line (sd-daemon(3)). `rest` belongs to the stream and starts as null: the severity of
+    /// the line that the next piece continues.
+    pub fn output(in: *Ingest, now: Now, unit: *const Unit, pid: u32, line: []const u8, partial: bool, rest: *?entry.Severity) void {
+        var severity: entry.Severity = rest.* orelse .info;
         var text = line;
-        if (line.len >= 3 and line[0] == '<' and line[2] == '>' and line[1] >= '0' and line[1] <= '7') {
+        if (rest.* == null and line.len >= 3 and line[0] == '<' and line[2] == '>' and line[1] >= '0' and line[1] <= '7') {
             severity = @fromBackingInt(@intCast(line[1] - '0'));
             text = line[3..];
         }
+        rest.* = if (partial) severity else null;
+        if (!in.limiter.allow(unitKey(unit), ratelimit.cost(line.len), now.monotonic)) return;
         var b = entry.Builder.init(&in.buf, .{
             .realtime = now.realtime,
             .monotonic = now.monotonic,

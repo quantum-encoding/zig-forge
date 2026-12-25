@@ -21,7 +21,7 @@ import tempfile
 import threading
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WORKERS = 3  # one tree for the first run, two at work
+WORKERS = 1 + int(os.environ.get("MUTATE_JOBS", "2"))  # one tree for the first run, the rest at work
 MUTATIONS = json.load(open(os.path.join(HERE, "tools", "mutations.json"), encoding="utf-8"))
 
 

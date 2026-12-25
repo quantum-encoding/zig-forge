@@ -518,5 +518,365 @@
   "find": ".cut = msg.flags & linux.MSG.TRUNC != 0",
   "replace": ".cut = false",
   "suite": "linux_test"
+ },
+ {
+  "id": "json-c1",
+  "what": "JSON output carries C1 controls and reordering marks raw",
+  "file": "src/render.zig",
+  "find": "if (c == '\"' or mustEscape(c)) {",
+  "replace": "if (c == '\"' or c == '\\\\' or c < 0x20) {",
+  "suite": "render_test"
+ },
+ {
+  "id": "json-pair",
+  "what": "a surrogate pair is computed wrongly",
+  "file": "src/render.zig",
+  "find": "0xd800 + (v >> 10)",
+  "replace": "0xd800 + (v >> 11)",
+  "suite": "render_test"
+ },
+ {
+  "id": "json-quote",
+  "what": "a quote ends the JSON string",
+  "file": "src/render.zig",
+  "find": "if (c == '\"' or mustEscape(c)) {",
+  "replace": "if (mustEscape(c)) {",
+  "suite": "render_test"
+ },
+ {
+  "id": "piece-severity",
+  "what": "a severity is read from the middle of a long line",
+  "file": "src/ingest.zig",
+  "find": "if (rest.* == null and line.len >= 3",
+  "replace": "if (line.len >= 3",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "piece-forgets",
+  "what": "the rest of a long line gets the default severity",
+  "file": "src/ingest.zig",
+  "find": "rest.* orelse .info",
+  "replace": "if (rest.* == null) .info else .info",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "piece-limited",
+  "what": "a dropped piece leaves the severity of the line behind",
+  "file": "src/ingest.zig",
+  "find": "        rest.* = if (partial) severity else null;\n        if (!in.limiter.allow(unitKey(unit), ratelimit.cost(line.len), now.monotonic)) return;",
+  "replace": "        if (!in.limiter.allow(unitKey(unit), ratelimit.cost(line.len), now.monotonic)) return;\n        rest.* = if (partial) severity else null;",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "kernel-length",
+  "what": "a kernel record of any length is unescaped into the buffer",
+  "file": "src/ingest.zig",
+  "find": "if (bytes.len > kmsg_max) return;",
+  "replace": "",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "kernel-limit",
+  "what": "kernel messages are not rate limited",
+  "file": "src/ingest.zig",
+  "find": "if (!in.limiter.allow(.{ .kind = .kernel, .id = 0 }, ratelimit.cost(bytes.len), now.monotonic)) return;",
+  "replace": "",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "urgent",
+  "what": "critical messages do not hurry the sync",
+  "file": "src/ingest.zig",
+  "find": "<= @backingInt(entry.Severity.crit)",
+  "replace": "< @backingInt(entry.Severity.crit)",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "limit-by-pid",
+  "what": "each process has a rate limit of its own",
+  "file": "src/ingest.zig",
+  "find": ".id = c.uid }",
+  "replace": ".id = c.pid }",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "register-extra",
+  "what": "words after a registration are ignored",
+  "file": "src/ingest.zig",
+  "find": "it.next() != null or ",
+  "replace": "",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "report-early",
+  "what": "dropped messages are reported one by one",
+  "file": "src/ratelimit.zig",
+  "find": "(!all and now -| s.since < report_ns)",
+  "replace": "(!all and now < s.since)",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "report-overflow",
+  "what": "what the shared bucket drops is not reported",
+  "file": "src/ratelimit.zig",
+  "find": "return due(&l.overflow, now, all);",
+  "replace": "return null;",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "pid-length",
+  "what": "a claimed pid may be longer than 32 bytes",
+  "file": "src/syslog.zig",
+  "find": "i - start < 32",
+  "replace": "i - start <= 32",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "sd-space",
+  "what": "text may follow structured data without a space",
+  "file": "src/syslog.zig",
+  "find": "if (rest[0] != ' ') return null;",
+  "replace": "",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "header-length",
+  "what": "a header field may have any length",
+  "file": "src/syslog.zig",
+  "find": "rest.*[0..@min(rest.len, max + 1)]",
+  "replace": "rest.*[0..rest.len + 0 * max]",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "trim-nul",
+  "what": "the NUL glibc ends a message with is kept",
+  "file": "src/syslog.zig",
+  "find": "\"\\x00\\n\")",
+  "replace": "\"\\n\")",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "time-range",
+  "what": "a month may have a day too many",
+  "file": "src/time.zig",
+  "find": "if (d > lengths[m - 1]) return error.InvalidTime;",
+  "replace": "if (d > lengths[m - 1] + 1) return error.InvalidTime;",
+  "suite": "syslog_test"
+ },
+ {
+  "id": "kmsg-facility",
+  "what": "an injected facility wraps round to the kernel",
+  "file": "src/kmsg.zig",
+  "find": "@min(pri >> 3, 23)",
+  "replace": "(pri >> 3) % 16",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "message-cut-silent",
+  "what": "a cut message is not flagged",
+  "file": "src/entry.zig",
+  "find": "if (text.len > max_message) b.flags.truncated = true;",
+  "replace": "",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "fields-unlimited",
+  "what": "an entry may have any number of fields",
+  "file": "src/entry.zig",
+  "find": "if (b.fields == max_fields or (id",
+  "replace": "if ((id",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "unit-dot",
+  "what": "a unit name may begin with a dot",
+  "file": "src/entry.zig",
+  "find": "if (name[0] == '-' or name[0] == '.') return false;",
+  "replace": "",
+  "suite": "ingest_test"
+ },
+ {
+  "id": "decode-source",
+  "what": "an entry may name any source",
+  "file": "src/entry.zig",
+  "find": "            else => return error.InvalidEntry,\n        };\n        const flags",
+  "replace": "            else => .kernel,\n        };\n        const flags",
+  "suite": "log_test"
+ },
+ {
+  "id": "decode-flags",
+  "what": "reserved flags are ignored",
+  "file": "src/entry.zig",
+  "find": "if (flags._reserved != 0) return error.InvalidEntry;",
+  "replace": "",
+  "suite": "log_test"
+ },
+ {
+  "id": "decode-twice",
+  "what": "a field may be given twice",
+  "file": "src/entry.zig",
+  "find": "if (seen & bit != 0) return error.InvalidEntry;",
+  "replace": "",
+  "suite": "log_test"
+ },
+ {
+  "id": "decode-int",
+  "what": "an integer may have any size",
+  "file": "src/entry.zig",
+  "find": "if (id.isInt() and value_len != 8) return error.InvalidEntry;",
+  "replace": "",
+  "suite": "log_test"
+ },
+ {
+  "id": "decode-rest",
+  "what": "bytes after the last field are ignored",
+  "file": "src/entry.zig",
+  "find": "if (pos != payload.len) return error.InvalidEntry;",
+  "replace": "",
+  "suite": "log_test"
+ },
+ {
+  "id": "header-crc",
+  "what": "a segment header is not checked",
+  "file": "src/format.zig",
+  "find": "if (std.mem.readInt(u32, b[124..128], .little) != Crc32c.hash(b[0..124])) return error.BadHeader;",
+  "replace": "",
+  "suite": "log_test"
+ },
+ {
+  "id": "header-version",
+  "what": "a later format is read as this one",
+  "file": "src/format.zig",
+  "find": "if (std.mem.readInt(u32, b[8..12], .little) != version) return error.UnsupportedVersion;",
+  "replace": "",
+  "suite": "log_test"
+ },
+ {
+  "id": "header-reserved",
+  "what": "reserved header bytes are ignored",
+  "file": "src/format.zig",
+  "find": "if (!allZero(b[88..124])) return error.BadHeader;",
+  "replace": "",
+  "suite": "log_test"
+ },
+ {
+  "id": "frame-padding",
+  "what": "the bytes after a frame are not checked",
+  "file": "src/format.zig",
+  "find": "if (!allZero(b[frame_head_len + payload_len .. len])) return .invalid;",
+  "replace": "",
+  "suite": "log_test"
+ },
+ {
+  "id": "options-total",
+  "what": "one segment may be larger than the whole",
+  "file": "src/log.zig",
+  "find": "o.total_max >= 2 * o.segment_max and ",
+  "replace": "",
+  "suite": "log_test"
+ },
+ {
+  "id": "recover-dirty",
+  "what": "entries found after a crash are not synced again",
+  "file": "src/log.zig",
+  "find": "        // The entries read back may never have been synced before the crash.\n        l.dirty = true;",
+  "replace": "        l.dirty = false;",
+  "suite": "log_test"
+ },
+ {
+  "id": "rotate-remains",
+  "what": "a segment that could not be finished stays",
+  "file": "src/log.zig",
+  "find": "errdefer l.storage.remove(id) catch {};",
+  "replace": "",
+  "suite": "log_test"
+ },
+ {
+  "id": "verify-link",
+  "what": "a segment need not continue the one before",
+  "file": "src/verify.zig",
+  "find": "if (chain) |c| if (!std.mem.eql(u8, &c, &h.prev_chain)) {",
+  "replace": "if (chain) |c| if (c.len == 0) {",
+  "suite": "log_test"
+ },
+ {
+  "id": "verify-number",
+  "what": "a segment may lie under another number",
+  "file": "src/verify.zig",
+  "find": "if (h.segment != id) v",
+  "replace": "if (h.segment > id +| 1000) v",
+  "suite": "log_test"
+ },
+ {
+  "id": "verify-entry",
+  "what": "contents that are not an entry are not reported",
+  "file": "src/verify.zig",
+  "find": "                if (@import(\"entry.zig\").View.decode(e.payload)) |_| {} else |_| {",
+  "replace": "                if (e.payload.len == 0) {",
+  "suite": "log_test"
+ },
+ {
+  "id": "storage-replace",
+  "what": "a new segment replaces a file",
+  "file": "src/std_storage.zig",
+  "find": ".exclusive = true,",
+  "replace": ".exclusive = false,",
+  "suite": "std_storage_test"
+ },
+ {
+  "id": "storage-kind",
+  "what": "a directory passes as a segment",
+  "file": "src/std_storage.zig",
+  "find": "if (st.kind != .file) {",
+  "replace": "if (st.kind == .unknown) {",
+  "suite": "std_storage_test"
+ },
+ {
+  "id": "storage-mode",
+  "what": "everybody can read the log",
+  "file": "src/std_storage.zig",
+  "find": "= 0o640,",
+  "replace": "= 0o644,",
+  "suite": "std_storage_test"
+ },
+ {
+  "id": "bind-path-mode",
+  "what": "the socket gets a mode of its own instead of the one asked for",
+  "file": "src/linux.zig",
+  "find": "    _ = try check(linux.fchmod(fd, mode));\n",
+  "replace": "    _ = try check(linux.fchmod(fd, mode | 0o111));\n",
+  "suite": "linux_test"
+ },
+ {
+  "id": "bind-umask",
+  "what": "the umask takes away the right to send",
+  "file": "src/linux.zig",
+  "find": "const old = umask(0);",
+  "replace": "const old = umask(0o027);",
+  "suite": "linux_test"
+ },
+ {
+  "id": "receive-roomy",
+  "what": "there is room for descriptors a sender attaches",
+  "file": "src/linux.zig",
+  "find": "    var control: [cmsg_space]u8",
+  "replace": "    var control: [cmsg_space * 4]u8",
+  "suite": "linux_test"
+ },
+ {
+  "id": "seq-end",
+  "what": "numbering goes past the largest number",
+  "file": "src/log.zig",
+  "find": "const seq = std.math.add(u64, l.seq, 1) catch return error.Failed;",
+  "replace": "const seq = l.seq +% 1;",
+  "suite": "log_test"
+ },
+ {
+  "id": "address-groups",
+  "what": "an address may have more than eight groups",
+  "file": "src/syslog.zig",
+  "find": "return before + after < 8;",
+  "replace": "return before + after < 100;",
+  "suite": "syslog_test"
  }
 ]

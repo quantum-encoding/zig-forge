@@ -165,6 +165,33 @@ test "kernel records: source, time of the event, dictionary, gaps, no repeats" {
     try testing.expectEqual(null, try ingest.lastKernelSeq(st, try st.list(&ids), @splat(1), &buf));
 }
 
+test "kernel records: injected priorities, records that are too long, and a flood" {
+    var r: Rig = undefined;
+    try r.init(.{ .burst = 20, .per_second = 1 });
+    defer r.deinit();
+    // The kernel masks the priority a process writes to 8 bits plus facility; anything may be there.
+    r.in.kernel(r.now, "4294967295,1,5,-;x\n");
+    try testing.expectEqual(entry.Facility.local7, (try r.last()).head.facility);
+    try testing.expectEqual(entry.Source.kmsg, (try r.last()).head.source);
+    const long = "6,2,5,-;" ++ @as([8192]u8, @splat('y'));
+    r.in.kernel(r.now, long);
+    r.in.kernel(r.now, long[0..8192]);
+    try testing.expectEqual(8192 - 8, (try r.last()).get(.message).?.len);
+    try testing.expectEqual(2, (try r.entries()).len);
+    var b: [40]u8 = undefined;
+    for (3..100) |i| r.in.kernel(r.now, try std.fmt.bufPrint(&b, "6,{d},5,-;x\n", .{i}));
+    // 1 and 9 units of 20 were used.
+    try testing.expectEqual(2 + 10, (try r.entries()).len);
+    r.in.tick(r.now, true);
+    try eqs("87 kernel messages were dropped by the rate limit", (try r.last()).get(.message).?);
+}
+
+test "unit names" {
+    const longest: [64]u8 = @splat('u');
+    for ([_][]const u8{ "web", "getty@tty1.service", "a:b-c_d.e", &longest }) |good| try testing.expect(entry.validUnit(good));
+    for ([_][]const u8{ "", ".web", "-web", "a b", "a/b", "a\n", "\xc3\xa4", &(longest ++ "u".*) }) |bad| try testing.expect(!entry.validUnit(bad));
+}
+
 const Lines = struct {
     out: std.ArrayList(u8) = .empty,
     fn emit(l: *Lines, line: []const u8, partial: bool) void {
@@ -209,18 +236,59 @@ test "service output: unit, severity prefix" {
     try r.init(.{});
     defer r.deinit();
     const web = ingest.Unit.init("web").?;
-    r.in.output(r.now, &web, 9, "<2>disk on fire", false);
+    var line: ?entry.Severity = null;
+    r.in.output(r.now, &web, 9, "<2>disk on fire", false, &line);
     var e = try r.last();
     try eqs("web", e.get(.unit).?);
     try testing.expectEqual(9, e.getInt(.pid));
     try testing.expectEqual(entry.Severity.crit, e.head.severity);
     try testing.expect(r.in.urgent);
     try eqs("disk on fire", e.get(.message).?);
-    r.in.output(r.now, &web, 9, "<8>not a prefix", true);
+    r.in.output(r.now, &web, 9, "<8>not a prefix", true, &line);
     e = try r.last();
     try eqs("<8>not a prefix", e.get(.message).?);
     try testing.expectEqual(entry.Severity.info, e.head.severity);
     try testing.expect(e.head.flags.partial);
+}
+
+test "service output: the rest of a long line keeps its severity and is not searched for another" {
+    var r: Rig = undefined;
+    try r.init(.{});
+    defer r.deinit();
+    const web = ingest.Unit.init("web").?;
+    const Emit = struct {
+        r: *Rig,
+        unit: *const ingest.Unit,
+        line: *?entry.Severity,
+        fn emit(e: @This(), text: []const u8, partial: bool) void {
+            e.r.in.output(e.r.now, e.unit, 9, text, partial, e.line);
+        }
+    };
+    const max = ingest.LineSplitter.max_line;
+    var text: [max + 40]u8 = @splat('x');
+    text[0..3].* = "<4>".*;
+    text[max..][0..9].* = "<0>forged".*;
+    var s: ingest.LineSplitter = .{};
+    var line: ?entry.Severity = null;
+    s.feed(text ++ "\n<3>next\nplain\n", Emit{ .r = &r, .unit = &web, .line = &line }, Emit.emit);
+    const all = try r.entries();
+    try testing.expectEqual(4, all.len);
+    try testing.expectEqual(entry.Severity.warning, all[0].head.severity);
+    try testing.expect(all[0].head.flags.partial);
+    try testing.expectEqual(entry.Severity.warning, all[1].head.severity);
+    try testing.expect(std.mem.startsWith(u8, all[1].get(.message).?, "<0>forged"));
+    try testing.expectEqual(entry.Severity.err, all[2].head.severity);
+    try testing.expectEqual(entry.Severity.info, all[3].head.severity);
+    try testing.expect(!r.in.urgent);
+
+    // The same when the first piece is dropped by the rate limit.
+    r.in.limiter = .init(.{ .burst = 0, .per_second = 0 });
+    r.in.output(r.now, &web, 9, "<4>first", true, &line);
+    r.in.limiter = .init(.{});
+    r.in.output(r.now, &web, 9, "<0>rest", false, &line);
+    const e = try r.last();
+    try testing.expectEqual(entry.Severity.warning, e.head.severity);
+    try eqs("<0>rest", e.get(.message).?);
 }
 
 test "rate limit: one sender's flood is cut and reported, others are not touched" {
@@ -333,6 +401,7 @@ test "fuzz: anything received leaves a log that verifies" {
     const rng = prng.random();
     var b: [2000]u8 = undefined;
     const web = ingest.Unit.init("web").?;
+    var line: ?entry.Severity = null;
     var seq: u64 = 0;
     for (0..20_000) |_| {
         const n = rng.uintLessThan(usize, if (rng.uintLessThan(u8, 20) == 0) b.len else 60);
@@ -344,7 +413,7 @@ test "fuzz: anything received leaves a log that verifies" {
                 var k: [2100]u8 = undefined;
                 r.in.kernel(r.now, try std.fmt.bufPrint(&k, "{d},{d},5,-;{s}", .{ rng.int(u8), seq, b[0..n] }));
             },
-            else => r.in.output(r.now, &web, 1, b[0..n], false),
+            else => r.in.output(r.now, &web, 1, b[0..n], false, &line),
         }
     }
     try testing.expectEqual(0, r.in.lost);

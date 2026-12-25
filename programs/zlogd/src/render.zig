@@ -40,6 +40,20 @@ fn mustEscape(c: u21) bool {
     };
 }
 
+fn jsonEscape(w: *Writer, c: u21) Writer.Error!void {
+    switch (c) {
+        '"', '\\' => try w.print("\\{c}", .{@as(u8, @intCast(c))}),
+        '\n' => try w.writeAll("\\n"),
+        '\r' => try w.writeAll("\\r"),
+        '\t' => try w.writeAll("\\t"),
+        // Past the first 65536 a character is a surrogate pair (RFC 8259 §7).
+        else => if (c < 0x10000) try w.print("\\u{x:0>4}", .{c}) else {
+            const v = c - 0x10000;
+            try w.print("\\u{x:0>4}\\u{x:0>4}", .{ 0xd800 + (v >> 10), 0xdc00 + (v & 0x3ff) });
+        },
+    }
+}
+
 /// One line. A name the sender chose for itself is marked with `~`; an unmarked one is a unit
 /// init vouched for, or `kernel`.
 pub fn short(w: *Writer, v: *const entry.View) Writer.Error!void {
@@ -166,9 +180,28 @@ fn pairs(js: *std.json.Stringify, v: *const entry.View, id: entry.FieldId, name:
     try js.endArray();
 }
 
-/// A string, or for bytes that are not UTF-8 an array of numbers (as journalctl does).
+/// A string, or for bytes that are not UTF-8 an array of numbers (as journalctl does). What
+/// `writeSafe` escapes is written as `\uXXXX`: the same string to a parser, harmless on a terminal.
 fn bytes(js: *std.json.Stringify, s: []const u8) Writer.Error!void {
-    if (std.unicode.utf8ValidateSlice(s)) return js.write(s);
+    if (std.unicode.utf8ValidateSlice(s)) {
+        try js.beginWriteRaw();
+        try js.writer.writeByte('"');
+        var plain: usize = 0;
+        var i: usize = 0;
+        while (i < s.len) {
+            const len = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+            const c = std.unicode.utf8Decode(s[i..][0..len]) catch s[i];
+            if (c == '"' or mustEscape(c)) {
+                try js.writer.writeAll(s[plain..i]);
+                try jsonEscape(js.writer, c);
+                plain = i + len;
+            }
+            i += len;
+        }
+        try js.writer.writeAll(s[plain..]);
+        try js.writer.writeByte('"');
+        return js.endWriteRaw();
+    }
     try js.beginArray();
     for (s) |c| try js.write(c);
     try js.endArray();

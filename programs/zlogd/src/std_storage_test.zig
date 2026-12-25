@@ -67,6 +67,22 @@ test "a log in a real directory: append, reopen, rotate, verify, mode 0640" {
     _ = try s.dir.statFile(testing.io, "lock", .{});
 }
 
+test "a new segment never replaces a file, and only a regular file is one" {
+    var s: Scratch = .{};
+    try s.init();
+    defer s.deinit();
+    try s.dir.writeFile(testing.io, .{ .sub_path = &std_storage.segmentName(1), .data = "precious" });
+    try s.dir.createDir(testing.io, &std_storage.segmentName(2), .fromMode(0o700));
+    var d: std_storage.DirStorage = .{ .io = testing.io, .dir = s.dir, .writable = false };
+    defer d.close();
+    try testing.expectError(error.Failed, d.storage().create(1));
+    var b: [16]u8 = undefined;
+    try testing.expectEqualStrings("precious", b[0..try d.storage().read(1, 0, &b)]);
+    // Opened for reading only.
+    try testing.expectError(error.Failed, d.storage().write(1, 0, "x"));
+    try testing.expectError(error.Failed, d.storage().size(2));
+}
+
 test "a symbolic link in a segment's place is not followed" {
     var s: Scratch = .{};
     try s.init();

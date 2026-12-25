@@ -109,7 +109,13 @@ const Client = struct {
     /// Null until the registration line has arrived.
     unit: ?ingest.Unit,
     pid: u32,
+    /// Readable once `pid` has ended; -1 when there is nothing to wait for.
+    process: sys.fd_t,
+    /// Datagrams from `pid` carry the unit because of this connection.
+    named: bool,
     lines: ingest.LineSplitter,
+    /// See `Ingest.output`.
+    rest: ?zlog.entry.Severity,
     head_len: usize,
     head: [ingest.Registration.max_len]u8,
 
@@ -117,6 +123,9 @@ const Client = struct {
         c.fd = fd;
         c.unit = unit;
         c.pid = 0;
+        c.process = -1;
+        c.named = false;
+        c.rest = null;
         c.lines.len = 0;
         c.head_len = 0;
     }
@@ -167,7 +176,7 @@ const Daemon = struct {
         d: *Daemon,
         c: *Client,
         fn line(e: Emit, text: []const u8, partial: bool) void {
-            e.d.in.output(sys.now(), &e.c.unit.?, e.c.pid, text, partial);
+            e.d.in.output(sys.now(), &e.c.unit.?, e.c.pid, text, partial, &e.c.rest);
         }
     };
 
@@ -198,7 +207,15 @@ const Daemon = struct {
             const r = ingest.Registration.parse(c.head[0..c.head_len]) orelse return d.refuse();
             c.unit = r.unit;
             c.pid = r.pid;
-            d.in.addUnit(r.pid, r.unit);
+            if (sys.openProcess(r.pid)) |fd| {
+                c.process = fd;
+                c.named = true;
+            } else |err| switch (err) {
+                error.Gone => {},
+                // Before Linux 5.3 the name goes when the connection does.
+                error.NotSupported => c.named = true,
+            }
+            if (c.named) d.in.addUnit(r.pid, r.unit);
             got = got[part.len + 1 ..];
         }
         const emit: Emit = .{ .d = d, .c = c };
@@ -217,10 +234,26 @@ const Daemon = struct {
 
     fn dropClient(d: *Daemon, i: usize) void {
         const c = &d.clients[i];
-        if (c.pid != 0) d.in.removeUnit(c.pid);
+        const shared = for (d.clients[0..d.client_count], 0..) |*other, j| {
+            if (j != i and other.named and other.pid == c.pid) break true;
+        } else false;
+        if (c.named and !shared) d.in.removeUnit(c.pid);
+        if (c.process >= 0) sys.close(c.process);
         sys.close(c.fd);
         d.client_count -= 1;
         if (i != d.client_count) c.* = d.clients[d.client_count];
+    }
+
+    /// The process of client `i` has ended. Its number may soon be another's, so datagrams from it
+    /// no longer carry the unit, once those it sent itself have been read.
+    fn processEnded(d: *Daemon, i: usize) void {
+        const c = &d.clients[i];
+        // More than net.unix.max_dgram_qlen lets wait on any usual system.
+        if (d.syslog_fd >= 0) for (0..8192) |_| if (!d.readSyslog()) break;
+        d.in.removeUnit(c.pid);
+        sys.close(c.process);
+        c.process = -1;
+        c.named = false;
     }
 
     fn sync(d: *Daemon, now: u64) void {
@@ -246,7 +279,7 @@ const Daemon = struct {
     }
 
     fn run(d: *Daemon) void {
-        var fds: [3 + max_clients + max_services]linux.pollfd = undefined;
+        var fds: [3 + 2 * (max_clients + max_services)]linux.pollfd = undefined;
         while (!sys.stopping()) {
             var timeout = d.syncWhenDue();
             if (d.in.needsTick()) timeout = @min(timeout orelse std.math.maxInt(u64), std.time.ns_per_s);
@@ -255,8 +288,12 @@ const Daemon = struct {
             fds[0].fd = d.syslog_fd;
             fds[1].fd = d.kmsg_fd;
             fds[2].fd = if (d.client_count < d.clients.len) d.output_fd else -1;
-            for (d.clients[0..d.client_count], fds[3..][0..d.client_count]) |*c, *p| p.fd = c.fd;
-            const set = fds[0 .. 3 + d.client_count];
+            const count = d.client_count;
+            for (d.clients[0..count], fds[3..][0..count], fds[3 + count ..][0..count]) |*c, *p, *q| {
+                p.fd = c.fd;
+                q.fd = c.process;
+            }
+            const set = fds[0 .. 3 + 2 * count];
             for (set) |*p| {
                 p.events = linux.POLL.IN;
                 p.revents = 0;
@@ -265,7 +302,8 @@ const Daemon = struct {
             // Each source gets a bounded turn, so none can keep the others waiting.
             if (set[0].revents != 0) for (0..64) |_| if (!d.readSyslog()) break;
             if (set[1].revents != 0) for (0..64) |_| if (d.kmsg_fd < 0 or !d.readKernel()) break;
-            var i = d.client_count;
+            for (0..count) |j| if (set[3 + count + j].revents != 0) d.processEnded(j);
+            var i = count;
             while (i > 0) {
                 i -= 1;
                 if (set[3 + i].revents != 0 and !d.readClient(&d.clients[i])) d.dropClient(i);

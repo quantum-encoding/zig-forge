@@ -71,6 +71,30 @@ test "JSON: attested and claimed apart, repeated names kept, not UTF-8 as number
     try testing.expectEqual(255, x.value.object.get("message").?.array.items[0].integer);
 }
 
+test "JSON: nothing that moves a terminal's cursor or reorders text is written raw, and the string is the same" {
+    var buf: [entry.max_len]u8 = undefined;
+    var out: [2048]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&out);
+    const message = "a\x7f\u{9b}2J\u{85}\u{202e}x\u{2028}\u{feff}\u{e0041} \"\\ ä€𝄞";
+    var b = entry.Builder.init(&buf, head);
+    b.addMessage(message);
+    b.add(.tag, "", "t\u{9b}m");
+    b.add(.structured, "a@1 k", "\u{202e}v");
+    try zlog.render.json(&w, 1, &try entry.View.decode(b.finish()));
+    var it = (try std.unicode.Utf8View.init(std.mem.trimEnd(u8, w.buffered(), "\n"))).iterator();
+    while (it.nextCodepoint()) |c| switch (c) {
+        0...0x1f, 0x7f...0x9f, 0x202e, 0x2028, 0xfeff, 0xe0041 => return error.Raw,
+        else => {},
+    };
+    try testing.expect(std.mem.find(u8, w.buffered(), "ä€𝄞") != null);
+    const v = try std.json.parseFromSlice(std.json.Value, testing.allocator, w.buffered(), .{});
+    defer v.deinit();
+    const o = v.value.object;
+    try eqs(message, o.get("message").?.string);
+    try eqs("t\u{9b}m", o.get("claimed").?.object.get("tag").?.string);
+    try eqs("\u{202e}v", o.get("structured").?.array.items[0].array.items[1].string);
+}
+
 test "filter" {
     var buf: [entry.max_len]u8 = undefined;
     const v = try sample(&buf, "x");

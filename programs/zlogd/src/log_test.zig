@@ -282,6 +282,151 @@ test "chain: removed entries and segments are found" {
     try testing.expectEqual(1, c.missing);
 }
 
+test "verify: a segment under another's number, or that does not continue the one before, is reported" {
+    var s: Small = undefined;
+    try s.init(.{ .segment_max = 2 * format.block_len, .total_max = 1 << 30 });
+    defer s.arena.deinit();
+    for (1..100) |n| try s.append(n, 3000);
+    const a = s.arena.allocator();
+    try testing.expect(s.disk.files.count() >= 2);
+
+    var renamed = s.disk.copy(a);
+    const last = renamed.files.keys()[renamed.files.count() - 1];
+    const moved = renamed.files.fetchOrderedRemove(last).?;
+    try renamed.files.put(a, last + 5, moved.value);
+    var c: Counts = .{};
+    _ = try verify(&renamed, &c, null);
+    try testing.expectEqual(Counts{ .damage = 1 }, c);
+
+    // The second header with another previous value, and everything in it recomputed.
+    var relinked = s.disk.copy(a);
+    const f = relinked.files.getPtr(2).?.items;
+    var h = try format.decodeHeader(f[0..format.header_len]);
+    h.prev_chain[0] ^= 1;
+    f[0..format.header_len].* = format.encodeHeader(h);
+    var chain = format.chainHeader(f[0..format.header_len]);
+    var at: usize = format.header_len;
+    var seq = h.first_seq;
+    while (at < f.len) switch (format.parseFrame(f[at..@min(f.len, std.mem.alignForward(usize, at + 1, format.block_len))])) {
+        .frame => |fr| {
+            chain = format.chainEntry(&chain, seq, fr.payload);
+            format.sealFrame(f[at..][0..fr.len], fr.payload.len, seq, &chain);
+            at += fr.len;
+            seq += 1;
+        },
+        else => at = std.mem.alignForward(usize, at + 1, format.block_len),
+    };
+    c = .{};
+    _ = try verify(&relinked, &c, null);
+    // The link itself, and the third segment, which continued the old second one.
+    try testing.expectEqual(0, c.damage + c.missing);
+    try testing.expect(c.other >= 1 and c.other <= 2);
+}
+
+test "verify: a frame that is right around contents that are not an entry" {
+    var s: Small = undefined;
+    try s.init(small);
+    defer s.arena.deinit();
+    _ = try s.log.append("not an entry", 1);
+    var c: Counts = .{};
+    _ = try verify(&s.disk, &c, null);
+    try testing.expectEqual(Counts{ .other = 1 }, c);
+}
+
+test "a segment header is taken only as README.md describes it" {
+    const good = format.encodeHeader(.{ .segment = 1, .first_seq = 1, .created = 1, .boot = boot, .prev_chain = format.zero_chain });
+    _ = try format.decodeHeader(&good);
+    const Case = struct { at: usize, value: u8, want: format.HeaderError };
+    for ([_]Case{
+        .{ .at = 0, .value = 'z', .want = error.BadHeader },
+        .{ .at = 8, .value = 2, .want = error.UnsupportedVersion },
+        .{ .at = 12, .value = 129, .want = error.BadHeader },
+        .{ .at = 100, .value = 1, .want = error.BadHeader },
+    }) |case| {
+        var b = good;
+        b[case.at] = case.value;
+        try testing.expectError(error.BadHeader, format.decodeHeader(&b)); // the checksum
+        std.mem.writeInt(u32, b[124..128], std.hash.crc.@"CRC-32/ISCSI".hash(b[0..124]), .little);
+        try testing.expectError(case.want, format.decodeHeader(&b));
+    }
+    // A frame's reserved word and padding are zero.
+    var frame: [64]u8 = @splat(0);
+    format.sealFrame(&frame, 1, 1, &format.zero_chain);
+    try testing.expect(format.parseFrame(&frame) == .frame);
+    frame[63] = 1;
+    try testing.expect(format.parseFrame(&frame) == .invalid);
+}
+
+test "the first sync after opening makes the entries found there durable" {
+    var s: Small = undefined;
+    try s.init(small);
+    defer s.arena.deinit();
+    // Appended, never synced, and then only the program ends.
+    try s.append(1, 100);
+    try s.log.open(s.disk.storage(), small, boot, 1);
+    const before = s.disk.ops.items.len;
+    try s.log.sync();
+    try testing.expectEqualDeep(&[_]sim.Op{.{ .sync = 1 }}, s.disk.ops.items[before..]);
+}
+
+test "a log whose numbers are used up refuses entries" {
+    var s: Small = undefined;
+    try s.init(small);
+    defer s.arena.deinit();
+    const f = s.disk.files.getPtr(1).?.items;
+    f[0..format.header_len].* = format.encodeHeader(.{ .segment = 1, .first_seq = std.math.maxInt(u64), .created = 1, .boot = boot, .prev_chain = format.zero_chain });
+    try s.log.open(s.disk.storage(), small, boot, 1);
+    try testing.expectEqual(std.math.maxInt(u64), try s.log.append("last", 1));
+    try testing.expectError(error.Failed, s.log.append("one more", 1));
+    try testing.expectError(error.Failed, s.log.append(&@as([format.max_payload]u8, @splat(0)), 1));
+}
+
+test "options that cannot hold are refused" {
+    for ([_]zlog.log.Options{
+        .{ .segment_max = format.block_len },
+        .{ .segment_max = 1 << 20, .total_max = (2 << 20) - 1 },
+        .{ .segments_max = 1 },
+        .{ .segments_max = zlog.log.segments_cap },
+        .{ .segment_max = (1 << 40) + 1, .total_max = 1 << 50 },
+    }) |o| try testing.expect(!o.valid());
+    try testing.expect((zlog.log.Options{ .segment_max = 1 << 20, .total_max = 2 << 20 }).valid());
+}
+
+test "an entry is taken only as README.md describes it" {
+    var buf: [entry.max_len]u8 = undefined;
+    var b = entry.Builder.init(&buf, .{ .realtime = 1, .monotonic = 1, .boot = boot, .severity = .info, .facility = .user, .source = .syslog });
+    b.addInt(.pid, 7);
+    b.add(.tag, "", "abcdefgh");
+    b.add(.structured, "a b", "v");
+    const good = b.finish();
+    _ = try entry.View.decode(good);
+    const tag = entry.head_len + 6 + 8;
+    const sd = tag + 6 + 8;
+    for ([_][2]usize{
+        .{ 32, 8 }, .{ 33, 24 }, .{ 34, 0 }, .{ 34, 6 }, .{ 35, 0x10 }, .{ 38, 1 }, // severity, facility, source, flags, reserved
+        .{ 36, 2 }, .{ 36, 4 }, // fewer and more fields than there are
+        .{ tag, 17 }, // a second pid
+        .{ entry.head_len, 32 }, // a second tag
+        .{ tag + 1, 1 }, // a name where none belongs
+        .{ sd + 1, 0 }, // none where one does
+        .{ sd + 6, '\n' }, // not printable
+        .{ sd + 2, 2 }, // past the end
+    }) |change| {
+        var bad: [200]u8 = undefined;
+        @memcpy(bad[0..good.len], good);
+        bad[change[0]] = @intCast(change[1]);
+        errdefer std.debug.print("accepted: byte {d} = {d}\n", .{ change[0], change[1] });
+        try testing.expectError(error.InvalidEntry, entry.View.decode(bad[0..good.len]));
+    }
+    // An integer of another size, everything else adding up.
+    var short: [entry.head_len + 6 + 4]u8 = @splat(0);
+    @memcpy(short[0..entry.head_len], good[0..entry.head_len]);
+    short[36] = 1;
+    short[entry.head_len] = 17;
+    short[entry.head_len + 2] = 4;
+    try testing.expectError(error.InvalidEntry, entry.View.decode(&short));
+}
+
 test "CRC-32C and SHA-256 are the published functions" {
     // RFC 3720 appendix B.4: 32 bytes of zeros give aa 36 91 8a, on the wire least significant
     // byte first; "123456789" is the usual check value.

@@ -13,6 +13,9 @@ zig build -Doptimize=ReleaseSafe       # zlogd and zlog in zig-out/bin
 zig build test                         # all tests, and the core compiled for freestanding targets
 python3 -I tools/live_test.py zig-out/bin            # the programs, with logger(1) and glibc sending
 zig build vm-init && python3 -I tools/vm_test.py zig-out/bin   # as root in a VM: /dev/kmsg, power cuts
+python3 -I tools/fuzz_senders.py zig-out/bin         # hostile messages, against a second reading of the RFCs
+python3 -I tools/fuzz_damage.py zig-out/bin          # damaged files; as root with `50 1 full`: a full disk
+sudo unshare -pf --mount-proc python3 -I tools/root_test.py zig-out/bin   # started as root; process numbers used again
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig          # mutation tests (MUTATIONS.md)
 ```
 
@@ -42,12 +45,14 @@ A log is only useful if it keeps what the system knows apart from what a sender 
 | pid, uid, gid | the kernel, for each datagram (`SCM_CREDENTIALS`) | top level |
 | unit | init, when it registers a service's output | top level |
 | source, time, boot | zlogd | top level |
+| severity, facility | the sender, or the kernel for its own messages | top level |
 | tag, pid, hostname, message id, time in the message | the sender | under `claimed` |
 | message, structured data | the sender | `message`, `structured` |
 
 - `SO_PEERCRED` tells who made a *connection*, so it is used for the output socket, where only
   root or zlogd's starting user may register a unit. Datagrams have no connection; for them the
   kernel attaches the credentials to each one.
+- A unit's name goes when its process ends or the connection that named it closes.
 - `zlog -u sshd` matches the unit only. Anyone can call itself `sshd`; `zlog -t sshd` finds those,
   and text output marks such names with `~`.
 - Facility `kern` from a process becomes `user`. Records a process wrote to `/dev/kmsg` have
@@ -56,7 +61,8 @@ A log is only useful if it keeps what the system knows apart from what a sender 
   kernel allows it. A pid may also have been reused by the time someone looks.
 - Fields are stored with their lengths, so a newline, a NUL or a complete forged entry in a
   message is just part of that message. In text output control characters, bytes that are not
-  UTF-8 and characters that reorder text are escaped, so an entry is always one line.
+  UTF-8 and characters that reorder text are escaped, so an entry is always one line. JSON output writes those characters as
+  `\uXXXX`, numbers of 64 bits as strings, and text that is not UTF-8 as an array of its bytes.
 
 ## Limits
 
@@ -185,4 +191,6 @@ x86_64 and aarch64 freestanding.
 - Giving up root, the kernel's credentials, and `/dev/kmsg` compared record by record with
   another reader, in the same VM.
 - Fuzzing: random and mutated input for every parser and for whole segment files.
-- 65 deliberate defects ([MUTATIONS.md](MUTATIONS.md)).
+- Hostile senders, damaged files and a disk that fills up, against the running programs, checked by
+  readers that share no code with them (`tools/fuzz_senders.py`, `tools/fuzz_damage.py`).
+- 110 deliberate defects ([MUTATIONS.md](MUTATIONS.md)). [AUDIT.md](AUDIT.md) is a second look by someone else.

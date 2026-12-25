@@ -166,7 +166,7 @@ pub const Log = struct {
             try l.rotate(now);
             at = format.placeFrame(l.end, payload.len);
         }
-        const seq = l.seq + 1;
+        const seq = std.math.add(u64, l.seq, 1) catch return error.Failed;
         const chain = format.chainEntry(&l.chain, seq, payload);
         const buf = l.scratch[0..len];
         @memcpy(buf[format.frame_head_len..][0..payload.len], payload);
@@ -208,11 +208,12 @@ pub const Log = struct {
         if (l.count == segments_cap) return error.TooManySegments;
 
         const id = l.next_segment;
+        const first_seq = std.math.add(u64, l.seq, 1) catch return error.Failed;
         // Never use a number twice, even if removing a half-made file fails.
         l.next_segment = std.math.add(u64, id, 1) catch return error.Failed;
         const header = format.encodeHeader(.{
             .segment = id,
-            .first_seq = l.seq + 1,
+            .first_seq = first_seq,
             .created = now,
             .boot = l.boot,
             .prev_chain = l.chain,
@@ -241,7 +242,7 @@ pub const Log = struct {
                 // Try again at the next rotation.
                 else => break,
             };
-            total -= l.segments[drop].size;
+            total -|= l.segments[drop].size;
             drop += 1;
         }
         l.removed_segments += drop;
