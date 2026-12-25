@@ -9,13 +9,13 @@ siblings `../zuserdel`, `../zusermod` and `../zgroupadd` remove and change users
     zgroupadd -r media
     zuseradd -P /mnt/image ...                      in the files of an image; -R: chroot there
 
-Options, choice of numbers, files and exit status follow shadow-utils 4.20. The files are as in zigix-os
-`docs/ACCOUNTS.md`; `gshadow`, which Zigix does not have, is optional. `src/accounts.zig` changes the
+Options, choice of numbers, files and exit status follow shadow-utils 4.20. The files are those of
+passwd(5), shadow(5) and group(5); `gshadow` is optional. `src/accounts.zig` changes the
 text of the files and needs no operating system.
 
 ## Crashes and other programs
 
-- All four programs take the locks of shadow-utils and of Zigix's `passwd`: `.pwd.lock` and `passwd.lock`,
+- All four programs take the locks of shadow-utils: `.pwd.lock` and `passwd.lock`,
   `group.lock`, `gshadow.lock`, `shadow.lock`. They wait 15 seconds for one, and take over a lock whose
   process is gone.
 - New files are written beside the old ones, flushed, and renamed. If more than one changes, a journal,

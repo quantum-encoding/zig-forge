@@ -121,7 +121,6 @@ fn run(args: []const []const u8) u8 {
         .nothing => {},
         .help => core.help(),
         .version => core.version(),
-       
     };
     var words = p.operands.items;
     if (all) {

@@ -27,7 +27,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     const run = b.addRunArtifact(exe);
-    run.addPassthruArgs();
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
     b.step("run", "Run " ++ tool).dependOn(&run.step);
 
     const step = b.step("test", "Run the tests that need no other program");
@@ -38,7 +38,7 @@ pub fn build(b: *std.Build) void {
     const free = b.addObject(.{ .name = "accounts-freestanding", .root_module = b.createModule(.{
         .root_source_file = b.path("src/freestanding.zig"),
         .target = b.resolveTargetQuery(.{ .cpu_arch = target.result.cpu.arch, .os_tag = .freestanding }),
-        .optimize = .small,
+        .optimize = std.builtin.OptimizeMode.ReleaseSmall,
     }) });
     step.dependOn(&free.step);
 

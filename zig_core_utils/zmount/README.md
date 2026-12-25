@@ -27,8 +27,8 @@ Btrfs, ISO 9660, squashfs, erofs, NTFS) and needs no operating system.
 
 Loop devices (`-o loop`, or a file as source); helpers (`mount.nfs` and so on); mounts by users other than root
 (`user` in fstab only restricts); ID-mapped mounts; `-F`, `-l`, `-N`, `--onlyonce`, `--beneath`; swap.
-`remount` does not take options from fstab. Zigix has no mount(2) for programs yet: there both programs
-can only list. macOS: listing does not work either, as there is no `/proc`.
+`remount` does not take options from fstab. On a system
+without mount(2) both programs can only list. macOS: listing does not work either, as there is no `/proc`.
 
 Mounting a disk was not tested: the tests run in a user namespace, where the kernel allows only tmpfs,
 bind mounts and the like. File systems are recognised in images only.

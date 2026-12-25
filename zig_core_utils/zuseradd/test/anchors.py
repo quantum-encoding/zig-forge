@@ -352,7 +352,7 @@ def home(tmp, bin):
     base(d)
     os.unlink(d + "/etc/gshadow")
     r = run(d, bin + "/zuseradd", "-G", "wheel", "bob")
-    check("without gshadow, as on Zigix", r[0] == 0 and not os.path.exists(d + "/etc/gshadow") and "wheel:x:998:alice,bob" in open(d + "/etc/group").read(), r)
+    check("without gshadow", r[0] == 0 and not os.path.exists(d + "/etc/gshadow") and "wheel:x:998:alice,bob" in open(d + "/etc/group").read(), r)
     r = run(d, bin + "/zuseradd", "-m", "-e", "2030-02-30", "x")
     check("a day that is not in the calendar", r[0] == 3, r)
     open(d + "/etc/login.defs", "a").write("CREATE_HOME yes\nPASS_MIN_DAYS 2\n")

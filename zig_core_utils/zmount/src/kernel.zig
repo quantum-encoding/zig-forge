@@ -1,5 +1,5 @@
 //! The system calls that mount and umount need and `core.sys` does not have, and the
-//! list of mounts. Only Linux and Zigix have them in this form.
+//! list of mounts. Only Linux has them in this form, and systems that follow it.
 
 const std = @import("std");
 const core = @import("core");

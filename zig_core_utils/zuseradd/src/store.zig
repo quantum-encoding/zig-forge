@@ -1,7 +1,7 @@
 //! The account files on disk: locks, and replacing several of them so that a crash at any
 //! moment leaves the old accounts or the new ones, or is put right by the next change.
 //!
-//! The locks are those of shadow-utils and of Zigix's passwd: fcntl on `.pwd.lock`, as
+//! The locks are those of shadow-utils: fcntl on `.pwd.lock`, as
 //! lckpwdf(3) takes it, and `passwd.lock` and so on, which hold the number of the process.
 //!
 //! To change files, `commit` writes `passwd+` and so on beside them and flushes these to the
@@ -34,7 +34,7 @@ pub const Store = struct {
     pub fn table(s: *Store, w: Which) *accounts.Table {
         return &s.tables[@intFromEnum(w)].?;
     }
-    /// Group passwords and administrators are optional; Zigix has no such file.
+    /// Group passwords and administrators are optional.
     pub fn has(s: *const Store, w: Which) bool {
         return s.tables[@intFromEnum(w)] != null;
     }
