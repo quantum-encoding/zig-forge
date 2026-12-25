@@ -54,7 +54,7 @@ M = [
     ("htree-csum", "index checksums are not compared", "check_dirs.zig", "            if (!f.dxCsumOk(seed, buf, if (b.lblk == 0) 0x20 else 8)) {", "            if (false and !f.dxCsumOk(seed, buf, if (b.lblk == 0) 0x20 else 8)) {"),
     ("journal-flag", "a dirty journal without the flag is accepted", "journal.zig", "            try c.report(.{ .kind = .journal_flag_clear });", "            if (false) try c.report(.{ .kind = .journal_flag_clear });"),
     ("replay-revoke", "revoked blocks are replayed", "journal.zig", "        if (r.revoked.get(target)) |by| if (by -% seq < 1 << 31) {", "        if (r.revoked.get(target)) |by| if (by == 0 and seq == 0) {"),
-    ("replay-escape", "the escaped magic number is not restored", "journal.zig", "        if (flags & 1 != 0) wr(u32, r.data, 0, magic);\n", ""),
+    ("replay-escape", "the escaped magic number is not restored", "journal.zig", "        if (flags & 1 != 0) wr(u32, r.data, 0, magic);\n", "        if (flags & 1 != 0) wr(u32, r.data, 0, 0);\n"),
     ("replay-uncommitted", "a transaction without a commit is replayed", "journal.zig", "            if (which != .scan and seq == end) break;", "            if (which != .scan and seq == end +% 1) break;"),
     ("replay-data-csum", "a damaged data block is replayed", "journal.zig", "            if (sum != if (r.v3) c else c & 0xffff) {", "            if (false and sum != if (r.v3) c else c & 0xffff) {"),
     ("undo-late", "the image is written before the undo store is flushed", "repair.zig", "    try store.write(0, &header);\n    try store.flush();\n\n    try markBroken(base);", "    try store.write(0, &header);\n\n    try markBroken(base);"),
@@ -85,6 +85,10 @@ def main():
         else:
             os.makedirs(tree, exist_ok=True)
             shutil.copyfile(a, b)
+    # If a test fails already, every mutation would look caught.
+    p = subprocess.run([zig, "build", "quick", "-j2"], cwd=tree, capture_output=True, text=True)
+    if p.returncode:
+        sys.exit("the unmutated copy is not green:\n" + (p.stdout + p.stderr)[-2000:])
     ok = True
     for ident, what, name, old, new in M:
         if only and ident not in only:

@@ -41,15 +41,16 @@ def journals(work):
         return path
     a, b = data("ja", b"one", 6), data("jb", b"two", 3)
     m, u = data("jm", bytes.fromhex("c03b3998"), 2), data("ju", b"never", 1)
-    # 3000-3005 are written; then 3000 and 3004 revoked, 3001 and 3002 rewritten; then
+    # 3000-3005 are written; then 3000, 3001 and 3004 revoked; 3001 and 3002 rewritten; then
     # data that begins with the journal's magic number; then a transaction with no commit.
-    script = (f"jw -b 3000,3001,3002,3003,3004,3005 {a}\n" f"jw -b 3001,3002,3006 -r 3000,3004 {b}\n"
+    # debugfs only writes valid revoke transactions on their own, and not with checksums v1/v2.
+    script = (f"jw -b 3000,3001,3002,3003,3004,3005 {a}\n" "REVOKE" f"jw -b 3001,3002,3006 {b}\n"
               f"jw -b 3007,3008 {m}\n" f"jw -c -b 3003 {u}\n")
     for name, opts, jopts in JOURNALS:
         image = os.path.join(work, name + ".img")
         open(image, "wb").close()
         anchors.run("mke2fs", "-q", "-F", "-t", "ext4", "-b", "1024", "-N", "64", "-J", "size=1", *(opts + " " + UUID).split(), image, "4M")
-        subprocess.run(["debugfs", "-w", "-f", "-", image], input=f"jo {jopts}\n{script}jc\n".encode(),
+        subprocess.run(["debugfs", "-w", "-f", "-", image], input=f"jo {jopts}\n{script}jc\n".replace("REVOKE", "" if "v 1" in jopts or "v 2" in jopts else "jw -r 3000,3001,3004\n").encode(),
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=anchors.ENV)
         with open(image, "rb") as f, open(os.path.join(OUT, name + ".img.gz"), "wb") as g:
             g.write(gzip.compress(f.read(), 9, mtime=0))

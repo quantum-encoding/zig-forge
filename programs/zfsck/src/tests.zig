@@ -105,8 +105,9 @@ test "journals written by debugfs replay to the blocks e2fsck leaves" {
         defer log.deinit();
         const res = try zfsck.fsck.run(gpa, &overlay, .{ .replay = true, .until_clean = true }, &log);
         try testing.expect(res.clean and !log.has(.journal_corrupt));
-        // The fourth transaction has no commit.
-        try testing.expectEqual(3, res.replayed.?.transactions);
+        // The last transaction has no commit. Two of the images have one that only revokes.
+        const revokes = comptime std.mem.endsWith(u8, name, "plain") or std.mem.endsWith(u8, name, "v3");
+        try testing.expectEqual(if (revokes) 4 else 3, res.replayed.?.transactions);
         var lines = std.mem.tokenizeAny(u8, @embedFile("testdata/" ++ name ++ ".blocks"), " \n");
         while (lines.next()) |number| {
             const blk = try std.fmt.parseInt(u64, number, 10);

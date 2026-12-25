@@ -574,7 +574,7 @@ JOURNALS = [
 ]
 
 
-def journal_script(work, slot, r):
+def journal_script(work, slot, r, revokes):
     """Transactions for debugfs: writes, rewrites, revokes, data that looks like a journal
     block, and sometimes a last transaction without its commit."""
     lines = []
@@ -585,10 +585,11 @@ def journal_script(work, slot, r):
         with open(data, "wb") as f:
             for _ in blocks:
                 f.write((b"\xc0\x3b\x39\x98" if r.random() < 0.3 else r.randbytes(4)) + r.randbytes(1020))
-        opts = "-b " + ",".join(map(str, blocks))
-        if r.random() < 0.4:
-            opts += " -r " + ",".join(map(str, r.sample(free, 5)))
-        lines.append((opts, data))
+        lines.append(("-b " + ",".join(map(str, blocks)), data))
+        # debugfs writes valid revokes only in transactions of their own, and not with
+        # checksums v1 or v2 (e2fsck calls those corrupt).
+        if revokes and r.random() < 0.6:
+            lines.append(("-r " + ",".join(map(str, r.sample(free, 25))), ""))
     unfinished = r.random() < 0.3
     return "".join(f"jw {'-c ' if unfinished and i == len(lines) - 1 else ''}{o} {d}\n" for i, (o, d) in enumerate(lines)), free
 
@@ -599,7 +600,7 @@ def journal_one(work, name, opts, jopts, seed):
     mine, theirs = os.path.join(work, f"j-mine-{slot}.img"), os.path.join(work, f"j-theirs-{slot}.img")
     open(mine, "wb").close()
     run("mke2fs", "-q", "-F", "-t", "ext4", "-b", "1024", "-J", "size=2", *opts.split(), mine, "16M")
-    script, blocks = journal_script(work, slot, r)
+    script, blocks = journal_script(work, slot, r, "-v 1" not in jopts and "-v 2" not in jopts)
     subprocess.run(["debugfs", "-w", "-f", "-", mine], input=f"jo {jopts}\n{script}jc\n".encode(),
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV)
     damaged = r.random() < 0.3
@@ -617,6 +618,7 @@ def journal_one(work, name, opts, jopts, seed):
     text = debugfs(mine, "stats").decode()
     dirty = "needs_recovery" in text
     run("e2fsck", "-fy", theirs)
+    commits = len(re.findall(r"type 2 \(commit", debugfs(mine, "logdump -a").decode()))
     undo = os.path.join(work, f"undo-j-{int(time.time() * 1000)}-{slot}-{seed}")
     z = run(os.path.join(BIN, "zfsck"), "-y", "-z", undo, mine)
     if os.path.exists(undo):
@@ -631,22 +633,23 @@ def journal_one(work, name, opts, jopts, seed):
         problems.append(f"{len(wrong)} of {len(blocks)} blocks differ from e2fsck's, e.g. {wrong[0]}")
     if e or z.returncode not in (0, 1):
         problems.append(f"zfsck={z.returncode} then e2fsck={e}: {z.stdout.decode(errors='replace')[-200:]}")
-    return problems, dirty, damaged, touched
+    return problems, dirty, damaged, touched, commits
 
 
 def journal(work, count, first):
     jobs = [(j, s) for s in range(first, first + count) for j in JOURNALS]
-    good = dirty = damaged = blocks = 0
+    good = dirty = damaged = blocks = commits = 0
     with ThreadPoolExecutor(WORKERS) as pool:
-        for ((name, _, _), seed), (problems, d, x, t) in zip(jobs, pool.map(lambda a: journal_one(work, *a[0], a[1]), jobs)):
+        for ((name, _, _), seed), (problems, d, x, t, k) in zip(jobs, pool.map(lambda a: journal_one(work, *a[0], a[1]), jobs)):
             good += not problems
             dirty += d
             damaged += x
             blocks += t
+            commits += k
             if problems:
                 print(f"FAIL {name} seed {seed}{' (damaged log)' if x else ''}: " + "; ".join(problems), flush=True)
     print(f"journal: {good}/{len(jobs)} journals written by debugfs replay to the same blocks as with e2fsck "
-          f"({dirty} needed recovery, {damaged} with a damaged log, {blocks} blocks written by replay)")
+          f"({dirty} needed recovery, {damaged} with a damaged log, {commits} committed transactions, {blocks} blocks written by replay)")
     return good == len(jobs)
 
 
