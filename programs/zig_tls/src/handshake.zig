@@ -472,7 +472,7 @@ pub const Handshake = struct {
         var dh = try kx.KeyPair.generate(hs.group, hs.config.entropy);
         defer dh.wipe();
         var shared = try dh.agree(share);
-        defer crypto.secureZero(u8, &shared);
+        defer shared.wipe();
 
         // ServerHello
         var start = hs.flight.out.items.len;
@@ -494,7 +494,7 @@ pub const Handshake = struct {
         // Handshake keys
         var schedule = ks.KeySchedule.init(h, if (offered) |*p| p.psk.slice() else null);
         defer schedule.wipe();
-        schedule.advance(&shared);
+        schedule.advance(shared.slice());
         var th = hs.transcript.peek();
         hs.client_hs = schedule.derive("c hs traffic", th.slice());
         hs.server_hs = schedule.derive("s hs traffic", th.slice());

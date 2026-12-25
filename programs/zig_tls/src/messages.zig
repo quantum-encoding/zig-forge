@@ -35,11 +35,13 @@ pub const ext = struct {
 
 pub const NamedGroup = enum(u16) {
     secp256r1 = 0x0017,
+    secp384r1 = 0x0018,
     x25519 = 0x001d,
 
     pub fn publicLen(g: NamedGroup) usize {
         return switch (g) {
             .secp256r1 => 65,
+            .secp384r1 => 97,
             .x25519 => 32,
         };
     }

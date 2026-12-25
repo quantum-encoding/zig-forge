@@ -408,6 +408,7 @@ fn ConnectionFor(comptime role: hsk.Side) type {
             const level: u8 = if (description == .close_notify) 1 else 2;
             const body = [2]u8{ level, @backingInt(description) };
             // Out of memory here costs the peer its explanation, nothing else.
+            if (is_client and c.writer != null) c.sendCompatCcs() catch {};
             if (c.writer != null) c.sealInto(.alert, &body) catch {} else c.appendPlain(.alert, &body) catch {};
         }
 

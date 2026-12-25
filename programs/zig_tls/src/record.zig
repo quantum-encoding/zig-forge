@@ -91,10 +91,11 @@ pub const Protector = struct {
             .chacha20_poly1305_sha256 => ChaCha20Poly1305.decrypt(ct, ct, tag, header, n, p.key),
         }) catch return error.BadRecordMac;
         p.seq += 1;
+        // RFC 8446 section 5.4: content, type and padding together.
+        if (ct.len > max_plaintext + 1) return error.RecordOverflow;
         var end = ct.len;
         while (end != 0 and ct[end - 1] == 0) end -= 1; // padding
         if (end == 0) return error.UnexpectedMessage; // no content type at all
-        if (end - 1 > max_plaintext) return error.RecordOverflow;
         return .{ .kind = @fromBackingInt(@intCast(ct[end - 1])), .data = ct[0 .. end - 1] };
     }
 };

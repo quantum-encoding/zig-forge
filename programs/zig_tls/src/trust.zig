@@ -112,6 +112,36 @@ pub fn addRootsFromPem(gpa: std.mem.Allocator, bundle: *Bundle, pem: []const u8,
     }
 }
 
+/// Whether the keyUsage extension, if there is one, has digitalSignature. std.crypto's parser
+/// reads that extension for CAs only. The certificate has been parsed, so its frame is sound.
+fn maySign(cert: Certificate.Parsed) Certificate.der.Element.ParseError!bool {
+    const Element = Certificate.der.Element;
+    const bytes = cert.certificate.buffer;
+    // The extensions are the last field of the TBSCertificate, under [3].
+    const tbs = try Element.parse(bytes, cert.message_slice.start);
+    var i = cert.pub_key_slice.end;
+    const wrapper = while (i < tbs.slice.end) {
+        const e = try Element.parse(bytes, i);
+        if (@as(u8, @bitCast(e.identifier)) == 0xa3) break e;
+        i = e.slice.end;
+    } else return true;
+    const list = try Element.parse(bytes, wrapper.slice.start);
+    i = list.slice.start;
+    while (i < list.slice.end) {
+        const extension = try Element.parse(bytes, i);
+        i = extension.slice.end;
+        const oid = try Element.parse(bytes, extension.slice.start);
+        if (!std.mem.eql(u8, bytes[oid.slice.start..oid.slice.end], &.{ 0x55, 0x1d, 0x0f })) continue;
+        var value = try Element.parse(bytes, oid.slice.end);
+        if (value.identifier.tag == .boolean) value = try Element.parse(bytes, value.slice.end);
+        const bits = try Element.parse(bytes, value.slice.start);
+        // Unused-bit count, then the bits, digitalSignature first.
+        const b = bytes[bits.slice.start..bits.slice.end];
+        return b.len >= 2 and b[1] & 0x80 != 0;
+    }
+    return true;
+}
+
 /// A server's public key, from its certificate.
 pub const PublicKey = union(enum) {
     p256: EcdsaP256.PublicKey,
@@ -122,6 +152,8 @@ pub const PublicKey = union(enum) {
     /// `min_rsa_bits` is 2048 except where a test replays an old recording.
     pub fn fromCertificate(der: []const u8, min_rsa_bits: usize) Error!PublicKey {
         const cert = try parse(der);
+        // RFC 8446 section 4.4.2.2: the key signs CertificateVerify, so it must be one that may.
+        if (!(maySign(cert) catch return error.BadCertificate)) return error.UnsupportedCertificate;
         const bytes = cert.pubKey();
         switch (cert.pub_key_algo) {
             .X9_62_id_ecPublicKey => |curve| switch (curve) {

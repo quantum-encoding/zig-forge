@@ -1,55 +1,62 @@
-//! Ephemeral (EC)DHE over std.crypto's X25519 and P-256. Both scalar multiplications used on
-//! secrets are std's constant-time ones.
+//! Ephemeral (EC)DHE over std.crypto's X25519, P-256 and P-384. The scalar multiplications used
+//! on secrets are std's constant-time ones.
 
 const std = @import("std");
 const crypto = std.crypto;
 const X25519 = crypto.dh.X25519;
-const P256 = crypto.ecc.P256;
 const NamedGroup = @import("messages.zig").NamedGroup;
+const Secret = @import("key_schedule.zig").Secret;
 const Entropy = @import("handshake.zig").Entropy;
 
 pub const KeyPair = struct {
     group: NamedGroup,
-    secret: [32]u8,
-    public: [65]u8,
+    secret: [48]u8 = @splat(0),
+    public: [97]u8 = undefined,
 
     pub fn generate(group: NamedGroup, entropy: Entropy) error{InternalError}!KeyPair {
-        var kp: KeyPair = .{ .group = group, .secret = undefined, .public = undefined };
+        var kp: KeyPair = .{ .group = group };
         switch (group) {
             .x25519 => {
-                entropy.fill(&kp.secret);
-                kp.public[0..32].* = X25519.recoverPublicKey(kp.secret);
-                return kp;
+                entropy.fill(kp.secret[0..32]);
+                kp.public[0..32].* = X25519.recoverPublicKey(kp.secret[0..32].*);
             },
-            .secp256r1 => {
-                // Rejection sampling: one draw in 2^32 is out of range, so 16 misses in a row
-                // mean a broken random source, not bad luck.
+            inline .secp256r1, .secp384r1 => |g| {
+                const Curve = CurveOf(g);
+                const n = Curve.scalar.encoded_length;
+                // Rejection sampling: one draw in 2^32 or fewer is out of range, so 16 misses
+                // in a row mean a broken random source, not bad luck.
                 for (0..16) |_| {
-                    entropy.fill(&kp.secret);
-                    P256.scalar.rejectNonCanonical(kp.secret, .big) catch continue;
-                    const point = P256.basePoint.mul(kp.secret, .big) catch continue; // zero scalar
-                    kp.public = point.toUncompressedSec1();
+                    entropy.fill(kp.secret[0..n]);
+                    Curve.scalar.rejectNonCanonical(kp.secret[0..n].*, .big) catch continue;
+                    const point = Curve.basePoint.mul(kp.secret[0..n].*, .big) catch continue; // zero scalar
+                    kp.public[0..comptime g.publicLen()].* = point.toUncompressedSec1();
                     return kp;
                 }
                 return error.InternalError;
             },
         }
+        return kp;
     }
 
     pub fn publicSlice(kp: *const KeyPair) []const u8 {
         return kp.public[0..kp.group.publicLen()];
     }
 
-    pub fn agree(kp: *const KeyPair, peer: []const u8) error{IllegalParameter}![32]u8 {
+    /// The shared secret, or IllegalParameter for a share that is not a proper public key.
+    pub fn agree(kp: *const KeyPair, peer: []const u8) error{IllegalParameter}!Secret {
         if (peer.len != kp.group.publicLen()) return error.IllegalParameter;
         switch (kp.group) {
-            // std refuses an all-zero result (RFC 7748 section 6.1, RFC 8446 section 7.4.2).
-            .x25519 => return X25519.scalarmult(kp.secret, peer[0..32].*) catch return error.IllegalParameter,
-            .secp256r1 => {
+            .x25519 => {
+                // std refuses an all-zero result (RFC 7748 section 6.1, RFC 8446 section 7.4.2).
+                const s = X25519.scalarmult(kp.secret[0..32].*, peer[0..32].*) catch return error.IllegalParameter;
+                return .fromSlice(&s);
+            },
+            inline .secp256r1, .secp384r1 => |g| {
+                const Curve = CurveOf(g);
                 if (peer[0] != 4) return error.IllegalParameter; // uncompressed only
-                const point = P256.fromSec1(peer) catch return error.IllegalParameter;
-                const q = point.mul(kp.secret, .big) catch return error.IllegalParameter;
-                return q.affineCoordinates().x.toBytes(.big);
+                const point = Curve.fromSec1(peer) catch return error.IllegalParameter;
+                const q = point.mul(kp.secret[0..Curve.scalar.encoded_length].*, .big) catch return error.IllegalParameter;
+                return .fromSlice(&q.affineCoordinates().x.toBytes(.big));
             },
         }
     }
@@ -58,3 +65,11 @@ pub const KeyPair = struct {
         crypto.secureZero(u8, &kp.secret);
     }
 };
+
+fn CurveOf(comptime g: NamedGroup) type {
+    return switch (g) {
+        .secp256r1 => crypto.ecc.P256,
+        .secp384r1 => crypto.ecc.P384,
+        .x25519 => unreachable,
+    };
+}

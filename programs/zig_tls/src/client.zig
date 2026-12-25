@@ -7,7 +7,6 @@
 //! 0-RTT) and client certificates.
 
 const std = @import("std");
-const crypto = std.crypto;
 const ks = @import("key_schedule.zig");
 const m = @import("messages.zig");
 const kx = @import("key_exchange.zig");
@@ -38,7 +37,7 @@ pub const ClientConfig = struct {
     require_alpn: bool = true,
     cipher_suites: []const ks.CipherSuite = &.{ .aes_128_gcm_sha256, .aes_256_gcm_sha384, .chacha20_poly1305_sha256 },
     /// A share is sent for the first; the server may ask for any other.
-    groups: []const m.NamedGroup = &.{ .x25519, .secp256r1 },
+    groups: []const m.NamedGroup = &.{ .x25519, .secp256r1, .secp384r1 },
     /// Bound on one handshake message, in practice the certificate chain.
     max_message_len: u24 = 64 * 1024,
     /// Smallest RSA key a server may have.
@@ -87,6 +86,8 @@ pub const ClientHandshake = struct {
     exporter: Secret = .{},
 
     server_key: ?trust.PublicKey = null,
+    /// The SignatureScheme of the server's CertificateVerify.
+    peer_scheme: u16 = 0,
     chosen_alpn: ?[]const u8 = null,
     peer_params: ?[]u8 = null,
     /// The server asked for a client certificate, and gets an empty one.
@@ -438,12 +439,12 @@ pub const ClientHandshake = struct {
         const s = share orelse return error.MissingExtension;
         if (s.group != @backingInt(hs.group)) return error.IllegalParameter;
         var shared = try hs.key.?.agree(s.key);
-        defer crypto.secureZero(u8, &shared);
+        defer shared.wipe();
         hs.key.?.wipe();
 
         const th = hs.transcript.peek();
         hs.schedule = .init(suite.hash(), null);
-        hs.schedule.?.advance(&shared);
+        hs.schedule.?.advance(shared.slice());
         hs.client_hs = hs.schedule.?.derive("c hs traffic", th.slice());
         hs.server_hs = hs.schedule.?.derive("s hs traffic", th.slice());
         hs.flight.push(.{ .secret = .{ .level = .handshake, .side = .server, .secret = &hs.server_hs } });
@@ -539,6 +540,7 @@ pub const ClientHandshake = struct {
         const th = hs.transcript.peek();
         const spaces: [64]u8 = @splat(' ');
         try hs.server_key.?.verifySignature(scheme, sig, &.{ &spaces, "TLS 1.3, server CertificateVerify\x00", th.slice() });
+        hs.peer_scheme = scheme;
     }
 
     fn onFinished(hs: *ClientHandshake, msg: []const u8) Error!void {

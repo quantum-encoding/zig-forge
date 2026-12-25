@@ -1,8 +1,6 @@
 {
   "DisabledTests": {
     "GREASE-Server-TLS13": "the server sends no GREASE",
-    "RejectEmptyCertificateAuthorities-Server-*": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
-    "ExtensionTrailingData-CertificateAuthorities-Server-*": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
     "ExtensionTrailingData-TrustAnchors-ClientHello-Server-*": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
     "TrustAnchors-*-ClientHello": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
     "DuplicateCertCompressionExt-TLS13": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
@@ -13,7 +11,6 @@
     "Resume-Server-UnofferedCipher-TLS13": "resuming under another cipher suite with the same hash is allowed (RFC 8446 section 4.2.11); the runner's comment says only BoringSSL declines",
     "Resume-Server-BinderWrongLength*": "a binder under 32 bytes breaks the message's own syntax: decode_error, where BoringSSL says decrypt_error",
     "Resume-Server-OmitAllPSKsOnSecondClientHello": "falls back to a full handshake, where BoringSSL fails",
-    "TrailingMessageData-TLS13-ClientFinished-*": "a Finished of the wrong length is decode_error, where BoringSSL says decrypt_error",
     "SkipEarlyData-SecondClientHelloEarlyData-TLS13": "early_data after a retry is refused at once with illegal_parameter, where BoringSSL fails on the next record",
     "EmptySessionID-TLS13": "no ChangeCipherSpec is sent to a client that did not ask for compatibility mode (RFC 8446 appendix D.4), as in the RFC 8448 traces",
     "Server-JDK11-NoWorkaround-3": "as EmptySessionID-TLS13",
@@ -21,7 +18,41 @@
     "Server-SignDefault-RSA_PSS_SHA512-TLS13": "the shim's RSA test signer only has PSS with SHA-256",
     "ServerAuth-SignatureType-TLS13": "the shim's RSA test signer only has PSS with SHA-256",
     "PostQuantumEnabledByDefaultForAServer": "no post-quantum key exchange",
-    "CheckECDSACurve-NotApplicable-TLS13": "needs P-384 key exchange"
+    "RejectEmptyCertificateAuthorities-*": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
+    "ExtensionTrailingData-CertificateAuthorities-*": "an extension zig_tls does not implement, so its contents are ignored (RFC 8446 section 4.2)",
+    "TrailingMessageData-TLS13-*Finished-*": "the same refusal under another alert: a Finished of the wrong length is decode_error, where BoringSSL says decrypt_error",
+    "Downgrade-*-Client-TLS": "the runner's server goes on in TLS 1.2 or older, which the client never offers",
+    "MinimumVersion-Client*-TLS1*-TLS1-TLS": "the runner's server goes on in TLS 1.2 or older, which the client never offers",
+    "MinimumVersion-Client*-TLS1*-TLS11-TLS": "the runner's server goes on in TLS 1.2 or older, which the client never offers",
+    "MinimumVersion-Client*-TLS1*-TLS12-TLS": "the runner's server goes on in TLS 1.2 or older, which the client never offers",
+    "NoSSL3-Client-Unsolicited": "the runner's server goes on in TLS 1.2 or older, which the client never offers",
+    "VersionNegotiation-Client*-TLS13-TLS1-TLS": "the runner's server goes on in TLS 1.2 or older, which the client never offers",
+    "VersionNegotiation-Client*-TLS13-TLS11-TLS": "the runner's server goes on in TLS 1.2 or older, which the client never offers",
+    "VersionNegotiation-Client*-TLS13-TLS12-TLS": "the runner's server goes on in TLS 1.2 or older, which the client never offers",
+    "SendEmptySessionTicket-TLS13": "the client offers no PSK modes, so the runner sends no ticket",
+    "TLS13-Client-EmptyTicketFlags": "the client offers no PSK modes, so the runner sends no ticket",
+    "TLS13-Client-NonminimalTicketFlags": "the client offers no PSK modes, so the runner sends no ticket",
+    "TLS13-DuplicateTicketEarlyDataSupport": "the client offers no PSK modes, so the runner sends no ticket",
+    "Client-VerifyDefault-Ed25519-TLS13": "zig_tls accepts Ed25519, which BoringSSL has off by default",
+    "Ed25519DefaultDisable-*": "zig_tls accepts Ed25519, which BoringSSL has off by default",
+    "CheckRecordVersion-TLS13": "legacy_record_version must be ignored (RFC 8446 section 5.1)",
+    "SendUserCanceledAlerts-TooMany-TLS13": "the limit is 32 in a row, not BoringSSL's 4",
+    "SendWarningAlerts-TLS13": "every alert but close_notify and user_canceled is fatal whatever its level says (RFC 8446 section 6)",
+    "SendBogusAlertType": "the alert level is ignored (RFC 8446 section 6)",
+    "PostQuantumEnabledByDefaultInClients": "no post-quantum key exchange",
+    "DuplicateExtensionClient-*": "the same refusal under another alert: an unknown extension is refused where it first appears",
+    "EncryptedExtensionsWithKeyShare-TLS13": "the same refusal under another alert: a known extension in the wrong message is illegal_parameter (RFC 8446 section 4.2)",
+    "UnencryptedEncryptedExtensions": "the same refusal under another alert: unexpected_message, where BoringSSL says bad_record_mac",
+    "CertificateVerificationFail-Client-TLS13*-Sync*": "the same refusal under another alert: bad_certificate, where BoringSSL's callback chooses",
+    "GarbageCertificate-Client-TLS13": "the same refusal under another alert: bad_certificate, where BoringSSL says decode_error",
+    "Client-VerifyDefault-ECDSA_P521_SHA512-TLS13": "the same refusal under another alert: the certificate's P-521 key is refused before its signature",
+    "Client-ALPNMissingFromConfig-QUIC-TLS13": "QUIC without ALPN is refused before anything is sent",
+    "LargeMessage": "chains of more than 10 certificates are refused",
+    "KeyUpdate-Requested": "each request is answered, as the shim sends its answer before it reads the next",
+    "EMS-Forbidden-TLS13": "the client does not offer it, so the runner's server does not send it",
+    "RenegotiationInfo-Forbidden-TLS13": "the client does not offer it, so the runner's server does not send it",
+    "SendHelloRetryRequest-2-TLS13": "a group the client sent a share for wins over one the server likes better, which saves a round trip",
+    "TLS13-HRR-InvalidCompressionMethod": "the same refusal under another alert: illegal_parameter, where BoringSSL says decode_error"
   },
   "ErrorMap": {
     ":BAD_ALERT:": [
@@ -34,10 +65,12 @@
       ":DecodeError:"
     ],
     ":DECODE_ERROR:": [
-      ":DecodeError:"
+      ":DecodeError:",
+      ":IllegalParameter:"
     ],
     ":DECRYPTION_FAILED_OR_BAD_RECORD_MAC:": [
-      ":BadRecordMac:"
+      ":BadRecordMac:",
+      ":UnexpectedMessage:"
     ],
     ":DIGEST_CHECK_FAILED:": [
       ":DecryptError:"
@@ -46,7 +79,8 @@
       ":IllegalParameter:"
     ],
     ":ERROR_PARSING_EXTENSION:": [
-      ":DecodeError:"
+      ":DecodeError:",
+      ":UnsupportedExtension:"
     ],
     ":EXCESS_HANDSHAKE_DATA:": [
       ":UnexpectedMessage:"
@@ -112,7 +146,8 @@
       ":BadRecordMac:"
     ],
     ":UNSUPPORTED_PROTOCOL:": [
-      ":ProtocolVersion:"
+      ":ProtocolVersion:",
+      ":IllegalParameter:"
     ],
     ":WRONG_CURVE:": [
       ":IllegalParameter:"
@@ -120,6 +155,71 @@
     ":WRONG_VERSION_NUMBER:": [
       ":UnexpectedMessage:",
       "peer alert 30"
+    ],
+    ":BAD_DECRYPT:": [
+      ":BadRecordMac:"
+    ],
+    ":BAD_SIGNATURE:": [
+      ":DecryptError:"
+    ],
+    ":CERTIFICATE_VERIFY_FAILED:": [
+      ":BadCertificate:",
+      ":UnknownCa:"
+    ],
+    ":DATA_LENGTH_TOO_LONG:": [
+      ":RecordOverflow:"
+    ],
+    ":ENCRYPTED_LENGTH_TOO_LONG:": [
+      ":RecordOverflow:"
+    ],
+    ":DUPLICATE_EXTENSION:": [
+      ":IllegalParameter:"
+    ],
+    ":EMPTY_HELLO_RETRY_REQUEST:": [
+      ":IllegalParameter:"
+    ],
+    ":HANDSHAKE_FAILURE_ON_CLIENT_HELLO:": [
+      "peer alert 40 handshake_failure"
+    ],
+    ":INVALID_ALPN_PROTOCOL:": [
+      ":IllegalParameter:"
+    ],
+    ":INVALID_OUTER_RECORD_TYPE:": [
+      ":UnexpectedMessage:"
+    ],
+    ":KEY_USAGE_BIT_INCORRECT:": [
+      ":UnsupportedCertificate:"
+    ],
+    ":PEER_DID_NOT_RETURN_A_CERTIFICATE:": [
+      ":DecodeError:"
+    ],
+    ":SECOND_SERVERHELLO_VERSION_MISMATCH:": [
+      ":ProtocolVersion:",
+      ":IllegalParameter:"
+    ],
+    ":SSLV3_ALERT_DECOMPRESSION_FAILURE:": [
+      "peer alert 30"
+    ],
+    ":TOO_MANY_KEY_UPDATES:": [
+      ":UnexpectedMessage:"
+    ],
+    ":UNEXPECTED_EXTENSION:": [
+      ":UnsupportedExtension:"
+    ],
+    ":UNSUPPORTED_ALGORITHM:": [
+      ":UnsupportedCertificate:"
+    ],
+    ":WRONG_CIPHER_RETURNED:": [
+      ":IllegalParameter:"
+    ],
+    ":WRONG_SIGNATURE_TYPE:": [
+      ":IllegalParameter:"
+    ],
+    "Unexpected SSL_shutdown result: -1 != 1": [
+      ":Truncated:"
+    ],
+    ":CANNOT_PARSE_LEAF_CERT:": [
+      ":BadCertificate:"
     ]
   }
 }

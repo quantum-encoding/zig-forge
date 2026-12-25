@@ -1,5 +1,5 @@
 //! The program BoringSSL's test runner (BoGo) starts for each connection test: it plays the
-//! server with zig_tls and does what the runner's flags say. Run it with tools/bogo.sh.
+//! server or the client with zig_tls and does what the runner's flags say. Run it with tools/bogo.sh.
 //!
 //! A flag this shim does not know, or a feature zig_tls does not have, exits 89, which the
 //! runner counts as "unimplemented" and not as a pass.
@@ -28,6 +28,7 @@ const PerConnection = struct {
     export_label: []const u8 = "",
     export_context: []const u8 = "",
     no_ticket: bool = false,
+    peer_scheme: u16 = 0,
 };
 
 const Options = struct {
@@ -55,6 +56,13 @@ const Options = struct {
     reject_alpn: bool = false,
     /// The runner told a BoringSSL shim to refuse older versions too.
     only_tls13: bool = false,
+    host_name: ?[]const u8 = null,
+    advertised: std.ArrayListUnmanaged([]const u8) = .empty,
+    trust_cert: ?[]const u8 = null,
+    verify_fail: bool = false,
+    verify_prefs: bool = false,
+    verify_peer: bool = false,
+    unknown_alpn: bool = false,
 };
 
 var opt: Options = .{};
@@ -80,8 +88,9 @@ pub fn main(init: std.process.Init) !void {
     var args = try init.minimal.args.iterateAllocator(arena);
     _ = args.next();
     try parseArgs(&args);
-    if (!opt.server) unimplemented("client");
+    if (!opt.server) return clientMain();
     if (opt.credentials.items.len == 0) unimplemented("no certificate");
+    if (opt.verify_peer) unimplemented("client certificates");
 
     var ring: tls.tickets.Keyring = .{ .current = .generate(tls.system.entropy) };
     for (0..opt.resume_count + 1) |i| {
@@ -95,21 +104,71 @@ pub fn main(init: std.process.Init) !void {
             .clock = .{ .nowFn = now },
             .credentials = opt.credentials.items,
             .cipher_suites = if (opt.suites.items.len != 0) opt.suites.items else (tls.Config{ .entropy = tls.system.entropy, .credentials = &.{} }).cipher_suites,
-            .groups = if (opt.curves.items.len != 0) opt.curves.items else &.{ .x25519, .secp256r1 },
+            .groups = if (opt.curves.items.len != 0) opt.curves.items else &.{ .x25519, .secp256r1, .secp384r1 },
             .alpn = alpn,
             .ticket_keys = if (per.no_ticket) null else &ring,
         };
         const fd = try connect();
-        if (opt.quic) quicExchange(&config, per, i != 0, fd) catch |e| closeAndFail(fd, e) else {
+        if (opt.quic) quicExchange(tls.Handshake, &config, per, i != 0, fd) catch |e| closeAndFail(fd, e) else {
             var c = try tls.Connection.init(gpa, &config, .{});
             defer c.deinit();
-            tlsExchange(&c, per, i != 0, fd) catch |e| {
+            tlsExchange(tls.Connection, tls.Stream(Transport), &c, per, i != 0, fd) catch |e| {
                 if (c.peerAlert()) |a| std.debug.print("peer alert {d} {s}\n", .{ @backingInt(a), std.enums.tagName(tls.AlertDescription, a) orelse "" });
                 closeAndFail(fd, e);
             };
         }
         drain(fd);
     }
+}
+
+fn clientMain() !void {
+    if (opt.resume_count != 0) unimplemented("client resumption");
+    if (opt.unknown_alpn) unimplemented("accepting an ALPN protocol that was not offered");
+    if (opt.quic_params.len != 0 and !opt.quic) unimplemented("transport parameters without QUIC");
+    if (opt.verify_prefs) unimplemented("configurable signature schemes");
+    if (opt.credentials.items.len != 0) unimplemented("client certificate");
+    const per = &opt.per[0];
+    var roots: tls.trust.Bundle = .empty;
+    const wall = std.Io.Clock.real.now(io).toSeconds();
+    if (opt.trust_cert) |path| {
+        // Some tests name a root that was never written: then nothing is trusted.
+        if (std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20))) |pem| {
+            try tls.trust.addRootsFromPem(arena, &roots, pem, wall);
+        } else |_| {}
+    }
+    const defaults: tls.ClientConfig = .{ .entropy = tls.system.entropy, .server_name = "x", .trust = .{ .roots = &roots }, .now = 0 };
+    const config: tls.ClientConfig = .{
+        .entropy = tls.system.entropy,
+        // An address is not sent, as BoringSSL sends no name when it was given none.
+        .server_name = opt.host_name orelse "127.0.0.1",
+        // The runner's certificates carry no name to check.
+        .trust = .{ .custom = .{ .ctx = &roots, .verifyFn = verifyPath } },
+        .now = wall,
+        .alpn = opt.advertised.items,
+        .require_alpn = opt.quic,
+        .cipher_suites = if (opt.suites.items.len != 0) opt.suites.items else defaults.cipher_suites,
+        .groups = if (opt.curves.items.len != 0) opt.curves.items else defaults.groups,
+    };
+    const fd = try connect();
+    if (opt.quic) quicExchange(tls.ClientHandshake, &config, per, false, fd) catch |e| closeAndFail(fd, e) else {
+        var c = try tls.ClientConnection.init(gpa, &config, .{});
+        defer c.deinit();
+        tlsExchange(tls.ClientConnection, tls.ClientStream(Transport), &c, per, false, fd) catch |e| {
+            if (c.peerAlert()) |a| {
+                // The runner's server wants to go on in an older version.
+                if (a == .protocol_version and !opt.only_tls13) closeAndFail(fd, error.ProtocolVersion);
+                std.debug.print("peer alert {d} {s}\n", .{ @backingInt(a), std.enums.tagName(tls.AlertDescription, a) orelse "" });
+            }
+            closeAndFail(fd, e);
+        };
+    }
+    drain(fd);
+}
+
+fn verifyPath(ctx: ?*anyopaque, chain: []const []const u8, _: []const u8, unix: i64) tls.trust.Error!void {
+    if (opt.verify_fail) return error.BadCertificate;
+    const roots: *const tls.trust.Bundle = @ptrCast(@alignCast(ctx.?));
+    if (opt.trust_cert != null) try tls.trust.verifyChain(roots, chain, unix);
 }
 
 fn closeAndFail(fd: Fd, e: anyerror) noreturn {
@@ -126,16 +185,15 @@ fn now(_: ?*anyopaque) u64 {
 // ---- flags ----
 
 const ignored = [_][]const u8{
+
     // Harmless here: they ask for what zig_tls does anyway or for callbacks it does not have.
-    "-use-early-callback",            "-install-ddos-callback",       "-implicit-handshake",
-    "-peek-then-read",                "-no-op-extra-handshake",       "-handshake-twice",
-    "-expect-extended-master-secret", "-expect-secure-renegotiation", "-renegotiate-freely",
-    "-renegotiate-ignore",            "-renegotiate-explicit",        "-forbid-renegotiation-after-handshake",
-    "-permute-extensions",            "-allow-unknown-alpn-protos",   "-expect-no-session-id",
-    "-use-ticket-callback",           "-no-tls11",                    "-no-tls1",
-    "-use-ticket-aead-callback",
+    "-use-early-callback",    "-install-ddos-callback",    "-implicit-handshake",            "-peek-then-read",
+    "-no-op-extra-handshake", "-handshake-twice",          "-expect-extended-master-secret", "-expect-secure-renegotiation",
+    "-renegotiate-freely",    "-renegotiate-ignore",       "-renegotiate-explicit",          "-forbid-renegotiation-after-handshake",
+    "-permute-extensions",    "-expect-no-session-id",     "-use-ticket-callback",           "-no-tls11",
+    "-no-tls1",               "-use-ticket-aead-callback",
 };
-const ignored_with_value = [_][]const u8{ "-write-settings", "-trust-cert", "-cipher", "-handshaker-path", "-advertise-alpn", "-verify-prefs", "-expect-selected-credential", "-mtu", "-expect-total-renegotiations" };
+const ignored_with_value = [_][]const u8{ "-write-settings", "-cipher", "-handshaker-path", "-expect-selected-credential", "-mtu", "-expect-total-renegotiations" };
 
 fn parseArgs(args: anytype) !void {
     var cert_file: ?[]const u8 = null;
@@ -178,6 +236,9 @@ fn parseArgs(args: anytype) !void {
             continue;
         } else if (is.f("-expect-curve-id")) {
             setPer(both, "curve", try num(u16, args));
+            continue;
+        } else if (is.f("-expect-peer-signature-algorithm")) {
+            setPer(both, "peer_scheme", try num(u16, args));
             continue;
         } else if (is.f("-expect-session-miss")) {
             setPer(both, "session_miss", true);
@@ -235,6 +296,26 @@ fn parseArgs(args: anytype) !void {
             opt.async = true;
         } else if (is.f("-resume-count")) {
             opt.resume_count = try num(usize, args);
+        } else if (is.f("-host-name")) {
+            opt.host_name = try val(args);
+        } else if (is.f("-trust-cert")) {
+            opt.trust_cert = try val(args);
+        } else if (is.f("-verify-peer") or is.f("-use-custom-verify-callback") or is.f("-expect-verify-result") or is.f("-reverify-on-resume")) {
+            opt.verify_peer = true;
+        } else if (is.f("-allow-unknown-alpn-protos")) {
+            opt.unknown_alpn = true;
+        } else if (is.f("-verify-prefs")) {
+            _ = try val(args);
+            opt.verify_prefs = true;
+        } else if (is.f("-verify-fail")) {
+            opt.verify_fail = true;
+        } else if (is.f("-advertise-alpn")) {
+            var rest = try val(args);
+            while (rest.len != 0) {
+                const n = rest[0];
+                try opt.advertised.append(arena, rest[1..][0..n]);
+                rest = rest[1 + n ..];
+            }
         } else if (is.f("-min-version")) {
             opt.only_tls13 = try num(u16, args) >= 0x0304;
         } else if (is.f("-no-tls12")) {
@@ -246,6 +327,7 @@ fn parseArgs(args: anytype) !void {
             try opt.curves.append(arena, switch (v) {
                 0x1d => .x25519,
                 0x17 => .secp256r1,
+                0x18 => .secp384r1,
                 else => unimplemented("group"),
             });
         } else if (is.f("-tls13-ciphers")) {
@@ -399,16 +481,18 @@ const Transport = struct {
 
 // ---- TLS over records ----
 
-fn tlsExchange(c: *tls.Connection, per: *const PerConnection, resumed: bool, fd: Fd) !void {
+fn tlsExchange(comptime Conn: type, comptime Stream: type, c: *Conn, per: *const PerConnection, resumed: bool, fd: Fd) !void {
     var t: Transport = .{ .s = .{ .fd = fd } };
-    const s = tls.Stream(Transport).init(c, &t);
+    const s = Stream.init(c, &t);
     try s.handshake(null);
     checkNegotiated(&c.hs, per, resumed);
 
     if (per.export_len != 0) try s.writeAll(try exported(&c.hs, per));
     if (opt.export_traffic_secrets) {
-        const r = c.hs.client_app.slice();
-        const w = c.hs.server_app.slice();
+        const ours = if (opt.server) c.hs.server_app else c.hs.client_app;
+        const theirs = if (opt.server) c.hs.client_app else c.hs.server_app;
+        const r = theirs.slice();
+        const w = ours.slice();
         var len: [2]u8 = undefined;
         std.mem.writeInt(u16, &len, @intCast(r.len), .little);
         try s.writeAll(try std.mem.concat(arena, u8, &.{ &len, r, w }));
@@ -441,16 +525,25 @@ fn tlsExchange(c: *tls.Connection, per: *const PerConnection, resumed: bool, fd:
     }
 }
 
-fn exported(hs: *const tls.Handshake, per: *const PerConnection) ![]const u8 {
+fn exported(hs: anytype, per: *const PerConnection) ![]const u8 {
     const out = try arena.alloc(u8, per.export_len);
     try hs.exportKeyingMaterial(per.export_label, per.export_context, out);
     return out;
 }
 
-fn checkNegotiated(hs: *const tls.Handshake, per: *const PerConnection, resumed: bool) void {
+fn checkNegotiated(hs: anytype, per: *const PerConnection, resumed: bool) void {
+    if (@TypeOf(hs.*) == tls.ClientHandshake) {
+        if (per.peer_scheme != 0 and per.peer_scheme != hs.peer_scheme) failed("signature scheme {x}", .{hs.peer_scheme});
+        return checkCommon(hs, per);
+    }
+    if (per.peer_scheme != 0) unimplemented("client certificate");
     if (hs.resumed != (resumed and !per.session_miss)) failed("session resumed: {}", .{hs.resumed});
     if (per.server_name) |want| if (!std.mem.eql(u8, want, hs.serverName() orelse "")) failed("server name {?s}", .{hs.serverName()});
     if (per.no_server_name and hs.serverName() != null) failed("server name {?s}", .{hs.serverName()});
+    checkCommon(hs, per);
+}
+
+fn checkCommon(hs: anytype, per: *const PerConnection) void {
     if (per.alpn) |want| if (!std.mem.eql(u8, want, hs.alpn() orelse "")) failed("alpn {?s}", .{hs.alpn()});
     if (per.cipher != 0 and per.cipher != @backingInt(hs.suite)) failed("cipher {t}", .{hs.suite});
     if (per.curve != 0 and per.curve != @backingInt(hs.group)) failed("group {t}", .{hs.group});
@@ -460,94 +553,101 @@ fn checkNegotiated(hs: *const tls.Handshake, per: *const PerConnection, resumed:
 
 // ---- TLS over BoGo's stand-in for QUIC (runner/mock_quic_transport.go) ----
 
-const Quic = struct {
-    hs: tls.Handshake,
-    s: tls.system.Socket,
-    read: [4]Key = @splat(.{}),
-    write: [4]Key = @splat(.{}),
-    params: ?[]const u8 = null,
+fn Quic(comptime Hs: type) type {
+    return struct {
+        const Self = @This();
+        hs: Hs,
+        s: tls.system.Socket,
+        read: [4]Key = @splat(.{}),
+        write: [4]Key = @splat(.{}),
+        params: ?[]const u8 = null,
 
-    const Key = struct { suite: u16 = 0, secret: tls.Secret = .{} };
+        const Key = struct { suite: u16 = 0, secret: tls.Secret = .{} };
 
-    fn id(level: tls.Level) u8 {
-        return switch (level) {
-            .initial => 0,
-            .handshake => 2,
-            .application => 3,
-        };
-    }
-
-    fn send(q: *Quic, kind: u8, level: tls.Level, data: []const u8) !void {
-        const k = &q.write[id(level)];
-        const all = try arena.alloc(u8, 8 + k.secret.len + data.len);
-        all[0] = kind;
-        all[1] = id(level);
-        std.mem.writeInt(u16, all[2..4], k.suite, .big);
-        std.mem.writeInt(u32, all[4..8], @intCast(k.secret.len + data.len), .big);
-        @memcpy(all[8..][0..k.secret.len], k.secret.slice());
-        @memcpy(all[8 + k.secret.len ..], data);
-        try q.s.sendAll(all);
-    }
-
-    fn readAll(q: *Quic, out: []u8) !void {
-        var at: usize = 0;
-        while (at < out.len) {
-            const n = try q.s.recv(out[at..]);
-            if (n == 0) return error.EndOfStream;
-            at += n;
-        }
-    }
-
-    /// The next record's type and contents; handshake records are fed to the core here.
-    fn next(q: *Quic) !struct { u8, []const u8 } {
-        while (true) {
-            var h: [8]u8 = undefined;
-            try q.readAll(&h);
-            const body = try arena.alloc(u8, std.mem.readInt(u32, h[4..8], .big));
-            try q.readAll(body);
-            const level: tls.Level = switch (h[1]) {
-                0 => .initial,
-                1 => continue, // early data: no keys for it, so it is dropped
-                2 => .handshake,
-                3 => .application,
-                else => return error.BadLevel,
+        fn id(level: tls.Level) u8 {
+            return switch (level) {
+                .initial => 0,
+                .handshake => 2,
+                .application => 3,
             };
-            const k = &q.read[h[1]];
-            if (std.mem.readInt(u16, h[2..4], .big) != k.suite) return error.WrongSuite;
-            if (body.len < k.secret.len or !std.mem.eql(u8, body[0..k.secret.len], k.secret.slice())) return error.WrongSecret;
-            const data = body[k.secret.len..];
-            if (h[0] == 22) {
-                const alert_level: tls.Level = if (q.write[3].suite != 0) .application else .initial;
-                q.hs.feed(level, data) catch |e| {
-                    try q.send(21, alert_level, &.{ 2, @backingInt(q.hs.alert().?) });
-                    return e;
-                };
-                try q.pump();
-            }
-            return .{ h[0], data };
         }
-    }
 
-    fn pump(q: *Quic) !void {
-        while (q.hs.nextEvent()) |ev| switch (ev) {
-            .peer_transport_parameters => |p| q.params = p,
-            .need_transport_parameters => try q.hs.setTransportParameters(opt.quic_params),
-            .write => |w| try q.send(22, w.level, w.bytes),
-            .secret => |s| {
-                const side = if (s.side == .client) &q.read else &q.write;
-                side[id(s.level)] = .{ .suite = @backingInt(s.suite), .secret = s.secret.* };
-            },
-            .complete => {},
-        };
-    }
-};
+        fn send(q: *Self, kind: u8, level: tls.Level, data: []const u8) !void {
+            const k = &q.write[id(level)];
+            const all = try arena.alloc(u8, 8 + k.secret.len + data.len);
+            all[0] = kind;
+            all[1] = id(level);
+            std.mem.writeInt(u16, all[2..4], k.suite, .big);
+            std.mem.writeInt(u32, all[4..8], @intCast(k.secret.len + data.len), .big);
+            @memcpy(all[8..][0..k.secret.len], k.secret.slice());
+            @memcpy(all[8 + k.secret.len ..], data);
+            try q.s.sendAll(all);
+        }
 
-fn quicExchange(config: *const tls.Config, per: *const PerConnection, resumed: bool, fd: Fd) !void {
-    var q: Quic = .{
-        .hs = .init(gpa, config, .{ .transport = .{ .quic = .{} } }),
+        fn readAll(q: *Self, out: []u8) !void {
+            var at: usize = 0;
+            while (at < out.len) {
+                const n = try q.s.recv(out[at..]);
+                if (n == 0) return error.EndOfStream;
+                at += n;
+            }
+        }
+
+        /// The next record's type and contents; handshake records are fed to the core here.
+        fn next(q: *Self) !struct { u8, []const u8 } {
+            while (true) {
+                var h: [8]u8 = undefined;
+                try q.readAll(&h);
+                const body = try arena.alloc(u8, std.mem.readInt(u32, h[4..8], .big));
+                try q.readAll(body);
+                const level: tls.Level = switch (h[1]) {
+                    0 => .initial,
+                    1 => continue, // early data: no keys for it, so it is dropped
+                    2 => .handshake,
+                    3 => .application,
+                    else => return error.BadLevel,
+                };
+                const k = &q.read[h[1]];
+                if (std.mem.readInt(u16, h[2..4], .big) != k.suite) return error.WrongSuite;
+                if (body.len < k.secret.len or !std.mem.eql(u8, body[0..k.secret.len], k.secret.slice())) return error.WrongSecret;
+                const data = body[k.secret.len..];
+                if (h[0] == 22) {
+                    const alert_level: tls.Level = if (q.write[3].suite != 0) .application else if (q.write[2].suite != 0) .handshake else .initial;
+                    q.hs.feed(level, data) catch |e| {
+                        try q.send(21, alert_level, &.{ 2, @backingInt(q.hs.alert().?) });
+                        return e;
+                    };
+                    try q.pump();
+                }
+                return .{ h[0], data };
+            }
+        }
+
+        fn pump(q: *Self) !void {
+            while (q.hs.nextEvent()) |ev| switch (ev) {
+                .peer_transport_parameters => |p| q.params = p,
+                .need_transport_parameters => if (Hs == tls.Handshake) try q.hs.setTransportParameters(opt.quic_params),
+                .write => |w| try q.send(22, w.level, w.bytes),
+                .secret => |s| {
+                    const side = if ((s.side == .server) == opt.server) &q.write else &q.read;
+                    side[id(s.level)] = .{ .suite = @backingInt(s.suite), .secret = s.secret.* };
+                },
+                .complete => {},
+            };
+        }
+    };
+}
+
+fn quicExchange(comptime Hs: type, config: anytype, per: *const PerConnection, resumed: bool, fd: Fd) !void {
+    var q: Quic(Hs) = .{
+        .hs = .init(gpa, config, .{ .transport = .{ .quic = if (Hs == tls.Handshake) .{} else opt.quic_params } }),
         .s = .{ .fd = fd },
     };
     defer q.hs.deinit();
+    if (Hs == tls.ClientHandshake) {
+        try q.hs.start();
+        try q.pump();
+    }
     while (!q.hs.isComplete()) {
         const kind, _ = try q.next();
         if (kind != 22) return error.UnexpectedRecord;
