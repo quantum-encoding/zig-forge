@@ -6,4 +6,6 @@ test {
     _ = @import("negative_test.zig");
     _ = @import("credentials_test.zig");
     _ = @import("connection_test.zig");
+    _ = @import("client_test.zig");
+    _ = @import("client_rfc8448_test.zig");
 }

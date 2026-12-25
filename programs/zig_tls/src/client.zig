@@ -49,6 +49,9 @@ pub const ClientOptions = struct {
     transport: Transport = .tls,
     /// Look like a TLS 1.2 resumption to middleboxes (RFC 8446 appendix D.4). Never in QUIC.
     middlebox_compat: bool = true,
+    /// Further extensions for the ClientHello. The server may then answer with the same types in
+    /// EncryptedExtensions; the answers are not looked at.
+    extensions: []const handshake.Extension = &.{},
 
     pub const Transport = union(enum) {
         tls,
@@ -305,6 +308,10 @@ pub const ClientHandshake = struct {
             try w.vector(u16, hs.cookie);
             try w.close(u16, e);
         }
+        for (hs.options.extensions) |x| {
+            try w.int(u16, x.type);
+            try w.vector(u16, x.data);
+        }
         switch (hs.options.transport) {
             .tls => {},
             .quic => |params| {
@@ -487,7 +494,9 @@ pub const ClientHandshake = struct {
             },
             // Offered, but at home in another message.
             m.ext.supported_versions, m.ext.key_share, m.ext.signature_algorithms => return error.IllegalParameter,
-            else => return error.UnsupportedExtension,
+            else => for (hs.options.extensions) |x| {
+                if (x.type == e.type) break;
+            } else return error.UnsupportedExtension,
         };
         if (hs.chosen_alpn == null and hs.config.alpn.len != 0 and (quic or hs.config.require_alpn)) return error.NoApplicationProtocol;
         if (quic) {

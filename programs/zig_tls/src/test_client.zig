@@ -289,6 +289,11 @@ pub const Records = struct {
 };
 
 pub fn send(conn: *tls.Connection, bytes: []const u8) !void {
+    return sendTo(conn, bytes);
+}
+
+/// The same for either side's connection.
+pub fn sendTo(conn: anytype, bytes: []const u8) !void {
     var rest = bytes;
     while (rest.len != 0) {
         const n = try conn.recv(rest);
