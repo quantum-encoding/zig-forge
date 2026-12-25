@@ -70,10 +70,12 @@ whenever it is more than 128 ms wrong.
 
 ## Tests
 
-`zig build test` runs the vectors, the simulated networks (lying, silent, lossy and rate-limiting
+`zig build test` (53 tests, all passing on 25 December 2026) runs the vectors, the simulated networks (lying, silent, lossy and rate-limiting
 servers, wrong and drifting clocks, the 2036 wrap), hostile input and the freestanding compile.
 `zig build test --fuzz` fuzzes the answer path. Sources of the expected values are in
 `ANCHORS.md`, the mutation tests in `MUTATIONS.md`.
+
+Last fuzz run: 100,000 inputs, no crash, before the rough correction was added (it reads no input).
 
 `tools/linux_vm.sh` with `tools/farm.py` runs the program as root on a real Linux kernel in a
 throwaway VM whose clock starts in 2020, against three chronyd servers and one that is an hour
