@@ -47,8 +47,10 @@ fn harmless(b: []const u8, lines: bool) usize {
         0...8, 11...0x1f, 0x7f...0x9f => 0,
         // Marks and overrides of the direction of writing, and the separators of lines.
         0x061c, 0x200e, 0x200f, 0x2028...0x202e, 0x2066...0x2069 => 0,
-        // Without width: two names may look the same.
-        0x200b...0x200d, 0x2060, 0xfeff => 0,
+        // Without width or without ink: two names may look the same. The selectors of variants
+        // (0xfe00...0xfe0f) stay, as many an emoji has one.
+        0xad, 0x034f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b...0x180f, 0x200b...0x200d => 0,
+        0x2060...0x2065, 0x206a...0x206f, 0x3164, 0xfeff, 0xffa0, 0xfff9...0xfffb, 0xe0000...0xe0fff => 0,
         else => n,
     };
 }

@@ -4,8 +4,8 @@
     python3 -I tools/mutate.py <zig> <scratch dir> [id ...]
 
 Each mutation of tools/mutations.py replaces one snippet, which must occur once, in a copy under
-the scratch dir. Four run at a time. Prints the table of MUTATIONS.md; exit 1 when one survived
-or did not compile.
+the scratch dir. Half as many run at a time as there are cores. Prints the table of MUTATIONS.md;
+exit 1 when one survived or did not compile.
 """
 import concurrent.futures as cf
 import importlib.util
@@ -64,7 +64,7 @@ for m in module.MUTATIONS:
     assert len(m) == 5 and open(os.path.join(HERE, "src", m[1])).read().count(m[3]) == 1, m[0]
 chosen = [m for m in module.MUTATIONS if not only or m[0] in only]
 bad = 0
-with cf.ThreadPoolExecutor(4) as pool:
+with cf.ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
     for (ident, name, what, _, _), result, red in pool.map(run, chosen):
         bad += result != "red"
         more = f"; and {len(red) - 2} more" if len(red) > 2 else ""

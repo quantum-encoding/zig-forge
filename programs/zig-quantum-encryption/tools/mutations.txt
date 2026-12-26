@@ -1,0 +1,42 @@
+# FILE ==> CODE ==> OTHER CODE. For tools/mutate.py. Not here, as nothing can notice it: the check of
+# ct0, whose coefficients are at most 49 * 4096 in ML-DSA-65, less than GAMMA2. Nor the loop in rng.zig
+# that goes on after a short read, which no test can force.
+src/ml_kem_api.zig ==> hidden(@as(i16, 0) - bit) & 1665 ==> hidden(@as(i16, 0) - bit) & 1664
+src/ml_kem_api.zig ==> (same & a) | (~same & b) ==> (same & a) | (~same & a) | (b & 0)
+src/ml_kem_api.zig ==> for (a, b) |x, y| diff |= x ^ y; ==> for (a[0..1000], b[0..1000]) |x, y| diff |= x ^ y;
+src/ml_kem_api.zig ==> if (!std.crypto.timing_safe.eql([32]u8, computed, stored_hash.*)) return false; ==> if (std.crypto.timing_safe.eql([32]u8, computed, stored_hash.*) and false) return false;
+src/ml_kem_api.zig ==> return wipe.call(stack_depth, keyGenSeeded, .{ d, z }); ==> return keyGenSeeded(d, z);
+src/ml_kem_api.zig ==> return wipe.call(stack_depth, encapsSeeded, .{ ek, m }); ==> return encapsSeeded(ek, m);
+src/ml_kem_api.zig ==> return wipe.call(stack_depth, decapsUnwiped, .{ dk, c }); ==> return decapsUnwiped(dk, c);
+src/ml_kem_api.zig ==> const stack_depth = wipe.deep(32 * 1024, 56 * 1024); ==> const stack_depth = 8 * 1024;
+src/hybrid.zig ==> const stack_depth = wipe.deep(48 * 1024, 96 * 1024); ==> const stack_depth = 8 * 1024;
+src/ml_dsa.zig ==> wipe.deep(144 * 1024, 208 * 1024) ==> 32 * 1024
+src/ml_dsa.zig ==> if (too_large & 0x10 != 0) return error.InvalidSecretKey; ==> 
+src/ml_dsa.zig ==> | ((b >> 4) + room) ==> 
+src/ml_dsa.zig ==> if (hint_count > OMEGA) { ==> if (false) {
+src/ml_dsa.zig ==> if (!z.checkNorm(GAMMA1 - BETA)) { ==> if (!z.checkNorm(GAMMA1)) {
+src/ml_dsa.zig ==> if (!r0.checkNorm(GAMMA2 - BETA)) { ==> if (!r0.checkNorm(GAMMA2)) {
+src/ml_dsa.zig ==> if (ctx.len > MAX_CONTEXT_LEN) return DsaError.ContextTooLong; ==> if (ctx.len > 256) return DsaError.ContextTooLong;
+src/hybrid.zig ==> if (!mlkem.validateEncapsulationKey768(&mlkem_ek)) return HybridError.InvalidPublicKey; ==> 
+src/hybrid.zig ==> var ss_x = X25519.scalarmult(eph_sk.*, pk_x.*) catch return HybridError.InvalidPublicKey; ==> var ss_x = X25519.scalarmult(eph_sk.*, pk_x.*) catch @as([32]u8, @splat(0));
+src/hybrid.zig ==> .v2 => combineSecretsV2(&mlkem_result.K, &ss_x, &ct_x, pk_x), ==> .v2 => combineSecretsV2(&mlkem_result.K, &ss_x, pk_x, &ct_x),
+src/quantum_vault_ffi.zig ==> error.InvalidSecretKey => .mldsa_invalid_sk, ==> error.InvalidSecretKey => .mldsa_signing_failed,
+src/quantum_vault_ffi.zig ==> (message orelse return .invalid_parameter) ==> (message orelse return .success)
+worker/quantum-vault.js ==> if (length !== null && data.length !== length) throw ==> if (false) throw
+worker/quantum-vault.js ==> if (!(data instanceof Uint8Array)) throw ==> if (false) throw
+worker/quantum-vault.js ==> this.#base = this.#memory.buffer.byteLength; ==> this.#base = 65536;
+worker/quantum-vault.js ==> this.#next - this.#base).fill(0); ==> 0).fill(0);
+worker/quantum-vault.js ==> if (bytes?.length > MAX_MESSAGE_SIZE) throw ==> if (false) throw
+worker/quantum-vault.js ==> if (pk.length !== MLDSA65_PK_SIZE || signature.length !== MLDSA65_SIG_SIZE) return false; ==> 
+worker/index.js ==> if (size > MAX_BODY_SIZE) throw ==> if (false) throw
+worker/index.js ==> if (e instanceof MessageTooLarge) return json({ error: "message_too_large" }, 413); ==> 
+worker/index.js ==> if (typeof data[name] !== "string") throw ==> if (false) throw
+tools/secrets.zig ==> vault.complete = pos == data.len; ==> vault.complete = true;
+tools/secrets.zig ==> if (std.c.errno(fd) == .NOENT) return null; ==> if (std.c.errno(fd) != .SUCCESS) return null;
+tools/secrets.zig ==> if (!self.complete) return null; ==> 
+tools/secrets.zig ==> if (pos == buf.len) return error.TooLong; ==> if (pos == buf.len) return buf[0..pos];
+tools/secrets.zig ==> const written = writeAll(fd, data) and c.fsync(fd) == 0; ==> const written = writeAll(fd, data[0 .. data.len - 1]) and c.fsync(fd) == 0;
+tools/secrets.zig ==> if (!writeAll(1, msg)) fatal("Error: cannot write the output\n"); ==> _ = writeAll(1, msg);
+tools/secrets.zig ==> const rc = c.flock(fd, std.c.LOCK.EX); ==> const rc: c_int = 0;
+tools/secrets.zig ==> const real = c.realpath(path.ptr, null) orelse return path; ==> const real = c.realpath(path.ptr, null) orelse return path; if (c.unlink(path.ptr) == 5) return path;
+tools/secrets.zig ==> 0...8, 11, 12, 14...31 => print_stdout("\\u{x:0>4}", .{ch}), ==> 

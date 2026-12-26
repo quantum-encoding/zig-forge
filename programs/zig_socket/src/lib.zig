@@ -6,7 +6,9 @@
 
 //! zig_socket - Standalone Socket Library
 //!
-//! Two sub-modules:
+//! `websocket` and `ws_client` are zig_websocket's.
+//!
+//! Modules:
 //! - `tcp`: Raw TCP/UDP socket abstraction (cross-platform Linux/macOS/BSD)
 //! - `websocket`: RFC 6455 WebSocket protocol (frame parsing, handshake, connection state)
 //! - `ws_client`: WebSocket client using std.Io.Threaded
@@ -15,8 +17,8 @@ const std = @import("std");
 
 // Sub-modules (namespaced access)
 pub const tcp = @import("tcp.zig");
-pub const websocket = @import("websocket.zig");
-pub const ws_client = @import("client.zig");
+pub const websocket = @import("zig-websocket").websocket;
+pub const ws_client = @import("zig-websocket").client;
 
 // === TCP convenience re-exports ===
 pub const socket_t = tcp.socket_t;

@@ -15,11 +15,17 @@ const MLKEM768_SS_SIZE = 32;
 const MLDSA65_PK_SIZE = 1952;
 const MLDSA65_SK_SIZE = 4032;
 const MLDSA65_SIG_SIZE = 3309;
+const MLDSA65_SEED_SIZE = 32;
 
 const HYBRID_EK_SIZE = 1216;
 const HYBRID_DK_SIZE = 2432;
 const HYBRID_CT_SIZE = 1120;
 const HYBRID_SS_SIZE = 32;
+
+// The module's memory grows for a message and never shrinks.
+export const MAX_MESSAGE_SIZE = 1024 * 1024;
+
+export class MessageTooLarge extends RangeError {}
 
 // Error code descriptions
 const QV_ERRORS = {
@@ -43,6 +49,7 @@ const QV_ERRORS = {
   [-31]: "hybrid_encaps_failed",
   [-32]: "hybrid_decaps_failed",
   [-33]: "hybrid_invalid_pk",
+  [-34]: "hybrid_invalid_sk",
 };
 
 function checkError(code, op) {
@@ -52,10 +59,15 @@ function checkError(code, op) {
   }
 }
 
+function utf8(data) {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  if (bytes?.length > MAX_MESSAGE_SIZE) throw new MessageTooLarge(`QuantumVault: message exceeds ${MAX_MESSAGE_SIZE} bytes`);
+  return bytes;
+}
+
 export class QuantumVault {
   #instance;
   #memory;
-  #alloc;
   #exports;
 
   /**
@@ -77,29 +89,41 @@ export class QuantumVault {
     this.#exports = instance.exports;
     this.#memory = instance.exports.memory;
 
-    // Simple bump allocator using WASM linear memory
-    // The Zig code uses stack allocation, but we need heap space for passing data
-    this.#alloc = this.#stackAlloc.bind(this);
+    this.#base = this.#memory.buffer.byteLength;
   }
 
-  // Allocate from the end of WASM memory (simple bump pointer)
-  // Safe because we only use it transiently within a single API call
-  #stackBase = null;
+  // Buffers for the call in progress. They stand in pages added to the module's memory: below
+  // those are its stack and its tables, which a longer input must never reach.
+  #base = 0;
+  #next = 0;
 
-  #stackAlloc(size) {
-    if (!this.#stackBase) {
-      // Start allocating after the first 64KB (Zig's static data)
-      this.#stackBase = this.#memory.buffer.byteLength > 65536 ? 65536 : 4096;
-    }
-    const ptr = this.#stackBase;
-    this.#stackBase += size;
-    // Align to 8 bytes
-    this.#stackBase = (this.#stackBase + 7) & ~7;
+  #alloc(size) {
+    const ptr = this.#next;
+    const end = ptr + ((size + 7) & ~7);
+    const missing = end - this.#memory.buffer.byteLength;
+    if (missing > 0) this.#memory.grow(Math.ceil(missing / 65536)); // RangeError if there is no more
+    this.#next = end;
     return ptr;
   }
 
-  #resetStack() {
-    this.#stackBase = null;
+  // One call, given its inputs with the length each must have (null: any). What it wrote is
+  // wiped, or a later caller could find the keys of this one.
+  #call(name, inputs, f) {
+    const bytes = inputs.map(([what, data, length]) => {
+      if (!(data instanceof Uint8Array)) throw new TypeError(`QuantumVault.${name}: ${what} must be a Uint8Array`);
+      if (length !== null && data.length !== length) throw new RangeError(`QuantumVault.${name}: ${what} must have ${length} bytes`);
+      return data;
+    });
+    this.#next = this.#base;
+    try {
+      return f(...bytes.map((data) => {
+        const ptr = this.#alloc(Math.max(data.length, 1));
+        this.#writeBytes(ptr, data);
+        return ptr;
+      }));
+    } finally {
+      new Uint8Array(this.#memory.buffer, this.#base, this.#next - this.#base).fill(0);
+    }
   }
 
   #writeBytes(ptr, data) {
@@ -123,96 +147,70 @@ export class QuantumVault {
 
   /** Generate ML-KEM-768 keypair → { ek: Uint8Array, dk: Uint8Array } */
   mlKemKeygen() {
-    this.#resetStack();
-    const kpPtr = this.#alloc(MLKEM768_EK_SIZE + MLKEM768_DK_SIZE);
-    const rc = this.#exports.qv_mlkem768_keygen(kpPtr);
-    checkError(rc, "mlKemKeygen");
-    return {
-      ek: this.#readBytes(kpPtr, MLKEM768_EK_SIZE),
-      dk: this.#readBytes(kpPtr + MLKEM768_EK_SIZE, MLKEM768_DK_SIZE),
-    };
+    return this.#call("mlKemKeygen", [], () => {
+      const kpPtr = this.#alloc(MLKEM768_EK_SIZE + MLKEM768_DK_SIZE);
+      checkError(this.#exports.qv_mlkem768_keygen(kpPtr), "mlKemKeygen");
+      return {
+        ek: this.#readBytes(kpPtr, MLKEM768_EK_SIZE),
+        dk: this.#readBytes(kpPtr + MLKEM768_EK_SIZE, MLKEM768_DK_SIZE),
+      };
+    });
   }
 
   /** Encapsulate with public key → { sharedSecret: Uint8Array, ciphertext: Uint8Array } */
   mlKemEncaps(ek) {
-    this.#resetStack();
-    const ekPtr = this.#alloc(MLKEM768_EK_SIZE);
-    this.#writeBytes(ekPtr, ek);
-
-    const resultPtr = this.#alloc(MLKEM768_SS_SIZE + MLKEM768_CT_SIZE);
-    const rc = this.#exports.qv_mlkem768_encaps(ekPtr, resultPtr);
-    checkError(rc, "mlKemEncaps");
-    return {
-      sharedSecret: this.#readBytes(resultPtr, MLKEM768_SS_SIZE),
-      ciphertext: this.#readBytes(resultPtr + MLKEM768_SS_SIZE, MLKEM768_CT_SIZE),
-    };
+    return this.#call("mlKemEncaps", [["ek", ek, MLKEM768_EK_SIZE]], (ekPtr) => {
+      const resultPtr = this.#alloc(MLKEM768_SS_SIZE + MLKEM768_CT_SIZE);
+      checkError(this.#exports.qv_mlkem768_encaps(ekPtr, resultPtr), "mlKemEncaps");
+      return {
+        sharedSecret: this.#readBytes(resultPtr, MLKEM768_SS_SIZE),
+        ciphertext: this.#readBytes(resultPtr + MLKEM768_SS_SIZE, MLKEM768_CT_SIZE),
+      };
+    });
   }
 
   /** Decapsulate with private key → Uint8Array (32-byte shared secret) */
   mlKemDecaps(dk, ciphertext) {
-    this.#resetStack();
-    const dkPtr = this.#alloc(MLKEM768_DK_SIZE);
-    this.#writeBytes(dkPtr, dk);
-
-    const ctPtr = this.#alloc(MLKEM768_CT_SIZE);
-    this.#writeBytes(ctPtr, ciphertext);
-
-    const ssPtr = this.#alloc(MLKEM768_SS_SIZE);
-    const rc = this.#exports.qv_mlkem768_decaps(dkPtr, ctPtr, ssPtr);
-    checkError(rc, "mlKemDecaps");
-    return this.#readBytes(ssPtr, MLKEM768_SS_SIZE);
+    const inputs = [["dk", dk, MLKEM768_DK_SIZE], ["ciphertext", ciphertext, MLKEM768_CT_SIZE]];
+    return this.#call("mlKemDecaps", inputs, (dkPtr, ctPtr) => {
+      const ssPtr = this.#alloc(MLKEM768_SS_SIZE);
+      checkError(this.#exports.qv_mlkem768_decaps(dkPtr, ctPtr, ssPtr), "mlKemDecaps");
+      return this.#readBytes(ssPtr, MLKEM768_SS_SIZE);
+    });
   }
 
   // ─── ML-DSA-65 ───────────────────────────────────────────────────────
 
-  /** Generate ML-DSA-65 keypair → { pk: Uint8Array, sk: Uint8Array } */
+  /** Generate ML-DSA-65 keypair, from a 32-byte seed if given → { pk: Uint8Array, sk: Uint8Array } */
   mlDsaKeygen(seed = null) {
-    this.#resetStack();
-    const kpPtr = this.#alloc(MLDSA65_PK_SIZE + MLDSA65_SK_SIZE);
-    let seedPtr = 0; // null pointer
-    if (seed) {
-      seedPtr = this.#alloc(32);
-      this.#writeBytes(seedPtr, seed);
-    }
-    const rc = this.#exports.qv_mldsa65_keygen(kpPtr, seedPtr);
-    checkError(rc, "mlDsaKeygen");
-    return {
-      pk: this.#readBytes(kpPtr, MLDSA65_PK_SIZE),
-      sk: this.#readBytes(kpPtr + MLDSA65_PK_SIZE, MLDSA65_SK_SIZE),
-    };
+    const inputs = seed === null ? [] : [["seed", seed, MLDSA65_SEED_SIZE]];
+    return this.#call("mlDsaKeygen", inputs, (seedPtr = 0) => {
+      const kpPtr = this.#alloc(MLDSA65_PK_SIZE + MLDSA65_SK_SIZE);
+      checkError(this.#exports.qv_mldsa65_keygen(kpPtr, seedPtr), "mlDsaKeygen");
+      return {
+        pk: this.#readBytes(kpPtr, MLDSA65_PK_SIZE),
+        sk: this.#readBytes(kpPtr + MLDSA65_PK_SIZE, MLDSA65_SK_SIZE),
+      };
+    });
   }
 
   /** Sign message → Uint8Array (3309-byte signature) */
   mlDsaSign(sk, message, { randomized = true } = {}) {
-    this.#resetStack();
-    const skPtr = this.#alloc(MLDSA65_SK_SIZE);
-    this.#writeBytes(skPtr, sk);
-
-    const msgBytes = typeof message === "string" ? new TextEncoder().encode(message) : message;
-    const msgPtr = this.#alloc(msgBytes.length);
-    this.#writeBytes(msgPtr, msgBytes);
-
-    const sigPtr = this.#alloc(MLDSA65_SIG_SIZE);
-    const rc = this.#exports.qv_mldsa65_sign(skPtr, msgPtr, msgBytes.length, sigPtr, randomized ? 1 : 0);
-    checkError(rc, "mlDsaSign");
-    return this.#readBytes(sigPtr, MLDSA65_SIG_SIZE);
+    const msg = utf8(message);
+    return this.#call("mlDsaSign", [["sk", sk, MLDSA65_SK_SIZE], ["message", msg, null]], (skPtr, msgPtr) => {
+      const sigPtr = this.#alloc(MLDSA65_SIG_SIZE);
+      checkError(this.#exports.qv_mldsa65_sign(skPtr, msgPtr, msg.length, sigPtr, randomized ? 1 : 0), "mlDsaSign");
+      return this.#readBytes(sigPtr, MLDSA65_SIG_SIZE);
+    });
   }
 
-  /** Verify signature → boolean */
+  /** Verify signature → boolean. A key or signature of another length is not valid. */
   mlDsaVerify(pk, message, signature) {
-    this.#resetStack();
-    const pkPtr = this.#alloc(MLDSA65_PK_SIZE);
-    this.#writeBytes(pkPtr, pk);
-
-    const msgBytes = typeof message === "string" ? new TextEncoder().encode(message) : message;
-    const msgPtr = this.#alloc(msgBytes.length);
-    this.#writeBytes(msgPtr, msgBytes);
-
-    const sigPtr = this.#alloc(MLDSA65_SIG_SIZE);
-    this.#writeBytes(sigPtr, signature);
-
-    const rc = this.#exports.qv_mldsa65_verify(pkPtr, msgPtr, msgBytes.length, sigPtr);
-    return rc === 0;
+    if (pk.length !== MLDSA65_PK_SIZE || signature.length !== MLDSA65_SIG_SIZE) return false;
+    const msg = utf8(message);
+    const inputs = [["pk", pk, MLDSA65_PK_SIZE], ["message", msg, null], ["signature", signature, MLDSA65_SIG_SIZE]];
+    return this.#call("mlDsaVerify", inputs, (pkPtr, msgPtr, sigPtr) =>
+      this.#exports.qv_mldsa65_verify(pkPtr, msgPtr, msg.length, sigPtr) === 0);
   }
 
   /**
@@ -221,89 +219,61 @@ export class QuantumVault {
    * internal framing and is not. `context` is a string or Uint8Array of at most 255 bytes.
    */
   mlDsaSignWithContext(sk, message, context = new Uint8Array(0), { randomized = true } = {}) {
-    this.#resetStack();
-    const skPtr = this.#alloc(MLDSA65_SK_SIZE);
-    this.#writeBytes(skPtr, sk);
-
-    const msgBytes = typeof message === "string" ? new TextEncoder().encode(message) : message;
-    const msgPtr = this.#alloc(msgBytes.length);
-    this.#writeBytes(msgPtr, msgBytes);
-
-    const ctxBytes = typeof context === "string" ? new TextEncoder().encode(context) : context;
-    if (ctxBytes.length > 255) throw new RangeError("mlDsaSignWithContext: context exceeds 255 bytes");
-    const ctxPtr = this.#alloc(Math.max(ctxBytes.length, 1));
-    this.#writeBytes(ctxPtr, ctxBytes);
-
-    const sigPtr = this.#alloc(MLDSA65_SIG_SIZE);
-    const rc = this.#exports.qv_mldsa65_sign_v2(skPtr, msgPtr, msgBytes.length, ctxPtr, ctxBytes.length, sigPtr, randomized ? 1 : 0);
-    checkError(rc, "mlDsaSignWithContext");
-    return this.#readBytes(sigPtr, MLDSA65_SIG_SIZE);
+    const msg = utf8(message), ctx = utf8(context);
+    if (ctx.length > 255) throw new RangeError("mlDsaSignWithContext: context exceeds 255 bytes");
+    const inputs = [["sk", sk, MLDSA65_SK_SIZE], ["message", msg, null], ["context", ctx, null]];
+    return this.#call("mlDsaSignWithContext", inputs, (skPtr, msgPtr, ctxPtr) => {
+      const sigPtr = this.#alloc(MLDSA65_SIG_SIZE);
+      const rc = this.#exports.qv_mldsa65_sign_v2(skPtr, msgPtr, msg.length, ctxPtr, ctx.length, sigPtr, randomized ? 1 : 0);
+      checkError(rc, "mlDsaSignWithContext");
+      return this.#readBytes(sigPtr, MLDSA65_SIG_SIZE);
+    });
   }
 
   /** Verify a standard ML-DSA-65 signature (ours or anyone else's) → boolean */
   mlDsaVerifyWithContext(pk, message, signature, context = new Uint8Array(0)) {
-    this.#resetStack();
-    const pkPtr = this.#alloc(MLDSA65_PK_SIZE);
-    this.#writeBytes(pkPtr, pk);
-
-    const msgBytes = typeof message === "string" ? new TextEncoder().encode(message) : message;
-    const msgPtr = this.#alloc(msgBytes.length);
-    this.#writeBytes(msgPtr, msgBytes);
-
-    const ctxBytes = typeof context === "string" ? new TextEncoder().encode(context) : context;
-    if (ctxBytes.length > 255) return false;
-    const ctxPtr = this.#alloc(Math.max(ctxBytes.length, 1));
-    this.#writeBytes(ctxPtr, ctxBytes);
-
-    const sigPtr = this.#alloc(MLDSA65_SIG_SIZE);
-    this.#writeBytes(sigPtr, signature);
-
-    const rc = this.#exports.qv_mldsa65_verify_v2(pkPtr, msgPtr, msgBytes.length, ctxPtr, ctxBytes.length, sigPtr);
-    return rc === 0;
+    if (pk.length !== MLDSA65_PK_SIZE || signature.length !== MLDSA65_SIG_SIZE) return false;
+    const msg = utf8(message), ctx = utf8(context);
+    if (ctx.length > 255) return false;
+    const inputs = [["pk", pk, MLDSA65_PK_SIZE], ["message", msg, null], ["context", ctx, null], ["signature", signature, MLDSA65_SIG_SIZE]];
+    return this.#call("mlDsaVerifyWithContext", inputs, (pkPtr, msgPtr, ctxPtr, sigPtr) =>
+      this.#exports.qv_mldsa65_verify_v2(pkPtr, msgPtr, msg.length, ctxPtr, ctx.length, sigPtr) === 0);
   }
 
   // ─── Hybrid ML-KEM+X25519 ────────────────────────────────────────────
 
   /** Generate hybrid keypair → { ek: Uint8Array, dk: Uint8Array } */
   hybridKeygen() {
-    this.#resetStack();
-    const kpPtr = this.#alloc(HYBRID_EK_SIZE + HYBRID_DK_SIZE);
-    const rc = this.#exports.qv_hybrid_keygen(kpPtr);
-    checkError(rc, "hybridKeygen");
-    return {
-      ek: this.#readBytes(kpPtr, HYBRID_EK_SIZE),
-      dk: this.#readBytes(kpPtr + HYBRID_EK_SIZE, HYBRID_DK_SIZE),
-    };
+    return this.#call("hybridKeygen", [], () => {
+      const kpPtr = this.#alloc(HYBRID_EK_SIZE + HYBRID_DK_SIZE);
+      checkError(this.#exports.qv_hybrid_keygen(kpPtr), "hybridKeygen");
+      return {
+        ek: this.#readBytes(kpPtr, HYBRID_EK_SIZE),
+        dk: this.#readBytes(kpPtr + HYBRID_EK_SIZE, HYBRID_DK_SIZE),
+      };
+    });
   }
 
   /** Hybrid encapsulate → { sharedSecret: Uint8Array, ciphertext: Uint8Array } */
   hybridEncaps(ek) {
-    this.#resetStack();
-    const ekPtr = this.#alloc(HYBRID_EK_SIZE);
-    this.#writeBytes(ekPtr, ek);
-
-    const resultPtr = this.#alloc(HYBRID_SS_SIZE + HYBRID_CT_SIZE);
-    const rc = this.#exports.qv_hybrid_encaps(ekPtr, resultPtr);
-    checkError(rc, "hybridEncaps");
-    return {
-      sharedSecret: this.#readBytes(resultPtr, HYBRID_SS_SIZE),
-      ciphertext: this.#readBytes(resultPtr + HYBRID_SS_SIZE, HYBRID_CT_SIZE),
-    };
+    return this.#call("hybridEncaps", [["ek", ek, HYBRID_EK_SIZE]], (ekPtr) => {
+      const resultPtr = this.#alloc(HYBRID_SS_SIZE + HYBRID_CT_SIZE);
+      checkError(this.#exports.qv_hybrid_encaps(ekPtr, resultPtr), "hybridEncaps");
+      return {
+        sharedSecret: this.#readBytes(resultPtr, HYBRID_SS_SIZE),
+        ciphertext: this.#readBytes(resultPtr + HYBRID_SS_SIZE, HYBRID_CT_SIZE),
+      };
+    });
   }
 
   /** Hybrid decapsulate → Uint8Array (32-byte shared secret) */
   hybridDecaps(dk, ciphertext) {
-    this.#resetStack();
-    const dkPtr = this.#alloc(HYBRID_DK_SIZE);
-    this.#writeBytes(dkPtr, dk);
-
-    const ctPtr = this.#alloc(HYBRID_CT_SIZE);
-    this.#writeBytes(ctPtr, ciphertext);
-
-    const ssPtr = this.#alloc(HYBRID_SS_SIZE);
-    const rc = this.#exports.qv_hybrid_decaps(dkPtr, ctPtr, ssPtr);
-    checkError(rc, "hybridDecaps");
-    return this.#readBytes(ssPtr, HYBRID_SS_SIZE);
+    const inputs = [["dk", dk, HYBRID_DK_SIZE], ["ciphertext", ciphertext, HYBRID_CT_SIZE]];
+    return this.#call("hybridDecaps", inputs, (dkPtr, ctPtr) => {
+      const ssPtr = this.#alloc(HYBRID_SS_SIZE);
+      checkError(this.#exports.qv_hybrid_decaps(dkPtr, ctPtr, ssPtr), "hybridDecaps");
+      return this.#readBytes(ssPtr, HYBRID_SS_SIZE);
+    });
   }
 
   // ─── Utilities ────────────────────────────────────────────────────────
@@ -311,12 +281,8 @@ export class QuantumVault {
   /** Constant-time byte comparison */
   constantTimeEqual(a, b) {
     if (a.length !== b.length) return false;
-    this.#resetStack();
-    const aPtr = this.#alloc(a.length);
-    this.#writeBytes(aPtr, a);
-    const bPtr = this.#alloc(b.length);
-    this.#writeBytes(bPtr, b);
-    return this.#exports.qv_constant_time_eq(aPtr, bPtr, a.length) === 1;
+    return this.#call("constantTimeEqual", [["a", a, null], ["b", b, null]], (aPtr, bPtr) =>
+      this.#exports.qv_constant_time_eq(aPtr, bPtr, a.length) === 1);
   }
 
   /** Securely zero a buffer in WASM memory */

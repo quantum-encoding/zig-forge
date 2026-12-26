@@ -427,6 +427,142 @@ test "limits: frames of an animation" {
     }
 }
 
+/// An AVIF file of 64 by 64 made of parts, as the encoders do not write what is tried here.
+const Avif = struct {
+    b: std.ArrayList(u8) = .empty,
+
+    const gpa = testing.allocator;
+
+    fn put(f: *Avif, comptime T: type, v: T) !void {
+        try f.b.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToBig(T, v)));
+    }
+    /// Gives the place of the length, for `end`.
+    fn begin(f: *Avif, kind: *const [4]u8, full: bool) !usize {
+        const at = f.b.items.len;
+        try f.put(u32, 0);
+        try f.b.appendSlice(gpa, kind);
+        if (full) try f.put(u32, 0);
+        return at;
+    }
+    fn end(f: *Avif, at: usize) void {
+        std.mem.writeInt(u32, f.b.items[at..][0..4], @intCast(f.b.items.len - at), .big);
+    }
+
+    /// One picture, whose data is `data`. Its properties are listed `lists` times, and
+    /// `references` name it as what they describe.
+    fn make(data: []const u8, lists: u32, references: u16) ![]u8 {
+        var f: Avif = .{};
+        errdefer f.b.deinit(gpa);
+        const ftyp = try f.begin("ftyp", false);
+        try f.b.appendSlice(gpa, "avif\x00\x00\x00\x00avifmif1");
+        f.end(ftyp);
+        const meta = try f.begin("meta", true);
+        const hdlr = try f.begin("hdlr", true);
+        try f.b.appendSlice(gpa, "\x00\x00\x00\x00pict");
+        try f.b.appendNTimes(gpa, 0, 13);
+        f.end(hdlr);
+        const pitm = try f.begin("pitm", true);
+        try f.put(u16, 1);
+        f.end(pitm);
+        const iinf = try f.begin("iinf", true);
+        try f.put(u16, 1);
+        const infe = try f.begin("infe", true);
+        f.b.items[infe + 8] = 2;
+        try f.put(u16, 1);
+        try f.put(u16, 0);
+        try f.b.appendSlice(gpa, "av01\x00");
+        f.end(infe);
+        f.end(iinf);
+        const iloc = try f.begin("iloc", true);
+        try f.put(u16, 0x4400);
+        try f.put(u16, 1);
+        try f.put(u16, 1);
+        try f.put(u16, 0);
+        try f.put(u16, 1);
+        const place = f.b.items.len;
+        try f.put(u32, 0);
+        try f.put(u32, @intCast(data.len));
+        f.end(iloc);
+        const iref = try f.begin("iref", true);
+        const auxl = try f.begin("auxl", false);
+        try f.put(u16, 2);
+        try f.put(u16, references);
+        for (0..references) |_| try f.put(u16, 1);
+        f.end(auxl);
+        f.end(iref);
+        const iprp = try f.begin("iprp", false);
+        const ipco = try f.begin("ipco", false);
+        const ispe = try f.begin("ispe", true);
+        try f.put(u32, 64);
+        try f.put(u32, 64);
+        f.end(ispe);
+        const av1c = try f.begin("av1C", false);
+        try f.put(u32, 0x81000c00);
+        f.end(av1c);
+        f.end(ipco);
+        const ipma = try f.begin("ipma", true);
+        try f.put(u32, lists);
+        for (0..lists) |_| {
+            try f.put(u16, 1);
+            try f.b.appendSlice(gpa, &.{ 2, 1, 2 });
+        }
+        f.end(ipma);
+        f.end(iprp);
+        f.end(meta);
+        const mdat = try f.begin("mdat", false);
+        std.mem.writeInt(u32, f.b.items[place..][0..4], @intCast(f.b.items.len), .big);
+        try f.b.appendSlice(gpa, data);
+        f.end(mdat);
+        return f.b.toOwnedSlice(gpa);
+    }
+
+    fn info(data: []const u8, lists: u32, references: u16) !void {
+        const d = try make(data, lists, references);
+        defer gpa.free(d);
+        _ = try zi.info(gpa, d, .{});
+    }
+    fn decode(data: []const u8, limits: zi.Limits) !void {
+        const d = try make(data, 1, 1);
+        defer gpa.free(d);
+        var p = try zi.decode(gpa, d, .{ .limits = limits });
+        p.deinit(gpa);
+    }
+};
+
+test "limits: AVIF items whose properties or references are repeated" {
+    try Avif.info("", 1, 8192);
+    try testing.expectError(error.TooLarge, Avif.info("", 1, 8193));
+    // As libavif, which refuses a second list for the same item.
+    try testing.expectError(error.Damaged, Avif.info("", 2, 1));
+}
+
+test "limits: AV1 frames in one AVIF picture" {
+    // An empty frame OBU, which cannot be decoded: the count has to come first.
+    const frame = [2]u8{ 0x32, 0 };
+    var d: [33][2]u8 = @splat(frame);
+    try testing.expectError(error.Damaged, Avif.decode(std.mem.sliceAsBytes(d[0..32]), .{}));
+    try testing.expectError(error.TooLarge, Avif.decode(std.mem.sliceAsBytes(&d), .{}));
+    // Eight times the pixels of the largest picture are decoded at most.
+    const small: zi.Limits = .{ .max_pixels = 64 * 64 };
+    try testing.expectError(error.Damaged, Avif.decode(std.mem.sliceAsBytes(d[0..8]), small));
+    try testing.expectError(error.TooLarge, Avif.decode(std.mem.sliceAsBytes(d[0..9]), small));
+    // Frame headers of their own count as well.
+    d[7] = .{ 0x1a, 0 };
+    try testing.expectError(error.TooLarge, Avif.decode(std.mem.sliceAsBytes(&d), .{}));
+}
+
+test "limits: an AVIF animation that just fits is played" {
+    const d = try read("avif/colors-animated-8bpc-alpha-exif-xmp.avif");
+    defer testing.allocator.free(d);
+    const i = try zi.info(testing.allocator, d, .{});
+    // What may be shown may also be decoded: colour, alpha, and frames in between.
+    const one = @as(u64, i.width) * i.height;
+    const a = try zi.Animation.open(testing.allocator, d, .{ .limits = .{ .max_animation_pixels = one * (i.frames + 1) } });
+    defer a.close();
+    for (0..i.frames) |_| try testing.expect(try a.next() != null);
+    try testing.expectEqual(null, try a.next());
+}
+
 test "a PNG's gamma and primaries, and a profile that cannot be used" {
     // 1/1.0 with sRGB's primaries: linear light. sRGB's curve gives 188 for 0.5 (IEC 61966-2-1).
     const linear = (try zi.icc.Transform.described(testing.allocator, .{ .gamma = 1, .primaries = .{ .{ 0.3127, 0.3290 }, .{ 0.64, 0.33 }, .{ 0.30, 0.60 }, .{ 0.15, 0.06 } } })).?;

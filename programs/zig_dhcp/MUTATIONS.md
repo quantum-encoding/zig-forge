@@ -4,7 +4,7 @@ Each row breaks one rule in the source; the tests named turned red. Made by
 
     python3 -I tools/mutate.py <zig> <scratch dir>
 
-on 25 Dec 2026, with Zig 0.17.0 (patched) on x86_64 Linux. 128 mutations, 128 red. `(hung)`: the
+on 26 Dec 2026, with Zig 0.17.0 (patched) on x86_64 Linux. 134 mutations, 134 red. `(hung)`: the
 broken code loops forever, and the run was stopped after 30 seconds. The mutations themselves are
 in `tools/mutations.py`.
 
@@ -13,7 +13,7 @@ in `tools/mutations.py`.
 | `mask-holes`: a netmask with holes is taken | `ip4.zig` | red | netmasks and networks; offers that no host could use |
 | `host-loopback`: 127/8 counts as a host's address | `ip4.zig` | red | offers that no host could use; settings: what is unusable is left out, the rest stays |
 | `host-multicast`: multicast counts as a host's address | `ip4.zig` | red | offers that no host could use; settings: what is unusable is left out, the rest stays |
-| `net-broadcast`: a broadcast address can be a host | `ip4.zig` | red | configurations that are refused; netmasks and networks; and 1 more |
+| `net-broadcast`: a broadcast address can be a host | `ip4.zig` | red | configurations that are refused; netmasks and networks; and 2 more |
 | `name-space`: any printable character is allowed in a name | `text.zig` | red | configurations that are refused; names on the wire: pointers go back only, lengths are bounded; and 3 more |
 | `name-dash`: a label may start with a dash | `text.zig` | red | names: only what can go into resolv.conf, a shell variable or a log |
 | `name-label`: a label may be longer than 63 | `text.zig` | red | names: only what can go into resolv.conf, a shell variable or a log |
@@ -60,42 +60,47 @@ in `tools/mutations.py`.
 | `client-anonymous-order`: an anonymous client's options keep their order | `client.zig` | red | sim: an anonymous client sends only what RFC 7844 lists |
 | `client-anonymous-routes`: shuffled requests may put the router first | `client.zig` | red | sim: an anonymous client sends only what RFC 7844 lists |
 | `server-mac`: a message may name another's MAC | `server.zig` | red | a client is who sent the frame, and has one individual Ethernet address |
-| `server-relay`: any relay is answered | `server.zig` | red | relays: only those configured; option 82 comes back last; a nak is broadcast |
+| `server-relay`: any relay is answered | `server.zig` | red | attack: what other hosts send does not cost a client its lease; relays: only those configured; option 82 comes back last; a nak is broadcast |
 | `server-routed`: a routed renewal may have another source | `server.zig` | red | relays: only those configured; option 82 comes back last; a nak is broadcast |
 | `server-durable`: a lease is confirmed though it was not stored | `server.zig` | red | a lease that could not be stored is as it was before; journal: after a write that failed half way, later leases are still found; and 1 more |
 | `server-clock`: a clock behind the journal is believed | `server.zig` | red | power: a clock that was reset neither stops time nor ends leases |
-| `server-reserved`: reserved addresses go to anyone | `server.zig` | red | reservations: by MAC or identifier, and never given to others |
+| `server-reserved`: reserved addresses go to anyone | `server.zig` | red | attack: what other hosts send does not cost a client its lease; reservations: by MAC or identifier, and never given to others |
 | `server-steal`: fresh offers are taken back | `server.zig` | red | offers: free again after half a minute, reused after two seconds when all are out |
 | `server-crowded`: the last addresses are leased for long | `server.zig` | red | leases of new clients are short when the pool is nearly full |
 | `server-held`: anyone can release or decline a lease | `server.zig` | red | decline and release: only by the holder, to this server; a quarter of the pool at most |
+| `server-held-place`: a lease can be given back from another MAC | `server.zig` | red | a client identifier sent by another host does not free or move the lease; attack: what other hosts send does not cost a client its lease |
+| `server-move-place`: another MAC can change the lease for another | `server.zig` | red | a client identifier sent by another host does not free or move the lease; attack: what other hosts send does not cost a client its lease |
+| `server-renew-place`: a renewal from another MAC takes the lease over | `server.zig` | red | a client identifier sent by another host does not free or move the lease; attack: what other hosts send does not cost a client its lease |
+| `server-reflect`: answers go to any address that a message names | `server.zig` | red | attack: what other hosts send does not cost a client its lease; no answer leaves for an address outside the subnet |
+| `server-name-writes`: another name with a renewal costs a write | `server.zig` | red | another name with every renewal costs no writes |
 | `server-held-server`: messages for another server count | `server.zig` | red | decline and release: only by the holder, to this server; a quarter of the pool at most |
 | `server-decline-cap`: declines can empty the pool | `server.zig` | red | decline and release: only by the holder, to this server; a quarter of the pool at most |
 | `server-inform`: answers go to an address that did not ask | `server.zig` | red | inform: settings without a lease, to the address that asked |
 | `server-nak-relay`: a relayed nak is not broadcast | `server.zig` | red | relays: only those configured; option 82 comes back last; a nak is broadcast |
 | `server-silent`: unknown clients are refused, not ignored | `server.zig` | red | RFC 2131 section 4.3.2: requests in every state |
-| `server-writes`: every renewal is written | `server.zig` | red | renewing again and again writes nothing; a real renewal does |
+| `server-writes`: every renewal is written | `server.zig` | red | another name with every renewal costs no writes; renewing again and again writes nothing; a real renewal does |
 | `server-slack`: a lease ends a second early on the server | `server.zig` | red | a lease ends when it was granted to, not a second before |
 | `server-known`: known_only lets old clients in | `server.zig` | red | reservations: by MAC or identifier, and never given to others |
 | `server-size`: answers may be larger than the client takes | `server.zig` | red | options: those asked for, once, in that order; what does not fit is left out |
 | `table-close`: removing leaves later entries unreachable | `table.zig` | red | (hung) |
-| `table-old-key`: a client keeps its older entry's key | `table.zig` | red | table: a client that gets another address leaves the first one without an owner |
+| `table-old-key`: a client keeps its older entry's key | `table.zig` | red | attack: what other hosts send does not cost a client its lease; table: a client that gets another address leaves the first one without an owner |
 | `journal-crc`: damaged records are read | `journal.zig` | red | journal: one changed octet, anywhere, is noticed |
 | `journal-broken`: after a failed write, more is added behind it | `journal.zig` | red | journal: after a write that failed half way, later leases are still found |
 | `journal-growth`: the file grows forever | `journal.zig` | red | journal: written anew when it has grown, and leases of a changed configuration dropped |
 | `v6-option-bounds`: an option may run past its field | `v6/message.zig` | red | v6 fuzz: a client under invented answers never takes what was not checked; v6 fuzz: a server under invented messages keeps its table and its promises; and 1 more |
 | `v6-option-twice`: of an option that is there twice, the last counts | `v6/message.zig` | red | v6: messages that are refused |
 | `v6-duid-length`: an identifier may be longer than 130 octets | `v6/message.zig` | red | v6: messages that are refused |
-| `v6-prefix-item`: the length of a delegated prefix is read from another octet | `v6/message.zig` | red | v6 fuzz: a server under invented messages keeps its table and its promises; v6 power: every lease a client was told of is there after a cut, at any write; and 3 more |
+| `v6-prefix-item`: the length of a delegated prefix is read from another octet | `v6/message.zig` | red | attack: v6: what other hosts send does not cost a client its lease; v6 captured: every message reads as Wireshark reads it; and 5 more |
 | `v6-client-xid`: the transaction id is not checked | `v6/client.zig` | red | v6: answers that are not for this exchange or this client |
 | `v6-client-id`: another client's answer is taken | `v6/client.zig` | red | v6: answers that are not for this exchange or this client |
 | `v6-client-id-anonymous`: an anonymous client does not mind being named | `v6/client.zig` | red | v6: an anonymous client sends only what RFC 7844 lists |
 | `v6-client-servers`: servers not on the list are heard | `v6/client.zig` | red | v6: answers that are not for this exchange or this client |
 | `v6-client-chosen`: a reply from a server not chosen is taken | `v6/client.zig` | red | v6: answers that are not for this exchange or this client |
 | `v6-client-renew-server`: any server may answer a renewal | `v6/client.zig` | red | v6: what a renewal can do: end one address, bring another, say no |
-| `v6-client-rapid`: a reply is taken without having asked for one | `v6/client.zig` | red | v6 fuzz: a client under invented answers never takes what was not checked; v6: answers that are not for this exchange or this client |
+| `v6-client-rapid`: a reply is taken without having asked for one | `v6/client.zig` | red | v6: answers that are not for this exchange or this client |
 | `v6-client-sol-max`: SOL_MAX_RT has no bounds | `v6/client.zig` | red | v6: SOL_MAX_RT counts within its bounds only, even with a refusal |
 | `v6-client-preference`: the last advertisement wins | `v6/client.zig` | red | v6: the best advertisement of the first second is taken |
-| `v6-client-iaid`: another association is taken for ours | `v6/client.zig` | red | v6 fuzz: a client under invented answers never takes what was not checked; v6: answers that are not for this exchange or this client |
+| `v6-client-iaid`: another association is taken for ours | `v6/client.zig` | red | v6: answers that are not for this exchange or this client |
 | `v6-client-kind`: a prefix that was not asked for is taken | `v6/client.zig` | red | v6: answers that are not for this exchange or this client |
 | `v6-client-t1-t2`: T1 may be later than T2 | `v6/client.zig` | red | v6: addresses and prefixes that nobody can use |
 | `v6-client-lifetimes`: preferred may be longer than valid | `v6/client.zig` | red | v6 fuzz: a client under invented answers never takes what was not checked; v6: addresses and prefixes that nobody can use |
@@ -103,7 +108,7 @@ in `tools/mutations.py`.
 | `v6-client-min-lease`: any lifetime is taken | `v6/client.zig` | red | v6: addresses and prefixes that nobody can use |
 | `v6-client-busy`: a server can make the client renew all the time | `v6/client.zig` | red | v6: T1 and T2: the server's when they make sense, never all the time |
 | `v6-client-ended`: an address with a lifetime of 0 is kept | `v6/client.zig` | red | v6: the link came back: confirm for addresses, rebind for a prefix; v6: what a renewal can do: end one address, bring another, say no |
-| `v6-client-expiry`: addresses are kept after their end | `v6/client.zig` | red | v6: renewed at T1; without a server rebinds, expires, and comes back with the same address |
+| `v6-client-expiry`: addresses are kept after their end | `v6/client.zig` | red | v6 fuzz: a client under invented answers never takes what was not checked; v6: renewed at T1; without a server rebinds, expires, and comes back with the same address |
 | `v6-client-bucket`: messages are not counted | `v6/client.zig` | red | v6: section 14.1: no more than 20 messages at once, whatever a server does |
 | `v6-client-backoff`: the wait between tries does not grow | `v6/client.zig` | red | v6: RFC 8415 section 15: how long between solicits; v6: renewed at T1; without a server rebinds, expires, and comes back with the same address |
 | `v6-client-most`: the wait between tries has no end | `v6/client.zig` | red | v6: RFC 8415 section 15: how long between solicits |
@@ -126,13 +131,14 @@ in `tools/mutations.py`.
 | `v6-server-silent`: a server that is not authoritative ends another's leases | `v6/server.zig` | red | v6: section 18.3.5: rebind without a binding |
 | `v6-server-times`: T1 and T2 are left at 0 | `v6/server.zig` | red | v6: section 18.3.4: renew: extended, wrong addresses ended, a new binding made |
 | `v6-server-journal`: a lease that could not be stored is given | `v6/server.zig` | red | v6 power: every lease a client was told of is there after a cut, at any write; v6: nothing is promised that cannot be stored |
-| `v6-server-renew-writes`: every request costs a write | `v6/server.zig` | red | v6: an offer costs no write; a lease is on the disk first |
+| `v6-server-renew-writes`: every request costs a write | `v6/server.zig` | red | v6: an offer costs no write; a lease is on the disk first; v6: renewing in another's name from elsewhere does not make the lease that place's |
 | `v6-server-crowded`: leases are as long when the pool is nearly used up | `v6/server.zig` | red | v6: a full pool: told so; offers make room, leases do not |
 | `v6-server-steal`: a fresh offer is taken away | `v6/server.zig` | red | v6: a full pool: told so; offers make room, leases do not |
 | `v6-server-place`: addresses are given out in order | `v6/server.zig` | red | v6: addresses cannot be guessed from one another, and hints are honoured when free |
 | `v6-server-reserved`: a reservation is given to others | `v6/server.zig` | red | v6: reservations: for their client, over a restart, and for nobody else |
 | `v6-server-reserved-iid`: reserved interface identifiers are given out | `v6/server.zig` | red | v6: RFC 5453: reserved interface identifiers are not given out |
-| `v6-server-release-place`: a lease can be given back from elsewhere | `v6/server.zig` | red | v6: release and decline: by the holder only |
+| `v6-server-renew-place`: a renewal from elsewhere takes the lease over | `v6/server.zig` | red | attack: v6: what other hosts send does not cost a client its lease; v6: renewing in another's name from elsewhere does not make the lease that place's |
+| `v6-server-release-place`: a lease can be given back from elsewhere | `v6/server.zig` | red | attack: v6: what other hosts send does not cost a client its lease; v6: release and decline: by the holder only; and 1 more |
 | `v6-server-release-address`: a release need not name the address | `v6/server.zig` | red | v6: release and decline: by the holder only |
 | `v6-server-decline-cap`: every address can be declined | `v6/server.zig` | red | v6: declines cannot use a pool up |
 | `v6-server-asked`: settings are sent without being asked for | `v6/server.zig` | red | v6: settings are sent when asked for |

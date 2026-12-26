@@ -160,6 +160,12 @@ pub fn stat(dir: fd_t, path: [:0]const u8, follow: bool) error{ FileNotFound, Ac
     return .{ .mode = s.mode, .size = @intCast(s.size), .user = s.uid, .group = s.gid, .links = s.nlink, .accessed = s.atime().sec, .modified = s.mtime().sec };
 }
 
+/// std.Io.Dir.setFileOwner is not implemented in Zig 0.17: it panics.
+pub fn setOwner(dir: fd_t, path: [:0]const u8, user: u32, group: u32, follow: bool) error{ FileNotFound, AccessDenied, IoFailed }!void {
+    const flags: u32 = if (follow) 0 else std.posix.AT.SYMLINK_NOFOLLOW;
+    try statError(if (is_linux) linux.errno(linux.fchownat(dir, path, user, group, flags)) else std.c.errno(std.c.fchownat(dir, path, user, group, flags)));
+}
+
 fn statError(e: std.posix.E) error{ FileNotFound, AccessDenied, IoFailed }!void {
     return switch (e) {
         .SUCCESS => {},

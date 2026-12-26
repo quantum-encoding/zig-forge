@@ -5,7 +5,7 @@ time and runs the tests on it. It switches off every check of the decoders that 
 (`if (...) return error.X`), and makes the changes listed in `tools/mutations.txt` to the
 decoders, the filters and the encoder. A change that does not compile does not count.
 
-Run on 25 December 2026 with the forge's Zig 0.17.0-p2, Debug, x86_64 Linux: **128 of 129
+Run on 26 December 2026 with the forge's Zig 0.17.0-p2, Debug, x86_64 Linux: **132 of 133
 were noticed.**
 
 The one that no test notices:
@@ -23,7 +23,8 @@ were removed.
 The limits of copies in whole pieces (`block:175`, `block:176`) were also tried without the
 assertions beside them, in Debug and ReleaseFast: the guarded tests and the fuzzer fail then too.
 
-"off" is a check that never refuses, "changed" is other code. Line numbers are those of the run.
+"off" is a check that never refuses, "changed" is other code. Line numbers are those of the run
+of 25 December, but for `Xz:494`, `Xz:496`, `Decoder:233` and `Decoder:265`.
 
 | Place | What | Mutation | Noticed by |
 |---|---|---|---|
@@ -136,6 +137,8 @@ assertions beside them, in Debug and ReleaseFast: the guarded tests and the fuzz
 | `Xz:369` | changed | `(0 -% d.index_size) & 3 => (0 -% d.index_size) & 1` | files of XZ Utils: good, bad and unsupported; every branch filter, with Delta and a start offset; every cut is noticed |
 | `Xz:324` | changed | `if (c >= 0xa0) d.core.lzma.reset() => if (c >= 0xc0) d.core.lzma.reset()` | files of XZ Utils: good, bad and unsupported |
 | `filters:187` | changed | `(to +% 0x800) & 0xfffff000 => to & 0xfffff000` | every branch filter, with Delta and a start offset |
+| `Xz:494` | changed | `if (n > d.memory.len) { => if (n != d.ring.buf.len) {` | memory for dictionaries is kept from one block to the next |
+| `Xz:496` | changed | `@as(u64, d.memory.len) * 2 => @as(u64, d.memory.len)` | memory for dictionaries is kept from one block to the next |
 | `filters:78` | changed | `(f.now(i) +% 8) => f.now(i)` | every branch filter, with Delta and a start offset |
 | `filters:88` | changed | `(f.now(i) +% 4)) >> 1 => f.now(i)) >> 1` | every branch filter, with Delta and a start offset |
 | `filters:227` | changed | `mask >> 1 <= 4 and mask >> 1 != 3 => true` | guarded: .xz |
@@ -156,3 +159,5 @@ assertions beside them, in Debug and ReleaseFast: the guarded tests and the fuzz
 | `fse_encode:70` | changed | `const max = 2 * threshold - 1 - left => const max = 2 * threshold - left` | described probabilities are read back; literals are read back; small data on every level; more than a block, and more than the window; long matches; with dictionaries; a decoder needs no more memory than the window that was asked for; guarded: the encoder |
 | `block:175` | changed | `@min(lit_end + 1, (literals.room + 1) -\| piece) => @max(1, @min(lit_end + 1, (literals.room + 1) -\| piece))` | damaged frames that zstd refuses, for each check here |
 | `block:176` | changed | `@min(end + 1, (w.out.len + 1) -\| slack) => end + 1` | frames of decodecorpus |
+| `Decoder:233` | changed | `@min(h.content orelse h.window, d.options.content_max orelse h.window) => (h.content orelse h.window)` | contents of a known size need no more memory than that |
+| `Decoder:265` | changed | `{ d.head.content, d.options.content_max } => { d.head.content, null }` | contents of a known size need no more memory than that |

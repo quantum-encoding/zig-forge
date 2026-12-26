@@ -150,7 +150,8 @@ that whoever writes a part cannot guess them.
 
 **Reading.** A message with mistakes is read as far as it goes, and `Part.defects` says what was
 wrong. Lines end with LF or CRLF. A line that is no field ends the header. An address list that
-is not in the grammar is `error.BadAddress`, never a guess. If `From` comes twice, the first is
+is not in the grammar is `error.BadAddress`, never a guess; so is one that is not UTF-8 or has control
+characters. If `From` comes twice, the first is
 returned; before a decision about the author, check `Part.count("From") == 1` and
 `defects.bare_cr`.
 
@@ -170,7 +171,8 @@ broke before the answer to a whole message: it may have been delivered.
 **SMTP, receiving.** Only CRLF ends a line, and only CRLF "." CRLF ends a message. A message with
 a CR or LF by itself is read to its end and refused, so that no program behind this one sees a second
 message in it. A client that speaks out of turn is cut off. Commands, recipients, message size and
-mistakes are bounded by `smtp_server.Config`; time is not: put a timeout on the transport.
+mistakes, refused messages among them, are bounded by `smtp_server.Config`; time is not: put a timeout on
+the transport.
 
 **IMAP.** Messages are named by unique identifiers only. An answer that makes no sense costs one call
 (`error.BadResponse`), a line or literal that cannot be told apart costs the connection. Names and
@@ -183,8 +185,9 @@ structures with many parameters) and 1.5 times that of a literal, which is set a
 announces it. With the default `Limits.text` of 32 MiB a hostile server can so cost 1.5 GiB and
 the literals. Set `text`, `command` and `items` lower where that is too much.
 
-**Limits** (`mail.Limits`): 1 MiB and 2,000 fields a header, 2,000 parts, 32 levels. The time
-to read a message grows with its length.
+**Limits** (`mail.Limits`): 1 MiB and 2,000 fields a header, 2,000 parts, 32 levels. Signatures and ARC
+chains are held to the same header (`dkim.Source`), which is hashed in place: 50 of them take no more
+memory than one. The time to read a message grows with its length.
 
 ## Not supported
 
@@ -250,6 +253,12 @@ Run on 25 December 2026 with the forge's Zig 0.17.0-p2 on Linux x86_64.
   2.4 refuses the login when its offer of SCRAM-SHA-256-PLUS is hidden from the client, as it should.
 - `src/net_fuzz_test.zig`: 60,000 damaged conversations in pieces of all sizes, 60,000 damaged
   structures, policies and challenges before an unreadable page; and every allocation failing once.
+- `tools/corpus.py`: the messages CPython keeps for its own tests, read by CPython 3.13 too, and mixtures
+  of them.
+- `zig build attack -Doptimize=ReleaseSafe`, `zig-out/bin/mail-attack`: expensive messages; signed messages
+  changed and canonical forms made a second way; SMTP conversations against a reading of all their
+  bytes at once; messages composed from hostile strings.
+- [AUDIT.md](AUDIT.md): what somebody else attacked, found and left.
 - [MUTATIONS.md](MUTATIONS.md): what the tests notice when the code is broken.
 
 | Text | SHA-256 |

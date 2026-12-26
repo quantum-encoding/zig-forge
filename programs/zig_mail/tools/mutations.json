@@ -143,8 +143,29 @@
   "local-control",
   "controls in a local part",
   "address.zig",
-  "if (text.hasControl(local.items) or !p.l.take('@')) return error.Syntax;",
+  "if (!text.isPlain(local.items) or !p.l.take('@')) return error.Syntax;",
   "if (!p.l.take('@')) return error.Syntax;"
+ ],
+ [
+  "domain-plain",
+  "controls and bytes that are not UTF-8 in a domain",
+  "address.zig",
+  "        if (!text.isPlain(d)) return error.Syntax;\n",
+  ""
+ ],
+ [
+  "plain-c1",
+  "C1 controls in an address",
+  "text.zig",
+  "    for (s, 0..) |c, i| if (c == 0xc2 and s[i + 1] < 0xa0) return false;\n",
+  ""
+ ],
+ [
+  "plain-utf8",
+  "ill-formed UTF-8 in an address",
+  "text.zig",
+  "if (hasControl(s) or !std.unicode.utf8ValidateSlice(s)) return false;",
+  "if (hasControl(s)) return false;\n    if (!std.unicode.utf8ValidateSlice(s)) return true;"
  ],
  [
   "group-end",
@@ -294,6 +315,13 @@
   "std.mem.lastIndexOfAny(u8, name, \"\\\\\")"
  ],
  [
+  "file-name-turned",
+  "characters that hide what a file name is",
+  "message.zig",
+  "0x061c, 0x200b, 0x200e, 0x200f, 0x2028...0x202e, 0x2060...0x206f, 0xfeff =>",
+  "0x061c =>"
+ ],
+ [
   "file-name-hidden",
   "a file name may start with a dot",
   "message.zig",
@@ -337,17 +365,17 @@
  ],
  [
   "write-local",
-  "controls in a local part are written",
+  "controls and bytes that are not UTF-8 in an address are written",
   "compose.zig",
-  "text.hasControl(m.local) or !isDomain(m.domain)",
-  "!isDomain(m.domain)"
+  "            if (!text.isPlain(s)) return error.BadAddress;\n",
+  ""
  ],
  [
   "write-domain",
   "any domain is written",
   "compose.zig",
-  "text.hasControl(m.local) or !isDomain(m.domain)",
-  "text.hasControl(m.local)"
+  "m.local.len > 64 or !isDomain(m.domain)",
+  "m.local.len > 64"
  ],
  [
   "write-name",
@@ -539,6 +567,27 @@
   "if (!fields[i].is(name)) continue;"
  ],
  [
+  "signed-header-bound",
+  "signatures over a header of any size",
+  "dkim.zig",
+  "            if (it.pos > max_header) return error.HeaderTooLarge;\n",
+  ""
+ ],
+ [
+  "relaxed-start",
+  "white space in front of a value counts",
+  "dkim.zig",
+  "if (some and space) hash.update(\" \");",
+  "if (space) hash.update(\" \");"
+ ],
+ [
+  "relaxed-fold",
+  "the white space of a fold is lost",
+  "dkim.zig",
+  "                if (text.isWsp(line.text[i])) {\n                    space = true;",
+  "                if (text.isWsp(line.text[i])) {\n                    space = i != 0;"
+ ],
+ [
   "from-signed",
   "From need not be signed",
   "dkim.zig",
@@ -670,6 +719,13 @@
   "arc.zig",
   "if (!key.verify(&digest, signature)) return r;",
   "std.mem.doNotOptimizeAway(signature); std.mem.doNotOptimizeAway(&digest); std.mem.doNotOptimizeAway(&key);"
+ ],
+ [
+  "arc-before",
+  "a seal is checked without the sets before it",
+  "arc.zig",
+  "        b.* = signed;\n",
+  "        b.* = .init(.{});\n"
  ],
  [
   "arc-instance",
@@ -1314,6 +1370,13 @@
   "smtp_server.zig",
   "            s.errors += 1; // guessing addresses\n",
   ""
+ ],
+ [
+  "rx-refused",
+  "refused messages are free",
+  "smtp_server.zig",
+  "        s.errors += 1;\n        if (body.bare) {",
+  "        if (body.bare) {"
  ],
  [
   "rx-forgive",

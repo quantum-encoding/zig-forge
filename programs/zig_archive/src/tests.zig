@@ -37,6 +37,7 @@ const refused = [_]struct { []const u8, tar.Error }{
     .{ "gnu-long-nul.tar", error.BadRecord }, // Something behind the NUL of a long name.
     .{ "gnu-multi-hdrs.tar", error.Ambiguous }, // Two long names; CPython takes one, libarchive the other.
     .{ "hdr-only.tar", error.Ambiguous }, // A directory with a size.
+    .{ "invalid-go17.tar", error.Ambiguous }, // GNU's magic with a prefix, which only some heed.
     .{ "issue10968.tar", error.BadHeader },
     .{ "issue11169.tar", error.BadHeader },
     .{ "issue12435.tar", error.BadHeader },
@@ -394,12 +395,36 @@ test "records that are refused" {
         .{ &.{ "GNU.sparse.size=9", "GNU.sparse.map=10,0" }, error.BadRecord },
         .{ &.{ "GNU.sparse.size=9", "GNU.sparse.map=5,0,4,0" }, error.BadRecord },
         .{ &.{ "GNU.sparse.size=9", "GNU.sparse.map=1,18446744073709551615" }, error.BadRecord },
-        .{ &.{ "GNU.sparse.size=9", "GNU.sparse.major=1", "GNU.sparse.map=1,0" }, error.Ambiguous },
+        .{ &.{ "GNU.sparse.size=9", "GNU.sparse.major=1", "GNU.sparse.minor=0", "GNU.sparse.map=1,0" }, error.Ambiguous },
         .{ &.{ "GNU.sparse.size=9", "GNU.sparse.map=1,0", "GNU.sparse.offset=1", "GNU.sparse.numbytes=0" }, error.Ambiguous },
+        // What programs read differently.
+        .{ &.{"path="}, error.Ambiguous },
+        .{ &.{"linkpath="}, error.Ambiguous },
+        .{ &.{"size="}, error.Ambiguous },
+        .{ &.{"SCHILY.realsize=1"}, error.Ambiguous },
+        .{ &.{"GNU.sparse.size=9"}, error.Ambiguous },
+        .{ &.{ "GNU.sparse.size=9", "GNU.sparse.name=", "GNU.sparse.map=9,0" }, error.Ambiguous },
+        .{ &.{ "GNU.sparse.size=9", "GNU.sparse.map=" }, error.Ambiguous },
+        .{ &.{ "GNU.sparse.size=9", "GNU.sparse.major=1" }, error.Ambiguous },
+        .{ &.{ "GNU.sparse.size=9", "GNU.sparse.numblocks=2", "GNU.sparse.map=9,0" }, error.Ambiguous },
+        .{ &.{ "GNU.sparse.size=9", "GNU.sparse.realsize=8", "GNU.sparse.map=9,0" }, error.Ambiguous },
+        .{ &.{ "GNU.sparse.size=9", "GNU.sparse.offset=9", "GNU.sparse.numbytes=0" }, error.Ambiguous },
+        .{ &.{ "GNU.sparse.size=9", "GNU.sparse.offset=9", "GNU.sparse.numblocks=1", "GNU.sparse.numbytes=0" }, error.Ambiguous },
+        .{ &.{ "GNU.sparse.size=9", "GNU.sparse.name=a", "GNU.sparse.map=9,0", "path=b" }, error.Ambiguous },
+        .{ &.{ "GNU.sparse.size=9", "GNU.sparse.name=a/", "GNU.sparse.map=9,0" }, error.Ambiguous },
     }) |x| {
         const s = try records(x[0]);
         defer t.allocator.free(s);
         try refusedRecords(x[1], s);
+    }
+    const sparse = try records(&.{ "GNU.sparse.size=9", "GNU.sparse.map=9,0" });
+    defer t.allocator.free(sparse);
+    for ([_][]const u8{ "ustar\x0000", "ustar  ", "" }) |magic| {
+        var b: Build = .{};
+        try b.meta('x', sparse);
+        try b.header(.{ .magic = magic });
+        try b.end();
+        if (magic.len == 8) try t.expectEqual(1, try b.read(.{})) else try t.expectError(error.Ambiguous, b.read(.{}));
     }
     // Only a file has holes.
     const s = try records(&.{ "GNU.sparse.size=0", "GNU.sparse.map=" });
@@ -407,7 +432,7 @@ test "records that are refused" {
     for ([_]u8{ '5', 'S' }, [_]tar.Error{ error.BadRecord, error.Ambiguous }) |flag, e| {
         var b: Build = .{};
         try b.meta('x', s);
-        try b.header(.{ .flag = flag });
+        try b.header(.{ .flag = flag, .magic = if (flag == 'S') "ustar  " else "ustar\x0000", .extra = &.{.{ 483, "0" }} });
         try b.end();
         try t.expectError(e, b.read(.{}));
     }
@@ -462,8 +487,15 @@ test "headers that are refused" {
         .{ .{ .flag = 'S', .magic = "ustar  " }, error.BadRecord },
         .{ .{ .flag = 'S', .magic = "ustar  ", .extra = &.{ .{ 483, "10" }, .{ 386, "0" }, .{ 398, "1" } } }, error.BadRecord },
         .{ .{ .flag = 'S', .magic = "ustar  ", .extra = &.{ .{ 483, "10" }, .{ 386, "x" }, .{ 398, "0" } } }, error.BadRecord },
-        // It goes on, but with nothing.
-        .{ .{ .flag = 'S', .magic = "ustar  ", .extra = &.{ .{ 483, "10" }, .{ 482, "\x01" } } }, error.BadRecord },
+        .{ .{ .flag = 'S', .magic = "ustar  ", .extra = &.{.{ 483, "10" }} }, error.Ambiguous },
+        .{ .{ .flag = 'S', .magic = "ustar  ", .name = "d/", .extra = &.{ .{ 483, "10" }, .{ 386, "10" }, .{ 398, "0" } } }, error.Ambiguous },
+        // The same map behind another magic, where it is something else.
+        .{ .{ .flag = 'S', .extra = &.{ .{ 483, "10" }, .{ 386, "10" }, .{ 398, "0" } } }, error.Ambiguous },
+        // A prefix where the format has none.
+        .{ .{ .magic = "ustar  ", .extra = &.{.{ 345, "dir" }} }, error.Ambiguous },
+        .{ .{ .magic = "", .extra = &.{.{ 345, "dir" }} }, error.Ambiguous },
+        // It has ended, and is said to go on.
+        .{ .{ .flag = 'S', .magic = "ustar  ", .extra = &.{ .{ 483, "10" }, .{ 482, "\x01" } } }, error.Ambiguous },
     }) |x| {
         var b: Build = .{};
         try b.header(x[0]);
@@ -488,6 +520,10 @@ test "headers that contradict each other" {
         .{ &.{ .{ 'x', "6 a=b\n" }, .{ 'x', "6 a=b\n" } }, error.Ambiguous },
         .{ &.{ .{ 'L', "a\x00" }, .{ 'x', "9 path=b\n" } }, error.Ambiguous },
         .{ &.{ .{ 'K', "a\x00" }, .{ 'x', "14 linkpath=b\n" } }, error.Ambiguous },
+        // Go gives the global records to its caller, and what stood before them is lost.
+        .{ &.{ .{ 'L', "a\x00" }, .{ 'g', "6 a=b\n" } }, error.Ambiguous },
+        .{ &.{ .{ 'K', "a\x00" }, .{ 'g', "6 a=b\n" } }, error.Ambiguous },
+        .{ &.{ .{ 'x', "6 a=b\n" }, .{ 'g', "6 a=b\n" } }, error.Ambiguous },
         .{ &.{.{ 'L', "\x00" }}, error.BadRecord },
         .{ &.{.{ 'L', "a\x00b\x00" }}, error.BadRecord },
         .{ &.{.{ 'g', "9 path=b\n" }}, error.Ambiguous },
@@ -503,6 +539,36 @@ test "headers that contradict each other" {
             std.debug.print("{s}\n", .{x[0][0][1]});
             return e;
         };
+    }
+}
+
+test "sparse files that programs read differently" {
+    // GNU tar 1.34 lists "hidden", and libarchive 3.6 and CPython 3.11 do not.
+    const map = [_]struct { usize, []const u8 }{ .{ 386, "00000000000" }, .{ 398, "00000001000" }, .{ 482, "\x01" }, .{ 483, "00000001000" } };
+    var b: Build = .{};
+    try b.header(.{ .flag = 'S', .magic = "ustar  ", .size = "1000", .extra = &map });
+    try b.data(&@as([512]u8, @splat(0)));
+    try b.header(.{ .name = "hidden" });
+    try b.end();
+    try t.expectError(error.Ambiguous, b.read(.{}));
+
+    // GNU tar passes over the first three of the entries behind the first of these. Of the
+    // second libarchive gives 512 bytes, and with GNU's magic 4096.
+    for ([_][]const u8{ "ustar", "" }, [_]?tar.Error{ null, error.Ambiguous }) |magic, e| {
+        try b.meta('x', "22 GNU.sparse.major=1\n22 GNU.sparse.minor=0\n28 GNU.sparse.realsize=4096\n");
+        try b.header(.{ .size = "2000", .magic = magic });
+        var data: [1024]u8 = @splat(0);
+        @memcpy(data[0..8], "1\n0\n512\n");
+        try b.data(&data);
+        for (0..12) |_| try b.header(.{});
+        try b.end();
+        if (e) |x| try t.expectError(x, b.read(.{})) else try t.expectEqual(13, try b.read(.{}));
+    }
+    for ([_][]const u8{ "ustar  ", "ustar", "" }, [_]?tar.Error{ null, error.Ambiguous, error.Ambiguous }) |magic, e| {
+        try b.header(.{ .flag = 'S', .magic = magic, .size = "1000", .extra = &.{ map[0], map[1], .{ 483, "00000010000" } } });
+        try b.data(&@as([512]u8, @splat('z')));
+        try b.end();
+        if (e) |x| try t.expectError(x, b.read(.{})) else try t.expectEqual(1, try b.read(.{}));
     }
 }
 
@@ -532,6 +598,19 @@ test "nothing is read after an error" {
     for (0..2) |_| try t.expectError(error.BadHeader, r.next());
     var one: [1]u8 = undefined;
     try t.expectError(error.BadHeader, r.read(&one));
+}
+
+test "something in the padding of records and long names" {
+    for ("xgLK") |flag| {
+        var b: Build = .{};
+        const s = if (flag == 'x' or flag == 'g') "6 a=b\n" else "abcde\x00";
+        try b.header(.{ .name = "m", .flag = flag, .size = "6" });
+        var both: [15]u8 = undefined;
+        try b.data(try std.fmt.bufPrint(&both, "{s}9 path=b\n", .{s}));
+        try b.header(.{});
+        try b.end();
+        try t.expectError(error.Ambiguous, b.read(.{}));
+    }
 }
 
 test "records that belong to nothing" {
@@ -607,20 +686,20 @@ test "limits" {
     try t.expectError(error.LimitExceeded, count(b.b.items, .{ .limits = .{ .segments = 2 } }));
     try t.expectEqual(1, try b.read(.{ .limits = .{ .segments = 3 } }));
     for ([_][]const u8{ "3\n1\n0\n2\n0\n3\n0\n", "99999999999999999999999\n", "1\n1\n", "x\n" }, [_]tar.Error{ error.LimitExceeded, error.BadRecord, error.BadRecord, error.BadRecord }) |s, e| {
-        try b.meta('x', "26 GNU.sparse.realsize=99\n22 GNU.sparse.major=1\n");
+        try b.meta('x', "26 GNU.sparse.realsize=99\n22 GNU.sparse.major=1\n22 GNU.sparse.minor=0\n");
         try b.header(.{ .size = "1000" });
         try b.data(s);
         try b.end();
         try t.expectError(e, b.read(.{ .limits = .{ .segments = 2 } }));
     }
     // The size leaves no room for a map.
-    try b.meta('x', "26 GNU.sparse.realsize=99\n22 GNU.sparse.major=1\n");
+    try b.meta('x', "26 GNU.sparse.realsize=99\n22 GNU.sparse.major=1\n22 GNU.sparse.minor=0\n");
     try b.header(.{ .size = "100" });
     try b.data("0\n");
     try b.end();
     try t.expectError(error.BadRecord, b.read(.{}));
     for ([_]usize{ 1, 2 }, [_]?tar.Error{ error.LimitExceeded, null }) |segments, e| {
-        try b.meta('x', "21 GNU.sparse.size=9\n23 GNU.sparse.offset=1\n25 GNU.sparse.numbytes=0\n23 GNU.sparse.offset=1\n25 GNU.sparse.numbytes=0\n");
+        try b.meta('x', "21 GNU.sparse.size=9\n26 GNU.sparse.numblocks=2\n23 GNU.sparse.offset=1\n25 GNU.sparse.numbytes=0\n23 GNU.sparse.offset=1\n25 GNU.sparse.numbytes=0\n");
         try b.header(.{});
         try b.end();
         const o: tar.Options = .{ .limits = .{ .segments = @intCast(segments) } };
@@ -707,6 +786,7 @@ test "cpio that is refused" {
         .{ 94, "FFFFFFFF", error.LimitExceeded },
         .{ 54, "00000001", error.Ambiguous }, // A directory with contents.
         .{ contents + 1, "8", error.BadChecksum },
+        .{ std.mem.indexOf(u8, good, "TRAILER!!!").? - 110, "070701", error.Ambiguous }, // Not the kind of the first.
     }) |x| for ([_]bool{ false, true }) |read| {
         @memcpy(b, good);
         @memcpy(b[x[0]..][0..x[1].len], x[1]);

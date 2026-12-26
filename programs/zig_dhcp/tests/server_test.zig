@@ -400,3 +400,51 @@ test "a lease that could not be stored is as it was before" {
     try testing.expectEqual(.ack, (try b.ask(q)).?.m.type);
     try testing.expectEqualStrings("new", e.name());
 }
+
+test "a client identifier sent by another host does not free or move the lease" {
+    var b: Bench = .{};
+    try b.init(base);
+    defer b.deinit();
+    const id: []const dhcp.server.Extra = &.{.{ .code = code.client_id, .data = "\x00victim" }};
+    const o = (try b.ask(.{ .type = .discover, .mac = macOf(1), .options = id })).?;
+    const a = o.m.header.yiaddr;
+    try testing.expectEqual(.ack, (try b.ask(.{ .type = .request, .mac = macOf(1), .requested = a, .server = base.server, .options = id })).?.m.type);
+    const e = b.server.table.byAddress(dhcp.server.mapped(a)).?;
+    // Renewing in its name does not make it the other's.
+    _ = try b.ask(.{ .type = .request, .mac = macOf(2), .ciaddr = a, .src = a, .options = id });
+    b.now += 1800;
+    _ = try b.ask(.{ .type = .request, .mac = macOf(2), .ciaddr = a, .src = a, .options = id });
+    _ = try b.ask(.{ .type = .release, .mac = macOf(2), .ciaddr = a, .server = base.server, .options = id });
+    _ = try b.ask(.{ .type = .decline, .mac = macOf(2), .requested = a, .server = base.server, .options = id });
+    try testing.expectEqual(.nak, (try b.ask(.{ .type = .request, .mac = macOf(2), .requested = .of(192, 0, 2, 105), .server = base.server, .options = id })).?.m.type);
+    try testing.expectEqual(.leased, e.state);
+    // The holder can do both.
+    try testing.expectEqual(.ack, (try b.ask(.{ .type = .request, .mac = macOf(1), .requested = .of(192, 0, 2, 105), .server = base.server, .options = id })).?.m.type);
+    try testing.expectEqual(.unused, e.state);
+    const moved = b.server.table.byAddress(dhcp.server.mapped(.of(192, 0, 2, 105))).?;
+    _ = try b.ask(.{ .type = .release, .mac = macOf(1), .ciaddr = .of(192, 0, 2, 105), .server = base.server, .options = id });
+    try testing.expectEqual(.unused, moved.state);
+}
+
+test "no answer leaves for an address outside the subnet" {
+    var b: Bench = .{};
+    try b.init(base);
+    defer b.deinit();
+    for ([_]Address{ .of(198, 51, 100, 7), .broadcast, .of(192, 0, 2, 255), .of(192, 0, 2, 0) }) |x| {
+        const o = (try b.ask(.{ .type = .discover, .ciaddr = x, .src = x })).?;
+        try testing.expect(o.to.direct.address.eql(o.m.header.yiaddr));
+        const k = (try b.ask(.{ .type = .request, .ciaddr = x, .src = x, .requested = o.m.header.yiaddr, .server = base.server })).?;
+        try testing.expect(k.m.type == .ack and k.to.direct.address.eql(o.m.header.yiaddr));
+    }
+}
+
+test "another name with every renewal costs no writes" {
+    var b: Bench = .{};
+    try b.init(base);
+    defer b.deinit();
+    const a = (try b.get(macOf(1))).?;
+    const w = b.disk.writes;
+    for ([_][]const u8{ "a", "b", "a", "b" }) |n|
+        try testing.expectEqual(.ack, (try b.ask(.{ .type = .request, .mac = macOf(1), .ciaddr = a, .src = a, .options = &.{.{ .code = code.host_name, .data = n }} })).?.m.type);
+    try testing.expectEqual(w, b.disk.writes);
+}

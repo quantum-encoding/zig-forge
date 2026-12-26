@@ -404,8 +404,8 @@
  {
   "file": "src/transport.zig",
   "what": "no limit on output",
-  "old": "if (t.out.items.len - t.out_start > t.config.max_output) return error.OutputFull;",
-  "new": "",
+  "old": "if (t.out.items.len - t.out_start > most) return error.OutputFull;",
+  "new": "_ = most;",
   "tests": [
    "hostile"
   ]
@@ -1183,6 +1183,51 @@
   "new": "@as(Dir.RenamePreserveError!void, @errorCast(cwd.rename(from, cwd, to, io)))",
   "tests": [
    "interop:raw_server"
+  ]
+ },
+ {
+  "file": "src/known_hosts.zig",
+  "what": "the length of a decoded salt is not looked at",
+  "old": "    if ((decoder.calcSizeForSlice(text) catch return false) != out.len) return false;\n",
+  "new": "",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "as much output waits before the login as after",
+  "old": "if (t.authenticated) t.config.max_output else @min(t.config.max_output, max_output_before_login)",
+  "new": "t.config.max_output",
+  "tests": [
+   "hostile"
+  ]
+ },
+ {
+  "file": "src/cli/login.zig",
+  "what": "a question of the server is not marked as its own",
+  "old": "\"({f}@{s}) {f}\", .{ shown(c.client.user_buf[0..c.client.user_len]), c.options.host, shown(question.text) }",
+  "new": "\"{f}\", .{shown(question.text)}",
+  "tests": [
+   "interop:asyncssh_interactive"
+  ]
+ },
+ {
+  "file": "src/text.zig",
+  "what": "characters without ink are shown as they are",
+  "old": "0x2060...0x2065, 0x206a...0x206f, 0x3164, 0xfeff, 0xffa0, 0xfff9...0xfffb, 0xe0000...0xe0fff => 0,",
+  "new": "0xfeff => 0,",
+  "tests": [
+   "files"
+  ]
+ },
+ {
+  "file": "src/channels.zig",
+  "what": "a request without an answer keeps the later ones waiting",
+  "old": "if (ch.owes_reply and !ch.sent_close) try c.sendInt(t, Message.failure, ch.remote, null);",
+  "new": "",
+  "tests": [
+   "server"
   ]
  }
 ]

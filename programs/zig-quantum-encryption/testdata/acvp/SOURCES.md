@@ -26,3 +26,11 @@ Built by `python3 -I tools/extract_classical.py <download dir> testdata 975de31e
 | `rfc7748/x25519.txt` | https://www.rfc-editor.org/rfc/rfc7748.txt, sections 5.2 and 6.1 | `279ca0ecc5e92e2962e27b846986aeb74729d9dd34bd4a04a362f80dcb596ad3` |
 | `wycheproof/x25519_test.json` (verbatim) | https://raw.githubusercontent.com/C2SP/wycheproof/main/testvectors_v1/x25519_test.json | `35c3f5231cf25cc640b524d403461deee9e49441d5d915a3a25b2c8ff5adbe7d` |
 | `differential/rust_reference.txt` | written by tools/crypto-refgen at the repo root (x25519-dalek 2.0.1, sha3 0.10.9, hkdf 0.12.4) | regenerated and diffed by scripts/crypto-conformance.sh |
+
+## Single cases and sums (src/sums.zig)
+
+| File | Source | SHA-256 of the download |
+|---|---|---|
+| `cctv/unluckysample.txt` (verbatim) | C2SP/CCTV b88c4b20, `ML-KEM/unluckysample/ML-KEM-768.txt` | `fede6f787581dc708e5c3337d7e49de33333d23023470668cd0588b65ad0ba90` |
+| `cctv/strcmp.txt` (verbatim) | C2SP/CCTV b88c4b20, `ML-KEM/strcmp/ML-KEM-768.txt` | `2b09aa46d8b1c7b9a549a25f009cbd3937b98df177e868d3eb6395930079e4fa` |
+| `wycheproof/mldsa65_sign.txt` | C2SP/wycheproof cb2308fa, `testvectors_v1/mldsa_65_sign_seed_test.json`: seed, message and signature of tests 51, 89, 94 and 95 | `e26b2bb9ab8d45ed570ba6828c7e40b6fa3e1545bb8bc2c449c77531760133e0` |

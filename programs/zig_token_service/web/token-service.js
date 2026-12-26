@@ -64,7 +64,8 @@ export class TokenService {
         this.wasm = exports;
         this.memory = exports.memory;
         this.encoder = new TextEncoder();
-        this.decoder = new TextDecoder();
+        // A name is given as it was signed: a BOM stays, and nothing becomes U+FFFD.
+        this.decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     }
 
     /**

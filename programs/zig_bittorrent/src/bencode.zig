@@ -84,16 +84,65 @@ pub fn parse(arena: Allocator, input: []const u8, options: Options) Error!Value 
 
 /// The value at the start of `input`, and how many bytes it takes.
 pub fn parsePrefix(arena: Allocator, input: []const u8, options: Options) Error!struct { value: Value, len: usize } {
-    var p: Parser = .{ .arena = arena, .input = input, .values_left = options.max_values };
+    var p: Parser = .{ .arena = arena, .input = input, .values_left = options.max_values, .sizes = try sizesOf(arena, input, options) };
     const value = try p.value(options.max_depth);
     return .{ .value = value, .len = p.pos };
 }
 
+/// How many values each list and dictionary holds, in the order they begin. Only used to take
+/// memory once and not again and again as they grow, so whatever is wrong just ends it early.
+fn sizesOf(arena: Allocator, input: []const u8, options: Options) error{OutOfMemory}![]const u32 {
+    var sizes: std.ArrayList(u32) = .empty;
+    var open: [limits.max_depth]u32 = undefined;
+    var depth: usize = 0;
+    var pos: usize = 0;
+    var values: usize = 0;
+    while (pos < input.len) {
+        const c = input[pos];
+        if (c == 'e') {
+            if (depth == 0) break;
+            depth -= 1;
+            pos += 1;
+        } else {
+            // Keys are counted too: a dictionary has two of these for each entry.
+            if (depth > 0) sizes.items[open[depth - 1]] += 1;
+            values += 1;
+            if (values > 2 * options.max_values) break;
+            switch (c) {
+                'i' => pos = 1 + (std.mem.indexOfScalarPos(u8, input, pos, 'e') orelse break),
+                '0'...'9' => {
+                    var n: usize = 0;
+                    while (pos < input.len and input[pos] >= '0' and input[pos] <= '9') : (pos += 1) n = n *| 10 +| (input[pos] - '0');
+                    if (pos == input.len or n > input.len - pos - 1) break;
+                    pos += 1 + n;
+                },
+                'l', 'd' => {
+                    if (depth == @min(open.len, options.max_depth)) break;
+                    open[depth] = @intCast(sizes.items.len);
+                    depth += 1;
+                    try sizes.append(arena, 0);
+                    pos += 1;
+                },
+                else => break,
+            }
+        }
+        if (depth == 0) break;
+    }
+    return sizes.items;
+}
+
 const Parser = struct {
     arena: Allocator,
+    sizes: []const u32,
+    next_size: usize = 0,
     input: []const u8,
     pos: usize = 0,
     values_left: usize,
+
+    fn size(p: *Parser) usize {
+        defer p.next_size += 1;
+        return if (p.next_size < p.sizes.len) p.sizes[p.next_size] else 0;
+    }
 
     fn peek(p: *Parser) Error!u8 {
         if (p.pos >= p.input.len) return error.Truncated;
@@ -113,7 +162,7 @@ const Parser = struct {
             'l' => {
                 if (depth_left == 0) return error.TooDeep;
                 p.pos += 1;
-                var items: std.ArrayList(Value) = .empty;
+                var items: std.ArrayList(Value) = try .initCapacity(p.arena, p.size());
                 while (try p.peek() != 'e') try items.append(p.arena, try p.value(depth_left - 1));
                 p.pos += 1;
                 return .{ .list = items.items };
@@ -121,7 +170,7 @@ const Parser = struct {
             'd' => {
                 if (depth_left == 0) return error.TooDeep;
                 p.pos += 1;
-                var entries: std.ArrayList(Entry) = .empty;
+                var entries: std.ArrayList(Entry) = try .initCapacity(p.arena, p.size() / 2);
                 while (try p.peek() != 'e') {
                     const key = try p.string();
                     if (entries.items.len != 0) {

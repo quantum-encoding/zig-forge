@@ -138,19 +138,21 @@ first with the right transaction id is the server; the cores limit what that is 
 - **Server.** An address is never taken from the client that has it. Offers use memory only and are
   reused after 2 seconds when the pool is full. The MAC in a message must be the frame's. When less
   than a fifth of a pool is free, first leases last 10 minutes. At most a quarter of a pool
-  can be declined. Asking for a renewal again and again costs no writes. Answers go only to
-  configured relays and to addresses inside the subnet. All tables have a fixed size.
+  can be declined. A lease is given back, or changed for another address, only by the MAC that got it,
+  whoever sends its client identifier. Asking for a renewal again and again costs no writes. Answers go
+  only to configured relays and to addresses inside the subnet. All tables have a fixed size.
 - **DHCPv6 client.** Answers must have the transaction id and this client's DUID and IAID, come to the
   link-local address, and bring only what was asked for. Addresses and prefixes must be ones that can be
   used, lifetimes in order and at least 60 seconds, T1 no sooner than 30 seconds. At most 20 messages in
   a burst, then one a second. `--server` listens to one DUID, which can be forged.
 - **DHCPv6 server.** New addresses and prefixes are picked with a secret, not in order. A message gets
   at most four addresses and four prefixes. A lease can be released and declined only from the
-  link-local address that got it. Relayed messages are taken only from configured agents, at most 8
-  deep. The limits on short pools, declines, offers and writes are those of the DHCPv4 server.
+  link-local address that got it; renewing it from another does not change that. Relayed messages are
+  taken only from configured agents, at most 8 deep. The limits on short pools, declines, offers and
+  writes are those of the DHCPv4 server.
 - **Not stopped:** a client that changes its MAC or DUID with every request can take every free address, and
-  a host on the link can answer in the server's name. That takes port security and DHCP snooping
-  in the switch.
+  a host on the link can answer in the server's name, or speak as a configured relay. Releasing and
+  asking again costs a write each time. That takes port security and DHCP snooping in the switch.
 
 ## Leases and power cuts
 
@@ -165,7 +167,7 @@ and with `SIGKILL`, not by cutting the power of a machine.
 
 ## Tests
 
-`zig build test`: 101 tests and the freestanding compile. The Zig is the forge's patched 0.17.0.
+`zig build test`: 107 tests and the freestanding compile. The Zig is the forge's patched 0.17.0.
 
 | Anchor | Compared |
 |---|---|
@@ -202,7 +204,11 @@ sudo python3 -I tools/live.py zig-out/bin/zdhcp        # 93 seconds
 **Power cuts:** 200 random lives with writes that fail at any point, and 100 with DHCPv6.
 **Hostile input:** for each protocol 60,000 invented messages to a server and 3,000 client lives, with
 every input ending at an unreadable page. Longer: `zig build suite -Doptimize=safe -Dtest-filter=fuzz -Dfuzz=60 -Dfuzz-seed=1`.
-**Mutations:** 128 rules broken one at a time, each noticed by a test (`MUTATIONS.md`).
+**Attacks:** honest clients beside hosts that send anything in anybody's name, for each protocol; no
+client loses what it was promised (`-Dtest-filter=attack`). **A second reading:** `tools/compare.py` has invented
+messages read by the library and by Python, written from the RFCs alone:
+`zig build compare -Doptimize=safe && python3 -I tools/compare.py zig-out/bin/dhcp-read 60 1`.
+**Mutations:** 134 rules broken one at a time, each noticed by a test (`MUTATIONS.md`).
 
 RFC texts, `https://www.rfc-editor.org/rfc/rfcNNNN.txt`, sha256:
 
@@ -225,6 +231,8 @@ RFC texts, `https://www.rfc-editor.org/rfc/rfcNNNN.txt`, sha256:
   second. The caller can set both.
 - Without `identifier`, the client identifier is the MAC address, as most clients send, not the
   DUID that RFC 4361 asks for. The program has no option for a DUID.
+- A client whose MAC changes while its lease runs, but not its identifier, keeps the address, and cannot
+  release it or change it for another until it ends.
 - The server does not look whether an address is in use before it offers it.
 - DHCPv6: the default DUID is made of the MAC address (type 3), so it changes with the network card.
 - DHCPv6: when one of several leases is lost to a conflict, the client asks for another after a minute.

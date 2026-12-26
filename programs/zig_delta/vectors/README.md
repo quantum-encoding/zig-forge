@@ -1,6 +1,6 @@
 # Vectors
 
-`tools/make_vectors.sh OLD_SQLITE3 NEW_SQLITE3 DIR` makes all but `merges.answers`, on Debian 12.
+`tools/make_vectors.sh OLD_SQLITE3 NEW_SQLITE3 DIR` makes all but `merges.answers` and `zeros.*`, on Debian 12.
 `SHA256SUMS` has the hashes of the inputs, of what the bzip2 files decode to, and of
 `merges.answers`.
 
@@ -10,6 +10,7 @@
 | `sqlite.bsdiff`, `from-tiny.bsdiff`, `to-tiny.bsdiff` | Patches between those, and with a file of one byte | bsdiff 4.3 (Debian 4.3-23) |
 | `idle.bsdiff`, `too-idle.bsdiff`, `copies-more.bsdiff`, `adds-more.bsdiff` | Patches with 1,000 and 1,001 controls that give nothing, and with more than the result has | CPython's `bz2` |
 | `sqlite.zdelta`, `from-empty.zdelta`, `to-empty.zdelta` | Patches in the format of FORMAT.md | `tools/reference.py`, a second implementation in Python, with zstd 1.5.4 |
+| `zeros.zdelta`, `zeros.bsdiff` | From 1 MiB of zeros and from one byte `x` to 512 MiB of zeros | `zdelta diff`, and bsdiff 4.3 |
 | `too-long-run.bz2`, `too-long.bz2` | Blocks longer than the level in front allows | CPython's `bz2`, and one byte changed |
 | Other `*.bz2` | Runs of every length, all bytes, several blocks, nothing | bzip2 1.0.8 |
 | `merges.answers` | 15 chosen and 150 made-up merges, each in seven ways | `git merge-file` 2.39.5, through `tools/make_merges.py` |

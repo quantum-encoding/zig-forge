@@ -1,36 +1,16 @@
-//! Quantum Reverse Proxy Library
+//! An HTTP/1.1 reverse proxy: each request is read whole, checked, and written anew for the
+//! backend that its route names; the answer comes back the same way.
 //!
-//! High-performance reverse proxy with WASM edge function support.
+//! What a backend gets is never the client's bytes but the proxy's own: one Host, one
+//! Content-Length or none, no chunks, no headers that were for one connection. So the two can't
+//! disagree about where a request ends.
 //!
-//! Features:
-//! - Zero-allocation HTTP/1.1 parsing
-//! - Connection pooling with health checks
-//! - Flexible request routing (path, host, method)
-//! - WASM edge function execution
-//! - Circuit breaker pattern
-//! - Round-robin load balancing
-//!
-//! Usage:
 //! ```zig
-//! const proxy = @import("proxy");
-//!
-//! var server = proxy.ProxyServer.init(allocator, .{
-//!     .listen_port = 8080,
-//! });
+//! var server = proxy.ProxyServer.init(allocator, .{ .listen_port = 8080 });
 //! defer server.deinit();
-//!
-//! // Add backend pool
-//! try server.addBackendPool("api", &.{
-//!     .{ .host = "10.0.0.1", .port = 8001 },
-//!     .{ .host = "10.0.0.2", .port = 8002 },
-//! });
-//!
-//! // Route requests
-//! try server.router.addPrefix("/api/", server.getPool("api"));
-//!
-//! // Add WASM edge function
-//! try server.router.addWasm("/edge/", "functions/handler.wasm");
-//!
+//! const api = try server.createPool("api");
+//! try api.addBackend(.{ .host = "10.0.0.1", .port = 8001 });
+//! try server.getRouter().addPrefix("/api/", api);
 //! try server.run();
 //! ```
 
@@ -38,788 +18,584 @@ const std = @import("std");
 const posix = std.posix;
 const c = std.c;
 
-// =============================================================================
-// HTTP Module
-// =============================================================================
-
 pub const http = @import("http/parser.zig");
+pub const net = @import("net.zig");
+pub const backend = @import("proxy/backend.zig");
+pub const router = @import("proxy/router.zig");
+pub const config_file = @import("config.zig");
+
 pub const Method = http.Method;
-pub const Version = http.Version;
-pub const Header = http.Header;
 pub const Request = http.Request;
 pub const Response = http.Response;
-pub const Parser = http.Parser;
-pub const Builder = http.Builder;
-pub const ParseError = http.ParseError;
-
-// =============================================================================
-// Proxy Module
-// =============================================================================
-
-pub const backend = @import("proxy/backend.zig");
 pub const BackendConfig = backend.BackendConfig;
 pub const Backend = backend.Backend;
 pub const BackendPool = backend.BackendPool;
-pub const PooledConnection = backend.PooledConnection;
-pub const HealthStatus = backend.HealthStatus;
-pub const PoolStats = backend.PoolStats;
-
-pub const router = @import("proxy/router.zig");
 pub const Router = router.Router;
 pub const Route = router.Route;
 pub const RouteTarget = router.RouteTarget;
 pub const RouteMatcher = router.RouteMatcher;
 pub const PathMatcher = router.PathMatcher;
-pub const MatchType = router.MatchType;
-pub const WasmHandler = router.WasmHandler;
 pub const StaticResponse = router.StaticResponse;
 pub const RedirectConfig = router.RedirectConfig;
 
-pub const loadbalancer = @import("proxy/loadbalancer.zig");
-pub const LoadBalancer = loadbalancer.LoadBalancer;
-pub const LoadBalanceStrategy = loadbalancer.Strategy;
-
-// =============================================================================
-// Middleware
-// =============================================================================
-
-pub const middleware = @import("middleware/chain.zig");
-pub const MiddlewareChain = middleware.MiddlewareChain;
-pub const Middleware = middleware.Middleware;
-pub const MiddlewareContext = middleware.Context;
-pub const LoggingMiddleware = middleware.LoggingMiddleware;
-pub const CorsMiddleware = middleware.CorsMiddleware;
-pub const RateLimitMiddleware = middleware.RateLimitMiddleware;
-pub const SecurityHeadersMiddleware = middleware.SecurityHeadersMiddleware;
-
-// =============================================================================
-// WASM Edge Functions
-// =============================================================================
-
-pub const config_file = @import("config.zig");
-
-pub const edge = @import("wasm/edge.zig");
-pub const EdgeConfig = edge.EdgeConfig;
-pub const EdgeRequest = edge.EdgeRequest;
-pub const EdgeResponse = edge.EdgeResponse;
-pub const EdgeHandler = edge.EdgeHandler;
-pub const ModuleCache = edge.ModuleCache;
-
-// =============================================================================
-// Proxy Server Configuration
-// =============================================================================
-
 pub const ProxyConfig = struct {
-    /// Listen address
+    /// An IPv4 address.
     listen_addr: []const u8 = "0.0.0.0",
-    /// Listen port
     listen_port: u16 = 8080,
-    /// Enable TLS termination
-    tls_enabled: bool = false,
-    /// TLS certificate path
-    tls_cert: ?[]const u8 = null,
-    /// TLS private key path
-    tls_key: ?[]const u8 = null,
-    /// Maximum concurrent connections
-    max_connections: u32 = 10000,
-    /// Request timeout (ms)
-    request_timeout_ms: u32 = 30000,
-    /// Keep-alive timeout (ms)
-    keepalive_timeout_ms: u32 = 60000,
-    /// Enable access logging
-    access_log: bool = true,
-    /// Worker thread count (0 = auto)
-    worker_threads: u32 = 0,
-    /// Request buffer size
-    request_buffer_size: u32 = 64 * 1024,
-    /// Response buffer size
-    response_buffer_size: u32 = 64 * 1024,
-    /// Enable WASM edge functions
-    wasm_enabled: bool = true,
-    /// WASM execution timeout (ms)
-    wasm_timeout_ms: u32 = 30000,
-    /// WASM memory limit (bytes)
-    wasm_memory_limit: u32 = 64 * 1024 * 1024,
+    /// Further clients are turned away. At most `max_slots`. Each has a thread.
+    max_connections: u32 = 512,
+    /// From one address. A proxy in front of this one is one address.
+    max_per_client: u32 = 128,
+    /// For a client to send its whole request, and again to take its answer.
+    request_timeout_ms: u32 = 30_000,
+    /// Of a request line with headers, and of an answer's.
+    max_head: usize = 64 << 10,
+    /// Of a body, either way. Bodies are held whole.
+    max_body: usize = 16 << 20,
+    /// Of all that is held at once. Beyond it, 503.
+    max_memory: usize = 512 << 20,
 };
 
-// =============================================================================
-// Proxy Server
-// =============================================================================
+pub const max_slots = 4096;
 
+/// Not to be moved while it runs.
 pub const ProxyServer = struct {
     allocator: std.mem.Allocator,
     config: ProxyConfig,
     router_instance: Router,
-    pools: std.StringHashMapUnmanaged(*BackendPool),
-    wasm_cache: ModuleCache,
-    running: std.atomic.Value(bool),
-    listen_socket: ?std.posix.socket_t,
-
-    // Statistics
-    total_requests: std.atomic.Value(u64),
-    active_connections: std.atomic.Value(u32),
-    bytes_received: std.atomic.Value(u64),
-    bytes_sent: std.atomic.Value(u64),
+    pools: std.StringHashMapUnmanaged(*BackendPool) = .empty,
+    budget: net.Budget,
+    running: std.atomic.Value(bool) = .init(true),
+    listening: std.atomic.Value(u16) = .init(0),
+    total_requests: std.atomic.Value(u64) = .init(0),
+    active: std.atomic.Value(u32) = .init(0),
+    /// Whose connection each is, and 0 if free. Only `run` fills them.
+    slots: [max_slots]std.atomic.Value(u32) = @splat(.init(0)),
 
     pub fn init(allocator: std.mem.Allocator, config: ProxyConfig) ProxyServer {
         return .{
             .allocator = allocator,
             .config = config,
-            .router_instance = Router.init(allocator),
-            .pools = .{},
-            .wasm_cache = ModuleCache.init(allocator),
-            .running = std.atomic.Value(bool).init(false),
-            .listen_socket = null,
-            .total_requests = std.atomic.Value(u64).init(0),
-            .active_connections = std.atomic.Value(u32).init(0),
-            .bytes_received = std.atomic.Value(u64).init(0),
-            .bytes_sent = std.atomic.Value(u64).init(0),
+            .router_instance = .init(allocator),
+            .budget = .{ .left = .init(config.max_memory) },
         };
     }
 
+    /// After `run` has returned.
     pub fn deinit(self: *ProxyServer) void {
-        // Close listen socket
-        if (self.listen_socket) |sock| {
-            _ = std.c.close(sock);
-        }
-
-        // Clean up pools
-        var iter = self.pools.iterator();
-        while (iter.next()) |entry| {
-            entry.value_ptr.*.deinit();
-            self.allocator.destroy(entry.value_ptr.*);
+        var it = self.pools.valueIterator();
+        while (it.next()) |pool| {
+            pool.*.deinit();
+            self.allocator.destroy(pool.*);
         }
         self.pools.deinit(self.allocator);
-
-        // Clean up router and WASM cache
         self.router_instance.deinit();
-        self.wasm_cache.deinit();
     }
 
-    /// Create a backend pool
+    /// `name` must outlive the server.
     pub fn createPool(self: *ProxyServer, name: []const u8) !*BackendPool {
+        const entry = try self.pools.getOrPut(self.allocator, name);
+        if (entry.found_existing) return error.PoolExists;
+        errdefer _ = self.pools.remove(name);
         const pool = try self.allocator.create(BackendPool);
-        pool.* = BackendPool.init(self.allocator);
-        try self.pools.put(self.allocator, name, pool);
+        pool.* = .init(self.allocator);
+        entry.value_ptr.* = pool;
         return pool;
     }
 
-    /// Get a backend pool by name
     pub fn getPool(self: *ProxyServer, name: []const u8) ?*BackendPool {
         return self.pools.get(name);
     }
 
-    /// Get the router
     pub fn getRouter(self: *ProxyServer) *Router {
         return &self.router_instance;
     }
 
-    /// Start the proxy server
+    /// Until `stop`, and until every connection has ended.
     pub fn run(self: *ProxyServer) !void {
-        // Create listening socket
-        const socket_ret = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
-        if (socket_ret < 0) return error.SocketCreateFailed;
-        const socket: posix.socket_t = @intCast(socket_ret);
-        errdefer _ = std.c.close(socket);
+        const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+        if (fd < 0) return error.SocketFailed;
+        defer _ = c.close(fd);
+        const on: c_int = 1;
+        _ = c.setsockopt(fd, c.SOL.SOCKET, c.SO.REUSEADDR, &on, @sizeOf(c_int));
+        var addr = try net.parseAddr(self.config.listen_addr, self.config.listen_port);
+        if (c.bind(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) < 0) return error.BindFailed;
+        if (c.listen(fd, 128) < 0) return error.ListenFailed;
+        // A client that is gone by the time of accept() must not hold it.
+        const listener: net.Conn = .init(fd, 0, &self.running);
+        var len: c.socklen_t = @sizeOf(c.sockaddr.in);
+        if (c.getsockname(listener.fd, @ptrCast(&addr), &len) == 0) self.listening.store(std.mem.bigToNative(u16, addr.port), .release);
 
-        // Set socket options
-        const enable: c_int = 1;
-        _ = c.setsockopt(socket, c.SOL.SOCKET, c.SO.REUSEADDR, std.mem.asBytes(&enable), @sizeOf(c_int));
-
-        // Bind
-        const addr = try parseListenAddr(self.config.listen_addr, self.config.listen_port);
-        if (c.bind(socket, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) < 0) {
-            return error.BindFailed;
-        }
-
-        // Listen
-        if (c.listen(socket, 128) < 0) {
-            return error.ListenFailed;
-        }
-
-        self.listen_socket = socket;
-        self.running.store(true, .release);
-
-        // Accept loop
+        defer while (self.active.load(.acquire) != 0) {
+            _ = net.waitFor(-1, 0, 5);
+        };
         while (self.running.load(.acquire)) {
-            var client_addr: c.sockaddr.in = undefined;
-            var addr_len: c.socklen_t = @sizeOf(c.sockaddr.in);
-
-            const client_ret = c.accept(socket, @ptrCast(&client_addr), &addr_len);
-            if (client_ret < 0) continue;
-            const client: posix.socket_t = @intCast(client_ret);
-
-            // Handle connection (simplified - real impl would use thread pool)
-            _ = self.active_connections.fetchAdd(1, .monotonic);
-            defer _ = self.active_connections.fetchSub(1, .monotonic);
-
-            self.handleConnection(client) catch |err| {
-                std.log.debug("Connection error: {}", .{err});
+            if (!net.waitFor(fd, posix.POLL.IN, 250)) continue;
+            len = @sizeOf(c.sockaddr.in);
+            const client = c.accept(fd, @ptrCast(&addr), &len);
+            if (client < 0) {
+                // Out of descriptors, it would be asked again at once.
+                if (posix.errno(client) != .AGAIN) _ = net.waitFor(-1, 0, 5);
+                continue;
+            }
+            const slot = self.freeSlot(addr.addr) orelse {
+                _ = c.close(client);
+                continue;
             };
+            slot.store(addr.addr, .release);
+            _ = self.active.fetchAdd(1, .acq_rel);
+            const thread = std.Thread.spawn(.{ .stack_size = 2 << 20 }, serve, .{ self, client, slot }) catch {
+                self.ended(client, slot);
+                continue;
+            };
+            thread.detach();
         }
     }
 
-    /// Stop the proxy server
+    /// Safe from a signal handler. `run` returns soon after.
     pub fn stop(self: *ProxyServer) void {
         self.running.store(false, .release);
-        if (self.listen_socket) |sock| {
-            _ = std.c.close(sock);
-            self.listen_socket = null;
-        }
     }
 
-    /// Handle a single client connection
-    fn handleConnection(self: *ProxyServer, client_socket: posix.socket_t) !void {
-        defer _ = std.c.close(client_socket);
+    fn freeSlot(self: *ProxyServer, addr: u32) ?*std.atomic.Value(u32) {
+        var free: ?*std.atomic.Value(u32) = null;
+        var same: u32 = 0;
+        for (self.slots[0..@min(self.config.max_connections, max_slots)]) |*slot| {
+            const who = slot.load(.acquire);
+            if (who == 0) free = free orelse slot else if (who == addr) same += 1;
+        }
+        return if (same < self.config.max_per_client) free else null;
+    }
 
-        // Read the full request using a framing-aware read loop so that request
-        // bodies larger than a single kernel read (and larger than 64 KiB) are
-        // NOT truncated. The message is buffered into a growable heap buffer.
-        var request_data = std.ArrayListUnmanaged(u8).empty;
-        defer request_data.deinit(self.allocator);
+    fn ended(self: *ProxyServer, client: posix.socket_t, slot: *std.atomic.Value(u32)) void {
+        _ = c.close(client);
+        slot.store(0, .release);
+        _ = self.active.fetchSub(1, .acq_rel);
+    }
 
-        _ = recvFullMessage(self.allocator, client_socket, &request_data, .request) catch |err| {
-            if (err == error.ConnectionClosed) return;
-            const status = if (err == error.MessageTooLarge)
-                "HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n"
-            else
-                "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
-            _ = c.send(client_socket, status.ptr, status.len, 0);
-            return;
+    /// One request, one answer.
+    fn serve(self: *ProxyServer, fd: posix.socket_t, slot: *std.atomic.Value(u32)) void {
+        defer self.ended(fd, slot);
+        var client: net.Conn = .init(fd, net.nowMs() + self.config.request_timeout_ms, &self.running);
+        var out = self.buffer();
+        defer out.deinit();
+        var is_head = false;
+        self.answer(&client, slot.load(.acquire), &out, &is_head) catch |e| {
+            const status: u16 = switch (e) {
+                // Nothing, or nothing whole, was asked.
+                error.Closed, error.Ended, error.Failed, error.Stopping => return,
+                error.Timeout => 408,
+                error.BodyTooLarge => 413,
+                error.TooLarge, error.TooManyHeaders => 431,
+                error.InvalidVersion => 505,
+                error.NotAllowed => 405,
+                error.UnmetExpectation => 417,
+                error.UnsupportedEncoding => 501,
+                error.NoRoute => 404,
+                error.Busy, error.OutOfMemory, error.NoBackend => 503,
+                error.BackendTimeout => 504,
+                error.BadGateway => 502,
+                else => 400,
+            };
+            out.list.clearRetainingCapacity();
+            simple(&out, status, "") catch return;
         };
-
-        _ = self.bytes_received.fetchAdd(request_data.items.len, .monotonic);
         _ = self.total_requests.fetchAdd(1, .monotonic);
+        client.deadline = net.nowMs() + self.config.request_timeout_ms;
+        client.sendAll(out.list.items) catch return;
+        client.linger(2000);
+    }
 
-        // Parse request
-        var parser_inst = Parser.init(request_data.items);
-        const request = parser_inst.parseRequest() catch {
-            // Send 400 Bad Request
-            const bad_request = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
-            _ = c.send(client_socket, bad_request.ptr, bad_request.len, 0);
-            return;
-        };
+    fn buffer(self: *ProxyServer) net.Buffer {
+        return .{ .allocator = self.allocator, .budget = &self.budget };
+    }
 
-        // Route request
-        const target = self.router_instance.getTarget(&request) orelse {
-            // Send 404 Not Found
-            const not_found = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
-            _ = c.send(client_socket, not_found.ptr, not_found.len, 0);
-            return;
-        };
+    fn answer(self: *ProxyServer, client: *net.Conn, from: u32, out: *net.Buffer, is_head: *bool) !void {
+        var head = self.buffer();
+        defer head.deinit();
+        try client.readHead(&head, self.config.max_head);
+        const path = try self.allocator.alloc(u8, 2 * head.list.items.len);
+        defer self.allocator.free(path);
+        const request = try http.parseRequest(head.list.items, path);
+        is_head.* = request.method == .HEAD;
+        // TRACE gives back headers that a script in a browser must not see.
+        if (request.method == .CONNECT or request.method == .TRACE) return error.NotAllowed;
+        const target = self.router_instance.getTarget(&request) orelse return error.NoRoute;
 
-        // Backend proxying can produce a response of arbitrary size, so it uses
-        // its own framing-aware read loop into a growable buffer. Static /
-        // redirect / wasm targets produce small, bounded responses that still
-        // fit a fixed stack buffer.
-        if (target == .backend) {
-            var response_data = std.ArrayListUnmanaged(u8).empty;
-            defer response_data.deinit(self.allocator);
-
-            try self.proxyToBackend(target.backend, &request, request_data.items.len, &response_data);
-
-            try sendAll(client_socket, response_data.items);
-            _ = self.bytes_sent.fetchAdd(response_data.items.len, .monotonic);
-            return;
+        if (request.headers.get("Expect")) |e| {
+            if (!std.ascii.eqlIgnoreCase(e, "100-continue")) return error.UnmetExpectation;
+            const wanted = request.body != .none and request.version == .http_1_1;
+            const fits = request.body != .length or request.body.length <= self.config.max_body;
+            if (wanted and fits and client.isEmpty()) try client.sendAll("HTTP/1.1 100 Continue\r\n\r\n");
         }
+        var body = self.buffer();
+        defer body.deinit();
+        client.readBody(request.body, &body, self.config.max_body) catch |e| return if (e == error.TooLarge) error.BodyTooLarge else e;
 
-        var response_buf: [65536]u8 = undefined;
-        const response_len = switch (target) {
-            .backend => unreachable, // handled above
-            .wasm => |wasm| try self.executeEdgeFunction(wasm, &request, &response_buf),
-            .static => |static| try self.serveStatic(static, &response_buf),
-            .redirect => |redir| try self.serveRedirect(redir, &response_buf),
-        };
-
-        // Send response
-        _ = c.send(client_socket, response_buf[0..response_len].ptr, response_len, 0);
-        _ = self.bytes_sent.fetchAdd(response_len, .monotonic);
-    }
-
-    /// Proxy request to backend. Appends the full HTTP response (or an error
-    /// response) into `response_data`.
-    fn proxyToBackend(self: *ProxyServer, pool: *BackendPool, request: *const Request, request_len: usize, response_data: *std.ArrayListUnmanaged(u8)) !void {
-        // Get backend
-        const be = pool.nextBackend() orelse {
-            return appendErrorResponse(self.allocator, response_data, 503, "Service Unavailable");
-        };
-
-        // Get connection from pool
-        const conn = be.getConnection() catch {
-            be.markFailure();
-            return appendErrorResponse(self.allocator, response_data, 502, "Bad Gateway");
-        };
-        var reusable = false;
-        defer be.releaseConnection(conn, reusable);
-
-        // Build forwarded request
-        const forward_buf = try self.allocator.alloc(u8, request_len + 4096);
-        defer self.allocator.free(forward_buf);
-        var builder = Builder.init(forward_buf);
-        try builder.writeRequest(request);
-
-        // Send to backend
-        const start_time = getTimeNs();
-        sendAll(conn.socket, builder.message()) catch {
-            be.markFailure();
-            return appendErrorResponse(self.allocator, response_data, 502, "Bad Gateway");
-        };
-
-        const expect: Expect = if (request.method == .HEAD) .head_response else .response;
-        reusable = recvFullMessage(self.allocator, conn.socket, response_data, expect) catch {
-            be.markFailure();
-            response_data.clearRetainingCapacity();
-            return appendErrorResponse(self.allocator, response_data, 502, "Bad Gateway");
-        };
-
-        const latency: u64 = (getTimeNs() - start_time) / 1000; // Convert to microseconds
-        be.markSuccess(latency);
-    }
-
-    /// Execute WASM edge function
-    fn executeEdgeFunction(self: *ProxyServer, wasm: WasmHandler, request: *const Request, response_buf: []u8) !usize {
-        // Get or load handler
-        const handler = self.wasm_cache.getHandler(wasm.module_path, .{
-            .max_memory = wasm.memory_limit,
-            .timeout_ms = wasm.timeout_ms,
-        }) catch {
-            return buildErrorResponse(response_buf, 500, "Edge Function Error");
-        };
-
-        // Execute
-        const edge_response = handler.execute(request) catch {
-            return buildErrorResponse(response_buf, 500, "Edge Function Error");
-        };
-
-        // Convert to HTTP response
-        const http_response = edge_response.toHttpResponse();
-
-        // Build response
-        var builder = Builder.init(response_buf);
-        try builder.writeResponse(&http_response);
-
-        return builder.pos;
-    }
-
-    /// Serve static response
-    fn serveStatic(_: *ProxyServer, static: StaticResponse, response_buf: []u8) !usize {
-        var builder = Builder.init(response_buf);
-
-        var response = Response{
-            .status_code = static.status,
-            .reason = statusReason(static.status),
-            .header_count = 1,
-            .body = static.body,
-            .content_length = static.body.len,
-        };
-        response.headers[0] = .{ .name = "Content-Type", .value = static.content_type };
-
-        try builder.writeResponse(&response);
-        return builder.pos;
-    }
-
-    /// Serve redirect
-    fn serveRedirect(_: *ProxyServer, redir: RedirectConfig, response_buf: []u8) !usize {
-        const status: u16 = if (redir.permanent) 301 else 302;
-        const reason = if (redir.permanent) "Moved Permanently" else "Found";
-
-        var builder = Builder.init(response_buf);
-
-        var response = Response{
-            .status_code = status,
-            .reason = reason,
-            .header_count = 1,
-            .body = "",
-        };
-        response.headers[0] = .{ .name = "Location", .value = redir.url };
-
-        try builder.writeResponse(&response);
-        return builder.pos;
-    }
-
-    /// Get server statistics
-    pub fn getStats(self: *const ProxyServer) ServerStats {
-        return .{
-            .total_requests = self.total_requests.load(.monotonic),
-            .active_connections = self.active_connections.load(.monotonic),
-            .bytes_received = self.bytes_received.load(.monotonic),
-            .bytes_sent = self.bytes_sent.load(.monotonic),
-        };
-    }
-};
-
-pub const ServerStats = struct {
-    total_requests: u64,
-    active_connections: u32,
-    bytes_received: u64,
-    bytes_sent: u64,
-};
-
-// =============================================================================
-// Helper Functions
-// =============================================================================
-
-/// Upper bound on one buffered HTTP message, headers and body.
-const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
-
-/// Per-syscall receive chunk size.
-const RECV_CHUNK_SIZE: usize = 64 * 1024;
-
-const Expect = enum {
-    request,
-    response,
-    /// The answer to HEAD: its framing headers describe a body that does not come.
-    head_response,
-};
-
-/// Finds where one HTTP message ends in the bytes received so far (RFC 9112 §6.3).
-const Framing = struct {
-    expect: Expect,
-    body: union(enum) {
-        headers,
-        length: usize,
-        chunked,
-        until_close,
-    } = .headers,
-    /// Start of what is not yet accounted for: the headers, the body, or the next chunk.
-    pos: usize = 0,
-    /// The peer can take another request on the same connection.
-    persistent: bool = false,
-
-    /// The message's length, or null while more bytes are needed.
-    fn end(self: *Framing, data: []const u8) !?usize {
-        while (true) switch (self.body) {
-            .headers => {
-                const len = std.mem.indexOfPos(u8, data, self.pos, "\r\n\r\n") orelse return null;
-                const block = data[self.pos..len];
-                self.pos = len + 4;
-                try self.readHeaders(block);
+        switch (target) {
+            .static => |s| {
+                try writeAll(out, &.{ "HTTP/1.1 ", &status3(s.status), " ", reasonOf(s.status), "\r\nContent-Type: ", s.content_type });
+                try endHead(out, s.body.len);
+                if (!is_head.*) try writeAll(out, &.{s.body});
             },
-            .length => |n| {
-                const total = std.math.add(usize, self.pos, n) catch return error.MessageTooLarge;
-                if (total > MAX_MESSAGE_BYTES) return error.MessageTooLarge;
-                return if (data.len >= total) total else null;
-            },
-            .chunked => {
-                const line_end = std.mem.indexOfPos(u8, data, self.pos, "\r\n") orelse return null;
-                const line = data[self.pos..line_end];
-                if (http.hasStrayControl(line)) return error.InvalidChunk;
-                const digits = std.mem.trimEnd(u8, line[0 .. std.mem.indexOfScalar(u8, line, ';') orelse line.len], " \t");
-                const size = http.parseDigits(digits, 16) orelse return error.InvalidChunk;
-                if (size > MAX_MESSAGE_BYTES) return error.MessageTooLarge;
-                if (size == 0) {
-                    // The trailers end with an empty line, which may follow at once.
-                    const last = std.mem.indexOfPos(u8, data, line_end, "\r\n\r\n") orelse return null;
-                    return last + 4;
-                }
-                const next = line_end + 2 + size + 2;
-                if (data.len < next) return null;
-                if (!std.mem.eql(u8, data[next - 2 .. next], "\r\n")) return error.InvalidChunk;
-                self.pos = next;
-            },
-            .until_close => return null,
+            .redirect => |r| try simple(out, if (r.permanent) 301 else 302, r.url),
+            .backend => |pool| try self.forward(pool, &request, body.list.items, from, out),
+        }
+    }
+
+    fn forward(self: *ProxyServer, pool: *BackendPool, request: *const Request, body: []const u8, from: u32, out: *net.Buffer) !void {
+        var message = self.buffer();
+        defer message.deinit();
+        const be = pool.nextBackend() orelse return error.NoBackend;
+        try writeRequest(&message, request, body, from, be);
+
+        var conn = be.acquire(&self.running) catch |e| return switch (e) {
+            error.TooManyConnections => error.NoBackend,
+            error.Timeout => error.BackendTimeout,
+            error.Stopping => error.Stopping,
+            else => error.BadGateway,
+        };
+        var keep = false;
+        defer be.release(conn.fd, keep);
+        keep = self.exchange(&conn, message.list.items, request.method == .HEAD, out) catch |e| return switch (e) {
+            error.Timeout => error.BackendTimeout,
+            error.Busy, error.OutOfMemory, error.Stopping => |same| same,
+            // Its faults are no fault of the client's, whatever their name.
+            else => error.BadGateway,
         };
     }
 
-    fn readHeaders(self: *Framing, block: []const u8) !void {
-        var it = std.mem.splitSequence(u8, block, "\r\n");
-        const start = it.first();
-        if (http.hasStrayControl(start)) return error.InvalidHeader;
-        var length: ?usize = null;
-        var chunked = false;
-        self.persistent = std.mem.startsWith(u8, start, "HTTP/1.1");
-        while (it.next()) |line| {
-            if (http.hasStrayControl(line)) return error.InvalidHeader;
-            const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
-            const name = std.mem.trim(u8, line[0..colon], " \t");
-            const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
-            if (std.ascii.eqlIgnoreCase(name, "Content-Length")) {
-                const n = http.parseDigits(value, 10) orelse return error.InvalidContentLength;
-                if (length != null and length.? != n) return error.InvalidContentLength;
-                length = n;
-            } else if (std.ascii.eqlIgnoreCase(name, "Transfer-Encoding")) {
-                // Whatever else a request says here, the backend may end it elsewhere.
-                if (self.expect == .request and (chunked or !std.ascii.eqlIgnoreCase(value, "chunked")))
-                    return error.UnsupportedEncoding;
-                chunked = http.endsInChunked(value);
-            } else if (std.ascii.eqlIgnoreCase(name, "Connection")) {
-                if (std.ascii.eqlIgnoreCase(value, "close")) self.persistent = false;
-            }
-        }
-        const status = if (self.expect == .request) "" else blk: {
-            var parts = std.mem.tokenizeScalar(u8, start, ' ');
-            _ = parts.next();
-            break :blk parts.next() orelse return error.InvalidResponse;
-        };
-        // An interim answer: the real one follows it.
-        if (status.len == 3 and status[0] == '1' and !std.mem.eql(u8, status, "101")) return;
+    /// Whether the connection is good for another.
+    fn exchange(self: *ProxyServer, conn: *net.Conn, message: []const u8, to_head: bool, out: *net.Buffer) !bool {
+        try conn.sendAll(message);
+        var head = self.buffer();
+        defer head.deinit();
+        const response = for (0..8) |_| {
+            head.list.clearRetainingCapacity();
+            try conn.readHead(&head, self.config.max_head);
+            const r = try http.parseResponse(head.list.items, to_head);
+            if (r.status >= 200) break r;
+            // Nobody asked for another protocol. Other interim answers go no further.
+            if (r.status == 101) return error.InvalidResponse;
+        } else return error.InvalidResponse;
+        var body = self.buffer();
+        defer body.deinit();
+        try conn.readBody(response.body, &body, self.config.max_body);
 
-        const bodiless = self.expect == .head_response or
-            std.mem.eql(u8, status, "101") or std.mem.eql(u8, status, "204") or std.mem.eql(u8, status, "304");
-        self.body = if (bodiless)
-            .{ .length = 0 }
-        else if (chunked)
-            .chunked
-        else if (length) |n|
-            .{ .length = n }
-        else if (self.expect == .request)
-            .{ .length = 0 }
-        else
-            .until_close;
-        if (self.body == .until_close) self.persistent = false;
+        try writeAll(out, &.{ "HTTP/1.1 ", &status3(response.status), " ", response.reason });
+        for (response.headers.slice()) |h| {
+            if (!http.staysBehind(&response.headers, h.name)) try writeAll(out, &.{ "\r\n", h.name, ": ", h.value });
+        }
+        if (response.status == 204) {
+            try writeAll(out, &.{"\r\nConnection: close\r\n\r\n"});
+        } else if (to_head or response.status == 304) {
+            // The length of what is not sent, if the backend has said it.
+            if (response.headers.get("Content-Length")) |n| try writeAll(out, &.{ "\r\nContent-Length: ", n });
+            try writeAll(out, &.{"\r\nConnection: close\r\n\r\n"});
+        } else {
+            try endHead(out, body.list.items.len);
+            try writeAll(out, &.{body.list.items});
+        }
+        return response.persistent and conn.isEmpty();
     }
 };
 
-/// Reads one complete HTTP message from `socket` into `out`. Nothing at all is
-/// `error.ConnectionClosed`, a part of one `error.TruncatedMessage`. Returns whether the
-/// peer can take another request on this connection.
-fn recvFullMessage(
-    allocator: std.mem.Allocator,
-    socket: posix.socket_t,
-    out: *std.ArrayListUnmanaged(u8),
-    expect: Expect,
-) !bool {
-    var chunk: [RECV_CHUNK_SIZE]u8 = undefined;
-    var framing: Framing = .{ .expect = expect };
+fn writeAll(out: *net.Buffer, parts: []const []const u8) !void {
+    for (parts) |p| try out.append(p, std.math.maxInt(usize));
+}
 
-    while (true) {
-        const r = c.recv(socket, &chunk, chunk.len, 0);
-        if (r < 0) {
-            if (c.errno(r) == .INTR) continue;
-            return error.RecvFailed;
-        }
-        if (r == 0) {
-            if (framing.body == .until_close) return false;
-            return if (out.items.len == 0) error.ConnectionClosed else error.TruncatedMessage;
-        }
-        const n: usize = @intCast(r);
-        if (out.items.len + n > MAX_MESSAGE_BYTES) return error.MessageTooLarge;
-        try out.appendSlice(allocator, chunk[0..n]);
+fn endHead(out: *net.Buffer, length: usize) !void {
+    var digits: [20]u8 = undefined;
+    const n = std.fmt.bufPrint(&digits, "{d}", .{length}) catch return error.OutOfMemory;
+    try writeAll(out, &.{ "\r\nContent-Length: ", n, "\r\nConnection: close\r\n\r\n" });
+}
 
-        if (try framing.end(out.items)) |len| {
-            const exact = out.items.len == len;
-            out.shrinkRetainingCapacity(len);
-            return framing.persistent and exact;
-        }
+fn writeRequest(out: *net.Buffer, request: *const Request, body: []const u8, from: u32, be: *const Backend) !void {
+    var buf: [40]u8 = undefined;
+    const ip: [4]u8 = @bitCast(from);
+    const host = if (request.host.len != 0) request.host else std.fmt.bufPrint(&buf, "{s}:{d}", .{ be.config.host, be.config.port }) catch return error.OutOfMemory;
+    try writeAll(out, &.{ request.method_name, " ", request.target, " HTTP/1.1\r\nHost: ", host });
+    for (request.headers.slice()) |h| {
+        if (http.staysBehind(&request.headers, h.name) or isClientsWord(h.name)) continue;
+        try writeAll(out, &.{ "\r\n", h.name, ": ", h.value });
     }
-}
-
-fn sendAll(socket: posix.socket_t, bytes: []const u8) !void {
-    var rest = bytes;
-    while (rest.len > 0) {
-        const n = c.send(socket, rest.ptr, rest.len, 0);
-        if (n < 0 and c.errno(n) == .INTR) continue;
-        if (n <= 0) return error.SendFailed;
-        rest = rest[@intCast(n)..];
+    var address: [16]u8 = undefined;
+    const client = std.fmt.bufPrint(&address, "{d}.{d}.{d}.{d}", .{ ip[0], ip[1], ip[2], ip[3] }) catch return error.OutOfMemory;
+    try writeAll(out, &.{ "\r\nX-Forwarded-For: ", client, "\r\nX-Forwarded-Proto: http\r\nX-Forwarded-Host: ", host, "\r\nVia: 1.1 edge-proxy" });
+    if (request.body != .none) {
+        var digits: [20]u8 = undefined;
+        try writeAll(out, &.{ "\r\nContent-Length: ", std.fmt.bufPrint(&digits, "{d}", .{body.len}) catch return error.OutOfMemory });
     }
+    try writeAll(out, &.{ "\r\n\r\n", body });
 }
 
-/// Append a synthetic error response into a growable buffer.
-fn appendErrorResponse(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), status: u16, reason: []const u8) !void {
-    var buf: [256]u8 = undefined;
-    const len = buildErrorResponse(&buf, status, reason);
-    try out.appendSlice(allocator, buf[0..len]);
-}
-
-/// Get current time in nanoseconds using clock_gettime
-fn getTimeNs() u64 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
-}
-
-fn parseListenAddr(addr_str: []const u8, port: u16) !c.sockaddr.in {
-    var ip: [4]u8 = undefined;
-    var iter = std.mem.splitScalar(u8, addr_str, '.');
-    var i: usize = 0;
-
-    while (iter.next()) |part| : (i += 1) {
-        if (i >= 4) return error.InvalidAddress;
-        ip[i] = std.fmt.parseInt(u8, part, 10) catch return error.InvalidAddress;
+/// What backends believe a proxy to have said. Names with `_` as well: CGI, WSGI and others
+/// make one name of `X_Real_IP` and `X-Real-IP`.
+fn isClientsWord(name: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, name, '_') != null) return true;
+    if (std.ascii.startsWithIgnoreCase(name, "X-Forwarded-")) return true;
+    for ([_][]const u8{ "Forwarded", "X-Real-IP", "X-Client-IP", "True-Client-IP", "X-Original-URL", "X-Rewrite-URL" }) |own| {
+        if (std.ascii.eqlIgnoreCase(name, own)) return true;
     }
-    if (i != 4) return error.InvalidAddress;
-
-    return c.sockaddr.in{
-        .family = c.AF.INET,
-        .port = std.mem.nativeToBig(u16, port),
-        .addr = std.mem.nativeToBig(u32, @as(u32, ip[0]) << 24 | @as(u32, ip[1]) << 16 | @as(u32, ip[2]) << 8 | @as(u32, ip[3])),
-    };
+    return false;
 }
 
-fn buildErrorResponse(buf: []u8, status: u16, reason: []const u8) usize {
-    var builder = Builder.init(buf);
-
-    var response = Response{
-        .status_code = status,
-        .reason = reason,
-        .header_count = 1,
-        .body = "",
-    };
-    response.headers[0] = .{ .name = "Content-Length", .value = "0" };
-
-    builder.writeResponse(&response) catch return 0;
-    return builder.pos;
+/// An answer of the proxy's own, without a body. With a `location` if that isn't empty.
+fn simple(out: *net.Buffer, status: u16, location: []const u8) !void {
+    try writeAll(out, &.{ "HTTP/1.1 ", &status3(status), " ", reasonOf(status) });
+    if (location.len != 0) try writeAll(out, &.{ "\r\nLocation: ", location });
+    if (status == 405) try writeAll(out, &.{"\r\nAllow: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"});
+    try endHead(out, 0);
 }
 
-fn statusReason(code: u16) []const u8 {
-    return switch (code) {
-        200 => "OK",
-        201 => "Created",
-        204 => "No Content",
-        301 => "Moved Permanently",
-        302 => "Found",
-        304 => "Not Modified",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        429 => "Too Many Requests",
-        500 => "Internal Server Error",
-        502 => "Bad Gateway",
-        503 => "Service Unavailable",
-        504 => "Gateway Timeout",
-        else => "Unknown",
-    };
+fn status3(status: u16) [3]u8 {
+    const s = if (status < 100 or status > 999) 500 else status;
+    return .{ '0' + @as(u8, @intCast(s / 100)), '0' + @as(u8, @intCast(s / 10 % 10)), '0' + @as(u8, @intCast(s % 10)) };
 }
 
-// =============================================================================
-// Tests
-// =============================================================================
+fn reasonOf(status: u16) []const u8 {
+    return @as(std.http.Status, @enumFromInt(status)).phrase() orelse "";
+}
+
+// ── Tests ──
+
+const testing = std.testing;
 
 test {
-    // Run all module tests
     _ = http;
+    _ = net;
     _ = backend;
     _ = router;
-    _ = edge;
-    _ = loadbalancer;
-    _ = middleware;
     _ = config_file;
 }
 
-/// What the reader makes of `wire` when it arrives one byte at a time, then the end.
-fn received(expect: Expect, wire: []const u8, out: *std.ArrayListUnmanaged(u8)) !bool {
-    var fds: [2]c.fd_t = undefined;
-    if (c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &fds) != 0) return error.SkipZigTest;
-    defer _ = c.close(fds[0]);
-    const writer = try std.Thread.spawn(.{}, struct {
-        fn run(fd: c.fd_t, bytes: []const u8) void {
-            for (bytes) |*byte| if (c.write(fd, @ptrCast(byte), 1) != 1) break;
-            _ = c.close(fd);
+/// A backend that gives each connection the next of its answers for each read, and keeps what
+/// it read; and the proxy before it, with routes `/admin` to nothing and all else to it.
+const Rig = struct {
+    fd: c.fd_t,
+    thread: std.Thread,
+    answers: []const []const u8,
+    seen: std.ArrayListUnmanaged(u8) = .empty,
+    connections: usize = 0,
+    server: ProxyServer,
+    proxy: std.Thread,
+
+    fn init(r: *Rig, config: ProxyConfig, be: BackendConfig, answers: []const []const u8) !void {
+        r.fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+        var addr = try net.parseAddr("127.0.0.1", 0);
+        var len: c.socklen_t = @sizeOf(c.sockaddr.in);
+        if (c.bind(r.fd, @ptrCast(&addr), len) != 0 or c.listen(r.fd, 8) != 0 or c.getsockname(r.fd, @ptrCast(&addr), &len) != 0) return error.BindFailed;
+        r.answers = answers;
+        r.seen = .empty;
+        r.connections = 0;
+        var own = config;
+        own.listen_addr = "127.0.0.1";
+        own.listen_port = 0;
+        r.server = .init(testing.allocator, own);
+        const pool = try r.server.createPool("a");
+        var to = be;
+        to.port = std.mem.bigToNative(u16, addr.port);
+        try pool.addBackend(to);
+        try r.server.getRouter().addRoute(.{ .name = "admin", .matcher = .{ .path = .{ .pattern = "/admin" }, .priority = 200 }, .target = .{ .static = .{ .status = 403, .body = "no" } } });
+        try r.server.getRouter().addRoute(.{ .name = "old", .matcher = .{ .path = .{ .pattern = "/old", .match_type = .exact }, .priority = 200 }, .target = .{ .redirect = .{ .url = "/new" } } });
+        r.server.getRouter().setDefault(pool);
+        r.thread = try std.Thread.spawn(.{}, play, .{r});
+        r.proxy = try std.Thread.spawn(.{}, runProxy, .{&r.server});
+        while (r.server.listening.load(.acquire) == 0) _ = net.waitFor(-1, 0, 1);
+    }
+
+    fn runProxy(server: *ProxyServer) void {
+        server.run() catch |e| std.debug.panic("{t}", .{e});
+    }
+
+    fn deinit(r: *Rig) void {
+        r.server.stop();
+        r.proxy.join();
+        const left = r.server.budget.left.load(.monotonic);
+        const all = r.server.config.max_memory;
+        r.server.deinit();
+        _ = c.shutdown(r.fd, c.SHUT.RDWR);
+        if (!is_linux) wake(r.fd);
+        r.thread.join();
+        _ = c.close(r.fd);
+        r.seen.deinit(testing.allocator);
+        testing.expectEqual(all, left) catch @panic("a buffer was not given back");
+    }
+
+    const is_linux = @import("builtin").os.tag == .linux;
+
+    /// Elsewhere accept() doesn't end with shutdown().
+    fn wake(fd: c.fd_t) void {
+        var addr: c.sockaddr.in = undefined;
+        var len: c.socklen_t = @sizeOf(c.sockaddr.in);
+        _ = c.getsockname(fd, @ptrCast(&addr), &len);
+        const s = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+        _ = c.connect(s, @ptrCast(&addr), len);
+        _ = c.close(s);
+    }
+
+    fn play(r: *Rig) void {
+        var next: usize = 0;
+        while (next < r.answers.len) {
+            const client = c.accept(r.fd, null, null);
+            if (client < 0) return;
+            defer _ = c.close(client);
+            r.connections += 1;
+            var buf: [4096]u8 = undefined;
+            while (next < r.answers.len) {
+                const n = c.recv(client, &buf, buf.len, 0);
+                if (n <= 0) break;
+                r.seen.appendSlice(testing.allocator, buf[0..@intCast(n)]) catch return;
+                const text = r.answers[next];
+                next += 1;
+                if (text.len == 0) {
+                    _ = net.waitFor(client, posix.POLL.IN, 5000);
+                    break;
+                }
+                _ = c.send(client, text.ptr, text.len, if (is_linux) c.MSG.NOSIGNAL else 0);
+                // An answer that ends with the connection, said or not.
+                if (std.mem.startsWith(u8, text, "HTTP/1.0") or std.mem.startsWith(u8, text, "HTTP/1.1 299")) break;
+            }
         }
-    }.run, .{ fds[1], wire });
-    defer writer.join();
-    return recvFullMessage(std.testing.allocator, fds[0], out, expect);
+    }
+
+    fn connect(r: *Rig) !c.fd_t {
+        const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+        const addr = try net.parseAddr("127.0.0.1", r.server.listening.load(.acquire));
+        if (c.connect(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) != 0) return error.ConnectFailed;
+        return fd;
+    }
+
+    /// Sends, and reads to the end.
+    fn ask(r: *Rig, request: []const u8, out: []u8) ![]const u8 {
+        const fd = try r.connect();
+        defer _ = c.close(fd);
+        if (c.send(fd, request.ptr, request.len, 0) != request.len) return error.SendFailed;
+        return readAll(fd, out);
+    }
+
+    fn readAll(fd: c.fd_t, out: []u8) ![]const u8 {
+        var len: usize = 0;
+        while (true) {
+            if (!net.waitFor(fd, posix.POLL.IN, 8000)) return error.NoAnswer;
+            const n = c.recv(fd, out[len..].ptr, out.len - len, 0);
+            if (n <= 0) return out[0..len];
+            len += @intCast(n);
+        }
+    }
+};
+
+const ok_answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+test "a request is written anew" {
+    var r: Rig = undefined;
+    try r.init(.{}, .{ .host = "127.0.0.1", .port = 0 }, &.{"HTTP/1.1 201 Is Made\r\nConnection: X-Hop\r\nX-Hop: 1\r\nX-End: 1\r\nTransfer-Encoding: chunked\r\nTrailer: T\r\n\r\n2\r\nhe\r\n3\r\nllo\r\n0\r\nT: 1\r\n\r\n"});
+    defer r.deinit();
+    var buf: [1024]u8 = undefined;
+    const got = try r.ask("PoST /a?b HTTP/1.1\r\nHost: Name:80\r\nX: 1\r\nConnection: close, Y\r\nY: 2\r\nX-Forwarded-For: 1.1.1.1\r\nx_real_ip: 1.1.1.1\r\nX-Real-IP: 1.1.1.1\r\nForwarded: for=1.1.1.1\r\nUpgrade: h2c\r\nTE: trailers\r\nTransfer-Encoding: chunked\r\n\r\n2;x\r\nhi\r\n1\r\n!\r\n0\r\nZ: 1\r\n\r\n", &buf);
+    try testing.expectEqualStrings("HTTP/1.1 201 Is Made\r\nX-End: 1\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello", got);
+    try testing.expectEqualStrings("PoST /a?b HTTP/1.1\r\nHost: Name:80\r\nX: 1\r\nX-Forwarded-For: 127.0.0.1\r\nX-Forwarded-Proto: http\r\nX-Forwarded-Host: Name:80\r\nVia: 1.1 edge-proxy\r\nContent-Length: 3\r\n\r\nhi!", r.seen.items);
 }
 
-fn expectMessage(expect: Expect, wire: []const u8, len: usize) !void {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    defer out.deinit(std.testing.allocator);
-    _ = try received(expect, wire, &out);
-    try std.testing.expectEqualStrings(wire[0..len], out.items);
-}
-
-test "a message ends where RFC 9112 6.3 says" {
-    const length = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
-    try expectMessage(.response, length, length.len);
-    try expectMessage(.response, length ++ "HTTP/1.1", length.len);
-    // The data of the first chunk looks like the last chunk.
-    const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nA;x=y\r\n10\r\n\r\nabcd\r\n3\r\nxyz\r\n0\r\nT: 1\r\n\r\n";
-    try expectMessage(.response, chunked, chunked.len);
-    const closed = "HTTP/1.0 200 OK\r\n\r\nuntil the end";
-    try expectMessage(.response, closed, closed.len);
-    // These have no body, whatever the headers say.
-    const head = "HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n";
-    try expectMessage(.head_response, head, head.len);
-    const not_modified = "HTTP/1.1 304 Not Modified\r\nContent-Length: 5000\r\n\r\n";
-    try expectMessage(.response, not_modified, not_modified.len);
-    const interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n";
-    try expectMessage(.response, interim, interim.len);
-    const post = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n";
-    try expectMessage(.request, post, post.len);
-    var parser = Parser.init(post);
-    try std.testing.expectEqualStrings("2\r\nhi\r\n0\r\n\r\n", (try parser.parseRequest()).body);
+test "connections to a backend are kept while they are clean" {
+    var r: Rig = undefined;
+    try r.init(.{}, .{ .host = "127.0.0.1", .port = 0 }, &.{
+        ok_answer,
+        ok_answer,
+        // More than was asked for: not the next client's.
+        ok_answer ++ "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nevil",
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.0 200 OK\r\n\r\nto the end",
+        "HTTP/1.1 299 Bye\r\nContent-Length: 1\r\n\r\nx",
+        ok_answer,
+    });
+    defer r.deinit();
     const get = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
-    try expectMessage(.request, get, get.len);
-}
-
-test "a message that is cut or malformed is an error" {
-    const cases = [_]struct { anyerror, []const u8 }{
-        .{ error.ConnectionClosed, "" },
-        .{ error.TruncatedMessage, "HTTP/1.1 200 OK\r\n" },
-        .{ error.TruncatedMessage, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhell" },
-        .{ error.TruncatedMessage, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nxyz\r\n" },
-        .{ error.InvalidChunk, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n" },
-        .{ error.InvalidChunk, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nabc\r\n" },
-        .{ error.InvalidContentLength, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello" },
-        .{ error.MessageTooLarge, "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n" },
-    };
-    for (cases) |case| {
-        var out: std.ArrayListUnmanaged(u8) = .empty;
-        defer out.deinit(std.testing.allocator);
-        try std.testing.expectError(case[0], received(.response, case[1], &out));
+    const ends = [_][]const u8{ "\r\n\r\nok", "\r\n\r\nok", "\r\n\r\nok", "204 No Content\r\nConnection: close\r\n\r\n", "Content-Length: 0\r\nConnection: close\r\n\r\n", "Content-Length: 10\r\nConnection: close\r\n\r\nto the end", "\r\n\r\nx", "\r\n\r\nok" };
+    const connections = [_]usize{ 1, 1, 1, 2, 2, 3, 4, 5 };
+    for (ends, connections) |end, n| {
+        var buf: [1024]u8 = undefined;
+        const got = try r.ask(get, &buf);
+        errdefer std.debug.print("{s}\n", .{got});
+        try testing.expect(std.mem.endsWith(u8, got, end));
+        try testing.expectEqual(n, r.connections);
+        // For the end of a connection to arrive.
+        _ = net.waitFor(-1, 0, 20);
     }
 }
 
-test "sizes and codings that another server reads differently are refused" {
-    const response = "HTTP/1.1 200 OK\r\n";
-    const request = "POST / HTTP/1.1\r\nHost: a\r\n";
-    const chunks = "Transfer-Encoding: chunked\r\n\r\n";
-    const cases = [_]struct { Expect, anyerror, []const u8 }{
-        .{ .response, error.InvalidContentLength, response ++ "Content-Length: +5\r\n\r\nhello" },
-        .{ .response, error.InvalidContentLength, response ++ "Content-Length: 1_0\r\n\r\n0123456789" },
-        .{ .request, error.InvalidContentLength, request ++ "Content-Length: +5\r\n\r\nhello" },
-        .{ .request, error.InvalidContentLength, request ++ "Content-Length: 1_0\r\n\r\n0123456789" },
-        .{ .response, error.InvalidChunk, response ++ chunks ++ "+5\r\nhello\r\n0\r\n\r\n" },
-        .{ .request, error.InvalidChunk, request ++ chunks ++ "+5\r\nhello\r\n0\r\n\r\n" },
-        .{ .request, error.InvalidChunk, request ++ chunks ++ "1_0\r\n0123456789abcdef\r\n0\r\n\r\n" },
-        .{ .request, error.InvalidChunk, request ++ chunks ++ " 5\r\nhello\r\n0\r\n\r\n" },
-        .{ .request, error.InvalidChunk, request ++ chunks ++ ";x\r\n\r\n" },
-        .{ .request, error.InvalidChunk, request ++ chunks ++ "5;a\nb\r\nhello\r\n0\r\n\r\n" },
-        .{ .request, error.UnsupportedEncoding, request ++ "Transfer-Encoding: xchunked\r\n\r\n0\r\n\r\n" },
-        .{ .request, error.UnsupportedEncoding, request ++ "Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n" },
-        .{ .request, error.UnsupportedEncoding, request ++ "Transfer-Encoding: chunked\r\n" ++ chunks ++ "0\r\n\r\n" },
-        .{ .request, error.InvalidHeader, request ++ "X: 1\nContent-Length: 5\r\n\r\nhello" },
-        .{ .response, error.InvalidHeader, response ++ "X: 1\nContent-Length: 5\r\n\r\nhello" },
+test "the proxy's own answers" {
+    var r: Rig = undefined;
+    try r.init(.{ .max_head = 1024, .max_body = 100, .max_memory = 1 << 20 }, .{ .host = "127.0.0.1", .port = 0 }, &.{});
+    defer r.deinit();
+    const host = " HTTP/1.1\r\nHost: a\r\n";
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "GET /admin" ++ host ++ "\r\n", "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno" },
+        .{ "HEAD /admin" ++ host ++ "\r\n", "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n" },
+        .{ "GET //%61dmin" ++ host ++ "\r\n", "HTTP/1.1 403 " },
+        .{ "GET /x/../admin" ++ host ++ "\r\n", "HTTP/1.1 400 " },
+        .{ "GET /old?x" ++ host ++ "\r\n", "HTTP/1.1 302 Found\r\nLocation: /new\r\nContent-Length: 0\r\n" },
+        .{ "TRACE /" ++ host ++ "\r\n", "HTTP/1.1 405 " },
+        .{ "GET / HTTP/3.0\r\n\r\n", "HTTP/1.1 505 " },
+        .{ "GET /" ++ host ++ "X: " ++ @as([1024]u8, @splat('x')) ++ "\r\n\r\n", "HTTP/1.1 431 " },
+        .{ "POST /" ++ host ++ "Content-Length: 101\r\n\r\n", "HTTP/1.1 413 " },
+        .{ "POST /" ++ host ++ "Expect: 100-continue\r\nContent-Length: 101\r\n\r\n", "HTTP/1.1 413 " },
+        .{ "POST /" ++ host ++ "Transfer-Encoding: chunked\r\n\r\n65\r\n", "HTTP/1.1 413 " },
+        .{ "POST /" ++ host ++ "Transfer-Encoding: gzip\r\n\r\n", "HTTP/1.1 501 " },
+        .{ "POST /" ++ host ++ "Expect: x\r\n\r\n", "HTTP/1.1 417 " },
+        .{ "POST /admin" ++ host ++ "Expect: 100-continue\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 403 " },
     };
     for (cases) |case| {
-        var out: std.ArrayListUnmanaged(u8) = .empty;
-        defer out.deinit(std.testing.allocator);
-        try std.testing.expectError(case[1], received(case[0], case[2], &out));
+        var buf: [1024]u8 = undefined;
+        const got = try r.ask(case[0], &buf);
+        errdefer std.debug.print("{s}\n{s}\n", .{ case[0], got });
+        try testing.expect(std.mem.startsWith(u8, got, case[1]));
+        if (std.mem.startsWith(u8, case[0], "HEAD")) try testing.expect(std.mem.endsWith(u8, got, "\r\n\r\n"));
     }
-    // A response's codings before the last are the client's to undo.
-    const gzip = response ++ "Transfer-Encoding: gzip, chunked\r\n\r\nA\r\n0123456789\r\n0\r\n\r\n";
-    try expectMessage(.response, gzip, gzip.len);
-    const unknown = response ++ "Transfer-Encoding: xchunked\r\n\r\n0\r\n\r\nmore";
-    try expectMessage(.response, unknown, unknown.len);
+    try testing.expectEqual(0, r.seen.items.len);
 }
 
-test "a connection is kept only for a peer that keeps it" {
-    const cases = [_]struct { bool, []const u8 }{
-        .{ true, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n" },
-        .{ false, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" },
-        .{ false, "HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n" },
-        .{ false, "HTTP/1.1 200 OK\r\n\r\nx" },
-    };
-    for (cases) |case| {
-        var out: std.ArrayListUnmanaged(u8) = .empty;
-        defer out.deinit(std.testing.allocator);
-        try std.testing.expectEqual(case[0], try received(.response, case[1], &out));
+test "backends that answer wrongly, late or not at all" {
+    var r: Rig = undefined;
+    try r.init(.{}, .{ .host = "127.0.0.1", .port = 0, .request_timeout_ms = 300 }, &.{
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "HTTP/1.1 101 Switching Protocols\r\n\r\n",
+        "HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhell",
+        "",
+    });
+    defer r.deinit();
+    for ([_][]const u8{ "HTTP/1.1 502 ", "HTTP/1.1 502 ", "HTTP/1.1 502 ", "HTTP/1.1 504 " }) |want| {
+        var buf: [1024]u8 = undefined;
+        const got = try r.ask("GET / HTTP/1.1\r\nHost: a\r\n\r\n", &buf);
+        errdefer std.debug.print("{s}\n", .{got});
+        try testing.expect(std.mem.startsWith(u8, got, want));
     }
 }
 
-test "proxy server initialization" {
-    const allocator = std.testing.allocator;
+test "slow clients hold neither the others nor their place" {
+    var r: Rig = undefined;
+    try r.init(.{ .request_timeout_ms = 400, .max_per_client = 2 }, .{ .host = "127.0.0.1", .port = 0 }, &.{ok_answer});
+    defer r.deinit();
+    const slow = try r.connect();
+    defer _ = c.close(slow);
+    _ = c.send(slow, "GET / HT", 8, 0);
+    var buf: [1024]u8 = undefined;
+    try testing.expect(std.mem.endsWith(u8, try r.ask("GET / HTTP/1.1\r\nHost: a\r\n\r\n", &buf), "ok"));
+    while (r.server.active.load(.acquire) > 1) _ = net.waitFor(-1, 0, 1);
+    const second = try r.connect();
+    defer _ = c.close(second);
+    const third = try r.connect();
+    defer _ = c.close(third);
+    const began = net.nowMs();
+    try testing.expectEqual(0, (try Rig.readAll(third, &buf)).len);
+    try testing.expect(net.nowMs() - began < 200);
+    try testing.expect(std.mem.startsWith(u8, try Rig.readAll(slow, &buf), "HTTP/1.1 408 "));
+}
 
-    var server = ProxyServer.init(allocator, .{});
+test "a pool has a name of its own" {
+    var server: ProxyServer = .init(testing.allocator, .{});
     defer server.deinit();
-
-    // Create a pool
-    const pool = try server.createPool("test");
-    try pool.addBackend(.{ .host = "127.0.0.1", .port = 8080 });
-
-    // Check pool retrieval
-    try std.testing.expect(server.getPool("test") != null);
-    try std.testing.expect(server.getPool("nonexistent") == null);
+    _ = try server.createPool("a");
+    try testing.expectError(error.PoolExists, server.createPool("a"));
 }

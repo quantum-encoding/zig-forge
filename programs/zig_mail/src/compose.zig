@@ -282,10 +282,11 @@ const Folder = struct {
     }
 
     fn mailbox(h: *Folder, m: Mailbox) Error!void {
-        if (m.local.len == 0 or m.local.len > 64 or text.hasControl(m.local) or !isDomain(m.domain)) return error.BadAddress;
-        for ([_][]const u8{ m.local, m.domain }) |s| if (!h.fits(s)) {
-            return if (std.unicode.utf8ValidateSlice(s)) error.NeedsUtf8 else error.BadAddress;
-        };
+        if (m.local.len == 0 or m.local.len > 64 or !isDomain(m.domain)) return error.BadAddress;
+        for ([_][]const u8{ m.local, m.domain }) |s| {
+            if (!text.isPlain(s)) return error.BadAddress;
+            if (!h.fits(s)) return error.NeedsUtf8;
+        }
         var buf: [130]u8 = undefined;
         const local = if (isDotAtom(m.local)) m.local else try quote(&buf, m.local);
         if (m.name.len == 0) return h.unit(" ", &.{ local, "@", m.domain });

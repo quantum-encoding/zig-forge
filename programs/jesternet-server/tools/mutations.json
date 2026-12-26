@@ -1,0 +1,326 @@
+[
+ {
+  "file": "src/head.zig",
+  "what": "two hosts",
+  "old": "hosts > 1 or ",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "no host",
+  "old": "(hosts == 0 and !old)",
+  "new": "false"
+ },
+ {
+  "file": "src/head.zig",
+  "what": "two logins",
+  "old": " or logins > 1",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "two lengths, or a length and chunks",
+  "old": "lengths + codings > 1 or ",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "chunks under HTTP/1.0",
+  "old": "(codings != 0 and old)",
+  "new": "false"
+ },
+ {
+  "file": "src/head.zig",
+  "what": "other codings",
+  "old": "if (!std.mem.eql(u8, value, \"chunked\")) return error.UnknownCoding;",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "lengths that are no number",
+  "old": "for (value) |c| if (!std.ascii.isDigit(c)) return error.BadHead;",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "lengths of any size",
+  "old": " or value.len > 18",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "characters in names",
+  "old": "for (name) |c| if (!isNameChar(c)) return error.BadHead;",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "characters in values",
+  "old": "for (value) |c| if ((c < ' ' and c != '\\t') or c == 0x7f) return error.BadHead;",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "characters in the target",
+  "old": "for (target) |c| if (c <= ' ' or c >= 0x7f) return error.BadHead;",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "words after the version",
+  "old": "if (words.next() != null) return error.BadHead;",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "targets of another form",
+  "old": "if (target[0] != '/' and",
+  "new": "if (false and"
+ },
+ {
+  "file": "src/head.zig",
+  "what": "a line without a colon",
+  "old": "':') orelse return error.BadHead;",
+  "new": "':') orelse continue;"
+ },
+ {
+  "file": "src/server.zig",
+  "what": "the head is not checked",
+  "old": "head_rules.check(request.head_buffer)",
+  "new": "head_rules.check(\"GET / HTTP/1.0\\r\\n\\r\\n\")"
+ },
+ {
+  "file": "src/server.zig",
+  "what": "the connection stays after an unread body",
+  "old": "(state == .received_head and !with_body)",
+  "new": "state == .received_head"
+ },
+ {
+  "file": "src/server.zig",
+  "what": "no length is no body",
+  "old": "if (!with_body) request.head.content_length = 0;",
+  "new": ""
+ },
+ {
+  "file": "src/server.zig",
+  "what": "any expectation",
+  "old": "if (!std.ascii.eqlIgnoreCase(expect, \"100-continue\"))",
+  "new": "if (expect.len == 0)"
+ },
+ {
+  "file": "src/server.zig",
+  "what": "the client is asked for a body that nobody reads",
+  "old": "request.head.expect = null;\n\n        var id",
+  "new": "\n        var id"
+ },
+ {
+  "file": "src/server.zig",
+  "what": "no time limits",
+  "old": "t >= p.deadline or",
+  "new": "t < 0 or"
+ },
+ {
+  "file": "src/server.zig",
+  "what": "no time limit after the head",
+  "old": "self.setDeadline(place, false, self.options.request_timeout_ms);",
+  "new": "self.setDeadline(place, false, 5000);"
+ },
+ {
+  "file": "src/server.zig",
+  "what": "stopping waits for the idle",
+  "old": "(idle and p.waiting)",
+  "new": "(idle and !p.waiting)"
+ },
+ {
+  "file": "src/server.zig",
+  "what": "places are not given back",
+  "old": "        place.used = false;\n",
+  "new": ""
+ },
+ {
+  "file": "src/server.zig",
+  "what": "any number of requests",
+  "old": " and !last",
+  "new": " and (last or true)"
+ },
+ {
+  "file": "src/server.zig",
+  "what": "two servers on a port",
+  "old": "return error.AddressInUse;",
+  "new": ""
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "two servers on a log",
+  "old": ", .lock = .exclusive, .lock_nonblocking = true",
+  "new": ""
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "any version of the file",
+  "old": "if (std.mem.readInt(u32, hdr_buf[4..8], .little) != WAL_VERSION) return error.WalVersion;",
+  "new": ""
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "entries without data",
+  "old": "len == 0 or len > MAX_PAYLOAD) null",
+  "new": "len > MAX_PAYLOAD) null"
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "payloads of any size",
+  "old": "payload.len == 0 or payload.len > MAX_PAYLOAD",
+  "new": "payload.len == 0"
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "empty payloads",
+  "old": "payload.len == 0 or payload.len > MAX_PAYLOAD",
+  "new": "payload.len > MAX_PAYLOAD"
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "damage in the middle",
+  "old": "if (hasDurable(rest)) return error.WalCorrupt;",
+  "new": ""
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "damage before what may be lost",
+  "old": "if (!op.isDurable()) continue;",
+  "new": "if (@sizeOf(@TypeOf(op)) == 0) continue;"
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "the unfinished entry stays",
+  "old": "try self.file.setLength(io, end.pos);",
+  "new": ""
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "no checksum",
+  "old": "if (std.hash.Crc32.hash(payload) != std.mem.readInt(u32, header[5..9], .little)) break;",
+  "new": ""
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "entries of a later version",
+  "old": "orelse return error.WalVersion;\n            seq",
+  "new": "orelse break;\n            seq"
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "a failed append leaves its bytes",
+  "old": "errdefer self.file.setLength(io, start) catch {\n            self.broken = true;\n        };",
+  "new": ""
+ },
+ {
+  "file": "src/store/wal.zig",
+  "what": "the log goes on after a failed sync",
+  "old": "self.broken = true;\n            return err;",
+  "new": "return err;"
+ },
+ {
+  "file": "src/store/store.zig",
+  "what": "a token twice",
+  "old": "if (self.tokens.contains(row.hash)) return error.TokenExists;",
+  "new": ""
+ },
+ {
+  "file": "src/store/store.zig",
+  "what": "seen before it is there",
+  "old": "@min(wanted, self.wal.next_seq - 1)",
+  "new": "wanted"
+ },
+ {
+  "file": "src/store/store.zig",
+  "what": "revoked only once written",
+  "old": "row.revoked = true;\n        _ = try self.wal.appendDurable(io, .token_revoke, &hash);",
+  "new": "_ = try self.wal.appendDurable(io, .token_revoke, &hash);\n        row.revoked = true;"
+ },
+ {
+  "file": "src/store/store.zig",
+  "what": "a token row that can't be read",
+  "old": "deserializeToken(payload) orelse return error.WalCorrupt",
+  "new": "deserializeToken(payload) orelse return"
+ },
+ {
+  "file": "src/store/store.zig",
+  "what": "a revocation that can't be read",
+  "old": "if (payload.len != 32) return error.WalCorrupt;",
+  "new": "if (payload.len != 32) return;"
+ },
+ {
+  "file": "src/store/store.zig",
+  "what": "an event that can't be read",
+  "old": "deserializeEvent(payload) orelse return error.WalCorrupt",
+  "new": "deserializeEvent(payload) orelse return"
+ },
+ {
+  "file": "src/store/store.zig",
+  "what": "a seen mark that can't be read",
+  "old": "if (payload.len != 8) return error.WalCorrupt;",
+  "new": "if (payload.len != 8) return;"
+ },
+ {
+  "file": "src/auth/pipeline.zig",
+  "what": "any clock",
+  "old": "if (!isPlausibleMs(now_ms))",
+  "new": "if (false)"
+ },
+ {
+  "file": "src/auth/pipeline.zig",
+  "what": "revoked tokens",
+  "old": "if (row.revoked)",
+  "new": "if (false)"
+ },
+ {
+  "file": "src/auth/pipeline.zig",
+  "what": "expired tokens",
+  "old": "if (row.expires_at > 0 and now_ms > row.expires_at)",
+  "new": "if (false)"
+ },
+ {
+  "file": "src/auth/pipeline.zig",
+  "what": "reading without the scope",
+  "old": "if (!row.scopes.repo_read)",
+  "new": "if (false)"
+ },
+ {
+  "file": "src/auth/pipeline.zig",
+  "what": "writing without the scope",
+  "old": "if (!row.scopes.repo_write)",
+  "new": "if (false)"
+ },
+ {
+  "file": "src/server.zig",
+  "what": "the connection stays after part of a body",
+  "old": "const at_end = state == .ready or",
+  "new": "const at_end = state != .received_head or"
+ },
+ {
+  "file": "src/head.zig",
+  "what": "chunks",
+  "old": "if (codings != 0) return error.Chunked;",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "HTTP/1.0 kept open",
+  "old": "if (request.head.version == .@\"HTTP/1.0\") return false;",
+  "new": ""
+ },
+ {
+  "file": "src/head.zig",
+  "what": "Connection: close among others",
+  "old": "if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, word, \" \\t\"), \"close\")) return false;",
+  "new": "if (std.mem.eql(u8, word, \"close\")) return false;"
+ },
+ {
+  "file": "src/server.zig",
+  "what": "the end of the connection as `std` sees it",
+  "old": "and stays_open and",
+  "new": "and (stays_open or request.head.keep_alive) and"
+ }
+]

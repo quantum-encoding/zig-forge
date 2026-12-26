@@ -11,6 +11,12 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    zig_socket_module.addImport("zig-websocket", b.createModule(.{
+        .root_source_file = b.path("../zig_websocket/src/lib.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    }));
 
     // Tests
     const lib_unit_tests = b.addTest(.{

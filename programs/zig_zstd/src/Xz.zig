@@ -119,6 +119,8 @@ state: State = .stream_header,
 /// Whether a stream was seen, after which bad magic bytes are damage.
 again: bool = false,
 part_len: usize = 0,
+/// Memory for `ring`, which takes as much of it as the block's dictionary needs.
+memory: []u8 = &.{},
 ring: lzma2.Ring = .{ .buf = &.{} },
 /// Up to where the ring was given on.
 given: usize = 0,
@@ -152,14 +154,14 @@ pub fn init(gpa: std.mem.Allocator, options: Options) error{OutOfMemory}!Xz {
 }
 
 pub fn deinit(d: *Xz) void {
-    d.gpa.free(d.ring.buf);
+    d.gpa.free(d.memory);
     d.gpa.destroy(d.core);
     d.* = undefined;
 }
 
 /// For another file. Keeps the memory.
 pub fn reset(d: *Xz) void {
-    d.* = .{ .gpa = d.gpa, .options = d.options, .core = d.core, .ring = .{ .buf = d.ring.buf } };
+    d.* = .{ .gpa = d.gpa, .options = d.options, .core = d.core, .memory = d.memory };
 }
 
 /// Between two streams, or before the first.
@@ -488,12 +490,16 @@ fn beginBlock(d: *Xz, b: []const u8) Error!void {
     if (d.plain_known) |n| dictionary = @min(dictionary, @max(n, 1));
     d.needed = dictionary + memory_fixed;
     if (d.needed > d.options.memory_max) return error.MemoryLimit;
-    if (d.ring.buf.len != dictionary) {
-        const n = std.math.cast(usize, dictionary) orelse return error.OutOfMemory;
-        d.gpa.free(d.ring.buf);
+    const n = std.math.cast(usize, dictionary) orelse return error.OutOfMemory;
+    if (n > d.memory.len) {
+        // Doubled, as each block may ask for a little more, and safe builds fill new memory.
+        const room = @min(d.options.memory_max - memory_fixed, @as(u64, d.memory.len) * 2);
+        d.gpa.free(d.memory);
+        d.memory = &.{};
         d.ring.buf = &.{};
-        d.ring.buf = try d.gpa.alloc(u8, n);
+        d.memory = try d.gpa.alloc(u8, @max(n, std.math.cast(usize, room) orelse n));
     }
+    d.ring.buf = d.memory[0..n];
     d.ring.pos = 0;
     d.ring.len = 0;
     d.given = 0;

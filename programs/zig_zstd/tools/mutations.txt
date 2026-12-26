@@ -10,6 +10,8 @@ huffman ==> bits_max = 12 ==> bits_max = 11
 Xz ==> (0 -% d.packed_size) & 3 ==> (0 -% d.packed_size) & 1
 Xz ==> (0 -% d.index_size) & 3 ==> (0 -% d.index_size) & 1
 Xz ==> if (c >= 0xa0) d.core.lzma.reset() ==> if (c >= 0xc0) d.core.lzma.reset()
+Xz ==> if (n > d.memory.len) { ==> if (n != d.ring.buf.len) {
+Xz ==> @as(u64, d.memory.len) * 2 ==> @as(u64, d.memory.len)
 filters ==> (to +% 0x800) & 0xfffff000 ==> to & 0xfffff000
 filters ==> (f.now(i) +% 8) ==> f.now(i)
 filters ==> (f.now(i) +% 4)) >> 1 ==> f.now(i)) >> 1
@@ -33,3 +35,5 @@ fse_encode ==> const max = 2 * threshold - 1 - left ==> const max = 2 * threshol
 # Copies in whole pieces, near the end of what may be read or written.
 block ==> @min(lit_end + 1, (literals.room + 1) -| piece) ==> @max(1, @min(lit_end + 1, (literals.room + 1) -| piece))
 block ==> @min(end + 1, (w.out.len + 1) -| slack) ==> end + 1
+Decoder ==> @min(h.content orelse h.window, d.options.content_max orelse h.window) ==> (h.content orelse h.window)
+Decoder ==> { d.head.content, d.options.content_max } ==> { d.head.content, null }

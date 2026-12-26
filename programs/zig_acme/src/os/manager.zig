@@ -106,7 +106,8 @@ pub const Manager = struct {
         // Written before the order: a store that cannot be written to costs no certificate, and a
         // crash on the way counts as a failure.
         const failures = retry.failures +| 1;
-        try m.store.writeRetry(name, .{ .failures = failures, .not_before = now +| @as(i64, @intCast(renewal.backoff(failures, null, env.entropy))) });
+        const left: u64 = if (current) |*leaf| @intCast(@max(1, leaf.not_after -| now)) else 0;
+        try m.store.writeRetry(name, .{ .failures = failures, .not_before = now +| @as(i64, @intCast(renewal.backoff(failures, null, left, env.entropy))) });
         const issued = client.issue(names, m.solver, replaces) catch |e| {
             if (e == error.Canceled) {
                 try m.store.writeRetry(name, retry);
@@ -114,7 +115,7 @@ pub const Manager = struct {
             }
             if (e == error.OutOfMemory) return error.OutOfMemory;
             result.failed += 1;
-            const pause = renewal.backoff(failures, client.retry_after, env.entropy);
+            const pause = renewal.backoff(failures, client.retry_after, left, env.entropy);
             try m.store.writeRetry(name, .{ .failures = failures, .not_before = env.now() +| @as(i64, @intCast(pause)) });
             try m.explain(a, &client, name, e, pause);
             return pause;
@@ -168,7 +169,7 @@ pub const Manager = struct {
                 break :none null;
             },
         };
-        const decision = renewal.decide(leaf, info, now, next_look, client.env.entropy);
+        const decision = renewal.decide(leaf, try m.store.certificateAge(name, now), info, now, next_look, client.env.entropy);
         if (decision == .renew) if (info) |i| if (i.explanation_url) |url| {
             m.say(name, "the server suggests renewal: {s}", .{try acme.printable(client.arena, url)});
         };

@@ -563,6 +563,24 @@ test "responses must answer the request" {
         try a.open(s.transport(), .{});
         const got = a.getAssertion(get, &token);
         if (value == 0x05) _ = try got else try t.expectError(error.BadResponse, got);
+
+        // The way without a token, as in CTAP 2.0.
+        s = .{ .answers = &.{ plain_info, answer[0 .. 1 + asserted.len] } };
+        try a.open(s.transport(), .{});
+        var uv = get;
+        uv.user_verification = true;
+        const without = a.getAssertion(uv, null);
+        if (value == 0x05) _ = try without else try t.expectError(error.BadResponse, without);
+
+        // The assertions after the first one, too.
+        var before = answer;
+        before[flags] = 0x05;
+        s = .{ .answers = &.{ plain_info, before[0 .. 1 + asserted.len], answer[0 .. 1 + asserted.len], answer[0 .. 1 + asserted.len] } };
+        try a.open(s.transport(), .{});
+        _ = try a.getAssertion(get, &token);
+        const next = a.nextAssertion(get);
+        if (value == 0x05) _ = try next else try t.expectError(error.BadResponse, next);
+        _ = try a.getAssertion(get, null);
     }
     const created: ctap.Created = try .parse(made, &make);
     @memcpy(answer[1..][0..made.len], made);
@@ -573,5 +591,12 @@ test "responses must answer the request" {
         try a.open(s.transport(), .{});
         const got = a.makeCredential(make, &token);
         if (value == 0x45) _ = try got else try t.expectError(error.BadResponse, got);
+
+        s = .{ .answers = &.{ plain_info, answer[0 .. 1 + made.len] } };
+        try a.open(s.transport(), .{});
+        var uv = make;
+        uv.user_verification = true;
+        const without = a.makeCredential(uv, null);
+        if (value == 0x45) _ = try without else try t.expectError(error.BadResponse, without);
     }
 }

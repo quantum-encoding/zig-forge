@@ -259,7 +259,10 @@ const Server = struct {
             defer file.close(s.io);
             try file.setLength(s.io, n);
         }
-        if (a.owner) |o| try cwd.setFileOwner(s.io, path, o.user, o.group, .{ .follow_symlinks = follow });
+        if (a.owner) |o| {
+            var buf: [Dir.max_path_bytes:0]u8 = undefined;
+            try system.setOwner(cwd.handle, try sentinel(&buf, path), o.user, o.group, follow);
+        }
         if (a.permissions) |m| try cwd.setFilePermissions(s.io, path, .fromMode(@intCast(m & 0o7777)), .{ .follow_symlinks = follow });
         if (a.times) |t| try cwd.setTimestamps(s.io, path, .{ .follow_symlinks = follow, .access_timestamp = stamp(t.access), .modify_timestamp = stamp(t.modification) });
     }
@@ -315,4 +318,22 @@ fn attrsOf(s: system.FileStat) sftp.Attrs {
 
 fn seconds(t: i64) u32 {
     return @intCast(std.math.clamp(t, 0, std.math.maxInt(u32)));
+}
+
+test "chown by name: one's own file to oneself, and one that is not there" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "f", .data = "" });
+    var buf: [Dir.max_path_bytes]u8 = undefined;
+    const path = buf[0..try tmp.dir.realPathFile(io, "f", &buf)];
+    const before = try system.stat(tmp.dir.handle, "f", true);
+    var s: Server = .{ .gpa = std.testing.allocator, .io = io, .out = undefined };
+    const owner: sftp.Attrs = .{ .owner = .{ .user = before.user, .group = before.group } };
+    for ([_]bool{ true, false }) |follow| {
+        try s.set(path, owner, follow);
+        try std.testing.expectError(error.FileNotFound, s.set("/nothing/here", owner, follow));
+    }
+    const after = try system.stat(tmp.dir.handle, "f", true);
+    try std.testing.expectEqual(before, after);
 }

@@ -1,18 +1,17 @@
 # jesternet-server
 
-The Zig backend for jesternet. Speaks the same contract as the
-TypeScript reference at `/Users/director/work/websites/jesternet-astro`,
-verified by the conformance suite at `contract-tests/` in that repo.
+The Zig backend for jesternet, unfinished: of the contract that the TypeScript reference
+(jesternet-astro) implements, it answers `GET /api/notifications/recent` and
+`POST /api/notifications/seen`, and `501` for most of the rest.
 
 ## Status
 
-Mid-scaffold. **Landed** (tasks #60–#62): the HTTP shell + accept loop,
-the router, the fail-closed auth pipeline + token parsing, the two-path
-WAL (durable-before-ack / batched), the store (in-memory rows +
-versioned field-wise WAL serialization + crash recovery), the events
-log with durable `Last-Event-ID` replay, the SSE writer primitive, and
-the two live authenticated endpoints (`GET /api/notifications/recent`,
-`POST /api/notifications/seen`).
+**There:** connections with limits (`src/server.zig`), checked request heads
+(`src/head.zig`), the router, authentication by token, the log and the store on it, and the
+log of events with replay from `Last-Event-ID`.
+
+Nothing in the program issues tokens yet. Without one in the log, every request that needs a
+login gets 401.
 
 **Not yet landed:** Layer A (source-adapter shim), Layer B (git
 smart-HTTP), PRs, the SSE *stream* endpoint, and the commit-diff
@@ -36,17 +35,16 @@ zig build test    # run module tests
 
 ```
 src/
-├── main.zig          accept loop, ConnCtx, graceful shutdown
-│                       (lifted from zig_ai_server; see audit's
-│                        caveat-3 — defaults re-examined against
-│                        jesternet's contract, not inherited).
+├── main.zig          command line, store, way down
+├── server.zig        connections, their limits and time limits
+├── head.zig          what std.http.Server takes and a proxy may read differently
 ├── router.zig        path-dispatch, Response struct, SSE handled flag.
 ├── stream.zig        SSE chunked-response writer (lifted as-is).
 ├── auth/
 │   ├── pipeline.zig  Bearer-PAT-or-session fail-closed gate.
 │   └── tokens.zig    jnpat_<id>_<hex> + per-repo (owner,name) scope.
 ├── store/
-│   ├── store.zig     SpinLock + in-memory + WAL pattern from AI server.
+│   ├── store.zig     mutex + in-memory + WAL pattern from AI server.
 │   │                 Rows: refs, pull_requests, repos, sessions, events.
 │   ├── wal.zig       Two append paths: durable-before-ack for ref
 │   │                 updates + commit.pushed events; batched fsync
@@ -71,6 +69,26 @@ src/
     ├── tokens.zig         Layer C — token CRUD (401: session-only)
     └── iso_timestamp.zig  toISOString() clone for event `at` fields
 ```
+
+## Limits
+
+| | |
+|---|---|
+| Connections at once | 64 (`--workers`), further ones are closed |
+| For a request head | 10 s, 8 KiB |
+| From there to the end of the answer | 30 s. `std` has no time limits, so `src/server.zig` ends what is late |
+| Requests on a connection | 100. After a body that no handler read, and with HTTP/1.0, it is closed |
+| Bodies | With `Content-Length` only. Chunks get 411: the parser for them in `std` is not strict enough. Pushes with git will need another |
+
+No limit by address: behind a proxy all clients have one.
+
+## The log
+
+`<data-dir>/wal.log`, for one server at a time. What a crash left of an unfinished entry is cut
+off at the start. If a durable entry comes after a damaged one, the server does not start
+(`WalCorrupt`): it could otherwise forget that a token was revoked. The file is then as it was.
+
+`AUDIT.md` has what was checked, and what wasn't. `MUTATIONS.md` has what the tests notice.
 
 ## Audit caveats (from ZIG_PORT_AUDIT.md)
 

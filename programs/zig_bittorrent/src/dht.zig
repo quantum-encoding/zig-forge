@@ -63,10 +63,6 @@ fn commonBits(a: *const Id, b: *const Id) usize {
     return 160;
 }
 
-fn sameHost(a: Address, b: Address) bool {
-    return address.eql(address.withPort(a, 0), address.withPort(b, 0));
-}
-
 // ---- BEP 42 ----
 
 /// Addresses that are not unique in the world, which identities are not bound to.
@@ -462,7 +458,7 @@ pub const Dht = struct {
         for (s.list.items, 0..) |*c, i| {
             // One voice for each identity, and for each host in the world.
             if (std.mem.eql(u8, &c.node.id, &n.id) or address.eql(c.node.address, n.address)) return;
-            if (!isLocal(n.address) and sameHost(c.node.address, n.address)) return;
+            if (!isLocal(n.address) and address.sameParty(c.node.address, n.address)) return;
             if (at == s.list.items.len and closer(&s.target, &n.id, &c.node.id)) at = i;
         }
         if (s.list.items.len >= max_candidates) {
@@ -642,7 +638,7 @@ pub const Dht = struct {
                 x.list[i] = x.list[x.len];
                 break;
             }
-            if (!isLocal(n.address) and sameHost(c.node.address, n.address)) return;
+            if (!isLocal(n.address) and address.sameParty(c.node.address, n.address)) return;
         };
         const new: Contact = .{ .node = n, .heard_at = now };
         if (b.len < k) {
@@ -1105,7 +1101,7 @@ pub const Dht = struct {
             // Nobody takes all the room.
             var own: usize = 0;
             var it = d.torrents.valueIterator();
-            while (it.next()) |x| own += @intFromBool(sameHost(x.owner, a));
+            while (it.next()) |x| own += @intFromBool(address.sameParty(x.owner, a));
             if (own >= d.options.max_torrents / 4) return false;
             try d.torrents.put(d.gpa, hash.*, .{ .owner = a });
         }
@@ -1116,7 +1112,7 @@ pub const Dht = struct {
                 p.at = now;
                 return true;
             }
-            own += @intFromBool(sameHost(p.address, a));
+            own += @intFromBool(address.sameParty(p.address, a));
         }
         if (own >= 8 or list.items.len >= d.options.max_peers) return false;
         try list.append(d.gpa, .{ .address = a, .at = now });
@@ -1148,7 +1144,7 @@ pub const Dht = struct {
         if (d.items.count() >= d.options.max_items) return .full;
         var own: usize = 0;
         var it = d.items.valueIterator();
-        while (it.next()) |y| own += @intFromBool(sameHost(y.owner, from));
+        while (it.next()) |y| own += @intFromBool(address.sameParty(y.owner, from));
         if (own >= d.options.max_items / 4) return .full;
         const copy = try d.gpa.dupe(u8, value);
         errdefer d.gpa.free(copy);
@@ -1165,7 +1161,7 @@ pub const Dht = struct {
             else => return,
         };
         if (!d.usable(address.withPort(says, 1))) return;
-        for (&d.votes) |*v| if (v.*) |*x| if (sameHost(x.voter, from)) {
+        for (&d.votes) |*v| if (v.*) |*x| if (address.sameParty(x.voter, from)) {
             x.says = says;
             return;
         };
@@ -1181,7 +1177,7 @@ pub const Dht = struct {
             const says = (v orelse continue).says;
             var n: usize = 0;
             for (d.votes) |x| if (x) |y| {
-                n += @intFromBool(sameHost(y.says, says));
+                n += @intFromBool(address.eql(address.withPort(y.says, 0), address.withPort(says, 0)));
             };
             if (n >= 4 and n * 2 > all) return address.withPort(says, 0);
         }

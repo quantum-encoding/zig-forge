@@ -5,7 +5,7 @@ tar ==> r.stored = over.size orelse noted; ==> r.stored = noted;
 tar ==> for (r.globals.items) |g| try over.set(a, limits, g); ==> 
 tar ==> return .{ .sec = -whole - 1, .nsec = 1_000_000_000 - ns }; ==> return .{ .sec = -whole, .nsec = 1_000_000_000 - ns };
 tar ==> if (star) 476 else 500 ==> 500
-tar ==> e.name[e.name.len - 1] == '/') e.kind = .dir; ==> false) e.kind = .dir;
+tar ==> if (e.kind == .file and e.name[e.name.len - 1] == '/') { ==> if (false) {
 tar ==> v |= b; ==> v |= b & 0x7f;
 tar ==> return (block - size % block) % block; ==> return block - size % block;
 tar ==> while (m.len > 0 and r.pos >= m.*[0].offset + m.*[0].len) ==> if (m.len > 0 and r.pos >= m.*[0].offset + m.*[0].len)
@@ -27,7 +27,7 @@ zip ==> if (last == null) last = i else ==> if (last == null) last = i else if (
 zip ==> at = usual; ==> at = 0;
 zip ==> limit = e.offset; ==> limit = dir_at;
 zip ==> e.limit = limit; ==> e.limit = dir_at;
-zip ==> le(u32, f, 1) == std.hash.Crc32.hash(e.raw_name) ==> true
+zip ==> le(u32, f, 1) != std.hash.Crc32.hash(e.raw_name) ==> false
 zip ==> std.unicode.utf8ValidateSlice(f[5..]) ==> true
 zip ==> if (e.host == 3 or e.host == 19) return e.raw_name; ==> 
 zip ==> if (c.left == 0) try c.finish();\n        return n; ==> return n;
@@ -52,6 +52,10 @@ extract ==> if (x.options.existing == .refuse) return error.AlreadyExists;\n    
 extract ==> if (make) break :blk try x.step ==> if (make or true) break :blk try x.step
 extract ==> .archive = r.archive, ==> .archive = 0,
 extract ==> x.taken += e.compressed; ==> 
+extract ==> if (hole) x.scattered += 4096; ==> 
+zip ==> .content_max = e.size +| 1, ==> .content_max = null,
+tar ==> (number(b[345..357], 0) == null or number(b[357..369], 0) == null) ==> false
+tar ==> !gnu and !posix and b[345] != 0 ==> false
 extract ==> if (g.first == null and g.waiting.items.len > 0) { ==> if (false) {
 extract ==> if (want != has) try d.setPermissions ==> if (false) try d.setPermissions
 extract ==> (try dir.statFile(x.io, name, .{ .follow_symlinks = false })) ==> (try dir.statFile(x.io, name, .{ .follow_symlinks = true }))

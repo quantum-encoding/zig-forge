@@ -42,6 +42,14 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(bench);
 
+    // For Autobahn's suite and other partners (AUDIT.md)
+    const tools_step = b.step("tools", "Build the echo server, the echo client and the fuzzer");
+    for ([_][]const u8{ "echo_server", "echo_client", "fuzz" }) |name| {
+        const root = b.createModule(.{ .root_source_file = b.path(b.fmt("tools/{s}.zig", .{name})), .target = target, .optimize = optimize, .link_libc = true });
+        root.addImport("websocket", lib_module);
+        tools_step.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = b.fmt("websocket-{s}", .{name}), .root_module = root }), .{}).step);
+    }
+
     // Tests
     const test_step = b.step("test", "Run unit tests");
 

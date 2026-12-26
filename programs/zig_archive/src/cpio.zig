@@ -89,6 +89,8 @@ pub const Reader = struct {
     left: u32 = 0,
     padding: u32 = 0,
     name: []u8 = &.{},
+    /// Whether this archive's entries have sums.
+    summed: ?bool = null,
     /// What the present entry's bytes have to add up to.
     want: ?u32 = null,
     sum: u32 = 0,
@@ -185,6 +187,7 @@ pub const Reader = struct {
                 return null;
             }
             r.archive +%= 1;
+            r.summed = null;
         }
     }
 
@@ -208,6 +211,9 @@ pub const Reader = struct {
     fn entry(r: *Reader, h: *const [header_len]u8) Error!Entry {
         const summed = std.mem.eql(u8, h[0..6], "070702");
         if (!summed and !std.mem.eql(u8, h[0..6], "070701")) return error.BadHeader;
+        // GNU cpio goes by the first header, and passes over entries of the other kind.
+        if (summed != (r.summed orelse summed)) return error.Ambiguous;
+        r.summed = summed;
         var f: [13]u32 = undefined;
         for (&f, 0..) |*v, i| v.* = hex(h[6 + i * 8 ..][0..8]) orelse return error.BadHeader;
         const name_len = f[11];

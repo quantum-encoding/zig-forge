@@ -28,6 +28,13 @@ pub fn withPort(a: Address, p: u16) Address {
     return out;
 }
 
+/// Whether they are likely one and the same party: in IPv6 whoever has one address in the world
+/// has all with the same first 64 bits.
+pub fn sameParty(a: Address, b: Address) bool {
+    if (a == .ip6 and b == .ip6 and a.ip6.bytes[0] & 0xe0 == 0x20) return std.mem.eql(u8, a.ip6.bytes[0..8], b.ip6.bytes[0..8]);
+    return eql(withPort(a, 0), withPort(b, 0));
+}
+
 /// An IPv4 address that came through an IPv6 socket as itself.
 pub fn unmap(a: Address) Address {
     if (a != .ip6) return a;

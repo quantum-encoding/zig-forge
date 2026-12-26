@@ -135,3 +135,8 @@ Each row breaks one check in the source; `red` means that the named tests then f
 | `src/cli/remote.zig` | files not cut to their new length | interop:zscp | red |
 | `src/cli/zsftp-server.zig` | handles that were closed | interop:raw_server | red |
 | `src/cli/zsftp-server.zig` | rename replaces a file | interop:raw_server | red |
+| `src/known_hosts.zig` | the length of a decoded salt is not looked at | files | red |
+| `src/transport.zig` | as much output waits before the login as after | hostile | red |
+| `src/cli/login.zig` | a question of the server is not marked as its own | interop:asyncssh_interactive | red |
+| `src/text.zig` | characters without ink are shown as they are | files | red |
+| `src/channels.zig` | a request without an answer keeps the later ones waiting | server | red |

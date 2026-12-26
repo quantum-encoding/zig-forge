@@ -13,7 +13,7 @@
 //   2. Validate (fail-closed on bad input)
 //   3. Mutate in-memory hashmap
 //   4. WAL append (durable for ref/commit/event; batched for audit/metrics)
-//   5. On WAL failure: revert the in-memory mutation, return the error
+//   5. On WAL failure nothing has changed; only a revocation holds regardless
 //   6. Release mutex
 //
 // The auth pipeline's TokenStore interface is satisfied by `tokenStore()`
@@ -125,12 +125,14 @@ pub const Store = struct {
         errdefer allocator.free(wal_path);
 
         const wal = try wal_mod.WalWriter.open(allocator, io, wal_path);
+        errdefer wal.file.close(io);
         var store = Store{
             .allocator = allocator,
             .io = io,
             .wal = wal,
             .wal_path = wal_path,
         };
+        errdefer store.tokens.deinit(allocator);
         _ = try store.recover(io);
         return store;
     }
@@ -154,13 +156,13 @@ pub const Store = struct {
         return self.wal.replay(io, self, replayCallback);
     }
 
-    fn replayCallback(ctx: ?*anyopaque, seq: u64, op: types.WalOp, payload: []const u8) void {
+    fn replayCallback(ctx: ?*anyopaque, seq: u64, op: types.WalOp, payload: []const u8) anyerror!void {
         const self: *Store = @alignCast(@ptrCast(ctx orelse return));
         switch (op) {
-            .token_insert => self.replayTokenInsert(payload),
-            .token_revoke => self.replayTokenRevoke(payload),
-            .event_insert => self.replayEventInsert(seq, payload),
-            .event_seen_update => self.replaySeenCursor(payload),
+            .token_insert => try self.replayTokenInsert(payload),
+            .token_revoke => try self.replayTokenRevoke(payload),
+            .event_insert => try self.replayEventInsert(seq, payload),
+            .event_seen_update => try self.replaySeenCursor(payload),
             .token_audit_insert,
             .token_last_used_update,
             .ref_update,
@@ -191,13 +193,11 @@ pub const Store = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        try self.tokens.put(self.allocator, row.hash, row);
-        // WAL after in-memory put so a successful return implies both
-        // are consistent. On WAL failure we revert the put.
-        _ = self.wal.appendDurable(io, .token_insert, payload) catch |err| {
-            _ = self.tokens.remove(row.hash);
-            return err;
-        };
+        // A second row would undo the first one's revocation.
+        if (self.tokens.contains(row.hash)) return error.TokenExists;
+        try self.tokens.ensureUnusedCapacity(self.allocator, 1);
+        _ = try self.wal.appendDurable(io, .token_insert, payload);
+        self.tokens.putAssumeCapacity(row.hash, row);
     }
 
     /// Mark a token revoked. Durable.
@@ -207,12 +207,9 @@ pub const Store = struct {
 
         const row = self.tokens.getPtr(hash) orelse return error.TokenNotFound;
         if (row.revoked) return; // idempotent
+        // Revoked at once, even if a restart may not know it.
         row.revoked = true;
-
-        _ = self.wal.appendDurable(io, .token_revoke, &hash) catch |err| {
-            row.revoked = false;
-            return err;
-        };
+        _ = try self.wal.appendDurable(io, .token_revoke, &hash);
     }
 
     /// Lookup a token by hash. Returns a snapshot (NOT a pointer) so
@@ -241,13 +238,13 @@ pub const Store = struct {
         }
     }
 
-    fn replayTokenInsert(self: *Store, payload: []const u8) void {
-        const row = deserializeToken(payload) orelse return;
-        self.tokens.put(self.allocator, row.hash, row) catch {};
+    fn replayTokenInsert(self: *Store, payload: []const u8) !void {
+        const row = deserializeToken(payload) orelse return error.WalCorrupt;
+        try self.tokens.put(self.allocator, row.hash, row);
     }
 
-    fn replayTokenRevoke(self: *Store, payload: []const u8) void {
-        if (payload.len < 32) return;
+    fn replayTokenRevoke(self: *Store, payload: []const u8) !void {
+        if (payload.len != 32) return error.WalCorrupt;
         var hash: [32]u8 = undefined;
         @memcpy(&hash, payload[0..32]);
         if (self.tokens.getPtr(hash)) |row| row.revoked = true;
@@ -298,8 +295,8 @@ pub const Store = struct {
         return seq;
     }
 
-    fn replayEventInsert(self: *Store, seq: u64, payload: []const u8) void {
-        var row = deserializeEvent(payload) orelse return;
+    fn replayEventInsert(self: *Store, seq: u64, payload: []const u8) !void {
+        var row = deserializeEvent(payload) orelse return error.WalCorrupt;
         row.seq = seq;
         self.pushRecent(row);
     }
@@ -337,10 +334,12 @@ pub const Store = struct {
     /// Mark all events with seq <= up_to as seen. Batched WAL — a
     /// lost seen-flag flip is a UI display issue, not a correctness
     /// issue. Idempotent + monotonic (seen_cursor only increases).
-    pub fn markEventsSeenUpTo(self: *Store, io: Io, up_to: u64) !void {
+    /// Never beyond the newest entry: later events would be born seen.
+    pub fn markEventsSeenUpTo(self: *Store, io: Io, wanted: u64) !void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
+        const up_to = @min(wanted, self.wal.next_seq - 1);
         if (up_to <= self.seen_cursor) return; // idempotent
 
         const prev = self.seen_cursor;
@@ -356,8 +355,8 @@ pub const Store = struct {
         };
     }
 
-    fn replaySeenCursor(self: *Store, payload: []const u8) void {
-        if (payload.len != 8) return;
+    fn replaySeenCursor(self: *Store, payload: []const u8) !void {
+        if (payload.len != 8) return error.WalCorrupt;
         const up_to = std.mem.readInt(u64, payload[0..8], .little);
         if (up_to > self.seen_cursor) self.seen_cursor = up_to;
     }
@@ -855,4 +854,60 @@ fn repeat(comptime s: []const u8, comptime n: usize) *const [s.len * n]u8 {
         break :blk out;
     };
     return &frozen;
+}
+
+test "a token is inserted once, and a revocation holds" {
+    const io = testing.io;
+    const dir = "test-data-store-once";
+    Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, dir) catch {};
+    const row: types.ApiTokenRow = .{ .hash = @splat(7) };
+    {
+        var store = try Store.open(testing.allocator, io, dir);
+        defer store.deinit(io);
+        try store.insertToken(io, row);
+        // Even if it can't be written.
+        store.wal.broken = true;
+        try testing.expectError(error.WalBroken, store.revokeToken(io, row.hash));
+        try testing.expect(store.lookupToken(row.hash).?.revoked);
+        store.wal.broken = false;
+        store.tokens.getPtr(row.hash).?.revoked = false;
+        try store.revokeToken(io, row.hash);
+        try testing.expectError(error.TokenExists, store.insertToken(io, row));
+        store.wal.broken = true;
+        try testing.expectError(error.WalBroken, store.insertToken(io, .{ .hash = @splat(8) }));
+        try testing.expectEqual(null, store.lookupToken(@splat(8)));
+    }
+    var store = try Store.open(testing.allocator, io, dir);
+    defer store.deinit(io);
+    try testing.expect(store.lookupToken(row.hash).?.revoked);
+}
+
+test "no event is seen before it is there" {
+    const io = testing.io;
+    const dir = "test-data-store-seen";
+    Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, dir) catch {};
+    var store = try Store.open(testing.allocator, io, dir);
+    defer store.deinit(io);
+    try store.markEventsSeenUpTo(io, 5);
+    try testing.expectEqual(0, store.seen_cursor);
+    const first = try store.insertEvent(io, .commit_pushed, "a/b", "t", "", 1);
+    try store.markEventsSeenUpTo(io, std.math.maxInt(u64));
+    try testing.expectEqual(first, store.seen_cursor);
+}
+
+test "a row that can't be read stops the start" {
+    const io = testing.io;
+    const dir = "test-data-store-rows";
+    defer Io.Dir.cwd().deleteTree(io, dir) catch {};
+    for ([_]types.WalOp{ .token_insert, .token_revoke, .event_insert, .event_seen_update }) |op| {
+        Io.Dir.cwd().deleteTree(io, dir) catch {};
+        {
+            var store = try Store.open(testing.allocator, io, dir);
+            defer store.deinit(io);
+            _ = if (op.isDurable()) try store.wal.appendDurable(io, op, "short") else try store.wal.appendBatched(io, op, "short");
+        }
+        try testing.expectError(error.WalCorrupt, Store.open(testing.allocator, io, dir));
+    }
 }

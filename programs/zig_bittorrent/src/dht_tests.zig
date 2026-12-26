@@ -851,3 +851,27 @@ test "who is in the table" {
     try w.reply(nodes[1], "4:ping", &ids[1], "");
     try testing.expectEqual(2, d.nearest(&d.id, &near).len);
 }
+
+test "one party has one voice and one share, however many addresses of IPv6 it has" {
+    var prng: std.Random.DefaultPrng = .init(3);
+    var d: Dht = .init(testing.allocator, null, .{ .ip6 = true, .max_torrents = 40 }, prng.random(), 0);
+    defer d.deinit();
+    var stored: usize = 0;
+    for (0..40) |i| {
+        var b: [16]u8 = .{ 0x26, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0, @intCast(i) };
+        var hash: [20]u8 = @splat(@intCast(i));
+        stored += @intFromBool(try d.keepPeer(&hash, .{ .ip6 = .{ .bytes = b, .port = 7 } }, 1));
+        // From elsewhere there is room.
+        b[7] = @intCast(100 + i);
+        hash[0] ^= 0xff;
+        if (i < 5) try testing.expect(try d.keepPeer(&hash, .{ .ip6 = .{ .bytes = b, .port = 7 } }, 1));
+    }
+    try testing.expectEqual(10, stored);
+    const a = bt.address.parse;
+    try testing.expect(bt.address.sameParty(a("1.2.3.4:5").?, a("1.2.3.4:6").?));
+    try testing.expect(!bt.address.sameParty(a("1.2.3.4:5").?, a("1.2.3.5:5").?));
+    try testing.expect(bt.address.sameParty(a("[2600:1:2:3::1]:5").?, a("[2600:1:2:3:4::]:6").?));
+    try testing.expect(!bt.address.sameParty(a("[2600:1:2:3::1]:5").?, a("[2600:1:2:4::1]:5").?));
+    // In a network of one's own each machine is its own.
+    try testing.expect(!bt.address.sameParty(a("[fd00::1]:5").?, a("[fd00::2]:5").?));
+}

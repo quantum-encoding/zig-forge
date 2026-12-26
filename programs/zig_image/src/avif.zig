@@ -12,7 +12,11 @@ const Context = types.Context;
 pub const limits = struct {
     pub const max_tiles = 1024;
     pub const max_items = 8192;
+    pub const max_references = 8192;
     pub const max_boxes = 65536;
+    /// AV1 frames in one item or sample, those that are never shown included. A picture has one
+    /// for each layer, of which AV1 allows 32.
+    pub const max_frames = 32;
 };
 
 // ---- boxes -------------------------------------------------------------------------------------
@@ -139,11 +143,23 @@ const Meta = struct {
     location_version: u8,
     idat: []const u8 = &.{},
     properties: []const Box,
+    /// By item, in rising order.
     associations: []const Association,
 
     const Info = struct { id: u32, kind: [4]u8 };
     const Reference = struct { kind: [4]u8, from: u32, to: u32 };
-    const Association = struct { id: u32, index: u16, essential: bool };
+    /// The properties of one item: indexes, with 0x8000 for an essential one.
+    const Association = struct {
+        id: u32,
+        indexes: []const u16,
+
+        fn before(_: void, a: Association, b: Association) bool {
+            return a.id < b.id;
+        }
+        fn order(id: u32, a: Association) std.math.Order {
+            return std.math.order(id, a.id);
+        }
+    };
 
     fn read(a: Allocator, file: []const u8) Error!Meta {
         const box = blk: {
@@ -188,7 +204,10 @@ const Meta = struct {
                 while (try entries.next()) |e| {
                     var q: Bytes = .{ .d = e.body };
                     const from: u32 = @intCast(try q.number(wide));
-                    for (0..try q.int(u16)) |_| try references.append(a, .{ .kind = e.kind, .from = from, .to = @intCast(try q.number(wide)) });
+                    for (0..try q.int(u16)) |_| {
+                        if (references.items.len == limits.max_references) return error.TooLarge;
+                        try references.append(a, .{ .kind = e.kind, .from = from, .to = @intCast(try q.number(wide)) });
+                    }
                 }
             } else if (b.is("iloc")) {
                 location_version, _, locations = try b.full();
@@ -205,17 +224,20 @@ const Meta = struct {
                         const version, const flags, var r = try e.full();
                         for (0..try r.int(u32)) |_| {
                             const id: u32 = if (version == 0) try r.int(u16) else try r.int(u32);
-                            for (0..try r.int(u8)) |_| {
-                                const wide = flags & 1 == 1;
-                                const v: u16 = if (wide) try r.int(u16) else try r.int(u8);
-                                const top: u16 = if (wide) 0x8000 else 0x80;
-                                try associations.append(a, .{ .id = id, .index = v & (top - 1), .essential = v & top != 0 });
-                            }
+                            const indexes = try a.alloc(u16, try r.int(u8));
+                            for (indexes) |*o| o.* = if (flags & 1 == 1) try r.int(u16) else blk: {
+                                const v: u16 = try r.int(u8);
+                                break :blk (v & 0x80) << 8 | v & 0x7f;
+                            };
+                            try associations.append(a, .{ .id = id, .indexes = indexes });
                         }
                     }
                 }
             }
         }
+        std.mem.sort(Association, associations.items, {}, Association.before);
+        // An item is listed once (ISO/IEC 23008-12, 9.3.1), which bounds the work of looking at one.
+        for (associations.items, 0..) |x, i| if (i > 0 and associations.items[i - 1].id == x.id) return error.Damaged;
         return .{
             .file = file,
             .primary = primary orelse return error.Damaged,
@@ -247,10 +269,12 @@ const Meta = struct {
 
     fn propertiesOf(m: *const Meta, id: u32) Error!Properties {
         var p: Properties = .{};
-        for (m.associations) |x| {
-            if (x.id != id or x.index == 0) continue;
-            if (x.index > m.properties.len) return error.Damaged;
-            const b = m.properties[x.index - 1];
+        const at = std.sort.binarySearch(Association, m.associations, id, Association.order) orelse return p;
+        for (m.associations[at].indexes) |x| {
+            const index = x & 0x7fff;
+            if (index == 0) continue;
+            if (index > m.properties.len) return error.Damaged;
+            const b = m.properties[index - 1];
             var r: Bytes = .{ .d = b.body };
             if (b.is("ispe")) {
                 _ = try r.int(u32);
@@ -271,7 +295,7 @@ const Meta = struct {
                 p.mirror = @truncate(try r.int(u8));
             } else if (b.is("av1C")) {
                 p.has_config = true;
-            } else if (x.essential and !b.is("pixi") and !b.is("pasp") and !b.is("lsel")) {
+            } else if (x & 0x8000 != 0 and !b.is("pixi") and !b.is("pasp") and !b.is("lsel")) {
                 // Something without which the picture is not to be shown.
                 return error.Unsupported;
             }
@@ -405,19 +429,47 @@ fn ours(e: zv.decoder.Error) Error {
     };
 }
 
+/// Pixels that may still be decoded, counted before that is done: frames that are never shown
+/// cost as much as others, and may take a few bytes each.
+const Work = struct {
+    left: u64,
+
+    /// A grid's tiles have less than four times the area of the picture, and so has its alpha.
+    fn still(l: types.Limits) Work {
+        return .{ .left = l.max_pixels *| 8 };
+    }
+    /// Colour and alpha, and as many frames that are not shown.
+    fn animation(l: types.Limits) Work {
+        return .{ .left = l.max_animation_pixels *| 4 };
+    }
+
+    fn charge(k: *Work, d: []const u8, w: u32, h: u32) Error!void {
+        var it: zv.obu.Iterator = .{ .data = d };
+        var n: usize = 0;
+        while (it.next() catch return error.Damaged) |o| switch (o.type) {
+            .frame, .frame_header => {
+                n += 1;
+                if (n > limits.max_frames) return error.TooLarge;
+                k.left = std.math.sub(u64, k.left, @as(u64, w) * h) catch return error.TooLarge;
+            },
+            else => {},
+        };
+    }
+};
+
 fn decoderFor(c: Context, w: u32, h: u32, point: u5) zv.Decoder {
     return .init(c.gpa, .{ .max_frame_samples = @as(u64, w) * h, .operating_point = point });
 }
 
 /// One item, coded or a grid of others, as planes.
-fn planar(c: Context, a: Allocator, m: *const Meta, id: u32) Error!Planar {
+fn planar(c: Context, a: Allocator, work: *Work, m: *const Meta, id: u32) Error!Planar {
     const p = try m.propertiesOf(id);
     const size = p.size orelse return error.Damaged;
     try c.limits.check(size[0], size[1]);
     const kind = try m.kindOf(id);
     if (std.mem.eql(u8, &kind, "av01")) {
         var out: ?Planar = null;
-        try tile(c, a, m, id, size, 0, 0, &out);
+        try tile(c, a, work, m, id, size, 0, 0, &out);
         return out.?;
     }
     if (!std.mem.eql(u8, &kind, "grid")) return error.Unsupported;
@@ -450,7 +502,7 @@ fn planar(c: Context, a: Allocator, m: *const Meta, id: u32) Error!Planar {
         if (n == 0) {
             // Take the format from the first tile, then make room for all of them.
             var one: ?Planar = null;
-            try tile(c, a, m, f.to, s, 0, 0, &one);
+            try tile(c, a, work, m, f.to, s, 0, 0, &one);
             const o = one.?;
             if ((o.sx == 1 and s[0] % 2 == 1 and across > 1) or (o.sy == 1 and s[1] % 2 == 1 and down > 1)) return error.Damaged;
             var all = try Planar.init(a, w, h, .{ .bit_depth = o.depth, .subsampling_x = o.sx, .subsampling_y = o.sy, .mono_chrome = o.mono });
@@ -461,7 +513,7 @@ fn planar(c: Context, a: Allocator, m: *const Meta, id: u32) Error!Planar {
                 copy(all.v, all.cw, o.v, o.cw);
             }
             out = all;
-        } else try tile(c, a, m, f.to, s, @as(usize, n % across) * first[0], @as(usize, n / across) * first[1], &out);
+        } else try tile(c, a, work, m, f.to, s, @as(usize, n % across) * first[0], @as(usize, n / across) * first[1], &out);
         n += 1;
     }
     if (n != down * across) return error.Damaged;
@@ -475,13 +527,15 @@ fn copy(to: []u16, tw: usize, from: []const u16, fw: usize) void {
 }
 
 /// Decode an av01 item into `out`, which is made to fit when it is null.
-fn tile(c: Context, a: Allocator, m: *const Meta, id: u32, size: [2]u32, x: usize, y: usize, out: *?Planar) Error!void {
+fn tile(c: Context, a: Allocator, work: *Work, m: *const Meta, id: u32, size: [2]u32, x: usize, y: usize, out: *?Planar) Error!void {
     const p = try m.propertiesOf(id);
     if (!p.has_config) return error.Damaged;
     try c.limits.check(size[0], size[1]);
     var dec = decoderFor(c, size[0], size[1], p.point);
     defer dec.deinit();
-    dec.decode(try m.data(a, id)) catch |e| return ours(e);
+    const d = try m.data(a, id);
+    try work.charge(d, size[0], size[1]);
+    dec.decode(d) catch |e| return ours(e);
     var got = false;
     // Of a picture in layers the last is the best.
     while (try dec.next()) |o| {
@@ -651,10 +705,11 @@ pub fn decode(c: Context, d: []const u8) Error!types.Raw {
         return out;
     };
     const p = try m.propertiesOf(m.primary);
-    const picture = try planar(c, a, &m, m.primary);
+    var work: Work = .still(c.limits);
+    const picture = try planar(c, a, &work, &m, m.primary);
     const alpha_id = try m.referring("auxl", m.primary, isAlpha);
     var alpha: ?Planar = null;
-    if (alpha_id) |id| alpha = try planar(c, a, &m, id) else if (std.mem.eql(u8, &try m.kindOf(m.primary), "grid")) alpha = try tileAlpha(c, a, &m);
+    if (alpha_id) |id| alpha = try planar(c, a, &work, &m, id) else if (std.mem.eql(u8, &try m.kindOf(m.primary), "grid")) alpha = try tileAlpha(c, a, &work, &m);
     if (alpha) |x| if (x.w != picture.w or x.h != picture.h) return error.Unsupported;
 
     var out: types.Raw = .{ .image = try .init(c.gpa, picture.w, picture.h), .orientation = p.orientation(), .crop = null };
@@ -667,19 +722,31 @@ pub fn decode(c: Context, d: []const u8) Error!types.Raw {
 }
 
 /// Alpha of a grid whose tiles each have their own: the same grid again, of those.
-fn tileAlpha(c: Context, a: Allocator, m: *const Meta) Error!?Planar {
-    var references: std.ArrayList(Meta.Reference) = .empty;
+fn tileAlpha(c: Context, a: Allocator, work: *Work, m: *const Meta) Error!?Planar {
+    var tiles: std.ArrayList(Meta.Reference) = .empty;
     for (m.references) |r| {
         if (r.from != m.primary or !std.mem.eql(u8, &r.kind, "dimg")) continue;
-        // Each look goes through every reference.
-        if (references.items.len == limits.max_tiles) return error.TooLarge;
-        const id = try m.referring("auxl", r.to, isAlpha) orelse return null;
-        try references.append(a, .{ .kind = r.kind, .from = r.from, .to = id });
+        if (tiles.items.len == limits.max_tiles) return error.TooLarge;
+        try tiles.append(a, r);
     }
-    if (references.items.len == 0) return null;
+    const found = try a.alloc(bool, tiles.items.len);
+    @memset(found, false);
+    // Once through the references, as each may name an item with many properties.
+    for (m.references) |r| {
+        if (!std.mem.eql(u8, &r.kind, "auxl")) continue;
+        var alpha: ?bool = null;
+        for (tiles.items, found) |*t, *f| {
+            if (f.* or t.to != r.to) continue;
+            if (alpha == null) alpha = try isAlpha(m, r.from);
+            if (!alpha.?) break;
+            t.to = r.from;
+            f.* = true;
+        }
+    }
+    if (tiles.items.len == 0 or std.mem.indexOfScalar(bool, found, false) != null) return null;
     var other = m.*;
-    other.references = references.items;
-    return try planar(c, a, &other, m.primary);
+    other.references = tiles.items;
+    return try planar(c, a, work, &other, m.primary);
 }
 
 /// A clean aperture as whole pixels: left, top, width, height.
@@ -714,6 +781,7 @@ const Track = struct {
 /// The frames of an image sequence.
 pub const Player = struct {
     c: Context,
+    work: Work,
     /// The tracks' boxes, and what they need for a frame.
     arena: std.heap.ArenaAllocator,
     w: u32,
@@ -766,6 +834,7 @@ pub const Player = struct {
         }
         return .{
             .c = c,
+            .work = .animation(c.limits),
             .arena = arena,
             .w = i.width,
             .h = i.height,
@@ -866,6 +935,7 @@ pub const Player = struct {
         const packet = (t.demux.next() catch return error.Damaged) orelse return null;
         const ticks: u64 = @intCast(@max(0, t.demux.dts -| from));
         const ms = (@as(u128, ticks) * 1000 + t.demux.info.timebase_den / 2) / t.demux.info.timebase_den;
+        try p.work.charge(packet.data, p.w, p.h);
         t.decoder.decode(packet.data) catch |e| return ours(e);
         var out: ?Planar = null;
         while (try t.decoder.next()) |o| {

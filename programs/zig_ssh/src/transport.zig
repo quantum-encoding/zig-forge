@@ -94,13 +94,16 @@ pub const Config = struct {
     /// for the hour it also recommends, call `rekey`.
     rekey_bytes: u64 = 1 << 30,
     rekey_packets: u32 = 1 << 31,
-    /// Output waiting beyond this fails the connection.
+    /// Output waiting beyond this fails the connection. Before the user is known it is at most
+    /// `max_output_before_login`.
     max_output: usize = 4 << 20,
 };
 
 /// RFC 4253 section 6.1: what everybody must accept, and all that is accepted here.
 pub const max_packet = 35000;
 pub const max_payload = 32768 + 1024;
+/// Anybody may connect, and make us answer without reading the answers.
+pub const max_output_before_login = 128 << 10;
 const min_padding = 4;
 const recv_buffer_length = 2 * (max_packet + 64);
 const max_version_line = 255;
@@ -363,7 +366,8 @@ pub const Transport = struct {
     }
 
     fn sendPacket(t: *Transport, payload: []const u8) Error!void {
-        if (t.out.items.len - t.out_start > t.config.max_output) return error.OutputFull;
+        const most = if (t.authenticated) t.config.max_output else @min(t.config.max_output, max_output_before_login);
+        if (t.out.items.len - t.out_start > most) return error.OutputFull;
         const block = t.tx.state.blockLength();
         const tag = t.tx.state.tagLength();
         // The length field counts towards the blocks only where it is encrypted with them, or

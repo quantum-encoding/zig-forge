@@ -1,6 +1,6 @@
 # Mutations
 
-`tools/mutate.py ZIG WORKDIR` breaks one check at a time and runs the tests, which must fail. The 119 entries are in `tools/mutations.txt`; all of them turn a test red (Zig 0.17.0 with the forge's patches, x86_64 Linux, 25 December 2026). The tests are built in Debug for it, with 5 damaged copies of each vector where `zig build test` takes 1500, and one damaged copy of each recorded session where it takes 400.
+`tools/mutate.py ZIG WORKDIR` breaks one check at a time and runs the tests, which must fail. The 125 entries are in `tools/mutations.txt`; all of them turn a test red (Zig 0.17.0 with the forge's patches, x86_64 Linux, 26 December 2026). The tests are built in Debug for it, with 5 damaged copies of each vector where `zig build test` takes 1500, and one damaged copy of each recorded session where it takes 400.
 
 Five checks had no test that noticed at first, and got one: bytes after a CBOR item, `max_depth` below the default, that a TPM's or an Android certificate's key is the credential's, the curve of a TPM key, and an unknown critical extension in a certificate that is itself an anchor. In the client two had none: that an account found without a credential ID names its user, and that a new credential says the user was verified when a token was sent.
 
@@ -116,12 +116,19 @@ Five checks had no test that noticed at first, and got one: bytes after a CBOR i
 | `ctap.zig` | `if (!rpIs(&data, request.rp_id)) return error.BadResponse;` | removed | responses must answer the request |
 | `ctap.zig` | `else if (request.allow.len == 1)` | `else if (request.allow.len > 0)` | responses must answer the request |
 | `authenticator.zig` | `if (bytes.len > a.info.max_message) return error.RequestTooLong;` | removed | authenticators that keep the client waiting |
-| `authenticator.zig` | `if (with != null and !assertion.data.flags.user_verified) return error.BadResponse;` | removed | responses must answer the request |
+| `authenticator.zig` | `return if (a.verification and !assertion.data.flags.user_verified) error.BadResponse else assertion;` | `_ = a; return assertion;` | responses must answer the request |
+| `authenticator.zig` | `a.verification = with != null or request.user_verification;` | `a.verification = with != null;` | responses must answer the request |
+| `authenticator.zig` | `return a.checked(try .parse(try a.command(ctap.get_next_assertion, false), &request));` | `return .parse(try a.command(ctap.get_next_assertion, false), &request);` | responses must answer the request |
+| `authenticator.zig` | `if ((with != null or request.user_verification) and !created.data.flags.user_verified) return error.BadResponse;` | removed | responses must answer the request |
+| `authenticator.zig` | `if ((with != null or request.user_verification) and !created` | `if (with != null and !created` | responses must answer the request |
 | `pin.zig` | `.len = if (p == .one) 16 else 32 };` | `.len = if (p == .one) 32 else 32 };` | a session with CanoKey, PIN protocols one and two; PIN protocols, against python-fido2 |
 | `ctap.zig` | `_ = cbor.parse(bytes, .ctap2) catch return error.BadRequest;` | removed | authenticators that keep the client waiting |
 | `ctap.zig` | `else if (request.allow.len == 0) return error.BadResponse;` | removed | responses must answer the request |
 | `authenticator.zig` | `try pin.check(current, 0);` | removed | authenticators that keep the client waiting |
 | `authenticator.zig` | `try pin.check(text, 0);` | removed | authenticators that keep the client waiting |
-| `authenticator.zig` | `if (with != null and !created.data.flags.user_verified) return error.BadResponse;` | removed | responses must answer the request |
 | `authenticator.zig` | `errdefer a.channel.id = ctaphid.broadcast;` | removed | authenticators that keep the client waiting |
 | `authenticator.zig` | `if (cancelled or !can_cancel) return error.TimedOut;` | `if (!can_cancel) return error.TimedOut;` | the tests do not end |
+| `registration.zig` | `try cose.Key.parseNew(attested.public_key)` | `try cose.Key.parse(attested.public_key)` | registration: a public key with more in it, or written another way |
+| `cose.zig` | `_ = cbor.parse(item.raw, .ctap2) catch return error.BadKey;` | removed | registration: a public key with more in it, or written another way |
+| `cose.zig` | `return if (item.map().?.count() == parameters) key else error.BadKey;` | `return if (parameters != 0) key else error.BadKey;` | registration: a public key with more in it, or written another way |
+| `authentication.zig` | `updated.sign_count = @max(data.sign_count, record.sign_count);` | `updated.sign_count = data.sign_count;` | login: each check |

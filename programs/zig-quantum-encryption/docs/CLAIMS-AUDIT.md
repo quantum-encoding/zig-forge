@@ -70,3 +70,11 @@ rather than by reading. Outcome:
 | — | (not previously examined) | `ml_kem.montgomeryReduce` used the negated inverse (`+3327`; correct is `-3327`) and a checked multiply that overflows above ~645,000. Unused, so no output was ever wrong; corrected and tested. |
 | 18, 28 | No licence file | **Still open.** |
 
+## Addendum — 2026-12-26 (library 1.2.1)
+
+| # | Verdict before | Now |
+|---|---|---|
+| 1 | The KATs cover the internal interface of ML-DSA only | They cover the external one too, with contexts (`src/acvp_kats.zig`). |
+| 4 | `build.zig` exposes no Zig package module | It has the module `quantum_crypto`. |
+| 14 | Branches and memory access unverified | `zig build ct-taint` looks for both on Linux, in ReleaseFast and ReleaseSmall. `constantTimeCompare` and `constantTimeSelect` are replaced by a mask that the compiler does not see through. Nothing was timed. |
+| 18, 28 | No licence file | **Still open.** |

@@ -1,10 +1,6 @@
-//! Quantum Reverse Proxy Build Configuration
-//!
-//! High-performance reverse proxy with WASM edge function support
-//!
-//! Build: zig build
-//! Run:   zig build run -- --config proxy.json
-//! Test:  zig build test
+//!   zig build          edge-proxy
+//!   zig build test     the tests
+//!   zig build tools    the fuzzer (tools/)
 
 const std = @import("std");
 
@@ -15,7 +11,7 @@ pub fn build(b: *std.Build) void {
     // =========================================================================
     // REVERSE PROXY LIBRARY MODULE
     // =========================================================================
-    const proxy_module = b.createModule(.{
+    const proxy_module = b.addModule("proxy", .{
         .root_source_file = b.path("src/lib.zig"),
         .target = target,
         .optimize = optimize,
@@ -64,4 +60,13 @@ pub fn build(b: *std.Build) void {
     const run_lib_tests = b.addRunArtifact(lib_tests);
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_lib_tests.step);
+
+    const fuzz = b.addExecutable(.{ .name = "proxy-fuzz", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/fuzz.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    }) });
+    fuzz.root_module.addImport("proxy", proxy_module);
+    b.step("tools", "Build the fuzzer").dependOn(&b.addInstallArtifact(fuzz, .{}).step);
 }

@@ -320,7 +320,7 @@ QvError qv_hybrid_decaps(const QvHybridDecapsKey* dk, const QvHybridCiphertext* 
 void qv_hybrid_combine_v2(const uint8_t ss_m[32], const uint8_t ss_x[32],
                           const uint8_t ct_x[32], const uint8_t pk_x[32], uint8_t out[32]);
 
-// Library version, e.g. "quantum-vault-pqc-1.2.0"
+// Library version, e.g. "quantum-vault-pqc-1.2.1"
 const char* qv_version(void);
 ```
 

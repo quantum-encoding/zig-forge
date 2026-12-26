@@ -37,6 +37,15 @@ pub fn build(b: *std.Build) void {
         b.step(p[0], "Build tools/" ++ p[0]).dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
 
+    // The one thing here that links C: the libraries that the results are compared with.
+    const safe = b.createModule(.{ .root_source_file = root, .target = target, .optimize = Optimize.ReleaseSafe });
+    const p = b.createModule(.{ .root_source_file = b.path("tools/partners.zig"), .target = target, .optimize = Optimize.ReleaseSafe, .link_libc = true });
+    p.addImport("zstd", safe);
+    p.linkSystemLibrary("zstd", .{});
+    p.linkSystemLibrary("lzma", .{});
+    const partners = b.addExecutable(.{ .name = "partners", .root_module = p, .use_llvm = true, .use_lld = if (target.result.os.tag == .linux) true else null });
+    b.step("partners", "Build tools/partners, always ReleaseSafe").dependOn(&b.addInstallArtifact(partners, .{}).step);
+
     const cli = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize });
     cli.addImport("zstd", core);
     const zzstd = b.addExecutable(.{ .name = "zzstd", .root_module = cli, .use_llvm = true, .use_lld = if (target.result.os.tag == .linux) true else null });

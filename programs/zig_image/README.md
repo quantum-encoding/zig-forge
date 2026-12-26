@@ -26,6 +26,8 @@ try zig_image.encode.webp(gpa, writer, image, .{});
 
 - `limits`: sides, pixels, frames, pixels over all frames, bytes of memory, bytes of a colour
   profile. Sizes are checked before memory is taken for them. Past a limit is `error.TooLarge`.
+  They bound the time as well, also for frames of AVIF that are decoded and never shown; `AUDIT.md`
+  has the slowest files.
 - `damage`: `.refuse` (the default: `error.Damaged`) or `.keep`, which gives what could be read
   with `image.complete` false. APNG and animated WebP frames are always refused when damaged.
 - `orient`: turn by EXIF (JPEG, PNG, WebP) or crop and turn by the container (AVIF).
@@ -80,13 +82,14 @@ libpng's simplified interface gives wrong values for interlaced 16-bit PNGs, so 
 PngSuite are compared with their twins that are not interlaced.
 
 `zig build test` also cuts and damages every file, fails every allocation in turn, and checks that
-sizes past the limits are refused before memory is taken. `MUTATIONS.md` lists 44 broken rules,
+sizes past the limits are refused before memory is taken. `MUTATIONS.md` lists 50 broken rules,
 each seen by a test.
 
 ```sh
 zig build test
 zig build fuzz && zig-out/bin/fuzz 60 1 testdata/*/      # seconds, seed, folders
 zig build && zig-out/bin/zimg                            # info, raw, time, png, webp, jpeg
+zig build partners && zig-out/bin/partners 60 1 testdata/*/  # against libpng, libjpeg-turbo, libwebp, giflib
 ```
 
 Which programs of this repository could use it, and how: `MIGRATION.md`.

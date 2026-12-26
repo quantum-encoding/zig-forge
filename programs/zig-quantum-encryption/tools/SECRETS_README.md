@@ -11,7 +11,7 @@ export STRIPE_SECRET_KEY="sk_live_..."
 export OPENAI_API_KEY="sk-proj-..."
 
 # After:
-eval $(secrets env 2>/dev/null)
+eval "$(secrets env 2>/dev/null)"
 ```
 
 AI reads your `.zshrc` and sees one line. No keys. No tokens. Nothing.
@@ -45,7 +45,7 @@ secrets set OPENAI_API_KEY "sk-proj-..."
 secrets set STRIPE_SECRET_KEY "sk_live_..."
 
 # Add to your shell config
-echo 'eval $(secrets env 2>/dev/null)' >> ~/.zshrc
+echo 'eval "$(secrets env 2>/dev/null)"' >> ~/.zshrc
 
 # Done. New shells load secrets from the encrypted vault.
 ```
@@ -84,10 +84,14 @@ curl -H "Authorization: Bearer $(secrets get API_KEY)" ...
 grep "^export" ~/.zshrc | secrets import
 ```
 
+The passphrase is asked for at the terminal, or taken from `SECRETS_PASSPHRASE`; never from the lines
+that are imported. Lines that are not `KEY=VALUE` are counted as skipped. A line that is too long, or
+an entry that does not fit, stops the import, and nothing of it is stored.
+
 Then remove the plaintext exports and add:
 
 ```bash
-eval $(secrets env 2>/dev/null)
+eval "$(secrets env 2>/dev/null)"
 ```
 
 ### JSON output
@@ -109,8 +113,8 @@ secrets env --json
 
 ```
 [4 bytes]  Magic:     "QVLT"
-[1 byte]   Version:   0x01
-[16 bytes] PBKDF2 salt (random per save)
+[1 byte]   Version:   0x02 (Argon2id); 0x01 (PBKDF2) is read, and written as 0x02
+[16 bytes] KDF salt (random per save)
 [12 bytes] AES-GCM nonce (random per save)
 [16 bytes] AES-GCM authentication tag
 [N bytes]  Ciphertext
@@ -132,7 +136,7 @@ Terminated by [0x00 0x00]
 | Component | Algorithm | Parameters |
 |-----------|-----------|------------|
 | Encryption | AES-256-GCM | 256-bit key, 96-bit nonce, authenticated |
-| Key derivation | PBKDF2-HMAC-SHA256 | 600,000 iterations (OWASP 2023) |
+| Key derivation | Argon2id | t=3, 64 MiB, p=1; old vaults PBKDF2-HMAC-SHA256, 600,000 rounds |
 | Salt | Random | 128-bit, fresh per save |
 | Nonce | Random | 96-bit, fresh per save |
 
@@ -147,7 +151,8 @@ Terminated by [0x00 0x00]
 ~/.config/secrets/vault.qvlt
 ```
 
-Directory: `700`. File: `600`. Override with `SECRETS_DIR`.
+Directory: `700`. File: `600`. Override with `SECRETS_DIR`. A change writes a new file next to the vault
+and puts it in its place when it is on the disk; `vault.qvlt.lock` keeps two changes apart.
 
 ## Passphrase Management
 
@@ -177,7 +182,7 @@ Store the vault passphrase in macOS Keychain so shells auto-unlock without promp
 security add-generic-password -s "secrets-vault-passphrase" -a "$(whoami)" -w "your-passphrase" -U
 
 # In .zshrc — reads passphrase from Keychain, feeds to secrets
-eval $(SECRETS_PASSPHRASE="$(security find-generic-password -s secrets-vault-passphrase -w 2>/dev/null)" secrets env 2>/dev/null)
+eval "$(SECRETS_PASSPHRASE="$(security find-generic-password -s secrets-vault-passphrase -w 2>/dev/null)" secrets env 2>/dev/null)"
 ```
 
 This gives you the convenience of auto-loading secrets at shell startup with the vault passphrase protected by OS-level Keychain encryption (Touch ID / login password).
@@ -190,11 +195,11 @@ On Linux, use a keyring agent or set `SECRETS_PASSPHRASE` in a session-scoped me
 
 | Threat | Protection |
 |--------|-----------|
-| AI reads `.zshrc` | Sees `eval $(secrets env)`, no keys |
+| AI reads `.zshrc` | Sees `eval "$(secrets env)"`, no keys |
 | AI reads vault file | AES-256-GCM ciphertext, useless without passphrase |
 | Wrong passphrase | GCM auth fails immediately, no partial info leaked |
 | Vault tampered | GCM authentication tag detects modification |
-| Brute force | PBKDF2 600k rounds, ~300ms per attempt |
+| Brute force | Argon2id with 64 MiB per attempt |
 
 ### What's NOT protected
 

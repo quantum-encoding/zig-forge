@@ -18,7 +18,9 @@
         "build.zig",
         "build.zig.zon",
         "src",
-        "data",
+        "tools",
         "README.md",
+        "AUDIT.md",
+        "MUTATIONS.md",
     },
 }

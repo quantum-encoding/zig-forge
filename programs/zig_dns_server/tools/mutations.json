@@ -1,0 +1,314 @@
+[
+ {
+  "file": "src/server/server.zig",
+  "what": "an answer is answered",
+  "old": "message.len < 12 or message[2] & 0x80 != 0",
+  "new": "message.len < 12"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "other opcodes are taken for queries",
+  "old": "if (h.flags.opcode != 0)",
+  "new": "if (h.flags.opcode == 15)"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "several questions",
+  "old": "h.qd_count != 1 or",
+  "new": "h.qd_count == 0 or"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "records in a query's answer section",
+  "old": "h.an_count != 0 or h.ns_count != 0",
+  "new": "false"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "bytes after the query",
+  "old": "if (p.pos != message.len) return error.InvalidRecord;",
+  "new": ""
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "a second OPT",
+  "old": "query.edns != null or message[at] != 0",
+  "new": "message[at] != 0"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "class not looked at",
+  "old": "q.qclass != .IN or ",
+  "new": ""
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "transfers and such answered",
+  "old": "(n >= 128 and n < 255)",
+  "new": "false"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "a client's size is not raised to 512",
+  "old": "std.math.clamp(e.size, 512, max_udp)",
+  "new": "@as(u16, @max(271, @min(e.size, max_udp)))"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "a client's size is not limited",
+  "old": "std.math.clamp(e.size, 512, max_udp)",
+  "new": "@max(e.size, 512)"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "512 without EDNS",
+  "old": "max_udp) else 512",
+  "new": "max_udp) else max_udp"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "BADVERS",
+  "old": "query.edns.?.version != 0",
+  "new": "false"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "DS asked of the child",
+  "old": "zone.find(&name, q.qtype == .DS)",
+  "new": "zone.find(&name, false)"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "a referral is authoritative",
+  "old": "reply.authoritative = reply.answers != 0;",
+  "new": "reply.authoritative = true;"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "no code at the end of a chain",
+  "old": "reply.rcode = .name_error;\n                    return",
+  "new": "return"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "ANY gives everything there is no one type for",
+  "old": "if (q.qtype == .ANY and node.len != 0) zone.records.items[node[0]].rtype else q.qtype",
+  "new": "q.qtype"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "a set cut in two",
+  "old": "self.builder.pos = pos;",
+  "new": "self.builder.pos = @max(pos, self.builder.pos);"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "TC",
+  "old": "self.truncated = true;\n                return;",
+  "new": "return;"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "no glue",
+  "old": "self.set(zone, glue.items, .A, &server, .additional);",
+  "new": ""
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "negative TTL",
+  "old": "@min(rr.ttl, zone.soa.?.minimum)",
+  "new": "rr.ttl"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "DO not returned",
+  "old": "if (e.dnssec_ok) 0x80 else 0",
+  "new": "if (e.dnssec_ok) 0 else 0"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "only-truncated keeps the counts",
+  "old": "@memset(reply[6..12], 0);",
+  "new": ""
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "only-truncated keeps the records",
+  "old": "if (p.pos <= query.len) reply[0..p.pos] else",
+  "new": "if (p.pos <= query.len) reply else"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "the limit is for each address, not network",
+  "old": "ip[0..3]",
+  "new": "&ip"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "the limit",
+  "old": "if (place.count <= self.limit) return .send;",
+  "new": "if (place.count != 0) return .send;"
+ },
+ {
+  "file": "src/server/server.zig",
+  "what": "the second does not end",
+  "old": "if (place.second != second)",
+  "new": "if (place.second == 0)"
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "records outside the zone",
+  "old": "if (!record.name.isSubdomainOf(&self.origin)) return error.OutOfZone;",
+  "new": ""
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "a CNAME with others",
+  "old": "(record.rtype == .CNAME and !besideCname(other.rtype))",
+  "new": "false"
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "others with a CNAME",
+  "old": "(other.rtype == .CNAME and !besideCname(record.rtype))",
+  "new": "false"
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "names between have no node",
+  "old": "            name = name.parent();\n        }\n        try self.index",
+  "new": "            name = self.origin;\n        }\n        try self.index"
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "below a cut answered",
+  "old": "if (cut) |c| return .{ .cut = c };",
+  "new": ""
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "the lowest cut, not the highest",
+  "old": "!(whole and above_cut)) cut = at;",
+  "new": "!(whole and above_cut)) cut = cut orelse at;"
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "a wildcard of any encloser",
+  "old": "if (closest == null) closest = at;",
+  "new": "closest = at;"
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "parentheses do not join",
+  "old": "if (depth != 0) continue;",
+  "new": ""
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "an open parenthesis at the end",
+  "old": "if (depth != 0) return error.UnbalancedParentheses;",
+  "new": ""
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "\\# not checked by type",
+  "old": "if (!wellFormed(rtype, out.buf[0..out.len])) return error.InvalidRdata;",
+  "new": ""
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "trailing data",
+  "old": "if (t.rest.len != 0) return error.InvalidRdata;",
+  "new": ""
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "signs and underscores in numbers",
+  "old": "for (text) |c| if (!std.ascii.isDigit(c)) return null;\n    return std.fmt.parseInt(T, text, 10) catch null;",
+  "new": "return std.fmt.parseInt(T, text, 10) catch null;"
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "no room for the data",
+  "old": "if (bytes.len > self.buf.len - self.len) return error.RdataTooLong;",
+  "new": ""
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "a longer label",
+  "old": "if (n > types.MAX_LABEL_LENGTH) return error.LabelTooLong;",
+  "new": ""
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "leading zeros",
+  "old": "if (part.len > 1 and part[0] == '0') return error.InvalidIPv4;",
+  "new": ""
+ },
+ {
+  "file": "src/zones/zone.zig",
+  "what": "no name servers",
+  "old": "return error.NoNameServers;",
+  "new": "return z;"
+ },
+ {
+  "file": "src/protocol/parser.zig",
+  "what": "size of an MX",
+  "old": "@as(usize, 2) + exchange.len",
+  "new": "2 + exchange.len"
+ },
+ {
+  "file": "src/protocol/parser.zig",
+  "what": "pointers go forward",
+  "old": "if (offset >= limit) return error.InvalidName;",
+  "new": ""
+ },
+ {
+  "file": "src/protocol/types.zig",
+  "what": "room for an SOA",
+  "old": "RDATA_BUFFER_SIZE = 1024",
+  "new": "RDATA_BUFFER_SIZE = 512"
+ },
+ {
+  "file": "src/protocol/types.zig",
+  "what": "DNAME and questions' types in zones",
+  "old": "0, 39, 41, 128...255 => null",
+  "new": "0 => null"
+ },
+ {
+  "file": "src/protocol/types.zig",
+  "what": "a name's last bytes, not its labels",
+  "old": "if (pos != offset) return false;",
+  "new": ""
+ },
+ {
+  "file": "src/transport/dot.zig",
+  "what": "limit for each client",
+  "old": "if (same < self.config.max_per_client) free else null",
+  "new": "free"
+ },
+ {
+  "file": "src/transport/dot.zig",
+  "what": "the wait for a client that takes nothing",
+  "old": "            transport.setDeadline(self.config.idle_timeout_ms);\n            try stream.writeAll",
+  "new": "            transport.setDeadline(1 << 31);\n            try stream.writeAll"
+ },
+ {
+  "file": "src/security/dnssec.zig",
+  "what": "key tag's carry",
+  "old": "sum += sum >> 16;",
+  "new": ""
+ },
+ {
+  "file": "src/security/dnssec.zig",
+  "what": "key tag's order",
+  "old": "i % 2 == 0",
+  "new": "i % 2 == 1"
+ },
+ {
+  "file": "src/security/dnssec.zig",
+  "what": "DS of a name as written",
+  "old": "std.ascii.lowerString(&lower, owner.wireFormat())",
+  "new": "std.ascii.upperString(&lower, owner.wireFormat())"
+ }
+]

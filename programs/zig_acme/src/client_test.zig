@@ -41,6 +41,8 @@ const Fault = enum {
     wrong_key,
     replaces_refused,
     huge_body,
+    padded,
+    slow,
     not_json,
 };
 
@@ -62,6 +64,8 @@ const Server = struct {
     requests: usize = 0,
     posts: usize = 0,
     waited_ms: u64 = 0,
+    sent_s: i64 = 0,
+    received: usize = 0,
     retry_after: ?u64 = null,
     saw_replaces: ?[]const u8 = null,
     names: []const []const u8 = &.{},
@@ -73,8 +77,9 @@ const Server = struct {
     fn solver(s: *Server) acme.Solver {
         return .{ .ctx = s, .type = .@"http-01", .presentFn = present, .removeFn = remove };
     }
-    fn now(_: ?*anyopaque) i64 {
-        return 1_798_200_000;
+    fn now(ctx: ?*anyopaque) i64 {
+        const s: *Server = @ptrCast(@alignCast(ctx.?));
+        return 1_798_200_000 + s.sent_s;
     }
     fn wait(ctx: ?*anyopaque, ms: u64) error{Canceled}!void {
         const s: *Server = @ptrCast(@alignCast(ctx.?));
@@ -104,6 +109,14 @@ const Server = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => std.debug.panic("the client sent something wrong to {s}: {s}", .{ r.url, @errorName(e) }),
         };
+        if (s.fault == .slow) s.sent_s += 59;
+        if (s.fault == .padded) {
+            const body = try arena.alloc(u8, 200_000);
+            @memset(body, ' ');
+            @memcpy(body[0..res.body.len], res.body);
+            res.body = body;
+        }
+        s.received += res.body.len;
         if (s.fault == .nonce_missing) return res;
         s.nonce += 1;
         s.issued_nonce = s.nonce;
@@ -248,7 +261,7 @@ const Server = struct {
 
     fn authz(s: *Server, a: Allocator, payload: []const u8) !acme.Response {
         try testing.expectEqualStrings("", payload);
-        if (s.challenged and s.fault != .never_validates) {
+        if (s.challenged and s.fault != .never_validates and s.fault != .padded and s.fault != .slow) {
             s.polls += 1;
             if (s.polls > 2) {
                 s.polls = 0;
@@ -419,6 +432,23 @@ test "waiting ends" {
             try testing.expect(r.server.requests < 400);
         }
     }
+}
+
+test "a slow server and one that says much" {
+    var slow: Run = undefined;
+    try slow.init(.slow);
+    defer slow.deinit();
+    slow.client.options.max_total_s = 600;
+    try testing.expectError(error.TimedOut, slow.issue(null));
+    try testing.expect(slow.server.sent_s > 600 and slow.server.sent_s < 600 + 2 * 59);
+
+    var much: Run = undefined;
+    try much.init(.padded);
+    defer much.deinit();
+    much.server.retry_after = 1;
+    much.client.options.max_wait_ms = 1 << 40;
+    try testing.expectError(error.ResponseTooLarge, much.issue(null));
+    try testing.expect(much.server.received > 8 << 20 and much.server.received < 9 << 20);
 }
 
 test "names are checked before anything is sent" {

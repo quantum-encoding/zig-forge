@@ -135,6 +135,7 @@ pub const Socket = struct {
     timeout: Micros = first_timeout,
     timeouts: u8 = 0,
     timer: Micros,
+    begun_at: Micros = 0,
     /// Something came since the last timeout.
     heard: bool = false,
     closing: bool = false,
@@ -594,12 +595,21 @@ pub const Mux = struct {
                 return true;
             }
             if (!m.listening or m.sockets.items.len >= m.max_sockets) return false;
-            var half: usize = 0;
-            for (m.sockets.items) |s| half += @intFromBool(s.state == .accepted);
             // The sender's address may be a lie: little is kept, and little is sent there.
-            if (half >= @max(m.max_sockets / 4, 1)) return false;
+            const places = @max(m.max_sockets / 4, 1);
+            var half: usize = 0;
+            var own: usize = 0;
+            var oldest: usize = 0;
+            for (m.sockets.items, 0..) |s, i| if (s.state == .accepted) {
+                if (half == 0 or s.begun_at < m.sockets.items[oldest].begun_at) oldest = i;
+                half += 1;
+                own += @intFromBool(address.sameParty(s.to, from));
+            };
+            if (own >= @max(places / 8, 1)) return false;
+            // Who means it answers in one round trip, so that the oldest is the least likely to.
+            if (half >= places) m.remove(oldest);
             const seq = m.random.int(u16);
-            const s = try m.add(.{ .to = from, .state = .accepted, .receive_id = id +% 1, .send_id = id, .oldest = seq, .next_seq = seq, .recovered = seq, .ack = p.header.seq, .timer = now, .base_at = now, .ack_due = true, .inbound = true });
+            const s = try m.add(.{ .to = from, .state = .accepted, .receive_id = id +% 1, .send_id = id, .oldest = seq, .next_seq = seq, .recovered = seq, .ack = p.header.seq, .timer = now, .base_at = now, .begun_at = now, .ack_due = true, .inbound = true });
             s.reply_delay = @as(u32, @truncate(now)) -% p.header.timestamp;
             return true;
         }

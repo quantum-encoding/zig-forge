@@ -133,5 +133,77 @@
     "file": "src/lib.zig",
     "find": "        .no_content, .not_modified => return gpa.alloc(u8, 0),",
     "replace": "        .not_modified => return gpa.alloc(u8, 0),"
+  },
+  {
+    "id": "INFL-fcheck",
+    "finding": "header",
+    "step": "test",
+    "expect": "RFC 1950",
+    "file": "src/lib.zig",
+    "find": "                if ((@as(u16, cmf) << 8 | flags) % 31 != 0) return error.InvalidStream;\n",
+    "replace": ""
+  },
+  {
+    "id": "INFL-fdict",
+    "finding": "header",
+    "step": "test",
+    "expect": "RFC 1950",
+    "file": "src/lib.zig",
+    "find": "                if (flags & 0x20 != 0) return error.InvalidStream;\n",
+    "replace": ""
+  },
+  {
+    "id": "INFL-cinfo",
+    "finding": "header",
+    "step": "test",
+    "expect": "RFC 1950",
+    "file": "src/lib.zig",
+    "find": "cmf & 15 != 8 or cmf >> 4 > 7",
+    "replace": "cmf & 15 != 8"
+  },
+  {
+    "id": "INFL-zlib-method",
+    "finding": "header",
+    "step": "test",
+    "expect": "RFC 1950",
+    "file": "src/lib.zig",
+    "find": "cmf & 15 != 8 or cmf >> 4 > 7",
+    "replace": "cmf >> 4 > 7"
+  },
+  {
+    "id": "INFL-reserved",
+    "finding": "header",
+    "step": "test",
+    "expect": "RFC 1952 §2.3.1: a gzip header",
+    "file": "src/lib.zig",
+    "find": "            if (flags & 0xe0 != 0) return error.InvalidStream;\n",
+    "replace": ""
+  },
+  {
+    "id": "INFL-hcrc",
+    "finding": "header",
+    "step": "test",
+    "expect": "RFC 1952 §2.3.1: a gzip header",
+    "file": "src/lib.zig",
+    "find": ") << 8 | low != want) return error.ChecksumMismatch;",
+    "replace": ") << 8 | low != want) {}"
+  },
+  {
+    "id": "INFL-magic",
+    "finding": "header",
+    "step": "test",
+    "expect": "RFC 1952 §2.3.1: a gzip header",
+    "file": "src/lib.zig",
+    "find": "if (try h.byte() != want) return error.InvalidStream;",
+    "replace": "{\n                if (try h.byte() != want) {}\n            }"
+  },
+  {
+    "id": "INFL-second-header",
+    "finding": "header",
+    "step": "test",
+    "expect": "RFC 1952 §2.3.1: a gzip header",
+    "file": "src/lib.zig",
+    "find": "            self.begun = false;\n",
+    "replace": ""
   }
 ]

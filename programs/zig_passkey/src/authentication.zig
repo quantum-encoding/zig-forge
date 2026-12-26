@@ -59,7 +59,7 @@ pub const Options = struct {
     /// The IDs in allowCredentials; empty when any would do.
     allowed: []const []const u8 = &.{},
     /// Step 22 leaves this to the relying party. When true, a counter that does not go up is
-    /// reported in `Login.counter` and nothing more.
+    /// reported in `Login.counter`, and the record keeps the higher one.
     accept_stale_counter: bool = false,
 };
 
@@ -115,7 +115,7 @@ pub fn verify(gpa: std.mem.Allocator, response: Response, options: Options) Erro
     if (counter == .not_increased and !options.accept_stale_counter) return error.CounterNotIncreased;
     // 24.
     var updated = record;
-    updated.sign_count = data.sign_count;
+    updated.sign_count = @max(data.sign_count, record.sign_count);
     updated.backed_up = data.flags.backed_up;
     return .{
         .credential = updated,

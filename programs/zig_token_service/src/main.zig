@@ -90,7 +90,7 @@ pub fn main(init: std.process.Init) !void {
     try stdout.print("=== Token Revocation ===\n\n", .{});
 
     try stdout.print("Revoking token...\n", .{});
-    service.revokeToken(test_result.access_token);
+    try service.revokeToken(test_result.access_token);
     try stdout.print("  [OK] Token added to revocation bloom filter\n\n", .{});
 
     // Try to verify revoked token

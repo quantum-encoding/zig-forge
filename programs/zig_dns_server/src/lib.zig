@@ -1,24 +1,14 @@
-//! Quantum DNS Server Library
+//! An authoritative DNS server and its parts: messages, zone files, answers over UDP, TCP and
+//! TLS.
 //!
-//! High-performance authoritative DNS server with:
-//! - Zero-allocation packet parsing
-//! - Zone file loading with hot reload
-//! - DNSSEC signing and validation
-//! - DoH (DNS over HTTPS) support
-//! - DoT (DNS over TLS) support
-//!
-//! Usage:
 //! ```zig
-//! const dns = @import("dns");
-//!
-//! var server = try dns.Server.init(allocator, .{
-//!     .bind_address = "0.0.0.0",
-//!     .port = 53,
-//! });
+//! var zones = dns.ZoneStore.init(allocator);
+//! defer zones.deinit();
+//! try zones.loadFile(io, "example.com.zone", .{}, null);
+//! var server = dns.Server.init(allocator, &zones, .{ .listen_addr = "127.0.0.1", .port = 5353, .tcp_port = 5353 });
 //! defer server.deinit();
-//!
-//! try server.loadZone("example.com.zone");
 //! try server.start();
+//! try server.run();
 //! ```
 
 const std = @import("std");
@@ -79,7 +69,7 @@ pub const zones = struct {
     pub const ZoneStore = zone.ZoneStore;
     pub const ZoneParser = zone.ZoneParser;
     pub const ZoneRecord = zone.ZoneRecord;
-    pub const SOARecord = zone.SOARecord;
+    pub const SOARecord = protocol.types.SOARecord;
 };
 
 pub const Zone = zones.Zone;
@@ -97,8 +87,6 @@ pub const server = struct {
     pub const Config = srv.Config;
     pub const QueryHandler = srv.QueryHandler;
     pub const RateLimiter = srv.RateLimiter;
-    pub const ResponseCache = srv.ResponseCache;
-    pub const Stats = srv.Stats;
 };
 
 pub const Server = server.Server;
@@ -106,42 +94,22 @@ pub const Config = server.Config;
 pub const QueryHandler = server.QueryHandler;
 
 // =============================================================================
-// SECURITY / DNSSEC
+// DNSSEC KEYS
 // =============================================================================
 
-pub const security = struct {
-    pub const dnssec = @import("security/dnssec.zig");
-
-    pub const DNSSECKey = dnssec.DNSSECKey;
-    pub const DNSSECAlgorithm = dnssec.DNSSECAlgorithm;
-    pub const DigestType = dnssec.DigestType;
-    pub const ZoneSigner = dnssec.ZoneSigner;
-    pub const Validator = dnssec.Validator;
-};
-
-pub const DNSSECKey = security.DNSSECKey;
-pub const DNSSECAlgorithm = security.DNSSECAlgorithm;
-pub const ZoneSigner = security.ZoneSigner;
+pub const dnssec = @import("security/dnssec.zig");
+pub const DNSSECKey = dnssec.DNSSECKey;
 
 // =============================================================================
-// TRANSPORT / DoH/DoT
+// STREAMS: TCP and TLS
 // =============================================================================
 
 pub const transport = struct {
-    pub const doh = @import("transport/doh.zig");
     pub const dot = @import("transport/dot.zig");
-
-    pub const DoHServer = doh.DoHServer;
-    pub const DoHConfig = doh.DoHConfig;
-    pub const DoHRequest = doh.DoHRequest;
-    pub const DoHError = doh.DoHError;
-
     pub const DoTServer = dot.DoTServer;
     pub const DoTConfig = dot.DoTConfig;
 };
 
-pub const DoHServer = transport.DoHServer;
-pub const DoHConfig = transport.DoHConfig;
 pub const DoTServer = transport.DoTServer;
 pub const DoTConfig = transport.DoTConfig;
 
@@ -155,9 +123,8 @@ pub const tls = @import("zig_tls");
 pub const MAX_NAME_LENGTH = 255;
 pub const MAX_LABEL_LENGTH = 63;
 pub const MAX_UDP_SIZE = 512;
-pub const MAX_EDNS_SIZE = 4096;
+pub const MAX_EDNS_SIZE = server.srv.max_udp;
 pub const MAX_TCP_SIZE = 65535;
-pub const DEFAULT_TTL = 3600;
 
 // =============================================================================
 // TESTS
@@ -169,8 +136,7 @@ test {
     _ = protocol.parser;
     _ = zones.zone;
     _ = server.srv;
-    _ = security.dnssec;
-    _ = transport.doh;
+    _ = dnssec;
     _ = transport.dot;
 }
 

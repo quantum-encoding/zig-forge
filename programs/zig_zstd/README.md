@@ -31,7 +31,8 @@ var x: zstd.Xz = try .init(gpa, .{ .memory_max = 64 << 20 }); // decode and fini
   checksums, the content's size, dictionaries (trained ones, or any content), flushing.
 - `Decoder`: every frame of RFC 8878, skippable frames, dictionaries, checksums. A frame
   that needs a window over `window_max` (128 MiB unless told otherwise) is refused before
-  memory is taken. RFC 9659 allows 8 MiB in HTTP: `http_window_max`.
+  memory is taken. RFC 9659 allows 8 MiB in HTTP: `http_window_max`. Who knows how much a frame
+  may hold gives `content_max`, and its window takes no more memory than that.
 - `Xz`: streams one after the other with padding, LZMA2, Delta, and the filters for x86,
   PowerPC, IA-64, ARM, ARM Thumb, SPARC, ARM64 and RISC-V. CRC32, CRC64 and SHA-256 are
   verified, and so are all sizes, paddings and the index. `memory_max` limits everything
@@ -123,4 +124,5 @@ These need the reference programs, and were run with zstd 1.5.7 and xz 5.8.2:
 
 `zig build fuzz -Doptimize=ReleaseSafe` builds a fuzzer for the decoders, dictionaries and
 the encoder: `fuzz SECONDS SEED FILE...`. It uses the same guards, so it finds reads and
-writes outside a buffer in `-Doptimize=ReleaseFast` too.
+writes outside a buffer in `-Doptimize=ReleaseFast` too. `zig build partners` builds one that
+decodes damaged files with libzstd and liblzma as well, and compares; `AUDIT.md` has what came of it.

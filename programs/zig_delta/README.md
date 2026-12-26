@@ -50,6 +50,7 @@ labels. `r.conflicts` is 0 if nobody has to look at it. Lines are compared by
 ```sh
 zdelta diff OLD NEW PATCH
 zdelta apply --sha256 HASH OLD PATCH NEW     # PATCH may be -, or one of bsdiff
+zdelta apply --max-size BYTES OLD PATCH NEW  # 64 GiB without it
 zdelta info PATCH
 zdelta merge --diff3 OURS BASE THEIRS        # as git merge-file
 ```
@@ -104,13 +105,14 @@ On 25 December 2026, with the forge's Zig 0.17.0-p2:
 | `tools/compare_merge.py ... random:9 60 2` | 35,182 merges, all the same | `git merge-file` 2.39.5 |
 | `tools/compare_merge.py ... git.git 90 2`: files that both sides changed, in 539 merges of git's own history | 2,356 files, 59 of them not the same with default options; wherever both found no conflict, the text was the same | `git merge-file` 2.39.5 |
 | `zig build fuzz`, `fuzz 90 SEED ...`, two seeds | 39,728 rounds: no panic, and no wrong result accepted | |
+| `zig build partners`, `partners 45 SEED`, eight seeds (26 December) | 325,312 made-up bzip2 streams and bsdiff patches, none read otherwise; [AUDIT.md](AUDIT.md) | libbz2 1.0.8, and a model of bspatch that was itself compared with it |
 | `tools/mutate.py` | 74 of 76 noticed | [MUTATIONS.md](MUTATIONS.md) |
 
 The merges that differ come from the comparison of lines: git and GNU diff, whose way zdiff
 goes, do not always find the same changes. That was looked into for the 44 that differed in an
 earlier run: in each, `git diff` and GNU `diff` did not agree on the changes either.
 
-Not run: Zigix, Linux on ARM64, files of more than 120 MB, and Zig 0.16.
+Not run: Zigix, Linux on ARM64, and files of more than 120 MB, except for zeros.
 
 ## Not supported
 

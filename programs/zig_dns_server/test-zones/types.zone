@@ -1,0 +1,21 @@
+$ORIGIN types.test.
+$TTL 1h
+@	SOA	ns1 host\.master ( 2024010101 1d 2h
+	4w ; expire
+	5m )
+	NS	ns1
+	NS	ns2.sub
+	CAA	0 issue "ca.example; policy=ev"
+ns1	A	192.0.2.1
+	AAAA	2001:db8:0:1::ffff:192.0.2.1
+sub	300 IN	NS ns2.sub
+sub	IN 300	DS 60485 5 1 ( 2BB183AF5F22588179A53B0A
+	98631FAD1A292118 )
+ns2.sub	A	192.0.2.2
+*.wild	TXT	"a \"quoted\" text" plain "\195\164;("
+www	CNAME	ns1
+_x._tcp	SRV	0 5 5060 ns1.types.test.
+_443._tcp.www TLSA 3 1 1 d2abde240d7cd3ee6b4b28c54df034b97983a1d16e8a410e4561cb106618e971
+ssh	SSHFP	4 2 123456789abcdef67890123456789abcdef67890123456789abcdef123456789
+raw	TYPE731	\# 6 abcd ( ef 01 23 45 )
+dot\.ted\032name MX 10 ns1

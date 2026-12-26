@@ -1,13 +1,8 @@
-//! ═══════════════════════════════════════════════════════════════════════════
-//! DNS Server Core
-//! ═══════════════════════════════════════════════════════════════════════════
+//! The authoritative server: what is answered to a query, over UDP here and over streams by
+//! `transport/dot.zig`.
 //!
-//! High-performance authoritative DNS server supporting:
-//! • UDP and TCP transports
-//! • Multi-threaded query processing
-//! • Rate limiting and DDoS protection
-//! • Response caching
-//!
+//! Over UDP the sender's address may be forged, so what goes back is small (`max_udp`), ANY
+//! gets one set of records (RFC 8482), and one network gets a limited number of answers.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -16,26 +11,8 @@ const posix = std.posix;
 const types = @import("../protocol/types.zig");
 const parser = @import("../protocol/parser.zig");
 const zone_mod = @import("../zones/zone.zig");
-const time_compat = @import("../time_compat.zig");
+const dot = @import("../transport/dot.zig");
 
-/// A mutual-exclusion lock backed by `pthread_mutex`.
-///
-/// `std.Thread.Mutex` is not available in this Zig 0.16 toolchain, so we use a
-/// pthread-backed shim (build.zig links libc). Preserves the blocking
-/// `lock()` / `unlock()` semantics the callers below rely on.
-const Mutex = struct {
-    inner: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER,
-
-    pub fn lock(self: *Mutex) void {
-        _ = std.c.pthread_mutex_lock(&self.inner);
-    }
-
-    pub fn unlock(self: *Mutex) void {
-        _ = std.c.pthread_mutex_unlock(&self.inner);
-    }
-};
-
-// Cross-platform socket wrapper functions for Zig 0.16
 pub fn createSocket(sock_type: u32) !posix.fd_t {
     switch (builtin.os.tag) {
         .linux => {
@@ -132,704 +109,619 @@ fn sendTo(sock: posix.fd_t, data: []const u8, addr: *const posix.sockaddr, addr_
     }
 }
 
-const Header = types.Header;
 const Name = types.Name;
 const RecordType = types.RecordType;
-const Class = types.Class;
-const ResourceRecord = types.ResourceRecord;
 const Rcode = types.Rcode;
-const Message = parser.Message;
 const Builder = parser.Builder;
 const Zone = zone_mod.Zone;
 const ZoneStore = zone_mod.ZoneStore;
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Helper Functions
-// ═══════════════════════════════════════════════════════════════════════════
-
 pub fn parseAddr(addr_str: []const u8, port: u16) !std.posix.sockaddr.in {
-    var ip: [4]u8 = undefined;
-    var iter = std.mem.splitScalar(u8, addr_str, '.');
-    var i: usize = 0;
-
-    while (iter.next()) |part| : (i += 1) {
-        if (i >= 4) return error.InvalidAddress;
-        ip[i] = std.fmt.parseInt(u8, part, 10) catch return error.InvalidAddress;
-    }
-    if (i != 4) return error.InvalidAddress;
-
-    return std.posix.sockaddr.in{
+    return .{
         .family = std.posix.AF.INET,
         .port = std.mem.nativeToBig(u16, port),
-        .addr = std.mem.nativeToBig(u32, @as(u32, ip[0]) << 24 | @as(u32, ip[1]) << 16 | @as(u32, ip[2]) << 8 | @as(u32, ip[3])),
-        .zero = .{ 0, 0, 0, 0, 0, 0, 0, 0 },
+        .addr = @bitCast(zone_mod.parseIPv4(addr_str) catch return error.InvalidAddress),
+        .zero = @splat(0),
     };
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Server Configuration
-// ═══════════════════════════════════════════════════════════════════════════
-
 pub const Config = struct {
-    /// UDP listen address
+    /// An IPv4 address, for UDP and TCP.
     listen_addr: []const u8 = "0.0.0.0",
-    /// UDP listen port
     port: u16 = 53,
-    /// TCP listen port (0 = disabled)
+    /// Without TCP, answers that are too long for UDP cannot be had. 0 is off.
     tcp_port: u16 = 53,
-    /// Number of worker threads
-    workers: u16 = 4,
-    /// Maximum UDP response size
-    max_udp_size: u16 = 512,
-    /// Enable EDNS
-    edns_enabled: bool = true,
-    /// EDNS buffer size
-    edns_buffer_size: u16 = 4096,
-    /// Enable rate limiting
-    rate_limit_enabled: bool = true,
-    /// Queries per second limit per IP
-    rate_limit_qps: u32 = 100,
-    /// Enable response caching
-    cache_enabled: bool = true,
-    /// Cache size (number of entries)
-    cache_size: u32 = 10000,
-    /// Hot reload interval (seconds, 0 = disabled)
-    reload_interval: u32 = 30,
+    /// UDP answers in a second to one network (/24). Beyond it, half of them only say "ask
+    /// over TCP", which a forged sender cannot, and half are not sent. 0 is no limit.
+    rate_limit: u32 = 100,
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Query Handler
-// ═══════════════════════════════════════════════════════════════════════════
+/// The most in one UDP answer, whatever the client would take: more may come in fragments
+/// (RFC 9715).
+pub const max_udp = 1232;
+const max_chain = 8;
+
+// ── Answers ──
+
+const Edns = struct { size: u16, dnssec_ok: bool, version: u8 };
+
+const Query = struct {
+    id: u16,
+    opcode: u4,
+    rd: bool,
+    cd: bool,
+    question: ?types.Question = null,
+    edns: ?Edns = null,
+};
 
 pub const QueryHandler = struct {
-    zones: *ZoneStore,
-    config: Config,
+    /// Only read, so any number of threads may ask.
+    zones: *const ZoneStore,
 
-    pub fn init(zones: *ZoneStore, config: Config) QueryHandler {
-        return .{
-            .zones = zones,
-            .config = config,
-        };
+    pub fn init(zones: *const ZoneStore) QueryHandler {
+        return .{ .zones = zones };
     }
 
-    /// Handle a DNS query and build response
-    pub fn handleQuery(self: *QueryHandler, query_data: []const u8, response_buf: []u8) !usize {
-        // Parse query
-        const query = Message.parse(query_data) catch {
-            return self.buildErrorResponse(response_buf, 0, .format_error);
+    /// The answer to one message, or nothing if it deserves none: what is itself an answer
+    /// gets none, or two servers could go on for ever.
+    pub fn answer(self: *const QueryHandler, message: []const u8, out: []u8, over: enum { udp, stream }) []const u8 {
+        if (message.len < 12 or message[2] & 0x80 != 0) return "";
+        var query: Query = undefined;
+        const rcode: ?Rcode = if (read(message, &query)) null else |e| switch (e) {
+            error.NotImplemented => .not_implemented,
+            else => .format_error,
         };
-
-        if (!query.isQuery()) {
-            return self.buildErrorResponse(response_buf, query.header.id, .format_error);
-        }
-
-        const question = query.firstQuestion() orelse {
-            return self.buildErrorResponse(response_buf, query.header.id, .format_error);
-        };
-
-        // Find authoritative zone
-        const zone = self.zones.findZone(&question.name) orelse {
-            return self.buildErrorResponse(response_buf, query.header.id, .refused);
-        };
-
-        // Build response
-        var builder = Builder.init(response_buf);
-
-        // Response header
-        const response_header = Header{
-            .id = query.header.id,
-            .flags = .{
-                .qr = true, // Response
-                .opcode = 0,
-                .aa = true, // Authoritative
-                .tc = false,
-                .rd = query.header.flags.rd,
-                .ra = false, // No recursion
-                .z = false,
-                .ad = false, // Will set if DNSSEC
-                .cd = query.header.flags.cd,
-                .rcode = 0, // Will update based on results
-            },
-            .qd_count = 1,
-            .an_count = 0, // Will update
-            .ns_count = 0, // Will update
-            .ar_count = 0, // Will update
-        };
-
-        try builder.writeHeader(response_header);
-
-        // Echo question
-        try builder.writeQuestion(question.*);
-
-        // Find answers
-        var answers: [64]ResourceRecord = undefined;
-        const answer_count = zone.findRecords(&question.name, question.qtype, &answers);
-
-        // Handle CNAME chasing for non-CNAME queries
-        var final_answers = answers;
-        var final_count = answer_count;
-
-        if (answer_count == 0 and question.qtype != .CNAME) {
-            // Check for CNAME
-            var cname_results: [1]ResourceRecord = undefined;
-            const cname_count = zone.findRecords(&question.name, .CNAME, &cname_results);
-            if (cname_count > 0) {
-                final_answers[0] = cname_results[0];
-                final_count = 1;
-
-                // Chase CNAME chain to resolve target records
-                // Extract target name from CNAME RDATA (wire-format domain name)
-                var target_name = types.Name{};
-                const rdlen = cname_results[0].rdlength;
-                if (rdlen > 0 and rdlen <= target_name.data.len) {
-                    @memcpy(target_name.data[0..rdlen], cname_results[0].rdata[0..rdlen]);
-                    target_name.len = @intCast(rdlen);
-
-                    // Look up the original query type at the CNAME target
-                    // Follow up to 8 levels of CNAME to prevent loops
-                    var chase_name = target_name;
-                    var chase_depth: u8 = 0;
-                    while (chase_depth < 8) : (chase_depth += 1) {
-                        var target_results: [16]ResourceRecord = undefined;
-                        const target_count = zone.findRecords(&chase_name, question.qtype, &target_results);
-                        if (target_count > 0) {
-                            // Found actual records at CNAME target
-                            const space = final_answers.len - final_count;
-                            const to_copy = @min(target_count, space);
-                            for (0..to_copy) |j| {
-                                final_answers[final_count] = target_results[j];
-                                final_count += 1;
-                            }
-                            break;
-                        }
-
-                        // Check if target is another CNAME
-                        var next_cname: [1]ResourceRecord = undefined;
-                        const next_count = zone.findRecords(&chase_name, .CNAME, &next_cname);
-                        if (next_count == 0) break;
-
-                        // Add intermediate CNAME to answers
-                        if (final_count < final_answers.len) {
-                            final_answers[final_count] = next_cname[0];
-                            final_count += 1;
-                        }
-
-                        // Follow to next CNAME target
-                        const next_rdlen = next_cname[0].rdlength;
-                        if (next_rdlen == 0 or next_rdlen > chase_name.data.len) break;
-                        var next_name = types.Name{};
-                        @memcpy(next_name.data[0..next_rdlen], next_cname[0].rdata[0..next_rdlen]);
-                        next_name.len = @intCast(next_rdlen);
-                        chase_name = next_name;
-                    }
-                }
-            }
-        }
-
-        // Write answers
-        for (final_answers[0..final_count]) |*rr| {
-            try builder.writeRecord(rr.*);
-        }
-
-        // Get authority section (NS records)
-        var ns_records: [8]ResourceRecord = undefined;
-        var ns_count: usize = 0;
-
-        if (final_count == 0) {
-            // NXDOMAIN or NODATA - include SOA
-            if (!zone.nameExists(&question.name)) {
-                // NXDOMAIN
-                if (zone.getSOA()) |soa| {
-                    ns_records[0] = soa;
-                    ns_count = 1;
-                }
-                // Update RCODE to NXDOMAIN
-                response_buf[3] = (response_buf[3] & 0xF0) | @backingInt(Rcode.name_error);
-            } else {
-                // NODATA - name exists but no matching type
-                if (zone.getSOA()) |soa| {
-                    ns_records[0] = soa;
-                    ns_count = 1;
-                }
-            }
-        } else {
-            // Include NS records
-            ns_count = zone.findNS(&ns_records);
-        }
-
-        // Write authority
-        for (ns_records[0..ns_count]) |*rr| {
-            try builder.writeRecord(rr.*);
-        }
-
-        // Update counts in header
-        // AN count at offset 6-7, NS count at offset 8-9, AR count at offset 10-11
-        std.mem.writeInt(u16, response_buf[6..8], @intCast(final_count), .big);
-        std.mem.writeInt(u16, response_buf[8..10], @intCast(ns_count), .big);
-
-        return builder.pos;
+        const limit: usize = @min(out.len, switch (over) {
+            .stream => parser.MAX_MESSAGE_SIZE,
+            .udp => if (query.edns) |e| std.math.clamp(e.size, 512, max_udp) else 512,
+        });
+        var reply: Reply = Reply.init(out[0..limit], &query) catch return "";
+        if (rcode) |r| {
+            reply.rcode = r;
+        } else if (query.edns != null and query.edns.?.version != 0) {
+            reply.bad_version = true;
+        } else self.look(&query, &reply);
+        return reply.finish() catch "";
     }
 
-    fn buildErrorResponse(self: *QueryHandler, buf: []u8, id: u16, rcode: Rcode) usize {
-        _ = self;
-        var builder = Builder.init(buf);
+    /// For streams.
+    pub fn handleQuery(self: *const QueryHandler, message: []const u8, out: []u8) !usize {
+        return self.answer(message, out, .stream).len;
+    }
 
-        const header = Header{
-            .id = id,
+    /// Leaves in `query` as much as it could read.
+    fn read(message: []const u8, query: *Query) !void {
+        var p: parser.Parser = .init(message);
+        const h = try p.parseHeader();
+        query.* = .{ .id = h.id, .opcode = h.flags.opcode, .rd = h.flags.rd, .cd = h.flags.cd };
+        if (h.flags.opcode != 0) return error.NotImplemented;
+        if (h.qd_count != 1 or h.an_count != 0 or h.ns_count != 0) return error.InvalidQuestion;
+        query.question = try p.parseQuestion();
+        for (0..h.ar_count) |_| {
+            const at = p.pos;
+            try p.skipName();
+            const rr = p.pos;
+            if (message.len - rr < 10) return error.InvalidRecord;
+            const len = std.mem.readInt(u16, message[rr + 8 ..][0..2], .big);
+            if (message.len - rr - 10 < len) return error.InvalidRecord;
+            p.pos = rr + 10 + len;
+            if (std.mem.readInt(u16, message[rr..][0..2], .big) != @intFromEnum(RecordType.OPT)) continue;
+            if (query.edns != null or message[at] != 0) return error.InvalidRecord;
+            query.edns = .{
+                .size = std.mem.readInt(u16, message[rr + 2 ..][0..2], .big),
+                .version = message[rr + 5],
+                .dnssec_ok = message[rr + 6] & 0x80 != 0,
+            };
+        }
+        if (p.pos != message.len) return error.InvalidRecord;
+    }
+
+    fn look(self: *const QueryHandler, query: *const Query, reply: *Reply) void {
+        const q = &query.question.?;
+        // Transfers, and types that are no records (RFC 6895 section 3.1).
+        const n = @intFromEnum(q.qtype);
+        if (q.qclass != .IN or n == 0 or n == 41 or (n >= 128 and n < 255)) {
+            reply.rcode = if (n == 0 or n == 41) .format_error else .refused;
+            return;
+        }
+        const zone = self.zones.findZone(&q.name, q.qtype == .DS) orelse {
+            reply.rcode = .refused;
+            return;
+        };
+        var name = q.name;
+        for (0..max_chain) |_| {
+            const found = zone.find(&name, q.qtype == .DS);
+            const node: zone_mod.Node = switch (found) {
+                .cut => |cut| {
+                    reply.authoritative = reply.answers != 0;
+                    return reply.refer(zone, &cut);
+                },
+                .missing => {
+                    reply.authoritative = true;
+                    reply.rcode = .name_error;
+                    return reply.deny(zone);
+                },
+                .node, .wildcard => |node| node,
+            };
+            reply.authoritative = true;
+            const wanted: RecordType = if (q.qtype == .ANY and node.len != 0) zone.records.items[node[0]].rtype else q.qtype;
+            if (zone.has(node, wanted)) return reply.set(zone, node, wanted, &name, .answer);
+            if (!zone.has(node, .CNAME)) return reply.deny(zone);
+            reply.set(zone, node, .CNAME, &name, .answer);
+            const target = for (node) |i| {
+                const r = &zone.records.items[i];
+                if (r.rtype == .CNAME) break Name.fromWire(r.data()).?;
+            } else unreachable;
+            // The rest is another's to say.
+            if (reply.truncated or !target.isSubdomainOf(&zone.origin)) return;
+            name = target;
+        }
+    }
+};
+
+/// A message being written, whose sets of records are in it whole or not at all.
+const Reply = struct {
+    query: *const Query,
+    builder: Builder,
+    rcode: Rcode = .no_error,
+    bad_version: bool = false,
+    authoritative: bool = false,
+    truncated: bool = false,
+    answers: u16 = 0,
+    authority: u16 = 0,
+    additional: u16 = 0,
+
+    const opt_len = 11;
+    const Section = enum { answer, authority, additional };
+
+    fn init(out: []u8, query: *const Query) !Reply {
+        std.debug.assert(out.len >= 512);
+        var self: Reply = .{ .query = query, .builder = .init(out[0 .. out.len - opt_len]) };
+        self.builder.pos = 12;
+        if (query.question) |q| try self.builder.writeQuestion(q);
+        return self;
+    }
+
+    fn set(self: *Reply, zone: *const Zone, node: zone_mod.Node, rtype: RecordType, owner: *const Name, section: Section) void {
+        if (self.truncated) return;
+        const pos = self.builder.pos;
+        const names = self.builder.compression.count;
+        var n: u16 = 0;
+        for (node) |i| {
+            const record = &zone.records.items[i];
+            if (record.rtype != rtype) continue;
+            var rr = record.toResourceRecord();
+            rr.name = owner.*;
+            self.builder.writeRecord(rr) catch {
+                self.builder.pos = pos;
+                self.builder.compression.count = names;
+                self.truncated = true;
+                return;
+            };
+            n += 1;
+        }
+        switch (section) {
+            .answer => self.answers += n,
+            .authority => self.authority += n,
+            .additional => self.additional += n,
+        }
+    }
+
+    /// "No" is kept as long as the SOA says (RFC 2308 section 3).
+    fn deny(self: *Reply, zone: *const Zone) void {
+        if (self.truncated) return;
+        var rr = zone.getSOA() orelse return;
+        rr.ttl = @min(rr.ttl, zone.soa.?.minimum);
+        self.builder.writeRecord(rr) catch {
+            self.truncated = true;
+            return;
+        };
+        self.authority += 1;
+    }
+
+    /// The name servers of another zone, and their addresses if only we can tell them. If those
+    /// don't fit, the client must know (RFC 9471).
+    fn refer(self: *Reply, zone: *const Zone, cut: *const Name) void {
+        const node = zone.index.get(cut.*).?.items;
+        self.set(zone, node, .NS, cut, .authority);
+        for (node) |i| {
+            const r = &zone.records.items[i];
+            if (r.rtype != .NS) continue;
+            const server = Name.fromWire(r.data()).?;
+            if (!server.isSubdomainOf(cut)) continue;
+            const glue = zone.index.get(server) orelse continue;
+            self.set(zone, glue.items, .A, &server, .additional);
+            self.set(zone, glue.items, .AAAA, &server, .additional);
+        }
+    }
+
+    fn finish(self: *Reply) ![]const u8 {
+        const q = self.query;
+        const buf = self.builder.buf.ptr[0 .. self.builder.buf.len + opt_len];
+        var len = self.builder.pos;
+        if (q.edns) |e| {
+            // The upper bits of the response code are here, and BADVERS is 16.
+            buf[len..][0..opt_len].* = .{ 0, 0, 41, max_udp >> 8, max_udp & 0xff, @intFromBool(self.bad_version), 0, if (e.dnssec_ok) 0x80 else 0, 0, 0, 0 };
+            len += opt_len;
+            self.additional += 1;
+        }
+        var head: Builder = .init(buf[0..12]);
+        try head.writeHeader(.{
+            .id = q.id,
             .flags = .{
                 .qr = true,
-                .opcode = 0,
-                .aa = false,
-                .tc = false,
-                .rd = false,
+                .opcode = q.opcode,
+                .aa = self.authoritative,
+                .tc = self.truncated,
+                .rd = q.rd,
                 .ra = false,
                 .z = false,
                 .ad = false,
-                .cd = false,
-                .rcode = @backingInt(rcode),
+                .cd = q.cd,
+                .rcode = @intFromEnum(self.rcode),
             },
-            .qd_count = 0,
-            .an_count = 0,
-            .ns_count = 0,
-            .ar_count = 0,
-        };
-
-        builder.writeHeader(header) catch return 0;
-        return builder.pos;
+            .qd_count = @intFromBool(q.question != null),
+            .an_count = self.answers,
+            .ns_count = self.authority,
+            .ar_count = self.additional,
+        });
+        return buf[0..len];
     }
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
-// DNS Server
-// ═══════════════════════════════════════════════════════════════════════════
+/// Makes an answer one that only says "ask over TCP". No longer than the question was.
+pub fn onlyTruncated(reply: []u8, query: []const u8) []const u8 {
+    if (reply.len < 12) return "";
+    reply[2] |= 0x02;
+    @memset(reply[6..12], 0);
+    var p: parser.Parser = .{ .data = reply, .pos = 12 };
+    if (std.mem.readInt(u16, reply[4..6], .big) != 0) _ = p.parseQuestion() catch return "";
+    return if (p.pos <= query.len) reply[0..p.pos] else "";
+}
 
+// ── UDP ──
+
+/// Counts answers by network in a table of one size. Networks that share a place share its
+/// limit; which do, nobody outside can tell.
+pub const RateLimiter = struct {
+    limit: u32,
+    key: [16]u8,
+    places: [1 << 14]Place = @splat(.{}),
+
+    const Place = struct { second: u32 = 0, count: u32 = 0 };
+    pub const Verdict = enum { send, truncate, drop };
+
+    /// `key` is random.
+    pub fn init(limit: u32, key: [16]u8) RateLimiter {
+        return .{ .limit = limit, .key = key };
+    }
+
+    pub fn verdict(self: *RateLimiter, ip: [4]u8, second: u32) Verdict {
+        if (self.limit == 0) return .send;
+        const hash = std.crypto.auth.siphash.SipHash64(2, 4).toInt(ip[0..3], &self.key);
+        const place = &self.places[@intCast(hash % self.places.len)];
+        if (place.second != second) place.* = .{ .second = second };
+        place.count +|= 1;
+        if (place.count <= self.limit) return .send;
+        return if (place.count % 2 == 0) .truncate else .drop;
+    }
+};
+
+/// Not to be moved between `start` and `deinit`.
 pub const Server = struct {
     allocator: std.mem.Allocator,
     config: Config,
-    zones: *ZoneStore,
     handler: QueryHandler,
-
-    // Network state
     udp_socket: ?std.posix.socket_t = null,
-    tcp_socket: ?std.posix.socket_t = null,
-    running: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-
-    // Statistics
+    tcp: ?dot.DoTServer = null,
+    tcp_thread: ?std.Thread = null,
+    limiter: RateLimiter,
+    running: std.atomic.Value(bool) = .init(false),
     stats: Stats = .{},
 
     pub const Stats = struct {
-        queries_received: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-        queries_answered: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-        queries_refused: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
-        queries_failed: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+        queries_received: std.atomic.Value(u64) = .init(0),
+        queries_answered: std.atomic.Value(u64) = .init(0),
+        /// Over the limit: told to use TCP, or not answered.
+        queries_limited: std.atomic.Value(u64) = .init(0),
     };
 
-    pub fn init(allocator: std.mem.Allocator, zones: *ZoneStore, config: Config) Server {
+    /// All zones are in the store by now.
+    pub fn init(allocator: std.mem.Allocator, zones: *const ZoneStore, config: Config) Server {
+        var key: [16]u8 = undefined;
+        dot.tls.system.entropy.fill(&key);
         return .{
             .allocator = allocator,
             .config = config,
-            .zones = zones,
-            .handler = QueryHandler.init(zones, config),
+            .handler = .init(zones),
+            .limiter = .init(config.rate_limit, key),
         };
     }
 
     pub fn deinit(self: *Server) void {
         self.stop();
-        if (self.udp_socket) |sock| {
-            _ = std.c.close(sock);
-        }
-        if (self.tcp_socket) |sock| {
-            _ = std.c.close(sock);
-        }
+        if (self.tcp_thread) |t| t.join();
+        if (self.tcp) |*tcp| tcp.deinit();
+        if (self.udp_socket) |sock| _ = std.c.close(sock);
     }
 
-    /// Start the DNS server
+    /// Binds, and begins to answer over TCP.
     pub fn start(self: *Server) !void {
-        // Create UDP socket
-        const udp_sock = try createSocket(linux.SOCK.DGRAM);
+        const udp_sock = try createSocket(posix.SOCK.DGRAM);
         errdefer _ = std.c.close(udp_sock);
-
-        // Allow address reuse
-        setsockoptReuseAddr(udp_sock);
-
-        // Bind UDP
-        const addr = parseAddr(self.config.listen_addr, self.config.port) catch return error.InvalidAddress;
+        const addr = try parseAddr(self.config.listen_addr, self.config.port);
         try bindSocket(udp_sock, &addr);
 
-        self.udp_socket = udp_sock;
-
-        // Create TCP socket if enabled
         if (self.config.tcp_port > 0) {
-            const tcp_sock = try createSocket(linux.SOCK.STREAM);
-            errdefer _ = std.c.close(tcp_sock);
-
-            setsockoptReuseAddr(tcp_sock);
-
-            const tcp_addr = parseAddr(self.config.listen_addr, self.config.tcp_port) catch return error.InvalidAddress;
-            try bindSocket(tcp_sock, &tcp_addr);
-            try listenSocket(tcp_sock, 128);
-
-            self.tcp_socket = tcp_sock;
+            self.tcp = .init(self.allocator, .{ .listen_addr = self.config.listen_addr, .port = self.config.tcp_port, .tls = null, .idle_timeout_ms = 10_000 }, &self.handler);
+            errdefer {
+                self.tcp.?.deinit();
+                self.tcp = null;
+            }
+            try self.tcp.?.start();
+            self.tcp_thread = try std.Thread.spawn(.{}, dot.DoTServer.run, .{&self.tcp.?});
         }
-
+        self.udp_socket = udp_sock;
         self.running.store(true, .release);
     }
 
-    /// Stop the DNS server
+    /// Safe from a signal handler. `run` returns soon after.
     pub fn stop(self: *Server) void {
         self.running.store(false, .release);
+        if (self.tcp) |*tcp| tcp.stop();
     }
 
-    /// Run the main event loop (blocking)
+    /// Answers over UDP until `stop`.
     pub fn run(self: *Server) !void {
-        const udp_sock = self.udp_socket orelse return error.NotStarted;
-
-        var query_buf: [parser.MAX_MESSAGE_SIZE]u8 = undefined;
-        var response_buf: [parser.MAX_MESSAGE_SIZE]u8 = undefined;
-
+        const sock = self.udp_socket orelse return error.NotStarted;
+        var query: [parser.MAX_MESSAGE_SIZE]u8 = undefined;
+        var out: [max_udp]u8 = undefined;
         while (self.running.load(.acquire)) {
-            // Receive UDP query
-            var client_addr: posix.sockaddr = undefined;
-            var addr_len: posix.socklen_t = @sizeOf(posix.sockaddr);
-
-            const recv_len = recvFrom(udp_sock, &query_buf, &client_addr, &addr_len) catch {
-                continue;
-            };
-
-            if (recv_len < 12) continue; // Too short for DNS header
-
+            if (!dot.waitReadable(sock, 250)) continue;
+            var from: posix.sockaddr.in = undefined;
+            var from_len: posix.socklen_t = @sizeOf(posix.sockaddr.in);
+            const n = recvFrom(sock, &query, @ptrCast(&from), &from_len) catch continue;
             _ = self.stats.queries_received.fetchAdd(1, .monotonic);
-
-            // Handle query
-            const response_len = self.handler.handleQuery(query_buf[0..recv_len], &response_buf) catch {
-                _ = self.stats.queries_failed.fetchAdd(1, .monotonic);
-                continue;
-            };
-
-            if (response_len == 0) {
-                _ = self.stats.queries_failed.fetchAdd(1, .monotonic);
-                continue;
+            var reply = self.handler.answer(query[0..n], &out, .udp);
+            if (reply.len == 0) continue;
+            switch (self.limiter.verdict(@bitCast(from.addr), @truncate(dot.tls.system.clock.now() / 1000))) {
+                .send => {},
+                .truncate, .drop => |v| {
+                    _ = self.stats.queries_limited.fetchAdd(1, .monotonic);
+                    if (v == .drop) continue;
+                    reply = onlyTruncated(out[0..reply.len], query[0..n]);
+                    if (reply.len == 0) continue;
+                },
             }
-
-            // Truncate if needed
-            var final_response = response_buf[0..response_len];
-            if (response_len > self.config.max_udp_size) {
-                // Set TC flag
-                response_buf[2] |= 0x02;
-                final_response = response_buf[0..self.config.max_udp_size];
-            }
-
-            // Send response
-            _ = sendTo(udp_sock, final_response, &client_addr, addr_len) catch {
-                _ = self.stats.queries_failed.fetchAdd(1, .monotonic);
-                continue;
-            };
-
+            _ = sendTo(sock, reply, @ptrCast(&from), from_len) catch continue;
             _ = self.stats.queries_answered.fetchAdd(1, .monotonic);
         }
     }
+};
 
-    /// Get server statistics
-    pub fn getStats(self: *Server) Stats {
-        return .{
-            .queries_received = std.atomic.Value(u64).init(self.stats.queries_received.load(.monotonic)),
-            .queries_answered = std.atomic.Value(u64).init(self.stats.queries_answered.load(.monotonic)),
-            .queries_refused = std.atomic.Value(u64).init(self.stats.queries_refused.load(.monotonic)),
-            .queries_failed = std.atomic.Value(u64).init(self.stats.queries_failed.load(.monotonic)),
-        };
+// ── Tests ──
+
+const testing = std.testing;
+
+const test_zone =
+    \\$ORIGIN example.com.
+    \\$TTL 3600
+    \\@ SOA ns1 admin 1 2 3 4 300
+    \\  NS ns1
+    \\  MX 10 mx
+    \\ns1 A 192.0.2.53
+    \\www A 192.0.2.1
+    \\www A 192.0.2.2
+    \\c CNAME www
+    \\out CNAME www.example.net.
+    \\gone CNAME nothing
+    \\loop CNAME loop2
+    \\loop2 CNAME loop
+    \\low CNAME a.sub
+    \\*.w A 192.0.2.3
+    \\deep.ent A 192.0.2.4
+    \\sub NS ns.sub
+    \\sub NS ns1
+    \\sub DS 1 8 2 00
+    \\ns.sub A 192.0.2.5
+    \\huge TXT "0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    \\huge TXT "1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    \\huge TXT "2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    \\huge TXT "3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    \\huge TXT "4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    \\huge TXT "5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    \\huge TXT "6xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    \\huge TXT "7xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    \\big TXT "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    \\big TXT "1123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    \\big TXT "2123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    \\big TXT "3123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+;
+
+const Rig = struct {
+    zones: ZoneStore,
+    out: [parser.MAX_MESSAGE_SIZE]u8 = undefined,
+
+    fn init() !Rig {
+        var zones: ZoneStore = .init(testing.allocator);
+        errdefer zones.deinit();
+        var p: zone_mod.ZoneParser = .init(testing.allocator, .{});
+        try zones.addZone(try p.parse(test_zone));
+        return .{ .zones = zones };
+    }
+
+    fn ask(r: *Rig, message: []const u8, over: anytype) []const u8 {
+        return QueryHandler.init(&r.zones).answer(message, &r.out, over);
     }
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Rate Limiter
-// ═══════════════════════════════════════════════════════════════════════════
+fn makeQuery(buf: []u8, name: []const u8, qtype: RecordType) ![]u8 {
+    var b: Builder = .init(buf);
+    var flags = std.mem.zeroes(@FieldType(types.Header, "flags"));
+    flags.rd = true;
+    try b.writeHeader(.{ .id = 0x1234, .flags = flags, .qd_count = 1, .an_count = 0, .ns_count = 0, .ar_count = 0 });
+    try b.writeQuestion(.{ .name = try .fromString(name), .qtype = qtype, .qclass = .IN });
+    return buf[0..b.pos];
+}
 
-pub const RateLimiter = struct {
-    allocator: std.mem.Allocator,
-    limit: u32,
-    window_ns: i128,
+test "answers of each kind" {
+    var r: Rig = try .init();
+    defer r.zones.deinit();
+    const Want = struct { []const u8, RecordType, Rcode, bool, [3]u16 };
+    for ([_]Want{
+        .{ "WWW.example.com", .A, .no_error, true, .{ 2, 0, 0 } },
+        .{ "www.example.com", .AAAA, .no_error, true, .{ 0, 1, 0 } },
+        .{ "none.example.com", .A, .name_error, true, .{ 0, 1, 0 } },
+        .{ "c.example.com", .A, .no_error, true, .{ 3, 0, 0 } },
+        .{ "c.example.com", .CNAME, .no_error, true, .{ 1, 0, 0 } },
+        .{ "c.example.com", .TXT, .no_error, true, .{ 1, 1, 0 } },
+        .{ "out.example.com", .A, .no_error, true, .{ 1, 0, 0 } },
+        // The code is that of the chain's end (RFC 6604).
+        .{ "gone.example.com", .A, .name_error, true, .{ 1, 1, 0 } },
+        .{ "loop.example.com", .A, .no_error, true, .{ max_chain, 0, 0 } },
+        .{ "low.example.com", .A, .no_error, true, .{ 1, 2, 1 } },
+        .{ "x.y.w.example.com", .A, .no_error, true, .{ 1, 0, 0 } },
+        .{ "x.w.example.com", .TXT, .no_error, true, .{ 0, 1, 0 } },
+        .{ "ent.example.com", .A, .no_error, true, .{ 0, 1, 0 } },
+        .{ "sub.example.com", .A, .no_error, false, .{ 0, 2, 1 } },
+        .{ "a.b.sub.example.com", .A, .no_error, false, .{ 0, 2, 1 } },
+        .{ "sub.example.com", .DS, .no_error, true, .{ 1, 0, 0 } },
+        .{ "example.com", .ANY, .no_error, true, .{ 1, 0, 0 } },
+        .{ "example.net", .A, .refused, false, .{ 0, 0, 0 } },
+        .{ "badexample.com", .A, .refused, false, .{ 0, 0, 0 } },
+        .{ "example.com", .AXFR, .refused, false, .{ 0, 0, 0 } },
+        .{ "example.com", .OPT, .format_error, false, .{ 0, 0, 0 } },
+    }) |w| {
+        errdefer std.debug.print("{s} {t}\n", .{ w[0], w[1] });
+        var buf: [300]u8 = undefined;
+        const reply = r.ask(try makeQuery(&buf, w[0], w[1]), .stream);
+        const m = try parser.Message.parse(reply);
+        try testing.expectEqual(0x1234, m.header.id);
+        try testing.expect(m.header.flags.qr and !m.header.flags.tc and !m.header.flags.ra);
+        try testing.expectEqual(w[2], @as(Rcode, @enumFromInt(m.header.flags.rcode)));
+        try testing.expectEqual(w[3], m.header.flags.aa);
+        try testing.expectEqual(w[4], [3]u16{ m.header.an_count, m.header.ns_count, m.header.ar_count });
+        // "No" is for as long as the SOA's last field says.
+        if (w[3] and w[4][1] == 1) try testing.expectEqual(300, m.authority[0].ttl);
+    }
+}
 
-    // Per-IP counters
-    counters: std.AutoHashMap(u32, Counter),
-    mutex: Mutex = .{},
-
-    const Counter = struct {
-        count: u32,
-        window_start: i128,
-    };
-
-    pub fn init(allocator: std.mem.Allocator, qps: u32) RateLimiter {
-        return .{
-            .allocator = allocator,
-            .limit = qps,
-            .window_ns = std.time.ns_per_s,
-            .counters = std.AutoHashMap(u32, Counter).init(allocator),
+test "what gets no answer, or an error" {
+    var r: Rig = try .init();
+    defer r.zones.deinit();
+    var buf: [600]u8 = undefined;
+    const good = try makeQuery(&buf, "www.example.com", .A);
+    const Case = struct { at: usize, byte: u8, rcode: ?Rcode };
+    for ([_]Case{
+        .{ .at = 2, .byte = 0x81, .rcode = null }, // an answer
+        .{ .at = 2, .byte = 0x20, .rcode = .not_implemented }, // NOTIFY
+        .{ .at = 5, .byte = 2, .rcode = .format_error },
+        .{ .at = 5, .byte = 0, .rcode = .format_error },
+        .{ .at = 7, .byte = 1, .rcode = .format_error },
+        .{ .at = 9, .byte = 1, .rcode = .format_error },
+        .{ .at = 11, .byte = 1, .rcode = .format_error },
+        .{ .at = 12, .byte = 0xc0, .rcode = .format_error },
+        .{ .at = good.len - 1, .byte = 3, .rcode = .refused }, // class CH
+    }) |c| {
+        const kept = good[c.at];
+        defer good[c.at] = kept;
+        good[c.at] = c.byte;
+        const reply = r.ask(good, .udp);
+        const rcode = c.rcode orelse {
+            try testing.expectEqual(0, reply.len);
+            continue;
         };
+        try testing.expectEqual(@intFromEnum(rcode), reply[3] & 15);
+        try testing.expectEqualStrings("\x12\x34", reply[0..2]);
+        try testing.expect(reply.len <= good.len);
     }
+    try testing.expectEqual(0, r.ask(good[0..11], .udp).len);
+    try testing.expectEqual(1, r.ask(buf[0 .. good.len + 1], .udp)[3] & 15); // a byte too many
+}
 
-    pub fn deinit(self: *RateLimiter) void {
-        self.counters.deinit();
-    }
+/// Adds an OPT record.
+fn withEdns(buf: []u8, len: usize, size: u16, version: u8) []u8 {
+    buf[11] = 1;
+    buf[len..][0..11].* = .{ 0, 0, 41, @intCast(size >> 8), @truncate(size), 0, version, 0x80, 0, 0, 0 };
+    return buf[0 .. len + 11];
+}
 
-    /// Check if request should be allowed
-    pub fn allow(self: *RateLimiter, ip: u32) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+test "sizes over UDP" {
+    var r: Rig = try .init();
+    defer r.zones.deinit();
+    var buf: [300]u8 = undefined;
+    const plain = try makeQuery(&buf, "big.example.com", .TXT);
+    var reply = r.ask(plain, .udp);
+    var m = try parser.Message.parse(reply);
+    try testing.expect(m.header.flags.tc);
+    try testing.expectEqual([2]u16{ 0, 0 }, [2]u16{ m.header.an_count, m.header.ar_count });
+    try testing.expectEqual(plain.len, reply.len);
 
-        const now = time_compat.nanoTimestamp();
+    const edns = withEdns(&buf, plain.len, 4096, 0);
+    reply = r.ask(edns, .udp);
+    m = try parser.Message.parse(reply);
+    try testing.expect(!m.header.flags.tc);
+    try testing.expectEqual([2]u16{ 4, 1 }, [2]u16{ m.header.an_count, m.header.ar_count });
+    // Size 1232, DO as it came.
+    try testing.expectEqualStrings("\x00\x00\x29\x04\xd0\x00\x00\x80\x00\x00\x00", reply[reply.len - 11 ..]);
 
-        const entry = self.counters.getOrPut(ip) catch return true;
-        if (!entry.found_existing) {
-            entry.value_ptr.* = .{
-                .count = 1,
-                .window_start = now,
-            };
-            return true;
-        }
+    var small: [300]u8 = undefined;
+    const huge = try makeQuery(&small, "huge.example.com", .TXT);
+    reply = r.ask(withEdns(&small, huge.len, 4096, 0), .udp);
+    try testing.expect(reply[2] & 2 != 0 and reply.len <= max_udp);
 
-        // Check if window expired
-        if (now - entry.value_ptr.window_start > self.window_ns) {
-            entry.value_ptr.count = 1;
-            entry.value_ptr.window_start = now;
-            return true;
-        }
+    // Less than 512 means 512 (RFC 6891 section 6.2.3), and the OPT has its place in that.
+    reply = r.ask(withEdns(&buf, plain.len, 0, 0), .udp);
+    try testing.expect(reply[2] & 2 != 0 and reply.len <= 512);
+    reply = r.ask(withEdns(&buf, plain.len, 4096, 1), .udp);
+    try testing.expectEqualStrings("\x01\x00\x80", reply[reply.len - 6 ..][0..3]); // BADVERS
+    try testing.expectEqualStrings("\x00\x00\x00\x00", reply[6..10]);
 
-        // Increment counter
-        entry.value_ptr.count += 1;
-        return entry.value_ptr.count <= self.limit;
-    }
+    // Two of them, and one that is not at the root.
+    const two = withEdns(&buf, plain.len, 4096, 0);
+    @memcpy(buf[two.len..][0..11], buf[plain.len..][0..11]);
+    buf[11] = 2;
+    try testing.expectEqual(1, r.ask(buf[0 .. two.len + 11], .udp)[3] & 15);
+}
 
-    /// Clear old entries
-    pub fn cleanup(self: *RateLimiter) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        const now = time_compat.nanoTimestamp();
-        const expire_threshold = now - self.window_ns * 2;
-
-        var to_remove = std.ArrayList(u32).init(self.allocator);
-        defer to_remove.deinit();
-
-        var iter = self.counters.iterator();
-        while (iter.next()) |entry| {
-            if (entry.value_ptr.window_start < expire_threshold) {
-                to_remove.append(entry.key_ptr.*) catch continue;
-            }
-        }
-
-        for (to_remove.items) |ip| {
-            _ = self.counters.remove(ip);
-        }
-    }
-};
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Response Cache
-// ═══════════════════════════════════════════════════════════════════════════
-
-pub const ResponseCache = struct {
-    allocator: std.mem.Allocator,
-    entries: std.AutoHashMap(u64, CacheEntry),
-    max_entries: u32,
-    mutex: Mutex = .{},
-
-    const CacheEntry = struct {
-        response: []u8,
-        expires: i128,
-    };
-
-    pub fn init(allocator: std.mem.Allocator, max_entries: u32) ResponseCache {
-        return .{
-            .allocator = allocator,
-            .entries = std.AutoHashMap(u64, CacheEntry).init(allocator),
-            .max_entries = max_entries,
-        };
-    }
-
-    pub fn deinit(self: *ResponseCache) void {
-        var iter = self.entries.iterator();
-        while (iter.next()) |entry| {
-            self.allocator.free(entry.value_ptr.response);
-        }
-        self.entries.deinit();
-    }
-
-    /// Get cached response
-    pub fn get(self: *ResponseCache, key: u64) ?[]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        const entry = self.entries.get(key) orelse return null;
-        const now = time_compat.nanoTimestamp();
-
-        if (now > entry.expires) {
-            // Expired - remove
-            if (self.entries.fetchRemove(key)) |kv| {
-                self.allocator.free(kv.value.response);
-            }
-            return null;
-        }
-
-        return entry.response;
-    }
-
-    /// Cache a response
-    pub fn put(self: *ResponseCache, key: u64, response: []const u8, ttl_seconds: u32) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        // Check capacity
-        if (self.entries.count() >= self.max_entries) {
-            self.evictOldest();
-        }
-
-        const response_copy = try self.allocator.dupe(u8, response);
-        errdefer self.allocator.free(response_copy);
-
-        const expires = time_compat.nanoTimestamp() + @as(i128, ttl_seconds) * std.time.ns_per_s;
-
-        // Remove old entry if exists
-        if (self.entries.fetchRemove(key)) |old| {
-            self.allocator.free(old.value.response);
-        }
-
-        try self.entries.put(key, .{
-            .response = response_copy,
-            .expires = expires,
-        });
-    }
-
-    fn evictOldest(self: *ResponseCache) void {
-        var oldest_key: ?u64 = null;
-        var oldest_time: i128 = std.math.maxInt(i128);
-
-        var iter = self.entries.iterator();
-        while (iter.next()) |entry| {
-            if (entry.value_ptr.expires < oldest_time) {
-                oldest_time = entry.value_ptr.expires;
-                oldest_key = entry.key_ptr.*;
-            }
-        }
-
-        if (oldest_key) |key| {
-            if (self.entries.fetchRemove(key)) |kv| {
-                self.allocator.free(kv.value.response);
-            }
-        }
-    }
-
-    /// Generate cache key from query
-    pub fn makeKey(name: *const Name, qtype: RecordType, qclass: Class) u64 {
-        var hasher = std.hash.Wyhash.init(0);
-        hasher.update(name.data[0..name.len]);
-        hasher.update(std.mem.asBytes(&@backingInt(qtype)));
-        hasher.update(std.mem.asBytes(&@backingInt(qclass)));
-        return hasher.final();
-    }
-};
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Tests
-// ═══════════════════════════════════════════════════════════════════════════
-
-test "QueryHandler basic query" {
-    const allocator = std.testing.allocator;
-
-    // Create zone store
-    var zones = ZoneStore.init(allocator);
-    defer zones.deinit();
-
-    // Create test zone
-    const origin = try Name.fromString("example.com");
-    var zone = Zone.init(allocator, origin);
-
-    // Add test record
-    var record = zone_mod.ZoneRecord{
-        .name = try Name.fromString("www.example.com"),
-        .rtype = .A,
-        .ttl = 3600,
-    };
-    @memcpy(record.rdata[0..4], &[_]u8{ 192, 168, 1, 1 });
-    record.rdlength = 4;
-    try zone.addRecord(record);
-    try zones.addZone(zone);
-
-    // Create handler
-    var handler = QueryHandler.init(&zones, .{});
-
-    // Build query
-    var query_buf: [512]u8 = undefined;
-    var query_builder = Builder.init(&query_buf);
-
-    try query_builder.writeHeader(.{
-        .id = 0x1234,
-        .flags = .{
-            .qr = false,
-            .opcode = 0,
-            .aa = false,
-            .tc = false,
-            .rd = true,
-            .ra = false,
-            .z = false,
-            .ad = false,
-            .cd = false,
-            .rcode = 0,
-        },
-        .qd_count = 1,
-        .an_count = 0,
-        .ns_count = 0,
-        .ar_count = 0,
-    });
-
-    const qname = try Name.fromString("www.example.com");
-    try query_builder.writeQuestion(.{
-        .name = qname,
-        .qtype = .A,
-        .qclass = .IN,
-    });
-
-    // Handle query
-    var response_buf: [512]u8 = undefined;
-    const response_len = try handler.handleQuery(query_builder.message(), &response_buf);
-
-    try std.testing.expect(response_len > 12);
-
-    // Parse response
-    const response = try Message.parse(response_buf[0..response_len]);
-    try std.testing.expectEqual(@as(u16, 0x1234), response.header.id);
-    try std.testing.expect(response.header.flags.qr); // Is response
-    try std.testing.expect(response.header.flags.aa); // Authoritative
+test "two names of the greatest length in an SOA, in a query" {
+    var r: Rig = try .init();
+    defer r.zones.deinit();
+    var buf: [1000]u8 = undefined;
+    const q = try makeQuery(&buf, "www.example.com", .A);
+    const long = "\x3f" ++ @as([63]u8, @splat('a')) ++ "\x3f" ++ @as([63]u8, @splat('a')) ++ "\x3f" ++ @as([63]u8, @splat('a')) ++ "\x3d" ++ @as([61]u8, @splat('a')) ++ "\x00";
+    const pointer = [2]u8{ 0xc0 | @as(u8, @intCast(q.len >> 8)), @truncate(q.len) };
+    const tail = long ++ "\x00\x10\x00\x01\x00\x00\x00\x00\x00\x00" ++ "\x00\x00\x06\x00\x01\x00\x00\x00\x00\x00\x18" ++ pointer ++ pointer ++ @as([20]u8, @splat(0));
+    @memcpy(buf[q.len..][0..tail.len], tail);
+    buf[11] = 2;
+    const all = buf[0 .. q.len + tail.len];
+    try testing.expectEqual(2, r.ask(all, .udp)[7]);
+    const m = try parser.Message.parse(all);
+    try testing.expectEqual(530, m.additional[1].rdlength);
+    try testing.expectEqual(255, types.SOARecord.fromRdata(m.additional[1].rdataSlice()).?.rname.len);
 }
 
 test "RateLimiter" {
-    const allocator = std.testing.allocator;
-    var limiter = RateLimiter.init(allocator, 5); // 5 QPS
-    defer limiter.deinit();
-
-    const ip: u32 = 0x0A000001; // 10.0.0.1
-
-    // First 5 requests should be allowed
-    for (0..5) |_| {
-        try std.testing.expect(limiter.allow(ip));
-    }
-
-    // 6th should be blocked
-    try std.testing.expect(!limiter.allow(ip));
+    const limiter = try testing.allocator.create(RateLimiter);
+    defer testing.allocator.destroy(limiter);
+    limiter.* = .init(5, @splat(7));
+    for (0..5) |i| try testing.expectEqual(.send, limiter.verdict(.{ 192, 0, 2, @intCast(i) }, 9));
+    try testing.expectEqual(.truncate, limiter.verdict(.{ 192, 0, 2, 99 }, 9));
+    try testing.expectEqual(.drop, limiter.verdict(.{ 192, 0, 2, 100 }, 9));
+    try testing.expectEqual(.send, limiter.verdict(.{ 192, 0, 3, 1 }, 9));
+    try testing.expectEqual(.send, limiter.verdict(.{ 192, 0, 2, 1 }, 10));
+    limiter.limit = 0;
+    for (0..9) |_| try testing.expectEqual(.send, limiter.verdict(.{ 192, 0, 2, 1 }, 10));
 }
 
-test "ResponseCache" {
-    const allocator = std.testing.allocator;
-    var cache = ResponseCache.init(allocator, 100);
-    defer cache.deinit();
-
-    const test_response = "test response data";
-    const key: u64 = 12345;
-
-    // Put entry
-    try cache.put(key, test_response, 60);
-
-    // Get entry
-    const cached = cache.get(key);
-    try std.testing.expect(cached != null);
-    try std.testing.expectEqualStrings(test_response, cached.?);
+test "over the limit, an answer is no longer than its question" {
+    var r: Rig = try .init();
+    defer r.zones.deinit();
+    var buf: [300]u8 = undefined;
+    const q = try makeQuery(&buf, "www.example.com", .A);
+    const len = r.ask(q, .udp).len;
+    const short = onlyTruncated(r.out[0..len], q);
+    try testing.expectEqual(q.len, short.len);
+    try testing.expect(short[2] & 2 != 0);
+    try testing.expectEqual(0, (try parser.Message.parse(short)).header.an_count);
 }

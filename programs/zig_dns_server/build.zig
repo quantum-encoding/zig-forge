@@ -1,9 +1,6 @@
-//! DNS Server Build Configuration
-//! Authoritative DNS Server with DNSSEC and DoH/DoT support
-//!
-//! Build: zig build
-//! Run:   zig build run -- --config dns.conf
-//! Test:  zig build test
+//!   zig build          dns-server
+//!   zig build test     the tests
+//!   zig build tools    what other servers are compared with, and the fuzzer (tools/)
 
 const std = @import("std");
 
@@ -14,7 +11,7 @@ pub fn build(b: *std.Build) void {
     // =========================================================================
     // DNS SERVER LIBRARY MODULE
     // =========================================================================
-    const dns_module = b.createModule(.{
+    const dns_module = b.addModule("dns", .{
         .root_source_file = b.path("src/lib.zig"),
         .target = target,
         .optimize = optimize,
@@ -50,7 +47,7 @@ pub fn build(b: *std.Build) void {
     // Run command
     const run_cmd = b.addRunArtifact(dns_exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_cmd.addPassthruArgs() else if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_cmd.addPassthruArgs() else if (b.args) |args| run_cmd.addArgs(args);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_cmd.addPassthruArgs() else if (b.args) |args| run_cmd.addArgs(args);
 
     const run_step = b.step("run", "Run the DNS server");
     run_step.dependOn(&run_cmd.step);
@@ -75,4 +72,16 @@ pub fn build(b: *std.Build) void {
     const run_lib_tests = b.addRunArtifact(lib_tests);
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_lib_tests.step);
+
+    const tools = b.step("tools", "Build the tools of the audit");
+    for ([_][]const u8{ "dump", "fuzz" }) |name| {
+        const exe = b.addExecutable(.{ .name = b.fmt("dns-{s}", .{name}), .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("tools/{s}.zig", .{name})),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }) });
+        exe.root_module.addImport("dns", dns_module);
+        tools.dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
 }

@@ -172,6 +172,18 @@ test "a window over the limit" {
     defer testing.allocator.free(x);
 }
 
+test "contents of a known size need no more memory than that" {
+    const all = try testing.allocator.alloc(u8, 1 << 20);
+    defer testing.allocator.free(all);
+    // `printf hello | zstd --no-check`, with a window of 2^27.
+    const hello = "\x28\xb5\x2f\xfd\x00\x88\x29\x00\x00hello";
+    for ([_]?u64{ null, 4, 5 }, [_]?anyerror{ error.OutOfMemory, error.Corrupt, null }) |max, want| {
+        var room: std.heap.FixedBufferAllocator = .init(all);
+        const got = zstd.decompressAlloc(room.allocator(), hello, 5, .{ .content_max = max });
+        if (want) |e| try testing.expectError(e, got) else try testing.expectEqualStrings("hello", try got);
+    }
+}
+
 test "a wrong checksum, and leaving it be" {
     const good = "\x28\xb5\x2f\xfd\x04\x58\x01\x00\x00\x99\xe9\xd8\x51";
     try expectDecodes("empty", good, "", .{});

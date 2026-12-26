@@ -64,7 +64,7 @@ What it does, with the sections of RFC 6762:
 | services, questions | 64, 64 | at most 512 each |
 | addresses, subtypes of a service | 16, 8 | |
 | unicast answers | 20 a second | only to addresses on the link |
-| matches looked at in one message | 8192 | |
+| our records compared with one message | 8192 | for its questions, its known answers and its answers |
 
 Unicast responses are believed only for two seconds after a question that invited them, from an
 address on the link, with 255 hops left (a null hop count is let through, so supply it).
@@ -91,8 +91,12 @@ base access decisions on what it says.
 ```sh
 zig build test                              # vectors, simulated links, hostile input, compile checks
 zig build fuzz -Doptimize=ReleaseSafe && zig-out/bin/fuzz 40 1
+zig-out/bin/fuzz flood 1 25                 # what others can make an engine send
+zig-out/bin/fuzz cost                       # how long expensive messages take
+zig build compare -Doptimize=ReleaseSafe && python3 -I tools/compare.py zig-out/bin/mdns-read 60 1
 sudo python3 -I tools/avahi.py zig-out/bin/zmdns --python <python with zeroconf and dnspython>
 ```
 
+`tools/compare.py` reads invented messages a second time, in Python written from the RFCs.
 `tools/avahi.py` needs Linux, Avahi and root: it runs both in network namespaces with no way out.
 `ANCHORS.md` says where the expected values come from, `MUTATIONS.md` which test guards which rule.

@@ -3,10 +3,11 @@
 //!
 //! What it does about hostile clients: a binding is never taken from the client that has it; an
 //! offer costs memory only, and can be reused two seconds later when the pool is full; the
-//! hardware address in a message must be the one that sent it; when a pool is nearly full, first
-//! leases are short; at most a quarter of a pool can be marked as in use by others; answers go
-//! only to the network that they are for. A client can still take many addresses by changing its
-//! hardware address with each: only the switch can stop that.
+//! hardware address in a message must be the one that sent it, and only the one that got a lease
+//! can give it back or change it for another; when a pool is nearly full, first leases are short;
+//! at most a quarter of a pool can be marked as in use by others; answers go only to the network
+//! that they are for. A client can still take many addresses by changing its hardware address with
+//! each: only the switch can stop that.
 
 const std = @import("std");
 const ip4 = @import("ip4.zig");
@@ -352,6 +353,7 @@ const Context = struct {
             }
             const want = requested orelse return c.s.silent(.malformed);
             if (mine) |e| if (e.state != .declined and fromMapped(e.address).?.eql(want) and c.allowed(want)) return c.grant(e);
+            if (mine) |e| if (e.state == .leased and !c.placed(e)) return c.nak();
             // The offer was forgotten: by a restart, or because it is older than half a minute.
             if (c.allowed(want) and (c.host() != null or !c.sub.known_only)) if (c.s.entryFor(c.pool, want)) |e| {
                 if (e.state == .unused) return c.grant(e);
@@ -389,8 +391,9 @@ const Context = struct {
         const seconds = c.leaseTime(!same);
         var name_buf: [text.max_name + 2]u8 = undefined;
         const name = c.clientName(&name_buf);
-        // A lease that has hardly run is confirmed as it is: asking often must not cost writes.
-        if (same and std.mem.eql(u8, e.name(), name) and std.mem.eql(u8, &e.mac, &c.mac)) {
+        // A lease that has hardly run is confirmed as it is, whatever name comes with it: asking
+        // often must not cost writes.
+        if (same) {
             const left = e.until -| slack -| c.now;
             if (left <= seconds and left >= seconds - seconds / 8) return c.answer(.ack, address, @intCast(left));
         }
@@ -402,7 +405,8 @@ const Context = struct {
         };
         t.assign(e, c.key);
         t.set(e, .leased, c.now + seconds + slack);
-        e.mac = c.mac;
+        // While a lease runs, it stays with the hardware address that got it.
+        if (!same) e.mac = c.mac;
         e.setName(name);
         c.s.journal.write(t, e, c.now) catch {
             // The client is not told, so it does not use the lease.
@@ -441,12 +445,18 @@ const Context = struct {
         return null;
     }
 
+    /// Whether this is the hardware address that got the lease. Client identifiers are broadcast,
+    /// so another host can send this one's.
+    fn placed(c: *const Context, e: *const Entry) bool {
+        return std.mem.eql(u8, &e.mac, &c.mac);
+    }
+
     /// The lease of this client on `a`, when the message is for this server.
     fn held(c: *Context, a: Address) ?*Entry {
         const server = (c.m.options.address(code.server_id) catch null) orelse return c.none(.malformed);
         if (!server.eql(c.sub.server)) return c.none(.not_ours);
         const e = c.s.table.byKey(c.key) orelse return c.none(.unknown_client);
-        if (e.state != .leased or !fromMapped(e.address).?.eql(a)) return c.none(.unknown_client);
+        if (e.state != .leased or !fromMapped(e.address).?.eql(a) or !c.placed(e)) return c.none(.unknown_client);
         return e;
     }
 
@@ -489,7 +499,7 @@ const Context = struct {
             .{ .relay = q.giaddr }
         else if (kind == .nak)
             .broadcast
-        else if (!q.ciaddr.isZero())
+        else if (c.sub.net.hasHost(q.ciaddr))
             .{ .client = q.ciaddr }
         else if (q.broadcast)
             .broadcast

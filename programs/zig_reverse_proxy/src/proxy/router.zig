@@ -1,10 +1,5 @@
-//! Request Router
-//!
-//! Routes incoming requests to backends or edge functions based on:
-//! - Path matching (prefix, exact, regex)
-//! - Host matching
-//! - Method matching
-//! - Header matching
+//! Which target a request is for: by path, host, method and headers. Paths are compared as
+//! `http.routePath` gives them, without the query; hosts without case and port.
 
 const std = @import("std");
 const http = @import("../http/parser.zig");
@@ -18,23 +13,10 @@ const BackendPool = @import("backend.zig").BackendPool;
 pub const RouteTarget = union(enum) {
     /// Proxy to a backend pool
     backend: *BackendPool,
-    /// Execute WASM edge function
-    wasm: WasmHandler,
     /// Return static response
     static: StaticResponse,
     /// Redirect to another URL
     redirect: RedirectConfig,
-};
-
-pub const WasmHandler = struct {
-    /// Path to WASM module
-    module_path: []const u8,
-    /// Function to call
-    function_name: []const u8 = "handle",
-    /// Timeout in milliseconds
-    timeout_ms: u32 = 30000,
-    /// Memory limit in bytes
-    memory_limit: u32 = 64 * 1024 * 1024,
 };
 
 pub const StaticResponse = struct {
@@ -80,7 +62,11 @@ pub const RouteMatcher = struct {
 
         // Check host
         if (self.host) |host_pattern| {
-            if (!matchPattern(host_pattern, request.host)) return false;
+            const end = std.mem.lastIndexOfScalar(u8, request.host, ':') orelse request.host.len;
+            const v6 = std.mem.endsWith(u8, request.host, "]");
+            const name = if (v6) request.host else request.host[0..end];
+            // `host.` is the same name as `host`.
+            if (!matchHost(host_pattern, std.mem.trimEnd(u8, name, "."))) return false;
         }
 
         // Check methods
@@ -97,7 +83,7 @@ pub const RouteMatcher = struct {
 
         // Check headers
         for (self.headers) |h| {
-            const value = request.getHeader(h.name) orelse {
+            const value = request.headers.get(h.name) orelse {
                 if (h.required) return false;
                 continue;
             };
@@ -140,12 +126,6 @@ pub const Route = struct {
     matcher: RouteMatcher,
     /// Target for matched requests
     target: RouteTarget,
-    /// Enable request/response logging
-    log_requests: bool = false,
-    /// Rate limit (requests per second, 0 = unlimited)
-    rate_limit: u32 = 0,
-    /// Request timeout override (0 = use default)
-    timeout_ms: u32 = 0,
 };
 
 // =============================================================================
@@ -184,17 +164,6 @@ pub const Router = struct {
                 .path = .{ .pattern = path, .match_type = .prefix },
             },
             .target = .{ .backend = pool },
-        });
-    }
-
-    /// Add a WASM edge function route
-    pub fn addWasm(self: *Router, path: []const u8, module_path: []const u8) !void {
-        try self.addRoute(.{
-            .name = path,
-            .matcher = .{
-                .path = .{ .pattern = path, .match_type = .prefix },
-            },
-            .target = .{ .wasm = .{ .module_path = module_path } },
         });
     }
 
@@ -379,6 +348,12 @@ fn matchElement(pattern: []const u8, p: usize, c: u8) bool {
     }
 }
 
+fn matchHost(pattern: []const u8, host: []const u8) bool {
+    var lower: [2][256]u8 = undefined;
+    if (pattern.len > 256 or host.len > 256) return false;
+    return matchPattern(std.ascii.lowerString(&lower[0], pattern), std.ascii.lowerString(&lower[1], host));
+}
+
 fn matchPattern(pattern: []const u8, value: []const u8) bool {
     // Simple wildcard matching
     if (std.mem.eql(u8, pattern, "*")) return true;
@@ -387,6 +362,7 @@ fn matchPattern(pattern: []const u8, value: []const u8) bool {
         const prefix = pattern[0..star_pos];
         const suffix = pattern[star_pos + 1 ..];
 
+        if (value.len < prefix.len + suffix.len) return false;
         if (!std.mem.startsWith(u8, value, prefix)) return false;
         if (!std.mem.endsWith(u8, value, suffix)) return false;
         return true;
@@ -457,6 +433,15 @@ test "pattern matching" {
     try std.testing.expect(matchPattern("api.*", "api.example.com"));
     try std.testing.expect(matchPattern("*.example.com", "www.example.com"));
     try std.testing.expect(!matchPattern("api.*", "www.example.com"));
+    try std.testing.expect(!matchPattern("ab*ba", "aba"));
+}
+
+test "hosts are compared without case, port and final dot" {
+    const m: RouteMatcher = .{ .host = "*.Example.com" };
+    for ([_][]const u8{ "a.example.com", "A.EXAMPLE.COM:80", "a.example.com.", "a.example.com.:80" }) |h| try std.testing.expect(m.matches(&.{ .host = h }));
+    for ([_][]const u8{ "example.com", "a.example.com.evil", "a.example.org:80", "" }) |h| try std.testing.expect(!m.matches(&.{ .host = h }));
+    const v6: RouteMatcher = .{ .host = "[::1]" };
+    for ([_][]const u8{ "[::1]", "[::1]:80" }) |h| try std.testing.expect(v6.matches(&.{ .host = h }));
 }
 
 test "regex matcher still matches valid patterns" {
