@@ -7,6 +7,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const TrashFileArgs = struct {
@@ -23,9 +24,10 @@ pub fn execute(
     _ = max_file_size;
 
     // Validate path is within sandbox
-    const canonical_path = sandbox.validatePath(args.path) catch |err| {
+    const canonical_path = sandbox.validateRemovable(args.path) catch |err| {
         return types.ToolOutput.error_result(allocator, switch (err) {
             security.SandboxError.PathOutsideSandbox => "Path is outside the sandbox",
+            security.SandboxError.PathNotWritable => "Path is not in a writable area",
             else => "Invalid path",
         });
     };
@@ -212,6 +214,9 @@ fn moveToTrashManual(allocator: std.mem.Allocator, path: []const u8, path_z: [*:
 
 /// Copy file then delete original (for cross-device moves)
 fn copyAndDelete(allocator: std.mem.Allocator, src: [*:0]const u8, dst: [*:0]const u8) bool {
+    // Its content is that of another file.
+    if (security.isLink(src)) return false;
+
     // Open source
     const src_file = std.c.fopen(src, "rb") orelse return false;
     defer _ = std.c.fclose(src_file);
@@ -250,11 +255,11 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !TrashFileA
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const path = obj.get("path") orelse return error.InvalidArguments;
 
     return TrashFileArgs{
-        .path = try allocator.dupe(u8, path.string),
+        .path = try allocator.dupe(u8, try arguments.string(path)),
     };
 }

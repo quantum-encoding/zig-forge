@@ -559,13 +559,16 @@ The `kill_process` tool has a built-in conditional safety check: it only allows 
 **Security features:**
 
 - **Path sandboxing**: The file tools are restricted to the sandbox root. Commands are not, unless `sandbox.isolation` is `jail`: one that is allowed runs with your rights, can open any file that you can and use the network, whatever `allow_network` says
-- **Jail**: With `sandbox.isolation` set to `jail`, every command runs in [zig-jail](../zig_jail) (Linux x86_64): only `writable_paths` can be written to, keys in the home directory are hidden, and there is no network without `allow_network`. Other files that you can read stay readable, and your environment variables are passed on. If no jail can be made, the agent doesn't start
+- **Jail**: With `sandbox.isolation` set to `jail`, every command runs in [zig-jail](../zig_jail) (Linux x86_64): only `writable_paths` can be written to, keys in the home directory are hidden, and there is no network without `allow_network`. Other files that you can read stay readable, and so do sockets with a path. If no jail can be made, the agent doesn't start
+- **Environment**: Commands get `PATH`, `HOME`, `USER`, `LANG`, `LC_*`, `TERM`, `TMPDIR` and the variables named in `sandbox.pass_env`, in a jail or not. API keys stay with the agent, unless you name them. Without a jail a command can still read files that hold keys
+- **Links**: The file tools read a link only where it leads into the sandbox; deleting or moving one leaves what it points to
+- **Plans**: With `orchestrate`, a plan can leave a worker fewer tools than the configuration enables, never more; `max_tasks` and `worker_max_turns` hold for it
 - **Permission tiers**: 4-tier system (auto/confirm/askpass/blocked) for all tools
-- **Deny-by-default commands**: Only explicitly allowed commands can run
-- **Banned patterns**: Secondary safety net blocks dangerous command patterns
+- **Deny-by-default commands**: Only explicitly allowed commands can be started, found through `PATH`; one that is given by its path must be listed by that path, and `env`, `nice`, `sudo` and the like must be listed too. This is no wall: most programs on such a list (`git`, `make`, `npm`, `python`, `find`, `awk`) can start any other. Use the jail for that
+- **Banned patterns**: Blocks commands that a pattern matches as a whole (`*` and `?`): a net for accidents, and easy to write around
 - **Process table**: Tracks all spawned processes for safe kill_process
-- **Process group killing**: Timeout kills entire process tree, not just shell
-- **Command normalization**: Prevents bypass attempts (`rm -rf` = `rm -r -f`)
+- **Process group killing**: The timeout kills the command and its process group. Without a jail, a process that starts a session of its own lives on
+- **Command normalization**: Patterns are also held against a uniform spelling (`--force` = `-f`)
 - **Runaway detection**: Stops agent if same tool called >3 times consecutively
 
 **Output convention:**
@@ -633,8 +636,12 @@ Agent configs are stored in `~/.config/zig_ai/agents/` as JSON files:
 | `sandbox.allow_network` | Holds with `isolation: jail` only |
 | `sandbox.jail_program` | zig-jail's path (default: `zig-jail` in `PATH`) |
 | `sandbox.jail_profiles` | Where its profiles `agent` and `agent-net` are (default: zig-jail's own) |
-| `sandbox.writable_paths` | Paths where writes are allowed |
+| `sandbox.writable_paths` | Paths where writes are allowed, relative ones below the root. Empty: all of the sandbox |
+| `sandbox.readonly_paths` | Paths where writes are refused, whatever `writable_paths` says |
+| `sandbox.pass_env` | Environment variables that commands get besides the usual ones |
 | `tools.enabled` | List of enabled tools (17 available) |
+| `tools.disabled` | Tools that are off even if enabled |
+| `tools.require_confirmation` | Rules (`tool`, `pattern`) for calls that are asked about even where the tool or command is `auto` |
 | `tools.permissions.auto` | Native tools that run without confirmation |
 | `tools.permissions.confirm` | Native tools that require `[y/N]` |
 | `tools.external_commands.auto` | Shell commands that run without confirmation |

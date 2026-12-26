@@ -5,6 +5,7 @@
 //! Supports JSON parsing, cycle detection (Kahn's algorithm), and topological sorting
 
 const std = @import("std");
+const arguments = @import("tools/arguments.zig");
 const Allocator = std.mem.Allocator;
 
 pub const TaskStatus = enum {
@@ -94,11 +95,17 @@ pub const TaskGraph = struct {
         return d;
     }
 
-    fn dupeStrArray(self: *TaskGraph, items: []const std.json.Value) ![]const []const u8 {
+    fn dupeValue(self: *TaskGraph, v: std.json.Value) ![]const u8 {
+        return self.dupeStr(arguments.text(v) catch return GraphError.InvalidJson);
+    }
+
+    fn dupeStrArray(self: *TaskGraph, v: std.json.Value) ![]const []const u8 {
+        if (v != .array) return GraphError.InvalidJson;
+        const items = v.array.items;
         const arr = try self.allocator.alloc([]const u8, items.len);
         errdefer self.allocator.free(arr);
         for (items, 0..) |item, i| {
-            arr[i] = try self.dupeStr(item.string);
+            arr[i] = try self.dupeValue(item);
         }
         try self._arrays.append(self.allocator, arr);
         return arr;
@@ -126,18 +133,19 @@ pub const TaskGraph = struct {
         else
             return GraphError.InvalidJson;
 
+        if (tasks_val != .array) return GraphError.InvalidJson;
         const tasks_arr = tasks_val.array.items;
         if (tasks_arr.len == 0) return GraphError.EmptyGraph;
 
         for (tasks_arr) |task_val| {
-            const obj = task_val.object;
+            const obj = arguments.object(task_val) catch return GraphError.InvalidJson;
 
-            const id = try graph.dupeStr((obj.get("id") orelse return GraphError.InvalidJson).string);
-            const description = try graph.dupeStr((obj.get("description") orelse return GraphError.InvalidJson).string);
-            const prompt = try graph.dupeStr((obj.get("prompt") orelse return GraphError.InvalidJson).string);
+            const id = try graph.dupeValue(obj.get("id") orelse return GraphError.InvalidJson);
+            const description = try graph.dupeValue(obj.get("description") orelse return GraphError.InvalidJson);
+            const prompt = try graph.dupeValue(obj.get("prompt") orelse return GraphError.InvalidJson);
 
             const provider = if (obj.get("provider")) |p|
-                try graph.dupeStr(p.string)
+                try graph.dupeValue(p)
             else
                 try graph.dupeStr("claude");
 
@@ -147,17 +155,17 @@ pub const TaskGraph = struct {
                 null;
 
             const tools_list = if (obj.get("tools")) |t|
-                try graph.dupeStrArray(t.array.items)
+                try graph.dupeStrArray(t)
             else
                 &[_][]const u8{};
 
             const deps = if (obj.get("dependencies")) |d|
-                try graph.dupeStrArray(d.array.items)
+                try graph.dupeStrArray(d)
             else
                 &[_][]const u8{};
 
             const max_turns: u32 = if (obj.get("max_turns")) |t|
-                @intCast(t.integer)
+                arguments.integer(u32, t) catch return GraphError.InvalidJson
             else
                 25;
 
@@ -461,3 +469,17 @@ pub const TaskGraph = struct {
     }
 };
 
+test "a plan of other types is refused" {
+    const cases = [_][]const u8{
+        "1",
+        "{\"tasks\":1}",
+        "[1]",
+        "[{\"id\":1,\"description\":\"d\",\"prompt\":\"p\"}]",
+        "[{\"id\":\"a\",\"description\":\"d\",\"prompt\":\"p\",\"tools\":\"rm\"}]",
+        "[{\"id\":\"a\",\"description\":\"d\",\"prompt\":\"p\",\"tools\":[\"rm\",1]}]",
+        "[{\"id\":\"a\",\"description\":\"d\",\"prompt\":\"p\",\"dependencies\":{}}]",
+        "[{\"id\":\"a\",\"description\":\"d\",\"prompt\":\"p\",\"provider\":null}]",
+        "[{\"id\":\"a\",\"description\":\"d\",\"prompt\":\"p\",\"max_turns\":-1}]",
+    };
+    for (cases) |c| try std.testing.expectError(GraphError.InvalidJson, TaskGraph.parseFromJson(std.testing.allocator, c));
+}

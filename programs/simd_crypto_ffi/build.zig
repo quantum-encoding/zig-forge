@@ -143,6 +143,8 @@ pub fn build(b: *std.Build) void {
         else => std.Target.Cpu.Feature.Set.empty,
     };
     var scalar_query = target.query;
+    // A native CPU has other AVX-512 features, each of which implies AVX2 again.
+    if (target.result.cpu.arch == .x86_64) scalar_query.cpu_model = .baseline;
     scalar_query.cpu_features_sub = scalar_sub;
     for ([_]struct { name: []const u8, target: std.Build.ResolvedTarget, scalar: bool }{
         .{ .name = "native", .target = target, .scalar = false },

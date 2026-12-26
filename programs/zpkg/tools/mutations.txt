@@ -1,4 +1,10 @@
 One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet, "--->", its replacement.
+=== check-comment client.zig nothing but a comment is different: it has to survive
+    /// The least that a disk writes whole.
+    const sector = 512;
+--->
+    /// THE LEAST that a disk writes whole.
+    const sector = 512;
 === threshold tuf.zig one good signature is enough, whatever the threshold
         if (good.items.len < role.threshold) return error.Unsigned;
 --->
@@ -257,12 +263,6 @@ h.mode != f.mode or
 .do = if (untouched) .write else .beside,
 --->
 .do = if (untouched or true) .write else .beside,
-=== commit-before-plan client.zig the plan for /etc is not in the committed state
-            try c.saveState(next); // the commit
---->
-            var bare = next;
-            bare.plan = 0;
-            try c.saveState(bare); // the commit
 === generation-sync client.zig a generation's directory of links is not flushed
         try c.fs.syncDir(tree);
 --->
@@ -279,11 +279,6 @@ h.mode != f.mode or
         try c.fs.syncDir(base ++ "/plan");
 --->
 
-=== config-sync client.zig configuration is not flushed before the plan is struck off
-        try c.fs.setLen(h, bytes.len);
-        try c.fs.sync(h);
---->
-        try c.fs.setLen(h, bytes.len);
 === unpack-sync package.zig unpacked files are not flushed
                 if (out) |o| try fs.sync(o);
 --->
@@ -571,14 +566,6 @@ try json.getInt(o, "threshold", 0)
         if (!std.mem.eql(u8, &json.hexDigest(text), &std.fmt.bytesToHex(s.plan_sha256, .lower))) return error.StateDamaged;
 --->
 
-=== a-refused-store client.zig what was unpacked of a refused package stays
-        errdefer c.fs.removeTree(c.arena, place, limits.max_path_depth + 2) catch {};
---->
-
-=== a-refused-others client.zig packages fetched beside a refused one stay
-        errdefer for (fetched.items) |store| c.fs.removeTree(c.arena, store, limits.max_path_depth + 2) catch {};
---->
-
 === a-skipped client.zig a configuration file that cannot be placed stops everything
                 error.FileNotFound, error.PathAlreadyExists, error.NotDir, error.IsDir, error.NotPermitted => try c.skipped.append(c.arena, path),
 --->
@@ -596,9 +583,9 @@ st.kind == .file and
 --->
         std.mem.doNotOptimizeAway(whole);
 === a-gc-booted client.zig gc forgets the generation that runs, and the one whose configuration is there
-        for ([_]u64{ s.booted, s.config }) |n| {
+        for ([_]u64{ s.good.number, s.booted, s.config, plan_to }) |n| {
 --->
-        for ([_]u64{}) |n| {
+        for ([_]u64{ s.good.number, plan_to }) |n| {
 === a-old-build client.zig a system package of an older build is no change of system
             if (!std.mem.eql(u8, p.store, q.store)) return false;
 --->
@@ -633,8 +620,9 @@ st.kind == .file and
 
 === a-state-unflushed client.zig an operation builds on a state that may not be flushed
         try c.statePair().settle(c.arena);
+        if (s.plan == 0) return s;
 --->
-
+        if (s.plan == 0) return s;
 === a-config-gone client.zig a deletion that a run before this one did is not flushed
         c.fs.unlink(path) catch |e| if (e != error.FileNotFound) return e;
 --->
@@ -708,3 +696,735 @@ st.rdev_major != d.major or
             else => {},
         }
     }
+=== full-download client.zig a full disk is a failed download
+            u.download(path, target, &w.interface) catch |e| return w.err orelse e;
+--->
+            try u.download(path, target, &w.interface);
+=== full-download-end client.zig a disk that is full at the end of a download is not named
+            w.interface.flush() catch |e| return w.err orelse e;
+--->
+            try w.interface.flush();
+=== full-metadata client.zig a disk too full for metadata is not named
+            error.NoSpaceLeft => error.NoSpaceLeft,
+            else => error.StoreFailed,
+--->
+            else => error.StoreFailed,
+=== full-gc-generation client.zig gc forgets the generation that the plan leads to
+        for ([_]u64{ s.good.number, s.booted, s.config, plan_to }) |n| {
+--->
+        for ([_]u64{ s.good.number, s.booted, s.config, plan_to * 0 }) |n| {
+=== full-gc-plan client.zig gc deletes a plan that is due
+            if (s.plan != 0 and std.mem.eql(u8, d, "plan") and std.mem.eql(u8, e.name, plan)) continue;
+--->
+            std.mem.doNotOptimizeAway(plan);
+=== full-gc-untold client.zig nobody hears that the configuration is still due
+                c.configuration_due = true;
+--->
+                c.configuration_due = false;
+=== free-asked-once client.zig the kernel is asked before the first deletion only
+        const sound = c.sound orelse return 0;
+--->
+        const asked = c.sound orelse return 0;
+        const sound: Sound = .{ .ctx = c, .maps = struct {
+            fn yes(_: *anyopaque, _: []const u8) bool {
+                return true;
+            }
+        }.yes };
+        if (!asked.maps(asked.ctx, base ++ "/dl")) return 0;
+=== free-on-trial client.zig leftovers go during a trial
+        if (s.status == .trial) return 0;
+        const found
+--->
+        const found
+=== free-old-broken client.zig a damaged generation of any age is a leftover
+            if (n <= above) return c.leaveAlone(try c.print("generation {d} cannot be read", .{n}));
+--->
+=== number-failed client.zig a number that was given up is given again
+s.booted, s.config, s.failed);
+--->
+s.booted, s.config);
+=== free-whole-above client.zig a damaged generation below a whole one that the state does not name is a leftover
+            above = @max(above, n);
+--->
+            above = @max(above, 0);
+=== free-other-json client.zig a database that is JSON of another kind counts as half written
+        return !try std.json.validate(c.arena, text);
+--->
+        _ = c.parseDatabase(text) catch return true;
+        return false;
+=== free-named client.zig what the state names need not be as it was committed
+            _ = c.loadDatabase(g) catch |e| return c.notUnderstood(e, g.number);
+        };
+--->
+            _ = g.db_sha256;
+        };
+=== free-foreign-gen client.zig something else among the generations is passed over
+orelse return c.leaveAlone(try c.print(base ++ "/gen/{s} is not zpkg's", .{e.name}));
+--->
+orelse continue;
+=== free-used client.zig packages of generations that can be gone back to are leftovers
+            if (used.contains(e.name) or e.kind != .dir) continue;
+--->
+            if (e.kind != .dir) continue;
+=== free-folder-link client.zig a folder that is a link is looked into
+            if (st == null or st.?.kind != .dir) return
+--->
+            if (st == null) return
+=== free-store-name client.zig a name in the store may lead elsewhere
+ and plainName(e.name)) try out
+--->
+) try out
+=== free-inner-name client.zig a name in a leftover may lead elsewhere
+                if (!plainName(e.name)) return error.IoFailed;
+--->
+=== free-dl-name client.zig whatever is among the downloads goes
+if (e.kind == .file and ownNumber(number) != null) try out
+--->
+if (e.kind == .file and number.len != 0) try out
+=== free-follow client.zig a link in a leftover is followed
+        const st = try c.fs.lstat(path) orelse return;
+        const folder
+--->
+        var st = try c.fs.lstat(path) orelse return;
+        if (st.kind == .link) {
+            _ = c.fs.list(c.arena, path) catch {};
+            st.kind = .dir;
+        }
+        const folder
+=== free-unflushed client.zig a deletion is not flushed
+        if (std.mem.count(u8, path, "/") == 2) try c.fs.syncDir(folder);
+--->
+=== free-go-on client.zig after a deletion that failed the next one is tried
+                c.left_alone = try c.print("{s}: {t}", .{ path, e });
+                return n;
+--->
+                c.left_alone = try c.print("{s}: {t}", .{ path, e });
+                if (n > found.len) return n;
+=== sound-word sound.zig any word that begins like the right one will do
+std.mem.eql(u8, word[0..n], "checked\n") or
+--->
+std.mem.startsWith(u8, word[0..n], "checked") or
+=== sound-magic sound.zig a file on any filesystem speaks for the kernel
+        if (try kindOf(fd) != m.magic) return error.NotThere;
+        for ([_][*:0]const u8{ "fs", "ext4", name, "maps" }, 0..) |part, i| {
+            const next = open(fd, part, i != 3) catch |e| return if (e == error.NoName and i != 3) error.NoWord else e;
+            _ = linux.close(fd);
+            fd = next;
+        }
+        const st = try look(fd, "");
+        if (st.mode & linux.S.IFMT != linux.S.IFREG) return false;
+        if (st.dev_major == device.major and st.dev_minor == device.minor) return false;
+        if (try kindOf(fd) != m.magic) return false;
+--->
+        for ([_][*:0]const u8{ "fs", "ext4", name, "maps" }, 0..) |part, i| {
+            const next = open(fd, part, i != 3) catch |e| return if (e == error.NoName and i != 3) error.NoWord else e;
+            _ = linux.close(fd);
+            fd = next;
+        }
+        const st = try look(fd, "");
+        if (st.mode & linux.S.IFMT != linux.S.IFREG) return false;
+        if (st.dev_major == device.major and st.dev_minor == device.minor) return false;
+=== sound-own-device sound.zig the file may be on the filesystem that it speaks of
+        if (st.dev_major == device.major and st.dev_minor == device.minor) return false;
+--->
+=== sound-link sound.zig links are followed on the way to the file
+.NOFOLLOW = true, .DIRECTORY = is_dir
+--->
+.NOFOLLOW = false, .DIRECTORY = is_dir
+=== sound-other-device sound.zig a second filesystem is asked about as well
+            if (!std.meta.eql(d, device)) return false;
+--->
+            if (!std.meta.eql(d, device)) m.device = device;
+=== free-missing client.zig a generation that lists a package which is not there counts as whole
+                if (there == null or there.?.kind != .dir) return c.notUnderstood(error.DatabaseDamaged, n);
+--->
+                std.mem.doNotOptimizeAway(there);
+=== free-number client.zig a new package may move into a folder that is there
+        const store = try c.print("{d}-{s}-{s}", .{ try c.nextNumber(base ++ "/store"), info.name, info.version });
+--->
+        const store = try c.print("{d}-{s}-{s}", .{ 9, info.name, info.version });
+=== b-dl-kind client.zig a folder among the downloads is a leftover
+            if (e.kind == .file and ownNumber(number)
+--->
+            if (ownNumber(number)
+=== b-booted client.zig a damaged generation that runs, or whose configuration is there, does not stop it
+            _ = c.databaseOf(n) catch |e| return c.notUnderstood(e, n);
+        };
+--->
+            _ = c.databaseOf(n) catch continue;
+        };
+=== b-spelling client.zig a number may begin with a zero
+        if (text.len == 0 or text[0] == '0') return null;
+--->
+        if (text.len == 0) return null;
+=== b-sign client.zig a number may have a sign or a line in it
+        for (text) |ch| if (!std.ascii.isDigit(ch)) return null;
+        return std.fmt
+--->
+        return std.fmt
+=== b-gen-kind client.zig a generation that is no folder is passed over
+            if (e.kind != .dir) return c.leaveAlone(try c.print(base ++ "/gen/{s} is no directory", .{e.name}));
+--->
+            if (e.kind != .dir) continue;
+=== b-store-kind client.zig a file in the store is a leftover
+            if (used.contains(e.name) or e.kind != .dir) continue;
+--->
+            if (used.contains(e.name)) continue;
+=== b-db-kind client.zig a database that is no file, or too long, is half written
+        if (st.kind != .file or st.size > limits.max_db) return false;
+--->
+        if (st.kind != .file or st.size > limits.max_db) return true;
+=== b-unreadable client.zig a database that cannot be opened is half written
+        const text = try c.fs.readFile(c.arena, path, limits.max_db) orelse return false;
+        return
+--->
+        const text = try c.fs.readFile(c.arena, path, limits.max_db) orelse return true;
+        return
+=== b-top-folder client.zig zpkg's own folder may be a link
+        for ([_][]const u8{ "", "/dl", "/gen", "/store" }) |d| {
+            const st
+--->
+        for ([_][]const u8{ "/dl", "/gen", "/store" }) |d| {
+            const st
+=== b-gen-folder client.zig the folder of the generations may be a link
+        for ([_][]const u8{ "", "/dl", "/gen", "/store" }) |d| {
+            const st
+--->
+        for ([_][]const u8{ "", "/dl", "/store" }) |d| {
+            const st
+=== b-count client.zig a deletion that stopped counts all
+                return n;
+            };
+        }
+        return found.len;
+--->
+                return n + 1;
+            };
+        }
+        return found.len;
+=== b-first-word client.zig the first question is not asked
+        if (!sound.maps(sound.ctx, base ++ "/dl")) return 0;
+--->
+=== b-proc-length sound.zig what follows the word does not matter
+        var word: [32]u8 = undefined;
+--->
+        var word: [8]u8 = undefined;
+=== b-sound-regular sound.zig what speaks for the kernel need not be a file
+        if (st.mode & linux.S.IFMT != linux.S.IFREG) return false;
+--->
+=== b-above-failed client.zig failed does not count for the newest number
+        var above = @max(s.target.number, s.good.number, s.booted, s.config, s.failed, s.highest);
+--->
+        var above = @max(s.target.number, s.good.number, s.booted, s.config, s.highest);
+=== b-plan-first client.zig leftovers go before the configuration that is due
+        const s = c.settle(at) catch |e| if (e == error.NoSpaceLeft) try c.loadState() else return e;
+        if (s.status
+--->
+        const s = at;
+        if (s.status
+=== b-store-first client.zig packages go before the generations that list them
+            if (ownNumber(e.name[0..dash]) != null and plainName(e.name)) try out.append(c.arena, 
+--->
+            if (ownNumber(e.name[0..dash]) != null and plainName(e.name)) try out.insert(c.arena, 0, 
+=== b-gc-skipped client.zig what found no place is named twice by gc
+            for ([_]*std.ArrayList([]const u8){ &c.skipped, &c.unsaved }) |l| l.* = .empty;
+--->
+
+=== b-ask-top client.zig the kernel is asked about zpkg's folder only
+if (!k.maps(k.ctx, folder)) return error.NotSound;
+--->
+if (!k.maps(k.ctx, base ++ "/dl")) return error.NotSound;
+=== free-unasked client.zig the kernel is not asked before each name
+        if (sound) |k| if (!k.maps(k.ctx, folder)) return error.NotSound;
+--->
+
+=== free-flush client.zig a deletion is not flushed
+        if (std.mem.count(u8, path, "/") == 2) try c.fs.syncDir(folder);
+--->
+
+=== free-linked client.zig the generation that programs are found in may go
+if (s.neverCommitted(n) and n != linked) {
+--->
+if (s.neverCommitted(n) and linked < 1 << 40) {
+=== free-uncommitted client.zig a whole generation that was never committed stays
+if (s.neverCommitted(n) and n != linked) {
+--->
+if (n == 0 and n != linked) {
+=== free-full client.zig leftovers stay when there is no room for the configuration that is due
+        const s = c.settle(at) catch |e| if (e == error.NoSpaceLeft) try c.loadState() else return e;
+        if (s.status
+--->
+        const s = try c.settle(at);
+        if (s.status
+=== free-db-last client.zig a generation's database goes before its links
+                if (last and std.mem.eql(u8, e.name, "db.json")) continue;
+--->
+
+=== free-db-flush client.zig a generation's links are not flushed before its database goes
+                try c.fs.syncDir(path);
+                try c.removeSound(sound, db, depth - 1);
+--->
+                try c.removeSound(sound, db, depth - 1);
+=== gc-unasked client.zig gc deletes though the kernel does not call the disk sound
+            .not_sound => error.NotSound,
+--->
+            .not_sound => null,
+=== gc-silent client.zig gc refuses where no kernel ever says anything
+            .none => null,
+            .not_sound
+--->
+            .none => error.NotSound,
+            .not_sound
+=== gc-forced client.zig gc asks the kernel in spite of a person's decision
+        const asks = if (c.even_if_damaged) null else try c.asking();
+--->
+        const asks = try c.asking();
+=== gc-full client.zig gc on a full disk stops at the configuration that is due
+        const s = c.settle(try c.loadState()) catch |e| if (e == error.NoSpaceLeft) try c.loadState() else return e;
+--->
+        const s = try c.settle(try c.loadState());
+=== gc-full-finish client.zig gc leaves the configuration for later though there is room again
+        if (try c.configDue(s) == .yes) {
+            for
+--->
+        if (n > 1 << 40) {
+            for
+=== gc-unflushed client.zig gc on a full disk builds on a state that may not be flushed
+        try c.statePair().settle(c.arena);
+        // On a full disk the conf
+--->
+        // On a full disk the conf
+=== due-forward client.zig a plan is finished though its generation was given up
+        const forward = plan.to == s.live().number;
+--->
+        const forward = plan.to != 0;
+=== due-config client.zig without a plan nothing is ever due
+        if (s.plan == 0 and s.config == live.number) return .no;
+--->
+        if (s.plan == 0) return .no;
+=== due-start client.zig a dropped update loses its configuration while it runs
+return .at_start;
+        }
+--->
+return .yes;
+        }
+=== due-config-of client.zig an undone plan counts as carried out
+        if (forward) done.config = plan.to;
+--->
+        done.config = plan.to;
+=== due-link client.zig trouble with /etc keeps the machine from its programs
+        const configured = if (c.configure(s)) |_| {} else |e| e;
+--->
+        const configured: Error!void = if (c.configure(s)) |_| {} else |e| return e;
+=== due-drop client.zig an update is dropped only when there is room for /etc
+            try c.statePair().settle(c.arena);
+            try c.saveState(next);
+--->
+            _ = try c.settlePlan(s);
+            try c.saveState(next);
+=== commit-before-plan client.zig the plan for /etc is not in the committed state
+            try c.recordPlan(&next, plan);
+            try c.commit(next);
+--->
+            try c.recordPlan(&next, plan);
+            var bare = next;
+            bare.plan = 0;
+            try c.commit(bare);
+=== put-new-back client.zig half a new file stays on a full disk
+            errdefer c.fs.unlink(path) catch {};
+            try c.fs.write(h, 0, v.bytes);
+--->
+            try c.fs.write(h, 0, v.bytes);
+=== put-end-first client.zig the end is not flushed before the beginning is written over
+                try c.fs.write(h, has, v.bytes[has..]);
+                try c.fs.sync(h);
+--->
+                try c.fs.write(h, has, v.bytes[has..]);
+=== put-then-cut client.zig a file is cut shorter before its new beginning is flushed
+            try c.fs.sync(h);
+            try c.fs.setLen(h, v.bytes.len);
+--->
+            try c.fs.setLen(h, v.bytes.len);
+=== config-sync client.zig configuration is not flushed before the plan is struck off
+            try c.fs.setLen(h, v.bytes.len);
+            try c.fs.sync(h);
+--->
+            try c.fs.setLen(h, v.bytes.len);
+=== save-not client.zig a person's version is written over
+        if (size > limits.max_config) return null;
+--->
+        if (size != 1 << 40) return .as_it_is;
+=== save-deleted client.zig a person's version is deleted
+                if (forward and new == null) return;
+--->
+
+=== save-again client.zig what was saved before a power cut is saved once more
+                return c.saved.append(c.arena, .{ .path = path, .copy = copy });
+--->
+                break;
+=== save-number client.zig a run may save into the folder of an earlier one
+c.save_number = try c.nextNumber(saved_dir);
+--->
+c.save_number = 7;
+=== save-open client.zig versions are saved where everybody may look
+            if (st.mode & 0o077 != 0) return error.NotPermitted;
+--->
+
+=== save-link client.zig versions are saved through a link
+            if (st.kind != .dir) return error.NotDir;
+            if (st.mode & 0o077 != 0)
+--->
+            if (st.kind == .dir and st.mode & 0o077 != 0)
+=== save-dir-mode client.zig the folder of saved versions is open to all
+            try c.fs.mkdirOwn(saved_dir);
+--->
+            try c.fs.mkdir(saved_dir);
+=== save-sub-mode client.zig a folder below it is open to all
+                try c.fs.mkdirOwn(dir);
+--->
+                try c.fs.mkdir(dir);
+=== save-first-mode client.zig a copy is open to all until it has its mode
+c.fs.createNew(copy, 0o600)
+--->
+c.fs.createNew(copy, 0o644)
+=== save-own client.zig a copy does not get owner and mode
+            try c.fs.ownAs(from, to);
+--->
+
+=== save-flush client.zig a copy is not flushed before the file is replaced
+            try c.fs.sync(to);
+--->
+
+=== save-name-flush client.zig a copy's name is not flushed
+        try c.fs.syncDir(vfs.parentOf(copy));
+--->
+
+=== save-dirs-flush client.zig the folders above a copy are not flushed
+                try c.fs.syncDir(vfs.parentOf(dir));
+--->
+
+=== save-failed client.zig a file is replaced though its version could not be saved
+=> return c.unsaved.append(c.arena, path),
+--->
+=> try c.unsaved.append(c.arena, path),
+=== made-taken client.zig a failed operation leaves what it made
+        while (c.made.pop()) |path|
+--->
+        if (c.made.items.len > 1 << 20) while (c.made.pop()) |path|
+=== made-unasked client.zig what a failed operation made goes though the disk is not sound
+        const asks = c.asking() catch return;
+--->
+        const asks: ?Sound = null;
+=== made-committed client.zig a commit that fails takes back what the state may name
+        c.made = .empty;
+        try c.saveState(s);
+--->
+        try c.saveState(s);
+        c.made = .empty;
+=== made-gen client.zig a failed operation leaves its generation
+        try c.made.append(c.arena, dir);
+--->
+
+=== made-plan client.zig a failed operation leaves its plan
+        const path = try c.print(base ++ "/plan/{d}.json", .{number});
+        try c.made.append(c.arena, path);
+--->
+        const path = try c.print(base ++ "/plan/{d}.json", .{number});
+=== a-refused-dl client.zig a refused download stays
+        try c.made.append(c.arena, file);
+--->
+
+=== a-refused-store client.zig what was unpacked of a package stays when the operation fails
+        try c.made.append(c.arena, place);
+--->
+
+=== dl-flush client.zig the end of a download is not flushed
+        try c.fs.syncDir(base ++ "/dl");
+        return .{ .info
+--->
+        return .{ .info
+=== back-unread client.zig nobody can go back from a damaged database
+if (e == error.OutOfMemory) e else null;
+    }
+
+    /// The state
+--->
+if (e != error.OutOfMemory) e else null;
+    }
+
+    /// The state
+=== back-unknown-system client.zig a running system that cannot be read counts as the same
+!c.sameSystem(r, new) else s.booted != 0;
+--->
+!c.sameSystem(r, new) else false;
+=== back-config client.zig without the old database there is no plan
+        const old = c.configOf(from) catch |e| if (e == error.OutOfMemory) return e else std.array_hash_map.String(ConfigFile).empty;
+--->
+        const old = try c.configOf(from);
+=== back-settle client.zig a damaged generation's configuration has to be finished first
+if (e != error.OutOfMemory and try c.readableOf(s.target) == null) s else return e;
+--->
+return e;
+=== back-said client.zig it is not said that the old database could not be read
+.unreadable = if (readable == null) old.number else 0,
+--->
+.unreadable = 0,
+=== high-given client.zig a number may be given again
+        const number = try c.highestThere(s) + 1;
+--->
+        _ = s;
+        const number = try c.nextNumber(base ++ "/gen");
+=== high-recount client.zig the highest number is not counted anew after damage
+if (s.highest == 0 or s.or_higher) try
+--->
+if (s.highest == 0) try
+=== high-kept client.zig the highest number goes down again
+else @max(s.highest, g.number);
+--->
+else g.number;
+=== high-sure client.zig the highest number stays uncertain for ever
+        next.or_higher = false;
+--->
+
+=== high-alone client.zig one state file alone is taken for the newest
+        if (d.alone) s.or_higher = true;
+--->
+        if (d.alone) s.or_higher = false;
+=== high-slots slots.zig that only one state file can be read is not said
+        d.alone = s[0] == null or s[1] == null;
+--->
+        d.alone = false;
+=== high-loader boot.zig the loader takes one state file alone for the newest
+        if (found != null and !both) found.?.or_higher = true;
+--->
+        std.mem.doNotOptimizeAway(both);
+=== high-unknown state.zig an unknown highest number counts as none
+return s.highest != 0 and !s.or_higher
+--->
+return !s.or_higher
+=== high-uncertain state.zig an uncertain highest number counts
+return s.highest != 0 and !s.or_higher and
+--->
+return s.highest != 0 and
+=== gone-config client.zig something damaged that is needed later is found after writing
+        for (db.packages) |p| _ = try c.loadManifest(p);
+--->
+
+=== sound-silent sound.zig a kernel that has the folder and not the word counts as silent
+return e == error.NoWord;
+--->
+return e == error.NoWord or e == error.NoName;
+=== flush-first client.zig what a killed zpkg deleted is not flushed before the next one writes
+        try c.fs.syncAll(&.{ base ++ "/gen", base ++ "/store", base ++ "/plan", base ++ "/dl" });
+--->
+
+=== flush-refresh client.zig the metadata is written before that
+        try c.flushDeletions();
+        const meta = c.metaStore();
+--->
+        const meta = c.metaStore();
+=== flush-settle client.zig remove and rollback write before that
+    fn settle(c: *Client, s: State) Error!State {
+        try c.flushDeletions();
+--->
+    fn settle(c: *Client, s: State) Error!State {
+=== flush-configure client.zig the start of the machine writes before that
+    fn configure(c: *Client, from: State) Error!State {
+        try c.flushDeletions();
+--->
+    fn configure(c: *Client, from: State) Error!State {
+=== flush-state client.zig a state file is made anew before that
+        try c.flushDeletions();
+        try c.statePair().write(
+--->
+        try c.statePair().write(
+=== flush-own client.zig what this run deleted counts as flushed
+        c.unflushed = true;
+--->
+
+=== back-good client.zig the damaged generation becomes the one to go back to
+            next.good = if (s.good.number != 0 and try c.readableOf(s.good) != null) s.good else g;
+--->
+
+=== back-failed client.zig the damaged generation is not marked
+            next.failed = s.target.number;
+--->
+
+=== back-trial client.zig a trial has nothing else to fall back on
+            if (next.good.number != g.number) {
+--->
+            if (next.good.number != 0) {
+=== back-etc client.zig the configuration of a damaged generation goes while it runs
+return if (e == error.OutOfMemory) e else .at_start;
+--->
+return if (e == error.OutOfMemory) e else .yes;
+=== gc-unread client.zig gc stops at a generation before that cannot be read
+                if (e == error.OutOfMemory) return e;
+                try c.unreadable.append
+--->
+                if (e != error.WrongType) return e;
+                try c.unreadable.append
+=== gc-unread-said client.zig nobody hears of a generation that gc could not read
+                try c.unreadable.append(c.arena, n);
+--->
+
+=== gc-unread-links client.zig gc deletes the packages of a generation that it cannot read
+                if (links == 0) judged = false;
+--->
+                judged = judged and links < 1 << 40;
+=== gc-unread-kept client.zig links do not count for what such a generation needs
+                try keep.put(c.arena, store, {});
+                n += 1;
+--->
+                n += store.len;
+=== gc-unread-kernel client.zig the kernel that the loader falls back on goes
+                if (n == s.good.number) if (storeIn(s.good.kernel.path)) |store| try keep.put(c.arena, try c.arena.dupe(u8, store), {});
+--->
+
+=== sound-empty sound.zig an empty /proc counts as a kernel that says nothing
+        if (try kindOf(fd) != m.magic) return error.NotThere;
+--->
+
+=== back-loaderless client.zig without a loader nobody can go back from a damaged database
+!c.sameSystem(r, new) else s.booted != 0;
+--->
+!c.sameSystem(r, new) else true;
+=== back-booted client.zig a running system that cannot be read counts as the current one
+readable else c.databaseOf(s.booted) catch null;
+--->
+readable else c.databaseOf(s.booted) catch old;
+=== put-back client.zig a file stays half longer on a full disk
+                errdefer c.fs.setLen(h, has) catch {};
+--->
+
+=== put-back-length client.zig what a power cut left longer stays so on a full disk
+                try c.fs.setLen(h, left.length);
+                try c.fs.sync(h);
+--->
+                std.mem.doNotOptimizeAway(left.length);
+=== put-back-nothing client.zig the beginning of a new file stays on a full disk
+        if (left == .nothing) try c.fs.unlink(path);
+--->
+
+=== left-zeros client.zig zeros that were not flushed count as a person's
+            if (std.mem.eql(u8, zeros[at..][0..part.len], part)) {
+                torn = true;
+--->
+            if (std.mem.eql(u8, zeros[at..][0..part.len], part)) {
+                torn = at == 1;
+                if (!torn) return null;
+=== left-torn client.zig a file with a hole at its end counts as whole
+                torn = true;
+--->
+                torn = at == 1;
+=== left-begin client.zig zeros at the beginning count as unflushed too
+        @memset(zeros[short.len..], 0);
+--->
+        @memset(zeros, 0);
+=== left-fresh client.zig what is left of a new file is never known
+if (fresh or o.len == n.len) short.len else short.len + 1;
+--->
+if (o.len == n.len) short.len else short.len + 1;
+=== left-sector client.zig one sector of zpkg's makes all of it zpkg's
+} else if (is.len != long.len or !std.mem.eql(u8, long[at..][0..part.len], part)) return null;
+--->
+} else if (at == 0) return null;
+=== left-big client.zig a file too large for zpkg counts as zpkg's
+        if (size > limits.max_config) return null;
+        const is
+--->
+        if (size > limits.max_config) return .as_it_is;
+        const is
+=== back-running-said client.zig it is not said that the running system's database cannot be read
+.running_unknown = running == null and restart };
+--->
+.running_unknown = false };
+=== left-same client.zig half of a version written over one of the same length counts as a person's
+if (fresh or o.len == n.len) short.len else short.len + 1;
+--->
+if (fresh) short.len else short.len + 1;
+=== c-left-equal client.zig what is there already does not count as known
+        for ([_]?Version{ old, new }) |v| if (v) |x| if (std.mem.eql(u8, is, x.bytes)) return .as_it_is;
+--->
+        for ([_]?Version{ old, null }) |v| if (v) |x| if (std.mem.eql(u8, is, x.bytes)) return .as_it_is;
+=== c-left-big client.zig a file too long to read counts as known
+        if (size > limits.max_config) return null;
+--->
+        if (size > limits.max_config) return .as_it_is;
+=== c-switch-highest client.zig an unsure highest number is trusted
+if (s.highest == 0 or s.or_higher) try c.highestThere(s) else
+--->
+if (s.highest == 0) try c.highestThere(s) else
+=== c-empty-gen client.zig an empty generation folder is like any other
+"/gen/{d}", .{n}))).len == 0) {
+--->
+"/gen/{d}", .{n}))).len == 1 << 40) {
+=== c-highest-stays client.zig a commit does not raise the highest number
+else @max(s.highest, g.number);
+--->
+else s.highest;
+=== c-save-half client.zig half a copy stays when it cannot be finished
+            errdefer c.fs.unlink(copy) catch {};
+--->
+=== c-back-each client.zig what cannot be taken back does not stop the rest
+limits.max_path_depth + 2) catch return;
+--->
+limits.max_path_depth + 2) catch continue;
+=== c-left-sector client.zig parts of two versions are told apart by the byte
+            if (std.mem.eql(u8, grown[at..][0..part.len], part)) continue;
+--->
+            if (grown[at] == part[0]) continue;
+=== c-left-whole client.zig what is torn counts as whole
+        if (!torn) return .as_it_is;
+--->
+        if (torn or !torn) return .as_it_is;
+=== c-left-begun client.zig a torn end counts as zpkg's behind any beginning
+        if (!std.mem.startsWith(u8, is, short)) return null;
+--->
+=== c-left-zeros client.zig zeros behind the old content are a person's
+                torn = true;
+            } else if
+--->
+                torn = false;
+                return null;
+            } else if
+=== c-rollback-error client.zig trouble with /etc never stops a rollback
+if (e != error.OutOfMemory and try c.readableOf(s.target) == null) s else return e;
+--->
+if (e != error.OutOfMemory) s else return e;
+=== c-due-running client.zig a running generation that cannot be read does not make anything wait
+catch |e| return if (e == error.OutOfMemory) e else .at_start;
+--->
+catch |e| return if (e == error.OutOfMemory) e else .yes;
+=== c-switch-running client.zig a running system that cannot be read counts as the same
+if (running) |r| !c.sameSystem(r, new) else s.booted != 0;
+--->
+if (running) |r| !c.sameSystem(r, new) else false;
+=== c-keep-links client.zig gc does not ask the links of a generation it cannot read
+                if (links == 0) judged = false;
+--->
+                if (links == 0) judged = true;
+=== c-keep-up client.zig a link is only followed one step up
+            while (std.mem.cutPrefix(u8, up, "../")) |r| up = r;
+--->
+            if (std.mem.cutPrefix(u8, up, "../")) |r| up = r;
+=== json-keys json.zig an object may have any number of keys
+                if (colons[depth] > limits.max_json_keys) return error.InvalidJson;
+--->
+
+=== json-keys-each json.zig the keys of all objects at one depth are counted together
+                colons[depth] = 0;
+--->
+
+=== unhashed-limit tuf.zig metadata without hashes in its parent may be as long as any
+        const most = if (m.hashes == null) @min(max, limits.max_unhashed) else max;
+--->
+        const most = if (m.hashes == null) @max(max, limits.max_unhashed) else max;
+=== unhashed-fetcher tuf.zig the fetcher is believed about its length
+        if (m.hashes == null and bytes.len > limits.max_unhashed) return error.TooLarge;
+--->
+
+=== repo-keys repo.zig a repository is signed that no client can read
+    if (list.len > limits.max_json_keys) return error.TooManyTargets;
+--->
+

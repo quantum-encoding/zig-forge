@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const TouchArgs = struct {
@@ -57,18 +58,12 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !TouchArgs 
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const path = obj.get("path") orelse return error.InvalidArguments;
 
     return TouchArgs{
-        .path = try allocator.dupe(u8, path.string),
-        .reason = if (obj.get("reason")) |r| try allocator.dupe(u8, r.string) else null,
+        .path = try allocator.dupe(u8, try arguments.string(path)),
+        .reason = if (obj.get("reason")) |r| try allocator.dupe(u8, try arguments.string(r)) else null,
     };
-}
-
-/// Free allocated args
-pub fn freeArgs(allocator: std.mem.Allocator, args: TouchArgs) void {
-    allocator.free(args.path);
-    if (args.reason) |r| allocator.free(r);
 }

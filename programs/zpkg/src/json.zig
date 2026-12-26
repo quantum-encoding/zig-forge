@@ -1,4 +1,4 @@
-//! JSON as TUF needs it: strict parsing with a depth bound, typed access, and the
+//! JSON as TUF needs it: strict parsing with bounds on depth and keys, typed access, and the
 //! canonical form that signatures cover (OLPC canonical JSON: keys in byte order, only `"` and `\`
 //! escaped, integers only).
 
@@ -11,7 +11,7 @@ pub const Error = error{ InvalidJson, OutOfMemory };
 
 /// The tree borrows from `bytes` and `arena`.
 pub fn parse(arena: std.mem.Allocator, bytes: []const u8) Error!Value {
-    try checkDepth(bytes);
+    try checkShape(bytes);
     const v = std.json.parseFromSliceLeaky(Value, arena, bytes, .{}) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.InvalidJson,
@@ -19,8 +19,11 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) Error!Value {
     return v;
 }
 
-fn checkDepth(bytes: []const u8) Error!void {
+/// Before anything is put into a map.
+fn checkShape(bytes: []const u8) Error!void {
     var depth: usize = 0;
+    // A colon outside a string is a key's.
+    var colons: [limits.max_json_depth + 1]usize = @splat(0);
     var in_string = false;
     var i: usize = 0;
     while (i < bytes.len) : (i += 1) {
@@ -34,6 +37,11 @@ fn checkDepth(bytes: []const u8) Error!void {
             '[', '{' => {
                 depth += 1;
                 if (depth > limits.max_json_depth) return error.InvalidJson;
+                colons[depth] = 0;
+            },
+            ':' => {
+                colons[depth] += 1;
+                if (colons[depth] > limits.max_json_keys) return error.InvalidJson;
             },
             ']', '}' => depth -|= 1,
             else => {},

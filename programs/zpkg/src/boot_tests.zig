@@ -364,6 +364,23 @@ test "loader: a kernel that it cannot start counts as damaged, on trial or confi
     };
 }
 
+test "loader: a state that may not have been the newest says so when it is written again" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for (filesystems) |fs| for ([_]bool{ true, false }) |damaged| {
+        var m: Machine = try .init(arena.allocator(), fs[0]);
+        const s: state.State = .{ .status = .trial, .tries = 3, .target = try generation(2, fs[1]), .good = try generation(1, fs[1]), .highest = 2 };
+        try m.put(0, 7, s);
+        try m.put(1, 6, s);
+        if (damaged) m.image[try m.at("zpkg/state.1") + 60] ^= 1;
+        try expectKernel(2, true, fs[1], boot.choose(m.io()));
+        const now = try m.get();
+        try testing.expectEqual(2, now.tries);
+        try testing.expectEqual(2, now.highest);
+        try testing.expectEqual(damaged, now.or_higher);
+    };
+}
+
 test "loader: a newer state of an unknown version leaves the older one in force" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

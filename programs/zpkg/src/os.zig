@@ -1,6 +1,7 @@
 //! `vfs.Fs` on a real system, through std.Io.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const vfs = @import("zpkg").vfs;
 const Io = std.Io;
 const File = Io.File;
@@ -31,6 +32,9 @@ pub const OsFs = struct {
             .unlink = unlink,
             .rmdir = rmdir,
             .syncDir = syncDir,
+            .syncAll = if (builtin.os.tag == .linux) syncAll else null,
+            .mkdirOwn = mkdirOwn,
+            .ownAs = ownAs,
         } };
     }
 
@@ -66,6 +70,32 @@ pub const OsFs = struct {
         const d = s.root.openDir(s.io, path, .{ .iterate = true, .follow_symlinks = false }) catch |e| return mapped(e);
         defer d.close(s.io);
         d.setPermissions(s.io, .fromMode(0o755)) catch |e| return mapped(e);
+    }
+
+    fn mkdirOwn(ctx: *anyopaque, path: []const u8) Error!void {
+        const s = of(ctx);
+        s.root.createDir(s.io, path, .fromMode(0o700)) catch |e| return mapped(e);
+    }
+
+    fn ownAs(ctx: *anyopaque, from: vfs.Handle, to: vfs.Handle) Error!void {
+        const io = of(ctx).io;
+        const st = file(from).stat(io) catch |e| return mapped(e);
+        const uid, const gid = try ownerOf(@intCast(from));
+        file(to).setOwner(io, uid, gid) catch |e| return mapped(e);
+        file(to).setPermissions(io, .fromMode(st.permissions.toMode() & 0o777)) catch |e| return mapped(e);
+    }
+
+    /// std's `File.Stat` leaves the owner out.
+    fn ownerOf(fd: std.posix.fd_t) Error!struct { u32, u32 } {
+        if (builtin.os.tag == .linux) {
+            const linux = std.os.linux;
+            var st: linux.Statx = undefined;
+            if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .UID = true, .GID = true }, &st)) != .SUCCESS) return error.IoFailed;
+            return .{ st.uid, st.gid };
+        }
+        var st: std.c.Stat = undefined;
+        if (std.c.fstat(fd, &st) != 0) return error.IoFailed;
+        return .{ st.uid, st.gid };
     }
 
     fn createNew(ctx: *anyopaque, path: []const u8, mode: u16) Error!vfs.Handle {
@@ -171,5 +201,18 @@ pub const OsFs = struct {
         const d = s.root.openFile(s.io, orDot(path), .{ .allow_directory = true }) catch |e| return mapped(e);
         defer d.close(s.io);
         d.sync(s.io) catch |e| return mapped(e);
+    }
+
+    fn syncAll(ctx: *anyopaque, folders: []const []const u8) Error!void {
+        const s = of(ctx);
+        const d = s.root.openFile(s.io, orDot(folders[0]), .{ .allow_directory = true }) catch |e| return mapped(e);
+        defer d.close(s.io);
+        return switch (std.os.linux.errno(std.os.linux.syncfs(d.handle))) {
+            .SUCCESS => {},
+            .NOSPC, .DQUOT => error.NoSpaceLeft,
+            .ROFS => error.ReadOnly,
+            .NOSYS => for (folders) |f| try syncDir(ctx, f),
+            else => error.IoFailed,
+        };
     }
 };

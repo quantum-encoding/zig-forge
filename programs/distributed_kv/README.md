@@ -1,22 +1,14 @@
 # distributed_kv
 
-A Zig library and toolset for a Raft-based distributed key-value store. It provides
-the building blocks for consensus (`raft.zig`), a write-ahead log with crash recovery
-(`wal.zig`), a key-value state machine with TTL, delete, and compare-and-swap
-operations (`kv.zig`), an RPC server/client transport for cluster communication
-(`rpc.zig`), and a client library with connection pooling (`client.zig`).
+**Unfinished and not for use: it does not keep what it is given.** Parts of a key-value store on Raft, in Zig,
+which is being rebuilt.
 
 ## Status
 
-**Single-node (N=1) is functional; multi-node consensus is a work in progress and
-not yet complete.** The following pieces are still unimplemented, so the store does
-not yet operate as a true multi-node cluster:
-
-- `AppendEntries` log entries are not yet serialized on the wire.
-- RPC responses are not routed back into the consensus state machine.
-- Server-side `client_req` dispatch is not implemented.
-
-Treat this as an in-progress implementation, not a production-ready store.
+- A single node accepts a `set` and never carries it out: nothing is ever committed.
+- Several nodes do not work together: log entries are not sent, answers are not used, clients are not answered.
+- The log is not written to the disk before an answer, and a log with a damaged end is not read.
+- Nobody is asked who they are. `kv-server` therefore listens on 127.0.0.1 only.
 
 ## Platform
 

@@ -1,17 +1,14 @@
 // =============================================================================
 // Coin Selection Module
 // =============================================================================
-// Implements Bitcoin coin selection algorithms for optimal UTXO spending.
+// Chooses which UTXOs pay for a transaction. What counts, in this order:
 //
-// Algorithms:
-// 1. Branch and Bound (BnB) - Primary algorithm, aims for exact matches
-// 2. Largest-First - Fallback when BnB fails
+// 1. The fee the transaction pays, with what is too little for a change output.
+// 2. No change output, if the caller prefers that.
+// 3. Few inputs: each one links another address to the others.
 //
-// Design Goals:
-// - Minimize fees by reducing transaction size
-// - Preserve privacy by avoiding unnecessary UTXO consolidation
-// - Avoid creating dust change outputs
-// - Find exact matches when possible (no change output needed)
+// A UTXO that costs more to spend than it holds is never chosen. Anybody can send such dust to
+// a known address, and joining it would cost its owner money and privacy.
 // =============================================================================
 
 const std = @import("std");
@@ -64,8 +61,11 @@ pub const SelectionParams = struct {
     output_count: usize,
     /// Minimum change amount (below this, add to fee instead)
     min_change: u64,
-    /// Whether to prefer avoiding change
+    /// Between selections with the same fee, take one without change
     prefer_no_change: bool,
+    /// Virtual bytes of the outputs beyond OUTPUT_VSIZE_P2WPKH each: 12 for a P2TR or P2WSH
+    /// output, 3 for P2PKH, 1 for P2SH.
+    extra_output_vsize: u32 = 0,
 
     /// Default parameters for typical P2WPKH transaction
     pub fn default(target: u64, fee_rate: u64) SelectionParams {
@@ -117,12 +117,8 @@ pub const OUTPUT_VSIZE_P2WPKH: usize = 31;
 /// Transaction overhead (version + locktime + segwit marker/flag + counts)
 pub const TX_OVERHEAD_VSIZE: usize = 11;
 
-/// Maximum iterations for Branch and Bound
-const BNB_MAX_ITERATIONS: usize = 100_000;
-
-/// Cost of change output (creating + spending later)
-/// Includes the output now + future input to spend it
-const CHANGE_OUTPUT_COST: usize = OUTPUT_VSIZE_P2WPKH + INPUT_VSIZE_P2WPKH;
+/// Steps of the search for a selection without change
+const SEARCH_STEPS: usize = 100_000;
 
 // =============================================================================
 // Main Selection Function
@@ -134,9 +130,7 @@ const CHANGE_OUTPUT_COST: usize = OUTPUT_VSIZE_P2WPKH + INPUT_VSIZE_P2WPKH;
 //   * the UTXO values are summed once with std.math.add; a list that sums past 2^64 - 1 is
 //     corrupt and refused with AmountOutOfRange, which bounds every later partial sum;
 //   * a fee or a target + fee that does not fit in 64 bits exceeds any total that does, so
-//     it is InsufficientFunds, exactly;
-//   * search bounds and greedy stopping points saturate (`+|`), because "at least
-//     2^64 - 1" is exactly what they mean; the final funding check is always the checked one.
+//     it is InsufficientFunds, exactly.
 
 /// Sum of every UTXO's value; AmountOutOfRange if it does not fit in a u64.
 fn totalValue(utxos: []const CoinUtxo) CoinSelectError!u64 {
@@ -145,16 +139,6 @@ fn totalValue(utxos: []const CoinUtxo) CoinSelectError!u64 {
         total = std.math.add(u64, total, utxo.value) catch return CoinSelectError.AmountOutOfRange;
     }
     return total;
-}
-
-/// The fee for a transaction shape; one past 2^64 - 1 sats can never be paid.
-fn feeFor(input_count: usize, output_count: usize, fee_rate: u64) CoinSelectError!u64 {
-    return calculateFee(input_count, output_count, fee_rate) catch CoinSelectError.InsufficientFunds;
-}
-
-/// target + fee; a sum past 2^64 - 1 exceeds every total a UTXO list can have.
-fn amountNeeded(target: u64, fee: u64) CoinSelectError!u64 {
-    return std.math.add(u64, target, fee) catch CoinSelectError.InsufficientFunds;
 }
 
 /// How a selection's value divides between the target, the fee and change.
@@ -168,349 +152,237 @@ const Settlement = struct {
 /// Settle `total` from `input_count` inputs against the target, or null when it cannot pay
 /// the target plus the fee of the transaction without a change output. A change output adds
 /// OUTPUT_VSIZE_P2WPKH vbytes, so it is made only when the total still leaves at least
-/// min_change (and more than 0) after the fee for output_count + 1 outputs; otherwise the
+/// min_change, and DUST_LIMIT, after the fee for output_count + 1 outputs; otherwise the
 /// whole excess over the no-change fee goes to the fee. Either way the fee paid covers the
 /// transaction the result describes.
 fn settle(total: u64, input_count: usize, params: SelectionParams) ?Settlement {
-    const fee = calculateFee(input_count, params.output_count, params.fee_rate) catch return null;
+    const fee = feeFor(input_count, params.output_count, params) catch return null;
     const needed = std.math.add(u64, params.target_amount, fee) catch return null;
     if (total < needed) return null;
     const excess = total - needed;
     if (excess == 0) return .{ .change = 0, .surplus = 0 };
 
-    const fee_with_change = calculateFee(input_count, params.output_count +| 1, params.fee_rate) catch
+    const fee_with_change = feeFor(input_count, params.output_count +| 1, params) catch
         return .{ .change = 0, .surplus = excess };
     const needed_with_change = std.math.add(u64, params.target_amount, fee_with_change) catch
         return .{ .change = 0, .surplus = excess };
-    if (total > needed_with_change and total - needed_with_change >= params.min_change) {
+    // The builder refuses an output below DUST_LIMIT, and nodes do not relay one.
+    const min_change = @max(params.min_change, tx_builder.DUST_LIMIT);
+    if (total > needed_with_change and total - needed_with_change >= min_change) {
         return .{ .change = total - needed_with_change, .surplus = 0 };
     }
     return .{ .change = 0, .surplus = excess };
 }
 
-/// Record a settlement on a selection result.
-fn applySettlement(result: *SelectionResult, settlement: Settlement) void {
-    result.change_amount = settlement.change;
-    result.is_exact_match = settlement.change == 0 and settlement.surplus == 0;
+/// The fee for the target's outputs, or those and one of change.
+fn feeFor(input_count: usize, output_count: usize, params: SelectionParams) error{Overflow}!u64 {
+    const vsize = exactVsize(input_count, output_count) + params.extra_output_vsize;
+    const fee = try std.math.mul(u128, vsize, params.fee_rate);
+    return std.math.cast(u64, fee) orelse error.Overflow;
 }
 
-/// Select UTXOs to fund a transaction
-///
-/// Uses Branch and Bound as primary algorithm, falls back to Largest-First.
+const Order = enum { largest_first, smallest_first };
+
+/// The UTXOs worth spending, in order.
+const Coins = struct {
+    buffer: [SelectionResult.MAX_SELECTION]CoinUtxo,
+    len: usize,
+
+    fn init(utxos: []const CoinUtxo, params: SelectionParams, order: Order) CoinSelectError!Coins {
+        if (utxos.len == 0) return CoinSelectError.NoUtxosAvailable;
+        // A selection over only the first MAX_SELECTION UTXOs would ignore the rest silently.
+        if (utxos.len > SelectionResult.MAX_SELECTION) return CoinSelectError.TooManyUtxos;
+        _ = try totalValue(utxos);
+
+        var self = Coins{ .buffer = undefined, .len = 0 };
+        const cost = inputCost(params);
+        for (utxos) |utxo| {
+            if (utxo.value <= cost) continue;
+            self.buffer[self.len] = utxo;
+            self.len += 1;
+        }
+        std.sort.insertion(CoinUtxo, self.buffer[0..self.len], order, struct {
+            fn before(o: Order, a: CoinUtxo, b: CoinUtxo) bool {
+                return if (o == .largest_first) a.value > b.value else a.value < b.value;
+            }
+        }.before);
+        return self;
+    }
+
+    fn slice(self: *const Coins) []const CoinUtxo {
+        return self.buffer[0..self.len];
+    }
+};
+
+/// What one more input adds to the fee.
+fn inputCost(params: SelectionParams) u128 {
+    return @as(u128, INPUT_VSIZE_P2WPKH) * params.fee_rate;
+}
+
+/// A selection that pays for its transaction.
+const Candidate = struct {
+    count: usize,
+    total: u64,
+    /// Everything that goes to the miner.
+    fee: u64,
+    change: u64,
+    /// The total is the target and its fee, to the satoshi.
+    exact: bool,
+
+    fn init(total: u64, count: usize, params: SelectionParams) ?Candidate {
+        const settled = settle(total, count, params) orelse return null;
+        return .{
+            .count = count,
+            .total = total,
+            .fee = total - params.target_amount - settled.change,
+            .change = settled.change,
+            .exact = settled.change == 0 and settled.surplus == 0,
+        };
+    }
+
+    fn betterThan(self: Candidate, other: Candidate, params: SelectionParams) bool {
+        if (self.fee != other.fee) return self.fee < other.fee;
+        if (params.prefer_no_change and (self.change == 0) != (other.change == 0)) return self.change == 0;
+        return self.count < other.count;
+    }
+
+    fn write(self: Candidate, coins: []const CoinUtxo, algorithm: Algorithm, result: *SelectionResult) void {
+        for (coins, result.selected_indices[0..coins.len]) |coin, *index| index.* = coin.original_index;
+        result.selected_count = self.count;
+        result.total_value = self.total;
+        result.change_amount = self.change;
+        result.is_exact_match = self.exact;
+        result.algorithm_used = algorithm;
+    }
+};
+
+/// The best selection among the first coin, the first two, the first three...
+fn bestPrefix(coins: []const CoinUtxo, params: SelectionParams) CoinSelectError!Candidate {
+    var best: ?Candidate = null;
+    var total: u64 = 0;
+    for (coins, 1..) |coin, count| {
+        total += coin.value;
+        const candidate = Candidate.init(total, count, params) orelse continue;
+        if (best == null or candidate.betterThan(best.?, params)) best = candidate;
+    }
+    return best orelse CoinSelectError.InsufficientFunds;
+}
+
+/// Select UTXOs to fund a transaction: the best selection largestFirst has, or one without
+/// change that is better still and has no more inputs. The fee is never above largestFirst's.
 ///
 /// Parameters:
 /// - utxos: Available UTXOs to select from (at most SelectionResult.MAX_SELECTION)
 /// - params: Selection parameters (target, fee rate, etc.)
 /// - result: Output selection result
-///
-/// Returns: Error or success
 pub fn selectCoins(
     utxos: []const CoinUtxo,
     params: SelectionParams,
     result: *SelectionResult,
 ) CoinSelectError!void {
-    if (utxos.len == 0) {
-        return CoinSelectError.NoUtxosAvailable;
-    }
-    if (utxos.len > SelectionResult.MAX_SELECTION) {
-        return CoinSelectError.TooManyUtxos;
-    }
+    if (utxos.len == 0) return CoinSelectError.NoUtxosAvailable;
+    if (utxos.len > SelectionResult.MAX_SELECTION) return CoinSelectError.TooManyUtxos;
+    if (params.target_amount < tx_builder.DUST_LIMIT) return CoinSelectError.TargetBelowDust;
 
-    if (params.target_amount < tx_builder.DUST_LIMIT) {
-        return CoinSelectError.TargetBelowDust;
-    }
-
-    const total_available = try totalValue(utxos);
-
-    // Quick check: do we have enough total?
-    const min_fee = try feeFor(1, params.output_count, params.fee_rate);
-    if (total_available < try amountNeeded(params.target_amount, min_fee)) {
-        return CoinSelectError.InsufficientFunds;
-    }
-
-    // Try Branch and Bound first (for exact matches)
-    if (try branchAndBound(utxos, params)) |bnb| {
-        result.* = bnb;
-        return;
-    }
-
-    // Fall back to Largest-First
-    return largestFirst(utxos, params, result);
+    const coins = try Coins.init(utxos, params, .largest_first);
+    const prefix = try bestPrefix(coins.slice(), params);
+    if (searchWithoutChange(coins.slice(), params, prefix, result)) return;
+    prefix.write(coins.slice()[0..prefix.count], .largest_first, result);
 }
 
 // =============================================================================
-// Branch and Bound Algorithm
+// Branch and Bound
 // =============================================================================
 
-/// Branch and Bound coin selection
+/// Look for a selection better than `bound`, with at most as many inputs. `coins` are sorted
+/// by descending value, all worth more than an input costs. Returns whether `result` has one.
 ///
-/// Attempts to find an exact match (no change) or minimal change.
-/// Based on Bitcoin Core's implementation.
-///
-/// Only called by selectCoins, after totalValue(utxos) succeeded, so no sum of a subset of
-/// the values can overflow.
-///
-/// Returns null if no solution found within iteration limit.
-fn branchAndBound(
-    utxos: []const CoinUtxo,
+/// Only selections without change can be better: one with change pays the same fee as the
+/// largest coins in the same number do, and bestPrefix has seen those. Without change, the fee
+/// is the total less the target, which bounds the total from above.
+fn searchWithoutChange(
+    coins: []const CoinUtxo,
     params: SelectionParams,
-) CoinSelectError!?SelectionResult {
-    if (utxos.len == 0 or utxos.len > SelectionResult.MAX_SELECTION) {
-        return null;
-    }
+    bound: Candidate,
+    result: *SelectionResult,
+) bool {
+    const cost: u64 = std.math.cast(u64, inputCost(params)) orelse return false;
+    // What the coins must hold beyond the cost of their own inputs.
+    const fixed_fee = feeFor(0, params.output_count, params) catch return false;
+    const needed = std.math.add(u64, params.target_amount, fixed_fee) catch return false;
 
-    // Sort UTXOs by value descending for better pruning
-    var sorted_indices: [SelectionResult.MAX_SELECTION]usize = undefined;
-    var sorted_values: [SelectionResult.MAX_SELECTION]u64 = undefined;
-    const n = utxos.len;
+    // worth[i]: the first i coins, each less the cost of its input.
+    var worth: [SelectionResult.MAX_SELECTION + 1]u64 = undefined;
+    worth[0] = 0;
+    for (coins, 0..) |coin, i| worth[i + 1] = worth[i] + (coin.value - cost);
 
-    for (0..n) |i| {
-        sorted_indices[i] = i;
-        sorted_values[i] = utxos[i].value;
-    }
+    var best = bound;
+    var found = false;
+    var chosen: [SelectionResult.MAX_SELECTION]usize = undefined;
+    var count: usize = 0;
+    var total: u64 = 0;
+    var total_worth: u64 = 0;
+    var next: usize = 0;
 
-    // Simple insertion sort (good for small arrays)
-    for (1..n) |i| {
-        const key_idx = sorted_indices[i];
-        const key_val = sorted_values[i];
-        var j: usize = i;
-        while (j > 0 and sorted_values[j - 1] < key_val) {
-            sorted_indices[j] = sorted_indices[j - 1];
-            sorted_values[j] = sorted_values[j - 1];
-            j -= 1;
-        }
-        sorted_indices[j] = key_idx;
-        sorted_values[j] = key_val;
-    }
-
-    // remaining_from[i]: the value of sorted UTXOs i..n-1, for the reachability prune.
-    var remaining_from: [SelectionResult.MAX_SELECTION + 1]u64 = undefined;
-    remaining_from[n] = 0;
-    var k: usize = n;
-    while (k > 0) {
-        k -= 1;
-        remaining_from[k] = remaining_from[k + 1] + sorted_values[k];
-    }
-
-    // Calculate target with fee (no change output)
-    const target_no_change = try amountNeeded(params.target_amount, try feeFor(1, params.output_count, params.fee_rate));
-
-    // Target with a change output: only an upper pruning bound, so it saturates.
-    const fee_with_change = calculateFee(1, params.output_count +| 1, params.fee_rate) catch std.math.maxInt(u64);
-    const target_with_change = params.target_amount +| fee_with_change;
-
-    // Cost of creating change (output + future spending), saturating like any waste figure.
-    const change_cost = std.math.mul(u64, CHANGE_OUTPUT_COST, params.fee_rate) catch std.math.maxInt(u64);
-
-    // Search state
-    var current_selection: [SelectionResult.MAX_SELECTION]bool = @splat(false);
-    var current_value: u64 = 0;
-    var current_input_count: usize = 0;
-
-    // Best solution found
-    var best_selection: [SelectionResult.MAX_SELECTION]bool = @splat(false);
-    var best_waste: u64 = std.math.maxInt(u64);
-    var found_solution = false;
-
-    // Depth-first search with pruning
-    var iterations: usize = 0;
-    var depth: usize = 0;
-    var backtrack = false;
-
-    while (iterations < BNB_MAX_ITERATIONS) {
-        iterations += 1;
-
-        if (backtrack) {
-            // Backtracking: find the last selected UTXO and deselect it
-            while (depth > 0) {
-                depth -= 1;
-                if (current_selection[depth]) {
-                    current_selection[depth] = false;
-                    current_value -= sorted_values[depth];
-                    current_input_count -= 1;
-                    depth += 1; // Move to next branch (exclusion)
-                    break;
-                }
-            }
-            if (depth == 0 and !current_selection[0]) {
-                break; // Exhausted all possibilities
-            }
-            backtrack = false;
-            continue;
-        }
-
-        if (depth >= n) {
-            // Leaf node: evaluate solution, settled exactly as the result will be.
-            const settlement = if (current_value >= target_no_change)
-                settle(current_value, current_input_count, params)
-            else
-                null;
-            if (settlement) |settled| {
-                // "Waste": the cost of a change output, or the surplus that goes to the fee
-                // (0 for a perfect match).
-                const waste: u64 = if (settled.change > 0) change_cost else settled.surplus;
-
-                if (!found_solution or waste < best_waste) {
-                    best_waste = waste;
-                    best_selection = current_selection;
-                    found_solution = true;
-
-                    // Perfect match? Stop searching
-                    if (waste == 0) {
-                        break;
+    for (0..SEARCH_STEPS) |_| {
+        const room = @min(bound.count - count, coins.len - next);
+        const reachable = total_worth + (worth[next + room] - worth[next]);
+        if (room > 0 and reachable >= needed) {
+            chosen[count] = next;
+            count += 1;
+            total += coins[next].value;
+            total_worth += coins[next].value - cost;
+            next += 1;
+            if (total - @min(total, params.target_amount) <= best.fee) {
+                if (total_worth < needed) continue;
+                if (Candidate.init(total, count, params)) |candidate| {
+                    if (candidate.betterThan(best, params)) {
+                        best = candidate;
+                        found = true;
+                        var picked: [SelectionResult.MAX_SELECTION]CoinUtxo = undefined;
+                        for (chosen[0..count], picked[0..count]) |from, *to| to.* = coins[from];
+                        candidate.write(picked[0..count], .branch_and_bound, result);
                     }
                 }
             }
-            backtrack = true;
-            continue;
         }
-
-        // Pruning: if we can't reach target even with all remaining, backtrack
-        if (current_value + remaining_from[depth] < target_no_change) {
-            backtrack = true;
-            continue;
-        }
-
-        // Pruning: if current value already exceeds target + max acceptable waste
-        if (current_value > target_with_change +| best_waste) {
-            backtrack = true;
-            continue;
-        }
-
-        // Include current UTXO
-        current_selection[depth] = true;
-        current_value += sorted_values[depth];
-        current_input_count += 1;
-        depth += 1;
+        // More coins only raise the total: put the last one back and go on after it, past
+        // coins of the same value, which lead to the same selections.
+        if (count == 0) break;
+        count -= 1;
+        const last = coins[chosen[count]].value;
+        total -= last;
+        total_worth -= last - cost;
+        next = chosen[count] + 1;
+        while (next < coins.len and coins[next].value == last) next += 1;
     }
-
-    if (!found_solution) {
-        return null;
-    }
-
-    // Build result
-    var result = SelectionResult{
-        .selected_indices = undefined,
-        .selected_count = 0,
-        .total_value = 0,
-        .change_amount = 0,
-        .is_exact_match = false,
-        .algorithm_used = .branch_and_bound,
-    };
-
-    for (0..n) |i| {
-        if (best_selection[i]) {
-            result.selected_indices[result.selected_count] = utxos[sorted_indices[i]].original_index;
-            result.selected_count += 1;
-            result.total_value += sorted_values[i];
-        }
-    }
-
-    applySettlement(&result, settle(result.total_value, result.selected_count, params) orelse
-        return CoinSelectError.SelectionFailed);
-    return result;
+    return found;
 }
 
 // =============================================================================
-// Greedy Algorithms (Largest-First, Smallest-First)
+// Largest-First, Smallest-First
 // =============================================================================
 
-const GreedyOrder = enum { largest_first, smallest_first };
-
-fn greedySelect(
-    utxos: []const CoinUtxo,
-    params: SelectionParams,
-    result: *SelectionResult,
-    comptime order: GreedyOrder,
-) CoinSelectError!void {
-    if (utxos.len == 0) {
-        return CoinSelectError.NoUtxosAvailable;
-    }
-    // A selection over only the first MAX_SELECTION UTXOs would ignore the rest silently.
-    if (utxos.len > SelectionResult.MAX_SELECTION) {
-        return CoinSelectError.TooManyUtxos;
-    }
-    // Refuse a corrupt list up front; every running total below is then bounded by it.
-    _ = try totalValue(utxos);
-
-    const n = utxos.len;
-
-    var sorted_indices: [SelectionResult.MAX_SELECTION]usize = undefined;
-    var sorted_values: [SelectionResult.MAX_SELECTION]u64 = undefined;
-
-    for (0..n) |i| {
-        sorted_indices[i] = i;
-        sorted_values[i] = utxos[i].value;
-    }
-
-    // Insertion sort, descending for largest-first and ascending for smallest-first
-    for (1..n) |i| {
-        const key_idx = sorted_indices[i];
-        const key_val = sorted_values[i];
-        var j: usize = i;
-        while (j > 0 and switch (order) {
-            .largest_first => sorted_values[j - 1] < key_val,
-            .smallest_first => sorted_values[j - 1] > key_val,
-        }) {
-            sorted_indices[j] = sorted_indices[j - 1];
-            sorted_values[j] = sorted_values[j - 1];
-            j -= 1;
-        }
-        sorted_indices[j] = key_idx;
-        sorted_values[j] = key_val;
-    }
-
-    // Select UTXOs until we have enough
-    result.selected_count = 0;
-    result.total_value = 0;
-    result.algorithm_used = switch (order) {
+fn selectInOrder(utxos: []const CoinUtxo, params: SelectionParams, result: *SelectionResult, order: Order) CoinSelectError!void {
+    const coins = try Coins.init(utxos, params, order);
+    const prefix = try bestPrefix(coins.slice(), params);
+    prefix.write(coins.slice()[0..prefix.count], switch (order) {
         .largest_first => .largest_first,
         .smallest_first => .smallest_first,
-    };
-
-    for (0..n) |i| {
-        // Enough for the target, the fee with one more input and a change output, and the
-        // minimum change. Saturating: a requirement past 2^64 - 1 only means keep selecting.
-        const fee = calculateFee(result.selected_count + 1, params.output_count +| 1, params.fee_rate) catch std.math.maxInt(u64);
-        const required = params.target_amount +| fee +| params.min_change;
-
-        if (result.total_value >= required) {
-            break; // We have enough
-        }
-
-        // Add this UTXO
-        result.selected_indices[result.selected_count] = utxos[sorted_indices[i]].original_index;
-        result.total_value += sorted_values[i];
-        result.selected_count += 1;
-    }
-
-    // Check if we have enough
-    applySettlement(result, settle(result.total_value, result.selected_count, params) orelse
-        return CoinSelectError.InsufficientFunds);
+    }, result);
 }
 
-/// Largest-First coin selection
-///
-/// Simple greedy algorithm: select largest UTXOs until target is met.
-/// Always succeeds if sufficient funds are available.
-pub fn largestFirst(
-    utxos: []const CoinUtxo,
-    params: SelectionParams,
-    result: *SelectionResult,
-) CoinSelectError!void {
-    return greedySelect(utxos, params, result, .largest_first);
+/// Largest-First coin selection: the largest UTXOs, as many as make the fee lowest. Fails only
+/// if no selection could pay.
+pub fn largestFirst(utxos: []const CoinUtxo, params: SelectionParams, result: *SelectionResult) CoinSelectError!void {
+    return selectInOrder(utxos, params, result, .largest_first);
 }
 
-/// Smallest-First coin selection
-///
-/// Greedy algorithm: select smallest UTXOs first.
-/// Good for consolidating dust, but creates larger transactions.
-pub fn smallestFirst(
-    utxos: []const CoinUtxo,
-    params: SelectionParams,
-    result: *SelectionResult,
-) CoinSelectError!void {
-    return greedySelect(utxos, params, result, .smallest_first);
+/// Smallest-First coin selection: the smallest UTXOs worth spending. Good for consolidating,
+/// but it has more inputs, so a larger fee, and links more addresses. Fails only if no
+/// selection could pay.
+pub fn smallestFirst(utxos: []const CoinUtxo, params: SelectionParams, result: *SelectionResult) CoinSelectError!void {
+    return selectInOrder(utxos, params, result, .smallest_first);
 }
 
 // =============================================================================
@@ -535,7 +407,9 @@ pub fn estimateVsize(input_count: usize, output_count: usize) error{Overflow}!u6
     return std.math.cast(u64, exactVsize(input_count, output_count)) orelse error.Overflow;
 }
 
-/// The virtual size, exactly: 11 + 68 * inputs + 31 * outputs is below 2^71 for any counts.
+/// 11 + 68 * inputs + 31 * outputs, below 2^71 for any counts: the size with the longest
+/// signatures. Up to 4 vbytes short from 253 inputs or outputs on, where a count takes three
+/// bytes.
 fn exactVsize(input_count: usize, output_count: usize) u128 {
     // P2WPKH transaction structure:
     // - 4 bytes version
@@ -680,24 +554,166 @@ test "insufficient funds" {
     try std.testing.expectError(CoinSelectError.InsufficientFunds, err);
 }
 
-test "branch and bound exact match" {
+test "a coin that matches exactly is taken over a larger one with change" {
     var utxos = [_]CoinUtxo{
-        CoinUtxo.p2wpkh(50000, 0),
-        CoinUtxo.p2wpkh(60000, 1),
-        CoinUtxo.p2wpkh(40000, 2),
+        CoinUtxo.p2wpkh(50000, 7),
+        CoinUtxo.p2wpkh(60000, 8),
+        CoinUtxo.p2wpkh(40000, 9),
     };
-
-    // Fee for 1 input, 1 output at 10 sat/vb = 1100
-    // Target 48900 + 1100 fee = 50000 exactly
-    const params = SelectionParams.default(48900, 10);
-
-    const maybe_result = try branchAndBound(&utxos, params);
-    try std.testing.expect(maybe_result != null);
-
-    const result = maybe_result.?;
+    // One input and one output at 10 sat/vB cost 1100.
+    var result: SelectionResult = undefined;
+    try selectCoins(&utxos, SelectionParams.default(48900, 10), &result);
     try std.testing.expectEqual(@as(usize, 1), result.selected_count);
-    try std.testing.expectEqual(@as(u64, 50000), result.total_value);
-    try std.testing.expect(result.is_exact_match or result.change_amount < tx_builder.DUST_LIMIT);
+    try std.testing.expectEqual(@as(usize, 7), result.selected_indices[0]);
+    try std.testing.expect(result.is_exact_match);
+    try std.testing.expectEqual(@as(u64, 0), result.change_amount);
+    try std.testing.expectEqual(Algorithm.branch_and_bound, result.algorithm_used);
+}
+
+test "no more coins are joined than the payment needs" {
+    var result: SelectionResult = undefined;
+    // Ten equal coins, any one of which is enough.
+    var equal: [10]CoinUtxo = undefined;
+    for (&equal, 0..) |*u, i| u.* = CoinUtxo.p2wpkh(100_000, i);
+    for (all_selectors) |select| {
+        try select(&equal, SelectionParams.default(50_000, 10), &result);
+        try std.testing.expectEqual(@as(usize, 1), result.selected_count);
+        try std.testing.expectEqual(@as(u64, 100_000 - 50_000 - 1410), result.change_amount);
+    }
+    // 546 sat are worth more than an input at 5 sat/vB costs, and less at 20.
+    var dusted: [201]CoinUtxo = undefined;
+    for (&dusted, 0..) |*u, i| u.* = CoinUtxo.p2wpkh(546, i);
+    dusted[100] = CoinUtxo.p2wpkh(1_000_000, 100);
+    try selectCoins(&dusted, SelectionParams.default(500_000, 5), &result);
+    try std.testing.expectEqual(@as(usize, 1), result.selected_count);
+    try std.testing.expectEqual(@as(usize, 100), result.selected_indices[0]);
+    try std.testing.expectEqual(@as(u64, 1_000_000 - 500_000 - 705), result.change_amount);
+    // Almost all of the wallet: dust that costs more than it holds must not make it fail.
+    for (all_selectors) |select| {
+        try select(&dusted, SelectionParams.default(997_000, 20), &result);
+        try std.testing.expectEqual(@as(usize, 1), result.selected_count);
+    }
+}
+
+test "larger outputs are paid for" {
+    var utxos = [_]CoinUtxo{CoinUtxo.p2wpkh(100_000, 0)};
+    var params = SelectionParams.default(50_000, 10);
+    params.extra_output_vsize = 12;
+    var result: SelectionResult = undefined;
+    for (all_selectors) |select| {
+        try select(&utxos, params, &result);
+        try std.testing.expectEqual(@as(u64, 100_000 - 50_000 - 1410 - 120), result.change_amount);
+    }
+}
+
+test "change below min_change or the dust limit goes to the fee" {
+    var params = SelectionParams.default(50_000, 10);
+    var result: SelectionResult = undefined;
+    for ([_]u64{ 0, 0, 5000, 5000 }, [_]u64{ 545, 546, 4999, 5000 }, [_]u64{ 0, 546, 0, 5000 }) |min_change, left, change| {
+        params.min_change = min_change;
+        const utxos = [_]CoinUtxo{CoinUtxo.p2wpkh(50_000 + 1410 + left, 0)};
+        for (all_selectors) |select| {
+            try select(&utxos, params, &result);
+            try std.testing.expectEqual(change, result.change_amount);
+            try std.testing.expect(!result.is_exact_match);
+        }
+    }
+}
+
+/// Largest-first in its plain form: add the largest coin until the payment, its fee, and
+/// min_change if there is change, are covered.
+fn plainLargestFirst(utxos: []const CoinUtxo, params: SelectionParams) ?Candidate {
+    var sorted: [16]CoinUtxo = undefined;
+    @memcpy(sorted[0..utxos.len], utxos);
+    std.sort.insertion(CoinUtxo, sorted[0..utxos.len], {}, struct {
+        fn before(_: void, a: CoinUtxo, b: CoinUtxo) bool {
+            return a.value > b.value;
+        }
+    }.before);
+    var total: u64 = 0;
+    for (sorted[0..utxos.len], 1..) |coin, count| {
+        total += coin.value;
+        if (Candidate.init(total, count, params)) |c| return c;
+    }
+    return null;
+}
+
+test "random wallets: never dearer than largest-first, and the best there is within its inputs" {
+    // Bits for a repeatable test, not secrets.
+    var prng = std.Random.DefaultPrng.init(20261226);
+    const random = prng.random();
+    var searched: usize = 0;
+    for (0..4000) |_| {
+        var buffer: [9]CoinUtxo = undefined;
+        const utxos = buffer[0..random.intRangeAtMost(usize, 1, buffer.len)];
+        const scale = random.intRangeAtMost(u6, 9, 20);
+        var sum: u64 = 0;
+        for (utxos, 0..) |*u, i| {
+            u.* = CoinUtxo.p2wpkh(random.uintLessThan(u64, @as(u64, 1) << scale) + 1, i);
+            sum += u.value;
+        }
+        var params = SelectionParams.default(546 + random.uintLessThan(u64, sum + 1), random.uintLessThan(u64, 40));
+        params.output_count = random.intRangeAtMost(usize, 1, 3);
+        params.prefer_no_change = random.boolean();
+        params.extra_output_vsize = random.uintLessThan(u32, 13);
+        params.min_change = random.uintLessThan(u64, 2000);
+        // Half of the targets are what some of the coins leave after the fee, exactly.
+        if (random.boolean()) {
+            const some = random.intRangeAtMost(usize, 1, utxos.len);
+            var part: u64 = 0;
+            for (utxos[0..some]) |u| part += u.value;
+            const fee = try feeFor(some, params.output_count, params);
+            if (part >= fee + 546) params.target_amount = part - fee;
+        }
+
+        const plain = plainLargestFirst(utxos, params);
+        var largest: SelectionResult = undefined;
+        var result: SelectionResult = undefined;
+        selectCoins(utxos, params, &result) catch |err| {
+            // Every subset is tried below; none may pay.
+            try std.testing.expectEqual(CoinSelectError.InsufficientFunds, err);
+            for (1..@as(usize, 1) << @intCast(utxos.len)) |set| {
+                try std.testing.expect(subset(utxos, set, params) == null);
+            }
+            continue;
+        };
+        try largestFirst(utxos, params, &largest);
+
+        var seen: usize = 0;
+        var total: u64 = 0;
+        for (result.selected_indices[0..result.selected_count]) |i| {
+            try std.testing.expect(seen & (@as(usize, 1) << @intCast(i)) == 0);
+            seen |= @as(usize, 1) << @intCast(i);
+            total += utxos[i].value;
+        }
+        try std.testing.expectEqual(total, result.total_value);
+        const got = subset(utxos, seen, params).?;
+        try std.testing.expectEqual(got.change, result.change_amount);
+        if (plain) |p| try std.testing.expect(got.fee <= p.fee);
+        try std.testing.expect(got.fee <= largest.total_value - params.target_amount - largest.change_amount);
+        try std.testing.expect(got.count <= largest.selected_count);
+        for (1..@as(usize, 1) << @intCast(utxos.len)) |set| {
+            const other = subset(utxos, set, params) orelse continue;
+            if (other.count > largest.selected_count) continue;
+            // Written out, not betterThan: that is under test.
+            try std.testing.expect(other.fee >= got.fee);
+            if (other.fee > got.fee) continue;
+            if (params.prefer_no_change and got.change == 0 and other.change != 0) continue;
+            try std.testing.expect(!(params.prefer_no_change and got.change != 0 and other.change == 0));
+            try std.testing.expect(other.count >= got.count);
+        }
+        searched += @intFromBool(result.algorithm_used == .branch_and_bound);
+    }
+    try std.testing.expect(searched > 500);
+}
+
+/// The selection of the coins whose bits are set, if it can pay.
+fn subset(utxos: []const CoinUtxo, set: usize, params: SelectionParams) ?Candidate {
+    var total: u64 = 0;
+    for (utxos, 0..) |u, i| {
+        if (set >> @intCast(i) & 1 != 0) total += u.value;
+    }
+    return Candidate.init(total, @popCount(set), params);
 }
 
 test "selection over more than MAX_SELECTION UTXOs is refused, not truncated" {
@@ -741,7 +757,7 @@ test "amounts, fees and values that overflow 64 bits are refused or saturated, n
     // Effective value saturates at the ends of i64.
     try std.testing.expectEqual(@as(i64, std.math.maxInt(i64)), effectiveValue(CoinUtxo.p2wpkh(max, 0), 0));
     try std.testing.expectEqual(@as(i64, std.math.minInt(i64)), effectiveValue(CoinUtxo.p2wpkh(0, 0), max));
-    try std.testing.expectEqual(@as(i64, std.math.minInt(i64)), effectiveValue(CoinUtxo.p2wpkh(0, 0), (1 << 63) / INPUT_VSIZE_P2WPKH + 1));
+    try std.testing.expectEqual(@as(i64, std.math.minInt(i64)), effectiveValue(CoinUtxo.p2wpkh(0, 0), @as(u64, 1 << 63) / INPUT_VSIZE_P2WPKH + 1));
 }
 
 test "calculateFee and estimateVsize are exact whenever the result fits, Overflow otherwise" {
@@ -768,8 +784,11 @@ test "calculateFee and estimateVsize are exact whenever the result fits, Overflo
 
 test "calculateFee and estimateVsize report overflow" {
     try std.testing.expectError(error.Overflow, calculateFee(1, 1, std.math.maxInt(u64)));
-    try std.testing.expectError(error.Overflow, estimateVsize(std.math.maxInt(usize), 1));
-    try std.testing.expectError(error.Overflow, estimateVsize(1, std.math.maxInt(usize)));
+    // The size of 2^32 - 1 inputs still fits.
+    if (@sizeOf(usize) == 8) {
+        try std.testing.expectError(error.Overflow, estimateVsize(std.math.maxInt(usize), 1));
+        try std.testing.expectError(error.Overflow, estimateVsize(1, std.math.maxInt(usize)));
+    }
     try std.testing.expectEqual(@as(u64, 110), try estimateVsize(1, 1));
 }
 

@@ -33,3 +33,5 @@ pub const default_allowed_commands = sandbox.default_allowed_commands;
 pub const globMatch = command_validator.globMatch;
 pub const containsDangerousPattern = command_validator.containsDangerousPattern;
 pub const canonicalizePath = path_validator.canonicalizePath;
+pub const isLink = path_validator.isLink;
+pub const openOwn = path_validator.openOwn;

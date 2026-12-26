@@ -19,7 +19,8 @@ const std = @import("std");
 const crypto = std.crypto;
 const Sha256 = crypto.hash.sha2.Sha256;
 const Secp256k1 = crypto.ecc.Secp256k1;
-const hash160 = @import("bip32.zig").hash160;
+const bip32 = @import("bip32.zig");
+const hash160 = bip32.hash160;
 
 // =============================================================================
 // Side-channel mitigations guard
@@ -77,13 +78,6 @@ pub const MAX_TX_SIZE: usize = 100000;
 /// Sized by the LARGEST script this builder can emit, which is a standards-conformant
 /// OP_RETURN: 1 byte OP_RETURN + 2 bytes OP_PUSHDATA1 and its length + 80 bytes of payload
 /// = 83. Every other form (P2PKH 25, P2SH 23, P2WPKH 22, P2TR 34) fits well inside it.
-///
-/// This was 64 while `addOpReturnOutput` accepted the full 80-byte payload the standard
-/// allows — so any payload of 63 bytes or more wrote past the row, and the slice handed to
-/// the serialiser and to the BIP143 sighash then read up to 19 bytes of whatever followed
-/// it in memory. `init()` leaves this array `undefined`, so those would have been
-/// uninitialised process bytes, signed and published to a public ledger. The Apple slices
-/// build with safety checks compiled out, so nothing would have caught it at runtime.
 pub const OUTPUT_SCRIPT_CAPACITY: usize = 83;
 
 // =============================================================================
@@ -135,12 +129,18 @@ pub const SpendableUtxo = struct {
 // Output Destination
 // =============================================================================
 
-/// Transaction output destination
+/// Transaction output destination. It holds its script itself, so a builder can be copied or
+/// returned by value.
 pub const TxDestination = struct {
     /// Value in satoshis
     value: u64,
-    /// Script pubkey (locking script)
-    script_pubkey: []const u8,
+    script: [OUTPUT_SCRIPT_CAPACITY]u8,
+    script_len: u8,
+
+    /// The locking script.
+    pub fn scriptPubkey(self: *const TxDestination) []const u8 {
+        return self.script[0..self.script_len];
+    }
 };
 
 // =============================================================================
@@ -157,8 +157,6 @@ pub const TxBuilder = struct {
     inputs: [MAX_INPUTS]SpendableUtxo,
     input_count: usize,
     outputs: [MAX_OUTPUTS]TxDestination,
-    output_scripts: [MAX_OUTPUTS][OUTPUT_SCRIPT_CAPACITY]u8, // Storage for script data
-    output_script_lens: [MAX_OUTPUTS]usize,
     output_count: usize,
     locktime: u32,
 
@@ -169,8 +167,6 @@ pub const TxBuilder = struct {
             .inputs = undefined,
             .input_count = 0,
             .outputs = undefined,
-            .output_scripts = undefined,
-            .output_script_lens = undefined,
             .output_count = 0,
             .locktime = 0,
         };
@@ -185,155 +181,70 @@ pub const TxBuilder = struct {
         self.input_count += 1;
     }
 
-    /// Add a P2WPKH output (pay to pubkey hash)
+    /// Append an output whose script is `parts` one after the other, OUTPUT_SCRIPT_CAPACITY
+    /// bytes at most.
+    fn addOutput(self: *Self, value: u64, parts: []const []const u8) TxBuilderError!void {
+        if (self.output_count >= MAX_OUTPUTS) return TxBuilderError.TooManyOutputs;
+        const output = &self.outputs[self.output_count];
+        output.value = value;
+        var len: usize = 0;
+        for (parts) |part| {
+            @memcpy(output.script[len..][0..part.len], part);
+            len += part.len;
+        }
+        output.script_len = @intCast(len);
+        self.output_count += 1;
+    }
+
+    fn addPayment(self: *Self, value: u64, parts: []const []const u8) TxBuilderError!void {
+        if (self.output_count >= MAX_OUTPUTS) return TxBuilderError.TooManyOutputs;
+        if (value < DUST_LIMIT) return TxBuilderError.OutputBelowDust;
+        return self.addOutput(value, parts);
+    }
+
+    /// Add a P2WPKH output (pay to pubkey hash): OP_0 <20-byte hash>
     pub fn addP2wpkhOutput(self: *Self, value: u64, pubkey_hash: *const [20]u8) TxBuilderError!void {
-        if (self.output_count >= MAX_OUTPUTS) {
-            return TxBuilderError.TooManyOutputs;
-        }
-        if (value < DUST_LIMIT) {
-            return TxBuilderError.OutputBelowDust;
-        }
-
-        // Build P2WPKH script: OP_0 <20-byte-hash>
-        var script: [22]u8 = undefined;
-        script[0] = 0x00; // OP_0 (witness version)
-        script[1] = 0x14; // Push 20 bytes
-        @memcpy(script[2..22], pubkey_hash);
-
-        @memcpy(self.output_scripts[self.output_count][0..22], &script);
-        self.output_script_lens[self.output_count] = 22;
-
-        self.outputs[self.output_count] = TxDestination{
-            .value = value,
-            .script_pubkey = self.output_scripts[self.output_count][0..22],
-        };
-        self.output_count += 1;
+        return self.addPayment(value, &.{ &.{ 0x00, 0x14 }, pubkey_hash });
     }
 
-    /// Add a P2PKH output (legacy pay to pubkey hash)
+    /// Add a P2PKH output (legacy pay to pubkey hash):
+    /// OP_DUP OP_HASH160 <20-byte hash> OP_EQUALVERIFY OP_CHECKSIG
     pub fn addP2pkhOutput(self: *Self, value: u64, pubkey_hash: *const [20]u8) TxBuilderError!void {
-        if (self.output_count >= MAX_OUTPUTS) {
-            return TxBuilderError.TooManyOutputs;
-        }
-        if (value < DUST_LIMIT) {
-            return TxBuilderError.OutputBelowDust;
-        }
-
-        // Build P2PKH script: OP_DUP OP_HASH160 <20-byte-hash> OP_EQUALVERIFY OP_CHECKSIG
-        var script: [25]u8 = undefined;
-        script[0] = 0x76; // OP_DUP
-        script[1] = 0xa9; // OP_HASH160
-        script[2] = 0x14; // Push 20 bytes
-        @memcpy(script[3..23], pubkey_hash);
-        script[23] = 0x88; // OP_EQUALVERIFY
-        script[24] = 0xac; // OP_CHECKSIG
-
-        @memcpy(self.output_scripts[self.output_count][0..25], &script);
-        self.output_script_lens[self.output_count] = 25;
-
-        self.outputs[self.output_count] = TxDestination{
-            .value = value,
-            .script_pubkey = self.output_scripts[self.output_count][0..25],
-        };
-        self.output_count += 1;
+        return self.addPayment(value, &.{ &.{ 0x76, 0xa9, 0x14 }, pubkey_hash, &.{ 0x88, 0xac } });
     }
 
-    /// Add a P2TR output (Taproot pay to x-only pubkey)
-    /// Used for Taproot addresses (bc1p...)
+    /// Add a P2TR output (bc1p...): OP_1 <32-byte x-only key>
     pub fn addP2trOutput(self: *Self, value: u64, x_only_pubkey: *const [32]u8) TxBuilderError!void {
-        if (self.output_count >= MAX_OUTPUTS) {
-            return TxBuilderError.TooManyOutputs;
-        }
-        if (value < DUST_LIMIT) {
-            return TxBuilderError.OutputBelowDust;
-        }
-
-        // Build P2TR script: OP_1 <32-byte-x-only-pubkey>
-        // OP_1 = 0x51, Push 32 bytes = 0x20
-        var script: [34]u8 = undefined;
-        script[0] = 0x51; // OP_1 (witness version 1)
-        script[1] = 0x20; // Push 32 bytes
-        @memcpy(script[2..34], x_only_pubkey);
-
-        @memcpy(self.output_scripts[self.output_count][0..34], &script);
-        self.output_script_lens[self.output_count] = 34;
-
-        self.outputs[self.output_count] = TxDestination{
-            .value = value,
-            .script_pubkey = self.output_scripts[self.output_count][0..34],
-        };
-        self.output_count += 1;
+        return self.addPayment(value, &.{ &.{ 0x51, 0x20 }, x_only_pubkey });
     }
 
-    /// Add OP_RETURN data output
+    /// Add an OP_RETURN output of 0 satoshis with at most 80 bytes of data
     pub fn addOpReturnOutput(self: *Self, data: []const u8) TxBuilderError!void {
-        if (self.output_count >= MAX_OUTPUTS) {
-            return TxBuilderError.TooManyOutputs;
-        }
-        if (data.len > 80) {
-            return TxBuilderError.BufferTooSmall;
-        }
-
-        // Build OP_RETURN script: OP_RETURN <data>
-        var script_len: usize = 0;
-        self.output_scripts[self.output_count][script_len] = 0x6a; // OP_RETURN
-        script_len += 1;
-
-        if (data.len <= 75) {
-            self.output_scripts[self.output_count][script_len] = @intCast(data.len);
-            script_len += 1;
-        } else {
-            self.output_scripts[self.output_count][script_len] = 0x4c; // OP_PUSHDATA1
-            script_len += 1;
-            self.output_scripts[self.output_count][script_len] = @intCast(data.len);
-            script_len += 1;
-        }
-
-        @memcpy(self.output_scripts[self.output_count][script_len .. script_len + data.len], data);
-        script_len += data.len;
-
-        self.output_script_lens[self.output_count] = script_len;
-        self.outputs[self.output_count] = TxDestination{
-            .value = 0,
-            .script_pubkey = self.output_scripts[self.output_count][0..script_len],
-        };
-        self.output_count += 1;
+        if (self.output_count >= MAX_OUTPUTS) return TxBuilderError.TooManyOutputs;
+        if (data.len > 80) return TxBuilderError.BufferTooSmall;
+        const len = [1]u8{@intCast(data.len)};
+        // OP_PUSHDATA1 (0x4c) from 76 bytes on.
+        const push: []const u8 = if (data.len > 75) &.{0x4c} else &.{};
+        return self.addOutput(0, &.{ &.{0x6a}, push, &len, data });
     }
 
-    /// Get total input value
-    /// Saturating, not wrapping.
-    ///
-    /// Input values arrive from a UTXO list a block explorer supplied, so they are
-    /// attacker-influenceable, and the Apple slices compile overflow checks OUT — a bare
-    /// `+=` would wrap silently. That matters because this feeds the insufficient-funds
-    /// comparison in `signTransaction`: a wrapped total can make outputs look affordable
-    /// when they are not. Saturating at `maxInt(u64)` keeps the comparison ordered the
-    /// right way (a suspiciously huge total fails the fee check rather than passing it),
-    /// which is the same discipline `ffi-grok.zig` already applies with `@addWithOverflow`
-    /// and `prev_tx.rs` with `checked_add`.
+    /// Sum of the values, or null when it does not fit in 64 bits. They come from a block
+    /// explorer, and the release archives have no overflow checks.
+    fn sumValues(items: anytype) ?u64 {
+        var total: u64 = 0;
+        for (items) |*item| total = std.math.add(u64, total, item.value) catch return null;
+        return total;
+    }
+
+    /// Total input value; maxInt(u64) when it is that or more. signTransaction refuses a sum
+    /// that does not fit.
     pub fn getTotalInputValue(self: *const Self) u64 {
-        var total: u64 = 0;
-        for (self.inputs[0..self.input_count]) |input| {
-            const sum = @addWithOverflow(total, input.value);
-            if (sum[1] != 0) return std.math.maxInt(u64);
-            total = sum[0];
-        }
-        return total;
+        return sumValues(self.inputs[0..self.input_count]) orelse std.math.maxInt(u64);
     }
 
-    /// Get total output value
-    /// Saturating, for the reason given on `getTotalInputValue` — and on this side the
-    /// saturation direction is what protects the fee check: an output total that would have
-    /// wrapped to a small number reads as enormous instead, so `inputs < outputs` refuses
-    /// the transaction rather than waving it through.
+    /// Total output value; maxInt(u64) when it is that or more, as for the inputs.
     pub fn getTotalOutputValue(self: *const Self) u64 {
-        var total: u64 = 0;
-        for (self.outputs[0..self.output_count]) |output| {
-            const sum = @addWithOverflow(total, output.value);
-            if (sum[1] != 0) return std.math.maxInt(u64);
-            total = sum[0];
-        }
-        return total;
+        return sumValues(self.outputs[0..self.output_count]) orelse std.math.maxInt(u64);
     }
 
     /// Calculate fee (inputs - outputs)
@@ -346,26 +257,20 @@ pub const TxBuilder = struct {
         return 0;
     }
 
-    /// Estimate transaction virtual size (for fee calculation)
+    /// Virtual size of the signed transaction with signatures of the greatest length (71 bytes
+    /// of DER for a low-S signature, and the sighash type), so that a fee taken from it is
+    /// never below the rate. A shorter signature makes the transaction at most a few vbytes
+    /// smaller.
     pub fn estimateVsize(self: *const Self) usize {
-        // Base transaction overhead
-        // Version (4) + marker (1) + flag (1) + input count (1-3) + output count (1-3) + locktime (4)
-        var base_size: usize = 10;
-
-        // Inputs: each P2WPKH input = 41 bytes base (outpoint + sequence + empty scriptSig)
-        base_size += self.input_count * 41;
-
-        // Outputs
-        for (self.outputs[0..self.output_count]) |output| {
-            base_size += 8 + 1 + output.script_pubkey.len; // value + script_len + script
+        // Version, counts, each input's outpoint, empty scriptSig and sequence, locktime.
+        var base_size: usize = 4 + varintSize(self.input_count) + self.input_count * 41 +
+            varintSize(self.output_count) + 4;
+        for (self.outputs[0..self.output_count]) |*output| {
+            base_size += 8 + varintSize(output.script_len) + output.script_len;
         }
-
-        // Witness: each P2WPKH = ~107 bytes (2 items: signature ~72 + pubkey 33)
-        const witness_size = self.input_count * 107;
-
-        // vsize = (base_size * 3 + base_size + witness_size) / 4
-        const weight = base_size * 3 + base_size + witness_size;
-        return (weight + 3) / 4;
+        // Marker and flag; for each input the item count and two pushes (72 and 33 bytes).
+        const witness_size = 2 + self.input_count * (1 + 1 + 72 + 1 + 33);
+        return (base_size * 4 + witness_size + 3) / 4;
     }
 };
 
@@ -571,8 +476,8 @@ fn computeHashOutputs(builder: *const TxBuilder, sighash_type: u32, input_index:
 
     // ALL (or any unrecognized base) commits to every output.
     var hasher = Sha256.init(.{});
-    for (builder.outputs[0..builder.output_count]) |output| {
-        feedOutputToHasher(&hasher, &output);
+    for (builder.outputs[0..builder.output_count]) |*output| {
+        feedOutputToHasher(&hasher, output);
     }
 
     var first_hash: [32]u8 = undefined;
@@ -589,14 +494,10 @@ fn feedOutputToHasher(hasher: *Sha256, output: *const TxDestination) void {
     std.mem.writeInt(u64, &value_bytes, output.value, .little);
     hasher.update(&value_bytes);
 
-    // Script length as varint
-    if (output.script_pubkey.len < 0xfd) {
-        hasher.update(&[_]u8{@intCast(output.script_pubkey.len)});
-    } else {
-        // For longer scripts, use proper varint encoding
-        hasher.update(&[_]u8{ 0xfd, @truncate(output.script_pubkey.len), @truncate(output.script_pubkey.len >> 8) });
-    }
-    hasher.update(output.script_pubkey);
+    const script = output.scriptPubkey();
+    comptime std.debug.assert(OUTPUT_SCRIPT_CAPACITY < 0xfd); // One byte holds every length.
+    hasher.update(&[_]u8{@intCast(script.len)});
+    hasher.update(script);
 }
 
 // =============================================================================
@@ -711,20 +612,11 @@ const Rfc6979 = struct {
     }
 };
 
-/// Derive compressed public key from private key
+/// Derive compressed public key from private key. A key outside 1...n-1 is InvalidPrivateKey,
+/// as signHash has it: std's ecdsa.KeyPair would reduce it and give the public key, and so an
+/// address, of another private key.
 pub fn derivePublicKey(private_key: *const [32]u8) TxBuilderError![33]u8 {
-    // Use ECDSA to derive public key
-    const Ecdsa = crypto.sign.ecdsa.Ecdsa(Secp256k1, Sha256);
-
-    var secret_key = Ecdsa.SecretKey.fromBytes(private_key.*) catch
-        return TxBuilderError.InvalidPrivateKey;
-    defer crypto.secureZero(u8, std.mem.asBytes(&secret_key));
-
-    var key_pair = Ecdsa.KeyPair.fromSecretKey(secret_key) catch
-        return TxBuilderError.InvalidPrivateKey;
-    defer crypto.secureZero(u8, std.mem.asBytes(&key_pair.secret_key));
-
-    return key_pair.public_key.toCompressedSec1();
+    return bip32.derivePublicKey(private_key) catch TxBuilderError.InvalidPrivateKey;
 }
 
 /// Convert signature to DER format (for Bitcoin)
@@ -838,8 +730,8 @@ pub fn serializedSignedSize(builder: *const TxBuilder, signed_inputs: []const Si
     // Each input: txid, vout, empty scriptSig length, nSequence.
     size += varintSize(builder.input_count) + builder.input_count * (32 + 4 + 1 + 4);
     size += varintSize(builder.output_count);
-    for (builder.outputs[0..builder.output_count]) |output| {
-        size += 8 + varintSize(output.script_pubkey.len) + output.script_pubkey.len;
+    for (builder.outputs[0..builder.output_count]) |*output| {
+        size += 8 + varintSize(output.script_len) + output.script_len;
     }
     // Each witness: item count, signature push, 33-byte pubkey push.
     for (signed_inputs) |signed| {
@@ -902,15 +794,16 @@ pub fn serializeSignedTransaction(
     pos += writeVarint(out[pos..], builder.output_count);
 
     // Outputs
-    for (builder.outputs[0..builder.output_count]) |output| {
+    for (builder.outputs[0..builder.output_count]) |*output| {
         // Value
         std.mem.writeInt(u64, out[pos..][0..8], output.value, .little);
         pos += 8;
 
         // Script length and script
-        pos += writeVarint(out[pos..], output.script_pubkey.len);
-        @memcpy(out[pos .. pos + output.script_pubkey.len], output.script_pubkey);
-        pos += output.script_pubkey.len;
+        const script = output.scriptPubkey();
+        pos += writeVarint(out[pos..], script.len);
+        @memcpy(out[pos..][0..script.len], script);
+        pos += script.len;
     }
 
     // Witness data (for each input)
@@ -982,9 +875,9 @@ pub fn signTransaction(
     if (builder.output_count == 0) return TxBuilderError.NoOutputs;
 
     // Check we have enough funds
-    if (builder.getTotalInputValue() < builder.getTotalOutputValue()) {
-        return TxBuilderError.InsufficientFunds;
-    }
+    const paid_in = TxBuilder.sumValues(builder.inputs[0..builder.input_count]) orelse return TxBuilderError.InsufficientFunds;
+    const paid_out = TxBuilder.sumValues(builder.outputs[0..builder.output_count]) orelse return TxBuilderError.InsufficientFunds;
+    if (paid_in < paid_out) return TxBuilderError.InsufficientFunds;
 
     var signed_inputs: [TxBuilder.MAX_INPUTS]SignedInput = undefined;
 
@@ -1239,7 +1132,10 @@ test "BIP143 sighash ANYONECANPAY zeros hashPrevouts" {
     // be all-zero for our non-empty input set.
     const real = computeHashPrevouts(&builder, SIGHASH_ALL);
     var all_zero = true;
-    for (real) |b| if (b != 0) { all_zero = false; break; };
+    for (real) |b| if (b != 0) {
+        all_zero = false;
+        break;
+    };
     try std.testing.expect(!all_zero);
 }
 
@@ -1249,7 +1145,10 @@ test "BIP143 sighash SINGLE and NONE zero hashSequence" {
     // ALL → real sequence commitment (non-zero for a builder with inputs).
     const seq_all = computeHashSequence(&builder, SIGHASH_ALL);
     var seq_all_zero = true;
-    for (seq_all) |b| if (b != 0) { seq_all_zero = false; break; };
+    for (seq_all) |b| if (b != 0) {
+        seq_all_zero = false;
+        break;
+    };
     try std.testing.expect(!seq_all_zero);
 
     // SINGLE / NONE / ANYONECANPAY → all-zero sequence commitment.
@@ -1471,4 +1370,98 @@ test "SpendableUtxo default sequence is DEFAULT_SEQUENCE" {
         .derivation_index = 0,
     };
     try std.testing.expectEqual(DEFAULT_SEQUENCE, u.sequence);
+}
+
+test "a builder that was copied signs the outputs it was given" {
+    const original = try std.testing.allocator.create(TxBuilder);
+    original.* = try buildVariantBuilder();
+    const copy = original.*;
+    @memset(std.mem.asBytes(original), 0xee);
+    std.testing.allocator.destroy(original);
+
+    var out: [1000]u8 = undefined;
+    const len = try signTransaction(&copy, &.{ TEST_PRIVKEY, TEST_PRIVKEY }, &out);
+    for ([_]u8{ 0xc3, 0xd4 }) |fill| {
+        const script = [_]u8{ 0x00, 0x14 } ++ @as([20]u8, @splat(fill));
+        try std.testing.expect(std.mem.indexOf(u8, out[0..len], &script) != null);
+    }
+}
+
+test "estimateVsize is the size with the longest signatures" {
+    const transaction = @import("transaction.zig");
+    const allocator = std.testing.allocator;
+    const owner = hash160(&(try derivePublicKey(&TEST_PRIVKEY)));
+    const out = try allocator.alloc(u8, MAX_TX_SIZE);
+    defer allocator.free(out);
+    // 253 is where a count takes three bytes.
+    for ([_]usize{ 1, 2, 3, 4, 100, 252, 253, 256 }) |inputs| for ([_]usize{ 1, 2, 253 }) |outputs| {
+        const builder = try allocator.create(TxBuilder);
+        defer allocator.destroy(builder);
+        builder.* = TxBuilder.init();
+        for (0..inputs) |i| try builder.addInput(.{
+            .txid = @splat(1),
+            .vout = @intCast(i),
+            .value = 1_000_000,
+            .pubkey_hash = owner,
+            .derivation_index = 0,
+        });
+        for (0..outputs) |i| switch (i % 3) {
+            0 => try builder.addP2trOutput(600, &@as([32]u8, @splat(2))),
+            1 => try builder.addP2pkhOutput(600, &@as([20]u8, @splat(3))),
+            else => try builder.addOpReturnOutput(&@as([80]u8, @splat(4))),
+        };
+        var signed: [TxBuilder.MAX_INPUTS]SignedInput = undefined;
+        for (signed[0..inputs]) |*s| s.* = .{ .signature = @splat(7), .sig_len = 72, .pubkey = @splat(2) };
+        const len = try serializeSignedTransaction(builder, signed[0..inputs], out);
+        const tx = try transaction.parseTransaction(allocator, out[0..len]);
+        defer transaction.freeTransaction(allocator, &tx);
+        try std.testing.expectEqual(tx.vsize, builder.estimateVsize());
+    };
+}
+
+test "a private key outside 1...n-1 has no public key" {
+    // SEC 2 section 2.4.1: the order n of secp256k1.
+    var key: [32]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&key, "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140");
+    _ = try derivePublicKey(&key); // n - 1
+    for ([_]u8{ 0x41, 0x42, 0xff }) |last| {
+        key[31] = last;
+        try std.testing.expectError(error.InvalidPrivateKey, derivePublicKey(&key));
+        try std.testing.expectError(error.InvalidPrivateKey, signHash(&@as([32]u8, @splat(1)), &key));
+    }
+    try std.testing.expectError(error.InvalidPrivateKey, derivePublicKey(&@as([32]u8, @splat(0))));
+}
+
+test "sums that do not fit in 64 bits are not signed" {
+    var out: [1000]u8 = undefined;
+    var builder = try buildVariantBuilder();
+    builder.inputs[0].value = std.math.maxInt(u64);
+    try std.testing.expectError(error.InsufficientFunds, signTransaction(&builder, &.{ TEST_PRIVKEY, TEST_PRIVKEY }, &out));
+    builder.outputs[0].value = std.math.maxInt(u64);
+    try std.testing.expectError(error.InsufficientFunds, signTransaction(&builder, &.{ TEST_PRIVKEY, TEST_PRIVKEY }, &out));
+    builder = try buildVariantBuilder();
+    builder.outputs[0].value = std.math.maxInt(u64);
+    try std.testing.expectError(error.InsufficientFunds, signTransaction(&builder, &.{ TEST_PRIVKEY, TEST_PRIVKEY }, &out));
+}
+
+test "output scripts and the dust limit" {
+    var builder = TxBuilder.init();
+    // BIP-86, first receiving address: the output key and its scriptPubKey.
+    var script: [34]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&script, "5120a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c");
+    try std.testing.expectError(error.OutputBelowDust, builder.addP2trOutput(545, script[2..]));
+    try std.testing.expectError(error.OutputBelowDust, builder.addP2wpkhOutput(545, script[2..22]));
+    try std.testing.expectError(error.OutputBelowDust, builder.addP2pkhOutput(545, script[2..22]));
+    try std.testing.expectEqual(@as(usize, 0), builder.output_count);
+    try builder.addP2trOutput(546, script[2..]);
+    try std.testing.expectEqualSlices(u8, &script, builder.outputs[0].scriptPubkey());
+
+    // Opcodes 1 to 75 push that many bytes; OP_PUSHDATA1 (76) takes the length from the next one.
+    const data: [81]u8 = @splat(0xab);
+    try builder.addOpReturnOutput(data[0..75]);
+    try std.testing.expectEqualSlices(u8, &([_]u8{ 0x6a, 75 } ++ data[0..75].*), builder.outputs[1].scriptPubkey());
+    try builder.addOpReturnOutput(data[0..76]);
+    try std.testing.expectEqualSlices(u8, &([_]u8{ 0x6a, 76, 76 } ++ data[0..76].*), builder.outputs[2].scriptPubkey());
+    try builder.addOpReturnOutput(data[0..80]);
+    try std.testing.expectError(error.BufferTooSmall, builder.addOpReturnOutput(&data));
 }

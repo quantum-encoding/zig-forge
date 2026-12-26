@@ -120,7 +120,8 @@ pub const BlockHeader = struct {
 
 /// Merkle Proof for SPV verification
 ///
-/// `tx_count` is REQUIRED to defeat CVE-2012-2459 (and related variants):
+/// `tx_count` is REQUIRED to defeat CVE-2017-12842 (and related variants), and only as good
+/// as its source: whoever chooses it chooses the depth. The reason:
 /// without binding the proof to the block's actual transaction count, an
 /// attacker can craft a proof whose depth/index happen to validate under an
 /// alternate tree interpretation (e.g. by presenting an internal merkle node
@@ -329,7 +330,7 @@ pub const SpvError = error{
 ///
 /// The proof is rejected unless it is pinned to the claimed block's transaction
 /// count: `proof.index` must be in range, and `proof.hashes.len` must equal the
-/// depth implied by `proof.tx_count`. This prevents the CVE-2012-2459 family of
+/// depth implied by `proof.tx_count`. This prevents the CVE-2017-12842 family of
 /// attacks where a crafted proof presents an internal merkle node as a leaf.
 ///
 /// The proof must also have the shape Bitcoin builds: at every level, a node that is the
@@ -582,7 +583,7 @@ test "Merkle Proof - single-tx block" {
 }
 
 test "Merkle Proof - reject index >= tx_count" {
-    // CVE-2012-2459 mitigation: an out-of-range index must be rejected even
+    // An out-of-range index must be rejected even
     // when the proof's hash path would otherwise produce the right root.
     const tx_hash = hashDoubleSha256("anything");
     const sibling = hashDoubleSha256("sibling");
@@ -608,7 +609,7 @@ test "Merkle Proof - reject zero tx_count" {
     try std.testing.expect(!verifyMerkleProof(tx_hash, tx_hash, proof));
 }
 
-test "Merkle Proof - reject mismatched proof depth (CVE-2012-2459)" {
+test "Merkle Proof - reject mismatched proof depth (CVE-2017-12842)" {
     // Construct a tree of 4 leaves, then try to validate the leaf as if it
     // belonged to a 2-tx block (depth 1 instead of 2). A depth-1 proof that
     // happens to produce a 32-byte digest matching some root would otherwise

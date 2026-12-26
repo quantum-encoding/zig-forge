@@ -168,214 +168,133 @@ fn hexCharToNibble(c: u8) ?u4 {
 // RESPONSE PARSING
 // =============================================================================
 
-/// Parse balance response: {"confirmed": N, "unconfirmed": M}
-pub fn parseBalanceResponse(json: []const u8) !struct { confirmed: u64, unconfirmed: i64 } {
-    // ELE-2: previously this function searched for `"confirmed":` and
-    // `"unconfirmed":` as substrings across the entire JSON document. That
-    // pattern is brittle in three ways:
-    //   1. Substring inside a string value (e.g. a server-info field
-    //      reading `"version":"\"confirmed\":42 in 2024"`) was indexed
-    //      as a real claim.
-    //   2. JSON escape sequences were not interpreted.
-    //   3. No structural validation — a top-level `null` or a `"result"`
-    //      that's a string instead of an object passed silently.
-    //
-    // Now we parse the document and validate structure: must be an
-    // object, must have an object-typed `result`, that result must have
-    // integer `confirmed` and `unconfirmed` fields.
+pub const ParseError = error{
+    /// Not JSON, no result, or a result or an entry of it that is not what was asked for.
+    ParseError,
+    /// The server answered with an error object.
+    ServerError,
+    OutOfMemory,
+};
+
+/// The member of a reply that matters to its caller, and whether there is an error. Members
+/// that nothing here reads are skipped, not stored: a reply comes from a server that may be
+/// hostile, and std.json.Value would keep them in a hash map whose collisions it can choose.
+fn Reply(comptime T: type) type {
+    return struct { result: ?T = null, @"error": NonNull = .{} };
+}
+
+/// Whether a member is there and not null. Its content is skipped.
+const NonNull = struct {
+    present: bool = false,
+
+    pub fn jsonParse(_: std.mem.Allocator, source: anytype, _: std.json.ParseOptions) !NonNull {
+        const present = try source.peekNextTokenType() != .null;
+        try source.skipValue();
+        return .{ .present = present };
+    }
+};
+
+/// An integer in lowest...highest, written as a number: std.json reads one in a string too.
+fn Integer(comptime lowest: i64, comptime highest: i64) type {
+    return struct {
+        value: i64,
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            if (try source.peekNextTokenType() != .number) return error.UnexpectedToken;
+            const value = try std.json.innerParse(i64, allocator, source, options);
+            if (value < lowest or value > highest) return error.Overflow;
+            return .{ .value = value };
+        }
+    };
+}
+
+const Satoshis = Integer(0, std.math.maxInt(i64));
+
+/// A transaction id in hex, stored in internal byte order.
+const Txid = struct {
+    bytes: [32]u8,
+
+    pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !Txid {
+        if (try source.peekNextTokenType() != .string) return error.UnexpectedToken;
+        const hex = try std.json.innerParse([]const u8, allocator, source, options);
+        var bytes = hexToScripthash(hex) catch return error.InvalidCharacter;
+        std.mem.reverse(u8, &bytes);
+        return .{ .bytes = bytes };
+    }
+};
+
+/// The result of a reply, in memory of `arena`.
+fn parseReply(comptime T: type, arena: std.mem.Allocator, json: []const u8) ParseError!T {
+    const options = std.json.ParseOptions{ .ignore_unknown_fields = true };
+    const reply = std.json.parseFromSliceLeaky(Reply(T), arena, json, options) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        // An error may come with a result of another type.
+        const other = std.json.parseFromSliceLeaky(Reply(NonNull), arena, json, options) catch return error.ParseError;
+        return if (other.@"error".present) error.ServerError else error.ParseError;
+    };
+    if (reply.@"error".present) return error.ServerError;
+    return reply.result orelse error.ParseError;
+}
+
+/// Parse a get_balance reply. Both numbers are required.
+pub fn parseBalanceResponse(json: []const u8) ParseError!struct { confirmed: u64, unconfirmed: i64 } {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    const alloc = arena.allocator();
-
-    var parsed = std.json.parseFromSlice(std.json.Value, alloc, json, .{}) catch
-        return error.ParseError;
-    defer parsed.deinit();
-
-    if (parsed.value != .object) return error.ParseError;
-    const result_val = parsed.value.object.get("result") orelse return error.ParseError;
-    if (result_val != .object) return error.ParseError;
-    const result = result_val.object;
-
-    const conf_val = result.get("confirmed") orelse return error.ParseError;
-    if (conf_val != .integer) return error.ParseError;
-    const conf_signed = conf_val.integer;
-    if (conf_signed < 0) return error.ParseError;
-
-    const unconf_val = result.get("unconfirmed") orelse return error.ParseError;
-    if (unconf_val != .integer) return error.ParseError;
-
-    return .{
-        .confirmed = @intCast(conf_signed),
-        .unconfirmed = unconf_val.integer,
-    };
+    const balance = try parseReply(struct {
+        confirmed: Satoshis,
+        unconfirmed: Integer(std.math.minInt(i64), std.math.maxInt(i64)),
+    }, arena.allocator(), json);
+    return .{ .confirmed = @intCast(balance.confirmed.value), .unconfirmed = balance.unconfirmed.value };
 }
 
-/// Parse a listunspent response into a UTXO array.
-///
-/// ELE-3: the pre-audit implementation found UTXO objects by walking a
-/// brace-depth counter that DID NOT account for `{` / `}` inside JSON
-/// string values — a UTXO whose `tx_hash` contained the literal byte `}`
-/// (e.g. a base64-encoded extension field) would corrupt the depth and
-/// produce truncated or doubled entries. The fix is `std.json` plus
-/// per-field type validation.
+/// Parse a listunspent reply. An entry that is not whole fails the whole reply: a wallet that
+/// is shown some of its coins, or a coin without its value, is shown a wrong balance.
 ///
 /// Caller owns the returned slice (`allocator.free` after use).
-pub fn parseUtxoResponse(
-    allocator: std.mem.Allocator,
-    json: []const u8,
-) ![]Utxo {
+pub fn parseUtxoResponse(allocator: std.mem.Allocator, json: []const u8) ParseError![]Utxo {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const alloc = arena.allocator();
+    const entries = try parseReply([]const struct {
+        tx_hash: Txid,
+        tx_pos: Integer(0, std.math.maxInt(u32)),
+        value: Satoshis,
+        // 0 in the mempool; some servers write -1 when a parent is there too.
+        height: Integer(-1, std.math.maxInt(u32)),
+    }, arena.allocator(), json);
 
-    var parsed = std.json.parseFromSlice(std.json.Value, alloc, json, .{}) catch
-        return error.ParseError;
-    defer parsed.deinit();
-
-    if (parsed.value != .object) return error.ParseError;
-    const result_val = parsed.value.object.get("result") orelse {
-        // No "result" key — return an empty array, matching the old
-        // forgiving behavior for malformed-but-shaped responses.
-        return try allocator.alloc(Utxo, 0);
+    const utxos = try allocator.alloc(Utxo, entries.len);
+    for (entries, utxos) |entry, *utxo| utxo.* = .{
+        .txid = entry.tx_hash.bytes,
+        .vout = @intCast(entry.tx_pos.value),
+        .value = @intCast(entry.value.value),
+        .height = @intCast(@max(entry.height.value, 0)),
     };
-    if (result_val != .array) return error.ParseError;
-    const items = result_val.array.items;
-
-    var utxos: std.ArrayListUnmanaged(Utxo) = .empty;
-    errdefer utxos.deinit(allocator);
-
-    for (items) |entry_val| {
-        if (entry_val != .object) continue; // skip malformed entry
-        if (utxoFromValue(entry_val.object)) |utxo| {
-            try utxos.append(allocator, utxo);
-        }
-    }
-
-    return utxos.toOwnedSlice(allocator);
+    return utxos;
 }
 
-/// Parse a get_history response into a TxHistoryEntry array.
+/// Parse a get_history reply, whole or not at all, like parseUtxoResponse. Only the fee is
+/// optional: servers send it for transactions in the mempool.
 ///
-/// ELE-3: same rationale as parseUtxoResponse.
 /// Caller owns the returned slice.
-pub fn parseHistoryResponse(
-    allocator: std.mem.Allocator,
-    json: []const u8,
-) ![]TxHistoryEntry {
+pub fn parseHistoryResponse(allocator: std.mem.Allocator, json: []const u8) ParseError![]TxHistoryEntry {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const alloc = arena.allocator();
+    const entries = try parseReply([]const struct {
+        tx_hash: Txid,
+        height: Integer(std.math.minInt(i32), std.math.maxInt(i32)),
+        fee: ?Satoshis = null,
+    }, arena.allocator(), json);
 
-    var parsed = std.json.parseFromSlice(std.json.Value, alloc, json, .{}) catch
-        return error.ParseError;
-    defer parsed.deinit();
-
-    if (parsed.value != .object) return error.ParseError;
-    const result_val = parsed.value.object.get("result") orelse {
-        return try allocator.alloc(TxHistoryEntry, 0);
+    const history = try allocator.alloc(TxHistoryEntry, entries.len);
+    for (entries, history) |entry, *h| h.* = .{
+        .txid = entry.tx_hash.bytes,
+        .height = @intCast(entry.height.value),
+        .fee = if (entry.fee) |fee| @intCast(fee.value) else 0,
     };
-    if (result_val != .array) return error.ParseError;
-    const items = result_val.array.items;
-
-    var entries: std.ArrayListUnmanaged(TxHistoryEntry) = .empty;
-    errdefer entries.deinit(allocator);
-
-    for (items) |entry_val| {
-        if (entry_val != .object) continue;
-        if (historyEntryFromValue(entry_val.object)) |entry| {
-            try entries.append(allocator, entry);
-        }
-    }
-
-    return entries.toOwnedSlice(allocator);
+    return history;
 }
 
-/// Build a Utxo from a parsed JSON object. Returns null if required
-/// fields (tx_hash) are missing or malformed.
-fn utxoFromValue(obj: std.json.ObjectMap) ?Utxo {
-    var utxo = Utxo{
-        .txid = undefined,
-        .vout = 0,
-        .value = 0,
-        .height = 0,
-    };
-
-    // tx_hash — required, 64 hex chars, reversed into Bitcoin-internal byte order
-    const tx_hash_val = obj.get("tx_hash") orelse return null;
-    if (tx_hash_val != .string) return null;
-    const hex = tx_hash_val.string;
-    if (hex.len != 64) return null;
-    for (0..32) |i| {
-        const high = hexCharToNibble(hex[i * 2]) orelse return null;
-        const low = hexCharToNibble(hex[i * 2 + 1]) orelse return null;
-        utxo.txid[31 - i] = (@as(u8, high) << 4) | @as(u8, low);
-    }
-
-    // tx_pos (vout) — required, non-negative integer
-    if (obj.get("tx_pos")) |v| {
-        if (v == .integer and v.integer >= 0 and v.integer <= std.math.maxInt(u32)) {
-            utxo.vout = @intCast(v.integer);
-        }
-    }
-
-    // value (satoshis) — required, non-negative integer
-    if (obj.get("value")) |v| {
-        if (v == .integer and v.integer >= 0) {
-            utxo.value = @intCast(v.integer);
-        }
-    }
-
-    // height — required, non-negative integer (UTXO entries are confirmed)
-    if (obj.get("height")) |v| {
-        if (v == .integer and v.integer >= 0 and v.integer <= std.math.maxInt(u32)) {
-            utxo.height = @intCast(v.integer);
-        }
-    }
-
-    return utxo;
-}
-
-/// Build a TxHistoryEntry from a parsed JSON object. Returns null if
-/// required fields are missing or malformed.
-fn historyEntryFromValue(obj: std.json.ObjectMap) ?TxHistoryEntry {
-    var entry = TxHistoryEntry{
-        .txid = undefined,
-        .height = 0,
-        .fee = 0,
-    };
-
-    // tx_hash — required, 64 hex chars
-    const tx_hash_val = obj.get("tx_hash") orelse return null;
-    if (tx_hash_val != .string) return null;
-    const hex = tx_hash_val.string;
-    if (hex.len != 64) return null;
-    for (0..32) |i| {
-        const high = hexCharToNibble(hex[i * 2]) orelse return null;
-        const low = hexCharToNibble(hex[i * 2 + 1]) orelse return null;
-        entry.txid[31 - i] = (@as(u8, high) << 4) | @as(u8, low);
-    }
-
-    // height — required, signed integer (can be 0 unconfirmed or negative
-    // for unconfirmed-with-unconfirmed-parents)
-    if (obj.get("height")) |v| {
-        if (v == .integer and v.integer >= std.math.minInt(i32) and v.integer <= std.math.maxInt(i32)) {
-            entry.height = @intCast(v.integer);
-        }
-    }
-
-    // fee — optional, non-negative integer
-    if (obj.get("fee")) |v| {
-        if (v == .integer and v.integer >= 0) {
-            entry.fee = @intCast(v.integer);
-        }
-    }
-
-    return entry;
-}
-
-/// True iff every byte of `s` is a lowercase hex digit (`0`-`9`, `a`-`f`).
-/// Bitcoin txids and raw transactions are canonical lowercase hex; an
-/// uppercase or non-hex byte means the string is not the value we expect.
+/// Raw transactions and txids are lowercase hex; anything else is not the value we expect.
 fn isLowerHex(s: []const u8) bool {
     for (s) |c| {
         switch (c) {
@@ -386,108 +305,41 @@ fn isLowerHex(s: []const u8) bool {
     return true;
 }
 
-/// Parse a `blockchain.transaction.broadcast` response and return the 64-char
-/// lowercase-hex txid.
-///
-/// Replaces the ffi.zig substring scanner (F2) that copied a fixed 64 bytes
-/// after the literal `"result":"` with no closing-quote check, no hex
-/// validation, and the `"error"` check running only *after* the result match
-/// — so a short `"result":"ok"` copied trailing JSON as a txid, and a server
-/// that returned error text as a string `result` was reported as a successful
-/// broadcast with a garbage txid. Now: parse structurally, reject error
-/// responses first, require a `result` that is exactly 64 lowercase-hex chars.
-pub fn parseBroadcastResponse(json: []const u8) ![64]u8 {
+/// A string result, not the array of numbers that std.json takes for []const u8 too.
+const Text = struct {
+    bytes: []const u8,
+
+    pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !Text {
+        if (try source.peekNextTokenType() != .string) return error.UnexpectedToken;
+        return .{ .bytes = try std.json.innerParse([]const u8, allocator, source, options) };
+    }
+};
+
+/// Parse a transaction.broadcast reply: the txid, exactly 64 lowercase hex characters.
+pub fn parseBroadcastResponse(json: []const u8) ParseError![64]u8 {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    const alloc = arena.allocator();
-
-    var parsed = std.json.parseFromSlice(std.json.Value, alloc, json, .{}) catch
-        return error.ParseError;
-    defer parsed.deinit();
-
-    if (parsed.value != .object) return error.ParseError;
-    const obj = parsed.value.object;
-
-    // Reject error responses BEFORE looking at `result` — a string-typed
-    // `result` carrying error text must never be mistaken for a txid.
-    if (obj.get("error")) |err_val| {
-        if (err_val != .null) return error.ServerError;
-    }
-
-    const result_val = obj.get("result") orelse return error.ParseError;
-    if (result_val != .string) return error.ParseError;
-    const s = result_val.string;
-    if (s.len != 64) return error.ParseError;
-    if (!isLowerHex(s)) return error.ParseError;
-
-    var out: [64]u8 = undefined;
-    @memcpy(&out, s);
-    return out;
+    const txid = (try parseReply(Text, arena.allocator(), json)).bytes;
+    if (txid.len != 64 or !isLowerHex(txid)) return error.ParseError;
+    return txid[0..64].*;
 }
 
-/// Parse a `blockchain.transaction.get` (verbose=false) response and return
-/// the raw-transaction hex. Caller owns the returned slice (`allocator.free`).
-///
-/// Replaces the ffi.zig substring scanner (F2): reject error responses first,
-/// require a string `result` that is non-empty, even-length, lowercase hex.
-pub fn parseTxResponse(allocator: std.mem.Allocator, json: []const u8) ![]u8 {
+/// Parse a transaction.get (verbose=false) reply: the raw transaction, a non-empty, even
+/// number of lowercase hex characters. Caller owns the returned slice.
+pub fn parseTxResponse(allocator: std.mem.Allocator, json: []const u8) ParseError![]u8 {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    const alloc = arena.allocator();
-
-    var parsed = std.json.parseFromSlice(std.json.Value, alloc, json, .{}) catch
-        return error.ParseError;
-    defer parsed.deinit();
-
-    if (parsed.value != .object) return error.ParseError;
-    const obj = parsed.value.object;
-    if (obj.get("error")) |err_val| {
-        if (err_val != .null) return error.ServerError;
-    }
-
-    const result_val = obj.get("result") orelse return error.ParseError;
-    if (result_val != .string) return error.ParseError;
-    const s = result_val.string;
-    if (s.len == 0 or s.len % 2 != 0) return error.ParseError;
-    if (!isLowerHex(s)) return error.ParseError;
-
-    return allocator.dupe(u8, s) catch return error.ParseError;
+    const raw = (try parseReply(Text, arena.allocator(), json)).bytes;
+    if (raw.len == 0 or raw.len % 2 != 0 or !isLowerHex(raw)) return error.ParseError;
+    return allocator.dupe(u8, raw);
 }
 
-/// Parse a `blockchain.headers.subscribe` response and return the tip height.
-///
-/// Replaces the ffi.zig substring scanner (F2) that matched `"height":`
-/// anywhere in the document (so an error message containing that substring
-/// parsed as a height) and `@intCast`ed a u32 to c_int (an abort path on
-/// values ≥ 2³¹). Now: reject error responses first, require an object
-/// `result` with a non-negative integer `height` that fits in c_int.
-pub fn parseHeadersResponse(json: []const u8) !u32 {
+/// Parse a headers.subscribe reply: the tip's height, which the FFI returns as a c_int.
+pub fn parseHeadersResponse(json: []const u8) ParseError!u32 {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    const alloc = arena.allocator();
-
-    var parsed = std.json.parseFromSlice(std.json.Value, alloc, json, .{}) catch
-        return error.ParseError;
-    defer parsed.deinit();
-
-    if (parsed.value != .object) return error.ParseError;
-    const obj = parsed.value.object;
-    if (obj.get("error")) |err_val| {
-        if (err_val != .null) return error.ServerError;
-    }
-
-    const result_val = obj.get("result") orelse return error.ParseError;
-    if (result_val != .object) return error.ParseError;
-
-    const height_val = result_val.object.get("height") orelse return error.ParseError;
-    if (height_val != .integer) return error.ParseError;
-    const h = height_val.integer;
-    // Must be non-negative and fit in c_int — the FFI returns height as a
-    // c_int, so anything larger cannot be represented and is treated as
-    // malformed rather than aborting on the cast.
-    if (h < 0 or h > std.math.maxInt(c_int)) return error.ParseError;
-
-    return @intCast(h);
+    const tip = try parseReply(struct { height: Integer(0, std.math.maxInt(c_int)) }, arena.allocator(), json);
+    return @intCast(tip.height.value);
 }
 
 // =============================================================================
@@ -678,7 +530,7 @@ test "ELE-2: response with missing `result` errors instead of silently returning
     const json =
         \\{"jsonrpc":"2.0","error":{"code":-1,"message":"oops"},"id":1}
     ;
-    try std.testing.expectError(error.ParseError, parseBalanceResponse(json));
+    try std.testing.expectError(error.ServerError, parseBalanceResponse(json));
 }
 
 test "ELE-2: response with non-object `result` errors" {
@@ -744,12 +596,25 @@ test "ELE-3: UTXO with `}` inside a string value parses correctly (brace-depth f
     try std.testing.expectEqual(@as(u32, 1), utxos[0].height);
 }
 
-test "ELE-3: parseUtxoResponse missing `result` yields empty slice (back-compat)" {
-    const allocator = std.testing.allocator;
-    const json = "{\"jsonrpc\":\"2.0\",\"id\":1}";
-    const utxos = try parseUtxoResponse(allocator, json);
-    defer allocator.free(utxos);
-    try std.testing.expectEqual(@as(usize, 0), utxos.len);
+test "a list without a result, or with an error, is an error and not an empty list" {
+    inline for (.{
+        .{ "{\"jsonrpc\":\"2.0\",\"id\":1}", error.ParseError },
+        .{ "{}", error.ParseError },
+        .{ "{\"id\":1,\"result\":null}", error.ParseError },
+        .{ "{\"id\":1,\"result\":null,\"error\":null}", error.ParseError },
+        // A notification.
+        .{ "{\"method\":\"blockchain.headers.subscribe\",\"params\":[{\"height\":1}]}", error.ParseError },
+        .{ "{\"id\":1,\"error\":{\"code\":-101,\"message\":\"excessive resource usage\"}}", error.ServerError },
+        .{ "{\"id\":1,\"error\":\"busy\",\"result\":[]}", error.ServerError },
+        .{ "{\"id\":1,\"result\":\"history too large\",\"error\":{\"code\":1}}", error.ServerError },
+    }) |case| {
+        try std.testing.expectError(case[1], parseUtxoResponse(std.testing.allocator, case[0]));
+        try std.testing.expectError(case[1], parseHistoryResponse(std.testing.allocator, case[0]));
+    }
+    inline for (.{ "{\"id\":1,\"result\":[]}", "{\"id\":1,\"result\":[],\"error\":null}" }) |json| {
+        try std.testing.expectEqual(0, (try parseUtxoResponse(std.testing.allocator, json)).len);
+        try std.testing.expectEqual(0, (try parseHistoryResponse(std.testing.allocator, json)).len);
+    }
 }
 
 test "ELE-3: parseUtxoResponse non-array `result` errors" {
@@ -758,19 +623,83 @@ test "ELE-3: parseUtxoResponse non-array `result` errors" {
     try std.testing.expectError(error.ParseError, parseUtxoResponse(allocator, json));
 }
 
-test "ELE-3: UTXO entry with wrong-length tx_hash is skipped, not parsed as garbage" {
-    const allocator = std.testing.allocator;
-    const json =
-        \\{"jsonrpc":"2.0","result":[
-        \\  {"tx_hash":"too_short","tx_pos":0,"value":42,"height":1},
-        \\  {"tx_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","tx_pos":0,"value":42,"height":1}
-        \\],"id":2}
-    ;
-    const utxos = try parseUtxoResponse(allocator, json);
-    defer allocator.free(utxos);
+test "one entry that is not whole fails the whole list" {
+    const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const good = "{\"tx_hash\":\"" ++ hash ++ "\",\"tx_pos\":0,\"value\":42,\"height\":1}";
+    const with = struct {
+        fn entry(comptime rest: []const u8) []const u8 {
+            return "{\"tx_hash\":\"" ++ hash ++ "\"" ++ rest ++ "}";
+        }
+    }.entry;
+    inline for (.{
+        "17",
+        "null",
+        "{}",
+        "{\"tx_hash\":\"too_short\",\"tx_pos\":0,\"value\":42,\"height\":1}",
+        "{\"tx_hash\":\"" ++ hash[0..63] ++ "g\",\"tx_pos\":0,\"value\":42,\"height\":1}",
+        comptime with(",\"value\":42,\"height\":1"),
+        comptime with(",\"tx_pos\":0,\"height\":1"),
+        comptime with(",\"tx_pos\":0,\"value\":42"),
+        comptime with(",\"tx_pos\":4294967296,\"value\":42,\"height\":1"),
+        comptime with(",\"tx_pos\":-1,\"value\":42,\"height\":1"),
+        comptime with(",\"tx_pos\":0,\"value\":-1,\"height\":1"),
+        comptime with(",\"tx_pos\":0,\"value\":0.5,\"height\":1"),
+        comptime with(",\"tx_pos\":0,\"value\":\"42\",\"height\":1"),
+        comptime with(",\"tx_pos\":0,\"value\":9223372036854775808,\"height\":1"),
+        comptime with(",\"tx_pos\":0,\"value\":42,\"value\":43,\"height\":1"),
+        comptime with(",\"tx_pos\":0,\"value\":42,\"height\":-2"),
+    }) |bad| {
+        const json = "{\"id\":1,\"result\":[" ++ good ++ "," ++ bad ++ "]}";
+        try std.testing.expectError(error.ParseError, parseUtxoResponse(std.testing.allocator, json));
+    }
+    inline for (.{
+        comptime with(""),
+        comptime with(",\"height\":2147483648"),
+        comptime with(",\"height\":0,\"fee\":-1"),
+        comptime with(",\"height\":0,\"fee\":\"1\""),
+    }) |bad| {
+        const json = "{\"id\":1,\"result\":[" ++ good ++ "," ++ bad ++ "]}";
+        try std.testing.expectError(error.ParseError, parseHistoryResponse(std.testing.allocator, json));
+    }
+    // The first byte shown is the last one stored.
+    const utxos = try parseUtxoResponse(std.testing.allocator, "{\"result\":[" ++ good ++ "," ++ comptime with(",\"tx_pos\":4294967295,\"value\":0,\"height\":-1") ++ "]}");
+    defer std.testing.allocator.free(utxos);
+    try std.testing.expectEqual(@as(u8, 0x01), utxos[0].txid[31]);
+    try std.testing.expectEqual(@as(u8, 0xef), utxos[0].txid[0]);
+    try std.testing.expectEqual(@as(u32, 0xffffffff), utxos[1].vout);
+    try std.testing.expectEqual(@as(u32, 0), utxos[1].height);
+}
 
-    // First entry skipped (bad tx_hash); only the second is returned.
-    try std.testing.expectEqual(@as(usize, 1), utxos.len);
+test "a txid or a raw transaction that is not lowercase hex is refused" {
+    const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    try std.testing.expectEqualStrings(hash, &(try parseBroadcastResponse("{\"result\":\"" ++ hash ++ "\"}")));
+    inline for (.{ hash[0..63], hash ++ "0", hash[0..63] ++ "F", hash[0..63] ++ "g", "" }) |bad| {
+        try std.testing.expectError(error.ParseError, parseBroadcastResponse("{\"result\":\"" ++ bad ++ "\"}"));
+    }
+    inline for (.{ "", "0", "012", "0g", "0F", " 0" }) |bad| {
+        try std.testing.expectError(error.ParseError, parseTxResponse(std.testing.allocator, "{\"result\":\"" ++ bad ++ "\"}"));
+    }
+}
+
+test "members that are not read are not stored" {
+    // 20,000 of them, in the reply, its error and an entry; reading takes less memory than they do.
+    var json: std.ArrayListUnmanaged(u8) = .empty;
+    defer json.deinit(std.testing.allocator);
+    for ([_][]const u8{
+        "{\"result\":[{\"tx_hash\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"tx_pos\":0,\"value\":1,\"height\":1,\"a\":{",
+        "}}],\"b\":{",
+        "},\"error\":null}",
+    }, 0..) |part, i| {
+        try json.appendSlice(std.testing.allocator, part);
+        if (i == 2) break;
+        for (0..10_000) |n| {
+            var member: [16]u8 = undefined;
+            try json.appendSlice(std.testing.allocator, try std.fmt.bufPrint(&member, "{s}\"{d}\":1", .{ if (n == 0) "" else ",", n }));
+        }
+    }
+    var memory: [8192]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&memory);
+    try std.testing.expectEqual(1, (try parseUtxoResponse(fixed.allocator(), json.items)).len);
 }
 
 test "ELE-3: parseHistoryResponse handles negative height (unconfirmed-with-unconfirmed-parents)" {

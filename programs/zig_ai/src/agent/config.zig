@@ -31,6 +31,7 @@ pub const SandboxConfig = struct {
     isolation: security.Isolation = .none,
     jail_program: []const u8 = "zig-jail",
     jail_profiles: ?[]const u8 = null,
+    pass_env: []const []const u8 = &.{},
 };
 
 pub const ExecuteCommandConfig = struct {
@@ -330,6 +331,10 @@ pub const AgentConfig = struct {
                 config.sandbox.writable_paths = try parseStringArray(&config, wp.array.items);
             }
 
+            if (sandbox_obj.get("pass_env")) |pe| {
+                config.sandbox.pass_env = try parseStringArray(&config, pe.array.items);
+            }
+
             if (sandbox_obj.get("readonly_paths")) |rp| {
                 config.sandbox.readonly_paths = try parseStringArray(&config, rp.array.items);
             }
@@ -553,7 +558,7 @@ fn parseConfirmationRules(config: *AgentConfig, items: []const std.json.Value) !
         const obj = item.object;
 
         // Tool name is required
-        const tool = if (obj.get("tool")) |t| try dupeAndTrack(config, t.string) else continue;
+        const tool = if (obj.get("tool")) |t| try dupeAndTrack(config, t.string) else "";
 
         // Pattern is optional
         const pattern = if (obj.get("pattern")) |p| try dupeAndTrack(config, p.string) else null;

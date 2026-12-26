@@ -14,7 +14,11 @@ Supporting exports: `get_result_ptr()`, `get_result_len()`, `get_error_code()`, 
 
 ## Randomness
 
-On the shipped `wasm32-freestanding` target, random bytes come from the JS host import `env.js_get_random_bytes(ptr, len)`, which the host must back with `crypto.getRandomValues`. On the native (test-only) target the extern import is comptime-eliminated and a `std.Random` CSPRNG is used instead, so the module can be compiled and exercised without a JS host — that native path is never present in the shipped wasm binary.
+On the shipped `wasm32-freestanding` target, random bytes come from the JS host import `env.js_get_random_bytes(ptr, len)`, which the host must back with `crypto.getRandomValues`. Elsewhere they come from the operating system (`getrandom` on Linux, `arc4random_buf` on macOS, iOS and the BSDs); a target with neither does not compile. When there are no random bytes, `generate_api_key()` returns `0` and the result is empty.
+
+## Passing input
+
+Write secrets, messages and expected MACs to `get_input_ptr()`, at most `get_input_size()` bytes (4,096 of secret, 65,536 of message and 64 of MAC fit together), and call `clear_input_buf()` afterwards. Other places in the instance's memory may be the module's own stack or data.
 
 ## Result-buffer lifecycle
 

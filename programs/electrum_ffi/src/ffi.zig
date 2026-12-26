@@ -33,11 +33,34 @@ threadlocal var last_error_len: usize = 0;
 /// Map an internal parse error to a C-ABI result code. `error.ServerError`
 /// (the response carried a JSON-RPC error object) maps to `server_error`;
 /// everything else (malformed JSON, wrong result type/shape) is `parse_error`.
-fn resultForError(err: anyerror) ElectrumResult {
-    return switch (err) {
-        error.ServerError => .server_error,
-        else => .parse_error,
-    };
+fn resultForError(err: electrum.ParseError) c_int {
+    return @intFromEnum(switch (err) {
+        error.ServerError => failure: {
+            setLastError("Server returned an error");
+            break :failure ElectrumResult.server_error;
+        },
+        error.ParseError => failure: {
+            setLastError("Failed to parse response");
+            break :failure ElectrumResult.parse_error;
+        },
+        error.OutOfMemory => failure: {
+            setLastError("Out of memory");
+            break :failure ElectrumResult.parse_error;
+        },
+    });
+}
+
+/// Copy a parsed list out. More entries than fit are buffer_too_small, with the buffer filled:
+/// a list is never cut without a word.
+fn copyList(comptime To: type, entries: anytype, out: [*c]To, max: usize, comptime convert: anytype) c_int {
+    if (@intFromPtr(out) != 0) {
+        for (entries[0..@min(entries.len, max)], 0..) |entry, i| out[i] = convert(entry);
+        if (entries.len > max) {
+            setLastError("Buffer too small for all entries");
+            return @intFromEnum(ElectrumResult.buffer_too_small);
+        }
+    }
+    return std.math.cast(c_int, entries.len) orelse @intFromEnum(ElectrumResult.buffer_too_small);
 }
 
 fn setLastError(msg: []const u8) void {
@@ -390,16 +413,14 @@ export fn electrum_build_version_request(
 export fn electrum_parse_balance_response(
     response: [*c]const u8,
     response_len: usize,
-    out_balance: *CBalance,
+    maybe_out_balance: ?*CBalance,
 ) c_int {
-    if (@intFromPtr(response) == 0 or @intFromPtr(out_balance) == 0) {
+    const out_balance = maybe_out_balance orelse return @intFromEnum(ElectrumResult.null_pointer);
+    if (@intFromPtr(response) == 0) {
         return @intFromEnum(ElectrumResult.null_pointer);
     }
 
-    const balance = electrum.parseBalanceResponse(response[0..response_len]) catch {
-        setLastError("Failed to parse balance response");
-        return @intFromEnum(ElectrumResult.parse_error);
-    };
+    const balance = electrum.parseBalanceResponse(response[0..response_len]) catch |err| return resultForError(err);
 
     out_balance.confirmed = balance.confirmed;
     out_balance.unconfirmed = balance.unconfirmed;
@@ -408,68 +429,50 @@ export fn electrum_parse_balance_response(
 }
 
 /// Parse a listunspent response
-/// Returns number of UTXOs parsed, or negative error code
+///
+/// Returns the number of UTXOs, or a negative error code; buffer_too_small when there are more
+/// than max_utxos, with the first max_utxos written. With out_utxos null and max_utxos 0 it
+/// only counts them.
 export fn electrum_parse_listunspent_response(
     response: [*c]const u8,
     response_len: usize,
     out_utxos: [*c]CUtxo,
     max_utxos: usize,
 ) c_int {
-    if (@intFromPtr(response) == 0 or @intFromPtr(out_utxos) == 0) {
+    if (@intFromPtr(response) == 0 or (@intFromPtr(out_utxos) == 0 and max_utxos != 0)) {
         return @intFromEnum(ElectrumResult.null_pointer);
     }
-
     const allocator = std.heap.page_allocator;
-
-    const utxos = electrum.parseUtxoResponse(allocator, response[0..response_len]) catch {
-        setLastError("Failed to parse UTXO response");
-        return @intFromEnum(ElectrumResult.parse_error);
-    };
+    const utxos = electrum.parseUtxoResponse(allocator, response[0..response_len]) catch |err| return resultForError(err);
     defer allocator.free(utxos);
-
-    const copy_count = @min(utxos.len, max_utxos);
-    for (utxos[0..copy_count], 0..) |utxo, i| {
-        out_utxos[i] = CUtxo{
-            .txid = utxo.txid,
-            .vout = utxo.vout,
-            .value = utxo.value,
-            .height = utxo.height,
-        };
-    }
-
-    return @intCast(copy_count);
+    return copyList(CUtxo, utxos, out_utxos, max_utxos, struct {
+        fn convert(utxo: electrum.Utxo) CUtxo {
+            return .{ .txid = utxo.txid, .vout = utxo.vout, .value = utxo.value, .height = utxo.height };
+        }
+    }.convert);
 }
 
 /// Parse a get_history response
-/// Returns number of history entries parsed, or negative error code
+///
+/// Returns the number of entries, or a negative error code; buffer_too_small and counting are
+/// as for electrum_parse_listunspent_response.
 export fn electrum_parse_history_response(
     response: [*c]const u8,
     response_len: usize,
     out_entries: [*c]CTxHistoryEntry,
     max_entries: usize,
 ) c_int {
-    if (@intFromPtr(response) == 0 or @intFromPtr(out_entries) == 0) {
+    if (@intFromPtr(response) == 0 or (@intFromPtr(out_entries) == 0 and max_entries != 0)) {
         return @intFromEnum(ElectrumResult.null_pointer);
     }
-
     const allocator = std.heap.page_allocator;
-
-    const entries = electrum.parseHistoryResponse(allocator, response[0..response_len]) catch {
-        setLastError("Failed to parse history response");
-        return @intFromEnum(ElectrumResult.parse_error);
-    };
+    const entries = electrum.parseHistoryResponse(allocator, response[0..response_len]) catch |err| return resultForError(err);
     defer allocator.free(entries);
-
-    const copy_count = @min(entries.len, max_entries);
-    for (entries[0..copy_count], 0..) |entry, i| {
-        out_entries[i] = CTxHistoryEntry{
-            .txid = entry.txid,
-            .height = entry.height,
-            .fee = entry.fee,
-        };
-    }
-
-    return @intCast(copy_count);
+    return copyList(CTxHistoryEntry, entries, out_entries, max_entries, struct {
+        fn convert(entry: electrum.TxHistoryEntry) CTxHistoryEntry {
+            return .{ .txid = entry.txid, .height = entry.height, .fee = entry.fee };
+        }
+    }.convert);
 }
 
 /// Parse a broadcast response to extract txid
@@ -487,10 +490,7 @@ export fn electrum_parse_broadcast_response(
 
     // Structural parse (F2): reject error responses first, require a
     // `result` that is exactly 64 lowercase-hex chars before writing a txid.
-    const txid = electrum.parseBroadcastResponse(resp) catch |err| {
-        setLastError("Failed to parse broadcast response");
-        return @intFromEnum(resultForError(err));
-    };
+    const txid = electrum.parseBroadcastResponse(resp) catch |err| return resultForError(err);
     @memcpy(out_txid_hex[0..64], &txid);
     return @intFromEnum(ElectrumResult.success);
 }
@@ -512,10 +512,7 @@ export fn electrum_parse_get_tx_response(
 
     // Structural parse (F2): reject error responses first, require a
     // non-empty, even-length, lowercase-hex string `result`.
-    const raw = electrum.parseTxResponse(allocator, resp) catch |err| {
-        setLastError("Failed to parse transaction response");
-        return @intFromEnum(resultForError(err));
-    };
+    const raw = electrum.parseTxResponse(allocator, resp) catch |err| return resultForError(err);
     defer allocator.free(raw);
 
     if (raw.len > out_raw_tx_size) {
@@ -540,10 +537,7 @@ export fn electrum_parse_headers_response(
 
     // Structural parse (F2): reject error responses first, require an object
     // `result` with a non-negative integer `height` that fits in c_int.
-    const height = electrum.parseHeadersResponse(resp) catch |err| {
-        setLastError("Failed to parse headers response");
-        return @intFromEnum(resultForError(err));
-    };
+    const height = electrum.parseHeadersResponse(resp) catch |err| return resultForError(err);
     // parseHeadersResponse guarantees height <= maxInt(c_int).
     return @intCast(height);
 }
@@ -618,6 +612,46 @@ test "parse balance response" {
     try std.testing.expectEqual(@as(i64, -1000), balance.unconfirmed);
 }
 
+test "a list longer than the buffer is buffer_too_small, and can be counted" {
+    const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const one = "{\"tx_hash\":\"" ++ hash ++ "\",\"tx_pos\":7,\"value\":42,\"height\":5}";
+    const response = "{\"id\":1,\"result\":[" ++ one ++ "," ++ one ++ "," ++ one ++ "]}";
+    inline for (.{
+        .{ electrum_parse_listunspent_response, CUtxo },
+        .{ electrum_parse_history_response, CTxHistoryEntry },
+    }) |case| {
+        const parse, const Entry = case;
+        var out: [3]Entry = undefined;
+        out[2].height = 99;
+        try std.testing.expectEqual(@as(c_int, 3), parse(response, response.len, null, 0));
+        try std.testing.expectEqual(@as(c_int, -4), parse(response, response.len, null, 1));
+        try std.testing.expectEqual(@as(c_int, -3), parse(response, response.len, &out, 2));
+        try std.testing.expectEqual(5, out[1].height);
+        try std.testing.expectEqual(99, out[2].height);
+        try std.testing.expectEqual(@as(c_int, -3), parse(response, response.len, &out, 0));
+        try std.testing.expectEqual(@as(c_int, 3), parse(response, response.len, &out, 3));
+        try std.testing.expectEqual(5, out[2].height);
+    }
+}
+
+test "a server's error has a code and a message of its own" {
+    const response = "{\"id\":1,\"error\":{\"code\":1,\"message\":\"busy\"}}";
+    var utxos: [1]CUtxo = undefined;
+    var history: [1]CTxHistoryEntry = undefined;
+    var balance: CBalance = undefined;
+    var text: [64]u8 = undefined;
+    for ([_]c_int{
+        electrum_parse_listunspent_response(response, response.len, &utxos, 1),
+        electrum_parse_history_response(response, response.len, &history, 1),
+        electrum_parse_balance_response(response, response.len, &balance),
+        electrum_parse_broadcast_response(response, response.len, &text),
+        electrum_parse_get_tx_response(response, response.len, &text, text.len),
+        electrum_parse_headers_response(response, response.len),
+    }) |code| try std.testing.expectEqual(@as(c_int, -6), code);
+    const len = electrum_get_error(&text, text.len);
+    try std.testing.expectEqualStrings("Server returned an error", text[0..len]);
+}
+
 /// FFI panic seal: convert any panic into an immediate abort() so it can never
 /// unwind across the C ABI into the Rust host (which would be undefined behaviour).
 fn ffiPanic(msg: []const u8, ret_addr: ?usize) noreturn {
@@ -632,4 +666,3 @@ fn ffiPanic(msg: []const u8, ret_addr: ?usize) noreturn {
 /// check (outOfBounds, unwrapNull, integerOverflow, …) into it. The previous
 /// 3-arg `pub fn panic` form only worked via a deprecated 0.16 compat shim.
 pub const panic = std.debug.FullPanic(ffiPanic);
-

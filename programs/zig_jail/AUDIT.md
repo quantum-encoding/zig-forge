@@ -27,7 +27,7 @@ All of `src/` and the profiles. What was found went through all of it, so versio
 
 | What | How much | Result |
 |---|---|---|
-| `tools/live.py`: tries to get past each promise, as a user and as root | 140 and 124 checks | all as expected |
+| `tools/live.py`: tries to get past each promise, as a user and as root | 148 and 132 checks | all as expected |
 | `zig build test` | 12 tests | pass; the filter is run by an interpreter of its own, for each rule |
 | `tools/mutate.py` | 59 mutations | all noticed, `MUTATIONS.md` |
 | The table of system calls against libseccomp's | 362 names | the same |
@@ -46,4 +46,5 @@ All of `src/` and the profiles. What was found went through all of it, so versio
 - Kernels other than 6.1, distributions that keep user namespaces from users, and containers around it.
 - Whether each shipped profile needs all that it allows. `aegis-safe`, `joplin-safe`, `web-safe` and `harvester-safe` were tried with `echo`, `python3` or `cat`, not with the programs that they are for.
 - Abstract sockets and services on localhost with the host's network: the program reaches them.
+- Which programs keep a socket with a path below the home directory: the profiles hide the usual places, and any other is reached.
 - Side channels, and the terminal's own reading of what the program prints.

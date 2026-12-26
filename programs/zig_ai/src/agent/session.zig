@@ -5,6 +5,7 @@
 //! Saves and loads orchestration sessions to/from JSON files
 
 const std = @import("std");
+const security = @import("security/mod.zig");
 const Allocator = std.mem.Allocator;
 const task_graph = @import("task_graph.zig");
 
@@ -70,11 +71,7 @@ pub const Session = struct {
         });
         defer self.allocator.free(content);
 
-        const path_z = try self.allocator.allocSentinel(u8, path.len, 0);
-        defer self.allocator.free(path_z);
-        @memcpy(path_z, path);
-
-        const file = std.c.fopen(path_z.ptr, "wb") orelse return error.OpenFailed;
+        const file = try security.openOwn(self.allocator, path, .write);
         defer _ = std.c.fclose(file);
 
         _ = std.c.fwrite(content.ptr, 1, content.len, file);
@@ -153,4 +150,27 @@ test "a session file has the goal as it was given" {
     try std.testing.expectEqualStrings(odd, loaded.goal);
     try std.testing.expectEqualStrings("{\"tasks\":[]}", loaded.plan_json);
     try std.testing.expectEqual(2, loaded.total_output_tokens);
+}
+
+test "a link in place of the agent's own files is not followed" {
+    const a = std.testing.allocator;
+    const tmp = if (std.c.getenv("TMPDIR")) |t| std.mem.trimEnd(u8, std.mem.span(t), "/") else "/tmp";
+    const target = try std.fmt.allocPrintSentinel(a, "{s}/zig-ai-own.{d}", .{ tmp, std.c.getpid() }, 0);
+    defer a.free(target);
+    const link = try std.fmt.allocPrintSentinel(a, "{s}.link", .{target}, 0);
+    defer a.free(link);
+    const f = std.c.fopen(target, "wb") orelse return error.Open;
+    _ = std.c.fwrite("kept", 1, 4, f);
+    _ = std.c.fclose(f);
+    defer _ = std.c.unlink(target);
+    try std.testing.expectEqual(0, std.c.symlink(target, link));
+    defer _ = std.c.unlink(link);
+
+    const s = Session{ .id = "i", .created_at = 0, .goal = "g", .plan_json = "[]", .total_input_tokens = 0, .total_output_tokens = 0, .allocator = a };
+    try std.testing.expectError(error.OpenFailed, s.save(link));
+    try std.testing.expectError(error.OpenFailed, @import("audit.zig").AuditLog.init(a, link));
+    const g = std.c.fopen(target, "rb") orelse return error.Open;
+    defer _ = std.c.fclose(g);
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("kept", buf[0..std.c.fread(&buf, 1, buf.len, g)]);
 }
