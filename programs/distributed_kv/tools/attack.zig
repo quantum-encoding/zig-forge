@@ -349,7 +349,7 @@ fn liar(gpa: Allocator, r: Random) !void {
                     3, 4 => .{ .append_answer = .{ .ok = r.boolean(), .match = index, .round = number(r, x.round) } },
                     else => .{ .append = .{ .prev_index = index, .prev_term = prev_term, .commit = number(r, x.lastIndex()), .round = number(r, 5), .entries = entries } },
                 };
-                try x.step(.{ .from = if (r.uintLessThan(u8, 30) == 0) number(r, 2) else r.intRangeAtMost(u64, 2, 3), .to = 1, .term = if (body == .vote_answer and r.boolean()) x.term +| 1 else term, .body = body });
+                try n.step(.{ .from = if (r.uintLessThan(u8, 30) == 0) number(r, 2) else r.intRangeAtMost(u64, 2, 3), .to = 1, .term = if (body == .vote_answer and r.boolean()) x.term +| 1 else term, .body = body });
             },
         }
         if (r.uintLessThan(u8, 4) > 0) n.flush(.{ .ctx = &sink, .send = Sink.send }, .{ .ctx = &sink, .reply = Sink.reply }) catch |err| {

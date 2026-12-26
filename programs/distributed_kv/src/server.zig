@@ -31,6 +31,7 @@ fn explain(err: anyerror) []const u8 {
         error.DiskFull => "the disk is full",
         error.CannotWrite => "the disk doesn't take what is written",
         error.TooManyDamagedEnds => "there are 1000 files raft.log.damaged-N already",
+        error.OtherList => "another node has another list of nodes. All need the same --id and --peer numbers. This node is new: remove its data directory, and begin again with the right list",
         error.OlderLog => "raft.log is an older copy: this node has confirmed more than it holds. It must not run with it",
         error.OtherVersion => "raft.log was made by another version of this program",
         else => "it can't go on",

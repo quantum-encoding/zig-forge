@@ -150,6 +150,8 @@ const Node = struct {
     rate: u64,
     wall_offset: u64,
     side: u8 = 0,
+    /// It stands still until then, and finds everything waiting.
+    asleep: u64 = 0,
     seen_commit: raft.Index = 0,
     wakes: u64 = 0,
 
@@ -157,7 +159,7 @@ const Node = struct {
         return n.sim.now * n.rate / 1000;
     }
     fn wall(n: *const Node) u64 {
-        return epoch + n.sim.now + n.wall_offset;
+        return epoch + n.sim.now +% n.wall_offset;
     }
 };
 const epoch = 1_800_000_000_000;
@@ -172,6 +174,8 @@ const Op = struct {
     value: [8]u8 = undefined,
     began: u64,
     ended: u64 = 0,
+    /// The answer says that it was not and won't be carried out.
+    refused: bool = false,
     reply: replica.Reply = .{ .status = .unknown },
     got: []const u8 = "",
 };
@@ -184,6 +188,9 @@ const Client = struct {
     asks: usize = 0,
     /// Since when it asks for a session.
     opening: bool = false,
+    /// An attempt had no answer, so it may have been carried out.
+    uncertain: bool = false,
+    waiting: bool = false,
 };
 
 const What = union(enum) {
@@ -228,6 +235,9 @@ pub const Sim = struct {
     double: u32,
     slow: u32,
     true_clocks: bool,
+    /// So many nodes' clocks may be anywhere.
+    jumping: usize,
+    max_log: usize,
     election_ms: u32,
     report: Report = .{},
     active: *Node = undefined,
@@ -268,6 +278,7 @@ pub const Sim = struct {
             .seed = s.random.int(u64),
             .max_append_bytes = 200,
             .election_ms = s.election_ms,
+            .max_log_bytes = s.max_log,
         }, n.log.storage(), restored, n.clock());
         n.up = true;
         n.seen_commit = 0;
@@ -368,6 +379,8 @@ pub const Sim = struct {
             const at: usize = @intCast(n.seen_commit);
             const e = r.log.items[at];
             if (at == s.committed.items.len) {
+                // However wrong the clocks of a few are, a key doesn't end long before its time.
+                if (e.kind == .command and std.mem.readInt(u64, e.data[0..8], .little) > epoch + s.now + 20_000) return error.TimeRanAhead;
                 try s.committed.append(s.gpa, .{ .term = e.term, .kind = e.kind, .data = try s.alloc().dupe(u8, e.data) });
             } else {
                 const c = s.committed.items[at];
@@ -389,6 +402,7 @@ pub const Sim = struct {
                 try s.newOp(i);
             }
         }
+        c.waiting = true;
         const request: kv.Request = if (c.op) |o| s.ops.items[o].request else .{ .op = .open };
         var w: std.Io.Writer.Allocating = .init(s.gpa);
         defer w.deinit();
@@ -417,6 +431,7 @@ pub const Sim = struct {
             request.number = c.number;
         }
         c.op = s.ops.items.len;
+        c.uncertain = false;
         try s.ops.append(s.gpa, .{ .client = i, .session = c.session, .number = request.number, .request = request, .began = s.now });
     }
 
@@ -434,13 +449,22 @@ pub const Sim = struct {
         const r = try wire.decodeReply(bytes);
         // Late answers to the same question are answers: this client only can't tell them from others here.
         if (try_number != c.try_number) return;
+        c.waiting = false;
         switch (r.status) {
-            .not_leader, .unknown, .busy => {
+            .not_leader, .unknown, .busy, .full => {
+                if (r.status == .unknown) c.uncertain = true;
+                if (r.status == .full) if (c.op) |o| {
+                    const op = &s.ops.items[o];
+                    if (!c.uncertain or s.calm) {
+                        op.refused = !c.uncertain;
+                        c.op = null;
+                    }
+                };
                 c.asks = if (r.leader) |l| l - 1 else s.random.uintLessThan(usize, s.nodes.len);
                 c.try_number += 1;
                 return s.push(s.random.intRangeAtMost(u64, 1, 100), .{ .client = .{ .client = i, .try_number = c.try_number } });
             },
-            .full, .invalid, .old, .session => return error.UnexpectedStatus,
+            .invalid, .old, .session => return error.UnexpectedStatus,
             .ok, .not_found, .version => {},
         }
         if (c.opening) {
@@ -468,6 +492,15 @@ pub const Sim = struct {
     fn trouble(s: *Sim) !void {
         if (s.calm) return;
         const n = &s.nodes[s.random.uintLessThan(usize, s.nodes.len)];
+        if (s.chance(200)) n.asleep = s.now + s.random.uintLessThan(u64, 5000);
+        if (s.chance(300)) for (s.nodes[0..s.jumping]) |*x| {
+            const year = 365 * 24 * 3600 * 1000;
+            x.wall_offset = switch (s.random.uintLessThan(u8, 3)) {
+                0 => 0,
+                1 => year,
+                else => 0 -% @as(u64, year),
+            };
+        };
         switch (s.random.uintLessThan(u8, 6)) {
             0, 1 => try s.crash(n),
             2 => for (s.nodes) |*x| {
@@ -486,6 +519,16 @@ pub const Sim = struct {
             if (first.at > until) break;
             const e = s.events.pop().?;
             s.now = e.at;
+            const sleeper: ?*Node = switch (e.what) {
+                .message => |m| &s.nodes[m.to],
+                .request => |q| &s.nodes[q.to],
+                .tick => |i| &s.nodes[i],
+                else => null,
+            };
+            if (sleeper) |n| if (n.asleep > s.now and n.up) {
+                try s.push(n.asleep - s.now, e.what);
+                continue;
+            };
             s.report.events += 1;
             switch (e.what) {
                 .message => |m| {
@@ -494,7 +537,8 @@ pub const Sim = struct {
                     if (!n.up or (n.side != m.from_side and !s.calm)) continue;
                     var arena = std.heap.ArenaAllocator.init(s.gpa);
                     defer arena.deinit();
-                    n.replica.raft.step(try wire.decode(arena.allocator(), m.bytes)) catch |err| {
+                    n.replica.raft.wall_ms = n.wall();
+                    n.replica.step(try wire.decode(arena.allocator(), m.bytes)) catch |err| {
                         if (err != error.StorageFailed) return err;
                         try s.crash(n);
                         continue;
@@ -517,12 +561,14 @@ pub const Sim = struct {
                 .tick => |i| {
                     const n = &s.nodes[i];
                     if (!n.up) continue;
+                    n.replica.raft.wall_ms = n.wall();
                     try n.replica.raft.tick(n.clock());
                     try s.flush(n);
                     if (n.up) try s.push(10, .{ .tick = i });
                 },
                 .client => |c| {
                     if (c.try_number != s.clients[c.client].try_number) continue;
+                    if (s.clients[c.client].waiting) s.clients[c.client].uncertain = true;
                     if (s.random.uintLessThan(u8, 3) == 0) s.clients[c.client].asks = s.random.uintLessThan(usize, s.nodes.len);
                     try s.ask(c.client);
                 },
@@ -610,6 +656,7 @@ pub const Sim = struct {
         const Point = struct { at: u64, place: u64, begins: bool, write: bool };
         var points: std.ArrayListUnmanaged(Point) = .empty;
         for (s.ops.items) |o| {
+            if (o.refused and done.contains(.{ .session = o.session, .number = o.number })) return error.RefusedAndDone;
             if (o.ended == 0) continue;
             const write = !o.request.isRead();
             const place = if (write) place: {
@@ -670,6 +717,8 @@ pub fn one(gpa: Allocator, seed: u64) !Report {
         .double = random.uintLessThan(u32, 200),
         .slow = random.uintLessThan(u32, 100),
         .true_clocks = random.boolean(),
+        .jumping = 0,
+        .max_log = if (random.uintLessThan(u8, 4) == 0) random.intRangeAtMost(usize, 1000, 6000) else 1 << 30,
         .election_ms = random.intRangeAtMost(u32, 200, 1200),
     };
     defer {
@@ -687,6 +736,7 @@ pub fn one(gpa: Allocator, seed: u64) !Report {
     }
     s.ids = try s.alloc().alloc(raft.NodeId, count);
     for (s.ids, 1..) |*id, i| id.* = i;
+    if (!s.true_clocks and random.boolean()) s.jumping = (count - 1) / 2;
     s.nodes = try s.alloc().alloc(Node, count);
     for (s.nodes, s.ids) |*n, id| n.* = .{
         .sim = &s,
@@ -714,12 +764,14 @@ pub fn one(gpa: Allocator, seed: u64) !Report {
     s.calm = true;
     for (s.nodes) |*n| {
         n.side = 0;
+        n.asleep = 0;
         n.disk.crash_in = null;
         try s.start(n);
     }
     try s.run(s.now + 20_000);
     for (s.clients) |c| if (c.op != null) return error.NoAnswer;
     for (s.nodes) |*n| {
+        if (n.replica.raft.clusterTime()) |t| if (@max(t, epoch + s.now) - @min(t, epoch + s.now) > 20_000) return error.WrongTime;
         if (n.replica.store.applied != s.committed.items.len) return error.LeftBehind;
         if (n.replica.store.digest() != s.nodes[0].replica.store.digest()) return error.NodesDiffer;
     }

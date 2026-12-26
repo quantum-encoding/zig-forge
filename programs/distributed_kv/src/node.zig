@@ -244,7 +244,7 @@ pub const Node = struct {
         self.polls.clearRetainingCapacity();
         // While there is no room `poll` would return at once, for nothing.
         try self.polls.append(gpa, .{ .fd = self.listener, .events = if (self.now >= self.accept_after) c.POLL.IN else 0, .revents = 0 });
-        var wait = wait_ms;
+        var wait = if (self.replica.more) 0 else wait_ms;
         for (self.conns.values()) |x| {
             var events: i16 = 0;
             if (x.held and x.wantsRead()) wait = 0;
@@ -258,6 +258,7 @@ pub const Node = struct {
         const now = net.monotonicMs();
         self.now = now;
         self.replica.raft.now = @max(self.replica.raft.now, now);
+        self.replica.raft.wall_ms = net.wallMs();
         for (self.conns.values()[0..count], self.polls.items[1..]) |x, p| {
             if (x.held and x.wantsRead()) try self.process(x);
             if (p.revents == 0 or x.state == .closed) continue;
@@ -274,6 +275,10 @@ pub const Node = struct {
         const role = self.replica.raft.role;
         if (role != self.was and (role == .leader or self.was == .leader)) log.info("{t} in term {d}", .{ role, self.replica.raft.term });
         self.was = role;
+        if (self.replica.unreadable > 0 and now >= self.tell_after) {
+            self.tell_after = now + tell_ms;
+            log.warn("the leader sends entries that this version can't read: they are not taken", .{});
+        }
         if (self.replica.raft.lost_by) |id| {
             self.replica.raft.lost_by = null;
             log.warn("node {d} has less in its log than it confirmed; it is sent again", .{id});
@@ -392,6 +397,9 @@ pub const Node = struct {
         x.in.items.len += n;
         x.heard = self.now;
         try self.process(x);
+        if (x.role == .peer and x.proved and x.to == null and x.in.items.len > 0) self.replica.raft.receiving(x.id) catch |err| {
+            if (err != error.OutOfMemory) return err;
+        };
     }
 
     fn process(self: *Node, x: *Conn) !void {
@@ -428,6 +436,9 @@ pub const Node = struct {
                     if (self.now >= self.tell_after) log.warn("node {d} has another list of nodes than this one, and is not spoken to", .{x.id});
                     self.tell_after = self.now + tell_ms;
                     x.state = .closed;
+                    // With an empty log it is this one that is new, or both are: then neither may help to elect a
+                    // leader, since each list could find a majority of its own.
+                    if (self.replica.raft.lastIndex() == 0) return error.OtherList;
                     break;
                 }
                 self.prove(x);
@@ -453,6 +464,7 @@ pub const Node = struct {
             x.proved = true;
             // Strangers learn nothing of the nodes: this is encrypted, and comes from whoever calls.
             try x.channel.seal(self.gpa, &x.out, &.{&std.mem.toBytes(std.mem.nativeToLittle(u64, wal.members(self.ids)))});
+            self.replica.raft.reconnected(h.id);
         } else {
             x.role = h.role;
             x.id = h.id;
@@ -504,7 +516,7 @@ pub const Node = struct {
                 x.state = .closed;
                 return;
             }
-            self.replica.raft.step(m) catch |err| if (err != error.OutOfMemory) return err;
+            self.replica.step(m) catch |err| if (err != error.OutOfMemory) return err;
             return;
         }
         if (message.len < 8) {

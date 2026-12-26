@@ -25,9 +25,9 @@ self.commit = @max(self.commit, @min(a.commit, end));
 --->
 self.commit = @max(self.commit, @min(a.commit, self.lastIndex()));
 === match-last raft.zig a follower says that it has more than was compared
-.{ .ok = true, .match = end, .round = a.round }
+.{ .ok = true, .match = end, .round = a.round, 
 --->
-.{ .ok = true, .match = self.lastIndex(), .round = a.round }
+.{ .ok = true, .match = self.lastIndex(), .round = a.round, 
 === read-round raft.zig a leader reads without asking whether it still leads
 return if (there >= self.majority() and self.applied >= r.index)
 --->
@@ -69,10 +69,10 @@ try file.vtable.cut(file.ctx, self.size);
 --->
 
 === wal-opensync wal.zig what is read after a crash is not made durable
-        try file.vtable.sync(file.ctx);
-        restored.* = found;
+            try file.vtable.write(file.ctx, last.at, buf.items);
+            try file.vtable.sync(file.ctx);
 --->
-        restored.* = found;
+            try file.vtable.write(file.ctx, last.at, buf.items);
 === wal-replace wal.zig entries that replace others are refused
 to.log.items.len = @intCast(index - 1);
 --->
@@ -90,7 +90,7 @@ if (w.value.term == c.entry.term)
 --->
 if (true)
 === pass-time replica.zig keys that have ended are shown
-if (!self.store.isLate(r.wall_ms)) return null;
+if (!self.store.isLate(at)) return null;
 --->
 if (r.wall_ms > 0) return null;
 === time-back kv.zig time goes back with the leader's clock
@@ -210,9 +210,9 @@ const key = if (h.role == .peer) self.config.peer_key else self.config.client_ke
 --->
 const key = self.config.peer_key;
 === strangers node.zig who proves nothing keeps others out
-if (strangers >= max_strangers) oldest.?.state = .closed;
+if (strangers >= self.places.strangers) oldest.?.state = .closed;
 --->
-if (strangers >= max_strangers) {
+if (strangers >= self.places.strangers) {
                 _ = c.close(fd);
                 continue;
             }
@@ -233,9 +233,9 @@ std.crypto.timing_safe.eql(secure.Key, config.peer_key.?, config.client_key.?)) 
 --->
 config.id == 0) return error.SameKey;
 === client-room node.zig clients take the other nodes' places
-        if (clients > max_clients) idlest.?.state = .closed;
+        if (clients > self.places.clients) idlest.?.state = .closed;
 --->
-        if (clients > 100 * max_clients) idlest.?.state = .closed;
+        if (clients > 100 * self.places.clients) idlest.?.state = .closed;
 === client-idle node.zig a client at work goes before a silent one
 if (waits == other_waits) x.heard < i.heard else other_waits
 --->
@@ -279,3 +279,59 @@ if (f.message.len != 8) {
         return .{ .clients = free - free / 4, .strangers = free / 4 };
 --->
         return .{ .clients = free, .strangers = free / 4 };
+=== resend raft.zig what is on its way is sent again at each heartbeat
+                if (self.now >= p.moving + self.config.election_ms) p.waiting = false;
+--->
+                p.waiting = false;
+=== resend-never raft.zig what was lost is never sent again
+                if (self.now >= p.moving + self.config.election_ms) p.waiting = false;
+--->
+=== receiving raft.zig a long message is not a sign of life
+        self.heard_leader = self.now;
+        self.resetDeadline();
+        if (self.now < self.said_receiving
+--->
+        if (self.now < self.said_receiving
+=== receiving-leader raft.zig a leader gives up on who is still reading
+                peer.heard = self.now;
+                peer.moving = self.now;
+--->
+=== own-clock raft.zig a leader's clock that jumps is the time
+        return std.math.clamp(self.wall_ms, other -| max_skew_ms, other +| max_skew_ms);
+--->
+        return self.wall_ms;
+=== late-clock raft.zig the latest clock is the time
+        const other = all[n - 1 - (self.peer_count + 1) / 2];
+--->
+        const other = all[n - 1];
+=== done-full replica.zig a write that was done is refused when the log is full
+            if (self.store.done(r)) |d|
+--->
+            if (self.store.done(.{ .op = r.op })) |d|
+=== full-unsure replica.zig a full log refuses what may be in it
+if (self.store.applied < self.raft.lastIndex()) .busy else .full,
+--->
+.full,
+=== one-entry replica.zig each attempt is an entry
+            if (r.op != .open) if (self.waiting.get(id)) |index| {
+--->
+            if (r.op == .open) if (self.waiting.get(id)) |index| {
+=== unreadable replica.zig an entry nobody can read is taken
+            if (known) continue;
+--->
+            if (known or !known) continue;
+=== long-lists replica.zig all long lists are answered at once
+                    if (listed >= max_list_bytes) {
+--->
+                    if (listed > 100 * max_list_bytes) {
+=== client-unsure client.zig a write that may be done is said to have failed
+if (r.status == .full and !uncertain) return r;
+--->
+if (r.status == .full) return r;
+=== new-other-list node.zig a new node goes on that has another list of nodes
+                    if (self.replica.raft.lastIndex() == 0) return error.OtherList;
+--->
+=== old-other-list node.zig one node with a wrong list ends all others
+                    if (self.replica.raft.lastIndex() == 0) return error.OtherList;
+--->
+                    return error.OtherList;

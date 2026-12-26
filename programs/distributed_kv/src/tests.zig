@@ -904,6 +904,218 @@ test "keys end by the time in the log, which never goes back" {
     try testing.expectEqualStrings("3", k.store.find("a").?.value);
 }
 
+/// A replica on a `Bench`'s storage, which leads.
+const Lead = struct {
+    b: Bench,
+    r: replica.Replica,
+    replies: std.ArrayListUnmanaged(struct { to: u64, status: kv.Status, version: u64, bytes: usize }) = .empty,
+    term: raft.Term = 0,
+    wall: u64 = 1_000_000,
+
+    fn init(self: *Lead, max_log: usize) !void {
+        self.* = .{ .b = .{ .r = undefined, .arena = .init(gpa) }, .r = undefined };
+        self.r = try .init(gpa, .{ .id = 1, .nodes = &.{ 1, 2, 3 }, .seed = 1, .max_log_bytes = max_log }, .{ .ctx = &self.b, .vtable = &.{ .state = Bench.state, .append = Bench.append, .sync = Bench.sync } }, .{}, 0);
+        self.r.raft.wall_ms = self.wall;
+        try self.r.raft.tick(5000);
+        for ([_]bool{ true, false }) |pre| {
+            self.term = self.r.raft.term + @intFromBool(pre);
+            try self.hear(.{ .vote_answer = .{ .granted = true, .pre = pre } });
+        }
+        try testing.expectEqual(.leader, self.r.raft.role);
+        try self.agree();
+    }
+    fn deinit(self: *Lead) void {
+        self.replies.deinit(gpa);
+        self.r.deinit();
+        self.b.sent.deinit(gpa);
+        self.b.arena.deinit();
+    }
+    fn flush(self: *Lead) !void {
+        self.b.sent.clearRetainingCapacity();
+        try self.r.flush(.{ .ctx = &self.b, .send = Bench.send }, .{ .ctx = self, .reply = reply });
+    }
+    fn hear(self: *Lead, body: raft.Message.Body) !void {
+        try self.r.step(.{ .from = 2, .to = 1, .term = self.term, .body = body });
+        try self.flush();
+    }
+    /// Node 2 has it all.
+    fn agree(self: *Lead) !void {
+        try self.flush();
+        try self.hear(.{ .append_answer = .{ .ok = true, .match = self.r.raft.lastIndex(), .round = self.r.raft.round, .wall_ms = self.wall } });
+    }
+    fn ask(self: *Lead, to: u64, q: kv.Request) !void {
+        var buf: [300]u8 = undefined;
+        try self.r.request(to, try encoded(q, &buf), self.wall, .{ .ctx = self, .reply = reply });
+    }
+    fn reply(ctx: *anyopaque, to: replica.Token, r: replica.Reply) void {
+        const self: *Lead = @ptrCast(@alignCast(ctx));
+        const n = switch (r.body) {
+            .none => 0,
+            .value, .keys => |b| b.len,
+        };
+        self.replies.append(gpa, .{ .to = to, .status = r.status, .version = r.version, .bytes = n }) catch {};
+    }
+    fn last(self: *Lead, to: u64) ?kv.Status {
+        var i = self.replies.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.replies.items[i].to == to) return self.replies.items[i].status;
+        }
+        return null;
+    }
+};
+
+test "a write sent again is one entry, and is answered from a full log" {
+    var l: Lead = undefined;
+    try l.init(400);
+    defer l.deinit();
+    try l.ask(1, .{ .op = .open });
+    try l.agree();
+    const session = l.replies.items[0].version;
+    const q: kv.Request = .{ .session = session, .number = 1, .op = .{ .set = .{ .key = "a", .value = "1" } } };
+    try l.ask(2, q);
+    const entries = l.r.raft.lastIndex();
+    try l.ask(3, q);
+    try testing.expectEqual(entries, l.r.raft.lastIndex());
+    try testing.expectEqual(.unknown, l.last(2).?);
+    // Full, while what is in the log isn't known to be carried out.
+    var filler = q;
+    filler.op.set.value = &@as([200]u8, @splat('x'));
+    filler.number = 2;
+    try l.ask(4, filler);
+    try testing.expectEqual(.busy, l.last(4).?);
+    try l.agree();
+    try testing.expectEqual(.ok, l.last(3).?);
+    try l.ask(5, filler);
+    try testing.expectEqual(.full, l.last(5).?);
+    try l.ask(6, q);
+    try testing.expectEqual(.ok, l.last(6).?);
+}
+
+test "one clock that jumps doesn't move the time" {
+    const year = 365 * 24 * 3600 * 1000;
+    var l: Lead = undefined;
+    try l.init(1 << 20);
+    defer l.deinit();
+    const r = &l.r.raft;
+    const right = l.wall;
+    try testing.expectEqual(right, r.clusterTime().?);
+    // The leader's own, with one other known and with both.
+    for (0..2) |both| {
+        if (both == 1) try l.r.step(.{ .from = 3, .to = 1, .term = l.term, .body = .{ .append_answer = .{ .ok = true, .match = 1, .round = 0, .wall_ms = right + 100 } } });
+        r.wall_ms = right + year;
+        try testing.expect(r.clusterTime().? <= right + 5100);
+        r.wall_ms = right;
+        try testing.expectEqual(right, r.clusterTime().?);
+    }
+    r.wall_ms = 5;
+    try testing.expectEqual(right - 5000, r.clusterTime().?);
+    r.wall_ms = right;
+    // Another's.
+    try l.r.step(.{ .from = 3, .to = 1, .term = l.term, .body = .{ .append_answer = .{ .ok = true, .match = 1, .round = 0, .wall_ms = right + year } } });
+    try testing.expectEqual(right, r.clusterTime().?);
+}
+
+test "an entry that this version can't read is not taken" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var r: replica.Replica = try .init(gpa, .{ .id = 1, .nodes = &.{ 1, 2, 3 }, .seed = 1 }, .{ .ctx = &b, .vtable = &.{ .state = Bench.state, .append = Bench.append, .sync = Bench.sync } }, .{}, 0);
+    defer r.deinit();
+    var buf: [60]u8 = @splat(0);
+    const get = try encoded(.{ .op = .{ .get = .{ .key = "a" } } }, buf[8..]);
+    for ([_][]const u8{ "?", "12345678", "12345678\x63", buf[0 .. 8 + get.len] }, 1..) |data, n| {
+        try r.step(.{ .from = 2, .to = 1, .term = 1, .body = .{ .append = .{ .prev_index = 0, .prev_term = 0, .commit = 0, .round = 0, .entries = &.{.{ .term = 1, .kind = .command, .data = data }} } } });
+        try testing.expectEqual(n, r.unreadable);
+        try testing.expectEqual(0, r.raft.lastIndex());
+    }
+}
+
+test "long lists are answered in more than one turn" {
+    var l: Lead = undefined;
+    try l.init(1 << 30);
+    defer l.deinit();
+    var key: [kv.max_key]u8 = @splat('k');
+    for (0..400) |i| {
+        std.mem.writeInt(u32, key[0..4], @intCast(i), .big);
+        _ = try l.r.store.put(1, &key, "", 0);
+    }
+    for (0..5) |i| try l.ask(100 + i, .{ .op = .{ .list = .{ .limit = 1000, .prefix = "" } } });
+    try l.agree();
+    try testing.expect(l.r.more);
+    try testing.expect(l.last(100) != null and l.last(104) == null);
+    for (0..5) |_| try l.flush();
+    try testing.expect(!l.r.more);
+    for (0..5) |i| try testing.expectEqual(.ok, l.last(100 + i).?);
+}
+
+test "what is on a slow way is not sent again, and is a sign of life" {
+    var l: Lead = undefined;
+    try l.init(1 << 20);
+    defer l.deinit();
+    const r = &l.r.raft;
+    try l.ask(1, .{ .op = .open });
+    try l.flush();
+    const entriesTo2 = struct {
+        fn f(x: *Lead) usize {
+            var n: usize = 0;
+            for (x.b.sent.items) |m| if (m.to == 2) {
+                n += m.body.append.entries.len;
+            };
+            return n;
+        }
+    }.f;
+    try testing.expectEqual(1, entriesTo2(&l));
+    // Heartbeats go on. While node 2 says that it reads, it isn't given up, however long that takes.
+    for (0..50) |_| {
+        try r.tick(r.now + 100);
+        try l.flush();
+        try testing.expect(l.b.sent.items.len > 0);
+        try testing.expectEqual(0, entriesTo2(&l));
+        try l.hear(.receiving);
+    }
+    try testing.expectEqual(.leader, r.role);
+    // Silence for the time of an election: then it was lost.
+    var again: usize = 0;
+    for (0..9) |_| {
+        try r.tick(r.now + 100);
+        try l.flush();
+        again += entriesTo2(&l);
+    }
+    try testing.expectEqual(0, again);
+    try l.hear(.{ .append_answer = .{ .ok = true, .match = 1, .round = r.round, .wall_ms = l.wall } });
+    try r.tick(r.now + 100);
+    try l.flush();
+    try testing.expectEqual(1, entriesTo2(&l));
+    // A new connection: at once.
+    r.reconnected(2);
+    try l.flush();
+    try testing.expectEqual(1, entriesTo2(&l));
+}
+
+test "who still reads a long message of its leader doesn't stand for election" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    try b.hear(2, 1, .{ .append = .{ .prev_index = 0, .prev_term = 0, .commit = 0, .round = 0, .entries = &.{} } });
+    var said: usize = 0;
+    for (0..100) |_| {
+        try b.r.receiving(2);
+        // Of others nothing follows from it.
+        try b.r.receiving(3);
+        try b.r.tick(b.r.now + 50);
+        try b.flush();
+        for (b.sent.items) |m| said += @intFromBool(m.body == .receiving and m.to == 2);
+        try testing.expectEqual(.follower, b.r.role);
+    }
+    try testing.expect(said >= 49 and said <= 51);
+    for (0..41) |_| {
+        try b.r.receiving(3);
+        try b.r.tick(b.r.now + 50);
+    }
+    try testing.expectEqual(.candidate, b.r.role);
+}
+
 test "messages of peers cut or changed anywhere" {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -911,7 +1123,8 @@ test "messages of peers cut or changed anywhere" {
     const all = [_]raft.Message.Body{
         voteFor(1, 2),
         .{ .vote_answer = .{ .granted = true, .pre = false } },
-        .{ .append_answer = .{ .ok = true, .match = 7, .round = 8 } },
+        .{ .append_answer = .{ .ok = true, .match = 7, .round = 8, .wall_ms = 9 } },
+        .receiving,
         .{ .append = .{ .prev_index = 1, .prev_term = 2, .commit = 3, .round = 4, .entries = &.{ .{ .term = 1, .kind = .noop, .data = "" }, .{ .term = 2, .kind = .command, .data = "data" } } } },
     };
     for (all) |body| {
@@ -1383,37 +1596,40 @@ test "without files left a node waits, and takes who called when there are some"
 
 test "nodes with different lists of nodes don't speak to each other" {
     testing.log_level = .err;
-    const s = [_]Scratch{ try .init(), try .init() };
-    defer for (s) |x| x.deinit();
     const nowhere: net.Address = .{ .ip = .{ 127, 0, 0, 1 }, .port = 1 };
-    for ([_]raft.NodeId{ 4, 3 }) |other| {
+    // Two of the three in each list are there: with the same list they elect a leader.
+    for ([_]struct { other: raft.NodeId, old: usize }{ .{ .other = 3, .old = 0 }, .{ .other = 4, .old = 0 }, .{ .other = 4, .old = 1 }, .{ .other = 4, .old = 2 } }) |case| {
+        const s = [_]Scratch{ try .init(), try .init() };
+        defer for (s) |x| x.deinit();
         var n: [2]*node.Node = undefined;
         for (&n, 0..) |*x, i| x.* = try node.Node.create(gpa, .{
             .id = i + 1,
             .listen = .{ .ip = .{ 127, 0, 0, 1 }, .port = 0 },
-            .peers = &.{ .{ .id = 2 - i, .address = nowhere }, .{ .id = if (i == 0) 3 else other, .address = nowhere } },
+            .peers = &.{ .{ .id = 2 - i, .address = nowhere }, .{ .id = if (i == 0) 3 else case.other, .address = nowhere } },
             .data_dir = s[i].path,
             .create = true,
             .election_ms = 200,
             .heartbeat_ms = 20,
         });
-        defer for (n, s) |x, dir| {
-            x.destroy();
-            const p = dir.child("raft.log") catch unreachable;
-            defer gpa.free(p);
-            _ = std.c.unlink(p);
-        };
+        defer for (n) |x| x.destroy();
+        for (n[0..case.old]) |x| try x.replica.raft.step(.{ .from = x.ids[1], .to = x.config.id, .term = 1, .body = .{ .append = .{ .prev_index = 0, .prev_term = 0, .commit = 0, .round = 0, .entries = &.{.{ .term = 1, .kind = .noop, .data = "" }} } } });
         for (n, 0..) |x, i| x.links[0].peer.address = n[1 - i].address;
+        var ended: [2]bool = @splat(false);
         var patience: Patience = .{};
-        // Two of the three in each list are there: with the same list they elect a leader.
         while (n[0].replica.raft.role != .leader and n[1].replica.raft.role != .leader and
-            n[0].refused_lists + n[1].refused_lists < 20)
+            !ended[0] and !ended[1] and n[0].refused_lists + n[1].refused_lists < 20)
         {
-            try patience.turn(n[0]);
-            try n[1].turn(1);
+            for (n, &ended) |x, *e| if (!e.*) {
+                patience.turn(x) catch |err| {
+                    if (err != error.OtherList) return err;
+                    e.* = true;
+                };
+            };
         }
-        const refused = n[0].refused_lists + n[1].refused_lists;
-        if (other == 3) try testing.expectEqual(0, refused) else try testing.expectEqual(20, refused);
+        try testing.expectEqual(case.other == 3, n[0].refused_lists + n[1].refused_lists == 0);
+        // A new node ends, and one is enough; a node with something in its log goes on without the other.
+        try testing.expectEqual(case.other != 3 and case.old < 2, ended[0] or ended[1]);
+        for (ended[0..case.old]) |e| try testing.expect(!e);
     }
 }
 

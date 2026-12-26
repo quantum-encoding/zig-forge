@@ -35,7 +35,9 @@ pub fn encode(m: raft.Message, w: *Writer) Writer.Error!void {
             try w.writeByte(@intFromBool(a.ok));
             try w.writeInt(u64, a.match, .little);
             try w.writeInt(u64, a.round, .little);
+            try w.writeInt(u64, a.wall_ms, .little);
         },
+        .receiving => {},
     }
 }
 
@@ -58,7 +60,8 @@ pub fn decode(arena: std.mem.Allocator, bytes: []const u8) error{ Invalid, OutOf
             };
             break :entries entries;
         } } },
-        .append_answer => .{ .append_answer = .{ .ok = try r.boolean(), .match = try r.int(u64), .round = try r.int(u64) } },
+        .append_answer => .{ .append_answer = .{ .ok = try r.boolean(), .match = try r.int(u64), .round = try r.int(u64), .wall_ms = try r.int(u64) } },
+        .receiving => .receiving,
     };
     if (r.rest.len > 0) return error.Invalid;
     return m;

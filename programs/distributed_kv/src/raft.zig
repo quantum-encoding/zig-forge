@@ -50,6 +50,8 @@ pub const Message = struct {
         vote_answer: VoteAnswer,
         append: Append,
         append_answer: AppendAnswer,
+        /// A long message is coming in: the sender is alive, and so is the receiver.
+        receiving,
     };
     pub const Vote = struct {
         last_index: Index,
@@ -72,6 +74,8 @@ pub const Message = struct {
         /// Up to where the logs are the same; if not ok, up to where they may be.
         match: Index,
         round: u64,
+        /// The sender's clock, in milliseconds since 1970.
+        wall_ms: u64 = 0,
     };
 };
 
@@ -118,11 +122,15 @@ const Peer = struct {
     granted: bool = false,
     /// Something is to be sent at the next flush.
     due: bool = false,
-    /// Entries are on their way: no more until the answer, or the next heartbeat.
+    /// Entries are on their way: no more until the answer, or until none came for an election's time.
     waiting: bool = false,
+    /// When they left, or were last known to come in.
+    moving: u64 = 0,
     sent: Index = 0,
     /// When it last answered this leader.
     heard: u64 = 0,
+    /// Its clock less this node's `now`; it may be behind.
+    ahead: ?u64 = null,
 };
 
 /// A read may be answered when this says so.
@@ -157,6 +165,8 @@ pub const Raft = struct {
     outbox: std.ArrayListUnmanaged(Message) = .empty,
 
     now: u64,
+    /// This node's clock that others go by, too: set by the caller, and may jump.
+    wall_ms: u64 = 0,
     deadline: u64,
     next_heartbeat: u64 = 0,
     /// When a leader was last heard.
@@ -164,6 +174,8 @@ pub const Raft = struct {
 
     round: u64 = 0,
     round_sent: bool = true,
+    /// When this node last said that a long message is coming in.
+    said_receiving: u64 = 0,
     /// The entry this leader began its term with.
     term_start: Index = 0,
 
@@ -355,7 +367,8 @@ pub const Raft = struct {
             self.next_heartbeat = self.now + self.config.heartbeat_ms;
             for (self.peers[0..self.peer_count]) |*p| {
                 p.due = true;
-                p.waiting = false;
+                // Sent again before it can have arrived, it would only fill a slow way.
+                if (self.now >= p.moving + self.config.election_ms) p.waiting = false;
             }
         }
     }
@@ -407,11 +420,17 @@ pub const Raft = struct {
                 try self.countVotes();
             },
             .append => |a| try self.appended(m, a),
+            .receiving => {
+                if (m.term != self.term or self.role != .leader) return;
+                peer.heard = self.now;
+                peer.moving = self.now;
+            },
             .append_answer => |a| {
                 if (m.term != self.term) return;
                 if (self.role != .leader) return;
                 if (a.round > self.round or (a.ok and a.match > self.lastIndex())) return self.violation();
                 peer.heard = self.now;
+                peer.ahead = a.wall_ms -% self.now;
                 peer.round = @max(peer.round, a.round);
                 // The answer to an empty message says nothing about entries on their way.
                 if (!a.ok or a.match >= peer.sent) peer.waiting = false;
@@ -442,7 +461,7 @@ pub const Raft = struct {
     }
 
     fn appended(self: *Raft, m: Message, a: Message.Append) !void {
-        if (m.term < self.term) return self.answer(m.from, self.term, .{ .append_answer = .{ .ok = false, .match = 0, .round = 0 } });
+        if (m.term < self.term) return self.answer(m.from, self.term, .{ .append_answer = .{ .ok = false, .match = 0, .round = 0, .wall_ms = self.wall_ms } });
         if (self.role == .leader or (self.leader != null and self.leader.? != m.from)) return self.violation();
         if (!valid(m.term, a)) return self.violation();
         // Nothing is taken from a log within a term. So this one is an older copy, and what else it has forgotten
@@ -458,7 +477,7 @@ pub const Raft = struct {
             var may = @min(a.prev_index - 1, self.lastIndex());
             // All of a term that differs is passed over at once.
             while (may > self.commit and self.termAt(may) > a.prev_term) may -= 1;
-            return self.answer(m.from, self.term, .{ .append_answer = .{ .ok = false, .match = may, .round = a.round } });
+            return self.answer(m.from, self.term, .{ .append_answer = .{ .ok = false, .match = may, .round = a.round, .wall_ms = self.wall_ms } });
         }
         const end = a.prev_index + a.entries.len;
         var at = a.prev_index;
@@ -469,7 +488,7 @@ pub const Raft = struct {
         }
         // Behind `end` there may be entries that the leader doesn't have.
         self.commit = @max(self.commit, @min(a.commit, end));
-        try self.answer(m.from, self.term, .{ .append_answer = .{ .ok = true, .match = end, .round = a.round } });
+        try self.answer(m.from, self.term, .{ .append_answer = .{ .ok = true, .match = end, .round = a.round, .wall_ms = self.wall_ms } });
     }
 
     fn valid(term: Term, a: Message.Append) bool {
@@ -521,6 +540,7 @@ pub const Raft = struct {
                 }
                 entries = self.log.items[from..to];
                 p.waiting = entries.len > 0;
+                p.moving = self.now;
                 p.sent = to;
             }
             sender.send(sender.ctx, .{
@@ -541,6 +561,44 @@ pub const Raft = struct {
     }
 
     // ---- for the user ----
+
+    /// A part of a message from this node came in. A large one may take longer than the patience of an election.
+    pub fn receiving(self: *Raft, from: NodeId) !void {
+        if (self.role != .follower or self.leader == null or self.leader.? != from) return;
+        self.heard_leader = self.now;
+        self.resetDeadline();
+        if (self.now < self.said_receiving + self.config.heartbeat_ms) return;
+        self.said_receiving = self.now;
+        try self.answer(from, self.term, .receiving);
+    }
+
+    /// The way to this node is a new one: what was on the old one is lost.
+    pub fn reconnected(self: *Raft, id: NodeId) void {
+        const p = self.peerOf(id) orelse return;
+        p.waiting = false;
+        p.due = self.role == .leader;
+    }
+
+    const max_skew_ms = 5000;
+
+    /// The time for the log: this node's, but no further from the others' than clocks may differ, so that one clock
+    /// that jumps moves nothing. Null while not enough of them are known.
+    pub fn clusterTime(self: *const Raft) ?u64 {
+        if (self.role != .leader) return null;
+        var all: [max_nodes]u64 = undefined;
+        all[0] = self.wall_ms;
+        var n: usize = 1;
+        for (self.peers[0..self.peer_count]) |p| if (p.ahead) |a| {
+            all[n] = a +% self.now;
+            n += 1;
+        };
+        if (n < self.majority()) return null;
+        std.mem.sort(u64, all[0..n], {}, std.sort.asc(u64));
+        // Of all but the smaller half of the nodes one isn't ahead. A time in the log that is too late can't be
+        // taken back; one that is too early can wait.
+        const other = all[n - 1 - (self.peer_count + 1) / 2];
+        return std.math.clamp(self.wall_ms, other -| max_skew_ms, other +| max_skew_ms);
+    }
 
     /// The command is carried out when the entry with this index and term is committed. If another takes the index,
     /// it never will be.

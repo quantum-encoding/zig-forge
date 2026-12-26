@@ -230,7 +230,7 @@ pub const Store = struct {
         return result;
     }
 
-    fn put(self: *Store, index: u64, key: []const u8, value: []const u8, ttl_ms: u64) error{OutOfMemory}!Result {
+    pub fn put(self: *Store, index: u64, key: []const u8, value: []const u8, ttl_ms: u64) error{OutOfMemory}!Result {
         const own_value = try self.gpa.dupe(u8, value);
         errdefer self.gpa.free(own_value);
         var place = self.keys.getEntryFor(key);
@@ -278,6 +278,12 @@ pub const Store = struct {
     }
 
     // ---- reading ----
+
+    /// What came of this request, if it is the last one of its session and was carried out.
+    pub fn done(self: *const Store, r: Request) ?Result {
+        const session = self.sessions.get(r.session) orelse return null;
+        return if (r.number == session.number and r.number != 0) session.result else null;
+    }
 
     /// Something has ended by this time, but time has not come so far here.
     pub fn isLate(self: *const Store, now: u64) bool {

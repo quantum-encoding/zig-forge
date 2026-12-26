@@ -167,6 +167,8 @@ pub const Client = struct {
         // Here, where it can still be said what is wrong with it.
         _ = kv.Request.decode(out.written()) catch return error.Invalid;
         var tried: usize = 0;
+        // An attempt may have been carried out without saying so.
+        var uncertain = false;
         // Longer after each round: a large value may need more than the first time on a slow way, however often it
         // is sent.
         var attempt = self.options.attempt_ms;
@@ -176,6 +178,7 @@ pub const Client = struct {
             const r = self.once(out.written(), @min(until, now +| attempt)) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.NoAnswer => {
+                    uncertain = true;
                     self.hangUp();
                     self.at = (self.at + 1) % self.nodes.len;
                     tried += 1;
@@ -187,8 +190,11 @@ pub const Client = struct {
                 },
             };
             switch (r.status) {
-                .not_leader, .unknown, .busy => {
-                    if (r.status != .busy) self.follow(r.leader);
+                .not_leader, .unknown, .busy, .full => {
+                    // Of a full log a write that is in it already would still be told.
+                    if (r.status == .full and !uncertain) return r;
+                    if (r.status == .unknown) uncertain = true;
+                    if (r.status == .not_leader or r.status == .unknown) self.follow(r.leader);
                     tried += 1;
                     if (tried % self.nodes.len == 0) net.pause(@min(until -| net.monotonicMs(), 50));
                 },
