@@ -314,9 +314,16 @@ test "ping is answered, the unknown refused" {
 }
 
 test "a peer that does not read its answers" {
+    // Without a user it gets much less room.
+    try expect(try unread(false) <= ssh.transport.max_output_before_login + ssh.transport.max_packet);
+    try expect(try unread(true) > 4 << 20);
+}
+
+fn unread(known: bool) !usize {
     var p: Pair = undefined;
     try p.init();
     defer p.deinit();
+    if (known) p.server.t.setAuthenticated();
     var ping: [30_000]u8 = @splat(0);
     ping[0] = Message.ping;
     std.mem.writeInt(u32, ping[1..5], ping.len - 5, .big);
@@ -324,6 +331,7 @@ test "a peer that does not read its answers" {
         _ = Pair.say(&p.client, &p.server, &ping) catch |e| break e;
     } else error.NoLimit;
     try expectEqual(error.OutputFull, result);
+    return p.server.t.pendingOutput().len;
 }
 
 test "the host key may not change during a connection" {

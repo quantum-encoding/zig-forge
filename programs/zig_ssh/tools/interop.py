@@ -351,8 +351,9 @@ def asyncssh_password():
 def asyncssh_interactive():
     port = asyncssh("interactive")
     t = Terminal([BIN / "zssh", "--no-agent", "-p", port, "--known-hosts", known(port), "someone@127.0.0.1", "x"])
-    seen = t.expect(b"Token: "); has(seen.decode(), "Name\\x1b[2J"); t.type(b"123\n")
-    t.expect(b"PIN: "); t.type(b"456\n")
+    # What the server asks is marked as the server's.
+    seen = t.expect(b"(someone@127.0.0.1) Token: "); has(seen.decode(), "Name\\x1b[2J"); t.type(b"123\n")
+    t.expect(b"(someone@127.0.0.1) PIN: "); t.type(b"456\n")
     seen = t.expect(b"in as someone\r\n"); eq(b"456" in seen, False); eq(t.finish(), 3)
 
 

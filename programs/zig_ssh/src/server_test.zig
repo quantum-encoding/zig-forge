@@ -275,6 +275,14 @@ test "sessions" {
         try expectEqual(null, try p.event());
         try p.expectHeard(.{ @as(u8, 100), 51 });
     }
+    // One that the caller forgets is refused when the next one comes.
+    try p.say(.{ @as(u8, 98), 1, "env", true, "A", "b" });
+    try expectEqualStrings("A", (try p.event()).?.channel.request.request.env.name);
+    try p.say(.{ @as(u8, 98), 1, "exec", true, "ls" });
+    try expectEqualStrings("ls", (try p.event()).?.channel.request.request.exec);
+    try p.expectHeard(.{ @as(u8, 100), 51 });
+    try ch.reply(t, 1, true);
+    try p.expectHeard(.{ @as(u8, 99), 51 });
     try p.say(.{ @as(u8, 80), "tcpip-forward", true, "", 0 });
     try expectEqual(null, try p.event());
     try p.expectHeard(.{@as(u8, 82)});

@@ -277,10 +277,24 @@ test "text for a terminal" {
         .{ "\xc2\x9b2J\x9b", "\\xc2\\x9b2J\\x9b", "\\xc2\\x9b2J\\x9b" },
         // Right to left.
         .{ "\xe2\x80\xaetxt", "\\xe2\\x80\\xaetxt", "\\xe2\\x80\\xaetxt" },
+        // A soft hyphen, and a letter among the tags; an emoji keeps its selector.
+        .{ "a\u{ad}b\u{e0041}", "a\\xc2\\xadb\\xf3\\xa0\\x81\\x81", "a\\xc2\\xadb\\xf3\\xa0\\x81\\x81" },
+        .{ "\u{2764}\u{fe0f}", "\u{2764}\u{fe0f}", "\u{2764}\u{fe0f}" },
         .{ "\x7f\x00\xff\xe2\x82", "\\x7f\\x00\\xff\\xe2\\x82", "\\x7f\\x00\\xff\\xe2\\x82" },
     }) |c| {
         var buf: [200]u8 = undefined;
         try expectEqualStrings(c[1], try std.fmt.bufPrint(&buf, "{f}", .{text.shown(c[0])}));
         try expectEqualStrings(c[2], try std.fmt.bufPrint(&buf, "{f}", .{text.shownLines(c[0])}));
+    }
+}
+
+test "a hashed name whose salt or hash is a byte too long" {
+    const key = ssh.keys.PublicKey{ .bytes = @splat(7) };
+    const good = "F1E1KeoE/eEWhi10WpGv4OdiO6Y=";
+    const long = "F1E1KeoE/eEWhi10WpGv4OdiO6YA";
+    var buf: [200]u8 = undefined;
+    for ([_][2][]const u8{ .{ long, good }, .{ good, long }, .{ long, long } }) |f| {
+        const line = try std.fmt.bufPrint(&buf, "|1|{s}|{s} {s}\n", .{ f[0], f[1], key.line() });
+        try std.testing.expect(ssh.known_hosts.check(line, "h", key) == .unknown);
     }
 }

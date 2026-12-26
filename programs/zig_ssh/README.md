@@ -72,8 +72,8 @@ It can do what that user can, and confines nobody to a directory. At most 64 fil
 - No older algorithms: no RSA, DSA or ECDSA keys, no NIST curves, no finite-field Diffie-Hellman, no CBC, CTR or separate MACs. A server that has only those gets `error.NoCommonAlgorithm`. The three MAC names it sends are for peers that insist on a common one; they are never used.
 - No compression, no certificates, no security keys (`sk-`).
 - No packet longer than 35000 bytes, the least that RFC 4253 asks for.
-- A peer cannot change keys before the user is authenticated.
-- **Not audited.** Constant time is inherited from `std.crypto` and the ML-KEM library, and has not been measured here. Secrets are wiped from the structures that hold them; copies the compiler leaves in registers or on the stack are not.
+- A peer cannot change keys before the user is authenticated, nor make more than 128 KiB of output wait.
+- **Audited** by a second Claude session, not by a person: [AUDIT.md](AUDIT.md) says what was tried and what was not. Constant time is inherited from `std.crypto` and the ML-KEM library, and has not been measured here. Secrets are wiped from the structures that hold them; copies the compiler leaves in registers or on the stack are not.
 
 ## Use
 
@@ -116,5 +116,7 @@ After an error from `next`, `pendingOutput` holds the goodbye that tells the pee
 `tools/interop.py` runs `zssh`, `zscp` and `zsftp` against OpenSSH's sshd, sftp-server and ssh-agent and against asyncssh, OpenSSH's ssh and asyncssh against `tools/serve.zig`, and OpenSSH's sftp against `zsftp-server`, on 127.0.0.1 with keys made for the run. It is not part of `zig build test`.
 
 The same runs have been made with the programs built without a libc (x86_64-linux-none) and with those for macOS against its own OpenSSH, there without asyncssh. Nothing has been run on Zigix yet.
+
+`tools/attack` has longer attacks: fuzzers for the transport and both sides of the login (`zig build attack`), every message in every state against OpenSSH, the same requests to two SFTP servers, damaged files against ssh-keygen, and an SFTP server that lies. [AUDIT.md](AUDIT.md) has their results.
 
 `tools/record.sh` makes new recordings from an OpenSSH you name; a change to what we offer needs that. `tools/mutate.py` breaks the source one check at a time: see [MUTATIONS.md](MUTATIONS.md). Sources of the test data are in [testdata/README.md](testdata/README.md).
