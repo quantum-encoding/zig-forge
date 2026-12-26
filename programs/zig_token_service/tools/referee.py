@@ -96,7 +96,7 @@ def signed(t):
 
 def service(t):
     h, c = signed(t)
-    if text(h, "alg") != "HS256":
+    if text(h, "alg") != "HS256" or h.has("crit"):
         raise No("alg")
     text(h, "typ"), text(c, "jti")
     aud = c.one("aud")
@@ -105,7 +105,7 @@ def service(t):
     exp, nbf, iat = (None if c.one(n) is None else number(c.one(n)) for n in ("exp", "nbf", "iat"))
     if text(c, "iss") != "i" or not text(c, "sub") or text(c, "token_use") != "access" or exp is None:
         raise No("claims")
-    if NOW > exp or nbf is not None and NOW < nbf:
+    if NOW >= exp or nbf is not None and NOW < nbf:
         raise No("time")
 
 

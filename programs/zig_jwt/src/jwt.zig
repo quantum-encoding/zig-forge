@@ -136,10 +136,10 @@ pub const Claims = struct {
         self.* = undefined;
     }
 
-    /// Check if token is expired
+    /// Check if token is expired. At `exp` itself it is (RFC 7519, 4.1.4).
     pub fn isExpired(self: *const Self) bool {
         if (self.exp) |exp| {
-            return self.now_fn() > exp;
+            return self.now_fn() >= exp;
         }
         return false;
     }
@@ -172,18 +172,21 @@ pub const Builder = struct {
     }
 
     pub fn setIssuer(self: *Self, iss: []const u8) !void {
+        const new = try self.allocator.dupe(u8, iss);
         if (self.claims.iss) |old| self.allocator.free(old);
-        self.claims.iss = try self.allocator.dupe(u8, iss);
+        self.claims.iss = new;
     }
 
     pub fn setSubject(self: *Self, sub: []const u8) !void {
+        const new = try self.allocator.dupe(u8, sub);
         if (self.claims.sub) |old| self.allocator.free(old);
-        self.claims.sub = try self.allocator.dupe(u8, sub);
+        self.claims.sub = new;
     }
 
     pub fn setAudience(self: *Self, aud: []const u8) !void {
+        const new = try self.allocator.dupe(u8, aud);
         if (self.claims.aud) |old| self.allocator.free(old);
-        self.claims.aud = try self.allocator.dupe(u8, aud);
+        self.claims.aud = new;
     }
 
     pub fn setExpiration(self: *Self, exp: i64) void {
@@ -199,13 +202,15 @@ pub const Builder = struct {
     }
 
     pub fn setJwtId(self: *Self, jti: []const u8) !void {
+        const new = try self.allocator.dupe(u8, jti);
         if (self.claims.jti) |old| self.allocator.free(old);
-        self.claims.jti = try self.allocator.dupe(u8, jti);
+        self.claims.jti = new;
     }
 
     pub fn setCustomClaims(self: *Self, json: []const u8) !void {
+        const new = try self.allocator.dupe(u8, json);
         if (self.claims.custom) |old| self.allocator.free(old);
-        self.claims.custom = try self.allocator.dupe(u8, json);
+        self.claims.custom = new;
     }
 
     /// Sign and create the JWT token string.
@@ -386,18 +391,21 @@ pub const Verifier = struct {
     }
 
     pub fn setIssuer(self: *Self, iss: []const u8) !void {
+        const new = try self.allocator.dupe(u8, iss);
         if (self.expected_iss) |old| self.allocator.free(old);
-        self.expected_iss = try self.allocator.dupe(u8, iss);
+        self.expected_iss = new;
     }
 
     pub fn setAudience(self: *Self, aud: []const u8) !void {
+        const new = try self.allocator.dupe(u8, aud);
         if (self.expected_aud) |old| self.allocator.free(old);
-        self.expected_aud = try self.allocator.dupe(u8, aud);
+        self.expected_aud = new;
     }
 
     pub fn setSubject(self: *Self, sub: []const u8) !void {
+        const new = try self.allocator.dupe(u8, sub);
         if (self.expected_sub) |old| self.allocator.free(old);
-        self.expected_sub = try self.allocator.dupe(u8, sub);
+        self.expected_sub = new;
     }
 
     pub fn setClockSkew(self: *Self, seconds: i64) void {
@@ -478,7 +486,7 @@ pub const Verifier = struct {
         // Check expiration
         if (self.validate_exp) {
             if (claims.exp) |exp| {
-                if (now > exp + self.clock_skew) {
+                if (now >= exp +| self.clock_skew) {
                     return Error.TokenExpired;
                 }
             }
@@ -487,7 +495,7 @@ pub const Verifier = struct {
         // Check not before
         if (self.validate_nbf) {
             if (claims.nbf) |nbf| {
-                if (now < nbf - self.clock_skew) {
+                if (now < nbf -| self.clock_skew) {
                     return Error.TokenNotYetValid;
                 }
             }
@@ -690,6 +698,17 @@ fn isRegisteredClaim(key: []const u8) bool {
 const HeaderJson = struct {
     alg: ?[]const u8 = null,
     typ: ?[]const u8 = null,
+    crit: Present = .{},
+};
+
+/// Whether a member is there, whatever its value.
+const Present = struct {
+    there: bool = false,
+
+    pub fn jsonParse(_: Allocator, source: anytype, _: std.json.ParseOptions) !Present {
+        try source.skipValue();
+        return .{ .there = true };
+    }
 };
 
 const PayloadJson = struct {
@@ -768,13 +787,15 @@ fn parsePayload(allocator: Allocator, json: []const u8) !Claims {
 
 /// Parse a JWT header and return the algorithm enum it declares.
 /// Returns null if the header is malformed JSON, missing `alg`, or
-/// declares an unsupported algorithm name.
+/// declares an unsupported algorithm name. `crit` is InvalidHeader.
 fn extractAlgorithmFromHeader(allocator: Allocator, json: []const u8) !?Algorithm {
     const parsed = std.json.parseFromSlice(HeaderJson, allocator, json, .{
         .ignore_unknown_fields = true,
     }) catch return null;
     defer parsed.deinit();
 
+    // Extensions that have to be understood (RFC 7515, 4.1.11). None is.
+    if (parsed.value.crit.there) return Error.InvalidHeader;
     const alg_str = parsed.value.alg orelse return null;
     return Algorithm.fromString(alg_str);
 }
@@ -1496,4 +1517,96 @@ test "decode without verification returns correct parts" {
     try std.testing.expect(std.mem.indexOf(u8, decoded.header, "HS256") != null);
     try std.testing.expect(std.mem.indexOf(u8, decoded.payload, "user123") != null);
     try std.testing.expect(decoded.signature.len > 0);
+}
+
+/// This header and payload signed with `key`, by std.crypto and std.base64.
+fn externalToken(buf: *[1024]u8, key: []const u8, header: []const u8, payload: []const u8) []const u8 {
+    const enc = std.base64.url_safe_no_pad.Encoder;
+    var n = enc.encode(buf, header).len;
+    buf[n] = '.';
+    n += 1 + enc.encode(buf[n + 1 ..], payload).len;
+    var mac: [32]u8 = undefined;
+    std.crypto.auth.hmac.sha2.HmacSha256.create(&mac, buf[0..n], key);
+    buf[n] = '.';
+    return buf[0 .. n + 1 + enc.encode(buf[n + 1 ..], &mac).len];
+}
+
+test "a header with crit is refused (RFC 7515, 4.1.11)" {
+    var buf: [1024]u8 = undefined;
+    var verifier = Verifier.init(std.testing.allocator);
+    defer verifier.deinit();
+    // The first is that of the RFC's appendix E, with HS256 for "none".
+    for ([_][]const u8{
+        "{\"alg\":\"HS256\",\r\n \"crit\":[\"http://example.invalid/UNDEFINED\"],\r\n \"http://example.invalid/UNDEFINED\":true\r\n}",
+        "{\"crit\":[\"exp\"],\"alg\":\"HS256\"}",
+        "{\"alg\":\"HS256\",\"crit\":[]}",
+        "{\"alg\":\"HS256\",\"crit\":null}",
+        "{\"alg\":\"HS256\",\"crit\":false}",
+    }) |header| {
+        try std.testing.expectError(Error.InvalidHeader, verifier.verify(externalToken(&buf, "key", header, "{}"), .HS256, "key"));
+    }
+    var ok = try verifier.verify(externalToken(&buf, "key", "{\"alg\":\"HS256\",\"x\":{\"crit\":[\"exp\"]}}", "{}"), .HS256, "key");
+    ok.deinit();
+}
+
+test "a token is expired from exp on (RFC 7519, 4.1.4), and nbf is the first second" {
+    const Clock = struct {
+        var now: i64 = 0;
+        fn read() i64 {
+            return now;
+        }
+    };
+    var buf: [1024]u8 = undefined;
+    const token = externalToken(&buf, "key", "{\"alg\":\"HS256\"}", "{\"nbf\":500,\"exp\":1000}");
+    for ([_]struct { i64, i64, ?anyerror }{
+        .{ 499, 0, Error.TokenNotYetValid }, .{ 500, 0, null },                .{ 999, 0, null },
+        .{ 1000, 0, Error.TokenExpired },    .{ 1001, 0, Error.TokenExpired }, .{ 1009, 10, null },
+        .{ 1010, 10, Error.TokenExpired },   .{ 490, 10, null },               .{ 489, 10, Error.TokenNotYetValid },
+    }) |x| {
+        errdefer std.debug.print("at {d}, skew {d}\n", .{ x[0], x[1] });
+        Clock.now = x[0];
+        var verifier = Verifier.init(std.testing.allocator);
+        defer verifier.deinit();
+        verifier.now_fn = &Clock.read;
+        verifier.setClockSkew(x[1]);
+        if (x[2]) |e| {
+            try std.testing.expectError(e, verifier.verify(token, .HS256, "key"));
+        } else {
+            var claims = try verifier.verify(token, .HS256, "key");
+            defer claims.deinit();
+            try std.testing.expect(!claims.isExpired() or x[1] > 0);
+        }
+    }
+    var claims = Claims.init(std.testing.allocator);
+    claims.now_fn = &Clock.read;
+    claims.exp = 1000;
+    Clock.now = 999;
+    try std.testing.expect(!claims.isExpired());
+    Clock.now = 1000;
+    try std.testing.expect(claims.isExpired());
+}
+
+test "times at the ends of i64 with a skew" {
+    var buf: [1024]u8 = undefined;
+    var verifier = Verifier.init(std.testing.allocator);
+    defer verifier.deinit();
+    verifier.setClockSkew(10);
+    var late = try verifier.verify(externalToken(&buf, "key", "{\"alg\":\"HS256\"}", "{\"exp\":9223372036854775807,\"nbf\":-9223372036854775808}"), .HS256, "key");
+    late.deinit();
+    verifier.setClockSkew(-10);
+    try std.testing.expectError(Error.TokenExpired, verifier.verify(externalToken(&buf, "key", "{\"alg\":\"HS256\"}", "{\"exp\":-9223372036854775808}"), .HS256, "key"));
+    try std.testing.expectError(Error.TokenNotYetValid, verifier.verify(externalToken(&buf, "key", "{\"alg\":\"HS256\"}", "{\"nbf\":9223372036854775807}"), .HS256, "key"));
+}
+
+test "a value that cannot be replaced for want of memory stays" {
+    inline for (.{ Builder, Verifier }) |T| {
+        inline for (.{ "setIssuer", "setSubject", "setAudience", "setJwtId", "setCustomClaims" }) |name| if (@hasDecl(T, name)) {
+            var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 1 });
+            var x = T.init(failing.allocator());
+            defer x.deinit();
+            const set = @field(T, name);
+            try set(&x, "\"a\":1");
+            try std.testing.expectError(error.OutOfMemory, set(&x, "b"));
+        };
+    }
 }

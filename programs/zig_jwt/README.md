@@ -5,7 +5,7 @@ A pure-Zig JSON Web Token (JWT, RFC 7519) library with HMAC signing and verifica
 ## What it does
 
 - **Sign** JWTs with HMAC-SHA-256/384/512 (`Builder` / `quickSign`).
-- **Verify** JWTs, including signature check and registered-claim validation for `exp`, `nbf`, `iss`, `aud`, and `sub`, with configurable clock-skew tolerance (`Verifier` / `quickVerify`). The `aud` claim is accepted in both RFC 7519 §4.1.3 forms — a single string or an array of strings — and the audience check passes if the expected value matches any member. For deterministic testing (or a trusted external time source), `Verifier.now_fn` overrides the wall clock used for `exp`/`nbf`.
+- **Verify** JWTs, including signature check and registered-claim validation for `exp`, `nbf`, `iss`, `aud`, and `sub`, with configurable clock-skew tolerance (`Verifier` / `quickVerify`). The `aud` claim is accepted in both RFC 7519 §4.1.3 forms — a single string or an array of strings — and the audience check passes if the expected value matches any member. For deterministic testing (or a trusted external time source), `Verifier.now_fn` overrides the wall clock used for `exp`/`nbf`. A token is expired from `exp` on, and one whose header has `crit` is refused, as no extension is understood.
 - **Decode** a token's header and claims without verifying the signature (`decode`) — for inspection only; never trust unverified claims.
 - Base64url encode/decode helpers (`base64UrlEncode` / `base64UrlDecode`).
 
