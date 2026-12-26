@@ -128,7 +128,10 @@ fn damagedKey(gpa: std.mem.Allocator, r: std.Random, texts: []const []const u8) 
     if (age.hybrid.Recipient.parse(text)) |k| try same(&k.toText(), text) else |_| {}
     if (age.hybrid.Identity.parse(text)) |k| try same(&k.toText(), text) else |_| {}
     if (age.ssh_ed25519.Recipient.parse(text)) |k| {
-        if (!std.mem.startsWith(u8, text, &k.toText())) @panic("another key");
+        // A tab may stand for the space.
+        var words = std.mem.tokenizeAny(u8, text, " \t");
+        _ = words.next();
+        if (!std.mem.eql(u8, words.next().?, k.toText()["ssh-ed25519 ".len..])) @panic("another key");
     } else |_| {}
 }
 
