@@ -24,6 +24,9 @@ const port = switch (doc.get("port") orelse return error.NoPort) {
 - Tables and arrays nest up to 512 deep, headers, dotted keys and inline values added up;
   `Parser.max_depth` sets another limit. An element of an array of tables counts once, though it is
   an array and a table.
+- Tables hash their keys with a secret that `parseToml` gets from the operating system for each
+  document (Linux, Android, Apple's systems, and the BSDs with libc). Elsewhere, on Windows too, the
+  secret is a fixed one, and a document made for it takes time by the square of its keys.
 - There is no limit for the size. The tree takes up to 80 times the document's bytes (short keys
   with a table each); set a limit for the text.
 
