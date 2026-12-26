@@ -45,5 +45,18 @@ pub fn build(b: *std.Build) void {
 
     const cli = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize });
     cli.addImport("markdown", core);
-    b.installArtifact(b.addExecutable(.{ .name = "zmarkdown", .root_module = cli, .use_llvm = true, .use_lld = lld }));
+    const exe = b.addExecutable(.{ .name = "zmarkdown", .root_module = cli, .use_llvm = true, .use_lld = lld });
+    b.installArtifact(exe);
+
+    // The program has to refuse a value that it does not know, not go on without it.
+    for ([_]struct { []const u8, u8 }{
+        .{ "--raw-html=sanitise", 2 }, .{ "--color=x", 2 },     .{ "--width=65536", 2 }, .{ "--width=", 2 }, .{ "--html=x", 2 },
+        .{ "--raw-html=sanitize", 0 }, .{ "--color=never", 0 }, .{ "--width=65535", 0 }, .{ "--help", 0 },
+    }) |x| {
+        const run = b.addRunArtifact(exe);
+        run.addArg(x[0]);
+        run.setStdIn(.{ .bytes = "a\n" });
+        run.expectExitCode(x[1]);
+        test_step.dependOn(&run.step);
+    }
 }

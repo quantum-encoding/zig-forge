@@ -35,6 +35,16 @@ pub fn isSafe(address: []const u8, kind: Kind) bool {
     return false;
 }
 
+/// Where the host of an address is, with the '@' before it and the port, or what would be there. Like
+/// a browser, this takes any number of slashes of either kind before it.
+pub fn host(address: []const u8) struct { start: usize, end: usize } {
+    var i = std.mem.indexOfAny(u8, address, ":/\\?#") orelse address.len;
+    if (i < address.len and address[i] == ':') i += 1 else i = 0;
+    while (i < address.len and (address[i] <= ' ' or address[i] == '/' or address[i] == '\\')) i += 1;
+    const end = std.mem.indexOfAnyPos(u8, address, i, "/\\?#") orelse address.len;
+    return .{ .start = if (std.mem.lastIndexOfScalar(u8, address[i..end], '@')) |at| i + at else i, .end = end };
+}
+
 /// Characters that stay as they are in an address; others are written as %XX.
 pub fn isPlain(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "-_.+!*(),%#@?=;:/$~&'", c) != null;
@@ -44,6 +54,18 @@ pub fn isPlain(c: u8) bool {
 pub fn write(w: *std.Io.Writer, address: []const u8) std.Io.Writer.Error!void {
     for (address) |c| {
         if (isPlain(c)) try w.writeByte(c) else try w.print("%{X:0>2}", .{c});
+    }
+}
+
+test "hosts" {
+    // As `new URL(address, "https://base.example/").host` says, which leaves out '@' and usual ports.
+    for ([_][2][]const u8{
+        .{ "http://a.b/c", "a.b" },          .{ "http://x@a.b:80?c", "@a.b:80" }, .{ "http:/\\/\n/x@y@a.b\\@c", "@a.b" }, .{ "//a.b#@c", "a.b" },
+        .{ "\\\\x:y@a.b", "@a.b" },          .{ "http:a@b.c", "@b.c" },         .{ "http://[::1]:80/", "[::1]:80" },    .{ "", "" },
+        .{ "http:", "" },
+    }) |x| {
+        const h = host(x[0]);
+        try std.testing.expectEqualStrings(x[1], x[0][h.start..h.end]);
     }
 }
 

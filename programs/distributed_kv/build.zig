@@ -1,14 +1,9 @@
 //! Distributed KV Store Build Configuration
 //!
-//! Raft-based distributed key-value store with:
-//! - Consensus-based replication
-//! - Persistent WAL with crash recovery
-//! - Client library with connection pooling
-//!
 //! Usage:
 //!   zig build              - Build server and client library
 //!   zig build test         - Run all tests
-//!   zig build run          - Run the KV server
+//!   zig build attack       - Build the simulator and fuzzer
 
 const std = @import("std");
 
@@ -19,6 +14,8 @@ pub fn build(b: *std.Build) void {
     // ==========================================================================
     // Core Library (Static)
     // ==========================================================================
+    _ = b.addModule("distributed_kv", .{ .root_source_file = b.path("src/lib.zig"), .target = target, .optimize = optimize, .link_libc = true });
+
     const lib = b.addLibrary(.{
         .name = "distributed_kv",
         .root_module = b.createModule(.{
@@ -87,9 +84,8 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
         }),
-        // The WAL's raw-syscall code emits an R_X86_64_PC64 relocation the
-        // self-hosted x86_64 backend can't handle yet — force LLVM for tests.
         .use_llvm = true,
+        .use_lld = target.result.os.tag == .linux,
     });
 
     lib_unit_tests.root_module.link_libc = true;
@@ -98,4 +94,28 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_lib_unit_tests.step);
+
+    const attack = b.addExecutable(.{
+        .name = "attack",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/attack.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    attack.root_module.addAnonymousImport("kv", .{ .root_source_file = b.path("src/attackable.zig") });
+    const history = b.addExecutable(.{
+        .name = "history",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/history.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    history.root_module.addAnonymousImport("kv", .{ .root_source_file = b.path("src/attackable.zig") });
+    const attack_step = b.step("attack", "Build the simulator, the fuzzer and the clients for tools/judge");
+    attack_step.dependOn(&b.addInstallArtifact(attack, .{}).step);
+    attack_step.dependOn(&b.addInstallArtifact(history, .{}).step);
 }

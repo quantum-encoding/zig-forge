@@ -65,21 +65,26 @@ pub fn main(init: std.process.Init) !u8 {
             try out.writeAll("zmarkdown 0.1.0\n");
             try out.flush();
             return 0;
-        } else ok: {
+        } else {
             if (value(a, "--raw-html=")) |v| {
-                html.raw_html = std.meta.stringToEnum(md.html.RawHtml, v) orelse break :ok;
-                continue;
+                if (std.meta.stringToEnum(md.html.RawHtml, v)) |x| {
+                    html.raw_html = x;
+                    continue;
+                }
             } else if (value(a, "--width=")) |v| {
-                width = std.fmt.parseInt(u16, v, 10) catch break :ok;
-                continue;
+                if (std.fmt.parseInt(u16, v, 10)) |x| {
+                    width = x;
+                    continue;
+                } else |_| {}
             } else if (value(a, "--color=")) |v| {
-                color = std.meta.stringToEnum(When, v) orelse break :ok;
-                continue;
+                if (std.meta.stringToEnum(When, v)) |x| {
+                    color = x;
+                    continue;
+                }
             }
             try err.print("zmarkdown: bad option: {s}\nTry 'zmarkdown --help'.\n", .{shown(arena, a)});
             return 2;
         }
-        continue;
     }
     if (files.items.len == 0) try files.append(arena, "-");
 

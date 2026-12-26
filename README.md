@@ -115,7 +115,7 @@ zig-forge/
 | **zig_humanize** | Human-readable formatting — bytes, durations, numbers, ordinals. | (library) | Complete |
 | **zig_cron** | Task scheduler — interval-based (5s/1m/1h/1d), signal-based shutdown. | `zig-cron` | Complete |
 | **zig_watch** | File watcher — poll-based change detection, extension filtering, command execution. | `zig-watch` | Complete |
-| **distributed_kv** | Raft KV store — leader election, WAL with CRC32, TTL, CAS, watch/subscribe. | `kv-server`, `kv-client` | Complete |
+| **distributed_kv** | Small KV store on up to 15 nodes with Raft — linearizable get/set/delete/CAS/list, TTL, fsynced log of limited size. | `kv-server`, `kv-client` | Complete |
 | **zig_db** | Embedded key-value database — one file, copy-on-write B+tree, one writer, lock-free read snapshots, one `fsync` per commit, vector index and BM25 text index, C ABI. Crash-recovery fuzzer against a simulated block device. | `libzig_db.a`, `zig-db-selftest` | v1 |
 | **wasm_runtime** | WebAssembly 2.0 interpreter without SIMD — validates before it runs, limits on memory, tables, stack and time, partial WASI preview1 (stdio/args/environ/clock/random; **no files**). No multi-module linking. | `wasm` | Beta |
 
