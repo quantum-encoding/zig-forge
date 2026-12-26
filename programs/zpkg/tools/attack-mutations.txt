@@ -114,3 +114,59 @@ An auditor's own breakages of the change about full disks and leftovers, for too
 === b-sound-regular sound.zig what speaks for the kernel need not be a file
         if (st.mode & linux.S.IFMT != linux.S.IFREG) return false;
 --->
+=== c-left-equal client.zig what is there already does not count as known
+        for ([_]?Version{ old, new }) |v| if (v) |x| if (std.mem.eql(u8, is, x.bytes)) return .as_it_is;
+--->
+        for ([_]?Version{ old, null }) |v| if (v) |x| if (std.mem.eql(u8, is, x.bytes)) return .as_it_is;
+=== c-left-sector client.zig parts of two versions are told apart by the byte
+                if (std.mem.eql(u8, x[at..][0..part.len], part)) break;
+--->
+                if (x[at] == part[0]) break;
+=== c-left-between client.zig a length between the two is taken for zpkg's whatever is in it
+if (std.mem.startsWith(u8, grown, is)) .{ .length = short.len } else null;
+--->
+.{ .length = short.len };
+=== c-left-fresh client.zig a file where none was is zpkg's whatever is in it
+if (std.mem.startsWith(u8, n, is)) .nothing else null).bytes;
+--->
+.nothing).bytes;
+=== c-left-big client.zig a file too long to read counts as known
+        if (size > limits.max_config) return null;
+--->
+        if (size > limits.max_config) return .as_it_is;
+=== c-back-order client.zig the first thing made goes first
+        while (c.made.pop()) |path| c.removeSound(asks, path, limits.max_path_depth + 2) catch return;
+--->
+        for (c.made.items) |path| c.removeSound(asks, path, limits.max_path_depth + 2) catch return;
+=== c-switch-highest client.zig an unsure highest number is trusted
+if (s.highest == 0 or s.or_higher) try c.highestThere(s) else
+--->
+if (s.highest == 0) try c.highestThere(s) else
+=== c-gc-end-flush client.zig gc does not flush before its own next write
+        try c.flushDeletions();
+        if (try c.configDue(s) == .yes) {
+--->
+        if (try c.configDue(s) == .yes) {
+=== c-empty-gen client.zig an empty generation folder is like any other
+"/gen/{d}", .{n}))).len == 0) {
+--->
+"/gen/{d}", .{n}))).len == 1 << 40) {
+=== c-highest-stays client.zig a commit does not raise the highest number
+else @max(s.highest, g.number);
+--->
+else s.highest;
+=== c-save-half client.zig half a copy stays when it cannot be finished
+            errdefer c.fs.unlink(copy) catch {};
+--->
+=== c-rollback-error client.zig trouble with /etc never stops a rollback
+if (e != error.OutOfMemory and try c.replaced(s.target) == null) s else return e;
+--->
+if (e != error.OutOfMemory) s else return e;
+=== c-back-each client.zig what cannot be taken back does not stop the rest
+limits.max_path_depth + 2) catch return;
+--->
+limits.max_path_depth + 2) catch continue;
+=== c-due-running client.zig a running generation that cannot be read means nothing is due
+catch |e| return if (e == error.OutOfMemory) e else .yes;
+--->
+catch |e| return if (e == error.OutOfMemory) e else .no;
