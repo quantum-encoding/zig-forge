@@ -146,6 +146,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (config_name) |name| {
         // Try loading by name or path
         agent_config = config.AgentConfig.load(allocator, name) catch std.process.exit(1);
+        if (sandbox_root) |root| try agent_config.moveTo(root);
     } else if (sandbox_root) |root| {
         // Create default config with given sandbox root
         agent_config = createDefaultConfig(allocator, root) catch |err| {
@@ -277,12 +278,12 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
     var goal: ?[]const u8 = null;
     var sandbox_root: ?[]const u8 = null;
     var config_name: ?[]const u8 = null;
-    var architect_provider: []const u8 = "claude";
-    var worker_provider: []const u8 = "claude";
+    var architect_provider: ?[]const u8 = null;
+    var worker_provider: ?[]const u8 = null;
     var architect_model: ?[]const u8 = null;
     var worker_model: ?[]const u8 = null;
     var resume_plan: ?[]const u8 = null;
-    var max_cost: f64 = 0;
+    var max_cost: ?f64 = null;
     var save_plan: bool = true;
     var audit_path: ?[]const u8 = null;
 
@@ -346,7 +347,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
                 return;
             }
             max_cost = std.fmt.parseFloat(f64, args[i]) catch -1;
-            if (!(max_cost >= 0 and max_cost <= 1e9)) {
+            if (!(max_cost.? >= 0 and max_cost.? <= 1e9)) {
                 std.debug.print("Error: --max-cost takes a number of dollars, such as 2.50; 0 is no limit\n", .{});
                 std.process.exit(1);
             }
@@ -377,8 +378,8 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
         std.process.exit(1);
     }
 
-    if (sandbox_root == null) {
-        std.debug.print("Error: --sandbox is required for orchestrate\n", .{});
+    if (sandbox_root == null and config_name == null) {
+        std.debug.print("Error: Either --config or --sandbox is required\n", .{});
         std.process.exit(1);
     }
 
@@ -387,6 +388,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
 
     if (config_name) |name| {
         agent_config = config.AgentConfig.load(allocator, name) catch std.process.exit(1);
+        if (sandbox_root) |root| try agent_config.moveTo(root);
     } else {
         agent_config = createDefaultConfig(allocator, sandbox_root.?) catch |err| {
             std.debug.print("Error creating config: {}\n", .{err});
@@ -394,27 +396,31 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
         };
     }
 
-    // Build orchestrator config
-    const orch_config = config.OrchestratorConfig{
-        .architect_provider = architect_provider,
-        .architect_model = architect_model,
-        .worker_provider = worker_provider,
-        .worker_model = worker_model,
-        .save_plan = save_plan,
-        .audit_log = true,
-        .audit_path = audit_path,
-        .max_cost_usd = max_cost,
-    };
+    // What an option says holds, and otherwise the configuration.
+    var orch_config = agent_config.orchestrator orelse config.OrchestratorConfig{};
+    if (architect_provider) |p| {
+        orch_config.architect_provider = p;
+        orch_config.architect_model = null;
+    }
+    if (worker_provider) |p| {
+        orch_config.worker_provider = p;
+        orch_config.worker_model = null;
+    }
+    if (architect_model) |m| orch_config.architect_model = m;
+    if (worker_model) |m| orch_config.worker_model = m;
+    if (!save_plan) orch_config.save_plan = false;
+    if (audit_path) |p| {
+        orch_config.audit_log = true;
+        orch_config.audit_path = p;
+    }
+    if (max_cost) |c| orch_config.max_cost_usd = c;
 
-    std.debug.print("\n╔══════════════════════════════════════════════════╗\n", .{});
-    std.debug.print("║  AI Orchestrator                                 ║\n", .{});
-    std.debug.print("║  Sandbox: {s: <38}║\n", .{sandbox_root.?});
-    std.debug.print("║  Architect: {s: <36}║\n", .{architect_provider});
-    std.debug.print("║  Workers: {s: <38}║\n", .{worker_provider});
-    std.debug.print("╚══════════════════════════════════════════════════╝\n", .{});
+    std.debug.print("\nSandbox:   {f}\nArchitect: {f}\nWorkers:   {f}\n", .{
+        shown.line(agent_config.sandbox.root), shown.line(orch_config.architect_provider), shown.line(orch_config.worker_provider),
+    });
 
     defer agent_config.deinit();
-    var orch = orchestrator_mod.Orchestrator.init(allocator, agent_config, orch_config);
+    var orch = orchestrator_mod.Orchestrator.init(allocator, agent_config, orch_config) catch std.process.exit(1);
     defer orch.deinit();
 
     var result: orchestrator_mod.OrchestratorResult = undefined;

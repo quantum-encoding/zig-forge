@@ -365,6 +365,14 @@ pub const AgentConfig = struct {
         return config;
     }
 
+    /// Another sandbox than the file's. The file's relative paths are looked for below it.
+    pub fn moveTo(self: *AgentConfig, root: []const u8) !void {
+        const real = try security.canonicalizePath(self.allocator, root);
+        errdefer self.allocator.free(real);
+        try self._allocated_strings.append(self.allocator, real);
+        self.sandbox.root = real;
+    }
+
     /// Check if a tool is enabled
     pub fn isToolEnabled(self: *const AgentConfig, tool_name: []const u8) bool {
         // Check disabled list first

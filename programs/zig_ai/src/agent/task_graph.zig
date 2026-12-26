@@ -148,7 +148,7 @@ pub const TaskGraph = struct {
             const provider: []const u8 = if (obj.get("provider")) |p|
                 try graph.dupeValue(p)
             else
-                "claude";
+                ""; // whoever gets what the plan leaves open
 
             const model: ?[]const u8 = if (obj.get("model")) |m|
                 (if (m == .string) try graph.dupeStr(m.string) else null)
