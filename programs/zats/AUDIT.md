@@ -1,7 +1,7 @@
 # Audit of zats
 
 26 December 2026, of commit 49ec5694, by someone who did not write it. The fixes named here are in
-the commits before the one that adds this file. Zig 0.17.0 with the forge's patch, Linux x86_64.
+the history of this directory since then. Zig 0.17.0 with the forge's patch, Linux x86_64.
 
 **Verdict: promote, for exactly this:** a NATS server on one machine for core messages, with a token or without,
 in a network of one's own, and its client. JetStream as far as the README says, for data that can be made again: not
@@ -14,10 +14,10 @@ as the only place of a message. Not on a public network: there is no TLS.
 | README | rewritten: it promised more than there was |
 | Source | all of `src/` read, asking what a client without a login, a client with one, a server that lies to the client, and a damaged file can do |
 | Partner | nats-server 2.15.4 and nats-py 2.17.0. `tools/official_client.py` on both servers: the answers are the same but for the bytes of a stream |
-| Against a model | `attack core`: @CORE@ rounds of subscriptions, queue groups, limits and messages in pieces of any size; every message to whom it belongs and nobody else |
-| Bytes | `attack bytes`: @BYTES@ rounds of damaged commands, API requests with any numbers, little memory |
-| Files | `attack store`: @STORE@ rounds of a log that is cut, damaged and opened again, against a model of what must be left |
-| Streams | `attack streams`: @STREAMS@ rounds of streams and consumers against a model |
+| Against a model | `attack core`: 738,354 rounds of subscriptions, queue groups, limits and messages in pieces of any size; every message to whom it belongs and nobody else |
+| Bytes | `attack bytes`: 469,553 rounds of damaged commands, API requests with any numbers, little memory |
+| Files | `attack store`: 902,565 rounds of a log that is cut, damaged and opened again, against a model of what must be left |
+| Streams | `attack streams`: 5,090,747 rounds of streams and consumers against a model |
 | Mutations | 79 of 79 red ([MUTATIONS.md](MUTATIONS.md)) |
 
 The attacks ran in ReleaseSafe for 30 minutes on the final code, two seeds of each and eight of `store`. Earlier runs
