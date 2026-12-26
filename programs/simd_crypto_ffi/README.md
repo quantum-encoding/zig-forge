@@ -14,11 +14,11 @@ Groups:
 - **Symmetric** — `quantum_chacha20_encrypt/decrypt` (ChaCha20-IETF, caller-managed nonce)
 - **Secure memory** — `quantum_secure_zero`, `quantum_secure_compare` (constant-time)
 - **Mining/batch** — `quantum_sha256d_batch`, `quantum_merkle_root[_from_txs]`
-- **Tx parsing** — `quantum_bitcoin_parse_tx`, `quantum_bitcoin_detect_script_type`, `quantum_bitcoin_txid` (BIP141 witness-stripped, correct for legacy and SegWit)
-- **SPV** — `quantum_spv_verify_merkle_proof/parse_header/block_hash/verify_linkage/verify_pow/verify_payment/difficulty` (merkle proofs are depth-pinned via caller-supplied `tx_count` — CVE-2012-2459)
+- **Tx parsing** — `quantum_bitcoin_parse_tx`, `quantum_bitcoin_detect_script_type`, `quantum_bitcoin_txid` (BIP141 witness-stripped, correct for legacy and SegWit; bytes after the transaction are ignored, `raw_size` says where it ends)
+- **SPV** — `quantum_spv_verify_merkle_proof/parse_header/block_hash/verify_linkage/verify_pow/verify_payment/difficulty` (merkle proofs are depth-pinned via caller-supplied `tx_count`, against inner nodes passed off as transactions, CVE-2017-12842; `tx_count` must come from a source the proof's sender does not control)
 - **BIP32** — `quantum_bip32_from_seed/derive_child/derive_path/neuter/serialize/p2wpkh_address/hash160`
 - **Tx building/signing** — threadlocal-singleton builder and a handle-based `quantum_tx_builder_*_ctx` API, `quantum_tx_sign`, `quantum_tx_compute_sighash`, `quantum_ecdsa_sign` (low-S DER per BIP62), `quantum_derive_pubkey`
-- **Coin selection** — `quantum_coin_select[_largest_first|_smallest_first]` (Branch-and-Bound with greedy fallback), fee helpers
+- **Coin selection** — `quantum_coin_select[_largest_first|_smallest_first]` (lowest fee with few inputs: never dearer than largest-first, nor with more inputs; `extra_output_vsize` for outputs larger than P2WPKH), fee helpers
 
 The C ABI is defined in `src/ffi-grok.zig` (the build root). In-tree Zig projects can consume the audited Bitcoin building blocks directly as a module:
 

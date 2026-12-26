@@ -19,6 +19,10 @@ The C surface is committed at [`include/electrum_ffi.h`](include/electrum_ffi.h)
 
 Request builders and the length-returning parsers return a non-negative byte length on success or a negative `ElectrumResult` code; fixed-output functions return `ELECTRUM_SUCCESS` (0). Callers supply fixed-length output buffers (20-byte pubkey hash in, 64-byte hex scripthash/txid out, 32-byte decoded scripthash) — these lengths are contracts, not parameters.
 
+The list parsers (`listunspent`, `get_history`) read a reply whole or not at all: an error object is `ELECTRUM_SERVER_ERROR`, and a reply without a result, or with one entry that is not whole, is `ELECTRUM_PARSE_ERROR`, never a shorter or empty list. A list longer than the caller's buffer is `ELECTRUM_BUFFER_TOO_SMALL` with the buffer filled; call with `NULL` and `0` to get the count first.
+
+What the caller must do: match the reply's `id` to its request (the parsers do not look at it), and check what the server says. A server can leave out or invent transactions; only a Merkle proof against a header the caller trusts shows that one is in a block.
+
 ## Build & test
 
 ```sh
@@ -27,7 +31,7 @@ zig build test       # core + FFI unit tests (both suites)
 zig build android    # aarch64-linux-android cross-build
 ```
 
-> macOS/Xcode consumers: after rebuilding the static lib, repack it via `zig-forge/scripts/repack-for-xcode.sh` so the Mach-O members are 8-byte aligned for Apple's `ld-prime` (Zig 0.16 emits 2-byte alignment).
+> A consumer links a release build (`-Doptimize=ReleaseSmall`) and has to be rebuilt with it when a function behaves differently.
 
 ## Test anchors
 

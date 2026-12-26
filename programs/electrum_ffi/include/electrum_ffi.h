@@ -94,9 +94,13 @@ int electrum_build_version_request(const uint8_t *client_name, size_t client_nam
 
 /* Fills *out_balance; returns ELECTRUM_SUCCESS or a negative code. */
 int electrum_parse_balance_response(const uint8_t *response, size_t response_len, CBalance *out_balance);
-/* Returns the number of UTXOs written (<= max_utxos), or a negative code. */
+/* Returns the number of UTXOs, or a negative code. If there are more than
+ * max_utxos, the first max_utxos are written and ELECTRUM_BUFFER_TOO_SMALL is
+ * returned. With out_utxos NULL and max_utxos 0 it only counts them.
+ * An error object from the server is ELECTRUM_SERVER_ERROR; a reply without a
+ * result, or with one entry that is not whole, is ELECTRUM_PARSE_ERROR. */
 int electrum_parse_listunspent_response(const uint8_t *response, size_t response_len, CUtxo *out_utxos, size_t max_utxos);
-/* Returns the number of history entries written (<= max_entries), or a negative code. */
+/* The same for history entries. */
 int electrum_parse_history_response(const uint8_t *response, size_t response_len, CTxHistoryEntry *out_entries, size_t max_entries);
 /* out_txid_hex: 64 bytes out. Returns ELECTRUM_SUCCESS, or a negative code
  * (ELECTRUM_SERVER_ERROR if the response carried a JSON-RPC error object). */
