@@ -104,8 +104,31 @@ So zpkg MUST NOT depend on rename, and does not depend on it on any system:
 What this cannot repair: without a journal, a cut while files are being created can leave ext4's own
 bitmaps behind its inodes. Deleting the half-made files could then free blocks that something else
 has been given. Unless the kernel says that this disk is sound, zpkg therefore does not delete the remains of an
-earlier, interrupted operation on its own; `zpkg gc` does, and is to be run after `e2fsck`. What an operation has
-itself just written it does take back when a package turns out to be refused, so that a bad mirror cannot fill the disk.
+earlier, interrupted operation on its own; `zpkg gc` does, and is to be run after `e2fsck`.
+
+**Who may delete, on whose word.** The kernel's word is described below. It has three values here: sound, not sound, and
+none, where the kernel is one that never says anything about a disk.
+
+| | sound | not sound | none |
+|---|---|---|---|
+| Leftovers, by themselves | yes | no | no |
+| What a failed operation has itself just made | yes | no, it is a leftover then | yes |
+| `gc` | yes | refused, and `e2fsck` is named | yes, with a line that names `e2fsck` |
+| `gc --even-if-damaged` | yes | yes | yes |
+
+An operation reads all it will need of what is installed before it writes anything. What it makes after that, downloads,
+packages, a generation, a plan, is on a list until the commit; if it fails before the commit, all on the list goes, the
+newest first. From the commit on nothing does, whether or not the write of the state reported an error.
+
+**Deletions are flushed before anything is written.** Otherwise a power cut could bring a name back whose blocks are another
+file's by then. That holds for a zpkg that was killed in the middle of deleting, too: so every run flushes the whole
+filesystem (`syncfs`) before its first write, the metadata's included, and again after it has deleted something itself. Where a kernel
+has no `syncfs`, it flushes the folders `gen`, `store`, `plan` and `dl`; on Zigix any flush empties the disk's cache.
+What other programs write in between is beyond zpkg.
+
+**A generation is deleted** in this order: its links, flush, `db.json`, flush, its folder. Until `db.json` is gone it can
+still be gone back to, as `rollback` makes the links anew. After that its folder is empty, and an empty one may go
+whatever its number.
 
 **Leftovers that go by themselves.** `install` and `upgrade` begin with it, before the metadata is refreshed: that
 needs room too. The kernel's word is `/proc/fs/ext4/MAJOR:MINOR/maps` (`src/sound.zig`), for the device that `/zpkg` is on:
@@ -114,16 +137,16 @@ needs room too. The kernel's word is `/proc/fs/ext4/MAJOR:MINOR/maps` (`src/soun
   Every other word, no such file, or one that is not on procfs means no. There is no setting to say otherwise, and
   no list of versions: a rollback can bring an older kernel back.
 - It is read again before each name is deleted. The first "no" and the first error end it, and the operation goes on.
-- What goes: downloads; packages in the store that no generation has; and a generation whose `db.json` is missing or no
-  JSON, if its number is above every one that the state names and every whole one. Commits come in the order of the
-  numbers, so it was never committed, or it is an update that was dropped and has been damaged since.
-- What stays, for `gc`: every generation that can be gone back to, an uncommitted one that is whole, and every name
+- What goes: downloads; packages in the store that no generation has; empty folders of generations; every generation,
+  whole or not, above the highest number that was ever committed (section 7), unless `/run/zpkg/current` points to it.
+  Where the highest number is not known: a generation whose `db.json` is missing or no JSON, if its number is above
+  every one that the state names and every whole one. Commits come in the order of the numbers.
+- What stays, for `gc`: every generation that was committed and can be gone back to, and every name
   that zpkg does not give. Nothing goes at all, and zpkg says why, if a generation that the state names is not as it
   was committed, an older one cannot be read, one lists a package that is not in the store, or a database is JSON of a
   kind this zpkg does not know. Nothing goes during a trial.
-- A `remove` or `rollback` after the interruption makes a whole generation above the broken one, and then nothing goes
-  by itself until `gc` has run. An operation cut off between its last write and the commit leaves a whole generation,
-  which stays for `gc` too.
+- A `remove` or `rollback` after the interruption makes a whole generation above a broken one, and then nothing goes
+  by itself until `gc` has run.
 - One leftover at a time, each flushed. No link is followed, and no name leads out of the three folders.
 
 If the word were wrong, a block that a live file also has could be given to the next file. zpkg could not see that
@@ -134,31 +157,66 @@ beforehand; `verify` would find it afterwards. That is why only a check of this 
 ```
 /zpkg/state.0, state.1     which generation is current, which is known good, tries left
 /zpkg/meta/ROLE.0, .1      trusted metadata; `+clock` and `+recovery` are zpkg's own, as no role's quoted name has a `+`
-/zpkg/lock                 held by whoever changes something; mode 600, as whoever can open a file can lock it
 /zpkg/store/N-NAME-VERSION/    a package's files; never changed after they are written
 /zpkg/gen/N/db.json        the database: every package in generation N
 /zpkg/gen/N/tree/bin/...   links into the store
 /zpkg/plan/N.json          what is to be done to /etc
+/zpkg/dl/N.zpk             a download; the folder is locked by whoever changes something
 /run/zpkg/current          -> /zpkg/gen/N/tree
+/var/lib/zpkg/saved/N/PATH what a person had changed in /etc while configuration was due
 ```
+
+**The lock** is on the folder `/zpkg/dl`, so that `gc` needs no new file on a disk without a free inode. Its mode is 700,
+as whoever can open something can lock it. `/zpkg/lock`, which older versions made, is locked too where it exists.
 
 Install, remove, upgrade and rollback all do the same: make a new generation beside the old one
 (rollback names an old one), flush it, write the state. The state holds the SHA-256 of `db.json`,
 which holds the SHA-256 of each package's manifest, which holds the SHA-256 of each file; `verify`
 walks that chain.
 
+**Going back never needs the generation gone back from.** If its database cannot be read, `rollback` says that it cannot
+list every change, takes its system for another one, so that where a loader takes part the way back is a trial, and
+counts every file in `/etc` that differs as a person's. Everything else that builds on a generation needs it whole.
+
+**No number is given twice.** The state keeps the highest number of any generation that was committed. A new one gets the
+next after that, after every folder in `gen` and after every number that the state names.
+- It is in five bytes of the state that were always zero, 39 bits and one more, and the state's SHA-256 covers them, as it
+  did before. Older versions of zpkg and of the loader read such a state, ignore the bytes and write zero, which means "not known".
+- At the next commit it is counted anew, from all generations there and all that the state names.
+- If only one of the two state files can be read, the other may have been the newer one and have named a higher
+  number. The one more bit says so, also after the file has been written again, until the next commit counts anew.
+
 **Configuration** in `/etc` is edited by people, so it is not inside a generation. Before the commit zpkg
 decides for each file and writes the decisions down: replace a file nobody changed, keep one
 somebody did (the new version goes beside it as `NAME.zpkg-new`), leave a changed file on removal.
 The state names that plan; it is carried out after the commit, and again from the start if interrupted.
-A person's edit decides nothing after the commit, so a half-written file cannot pass for an edit.
+
+**`/etc` belongs to the generation that should be running.** It is due while the state names a plan, or while the
+configuration that is there is another generation's. Every operation that changes something settles that first, `gc` at the
+end if there was no room before, and `status` says so.
+- A plan that leads to the running generation is carried out. One whose generation was given up or dropped is undone, from
+  the same plan and the packages of the generation whose configuration was there. That takes no second plan and no commit.
+- A file is replaced in place: first what is longer than what is there, flushed, then the beginning, flushed, then it is
+  cut to length. So a full disk is noticed before anything is written over, and the file is whole again: the old one or the
+  new one. A power cut can leave parts of both until the plan is carried out again, before anything reads `/etc`.
+- Without a free block or inode a plan may have to wait. Each file is then the one or the other, the plan stays, and
+  the machine starts.
+- After `rollback` of an update that is running, `/etc` stays that system's until the restart.
+
+**What a person changes while configuration is due** is told from both versions, and from every mixture of the two that a
+power cut can leave. Before such a file is replaced, it is copied to `/var/lib/zpkg/saved/N/`, a new N in each run, and the place
+is printed. The folders are root's alone; the copy has the file's owner and mode before the first byte is in it, as it may
+be `shadow` or a host key. No earlier copy is written over. If it cannot be copied, the file is not replaced, and that is said.
+A file that was to be deleted and has been changed just stays. zpkg never deletes a copy; `status` counts them. A mixture
+that zpkg cannot explain, by a disk that wrote rubbish, is taken for a person's too: one copy too many rather than one too few.
+
 A file whose place is taken by a directory, a link or anything else that is not a file, or below a name that
 is no directory, is left out and named; the rest of the plan goes on. At boot the generation is linked before
 its configuration is looked at, so that `/etc` can never keep a system from starting.
 
 `gc` deletes nothing unless it can read what every generation it keeps needs. On a full disk the configuration that
 is due may have no room. Then `gc` deletes first, keeps the plan and the generation it leads to, even if that
-was given up since, and carries the plan out at the end. If there is still no room, the plan stays and `gc` says so.
+was given up since, and settles the configuration at the end. If there is still no room, the plan stays and `gc` says so.
 
 ## 8. Whole-system updates
 
@@ -210,7 +268,8 @@ started. If an earlier attempt of it was counted, the state on the disk still na
 process then links its files under the known-good kernel; that lasts until the disk is repaired. On a read-only
 disk `zpkg-init` never restarts the machine: nobody could confirm, and nothing would be counted.
 
-While an update is unconfirmed, install, remove and upgrade are refused; `rollback` drops it.
+While an update is unconfirmed, install, remove and upgrade are refused; `rollback` drops it. That takes no room on the
+disk: the configuration follows at the restart.
 
 ## 9. Time
 
