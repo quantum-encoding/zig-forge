@@ -33,7 +33,7 @@ pub fn run(allocator: Allocator, args: []const []const u8) !void {
                 if (config.default_provider == null) {
                     std.debug.print("Error: Unknown provider '{s}'\n", .{args[i]});
                     std.debug.print("Valid providers: dalle3, dalle2, gpt-image, gpt-image-15, grok-image, imagen, vertex-image, gemini-image, gemini-image-pro\n", .{});
-                    return;
+                    std.process.exit(1);
                 }
             }
         } else if (std.mem.eql(u8, arg, "-s") or std.mem.eql(u8, arg, "--size")) {
@@ -92,12 +92,12 @@ pub fn run(allocator: Allocator, args: []const []const u8) !void {
                 csv_file = arg;
             } else {
                 std.debug.print("Error: Multiple CSV files specified. Only one is supported.\n", .{});
-                return;
+                std.process.exit(1);
             }
         } else {
             std.debug.print("Error: Unknown option: {s}\n", .{arg});
             printHelp();
-            return;
+            std.process.exit(1);
         }
     }
 
@@ -105,7 +105,7 @@ pub fn run(allocator: Allocator, args: []const []const u8) !void {
     const input_file = csv_file orelse {
         std.debug.print("Error: No CSV file specified\n\n", .{});
         printHelp();
-        return;
+        std.process.exit(1);
     };
     config.input_file = input_file;
 
@@ -113,7 +113,7 @@ pub fn run(allocator: Allocator, args: []const []const u8) !void {
     std.debug.print("Parsing CSV: {s}\n", .{input_file});
     const requests = image_batch.parseFile(allocator, input_file) catch |err| {
         std.debug.print("Error parsing CSV: {}\n", .{err});
-        return;
+        std.process.exit(1);
     };
     defer {
         for (requests) |*req| req.deinit();
@@ -123,14 +123,14 @@ pub fn run(allocator: Allocator, args: []const []const u8) !void {
     // Detect batch vs per-prompt mode
     const file_content = storage.readFile(allocator, input_file) catch null;
     defer if (file_content) |c| allocator.free(c);
-    const is_batch = if (file_content) |c| image_batch.isBatchMode(c) else true;
+    const is_batch = if (file_content) |c| image_batch.isBatchMode(allocator, c) else true;
 
     // In batch mode, provider is required from CLI
     if (is_batch and config.default_provider == null) {
         std.debug.print("Error: Batch mode requires --provider flag\n", .{});
         std.debug.print("CSV has no 'provider' column, so you must specify one on the command line.\n\n", .{});
         std.debug.print("Example: zig-ai image-batch {s} --provider gpt-image-15\n", .{input_file});
-        return;
+        std.process.exit(1);
     }
 
     // Load media config (API keys from environment)
@@ -141,7 +141,7 @@ pub fn run(allocator: Allocator, args: []const []const u8) !void {
         if (!media_config.hasProvider(provider)) {
             std.debug.print("Error: {s} not set\n", .{provider.getEnvVar()});
             std.debug.print("Set it with: export {s}=your-api-key\n", .{provider.getEnvVar()});
-            return;
+            std.process.exit(1);
         }
     }
 
@@ -164,10 +164,10 @@ pub fn run(allocator: Allocator, args: []const []const u8) !void {
     // Dry run: just show what would be generated
     if (config.dry_run) {
         std.debug.print("\n--- DRY RUN (no images will be generated) ---\n\n", .{});
-        for (requests, 0..) |req, idx| {
+        for (requests) |req| {
             const provider_name = if (req.provider) |p| p.getName() else if (config.default_provider) |p| p.getName() else "???";
-            const prompt_preview = if (req.prompt.len > 80) req.prompt[0..80] else req.prompt;
-            std.debug.print("  {}: [{s}] \"{s}\"\n", .{ idx + 1, provider_name, prompt_preview });
+            const prompt_preview = @import("../csv.zig").start(req.prompt, 80);
+            std.debug.print("  {}: [{s}] \"{f}\"\n", .{ req.id, provider_name, @import("../reply.zig").line(prompt_preview) });
         }
         std.debug.print("\n{} images would be generated.\n", .{requests.len});
         return;
@@ -175,15 +175,10 @@ pub fn run(allocator: Allocator, args: []const []const u8) !void {
 
     std.debug.print("\n", .{});
 
-    // Create output directory if needed
-    if (!std.mem.eql(u8, config.output_dir, ".")) {
-        var dir_buf: [4096]u8 = undefined;
-        const dir_z = std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{config.output_dir}, 0) catch {
-            std.debug.print("Error: Output directory path too long\n", .{});
-            return;
-        };
-        _ = std.c.mkdir(dir_z, 0o755);
-    }
+    storage.ensureWritable(config.output_dir) catch {
+        std.debug.print("Error: {s} cannot be written\n", .{config.output_dir});
+        std.process.exit(1);
+    };
 
     // Execute batch
     var batch_executor = image_batch.ImageBatchExecutor.init(allocator, config, media_config);
@@ -201,9 +196,11 @@ pub fn run(allocator: Allocator, args: []const []const u8) !void {
         defer if (config.results_file == null) allocator.free(results_file);
 
         image_batch.writeResults(allocator, results, results_file) catch |err| {
-            std.debug.print("Warning: Failed to write results CSV: {}\n", .{err});
+            std.debug.print("Error: Failed to write results CSV: {}\n", .{err});
+            std.process.exit(1);
         };
     }
+    if (batch_executor.failed > 0) std.process.exit(1);
 }
 
 /// Print help for the image-batch command

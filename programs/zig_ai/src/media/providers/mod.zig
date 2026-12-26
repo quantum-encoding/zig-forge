@@ -21,7 +21,6 @@ pub const xai = @import("xai.zig");
 pub const google = @import("google.zig");
 
 // Video providers
-pub const sora = @import("sora.zig");
 pub const veo = @import("veo.zig");
 pub const xai_video = @import("xai_video.zig");
 
