@@ -68,7 +68,7 @@ const Slots = struct {
         }
         s.superseded = s.seq != own;
         // The one that cannot be read may have been the newer one, and name a higher generation.
-        if (found != null and !both) found.?.highest = 0;
+        if (found != null and !both) found.?.or_higher = true;
         return found;
     }
 

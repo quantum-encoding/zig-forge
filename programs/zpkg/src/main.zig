@@ -94,16 +94,20 @@ fn run(app: *App, init: std.process.Init) !void {
     const rest = args[i + 1 ..];
 
     const dir = Io.Dir.cwd().openDir(app.io, app.root, .{ .iterate = true }) catch |e| return app.fail("{s}: {t}", .{ app.root, e });
-    var disk: os.OsFs = .{ .io = app.io, .root = dir };
-    var c: zpkg.client.Client = .{
+    // `explain` still uses all of it after this has returned.
+    const disk = try app.arena.create(os.OsFs);
+    disk.* = .{ .io = app.io, .root = dir };
+    const c = try app.arena.create(zpkg.client.Client);
+    c.* = .{
         .arena = app.arena,
         .fs = disk.fs(),
         .now = @intCast(@divFloor(Io.Clock.real.now(app.io).nanoseconds, std.time.ns_per_s)),
         .config = .{ .arch = app.arch, .has_loader = on_zigix and std.mem.eql(u8, app.root, "/") },
     };
-    active = &c;
-    var maps: sound.Maps = .{ .root = dir.handle };
-    c.sound = .{ .ctx = &maps, .maps = sound.Maps.ask, .silent = sound.Maps.silent };
+    active = c;
+    const maps = try app.arena.create(sound.Maps);
+    maps.* = .{ .root = dir.handle };
+    c.sound = .{ .ctx = maps, .maps = sound.Maps.ask, .silent = sound.Maps.silent };
 
     const Command = enum { init, update, install, remove, upgrade, rollback, list, search, verify, status, confirm, activate, gc };
     const what = std.meta.stringToEnum(Command, command) orelse return app.fail("unknown command {s}", .{command});
@@ -139,19 +143,19 @@ fn run(app: *App, init: std.process.Init) !void {
     switch (what) {
         .init => unreachable,
         .update => {
-            const u = try refresh(app, &c);
+            const u = try refresh(app, c);
             try app.out.print("{d} packages, targets version {d}\n", .{ (try c.available(&u)).len, u.targets.version });
         },
         .install => {
             const requests = try app.arena.alloc(zpkg.client.Request, rest.len);
             for (rest, requests) |text, *r| r.* = zpkg.client.Request.parse(text) catch return app.fail("not a package: {s}", .{text});
-            try free(app, &c);
-            var u = try refresh(app, &c);
+            try free(app, c);
+            var u = try refresh(app, c);
             try show(app, try c.install(&u, requests));
         },
         .upgrade => {
-            try free(app, &c);
-            var u = try refresh(app, &c);
+            try free(app, c);
+            var u = try refresh(app, c);
             try show(app, try c.upgrade(&u));
         },
         .remove => {
@@ -286,11 +290,14 @@ fn refresh(app: *App, c: *zpkg.client.Client) !zpkg.tuf.Updater {
     };
 }
 
+fn isDue(c: *zpkg.client.Client) !bool {
+    return try c.configDue(try c.loadState()) == .yes;
+}
+
 fn explain(app: *App, e: anyerror) void {
     const c = active;
-    if (c) |x| if (x.loadState()) |s| if (x.configDue(s)) |due| if (due == .yes)
-        app.err.writeAll("zpkg: configuration is not finished: leave /etc as it is until zpkg activate has run\n") catch {}
-    else |_| {} else |_| {};
+    if (c) |x| if (isDue(x) catch false)
+        app.err.writeAll("zpkg: configuration is not finished: leave /etc as it is until zpkg activate has run\n") catch {};
     const r: zpkg.resolve.Report = if (c) |x| x.report else .{};
     const by = if (r.needed_by.len != 0) r.needed_by else "you";
     const told: Exit = switch (e) {

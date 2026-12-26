@@ -211,7 +211,7 @@ pub const Client = struct {
         const d = try c.statePair().read(c.arena) orelse return if (second) error.StateDamaged else error.NotSetUp;
         var s = State.decode(d.payload) orelse return error.StateDamaged;
         // The one that cannot be read may have been the newer one, and name a higher generation.
-        if (d.alone) s.highest = 0;
+        if (d.alone) s.or_higher = true;
         return s;
     }
 
@@ -670,7 +670,8 @@ pub const Client = struct {
         next.good = s.target;
         next.target = g;
         next.failed = 0;
-        next.highest = if (s.highest == 0) try c.highestThere(s) else @max(s.highest, g.number);
+        next.highest = if (s.highest == 0 or s.or_higher) try c.highestThere(s) else @max(s.highest, g.number);
+        next.or_higher = false;
         const running: Database = if (s.booted == 0 or s.booted == old.number) old else c.databaseOf(s.booted) catch old;
         // Only a boot loader that reads the state writes `booted`. Without one there are no trials
         // and `system` packages are like others.
@@ -1164,7 +1165,7 @@ pub const Client = struct {
                 continue;
             }
             const db = c.databaseOf(n) catch |err| return c.notUnderstood(err, n);
-            if (s.highest != 0 and n > s.highest and n != linked) {
+            if (s.neverCommitted(n) and n != linked) {
                 try out.append(c.arena, try c.print(base ++ "/gen/{d}", .{n}));
                 continue;
             }

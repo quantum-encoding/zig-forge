@@ -223,7 +223,10 @@ pub const hello2 = spec("hello", "1.2.0", &.{.{ .name = "libgreet", .version = "
 /// What the loader does, with the code the loader uses. Returns the content of the kernel it starts.
 pub fn boot(a: Allocator, c: *Client) ![]const u8 {
     const p: zpkg.slots.Pair = .{ .fs = c.fs, .path = state.path, .max = state.State.encoded_len, .fixed = state.file_size };
-    var b = state.State.decode((try p.read(a)).?.payload).?.boot();
+    const d = (try p.read(a)).?;
+    var s = state.State.decode(d.payload).?;
+    if (d.alone) s.or_higher = true;
+    var b = s.boot();
     const k = b.start.kernel;
     var content = try c.fs.readFile(a, k.path, 1 << 20) orelse "";
     if (!std.mem.eql(u8, &zpkg.json.hexDigest(content), &std.fmt.bytesToHex(k.sha256, .lower))) {

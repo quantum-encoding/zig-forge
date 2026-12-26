@@ -394,7 +394,7 @@ test "one state file is enough, whichever it is, and the next change makes the o
         try w.c.fs.unlink(lost);
         // Which numbers have been given is not known then: the lost one could have been the newer one.
         try testing.expectEqual(before.target.number, before.highest);
-        before.highest = 0;
+        before.or_higher = true;
         try testing.expectEqualDeep(before, try w.c.loadState());
         try testing.expectError(error.AlreadySetUp, w.c.setUp(w.repo.root));
         _ = try w.c.remove(&.{"hello"});
@@ -402,6 +402,7 @@ test "one state file is enough, whichever it is, and the next change makes the o
         try testing.expect(try w.c.fs.lstat(lost) != null);
         const after = try w.c.loadState();
         try testing.expectEqual(after.target.number, after.highest);
+        try testing.expect(!after.or_higher);
     }
 }
 

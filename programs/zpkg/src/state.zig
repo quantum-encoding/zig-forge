@@ -49,12 +49,21 @@ pub const State = struct {
     /// The highest number of any generation that was ever committed, or 0 when that is not known. It is in
     /// five bytes that programs older than it ignore and write as zero.
     highest: u64 = 0,
+    /// There may have been a higher one: the other state file, perhaps the newer one, could not be read.
+    or_higher: bool = false,
 
     /// The generation that should be running now.
     pub fn live(s: State) Generation {
         if (s.status == .trial and s.booted != s.target.number) return s.good;
         return s.target;
     }
+
+    /// Whether a generation with this number is known never to have been committed.
+    pub fn neverCommitted(s: State, number: u64) bool {
+        return s.highest != 0 and !s.or_higher and number > s.highest;
+    }
+
+    const Highest = packed struct(u40) { number: u39, or_higher: bool };
 
     pub const version = 1;
     const generation_len = 8 + 32 + 8 + 32 + 2 + max_kernel_path;
@@ -68,7 +77,8 @@ pub const State = struct {
         out[0] = version;
         out[1] = @intFromEnum(s.status);
         out[2] = s.tries;
-        std.mem.writeInt(u40, out[3..8], std.math.cast(u40, s.highest) orelse 0, .little);
+        const highest: Highest = .{ .number = std.math.cast(u39, s.highest) orelse 0, .or_higher = s.or_higher };
+        std.mem.writeInt(u40, out[3..8], @bitCast(highest), .little);
         var at: usize = 8;
         for ([_]Generation{ s.target, s.good }) |g| {
             std.mem.writeInt(u64, out[at..][0..8], g.number, .little);
@@ -91,7 +101,8 @@ pub const State = struct {
     /// Kernel paths borrow from `bytes`.
     pub fn decode(bytes: []const u8) ?State {
         if (bytes.len != encoded_len or bytes[0] != version or bytes[1] > 1 or bytes[2] > max_tries) return null;
-        var s: State = .{ .status = @enumFromInt(bytes[1]), .tries = bytes[2], .highest = std.mem.readInt(u40, bytes[3..8], .little) };
+        const highest: Highest = @bitCast(std.mem.readInt(u40, bytes[3..8], .little));
+        var s: State = .{ .status = @enumFromInt(bytes[1]), .tries = bytes[2], .highest = highest.number, .or_higher = highest.or_higher };
         var at: usize = 8;
         for ([_]*Generation{ &s.target, &s.good }) |g| {
             g.number = std.mem.readInt(u64, bytes[at..][0..8], .little);

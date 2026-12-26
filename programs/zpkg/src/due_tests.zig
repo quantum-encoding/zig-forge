@@ -355,8 +355,10 @@ test "the highest number is in bytes that were zero, inside what the digest cove
     try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0 }, old[3..8]);
     try testing.expectEqual(0, state.State.decode(&old).?.highest);
     s.highest = 0x0102030405;
+    s.or_higher = true;
     const new = s.encode();
     try testing.expectEqual(s.highest, state.State.decode(&new).?.highest);
+    try testing.expect(state.State.decode(&new).?.or_higher);
     // Nothing else moved: this is all that a program from before it sees.
     try testing.expectEqualSlices(u8, old[0..3], new[0..3]);
     try testing.expectEqualSlices(u8, old[8..], new[8..]);
@@ -371,7 +373,7 @@ test "the highest number is in bytes that were zero, inside what the digest cove
         }
     }
     // More than fits is not known, rather than wrong.
-    s.highest = 1 << 40;
+    s.highest = 1 << 39;
     try testing.expectEqual(0, state.State.decode(&s.encode()).?.highest);
 }
 
@@ -447,7 +449,12 @@ test "a generation written and not committed is a leftover, though it is whole" 
     try c.fs.write(h, 100, "xx");
     if (zpkg.slots.decode((try c.fs.readFile(a, state.path ++ ".0", 4096)).?) != null) try testing.expect(zpkg.slots.decode((try c.fs.readFile(a, state.path ++ ".1", 4096)).?) == null);
     c.sound = world.says_yes.sound();
-    try testing.expectEqual(0, (try c.loadState()).highest);
+    try testing.expect((try c.loadState()).or_higher);
+    _ = try c.freeLeftovers();
+    try testing.expectEqual(3, (try world.whole(a, &c)).len);
+    // That stays known when the file is written again, by the loader too.
+    _ = try world.boot(a, &c);
+    try testing.expect(zpkg.slots.decode((try c.fs.readFile(a, state.path ++ ".0", 4096)).?) != null and zpkg.slots.decode((try c.fs.readFile(a, state.path ++ ".1", 4096)).?) != null);
     _ = try c.freeLeftovers();
     try testing.expectEqual(3, (try world.whole(a, &c)).len);
 }
