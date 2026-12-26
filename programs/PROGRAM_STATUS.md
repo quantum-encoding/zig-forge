@@ -81,7 +81,7 @@ run on that system. A pass says that the step ran, not that the program is audit
 | `zig_inference` | A from-scratch ML inference engine written in Zig | pass | 58/58 | pass |  |  |  |
 | `zig_inflate` | Checked gzip, zlib and raw deflate decoding over `std.compress.flate`, and complete-or-error HTTP bodies over `std.http.Client` | pass | 17/17 |  |  |  |  |
 | `zig_ipv6` | An IPv6 host stack core for one Ethernet interface, in pure Zig | pass | 96/96 |  |  |  |  |
-| `zig_jail` | A production-grade syscall sandbox using seccomp-BPF, Linux namespaces, and capabilities for secure process isolation | pass | 44/44 | pass |  |  |  |
+| `zig_jail` | Runs a program on Linux (x86_64) with fewer rights: own namespaces and root directory, limits, no capabilities, and a seccomp filter, all as a profile says | pass | 12/12 | pass |  |  |  |
 | `zig_js` | An embeddable ECMAScript 2023 engine in pure Zig | pass | 19/19 | pass |  |  |  |
 | `zig_jwt` | A pure-Zig JSON Web Token (JWT, RFC 7519) library with HMAC signing and verification | pass | 48/48 | pass |  |  |  |
 | `zig_legend` | Renders text templates by substituting `{VARIABLE}` placeholders from a typed legend, choosing each variable's value by scenario, by … | pass | 34/34 | pass |  |  |  |

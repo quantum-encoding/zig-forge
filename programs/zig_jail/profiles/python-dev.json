@@ -4,12 +4,9 @@
   "version": "1.0.0",
   "author": "JesterNet Quantum Forge",
   "threat_model": "Python development with network access for pip - allows venv creation and package installation",
-
   "syscalls": {
     "default_action": "errno",
     "errno_value": 13,
-    "comment": "Default to errno (Permission denied) - safer than kill for debugging",
-
     "allowed": [
       "read",
       "write",
@@ -173,8 +170,6 @@
       "renameat",
       "renameat2",
       "memfd_create",
-      "io_uring_setup",
-      "io_uring_enter",
       "statfs",
       "fstatfs",
       "utimensat",
@@ -201,7 +196,6 @@
       "getsockname",
       "getpeername"
     ],
-
     "blocked": [
       "rmdir",
       "link",
@@ -212,7 +206,6 @@
       "lchown",
       "fchownat",
       "mount",
-      "umount",
       "umount2",
       "pivot_root",
       "chroot",
@@ -247,65 +240,31 @@
       "personality"
     ]
   },
-
-  "capabilities": {
-    "comment": "Drop all Linux capabilities - process runs as unprivileged user",
-    "drop_all": true,
-    "keep": []
+  "namespaces": {
+    "network": "host"
   },
-
   "filesystem": {
-    "comment": "Python venv needs to read from /usr/lib/python and write to workspace",
-    "protected_paths": [
-      "/boot/",
-      "/sys/",
-      "/proc/sys/"
-    ],
-    "writable_sandbox": [
-      "/tmp/",
-      "/home/founder/sandbox/",
-      "/home/founder/tmp/",
-      "/home/founder/agent_sandboxes/",
-      "/home/founder/crucible/",
-      "/var/tmp/",
-      "/home/founder/.local/",
-      "/home/founder/.cache/"
+    "hidden_paths": [
+      "~/.ssh",
+      "~/.gnupg",
+      "~/.aws",
+      "~/.config/gcloud",
+      "~/.azure",
+      "~/.kube",
+      "~/.docker",
+      "~/.netrc",
+      "~/.git-credentials",
+      "~/.password-store",
+      "~/.mozilla",
+      "~/.config/google-chrome",
+      "~/.config/chromium",
+      "~/.config/gh"
     ]
   },
-
   "limits": {
-    "comment": "Resource limits for Python development with pip",
     "max_open_files": 4096,
     "max_memory_mb": 8192,
     "max_cpu_time_sec": 600,
     "max_processes": 256
-  },
-
-  "metadata": {
-    "created": "2025-11-06",
-    "forged_by": "JesterNet Quantum Encoding - Python Development Profile",
-    "tested_with": ["python3 -m venv", "pip install", "pytest"],
-    "use_cases": [
-      "Creating Python virtual environments (venv)",
-      "Installing packages with pip (with network access)",
-      "Running Python scripts with dependencies",
-      "Python development and testing"
-    ],
-    "security_implications": [
-      "⚠️ NETWORK ACCESS GRANTED - Can download packages from PyPI",
-      "✅ Sandboxed to workspace - cannot modify system Python",
-      "✅ Cannot escalate privileges or load kernel modules",
-      "✅ venv creation allowed with symlink support",
-      "⚠️ Can write to ~/.local and ~/.cache for pip caching"
-    ],
-    "when_to_use": [
-      "Creating Python virtual environments",
-      "Installing Python packages with pip",
-      "Python scripts requiring external dependencies"
-    ],
-    "when_not_to_use": [
-      "Simple Python scripts with no dependencies (use python-safe instead)",
-      "When network access is a security concern"
-    ]
   }
 }

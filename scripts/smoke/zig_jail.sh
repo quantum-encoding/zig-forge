@@ -1,4 +1,7 @@
-# runs a program under the minimal profile and refuses an unknown profile
+# runs a program under the minimal profile, read-only and without a network, and refuses an unknown profile
 # os: linux
-cp -r $SRC/profiles .; $OUT/bin/zig-jail --profile=minimal -- /bin/echo hello | grep -q hello
-! $OUT/bin/zig-jail --profile=nosuch -- /bin/echo hello
+J="$OUT/bin/zig-jail --profile-dir=$SRC/profiles"
+$J --profile=minimal -- /bin/echo hello | grep -q hello
+! $J --profile=shell-readonly -- /bin/sh -c "echo x > $PWD/written"
+test ! -e written
+! $J --profile=nosuch -- /bin/echo hello

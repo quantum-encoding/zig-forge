@@ -4,11 +4,8 @@
   "version": "1.0.0",
   "author": "Zig Guardian Forge",
   "threat_model": "Untrusted Node.js scripts (npm packages with unknown security, AI-generated code)",
-
   "syscalls": {
     "default_action": "kill",
-    "comment": "Default to SECCOMP_RET_KILL - stricter than Python due to Node.js ecosystem risks",
-
     "allowed": [
       "execve",
       "read",
@@ -130,9 +127,10 @@
       "sendfile",
       "copy_file_range",
       "statx",
-      "rseq"
+      "rseq",
+      "capget",
+      "pkey_alloc"
     ],
-
     "blocked": [
       "unlink",
       "unlinkat",
@@ -156,7 +154,6 @@
       "lchown",
       "fchownat",
       "mount",
-      "umount",
       "umount2",
       "pivot_root",
       "chroot",
@@ -201,104 +198,33 @@
       "execveat",
       "fork",
       "vfork"
-    ],
-
-    "conditional": [
-      {
-        "comment": "Block write operations on protected system paths",
-        "syscall": "open",
-        "rules": [
-          {
-            "description": "Block O_WRONLY|O_RDWR|O_CREAT|O_TRUNC on system directories",
-            "arg": 1,
-            "op": "masked_eq",
-            "mask": "O_WRONLY|O_RDWR|O_CREAT|O_TRUNC",
-            "action_if_match": "check_path",
-            "paths_blocked": ["/etc/", "/boot/", "/sys/", "/proc/sys/", "/usr/", "/lib/", "/lib64/", "/bin/", "/sbin/", "/opt/"]
-          }
-        ]
-      },
-      {
-        "comment": "Block write operations on protected system paths (openat variant)",
-        "syscall": "openat",
-        "rules": [
-          {
-            "description": "Block O_WRONLY|O_RDWR|O_CREAT|O_TRUNC on system directories",
-            "arg": 2,
-            "op": "masked_eq",
-            "mask": "O_WRONLY|O_RDWR|O_CREAT|O_TRUNC",
-            "action_if_match": "check_path",
-            "paths_blocked": ["/etc/", "/boot/", "/sys/", "/proc/sys/", "/usr/", "/lib/", "/lib64/", "/bin/", "/sbin/", "/opt/"]
-          }
-        ]
-      }
     ]
   },
-
-  "capabilities": {
-    "comment": "Drop all Linux capabilities",
-    "drop_all": true,
-    "keep": []
-  },
-
   "namespaces": {
-    "comment": "Future: Network namespace isolation",
-    "enabled": [],
     "network": "none"
   },
-
   "filesystem": {
-    "comment": "Extremely restrictive - Node.js ecosystem is high-risk",
-    "protected_paths": [
-      "/etc/",
-      "/boot/",
-      "/sys/",
-      "/proc/sys/",
-      "/usr/",
-      "/lib/",
-      "/lib64/",
-      "/bin/",
-      "/sbin/",
-      "/opt/"
-    ],
-    "writable_sandbox": [
-      "/tmp/",
-      "/home/founder/sandbox/",
-      "/home/founder/tmp/",
-      "/var/tmp/"
+    "hidden_paths": [
+      "~/.ssh",
+      "~/.gnupg",
+      "~/.aws",
+      "~/.config/gcloud",
+      "~/.azure",
+      "~/.kube",
+      "~/.docker",
+      "~/.netrc",
+      "~/.git-credentials",
+      "~/.password-store",
+      "~/.mozilla",
+      "~/.config/google-chrome",
+      "~/.config/chromium",
+      "~/.config/gh"
     ]
   },
-
   "limits": {
     "max_open_files": 2048,
     "max_memory_mb": 2048,
     "max_cpu_time_sec": 180,
     "max_processes": 64
-  },
-
-  "audit": {
-    "log_violations": true,
-    "log_allowed": false,
-    "log_target": "stderr",
-    "auditd_integration": true,
-    "auditd_key": "zig_jail_node_safe"
-  },
-
-  "metadata": {
-    "created": "2025-10-06",
-    "tested_with": ["Node.js v18.x", "Node.js v20.x"],
-    "use_cases": [
-      "Running npm packages from unknown sources",
-      "Executing AI-generated JavaScript/TypeScript code",
-      "Testing potentially malicious npm dependencies",
-      "Isolated build processes for untrusted code"
-    ],
-    "known_limitations": [
-      "Cannot use child_process module - fork/execve blocked",
-      "Cannot use net/http modules - all socket syscalls blocked",
-      "Cannot delete or rename files",
-      "Cannot write to system directories",
-      "V8 isolates may still work (uses clone, not fork)"
-    ]
   }
 }
