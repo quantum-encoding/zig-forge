@@ -1,6 +1,6 @@
 # zig_msgpack
 
-A streaming MessagePack encoder and decoder for Zig, designed to consume **untrusted input** safely.
+A MessagePack encoder and decoder for Zig that write to and read from buffers of the caller, designed to consume **untrusted input** safely.
 
 Bidirectional: `Encoder` (encoder.zig) writes the wire format, `Decoder` (decoder.zig) reads it. Both follow the [MessagePack specification](https://github.com/msgpack/msgpack/blob/master/spec.md).
 
@@ -16,6 +16,7 @@ This is a wire-format library at a hostile boundary. The decoder is hardened aga
 | **Iterator poisoning on partial failure** | If an `ArrayIterator.next()` or `MapIterator.next()` errors mid-element, the iterator's `remaining` is forced to 0. Subsequent `next()` calls return `null` cleanly instead of reading at a corrupted byte offset. |
 | **MapIterator atomicity** | The `remaining` counter only decrements after BOTH key and value reads succeed. A key-read or value-read failure does not advance the iterator past the partial entry. |
 | **UTF-8 validation (opt-in)** | `Decoder.readStringValidated()` checks the bytes via `std.unicode.utf8ValidateSlice` and errors with `InvalidUtf8` on malformed input. Use this for strings that flow into UTF-8-aware downstream code. `readString` returns raw bytes (faster, opaque). |
+| **Containers that are passed over** | `Value.drain()` skips what an array or map holds. Without it the outer iterator would take the inner elements for its own (see "Drain what you do not read" below). |
 | **Reserved opcode rejection** | The never-used `0xc1` byte errors with `InvalidFormat`. |
 
 The encoder is hardened against silent data corruption:
@@ -94,6 +95,12 @@ fn walkValue(value: msgpack.Value, depth: u32, max_depth: u32) !void {
 
 The library design decision (and why the depth counter lives on `skip()` rather than on the iterators themselves) is documented at the top of `src/decoder.zig`. Short version: Zig has no destructors on non-allocated structs, so a lazy iterator can't reliably tell when its container is "done," which makes iterator-driven depth bookkeeping either over-count or under-count. The explicit walker pattern above is what every production msgpack library does.
 
+## Drain what you do not read
+
+An `ArrayIterator` or `MapIterator` reads on from where the decoder is. If the value that `next()` returned is an array or a map and you don't read it to its end, the elements that are left are taken for elements of the container around it: of `{"note": ["role", "admin"]}`, a reader that passes over `note` gets the key `role` next, and so a sender can place keys that a check of the outer map does not see. Call `value.drain()` for each container that you pass over, or `iter.drain()` for one that you stop reading in the middle.
+
+`drain()` skips each remaining element with `skip()` and has its depth limit.
+
 ## Single-use Decoder convention
 
 A `Decoder` is intended to parse one message. Reuse across messages is unsupported — build a fresh `Decoder` per message. The same applies to iterators: don't try to share or interleave iterators that hold the same underlying decoder pointer (their `next()` calls each advance the shared position; interleaving will read at corrupt offsets).
@@ -134,6 +141,8 @@ switch (value) {
             };
             if (!std.unicode.utf8ValidateSlice(key_str)) return error.InvalidUtf8;
             // Use entry.value here. Remember: key_str borrows from `payload`.
+            // An array or map that you do not read to its end has to be drained:
+            try entry.value.drain();
         }
     },
     else => return error.UnexpectedShape,
@@ -169,7 +178,9 @@ Per the in-tree library promotion rule documented in `/CLAUDE.md`:
 | `src/comprehensive_test.zig` | 3 | End-to-end encode → decode roundtrips for every type. Cheap to keep, never sufficient on their own. |
 | `src/fuzz.zig` | 2 | Structured fuzz harness (`std.testing.fuzz`) feeding the decoder arbitrary bytes; asserts `skip()` and `read()` never crash, over-read, or corrupt memory (including with `max_depth` raised above the fixed stack size). Runs one deterministic iteration under `zig build test`; drive real fuzzing with `zig build fuzz --fuzz`. |
 
-`zig build test` runs all four test entry points (lib, comprehensive, tier1 anchors, fuzz).
+`zig build test` runs all four test entry points (lib, comprehensive, tier1 anchors, fuzz). On x86_64 Linux
+it runs the lib tests as a 32-bit program, too. `tools/partner.py` compares the library with msgpack-python; see
+`AUDIT.md`.
 
 ## Audit (May 2025)
 
