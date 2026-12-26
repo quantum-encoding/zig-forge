@@ -9,12 +9,12 @@ const delta = @import("delta");
 
 const usage =
     \\usage: zdelta diff [-LEVEL] OLD NEW PATCH
-    \\       zdelta apply [--sha256 HASH] OLD PATCH NEW
+    \\       zdelta apply [--sha256 HASH] [--max-size BYTES] OLD PATCH NEW
     \\       zdelta info PATCH
     \\       zdelta merge [OPTION]... OURS BASE THEIRS
     \\
     \\apply takes the patches of bsdiff 4 as well. PATCH may be - for apply, unless it
-    \\is one of those. LEVEL is 1 to 22, and 19 without it.
+    \\is one of those. LEVEL is 1 to 22, and 19 without it. BYTES is 64 GiB without it.
     \\
     \\merge writes to OURS, as git merge-file does, and exits with the number of conflicts:
     \\  -p                     write to standard output instead
@@ -182,12 +182,16 @@ const App = struct {
     fn apply(app: App, args: []const []const u8) !u8 {
         var files = args;
         var hash: ?delta.format.Hash = null;
-        if (files.len > 1 and std.mem.eql(u8, files[0], "--sha256")) {
-            var h: delta.format.Hash = undefined;
-            if (files[1].len != 64) return error.Usage;
-            _ = std.fmt.hexToBytes(&h, files[1]) catch return error.Usage;
-            hash = h;
-            files = files[2..];
+        var max: u64 = 64 << 30;
+        while (files.len > 1) : (files = files[2..]) {
+            if (std.mem.eql(u8, files[0], "--sha256")) {
+                var h: delta.format.Hash = undefined;
+                if (files[1].len != 64) return error.Usage;
+                _ = std.fmt.hexToBytes(&h, files[1]) catch return error.Usage;
+                hash = h;
+            } else if (std.mem.eql(u8, files[0], "--max-size")) {
+                max = std.fmt.parseInt(u64, files[1], 10) catch return error.Usage;
+            } else break;
         }
         if (files.len != 3) return error.Usage;
         var old = try app.open(files[0]);
@@ -199,7 +203,7 @@ const App = struct {
         var first: [8]u8 = undefined;
         if (!dash and patch.size >= 8) {
             try patch.source().read(0, &first);
-            if (std.mem.eql(u8, &first, delta.Bsdiff.magic)) return app.bspatch(&old, &patch, hash, files[2]);
+            if (std.mem.eql(u8, &first, delta.Bsdiff.magic)) return app.bspatch(&old, &patch, hash, max, files[2]);
         }
 
         const buf = try app.gpa.alloc(u8, 2 << 16);
@@ -216,7 +220,8 @@ const App = struct {
         const need = delta.format.header_len;
         if (have < need) return if (std.mem.startsWith(u8, in[0..have], delta.format.magic)) error.Truncated else error.NotPatch;
         const h = try delta.format.Header.read(in[0..need]);
-        var a: delta.Applier = try .init(app.gpa, old.source(), .{ .expected = .{ .size = h.result_size, .hash = hash orelse h.result_hash } });
+        if (h.result_size > max) return tooLarge(h.result_size, max);
+        var a: delta.Applier = try .init(app.gpa, old.source(), .{ .result_max = max, .expected = .{ .size = h.result_size, .hash = hash orelse h.result_hash } });
         defer a.deinit();
 
         var f: ?Io.File.Atomic = null;
@@ -240,6 +245,10 @@ const App = struct {
         return 0;
     }
 
+    fn tooLarge(size: u64, max: u64) Failed {
+        return fail("the patch makes a file of {d} bytes, and --max-size is {d}", .{ size, max });
+    }
+
     fn more(app: App, f: *File, b: []u8) !usize {
         return f.file.readStreaming(app.io, &.{b}) catch |e| switch (e) {
             error.EndOfStream => 0,
@@ -247,12 +256,13 @@ const App = struct {
         };
     }
 
-    fn bspatch(app: App, old: *File, patch: *File, hash: ?delta.format.Hash, to: []const u8) !u8 {
+    fn bspatch(app: App, old: *File, patch: *File, hash: ?delta.format.Hash, max: u64, to: []const u8) !u8 {
         var head: [32]u8 = undefined;
         if (patch.size < head.len) return error.Truncated;
         try patch.source().read(0, &head);
         const size = std.mem.readInt(u64, head[24..32], .little);
-        var b: delta.Bsdiff = try .init(app.gpa, old.source(), patch.source(), .{ .expected = if (hash) |h| .{ .size = size, .hash = h } else null });
+        if (size > max) return tooLarge(size, max);
+        var b: delta.Bsdiff = try .init(app.gpa, old.source(), patch.source(), .{ .result_max = max, .expected = if (hash) |h| .{ .size = size, .hash = h } else null });
         defer b.deinit();
         const out = try app.gpa.alloc(u8, 1 << 16);
         defer app.gpa.free(out);
