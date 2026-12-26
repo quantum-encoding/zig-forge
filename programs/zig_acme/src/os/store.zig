@@ -21,18 +21,31 @@ pub const Store = struct {
 
     pub fn open(io: Io, path: []const u8) !Store {
         // The parents, if missing, get the usual mode; only the last is private.
-        if (std.fs.path.dirname(path)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
+        if (std.fs.path.dirname(path)) |parent| if (!std.mem.eql(u8, parent, "/")) try Io.Dir.cwd().createDirPath(io, parent);
         Io.Dir.cwd().createDir(io, path, .fromMode(0o700)) catch |e| if (e != error.PathAlreadyExists) return e;
         const dir = try Io.Dir.cwd().openDir(io, path, .{});
         errdefer dir.close(io);
         const st = try dir.statFile(io, ".", .{});
-        // Others who can write here can replace the keys. A group may be let in to read.
+        // Others who can write here can replace the keys, and its owner can always make that so. A
+        // group may be let in to read.
+        if (try ownerOf(dir) != std.c.geteuid()) return error.DirectoryOwnedByAnother;
         if (st.permissions.toMode() & 0o022 != 0) return error.DirectoryWritableByOthers;
         const lock_file = dir.createFile(io, ".lock", .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .permissions = .fromMode(0o600) }) catch |e| return switch (e) {
             error.WouldBlock => error.DirectoryInUse,
             else => e,
         };
         return .{ .io = io, .dir = dir, .lock_file = lock_file };
+    }
+
+    fn ownerOf(dir: Io.Dir) error{StatFailed}!std.posix.uid_t {
+        if (@import("builtin").os.tag == .linux) {
+            const linux = std.os.linux;
+            var st: linux.Statx = undefined;
+            const rc = linux.statx(dir.handle, "", linux.AT.EMPTY_PATH, .{ .UID = true }, &st);
+            return if (linux.errno(rc) == .SUCCESS and st.mask.UID) st.uid else error.StatFailed;
+        }
+        var st: std.c.Stat = undefined;
+        return if (std.c.fstat(dir.handle, &st) == 0) st.uid else error.StatFailed;
     }
 
     pub fn close(s: *Store) void {
@@ -207,4 +220,6 @@ test "files, their modes and their replacement" {
     try Io.Dir.cwd().setFilePermissions(io, path, .fromMode(0o770), .{});
     s.close();
     try testing.expectError(error.DirectoryWritableByOthers, Store.open(io, path));
+    // Root's, and closed to others.
+    if (std.c.geteuid() != 0) try testing.expectError(error.DirectoryOwnedByAnother, Store.open(io, "/usr"));
 }

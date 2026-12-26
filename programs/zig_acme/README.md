@@ -31,8 +31,8 @@ now. Exactly one way to prove control of the names:
 
 ### Files
 
-`DIR` is made with mode 0700, and refused if its group or others can write to it. It should
-belong to the user zacme runs as. One process works on it at a time.
+`DIR` is made with mode 0700. It is refused if it does not belong to the user zacme runs as, or if
+its group or others can write to it. One process works on it at a time.
 
 - `<name>.pem`: private key, certificate and issuers in one file, so that key and certificate
   change together. Mode 0600; if the operator lets the group read it (0640), renewal keeps that.

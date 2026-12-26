@@ -91,6 +91,7 @@ M = [
     ("file-in-place", "files are written in place", ST, 'const tmp = try std.fmt.bufPrint(&buf, ".{s}.new", .{path});', 'const tmp = try std.fmt.bufPrint(&buf, "{s}", .{path});'),
     ("file-leftover", "what a crash left stops everything", ST, "s.dir.deleteFile(s.io, tmp) catch |e| if (e != error.FileNotFound) return e;\n        {", "{"),
     ("directory-mode", "a directory others can write is used", ST, "if (st.permissions.toMode() & 0o022 != 0) return", "if (st.permissions.toMode() & 0o022 == 0o777) return"),
+    ("directory-owner", "another user's directory is used", ST, "if (try ownerOf(dir) != std.c.geteuid()) return error.DirectoryOwnedByAnother;", "_ = &ownerOf;"),
     ("directory-lock", "two processes work in one directory", ST, ".lock = .exclusive, .lock_nonblocking", ".lock = .shared, .lock_nonblocking"),
     ("token-prefix", "part of a token is enough", SO, "std.mem.eql(u8, s.buf[0..s.token_len], token)) {", "std.mem.startsWith(u8, s.buf[0..s.token_len], token)) {"),
     ("front-keeps", "a file that cannot be used pushes out the good one", SO, "            f.texts = old;\n", "            if (old.items.len == 0) f.texts = old;\n"),
