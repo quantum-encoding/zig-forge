@@ -101,7 +101,7 @@ The other way round there was nothing.
 
 - The loader and `zpkg-init` cannot be rolled back.
 - On Zigix a trial kernel that stops after the loader has handed over stays stopped until somebody restarts the
-  machine: see README, "Not supported".
+  machine, unless the kernel's guard for trials notices it: see README, "Not supported".
 - A configuration file's mode is that of the first installation; an upgrade replaces its content only.
 - The loader reads its state only when each slot is one piece on the disk, which is how zpkg writes it.
 - Descriptions and paths may hold the control characters U+0080 to U+009F, which some terminals obey.

@@ -81,6 +81,7 @@ went through on a copy of that disk.
 | A state file is gone | The attempts are counted, then the confirmed system starts |
 | An update's kernel cannot be started | The confirmed system starts at once |
 | The loader hangs in a trial | The firmware restarts the machine within ten minutes, and the attempt was counted |
+| An update's kernel panics or hangs | The kernel restarts the machine; after three starts, the confirmed system (needs the kernel's guard, see "Not supported") |
 | The confirmed kernel is damaged | The system before it starts, and the state says so |
 | Neither kernel can be started | The EFI partition's kernel starts |
 | The newest state has an unknown version | The one before it counts, for the loader and for `zpkg` |
@@ -111,12 +112,16 @@ check is removed.
 - Updating the boot loader, `zpkg-init` or the kernel on the EFI partition. There is no Secure Boot.
 - Finding out that a clock has always been wrong. Expiry is judged by the system's clock.
 - **Coming back by itself from every bad kernel on Zigix. Do not update the system of a machine that nobody can
-  reach.** The firmware's watchdog covers a trial only until the loader calls ExitBootServices, and `zpkg-init`
-  only once it runs, and while the kernel still runs processes and timers. A trial kernel that hangs, panics or
-  halts outside that stays stopped until somebody restarts the machine. Each attempt was counted before it
-  started: after three, the next start is the known-good system. Some aarch64 machines have a hardware watchdog
-  that Zigix's kernel uses, which would restart them after a panic; that has not been tested with zpkg. This limit
-  stays until the kernel restarts itself during a trial.
+  reach.** Each start of an update is counted before it begins, and after three the confirmed system starts. What
+  has to restart the machine is the firmware's watchdog until the loader calls ExitBootServices, then the kernel,
+  and `zpkg-init` once it runs. The kernel does it only if it has a guard for trials, which writes lines that begin
+  with `[trial]` into its log when an update starts. With an older one, a kernel that panics or hangs stays
+  stopped until somebody restarts the machine. With the guard:
+  - a panic restarts the machine after some seconds, a CPU that stands still after about 65;
+  - a kernel that goes round in circles but still takes its timer's interrupts is not noticed;
+  - on aarch64 the CPUs look after each other. Without a hardware watchdog, a hang before the second CPU runs, or
+    of all CPUs at once, is not noticed, and somebody has to restart the machine. Zigix uses a hardware watchdog if it
+    finds one, but that has not been tested.
 - Repairing the filesystem. Zigix's ext4 has no journal: after a power cut run `e2fsck` before `zpkg gc`.
 - Writing to a disk that Zigix mounted read-only because a power cut damaged it. The generation still runs and
   `zpkg` says why it cannot write; `e2fsck` has to run from another system first.
