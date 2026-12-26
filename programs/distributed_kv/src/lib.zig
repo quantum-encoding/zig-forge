@@ -1,14 +1,6 @@
 //! Distributed Key-Value Store Library
 //!
-//! A production-ready distributed KV store built on Raft consensus:
-//!
-//! Features:
-//! - Raft-based consensus for strong consistency
-//! - Persistent WAL with crash recovery
-//! - TTL support for key expiration
-//! - Compare-and-swap operations
-//! - Watch/subscribe for key changes
-//! - Connection pooling and automatic failover
+//! Unfinished and not for use: see README.md.
 //!
 //! Architecture:
 //!   ┌─────────┐     ┌─────────┐     ┌─────────┐
