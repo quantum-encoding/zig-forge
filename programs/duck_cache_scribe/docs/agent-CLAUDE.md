@@ -30,7 +30,7 @@ Welcome, Claude! This guide will help you understand and leverage the **JesterNe
 
 `summon_agent` is a Rust-based CLI tool that:
 - Spawns AI agents (Grok, Claude, Gemini, DeepSeek) in isolated "crucibles"
-- Provides zig-jail sandboxing for security
+- Runs agents under zig-jail where it is installed
 - Tracks every agent spawn with 4D eternal logs (nanosecond precision)
 - Enables multi-agent sequential workflows
 - Supports batch operations with event-driven monitoring
@@ -317,7 +317,7 @@ A **crucible** is an isolated workspace where an agent operates. Think of it as 
 
 1. **Forge** - `summon_agent` creates new crucible
 2. **Provision** - Copies context, installs tools, initializes git
-3. **Execute** - Agent operates in workspace with zig-jail restrictions
+3. **Execute** - Agent operates in workspace, under zig-jail if it was found
 4. **Track** - All git commits logged with chronos-stamp
 5. **Persist** - Crucible remains for inspection/reuse
 6. **Reuse** - `--reuse-crucible` for sequential workflows
@@ -344,56 +344,11 @@ summon_agent -c ./myproject --inject-workspace grok "Task"
 
 ## Zig-Jail Security
 
-### What is Zig-Jail?
+**zig-jail** (`programs/zig_jail`) runs a program on Linux x86_64 under a profile. Its README says what each version enforces.
 
-**zig-jail** is a sandboxing system built in Zig that restricts agent capabilities using Linux namespaces and seccomp-bpf filters.
+The profiles that exist are the files in `programs/zig_jail/profiles/`, such as `python-safe`, `python-dev`, `node-safe`, `compiler-safe`, `forge-untrusted-compiler-net`, `shell-readonly` and `minimal`. There are none named `strict`, `agent` or `builder`: a program that asks for one of those gets an error.
 
-### Security Profiles
-
-```rust
-// Example: summon_agent uses "agent" profile
-execute_sandboxed(
-    zig_jail_path,
-    "agent",      // Security profile
-    "git",        // Command
-    &["status"]   // Args
-)
-```
-
-**Profiles:**
-- `strict` - Maximum isolation (no network, minimal filesystem)
-- `agent` - Balanced (limited network, workspace-only writes)
-- `builder` - Relaxed (for compilation tasks)
-
-### What's Restricted?
-
-1. **Filesystem Access**
-   - Read-only: system directories (`/usr`, `/lib`, etc.)
-   - Read-write: crucible workspace only
-   - Blocked: user home directory, sensitive paths
-
-2. **Network Access**
-   - Outbound HTTPS allowed (for API calls)
-   - No arbitrary network access
-   - DNS resolution permitted
-
-3. **System Resources**
-   - CPU limits (prevents runaway processes)
-   - Memory limits (prevents OOM attacks)
-   - Process limits (prevents fork bombs)
-
-4. **Syscalls**
-   - Whitelisted syscalls only (via seccomp)
-   - No kernel module loading
-   - No privilege escalation
-
-### Why This Matters for Claude
-
-When you delegate to `summon_agent`, you're **safely isolating** the workload:
-- Agent can't access your SSH keys
-- Agent can't modify system files
-- Agent can't escape the crucible
-- All changes tracked in eternal logs
+**When zig-jail is not found, `summon_agent` goes on without it** and prints a warning (see [below](#issue-zig-jail-not-found)). The agent then has all rights of the user who started it: files, SSH keys, network. Don't count on isolation unless you have seen the jail start.
 
 ---
 
