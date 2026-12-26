@@ -33,18 +33,37 @@ pub const Config = struct {
     max_log_bytes: usize = 256 << 20,
     heartbeat_ms: u32 = 100,
     election_ms: u32 = 1000,
-    /// Of all answers and messages that wait to be sent.
+    /// Of all answers and messages that wait to be sent, and of requests that aren't whole yet.
     max_out: usize = 512 << 20,
-    /// A peer that takes nothing for so long is called again.
+    /// A peer that takes nothing of what is sent for so long is called again.
     stuck_ms: u32 = 3000,
 };
 
-const max_clients = 448;
-/// Who has not proved to know a key.
-const max_strangers = 64;
-/// The rest is for the other nodes.
-pub const max_connections = max_clients + max_strangers + 4 * raft.max_nodes;
+/// How many connections there may be, for each kind.
+pub const Places = struct {
+    clients: usize = 448,
+    /// Who has not proved to know a key.
+    strangers: usize = 64,
+
+    const peers = 4 * raft.max_nodes;
+    /// The log, the standard streams, and what the process has open besides.
+    const others = 32;
+    pub const files = 448 + 64 + peers + others;
+
+    /// As the system allows. Taken by clients to the last, there would be no file left to speak to the other nodes.
+    pub fn of(limit: u64) error{TooFewFiles}!Places {
+        if (limit >= files) return .{};
+        if (limit < peers + others + 32) return error.TooFewFiles;
+        const free: usize = @intCast(limit - peers - others);
+        return .{ .clients = free - free / 4, .strangers = free / 4 };
+    }
+    fn all(p: Places) usize {
+        return p.clients + p.strangers + peers;
+    }
+};
 const stranger_ms = 5000;
+/// Between two messages about the same trouble.
+const tell_ms = 10_000;
 const max_request = 8 + 64 + 2 * kv.max_key + kv.max_value;
 /// A message has at most this, or one entry.
 const append_bytes = 1 << 20;
@@ -69,9 +88,12 @@ const Conn = struct {
     id: u64 = 0,
     proved: bool = false,
     since: u64,
-    /// When something came last, and when something last left or nothing waited to.
+    /// When something came last, and when the other side last took something or had nothing to take.
     heard: u64,
     moved: u64,
+    /// Bytes that it took.
+    taken: u64 = 0,
+    written: u64 = 0,
     secret: secure.Secret,
     own_hello: [secure.hello_size]u8,
     channel: secure.Channel = undefined,
@@ -84,6 +106,9 @@ const Conn = struct {
 
     fn pending(x: *const Conn) usize {
         return x.out.items.len - x.sent;
+    }
+    fn memory(x: *const Conn) usize {
+        return x.in.capacity + x.out.capacity;
     }
     fn wantsRead(x: *const Conn) bool {
         return x.state != .connecting and (x.role == .peer or (x.open_requests < max_open_requests and x.pending() < max_out_client));
@@ -105,6 +130,7 @@ pub const Node = struct {
     log: wal.Log,
     replica: replica.Replica,
     ids: []raft.NodeId,
+    places: Places,
     listener: c.fd_t,
     /// Where it listens, with the port that the system chose if none was asked for.
     address: net.Address,
@@ -119,9 +145,12 @@ pub const Node = struct {
     was: raft.Role = .follower,
     now: u64 = 0,
     accept_after: u64 = 0,
-    /// Memory of all connections' `out`, or less: small growth is counted at the end of a turn.
+    /// Memory of all connections, or less: small growth is counted at the end of a turn.
     queued: usize = 0,
     most_queued: usize = 0,
+    tell_after: u64 = 0,
+    /// Peers that called and have another list of nodes.
+    refused_lists: u64 = 0,
 
     /// The node stays where it is made.
     pub fn create(gpa: Allocator, config: Config) !*Node {
@@ -134,6 +163,7 @@ pub const Node = struct {
         if (config.peer_key != null and config.client_key != null and
             std.crypto.timing_safe.eql(secure.Key, config.peer_key.?, config.client_key.?)) return error.SameKey;
 
+        const places: Places = try .of(net.fileLimit());
         const self = try gpa.create(Node);
         errdefer gpa.destroy(self);
         const ids = try gpa.alloc(raft.NodeId, config.peers.len + 1);
@@ -155,6 +185,7 @@ pub const Node = struct {
             .log = undefined,
             .replica = undefined,
             .ids = ids,
+            .places = places,
             .listener = listener,
             .address = address,
             .links = links,
@@ -226,7 +257,7 @@ pub const Node = struct {
 
         const now = net.monotonicMs();
         self.now = now;
-        try self.replica.raft.tick(now);
+        self.replica.raft.now = @max(self.replica.raft.now, now);
         for (self.conns.values()[0..count], self.polls.items[1..]) |x, p| {
             if (x.held and x.wantsRead()) try self.process(x);
             if (p.revents == 0 or x.state == .closed) continue;
@@ -234,6 +265,8 @@ pub const Node = struct {
                 if (net.connected(x.fd)) self.greet(x) else x.state = .closed;
             } else if (p.revents & (c.POLL.IN | c.POLL.HUP | c.POLL.ERR) != 0) try self.receive(x);
         }
+        // After what has come: a long sync may have kept this node from reading that others are there.
+        try self.replica.raft.tick(now);
         if (self.polls.items[0].revents != 0) self.accept(now);
         self.call(now);
 
@@ -252,7 +285,7 @@ pub const Node = struct {
             if (!x.proved and now - x.since > stranger_ms) x.state = .closed;
             // After a break of the network TCP may wait for minutes before it tries again.
             if (x.to != null and now - x.moved > self.config.stuck_ms) x.state = .closed;
-            self.queued += x.out.capacity;
+            self.queued += x.memory();
         }
         self.shed();
         var i = self.conns.count();
@@ -261,7 +294,11 @@ pub const Node = struct {
             const x = self.conns.values()[i];
             if (x.state != .closed) continue;
             self.conns.swapRemoveAt(i);
-            if (x.to) |l| self.links[l].conn = null;
+            if (x.to) |l| {
+                self.links[l].conn = null;
+                // One that is refused at once is not called more and more often.
+                if (now - x.since > 5000) self.links[l].pause = 50;
+            }
             self.free(x);
         }
     }
@@ -311,8 +348,8 @@ pub const Node = struct {
                 if (oldest == null or x.since < oldest.?.since) oldest = x;
             };
             // Who doesn't prove anything can't keep others out.
-            if (strangers >= max_strangers) oldest.?.state = .closed;
-            if (self.conns.count() >= max_connections) {
+            if (strangers >= self.places.strangers) oldest.?.state = .closed;
+            if (self.conns.count() >= self.places.all()) {
                 _ = c.close(fd);
                 continue;
             }
@@ -384,6 +421,18 @@ pub const Node = struct {
                 break;
             }) orelse break;
             used += f.used;
+            if (!x.proved and x.role == .peer) {
+                // Two groups that share some nodes could each have a majority.
+                if (f.message.len != 8 or std.mem.readInt(u64, f.message[0..8], .little) != wal.members(self.ids)) {
+                    self.refused_lists += 1;
+                    if (self.now >= self.tell_after) log.warn("node {d} has another list of nodes than this one, and is not spoken to", .{x.id});
+                    self.tell_after = self.now + tell_ms;
+                    x.state = .closed;
+                    break;
+                }
+                self.prove(x);
+                continue;
+            }
             if (!x.proved) self.prove(x);
             try self.handle(x, f.message);
         }
@@ -395,14 +444,15 @@ pub const Node = struct {
         const h = try secure.Hello.parse(bytes);
         if (x.to) |l| {
             if (h.role != .peer or h.id != self.links[l].peer.id) {
-                log.err("the node at the address of {d} says that it is {d}", .{ self.links[l].peer.id, h.id });
+                if (self.now >= self.tell_after) log.warn("the node at the address of {d} says that it is {d}", .{ self.links[l].peer.id, h.id });
+                self.tell_after = self.now + tell_ms;
                 return error.OtherNode;
             }
             x.channel = try .init(self.config.peer_key orelse secure.no_key, x.secret, &x.own_hello, bytes, true);
             // That it knows the key would show only in an answer, and there is none; without it, it can't read either.
             x.proved = true;
-            self.links[l].pause = 50;
-            try x.channel.seal(self.gpa, &x.out, &.{});
+            // Strangers learn nothing of the nodes: this is encrypted, and comes from whoever calls.
+            try x.channel.seal(self.gpa, &x.out, &.{&std.mem.toBytes(std.mem.nativeToLittle(u64, wal.members(self.ids)))});
         } else {
             x.role = h.role;
             x.id = h.id;
@@ -439,13 +489,11 @@ pub const Node = struct {
             const other_waits = i.open_requests > 0;
             if (if (waits == other_waits) x.heard < i.heard else other_waits) idlest = x;
         }
-        if (clients > max_clients) idlest.?.state = .closed;
+        if (clients > self.places.clients) idlest.?.state = .closed;
     }
 
     fn handle(self: *Node, x: *Conn, message: []const u8) !void {
         if (x.role == .peer) {
-            // The first frame is empty: it only shows the key.
-            if (message.len == 0) return;
             var arena = std.heap.ArenaAllocator.init(self.gpa);
             defer arena.deinit();
             const m = wire.decode(arena.allocator(), message) catch |err| {
@@ -508,15 +556,19 @@ pub const Node = struct {
 
     fn transmit(self: *Node, x: *Conn) void {
         if (x.state == .closed or x.state == .connecting) return;
-        if (x.pending() == 0) x.moved = self.now;
         while (x.pending() > 0) {
             const n = net.write(x.fd, x.out.items[x.sent..]) catch {
                 x.state = .closed;
                 return;
             } orelse break;
             x.sent += n;
-            x.moved = self.now;
+            x.written += n;
         }
+        // What the system keeps for it has not arrived: a few bytes always fit there, whether anybody is left or not.
+        const kept = if (x.to != null) net.unacknowledged(x.fd) else 0;
+        const taken = x.written -| kept;
+        if (taken > x.taken or (kept == 0 and x.pending() == 0)) x.moved = self.now;
+        x.taken = @max(x.taken, taken);
         if (x.pending() == 0) {
             x.sent = 0;
             if (x.out.capacity > max_out_client) x.out.clearAndFree(self.gpa) else x.out.clearRetainingCapacity();
@@ -530,14 +582,16 @@ pub const Node = struct {
     fn shed(self: *Node) void {
         self.most_queued = @max(self.most_queued, self.queued);
         while (self.queued > self.config.max_out) {
-            var worst: *Conn = self.conns.values()[0];
+            var worst: ?*Conn = null;
             for (self.conns.values()) |x| {
-                if (x.out.capacity > worst.out.capacity) worst = x;
+                if (x.state != .closed and (worst == null or x.memory() > worst.?.memory())) worst = x;
             }
-            worst.state = .closed;
-            self.queued -|= worst.out.capacity;
-            worst.out.clearAndFree(self.gpa);
-            worst.sent = 0;
+            const x = worst orelse break;
+            x.state = .closed;
+            self.queued -|= x.memory();
+            // `in` may be being read, and goes with the connection.
+            x.out.clearAndFree(self.gpa);
+            x.sent = 0;
         }
     }
 };

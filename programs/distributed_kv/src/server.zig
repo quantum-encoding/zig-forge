@@ -95,7 +95,7 @@ pub fn main(init: std.process.Init) !void {
     if (config.data_dir.len == 0) fail("--data is needed\n\n{s}", .{usage});
     config.peers = peers.items;
 
-    net.allowFiles(lib.node.max_connections + 32);
+    net.allowFiles(lib.node.Places.files);
     const node = lib.Node.create(std.heap.c_allocator, config) catch |err| fail("{s} (data directory {s})", .{ switch (err) {
         error.NoDataDirectory => "the data directory is not there; a new node needs --init",
         error.NoLog => "there is no log in the data directory. A new node needs --init. One that had a log may not come back without it: it would forget what it has promised",
@@ -109,6 +109,7 @@ pub fn main(init: std.process.Init) !void {
         error.KeyNeeded => "addresses other than 127.x.x.x need --peer-key and --client-key",
         error.SameKey => "nodes and clients must not have the same key",
         error.InvalidConfig => "the nodes must have different numbers, and there may be 15 at most",
+        error.TooFewFiles => "this process may have too few files open: ulimit -n",
         error.AddressNotAvailable => "cannot listen at this address",
         error.CannotRead => "raft.log can't be read",
         error.DiskFull, error.CannotWrite, error.TooManyDamagedEnds, error.OtherVersion => explain(err),

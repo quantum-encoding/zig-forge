@@ -1287,7 +1287,7 @@ const Raw = struct {
             try patience.turn(n);
         }
         x.channel = try .init(secure.no_key, secret, &hello, &theirs, true);
-        if (role == .peer) try x.say(n, &.{}) else try x.ask(n, .{ .op = .{ .get = .{ .key = "a" } } });
+        if (role == .peer) try x.say(n, &std.mem.toBytes(std.mem.nativeToLittle(u64, wal.members(n.ids)))) else try x.ask(n, .{ .op = .{ .get = .{ .key = "a" } } });
         // Closed at once is an answer, too.
         while (!proved(n, role, x.number) and n.conns.contains(x.number)) try patience.turn(n);
         return x;
@@ -1379,6 +1379,52 @@ test "without files left a node waits, and takes who called when there are some"
     // Not asked for again before then.
     try testing.expect(n.accept_after > n.now);
     while (n.conns.count() == 0) try patience.turn(n);
+}
+
+test "nodes with different lists of nodes don't speak to each other" {
+    testing.log_level = .err;
+    const s = [_]Scratch{ try .init(), try .init() };
+    defer for (s) |x| x.deinit();
+    const nowhere: net.Address = .{ .ip = .{ 127, 0, 0, 1 }, .port = 1 };
+    for ([_]raft.NodeId{ 4, 3 }) |other| {
+        var n: [2]*node.Node = undefined;
+        for (&n, 0..) |*x, i| x.* = try node.Node.create(gpa, .{
+            .id = i + 1,
+            .listen = .{ .ip = .{ 127, 0, 0, 1 }, .port = 0 },
+            .peers = &.{ .{ .id = 2 - i, .address = nowhere }, .{ .id = if (i == 0) 3 else other, .address = nowhere } },
+            .data_dir = s[i].path,
+            .create = true,
+            .election_ms = 200,
+            .heartbeat_ms = 20,
+        });
+        defer for (n, s) |x, dir| {
+            x.destroy();
+            const p = dir.child("raft.log") catch unreachable;
+            defer gpa.free(p);
+            _ = std.c.unlink(p);
+        };
+        for (n, 0..) |x, i| x.links[0].peer.address = n[1 - i].address;
+        var patience: Patience = .{};
+        // Two of the three in each list are there: with the same list they elect a leader.
+        while (n[0].replica.raft.role != .leader and n[1].replica.raft.role != .leader and
+            n[0].refused_lists + n[1].refused_lists < 20)
+        {
+            try patience.turn(n[0]);
+            try n[1].turn(1);
+        }
+        const refused = n[0].refused_lists + n[1].refused_lists;
+        if (other == 3) try testing.expectEqual(0, refused) else try testing.expectEqual(20, refused);
+    }
+}
+
+test "with few files there are fewer clients, and room for the other nodes" {
+    try testing.expectEqual(node.Places{}, try node.Places.of(1024));
+    try testing.expectError(error.TooFewFiles, node.Places.of(100));
+    for (124..700) |limit| {
+        const p = try node.Places.of(limit);
+        try testing.expect(p.clients >= 16 and p.strangers >= 8);
+        try testing.expect(p.clients + p.strangers + 4 * raft.max_nodes + 32 <= limit);
+    }
 }
 
 test "answers that nobody reads have a limit" {

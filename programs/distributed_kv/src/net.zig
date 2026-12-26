@@ -78,6 +78,25 @@ pub fn accept(listener: c.fd_t) error{NoRoom}!?c.fd_t {
     return null;
 }
 
+pub fn fileLimit() u64 {
+    var limit: c.rlimit = undefined;
+    return if (c.getrlimit(.NOFILE, &limit) == 0) limit.cur else 256;
+}
+
+/// Bytes written that the other side has not acknowledged. TCP repeats them, for many minutes, ever more seldom.
+pub fn unacknowledged(fd: c.fd_t) usize {
+    var n: c_int = 0;
+    if (comptime builtin.os.tag == .linux) {
+        const SIOCOUTQ = 0x5411;
+        if (std.os.linux.errno(std.os.linux.ioctl(fd, SIOCOUTQ, @intFromPtr(&n))) != .SUCCESS) return 0;
+    } else if (comptime builtin.os.tag.isDarwin()) {
+        const SO_NWRITE = 0x1024;
+        var len: c.socklen_t = @sizeOf(c_int);
+        if (c.getsockopt(fd, c.SOL.SOCKET, SO_NWRITE, &n, &len) != 0) return 0;
+    }
+    return @intCast(@max(n, 0));
+}
+
 /// So many files may be open, if the system lets this process have them.
 pub fn allowFiles(count: u32) void {
     var limit: c.rlimit = undefined;

@@ -271,3 +271,11 @@ if (x.to != null and now - x.moved > 1000 * @as(u64, self.config.stuck_ms)) x.st
                 to.lost_end = true;
 --->
             3 => {
+=== other-list node.zig nodes with other lists of nodes are spoken to
+if (f.message.len != 8 or std.mem.readInt(u64, f.message[0..8], .little) != wal.members(self.ids)) {
+--->
+if (f.message.len != 8) {
+=== places node.zig clients may take the files that other nodes need
+        return .{ .clients = free - free / 4, .strangers = free / 4 };
+--->
+        return .{ .clients = free, .strangers = free / 4 };
