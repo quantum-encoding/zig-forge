@@ -137,6 +137,24 @@
  },
  {
   "file": "src/kex.zig",
+  "what": "an exchange with any host key has a hash",
+  "old": "if (!std.mem.eql(u8, r.string() catch return null, host_key)) return null;",
+  "new": "_ = host_key;\n    _ = r.string() catch return null;",
+  "tests": [
+   "transport"
+  ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "the host key's holder is given the hash alone",
+  "old": "if (signer.exchangeFn) |f| f(signer.context, &transcript, &shared) else signer.sign(&h)",
+  "new": "signer.sign(&h)",
+  "tests": [
+   "transport"
+  ]
+ },
+ {
+  "file": "src/kex.zig",
   "what": "point of small order accepted",
   "old": "X25519.scalarmult(secret.*, public.*) catch return error.KeyExchangeFailed;\n    if (std.crypto.timing_safe.eql([32]u8, k, @splat(0))) return error.KeyExchangeFailed;",
   "new": "X25519.scalarmult(secret.*, public.*) catch @as([32]u8, @splat(0));",

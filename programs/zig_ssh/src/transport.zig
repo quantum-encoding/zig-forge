@@ -733,7 +733,7 @@ pub const Transport = struct {
         var shared = try kex.respond(t.choice.method, t.config.entropy, client_init, &reply);
         defer shared.wipe();
         const host_blob = signer.public.blob();
-        const h = (kex.Transcript{
+        const transcript: kex.Transcript = .{
             .client_version = t.peerVersion(),
             .server_version = t.ourVersion(),
             .client_kexinit = t.peer_kexinit.items,
@@ -741,8 +741,9 @@ pub const Transport = struct {
             .host_key = &host_blob,
             .init = client_init,
             .reply = reply.message(),
-        }).hash(&shared);
-        const signature = keys.signatureBlob(try signer.sign(&h));
+        };
+        const h = transcript.hash(&shared);
+        const signature = keys.signatureBlob(try if (signer.exchangeFn) |f| f(signer.context, &transcript, &shared) else signer.sign(&h));
 
         var buf: [1 + 4 + keys.blob_length + 4 + kex.max_reply_length + 4 + keys.signature_blob_length]u8 = undefined;
         var w: wire.Writer = .init(&buf);
