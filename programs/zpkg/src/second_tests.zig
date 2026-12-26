@@ -4,7 +4,8 @@
 //! the disk. `mayGo` is the rule of DECISIONS.md section 6 once more, from the raw files, with nothing of client.zig.
 //!
 //! `zig test src/second_tests.zig` takes some lives. Built as a program: FIRST SECONDS goes on from that seed, FIRST 0
-//! tells one life step by step, and a third argument lets people run gc without e2fsck.
+//! tells one life step by step, and a third argument lets people run gc without e2fsck,
+//! or, if it is "conf", follows one configuration file.
 
 const std = @import("std");
 const zpkg = @import("root.zig");
@@ -52,6 +53,8 @@ const Disk = struct {
     yes: usize = std.math.maxInt(usize),
     /// The folder is flushed after each name taken out of it, as a change of its own.
     flush_each: bool = false,
+    /// A block that is given out reads as zeros until it is written, on the disk too.
+    zeroed: bool = false,
 
     const total = 6000;
 
@@ -217,6 +220,9 @@ const Disk = struct {
     fn mkdir(ctx: *anyopaque, path: []const u8) Error!void {
         _ = try make(ctx, path, .{ .kind = .dir });
     }
+    fn mkdirOwn(ctx: *anyopaque, path: []const u8) Error!void {
+        _ = try make(ctx, path, .{ .kind = .dir, .mode = 0o700 });
+    }
     fn createNew(ctx: *anyopaque, path: []const u8, mode: u16) Error!vfs.Handle {
         return try make(ctx, path, .{ .kind = .file, .mode = mode });
     }
@@ -256,6 +262,11 @@ const Disk = struct {
             }
             b.* = @intCast(std.mem.indexOfScalar(bool, d.used, false).?);
             d.used[b.*] = true;
+            // Behind the end of the file, too.
+            if (d.zeroed) {
+                d.data[b.*] = @splat(0);
+                d.safe[b.*] = @splat(0);
+            }
         } else n.now = .{ .size = @max(n.now.size, end), .blocks = blocks };
         for (bytes, @intCast(offset)..) |x, at| {
             if (at >= n.now.size) break;
@@ -271,6 +282,8 @@ const Disk = struct {
         const keep: usize = @intCast((len + bs - 1) / bs);
         for (n.now.blocks[keep..]) |b| d.used[b] = false;
         n.now = .{ .size = @intCast(len), .blocks = n.now.blocks[0..keep] };
+        // Whoever makes the file longer again finds zeros there.
+        if (len % bs != 0) @memset(d.data[n.now.blocks[keep - 1]][@intCast(len % bs)..], 0);
     }
     fn sync(ctx: *anyopaque, h: vfs.Handle) Error!void {
         const d = of(ctx);
@@ -342,7 +355,7 @@ const Disk = struct {
         return take(ctx, path, true);
     }
     fn fs(d: *Disk) vfs.Fs {
-        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir, .syncAll = syncAll } };
+        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir, .syncAll = syncAll, .mkdirOwn = mkdirOwn } };
     }
     fn maps(ctx: *anyopaque, _: []const u8) bool {
         const d = of(ctx);
@@ -971,6 +984,167 @@ test "which flushes keep gc's deletions from coming back with blocks of others" 
     }
 }
 
+var confs: struct { cuts: usize = 0, full: usize = 0, edits: usize = 0, saved: usize = 0, back: usize = 0, rubbish: usize = 0, whole: usize = 0 } = .{};
+
+/// What a configuration file may hold: lengths about the borders of sectors, and pieces that versions share.
+fn someConfig(a: Allocator, r: std.Random) !?[]const u8 {
+    if (r.uintLessThan(u8, 8) == 0) return null;
+    const near = [_]usize{ 0, 1, 512, 1024, 1536, 2048, 4096 };
+    const out = try a.alloc(u8, near[r.uintLessThan(usize, near.len)] + r.uintLessThan(usize, if (r.boolean()) 3 else 700));
+    for (0..(out.len + 255) / 256) |k| @memset(out[k * 256 .. @min(out.len, k * 256 + 256)], "abc\x00"[r.uintLessThan(usize, 4)]);
+    return out;
+}
+
+/// Which bytes, and how often in a row.
+fn outline(text: ?[]const u8) void {
+    const t = text orelse return std.debug.print("[none] ", .{});
+    std.debug.print("[{d}:", .{t.len});
+    var at: usize = 0;
+    while (at < t.len) {
+        const from = at;
+        while (at < t.len and t[at] == t[from]) at += 1;
+        std.debug.print(" {d}x{x}", .{ at - from, t[from] });
+    }
+    std.debug.print("] ", .{});
+}
+
+/// One configuration file on its way through versions, with cuts, full disks and edits.
+fn confLife(gpa: Allocator, seed: u64) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const r = prng.random();
+    var d: Disk = try .init(a, r, Disk.total);
+    d.zeroed = r.boolean();
+    var l: Life = .{ .a = a, .d = &d, .repo = try .init(a), .loader = false };
+    for ([_][]const u8{ "run", "etc", "home" }) |f| try d.fs().mkdirNew(f);
+    try d.fs().syncDir("");
+    errdefer std.debug.print("seed {d}, zeroed {}\n", .{ seed, d.zeroed });
+    var published: usize = 0;
+    var edits: std.ArrayList([]const u8) = .empty;
+    for (0..12) |n| {
+        if (n == 0 or (published < 5 and r.boolean())) {
+            published += 1;
+            const items: []const world.Item = if (try someConfig(a, r)) |x| try a.dupe(world.Item, &.{ .{ .path = "etc/x.conf", .content = x }, .{ .path = "bin/x", .content = "x" } }) else &.{.{ .path = "bin/x", .content = "x" }};
+            try l.repo.publish(&.{world.spec("conf", try std.fmt.allocPrint(a, "{d}.0.0", .{published}), &.{}, try a.dupe(world.Item, items))});
+        }
+        var c = l.client();
+        if (n == 0) {
+            try c.setUp(l.repo.root);
+            var u = try c.refresh(l.repo.fetcher());
+            _ = try c.install(&u, &.{.{ .name = "conf" }});
+            continue;
+        }
+        if (r.uintLessThan(u8, 3) != 0) {
+            d.left = r.uintLessThan(usize, 90);
+            d.kills = r.uintLessThan(u8, 4) != 0;
+        }
+        if (r.uintLessThan(u8, 3) == 0) d.size = d.taken() + r.uintLessThan(usize, 40);
+        const op = r.uintLessThan(u8, 4);
+        const result: anyerror!void = switch (op) {
+            0 => if (c.activate()) |_| {} else |e| e,
+            1 => if (c.rollback(null)) |_| {} else |e| e,
+            else => if (c.refresh(l.repo.fetcher())) |got| blk: {
+                var u = got;
+                break :blk if (c.upgrade(&u)) |_| {} else |e| e;
+            } else |e| e,
+        };
+        confs.back += @intFromBool(op == 1);
+        confs.full += @intFromBool(d.ran_out);
+        if (result) |_| {} else |e| if (!d.hit and !(d.ran_out and e == error.NoSpaceLeft) and e != error.NoSuchGeneration) return e;
+        // On a full disk, too, the file is one whole version, once zpkg has had a try at it.
+        if (d.ran_out and !d.hit) {
+            const s = try newest(&d);
+            const is = try d.text("etc/x.conf");
+            var whole = is == null;
+            for ([_]u64{ s.target, s.good, s.config }) |g| if (g != 0) for ((try storesOf(&d, g)).?) |x| if (try d.text(try std.fmt.allocPrint(a, "zpkg/store/{s}/etc/x.conf", .{x}))) |t| {
+                whole = whole or std.mem.eql(u8, t, is orelse "");
+            };
+            for (edits.items) |e| whole = whole or std.mem.eql(u8, e, is orelse "");
+            if (!whole) return error.HalfAFile;
+            confs.whole += 1;
+        }
+        d.size = Disk.total;
+        if (d.off) {
+            try d.restart();
+            confs.cuts += 1;
+            // Here a deleted name can come back; that is not what is looked at.
+            if (!d.word) try d.repair();
+        } else d.calm();
+        // While it is due, a person writes something that no version and no cut can give.
+        if (r.uintLessThan(u8, 4) == 0 and (try newest(&d)).plan != 0) if (d.look("etc/x.conf")) |i| {
+            const text = try d.text("etc/x.conf") orelse return error.NoFile;
+            if (text.len != 0) {
+                try Disk.write(&d, i, r.uintLessThan(usize, text.len), "Z");
+                try Disk.sync(&d, i);
+                try edits.append(a, (try d.text("etc/x.conf")).?);
+                confs.edits += 1;
+            }
+        };
+        if (trace) {
+            const s = try newest(&d);
+            std.debug.print("step {d} op {d}, {any}: target {d} good {d} config {d} plan {d}; /etc: ", .{ n, op, result, s.target, s.good, s.config, s.plan });
+            outline(try d.text("etc/x.conf"));
+            for ([_]u64{ s.target, s.good, s.config }) |g| if (g != 0) for ((try storesOf(&d, g)).?) |p| outline(try d.text(try std.fmt.allocPrint(a, "zpkg/store/{s}/etc/x.conf", .{p})));
+            std.debug.print("\n", .{});
+        }
+        c = l.client();
+        if (r.uintLessThan(u8, 3) == 0) {
+            d.size = d.taken() + r.uintLessThan(usize, 6);
+            const start = try d.text("etc/x.conf");
+            const s = try newest(&d);
+            if (c.activate()) |_| {} else |e| {
+                if (e != error.NoSpaceLeft) return e;
+                const is = try d.text("etc/x.conf");
+                var whole = is == null or (start != null and std.mem.eql(u8, start.?, is.?) and c.unsaved.items.len + c.saved.items.len + edits.items.len != 0);
+                for ([_]u64{ s.target, s.good, s.config }) |g| if (g != 0) for ((try storesOf(&d, g)).?) |x| if (try d.text(try std.fmt.allocPrint(a, "zpkg/store/{s}/etc/x.conf", .{x}))) |t| {
+                    whole = whole or std.mem.eql(u8, t, is orelse "");
+                };
+                if (!whole and d.zeroed) return error.HalfAFile;
+                confs.whole += 1;
+            }
+            d.size = Disk.total;
+            d.calm();
+            c = l.client();
+        }
+        _ = try c.activate();
+        const s = try newest(&d);
+        if (s.plan != 0 or s.config != s.target) return error.StillDue;
+        var want: ?[]const u8 = null;
+        for ((try storesOf(&d, s.target)).?) |p| want = try d.text(try std.fmt.allocPrint(a, "zpkg/store/{s}/etc/x.conf", .{p}));
+        const is = try d.text("etc/x.conf");
+        // Every edit is somewhere: in its place, or saved.
+        for (edits.items) |e| if (is == null or !std.mem.eql(u8, e, is.?)) {
+            var found = false;
+            for (d.entries(zpkg.client.saved_dir).keys()) |k| {
+                const t = try d.text(try std.fmt.allocPrint(a, "{s}/{s}/etc/x.conf", .{ zpkg.client.saved_dir, k })) orelse continue;
+                found = found or std.mem.eql(u8, t, e);
+            }
+            if (!found) return error.EditLost;
+        };
+        const mine = is != null and edits.items.len != 0 and std.mem.eql(u8, is.?, edits.items[edits.items.len - 1]);
+        const same = if (want) |w| is != null and std.mem.eql(u8, w, is.?) else is == null;
+        if (!same and !mine) {
+            std.debug.print("step {d}: {?d} bytes, not {?d}; config {d}\n", .{ n, if (is) |x| x.len else null, if (want) |x| x.len else null, s.config });
+            return error.WrongConfiguration;
+        }
+        if (mine) return; // From here on it is the person's.
+        const kept = d.entries(zpkg.client.saved_dir).count();
+        confs.saved += @intFromBool(kept != 0);
+        if (kept != 0 and edits.items.len == 0) {
+            if (d.zeroed) return error.NobodyEdited;
+            confs.rubbish += 1;
+        }
+    }
+}
+
+test "second opinion: a configuration file is one whole version after any cut, and no edit is lost" {
+    for (0..2000) |seed| try confLife(std.testing.allocator, seed);
+    errdefer std.debug.print("{any}\n", .{confs});
+    try std.testing.expect(confs.cuts > 100 and confs.full > 100 and confs.edits > 20 and confs.saved > 10);
+}
+
 test "second opinion: nothing but leftovers goes, in the lives of 300 machines" {
     for (0..300) |seed| try life(std.testing.allocator, seed);
     std.debug.print("{any}\n", .{counts});
@@ -980,10 +1154,11 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const first = try std.fmt.parseInt(u64, args[1], 10);
     const seconds = try std.fmt.parseInt(i64, args[2], 10);
-    obey = args.len > 3;
+    const conf = args.len > 3 and std.mem.eql(u8, args[3], "conf");
+    obey = args.len > 3 and !conf;
     if (seconds == 0) {
         trace = true;
-        return life(init.gpa, first) catch |e| {
+        return (if (conf) confLife(init.gpa, first) else life(init.gpa, first)) catch |e| {
             if (@errorReturnTrace()) |t| std.debug.dumpErrorReturnTrace(t);
             return e;
         };
@@ -991,13 +1166,14 @@ pub fn main(init: std.process.Init) !void {
     const t0 = std.Io.Clock.awake.now(init.io).nanoseconds;
     var seed = first;
     var bad: usize = 0;
-    while (@divFloor(std.Io.Clock.awake.now(init.io).nanoseconds - t0, std.time.ns_per_s) < seconds) : (seed += 1) life(init.gpa, seed) catch |e| {
+    while (@divFloor(std.Io.Clock.awake.now(init.io).nanoseconds - t0, std.time.ns_per_s) < seconds) : (seed += 1) (if (conf) confLife(init.gpa, seed) else life(init.gpa, seed)) catch |e| {
         std.debug.print("{t}\n", .{e});
         if (seconds < 2) if (@errorReturnTrace()) |t| std.debug.dumpErrorReturnTrace(t);
         bad += 1;
         if (!obey) break;
     };
     std.debug.print("{d} lives from {d}, {d} bad; {any}\n", .{ seed - first, first, bad, counts });
+    if (conf) std.debug.print("{any}\n", .{confs});
     // Whoever runs several counts only those that ended well.
     if (bad != 0) return error.BadLives;
 }

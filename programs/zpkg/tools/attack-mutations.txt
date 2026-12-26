@@ -1,135 +1,8 @@
 An auditor's own breakages of the change about full disks and leftovers, for tools/mutate.py; the format is that of mutations.txt.
-=== b-dl-kind client.zig a folder among the downloads is a leftover
-            if (e.kind == .file and ownNumber(number)
---->
-            if (ownNumber(number)
-=== b-booted client.zig a damaged generation that runs, or whose configuration is there, does not stop it
-            _ = c.databaseOf(n) catch |e| return c.notUnderstood(e, n);
-        };
---->
-            _ = c.databaseOf(n) catch continue;
-        };
-=== b-above-booted client.zig what runs does not count for the newest number
-        var above = @max(s.target.number, s.good.number, s.booted, s.config, s.failed);
---->
-        var above = @max(s.target.number, s.good.number, s.config, s.failed);
-=== b-above-config client.zig whose configuration is there does not count for the newest number
-        var above = @max(s.target.number, s.good.number, s.booted, s.config, s.failed);
---->
-        var above = @max(s.target.number, s.good.number, s.booted, s.failed);
-=== b-above-good client.zig the generation before does not count for the newest number
-        var above = @max(s.target.number, s.good.number, s.booted, s.config, s.failed);
---->
-        var above = @max(s.target.number, s.booted, s.config, s.failed);
-=== b-spelling client.zig a number may begin with a zero
-        if (text.len == 0 or text[0] == '0') return null;
---->
-        if (text.len == 0) return null;
-=== b-sign client.zig a number may have a sign or a line in it
-        for (text) |ch| if (!std.ascii.isDigit(ch)) return null;
-        return std.fmt
---->
-        return std.fmt
-=== b-gen-kind client.zig a generation that is no folder is passed over
-            if (e.kind != .dir) return c.leaveAlone(try c.print(base ++ "/gen/{s} is no directory", .{e.name}));
---->
-            if (e.kind != .dir) continue;
-=== b-store-kind client.zig a file in the store is a leftover
-            if (used.contains(e.name) or e.kind != .dir) continue;
---->
-            if (used.contains(e.name)) continue;
-=== b-db-kind client.zig a database that is no file, or too long, is half written
-        if (st.kind != .file or st.size > limits.max_db) return false;
---->
-        if (st.kind != .file or st.size > limits.max_db) return true;
-=== b-unreadable client.zig a database that cannot be opened is half written
-        const text = try c.fs.readFile(c.arena, path, limits.max_db) orelse return false;
-        return
---->
-        const text = try c.fs.readFile(c.arena, path, limits.max_db) orelse return true;
-        return
-=== b-plan-first client.zig leftovers go before the configuration that is due
-        const s = try c.finishPlan(try c.loadState());
-        if (s.status == .trial) return 0;
-        const found
---->
-        const s = try c.loadState();
-        if (s.status == .trial) return 0;
-        const found
-=== b-store-first client.zig packages go before the generations that list them
-        return out.items;
-    }
-
-    fn notUnderstood
---->
-        std.mem.reverse([]const u8, out.items);
-        return out.items;
-    }
-
-    fn notUnderstood
-=== b-top-folder client.zig zpkg's own folder may be a link
-        for ([_][]const u8{ "", "/dl", "/gen", "/store" }) |d| {
-            const st
---->
-        for ([_][]const u8{ "/dl", "/gen", "/store" }) |d| {
-            const st
-=== b-gen-folder client.zig the folder of the generations may be a link
-        for ([_][]const u8{ "", "/dl", "/gen", "/store" }) |d| {
-            const st
---->
-        for ([_][]const u8{ "", "/dl", "/store" }) |d| {
-            const st
-=== b-count client.zig a deletion that stopped counts all
-                return n;
-            };
-        }
-        return found.len;
---->
-                return n + 1;
-            };
-        }
-        return found.len;
-=== b-gc-skipped client.zig what found no place is named twice by gc
-            c.skipped = .empty;
-            _ = c.finishPlan(s)
---->
-            _ = c.finishPlan(s)
-=== b-gc-other-error client.zig gc goes on whatever is wrong with the configuration
-            if (e != error.NoSpaceLeft) return e;
-            // The plan waits
---->
-            if (e == error.OutOfMemory) return e;
-            // The plan waits
-=== b-ask-top client.zig the kernel is asked about the leftover's folder only
-        if (!sound.maps(sound.ctx, folder)) return error.NotSound;
---->
-        if (!sound.maps(sound.ctx, base ++ "/dl")) return error.NotSound;
-=== b-first-word client.zig the first question is not asked
-        if (!sound.maps(sound.ctx, base ++ "/dl")) return 0;
---->
-=== b-proc-length sound.zig what follows the word does not matter
-        while (n < word.len) {
---->
-        while (n < 8) {
-=== b-sound-regular sound.zig what speaks for the kernel need not be a file
-        if (st.mode & linux.S.IFMT != linux.S.IFREG) return false;
---->
 === c-left-equal client.zig what is there already does not count as known
         for ([_]?Version{ old, new }) |v| if (v) |x| if (std.mem.eql(u8, is, x.bytes)) return .as_it_is;
 --->
         for ([_]?Version{ old, null }) |v| if (v) |x| if (std.mem.eql(u8, is, x.bytes)) return .as_it_is;
-=== c-left-sector client.zig parts of two versions are told apart by the byte
-                if (std.mem.eql(u8, x[at..][0..part.len], part)) break;
---->
-                if (x[at] == part[0]) break;
-=== c-left-between client.zig a length between the two is taken for zpkg's whatever is in it
-if (std.mem.startsWith(u8, grown, is)) .{ .length = short.len } else null;
---->
-.{ .length = short.len };
-=== c-left-fresh client.zig a file where none was is zpkg's whatever is in it
-if (std.mem.startsWith(u8, n, is)) .nothing else null).bytes;
---->
-.nothing).bytes;
 === c-left-big client.zig a file too long to read counts as known
         if (size > limits.max_config) return null;
 --->
@@ -158,15 +31,60 @@ else s.highest;
 === c-save-half client.zig half a copy stays when it cannot be finished
             errdefer c.fs.unlink(copy) catch {};
 --->
-=== c-rollback-error client.zig trouble with /etc never stops a rollback
-if (e != error.OutOfMemory and try c.replaced(s.target) == null) s else return e;
---->
-if (e != error.OutOfMemory) s else return e;
 === c-back-each client.zig what cannot be taken back does not stop the rest
 limits.max_path_depth + 2) catch return;
 --->
 limits.max_path_depth + 2) catch continue;
-=== c-due-running client.zig a running generation that cannot be read means nothing is due
-catch |e| return if (e == error.OutOfMemory) e else .yes;
+=== c-left-sector client.zig parts of two versions are told apart by the byte
+            if (std.mem.eql(u8, grown[at..][0..part.len], part)) continue;
 --->
-catch |e| return if (e == error.OutOfMemory) e else .no;
+            if (grown[at] == part[0]) continue;
+=== c-left-whole client.zig what is torn counts as whole
+        if (!torn) return .as_it_is;
+--->
+        if (torn or !torn) return .as_it_is;
+=== c-left-begun client.zig a torn end counts as zpkg's behind any beginning
+        if (!std.mem.startsWith(u8, is, short)) return null;
+--->
+=== c-left-zeros client.zig zeros behind the old content are a person's
+                torn = true;
+            } else if
+--->
+                torn = false;
+                return null;
+            } else if
+=== c-put-cut-flush client.zig the way back to the old length is not flushed
+                try c.fs.setLen(h, left.length);
+                try c.fs.sync(h);
+--->
+                try c.fs.setLen(h, left.length);
+=== c-rollback-error client.zig trouble with /etc never stops a rollback
+if (e != error.OutOfMemory and try c.readableOf(s.target) == null) s else return e;
+--->
+if (e != error.OutOfMemory) s else return e;
+=== c-due-running client.zig a running generation that cannot be read does not make anything wait
+catch |e| return if (e == error.OutOfMemory) e else .at_start;
+--->
+catch |e| return if (e == error.OutOfMemory) e else .yes;
+=== c-switch-running client.zig a running system that cannot be read counts as the same
+if (running) |r| !c.sameSystem(r, new) else s.booted != 0;
+--->
+if (running) |r| !c.sameSystem(r, new) else false;
+=== c-switch-good client.zig a damaged generation becomes the one to fall back on
+            next.good = if (s.good.number != 0 and try c.readableOf(s.good) != null) s.good else g;
+--->
+=== c-switch-alone client.zig a trial with nothing else to fall back on
+            if (next.good.number != g.number) {
+--->
+            if (next.good.number != 0) {
+=== c-keep-links client.zig gc does not ask the links of a generation it cannot read
+                if (links == 0) judged = false;
+--->
+                if (links == 0) judged = true;
+=== c-keep-kernel client.zig gc deletes the kernel of a damaged generation to fall back on
+                if (n == s.good.number) if (storeIn(s.good.kernel.path)) |store| try keep.put(c.arena, try c.arena.dupe(u8, store), {});
+--->
+=== c-keep-up client.zig a link is only followed one step up
+            while (std.mem.cutPrefix(u8, up, "../")) |r| up = r;
+--->
+            if (std.mem.cutPrefix(u8, up, "../")) |r| up = r;

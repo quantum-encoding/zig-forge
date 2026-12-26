@@ -411,3 +411,38 @@ test "attack: while a system that cannot be read still runs, any change waits fo
     try std.testing.expect(r.restart);
     try std.testing.expectEqualStrings(link, try w.c.fs.readLink(a, zpkg.client.current_link));
 }
+
+test "attack: a version cut off half way over another one of the same length is not a person's" {
+    const old: []const u8 = &@as([1500]u8, @splat('o'));
+    const new: []const u8 = &@as([1500]u8, @splat('n'));
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.spec("conf", "1.0.0", &.{}, &.{.{ .path = "etc/x.conf", .content = old }})});
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"conf"});
+    try w.repo.publish(&.{world.spec("conf", "2.0.0", &.{}, &.{.{ .path = "etc/x.conf", .content = new }})});
+    var due: usize = 0;
+    for (0..200) |k| for ([_]usize{ std.math.maxInt(usize), 0 }) |room| {
+        var d = try w.disk.settle(a);
+        d.budget = k;
+        var c = world.clientOn(a, &d);
+        var u = c.refresh(w.repo.fetcher()) catch continue;
+        _ = c.upgrade(&u) catch {};
+        if (!d.cut) continue;
+        var after = try d.settle(a);
+        c = world.clientOn(a, &after);
+        if ((try c.loadState()).plan == 0) continue;
+        due += 1;
+        // The first sector is on the disk, the others are not.
+        const h = try c.fs.openWrite("etc/x.conf");
+        try c.fs.write(h, 0, new[0..512]);
+        try c.fs.write(h, 512, old[512..]);
+        try c.fs.mkdirAll("run/zpkg");
+        // It needs no room.
+        after.room = room;
+        _ = try c.activate();
+        try std.testing.expectEqual(0, c.saved.items.len);
+        try std.testing.expectEqualStrings(new, try world.read(&c, "etc/x.conf"));
+    };
+    try std.testing.expect(due > 2);
+}
