@@ -92,6 +92,7 @@ if (true)
 === pass-time replica.zig keys that have ended are shown
 if (!self.store.isLate(at)) return null;
 --->
+if (at != 1 or !self.store.isLate(at)) return null;
 if (r.wall_ms > 0) return null;
 === time-back kv.zig time goes back with the leader's clock
 self.now = @max(self.now, std.mem.readInt(u64, data[0..8], .little));
@@ -145,6 +146,7 @@ if (std.mem.readInt(u64, h[32..40], .little) != members(nodes) and id == 0) retu
         c.update(&self.salt);
         c.update(h[0..20]);
 --->
+        c.update(self.salt[0..0]);
         c.update(h[0..20]);
 === wal-again wal.zig the last batch is not written again before it is believed
         try file.vtable.write(file.ctx, last.at, buf.items);
@@ -152,7 +154,7 @@ if (std.mem.readInt(u64, h[32..40], .little) != members(nodes) and id == 0) retu
 === wal-header-crc wal.zig what looks like a header is one
  or std.mem.readInt(u32, h[20..24], .little) != self.headerCrc(h)) return null;
 --->
-) return null;
+ or (self.headerCrc(h) == 1 and h[0] == 0)) return null;
 === wal-version wal.zig a log of another version is no log
 return error.OtherVersion;
 --->
@@ -321,9 +323,9 @@ if (self.store.applied < self.raft.lastIndex()) .busy else .full,
 --->
             if (known or !known) continue;
 === long-lists replica.zig all long lists are answered at once
-                    if (listed >= max_list_bytes) {
+                    if (listed >= max_list_bytes and
 --->
-                    if (listed > 100 * max_list_bytes) {
+                    if (listed > 100 * max_list_bytes and
 === client-unsure client.zig a write that may be done is said to have failed
 if (r.status == .full and !uncertain) return r;
 --->

@@ -439,7 +439,8 @@ test "a log cut anywhere gives what was whole, and keeps the rest beside it" {
         defer gpa.free(now);
         try testing.expectEqualStrings(whole[0..@intCast(end)], now[0..@intCast(end)]);
         try testing.expectEqual(cut != end, o.restored.lost_end);
-        try testing.expectEqual(cut != end, now.len > end);
+        // One more batch, which says so.
+        try testing.expectEqual(end + @as(u64, if (cut == end) 0 else wal.batch_header + 1), now.len);
         if (cut == end) continue;
         const aside = try s.bytes("raft.log.damaged-0");
         defer gpa.free(aside);
@@ -992,6 +993,21 @@ test "a write sent again is one entry, and is answered from a full log" {
     try testing.expectEqual(.ok, l.last(6).?);
 }
 
+test "a write whose place another took is not said to be done" {
+    var l: Lead = undefined;
+    try l.init(1 << 20);
+    defer l.deinit();
+    try l.ask(1, .{ .op = .open });
+    const index = l.r.raft.lastIndex();
+    var buf: [60]u8 = @splat(0);
+    const open = try encoded(.{ .op = .open }, buf[8..]);
+    // Another leader's entry at this index, and that it is committed, before there was a flush.
+    try l.r.step(.{ .from = 2, .to = 1, .term = l.term + 1, .body = .{ .append = .{ .prev_index = index - 1, .prev_term = l.term, .commit = index, .round = 0, .entries = &.{.{ .term = l.term + 1, .kind = .command, .data = buf[0 .. 8 + open.len] }} } } });
+    try l.flush();
+    try testing.expectEqual(index, l.r.store.applied);
+    try testing.expectEqual(.unknown, l.last(1).?);
+}
+
 test "one clock that jumps doesn't move the time" {
     const year = 365 * 24 * 3600 * 1000;
     var l: Lead = undefined;
@@ -1041,8 +1057,10 @@ test "long lists are answered in more than one turn" {
         _ = try l.r.store.put(1, &key, "", 0);
     }
     for (0..5) |i| try l.ask(100 + i, .{ .op = .{ .list = .{ .limit = 1000, .prefix = "" } } });
+    try l.ask(200, .{ .op = .{ .get = .{ .key = "b" } } });
     try l.agree();
     try testing.expect(l.r.more);
+    try testing.expectEqual(.not_found, l.last(200).?);
     try testing.expect(l.last(100) != null and l.last(104) == null);
     for (0..5) |_| try l.flush();
     try testing.expect(!l.r.more);

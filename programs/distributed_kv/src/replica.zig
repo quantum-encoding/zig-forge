@@ -182,8 +182,8 @@ pub const Replica = struct {
                         kept += 1;
                         continue;
                     }
-                    // Long lists take their time, and nobody else is served meanwhile.
-                    if (listed >= max_list_bytes) {
+                    // Long lists take their time, and nobody else is served meanwhile; who asks for a key goes first.
+                    if (listed >= max_list_bytes and r.request[0] == @intFromEnum(kv.Request.Tag.list)) {
                         self.more = true;
                         self.reads.items[kept] = r;
                         kept += 1;

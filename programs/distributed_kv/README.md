@@ -13,12 +13,22 @@ there are no answers.
   reads too are refused when a key with a TTL has ended since the last entry. The way on is a larger `--max-log` on
   all nodes. The log and the data are both held in memory, and the whole log is read at each start.
 - **The nodes are fixed** when the cluster is made. None can be added, removed or replaced.
+- **Give all nodes the same list of nodes.** Nodes with different lists don't speak to each other, and a new one that
+  meets another list ends. But two groups that never meet, such as 1 and 3 with the list 1, 2, 3 beside 2 and 4 with
+  the list 1, 2, 4, are two clusters, each with a leader of its own.
 - **A node that has lost its log must not come back** with `--init` under its number: it would forget what it promised.
   Run on with the others.
+- **Nor may it come back with an older copy of its log**, from a backup or a snapshot of the machine: with that,
+  confirmed writes can be lost and nobody notices. Only when the same node still leads that led before is it seen;
+  then the node with the old copy ends. Don't back up `raft.log`; read the keys with a client.
 - A log damaged before its end stops its node. One cut short by a crash is mended, and the rest is kept as
   `raft.log.damaged-N`. A last write that was confirmed and is damaged later looks the same as one cut short: then this
-  node has forgotten it, and the others must have it.
-- TTLs end by the clock of the leading node.
+  node has forgotten it, or a vote that it gave, and the others must have it.
+- A node ends when its disk refuses a write or is full. It can be started again when the disk is well.
+- TTLs end by the clock of the leading node, held within five seconds of what the others' clocks allow. One wrong
+  clock among three or more moves nothing. If the only node's clock, or that of most, jumps ahead, the time in the log
+  jumps along and can't go back: keys with a TTL set after that stay until the clocks get there.
+- A value of 1 MiB needs a connection that carries it within the client's time limit; slower ones only take longer.
 - Everybody with the client key may do everything. IPv4 addresses only.
 
 ## Use
