@@ -1144,11 +1144,12 @@ pub const Parser = struct {
         try self.skipWhitespaceAndNewlinesAndComments();
 
         while (!self.eof() and self.peek() != ']') {
-            var value = try self.parseValue();
-            // From here, on error we must deinit `value`.
-            errdefer value.deinit(self.allocator);
-
-            try items.append(self.allocator, value);
+            {
+                // `items` owns the value once it is appended, so this errdefer ends here.
+                var value = try self.parseValue();
+                errdefer value.deinit(self.allocator);
+                try items.append(self.allocator, value);
+            }
 
             try self.skipWhitespaceAndNewlinesAndComments();
             if (self.eof()) return error.ExpectedCommaOrBracket;
@@ -1771,4 +1772,11 @@ test "tier3: [a.b] then [a] upgrades a from implicit to explicit" {
     defer t.deinit(testing.allocator);
     try testing.expectEqual(@as(i64, 1), t.get("a").?.table.get("x").?.integer);
     try testing.expectEqual(@as(i64, 2), t.get("a").?.table.get("b").?.table.get("y").?.integer);
+}
+
+test "a value that is in an array is freed once" {
+    try testing.expectError(error.ExpectedCommaOrBracket, parseToml(testing.allocator, "a = [\"x\" 1]"));
+    try testing.expectError(error.ExpectedCommaOrBracket, parseToml(testing.allocator, "a = [[\"x\"]"));
+    try testing.expectError(error.ExpectedCommaOrBracket, parseToml(testing.allocator, "a = [{b = 1}; 2]"));
+    try testing.expectError(error.ControlCharacterInComment, parseToml(testing.allocator, "a = ['x', # \x01\n]"));
 }
