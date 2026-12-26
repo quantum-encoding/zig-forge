@@ -188,8 +188,8 @@ pub const Event = union(enum) {
     port: u8,
     operation: struct { device: u8, op: Operation, status: Status },
     transfer: *Transfer,
-    /// The controller stopped. Every transfer has been or will be returned as `.gone`;
-    /// `restart` is the way back.
+    /// The controller stopped and has let go of all memory. Every transfer has been returned as
+    /// `.gone`; `restart` is the way back.
     dead,
 };
 

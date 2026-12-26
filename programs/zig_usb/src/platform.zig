@@ -30,6 +30,10 @@ pub const Platform = struct {
         /// Called in bounded busy-waits. May spin, yield, or sleep up to about a millisecond;
         /// time must advance across calls.
         relax: *const fn (ctx: *anyopaque) void,
+        /// The controller neither halts nor resets, and memory it was told of is about to be
+        /// given back: keep it from the bus (PCI: clear Bus Master Enable). Null where that
+        /// cannot be done.
+        cutOff: ?*const fn (ctx: *anyopaque) void = null,
     };
 
     pub fn dmaAlloc(self: Platform, len: usize, alignment: usize) error{OutOfDma}!Dma {
@@ -43,6 +47,10 @@ pub const Platform = struct {
 
     pub fn nowNs(self: Platform) u64 {
         return self.vtable.nowNs(self.ctx);
+    }
+
+    pub fn cutOff(self: Platform) void {
+        if (self.vtable.cutOff) |f| f(self.ctx);
     }
 
     pub fn relax(self: Platform) void {

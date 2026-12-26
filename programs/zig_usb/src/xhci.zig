@@ -159,6 +159,11 @@ pub const max_transfer = (max_pieces - 1) * 65536;
 
 const command_timeout_ns = 5000 * ms;
 const abort_timeout_ns = 5000 * ms;
+/// §5.4.1.1 gives a halt 16 ms.
+const halt_limit = 100 * ms;
+const quiet_time = ms;
+const reset_limit = 1000 * ms;
+const start_limit = 100 * ms;
 /// Event TRBs handled in one poll.
 const max_events_per_poll = 512;
 
@@ -334,8 +339,26 @@ pub const Controller = struct {
     done_tail: ?*hcd.Transfer = null,
     dead: bool = false,
     dead_told: bool = false,
+    phase: Phase = .running,
+    phase_end: u64 = 0,
+    /// The last reset came to its end.
+    was_reset: bool = false,
 
     const no_device = 255;
+
+    /// A controller that has died is halted, reset and started again in steps, one a `poll`:
+    /// each may take a second, and an interrupt handler must not wait for that.
+    const Phase = enum {
+        running,
+        halting,
+        /// The first moment of a reset, in which some cannot be read at all.
+        resetting_quietly,
+        resetting,
+        getting_ready,
+        /// Halted, and everything handed back: `restart` may follow.
+        stopped,
+        starting,
+    };
 
     /// Takes the controller from the firmware, resets it, and starts it with no devices.
     /// `mmio` covers all of BAR 0. Bus mastering must be on. Blocks for the reset, bounded by
@@ -347,7 +370,11 @@ pub const Controller = struct {
         var self: Controller = .{ .gpa = gpa, .platform = plat, .mmio = mmio, .options = options, .devices = devices };
         try self.readCapabilities();
         errdefer self.freeMemory();
-        try self.start();
+        errdefer self.halt() catch self.reset() catch self.platform.cutOff();
+        try self.reset();
+        try self.program();
+        try self.waitFor(self.op + Op.usbsts, sts_halted, 0, start_limit);
+        self.started();
         return self;
     }
 
@@ -355,7 +382,7 @@ pub const Controller = struct {
     /// returned; `Host.deinit` follows.
     pub fn deinit(self: *Controller) void {
         // Memory a controller still writes to must not go back.
-        self.halt() catch self.reset() catch {};
+        self.halt() catch self.reset() catch self.platform.cutOff();
         for (self.devices) |*d| self.freeDevice(d);
         self.freeMemory();
         self.gpa.free(self.devices);
@@ -477,22 +504,21 @@ pub const Controller = struct {
 
     fn halt(self: *Controller) error{Timeout}!void {
         self.opWrite(Op.usbcmd, self.opRead(Op.usbcmd) & ~(cmd_run | cmd_interrupts));
-        // §5.4.1.1 gives it 16 ms.
-        try self.waitFor(self.op + Op.usbsts, sts_halted, sts_halted, 100 * ms);
+        try self.waitFor(self.op + Op.usbsts, sts_halted, sts_halted, halt_limit);
     }
 
     fn reset(self: *Controller) error{Timeout}!void {
         self.halt() catch {}; // a wedged controller may still accept a reset
         self.opWrite(Op.usbcmd, cmd_reset);
         // Some need a moment before their registers can be read at all.
-        const settle = self.platform.nowNs() + ms;
+        const settle = self.platform.nowNs() + quiet_time;
         while (self.platform.nowNs() < settle) self.platform.relax();
-        try self.waitFor(self.op + Op.usbcmd, cmd_reset, 0, 1000 * ms);
-        try self.waitFor(self.op + Op.usbsts, sts_not_ready, 0, 1000 * ms);
+        try self.waitFor(self.op + Op.usbcmd, cmd_reset, 0, reset_limit);
+        try self.waitFor(self.op + Op.usbsts, sts_not_ready, 0, reset_limit);
     }
 
-    fn start(self: *Controller) InitError!void {
-        try self.reset();
+    /// Tells a controller that was just reset where everything is, and lets it run.
+    fn program(self: *Controller) InitError!void {
         if (self.opRead(Op.pagesize) & 1 == 0) return error.Unsupported;
         if (!self.have_memory) try self.allocateMemory();
 
@@ -515,8 +541,10 @@ pub const Controller = struct {
         self.mmio.write32(self.runtime + Ir.iman, if (self.options.interrupts) 3 else 1);
         fence();
         self.opWrite(Op.usbcmd, cmd_run | (if (self.options.interrupts) cmd_interrupts else 0));
-        try self.waitFor(self.op + Op.usbsts, sts_halted, 0, 100 * ms);
+    }
 
+    /// It runs: its ports get power, and are to be looked at.
+    fn started(self: *Controller) void {
         for (1..@as(usize, self.ports) + 1) |n| {
             const v = self.readPort(@intCast(n));
             if (self.port_power and v & Portsc.power == 0) self.writePort(@intCast(n), v & Portsc.keep | Portsc.power);
@@ -584,6 +612,8 @@ pub const Controller = struct {
     }
 
     fn portStatus(self: *const Controller, port: u8) hcd.PortStatus {
+        // What they say while it is stopped is nothing to act on; all are looked at once it runs.
+        if (self.phase != .running) return .{};
         const v = self.readPort(port);
         if (v == 0xffffffff) return .{}; // the controller is gone; `poll` will notice
         const id = v >> 10 & 15;
@@ -1149,7 +1179,7 @@ pub const Controller = struct {
     // ---- poll ----
 
     fn poll(self: *Controller) void {
-        if (self.dead) return;
+        if (self.phase != .running) return self.step();
         const status = self.opRead(Op.usbsts);
         if (status == 0xffffffff or status & (sts_system_error | sts_controller_error | sts_halted) != 0) return self.die();
         if (status & (sts_event | sts_port) != 0) self.opWrite(Op.usbsts, sts_event | sts_port);
@@ -1215,12 +1245,65 @@ pub const Controller = struct {
         }
     }
 
-    /// Stops the controller for good (until `restart`) and hands everything back. It is halted
-    /// and reset first, so that nothing writes to memory its owners are about to reuse.
+    /// Stops the controller for good (until `restart`). It is halted and reset first, so that
+    /// nothing writes to memory its owners are about to reuse; `step` goes on from here.
     fn die(self: *Controller) void {
         if (self.dead) return;
         self.dead = true;
-        self.reset() catch {};
+        self.was_reset = false;
+        self.opWrite(Op.usbcmd, self.opRead(Op.usbcmd) & ~(cmd_run | cmd_interrupts));
+        self.enter(.halting, halt_limit);
+    }
+
+    fn enter(self: *Controller, phase: Phase, limit_ns: u64) void {
+        self.phase = phase;
+        self.phase_end = self.platform.nowNs() + limit_ns;
+    }
+
+    fn step(self: *Controller) void {
+        const late = self.platform.nowNs() >= self.phase_end;
+        switch (self.phase) {
+            .running, .stopped => {},
+            .halting => {
+                // Off the bus: it can neither be reset nor reach memory.
+                if (self.opRead(Op.usbsts) == 0xffffffff) return self.stopped();
+                // A wedged controller may still accept a reset.
+                if (!self.reads(Op.usbsts, sts_halted, sts_halted) and !late) return;
+                self.opWrite(Op.usbcmd, cmd_reset);
+                self.enter(.resetting_quietly, quiet_time);
+            },
+            .resetting_quietly => if (late) self.enter(.resetting, reset_limit),
+            .resetting => {
+                if (self.reads(Op.usbcmd, cmd_reset, 0)) self.enter(.getting_ready, reset_limit) else if (late) self.stopped();
+            },
+            .getting_ready => {
+                self.was_reset = self.reads(Op.usbsts, sts_not_ready, 0);
+                if (self.was_reset or late) self.stopped();
+            },
+            .starting => {
+                if (self.reads(Op.usbsts, sts_halted, 0)) {
+                    self.phase = .running;
+                    self.dead = false;
+                    self.dead_told = false;
+                    self.started();
+                } else if (late) {
+                    self.dead = false;
+                    self.dead_told = false;
+                    self.die();
+                }
+            },
+        }
+    }
+
+    fn reads(self: *const Controller, offset: usize, mask: u32, want: u32) bool {
+        const v = self.opRead(offset);
+        return v != 0xffffffff and v & mask == want;
+    }
+
+    /// Hands everything back.
+    fn stopped(self: *Controller) void {
+        self.phase = .stopped;
+        if (!self.was_reset) self.platform.cutOff();
         for (self.devices) |*d| {
             for (&d.endpoints) |*e| while (e.head) |t| self.giveBack(e, t, .gone, 0);
             d.finished = null;
@@ -1229,6 +1312,7 @@ pub const Controller = struct {
     }
 
     fn restart(self: *Controller) error{Failed}!void {
+        if (self.phase != .stopped or !self.was_reset) return error.Failed;
         for (self.devices) |*d| self.freeDevice(d);
         self.slot_device = @splat(no_device);
         @memset(self.dcbaa.bytes[8..], 0);
@@ -1240,9 +1324,8 @@ pub const Controller = struct {
         self.oldest = 0;
         self.abort_deadline = null;
         self.changed_ports = .empty;
-        self.start() catch return error.Failed;
-        self.dead = false;
-        self.dead_told = false;
+        self.program() catch return error.Failed;
+        self.enter(.starting, start_limit);
     }
 
     fn nextEvent(self: *Controller) ?hcd.Event {
@@ -1254,7 +1337,7 @@ pub const Controller = struct {
             return .{ .transfer = t };
         }
         if (self.dead) {
-            if (self.dead_told) return null;
+            if (self.dead_told or self.phase != .stopped) return null;
             self.dead_told = true;
             return .dead;
         }
@@ -1274,7 +1357,8 @@ pub const Controller = struct {
     }
 
     fn deadline(self: *const Controller) ?u64 {
-        if (self.dead) return null;
+        if (self.phase == .stopped) return null;
+        if (self.phase != .running) return self.platform.nowNs() + ms;
         var first: u64 = self.abort_deadline orelse if (self.commands.used > 0) self.pending[self.oldest].deadline else std.math.maxInt(u64);
         for (self.devices) |*d| if (d.state == .open) for (d.endpoints[1..]) |*e| {
             // An endpoint in any other state waits for a command, which has its own deadline.
