@@ -289,8 +289,35 @@ pub fn next(slots: []const Slot, from: u32, subdir: bool) ?Found {
         if (longName(slots[start..i], s)) |l| {
             x.units = l.units;
             x.first = i - l.slots;
-        } else x.units = showShort(s);
+        } else {
+            x.units = showShort(s);
+            if (nameless(&x.units)) {
+                start = i + 1;
+                continue;
+            }
+        }
         return x;
+    }
+    return null;
+}
+
+/// A short name that is empty, "." or "..", which no path can mean.
+fn nameless(units: *const names.Units) bool {
+    var buf: [names.max_bytes]u8 = undefined;
+    return !names.safe(names.toUtf8(&buf, units.slice()));
+}
+
+/// An entry at or after `from` that `next` leaves out because it has no name to call it by. What
+/// it refers to is in use all the same.
+pub fn unnamed(slots: []const Slot, from: u32, subdir: bool) ?u32 {
+    for (slots[from..], from..) |*s, i| {
+        if (s[0] == 0) return null;
+        if (s[0] == 0xe5 or isLong(s) or s[11] & Attr.volume != 0 or (subdir and i < 2 and isDot(s))) continue;
+        if (!nameless(&showShort(s))) continue;
+        // It may have a long name.
+        var first: usize = i;
+        while (first > 0 and isLong(&slots[first - 1])) first -= 1;
+        if (longName(slots[first..i], s) == null) return @intCast(i);
     }
     return null;
 }

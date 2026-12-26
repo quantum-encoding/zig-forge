@@ -36,6 +36,8 @@ pub const Kind = enum {
     /// A directory with a size, or without a cluster.
     bad_directory,
     duplicate_name,
+    /// An entry whose short name is empty, "." or "..", and that has no long one.
+    no_name,
     /// Directories nested deeper than `fat.max_depth`.
     too_deep,
 
@@ -128,6 +130,9 @@ const Work = struct {
         }
         try w.strays(d, parent != null);
         try w.twins(d);
+        var from: u32 = 0;
+        while (f.unnamed(try v.slotsOf(d), from, parent != null)) |slot| : (from = slot + 1)
+            try r.add(.{ .kind = .no_name, .start = start, .slot = slot });
         var it = v.iterate(d);
         while (try it.next()) |n| {
             if (!n.isDir()) {

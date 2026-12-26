@@ -547,3 +547,31 @@ test "exFAT: every power cut while a chain gets longer or shorter" {
 test "exFAT: every power cut while a set in two sectors changes" {
     try everyCut(Broken.split, Broken.changes);
 }
+
+test "exFAT: a chain in a circle on a stick that forgets what is written" {
+    try hostile.forgetful(std.testing.allocator);
+}
+
+test "exFAT: the attributes of a directory change, and it stays one" {
+    const bytes = try gpa.alloc(u8, 8 << 20);
+    defer gpa.free(bytes);
+    @memset(bytes, 0);
+    var mem: Mem = .{ .bytes = bytes };
+    _ = try exfat.mkfs.make(mem.device(), .{ .id = 1 });
+    var v: exfat.Volume = try .open(gpa, mem.device(), .{ .write = true });
+    defer v.deinit();
+    var d = try v.makeDir(v.root(), "a directory");
+    var src: std.Io.Reader = .fixed("inside");
+    _ = try v.writeFile(try d.asDir(), "file", &src);
+    const A = exfat.Attr;
+    for ([_]u8{ A.hidden, 0, A.read_only | A.system, 0xff, A.archive }) |a| {
+        try v.setMeta(&d, a, null);
+        try testing.expectEqual(a & A.settable | A.directory, d.attributes());
+        d = (try v.find(v.root(), "a directory")).?;
+        try testing.expectEqual(a & A.settable | A.directory, d.attributes());
+        try testing.expect(try v.find(try d.asDir(), "file") != null);
+    }
+    var rep = try exfat.check(&v);
+    defer rep.deinit();
+    try testing.expectEqual(0, rep.damage);
+}

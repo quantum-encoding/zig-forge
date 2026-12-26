@@ -360,3 +360,91 @@ test "a directory's own entry that calls itself a long name is damage, not a lef
     try testing.expect(r.has(.dot_entries));
     try testing.expectEqual(@as(u8, '.'), bytes[at]);
 }
+
+test "a chain in a circle on a stick that forgets what is written" {
+    try hostile.forgetful(gpa);
+}
+
+test "a short name that is no step of a path is no file" {
+    for ([_]*const [11]u8{ "           ", ".          ", "..         ", ". .        " }) |name| {
+        const bytes = try gpa.alloc(u8, 200 * 1024);
+        defer gpa.free(bytes);
+        @memset(bytes, 0);
+        var mem: Mem = .{ .bytes = bytes };
+        _ = try fat.mkfs.make(mem.device(), .{ .id = 1, .kind = .fat12 });
+        var v: fat.Volume = try .open(gpa, mem.device(), .{ .write = true });
+        for ([_][]const u8{ "FIRST", "SECOND", "THIRD" }) |n| {
+            var src: std.Io.Reader = .fixed("x");
+            _ = try v.writeFile(v.root(), n, &src);
+        }
+        try v.close();
+        const at = std.mem.indexOf(u8, bytes, "SECOND     ").?;
+        @memcpy(bytes[at..][0..11], name);
+        v = try .open(gpa, mem.device(), .{});
+        defer v.deinit();
+        var it = v.iterate(v.root());
+        try std.testing.expectEqualStrings("FIRST", (try it.next()).?.name());
+        const second = (try it.next()).?;
+        // ". .        " is a name of its own: a dot, a space and a dot.
+        if (name[1] == ' ' and name[2] == '.') {
+            try std.testing.expectEqualStrings(". .", second.name());
+            continue;
+        }
+        try std.testing.expectEqualStrings("THIRD", second.name());
+        try std.testing.expectEqual(null, try it.next());
+        // Its cluster is not free, and mending does not make it so.
+        var writer: fat.Volume = try .open(gpa, mem.device(), .{ .write = true });
+        defer writer.deinit();
+        const before = std.hash.Wyhash.hash(0, bytes);
+        var rep = try fat.repair(&writer);
+        defer rep.deinit();
+        try testing.expect(rep.damage != 0);
+        try testing.expectEqual(before, std.hash.Wyhash.hash(0, bytes));
+    }
+}
+
+test "the attributes of a directory change, and it stays one" {
+    const bytes = try gpa.alloc(u8, 8 << 20);
+    defer gpa.free(bytes);
+    @memset(bytes, 0);
+    var mem: Mem = .{ .bytes = bytes };
+    _ = try fat.mkfs.make(mem.device(), .{ .id = 1 });
+    var v: fat.Volume = try .open(gpa, mem.device(), .{ .write = true });
+    defer v.deinit();
+    var d = try v.makeDir(v.root(), "a directory");
+    var src: std.Io.Reader = .fixed("inside");
+    _ = try v.writeFile(try d.asDir(), "file", &src);
+    const A = fat.Attr;
+    for ([_]u8{ A.hidden, 0, A.read_only | A.system, 0xff, A.archive }) |a| {
+        try v.setMeta(&d, a, null);
+        try testing.expectEqual(a & A.settable | A.directory, d.attributes());
+        d = (try v.find(v.root(), "a directory")).?;
+        try testing.expectEqual(a & A.settable | A.directory, d.attributes());
+        try testing.expect(try v.find(try d.asDir(), "file") != null);
+    }
+    var rep = try fat.check(&v);
+    defer rep.deinit();
+    try testing.expectEqual(0, rep.damage);
+}
+
+test "the upper four bits of an entry in the FAT of FAT32 stay" {
+    const bytes = try gpa.alloc(u8, 8 << 20);
+    defer gpa.free(bytes);
+    @memset(bytes, 0);
+    var mem: Mem = .{ .bytes = bytes };
+    _ = try fat.mkfs.make(mem.device(), .{ .id = 1, .kind = .fat32, .cluster_size = 512 });
+    var v: fat.Volume = try .open(gpa, mem.device(), .{ .write = true });
+    const at: usize = @intCast(v.geo.fat_start);
+    v.deinit();
+    // Of every cluster that is free.
+    for (3..200) |n| bytes[at + n * 4 + 3] |= 0xa0;
+    v = try .open(gpa, mem.device(), .{ .write = true });
+    var src: std.Io.Reader = .fixed(&@as([5000]u8, @splat(1)));
+    const n = try v.writeFile(v.root(), "a", &src);
+    try v.barrier();
+    try testing.expect(std.mem.readInt(u32, bytes[at + n.start * 4 ..][0..4], .little) & 0x0fff_ffff != 0);
+    for (3..200) |k| try testing.expectEqual(0xa0, bytes[at + k * 4 + 3] & 0xf0);
+    try v.remove(&n);
+    try v.close();
+    for (3..200) |k| try testing.expectEqual([4]u8{ 0, 0, 0, 0xa0 }, bytes[at + k * 4 ..][0..4].*);
+}
