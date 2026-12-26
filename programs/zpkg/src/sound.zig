@@ -27,6 +27,14 @@ pub const Maps = struct {
         return m.checked(folder) catch false;
     }
 
+    /// Whether the kernel has nothing for this disk, as on every system but Zigix. A folder without the word is not that.
+    pub fn silent(ctx: *anyopaque, folder: []const u8) bool {
+        if (builtin.os.tag != .linux) return true;
+        const m: *Maps = @ptrCast(@alignCast(ctx));
+        _ = m.checked(folder) catch |e| return e == error.NoWord;
+        return false;
+    }
+
     /// The kernel's name for a device in /proc/fs/ext4.
     fn nameOf(buf: []u8, d: Device) ![:0]const u8 {
         return std.fmt.bufPrintSentinel(buf, "{d}:{d}", .{ d.major, d.minor }, 0);
@@ -47,7 +55,7 @@ pub const Maps = struct {
         var fd = try open(linux.AT.FDCWD, m.proc, true);
         defer _ = linux.close(fd);
         for ([_][*:0]const u8{ "fs", "ext4", name, "maps" }, 0..) |part, i| {
-            const next = try open(fd, part, i != 3);
+            const next = open(fd, part, i != 3) catch |e| return if (e == error.NoName and i != 3) error.NoWord else e;
             _ = linux.close(fd);
             fd = next;
         }
@@ -70,7 +78,11 @@ pub const Maps = struct {
     fn open(dir: linux.fd_t, name: [*:0]const u8, is_dir: bool) !linux.fd_t {
         // A pipe in its place is not waited for.
         const r = linux.openat(dir, name, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .DIRECTORY = is_dir, .NONBLOCK = true, .NOCTTY = true, .CLOEXEC = true }, 0);
-        return if (linux.errno(r) == .SUCCESS) @intCast(r) else error.NotThere;
+        return switch (linux.errno(r)) {
+            .SUCCESS => @intCast(r),
+            .NOENT => error.NoName,
+            else => error.NotThere,
+        };
     }
 
     fn look(dir: linux.fd_t, path: [*:0]const u8) !linux.Statx {
@@ -227,7 +239,13 @@ test "the maps' word is not found through links, nor in what is no file" {
         try testing.expect(Maps.ask(&p.maps, "proc"));
     }
     p.drop("/fs/ext4/DEV/maps");
+    // A kernel that has the folder and says nothing in it is not one that never says anything.
+    try testing.expect(!Maps.silent(&p.maps, "proc"));
+    try p.move("/fs/ext4", "/kept");
+    try testing.expect(Maps.silent(&p.maps, "proc"));
+    try p.move("/kept", "/fs/ext4");
     try p.folder("/fs/ext4/DEV/maps");
+    try testing.expect(!Maps.silent(&p.maps, "proc"));
     try testing.expect(!Maps.ask(&p.maps, "proc"));
     p.drop("/fs/ext4/DEV/maps");
     var buf: [160]u8 = undefined;
@@ -242,5 +260,6 @@ test "this kernel, which has no such file, says no" {
     for ([_][]const u8{ "", "tmp", "usr", "proc" }) |f| {
         var m: Maps = .{ .root = root };
         try testing.expect(!Maps.ask(&m, f));
+        try testing.expect(Maps.silent(&m, f));
     }
 }

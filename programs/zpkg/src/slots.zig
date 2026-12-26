@@ -10,7 +10,12 @@ pub const magic = "ZPKGSLOT";
 /// magic, sequence number, length, SHA-256 of all of it but itself.
 pub const header_len = 8 + 8 + 8 + 32;
 
-pub const Decoded = struct { seq: u64, payload: []const u8 };
+pub const Decoded = struct {
+    seq: u64,
+    payload: []const u8,
+    /// Only this one of the two could be read: there may have been a newer one.
+    alone: bool = false,
+};
 
 pub fn digest(seq: u64, payload: []const u8) [32]u8 {
     var h: Sha256 = .init(.{});
@@ -71,9 +76,9 @@ pub const Pair = struct {
 
     pub fn read(p: Pair, a: Allocator) vfs.Error!?Decoded {
         const s = (try p.load(a)).slot;
-        if (s[0] == null) return s[1];
-        if (s[1] == null) return s[0];
-        return if (s[1].?.seq > s[0].?.seq) s[1] else s[0];
+        var d = s[newestOf(s)] orelse return null;
+        d.alone = s[0] == null or s[1] == null;
+        return d;
     }
 
     fn newestOf(s: [2]?Decoded) usize {

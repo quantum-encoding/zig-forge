@@ -39,6 +39,10 @@ pub const Fs = struct {
         unlink: *const fn (*anyopaque, []const u8) Error!void,
         rmdir: *const fn (*anyopaque, []const u8) Error!void,
         syncDir: *const fn (*anyopaque, []const u8) Error!void,
+        /// A new directory that only its owner can look into, from the start.
+        mkdirOwn: ?*const fn (*anyopaque, []const u8) Error!void = null,
+        /// Give `to` the owner and then the mode of `from`.
+        ownAs: ?*const fn (*anyopaque, from: Handle, to: Handle) Error!void = null,
     };
 
     /// Made if it is not there; its parents must be.
@@ -52,6 +56,13 @@ pub const Fs = struct {
 
     pub fn mkdirNew(fs: Fs, path: []const u8) Error!void {
         return fs.vtable.mkdir(fs.ctx, path);
+    }
+
+    pub fn mkdirOwn(fs: Fs, path: []const u8) Error!void {
+        return if (fs.vtable.mkdirOwn) |f| f(fs.ctx, path) else fs.vtable.mkdir(fs.ctx, path);
+    }
+    pub fn ownAs(fs: Fs, from: Handle, to: Handle) Error!void {
+        if (fs.vtable.ownAs) |f| return f(fs.ctx, from, to);
     }
 
     /// `path` and every directory above it, each flushed into its parent when it is new.

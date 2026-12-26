@@ -328,24 +328,23 @@ test "a manifest in the store is the one that was installed, and a file's mode i
 
 test "a plan for /etc is carried out only as it was committed" {
     var w: World = .{ .arena = undefined };
-    try w.start(&.{lib1});
+    try w.start(&.{ world.lib1, world.hello1 });
     defer w.end();
     const a = w.arena.allocator();
-    _ = try w.install(&.{"libgreet"});
+    _ = try w.install(&.{"hello"});
     const pair: zpkg.slots.Pair = .{ .fs = w.c.fs, .path = zpkg.state.path, .max = zpkg.state.State.encoded_len, .fixed = zpkg.state.file_size };
     var s = try w.c.loadState();
-    try w.c.fs.writeNew("etc/theirs", 0o644, "theirs");
-    const plan = try std.mem.concat(a, u8, &.{ "{\"to\":", try number(a, s.target.number), ",\"actions\":[{\"path\":\"etc/theirs\",\"do\":\"delete\"}]}" });
+    const plan = try std.mem.concat(a, u8, &.{ "{\"to\":", try number(a, s.target.number), ",\"actions\":[{\"path\":\"etc/old.conf\",\"do\":\"delete\"}]}" });
     try w.c.fs.writeNew("zpkg/plan/99.json", 0o644, plan);
     s.plan = 99;
     s.plan_sha256 = @splat(1);
     try pair.write(a, &s.encode());
-    try testing.expectError(error.StateDamaged, w.c.remove(&.{"libgreet"}));
-    try testing.expectEqualStrings("theirs", try world.read(&w.c, "etc/theirs"));
+    try testing.expectError(error.StateDamaged, w.c.remove(&.{"hello"}));
+    try testing.expectEqualStrings("old", try world.read(&w.c, "etc/old.conf"));
     s.plan_sha256 = try zpkg.json.unhex(32, &zpkg.json.hexDigest(plan));
     try pair.write(a, &s.encode());
-    _ = try w.c.remove(&.{"libgreet"});
-    try testing.expectEqualStrings("(none)", try world.read(&w.c, "etc/theirs"));
+    _ = try w.c.activate();
+    try testing.expectEqualStrings("(none)", try world.read(&w.c, "etc/old.conf"));
 }
 
 test "gc keeps the generation that runs when the state has gone back from it" {

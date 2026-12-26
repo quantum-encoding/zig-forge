@@ -187,6 +187,9 @@ pub const Disk = struct {
     fn mkdir(ctx: *anyopaque, path: []const u8) Error!void {
         _ = try make(ctx, path, .{ .kind = .dir });
     }
+    fn mkdirOwn(ctx: *anyopaque, path: []const u8) Error!void {
+        _ = try make(ctx, path, .{ .kind = .dir, .mode = 0o700 });
+    }
     fn createNew(ctx: *anyopaque, path: []const u8, mode: u16) Error!vfs.Handle {
         return try make(ctx, path, .{ .kind = .file, .mode = mode });
     }
@@ -287,7 +290,7 @@ pub const Disk = struct {
     }
 
     pub fn fs(d: *Disk) vfs.Fs {
-        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir } };
+        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir, .mkdirOwn = mkdirOwn } };
     }
 };
 
@@ -350,7 +353,10 @@ const Machine = struct {
     fn load(m: Machine, c: *Client) !void {
         const state = zpkg.state;
         const p: zpkg.slots.Pair = .{ .fs = c.fs, .path = state.path, .max = state.State.encoded_len, .fixed = state.file_size };
-        const b = state.State.decode((try p.read(m.a)).?.payload).?.boot();
+        const d = (try p.read(m.a)).?;
+        var s = state.State.decode(d.payload).?;
+        if (d.alone) s.or_higher = true;
+        const b = s.boot();
         const k = b.start.kernel;
         if (k.path.len != 0) {
             const image = try c.fs.readFile(m.a, k.path, 1 << 20) orelse return if (m.disk.off) error.IoFailed else error.NoKernel;
@@ -372,6 +378,8 @@ const Life = struct {
     edited: std.array_hash_map.String([]const u8) = .empty,
     /// A person removed these: whether they are there is not this test's business.
     unknown: std.array_hash_map.String(void) = .empty,
+    /// Every generation that a state has named, by its number, and its database.
+    committed: std.array_hash_map.Auto(u64, []const u8) = .empty,
 
     /// What always holds once a machine has settled.
     fn check(l: *Life) !void {
@@ -384,6 +392,12 @@ const Life = struct {
         if (s.config != s.live().number) return error.OtherConfiguration;
         const link = try c.fs.readLink(l.a, zpkg.client.current_link);
         if (!std.mem.eql(u8, link, try std.fmt.allocPrint(l.a, "/zpkg/gen/{d}/tree", .{s.live().number}))) return error.OtherLink;
+        for ([_]u64{ s.target.number, s.good.number, s.booted, s.failed, s.config }) |g| if (g != 0) {
+            const text = try c.fs.readFile(l.a, try std.fmt.allocPrint(l.a, "zpkg/gen/{d}/db.json", .{g}), 1 << 20) orelse continue;
+            const had = try l.committed.getOrPut(l.a, g);
+            if (!had.found_existing) had.value_ptr.* = text;
+            if (!std.mem.eql(u8, had.value_ptr.*, text)) return error.NumberGivenTwice;
+        };
         const db = try c.list();
         for (conf) |path| {
             const got = try world.read(&c, path);
@@ -478,7 +492,27 @@ const Life = struct {
         if (!hit and done != fine) return error.OtherOutcome;
         if (off) try l.m.start(true) else {
             var c2 = l.m.client();
+            // Somebody edits a file while configuration waits.
+            const due = try c2.configDue(try c2.loadState()) == .yes and r.boolean();
+            const path = conf[r.uintLessThan(usize, conf.len)];
+            const mine = try std.fmt.allocPrint(l.a, "meanwhile {d}", .{n});
+            const fs = l.m.disk.fs();
+            if (due) {
+                if (try fs.lstat(path) != null) try fs.unlink(path);
+                try fs.mkdirAll(vfs.parentOf(path));
+                try fs.writeNew(path, 0o600, mine);
+                try fs.syncDir(vfs.parentOf(path));
+                _ = l.unknown.orderedRemove(path);
+            }
             _ = try c2.activate();
+            if (due) {
+                if (std.mem.eql(u8, mine, try world.read(&c2, path))) try l.edited.put(l.a, path, mine) else {
+                    _ = l.edited.orderedRemove(path);
+                    for (c2.saved.items) |s| {
+                        if (std.mem.eql(u8, s.path, path) and std.mem.eql(u8, mine, try world.read(&c2, s.copy))) break;
+                    } else return error.EditLost;
+                }
+            }
         }
         const got = try l.m.seen();
         // A restart may start the update, or give it up.
@@ -498,6 +532,8 @@ const Life = struct {
         c4 = l.m.client();
         const still = try world.whole(l.a, &c4);
         for (whole) |g| {
+            // One that was written and never committed is a leftover.
+            if (!l.committed.contains(try std.fmt.parseInt(u64, g, 10))) continue;
             for (still) |h| {
                 if (std.mem.eql(u8, g, h)) break;
             } else return error.GenerationLost;

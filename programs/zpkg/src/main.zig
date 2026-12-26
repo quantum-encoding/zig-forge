@@ -24,7 +24,9 @@ const usage =
     \\  status                  generations, and whether an update waits
     \\  confirm                 keep the system update that is running
     \\  activate                link the running generation (run at boot)
-    \\  gc                      delete unused generations and files
+    \\  gc [--even-if-damaged]  delete every generation but the current one and the one
+    \\                          before it, and what interrupted operations left; run
+    \\                          e2fsck first after a power cut
     \\
     \\The repository's address is the first line of /etc/zpkg/repo, or --repo:
     \\http://, https:// or file://, with metadata/ and targets/ below it.
@@ -61,7 +63,9 @@ pub fn main(init: std.process.Init) u8 {
     var out = Io.File.stdout().writerStreaming(io, &out_buf);
     var err = Io.File.stderr().writerStreaming(io, &err_buf);
     var app: App = .{ .arena = init.arena.allocator(), .gpa = init.gpa, .io = io, .out = &out.interface, .err = &err.interface };
-    const ok = if (run(&app, init)) |_| true else |e| blk: {
+    const ran = run(&app, init);
+    if (active) |c| aboutConfig(&app, c) catch {};
+    const ok = if (ran) |_| true else |e| blk: {
         if (e != error.Reported) explain(&app, e);
         break :blk false;
     };
@@ -90,22 +94,26 @@ fn run(app: *App, init: std.process.Init) !void {
     const rest = args[i + 1 ..];
 
     const dir = Io.Dir.cwd().openDir(app.io, app.root, .{ .iterate = true }) catch |e| return app.fail("{s}: {t}", .{ app.root, e });
-    var disk: os.OsFs = .{ .io = app.io, .root = dir };
-    var c: zpkg.client.Client = .{
+    // `explain` still uses all of it after this has returned.
+    const disk = try app.arena.create(os.OsFs);
+    disk.* = .{ .io = app.io, .root = dir };
+    const c = try app.arena.create(zpkg.client.Client);
+    c.* = .{
         .arena = app.arena,
         .fs = disk.fs(),
         .now = @intCast(@divFloor(Io.Clock.real.now(app.io).nanoseconds, std.time.ns_per_s)),
         .config = .{ .arch = app.arch, .has_loader = on_zigix and std.mem.eql(u8, app.root, "/") },
     };
-    active = &c;
-    var maps: sound.Maps = .{ .root = dir.handle };
-    c.sound = .{ .ctx = &maps, .maps = sound.Maps.ask };
+    active = c;
+    const maps = try app.arena.create(sound.Maps);
+    maps.* = .{ .root = dir.handle };
+    c.sound = .{ .ctx = maps, .maps = sound.Maps.ask, .silent = sound.Maps.silent };
 
     const Command = enum { init, update, install, remove, upgrade, rollback, list, search, verify, status, confirm, activate, gc };
     const what = std.meta.stringToEnum(Command, command) orelse return app.fail("unknown command {s}", .{command});
     const max_args: usize = switch (what) {
         .install, .remove => std.math.maxInt(usize),
-        .init, .rollback, .search => 1,
+        .init, .rollback, .search, .gc => 1,
         else => 0,
     };
     if (rest.len > max_args or ((what == .init or what == .install or what == .remove) and rest.len == 0)) {
@@ -121,33 +129,33 @@ fn run(app: *App, init: std.process.Init) !void {
     _ = try c.loadState(); // so that nobody makes a lock where there is no zpkg
     const reads = what == .list or what == .search or what == .verify or what == .status;
     if (!reads) {
-        // Held until the process ends.
-        // For its owner only: whoever can open a file can lock it, and so keep an update from being confirmed.
-        const lock = dir.createFile(app.io, zpkg.client.base ++ "/lock", .{ .read = true, .truncate = false, .permissions = .fromMode(0o600), .lock = .exclusive, .lock_nonblocking = true }) catch |e| return switch (e) {
-            error.WouldBlock => app.fail("another zpkg is running", .{}),
-            error.ReadOnlyFileSystem => error.ReadOnly,
-            error.AccessDenied, error.PermissionDenied => error.NotPermitted,
-            else => app.fail("the lock: {t}", .{e}),
-        };
-        lock.setPermissions(app.io, .fromMode(0o600)) catch |e| return app.fail("the lock: {t}", .{e});
+        // Held until the process ends. A folder that is always there: on a disk without a free inode no file can be made.
+        // For its owner only: whoever can open it can lock it, and so keep an update from being confirmed.
+        const folder = dir.openFile(app.io, zpkg.client.base ++ "/dl", .{ .allow_directory = true, .follow_symlinks = false }) catch |e| return notLocked(app, e);
+        try lockIt(app, folder);
+        folder.setPermissions(app.io, .fromMode(0o700)) catch |e| if (e != error.ReadOnlyFileSystem) return notLocked(app, e);
+        // An older zpkg, of a generation gone back to, locks this file.
+        if (dir.openFile(app.io, zpkg.client.base ++ "/lock", .{ .mode = .read_write, .follow_symlinks = false })) |file| {
+            try lockIt(app, file);
+        } else |e| if (e != error.FileNotFound) return notLocked(app, e);
     }
 
     switch (what) {
         .init => unreachable,
         .update => {
-            const u = try refresh(app, &c);
+            const u = try refresh(app, c);
             try app.out.print("{d} packages, targets version {d}\n", .{ (try c.available(&u)).len, u.targets.version });
         },
         .install => {
             const requests = try app.arena.alloc(zpkg.client.Request, rest.len);
             for (rest, requests) |text, *r| r.* = zpkg.client.Request.parse(text) catch return app.fail("not a package: {s}", .{text});
-            try free(app, &c);
-            var u = try refresh(app, &c);
+            try free(app, c);
+            var u = try refresh(app, c);
             try show(app, try c.install(&u, requests));
         },
         .upgrade => {
-            try free(app, &c);
-            var u = try refresh(app, &c);
+            try free(app, c);
+            var u = try refresh(app, c);
             try show(app, try c.upgrade(&u));
         },
         .remove => {
@@ -188,7 +196,14 @@ fn run(app: *App, init: std.process.Init) !void {
             try app.out.writeAll("\n");
             if (s.status == .trial) try app.out.print("update to {d}: {s}, {d} tries left\n", .{ s.target.number, if (s.booted == s.target.number) "running, not confirmed" else "waits for a restart", s.tries });
             if (s.failed != 0) try app.out.print("update to {d} was given up\n", .{s.failed});
-            if (s.plan != 0) try app.out.writeAll("configuration not finished: run zpkg activate\n");
+            switch (try c.configDue(s)) {
+                .no => {},
+                .yes => try app.out.writeAll("configuration not finished: leave /etc as it is, then run zpkg activate\n"),
+                .at_start => try app.out.writeAll("restart to go back; its configuration follows then\n"),
+            }
+            // Only for who may look.
+            const saved = c.savedCount() catch 0;
+            if (saved != 0) try app.out.print("{d} files that people changed are kept in /" ++ zpkg.client.saved_dir ++ "\n", .{saved});
         },
         .confirm => {
             var none: u8 = 0;
@@ -198,14 +213,29 @@ fn run(app: *App, init: std.process.Init) !void {
         },
         .activate => {
             try app.out.print("generation {d}\n", .{(try c.activate()).number});
-            try leftOut(app, c.skipped.items);
         },
         .gc => {
+            if (rest.len == 1) {
+                if (!std.mem.eql(u8, rest[0], "--even-if-damaged")) return app.fail("unknown option {s}", .{rest[0]});
+                c.even_if_damaged = true;
+            } else if (c.word() == .none) app.err.writeAll("zpkg: this system does not say whether the disk is sound; after a power cut run e2fsck before gc\n") catch {};
             try app.out.print("{d} deleted\n", .{try c.collect()});
-            try leftOut(app, c.skipped.items);
-            if (c.configuration_due) return app.fail("the disk is still full, and configuration is not finished: make room, then run zpkg activate", .{});
+            if (c.configuration_due) return app.fail("the disk is still full, and configuration is not finished: leave /etc as it is, make room, then run zpkg activate", .{});
         },
     }
+}
+
+fn lockIt(app: *App, file: Io.File) !void {
+    const got = file.tryLock(app.io, .exclusive) catch |e| return notLocked(app, e);
+    if (!got) return app.fail("another zpkg is running", .{});
+}
+
+fn notLocked(app: *App, e: anyerror) anyerror {
+    return switch (e) {
+        error.ReadOnlyFileSystem => error.ReadOnly,
+        error.AccessDenied, error.PermissionDenied => error.NotPermitted,
+        else => app.fail("the lock: {t}", .{e}),
+    };
 }
 
 fn endTrial(_: *anyopaque) anyerror!void {
@@ -221,8 +251,8 @@ fn show(app: *App, r: zpkg.client.Result) !void {
         else if (ch.to == null) try app.out.print("- {s} {s}\n", .{ ch.name, ch.from.? }) //
         else try app.out.print("~ {s} {s} -> {s}\n", .{ ch.name, ch.from.?, ch.to.? });
     }
+    if (r.unreadable != 0) try app.out.print("the database of generation {d} is damaged: not every change may be listed\n", .{r.unreadable});
     for (r.kept) |k| try app.out.print("kept your /{s}; the new one is /{s}.zpkg-new\n", .{ k, k });
-    try leftOut(app, r.skipped);
     try app.out.print("generation {d}{s}\n", .{ r.generation, if (r.restart) ": restart to use it" else "" });
 }
 
@@ -230,11 +260,14 @@ fn show(app: *App, r: zpkg.client.Result) !void {
 fn free(app: *App, c: *zpkg.client.Client) !void {
     const n = try c.freeLeftovers();
     if (n != 0) try app.out.print("{d} leftovers of interrupted operations deleted\n", .{n});
-    if (c.left_alone.len != 0) try app.out.print("leftovers of interrupted operations stay: {s}\n", .{c.left_alone});
+    if (c.left_alone.len != 0) try app.out.print("leftovers of interrupted operations stay: {s}; zpkg gc deletes them, after e2fsck\n", .{c.left_alone});
 }
 
-fn leftOut(app: *App, paths: []const []const u8) !void {
-    for (paths) |p| try app.out.print("left out /{s}: something else is in its place\n", .{p});
+/// What became of /etc, whether or not the rest went well.
+fn aboutConfig(app: *App, c: *zpkg.client.Client) !void {
+    for (c.saved.items) |f| try app.out.print("/{s} was changed while configuration was due; that version is now /{s}\n", .{ f.path, f.copy });
+    for (c.unsaved.items) |p| try app.out.print("/{s} was changed while configuration was due and stays: it could not be saved in /" ++ zpkg.client.saved_dir ++ "\n", .{p});
+    for (c.skipped.items) |p| try app.out.print("left out /{s}: something else is in its place\n", .{p});
 }
 
 fn refresh(app: *App, c: *zpkg.client.Client) !zpkg.tuf.Updater {
@@ -258,8 +291,14 @@ fn refresh(app: *App, c: *zpkg.client.Client) !zpkg.tuf.Updater {
     };
 }
 
+fn isDue(c: *zpkg.client.Client) !bool {
+    return try c.configDue(try c.loadState()) == .yes;
+}
+
 fn explain(app: *App, e: anyerror) void {
     const c = active;
+    if (c) |x| if (isDue(x) catch false)
+        app.err.writeAll("zpkg: configuration is not finished: leave /etc as it is until zpkg activate has run\n") catch {};
     const r: zpkg.resolve.Report = if (c) |x| x.report else .{};
     const by = if (r.needed_by.len != 0) r.needed_by else "you";
     const told: Exit = switch (e) {
@@ -280,9 +319,11 @@ fn explain(app: *App, e: anyerror) void {
         error.NoUpdatePending => app.fail("no update to confirm", .{}),
         error.NotBootedYet => app.fail("the update is not running yet: restart first", .{}),
         error.LoaderNotSeen => app.fail("restart once before a system update: the boot loader has not seen zpkg yet", .{}),
-        error.NoSpaceLeft => app.fail("the disk is full; zpkg gc deletes what interrupted operations left", .{}),
+        error.NoSpaceLeft => app.fail("the disk is full. zpkg gc makes room: it deletes every generation but the current one and the one before it, and what interrupted operations left. After a power cut run e2fsck first", .{}),
+        error.NotSound => app.fail("the disk is not known to be sound, and deleting could destroy files in use: run e2fsck from another system, restart, then zpkg gc. zpkg gc --even-if-damaged deletes all the same", .{}),
         error.ReadOnly => app.fail("the disk is read-only; after a power cut it may need e2fsck", .{}),
         error.NotPermitted => app.fail("not permitted; zpkg changes the system as root", .{}),
+        error.DatabaseDamaged => app.fail("the package database is damaged: zpkg rollback goes back to the generation before. After a power cut run e2fsck first", .{}),
         error.NoSuchGeneration => app.fail("no such generation", .{}),
         else => app.fail("{t}", .{e}),
     };

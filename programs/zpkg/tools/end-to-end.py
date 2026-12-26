@@ -13,6 +13,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -114,7 +115,15 @@ def main():
         subprocess.run([gnu_tar, "--format=ustar", "--numeric-owner", "--owner=0", "--group=0", "--mtime=@0", "-b1", "--no-recursion", "-C", f"{work}/x", "-cf", f"{work}/again.tar"]
                        + [n.rstrip("/") for n in names.split("\n") if n], check=True)
         with open(z, "rb") as a, open(f"{work}/again.tar", "rb") as b:
-            check("GNU tar writes the same bytes from the unpacked files", a.read() == b.read())
+            ours, theirs = bytearray(a.read()), bytearray(b.read())
+        # Before 1.35 it writes "0000000" where a file that is no device has no device number; the checksum follows.
+        old_tar = tuple(map(int, re.search(r"(\d+)\.(\d+)", run(gnu_tar, "--version")[1]).groups())) < (1, 35)
+        if old_tar and len(ours) == len(theirs):
+            for at in range(0, len(theirs), 512):
+                if theirs[at + 257:at + 262] == b"ustar" and theirs[at + 329:at + 345] == b"0000000\0" * 2 and ours[at + 329:at + 345] == bytes(16):
+                    theirs[at + 329:at + 345] = bytes(16)
+                    theirs[at + 148:at + 156] = b"%06o\0 " % (sum(theirs[at:at + 148]) + 8 * 32 + sum(theirs[at + 156:at + 512]))
+        check("GNU tar writes the same bytes from the unpacked files", ours == theirs)
 
     repo = f"{work}/repo"
     repo_tool("root", repo, "--keys", f"{work}/keys", "--threshold", "2")
@@ -156,7 +165,7 @@ def main():
     old = os.umask(0o077)
     expect("install brings the dependency", ["install", "hello"], 0, "+ hello 1.0.0", "+ libgreet 1.0.0")
     os.umask(old)
-    check("the lock is its owner's only", os.stat(f"{root}/zpkg/lock").st_mode & 0o777 == 0o600, oct(os.stat(f"{root}/zpkg/lock").st_mode))
+    check("what is locked is its owner's only", os.stat(f"{root}/zpkg/dl").st_mode & 0o777 == 0o700, oct(os.stat(f"{root}/zpkg/dl").st_mode))
     places = [d for top in ("store", "gen") for d, _, _ in os.walk(f"{root}/zpkg/{top}")]
     check("programs are for every user, whatever the umask", all(os.stat(p).st_mode & 0o777 == 0o755 for p in places) and len(places) > 6)
     expect("list", ["list"], 0, "hello 1.0.0\n", "libgreet 1.0.0 (dependency)")
@@ -193,9 +202,9 @@ def main():
     os.unlink(f"{root}/etc/hello.conf.zpkg-new")
     os.rmdir(f"{root}/etc/hello.conf")
     if os.getuid() != 0:
-        os.chmod(f"{root}/zpkg/lock", 0)
+        os.chmod(f"{root}/zpkg/dl", 0)
         expect("without permission", ["gc"], 1, "not permitted")
-        os.chmod(f"{root}/zpkg/lock", 0o600)
+        os.chmod(f"{root}/zpkg/dl", 0o700)
     expect("an unknown package", ["install", "nothing"], 1, "no version of nothing")
 
     put("root/zpkg/dl/99.zpk", b"half a package")
@@ -210,10 +219,21 @@ def main():
     repo_tool("pack", f"{work}/src/large", f"{work}/pkg", "--name", "large", "--version", "1.0.0", "--arch", "any")
     repo_tool("publish", repo, "--keys", f"{work}/keys", f"{work}/pkg/large-1.0.0-any.zpk")
     os.mkdir(f"{work}/small")
-    inside = ["unshare", "-rm", "sh", "-c", 'mount -t tmpfs -o size=1m none "$1" && cp -a "$2/." "$1" && shift 2 && exec "$@"', "sh", f"{work}/small", root]
+    space = ["unshare", "-m"] if os.getuid() == 0 else ["unshare", "-rm"]
+    inside = [*space, "sh", "-c", 'mount -t tmpfs -o size=1m none "$1" && cp -a "$2/." "$1" && shift 2 && exec "$@"', "sh", f"{work}/small", root]
     if shutil.which("unshare") and run(*inside, "true")[0] == 0:
         code, out = run(*inside, os.path.join(BIN, "zpkg"), "--root", f"{work}/small", "install", "large")
-        check("a full disk is called that, and gc is named", code == 1 and "the disk is full" in out and "zpkg gc" in out, out)
+        check("a full disk is called that, and gc and e2fsck are named", code == 1 and "the disk is full" in out and "zpkg gc" in out and "e2fsck" in out, out)
+        for v, files in ("1", {"a": b"a 1\n"}), ("2", {"a": b"a 2, longer\n", "b": b"b\n"}):
+            for name, data in files.items():
+                put(f"src/conf{v}/etc/{name}.conf", data)
+            repo_tool("pack", f"{work}/src/conf{v}", f"{work}/pkg", "--name", "conf", "--version", f"{v}.0.0", "--arch", "any")
+        repo_tool("publish", repo, "--keys", f"{work}/keys", f"{work}/pkg/conf-1.0.0-any.zpk", f"{work}/pkg/conf-2.0.0-any.zpk")
+        os.mkdir(f"{work}/tmpfs")
+        code, out = run(*space, sys.executable, "-I", f"{HERE}/tools/full-disk.py", f"{BIN}/zpkg", root, repo, f"{work}/tmpfs")
+        for line in out.splitlines():
+            check(line[6:], line.startswith("ok    "), line) if line[:6] in ("ok    ", "FAIL  ") else print(line)
+        check("the full disks were tried to the end", code == 0, out)
     else:
         print("      no namespaces here: the full disk was not tried")
 
