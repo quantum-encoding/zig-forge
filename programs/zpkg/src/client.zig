@@ -546,7 +546,9 @@ pub const Client = struct {
         const fresh = old == null;
         const o = if (old) |v| v.bytes else "";
         const short, const long = if (o.len < n.len) .{ o, n } else .{ n, o };
-        if (is.len > long.len or (is.len <= short.len and !fresh)) return null;
+        // As long as the old one is as written over it, if both have one length; else nothing was added yet.
+        const least = if (fresh or o.len == n.len) short.len else short.len + 1;
+        if (is.len > long.len or is.len < least) return null;
         // The end of the longer one comes first, and goes last. What was not flushed can be zeros.
         const grown = try std.mem.concat(c.arena, u8, &.{ short, long[short.len..] });
         const zeros = try c.arena.dupe(u8, grown);

@@ -1316,13 +1316,13 @@ readable else c.databaseOf(s.booted) catch old;
 --->
         @memset(zeros, 0);
 === left-fresh client.zig what is left of a new file is never known
-        if (is.len > long.len or (is.len <= short.len and !fresh)) return null;
+if (fresh or o.len == n.len) short.len else short.len + 1;
 --->
-        if (is.len > long.len or is.len <= short.len) return null;
+if (o.len == n.len) short.len else short.len + 1;
 === left-short client.zig any shorter file counts as half written
-        if (is.len > long.len or (is.len <= short.len and !fresh)) return null;
+if (is.len > long.len or is.len < least) return null;
 --->
-        if (is.len > long.len) return null;
+if (is.len > long.len) return null;
 === left-sector client.zig one sector of zpkg's makes all of it zpkg's
 } else if (is.len != long.len or !std.mem.eql(u8, long[at..][0..part.len], part)) return null;
 --->
@@ -1337,3 +1337,7 @@ readable else c.databaseOf(s.booted) catch old;
 .running_unknown = running == null and restart };
 --->
 .running_unknown = false };
+=== left-same client.zig half of a version written over one of the same length counts as a person's
+if (fresh or o.len == n.len) short.len else short.len + 1;
+--->
+if (fresh) short.len else short.len + 1;
