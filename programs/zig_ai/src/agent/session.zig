@@ -8,6 +8,7 @@ const std = @import("std");
 const security = @import("security/mod.zig");
 const Allocator = std.mem.Allocator;
 const task_graph = @import("task_graph.zig");
+const arguments = @import("tools/arguments.zig");
 
 pub const Session = struct {
     id: []const u8,
@@ -44,10 +45,11 @@ pub const Session = struct {
         self.allocator.free(self.plan_json);
     }
 
-    /// Update plan JSON from current graph state
+    /// The plan as it is
     pub fn updatePlan(self: *Session, graph: *const task_graph.TaskGraph) !void {
+        const plan_json = try graph.toJson(self.allocator);
         self.allocator.free(self.plan_json);
-        self.plan_json = try graph.toJson(self.allocator);
+        self.plan_json = plan_json;
     }
 
     /// Save session to a JSON file
@@ -72,9 +74,8 @@ pub const Session = struct {
         defer self.allocator.free(content);
 
         const file = try security.openOwn(self.allocator, path, .write);
-        defer _ = std.c.fclose(file);
-
-        _ = std.c.fwrite(content.ptr, 1, content.len, file);
+        const written = std.c.fwrite(content.ptr, 1, content.len, file);
+        if (std.c.fclose(file) != 0 or written != content.len) return error.WriteFailed;
     }
 
     /// Load a session from a JSON file
@@ -107,22 +108,21 @@ pub const Session = struct {
         }) catch return error.InvalidJson;
         defer parsed.deinit();
 
-        const root = parsed.value.object;
+        const root = arguments.object(parsed.value) catch return error.InvalidJson;
 
-        const id = try allocator.dupe(u8, (root.get("id") orelse return error.InvalidJson).string);
+        const id = try allocator.dupe(u8, arguments.text(root.get("id") orelse .null) catch return error.InvalidJson);
         errdefer allocator.free(id);
 
-        const created_at: i64 = (root.get("created_at") orelse return error.InvalidJson).integer;
+        const created_at: i64 = arguments.integer(i64, root.get("created_at") orelse .null) catch return error.InvalidJson;
 
-        const goal = try allocator.dupe(u8, (root.get("goal") orelse return error.InvalidJson).string);
+        const goal = try allocator.dupe(u8, arguments.text(root.get("goal") orelse .null) catch return error.InvalidJson);
         errdefer allocator.free(goal);
 
-        const total_input: u32 = if (root.get("total_input_tokens")) |t| @intCast(t.integer) else 0;
-        const total_output: u32 = if (root.get("total_output_tokens")) |t| @intCast(t.integer) else 0;
+        const total_input: u32 = if (root.get("total_input_tokens")) |t| arguments.integer(u32, t) catch return error.InvalidJson else 0;
+        const total_output: u32 = if (root.get("total_output_tokens")) |t| arguments.integer(u32, t) catch return error.InvalidJson else 0;
 
         // Extract plan as raw JSON string
         const plan_val = root.get("plan") orelse return error.InvalidJson;
-        // Re-stringify the plan object using Zig 0.16 API
         const plan_json = std.json.Stringify.valueAlloc(allocator, plan_val, .{}) catch return error.InvalidJson;
 
         return .{
@@ -150,6 +150,29 @@ test "a session file has the goal as it was given" {
     try std.testing.expectEqualStrings(odd, loaded.goal);
     try std.testing.expectEqualStrings("{\"tasks\":[]}", loaded.plan_json);
     try std.testing.expectEqual(2, loaded.total_output_tokens);
+}
+
+test "a file that is no session is an error" {
+    const a = std.testing.allocator;
+    const tmp = if (std.c.getenv("TMPDIR")) |t| std.mem.trimEnd(u8, std.mem.span(t), "/") else "/tmp";
+    const path = try std.fmt.allocPrintSentinel(a, "{s}/zig-ai-session.{d}", .{ tmp, std.c.getpid() }, 0);
+    defer a.free(path);
+    defer _ = std.c.unlink(path);
+    for ([_][]const u8{
+        "[]",
+        "{}",
+        "{\"id\":1,\"created_at\":0,\"goal\":\"g\",\"plan\":[]}",
+        "{\"id\":\"i\",\"created_at\":\"0\",\"goal\":\"g\",\"plan\":[]}",
+        "{\"id\":\"i\",\"created_at\":0,\"goal\":null,\"plan\":[]}",
+        "{\"id\":\"i\",\"created_at\":0,\"goal\":\"g\",\"total_input_tokens\":-1,\"plan\":[]}",
+        "{\"id\":\"i\",\"created_at\":0,\"goal\":\"g\",\"total_output_tokens\":4294967296,\"plan\":[]}",
+        "{\"id\":\"i\",\"created_at\":0,\"goal\":\"g\"}",
+    }) |content| {
+        const f = std.c.fopen(path, "wb") orelse return error.Open;
+        _ = std.c.fwrite(content.ptr, 1, content.len, f);
+        _ = std.c.fclose(f);
+        try std.testing.expectError(error.InvalidJson, Session.load(a, path));
+    }
 }
 
 test "a link in place of the agent's own files is not followed" {

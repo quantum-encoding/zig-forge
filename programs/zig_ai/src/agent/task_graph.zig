@@ -191,6 +191,25 @@ pub const TaskGraph = struct {
         return graph;
     }
 
+    /// A plan that was saved: what is finished stays finished, with its result for the tasks
+    /// that need it. Everything else is to be done. A model's plan never says what is done.
+    pub fn parseSaved(allocator: Allocator, json_str: []const u8) !TaskGraph {
+        var graph = try parseFromJson(allocator, json_str);
+        errdefer graph.deinit();
+        const parsed = std.json.parseFromSlice(std.json.Value, allocator, json_str, .{}) catch return GraphError.InvalidJson;
+        defer parsed.deinit();
+        const saved = if (parsed.value == .object) parsed.value.object.get("tasks").? else parsed.value;
+        for (graph.tasks.items, saved.array.items) |*task, v| {
+            const status = v.object.get("status") orelse continue;
+            if (TaskStatus.fromString(arguments.text(status) catch return GraphError.InvalidJson) != .completed) continue;
+            task.status = .completed;
+            if (v.object.get("result")) |r| if (r != .null) {
+                task.result = try graph.dupeValue(r);
+            };
+        }
+        return graph;
+    }
+
     /// Whether every dependency is a task, once, and the tasks can be put in an order.
     pub fn validate(self: *const TaskGraph) !void {
         self.allocator.free(try self.topologicalSort(self.allocator));
@@ -453,4 +472,28 @@ test "a task is told whole characters of what came before" {
     defer a.free(context);
     try std.testing.expect(std.unicode.utf8ValidateSlice(context));
     try std.testing.expect(std.mem.indexOf(u8, context, "(truncated)") != null);
+}
+
+test "only a saved plan says what is finished" {
+    const a = std.testing.allocator;
+    const json =
+        \\{"tasks":[{"id":"a","description":"d","prompt":"p","status":"completed","result":"found"},
+        \\{"id":"b","description":"d","prompt":"p","status":"failed","result":"no"},
+        \\{"id":"c","description":"d","prompt":"p","status":"running","dependencies":["a"]}]}
+    ;
+    var saved = try TaskGraph.parseSaved(a, json);
+    defer saved.deinit();
+    try std.testing.expectEqual(TaskStatus.completed, saved.tasks.items[0].status);
+    try std.testing.expectEqual(TaskStatus.pending, saved.tasks.items[1].status);
+    try std.testing.expectEqual(TaskStatus.pending, saved.tasks.items[2].status);
+    const context = try saved.buildContext(a, "c");
+    defer a.free(context);
+    try std.testing.expect(std.mem.indexOf(u8, context, "found") != null);
+
+    var planned = try TaskGraph.parseFromJson(a, json);
+    defer planned.deinit();
+    for (planned.tasks.items) |t| try std.testing.expectEqual(TaskStatus.pending, t.status);
+
+    try std.testing.expectError(GraphError.InvalidJson, TaskGraph.parseSaved(a, "[{\"id\":\"a\",\"description\":\"d\",\"prompt\":\"p\",\"status\":1}]"));
+    try std.testing.expectError(GraphError.InvalidJson, TaskGraph.parseSaved(a, "[{\"id\":\"a\",\"description\":\"d\",\"prompt\":\"p\",\"status\":\"completed\",\"result\":[]}]"));
 }

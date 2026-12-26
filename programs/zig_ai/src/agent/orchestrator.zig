@@ -195,10 +195,26 @@ pub const Orchestrator = struct {
         if (self.on_event) |emit| emit(.{ .phase_start = .{ .phase = "EXECUTE" } });
         if (self.audit) |*a| a.logPhase("execute", "starting workers");
 
-        return self.executeTaskGraph(&graph, plan_path);
+        return self.executeTaskGraph(&graph, plan_path, goal);
     }
 
-    /// Resume from a saved plan
+    /// Do what is left of a saved plan, and save in the same file what has been done.
+    pub fn resumeSession(self: *Orchestrator, path: []const u8) !OrchestratorResult {
+        var sess = try session_mod.Session.load(self.allocator, path);
+        defer sess.deinit();
+        if (self.audit) |*a| a.logPhase("resume", "loading plan");
+        var graph = task_graph.TaskGraph.parseSaved(self.allocator, sess.plan_json) catch
+            return self.stopped(try self.allocator.dupe(u8, "Failed to parse plan JSON"));
+        defer graph.deinit();
+        graph.validate() catch return self.stopped(try self.allocator.dupe(u8, "Plan validation failed"));
+
+        try self.keepFromAgents(path);
+        if (self.on_event) |emit| emit(.{ .phase_start = .{ .phase = "EXECUTE (resume)" } });
+        const kept_path = if (self.orch_config.save_plan) try self.allocator.dupe(u8, path) else null;
+        return self.executeTaskGraph(&graph, kept_path, sess.goal);
+    }
+
+    /// Carry out a plan from its start
     pub fn runFromPlan(self: *Orchestrator, plan_json: []const u8) !OrchestratorResult {
         if (self.audit) |*a| a.logPhase("resume", "loading plan");
 
@@ -210,7 +226,7 @@ pub const Orchestrator = struct {
 
         if (self.on_event) |emit| emit(.{ .phase_start = .{ .phase = "EXECUTE (resume)" } });
 
-        return self.executeTaskGraph(&graph, null);
+        return self.executeTaskGraph(&graph, null, "");
     }
 
     /// Nothing was carried out. Takes `summary`.
@@ -329,7 +345,7 @@ pub const Orchestrator = struct {
     }
 
     /// Phase 3: Execute all tasks in the graph in dependency order
-    fn executeTaskGraph(self: *Orchestrator, graph: *task_graph.TaskGraph, plan_path: ?[]const u8) !OrchestratorResult {
+    fn executeTaskGraph(self: *Orchestrator, graph: *task_graph.TaskGraph, plan_path: ?[]const u8, goal: []const u8) !OrchestratorResult {
         if (graph.tasks.items.len > self.orch_config.max_tasks) {
             return OrchestratorResult{
                 .success = false,
@@ -433,13 +449,8 @@ pub const Orchestrator = struct {
             // Update saved plan after each task
             if (self.orch_config.save_plan) {
                 if (plan_path) |pp| {
-                    var sess = session_mod.Session.create(self.allocator, "", graph) catch null;
-                    if (sess) |*s| {
-                        s.total_input_tokens = self.input_tokens;
-                        s.total_output_tokens = self.output_tokens;
-                        s.save(pp) catch {};
-                        s.deinit();
-                    }
+                    self.saveProgress(goal, graph, pp) catch
+                        std.debug.print("The plan {f} cannot be written, and doesn't have what was done\n", .{shown.line(pp)});
                 }
             }
         }
@@ -479,6 +490,14 @@ pub const Orchestrator = struct {
             .summary = summary,
             .allocator = self.allocator,
         };
+    }
+
+    fn saveProgress(self: *Orchestrator, goal: []const u8, graph: *const task_graph.TaskGraph, path: []const u8) !void {
+        var sess = try session_mod.Session.create(self.allocator, goal, graph);
+        defer sess.deinit();
+        sess.total_input_tokens = self.input_tokens;
+        sess.total_output_tokens = self.output_tokens;
+        try sess.save(path);
     }
 
     fn commonTools(enabled: []const []const u8, wanted: []const []const u8, buf: [][]const u8) []const []const u8 {

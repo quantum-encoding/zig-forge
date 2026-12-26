@@ -48,7 +48,7 @@ pub const plan_tasks_def = types.ToolDefinition{
     \\          },
     \\          "provider": {
     \\            "type": "string",
-    \\            "enum": ["claude", "gemini", "openai", "grok", "deepseek"],
+    \\            "enum": ["claude", "gemini", "openai", "grok"],
     \\            "description": "AI provider for this task",
     \\            "default": "claude"
     \\          },

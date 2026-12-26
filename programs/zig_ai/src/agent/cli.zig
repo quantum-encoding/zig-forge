@@ -429,14 +429,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
         // Resume from saved plan
         std.debug.print("\nResuming from plan: {s}\n", .{plan_path});
 
-        // Load the session file to get the plan JSON
-        var sess = @import("session.zig").Session.load(allocator, plan_path) catch |err| {
-            std.debug.print("Error loading plan: {}\n", .{err});
-            std.process.exit(1);
-        };
-        defer sess.deinit();
-
-        result = orch.runFromPlan(sess.plan_json) catch |err| {
+        result = orch.resumeSession(plan_path) catch |err| {
             std.debug.print("Error running from plan: {}\n", .{err});
             std.process.exit(1);
         };
@@ -527,15 +520,25 @@ fn showAgent(allocator: std.mem.Allocator, name: []const u8) !void {
 }
 
 fn initAgent(allocator: std.mem.Allocator, name: []const u8, sandbox_root: []const u8) !void {
-    const home = std.mem.span(std.c.getenv("HOME") orelse "/tmp");
+    if (name.len == 0 or name[0] == '-' or std.mem.indexOfScalar(u8, name, '/') != null) {
+        std.debug.print("Error: {f} is no name for an agent\n", .{shown.line(name)});
+        std.process.exit(1);
+    }
+    const home = std.mem.span(std.c.getenv("HOME") orelse {
+        std.debug.print("Error: HOME not set\n", .{});
+        std.process.exit(1);
+    });
     const dir_path = try std.fmt.allocPrint(allocator, "{s}/.config/zig_ai/agents", .{home});
     defer allocator.free(dir_path);
 
-    // Create directory
-    const dir_z = try allocator.allocSentinel(u8, dir_path.len, 0);
-    defer allocator.free(dir_z);
-    @memcpy(dir_z, dir_path);
-    _ = std.c.mkdir(dir_z.ptr, 0o755);
+    // Each folder of it that isn't there; opening the file tells if one is missing.
+    var end: usize = 1;
+    while (end <= dir_path.len) : (end += 1) {
+        if (end < dir_path.len and dir_path[end] != '/') continue;
+        const part = try allocator.dupeSentinel(u8, dir_path[0..end], 0);
+        defer allocator.free(part);
+        _ = std.c.mkdir(part, 0o755);
+    }
 
     // Create config file
     const file_path = try std.fmt.allocPrint(allocator, "{s}/{s}.json", .{ dir_path, name });
@@ -547,17 +550,19 @@ fn initAgent(allocator: std.mem.Allocator, name: []const u8, sandbox_root: []con
     const content = try agentConfigJson(allocator, name, canonical_root);
     defer allocator.free(content);
 
-    const file_z = try allocator.allocSentinel(u8, file_path.len, 0);
+    const file_z = try allocator.dupeSentinel(u8, file_path, 0);
     defer allocator.free(file_z);
-    @memcpy(file_z, file_path);
-
-    const file = std.c.fopen(file_z.ptr, "wb") orelse {
-        std.debug.print("Error: Failed to create config file\n", .{});
+    const fd = std.c.open(file_z, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o644));
+    if (fd < 0) {
+        const why = if (std.c.errno(fd) == .EXIST) "is there already" else "cannot be made";
+        std.debug.print("Error: {f} {s}\n", .{ shown.line(file_path), why });
         std.process.exit(1);
-    };
-    defer _ = std.c.fclose(file);
-
-    _ = std.c.fwrite(content.ptr, 1, content.len, file);
+    }
+    const written = std.c.write(fd, content.ptr, content.len);
+    if (std.c.close(fd) != 0 or written != content.len) {
+        std.debug.print("Error: {f} was not written whole\n", .{shown.line(file_path)});
+        std.process.exit(1);
+    }
 
     std.debug.print("Created agent config: {s}\n", .{file_path});
 }
