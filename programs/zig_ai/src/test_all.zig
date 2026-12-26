@@ -115,6 +115,7 @@ test {
     std.testing.refAllDecls(text_templates);
     _ = @import("tls_connection.zig");
     _ = @import("random.zig");
+    _ = @import("download.zig");
 
     // Compile the executor's public entrypoints (and, transitively, the
     // internal runCommand that now builds argv from command_parser.parse).

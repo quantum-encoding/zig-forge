@@ -16,6 +16,7 @@ const MediaFormat = types.MediaFormat;
 
 const http_sentinel = @import("http-sentinel");
 const HttpClient = http_sentinel.HttpClient;
+const download = @import("../../download.zig");
 const base64 = http_sentinel.encoding.base64;
 
 // C file API for reading local files (Zig 0.16 compatible)
@@ -53,7 +54,6 @@ pub fn generateGrokImage(
         \\{{"model":{f},"prompt":"{s}","n":{d},"response_format":"b64_json"}}
     , .{ std.json.fmt(grok_image, .{}), escaped_prompt, count });
     defer allocator.free(payload);
-
 
     // Make HTTP request
     var client = try HttpClient.init(allocator);
@@ -213,8 +213,10 @@ pub fn editGrokImage(
             const decoded = try base64.decode(allocator, b64_data.string);
             try image_data_list.append(allocator, decoded);
         } else if (item.object.get("url")) |url_val| {
-            // Download from URL
-            const downloaded = try downloadImageFromUrl(allocator, api_key, url_val.string);
+            const downloaded = try download.fetch(allocator, url_val.string, .{
+                .hosts = &.{"api.grok.com"},
+                .header = .{ .name = "Authorization", .value = auth_header },
+            });
             try image_data_list.append(allocator, downloaded);
         } else continue;
 
@@ -294,29 +296,6 @@ fn readFileAsDataUri(allocator: Allocator, path: []const u8) ![]u8 {
 
     // Build data URI: data:<mime>;base64,<data>
     return std.fmt.allocPrint(allocator, "data:{s};base64,{s}", .{ mime_type, b64_data });
-}
-
-/// Download an image from a URL (with Bearer auth)
-fn downloadImageFromUrl(allocator: Allocator, api_key: []const u8, url: []const u8) ![]u8 {
-    var client = try HttpClient.init(allocator);
-    defer client.deinit();
-
-    const auth_header = try std.fmt.allocPrint(allocator, "Bearer {s}", .{api_key});
-    defer allocator.free(auth_header);
-
-    const headers = [_]http.Header{
-        .{ .name = "Authorization", .value = auth_header },
-        .{ .name = "Accept-Encoding", .value = "identity" },
-    };
-
-    var response = try client.get(url, &headers);
-    defer response.deinit();
-
-    if (response.status != .ok) {
-        return error.DownloadFailed;
-    }
-
-    return allocator.dupe(u8, response.body);
 }
 
 // ============================================================================
