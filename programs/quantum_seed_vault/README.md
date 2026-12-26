@@ -7,10 +7,18 @@ A menu-driven terminal/LCD application for managing cryptographic seed material 
 - **Front end.** A small framebuffer UI with a navigable menu (Create Seed, Recover Seed, Split Seed, Combine Shares, Settings, About). It renders either to the ST7789 hardware display on a Pi, or to an ANSI/ASCII terminal mock for development on a host machine (`--terminal` / `--ascii`). Hardware is auto-detected; the terminal mock is used when no hardware is present. The on-device seed-management screens are currently informational placeholder renders — they describe each operation and draw button widgets, but do not yet wire live keyboard entry through to the crypto module.
 
 - **Crypto core (`src/crypto/shamir.zig`).** The implemented and tested part. It provides:
-  - `SSS.split` / `SSS.combine` — Shamir Secret Sharing over GF(256), splitting a byte secret into `n` shares recoverable from any `threshold` of them. Shares of different sets are an error if their numbers or lengths differ, or if there are more than `threshold` and one does not fit. With exactly `threshold` shares a wrong one cannot be noticed, and the result is a wrong secret: a share has no mark of its set.
+  - `SSS.split` / `SSS.combine` — Shamir Secret Sharing over GF(256), splitting a byte secret into `n` shares recoverable from any `threshold` of them. A share of format 2, which `split` makes, names its set, and a tag of four bytes is shared with the secret: a wrong share is an error, also among exactly `threshold` of them. **A share of format 1 is unchecked:** it is still read, but a wrong one among exactly `threshold` gives a wrong secret, and `combine` says so with `checked = false`.
   - `GF256` — finite-field multiply/divide used by the sharing math, without tables or branches that depend on the operands.
-  - `Share` serialization / deserialization.
-  - A `SLIP39` helper that maps share bytes to mnemonic words. **This is not SLIP-39.** It uses a custom **256-word** list for a deterministic 1-byte-per-word encoding, without a checksum or the share's number; it is not compatible with the standard 1024-word SLIP-39 scheme.
+  - `Share` serialization in format 2, and deserialization of formats 1 and 2:
+
+    ```
+    1: [1][threshold][total][index][length: 4][share of secret][crc32: 4]
+    2: [2][threshold][total][index][set: 2][share of (secret || tag)][crc32: 4]
+       tag = first 4 bytes of SHA-256("quantum-seed-vault share 2" || secret)
+    ```
+
+    Numbers are little-endian. The set is two random bytes, the same in all shares of a secret.
+  - A `SLIP39` helper that maps share bytes to mnemonic words. **This is not SLIP-39.** It uses a custom **256-word** list for a deterministic 1-byte-per-word encoding of the whole serialized share (for format 1 of its data alone, without checksum and numbers); it is not compatible with the standard 1024-word SLIP-39 scheme.
   - `SecureMem` helpers (`secureZero`, constant-time-style compare).
 
   Randomness comes from the OS CSPRNG (`getrandom` on Linux, `arc4random_buf` on macOS/BSD).
