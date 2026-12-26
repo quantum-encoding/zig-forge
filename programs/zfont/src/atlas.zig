@@ -1,6 +1,7 @@
 //! The glyph atlas: A8 pages with shelf packing, keyed by font, glyph, pixel size and
 //! quarter-pixel offset. When every page is full the least recently used page is cleared and
-//! reused; its glyphs are rasterized again on their next use.
+//! reused; its glyphs are rasterized again on their next use. Glyphs without a picture take no
+//! page, and are forgotten when there are `max_empty` of them.
 
 const std = @import("std");
 const Bitmap = @import("raster.zig").Bitmap;
@@ -9,7 +10,7 @@ pub const Key = struct {
     font: u16,
     glyph: u16,
     /// Pixel size in 1/64 px.
-    size: u16,
+    size: u32,
     /// Quarter-pixel x offset, 0..3.
     subpx: u2,
 };
@@ -31,11 +32,17 @@ pub const Atlas = struct {
     max_pages: u16,
     pages: std.ArrayList(Page) = .empty,
     map: std.AutoHashMapUnmanaged(Key, Entry) = .empty,
+    /// Keys without a picture, some perhaps twice.
+    empty: std.ArrayList(Key) = .empty,
     tick: u64 = 0,
     evictions: u64 = 0,
 
+    pub const max_empty = 4096;
+
     const Page = struct {
         data: []u8,
+        /// What was put on it. `map` may have some of them elsewhere by now.
+        keys: std.ArrayList(Key) = .empty,
         shelves: std.ArrayList(Shelf) = .empty,
         next_y: u32 = 0,
         used: u64 = 0,
@@ -50,9 +57,11 @@ pub const Atlas = struct {
         for (self.pages.items) |*p| {
             self.allocator.free(p.data);
             p.shelves.deinit(self.allocator);
+            p.keys.deinit(self.allocator);
         }
         self.pages.deinit(self.allocator);
         self.map.deinit(self.allocator);
+        self.empty.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -70,42 +79,56 @@ pub const Atlas = struct {
         if (b.width + 1 > self.page_size or b.height + 1 > self.page_size) return error.GlyphTooLarge;
         self.tick += 1;
         var e = Entry{ .page = 0, .x = 0, .y = 0, .w = @intCast(b.width), .h = @intCast(b.height), .left = @intCast(b.left), .top = @intCast(b.top) };
+        try self.map.ensureUnusedCapacity(self.allocator, 1);
         if (b.width == 0 or b.height == 0) {
             e.w = 0;
             e.h = 0;
-            try self.map.put(self.allocator, key, e);
+            if (self.empty.items.len >= max_empty) {
+                for (self.empty.items) |k| {
+                    if (self.map.get(k)) |old| if (old.w == 0) {
+                        _ = self.map.remove(k);
+                    };
+                }
+                self.empty.clearRetainingCapacity();
+            }
+            try self.empty.append(self.allocator, key);
+            self.map.putAssumeCapacity(key, e); // zig-lens-ignore: ASSUME-CAPACITY room for one is made above
             return e;
         }
         const spot = for (self.pages.items, 0..) |*p, i| {
-            if (self.place(p, b.width + 1, b.height + 1)) |xy| break .{ i, xy };
+            if (try self.place(p, b.width + 1, b.height + 1)) |xy| break .{ i, xy };
         } else if (self.pages.items.len < self.max_pages) blk: {
+            try self.pages.ensureUnusedCapacity(self.allocator, 1);
             const data = try self.allocator.alloc(u8, @as(usize, self.page_size) * self.page_size);
             @memset(data, 0);
-            try self.pages.append(self.allocator, .{ .data = data });
+            self.pages.appendAssumeCapacity(.{ .data = data }); // zig-lens-ignore: ASSUME-CAPACITY room for one is made above
             const i = self.pages.items.len - 1;
-            break :blk .{ i, self.place(&self.pages.items[i], b.width + 1, b.height + 1).? };
+            break :blk .{ i, (try self.place(&self.pages.items[i], b.width + 1, b.height + 1)).? };
         } else blk: {
             var lru: usize = 0;
             for (self.pages.items, 0..) |p, i| {
                 if (p.used < self.pages.items[lru].used) lru = i;
             }
             self.evict(@intCast(lru));
-            break :blk .{ lru, self.place(&self.pages.items[lru], b.width + 1, b.height + 1).? };
+            break :blk .{ lru, (try self.place(&self.pages.items[lru], b.width + 1, b.height + 1)).? };
         };
         e.page = @intCast(spot[0]);
         e.x = @intCast(spot[1][0]);
         e.y = @intCast(spot[1][1]);
         const page = &self.pages.items[e.page];
         page.used = self.tick;
+        page.keys.appendAssumeCapacity(key); // zig-lens-ignore: ASSUME-CAPACITY `place` makes room for one
         for (0..b.height) |y| {
             @memcpy(page.data[(e.y + y) * self.page_size + e.x ..][0..b.width], b.data[y * b.width ..][0..b.width]);
         }
-        try self.map.put(self.allocator, key, e);
+        self.map.putAssumeCapacity(key, e); // zig-lens-ignore: ASSUME-CAPACITY room for one is made at the start
         return e;
     }
 
-    /// A `w`×`h` spot on an existing shelf of about that height, or on a new shelf.
-    fn place(self: *Atlas, p: *Page, w: u32, h: u32) ?[2]u32 {
+    /// A `w`×`h` spot on an existing shelf of about that height, or on a new shelf; null if the
+    /// page is full. Makes room for its key too.
+    fn place(self: *Atlas, p: *Page, w: u32, h: u32) !?[2]u32 {
+        try p.keys.ensureUnusedCapacity(self.allocator, 1);
         for (p.shelves.items) |*s| {
             // Reuse a shelf only if it is not much taller than the glyph.
             if (s.h >= h and s.h <= h + h / 4 + 2 and self.page_size - s.x >= w) {
@@ -115,7 +138,7 @@ pub const Atlas = struct {
             }
         }
         if (self.page_size - p.next_y < h) return null;
-        p.shelves.append(self.allocator, .{ .y = p.next_y, .h = h, .x = w }) catch return null;
+        try p.shelves.append(self.allocator, .{ .y = p.next_y, .h = h, .x = w });
         const xy = [2]u32{ 0, p.next_y };
         p.next_y += h;
         return xy;
@@ -126,22 +149,12 @@ pub const Atlas = struct {
         p.shelves.clearRetainingCapacity();
         p.next_y = 0;
         @memset(p.data, 0);
-        var it = self.map.iterator();
-        var doomed: [64]Key = undefined;
-        // Remove in batches: a hash map cannot drop entries while it is being iterated.
-        while (true) {
-            var n: usize = 0;
-            it = self.map.iterator();
-            while (it.next()) |kv| {
-                if (kv.value_ptr.page == page and kv.value_ptr.w != 0) {
-                    doomed[n] = kv.key_ptr.*;
-                    n += 1;
-                    if (n == doomed.len) break;
-                }
-            }
-            if (n == 0) break;
-            for (doomed[0..n]) |k| _ = self.map.remove(k);
+        for (p.keys.items) |k| {
+            if (self.map.get(k)) |e| if (e.w != 0 and e.page == page) {
+                _ = self.map.remove(k);
+            };
         }
+        p.keys.clearRetainingCapacity();
         self.evictions += 1;
     }
 
@@ -181,6 +194,22 @@ test "put copies the bitmap; get finds it; keys differ by size and quarter offse
     try testing.expect(a.get(.{ .font = 0, .glyph = 36, .size = 14 * 64, .subpx = 0 }) == null);
     const z = try a.put(.{ .font = 0, .glyph = 3, .size = 64, .subpx = 0 }, .{});
     try testing.expectEqual(@as(u16, 0), z.w);
+}
+
+test "a glyph that moved to another page stays when its old page is evicted" {
+    var a = Atlas.init(testing.allocator, 32, 2);
+    defer a.deinit();
+    var b = try bitmap(30, 30, 1);
+    defer b.deinit(testing.allocator);
+    const k = Key{ .font = 0, .glyph = 0, .size = 64, .subpx = 0 };
+    try testing.expectEqual(@as(u16, 0), (try a.put(k, b)).page);
+    try testing.expectEqual(@as(u16, 1), (try a.put(k, b)).page);
+    for (1..20) |i| {
+        _ = a.get(k);
+        try testing.expectEqual(@as(u16, 0), (try a.put(.{ .font = 0, .glyph = @intCast(i), .size = 64, .subpx = 0 }, b)).page);
+        try testing.expectEqual(@as(u16, 1), a.get(k).?.page);
+        try testing.expectEqual(@as(usize, 1), a.pages.items[0].keys.items.len);
+    }
 }
 
 test "glyphs larger than a page are refused" {

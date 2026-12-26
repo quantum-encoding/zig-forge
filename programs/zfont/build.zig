@@ -44,6 +44,11 @@ pub fn build(b: *std.Build) void {
     if (update_goldens) run_suite.has_side_effects = true;
     test_step.dependOn(&run_suite.step);
 
+    const dump_mod = b.createModule(.{ .root_source_file = b.path("tools/dump.zig"), .target = target, .optimize = optimize });
+    dump_mod.addImport("zfont", mod);
+    const dump = b.addExecutable(.{ .name = "dump", .root_module = dump_mod });
+    b.step("dump", "Build tools/dump.zig, for tools/judge.py").dependOn(&b.addInstallArtifact(dump, .{}).step);
+
     const fs_step = freestandingCheck(b, "zfont", b.path("src/freestanding.zig"), fsImports);
     test_step.dependOn(fs_step);
     b.getInstallStep().dependOn(fs_step);
