@@ -29,7 +29,7 @@ All of `src/` and the profiles. What was found went through all of it, so versio
 |---|---|---|
 | `tools/live.py`: tries to get past each promise, as a user and as root | 140 and 124 checks | all as expected |
 | `zig build test` | 12 tests | pass; the filter is run by an interpreter of its own, for each rule |
-| `tools/mutate.py` | 59 mutations | MUTATION_RESULT |
+| `tools/mutate.py` | 59 mutations | all noticed, `MUTATIONS.md` |
 | The table of system calls against libseccomp's | 362 names | the same |
 | 13 of the probes under bubblewrap 0.12 with a like setting | | zig-jail refuses what bubblewrap refuses, and also new user namespaces, rings, i386's calls, inherited descriptors and the first process's files |
 | Python, Node, gcc, Go, git, make and shell tools under the shipped profiles | | run |

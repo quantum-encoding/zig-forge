@@ -175,8 +175,13 @@ def descriptors():
     expect('without standard streams', r.returncode, 3)
 
 
+def groups():
+    return {x for x in os.listdir('/sys/fs/cgroup') if x.startswith('zig-jail')}
+
+
 @test
 def limits():
+    before = groups()
     profile('l', limits=dict(max_open_files=40, max_memory_mb=100, max_processes=5, max_cpu_time_sec=1, max_execution_time_sec=20))
     out('files', 'l', 'files', want='40')
     out('not raised', 'l', 'raise', want='raise: ' + EPERM)
@@ -199,7 +204,7 @@ def limits():
         expect('time ' + how, (code, 1.9 < time.time() - t < 4), (124, True))
     out('in time', 't', 'sleep', 1, want='awake')
     if root:
-        expect('groups are gone', [x for x in os.listdir('/sys/fs/cgroup') if x.startswith('zig-jail')], [])
+        expect('groups are gone', groups() - before, set())
 
 
 def alive(mark):

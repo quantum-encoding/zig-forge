@@ -204,7 +204,7 @@ test "blocked, always refused, allowed, default, in this order" {
     try testing.expectEqual(@as(u32, RET_KILL), try eval(plain, AUDIT_ARCH_X86_64, 0xffffffff, none));
 }
 
-test "a profile may name every call" {
+test "a profile may be long, and what it doesn't name is ended" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var names: std.ArrayList([]const u8) = .empty;
@@ -213,4 +213,5 @@ test "a profile may name every call" {
     const f = try build(arena.allocator(), &p, .{});
     try testing.expectEqual(@as(u32, RET_ALLOW), try eval(f, AUDIT_ARCH_X86_64, 3, @splat(0)));
     try testing.expectEqual(@as(u32, RET_KILL), try eval(f, AUDIT_ARCH_X86_64, 39, @splat(0)));
+    try testing.expectEqual(@as(u32, RET_KILL), try eval(f, AUDIT_ARCH_X86_64, 4, @splat(0)));
 }

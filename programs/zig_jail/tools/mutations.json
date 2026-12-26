@@ -281,9 +281,9 @@
  },
  {
   "file": "src/namespace.zig",
-  "what": "/tmp of the host",
-  "old": "\".\", \"..\", \"dev\", \"proc\", \"run\", \"tmp\" }",
-  "new": "\".\", \"..\", \"dev\", \"proc\", \"run\" }",
+  "what": "no /tmp of its own",
+  "old": "    .{ .from = \"/tmp/tmp\", .to = \"/tmp\" },\n",
+  "new": "",
   "test": "files"
  },
  {
