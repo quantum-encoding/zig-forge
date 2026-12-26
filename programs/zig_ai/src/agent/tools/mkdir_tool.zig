@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const MkdirArgs = struct {
@@ -91,19 +92,13 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !MkdirArgs 
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const path = obj.get("path") orelse return error.InvalidArguments;
 
     return MkdirArgs{
-        .path = try allocator.dupe(u8, path.string),
-        .parents = if (obj.get("parents")) |p| p.bool else false,
-        .reason = if (obj.get("reason")) |r| try allocator.dupe(u8, r.string) else null,
+        .path = try allocator.dupe(u8, try arguments.string(path)),
+        .parents = if (obj.get("parents")) |p| try arguments.boolean(p) else false,
+        .reason = if (obj.get("reason")) |r| try allocator.dupe(u8, try arguments.string(r)) else null,
     };
-}
-
-/// Free allocated args
-pub fn freeArgs(allocator: std.mem.Allocator, args: MkdirArgs) void {
-    allocator.free(args.path);
-    if (args.reason) |r| allocator.free(r);
 }

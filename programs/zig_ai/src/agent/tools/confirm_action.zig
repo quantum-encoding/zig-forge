@@ -6,6 +6,8 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
+const security = @import("../security/mod.zig");
 
 pub const ConfirmActionArgs = struct {
     action: []const u8,
@@ -71,7 +73,7 @@ pub fn execute(
     try prompt_buf.appendSlice(allocator, bold);
     try prompt_buf.appendSlice(allocator, "Action: ");
     try prompt_buf.appendSlice(allocator, reset);
-    try prompt_buf.appendSlice(allocator, args.action);
+    try arguments.appendPlain(allocator, &prompt_buf, args.action);
     try prompt_buf.appendSlice(allocator, "\n");
 
     // Details if provided
@@ -79,7 +81,7 @@ pub fn execute(
         try prompt_buf.appendSlice(allocator, bold);
         try prompt_buf.appendSlice(allocator, "Details: ");
         try prompt_buf.appendSlice(allocator, reset);
-        try prompt_buf.appendSlice(allocator, details);
+        try arguments.appendPlain(allocator, &prompt_buf, details);
         try prompt_buf.appendSlice(allocator, "\n");
     }
 
@@ -90,7 +92,7 @@ pub fn execute(
 
     // Write prompt to stderr (so it shows even if stdout is redirected)
     // Use C API for Zig 0.16 compatibility
-    _ = std.c.write(2, prompt_buf.items.ptr, prompt_buf.items.len);
+    security.process.writeAll(2, prompt_buf.items);
 
     // Read user input from stdin
     var input_buf: [256]u8 = undefined;
@@ -141,19 +143,13 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !ConfirmAct
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const action = obj.get("action") orelse return error.InvalidArguments;
 
     return ConfirmActionArgs{
-        .action = try allocator.dupe(u8, action.string),
-        .details = if (obj.get("details")) |d| try allocator.dupe(u8, d.string) else null,
-        .risk_level = if (obj.get("risk_level")) |r| ConfirmActionArgs.RiskLevel.fromString(r.string) else .medium,
+        .action = try allocator.dupe(u8, try arguments.string(action)),
+        .details = if (obj.get("details")) |d| try allocator.dupe(u8, try arguments.string(d)) else null,
+        .risk_level = if (obj.get("risk_level")) |r| ConfirmActionArgs.RiskLevel.fromString(try arguments.string(r)) else .medium,
     };
-}
-
-/// Free allocated args
-pub fn freeArgs(allocator: std.mem.Allocator, args: ConfirmActionArgs) void {
-    allocator.free(args.action);
-    if (args.details) |d| allocator.free(d);
 }

@@ -7,6 +7,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 const config = @import("../config.zig");
 const process_table = @import("process_table.zig");
@@ -50,7 +51,7 @@ pub fn execute(
     defer allocator.free(work_dir);
 
     // Execute command
-    const result = runCommand(allocator, sandbox.jail, args.command, work_dir, exec_config, proc_table) catch |err| {
+    const result = runCommand(allocator, sandbox, args.command, work_dir, exec_config, proc_table) catch |err| {
         const msg = switch (err) {
             error.Timeout => "Command timed out",
             error.ForkFailed => "Failed to execute command",
@@ -89,11 +90,11 @@ pub fn execute(
 /// execvp. Re-running the deterministic parser on the same immutable
 /// `command` string yields exactly the argv the validator approved.
 ///
-/// `jail` comes before the command's own argv: with it, zig-jail starts the command, and there
+/// The sandbox's jail comes before the command's own argv: with it, zig-jail starts the command, and there
 /// is no way back to a bare run when it can't.
 fn runCommand(
     allocator: std.mem.Allocator,
-    jail: []const [:0]const u8,
+    sandbox: *security.Sandbox,
     command: []const u8,
     work_dir: []const u8,
     exec_config: config.ExecuteCommandConfig,
@@ -117,6 +118,7 @@ fn runCommand(
     var argv_ptrs: std.ArrayListUnmanaged(?[*:0]const u8) = .empty;
     defer argv_ptrs.deinit(allocator);
 
+    const jail = sandbox.jail;
     for (jail) |x| try argv_ptrs.append(allocator, x.ptr);
     for (parsed.args) |tok| {
         const z = try allocator.allocSentinel(u8, tok.len, 0);
@@ -135,6 +137,9 @@ fn runCommand(
     defer allocator.free(work_dir_z);
     @memcpy(work_dir_z, work_dir);
 
+    const env = try sandbox.environment(allocator);
+    defer allocator.free(env);
+
     // Create pipes for stdout/stderr
     var stdout_pipe: [2]c_int = undefined;
     var stderr_pipe: [2]c_int = undefined;
@@ -150,8 +155,11 @@ fn runCommand(
 
     if (pid == 0) {
         // Child process
-        // Create new process group
-        _ = std.c.setpgid(0, 0);
+        // A session of its own: a process group to kill, and no way to the terminal where
+        // the user is asked for permission.
+        _ = security.process.setsid();
+        const none = std.c.open("/dev/null", .{ .ACCMODE = .RDWR });
+        _ = std.c.dup2(none, 0);
 
         // Close read ends
         _ = std.c.close(stdout_pipe[0]);
@@ -165,7 +173,7 @@ fn runCommand(
 
         // Change to working directory
         if (std.c.chdir(work_dir_z.ptr) != 0) {
-            std.c.exit(1);
+            std.c._exit(1);
         }
 
         // execvp: PATH-resolved exec of argv[0]. The argv array is
@@ -173,12 +181,13 @@ fn runCommand(
         // command parser (the same tokens the validator approved);
         // no shell is invoked, so shell metacharacters in argv items
         // are inert.
+        std.c.environ = env.ptr;
         const prog: [*:0]const u8 = argv_ptrs.items[0].?;
         // execvp takes a non-const argv per POSIX signature, but
         // it does not modify the elements. The cast is required
         // to satisfy the type.
         _ = security.process.execvp(prog, @ptrCast(argv_ptrs.items.ptr));
-        std.c.exit(127);
+        std.c._exit(127);
     }
 
     // Parent process
@@ -186,102 +195,84 @@ fn runCommand(
     _ = std.c.close(stdout_pipe[1]);
     _ = std.c.close(stderr_pipe[1]);
 
-    // Set process group for child
-    _ = std.c.setpgid(pid, pid);
-
     // Register in process table
     if (proc_table) |pt| {
         pt.register(pid, pid, command) catch {};
     }
 
-    // Read output with timeout
     var output: std.ArrayListUnmanaged(u8) = .empty;
     errdefer output.deinit(allocator);
+    var stderr_output: std.ArrayListUnmanaged(u8) = .empty;
+    defer stderr_output.deinit(allocator);
+
+    var pipes = [2]std.c.pollfd{
+        .{ .fd = stdout_pipe[0], .events = std.c.POLL.IN, .revents = 0 },
+        .{ .fd = stderr_pipe[0], .events = std.c.POLL.IN, .revents = 0 },
+    };
+    defer for (pipes) |p| {
+        if (p.fd >= 0) _ = std.c.close(p.fd);
+    };
+    const into = [2]*std.ArrayListUnmanaged(u8){ &output, &stderr_output };
+    const most = [2]usize{ exec_config.max_output_bytes, 4096 };
 
     const timeout_ns: i128 = @as(i128, exec_config.timeout_ms) * 1_000_000;
     const start_ns: i128 = getMonotonicNs();
-
-    // Non-blocking read
-    var buf: [4096]u8 = undefined;
     var status: c_int = 0;
+    var ended = false;
+    // What the command left in its pipes is at most this; a process that it left behind can
+    // go on writing.
+    var left: usize = 1 << 20;
 
     while (true) {
-        // Check timeout
-        const now_ns: i128 = getMonotonicNs();
-        if (now_ns - start_ns > timeout_ns) {
-            // Kill process group
-            if (exec_config.kill_process_group) {
-                _ = std.c.kill(-pid, std.c.SIG.KILL); // SIGKILL to process group
-            } else {
-                _ = std.c.kill(pid, std.c.SIG.KILL);
-            }
+        if (!ended and getMonotonicNs() - start_ns > timeout_ns) {
+            if (exec_config.kill_process_group) _ = std.c.kill(-pid, std.c.SIG.KILL);
+            _ = std.c.kill(pid, std.c.SIG.KILL);
             _ = std.c.waitpid(pid, &status, 0);
-            _ = std.c.close(stdout_pipe[0]);
-            _ = std.c.close(stderr_pipe[0]);
             if (proc_table) |pt| {
                 pt.updateStatus(pid, .timed_out, null);
             }
             return error.Timeout;
         }
+        if (!ended) ended = std.c.waitpid(pid, &status, 1) == pid; // WNOHANG
 
-        // Check if child exited
-        const wait_result = std.c.waitpid(pid, &status, 1); // WNOHANG
-        if (wait_result == pid) {
-            break; // Child exited
+        const ready = std.c.poll(&pipes, pipes.len, if (ended) 0 else 10);
+        if (ready <= 0) {
+            if (ended) break;
+            continue;
         }
-
-        // Read available output
-        const read_count = std.c.read(stdout_pipe[0], &buf, buf.len);
-        if (read_count > 0) {
-            const count: usize = @intCast(read_count);
-            if (output.items.len + count <= exec_config.max_output_bytes) {
-                try output.appendSlice(allocator, buf[0..count]);
+        for (&pipes, into, most) |*p, list, max| {
+            if (p.fd < 0 or p.revents == 0) continue;
+            var buf: [4096]u8 = undefined;
+            const n = std.c.read(p.fd, &buf, buf.len);
+            if (n <= 0) {
+                _ = std.c.close(p.fd);
+                p.fd = -1;
+                continue;
             }
+            const got = buf[0..@intCast(n)];
+            try list.appendSlice(allocator, got[0..@min(got.len, max -| list.items.len)]);
+            if (ended) left -|= got.len;
         }
-
-        // Small sleep to avoid busy loop (10ms)
-        var sleep_ts = std.posix.timespec{ .sec = 0, .nsec = 10_000_000 };
-        _ = std.c.nanosleep(&sleep_ts, null);
+        if (left == 0) break;
     }
-
-    // Read remaining output
-    while (true) {
-        const read_count = std.c.read(stdout_pipe[0], &buf, buf.len);
-        if (read_count <= 0) break;
-        const count: usize = @intCast(read_count);
-        if (output.items.len + count <= exec_config.max_output_bytes) {
-            try output.appendSlice(allocator, buf[0..count]);
-        }
-    }
-
-    // Read stderr
-    var stderr_output: std.ArrayListUnmanaged(u8) = .empty;
-    defer stderr_output.deinit(allocator);
-    while (true) {
-        const read_count = std.c.read(stderr_pipe[0], &buf, buf.len);
-        if (read_count <= 0) break;
-        const count: usize = @intCast(read_count);
-        if (stderr_output.items.len + count <= 4096) {
-            try stderr_output.appendSlice(allocator, buf[0..count]);
-        }
-    }
-
-    _ = std.c.close(stdout_pipe[0]);
-    _ = std.c.close(stderr_pipe[0]);
 
     // Check exit status
+    const signal = status & 0x7f;
     const exit_code = (status >> 8) & 0xFF;
 
     // Update process table
     if (proc_table) |pt| {
-        pt.updateStatus(pid, .completed, @intCast(exit_code));
+        pt.updateStatus(pid, if (signal == 0) .completed else .killed, @intCast(exit_code));
     }
 
-    if (exit_code != 0) {
+    if (exit_code != 0 or signal != 0) {
         var error_msg: std.ArrayListUnmanaged(u8) = .empty;
         defer error_msg.deinit(allocator);
 
-        const header = try std.fmt.allocPrint(allocator, "Command exited with code {d}", .{exit_code});
+        const header = if (signal != 0)
+            try std.fmt.allocPrint(allocator, "Command was killed by signal {d}", .{signal})
+        else
+            try std.fmt.allocPrint(allocator, "Command exited with code {d}", .{exit_code});
         defer allocator.free(header);
         try error_msg.appendSlice(allocator, header);
         if (jail.len > 0 and exit_code == 125) try error_msg.appendSlice(allocator, " (zig-jail's own code for a jail that could not be made; the command did not run)");
@@ -318,14 +309,14 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !ExecuteCom
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const command = obj.get("command") orelse return error.InvalidArguments;
 
     // Always allocate strings so they can be uniformly freed by caller
     return ExecuteCommandArgs{
-        .command = try allocator.dupe(u8, command.string),
-        .working_dir = if (obj.get("working_dir")) |w| try allocator.dupe(u8, w.string) else try allocator.dupe(u8, "."),
+        .command = try allocator.dupe(u8, try arguments.string(command)),
+        .working_dir = if (obj.get("working_dir")) |w| try allocator.dupe(u8, try arguments.string(w)) else try allocator.dupe(u8, "."),
     };
 }
 

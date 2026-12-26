@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const GrepArgs = struct {
@@ -97,22 +98,20 @@ fn searchDirectory(
         const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, name });
         defer allocator.free(full_path);
 
-        // Validate path is still in sandbox
-        if (sandbox.validatePath(full_path)) |validated| {
-            allocator.free(validated);
-        } else |_| continue;
+        const path_z = try allocator.dupeSentinel(u8, full_path, 0);
+        defer allocator.free(path_z);
 
         const is_dir = blk: {
-            const fp_z = try allocator.allocSentinel(u8, full_path.len, 0);
-            defer allocator.free(fp_z);
-            @memcpy(fp_z, full_path);
-            const d = std.c.opendir(fp_z.ptr);
-            if (d != null) {
-                _ = std.c.closedir(d.?);
-                break :blk true;
-            }
-            break :blk false;
+            const d = std.c.opendir(path_z) orelse break :blk false;
+            _ = std.c.closedir(d);
+            break :blk true;
         };
+        if (security.isLink(path_z)) {
+            // To a file of the sandbox only: links to directories make circles.
+            if (is_dir) continue;
+            const real = sandbox.validatePath(full_path) catch continue;
+            allocator.free(real);
+        } else if (!is_dir and entry.type != std.c.DT.REG and entry.type != std.c.DT.UNKNOWN) continue;
 
         if (is_dir) {
             if (args.recursive) {
@@ -336,25 +335,18 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !GrepArgs {
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const pattern = obj.get("pattern") orelse return error.InvalidArguments;
 
     return GrepArgs{
-        .pattern = try allocator.dupe(u8, pattern.string),
-        .path = if (obj.get("path")) |p| try allocator.dupe(u8, p.string) else try allocator.dupe(u8, "."),
-        .recursive = if (obj.get("recursive")) |r| r.bool else true,
-        .ignore_case = if (obj.get("ignore_case")) |i| i.bool else false,
-        .invert_match = if (obj.get("invert_match")) |i| i.bool else false,
-        .context_lines = if (obj.get("context_lines")) |c| @intCast(c.integer) else 0,
-        .max_matches = if (obj.get("max_matches")) |m| @intCast(m.integer) else 100,
-        .include_pattern = if (obj.get("include_pattern")) |p| try allocator.dupe(u8, p.string) else null,
+        .pattern = try allocator.dupe(u8, try arguments.string(pattern)),
+        .path = if (obj.get("path")) |p| try allocator.dupe(u8, try arguments.string(p)) else try allocator.dupe(u8, "."),
+        .recursive = if (obj.get("recursive")) |r| try arguments.boolean(r) else true,
+        .ignore_case = if (obj.get("ignore_case")) |i| try arguments.boolean(i) else false,
+        .invert_match = if (obj.get("invert_match")) |i| try arguments.boolean(i) else false,
+        .context_lines = if (obj.get("context_lines")) |c| try arguments.integer(u32, c) else 0,
+        .max_matches = if (obj.get("max_matches")) |m| try arguments.integer(u32, m) else 100,
+        .include_pattern = if (obj.get("include_pattern")) |p| try allocator.dupe(u8, try arguments.string(p)) else null,
     };
-}
-
-/// Free allocated args
-pub fn freeArgs(allocator: std.mem.Allocator, args: GrepArgs) void {
-    allocator.free(args.pattern);
-    allocator.free(args.path);
-    if (args.include_pattern) |p| allocator.free(p);
 }

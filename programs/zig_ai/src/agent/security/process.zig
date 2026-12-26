@@ -6,9 +6,20 @@ const std = @import("std");
 /// argv[0] is looked up in PATH.
 pub extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
 
+pub extern "c" fn setsid() std.c.pid_t;
+
+pub fn writeAll(fd: c_int, bytes: []const u8) void {
+    var rest = bytes;
+    while (rest.len > 0) {
+        const n = std.c.write(fd, rest.ptr, rest.len);
+        if (n <= 0) return;
+        rest = rest[@intCast(n)..];
+    }
+}
+
 /// Runs `prefix` and `rest` as one command without input and gives its exit code. What it
 /// prints goes where this process's own messages go.
-pub fn wait(allocator: std.mem.Allocator, prefix: []const [:0]const u8, rest: []const [:0]const u8) !u8 {
+pub fn wait(allocator: std.mem.Allocator, prefix: []const [:0]const u8, rest: []const [:0]const u8, env: [:null]?[*:0]u8) !u8 {
     const argv = try allocator.allocSentinel(?[*:0]const u8, prefix.len + rest.len, null);
     defer allocator.free(argv);
     for (prefix, 0..) |x, i| argv[i] = x.ptr;
@@ -20,6 +31,7 @@ pub fn wait(allocator: std.mem.Allocator, prefix: []const [:0]const u8, rest: []
         const none = std.c.open("/dev/null", .{ .ACCMODE = .RDWR });
         _ = std.c.dup2(none, 0);
         _ = std.c.dup2(2, 1);
+        std.c.environ = env.ptr;
         _ = execvp(argv[0].?, argv.ptr);
         std.c._exit(127);
     }

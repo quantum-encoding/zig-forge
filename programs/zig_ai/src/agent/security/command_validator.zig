@@ -53,7 +53,9 @@ pub const CommandValidator = struct {
         defer parsed.deinit();
 
         // Primary gate: Check if executable is allowed
-        if (!self.isExecutableAllowed(parsed.executable)) {
+        // and so is env, sudo or the like in front of it. One that is given by its path has to
+        // be listed by that path: ./ls is a file of the repository.
+        if (!self.isExecutableAllowed(parsed.args[parsed.program]) or !self.isExecutableAllowed(parsed.args[0])) {
             return CommandError.CommandNotAllowed;
         }
 

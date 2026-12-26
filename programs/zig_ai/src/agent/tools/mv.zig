@@ -6,7 +6,10 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
+
+extern "c" fn ferror(file: *std.c.FILE) c_int;
 
 pub const MvArgs = struct {
     source: []const u8,
@@ -22,10 +25,10 @@ pub fn execute(
     args: MvArgs,
 ) !types.ToolOutput {
     // Both paths must be writable (removing from source, creating at dest)
-    const src_path = sandbox.validateWritablePath(args.source) catch |err| {
+    const src_path = sandbox.validateRemovable(args.source) catch |err| {
         return types.ToolOutput.error_result(allocator, switch (err) {
             security.SandboxError.PathOutsideSandbox => "Source path is outside the sandbox",
-            security.SandboxError.PathNotWritable => "Source path is not in a writable area",
+            security.SandboxError.PathNotWritable => "Source path is not in a writable area, or holds a read-only path",
             else => "Invalid source path",
         });
     };
@@ -47,6 +50,7 @@ pub fn execute(
 
     // Verify source exists (try as file, then as directory)
     const src_exists = blk: {
+        if (security.isLink(src_z.ptr)) break :blk true;
         const f = std.c.fopen(src_z.ptr, "rb");
         if (f != null) {
             _ = std.c.fclose(f.?);
@@ -93,7 +97,8 @@ pub fn execute(
     }
 
     // Fallback: copy + delete (cross-filesystem)
-    // Only works for regular files
+    // Only works for regular files. A link's content is that of another file.
+    if (security.isLink(src_z.ptr)) return types.ToolOutput.error_result(allocator, "Links cannot be moved across filesystems");
     const src_file = std.c.fopen(src_z.ptr, "rb") orelse {
         return types.ToolOutput.error_result(allocator, "Cannot open source for cross-filesystem move (directories cannot be moved across filesystems)");
     };
@@ -102,7 +107,10 @@ pub fn execute(
     const dst_file = std.c.fopen(dst_z.ptr, "wb") orelse {
         return types.ToolOutput.error_result(allocator, "Cannot create destination file");
     };
-    defer _ = std.c.fclose(dst_file);
+    var dst_open = true;
+    defer if (dst_open) {
+        _ = std.c.fclose(dst_file);
+    };
 
     var buf: [8192]u8 = undefined;
     while (true) {
@@ -114,6 +122,11 @@ pub fn execute(
             }
         }
         if (read_count < buf.len) break;
+    }
+
+    dst_open = false;
+    if (std.c.fclose(dst_file) != 0 or ferror(src_file) != 0) {
+        return types.ToolOutput.error_result(allocator, "Copy failed; the source is kept");
     }
 
     // Remove source after successful copy
@@ -134,22 +147,15 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !MvArgs {
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const source = obj.get("source") orelse return error.InvalidArguments;
     const destination = obj.get("destination") orelse return error.InvalidArguments;
 
     return MvArgs{
-        .source = try allocator.dupe(u8, source.string),
-        .destination = try allocator.dupe(u8, destination.string),
-        .overwrite = if (obj.get("overwrite")) |o| o.bool else false,
-        .reason = if (obj.get("reason")) |r| try allocator.dupe(u8, r.string) else null,
+        .source = try allocator.dupe(u8, try arguments.string(source)),
+        .destination = try allocator.dupe(u8, try arguments.string(destination)),
+        .overwrite = if (obj.get("overwrite")) |o| try arguments.boolean(o) else false,
+        .reason = if (obj.get("reason")) |r| try allocator.dupe(u8, try arguments.string(r)) else null,
     };
-}
-
-/// Free allocated args
-pub fn freeArgs(allocator: std.mem.Allocator, args: MvArgs) void {
-    allocator.free(args.source);
-    allocator.free(args.destination);
-    if (args.reason) |r| allocator.free(r);
 }

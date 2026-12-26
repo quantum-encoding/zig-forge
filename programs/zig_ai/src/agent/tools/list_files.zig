@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const ListFilesArgs = struct {
@@ -112,12 +113,12 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !ListFilesA
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     // Always allocate path so it can be uniformly freed by caller
     return ListFilesArgs{
-        .path = if (obj.get("path")) |p| try allocator.dupe(u8, p.string) else try allocator.dupe(u8, "."),
-        .recursive = if (obj.get("recursive")) |r| r.bool else false,
-        .max_depth = if (obj.get("max_depth")) |d| @intCast(d.integer) else 3,
+        .path = if (obj.get("path")) |p| try allocator.dupe(u8, try arguments.string(p)) else try allocator.dupe(u8, "."),
+        .recursive = if (obj.get("recursive")) |r| try arguments.boolean(r) else false,
+        .max_depth = if (obj.get("max_depth")) |d| try arguments.integer(u32, d) else 3,
     };
 }
