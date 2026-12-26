@@ -8,11 +8,11 @@ const std = @import("std");
 const stream_mod = @import("stream.zig");
 const store_mod = @import("store/store.zig");
 
-extern "c" fn time(t: ?*isize) isize;
+const subject_mod = @import("subject.zig");
+const getNowNs = stream_mod.getNowNs;
 
-fn getNowNs() i64 {
-    return @as(i64, time(null)) * 1_000_000_000;
-}
+/// However many a configuration allows.
+const max_pending = 1 << 20;
 
 // --- Enums ---
 
@@ -42,6 +42,8 @@ pub const AckType = enum {
     progress,
     next,
     term,
+    /// Not understood: nothing follows from it.
+    unknown,
 };
 
 // --- Config ---
@@ -74,6 +76,8 @@ pub const PendingMessage = struct {
     consumer_seq: u64,
     deliver_count: u32,
     timestamp_ns: i64,
+    /// Waits in `redeliver`.
+    queued: bool = false,
 };
 
 pub const ConsumerState = struct {
@@ -99,6 +103,8 @@ pub const DeliveredMessage = struct {
     data: []const u8,
     sequence: u64,
     ack_reply: []const u8, // owned, caller must free via freeDeliveredMessages
+    /// What `subject`, `headers` and `data` point into, if not into the stream.
+    owned: ?[]u8,
 };
 
 pub const AckMetadata = struct {
@@ -113,15 +119,15 @@ pub const AckMetadata = struct {
 
 // --- Public helpers ---
 
-/// Parse an ack payload string into an AckType.
+/// Parse an ack payload string into an AckType. Options may follow, as in `-NAK {"delay":1}`.
 pub fn parseAckPayload(payload: []const u8) AckType {
     if (payload.len == 0) return .ack;
-    if (std.mem.eql(u8, payload, "+ACK")) return .ack;
-    if (std.mem.eql(u8, payload, "-NAK")) return .nak;
-    if (std.mem.eql(u8, payload, "+WPI")) return .progress;
-    if (std.mem.eql(u8, payload, "+NXT")) return .next;
-    if (std.mem.eql(u8, payload, "+TERM")) return .term;
-    return .ack;
+    const verb = payload[0 .. std.mem.indexOfScalar(u8, payload, ' ') orelse payload.len];
+    const verbs = [_]struct { []const u8, AckType }{
+        .{ "+ACK", .ack }, .{ "+OK", .ack }, .{ "-NAK", .nak }, .{ "+WPI", .progress }, .{ "+NXT", .next }, .{ "+TERM", .term },
+    };
+    for (verbs) |v| if (std.mem.eql(u8, verb, v[0])) return v[1];
+    return .unknown;
 }
 
 /// Parse a $JS.ACK.* subject into its components.
@@ -153,53 +159,28 @@ pub fn parseAckSubject(subject: []const u8) ?AckMetadata {
 }
 
 /// Check if a subject matches a NATS pattern (supports * and > wildcards).
-pub fn subjectMatches(pattern: []const u8, subject: []const u8) bool {
-    if (std.mem.eql(u8, pattern, ">")) return true;
-
-    var pat_it = std.mem.splitScalar(u8, pattern, '.');
-    var sub_it = std.mem.splitScalar(u8, subject, '.');
-
-    while (true) {
-        const pat_tok = pat_it.next();
-        const sub_tok = sub_it.next();
-
-        if (pat_tok == null and sub_tok == null) return true;
-        if (pat_tok == null) return false;
-
-        const pt = pat_tok.?;
-        if (std.mem.eql(u8, pt, ">")) return true;
-        if (sub_tok == null) return false;
-        if (std.mem.eql(u8, pt, "*")) continue;
-        if (!std.mem.eql(u8, pt, sub_tok.?)) return false;
-    }
-}
+pub const subjectMatches = subject_mod.matches;
 
 /// Free all ack_reply allocations in a delivered messages list and deinit the list.
 pub fn freeDeliveredMessages(msgs: *std.ArrayListUnmanaged(DeliveredMessage), allocator: std.mem.Allocator) void {
     for (msgs.items) |msg| {
         allocator.free(msg.ack_reply);
+        if (msg.owned) |o| allocator.free(o);
     }
     msgs.deinit(allocator);
 }
 
-/// Validate a consumer name: no spaces, tabs, dots, wildcards, or dollar signs.
-pub fn validateConsumerName(name: []const u8) bool {
-    if (name.len == 0) return false;
-    for (name) |c| {
-        switch (c) {
-            ' ', '\t', '.', '*', '>', '$' => return false,
-            else => {},
-        }
-    }
-    return true;
-}
+/// The rules are those of streams.
+pub const validateConsumerName = stream_mod.validateStreamName;
 
 // --- Consumer ---
 
 pub const Consumer = struct {
+    /// Everything in it is the consumer's own.
     config: ConsumerConfig,
-    name: []const u8, // owned
-    stream_name: []const u8, // owned
+    config_arena: std.heap.ArenaAllocator,
+    name: []const u8,
+    stream_name: []const u8,
     stream: *stream_mod.Stream,
 
     // Delivery tracking
@@ -211,32 +192,45 @@ pub const Consumer = struct {
     ack_floor_stream: u64,
     ack_floor_consumer: u64,
     pending: std.AutoHashMapUnmanaged(u64, PendingMessage),
+    /// To be delivered again, from `redeliver_start` on.
     redeliver: std.ArrayListUnmanaged(u64),
+    redeliver_start: usize = 0,
     num_redelivered: u64,
 
     created_ns: i64,
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator, config: ConsumerConfig, stream: *stream_mod.Stream, stream_name: []const u8) !*Consumer {
-        const c = try allocator.create(Consumer);
-
-        const cursor: u64 = switch (config.deliver_policy) {
-            .all => if (stream.first_seq > 0) stream.first_seq else 1,
-            .last => if (stream.next_seq > 1) stream.next_seq - 1 else 1,
+        const wanted: u64 = switch (config.deliver_policy) {
+            .all => stream.first_seq,
+            .last => stream.next_seq - 1,
             .new => stream.next_seq,
             .by_start_sequence => config.opt_start_seq orelse 1,
-            .by_start_time, .last_per_subject => if (stream.first_seq > 0) stream.first_seq else 1,
+            .by_start_time, .last_per_subject => return error.UnsupportedDeliverPolicy,
         };
+        const cursor = @max(1, @min(@max(wanted, stream.first_seq), stream.next_seq));
 
+        const c = try allocator.create(Consumer);
+        errdefer allocator.destroy(c);
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+        var own = config;
+        own.name = try a.dupe(u8, config.name);
+        inline for (.{ "durable_name", "deliver_subject", "deliver_group", "filter_subject", "description" }) |field| {
+            if (@field(config, field)) |text| @field(own, field) = try a.dupe(u8, text);
+        }
+        const own_stream_name = try a.dupe(u8, stream_name);
         c.* = .{
-            .config = config,
-            .name = try allocator.dupe(u8, config.name),
-            .stream_name = try allocator.dupe(u8, stream_name),
+            .config = own,
+            .config_arena = arena,
+            .name = own.name,
+            .stream_name = own_stream_name,
             .stream = stream,
             .deliver_seq = 0,
             .stream_cursor = cursor,
             .last_delivered_stream_seq = 0,
-            .ack_floor_stream = 0,
+            .ack_floor_stream = cursor - 1,
             .ack_floor_consumer = 0,
             .pending = .empty,
             .redeliver = .empty,
@@ -248,10 +242,9 @@ pub const Consumer = struct {
     }
 
     pub fn deinit(self: *Consumer) void {
-        self.allocator.free(self.name);
-        self.allocator.free(self.stream_name);
         self.pending.deinit(self.allocator);
         self.redeliver.deinit(self.allocator);
+        self.config_arena.deinit();
         self.allocator.destroy(self);
     }
 
@@ -259,87 +252,80 @@ pub const Consumer = struct {
     pub fn fetch(self: *Consumer, batch: u32) !std.ArrayListUnmanaged(DeliveredMessage) {
         var result: std.ArrayListUnmanaged(DeliveredMessage) = .empty;
         errdefer freeDeliveredMessages(&result, self.allocator);
-        var delivered: u32 = 0;
-
-        const max_pending_limit: u64 = if (self.config.max_ack_pending > 0)
-            @as(u64, @intCast(self.config.max_ack_pending))
-        else
-            std.math.maxInt(u64);
-
-        // Phase 1: redeliver NAK'd/timed-out messages
-        while (self.redeliver.items.len > 0 and delivered < batch) {
-            const seq = self.redeliver.items[0];
-
-            if (self.pending.getPtr(seq)) |p| {
-                const msg = self.stream.getMessage(seq) orelse {
-                    // Message deleted from stream, clean up
-                    _ = self.pending.fetchRemove(seq);
-                    _ = self.redeliver.orderedRemove(0);
-                    continue;
-                };
-
-                p.deliver_count += 1;
-                p.timestamp_ns = getNowNs();
-                self.num_redelivered += 1;
-
-                // Check max_deliver limit
-                if (self.config.max_deliver > 0 and p.deliver_count > @as(u32, @intCast(self.config.max_deliver))) {
-                    _ = self.pending.fetchRemove(seq);
-                    _ = self.redeliver.orderedRemove(0);
-                    continue;
-                }
-
-                const ack_reply = try self.encodeAckSubject(seq, p.consumer_seq, p.deliver_count);
-                try result.append(self.allocator, .{
-                    .subject = msg.subject,
-                    .headers = msg.headers,
-                    .data = msg.data,
-                    .sequence = seq,
-                    .ack_reply = ack_reply,
-                });
-                delivered += 1;
-                _ = self.redeliver.orderedRemove(0);
-            } else {
-                // Not in pending (already acked), remove stale entry
-                _ = self.redeliver.orderedRemove(0);
-            }
+        while (result.items.len < batch) {
+            // Before the message is taken: it would be lost.
+            try result.ensureUnusedCapacity(self.allocator, 1);
+            try result.append(self.allocator, try self.fetchAgain() orelse try self.fetchNew() orelse break);
         }
-
-        // Phase 2: deliver new messages from stream
-        while (delivered < batch) {
-            // Check max_ack_pending (only for policies that track acks)
-            if (self.config.ack_policy != .none and self.pending.count() >= max_pending_limit) break;
-
-            const msg = self.findNextMessage() orelse break;
-
-            self.deliver_seq += 1;
-            const consumer_seq = self.deliver_seq;
-            self.last_delivered_stream_seq = msg.sequence;
-
-            if (self.config.ack_policy != .none) {
-                try self.pending.put(self.allocator, msg.sequence, .{
-                    .consumer_seq = consumer_seq,
-                    .deliver_count = 1,
-                    .timestamp_ns = getNowNs(),
-                });
-            }
-
-            const ack_reply = if (self.config.ack_policy != .none)
-                try self.encodeAckSubject(msg.sequence, consumer_seq, 1)
-            else
-                try self.allocator.dupe(u8, "");
-
-            try result.append(self.allocator, .{
-                .subject = msg.subject,
-                .headers = msg.headers,
-                .data = msg.data,
-                .sequence = msg.sequence,
-                .ack_reply = ack_reply,
-            });
-            delivered += 1;
-        }
-
         return result;
+    }
+
+    /// The next of those that were refused or not acknowledged in time.
+    fn fetchAgain(self: *Consumer) !?DeliveredMessage {
+        while (self.redeliver.items.len > 0) {
+            if (self.redeliver_start == self.redeliver.items.len) {
+                self.redeliver.clearRetainingCapacity();
+                self.redeliver_start = 0;
+                break;
+            }
+            const seq = self.redeliver.items[self.redeliver_start];
+            const p = self.pending.getPtr(seq) orelse {
+                self.redeliver_start += 1;
+                continue;
+            };
+            const spent = self.config.max_deliver > 0 and p.deliver_count >= self.config.max_deliver;
+            const msg = (if (spent) null else self.stream.getMessage(seq)) orelse {
+                self.redeliver_start += 1;
+                _ = self.pending.remove(seq);
+                self.advanceAckFloor();
+                continue;
+            };
+            const out = try self.deliver(msg, p.consumer_seq, p.deliver_count +| 1);
+            self.redeliver_start += 1;
+            p.deliver_count +|= 1;
+            p.timestamp_ns = getNowNs();
+            p.queued = false;
+            self.num_redelivered += 1;
+            return out;
+        }
+        return null;
+    }
+
+    fn fetchNew(self: *Consumer) !?DeliveredMessage {
+        const acks = self.config.ack_policy != .none;
+        const limit = if (self.config.max_ack_pending > 0) @min(self.config.max_ack_pending, max_pending) else max_pending;
+        if (acks and self.pending.count() >= limit) return null;
+        try self.pending.ensureUnusedCapacity(self.allocator, 1);
+        const msg = self.findNextMessage() orelse return null;
+        const out = self.deliver(msg, self.deliver_seq + 1, 1) catch |err| {
+            // It is still to come.
+            self.stream_cursor = msg.sequence;
+            return err;
+        };
+        self.deliver_seq += 1;
+        self.last_delivered_stream_seq = msg.sequence;
+        if (acks) self.pending.putAssumeCapacity(msg.sequence, .{
+            .consumer_seq = self.deliver_seq,
+            .deliver_count = 1,
+            .timestamp_ns = getNowNs(),
+        });
+        return out;
+    }
+
+    /// Takes over `msg`.
+    fn deliver(self: *Consumer, msg: store_mod.StoredMessage, consumer_seq: u64, deliver_count: u32) !DeliveredMessage {
+        errdefer msg.release(self.allocator);
+        return .{
+            .subject = msg.subject,
+            .headers = msg.headers,
+            .data = msg.data,
+            .sequence = msg.sequence,
+            .ack_reply = if (self.config.ack_policy != .none)
+                try self.encodeAckSubject(msg.sequence, consumer_seq, deliver_count)
+            else
+                try self.allocator.dupe(u8, ""),
+            .owned = msg.owned,
+        };
     }
 
     /// Process an acknowledgment for a stream sequence.
@@ -349,53 +335,46 @@ pub const Consumer = struct {
                 if (self.config.ack_policy == .all) {
                     self.ackUpTo(stream_seq);
                 } else {
-                    _ = self.pending.fetchRemove(stream_seq);
+                    _ = self.pending.remove(stream_seq);
                 }
                 self.advanceAckFloor();
             },
-            .nak => {
-                if (self.pending.get(stream_seq) != null) {
-                    self.redeliver.append(self.allocator, stream_seq) catch {};
-                }
+            .nak => if (self.pending.getPtr(stream_seq)) |p| self.queueAgain(stream_seq, p),
+            .progress => if (self.pending.getPtr(stream_seq)) |p| {
+                p.timestamp_ns = getNowNs();
             },
-            .progress => {
-                if (self.pending.getPtr(stream_seq)) |p| {
-                    p.timestamp_ns = getNowNs();
-                }
-            },
+            .unknown => {},
         }
+    }
+
+    fn queueAgain(self: *Consumer, seq: u64, p: *PendingMessage) void {
+        if (p.queued) return;
+        if (self.redeliver_start > self.redeliver.items.len / 2) {
+            const rest = self.redeliver.items[self.redeliver_start..];
+            std.mem.copyForwards(u64, self.redeliver.items, rest);
+            self.redeliver.shrinkRetainingCapacity(rest.len);
+            self.redeliver_start = 0;
+        }
+        self.redeliver.append(self.allocator, seq) catch return;
+        p.queued = true;
     }
 
     /// Check for ack_wait timeouts and queue expired messages for redelivery.
     pub fn checkAckTimeouts(self: *Consumer, now_ns: i64) void {
-        if (self.config.ack_policy == .none) return;
-        if (self.config.ack_wait_ns <= 0) return;
-
+        if (self.config.ack_policy == .none or self.config.ack_wait_ns <= 0) return;
         var it = self.pending.iterator();
         while (it.next()) |entry| {
-            const deadline = entry.value_ptr.timestamp_ns + self.config.ack_wait_ns;
-            if (now_ns >= deadline) {
-                // Check if not already in redeliver queue
-                var already_queued = false;
-                for (self.redeliver.items) |seq| {
-                    if (seq == entry.key_ptr.*) {
-                        already_queued = true;
-                        break;
-                    }
-                }
-                if (!already_queued) {
-                    self.redeliver.append(self.allocator, entry.key_ptr.*) catch {};
-                }
-            }
+            const p = entry.value_ptr;
+            if (now_ns >= p.timestamp_ns +| self.config.ack_wait_ns) self.queueAgain(entry.key_ptr.*, p);
         }
     }
 
-    /// Get consumer info snapshot.
     /// Returns true if this is a push consumer (has a deliver_subject).
     pub fn isPush(self: *const Consumer) bool {
         return self.config.deliver_subject != null;
     }
 
+    /// Get consumer info snapshot.
     pub fn info(self: *Consumer) ConsumerInfo {
         return .{
             .stream_name = self.stream_name,
@@ -422,21 +401,14 @@ pub const Consumer = struct {
     // --- Internal ---
 
     fn findNextMessage(self: *Consumer) ?store_mod.StoredMessage {
+        self.stream_cursor = @max(self.stream_cursor, self.stream.first_seq);
         while (self.stream_cursor < self.stream.next_seq) {
             const seq = self.stream_cursor;
             self.stream_cursor += 1;
-
-            // Skip if already pending ack
-            if (self.pending.get(seq) != null) continue;
-
-            const msg = self.stream.getMessage(seq) orelse continue;
-
-            // Apply filter subject
-            if (self.config.filter_subject) |filter| {
-                if (!subjectMatches(filter, msg.subject)) continue;
-            }
-
-            return msg;
+            // Decided by the index: a filter may leave out all there is.
+            const subject = self.stream.store.subjectOf(seq) orelse continue;
+            if (self.config.filter_subject) |filter| if (!subjectMatches(filter, subject)) continue;
+            return self.stream.getMessage(seq) orelse continue;
         }
         return null;
     }
@@ -459,6 +431,8 @@ pub const Consumer = struct {
     }
 
     fn advanceAckFloor(self: *Consumer) void {
+        // What the stream no longer has was dropped there.
+        self.ack_floor_stream = @max(self.ack_floor_stream, @min(self.stream.first_seq, self.stream_cursor) -| 1);
         var seq = self.ack_floor_stream + 1;
         while (seq < self.stream_cursor) : (seq += 1) {
             if (self.pending.get(seq) != null) break;
@@ -826,4 +800,72 @@ test "consumer isPush" {
     var push = try Consumer.init(allocator, .{ .name = "push1", .deliver_subject = "my.delivery" }, stream, "TEST");
     defer push.deinit();
     try std.testing.expect(push.isPush());
+}
+
+test "a message is refused once, however often that is said" {
+    const allocator = std.testing.allocator;
+    const stream = try stream_mod.Stream.init(allocator, .{ .name = "TEST" });
+    defer stream.deinit();
+    for (0..3) |_| _ = try stream.storeMessage("foo", null, "x", null);
+    const c = try Consumer.init(allocator, .{ .name = "C1" }, stream, "TEST");
+    defer c.deinit();
+    var first = try c.fetch(3);
+    freeDeliveredMessages(&first, allocator);
+    for (0..1000) |_| c.processAck(2, .nak);
+    c.checkAckTimeouts(std.math.maxInt(i64));
+    try std.testing.expectEqual(3, c.redeliver.items.len);
+    var again = try c.fetch(10);
+    defer freeDeliveredMessages(&again, allocator);
+    try std.testing.expectEqual(3, again.items.len);
+    try std.testing.expectEqual(2, again.items[0].sequence);
+}
+
+test "delivered no more often than allowed" {
+    const allocator = std.testing.allocator;
+    const stream = try stream_mod.Stream.init(allocator, .{ .name = "TEST" });
+    defer stream.deinit();
+    _ = try stream.storeMessage("foo", null, "x", null);
+    for ([_]i64{ 2, 1 << 40 }) |max| {
+        const c = try Consumer.init(allocator, .{ .name = "C1", .max_deliver = max }, stream, "TEST");
+        defer c.deinit();
+        for (0..4) |i| {
+            var got = try c.fetch(1);
+            defer freeDeliveredMessages(&got, allocator);
+            try std.testing.expectEqual(@intFromBool(i < max), got.items.len);
+            c.processAck(1, .nak);
+        }
+        try std.testing.expectEqual(@intFromBool(max > 4), c.pending.count());
+    }
+}
+
+test "any numbers in a configuration" {
+    const allocator = std.testing.allocator;
+    const stream = try stream_mod.Stream.init(allocator, .{ .name = "TEST" });
+    defer stream.deinit();
+    for (0..3) |_| _ = try stream.storeMessage("foo", null, "x", null);
+    for ([_]u64{ 0, 2, std.math.maxInt(u64) }, [_]usize{ 3, 2, 0 }) |start, want| {
+        const max = std.math.maxInt(i64);
+        const c = try Consumer.init(allocator, .{ .name = "C1", .deliver_policy = .by_start_sequence, .opt_start_seq = start, .ack_wait_ns = max, .max_ack_pending = max, .max_deliver = max }, stream, "TEST");
+        defer c.deinit();
+        var got = try c.fetch(10);
+        defer freeDeliveredMessages(&got, allocator);
+        try std.testing.expectEqual(want, got.items.len);
+        c.checkAckTimeouts(max - 1);
+        try std.testing.expectEqual(0, c.redeliver.items.len);
+        // Who starts behind the end gets what comes next.
+        const next = (try stream.storeMessage("foo", null, "x", null)).seq;
+        defer _ = stream.deleteMessage(next);
+        var later = try c.fetch(10);
+        defer freeDeliveredMessages(&later, allocator);
+        try std.testing.expectEqual(1, later.items.len);
+        c.processAck(std.math.maxInt(u64), .ack);
+        _ = c.info();
+    }
+}
+
+test "an answer with options is not taken for a yes" {
+    try std.testing.expectEqual(AckType.nak, parseAckPayload("-NAK {\"delay\":1000}"));
+    try std.testing.expectEqual(AckType.next, parseAckPayload("+NXT 5"));
+    try std.testing.expectEqual(AckType.term, parseAckPayload("+TERM broken"));
+    try std.testing.expectEqual(AckType.unknown, parseAckPayload("no"));
 }

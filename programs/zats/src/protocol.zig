@@ -95,6 +95,14 @@ pub const ParseError = error{
     IncompletePayload,
     InvalidPayloadLength,
     MissingField,
+    ControlLineTooLong,
+    PayloadTooLarge,
+};
+
+/// What a peer may send. Checked at the command line, before its payload has arrived.
+pub const Limits = struct {
+    max_control_line: usize = 1 << 20,
+    max_payload: usize = 1 << 30,
 };
 
 pub const ParseResult = struct {
@@ -107,59 +115,65 @@ pub const ParseResult = struct {
 /// Returns IncompleteLine if no full \r\n-terminated line is available.
 /// Returns IncompletePayload if the payload for PUB/MSG isn't fully received.
 pub fn parse(buf: []const u8) ParseError!ParseResult {
-    // Find first \r\n
-    const line_end = findCrlf(buf) orelse return ParseError.IncompleteLine;
+    return parseLimited(buf, .{});
+}
+
+/// The slices of the result point into `buf`.
+pub fn parseLimited(buf: []const u8, limits: Limits) ParseError!ParseResult {
+    const head = buf[0..@min(buf.len, limits.max_control_line +| 2)];
+    const line_end = findCrlf(head) orelse
+        return if (head.len < buf.len or head.len == limits.max_control_line +| 2) ParseError.ControlLineTooLong else ParseError.IncompleteLine;
     const line = buf[0..line_end];
 
     if (line.len == 0) return ParseError.InvalidCommand;
 
     // Match command prefix
-    if (startsWith(line, "INFO ") or startsWith(line, "INFO\t")) {
+    if (startsVerb(line, "INFO ") or startsVerb(line, "INFO\t")) {
         return .{
             .command = .{ .info = .{ .json = line[5..] } },
             .bytes_consumed = line_end + 2,
         };
     }
 
-    if (startsWith(line, "CONNECT ") or startsWith(line, "CONNECT\t")) {
+    if (startsVerb(line, "CONNECT ") or startsVerb(line, "CONNECT\t")) {
         return .{
             .command = .{ .connect = .{ .json = line[8..] } },
             .bytes_consumed = line_end + 2,
         };
     }
 
-    if (startsWith(line, "HPUB ")) {
-        return parseHpub(buf, line[5..], line_end);
+    if (startsVerb(line, "HPUB ") or startsVerb(line, "HPUB\t")) {
+        return parseHpub(buf, line[5..], line_end, limits.max_payload);
     }
 
-    if (startsWith(line, "PUB ")) {
-        return parsePub(buf, line[4..], line_end);
+    if (startsVerb(line, "PUB ") or startsVerb(line, "PUB\t")) {
+        return parsePub(buf, line[4..], line_end, limits.max_payload);
     }
 
-    if (startsWith(line, "SUB ")) {
+    if (startsVerb(line, "SUB ") or startsVerb(line, "SUB\t")) {
         return parseSub(line[4..], line_end);
     }
 
-    if (startsWith(line, "UNSUB ")) {
+    if (startsVerb(line, "UNSUB ") or startsVerb(line, "UNSUB\t")) {
         return parseUnsub(line[6..], line_end);
     }
 
-    if (startsWith(line, "HMSG ")) {
-        return parseHmsg(buf, line[5..], line_end);
+    if (startsVerb(line, "HMSG ") or startsVerb(line, "HMSG\t")) {
+        return parseHmsg(buf, line[5..], line_end, limits.max_payload);
     }
 
-    if (startsWith(line, "MSG ")) {
-        return parseMsg(buf, line[4..], line_end);
+    if (startsVerb(line, "MSG ") or startsVerb(line, "MSG\t")) {
+        return parseMsg(buf, line[4..], line_end, limits.max_payload);
     }
 
-    if (std.mem.eql(u8, line, "PING")) {
+    if (std.ascii.eqlIgnoreCase(line, "PING")) {
         return .{
             .command = .{ .ping = {} },
             .bytes_consumed = line_end + 2,
         };
     }
 
-    if (std.mem.eql(u8, line, "PONG")) {
+    if (std.ascii.eqlIgnoreCase(line, "PONG")) {
         return .{
             .command = .{ .pong = {} },
             .bytes_consumed = line_end + 2,
@@ -189,12 +203,14 @@ pub fn parse(buf: []const u8) ParseError!ParseResult {
 }
 
 /// Parse PUB <subject> [reply-to] <#bytes>\r\n<payload>\r\n
-fn parsePub(buf: []const u8, args: []const u8, line_end: usize) ParseError!ParseResult {
+fn parsePub(buf: []const u8, args: []const u8, line_end: usize, max_payload: usize) ParseError!ParseResult {
+    if (!cleanFields(args)) return ParseError.InvalidCommand;
     var it = splitSpaces(args);
 
     const subject = it.next() orelse return ParseError.MissingField;
     const second = it.next() orelse return ParseError.MissingField;
     const third = it.next();
+    if (it.next() != null) return ParseError.InvalidCommand;
 
     var reply_to: ?[]const u8 = null;
     var len_str: []const u8 = undefined;
@@ -206,8 +222,8 @@ fn parsePub(buf: []const u8, args: []const u8, line_end: usize) ParseError!Parse
         len_str = second;
     }
 
-    const payload_len = std.fmt.parseInt(usize, len_str, 10) catch
-        return ParseError.InvalidPayloadLength;
+    const payload_len = try parseLen(len_str);
+    if (payload_len > max_payload) return ParseError.PayloadTooLarge;
 
     // Check if full payload + \r\n is available
     const payload_start = line_end + 2;
@@ -233,11 +249,13 @@ fn parsePub(buf: []const u8, args: []const u8, line_end: usize) ParseError!Parse
 
 /// Parse SUB <subject> [queue group] <sid>\r\n
 fn parseSub(args: []const u8, line_end: usize) ParseError!ParseResult {
+    if (!cleanFields(args)) return ParseError.InvalidCommand;
     var it = splitSpaces(args);
 
     const subject = it.next() orelse return ParseError.MissingField;
     const second = it.next() orelse return ParseError.MissingField;
     const third = it.next();
+    if (it.next() != null) return ParseError.InvalidCommand;
 
     var queue_group: ?[]const u8 = null;
     var sid: []const u8 = undefined;
@@ -261,15 +279,16 @@ fn parseSub(args: []const u8, line_end: usize) ParseError!ParseResult {
 
 /// Parse UNSUB <sid> [max_msgs]\r\n
 fn parseUnsub(args: []const u8, line_end: usize) ParseError!ParseResult {
+    if (!cleanFields(args)) return ParseError.InvalidCommand;
     var it = splitSpaces(args);
 
     const sid = it.next() orelse return ParseError.MissingField;
     const max_str = it.next();
+    if (it.next() != null) return ParseError.InvalidCommand;
 
     var max_msgs: ?u64 = null;
     if (max_str) |s| {
-        max_msgs = std.fmt.parseInt(u64, s, 10) catch
-            return ParseError.InvalidPayloadLength;
+        max_msgs = try parseLen(s);
     }
 
     return .{
@@ -282,13 +301,15 @@ fn parseUnsub(args: []const u8, line_end: usize) ParseError!ParseResult {
 }
 
 /// Parse MSG <subject> <sid> [reply-to] <#bytes>\r\n<payload>\r\n
-fn parseMsg(buf: []const u8, args: []const u8, line_end: usize) ParseError!ParseResult {
+fn parseMsg(buf: []const u8, args: []const u8, line_end: usize, max_payload: usize) ParseError!ParseResult {
+    if (!cleanFields(args)) return ParseError.InvalidCommand;
     var it = splitSpaces(args);
 
     const subject = it.next() orelse return ParseError.MissingField;
     const sid = it.next() orelse return ParseError.MissingField;
     const third = it.next() orelse return ParseError.MissingField;
     const fourth = it.next();
+    if (it.next() != null) return ParseError.InvalidCommand;
 
     var reply_to: ?[]const u8 = null;
     var len_str: []const u8 = undefined;
@@ -300,8 +321,8 @@ fn parseMsg(buf: []const u8, args: []const u8, line_end: usize) ParseError!Parse
         len_str = third;
     }
 
-    const payload_len = std.fmt.parseInt(usize, len_str, 10) catch
-        return ParseError.InvalidPayloadLength;
+    const payload_len = try parseLen(len_str);
+    if (payload_len > max_payload) return ParseError.PayloadTooLarge;
 
     const payload_start = line_end + 2;
     const payload_end = payload_start + payload_len;
@@ -325,13 +346,15 @@ fn parseMsg(buf: []const u8, args: []const u8, line_end: usize) ParseError!Parse
 }
 
 /// Parse HPUB <subject> [reply-to] <header_len> <total_len>\r\n<headers+payload>\r\n
-fn parseHpub(buf: []const u8, args: []const u8, line_end: usize) ParseError!ParseResult {
+fn parseHpub(buf: []const u8, args: []const u8, line_end: usize, max_payload: usize) ParseError!ParseResult {
+    if (!cleanFields(args)) return ParseError.InvalidCommand;
     var it = splitSpaces(args);
 
     const subject = it.next() orelse return ParseError.MissingField;
     const second = it.next() orelse return ParseError.MissingField;
     const third = it.next() orelse return ParseError.MissingField;
     const fourth = it.next();
+    if (it.next() != null) return ParseError.InvalidCommand;
 
     var reply_to: ?[]const u8 = null;
     var hdr_len_str: []const u8 = undefined;
@@ -346,12 +369,11 @@ fn parseHpub(buf: []const u8, args: []const u8, line_end: usize) ParseError!Pars
         total_len_str = third;
     }
 
-    const header_len = std.fmt.parseInt(usize, hdr_len_str, 10) catch
-        return ParseError.InvalidPayloadLength;
-    const total_len = std.fmt.parseInt(usize, total_len_str, 10) catch
-        return ParseError.InvalidPayloadLength;
+    const header_len = try parseLen(hdr_len_str);
+    const total_len = try parseLen(total_len_str);
 
     if (total_len < header_len) return ParseError.InvalidPayloadLength;
+    if (total_len > max_payload) return ParseError.PayloadTooLarge;
 
     const data_start = line_end + 2;
     const data_end = data_start + total_len;
@@ -375,7 +397,8 @@ fn parseHpub(buf: []const u8, args: []const u8, line_end: usize) ParseError!Pars
 }
 
 /// Parse HMSG <subject> <sid> [reply-to] <header_len> <total_len>\r\n<headers+payload>\r\n
-fn parseHmsg(buf: []const u8, args: []const u8, line_end: usize) ParseError!ParseResult {
+fn parseHmsg(buf: []const u8, args: []const u8, line_end: usize, max_payload: usize) ParseError!ParseResult {
+    if (!cleanFields(args)) return ParseError.InvalidCommand;
     var it = splitSpaces(args);
 
     const subject = it.next() orelse return ParseError.MissingField;
@@ -383,6 +406,7 @@ fn parseHmsg(buf: []const u8, args: []const u8, line_end: usize) ParseError!Pars
     const third = it.next() orelse return ParseError.MissingField;
     const fourth = it.next() orelse return ParseError.MissingField;
     const fifth = it.next();
+    if (it.next() != null) return ParseError.InvalidCommand;
 
     var reply_to: ?[]const u8 = null;
     var hdr_len_str: []const u8 = undefined;
@@ -397,12 +421,11 @@ fn parseHmsg(buf: []const u8, args: []const u8, line_end: usize) ParseError!Pars
         total_len_str = fourth;
     }
 
-    const header_len = std.fmt.parseInt(usize, hdr_len_str, 10) catch
-        return ParseError.InvalidPayloadLength;
-    const total_len = std.fmt.parseInt(usize, total_len_str, 10) catch
-        return ParseError.InvalidPayloadLength;
+    const header_len = try parseLen(hdr_len_str);
+    const total_len = try parseLen(total_len_str);
 
     if (total_len < header_len) return ParseError.InvalidPayloadLength;
+    if (total_len > max_payload) return ParseError.PayloadTooLarge;
 
     const data_start = line_end + 2;
     const data_end = data_start + total_len;
@@ -476,6 +499,7 @@ pub fn encodeConnect(buf: []u8, json: []const u8) []const u8 {
 
 /// Encode PUB message: "PUB <subject> [reply] <#bytes>\r\n<payload>\r\n"
 pub fn encodePub(buf: []u8, subject: []const u8, reply_to: ?[]const u8, payload: []const u8) []const u8 {
+    if (!validField(subject) or !validOptional(reply_to)) return buf[0..0];
     const reply_len: usize = if (reply_to) |r| 1 + r.len else 0;
     const required = 4 + subject.len + reply_len + 1 + decDigits(payload.len) + 2 + payload.len + 2;
     if (buf.len < required) return buf[0..0];
@@ -505,6 +529,7 @@ pub fn encodePub(buf: []u8, subject: []const u8, reply_to: ?[]const u8, payload:
 
 /// Encode SUB message: "SUB <subject> [queue] <sid>\r\n"
 pub fn encodeSub(buf: []u8, subject: []const u8, queue_group: ?[]const u8, sid: []const u8) []const u8 {
+    if (!validField(subject) or !validOptional(queue_group) or !validField(sid)) return buf[0..0];
     const queue_len: usize = if (queue_group) |q| 1 + q.len else 0;
     const required = 4 + subject.len + queue_len + 1 + sid.len + 2;
     if (buf.len < required) return buf[0..0];
@@ -530,6 +555,7 @@ pub fn encodeSub(buf: []u8, subject: []const u8, queue_group: ?[]const u8, sid: 
 
 /// Encode UNSUB message: "UNSUB <sid> [max_msgs]\r\n"
 pub fn encodeUnsub(buf: []u8, sid: []const u8, max_msgs: ?u64) []const u8 {
+    if (!validField(sid)) return buf[0..0];
     const max_len: usize = if (max_msgs) |m| 1 + decDigits(m) else 0;
     const required = 6 + sid.len + max_len + 2;
     if (buf.len < required) return buf[0..0];
@@ -551,6 +577,7 @@ pub fn encodeUnsub(buf: []u8, sid: []const u8, max_msgs: ?u64) []const u8 {
 
 /// Encode MSG message: "MSG <subject> <sid> [reply] <#bytes>\r\n<payload>\r\n"
 pub fn encodeMsg(buf: []u8, subject: []const u8, sid: []const u8, reply_to: ?[]const u8, payload: []const u8) []const u8 {
+    if (!validField(subject) or !validField(sid) or !validOptional(reply_to)) return buf[0..0];
     const reply_len: usize = if (reply_to) |r| 1 + r.len else 0;
     const required = 4 + subject.len + 1 + sid.len + reply_len + 1 + decDigits(payload.len) + 2 + payload.len + 2;
     if (buf.len < required) return buf[0..0];
@@ -584,6 +611,7 @@ pub fn encodeMsg(buf: []u8, subject: []const u8, sid: []const u8, reply_to: ?[]c
 
 /// Encode HPUB message: "HPUB <subject> [reply] <hdr_len> <total_len>\r\n<headers><payload>\r\n"
 pub fn encodeHpub(buf: []u8, subject: []const u8, reply_to: ?[]const u8, headers: []const u8, payload: []const u8) []const u8 {
+    if (!validField(subject) or !validOptional(reply_to)) return buf[0..0];
     const reply_len: usize = if (reply_to) |r| 1 + r.len else 0;
     const required = 5 + subject.len + reply_len + 1 + decDigits(headers.len) +
         1 + decDigits(headers.len + payload.len) + 2 + headers.len + payload.len + 2;
@@ -620,6 +648,7 @@ pub fn encodeHpub(buf: []u8, subject: []const u8, reply_to: ?[]const u8, headers
 
 /// Encode HMSG message: "HMSG <subject> <sid> [reply] <hdr_len> <total_len>\r\n<headers><payload>\r\n"
 pub fn encodeHmsg(buf: []u8, subject: []const u8, sid: []const u8, reply_to: ?[]const u8, headers: []const u8, payload: []const u8) []const u8 {
+    if (!validField(subject) or !validField(sid) or !validOptional(reply_to)) return buf[0..0];
     const reply_len: usize = if (reply_to) |r| 1 + r.len else 0;
     const required = 5 + subject.len + 1 + sid.len + reply_len + 1 + decDigits(headers.len) +
         1 + decDigits(headers.len + payload.len) + 2 + headers.len + payload.len + 2;
@@ -777,6 +806,38 @@ pub fn jsonGetBool(json: []const u8, key: []const u8) ?bool {
 
 // --- Helpers ---
 
+/// Up to nine digits and nothing else, as nats-server reads them.
+fn parseLen(s: []const u8) ParseError!usize {
+    if (s.len == 0 or s.len > 9) return ParseError.InvalidPayloadLength;
+    var n: usize = 0;
+    for (s) |c| {
+        if (c < '0' or c > '9') return ParseError.InvalidPayloadLength;
+        n = n * 10 + (c - '0');
+    }
+    return n;
+}
+
+/// A line feed inside a subject would end the line for those it is delivered to.
+fn cleanFields(args: []const u8) bool {
+    for (args) |c| if ((c < ' ' and c != '\t') or c == 0x7f) return false;
+    return true;
+}
+
+/// Whether this can be written as one field of a command.
+pub fn validField(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |c| if (c <= ' ' or c == 0x7f) return false;
+    return true;
+}
+
+fn validOptional(s: ?[]const u8) bool {
+    return validField(s orelse return true);
+}
+
+fn startsVerb(line: []const u8, verb: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(line, verb);
+}
+
 fn findCrlf(buf: []const u8) ?usize {
     if (buf.len < 2) return null;
     for (0..buf.len - 1) |i| {
@@ -790,7 +851,11 @@ fn startsWith(haystack: []const u8, prefix: []const u8) bool {
     return std.mem.eql(u8, haystack[0..prefix.len], prefix);
 }
 
-/// Split on spaces, skipping consecutive spaces
+fn isGap(c: u8) bool {
+    return c == ' ' or c == '\t';
+}
+
+/// Split on spaces and tabs, skipping consecutive ones
 fn splitSpaces(s: []const u8) SpaceIterator {
     return .{ .buf = s, .pos = 0 };
 }
@@ -801,13 +866,13 @@ const SpaceIterator = struct {
 
     pub fn next(self: *SpaceIterator) ?[]const u8 {
         // Skip leading spaces
-        while (self.pos < self.buf.len and self.buf[self.pos] == ' ') {
+        while (self.pos < self.buf.len and isGap(self.buf[self.pos])) {
             self.pos += 1;
         }
         if (self.pos >= self.buf.len) return null;
 
         const start = self.pos;
-        while (self.pos < self.buf.len and self.buf[self.pos] != ' ') {
+        while (self.pos < self.buf.len and !isGap(self.buf[self.pos])) {
             self.pos += 1;
         }
         return self.buf[start..self.pos];
@@ -1103,4 +1168,45 @@ test "encoders reject undersized buffers instead of overflowing" {
     try std.testing.expectEqual(@as(usize, 0), encodePong(&empty).len);
     try std.testing.expectEqual(@as(usize, 0), encodeOk(&empty).len);
     try std.testing.expectEqual(@as(usize, 0), encodeErr(&empty, "boom").len);
+}
+
+test "a length is up to nine digits, and what is over the limits is refused at the line" {
+    const E = ParseError;
+    for ([_][]const u8{ "18446744073709551615", "18446744073709551613", "1000000000", "-1", "+5", "1_0", "0x5", "5a" }) |len| {
+        var buf: [128]u8 = undefined;
+        for ([_][]const u8{ "PUB x {s}\r\nhello\r\n", "MSG x 1 {s}\r\nhello\r\n", "HPUB x 0 {s}\r\nhello\r\n", "HPUB x {s} 5\r\nhello\r\n", "HMSG x 1 0 {s}\r\nhello\r\n" }) |form| {
+            const at = std.mem.indexOf(u8, form, "{s}").?;
+            const line = try std.fmt.bufPrint(&buf, "{s}{s}{s}", .{ form[0..at], len, form[at + 3 ..] });
+            try std.testing.expectError(E.InvalidPayloadLength, parse(line));
+        }
+    }
+    const limits: Limits = .{ .max_control_line = 16, .max_payload = 5 };
+    _ = try parseLimited("PUB x 5\r\nhello\r\n", limits);
+    try std.testing.expectError(E.PayloadTooLarge, parseLimited("PUB x 6\r\n", limits));
+    try std.testing.expectError(E.PayloadTooLarge, parseLimited("HPUB x 0 6\r\n", limits));
+    try std.testing.expectError(E.PayloadTooLarge, parseLimited("MSG x 1 6\r\n", limits));
+    try std.testing.expectError(E.PayloadTooLarge, parseLimited("HMSG x 1 0 6\r\n", limits));
+    _ = try parseLimited("SUB 789012345 16\r\n", limits);
+    try std.testing.expectError(E.ControlLineTooLong, parseLimited("SUB 7890123456 17\r\n", limits));
+    try std.testing.expectError(E.IncompleteLine, parseLimited("SUB 789012345 16\r", limits));
+    try std.testing.expectError(E.ControlLineTooLong, parseLimited("SUB 789012345 16xx", limits));
+}
+
+test "a field can neither end a line nor begin another command" {
+    for ([_][]const u8{ "PUB a\nb 1\r\nx\r\n", "PUB a b\rc 1\r\nx\r\n", "SUB a\x00b 1\r\n", "SUB a b 1 2\r\n", "UNSUB 1 2 3\r\n", "PUB a b 1 1\r\nx\r\n", "HPUB a b 0 1 1\r\nx\r\n" }) |line|
+        try std.testing.expectError(ParseError.InvalidCommand, parse(line));
+    var buf: [256]u8 = undefined;
+    for ([_][]const u8{ "", "a b", "a\r\nPUB c 0\r\n", "a\tb" }) |bad| {
+        try std.testing.expectEqual(0, encodePub(&buf, bad, null, "x").len);
+        try std.testing.expectEqual(0, encodePub(&buf, "a", bad, "x").len);
+        try std.testing.expectEqual(0, encodeSub(&buf, bad, null, "1").len);
+        try std.testing.expectEqual(0, encodeSub(&buf, "a", bad, "1").len);
+        try std.testing.expectEqual(0, encodeUnsub(&buf, bad, null).len);
+        try std.testing.expectEqual(0, encodeMsg(&buf, bad, "1", null, "x").len);
+        try std.testing.expectEqual(0, encodeMsg(&buf, "a", "1", bad, "x").len);
+        try std.testing.expectEqual(0, encodeHpub(&buf, bad, null, "", "x").len);
+        try std.testing.expectEqual(0, encodeHmsg(&buf, "a", "1", bad, "", "x").len);
+    }
+    // nats-server takes tabs between fields, and commands in any case.
+    try std.testing.expectEqualStrings("q", (try parse("sub\ta\t q 1\r\n")).command.sub.queue_group.?);
 }

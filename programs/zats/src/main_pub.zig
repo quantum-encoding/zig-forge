@@ -32,7 +32,11 @@ pub fn main(init: std.process.Init) !void {
             const server_str = args[i];
             if (std.mem.indexOf(u8, server_str, ":")) |colon| {
                 config.host = server_str[0..colon];
-                config.port = std.fmt.parseInt(u16, server_str[colon + 1 ..], 10) catch 4222;
+                config.port = std.fmt.parseInt(u16, server_str[colon + 1 ..], 10) catch {
+                    try stderr.print("Error: not a port: {s}\n", .{server_str[colon + 1 ..]});
+                    try stderr.flush();
+                    std.process.exit(2);
+                };
             } else {
                 config.host = server_str;
             }
@@ -54,13 +58,13 @@ pub fn main(init: std.process.Init) !void {
     const subj = subject orelse {
         try stderr.print("Error: subject required\nUsage: zats-pub SUBJECT MESSAGE\n", .{});
         try stderr.flush();
-        return;
+        std.process.exit(1);
     };
 
     const msg = message orelse {
         try stderr.print("Error: message required\nUsage: zats-pub SUBJECT MESSAGE\n", .{});
         try stderr.flush();
-        return;
+        std.process.exit(1);
     };
 
     var client = try zats.NatsClient.init(arena, config);
@@ -69,10 +73,11 @@ pub fn main(init: std.process.Init) !void {
     client.connect() catch |err| {
         try stderr.print("Error: failed to connect to {s}:{d} ({any})\n", .{ config.host, config.port, err });
         try stderr.flush();
-        return;
+        std.process.exit(1);
     };
 
     try client.publish(subj, msg);
+    try client.flush();
 
     try stdout.print("Published [{s}]: {s}\n", .{ subj, msg });
     try stdout.flush();

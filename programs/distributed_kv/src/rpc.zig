@@ -412,7 +412,8 @@ pub const RpcServer = struct {
         var addr: std.posix.sockaddr.in = .{
             .family = std.posix.AF.INET,
             .port = std.mem.nativeToBig(u16, self.port),
-            .addr = 0, // INADDR_ANY
+            // Nothing here asks who is calling.
+            .addr = std.mem.nativeToBig(u32, 0x7f000001),
         };
         bindSocket(sock, &addr, @sizeOf(@TypeOf(addr))) catch return error.BindFailed;
 
@@ -743,4 +744,15 @@ test "node address to sockaddr" {
     const addr = try NodeAddress.parse("127.0.0.1:8080");
     const sockaddr = try addr.toSockaddr();
     try std.testing.expectEqual(std.posix.AF.INET, sockaddr.family);
+}
+
+test "the server listens on this machine only" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var server = RpcServer.init(std.testing.allocator, 0);
+    defer server.deinit();
+    try server.start();
+    var addr: std.posix.sockaddr.in = undefined;
+    var len: std.posix.socklen_t = @sizeOf(@TypeOf(addr));
+    try std.testing.expectEqual(0, std.c.getsockname(server.socket.?, @ptrCast(&addr), &len));
+    try std.testing.expectEqual(std.mem.nativeToBig(u32, 0x7f000001), addr.addr);
 }
