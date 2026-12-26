@@ -14,7 +14,11 @@
 //!
 //! JS host must provide:
 //!   env.js_get_random_bytes(ptr: i32, len: i32) → void
-//!   (fills memory[ptr..ptr+len] with crypto-secure random bytes)
+//!   (fills memory[ptr..ptr+len] with crypto-secure random bytes, or throws)
+//!
+//! The host writes secrets, messages and expected MACs to get_input_ptr(), at most
+//! get_input_size() bytes at a time, and wipes them with clear_input_buf(). Any other place in
+//! the instance's memory may be the module's stack or data.
 //!
 //! ──────────────────────────────────────────────────────────────────────
 //!  LIFECYCLE CONTRACT — read before integrating
@@ -57,42 +61,44 @@ var g_error_code: i32 = 0;
 
 pub const ERR_OK: i32 = 0;
 pub const ERR_INVALID_INPUT: i32 = -1;
+pub const ERR_NO_RANDOM: i32 = -2;
 
 const hex_chars = "0123456789abcdef";
 
-/// Per-call counter mixed into the native (test-only) RNG seed. Never read on
-/// the wasm target (the whole native branch is comptime-eliminated there).
-var native_seed_ctr: u64 = 0;
+/// Room for the longest secret, the longest message and an expected MAC.
+var g_input_buf: [MAX_SECRET + MAX_MESSAGE + 64]u8 = undefined;
 
-/// Import crypto-secure random bytes from the JS host (crypto.getRandomValues).
-/// Only linked on the wasm32-freestanding target; native builds (the test
-/// target) use a std.Random CSPRNG via getRandomBytes below so the module can
-/// be compiled and exercised without a JS host.
+const MAX_SECRET = 4096;
+const MAX_MESSAGE = 65536;
+
+const is_worker = builtin.target.cpu.arch == .wasm32 and builtin.target.os.tag == .freestanding;
+
+/// Fills with crypto.getRandomValues; a throw in there ends the call.
 extern "env" fn js_get_random_bytes(ptr: [*]u8, len: u32) void;
 
-/// Fill ptr[0..len] with crypto-secure random bytes. On wasm this delegates to
-/// the JS host import (unchanged ABI); on native it uses a std.Random CSPRNG.
-/// The comptime branch means the extern symbol is never referenced in a native
-/// build, so the test executable links cleanly.
-fn getRandomBytes(ptr: [*]u8, len: u32) void {
-    if (comptime builtin.target.cpu.arch == .wasm32) {
-        js_get_random_bytes(ptr, len);
-    } else {
-        // Native (test-only) path — production is wasm and always uses the JS
-        // host import above. Seed a CSPRNG from the destination address plus a
-        // per-call counter so the generate_api_key test can exercise the full
-        // code path (format assertions only) without a JS host. This branch is
-        // never compiled into the shipped wasm binary (comptime-eliminated), so
-        // its entropy quality is irrelevant to production.
-        native_seed_ctr +%= 1;
-        var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
-        const mix: u64 = @intFromPtr(ptr) ^ (native_seed_ctr *% 0x9E3779B97F4A7C15);
-        var i: usize = 0;
-        while (i < seed.len) : (i += 1) {
-            seed[i] = @truncate(mix >> @intCast((i % 8) * 8));
-        }
-        var csprng = std.Random.DefaultCsprng.init(seed);
-        csprng.random().bytes(ptr[0..len]);
+/// Fill `bytes` with random bytes for a key, from the JS host or the operating system. False
+/// if the system has none to give. A target without a source does not compile: keys that can
+/// be guessed look like any others.
+fn getRandomBytes(bytes: *[32]u8) bool {
+    if (comptime is_worker) {
+        js_get_random_bytes(bytes, bytes.len);
+        return true;
+    }
+    switch (comptime builtin.target.os.tag) {
+        // At most 256 bytes come whole or not at all: getrandom(2).
+        .linux => while (true) {
+            const rc = std.os.linux.getrandom(bytes, bytes.len, 0);
+            switch (std.os.linux.errno(rc)) {
+                .SUCCESS => return rc == bytes.len,
+                .INTR => continue,
+                else => return false,
+            }
+        },
+        .macos, .ios, .tvos, .watchos, .visionos, .freebsd, .netbsd, .openbsd => {
+            std.c.arc4random_buf(bytes, bytes.len);
+            return true;
+        },
+        else => @compileError("zig_voidnote_keys has no source of random bytes on this target"),
     }
 }
 
@@ -139,17 +145,22 @@ fn secureWipe(buf: []u8) void {
 // ==========================================================================
 
 /// Generate a VoidNote API key: "vn_" + 64 lowercase hex chars (32 random bytes).
-/// Returns 67 on success, 0 on error.
+/// Returns 67 on success, 0 when the system has no random bytes to give.
 /// Read the key with get_result_ptr() / get_result_len(), then call
 /// clear_result_buf() to wipe it. See the file-header LIFECYCLE CONTRACT.
 pub export fn generate_api_key() u32 {
     // Wipe any leftover bytes from a previous call. Defense-in-depth: even
     // if a previous caller forgot to clear_result_buf(), we don't leave a
-    // longer/older result mingled with the new key in g_result_buf.
+    // longer/older result mingled with the new key in g_result_buf. The length too: a JS host
+    // that throws ends the call at getRandomBytes.
     zeroResultBuf();
+    g_result_len = 0;
 
     var raw: [32]u8 = undefined;
-    getRandomBytes(&raw, 32);
+    if (!getRandomBytes(&raw)) {
+        g_error_code = ERR_NO_RANDOM;
+        return 0;
+    }
 
     g_result_buf[0] = 'v';
     g_result_buf[1] = 'n';
@@ -168,7 +179,7 @@ pub export fn generate_api_key() u32 {
 
 /// Compute HMAC-SHA256(secret, message).
 /// Writes 64 lowercase hex chars to the result buffer.
-/// Returns 64 on success, 0 on invalid input.
+/// Returns 64 on success, 0 on invalid input and the result is then empty.
 /// Read result with get_result_ptr() / get_result_len(), then call
 /// clear_result_buf() if the MAC is sensitive in your threat model.
 pub export fn hmac_sha256(
@@ -177,12 +188,13 @@ pub export fn hmac_sha256(
     msg_ptr: [*]const u8,
     msg_len: u32,
 ) u32 {
-    if (secret_len == 0 or secret_len > 4096 or msg_len > 65536) {
+    // Wipe any leftover result bytes: a refused call must not leave the last key readable.
+    zeroResultBuf();
+    g_result_len = 0;
+    if (secret_len == 0 or secret_len > MAX_SECRET or msg_len > MAX_MESSAGE) {
         g_error_code = ERR_INVALID_INPUT;
         return 0;
     }
-    // Wipe any leftover result bytes before writing the new MAC.
-    zeroResultBuf();
     var mac = hmacSha256(secret_ptr[0..secret_len], msg_ptr[0..msg_len]);
     for (mac, 0..) |byte, i| {
         g_result_buf[i * 2]     = hex_chars[byte >> 4];
@@ -233,7 +245,21 @@ pub export fn get_result_len() u32 {
     return @intCast(g_result_len);
 }
 
-/// Last error code (0 = ok, -1 = invalid input)
+/// Where the host may write what it passes to the functions above
+pub export fn get_input_ptr() [*]u8 {
+    return &g_input_buf;
+}
+
+pub export fn get_input_size() u32 {
+    return g_input_buf.len;
+}
+
+/// Wipe the input buffer. The host MUST call this after a call that took a secret.
+pub export fn clear_input_buf() void {
+    secureWipe(&g_input_buf);
+}
+
+/// Last error code (0 = ok, -1 = invalid input, -2 = no random bytes)
 pub export fn get_error_code() i32 {
     return g_error_code;
 }
