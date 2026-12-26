@@ -26,7 +26,7 @@ All of `src/`, the header and `build.zig`, asking what a hostile or broken serve
 |---|---|
 | `zig build test`, empty cache | 69 of 69, with Zig 0.17.0 and 0.16.0 |
 | The core's tests as a 32-bit ARM program (QEMU) | 32 of 32 |
-| Lists of coins and history, with fields changed, missing or of another type and bytes overwritten, against Python's `json` and the rules above; counts and small buffers too | 1,404,461 replies: no difference, but that Python rounds `5707e-557` to 0 and the library refuses it |
+| Lists of coins and history, with fields changed, missing or of another type and bytes overwritten, against Python's `json` and the rules above; counts and small buffers too | 1,404,461 replies: no difference, but that Python rounds `5707e-557` to 0 and the library refuses it. Replies with a member twice, or fractions above 2^53, were not compared |
 | 20 changes to the code, one at a time | a test fails for each |
 | `zig-lens --strict` | clean |
 

@@ -32,8 +32,8 @@ wallet that uses the C functions, and what a caller can get wrong without an err
 |---|---|
 | `zig build test`, empty cache | 594 of 594, with Zig 0.17.0 and 0.16.0 |
 | The module's tests as a 32-bit ARM program (QEMU) | 100 of 100 |
-| Coin selection against a second implementation in Python and the old code; every subset of the wallets of up to 11 coins | 17,952,748 wallets, 11,834,409 of them with every subset: never a higher fee than largest-first, nor more inputs |
-| Signing, HD keys, addresses, whole transactions, parsing and Merkle proofs against coincurve 20, python-bitcoinlib 0.12.2, bip32 and bech32 | before: 12,883,366 cases, with the differences listed above; after: 5,643,925, and no difference but the lengths written too long, which python-bitcoinlib takes |
+| Coin selection against a second implementation in Python and the old code; every subset of the wallets of up to 11 coins | 17,952,748 wallets, 11,834,409 of them with every subset of no more inputs than largest-first takes, none of which was better: never a higher fee than largest-first, nor more inputs |
+| Signing, HD keys, addresses, whole transactions, parsing and Merkle proofs against coincurve 20, python-bitcoinlib 0.12.2, bip32 and bech32 | before: 12,883,366 cases, with the differences listed above; after: 5,643,925, and two differences: python-bitcoinlib takes lengths written too long (225), and only the library reads transactions without inputs (1,017) |
 | 34 changes to the code, one at a time | a test fails for each |
 | `zig-lens --strict` | clean |
 
