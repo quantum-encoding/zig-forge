@@ -12,6 +12,7 @@ const crypto = std.crypto;
 const Sha256 = crypto.hash.sha2.Sha256;
 const hs = @import("http-sentinel");
 const HttpClient = hs.HttpClient;
+const ClientPool = hs.ClientPool;
 
 // ── Side-channel mitigations guard ────────────────────────────
 //
@@ -56,7 +57,7 @@ pub const RsaPublicKey = struct {
 
 // ── JWKS Cache ─────────────────────────────────────────────────
 
-const MAX_JWKS_KEYS = 8;
+pub const MAX_JWKS_KEYS = 8;
 
 pub const CachedKey = struct {
     kid: [128]u8 = undefined,
@@ -78,6 +79,54 @@ pub const JwksCache = struct {
 
     pub fn isStale(self: *const JwksCache, now_epoch: i64) bool {
         return self.count == 0 or (now_epoch - self.fetched_at > 24 * 3600);
+    }
+};
+
+/// The keys of one issuer, for all threads of the server.
+pub const KeySource = struct {
+    url: []const u8,
+    fetch: *const fn (std.mem.Allocator, *HttpClient, []const u8, i64) anyerror!JwksCache = fetchJwks,
+    /// Guards what follows, during a fetch too: one thread asks, the others wait for its answer.
+    lock: std.Io.Mutex = .init,
+    cache: JwksCache = .{},
+    tried_at: ?i64 = null,
+    failed: bool = false,
+
+    /// Anybody can send a token that names a key nobody has, and each would be a request to the
+    /// issuer.
+    const seconds_between_fetches = 60;
+    const seconds_between_failures = 5;
+
+    pub fn verify(self: *KeySource, allocator: std.mem.Allocator, clients: *ClientPool, token: []const u8, now: i64) !VerifiedClaims {
+        const keys = try self.current(allocator, clients, now, null);
+        return verifyJwt(allocator, token, &keys) catch |err| {
+            if (err != error.KeyNotFound) return err;
+            // The issuer may have changed its keys.
+            const newer = try self.current(allocator, clients, now, keys.fetched_at);
+            return verifyJwt(allocator, token, &newer);
+        };
+    }
+
+    /// A copy of the keys, fetched later than `seen` if that is given and it may be asked again.
+    pub fn current(self: *KeySource, allocator: std.mem.Allocator, clients: *ClientPool, now: i64, seen: ?i64) !JwksCache {
+        self.lock.lockUncancelable(clients.io);
+        defer self.lock.unlock(clients.io);
+
+        const stale = self.cache.isStale(now);
+        if (!stale and (seen == null or self.cache.fetched_at != seen.?)) return self.cache;
+        const pause: i64 = if (self.failed) seconds_between_failures else seconds_between_fetches;
+        if (self.tried_at) |at| if (now -| at < pause) {
+            return if (stale) error.JwksFetchFailed else self.cache;
+        };
+
+        const client = try clients.acquire();
+        defer clients.release(client);
+        self.tried_at = now;
+        self.failed = true;
+        const fetched = self.fetch(allocator, client, self.url, now) catch return error.JwksFetchFailed;
+        self.cache = fetched;
+        self.failed = false;
+        return self.cache;
     }
 };
 
@@ -286,7 +335,7 @@ pub fn fetchJwks(
     url: []const u8,
     now_epoch: i64,
 ) !JwksCache {
-    var response = client.get(url, &.{}) catch return error.JwksFetchFailed;
+    var response = client.getWithOptions(url, &.{}, .{ .timeout_ns = 10 * std.time.ns_per_s, .max_body_size = 1024 * 1024 }) catch return error.JwksFetchFailed;
     defer response.deinit();
 
     if (response.status != .ok) return error.JwksFetchFailed;

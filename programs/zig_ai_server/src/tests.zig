@@ -856,6 +856,7 @@ test {
     _ = @import("audio.zig");
     _ = @import("vision.zig");
     _ = @import("gcp.zig");
+    _ = @import("shared_test.zig");
     _ = @import("vertex.zig");
     _ = @import("chat.zig");
     _ = @import("agent.zig");
