@@ -599,8 +599,11 @@ pub const Parser = struct {
                             .inline_frozen => return error.CannotExtendInlineTable,
                             .explicit_header => return error.DuplicateTable,
                             .aot_element => return error.DuplicateTable,
-                            // implicit_header or implicit_dotted: descend.
-                            else => current = t,
+                            else => {
+                                // Dotted keys define it, so no header can from here on.
+                                t.kind = .implicit_dotted;
+                                current = t;
+                            },
                         }
                     },
                     else => return error.DuplicateKey,
@@ -1803,6 +1806,7 @@ test "a header below a table of dotted keys" {
     const apple = t.get("fruit").?.table.get("apple").?.table;
     try testing.expectEqual(true, apple.get("texture").?.table.get("smooth").?.boolean);
     try testing.expectError(error.DuplicateTable, parseToml(testing.allocator, "[fruit]\napple.color = 1\n[fruit.apple]\n"));
+    try testing.expectError(error.DuplicateTable, parseToml(testing.allocator, "[a.b.c]\n[a]\nb.d = 1\n[a.b]\n"));
 }
 
 test "headers, dotted keys and inline values have one depth together" {
