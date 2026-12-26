@@ -7,8 +7,9 @@ A pure-Zig implementation of Base58 and Base58Check encoding for Bitcoin, Tron, 
 - **Multiple alphabets**: Bitcoin/Tron/IPFS (default), Ripple/XRP, Flickr
 - **Base58Check**: SHA-256d (double SHA-256) checksum, externally validated against published test vectors from Bitcoin Core, Satoshi's genesis address, and Tron's USDT contract address
 - **Versioned helpers**: `encodeCheckVersioned` / `decodeCheckVersioned` make the network version byte explicit and reject cross-network address reuse (BTC address fed to a Tron decoder errors with `WrongVersion`)
-- **DoS-guarded**: decoder rejects inputs longer than `MAX_DECODE_INPUT` (1 KiB); encoder rejects inputs longer than `MAX_ENCODE_INPUT` (4 KiB), closing the O(n²) encoder CPU-DoS
+- **DoS-guarded**: decoder rejects inputs longer than `MAX_DECODE_INPUT` (1 KiB); encoder rejects inputs longer than `MAX_ENCODE_INPUT` (4 KiB), closing the O(n²) encoder CPU-DoS. What the encoder makes of more than about 750 bytes is too long for the decoder
 - **Buffered helpers**: `StreamEncoder`/`StreamDecoder` are bounded-capacity convenience buffers (Base58 base conversion is non-streamable — carries propagate across the whole input — so these are *not* true streams)
+- **Wiped buffers**: the working buffers are zeroed before they are freed, as a private key may have been in them (WIF, xprv)
 - **Leading Zero Preservation**: Correctly preserves leading zero bytes as '1' characters
 - **Comprehensive Tests**: Full test coverage including edge cases and known vectors
 - **Benchmarks**: Performance measurement suite
@@ -216,7 +217,7 @@ Decode, verify the SHA-256d checksum, AND verify the version byte. Returns just 
 
 #### `encodeWith(allocator, alphabet: *const Alphabet, data: []const u8) ![]u8`
 #### `decodeWith(allocator, alphabet: *const Alphabet, encoded: []const u8) ![]u8`
-Alphabet-parameterized variants. Use `&Alphabet.ripple` for XRP, `&Alphabet.flickr` for Flickr short URLs, `&Alphabet.bitcoin` for the default.
+Alphabet-parameterized variants. `encodeCheckWith` and `decodeCheckWith` are the same with the checksum: XRP Ledger addresses are `&Alphabet.ripple` with the version byte 0x00. Use `&Alphabet.ripple` for XRP, `&Alphabet.flickr` for Flickr short URLs, `&Alphabet.bitcoin` for the default.
 
 ### Types
 
@@ -252,7 +253,7 @@ Empty input is not an error: encoding or decoding an empty slice returns an empt
 - **Base58 Standard**: Bitcoin implementation
 - **Checksum Algorithm**: SHA-256d (`SHA256(SHA256(data))`)
 - **Checksum Size**: 4 bytes (first 4 bytes of the SHA-256d output)
-- **Zig Version**: 0.16.0 (see `build.zig.zon` `minimum_zig_version`)
+- **Zig Version**: 0.17.0; 0.16.0 builds it too
 - **Memory**: Zero-copy where possible, allocator-based
 
 ## Examples
@@ -305,7 +306,7 @@ zbase58 encode "protocol_buffer_data"
 
 ## Implementation Notes
 
-- Uses Zig 0.16 std library with proper allocation patterns
+- Uses the Zig std library with proper allocation patterns
 - All memory allocated through Allocator interface
 - Error handling with proper defer cleanup
 - 16-bit arithmetic to prevent overflow in base conversion

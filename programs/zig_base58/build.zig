@@ -63,16 +63,18 @@ pub fn build(b: *std.Build) void {
     // ==========================================================================
     // Tests
     // ==========================================================================
-    const tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/base58.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
     const test_step = b.step("test", "Run unit tests");
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    // ReleaseFast too: only there does a test see whether buffers are wiped.
+    for ([_]Optimize{ optimize, Optimize.ReleaseFast }) |mode| {
+        const tests = b.addTest(.{
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/base58.zig"),
+                .target = target,
+                .optimize = mode,
+            }),
+        });
+        test_step.dependOn(&b.addRunArtifact(tests).step);
+    }
 
     // ==========================================================================
     // Benchmarks
