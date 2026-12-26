@@ -13,7 +13,8 @@ const vfs = @import("vfs.zig");
 const Error = vfs.Error;
 const Allocator = std.mem.Allocator;
 
-pub const Model = enum { ordered, unordered };
+/// `sectors` is `unordered`, and a write that is torn is so between two sectors of the file, as on a disk.
+pub const Model = enum { ordered, unordered, sectors };
 
 const Node = struct {
     kind: vfs.Kind,
@@ -37,9 +38,17 @@ pub const CrashFs = struct {
     arena: Allocator,
     nodes: std.ArrayList(Node) = .empty,
     log: std.ArrayList(Op) = .empty,
-    /// Changes that still succeed; then every operation fails.
+    /// Changes, and flushes that have something to do, that still succeed; then every operation fails.
     budget: usize = std.math.maxInt(usize),
     cut: bool = false,
+    /// Bytes left on the disk; a name takes `name_room`. Not known to `settle` and `afterCut`.
+    room: usize = std.math.maxInt(usize),
+    /// What changes now is in /run, in memory, and takes nothing of the disk.
+    in_memory: bool = false,
+    /// Names that can still be made, on a disk that runs out of inodes.
+    names: usize = std.math.maxInt(usize),
+    /// Flushes fail for want of room, as where blocks are given out late.
+    sync_full: bool = false,
     /// Nothing but /run can be changed.
     read_only: bool = false,
 
@@ -68,6 +77,9 @@ pub const CrashFs = struct {
             .unlink = unlink,
             .rmdir = rmdir,
             .syncDir = syncDir,
+            .syncAll = syncAll,
+            .mkdirOwn = mkdirOwn,
+            .ownAs = ownAs,
         } };
     }
 
@@ -77,14 +89,15 @@ pub const CrashFs = struct {
         while (out.nodes.items.len < self.nodes.items.len) try out.nodes.append(arena, .{ .kind = .other });
         for (self.log.items) |op| {
             var torn = false;
-            if (!op.settled and model == .unordered) switch (random.uintLessThan(u8, 4)) {
+            if (!op.settled and model != .ordered) switch (random.uintLessThan(u8, 4)) {
                 0, 1 => continue,
                 2 => torn = true,
                 else => {},
             };
             switch (op.what) {
                 .write => |w| if (torn) {
-                    const some = random.uintAtMost(usize, w.bytes.len);
+                    var some = random.uintAtMost(usize, w.bytes.len);
+                    if (model == .sectors) some = (@as(usize, @intCast(w.offset)) + some) / 512 * 512 -| @as(usize, @intCast(w.offset));
                     try out.apply(.{ .write = .{ .ino = w.ino, .offset = w.offset, .bytes = w.bytes[0..some] } });
                     continue;
                 },
@@ -155,9 +168,61 @@ pub const CrashFs = struct {
     fn change(self: *CrashFs, what: @FieldType(Op, "what")) Error!void {
         if (self.budget == 0) self.cut = true;
         if (self.cut) return error.IoFailed;
+        self.takeRoom(what) catch |e| {
+            // As much of a write as there is room for is there.
+            if (what == .write and self.room != 0) {
+                const w = what.write;
+                const has = self.nodes.items[w.ino].data.items.len + self.room;
+                if (has > w.offset) try self.change(.{ .write = .{ .ino = w.ino, .offset = w.offset, .bytes = w.bytes[0..@intCast(has - w.offset)] } });
+            }
+            return e;
+        };
         self.budget -= 1;
         try self.log.append(self.arena, .{ .what = what });
         try self.apply(what);
+    }
+
+    /// Of what `dir` (or everything, for null) has in names, and the file `ino` in content. The power may
+    /// fail before it as before any change.
+    fn flush(self: *CrashFs, names: bool, of_node: ?u32) Error!void {
+        if (self.cut) return error.IoFailed;
+        var counted = false;
+        for (self.log.items) |*op| {
+            const node: u32 = switch (op.what) {
+                .add => |o| if (names) o.dir else continue,
+                .remove => |o| if (names) o.dir else continue,
+                .write => |o| if (!names) o.ino else continue,
+                .set_len => |o| if (!names) o.ino else continue,
+            };
+            if (op.settled or (of_node != null and node != of_node.?)) continue;
+            if (!counted) {
+                if (self.budget == 0) {
+                    self.cut = true;
+                    return error.IoFailed;
+                }
+                self.budget -= 1;
+                counted = true;
+            }
+            op.settled = true;
+        }
+    }
+
+    const name_room = 64;
+
+    fn takeRoom(self: *CrashFs, what: @FieldType(Op, "what")) Error!void {
+        if (self.in_memory) return;
+        const nodes = self.nodes.items;
+        if (what == .add and self.names == 0) return error.NoSpaceLeft;
+        const needs: usize, const gives: usize = switch (what) {
+            .add => .{ name_room, 0 },
+            .remove => |o| .{ 0, name_room + nodes[nodes[o.dir].names.get(o.name).?].data.items.len },
+            .write => |o| .{ @as(usize, @intCast(o.offset + o.bytes.len)) -| nodes[o.ino].data.items.len, 0 },
+            .set_len => |o| .{ @as(usize, @intCast(o.len)) -| nodes[o.ino].data.items.len, nodes[o.ino].data.items.len -| @as(usize, @intCast(o.len)) },
+        };
+        if (needs > self.room) return error.NoSpaceLeft;
+        self.room = self.room - needs +| gives;
+        if (what == .add) self.names -= 1;
+        if (what == .remove) self.names +|= 1;
     }
 
     fn walk(self: *CrashFs, path: []const u8, follow_last: bool, depth: usize) Error!?u32 {
@@ -205,12 +270,28 @@ pub const CrashFs = struct {
         const ino: u32 = @intCast(self.nodes.items.len);
         try self.nodes.append(self.arena, .{ .kind = .other });
         const a = self.arena;
+        self.in_memory = inMemory(path);
+        defer self.in_memory = false;
         try self.change(.{ .add = .{ .dir = dir, .name = try a.dupe(u8, name), .ino = ino, .kind = kind, .mode = mode, .target = try a.dupe(u8, target) } });
         return ino;
     }
 
+    fn inMemory(path: []const u8) bool {
+        return std.mem.startsWith(u8, path, "run/");
+    }
+
     fn mkdir(ctx: *anyopaque, path: []const u8) Error!void {
         _ = try of(ctx).add(path, .dir, 0o755, "");
+    }
+    fn mkdirOwn(ctx: *anyopaque, path: []const u8) Error!void {
+        _ = try of(ctx).add(path, .dir, 0o700, "");
+    }
+    /// Not a change that a cut can undo: nothing here asks for the mode afterwards but the tests.
+    fn ownAs(ctx: *anyopaque, from: vfs.Handle, to: vfs.Handle) Error!void {
+        const nodes = of(ctx).nodes.items;
+        // Never after something is in it: it may be nobody else's business.
+        if (nodes[@intCast(to)].data.items.len != 0 or nodes[@intCast(to)].mode != 0o600) return error.IoFailed;
+        nodes[@intCast(to)].mode = nodes[@intCast(from)].mode;
     }
     fn createNew(ctx: *anyopaque, path: []const u8, mode: u16) Error!vfs.Handle {
         return try of(ctx).add(path, .file, mode, "");
@@ -245,15 +326,8 @@ pub const CrashFs = struct {
     fn sync(ctx: *anyopaque, h: vfs.Handle) Error!void {
         const self = of(ctx);
         if (self.cut) return error.IoFailed;
-        for (self.log.items) |*op| switch (op.what) {
-            .write => |w| if (w.ino == h) {
-                op.settled = true;
-            },
-            .set_len => |w| if (w.ino == h) {
-                op.settled = true;
-            },
-            else => {},
-        };
+        if (self.sync_full) return error.NoSpaceLeft;
+        return self.flush(false, @intCast(h));
     }
     fn close(_: *anyopaque, _: vfs.Handle) void {}
     fn symlink(ctx: *anyopaque, target: []const u8, path: []const u8) Error!void {
@@ -297,6 +371,8 @@ pub const CrashFs = struct {
         if (dir_wanted and n.kind != .dir) return error.NotDir;
         if (!dir_wanted and n.kind == .dir) return error.IsDir;
         if (dir_wanted and n.names.count() != 0) return error.DirNotEmpty;
+        self.in_memory = inMemory(path);
+        defer self.in_memory = false;
         try self.change(.{ .remove = .{ .dir = dir, .name = try self.arena.dupe(u8, name) } });
     }
     fn unlink(ctx: *anyopaque, path: []const u8) Error!void {
@@ -309,14 +385,12 @@ pub const CrashFs = struct {
         const self = of(ctx);
         if (self.cut) return error.IoFailed;
         const ino = try self.walk(path, true, 0) orelse return error.FileNotFound;
-        for (self.log.items) |*op| switch (op.what) {
-            .add => |o| if (o.dir == ino) {
-                op.settled = true;
-            },
-            .remove => |o| if (o.dir == ino) {
-                op.settled = true;
-            },
-            else => {},
-        };
+        return self.flush(true, ino);
+    }
+    /// Not what is in files: nothing may count on that.
+    fn syncAll(ctx: *anyopaque, _: []const []const u8) Error!void {
+        const self = of(ctx);
+        if (self.cut) return error.IoFailed;
+        return self.flush(true, null);
     }
 };

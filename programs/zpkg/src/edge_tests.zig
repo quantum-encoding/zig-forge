@@ -250,7 +250,7 @@ test "verify sees a program added to the running generation, and a link that onl
     try testing.expectEqual(3, (try w.c.verify()).len);
 }
 
-test "gc deletes nothing while it cannot tell what a kept generation needs" {
+test "gc keeps what a generation that cannot be read may need, and nothing goes if that is the current one" {
     var w: World = .{ .arena = undefined };
     try w.start(&.{lib1});
     defer w.end();
@@ -262,16 +262,30 @@ test "gc deletes nothing while it cannot tell what a kept generation needs" {
     for ([_]u64{ s.good.number, s.target.number }) |n| {
         const path = try std.fmt.allocPrint(a, "zpkg/gen/{d}/db.json", .{n});
         const text = try read(&w.c, path);
-        try w.c.fs.unlink(path);
-        try testing.expectError(error.DatabaseDamaged, w.c.collect());
-        // Still JSON, with a package less.
-        try w.c.fs.writeNew(path, 0o644, "{\"format\":1,\"number\":1,\"packages\":[]}");
-        try testing.expectError(error.DatabaseDamaged, w.c.collect());
+        for ([_]?[]const u8{
+            null,
+            // Still JSON, with a package less.
+            "{\"format\":1,\"number\":1,\"packages\":[]}",
+        }) |other| {
+            try w.c.fs.unlink(path);
+            try w.c.fs.writeNew("zpkg/dl/9.zpk", 0o600, "half");
+            if (other) |x| try w.c.fs.writeNew(path, 0o644, x);
+            if (n == s.good.number) {
+                _ = try w.c.collect();
+                try testing.expectEqualSlices(u64, &.{n}, w.c.unreadable.items);
+            } else {
+                try testing.expectError(error.DatabaseDamaged, w.c.collect());
+                try w.c.fs.unlink("zpkg/dl/9.zpk");
+            }
+            try testing.expectEqual(0, (try w.c.fs.list(a, "zpkg/dl")).len);
+            if (other == null) try w.c.fs.writeNew(path, 0o644, "");
+        }
         try w.c.fs.unlink(path);
         try w.c.fs.writeNew(path, 0o644, text);
         try testing.expectEqual(2, (try w.c.fs.list(a, "zpkg/store")).len);
     }
     _ = try w.c.collect();
+    try testing.expectEqual(0, w.c.unreadable.items.len);
 }
 
 test "one key in two spellings of its PEM is one key" {

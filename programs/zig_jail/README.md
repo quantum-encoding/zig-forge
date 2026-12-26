@@ -47,6 +47,8 @@ If any step fails, the program is not started. Exit codes: the program's own, 12
 
 The shipped profiles hide keys and browsers' data in the home directory. Everything else that the user can read, the program can read too: add to `hidden_paths` what it must not.
 
+That goes for sockets with a path too. The program can connect to every one that it can see and that the user may write to, without a network and on a read-only path: for that the kernel asks for rights on the socket and not for a writable mount. Whatever listens there, a key agent or a container daemon, then acts for the program outside the jail. `/run` and `/tmp` are the jail's own, and the profiles hide `~/.gnupg`, `~/.docker`, `~/.colima`, `~/.lima`, `~/.rd`, `~/.local/share/containers`, `~/.local/share/keyrings` and `~/.1password`. Sockets elsewhere must be added.
+
 ## Limits
 
 | | As a user | As root |

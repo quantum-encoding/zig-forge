@@ -19,7 +19,7 @@ const hello2 = world.hello2;
 const boot = world.boot;
 const booted = world.booted;
 
-const Doing = enum { set_up, install, upgrade, remove, rollback, system_upgrade, boot, activate, confirm, collect };
+const Doing = enum { set_up, install, upgrade, remove, rollback, system_upgrade, boot, activate, confirm, collect, collect_full, collect_full_given_up, free };
 
 fn prepare(w: *World, what: Doing) !void {
     switch (what) {
@@ -39,6 +39,24 @@ fn prepare(w: *World, what: Doing) !void {
             if (what == .rollback or what == .collect) _ = try w.upgrade();
             if (what == .collect) _ = try w.c.rollback(1 + 1);
         },
+        .free => {
+            try w.start(&.{ lib1, hello1 });
+            _ = try w.install(&.{"hello"});
+            try w.repo.publish(&.{ lib2, hello2 });
+            _ = try w.upgrade();
+            const fs = w.disk.fs();
+            try fs.writeNew("zpkg/dl/7.zpk", 0o600, "half a package");
+            for ([_][]const u8{ "zpkg/gen/9", "zpkg/gen/9/tree", "zpkg/store/9-new-1.0.0", "zpkg/store/9-new-1.0.0/bin" }) |d| try fs.mkdirNew(d);
+            try fs.writeNew("zpkg/gen/9/db.json", 0o644, "{\"format\":1,\"num");
+            try fs.symlink("../../../etc", "zpkg/gen/9/tree/lib");
+            try fs.writeNew("zpkg/store/9-new-1.0.0/bin/new", 0o755, "new");
+        },
+        .collect_full, .collect_full_given_up => {
+            try world.dueOnFullDisk(w, if (what == .collect_full) .confirmed else .trial);
+            // Something that gc can free, or not enough of it.
+            w.disk.room = std.math.maxInt(usize);
+            try w.c.fs.writeNew("zpkg/dl/9.zpk", 0o600, &@as([2000]u8, @splat('x')));
+        },
         .system_upgrade, .boot, .activate, .confirm => {
             try booted(w);
             if (what != .system_upgrade) _ = try w.upgrade();
@@ -52,10 +70,18 @@ fn perform(what: Doing, a: Allocator, c: *Client, repo: *Repo) !void {
     switch (what) {
         .set_up => try c.setUp(repo.root),
         .install => {
+            _ = try c.freeLeftovers();
             var u = try c.refresh(repo.fetcher());
             _ = try c.install(&u, &.{.{ .name = "hello" }});
         },
+        .free => {
+            const n = try c.freeLeftovers();
+            // It ends without an error, and says what stopped it.
+            if (c.left_alone.len != 0) return error.IoFailed;
+            try testing.expectEqual(3, n);
+        },
         .upgrade, .system_upgrade => {
+            _ = try c.freeLeftovers();
             var u = try c.refresh(repo.fetcher());
             _ = try c.upgrade(&u);
         },
@@ -64,8 +90,12 @@ fn perform(what: Doing, a: Allocator, c: *Client, repo: *Repo) !void {
         .boot => _ = try boot(a, c),
         .activate => _ = try c.activate(),
         .confirm => _ = try c.confirm(),
-        .collect => _ = try c.collect(),
+        .collect, .collect_full, .collect_full_given_up => _ = try c.collect(),
     }
+}
+
+fn full(what: Doing) bool {
+    return what == .collect_full or what == .collect_full_given_up;
 }
 
 /// What a person or a program can tell of the machine, or null when zpkg is not set up.
@@ -75,7 +105,7 @@ fn seen(a: Allocator, c: *Client) !?[]const u8 {
     try out.print(a, "{s}; {t} {d}; ", .{ try names(a, c), s.status, s.tries });
     const target = try c.loadDatabase(s.target);
     for (target.packages) |p| try out.print(a, "{s} {s}, ", .{ p.info.name, p.info.version });
-    for ([_][]const u8{ "etc/hello.conf", "etc/old.conf", "etc/motd" }) |f| try out.print(a, "{s}={s}; ", .{ f, try read(c, f) });
+    for ([_][]const u8{ "etc/hello.conf", "etc/old.conf", "etc/motd", "etc/due.conf" }) |f| try out.print(a, "{s}={s}; ", .{ f, try read(c, f) });
     return out.items;
 }
 
@@ -87,15 +117,25 @@ fn cutAt(what: Doing, w: *World, k: usize, model: crashfs.Model, seed: u64, befo
     const a = arena.allocator();
     var disk = try w.disk.settle(a);
     disk.budget = k;
+    if (full(what)) disk.room = 0;
     var c = clientOn(a, &disk);
+    c.sound = world.says_yes.sound();
+    const whole = if (what == .free) try world.whole(a, &c) else &.{};
     const done = if (perform(what, a, &c, &w.repo)) |_| true else |e| if (disk.cut) false else return e;
-    var prng: std.Random.DefaultPrng = .init(seed);
+    var prng: std.Random.DefaultPrng = .init(k * 64 + seed);
     var disk2 = try disk.afterCut(a, model, prng.random());
     var c2 = clientOn(a, &disk2);
 
     const is_set_up = if (c2.loadState()) |_| true else |e| if (e == error.NotSetUp) false else return e;
+    c2.sound = world.says_yes.sound();
     if (is_set_up) {
         _ = try c2.activate();
+        if (what == .free) {
+            // Half done is no harm, and the next one does the rest.
+            _ = try c2.freeLeftovers();
+            try testing.expectEqual(0, try world.leftovers(a, &c2));
+            try testing.expectEqualDeep(whole, try world.whole(a, &c2));
+        }
         const bad = try c2.verify();
         for (bad) |b| std.debug.print("{s}\n", .{b});
         if (bad.len != 0) return error.Damaged;
@@ -109,10 +149,12 @@ fn cutAt(what: Doing, w: *World, k: usize, model: crashfs.Model, seed: u64, befo
     }
     if (done and !is_after) return error.LostAfterDone;
     // Booting counts tries, so doing it again is a different thing.
-    if (is_before and !is_after and what != .boot) {
+    if (is_before and !is_after and what != .boot and what != .free) {
         try perform(what, a, &c2, &w.repo);
         _ = try c2.activate();
         if (!std.mem.eql(u8, after, (try seen(a, &c2)).?)) return error.CannotGoOn;
+        // What the cut left went before the second attempt, but for what was as good as committed.
+        if ((what == .install or what == .upgrade) and model == .ordered) try testing.expectEqual(0, try world.leftovers(a, &c2));
     }
     return done;
 }
@@ -127,8 +169,11 @@ fn cutEverywhere(what: Doing) !void {
     if (what != .set_up) _ = try c0.activate();
     const before = try seen(a, &c0);
     var d1 = try w.disk.settle(a);
+    if (full(what)) d1.room = 0;
     var c1 = clientOn(a, &d1);
+    c1.sound = world.says_yes.sound();
     try perform(what, a, &c1, &w.repo);
+    d1.room = std.math.maxInt(usize);
     _ = try c1.activate();
     const after = (try seen(a, &c1)).?;
 
@@ -174,4 +219,13 @@ test "power cut at every change: confirm" {
 }
 test "power cut at every change: gc" {
     try cutEverywhere(.collect);
+}
+test "power cut at every change: gc on a full disk, with configuration due" {
+    try cutEverywhere(.collect_full);
+}
+test "power cut at every change: gc on a full disk, with configuration due of an update given up" {
+    try cutEverywhere(.collect_full_given_up);
+}
+test "power cut at every change: the leftovers of interrupted operations are deleted" {
+    try cutEverywhere(.free);
 }

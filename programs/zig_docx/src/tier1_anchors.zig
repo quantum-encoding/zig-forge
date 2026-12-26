@@ -560,7 +560,7 @@ test "anchor: text a reader can lose without an error is all there, once, in ord
         \\
         \\Two pictures: ![Image 1](./images/1-image1.png)![Image 2](./images/2-image2.png) done.
         \\
-        \\[query link](https://example.com/?a=1&b=2) ~~struck~~ 2 * 3 * 4 = 24, a|b, [x](y), `q`
+        \\[query link](https://example.com/?a=1&b=2) ~~struck~~ 2 * 3 * 4 = 24, a|b, [x]\(y), `q`
         \\
         \\
         \\| H1 | H2 | H3 |
@@ -568,7 +568,7 @@ test "anchor: text a reader can lose without an error is all there, once, in ord
         \\| spans two |  | third |
         \\|  | under H2\|x | under H3 second line |
         \\| outer a | inner 1 inner 2 inner 3 inner 4 outer b | outer c |
-        \\| ![Image 3](./images/3-image1.png) | beside picture |  |
+        \\| ![Image 1](./images/1-image1.png) | beside picture |  |
         \\
         \\After the table.
         \\
@@ -578,7 +578,7 @@ test "anchor: text a reader can lose without an error is all there, once, in ord
     ;
     try std.testing.expectEqualStrings(expected, out.mdx);
     // The pictures' bytes come along, each under the name its reference uses.
-    try std.testing.expectEqual(@as(usize, 3), out.images.len);
+    try std.testing.expectEqual(@as(usize, 2), out.images.len);
     try std.testing.expectEqualStrings("media/image1.png", out.images[0].media_name);
     try std.testing.expectEqualStrings("media/image2.png", out.images[1].media_name);
 }

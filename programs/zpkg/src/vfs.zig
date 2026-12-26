@@ -39,6 +39,12 @@ pub const Fs = struct {
         unlink: *const fn (*anyopaque, []const u8) Error!void,
         rmdir: *const fn (*anyopaque, []const u8) Error!void,
         syncDir: *const fn (*anyopaque, []const u8) Error!void,
+        /// Flush every name on the filesystem that `folders` are on, or at least those in them.
+        syncAll: ?*const fn (*anyopaque, folders: []const []const u8) Error!void = null,
+        /// A new directory that only its owner can look into, from the start.
+        mkdirOwn: ?*const fn (*anyopaque, []const u8) Error!void = null,
+        /// Give `to` the owner and then the mode of `from`.
+        ownAs: ?*const fn (*anyopaque, from: Handle, to: Handle) Error!void = null,
     };
 
     /// Made if it is not there; its parents must be.
@@ -52,6 +58,18 @@ pub const Fs = struct {
 
     pub fn mkdirNew(fs: Fs, path: []const u8) Error!void {
         return fs.vtable.mkdir(fs.ctx, path);
+    }
+
+    /// The names in `folders` at least, and in what is below them where the filesystem can do that.
+    pub fn syncAll(fs: Fs, folders: []const []const u8) Error!void {
+        if (fs.vtable.syncAll) |f| return f(fs.ctx, folders);
+        for (folders) |f| try fs.syncDir(f);
+    }
+    pub fn mkdirOwn(fs: Fs, path: []const u8) Error!void {
+        return if (fs.vtable.mkdirOwn) |f| f(fs.ctx, path) else fs.vtable.mkdir(fs.ctx, path);
+    }
+    pub fn ownAs(fs: Fs, from: Handle, to: Handle) Error!void {
+        if (fs.vtable.ownAs) |f| return f(fs.ctx, from, to);
     }
 
     /// `path` and every directory above it, each flushed into its parent when it is new.
@@ -196,6 +214,8 @@ pub const FileWriter = struct {
     fs: Fs,
     handle: Handle,
     pos: u64 = 0,
+    /// Why a write failed, which `std.Io.Writer` cannot say.
+    err: ?Error = null,
     interface: std.Io.Writer,
 
     pub fn init(fs: Fs, handle: Handle, buffer: []u8) FileWriter {
@@ -204,7 +224,10 @@ pub const FileWriter = struct {
 
     fn put(self: *FileWriter, bytes: []const u8) std.Io.Writer.Error!void {
         if (bytes.len == 0) return;
-        self.fs.write(self.handle, self.pos, bytes) catch return error.WriteFailed;
+        self.fs.write(self.handle, self.pos, bytes) catch |e| {
+            self.err = e;
+            return error.WriteFailed;
+        };
         self.pos += bytes.len;
     }
 

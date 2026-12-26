@@ -8,6 +8,7 @@
 //! matching the project's existing string-building pattern.
 
 const std = @import("std");
+const max_list_level = @import("numbering.zig").level_count - 1;
 const docx = @import("docx.zig");
 const StyleType = @import("styles.zig").StyleType;
 const ZipWriter = @import("zip_writer.zig").ZipWriter;
@@ -273,6 +274,7 @@ const SectionParts = struct {
 /// Tracks hyperlink URLs and assigns relationship IDs during document generation.
 const HyperlinkCollector = struct {
     urls: std.ArrayListUnmanaged([]const u8),
+    index: std.StringHashMapUnmanaged(usize) = .empty,
     allocator: std.mem.Allocator,
 
     fn init(allocator: std.mem.Allocator) HyperlinkCollector {
@@ -280,6 +282,7 @@ const HyperlinkCollector = struct {
     }
 
     fn deinit(self: *HyperlinkCollector) void {
+        self.index.deinit(self.allocator);
         for (self.urls.items) |url| self.allocator.free(url);
         self.urls.deinit(self.allocator);
     }
@@ -287,13 +290,15 @@ const HyperlinkCollector = struct {
     /// Register a URL and return its relationship ID. Caller owns the returned
     /// slice and must free it.
     fn addUrl(self: *HyperlinkCollector, url: []const u8) ![]const u8 {
-        for (self.urls.items, 0..) |existing, i| {
-            if (std.mem.eql(u8, existing, url)) {
-                return self.formatRId(i);
-            }
-        }
-        try self.urls.append(self.allocator, try self.allocator.dupe(u8, url));
-        return self.formatRId(self.urls.items.len - 1);
+        if (self.index.get(url)) |i| return self.formatRId(i);
+        try self.urls.ensureUnusedCapacity(self.allocator, 1);
+        try self.index.ensureUnusedCapacity(self.allocator, 1);
+        const owned = try self.allocator.dupe(u8, url);
+        const i = self.urls.items.len;
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
+        self.urls.appendAssumeCapacity(owned);
+        self.index.putAssumeCapacity(owned, i);
+        return self.formatRId(i);
     }
 
     fn formatRId(self: *HyperlinkCollector, index: usize) ![]const u8 {
@@ -338,8 +343,14 @@ const ImageCollector = struct {
     /// Register an image and return its ZIP index. The rel_id is accessible via
     /// `collector.entries.items[index].rel_id` (borrowed from the collector —
     /// lifetime tied to collector.deinit).
-    fn addImage(self: *ImageCollector, data: []const u8, extension: []const u8) !usize {
-        if (extension.len > MAX_EXT_LEN) return error.ExtensionTooLong;
+    fn addImage(self: *ImageCollector, data: []const u8, name_extension: []const u8) !usize {
+        if (name_extension.len > MAX_EXT_LEN) return error.ExtensionTooLong;
+        // It becomes part of a part's name and of [Content_Types].xml.
+        var ext_buf: [MAX_EXT_LEN]u8 = undefined;
+        const lower = std.ascii.lowerString(&ext_buf, name_extension);
+        var ext_len: usize = 0;
+        while (ext_len < lower.len and std.ascii.isAlphanumeric(lower[ext_len])) ext_len += 1;
+        const extension: []const u8 = if (ext_len > 0) lower[0..ext_len] else "png";
 
         const index = self.entries.items.len;
         var rid_buf: [32]u8 = undefined;
@@ -359,7 +370,10 @@ const ImageCollector = struct {
 
         const dims = detectImageDimensions(data, extension);
 
-        try self.entries.append(self.allocator, .{
+        try self.entries.ensureUnusedCapacity(self.allocator, 1);
+        try self.rid_to_index.ensureUnusedCapacity(self.allocator, 1);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
+        self.entries.appendAssumeCapacity(.{
             .zip_path = zip_path_owned,
             .rel_id = rel_id,
             .data = data_owned,
@@ -368,7 +382,7 @@ const ImageCollector = struct {
             .height = dims.height,
         });
         // rel_id is stable heap memory, safe to use as map key.
-        try self.rid_to_index.put(self.allocator, rel_id, index);
+        self.rid_to_index.putAssumeCapacity(rel_id, index);
         return index;
     }
 
@@ -496,14 +510,9 @@ pub fn generateDocx(
 
 /// Register document media files into the ImageCollector and update
 /// run image_rel_id fields from media names to actual relationship IDs.
-const NameRidMapping = struct { name: []const u8, rid: []const u8 };
-
 fn resolveMediaToImages(allocator: std.mem.Allocator, doc: *const docx.Document, images: *ImageCollector) !void {
-    var name_to_rid: std.ArrayListUnmanaged(NameRidMapping) = .empty;
-    defer {
-        for (name_to_rid.items) |entry| allocator.free(entry.rid);
-        name_to_rid.deinit(allocator);
-    }
+    var rids: std.StringHashMapUnmanaged([]const u8) = .empty;
+    defer rids.deinit(allocator);
 
     for (doc.media) |media| {
         const ext = if (std.mem.lastIndexOfScalar(u8, media.name, '.')) |dot|
@@ -511,22 +520,20 @@ fn resolveMediaToImages(allocator: std.mem.Allocator, doc: *const docx.Document,
         else
             "png";
         const idx = try images.addImage(media.data, ext);
-        try name_to_rid.append(allocator, .{
-            .name = media.name,
-            .rid = try allocator.dupe(u8, images.entries.items[idx].rel_id),
-        });
+        const entry = try rids.getOrPut(allocator, media.name);
+        if (!entry.found_existing) entry.value_ptr.* = images.entries.items[idx].rel_id;
     }
 
-    if (name_to_rid.items.len == 0) return;
+    if (doc.media.len == 0) return;
 
     for (doc.elements) |elem| {
         switch (elem) {
-            .paragraph => |p| try updateImageRids(allocator, p.runs, name_to_rid.items),
+            .paragraph => |p| try updateImageRids(allocator, p.runs, &rids),
             .table => |t| {
                 for (t.rows) |row| {
                     for (row.cells) |cell| {
                         for (cell.paragraphs) |cp| {
-                            try updateImageRids(allocator, cp.runs, name_to_rid.items);
+                            try updateImageRids(allocator, cp.runs, &rids);
                         }
                     }
                 }
@@ -535,17 +542,12 @@ fn resolveMediaToImages(allocator: std.mem.Allocator, doc: *const docx.Document,
     }
 }
 
-fn updateImageRids(allocator: std.mem.Allocator, runs: []docx.Run, mappings: []const NameRidMapping) !void {
+fn updateImageRids(allocator: std.mem.Allocator, runs: []docx.Run, rids: *const std.StringHashMapUnmanaged([]const u8)) !void {
     for (runs) |*run| {
         const img_name = run.image_rel_id orelse continue;
-        for (mappings) |m| {
-            if (std.mem.eql(u8, img_name, m.name)) {
-                const new_rid = try allocator.dupe(u8, m.rid);
-                allocator.free(img_name);
-                run.image_rel_id = new_rid;
-                break;
-            }
-        }
+        const new_rid = try allocator.dupe(u8, rids.get(img_name) orelse continue);
+        allocator.free(img_name);
+        run.image_rel_id = new_rid;
     }
 }
 
@@ -921,7 +923,7 @@ fn writeParagraph(
     if (p.is_list_item) {
         var tmp: [128]u8 = undefined;
         const num_id: u8 = if (p.is_ordered) 2 else 1;
-        const s = try std.fmt.bufPrint(&tmp, "<w:numPr><w:ilvl w:val=\"{d}\"/><w:numId w:val=\"{d}\"/></w:numPr>", .{ p.numbering_level, num_id });
+        const s = try std.fmt.bufPrint(&tmp, "<w:numPr><w:ilvl w:val=\"{d}\"/><w:numId w:val=\"{d}\"/></w:numPr>", .{ @min(p.numbering_level, max_list_level), num_id });
         try buf.appendSlice(allocator, s);
     }
 
@@ -1299,12 +1301,12 @@ fn writeTable(
         var col_count: usize = 0;
         for (t.rows) |row| col_count = @max(col_count, row.cells.len);
         if (col_count > 0) {
-            const each: u16 = @intCast(CONTENT_WIDTH_TWIPS / col_count);
+            const each: usize = CONTENT_WIDTH_TWIPS / col_count;
             const buf_widths = try allocator.alloc(u16, col_count);
-            @memset(buf_widths, each);
+            @memset(buf_widths, @intCast(each));
             // The last column takes the rounding, so the columns still sum to
             // the full text width.
-            buf_widths[col_count - 1] = CONTENT_WIDTH_TWIPS - each * @as(u16, @intCast(col_count - 1));
+            buf_widths[col_count - 1] = @intCast(CONTENT_WIDTH_TWIPS - each * (col_count - 1));
             computed = buf_widths;
             widths = buf_widths;
         }
@@ -1549,16 +1551,27 @@ fn genHeaderRels(allocator: std.mem.Allocator, media_target: []const u8) ![]u8 {
 
 // ── XML escaping ────────────────────────────────────────────────
 
+/// `text` for an XML text or attribute value. Bytes that are not UTF-8 and the
+/// two noncharacters XML 1.0 leaves out become U+FFFD; control characters are
+/// dropped. Word refuses a part that holds any of them.
 pub fn appendXmlEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), text: []const u8) !void {
-    for (text) |c| {
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        if (c >= 0x80) {
+            const n: usize = std.unicode.utf8ByteSequenceLength(c) catch 0;
+            const char = if (n > 0 and n <= text.len - i and std.unicode.utf8ValidateSlice(text[i..][0..n])) text[i..][0..n] else text[i..][0..1];
+            const allowed = char.len > 1 and !std.mem.eql(u8, char, "\u{FFFE}") and !std.mem.eql(u8, char, "\u{FFFF}");
+            try buf.appendSlice(allocator, if (allowed) char else "\u{FFFD}");
+            i += char.len;
+            continue;
+        }
+        i += 1;
         switch (c) {
             '&' => try buf.appendSlice(allocator, "&amp;"),
             '<' => try buf.appendSlice(allocator, "&lt;"),
             '>' => try buf.appendSlice(allocator, "&gt;"),
             '"' => try buf.appendSlice(allocator, "&quot;"),
-            // Strip XML 1.0 illegal control chars (everything below 0x20 except
-            // TAB/LF/CR). Leaving them in produces ill-formed XML that Word
-            // refuses to open.
             0x00...0x08, 0x0B, 0x0C, 0x0E...0x1F => {},
             else => try buf.append(allocator, c),
         }

@@ -7,6 +7,11 @@ pub const max_snapshot = 2 * 1024 * 1024;
 pub const max_targets = 8 * 1024 * 1024;
 /// Nesting of arrays and objects in any JSON document.
 pub const max_json_depth = 24;
+/// Keys of one JSON object. Whoever picks keys that share their place in std's hash map pays n, and has the
+/// reader pay n squared. So this is also how many packages a targets role can name.
+pub const max_json_keys = 8192;
+/// Metadata that its parent gives no hashes for is parsed before anything vouches for it, however long.
+pub const max_unhashed = 512 * 1024;
 /// Root versions followed in one refresh (spec 5.3.3, "Y").
 pub const max_root_rotations = 256;
 pub const max_keys = 256;

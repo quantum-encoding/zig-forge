@@ -38,7 +38,28 @@ fn realpathInto(allocator: std.mem.Allocator, path: []const u8, buf: *[std.fs.ma
 }
 const FILE = std.c.FILE;
 
+/// Something that was asked for was not done: the program exits 1.
+var failed = false;
+
+fn report(comptime format: []const u8, args: anytype) void {
+    failed = true;
+    std.debug.print(format, args);
+}
+
+fn fail() void {
+    failed = true;
+}
+
+fn outOfMemory() void {
+    report("Error: out of memory\n", .{});
+}
+
 pub fn main(init: std.process.Init) !void {
+    try convert(init);
+    if (failed) std.process.exit(1);
+}
+
+fn convert(init: std.process.Init) !void {
     const allocator = std.heap.c_allocator;
 
     // Parse command line args
@@ -66,7 +87,7 @@ pub fn main(init: std.process.Init) !void {
             writeToFile,
             writeDir,
         ) catch |err| {
-            std.debug.print("Error extracting Claude Code sessions: {}\n", .{err});
+            report("Error extracting Claude Code sessions: {}\n", .{err});
             return;
         };
 
@@ -91,17 +112,17 @@ pub fn main(init: std.process.Init) !void {
 
     // ── JSON → FRA DOCX conversion (must come before generic .json detection) ──
     if (parsed.fra_mode) {
-        const json_text = readFileContents(allocator, parsed.file_path) orelse return;
+        const json_text = readFileContents(allocator, parsed.file_path) orelse return fail();
         defer allocator.free(json_text);
 
         var fra_data = docx.fra.parseFraJson(allocator, json_text) catch |err| {
-            std.debug.print("Error parsing FRA JSON: {}\n", .{err});
+            report("Error parsing FRA JSON: {}\n", .{err});
             return;
         };
         _ = &fra_data;
 
         const docx_bytes = docx.fra.generateFra(allocator, &fra_data) catch |err| {
-            std.debug.print("Error generating FRA DOCX: {}\n", .{err});
+            report("Error generating FRA DOCX: {}\n", .{err});
             return;
         };
         defer allocator.free(docx_bytes);
@@ -109,12 +130,12 @@ pub fn main(init: std.process.Init) !void {
         const out_path = parsed.output_path orelse blk: {
             if (std.mem.endsWith(u8, parsed.file_path, ".json")) {
                 const stem = parsed.file_path[0 .. parsed.file_path.len - 5];
-                break :blk std.fmt.allocPrint(allocator, "{s}.docx", .{stem}) catch return;
+                break :blk std.fmt.allocPrint(allocator, "{s}.docx", .{stem}) catch return outOfMemory();
             }
-            break :blk std.fmt.allocPrint(allocator, "{s}.docx", .{parsed.file_path}) catch return;
+            break :blk std.fmt.allocPrint(allocator, "{s}.docx", .{parsed.file_path}) catch return outOfMemory();
         };
 
-        writeToFile(allocator, out_path, docx_bytes);
+        if (!writeFileChecked(allocator, out_path, docx_bytes)) return fail();
         std.debug.print("Generated FRA: {s} ({d} bytes)\n", .{ out_path, docx_bytes.len });
         return;
     }
@@ -128,14 +149,14 @@ pub fn main(init: std.process.Init) !void {
         // Read JSON file
         const json_data = blk: {
             const path_z = allocator.allocSentinel(u8, parsed.file_path.len, 0) catch {
-                std.debug.print("Error: out of memory\n", .{});
+                report("Error: out of memory\n", .{});
                 return;
             };
             defer allocator.free(path_z);
             @memcpy(path_z, parsed.file_path);
 
             const fp = fopen(path_z.ptr, "rb") orelse {
-                std.debug.print("Error opening '{s}'\n", .{parsed.file_path});
+                report("Error opening '{s}'\n", .{parsed.file_path});
                 return;
             };
             defer _ = fclose(fp);
@@ -143,19 +164,19 @@ pub fn main(init: std.process.Init) !void {
             _ = fseek(fp, 0, 2); // SEEK_END
             const size = ftell(fp);
             if (size <= 0) {
-                std.debug.print("Error: file is empty\n", .{});
+                report("Error: file is empty\n", .{});
                 return;
             }
             _ = fseek(fp, 0, 0); // SEEK_SET
 
             const buf = allocator.alloc(u8, @intCast(size)) catch {
-                std.debug.print("Error: out of memory ({d} bytes)\n", .{size});
+                report("Error: out of memory ({d} bytes)\n", .{size});
                 return;
             };
             const n = fread(buf.ptr, 1, @intCast(size), fp);
             if (n != @as(usize, @intCast(size))) {
                 allocator.free(buf);
-                std.debug.print("Error: read failed\n", .{});
+                report("Error: read failed\n", .{});
                 return;
             }
             break :blk buf;
@@ -164,7 +185,7 @@ pub fn main(init: std.process.Init) !void {
 
         if (parsed.info_only) {
             const index = docx.anthropic.generateIndex(allocator, json_data) catch |err| {
-                std.debug.print("Error parsing JSON: {}\n", .{err});
+                report("Error parsing JSON: {}\n", .{err});
                 return;
             };
             defer allocator.free(index);
@@ -176,9 +197,13 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("Extracting Anthropic conversations to: {s}/\n", .{out_dir});
 
         const stats = docx.anthropic.extractExport(
-            allocator, json_data, out_dir, writeToFile, writeDir,
+            allocator,
+            json_data,
+            out_dir,
+            writeToFile,
+            writeDir,
         ) catch |err| {
-            std.debug.print("Error extracting: {}\n", .{err});
+            report("Error extracting: {}\n", .{err});
             return;
         };
 
@@ -196,7 +221,7 @@ pub fn main(init: std.process.Init) !void {
         defer allocator.free(md_text);
 
         var result = docx.md_parser.parseMarkdownWith(allocator, md_text, .{ .layout = true }) catch |err| {
-            std.debug.print("Error parsing markdown: {}\n", .{err});
+            report("Error parsing markdown: {}\n", .{err});
             std.process.exit(1);
         };
         defer result.deinit();
@@ -249,12 +274,12 @@ pub fn main(init: std.process.Init) !void {
         };
         // Page settings: a flag beats the same key in the frontmatter.
         if (result.frontmatter.layout.overlay(parsed.layout).applyTo(&options)) |problem| {
-            std.debug.print("Error: {s}\n", .{problem});
+            report("Error: {s}\n", .{problem});
             std.process.exit(1);
         }
 
         const docx_bytes = docx.docx_writer.generateDocx(allocator, &result.document, options) catch |err| {
-            std.debug.print("Error generating DOCX: {}\n", .{err});
+            report("Error generating DOCX: {}\n", .{err});
             std.process.exit(1);
         };
         defer allocator.free(docx_bytes);
@@ -266,7 +291,7 @@ pub fn main(init: std.process.Init) !void {
             else
                 parsed.file_path;
             break :blk std.fmt.allocPrint(allocator, "{s}.docx", .{stem}) catch {
-                std.debug.print("Error: out of memory\n", .{});
+                report("Error: out of memory\n", .{});
                 std.process.exit(1);
             };
         };
@@ -289,14 +314,14 @@ pub fn main(init: std.process.Init) !void {
         // Read file content
         const text = blk: {
             const path_z = allocator.allocSentinel(u8, parsed.file_path.len, 0) catch {
-                std.debug.print("Error: out of memory\n", .{});
+                report("Error: out of memory\n", .{});
                 return;
             };
             defer allocator.free(path_z);
             @memcpy(path_z, parsed.file_path);
 
             const fp = fopen(path_z.ptr, "rb") orelse {
-                std.debug.print("Error opening '{s}'\n", .{parsed.file_path});
+                report("Error opening '{s}'\n", .{parsed.file_path});
                 return;
             };
             defer _ = fclose(fp);
@@ -304,19 +329,19 @@ pub fn main(init: std.process.Init) !void {
             _ = fseek(fp, 0, 2);
             const size = ftell(fp);
             if (size <= 0) {
-                std.debug.print("Error: file is empty\n", .{});
+                report("Error: file is empty\n", .{});
                 return;
             }
             _ = fseek(fp, 0, 0);
 
             const buf = allocator.alloc(u8, @intCast(size)) catch {
-                std.debug.print("Error: out of memory\n", .{});
+                report("Error: out of memory\n", .{});
                 return;
             };
             const n = fread(buf.ptr, 1, @intCast(size), fp);
             if (n != @as(usize, @intCast(size))) {
                 allocator.free(buf);
-                std.debug.print("Error: read failed\n", .{});
+                report("Error: read failed\n", .{});
                 return;
             }
             break :blk buf;
@@ -358,7 +383,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (is_pdf) {
         var pdf_result = docx.pdf.extractPdf(allocator, parsed.file_path) catch |err| {
-            std.debug.print("Error extracting PDF: {}\n", .{err});
+            report("Error extracting PDF: {}\n", .{err});
             std.debug.print("  Requires 'pdftotext' (poppler) or 'mutool' (mupdf) on PATH\n", .{});
             return;
         };
@@ -373,7 +398,7 @@ pub fn main(init: std.process.Init) !void {
 
         // Convert to markdown
         const md = docx.pdf.textToMarkdown(allocator, pdf_result.text) catch |err| {
-            std.debug.print("Error converting to markdown: {}\n", .{err});
+            report("Error converting to markdown: {}\n", .{err});
             return;
         };
         defer allocator.free(md);
@@ -390,7 +415,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Open DOCX/XLSX file
     var archive = docx.zip.ZipArchive.open(allocator, parsed.file_path) catch |err| {
-        std.debug.print("Error opening '{s}': {}\n", .{ parsed.file_path, err });
+        report("Error opening '{s}': {}\n", .{ parsed.file_path, err });
         return;
     };
     defer archive.close();
@@ -414,7 +439,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (is_xlsx) {
         var workbook = docx.xlsx.parseXlsx(allocator, &archive) catch |err| {
-            std.debug.print("Error parsing XLSX: {}\n", .{err});
+            report("Error parsing XLSX: {}\n", .{err});
             return;
         };
         defer workbook.deinit();
@@ -432,21 +457,30 @@ pub fn main(init: std.process.Init) !void {
         // Output each sheet
         for (workbook.sheets, 0..) |*sheet, i| {
             if (workbook.sheets.len > 1) {
-                const header = std.fmt.allocPrint(allocator, "# {s}\n\n", .{sheet.name}) catch continue;
+                const header = std.fmt.allocPrint(allocator, "# {s}\n\n", .{sheet.name}) catch {
+                    outOfMemory();
+                    continue;
+                };
                 defer allocator.free(header);
                 writeToStdout(header);
             }
 
             // Default: CSV output. Use --markdown for markdown table format.
-            const output = if (parsed.markdown_mode)
-                docx.xlsx.sheetToMarkdown(allocator, sheet) catch continue
+            const output = (if (parsed.markdown_mode)
+                docx.xlsx.sheetToMarkdown(allocator, sheet)
             else
-                docx.xlsx.sheetToCsv(allocator, sheet) catch continue;
+                docx.xlsx.sheetToCsv(allocator, sheet)) catch |err| {
+                report("Error writing sheet {d}: {}\n", .{ i + 1, err });
+                continue;
+            };
             defer allocator.free(output);
 
             if (parsed.output_path) |path| {
                 if (workbook.sheets.len > 1) {
-                    const sheet_path = std.fmt.allocPrint(allocator, "{s}_sheet{d}.csv", .{ path, i + 1 }) catch continue;
+                    const sheet_path = std.fmt.allocPrint(allocator, "{s}_sheet{d}.csv", .{ path, i + 1 }) catch {
+                        outOfMemory();
+                        continue;
+                    };
                     defer allocator.free(sheet_path);
                     writeToFile(allocator, sheet_path, output);
                 } else {
@@ -461,7 +495,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Parse DOCX document
     var doc = docx.parseDocument(allocator, &archive) catch |err| {
-        std.debug.print("Error parsing DOCX: {}\n", .{err});
+        report("Error parsing DOCX: {}\n", .{err});
         return;
     };
     defer doc.deinit();
@@ -469,7 +503,7 @@ pub fn main(init: std.process.Init) !void {
     // --info: show document structure
     if (parsed.info_only) {
         const info = docx.printDocumentInfo(allocator, &doc) catch |err| {
-            std.debug.print("Error generating info: {}\n", .{err});
+            report("Error generating info: {}\n", .{err});
             return;
         };
         defer allocator.free(info);
@@ -486,7 +520,7 @@ pub fn main(init: std.process.Init) !void {
         .slug = parsed.slug orelse "",
         .marks = parsed.marks,
     }) catch |err| {
-        std.debug.print("Error generating MDX: {}\n", .{err});
+        report("Error generating MDX: {}\n", .{err});
         return;
     };
     defer result.deinit();
@@ -533,7 +567,7 @@ fn writeOutputFolder(
             // Folder = parent/stem
             const parent = output_path[0..slash];
             folder_path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ parent, stem }) catch {
-                std.debug.print("Error: out of memory\n", .{});
+                report("Error: out of memory\n", .{});
                 return;
             };
             mdx_filename = basename;
@@ -543,12 +577,12 @@ fn writeOutputFolder(
                 output_path[0..dot]
             else
                 output_path;
-            folder_path = allocator.dupe(u8, stem) catch return;
+            folder_path = allocator.dupe(u8, stem) catch return outOfMemory();
             mdx_filename = output_path;
         }
     } else {
         // Treat as folder name
-        folder_path = allocator.dupe(u8, output_path) catch return;
+        folder_path = allocator.dupe(u8, output_path) catch return outOfMemory();
         mdx_filename = "post.mdx";
     }
     defer allocator.free(folder_path);
@@ -557,17 +591,17 @@ fn writeOutputFolder(
     mkdirZ(allocator, folder_path);
 
     // Create images/ subfolder
-    const images_dir = std.fmt.allocPrint(allocator, "{s}/images", .{folder_path}) catch return;
+    const images_dir = std.fmt.allocPrint(allocator, "{s}/images", .{folder_path}) catch return outOfMemory();
     defer allocator.free(images_dir);
     mkdirZ(allocator, images_dir);
 
     // Write MDX file
-    const mdx_path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ folder_path, mdx_filename }) catch return;
+    const mdx_path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ folder_path, mdx_filename }) catch return outOfMemory();
     defer allocator.free(mdx_path);
     writeToFile(allocator, mdx_path, mdx_data);
 
     // Extract and write images
-    var written_count: u16 = 0;
+    var written_count: usize = 0;
     for (images) |img_ref| {
         // Find the media data for this image
         const media_data = findMediaData(doc, img_ref.media_name) orelse {
@@ -575,7 +609,10 @@ fn writeOutputFolder(
             continue;
         };
 
-        const img_path = std.fmt.allocPrint(allocator, "{s}/images/{s}", .{ folder_path, img_ref.filename }) catch continue;
+        const img_path = std.fmt.allocPrint(allocator, "{s}/images/{s}", .{ folder_path, img_ref.filename }) catch {
+            outOfMemory();
+            continue;
+        };
         defer allocator.free(img_path);
 
         writeToFile(allocator, img_path, media_data);
@@ -600,7 +637,7 @@ fn findMediaData(doc: *const docx.Document, media_name: []const u8) ?[]const u8 
 }
 
 fn mkdirZ(allocator: std.mem.Allocator, path: []const u8) void {
-    const path_z = allocator.allocSentinel(u8, path.len, 0) catch return;
+    const path_z = allocator.allocSentinel(u8, path.len, 0) catch return outOfMemory();
     defer allocator.free(path_z);
     @memcpy(path_z, path);
     _ = mkdir(path_z.ptr, 0o755);
@@ -616,7 +653,7 @@ fn processChunking(allocator: std.mem.Allocator, markdown: []const u8, parsed: A
     if (parsed.chunk_max_words) |mw| config.max_words = mw;
 
     var result = docx.chunker.chunkDocument(allocator, markdown, source, config) catch |err| {
-        std.debug.print("Error chunking: {}\n", .{err});
+        report("Error chunking: {}\n", .{err});
         return;
     };
     defer result.deinit();
@@ -629,26 +666,35 @@ fn processChunking(allocator: std.mem.Allocator, markdown: []const u8, parsed: A
         // Create output directory with chunk files
         // Create output directory
         {
-            const dir_z = allocator.allocSentinel(u8, out_dir.len, 0) catch return;
+            const dir_z = allocator.allocSentinel(u8, out_dir.len, 0) catch return outOfMemory();
             defer allocator.free(dir_z);
             @memcpy(dir_z, out_dir);
             _ = mkdir(dir_z.ptr, 0o755);
         }
 
         // Write index.md
-        const index = result.generateIndex(allocator) catch return;
+        const index = result.generateIndex(allocator) catch return outOfMemory();
         defer allocator.free(index);
-        const index_path = std.fmt.allocPrint(allocator, "{s}/index.md", .{out_dir}) catch return;
+        const index_path = std.fmt.allocPrint(allocator, "{s}/index.md", .{out_dir}) catch return outOfMemory();
         defer allocator.free(index_path);
         writeToFile(allocator, index_path, index);
 
         // Write each chunk
         for (result.chunks, 0..) |chunk, i| {
-            const chunk_md = result.generateChunkMd(allocator, i) catch continue;
+            const chunk_md = result.generateChunkMd(allocator, i) catch {
+                outOfMemory();
+                continue;
+            };
             defer allocator.free(chunk_md);
-            const fname = docx.chunker.chunkFilename(allocator, chunk.index, chunk.title) catch continue;
+            const fname = docx.chunker.chunkFilename(allocator, chunk.index, chunk.title) catch {
+                outOfMemory();
+                continue;
+            };
             defer allocator.free(fname);
-            const chunk_path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ out_dir, fname }) catch continue;
+            const chunk_path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ out_dir, fname }) catch {
+                outOfMemory();
+                continue;
+            };
             defer allocator.free(chunk_path);
             writeToFile(allocator, chunk_path, chunk_md);
         }
@@ -656,12 +702,15 @@ fn processChunking(allocator: std.mem.Allocator, markdown: []const u8, parsed: A
         std.debug.print("  Written to: {s}/\n", .{out_dir});
     } else {
         // Stdout: write index then all chunks
-        const index = result.generateIndex(allocator) catch return;
+        const index = result.generateIndex(allocator) catch return outOfMemory();
         defer allocator.free(index);
         writeToStdout(index);
 
         for (result.chunks, 0..) |_, i| {
-            const chunk_md = result.generateChunkMd(allocator, i) catch continue;
+            const chunk_md = result.generateChunkMd(allocator, i) catch {
+                outOfMemory();
+                continue;
+            };
             defer allocator.free(chunk_md);
             writeToStdout(chunk_md);
         }
@@ -669,34 +718,34 @@ fn processChunking(allocator: std.mem.Allocator, markdown: []const u8, parsed: A
 }
 
 fn writeDir(allocator: std.mem.Allocator, path: []const u8) void {
-    const path_z = allocator.allocSentinel(u8, path.len, 0) catch return;
+    const path_z = allocator.allocSentinel(u8, path.len, 0) catch return outOfMemory();
     defer allocator.free(path_z);
     @memcpy(path_z, path);
     _ = mkdir(path_z.ptr, 0o755);
 }
 
 fn writeToFile(allocator: std.mem.Allocator, path: []const u8, data: []const u8) void {
-    _ = writeFileChecked(allocator, path, data);
+    if (!writeFileChecked(allocator, path, data)) fail();
 }
 
 /// Writes `data` to `path`; false, with the reason printed, when the file
 /// could not be opened or every byte did not reach it.
 fn writeFileChecked(allocator: std.mem.Allocator, path: []const u8, data: []const u8) bool {
     const path_z = allocator.allocSentinel(u8, path.len, 0) catch {
-        std.debug.print("Error: out of memory\n", .{});
+        report("Error: out of memory\n", .{});
         return false;
     };
     defer allocator.free(path_z);
     @memcpy(path_z, path);
 
     const f = std.c.fopen(path_z.ptr, "wb") orelse {
-        std.debug.print("Error: cannot open '{s}' for writing\n", .{path});
+        report("Error: cannot open '{s}' for writing\n", .{path});
         return false;
     };
     const written = std.c.fwrite(data.ptr, 1, data.len, f);
     const closed = std.c.fclose(f);
     if (written != data.len or closed != 0) {
-        std.debug.print("Error: could not write all of '{s}'\n", .{path});
+        report("Error: could not write all of '{s}'\n", .{path});
         return false;
     }
     return true;
@@ -704,11 +753,11 @@ fn writeFileChecked(allocator: std.mem.Allocator, path: []const u8, data: []cons
 
 fn writeToStdout(data: []const u8) void {
     const stdout = fdopen(1, "wb") orelse {
-        std.debug.print("Error: cannot open stdout\n", .{});
+        report("Error: cannot open stdout\n", .{});
         return;
     };
-    _ = std.c.fwrite(data.ptr, 1, data.len, stdout);
-    _ = fflush(stdout);
+    const written = std.c.fwrite(data.ptr, 1, data.len, stdout);
+    if (written != data.len or fflush(stdout) != 0) report("Error: could not write all of the output\n", .{});
 }
 
 /// Read an entire file into memory using libc (same pattern as existing code).
@@ -726,7 +775,7 @@ fn readFileContents(allocator: std.mem.Allocator, path: []const u8) ?[]u8 {
     _ = fseek(fp, 0, 2); // SEEK_END
     const size = ftell(fp);
     if (size <= 0) {
-        std.debug.print("Error: file is empty or unreadable\n", .{});
+        report("Error: file is empty or unreadable\n", .{});
         return null;
     }
     _ = fseek(fp, 0, 0); // SEEK_SET
@@ -807,16 +856,22 @@ fn resolveSafeImagePath(
 /// registered in the document's media array + relationship ID updated.
 fn resolveImages(allocator: std.mem.Allocator, doc: *docx.Document, base_dir: ?[]const u8, allow_absolute: bool) void {
     var media_list: std.ArrayListUnmanaged(docx.MediaFile) = .empty;
-    var img_index: u32 = 0;
+    // The media name of each path that was read.
+    var loaded: std.StringHashMapUnmanaged([]const u8) = .empty;
+    defer {
+        var paths = loaded.keyIterator();
+        while (paths.next()) |path| allocator.free(path.*);
+        loaded.deinit(allocator);
+    }
 
     for (doc.elements) |*elem| {
         switch (elem.*) {
-            .paragraph => |*p| resolveImageRuns(allocator, p.runs, base_dir, &media_list, &img_index, allow_absolute),
+            .paragraph => |*p| resolveImageRuns(allocator, p.runs, base_dir, &media_list, &loaded, allow_absolute),
             .table => |*t| {
                 for (t.rows) |row| {
                     for (row.cells) |cell| {
                         for (cell.paragraphs) |*cp| {
-                            resolveImageRuns(allocator, cp.runs, base_dir, &media_list, &img_index, allow_absolute);
+                            resolveImageRuns(allocator, cp.runs, base_dir, &media_list, &loaded, allow_absolute);
                         }
                     }
                 }
@@ -834,11 +889,16 @@ fn resolveImageRuns(
     runs: []docx.Run,
     base_dir: ?[]const u8,
     media_list: *std.ArrayListUnmanaged(docx.MediaFile),
-    img_index: *u32,
+    loaded: *std.StringHashMapUnmanaged([]const u8),
     allow_absolute: bool,
 ) void {
     for (runs) |*run| {
         const img_path = run.image_rel_id orelse continue;
+        if (loaded.get(img_path)) |media_name| {
+            run.image_rel_id = allocator.dupe(u8, media_name) catch return outOfMemory();
+            allocator.free(img_path);
+            continue;
+        }
 
         // Resolve the on-disk path. By default (secure), confine it under
         // base_dir via resolveSafeImagePath; only the explicit
@@ -874,22 +934,12 @@ fn resolveImageRuns(
         else
             "png";
 
-        img_index.* += 1;
-        const media_name = std.fmt.allocPrint(allocator, "image{d}.{s}", .{ img_index.*, ext }) catch continue;
-
-        media_list.append(allocator, .{
-            .name = media_name,
-            .data = data,
-        }) catch {
-            allocator.free(media_name);
-            allocator.free(data);
-            continue;
-        };
-
-        // Replace the path with a relationship ID placeholder
-        // The docx_writer.ImageCollector will assign actual rIds
-        allocator.free(img_path);
-        run.image_rel_id = allocator.dupe(u8, media_name) catch null;
+        const media_name = std.fmt.allocPrint(allocator, "image{d}.{s}", .{ media_list.items.len + 1, ext }) catch return outOfMemory();
+        const rel_id = allocator.dupe(u8, media_name) catch return outOfMemory();
+        media_list.append(allocator, .{ .name = media_name, .data = data }) catch return outOfMemory();
+        // The docx_writer.ImageCollector assigns the actual rIds.
+        run.image_rel_id = rel_id;
+        loaded.put(allocator, img_path, media_name) catch return outOfMemory();
     }
 }
 
@@ -951,31 +1001,31 @@ fn parseArgs(args: []const []const u8) ?Args {
         } else if (std.mem.eql(u8, arg, "--chunk-target-words")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: --chunk-target-words requires a value\n", .{});
+                report("Error: --chunk-target-words requires a value\n", .{});
                 return null;
             }
             result.chunk_target_words = std.fmt.parseInt(u32, args[i], 10) catch {
-                std.debug.print("Error: --chunk-target-words must be a positive integer\n", .{});
+                report("Error: --chunk-target-words must be a positive integer\n", .{});
                 return null;
             };
         } else if (std.mem.eql(u8, arg, "--chunk-min-words")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: --chunk-min-words requires a value\n", .{});
+                report("Error: --chunk-min-words requires a value\n", .{});
                 return null;
             }
             result.chunk_min_words = std.fmt.parseInt(u32, args[i], 10) catch {
-                std.debug.print("Error: --chunk-min-words must be a positive integer\n", .{});
+                report("Error: --chunk-min-words must be a positive integer\n", .{});
                 return null;
             };
         } else if (std.mem.eql(u8, arg, "--chunk-max-words")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: --chunk-max-words requires a value\n", .{});
+                report("Error: --chunk-max-words requires a value\n", .{});
                 return null;
             }
             result.chunk_max_words = std.fmt.parseInt(u32, args[i], 10) catch {
-                std.debug.print("Error: --chunk-max-words must be a positive integer\n", .{});
+                report("Error: --chunk-max-words must be a positive integer\n", .{});
                 return null;
             };
         } else if (std.mem.eql(u8, arg, "--anthropic") or std.mem.eql(u8, arg, "--claude")) {
@@ -995,7 +1045,7 @@ fn parseArgs(args: []const []const u8) ?Args {
         } else if (std.mem.eql(u8, arg, "--compare") or std.mem.eql(u8, arg, "--options")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: {s} requires a file path\n", .{arg});
+                report("Error: {s} requires a file path\n", .{arg});
                 return null;
             }
             if (std.mem.eql(u8, arg, "--compare")) result.compare_path = args[i] else result.options_path = args[i];
@@ -1004,11 +1054,11 @@ fn parseArgs(args: []const []const u8) ?Args {
         } else if (std.mem.eql(u8, arg, "--style")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: --style requires a value (default, minutes, sheet, letter)\n", .{});
+                report("Error: --style requires a value (default, minutes, sheet, letter)\n", .{});
                 return null;
             }
             if (docx.docx_writer.DocumentStyle.fromName(args[i]) == null) {
-                std.debug.print("Error: unknown style '{s}'. Use: default, minutes, sheet, letter\n", .{args[i]});
+                report("Error: unknown style '{s}'. Use: default, minutes, sheet, letter\n", .{args[i]});
                 return null;
             }
             result.layout.style = args[i];
@@ -1021,56 +1071,56 @@ fn parseArgs(args: []const []const u8) ?Args {
         } else if (layoutValueFlag(&result.layout, arg)) |slot| {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: {s} requires a value\n", .{arg});
+                report("Error: {s} requires a value\n", .{arg});
                 return null;
             }
             slot.* = args[i];
         } else if (std.mem.eql(u8, arg, "--only-project")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: --only-project requires a value\n", .{});
+                report("Error: --only-project requires a value\n", .{});
                 return null;
             }
             result.only_project = args[i];
         } else if (std.mem.eql(u8, arg, "--title")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: --title requires a value\n", .{});
+                report("Error: --title requires a value\n", .{});
                 return null;
             }
             result.title = args[i];
         } else if (std.mem.eql(u8, arg, "--description")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: --description requires a value\n", .{});
+                report("Error: --description requires a value\n", .{});
                 return null;
             }
             result.description = args[i];
         } else if (std.mem.eql(u8, arg, "--author")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: --author requires a value\n", .{});
+                report("Error: --author requires a value\n", .{});
                 return null;
             }
             result.author = args[i];
         } else if (std.mem.eql(u8, arg, "--date")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: --date requires a value\n", .{});
+                report("Error: --date requires a value\n", .{});
                 return null;
             }
             result.date = args[i];
         } else if (std.mem.eql(u8, arg, "--slug")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: --slug requires a value\n", .{});
+                report("Error: --slug requires a value\n", .{});
                 return null;
             }
             result.slug = args[i];
         } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
             i += 1;
             if (i >= args.len) {
-                std.debug.print("Error: -o requires a file path\n", .{});
+                report("Error: -o requires a file path\n", .{});
                 return null;
             }
             result.output_path = args[i];
@@ -1084,7 +1134,7 @@ fn parseArgs(args: []const []const u8) ?Args {
     }
 
     if (!got_file) {
-        std.debug.print("Error: No input file specified\n\n", .{});
+        report("Error: No input file specified\n\n", .{});
         printHelp();
         return null;
     }
@@ -1092,8 +1142,8 @@ fn parseArgs(args: []const []const u8) ?Args {
     // Detect folder mode: path ends with / or doesn't end with .docx
     if (std.mem.endsWith(u8, result.file_path, "/") or
         (!std.mem.endsWith(u8, result.file_path, ".docx") and
-        !std.mem.endsWith(u8, result.file_path, ".DOCX") and
-        isDirectory(result.file_path)))
+            !std.mem.endsWith(u8, result.file_path, ".DOCX") and
+            isDirectory(result.file_path)))
     {
         result.folder_mode = true;
     }
@@ -1122,24 +1172,24 @@ fn runRedline(allocator: std.mem.Allocator, parsed: Args) void {
 
     var sheet: redline.Sheet = .{};
     if (parsed.compare_path) |after_path| {
-        const before = readFileContents(arena, parsed.file_path) orelse return;
-        const after = readFileContents(arena, after_path) orelse return;
+        const before = readFileContents(arena, parsed.file_path) orelse return fail();
+        const after = readFileContents(arena, after_path) orelse return fail();
         var options: redline.Sheet = .{};
         if (parsed.options_path) |op| {
-            const json = readFileContents(arena, op) orelse return;
+            const json = readFileContents(arena, op) orelse return fail();
             options = redline.parseOptionsJson(arena, json) catch |err| {
-                std.debug.print("Error in {s}: {s}\n", .{ op, @errorName(err) });
+                report("Error in {s}: {s}\n", .{ op, @errorName(err) });
                 return;
             };
         }
         sheet = redline.compareDocx(arena, before, after, options) catch |err| {
-            std.debug.print("Error comparing {s} with {s}: {s}\n", .{ parsed.file_path, after_path, @errorName(err) });
+            report("Error comparing {s} with {s}: {s}\n", .{ parsed.file_path, after_path, @errorName(err) });
             return;
         };
     } else {
-        const json = readFileContents(arena, parsed.file_path) orelse return;
+        const json = readFileContents(arena, parsed.file_path) orelse return fail();
         sheet = redline.parseJson(arena, json) catch |err| {
-            std.debug.print("Error in {s}: {s}\n", .{ parsed.file_path, @errorName(err) });
+            report("Error in {s}: {s}\n", .{ parsed.file_path, @errorName(err) });
             return;
         };
     }
@@ -1147,12 +1197,12 @@ fn runRedline(allocator: std.mem.Allocator, parsed: Args) void {
     if (parsed.title) |t| sheet.title = t;
     if (parsed.author) |a| sheet.author = a;
     if (parsed.date) |d| sheet.date = redline.normalizeDate(arena, d) catch {
-        std.debug.print("Error: --date must be YYYY-MM-DD or an ISO 8601 timestamp\n", .{});
+        report("Error: --date must be YYYY-MM-DD or an ISO 8601 timestamp\n", .{});
         return;
     };
 
     const bytes = redline.generate(arena, &sheet) catch |err| {
-        std.debug.print("Error generating the redline: {s}\n", .{@errorName(err)});
+        report("Error generating the redline: {s}\n", .{@errorName(err)});
         return;
     };
 
@@ -1160,11 +1210,11 @@ fn runRedline(allocator: std.mem.Allocator, parsed: Args) void {
         const path = parsed.file_path;
         const dot = std.mem.lastIndexOfScalar(u8, path, '.') orelse path.len;
         const suffix = if (parsed.compare_path != null) "-redline.docx" else ".docx";
-        break :blk std.fmt.allocPrint(arena, "{s}{s}", .{ path[0..dot], suffix }) catch return;
+        break :blk std.fmt.allocPrint(arena, "{s}{s}", .{ path[0..dot], suffix }) catch return outOfMemory();
     };
     var items: usize = 0;
     for (sheet.groups) |g| items += g.items.len;
-    writeToFile(allocator, out_path, bytes);
+    if (!writeFileChecked(allocator, out_path, bytes)) return fail();
     std.debug.print("Generated redline: {s} ({d} items, {d} bytes)\n", .{ out_path, items, bytes.len });
 }
 
@@ -1188,7 +1238,7 @@ fn processFolderMode(allocator: std.mem.Allocator, parsed: Args) void {
     const io = io_t.io();
 
     var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch {
-        std.debug.print("Error: cannot open directory '{s}'\n", .{dir_path});
+        report("Error: cannot open directory '{s}'\n", .{dir_path});
         return;
     };
     defer dir.close(io);
@@ -1197,19 +1247,22 @@ fn processFolderMode(allocator: std.mem.Allocator, parsed: Args) void {
     var success: u32 = 0;
 
     var iter = dir.iterate();
-    while (iter.next(io) catch null) |entry| {
+    while (iter.next(io) catch |err| {
+        report("Error reading directory '{s}': {}\n", .{ dir_path, err });
+        return;
+    }) |entry| {
         const name = entry.name;
         if (!std.mem.endsWith(u8, name, ".docx") and !std.mem.endsWith(u8, name, ".DOCX")) continue;
 
         count += 1;
 
         // Build full path: dir/file.docx
-        const full_path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, name }) catch continue;
+        const full_path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, name }) catch return outOfMemory();
         defer allocator.free(full_path);
 
         // Output path: dir/file.mdx (replace .docx with .mdx)
         const stem = name[0 .. name.len - 5]; // strip .docx
-        const out_path = std.fmt.allocPrint(allocator, "{s}/{s}.mdx", .{ dir_path, stem }) catch continue;
+        const out_path = std.fmt.allocPrint(allocator, "{s}/{s}.mdx", .{ dir_path, stem }) catch return outOfMemory();
         defer allocator.free(out_path);
 
         std.debug.print("[{d}] {s} → {s}.mdx ... ", .{ count, name, stem });
@@ -1218,7 +1271,7 @@ fn processFolderMode(allocator: std.mem.Allocator, parsed: Args) void {
             success += 1;
             std.debug.print("OK\n", .{});
         } else {
-            std.debug.print("FAILED\n", .{});
+            report("FAILED\n", .{});
         }
     }
 
