@@ -1,0 +1,308 @@
+One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet, "--->", its replacement.
+=== line-limit protocol.zig a control line of any length
+    const head = buf[0..@min(buf.len, limits.max_control_line +| 2)];
+--->
+    const head = buf[0..buf.len];
+=== payload-pub protocol.zig PUB of any size
+    if (payload_len > max_payload) return ParseError.PayloadTooLarge;
+
+    // Check if full
+--->
+    if (payload_len > max_payload and payload_len == 1) return ParseError.PayloadTooLarge;
+
+    // Check if full
+=== payload-msg protocol.zig MSG of any size
+    if (payload_len > max_payload) return ParseError.PayloadTooLarge;
+
+    const payload_start = line_end + 2;
+--->
+    if (payload_len > max_payload and payload_len == 1) return ParseError.PayloadTooLarge;
+
+    const payload_start = line_end + 2;
+=== in-stays connection.zig the bytes of a command are taken away while it is in use
+        self.in_taken = result.bytes_consumed;
+        return result.command;
+--->
+        self.in_start += result.bytes_consumed;
+        if (self.in_start > 0 and self.in.items.len > self.in_start) std.mem.copyForwards(u8, self.in.items, self.in.items[self.in_start..]);
+        self.in.items.len -= self.in_start;
+        self.in_start = 0;
+        return result.command;
+=== out-limit connection.zig any amount waits for a slow reader
+        if (n > self.max_pending_bytes -| self.pending()) return error.SlowConsumer;
+--->
+=== fail-cuts connection.zig a message on its way is cut off by the error
+        if (self.out_message < self.out_start) {
+--->
+        if (false) {
+=== fail-keeps connection.zig all that waits is still sent after the error
+        } else self.out.shrinkRetainingCapacity(self.out_start);
+--->
+        }
+=== out-given-back connection.zig a buffer that was large stays large
+            if (self.out.capacity > kept_buffer) self.out.clearAndFree(self.allocator) else self.out.clearRetainingCapacity();
+--->
+            self.out.clearRetainingCapacity();
+=== auth-first server.zig before the login everything is done
+        if (conn.state == .info_sent and self.needsAuth() and cmd != .connect) return conn.fail("Authorization Violation", now);
+--->
+=== auth-payload server.zig before the login large payloads are kept
+            .max_payload = if (self.needsAuth()) 0 else self.config.max_payload,
+--->
+            .max_payload = self.config.max_payload,
+=== auth-checked server.zig any login will do
+                if (!self.checkAuth(options.value)) return conn.fail("Authorization Violation", now);
+--->
+=== auth-timeout server.zig who does not log in stays
+                    if (conn.state == .info_sent and self.needsAuth() and now - conn.opened_at >= self.config.auth_timeout_ms) {
+--->
+                    if (conn.state == .info_sent and now < 0) {
+=== auth-half server.zig a name without a password
+        if ((config.auth_user == null) != (config.auth_pass == null)) return error.IncompleteAuth;
+--->
+=== room server.zig who has logged in makes room too
+                if (self.needsAuth() and c.state == .info_sent) break c;
+--->
+                break c;
+=== ping server.zig who no longer answers stays
+                        if (conn.pings_unanswered >= self.config.max_pings_out) {
+--->
+                        if (conn.pings_unanswered >= self.config.max_pings_out + 100) {
+=== shed server.zig all together may take any amount
+            if (total <= self.config.max_total_pending_bytes) return;
+--->
+            if (total > 0) return;
+=== shed-worst server.zig it does not hit the slowest
+                if (c.state != .closing and (worst == null or c.pending() > worst.?.pending())) worst = c;
+--->
+                if (c.state != .closing and worst == null) worst = c;
+=== echo server.zig who asked for no echo gets it
+        const got = try self.deliver(m, if (conn.echo) null else conn.id);
+--->
+        const got = try self.deliver(m, null);
+=== headers-asked server.zig headers for who did not ask
+            const result = if (m.headers != null and conn.headers)
+--->
+            const result = if (m.headers != null)
+=== pull-canTake server.zig a pull may end its connection
+            if (!self.canTake(inbox)) return;
+--->
+=== push-interest server.zig messages are pushed to nobody
+        return subs.items.len > 0;
+--->
+        return true;
+=== batch-negative server.zig a negative batch
+        return if (n == .integer and n.integer >= 0) @max(1, @as(u64, @intCast(n.integer))) else null;
+--->
+        return if (n == .integer) @max(1, @as(u64, @bitCast(n.integer))) else null;
+=== token-count trie.zig subjects of any depth
+            if (tokens > max_tokens) return error.SubjectTooDeep;
+--->
+            if (tokens > max_tokens * 1000) return error.SubjectTooDeep;
+=== trie-prune trie.zig empty nodes stay
+                if (self.prune(child.value_ptr.*, after)) {
+--->
+                if (self.prune(child.value_ptr.*, after) and false) {
+=== star-twice trie.zig a published "*" is delivered twice
+            const exact = if (std.mem.eql(u8, token, "*")) null else node.children.get(token);
+--->
+            const exact = node.children.get(token);
+=== wildcard-tail subject.zig ">" in the middle
+        if (std.mem.eql(u8, token, ">") and it.peek() != null) return false;
+--->
+=== empty-token subject.zig empty tokens
+        if (token.len == 0 or n > max_tokens) return false;
+--->
+        if (n > max_tokens) return false;
+=== overlap subject.zig wildcards on the other side are not seen
+        if (std.mem.eql(u8, p.?, "*") or std.mem.eql(u8, q.?, "*")) continue;
+--->
+        if (std.mem.eql(u8, p.?, "*")) continue;
+=== hash-known hash.zig a hash that everybody can compute
+    var h: SipHash = .init(key());
+--->
+    var h: SipHash = .init(&@as([16]u8, @splat(0)));
+=== sub-limit-conn router.zig one connection may have any number of subscriptions
+        if (had.cost + cost > self.limits.connection or self.cost + cost > self.limits.total) return error.TooManySubscriptions;
+--->
+        if (self.cost + cost > self.limits.total) return error.TooManySubscriptions;
+=== sub-limit-all router.zig all may have any number of subscriptions
+        if (had.cost + cost > self.limits.connection or self.cost + cost > self.limits.total) return error.TooManySubscriptions;
+--->
+        if (had.cost + cost > self.limits.connection) return error.TooManySubscriptions;
+=== sid-twice router.zig a sid that is in use makes a second subscription
+        if (self.by_sid.get(.{ .conn_id = conn_id, .sid = sid })) |sub| return sub;
+--->
+=== group-each-pattern router.zig a member of a group that sits out gets its message all the same
+                if (g.seen != self.turn % g.members) continue;
+--->
+                if (g.seen > self.turn % g.members) continue;
+=== settle router.zig a subscription outlives its last message
+            if (sub.shouldAutoUnsub()) self.remove(sub);
+        }
+--->
+            if (sub.shouldAutoUnsub() and self.cost == 0) self.remove(sub);
+        }
+=== name-slash stream.zig a stream's name is a path
+        0...' ', 0x7f, '.', '*', '>', '$', '/', '\\' => return false,
+--->
+        0...' ', 0x7f, '.', '*', '>', '$' => return false,
+=== name-length stream.zig a stream's name of any length
+    if (name.len == 0 or name.len > 255) return false;
+--->
+    if (name.len == 0) return false;
+=== config-own stream.zig the stream's name is its maker's
+        own.name = try arena.allocator().dupe(u8, config.name);
+--->
+=== age-clock stream.zig a clock that goes back puts times out of order
+        const now_ns = @max(self.clock(), self.last_ts);
+--->
+        const now_ns = self.clock();
+=== age-saturate stream.zig the greatest age overflows
+        const oldest = if (self.config.max_age_ns > 0) self.clock() -| self.config.max_age_ns else std.math.minInt(i64);
+--->
+        const oldest = if (self.config.max_age_ns > 0) self.clock() -% self.config.max_age_ns -% (1 << 62) else std.math.minInt(i64);
+=== big-message stream.zig one that is too big empties the stream
+            if (had +| size > self.config.max_bytes) return error.MaxBytesExceeded;
+--->
+            if (self.config.discard == .new and had +| size > self.config.max_bytes) return error.MaxBytesExceeded;
+=== retention-refused stream.zig a retention that is not done is taken
+        if (config.retention != .limits) return error.UnsupportedRetention;
+--->
+=== dedup-restart stream.zig after a restart a duplicate is stored
+            self.dedup_map.add(id, .{ .seq = seq, .timestamp_ns = msg.timestamp_ns });
+        }
+--->
+        }
+=== seq-restart stream.zig after a restart sequences are used again
+        self.next_seq = self.store.lastSeq() +| 1;
+--->
+        self.next_seq = self.store.count() + 1;
+=== nak-queue consumer.zig each refusal delivers once more
+        if (p.queued) return;
+--->
+=== max-deliver consumer.zig delivered for ever
+            const spent = self.config.max_deliver > 0 and p.deliver_count >= self.config.max_deliver;
+--->
+            const spent = false;
+=== max-pending consumer.zig any number not answered
+        if (acks and self.pending.count() >= limit) return null;
+--->
+        if (acks and self.pending.count() > limit +| max_pending) return null;
+=== ack-wait-saturate consumer.zig the longest wait overflows
+            if (now_ns >= p.timestamp_ns +| self.config.ack_wait_ns) self.queueAgain(entry.key_ptr.*, p);
+--->
+            if (now_ns >= p.timestamp_ns +% self.config.ack_wait_ns) self.queueAgain(entry.key_ptr.*, p);
+=== cursor-clamp consumer.zig a start behind the end
+        const cursor = @max(1, @min(@max(wanted, stream.first_seq), stream.next_seq));
+--->
+        const cursor = @max(1, @max(wanted, stream.first_seq));
+=== filter-index consumer.zig the filter is forgotten
+            if (self.config.filter_subject) |filter| if (!subjectMatches(filter, subject)) continue;
+--->
+            _ = subject;
+=== ack-other consumer.zig what is not understood is a yes
+    return .unknown;
+--->
+    return .ack;
+=== js-memory jetstream.zig streams take any memory
+        return (self.config.max_memory < 0 or self.used.memory +| (if (file) 0 else size) <= self.config.max_memory) and
+--->
+        return (true) and
+=== js-streams jetstream.zig subjects that two streams share
+                if (subject_mod.overlap(subject, o)) return error.SubjectsOverlap;
+--->
+                if (subject_mod.overlap(subject, o) and o.len == 0) return error.SubjectsOverlap;
+=== js-api-subject jetstream.zig a stream keeps the requests of the API
+            if (std.mem.startsWith(u8, subject, "$JS.") or (api and !config.no_ack)) return error.InvalidSubject;
+--->
+            if (std.mem.startsWith(u8, subject, "$JS.") or (api and subject.len == 0)) return error.InvalidSubject;
+=== js-consumers jetstream.zig any number of consumers
+        if (self.config.max_consumers > 0 and self.consumers.count() >= self.config.max_consumers) return error.TooManyConsumers;
+--->
+=== js-count jetstream.zig what a deleted stream took is never given back
+        self.used.memory -= stream.counted.memory;
+--->
+=== js-orphans jetstream.zig consumers outlive their stream
+            std.debug.assert(self.deleteConsumer(name, consumer.name));
+--->
+            if (consumer.name.len > 0) break;
+=== api-name js_api.zig a stream gets another name than was asked for
+        if (r.name) |n| if (n.len > 0 and !std.mem.eql(u8, n, name)) return error.NameMismatch;
+--->
+=== api-page js_api.zig lists of any length
+            if (total <= offset or given == page or buf.written().len > page_bytes) continue;
+--->
+            if (total <= offset) continue;
+=== api-keep js_api.zig a purge that should keep some takes all
+        if (parsed.value.seq != null or parsed.value.keep != null) return error.Unsupported;
+--->
+=== log-magic store/file_store.zig a file of somebody else is written over
+        if (!std.mem.eql(u8, have, header[0..have.len])) return error.CorruptStore;
+--->
+        if (!std.mem.eql(u8, have, header[0..have.len])) _ = c.ftruncate(self.fd, 0);
+=== log-crc store/file_store.zig checksums are not looked at
+        if (std.hash.Crc32.hash(body) != std.mem.readInt(u32, record[4 + body_len ..][0..4], .little)) return .{ .damaged, whole };
+--->
+=== log-lengths store/file_store.zig a record's data may be shorter than it says
+        if (std.mem.readInt(u32, rest[0..4], .little) != rest.len - 4) return null;
+--->
+=== log-headers store/file_store.zig a record's headers may be longer than it
+        if (rest.len < @as(u64, header_len) + 4) return null;
+--->
+        if (rest.len < 4) return null;
+=== log-aside store/file_store.zig what cannot be read is thrown away
+            try self.setAside(at, size - at);
+--->
+=== log-skip store/file_store.zig one damaged record ends the log
+                    if (!next_good) break;
+--->
+                    if (!next_good or at > 0) break;
+=== log-tail store/file_store.zig what cannot be read stays before the next record
+            if (c.ftruncate(self.fd, @intCast(at)) != 0) return error.StoreFailed;
+--->
+=== log-lock store/file_store.zig two write one log
+        if (c.flock(fs.lock_fd, c.LOCK.EX | c.LOCK.NB) != 0) return error.StoreInUse;
+--->
+=== log-compact store/file_store.zig space never comes back
+        if (waste <= idle_waste or waste <= self.live or self.size < self.compact_above) return;
+--->
+        if (waste <= idle_waste or waste <= self.live or self.size < self.compact_above or self.size > 0) return;
+=== log-last-seq store/file_store.zig a rewritten log forgets the last sequence
+        if (seqs.len == 0 or seqs[seqs.len - 1] != self.index.last_seq) try out.appendSlice(a, &tombstone(self.index.last_seq));
+--->
+=== log-files store/file_store.zig the files of a deleted stream stay
+        self.unlink("stream.wal");
+--->
+=== index-forget store/index.zig subjects stay when their messages are gone
+        if (s.count > 0) return;
+--->
+        if (s.count > 0 or s.last > 0) return;
+=== client-end client.zig the end of the connection is not seen
+        if (result == 0) return error.ConnectionClosed;
+--->
+        if (result == 0) return;
+=== client-garbage client.zig what is not the protocol is waited out
+                else => return error.ProtocolError,
+            };
+--->
+                else => return,
+            };
+=== client-subject client.zig any subject is sent
+        if (!subject_mod.validLiteral(subject)) return error.InvalidSubject;
+--->
+=== client-reply client.zig any reply subject is sent
+        if (reply_to) |r| if (!subject_mod.validLiteral(r)) return error.InvalidSubject;
+--->
+=== client-503 client.zig that nobody listens is an answer
+                if (status.code != 503 or msg.payload.len > 0) return msg;
+--->
+                if (status.code != 5030) return msg;
+=== header-line headers.zig a header's value may hold lines
+        if (std.mem.indexOfAny(u8, kv.value, line_ends) != null) return 0;
+--->
+=== api-count js_api.zig a request that fails is counted twice
+        return error.UnknownRequest;
+--->
+        self.js.api_errors += 1;
+        return error.UnknownRequest;
