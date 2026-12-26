@@ -4,6 +4,7 @@ test {
     _ = @import("server_test.zig");
     _ = @import("power_test.zig");
     _ = @import("fuzz_test.zig");
+    _ = @import("attack_test.zig");
     _ = @import("v6_test.zig");
     _ = @import("v6_server_test.zig");
     _ = @import("v6_fuzz_test.zig");
