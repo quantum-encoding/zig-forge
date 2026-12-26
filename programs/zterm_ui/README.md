@@ -68,3 +68,6 @@ when copied, but not once it is in the history, which does not keep that.
 
 `goldens/screen.vt` is the screen of the goldens as a program prints it, so that another test can
 show the same in a real terminal and compare.
+
+**A new width** wraps the lines again, those in the history too: a narrower window loses nothing, and in a
+wider one a line that had been wrapped is one again. A program with a screen of its own draws that itself.

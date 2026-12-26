@@ -189,6 +189,36 @@ test "a new size is told once, and keeps the text" {
     }
 }
 
+test "long lines are wrapped again at a new width, also those scrolled away, and the prompt follows" {
+    var t: T = undefined;
+    try t.init(40, 4);
+    defer t.deinit();
+    const v = &t.win.view;
+    const long = "01234567890123456789012345678901234567890123456789";
+    v.feed(long ++ "\r\n" ++ long ++ "\r\n$ ls");
+    const Look = struct {
+        fn at(x: anytype, row: i64, col: usize) u21 {
+            const g = &x.term.grid;
+            if (row >= 0) return g.getCellConst(@intCast(row), @intCast(col)).char;
+            const h = &x.term.scrollback;
+            return h.line(@intCast(@as(i64, @intCast(h.len)) + row))[col].char;
+        }
+    };
+    const narrow = tu.view.sizeFor(20, 4);
+    t.win.ui.resize(narrow.w, narrow.h);
+    // Three rows for each, and the prompt at the bottom.
+    try testing.expectEqual(@as(usize, 3), v.term.scrollback.len);
+    try expect(Look.at(v, -3, 0) == '0' and Look.at(v, -1, 9) == '9' and Look.at(v, -1, 10) == ' ');
+    try expect(Look.at(v, 3, 0) == '$' and v.term.cursor.row == 3 and v.term.cursor.col == 4);
+    const wide = tu.view.sizeFor(60, 4);
+    t.win.ui.resize(wide.w, wide.h);
+    try testing.expectEqual(@as(usize, 0), v.term.scrollback.len);
+    try expect(Look.at(v, 0, 49) == '9' and Look.at(v, 1, 49) == '9' and Look.at(v, 2, 0) == '$');
+    // What is typed next is behind the prompt.
+    v.feed("!");
+    try expect(Look.at(v, 2, 4) == '!');
+}
+
 test "a picture held back is not shown half done, nor for ever" {
     var t: T = undefined;
     try t.init(40, 10);

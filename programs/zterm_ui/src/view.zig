@@ -96,6 +96,8 @@ pub const View = struct {
         // Pictures are not drawn, so none are kept, whatever a program sends.
         v.term.image_cap = 0;
         v.term.apc_cap = 4096;
+        // A line that was wrapped is one again when there is room, and the other way round.
+        v.term.rewrap = true;
         return v;
     }
 
@@ -227,11 +229,13 @@ pub const View = struct {
         return t.scrollback.line(@intCast(@as(i64, @intCast(t.scrollback.len)) + row));
     }
 
-    /// Whether the line goes on in the next, only for want of room. Not known of the history.
+    /// Whether the line goes on in the next, only for want of room.
     fn goesOn(v: *const View, number: i64) bool {
         const row = number - v.topLine();
-        if (row < 0 or row >= v.term.grid.rows) return false;
-        return v.term.grid.wrapped[v.term.grid.physRow(@intCast(row))];
+        const t = &v.term;
+        if (row >= t.grid.rows) return false;
+        if (row < 0) return !t.modes.alt_screen and -row <= t.scrollback.len and t.scrollback.isWrapped(@intCast(@as(i64, @intCast(t.scrollback.len)) + row));
+        return t.grid.wrapped[t.grid.physRow(@intCast(row))];
     }
 
     /// The cells of a line that are selected.
