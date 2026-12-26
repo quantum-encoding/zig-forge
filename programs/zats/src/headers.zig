@@ -110,48 +110,29 @@ pub const Headers = struct {
 };
 
 /// Encode headers into a buffer.
-/// Returns the number of bytes written.
+/// Returns the number of bytes written; 0 if the buffer is too small, or if a name or value
+/// would end its line or, for a name, itself.
 pub fn encode(buf: []u8, status_code: ?u16, status_desc: ?[]const u8, kvs: []const HeaderEntry) usize {
-    var pos: usize = 0;
-
-    // Status line
-    @memcpy(buf[pos..][0..8], "NATS/1.0");
-    pos += 8;
-
-    if (status_code) |code| {
-        buf[pos] = ' ';
-        pos += 1;
-        const code_str = std.fmt.bufPrint(buf[pos..], "{d}", .{code}) catch return 0;
-        pos += code_str.len;
-        if (status_desc) |desc| {
-            if (desc.len > 0) {
-                buf[pos] = ' ';
-                pos += 1;
-                @memcpy(buf[pos..][0..desc.len], desc);
-                pos += desc.len;
-            }
-        }
-    }
-    @memcpy(buf[pos..][0..2], "\r\n");
-    pos += 2;
-
-    // Key-value pairs
+    const line_ends = "\r\n";
+    if (status_desc) |d| if (std.mem.indexOfAny(u8, d, line_ends) != null) return 0;
     for (kvs) |kv| {
-        @memcpy(buf[pos..][0..kv.name.len], kv.name);
-        pos += kv.name.len;
-        @memcpy(buf[pos..][0..2], ": ");
-        pos += 2;
-        @memcpy(buf[pos..][0..kv.value.len], kv.value);
-        pos += kv.value.len;
-        @memcpy(buf[pos..][0..2], "\r\n");
-        pos += 2;
+        if (kv.name.len == 0 or std.mem.indexOfAny(u8, kv.name, ": \r\n") != null) return 0;
+        if (std.mem.indexOfAny(u8, kv.value, line_ends) != null) return 0;
     }
+    var w: std.Io.Writer = .fixed(buf);
+    write(&w, status_code, status_desc orelse "", kvs) catch return 0;
+    return w.end;
+}
 
-    // Terminal \r\n
-    @memcpy(buf[pos..][0..2], "\r\n");
-    pos += 2;
-
-    return pos;
+fn write(w: *std.Io.Writer, status_code: ?u16, status_desc: []const u8, kvs: []const HeaderEntry) !void {
+    try w.writeAll("NATS/1.0");
+    if (status_code) |code| {
+        try w.print(" {d}", .{code});
+        if (status_desc.len > 0) try w.print(" {s}", .{status_desc});
+    }
+    try w.writeAll("\r\n");
+    for (kvs) |kv| try w.print("{s}: {s}\r\n", .{ kv.name, kv.value });
+    try w.writeAll("\r\n");
 }
 
 fn findCrlf(buf: []const u8) ?usize {
@@ -274,4 +255,15 @@ test "headers empty" {
     const kvs = [_]HeaderEntry{};
     const n = encode(&buf, null, null, &kvs);
     try std.testing.expectEqualStrings("NATS/1.0\r\n\r\n", buf[0..n]);
+}
+
+test "headers that do not fit, or would be more than they say" {
+    var buf: [64]u8 = undefined;
+    const kvs = [_]HeaderEntry{.{ .name = "A", .value = "b" }};
+    const n = encode(&buf, 503, "No", &kvs);
+    try std.testing.expectEqualStrings("NATS/1.0 503 No\r\nA: b\r\n\r\n", buf[0..n]);
+    for (0..n) |len| try std.testing.expectEqual(0, encode(buf[0..len], 503, "No", &kvs));
+    for ([_]HeaderEntry{ .{ .name = "A", .value = "b\r\nC: d" }, .{ .name = "A: b\r\nC", .value = "" }, .{ .name = "", .value = "b" } }) |kv|
+        try std.testing.expectEqual(0, encode(&buf, null, null, &.{kv}));
+    try std.testing.expectEqual(0, encode(&buf, 503, "x\r\n\r\n", &.{}));
 }

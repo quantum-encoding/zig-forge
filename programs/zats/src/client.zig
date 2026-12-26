@@ -10,23 +10,52 @@ const protocol = @import("protocol.zig");
 const random = @import("random.zig");
 const posix = std.posix;
 
-const is_linux = builtin.os.tag == .linux;
+const headers_mod = @import("headers.zig");
+const subject_mod = @import("subject.zig");
+
+const no_signal: c_int = if (builtin.os.tag == .linux) std.c.MSG.NOSIGNAL else 0;
+/// SO_NOSIGPIPE of <sys/socket.h>, for systems that have no flag for one send.
+const so_nosigpipe = 0x1022;
+
+/// An INFO of a cluster names many servers.
+const max_control_line = 64 * 1024;
 
 pub const Message = struct {
     subject: []const u8,
     reply_to: ?[]const u8,
+    /// As they came, for `Headers`.
+    headers: ?[]const u8 = null,
     payload: []const u8,
     sid: u64,
     allocator: std.mem.Allocator,
+
+    fn copy(allocator: std.mem.Allocator, sid: u64, subject: []const u8, reply_to: ?[]const u8, headers: ?[]const u8, payload: []const u8) !Message {
+        const own_subject = try allocator.dupe(u8, subject);
+        errdefer allocator.free(own_subject);
+        const own_reply = if (reply_to) |x| try allocator.dupe(u8, x) else null;
+        errdefer if (own_reply) |x| allocator.free(x);
+        const own_headers = if (headers) |x| try allocator.dupe(u8, x) else null;
+        errdefer if (own_headers) |x| allocator.free(x);
+        return .{
+            .subject = own_subject,
+            .reply_to = own_reply,
+            .headers = own_headers,
+            .payload = try allocator.dupe(u8, payload),
+            .sid = sid,
+            .allocator = allocator,
+        };
+    }
 
     // All fields are owned copies
     pub fn deinit(self: *Message) void {
         self.allocator.free(self.subject);
         if (self.reply_to) |r| self.allocator.free(r);
+        if (self.headers) |h| self.allocator.free(h);
         self.allocator.free(self.payload);
     }
 };
 
+/// Has the message for its own: `deinit` frees it.
 pub const SubscriptionCallback = *const fn (msg: *Message) void;
 
 pub const SubscriptionHandler = union(enum) {
@@ -43,9 +72,10 @@ pub const ChannelSubscription = struct {
 
     pub fn init(allocator: std.mem.Allocator, sid: u64, subject: []const u8, max_pending: usize) !*ChannelSubscription {
         const self = try allocator.create(ChannelSubscription);
+        errdefer allocator.destroy(self);
         self.* = .{
             .messages = .empty,
-            .max_pending = max_pending,
+            .max_pending = @max(max_pending, 1),
             .allocator = allocator,
             .sid = sid,
             .subject = try allocator.dupe(u8, subject),
@@ -79,7 +109,10 @@ pub const ChannelSubscription = struct {
             var old = self.messages.orderedRemove(0);
             old.deinit();
         }
-        self.messages.append(self.allocator, msg) catch {};
+        self.messages.append(self.allocator, msg) catch {
+            var lost = msg;
+            lost.deinit();
+        };
     }
 };
 
@@ -92,6 +125,10 @@ pub const ClientConfig = struct {
     auth_token: ?[]const u8 = null,
     user: ?[]const u8 = null,
     pass: ?[]const u8 = null,
+    /// Of a message that the server sends. A longer one ends the connection.
+    max_payload: usize = 8 * 1024 * 1024,
+    /// For `connect`, and for a server that takes nothing more.
+    timeout_ms: u32 = 5000,
 };
 
 fn monotonicMs() i64 {
@@ -103,26 +140,35 @@ fn monotonicMs() i64 {
 pub const NatsClient = struct {
     fd: posix.socket_t,
     allocator: std.mem.Allocator,
-    recv_buffer: []u8,
-    recv_len: usize,
+    in: std.ArrayListUnmanaged(u8),
+    /// What of `in` is done.
+    in_start: usize,
     next_sid: u64,
     subscriptions: std.AutoHashMapUnmanaged(u64, SubscriptionHandler),
     config: ClientConfig,
     connected: bool,
     server_info: ?[]u8, // owned copy of server INFO json
+    /// What the server takes in one message.
+    server_max_payload: usize,
+    /// The text of the last -ERR.
+    last_error: ?[]u8,
+    answered: bool,
     clock: *const fn () i64 = monotonicMs,
 
     pub fn init(allocator: std.mem.Allocator, config: ClientConfig) !NatsClient {
         return .{
-            .fd = 0,
+            .fd = -1,
             .allocator = allocator,
-            .recv_buffer = try allocator.alloc(u8, 64 * 1024),
-            .recv_len = 0,
+            .in = .empty,
+            .in_start = 0,
             .next_sid = 1,
             .subscriptions = .{},
             .config = config,
             .connected = false,
             .server_info = null,
+            .server_max_payload = 1024 * 1024,
+            .last_error = null,
+            .answered = false,
         };
     }
 
@@ -136,157 +182,170 @@ pub const NatsClient = struct {
             }
         }
         self.subscriptions.deinit(self.allocator);
-        self.allocator.free(self.recv_buffer);
+        self.in.deinit(self.allocator);
         if (self.server_info) |info| self.allocator.free(info);
-        if (self.fd != 0) {
-            _ = std.c.close(self.fd);
-        }
+        if (self.last_error) |text| self.allocator.free(text);
+        self.close();
     }
 
-    /// Connect to the NATS server.
+    /// Connect to the NATS server. When this returns the server has let us in; after
+    /// `error.Refused` `last_error` says why it did not.
     pub fn connect(self: *NatsClient) !void {
-        // Create socket
+        if (self.fd >= 0) return error.AlreadyConnected;
+        // Parse host IP
+        const ip = parseIp(self.config.host) orelse return error.InvalidAddress;
         const fd = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0);
         if (fd < 0) return error.SocketCreationFailed;
         self.fd = @intCast(fd);
+        errdefer self.close();
+        self.in.clearRetainingCapacity();
+        self.in_start = 0;
 
-        // Parse host IP
-        const ip = parseIp(self.config.host) orelse return error.InvalidAddress;
+        const ms = self.config.timeout_ms;
+        const limit: std.c.timeval = .{ .sec = @intCast(ms / 1000), .usec = @intCast(ms % 1000 * 1000) };
+        _ = std.c.setsockopt(self.fd, std.c.SOL.SOCKET, std.c.SO.SNDTIMEO, &limit, @sizeOf(std.c.timeval));
+        if (builtin.os.tag.isDarwin()) {
+            const yes: c_int = 1;
+            _ = std.c.setsockopt(self.fd, std.c.SOL.SOCKET, so_nosigpipe, &yes, @sizeOf(c_int));
+        }
 
-        // Connect
         const addr = std.c.sockaddr.in{
             .family = std.c.AF.INET,
             .port = std.mem.nativeToBig(u16, self.config.port),
             .addr = std.mem.nativeToBig(u32, ip),
         };
-
         if (std.c.connect(self.fd, @ptrCast(&addr), @sizeOf(std.c.sockaddr.in)) < 0) {
             return error.ConnectionFailed;
         }
-
-        // Read INFO from server
-        try self.readAndProcessUntilReady();
-
-        // Send CONNECT. The NATS protocol line is `CONNECT <json>\r\n` —
-        // the prefix is plain text and the body is built via Stringify so
-        // every interpolated value (auth_token, pass, name, …) is escaped.
-        var buf: [512]u8 = undefined;
-        var bw = std.Io.Writer.fixed(&buf);
-        try bw.writeAll("CONNECT ");
-        var jw: std.json.Stringify = .{ .writer = &bw, .options = .{} };
-        try jw.beginObject();
-        try jw.objectField("verbose");
-        try jw.write(self.config.verbose);
-        try jw.objectField("pedantic");
-        try jw.write(self.config.pedantic);
-        try jw.objectField("lang");
-        try jw.write("zig");
-        try jw.objectField("version");
-        try jw.write("1.0.0");
-        if (self.config.name) |name| {
-            try jw.objectField("name");
-            try jw.write(name);
-        }
-        if (self.config.auth_token) |token| {
-            try jw.objectField("auth_token");
-            try jw.write(token);
-        }
-        if (self.config.user) |user| {
-            try jw.objectField("user");
-            try jw.write(user);
-        }
-        if (self.config.pass) |pass| {
-            try jw.objectField("pass");
-            try jw.write(pass);
-        }
-        try jw.endObject();
-        try bw.writeAll("\r\n");
-
-        try self.sendAll(bw.buffered());
         self.connected = true;
+        try self.shakeHands();
+    }
+
+    fn shakeHands(self: *NatsClient) !void {
+        const deadline = self.clock() + self.config.timeout_ms;
+        if (self.server_info) |old| self.allocator.free(old);
+        self.server_info = null;
+        while (self.server_info == null) try self.pollUntil(deadline);
+        const Info = struct { max_payload: ?u32 = null, tls_required: bool = false };
+        const info = std.json.parseFromSlice(Info, self.allocator, self.server_info.?, .{ .ignore_unknown_fields = true }) catch return error.ProtocolError;
+        defer info.deinit();
+        // The secrets would go out in the clear.
+        if (info.value.tls_required) return error.TlsNotSupported;
+        if (info.value.max_payload) |max| self.server_max_payload = max;
+
+        const json = try std.json.Stringify.valueAlloc(self.allocator, .{
+            .verbose = self.config.verbose,
+            .pedantic = self.config.pedantic,
+            .lang = "zig",
+            .version = "1.0.0",
+            .headers = true,
+            .no_responders = true,
+            .name = self.config.name,
+            .auth_token = self.config.auth_token,
+            .user = self.config.user,
+            .pass = self.config.pass,
+        }, .{ .emit_null_optional_fields = false });
+        defer self.allocator.free(json);
+        const text = try std.fmt.allocPrint(self.allocator, "CONNECT {s}\r\nPING\r\n", .{json});
+        defer self.allocator.free(text);
+        try self.sendAll(text);
+        self.answered = false;
+        while (!self.answered) self.pollUntil(deadline) catch |err|
+            return if (err == error.ConnectionClosed and self.last_error != null) error.Refused else err;
+    }
+
+    /// Returns when the server has taken all that was sent.
+    pub fn flush(self: *NatsClient) !void {
+        self.answered = false;
+        try self.sendAll("PING\r\n");
+        const deadline = self.clock() + self.config.timeout_ms;
+        while (!self.answered) try self.pollUntil(deadline);
+    }
+
+    fn pollUntil(self: *NatsClient, deadline: i64) !void {
+        if (self.clock() >= deadline) return error.Timeout;
+        self.wait(1);
+        try self.poll();
+    }
+
+    /// Returns when there is something to `poll` for, or after `timeout_ms`.
+    pub fn wait(self: *NatsClient, timeout_ms: u31) void {
+        var fds = [1]std.c.pollfd{.{ .fd = self.fd, .events = std.c.POLL.IN, .revents = 0 }};
+        _ = std.c.poll(&fds, 1, timeout_ms);
     }
 
     /// Publish a message to a subject.
     pub fn publish(self: *NatsClient, subject: []const u8, payload: []const u8) !void {
-        var buf: [65536]u8 = undefined;
-        const encoded = protocol.encodePub(&buf, subject, null, payload);
-        if (encoded.len == 0) return error.EncodeFailed;
-        try self.sendAll(encoded);
+        return self.publishAny(subject, null, payload);
     }
 
     /// Publish with a reply-to subject.
     pub fn publishWithReply(self: *NatsClient, subject: []const u8, reply_to: []const u8, payload: []const u8) !void {
-        var buf: [65536]u8 = undefined;
-        const encoded = protocol.encodePub(&buf, subject, reply_to, payload);
+        return self.publishAny(subject, reply_to, payload);
+    }
+
+    fn publishAny(self: *NatsClient, subject: []const u8, reply_to: ?[]const u8, payload: []const u8) !void {
+        if (!subject_mod.validLiteral(subject)) return error.InvalidSubject;
+        if (reply_to) |r| if (!subject_mod.validLiteral(r)) return error.InvalidSubject;
+        if (payload.len > self.server_max_payload) return error.PayloadTooLarge;
+        const buf = try self.allocator.alloc(u8, payload.len + subject.len + (if (reply_to) |r| r.len else 0) + 40);
+        defer self.allocator.free(buf);
+        const encoded = protocol.encodePub(buf, subject, reply_to, payload);
         if (encoded.len == 0) return error.EncodeFailed;
         try self.sendAll(encoded);
     }
 
     /// Subscribe with a callback handler. Returns the subscription ID.
     pub fn subscribe(self: *NatsClient, subject: []const u8, callback: SubscriptionCallback) !u64 {
-        const sid = self.next_sid;
-        self.next_sid += 1;
-
-        // Send SUB command
-        var buf: [256]u8 = undefined;
-        var sid_buf: [20]u8 = undefined;
-        const sid_str = std.fmt.bufPrint(&sid_buf, "{d}", .{sid}) catch return error.BufferTooSmall;
-        const encoded = protocol.encodeSub(&buf, subject, null, sid_str);
-        try self.sendAll(encoded);
-
-        try self.subscriptions.put(self.allocator, sid, .{ .callback = callback });
-        return sid;
+        return self.subscribeAny(subject, null, .{ .callback = callback });
     }
 
     /// Subscribe with a queue group and callback. Returns the subscription ID.
     pub fn subscribeQueue(self: *NatsClient, subject: []const u8, queue: []const u8, callback: SubscriptionCallback) !u64 {
-        const sid = self.next_sid;
-        self.next_sid += 1;
-
-        var buf: [256]u8 = undefined;
-        var sid_buf: [20]u8 = undefined;
-        const sid_str = std.fmt.bufPrint(&sid_buf, "{d}", .{sid}) catch return error.BufferTooSmall;
-        const encoded = protocol.encodeSub(&buf, subject, queue, sid_str);
-        try self.sendAll(encoded);
-
-        try self.subscriptions.put(self.allocator, sid, .{ .callback = callback });
-        return sid;
+        return self.subscribeAny(subject, queue, .{ .callback = callback });
     }
 
     /// Subscribe with a channel (bounded queue). Returns the ChannelSubscription.
     pub fn subscribeChannel(self: *NatsClient, subject: []const u8, max_pending: usize) !*ChannelSubscription {
-        const sid = self.next_sid;
-        self.next_sid += 1;
-
-        var buf: [256]u8 = undefined;
-        var sid_buf: [20]u8 = undefined;
-        const sid_str = std.fmt.bufPrint(&sid_buf, "{d}", .{sid}) catch return error.BufferTooSmall;
-        const encoded = protocol.encodeSub(&buf, subject, null, sid_str);
-        try self.sendAll(encoded);
-
-        const ch = try ChannelSubscription.init(self.allocator, sid, subject, max_pending);
-        try self.subscriptions.put(self.allocator, sid, .{ .channel = ch });
+        const ch = try ChannelSubscription.init(self.allocator, self.next_sid, subject, max_pending);
+        errdefer ch.deinit();
+        _ = try self.subscribeAny(subject, null, .{ .channel = ch });
         return ch;
+    }
+
+    fn subscribeAny(self: *NatsClient, subject: []const u8, queue: ?[]const u8, handler: SubscriptionHandler) !u64 {
+        if (!subject_mod.validPattern(subject)) return error.InvalidSubject;
+        if (queue) |q| if (!protocol.validField(q)) return error.InvalidQueueGroup;
+        try self.subscriptions.ensureUnusedCapacity(self.allocator, 1);
+        const sid = self.next_sid;
+        var sid_buf: [20]u8 = undefined;
+        const buf = try self.allocator.alloc(u8, subject.len + (if (queue) |q| q.len else 0) + 40);
+        defer self.allocator.free(buf);
+        const encoded = protocol.encodeSub(buf, subject, queue, std.fmt.bufPrint(&sid_buf, "{d}", .{sid}) catch unreachable);
+        if (encoded.len == 0) return error.EncodeFailed;
+        try self.sendAll(encoded);
+        self.next_sid += 1;
+        self.subscriptions.putAssumeCapacity(sid, handler);
+        return sid;
     }
 
     /// Unsubscribe from a subscription.
     pub fn unsubscribe(self: *NatsClient, sid: u64) !void {
-        var buf: [64]u8 = undefined;
-        var sid_buf: [20]u8 = undefined;
-        const sid_str = std.fmt.bufPrint(&sid_buf, "{d}", .{sid}) catch return error.BufferTooSmall;
-        const encoded = protocol.encodeUnsub(&buf, sid_str, null);
-        try self.sendAll(encoded);
-
         if (self.subscriptions.fetchRemove(sid)) |entry| {
             switch (entry.value) {
                 .channel => |ch| ch.deinit(),
                 .callback => {},
             }
         }
+        var buf: [64]u8 = undefined;
+        var sid_buf: [20]u8 = undefined;
+        const sid_str = std.fmt.bufPrint(&sid_buf, "{d}", .{sid}) catch unreachable;
+        try self.sendAll(protocol.encodeUnsub(&buf, sid_str, null));
     }
 
     /// Request/reply pattern. Publishes to subject with auto-generated inbox,
-    /// waits for a single response with timeout.
+    /// waits for a single response with timeout. `error.NoResponders` when the server says that
+    /// nobody listens.
     pub fn request(self: *NatsClient, subject: []const u8, payload: []const u8, timeout_ms: u32) !Message {
         // Generate unique inbox subject
         // Unique among all clients of the server: whoever subscribes to it gets the reply.
@@ -306,171 +365,118 @@ pub const NatsClient = struct {
         // Wait for response with timeout
         const deadline = self.clock() + timeout_ms;
         while (self.clock() < deadline) {
+            self.wait(1);
             try self.poll();
             if (ch.next()) |msg| {
-                return msg;
+                const headers: headers_mod.Headers = .{ .raw = msg.headers orelse return msg };
+                const status = headers.status() orelse return msg;
+                if (status.code != 503 or msg.payload.len > 0) return msg;
+                var none = msg;
+                none.deinit();
+                return error.NoResponders;
             }
         }
 
         return error.Timeout;
     }
 
-    /// Process incoming data — dispatch to callbacks and fill channels.
+    /// Process incoming data — dispatch to callbacks and fill channels. Does not wait. After an
+    /// error the connection is over.
     pub fn poll(self: *NatsClient) !void {
-        var buf: [8192]u8 = undefined;
+        if (!self.connected) return error.NotConnected;
+        errdefer self.connected = false;
+        var buf: [64 * 1024]u8 = undefined;
+        const result = std.c.recv(self.fd, &buf, buf.len, std.c.MSG.DONTWAIT);
+        if (result == 0) return error.ConnectionClosed;
+        if (result < 0) return switch (posix.errno(result)) {
+            .AGAIN, .INTR => {},
+            else => error.ConnectionClosed,
+        };
 
-        // Set non-blocking for poll
-        setNonblocking(self.fd);
-        defer setBlocking(self.fd);
-
-        const result = std.c.recv(self.fd, @ptrCast(&buf), buf.len, 0);
-        if (result <= 0) return; // No data or error
-
-        const n: usize = @intCast(result);
-        try self.appendRecvData(buf[0..n]);
-        try self.processRecvBuffer();
-    }
-
-    fn readAndProcessUntilReady(self: *NatsClient) !void {
-        // Read until we get INFO
-        var buf: [4096]u8 = undefined;
-        const result = std.c.recv(self.fd, @ptrCast(&buf), buf.len, 0);
-        if (result <= 0) return error.ConnectionClosed;
-
-        const n: usize = @intCast(result);
-        try self.appendRecvData(buf[0..n]);
-
-        // Process — expecting INFO
-        try self.processRecvBuffer();
-    }
-
-    fn appendRecvData(self: *NatsClient, data: []const u8) !void {
-        if (self.recv_len + data.len > self.recv_buffer.len) {
-            const new_size = @max(self.recv_buffer.len * 2, self.recv_len + data.len);
-            self.recv_buffer = try self.allocator.realloc(self.recv_buffer, new_size);
+        if (self.in_start > self.in.items.len / 2) {
+            const rest = self.in.items[self.in_start..];
+            std.mem.copyForwards(u8, self.in.items, rest);
+            self.in.shrinkRetainingCapacity(rest.len);
+            self.in_start = 0;
         }
-        @memcpy(self.recv_buffer[self.recv_len..][0..data.len], data);
-        self.recv_len += data.len;
+        try self.in.appendSlice(self.allocator, buf[0..@intCast(result)]);
+        try self.processReceived();
     }
 
-    fn processRecvBuffer(self: *NatsClient) !void {
-        while (self.recv_len > 0) {
-            const result = protocol.parse(self.recv_buffer[0..self.recv_len]) catch |err| {
-                switch (err) {
-                    error.IncompleteLine, error.IncompletePayload => return,
-                    else => return,
-                }
+    fn processReceived(self: *NatsClient) !void {
+        while (self.in_start < self.in.items.len) {
+            const result = protocol.parseLimited(self.in.items[self.in_start..], .{
+                .max_control_line = max_control_line,
+                .max_payload = self.config.max_payload,
+            }) catch |err| switch (err) {
+                error.IncompleteLine, error.IncompletePayload => return,
+                else => return error.ProtocolError,
             };
+            self.in_start += result.bytes_consumed;
 
             switch (result.command) {
-                .info => |info| {
-                    if (self.server_info) |old| self.allocator.free(old);
-                    self.server_info = try self.allocator.dupe(u8, info.json);
-                },
-                .ping => {
-                    try self.sendAll("PONG\r\n");
-                },
-                .msg => |msg_data| {
-                    const sid = std.fmt.parseInt(u64, msg_data.sid, 10) catch {
-                        self.consumeBytes(result.bytes_consumed);
-                        continue;
-                    };
-
-                    if (self.subscriptions.getPtr(sid)) |handler| {
-                        var msg = Message{
-                            .subject = try self.allocator.dupe(u8, msg_data.subject),
-                            .reply_to = if (msg_data.reply_to) |r| try self.allocator.dupe(u8, r) else null,
-                            .payload = try self.allocator.dupe(u8, msg_data.payload),
-                            .sid = sid,
-                            .allocator = self.allocator,
-                        };
-
-                        switch (handler.*) {
-                            .callback => |cb| {
-                                cb(&msg);
-                            },
-                            .channel => |ch| {
-                                ch.push(msg);
-                            },
-                        }
-                    }
-                },
+                .info => |info| try replace(self.allocator, &self.server_info, info.json),
+                .err => |text| try replace(self.allocator, &self.last_error, text),
+                .ping => try self.sendAll("PONG\r\n"),
+                .pong => self.answered = true,
+                .msg => |m| try self.dispatch(m.sid, m.subject, m.reply_to, null, m.payload),
+                .hmsg => |m| try self.dispatch(m.sid, m.subject, m.reply_to, m.headers, m.payload),
                 .ok => {},
-                .err => {},
-                .pong => {},
-                else => {},
+                else => return error.ProtocolError,
             }
-
-            self.consumeBytes(result.bytes_consumed);
         }
     }
 
-    fn consumeBytes(self: *NatsClient, n: usize) void {
-        const remaining = self.recv_len - n;
-        if (remaining > 0) {
-            std.mem.copyForwards(u8, self.recv_buffer[0..remaining], self.recv_buffer[n..self.recv_len]);
-        }
-        self.recv_len = remaining;
+    fn replace(allocator: std.mem.Allocator, to: *?[]u8, text: []const u8) !void {
+        const new = try allocator.dupe(u8, text);
+        if (to.*) |old| allocator.free(old);
+        to.* = new;
     }
 
+    fn dispatch(self: *NatsClient, sid_text: []const u8, subject: []const u8, reply_to: ?[]const u8, headers: ?[]const u8, payload: []const u8) !void {
+        const sid = std.fmt.parseInt(u64, sid_text, 10) catch return;
+        const handler = self.subscriptions.get(sid) orelse return;
+        var msg = try Message.copy(self.allocator, sid, subject, reply_to, headers, payload);
+        switch (handler) {
+            .callback => |cb| cb(&msg),
+            .channel => |ch| ch.push(msg),
+        }
+    }
+
+    /// All of it, or the connection is over: a command that breaks off would be finished by the next.
     fn sendAll(self: *NatsClient, data: []const u8) !void {
         var total: usize = 0;
         while (total < data.len) {
-            const result = std.c.send(self.fd, @ptrCast(data[total..].ptr), data[total..].len, 0);
-            if (result < 0) return error.SendFailed;
+            const result = std.c.send(self.fd, data[total..].ptr, data.len - total, no_signal);
+            if (result < 0 and posix.errno(result) == .INTR) continue;
+            if (result <= 0) {
+                self.connected = false;
+                return error.SendFailed;
+            }
             total += @intCast(result);
         }
     }
 
     /// Close the connection.
     pub fn close(self: *NatsClient) void {
-        if (self.fd != 0) {
+        if (self.fd >= 0) {
             _ = std.c.close(self.fd);
-            self.fd = 0;
+            self.fd = -1;
         }
         self.connected = false;
     }
 };
 
 fn parseIp(ip_str: []const u8) ?u32 {
-    var parts: [4]u8 = undefined;
-    var part_idx: usize = 0;
-    var current: u32 = 0;
-
-    for (ip_str) |c| {
-        if (c == '.') {
-            if (part_idx >= 3) return null;
-            if (current > 255) return null;
-            parts[part_idx] = @intCast(current);
-            part_idx += 1;
-            current = 0;
-        } else if (c >= '0' and c <= '9') {
-            current = current * 10 + (c - '0');
-        } else {
-            return null;
-        }
+    var ip: u32 = 0;
+    var parts = std.mem.splitScalar(u8, ip_str, '.');
+    for (0..4) |_| {
+        const part = parts.next() orelse return null;
+        if (part.len == 0 or part.len > 3) return null;
+        for (part) |c| if (!std.ascii.isDigit(c)) return null;
+        ip = ip << 8 | (std.fmt.parseInt(u8, part, 10) catch return null);
     }
-
-    if (part_idx != 3 or current > 255) return null;
-    parts[3] = @intCast(current);
-
-    return @as(u32, parts[0]) << 24 | @as(u32, parts[1]) << 16 | @as(u32, parts[2]) << 8 | @as(u32, parts[3]);
-}
-
-fn setNonblocking(fd: posix.socket_t) void {
-    if (is_linux) {
-        _ = std.os.linux.fcntl(@intCast(fd), @intCast(std.c.F.SETFL), @as(c_uint, 0o4000));
-    } else {
-        _ = std.c.fcntl(fd, std.c.F.SETFL, @as(c_uint, 0x0004));
-    }
-}
-
-fn setBlocking(fd: posix.socket_t) void {
-    if (is_linux) {
-        _ = std.os.linux.fcntl(@intCast(fd), @intCast(std.c.F.SETFL), @as(c_uint, 0));
-    } else {
-        _ = std.c.fcntl(fd, std.c.F.SETFL, @as(c_uint, 0));
-    }
+    return if (parts.next() == null) ip else null;
 }
 
 // --- Tests ---
@@ -485,6 +491,8 @@ test "parse IP address" {
     try std.testing.expect(parseIp("invalid") == null);
     try std.testing.expect(parseIp("256.0.0.1") == null);
     try std.testing.expect(parseIp("1.2.3") == null);
+    try std.testing.expect(parseIp("1..2.3") == null);
+    try std.testing.expect(parseIp("99999999999.0.0.1") == null);
 }
 
 test "client init and deinit" {
@@ -576,6 +584,7 @@ test "a request waits its timeout, on an inbox of its own" {
         var client = try NatsClient.init(allocator, .{});
         defer client.deinit();
         client.fd = fds[0];
+        client.connected = true;
         client.clock = testClock;
 
         test_now = 0;
@@ -599,4 +608,123 @@ test "no request goes out without random bytes for its inbox" {
             _ = try client.request("svc", "hi", 1);
         }
     }.run);
+}
+
+/// A client whose server is the other end of a socket pair.
+const Pair = struct {
+    client: NatsClient,
+    peer: std.c.fd_t,
+
+    fn init() !Pair {
+        var fds: [2]std.c.fd_t = undefined;
+        try std.testing.expectEqual(0, std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &fds));
+        var client = try NatsClient.init(std.testing.allocator, .{});
+        client.fd = fds[0];
+        client.connected = true;
+        return .{ .client = client, .peer = fds[1] };
+    }
+
+    fn deinit(p: *Pair) void {
+        p.client.deinit();
+        if (p.peer >= 0) _ = std.c.close(p.peer);
+    }
+
+    fn say(p: *Pair, text: []const u8) !void {
+        try std.testing.expectEqual(@as(isize, @intCast(text.len)), std.c.send(p.peer, text.ptr, text.len, 0));
+    }
+};
+
+test "the end of the connection is noticed" {
+    var p = try Pair.init();
+    defer p.deinit();
+    try p.say("-ERR 'Authorization Violation'\r\n");
+    _ = std.c.close(p.peer);
+    p.peer = -1;
+    for (0..3) |_| {
+        p.client.poll() catch |err| {
+            try std.testing.expectEqual(error.ConnectionClosed, err);
+            return try std.testing.expect(!p.client.connected);
+        };
+    }
+    return error.NotNoticed;
+}
+
+test "what is not the protocol ends the connection" {
+    for ([_][]const u8{ "HTTP/1.1 400\r\n", "MSG a 1 99999999999999999999\r\n", "MSG a 1 1\r\nxyz", "HMSG a 1 9 3\r\n" }) |text| {
+        var p = try Pair.init();
+        defer p.deinit();
+        try p.say(text);
+        try std.testing.expectError(error.ProtocolError, p.client.poll());
+        try std.testing.expect(!p.client.connected);
+    }
+}
+
+test "a message with headers arrives" {
+    var p = try Pair.init();
+    defer p.deinit();
+    const ch = try p.client.subscribeChannel("a", 4);
+    try p.say("HMSG a 1 12 17\r\nNATS/1.0\r\n\r\nhello\r\n");
+    try p.client.poll();
+    var msg = ch.next() orelse return error.NoMessage;
+    defer msg.deinit();
+    try std.testing.expectEqualStrings("hello", msg.payload);
+}
+
+test "what cannot be said is refused, and nothing is sent" {
+    var p = try Pair.init();
+    defer p.deinit();
+    try std.testing.expectError(error.InvalidSubject, p.client.subscribeChannel("a b", 1));
+    try std.testing.expectError(error.InvalidSubject, p.client.subscribeChannel("", 1));
+    try std.testing.expectError(error.InvalidSubject, p.client.publish("a\r\nPUB b 0", "x"));
+    try std.testing.expectError(error.InvalidSubject, p.client.publishWithReply("a", "b c", "x"));
+    try std.testing.expectEqual(0, p.client.subscriptions.count());
+    var buf: [10]u8 = undefined;
+    try std.testing.expect(std.c.recv(p.peer, &buf, buf.len, std.c.MSG.DONTWAIT) < 0);
+}
+
+test "long subjects and payloads go out whole" {
+    var p = try Pair.init();
+    defer p.deinit();
+    const subject: [1000]u8 = @splat('s');
+    _ = try p.client.subscribeChannel(&subject, 1);
+    const payload: [70_000]u8 = @splat('p');
+    try p.client.publish("a", &payload);
+    var buf: [80_000]u8 = undefined;
+    var n: usize = 0;
+    while (n < 1008 + 70_015) n += @intCast(std.c.recv(p.peer, buf[n..].ptr, buf.len - n, 0));
+    try std.testing.expectEqualStrings("SUB " ++ subject ++ " 1\r\n" ++ "PUB a 70000\r\n" ++ payload ++ "\r\n", buf[0..n]);
+}
+
+test "a channel that holds nothing holds one" {
+    var p = try Pair.init();
+    defer p.deinit();
+    const ch = try p.client.subscribeChannel("a", 0);
+    try p.say("MSG a 1 1\r\nx\r\nMSG a 1 1\r\ny\r\n");
+    try p.client.poll();
+    var msg = ch.next().?;
+    defer msg.deinit();
+    try std.testing.expectEqualStrings("y", msg.payload);
+}
+
+test "a request that nobody answers ends at once" {
+    var p = try Pair.init();
+    defer p.deinit();
+    try p.say("HMSG a 1 16 16\r\nNATS/1.0 503\r\n\r\n\r\n");
+    try std.testing.expectError(error.NoResponders, p.client.request("svc", "hi", 5000));
+}
+
+test "nothing is made and nothing lost when memory ends" {
+    for (0..200) |fail_at| {
+        var p = try Pair.init();
+        defer p.deinit();
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_at });
+        p.client.allocator = failing.allocator();
+        try p.say("HMSG a 1 12 17 \r\nNATS/1.0\r\n\r\nhello\r\n");
+        const ch = p.client.subscribeChannel("a", 1) catch continue;
+        p.client.poll() catch continue;
+        var msg = ch.next() orelse continue;
+        msg.deinit();
+        return;
+    }
+    return error.NeverEnough;
 }
