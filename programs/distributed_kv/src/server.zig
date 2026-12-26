@@ -1,237 +1,114 @@
-//! Distributed KV Server
-//!
-//! Main server executable for running a distributed KV node.
-//!
-//! Usage:
-//!   kv-server --id 1 --port 8000 --data /var/lib/kv/node1 \
-//!             --peer 2=127.0.0.1:8001 --peer 3=127.0.0.1:8002
-//!
-//! Options:
-//!   --id <n>           Node ID (required)
-//!   --port <n>         Listen port (default: 8000)
-//!   --data <path>      Data directory for WAL (default: ./data)
-//!   --peer <id>=<addr> Peer node address (can specify multiple)
-//!   --help             Show help
+//! kv-server: one node.
 
 const std = @import("std");
 const lib = @import("lib.zig");
-const linux = std.os.linux;
+const options = @import("options.zig");
+const fail = options.fail;
 
-const VERSION = "1.0.0";
+pub const std_options: std.Options = .{ .log_level = .info };
+
+const usage =
+    \\Usage: kv-server --id N --data DIR [options]
+    \\
+    \\  --id N               Number of this node, from 1
+    \\  --data DIR           Directory of its log
+    \\  --init               Make a new, empty node in DIR; once, for each node
+    \\  --listen ADDR:PORT   For peers and clients (default: 127.0.0.1:7000)
+    \\  --peer N=ADDR:PORT   Another node; once for each. The same nodes everywhere, for ever
+    \\  --peer-key FILE      Key that the nodes share
+    \\  --client-key FILE    Key of the clients; another one
+    \\  --max-log MIB        Refuse writes when the log is this long (default: 256)
+    \\
+    \\Without keys only addresses 127.x.x.x are taken. The log is never shortened.
+    \\
+;
+
+var running: std.atomic.Value(?*lib.Node) = .init(null);
+
+fn onSignal(_: std.c.SIG) callconv(.c) void {
+    if (running.load(.acquire)) |n| n.stop();
+}
 
 pub fn main(init: std.process.Init) !void {
-    const allocator = std.heap.c_allocator;
-
-    // Collect args into array for indexed access
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
-
-    var config = Config{
-        .node_id = null,
-        .port = 8000,
-        .data_dir = "./data",
-        .peers = std.ArrayListUnmanaged(Peer).empty,
-    };
-    defer config.peers.deinit(allocator);
-
-    // Parse arguments
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    var config: lib.node.Config = .{ .id = 0, .listen = .{ .ip = .{ 127, 0, 0, 1 }, .port = 7000 }, .peers = &.{}, .data_dir = "" };
+    var peers: std.ArrayListUnmanaged(lib.node.Peer) = .empty;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
-
-        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
-            printHelp();
+        const is = struct {
+            fn is(a: []const u8, b: []const u8) bool {
+                return std.mem.eql(u8, a, b);
+            }
+        }.is;
+        if (is(arg, "--help") or is(arg, "-h")) {
+            std.debug.print("{s}", .{usage});
             return;
         }
-
-        if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-v")) {
-            std.debug.print("kv-server {s}\n", .{VERSION});
-            return;
-        }
-
-        if (std.mem.eql(u8, arg, "--id")) {
-            i += 1;
-            if (i >= args.len) {
-                std.debug.print("Error: --id requires a value\n", .{});
-                return;
-            }
-            config.node_id = std.fmt.parseInt(u64, args[i], 10) catch {
-                std.debug.print("Error: Invalid node ID\n", .{});
-                return;
-            };
+        if (is(arg, "--init")) {
+            config.create = true;
             continue;
         }
-
-        if (std.mem.eql(u8, arg, "--port") or std.mem.eql(u8, arg, "-p")) {
-            i += 1;
-            if (i >= args.len) {
-                std.debug.print("Error: --port requires a value\n", .{});
-                return;
-            }
-            config.port = std.fmt.parseInt(u16, args[i], 10) catch {
-                std.debug.print("Error: Invalid port\n", .{});
-                return;
-            };
-            continue;
+        const known = for ([_][]const u8{ "--id", "--data", "--listen", "--peer", "--peer-key", "--client-key", "--max-log" }) |k| {
+            if (is(arg, k)) break true;
+        } else false;
+        if (!known) fail("unknown option: {s}\n\n{s}", .{ arg, usage });
+        i += 1;
+        if (i == args.len) fail("{s} needs a value", .{arg});
+        const value = args[i];
+        if (is(arg, "--id")) {
+            config.id = std.fmt.parseInt(u64, value, 10) catch 0;
+            if (config.id == 0) fail("not a node's number: {s}", .{value});
+        } else if (is(arg, "--data")) {
+            config.data_dir = value;
+        } else if (is(arg, "--listen")) {
+            config.listen = lib.Address.parse(value) catch fail("not an address: {s}", .{value});
+        } else if (is(arg, "--peer")) {
+            const eq = std.mem.indexOfScalar(u8, value, '=') orelse fail("not N=ADDR:PORT: {s}", .{value});
+            const id = std.fmt.parseInt(u64, value[0..eq], 10) catch 0;
+            if (id == 0) fail("not a node's number: {s}", .{value});
+            try peers.append(arena, .{ .id = id, .address = lib.Address.parse(value[eq + 1 ..]) catch fail("not an address: {s}", .{value}) });
+        } else if (is(arg, "--peer-key")) {
+            config.peer_key = options.keyFile(arena, value);
+        } else if (is(arg, "--client-key")) {
+            config.client_key = options.keyFile(arena, value);
+        } else {
+            const mib = std.fmt.parseInt(u32, value, 10) catch 0;
+            if (mib == 0 or mib > 64 * 1024) fail("not a size: {s}", .{value});
+            config.max_log_bytes = @as(usize, mib) << 20;
         }
-
-        if (std.mem.eql(u8, arg, "--data") or std.mem.eql(u8, arg, "-d")) {
-            i += 1;
-            if (i >= args.len) {
-                std.debug.print("Error: --data requires a value\n", .{});
-                return;
-            }
-            config.data_dir = args[i];
-            continue;
-        }
-
-        if (std.mem.eql(u8, arg, "--peer")) {
-            i += 1;
-            if (i >= args.len) {
-                std.debug.print("Error: --peer requires a value\n", .{});
-                return;
-            }
-            const peer = parsePeer(args[i]) catch {
-                std.debug.print("Error: Invalid peer format. Use: id=host:port\n", .{});
-                return;
-            };
-            try config.peers.append(allocator, peer);
-            continue;
-        }
-
-        std.debug.print("Error: Unknown argument: {s}\n", .{arg});
-        printHelp();
-        return;
     }
+    if (config.id == 0) fail("--id is needed\n\n{s}", .{usage});
+    if (config.data_dir.len == 0) fail("--data is needed\n\n{s}", .{usage});
+    config.peers = peers.items;
 
-    // Validate configuration
-    const node_id = config.node_id orelse {
-        std.debug.print("Error: --id is required\n", .{});
-        printHelp();
-        return;
+    const node = lib.Node.create(std.heap.c_allocator, config) catch |err| fail("{s}", .{switch (err) {
+        error.NoDataDirectory => "the data directory is not there; a new node needs --init",
+        error.NoLog => "there is no log in the data directory. A new node needs --init. One that had a log may not come back without it: it would forget what it has promised",
+        error.LogExists => "there is a log already: leave out --init",
+        error.InUse => "another process has this data directory",
+        error.NotALog => "raft.log is not a log of this program",
+        error.OtherNode => "raft.log belongs to a node with another number",
+        error.OtherMembers => "raft.log belongs to a cluster of other nodes",
+        error.DamagedLog => "raft.log is damaged before its end, so this node can't know what it has promised. It must not run with this log",
+        error.InvalidLog => "raft.log has a right checksum and no sense",
+        error.KeyNeeded => "addresses other than 127.x.x.x need --peer-key and --client-key",
+        error.SameKey => "nodes and clients must not have the same key",
+        error.InvalidConfig => "the nodes must have different numbers, and there may be 15 at most",
+        error.AddressNotAvailable => "cannot listen at this address",
+        else => @errorName(err),
+    }});
+    defer node.destroy();
+    running.store(node, .release);
+    defer running.store(null, .release);
+    const act: std.c.Sigaction = .{ .handler = .{ .handler = onSignal }, .mask = std.mem.zeroes(std.c.sigset_t), .flags = 0 };
+    _ = std.c.sigaction(.TERM, &act, null);
+    _ = std.c.sigaction(.INT, &act, null);
+    std.log.scoped(.kv).info("node {d} of {d} listens on {f}", .{ config.id, config.peers.len + 1, node.address });
+    node.run() catch |err| {
+        // Its log may lack what it wanted to promise. It hasn't, and must not go on.
+        std.log.scoped(.kv).err("this node ends: {t}", .{err});
+        std.process.exit(1);
     };
-
-    // Build cluster node list
-    var cluster_nodes = std.ArrayListUnmanaged(lib.NodeId).empty;
-    defer cluster_nodes.deinit(allocator);
-
-    try cluster_nodes.append(allocator, node_id);
-    for (config.peers.items) |peer| {
-        try cluster_nodes.append(allocator, peer.id);
-    }
-
-    // Build peer configs
-    var peer_configs = std.ArrayListUnmanaged(lib.NodeConfig.PeerConfig).empty;
-    defer peer_configs.deinit(allocator);
-
-    for (config.peers.items) |peer| {
-        try peer_configs.append(allocator, .{
-            .node_id = peer.id,
-            .address = peer.address,
-        });
-    }
-
-    // Create node configuration
-    const node_config = lib.NodeConfig{
-        .node_id = node_id,
-        .port = config.port,
-        .data_dir = config.data_dir,
-        .peers = peer_configs.items,
-        .cluster_nodes = cluster_nodes.items,
-    };
-
-    // Print startup info
-    std.debug.print("Starting Distributed KV Server v{s}\n", .{VERSION});
-    std.debug.print("  Node ID: {d}\n", .{node_id});
-    std.debug.print("  Port: {d}\n", .{config.port});
-    std.debug.print("  Data Dir: {s}\n", .{config.data_dir});
-    std.debug.print("  Cluster Size: {d}\n", .{cluster_nodes.items.len});
-    for (config.peers.items) |peer| {
-        std.debug.print("  Peer {d}: {s}\n", .{ peer.id, peer.address });
-    }
-
-    // Initialize and start node
-    var node = lib.DistributedNode.init(allocator, node_config) catch |err| {
-        std.debug.print("Error: Failed to initialize node: {}\n", .{err});
-        return;
-    };
-    defer node.deinit();
-
-    node.start() catch |err| {
-        std.debug.print("Error: Failed to start node: {}\n", .{err});
-        return;
-    };
-
-    std.debug.print("Node started. Press Ctrl+C to stop.\n", .{});
-
-    // Wait for signal
-    while (node.running.load(.acquire)) {
-        var ts: linux.timespec = .{ .sec = 1, .nsec = 0 };
-        _ = linux.nanosleep(&ts, null);
-
-        // Print status periodically
-        const state = node.getState();
-        std.debug.print("Status: {s} | Term: {d}\n", .{
-            state.toString(),
-            node.raft_node.getTerm(),
-        });
-    }
-
-    std.debug.print("Shutting down...\n", .{});
-}
-
-const Config = struct {
-    node_id: ?u64,
-    port: u16,
-    data_dir: []const u8,
-    peers: std.ArrayListUnmanaged(Peer),
-};
-
-const Peer = struct {
-    id: u64,
-    address: []const u8,
-};
-
-fn parsePeer(s: []const u8) !Peer {
-    // Format: id=host:port
-    const eq_idx = std.mem.indexOf(u8, s, "=") orelse return error.InvalidFormat;
-    const id_str = s[0..eq_idx];
-    const address = s[eq_idx + 1 ..];
-
-    const id = try std.fmt.parseInt(u64, id_str, 10);
-
-    // Validate address has port
-    if (std.mem.lastIndexOf(u8, address, ":") == null) {
-        return error.InvalidFormat;
-    }
-
-    return Peer{ .id = id, .address = address };
-}
-
-fn printHelp() void {
-    std.debug.print(
-        \\Distributed KV Server v{s}
-        \\
-        \\Usage: kv-server [OPTIONS]
-        \\
-        \\Options:
-        \\  --id <n>           Node ID (required, unique per node)
-        \\  --port <n>         Listen port (default: 8000)
-        \\  --data <path>      Data directory for WAL (default: ./data)
-        \\  --peer <id>=<addr> Peer node address (can specify multiple)
-        \\  --help             Show this help
-        \\  --version          Show version
-        \\
-        \\Example:
-        \\  # Start a 3-node cluster
-        \\  kv-server --id 1 --port 8000 --peer 2=127.0.0.1:8001 --peer 3=127.0.0.1:8002
-        \\  kv-server --id 2 --port 8001 --peer 1=127.0.0.1:8000 --peer 3=127.0.0.1:8002
-        \\  kv-server --id 3 --port 8002 --peer 1=127.0.0.1:8000 --peer 2=127.0.0.1:8001
-        \\
-    , .{VERSION});
 }

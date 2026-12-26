@@ -1,0 +1,236 @@
+=== vote-disk raft.zig a vote is given and not written
+if (self.vote == null) try self.setState(self.term, m.from);
+--->
+self.vote = m.from;
+=== vote-twice raft.zig two votes in one term
+const free = self.vote == null or self.vote.? == m.from;
+--->
+const free = true;
+=== vote-log raft.zig a vote for who knows less
+const granted = m.term == self.term and free and self.upToDate(v);
+--->
+const granted = m.term == self.term and free and v.last_index < max_term;
+=== send-first raft.zig messages leave before the disk is done
+if (self.dirty) {
+--->
+for (self.outbox.items) |m| sender.send(sender.ctx, m);
+        self.outbox.clearRetainingCapacity();
+        if (self.dirty) {
+=== old-term raft.zig entries of earlier terms are committed by count
+if (index <= self.commit or self.termAt(index) != self.term) return;
+--->
+if (index <= self.commit) return;
+=== commit-end raft.zig entries are committed that the leader didn't compare
+self.commit = @max(self.commit, @min(a.commit, end));
+--->
+self.commit = @max(self.commit, @min(a.commit, self.lastIndex()));
+=== match-last raft.zig a follower says that it has more than was compared
+.{ .ok = true, .match = end, .round = a.round }
+--->
+.{ .ok = true, .match = self.lastIndex(), .round = a.round }
+=== read-round raft.zig a leader reads without asking whether it still leads
+return if (there >= self.majority() and self.applied >= r.index)
+--->
+return if (self.applied >= r.index)
+=== read-start raft.zig a new leader reads before it knows what is committed
+.index = @max(self.commit, self.term_start) }
+--->
+.index = self.commit }
+=== prev-term raft.zig entries are put behind others than the leader's
+if (a.prev_index > self.lastIndex() or self.termAt(a.prev_index) != a.prev_term) {
+--->
+if (a.prev_index > self.lastIndex()) {
+=== cut-always raft.zig entries that are there already are written anew
+while (at < end and at < self.lastIndex() and self.termAt(at + 1) == a.entries[@intCast(at - a.prev_index)].term) at += 1;
+--->
+while (at < end and at < self.commit) at += 1;
+=== majority raft.zig half of the nodes is enough
+return (self.peer_count + 1) / 2 + 1;
+--->
+return (self.peer_count + 2) / 2;
+=== quorum-check raft.zig a leader without followers stays
+if (there < self.majority()) {
+--->
+if (there == 0) {
+=== step-down raft.zig the vote of an earlier term counts in the next
+try self.setState(m.term, null);
+--->
+try self.setState(m.term, self.vote);
+=== wal-crc wal.zig checksums are not looked at
+if (std.mem.readInt(u32, h[16..20], .little) != self.checksum(number, buf.items)) return null;
+--->
+
+=== wal-behind wal.zig damage in the middle is taken for the end
+if (try self.batchBehind(&buf, size)) return error.DamagedLog;
+--->
+
+=== wal-cut wal.zig what was cut short stays before the next batch
+try file.vtable.cut(file.ctx, self.size);
+--->
+
+=== wal-opensync wal.zig what is read after a crash is not made durable
+        try file.vtable.sync(file.ctx);
+        restored.* = found;
+--->
+        restored.* = found;
+=== wal-replace wal.zig entries that replace others are refused
+to.log.items.len = @intCast(index - 1);
+--->
+if (index - 1 < to.log.items.len) return error.InvalidLog;
+=== dedup kv.zig a request sent again gets no answer
+if (r.number == session.number and r.number != 0) return session.result;
+--->
+
+=== dedup-all kv.zig a request sent again is carried out again
+session.number = r.number;
+--->
+
+=== write-term replica.zig another's entry counts as one's own
+if (w.value.term == c.entry.term)
+--->
+if (true)
+=== pass-time replica.zig keys that have ended are shown
+if (!self.store.isLate(r.wall_ms)) return null;
+--->
+if (r.wall_ms > 0) return null;
+=== time-back kv.zig time goes back with the leader's clock
+self.now = @max(self.now, std.mem.readInt(u64, data[0..8], .little));
+--->
+self.now = std.mem.readInt(u64, data[0..8], .little);
+=== prevote-leader raft.zig a leader is replaced although it is heard
+const led = self.role == .leader or (self.heard_leader != null and self.now - self.heard_leader.? < self.config.election_ms);
+--->
+const led = false;
+=== other-leader raft.zig two leaders in one term are followed
+if (self.role == .leader or (self.leader != null and self.leader.? != m.from)) return self.violation();
+--->
+if (self.role == .leader) return self.violation();
+=== entry-terms raft.zig terms in a log go back
+if (e.term < last or e.term > term) return false;
+--->
+if (e.term > term) return false;
+=== give-up-committed raft.zig committed entries are replaced
+if (at < self.commit) return self.violation();
+--->
+
+=== term-limit raft.zig a term that leaves no next one
+if (m.to != self.config.id or m.term == 0 or m.term > max_term) return self.violation();
+--->
+if (m.to != self.config.id or m.term == 0) return self.violation();
+=== match-known raft.zig a follower has more than the leader
+if (a.round > self.round or (a.ok and a.match > self.lastIndex())) return self.violation();
+--->
+if (a.round > self.round) return self.violation();
+=== round-known raft.zig an answer to a question not asked
+if (a.round > self.round or (a.ok and a.match > self.lastIndex())) return self.violation();
+--->
+if (a.ok and a.match > self.lastIndex()) return self.violation();
+=== log-limit raft.zig a log without a limit
+if (self.log_bytes + e.cost() > self.config.max_log_bytes) return error.LogFull;
+--->
+
+=== failed-disk raft.zig after a failed write the node goes on
+            self.failed = true;
+--->
+            self.failed = false;
+=== log-node wal.zig another node's log
+if (std.mem.readInt(u64, h[24..32], .little) != id) return error.OtherNode;
+--->
+if (std.mem.readInt(u64, h[24..32], .little) != id and id == 0) return error.OtherNode;
+=== log-members wal.zig a log of another cluster
+if (std.mem.readInt(u64, h[32..40], .little) != members(nodes)) return error.OtherMembers;
+--->
+if (std.mem.readInt(u64, h[32..40], .little) != members(nodes) and id == 0) return error.OtherMembers;
+=== log-salt wal.zig a value can look like a batch
+        c.update(&self.salt);
+--->
+        c.update(self.salt[0..0]);
+=== log-exists disk.zig a new log over an old one
+            return error.LogExists;
+--->
+            return;
+=== log-lock disk.zig two processes write one log
+if (c.flock(lock, c.LOCK.EX | c.LOCK.NB) != 0) return error.InUse;
+--->
+
+=== sessions kv.zig any number of sessions
+if (self.sessions.count() >= max_sessions) {
+--->
+if (self.sessions.count() >= max_sessions and self.count > 1 << 40) {
+=== key-size kv.zig keys of any size
+if (n < least or n > max_key) return error.Invalid;
+--->
+if (n < least) return error.Invalid;
+=== value-size kv.zig values of any size
+if (r.rest.len > max_value) return error.Invalid;
+--->
+
+=== request-rest kv.zig bytes behind a request
+if (r.rest.len > 0) return error.Invalid;
+        return q;
+--->
+return q;
+=== frame-nonce secure.zig a frame can be sent again
+        self.in_count += 1;
+--->
+
+=== frame-direction secure.zig one's own frames can be sent back
+if (calling) .{ .out_key = there, .in_key = back } else .{ .out_key = back, .in_key = there }
+--->
+if (calling) .{ .out_key = there, .in_key = there } else .{ .out_key = there, .in_key = there }
+=== frame-length secure.zig frames of any length
+if (whole > max + Aead.tag_length) return error.TooLarge;
+--->
+if (whole > max + 1000 * Aead.tag_length) return error.TooLarge;
+=== shared-key secure.zig any key will do
+var prk = Hkdf.extract(&shared, &material);
+--->
+var prk = Hkdf.extract(shared[0..0], &material);
+=== key-short secure.zig short keys
+if (t.len < 32) return error.KeyTooShort;
+--->
+
+=== client-key node.zig clients use the nodes' key
+const key = if (h.role == .peer) self.config.peer_key else self.config.client_key;
+--->
+const key = self.config.peer_key;
+=== strangers node.zig who proves nothing keeps others out
+if (strangers >= max_strangers) oldest.?.state = .closed;
+--->
+if (strangers >= max_strangers) {
+                _ = c.close(fd);
+                continue;
+            }
+=== held node.zig requests that had to wait are forgotten
+                x.held = rest.len > 0;
+--->
+
+=== keys-needed node.zig clients from anywhere without a key
+if (config.client_key == null and !local) return error.KeyNeeded;
+--->
+
+=== peer-keys-needed node.zig nodes anywhere without a key
+if (config.peer_key == null and !local) return error.KeyNeeded;
+--->
+
+=== same-key node.zig clients can pass for nodes
+std.crypto.timing_safe.eql(secure.Key, config.peer_key.?, config.client_key.?)) return error.SameKey;
+--->
+config.id == 0) return error.SameKey;
+=== client-room node.zig clients take the other nodes' places
+        if (clients > max_clients) idlest.?.state = .closed;
+--->
+        if (clients > 100 * max_clients) idlest.?.state = .closed;
+=== client-idle node.zig a client at work goes before a silent one
+if (waits == other_waits) x.heard < i.heard else other_waits
+--->
+if (waits == other_waits) x.heard > i.heard else other_waits
+=== answer-memory node.zig answers of one turn are not counted
+        self.queued += x.out.capacity - before;
+        self.shed();
+--->
+        self.queued += x.out.capacity - before;
+=== stuck node.zig a dead connection to a peer is kept
+if (x.to != null and now - x.moved > self.config.stuck_ms) x.state = .closed;
+--->
+if (x.to != null and now - x.moved > 1000 * @as(u64, self.config.stuck_ms)) x.state = .closed;
