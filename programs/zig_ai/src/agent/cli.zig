@@ -515,7 +515,11 @@ fn showAgent(allocator: std.mem.Allocator, name: []const u8) !void {
 
     std.debug.print("\nSandbox:\n", .{});
     std.debug.print("  root: {s}\n", .{agent_config.sandbox.root});
-    std.debug.print("  allow_network: {} (not enforced)\n", .{agent_config.sandbox.allow_network});
+    std.debug.print("  isolation: {t}\n  allow_network: {}{s}\n", .{
+        agent_config.sandbox.isolation,
+        agent_config.sandbox.allow_network,
+        if (agent_config.sandbox.isolation == .none) " (not enforced)" else "",
+    });
 
     std.debug.print("\nEnabled tools:\n", .{});
     for (agent_config.tools.enabled) |tool| {

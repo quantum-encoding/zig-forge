@@ -28,6 +28,9 @@ pub const SandboxConfig = struct {
     writable_paths: []const []const u8 = &.{},
     readonly_paths: []const []const u8 = &.{},
     allow_network: bool = false,
+    isolation: security.Isolation = .none,
+    jail_program: []const u8 = "zig-jail",
+    jail_profiles: ?[]const u8 = null,
 };
 
 pub const ExecuteCommandConfig = struct {
@@ -308,6 +311,19 @@ pub const AgentConfig = struct {
 
             if (sandbox_obj.get("allow_network")) |n| {
                 config.sandbox.allow_network = n.bool;
+            }
+
+            if (sandbox_obj.get("isolation")) |v| {
+                if (v != .string) return ConfigError.InvalidConfig;
+                config.sandbox.isolation = std.meta.stringToEnum(security.Isolation, v.string) orelse return ConfigError.InvalidConfig;
+            }
+            if (sandbox_obj.get("jail_program")) |v| {
+                if (v != .string) return ConfigError.InvalidConfig;
+                config.sandbox.jail_program = try dupeAndTrack(&config, v.string);
+            }
+            if (sandbox_obj.get("jail_profiles")) |v| {
+                if (v != .string) return ConfigError.InvalidConfig;
+                config.sandbox.jail_profiles = try dupeAndTrack(&config, v.string);
             }
 
             if (sandbox_obj.get("writable_paths")) |wp| {
