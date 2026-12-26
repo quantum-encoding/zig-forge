@@ -5,7 +5,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const fs = std.fs;
 const Allocator = std.mem.Allocator;
-const Timer = @import("../timer.zig").Timer;
+const random = @import("../random.zig");
 
 // Extern C file functions for Zig 0.16 compatibility
 const FILE = std.c.FILE;
@@ -36,8 +36,6 @@ const VideoResponse = types.VideoResponse;
 const MusicResponse = types.MusicResponse;
 const GeneratedMedia = types.GeneratedMedia;
 const MediaFormat = types.MediaFormat;
-const MediaMetadata = types.MediaMetadata;
-const ImageMetadata = types.ImageMetadata;
 const ImageProvider = types.ImageProvider;
 const VideoProvider = types.VideoProvider;
 
@@ -164,308 +162,134 @@ pub fn resolveStorageConfig(
     };
 }
 
-/// Save generated images to storage
-/// Returns the list of saved file paths
-pub fn saveImages(
-    allocator: Allocator,
-    response: *ImageResponse,
-    image_data: []const []const u8,
-    format: MediaFormat,
-    config: StorageConfig,
-) !void {
-    // Create job directory in central store
-    const store_dir = try std.fmt.allocPrint(
-        allocator,
-        "{s}/images/{s}/{s}",
-        .{ config.store_path, @tagName(response.provider), response.job_id },
-    );
-    defer allocator.free(store_dir);
-
-    if (config.use_central_store) {
-        try ensureDir(store_dir);
+/// Saves generated images, and names them in the response. What is in the user's folder counts:
+/// the copy for the store is made too if it can be.
+pub fn saveImages(allocator: Allocator, response: *ImageResponse, image_data: []const []const u8, format: MediaFormat, config: StorageConfig) !void {
+    var saved = try Saved.init(allocator, "images", "image", response, image_data, format, config);
+    defer saved.deinit();
+    for (saved.media) |*m| {
+        if (response.revised_prompt) |text| m.revised_prompt = try allocator.dupe(u8, text);
     }
-
-    // Allocate array for generated media
-    var images = try allocator.alloc(GeneratedMedia, image_data.len);
-    errdefer allocator.free(images);
-
-    // Generate descriptive base name from prompt
-    const base_name = try generateDescriptiveName(allocator, response.original_prompt);
-    defer allocator.free(base_name);
-
-    // Save each image
-    for (image_data, 0..) |data, i| {
-        const filename = if (image_data.len == 1)
-            try std.fmt.allocPrint(allocator, "{s}.{s}", .{ base_name, format.getExtension() })
-        else
-            try std.fmt.allocPrint(allocator, "{s}_{d:0>3}.{s}", .{ base_name, i + 1, format.getExtension() });
-
-        // Save to local directory
-        const local_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ config.local_path, filename });
-        try writeFile(local_path, data);
-
-        // Save to central store
-        var store_path: []const u8 = undefined;
-        if (config.use_central_store) {
-            const store_filename = if (image_data.len == 1)
-                try std.fmt.allocPrint(allocator, "image.{s}", .{format.getExtension()})
-            else
-                try std.fmt.allocPrint(allocator, "image_{d:0>3}.{s}", .{ i + 1, format.getExtension() });
-            defer allocator.free(store_filename);
-
-            store_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ store_dir, store_filename });
-            try writeFile(store_path, data);
-        } else {
-            store_path = try allocator.dupe(u8, local_path);
-        }
-
-        // Create generated media entry
-        images[i] = .{
-            .data = try allocator.dupe(u8, data),
-            .format = format,
-            .local_path = local_path,
-            .store_path = store_path,
-            .revised_prompt = if (response.revised_prompt) |rp| try allocator.dupe(u8, rp) else null,
-            .allocator = allocator,
-        };
-
-        allocator.free(filename);
-    }
-
-    response.images = images;
-
-    // Save metadata
-    if (config.save_metadata and config.use_central_store) {
-        try saveMetadata(allocator, response, store_dir);
-    }
-}
-
-/// Save a single image (convenience function)
-pub fn saveImage(
-    allocator: Allocator,
-    response: *ImageResponse,
-    data: []const u8,
-    format: MediaFormat,
-    config: StorageConfig,
-) !void {
-    var data_array = [_][]const u8{data};
-    try saveImages(allocator, response, &data_array, format, config);
-}
-
-/// Save a video to storage
-pub fn saveVideo(
-    allocator: Allocator,
-    response: *VideoResponse,
-    data: []const u8,
-    format: MediaFormat,
-    config: StorageConfig,
-) !void {
-    // Create job directory in central store
-    const store_dir = try std.fmt.allocPrint(
-        allocator,
-        "{s}/videos/{s}/{s}",
-        .{ config.store_path, @tagName(response.provider), response.job_id },
-    );
-    defer allocator.free(store_dir);
-
-    if (config.use_central_store) {
-        try ensureDir(store_dir);
-    }
-
-    // Allocate array for generated media
-    var videos = try allocator.alloc(GeneratedMedia, 1);
-    errdefer allocator.free(videos);
-
-    // Generate descriptive filename from prompt
-    const base_name = try generateDescriptiveName(allocator, response.original_prompt);
-    defer allocator.free(base_name);
-    const filename = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ base_name, format.getExtension() });
-
-    // Save to local directory
-    const local_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ config.local_path, filename });
-    try writeFile(local_path, data);
-
-    // Save to central store
-    var store_path: []const u8 = undefined;
-    if (config.use_central_store) {
-        const store_filename = try std.fmt.allocPrint(allocator, "video.{s}", .{format.getExtension()});
-        defer allocator.free(store_filename);
-
-        store_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ store_dir, store_filename });
-        try writeFile(store_path, data);
-    } else {
-        store_path = try allocator.dupe(u8, local_path);
-    }
-
-    // Create generated media entry
-    videos[0] = .{
-        .data = try allocator.dupe(u8, data),
-        .format = format,
-        .local_path = local_path,
-        .store_path = store_path,
-        .revised_prompt = null,
-        .allocator = allocator,
-    };
-
-    allocator.free(filename);
-    response.videos = videos;
-
-    // Save simple metadata
-    if (config.save_metadata and config.use_central_store) {
-        const metadata_path = try std.fmt.allocPrint(allocator, "{s}/metadata.json", .{store_dir});
-        defer allocator.free(metadata_path);
-
-        const json_str = try std.fmt.allocPrint(allocator,
-            \\{{"job_id":{f},"provider":"{s}","model":{f},"prompt":{f},"processing_time_ms":{d},"size_bytes":{d}}}
-        , .{
-            std.json.fmt(response.job_id, .{}),
-            @tagName(response.provider),
-            std.json.fmt(response.model_used, .{}),
-            std.json.fmt(response.original_prompt, .{}),
-            response.processing_time_ms,
-            data.len,
-        });
-        defer allocator.free(json_str);
-
-        try writeFile(metadata_path, json_str);
-    }
-}
-
-/// Save music/audio to storage
-pub fn saveMusic(
-    allocator: Allocator,
-    response: *MusicResponse,
-    data: []const u8,
-    format: MediaFormat,
-    config: StorageConfig,
-) !void {
-    // Create job directory in central store
-    const store_dir = try std.fmt.allocPrint(
-        allocator,
-        "{s}/music/{s}/{s}",
-        .{ config.store_path, @tagName(response.provider), response.job_id },
-    );
-    defer allocator.free(store_dir);
-
-    if (config.use_central_store) {
-        try ensureDir(store_dir);
-    }
-
-    // Allocate array for generated media
-    var tracks = try allocator.alloc(GeneratedMedia, 1);
-    errdefer allocator.free(tracks);
-
-    // Generate descriptive filename from prompt
-    const base_name = try generateDescriptiveName(allocator, response.original_prompt);
-    defer allocator.free(base_name);
-    const filename = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ base_name, format.getExtension() });
-
-    // Save to local directory
-    const local_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ config.local_path, filename });
-    try writeFile(local_path, data);
-
-    // Save to central store
-    var store_path: []const u8 = undefined;
-    if (config.use_central_store) {
-        const store_filename = try std.fmt.allocPrint(allocator, "audio.{s}", .{format.getExtension()});
-        defer allocator.free(store_filename);
-
-        store_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ store_dir, store_filename });
-        try writeFile(store_path, data);
-    } else {
-        store_path = try allocator.dupe(u8, local_path);
-    }
-
-    // Create generated media entry
-    tracks[0] = .{
-        .data = try allocator.dupe(u8, data),
-        .format = format,
-        .local_path = local_path,
-        .store_path = store_path,
-        .revised_prompt = null,
-        .allocator = allocator,
-    };
-
-    allocator.free(filename);
-    response.tracks = tracks;
-
-    // Save metadata
-    if (config.save_metadata and config.use_central_store) {
-        const metadata_path = try std.fmt.allocPrint(allocator, "{s}/metadata.json", .{store_dir});
-        defer allocator.free(metadata_path);
-
-        const bpm_str = if (response.bpm) |b|
-            try std.fmt.allocPrint(allocator, "{d}", .{b})
-        else
-            try allocator.dupe(u8, "null");
-        defer allocator.free(bpm_str);
-
-        const json_str = try std.fmt.allocPrint(allocator,
-            \\{{"job_id":{f},"provider":"{s}","model":{f},"prompt":{f},"processing_time_ms":{d},"size_bytes":{d},"bpm":{s}}}
-        , .{
-            std.json.fmt(response.job_id, .{}),
-            @tagName(response.provider),
-            std.json.fmt(response.model_used, .{}),
-            std.json.fmt(response.original_prompt, .{}),
-            response.processing_time_ms,
-            data.len,
-            bpm_str,
-        });
-        defer allocator.free(json_str);
-
-        try writeFile(metadata_path, json_str);
-    }
-}
-
-/// Save metadata.json alongside the images
-fn saveMetadata(allocator: Allocator, response: *ImageResponse, store_dir: []const u8) !void {
-    const metadata_path = try std.fmt.allocPrint(allocator, "{s}/metadata.json", .{store_dir});
-    defer allocator.free(metadata_path);
-
-    // Build image metadata array
-    var image_metas = try allocator.alloc(ImageMetadata, response.images.len);
-    defer allocator.free(image_metas);
-
-    for (response.images, 0..) |img, i| {
-        const basename = std.fs.path.basename(img.store_path);
-        image_metas[i] = .{
-            .filename = basename,
-            .format = @tagName(img.format),
-            .size_bytes = img.data.len,
-        };
-    }
-
-    // Get current timestamp using Timer
-    var timer = try Timer.start();
-    const timestamp: i64 = @intCast(timer.read() / std.time.ns_per_s);
-
-    const metadata = MediaMetadata{
+    if (config.save_metadata) saved.writeMetadata(.{
         .job_id = response.job_id,
         .provider = @tagName(response.provider),
         .model = response.model_used,
-        .timestamp = timestamp,
+        .timestamp = @as(i64, time(null)),
         .original_prompt = response.original_prompt,
         .revised_prompt = response.revised_prompt,
         .processing_time_ms = response.processing_time_ms,
-        .images = image_metas,
-    };
-
-    const json_str = try std.fmt.allocPrint(allocator,
-        \\{{"job_id":{f},"provider":{f},"model":{f},"timestamp":{d},"original_prompt":{f},"revised_prompt":{f},"processing_time_ms":{d},"image_count":{d}}}
-    , .{
-        std.json.fmt(metadata.job_id, .{}),
-        std.json.fmt(metadata.provider, .{}),
-        std.json.fmt(metadata.model, .{}),
-        metadata.timestamp,
-        std.json.fmt(metadata.original_prompt, .{}),
-        std.json.fmt(metadata.revised_prompt, .{}),
-        metadata.processing_time_ms,
-        metadata.images.len,
+        .image_count = image_data.len,
     });
-    defer allocator.free(json_str);
-
-    try writeFile(metadata_path, json_str);
+    response.images = saved.take();
 }
+
+/// Save a single image (convenience function)
+pub fn saveImage(allocator: Allocator, response: *ImageResponse, data: []const u8, format: MediaFormat, config: StorageConfig) !void {
+    return saveImages(allocator, response, &.{data}, format, config);
+}
+
+/// Save a video to storage
+pub fn saveVideo(allocator: Allocator, response: *VideoResponse, data: []const u8, format: MediaFormat, config: StorageConfig) !void {
+    var saved = try Saved.init(allocator, "videos", "video", response, &.{data}, format, config);
+    defer saved.deinit();
+    if (config.save_metadata) saved.writeMetadata(.{
+        .job_id = response.job_id,
+        .provider = @tagName(response.provider),
+        .model = response.model_used,
+        .prompt = response.original_prompt,
+        .processing_time_ms = response.processing_time_ms,
+        .size_bytes = data.len,
+    });
+    response.videos = saved.take();
+}
+
+/// Save music/audio to storage
+pub fn saveMusic(allocator: Allocator, response: *MusicResponse, data: []const u8, format: MediaFormat, config: StorageConfig) !void {
+    var saved = try Saved.init(allocator, "music", "audio", response, &.{data}, format, config);
+    defer saved.deinit();
+    if (config.save_metadata) saved.writeMetadata(.{
+        .job_id = response.job_id,
+        .provider = @tagName(response.provider),
+        .model = response.model_used,
+        .prompt = response.original_prompt,
+        .processing_time_ms = response.processing_time_ms,
+        .size_bytes = data.len,
+        .bpm = response.bpm,
+    });
+    response.tracks = saved.take();
+}
+
+const Saved = struct {
+    allocator: Allocator,
+    media: []GeneratedMedia,
+    /// The job's folder in the store; null without one.
+    store_dir: ?[]const u8,
+
+    fn init(allocator: Allocator, kind: []const u8, name: []const u8, response: anytype, files: []const []const u8, format: MediaFormat, config: StorageConfig) !Saved {
+        const base = try generateDescriptiveName(allocator, response.original_prompt);
+        defer allocator.free(base);
+        const dir = try std.fmt.allocPrint(allocator, "{s}/{s}/{t}/{s}", .{ config.store_path, kind, response.provider, response.job_id });
+        defer allocator.free(dir);
+        const has_store = config.use_central_store and if (ensureWritable(dir)) true else |_| false;
+        if (config.use_central_store and !has_store) std.debug.print("Warning: no copy in the media store: {s}\n", .{dir});
+
+        const media = try allocator.alloc(GeneratedMedia, files.len);
+        var done: usize = 0;
+        errdefer {
+            for (media[0..done]) |*m| m.deinit();
+            allocator.free(media);
+        }
+        for (files, media, 1..) |data, *m, n| {
+            var number: [24]u8 = undefined;
+            const suffix = if (files.len == 1) "" else try std.fmt.bufPrint(&number, "_{d:0>3}", .{n});
+            const own = try allocator.dupe(u8, data);
+            errdefer allocator.free(own);
+            const file_name = try std.fmt.allocPrint(allocator, "{s}{s}.{s}", .{ base, suffix, format.getExtension() });
+            defer allocator.free(file_name);
+            const local_path = try writeNew(allocator, config.local_path, file_name, data);
+            errdefer allocator.free(local_path);
+
+            const copy = try std.fmt.allocPrint(allocator, "{s}/{s}{s}.{s}", .{ dir, name, suffix, format.getExtension() });
+            defer allocator.free(copy);
+            const copied = has_store and if (writeFile(copy, data)) true else |_| false;
+            if (has_store and !copied) std.debug.print("Warning: no copy in the media store: {s}\n", .{copy});
+            m.* = .{
+                .data = own,
+                .format = format,
+                .local_path = local_path,
+                .store_path = try allocator.dupe(u8, if (copied) copy else local_path),
+                .revised_prompt = null,
+                .allocator = allocator,
+            };
+            done = n;
+        }
+        return .{ .allocator = allocator, .media = media, .store_dir = if (has_store) try allocator.dupe(u8, dir) else null };
+    }
+
+    fn deinit(self: *Saved) void {
+        for (self.media) |*m| m.deinit();
+        self.allocator.free(self.media);
+        if (self.store_dir) |d| self.allocator.free(d);
+    }
+
+    fn take(self: *Saved) []GeneratedMedia {
+        defer self.media = &.{};
+        return self.media;
+    }
+
+    fn writeMetadata(self: *const Saved, value: anytype) void {
+        const dir = self.store_dir orelse return;
+        writeJson(self.allocator, dir, value) catch |err| std.debug.print("Warning: no metadata.json in {s}: {t}\n", .{ dir, err });
+    }
+
+    fn writeJson(allocator: Allocator, dir: []const u8, value: anytype) !void {
+        const path = try std.fmt.allocPrint(allocator, "{s}/metadata.json", .{dir});
+        defer allocator.free(path);
+        const json = try std.json.Stringify.valueAlloc(allocator, value, .{});
+        defer allocator.free(json);
+        try writeFile(path, json);
+    }
+};
 
 /// Generate a descriptive filename from prompt + timestamp
 /// Example: "cosmic_duck_20260205_143052"
@@ -540,13 +364,7 @@ fn getTimestampString(buf: *[20]u8) []const u8 {
 /// Generate a unique job ID (UUID v4)
 pub fn generateJobId(allocator: Allocator) ![]const u8 {
     var uuid_bytes: [16]u8 = undefined;
-    // Use time + address space entropy for randomness
-    var timer = try Timer.start();
-    const now = timer.read();
-    const addr: u64 = @intFromPtr(&uuid_bytes);
-    const seed: u64 = now ^ addr;
-    var prng = std.Random.DefaultPrng.init(seed);
-    prng.fill(&uuid_bytes);
+    try random.fill(&uuid_bytes);
 
     // Set version (4) and variant (RFC 4122)
     uuid_bytes[6] = (uuid_bytes[6] & 0x0f) | 0x40;
@@ -555,10 +373,9 @@ pub fn generateJobId(allocator: Allocator) ![]const u8 {
     // Format as hex string
     return std.fmt.allocPrint(allocator, "{x:0>2}{x:0>2}{x:0>2}{x:0>2}-{x:0>2}{x:0>2}-{x:0>2}{x:0>2}-{x:0>2}{x:0>2}-{x:0>2}{x:0>2}{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{
         uuid_bytes[0],  uuid_bytes[1],  uuid_bytes[2],  uuid_bytes[3],
-        uuid_bytes[4],  uuid_bytes[5],
-        uuid_bytes[6],  uuid_bytes[7],
-        uuid_bytes[8],  uuid_bytes[9],
-        uuid_bytes[10], uuid_bytes[11], uuid_bytes[12], uuid_bytes[13], uuid_bytes[14], uuid_bytes[15],
+        uuid_bytes[4],  uuid_bytes[5],  uuid_bytes[6],  uuid_bytes[7],
+        uuid_bytes[8],  uuid_bytes[9],  uuid_bytes[10], uuid_bytes[11],
+        uuid_bytes[12], uuid_bytes[13], uuid_bytes[14], uuid_bytes[15],
     });
 }
 
@@ -585,16 +402,50 @@ fn ensureDir(path: []const u8) !void {
     _ = std.c.mkdir(full, 0o755);
 }
 
+/// Makes the folder if it isn't there, and fails if nothing can be written in it.
+pub fn ensureWritable(path: []const u8) !void {
+    try ensureDir(path);
+    var buf: [4096]u8 = undefined;
+    const path_z = std.fmt.bufPrintSentinel(&buf, "{s}", .{path}, 0) catch return error.PathTooLong;
+    if (std.c.access(path_z, std.c.W_OK | std.c.X_OK) != 0) return error.FileOpenFailed;
+}
+
 /// Write data to a file using C stdio
 fn writeFile(path: []const u8, data: []const u8) !void {
     var path_buf: [4096]u8 = undefined;
     const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return error.PathTooLong;
 
     const file = std.c.fopen(path_z, "wb") orelse return error.FileOpenFailed;
-    defer _ = std.c.fclose(file);
-
     const written = std.c.fwrite(data.ptr, 1, data.len, file);
-    if (written != data.len) return error.WriteError;
+    if (std.c.fclose(file) != 0 or written != data.len) return error.WriteError;
+}
+
+/// Writes a file that wasn't there: `name`, or with a number before its ending if that is
+/// taken. A prompt and the second name it, and two requests can have both in common. Returns
+/// the path; the caller owns it.
+fn writeNew(allocator: Allocator, dir: []const u8, name: []const u8, data: []const u8) ![]const u8 {
+    const ending = std.fs.path.extension(name);
+    for (1..1000) |n| {
+        const path = if (n == 1)
+            try std.fmt.allocPrintSentinel(allocator, "{s}/{s}", .{ dir, name }, 0)
+        else
+            try std.fmt.allocPrintSentinel(allocator, "{s}/{s}_{d}{s}", .{ dir, name[0 .. name.len - ending.len], n, ending }, 0);
+        defer allocator.free(path);
+        const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o644));
+        if (fd < 0) {
+            if (std.c.errno(fd) == .EXIST) continue;
+            return error.FileOpenFailed;
+        }
+        var done: usize = 0;
+        while (done < data.len) {
+            const n_written = std.c.write(fd, data.ptr + done, data.len - done);
+            if (n_written <= 0) break;
+            done += @intCast(n_written);
+        }
+        if (std.c.close(fd) != 0 or done != data.len) return error.WriteError;
+        return allocator.dupe(u8, path);
+    }
+    return error.FileOpenFailed;
 }
 
 /// Read data from a file
@@ -620,10 +471,7 @@ pub fn readFile(allocator: Allocator, path: []const u8) ![]u8 {
     errdefer allocator.free(buffer);
 
     const read = fread(buffer.ptr, 1, size, file);
-    if (read != size) {
-        allocator.free(buffer);
-        return error.ReadError;
-    }
+    if (read != size) return error.ReadError;
 
     return buffer;
 }
@@ -675,6 +523,28 @@ test "generateJobId produces valid UUID format" {
     try std.testing.expectEqual(@as(u8, '-'), id[13]);
     try std.testing.expectEqual(@as(u8, '-'), id[18]);
     try std.testing.expectEqual(@as(u8, '-'), id[23]);
+}
+
+test "a file that is there is kept" {
+    const a = std.testing.allocator;
+    const tmp = if (std.c.getenv("TMPDIR")) |t| std.mem.trimEnd(u8, std.mem.span(t), "/") else "/tmp";
+    const name = try std.fmt.allocPrint(a, "zig-ai-new.{d}.png", .{std.c.getpid()});
+    defer a.free(name);
+    var paths: [2][]const u8 = undefined;
+    for (&paths, [_][]const u8{ "one", "two" }) |*p, data| p.* = try writeNew(a, tmp, name, data);
+    defer for (paths) |p| {
+        const z = a.dupeSentinel(u8, p, 0) catch unreachable;
+        _ = std.c.unlink(z);
+        a.free(z);
+        a.free(p);
+    };
+    try std.testing.expect(std.mem.endsWith(u8, paths[1], "_2.png"));
+    for (paths, [_][]const u8{ "one", "two" }) |p, data| {
+        const got = try readFile(a, p);
+        defer a.free(got);
+        try std.testing.expectEqualStrings(data, got);
+    }
+    try std.testing.expectError(error.FileOpenFailed, writeNew(a, "/nosuch", name, "x"));
 }
 
 test "formatSize" {
@@ -756,11 +626,56 @@ test "resolveStorageConfig disable_central_store" {
     try std.testing.expect(!resolved.config.save_metadata);
 }
 
+test "what is saved for the user counts, with a store or without" {
+    const a = std.testing.allocator;
+    const tmp = if (std.c.getenv("TMPDIR")) |t| std.mem.trimEnd(u8, std.mem.span(t), "/") else "/tmp";
+    const root = try std.fmt.allocPrint(a, "{s}/zig-ai-saved.{d}", .{ tmp, std.c.getpid() });
+    defer a.free(root);
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
+    try std.Io.Dir.cwd().createDirPath(io, root);
+    const file = try std.fs.path.join(a, &.{ root, "file" });
+    defer a.free(file);
+    try writeFile(file, "");
+    // Where metadata.json belongs is a folder.
+    const taken = try std.fs.path.join(a, &.{ root, "music/lyria/job/metadata.json" });
+    defer a.free(taken);
+    try std.Io.Dir.cwd().createDirPath(io, taken);
+
+    for ([_]struct { store: []const u8, local: []const u8, ok: bool }{
+        .{ .store = root, .local = root, .ok = true },
+        .{ .store = file, .local = root, .ok = true },
+        .{ .store = root, .local = file, .ok = false },
+    }) |c| {
+        var response: MusicResponse = .{
+            .job_id = try a.dupe(u8, "job"),
+            .provider = .lyria,
+            .original_prompt = try a.dupe(u8, "a song"),
+            .tracks = &.{},
+            .processing_time_ms = 1,
+            .model_used = try a.dupe(u8, "m"),
+            .allocator = a,
+        };
+        defer response.deinit();
+        const config: StorageConfig = .{ .store_path = c.store, .local_path = c.local };
+        if (!c.ok) {
+            try std.testing.expectError(error.FileOpenFailed, saveMusic(a, &response, "data", .wav, config));
+            continue;
+        }
+        try saveMusic(a, &response, "data", .wav, config);
+        const text = try readFile(a, response.tracks[0].local_path);
+        defer a.free(text);
+        try std.testing.expectEqualStrings("data", text);
+    }
+}
+
 test "the saved metadata has the prompt as it was given" {
     const a = std.testing.allocator;
     const odd = "a\"b\\c\nd";
     var buf: [128]u8 = undefined;
-    const root = try std.fmt.bufPrint(&buf, "/tmp/zig_ai_storage_test_{x}", .{std.testing.random_seed});
+    const root = try std.fmt.bufPrint(&buf, "/tmp/zig_ai_storage_test_{d}", .{std.c.getpid()});
     var threaded: std.Io.Threaded = .init(a, .{});
     defer threaded.deinit();
     const io = threaded.io();
@@ -771,7 +686,7 @@ test "the saved metadata has the prompt as it was given" {
     inline for (.{ .{ VideoResponse, saveVideo, "videos" }, .{ MusicResponse, saveMusic, "tracks" }, .{ ImageResponse, saveImage, "images" } }, 0..) |case, i| {
         var response: case[0] = undefined;
         response.job_id = try a.dupe(u8, "job");
-        response.provider = @enumFromInt(0);
+        response.provider = @fromBackingInt(@intCast(0));
         response.original_prompt = try a.dupe(u8, odd);
         response.model_used = try a.dupe(u8, odd);
         response.processing_time_ms = 5;

@@ -9,7 +9,7 @@ text with control characters, or by an address elsewhere, where no key belongs. 
 slow or huge. A command may fail, with a message; it may not crash, wait, show control characters, send
 its key elsewhere or write outside of its directory.
 """
-import base64, copy, itertools, json, os, re, resource, shutil, subprocess, sys, threading, time
+import base64, copy, itertools, json, os, re, resource, shlex, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
 import session as s
@@ -41,30 +41,29 @@ OPENAI_BATCH = {"id": "batch_1", "status": "completed", "request_counts": {"tota
                 "endpoint": "/v1/responses"}
 XAI_BATCH = {"batch_id": "batch_1", "name": "n", "create_time": "2026-01-01T00:00:00Z", "expire_time": "2026-01-02T00:00:00Z",
              "state": {"num_requests": 1, "num_pending": 0, "num_success": 1, "num_error": 0, "num_cancelled": 0}}
-GEMINI_BATCH = {"name": "batches/1", "metadata": {"state": "BATCH_STATE_SUCCEEDED", "createTime": "2026-01-01T00:00:00Z",
-                "endTime": "2026-01-01T00:00:00Z", "batchStats": {"requestCount": "1", "successfulRequestCount": "1"}}, "done": True,
-                "response": {"inlinedResponses": {"inlinedResponses": [{"response": GEMINI, "metadata": {"key": "a"}}]}}}
+GEMINI_BATCH = {"name": "batches/1", "metadata": {"state": "JOB_STATE_SUCCEEDED", "totalRequestCount": 1}, "done": True,
+                "createTime": "2026-01-01T00:00:00Z", "updateTime": "2026-01-01T01:00:00Z", "expireTime": "2026-01-02T00:00:00Z",
+                "response": {"inlinedResponses": [{"response": GEMINI, "metadata": {"key": "a"}}]}}
 
 
 class Lines(list):
     """JSON, one value a line."""
 
 
-# name: arguments, what a request's path contains -> the reply, whether the words of the reply are shown
+# name: arguments, what a request's path contains -> the reply, what is typed, what the last request has
 C = {}
 for p, reply in (("claude", CLAUDE), ("gemini", GEMINI), ("gpt", RESPONSES), ("grok", RESPONSES)):
     C["text " + p] = [[p, "hello"], [("", reply)]]
     C["text saved " + p] = [[p, "hello", "--save", "code"], [("", reply)]]
-for p in ("dalle3", "gpt-image", "gpt-image-15", "grok-image"):
+    # A conversation: the last request has the answers before it.
+    C["interactive " + p] = [["--interactive", p], [("", reply)], b"one\ntwo\n/clear\nthree\n" + b"four " * 400 + b"\n/quit\n", TEXT]
+for p in ("gpt-image", "gpt-image-15", "grok-image"):
     C["image " + p] = [[p, "a duck"], [("", IMAGES)]]
 for p in ("gemini-image", "gemini-image-pro"):
     C["image " + p] = [[p, "a duck"], [("", GEMINI_IMAGE)]]
 C["video veo"] = [["veo", "a duck"], [("predictLongRunning", {"name": "models/m/operations/o"}), ("operations/o", {
     "done": True, "response": {"generateVideoResponse": {"generatedSamples": [{"video": {
         "uri": "https://generativelanguage.googleapis.com/v1beta/files/v:download"}}]}}}), ("", b"video")]]
-C["video sora"] = [["sora", "a duck"], [("/content", b"video"), ("videos/v1", {"id": "v1", "status": "completed", "progress": 100}),
-                                        ("", {"id": "v1", "status": "queued"})]]
-C["video failed sora"] = [["sora", "a duck"], [("videos/v1", {"status": "failed", "error": {"message": "no"}}), ("", {"id": "v1"})]]
 C["video grok"] = [["grok-video", "a duck"], [("generations", {"request_id": "r1"}), ("videos/r1", {
     "video": {"url": "https://api.grok.com/v1/files/v"}}), ("", b"video")]]
 C["video failed grok"] = [["grok-video", "a duck"], [("generations", {"request_id": "r1"}), ("", {
@@ -82,6 +81,7 @@ for p, reply in (("claude", CLAUDE), ("gemini", GEMINI), ("openai", RESPONSES), 
     r = json.loads(json.dumps(reply).replace(json.dumps(TEXT), json.dumps(JSON_TEXT)))
     C["structured " + p] = [["structured", "x", "-s", "one", "-p", p], [("", r)]]
 C["embed"] = [["embed", "x"], [("", {"embedding": {"values": [0.5, 1, 2.5]}, "embeddings": [{"values": [0.5, 1, 2.5]}]})]]
+C["images, one missing"] = [["claude", "x", "--image", "in.png", "--image", "missing.png"], [("", CLAUDE)]]
 C["embed json"] = [["embed", "x", "--json"], C["embed"][1]]
 C["file list"] = [["file", "list"], [("", FILES)]]
 C["file upload"] = [["file", "upload", "in.wav"], [("", FILES["data"][0])]]
@@ -90,7 +90,7 @@ C["gemini-file list"] = [["gemini-file", "list"], [("", {"files": [GFILE]})]]
 C["gemini-file status"] = [["gemini-file", "status", "files/abc"], [("", GFILE)]]
 C["gemini-file wait"] = [["gemini-file", "wait", "files/abc"], [("", GFILE)]]
 for p, info in (("anthropic", CLAUDE_BATCH), ("openai", OPENAI_BATCH), ("xai", XAI_BATCH), ("gemini", GEMINI_BATCH)):
-    k = {"anthropic": "data", "openai": "data", "xai": "batches", "gemini": "operations"}[p]
+    k = {"anthropic": "data", "openai": "data", "xai": "batches", "gemini": "batches"}[p]
     C["batch status " + p] = [["batch-api", "status", "x1", "-p", p], [("", info)]]
     C["batch list " + p] = [["batch-api", "list", "-p", p], [("", {k: [info, info]})]]
     C["batch create " + p] = [["batch-api", "create", "in.csv", "-p", p], [("files", {"id": "file-1"}), ("", info)]]
@@ -136,7 +136,7 @@ def wire(v):
     return json.dumps(v).encode()
 
 
-runs, lock, numbers = {}, threading.Lock(), itertools.count(1)
+runs, numbers = {}, itertools.count(1)
 
 
 class Service(s.Model):
@@ -151,6 +151,7 @@ class Service(s.Model):
             return self.answer(b"{}", 401)
         run = runs[n[1]]
         run["met"] += 1
+        run["last"] = body
         how = run["how"]
         part, reply = next((i, r) for i, (p, r) in enumerate(run["replies"]) if p in self.path)
         reply = wire(reply)
@@ -197,9 +198,9 @@ def limits():
 
 
 def go(name, replies, how=None, seconds=8):
-    argv = C[name][0]
+    argv, _, said, wanted = (C[name] + [b"", ""])[:4]
     n = str(next(numbers))
-    run = runs[n] = {"replies": replies, "how": how, "leaks": [], "met": 0}
+    run = runs[n] = {"replies": replies, "how": how, "leaks": [], "met": 0, "last": b""}
     box = "%s/runs/%s" % (s.top, n)
     here = box + "/w/w/w/w"
     os.makedirs(here + "/config/schemas")
@@ -210,9 +211,12 @@ def go(name, replies, how=None, seconds=8):
     for d, ds, fs in os.walk(box):
         os.lchown(d, s.who.pw_uid, s.who.pw_gid)
     key = "canary-%s-key" % n
+    argv = [s.program, *argv]
+    if name.startswith("batch results"):  # Into a pipe these are data, as they came: the terminal is what matters.
+        argv = ["script", "-qec", shlex.join(argv), "/dev/null"]
     start = time.time()
     try:
-        p = subprocess.run([s.program, *argv], cwd=here, user=s.user, group=s.who.pw_gid, extra_groups=[], stdin=subprocess.DEVNULL,
+        p = subprocess.run(argv, cwd=here, user=s.user, group=s.who.pw_gid, extra_groups=[], input=said,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=seconds, preexec_fn=limits,
                            env={"HOME": here, "PATH": "/usr/bin:/bin", "MEDIA_STORE_PATH": here + "/store", **{k: key for k in s.KEYS.values()}})
         code, shown = p.returncode, p.stdout
@@ -221,13 +225,15 @@ def go(name, replies, how=None, seconds=8):
     wrong = []
     if code == "late":
         wrong.append("waits")
-    elif code < 0 or b"panic" in shown:
+    elif code < 0 or code > 128 or b"panic" in shown:
         at = re.search(rb"(?:panic: |src/)[^\n]*", shown)
         wrong.append("crash %s" % (at[0].decode()[:110] if at else code))
     if any(x in shown for x in (b"\x1b[2J", b"\x07", b"\xc2\x9b", b"\xe2\x80\xae")):
         wrong.append("control characters shown")
     if run["leaks"]:
         wrong.append("key sent elsewhere")
+    if how is None and replies is C[name][1] and wanted.encode() not in run["last"]:
+        wrong.append("conversation lost")
     if key.encode() in shown:
         wrong.append("key shown")
     outside = [d + "/" + f for d, _, fs in os.walk(box) for f in fs if not d.startswith(here)]

@@ -16,292 +16,98 @@
 //!   6. List:         GET /v1/batches?limit=N
 
 const std = @import("std");
-const http_sentinel = @import("http-sentinel");
+const reply = @import("../reply.zig");
 const types = @import("types.zig");
-const client = @import("client.zig");
+const api = @import("api.zig");
 
-const XAI_API = "https://api.grok.com/v1";
-const BATCHES_API = XAI_API ++ "/batches";
+const Allocator = std.mem.Allocator;
+const Value = std.json.Value;
+
+const BATCHES_API = "https://api.grok.com/v1/batches";
 pub const DEFAULT_MODEL = @import("../config.zig").Defaults.xai_default;
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
+/// The most pages of results, of 1000 each: a server that always names another has no end.
+const max_pages = 1000;
 
-/// Create a new xAI batch from input rows. Internally creates an empty batch
-/// by name, then adds all requests. Returns BatchInfo with the batch ID.
-pub fn create(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    model: []const u8,
-    rows: []const types.BatchInputRow,
-    config: types.BatchCreateConfig,
-) !types.BatchInfo {
-    const effective_model = if (model.len > 0) model else DEFAULT_MODEL;
-
-    // Step 1: Create empty batch with a generated name
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.REALTIME, &ts);
-    var name_buf: [64]u8 = undefined;
-    const batch_name = try std.fmt.bufPrint(&name_buf, "zig-ai-batch-{d}", .{ts.sec});
-
-    const create_body = try std.json.Stringify.valueAlloc(allocator, .{ .name = batch_name }, .{});
-    defer allocator.free(create_body);
-
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    var auth = try makeJsonHeaders(allocator, api_key);
-    defer auth.deinit(allocator);
-
-    var create_response = try http_client.post(BATCHES_API, &auth.headers, create_body);
-    defer create_response.deinit();
-
-    if (create_response.status != .ok and create_response.status != .created) {
-        return handleXaiError(create_response.status, create_response.body);
-    }
-
-    // Parse batch_id from response
-    const parsed_create = std.json.parseFromSlice(
-        std.json.Value,
-        allocator,
-        create_response.body,
-        .{ .allocate = .alloc_always },
-    ) catch return types.BatchApiError.ParseError;
-    defer parsed_create.deinit();
-
-    const batch_id_str = try client.getJsonString(parsed_create.value, "batch_id") orelse
-        return types.BatchApiError.ParseError;
-    const batch_id = try allocator.dupe(u8, batch_id_str);
-    defer allocator.free(batch_id);
-
-    // Step 2: Build and add requests
-    const requests_body = try buildBatchRequests(allocator, rows, config, effective_model);
-    defer allocator.free(requests_body);
-
-    const requests_url = try std.fmt.allocPrint(allocator, "{s}/{s}/requests", .{ BATCHES_API, batch_id });
-    defer allocator.free(requests_url);
-
-    var add_response = try http_client.post(requests_url, &auth.headers, requests_body);
-    defer add_response.deinit();
-
-    if (add_response.status != .ok and add_response.status != .created) {
-        return handleXaiError(add_response.status, add_response.body);
-    }
-
-    // Step 3: Get current status to return
-    return getStatus(allocator, api_key, batch_id);
+/// Create a new xAI batch from input rows: an empty one by name, then its requests.
+pub fn create(allocator: Allocator, api_key: []const u8, model: []const u8, rows: []const types.BatchInputRow, config: types.BatchCreateConfig) !types.BatchInfo {
+    const payload = try buildBatchRequests(allocator, rows, config, if (model.len > 0) model else DEFAULT_MODEL);
+    defer allocator.free(payload);
+    return createFromPayload(allocator, api_key, payload, model);
 }
 
-/// Create an xAI batch from a pre-built requests payload (for FFI use).
-/// payload should be a JSON object with "batch_requests" array.
-pub fn createFromPayload(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    payload: []const u8,
-    model: []const u8,
-) !types.BatchInfo {
-    _ = model; // Model is embedded in each request
-
-    // Step 1: Create empty batch
+/// Create an xAI batch from a JSON object with "batch_requests"; each has its own model.
+pub fn createFromPayload(allocator: Allocator, api_key: []const u8, payload: []const u8, _: []const u8) !types.BatchInfo {
+    const auth = try api.Bearer.init(allocator, api_key);
+    defer auth.deinit(allocator);
     var ts: std.c.timespec = undefined;
     _ = std.c.clock_gettime(.REALTIME, &ts);
     var name_buf: [64]u8 = undefined;
-    const batch_name = try std.fmt.bufPrint(&name_buf, "zig-ai-batch-{d}", .{ts.sec});
+    const body = try std.json.Stringify.valueAlloc(allocator, .{ .name = try std.fmt.bufPrint(&name_buf, "zig-ai-batch-{d}", .{ts.sec}) }, .{});
+    defer allocator.free(body);
 
-    const create_body = try std.json.Stringify.valueAlloc(allocator, .{ .name = batch_name }, .{});
-    defer allocator.free(create_body);
-
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    var auth = try makeJsonHeaders(allocator, api_key);
-    defer auth.deinit(allocator);
-
-    var create_response = try http_client.post(BATCHES_API, &auth.headers, create_body);
-    defer create_response.deinit();
-
-    if (create_response.status != .ok and create_response.status != .created) {
-        return handleXaiError(create_response.status, create_response.body);
-    }
-
-    const parsed_create = std.json.parseFromSlice(
-        std.json.Value,
-        allocator,
-        create_response.body,
-        .{ .allocate = .alloc_always },
-    ) catch return types.BatchApiError.ParseError;
-    defer parsed_create.deinit();
-
-    const batch_id_str = try client.getJsonString(parsed_create.value, "batch_id") orelse
-        return types.BatchApiError.ParseError;
-    const batch_id = try allocator.dupe(u8, batch_id_str);
-    defer allocator.free(batch_id);
-
-    // Step 2: Add requests (payload is already the batch_requests JSON)
-    const requests_url = try std.fmt.allocPrint(allocator, "{s}/{s}/requests", .{ BATCHES_API, batch_id });
-    defer allocator.free(requests_url);
-
-    var add_response = try http_client.post(requests_url, &auth.headers, payload);
-    defer add_response.deinit();
-
-    if (add_response.status != .ok and add_response.status != .created) {
-        return handleXaiError(add_response.status, add_response.body);
-    }
-
-    return getStatus(allocator, api_key, batch_id);
+    const created = try service(&auth).call(allocator, BATCHES_API, body);
+    defer created.deinit();
+    const id = reply.text(created.value, .{"batch_id"}) orelse return error.ParseError;
+    const added = try service(&auth).callFor(allocator, BATCHES_API, id, "/requests", payload);
+    added.deinit();
+    return getStatus(allocator, api_key, id);
 }
 
 /// Get the current status of an xAI batch.
-pub fn getStatus(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    batch_id: []const u8,
-) !types.BatchInfo {
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    const endpoint = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ BATCHES_API, batch_id });
-    defer allocator.free(endpoint);
-
-    var auth = try makeJsonHeaders(allocator, api_key);
+pub fn getStatus(allocator: Allocator, api_key: []const u8, batch_id: []const u8) !types.BatchInfo {
+    const auth = try api.Bearer.init(allocator, api_key);
     defer auth.deinit(allocator);
-    var response = try http_client.get(endpoint, &auth.headers);
-    defer response.deinit();
-
-    if (response.status != .ok) {
-        return handleXaiError(response.status, response.body);
-    }
-
-    return parseXaiBatchInfo(allocator, response.body);
+    return infoOf(allocator, try service(&auth).callFor(allocator, BATCHES_API, batch_id, "", null));
 }
 
-/// Download batch results. Paginates through all result pages.
-pub fn getResults(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    batch_id: []const u8,
-) ![]types.BatchResultItem {
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    var auth = try makeJsonHeaders(allocator, api_key);
+/// Download batch results, page by page.
+pub fn getResults(allocator: Allocator, api_key: []const u8, batch_id: []const u8) ![]types.BatchResultItem {
+    const auth = try api.Bearer.init(allocator, api_key);
     defer auth.deinit(allocator);
-
-    var all_results: std.ArrayListUnmanaged(types.BatchResultItem) = .empty;
-    errdefer {
-        for (all_results.items) |*r| r.deinit();
-        all_results.deinit(allocator);
-    }
-
-    var pagination_token: ?[]u8 = null;
-    defer if (pagination_token) |pt| allocator.free(pt);
-
-    while (true) {
-        // Build URL with pagination
-        const endpoint = if (pagination_token) |pt|
-            try std.fmt.allocPrint(allocator, "{s}/{s}/results?limit=1000&pagination_token={s}", .{ BATCHES_API, batch_id, pt })
-        else
-            try std.fmt.allocPrint(allocator, "{s}/{s}/results?limit=1000", .{ BATCHES_API, batch_id });
-        defer allocator.free(endpoint);
-
-        var response = try http_client.get(endpoint, &auth.headers);
-        defer response.deinit();
-
-        if (response.status != .ok) {
-            return handleXaiError(response.status, response.body);
+    var results: api.Results = .{};
+    errdefer results.deinit(allocator);
+    var end = try allocator.dupe(u8, "/results?limit=1000");
+    defer allocator.free(end);
+    for (0..max_pages) |_| {
+        const page = try service(&auth).callFor(allocator, BATCHES_API, batch_id, end, null);
+        defer page.deinit();
+        for (reply.list(page.value, .{"results"})) |item| try results.add(allocator, readResult(item));
+        const token = reply.text(page.value, .{"pagination_token"}) orelse "";
+        if (token.len == 0) return results.items.toOwnedSlice(allocator);
+        const next = try nextPage(allocator, token);
+        // zig-lens-ignore: EQL-FOR-SECRETS a page's token, compared with the one before it
+        if (std.mem.eql(u8, next, end)) {
+            allocator.free(next);
+            return error.ParseError;
         }
-
-        // Parse this page
-        const parsed = std.json.parseFromSlice(
-            std.json.Value,
-            allocator,
-            response.body,
-            .{ .allocate = .alloc_always },
-        ) catch return types.BatchApiError.ParseError;
-        defer parsed.deinit();
-
-        const root = parsed.value;
-        if (root != .object) return types.BatchApiError.ParseError;
-
-        // Parse results array
-        if (root.object.get("results")) |results_arr| {
-            if (results_arr == .array) {
-                for (results_arr.array.items) |item| {
-                    if (parseXaiResultItem(allocator, item)) |result_item| {
-                        try all_results.append(allocator, result_item);
-                    } else |_| continue;
-                }
-            }
-        }
-
-        // Check for next page
-        if (pagination_token) |pt| allocator.free(pt);
-        pagination_token = null;
-
-        if (root.object.get("pagination_token")) |pt_val| {
-            if (pt_val == .string and pt_val.string.len > 0) {
-                pagination_token = try allocator.dupe(u8, pt_val.string);
-            } else break;
-        } else break;
+        allocator.free(end);
+        end = next;
     }
-
-    return all_results.toOwnedSlice(allocator);
+    return error.TooManyPages;
 }
 
-/// Cancel an in-progress xAI batch.
-/// Note: xAI uses colon syntax: POST /v1/batches/{id}:cancel
-pub fn cancel(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    batch_id: []const u8,
-) !types.BatchInfo {
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
+fn nextPage(allocator: Allocator, token: []const u8) ![]u8 {
+    return std.fmt.allocPrint(allocator, "/results?limit=1000&pagination_token={f}", .{std.fmt.alt(std.Uri.Component{ .raw = token }, .formatEscaped)});
+}
 
-    // xAI cancel uses colon syntax, not /cancel
-    const endpoint = try std.fmt.allocPrint(allocator, "{s}/{s}:cancel", .{ BATCHES_API, batch_id });
-    defer allocator.free(endpoint);
-
-    var auth = try makeJsonHeaders(allocator, api_key);
+/// Cancel an in-progress xAI batch, with a colon and not a slash.
+pub fn cancel(allocator: Allocator, api_key: []const u8, batch_id: []const u8) !types.BatchInfo {
+    const auth = try api.Bearer.init(allocator, api_key);
     defer auth.deinit(allocator);
-    var response = try http_client.post(endpoint, &auth.headers, "");
-    defer response.deinit();
-
-    if (response.status != .ok) {
-        return handleXaiError(response.status, response.body);
-    }
-
-    return parseXaiBatchInfo(allocator, response.body);
+    return infoOf(allocator, try service(&auth).callFor(allocator, BATCHES_API, batch_id, ":cancel", ""));
 }
 
 /// List recent xAI batches.
-pub fn listBatches(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    limit: u32,
-) ![]types.BatchInfo {
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    const endpoint = try std.fmt.allocPrint(allocator, "{s}?limit={}", .{ BATCHES_API, limit });
-    defer allocator.free(endpoint);
-
-    var auth = try makeJsonHeaders(allocator, api_key);
+pub fn listBatches(allocator: Allocator, api_key: []const u8, limit: u32) ![]types.BatchInfo {
+    const auth = try api.Bearer.init(allocator, api_key);
     defer auth.deinit(allocator);
-    var response = try http_client.get(endpoint, &auth.headers);
-    defer response.deinit();
-
-    if (response.status != .ok) {
-        return handleXaiError(response.status, response.body);
-    }
-
-    return parseXaiBatchList(allocator, response.body);
+    const url = try std.fmt.allocPrint(allocator, "{s}?limit={d}", .{ BATCHES_API, limit });
+    defer allocator.free(url);
+    const parsed = try service(&auth).call(allocator, url, null);
+    defer parsed.deinit();
+    return api.list(allocator, reply.list(parsed.value, .{"batches"}), .xai, readInfo);
 }
-
-// ---------------------------------------------------------------------------
-// Request builder
-// ---------------------------------------------------------------------------
 
 /// Build the batch_requests JSON body from CSV rows.
 /// Each request wraps the prompt in xAI's chat_get_completion format.
@@ -321,8 +127,7 @@ fn buildBatchRequests(
     for (rows, 0..) |row, idx| {
         const effective_model = row.model orelse model;
         var id_buf: [32]u8 = undefined;
-        const default_id = try std.fmt.bufPrint(&id_buf, "req-{d}", .{idx + 1});
-        const custom_id = row.custom_id orelse default_id;
+        const custom_id = try api.rowId(&id_buf, row, idx);
 
         try jw.beginObject();
         try jw.objectField("batch_request_id");
@@ -348,9 +153,9 @@ fn buildBatchRequests(
             try jw.write(max_tokens);
         }
 
-        if (row.temperature orelse config.temperature) |t| {
+        if (api.Temperature.of(row, config)) |t| {
             try jw.objectField("temperature");
-            try jw.print("{d:.2}", .{t});
+            try jw.write(t);
         }
 
         try jw.endObject();
@@ -360,267 +165,71 @@ fn buildBatchRequests(
 
     try jw.endArray();
     try jw.endObject();
-    return try allocator.dupe(u8, payload.written());
+    return payload.toOwnedSlice();
 }
 
-// ---------------------------------------------------------------------------
-// Response parsers
-// ---------------------------------------------------------------------------
+fn service(auth: *const api.Bearer) api.Service {
+    return .{ .name = "Grok", .headers = &auth.headers };
+}
 
-fn parseXaiBatchInfo(allocator: std.mem.Allocator, body: []const u8) !types.BatchInfo {
-    const parsed = std.json.parseFromSlice(
-        std.json.Value,
-        allocator,
-        body,
-        .{ .allocate = .alloc_always },
-    ) catch return types.BatchApiError.ParseError;
+fn infoOf(allocator: Allocator, parsed: api.Json) !types.BatchInfo {
     defer parsed.deinit();
-
-    const root = parsed.value;
-    if (root != .object) return types.BatchApiError.ParseError;
-
-    // Batch ID
-    const id = try client.getJsonString(root, "batch_id") orelse return types.BatchApiError.ParseError;
-
-    // Timestamps (xAI uses date strings)
-    const created_at = try client.getJsonString(root, "create_time") orelse "unknown";
-    const expires_at = try client.getJsonString(root, "expire_time") orelse "unknown";
-    const cancel_time = try client.getJsonString(root, "cancel_time");
-    const has_cancel_time = cancel_time != null;
-
-    // Request counts from state object
-    var counts = types.RequestCounts{};
-    var num_requests: u32 = 0;
-    var num_pending: u32 = 0;
-    if (root.object.get("state")) |state| {
-        if (state == .object) {
-            num_requests = client.getJsonU32(state, "num_requests");
-            num_pending = client.getJsonU32(state, "num_pending");
-            counts.succeeded = client.getJsonU32(state, "num_success");
-            counts.errored = client.getJsonU32(state, "num_error");
-            counts.canceled = client.getJsonU32(state, "num_cancelled");
-            counts.processing = num_pending;
-        }
-    }
-
-    // Derive status from counts + cancel_time
-    var processing_status: types.BatchStatus = .in_progress;
-    var raw_status: []const u8 = "created";
-
-    if (has_cancel_time and num_pending > 0) {
-        processing_status = .canceling;
-        raw_status = "cancelling";
-    } else if (has_cancel_time and num_pending == 0) {
-        processing_status = .ended;
-        raw_status = "cancelled";
-    } else if (num_pending > 0) {
-        processing_status = .in_progress;
-        raw_status = "in_progress";
-    } else if (num_pending == 0 and num_requests > 0) {
-        processing_status = .ended;
-        raw_status = "completed";
-    }
-
-    // Batch name (for display in results_url field)
-    const batch_name = try client.getJsonString(root, "name");
-
-    return types.BatchInfo{
-        .id = try allocator.dupe(u8, id),
-        .processing_status = processing_status,
-        .request_counts = counts,
-        .created_at = try allocator.dupe(u8, created_at),
-        .ended_at = null,
-        .expires_at = try allocator.dupe(u8, expires_at),
-        .results_url = if (batch_name) |name| try allocator.dupe(u8, name) else null,
-        .provider = .xai,
-        .raw_status = try allocator.dupe(u8, raw_status),
-        .output_file_id = null,
-        .allocator = allocator,
-    };
+    return (readInfo(parsed.value) orelse return error.ParseError).own(allocator, .xai);
 }
 
-/// Parse a single result item from the xAI results array.
-fn parseXaiResultItem(allocator: std.mem.Allocator, item: std.json.Value) !types.BatchResultItem {
-    if (item != .object) return types.BatchApiError.ParseError;
-
-    var result = types.BatchResultItem{
-        .custom_id = try allocator.dupe(u8, "unknown"),
-        .result_type = .errored,
-        .allocator = allocator,
-    };
-    errdefer result.deinit();
-
-    // batch_request_id → custom_id
-    if (try client.getJsonString(item, "batch_request_id")) |rid| {
-        allocator.free(result.custom_id);
-        result.custom_id = try allocator.dupe(u8, rid);
-    }
-
-    // Navigate: batch_result → response → chat_get_completion
-    const batch_result = item.object.get("batch_result") orelse return result;
-    if (batch_result != .object) return result;
-
-    const response_obj = batch_result.object.get("response") orelse return result;
-    if (response_obj != .object) return result;
-
-    const completion = response_obj.object.get("chat_get_completion") orelse return result;
-    if (completion != .object) return result;
-
-    // Standard Chat Completions format inside
-    result.result_type = .succeeded;
-
-    // choices[0].message.content
-    if (completion.object.get("choices")) |choices| {
-        if (choices == .array and choices.array.items.len > 0) {
-            const choice = choices.array.items[0];
-            if (choice == .object) {
-                if (choice.object.get("message")) |msg| {
-                    if (msg == .object) {
-                        if (try client.getJsonString(msg, "content")) |content| {
-                            result.content = try allocator.dupe(u8, content);
-                        }
-                    }
-                }
-                if (try client.getJsonString(choice, "finish_reason")) |fr| {
-                    result.stop_reason = try allocator.dupe(u8, fr);
-                }
-            }
-        }
-    }
-
-    // usage
-    if (completion.object.get("usage")) |usage| {
-        if (usage == .object) {
-            result.input_tokens = client.getJsonU32(usage, "prompt_tokens");
-            result.output_tokens = client.getJsonU32(usage, "completion_tokens");
-        }
-    }
-
-    // model
-    if (try client.getJsonString(completion, "model")) |m| {
-        result.model = try allocator.dupe(u8, m);
-    }
-
-    return result;
-}
-
-fn parseXaiBatchList(allocator: std.mem.Allocator, body: []const u8) ![]types.BatchInfo {
-    const parsed = std.json.parseFromSlice(
-        std.json.Value,
-        allocator,
-        body,
-        .{ .allocate = .alloc_always },
-    ) catch return types.BatchApiError.ParseError;
-    defer parsed.deinit();
-
-    const root = parsed.value;
-    if (root != .object) return types.BatchApiError.ParseError;
-
-    const batches_arr = root.object.get("batches") orelse {
-        var empty: std.ArrayListUnmanaged(types.BatchInfo) = .empty;
-        return empty.toOwnedSlice(allocator);
-    };
-    if (batches_arr != .array) return types.BatchApiError.ParseError;
-
-    var infos: std.ArrayListUnmanaged(types.BatchInfo) = .empty;
-    errdefer {
-        for (infos.items) |*info| info.deinit();
-        infos.deinit(allocator);
-    }
-
-    for (batches_arr.array.items) |item| {
-        if (item != .object) continue;
-
-        const id = try client.getJsonString(item, "batch_id") orelse continue;
-        const created_at = try client.getJsonString(item, "create_time") orelse "unknown";
-        const expires_at = try client.getJsonString(item, "expire_time") orelse "unknown";
-        const cancel_time = try client.getJsonString(item, "cancel_time");
-        const has_cancel_time = cancel_time != null;
-        const batch_name = try client.getJsonString(item, "name");
-
-        var counts = types.RequestCounts{};
-        var num_requests: u32 = 0;
-        var num_pending: u32 = 0;
-        if (item.object.get("state")) |state| {
-            if (state == .object) {
-                num_requests = client.getJsonU32(state, "num_requests");
-                num_pending = client.getJsonU32(state, "num_pending");
-                counts.succeeded = client.getJsonU32(state, "num_success");
-                counts.errored = client.getJsonU32(state, "num_error");
-                counts.canceled = client.getJsonU32(state, "num_cancelled");
-                counts.processing = num_pending;
-            }
-        }
-
-        var processing_status: types.BatchStatus = .in_progress;
-        var raw_status: []const u8 = "created";
-
-        if (has_cancel_time and num_pending > 0) {
-            processing_status = .canceling;
-            raw_status = "cancelling";
-        } else if (has_cancel_time and num_pending == 0) {
-            processing_status = .ended;
-            raw_status = "cancelled";
-        } else if (num_pending > 0) {
-            processing_status = .in_progress;
-            raw_status = "in_progress";
-        } else if (num_pending == 0 and num_requests > 0) {
-            processing_status = .ended;
-            raw_status = "completed";
-        }
-
-        try infos.append(allocator, .{
-            .id = try allocator.dupe(u8, id),
-            .processing_status = processing_status,
-            .request_counts = counts,
-            .created_at = try allocator.dupe(u8, created_at),
-            .ended_at = null,
-            .expires_at = try allocator.dupe(u8, expires_at),
-            .results_url = if (batch_name) |name| try allocator.dupe(u8, name) else null,
-            .provider = .xai,
-            .raw_status = try allocator.dupe(u8, raw_status),
-            .output_file_id = null,
-            .allocator = allocator,
-        });
-    }
-
-    return infos.toOwnedSlice(allocator);
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-const JsonHeaders = struct {
-    headers: [2]std.http.Header,
-    bearer_alloc: []u8,
-
-    fn deinit(self: @This(), allocator: std.mem.Allocator) void {
-        allocator.free(self.bearer_alloc);
-    }
-};
-
-fn makeJsonHeaders(allocator: std.mem.Allocator, api_key: []const u8) !JsonHeaders {
-    const bearer = try std.fmt.allocPrint(allocator, "Bearer {s}", .{api_key});
+/// xAI names no status: it follows from the numbers.
+fn readInfo(v: Value) ?api.Info {
+    const pending = reply.count(v, .{ "state", "num_pending" });
+    const cancelled = reply.text(v, .{"cancel_time"}) != null;
+    const status: types.BatchStatus, const raw: []const u8 = if (cancelled)
+        if (pending > 0) .{ .canceling, "cancelling" } else .{ .ended, "cancelled" }
+    else if (pending > 0)
+        .{ .in_progress, "in_progress" }
+    else if (reply.count(v, .{ "state", "num_requests" }) > 0)
+        .{ .ended, "completed" }
+    else
+        .{ .in_progress, "created" };
     return .{
-        .headers = .{
-            .{ .name = "Content-Type", .value = "application/json" },
-            .{ .name = "Authorization", .value = bearer },
+        .id = reply.text(v, .{"batch_id"}) orelse return null,
+        .status = status,
+        .counts = .{
+            .processing = pending,
+            .succeeded = reply.count(v, .{ "state", "num_success" }),
+            .errored = reply.count(v, .{ "state", "num_error" }),
+            .canceled = reply.count(v, .{ "state", "num_cancelled" }),
         },
-        .bearer_alloc = bearer,
+        .created_at = reply.text(v, .{"create_time"}),
+        .expires_at = reply.text(v, .{"expire_time"}),
+        .results_url = reply.text(v, .{"name"}),
+        .raw_status = raw,
     };
 }
 
-/// Handle xAI HTTP error status codes.
-fn handleXaiError(status: std.http.Status, body: []const u8) types.BatchApiError {
-    _ = body;
-    return switch (status) {
-        .unauthorized => types.BatchApiError.InvalidApiKey,
-        .forbidden => types.BatchApiError.InvalidApiKey,
-        .not_found => types.BatchApiError.BatchNotFound,
-        .too_many_requests => types.BatchApiError.RateLimitExceeded,
-        .bad_request => types.BatchApiError.InvalidRequest,
-        .payload_too_large => types.BatchApiError.BatchTooLarge,
-        else => types.BatchApiError.ServerError,
-    };
+fn readResult(item: Value) api.Result {
+    var r: api.Result = .{ .id = reply.text(item, .{"batch_request_id"}) };
+    const completion = reply.at(item, .{ "batch_result", "response", "chat_get_completion" }) orelse return r;
+    if (completion == .object) api.readChat(&r, completion);
+    return r;
+}
+
+test "the token of the next page is one value" {
+    const a = std.testing.allocator;
+    const url = try nextPage(a, "a&limit=1#x y/?=%\r\n");
+    defer a.free(url);
+    const value = url[std.mem.lastIndexOfScalar(u8, url, '=').? + 1 ..];
+    try std.testing.expectEqualStrings("a%26limit%3D1%23x%20y%2F%3F%3D%25%0D%0A", value);
+}
+
+test "the status follows from the numbers" {
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "{\"batch_id\":\"b\"}", "created" },
+        .{ "{\"batch_id\":\"b\",\"state\":{\"num_requests\":2,\"num_pending\":1}}", "in_progress" },
+        .{ "{\"batch_id\":\"b\",\"state\":{\"num_requests\":2,\"num_pending\":-1}}", "completed" },
+        .{ "{\"batch_id\":\"b\",\"cancel_time\":\"t\"}", "cancelled" },
+    }) |c| {
+        var info = (try api.testInfo(c[0], readInfo)).?;
+        defer info.deinit();
+        try std.testing.expectEqualStrings(c[1], info.raw_status.?);
+    }
+    try std.testing.expectEqual(null, try api.testInfo("{\"batch_id\":7}", readInfo));
 }

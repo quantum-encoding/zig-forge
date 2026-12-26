@@ -9,6 +9,9 @@ const providers = @import("../providers/mod.zig");
 const templates = @import("../templates.zig");
 const storage = @import("../storage.zig");
 const Timer = @import("../../timer.zig").Timer;
+const backoff = @import("../../backoff.zig");
+const reply = @import("../../reply.zig");
+const csv = @import("../../csv.zig");
 
 const ImageProvider = media_types.ImageProvider;
 const ImageRequest = media_types.ImageRequest;
@@ -47,8 +50,9 @@ pub const ImageBatchExecutor = struct {
     pub fn execute(self: *ImageBatchExecutor, requests: []types.ImageBatchRequest) !void {
         var batch_timer = try Timer.start();
 
-        for (requests, 0..) |*request, idx| {
-            const row_num = idx + 1;
+        var begun = false;
+        for (requests) |*request| {
+            const row_num = request.id;
 
             // Skip rows before start_from
             if (row_num < self.config.start_from) {
@@ -66,13 +70,15 @@ pub const ImageBatchExecutor = struct {
             }
 
             // Delay between requests (not before the first one)
-            if (row_num > self.config.start_from and self.config.delay_ms > 0) {
+            if (begun and self.config.delay_ms > 0) {
                 sleepMs(self.config.delay_ms);
             }
 
+            begun = true;
+
             // Print progress
-            const prompt_preview = truncatePrompt(request.prompt, 60);
-            std.debug.print("[{}/{}] Generating \"{s}\"...\n", .{ row_num, requests.len, prompt_preview });
+            const prompt_preview = csv.start(request.prompt, 60);
+            std.debug.print("[{}/{}] Generating \"{f}\"...\n", .{ row_num, requests.len, reply.line(prompt_preview) });
 
             // Execute with retry
             const result = self.executeWithRetry(request);
@@ -82,10 +88,9 @@ pub const ImageBatchExecutor = struct {
                 const size = storage.formatSize(result.file_size_bytes);
                 if (result.image_paths.len > 0) {
                     std.debug.print("[{}/{}] Saved: {s} ({d:.1} {s}, {d}ms)\n", .{
-                        row_num, requests.len,
-                        result.image_paths[0],
-                        size.value, size.unit,
-                        result.execution_time_ms,
+                        row_num,               requests.len,
+                        result.image_paths[0], size.value,
+                        size.unit,             result.execution_time_ms,
                     });
                 }
             } else {
@@ -123,13 +128,12 @@ pub const ImageBatchExecutor = struct {
     /// Execute a single request with retry logic
     fn executeWithRetry(self: *ImageBatchExecutor, request: *const types.ImageBatchRequest) types.ImageBatchResult {
         var last_error: ?[]const u8 = null;
-        const max_attempts = self.config.retry_count + 1;
+        const max_attempts = self.config.retry_count +| 1;
 
         var attempt: u32 = 0;
         while (attempt < max_attempts) : (attempt += 1) {
             if (attempt > 0) {
-                // Exponential backoff: 1s, 2s, 4s...
-                const backoff_ms = @as(u64, 1000) * (@as(u64, 1) << @intCast(attempt - 1));
+                const backoff_ms = backoff.delayMs(attempt);
                 std.debug.print("  Retrying in {}ms (attempt {}/{})...\n", .{
                     backoff_ms, attempt + 1, max_attempts,
                 });
@@ -138,8 +142,9 @@ pub const ImageBatchExecutor = struct {
                 last_error = null;
             }
 
-            var result = self.executeOne(request);
-            if (result.status == .success) {
+            var again = true;
+            var result = self.executeOne(request, &again);
+            if (result.status == .success or !again) {
                 if (last_error) |e| self.allocator.free(e);
                 return result;
             }
@@ -164,7 +169,7 @@ pub const ImageBatchExecutor = struct {
     }
 
     /// Execute a single request (no retry)
-    fn executeOne(self: *ImageBatchExecutor, request: *const types.ImageBatchRequest) types.ImageBatchResult {
+    fn executeOne(self: *ImageBatchExecutor, request: *const types.ImageBatchRequest, again: *bool) types.ImageBatchResult {
         var timer = Timer.start() catch {
             return makeError(self, request, "Timer init failed");
         };
@@ -205,14 +210,16 @@ pub const ImageBatchExecutor = struct {
         }
         defer if (templated_alloc) |tp| self.allocator.free(tp);
 
-        // Build the output path if filename is specified
-        var output_path_alloc: ?[]u8 = null;
-        if (request.filename) |fname| {
-            output_path_alloc = std.fmt.allocPrint(self.allocator, "{s}/{s}", .{
-                self.config.output_dir, fname,
-            }) catch null;
-        }
-        defer if (output_path_alloc) |p| self.allocator.free(p);
+        // A row with a filename has a folder of that name
+        const folder = std.fmt.allocPrint(self.allocator, "{s}{s}{s}", .{
+            self.config.output_dir, if (request.filename == null) "" else "/", request.filename orelse "",
+        }) catch return makeError(self, request, "Out of memory");
+        defer self.allocator.free(folder);
+        // Before anything is paid for.
+        storage.ensureWritable(folder) catch {
+            again.* = false;
+            return makeError(self, request, "The output folder cannot be written");
+        };
 
         // Build ImageRequest
         const image_request = ImageRequest{
@@ -223,12 +230,17 @@ pub const ImageBatchExecutor = struct {
             .quality = request.quality orelse self.config.default_quality,
             .style = request.style orelse self.config.default_style,
             .aspect_ratio = request.aspect_ratio orelse self.config.default_aspect_ratio,
-            .output_path = output_path_alloc,
+            .output_path = folder,
             .background = request.background orelse self.config.default_background,
         };
 
         // Generate image
         var response = providers.generateImage(self.allocator, image_request, self.media_config) catch |err| {
+            // The service has done its work, and is paid for it: once more is a second time.
+            again.* = switch (err) {
+                error.ModelRetired, error.MissingApiKey, error.FileOpenFailed, error.WriteError, error.NoImagesGenerated, error.InvalidResponse => false,
+                else => true,
+            };
             const msg = std.fmt.allocPrint(self.allocator, "{any}", .{err}) catch null;
             return .{
                 .id = request.id,
@@ -291,10 +303,4 @@ fn sleepMs(ms: u64) void {
         .nsec = @intCast((ms % 1000) * 1_000_000),
     };
     _ = std.c.nanosleep(&ts, null);
-}
-
-/// Truncate prompt for display (avoid flooding the terminal)
-fn truncatePrompt(prompt: []const u8, max_len: usize) []const u8 {
-    if (prompt.len <= max_len) return prompt;
-    return prompt[0..max_len];
 }

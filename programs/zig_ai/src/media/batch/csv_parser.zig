@@ -5,78 +5,18 @@
 const std = @import("std");
 const types = @import("types.zig");
 const media_types = @import("../types.zig");
+const storage = @import("../storage.zig");
+const csv = @import("../../csv.zig");
 
 const ImageProvider = media_types.ImageProvider;
 const Quality = media_types.Quality;
 const Style = media_types.Style;
 const Background = media_types.Background;
 
-pub const ParseError = error{
-    InvalidHeader,
-    MissingPrompt,
-    InvalidProvider,
-    EmptyFile,
-    NoValidRequests,
-    FieldCountMismatch,
-    FileOpenFailed,
-    FileSizeError,
-    FileTooLarge,
-    ReadError,
-    PathTooLong,
-};
-
-/// Column indices parsed from the header
-const HeaderMap = struct {
-    prompt: ?usize = null,
-    provider: ?usize = null,
-    size: ?usize = null,
-    quality: ?usize = null,
-    style: ?usize = null,
-    aspect_ratio: ?usize = null,
-    template: ?usize = null,
-    filename: ?usize = null,
-    count: ?usize = null,
-    background: ?usize = null,
-    // notes column is parsed but ignored
-    column_count: usize = 0,
-
-    pub fn isBatchMode(self: HeaderMap) bool {
-        return self.provider == null;
-    }
-};
-
-// Extern C file functions for Zig 0.16 compatibility
-const FILE = std.c.FILE;
-const SEEK_END: c_int = 2;
-const SEEK_SET: c_int = 0;
-extern "c" fn fseek(stream: *FILE, offset: c_long, whence: c_int) c_int;
-extern "c" fn ftell(stream: *FILE) c_long;
-extern "c" fn fread(ptr: [*]u8, size: usize, nmemb: usize, stream: *FILE) usize;
-
 /// Parse a CSV file from disk into ImageBatchRequest array
 pub fn parseFile(allocator: std.mem.Allocator, file_path: []const u8) ![]types.ImageBatchRequest {
-    // Read file using C stdio (Zig 0.16 compatible)
-    var path_buf: [4096]u8 = undefined;
-    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{file_path}, 0) catch return error.PathTooLong;
-
-    const file = std.c.fopen(path_z, "rb") orelse return error.FileOpenFailed;
-    defer _ = std.c.fclose(file);
-
-    _ = fseek(file, 0, SEEK_END);
-    const size_long = ftell(file);
-    if (size_long < 0) return error.FileSizeError;
-    const size: usize = @intCast(size_long);
-    _ = fseek(file, 0, SEEK_SET);
-
-    if (size > 10 * 1024 * 1024) return error.FileTooLarge; // 10MB max
-    if (size == 0) return error.EmptyFile;
-
-    const content = try allocator.alloc(u8, size);
+    const content = try storage.readFile(allocator, file_path);
     defer allocator.free(content);
-
-    const read_count = fread(content.ptr, 1, size, file);
-    if (read_count != size) return error.ReadError;
-
     return parseContent(allocator, content);
 }
 
@@ -88,279 +28,88 @@ pub fn parseContent(allocator: std.mem.Allocator, content: []const u8) ![]types.
         requests.deinit(allocator);
     }
 
-    var line_iter = std.mem.splitScalar(u8, content, '\n');
-
-    // Parse header
-    const header_line = line_iter.next() orelse return error.EmptyFile;
-    const header = try parseHeader(allocator, header_line);
-
-    if (header.prompt == null) {
+    var rows: csv.Reader = .init(content);
+    const names = try rows.next(allocator) orelse return error.EmptyFile;
+    defer csv.free(allocator, names);
+    if (column(names, "prompt") == null) {
         std.debug.print("Error: CSV must have a 'prompt' column\n", .{});
         return error.InvalidHeader;
     }
 
-    // Parse data rows
-    var id: u32 = 1;
-    while (line_iter.next()) |line| {
-        if (line.len == 0 or isWhitespace(line)) continue;
-
-        const request = parseRow(allocator, line, header, id) catch |err| {
-            std.debug.print("Warning: Skipping row {}: {}\n", .{ id, err });
-            id += 1;
-            continue;
-        };
-
-        try requests.append(allocator, request);
+    // Counted with the rows that are left out: --start-from names a row of the file.
+    var id: u32 = 0;
+    while (try rows.next(allocator)) |fields| {
+        defer csv.free(allocator, fields);
         id += 1;
+        const request = parseRow(allocator, fields, names, id) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                std.debug.print("Warning: Skipping row {d}: {t}\n", .{ id, err });
+                continue;
+            },
+        };
+        try requests.append(allocator, request);
     }
 
     if (requests.items.len == 0) {
         std.debug.print("Error: No valid requests found in CSV\n", .{});
         return error.NoValidRequests;
     }
-
     return requests.toOwnedSlice(allocator);
 }
 
-/// Check if the parsed header indicates batch mode (no provider column)
-pub fn isBatchMode(content: []const u8) bool {
-    var line_iter = std.mem.splitScalar(u8, content, '\n');
-    const header_line = line_iter.next() orelse return true;
-
-    // Quick check: does the header contain "provider"?
-    var field_iter = std.mem.splitScalar(u8, header_line, ',');
-    while (field_iter.next()) |field| {
-        const trimmed = std.mem.trim(u8, field, &std.ascii.whitespace);
-        const cleaned = std.mem.trim(u8, trimmed, "\"");
-        if (std.mem.eql(u8, cleaned, "provider")) return false;
-    }
-    return true;
+/// Whether the provider is the command line's to say: the file has no column for it
+pub fn isBatchMode(allocator: std.mem.Allocator, content: []const u8) bool {
+    var rows: csv.Reader = .init(content);
+    const names = (rows.next(allocator) catch return true) orelse return true;
+    defer csv.free(allocator, names);
+    return column(names, "provider") == null;
 }
 
-/// Parse the CSV header row and return column index mapping
-fn parseHeader(allocator: std.mem.Allocator, header_line: []const u8) !HeaderMap {
-    const fields = try parseFields(allocator, header_line);
-    defer {
-        for (fields) |field| allocator.free(field);
-        allocator.free(fields);
-    }
-
-    var header = HeaderMap{};
-    header.column_count = fields.len;
-
-    for (fields, 0..) |field, i| {
-        const name = std.mem.trim(u8, field, &std.ascii.whitespace);
-
-        if (std.mem.eql(u8, name, "prompt")) {
-            header.prompt = i;
-        } else if (std.mem.eql(u8, name, "provider")) {
-            header.provider = i;
-        } else if (std.mem.eql(u8, name, "size")) {
-            header.size = i;
-        } else if (std.mem.eql(u8, name, "quality")) {
-            header.quality = i;
-        } else if (std.mem.eql(u8, name, "style")) {
-            header.style = i;
-        } else if (std.mem.eql(u8, name, "aspect_ratio")) {
-            header.aspect_ratio = i;
-        } else if (std.mem.eql(u8, name, "template")) {
-            header.template = i;
-        } else if (std.mem.eql(u8, name, "filename")) {
-            header.filename = i;
-        } else if (std.mem.eql(u8, name, "count")) {
-            header.count = i;
-        } else if (std.mem.eql(u8, name, "background")) {
-            header.background = i;
-        }
-        // 'notes' and other columns are silently ignored
-    }
-
-    return header;
+fn column(names: []const []const u8, name: []const u8) ?usize {
+    for (names, 0..) |n, i| if (std.mem.eql(u8, n, name)) return i;
+    return null;
 }
 
-/// Parse a single CSV row into an ImageBatchRequest
-fn parseRow(
-    allocator: std.mem.Allocator,
-    line: []const u8,
-    header: HeaderMap,
-    id: u32,
-) !types.ImageBatchRequest {
-    const fields = try parseFields(allocator, line);
-    defer {
-        for (fields) |field| allocator.free(field);
-        allocator.free(fields);
-    }
+/// A row may leave out the columns at its end.
+fn parseRow(allocator: std.mem.Allocator, fields: []const []const u8, names: []const []const u8, id: u32) !types.ImageBatchRequest {
+    const row: struct {
+        fields: []const []const u8,
+        names: []const []const u8,
 
-    if (fields.len < header.column_count) {
-        // Allow fewer fields (trailing empty columns)
-        // but not fewer than the prompt column
-        if (header.prompt) |pi| {
-            if (fields.len <= pi) return error.FieldCountMismatch;
+        fn get(self: @This(), name: []const u8) ?[]const u8 {
+            const i = column(self.names, name) orelse return null;
+            return if (i < self.fields.len and self.fields[i].len > 0) self.fields[i] else null;
         }
+    } = .{ .fields = fields, .names = names };
+
+    const prompt = row.get("prompt") orelse return error.MissingPrompt;
+    const provider = if (row.get("provider")) |v| ImageProvider.fromString(v) orelse return error.InvalidProvider else null;
+    const count = if (row.get("count")) |v| std.fmt.parseInt(u8, v, 10) catch return error.InvalidCount else 0;
+    if (row.get("filename")) |v| {
+        // The name of a folder in the output folder.
+        if (std.mem.indexOfAny(u8, v, "/\\\x00") != null or std.mem.eql(u8, v, ".") or std.mem.eql(u8, v, "..")) return error.InvalidFilename;
     }
 
-    var request = types.ImageBatchRequest{
+    var request: types.ImageBatchRequest = .{
         .id = id,
-        .prompt = undefined,
+        .prompt = try allocator.dupe(u8, prompt),
+        .provider = provider,
+        .count = count,
+        .quality = if (row.get("quality")) |v| Quality.fromString(v) else null,
+        .style = if (row.get("style")) |v| Style.fromString(v) else null,
         .allocator = allocator,
     };
-
-    // Extract prompt (required)
-    if (header.prompt) |pi| {
-        if (pi < fields.len) {
-            const value = std.mem.trim(u8, fields[pi], &std.ascii.whitespace);
-            if (value.len == 0) return error.MissingPrompt;
-            request.prompt = try allocator.dupe(u8, value);
-        } else {
-            return error.MissingPrompt;
-        }
-    } else {
-        return error.MissingPrompt;
+    errdefer request.deinit();
+    if (row.get("size")) |v| request.size = try allocator.dupe(u8, v);
+    if (row.get("aspect_ratio")) |v| request.aspect_ratio = try allocator.dupe(u8, v);
+    if (row.get("template")) |v| request.template = try allocator.dupe(u8, v);
+    if (row.get("filename")) |v| request.filename = try allocator.dupe(u8, v);
+    if (row.get("background")) |v| {
+        if (std.mem.eql(u8, v, "transparent")) request.background = .transparent;
+        if (std.mem.eql(u8, v, "opaque")) request.background = .@"opaque";
     }
-    errdefer allocator.free(request.prompt);
-
-    // Extract optional fields
-    if (header.provider) |pi| {
-        if (pi < fields.len) {
-            const value = std.mem.trim(u8, fields[pi], &std.ascii.whitespace);
-            if (value.len > 0) {
-                request.provider = ImageProvider.fromString(value);
-                if (request.provider == null) {
-                    std.debug.print("Warning: Unknown provider '{s}' in row {}\n", .{ value, id });
-                }
-            }
-        }
-    }
-
-    if (header.size) |si| {
-        if (si < fields.len) {
-            const value = std.mem.trim(u8, fields[si], &std.ascii.whitespace);
-            if (value.len > 0) {
-                request.size = try allocator.dupe(u8, value);
-            }
-        }
-    }
-
-    if (header.quality) |qi| {
-        if (qi < fields.len) {
-            const value = std.mem.trim(u8, fields[qi], &std.ascii.whitespace);
-            if (value.len > 0) {
-                request.quality = Quality.fromString(value);
-            }
-        }
-    }
-
-    if (header.style) |si| {
-        if (si < fields.len) {
-            const value = std.mem.trim(u8, fields[si], &std.ascii.whitespace);
-            if (value.len > 0) {
-                request.style = Style.fromString(value);
-            }
-        }
-    }
-
-    if (header.aspect_ratio) |ai_idx| {
-        if (ai_idx < fields.len) {
-            const value = std.mem.trim(u8, fields[ai_idx], &std.ascii.whitespace);
-            if (value.len > 0) {
-                request.aspect_ratio = try allocator.dupe(u8, value);
-            }
-        }
-    }
-
-    if (header.template) |ti| {
-        if (ti < fields.len) {
-            const value = std.mem.trim(u8, fields[ti], &std.ascii.whitespace);
-            if (value.len > 0) {
-                request.template = try allocator.dupe(u8, value);
-            }
-        }
-    }
-
-    if (header.filename) |fi| {
-        if (fi < fields.len) {
-            const value = std.mem.trim(u8, fields[fi], &std.ascii.whitespace);
-            if (value.len > 0) {
-                request.filename = try allocator.dupe(u8, value);
-            }
-        }
-    }
-
-    if (header.count) |ci| {
-        if (ci < fields.len) {
-            const value = std.mem.trim(u8, fields[ci], &std.ascii.whitespace);
-            if (value.len > 0) {
-                request.count = std.fmt.parseInt(u8, value, 10) catch 1;
-            }
-        }
-    }
-
-    if (header.background) |bi| {
-        if (bi < fields.len) {
-            const value = std.mem.trim(u8, fields[bi], &std.ascii.whitespace);
-            if (value.len > 0) {
-                if (std.mem.eql(u8, value, "transparent")) {
-                    request.background = .transparent;
-                } else if (std.mem.eql(u8, value, "opaque")) {
-                    request.background = .@"opaque";
-                }
-            }
-        }
-    }
-
     return request;
-}
-
-/// Parse CSV fields, handling quoted strings with escaped quotes
-fn parseFields(allocator: std.mem.Allocator, line: []const u8) ![][]const u8 {
-    var fields: std.ArrayList([]const u8) = .empty;
-    errdefer {
-        for (fields.items) |field| allocator.free(field);
-        fields.deinit(allocator);
-    }
-
-    var field: std.ArrayList(u8) = .empty;
-    defer field.deinit(allocator);
-
-    var in_quotes = false;
-    var i: usize = 0;
-
-    while (i < line.len) : (i += 1) {
-        const c = line[i];
-
-        if (c == '"') {
-            if (in_quotes and i + 1 < line.len and line[i + 1] == '"') {
-                // Escaped quote
-                try field.append(allocator, '"');
-                i += 1;
-            } else {
-                // Toggle quote mode
-                in_quotes = !in_quotes;
-            }
-        } else if (c == ',' and !in_quotes) {
-            // End of field
-            try fields.append(allocator, try field.toOwnedSlice(allocator));
-            field = std.ArrayList(u8).empty;
-        } else if (c == '\r') {
-            // Skip carriage return (Windows line endings)
-            continue;
-        } else {
-            try field.append(allocator, c);
-        }
-    }
-
-    // Last field
-    try fields.append(allocator, try field.toOwnedSlice(allocator));
-
-    return fields.toOwnedSlice(allocator);
-}
-
-/// Check if line is only whitespace
-fn isWhitespace(line: []const u8) bool {
-    for (line) |c| {
-        if (!std.ascii.isWhitespace(c)) return false;
-    }
-    return true;
 }
 
 // ============================================================================
@@ -370,13 +119,13 @@ fn isWhitespace(line: []const u8) bool {
 test "parse minimal batch CSV" {
     const allocator = std.testing.allocator;
 
-    const csv =
+    const text =
         \\prompt
         \\a cosmic duck floating in space
         \\quantum computer visualization
     ;
 
-    const requests = try parseContent(allocator, csv);
+    const requests = try parseContent(allocator, text);
     defer {
         for (requests) |*req| req.deinit();
         allocator.free(requests);
@@ -391,13 +140,13 @@ test "parse minimal batch CSV" {
 test "parse filename+prompt CSV (harvesting-engine format)" {
     const allocator = std.testing.allocator;
 
-    const csv =
+    const text =
         \\filename,prompt
         \\cosmic-duck,"a cosmic duck floating in space"
         \\quantum-viz,"quantum computer visualization"
     ;
 
-    const requests = try parseContent(allocator, csv);
+    const requests = try parseContent(allocator, text);
     defer {
         for (requests) |*req| req.deinit();
         allocator.free(requests);
@@ -412,13 +161,13 @@ test "parse filename+prompt CSV (harvesting-engine format)" {
 test "parse per-prompt CSV with provider" {
     const allocator = std.testing.allocator;
 
-    const csv =
+    const text =
         \\prompt,provider,quality,size
         \\cosmic duck,gpt-image-15,high,1024x1024
         \\quantum viz,dalle3,hd,
     ;
 
-    const requests = try parseContent(allocator, csv);
+    const requests = try parseContent(allocator, text);
     defer {
         for (requests) |*req| req.deinit();
         allocator.free(requests);
@@ -434,20 +183,20 @@ test "parse per-prompt CSV with provider" {
 }
 
 test "isBatchMode detection" {
-    try std.testing.expect(isBatchMode("prompt\ntest\n"));
-    try std.testing.expect(isBatchMode("filename,prompt\ntest,test\n"));
-    try std.testing.expect(!isBatchMode("prompt,provider\ntest,dalle3\n"));
+    try std.testing.expect(isBatchMode(std.testing.allocator, "prompt\ntest\n"));
+    try std.testing.expect(isBatchMode(std.testing.allocator, "filename,prompt\ntest,test\n"));
+    try std.testing.expect(!isBatchMode(std.testing.allocator, "prompt,provider\ntest,dalle3\n"));
 }
 
 test "parse CSV with quoted fields containing commas" {
     const allocator = std.testing.allocator;
 
-    const csv =
+    const text =
         \\prompt,provider
         \\"a duck, flying in space",gpt-image-15
     ;
 
-    const requests = try parseContent(allocator, csv);
+    const requests = try parseContent(allocator, text);
     defer {
         for (requests) |*req| req.deinit();
         allocator.free(requests);
@@ -455,4 +204,24 @@ test "parse CSV with quoted fields containing commas" {
 
     try std.testing.expectEqual(@as(usize, 1), requests.len);
     try std.testing.expectEqualStrings("a duck, flying in space", requests[0].prompt);
+}
+
+test "a row of an image batch that is wrong is left out" {
+    const a = std.testing.allocator;
+    const requests = try parseContent(a,
+        \\prompt,provider,filename,count
+        \\one,nosuch,,
+        \\two,gpt-image,../x,
+        \\three,gpt-image,..,
+        \\four,gpt-image,,many
+        \\"five
+        \\lines",gpt-image,duck,2
+    );
+    defer {
+        for (requests) |*r| r.deinit();
+        a.free(requests);
+    }
+    try std.testing.expectEqual(1, requests.len);
+    try std.testing.expectEqual(5, requests[0].id);
+    try std.testing.expectEqualStrings("five\nlines", requests[0].prompt);
 }

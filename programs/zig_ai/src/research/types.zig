@@ -59,16 +59,7 @@ pub const ResearchRequest = struct {
     thinking: ThinkingLevel = .low,
 };
 
-pub const Source = struct {
-    title: []u8,
-    uri: []u8,
-    allocator: std.mem.Allocator,
-
-    pub fn deinit(self: *Source) void {
-        self.allocator.free(self.title);
-        self.allocator.free(self.uri);
-    }
-};
+pub const Source = @import("../sources.zig").Source;
 
 pub const ResearchResponse = struct {
     content: []u8,

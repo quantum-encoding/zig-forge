@@ -6,6 +6,7 @@ const types = @import("types.zig");
 const storage = @import("storage.zig");
 const providers = @import("providers/mod.zig");
 const templates = @import("templates.zig");
+const reply = @import("../reply.zig");
 
 const ImageProvider = types.ImageProvider;
 const ImageRequest = types.ImageRequest;
@@ -16,6 +17,12 @@ const MusicRequest = types.MusicRequest;
 const MediaConfig = types.MediaConfig;
 const Quality = types.Quality;
 const Style = types.Style;
+
+/// Media costs money, so nothing is made from a command that isn't understood whole.
+fn refuse(arg: []const u8, why: []const u8) error{InvalidArgument} {
+    std.debug.print("Error: {s} {s}\n", .{ arg, why });
+    return error.InvalidArgument;
+}
 
 /// Run media generation based on command line arguments
 /// Returns true if a media command was handled
@@ -64,34 +71,28 @@ pub fn run(allocator: Allocator, args: []const []const u8) !bool {
 
         if (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--count")) {
             i += 1;
-            if (i < args.len) {
-                count = std.fmt.parseInt(u8, args[i], 10) catch 1;
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            count = std.fmt.parseInt(u8, args[i], 10) catch return refuse(arg, "needs a number");
         } else if (std.mem.eql(u8, arg, "-s") or std.mem.eql(u8, arg, "--size")) {
             i += 1;
-            if (i < args.len) {
-                size = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            size = args[i];
         } else if (std.mem.eql(u8, arg, "-a") or std.mem.eql(u8, arg, "--aspect-ratio")) {
             i += 1;
-            if (i < args.len) {
-                aspect_ratio = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            aspect_ratio = args[i];
         } else if (std.mem.eql(u8, arg, "-q") or std.mem.eql(u8, arg, "--quality")) {
             i += 1;
-            if (i < args.len) {
-                quality = Quality.fromString(args[i]);
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            quality = Quality.fromString(args[i]) orelse return refuse(arg, "does not know that value");
         } else if (std.mem.eql(u8, arg, "--style")) {
             i += 1;
-            if (i < args.len) {
-                style = Style.fromString(args[i]);
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            style = Style.fromString(args[i]) orelse return refuse(arg, "does not know that value");
         } else if (std.mem.eql(u8, arg, "-t") or std.mem.eql(u8, arg, "--template")) {
             i += 1;
-            if (i < args.len) {
-                template_name = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            template_name = args[i];
         } else if (std.mem.eql(u8, arg, "--templates")) {
             printTemplateList();
             return true;
@@ -101,21 +102,21 @@ pub fn run(allocator: Allocator, args: []const []const u8) !bool {
             background = .transparent;
         } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
             i += 1;
-            if (i < args.len) {
-                output_path = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            output_path = args[i];
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             printMediaHelp(command);
             return true;
         } else if (!std.mem.startsWith(u8, arg, "-")) {
             // Positional argument = prompt
+            if (prompt != null) return refuse(arg, "is a second prompt: use quotes");
             prompt = arg;
-        }
+        } else return refuse(arg, "is not an option");
     }
 
     if (prompt == null) {
         std.debug.print("Error: No prompt provided\n\nUsage: zig-ai {s} \"your prompt\" [options]\n", .{command});
-        return true;
+        std.process.exit(1);
     }
 
     // Apply template if specified
@@ -131,7 +132,7 @@ pub fn run(allocator: Allocator, args: []const []const u8) !bool {
         } else {
             std.debug.print("Error: Unknown template '{s}'\n", .{tname});
             std.debug.print("Run 'zig-ai <provider> --templates' to see available templates.\n", .{});
-            return true;
+            std.process.exit(1);
         }
     }
     defer if (templated_prompt) |tp| allocator.free(tp);
@@ -141,7 +142,7 @@ pub fn run(allocator: Allocator, args: []const []const u8) !bool {
     if (!config.hasProvider(provider)) {
         std.debug.print("Error: {s} not set\n", .{provider.getEnvVar()});
         std.debug.print("Set it with: export {s}=your-api-key\n", .{provider.getEnvVar()});
-        return true;
+        std.process.exit(1);
     }
 
     // Build request
@@ -162,18 +163,18 @@ pub fn run(allocator: Allocator, args: []const []const u8) !bool {
 
     var response = providers.generateImage(allocator, request, config) catch |err| {
         std.debug.print("\x1b[31m✗\x1b[0m Generation failed: {any}\n", .{err});
-        return true;
+        std.process.exit(1);
     };
     defer response.deinit();
 
     // Print results
     printSavedPaths(&response);
 
-    std.debug.print("\n\x1b[90mJob ID: {s}\x1b[0m\n", .{response.job_id});
+    std.debug.print("\n\x1b[90mJob ID: {f}\x1b[0m\n", .{reply.line(response.job_id)});
     std.debug.print("\x1b[90mTime: {d}ms\x1b[0m\n", .{response.processing_time_ms});
 
     if (response.revised_prompt) |rp| {
-        std.debug.print("\x1b[90mRevised prompt: {s}\x1b[0m\n", .{rp});
+        std.debug.print("\x1b[90mRevised prompt: {f}\x1b[0m\n", .{reply.line(rp)});
     }
 
     return true;
@@ -198,45 +199,40 @@ fn runVideo(allocator: Allocator, args: []const []const u8, provider: VideoProvi
 
         if (std.mem.eql(u8, arg, "-d") or std.mem.eql(u8, arg, "--duration")) {
             i += 1;
-            if (i < args.len) {
-                duration = std.fmt.parseInt(u8, args[i], 10) catch null;
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            duration = std.fmt.parseInt(u8, args[i], 10) catch return refuse(arg, "needs a number");
         } else if (std.mem.eql(u8, arg, "-s") or std.mem.eql(u8, arg, "--size")) {
             i += 1;
-            if (i < args.len) {
-                size = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            size = args[i];
         } else if (std.mem.eql(u8, arg, "-a") or std.mem.eql(u8, arg, "--aspect-ratio")) {
             i += 1;
-            if (i < args.len) {
-                aspect_ratio = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            aspect_ratio = args[i];
         } else if (std.mem.eql(u8, arg, "-r") or std.mem.eql(u8, arg, "--resolution")) {
             i += 1;
-            if (i < args.len) {
-                resolution = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            resolution = args[i];
         } else if (std.mem.eql(u8, arg, "-m") or std.mem.eql(u8, arg, "--model")) {
             i += 1;
-            if (i < args.len) {
-                model = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            model = args[i];
         } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
             i += 1;
-            if (i < args.len) {
-                output_path = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            output_path = args[i];
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             printVideoHelp(command);
             return true;
         } else if (!std.mem.startsWith(u8, arg, "-")) {
+            if (prompt != null) return refuse(arg, "is a second prompt: use quotes");
             prompt = arg;
-        }
+        } else return refuse(arg, "is not an option");
     }
 
     if (prompt == null) {
         std.debug.print("Error: No prompt provided\n\nUsage: zig-ai {s} \"your prompt\" [options]\n", .{command});
-        return true;
+        std.process.exit(1);
     }
 
     // Load config and check API key
@@ -244,7 +240,7 @@ fn runVideo(allocator: Allocator, args: []const []const u8, provider: VideoProvi
     if (!config.hasVideoProvider(provider)) {
         std.debug.print("Error: {s} not set\n", .{provider.getEnvVar()});
         std.debug.print("Set it with: export {s}=your-api-key\n", .{provider.getEnvVar()});
-        return true;
+        std.process.exit(1);
     }
 
     // Build request
@@ -264,14 +260,14 @@ fn runVideo(allocator: Allocator, args: []const []const u8, provider: VideoProvi
 
     var response = providers.generateVideo(allocator, request, config) catch |err| {
         std.debug.print("\x1b[31m✗\x1b[0m Generation failed: {any}\n", .{err});
-        return true;
+        std.process.exit(1);
     };
     defer response.deinit();
 
     // Print results
     printSavedVideos(&response);
 
-    std.debug.print("\n\x1b[90mJob ID: {s}\x1b[0m\n", .{response.job_id});
+    std.debug.print("\n\x1b[90mJob ID: {f}\x1b[0m\n", .{reply.line(response.job_id)});
     std.debug.print("\x1b[90mTime: {d}ms\x1b[0m\n", .{response.processing_time_ms});
 
     return true;
@@ -296,45 +292,40 @@ fn runMusic(allocator: Allocator, args: []const []const u8, provider: MusicProvi
 
         if (std.mem.eql(u8, arg, "-d") or std.mem.eql(u8, arg, "--duration")) {
             i += 1;
-            if (i < args.len) {
-                duration = std.fmt.parseInt(u32, args[i], 10) catch 30;
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            duration = std.fmt.parseInt(u32, args[i], 10) catch return refuse(arg, "needs a number");
         } else if (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--count")) {
             i += 1;
-            if (i < args.len) {
-                count = std.fmt.parseInt(u8, args[i], 10) catch 1;
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            count = std.fmt.parseInt(u8, args[i], 10) catch return refuse(arg, "needs a number");
         } else if (std.mem.eql(u8, arg, "--bpm")) {
             i += 1;
-            if (i < args.len) {
-                bpm = std.fmt.parseInt(u16, args[i], 10) catch null;
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            bpm = std.fmt.parseInt(u16, args[i], 10) catch return refuse(arg, "needs a number");
         } else if (std.mem.eql(u8, arg, "--seed")) {
             i += 1;
-            if (i < args.len) {
-                seed = std.fmt.parseInt(u64, args[i], 10) catch null;
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            seed = std.fmt.parseInt(u64, args[i], 10) catch return refuse(arg, "needs a number");
         } else if (std.mem.eql(u8, arg, "--negative") or std.mem.eql(u8, arg, "--neg")) {
             i += 1;
-            if (i < args.len) {
-                negative_prompt = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            negative_prompt = args[i];
         } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
             i += 1;
-            if (i < args.len) {
-                output_path = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            output_path = args[i];
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             printMusicHelp(command);
             return true;
         } else if (!std.mem.startsWith(u8, arg, "-")) {
+            if (prompt != null) return refuse(arg, "is a second prompt: use quotes");
             prompt = arg;
-        }
+        } else return refuse(arg, "is not an option");
     }
 
     if (prompt == null) {
         std.debug.print("Error: No prompt provided\n\nUsage: zig-ai {s} \"your prompt\" [options]\n", .{command});
-        return true;
+        std.process.exit(1);
     }
 
     // Load config and check API key
@@ -342,7 +333,7 @@ fn runMusic(allocator: Allocator, args: []const []const u8, provider: MusicProvi
     if (!config.hasMusicProvider(provider)) {
         std.debug.print("Error: {s} not set\n", .{provider.getEnvVar()});
         std.debug.print("Set it with: export {s}=your-api-key\n", .{provider.getEnvVar()});
-        return true;
+        std.process.exit(1);
     }
 
     // Build request
@@ -362,14 +353,14 @@ fn runMusic(allocator: Allocator, args: []const []const u8, provider: MusicProvi
 
     var response = providers.generateMusic(allocator, request, config) catch |err| {
         std.debug.print("\x1b[31m✗\x1b[0m Generation failed: {any}\n", .{err});
-        return true;
+        std.process.exit(1);
     };
     defer response.deinit();
 
     // Print results
     printSavedMusic(&response);
 
-    std.debug.print("\n\x1b[90mJob ID: {s}\x1b[0m\n", .{response.job_id});
+    std.debug.print("\n\x1b[90mJob ID: {f}\x1b[0m\n", .{reply.line(response.job_id)});
     std.debug.print("\x1b[90mTime: {d}ms\x1b[0m\n", .{response.processing_time_ms});
     if (response.bpm) |b| {
         std.debug.print("\x1b[90mBPM: {d}\x1b[0m\n", .{b});
@@ -395,47 +386,41 @@ fn runLogo(allocator: Allocator, args: []const []const u8) !bool {
 
         if (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--count")) {
             i += 1;
-            if (i < args.len) {
-                count = std.fmt.parseInt(u8, args[i], 10) catch 4;
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            count = std.fmt.parseInt(u8, args[i], 10) catch return refuse(arg, "needs a number");
         } else if (std.mem.eql(u8, arg, "-s") or std.mem.eql(u8, arg, "--size")) {
             i += 1;
-            if (i < args.len) {
-                size = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            size = args[i];
         } else if (std.mem.eql(u8, arg, "--feel")) {
             i += 1;
-            if (i < args.len) {
-                feel = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            feel = args[i];
         } else if (std.mem.eql(u8, arg, "--bg") or std.mem.eql(u8, arg, "--background")) {
             i += 1;
-            if (i < args.len) {
-                background = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            background = args[i];
         } else if (std.mem.eql(u8, arg, "--extra")) {
             i += 1;
-            if (i < args.len) {
-                extra = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            extra = args[i];
         } else if (std.mem.eql(u8, arg, "--model")) {
             i += 1;
-            if (i < args.len) {
-                if (std.mem.eql(u8, args[i], "gpt-image") or std.mem.eql(u8, args[i], "gpt-image-1")) {
-                    use_v1 = true;
-                }
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            if (std.mem.eql(u8, args[i], "gpt-image") or std.mem.eql(u8, args[i], "gpt-image-1")) {
+                use_v1 = true;
+            } else if (!std.mem.eql(u8, args[i], "gpt-image-15") and !std.mem.eql(u8, args[i], "gpt-image-1.5")) return refuse(arg, "does not know that value");
         } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
             i += 1;
-            if (i < args.len) {
-                output_path = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            output_path = args[i];
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             printLogoHelp();
             return true;
         } else if (!std.mem.startsWith(u8, arg, "-")) {
+            if (description != null) return refuse(arg, "is a second prompt: use quotes");
             description = arg;
-        }
+        } else return refuse(arg, "is not an option");
     }
 
     if (description == null) {
@@ -447,7 +432,7 @@ fn runLogo(allocator: Allocator, args: []const []const u8) !bool {
             \\Run 'zig-ai logo --help' for full options.
             \\
         , .{});
-        return true;
+        std.process.exit(1);
     }
 
     // Load config and check API key
@@ -455,7 +440,7 @@ fn runLogo(allocator: Allocator, args: []const []const u8) !bool {
     if (config.openai_api_key == null) {
         std.debug.print("Error: OPENAI_API_KEY not set\n", .{});
         std.debug.print("Set it with: export OPENAI_API_KEY=your-api-key\n", .{});
-        return true;
+        std.process.exit(1);
     }
 
     // Build logo prompt from template
@@ -466,7 +451,7 @@ fn runLogo(allocator: Allocator, args: []const []const u8) !bool {
         .extra = extra,
     }) catch {
         std.debug.print("Error: Failed to build logo prompt\n", .{});
-        return true;
+        std.process.exit(1);
     };
     defer allocator.free(logo_prompt);
 
@@ -490,18 +475,18 @@ fn runLogo(allocator: Allocator, args: []const []const u8) !bool {
 
     var response = providers.generateImage(allocator, request, config) catch |err| {
         std.debug.print("\x1b[31m✗\x1b[0m Logo generation failed: {any}\n", .{err});
-        return true;
+        std.process.exit(1);
     };
     defer response.deinit();
 
     // Print results
     printSavedPaths(&response);
 
-    std.debug.print("\n\x1b[90mJob ID: {s}\x1b[0m\n", .{response.job_id});
+    std.debug.print("\n\x1b[90mJob ID: {f}\x1b[0m\n", .{reply.line(response.job_id)});
     std.debug.print("\x1b[90mTime: {d}ms\x1b[0m\n", .{response.processing_time_ms});
 
     if (response.revised_prompt) |rp| {
-        std.debug.print("\x1b[90mRevised prompt: {s}\x1b[0m\n", .{rp});
+        std.debug.print("\x1b[90mRevised prompt: {f}\x1b[0m\n", .{reply.line(rp)});
     }
 
     return true;
@@ -529,54 +514,47 @@ fn runEdit(allocator: Allocator, args: []const []const u8) !bool {
 
         if (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--count")) {
             i += 1;
-            if (i < args.len) {
-                count = std.fmt.parseInt(u8, args[i], 10) catch 1;
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            count = std.fmt.parseInt(u8, args[i], 10) catch return refuse(arg, "needs a number");
         } else if (std.mem.eql(u8, arg, "-s") or std.mem.eql(u8, arg, "--size")) {
             i += 1;
-            if (i < args.len) {
-                size = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            size = args[i];
         } else if (std.mem.eql(u8, arg, "-q") or std.mem.eql(u8, arg, "--quality")) {
             i += 1;
-            if (i < args.len) {
-                quality = Quality.fromString(args[i]);
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            quality = Quality.fromString(args[i]) orelse return refuse(arg, "does not know that value");
         } else if (std.mem.eql(u8, arg, "--fidelity")) {
             i += 1;
-            if (i < args.len) {
-                if (std.mem.eql(u8, args[i], "high")) {
-                    fidelity = .high;
-                } else {
-                    fidelity = .low;
-                }
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            if (std.mem.eql(u8, args[i], "high")) {
+                fidelity = .high;
+            } else if (std.mem.eql(u8, args[i], "low")) {
+                fidelity = .low;
+            } else return refuse(arg, "is high or low");
         } else if (std.mem.eql(u8, arg, "--provider") or std.mem.eql(u8, arg, "-p")) {
             i += 1;
-            if (i < args.len) {
-                if (std.mem.eql(u8, args[i], "grok")) {
-                    edit_provider = .grok;
-                } else if (std.mem.eql(u8, args[i], "openai") or std.mem.eql(u8, args[i], "gpt-image")) {
-                    edit_provider = .gpt_image;
-                }
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            if (std.mem.eql(u8, args[i], "grok")) {
+                edit_provider = .grok;
+            } else if (std.mem.eql(u8, args[i], "openai") or std.mem.eql(u8, args[i], "gpt-image")) {
+                edit_provider = .gpt_image;
+            } else return refuse(arg, "is openai or grok");
         } else if (std.mem.eql(u8, arg, "--fast")) {
             quality = .low;
         } else if (std.mem.eql(u8, arg, "--transparent")) {
             background = .transparent;
         } else if (std.mem.eql(u8, arg, "-t") or std.mem.eql(u8, arg, "--template")) {
             i += 1;
-            if (i < args.len) {
-                template_name = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            template_name = args[i];
         } else if (std.mem.eql(u8, arg, "--templates")) {
             printEditTemplateList();
             return true;
         } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
             i += 1;
-            if (i < args.len) {
-                output_path = args[i];
-            }
+            if (i == args.len) return refuse(arg, "needs a value");
+            output_path = args[i];
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             printEditHelp();
             return true;
@@ -586,20 +564,21 @@ fn runEdit(allocator: Allocator, args: []const []const u8) !bool {
                 try image_paths.append(allocator, arg);
             } else {
                 // Must be the prompt
+                if (prompt != null) return refuse(arg, "is a second prompt: use quotes");
                 prompt = arg;
             }
-        }
+        } else return refuse(arg, "is not an option");
     }
 
     if (image_paths.items.len == 0) {
         std.debug.print("Error: No input images provided\n\nUsage: zig-ai edit <image1> [image2...] \"prompt\" [options]\n", .{});
         std.debug.print("Run 'zig-ai edit --help' for full options.\n", .{});
-        return true;
+        std.process.exit(1);
     }
 
     if (prompt == null) {
         std.debug.print("Error: No prompt provided\n\nUsage: zig-ai edit <image1> [image2...] \"prompt\" [options]\n", .{});
-        return true;
+        std.process.exit(1);
     }
 
     // Apply edit template if specified
@@ -615,7 +594,7 @@ fn runEdit(allocator: Allocator, args: []const []const u8) !bool {
         } else {
             std.debug.print("Error: Unknown edit template '{s}'\n", .{tname});
             std.debug.print("Run 'zig-ai edit --templates' to see available edit templates.\n", .{});
-            return true;
+            std.process.exit(1);
         }
     }
     defer if (templated_prompt) |tp| allocator.free(tp);
@@ -631,7 +610,7 @@ fn runEdit(allocator: Allocator, args: []const []const u8) !bool {
     if (!has_key) {
         std.debug.print("Error: {s} not set\n", .{env_var});
         std.debug.print("Set it with: export {s}=your-api-key\n", .{env_var});
-        return true;
+        std.process.exit(1);
     }
 
     // Build request
@@ -652,18 +631,18 @@ fn runEdit(allocator: Allocator, args: []const []const u8) !bool {
 
     var response = providers.editImage(allocator, request, config) catch |err| {
         std.debug.print("\x1b[31m✗\x1b[0m Edit failed: {any}\n", .{err});
-        return true;
+        std.process.exit(1);
     };
     defer response.deinit();
 
     // Print results
     printSavedPaths(&response);
 
-    std.debug.print("\n\x1b[90mJob ID: {s}\x1b[0m\n", .{response.job_id});
+    std.debug.print("\n\x1b[90mJob ID: {f}\x1b[0m\n", .{reply.line(response.job_id)});
     std.debug.print("\x1b[90mTime: {d}ms\x1b[0m\n", .{response.processing_time_ms});
 
     if (response.revised_prompt) |rp| {
-        std.debug.print("\x1b[90mRevised prompt: {s}\x1b[0m\n", .{rp});
+        std.debug.print("\x1b[90mRevised prompt: {f}\x1b[0m\n", .{reply.line(rp)});
     }
 
     return true;
@@ -747,8 +726,8 @@ fn printTemplateList() void {
     , .{});
 
     const categories = [_]templates.Category{
-        .photography, .digital_art, .themed, .business,
-        .construction, .food, .artistic,
+        .photography,  .digital_art, .themed,   .business,
+        .construction, .food,        .artistic,
     };
 
     for (categories) |cat| {

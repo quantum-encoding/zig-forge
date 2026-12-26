@@ -490,24 +490,6 @@ pub const MediaConfig = struct {
 // Metadata (for storage)
 // ============================================================================
 
-/// Metadata stored alongside generated media
-pub const MediaMetadata = struct {
-    job_id: []const u8,
-    provider: []const u8,
-    model: []const u8,
-    timestamp: i64,
-    original_prompt: []const u8,
-    revised_prompt: ?[]const u8,
-    processing_time_ms: u64,
-    images: []ImageMetadata,
-};
-
-pub const ImageMetadata = struct {
-    filename: []const u8,
-    format: []const u8,
-    size_bytes: usize,
-};
-
 // ============================================================================
 // Tests
 // ============================================================================

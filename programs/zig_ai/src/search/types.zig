@@ -69,16 +69,7 @@ pub const SearchRequest = struct {
     enable_video_understanding: bool = false,
 };
 
-pub const Source = struct {
-    title: []u8,
-    uri: []u8,
-    allocator: std.mem.Allocator,
-
-    pub fn deinit(self: *Source) void {
-        self.allocator.free(self.title);
-        self.allocator.free(self.uri);
-    }
-};
+pub const Source = @import("../sources.zig").Source;
 
 /// Server-side tool usage counts (only successful/billable executions)
 pub const ServerSideToolUsage = struct {
@@ -91,8 +82,8 @@ pub const ServerSideToolUsage = struct {
     mcp_calls: u32 = 0,
 
     pub fn total(self: ServerSideToolUsage) u32 {
-        return self.web_search_calls + self.x_search_calls + self.code_execution_calls +
-            self.view_image_calls + self.view_x_video_calls + self.collections_search_calls +
+        return self.web_search_calls +| self.x_search_calls +| self.code_execution_calls +|
+            self.view_image_calls +| self.view_x_video_calls +| self.collections_search_calls +|
             self.mcp_calls;
     }
 };

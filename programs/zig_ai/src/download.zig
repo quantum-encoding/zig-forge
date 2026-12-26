@@ -2,6 +2,7 @@
 //! goes along only to the hosts that it belongs to, and nothing is fetched without TLS.
 
 const std = @import("std");
+const reply = @import("reply.zig");
 const HttpClient = @import("http-sentinel").HttpClient;
 
 pub const Key = struct {
@@ -30,7 +31,7 @@ pub fn fetch(allocator: std.mem.Allocator, url: []const u8, key: Key) ![]u8 {
     const identity: std.http.Header = .{ .name = "Accept-Encoding", .value = "identity" };
     const headers = [_]std.http.Header{ identity, key.header, key.version orelse identity };
     const n: usize = if (!key.belongsTo(uri)) 1 else if (key.version == null) 2 else 3;
-    var client = try HttpClient.init(allocator);
+    var client = try reply.client(allocator);
     defer client.deinit();
     var response = try client.getWithOptions(url, headers[0..n], .{ .max_body_size = 256 * 1024 * 1024 });
     defer response.deinit();

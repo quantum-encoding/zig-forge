@@ -21,356 +21,109 @@
 //! System prompts go as {"role":"system","content":"..."} in the input array.
 
 const std = @import("std");
-const http_sentinel = @import("http-sentinel");
+const reply = @import("../reply.zig");
 const types = @import("types.zig");
+const Sources = @import("../sources.zig").List;
 
 const XAI_RESPONSES_API = "https://api.grok.com/v1/responses";
 const DEFAULT_MODEL = @import("../config.zig").Defaults.xai_default;
 
-pub fn search(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    request: types.SearchRequest,
-) !types.SearchResponse {
+pub fn search(allocator: std.mem.Allocator, api_key: []const u8, request: types.SearchRequest) !types.SearchResponse {
     const payload = try buildPayload(allocator, request);
     defer allocator.free(payload);
-
-    var client = try http_sentinel.HttpClient.init(allocator);
-    defer client.deinit();
-
     const bearer = try std.fmt.allocPrint(allocator, "Bearer {s}", .{api_key});
     defer allocator.free(bearer);
 
-    const headers = [_]std.http.Header{
+    var response = try reply.ask(allocator, "Grok", XAI_RESPONSES_API, &.{
         .{ .name = "Content-Type", .value = "application/json" },
         .{ .name = "Authorization", .value = bearer },
-    };
-
-    var response = try client.post(XAI_RESPONSES_API, &headers, payload);
+    }, payload);
     defer response.deinit();
-
-    if (response.status != .ok) {
-        return handleErrorResponse(response.status);
-    }
-
     return parseResponse(allocator, response.body);
 }
 
+const Message = struct { role: []const u8, content: []const u8 };
+
 fn buildPayload(allocator: std.mem.Allocator, request: types.SearchRequest) ![]u8 {
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    defer buf.deinit(allocator);
-
-    const model = request.model orelse DEFAULT_MODEL;
-
-    // Opening + model
-    try buf.appendSlice(allocator, "{\"model\":\"");
-    try escapeJsonString(allocator, &buf, model);
-
-    // Input array — system prompt (if any) + user message
-    // xAI does NOT support `instructions` — system prompts go in the input array
-    try buf.appendSlice(allocator, "\",\"input\":[");
-
-    if (request.instructions) |instr| {
-        try buf.appendSlice(allocator, "{\"role\":\"system\",\"content\":\"");
-        try escapeJsonString(allocator, &buf, instr);
-        try buf.appendSlice(allocator, "\"},");
-    }
-
-    try buf.appendSlice(allocator, "{\"role\":\"user\",\"content\":\"");
-    try escapeJsonString(allocator, &buf, request.query);
-    try buf.appendSlice(allocator, "\"}]");
-
-    // Tools array
-    try buf.appendSlice(allocator, ",\"tools\":[{\"type\":\"");
-    try buf.appendSlice(allocator, request.mode.toolType());
-    try buf.append(allocator, '"');
-
-    // Tool-specific optional fields
-    switch (request.mode) {
-        .web_search => {
-            if (request.allowed_domains) |domains| {
-                try buf.appendSlice(allocator, ",\"allowed_domains\":[");
-                for (domains, 0..) |d, i| {
-                    if (i > 0) try buf.append(allocator, ',');
-                    try buf.append(allocator, '"');
-                    try escapeJsonString(allocator, &buf, d);
-                    try buf.append(allocator, '"');
-                }
-                try buf.append(allocator, ']');
-            }
-            if (request.excluded_domains) |domains| {
-                try buf.appendSlice(allocator, ",\"excluded_domains\":[");
-                for (domains, 0..) |d, i| {
-                    if (i > 0) try buf.append(allocator, ',');
-                    try buf.append(allocator, '"');
-                    try escapeJsonString(allocator, &buf, d);
-                    try buf.append(allocator, '"');
-                }
-                try buf.append(allocator, ']');
-            }
-            if (request.enable_image_understanding) {
-                try buf.appendSlice(allocator, ",\"enable_image_understanding\":true");
-            } else {
-                try buf.appendSlice(allocator, ",\"enable_image_understanding\":false");
-            }
-        },
-        .x_search => {
-            if (request.allowed_x_handles) |handles| {
-                try buf.appendSlice(allocator, ",\"allowed_x_handles\":[");
-                for (handles, 0..) |h, i| {
-                    if (i > 0) try buf.append(allocator, ',');
-                    try buf.append(allocator, '"');
-                    try escapeJsonString(allocator, &buf, h);
-                    try buf.append(allocator, '"');
-                }
-                try buf.append(allocator, ']');
-            }
-            if (request.excluded_x_handles) |handles| {
-                try buf.appendSlice(allocator, ",\"excluded_x_handles\":[");
-                for (handles, 0..) |h, i| {
-                    if (i > 0) try buf.append(allocator, ',');
-                    try buf.append(allocator, '"');
-                    try escapeJsonString(allocator, &buf, h);
-                    try buf.append(allocator, '"');
-                }
-                try buf.append(allocator, ']');
-            }
-            if (request.from_date) |fd| {
-                try buf.appendSlice(allocator, ",\"from_date\":\"");
-                try escapeJsonString(allocator, &buf, fd);
-                try buf.append(allocator, '"');
-            }
-            if (request.to_date) |td| {
-                try buf.appendSlice(allocator, ",\"to_date\":\"");
-                try escapeJsonString(allocator, &buf, td);
-                try buf.append(allocator, '"');
-            }
-            if (request.enable_image_understanding) {
-                try buf.appendSlice(allocator, ",\"enable_image_understanding\":true");
-            } else {
-                try buf.appendSlice(allocator, ",\"enable_image_understanding\":false");
-            }
-            if (request.enable_video_understanding) {
-                try buf.appendSlice(allocator, ",\"enable_video_understanding\":true");
-            } else {
-                try buf.appendSlice(allocator, ",\"enable_video_understanding\":false");
-            }
-        },
-    }
-
-    try buf.appendSlice(allocator, "}]"); // close tools array
-
-    // max_output_tokens / max_turns — each emitted as discrete fields via
-    // bufPrint into a stack buffer, kept inside the surrounding ArrayList
-    // serializer to avoid restructuring the whole function.
-    var num_buf: [32]u8 = undefined;
-    try buf.appendSlice(allocator, ",\"max_output_tokens\":");
-    // zig-lens-ignore: JSON-IN-FMT Numeric-only `{d}` format. JSON tokens live in appendSlice.
-    try buf.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "{d}", .{request.max_output_tokens}));
-
-    if (request.max_turns) |mt| {
-        try buf.appendSlice(allocator, ",\"max_turns\":");
-        // zig-lens-ignore: JSON-IN-FMT Numeric-only `{d}` format.
-        try buf.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "{d}", .{mt}));
-    }
-
-    try buf.append(allocator, '}'); // close root object
-
-    return buf.toOwnedSlice(allocator);
+    // xAI does not support `instructions`: a system prompt goes in the input.
+    const input = [_]Message{
+        .{ .role = "system", .content = request.instructions orelse "" },
+        .{ .role = "user", .content = request.query },
+    };
+    const web = request.mode == .web_search;
+    const x = request.mode == .x_search;
+    return std.json.Stringify.valueAlloc(allocator, .{
+        .model = request.model orelse DEFAULT_MODEL,
+        .input = @as([]const Message, if (request.instructions == null) input[1..] else &input),
+        .tools = .{.{
+            .type = request.mode.toolType(),
+            .allowed_domains = if (web) request.allowed_domains else null,
+            .excluded_domains = if (web) request.excluded_domains else null,
+            .allowed_x_handles = if (x) request.allowed_x_handles else null,
+            .excluded_x_handles = if (x) request.excluded_x_handles else null,
+            .from_date = if (x) request.from_date else null,
+            .to_date = if (x) request.to_date else null,
+            .enable_image_understanding = request.enable_image_understanding,
+            .enable_video_understanding = if (x) @as(?bool, request.enable_video_understanding) else null,
+        }},
+        .max_output_tokens = request.max_output_tokens,
+        .max_turns = request.max_turns,
+    }, .{ .emit_null_optional_fields = false });
 }
 
 fn parseResponse(allocator: std.mem.Allocator, body: []const u8) !types.SearchResponse {
-    const parsed = std.json.parseFromSlice(
-        std.json.Value,
-        allocator,
-        body,
-        .{ .allocate = .alloc_always },
-    ) catch return types.SearchError.ParseError;
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, body, .{}) catch return types.SearchError.ParseError;
     defer parsed.deinit();
-
     const root = parsed.value;
-    if (root != .object) return types.SearchError.InvalidResponse;
+    if (reply.at(root, .{"error"})) |e| if (e != .null) return types.SearchError.InvalidRequest;
 
-    // Check for error
-    if (root.object.get("error")) |_| {
-        return types.SearchError.InvalidRequest;
-    }
-
-    // Extract response_id
-    var response_id: ?[]u8 = null;
-    if (root.object.get("id")) |id_val| {
-        if (id_val == .string) {
-            response_id = try allocator.dupe(u8, id_val.string);
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer text.deinit(allocator);
+    var sources: Sources = .{};
+    errdefer sources.deinit(allocator);
+    for (reply.list(root, .{"output"})) |item| {
+        // Calls of the server's own tools are items too, without text.
+        if (is(item, "output_text")) try text.appendSlice(allocator, reply.text(item, .{"text"}) orelse "");
+        for (reply.list(item, .{"content"})) |part| {
+            if (is(part, "output_text")) {
+                try text.appendSlice(allocator, reply.text(part, .{"text"}) orelse "");
+                for (reply.list(part, .{"annotations"})) |note| if (is(note, "url_citation")) {
+                    try sources.add(allocator, reply.text(note, .{"title"}), reply.text(note, .{"url"}));
+                };
+            }
+            if (is(part, "url_citation")) try sources.add(allocator, reply.text(part, .{"title"}), reply.text(part, .{"url"}));
         }
     }
-    errdefer if (response_id) |rid| allocator.free(rid);
+    if (text.items.len == 0) return types.SearchError.InvalidResponse;
 
-    // Extract content from output[] items
-    var text_buf: std.ArrayListUnmanaged(u8) = .empty;
-    defer text_buf.deinit(allocator);
-
-    // Collect sources from url_citation items
-    var source_list: std.ArrayListUnmanaged(types.Source) = .empty;
-    errdefer {
-        for (source_list.items) |*src| src.deinit();
-        source_list.deinit(allocator);
-    }
-
-    if (root.object.get("output")) |output_arr| {
-        if (output_arr == .array) {
-            for (output_arr.array.items) |output_item| {
-                if (output_item != .object) continue;
-
-                const item_type_val = output_item.object.get("type");
-
-                // Handle "message" type — contains the final text response
-                if (output_item.object.get("content")) |content_arr| {
-                    if (content_arr == .array) {
-                        for (content_arr.array.items) |content_item| {
-                            if (content_item != .object) continue;
-
-                            const type_val = content_item.object.get("type") orelse continue;
-                            if (type_val != .string) continue;
-
-                            if (std.mem.eql(u8, type_val.string, "output_text")) {
-                                if (content_item.object.get("text")) |t| {
-                                    if (t == .string) {
-                                        try text_buf.appendSlice(allocator, t.string);
-                                    }
-                                }
-                            }
-
-                            // Extract url_citation sources
-                            if (std.mem.eql(u8, type_val.string, "url_citation")) {
-                                const url_val = content_item.object.get("url") orelse continue;
-                                if (url_val != .string) continue;
-                                const title_val = content_item.object.get("title");
-                                const title_str = if (title_val) |tv| (if (tv == .string) tv.string else "") else "";
-                                try source_list.append(allocator, .{
-                                    .title = try allocator.dupe(u8, title_str),
-                                    .uri = try allocator.dupe(u8, url_val.string),
-                                    .allocator = allocator,
-                                });
-                            }
-                        }
-                    }
-                }
-
-                // Handle direct output_text item (flat output array)
-                if (item_type_val) |itv| {
-                    if (itv == .string and std.mem.eql(u8, itv.string, "output_text")) {
-                        if (output_item.object.get("text")) |t| {
-                            if (t == .string) {
-                                try text_buf.appendSlice(allocator, t.string);
-                            }
-                        }
-                    }
-                }
-
-                // Server-side tool calls (web_search_call, x_search_call, etc.)
-                // are handled by xAI internally — we skip them but could log for debug
-            }
-        }
-    }
-
-    if (text_buf.items.len == 0) return types.SearchError.InvalidResponse;
-
-    // Extract usage stats
-    var input_tokens: u32 = 0;
-    var output_tokens: u32 = 0;
-    var reasoning_tokens: u32 = 0;
-    var cached_tokens: u32 = 0;
-    if (root.object.get("usage")) |usage_obj| {
-        if (usage_obj == .object) {
-            if (usage_obj.object.get("input_tokens")) |it| {
-                if (it == .integer) input_tokens = @intCast(it.integer);
-            }
-            if (usage_obj.object.get("output_tokens")) |ot| {
-                if (ot == .integer) output_tokens = @intCast(ot.integer);
-            }
-            if (usage_obj.object.get("reasoning_tokens")) |rt| {
-                if (rt == .integer) reasoning_tokens = @intCast(rt.integer);
-            }
-            if (usage_obj.object.get("cached_prompt_text_tokens")) |ct| {
-                if (ct == .integer) cached_tokens = @intCast(ct.integer);
-            }
-        }
-    }
-
-    // Extract server_side_tool_usage (billable tool executions)
-    var tool_usage: types.ServerSideToolUsage = .{};
-    if (root.object.get("server_side_tool_usage")) |stu_obj| {
-        if (stu_obj == .object) {
-            if (stu_obj.object.get("SERVER_SIDE_TOOL_WEB_SEARCH")) |v| {
-                if (v == .integer) tool_usage.web_search_calls = @intCast(v.integer);
-            }
-            if (stu_obj.object.get("SERVER_SIDE_TOOL_X_SEARCH")) |v| {
-                if (v == .integer) tool_usage.x_search_calls = @intCast(v.integer);
-            }
-            if (stu_obj.object.get("SERVER_SIDE_TOOL_CODE_EXECUTION")) |v| {
-                if (v == .integer) tool_usage.code_execution_calls = @intCast(v.integer);
-            }
-            if (stu_obj.object.get("SERVER_SIDE_TOOL_VIEW_IMAGE")) |v| {
-                if (v == .integer) tool_usage.view_image_calls = @intCast(v.integer);
-            }
-            if (stu_obj.object.get("SERVER_SIDE_TOOL_VIEW_X_VIDEO")) |v| {
-                if (v == .integer) tool_usage.view_x_video_calls = @intCast(v.integer);
-            }
-            if (stu_obj.object.get("SERVER_SIDE_TOOL_COLLECTIONS_SEARCH")) |v| {
-                if (v == .integer) tool_usage.collections_search_calls = @intCast(v.integer);
-            }
-            if (stu_obj.object.get("SERVER_SIDE_TOOL_MCP")) |v| {
-                if (v == .integer) tool_usage.mcp_calls = @intCast(v.integer);
-            }
-        }
-    }
-
-    const content_copy = try allocator.dupe(u8, text_buf.items);
-    errdefer allocator.free(content_copy);
-
-    const sources = try source_list.toOwnedSlice(allocator);
-
-    return types.SearchResponse{
-        .content = content_copy,
-        .sources = sources,
-        .input_tokens = input_tokens,
-        .output_tokens = output_tokens,
-        .reasoning_tokens = reasoning_tokens,
-        .cached_tokens = cached_tokens,
-        .tool_usage = tool_usage,
+    const response_id: ?[]u8 = if (reply.text(root, .{"id"})) |id| try allocator.dupe(u8, id) else null;
+    errdefer if (response_id) |id| allocator.free(id);
+    const content = try text.toOwnedSlice(allocator);
+    errdefer allocator.free(content);
+    const tools = reply.at(root, .{"server_side_tool_usage"}) orelse .null;
+    return .{
+        .content = content,
+        .sources = try sources.items.toOwnedSlice(allocator),
+        .input_tokens = reply.count(root, .{ "usage", "input_tokens" }),
+        .output_tokens = reply.count(root, .{ "usage", "output_tokens" }),
+        .reasoning_tokens = reply.count(root, .{ "usage", "reasoning_tokens" }),
+        .cached_tokens = reply.count(root, .{ "usage", "cached_prompt_text_tokens" }),
+        .tool_usage = .{
+            .web_search_calls = reply.count(tools, .{"SERVER_SIDE_TOOL_WEB_SEARCH"}),
+            .x_search_calls = reply.count(tools, .{"SERVER_SIDE_TOOL_X_SEARCH"}),
+            .code_execution_calls = reply.count(tools, .{"SERVER_SIDE_TOOL_CODE_EXECUTION"}),
+            .view_image_calls = reply.count(tools, .{"SERVER_SIDE_TOOL_VIEW_IMAGE"}),
+            .view_x_video_calls = reply.count(tools, .{"SERVER_SIDE_TOOL_VIEW_X_VIDEO"}),
+            .collections_search_calls = reply.count(tools, .{"SERVER_SIDE_TOOL_COLLECTIONS_SEARCH"}),
+            .mcp_calls = reply.count(tools, .{"SERVER_SIDE_TOOL_MCP"}),
+        },
         .response_id = response_id,
         .allocator = allocator,
     };
 }
 
-fn handleErrorResponse(status: std.http.Status) types.SearchError {
-    return switch (status) {
-        .unauthorized, .forbidden => types.SearchError.InvalidApiKey,
-        .too_many_requests => types.SearchError.RateLimitExceeded,
-        .bad_request => types.SearchError.InvalidRequest,
-        else => types.SearchError.ServerError,
-    };
-}
-
-fn escapeJsonString(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(u8), s: []const u8) !void {
-    for (s) |c| {
-        switch (c) {
-            '"' => try list.appendSlice(allocator, "\\\""),
-            '\\' => try list.appendSlice(allocator, "\\\\"),
-            '\n' => try list.appendSlice(allocator, "\\n"),
-            '\r' => try list.appendSlice(allocator, "\\r"),
-            '\t' => try list.appendSlice(allocator, "\\t"),
-            else => {
-                if (c < 0x20) {
-                    var hex_buf: [6]u8 = undefined;
-                    const hex = try std.fmt.bufPrint(&hex_buf, "\\u{x:0>4}", .{c});
-                    try list.appendSlice(allocator, hex);
-                } else {
-                    try list.append(allocator, c);
-                }
-            },
-        }
-    }
+fn is(item: std.json.Value, kind: []const u8) bool {
+    return std.mem.eql(u8, reply.text(item, .{"type"}) orelse return false, kind);
 }
 
 test "the search payload keeps the strings it was given" {
@@ -386,4 +139,21 @@ test "the search payload keeps the strings it was given" {
     const tool = root.get("tools").?.array.items[0].object;
     try std.testing.expectEqualStrings(odd, tool.get("from_date").?.string);
     try std.testing.expectEqualStrings(odd, tool.get("to_date").?.string);
+}
+
+test "text, sources and numbers of a search" {
+    const a = std.testing.allocator;
+    var r = try parseResponse(a,
+        \\{"id":7,"output":[{"type":"web_search_call"},3,{"type":"message","content":[{"type":"output_text","text":"one","annotations":[
+        \\{"type":"url_citation","url":"https://a.example/","title":7},{"type":"url_citation"}]},{"type":"url_citation","url":"u","title":"t"}]}],
+        \\"usage":{"input_tokens":-1,"output_tokens":5000000000},"server_side_tool_usage":{"SERVER_SIDE_TOOL_MCP":4294967295,"SERVER_SIDE_TOOL_X_SEARCH":2}}
+    );
+    defer r.deinit();
+    try std.testing.expectEqualStrings("one", r.content);
+    try std.testing.expectEqual(2, r.sources.len);
+    try std.testing.expectEqualStrings("https://a.example/", r.sources[0].uri);
+    try std.testing.expectEqual(0, r.input_tokens);
+    try std.testing.expectEqual(std.math.maxInt(u32), r.output_tokens);
+    try std.testing.expectEqual(std.math.maxInt(u32), r.tool_usage.total());
+    for ([_][]const u8{ "[]", "7", "{}", "{\"output\":{}}" }) |body| try std.testing.expectError(error.InvalidResponse, parseResponse(a, body));
 }

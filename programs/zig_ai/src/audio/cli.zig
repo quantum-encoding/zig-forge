@@ -12,16 +12,7 @@
 const std = @import("std");
 const http_sentinel = @import("http-sentinel");
 
-// C file functions for Zig 0.16 compatibility
-const FILE = std.c.FILE;
-extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
-extern "c" fn fclose(stream: *FILE) c_int;
-extern "c" fn fwrite(ptr: [*]const u8, size: usize, nmemb: usize, stream: *FILE) usize;
-extern "c" fn fread(ptr: [*]u8, size: usize, nmemb: usize, stream: *FILE) usize;
-extern "c" fn fseek(stream: *FILE, offset: c_long, whence: c_int) c_int;
-extern "c" fn ftell(stream: *FILE) c_long;
-const SEEK_END: c_int = 2;
-const SEEK_SET: c_int = 0;
+const reply = @import("../reply.zig");
 
 pub const TTSConfig = struct {
     text: ?[]const u8 = null,
@@ -107,7 +98,14 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !bool {
 /// provider has shut down, and the provider's own words otherwise.
 fn printFailure(client: anytype, err: anyerror) void {
     std.debug.print("\x1b[31m✗\x1b[0m Failed: {s}\n", .{@errorName(err)});
-    if (client.http_client.last_sse_error_body) |reason| std.debug.print("  {s}\n", .{reason});
+    if (client.http_client.last_sse_error_body) |reason| std.debug.print("  {f}\n", .{reply.lines(reason)});
+}
+
+fn save(path: []const u8, content: []const u8) !void {
+    reply.save(path, content) catch |err| {
+        std.debug.print("Error: Could not write {s}: {t}\n", .{ path, err });
+        return err;
+    };
 }
 
 fn runTTSOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
@@ -175,7 +173,7 @@ fn runTTSOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 return error.MissingArgument;
             }
             config.speed = try std.fmt.parseFloat(f32, args[i]);
-            if (config.speed < 0.25 or config.speed > 4.0) {
+            if (!(config.speed >= 0.25 and config.speed <= 4.0)) {
                 std.debug.print("Error: --speed must be between 0.25 and 4.0\n", .{});
                 return error.InvalidSpeed;
             }
@@ -224,6 +222,7 @@ fn runTTSOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
     // Create client and generate speech
     var client = try http_sentinel.audio.OpenAITTSClient.init(allocator, api_key);
     defer client.deinit();
+    client.http_client.request_timeout_ns = reply.longest_ms * std.time.ns_per_ms;
 
     var response = client.speak(.{
         .text = text,
@@ -238,27 +237,7 @@ fn runTTSOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
     };
     defer response.deinit();
 
-    // Write to file using C API
-    var path_buf: [512]u8 = undefined;
-    if (output_path.len >= path_buf.len - 1) {
-        std.debug.print("Error: Output path too long\n", .{});
-        return error.PathTooLong;
-    }
-    @memcpy(path_buf[0..output_path.len], output_path);
-    path_buf[output_path.len] = 0;
-
-    const file = fopen(path_buf[0..output_path.len :0], "wb") orelse {
-        std.debug.print("Error: Could not open output file: {s}\n", .{output_path});
-        return error.FileOpenFailed;
-    };
-    defer _ = fclose(file);
-
-    const written = fwrite(response.audio_data.ptr, 1, response.audio_data.len, file);
-    if (written != response.audio_data.len) {
-        std.debug.print("Error: Failed to write audio data\n", .{});
-        return error.WriteError;
-    }
-
+    try save(output_path, response.audio_data);
     const size_kb = @as(f64, @floatFromInt(response.audio_data.len)) / 1024.0;
     std.debug.print("\x1b[32m✓\x1b[0m Saved: {s} ({d:.1} KB)\n", .{ output_path, size_kb });
 }
@@ -420,6 +399,7 @@ fn runTTSGoogle(allocator: std.mem.Allocator, args: []const []const u8) !void {
     // Create client and generate speech
     var client = try http_sentinel.audio.GoogleTTSClient.init(allocator, api_key);
     defer client.deinit();
+    client.http_client.request_timeout_ns = reply.longest_ms * std.time.ns_per_ms;
 
     var response = client.speak(.{
         .text = text,
@@ -436,27 +416,7 @@ fn runTTSGoogle(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const wav_data = try response.toWav(allocator);
     defer allocator.free(wav_data);
 
-    // Write to file using C API
-    var path_buf: [512]u8 = undefined;
-    if (output_path.len >= path_buf.len - 1) {
-        std.debug.print("Error: Output path too long\n", .{});
-        return error.PathTooLong;
-    }
-    @memcpy(path_buf[0..output_path.len], output_path);
-    path_buf[output_path.len] = 0;
-
-    const file = fopen(path_buf[0..output_path.len :0], "wb") orelse {
-        std.debug.print("Error: Could not open output file: {s}\n", .{output_path});
-        return error.FileOpenFailed;
-    };
-    defer _ = fclose(file);
-
-    const written = fwrite(wav_data.ptr, 1, wav_data.len, file);
-    if (written != wav_data.len) {
-        std.debug.print("Error: Failed to write audio data\n", .{});
-        return error.WriteError;
-    }
-
+    try save(output_path, wav_data);
     const size_kb = @as(f64, @floatFromInt(wav_data.len)) / 1024.0;
     std.debug.print("\x1b[32m✓\x1b[0m Saved: {s} ({d:.1} KB)\n", .{ output_path, size_kb });
 }
@@ -620,58 +580,20 @@ fn runSTTOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
     };
     const api_key = std.mem.span(api_key_ptr);
 
-    // Read audio file
-    var path_buf: [512]u8 = undefined;
-    if (input_file.len >= path_buf.len - 1) {
-        std.debug.print("Error: Input path too long\n", .{});
-        return error.PathTooLong;
-    }
-    @memcpy(path_buf[0..input_file.len], input_file);
-    path_buf[input_file.len] = 0;
-
-    const file = fopen(path_buf[0..input_file.len :0], "rb") orelse {
-        std.debug.print("Error: Could not open input file: {s}\n", .{input_file});
-        return error.FileOpenFailed;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const audio_data = std.Io.Dir.cwd().readFileAlloc(io, input_file, allocator, .limited(25 << 20)) catch |err| {
+        if (err == error.StreamTooLong)
+            std.debug.print("Error: File too large. Maximum size is 25 MB.\n", .{})
+        else
+            std.debug.print("Error: Could not read {s}: {t}\n", .{ input_file, err });
+        return err;
     };
-    defer _ = fclose(file);
-
-    // Get file size
-    if (fseek(file, 0, SEEK_END) != 0) {
-        std.debug.print("Error: Could not read file size\n", .{});
-        return error.FileReadFailed;
-    }
-    const file_size_long = ftell(file);
-    if (file_size_long < 0) {
-        std.debug.print("Error: Could not read file size\n", .{});
-        return error.FileReadFailed;
-    }
-    const file_size: usize = @intCast(file_size_long);
-
-    // Check size limit (25 MB)
-    if (file_size > 25 * 1024 * 1024) {
-        std.debug.print("Error: File too large. Maximum size is 25 MB.\n", .{});
-        return error.FileTooLarge;
-    }
-
-    if (fseek(file, 0, SEEK_SET) != 0) {
-        std.debug.print("Error: Could not read file\n", .{});
-        return error.FileReadFailed;
-    }
-
-    // Allocate and read file content
-    const audio_data = try allocator.alloc(u8, file_size);
     defer allocator.free(audio_data);
-
-    const bytes_read = fread(audio_data.ptr, 1, file_size, file);
-    if (bytes_read != file_size) {
-        std.debug.print("Error: Could not read file contents\n", .{});
-        return error.FileReadFailed;
-    }
 
     // Get filename for API
     const filename = std.fs.path.basename(input_file);
 
-    const size_mb = @as(f64, @floatFromInt(file_size)) / (1024.0 * 1024.0);
+    const size_mb = @as(f64, @floatFromInt(audio_data.len)) / (1024.0 * 1024.0);
     if (config.translate) {
         std.debug.print("\x1b[36m🎤\x1b[0m Translating audio with OpenAI whisper-1...\n", .{});
     } else {
@@ -682,10 +604,11 @@ fn runSTTOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
     // Create client and transcribe
     var client = try http_sentinel.audio.OpenAISTTClient.init(allocator, api_key);
     defer client.deinit();
+    client.http_client.request_timeout_ns = reply.longest_ms * std.time.ns_per_ms;
 
     var response = if (config.translate)
         client.translate(audio_data) catch |err| {
-            std.debug.print("\x1b[31m✗\x1b[0m Transcription failed: {any}\n", .{err});
+            printFailure(&client, err);
             return err;
         }
     else
@@ -697,47 +620,27 @@ fn runSTTOpenAI(allocator: std.mem.Allocator, args: []const []const u8) !void {
             .language = config.language,
             .prompt = config.prompt,
         }) catch |err| {
-            std.debug.print("\x1b[31m✗\x1b[0m Transcription failed: {any}\n", .{err});
+            printFailure(&client, err);
             return err;
         };
     defer response.deinit();
 
     // Output result
     if (config.output) |output_path| {
-        // Write to file
-        var out_path_buf: [512]u8 = undefined;
-        if (output_path.len >= out_path_buf.len - 1) {
-            std.debug.print("Error: Output path too long\n", .{});
-            return error.PathTooLong;
-        }
-        @memcpy(out_path_buf[0..output_path.len], output_path);
-        out_path_buf[output_path.len] = 0;
-
-        const out_file = fopen(out_path_buf[0..output_path.len :0], "wb") orelse {
-            std.debug.print("Error: Could not open output file: {s}\n", .{output_path});
-            return error.FileOpenFailed;
-        };
-        defer _ = fclose(out_file);
-
-        const written = fwrite(response.text.ptr, 1, response.text.len, out_file);
-        if (written != response.text.len) {
-            std.debug.print("Error: Failed to write transcript\n", .{});
-            return error.WriteError;
-        }
-
+        try save(output_path, response.text);
         std.debug.print("\x1b[32m✓\x1b[0m Saved transcript to: {s}\n", .{output_path});
     } else {
         // Print to stdout
         std.debug.print("\n\x1b[32m✓\x1b[0m Transcript:\n", .{});
         std.debug.print("─────────────────────────────────────────\n", .{});
-        std.debug.print("{s}\n", .{response.text});
+        std.debug.print("{f}\n", .{reply.lines(response.text)});
         std.debug.print("─────────────────────────────────────────\n", .{});
 
         if (response.duration) |dur| {
             std.debug.print("\x1b[90mDuration: {d:.1}s\x1b[0m\n", .{dur});
         }
         if (response.language) |lang| {
-            std.debug.print("\x1b[90mLanguage: {s}\x1b[0m\n", .{lang});
+            std.debug.print("\x1b[90mLanguage: {f}\x1b[0m\n", .{reply.line(lang)});
         }
     }
 }
