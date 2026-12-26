@@ -230,3 +230,96 @@ test "attack: with the running generation's database damaged, the whole one befo
         try world.expectNames("libgreet 1.0.0", a, &w.c);
     }
 }
+
+/// Every file below `path`.
+fn filesBelow(a: std.mem.Allocator, c: *zpkg.client.Client, path: []const u8, out: *std.ArrayList([]const u8)) !void {
+    for (try c.fs.list(a, path)) |e| {
+        const at = try std.fmt.allocPrint(a, "{s}/{s}", .{ path, e.name });
+        if (e.kind == .dir) try filesBelow(a, c, at, out) else try out.append(a, at);
+    }
+}
+
+test "attack: whichever file of the running generation is damaged, and how, the way is back, then forward" {
+    const Harm = enum { half, other, empty, gone };
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{ world.lib1, world.hello1 });
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"hello"});
+    try w.repo.publish(&.{ world.lib2, world.hello2 });
+    _ = try w.upgrade();
+    const s = try w.c.loadState();
+    var paths: std.ArrayList([]const u8) = .empty;
+    try filesBelow(a, &w.c, try std.fmt.allocPrint(a, "zpkg/gen/{d}", .{s.target.number}), &paths);
+    for ((try w.c.loadDatabase(s.target)).packages) |p| try filesBelow(a, &w.c, try std.fmt.allocPrint(a, "zpkg/store/{s}", .{p.store}), &paths);
+    try w.repo.publish(&.{world.spec("libgreet", "1.3.0", &.{}, &.{.{ .path = "lib/greet", .content = "newer" }})});
+    var bad: usize = 0;
+    for (paths.items) |path| for (std.enums.values(Harm)) |harm| {
+        var d = try w.disk.settle(a);
+        var c = world.clientOn(a, &d);
+        c.sound = world.says_yes.sound();
+        const st = (try c.fs.lstat(path)).?;
+        if (harm == .gone) try c.fs.unlink(path) else if (st.kind == .link) {
+            try c.fs.replaceLink("nowhere", path);
+        } else {
+            const h = try c.fs.openWrite(path);
+            switch (harm) {
+                .half => try c.fs.setLen(h, st.size / 2),
+                .empty => try c.fs.setLen(h, 0),
+                else => try c.fs.write(h, 0, "\x00\xff other blocks"),
+            }
+        }
+        for ([_][]const u8{ "rollback", "gc", "upgrade", "gc again" }, 0..) |what, i| {
+            const failed: ?anyerror = switch (i) {
+                0 => if (c.rollback(null)) |_| null else |e| e,
+                1, 3 => if (c.collect()) |_| null else |e| e,
+                else => if (c.refresh(w.repo.fetcher())) |got| blk: {
+                    var u = got;
+                    break :blk if (c.upgrade(&u)) |_| null else |e| e;
+                } else |e| e,
+            };
+            const wrong = if (c.verify()) |v| v.len else |_| 999;
+            if (failed == null and wrong == 0) continue;
+            bad += 1;
+            std.debug.print("{s} {t}: {s}: {?t}, verify {d}\n", .{ path, harm, what, failed, wrong });
+        }
+    };
+    try std.testing.expectEqual(0, bad);
+}
+
+test "attack: after going back from a damaged database a full disk can still be freed" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.lib1});
+    defer w.end();
+    _ = try w.install(&.{"libgreet"});
+    try w.repo.publish(&.{world.lib2});
+    _ = try w.upgrade();
+    const h = try w.c.fs.openWrite("zpkg/gen/3/db.json");
+    try w.c.fs.setLen(h, 10);
+    _ = try w.c.rollback(null);
+    try w.repo.publish(&.{world.lib3});
+    // Metadata still fits.
+    var u = try w.c.refresh(w.repo.fetcher());
+    w.disk.room = 0;
+    try std.testing.expectError(error.NoSpaceLeft, w.c.upgrade(&u));
+    if (w.c.rollback(null)) |_| {} else |e| std.debug.print("what the message tells to do: {t}; ", .{e});
+    if (w.c.collect()) |n| std.debug.print("{d} deleted\n", .{n}) else |e| {
+        std.debug.print("gc: {t}\n", .{e});
+        return error.NoWayToMakeRoom;
+    }
+}
+
+test "attack: where /proc is an empty folder it is not known that the kernel never says anything" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    var buf: [64]u8 = undefined;
+    const empty = try std.fmt.bufPrintSentinel(&buf, "/tmp/zpkg-empty-{d}", .{linux.getpid()}, 0);
+    try std.testing.expectEqual(.SUCCESS, linux.errno(linux.mkdir(empty, 0o700)));
+    defer _ = linux.rmdir(empty);
+    const root = linux.openat(linux.AT.FDCWD, "/", .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
+    try std.testing.expectEqual(.SUCCESS, linux.errno(root));
+    const Maps = @import("sound.zig").Maps;
+    var m: Maps = .{ .root = @intCast(root), .proc = empty };
+    try std.testing.expect(!Maps.ask(&m, "tmp"));
+    try std.testing.expect(!Maps.silent(&m, "tmp"));
+}

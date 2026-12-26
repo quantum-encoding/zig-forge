@@ -412,7 +412,7 @@ fn number(name: []const u8) ?u64 {
     return if (n != 0 and std.mem.eql(u8, std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable, name)) n else null;
 }
 
-const Record = struct { seq: u64, trial: bool, target: u64, good: u64, booted: u64, failed: u64, config: u64, plan: u64, sums: [2][32]u8 };
+const Record = struct { seq: u64, trial: bool, target: u64, good: u64, booted: u64, failed: u64, config: u64, plan: u64, sums: [2][32]u8, highest: u64 = 0, unsure: bool = false };
 
 /// By the offsets, not by state.zig.
 fn record(bytes: []const u8) ?Record {
@@ -429,13 +429,14 @@ fn record(bytes: []const u8) ?Record {
     h.update(bytes[56..][0..@intCast(len)]);
     if (!std.mem.eql(u8, &h.finalResult(), bytes[24..56])) return null;
     const p = bytes[56..];
-    return .{ .seq = u(bytes, 8), .trial = p[1] == 1, .target = u(p, 8), .good = u(p, 250), .booted = u(p, 492), .failed = u(p, 500), .config = u(p, 508), .plan = u(p, 516), .sums = .{ p[16..48].*, p[258..290].* } };
+    return .{ .seq = u(bytes, 8), .trial = p[1] == 1, .target = u(p, 8), .good = u(p, 250), .booted = u(p, 492), .failed = u(p, 500), .config = u(p, 508), .plan = u(p, 516), .sums = .{ p[16..48].*, p[258..290].* }, .highest = std.mem.readInt(u40, p[3..8], .little) & ((1 << 39) - 1), .unsure = p[7] >= 128 };
 }
 fn newest(d: *Disk) !Record {
     const x = if (try d.text("zpkg/state.0")) |t| record(t) else null;
     const y = if (try d.text("zpkg/state.1")) |t| record(t) else null;
-    if (x == null) return y orelse error.NoState;
-    return if (y != null and y.?.seq > x.?.seq) y.? else x.?;
+    var s = if (x == null) y orelse return error.NoState else if (y != null and y.?.seq > x.?.seq) y.? else x.?;
+    if (x == null or y == null) s.unsure = true;
+    return s;
 }
 
 /// The stores of a generation; null when zpkg could not have written it so.
@@ -451,44 +452,56 @@ fn storesOf(d: *Disk, n: u64) !?[]const []const u8 {
 }
 
 fn mayGo(d: *Disk) !Names {
+    const none: Names = .empty;
     var go: Names = .empty;
     const s = try newest(d);
-    if (s.trial) return go;
-    var top: u64 = s.failed;
+    if (s.trial) return none;
+    var top: u64 = @max(s.failed, s.highest);
+    const runs = d.look("run/zpkg/current");
+    const link = if (runs) |i| d.inodes.items[i].target else "";
     for ([_]u64{ s.target, s.good }, s.sums) |n, sum| if (n != 0) {
-        const bytes = try d.text(try std.fmt.allocPrint(d.a, "zpkg/gen/{d}/db.json", .{n})) orelse return go;
+        const bytes = try d.text(try std.fmt.allocPrint(d.a, "zpkg/gen/{d}/db.json", .{n})) orelse return none;
         var got: [32]u8 = undefined;
         Sha256.hash(bytes, &got, .{});
-        if (!std.mem.eql(u8, &got, &sum)) return go;
+        if (!std.mem.eql(u8, &got, &sum)) return none;
     };
     for ([_]u64{ s.target, s.good, s.booted, s.config }) |n| {
         top = @max(top, n);
-        if (n != 0 and try storesOf(d, n) == null) return go;
+        if (n != 0 and try storesOf(d, n) == null) return none;
     }
     var broken: std.ArrayList(u64) = .empty;
     var used: Names = .empty;
     const gens = d.entries("zpkg/gen");
     for (gens.keys(), gens.values()) |name, i| {
-        const n = number(name) orelse return go;
-        if (d.inodes.items[i].kind != .dir) return go;
+        const n = number(name) orelse return none;
+        if (d.inodes.items[i].kind != .dir) return none;
+        if (d.inodes.items[i].names.count() == 0) {
+            try go.put(d.a, try std.fmt.allocPrint(d.a, "zpkg/gen/{d}", .{n}), 0);
+            continue;
+        }
         const db = d.inodes.items[i].names.get("db.json");
         if (db == null) {
             try broken.append(d.a, n);
             continue;
         }
-        const bytes = try d.text(try std.fmt.allocPrint(d.a, "zpkg/gen/{d}/db.json", .{n})) orelse return go;
+        const bytes = try d.text(try std.fmt.allocPrint(d.a, "zpkg/gen/{d}/db.json", .{n})) orelse return none;
         if (std.json.parseFromSliceLeaky(std.json.Value, d.a, bytes, .{})) |_| {} else |_| {
             try broken.append(d.a, n);
             continue;
         }
-        for (try storesOf(d, n) orelse return go) |p| {
-            const at = d.entries("zpkg/store").get(p) orelse return go;
-            if (d.inodes.items[at].kind != .dir) return go;
+        const stores = try storesOf(d, n) orelse return none;
+        if (s.highest != 0 and !s.unsure and n > s.highest and !std.mem.startsWith(u8, link, try std.fmt.allocPrint(d.a, "/zpkg/gen/{d}/", .{n}))) {
+            try go.put(d.a, try std.fmt.allocPrint(d.a, "zpkg/gen/{d}", .{n}), 0);
+            continue;
+        }
+        for (stores) |p| {
+            const at = d.entries("zpkg/store").get(p) orelse return none;
+            if (d.inodes.items[at].kind != .dir) return none;
             try used.put(d.a, p, 0);
         }
         top = @max(top, n);
     }
-    for (broken.items) |n| if (n <= top) return go;
+    for (broken.items) |n| if (n <= top) return none;
     for (broken.items) |n| try go.put(d.a, try std.fmt.allocPrint(d.a, "zpkg/gen/{d}", .{n}), 0);
     const dl = d.entries("zpkg/dl");
     for (dl.keys(), dl.values()) |name, i| {
@@ -543,6 +556,11 @@ const Life = struct {
                 try out.put(l.a, try std.fmt.allocPrint(l.a, "{s}/{s}", .{ folder, name }), sum);
             }
         }
+        return out;
+    }
+    fn things(l: *Life) !Names {
+        var out: Names = .empty;
+        for ([_][]const u8{ "zpkg/dl", "zpkg/gen", "zpkg/store", "zpkg/plan" }) |f| for (l.d.entries(f).keys()) |k| try out.put(l.a, try std.fmt.allocPrint(l.a, "{s}/{s}", .{ f, k }), 0);
         return out;
     }
     fn intact(l: *Life, was: std.array_hash_map.String([32]u8), go: Names) !void {
@@ -747,6 +765,9 @@ const Life = struct {
             d.kills = r.uintLessThan(u8, 4) != 0;
         }
         var c = l.client();
+        c.even_if_damaged = obey;
+        const had = try l.things();
+        const named = try newest(d);
         const result: anyerror!void = switch (op) {
             0...4 => if (c.refresh(l.repo.fetcher())) |got| blk: {
                 var u = got;
@@ -765,11 +786,23 @@ const Life = struct {
         var collected = op == 13 or op == 14;
         if (result) |_| {} else |e| switch (e) {
             error.UpdatePending, error.NoUpdatePending, error.NotBootedYet, error.LoaderNotSeen, error.NoSuchGeneration, error.NotInstalled, error.StillNeeded, error.Unsatisfiable => {},
+            error.NotSound => if (d.word or !collected) return e,
             else => if (!d.hit and !(d.ran_out and e == error.NoSpaceLeft)) {
                 std.debug.print("op {d}: {t}, hit {}, ran out {}\n", .{ op, e, d.hit, d.ran_out });
                 return error.Unexpected;
             },
         }
+        // Whoever finds the disk full leaves nothing, where the kernel lets it go.
+        if (result) |_| {} else |e| if (e == error.NoSpaceLeft and !d.hit and d.word and std.meta.eql(.{ named.target, named.plan }, .{ (try newest(d)).target, (try newest(d)).plan }))
+            for ((try l.things()).keys()) |k| if (!had.contains(k)) {
+                std.debug.print("{s} is left after op {d}\n", .{ k, op });
+                return error.LeftBehind;
+            };
+        // Nobody edits /etc here.
+        if (d.word) if (c.saved.items.len + c.unsaved.items.len != 0) {
+            for (c.saved.items) |x| std.debug.print("{s} counts as edited\n", .{x.path});
+            return error.NobodyEdited;
+        };
         const ran_out = d.ran_out or c.configuration_due;
         if (d.off) try l.start() else d.calm();
         if (ran_out) {
@@ -777,6 +810,7 @@ const Life = struct {
             // Whoever reads "the disk is full" runs gc, or makes room.
             if (r.boolean() and (d.word or obey)) {
                 var c2 = l.client();
+                c2.even_if_damaged = obey;
                 if (r.boolean()) d.left = r.uintLessThan(usize, 40);
                 d.kills = true;
                 if (c2.collect()) |_| {
