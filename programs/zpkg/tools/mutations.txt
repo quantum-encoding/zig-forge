@@ -1025,18 +1025,6 @@ return .yes;
             var bare = next;
             bare.plan = 0;
             try c.commit(bare);
-=== put-back client.zig a file stays half longer on a full disk
-                    .as_it_is => c.fs.setLen(h, has) catch {},
---->
-                    .as_it_is => {},
-=== put-back-length client.zig what a power cut left longer stays so on a full disk
-                    .length => |n| c.fs.setLen(h, n) catch {},
---->
-                    .length => {},
-=== put-back-nothing client.zig the beginning of a new file stays on a full disk
-                    .nothing => c.fs.unlink(path) catch {},
---->
-                    .nothing => {},
 === put-new-back client.zig half a new file stays on a full disk
             errdefer c.fs.unlink(path) catch {};
             try c.fs.write(h, 0, v.bytes);
@@ -1160,10 +1148,10 @@ if (e != error.OutOfMemory) e else null;
     }
 
     /// The state
-=== back-unknown-system client.zig a system that is not known counts as the same
-        const unknown = readable == null and running.number == old.number and s.booted != 0;
+=== back-unknown-system client.zig a running system that cannot be read counts as the same
+!c.sameSystem(r, new) else s.booted != 0;
 --->
-        const unknown = false;
+!c.sameSystem(r, new) else false;
 === back-config client.zig without the old database there is no plan
         const old = c.configOf(from) catch |e| if (e == error.OutOfMemory) return e else std.array_hash_map.String(ConfigFile).empty;
 --->
@@ -1293,6 +1281,55 @@ return if (e == error.OutOfMemory) e else .yes;
 --->
 
 === back-loaderless client.zig without a loader nobody can go back from a damaged database
-running.number == old.number and s.booted != 0;
+!c.sameSystem(r, new) else s.booted != 0;
 --->
-running.number == old.number;
+!c.sameSystem(r, new) else true;
+=== back-booted client.zig a running system that cannot be read counts as the current one
+readable else c.databaseOf(s.booted) catch null;
+--->
+readable else c.databaseOf(s.booted) catch old;
+=== put-back client.zig a file stays half longer on a full disk
+                errdefer c.fs.setLen(h, has) catch {};
+--->
+
+=== put-back-length client.zig what a power cut left longer stays so on a full disk
+                try c.fs.setLen(h, left.length);
+                try c.fs.sync(h);
+--->
+                std.mem.doNotOptimizeAway(left.length);
+=== put-back-nothing client.zig the beginning of a new file stays on a full disk
+        if (left == .nothing) try c.fs.unlink(path);
+--->
+
+=== left-zeros client.zig zeros that were not flushed count as a person's
+            if (std.mem.eql(u8, zeros[at..][0..part.len], part)) {
+                torn = true;
+--->
+            if (std.mem.eql(u8, zeros[at..][0..part.len], part)) {
+                return null;
+=== left-torn client.zig a file with a hole at its end counts as whole
+                torn = true;
+--->
+
+=== left-begin client.zig zeros at the beginning count as unflushed too
+        @memset(zeros[short.len..], 0);
+--->
+        @memset(zeros, 0);
+=== left-fresh client.zig what is left of a new file is never known
+        if (is.len > long.len or (is.len <= short.len and !fresh)) return null;
+--->
+        if (is.len > long.len or is.len <= short.len) return null;
+=== left-short client.zig any shorter file counts as half written
+        if (is.len > long.len or (is.len <= short.len and !fresh)) return null;
+--->
+        if (is.len > long.len) return null;
+=== left-sector client.zig one sector of zpkg's makes all of it zpkg's
+} else if (is.len != long.len or !std.mem.eql(u8, long[at..][0..part.len], part)) return null;
+--->
+} else if (at == 0) return null;
+=== left-big client.zig a file too large for zpkg counts as zpkg's
+        if (size > limits.max_config) return null;
+        const is
+--->
+        if (size > limits.max_config) return .as_it_is;
+        const is

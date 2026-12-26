@@ -179,7 +179,8 @@ walks that chain.
 list every change, takes its system for another one, so that where a loader takes part a restart is needed, and
 counts every file in `/etc` that differs as a person's. The generation is marked as given up, and never becomes the one
 "before": that is what the state had there, if it can be read, or else the one gone back to. In the latter
-case there is no trial, as there would be nothing else to fall back on. Everything else that builds on a generation needs it whole.
+case there is no trial, as there would be nothing else to fall back on. What is installed before the restart takes effect
+with it, on trial. Everything else that builds on a generation needs it whole.
 
 **No number is given twice.** The state keeps the highest number of any generation that was committed. A new one gets the
 next after that, after every folder in `gen` and after every number that the state names.
@@ -210,8 +211,9 @@ end if there was no room before, and `status` says so.
 power cut can leave. Before such a file is replaced, it is copied to `/var/lib/zpkg/saved/N/`, a new N in each run, and the place
 is printed. The folders are root's alone; the copy has the file's owner and mode before the first byte is in it, as it may
 be `shadow` or a host key. No earlier copy is written over. If it cannot be copied, the file is not replaced, and that is said.
-A file that was to be deleted and has been changed just stays. zpkg never deletes a copy; `status` counts them. A mixture
-that zpkg cannot explain, by a disk that wrote rubbish, is taken for a person's too: one copy too many rather than one too few.
+A file that was to be deleted and has been changed just stays. zpkg never deletes a copy; `status` counts them. Zeros where a
+power cut kept content from being flushed are known as zpkg's own. Other rubbish from a disk cannot be told from an edit, and is copied
+too: one copy too many rather than one too few.
 
 A file whose place is taken by a directory, a link or anything else that is not a file, or below a name that
 is no directory, is left out and named; the rest of the plan goes on. At boot the generation is linked before

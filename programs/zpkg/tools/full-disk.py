@@ -123,4 +123,14 @@ code, out = run("install", "large")
 check("and an install says that the disk is full", code == 1 and "the disk is full" in out, out)
 code, out = run("verify")
 check("all is still whole", code == 0, out)
+os.unlink(f"{at}/fill/blocks")
+names_free(5)
+# In this namespace only.
+sh("mount", "-t", "tmpfs", "none", "/proc")
+with open(f"{at}/zpkg/dl/99.zpk", "wb"):
+    pass
+code, out = run("gc")
+check("where /proc is empty gc refuses, and names e2fsck", code == 1 and "e2fsck" in out and os.path.exists(f"{at}/zpkg/dl/99.zpk"), out)
+code, out = run("gc", "--even-if-damaged")
+check("unless a person insists", code == 0 and not os.path.exists(f"{at}/zpkg/dl/99.zpk"), out)
 sys.exit(1 if bad else 0)

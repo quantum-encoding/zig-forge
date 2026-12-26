@@ -266,8 +266,8 @@ fn free(app: *App, c: *zpkg.client.Client) !void {
 
 /// What became of /etc, whether or not the rest went well.
 fn aboutConfig(app: *App, c: *zpkg.client.Client) !void {
-    for (c.saved.items) |f| try app.out.print("/{s} was changed while configuration was due; that version is now /{s}\n", .{ f.path, f.copy });
-    for (c.unsaved.items) |p| try app.out.print("/{s} was changed while configuration was due and stays: it could not be saved in /" ++ zpkg.client.saved_dir ++ "\n", .{p});
+    for (c.saved.items) |f| try app.out.print("/{s} was neither the old version nor the new one; what was there is now /{s}\n", .{ f.path, f.copy });
+    for (c.unsaved.items) |p| try app.out.print("/{s} is neither the old version nor the new one and stays: it could not be saved in /" ++ zpkg.client.saved_dir ++ "\n", .{p});
     for (c.skipped.items) |p| try app.out.print("left out /{s}: something else is in its place\n", .{p});
 }
 

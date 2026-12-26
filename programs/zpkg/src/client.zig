@@ -531,7 +531,7 @@ pub const Client = struct {
         return .{ .mode = mode, .bytes = bytes orelse return if (wanted) error.DatabaseDamaged else null };
     }
 
-    /// What to go back to when there is no room to go on: always one whole version.
+    /// How to make one whole version of it, before anything that needs room.
     const Left = union(enum) { as_it_is, length: usize, nothing };
 
     /// Null unless what is there is the old version, the new one, or what `putConfig` can leave of the two
@@ -541,21 +541,27 @@ pub const Client = struct {
         const is = try c.fs.readFile(c.arena, path, limits.max_config) orelse return null;
         for ([_]?Version{ old, new }) |v| if (v) |x| if (std.mem.eql(u8, is, x.bytes)) return .as_it_is;
         const n = (new orelse return null).bytes;
-        // Written where nothing was.
-        const o = (old orelse return if (std.mem.startsWith(u8, n, is)) .nothing else null).bytes;
+        const fresh = old == null;
+        const o = if (old) |v| v.bytes else "";
         const short, const long = if (o.len < n.len) .{ o, n } else .{ n, o };
-        // The end of the longer one comes first, and goes last.
+        if (is.len > long.len or (is.len <= short.len and !fresh)) return null;
+        // The end of the longer one comes first, and goes last. What was not flushed can be zeros.
         const grown = try std.mem.concat(c.arena, u8, &.{ short, long[short.len..] });
-        if (is.len > short.len and is.len < long.len) return if (std.mem.startsWith(u8, grown, is)) .{ .length = short.len } else null;
-        if (is.len != long.len) return null;
+        const zeros = try c.arena.dupe(u8, grown);
+        @memset(zeros[short.len..], 0);
+        var torn = is.len < long.len;
         var at: usize = 0;
         while (at < is.len) : (at += sector) {
             const part = is[at..@min(is.len, at + sector)];
-            for ([_][]const u8{ long, grown }) |x| {
-                if (std.mem.eql(u8, x[at..][0..part.len], part)) break;
-            } else return null;
+            if (std.mem.eql(u8, grown[at..][0..part.len], part)) continue;
+            if (std.mem.eql(u8, zeros[at..][0..part.len], part)) {
+                torn = true;
+            } else if (is.len != long.len or !std.mem.eql(u8, long[at..][0..part.len], part)) return null;
         }
-        return .as_it_is;
+        if (!torn) return .as_it_is;
+        // The beginning is written once the end is safe.
+        if (!std.mem.startsWith(u8, is, short)) return null;
+        return if (fresh) .nothing else .{ .length = short.len };
     }
 
     /// The least that a disk writes whole.
@@ -626,20 +632,21 @@ pub const Client = struct {
     }
 
     /// Whole or not at all, whatever room the disk has: that there is not enough is found out behind the end of
-    /// what is there, and taken back as `left` says. A power cut can leave some of each version, but only at
+    /// what is there, and taken back. A power cut can leave some of each version, but only at
     /// the longer one's length, where neither needs more room; and the plan is carried out again before
     /// anything reads it.
     fn putConfig(c: *Client, path: []const u8, v: Version, left: Left) Error!void {
         try c.fs.mkdirAll(vfs.parentOf(path));
+        if (left == .nothing) try c.fs.unlink(path);
         if (c.fs.openWrite(path)) |h| {
             defer c.fs.close(h);
+            if (left == .length) {
+                try c.fs.setLen(h, left.length);
+                try c.fs.sync(h);
+            }
             const has: usize = @intCast((try c.fs.lstat(path) orelse return error.FileNotFound).size);
             if (v.bytes.len > has) {
-                errdefer switch (left) {
-                    .as_it_is => c.fs.setLen(h, has) catch {},
-                    .length => |n| c.fs.setLen(h, n) catch {},
-                    .nothing => c.fs.unlink(path) catch {},
-                };
+                errdefer c.fs.setLen(h, has) catch {};
                 try c.fs.write(h, has, v.bytes[has..]);
                 try c.fs.sync(h);
             }
@@ -697,12 +704,11 @@ pub const Client = struct {
         }
         next.highest = if (s.highest == 0 or s.or_higher) try c.highestThere(s) else @max(s.highest, g.number);
         next.or_higher = false;
-        const running: Database = if (s.booted == 0 or s.booted == old.number) old else c.databaseOf(s.booted) catch old;
+        const running: ?Database = if (s.booted == 0 or s.booted == old.number) readable else c.databaseOf(s.booted) catch null;
         // Only a boot loader that reads the state writes `booted`. Without one there are no trials
         // and `system` packages are like others.
-        // Without a loader there is no other system that could be running.
-        const unknown = readable == null and running.number == old.number and s.booted != 0;
-        const other_system = unknown or !c.sameSystem(running, new);
+        // One that cannot be read counts as another system, if there can be one.
+        const other_system = if (running) |r| !c.sameSystem(r, new) else s.booted != 0;
         if (other_system and s.booted == 0 and c.config.has_loader) return error.LoaderNotSeen;
         const restart = other_system and s.booted != 0;
         var kept: []const []const u8 = &.{};
@@ -849,7 +855,6 @@ pub const Client = struct {
         const db = try c.loadDatabase(s.target);
         // All that will be read later is read once before anything is written.
         for (db.packages) |p| _ = try c.loadManifest(p);
-        _ = try c.configOf(s.config);
         return .{ .s = s, .db = db };
     }
 
