@@ -2,6 +2,7 @@
 //! outline's lines and flattened quadratic curves. Grayscale, unhinted, with a fractional x
 //! offset for quarter-pixel positioning. A pixel's value is the area of it the outline covers,
 //! so an edge on a pixel boundary is crisp and an edge through a pixel's middle gives 128.
+//! For curves that holds up to the chords that stand for them: see `Cut`.
 
 const std = @import("std");
 const tt = @import("truetype.zig");
@@ -12,6 +13,14 @@ pub const Error = error{ OutOfMemory, TooLarge, BadScale };
 
 /// Largest bitmap side, in pixels.
 pub const max_size = 1024;
+
+/// How far the chords that stand for a curve may be from it. Straight edges are exact in both.
+pub const Cut = enum {
+    /// Up to 0.144 pixel. A pixel of a curved edge can be 50 of 255 off, mostly too light.
+    coarse,
+    /// Up to 1/64 pixel: 4 of 255, where contours do not overlap.
+    fine,
+};
 
 /// An A8 coverage bitmap. `left` and `top` place its corner relative to the pen: `left`
 /// pixels right of the pen's whole-pixel x, `top` pixels below the baseline (negative: above).
@@ -35,6 +44,10 @@ pub const Bitmap = struct {
 /// Rasterize `outline` (font units, y up) at `scale` pixels per unit, shifted right by
 /// `x_offset` pixels (0 ≤ x_offset < 1).
 pub fn rasterize(allocator: std.mem.Allocator, outline: *const Outline, scale: f32, x_offset: f32) Error!Bitmap {
+    return rasterizeCut(allocator, outline, scale, x_offset, .coarse);
+}
+
+pub fn rasterizeCut(allocator: std.mem.Allocator, outline: *const Outline, scale: f32, x_offset: f32, cut: Cut) Error!Bitmap {
     if (!std.math.isFinite(scale) or scale <= 0 or !(x_offset >= 0 and x_offset < 1)) return error.BadScale;
     const pts = outline.pointSlice();
     if (pts.len == 0) return .{};
@@ -65,7 +78,7 @@ pub fn rasterize(allocator: std.mem.Allocator, outline: *const Outline, scale: f
     const acc = try allocator.alloc(f32, stride * h);
     defer allocator.free(acc);
     @memset(acc, 0);
-    var a = Accumulator{ .acc = acc, .stride = stride, .w = @floatFromInt(w), .h = @floatFromInt(h) };
+    var a = Accumulator{ .acc = acc, .stride = stride, .w = @floatFromInt(w), .h = @floatFromInt(h), .cut = cut };
 
     const xf = struct {
         fn dev(p: Point, s: f32, xo: f32, l: f32, t: f32) Pt {
@@ -129,6 +142,7 @@ const Accumulator = struct {
     stride: usize,
     w: f32,
     h: f32,
+    cut: Cut,
 
     fn clamp(a: *const Accumulator, p: Pt) Pt {
         // Curve points are convex combinations of in-bounds points; rounding may stray by an ulp.
@@ -139,12 +153,16 @@ const Accumulator = struct {
         const dx = p0.x - 2 * c.x + p1.x;
         const dy = p0.y - 2 * c.y + p1.y;
         const dd = dx * dx + dy * dy;
-        if (dd < 0.333) {
+        // n chords are at most sqrt(dd) / (4 n^2) from the curve.
+        const flat: f32, const k: f32, const most: usize = switch (a.cut) {
+            .coarse => .{ 0.333, 3, 64 },
+            .fine => .{ 1.0 / 256.0, 256, 256 },
+        };
+        if (dd < flat) {
             a.line(p0, p1);
             return;
         }
-        // Segments enough that the chord stays within a small fraction of a pixel.
-        const n: usize = @min(64, 1 + @as(usize, @intFromFloat(@floor(@sqrt(@sqrt(3 * dd))))));
+        const n: usize = @min(most, 1 + @as(usize, @intFromFloat(@floor(@sqrt(@sqrt(k * dd))))));
         var prev = p0;
         for (1..n + 1) |i| {
             const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n));
@@ -346,4 +364,48 @@ test "scale, empty outlines, and outlines too large" {
     var e = try rasterize(testing.allocator, &o, 1, 0);
     defer e.deinit(testing.allocator);
     try testing.expectEqual(@as(u32, 0), e.width);
+}
+
+test "the fine cut: a circle within 4 of 255 of 64 samples a pixel each way" {
+    var o = try Outline.init(testing.allocator);
+    defer o.deinit(testing.allocator);
+    const c: f32 = 12;
+    const r: f32 = 9.3;
+    var pts: [8][3]f32 = undefined;
+    for (&pts, 0..) |*p, i| {
+        const a = @as(f32, @floatFromInt(i)) * std.math.pi / 4;
+        p.* = .{ c + r / @cos(std.math.pi / 8.0) * @cos(a), c + r / @cos(std.math.pi / 8.0) * @sin(a), 0 };
+    }
+    shape(&o, &.{&pts});
+    var worst = [_]f32{ 0, 0 };
+    for (&worst, [_]Cut{ .coarse, .fine }) |*w, cut| {
+        var b = try rasterizeCut(testing.allocator, &o, 1, 0, cut);
+        defer b.deinit(testing.allocator);
+        for (0..b.height) |y| for (0..b.width) |x| {
+            var in: f32 = 0;
+            for (0..64) |j| for (0..64) |i| {
+                const px = @as(f32, @floatFromInt(b.left)) + @as(f32, @floatFromInt(x)) + (@as(f32, @floatFromInt(i)) + 0.5) / 64 - c;
+                const py = @as(f32, @floatFromInt(b.top)) + @as(f32, @floatFromInt(y)) + (@as(f32, @floatFromInt(j)) + 0.5) / 64 - c;
+                in += @floatFromInt(@intFromBool(insideArcs(px, py, r)));
+            };
+            w.* = @max(w.*, @abs(in * 255 / 4096 - @as(f32, @floatFromInt(b.at(@intCast(x), @intCast(y))))));
+        };
+    }
+    try testing.expect(worst[0] > 8);
+    try testing.expect(worst[1] <= 4);
+}
+
+/// Whether a point is inside the eight parabolas between the middles of an octagon's sides. `v` is
+/// along the axis of the nearest one, `u` across it.
+fn insideArcs(x: f32, y: f32, r: f32) bool {
+    const step: f32 = std.math.pi / 4.0;
+    const corner = @round(std.math.atan2(y, x) / step) * step;
+    const v = x * @cos(corner) + y * @sin(corner);
+    const u = -x * @sin(corner) + y * @cos(corner);
+    // Ends at 22.5 degrees and distance r, control point at r / cos 22.5 on the axis.
+    const end_u = r * @sin(step / 2);
+    const end_v = r * @cos(step / 2);
+    const t = u / end_u; // -1 .. 1, linear along the curve
+    const top = (r / @cos(step / 2) + end_v) / 2;
+    return v <= top - (top - end_v) * t * t;
 }

@@ -250,6 +250,138 @@ test "fuzz seeds: random bytes behind a TrueType header" {
     }
 }
 
+// ---- limits ---------------------------------------------------------------------------
+
+/// 'A' is a square of `side` units in an em of `upm`, `advance` wide.
+fn squareFont(upm: u16, comptime side: i16, advance: u16) ![]u8 {
+    const sq = [_][2]i16{ .{ 0, 0 }, .{ 0, side }, .{ side, side }, .{ side, 0 } };
+    return zfont.testfont.mini(testing.allocator, .{
+        .upm = upm,
+        .glyphs = &.{ .empty, .{ .simple = &.{&sq} } },
+        .advances = &.{ 0, advance },
+        .map = &.{.{ 'A', 1 }},
+    });
+}
+
+test "limits: a pen past the last pixel stays there" {
+    const data = try squareFont(16, 16, 65535);
+    defer testing.allocator.free(data);
+    const f = try Font.init(data);
+    const s: [20_000]u8 = @splat('A');
+    const out = try testing.allocator.alloc(zfont.text.Positioned, s.len);
+    defer testing.allocator.free(out);
+    try testing.expectEqual(s.len, zfont.text.layout(.{ .font = &f, .px = 16 }, &s, 0, out).n);
+    try testing.expectEqual(@as(i32, 65535 * 100), out[100].x);
+    try testing.expectEqual(@as(i32, std.math.maxInt(i32) >> 2), out[s.len - 1].x);
+    try testing.expectEqual(@as(usize, 1), zfont.text.layout(.{ .font = &f, .px = 16 }, "A", std.math.nan(f32), out).n);
+}
+
+test "limits: wrapping takes time in proportion, and gives the widths of the whole lines" {
+    // Without advances all of this is one line. In the square of the length it takes minutes.
+    const data = try squareFont(1000, 500, 0);
+    defer testing.allocator.free(data);
+    const f = try Font.init(data);
+    const s = try testing.allocator.alloc(u8, 1_000_000);
+    defer testing.allocator.free(s);
+    for (s, 0..) |*c, i| c.* = if (i % 2 == 0) 'A' else ' ';
+    var lines: [40]zfont.text.Line = undefined;
+    try testing.expectEqual(@as(usize, 1), zfont.text.wrap(.{ .font = &f, .px = 16 }, s, 100, &lines));
+    try testing.expectEqual(s.len - 1, lines[0].end);
+
+    const inter = try Font.init(bundled.inter_regular);
+    const face = zfont.Face{ .font = &inter, .px = 13.3 };
+    const once = "Words  of\xff several   widths \u{e9}t\u{e9}\xe2\x82 and spaces, AVAVA To. ";
+    const text = once ++ once ++ once;
+    const n = zfont.text.wrap(face, text, 120, &lines);
+    try testing.expect(n > 5);
+    for (lines[0..n]) |l| {
+        try testing.expectEqual(zfont.text.measure(face, text[l.start..l.end]), l.width);
+        try testing.expect(l.width <= 120);
+    }
+}
+
+fn now() u64 {
+    var t: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &t);
+    return @as(u64, @intCast(t.sec)) * std.time.ns_per_s + @as(u64, @intCast(t.nsec));
+}
+
+test "wrap: a line's width has the kerning at its spaces" {
+    const sq = [_][2]i16{ .{ 0, 0 }, .{ 0, 500 }, .{ 500, 500 }, .{ 500, 0 } };
+    const data = try zfont.testfont.mini(testing.allocator, .{
+        .glyphs = &.{ .empty, .{ .simple = &.{&sq} }, .empty },
+        .advances = &.{ 0, 500, 250 },
+        .map = &.{ .{ ' ', 2 }, .{ 'A', 1 } },
+        .kern = &.{ .{ 1, 2, -100 }, .{ 2, 1, -30 } },
+    });
+    defer testing.allocator.free(data);
+    const f = try Font.init(data);
+    var lines: [4]zfont.text.Line = undefined;
+    try testing.expectEqual(@as(usize, 2), zfont.text.wrap(.{ .font = &f, .px = 1000 }, "A A A A", 1800, &lines));
+    // Three times 500, and twice 250 less 130.
+    try testing.expectEqual(@as(f32, 1740), lines[0].width);
+    try testing.expectEqual(@as(f32, 500), lines[1].width);
+}
+
+test "limits: emptying a page takes no longer than filling it" {
+    var a = zfont.Atlas.init(testing.allocator, 1536, 1);
+    defer a.deinit();
+    const dot = [_]u8{9};
+    const b = zfont.Bitmap{ .data = @constCast(&dot), .width = 1, .height = 1 };
+    const fits = 768 * 768;
+    const start = now();
+    for (0..fits) |i| _ = try a.put(.{ .font = @intCast(i >> 16), .glyph = @truncate(i), .size = 64, .subpx = 0 }, b);
+    const full = now();
+    try testing.expectEqual(@as(u64, 0), a.evictions);
+    _ = try a.put(.{ .font = 99, .glyph = 0, .size = 64, .subpx = 0 }, b);
+    const end = now();
+    try testing.expectEqual(@as(u64, 1), a.evictions);
+    try testing.expectEqual(@as(u32, 1), a.map.count());
+    // A scan of the map for each 64 glyphs takes many times as long.
+    try testing.expect(end - full < 2 * (full - start));
+}
+
+test "limits: glyphs without a picture do not add up" {
+    var a = zfont.Atlas.init(testing.allocator, 64, 1);
+    defer a.deinit();
+    const dot = [_]u8{9};
+    const kept = zfont.atlas.Key{ .font = 9, .glyph = 9, .size = 9, .subpx = 0 };
+    _ = try a.put(kept, .{});
+    _ = try a.put(kept, .{ .data = @constCast(&dot), .width = 1, .height = 1 });
+    for (0..100_000) |i| {
+        const k = zfont.atlas.Key{ .font = 0, .glyph = @truncate(i), .size = @intCast(64 + (i >> 16)), .subpx = 0 };
+        _ = try a.put(k, .{});
+        try testing.expect(a.get(k) != null);
+    }
+    try testing.expect(a.map.count() <= 4096 + 1);
+    try testing.expectEqual(@as(u16, 1), a.get(kept).?.w);
+}
+
+test "limits: every allocation of the glyph cache may fail" {
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            const f = try Font.init(bundled.inter_regular);
+            var c = try zfont.GlyphCache.init(allocator, 64, 2);
+            defer c.deinit();
+            for ("A b C d EFGHIJKLMNOP") |ch| _ = try c.glyph(0, .{ .font = &f, .px = 24 }, f.glyphIndex(ch), 0);
+        }
+    }.run, .{});
+}
+
+test "limits: sizes over 1024 pixels are not one size" {
+    const data = try squareFont(1000, 10, 500);
+    defer testing.allocator.free(data);
+    const f = try Font.init(data);
+    var c = try zfont.GlyphCache.init(testing.allocator, 128, 2);
+    defer c.deinit();
+    for ([_]f32{ 1000, 1100, 5000, 1100 }, [_]u16{ 10, 11, 50, 11 }) |px, side| {
+        try testing.expectEqual(side, (try c.glyph(0, .{ .font = &f, .px = px }, 1, 0)).w);
+    }
+    for ([_]f32{ 0, -5, std.math.nan(f32), std.math.inf(f32), 1e30 }) |px| {
+        try testing.expectEqual(@as(u16, 0), (try c.glyph(0, .{ .font = &f, .px = px }, 1, 0)).w);
+    }
+}
+
 // ---- goldens ----------------------------------------------------------------------------
 
 const color = zr.color;

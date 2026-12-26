@@ -34,10 +34,12 @@ pub const Rect = struct {
         return @as(u64, @intCast(r.w)) * @as(u64, @intCast(r.h));
     }
 
-    /// From edges, saturating to the i32 range; inverted edges give an empty rectangle.
+    /// From edges, saturating to the i32 range; inverted edges give an empty rectangle. Where even
+    /// the width or height does not fit, what is more than 2^30 left of or above the origin goes:
+    /// surfaces are at the origin.
     pub fn fromEdges(x0: i64, y0: i64, x1: i64, y1: i64) Rect {
-        const cx0 = sat(x0);
-        const cy0 = sat(y0);
+        const cx0 = near(x0, x1);
+        const cy0 = near(y0, y1);
         if (x1 <= x0 or y1 <= y0) return .{ .x = cx0, .y = cy0 };
         return .{ .x = cx0, .y = cy0, .w = sat(x1 - @as(i64, cx0)), .h = sat(y1 - @as(i64, cy0)) };
     }
@@ -65,12 +67,14 @@ pub const Rect = struct {
     }
 
     pub fn translate(r: Rect, dx: i32, dy: i32) Rect {
-        return .{ .x = sat(@as(i64, r.x) + dx), .y = sat(@as(i64, r.y) + dy), .w = r.w, .h = r.h };
+        if (r.isEmpty()) return .{ .x = sat(@as(i64, r.x) + dx), .y = sat(@as(i64, r.y) + dy), .w = r.w, .h = r.h };
+        return fromEdges(@as(i64, r.x) + dx, @as(i64, r.y) + dy, r.right() + dx, r.bottom() + dy);
     }
 
     /// Logical to device pixels: every edge times `s`.
     pub fn scaled(r: Rect, s: u16) Rect {
-        return .{ .x = sat(@as(i64, r.x) * s), .y = sat(@as(i64, r.y) * s), .w = sat(@as(i64, r.w) * s), .h = sat(@as(i64, r.h) * s) };
+        if (r.isEmpty()) return .{ .x = sat(@as(i64, r.x) * s), .y = sat(@as(i64, r.y) * s) };
+        return fromEdges(@as(i64, r.x) * s, @as(i64, r.y) * s, r.right() * s, r.bottom() * s);
     }
 
     /// Shrink every side by `d` (grow when negative).
@@ -82,6 +86,12 @@ pub const Rect = struct {
         return a.x == b.x and a.y == b.y and a.w == b.w and a.h == b.h;
     }
 };
+
+/// The start of what is kept of [a, b).
+fn near(a: i64, b: i64) i32 {
+    const start = sat(a);
+    return if (b - start > max) @max(start, -(1 << 30)) else start;
+}
 
 fn sat(v: i64) i32 {
     return @intCast(std.math.clamp(v, std.math.minInt(i32), std.math.maxInt(i32)));
@@ -120,7 +130,7 @@ test "unionBounds ignores empty operands and saturates" {
     try std.testing.expect(a.eql(a.unionBounds(Rect.init(50, 50, 0, 0))));
     try std.testing.expect(a.eql(Rect.empty.unionBounds(a)));
     const s = Rect.init(min, min, 1, 1).unionBounds(Rect.init(max - 1, max - 1, max, max));
-    try std.testing.expectEqual(@as(i32, min), s.x);
+    try std.testing.expectEqual(@as(i32, -(1 << 30)), s.x);
     try std.testing.expectEqual(@as(i32, max), s.w);
 }
 
@@ -143,10 +153,21 @@ test "translate, scaled and inset saturate" {
     try std.testing.expect(Rect.init(0, 0, 3, 3).inset(2).isEmpty());
 }
 
+test "a union that is too wide keeps what is near the origin" {
+    const far = Rect.init(min, 0, max, 10);
+    const screen = Rect.init(-1, 0, 100, 10);
+    try std.testing.expect(far.unionBounds(screen).containsRect(screen));
+    try std.testing.expect(far.unionBounds(Rect.init(5000, 0, 11384, 10)).containsRect(Rect.init(5000, 0, 11384, 10)));
+    try std.testing.expect(Rect.init(-(1 << 30), 0, (1 << 30) + 100, 10).scaled(4).containsRect(Rect.init(0, 0, 400, 40)));
+    try std.testing.expect(Rect.init(min, min, max, max).inset(-100).containsRect(Rect.init(0, 0, 99, 99)));
+    // Moved left of all there is, only the rest stays.
+    try std.testing.expectEqual(@as(i64, 95), Rect.init(min, 0, max, 1).translate(-5, 0).translate(100, 0).right() + 1);
+}
+
 test "fromEdges" {
     try std.testing.expect(Rect.init(1, 2, 3, 4).eql(Rect.fromEdges(1, 2, 4, 6)));
     try std.testing.expect(Rect.fromEdges(4, 0, 1, 5).isEmpty());
     const r = Rect.fromEdges(-1 << 40, 0, 1 << 40, 1);
-    try std.testing.expectEqual(@as(i32, min), r.x);
+    try std.testing.expectEqual(@as(i32, -(1 << 30)), r.x);
     try std.testing.expectEqual(@as(i32, max), r.w);
 }

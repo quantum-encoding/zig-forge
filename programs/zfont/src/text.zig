@@ -109,7 +109,8 @@ pub fn layout(face: Face, text: []const u8, x0: f32, out: []Positioned) Layout {
         if (n == out.len) break;
         const g = face.font.glyphIndex(cp);
         if (prev) |p| pen += @as(f32, @floatFromInt(face.font.kerning(p, g))) * s;
-        const q: i32 = @intFromFloat(@floor(pen * 4 + 0.5));
+        // A font may say that its glyphs are 4096 em wide.
+        const q = std.math.lossyCast(i32, @floor(pen * 4 + 0.5));
         out[n] = .{ .glyph = g, .cp = cp, .x = q >> 2, .subpx = @intCast(q & 3) };
         n += 1;
         pen += @as(f32, @floatFromInt(face.font.advance(g))) * s;
@@ -120,18 +121,27 @@ pub fn layout(face: Face, text: []const u8, x0: f32, out: []Positioned) Layout {
 
 /// Advance width of `text` in pixels, kerning included.
 pub fn measure(face: Face, text: []const u8) f32 {
-    const s = face.scale();
-    var w: f32 = 0;
-    var prev: ?u16 = null;
-    var it = Utf8.init(text);
-    while (it.next()) |cp| {
-        const g = face.font.glyphIndex(cp);
-        if (prev) |p| w += @as(f32, @floatFromInt(face.font.kerning(p, g))) * s;
-        w += @as(f32, @floatFromInt(face.font.advance(g))) * s;
-        prev = g;
-    }
-    return w;
+    var r: Run = .{};
+    r.add(face, text);
+    return r.width;
 }
+
+/// The width of text that comes in pieces, the same as that of all of it.
+const Run = struct {
+    width: f32 = 0,
+    prev: ?u16 = null,
+
+    fn add(r: *Run, face: Face, text: []const u8) void {
+        const s = face.scale();
+        var it = Utf8.init(text);
+        while (it.next()) |cp| {
+            const g = face.font.glyphIndex(cp);
+            if (r.prev) |p| r.width += @as(f32, @floatFromInt(face.font.kerning(p, g))) * s;
+            r.width += @as(f32, @floatFromInt(face.font.advance(g))) * s;
+            r.prev = g;
+        }
+    }
+};
 
 pub const Line = struct { start: usize, end: usize, width: f32 };
 
@@ -145,25 +155,31 @@ pub fn wrap(face: Face, text: []const u8, max_width: f32, out: []Line) usize {
         const para = text[para_start..para_end];
         // Words of this paragraph, greedily packed.
         var line: ?Line = null;
+        var run: Run = .{};
         var i: usize = 0;
         while (i < para.len and n < out.len) {
             while (i < para.len and para[i] == ' ') i += 1;
             if (i == para.len) break;
             const ws = i;
             while (i < para.len and para[i] != ' ') i += 1;
-            const word = Line{ .start = para_start + ws, .end = para_start + i, .width = measure(face, para[ws..i]) };
+            const end = para_start + i;
             if (line) |*l| {
-                const joined = measure(face, text[l.start..word.end]);
-                if (joined <= max_width) {
-                    l.end = word.end;
-                    l.width = joined;
+                // Only what is new: a line can be as long as the text.
+                var joined = run;
+                joined.add(face, text[l.end..end]);
+                if (joined.width <= max_width) {
+                    l.end = end;
+                    l.width = joined.width;
+                    run = joined;
                     continue;
                 }
                 out[n] = l.*;
                 n += 1;
                 if (n == out.len) return n;
             }
-            line = word;
+            run = .{};
+            run.add(face, para[ws..i]);
+            line = .{ .start = para_start + ws, .end = end, .width = run.width };
         }
         if (line) |l| {
             out[n] = l;

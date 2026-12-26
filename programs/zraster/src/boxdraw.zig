@@ -228,16 +228,18 @@ fn drawLines(c: Canvas, g: Geo, ln: Line) void {
     }
 }
 
-/// `n` dashes per cell, the gap split so the pattern continues across cell edges.
+/// `n` dashes per cell, the gap split so the pattern continues across cell edges. A whole line
+/// where there is no room for a dash and a gap each.
 fn drawDashes(c: Canvas, g: Geo, ln: Line, n: u32) void {
     const horizontal = ln.left != .none;
     const wt = if (horizontal) ln.left else ln.up;
     const len = if (horizontal) g.w else g.h;
+    const whole = len <= n;
     const gap = @max(1, len / n / 3);
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const s0 = i * len / n + gap / 2;
-        const s1 = (i + 1) * len / n - (gap - gap / 2);
+        const s0 = if (whole) 0 else i * len / n + gap / 2;
+        const s1 = if (whole) len else (i + 1) * len / n - (gap - gap / 2);
         if (horizontal) {
             const y = g.hband(wt);
             c.rect(s0, y[0], s1, y[1], 255);
@@ -392,6 +394,21 @@ test "every character in U+2500..U+259F renders something; others do not render"
     try testing.expect(!render(0x25A0, 8, 16, 1, &buf));
     try testing.expect(!render('─', 2, 16, 1, &buf));
     try testing.expect(!render('─', 8, 16, 1, buf[0..10]));
+}
+
+test "small cells: every line renders something, whatever the size" {
+    var buf: [40 * 40]u8 = undefined;
+    for (3..41) |w| for (3..41) |h| for ([_]u16{ 1, 2, 3, 13 }) |scale| {
+        for (first..0x2580) |cp| {
+            const wide: u32 = @intCast(w);
+            const high: u32 = @intCast(h);
+            if (!render(@intCast(cp), wide, high, scale, &buf)) {
+                try testing.expect(@min(wide, high) < 3 * metrics(wide, high, scale).light);
+                continue;
+            }
+            try testing.expect(std.mem.indexOfNone(u8, buf[0 .. w * h], &.{0}) != null);
+        }
+    };
 }
 
 /// The pixels an arm of weight `wt` covers where it crosses a cell edge `len` long.

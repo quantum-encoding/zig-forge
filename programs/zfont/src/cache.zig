@@ -10,6 +10,8 @@ pub const GlyphCache = struct {
     allocator: std.mem.Allocator,
     atlas: atlas_mod.Atlas,
     outline: tt.Outline,
+    /// How curves are drawn. To be set before the first glyph: it is not in the key.
+    cut: raster.Cut = .coarse,
     /// Glyphs rasterized: the miss count, for tests.
     rasterized: u64 = 0,
 
@@ -30,14 +32,15 @@ pub const GlyphCache = struct {
     /// Glyph `gid` of `face`, at quarter-pixel offset `subpx`. `font_id` names the font in the
     /// cache key. A glyph the font cannot outline is stored empty, so it is not retried.
     pub fn glyph(self: *GlyphCache, font_id: u16, face: text.Face, gid: u16, subpx: u2) !atlas_mod.Entry {
-        const size: u16 = @intFromFloat(std.math.clamp(face.px * 64, 1, std.math.maxInt(u16)));
+        // Without a size there is nothing to draw, and above 2^25 pixels a font unit is too large to.
+        const size: u32 = if (face.px > 0) @intFromFloat(@min(face.px * 64, 1 << 31)) else 0;
         const key = atlas_mod.Key{ .font = font_id, .glyph = gid, .size = size, .subpx = subpx };
         if (self.atlas.get(key)) |e| return e;
         self.rasterized += 1;
         var b: raster.Bitmap = .{};
         defer b.deinit(self.allocator);
         if (face.font.outline(gid, &self.outline)) {
-            b = raster.rasterize(self.allocator, &self.outline, face.scale(), @as(f32, @floatFromInt(subpx)) / 4) catch |e| switch (e) {
+            b = raster.rasterizeCut(self.allocator, &self.outline, face.scale(), @as(f32, @floatFromInt(subpx)) / 4, self.cut) catch |e| switch (e) {
                 error.OutOfMemory => return e,
                 error.TooLarge, error.BadScale => .{},
             };
