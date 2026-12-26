@@ -12,6 +12,8 @@ pub const JsonWriter = struct {
     needs_comma: bool,
     needs_newline: bool, // true after opening a container
     in_key: bool,
+    /// Something was not written (a full disk, a closed pipe).
+    failed: bool = false,
 
     // Stack to track array/object nesting for comma handling
     stack: [64]ContainerType,
@@ -144,7 +146,11 @@ pub const JsonWriter = struct {
 
     fn writeEscapedString(self: *JsonWriter, s: []const u8) void {
         self.writeChar('"');
-        for (s) |c| {
+        var from: usize = 0;
+        for (s, 0..) |c, i| {
+            if (c >= 0x20 and c != '"' and c != '\\') continue;
+            self.writeBytes(s[from..i]);
+            from = i + 1;
             switch (c) {
                 '"' => self.writeBytes("\\\""),
                 '\\' => self.writeBytes("\\\\"),
@@ -153,23 +159,10 @@ pub const JsonWriter = struct {
                 '\t' => self.writeBytes("\\t"),
                 0x08 => self.writeBytes("\\b"),
                 0x0C => self.writeBytes("\\f"),
-                else => {
-                    if (c < 0x20) {
-                        // Control character: \u00XX
-                        var buf: [6]u8 = undefined;
-                        buf[0] = '\\';
-                        buf[1] = 'u';
-                        buf[2] = '0';
-                        buf[3] = '0';
-                        buf[4] = hexDigit(c >> 4);
-                        buf[5] = hexDigit(c & 0x0F);
-                        self.writeBytes(&buf);
-                    } else {
-                        self.writeChar(c);
-                    }
-                },
+                else => self.writeBytes(&.{ '\\', 'u', '0', '0', hexDigit(c >> 4), hexDigit(c & 0x0F) }),
             }
         }
+        self.writeBytes(s[from..]);
         self.writeChar('"');
     }
 
@@ -185,12 +178,11 @@ pub const JsonWriter = struct {
     }
 
     fn writeChar(self: *JsonWriter, c: u8) void {
-        var buf = [1]u8{c};
-        _ = std.c.fwrite(&buf, 1, 1, self.file);
+        self.writeBytes(&.{c});
     }
 
     fn writeBytes(self: *JsonWriter, bytes: []const u8) void {
-        _ = std.c.fwrite(bytes.ptr, 1, bytes.len, self.file);
+        if (std.c.fwrite(bytes.ptr, 1, bytes.len, self.file) != bytes.len) self.failed = true;
     }
 
     fn push(self: *JsonWriter, ct: ContainerType) void {
