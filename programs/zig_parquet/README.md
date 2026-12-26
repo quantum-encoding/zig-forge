@@ -175,6 +175,14 @@ there, levels with the schema, and the columns of a row with each other.
 - A row: views, runs, dictionaries and levels can show it the same values again and again. `Rows`
   and `arrow.writeRow` stop with `RowTooLarge` after 33,554,432 values, where 64 bytes of a
   string count as one more; `row_max` is another limit, and so is `--row-max` of the tool.
+- All columns of a row group: `Rows` needs a page, a dictionary and a batch of each at the same
+  time, and any number of columns can be the same bytes of the file. It stops with `MemoryMax`
+  above 2 GiB; `Rows.initWith` and `--memory-max` take another limit. A program that opens many
+  columns by itself has to count them itself.
+- Column chunks, pages of an index and batches in the index of an Arrow file can lie over each
+  other. To read all of a file can so take many times as long as its size suggests, and here, too,
+  the reader has to set the limit. The dictionaries of an Arrow file, which `open` reads, have to
+  be there once each, as the format says.
 - `Array.check` does not look at indices into dictionaries. `lookup` does, and
   `arrow.Checker` for whole batches, looking at each array once.
 
@@ -188,7 +196,7 @@ there.
 zparquet schema FILE                     the columns, their types and levels
 zparquet meta FILE                       the footer: row groups and column chunks
 zparquet pages FILE                      the page index: rows, bounds and nulls of each page
-zparquet cat [-s N] [-n N] [-c A,B.C] [--row-max N] FILE
+zparquet cat [-s N] [-n N] [-c A,B.C] [--row-max N] [--memory-max N] FILE
                                          rows, one JSON object per line
 zparquet check FILE                      decode everything, report the first error
 zparquet rewrite [OPTIONS] FILE NEW      the same rows in a new file; --help has the options
@@ -224,6 +232,7 @@ statistics, page indexes and Bloom filters, is compared with the values.
 - `zig build fuzz` builds the fuzzer, which damages files and reads them between guard pages.
   What can still be read is written, and read again.
 - `tools/mutate.py` breaks the code in one place at a time: see MUTATIONS.md.
+- `AUDIT.md` has what an audit by somebody else read, ran and found.
 - `zig build bench` builds the measuring of speed: see below.
 
 The tests passed on x86_64 Linux with Zig 0.17.0 (the forge's) and 0.16.0. Built for macOS, all
