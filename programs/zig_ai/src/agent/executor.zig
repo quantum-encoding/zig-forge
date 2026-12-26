@@ -133,6 +133,9 @@ pub const AgentExecutor = struct {
             .writable_paths = agent_config.sandbox.writable_paths,
             .readonly_paths = agent_config.sandbox.readonly_paths,
             .allow_network = agent_config.sandbox.allow_network,
+            .isolation = agent_config.sandbox.isolation,
+            .jail_program = agent_config.sandbox.jail_program,
+            .jail_profiles = agent_config.sandbox.jail_profiles,
             .allowed_commands = agent_config.tools.execute_command.allowed_commands,
             .banned_patterns = agent_config.tools.execute_command.banned_patterns,
         };
@@ -153,6 +156,11 @@ pub const AgentExecutor = struct {
                 _ = std.c.mkdir(dz.ptr, 0o755);
             }
         }
+
+        sandbox.isolate() catch {
+            std.debug.print("The configuration asks for zig-jail, and no jail could be made. Nothing is run.\n", .{});
+            return ExecutorError.SandboxInitFailed;
+        };
 
         const tool_registry = tools.ToolRegistry.init(allocator, &agent_config);
 
