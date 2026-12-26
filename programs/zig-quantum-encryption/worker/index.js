@@ -1,7 +1,9 @@
 // Cloudflare Worker: Post-Quantum Cryptography API
+// An example. It takes and gives secret keys over HTTP, from anybody: whoever runs it, or sees its
+// traffic or logs, has them. Not to be put on the net as it is.
 // Static WASM import (required by Workers — no WebAssembly.compile at runtime)
 import wasm from "./quantum_vault.wasm";
-import { QuantumVault } from "./quantum-vault.js";
+import { MAX_MESSAGE_SIZE, MessageTooLarge, QuantumVault } from "./quantum-vault.js";
 
 const qv = new QuantumVault(wasm);
 
@@ -20,6 +22,36 @@ function unb64(str) {
   return new Uint8Array([...atob(str)].map((c) => c.charCodeAt(0)));
 }
 
+// A message of the full size may be six times as long in JSON.
+const MAX_BODY_SIZE = 6 * MAX_MESSAGE_SIZE + 65536;
+
+async function body(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request.body ?? []) {
+    size += chunk.length;
+    if (size > MAX_BODY_SIZE) throw new MessageTooLarge("request body too large");
+    chunks.push(chunk);
+  }
+  const data = JSON.parse(await new Blob(chunks).text());
+  if (data === null || typeof data !== "object") throw new TypeError("the body must be a JSON object");
+  return data;
+}
+
+function field(data, name) {
+  if (typeof data[name] !== "string") throw new TypeError(`${name} must be a string`);
+  return data[name];
+}
+
+function bytes(data, name) {
+  const text = field(data, name);
+  try {
+    return unb64(text);
+  } catch {
+    throw new TypeError(`${name} must be base64`);
+  }
+}
+
 export default {
   async fetch(request) {
     const url = new URL(request.url);
@@ -34,14 +66,14 @@ export default {
       }
 
       if (path === "/mlkem/encaps" && request.method === "POST") {
-        const { ek } = await request.json();
-        const { sharedSecret, ciphertext } = qv.mlKemEncaps(unb64(ek));
+        const data = await body(request);
+        const { sharedSecret, ciphertext } = qv.mlKemEncaps(bytes(data, "ek"));
         return json({ shared_secret: b64(sharedSecret), ciphertext: b64(ciphertext) });
       }
 
       if (path === "/mlkem/decaps" && request.method === "POST") {
-        const { dk, ciphertext } = await request.json();
-        const ss = qv.mlKemDecaps(unb64(dk), unb64(ciphertext));
+        const data = await body(request);
+        const ss = qv.mlKemDecaps(bytes(data, "dk"), bytes(data, "ciphertext"));
         return json({ shared_secret: b64(ss) });
       }
 
@@ -53,14 +85,14 @@ export default {
       }
 
       if (path === "/mldsa/sign" && request.method === "POST") {
-        const { sk, message } = await request.json();
-        const sig = qv.mlDsaSign(unb64(sk), message);
+        const data = await body(request);
+        const sig = qv.mlDsaSign(bytes(data, "sk"), field(data, "message"));
         return json({ signature: b64(sig) });
       }
 
       if (path === "/mldsa/verify" && request.method === "POST") {
-        const { pk, message, signature } = await request.json();
-        const valid = qv.mlDsaVerify(unb64(pk), message, unb64(signature));
+        const data = await body(request);
+        const valid = qv.mlDsaVerify(bytes(data, "pk"), field(data, "message"), bytes(data, "signature"));
         return json({ valid });
       }
 
@@ -72,14 +104,14 @@ export default {
       }
 
       if (path === "/hybrid/encaps" && request.method === "POST") {
-        const { ek } = await request.json();
-        const { sharedSecret, ciphertext } = qv.hybridEncaps(unb64(ek));
+        const data = await body(request);
+        const { sharedSecret, ciphertext } = qv.hybridEncaps(bytes(data, "ek"));
         return json({ shared_secret: b64(sharedSecret), ciphertext: b64(ciphertext) });
       }
 
       if (path === "/hybrid/decaps" && request.method === "POST") {
-        const { dk, ciphertext } = await request.json();
-        const ss = qv.hybridDecaps(unb64(dk), unb64(ciphertext));
+        const data = await body(request);
+        const ss = qv.hybridDecaps(bytes(data, "dk"), bytes(data, "ciphertext"));
         return json({ shared_secret: b64(ss) });
       }
 
@@ -106,6 +138,8 @@ export default {
 
       return json({ error: "not_found" }, 404);
     } catch (e) {
+      if (e instanceof MessageTooLarge) return json({ error: "message_too_large" }, 413);
+      if (e instanceof RangeError || e instanceof TypeError || e instanceof SyntaxError) return json({ error: e.message }, 400);
       return json({ error: e.message }, 500);
     }
   },

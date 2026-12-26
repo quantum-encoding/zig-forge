@@ -39,9 +39,14 @@ const c = struct {
     pub const close = std.c.close;
     pub const open = std.c.open;
     pub const mkdir = std.c.mkdir;
+    pub const rename = std.c.rename;
+    pub const unlink = std.c.unlink;
+    pub const fsync = std.c.fsync;
+    pub const flock = std.c.flock;
     pub const struct_termios = std.c.termios;
     pub const tcgetattr = std.c.tcgetattr;
     pub const tcsetattr = std.c.tcsetattr;
+    pub extern "c" fn realpath(path: [*:0]const u8, resolved: ?[*]u8) ?[*:0]u8;
     pub extern "c" fn strlen(s: [*:0]const u8) usize;
 };
 
@@ -105,12 +110,33 @@ const PBKDF2_ROUNDS = 600_000; // OWASP 2023 recommendation for SHA-256
 
 // ── I/O helpers (no std.io in Zig 0.16) ──
 
+/// Output that is cut short must not pass for all of it.
 fn write_stdout(msg: []const u8) void {
-    _ = c.write(1, msg.ptr, msg.len);
+    if (!writeAll(1, msg)) fatal("Error: cannot write the output\n");
 }
 
 fn write_stderr(msg: []const u8) void {
-    _ = c.write(2, msg.ptr, msg.len);
+    _ = writeAll(2, msg);
+}
+
+fn writeAll(fd: c_int, msg: []const u8) bool {
+    var rest = msg;
+    while (rest.len > 0) {
+        const n = c.write(fd, rest.ptr, rest.len);
+        if (n < 0 and std.c.errno(n) == .INTR) continue;
+        if (n <= 0) return false;
+        rest = rest[@intCast(n)..];
+    }
+    return true;
+}
+
+fn fatal(msg: []const u8) noreturn {
+    write_stderr(msg);
+    c.exit(1);
+}
+
+fn wipe(s: []u8) void {
+    crypto.secureZero(u8, s);
 }
 
 fn print_stderr(comptime fmt: []const u8, args: anytype) void {
@@ -125,18 +151,19 @@ fn print_stdout(comptime fmt: []const u8, args: anytype) void {
     write_stdout(msg);
 }
 
-fn read_line_stdin(buf: []u8) ?[]u8 {
+/// One line of `fd` without its end, or null if there is nothing more.
+fn readLine(fd: c_int, buf: []u8) error{TooLong}!?[]u8 {
     var pos: usize = 0;
-    while (pos < buf.len) {
+    while (true) {
         var byte: [1]u8 = undefined;
-        const n = c.read(0, &byte, 1);
-        if (n <= 0) break;
-        if (byte[0] == '\n') break;
+        const n = c.read(fd, &byte, 1);
+        if (n < 0 and std.c.errno(n) == .INTR) continue;
+        if (n <= 0) return if (pos == 0) null else buf[0..pos];
+        if (byte[0] == '\n') return buf[0..pos];
+        if (pos == buf.len) return error.TooLong;
         buf[pos] = byte[0];
         pos += 1;
     }
-    if (pos == 0) return null;
-    return buf[0..pos];
 }
 
 // ── Types ──
@@ -149,6 +176,8 @@ const Entry = struct {
 const Vault = struct {
     entries: [512]Entry = undefined,
     count: usize = 0,
+    /// False if the file has entries that are not here. Saving would lose them.
+    complete: bool = true,
 
     fn get(self: *const Vault, key: []const u8) ?[]const u8 {
         for (self.entries[0..self.count]) |entry| {
@@ -173,7 +202,7 @@ const Vault = struct {
         // Update existing
         for (self.entries[0..self.count]) |*entry| {
             if (mem.eql(u8, entry.key, key)) {
-                @memset(entry.value, 0); // zero old value
+                wipe(entry.value);
                 freeSlice(entry.value); // free old allocation before overwriting the pointer
                 allocCopy(&entry.value, value);
                 return true;
@@ -194,7 +223,7 @@ const Vault = struct {
         for (self.entries[0..self.count], 0..) |*entry, i| {
             if (mem.eql(u8, entry.key, key)) {
                 freeSlice(entry.key);
-                @memset(entry.value, 0);
+                wipe(entry.value);
                 freeSlice(entry.value);
                 // Shift remaining
                 var j = i;
@@ -212,6 +241,8 @@ const Vault = struct {
     /// entries plus the 2-byte terminator don't fit — 512 entries × ~64 KiB values
     /// can exceed the 4 MiB work buffer even though each entry is individually capped.
     fn serialize(self: *const Vault, buf: []u8) ?usize {
+        // Without the entries that were not read, it would replace them.
+        if (!self.complete) return null;
         var pos: usize = 0;
         for (self.entries[0..self.count]) |entry| {
             // Need: 2 (klen) + key + 4 (vlen) + value, and later 2 for the terminator.
@@ -240,23 +271,24 @@ const Vault = struct {
     }
 
     fn deserialize(data: []const u8) Vault {
-        var vault = Vault{};
+        var vault = Vault{ .complete = false };
         var pos: usize = 0;
-        while (pos + 2 <= data.len and vault.count < 512) {
-            const klen: usize = (@as(usize, data[pos]) << 8) | @as(usize, data[pos + 1]);
+        while (pos + 2 <= data.len) {
+            const klen: usize = mem.readInt(u16, data[pos..][0..2], .big);
             pos += 2;
-            if (klen == 0) break;
-            if (klen > MAX_KEY_LEN or pos + klen > data.len) break;
-            allocCopy(&vault.entries[vault.count].key, data[pos .. pos + klen]);
+            if (klen == 0) {
+                vault.complete = pos == data.len;
+                break;
+            }
+            if (vault.count == vault.entries.len or klen > MAX_KEY_LEN or klen > data.len - pos) break;
+            const key = data[pos..][0..klen];
             pos += klen;
-            if (pos + 4 > data.len) break;
-            const vlen: usize = (@as(usize, data[pos]) << 24) |
-                (@as(usize, data[pos + 1]) << 16) |
-                (@as(usize, data[pos + 2]) << 8) |
-                @as(usize, data[pos + 3]);
+            if (data.len - pos < 4) break;
+            const vlen: usize = mem.readInt(u32, data[pos..][0..4], .big);
             pos += 4;
-            if (vlen > MAX_VALUE_LEN or pos + vlen > data.len) break;
-            allocCopy(&vault.entries[vault.count].value, data[pos .. pos + vlen]);
+            if (vlen > MAX_VALUE_LEN or vlen > data.len - pos) break;
+            allocCopy(&vault.entries[vault.count].key, key);
+            allocCopy(&vault.entries[vault.count].value, data[pos..][0..vlen]);
             pos += vlen;
             vault.count += 1;
         }
@@ -266,7 +298,7 @@ const Vault = struct {
     fn deinit(self: *Vault) void {
         for (self.entries[0..self.count]) |*entry| {
             freeSlice(entry.key);
-            @memset(entry.value, 0);
+            wipe(entry.value);
             freeSlice(entry.value);
         }
         self.count = 0;
@@ -276,7 +308,7 @@ const Vault = struct {
 // ── Allocation via libc ──
 
 fn allocCopy(dst: *[]u8, src: []const u8) void {
-    const ptr = c.malloc(src.len) orelse {
+    const ptr = c.malloc(@max(src.len, 1)) orelse {
         write_stderr("Error: out of memory\n");
         c.exit(1);
     };
@@ -329,7 +361,7 @@ fn encryptVault(plaintext: []const u8, passphrase: []const u8, out: []u8) usize 
     secureRandom(&nonce);
 
     var key = deriveKeyArgon2(passphrase, &salt);
-    defer @memset(&key, 0);
+    defer wipe(&key);
 
     const ct = out[HEADER_LEN .. HEADER_LEN + plaintext.len];
     var tag: [TAG_LEN]u8 = undefined;
@@ -354,6 +386,7 @@ fn decryptVault(data: []const u8, passphrase: []const u8, out: []u8) ?usize {
     const nonce: *const [NONCE_LEN]u8 = data[5 + SALT_LEN ..][0..NONCE_LEN];
     const tag: *const [TAG_LEN]u8 = data[5 + SALT_LEN + NONCE_LEN ..][0..TAG_LEN];
     const ct = data[HEADER_LEN..];
+    if (ct.len > out.len) return null;
 
     // Dispatch KDF on the stored version so legacy v1 (PBKDF2) vaults still open;
     // saveVault re-encrypts as v2 (Argon2id) on the next mutating command.
@@ -361,7 +394,7 @@ fn decryptVault(data: []const u8, passphrase: []const u8, out: []u8) ?usize {
         deriveKeyArgon2(passphrase, salt)
     else
         deriveKeyPbkdf2(passphrase, salt);
-    defer @memset(&key, 0);
+    defer wipe(&key);
 
     Aes256Gcm.decrypt(out[0..ct.len], ct, tag.*, "", nonce.*, key) catch return null;
     return ct.len;
@@ -369,87 +402,91 @@ fn decryptVault(data: []const u8, passphrase: []const u8, out: []u8) ?usize {
 
 // ── File I/O ──
 
-var vault_path_buf: [1024]u8 = undefined;
-var vault_path_len: usize = 0;
+var vault_path_buf: [std.c.PATH_MAX]u8 = undefined;
 
-fn getVaultPath() []const u8 {
-    if (vault_path_len > 0) return vault_path_buf[0..vault_path_len];
-
-    // Check SECRETS_DIR
-    if (c.getenv("SECRETS_DIR")) |dir| {
-        const dlen = c.strlen(dir);
-        const d: [*]const u8 = @ptrCast(dir);
-        @memcpy(vault_path_buf[0..dlen], d[0..dlen]);
-        const suffix = "/vault.qvlt";
-        @memcpy(vault_path_buf[dlen .. dlen + suffix.len], suffix);
-        vault_path_len = dlen + suffix.len;
-        return vault_path_buf[0..vault_path_len];
-    }
-
-    // Default: ~/.config/secrets/vault.qvlt
-    if (c.getenv("HOME")) |home| {
-        const hlen = c.strlen(home);
-        const h: [*]const u8 = @ptrCast(home);
-        const suffix = "/.config/secrets/vault.qvlt";
-        @memcpy(vault_path_buf[0..hlen], h[0..hlen]);
-        @memcpy(vault_path_buf[hlen .. hlen + suffix.len], suffix);
-        vault_path_len = hlen + suffix.len;
-        return vault_path_buf[0..vault_path_len];
-    }
-
-    write_stderr("Error: HOME not set\n");
-    c.exit(1);
+fn getVaultPath() [:0]const u8 {
+    const path = blk: {
+        if (c.getenv("SECRETS_DIR")) |dir| if (dir[0] != 0) break :blk joined(&vault_path_buf, &.{ cstr(dir), "/vault.qvlt" });
+        if (c.getenv("HOME")) |home| break :blk joined(&vault_path_buf, &.{ cstr(home), "/.config/secrets/vault.qvlt" });
+        fatal("Error: HOME not set\n");
+    };
+    // A link stays, and the file it leads to is replaced.
+    const real = c.realpath(path.ptr, null) orelse return path;
+    defer c.free(real);
+    return joined(&vault_path_buf, &.{cstr(real)});
 }
 
-fn ensureDir(path: []const u8) void {
-    // Find last /
-    var last_slash: usize = 0;
-    for (path, 0..) |ch, i| {
-        if (ch == '/') last_slash = i;
+fn joined(buf: []u8, parts: []const []const u8) [:0]const u8 {
+    var n: usize = 0;
+    for (parts) |part| {
+        if (part.len >= buf.len - n) fatal("Error: path too long\n");
+        @memcpy(buf[n..][0..part.len], part);
+        n += part.len;
     }
-    if (last_slash == 0) return;
-
-    var dir_buf: [1024]u8 = undefined;
-    @memcpy(dir_buf[0..last_slash], path[0..last_slash]);
-    dir_buf[last_slash] = 0;
-    _ = c.mkdir(@ptrCast(&dir_buf), 0o700);
+    buf[n] = 0;
+    return buf[0..n :0];
 }
 
-var file_buf: [MAX_VAULT_SIZE]u8 = undefined;
+fn dirOf(buf: []u8, path: []const u8) [:0]const u8 {
+    const at = mem.lastIndexOfScalar(u8, path, '/') orelse return ".";
+    return joined(buf, &.{path[0..@max(at, 1)]});
+}
 
-fn readFile(path: []const u8) ?[]u8 {
-    var path_z: [1024]u8 = undefined;
-    @memcpy(path_z[0..path.len], path);
-    path_z[path.len] = 0;
+/// Held until the process ends, so that of two changes at a time neither is lost.
+fn lockVault(path: []const u8) void {
+    var buf: [std.c.PATH_MAX]u8 = undefined;
+    _ = c.mkdir(dirOf(&buf, path).ptr, 0o700);
+    const fd = c.open(joined(&buf, &.{ path, ".lock" }).ptr, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, @as(c_uint, 0o600));
+    if (fd < 0) fatal("Error: cannot make the lock file of the vault\n");
+    while (true) {
+        const rc = c.flock(fd, std.c.LOCK.EX);
+        if (rc == 0) return;
+        if (std.c.errno(rc) != .INTR) fatal("Error: cannot lock the vault\n");
+    }
+}
 
-    const fd = c.open(@ptrCast(&path_z), .{ .ACCMODE = .RDONLY }, @as(c_uint, 0));
-    if (fd < 0) return null;
+// One more than a vault can have, to tell a file that is too large.
+var file_buf: [MAX_VAULT_SIZE + HEADER_LEN + 1]u8 = undefined;
+
+/// Null only if there is no such file. To take another error for that would replace the vault
+/// by an empty one.
+fn readFile(path: [:0]const u8) ?[]u8 {
+    const fd = c.open(path.ptr, .{ .ACCMODE = .RDONLY }, @as(c_uint, 0));
+    if (fd < 0) {
+        if (std.c.errno(fd) == .NOENT) return null;
+        fatal("Error: cannot open the vault\n");
+    }
     defer _ = c.close(fd);
 
     var total: usize = 0;
-    while (total < MAX_VAULT_SIZE) {
-        const n = c.read(fd, file_buf[total..].ptr, MAX_VAULT_SIZE - total);
-        if (n <= 0) break;
+    while (total < file_buf.len) {
+        const n = c.read(fd, file_buf[total..].ptr, file_buf.len - total);
+        if (n < 0 and std.c.errno(n) == .INTR) continue;
+        if (n < 0) fatal("Error: cannot read the vault\n");
+        if (n == 0) return file_buf[0..total];
         total += @intCast(n);
     }
-    return file_buf[0..total];
+    fatal("Error: vault too large\n");
 }
 
-fn writeFile(path: []const u8, data: []const u8) bool {
-    ensureDir(path);
-    var path_z: [1024]u8 = undefined;
-    @memcpy(path_z[0..path.len], path);
-    path_z[path.len] = 0;
-
-    const fd = c.open(@ptrCast(&path_z), .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(c_uint, 0o600));
+/// The old file stays until the new one is whole and on the disk.
+fn writeFile(path: [:0]const u8, data: []const u8) bool {
+    var suffix: [8]u8 = undefined;
+    secureRandom(&suffix);
+    var buf: [std.c.PATH_MAX]u8 = undefined;
+    const temporary = joined(&buf, &.{ path, ".", &std.fmt.bytesToHex(suffix, .lower) });
+    const fd = c.open(temporary.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, @as(c_uint, 0o600));
     if (fd < 0) return false;
-    defer _ = c.close(fd);
-
-    var written: usize = 0;
-    while (written < data.len) {
-        const n = c.write(fd, data[written..].ptr, data.len - written);
-        if (n <= 0) return false;
-        written += @intCast(n);
+    const written = writeAll(fd, data) and c.fsync(fd) == 0;
+    if (c.close(fd) != 0 or !written or c.rename(temporary.ptr, path.ptr) != 0) {
+        _ = c.unlink(temporary.ptr);
+        return false;
+    }
+    var dir_buf: [std.c.PATH_MAX]u8 = undefined;
+    const dir = c.open(dirOf(&dir_buf, path).ptr, .{ .ACCMODE = .RDONLY }, @as(c_uint, 0));
+    if (dir >= 0) {
+        _ = c.fsync(dir);
+        _ = c.close(dir);
     }
     return true;
 }
@@ -458,35 +495,39 @@ fn writeFile(path: []const u8, data: []const u8) bool {
 
 var pp_buf: [1024]u8 = undefined;
 
-fn getPassphrase() []const u8 {
-    // 1. Env var
-    if (c.getenv("SECRETS_PASSPHRASE")) |pp| {
-        const len = c.strlen(pp);
-        return @as([*]const u8, @ptrCast(pp))[0..len];
+/// `input` is what the command itself reads from standard input. A passphrase does not come from
+/// there then, or the first of the secrets would be taken for it.
+fn getPassphrase(input: enum { unused, secrets }) []const u8 {
+    if (c.getenv("SECRETS_PASSPHRASE")) |pp| if (pp[0] != 0) return cstr(pp);
+
+    var fd: c_int = 0;
+    if (input == .secrets and c.isatty(0) == 0) {
+        fd = c.open("/dev/tty", .{ .ACCMODE = .RDWR, .CLOEXEC = true }, @as(c_uint, 0));
+        if (fd < 0) fatal("Error: no terminal to ask for the passphrase, set SECRETS_PASSPHRASE\n");
     }
-
-    // 2. Prompt with echo disabled
-    write_stderr("Vault passphrase: ");
-
-    var old_termios: c.struct_termios = undefined;
-    const have_tty = c.tcgetattr(0, &old_termios) == 0;
-    if (have_tty) {
-        var new_termios = old_termios;
-        new_termios.lflag.ECHO = false;
-        _ = c.tcsetattr(0, .NOW, &new_termios);
-    }
-
-    const line = read_line_stdin(&pp_buf);
-
-    if (have_tty) {
-        _ = c.tcsetattr(0, .NOW, &old_termios);
-        write_stderr("\n");
-    }
-
-    return line orelse {
-        write_stderr("Error: no passphrase\n");
-        c.exit(1);
+    defer if (fd != 0) {
+        _ = c.close(fd);
     };
+    write_stderr("Vault passphrase: ");
+    const passphrase = (readHidden(fd, &pp_buf) catch fatal("Error: passphrase too long\n")) orelse "";
+    if (passphrase.len == 0) fatal("Error: no passphrase\n");
+    return passphrase;
+}
+
+/// A line, without echo if `fd` is a terminal.
+fn readHidden(fd: c_int, buf: []u8) error{TooLong}!?[]u8 {
+    var old: c.struct_termios = undefined;
+    const quiet = c.tcgetattr(fd, &old) == 0;
+    if (quiet) {
+        var new = old;
+        new.lflag.ECHO = false;
+        _ = c.tcsetattr(fd, .NOW, &new);
+    }
+    defer if (quiet) {
+        _ = c.tcsetattr(fd, .NOW, &old);
+        write_stderr("\n");
+    };
+    return readLine(fd, buf);
 }
 
 // ── Commands ──
@@ -494,26 +535,28 @@ fn getPassphrase() []const u8 {
 var work_buf: [MAX_VAULT_SIZE]u8 = undefined;
 var encrypt_buf: [MAX_VAULT_SIZE + HEADER_LEN]u8 = undefined;
 
-fn loadVault(passphrase: []const u8, path: []const u8) Vault {
+fn loadVault(passphrase: []const u8, path: [:0]const u8) Vault {
     const data = readFile(path) orelse return Vault{};
 
     const pt_len = decryptVault(data, passphrase, &work_buf) orelse {
         write_stderr("Error: wrong passphrase\n");
         c.exit(1);
     };
+    defer wipe(work_buf[0..pt_len]);
 
-    return Vault.deserialize(work_buf[0..pt_len]);
+    const vault = Vault.deserialize(work_buf[0..pt_len]);
+    if (!vault.complete) write_stderr("Warning: the vault has entries that cannot be read\n");
+    return vault;
 }
 
-fn saveVault(vault: *const Vault, passphrase: []const u8, path: []const u8) void {
-    const pt_len = vault.serialize(&work_buf) orelse {
-        write_stderr("Error: vault too large to serialize\n");
-        c.exit(1);
-    };
+fn saveVault(vault: *const Vault, passphrase: []const u8, path: [:0]const u8) void {
+    const pt_len = vault.serialize(&work_buf) orelse fatal(if (vault.complete)
+        "Error: vault too large to serialize\n"
+    else
+        "Error: not saved, as those entries would be lost\n");
     const enc_len = encryptVault(work_buf[0..pt_len], passphrase, &encrypt_buf);
 
-    // Zero plaintext
-    @memset(work_buf[0..pt_len], 0);
+    wipe(work_buf[0..pt_len]);
 
     if (!writeFile(path, encrypt_buf[0..enc_len])) {
         write_stderr("Error: failed to write vault\n");
@@ -537,38 +580,18 @@ fn cmdSet(args: []const [*:0]const u8) void {
     }
 
     var value_buf: [MAX_VALUE_LEN]u8 = undefined;
-    var value: []const u8 = undefined;
-    if (args.len >= 2) {
-        value = cstr(args[1]);
-    } else if (c.isatty(0) == 0) {
-        // Piped stdin
-        value = read_line_stdin(&value_buf) orelse {
-            write_stderr("Error: empty value\n");
-            c.exit(1);
-        };
-    } else {
-        print_stderr("Enter value for {s}: ", .{key});
-        // Disable echo for value entry
-        var old: c.struct_termios = undefined;
-        const have_tty = c.tcgetattr(0, &old) == 0;
-        if (have_tty) {
-            var new = old;
-            new.lflag.ECHO = false;
-            _ = c.tcsetattr(0, .NOW, &new);
-        }
-        value = read_line_stdin(&value_buf) orelse {
-            write_stderr("\nError: empty value\n");
-            c.exit(1);
-        };
-        if (have_tty) {
-            _ = c.tcsetattr(0, .NOW, &old);
-            write_stderr("\n");
-        }
-    }
+    defer wipe(&value_buf);
+    const value: []const u8 = if (args.len >= 2) cstr(args[1]) else line: {
+        if (c.isatty(0) != 0) print_stderr("Enter value for {s}: ", .{key});
+        const v = (readHidden(0, &value_buf) catch fatal("Error: value exceeds 64 KiB limit\n")) orelse "";
+        if (v.len == 0) fatal("Error: empty value\n");
+        break :line v;
+    };
 
     const path = getVaultPath();
-    const passphrase = getPassphrase();
+    const passphrase = getPassphrase(if (args.len >= 2) .unused else .secrets);
 
+    lockVault(path);
     var vault = loadVault(passphrase, path);
     defer vault.deinit();
 
@@ -585,7 +608,7 @@ fn cmdGet(args: []const [*:0]const u8) void {
     }
     const key = cstr(args[0]);
     const path = getVaultPath();
-    const passphrase = getPassphrase();
+    const passphrase = getPassphrase(.unused);
 
     var vault = loadVault(passphrase, path);
     defer vault.deinit();
@@ -605,8 +628,9 @@ fn cmdDelete(args: []const [*:0]const u8) void {
     }
     const key = cstr(args[0]);
     const path = getVaultPath();
-    const passphrase = getPassphrase();
+    const passphrase = getPassphrase(.unused);
 
+    lockVault(path);
     var vault = loadVault(passphrase, path);
     defer vault.deinit();
 
@@ -621,7 +645,7 @@ fn cmdDelete(args: []const [*:0]const u8) void {
 
 fn cmdList() void {
     const path = getVaultPath();
-    const passphrase = getPassphrase();
+    const passphrase = getPassphrase(.unused);
 
     var vault = loadVault(passphrase, path);
     defer vault.deinit();
@@ -634,7 +658,7 @@ fn cmdList() void {
 
 fn cmdEnv(json: bool) void {
     const path = getVaultPath();
-    const passphrase = getPassphrase();
+    const passphrase = getPassphrase(.unused);
 
     var vault = loadVault(passphrase, path);
     defer vault.deinit();
@@ -664,15 +688,19 @@ fn cmdEnv(json: bool) void {
 
 fn cmdImport() void {
     const path = getVaultPath();
-    const passphrase = getPassphrase();
+    const passphrase = getPassphrase(.secrets);
 
+    lockVault(path);
     var vault = loadVault(passphrase, path);
     defer vault.deinit();
 
     var count: usize = 0;
-    var line_buf: [MAX_VALUE_LEN + MAX_KEY_LEN]u8 = undefined;
+    var skipped: usize = 0;
+    // With room for `export`, spaces and quotes.
+    var line_buf: [MAX_VALUE_LEN + MAX_KEY_LEN + 256]u8 = undefined;
+    defer wipe(&line_buf);
 
-    while (read_line_stdin(&line_buf)) |line| {
+    while (readLine(0, &line_buf) catch fatal("Error: line too long, nothing imported\n")) |line| {
         var trimmed = line;
         // Skip empty/comments
         while (trimmed.len > 0 and (trimmed[0] == ' ' or trimmed[0] == '\t')) trimmed = trimmed[1..];
@@ -684,7 +712,10 @@ fn cmdImport() void {
         // Find '='
         var eq: usize = 0;
         while (eq < trimmed.len and trimmed[eq] != '=') eq += 1;
-        if (eq >= trimmed.len or eq == 0) continue;
+        if (eq >= trimmed.len or eq == 0) {
+            skipped += 1;
+            continue;
+        }
 
         const key = mem.trim(u8, trimmed[0..eq], &[_]u8{ ' ', '\t' });
         var value = trimmed[eq + 1 ..];
@@ -704,22 +735,26 @@ fn cmdImport() void {
             if (!std.ascii.isAlphanumeric(ch) and ch != '_') valid = false;
         }
         if (valid and value.len > 0) {
-            if (vault.set(key, value)) count += 1;
-        }
+            if (!vault.set(key, value)) fatal("Nothing imported\n");
+            count += 1;
+        } else skipped += 1;
     }
 
     saveVault(&vault, passphrase, path);
     print_stderr("Imported {d} secrets\n", .{count});
+    if (skipped > 0) print_stderr("Skipped {d} lines without a valid KEY=VALUE\n", .{skipped});
 }
 
 fn cmdExport() void {
     const path = getVaultPath();
-    const passphrase = getPassphrase();
+    const passphrase = getPassphrase(.unused);
 
     var vault = loadVault(passphrase, path);
     defer vault.deinit();
 
     for (vault.entries[0..vault.count]) |entry| {
+        // `import` would take the rest for entries of their own.
+        if (mem.indexOfScalar(u8, entry.value, '\n') != null) print_stderr("Warning: {s} has several lines, which import cannot read\n", .{entry.key});
         write_stdout(entry.key);
         write_stdout("=");
         write_stdout(entry.value);
@@ -735,6 +770,7 @@ fn writeJsonEscaped(s: []const u8) void {
             '\n' => write_stdout("\\n"),
             '\t' => write_stdout("\\t"),
             '\r' => write_stdout("\\r"),
+            0...8, 11, 12, 14...31 => print_stdout("\\u{x:0>4}", .{ch}),
             else => {
                 const b = [1]u8{ch};
                 write_stdout(&b);
@@ -774,7 +810,7 @@ fn printHelp() void {
         \\  version           Show version
         \\
         \\Setup — add to .zshrc / .bashrc:
-        \\  eval $(secrets env 2>/dev/null)
+        \\  eval "$(secrets env 2>/dev/null)"
         \\
         \\Crypto: AES-256-GCM + Argon2id (t=3, 64 MiB, p=1); reads legacy PBKDF2 vaults
         \\Vault:  ~/.config/secrets/vault.qvlt
@@ -803,12 +839,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const cmd = cstr(args[1]);
-    const rest = blk: {
-        var ptrs: [64][*:0]const u8 = undefined;
-        const n = if (args.len > 2) args.len - 2 else 0;
-        for (0..n) |i| ptrs[i] = args[i + 2];
-        break :blk ptrs[0..n];
-    };
+    const rest = args[2..];
 
     if (mem.eql(u8, cmd, "set") or mem.eql(u8, cmd, "put")) {
         cmdSet(rest);
@@ -955,6 +986,36 @@ test "decryptVault reads a legacy v1 (PBKDF2) vault" {
     var v2 = Vault.deserialize(out[0..dec_len]);
     defer v2.deinit();
     try testing.expectEqualStrings("v1value", v2.get("LEGACY").?);
+}
+
+test "a vault that is not read whole is not complete" {
+    var v = Vault{};
+    defer v.deinit();
+    try testing.expect(v.set("A", "1"));
+    try testing.expect(v.set("B", "2"));
+    var buf: [64]u8 = undefined;
+    const n = v.serialize(&buf).?;
+    var other_buf: [64]u8 = undefined;
+    // Every shorter one, one with more behind it, and one with a length that is too large.
+    for (0..n) |cut| {
+        var part = Vault.deserialize(buf[0..cut]);
+        defer part.deinit();
+        try testing.expect(!part.complete);
+    }
+    inline for (.{ .{ n + 1, n, 1 }, .{ n, 3, 0x7f } }) |x| {
+        buf[n] = 0;
+        const was = buf[x[1]];
+        buf[x[1]] = x[2];
+        defer buf[x[1]] = was;
+        var other = Vault.deserialize(buf[0..x[0]]);
+        defer other.deinit();
+        try testing.expect(!other.complete);
+        try testing.expectEqual(null, other.serialize(&other_buf));
+    }
+    var whole = Vault.deserialize(buf[0..n]);
+    defer whole.deinit();
+    try testing.expect(whole.complete);
+    try testing.expectEqual(2, whole.count);
 }
 
 test "decryptVault rejects bad magic / unknown version / truncation" {

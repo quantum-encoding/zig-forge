@@ -8,7 +8,7 @@
 //!
 //! Key Sizes:
 //!   - Public Key:  1952 bytes
-//!   - Private Key: 4032 bytes  
+//!   - Private Key: 4032 bytes
 //!   - Signature:   3309 bytes
 //!
 //! Parameters for ML-DSA-65:
@@ -26,6 +26,7 @@ const std = @import("std");
 const crypto = std.crypto;
 const mem = std.mem;
 const rng = @import("rng.zig");
+const wipe = @import("wipe.zig");
 
 /// ML-DSA error set. Surfaced across the FFI boundary as C error codes rather
 /// than panicking the host process — entropy starvation must be recoverable.
@@ -37,6 +38,8 @@ pub const DsaError = error{
     SigningFailed,
     /// FIPS 204 limits the context string to 255 bytes.
     ContextTooLong,
+    /// Coefficients that no key generation makes.
+    InvalidSecretKey,
 };
 
 // ============================================================================
@@ -329,7 +332,7 @@ pub fn reduce32(a: i32) i32 {
     var t = a;
     // Add q if negative
     t += (t >> 31) & Q;
-    // Subtract q if >= q  
+    // Subtract q if >= q
     t -= Q;
     t += (t >> 31) & Q;
     return t;
@@ -737,6 +740,13 @@ pub const KeyPair = struct {
 /// Returns `error.RandomnessFailure` if the system RNG fails when no seed is
 /// supplied (rather than aborting the process).
 pub fn keyGen(seed: ?*const [32]u8) DsaError!KeyPair {
+    return wipe.call(stack_depth, keyGenUnwiped, .{seed});
+}
+
+/// What any function here uses of the stack (wipe_tests.zig).
+const stack_depth = wipe.deep(144 * 1024, 208 * 1024);
+
+fn keyGenUnwiped(seed: ?*const [32]u8) DsaError!KeyPair {
     var xi: [32]u8 = undefined;
 
     if (seed) |s| {
@@ -859,9 +869,6 @@ pub fn keyGen(seed: ?*const [32]u8) DsaError!KeyPair {
 // Signing (Algorithm 2 from FIPS 204)
 // ============================================================================
 
-/// Sign a message using ML-DSA-65.
-/// Returns `error.RandomnessFailure` if randomized signing is requested and the
-/// system RNG fails, or `error.SigningFailed` if the rejection loop is exhausted.
 /// Best-effort zeroization of a stack value's backing bytes, robust against
 /// compiler Dead-Store Elimination (writes through a volatile slice via
 /// `std.crypto.secureZero`). Used with `defer` to scrub intermediate secrets on
@@ -871,6 +878,9 @@ inline fn scrubValue(ptr: anytype) void {
     std.crypto.secureZero(u8, std.mem.asBytes(ptr));
 }
 
+/// Sign a message using ML-DSA-65.
+/// Returns `error.RandomnessFailure` if randomized signing is requested and the
+/// system RNG fails, or `error.SigningFailed` if the rejection loop is exhausted.
 pub fn sign(sk: *const SecretKey, msg: []const u8, randomized: bool) DsaError!Signature {
     return signFramed(sk, "", msg, randomized);
 }
@@ -881,7 +891,7 @@ pub fn sign(sk: *const SecretKey, msg: []const u8, randomized: bool) DsaError!Si
 /// ACVP hedged internal-interface vectors drive; production code should call `sign`, which
 /// draws `rnd` itself.
 pub fn signInternalWithRnd(sk: *const SecretKey, msg: []const u8, rnd: *const [32]u8) DsaError!Signature {
-    return signFramedRnd(sk, "", msg, rnd);
+    return wipe.call(stack_depth, signFramedRnd, .{ sk, "", msg, rnd });
 }
 
 /// Longest message-representative framing: 0x00 ‖ len(ctx) ‖ ctx with a 255-byte context.
@@ -915,12 +925,16 @@ pub fn signWithContextRnd(sk: *const SecretKey, msg: []const u8, ctx: []const u8
     framing[0] = 0x00;
     framing[1] = @intCast(ctx.len);
     @memcpy(framing[2 .. 2 + ctx.len], ctx);
-    return signFramedRnd(sk, framing[0 .. 2 + ctx.len], msg, rnd);
+    return wipe.call(stack_depth, signFramedRnd, .{ sk, framing[0 .. 2 + ctx.len], msg, rnd });
 }
 
 /// ML-DSA.Sign_internal with mu = H(tr ‖ framing ‖ msg); `rnd` from the system RNG when
 /// `randomized`, all-zero otherwise.
 fn signFramed(sk: *const SecretKey, framing: []const u8, msg: []const u8, randomized: bool) DsaError!Signature {
+    return wipe.call(stack_depth, signFramedUnwiped, .{ sk, framing, msg, randomized });
+}
+
+fn signFramedUnwiped(sk: *const SecretKey, framing: []const u8, msg: []const u8, randomized: bool) DsaError!Signature {
     var rnd: [32]u8 = @splat(0);
     defer scrubValue(&rnd);
     if (randomized) rng.fillSecureRandomSafe(&rnd) catch return error.RandomnessFailure;
@@ -941,10 +955,15 @@ fn signFramedRnd(sk: *const SecretKey, framing: []const u8, msg: []const u8, rnd
 
     var offset: usize = 128;
 
+    // Looked at once, at the end: that a key is damaged is no secret, but where is.
+    var too_large: u8 = 0;
+    const room: u8 = 15 - 2 * ETA;
+
     // Unpack s1
     for (0..L) |i| {
         for (0..N / 2) |j| {
             const b = sk.data[offset];
+            too_large |= ((b & 0x0F) + room) | ((b >> 4) + room);
             s1.polys[i].coeffs[2 * j] = ETA - @as(i32, b & 0x0F);
             s1.polys[i].coeffs[2 * j + 1] = ETA - @as(i32, b >> 4);
             offset += 1;
@@ -955,6 +974,7 @@ fn signFramedRnd(sk: *const SecretKey, framing: []const u8, msg: []const u8, rnd
     for (0..K) |i| {
         for (0..N / 2) |j| {
             const b = sk.data[offset];
+            too_large |= ((b & 0x0F) + room) | ((b >> 4) + room);
             s2.polys[i].coeffs[2 * j] = ETA - @as(i32, b & 0x0F);
             s2.polys[i].coeffs[2 * j + 1] = ETA - @as(i32, b >> 4);
             offset += 1;
@@ -977,6 +997,8 @@ fn signFramedRnd(sk: *const SecretKey, framing: []const u8, msg: []const u8, rnd
     defer scrubValue(&s1);
     defer scrubValue(&s2);
     defer scrubValue(&t0);
+
+    if (too_large & 0x10 != 0) return error.InvalidSecretKey;
 
     // Generate matrix A
     var a: PolyMatrix = undefined;
@@ -1067,7 +1089,6 @@ fn signFramedRnd(sk: *const SecretKey, framing: []const u8, msg: []const u8, rnd
         }
         h3.squeeze(&c_tilde);
 
-
         // Sample challenge c
         var c: Poly = undefined;
         sampleInBall(&c, &c_tilde);
@@ -1130,9 +1151,7 @@ fn signFramedRnd(sk: *const SecretKey, framing: []const u8, msg: []const u8, rnd
         for (0..K) |i| {
             for (0..N) |j| {
                 // Reduce to [0, q-1] to match verify's w_approx representation
-                const w_minus_cs2_plus_ct0 = reduce32(
-                    w.polys[i].coeffs[j] - cs2.polys[i].coeffs[j] + ct0.polys[i].coeffs[j]
-                );
+                const w_minus_cs2_plus_ct0 = reduce32(w.polys[i].coeffs[j] - cs2.polys[i].coeffs[j] + ct0.polys[i].coeffs[j]);
                 hints[i][j] = makeHint(-ct0.polys[i].coeffs[j], w_minus_cs2_plus_ct0);
                 hint_count += hints[i][j];
             }
@@ -1508,11 +1527,11 @@ fn oracleCenter(a: i32) i32 {
 test "modReduce equals @mod: structured edges and 20 million pseudo-random products" {
     const q: i64 = Q;
     const edges = [_]i64{
-        0, 1, -1, q, -q, q - 1, -(q - 1), q + 1, 2 * q, (q - 1) * (q - 1), -((q - 1) * (q - 1)),
-        (q - 1) * (q - 1) + 1, (1 << 46), -(1 << 46), (1 << 47) - 1, -(1 << 47) + 1, (1 << 23), (1 << 23) - 1, -(1 << 23),
+        0,                     1,                    -1,                   q,                        -q,                       q - 1,     -(q - 1),      q + 1,      2 * q,             (q - 1) * (q - 1),  -((q - 1) * (q - 1)),
+        (q - 1) * (q - 1) + 1, (1 << 46),            -(1 << 46),           (1 << 47) - 1,            -(1 << 47) + 1,           (1 << 23), (1 << 23) - 1, -(1 << 23),
         // the lazy inverse NTT really produces these: |coefficient| ~ 256 * q, times a 23-bit zeta
-        256 * q * (q - 1), -256 * q * (q - 1), (1 << 54) + 12345, -(1 << 54) - 12345,
-        std.math.maxInt(i64), std.math.minInt(i64), std.math.maxInt(i64) - q, std.math.minInt(i64) + q,
+        256 * q * (q - 1), -256 * q * (q - 1), (1 << 54) + 12345,
+        -(1 << 54) - 12345,    std.math.maxInt(i64), std.math.minInt(i64), std.math.maxInt(i64) - q, std.math.minInt(i64) + q,
     };
     for (edges) |a| try std.testing.expectEqual(@as(i32, @intCast(@mod(a, q))), modReduce(a));
     // every multiple of q near a fold boundary, where an off-by-one in the quotient would show

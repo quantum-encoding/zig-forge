@@ -33,7 +33,7 @@ pub const RngError = error{
 ///
 /// Platform implementations:
 /// - macOS/iOS/BSD: arc4random_buf (always succeeds, no seeding needed)
-/// - Linux/Android: getrandom(2) syscall with GRND_RANDOM flag
+/// - Linux/Android: getrandom(2) syscall
 /// - Windows: BCryptGenRandom with BCRYPT_USE_SYSTEM_PREFERRED_RNG
 ///
 /// (A panicking `fillSecureRandom` convenience wrapper used to live here; it was
@@ -48,7 +48,7 @@ pub fn fillSecureRandomSafe(buf: []u8) RngError!void {
             fillWasmRandom(buf);
         },
         else => switch (builtin.os.tag) {
-            .macos, .ios, .tvos, .watchos => {
+            .macos, .ios, .tvos, .watchos, .visionos, .maccatalyst => {
                 fillArc4Random(buf);
             },
             .freebsd, .netbsd, .openbsd, .dragonfly => {
@@ -60,12 +60,7 @@ pub fn fillSecureRandomSafe(buf: []u8) RngError!void {
             .windows => {
                 try fillBCryptGenRandom(buf);
             },
-            else => {
-                // Fallback: try getrandom, then /dev/urandom
-                fillGetrandom(buf) catch {
-                    try fillDevUrandom(buf);
-                };
-            },
+            else => @compileError("no source of random bytes is known for this system"),
         },
     }
 }
@@ -107,10 +102,6 @@ fn fillArc4Random(buf: []u8) void {
 /// - Blocks until entropy pool is initialized
 /// - Returns -1 on error with errno set
 fn fillGetrandom(buf: []u8) RngError!void {
-    const GRND_RANDOM: c_uint = 0x0002; // Use /dev/random (blocking, higher quality)
-    const GRND_NONBLOCK: c_uint = 0x0001;
-    _ = GRND_NONBLOCK;
-
     // Use the syscall directly for maximum compatibility
     const SYS_getrandom: usize = switch (builtin.cpu.arch) {
         .x86_64 => 318,
@@ -127,7 +118,7 @@ fn fillGetrandom(buf: []u8) RngError!void {
             @enumFromInt(SYS_getrandom),
             @intFromPtr(remaining.ptr),
             remaining.len,
-            GRND_RANDOM,
+            0, // GRND_RANDOM would wait for the estimate of entropy before Linux 5.6
         );
 
         const signed_result: isize = @bitCast(result);
@@ -181,27 +172,6 @@ fn fillBCryptGenRandom(buf: []u8) RngError!void {
 
     if (status != STATUS_SUCCESS) {
         return RngError.SystemRngFailed;
-    }
-}
-
-/// Fallback: /dev/urandom
-/// - Works on most Unix-like systems
-/// - Should only be used as last resort
-fn fillDevUrandom(buf: []u8) RngError!void {
-    const file = std.fs.openFileAbsolute("/dev/urandom", .{ .mode = .read_only }) catch {
-        return RngError.SystemRngFailed;
-    };
-    defer file.close();
-
-    var remaining = buf;
-    while (remaining.len > 0) {
-        const bytes_read = file.read(remaining) catch {
-            return RngError.SystemRngFailed;
-        };
-        if (bytes_read == 0) {
-            return RngError.InsufficientEntropy;
-        }
-        remaining = remaining[bytes_read..];
     }
 }
 
