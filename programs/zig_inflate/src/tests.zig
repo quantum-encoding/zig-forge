@@ -226,6 +226,51 @@ test "RFC 1952 §2.2: members are joined, and each is checked" {
     try expectRefused(error.InvalidStream, &both, .gzip);
 }
 
+/// "header" as raw deflate, and its two trailers. Which headers below are good is
+/// what zlib 1.2.12 says of them (`zlib.decompress` of CPython).
+const header_body = "\xcb\x48\x4d\x4c\x49\x2d\x02\x00";
+const header_gzip = header_body ++ "\xc1\xa8\x72\x6e\x06\x00\x00\x00";
+const header_zlib = header_body ++ "\x08\x5b\x02\x6a";
+
+test "RFC 1950 §2.2: a zlib header that zlib refuses is refused" {
+    for ([_][]const u8{ "\x78\x9c", "\x08\x1d" }) |good| try expectHeader("header", good, header_zlib, .zlib);
+    try expectHeader(error.InvalidStream, "\x78\x00", header_zlib, .zlib); // FCHECK
+    try expectHeader(error.InvalidStream, "\x78\x20", header_zlib, .zlib); // FDICT
+    try expectHeader(error.InvalidStream, "\x88\x1c", header_zlib, .zlib); // window of 64 KiB
+    try expectHeader(error.InvalidStream, "\x77\x09", header_zlib, .zlib); // method 7
+}
+
+test "RFC 1952 §2.3.1: a gzip header that zlib refuses is refused" {
+    const rest = "\x00\x00\x00\x00\x00\x00";
+    const fields = "\x03\x00abc" ++ "n\x00" ++ "c\x00";
+    try expectHeader("header", "\x1f\x8b\x08\x00" ++ rest, header_gzip, .gzip);
+    try expectHeader("header", "\x1f\x8b\x08\x02" ++ rest ++ "\x1d\x26", header_gzip, .gzip);
+    try expectHeader("header", "\x1f\x8b\x08\x1f" ++ rest ++ fields ++ "\x72\x87", header_gzip, .gzip);
+    try expectHeader(error.ChecksumMismatch, "\x1f\x8b\x08\x02" ++ rest ++ "\x1c\x26", header_gzip, .gzip);
+    try expectHeader(error.ChecksumMismatch, "\x1f\x8b\x08\x1f" ++ rest ++ fields ++ "\x72\x07", header_gzip, .gzip);
+    for ([_][]const u8{ "\x20", "\x40", "\x80" }) |flag| {
+        const head = try std.mem.concat(gpa, u8, &.{ "\x1f\x8b\x08", flag, rest });
+        defer gpa.free(head);
+        try expectHeader(error.InvalidStream, head, header_gzip, .gzip);
+    }
+    try expectHeader(error.InvalidStream, "\x1f\x8b\x07\x00" ++ rest, header_gzip, .gzip);
+    try expectHeader(error.InvalidStream, "\x1f\x8c\x08\x00" ++ rest, header_gzip, .gzip);
+}
+
+fn expectHeader(want: anytype, head: []const u8, rest: []const u8, container: lib.Container) !void {
+    // Alone, and for gzip as the second of two members.
+    const second = try std.mem.concat(gpa, u8, &.{ &member_one, head, rest });
+    defer gpa.free(second);
+    const alone = second[member_one.len..];
+    if (@TypeOf(want) == *const [6:0]u8) {
+        for (0..head.len) |n| try expectRefused(error.Truncated, alone[0..n], container);
+        try expectDecoded(want, alone, container);
+    } else {
+        try expectRefused(want, alone, container);
+        if (container == .gzip) try expectRefused(want, second, container);
+    }
+}
+
 test "bytes after the stream are refused, or left for the caller" {
     try expectRefused(error.TrailingData, &(member_one ++ "x".*), .gzip);
     try expectRefused(error.TrailingData, &(zlib_stream ++ "x".*), .zlib);
