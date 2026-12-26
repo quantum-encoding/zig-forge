@@ -92,10 +92,6 @@ pub fn parseArgs(allocator: std.mem.Allocator, args_json: []const u8) !Args {
     };
 }
 
-pub fn freeArgs(allocator: std.mem.Allocator, args: Args) void {
-    allocator.free(args.tasks_json);
-}
-
 pub fn execute(allocator: std.mem.Allocator, args: Args) !types.ToolOutput {
     // Free any previous plan
     clearCapturedPlan();

@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const CpArgs = struct {
@@ -39,6 +40,10 @@ pub fn execute(
         });
     };
     defer allocator.free(dst_path);
+
+    if (std.mem.eql(u8, src_path, dst_path)) {
+        return types.ToolOutput.error_result(allocator, "Source and destination are the same file");
+    }
 
     // Check source exists
     const src_z = try allocator.allocSentinel(u8, src_path.len, 0);
@@ -98,22 +103,15 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !CpArgs {
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const source = obj.get("source") orelse return error.InvalidArguments;
     const destination = obj.get("destination") orelse return error.InvalidArguments;
 
     return CpArgs{
-        .source = try allocator.dupe(u8, source.string),
-        .destination = try allocator.dupe(u8, destination.string),
-        .overwrite = if (obj.get("overwrite")) |o| o.bool else false,
-        .reason = if (obj.get("reason")) |r| try allocator.dupe(u8, r.string) else null,
+        .source = try allocator.dupe(u8, try arguments.string(source)),
+        .destination = try allocator.dupe(u8, try arguments.string(destination)),
+        .overwrite = if (obj.get("overwrite")) |o| try arguments.boolean(o) else false,
+        .reason = if (obj.get("reason")) |r| try allocator.dupe(u8, try arguments.string(r)) else null,
     };
-}
-
-/// Free allocated args
-pub fn freeArgs(allocator: std.mem.Allocator, args: CpArgs) void {
-    allocator.free(args.source);
-    allocator.free(args.destination);
-    if (args.reason) |r| allocator.free(r);
 }

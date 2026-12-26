@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const process_table = @import("process_table.zig");
 
 pub const KillProcessArgs = struct {
@@ -115,21 +116,21 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !KillProces
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const pid_val = obj.get("pid") orelse return error.InvalidArguments;
-    const pid: std.c.pid_t = @intCast(pid_val.integer);
+    const pid: std.c.pid_t = try arguments.integer(std.c.pid_t, pid_val);
     if (pid <= 0) return error.InvalidArguments;
 
     const signal = if (obj.get("signal")) |s|
-        KillProcessArgs.Signal.fromString(s.string)
+        KillProcessArgs.Signal.fromString(try arguments.string(s))
     else
         .TERM;
 
-    const kill_group = if (obj.get("kill_group")) |k| k.bool else false;
+    const kill_group = if (obj.get("kill_group")) |k| try arguments.boolean(k) else false;
 
     const reason = if (obj.get("reason")) |r|
-        try allocator.dupe(u8, r.string)
+        try allocator.dupe(u8, try arguments.string(r))
     else
         null;
 
@@ -139,8 +140,4 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !KillProces
         .kill_group = kill_group,
         .reason = reason,
     };
-}
-
-pub fn freeArgs(allocator: std.mem.Allocator, args: KillProcessArgs) void {
-    if (args.reason) |r| allocator.free(r);
 }

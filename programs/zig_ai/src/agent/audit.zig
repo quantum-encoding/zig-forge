@@ -5,6 +5,7 @@
 //! Each line is a self-contained JSON object with timestamp, agent ID, event type, and details.
 
 const std = @import("std");
+const security = @import("security/mod.zig");
 const Allocator = std.mem.Allocator;
 
 extern "c" fn fflush(stream: ?*std.c.FILE) c_int;
@@ -18,14 +19,7 @@ pub const AuditLog = struct {
         const path_owned = try allocator.dupe(u8, path);
         errdefer allocator.free(path_owned);
 
-        // Open file for append
-        const path_z = try allocator.allocSentinel(u8, path.len, 0);
-        defer allocator.free(path_z);
-        @memcpy(path_z, path);
-
-        const file = std.c.fopen(path_z.ptr, "ab") orelse {
-            return error.OpenFailed;
-        };
+        const file = try security.openOwn(allocator, path, .append);
 
         return .{
             .allocator = allocator,

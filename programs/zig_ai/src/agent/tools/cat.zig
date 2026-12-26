@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const CatArgs = struct {
@@ -67,6 +68,11 @@ pub fn execute(
             continue;
         };
         defer allocator.free(content);
+        if (output.items.len + content.len > max_file_size) {
+            try output.appendSlice(allocator, path);
+            try output.appendSlice(allocator, ": left out, the output would be too large\n");
+            continue;
+        }
 
         // Process content
         var line_start: usize = 0;
@@ -166,34 +172,16 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !CatArgs {
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const paths_val = obj.get("paths") orelse return error.InvalidArguments;
-    const paths_arr = paths_val.array.items;
-
-    var paths = try allocator.alloc([]const u8, paths_arr.len);
-    errdefer {
-        for (paths) |p| allocator.free(p);
-        allocator.free(paths);
-    }
-
-    for (paths_arr, 0..) |p, i| {
-        paths[i] = try allocator.dupe(u8, p.string);
-    }
+    const paths = try arguments.strings(allocator, paths_val);
 
     return CatArgs{
         .paths = paths,
-        .number_lines = if (obj.get("number_lines")) |n| n.bool else false,
-        .number_nonblank = if (obj.get("number_nonblank")) |n| n.bool else false,
-        .show_ends = if (obj.get("show_ends")) |s| s.bool else false,
-        .squeeze_blank = if (obj.get("squeeze_blank")) |s| s.bool else false,
+        .number_lines = if (obj.get("number_lines")) |n| try arguments.boolean(n) else false,
+        .number_nonblank = if (obj.get("number_nonblank")) |n| try arguments.boolean(n) else false,
+        .show_ends = if (obj.get("show_ends")) |s| try arguments.boolean(s) else false,
+        .squeeze_blank = if (obj.get("squeeze_blank")) |s| try arguments.boolean(s) else false,
     };
-}
-
-/// Free allocated args
-pub fn freeArgs(allocator: std.mem.Allocator, args: CatArgs) void {
-    for (args.paths) |p| {
-        allocator.free(p);
-    }
-    allocator.free(args.paths);
 }

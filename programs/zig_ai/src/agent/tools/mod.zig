@@ -26,42 +26,10 @@ pub const kill_process = @import("kill_process.zig");
 pub const process_table = @import("process_table.zig");
 pub const plan_tasks = @import("plan_tasks.zig");
 
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 const config = @import("../config.zig");
 
-/// Simple glob pattern matching
-/// Supports * as wildcard matching any characters
-fn matchesPattern(text: []const u8, pattern: []const u8) bool {
-    var t_idx: usize = 0;
-    var p_idx: usize = 0;
-    var star_idx: ?usize = null;
-    var match_idx: usize = 0;
-
-    while (t_idx < text.len) {
-        if (p_idx < pattern.len and (pattern[p_idx] == text[t_idx] or pattern[p_idx] == '?')) {
-            t_idx += 1;
-            p_idx += 1;
-        } else if (p_idx < pattern.len and pattern[p_idx] == '*') {
-            star_idx = p_idx;
-            match_idx = t_idx;
-            p_idx += 1;
-        } else if (star_idx != null) {
-            p_idx = star_idx.? + 1;
-            match_idx += 1;
-            t_idx = match_idx;
-        } else {
-            return false;
-        }
-    }
-
-    while (p_idx < pattern.len and pattern[p_idx] == '*') {
-        p_idx += 1;
-    }
-
-    return p_idx == pattern.len;
-}
-
-// Re-exports
 pub const ToolDefinition = types.ToolDefinition;
 pub const ToolOutput = types.ToolOutput;
 pub const ToolError = types.ToolError;
@@ -75,6 +43,7 @@ pub const formatToolsForOpenAI = types.formatToolsForOpenAI;
 pub const ToolRegistry = struct {
     allocator: std.mem.Allocator,
     enabled_tools: []const []const u8,
+    disabled_tools: []const []const u8 = &.{},
     limits: config.LimitsConfig,
     exec_config: config.ExecuteCommandConfig,
     permissions: config.PermissionsConfig,
@@ -91,6 +60,7 @@ pub const ToolRegistry = struct {
         return .{
             .allocator = allocator,
             .enabled_tools = agent_config.tools.enabled,
+            .disabled_tools = agent_config.tools.disabled,
             .limits = agent_config.limits,
             .exec_config = agent_config.tools.execute_command,
             .permissions = agent_config.tools.permissions,
@@ -107,12 +77,7 @@ pub const ToolRegistry = struct {
 
     /// Check if a tool is enabled
     pub fn isToolEnabled(self: *const ToolRegistry, tool_name: []const u8) bool {
-        for (self.enabled_tools) |enabled| {
-            if (std.mem.eql(u8, enabled, tool_name)) {
-                return true;
-            }
-        }
-        return false;
+        return contains(self.enabled_tools, tool_name) and !contains(self.disabled_tools, tool_name);
     }
 
     // ─── Permission Tier Resolution ──────────────────────────────────
@@ -131,210 +96,93 @@ pub const ToolRegistry = struct {
         return .confirm;
     }
 
-    /// Resolve permission tier for execute_command based on the command string
+    /// The strictest rule that any part of the command falls under: what it starts, and what
+    /// that starts in turn where it is env, sudo and the like. The command is taken apart as
+    /// for running it, so quotes and escapes make no difference.
     fn resolveExternalCommandTier(self: *const ToolRegistry, command: []const u8) config.PermissionTier {
-        // Extract base command (first word)
-        const base_cmd = extractBaseCommand(command);
+        var parser = security.CommandParser.init(self.allocator);
+        var parsed = parser.parse(command) catch return .confirm;
+        defer parsed.deinit();
 
-        // Check blocked commands first
-        for (self.permissions.blocked_commands) |blocked| {
-            if (std.mem.eql(u8, base_cmd, blocked)) return .blocked;
-        }
+        const sub = if (parsed.program + 1 < parsed.args.len) parsed.args[parsed.program + 1] else null;
+        var tier = self.programTier(parsed.args[parsed.program], sub);
+        if (parsed.program > 0) tier = stricter(tier, self.programTier(parsed.args[0], null));
+        return tier;
+    }
 
-        // Check external rules (per-command subcommand tiers)
+    fn stricter(a: config.PermissionTier, b: config.PermissionTier) config.PermissionTier {
+        return if (@intFromEnum(a) > @intFromEnum(b)) a else b;
+    }
+
+    fn programTier(self: *const ToolRegistry, program: []const u8, subcommand: ?[]const u8) config.PermissionTier {
+        const tier = self.nameTier(std.fs.path.basename(program), subcommand);
+        // A path can lead to anything that has the name.
+        return if (std.mem.indexOfScalar(u8, program, '/') != null) stricter(tier, .confirm) else tier;
+    }
+
+    fn nameTier(self: *const ToolRegistry, name: []const u8, subcommand: ?[]const u8) config.PermissionTier {
+        if (contains(self.permissions.blocked_commands, name)) return .blocked;
+        if (contains(self.external_commands.blocked, name)) return .blocked;
+
         for (self.external_rules) |rule| {
-            if (std.mem.eql(u8, base_cmd, rule.command)) {
-                const subcommand = extractSubcommand(command, base_cmd.len);
-                if (subcommand) |sub| {
-                    // Check blocked subcommands
-                    for (rule.blocked_subcommands) |blocked| {
-                        if (std.mem.eql(u8, sub, blocked)) return .blocked;
-                    }
-                    // Check auto subcommands
-                    for (rule.auto_subcommands) |auto| {
-                        if (std.mem.eql(u8, sub, auto)) return .auto;
-                    }
-                    // Check confirm subcommands
-                    for (rule.confirm_subcommands) |conf| {
-                        if (std.mem.eql(u8, sub, conf)) return .confirm;
-                    }
-                }
-                // Command matches a rule but subcommand isn't listed — confirm
-                return .confirm;
-            }
+            if (!std.mem.eql(u8, name, rule.command)) continue;
+            const sub = subcommand orelse return .confirm;
+            if (contains(rule.blocked_subcommands, sub)) return .blocked;
+            if (contains(rule.confirm_subcommands, sub)) return .confirm;
+            return if (contains(rule.auto_subcommands, sub)) .auto else .confirm;
         }
 
-        // Check blocked external commands
-        for (self.external_commands.blocked) |blocked| {
-            if (std.mem.eql(u8, base_cmd, blocked)) return .blocked;
-        }
-
-        // Check askpass patterns (sudo, chown, chgrp)
-        if (std.mem.eql(u8, base_cmd, "sudo") or
-            std.mem.eql(u8, base_cmd, "chown") or
-            std.mem.eql(u8, base_cmd, "chgrp"))
-        {
-            return .askpass;
-        }
-
-        // Check auto external commands
-        for (self.external_commands.auto) |auto| {
-            if (std.mem.eql(u8, base_cmd, auto)) return .auto;
-        }
-
-        // Check confirm external commands
-        for (self.external_commands.confirm) |conf| {
-            if (std.mem.eql(u8, base_cmd, conf)) return .confirm;
-        }
-
-        // Default for unknown external commands: confirm
-        return .confirm;
+        if (contains(&.{ "sudo", "doas", "su", "chown", "chgrp" }, name)) return .askpass;
+        if (contains(self.external_commands.confirm, name)) return .confirm;
+        return if (contains(self.external_commands.auto, name)) .auto else .confirm;
     }
 
     /// Top-level tier resolution
-    fn resolvePermissionTier(self: *const ToolRegistry, tool_name: []const u8, args_json: []const u8) config.PermissionTier {
-        if (std.mem.eql(u8, tool_name, "execute_command")) {
-            // Parse command from args to determine tier
-            const command = extractCommandFromJson(args_json) orelse return .confirm;
-            return self.resolveExternalCommandTier(command);
-        }
+    pub fn resolvePermissionTier(self: *const ToolRegistry, tool_name: []const u8, args_json: []const u8) config.PermissionTier {
+        const parsed = std.json.parseFromSlice(std.json.Value, self.allocator, args_json, .{}) catch return .confirm;
+        defer parsed.deinit();
+        const args = arguments.object(parsed.value) catch return .confirm;
 
-        // confirm_action is always auto (it IS the confirmation mechanism)
-        if (std.mem.eql(u8, tool_name, "confirm_action")) return .auto;
+        const tier: config.PermissionTier = if (std.mem.eql(u8, tool_name, "execute_command")) blk: {
+            // Without a command there is nothing to ask about.
+            const command = arguments.string(args.get("command") orelse return .blocked) catch return .blocked;
+            break :blk self.resolveExternalCommandTier(command);
+        } else if (std.mem.eql(u8, tool_name, "confirm_action") or std.mem.eql(u8, tool_name, "kill_process"))
+            // The one asks by itself, the other knows only the agent's own processes.
+            .auto
+        else
+            self.resolveNativeToolTier(tool_name);
 
-        // kill_process is auto — safety check is internal (only tracked PIDs)
-        if (std.mem.eql(u8, tool_name, "kill_process")) return .auto;
-
-        return self.resolveNativeToolTier(tool_name);
+        return if (self.askedFor(tool_name, args)) stricter(tier, .confirm) else tier;
     }
 
-    /// Extract AI's reason field from tool args JSON
-    fn extractReason(args_json: []const u8) ?[]const u8 {
-        // Quick substring search for "reason" field
-        const needle = "\"reason\"";
-        const idx = std.mem.indexOf(u8, args_json, needle) orelse return null;
-        const after_key = args_json[idx + needle.len ..];
-
-        // Skip whitespace and colon
-        var i: usize = 0;
-        while (i < after_key.len and (after_key[i] == ' ' or after_key[i] == ':' or after_key[i] == '\t')) : (i += 1) {}
-
-        if (i >= after_key.len or after_key[i] != '"') return null;
-        i += 1; // skip opening quote
-
-        const start = i;
-        while (i < after_key.len and after_key[i] != '"') : (i += 1) {
-            if (after_key[i] == '\\') i += 1; // skip escaped chars
+    /// Whether a rule of `require_confirmation` is for this call. Its pattern is held against
+    /// the command, or against each path.
+    fn askedFor(self: *const ToolRegistry, tool_name: []const u8, args: std.json.ObjectMap) bool {
+        for (self.confirmation_rules) |rule| {
+            if (!std.mem.eql(u8, rule.tool, tool_name)) continue;
+            const pattern = rule.pattern orelse return true;
+            for ([_][]const u8{ "command", "path", "source", "destination", "paths" }) |key| {
+                const v = args.get(key) orelse continue;
+                switch (v) {
+                    .string => |s| if (security.globMatch(pattern, s)) return true,
+                    .array => |list| for (list.items) |x| {
+                        if (x == .string and security.globMatch(pattern, x.string)) return true;
+                    },
+                    else => {},
+                }
+            }
         }
-
-        if (i > start) return after_key[start..i];
-        return null;
+        return false;
     }
 
-    // ─── Confirmation UI ─────────────────────────────────────────────
-
-    /// Standard confirmation prompt for CONFIRM tier (y/N)
-    fn promptForConfirm(tool_name: []const u8, args_json: []const u8) bool {
-        const reset = "\x1b[0m";
-        const bold = "\x1b[1m";
-        const yellow = "\x1b[33m";
-
-        var buf: [2048]u8 = undefined;
-        var len: usize = 0;
-
-        // Header
-        const h = std.fmt.bufPrint(buf[len..], "\n{s}{s}=== CONFIRM ==={s}\n", .{ yellow, bold, reset }) catch return false;
-        len += h.len;
-
-        // Tool
-        const t = std.fmt.bufPrint(buf[len..], "{s}Tool:{s} {s}\n", .{ bold, reset, tool_name }) catch return false;
-        len += t.len;
-
-        // Truncated args
-        const display_args = if (args_json.len > 200) args_json[0..200] else args_json;
-        const a = std.fmt.bufPrint(buf[len..], "{s}Args:{s} {s}\n", .{ bold, reset, display_args }) catch return false;
-        len += a.len;
-
-        // Reason if present
-        if (extractReason(args_json)) |reason| {
-            const r = std.fmt.bufPrint(buf[len..], "{s}Reason:{s} {s}\n", .{ bold, reset, reason }) catch return false;
-            len += r.len;
-        }
-
-        // Prompt
-        const p = std.fmt.bufPrint(buf[len..], "\n{s}Allow? [y/N]: {s}", .{ yellow, reset }) catch return false;
-        len += p.len;
-
-        _ = std.c.write(2, &buf, len);
-
-        // Read response
-        var input_buf: [256]u8 = undefined;
-        const bytes_read = std.c.read(0, &input_buf, input_buf.len);
-        if (bytes_read <= 0) return false;
-
-        const input = std.mem.trim(u8, input_buf[0..@intCast(bytes_read)], &[_]u8{ ' ', '\t', '\n', '\r' });
-        const approved = input.len > 0 and (input[0] == 'y' or input[0] == 'Y');
-
-        if (approved) {
-            const msg = "\x1b[32mApproved\x1b[0m\n\n";
-            _ = std.c.write(2, msg.ptr, msg.len);
-        } else {
-            const msg = "\x1b[31mDenied\x1b[0m\n\n";
-            _ = std.c.write(2, msg.ptr, msg.len);
-        }
-
-        return approved;
-    }
-
-    /// Elevated confirmation prompt for ASKPASS tier (requires "yes")
-    fn promptForAskpass(tool_name: []const u8, args_json: []const u8) bool {
-        const reset = "\x1b[0m";
-        const bold = "\x1b[1m";
-        const red = "\x1b[31;1m";
-
-        var buf: [2048]u8 = undefined;
-        var len: usize = 0;
-
-        // Header
-        const h = std.fmt.bufPrint(buf[len..], "\n{s}{s}=== ELEVATED PERMISSION REQUIRED ==={s}\n", .{ red, bold, reset }) catch return false;
-        len += h.len;
-
-        // Tool
-        const t = std.fmt.bufPrint(buf[len..], "{s}Tool:{s} {s}\n", .{ bold, reset, tool_name }) catch return false;
-        len += t.len;
-
-        // Full args (no truncation for askpass - user needs to see everything)
-        const display_args = if (args_json.len > 500) args_json[0..500] else args_json;
-        const a = std.fmt.bufPrint(buf[len..], "{s}Full command:{s} {s}\n", .{ bold, reset, display_args }) catch return false;
-        len += a.len;
-
-        // Warning
-        const w = std.fmt.bufPrint(buf[len..], "\n{s}This operation requires elevated privileges.{s}\n", .{ red, reset }) catch return false;
-        len += w.len;
-
-        // Prompt
-        const p = std.fmt.bufPrint(buf[len..], "{s}Type \"yes\" to proceed: {s}", .{ red, reset }) catch return false;
-        len += p.len;
-
-        _ = std.c.write(2, &buf, len);
-
-        // Read response
-        var input_buf: [256]u8 = undefined;
-        const bytes_read = std.c.read(0, &input_buf, input_buf.len);
-        if (bytes_read <= 0) return false;
-
-        const input = std.mem.trim(u8, input_buf[0..@intCast(bytes_read)], &[_]u8{ ' ', '\t', '\n', '\r' });
-        const approved = std.mem.eql(u8, input, "yes");
-
-        if (approved) {
-            const msg = "\x1b[32mApproved\x1b[0m\n\n";
-            _ = std.c.write(2, msg.ptr, msg.len);
-        } else {
-            const msg = "\x1b[31mDenied (must type \"yes\")\x1b[0m\n\n";
-            _ = std.c.write(2, msg.ptr, msg.len);
-        }
-
-        return approved;
+    /// Shows the call and gives the line that is typed.
+    fn ask(allocator: std.mem.Allocator, buf: []u8, title: []const u8, tool_name: []const u8, shown: []const u8, question: []const u8) ![]const u8 {
+        const all = try std.fmt.allocPrint(allocator, "\n\x1b[1;33m=== {s} ===\x1b[0m\n\x1b[1mTool:\x1b[0m {s}\n{s}\n\x1b[33m{s}\x1b[0m", .{ title, tool_name, shown, question });
+        defer allocator.free(all);
+        security.process.writeAll(2, all);
+        const n = std.c.read(0, buf.ptr, buf.len);
+        return if (n <= 0) "" else std.mem.trim(u8, buf[0..@intCast(n)], " \t\r\n");
     }
 
     // ─── Tool Execution ──────────────────────────────────────────────
@@ -349,21 +197,20 @@ pub const ToolRegistry = struct {
         // Resolve permission tier
         const tier = self.resolvePermissionTier(tool_name, args_json);
 
-        switch (tier) {
-            .blocked => {
-                return ToolOutput.error_result(self.allocator, "Operation not permitted by security policy");
-            },
-            .askpass => {
-                if (!promptForAskpass(tool_name, args_json)) {
-                    return ToolOutput.error_result(self.allocator, "Operation denied by user");
-                }
-            },
-            .confirm => {
-                if (!promptForConfirm(tool_name, args_json)) {
-                    return ToolOutput.error_result(self.allocator, "Operation denied by user");
-                }
-            },
-            .auto => {},
+        if (tier == .blocked) {
+            return ToolOutput.error_result(self.allocator, "Operation not permitted by security policy");
+        }
+        if (tier != .auto) {
+            const shown = try arguments.describe(self.allocator, args_json) orelse
+                return ToolOutput.error_result(self.allocator, "Invalid arguments");
+            defer self.allocator.free(shown);
+            var buf: [256]u8 = undefined;
+            const answer = if (tier == .askpass)
+                try ask(self.allocator, &buf, "ELEVATED PERMISSION REQUIRED", tool_name, shown, "Type \"yes\" to proceed: ")
+            else
+                try ask(self.allocator, &buf, "CONFIRM", tool_name, shown, "Allow? [y/N]: ");
+            const approved = if (tier == .askpass) std.mem.eql(u8, answer, "yes") else answer.len > 0 and std.ascii.toLower(answer[0]) == 'y';
+            if (!approved) return ToolOutput.error_result(self.allocator, "Operation denied by user");
         }
 
         // Dispatch to tool implementation
@@ -372,157 +219,132 @@ pub const ToolRegistry = struct {
 
     /// Dispatch to the appropriate tool implementation
     fn dispatchTool(self: *ToolRegistry, sandbox: *security.Sandbox, tool_name: []const u8, args_json: []const u8) !ToolOutput {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+
         if (std.mem.eql(u8, tool_name, "read_file")) {
-            const args = read_file.parseArgs(self.allocator, args_json) catch {
+            const args = read_file.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for read_file");
             };
-            defer self.allocator.free(args.path);
             return read_file.execute(self.allocator, sandbox, args, self.limits.max_file_size_bytes);
         }
 
         if (std.mem.eql(u8, tool_name, "write_file")) {
-            const args = write_file.parseArgs(self.allocator, args_json) catch {
+            const args = write_file.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for write_file");
             };
-            defer {
-                self.allocator.free(args.path);
-                self.allocator.free(args.content);
-            }
             return write_file.execute(self.allocator, sandbox, args, self.limits.max_file_size_bytes);
         }
 
         if (std.mem.eql(u8, tool_name, "list_files")) {
-            const args = list_files.parseArgs(self.allocator, args_json) catch {
+            const args = list_files.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for list_files");
             };
-            defer self.allocator.free(args.path);
             return list_files.execute(self.allocator, sandbox, args, self.limits.max_files_per_operation);
         }
 
         if (std.mem.eql(u8, tool_name, "search_files")) {
-            const args = search_files.parseArgs(self.allocator, args_json) catch {
+            const args = search_files.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for search_files");
             };
-            defer {
-                self.allocator.free(args.pattern);
-                self.allocator.free(args.path);
-                self.allocator.free(args.file_pattern);
-            }
             return search_files.execute(self.allocator, sandbox, args);
         }
 
         if (std.mem.eql(u8, tool_name, "execute_command")) {
-            const args = execute_command.parseArgs(self.allocator, args_json) catch {
+            const args = execute_command.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for execute_command");
             };
-            defer {
-                self.allocator.free(args.command);
-                self.allocator.free(args.working_dir);
-            }
             return execute_command.execute(self.allocator, sandbox, args, self.exec_config, &self.proc_table);
         }
 
         if (std.mem.eql(u8, tool_name, "confirm_action")) {
-            const args = confirm_action.parseArgs(self.allocator, args_json) catch {
+            const args = confirm_action.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for confirm_action");
             };
-            defer confirm_action.freeArgs(self.allocator, args);
             return confirm_action.execute(self.allocator, args);
         }
 
         if (std.mem.eql(u8, tool_name, "trash_file")) {
-            const args = trash_file.parseArgs(self.allocator, args_json) catch {
+            const args = trash_file.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for trash_file");
             };
-            defer self.allocator.free(args.path);
             return trash_file.execute(self.allocator, sandbox, args, self.limits.max_file_size_bytes);
         }
 
         if (std.mem.eql(u8, tool_name, "grep")) {
-            const args = grep.parseArgs(self.allocator, args_json) catch {
+            const args = grep.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for grep");
             };
-            defer grep.freeArgs(self.allocator, args);
             return grep.execute(self.allocator, sandbox, args);
         }
 
         if (std.mem.eql(u8, tool_name, "cat")) {
-            const args = cat.parseArgs(self.allocator, args_json) catch {
+            const args = cat.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for cat");
             };
-            defer cat.freeArgs(self.allocator, args);
             return cat.execute(self.allocator, sandbox, args, self.limits.max_file_size_bytes);
         }
 
         if (std.mem.eql(u8, tool_name, "wc")) {
-            const args = wc.parseArgs(self.allocator, args_json) catch {
+            const args = wc.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for wc");
             };
-            defer wc.freeArgs(self.allocator, args);
             return wc.execute(self.allocator, sandbox, args, self.limits.max_file_size_bytes);
         }
 
         if (std.mem.eql(u8, tool_name, "find")) {
-            const args = find.parseArgs(self.allocator, args_json) catch {
+            const args = find.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for find");
             };
-            defer find.freeArgs(self.allocator, args);
             return find.execute(self.allocator, sandbox, args);
         }
 
         if (std.mem.eql(u8, tool_name, "rm")) {
-            const args = rm.parseArgs(self.allocator, args_json) catch {
+            const args = rm.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for rm");
             };
-            defer rm.freeArgs(self.allocator, args);
             return rm.execute(self.allocator, sandbox, args);
         }
 
         if (std.mem.eql(u8, tool_name, "cp")) {
-            const args = cp.parseArgs(self.allocator, args_json) catch {
+            const args = cp.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for cp");
             };
-            defer cp.freeArgs(self.allocator, args);
             return cp.execute(self.allocator, sandbox, args);
         }
 
         if (std.mem.eql(u8, tool_name, "mv")) {
-            const args = mv.parseArgs(self.allocator, args_json) catch {
+            const args = mv.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for mv");
             };
-            defer mv.freeArgs(self.allocator, args);
             return mv.execute(self.allocator, sandbox, args);
         }
 
         if (std.mem.eql(u8, tool_name, "mkdir")) {
-            const args = mkdir_tool.parseArgs(self.allocator, args_json) catch {
+            const args = mkdir_tool.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for mkdir");
             };
-            defer mkdir_tool.freeArgs(self.allocator, args);
             return mkdir_tool.execute(self.allocator, sandbox, args);
         }
 
         if (std.mem.eql(u8, tool_name, "touch")) {
-            const args = touch.parseArgs(self.allocator, args_json) catch {
+            const args = touch.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for touch");
             };
-            defer touch.freeArgs(self.allocator, args);
             return touch.execute(self.allocator, sandbox, args);
         }
 
         if (std.mem.eql(u8, tool_name, "kill_process")) {
-            const args = kill_process.parseArgs(self.allocator, args_json) catch {
+            const args = kill_process.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for kill_process");
             };
-            defer kill_process.freeArgs(self.allocator, args);
             return kill_process.execute(self.allocator, &self.proc_table, args);
         }
 
         if (std.mem.eql(u8, tool_name, "plan_tasks")) {
-            const args = plan_tasks.parseArgs(self.allocator, args_json) catch {
+            const args = plan_tasks.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for plan_tasks");
             };
-            defer plan_tasks.freeArgs(self.allocator, args);
             return plan_tasks.execute(self.allocator, args);
         }
 
@@ -545,77 +367,12 @@ pub const ToolRegistry = struct {
 
 // ─── Helpers ─────────────────────────────────────────────────────────
 
-/// Skip leading whitespace
-fn skipWhitespace(s: []const u8) []const u8 {
-    var i: usize = 0;
-    while (i < s.len and (s[i] == ' ' or s[i] == '\t')) : (i += 1) {}
-    return s[i..];
-}
-
-/// Extract base command (first word) from a command string
-fn extractBaseCommand(command: []const u8) []const u8 {
-    const trimmed = skipWhitespace(command);
-    for (trimmed, 0..) |c, i| {
-        if (c == ' ' or c == '\t') return trimmed[0..i];
-    }
-    return trimmed;
-}
-
-/// Extract subcommand (second word) from a command string
-fn extractSubcommand(command: []const u8, base_len: usize) ?[]const u8 {
-    if (base_len >= command.len) return null;
-    const rest = skipWhitespace(command[base_len..]);
-    if (rest.len == 0) return null;
-    for (rest, 0..) |c, i| {
-        if (c == ' ' or c == '\t') return rest[0..i];
-    }
-    return rest;
-}
-
-/// Extract "command" field value from JSON args string
-fn extractCommandFromJson(args_json: []const u8) ?[]const u8 {
-    const needle = "\"command\"";
-    const idx = std.mem.indexOf(u8, args_json, needle) orelse return null;
-    const after_key = args_json[idx + needle.len ..];
-
-    // Skip whitespace and colon
-    var i: usize = 0;
-    while (i < after_key.len and (after_key[i] == ' ' or after_key[i] == ':' or after_key[i] == '\t')) : (i += 1) {}
-
-    if (i >= after_key.len or after_key[i] != '"') return null;
-    i += 1; // skip opening quote
-
-    const start = i;
-    while (i < after_key.len and after_key[i] != '"') : (i += 1) {
-        if (after_key[i] == '\\') i += 1; // skip escaped chars
-    }
-
-    if (i > start) return after_key[start..i];
-    return null;
+fn contains(list: []const []const u8, name: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, name)) return true;
+    return false;
 }
 
 // Tests
-test "tool registry" {
-    _ = ToolRegistry;
-}
-
-test "extractBaseCommand" {
-    try std.testing.expectEqualStrings("git", extractBaseCommand("git status"));
-    try std.testing.expectEqualStrings("npm", extractBaseCommand("npm install foo"));
-    try std.testing.expectEqualStrings("ls", extractBaseCommand("ls"));
-    try std.testing.expectEqualStrings("sudo", extractBaseCommand("sudo rm -rf /"));
-}
-
-test "extractSubcommand" {
-    try std.testing.expectEqualStrings("status", extractSubcommand("git status", 3).?);
-    try std.testing.expectEqualStrings("install", extractSubcommand("npm install foo", 3).?);
-    try std.testing.expect(extractSubcommand("ls", 2) == null);
-}
-
-test "extractCommandFromJson" {
-    const json1 = "{\"command\": \"git status\", \"working_dir\": \".\"}";
-    try std.testing.expectEqualStrings("git status", extractCommandFromJson(json1).?);
-
-    const json2 = "{\"command\":\"npm install\"}";
-    try std.testing.expectEqualStrings("npm install", extractCommandFromJson(json2).?);
+test {
+    _ = @import("tools_test.zig");
 }

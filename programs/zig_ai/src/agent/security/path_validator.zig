@@ -17,12 +17,14 @@ pub const PathError = error{
 
 pub const PathValidator = struct {
     sandbox_root: []const u8,
-    writable_paths: []const []const u8,
-    readonly_paths: []const []const u8,
     allocator: std.mem.Allocator,
 
     /// Canonical sandbox root (resolved)
     canonical_root: []const u8,
+
+    /// Both lists with their links resolved, relative ones below the root.
+    writable: []const []const u8,
+    readonly: []const []const u8,
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -32,18 +34,45 @@ pub const PathValidator = struct {
     ) !PathValidator {
         // Canonicalize sandbox root
         const canonical = try canonicalizePath(allocator, sandbox_root);
+        errdefer allocator.free(canonical);
+        const writable = try resolveAll(allocator, canonical, writable_paths);
+        errdefer freeAll(allocator, writable);
+        const readonly = try resolveAll(allocator, canonical, readonly_paths);
 
         return PathValidator{
             .sandbox_root = sandbox_root,
-            .writable_paths = writable_paths,
-            .readonly_paths = readonly_paths,
             .allocator = allocator,
             .canonical_root = canonical,
+            .writable = writable,
+            .readonly = readonly,
         };
     }
 
     pub fn deinit(self: *PathValidator) void {
         self.allocator.free(self.canonical_root);
+        freeAll(self.allocator, self.writable);
+        freeAll(self.allocator, self.readonly);
+    }
+
+    fn resolveAll(allocator: std.mem.Allocator, root: []const u8, paths: []const []const u8) ![]const []const u8 {
+        var out: std.ArrayListUnmanaged([]const u8) = .empty;
+        errdefer {
+            for (out.items) |p| allocator.free(p);
+            out.deinit(allocator);
+        }
+        for (paths) |p| {
+            const full = try std.fs.path.resolve(allocator, &.{ root, p });
+            defer allocator.free(full);
+            const real = try canonicalizePath(allocator, full);
+            errdefer allocator.free(real);
+            try out.append(allocator, real);
+        }
+        return out.toOwnedSlice(allocator);
+    }
+
+    fn freeAll(allocator: std.mem.Allocator, paths: []const []const u8) void {
+        for (paths) |p| allocator.free(p);
+        allocator.free(paths);
     }
 
     /// Validate a path is within the sandbox and return its canonical form
@@ -73,16 +102,40 @@ pub const PathValidator = struct {
         return canonical;
     }
 
+    /// Like validatePath, for what is done to the name itself, such as deleting: where the
+    /// last part is a link, the result is the link and not what it points to.
+    pub fn validateEntry(self: *const PathValidator, path: []const u8) ![]const u8 {
+        const name = std.fs.path.basename(path);
+        if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return self.validatePath(path);
+        if (std.mem.indexOfScalar(u8, path, 0) != null) return PathError.PathContainsNullByte;
+
+        const full = try std.fs.path.join(self.allocator, &.{ if (path[0] == '/') "/" else self.canonical_root, std.fs.path.dirname(path) orelse "." });
+        defer self.allocator.free(full);
+        const parent = try canonicalizePath(self.allocator, full);
+        defer self.allocator.free(parent);
+        const entry = try std.fs.path.join(self.allocator, &.{ parent, name });
+        errdefer self.allocator.free(entry);
+        if (!isPathWithinRoot(entry, self.canonical_root)) return PathError.PathOutsideSandbox;
+        return entry;
+    }
+
+    /// Whether a read-only path lies at or below this one.
+    pub fn holdsReadonly(self: *const PathValidator, canonical_path: []const u8) bool {
+        for (self.readonly) |p| if (isPathWithinRoot(p, canonical_path)) return true;
+        return false;
+    }
+
     /// Check if a validated path is writable
     pub fn isWritable(self: *const PathValidator, canonical_path: []const u8) bool {
+        for (self.readonly) |p| if (isPathWithinRoot(canonical_path, p)) return false;
+
         // If writable_paths is empty, entire sandbox is writable
-        if (self.writable_paths.len == 0) {
+        if (self.writable.len == 0) {
             return true;
         }
 
         // Check if path is under any writable path
-        for (self.writable_paths) |writable| {
-            // Resolve writable path relative to sandbox if needed
+        for (self.writable) |writable| {
             if (isPathWithinRoot(canonical_path, writable)) {
                 return true;
             }
@@ -90,15 +143,35 @@ pub const PathValidator = struct {
 
         return false;
     }
-
-    /// Check if a validated path is readable
-    pub fn isReadable(self: *const PathValidator, canonical_path: []const u8) bool {
-        _ = self;
-        _ = canonical_path;
-        // All paths within sandbox are readable
-        return true;
-    }
 };
+
+extern "c" fn fdopen(fd: c_int, mode: [*:0]const u8) ?*std.c.FILE;
+
+/// Opens one of the agent's own files in the sandbox, to write or to append. Commands can put
+/// a link in its place that leads anywhere, and that is not followed.
+pub fn openOwn(allocator: std.mem.Allocator, path: []const u8, how: enum { write, append }) !*std.c.FILE {
+    const path_z = try allocator.dupeSentinel(u8, path, 0);
+    defer allocator.free(path_z);
+    const fd = std.c.open(path_z, .{
+        .ACCMODE = .WRONLY,
+        .CREAT = true,
+        .TRUNC = how == .write,
+        .APPEND = how == .append,
+        .NOFOLLOW = true,
+        .NONBLOCK = true,
+        .CLOEXEC = true,
+    }, @as(std.c.mode_t, 0o644));
+    if (fd < 0) return error.OpenFailed;
+    return fdopen(fd, if (how == .write) "wb" else "ab") orelse {
+        _ = std.c.close(fd);
+        return error.OpenFailed;
+    };
+}
+
+pub fn isLink(path: [*:0]const u8) bool {
+    var buf: [1]u8 = undefined;
+    return std.c.readlink(path, &buf, buf.len) >= 0;
+}
 
 /// Canonicalize a path (resolve ., .., symlinks)
 /// Caller owns returned memory
@@ -180,6 +253,8 @@ fn manualCanonicalize(allocator: std.mem.Allocator, path: []const u8) ![]const u
 
 /// Check if path is within root directory
 fn isPathWithinRoot(path: []const u8, root: []const u8) bool {
+    if (std.mem.eql(u8, root, "/")) return path.len > 0 and path[0] == '/';
+
     // Path must start with root
     if (!std.mem.startsWith(u8, path, root)) {
         return false;

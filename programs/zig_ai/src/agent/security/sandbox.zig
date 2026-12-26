@@ -35,6 +35,8 @@ pub const SandboxConfig = struct {
     jail_profiles: ?[]const u8 = null,
     allowed_commands: []const []const u8 = &.{},
     banned_patterns: []const []const u8 = &.{},
+    /// Environment variables that commands get besides the usual ones.
+    pass_env: []const []const u8 = &.{},
 };
 
 pub const Sandbox = struct {
@@ -61,7 +63,7 @@ pub const Sandbox = struct {
     };
 
     pub fn init(allocator: std.mem.Allocator, config: SandboxConfig) !Sandbox {
-        const path_val = try path_validator.PathValidator.init(
+        var path_val = try path_validator.PathValidator.init(
             allocator,
             config.root,
             config.writable_paths,
@@ -92,9 +94,31 @@ pub const Sandbox = struct {
         const prefix = try self.jailArgs();
         errdefer self.freeArgs(prefix);
         // The program may write to /tmp in its jail, but the host never sees it.
-        const code = try process.wait(self.allocator, prefix, &.{"true"});
+        const env = try self.environment(self.allocator);
+        defer self.allocator.free(env);
+        const code = try process.wait(self.allocator, prefix, &.{"true"}, env);
         if (code != 0) return SandboxError.IsolationUnavailable;
         self.jail = prefix;
+    }
+
+    /// What a command gets of this process's environment. The rest, the providers' keys among
+    /// it, is not for programs that a model starts. The strings are the environment's own.
+    pub fn environment(self: *const Sandbox, allocator: std.mem.Allocator) ![:null]?[*:0]u8 {
+        var out: std.ArrayListUnmanaged(?[*:0]u8) = .empty;
+        errdefer out.deinit(allocator);
+        var i: usize = 0;
+        while (std.c.environ[i]) |entry| : (i += 1) {
+            const name = std.mem.sliceTo(std.mem.span(entry), '=');
+            if (passed(name, &.{ "PATH", "HOME", "USER", "LANG", "TERM", "TMPDIR" }) or
+                std.mem.startsWith(u8, name, "LC_") or passed(name, self.config.pass_env))
+                try out.append(allocator, entry);
+        }
+        return out.toOwnedSliceSentinel(allocator, null);
+    }
+
+    fn passed(name: []const u8, list: []const []const u8) bool {
+        for (list) |x| if (std.mem.eql(u8, x, name)) return true;
+        return false;
     }
 
     fn jailArgs(self: *Sandbox) ![]const [:0]const u8 {
@@ -166,6 +190,18 @@ pub const Sandbox = struct {
         }
 
         return canonical;
+    }
+
+    /// The name itself, a link not followed, where it may be deleted or moved with all that
+    /// is below it.
+    pub fn validateRemovable(self: *Sandbox, path: []const u8) ![]const u8 {
+        const entry = self.path_val.validateEntry(path) catch |err| return switch (err) {
+            error.OutOfMemory => SandboxError.OutOfMemory,
+            else => SandboxError.PathOutsideSandbox,
+        };
+        errdefer self.allocator.free(entry);
+        if (!self.isWritable(entry) or self.path_val.holdsReadonly(entry)) return SandboxError.PathNotWritable;
+        return entry;
     }
 
     /// Validate a command against security rules
