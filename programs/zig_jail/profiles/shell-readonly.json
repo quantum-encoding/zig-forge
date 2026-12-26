@@ -4,12 +4,9 @@
   "version": "1.0.0",
   "author": "Zig Guardian Forge",
   "threat_model": "Potentially destructive shell session - allows exploration without modification risk",
-
   "syscalls": {
     "default_action": "errno",
-    "comment": "Default to EPERM (errno 13) instead of kill - allows shell to continue on blocked operations",
     "errno_value": 13,
-
     "allowed": [
       "read",
       "write",
@@ -99,7 +96,6 @@
       "exit_group",
       "wait4",
       "waitid",
-      "waitpid",
       "poll",
       "ppoll",
       "select",
@@ -123,7 +119,6 @@
       "restart_syscall",
       "rseq"
     ],
-
     "blocked": [
       "unlink",
       "unlinkat",
@@ -154,7 +149,6 @@
       "syncfs",
       "flock",
       "mount",
-      "umount",
       "umount2",
       "pivot_root",
       "chroot",
@@ -187,95 +181,33 @@
       "sendmmsg",
       "shutdown",
       "setsockopt"
-    ],
-
-    "conditional": [
-      {
-        "comment": "Block any open() with write flags - this is the critical control",
-        "syscall": "open",
-        "rules": [
-          {
-            "description": "Block O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND - no write operations",
-            "arg": 1,
-            "op": "masked_eq",
-            "mask": "O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND",
-            "action_if_match": "errno",
-            "errno": 13
-          }
-        ]
-      },
-      {
-        "comment": "Block any openat() with write flags",
-        "syscall": "openat",
-        "rules": [
-          {
-            "description": "Block O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND - no write operations",
-            "arg": 2,
-            "op": "masked_eq",
-            "mask": "O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND",
-            "action_if_match": "errno",
-            "errno": 13
-          }
-        ]
-      }
     ]
   },
-
-  "capabilities": {
-    "comment": "Drop all capabilities - truly unprivileged shell",
-    "drop_all": true,
-    "keep": []
-  },
-
   "namespaces": {
-    "comment": "No namespace isolation - allow interaction with host system (read-only)",
-    "enabled": [],
     "network": "none"
   },
-
   "filesystem": {
-    "comment": "All paths are read-only via syscall blocking, no explicit path restrictions needed",
-    "protected_paths": ["*"],
-    "writable_sandbox": []
+    "hidden_paths": [
+      "~/.ssh",
+      "~/.gnupg",
+      "~/.aws",
+      "~/.config/gcloud",
+      "~/.azure",
+      "~/.kube",
+      "~/.docker",
+      "~/.netrc",
+      "~/.git-credentials",
+      "~/.password-store",
+      "~/.mozilla",
+      "~/.config/google-chrome",
+      "~/.config/chromium",
+      "~/.config/gh"
+    ]
   },
-
   "limits": {
     "max_open_files": 1024,
     "max_memory_mb": 512,
     "max_cpu_time_sec": 3600,
     "max_processes": 256
-  },
-
-  "audit": {
-    "log_violations": true,
-    "log_allowed": false,
-    "log_target": "stderr",
-    "auditd_integration": true,
-    "auditd_key": "zig_jail_shell_readonly"
-  },
-
-  "metadata": {
-    "created": "2025-10-06",
-    "tested_with": ["bash 5.x", "zsh 5.x", "fish 3.x"],
-    "use_cases": [
-      "Safe system exploration without modification risk",
-      "Read-only access for untrusted users",
-      "Forensic analysis where evidence must not be modified",
-      "Learning environment for shell commands",
-      "Automated log analysis scripts"
-    ],
-    "known_limitations": [
-      "Cannot write to ANY file (including /tmp/)",
-      "Cannot create files or directories",
-      "Cannot delete or rename anything",
-      "Cannot use network tools (nc, curl, wget) - socket syscalls blocked",
-      "Shell history will not be saved (cannot write ~/.bash_history)",
-      "Tab completion may be degraded (some shells write temp files)"
-    ],
-    "usage_examples": [
-      "zig-jail --profile=shell-readonly -- bash",
-      "zig-jail --profile=shell-readonly -- zsh -c 'ls -la /etc | grep passwd'",
-      "zig-jail --profile=shell-readonly -- fish"
-    ]
   }
 }

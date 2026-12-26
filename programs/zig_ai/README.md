@@ -10,7 +10,7 @@ Universal AI command-line tool and library written in Zig. Supports text generat
 - **Web Search**: Gemini google_search grounding with citations (seconds)
 - **Grok Search**: xAI Web Search and X/Twitter Search via Responses API with server-side tool usage tracking
 - **Deep Research**: Gemini Interactions API autonomous research agent (5-20 minutes)
-- **Agent Mode**: Autonomous task execution with 17 tools and security sandboxing
+- **Agent Mode**: Autonomous task execution with 17 tools, and rules for paths and commands
 - **Server-Side Tools (Grok)**: web_search, x_search, code_interpreter — auto-executed by xAI alongside client-side function tools, with citations
 - **Remote MCP Tools (Grok)**: Connect Grok to external MCP servers for server-side tool execution
 - **Collections Search (Grok)**: Search uploaded document collections (PDFs, CSVs, text) via file_search tool
@@ -485,7 +485,7 @@ See [Writing Schemas](#writing-schemas-for-structured-output) for schema format 
 
 ### Agent Mode
 
-Agent mode enables autonomous task execution with security sandboxing and tool calling across all 4 providers (Claude, Gemini, Grok, OpenAI). The AI can read/write files, search code, execute commands, and manage processes within a restricted environment. Session cost is displayed after each task.
+Agent mode enables autonomous task execution with tool calling across all 4 providers (Claude, Gemini, Grok, OpenAI). The AI can read/write files, search code, execute commands, and manage processes. Its own file tools stay below the sandbox root; commands that it runs have your rights (see *Security features*). Session cost is displayed after each task.
 
 ```bash
 # Run a task with sandbox
@@ -558,7 +558,8 @@ The `kill_process` tool has a built-in conditional safety check: it only allows 
 
 **Security features:**
 
-- **Path sandboxing**: All file operations restricted to sandbox root
+- **Path sandboxing**: The file tools are restricted to the sandbox root. Commands are not, unless `sandbox.isolation` is `jail`: one that is allowed runs with your rights, can open any file that you can and use the network, whatever `allow_network` says
+- **Jail**: With `sandbox.isolation` set to `jail`, every command runs in [zig-jail](../zig_jail) (Linux x86_64): only `writable_paths` can be written to, keys in the home directory are hidden, and there is no network without `allow_network`. Other files that you can read stay readable, and your environment variables are passed on. If no jail can be made, the agent doesn't start
 - **Permission tiers**: 4-tier system (auto/confirm/askpass/blocked) for all tools
 - **Deny-by-default commands**: Only explicitly allowed commands can run
 - **Banned patterns**: Secondary safety net blocks dangerous command patterns
@@ -627,7 +628,11 @@ Agent configs are stored in `~/.config/zig_ai/agents/` as JSON files:
 | `provider.name` | AI provider: `claude`, `openai`, `gemini`, `grok` |
 | `provider.max_tokens` | Max tokens per response (default: 32768) |
 | `provider.max_turns` | Max agentic turns before stopping (default: 50) |
-| `sandbox.root` | Root directory for all file operations |
+| `sandbox.root` | Root directory for the file tools and working directory of commands |
+| `sandbox.isolation` | `none` (default) or `jail` |
+| `sandbox.allow_network` | Holds with `isolation: jail` only |
+| `sandbox.jail_program` | zig-jail's path (default: `zig-jail` in `PATH`) |
+| `sandbox.jail_profiles` | Where its profiles `agent` and `agent-net` are (default: zig-jail's own) |
 | `sandbox.writable_paths` | Paths where writes are allowed |
 | `tools.enabled` | List of enabled tools (17 available) |
 | `tools.permissions.auto` | Native tools that run without confirmation |

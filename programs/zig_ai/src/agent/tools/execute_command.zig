@@ -18,12 +18,6 @@ fn getMonotonicNs() i128 {
     return @as(i128, ts.sec) * 1_000_000_000 + ts.nsec;
 }
 
-// std.c in Zig 0.16 only exposes `execve` (absolute-path exec). We
-// want PATH resolution so the agent can call `git`, `make`, etc.
-// without spelling out `/usr/bin/git`. Declaring execvp directly is
-// portable across macOS/Linux (POSIX).
-extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
-
 pub const ExecuteCommandArgs = struct {
     command: []const u8,
     working_dir: []const u8 = ".",
@@ -56,7 +50,7 @@ pub fn execute(
     defer allocator.free(work_dir);
 
     // Execute command
-    const result = runCommand(allocator, args.command, work_dir, exec_config, proc_table) catch |err| {
+    const result = runCommand(allocator, sandbox.jail, args.command, work_dir, exec_config, proc_table) catch |err| {
         const msg = switch (err) {
             error.Timeout => "Command timed out",
             error.ForkFailed => "Failed to execute command",
@@ -94,8 +88,12 @@ pub fn execute(
 /// could reason about a different token stream than the one handed to
 /// execvp. Re-running the deterministic parser on the same immutable
 /// `command` string yields exactly the argv the validator approved.
+///
+/// `jail` comes before the command's own argv: with it, zig-jail starts the command, and there
+/// is no way back to a bare run when it can't.
 fn runCommand(
     allocator: std.mem.Allocator,
+    jail: []const [:0]const u8,
     command: []const u8,
     work_dir: []const u8,
     exec_config: config.ExecuteCommandConfig,
@@ -119,6 +117,7 @@ fn runCommand(
     var argv_ptrs: std.ArrayListUnmanaged(?[*:0]const u8) = .empty;
     defer argv_ptrs.deinit(allocator);
 
+    for (jail) |x| try argv_ptrs.append(allocator, x.ptr);
     for (parsed.args) |tok| {
         const z = try allocator.allocSentinel(u8, tok.len, 0);
         @memcpy(z, tok);
@@ -174,11 +173,11 @@ fn runCommand(
         // command parser (the same tokens the validator approved);
         // no shell is invoked, so shell metacharacters in argv items
         // are inert.
-        const prog: [*:0]const u8 = argv_storage.items[0].ptr;
+        const prog: [*:0]const u8 = argv_ptrs.items[0].?;
         // execvp takes a non-const argv per POSIX signature, but
         // it does not modify the elements. The cast is required
         // to satisfy the type.
-        _ = execvp(prog, @ptrCast(argv_ptrs.items.ptr));
+        _ = security.process.execvp(prog, @ptrCast(argv_ptrs.items.ptr));
         std.c.exit(127);
     }
 
@@ -285,6 +284,7 @@ fn runCommand(
         const header = try std.fmt.allocPrint(allocator, "Command exited with code {d}", .{exit_code});
         defer allocator.free(header);
         try error_msg.appendSlice(allocator, header);
+        if (jail.len > 0 and exit_code == 125) try error_msg.appendSlice(allocator, " (zig-jail's own code for a jail that could not be made; the command did not run)");
 
         if (stderr_output.items.len > 0) {
             try error_msg.appendSlice(allocator, "\nstderr: ");
@@ -327,4 +327,55 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !ExecuteCom
         .command = try allocator.dupe(u8, command.string),
         .working_dir = if (obj.get("working_dir")) |w| try allocator.dupe(u8, w.string) else try allocator.dupe(u8, "."),
     };
+}
+
+// Needs a real zig-jail: ZIG_AI_JAIL is its path, ZIG_AI_JAIL_PROFILES its profiles.
+test "commands in a jail" {
+    const program = std.mem.span(std.c.getenv("ZIG_AI_JAIL") orelse return error.SkipZigTest);
+    const profiles = std.mem.span(std.c.getenv("ZIG_AI_JAIL_PROFILES") orelse return error.SkipZigTest);
+    const a = std.testing.allocator;
+    const base = try std.fmt.allocPrintSentinel(a, "{s}/.zig-ai-jail.{d}", .{ std.mem.span(std.c.getenv("HOME").?), std.c.getpid() }, 0);
+    defer a.free(base);
+    const work = try std.fmt.allocPrintSentinel(a, "{s}/work", .{base}, 0);
+    defer a.free(work);
+    for ([_][:0]const u8{ base, work }) |d| try std.testing.expectEqual(@as(c_int, 0), std.c.mkdir(d, 0o700));
+    defer {
+        _ = std.c.rmdir(work);
+        _ = std.c.rmdir(base);
+    }
+
+    var sandbox = try security.Sandbox.init(a, .{
+        .root = base,
+        .writable_paths = &.{"work"},
+        .allowed_commands = &.{ "sh", "cat" },
+        .isolation = .jail,
+        .jail_program = program,
+        .jail_profiles = profiles,
+    });
+    defer sandbox.deinit();
+    try sandbox.isolate();
+    try std.testing.expect(sandbox.hasStrongIsolation());
+
+    const cases = [_]struct { command: []const u8, ok: bool, out: []const u8 = "" }{
+        .{ .command = "sh -c 'pwd'", .ok = true, .out = base },
+        .{ .command = "sh -c 'echo x > work/f && cat work/f && rm work/f'", .ok = true, .out = "x" },
+        .{ .command = "sh -c 'echo x > f'", .ok = false },
+        .{ .command = "sh -c 'echo x > $HOME/.zig-ai-out'", .ok = false },
+        .{ .command = "sh -c 'grep -vq lo: /proc/net/dev; test $(grep -c : /proc/net/dev) = 1 && echo alone'", .ok = true, .out = "alone" },
+        .{ .command = "sh -c 'exit 3'", .ok = false },
+    };
+    for (cases) |c| {
+        var got = try execute(a, &sandbox, .{ .command = c.command }, .{}, null);
+        defer got.deinit();
+        try std.testing.expectEqual(c.ok, got.success);
+        if (c.ok) try std.testing.expectEqualStrings(c.out, std.mem.trim(u8, got.content, "\n"));
+    }
+
+    // The jail is gone after it was tried: an error, and the command didn't run.
+    a.free(sandbox.jail[0]);
+    @constCast(sandbox.jail)[0] = try a.dupeSentinel(u8, "/nosuch/zig-jail", 0);
+    var got = try execute(a, &sandbox, .{ .command = "sh -c 'echo ran'" }, .{}, null);
+    defer got.deinit();
+    try std.testing.expect(!got.success);
+    try std.testing.expectEqualStrings("", got.content);
 }

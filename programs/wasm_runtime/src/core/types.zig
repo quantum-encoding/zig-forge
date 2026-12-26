@@ -13,7 +13,6 @@ pub const ValType = enum(u8) {
     i64 = 0x7E,
     f32 = 0x7D,
     f64 = 0x7C,
-    v128 = 0x7B, // SIMD
     funcref = 0x70,
     externref = 0x6F,
 
@@ -21,9 +20,12 @@ pub const ValType = enum(u8) {
         return switch (self) {
             .i32, .f32 => 4,
             .i64, .f64 => 8,
-            .v128 => 16,
             .funcref, .externref => @sizeOf(usize),
         };
+    }
+
+    pub fn isRef(self: ValType) bool {
+        return self == .funcref or self == .externref;
     }
 };
 
@@ -33,7 +35,6 @@ pub const Value = union(ValType) {
     i64: i64,
     f32: f32,
     f64: f64,
-    v128: u128,
     funcref: ?u32, // Function index or null
     externref: ?*anyopaque,
 
@@ -77,6 +78,30 @@ pub const Value = union(ValType) {
         };
     }
 
+    /// The bits as the interpreter keeps them: validated code needs no tags. Every
+    /// type's zero (null for references) is slot 0.
+    pub fn toSlot(self: Value) u64 {
+        return switch (self) {
+            .i32 => |v| @as(u32, @bitCast(v)),
+            .i64 => |v| @bitCast(v),
+            .f32 => |v| @as(u32, @bitCast(v)),
+            .f64 => |v| @bitCast(v),
+            .funcref => |v| if (v) |i| @as(u64, i) + 1 else 0,
+            .externref => |v| @intFromPtr(v),
+        };
+    }
+
+    pub fn fromSlot(t: ValType, slot: u64) Value {
+        return switch (t) {
+            .i32 => .{ .i32 = @bitCast(@as(u32, @truncate(slot))) },
+            .i64 => .{ .i64 = @bitCast(slot) },
+            .f32 => .{ .f32 = @bitCast(@as(u32, @truncate(slot))) },
+            .f64 => .{ .f64 = @bitCast(slot) },
+            .funcref => .{ .funcref = if (slot == 0) null else @intCast(slot - 1) },
+            .externref => .{ .externref = @ptrFromInt(@as(usize, @intCast(slot))) },
+        };
+    }
+
     pub fn eql(self: Value, other: Value) bool {
         if (@intFromEnum(self) != @intFromEnum(other)) return false;
         return switch (self) {
@@ -84,7 +109,6 @@ pub const Value = union(ValType) {
             .i64 => |v| v == other.i64,
             .f32 => |v| v == other.f32,
             .f64 => |v| v == other.f64,
-            .v128 => |v| v == other.v128,
             .funcref => |v| v == other.funcref,
             .externref => |v| v == other.externref,
         };
@@ -96,7 +120,6 @@ pub const Value = union(ValType) {
             .i64 => |v| try writer.print("i64:{d}", .{v}),
             .f32 => |v| try writer.print("f32:{d}", .{v}),
             .f64 => |v| try writer.print("f64:{d}", .{v}),
-            .v128 => |v| try writer.print("v128:{x}", .{v}),
             .funcref => |v| if (v) |idx| try writer.print("funcref:{d}", .{idx}) else try writer.writeAll("funcref:null"),
             .externref => |v| if (v) |ptr| try writer.print("externref:{*}", .{ptr}) else try writer.writeAll("externref:null"),
         }
@@ -191,12 +214,19 @@ pub const Export = struct {
 /// Element segment
 pub const Elem = struct {
     type: ValType,
-    init: []const InitExpr,
-    /// True when each `init[i].instrs` is a heap-allocated synthesized
-    /// encoding (the funcidx-vector forms) rather than a slice borrowed from
-    /// the module buffer (the element-expression forms).
-    owns_init_bytes: bool = false,
+    init: Init,
     mode: Mode,
+
+    pub const Init = union(enum) {
+        funcs: []const u32,
+        exprs: []const InitExpr,
+
+        pub fn len(self: Init) usize {
+            return switch (self) {
+                inline else => |list| list.len,
+            };
+        }
+    };
 
     pub const Mode = union(enum) {
         passive: void,
@@ -224,7 +254,8 @@ pub const Data = struct {
 
 /// Initialization expression (constant expression)
 pub const InitExpr = struct {
-    instrs: []const u8, // Encoded instructions
+    /// Encoded instructions with their `end`, borrowed from the module's bytes.
+    instrs: []const u8,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════

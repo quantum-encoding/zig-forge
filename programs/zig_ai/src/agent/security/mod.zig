@@ -8,6 +8,7 @@ pub const path_validator = @import("path_validator.zig");
 pub const command_parser = @import("command_parser.zig");
 pub const command_validator = @import("command_validator.zig");
 pub const sandbox = @import("sandbox.zig");
+pub const process = @import("process.zig");
 
 // Re-export main types
 pub const PathValidator = path_validator.PathValidator;
@@ -21,6 +22,7 @@ pub const CommandError = command_validator.CommandError;
 
 pub const Sandbox = sandbox.Sandbox;
 pub const SandboxConfig = sandbox.SandboxConfig;
+pub const Isolation = sandbox.Isolation;
 pub const SandboxError = sandbox.SandboxError;
 
 // Re-export defaults

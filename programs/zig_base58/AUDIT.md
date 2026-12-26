@@ -32,5 +32,4 @@ No fault was found in what is encoded, decoded or refused.
 
 ## Not looked at
 
-`src/bench.zig`. The caller's copies of a key, and the results, are the caller's to wipe. `IMPLEMENTATION.md` and
-`PROJECT_INDEX.md` are out of date (a development version of Zig, paths of another machine) and were left so.
+`src/bench.zig`. The caller's copies of a key, and the results, are the caller's to wipe.

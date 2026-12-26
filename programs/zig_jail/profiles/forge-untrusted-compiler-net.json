@@ -4,11 +4,8 @@
   "version": "1.0.0",
   "author": "JesterNet Quantum Forge",
   "threat_model": "Untrusted code compilation with dependency fetching - HIGHEST PRIVILEGE PROFILE - Use with caution",
-
   "syscalls": {
     "default_action": "kill",
-    "comment": "Default to SECCOMP_RET_KILL - any unlisted syscall terminates process",
-
     "allowed": [
       "read",
       "write",
@@ -156,7 +153,6 @@
       "rseq",
       "execve",
       "execveat",
-      "faccessat",
       "memfd_create",
       "mkdir",
       "mkdirat",
@@ -188,9 +184,11 @@
       "getsockopt",
       "membarrier",
       "symlink",
-      "symlinkat"
+      "symlinkat",
+      "tgkill",
+      "utimensat",
+      "fallocate"
     ],
-
     "blocked": [
       "rmdir",
       "link",
@@ -202,7 +200,6 @@
       "lchown",
       "fchownat",
       "mount",
-      "umount",
       "umount2",
       "pivot_root",
       "chroot",
@@ -237,76 +234,31 @@
       "personality"
     ]
   },
-
-  "capabilities": {
-    "comment": "Drop all Linux capabilities - process runs as unprivileged user",
-    "drop_all": true,
-    "keep": []
+  "namespaces": {
+    "network": "host"
   },
-
   "filesystem": {
-    "comment": "Compilers can read system libraries and write to sandbox - network enabled for dependency fetching",
-    "protected_paths": [
-      "/boot/",
-      "/sys/",
-      "/proc/sys/"
-    ],
-    "writable_sandbox": [
-      "/tmp/",
-      "/home/founder/sandbox/",
-      "/home/founder/tmp/",
-      "/home/founder/agent_sandboxes/",
-      "/home/founder/crucible/",
-      "/var/tmp/",
-      "/home/founder/.cargo/",
-      "/home/founder/.rustup/"
+    "hidden_paths": [
+      "~/.ssh",
+      "~/.gnupg",
+      "~/.aws",
+      "~/.config/gcloud",
+      "~/.azure",
+      "~/.kube",
+      "~/.docker",
+      "~/.netrc",
+      "~/.git-credentials",
+      "~/.password-store",
+      "~/.mozilla",
+      "~/.config/google-chrome",
+      "~/.config/chromium",
+      "~/.config/gh"
     ]
   },
-
   "limits": {
-    "comment": "Resource limits for compilation with network access",
     "max_open_files": 4096,
     "max_memory_mb": 12288,
     "max_cpu_time_sec": 1200,
     "max_processes": 512
-  },
-
-  "metadata": {
-    "created": "2025-10-19",
-    "forged_by": "JesterNet Quantum Encoding Doctrine",
-    "doctrine": "THE UNCHAINED CRUCIBLE - Doctrine of Graduated Sanction",
-    "tested_with": ["cargo", "npm", "go mod", "git"],
-    "use_cases": [
-      "Building Rust projects with cargo (fetches from crates.io)",
-      "Installing npm packages with network access",
-      "Go module downloads (go mod download)",
-      "Git cloning and submodule updates",
-      "Any compiler workflow requiring network dependency resolution"
-    ],
-    "security_implications": [
-      "⚠️ NETWORK ACCESS GRANTED - Process can connect to internet",
-      "✅ Still sandboxed to workspace - cannot modify system files",
-      "✅ Cannot escalate privileges or load kernel modules",
-      "✅ Cannot use ptrace or access other processes",
-      "⚠️ Can download and execute code from package registries",
-      "⚠️ Trust the source code being compiled - AI-generated code may attempt malicious network activity"
-    ],
-    "known_limitations": [
-      "Subprocess creation allowed (compilers spawn multiple processes)",
-      "Network enabled - CAN fetch dependencies from internet",
-      "Increased resource limits (12GB RAM, 512 processes)",
-      "Writes allowed to ~/.cargo and ~/.rustup for dependency caching"
-    ],
-    "when_to_use": [
-      "Building Rust projects that declare dependencies in Cargo.toml",
-      "Installing Node.js packages from npm registry",
-      "Go projects using external modules",
-      "Any build process requiring network dependency resolution"
-    ],
-    "when_not_to_use": [
-      "Compiling standalone files with no dependencies (use compiler-safe instead)",
-      "Running untrusted code in air-gapped environments",
-      "When network access to package registries is a security concern"
-    ]
   }
 }

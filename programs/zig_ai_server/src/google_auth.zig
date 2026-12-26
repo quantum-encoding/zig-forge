@@ -36,8 +36,7 @@ const ALLOWED_CLIENT_IDS = [_][]const u8{
     "967904281608-e0u8a4odho83k8ctgs6ju98tcg5p6h30.apps.googleusercontent.com", // VWG web
 };
 
-/// JWKS cache — refreshed every 24h or on kid miss
-var google_cache: ?oidc.JwksCache = null;
+var google_keys: oidc.KeySource = .{ .url = GOOGLE_JWKS_URL };
 
 // ── Request ────────────────────────────────────────────────────
 
@@ -106,34 +105,11 @@ pub fn handle(
 
     const now = oidc.epochSeconds(io);
 
-    // Ensure JWKS cache is fresh
-    if (google_cache == null or google_cache.?.isStale(now)) {
-        google_cache = oidc.fetchJwks(allocator, &ctx.http_client, GOOGLE_JWKS_URL, now) catch {
-            std.debug.print("  Google JWKS fetch failed\n", .{});
-            return .{ .status = .service_unavailable, .body =
-                \\{"error":"service_unavailable","message":"Failed to fetch Google signing keys"}
-            };
-        };
-        std.debug.print("  Google JWKS: cached {d} keys\n", .{google_cache.?.count});
-    }
-
-    // Verify JWT signature + extract claims
-    var claims = oidc.verifyJwt(allocator, parsed.value.id_token, &google_cache.?) catch |err| {
-        // On KeyNotFound, try refreshing JWKS (key rotation)
-        if (err == error.KeyNotFound) {
-            google_cache = oidc.fetchJwks(allocator, &ctx.http_client, GOOGLE_JWKS_URL, now) catch {
-                return .{ .status = .unauthorized, .body =
-                    \\{"error":"authentication_error","message":"Failed to verify Google ID token (key refresh failed)"}
-                };
-            };
-            var retry_claims = oidc.verifyJwt(allocator, parsed.value.id_token, &google_cache.?) catch {
-                return .{ .status = .unauthorized, .body =
-                    \\{"error":"authentication_error","message":"Invalid or expired Google ID token"}
-                };
-            };
-            return processVerifiedClaims(allocator, io, s, &retry_claims, now);
-        }
+    var claims = google_keys.verify(allocator, &ctx.clients, parsed.value.id_token, now) catch |err| {
         std.debug.print("  Google JWT verify failed: {}\n", .{err});
+        if (err == error.JwksFetchFailed) return .{ .status = .service_unavailable, .body =
+            \\{"error":"service_unavailable","message":"Failed to fetch Google signing keys"}
+        };
         return .{ .status = .unauthorized, .body =
             \\{"error":"authentication_error","message":"Invalid or expired Google ID token"}
         };
