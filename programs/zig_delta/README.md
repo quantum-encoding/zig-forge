@@ -50,6 +50,7 @@ labels. `r.conflicts` is 0 if nobody has to look at it. Lines are compared by
 ```sh
 zdelta diff OLD NEW PATCH
 zdelta apply --sha256 HASH OLD PATCH NEW     # PATCH may be -, or one of bsdiff
+zdelta apply --max-size BYTES OLD PATCH NEW  # 64 GiB without it
 zdelta info PATCH
 zdelta merge --diff3 OURS BASE THEIRS        # as git merge-file
 ```
@@ -111,7 +112,7 @@ The merges that differ come from the comparison of lines: git and GNU diff, whos
 goes, do not always find the same changes. That was looked into for the 44 that differed in an
 earlier run: in each, `git diff` and GNU `diff` did not agree on the changes either.
 
-Not run: Zigix, Linux on ARM64, files of more than 120 MB, and Zig 0.16.
+Not run: Zigix, Linux on ARM64, and files of more than 120 MB, except for zeros.
 
 ## Not supported
 

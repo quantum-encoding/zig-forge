@@ -50,7 +50,35 @@ pub fn build(b: *std.Build) void {
 
     const cli = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize });
     cli.addImport("delta", core);
-    b.installArtifact(b.addExecutable(.{ .name = "zdelta", .root_module = cli, .use_llvm = true, .use_lld = lld }));
+    const exe = b.addExecutable(.{ .name = "zdelta", .root_module = cli, .use_llvm = true, .use_lld = lld });
+    b.installArtifact(exe);
+
+    // Patches of 512 MiB of zeros, by both formats: the size counts before anything is made.
+    const mib: [1 << 20]u8 = @splat(0);
+    const files = b.addWriteFiles();
+    const old = [_]std.Build.LazyPath{ files.add("mib", &mib), files.add("one", "x") };
+    for ([_][]const u8{ "zeros.zdelta", "zeros.bsdiff" }, old) |name, from| for ([_]bool{ false, true }) |hash| {
+        const run = b.addRunArtifact(exe);
+        run.addArg("apply");
+        if (hash) run.addArgs(&.{ "--sha256", "9acca8e8c22201155389f65abbf6bc9723edc7384ead80503839f49dcc56d767" });
+        run.addArgs(&.{ "--max-size", "536870911" });
+        run.addFileArg(from);
+        run.addFileArg(b.path(b.fmt("vectors/{s}", .{name})));
+        _ = run.addOutputFileArg("new");
+        run.addCheck(.{ .expect_stderr_exact = "zdelta: the patch makes a file of 536870912 bytes, and --max-size is 536870911\n" });
+        run.expectExitCode(1);
+        test_step.dependOn(&run.step);
+    };
+    // As large as allowed is allowed.
+    for ([_][]const u8{ "sqlite.zdelta", "sqlite.bsdiff" }) |name| {
+        const run = b.addRunArtifact(exe);
+        run.addArgs(&.{ "apply", "--max-size", "60000", "--sha256", "b96553d7bb9925ddd62cbe9efe7cf3b7e06aae66ccfe14996376c33f3ab64e27" });
+        run.addFileArg(b.path("vectors/sqlite.old"));
+        run.addFileArg(b.path(b.fmt("vectors/{s}", .{name})));
+        _ = run.addOutputFileArg("new");
+        run.expectExitCode(0);
+        test_step.dependOn(&run.step);
+    }
 }
 
 /// The comparison of lines.
