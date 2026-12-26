@@ -3586,14 +3586,14 @@ test "a CR still in the queue does not outlive the agent it was for; others' key
         }
         try p.input().bytes.appendSlice(alloc, "\rk");
         // No process has the pipe in its foreground: the agent is gone.
-        try srv.submits.append(alloc, .{ .pane_id = 1, .conn = asker[0], .proto = .runner, .payload = try alloc.dupe(u8, "hi"), .paste = true, .enter = true, .agent = 1, .state = .entering, .end = 101, .landed = landed });
+        try srv.submits.append(alloc, .{ .pane_id = 1, .conn = asker[0], .proto = .cmd, .payload = try alloc.dupe(u8, "hi"), .paste = true, .enter = true, .agent = 1, .state = .entering, .end = 101, .landed = landed });
         _ = srv.tendInput(nowNs());
 
         var buf: [512]u8 = undefined;
         try std.testing.expectEqualStrings("k", buf[0..try sys.read(typed[0], &buf)]);
         try std.testing.expectEqual(p.input().given, p.input().taken);
         const answer = buf[0..try sys.read(asker[1], &buf)];
-        try std.testing.expect(std.mem.indexOf(u8, answer, "\"receipt\":\"failed\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, answer, "\"ok\":false") != null);
         try std.testing.expect(std.mem.indexOf(u8, answer, "NOT submitted") != null);
     }
 }
