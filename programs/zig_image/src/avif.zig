@@ -227,7 +227,7 @@ const Meta = struct {
                             const indexes = try a.alloc(u16, try r.int(u8));
                             for (indexes) |*o| o.* = if (flags & 1 == 1) try r.int(u16) else blk: {
                                 const v: u16 = try r.int(u8);
-                                break :blk (v & 0x80) << 8 | v & 0x7f;
+                                break :blk ((v & 0x80) << 8) | (v & 0x7f);
                             };
                             try associations.append(a, .{ .id = id, .indexes = indexes });
                         }

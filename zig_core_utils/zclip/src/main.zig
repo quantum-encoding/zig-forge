@@ -6,6 +6,7 @@ const sys = core.sys;
 const local = core.digest.local;
 const x11 = core.digest.x11;
 const wayland = core.digest.wayland;
+const toUtf8 = @import("latin1.zig").toUtf8;
 
 pub const std_options = core.std_options;
 
@@ -138,7 +139,8 @@ const Sink = struct {
     pub fn write(k: *Sink, b: []const u8, latin1: bool) void {
         k.count += b.len;
         if (!latin1) return k.put(b);
-        for (b) |c| if (c < 128) k.put(&.{c}) else k.put(&.{ 0xc0 | c >> 6, 0x80 | c & 63 });
+        var two: [2]u8 = undefined;
+        for (b) |c| k.put(toUtf8(c, &two));
     }
     fn put(k: *Sink, b: []const u8) void {
         if (!k.chomp) return core.out.write(b);
