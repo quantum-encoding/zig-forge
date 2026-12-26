@@ -101,6 +101,16 @@ def rest(s):
     return b"".join(out).decode(errors="replace")
 
 
+def rss():
+    """What the server holds in memory, in MiB."""
+    try:
+        with open(f"/proc/{srv.p.pid}/status") as f:
+            kib = next(l.split()[1] for l in f if l.startswith("VmRSS"))
+    except FileNotFoundError:   # macOS
+        kib = subprocess.run(["ps", "-o", "rss=", "-p", str(srv.p.pid)], capture_output=True, text=True, check=True).stdout
+    return int(kib) >> 10
+
+
 def closed(s):
     """Whether the server has hung up."""
     try:
@@ -297,10 +307,6 @@ def drip():
 beside("one that sends a byte now and then", drip)
 
 
-def rss():
-    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(srv.p.pid)], capture_output=True, text=True).stdout or 0) >> 10
-
-
 def unfinished(n, secs, beside=None):
     """`n` requests of 7 MiB that never end: all of it as fast as it goes, then a byte now
     and then. How much the server grew, how many it kept, and what `beside` returned."""
@@ -457,14 +463,14 @@ def many_histories():
             s.sendall(b'{"history":{"from":-5000,"count":5000}}\n')
     except OSError:
         pass
-    rss = int(subprocess.run(["ps", "-o", "rss=", "-p", str(srv.p.pid)], capture_output=True, text=True).stdout or 0)
+    held = rss()
     s.close()
-    return rss
+    return held
 
 
 if not MEASURE:
-    rss = many_histories()
-    ok("a viewer that asks and does not read does not fill the memory", rss < 600 << 10, f"{rss >> 10} MiB")
+    held = many_histories()
+    ok("a viewer that asks and does not read does not fill the memory", held < 600, f"{held} MiB")
 
 # ── A program that does not read what is typed ──────────────────────────────
 deaf = srv.run("stty raw -echo; echo ready; sleep 600")
