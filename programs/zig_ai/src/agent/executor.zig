@@ -5,6 +5,7 @@
 //! Handles tool calling, conversation management, and provider integration
 
 const std = @import("std");
+const reply = @import("../reply.zig");
 const config = @import("config.zig");
 const security = @import("security/mod.zig");
 const tools = @import("tools/mod.zig");
@@ -249,6 +250,7 @@ pub const AgentExecutor = struct {
             defer client.deinit();
             var req_config = ai.ClaudeClient.defaultConfig();
             req_config.max_tokens = self.agent_config.provider.max_tokens;
+            req_config.timeout_ms = reply.longest_ms;
             req_config.temperature = self.agent_config.provider.temperature;
             req_config.system_prompt = system_prompt.items;
             return self.runAgenticLoop(ai.ClaudeClient, &client, task, req_config);
@@ -257,6 +259,7 @@ pub const AgentExecutor = struct {
             defer client.deinit();
             var req_config = ai.GeminiClient.defaultConfig();
             req_config.max_tokens = self.agent_config.provider.max_tokens;
+            req_config.timeout_ms = reply.longest_ms;
             req_config.temperature = self.agent_config.provider.temperature;
             req_config.system_prompt = system_prompt.items;
             return self.runAgenticLoop(ai.GeminiClient, &client, task, req_config);
@@ -265,6 +268,7 @@ pub const AgentExecutor = struct {
             defer client.deinit();
             var req_config = ai.OpenAIClient.defaultConfig();
             req_config.max_tokens = self.agent_config.provider.max_tokens;
+            req_config.timeout_ms = reply.longest_ms;
             req_config.temperature = self.agent_config.provider.temperature;
             req_config.system_prompt = system_prompt.items;
             return self.runAgenticLoop(ai.OpenAIClient, &client, task, req_config);
@@ -273,6 +277,7 @@ pub const AgentExecutor = struct {
             defer client.deinit();
             var req_config = ai.GrokClient.defaultConfig();
             req_config.max_tokens = self.agent_config.provider.max_tokens;
+            req_config.timeout_ms = reply.longest_ms;
             req_config.temperature = self.agent_config.provider.temperature;
             req_config.system_prompt = system_prompt.items;
             req_config.server_tools = self.server_tools;
