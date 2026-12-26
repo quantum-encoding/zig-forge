@@ -20,14 +20,17 @@ made up or of another set, on the Pi's 32 bits too, and what is left of a secret
 - The multiplication used tables, at addresses that depend on the secret. It has none.
 - Shares and coefficients are zeroed in a way that the compiler may not leave out.
 - Comments called the format SLIP-39. It is not.
+- With exactly as many shares as the threshold, a wrong one gave a wrong secret and no error. Format 2 shares a tag
+  with the secret and names the set. Format 1 is read as before, and its result says that it is unchecked.
 
 ## Run
 
 | What | Result |
 |---|---|
-| `zig build test-crypto`, empty cache, Debug and ReleaseFast | 24 of 24, with Zig 0.16.0 too; the 12 of ReleaseSafe on ARMv6 (QEMU) |
-| Sharing and combining against python-shamir-mnemonic 0.3.0, thresholds to 16, up to 255 shares, a wrong share among more than enough | 2,123,476 cases, and 447,902 as a 32-bit ARM program: no difference |
-| 15 changes to the code, one at a time | a test fails for each |
+| `zig build test-crypto`, empty cache, Debug and ReleaseFast | 32 of 32, with Zig 0.16.0 too; the 16 of ReleaseSafe on ARMv6 (QEMU) |
+| Sharing and combining against python-shamir-mnemonic 0.3.0, thresholds to 16, up to 255 shares, a wrong share among more than enough | before format 2: 2,123,476 cases, and 447,902 as a 32-bit ARM program: no difference |
+| Both formats against a second implementation in Python: shares split there or here, changed, cut, mixed | 3,118,664 cases, and 2,229,769 as a 32-bit ARM program: no difference |
+| 28 changes to the code, one at a time | a test fails for each |
 | `zig-lens --strict` | clean |
 
 Of the new tests, those of shares that do not belong together, of the serialized form and of the words fail with
@@ -35,7 +38,5 @@ the old code. Those of the reference shares and of freed memory pass with it.
 
 ## Not looked at, and left
 
-- With exactly as many shares as the threshold, a wrong one gives a wrong secret and no error. To notice it the
-  format would need a digest or a mark of the set.
 - The display, the menus and the input. The screens do not use the crypto yet.
 - Real hardware, and timing by measurement.
