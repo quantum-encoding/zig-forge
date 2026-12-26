@@ -76,16 +76,17 @@ pub fn build(b: *std.Build) void {
     // the crypto module only (no terminal I/O), so the Shamir tests — including
     // the FIPS-197 external vector and the split->combine regression — run green
     // and verifiably under the build system.
-    const crypto_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/crypto.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-
-    const run_crypto_tests = b.addRunArtifact(crypto_tests);
     const crypto_test_step = b.step("test-crypto", "Run crypto (Shamir SSS) tests only");
-    crypto_test_step.dependOn(&run_crypto_tests.step);
+    // ReleaseFast too: only there does it show whether secrets are wiped.
+    for ([_]Optimize{ optimize, Optimize.ReleaseFast }) |mode| {
+        const crypto_tests = b.addTest(.{
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/crypto.zig"),
+                .target = target,
+                .optimize = mode,
+                .link_libc = true,
+            }),
+        });
+        crypto_test_step.dependOn(&b.addRunArtifact(crypto_tests).step);
+    }
 }

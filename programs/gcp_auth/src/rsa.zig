@@ -150,7 +150,10 @@ fn parseDerElement(bytes: []const u8, index: u32) ParseError!der.Element {
 /// Parse a PEM-encoded PKCS#8 private key (as found in GCP service account JSON).
 pub fn parsePrivateKeyPem(allocator: std.mem.Allocator, pem: []const u8) ParseError!RsaPrivateKey {
     const der_bytes = try decodePem(allocator, pem);
-    errdefer allocator.free(der_bytes);
+    errdefer {
+        crypto.secureZero(u8, der_bytes);
+        allocator.free(der_bytes);
+    }
     return parsePkcs8Der(allocator, der_bytes);
 }
 
@@ -166,7 +169,10 @@ fn decodePem(allocator: std.mem.Allocator, pem: []const u8) ParseError![]u8 {
     // Extract base64 content, stripping whitespace/newlines
     const b64_dirty = pem[after_begin..end_idx];
     var b64_clean = allocator.alloc(u8, b64_dirty.len) catch return error.OutOfMemory;
-    defer allocator.free(b64_clean);
+    defer {
+        crypto.secureZero(u8, b64_clean);
+        allocator.free(b64_clean);
+    }
 
     var clean_len: usize = 0;
     for (b64_dirty) |c| {
@@ -179,7 +185,10 @@ fn decodePem(allocator: std.mem.Allocator, pem: []const u8) ParseError![]u8 {
     const b64_input = b64_clean[0..clean_len];
     const decoded_len = std.base64.standard.Decoder.calcSizeForSlice(b64_input) catch return error.InvalidPem;
     const der_bytes = allocator.alloc(u8, decoded_len) catch return error.OutOfMemory;
-    errdefer allocator.free(der_bytes);
+    errdefer {
+        crypto.secureZero(u8, der_bytes);
+        allocator.free(der_bytes);
+    }
 
     std.base64.standard.Decoder.decode(der_bytes, b64_input) catch return error.InvalidPem;
     return der_bytes;
@@ -251,14 +260,15 @@ fn parsePkcs8Der(allocator: std.mem.Allocator, der_bytes: []u8) ParseError!RsaPr
     if (e_elem.identifier.tag != .integer) return error.InvalidRsaKey;
     var e_bytes = inner_bytes[e_elem.slice.start..e_elem.slice.end];
     while (e_bytes.len > 0 and e_bytes[0] == 0) e_bytes = e_bytes[1..];
-    if (e_bytes.len == 0) return error.InvalidRsaKey;
+    if (e_bytes.len == 0 or e_bytes.len > n_bytes.len) return error.InvalidRsaKey;
 
     // Private exponent (d)
     const d_elem = try parseDerElement(inner_bytes, e_elem.slice.end);
     if (d_elem.identifier.tag != .integer) return error.InvalidRsaKey;
     var d_bytes = inner_bytes[d_elem.slice.start..d_elem.slice.end];
     while (d_bytes.len > 0 and d_bytes[0] == 0) d_bytes = d_bytes[1..];
-    if (d_bytes.len == 0) return error.InvalidRsaKey;
+    // The time of a signature grows with it.
+    if (d_bytes.len == 0 or d_bytes.len > n_bytes.len) return error.InvalidRsaKey;
 
     // Create the modulus for ff arithmetic
     const modulus = Modulus.fromBytes(n_bytes, .big) catch return error.InvalidRsaKey;
