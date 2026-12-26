@@ -760,6 +760,9 @@ test "what a power cut leaves of zpkg's own writing is not taken for a person's"
         .{ .path = c1.path, .is = c1.old.? ++ c1.new.?[700..1024] ++ zeros[0..876] },
         .{ .path = c1.path, .is = c1.old.? ++ c1.new.?[700..] },
         .{ .path = c1.path, .is = c1.new.?[0..512] ++ c1.old.?[512..] ++ c1.new.?[700..] },
+        // The beginning is written once the end is safe, so not this; nor one byte within a sector.
+        .{ .path = c1.path, .is = c1.new.?[0..512] ++ c1.old.?[512..] ++ zeros[0..1200], .ours = false },
+        .{ .path = c1.path, .is = c1.old.? ++ c1.new.?[700..1000] ++ "x" ++ c1.new.?[1001..], .ours = false },
         // Not so: zeros where nothing was written yet, or that are too many, or one byte that is neither's.
         .{ .path = c1.path, .is = zeros[0..700], .ours = false },
         .{ .path = c1.path, .is = zeros[0..1900], .ours = false },
@@ -792,4 +795,110 @@ test "what a power cut leaves of zpkg's own writing is not taken for a person's"
         try testing.expectEqual(@as(usize, if (case.ours) 0 else 1), try count(&w.c, saved_dir));
         if (case.ours) try expectAll(&w.c, forward);
     };
+}
+
+test "a file that one power cut left torn is still zpkg's own after another" {
+    const zeros = &@as([1300]u8, @splat(0));
+    const torn = [_]struct { path: []const u8, is: []const u8 }{
+        .{ .path = files[0].path, .is = files[0].old.? ++ zeros[0..1200] },
+        .{ .path = files[0].path, .is = files[0].old.? ++ zeros[0..300] },
+        .{ .path = files[4].path, .is = zeros },
+    };
+    for (torn, 0..) |t, i| for ([_]bool{ true, false }) |forward| {
+        var w: World = .{ .arena = undefined };
+        try whileDue(&w);
+        defer w.end();
+        if (!forward) try giveUp(w.arena.allocator(), &w.c);
+        try edit(&w.c, t.path, t.is, 0o644);
+        var k: usize = 0;
+        var finished = false;
+        while (!finished) : (k += 1) for (0..4) |seed| {
+            errdefer std.debug.print("file {d}, forward {}, cut at {d}, seed {d}\n", .{ i, forward, k, seed });
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var d = try w.disk.settle(a);
+            d.budget = k;
+            var c = world.clientOn(a, &d);
+            _ = c.activate() catch |e| if (!d.cut) return e;
+            finished = !d.cut;
+            var prng: std.Random.DefaultPrng = .init(seed);
+            var after = try d.afterCut(a, if (seed == 0) .ordered else .unordered, prng.random());
+            c = world.clientOn(a, &after);
+            try c.fs.mkdirAll("run/zpkg");
+            _ = try c.activate();
+            try testing.expectEqual(0, try count(&c, saved_dir));
+            try expectAll(&c, forward);
+        };
+        try testing.expect(k > 10);
+    };
+}
+
+test "of a person's version there is a whole copy or none, whatever room there is" {
+    const mine = text('m', 40_000);
+    var full: usize = 0;
+    var room: usize = 0;
+    while (true) : (room += 1500) {
+        errdefer std.debug.print("room {d}\n", .{room});
+        var w: World = .{ .arena = undefined };
+        try whileDue(&w);
+        defer w.end();
+        const a = w.arena.allocator();
+        try edit(&w.c, files[0].path, mine, 0o644);
+        w.disk.room = room;
+        const done = if (w.c.activate()) |_| true else |e| e != error.NoSpaceLeft;
+        var names: std.array_hash_map.String(void) = .empty;
+        if (try w.c.fs.lstat(saved_dir) != null) try walkNames(a, w.c.fs, saved_dir, &names);
+        var copies: usize = 0;
+        for (names.keys()) |n| if ((try w.c.fs.lstat(n)).?.kind == .file) {
+            copies += 1;
+            try testing.expectEqualStrings(mine, try read(&w.c, n));
+        };
+        if (copies == 0) try testing.expectEqualStrings(mine, (try content(&w.c, files[0].path)).?);
+        if (done) break;
+        full += 1;
+    }
+    try testing.expect(full > 20);
+}
+
+test "a rollback stops where the configuration cannot be put in order, if its database can be read" {
+    var w: World = .{ .arena = undefined };
+    try whileDue(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    try giveUp(a, &w.c);
+    try edit(&w.c, files[0].path, "mine", 0o644);
+    const before = try w.c.loadState();
+    w.disk.room = 0;
+    try testing.expectError(error.NoSpaceLeft, w.c.rollback(null));
+    try testing.expectEqualDeep(before, try w.c.loadState());
+    try testing.expectEqualStrings("mine", (try content(&w.c, files[0].path)).?);
+}
+
+test "gc keeps the kernel to fall back on, though nothing else says that it is needed" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{ world.base1, world.lib1 });
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{ "base", "libgreet" });
+    _ = try world.boot(a, &w.c);
+    _ = try w.c.activate();
+    try w.repo.publish(&.{world.base2});
+    _ = try w.upgrade();
+    _ = try world.boot(a, &w.c);
+    _ = try w.c.activate();
+    _ = try w.c.confirm();
+    const s = try w.c.loadState();
+    const kernel = try a.dupe(u8, s.good.kernel.path);
+    try testing.expect(!std.mem.eql(u8, kernel, s.target.kernel.path));
+    const h = try w.c.fs.openWrite(try std.fmt.allocPrint(a, "zpkg/gen/{d}/db.json", .{s.good.number}));
+    try w.c.fs.setLen(h, 0);
+    const tree = try std.fmt.allocPrint(a, "zpkg/gen/{d}/tree", .{s.good.number});
+    for (try w.c.fs.list(a, tree)) |e| if (!std.mem.eql(u8, e.name, "lib")) {
+        try w.c.fs.removeTree(a, try std.fmt.allocPrint(a, "{s}/{s}", .{ tree, e.name }), 40);
+    };
+    try testing.expectEqual(1, (try w.c.fs.list(a, tree)).len);
+    _ = try w.c.collect();
+    try testing.expectEqualSlices(u64, &.{s.good.number}, w.c.unreadable.items);
+    try testing.expectEqualStrings("kernel 1", try read(&w.c, kernel));
 }

@@ -113,6 +113,26 @@ findings, none of them a wrong deletion by `install` or `upgrade`. All are mende
 | 14 | A new configuration file that a power cut left with its length but not its content was called a person's | Zeros behind the old content are zpkg's own; what is said is true in any case |
 | 15 | The mend of 14 took half of a new version of the same length for a person's | It is known as zpkg's own |
 
+What the second auditor writes of it (26 Dec 2026, `199fd7b6`):
+
+> Read: the change to `src/` against main, and each later version's difference. Found: 15 faults or misleading messages,
+> each mended by the author. The auditor's tests are in `src/attack_tests.zig`; finding 12 (a read-only file system) was
+> only read. Run on `199fd7b6`: the complete suite (166 of 166); a simulator with its own second implementation of what may
+> be deleted (`src/second_tests.zig`, 80,145 lives); a fuzzer of one configuration file through versions, cuts, full disks
+> and edits (121,201 lives); real ext4 on Debian with a stand-in for the kernel's word that the disk is sound, taking turns
+> with the older zpkg `39e5c407` (1,488 lives, 37,200 runs, 13,194 kills, 8,092 power cuts, 1,227 full disks). None of these
+> found a fault. Of the auditor's 22 mutations (`tools/attack-mutations.txt`) the quick suites catch 13, on `bd733e97`; the
+> 9 others survive on `199fd7b6` too. The fuzzer catches two of those (`c-left-sector`, `c-left-whole`); seven have no
+> test that fails: `c-back-order`, `c-gc-end-flush`, `c-save-half`, `c-left-begun`, `c-put-cut-flush`, `c-rollback-error`,
+> `c-keep-kernel`. Not run by the auditor: anything inside Zigix or with its kernel, aarch64, zig-lens, and the author's own
+> mutation list on this version. Known limit: blocks freed by a `gc` that was killed can go to other programs' files before
+> zpkg runs again.
+
+Since then six of the nine have tests that fail (`src/due_tests.zig`), and are in `tools/mutations.txt`. Three survive because
+they change nothing that a test could see: `c-gc-end-flush` (what comes next flushes before its first write anyway),
+`c-put-cut-flush` (whatever a power cut leaves without that flush is still known as zpkg's own) and `c-back-order` (whatever is
+left of a failed operation, in either order, is a leftover for the next).
+
 It also found that `tools/mutate.py` took any printed line for a failed test, so that a change of a comment came out as
 caught. Every result from then was thrown away; see MUTATIONS.md.
 

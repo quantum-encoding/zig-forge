@@ -1341,3 +1341,68 @@ if (is.len > long.len) return null;
 if (fresh or o.len == n.len) short.len else short.len + 1;
 --->
 if (fresh) short.len else short.len + 1;
+=== c-left-equal client.zig what is there already does not count as known
+        for ([_]?Version{ old, new }) |v| if (v) |x| if (std.mem.eql(u8, is, x.bytes)) return .as_it_is;
+--->
+        for ([_]?Version{ old, null }) |v| if (v) |x| if (std.mem.eql(u8, is, x.bytes)) return .as_it_is;
+=== c-left-big client.zig a file too long to read counts as known
+        if (size > limits.max_config) return null;
+--->
+        if (size > limits.max_config) return .as_it_is;
+=== c-switch-highest client.zig an unsure highest number is trusted
+if (s.highest == 0 or s.or_higher) try c.highestThere(s) else
+--->
+if (s.highest == 0) try c.highestThere(s) else
+=== c-empty-gen client.zig an empty generation folder is like any other
+"/gen/{d}", .{n}))).len == 0) {
+--->
+"/gen/{d}", .{n}))).len == 1 << 40) {
+=== c-highest-stays client.zig a commit does not raise the highest number
+else @max(s.highest, g.number);
+--->
+else s.highest;
+=== c-save-half client.zig half a copy stays when it cannot be finished
+            errdefer c.fs.unlink(copy) catch {};
+--->
+=== c-back-each client.zig what cannot be taken back does not stop the rest
+limits.max_path_depth + 2) catch return;
+--->
+limits.max_path_depth + 2) catch continue;
+=== c-left-sector client.zig parts of two versions are told apart by the byte
+            if (std.mem.eql(u8, grown[at..][0..part.len], part)) continue;
+--->
+            if (grown[at] == part[0]) continue;
+=== c-left-whole client.zig what is torn counts as whole
+        if (!torn) return .as_it_is;
+--->
+        if (torn or !torn) return .as_it_is;
+=== c-left-begun client.zig a torn end counts as zpkg's behind any beginning
+        if (!std.mem.startsWith(u8, is, short)) return null;
+--->
+=== c-left-zeros client.zig zeros behind the old content are a person's
+                torn = true;
+            } else if
+--->
+                torn = false;
+                return null;
+            } else if
+=== c-rollback-error client.zig trouble with /etc never stops a rollback
+if (e != error.OutOfMemory and try c.readableOf(s.target) == null) s else return e;
+--->
+if (e != error.OutOfMemory) s else return e;
+=== c-due-running client.zig a running generation that cannot be read does not make anything wait
+catch |e| return if (e == error.OutOfMemory) e else .at_start;
+--->
+catch |e| return if (e == error.OutOfMemory) e else .yes;
+=== c-switch-running client.zig a running system that cannot be read counts as the same
+if (running) |r| !c.sameSystem(r, new) else s.booted != 0;
+--->
+if (running) |r| !c.sameSystem(r, new) else false;
+=== c-keep-links client.zig gc does not ask the links of a generation it cannot read
+                if (links == 0) judged = false;
+--->
+                if (links == 0) judged = true;
+=== c-keep-up client.zig a link is only followed one step up
+            while (std.mem.cutPrefix(u8, up, "../")) |r| up = r;
+--->
+            if (std.mem.cutPrefix(u8, up, "../")) |r| up = r;
