@@ -984,7 +984,7 @@ test "which flushes keep gc's deletions from coming back with blocks of others" 
     }
 }
 
-var confs: struct { cuts: usize = 0, full: usize = 0, edits: usize = 0, saved: usize = 0, back: usize = 0, rubbish: usize = 0 } = .{};
+var confs: struct { cuts: usize = 0, full: usize = 0, edits: usize = 0, saved: usize = 0, back: usize = 0, rubbish: usize = 0, whole: usize = 0 } = .{};
 
 /// What a configuration file may hold: lengths about the borders of sectors, and pieces that versions share.
 fn someConfig(a: Allocator, r: std.Random) !?[]const u8 {
@@ -1053,6 +1053,18 @@ fn confLife(gpa: Allocator, seed: u64) !void {
         confs.back += @intFromBool(op == 1);
         confs.full += @intFromBool(d.ran_out);
         if (result) |_| {} else |e| if (!d.hit and !(d.ran_out and e == error.NoSpaceLeft) and e != error.NoSuchGeneration) return e;
+        // On a full disk, too, the file is one whole version, once zpkg has had a try at it.
+        if (d.ran_out and !d.hit) {
+            const s = try newest(&d);
+            const is = try d.text("etc/x.conf");
+            var whole = is == null;
+            for ([_]u64{ s.target, s.good, s.config }) |g| if (g != 0) for ((try storesOf(&d, g)).?) |x| if (try d.text(try std.fmt.allocPrint(a, "zpkg/store/{s}/etc/x.conf", .{x}))) |t| {
+                whole = whole or std.mem.eql(u8, t, is orelse "");
+            };
+            for (edits.items) |e| whole = whole or std.mem.eql(u8, e, is orelse "");
+            if (!whole) return error.HalfAFile;
+            confs.whole += 1;
+        }
         d.size = Disk.total;
         if (d.off) {
             try d.restart();
@@ -1078,6 +1090,24 @@ fn confLife(gpa: Allocator, seed: u64) !void {
             std.debug.print("\n", .{});
         }
         c = l.client();
+        if (r.uintLessThan(u8, 3) == 0) {
+            d.size = d.taken() + r.uintLessThan(usize, 6);
+            const start = try d.text("etc/x.conf");
+            const s = try newest(&d);
+            if (c.activate()) |_| {} else |e| {
+                if (e != error.NoSpaceLeft) return e;
+                const is = try d.text("etc/x.conf");
+                var whole = is == null or (start != null and std.mem.eql(u8, start.?, is.?) and c.unsaved.items.len + c.saved.items.len + edits.items.len != 0);
+                for ([_]u64{ s.target, s.good, s.config }) |g| if (g != 0) for ((try storesOf(&d, g)).?) |x| if (try d.text(try std.fmt.allocPrint(a, "zpkg/store/{s}/etc/x.conf", .{x}))) |t| {
+                    whole = whole or std.mem.eql(u8, t, is orelse "");
+                };
+                if (!whole and d.zeroed) return error.HalfAFile;
+                confs.whole += 1;
+            }
+            d.size = Disk.total;
+            d.calm();
+            c = l.client();
+        }
         _ = try c.activate();
         const s = try newest(&d);
         if (s.plan != 0 or s.config != s.target) return error.StillDue;
