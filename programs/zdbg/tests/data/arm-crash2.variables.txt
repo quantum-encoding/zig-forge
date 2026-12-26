@@ -1,0 +1,18 @@
+@0 walk
+n = 0xffffe8ab4d50
+local = 8
+key = 10
+depth = 3
+@1 begin
+b = {name = 0x400390 "second", next = 0x0, at = {x = -3, y = 4}, {inner = 0, wide = 0}, n = {i = 0, f = 0, raw = ""}, weight = 0.1, call = 0x0, color = BLUE, flags = (F_A | F_C), tag = ""}
+a = {name = 0x400398 "first", next = 0xffffe8ab4d00, at = {x = 1, y = 2}, {inner = -7, wide = 1099511627776}, n = {i = 1069547520, f = 1.5, raw = "\000\000\300?"}, weight = 1e100, call = 0x400190 <add>, color = GREEN, flags = F_B, tag = "tag"}
+bits = {a = 5, b = -9, c = 78187493530}
+table = {{<optimized out>, <optimized out>, <optimized out>, <optimized out>}, {<optimized out>, 6, <optimized out>, <optimized out>}, {<optimized out>, <optimized out>, <optimized out>, <optimized out>}}
+many = {1, 2, 3, <optimized out> <repeats 37 times>}
+length = <optimized out>
+vla = {0}
+byte = 200 '\310'
+letter = 122 'z'
+yes = true
+r = <optimized out>
+@2 _start

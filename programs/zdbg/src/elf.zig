@@ -110,6 +110,7 @@ pub fn parse(arena: std.mem.Allocator, file: []const u8) Error!Image {
         } else |_| {}
     } else sh_count = 0;
 
+    var tls: @FieldType(Image, "tls") = null;
     const segments: []image.Segment = if (ph_count == 0) &.{} else s: {
         if (ph_size < 56) return error.Malformed;
         const table = try Cursor.from(file, ph_offset);
@@ -118,7 +119,9 @@ pub fn parse(arena: std.mem.Allocator, file: []const u8) Error!Image {
         var n: usize = 0;
         for (0..list.len) |i| {
             var p: Cursor = .{ .b = file, .at = table.at + i * ph_size };
-            if (try p.int(u32) != 1) continue; // PT_LOAD
+            const kind = try p.int(u32);
+            if (kind == 7) tls = .{ .size = std.mem.readInt(u64, file[p.at + 36 ..][0..8], .little), .alignment = std.mem.readInt(u64, file[p.at + 44 ..][0..8], .little) }; // PT_TLS
+            if (kind != 1) continue; // PT_LOAD
             const flags = try p.int(u32);
             const offset = try p.int(u64);
             const addr = try p.int(u64);
@@ -156,6 +159,7 @@ pub fn parse(arena: std.mem.Allocator, file: []const u8) Error!Image {
         .file = file,
         .entry = entry,
         .segments = segments,
+        .tls = tls,
     };
     if (sh_count == 0) {
         im.build_id = segmentBuildId(file, ph_offset, ph_size, ph_count);

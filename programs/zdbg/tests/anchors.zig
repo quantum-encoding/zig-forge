@@ -42,6 +42,8 @@ fn sameLines(gpa: std.mem.Allocator, p: data.Program, file: []const u8, debug: ?
 
 test {
     _ = @import("made.zig");
+    _ = @import("calls.zig");
+    _ = @import("crashes.zig");
 }
 
 test "a program starts at __TEXT and not at __PAGEZERO" {
@@ -94,6 +96,26 @@ test "unwind rows, as llvm-dwarfdump has them" {
             try testing.expectEqualStrings(l[space + 1 ..], out.written());
         }
     }
+}
+
+test "the linkage table of AArch64, which has no unwind rows" {
+    const p = for (data.programs) |p| {
+        if (std.mem.eql(u8, p.name, "arm5")) break p;
+    } else unreachable;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const im = try zdbg.parse(arena, p.file, null);
+    const m: zdbg.unwind.Module = try .init(arena, testing.allocator, &im, &im, 0);
+    // By what llvm-objdump shows of .plt: at 0x690 stp x16, x30, [sp, #-16]!, at 0x6b0 the
+    // first entry of a function.
+    for ([_]struct { u64, []const u8 }{ .{ 0x690, "cfa=sp0" }, .{ 0x694, "cfa=sp16 x30=[-8]" }, .{ 0x6a0, "cfa=sp16 x30=[-8]" }, .{ 0x6b0, "cfa=sp0" }, .{ 0x6bc, "cfa=sp0" } }) |x| {
+        var out: std.Io.Writer.Allocating = .init(arena);
+        try (m.rowAt(x[0]) orelse return error.NoRow).describe(&out.writer, zdbg.machine.registerNames(im.arch));
+        try testing.expectEqualStrings(x[1], out.written());
+    }
+    try testing.expectEqual(null, m.rowAt(0x68f));
+    try testing.expectEqual(null, m.rowAt(0x100000));
 }
 
 test "damaged files" {

@@ -400,6 +400,16 @@ test "call frame instructions that compilers seldom write" {
     _ = (try frameRow(&b, &start, &deep, 0x1000, arena)).?;
     try testing.expectError(error.Unsupported, frameRow(&b, &start, &(deep ++ .{CFA.remember_state}), 0x1000, arena));
     try testing.expectError(error.Malformed, frameRow(&b, &start, &.{CFA.restore_state}, 0x1000, arena));
+
+    // The column of the return address has to be one that there is.
+    _ = try frameRow(&b, &start, &.{}, 0x1000, arena);
+    for ([_]u8{ 34, 35 }) |column| {
+        try testing.expectEqual(if (column == 34) @as(u8, 16) else 34, b.list.items[14]);
+        b.list.items[14] = column;
+        const t: zdbg.cfi.Table = try .init(arena, testing.allocator, b.list.items, 0, false);
+        const found = try t.rowAt(0x1000);
+        if (column == 34) try testing.expectEqual(34, found.?.return_column) else try testing.expectEqual(null, found);
+    }
 }
 
 test "a compact unwind table: both kinds of page, and the entry that ends it" {
@@ -421,4 +431,269 @@ test "a compact unwind table: both kinds of page, and the entry that ends it" {
     try testing.expectEqual(T.Entry{ .encoding = 0x02003000, .start = 0x380 }, (try T.find(d, 0x3ff)).?);
     try testing.expectError(error.Malformed, T.find(d, 0x400));
     try testing.expectEqual(null, try T.find(d, 0x500));
+}
+
+/// Memory at address 0x1000.
+const Memory = struct {
+    b: []const u8,
+
+    fn memory(m: *const Memory) zdbg.machine.Memory {
+        return .{ .ctx = @constCast(m), .readFn = struct {
+            fn read(ctx: *anyopaque, addr: u64, out: []u8) bool {
+                const x: *const Memory = @ptrCast(@alignCast(ctx));
+                if (addr < 0x1000 or addr - 0x1000 > x.b.len or out.len > x.b.len - (addr - 0x1000)) return false;
+                @memcpy(out, x.b[@intCast(addr - 0x1000)..][0..out.len]);
+                return true;
+            }
+        }.read };
+    }
+};
+
+test "a function without unwind information that has pushed nothing" {
+    // What stands before the address on top of the stack, and whether it is a call. The
+    // encodings are llvm-mc's.
+    for ([_]struct { []const u8, bool }{
+        .{ "\xe8\x00\x01\x00\x00", true },
+        .{ "\xff\xd0", true }, // *%rax
+        .{ "\x41\xff\xd3", true }, // *%r11
+        .{ "\xff\x10", true }, // *(%rax)
+        .{ "\xff\x14\x24", true }, // *(%rsp)
+        .{ "\xff\x53\x08", true }, // *8(%rbx)
+        .{ "\xff\x54\x24\x08", true }, // *8(%rsp)
+        .{ "\xff\x15\x00\x01\x00\x00", true }, // *256(%rip)
+        .{ "\xff\x93\x00\x01\x00\x00", true }, // *256(%rbx)
+        .{ "\xff\x94\x24\x00\x01\x00\x00", true }, // *256(%rsp)
+        .{ "\xff\x14\xc5\x00\x01\x00\x00", true }, // *256(,%rax,8)
+        .{ "\xff\xe0", false }, // jmpq *%rax
+        .{ "\xff\xd0\x90", false },
+        .{ "\xff\x14", false },
+        .{ "\x90", false },
+    }) |x| {
+        // The stack is at 0x1100; the frame pointer 0x1200 leads to 0x1002.
+        var b: [0x300]u8 = @splat(0);
+        @memset(b[0..0x40], 0x90);
+        @memcpy(b[0x10 - x[0].len ..][0..x[0].len], x[0]);
+        std.mem.writeInt(u64, b[0x100..][0..8], 0x1010, .little);
+        std.mem.writeInt(u64, b[0x208..][0..8], 0x1002, .little);
+        const m: Memory = .{ .b = &b };
+        const segments = [_]zdbg.image.Segment{.{ .addr = 0x1000, .mem_size = 0x40, .offset = 0, .data = "", .read = true, .write = false, .exec = true }};
+        const im: zdbg.image.Image = .{ .format = .elf, .arch = .x86_64, .kind = .executable, .file = "", .segments = &segments };
+        const modules = [_]zdbg.unwind.Module{.{ .image = &im, .slide = 0 }};
+        var r: zdbg.machine.Registers = .{ .arch = .x86_64 };
+        r.set(16, 0x1020);
+        r.set(7, 0x1100);
+        r.set(6, 0x1200);
+        var w: zdbg.unwind.Walker = .init(&modules, m.memory(), r);
+        const f = w.next() orelse return error.NoCaller;
+        errdefer std.debug.print("{x}\n", .{x[0]});
+        try testing.expectEqual(if (x[1]) @as(?u64, 0x1010) else 0x1002, f.registers.pc());
+        try testing.expectEqual(if (x[1]) @as(?u64, 0x1108) else 0x1210, f.registers.sp());
+    }
+}
+
+test ".debug_loc, DWARF 4 section 2.6.2, and how arrays are written" {
+    var s: Set = .{};
+    defer s.deinit();
+    try s.abbrev.abbrev(1, TAG.compile_unit, true, &.{.{ AT.low_pc, FORM.addr }});
+    try s.abbrev.abbrev(2, TAG.subprogram, true, &.{ .{ AT.low_pc, FORM.addr }, .{ AT.high_pc, FORM.data4 } });
+    try s.abbrev.abbrev(3, TAG.variable, false, &.{ .{ AT.name, FORM.string }, .{ AT.type, FORM.ref4 }, .{ AT.location, FORM.sec_offset } });
+    try s.abbrev.abbrev(4, TAG.variable, false, &.{ .{ AT.name, FORM.string }, .{ AT.type, FORM.ref4 }, .{ AT.location, FORM.exprloc } });
+    try s.abbrev.abbrev(5, TAG.base_type, false, &.{ .{ AT.encoding, FORM.data1 }, .{ AT.byte_size, FORM.data1 } });
+    try s.abbrev.abbrev(6, TAG.array_type, true, &.{.{ AT.type, FORM.ref4 }});
+    try s.abbrev.abbrev(7, TAG.subrange_type, false, &.{.{ AT.count, FORM.data4 }});
+    try s.abbrev.int(u8, 0);
+    const u = try s.info.unit(4);
+    const at = struct {
+        fn at(x: *Set) u32 {
+            return @intCast(x.info.list.items.len);
+        }
+    }.at;
+    try s.info.uleb(1);
+    try s.info.int(u64, 0x10000);
+    const byte = at(&s);
+    try s.info.uleb(5);
+    try s.info.int(u8, 7); // DW_ATE_unsigned
+    try s.info.int(u8, 1);
+    const char = at(&s);
+    try s.info.uleb(5);
+    try s.info.int(u8, 6); // DW_ATE_signed_char
+    try s.info.int(u8, 1);
+    var arrays: [4]u32 = undefined;
+    for (&arrays, [_][]const u32{ &.{ byte, 1 << 20 }, &.{ byte, 10 }, &.{ byte, 9 }, &.{ char, 2, 3 } }) |*a, x| {
+        a.* = at(&s);
+        try s.info.uleb(6);
+        try s.info.int(u32, x[0]);
+        for (x[1..]) |n| {
+            try s.info.uleb(7);
+            try s.info.int(u32, n);
+        }
+        try s.info.int(u8, 0);
+    }
+    try s.info.uleb(2);
+    try s.info.int(u64, 0x10000);
+    try s.info.int(u32, 0x100);
+    try s.info.uleb(3);
+    try s.info.text("moves");
+    try s.info.int(u32, byte);
+    try s.info.int(u32, 0);
+    const addr = DW.OP.addr;
+    for ([_][]const u8{ "huge", "ten", "nine", "words" }, arrays, [_][]const u8{
+        &.{ DW.OP.lit0, DW.OP.stack_value },
+        &.{ addr, 0, 0x10, 0, 0, 0, 0, 0, 0 },
+        &.{ addr, 0, 0x10, 0, 0, 0, 0, 0, 0 },
+        &.{ addr, 10, 0x10, 0, 0, 0, 0, 0, 0 },
+    }) |name, t, code| {
+        try s.info.uleb(4);
+        try s.info.text(name);
+        try s.info.int(u32, t);
+        try s.info.uleb(code.len);
+        try s.info.list.appendSlice(testing.allocator, code);
+    }
+    try s.info.int(u8, 0);
+    try s.info.int(u8, 0);
+    s.info.finish(u);
+    // From the beginning of the unit, whose offset is 0, then from a new base. The end is
+    // the first address that does not belong to it.
+    for ([_]struct { u64, u64, ?u8 }{ .{ 0, 0x10, 5 }, .{ 0x10, 0x20, 6 }, .{ std.math.maxInt(u64), 0x10080, null }, .{ 0, 0x10, 7 }, .{ 0, 0, null } }) |x| {
+        try s.other.int(u64, x[0]);
+        try s.other.int(u64, x[1]);
+        if (x[2]) |n| {
+            try s.other.int(u16, 2);
+            try s.other.int(u8, DW.OP.lit0 + n);
+            try s.other.int(u8, DW.OP.stack_value);
+        }
+    }
+
+    var d: zdbg.Dwarf = try .init(testing.allocator, .{ .info = s.info.list.items, .abbrev = s.abbrev.list.items, .loc = s.other.list.items }, 0x10000);
+    defer d.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const m: Memory = .{ .b = "\x03\x03\x03\x03\x03\x03\x03\x03\x03\x03ab\x00cd\x00" };
+    const r: zdbg.machine.Registers = .{ .arch = .x86_64 };
+    const variables = zdbg.variables;
+    for ([_]struct { u64, []const u8, []const u8 }{
+        .{ 0x10000, "moves", "5" },
+        .{ 0x1000f, "moves", "5" },
+        .{ 0x10010, "moves", "6" },
+        .{ 0x10020, "moves", "<optimized out>" },
+        .{ 0x10080, "moves", "7" },
+        .{ 0x10090, "moves", "<optimized out>" },
+        .{ 0x10000, "huge", "<too large>" },
+        .{ 0x10000, "ten", "{3 <repeats 10 times>}" },
+        .{ 0x10000, "nine", "{3, 3, 3, 3, 3, 3, 3, 3, 3}" },
+        .{ 0x10000, "words", "{\"ab\", \"cd\"}" },
+    }) |x| {
+        errdefer std.debug.print("{s} at 0x{x}\n", .{ x[1], x[0] });
+        const f: variables.Frame = .{ .d = &d, .slide = 0, .pc = x[0], .registers = &r, .memory = m.memory() };
+        var list: std.ArrayList(variables.Variable) = .empty;
+        try variables.list(&f, 0, arena, &list);
+        const v = for (list.items) |v| {
+            if (std.mem.eql(u8, v.name, x[1])) break v;
+        } else return error.NotThere;
+        var out: std.Io.Writer.Allocating = .init(arena);
+        var p: variables.Printer = .{ .f = &f, .w = &out.writer, .arena = arena };
+        if (v.value) |y| try p.value(y) else |e| try out.writer.writeAll(variables.explain(e));
+        try testing.expectEqualStrings(x[2], out.written());
+    }
+}
+
+test "types that contain themselves" {
+    var s: Set = .{};
+    defer s.deinit();
+    try s.abbrev.abbrev(1, TAG.compile_unit, true, &.{.{ AT.low_pc, FORM.addr }});
+    try s.abbrev.abbrev(2, TAG.subroutine_type, true, &.{.{ AT.type, FORM.ref4 }});
+    try s.abbrev.abbrev(3, TAG.formal_parameter, false, &.{.{ AT.type, FORM.ref4 }});
+    try s.abbrev.abbrev(4, TAG.structure_type, true, &.{.{ AT.byte_size, FORM.data1 }});
+    try s.abbrev.abbrev(5, TAG.member, false, &.{ .{ AT.type, FORM.ref4 }, .{ AT.data_member_location, FORM.data1 } });
+    try s.abbrev.abbrev(6, TAG.array_type, true, &.{.{ AT.type, FORM.ref4 }});
+    try s.abbrev.abbrev(7, TAG.subrange_type, false, &.{.{ AT.count, FORM.data4 }});
+    try s.abbrev.abbrev(8, TAG.base_type, false, &.{ .{ AT.encoding, FORM.data1 }, .{ AT.byte_size, FORM.data1 } });
+    try s.abbrev.abbrev(9, TAG.subrange_type, false, &.{.{ AT.count, FORM.ref4 }});
+    try s.abbrev.abbrev(10, TAG.variable, false, &.{ .{ AT.type, FORM.ref4 }, .{ AT.location, FORM.exprloc } });
+    try s.abbrev.abbrev(11, TAG.base_type, false, &.{ .{ AT.encoding, FORM.data1 }, .{ AT.byte_size, FORM.data8 } });
+    try s.abbrev.int(u8, 0);
+    const u = try s.info.unit(4);
+    const list = &s.info.list;
+    try s.info.uleb(1);
+    try s.info.int(u64, 0x10000);
+
+    const function: u32 = @intCast(list.items.len);
+    try s.info.uleb(2);
+    try s.info.int(u32, function);
+    for (0..20) |_| {
+        try s.info.uleb(3);
+        try s.info.int(u32, function);
+    }
+    try s.info.int(u8, 0);
+
+    const structure: u32 = @intCast(list.items.len);
+    try s.info.uleb(4);
+    try s.info.int(u8, 8);
+    for (0..40) |_| {
+        try s.info.uleb(5);
+        try s.info.int(u32, structure);
+        try s.info.int(u8, 0);
+    }
+    try s.info.int(u8, 0);
+
+    const byte: u32 = @intCast(list.items.len);
+    try s.info.uleb(8);
+    try s.info.int(u8, 7);
+    try s.info.int(u8, 1);
+    // A whole number larger than memory.
+    const giant: u32 = @intCast(list.items.len);
+    try s.info.uleb(11);
+    try s.info.int(u8, 5);
+    try s.info.int(u64, 1 << 62);
+    // Four thousand million rows without elements.
+    const rows: u32 = @intCast(list.items.len);
+    try s.info.uleb(6);
+    try s.info.int(u32, byte);
+    for ([_]u32{ 0xffffffff, 0 }) |n| {
+        try s.info.uleb(7);
+        try s.info.int(u32, n);
+    }
+    try s.info.int(u8, 0);
+    // Its length is a variable, which is this array.
+    const array: u32 = @intCast(list.items.len);
+    try s.info.uleb(6);
+    try s.info.int(u32, byte);
+    try s.info.uleb(9);
+    const length = list.items.len;
+    try s.info.int(u32, 0);
+    try s.info.int(u8, 0);
+    std.mem.writeInt(u32, list.items[length..][0..4], @intCast(list.items.len), .little);
+    try s.info.uleb(10);
+    try s.info.int(u32, array);
+    try s.info.uleb(2);
+    try s.info.int(u8, DW.OP.lit0);
+    try s.info.int(u8, DW.OP.stack_value);
+    try s.info.int(u8, 0);
+    s.info.finish(u);
+
+    var d: zdbg.Dwarf = try .init(testing.allocator, .{ .info = list.items, .abbrev = s.abbrev.list.items }, 0x10000);
+    defer d.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const variables = zdbg.variables;
+    const m: Memory = .{ .b = &@as([64]u8, @splat(3)) };
+    const r: zdbg.machine.Registers = .{ .arch = .x86_64 };
+    const f: variables.Frame = .{ .d = &d, .slide = 0, .pc = 0x10000, .registers = &r, .memory = m.memory() };
+
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try variables.typeName(&d, function, &out.writer);
+    try testing.expect(out.written().len < 4096);
+
+    const v: variables.Value = .{ .type = structure, .place = .{ .memory = 0x1000 } };
+    try testing.expectError(error.TooMuchWork, variables.field(&f, v, "absent"));
+    try testing.expectEqual(0x0303030303030303, try variables.integer(&f, .{ .type = giant, .place = .{ .memory = 0x1000 } }));
+
+    for ([_]u32{ rows, array }) |t| {
+        out.clearRetainingCapacity();
+        var p: variables.Printer = .{ .f = &f, .w = &out.writer, .arena = arena };
+        try p.value(.{ .type = t, .place = .{ .memory = 0x1000 } });
+        try testing.expect(out.written().len < 1 << 16);
+    }
 }

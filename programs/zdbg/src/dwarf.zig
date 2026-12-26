@@ -127,7 +127,7 @@ pub const Scope = struct {
     kind: enum(u8) { function, inlined, block },
 };
 
-const Scopes = struct {
+pub const Scopes = struct {
     list: []const Scope = &.{},
     ranges: []const Range = &.{},
     /// The functions with code, by address.
@@ -219,6 +219,7 @@ pub const Dwarf = struct {
     /// Bytes of tables that may still be read. Every table is read once, so a file whose
     /// tables do not overlap needs no more than its size.
     work: u64,
+    definitions: ?std.StringHashMapUnmanaged(u64) = null,
 
     /// The sections must outlive the result. Code below `code_start` is taken for functions
     /// that the linker dropped: `Image.codeStart`.
@@ -286,6 +287,42 @@ pub const Dwarf = struct {
         if (u.abbrev_offset >= abbrev_len) return error.Malformed;
         u.root = h.at;
         return u.*;
+    }
+
+    /// The entry of a structure, union or class with its members, by name. The first search
+    /// looks through all units, the others in what that found.
+    pub fn definition(d: *Dwarf, name: []const u8) Error!?u64 {
+        if (d.definitions == null) {
+            var all: std.StringHashMapUnmanaged(u64) = .empty;
+            const arena = d.arena.allocator();
+            for (d.units) |*u| d.define(u, arena, &all) catch |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+            d.definitions = all;
+        }
+        return d.definitions.?.get(name);
+    }
+
+    fn define(d: *Dwarf, u: *Unit, arena: Allocator, all: *std.StringHashMapUnmanaged(u64)) Error!void {
+        var w = try d.walk(u, u.root);
+        var e: Entry = .{};
+        var depth: usize = 0;
+        while (true) switch (try w.next(&e)) {
+            .end => return,
+            .up => {
+                depth -|= 1;
+                if (depth == 0) return;
+            },
+            .entry => {
+                switch (e.tag) {
+                    DW.TAG.structure_type, DW.TAG.class_type, DW.TAG.union_type => if (depth == 1 and e.get(.declaration) == null) if (e.get(.name)) |v| if (d.string(u, v)) |name| {
+                        const x = try all.getOrPut(arena, name);
+                        if (!x.found_existing) x.value_ptr.* = e.at;
+                    },
+                    else => {},
+                }
+                if (e.children) depth += 1;
+                if (depth == 0) return;
+            },
+        };
     }
 
     fn charge(d: *Dwarf, n: u64) Error!void {
@@ -572,7 +609,8 @@ pub const Dwarf = struct {
         return t;
     }
 
-    fn scopesOf(d: *Dwarf, u: *Unit) Error!*const Scopes {
+    /// All functions, inlined calls and blocks of a unit.
+    pub fn scopesOf(d: *Dwarf, u: *Unit) Error!*const Scopes {
         if (u.scopes) |*s| return s;
         if (u.scopes_bad) return error.Malformed;
         u.scopes = d.readScopes(u) catch |e| {

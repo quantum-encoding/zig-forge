@@ -14,7 +14,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.len > 2) m.eh_frame = null;
     const names = zdbg.machine.registerNames(im.arch);
     var buffer: [65536]u8 = undefined;
-    var stdout = std.Io.File.stdout().writer(init.io, &buffer);
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     const w = &stdout.interface;
     var in_buffer: [65536]u8 = undefined;
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &in_buffer);

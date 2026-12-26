@@ -143,7 +143,7 @@ pub fn main(init: std.process.Init) !u8 {
     const p = files.open(init.io, arena, file, o) catch |e| die("{f}: {s}", .{ shown(file), @errorName(e) });
 
     var buffer: [16384]u8 = undefined;
-    var stdout = Io.File.stdout().writer(init.io, &buffer);
+    var stdout = Io.File.stdout().writerStreaming(init.io, &buffer);
     const out = &stdout.interface;
     if (info) {
         try describe(out, p);

@@ -10,9 +10,17 @@ pub fn build(b: *std.Build) void {
     const core = b.addModule("zdbg", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
     depend(b, core);
 
-    const zsym = b.createModule(.{ .root_source_file = b.path("src/zsym.zig"), .target = target, .optimize = optimize });
-    zsym.addImport("zdbg", core);
-    b.installArtifact(b.addExecutable(.{ .name = "zsym", .root_module = zsym, .use_llvm = true, .use_lld = llvm_linker }));
+    // The tracer needs ptrace, and the registers of a processor that the library knows.
+    const traces = target.result.os.tag == .linux and (target.result.cpu.arch == .x86_64 or target.result.cpu.arch == .aarch64);
+    for (@as([]const []const u8, if (traces) &.{ "zsym", "ztrace", "zdbg" } else &.{"zsym"})) |name| {
+        const m = b.createModule(.{ .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})), .target = target, .optimize = optimize });
+        m.addImport("zdbg", core);
+        const exe = b.addExecutable(.{ .name = name, .root_module = m, .use_llvm = true, .use_lld = llvm_linker });
+        // Zig's startup code raises the stack limit to this, and what is traced inherits it.
+        // Below any usual limit, it changes nothing.
+        if (traces) exe.stack_size = 1 << 20;
+        b.installArtifact(exe);
+    }
 
     const guard = b.path("../zig_zstd/tools/guard.zig");
     const exercise = b.createModule(.{ .root_source_file = b.path("tools/exercise.zig"), .target = target, .optimize = optimize });
@@ -39,7 +47,10 @@ pub fn build(b: *std.Build) void {
     anchors.addImport("exercise", checked_exercise);
     anchors.addAnonymousImport("guard", .{ .root_source_file = guard });
     anchors.addAnonymousImport("data", .{ .root_source_file = b.path("tests/data/data.zig") });
-    for ([_]*std.Build.Module{ checked, tool, anchors }) |m| {
+    const live = b.createModule(.{ .root_source_file = b.path("src/tracer.zig"), .target = target, .optimize = Optimize.ReleaseSafe });
+    live.addImport("zdbg", checked);
+    for ([_]*std.Build.Module{ checked, tool, anchors, live }) |m| {
+        if (m == live and !traces) continue;
         const t = b.addTest(.{ .root_module = m, .filters = filters, .use_llvm = true, .use_lld = llvm_linker });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }

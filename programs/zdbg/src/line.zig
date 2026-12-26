@@ -90,6 +90,19 @@ pub const Table = struct {
         return null;
     }
 
+    /// Of several rows for one address `find` has the last one. This prefers one where a
+    /// statement begins, which is where a debugger says it is.
+    pub fn statement(t: *const Table, addr: u64) ?*const Row {
+        const last = t.find(addr) orelse return null;
+        var i = last - t.rows.ptr;
+        while (true) : (i -= 1) {
+            const r = &t.rows[i];
+            if (r.addr != last.addr or r.flags.end_sequence) return last;
+            if (r.flags.is_stmt) return r;
+            if (i == 0) return last;
+        }
+    }
+
     pub fn path(t: *const Table, file: u64, comp_dir: []const u8) ?Path {
         // DWARF 5 counts files from 0, the versions before from 1.
         const i = if (t.version >= 5) file else file -% 1;

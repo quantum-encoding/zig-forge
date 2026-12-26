@@ -15,6 +15,16 @@ pub fn all(gpa: Allocator, file: []const u8, debug: ?[]const u8, random: std.Ran
     for (&pcs) |*p| p.* = address(&im, random);
     for (pcs) |pc| if (im.symbolAt(pc)) |s| std.mem.doNotOptimizeAway(im.symbolName(s).len);
 
+    if (zdbg.core.parse(arena, file)) |c| {
+        var b: [64]u8 = undefined;
+        for (c.threads) |t| _ = c.read(t.registers.sp(), &b);
+        for (pcs) |pc| {
+            _ = c.read(pc, &b);
+            if (c.mapped(pc)) |x| std.mem.doNotOptimizeAway(x[1]);
+        }
+        _ = c.auxiliary(9);
+    } else |e| try only(e);
+
     lookups: {
         var s = zdbg.Symbolizer.init(gpa, arena, im, d, .{ .unpacked_max = 16 << 20 }) catch |e| {
             try only(e);
@@ -31,6 +41,7 @@ pub fn all(gpa: Allocator, file: []const u8, debug: ?[]const u8, random: std.Ran
                 f.format(&none.writer) catch {};
             };
         }
+        if (s.info) |*info| try values(info, &im, &pcs, arena, random);
     }
 
     const modules = [_]zdbg.unwind.Module{zdbg.unwind.Module.init(arena, gpa, &im, &d, 0) catch |e| return only(e)};
@@ -50,6 +61,51 @@ pub fn all(gpa: Allocator, file: []const u8, debug: ?[]const u8, random: std.Ran
         var w: zdbg.unwind.Walker = .init(m, memory, r);
         for (0..64) |_| _ = w.next() orelse break;
     };
+}
+
+/// Variables of functions at random places, with random registers.
+fn values(d: *zdbg.Dwarf, im: *const zdbg.Image, pcs: []const u64, arena: Allocator, random: std.Random) Allocator.Error!void {
+    const variables = zdbg.variables;
+    var none: std.Io.Writer.Discarding = .init(&.{});
+    for (pcs[0..12]) |pc| {
+        var r: zdbg.machine.Registers = .{ .arch = im.arch };
+        for (0..zdbg.machine.register_count) |i| r.set(@intCast(i), address(im, random));
+        const memory: zdbg.machine.Memory = .{ .ctx = @constCast(im), .readFn = struct {
+            fn read(ctx: *anyopaque, addr: u64, out: []u8) bool {
+                const x: *const zdbg.Image = @ptrCast(@alignCast(ctx));
+                return x.memory(addr, out);
+            }
+        }.read };
+        const vectors: [32][16]u8 = @splat(@splat(0x3f));
+        const caller: variables.Frame = .{ .d = d, .slide = 0, .pc = address(im, random), .registers = &r, .memory = memory, .cfa = r.sp() };
+        const f: variables.Frame = .{ .d = d, .slide = 0, .pc = pc, .registers = &r, .vectors = &vectors, .memory = memory, .cfa = address(im, random), .caller = &caller, .return_pc = caller.pc +% 1 };
+        for (0..3) |level| {
+            var list: std.ArrayList(variables.Variable) = .empty;
+            variables.list(&f, level, arena, &list) catch |e| try only(e);
+            for (list.items) |v| {
+                const x = v.value catch |e| {
+                    try only(e);
+                    continue;
+                };
+                var p: variables.Printer = .{ .f = &f, .w = &none.writer, .arena = arena };
+                p.value(x) catch |e| try only(e);
+                variables.typeName(d, x.type, &none.writer) catch {};
+            }
+            if (list.items.len > 0) {
+                const name = list.items[random.uintLessThan(usize, list.items.len)].name;
+                for ([_][]const u8{ "*{s}", "&{s}", "{s}[2]", "{s}[0]", "{s}->next", "*{s}->next->next", "{s}.x" }) |how| {
+                    const at = std.mem.find(u8, how, "{s}").?;
+                    const path = try std.mem.concat(arena, u8, &.{ how[0..at], name, how[at + 3 ..] });
+                    _ = variables.Path.evaluate(&f, level, path, arena) catch |e| try only(e);
+                }
+            }
+        }
+        var found: std.ArrayList(u64) = .empty;
+        _ = zdbg.places.afterEntry(d, pc, arena) catch |e| try only(e);
+        if (random.boolean()) continue;
+        _ = zdbg.places.ofLine(d, "sample.c", random.uintLessThan(u32, 130), arena, &found) catch |e| try only(e);
+        zdbg.places.ofFunction(d, "main", arena, &found) catch |e| try only(e);
+    }
 }
 
 /// Running out of memory is for the caller to see, all other errors are answers.

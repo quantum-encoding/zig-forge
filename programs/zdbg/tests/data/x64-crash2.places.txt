@@ -1,0 +1,74 @@
+crash.c:1 401010
+crash.c:2 401010
+crash.c:3 401010
+crash.c:4 401010
+crash.c:5 401010
+crash.c:6 401010
+crash.c:7 401010
+crash.c:8 401010
+crash.c:9 401010
+crash.c:10 401010
+crash.c:11 401010
+crash.c:12 401010
+crash.c:13 401010
+crash.c:14 401010
+crash.c:15 401010
+crash.c:16 401010
+crash.c:17 401010
+crash.c:18 401010
+crash.c:19 401010
+crash.c:20 401010
+crash.c:21 401010
+crash.c:22 401010
+crash.c:23 401010
+crash.c:24 401010
+crash.c:25 401010
+crash.c:26 401010
+crash.c:27 401010
+crash.c:28 401010
+crash.c:29 401010
+crash.c:30 401020 401086
+crash.c:31 401020 401086
+crash.c:32 401020 401086
+crash.c:33 401020 401086
+crash.c:34 401020 401086
+crash.c:35 40103a
+crash.c:36 401020
+crash.c:37 401020
+crash.c:38 401020
+crash.c:39 401020 401086
+crash.c:40 401020 401086
+crash.c:41 40103a
+crash.c:42 401058
+crash.c:43 401072
+crash.c:44 401086
+crash.c:45 401091
+crash.c:46 401091
+crash.c:47 40109e
+crash.c:48 4010a0
+crash.c:49 4010a0
+crash.c:50 4010a0
+crash.c:51 4010a0
+crash.c:52 4010a0
+crash.c:53 4010fc
+crash.c:54 401173
+crash.c:55 401173
+crash.c:56 401173
+crash.c:57 401173
+crash.c:58 401173
+crash.c:59 401180
+crash.c:60 40119e
+crash.c:61 40119e
+crash.c:62 40119e
+crash.c:63 40119e 4011bc
+crash.c:64 4011b2
+crash.c:65 4011c5
+crash.c:66 4011cd
+crash.c:67 4011d6
+crash.c:68 4011e4
+crash.c:69
+crash.c:70
+add 401010
+twice 40102b
+walk 401020
+begin 4010a0

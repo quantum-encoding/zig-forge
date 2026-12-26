@@ -56,3 +56,66 @@ cfi ==> 0x10 => t.addr +% c.at, ==> 0x10 => t.addr,
 cfi ==> if (cie.return_column >= column_count) return error.Unsupported; ==> {}
 compact ==> if (which - shared >= own.len / 4) return error.Malformed; ==> {}
 compact ==> if (i + 1 >= index.len / 12) return null; ==> {}
+# Variables and types.
+variables ==> if (low == 0 and high == 0) return null; ==> if (low == 0) return null;
+variables ==> if (pc >= base +% low and pc < base +% high) return code; ==> if (pc >= base +% low and pc <= base +% high) return code;
+variables ==> if (kind == 5) default = code else if (pc >= low and pc < high) return code; ==> if (kind == 5) default = code else if (pc >= low) return code;
+variables ==> if (size > object_max) return error.TooLarge; ==> {}
+variables ==> out[n] = x +% 1 -% (e.number(.lower_bound) orelse 0); ==> out[n] = x;
+variables ==> const shift: u7 = @intCast(128 - bits); ==> const shift: u7 = @intCast(127 - bits);
+variables ==> const mask = if (v.bits == 128) std.math.maxInt(u128) else (@as(u128, 1) << @intCast(v.bits)) - 1; ==> const mask: u128 = std.math.maxInt(u128);
+variables ==> offset +%= bit / 8; ==> {}
+variables ==> if (p.depth > 32) return error.NotAnExpression; ==> {}
+variables ==> if (p.looks < k * size) return n; ==> {}
+variables ==> if (v.place == .bytes and i < 0) return error.Unavailable; ==> {}
+variables ==> if (out.len > x.b.len) return .gone; ==> {}
+variables ==> if (inner.len == 0 and t.size == 1 and ==> if (t.size == 1 and
+variables ==> if (same < 10) { ==> if (same < 11) {
+variables ==> if (rest != 0) try w.print(" | unknown ==> if (rest == 0) try w.print(" | unknown
+variables ==> if (!origins.contains(e.at)) ==> if (true)
+# Core files.
+core ==> if (addr - s.addr < s.data.len) s else null ==> s
+core ==> if (n.desc.len < 112 + size) continue; ==> {}
+core ==> if (n > c.left() / 24) return error.Malformed; ==> {}
+core ==> n.desc[112..][0..size] ==> n.desc[104..][0..size]
+# Places for breakpoints.
+places ==> if (r.line < best) { ==> if (r.line <= best) {
+places ==> if (f.scope != scope) continue; ==> if (f.scope == scope) continue;
+places ==> f.addr = @min(f.addr, r.addr); ==> f.addr = @max(f.addr, r.addr);
+places ==> if (r.addr >= pc and r.flags.prologue_end) return r.addr; ==> {}
+places ==> if (try optimized(d, u)) return pc; ==> {}
+places ==> if (r.addr > pc and r.addr < range.high and r.flags.is_stmt) return r.addr; ==> if (r.addr >= pc and r.addr < range.high and r.flags.is_stmt) return r.addr;
+# System calls.
+trace/decode ==> 4096 - (at +% n) % 4096 ==> 4096
+trace/decode ==> if (size == 0) return; ==> {}
+trace/decode ==> if (i == 0 and n > 0) n -= 1; ==> if (i == 0 and n > 0) n -= 0;
+trace/decode ==> if (kind == .open_mode and c.args[i - 1] & (0o100 | 0o20000000) == 0) return; ==> {}
+trace/decode ==> if (i == list_max) { ==> if (i > list_max) {
+trace/decode ==> const n: usize = @intCast(@min(size, max, b.len)); ==> const n: usize = @intCast(@min(size, max));
+trace/decode ==> .dirfd => if (as_int == -100) ==> .dirfd => if (as_int == -101)
+variables ==> if (looks.* == 0) return error.TooMuchWork; ==> if (looks.* == 0) looks.* = 1000;
+variables ==> // A row may have no elements. ==> p.members = 1000;
+variables ==> .kind == .array) return error.Malformed; ==> .kind == .array) {}
+# Exclusive sequences of AArch64.
+machine ==> if (x & 0x80200000 == 0x00200000) return false; ==> {}
+machine ==> if (e -% pc > i * 4) { ==> if (true) {
+machine ==> const instructions_max = 16; ==> const instructions_max = 32;
+# The linkage table of AArch64.
+unwind ==> if (at < 32) { ==> if (false) {
+unwind ==> if (a < s.addr or a - s.addr >= s.data.len) return null; ==> if (a < s.addr) return null;
+variables ==> if (x >> 64 & 0x7fff != 0 and x >> 63 & 1 == 0) return w.writeAll("nan"); ==> {}
+unwind ==> w.module(a) != null and w.behindCall(a) ==> w.module(a) != null
+unwind ==> if (b[2] == 0xe8) return true; ==> {}
+text ==> 0x7f...0x9f, ==> 0x7f,
+files ==> if (st.size > max) return ==> if (st.size > max and max == 0) return
+files ==> n.* -= st.size; ==> {}
+Modules ==> .{ .left = &m.left } ==> .{}
+Live ==> .stopped, .group_stop => if (l.trapped(p)) { ==> .stopped, .group_stop => if (l.trapped(p) and l.pid == 0) {
+Live ==> if (own_memory) for ( ==> if (own_memory and p == 0) for (
+Live ==> try l.early.put(l.gpa, e.pid, {}); ==> {}
+Live ==> .child => |c| try l.born(c), ==> .child => try l.held.append(l.gpa, e),
+Live ==> t.signal = x.number; ==> t.signal = 0;
+Live ==> if (ended(p)) return null; ==> {}
+Live ==> l.shared += 1; ==> {}
+Live ==> l.shared -|= 1, ==> l.shared = 0,
+Live ==> !l.threads.contains(l.via) ==> false

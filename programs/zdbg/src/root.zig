@@ -4,6 +4,7 @@
 //! needs no operating system. The bytes may be hostile.
 
 pub const bytes = @import("bytes.zig");
+pub const text = @import("text.zig");
 pub const image = @import("image.zig");
 pub const elf = @import("elf.zig");
 pub const macho = @import("macho.zig");
@@ -15,7 +16,15 @@ pub const expression = @import("expression.zig");
 pub const cfi = @import("cfi.zig");
 pub const compact = @import("compact.zig");
 pub const unwind = @import("unwind.zig");
+pub const core = @import("core.zig");
+/// Addresses for breakpoints.
+pub const places = @import("places.zig");
+pub const variables = @import("variables.zig");
 pub const Symbolizer = @import("Symbolizer.zig");
+/// System calls of Linux, in words.
+pub const trace = @import("trace/decode.zig");
+pub const trace_calls = @import("trace/calls.zig");
+pub const trace_names = @import("trace/names.zig");
 
 pub const Image = image.Image;
 pub const Dwarf = dwarf.Dwarf;
@@ -28,6 +37,7 @@ pub fn parse(arena: @import("std").mem.Allocator, file: []const u8, arch: ?image
 
 test {
     _ = bytes;
+    _ = text;
     _ = image;
     _ = elf;
     _ = macho;
@@ -38,5 +48,11 @@ test {
     _ = cfi;
     _ = compact;
     _ = unwind;
+    _ = variables;
+    _ = places;
+    _ = core;
     _ = Symbolizer;
+    _ = trace;
+    _ = @import("trace/calls.zig");
+    _ = @import("trace/names.zig");
 }

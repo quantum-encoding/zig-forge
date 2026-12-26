@@ -1,0 +1,24 @@
+@0 walk
+n = 0x7ffdc35c98f0
+depth = 4
+key = 30
+local = 8
+@1 walk
+text = "abc\n\"q\""
+n = 0x7ffdc35c98a0
+depth = 3
+key = 10
+local = 6
+@2 begin
+b = {name = 0x402000 "second", next = 0x0, at = {x = -3, y = 4}, {inner = 0, wide = 0}, n = {i = 0, f = 0, raw = ""}, weight = 0.1, call = 0x0, color = BLUE, flags = (F_A | F_C), tag = ""}
+a = {name = 0x402007 "first", next = 0x7ffdc35c98f0, at = {x = 1, y = 2}, {inner = -7, wide = 1099511627776}, n = {i = 1069547520, f = 1.5, raw = "\000\000\300?"}, weight = 1e100, call = 0x40100b <add>, color = GREEN, flags = F_B, tag = "tag"}
+bits = {a = 5, b = -9, c = 78187493530}
+table = {{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}}
+many = {1, 2, 3, 0 <repeats 36 times>, 4}
+length = 5
+vla = {0, 2, 4, 6, 8}
+byte = 200 '\310'
+letter = 122 'z'
+yes = true
+r = 0
+@3 _start

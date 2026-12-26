@@ -1,0 +1,84 @@
+crash.c:1 400190
+crash.c:2 400190
+crash.c:3 400190
+crash.c:4 400190
+crash.c:5 400190
+crash.c:6 400190
+crash.c:7 400190
+crash.c:8 400190
+crash.c:9 400190
+crash.c:10 400190
+crash.c:11 400190
+crash.c:12 400190
+crash.c:13 400190
+crash.c:14 400190
+crash.c:15 400190
+crash.c:16 400190
+crash.c:17 400190
+crash.c:18 400190
+crash.c:19 400190
+crash.c:20 400190
+crash.c:21 400190
+crash.c:22 400190
+crash.c:23 400190
+crash.c:24 400190
+crash.c:25 400190
+crash.c:26 400190
+crash.c:27 400190
+crash.c:28 400190
+crash.c:29 400190
+crash.c:30 4001a4 40020c
+crash.c:31 4001a4 40020c
+crash.c:32 4001a4 40020c
+crash.c:33 4001a4 40020c
+crash.c:34 4001a4 40020c
+crash.c:35 4001b4
+crash.c:36 4001a4
+crash.c:37 4001a4
+crash.c:38 4001a4
+crash.c:39 4001a4 400208
+crash.c:40 4001a4 400208
+crash.c:41 4001b4
+crash.c:42 4001e8
+crash.c:43 4001f0
+crash.c:44 400208
+crash.c:45 400214
+crash.c:46 400214
+crash.c:47 400224
+crash.c:48 400250
+crash.c:49 400250
+crash.c:50 400250
+crash.c:51 400250
+crash.c:52 400250
+crash.c:53 4002e4
+crash.c:54 400308
+crash.c:55 400308
+crash.c:56 400308
+crash.c:57 400308
+crash.c:58 400308
+crash.c:59 40030c
+crash.c:60 400320
+crash.c:61 400320
+crash.c:62 400320
+crash.c:63 400320
+crash.c:64 400330
+crash.c:65 40034c
+crash.c:66 400350
+crash.c:67 400358
+crash.c:68 400368
+crash.c:69 400370
+crash.c:70 400370
+crash.c:71 400370
+crash.c:72 400370
+crash.c:73 400370
+crash.c:74 400370
+crash.c:75 400370
+crash.c:76 400370
+crash.c:77 400380
+crash.c:78
+crash.c:79
+crash.c:80
+add 400190
+twice 4001a8
+walk 4001a4
+begin 400250

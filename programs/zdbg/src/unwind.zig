@@ -41,6 +41,7 @@ pub const Module = struct {
         const a = addr -% m.slide;
         if (m.eh_frame) |*t| if (t.rowAt(a) catch null) |r| return r;
         if (m.debug_frame) |*t| if (t.rowAt(a) catch null) |r| return r;
+        if (m.linkageRow(a)) |r| return r;
         if (m.compact.len == 0) return null;
         const base = m.image.base();
         const offset = std.math.cast(u32, std.math.sub(u64, a, base) catch return null) orelse return null;
@@ -57,6 +58,24 @@ pub const Module = struct {
             .row => |r| r,
             .dwarf => null, // The table of __eh_frame did not have it.
         };
+    }
+
+    /// Linkers for AArch64 describe the procedure linkage table nowhere. Its entries leave
+    /// the stack and x30 alone, but for the first, which pushes x16 and x30.
+    fn linkageRow(m: *const Module, a: u64) ?cfi.Row {
+        if (m.image.arch != .aarch64) return null;
+        const s = m.image.section(".plt") orelse return null;
+        if (a < s.addr or a - s.addr >= s.data.len) return null;
+        const at: usize = @intCast(a - s.addr);
+        var r: cfi.Row = .{ .return_column = 30, .cfa_register = 31, .cfa = .{ .kind = .offset, .n = 0 } };
+        if (at < 32) {
+            const push = "\xf0\x7b\xbf\xa9"; // stp x16, x30, [sp, #-16]!
+            if (std.mem.find(u8, s.data[0..at], push) != null) {
+                r.cfa.n = 16;
+                r.rules[30] = .{ .kind = .offset, .n = -8 };
+            }
+        }
+        return r;
     }
 };
 
@@ -151,6 +170,28 @@ pub const Walker = struct {
         return frameAddress(&row, &w.frame.registers, w.memory, m.slide) catch null;
     }
 
+    /// Whether an x86 call ends at an address.
+    fn behindCall(w: *const Walker, a: u64) bool {
+        var b: [7]u8 = undefined;
+        if (!w.memory.read(a -% b.len, &b)) return false;
+        if (b[2] == 0xe8) return true;
+        // FF /2: the byte behind it says how long the operand is.
+        for ([_]usize{ 2, 3, 4, 6, 7 }) |n| {
+            const code = b[b.len - n ..];
+            if (code[0] != 0xff or code[1] >> 3 & 7 != 2) continue;
+            const scaled = code[1] & 7 == 4 and code[1] >> 6 != 3;
+            if (scaled and n == 2) continue;
+            const length: usize = 2 + @as(usize, @intFromBool(scaled)) + @as(usize, switch (code[1] >> 6) {
+                0 => if (code[1] & 7 == 5 or scaled and code[2] & 7 == 5) 4 else 0,
+                1 => 1,
+                2 => 4,
+                else => 0,
+            });
+            if (length == n) return true;
+        }
+        return false;
+    }
+
     fn withoutTables(w: *Walker, old: Frame) ?*const Frame {
         const r = old.registers;
         const arch = r.arch;
@@ -175,6 +216,15 @@ pub const Walker = struct {
             }
             n = .{ .arch = arch };
         }
+        // A function in assembler that has pushed nothing. Its frame pointer is still the
+        // caller's and would lead past it.
+        if (old.exact and arch == .x86_64) if (w.memory.int(r.sp(), 8)) |a| if (w.module(a) != null and w.behindCall(a)) {
+            n = r;
+            n.set(16, a);
+            n.set(7, r.sp() +% 8);
+            w.frame = .{ .registers = n, .how = .guess, .exact = false };
+            return &w.frame;
+        };
         const fp = r.get(machine.fpNumber(arch)) orelse return w.end(.lost);
         // The chain only leads upwards.
         if (fp == 0) return w.end(.outermost);

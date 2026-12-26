@@ -60,6 +60,8 @@ pub const Image = struct {
     file: []const u8,
     entry: u64 = 0,
     sections: []const Section = &.{},
+    /// The block of thread-local variables that each thread gets a copy of.
+    tls: ?struct { size: u64, alignment: u64 } = null,
     segments: []const Segment = &.{},
     /// Sorted by address.
     symbols: []const Symbol = &.{},
