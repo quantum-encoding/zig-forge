@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const SearchFilesArgs = struct {
@@ -33,7 +34,7 @@ pub fn execute(
     errdefer result.deinit(allocator);
 
     var match_count: u32 = 0;
-    try searchDirectory(allocator, canonical_path, args.pattern, args.file_pattern, &result, &match_count, args.max_results);
+    try searchDirectory(allocator, sandbox, canonical_path, args.pattern, args.file_pattern, &result, &match_count, args.max_results);
 
     if (match_count == 0) {
         return types.ToolOutput.success_result(allocator, "No matches found");
@@ -53,6 +54,7 @@ pub fn execute(
 /// Search directory recursively
 fn searchDirectory(
     allocator: std.mem.Allocator,
+    sandbox: *security.Sandbox,
     path: []const u8,
     pattern: []const u8,
     file_pattern: []const u8,
@@ -86,21 +88,22 @@ fn searchDirectory(
         const subpath = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ path, name });
         defer allocator.free(subpath);
 
-        // Use entry.type to determine if it's a directory
-        // DT_DIR = 4, DT_REG = 8, DT_UNKNOWN = 0
-        const is_subdir = entry.type == 4;
+        const sub_z = try allocator.dupeSentinel(u8, subpath, 0);
+        defer allocator.free(sub_z);
 
-        if (is_subdir) {
-            try searchDirectory(allocator, subpath, pattern, file_pattern, result, match_count, max_results);
-        } else if (entry.type == 0) {
-            // Unknown type - try to recurse (will fail if not a directory)
-            searchDirectory(allocator, subpath, pattern, file_pattern, result, match_count, max_results) catch {
-                // Not a directory, try as file
-                if (matchesFilePattern(name, file_pattern)) {
-                    try searchFile(allocator, subpath, pattern, result, match_count, max_results);
-                }
-            };
-        } else if (matchesFilePattern(name, file_pattern)) {
+        if (security.isLink(sub_z)) {
+            // To a file of the sandbox only: links to directories make circles.
+            const real = sandbox.validatePath(subpath) catch continue;
+            allocator.free(real);
+            if (std.c.opendir(sub_z)) |d| {
+                _ = std.c.closedir(d);
+                continue;
+            }
+            if (matchesFilePattern(name, file_pattern)) try searchFile(allocator, subpath, pattern, result, match_count, max_results);
+        } else if (entry.type == std.c.DT.DIR or entry.type == std.c.DT.UNKNOWN) {
+            // Searches a file too, where the filesystem doesn't tell what it is.
+            try searchDirectory(allocator, sandbox, subpath, pattern, file_pattern, result, match_count, max_results);
+        } else if (entry.type == std.c.DT.REG and matchesFilePattern(name, file_pattern)) {
             try searchFile(allocator, subpath, pattern, result, match_count, max_results);
         }
     }
@@ -189,15 +192,15 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !SearchFile
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const pattern = obj.get("pattern") orelse return error.InvalidArguments;
 
     // Always allocate strings so they can be uniformly freed by caller
     return SearchFilesArgs{
-        .pattern = try allocator.dupe(u8, pattern.string),
-        .path = if (obj.get("path")) |p| try allocator.dupe(u8, p.string) else try allocator.dupe(u8, "."),
-        .file_pattern = if (obj.get("file_pattern")) |f| try allocator.dupe(u8, f.string) else try allocator.dupe(u8, "*"),
-        .max_results = if (obj.get("max_results")) |m| @intCast(m.integer) else 50,
+        .pattern = try allocator.dupe(u8, try arguments.string(pattern)),
+        .path = if (obj.get("path")) |p| try allocator.dupe(u8, try arguments.string(p)) else try allocator.dupe(u8, "."),
+        .file_pattern = if (obj.get("file_pattern")) |f| try allocator.dupe(u8, try arguments.string(f)) else try allocator.dupe(u8, "*"),
+        .max_results = if (obj.get("max_results")) |m| try arguments.integer(u32, m) else 50,
     };
 }

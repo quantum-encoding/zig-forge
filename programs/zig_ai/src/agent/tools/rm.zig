@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const RmArgs = struct {
@@ -22,10 +23,10 @@ pub fn execute(
     args: RmArgs,
 ) !types.ToolOutput {
     // Validate path is writable within sandbox
-    const canonical_path = sandbox.validateWritablePath(args.path) catch |err| {
+    const canonical_path = sandbox.validateRemovable(args.path) catch |err| {
         return types.ToolOutput.error_result(allocator, switch (err) {
             security.SandboxError.PathOutsideSandbox => "Path is outside the sandbox",
-            security.SandboxError.PathNotWritable => "Path is not in a writable area",
+            security.SandboxError.PathNotWritable => "Path is not in a writable area, or holds a read-only path",
             else => "Invalid path",
         });
     };
@@ -46,14 +47,7 @@ pub fn execute(
     defer allocator.free(path_z);
     @memcpy(path_z, canonical_path);
 
-    const is_dir = blk: {
-        const dir = std.c.opendir(path_z.ptr);
-        if (dir != null) {
-            _ = std.c.closedir(dir.?);
-            break :blk true;
-        }
-        break :blk false;
-    };
+    const is_dir = !security.isLink(path_z.ptr) and isDirectory(path_z.ptr);
 
     if (is_dir) {
         if (!args.recursive) {
@@ -61,7 +55,7 @@ pub fn execute(
         }
 
         var removed: usize = 0;
-        removeDirectoryRecursive(allocator, sandbox, canonical_path, &removed, 0) catch |err| {
+        removeDirectoryRecursive(allocator, canonical_path, &removed, 0) catch |err| {
             const msg = try std.fmt.allocPrint(allocator, "Failed to remove directory (removed {d} items before error: {any})", .{ removed, err });
             return types.ToolOutput{
                 .success = false,
@@ -78,17 +72,8 @@ pub fn execute(
             .allocator = allocator,
         };
     } else {
-        // It's a file - try to remove it
-        const file = std.c.fopen(path_z.ptr, "rb");
-        if (file == null and !args.force) {
-            return types.ToolOutput.error_result(allocator, "File does not exist");
-        }
-        if (file != null) _ = std.c.fclose(file.?);
-
-        if (std.c.unlink(path_z.ptr) != 0) {
-            if (!args.force) {
-                return types.ToolOutput.error_result(allocator, "Failed to remove file");
-            }
+        if (std.c.unlink(path_z.ptr) != 0 and !args.force) {
+            return types.ToolOutput.error_result(allocator, if (std.c.errno(-1) == .NOENT) "File does not exist" else "Failed to remove file");
         }
 
         const result = try std.fmt.allocPrint(allocator, "Removed: {s}", .{canonical_path});
@@ -100,9 +85,14 @@ pub fn execute(
     }
 }
 
+fn isDirectory(path: [*:0]const u8) bool {
+    const dir = std.c.opendir(path) orelse return false;
+    _ = std.c.closedir(dir);
+    return true;
+}
+
 fn removeDirectoryRecursive(
     allocator: std.mem.Allocator,
-    sandbox: *security.Sandbox,
     dir_path: []const u8,
     removed: *usize,
     depth: u32,
@@ -126,32 +116,21 @@ fn removeDirectoryRecursive(
         const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, name });
         defer allocator.free(full_path);
 
-        // Validate still in sandbox
-        if (sandbox.validateWritablePath(full_path)) |validated| {
-            allocator.free(validated);
-        } else |_| continue;
-
         const fp_z = try allocator.allocSentinel(u8, full_path.len, 0);
         defer allocator.free(fp_z);
         @memcpy(fp_z, full_path);
 
-        // Check if subdirectory
-        const sub_dir = std.c.opendir(fp_z.ptr);
-        if (sub_dir != null) {
-            _ = std.c.closedir(sub_dir.?);
-            try removeDirectoryRecursive(allocator, sandbox, full_path, removed, depth + 1);
+        if (!security.isLink(fp_z.ptr) and isDirectory(fp_z.ptr)) {
+            try removeDirectoryRecursive(allocator, full_path, removed, depth + 1);
         } else {
-            // Remove file
-            if (std.c.unlink(fp_z.ptr) == 0) {
-                removed.* += 1;
-            }
+            if (std.c.unlink(fp_z.ptr) != 0) return error.ExecutionFailed;
+            removed.* += 1;
         }
     }
 
     // Remove the now-empty directory
-    if (std.c.rmdir(dir_z.ptr) == 0) {
-        removed.* += 1;
-    }
+    if (std.c.rmdir(dir_z.ptr) != 0) return error.ExecutionFailed;
+    removed.* += 1;
 }
 
 /// Parse arguments from JSON
@@ -161,20 +140,14 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !RmArgs {
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const path = obj.get("path") orelse return error.InvalidArguments;
 
     return RmArgs{
-        .path = try allocator.dupe(u8, path.string),
-        .recursive = if (obj.get("recursive")) |r| r.bool else false,
-        .force = if (obj.get("force")) |f| f.bool else false,
-        .reason = if (obj.get("reason")) |r| try allocator.dupe(u8, r.string) else null,
+        .path = try allocator.dupe(u8, try arguments.string(path)),
+        .recursive = if (obj.get("recursive")) |r| try arguments.boolean(r) else false,
+        .force = if (obj.get("force")) |f| try arguments.boolean(f) else false,
+        .reason = if (obj.get("reason")) |r| try allocator.dupe(u8, try arguments.string(r)) else null,
     };
-}
-
-/// Free allocated args
-pub fn freeArgs(allocator: std.mem.Allocator, args: RmArgs) void {
-    allocator.free(args.path);
-    if (args.reason) |r| allocator.free(r);
 }

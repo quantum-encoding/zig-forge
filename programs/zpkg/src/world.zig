@@ -92,6 +92,57 @@ pub fn clientOn(a: Allocator, disk: *CrashFs) Client {
     return .{ .arena = a, .fs = disk.fs(), .now = now, .config = .{ .arch = "x86_64" } };
 }
 
+/// A kernel that says yes, `left` times.
+pub const Kernel = struct {
+    left: usize = std.math.maxInt(usize),
+    asked: usize = 0,
+    /// It is one that never says anything.
+    silent: bool = false,
+
+    pub fn sound(k: *Kernel) Client.Sound {
+        return .{ .ctx = k, .maps = maps, .silent = isSilent };
+    }
+    fn isSilent(ctx: *anyopaque, _: []const u8) bool {
+        const k: *Kernel = @ptrCast(@alignCast(ctx));
+        return k.silent;
+    }
+    fn maps(ctx: *anyopaque, _: []const u8) bool {
+        const k: *Kernel = @ptrCast(@alignCast(ctx));
+        k.asked += 1;
+        if (k.left == 0) return false;
+        k.left -= 1;
+        return true;
+    }
+};
+pub var says_yes: Kernel = .{};
+
+/// The generations on the disk that can be gone back to, one line each.
+pub fn whole(a: Allocator, c: *Client) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (try c.fs.list(a, "zpkg/gen")) |e| {
+        const db = c.databaseOf(try std.fmt.parseInt(u64, e.name, 10)) catch continue;
+        for (db.packages) |p| {
+            if ((try c.checkPackage(p)).len != 0) break;
+        } else try out.append(a, e.name);
+    }
+    return out.items;
+}
+
+/// Downloads, generations without a database, and packages that no generation has.
+pub fn leftovers(a: Allocator, c: *Client) !usize {
+    var n = (try c.fs.list(a, "zpkg/dl")).len;
+    var used: std.array_hash_map.String(void) = .empty;
+    for (try c.fs.list(a, "zpkg/gen")) |e| {
+        const db = c.databaseOf(try std.fmt.parseInt(u64, e.name, 10)) catch {
+            n += 1;
+            continue;
+        };
+        for (db.packages) |p| try used.put(a, p.store, {});
+    }
+    for (try c.fs.list(a, "zpkg/store")) |e| n += @intFromBool(!used.contains(e.name));
+    return n;
+}
+
 /// "name version, name version" of the running generation.
 pub fn names(a: Allocator, c: *Client) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
@@ -172,7 +223,10 @@ pub const hello2 = spec("hello", "1.2.0", &.{.{ .name = "libgreet", .version = "
 /// What the loader does, with the code the loader uses. Returns the content of the kernel it starts.
 pub fn boot(a: Allocator, c: *Client) ![]const u8 {
     const p: zpkg.slots.Pair = .{ .fs = c.fs, .path = state.path, .max = state.State.encoded_len, .fixed = state.file_size };
-    var b = state.State.decode((try p.read(a)).?.payload).?.boot();
+    const d = (try p.read(a)).?;
+    var s = state.State.decode(d.payload).?;
+    if (d.alone) s.or_higher = true;
+    var b = s.boot();
     const k = b.start.kernel;
     var content = try c.fs.readFile(a, k.path, 1 << 20) orelse "";
     if (!std.mem.eql(u8, &zpkg.json.hexDigest(content), &std.fmt.bytesToHex(k.sha256, .lower))) {
@@ -187,6 +241,15 @@ pub fn boot(a: Allocator, c: *Client) ![]const u8 {
 pub const base1 = system("base", "1.0.0", &.{ .{ .path = "boot/kernel", .content = "kernel 1" }, .{ .path = "bin/init", .content = "init 1" }, .{ .path = "etc/motd", .content = "motd 1" } });
 pub const base2 = system("base", "2.0.0", &.{ .{ .path = "boot/kernel", .content = "kernel 2" }, .{ .path = "bin/init", .content = "init 2" }, .{ .path = "etc/motd", .content = "motd 2" } });
 
+/// Starts the machine until the loader has given the update up; one that never does is an error, not a loop.
+pub fn untilGivenUp(a: Allocator, c: *Client) !void {
+    for (0..state.max_tries + 1) |_| {
+        if ((try c.loadState()).status != .trial) return;
+        _ = try boot(a, c);
+    }
+    if ((try c.loadState()).status == .trial) return error.NeverGivenUp;
+}
+
 pub fn booted(w: *World) !void {
     try w.start(&.{base1});
     errdefer w.end();
@@ -194,4 +257,34 @@ pub fn booted(w: *World) !void {
     try testing.expectEqualStrings("kernel 1", try boot(w.arena.allocator(), &w.c));
     _ = try w.c.activate();
     try w.repo.publish(&.{base2});
+}
+
+pub const due_conf = &@as([3000]u8, @splat('d'));
+
+/// A machine whose last operation could not finish /etc because the disk is full. With `.trial` it was an
+/// update's first start, and the update has been given up since.
+pub fn dueOnFullDisk(w: *World, what: state.Status) !void {
+    const files = [_]Item{ .{ .path = "etc/due.conf", .content = due_conf }, .{ .path = "boot/kernel", .content = "kernel 2" } };
+    // Of the rooms that there may be, the first that lets the plan be written and not carried out.
+    for (0..100) |step| {
+        try booted(w);
+        errdefer w.end();
+        try w.repo.publish(&.{if (what == .trial) system("base", "3.0.0", &files) else spec("due", "1.0.0", &.{}, files[0..1])});
+        if (what == .trial) {
+            _ = try w.upgrade();
+            _ = try boot(w.arena.allocator(), &w.c);
+            try w.c.fs.mkdirAll("run/zpkg");
+        } else {
+            // Going back downloads nothing, so that nothing is freed on the way.
+            _ = try w.install(&.{"due"});
+            _ = try w.c.remove(&.{"due"});
+        }
+        w.disk.room = step * 100;
+        const e: ?anyerror = if (what == .trial) if (w.c.activate()) |_| null else |e| e else if (w.c.rollback(null)) |_| null else |e| e;
+        if (e != null and e.? != error.NoSpaceLeft) return e.?;
+        if ((try w.c.loadState()).plan != 0) break;
+        w.end();
+    } else return error.NeverDue;
+    w.disk.room = 0;
+    if (what == .trial) try untilGivenUp(w.arena.allocator(), &w.c);
 }

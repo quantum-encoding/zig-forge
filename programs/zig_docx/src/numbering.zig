@@ -44,52 +44,41 @@ const Marker = struct { fmt: NumFmt = .decimal, text: ?[]const u8 = null };
 /// The deepest list level WordprocessingML defines (`w:ilvl` 0-8), plus one.
 pub const level_count = 9;
 
-const AbstractLevel = struct {
-    abstract_id: u32,
-    ilvl: u8,
-    level: Level,
-    marker: Marker = .{},
-};
+/// A level of a numbering definition or of a list's own overrides.
+const LevelKey = struct { id: u32, ilvl: u8 };
 
-const NumRef = struct {
-    num_id: u32,
-    abstract_id: u32,
-};
+const Defined = struct { level: Level, marker: Marker = .{} };
 
 const Override = struct {
-    num_id: u32,
-    ilvl: u8,
-    /// The level redefined by the override; null when only the start changes.
-    level: ?Level,
-    start: ?u32,
-    marker: Marker = .{},
+    /// The level as the override defines it; null when only the start changes.
+    defined: ?Defined = null,
+    start: ?u32 = null,
 };
 
 pub const Numbering = struct {
-    abstract_levels: []AbstractLevel = &.{},
-    nums: []NumRef = &.{},
-    overrides: []Override = &.{},
+    /// By abstractNumId and level. Of two definitions the first counts.
+    levels: std.AutoHashMapUnmanaged(LevelKey, Defined) = .empty,
+    /// numId to abstractNumId.
+    nums: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+    /// By numId and level.
+    overrides: std.AutoHashMapUnmanaged(LevelKey, Override) = .empty,
 
     pub fn deinit(self: *Numbering, allocator: std.mem.Allocator) void {
-        for (self.abstract_levels) |a| if (a.marker.text) |t| allocator.free(t);
-        for (self.overrides) |o| if (o.marker.text) |t| allocator.free(t);
-        allocator.free(self.abstract_levels);
-        allocator.free(self.nums);
-        allocator.free(self.overrides);
+        var levels = self.levels.valueIterator();
+        while (levels.next()) |d| if (d.marker.text) |t| allocator.free(t);
+        var overrides = self.overrides.valueIterator();
+        while (overrides.next()) |o| if (o.defined) |d| if (d.marker.text) |t| allocator.free(t);
+        self.levels.deinit(allocator);
+        self.nums.deinit(allocator);
+        self.overrides.deinit(allocator);
         self.* = .{};
     }
 
     fn marker(self: *const Numbering, num_id: u32, ilvl: u8) ?Marker {
-        for (self.overrides) |o| {
-            if (o.num_id == num_id and o.ilvl == ilvl and o.level != null) return o.marker;
-        }
-        const abstract_id = for (self.nums) |n| {
-            if (n.num_id == num_id) break n.abstract_id;
-        } else return null;
-        for (self.abstract_levels) |a| {
-            if (a.abstract_id == abstract_id and a.ilvl == ilvl) return a.marker;
-        }
-        return null;
+        if (self.overrides.get(.{ .id = num_id, .ilvl = ilvl })) |o| if (o.defined) |d| return d.marker;
+        const abstract_id = self.nums.get(num_id) orelse return null;
+        const d = self.levels.get(.{ .id = abstract_id, .ilvl = ilvl }) orelse return null;
+        return d.marker;
     }
 
     /// The text in front of an item at `ilvl`, given each level's current
@@ -118,21 +107,12 @@ pub const Numbering = struct {
     /// The level a list paragraph uses, or null when the numbering part does
     /// not define it (the paragraph is then a list item of unknown kind).
     pub fn level(self: *const Numbering, num_id: u32, ilvl: u8) ?Level {
-        var start_override: ?u32 = null;
-        for (self.overrides) |o| {
-            if (o.num_id != num_id or o.ilvl != ilvl) continue;
-            if (o.level) |l| return if (o.start) |s| .{ .format = l.format, .start = s } else l;
-            start_override = o.start;
-        }
-        const abstract_id = for (self.nums) |n| {
-            if (n.num_id == num_id) break n.abstract_id;
-        } else return null;
-        for (self.abstract_levels) |a| {
-            if (a.abstract_id == abstract_id and a.ilvl == ilvl) {
-                return .{ .format = a.level.format, .start = start_override orelse a.level.start };
-            }
-        }
-        return null;
+        const o: Override = self.overrides.get(.{ .id = num_id, .ilvl = ilvl }) orelse .{};
+        const defined = o.defined orelse blk: {
+            const abstract_id = self.nums.get(num_id) orelse return null;
+            break :blk self.levels.get(.{ .id = abstract_id, .ilvl = ilvl }) orelse return null;
+        };
+        return .{ .format = defined.level.format, .start = o.start orelse defined.level.start };
     }
 };
 
@@ -144,8 +124,8 @@ fn formatOf(num_fmt: []const u8) LevelFormat {
 
 fn numFmtOf(num_fmt: []const u8) NumFmt {
     const names = [_]struct { []const u8, NumFmt }{
-        .{ "decimalZero", .decimal_zero },   .{ "lowerLetter", .lower_letter }, .{ "upperLetter", .upper_letter },
-        .{ "lowerRoman", .lower_roman },     .{ "upperRoman", .upper_roman },
+        .{ "decimalZero", .decimal_zero }, .{ "lowerLetter", .lower_letter }, .{ "upperLetter", .upper_letter },
+        .{ "lowerRoman", .lower_roman },   .{ "upperRoman", .upper_roman },
     };
     for (names) |n| if (std.mem.eql(u8, num_fmt, n[0])) return n[1];
     return .decimal;
@@ -173,12 +153,12 @@ fn appendNumber(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), 
     try out.print(allocator, "{d}", .{n});
 }
 
-fn parseU32(attrs: []const xml.Attr, name: []const u8) ?u32 {
+fn parseU32(attrs: xml.Attrs, name: []const u8) ?u32 {
     const v = xml.getAttr(attrs, name) orelse return null;
     return std.fmt.parseInt(u32, v, 10) catch null;
 }
 
-fn parseU8(attrs: []const xml.Attr, name: []const u8) ?u8 {
+fn parseU8(attrs: xml.Attrs, name: []const u8) ?u8 {
     const v = xml.getAttr(attrs, name) orelse return null;
     return std.fmt.parseInt(u8, v, 10) catch null;
 }
@@ -186,21 +166,9 @@ fn parseU8(attrs: []const xml.Attr, name: []const u8) ?u8 {
 /// Reads word/numbering.xml. Malformed ids or levels are skipped, never fatal:
 /// the paragraphs that name them read as list items of unknown kind.
 pub fn parseNumbering(allocator: std.mem.Allocator, xml_data: []const u8) !Numbering {
-    var abstract_levels: std.ArrayListUnmanaged(AbstractLevel) = .empty;
-    errdefer {
-        for (abstract_levels.items) |a| if (a.marker.text) |t| allocator.free(t);
-        abstract_levels.deinit(allocator);
-    }
-    var nums: std.ArrayListUnmanaged(NumRef) = .empty;
-    errdefer nums.deinit(allocator);
-    var overrides: std.ArrayListUnmanaged(Override) = .empty;
-    errdefer {
-        for (overrides.items) |o| if (o.marker.text) |t| allocator.free(t);
-        overrides.deinit(allocator);
-    }
+    var result: Numbering = .{};
+    errdefer result.deinit(allocator);
 
-    // Where the parser is: inside an abstractNum (its id), a num (its id),
-    // a lvlOverride (its level), and the lvl being read.
     var abstract_id: ?u32 = null;
     var num_id: ?u32 = null;
     var override_ilvl: ?u8 = null;
@@ -224,7 +192,8 @@ pub fn parseNumbering(allocator: std.mem.Allocator, xml_data: []const u8) !Numbe
                     num_id = parseU32(es.attrs, "numId");
                 } else if (std.mem.eql(u8, name, "abstractNumId") and num_id != null) {
                     if (parseU32(es.attrs, "val")) |a| {
-                        try nums.append(allocator, .{ .num_id = num_id.?, .abstract_id = a });
+                        const num = try result.nums.getOrPut(allocator, num_id.?);
+                        if (!num.found_existing) num.value_ptr.* = a;
                     }
                 } else if (std.mem.eql(u8, name, "lvlOverride") and num_id != null) {
                     override_ilvl = parseU8(es.attrs, "ilvl");
@@ -255,26 +224,28 @@ pub fn parseNumbering(allocator: std.mem.Allocator, xml_data: []const u8) !Numbe
                             override_level = lvl;
                             override_mark = mark;
                         } else if (abstract_id) |a| {
-                            const text = if (mark.text) |t| try xml.decodeAlloc(allocator, t) else null;
-                            errdefer if (text) |t| allocator.free(t);
-                            try abstract_levels.append(allocator, .{ .abstract_id = a, .ilvl = ilvl, .level = lvl, .marker = .{ .fmt = mark.fmt, .text = text } });
+                            const entry = try result.levels.getOrPut(allocator, .{ .id = a, .ilvl = ilvl });
+                            if (!entry.found_existing) {
+                                entry.value_ptr.* = .{ .level = lvl, .marker = .{ .fmt = mark.fmt } };
+                                if (mark.text) |t| entry.value_ptr.marker.text = try xml.decodeAlloc(allocator, t);
+                            }
                         }
                     }
                     lvl_ilvl = null;
                 } else if (std.mem.eql(u8, name, "lvlOverride")) {
-                    if (override_ilvl) |ilvl| {
-                        if (override_level != null or override_start != null) {
-                            const text = if (override_level != null) (if (override_mark.text) |t| try xml.decodeAlloc(allocator, t) else null) else null;
-                            errdefer if (text) |t| allocator.free(t);
-                            try overrides.append(allocator, .{
-                                .num_id = num_id.?,
-                                .ilvl = ilvl,
-                                .level = override_level,
-                                .start = override_start,
-                                .marker = .{ .fmt = override_mark.fmt, .text = text },
-                            });
+                    if (override_ilvl) |ilvl| if (num_id) |id| {
+                        const entry = try result.overrides.getOrPut(allocator, .{ .id = id, .ilvl = ilvl });
+                        const o = entry.value_ptr;
+                        if (!entry.found_existing) o.* = .{};
+                        // The first that defines the level counts, or else the last start.
+                        if (o.defined == null) {
+                            o.start = override_start;
+                            if (override_level) |l| {
+                                o.defined = .{ .level = l, .marker = .{ .fmt = override_mark.fmt } };
+                                if (override_mark.text) |t| o.defined.?.marker.text = try xml.decodeAlloc(allocator, t);
+                            }
                         }
-                    }
+                    };
                     override_ilvl = null;
                 } else if (std.mem.eql(u8, name, "abstractNum")) {
                     abstract_id = null;
@@ -286,14 +257,8 @@ pub fn parseNumbering(allocator: std.mem.Allocator, xml_data: []const u8) !Numbe
         }
     }
 
-    const al = try abstract_levels.toOwnedSlice(allocator);
-    errdefer {
-        for (al) |a| if (a.marker.text) |t| allocator.free(t);
-        allocator.free(al);
-    }
-    const ns = try nums.toOwnedSlice(allocator);
-    errdefer allocator.free(ns);
-    return .{ .abstract_levels = al, .nums = ns, .overrides = try overrides.toOwnedSlice(allocator) };
+    try parser.finish();
+    return result;
 }
 
 test "decimal, bullet and none levels, a start, and both kinds of override" {

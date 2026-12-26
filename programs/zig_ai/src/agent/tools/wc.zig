@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const WcArgs = struct {
@@ -197,20 +198,10 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !WcArgs {
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const paths_val = obj.get("paths") orelse return error.InvalidArguments;
-    const paths_arr = paths_val.array.items;
-
-    var paths = try allocator.alloc([]const u8, paths_arr.len);
-    errdefer {
-        for (paths) |p| allocator.free(p);
-        allocator.free(paths);
-    }
-
-    for (paths_arr, 0..) |p, i| {
-        paths[i] = try allocator.dupe(u8, p.string);
-    }
+    const paths = try arguments.strings(allocator, paths_val);
 
     // If any specific flag is set, use those; otherwise default to all
     const has_specific = obj.get("lines") != null or obj.get("words") != null or
@@ -218,17 +209,9 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !WcArgs {
 
     return WcArgs{
         .paths = paths,
-        .lines = if (obj.get("lines")) |l| l.bool else !has_specific,
-        .words = if (obj.get("words")) |w| w.bool else !has_specific,
-        .bytes = if (obj.get("bytes")) |b| b.bool else !has_specific,
-        .chars = if (obj.get("chars")) |c| c.bool else false,
+        .lines = if (obj.get("lines")) |l| try arguments.boolean(l) else !has_specific,
+        .words = if (obj.get("words")) |w| try arguments.boolean(w) else !has_specific,
+        .bytes = if (obj.get("bytes")) |b| try arguments.boolean(b) else !has_specific,
+        .chars = if (obj.get("chars")) |c| try arguments.boolean(c) else false,
     };
-}
-
-/// Free allocated args
-pub fn freeArgs(allocator: std.mem.Allocator, args: WcArgs) void {
-    for (args.paths) |p| {
-        allocator.free(p);
-    }
-    allocator.free(args.paths);
 }

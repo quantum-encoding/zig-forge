@@ -313,6 +313,21 @@ pub const Orchestrator = struct {
 
     /// Phase 3: Execute all tasks in the graph in dependency order
     fn executeTaskGraph(self: *Orchestrator, graph: *task_graph.TaskGraph, plan_path: ?[]const u8) !OrchestratorResult {
+        if (graph.tasks.items.len > self.orch_config.max_tasks) {
+            return OrchestratorResult{
+                .success = false,
+                .tasks_completed = 0,
+                .tasks_failed = 0,
+                .tasks_skipped = @intCast(graph.tasks.items.len),
+                .total_input_tokens = 0,
+                .total_output_tokens = 0,
+                .total_cost_usd = 0,
+                .plan_path = plan_path,
+                .summary = try std.fmt.allocPrint(self.allocator, "The plan has {d} tasks, and max_tasks is {d}", .{ graph.tasks.items.len, self.orch_config.max_tasks }),
+                .allocator = self.allocator,
+            };
+        }
+
         const order = graph.topologicalSort(self.allocator) catch {
             return OrchestratorResult{
                 .success = false,
@@ -475,6 +490,20 @@ pub const Orchestrator = struct {
         };
     }
 
+    fn commonTools(enabled: []const []const u8, wanted: []const []const u8, buf: [][]const u8) []const []const u8 {
+        var n: usize = 0;
+        for (enabled) |e| {
+            for (wanted) |w| {
+                if (!std.mem.eql(u8, e, w)) continue;
+                if (n == buf.len) return buf;
+                buf[n] = e;
+                n += 1;
+                break;
+            }
+        }
+        return buf[0..n];
+    }
+
     /// Execute a single worker task
     fn runWorker(self: *Orchestrator, graph: *task_graph.TaskGraph, task: *task_graph.TaskNode) !void {
         // Build context from upstream completed tasks
@@ -487,13 +516,15 @@ pub const Orchestrator = struct {
             .name = task.provider,
             .model = task.model,
             .max_tokens = 64000,
-            .max_turns = task.max_turns,
+            .max_turns = @min(task.max_turns, self.orch_config.worker_max_turns),
             .temperature = 0.7,
         };
 
-        // Set worker tools (use task-specific tools, or defaults)
+        // The plan is a model's: it can take tools away, and give none that the configuration
+        // doesn't.
+        var tool_buf: [64][]const u8 = undefined;
         if (task.tools.len > 0) {
-            worker_config.tools.enabled = task.tools;
+            worker_config.tools.enabled = commonTools(self.agent_config.tools.enabled, task.tools, &tool_buf);
         }
 
         // Create executor
@@ -543,3 +574,21 @@ fn defaultArchitectEventHandler(event: executor.ToolEvent) void {
 }
 
 const getDefaultModel = @import("../config.zig").defaultModel;
+
+test "a plan gives a worker no tool that the configuration doesn't" {
+    var buf: [2][]const u8 = undefined;
+    const got = Orchestrator.commonTools(&.{ "cat", "grep", "find" }, &.{ "rm", "find", "cat", "cat", "execute_command" }, &buf);
+    try std.testing.expectEqual(2, got.len);
+    try std.testing.expectEqualStrings("cat", got[0]);
+    try std.testing.expectEqualStrings("find", got[1]);
+}
+
+test "a plan with too many tasks isn't begun" {
+    var o = Orchestrator.init(std.testing.allocator, .{ .allocator = std.testing.allocator, .agent_name = "t", .sandbox = .{ .root = "/nosuch" } }, .{ .max_tasks = 1, .audit_log = false });
+    defer o.deinit();
+    o.on_event = null;
+    var r = try o.runFromPlan("[{\"id\":\"a\",\"description\":\"d\",\"prompt\":\"p\"},{\"id\":\"b\",\"description\":\"d\",\"prompt\":\"p\"}]");
+    defer r.deinit();
+    try std.testing.expect(!r.success);
+    try std.testing.expectEqualStrings("The plan has 2 tasks, and max_tasks is 1", r.summary);
+}

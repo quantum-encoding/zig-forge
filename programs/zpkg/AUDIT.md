@@ -83,6 +83,67 @@ compiled.
   size limit, the lock file mode 600.
 - `zpkg-repo publish` goes on after a publication that was interrupted. On Zigix a request without a working timer fails.
 
+## After the audit
+
+By another session, on 26 Dec 2026, each with tests and mutations of its own:
+
+- A full disk is called that, and is no failed download. `gc` works on one though configuration is still due.
+- `install` and `upgrade` delete the leftovers of interrupted operations where the kernel vouches for the disk:
+  DECISIONS.md section 6.
+
+A second auditor then attacked that code, with tests (`src/attack_tests.zig`), a simulator at the level of blocks
+(`src/second_tests.zig`) and a script that kills and cuts zpkg on a real ext4 (`tools/leftovers-real.py`). It had 15
+findings, none of them a wrong deletion by `install` or `upgrade`. All are mended, and each has a test that was red before:
+
+| | Found | Now |
+|---|---|---|
+| 1 | "The disk is full" sent people to `gc` without `e2fsck`, which on a damaged disk destroys files in use | The message names `e2fsck`; `gc` asks the kernel, and refuses unless told `--even-if-damaged` |
+| 2 | An operation that failed before its commit left a whole generation that only `gc` took | Everything is read and checked before the first write, and what fails later is taken back |
+| 3 | `gc` finished the plan of an update that had been given up, so the old system ran with the new `/etc` | Such a plan is undone; `/etc` belongs to the generation that runs |
+| 4 | A generation's number could be given twice | The state keeps the highest |
+| 5 | `gc` cut off inside a generation left half of one, which looked like a damaged one | What was never committed is known by its number: a leftover, whole or not |
+| 6 | Without a free inode `gc` could not make its lock file | It locks a folder |
+| 7 | What a person changed in `/etc` while configuration was due was overwritten without a word | It is kept in `/var/lib/zpkg/saved`, and zpkg says where |
+| 8 | With a damaged package database there was no way back | `zpkg rollback` works without it, and names the generation |
+| 9 | What `gc` had deleted could come back after a power cut, with blocks that a later write had taken | Deletions are flushed before the next write. What another program writes before that is a limit: README, "Not supported" |
+| 10 | After going back from a damaged database, `gc` stopped at it for good | `gc` goes on, keeps whatever that generation may need, and says so |
+| 11 | An empty `/proc` counted as a kernel that never says anything of a disk | It counts as not known, and nothing is deleted |
+| 12 | A flush on a read-only disk was no "read-only" | It is |
+| 13 | Before the restart after 10, every change was refused, with advice that did not help | Changes go through, take effect with the restart, and zpkg says so |
+| 14 | A new configuration file that a power cut left with its length but not its content was called a person's | Zeros behind the old content are zpkg's own; what is said is true in any case |
+| 15 | The mend of 14 took half of a new version of the same length for a person's | It is known as zpkg's own |
+
+What the second auditor writes of it (26 Dec 2026, `199fd7b6`):
+
+> Read: the change to `src/` against main, and each later version's difference. Found: 15 faults or misleading messages,
+> each mended by the author. The auditor's tests are in `src/attack_tests.zig`; finding 12 (a read-only file system) was
+> only read. Run on `199fd7b6`: the complete suite (166 of 166); a simulator with its own second implementation of what may
+> be deleted (`src/second_tests.zig`, 80,145 lives); a fuzzer of one configuration file through versions, cuts, full disks
+> and edits (121,201 lives); real ext4 on Debian with a stand-in for the kernel's word that the disk is sound, taking turns
+> with the older zpkg `39e5c407` (1,488 lives, 37,200 runs, 13,194 kills, 8,092 power cuts, 1,227 full disks). None of these
+> found a fault. Of the auditor's 22 mutations (`tools/attack-mutations.txt`) the quick suites catch 13, on `bd733e97`; the
+> 9 others survive on `199fd7b6` too. The fuzzer catches two of those (`c-left-sector`, `c-left-whole`); seven have no
+> test that fails: `c-back-order`, `c-gc-end-flush`, `c-save-half`, `c-left-begun`, `c-put-cut-flush`, `c-rollback-error`,
+> `c-keep-kernel`. Not run by the auditor: anything inside Zigix or with its kernel, aarch64, zig-lens, and the author's own
+> mutation list on this version. Known limit: blocks freed by a `gc` that was killed can go to other programs' files before
+> zpkg runs again.
+
+Since then six of the nine have tests that fail (`src/due_tests.zig`), and are in `tools/mutations.txt`. Three survive because
+they change nothing that a test could see: `c-gc-end-flush` (what comes next flushes before its first write anyway),
+`c-put-cut-flush` (whatever a power cut leaves without that flush is still known as zpkg's own) and `c-back-order` (whatever is
+left of a failed operation, in either order, is a leftover for the next).
+
+Two more things came up after that:
+
+- The complete list of mutations was run again, and 37 of 321 survived or did not compile. zpkg was right in each place, but
+  the simulated disks were too kind: the power never failed between a change and its flush. MUTATIONS.md has the list.
+- Another session's audit of `std.json` found that keys picked to share one place in its map make reading quadratic. zpkg
+  read the next root before it checked its signatures, and 512 KB took some 4 seconds. An object has at most 8,192 keys now,
+  which makes it 0.5 at most; metadata that its parent gives no hashes for is at most 512 KB long.
+
+It also found that `tools/mutate.py` took any printed line for a failed test, so that a change of a comment came out as
+caught. Every result from then was thrown away; see MUTATIONS.md.
+
 ## Where zpkg is stricter than python-tuf
 
 Refused by zpkg, taken by python-tuf 7.0.0: a name twice in one JSON object, one key under two ids, a key id that is not
@@ -101,7 +162,7 @@ The other way round there was nothing.
 
 - The loader and `zpkg-init` cannot be rolled back.
 - On Zigix a trial kernel that stops after the loader has handed over stays stopped until somebody restarts the
-  machine: see README, "Not supported".
+  machine, unless the kernel's guard for trials notices it: see README, "Not supported".
 - A configuration file's mode is that of the first installation; an upgrade replaces its content only.
 - The loader reads its state only when each slot is one piece on the disk, which is how zpkg writes it.
 - Descriptions and paths may hold the control characters U+0080 to U+009F, which some terminals obey.

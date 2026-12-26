@@ -136,6 +136,7 @@ pub const AgentExecutor = struct {
             .isolation = agent_config.sandbox.isolation,
             .jail_program = agent_config.sandbox.jail_program,
             .jail_profiles = agent_config.sandbox.jail_profiles,
+            .pass_env = agent_config.sandbox.pass_env,
             .allowed_commands = agent_config.tools.execute_command.allowed_commands,
             .banned_patterns = agent_config.tools.execute_command.banned_patterns,
         };
@@ -282,6 +283,7 @@ pub const AgentExecutor = struct {
         defer tool_defs.deinit(self.allocator);
 
         for (self.agent_config.tools.enabled) |tool_name| {
+            if (!self.tool_registry.isToolEnabled(tool_name)) continue;
             if (tools.getToolDef(tool_name)) |def| {
                 try tool_defs.append(self.allocator, .{
                     .name = def.name,

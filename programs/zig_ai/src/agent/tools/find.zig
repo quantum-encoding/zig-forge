@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const FindArgs = struct {
@@ -52,7 +53,7 @@ pub fn execute(
     }
 
     // Search
-    try findInDirectory(allocator, sandbox, canonical_path, args, &results, 0);
+    try findInDirectory(allocator, canonical_path, args, &results, 0);
 
     // Format output
     return formatOutput(allocator, results.items);
@@ -60,7 +61,6 @@ pub fn execute(
 
 fn findInDirectory(
     allocator: std.mem.Allocator,
-    sandbox: *security.Sandbox,
     dir_path: []const u8,
     args: FindArgs,
     results: *std.ArrayListUnmanaged(FindResult),
@@ -83,41 +83,20 @@ fn findInDirectory(
         if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
 
         const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, name });
-        errdefer allocator.free(full_path);
+        defer allocator.free(full_path);
 
-        // Validate path is still in sandbox
-        if (sandbox.validatePath(full_path)) |validated| {
-            allocator.free(validated);
-        } else |_| {
-            allocator.free(full_path);
-            continue;
+        const path_z = try allocator.dupeSentinel(u8, full_path, 0);
+        defer allocator.free(path_z);
+        const info = getFileInfo(path_z, entry.type, args.min_size != null or args.max_size != null) orelse continue;
+
+        if (checkCriteria(name, info, args)) {
+            const kept = try allocator.dupe(u8, full_path);
+            errdefer allocator.free(kept);
+            try results.append(allocator, .{ .path = kept, .file_type = info.file_type, .size = info.size });
         }
 
-        // Get file info
-        const info = getFileInfo(allocator, full_path) catch {
-            allocator.free(full_path);
-            continue;
-        };
-
-        // Check if matches criteria
-        const matches = checkCriteria(name, info, args);
-
-        if (matches) {
-            try results.append(allocator, .{
-                .path = full_path,
-                .file_type = info.file_type,
-                .size = info.size,
-            });
-        } else {
-            allocator.free(full_path);
-        }
-
-        // Recurse into directories
         if (info.file_type == .directory) {
-            const recurse_path = try allocator.dupe(u8, if (matches) results.items[results.items.len - 1].path else full_path);
-            defer if (!matches) allocator.free(recurse_path);
-
-            try findInDirectory(allocator, sandbox, recurse_path, args, results, depth + 1);
+            try findInDirectory(allocator, full_path, args, results, depth + 1);
         }
     }
 }
@@ -127,27 +106,18 @@ const FileInfo = struct {
     size: usize,
 };
 
-fn getFileInfo(allocator: std.mem.Allocator, path: []const u8) !FileInfo {
-    const path_z = try allocator.allocSentinel(u8, path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, path);
-
-    // Check if it's a directory
-    const dir = std.c.opendir(path_z.ptr);
-    if (dir != null) {
-        _ = std.c.closedir(dir.?);
-        return FileInfo{ .file_type = .directory, .size = 0 };
+/// Null for what is no file: a pipe, say, would hold whoever opens it. A link is a link, and
+/// where it leads is not looked at.
+fn getFileInfo(path: [:0]const u8, kind: u8, with_size: bool) ?FileInfo {
+    if (security.isLink(path)) return .{ .file_type = .symlink, .size = 0 };
+    if (std.c.opendir(path)) |dir| {
+        _ = std.c.closedir(dir);
+        return .{ .file_type = .directory, .size = 0 };
     }
+    if (kind != std.c.DT.REG and kind != std.c.DT.UNKNOWN) return null;
+    if (!with_size) return .{ .file_type = .file, .size = 0 };
 
-    // Check if it's a symlink by checking if readlink works
-    // (We can't easily distinguish symlinks without lstat in Zig 0.16)
-    // For now, treat everything that's not a directory as a file
-
-    // Get file size by reading (no fseek/ftell in Zig 0.16)
-    const file = std.c.fopen(path_z.ptr, "rb") orelse {
-        // Might be a symlink to nonexistent target or permission denied
-        return FileInfo{ .file_type = .symlink, .size = 0 };
-    };
+    const file = std.c.fopen(path, "rb") orelse return .{ .file_type = .file, .size = 0 };
     defer _ = std.c.fclose(file);
 
     // Count bytes by reading
@@ -160,7 +130,7 @@ fn getFileInfo(allocator: std.mem.Allocator, path: []const u8) !FileInfo {
         if (size > 100 * 1024 * 1024) break; // 100MB cap for size check
     }
 
-    return FileInfo{ .file_type = .file, .size = size };
+    return .{ .file_type = .file, .size = size };
 }
 
 fn checkCriteria(name: []const u8, info: FileInfo, args: FindArgs) bool {
@@ -248,21 +218,21 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !FindArgs {
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     var args = FindArgs{
-        .path = if (obj.get("path")) |p| try allocator.dupe(u8, p.string) else try allocator.dupe(u8, "."),
-        .name = if (obj.get("name")) |n| try allocator.dupe(u8, n.string) else null,
+        .path = if (obj.get("path")) |p| try allocator.dupe(u8, try arguments.string(p)) else try allocator.dupe(u8, "."),
+        .name = if (obj.get("name")) |n| try allocator.dupe(u8, try arguments.string(n)) else null,
         .file_type = null,
-        .max_depth = if (obj.get("max_depth")) |d| @intCast(d.integer) else 10,
+        .max_depth = if (obj.get("max_depth")) |d| try arguments.integer(u32, d) else 10,
         .min_size = null,
         .max_size = null,
-        .max_results = if (obj.get("max_results")) |m| @intCast(m.integer) else 500,
+        .max_results = if (obj.get("max_results")) |m| try arguments.integer(u32, m) else 500,
     };
 
     // Parse type
     if (obj.get("type")) |t| {
-        const type_str = t.string;
+        const type_str = try arguments.string(t);
         if (std.mem.eql(u8, type_str, "f")) {
             args.file_type = .file;
         } else if (std.mem.eql(u8, type_str, "d")) {
@@ -274,17 +244,11 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !FindArgs {
 
     // Parse sizes
     if (obj.get("min_size")) |s| {
-        args.min_size = @intCast(s.integer);
+        args.min_size = try arguments.integer(usize, s);
     }
     if (obj.get("max_size")) |s| {
-        args.max_size = @intCast(s.integer);
+        args.max_size = try arguments.integer(usize, s);
     }
 
     return args;
-}
-
-/// Free allocated args
-pub fn freeArgs(allocator: std.mem.Allocator, args: FindArgs) void {
-    allocator.free(args.path);
-    if (args.name) |n| allocator.free(n);
 }

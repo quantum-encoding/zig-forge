@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 
 pub const ReadFileArgs = struct {
@@ -120,13 +121,13 @@ pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !ReadFileAr
     };
     defer parsed.deinit();
 
-    const obj = parsed.value.object;
+    const obj = try arguments.object(parsed.value);
 
     const path = obj.get("path") orelse return error.InvalidArguments;
 
     return ReadFileArgs{
-        .path = try allocator.dupe(u8, path.string),
-        .offset = if (obj.get("offset")) |o| @intCast(o.integer) else 1,
-        .limit = if (obj.get("limit")) |l| @intCast(l.integer) else 500,
+        .path = try allocator.dupe(u8, try arguments.string(path)),
+        .offset = if (obj.get("offset")) |o| try arguments.integer(u32, o) else 1,
+        .limit = if (obj.get("limit")) |l| try arguments.integer(u32, l) else 500,
     };
 }

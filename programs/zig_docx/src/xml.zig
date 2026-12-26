@@ -1,17 +1,57 @@
 // Copyright (c) 2025 QUANTUM ENCODING LTD
 // Licensed under the MIT License.
 
-//! Minimal streaming XML parser for XLSX files
+//! Minimal streaming XML parser for the parts of .docx and .xlsx files. The
+//! same as programs/zig_xlsx/src/xml.zig but for `keep_whitespace` and
+//! `getAttr`, kept as a copy so this library builds from its own directory.
 //!
-//! Handles the subset of XML found in xlsx: elements with attributes,
-//! text content, and basic XML entities. Ignores processing instructions,
-//! comments, and CDATA sections.
+//! Handles what such parts hold: elements with attributes, text content
+//! (whitespace-only text included), CDATA, the predefined entities, character
+//! references and end-of-line handling. Skips processing instructions,
+//! comments and DOCTYPE. It does not check well-formedness, except that
+//! `finish` tells a document that breaks off from a whole one.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+const whitespace = " \t\r\n";
 
 pub const Attr = struct {
+    /// As written, with its prefix.
     name: []const u8,
+    /// As written: `decodeAlloc` resolves references.
     value: []const u8,
+};
+
+/// The attributes of one start tag, read from its text when asked for, so
+/// that there is no limit on how many a tag may have.
+pub const Attrs = struct {
+    raw: []const u8,
+
+    pub fn iterate(self: Attrs) Iterator {
+        return .{ .raw = self.raw };
+    }
+
+    pub const Iterator = struct {
+        raw: []const u8,
+        pos: usize = 0,
+
+        pub fn next(self: *Iterator) ?Attr {
+            const raw = self.raw;
+            while (true) {
+                const start = std.mem.indexOfNonePos(u8, raw, self.pos, whitespace) orelse return null;
+                const end = std.mem.indexOfAnyPos(u8, raw, start, "=" ++ whitespace) orelse return null;
+                const eq = std.mem.indexOfNonePos(u8, raw, end, whitespace) orelse return null;
+                self.pos = eq;
+                if (raw[eq] != '=') continue;
+                const open = std.mem.indexOfNonePos(u8, raw, eq + 1, whitespace) orelse return null;
+                if (raw[open] != '"' and raw[open] != '\'') return null;
+                const close = std.mem.indexOfScalarPos(u8, raw, open + 1, raw[open]) orelse return null;
+                self.pos = close + 1;
+                return .{ .name = raw[start..end], .value = raw[open + 1 .. close] };
+            }
+        }
+    };
 };
 
 pub const Event = union(enum) {
@@ -21,246 +61,207 @@ pub const Event = union(enum) {
 
     pub const ElementStart = struct {
         name: []const u8,
-        /// M2 — borrowed from the parser's internal buffer: valid only until
-        /// the next `XmlParser.next()` call. Copy anything that must outlive
-        /// the current iteration.
-        attrs: []const Attr,
+        attrs: Attrs,
         self_closing: bool,
-        /// True when the element declared more than `max_attrs` attributes and
-        /// the surplus was dropped. Previously this was silent, so a document
-        /// could pad an element with junk attributes to push a real one (e.g.
-        /// `r:embed`) out of the visible set.
-        attrs_truncated: bool = false,
     };
 };
 
 pub const XmlParser = struct {
-    /// Attributes retained per element. OOXML elements carry well under this;
-    /// the surplus is dropped and flagged via `ElementStart.attrs_truncated`.
-    pub const max_attrs = 64;
-
     data: []const u8,
-    pos: usize,
-    attrs_buf: [max_attrs]Attr,
-    // Buffer for decoded entity text
-    entity_buf: [4096]u8,
-    pending_self_close: ?[]const u8,
-    /// Emit whitespace-only text nodes instead of skipping them. Off by
-    /// default: most consumers only want element content and treat the
-    /// indentation between elements as noise. A consumer that must keep
+    pos: usize = 0,
+    /// Give out text that is only whitespace. Off by default: most consumers
+    /// take the indentation between elements as noise. One that must keep
     /// significant whitespace (a WordprocessingML run of just " ") turns it
     /// on and scopes text to the elements it cares about.
     keep_whitespace: bool = false,
+    /// Buffer for decoded text.
+    buf: [4096]u8 = undefined,
+    pending_self_close: ?[]const u8 = null,
+    /// Where the text or CDATA section being given out ends. It is kept,
+    /// since a long one comes in pieces and looking again for each of them
+    /// takes time in the square of its length.
+    run_end: usize = 0,
+    in_cdata: bool = false,
+    /// Open elements.
+    depth: usize = 0,
+    seen_element: bool = false,
+    /// A tag, comment or section has no end, or an end tag no start.
+    broken: bool = false,
 
     pub fn init(data: []const u8) XmlParser {
-        return .{
-            .data = data,
-            .pos = 0,
-            .attrs_buf = undefined,
-            .entity_buf = undefined,
-            .pending_self_close = null,
-        };
+        return .{ .data = data };
+    }
+
+    /// Whether the document, read to its end, was a whole one.
+    pub fn finish(self: *const XmlParser) error{Malformed}!void {
+        if (self.broken or self.depth != 0 or !self.seen_element) return error.Malformed;
     }
 
     pub fn next(self: *XmlParser) ?Event {
-        // If we had a self-closing tag, emit the end event
         if (self.pending_self_close) |name| {
             self.pending_self_close = null;
+            self.depth -= 1;
             return .{ .element_end = name };
         }
-
+        // Skipped constructs loop here rather than recurse, so that many of
+        // them in a row do not use up the stack.
         while (self.pos < self.data.len) {
-            if (self.data[self.pos] == '<') {
-                return self.parseTag();
-            } else {
-                return self.parseText();
-            }
+            if (self.in_cdata and self.pos == self.run_end) {
+                self.in_cdata = false;
+                self.pos += "]]>".len;
+            } else if (self.in_cdata) {
+                return self.textEvent();
+            } else if (self.data[self.pos] != '<') {
+                if (self.pos >= self.run_end) {
+                    self.run_end = std.mem.indexOfScalarPos(u8, self.data, self.pos, '<') orelse self.data.len;
+                    if (!self.keep_whitespace and std.mem.indexOfNone(u8, self.data[self.pos..self.run_end], whitespace) == null) {
+                        self.pos = self.run_end;
+                        continue;
+                    }
+                }
+                return self.textEvent();
+            } else if (self.parseTag()) |event| return event;
         }
         return null;
     }
 
+    /// The next piece of the text up to `run_end`.
+    fn textEvent(self: *XmlParser) Event {
+        const raw = self.data[self.pos..self.run_end];
+        const plain = std.mem.indexOfAny(u8, raw, if (self.in_cdata) "\r" else "&\r") orelse raw.len;
+        if (plain == raw.len or plain > self.buf.len) {
+            self.pos += plain;
+            return .{ .text = raw[0..plain] };
+        }
+        const decoded = decodeRun(raw, &self.buf, !self.in_cdata);
+        self.pos += decoded.consumed;
+        return .{ .text = decoded.text };
+    }
+
+    /// Reads what starts with '<'; null if that was nothing to report.
     fn parseTag(self: *XmlParser) ?Event {
-        self.pos += 1; // skip '<'
-        if (self.pos >= self.data.len) return null;
-
-        const ch = self.data[self.pos];
-
-        if (ch == '/') {
-            // End tag: </name>
-            self.pos += 1;
-            const name_start = self.pos;
-            while (self.pos < self.data.len and self.data[self.pos] != '>') {
-                self.pos += 1;
-            }
-            const name = std.mem.trim(u8, self.data[name_start..self.pos], " \t\n\r");
-            if (self.pos < self.data.len) self.pos += 1; // skip '>'
-            return .{ .element_end = stripNamespace(name) };
+        const rest = self.data[self.pos..];
+        if (std.mem.startsWith(u8, rest, "<!--")) {
+            self.skipPast(4, "-->");
+            return null;
+        }
+        if (std.mem.startsWith(u8, rest, "<![CDATA[")) {
+            self.pos += "<![CDATA[".len;
+            self.run_end = std.mem.indexOfPos(u8, self.data, self.pos, "]]>") orelse {
+                self.breakOff();
+                return null;
+            };
+            self.in_cdata = true;
+            return null;
+        }
+        if (std.mem.startsWith(u8, rest, "<?")) {
+            self.skipPast(2, "?>");
+            return null;
+        }
+        if (std.mem.startsWith(u8, rest, "<!")) {
+            self.skipDoctype();
+            return null;
+        }
+        if (std.mem.startsWith(u8, rest, "</")) {
+            const start = self.pos + 2;
+            const end = std.mem.indexOfScalarPos(u8, self.data, start, '>') orelse {
+                self.breakOff();
+                return null;
+            };
+            self.pos = end + 1;
+            if (self.depth == 0) self.broken = true else self.depth -= 1;
+            return .{ .element_end = stripNamespace(std.mem.trim(u8, self.data[start..end], whitespace)) };
         }
 
-        if (ch == '?' or ch == '!') {
-            // M3 — CDATA carries literal character data and must run to `]]>`,
-            // not to the first `>`. Skipping to the first `>` (the old
-            // behaviour) both dropped the content and resumed parsing in the
-            // middle of the section, so `<![CDATA[<w:p>]]>` was interpreted as
-            // real markup.
-            if (std.mem.startsWith(u8, self.data[self.pos..], "![CDATA[")) {
-                const body_start = self.pos + "![CDATA[".len;
-                const end_rel = std.mem.indexOfPos(u8, self.data, body_start, "]]>");
-                const body_end = end_rel orelse self.data.len;
-                self.pos = if (end_rel != null) body_end + 3 else self.data.len;
-                const body = self.data[body_start..body_end];
-                if (body.len == 0) return self.next();
-                // CDATA is literal: no entity decoding.
-                return .{ .text = body };
-            }
-            // Processing instruction or comment/DOCTYPE — skip to '>'
-            self.skipToClose();
-            return self.next();
+        const name_start = self.pos + 1;
+        const name_end = std.mem.indexOfAnyPos(u8, self.data, name_start, ">/" ++ whitespace) orelse {
+            self.breakOff();
+            return null;
+        };
+        // The end of the tag is the first '>' outside quotes.
+        var end = name_end;
+        while (true) {
+            end = std.mem.indexOfAnyPos(u8, self.data, end, ">\"'") orelse {
+                self.breakOff();
+                return null;
+            };
+            if (self.data[end] == '>') break;
+            end = 1 + (std.mem.indexOfScalarPos(u8, self.data, end + 1, self.data[end]) orelse {
+                self.breakOff();
+                return null;
+            });
         }
-
-        // Start tag: <name attr="val" ...> or <name .../>
-        const name_start = self.pos;
-        while (self.pos < self.data.len) {
-            const c = self.data[self.pos];
-            if (c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == '>' or c == '/') break;
-            self.pos += 1;
-        }
-        const raw_name = self.data[name_start..self.pos];
-        const name = stripNamespace(raw_name);
-
-        // Parse attributes
-        var attr_count: usize = 0;
-        var attrs_truncated = false;
-        self.skipWhitespace();
-
-        while (self.pos < self.data.len and self.data[self.pos] != '>' and self.data[self.pos] != '/') {
-            // Attribute name
-            const attr_name_start = self.pos;
-            while (self.pos < self.data.len) {
-                const c = self.data[self.pos];
-                if (c == '=' or c == ' ' or c == '>' or c == '/') break;
-                self.pos += 1;
-            }
-            const attr_name = self.data[attr_name_start..self.pos];
-
-            self.skipWhitespace();
-            if (self.pos >= self.data.len or self.data[self.pos] != '=') {
-                self.skipWhitespace();
-                continue;
-            }
-            self.pos += 1; // skip '='
-            self.skipWhitespace();
-
-            // Attribute value
-            if (self.pos >= self.data.len) break;
-            const quote = self.data[self.pos];
-            if (quote != '"' and quote != '\'') break;
-            self.pos += 1;
-
-            const val_start = self.pos;
-            while (self.pos < self.data.len and self.data[self.pos] != quote) {
-                self.pos += 1;
-            }
-            const attr_value = self.data[val_start..self.pos];
-            if (self.pos < self.data.len) self.pos += 1; // skip closing quote
-
-            if (attr_count < self.attrs_buf.len) {
-                self.attrs_buf[attr_count] = .{
-                    .name = stripNamespace(attr_name),
-                    .value = attr_value,
-                };
-                attr_count += 1;
-            } else {
-                attrs_truncated = true;
-            }
-
-            self.skipWhitespace();
-        }
-
-        // Check for self-closing
-        var self_closing = false;
-        if (self.pos < self.data.len and self.data[self.pos] == '/') {
-            self_closing = true;
-            self.pos += 1;
-        }
-        if (self.pos < self.data.len and self.data[self.pos] == '>') {
-            self.pos += 1;
-        }
-
-        if (self_closing) {
-            self.pending_self_close = name;
-        }
-
+        const self_closing = end > name_end and self.data[end - 1] == '/';
+        const name = stripNamespace(self.data[name_start..name_end]);
+        self.pos = end + 1;
+        self.seen_element = true;
+        self.depth += 1;
+        if (self_closing) self.pending_self_close = name;
         return .{ .element_start = .{
             .name = name,
-            .attrs = self.attrs_buf[0..attr_count],
+            .attrs = .{ .raw = self.data[name_end .. end - @intFromBool(self_closing)] },
             .self_closing = self_closing,
-            .attrs_truncated = attrs_truncated,
         } };
     }
 
-    fn parseText(self: *XmlParser) ?Event {
-        const start = self.pos;
-        while (self.pos < self.data.len and self.data[self.pos] != '<') {
-            self.pos += 1;
-        }
-        const raw = self.data[start..self.pos];
-
-        // Skip whitespace-only text nodes (inter-element whitespace)
-        var all_ws = true;
-        for (raw) |c| {
-            if (c != ' ' and c != '\t' and c != '\n' and c != '\r') {
-                all_ws = false;
-                break;
-            }
-        }
-        if (all_ws and !self.keep_whitespace) return self.next();
-
-        // If it contains entities, decode them
-        if (std.mem.indexOf(u8, raw, "&")) |_| {
-            // M1 — the decode buffer is fixed size. Rather than silently
-            // truncating (and potentially cutting a UTF-8 sequence in half),
-            // decode as much as fits, then rewind so the undecoded remainder is
-            // emitted as the next text event. Consumers concatenate text
-            // events, so a long entity-bearing run just arrives in chunks.
-            const decoded = decodeEntities(raw, &self.entity_buf);
-            self.pos = start + decoded.consumed;
-            return .{ .text = decoded.text };
-        }
-
-        return .{ .text = raw };
+    fn breakOff(self: *XmlParser) void {
+        self.broken = true;
+        self.pos = self.data.len;
     }
 
-    fn skipWhitespace(self: *XmlParser) void {
-        while (self.pos < self.data.len) {
-            const c = self.data[self.pos];
-            if (c != ' ' and c != '\t' and c != '\n' and c != '\r') break;
-            self.pos += 1;
-        }
+    fn skipPast(self: *XmlParser, opening: usize, closing: []const u8) void {
+        const at = std.mem.indexOfPos(u8, self.data, self.pos + opening, closing) orelse return self.breakOff();
+        self.pos = at + closing.len;
     }
 
-    fn skipToClose(self: *XmlParser) void {
-        // Handle comments <!-- ... --> specially
-        if (self.pos + 2 < self.data.len and self.data[self.pos] == '!' and
-            self.data[self.pos + 1] == '-' and self.data[self.pos + 2] == '-')
-        {
-            self.pos += 3;
-            while (self.pos + 2 < self.data.len) {
-                if (self.data[self.pos] == '-' and self.data[self.pos + 1] == '-' and self.data[self.pos + 2] == '>') {
-                    self.pos += 3;
-                    return;
-                }
+    /// `<!DOCTYPE …>` with its internal subset in brackets, if any.
+    fn skipDoctype(self: *XmlParser) void {
+        self.pos += 2;
+        var in_subset = false;
+        while (self.pos < self.data.len) switch (self.data[self.pos]) {
+            '"', '\'' => |quote| {
+                self.pos = 1 + (std.mem.indexOfScalarPos(u8, self.data, self.pos + 1, quote) orelse return self.breakOff());
+            },
+            '<' => if (std.mem.startsWith(u8, self.data[self.pos..], "<!--")) self.skipPast(4, "-->") else {
                 self.pos += 1;
-            }
-        }
-
-        // Skip to matching '>'
-        while (self.pos < self.data.len and self.data[self.pos] != '>') {
-            self.pos += 1;
-        }
-        if (self.pos < self.data.len) self.pos += 1;
+            },
+            '[', ']' => |c| {
+                in_subset = c == '[';
+                self.pos += 1;
+            },
+            '>' => {
+                self.pos += 1;
+                if (!in_subset) return;
+            },
+            else => self.pos += 1,
+        };
+        self.broken = true;
     }
 };
+
+/// `bytes`, one part of a package, as UTF-8. Takes `bytes` over: they are the
+/// result or are freed. A part is UTF-8, or UTF-16 with a byte order mark
+/// (ECMA-376 Part 2, 8.1.4); anything else is `Malformed`.
+pub fn toUtf8(allocator: Allocator, bytes: []u8) error{ OutOfMemory, Malformed }![]u8 {
+    const endian: std.builtin.Endian = if (std.mem.startsWith(u8, bytes, "\xff\xfe"))
+        .little
+    else if (std.mem.startsWith(u8, bytes, "\xfe\xff"))
+        .big
+    else {
+        if (std.unicode.utf8ValidateSlice(bytes)) return bytes;
+        allocator.free(bytes);
+        return error.Malformed;
+    };
+    defer allocator.free(bytes);
+    if (bytes.len % 2 != 0) return error.Malformed;
+    const units = try allocator.alloc(u16, bytes.len / 2 - 1);
+    defer allocator.free(units);
+    for (units, 1..) |*u, i| u.* = std.mem.nativeToLittle(u16, std.mem.readInt(u16, bytes[i * 2 ..][0..2], endian));
+    return std.unicode.utf16LeToUtf8Alloc(allocator, units) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Malformed,
+    };
+}
 
 /// Strip XML namespace prefix (e.g., "x:sheet" → "sheet")
 fn stripNamespace(name: []const u8) []const u8 {
@@ -271,105 +272,97 @@ fn stripNamespace(name: []const u8) []const u8 {
 }
 
 pub const Decoded = struct {
-    /// Decoded bytes (a slice of the caller's buffer).
     text: []const u8,
-    /// How many bytes of `input` were consumed. Less than `input.len` when the
-    /// buffer filled; the caller resumes decoding from there.
+    /// Bytes of the input the text covers.
     consumed: usize,
 };
 
-/// Decode XML entities from `input` into `buf`.
-///
-/// Stops cleanly at the last whole unit that fits — a multi-byte UTF-8
-/// sequence or a decoded reference is never split across the boundary — and
-/// reports how much input that covered.
-fn decodeEntities(input: []const u8, buf: []u8) Decoded {
+/// Decode character data into `buf`: the five predefined entities, decimal
+/// and hex character references (as UTF-8), and XML end-of-line handling
+/// (a literal CR LF or lone CR reads as LF; a CR from `&#13;` is kept).
+/// An unknown or malformed reference is kept as written. Stops before any
+/// piece that would not fit, so `consumed` may be less than `input.len`;
+/// with a buffer of at least 4 bytes it always makes progress, and with
+/// `buf.len >= input.len` it decodes everything (decoding never grows text).
+pub fn decodeText(input: []const u8, buf: []u8) Decoded {
+    return decodeRun(input, buf, true);
+}
+
+/// `decodeText`; without `references` for CDATA, where `&` is only itself.
+fn decodeRun(input: []const u8, buf: []u8, references: bool) Decoded {
     var out: usize = 0;
     var i: usize = 0;
     while (i < input.len) {
-        // Bytes this step will emit, and input bytes it will consume.
-        var unit: [4]u8 = undefined;
-        var unit_len: usize = 1;
-        var step: usize = 1;
-
-        if (input[i] == '&') {
-            if (matchEntity(input[i..], "&amp;")) {
-                unit[0] = '&';
-                step = 5;
-            } else if (matchEntity(input[i..], "&lt;")) {
-                unit[0] = '<';
-                step = 4;
-            } else if (matchEntity(input[i..], "&gt;")) {
-                unit[0] = '>';
-                step = 4;
-            } else if (matchEntity(input[i..], "&quot;")) {
-                unit[0] = '"';
-                step = 6;
-            } else if (matchEntity(input[i..], "&apos;")) {
-                unit[0] = '\'';
-                step = 6;
-            } else if (decodeCharRef(input[i..])) |ref| {
-                // M4 — numeric character references (&#233; / &#xE9;). These
-                // are legal everywhere in XML and Word does emit them; they
-                // used to pass through as literal `&#233;` text.
-                unit_len = ref.utf8_len;
-                unit = ref.utf8;
-                step = ref.consumed;
+        var piece: [4]u8 = undefined;
+        var piece_len: usize = 1;
+        var used: usize = 1;
+        const c = input[i];
+        if (c == '\r') {
+            if (i + 1 < input.len and input[i + 1] == '\n') {
+                i += 1; // the LF that follows is the line end
+                continue;
+            }
+            piece[0] = '\n';
+        } else if (c == '&' and references) {
+            if (decodeReference(input[i..], &piece)) |ref| {
+                piece_len = ref.len;
+                used = ref.used;
             } else {
-                // Unknown/malformed reference: emit the '&' literally.
-                unit[0] = '&';
+                piece[0] = '&';
             }
         } else {
-            // Copy a whole UTF-8 sequence at a time so the buffer boundary can
-            // never land mid-character.
-            unit_len = std.unicode.utf8ByteSequenceLength(input[i]) catch 1;
-            if (i + unit_len > input.len) unit_len = 1;
-            step = unit_len;
-            @memcpy(unit[0..unit_len], input[i .. i + unit_len]);
+            // A whole character, so no piece ends inside one.
+            piece_len = @min(std.unicode.utf8ByteSequenceLength(c) catch 1, input.len - i);
+            used = piece_len;
+            @memcpy(piece[0..piece_len], input[i..][0..piece_len]);
         }
-
-        if (out + unit_len > buf.len) break;
-        @memcpy(buf[out .. out + unit_len], unit[0..unit_len]);
-        out += unit_len;
-        i += step;
+        if (out + piece_len > buf.len) break;
+        @memcpy(buf[out .. out + piece_len], piece[0..piece_len]);
+        out += piece_len;
+        i += used;
     }
     return .{ .text = buf[0..out], .consumed = i };
 }
 
-const CharRef = struct {
-    utf8: [4]u8,
-    utf8_len: usize,
-    consumed: usize,
-};
+/// `raw` (an attribute value or other character data) decoded into a new
+/// allocation owned by the caller.
+pub fn decodeAlloc(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
+    const buf = try allocator.alloc(u8, raw.len);
+    const decoded = decodeText(raw, buf);
+    std.debug.assert(decoded.consumed == raw.len);
+    if (decoded.text.len == buf.len) return buf;
+    if (allocator.resize(buf, decoded.text.len)) return buf[0..decoded.text.len];
+    defer allocator.free(buf);
+    return allocator.dupe(u8, decoded.text);
+}
 
-/// Decode a numeric character reference at the start of `data` (`&#…;` or
-/// `&#x…;`). Returns null for anything malformed or out of range — including
-/// surrogates and codepoints above U+10FFFF, which are not legal XML content.
-fn decodeCharRef(data: []const u8) ?CharRef {
-    if (data.len < 4 or data[0] != '&' or data[1] != '#') return null;
+const Reference = struct { len: usize, used: usize };
 
-    const hex = data[2] == 'x' or data[2] == 'X';
-    var i: usize = if (hex) 3 else 2;
-    const digits_start = i;
-    var cp: u32 = 0;
-    while (i < data.len and data[i] != ';') : (i += 1) {
-        const digit = std.fmt.charToDigit(data[i], if (hex) 16 else 10) catch return null;
-        // Bail out well before overflow; anything this large is invalid anyway.
-        cp = cp *% (if (hex) @as(u32, 16) else 10) +% digit;
-        if (cp > 0x10FFFF) return null;
+/// The reference at the start of `s` (which begins with '&'), written to
+/// `out` as UTF-8, or null when it is not one this decoder knows.
+fn decodeReference(s: []const u8, out: *[4]u8) ?Reference {
+    const named = [_]struct { []const u8, u8 }{
+        .{ "&amp;", '&' }, .{ "&lt;", '<' }, .{ "&gt;", '>' }, .{ "&quot;", '"' }, .{ "&apos;", '\'' },
+    };
+    for (named) |n| {
+        if (matchEntity(s, n[0])) {
+            out[0] = n[1];
+            return .{ .len = 1, .used = n[0].len };
+        }
     }
-    if (i >= data.len or i == digits_start) return null; // no ';' or no digits
-
-    // Surrogate halves are not valid standalone codepoints.
-    if (cp >= 0xD800 and cp <= 0xDFFF) return null;
-
-    // Bounded above by the 0x10FFFF check in the digit loop; re-check at the
-    // narrowing rather than relying on that being upstream.
-    const scalar = std.math.cast(u21, cp) orelse return null;
-
-    var ref: CharRef = .{ .utf8 = undefined, .utf8_len = 0, .consumed = i + 1 };
-    ref.utf8_len = std.unicode.utf8Encode(scalar, &ref.utf8) catch return null;
-    return ref;
+    if (s.len < 4 or s[1] != '#') return null;
+    const hex = s[2] == 'x' or s[2] == 'X';
+    const digits_start: usize = if (hex) 3 else 2;
+    // At most 6 hex or 7 decimal digits: anything longer is past U+10FFFF.
+    const semi = std.mem.indexOfScalarPos(u8, s[0..@min(s.len, digits_start + 8)], digits_start, ';') orelse return null;
+    if (semi == digits_start) return null;
+    for (s[digits_start..semi]) |d| {
+        const ok = if (hex) std.ascii.isHex(d) else std.ascii.isDigit(d);
+        if (!ok) return null;
+    }
+    const cp = std.fmt.parseInt(u21, s[digits_start..semi], if (hex) 16 else 10) catch return null;
+    const n = std.unicode.utf8Encode(cp, out) catch return null;
+    return .{ .len = n, .used = semi + 1 };
 }
 
 fn matchEntity(data: []const u8, entity: []const u8) bool {
@@ -377,45 +370,21 @@ fn matchEntity(data: []const u8, entity: []const u8) bool {
     return std.mem.eql(u8, data[0..entity.len], entity);
 }
 
-/// `raw` (attribute or text bytes as they appear in the file) with its entity
-/// and character references decoded, as a new allocation.
-pub fn decodeAlloc(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer out.deinit(allocator);
-    var buf: [1024]u8 = undefined;
-    var rest = raw;
-    while (rest.len > 0) {
-        const d = decodeEntities(rest, &buf);
-        // The buffer always holds at least one whole unit.
-        std.debug.assert(d.consumed > 0);
-        try out.appendSlice(allocator, d.text);
-        rest = rest[d.consumed..];
-    }
-    return out.toOwnedSlice(allocator);
-}
-
-test "decodeAlloc decodes named and numeric references, past one buffer" {
-    const a = std.testing.allocator;
-    const got = try decodeAlloc(a, "R&amp;D &lt;b&gt; &#233;&#x20AC; &bogus;");
-    defer a.free(got);
-    try std.testing.expectEqualStrings("R&D <b> \u{e9}\u{20ac} &bogus;", got);
-
-    var long_raw: std.ArrayListUnmanaged(u8) = .empty;
-    defer long_raw.deinit(a);
-    for (0..600) |_| try long_raw.appendSlice(a, "x&amp;");
-    const long = try decodeAlloc(a, long_raw.items);
-    defer a.free(long);
-    try std.testing.expectEqual(@as(usize, 1200), long.len);
-    try std.testing.expectEqualStrings("x&x&", long[0..4]);
-    try std.testing.expectEqualStrings("x&x&", long[1196..]);
-}
-
-/// Helper to get attribute value by name from an event
-pub fn getAttr(attrs: []const Attr, name: []const u8) ?[]const u8 {
-    for (attrs) |attr| {
-        if (std.mem.eql(u8, attr.name, name)) return attr.value;
-    }
+/// The value of the first attribute called `name`, whatever its prefix.
+pub fn getAttr(attrs: Attrs, name: []const u8) ?[]const u8 {
+    var it = attrs.iterate();
+    while (it.next()) |attr| if (std.mem.eql(u8, stripNamespace(attr.name), name)) return attr.value;
     return null;
+}
+
+/// The value of `r:name`, a relationship's id, or else of any attribute
+/// called `name`, since the prefix is the file's choice.
+pub fn getRelAttr(attrs: Attrs, name: []const u8) ?[]const u8 {
+    var it = attrs.iterate();
+    while (it.next()) |attr| {
+        if (std.mem.startsWith(u8, attr.name, "r:") and std.mem.eql(u8, attr.name[2..], name)) return attr.value;
+    }
+    return getAttr(attrs, name);
 }
 
 test "basic XML parsing" {
@@ -429,7 +398,7 @@ test "basic XML parsing" {
     // <child attr="val">
     const e2 = parser.next().?;
     try std.testing.expectEqualStrings("child", e2.element_start.name);
-    try std.testing.expectEqualStrings("val", e2.element_start.attrs[0].value);
+    try std.testing.expectEqualStrings("val", getAttr(e2.element_start.attrs, "attr").?);
 
     // text
     const e3 = parser.next().?;
@@ -481,6 +450,60 @@ test "entity decoding" {
     try std.testing.expectEqualStrings("Tom & Jerry <3>", text.text);
 }
 
+test "long text with entities arrives whole, in chunks" {
+    const a = std.testing.allocator;
+    var doc: std.ArrayListUnmanaged(u8) = .empty;
+    defer doc.deinit(a);
+    var want: std.ArrayListUnmanaged(u8) = .empty;
+    defer want.deinit(a);
+    try doc.appendSlice(a, "<t>");
+    for (0..3000) |_| {
+        try doc.appendSlice(a, "a&amp;\r\n");
+        try want.appendSlice(a, "a&\n");
+    }
+    try doc.appendSlice(a, "</t>");
+
+    var parser = XmlParser.init(doc.items);
+    var got: std.ArrayListUnmanaged(u8) = .empty;
+    defer got.deinit(a);
+    var events: usize = 0;
+    while (parser.next()) |ev| switch (ev) {
+        .text => |t| {
+            try got.appendSlice(a, t);
+            events += 1;
+        },
+        else => {},
+    };
+    try std.testing.expectEqualStrings(want.items, got.items);
+    try std.testing.expect(events > 1);
+}
+
+test "whitespace-only text and character references" {
+    var parser = XmlParser.init("<t> </t><t>&#65;&#x42;&#xZZ;&bogus;</t>");
+    parser.keep_whitespace = true;
+    _ = parser.next();
+    try std.testing.expectEqualStrings(" ", parser.next().?.text);
+    _ = parser.next();
+    _ = parser.next();
+    try std.testing.expectEqualStrings("AB&#xZZ;&bogus;", parser.next().?.text);
+}
+
+test "decodeAlloc decodes named and numeric references, past one buffer" {
+    const a = std.testing.allocator;
+    const got = try decodeAlloc(a, "R&amp;D &lt;b&gt; &#233;&#x20AC; &bogus;");
+    defer a.free(got);
+    try std.testing.expectEqualStrings("R&D <b> \u{e9}\u{20ac} &bogus;", got);
+
+    var long_raw: std.ArrayListUnmanaged(u8) = .empty;
+    defer long_raw.deinit(a);
+    for (0..600) |_| try long_raw.appendSlice(a, "x&amp;");
+    const long = try decodeAlloc(a, long_raw.items);
+    defer a.free(long);
+    try std.testing.expectEqual(@as(usize, 1200), long.len);
+    try std.testing.expectEqualStrings("x&x&", long[0..4]);
+    try std.testing.expectEqualStrings("x&x&", long[1196..]);
+}
+
 test "M4: numeric character references decode to UTF-8" {
     // Decimal, lowercase hex and uppercase hex forms of the same three
     // characters: é (U+00E9), € (U+20AC), 😀 (U+1F600).
@@ -497,7 +520,7 @@ test "M4: malformed or illegal character references stay literal" {
     const cases = [_][]const u8{ "&#233", "&#zz;", "&#xD800;", "&#x110000;" };
     for (cases) |case| {
         var buf: [64]u8 = undefined;
-        const decoded = decodeEntities(case, &buf);
+        const decoded = decodeText(case, &buf);
         try std.testing.expectEqualStrings(case, decoded.text);
         try std.testing.expect(std.unicode.utf8ValidateSlice(decoded.text));
     }
@@ -520,7 +543,7 @@ test "M1: oversized entity text is chunked, not truncated" {
 
     var i: usize = 0;
     while (i < input.len) {
-        const decoded = decodeEntities(input[i..], &buf);
+        const decoded = decodeText(input[i..], &buf);
         try std.testing.expect(decoded.consumed > 0);
         try out.appendSlice(std.testing.allocator, decoded.text);
         i += decoded.consumed;
@@ -536,7 +559,7 @@ test "M1: multi-byte UTF-8 is never split at the buffer boundary" {
     var buf: [6]u8 = undefined;
     var i: usize = 0;
     while (i < input.len) {
-        const decoded = decodeEntities(input[i..], &buf);
+        const decoded = decodeText(input[i..], &buf);
         try std.testing.expect(decoded.consumed > 0);
         try std.testing.expect(std.unicode.utf8ValidateSlice(decoded.text));
         i += decoded.consumed;
@@ -560,21 +583,4 @@ test "M3: CDATA content is literal and not parsed as markup" {
     const close = parser.next().?;
     try std.testing.expectEqualStrings("t", close.element_end);
     try std.testing.expect(parser.next() == null);
-}
-
-test "M2: attribute overflow is flagged, not silent" {
-    var xml: std.ArrayListUnmanaged(u8) = .empty;
-    defer xml.deinit(std.testing.allocator);
-    try xml.appendSlice(std.testing.allocator, "<e");
-    for (0..XmlParser.max_attrs + 5) |n| {
-        var name_buf: [32]u8 = undefined;
-        const attr = try std.fmt.bufPrint(&name_buf, " a{d}=\"v\"", .{n});
-        try xml.appendSlice(std.testing.allocator, attr);
-    }
-    try xml.appendSlice(std.testing.allocator, "/>");
-
-    var parser = XmlParser.init(xml.items);
-    const e = parser.next().?;
-    try std.testing.expectEqual(XmlParser.max_attrs, e.element_start.attrs.len);
-    try std.testing.expect(e.element_start.attrs_truncated);
 }

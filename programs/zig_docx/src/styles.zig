@@ -37,7 +37,30 @@ pub const StyleInfo = struct {
     num_level: ?u8 = null,
     /// styleId this style builds on; "" for none. Owned.
     based_on: []const u8 = "",
+    /// Its place in the list of styles, when `based_on` is one of them.
+    base: ?usize = null,
 };
+
+/// styleId to place in the list of styles. Of two with one id the first counts.
+pub const StyleIndex = std.StringHashMapUnmanaged(usize);
+
+pub fn indexStyles(allocator: std.mem.Allocator, styles: []const StyleInfo) !StyleIndex {
+    var index: StyleIndex = .empty;
+    errdefer index.deinit(allocator);
+    for (styles, 0..) |s, i| {
+        const entry = try index.getOrPut(allocator, s.id);
+        if (!entry.found_existing) entry.value_ptr.* = i;
+    }
+    return index;
+}
+
+pub fn freeStyles(allocator: std.mem.Allocator, styles: []const StyleInfo) void {
+    for (styles) |s| {
+        allocator.free(s.id);
+        if (s.based_on.len > 0) allocator.free(s.based_on);
+    }
+    if (styles.len > 0) allocator.free(styles);
+}
 
 /// The numbering a style gives its paragraphs, its own or inherited.
 pub const StyleNumbering = struct { num_id: u32, level: u8 };
@@ -49,10 +72,15 @@ pub fn styleNumbering(styles: []const StyleInfo, style: *const StyleInfo) ?Style
     for (0..16) |_| {
         level = level orelse s.num_level;
         if (s.num_id) |id| return .{ .num_id = id, .level = level orelse 0 };
-        if (s.based_on.len == 0) return null;
-        s = findStyleById(styles, s.based_on) orelse return null;
+        s = &styles[s.base orelse return null];
     }
     return null;
+}
+
+/// An ST_OnOff attribute: absent means on; "0", "false" and "off" mean off.
+pub fn onOffValue(val: ?[]const u8) bool {
+    const v = val orelse return true;
+    return !(std.mem.eql(u8, v, "0") or std.mem.eql(u8, v, "false") or std.mem.eql(u8, v, "off"));
 }
 
 /// Classify a style name to a semantic type
@@ -97,6 +125,13 @@ pub fn classifyStyleId(id: []const u8) StyleType {
 
 pub fn parseStyles(allocator: std.mem.Allocator, xml_data: []const u8) ![]StyleInfo {
     var styles: std.ArrayListUnmanaged(StyleInfo) = .empty;
+    errdefer {
+        for (styles.items) |s| {
+            allocator.free(s.id);
+            if (s.based_on.len > 0) allocator.free(s.based_on);
+        }
+        styles.deinit(allocator);
+    }
 
     var parser = xml.XmlParser.init(xml_data);
 
@@ -142,11 +177,9 @@ pub fn parseStyles(allocator: std.mem.Allocator, xml_data: []const u8) ![]StyleI
                     in_rpr = true;
                 } else if (in_style and in_rpr and std.mem.eql(u8, es.name, "b")) {
                     // <w:b/> means bold (unless val="0")
-                    const val = xml.getAttr(es.attrs, "val") orelse "1";
-                    current_bold = !std.mem.eql(u8, val, "0");
+                    current_bold = onOffValue(xml.getAttr(es.attrs, "val"));
                 } else if (in_style and in_rpr and std.mem.eql(u8, es.name, "i")) {
-                    const val = xml.getAttr(es.attrs, "val") orelse "1";
-                    current_italic = !std.mem.eql(u8, val, "0");
+                    current_italic = onOffValue(xml.getAttr(es.attrs, "val"));
                 }
             },
             .element_end => |name| {
@@ -156,14 +189,18 @@ pub fn parseStyles(allocator: std.mem.Allocator, xml_data: []const u8) ![]StyleI
                     in_num_pr = false;
                 } else if (std.mem.eql(u8, name, "style")) {
                     if (in_style and current_id.len > 0) {
+                        const id = try allocator.dupe(u8, current_id);
+                        errdefer allocator.free(id);
+                        const based_on = if (current_based_on.len > 0) try allocator.dupe(u8, current_based_on) else "";
+                        errdefer if (based_on.len > 0) allocator.free(based_on);
                         try styles.append(allocator, .{
-                            .id = try allocator.dupe(u8, current_id),
+                            .id = id,
                             .style_type = current_type,
                             .is_bold = current_bold,
                             .is_italic = current_italic,
                             .num_id = current_num_id,
                             .num_level = current_num_level,
-                            .based_on = if (current_based_on.len > 0) try allocator.dupe(u8, current_based_on) else "",
+                            .based_on = based_on,
                         });
                     }
                     in_style = false;
@@ -173,6 +210,13 @@ pub fn parseStyles(allocator: std.mem.Allocator, xml_data: []const u8) ![]StyleI
         }
     }
 
+    try parser.finish();
+
+    var index = try indexStyles(allocator, styles.items);
+    defer index.deinit(allocator);
+    for (styles.items) |*s| if (s.based_on.len > 0) {
+        s.base = index.get(s.based_on);
+    };
     return styles.toOwnedSlice(allocator);
 }
 

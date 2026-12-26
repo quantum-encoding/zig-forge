@@ -9,6 +9,8 @@ const std = @import("std");
 pub const ParsedCommand = struct {
     /// Base executable name (no path)
     executable: []const u8,
+    /// Its place in args. What comes before is env, sudo and the like, with their own arguments.
+    program: usize,
     /// Original full command
     original: []const u8,
     /// Normalized command for pattern matching
@@ -102,13 +104,16 @@ pub const CommandParser = struct {
         }
 
         // Extract executable (skip prefixes like env, sudo, etc.)
-        const executable = try self.extractExecutable(args_list.items);
+        const program = try findProgram(args_list.items);
+        const executable = try self.allocator.dupe(u8, std.fs.path.basename(args_list.items[program]));
+        errdefer self.allocator.free(executable);
 
         // Normalize the command
         const normalized = try self.normalizeCommand(args_list.items);
 
         return ParsedCommand{
             .executable = executable,
+            .program = program,
             .original = command,
             .normalized = normalized,
             .args = try args_list.toOwnedSlice(self.allocator),
@@ -116,8 +121,8 @@ pub const CommandParser = struct {
         };
     }
 
-    /// Extract the actual executable, stripping prefixes like env, sudo
-    fn extractExecutable(self: *CommandParser, args: []const []const u8) ![]const u8 {
+    /// Finds the actual executable, behind prefixes like env, sudo
+    fn findProgram(args: []const []const u8) !usize {
         var idx: usize = 0;
 
         // Skip common prefixes
@@ -174,10 +179,7 @@ pub const CommandParser = struct {
             return error.NoExecutableFound;
         }
 
-        // Return basename of executable
-        const exec_path = args[idx];
-        const basename = std.fs.path.basename(exec_path);
-        return self.allocator.dupe(u8, basename);
+        return idx;
     }
 
     /// Normalize command by expanding combined flags and converting long to short

@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const json = @import("json.zig");
+const limits = @import("limits.zig");
 const keys = @import("keys.zig");
 const time = @import("time.zig");
 const tuf = @import("tuf.zig");
@@ -10,7 +11,7 @@ const manifest = @import("manifest.zig");
 const Allocator = std.mem.Allocator;
 const Ed25519 = std.crypto.sign.Ed25519;
 
-pub const Error = json.Error || error{SigningFailed};
+pub const Error = json.Error || error{ SigningFailed, TooManyTargets };
 
 pub const Signer = struct {
     pair: Ed25519.KeyPair,
@@ -99,6 +100,8 @@ pub fn targetPath(a: Allocator, info: manifest.Info) Allocator.Error![]const u8 
 }
 
 pub fn targets(a: Allocator, version: i64, expires: i64, list: []const PackageTarget, by: RoleKeys) Error![]u8 {
+    // No client reads more.
+    if (list.len > limits.max_json_keys) return error.TooManyTargets;
     var o = try head(a, "targets", version, expires);
     var map: json.ObjectMap = .empty;
     for (list) |p| {

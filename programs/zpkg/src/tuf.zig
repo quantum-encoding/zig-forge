@@ -27,7 +27,7 @@ pub const Error = json.Error || error{
 };
 
 pub const FetchError = error{ NotFound, TooLarge, FetchFailed, OutOfMemory };
-pub const StoreError = error{ StoreFailed, OutOfMemory };
+pub const StoreError = error{ StoreFailed, NoSpaceLeft, OutOfMemory };
 
 /// Gets files of the repository. Names are ready to be put behind the base URL: percent-encoded.
 pub const Fetcher = struct {
@@ -95,6 +95,8 @@ pub const MetaFile = struct {
     }
 
     fn check(m: MetaFile, bytes: []const u8) Error!void {
+        // Whatever the fetcher makes of `limit`.
+        if (m.hashes == null and bytes.len > limits.max_unhashed) return error.TooLarge;
         if (m.length) |n| {
             if (bytes.len > n) return error.TooLarge;
             if (bytes.len < n) return error.HashMismatch;
@@ -103,7 +105,8 @@ pub const MetaFile = struct {
     }
 
     fn limit(m: MetaFile, max: usize) usize {
-        return @intCast(@min(m.length orelse max, max));
+        const most = if (m.hashes == null) @min(max, limits.max_unhashed) else max;
+        return @intCast(@min(m.length orelse most, most));
     }
 };
 

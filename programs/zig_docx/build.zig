@@ -119,6 +119,17 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
 
+    const fuzz = b.addExecutable(.{ .name = "fuzz", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/fuzz.zig"),
+        .target = target,
+        .optimize = std.builtin.OptimizeMode.ReleaseSafe,
+        .link_libc = true,
+    }) });
+    const run_fuzz = b.addRunArtifact(fuzz);
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_fuzz.addPassthruArgs() else if (b.args) |args| run_fuzz.addArgs(args);
+    b.step("fuzz", "Read damaged documents (-- SEED SECONDS)").dependOn(&run_fuzz.step);
+    b.step("fuzz-exe", "Only build that program").dependOn(&b.addInstallArtifact(fuzz, .{}).step);
+
     // ============================================================
     // WASM Library (zig_docx.wasm)
     //

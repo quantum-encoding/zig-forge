@@ -165,6 +165,21 @@ def files():
     out('sockets in /run', 'open', 'unix', '/run/dbus/system_bus_socket', want=lambda g: 'ok' not in g)
     os.unlink(path)
 
+    # connect() asks for the right to write to the socket, and a read-only mount doesn't take
+    # that away: only hiding it does.
+    d = tempfile.mkdtemp(prefix='.jail-s.', dir=os.path.expanduser('~')); listeners = []
+    for name in ('seen', 'hidden'):
+        os.mkdir(d + '/' + name); s = socket.socket(socket.AF_UNIX); s.bind(d + '/' + name + '/s'); s.listen(); listeners.append(s)
+    profile('sockets', filesystem=dict(hidden_paths=[d + '/hidden']))
+    out('socket below a read-only path', 'sockets', 'unix', d + '/seen/s', want=lambda g: 'ok' in g)
+    out('socket below a hidden path', 'sockets', 'unix', d + '/hidden/s', want=lambda g: 'ok' not in g)
+    shutil.rmtree(d)
+    for profile_name in ('agent', 'agent-net'):
+        with open(os.path.join(here, '..', 'profiles', profile_name + '.json')) as f:
+            hidden = json.load(f)['filesystem']['hidden_paths']
+        for x in ('~/.gnupg', '~/.docker', '~/.ssh'):
+            expect(profile_name + ' hides ' + x, x in hidden, True)
+
 
 @test
 def descriptors():
