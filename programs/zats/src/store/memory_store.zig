@@ -93,6 +93,10 @@ pub const MemoryStore = struct {
         return (from(ptr).index.entries.get(seq) orelse return null).timestamp_ns;
     }
 
+    fn subjectImpl(ptr: *anyopaque, seq: u64) ?[]const u8 {
+        return (from(ptr).index.entries.get(seq) orelse return null).subject.name;
+    }
+
     fn lastSeqImpl(ptr: *anyopaque) u64 {
         return from(ptr).index.last_seq;
     }
@@ -114,6 +118,7 @@ pub const MemoryStore = struct {
         .bytes = &bytesImpl,
         .count = &countImpl,
         .time = &timeImpl,
+        .subject = &subjectImpl,
         .lastSeq = &lastSeqImpl,
         .footprint = &footprintImpl,
         .sync = &syncImpl,

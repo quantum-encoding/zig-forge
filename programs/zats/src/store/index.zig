@@ -1,6 +1,7 @@
 //! Which messages a store has: by sequence, and per subject the last one.
 
 const std = @import("std");
+const NameMap = @import("../hash.zig").NameMap;
 const matches = @import("../subject.zig").matches;
 
 pub fn Index(comptime Place: type) type {
@@ -21,7 +22,7 @@ pub fn Index(comptime Place: type) type {
         };
 
         entries: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
-        subjects: std.StringHashMapUnmanaged(*Subject) = .empty,
+        subjects: NameMap(*Subject) = .empty,
         bytes: u64 = 0,
         name_bytes: u64 = 0,
         last_seq: u64 = 0,

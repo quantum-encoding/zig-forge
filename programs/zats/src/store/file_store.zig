@@ -310,7 +310,7 @@ pub const FileStore = struct {
         const fd = for (0..1000) |i| {
             var name: [40]u8 = undefined;
             break self.open(
-                std.fmt.bufPrint(&name, "stream.wal.damaged-{d}", .{i}) catch unreachable,
+                try std.fmt.bufPrint(&name, "stream.wal.damaged-{d}", .{i}),
                 .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true },
             ) catch continue;
         } else return error.CorruptStore;
@@ -400,6 +400,18 @@ pub const FileStore = struct {
 
     // ---- the store ----
 
+    fn writeBody(w: *std.Io.Writer, body_len: u32, m: Record) !void {
+        try w.writeInt(u32, body_len, .little);
+        try w.writeInt(u64, m.seq, .little);
+        try w.writeInt(i64, m.timestamp_ns, .little);
+        try w.writeInt(u16, @intCast(m.subject.len), .little);
+        try w.writeAll(m.subject);
+        try w.writeInt(u32, @intCast(m.headers.len), .little);
+        try w.writeAll(m.headers);
+        try w.writeInt(u32, @intCast(m.data.len), .little);
+        try w.writeAll(m.data);
+    }
+
     fn cast(ptr: *anyopaque) *FileStore {
         return @ptrCast(@alignCast(ptr));
     }
@@ -413,19 +425,11 @@ pub const FileStore = struct {
 
         const name = try self.index.prepare(subject);
         errdefer self.index.forget(name);
-        var w: std.Io.Writer = .fixed(try self.allocator.alloc(u8, body_len + 8));
-        const record = w.buffer;
+        const record = try self.allocator.alloc(u8, body_len + 8);
         defer self.allocator.free(record);
-        w.writeInt(u32, @intCast(body_len), .little) catch unreachable;
-        w.writeInt(u64, seq, .little) catch unreachable;
-        w.writeInt(i64, timestamp_ns, .little) catch unreachable;
-        w.writeInt(u16, @intCast(subject.len), .little) catch unreachable;
-        w.writeAll(subject) catch unreachable;
-        w.writeInt(u32, @intCast(h.len), .little) catch unreachable;
-        w.writeAll(h) catch unreachable;
-        w.writeInt(u32, @intCast(data.len), .little) catch unreachable;
-        w.writeAll(data) catch unreachable;
-        w.writeInt(u32, std.hash.Crc32.hash(record[4..][0..body_len]), .little) catch unreachable;
+        var w: std.Io.Writer = .fixed(record);
+        writeBody(&w, @intCast(body_len), .{ .seq = seq, .timestamp_ns = timestamp_ns, .subject = subject, .headers = h, .data = data }) catch return error.StoreFailed;
+        std.mem.writeInt(u32, record[4 + body_len ..][0..4], std.hash.Crc32.hash(record[4..][0..body_len]), .little);
 
         const at = try self.append(record);
         self.put(seq, .{
@@ -497,6 +501,10 @@ pub const FileStore = struct {
         return (cast(ptr).index.entries.get(seq) orelse return null).timestamp_ns;
     }
 
+    fn subjectImpl(ptr: *anyopaque, seq: u64) ?[]const u8 {
+        return (cast(ptr).index.entries.get(seq) orelse return null).subject.name;
+    }
+
     fn lastSeqImpl(ptr: *anyopaque) u64 {
         return cast(ptr).index.last_seq;
     }
@@ -521,6 +529,7 @@ pub const FileStore = struct {
         .bytes = &bytesImpl,
         .count = &countImpl,
         .time = &timeImpl,
+        .subject = &subjectImpl,
         .lastSeq = &lastSeqImpl,
         .footprint = &footprintImpl,
         .sync = &syncImpl,
@@ -664,10 +673,14 @@ test "a log with any one byte damaged loses at most one message, or all is still
         };
         defer fs.deinit();
         try testing.expect(at >= header.len);
+        try testing.expectEqual(@as(c.off_t, @intCast(fs.size)), c.lseek(fs.fd, 0, c.SEEK.END));
         const s = fs.messageStore();
         for ([_]u64{ 1, 2, 4, 5 }) |i| {
             if (s.time(i) != null) try expectMessage(s, i, "s", "h", &.{ 'm', '0' + @as(u8, @intCast(i)) });
         }
+        // Its length is right and a good record follows: only this one is lost.
+        const in_record = (at - header.len) % sample_record;
+        if (at < header.len + 2 * sample_record and in_record >= 4) try testing.expectEqual(0, fs.set_aside);
         if (fs.set_aside == 0) {
             try testing.expectEqual(1, fs.damaged);
             try testing.expect(s.count() >= 3);

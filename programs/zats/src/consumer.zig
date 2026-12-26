@@ -253,8 +253,9 @@ pub const Consumer = struct {
         var result: std.ArrayListUnmanaged(DeliveredMessage) = .empty;
         errdefer freeDeliveredMessages(&result, self.allocator);
         while (result.items.len < batch) {
+            // Before the message is taken: it would be lost.
             try result.ensureUnusedCapacity(self.allocator, 1);
-            result.appendAssumeCapacity(try self.fetchAgain() orelse try self.fetchNew() orelse break);
+            try result.append(self.allocator, try self.fetchAgain() orelse try self.fetchNew() orelse break);
         }
         return result;
     }
@@ -404,14 +405,10 @@ pub const Consumer = struct {
         while (self.stream_cursor < self.stream.next_seq) {
             const seq = self.stream_cursor;
             self.stream_cursor += 1;
-            const msg = self.stream.getMessage(seq) orelse continue;
-            if (self.config.filter_subject) |filter| {
-                if (!subjectMatches(filter, msg.subject)) {
-                    msg.release(self.allocator);
-                    continue;
-                }
-            }
-            return msg;
+            // Decided by the index: a filter may leave out all there is.
+            const subject = self.stream.store.subjectOf(seq) orelse continue;
+            if (self.config.filter_subject) |filter| if (!subjectMatches(filter, subject)) continue;
+            return self.stream.getMessage(seq) orelse continue;
         }
         return null;
     }
@@ -854,6 +851,13 @@ test "any numbers in a configuration" {
         defer freeDeliveredMessages(&got, allocator);
         try std.testing.expectEqual(want, got.items.len);
         c.checkAckTimeouts(max - 1);
+        try std.testing.expectEqual(0, c.redeliver.items.len);
+        // Who starts behind the end gets what comes next.
+        const next = (try stream.storeMessage("foo", null, "x", null)).seq;
+        defer _ = stream.deleteMessage(next);
+        var later = try c.fetch(10);
+        defer freeDeliveredMessages(&later, allocator);
+        try std.testing.expectEqual(1, later.items.len);
         c.processAck(std.math.maxInt(u64), .ack);
         _ = c.info();
     }

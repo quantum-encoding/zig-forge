@@ -6,6 +6,8 @@
 const std = @import("std");
 const trie_mod = @import("trie.zig");
 const subject_mod = @import("subject.zig");
+const hash_mod = @import("hash.zig");
+const NameMap = hash_mod.NameMap;
 
 pub const Subscription = struct {
     sid: []const u8, // owned
@@ -38,9 +40,9 @@ pub const Limits = struct {
 };
 
 const Key = struct { conn_id: u64, sid: []const u8 };
-const KeyContext = struct {
+pub const KeyContext = struct {
     pub fn hash(_: KeyContext, k: Key) u64 {
-        return std.hash.Wyhash.hash(k.conn_id, k.sid);
+        return hash_mod.of(k.conn_id, k.sid);
     }
     pub fn eql(_: KeyContext, a: Key, b: Key) bool {
         return a.conn_id == b.conn_id and std.mem.eql(u8, a.sid, b.sid);
@@ -176,7 +178,7 @@ pub const Router = struct {
 
         // First the members are counted, then the one whose turn it is is found.
         const Group = struct { members: u64 = 0, seen: u64 = 0 };
-        var groups: std.StringHashMapUnmanaged(Group) = .empty;
+        var groups: NameMap(Group) = .empty;
         defer groups.deinit(a);
         for (matches.items) |sub| {
             if (sub.conn_id == skip) continue;
@@ -192,7 +194,7 @@ pub const Router = struct {
                 if (g.seen != self.turn % g.members) continue;
             }
             sub.delivered += 1;
-            targets.appendAssumeCapacity(.{ .conn_id = sub.conn_id, .sid = sub.sid });
+            try targets.append(a, .{ .conn_id = sub.conn_id, .sid = sub.sid });
         }
         self.turn +%= 1;
         return targets;

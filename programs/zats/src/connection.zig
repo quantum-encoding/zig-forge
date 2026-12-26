@@ -109,7 +109,7 @@ pub const ClientConnection = struct {
     pub fn queueSend(self: *ClientConnection, data: []const u8) error{ SlowConsumer, OutOfMemory }!void {
         if (self.state == .closing) return;
         try self.room(data.len);
-        self.out.appendSliceAssumeCapacity(data);
+        try self.out.appendSlice(self.allocator, data);
     }
 
     pub fn queueMsg(self: *ClientConnection, subject: []const u8, sid: []const u8, reply_to: ?[]const u8, payload: []const u8) !void {
@@ -135,7 +135,8 @@ pub const ClientConnection = struct {
         self.closing_at = now;
         self.advanceMessage();
         if (self.out_message < self.out_start) {
-            const whole = protocol.parse(self.out.items[self.out_message..]) catch unreachable;
+            // Without knowing where it ends nothing can follow it.
+            const whole = protocol.parse(self.out.items[self.out_message..]) catch return self.out.shrinkRetainingCapacity(self.out_start);
             self.out.shrinkRetainingCapacity(self.out_message + whole.bytes_consumed);
         } else self.out.shrinkRetainingCapacity(self.out_start);
         self.compact();
@@ -146,7 +147,7 @@ pub const ClientConnection = struct {
     /// Everything that waits, except what was dropped, was made by the encoders and parses.
     fn advanceMessage(self: *ClientConnection) void {
         while (self.out_message < self.out_start) {
-            const m = protocol.parse(self.out.items[self.out_message..]) catch unreachable;
+            const m = protocol.parse(self.out.items[self.out_message..]) catch return;
             if (self.out_message + m.bytes_consumed > self.out_start) return;
             self.out_message += m.bytes_consumed;
         }

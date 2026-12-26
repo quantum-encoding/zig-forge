@@ -21,6 +21,12 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run library tests");
     test_step.dependOn(&run_lib_unit_tests.step);
 
+    const attack_step = b.step("attack", "Build the program that attacks the library: tools/attack.zig");
+    const attack_module = b.createModule(.{ .root_source_file = b.path("tools/attack.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    attack_module.addImport("zats", zats_module);
+    const attack = b.addExecutable(.{ .name = "attack", .root_module = attack_module });
+    attack_step.dependOn(&b.addInstallArtifact(attack, .{}).step);
+
     // Helper function to create executable with zats import
     const addExample = struct {
         fn call(

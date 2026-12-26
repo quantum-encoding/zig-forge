@@ -5,6 +5,7 @@
 //! Handles both stream and consumer CRUD.
 
 const std = @import("std");
+const NameMap = @import("hash.zig").NameMap;
 const jetstream_mod = @import("jetstream.zig");
 const stream_mod = @import("stream.zig");
 const consumer_mod = @import("consumer.zig");
@@ -107,8 +108,7 @@ pub const JsApiHandler = struct {
             return self.listResponse(Consumer, self.js.consumers, self.js.getStream(stream_name) orelse return error.StreamNotFound, "consumers", data, true);
         }
 
-        self.js.api_errors += 1;
-        return self.errorResponse(10_000, "unknown JetStream API subject") orelse return error.EncodeFailed;
+        return error.UnknownRequest;
     }
 
     // --- Stream handlers ---
@@ -182,7 +182,7 @@ pub const JsApiHandler = struct {
     }
 
     /// One page of what `of` has, all of it or that of one stream.
-    fn listResponse(self: *JsApiHandler, comptime T: type, of: std.StringHashMapUnmanaged(*T), stream: ?*Stream, field: []const u8, data: []const u8, names: bool) ![]u8 {
+    fn listResponse(self: *JsApiHandler, comptime T: type, of: NameMap(*T), stream: ?*Stream, field: []const u8, data: []const u8, names: bool) ![]u8 {
         const parsed = try self.parse(struct { offset: u64 = 0 }, data);
         defer parsed.deinit();
         const offset = parsed.value.offset;
@@ -309,6 +309,7 @@ pub const JsApiHandler = struct {
             error.InvalidConsumerName => .{ 10_153, "consumer name is invalid" },
             error.TooManyConsumers => .{ 10_026, "maximum consumers limit reached" },
             error.MessageNotFound => .{ 10_037, "no message found" },
+            error.UnknownRequest => .{ 10_000, "unknown JetStream API subject" },
             error.BadRequest => .{ 10_003, "bad request" },
             else => .{ 10_000, "internal error" },
         };
@@ -434,7 +435,7 @@ fn formatTime(buf: *[40]u8, ns: i64) []const u8 {
     return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>9}Z", .{
         day.year,                     month.month.numeric(),                           month.day_index + 1, clock.getHoursIntoDay(), clock.getMinutesIntoHour(),
         clock.getSecondsIntoMinute(), @as(u64, @intCast(@mod(ns, std.time.ns_per_s))),
-    }) catch unreachable;
+    }) catch "";
 }
 
 // --- Requests ---
@@ -884,6 +885,19 @@ test "js_api refuses what it would not do" {
         defer allocator.free(resp);
         try std.testing.expect(std.mem.indexOf(u8, resp, "not supported") != null);
     }
+}
+
+test "a request that fails is counted once, answered or not" {
+    const allocator = std.testing.allocator;
+    var js = try jetstream_mod.JetStream.init(allocator, .{});
+    defer js.deinit();
+    for ([_]usize{ std.math.maxInt(usize), 0 }) |fail_at| {
+        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_at });
+        var handler = JsApiHandler.init(failing.allocator(), js);
+        if (handler.handleRequest("$JS.API.NOTHING", "")) |resp| failing.allocator().free(resp);
+        try std.testing.expectEqual(js.api_total, js.api_errors);
+    }
+    try std.testing.expectEqual(2, js.api_total);
 }
 
 test "times as RFC 3339 writes them" {

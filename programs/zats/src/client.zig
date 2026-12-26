@@ -321,7 +321,7 @@ pub const NatsClient = struct {
         var sid_buf: [20]u8 = undefined;
         const buf = try self.allocator.alloc(u8, subject.len + (if (queue) |q| q.len else 0) + 40);
         defer self.allocator.free(buf);
-        const encoded = protocol.encodeSub(buf, subject, queue, std.fmt.bufPrint(&sid_buf, "{d}", .{sid}) catch unreachable);
+        const encoded = protocol.encodeSub(buf, subject, queue, try std.fmt.bufPrint(&sid_buf, "{d}", .{sid}));
         if (encoded.len == 0) return error.EncodeFailed;
         try self.sendAll(encoded);
         self.next_sid += 1;
@@ -339,7 +339,7 @@ pub const NatsClient = struct {
         }
         var buf: [64]u8 = undefined;
         var sid_buf: [20]u8 = undefined;
-        const sid_str = std.fmt.bufPrint(&sid_buf, "{d}", .{sid}) catch unreachable;
+        const sid_str = try std.fmt.bufPrint(&sid_buf, "{d}", .{sid});
         try self.sendAll(protocol.encodeUnsub(&buf, sid_str, null));
     }
 

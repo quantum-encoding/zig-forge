@@ -8,6 +8,7 @@
 //! This module is a pure data structure with no server/connection dependencies.
 
 const std = @import("std");
+const NameMap = @import("hash.zig").NameMap;
 const max_tokens = @import("subject.zig").max_tokens;
 
 pub fn SubjectTrie(comptime T: type) type {
@@ -20,7 +21,7 @@ pub fn SubjectTrie(comptime T: type) type {
 
         pub const Node = struct {
             entries: std.ArrayListUnmanaged(T),
-            children: std.StringHashMapUnmanaged(*Node),
+            children: NameMap(*Node),
             /// Entries registered with ">" wildcard at this node
             full_wildcard_entries: std.ArrayListUnmanaged(T),
             allocator: std.mem.Allocator,

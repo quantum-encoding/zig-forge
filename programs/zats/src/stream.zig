@@ -8,7 +8,7 @@ const store_mod = @import("store/store.zig");
 const memory_store_mod = @import("store/memory_store.zig");
 const file_store_mod = @import("store/file_store.zig");
 const headers_mod = @import("headers.zig");
-const subject_mod = @import("subject.zig");
+const idOf = @import("hash.zig").id;
 
 /// Only `limits` is done; a stream with another is refused.
 pub const RetentionPolicy = enum {
@@ -75,12 +75,6 @@ const Dedup = struct {
     order: std.ArrayListUnmanaged(Id) = .empty,
     start: usize = 0,
 
-    fn idOf(text: []const u8) Id {
-        var id: Id = undefined;
-        std.crypto.hash.Blake3.hash(text, &id, .{});
-        return id;
-    }
-
     pub fn count(self: *const Dedup) u32 {
         return self.map.count();
     }
@@ -104,7 +98,7 @@ const Dedup = struct {
     /// After `prepare`. The id is not there.
     fn add(self: *Dedup, id: Id, entry: Entry) void {
         self.map.putAssumeCapacity(id, entry);
-        self.order.appendAssumeCapacity(id);
+        self.order.appendAssumeCapacity(id); // zig-lens-ignore: ASSUME-CAPACITY `prepare` made the room
         if (self.count() > max_entries) self.dropOldest();
     }
 
@@ -231,7 +225,7 @@ pub const Stream = struct {
             const msg = self.store.load(seq) orelse continue;
             defer msg.release(self.allocator);
             const parsed: headers_mod.Headers = .{ .raw = msg.headers orelse continue };
-            const id = Dedup.idOf(parsed.get("Nats-Msg-Id") orelse continue);
+            const id = idOf(parsed.get("Nats-Msg-Id") orelse continue);
             if (self.dedup_map.map.contains(id)) continue;
             try self.dedup_map.prepare(self.allocator);
             self.dedup_map.add(id, .{ .seq = seq, .timestamp_ns = msg.timestamp_ns });
@@ -247,7 +241,7 @@ pub const Stream = struct {
         if (self.config.max_msg_size > 0 and size > self.config.max_msg_size) return error.MaxPayloadExceeded;
 
         self.expireDedup(now_ns);
-        const id = if (msg_id != null and self.config.duplicate_window_ns > 0) Dedup.idOf(msg_id.?) else null;
+        const id = if (msg_id != null and self.config.duplicate_window_ns > 0) idOf(msg_id.?) else null;
         if (id) |x| {
             if (self.dedup_map.map.get(x)) |entry| return .{ .stream = self.config.name, .seq = entry.seq, .duplicate = true };
             try self.dedup_map.prepare(self.allocator);
@@ -601,6 +595,16 @@ test "stream with file store, opened again and deleted" {
         try std.testing.expectEqual(seq, ack.seq);
         try std.testing.expectEqual(seq, s.info().state.messages);
         try std.testing.expectEqual(1, s.info().state.first_seq);
+    }
+    {
+        const s = try Stream.initWithStoreDir(allocator, config, dir.path);
+        defer s.deinit();
+        try std.testing.expect(s.deleteMessage(3));
+    }
+    {
+        const s = try Stream.initWithStoreDir(allocator, config, dir.path);
+        defer s.deinit();
+        try std.testing.expectEqual(4, (try s.storeMessage("orders.new", null, "order", null)).seq);
     }
     (try Stream.initWithStoreDir(allocator, config, dir.path)).destroy();
     const s = try Stream.initWithStoreDir(allocator, config, dir.path);

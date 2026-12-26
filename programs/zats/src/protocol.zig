@@ -1184,6 +1184,8 @@ test "a length is up to nine digits, and what is over the limits is refused at t
     _ = try parseLimited("PUB x 5\r\nhello\r\n", limits);
     try std.testing.expectError(E.PayloadTooLarge, parseLimited("PUB x 6\r\n", limits));
     try std.testing.expectError(E.PayloadTooLarge, parseLimited("HPUB x 0 6\r\n", limits));
+    try std.testing.expectError(E.PayloadTooLarge, parseLimited("MSG x 1 6\r\n", limits));
+    try std.testing.expectError(E.PayloadTooLarge, parseLimited("HMSG x 1 0 6\r\n", limits));
     _ = try parseLimited("SUB 789012345 16\r\n", limits);
     try std.testing.expectError(E.ControlLineTooLong, parseLimited("SUB 7890123456 17\r\n", limits));
     try std.testing.expectError(E.IncompleteLine, parseLimited("SUB 789012345 16\r", limits));

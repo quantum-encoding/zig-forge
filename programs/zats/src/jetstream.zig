@@ -5,6 +5,7 @@
 //! acks to consumers, and provides account info.
 
 const std = @import("std");
+const NameMap = @import("hash.zig").NameMap;
 const stream_mod = @import("stream.zig");
 const trie_mod = @import("trie.zig");
 const headers_mod = @import("headers.zig");
@@ -43,8 +44,8 @@ pub const PushDelivery = struct {
 };
 
 pub const JetStream = struct {
-    streams: std.StringHashMapUnmanaged(*stream_mod.Stream),
-    consumers: std.StringHashMapUnmanaged(*consumer_mod.Consumer), // key: "stream.consumer"
+    streams: NameMap(*stream_mod.Stream),
+    consumers: NameMap(*consumer_mod.Consumer), // key: "stream.consumer"
     subject_trie: trie_mod.SubjectTrie(*stream_mod.Stream),
     config: JetStreamConfig,
     api_total: u64,

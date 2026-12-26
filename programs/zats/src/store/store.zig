@@ -49,6 +49,7 @@ pub const MessageStore = struct {
         bytes: *const fn (ptr: *anyopaque) u64,
         count: *const fn (ptr: *anyopaque) u64,
         time: *const fn (ptr: *anyopaque, seq: u64) ?i64,
+        subject: *const fn (ptr: *anyopaque, seq: u64) ?[]const u8,
         /// The highest sequence there ever was, deleted ones included.
         lastSeq: *const fn (ptr: *anyopaque) u64,
         footprint: *const fn (ptr: *anyopaque) Footprint,
@@ -86,6 +87,11 @@ pub const MessageStore = struct {
     /// When a message came, without reading it.
     pub fn time(self: *const MessageStore, seq: u64) ?i64 {
         return self.vtable.time(self.ptr, seq);
+    }
+
+    /// The subject of a message, without reading it.
+    pub fn subjectOf(self: *const MessageStore, seq: u64) ?[]const u8 {
+        return self.vtable.subject(self.ptr, seq);
     }
 
     pub fn lastSeq(self: *const MessageStore) u64 {

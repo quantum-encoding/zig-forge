@@ -162,12 +162,12 @@ pub const NatsServer = struct {
         while (self.running.load(.acquire)) {
             poll_fds.clearRetainingCapacity();
             try poll_fds.ensureUnusedCapacity(self.allocator, 1 + self.connections.count());
-            poll_fds.appendAssumeCapacity(.{
+            try poll_fds.append(self.allocator, .{
                 .fd = self.listen_fd,
                 .events = if (self.clock() >= accept_after) POLLIN else 0,
                 .revents = 0,
             });
-            for (self.connections.values()) |conn| poll_fds.appendAssumeCapacity(.{
+            for (self.connections.values()) |conn| try poll_fds.append(self.allocator, .{
                 .fd = conn.fd,
                 .events = (if (conn.state == .closing) 0 else POLLIN) | (if (conn.pending() > 0) POLLOUT else 0),
                 .revents = 0,
@@ -860,7 +860,7 @@ test "when all is too much, who has most waiting goes first" {
     b.say(from, "PUB x 900\r\n" ++ @as([900]u8, @splat('.')) ++ "\r\nPUB b 1\r\n.\r\n");
     for (0..8) |_| b.say(from, "PUB a 1000\r\n" ++ @as([1000]u8, @splat('.')) ++ "\r\n");
     try testing.expectEqual(.closing, a.state);
-    try testing.expectEqual(.ready, c.state);
+    for ([_]*ClientConnection{ from, c, little }) |x| try testing.expectEqual(.ready, x.state);
     try b.expect(little, "MSG b 1 1\r\n.\r\n");
 }
 
@@ -971,6 +971,8 @@ test "a pull gets what was asked for, and is told when there is no more" {
     try ask(&b, c, "$JS.API.CONSUMER.CREATE.S.c", "{}");
     c.sent(c.pending());
     for (0..5) |_| b.say(c, "PUB s 1\r\nx\r\n");
+    try ask(&b, c, "$JS.API.CONSUMER.MSG.NEXT.S.c", "-1");
+    try has(c, "NATS/1.0 400 ");
     try ask(&b, c, "$JS.API.CONSUMER.MSG.NEXT.S.c", "3");
     try testing.expectEqual(3, count(c, " $JS.ACK.S.c."));
     try ask(&b, c, "$JS.API.CONSUMER.MSG.NEXT.S.c", "{\"batch\":18}");
