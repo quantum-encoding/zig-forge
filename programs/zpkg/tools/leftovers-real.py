@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 """The zpkg program on a real, small ext4, killed at random system calls, with real power cuts and a real full disk.
 
-    sudo unshare -m python3 -I tools/leftovers-real.py BIN WORKDIR SECONDS [SEED]
+    sudo unshare -m python3 -I tools/leftovers-real.py BIN WORKDIR SECONDS [SEED [OLDBIN]]
 
 Linux only, as root, in a mount namespace of its own. The kernel's word is a file of procfs that says "checked"
 (the name of a process, bound to where zpkg looks), so the program runs as it is. Before each command `may_go` says from
 the raw files what may be deleted: DECISIONS.md section 6 once more, sharing nothing with zpkg. A power cut is the
-image as the disk has it, without what the page cache still held. Needs strace, dmsetup and e2fsprogs.
+image as the disk has it, without what the page cache still held. With OLDBIN, an older zpkg does some of the commands.
+Needs strace, dmsetup and e2fsprogs.
 """
 import hashlib, json, os, random, re, shutil, struct, subprocess, sys, time
 
 BIN, WORK, SECONDS = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), int(sys.argv[3])
 SEED = int(sys.argv[4]) if len(sys.argv) > 4 else 1
+OLD = os.path.abspath(sys.argv[5]) if len(sys.argv) > 5 else None
 R = random.Random(SEED)
 TAG = f"zpkg{os.getpid()}"
 IMG, MNT, REPO = f"{WORK}/disk.img", f"{WORK}/mnt", f"{WORK}/repo"
 CALLS = "mkdirat,unlinkat,fsync,symlinkat,pwrite64,pwritev,openat,fchmod,rmdir,mkdir,unlink,symlink"
-tally = dict.fromkeys("runs killed cuts full freed exact stayed".split(), 0)
+tally = dict.fromkeys("runs killed cuts full freed exact stayed old".split(), 0)
 
 
 def sh(*a, ok=True):
@@ -58,7 +60,7 @@ def number(s):
 
 
 def state():
-    best = None
+    best, fine = None, 0
     for i in "01":
         try:
             b = open(f"{MNT}/zpkg/state.{i}", "rb").read()
@@ -67,11 +69,14 @@ def state():
         if len(b) != 4096 or b[:8] != b"ZPKGSLOT":
             continue
         seq, n = struct.unpack("<QQ", b[8:24])
-        if hashlib.sha256(b[:24] + b[56:56 + n]).digest() == b[24:56] and (best is None or seq > best[0]):
-            best = seq, b[56:56 + n]
+        if hashlib.sha256(b[:24] + b[56:56 + n]).digest() == b[24:56]:
+            fine += 1
+            if best is None or seq > best[0]:
+                best = seq, b[56:56 + n]
     p = best[1]
     q = lambda o: struct.unpack("<Q", p[o:o + 8])[0]
-    return dict(trial=p[1], target=q(8), good=q(250), booted=q(492), failed=q(500), config=q(508), plan=q(516))
+    h = int.from_bytes(p[3:8], "little")
+    return dict(highest=h if h < 1 << 39 and fine == 2 else 0, trial=p[1], target=q(8), good=q(250), booted=q(492), failed=q(500), config=q(508), plan=q(516))
 
 
 def database(n):
@@ -82,21 +87,33 @@ def database(n):
     return o
 
 
-def may_go():
+def may_go(old=False):
     s = state()
     if s["trial"]:
         return set()
     top, broken, used = max(s[k] for k in ("target", "good", "booted", "failed", "config")), [], set()
+    link = f"{MNT}/run/zpkg/current"
+    runs = os.readlink(link).split("/")[3] if os.path.islink(link) else ""
+    go = set()
+    if old:
+        s["highest"] = 0
+    top = max(top, s["highest"])
     for name in os.listdir(f"{MNT}/zpkg/gen"):
         n = number(name)
         if n is None:
             return set()
+        if not old and not os.listdir(f"{MNT}/zpkg/gen/{n}"):
+            go.add(f"gen/{n}")
+            continue
         db = database(n)
         if db is None:
             broken.append(n)
             continue
         if db["format"] != 1 or db["number"] != n:
             return set()
+        if s["highest"] and n > s["highest"] and name != runs:
+            go.add(f"gen/{n}")
+            continue
         for p in db["packages"]:
             if not os.path.isdir(f"{MNT}/zpkg/store/{p['store']}"):
                 return set()
@@ -104,7 +121,7 @@ def may_go():
         top = max(top, n)
     if any(n <= top for n in broken):
         return set()
-    go = {f"gen/{n}" for n in broken}
+    go |= {f"gen/{n}" for n in broken}
     go |= {f"dl/{x}" for x in os.listdir(f"{MNT}/zpkg/dl") if x.endswith(".zpk") and number(x[:-4])}
     go |= {f"store/{x}" for x in os.listdir(f"{MNT}/zpkg/store") if x not in used and number(x.split("-")[0])}
     return go
@@ -170,7 +187,11 @@ def life(first):
         args = {"install": [f"{name}={R.randint(1, 6)}.0.0"], "remove": [name]}.get(op, [])
         go, before = may_go() if op in ("install", "upgrade") else set(), tops()
         s = state()
-        command = [f"{BIN}/zpkg", "--root", MNT, "--repo", f"file://{REPO}", op, *args]
+        # One that knows nothing of the highest number.
+        older = OLD and R.random() < 0.3
+        if older and op in ("install", "upgrade"):
+            go |= may_go(old=True)
+        command = [f"{OLD if older else BIN}/zpkg", "--root", MNT, "--repo", f"file://{REPO}", op, *args]
         kill = R.random() < 0.6
         if kill:
             command = ["strace", "-f", "-qq", "-o", "/dev/null", "-e", f"inject={CALLS}:signal=KILL:when={R.randint(1, R.choice((30, 150, 600)))}", *command]
@@ -181,16 +202,19 @@ def life(first):
         tally["killed"] += killed
         full = "the disk is full" in out
         tally["full"] += full
-        after = tops()
+        tally["old"] += bool(older)
+        after, then = tops(), state()
+        if full and not killed and not older and op != "gc" and (s["target"], s["plan"]) == (then["target"], then["plan"]) and set(after) - set(before):
+            wrong(op, args, "left on a full disk:", set(after) - set(before), out)
         if op != "gc":
             for k, v in before.items():
                 if k not in go and after.get(k) != v:
                     wrong(op, args, k, "was not to go:", out)
             gone = [k for k in go if after.get(k, (0,))[0] != before[k][0]]
             tally["freed"] += len(gone)
-            if not killed and "stay" in out and go:
+            if not killed and not older and "stay" in out and go:
                 wrong(op, args, "stayed:", out)
-            if not killed and len(gone) != len(go):
+            if not killed and not older and len(gone) != len(go):
                 wrong(op, args, "should have gone:", go, out)
             tally["exact"] += bool(go) and not killed
         tally["stayed"] += "stay" in out
