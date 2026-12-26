@@ -24,9 +24,14 @@ const Disk = struct {
     random: Random,
     shown: std.ArrayListUnmanaged(u8) = .empty,
     durable: std.ArrayListUnmanaged(u8) = .empty,
-    /// The node ends at one of its next syncs.
+    /// What a sync will write. Shown bytes outside may be on the disk or not: after a sync that failed the system
+    /// takes them for written.
+    dirty: struct { from: usize = 0, to: usize = 0 } = .{},
+    /// The node ends at one of its next writes or syncs.
     crash_in: ?u32 = null,
     sector: usize,
+    failures: usize = 0,
+    last_write: usize = 0,
 
     fn file(d: *Disk) wal.File {
         return .{ .ctx = d, .vtable = &.{ .read = read, .write = write, .sync = sync, .size = size, .cut = cut, .aside = aside } };
@@ -41,31 +46,79 @@ const Disk = struct {
     }
     fn write(ctx: *anyopaque, at: u64, bytes: []const u8) !void {
         const d = of(ctx);
-        if (at != d.shown.items.len) return error.NotAtTheEnd;
-        try d.shown.appendSlice(d.gpa, bytes);
+        const from: usize = @intCast(at);
+        if (from > d.shown.items.len) return error.BehindTheEnd;
+        if (d.ends()) {
+            // A full disk takes a part.
+            try d.put(from, bytes[0..d.random.uintAtMost(usize, bytes.len)]);
+            return error.Crash;
+        }
+        try d.put(from, bytes);
+        d.last_write = from;
+    }
+    fn put(d: *Disk, from: usize, bytes: []const u8) !void {
+        const end = from + bytes.len;
+        if (end > d.shown.items.len) try d.shown.resize(d.gpa, end);
+        @memcpy(d.shown.items[from..end], bytes);
+        d.dirty = if (d.dirty.from == d.dirty.to) .{ .from = from, .to = end } else .{ .from = @min(from, d.dirty.from), .to = @max(end, d.dirty.to) };
+    }
+    fn ends(d: *Disk) bool {
+        const n = d.crash_in orelse return false;
+        d.crash_in = n -| 1;
+        return n == 0;
     }
     fn sync(ctx: *anyopaque) !void {
         const d = of(ctx);
-        if (d.crash_in) |*n| {
-            if (n.* == 0) {
-                if (d.random.boolean()) try d.settle();
-                return error.Crash;
+        if (d.ends()) {
+            switch (d.random.uintLessThan(u8, 3)) {
+                0 => {},
+                1 => try d.settle(),
+                else => {
+                    // The disk refuses some, and the system forgets that there was something to write.
+                    d.failures += 1;
+                    try d.some(d.shown.items.len);
+                    d.dirty = .{};
+                },
             }
-            n.* -= 1;
+            return error.Crash;
         }
         try d.settle();
     }
     fn settle(d: *Disk) !void {
-        d.durable.clearRetainingCapacity();
-        try d.durable.appendSlice(d.gpa, d.shown.items);
+        try d.length(d.shown.items.len);
+        @memcpy(d.durable.items[d.dirty.from..d.dirty.to], d.shown.items[d.dirty.from..d.dirty.to]);
+        d.dirty = .{};
+    }
+    fn length(d: *Disk, to: usize) !void {
+        const was = d.durable.items.len;
+        try d.durable.resize(d.gpa, to);
+        if (to > was) @memset(d.durable.items[was..], 0);
+    }
+    /// The file gets this length, and of the sectors that wait any may be written.
+    fn some(d: *Disk, to: usize) !void {
+        try d.length(to);
+        const all = d.random.boolean();
+        var at = d.dirty.from;
+        const stop = @min(d.dirty.to, to);
+        while (at < stop) {
+            const end = @min((at / d.sector + 1) * d.sector, stop);
+            if (all or d.random.uintLessThan(u8, 3) > 0) @memcpy(d.durable.items[at..end], d.shown.items[at..end]);
+            at = end;
+        }
     }
     fn size(ctx: *anyopaque) !u64 {
         return of(ctx).shown.items.len;
     }
     fn cut(ctx: *anyopaque, to: u64) !void {
-        of(ctx).shown.items.len = @intCast(to);
+        const d = of(ctx);
+        if (d.ends()) return error.Crash;
+        d.shown.items.len = @intCast(to);
+        d.dirty.to = @min(d.dirty.to, d.shown.items.len);
+        if (d.dirty.from >= d.dirty.to) d.dirty = .{};
     }
-    fn aside(_: *anyopaque, _: u64, _: u64) !void {}
+    fn aside(ctx: *anyopaque, _: u64, _: u64) !void {
+        if (of(ctx).ends()) return error.Crash;
+    }
 
     /// Only the program ends, or the whole machine.
     fn crash(d: *Disk) !void {
@@ -73,20 +126,10 @@ const Disk = struct {
         if (d.random.boolean()) return;
         // Of a file that was cut and not yet synced either length may be there: the longer is the harder case.
         const both = @min(d.durable.items.len, d.shown.items.len);
-        const rest = d.shown.items[both..];
-        if (rest.len > 0) {
-            const long = d.random.uintAtMost(usize, rest.len);
-            const start = d.durable.items.len;
-            try d.durable.appendSlice(d.gpa, rest[0..long]);
-            if (d.random.boolean()) {
-                var at = start;
-                while (at < d.durable.items.len) {
-                    const end = @min((at / d.sector + 1) * d.sector, d.durable.items.len);
-                    if (d.random.uintLessThan(u8, 3) == 0) @memset(d.durable.items[at..end], 0);
-                    at = end;
-                }
-            }
-        }
+        const more = d.random.uintAtMost(usize, d.shown.items.len - both);
+        const kept = d.durable.items.len;
+        if (more > 0 or d.dirty.from < d.dirty.to) try d.some(@max(kept, both + more));
+        d.dirty = .{};
         d.shown.clearRetainingCapacity();
         try d.shown.appendSlice(d.gpa, d.durable.items);
     }
@@ -164,7 +207,7 @@ const Event = struct {
     }
 };
 
-pub const Report = struct { committed: usize = 0, operations: usize = 0, elections: usize = 0, crashes: usize = 0, torn: usize = 0, events: usize = 0 };
+pub const Report = struct { committed: usize = 0, operations: usize = 0, elections: usize = 0, crashes: usize = 0, torn: usize = 0, refused_syncs: usize = 0, decayed: usize = 0, events: usize = 0 };
 
 pub const Sim = struct {
     gpa: Allocator,
@@ -211,8 +254,10 @@ pub const Sim = struct {
         if (n.up) return;
         const file = n.disk.file();
         if (n.disk.shown.items.len == 0) try wal.Log.create(file, n.id, s.ids, @splat(@truncate(n.id)));
+        if (!s.calm and s.chance(100)) n.disk.crash_in = s.random.uintLessThan(u32, 4);
         var restored: raft.Raft.Restored = .{};
         n.log = wal.Log.open(s.gpa, file, n.id, s.ids, &restored) catch |err| {
+            if (err == error.Crash) return s.fell(n);
             std.debug.print("node {d} doesn't start: {t}\n", .{ n.id, err });
             return error.LogRefused;
         };
@@ -234,8 +279,38 @@ pub const Sim = struct {
     fn crash(s: *Sim, n: *Node) !void {
         if (!n.up) return;
         n.up = false;
+        const decays = s.chance(300) and s.others(n);
         n.replica.deinit();
         n.log.deinit();
+        if (decays) {
+            const at = n.disk.last_write + s.random.uintLessThan(usize, n.disk.shown.items.len - n.disk.last_write);
+            for ([_][]u8{ n.disk.shown.items, n.disk.durable.items }) |b| b[at] ^= 1;
+            s.report.decayed += 1;
+        }
+        try s.fell(n);
+    }
+
+    /// Whether the last batch of this node is durable, has entries only, and all others have these: then it may be
+    /// lost, and nothing else.
+    fn others(s: *Sim, n: *Node) bool {
+        const d = &n.disk;
+        if (d.dirty.from < d.dirty.to or d.durable.items.len != d.shown.items.len or d.last_write < wal.header_size) return false;
+        var r = d.shown.items[d.last_write + wal.batch_header ..];
+        while (r.len > 0) {
+            if (r[0] != 2) return false;
+            r = r[22 + std.mem.readInt(u32, r[18..22], .little) ..];
+        }
+        const own = n.replica.raft.log.items;
+        for (s.nodes) |*x| {
+            if (x == n) continue;
+            if (!x.up or x.disk.dirty.from < x.disk.dirty.to or x.replica.raft.dirty) return false;
+            const theirs = x.replica.raft.log.items;
+            if (theirs.len < own.len or (own.len > 0 and theirs[own.len - 1].term != own[own.len - 1].term)) return false;
+        }
+        return s.nodes.len > 1 and !n.replica.raft.dirty;
+    }
+
+    fn fell(s: *Sim, n: *Node) !void {
         try n.disk.crash();
         s.report.crashes += 1;
         try s.push(if (s.calm) 1 else s.random.uintLessThan(u64, if (s.random.boolean()) 50 else 6000), .{ .start = n.id - 1 });
@@ -650,6 +725,7 @@ pub fn one(gpa: Allocator, seed: u64) !Report {
     }
     try s.judge();
     s.report.committed = s.committed.items.len;
+    for (s.nodes) |n| s.report.refused_syncs += n.disk.failures;
     return s.report;
 }
 

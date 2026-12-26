@@ -22,7 +22,7 @@ pub fn encode(m: raft.Message, w: *Writer) Writer.Error!void {
             try w.writeByte(@intFromBool(v.pre));
         },
         .append => |a| {
-            for ([_]u64{ a.prev_index, a.prev_term, a.commit, a.round }) |n| try w.writeInt(u64, n, .little);
+            for ([_]u64{ a.prev_index, a.prev_term, a.commit, a.round, a.confirmed }) |n| try w.writeInt(u64, n, .little);
             try w.writeInt(u32, @intCast(a.entries.len), .little);
             for (a.entries) |e| {
                 try w.writeInt(u64, e.term, .little);
@@ -47,7 +47,7 @@ pub fn decode(arena: std.mem.Allocator, bytes: []const u8) error{ Invalid, OutOf
     m.body = switch (tag) {
         .vote => .{ .vote = .{ .last_index = try r.int(u64), .last_term = try r.int(u64), .pre = try r.boolean() } },
         .vote_answer => .{ .vote_answer = .{ .granted = try r.boolean(), .pre = try r.boolean() } },
-        .append => .{ .append = .{ .prev_index = try r.int(u64), .prev_term = try r.int(u64), .commit = try r.int(u64), .round = try r.int(u64), .entries = entries: {
+        .append => .{ .append = .{ .prev_index = try r.int(u64), .prev_term = try r.int(u64), .commit = try r.int(u64), .round = try r.int(u64), .confirmed = try r.int(u64), .entries = entries: {
             const n = try r.int(u32);
             if (n > r.rest.len / entry_header) return error.Invalid;
             const entries = try arena.alloc(raft.Entry, n);

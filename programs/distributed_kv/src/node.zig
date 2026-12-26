@@ -241,6 +241,10 @@ pub const Node = struct {
         const role = self.replica.raft.role;
         if (role != self.was and (role == .leader or self.was == .leader)) log.info("{t} in term {d}", .{ role, self.replica.raft.term });
         self.was = role;
+        if (self.replica.raft.lost_by) |id| {
+            self.replica.raft.lost_by = null;
+            log.warn("node {d} has less in its log than it confirmed; it is sent again", .{id});
+        }
 
         self.queued = 0;
         for (self.conns.values()) |x| {

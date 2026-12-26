@@ -1,12 +1,16 @@
 //! The log on the disk: what a node promised, which it must know again after a crash.
 //!
-//!     header  "KVRAFT01", 16 random bytes, id of the node, digest of the members, CRC-32 of these
-//!     batch   marker (4), length (4), number (8), CRC-32 (4), records
+//!     header  "KVRAFT02", 16 random bytes, id of the node, digest of the members, CRC-32 of these
+//!     batch   marker (4), length (4), number (8), CRC-32 of the records (4), CRC-32 of these (4), records
 //!     record  1, term (8), vote (8) + 1 or 0 | 2, index (8), term (8), kind (1), length (4), data
+//!             | 3: here a damaged end was cut off
 //!
 //! What happens between two calls of `sync` is one batch, written at once, and the next is written only when it is
 //! durable. So a crash can only damage the last batch: a damaged one with another behind it was durable once, and
 //! what it said may have been confirmed to somebody. Then the node must not start: it would break its word.
+//!
+//! When a sync fails, the system may take for written what isn't on the disk, show it to the next start, and find
+//! nothing to do at the next sync. So a start writes the last batch again before it believes in it.
 //!
 //! The checksums begin with the random bytes, so that no value looks like a batch.
 
@@ -36,9 +40,9 @@ pub const File = struct {
     }
 };
 
-const magic = "KVRAFT01";
+const magic = "KVRAFT02";
 pub const header_size = 8 + 16 + 8 + 8 + 4;
-const batch_header = 4 + 4 + 8 + 4;
+pub const batch_header = 4 + 4 + 8 + 4 + 4;
 const marker = [4]u8{ 0xb7, 'l', 'o', 'g' };
 const state_size = 1 + 8 + 8 + 1;
 const entry_size = 1 + 8 + 8 + 1 + 4;
@@ -81,7 +85,8 @@ pub const Log = struct {
         var h: [header_size]u8 = undefined;
         if (size < h.len) return error.NotALog;
         try file.read(0, &h);
-        if (!std.mem.eql(u8, h[0..8], magic) or std.mem.readInt(u32, h[40..44], .little) != Crc.hash(h[0..40])) return error.NotALog;
+        if (!std.mem.eql(u8, h[0..6], magic[0..6]) or std.mem.readInt(u32, h[40..44], .little) != Crc.hash(h[0..40])) return error.NotALog;
+        if (!std.mem.eql(u8, h[6..8], magic[6..8])) return error.OtherVersion;
         if (std.mem.readInt(u64, h[24..32], .little) != id) return error.OtherNode;
         if (std.mem.readInt(u64, h[32..40], .little) != members(nodes)) return error.OtherMembers;
 
@@ -93,21 +98,32 @@ pub const Log = struct {
         }
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         defer buf.deinit(gpa);
+        var last: struct { at: u64, size: u64 } = .{ .at = 0, .size = header_size };
         while (self.size < size) {
             const records = try self.batchAt(&buf, self.size, size) orelse break;
+            last = .{ .at = self.size, .size = batch_header + records.len };
             // Its checksum is right, so it says what was written: anything else is a fault, not damage.
             try self.replay(records, &found);
             self.size += batch_header + records.len;
             self.number += 1;
         }
         if (self.size < size) {
-            if (try self.batchBehind(&buf, size)) return error.DamagedLog;
+            if (try self.batchBehind(size)) return error.DamagedLog;
             self.set_aside = size - self.size;
             try file.vtable.aside(file.ctx, self.size, self.set_aside);
             try file.vtable.cut(file.ctx, self.size);
+            found.lost_end = true;
+            try self.begin(1);
+            try self.batch.append(gpa, 3);
+            errdefer self.batch.deinit(gpa);
+            try sync(&self);
+        } else {
+            // Those before it were durable when it was begun.
+            try buf.resize(gpa, @intCast(last.size));
+            try file.read(last.at, buf.items);
+            try file.vtable.write(file.ctx, last.at, buf.items);
+            try file.vtable.sync(file.ctx);
         }
-        // What was read may be in the system's memory only, if the crash was the program's.
-        try file.vtable.sync(file.ctx);
         restored.* = found;
         return self;
     }
@@ -127,27 +143,35 @@ pub const Log = struct {
         return c.final();
     }
 
+    const Header = struct { number: u64, len: u32, crc: u32 };
+
+    fn headerCrc(self: *const Log, h: *const [batch_header]u8) u32 {
+        var c = Crc.init();
+        c.update(&self.salt);
+        c.update(h[0..20]);
+        return c.final();
+    }
+
+    fn header(self: *const Log, h: *const [batch_header]u8) ?Header {
+        if (!std.mem.eql(u8, h[0..4], &marker) or std.mem.readInt(u32, h[20..24], .little) != self.headerCrc(h)) return null;
+        return .{ .len = std.mem.readInt(u32, h[4..8], .little), .number = std.mem.readInt(u64, h[8..16], .little), .crc = std.mem.readInt(u32, h[16..20], .little) };
+    }
+
     /// The batch with the next number, or null if there is no whole one here.
     fn batchAt(self: *const Log, buf: *std.ArrayListUnmanaged(u8), at: u64, size: u64) !?[]const u8 {
         if (size - at < batch_header) return null;
         var h: [batch_header]u8 = undefined;
         try self.file.read(at, &h);
-        return self.check(buf, &h, at, size, self.number);
-    }
-
-    fn check(self: *const Log, buf: *std.ArrayListUnmanaged(u8), h: *const [batch_header]u8, at: u64, size: u64, least: u64) !?[]const u8 {
-        const len = std.mem.readInt(u32, h[4..8], .little);
-        const number = std.mem.readInt(u64, h[8..16], .little);
-        if (!std.mem.eql(u8, h[0..4], &marker) or number < least or len > size - at - batch_header) return null;
-        if (least == self.number and number != least) return null;
-        try buf.resize(self.gpa, len);
+        const x = self.header(&h) orelse return null;
+        if (x.number != self.number or x.len > size - at - batch_header) return null;
+        try buf.resize(self.gpa, x.len);
         try self.file.read(at + batch_header, buf.items);
-        if (std.mem.readInt(u32, h[16..20], .little) != self.checksum(number, buf.items)) return null;
-        return buf.items;
+        return if (x.crc == self.checksum(x.number, buf.items)) buf.items else null;
     }
 
-    /// Whether a later batch is whole.
-    fn batchBehind(self: *const Log, buf: *std.ArrayListUnmanaged(u8), size: u64) !bool {
+    /// Whether a later batch was begun. Its header is enough, and reading no more than that keeps this short
+    /// whatever the values are.
+    fn batchBehind(self: *const Log, size: u64) !bool {
         var window: [64 * 1024]u8 = undefined;
         var at = self.size + 1;
         while (at + batch_header <= size) {
@@ -157,7 +181,8 @@ pub const Log = struct {
             while (i + batch_header <= n) : (i += 1) {
                 i = std.mem.indexOfPos(u8, window[0..n], i, &marker) orelse break;
                 if (i + batch_header > n) break;
-                if (try self.check(buf, window[i..][0..batch_header], at + i, size, self.number + 1) != null) return true;
+                const x = self.header(window[i..][0..batch_header]) orelse continue;
+                if (x.number > self.number) return true;
             }
             at += n - batch_header + 1;
         }
@@ -191,7 +216,12 @@ pub const Log = struct {
                     .kind = kind,
                     .data = try self.gpa.dupe(u8, r[entry_size..][0..len]),
                 });
+                to.lost_end = false;
                 r = r[entry_size + len ..];
+            },
+            3 => {
+                to.lost_end = true;
+                r = r[1..];
             },
             else => return error.InvalidLog,
         };
@@ -243,6 +273,7 @@ pub const Log = struct {
         std.mem.writeInt(u32, b[4..8], std.math.cast(u32, records.len) orelse return error.TooLarge, .little);
         std.mem.writeInt(u64, b[8..16], self.number, .little);
         std.mem.writeInt(u32, b[16..20], self.checksum(self.number, records), .little);
+        std.mem.writeInt(u32, b[20..24], self.headerCrc(b[0..batch_header]), .little);
         try self.file.vtable.write(self.file.ctx, self.size, b);
         try self.file.vtable.sync(self.file.ctx);
         self.size += b.len;

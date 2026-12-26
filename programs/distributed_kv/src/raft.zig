@@ -63,6 +63,8 @@ pub const Message = struct {
         prev_term: Term,
         commit: Index,
         round: u64,
+        /// What the receiver has said in this term that it has.
+        confirmed: Index = 0,
         entries: []const Entry,
     };
     pub const AppendAnswer = struct {
@@ -141,6 +143,7 @@ pub const Raft = struct {
     dirty: bool = false,
     /// The storage failed. What it holds is unknown, so this node may say nothing more.
     failed: bool = false,
+    reason: ?anyerror = null,
 
     role: Role = .follower,
     leader: ?NodeId = null,
@@ -164,11 +167,16 @@ pub const Raft = struct {
     /// The entry this leader began its term with.
     term_start: Index = 0,
 
+    /// A node that refused what it had confirmed; for the user to look at.
+    lost_by: ?NodeId = null,
+    /// The end of the log was damaged, and nothing came since: it may be shorter than this node has said.
+    lost_end: bool,
+
     /// Messages that no member who follows the rules sends.
     violations: u64 = 0,
 
     /// What the storage held. Takes the entries, which `gpa` owns, unless it fails.
-    pub const Restored = struct { term: Term = 0, vote: ?NodeId = null, log: std.ArrayListUnmanaged(Entry) = .empty };
+    pub const Restored = struct { term: Term = 0, vote: ?NodeId = null, log: std.ArrayListUnmanaged(Entry) = .empty, lost_end: bool = false };
 
     pub fn init(gpa: Allocator, config: Config, storage: Storage, restored: Restored, now: u64) error{InvalidConfig}!Raft {
         if (config.nodes.len == 0 or config.nodes.len > max_nodes or config.heartbeat_ms == 0 or config.election_ms / 2 < config.heartbeat_ms) return error.InvalidConfig;
@@ -181,6 +189,7 @@ pub const Raft = struct {
             .vote = restored.vote,
             .log = restored.log,
             .log_bytes = 0,
+            .lost_end = restored.lost_end,
             .now = now,
             .deadline = 0,
         };
@@ -236,8 +245,9 @@ pub const Raft = struct {
     // ---- storage ----
 
     fn stored(self: *Raft, result: anyerror!void) error{StorageFailed}!void {
-        result catch {
+        result catch |err| {
             self.failed = true;
+            self.reason = err;
             return error.StorageFailed;
         };
     }
@@ -408,7 +418,14 @@ pub const Raft = struct {
                 if (a.ok) {
                     peer.match = @max(peer.match, a.match);
                     peer.next = @max(peer.next, peer.match + 1);
-                } else peer.next = @max(peer.match + 1, @min(peer.next, a.match +| 1));
+                } else {
+                    if (a.match < peer.match) {
+                        // Late, or it has lost the end of its log. How much of it is as here is known no more.
+                        peer.match = 0;
+                        self.lost_by = peer.id;
+                    }
+                    peer.next = @max(peer.match + 1, @min(peer.next, a.match +| 1));
+                }
                 if (peer.next <= self.lastIndex() and !peer.waiting) peer.due = true;
             },
         }
@@ -428,6 +445,9 @@ pub const Raft = struct {
         if (m.term < self.term) return self.answer(m.from, self.term, .{ .append_answer = .{ .ok = false, .match = 0, .round = 0 } });
         if (self.role == .leader or (self.leader != null and self.leader.? != m.from)) return self.violation();
         if (!valid(m.term, a)) return self.violation();
+        // Nothing is taken from a log within a term. So this one is an older copy, and what else it has forgotten
+        // nobody can tell: a vote, or an entry that counted.
+        if (a.confirmed > self.lastIndex() and !self.lost_end) return self.stored(error.OlderLog);
         self.follow(m.from);
         self.heard_leader = self.now;
         self.resetDeadline();
@@ -512,6 +532,7 @@ pub const Raft = struct {
                     .prev_term = self.termAt(p.next - 1),
                     .commit = self.commit,
                     .round = self.round,
+                    .confirmed = p.match,
                     .entries = entries,
                 } },
             });

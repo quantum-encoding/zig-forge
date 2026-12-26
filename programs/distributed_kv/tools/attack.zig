@@ -22,7 +22,7 @@ const Mode = enum { cluster, disorder, log, liar, bytes, port };
 var mode: Mode = undefined;
 var next: std.atomic.Value(u64) = .init(0);
 var bad: std.atomic.Value(u32) = .init(0);
-const names = [_][]const u8{ "committed", "operations", "elections", "crashes", "torn", "events" };
+const names = [_][]const u8{ "committed", "operations", "elections", "crashes", "torn", "refused_syncs", "decayed", "events" };
 var total: [names.len]std.atomic.Value(u64) = @splat(.init(0));
 
 fn count(comptime name: []const u8, n: u64) void {
@@ -114,8 +114,10 @@ const Memory = struct {
     }
     fn write(ctx: *anyopaque, at: u64, b: []const u8) !void {
         const m = of(ctx);
-        if (at != m.data.items.len) return error.NotAtTheEnd;
-        try m.data.appendSlice(m.gpa, b);
+        const from: usize = @intCast(at);
+        if (from > m.data.items.len) return error.BehindTheEnd;
+        if (from + b.len > m.data.items.len) try m.data.resize(m.gpa, from + b.len);
+        @memcpy(m.data.items[from..][0..b.len], b);
     }
     fn sync(_: *anyopaque) !void {}
     fn size(ctx: *anyopaque) !u64 {

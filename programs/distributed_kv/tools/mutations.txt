@@ -57,11 +57,11 @@ try self.setState(m.term, null);
 --->
 try self.setState(m.term, self.vote);
 === wal-crc wal.zig checksums are not looked at
-if (std.mem.readInt(u32, h[16..20], .little) != self.checksum(number, buf.items)) return null;
+return if (x.crc == self.checksum(x.number, buf.items)) buf.items else null;
 --->
-
+return if (x.crc != 1) buf.items else null;
 === wal-behind wal.zig damage in the middle is taken for the end
-if (try self.batchBehind(&buf, size)) return error.DamagedLog;
+if (try self.batchBehind(size)) return error.DamagedLog;
 --->
 
 === wal-cut wal.zig what was cut short stays before the next batch
@@ -143,8 +143,23 @@ if (std.mem.readInt(u64, h[32..40], .little) != members(nodes)) return error.Oth
 if (std.mem.readInt(u64, h[32..40], .little) != members(nodes) and id == 0) return error.OtherMembers;
 === log-salt wal.zig a value can look like a batch
         c.update(&self.salt);
+        c.update(h[0..20]);
 --->
-        c.update(self.salt[0..0]);
+        c.update(h[0..20]);
+=== wal-again wal.zig the last batch is not written again before it is believed
+        try file.vtable.write(file.ctx, last.at, buf.items);
+--->
+=== wal-header-crc wal.zig what looks like a header is one
+ or std.mem.readInt(u32, h[20..24], .little) != self.headerCrc(h)) return null;
+--->
+) return null;
+=== wal-version wal.zig a log of another version is no log
+return error.OtherVersion;
+--->
+return error.NotALog;
+=== aside-left disk.zig a copy that didn't fit stays
+        errdefer _ = c.unlinkat(self.fd, unfinished, 0);
+--->
 === log-exists disk.zig a new log over an old one
             return error.LogExists;
 --->
@@ -242,3 +257,17 @@ if (x.to != null and now - x.moved > 1000 * @as(u64, self.config.stuck_ms)) x.st
                         attempt *|= 2;
 --->
                         attempt *|= 1;
+=== lost-match raft.zig a follower that lost its end is believed to have it
+                        peer.match = 0;
+--->
+=== older-log raft.zig an older copy of a log is used
+        if (a.confirmed > self.lastIndex() and !self.lost_end) return self.stored(error.OlderLog);
+--->
+=== lost-end wal.zig a node that lost the end of its log is taken for one with an older copy
+            found.lost_end = true;
+--->
+=== lost-end-kept wal.zig that the end was lost is forgotten at the next start
+            3 => {
+                to.lost_end = true;
+--->
+            3 => {

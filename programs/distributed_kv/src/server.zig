@@ -26,6 +26,17 @@ const usage =
 
 var running: std.atomic.Value(?*lib.Node) = .init(null);
 
+fn explain(err: anyerror) []const u8 {
+    return switch (err) {
+        error.DiskFull => "the disk is full",
+        error.CannotWrite => "the disk doesn't take what is written",
+        error.TooManyDamagedEnds => "there are 1000 files raft.log.damaged-N already",
+        error.OlderLog => "raft.log is an older copy: this node has confirmed more than it holds. It must not run with it",
+        error.OtherVersion => "raft.log was made by another version of this program",
+        else => "it can't go on",
+    };
+}
+
 fn onSignal(_: std.c.SIG) callconv(.c) void {
     if (running.load(.acquire)) |n| n.stop();
 }
@@ -85,7 +96,7 @@ pub fn main(init: std.process.Init) !void {
     config.peers = peers.items;
 
     net.allowFiles(lib.node.max_connections + 32);
-    const node = lib.Node.create(std.heap.c_allocator, config) catch |err| fail("{s}", .{switch (err) {
+    const node = lib.Node.create(std.heap.c_allocator, config) catch |err| fail("{s} (data directory {s})", .{ switch (err) {
         error.NoDataDirectory => "the data directory is not there; a new node needs --init",
         error.NoLog => "there is no log in the data directory. A new node needs --init. One that had a log may not come back without it: it would forget what it has promised",
         error.LogExists => "there is a log already: leave out --init",
@@ -99,8 +110,10 @@ pub fn main(init: std.process.Init) !void {
         error.SameKey => "nodes and clients must not have the same key",
         error.InvalidConfig => "the nodes must have different numbers, and there may be 15 at most",
         error.AddressNotAvailable => "cannot listen at this address",
+        error.CannotRead => "raft.log can't be read",
+        error.DiskFull, error.CannotWrite, error.TooManyDamagedEnds, error.OtherVersion => explain(err),
         else => @errorName(err),
-    }});
+    }, config.data_dir });
     defer node.destroy();
     running.store(node, .release);
     defer running.store(null, .release);
@@ -110,7 +123,8 @@ pub fn main(init: std.process.Init) !void {
     std.log.scoped(.kv).info("node {d} of {d} listens on {f}", .{ config.id, config.peers.len + 1, node.address });
     node.run() catch |err| {
         // Its log may lack what it wanted to promise. It hasn't, and must not go on.
-        std.log.scoped(.kv).err("this node ends: {t}", .{err});
+        const why = node.replica.raft.reason orelse err;
+        std.log.scoped(.kv).err("this node ends: {s} ({t}, data directory {s})", .{ explain(why), why, config.data_dir });
         std.process.exit(1);
     };
 }

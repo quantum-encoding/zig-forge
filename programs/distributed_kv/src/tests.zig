@@ -437,7 +437,9 @@ test "a log cut anywhere gives what was whole, and keeps the rest beside it" {
         try testing.expectEqual(cut - end, o.log.set_aside);
         const now = try s.bytes("raft.log");
         defer gpa.free(now);
-        try testing.expectEqualStrings(whole[0..@intCast(end)], now);
+        try testing.expectEqualStrings(whole[0..@intCast(end)], now[0..@intCast(end)]);
+        try testing.expectEqual(cut != end, o.restored.lost_end);
+        try testing.expectEqual(cut != end, now.len > end);
         if (cut == end) continue;
         const aside = try s.bytes("raft.log.damaged-0");
         defer gpa.free(aside);
@@ -486,15 +488,23 @@ test "after a cut the log goes on" {
     try s.put("raft.log", whole[0 .. whole.len - 1]);
     var o: Opened = undefined;
     try o.open(s.path, false);
-    const st = o.log.storage();
+    var st = o.log.storage();
+    try testing.expect(o.log.size > ends[1]);
     try st.vtable.state(st.ctx, 5, null);
     try st.vtable.sync(st.ctx);
-    try testing.expectEqual(ends[2], o.log.size);
+    o.close();
+    try o.open(s.path, false);
+    try expectState(o.restored, 3);
+    try testing.expectEqual(0, o.log.set_aside);
+    // Still true at the next start, until there is something new.
+    try testing.expect(o.restored.lost_end);
+    st = o.log.storage();
+    try st.vtable.append(st.ctx, 4, &.{.{ .term = 5, .kind = .noop, .data = "" }});
+    try st.vtable.sync(st.ctx);
     o.close();
     try o.open(s.path, false);
     defer o.close();
-    try expectState(o.restored, 3);
-    try testing.expectEqual(0, o.log.set_aside);
+    try testing.expect(!o.restored.lost_end);
 }
 
 /// Counts what is asked of a file.
@@ -502,6 +512,7 @@ const Counted = struct {
     file: wal.File,
     syncs: usize = 0,
     reads_since: usize = 0,
+    bytes: usize = 0,
 
     fn of(ctx: *anyopaque) *Counted {
         return @ptrCast(@alignCast(ctx));
@@ -511,6 +522,7 @@ const Counted = struct {
     }
     fn read(ctx: *anyopaque, at: u64, into: []u8) !void {
         of(ctx).reads_since += 1;
+        of(ctx).bytes += into.len;
         return of(ctx).file.vtable.read(of(ctx).file.ctx, at, into);
     }
     fn write(ctx: *anyopaque, at: u64, b: []const u8) !void {
@@ -550,6 +562,182 @@ test "what a start reads is made durable before it is used" {
     try testing.expect(file.syncs > 0);
 }
 
+test "a start writes the last batch again, and only then believes it" {
+    const s = try Scratch.init();
+    defer s.deinit();
+    const ends = try sample(s);
+    const whole = try s.bytes("raft.log");
+    defer gpa.free(whole);
+    var dir = try disk.Dir.open(s.path, false, 1, &three, @splat(7));
+    defer dir.close();
+    const Forgets = struct {
+        inner: wal.File,
+        at: ?u64 = null,
+        written: [200]u8 = undefined,
+        len: usize = 0,
+        synced: bool = false,
+        fail: enum { nothing, write, sync } = .nothing,
+
+        const Forgets = @This();
+        fn of(ctx: *anyopaque) *Forgets {
+            return @ptrCast(@alignCast(ctx));
+        }
+        fn file(self: *Forgets) wal.File {
+            return .{ .ctx = self, .vtable = &.{ .read = read, .write = write, .sync = sync, .size = size, .cut = cut, .aside = aside } };
+        }
+        fn read(ctx: *anyopaque, at: u64, into: []u8) !void {
+            return of(ctx).inner.vtable.read(of(ctx).inner.ctx, at, into);
+        }
+        fn write(ctx: *anyopaque, at: u64, b: []const u8) !void {
+            const self = of(ctx);
+            if (self.fail == .write) return error.Broken;
+            self.at = at;
+            self.len = b.len;
+            @memcpy(self.written[0..b.len], b);
+        }
+        fn sync(ctx: *anyopaque) !void {
+            if (of(ctx).fail == .sync) return error.Broken;
+            of(ctx).synced = of(ctx).at != null;
+        }
+        fn size(ctx: *anyopaque) !u64 {
+            return of(ctx).inner.vtable.size(of(ctx).inner.ctx);
+        }
+        fn cut(_: *anyopaque, _: u64) !void {
+            return error.Unexpected;
+        }
+        fn aside(_: *anyopaque, _: u64, _: u64) !void {
+            return error.Unexpected;
+        }
+    };
+    var f: Forgets = .{ .inner = dir.file() };
+    var restored: raft.Raft.Restored = .{};
+    var log = try wal.Log.open(gpa, f.file(), 1, &three, &restored);
+    log.deinit();
+    for (restored.log.items) |e| gpa.free(e.data);
+    restored.log.deinit(gpa);
+    try testing.expectEqual(ends[1], f.at.?);
+    try testing.expectEqualStrings(whole[@intCast(ends[1])..], f.written[0..f.len]);
+    try testing.expect(f.synced);
+    restored = .{};
+    f.fail = .write;
+    try testing.expectError(error.Broken, wal.Log.open(gpa, f.file(), 1, &three, &restored));
+    f.fail = .sync;
+    try testing.expectError(error.Broken, wal.Log.open(gpa, f.file(), 1, &three, &restored));
+}
+
+test "a start with a torn batch is short, whatever is in the batch" {
+    const s = try Scratch.init();
+    defer s.deinit();
+    var o: Opened = undefined;
+    try o.open(s.path, true);
+    // Headers of batches, each with a megabyte to follow, as far as somebody can make them who sends a value.
+    const value = try gpa.alloc(u8, 2 << 20);
+    defer gpa.free(value);
+    var i: usize = 0;
+    while (i + 24 <= value.len) : (i += 24) {
+        value[i..][0..4].* = .{ 0xb7, 'l', 'o', 'g' };
+        std.mem.writeInt(u32, value[i + 4 ..][0..4], 1 << 20, .little);
+        std.mem.writeInt(u64, value[i + 8 ..][0..8], 1, .little);
+        std.mem.writeInt(u64, value[i + 16 ..][0..8], i, .little);
+    }
+    const st = o.log.storage();
+    try st.vtable.append(st.ctx, 1, &.{.{ .term = 1, .kind = .command, .data = value }});
+    try st.vtable.sync(st.ctx);
+    o.close();
+    const whole = try s.bytes("raft.log");
+    defer gpa.free(whole);
+    try s.put("raft.log", whole[0 .. whole.len - 1]);
+    var dir = try disk.Dir.open(s.path, false, 1, &three, @splat(7));
+    defer dir.close();
+    var file: Counted = .{ .file = dir.file() };
+    var restored: raft.Raft.Restored = .{};
+    var log = try wal.Log.open(gpa, file.counted(), 1, &three, &restored);
+    defer log.deinit();
+    try testing.expectEqual(0, restored.log.items.len);
+    try testing.expect(file.bytes < 10 * whole.len);
+}
+
+test "a damaged end that can't be kept leaves nothing behind, and the log as it was" {
+    const s = try Scratch.init();
+    defer s.deinit();
+    _ = try sample(s);
+    const whole = try s.bytes("raft.log");
+    defer gpa.free(whole);
+    try s.put("raft.log", whole[0 .. whole.len - 1]);
+    var before: std.c.rlimit = undefined;
+    try testing.expectEqual(0, std.c.getrlimit(.FSIZE, &before));
+    const ignore: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.IGN }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    var old: std.posix.Sigaction = undefined;
+    std.posix.sigaction(.XFSZ, &ignore, &old);
+    defer std.posix.sigaction(.XFSZ, &old, null);
+    var none = before;
+    none.cur = 4;
+    var o: Opened = undefined;
+    for (0..3) |_| {
+        try testing.expectEqual(0, std.c.setrlimit(.FSIZE, &none));
+        const r = o.open(s.path, false);
+        try testing.expectEqual(0, std.c.setrlimit(.FSIZE, &before));
+        try testing.expectError(error.CannotWrite, r);
+        try testing.expectError(error.NotThere, s.bytes("raft.log.damaged.new"));
+        try testing.expectError(error.NotThere, s.bytes("raft.log.damaged-0"));
+        const now = try s.bytes("raft.log");
+        defer gpa.free(now);
+        try testing.expectEqualStrings(whole[0 .. whole.len - 1], now);
+    }
+    try o.open(s.path, false);
+    defer o.close();
+    try expectState(o.restored, 2);
+    gpa.free(try s.bytes("raft.log.damaged-0"));
+}
+
+test "a follower that lost the end of its log gets it again" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    const term = try b.lead();
+    for (0..5) |_| _ = try b.r.propose("x");
+    try b.flush();
+    const all = b.r.lastIndex();
+    for ([_]u64{ 2, 3 }) |id| try b.hear(id, term, .{ .append_answer = .{ .ok = true, .match = all, .round = 0 } });
+    try b.flush();
+    const commit = b.r.commit;
+    try testing.expectEqual(all, commit);
+    // Told of its loss, the leader asks for what is before, and no more often than it is answered.
+    try b.hear(2, term, .{ .append_answer = .{ .ok = false, .match = all - 1, .round = 0 } });
+    try testing.expectEqual(2, b.r.lost_by.?);
+    var again: usize = 0;
+    for (b.sent.items) |m| if (m.to == 2) {
+        again += 1;
+        try testing.expectEqual(all - 1, m.body.append.prev_index);
+        try testing.expectEqual(1, m.body.append.entries.len);
+        try testing.expectEqual(0, m.body.append.confirmed);
+    };
+    try testing.expectEqual(1, again);
+    try testing.expectEqual(commit, b.r.commit);
+}
+
+test "an older copy of a log is refused where it shows" {
+    for ([_]bool{ true, false }) |damaged| {
+        var log: std.ArrayListUnmanaged(raft.Entry) = .empty;
+        try log.append(gpa, .{ .term = 1, .kind = .noop, .data = try gpa.dupe(u8, "") });
+        var b: Bench = undefined;
+        try b.init(.{ .term = 1, .log = log, .lost_end = damaged });
+        defer b.deinit();
+        const heartbeat: raft.Message.Append = .{ .prev_index = 2, .prev_term = 1, .commit = 0, .round = 0, .confirmed = 2, .entries = &.{} };
+        const r = b.hear(2, 1, .{ .append = heartbeat });
+        if (damaged) {
+            // A crash or a bad sector took the last write; that the others have.
+            try r;
+            try testing.expect(!b.sent.items[b.sent.items.len - 1].body.append_answer.ok);
+        } else {
+            try testing.expectError(error.StorageFailed, r);
+            try testing.expectEqual(error.OlderLog, b.r.reason.?);
+            try testing.expectError(error.StorageFailed, b.flush());
+            try testing.expectEqual(0, b.sent.items.len);
+        }
+    }
+}
+
 test "a log belongs to one node of one cluster, and to one process" {
     const s = try Scratch.init();
     defer s.deinit();
@@ -563,6 +751,15 @@ test "a log belongs to one node of one cluster, and to one process" {
     try testing.expectError(error.OtherMembers, wal.Log.open(gpa, o.dir.file(), 1, &.{ 1, 2, 4 }, &none));
     var same = try wal.Log.open(gpa, o.dir.file(), 1, &.{ 3, 1, 2 }, &none);
     same.deinit();
+    // The header as the version before this one made it.
+    var h: [wal.header_size]u8 = undefined;
+    try o.dir.file().vtable.read(o.dir.file().ctx, 0, &h);
+    const right = h;
+    h[7] = '1';
+    std.mem.writeInt(u32, h[40..44], std.hash.Crc32.hash(h[0..40]), .little);
+    try o.dir.file().vtable.write(o.dir.file().ctx, 0, &h);
+    try testing.expectError(error.OtherVersion, wal.Log.open(gpa, o.dir.file(), 1, &three, &none));
+    try o.dir.file().vtable.write(o.dir.file().ctx, 0, &right);
     o.close();
     // With `create` a log that is there is never written over.
     try testing.expectError(error.LogExists, o.open(s.path, true));
