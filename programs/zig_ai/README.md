@@ -560,8 +560,10 @@ The `kill_process` tool has a built-in conditional safety check: it only allows 
 
 - **Path sandboxing**: The file tools are restricted to the sandbox root. Commands are not, unless `sandbox.isolation` is `jail`: one that is allowed runs with your rights, can open any file that you can and use the network, whatever `allow_network` says
 - **Jail**: With `sandbox.isolation` set to `jail`, every command runs in [zig-jail](../zig_jail) (Linux x86_64): only `writable_paths` can be written to, keys in the home directory are hidden, and there is no network without `allow_network`. Other files that you can read stay readable, and so do sockets with a path. If no jail can be made, the agent doesn't start
-- **Environment**: Commands get `PATH`, `HOME`, `USER`, `LANG`, `LC_*`, `TERM`, `TMPDIR` and the variables named in `sandbox.pass_env`, in a jail or not. API keys stay with the agent, unless you name them. Without a jail a command can still read files that hold keys
-- **Links**: The file tools read a link only where it leads into the sandbox; deleting or moving one leaves what it points to
+- **Environment**: Commands get `PATH`, `HOME`, `USER`, `LANG`, `LC_*`, `TERM`, `TMPDIR` and the variables named in `sandbox.pass_env`, in a jail or not. API keys stay with the agent, unless you name them, and its own environment isn't shown to other processes. Without a jail a command can still read files that hold keys
+- **Links**: The file tools read a link only where it leads into the sandbox; deleting or moving one leaves what it points to. A link that a running command puts in the way after a path was checked is an error
+- **Files only**: The file tools read and write regular files, no pipes or devices
+- **Terminal**: What the model writes is shown without control characters, its last words and tool names included
 - **Plans**: With `orchestrate`, a plan can leave a worker fewer tools than the configuration enables, never more; `max_tasks` and `worker_max_turns` hold for it
 - **Permission tiers**: 4-tier system (auto/confirm/askpass/blocked) for all tools
 - **Deny-by-default commands**: Only explicitly allowed commands can be started, found through `PATH`; one that is given by its path must be listed by that path, and `env`, `nice`, `sudo` and the like must be listed too. This is no wall: most programs on such a list (`git`, `make`, `npm`, `python`, `find`, `awk`) can start any other. Use the jail for that
@@ -649,6 +651,9 @@ Agent configs are stored in `~/.config/zig_ai/agents/` as JSON files:
 | `tools.execute_command.allowed_commands` | Allowlisted executables |
 | `tools.execute_command.banned_patterns` | Patterns that are always blocked |
 | `limits.max_file_size_bytes` | Max file size for read/write |
+| `limits.max_directory_depth` | Max depth of `list_files` and `find` |
+
+`grep` and `search_files` read files up to 10 MB and give at most 256 KB, 1000 bytes of a line.
 
 ### Text-to-Speech (TTS)
 
