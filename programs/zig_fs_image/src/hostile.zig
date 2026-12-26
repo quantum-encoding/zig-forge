@@ -7,6 +7,8 @@ const exfat = @import("exfat.zig");
 const f = @import("fat_format.zig");
 const x = @import("exfat_format.zig");
 const Mem = @import("device.zig").Mem;
+const Device = @import("device.zig").Device;
+const Error = @import("device.zig").Error;
 const Walker = @import("walk.zig").Walker;
 const wr = @import("bytes.zig").wr;
 
@@ -161,6 +163,52 @@ pub fn Hostile(comptime Fs: type) type {
             }
             try v.close();
             return bytes;
+        }
+
+        /// A chain in a circle through two parts of the FAT, on a stick that takes writes and
+        /// keeps none, as worn-out ones do: what is let go is found in use again.
+        pub fn forgetful(gpa: std.mem.Allocator) !void {
+            const Stick = struct {
+                mem: Mem,
+                forgets: bool = false,
+                writes_left: u32 = 200_000,
+
+                fn read(ptr: *anyopaque, off: u64, buf: []u8) Error!void {
+                    const s: *@This() = @ptrCast(@alignCast(ptr));
+                    return s.mem.device().read(off, buf);
+                }
+                fn write(ptr: *anyopaque, off: u64, buf: []const u8) Error!void {
+                    const s: *@This() = @ptrCast(@alignCast(ptr));
+                    if (!s.forgets) return s.mem.device().write(off, buf);
+                    if (s.writes_left == 0) return error.InputOutput;
+                    s.writes_left -= 1;
+                }
+                fn flush(_: *anyopaque) Error!void {}
+            };
+            const bytes = try gpa.alloc(u8, 8 << 20);
+            defer gpa.free(bytes);
+            @memset(bytes, 0);
+            var s: Stick = .{ .mem = .{ .bytes = bytes } };
+            const dev: Device = .{ .ptr = &s, .vtable = &.{ .read = Stick.read, .write = Stick.write, .flush = Stick.flush }, .size = bytes.len };
+            _ = try Fs.mkfs.make(dev, if (Fs == exfat) .{ .id = 1, .cluster_size = 512 } else .{ .id = 1, .kind = .fat32, .cluster_size = 512 });
+            var v: Fs.Volume = try .open(gpa, dev, .{ .write = true });
+            defer v.deinit();
+            const data: [500]u8 = @splat(1);
+            var from: [2]std.Io.Reader = .{ .fixed(&data), .fixed(&data) };
+            var a = try v.writeFile(v.root(), "a", &from[0]);
+            // So that the chain of "a" is not in a row.
+            _ = try v.writeFile(v.root(), "b", &from[1]);
+            try v.resize(&a, 1000);
+            const far = 9000;
+            try v.setLink((try v.follow(a.start)).?, far);
+            try v.setLink(far, a.start);
+            if (Fs == exfat) try v.setUsed(far, true);
+            try v.sync();
+            s.forgets = true;
+            try std.testing.expectError(error.Corrupt, v.remove(&a));
+            try std.testing.expect(s.writes_left != 0);
+            // What the disk holds is not known any more.
+            try std.testing.expectError(error.Broken, v.makeDir(v.root(), "c"));
         }
 
         /// One seed. `clean` is an image; it is not changed.

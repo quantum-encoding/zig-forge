@@ -391,7 +391,7 @@ pub const Volume = struct {
             .fat16 => wr(u16, v.win, i, @intCast(value & 0xffff)),
             .fat32 => {
                 // The upper four bits are not ours.
-                wr(u32, v.win, i, rd(u32, v.win, i) & 0xf000_0000 | value & 0x0fff_ffff);
+                wr(u32, v.win, i, (rd(u32, v.win, i) & 0xf000_0000) | (value & 0x0fff_ffff));
                 last = i + 3;
             },
         }
@@ -448,8 +448,10 @@ pub const Volume = struct {
         // The caller must not take this for a failure of the change that came before.
         errdefer v.broken = true;
         var n = start;
-        // A chain that runs into itself finds an entry that is zero already.
-        while (v.geo.valid(n)) {
+        // A chain that runs into itself finds an entry that is zero already, unless the device
+        // does not keep what it is given.
+        for (0..v.geo.clusters) |_| {
+            if (!v.geo.valid(n)) return;
             const x = try v.link(n);
             if (x == 0 or x == v.geo.bad()) return;
             try v.setLink(n, 0);
@@ -457,6 +459,7 @@ pub const Volume = struct {
             if (x > v.geo.bad()) return;
             n = x;
         }
+        if (v.geo.valid(n)) return error.Corrupt;
     }
 
     pub fn freeClusters(v: *Volume) Error!u32 {
@@ -983,6 +986,7 @@ pub const Volume = struct {
             if (sub.eql(v.root()) or sub.eql(n.dir)) return error.Corrupt;
             const m = try v.load(sub);
             if (f.next(m.live(), 0, true) != null) return error.DirectoryNotEmpty;
+            if (f.unnamed(m.live(), 0, true) != null) return error.Corrupt;
         } else try mayChange(n);
         try v.dropSet(n);
         if (n.isDir()) v.forget(n.start);
@@ -993,7 +997,7 @@ pub const Volume = struct {
     pub fn setMeta(v: *Volume, n: *Node, attributes: ?u8, modified: ?i64) Error!void {
         try v.begin();
         var raw = n.raw;
-        if (attributes) |a| raw[11] = raw[11] & ~@as(u8, Attr.settable) | a & Attr.settable;
+        if (attributes) |a| raw[11] = (raw[11] & ~@as(u8, Attr.settable)) | (a & Attr.settable);
         if (modified) |s| {
             const t: Time = .fromUnix(s);
             wr(u16, &raw, 22, t.time);

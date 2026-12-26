@@ -553,11 +553,14 @@ pub const Volume = struct {
             }
             return;
         }
-        // A chain that runs into itself finds a cluster that is free already.
-        while (v.geo.valid(n) and try v.isUsed(n)) {
+        // A chain that runs into itself finds a cluster that is free already, unless the device
+        // does not keep what it is given.
+        for (0..v.geo.clusters) |_| {
+            if (!v.geo.valid(n) or !try v.isUsed(n)) return;
             try v.setUsed(n, false);
             n = try v.link(n);
         }
+        if (v.geo.valid(n) and try v.isUsed(n)) return error.Corrupt;
     }
 
     pub fn freeClusters(v: *Volume) Error!u32 {
@@ -1177,7 +1180,7 @@ pub const Volume = struct {
         try v.begin();
         try v.fresh(n);
         var first = n.raw[0];
-        if (attributes) |a| first[4] = first[4] & ~@as(u8, Attr.settable) | a & Attr.settable;
+        if (attributes) |a| first[4] = (first[4] & ~@as(u8, Attr.settable)) | (a & Attr.settable);
         if (modified) |s| {
             const t: Time = .fromUnix(s);
             wr(u32, &first, 12, t.stamp);
