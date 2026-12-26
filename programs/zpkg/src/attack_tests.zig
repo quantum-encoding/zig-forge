@@ -1,0 +1,204 @@
+//! An auditor's cases about full disks and leftovers, of 26 Dec 2026. Each says what has to hold. The first five are
+//! red on 39e5c407: they are findings. The others are green, and kill mutants that every suite had let live.
+
+const std = @import("std");
+const zpkg = @import("root.zig");
+const world = @import("world.zig");
+const testing = std.testing;
+const World = world.World;
+const spec = world.spec;
+
+fn generations(w: *World) !usize {
+    return (try w.c.fs.list(w.arena.allocator(), "zpkg/gen")).len;
+}
+fn stores(w: *World) !usize {
+    return (try w.c.fs.list(w.arena.allocator(), "zpkg/store")).len;
+}
+fn broken(w: *World, n: u64) !void {
+    const dir = try std.fmt.allocPrint(w.arena.allocator(), "zpkg/gen/{d}", .{n});
+    try w.c.fs.mkdirNew(dir);
+    try w.c.fs.writeNew(try std.fmt.allocPrint(w.arena.allocator(), "{s}/db.json", .{dir}), 0o644, "{\"format\":1,\"num");
+}
+
+test "attack: an operation that a full disk ends before the commit takes back all it wrote" {
+    // Many files are installed: then a generation takes more room than a small package's download.
+    const many = comptime files: {
+        @setEvalBranchQuota(200_000);
+        var f: [150]world.Item = undefined;
+        for (&f, 0..) |*i, n| i.* = .{ .path = std.fmt.comptimePrint("lib/{d}", .{n}), .content = "x" };
+        const out = f;
+        break :files &out;
+    };
+    var bad: usize = 0;
+    var first: usize = 0;
+    var room: usize = 9000;
+    while (true) : (room += 48) {
+        var w: World = .{ .arena = undefined };
+        try w.start(&.{spec("many", "1.0.0", &.{}, many)});
+        defer w.end();
+        _ = try w.install(&.{"many"});
+        try w.repo.publish(&.{spec("new", "1.0.0", &.{}, &.{ .{ .path = "bin/new", .content = &@as([600]u8, @splat('s')) }, .{ .path = "etc/new.conf", .content = "c" } })});
+        w.disk.room = room;
+        const before = try w.c.loadState();
+        if (w.install(&.{"new"})) |_| break else |e| try testing.expectEqual(error.NoSpaceLeft, e);
+        if ((try w.c.loadState()).target.number == before.target.number and (try generations(&w) != 2 or try stores(&w) != 1)) {
+            if (bad == 0) first = room;
+            bad += 1;
+        }
+    }
+    std.debug.print("{d} sizes of disk, from {d}; room enough: {d}\n", .{ bad, first, room });
+    try testing.expectEqual(0, bad);
+}
+
+test "attack: an operation that fails each time does not leave a package each time" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.lib1});
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"libgreet"});
+    // The installed package's own list is damaged, and the upgrade would replace it.
+    const at = try std.fmt.allocPrint(a, "zpkg/store/{s}/.zpkg/manifest.json", .{(try w.c.list()).packages[0].store});
+    const h = try w.c.fs.openWrite(at);
+    try w.c.fs.write(h, 0, "x");
+    try w.repo.publish(&.{world.lib2});
+    w.c.sound = world.says_yes.sound();
+    for (0..5) |_| {
+        _ = try w.c.freeLeftovers();
+        try testing.expectError(error.DatabaseDamaged, w.upgrade());
+    }
+    std.debug.print("{d} generations, {d} packages\n", .{ try generations(&w), try stores(&w) });
+    try testing.expect(try stores(&w) <= 2);
+}
+
+test "attack: gc after an update that was given up leaves the running system its own configuration" {
+    var w: World = .{ .arena = undefined };
+    try world.dueOnFullDisk(&w, .trial);
+    defer w.end();
+    _ = w.c.activate() catch {}; // the start after it was given up
+    // What gc finds to delete is enough.
+    w.disk.room = std.math.maxInt(usize);
+    try w.c.fs.writeNew("zpkg/dl/9.zpk", 0o600, &@as([9000]u8, @splat('x')));
+    w.disk.room = 0;
+    _ = try w.c.collect();
+    const s = try w.c.loadState();
+    try testing.expect(s.plan != 0 or w.c.configuration_due or s.config == s.live().number);
+}
+
+test "attack: leftovers go by themselves although gc has made a number free that was given up" {
+    var w: World = .{ .arena = undefined };
+    try world.booted(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.upgrade();
+    for (0..4) |_| _ = try world.boot(a, &w.c);
+    _ = try w.c.activate();
+    const s = try w.c.loadState();
+    try testing.expect(s.failed > s.target.number and s.status == .confirmed);
+    _ = try w.c.collect();
+    // The next upgrade is cut off while it writes its generation.
+    try testing.expect(try w.c.fs.lstat(try std.fmt.allocPrint(a, "zpkg/gen/{d}", .{s.failed})) == null);
+    try broken(&w, s.failed);
+    try w.c.fs.writeNew("zpkg/dl/1.zpk", 0o600, "half");
+    w.c.sound = world.says_yes.sound();
+    const n = try w.c.freeLeftovers();
+    std.debug.print("{d} deleted; said: {s}\n", .{ n, w.c.left_alone });
+    try testing.expectEqual(2, n);
+}
+
+test "attack: leftovers go by themselves after a gc that was cut off" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.lib1});
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"libgreet"});
+    try w.repo.publish(&.{world.lib2});
+    _ = try w.upgrade();
+    var stuck: usize = 0;
+    var cuts: usize = 0;
+    while (true) : (cuts += 1) {
+        var d = try w.disk.settle(a);
+        d.budget = cuts;
+        var c = world.clientOn(a, &d);
+        const over = if (c.collect()) |_| true else |_| false;
+        var after = try d.settle(a);
+        c = world.clientOn(a, &after);
+        try c.fs.writeNew("zpkg/dl/1.zpk", 0o600, "half");
+        c.sound = world.says_yes.sound();
+        if (try c.freeLeftovers() == 0) {
+            if (stuck == 0) std.debug.print("cut {d}: {s}\n", .{ cuts, c.left_alone });
+            stuck += 1;
+        }
+        if (over) break;
+    }
+    std.debug.print("{d} of {d} cuts\n", .{ stuck, cuts });
+    try testing.expectEqual(0, stuck);
+}
+
+test "attack: names that are numbers in another spelling, and things of another kind, stay" {
+    // What is there besides, and whether the three real leftovers may go nevertheless.
+    const cases = [_]struct { []const u8, zpkg.vfs.Kind, bool }{
+        .{ "zpkg/dl/8.zpk", .dir, true },                     .{ "zpkg/dl/08.zpk", .file, true },
+        .{ "zpkg/dl/+8.zpk", .file, true },                   .{ "zpkg/dl/1_0.zpk", .file, true },
+        .{ "zpkg/dl/18446744073709551616.zpk", .file, true }, .{ "zpkg/dl/.zpk", .file, true },
+        .{ "zpkg/store/08-x-1.0.0", .dir, true },             .{ "zpkg/store/+8-x-1.0.0", .dir, true },
+        .{ "zpkg/store/8", .dir, true },                      .{ "zpkg/store/8-x-1.0.0", .file, true },
+        .{ "zpkg/gen/08", .dir, false },                      .{ "zpkg/gen/+8", .dir, false },
+        .{ "zpkg/gen/0", .dir, false },                       .{ "zpkg/gen/8", .file, false },
+        .{ "zpkg/gen/8", .link, false },                      .{ "zpkg/gen/18446744073709551616", .dir, false },
+    };
+    for (cases) |case| {
+        const path, const kind, const goes = case;
+        errdefer std.debug.print("{s}, {t}\n", .{ path, kind });
+        var w: World = .{ .arena = undefined };
+        try w.start(&.{world.lib1});
+        defer w.end();
+        _ = try w.install(&.{"libgreet"});
+        const fs = w.c.fs;
+        try fs.writeNew("zpkg/dl/7.zpk", 0o600, "half");
+        try fs.mkdirNew("zpkg/store/7-new-1.0.0");
+        try broken(&w, 9);
+        switch (kind) {
+            .dir => try fs.mkdirNew(path),
+            .link => try fs.symlink("../../etc", path),
+            else => try fs.writeNew(path, 0o600, "mine"),
+        }
+        w.c.sound = world.says_yes.sound();
+        try testing.expectEqual(@as(usize, if (goes) 3 else 0), try w.c.freeLeftovers());
+        try testing.expectEqual(kind, (try fs.lstat(path)).?.kind);
+        try testing.expectEqual(goes, w.c.left_alone.len == 0);
+    }
+}
+
+test "attack: nothing goes where a folder or a database is a link or of another kind" {
+    for ([_][]const u8{ "zpkg", "zpkg/gen", "zpkg/gen/9/db.json", "a folder", "too long" }) |what| {
+        errdefer std.debug.print("{s}\n", .{what});
+        var w: World = .{ .arena = undefined };
+        try w.start(&.{world.lib1});
+        defer w.end();
+        const a = w.arena.allocator();
+        _ = try w.install(&.{"libgreet"});
+        const fs = w.c.fs;
+        try fs.writeNew("zpkg/dl/7.zpk", 0o600, "half");
+        try fs.mkdirNew("zpkg/gen/9");
+        const db = "zpkg/gen/9/db.json";
+        if (std.mem.eql(u8, what, "a folder")) {
+            try fs.mkdirNew(db);
+        } else if (std.mem.eql(u8, what, "too long")) {
+            try fs.writeNew(db, 0o644, try a.alloc(u8, zpkg.limits.max_db + 1));
+        } else if (std.mem.eql(u8, what, db)) {
+            try fs.symlink("../../../etc/none", db);
+        } else {
+            // The same things, one name further.
+            const names = &w.disk.nodes.items[if (std.mem.eql(u8, what, "zpkg")) 0 else w.disk.nodes.items[0].names.get("zpkg").?].names;
+            const name = std.fs.path.basenamePosix(what);
+            const i = names.get(name).?;
+            _ = names.orderedRemove(name);
+            try names.put(a, "elsewhere", i);
+            try fs.symlink("elsewhere", what);
+        }
+        w.c.sound = world.says_yes.sound();
+        try testing.expectEqual(0, try w.c.freeLeftovers());
+        try testing.expect(w.c.left_alone.len != 0);
+        try testing.expect(try fs.lstat("zpkg/dl/7.zpk") != null);
+    }
+}
