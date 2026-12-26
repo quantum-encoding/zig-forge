@@ -14,6 +14,7 @@ const MediaConfig = types.MediaConfig;
 
 const http_sentinel = @import("http-sentinel");
 const HttpClient = http_sentinel.HttpClient;
+const download = @import("../../download.zig");
 
 // ============================================================================
 // API Constants
@@ -242,7 +243,10 @@ fn pollForCompletion(allocator: Allocator, api_key: []const u8, request_id: []co
             if (video_obj == .object) {
                 if (video_obj.object.get("url")) |video_url| {
                     std.debug.print("\n  Render complete! Downloading video...\n", .{});
-                    return downloadFromUrl(allocator, api_key, video_url.string);
+                    return download.fetch(allocator, video_url.string, .{
+                        .hosts = &.{"api.grok.com"},
+                        .header = .{ .name = "Authorization", .value = auth_header },
+                    });
                 }
             }
         }
@@ -277,29 +281,6 @@ fn pollForCompletion(allocator: Allocator, api_key: []const u8, request_id: []co
     }
 
     return error.Timeout;
-}
-
-fn downloadFromUrl(allocator: Allocator, api_key: []const u8, url: []const u8) ![]u8 {
-    var client = try HttpClient.init(allocator);
-    defer client.deinit();
-
-    const auth_header = try std.fmt.allocPrint(allocator, "Bearer {s}", .{api_key});
-    defer allocator.free(auth_header);
-
-    const headers = [_]http.Header{
-        .{ .name = "Authorization", .value = auth_header },
-        .{ .name = "Accept-Encoding", .value = "identity" },
-    };
-
-    var response = try client.get(url, &headers);
-    defer response.deinit();
-
-    if (response.status != .ok) {
-        std.debug.print("xAI Video download error: {s}\n", .{response.body});
-        return error.DownloadFailed;
-    }
-
-    return allocator.dupe(u8, response.body);
 }
 
 fn printProgress(progress: u32) void {

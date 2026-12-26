@@ -1,48 +1,66 @@
 # distributed_kv
 
-**Unfinished and not for use: it does not keep what it is given.** Parts of a key-value store on Raft, in Zig,
-which is being rebuilt.
+A small key-value store on one to fifteen machines that agree by Raft: `kv-server`, `kv-client` and a Zig library,
+for data that fits in memory and a log of limited length that is never shortened.
 
-## Status
+What was confirmed is on the disk of a majority. Every request takes effect once, at one moment between question
+and answer, reads included (linearizable), as long as no more than a minority is away or slow; without a majority
+there are no answers.
 
-- A single node accepts a `set` and never carries it out: nothing is ever committed.
-- Several nodes do not work together: log entries are not sent, answers are not used, clients are not answered.
-- The log is not written to the disk before an answer, and a log with a damaged end is not read.
-- Nobody is asked who they are. `kv-server` therefore listens on 127.0.0.1 only.
+## Limits, before you use it
 
-## Platform
+- **The log only grows.** There are no snapshots. At `--max-log` (256 MiB) the cluster takes no more writes, and
+  reads too are refused when a key with a TTL has ended since the last entry. The way on is a larger `--max-log` on
+  all nodes. The log and the data are both held in memory, and the whole log is read at each start.
+- **The nodes are fixed** when the cluster is made. None can be added, removed or replaced.
+- **A node that has lost its log must not come back** with `--init` under its number: it would forget what it promised.
+  Run on with the others.
+- A log damaged before its end stops its node. One cut short by a crash is mended, and the rest is kept as
+  `raft.log.damaged-N`. A last write that was confirmed and is damaged later looks the same as one cut short: then this
+  node has forgotten it, and the others must have it.
+- TTLs end by the clock of the leading node.
+- Everybody with the client key may do everything. IPv4 addresses only.
 
-The `DistributedNode` runtime (tick loop, sleep) calls Linux syscalls directly via
-`std.os.linux`, so running the server node is **Linux-only**. The library modules and
-their unit tests build on other platforms, but the running server targets Linux.
+## Use
 
-## Build
+```sh
+zig build -Doptimize=ReleaseSafe
 
-Requires Zig 0.16.0.
+# one node, on this machine only
+kv-server --id 1 --data ./n1 --init
+kv-client set greeting hello
+kv-client get greeting
 
+# three machines; both keys are files of 32 characters or more that only the owner can read, and differ
+kv-server --id 1 --data /var/lib/kv --init --listen 10.0.0.1:7000 --peer 2=10.0.0.2:7000 --peer 3=10.0.0.3:7000 \
+          --peer-key peer.key --client-key client.key
+kv-client --node 10.0.0.1:7000 --node 10.0.0.2:7000 --node 10.0.0.3:7000 --key client.key cas greeting 0 hello
 ```
-zig build          # build the static library, kv-server, and kv-client
-zig build test     # run the unit tests
-zig build run      # run the KV server
-zig build client   # run the KV client CLI
-```
 
-`zig build` produces:
+`--init` makes a new node, once; afterwards leave it out. `kv-server --help` and `kv-client --help` name the rest.
+`kv-client` ends with 0 (done), 1 (no such key, or another version), 2 (wrong use) or 3 (no answer: it may have been
+done or not).
 
-- `distributed_kv` — a static library exposing the `raft`, `wal`, `kv`, `rpc`, and
-  `client` modules plus the `DistributedNode` node wrapper (see `src/lib.zig`).
-- `kv-server` — the server executable (`src/server.zig`).
-- `kv-client` — the client CLI (`src/client_cli.zig`).
+Without keys only addresses 127.x.x.x are taken. With them everything on the network is encrypted and authenticated:
+X25519 with the shared key in HKDF-SHA256, then ChaCha20-Poly1305 (`src/secure.zig`). Who has the peers' key is
+trusted: Raft does not protect from a node that lies.
 
-## Layout
+As a library: `@import("distributed_kv")` has `Node`, `Client`, and the parts below.
 
-| File | Purpose |
+## Parts
+
+| File | |
 |---|---|
-| `src/lib.zig` | Library root; re-exports modules and defines `DistributedNode`. |
-| `src/raft.zig` | Raft consensus: leader election, log replication, terms. |
-| `src/wal.zig` | Write-ahead log: segmented persistence and recovery. |
-| `src/kv.zig` | Key-value state machine: set/delete/CAS, TTL expiry. |
-| `src/rpc.zig` | RPC server/client and transport for cluster communication. |
-| `src/client.zig` | Client library with connection pooling and failover. |
-| `src/server.zig` | `kv-server` entry point. |
-| `src/client_cli.zig` | `kv-client` CLI entry point. |
+| `src/raft.zig` | Raft without I/O or clock: elections with pre-vote, replication, reads confirmed by a majority |
+| `src/wal.zig` | the log file: batches with checksums |
+| `src/kv.zig` | what the entries make: keys, versions, ends, sessions of clients |
+| `src/replica.zig` | the three together: durable first, then messages, then answers |
+| `src/node.zig`, `net.zig`, `disk.zig`, `secure.zig`, `wire.zig` | sockets, files, encryption, encoding |
+| `src/client.zig` | finds the leader, asks again, and is carried out once |
+| `src/sim.zig` | whole clusters in simulated time, on bad networks and disks |
+
+## Tests
+
+`zig build test`. `zig build attack` builds the simulator, the fuzzers and the clients for real processes
+(`tools/attack.zig`, `tools/history.zig`, `tools/kill.py`, `tools/judge`). See [AUDIT.md](AUDIT.md) and
+[MUTATIONS.md](MUTATIONS.md). Zig 0.17.0 with the forge's patch.

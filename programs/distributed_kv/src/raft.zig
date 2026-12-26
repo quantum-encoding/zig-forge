@@ -1,1029 +1,561 @@
-//! Raft Consensus Implementation
+//! Raft without input or output: messages and the time go in, messages and committed entries come out.
 //!
-//! Implements the Raft consensus algorithm for distributed consensus:
-//! - Leader election with randomized timeouts
-//! - Log replication with consistency guarantees
-//! - Membership changes (single-server)
+//! The caller hands every message to `step` and the time to `tick`, then calls `flush`: that makes the storage
+//! durable first and sends what depends on it afterwards. `committed` gives the entries to carry out, in order.
 //!
-//! Based on "In Search of an Understandable Consensus Algorithm" (Ongaro & Ousterhout)
-//!
-//! State transitions:
-//!   Follower -> Candidate (election timeout)
-//!   Candidate -> Leader (majority votes)
-//!   Candidate -> Follower (discover higher term)
-//!   Leader -> Follower (discover higher term)
+//! After Ongaro and Ousterhout, "In Search of an Understandable Consensus Algorithm", with a vote before the vote
+//! (section 9.6 of Ongaro's thesis), a leader that steps down when no majority answers, and reads confirmed by a
+//! round of messages (6.4). The members are fixed. Peers are believed: Raft doesn't protect from a member that lies,
+//! but none can make this code leave its own memory, or give up what is committed here.
 
 const std = @import("std");
-const wal = @import("wal.zig");
+const Allocator = std.mem.Allocator;
 
-// Zig 0.16 compatible Mutex using pthreads
-const Mutex = struct {
-    inner: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER,
-
-    pub fn lock(self: *Mutex) void {
-        _ = std.c.pthread_mutex_lock(&self.inner);
-    }
-
-    pub fn unlock(self: *Mutex) void {
-        _ = std.c.pthread_mutex_unlock(&self.inner);
-    }
-};
-
-/// Milliseconds since some fixed point. Timeouts are measured with it, so setting the
-/// system's date neither starts an election nor holds one off.
-fn monotonicMs() i64 {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    return @as(i64, ts.sec) * 1000 + @divTrunc(ts.nsec, 1_000_000);
-}
-
-// =============================================================================
-// Constants
-// =============================================================================
-
-/// Election timeout range (milliseconds)
-pub const ELECTION_TIMEOUT_MIN_MS: u64 = 150;
-pub const ELECTION_TIMEOUT_MAX_MS: u64 = 300;
-
-/// Heartbeat interval (milliseconds) - must be << election timeout
-pub const HEARTBEAT_INTERVAL_MS: u64 = 50;
-
-/// Maximum entries per AppendEntries RPC
-pub const MAX_ENTRIES_PER_RPC: usize = 100;
-
-/// Maximum log size before snapshot
-pub const SNAPSHOT_THRESHOLD: u64 = 10000;
-
-// =============================================================================
-// Types
-// =============================================================================
-
-/// Unique identifier for a Raft node
 pub const NodeId = u64;
-
-/// Term number (monotonically increasing)
 pub const Term = u64;
+/// The first entry is 1; 0 is before all.
+pub const Index = u64;
 
-/// Log index (1-indexed, 0 means no entry)
-pub const LogIndex = u64;
+/// Far from where adding one could overflow.
+pub const max_term: Term = 1 << 62;
+pub const max_nodes = 15;
 
-/// Raft node state
-pub const State = enum {
-    follower,
-    candidate,
-    leader,
-
-    pub fn toString(self: State) []const u8 {
-        return switch (self) {
-            .follower => "Follower",
-            .candidate => "Candidate",
-            .leader => "Leader",
-        };
-    }
+pub const Kind = enum(u8) {
+    /// What a leader begins its term with.
+    noop = 0,
+    command = 1,
 };
 
-/// Command types for the state machine
-pub const CommandType = enum(u8) {
-    noop = 0, // No operation (used for leader commit)
-    set = 1, // Set key-value
-    delete = 2, // Delete key
-    cas = 3, // Compare-and-swap
-    config_change = 4, // Cluster configuration change
-
-    pub fn fromByte(b: u8) ?CommandType {
-        return switch (b) {
-            0 => .noop,
-            1 => .set,
-            2 => .delete,
-            3 => .cas,
-            4 => .config_change,
-            else => null,
-        };
-    }
-};
-
-/// Log entry in the Raft log
-pub const LogEntry = struct {
+pub const Entry = struct {
     term: Term,
-    index: LogIndex,
-    command_type: CommandType,
-    data: []const u8, // Serialized command data
+    kind: Kind,
+    data: []const u8,
 
-    pub fn encode(self: *const LogEntry, allocator: std.mem.Allocator) ![]u8 {
-        // Format: term(8) + index(8) + cmd_type(1) + data_len(4) + data
-        const total_len = 8 + 8 + 1 + 4 + self.data.len;
-        var buf = try allocator.alloc(u8, total_len);
+    /// About what one costs in memory, on the disk and on the wire.
+    pub const overhead = 32;
 
-        std.mem.writeInt(u64, buf[0..8], self.term, .little);
-        std.mem.writeInt(u64, buf[8..16], self.index, .little);
-        buf[16] = @intFromEnum(self.command_type);
-        std.mem.writeInt(u32, buf[17..21], @intCast(self.data.len), .little);
-        if (self.data.len > 0) {
-            @memcpy(buf[21..], self.data);
-        }
-
-        return buf;
-    }
-
-    pub fn decode(allocator: std.mem.Allocator, buf: []const u8) !LogEntry {
-        if (buf.len < 21) return error.InvalidLogEntry;
-
-        const term = std.mem.readInt(u64, buf[0..8], .little);
-        const index = std.mem.readInt(u64, buf[8..16], .little);
-        const cmd_type = CommandType.fromByte(buf[16]) orelse return error.InvalidLogEntry;
-        const data_len = std.mem.readInt(u32, buf[17..21], .little);
-
-        if (buf.len < 21 + data_len) return error.InvalidLogEntry;
-
-        const data = try allocator.dupe(u8, buf[21 .. 21 + data_len]);
-
-        return LogEntry{
-            .term = term,
-            .index = index,
-            .command_type = cmd_type,
-            .data = data,
-        };
-    }
-
-    pub fn deinit(self: *LogEntry, allocator: std.mem.Allocator) void {
-        if (self.data.len > 0) {
-            allocator.free(@constCast(self.data));
-        }
+    pub fn cost(e: Entry) usize {
+        return overhead + e.data.len;
     }
 };
 
-/// Cluster configuration
-pub const ClusterConfig = struct {
-    nodes: []const NodeId,
-    // For joint consensus during config changes
-    old_nodes: ?[]const NodeId = null,
-
-    pub fn quorumSize(self: *const ClusterConfig) usize {
-        const n = self.nodes.len;
-        if (self.old_nodes) |old| {
-            // Joint consensus: need majority in both configs
-            const old_n = old.len;
-            return @max((n / 2) + 1, (old_n / 2) + 1);
-        }
-        return (n / 2) + 1;
-    }
-
-    pub fn contains(self: *const ClusterConfig, node_id: NodeId) bool {
-        for (self.nodes) |id| {
-            if (id == node_id) return true;
-        }
-        if (self.old_nodes) |old| {
-            for (old) |id| {
-                if (id == node_id) return true;
-            }
-        }
-        return false;
-    }
-};
-
-// =============================================================================
-// RPC Messages
-// =============================================================================
-
-/// RequestVote RPC request
-pub const RequestVoteRequest = struct {
+pub const Message = struct {
+    from: NodeId,
+    to: NodeId,
     term: Term,
-    candidate_id: NodeId,
-    last_log_index: LogIndex,
-    last_log_term: Term,
+    body: Body,
 
-    pub fn encode(self: *const RequestVoteRequest) [32]u8 {
-        var buf: [32]u8 = undefined;
-        std.mem.writeInt(u64, buf[0..8], self.term, .little);
-        std.mem.writeInt(u64, buf[8..16], self.candidate_id, .little);
-        std.mem.writeInt(u64, buf[16..24], self.last_log_index, .little);
-        std.mem.writeInt(u64, buf[24..32], self.last_log_term, .little);
-        return buf;
-    }
-
-    pub fn decode(buf: []const u8) !RequestVoteRequest {
-        if (buf.len < 32) return error.InvalidMessage;
-        return RequestVoteRequest{
-            .term = std.mem.readInt(u64, buf[0..8], .little),
-            .candidate_id = std.mem.readInt(u64, buf[8..16], .little),
-            .last_log_index = std.mem.readInt(u64, buf[16..24], .little),
-            .last_log_term = std.mem.readInt(u64, buf[24..32], .little),
-        };
-    }
+    pub const Body = union(enum) {
+        vote: Vote,
+        vote_answer: VoteAnswer,
+        append: Append,
+        append_answer: AppendAnswer,
+    };
+    pub const Vote = struct {
+        last_index: Index,
+        last_term: Term,
+        /// Only asks whether a vote would be given; the term is the one it would be.
+        pre: bool,
+    };
+    pub const VoteAnswer = struct { granted: bool, pre: bool };
+    pub const Append = struct {
+        prev_index: Index,
+        prev_term: Term,
+        commit: Index,
+        round: u64,
+        entries: []const Entry,
+    };
+    pub const AppendAnswer = struct {
+        ok: bool,
+        /// Up to where the logs are the same; if not ok, up to where they may be.
+        match: Index,
+        round: u64,
+    };
 };
 
-/// RequestVote RPC response
-pub const RequestVoteResponse = struct {
-    term: Term,
-    vote_granted: bool,
-
-    pub fn encode(self: *const RequestVoteResponse) [9]u8 {
-        var buf: [9]u8 = undefined;
-        std.mem.writeInt(u64, buf[0..8], self.term, .little);
-        buf[8] = if (self.vote_granted) 1 else 0;
-        return buf;
-    }
-
-    pub fn decode(buf: []const u8) !RequestVoteResponse {
-        if (buf.len < 9) return error.InvalidMessage;
-        return RequestVoteResponse{
-            .term = std.mem.readInt(u64, buf[0..8], .little),
-            .vote_granted = buf[8] != 0,
-        };
-    }
-};
-
-/// AppendEntries RPC request
-pub const AppendEntriesRequest = struct {
-    term: Term,
-    leader_id: NodeId,
-    prev_log_index: LogIndex,
-    prev_log_term: Term,
-    entries: []const LogEntry,
-    leader_commit: LogIndex,
-
-    pub fn encodeHeader(self: *const AppendEntriesRequest) [48]u8 {
-        var buf: [48]u8 = undefined;
-        std.mem.writeInt(u64, buf[0..8], self.term, .little);
-        std.mem.writeInt(u64, buf[8..16], self.leader_id, .little);
-        std.mem.writeInt(u64, buf[16..24], self.prev_log_index, .little);
-        std.mem.writeInt(u64, buf[24..32], self.prev_log_term, .little);
-        std.mem.writeInt(u64, buf[32..40], self.entries.len, .little);
-        std.mem.writeInt(u64, buf[40..48], self.leader_commit, .little);
-        return buf;
-    }
-};
-
-/// AppendEntries RPC response
-pub const AppendEntriesResponse = struct {
-    term: Term,
-    success: bool,
-    // For fast log backup (optimization)
-    conflict_index: LogIndex = 0,
-    conflict_term: Term = 0,
-
-    pub fn encode(self: *const AppendEntriesResponse) [25]u8 {
-        var buf: [25]u8 = undefined;
-        std.mem.writeInt(u64, buf[0..8], self.term, .little);
-        buf[8] = if (self.success) 1 else 0;
-        std.mem.writeInt(u64, buf[9..17], self.conflict_index, .little);
-        std.mem.writeInt(u64, buf[17..25], self.conflict_term, .little);
-        return buf;
-    }
-
-    pub fn decode(buf: []const u8) !AppendEntriesResponse {
-        if (buf.len < 25) return error.InvalidMessage;
-        return AppendEntriesResponse{
-            .term = std.mem.readInt(u64, buf[0..8], .little),
-            .success = buf[8] != 0,
-            .conflict_index = std.mem.readInt(u64, buf[9..17], .little),
-            .conflict_term = std.mem.readInt(u64, buf[17..25], .little),
-        };
-    }
-};
-
-// =============================================================================
-// Raft Node
-// =============================================================================
-
-/// Transport interface for sending RPCs
-pub const Transport = struct {
+/// What has to survive a crash. Nothing has to be durable before `sync` returns.
+pub const Storage = struct {
     ctx: *anyopaque,
-    sendRequestVoteFn: *const fn (ctx: *anyopaque, target: NodeId, req: RequestVoteRequest) void,
-    sendAppendEntriesFn: *const fn (ctx: *anyopaque, target: NodeId, req: AppendEntriesRequest) void,
+    vtable: *const VTable,
 
-    pub fn sendRequestVote(self: *Transport, target: NodeId, req: RequestVoteRequest) void {
-        self.sendRequestVoteFn(self.ctx, target, req);
-    }
-
-    pub fn sendAppendEntries(self: *Transport, target: NodeId, req: AppendEntriesRequest) void {
-        self.sendAppendEntriesFn(self.ctx, target, req);
-    }
+    pub const VTable = struct {
+        state: *const fn (ctx: *anyopaque, term: Term, vote: ?NodeId) anyerror!void,
+        /// Entries from `first` on; what was there and behind it is gone.
+        append: *const fn (ctx: *anyopaque, first: Index, entries: []const Entry) anyerror!void,
+        sync: *const fn (ctx: *anyopaque) anyerror!void,
+    };
 };
 
-/// State machine interface
-pub const StateMachine = struct {
+pub const Sender = struct {
     ctx: *anyopaque,
-    applyFn: *const fn (ctx: *anyopaque, entry: *const LogEntry) anyerror!void,
-
-    pub fn apply(self: *StateMachine, entry: *const LogEntry) !void {
-        try self.applyFn(self.ctx, entry);
-    }
+    /// The message is valid during the call only. It may be lost.
+    send: *const fn (ctx: *anyopaque, message: Message) void,
 };
 
-/// Per-peer replication state (leader only)
-pub const PeerState = struct {
-    next_index: LogIndex, // Next log entry to send
-    match_index: LogIndex, // Highest replicated entry
-    vote_granted: bool, // Vote received in current election
-    last_contact: i64, // Last successful RPC timestamp
-};
-
-/// Raft consensus node
-pub const RaftNode = struct {
-    allocator: std.mem.Allocator,
-
-    // Identity
+pub const Config = struct {
     id: NodeId,
-    config: ClusterConfig,
+    /// All members, this one included.
+    nodes: []const NodeId,
+    heartbeat_ms: u32 = 100,
+    /// An election begins after this long without a leader, or up to twice as long.
+    election_ms: u32 = 1000,
+    /// Entries in one message, unless a single one is larger.
+    max_append_bytes: usize = 1 << 20,
+    /// `propose` refuses more. The log is never shortened.
+    max_log_bytes: usize = 256 << 20,
+    seed: u64,
+};
 
-    // Persistent state (on all servers)
-    current_term: Term,
-    voted_for: ?NodeId,
-    log: std.ArrayListUnmanaged(LogEntry),
+pub const Role = enum { follower, candidate, leader };
 
-    // Volatile state (on all servers)
-    state: State,
-    commit_index: LogIndex,
-    last_applied: LogIndex,
+const Peer = struct {
+    id: NodeId,
+    next: Index = 1,
+    match: Index = 0,
+    round: u64 = 0,
+    granted: bool = false,
+    /// Something is to be sent at the next flush.
+    due: bool = false,
+    /// Entries are on their way: no more until the answer, or the next heartbeat.
+    waiting: bool = false,
+    sent: Index = 0,
+    /// When it last answered this leader.
+    heard: u64 = 0,
+};
 
-    // Volatile state (leaders only)
-    peer_states: std.AutoHashMapUnmanaged(NodeId, PeerState),
+/// A read may be answered when this says so.
+pub const Read = struct { term: Term, round: u64, index: Index };
 
-    // Timing
-    election_timeout_ms: u64,
-    last_heartbeat: i64,
-    prng: std.Random.DefaultPrng,
-    clock: *const fn () i64 = monotonicMs,
+pub const Raft = struct {
+    gpa: Allocator,
+    config: Config,
+    storage: Storage,
+    random: std.Random.DefaultPrng,
 
-    // External interfaces
-    transport: ?*Transport,
-    state_machine: ?*StateMachine,
-    wal_writer: ?*wal.WalWriter,
+    // As in the storage.
+    term: Term,
+    vote: ?NodeId,
+    log: std.ArrayListUnmanaged(Entry),
+    log_bytes: usize,
 
-    // Mutex for thread safety
-    mutex: Mutex,
+    dirty: bool = false,
+    /// The storage failed. What it holds is unknown, so this node may say nothing more.
+    failed: bool = false,
 
-    pub fn init(
-        allocator: std.mem.Allocator,
-        id: NodeId,
-        config: ClusterConfig,
-    ) RaftNode {
-        var prng = std.Random.DefaultPrng.init(@as(u64, @bitCast(monotonicMs())) ^ (id *% 0x9e3779b97f4a7c15));
+    role: Role = .follower,
+    leader: ?NodeId = null,
+    /// As a candidate: only asking whether there would be votes.
+    pre: bool = false,
+    commit: Index = 0,
+    applied: Index = 0,
 
-        return RaftNode{
-            .allocator = allocator,
-            .id = id,
+    peers: [max_nodes]Peer = undefined,
+    peer_count: usize = 0,
+    outbox: std.ArrayListUnmanaged(Message) = .empty,
+
+    now: u64,
+    deadline: u64,
+    next_heartbeat: u64 = 0,
+    /// When a leader was last heard.
+    heard_leader: ?u64 = null,
+
+    round: u64 = 0,
+    round_sent: bool = true,
+    /// The entry this leader began its term with.
+    term_start: Index = 0,
+
+    /// Messages that no member who follows the rules sends.
+    violations: u64 = 0,
+
+    /// What the storage held. Takes the entries, which `gpa` owns, unless it fails.
+    pub const Restored = struct { term: Term = 0, vote: ?NodeId = null, log: std.ArrayListUnmanaged(Entry) = .empty };
+
+    pub fn init(gpa: Allocator, config: Config, storage: Storage, restored: Restored, now: u64) error{InvalidConfig}!Raft {
+        if (config.nodes.len == 0 or config.nodes.len > max_nodes or config.heartbeat_ms == 0 or config.election_ms / 2 < config.heartbeat_ms) return error.InvalidConfig;
+        var self: Raft = .{
+            .gpa = gpa,
             .config = config,
-            .current_term = 0,
-            .voted_for = null,
-            .log = .empty,
-            .state = .follower,
-            .commit_index = 0,
-            .last_applied = 0,
-            .peer_states = .empty,
-            .election_timeout_ms = ELECTION_TIMEOUT_MIN_MS + prng.random().uintLessThan(u64, ELECTION_TIMEOUT_MAX_MS - ELECTION_TIMEOUT_MIN_MS),
-            .last_heartbeat = monotonicMs(),
-            .prng = prng,
-            .transport = null,
-            .state_machine = null,
-            .wal_writer = null,
-            .mutex = .{},
+            .storage = storage,
+            .random = .init(config.seed),
+            .term = restored.term,
+            .vote = restored.vote,
+            .log = restored.log,
+            .log_bytes = 0,
+            .now = now,
+            .deadline = 0,
         };
-    }
-
-    pub fn deinit(self: *RaftNode) void {
-        for (self.log.items) |*entry| {
-            entry.deinit(self.allocator);
-        }
-        self.log.deinit(self.allocator);
-        self.peer_states.deinit(self.allocator);
-    }
-
-    pub fn setTransport(self: *RaftNode, transport: *Transport) void {
-        self.transport = transport;
-    }
-
-    pub fn setStateMachine(self: *RaftNode, sm: *StateMachine) void {
-        self.state_machine = sm;
-    }
-
-    pub fn setWal(self: *RaftNode, w: *wal.WalWriter) void {
-        self.wal_writer = w;
-    }
-
-    // -------------------------------------------------------------------------
-    // Core Raft Logic
-    // -------------------------------------------------------------------------
-
-    /// Called periodically to check timeouts and send heartbeats
-    pub fn tick(self: *RaftNode) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        const now = self.clock();
-        const elapsed = @as(u64, @intCast(now - self.last_heartbeat));
-
-        switch (self.state) {
-            .follower, .candidate => {
-                // Check election timeout
-                if (elapsed >= self.election_timeout_ms) {
-                    try self.startElection();
-                }
-            },
-            .leader => {
-                // Send heartbeats
-                if (elapsed >= HEARTBEAT_INTERVAL_MS) {
-                    self.sendHeartbeats();
-                    self.last_heartbeat = now;
-                }
-            },
-        }
-
-        // Apply committed entries to state machine
-        try self.applyCommitted();
-    }
-
-    /// Start a new election
-    fn startElection(self: *RaftNode) !void {
-        self.current_term += 1;
-        self.state = .candidate;
-        self.voted_for = self.id;
-        self.last_heartbeat = self.clock();
-        self.resetElectionTimeout();
-
-        // Persist vote
-        if (self.wal_writer) |w| {
-            try w.writeVote(self.current_term, self.id);
-        }
-
-        // Reset vote tracking
-        var iter = self.peer_states.iterator();
-        while (iter.next()) |entry| {
-            entry.value_ptr.vote_granted = false;
-        }
-
-        // Vote for self
-        const self_state = self.peer_states.getPtr(self.id);
-        if (self_state) |s| {
-            s.vote_granted = true;
-        }
-
-        // Check if single-node cluster
-        if (self.config.nodes.len == 1) {
-            self.becomeLeader();
-            return;
-        }
-
-        // Send RequestVote to all peers
-        const last_log_index = self.getLastLogIndex();
-        const last_log_term = self.getLastLogTerm();
-
-        const req = RequestVoteRequest{
-            .term = self.current_term,
-            .candidate_id = self.id,
-            .last_log_index = last_log_index,
-            .last_log_term = last_log_term,
-        };
-
-        if (self.transport) |t| {
-            for (self.config.nodes) |node_id| {
-                if (node_id != self.id) {
-                    t.sendRequestVote(node_id, req);
-                }
+        var found = false;
+        for (config.nodes, 0..) |id, i| {
+            for (config.nodes[0..i]) |other| if (other == id) return error.InvalidConfig;
+            if (id == config.id) {
+                found = true;
+                continue;
             }
+            self.peers[self.peer_count] = .{ .id = id };
+            self.peer_count += 1;
         }
+        if (!found) return error.InvalidConfig;
+        for (self.log.items) |e| self.log_bytes += e.cost();
+        self.resetDeadline();
+        // Nobody has to be waited for.
+        if (self.peer_count == 0) self.deadline = now;
+        return self;
     }
 
-    /// Transition to leader state
-    fn becomeLeader(self: *RaftNode) void {
-        self.state = .leader;
-        self.last_heartbeat = self.clock();
-
-        // Initialize peer states
-        const last_index = self.getLastLogIndex();
-        for (self.config.nodes) |node_id| {
-            self.peer_states.put(self.allocator, node_id, PeerState{
-                .next_index = last_index + 1,
-                .match_index = 0,
-                .vote_granted = false,
-                .last_contact = self.clock(),
-            }) catch {};
-        }
-
-        // Append noop entry to commit entries from previous terms
-        _ = self.appendEntry(.noop, &[_]u8{}) catch 0;
-
-        // Send initial heartbeats
-        self.sendHeartbeats();
+    pub fn deinit(self: *Raft) void {
+        for (self.log.items) |e| self.gpa.free(e.data);
+        self.log.deinit(self.gpa);
+        self.outbox.deinit(self.gpa);
     }
 
-    /// Step down to follower
-    fn stepDown(self: *RaftNode, term: Term) void {
-        self.current_term = term;
-        self.state = .follower;
-        self.voted_for = null;
-        self.resetElectionTimeout();
-        self.last_heartbeat = self.clock();
-    }
-
-    /// Send heartbeat/append entries to all followers
-    fn sendHeartbeats(self: *RaftNode) void {
-        if (self.transport == null) return;
-        const t = self.transport.?;
-
-        for (self.config.nodes) |node_id| {
-            if (node_id == self.id) continue;
-
-            const peer = self.peer_states.get(node_id) orelse continue;
-            const prev_index = if (peer.next_index > 1) peer.next_index - 1 else 0;
-            const prev_term = self.getTermAt(prev_index);
-
-            // Get entries to send
-            var entries: []const LogEntry = &[_]LogEntry{};
-            if (peer.next_index <= self.getLastLogIndex()) {
-                const start = peer.next_index;
-                const end = @min(start + MAX_ENTRIES_PER_RPC, self.getLastLogIndex() + 1);
-                if (start > 0 and start <= self.log.items.len) {
-                    entries = self.log.items[start - 1 .. end - 1];
-                }
-            }
-
-            const req = AppendEntriesRequest{
-                .term = self.current_term,
-                .leader_id = self.id,
-                .prev_log_index = prev_index,
-                .prev_log_term = prev_term,
-                .entries = entries,
-                .leader_commit = self.commit_index,
-            };
-
-            t.sendAppendEntries(node_id, req);
-        }
-    }
-
-    /// Reset election timeout with randomization
-    fn resetElectionTimeout(self: *RaftNode) void {
-        self.election_timeout_ms = ELECTION_TIMEOUT_MIN_MS +
-            self.prng.random().uintLessThan(u64, ELECTION_TIMEOUT_MAX_MS - ELECTION_TIMEOUT_MIN_MS);
-    }
-
-    // -------------------------------------------------------------------------
-    // RPC Handlers
-    // -------------------------------------------------------------------------
-
-    /// Handle RequestVote RPC
-    pub fn handleRequestVote(self: *RaftNode, req: RequestVoteRequest) RequestVoteResponse {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        var response = RequestVoteResponse{
-            .term = self.current_term,
-            .vote_granted = false,
-        };
-
-        // Reply false if term < currentTerm
-        if (req.term < self.current_term) {
-            return response;
-        }
-
-        // Step down if we see higher term
-        if (req.term > self.current_term) {
-            self.stepDown(req.term);
-        }
-
-        response.term = self.current_term;
-
-        // Check if we can vote for this candidate
-        const can_vote = (self.voted_for == null or self.voted_for.? == req.candidate_id);
-
-        // Check if candidate's log is at least as up-to-date as ours
-        const last_term = self.getLastLogTerm();
-        const last_index = self.getLastLogIndex();
-        const log_ok = (req.last_log_term > last_term) or
-            (req.last_log_term == last_term and req.last_log_index >= last_index);
-
-        if (can_vote and log_ok) {
-            self.voted_for = req.candidate_id;
-            response.vote_granted = true;
-            self.last_heartbeat = self.clock();
-
-            // Persist vote
-            if (self.wal_writer) |w| {
-                w.writeVote(self.current_term, req.candidate_id) catch {};
-            }
-        }
-
-        return response;
-    }
-
-    /// Handle RequestVote response
-    pub fn handleRequestVoteResponse(self: *RaftNode, from: NodeId, resp: RequestVoteResponse) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        // Ignore if not candidate or term mismatch
-        if (self.state != .candidate or resp.term != self.current_term) {
-            if (resp.term > self.current_term) {
-                self.stepDown(resp.term);
-            }
-            return;
-        }
-
-        // Record vote
-        if (resp.vote_granted) {
-            if (self.peer_states.getPtr(from)) |peer| {
-                peer.vote_granted = true;
-            } else {
-                self.peer_states.put(self.allocator, from, PeerState{
-                    .next_index = 1,
-                    .match_index = 0,
-                    .vote_granted = true,
-                    .last_contact = self.clock(),
-                }) catch {};
-            }
-
-            // Count votes
-            var votes: usize = 0;
-            for (self.config.nodes) |node_id| {
-                if (self.peer_states.get(node_id)) |peer| {
-                    if (peer.vote_granted) votes += 1;
-                }
-            }
-
-            // Check if we have majority
-            if (votes >= self.config.quorumSize()) {
-                self.becomeLeader();
-            }
-        }
-    }
-
-    /// Handle AppendEntries RPC
-    pub fn handleAppendEntries(self: *RaftNode, req: AppendEntriesRequest) AppendEntriesResponse {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        var response = AppendEntriesResponse{
-            .term = self.current_term,
-            .success = false,
-        };
-
-        // Reply false if term < currentTerm
-        if (req.term < self.current_term) {
-            return response;
-        }
-
-        // Step down if we see higher or equal term from leader
-        if (req.term >= self.current_term) {
-            if (self.state != .follower or req.term > self.current_term) {
-                self.stepDown(req.term);
-            }
-            self.last_heartbeat = self.clock();
-        }
-
-        response.term = self.current_term;
-
-        // Check log consistency
-        if (req.prev_log_index > 0) {
-            if (req.prev_log_index > self.getLastLogIndex()) {
-                // Log too short
-                response.conflict_index = self.getLastLogIndex() + 1;
-                return response;
-            }
-
-            const term_at_prev = self.getTermAt(req.prev_log_index);
-            if (term_at_prev != req.prev_log_term) {
-                // Term mismatch - find first entry of conflicting term
-                response.conflict_term = term_at_prev;
-                var i = req.prev_log_index;
-                while (i > 0 and self.getTermAt(i) == term_at_prev) : (i -= 1) {}
-                response.conflict_index = i + 1;
-                return response;
-            }
-        }
-
-        // Append entries
-        for (req.entries, 0..) |entry, i| {
-            const index = req.prev_log_index + 1 + i;
-
-            if (index <= self.getLastLogIndex()) {
-                // Check for conflict
-                if (self.getTermAt(index) != entry.term) {
-                    // Delete conflicting entries and all that follow
-                    self.truncateLog(index);
-                    self.appendEntryDirect(entry) catch {};
-                }
-            } else {
-                // Append new entry
-                self.appendEntryDirect(entry) catch {};
-            }
-        }
-
-        // Update commit index
-        if (req.leader_commit > self.commit_index) {
-            self.commit_index = @min(req.leader_commit, self.getLastLogIndex());
-        }
-
-        response.success = true;
-        return response;
-    }
-
-    /// Handle AppendEntries response
-    pub fn handleAppendEntriesResponse(self: *RaftNode, from: NodeId, resp: AppendEntriesResponse) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        if (self.state != .leader) return;
-
-        if (resp.term > self.current_term) {
-            self.stepDown(resp.term);
-            return;
-        }
-
-        if (resp.term != self.current_term) return;
-
-        const peer = self.peer_states.getPtr(from) orelse return;
-
-        if (resp.success) {
-            // Update match_index and next_index
-            const new_match = peer.next_index - 1 + MAX_ENTRIES_PER_RPC; // Approximate
-            peer.match_index = @max(peer.match_index, @min(new_match, self.getLastLogIndex()));
-            peer.next_index = peer.match_index + 1;
-            peer.last_contact = self.clock();
-
-            // Try to advance commit index
-            self.advanceCommitIndex();
-        } else {
-            // Log inconsistency - backtrack
-            if (resp.conflict_term > 0) {
-                // Find last entry of conflict term
-                var i = self.getLastLogIndex();
-                while (i > 0 and self.getTermAt(i) > resp.conflict_term) : (i -= 1) {}
-                if (i > 0 and self.getTermAt(i) == resp.conflict_term) {
-                    peer.next_index = i + 1;
-                } else {
-                    peer.next_index = resp.conflict_index;
-                }
-            } else {
-                peer.next_index = resp.conflict_index;
-            }
-            peer.next_index = @max(1, peer.next_index);
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Log Operations
-    // -------------------------------------------------------------------------
-
-    /// Get the last log index
-    pub fn getLastLogIndex(self: *const RaftNode) LogIndex {
+    pub fn lastIndex(self: *const Raft) Index {
         return self.log.items.len;
     }
 
-    /// Get the term of the last log entry
-    pub fn getLastLogTerm(self: *const RaftNode) Term {
-        if (self.log.items.len == 0) return 0;
-        return self.log.items[self.log.items.len - 1].term;
+    fn termAt(self: *const Raft, index: Index) Term {
+        return if (index == 0) 0 else self.log.items[@intCast(index - 1)].term;
     }
 
-    /// Get the term at a specific log index (1-indexed)
-    pub fn getTermAt(self: *const RaftNode, index: LogIndex) Term {
-        if (index == 0 or index > self.log.items.len) return 0;
-        return self.log.items[index - 1].term;
+    fn lastTerm(self: *const Raft) Term {
+        return self.termAt(self.lastIndex());
     }
 
-    /// Truncate log from index onwards
-    fn truncateLog(self: *RaftNode, from_index: LogIndex) void {
-        if (from_index == 0 or from_index > self.log.items.len) return;
-
-        // Free entries being removed
-        for (self.log.items[from_index - 1 ..]) |*entry| {
-            entry.deinit(self.allocator);
-        }
-
-        self.log.shrinkRetainingCapacity(from_index - 1);
+    fn majority(self: *const Raft) usize {
+        return (self.peer_count + 1) / 2 + 1;
     }
 
-    /// Append a new entry (leader only)
-    pub fn appendEntry(self: *RaftNode, cmd_type: CommandType, data: []const u8) !LogIndex {
-        if (self.state != .leader) return error.NotLeader;
-
-        const entry = LogEntry{
-            .term = self.current_term,
-            .index = self.getLastLogIndex() + 1,
-            .command_type = cmd_type,
-            .data = try self.allocator.dupe(u8, data),
-        };
-
-        try self.log.append(self.allocator, entry);
-
-        // Persist to WAL
-        if (self.wal_writer) |w| {
-            const encoded = try entry.encode(self.allocator);
-            defer self.allocator.free(encoded);
-            try w.writeEntry(encoded);
-        }
-
-        return entry.index;
-    }
-
-    /// Append entry directly (for replication)
-    fn appendEntryDirect(self: *RaftNode, entry: LogEntry) !void {
-        const new_entry = LogEntry{
-            .term = entry.term,
-            .index = entry.index,
-            .command_type = entry.command_type,
-            .data = try self.allocator.dupe(u8, entry.data),
-        };
-
-        try self.log.append(self.allocator, new_entry);
-
-        // Persist to WAL
-        if (self.wal_writer) |w| {
-            const encoded = try new_entry.encode(self.allocator);
-            defer self.allocator.free(encoded);
-            try w.writeEntry(encoded);
-        }
-    }
-
-    /// Advance commit index based on match indices (leader only)
-    fn advanceCommitIndex(self: *RaftNode) void {
-        if (self.state != .leader) return;
-
-        // Find the highest index replicated on majority
-        var match_indices: [16]LogIndex = undefined;
-        var count: usize = 0;
-
-        for (self.config.nodes) |node_id| {
-            if (node_id == self.id) {
-                match_indices[count] = self.getLastLogIndex();
-            } else if (self.peer_states.get(node_id)) |peer| {
-                match_indices[count] = peer.match_index;
-            } else {
-                match_indices[count] = 0;
-            }
-            count += 1;
-            if (count >= 16) break;
-        }
-
-        // Sort and find median
-        std.mem.sort(LogIndex, match_indices[0..count], {}, std.sort.asc(LogIndex));
-        const median_idx = count - self.config.quorumSize();
-        const new_commit = match_indices[median_idx];
-
-        // Only commit if entry is from current term
-        if (new_commit > self.commit_index and self.getTermAt(new_commit) == self.current_term) {
-            self.commit_index = new_commit;
-        }
-    }
-
-    /// Apply committed entries to state machine
-    fn applyCommitted(self: *RaftNode) !void {
-        while (self.last_applied < self.commit_index) {
-            self.last_applied += 1;
-            const entry = &self.log.items[self.last_applied - 1];
-
-            if (self.state_machine) |sm| {
-                try sm.apply(entry);
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Client Interface
-    // -------------------------------------------------------------------------
-
-    /// Submit a command (leader only)
-    pub fn submit(self: *RaftNode, cmd_type: CommandType, data: []const u8) !LogIndex {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        if (self.state != .leader) return error.NotLeader;
-
-        return self.appendEntry(cmd_type, data);
-    }
-
-    /// Check if this node is the leader
-    pub fn isLeader(self: *RaftNode) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        return self.state == .leader;
-    }
-
-    /// Get the current leader (if known)
-    pub fn getLeader(self: *RaftNode) ?NodeId {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        if (self.state == .leader) return self.id;
-        // For followers, we'd need to track this from AppendEntries
+    fn peerOf(self: *Raft, id: NodeId) ?*Peer {
+        for (self.peers[0..self.peer_count]) |*p| if (p.id == id) return p;
         return null;
     }
 
-    /// Get current state
-    pub fn getState(self: *RaftNode) State {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        return self.state;
+    fn resetDeadline(self: *Raft) void {
+        self.deadline = self.now + self.config.election_ms + self.random.random().uintLessThan(u32, self.config.election_ms);
     }
 
-    /// Get current term
-    pub fn getTerm(self: *RaftNode) Term {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        return self.current_term;
+    // ---- storage ----
+
+    fn stored(self: *Raft, result: anyerror!void) error{StorageFailed}!void {
+        result catch {
+            self.failed = true;
+            return error.StorageFailed;
+        };
+    }
+
+    fn setState(self: *Raft, term: Term, vote: ?NodeId) error{StorageFailed}!void {
+        self.dirty = true;
+        try self.stored(self.storage.vtable.state(self.storage.ctx, term, vote));
+        self.term = term;
+        self.vote = vote;
+    }
+
+    /// Entries from `first` on, copied. Either all are taken or nothing has changed.
+    fn append(self: *Raft, first: Index, entries: []const Entry) error{ OutOfMemory, StorageFailed }!void {
+        std.debug.assert(first > self.commit and first <= self.lastIndex() + 1);
+        const keep: usize = @intCast(first - 1);
+        try self.log.ensureTotalCapacity(self.gpa, keep + entries.len);
+        const copies = try self.gpa.alloc(Entry, entries.len);
+        defer self.gpa.free(copies);
+        var made: usize = 0;
+        errdefer for (copies[0..made]) |e| self.gpa.free(e.data);
+        for (entries, copies) |e, *to| {
+            to.* = .{ .term = e.term, .kind = e.kind, .data = try self.gpa.dupe(u8, e.data) };
+            made += 1;
+        }
+        self.dirty = true;
+        try self.stored(self.storage.vtable.append(self.storage.ctx, first, copies));
+        for (self.log.items[keep..]) |e| {
+            self.log_bytes -= e.cost();
+            self.gpa.free(e.data);
+        }
+        self.log.items.len = keep;
+        for (copies) |e| {
+            self.log.appendAssumeCapacity(e); // zig-lens-ignore: ASSUME-CAPACITY made above
+            self.log_bytes += e.cost();
+        }
+    }
+
+    // ---- roles ----
+
+    fn follow(self: *Raft, leader: ?NodeId) void {
+        self.role = .follower;
+        self.pre = false;
+        self.leader = leader;
+    }
+
+    fn campaign(self: *Raft, pre: bool) !void {
+        self.resetDeadline();
+        if (self.term + 1 >= max_term) return self.follow(null);
+        // One message for each peer, or this election doesn't take place.
+        try self.outbox.ensureUnusedCapacity(self.gpa, self.peer_count);
+        if (!pre) try self.setState(self.term + 1, self.config.id);
+        self.role = .candidate;
+        self.pre = pre;
+        self.leader = null;
+        for (self.peers[0..self.peer_count]) |*p| {
+            p.granted = false;
+            try self.outbox.append(self.gpa, .{
+                .from = self.config.id,
+                .to = p.id,
+                .term = if (pre) self.term + 1 else self.term,
+                .body = .{ .vote = .{ .last_index = self.lastIndex(), .last_term = self.lastTerm(), .pre = pre } },
+            });
+        }
+        try self.countVotes();
+    }
+
+    fn countVotes(self: *Raft) error{ OutOfMemory, StorageFailed }!void {
+        var votes: usize = 1;
+        for (self.peers[0..self.peer_count]) |p| votes += @intFromBool(p.granted);
+        if (votes < self.majority()) return;
+        if (self.pre) return self.campaign(false);
+        // Without its first entry a leader could commit nothing: then rather no leader.
+        self.append(self.lastIndex() + 1, &.{.{ .term = self.term, .kind = .noop, .data = "" }}) catch |err| {
+            self.follow(null);
+            return err;
+        };
+        self.role = .leader;
+        self.leader = self.config.id;
+        self.term_start = self.lastIndex();
+        for (self.peers[0..self.peer_count]) |*p| p.* = .{ .id = p.id, .next = self.term_start, .due = true, .heard = self.now };
+        self.round += 1;
+        self.next_heartbeat = self.now + self.config.heartbeat_ms;
+        // A leader waits for its peers from here on.
+        self.deadline = self.now + self.config.election_ms;
+    }
+
+    /// `now` is in milliseconds of a clock that doesn't go back.
+    pub fn tick(self: *Raft, now: u64) !void {
+        if (self.failed) return error.StorageFailed;
+        self.now = @max(self.now, now);
+        if (self.role != .leader) {
+            if (self.now >= self.deadline) try self.campaign(true);
+            return;
+        }
+        if (self.now >= self.deadline) {
+            var there: usize = 1;
+            for (self.peers[0..self.peer_count]) |p| there += @intFromBool(p.heard + self.config.election_ms >= self.now);
+            if (there < self.majority()) {
+                self.follow(null);
+                return self.resetDeadline();
+            }
+            self.deadline = self.now + self.config.election_ms / 2;
+        }
+        if (self.now >= self.next_heartbeat) {
+            self.next_heartbeat = self.now + self.config.heartbeat_ms;
+            for (self.peers[0..self.peer_count]) |*p| {
+                p.due = true;
+                p.waiting = false;
+            }
+        }
+    }
+
+    // ---- messages ----
+
+    fn violation(self: *Raft) void {
+        self.violations += 1;
+    }
+
+    fn answer(self: *Raft, to: NodeId, term: Term, body: Message.Body) !void {
+        try self.outbox.append(self.gpa, .{ .from = self.config.id, .to = to, .term = term, .body = body });
+    }
+
+    /// An error other than `StorageFailed` means that the message counts as lost.
+    pub fn step(self: *Raft, m: Message) !void {
+        if (self.failed) return error.StorageFailed;
+        const peer = self.peerOf(m.from) orelse return self.violation();
+        if (m.to != self.config.id or m.term == 0 or m.term > max_term) return self.violation();
+        switch (m.body) {
+            .vote => |v| if (v.pre) return self.preVote(m, v),
+            // The answer to a question in the next term leaves this one as it is.
+            .vote_answer => |v| if (v.pre and v.granted) {
+                if (self.role != .candidate or !self.pre or m.term != self.term + 1) return;
+                peer.granted = true;
+                return self.countVotes();
+            },
+            else => {},
+        }
+        if (m.term > self.term) {
+            const was_leader = self.role == .leader;
+            try self.setState(m.term, null);
+            self.follow(null);
+            if (was_leader) self.resetDeadline();
+        }
+        switch (m.body) {
+            .vote => |v| {
+                const free = self.vote == null or self.vote.? == m.from;
+                const granted = m.term == self.term and free and self.upToDate(v);
+                if (granted) {
+                    if (self.vote == null) try self.setState(self.term, m.from);
+                    self.resetDeadline();
+                }
+                try self.answer(m.from, self.term, .{ .vote_answer = .{ .granted = granted, .pre = false } });
+            },
+            .vote_answer => |v| {
+                if (v.pre or !v.granted or m.term != self.term or self.role != .candidate or self.pre) return;
+                peer.granted = true;
+                try self.countVotes();
+            },
+            .append => |a| try self.appended(m, a),
+            .append_answer => |a| {
+                if (m.term != self.term) return;
+                if (self.role != .leader) return;
+                if (a.round > self.round or (a.ok and a.match > self.lastIndex())) return self.violation();
+                peer.heard = self.now;
+                peer.round = @max(peer.round, a.round);
+                // The answer to an empty message says nothing about entries on their way.
+                if (!a.ok or a.match >= peer.sent) peer.waiting = false;
+                if (a.ok) {
+                    peer.match = @max(peer.match, a.match);
+                    peer.next = @max(peer.next, peer.match + 1);
+                } else peer.next = @max(peer.match + 1, @min(peer.next, a.match +| 1));
+                if (peer.next <= self.lastIndex() and !peer.waiting) peer.due = true;
+            },
+        }
+    }
+
+    fn upToDate(self: *const Raft, v: Message.Vote) bool {
+        return v.last_term > self.lastTerm() or (v.last_term == self.lastTerm() and v.last_index >= self.lastIndex());
+    }
+
+    fn preVote(self: *Raft, m: Message, v: Message.Vote) !void {
+        const led = self.role == .leader or (self.heard_leader != null and self.now - self.heard_leader.? < self.config.election_ms);
+        const granted = m.term > self.term and !led and self.upToDate(v);
+        try self.answer(m.from, if (granted) m.term else self.term, .{ .vote_answer = .{ .granted = granted, .pre = true } });
+    }
+
+    fn appended(self: *Raft, m: Message, a: Message.Append) !void {
+        if (m.term < self.term) return self.answer(m.from, self.term, .{ .append_answer = .{ .ok = false, .match = 0, .round = 0 } });
+        if (self.role == .leader or (self.leader != null and self.leader.? != m.from)) return self.violation();
+        if (!valid(m.term, a)) return self.violation();
+        self.follow(m.from);
+        self.heard_leader = self.now;
+        self.resetDeadline();
+
+        if (a.prev_index > self.lastIndex() or self.termAt(a.prev_index) != a.prev_term) {
+            // A committed entry is the same everywhere.
+            if (a.prev_index <= self.commit) return self.violation();
+            var may = @min(a.prev_index - 1, self.lastIndex());
+            // All of a term that differs is passed over at once.
+            while (may > self.commit and self.termAt(may) > a.prev_term) may -= 1;
+            return self.answer(m.from, self.term, .{ .append_answer = .{ .ok = false, .match = may, .round = a.round } });
+        }
+        const end = a.prev_index + a.entries.len;
+        var at = a.prev_index;
+        while (at < end and at < self.lastIndex() and self.termAt(at + 1) == a.entries[@intCast(at - a.prev_index)].term) at += 1;
+        if (at < end) {
+            if (at < self.commit) return self.violation();
+            try self.append(at + 1, a.entries[@intCast(at - a.prev_index)..]);
+        }
+        // Behind `end` there may be entries that the leader doesn't have.
+        self.commit = @max(self.commit, @min(a.commit, end));
+        try self.answer(m.from, self.term, .{ .append_answer = .{ .ok = true, .match = end, .round = a.round } });
+    }
+
+    fn valid(term: Term, a: Message.Append) bool {
+        if (a.prev_index > 1 << 48 or a.prev_term > term or (a.prev_index == 0) != (a.prev_term == 0)) return false;
+        var last = @max(a.prev_term, 1);
+        for (a.entries) |e| {
+            if (e.term < last or e.term > term) return false;
+            last = e.term;
+        }
+        return true;
+    }
+
+    /// Only when all of the own log is durable, since it counts.
+    fn advance(self: *Raft) void {
+        var have: [max_nodes]Index = undefined;
+        have[0] = self.lastIndex();
+        for (self.peers[0..self.peer_count], have[1..][0..self.peer_count]) |p, *h| h.* = p.match;
+        const all = have[0 .. self.peer_count + 1];
+        std.mem.sort(Index, all, {}, std.sort.desc(Index));
+        const index = all[self.majority() - 1];
+        // Entries of earlier terms are committed only along with one of this term (5.4.2).
+        if (index <= self.commit or self.termAt(index) != self.term) return;
+        self.commit = index;
+        for (self.peers[0..self.peer_count]) |*p| p.due = true;
+    }
+
+    /// Makes durable what has to be, then sends. Nothing leaves this node before.
+    pub fn flush(self: *Raft, sender: Sender) !void {
+        if (self.failed) return error.StorageFailed;
+        if (self.dirty) {
+            try self.stored(self.storage.vtable.sync(self.storage.ctx));
+            self.dirty = false;
+        }
+        if (self.role == .leader) self.advance();
+        for (self.outbox.items) |m| sender.send(sender.ctx, m);
+        self.outbox.clearRetainingCapacity();
+        if (self.role != .leader) return;
+        for (self.peers[0..self.peer_count]) |*p| {
+            if (!p.due) continue;
+            p.due = false;
+            var entries: []const Entry = &.{};
+            if (!p.waiting) {
+                const from: usize = @intCast(p.next - 1);
+                var to = from;
+                var bytes: usize = 0;
+                while (to < self.log.items.len) : (to += 1) {
+                    bytes += self.log.items[to].cost();
+                    if (to > from and bytes > self.config.max_append_bytes) break;
+                }
+                entries = self.log.items[from..to];
+                p.waiting = entries.len > 0;
+                p.sent = to;
+            }
+            sender.send(sender.ctx, .{
+                .from = self.config.id,
+                .to = p.id,
+                .term = self.term,
+                .body = .{ .append = .{
+                    .prev_index = p.next - 1,
+                    .prev_term = self.termAt(p.next - 1),
+                    .commit = self.commit,
+                    .round = self.round,
+                    .entries = entries,
+                } },
+            });
+        }
+        self.round_sent = true;
+    }
+
+    // ---- for the user ----
+
+    /// The command is carried out when the entry with this index and term is committed. If another takes the index,
+    /// it never will be.
+    pub fn propose(self: *Raft, data: []const u8) error{ NotLeader, LogFull, OutOfMemory, StorageFailed }!struct { index: Index, term: Term } {
+        if (self.failed) return error.StorageFailed;
+        if (self.role != .leader) return error.NotLeader;
+        const e: Entry = .{ .term = self.term, .kind = .command, .data = data };
+        if (self.log_bytes + e.cost() > self.config.max_log_bytes) return error.LogFull;
+        try self.append(self.lastIndex() + 1, &.{e});
+        for (self.peers[0..self.peer_count]) |*p| p.due = p.due or !p.waiting;
+        return .{ .index = self.lastIndex(), .term = self.term };
+    }
+
+    /// The next entry to carry out.
+    pub fn committed(self: *Raft) ?struct { index: Index, entry: Entry } {
+        if (self.applied >= self.commit) return null;
+        self.applied += 1;
+        return .{ .index = self.applied, .entry = self.log.items[@intCast(self.applied - 1)] };
+    }
+
+    pub fn read(self: *Raft) error{NotLeader}!Read {
+        if (self.role != .leader) return error.NotLeader;
+        if (self.round_sent) {
+            self.round += 1;
+            self.round_sent = false;
+            for (self.peers[0..self.peer_count]) |*p| p.due = true;
+        }
+        // Until something of this term is committed, a leader may not know all that is.
+        return .{ .term = self.term, .round = self.round, .index = @max(self.commit, self.term_start) };
+    }
+
+    /// Ready: what is carried out here includes all that was confirmed before `read`.
+    pub fn readable(self: *const Raft, r: Read) enum { waiting, ready, lost } {
+        if (self.role != .leader or self.term != r.term) return .lost;
+        var there: usize = 1;
+        for (self.peers[0..self.peer_count]) |p| there += @intFromBool(p.round >= r.round);
+        return if (there >= self.majority() and self.applied >= r.index) .ready else .waiting;
     }
 };
-
-// =============================================================================
-// Tests
-// =============================================================================
-
-test "raft node initialization" {
-    const allocator = std.testing.allocator;
-
-    const nodes = [_]NodeId{ 1, 2, 3 };
-    const config = ClusterConfig{ .nodes = &nodes };
-
-    var raft = RaftNode.init(allocator, 1, config);
-    defer raft.deinit();
-
-    try std.testing.expectEqual(State.follower, raft.state);
-    try std.testing.expectEqual(@as(Term, 0), raft.current_term);
-    try std.testing.expectEqual(@as(?NodeId, null), raft.voted_for);
-}
-
-test "log entry encode/decode" {
-    const allocator = std.testing.allocator;
-
-    const data = "key=value";
-    var entry = LogEntry{
-        .term = 5,
-        .index = 10,
-        .command_type = .set,
-        .data = data,
-    };
-
-    const encoded = try entry.encode(allocator);
-    defer allocator.free(encoded);
-
-    var decoded = try LogEntry.decode(allocator, encoded);
-    defer decoded.deinit(allocator);
-
-    try std.testing.expectEqual(@as(Term, 5), decoded.term);
-    try std.testing.expectEqual(@as(LogIndex, 10), decoded.index);
-    try std.testing.expectEqual(CommandType.set, decoded.command_type);
-    try std.testing.expectEqualStrings(data, decoded.data);
-}
-
-test "request vote encoding" {
-    const req = RequestVoteRequest{
-        .term = 3,
-        .candidate_id = 7,
-        .last_log_index = 100,
-        .last_log_term = 2,
-    };
-
-    const encoded = req.encode();
-    const decoded = try RequestVoteRequest.decode(&encoded);
-
-    try std.testing.expectEqual(@as(Term, 3), decoded.term);
-    try std.testing.expectEqual(@as(NodeId, 7), decoded.candidate_id);
-    try std.testing.expectEqual(@as(LogIndex, 100), decoded.last_log_index);
-    try std.testing.expectEqual(@as(Term, 2), decoded.last_log_term);
-}
-
-test "quorum calculation" {
-    const nodes3 = [_]NodeId{ 1, 2, 3 };
-    const config3 = ClusterConfig{ .nodes = &nodes3 };
-    try std.testing.expectEqual(@as(usize, 2), config3.quorumSize());
-
-    const nodes5 = [_]NodeId{ 1, 2, 3, 4, 5 };
-    const config5 = ClusterConfig{ .nodes = &nodes5 };
-    try std.testing.expectEqual(@as(usize, 3), config5.quorumSize());
-}
-
-var test_now: i64 = 0;
-fn testClock() i64 {
-    return test_now;
-}
-
-test "a follower calls an election when its timeout has passed, not before" {
-    const nodes = [_]NodeId{ 1, 2, 3 };
-    var raft = RaftNode.init(std.testing.allocator, 1, .{ .nodes = &nodes });
-    defer raft.deinit();
-    raft.clock = testClock;
-    test_now = 5_000;
-    raft.last_heartbeat = test_now;
-    const timeout: i64 = @intCast(raft.election_timeout_ms);
-
-    test_now += timeout - 1;
-    try raft.tick();
-    try std.testing.expectEqual(State.follower, raft.state);
-    test_now += 1;
-    try raft.tick();
-    try std.testing.expectEqual(State.candidate, raft.state);
-    try std.testing.expectEqual(@as(Term, 1), raft.current_term);
-    try std.testing.expectEqual(test_now, raft.last_heartbeat);
-    try std.testing.expect(raft.election_timeout_ms >= ELECTION_TIMEOUT_MIN_MS and raft.election_timeout_ms < ELECTION_TIMEOUT_MAX_MS);
-}
-
-test "timeouts are measured on the monotonic clock" {
-    var ts: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &ts);
-    const before = @as(i64, ts.sec) * 1000;
-    const nodes = [_]NodeId{1};
-    var raft = RaftNode.init(std.testing.allocator, 1, .{ .nodes = &nodes });
-    defer raft.deinit();
-    try std.testing.expect(raft.last_heartbeat >= before and raft.last_heartbeat < before + 60_000);
-    try std.testing.expect(raft.clock() >= before and raft.clock() < before + 60_000);
-}

@@ -8,6 +8,7 @@ const std = @import("std");
 const config = @import("config.zig");
 const security = @import("security/mod.zig");
 const tools = @import("tools/mod.zig");
+const shown = tools.arguments;
 const pricing = @import("pricing.zig");
 const Timer = @import("../timer.zig").Timer;
 
@@ -38,6 +39,7 @@ fn countRecentToolMessages(messages: []const ai.AIMessage) usize {
 // HTTP sentinel imports (AI providers)
 const http_sentinel = @import("http-sentinel");
 const ai = http_sentinel.ai;
+const defaultModel = @import("../config.zig").defaultModel;
 
 pub const ExecutorError = error{
     ConfigNotFound,
@@ -45,6 +47,7 @@ pub const ExecutorError = error{
     ProviderNotSupported,
     ApiKeyMissing,
     MaxTurnsReached,
+    CostLimitReached,
     ToolExecutionFailed,
     OutOfMemory,
 };
@@ -78,13 +81,13 @@ fn defaultEventHandler(event: ToolEvent) void {
     switch (event) {
         .turn_start => |e| std.debug.print("\n[Turn {d}] Sending to provider...\n", .{e.turn}),
         .tool_start => |e| {
-            std.debug.print("[agent] {s}", .{e.name});
-            if (e.reason) |r| std.debug.print(" - {s}", .{r});
+            std.debug.print("[agent] {f}", .{shown.line(e.name)});
+            if (e.reason) |r| std.debug.print(" - {f}", .{shown.line(r)});
             std.debug.print("\n", .{});
         },
         .tool_complete => |e| {
             const symbol: []const u8 = if (e.success) "✓" else "✗";
-            std.debug.print("[agent] {s} {s} ({d}ms)\n", .{ symbol, e.name, e.duration_ms });
+            std.debug.print("[agent] {s} {f} ({d}ms)\n", .{ symbol, shown.line(e.name), e.duration_ms });
         },
         .turn_complete => |e| {
             if (!e.has_tool_calls) {
@@ -126,6 +129,13 @@ pub const AgentExecutor = struct {
     parallel_tool_calls: ?bool = null,
     allowed_function_names: ?[]const []const u8 = null,
 
+    /// No request is made once this much is spent. Null: no limit.
+    max_cost_usd: ?f64 = null,
+    /// Of all runs, also of those that ended with an error.
+    input_tokens: u32 = 0,
+    output_tokens: u32 = 0,
+
+    /// The configuration stays the caller's, and has to last as long as this does.
     pub fn init(allocator: std.mem.Allocator, agent_config: config.AgentConfig) !AgentExecutor {
         // Initialize sandbox
         const sandbox_config = security.SandboxConfig{
@@ -182,7 +192,17 @@ pub const AgentExecutor = struct {
         self.allocator.destroy(self.io_threaded);
         self.tool_registry.deinit();
         self.sandbox.deinit();
-        self.agent_config.deinit();
+    }
+
+    /// The model that is asked, and whose price counts.
+    fn model(self: *const AgentExecutor) []const u8 {
+        const provider = self.agent_config.provider;
+        return provider.model orelse defaultModel(provider.name);
+    }
+
+    /// What the runs so far cost; null if the model has no known price.
+    pub fn spent(self: *const AgentExecutor) ?f64 {
+        return pricing.calculateCost(self.model(), self.input_tokens, self.output_tokens);
     }
 
     /// Run agent with a task
@@ -325,6 +345,7 @@ pub const AgentExecutor = struct {
 
         // Build config with tools
         var loop_config = req_config;
+        loop_config.model = self.model();
         loop_config.tools = tool_defs.items;
 
         // For Responses API providers (Grok, OpenAI): enable store + previous_response_id
@@ -340,6 +361,7 @@ pub const AgentExecutor = struct {
 
         // Agentic loop
         while (turns < self.agent_config.provider.max_turns) {
+            if (self.max_cost_usd) |max| if (!(self.spent() orelse max < max)) return ExecutorError.CostLimitReached;
             turns += 1;
 
             if (self.on_event) |emit| {
@@ -350,7 +372,7 @@ pub const AgentExecutor = struct {
             // instead of the full conversation history — the server has the rest
             loop_config.previous_response_id = prev_response_id;
             const context = if (prev_response_id != null and uses_responses_api)
-                messages_list.items[messages_list.items.len -| countRecentToolMessages(messages_list.items) ..]
+                messages_list.items[messages_list.items.len -| countRecentToolMessages(messages_list.items)..]
             else
                 messages_list.items;
 
@@ -361,8 +383,10 @@ pub const AgentExecutor = struct {
             };
             defer response.deinit();
 
-            total_input += response.usage.input_tokens;
-            total_output += response.usage.output_tokens;
+            total_input +|= response.usage.input_tokens;
+            total_output +|= response.usage.output_tokens;
+            self.input_tokens +|= response.usage.input_tokens;
+            self.output_tokens +|= response.usage.output_tokens;
 
             // Capture response ID for conversation chaining (Responses API)
             if (uses_responses_api) {
@@ -392,7 +416,7 @@ pub const AgentExecutor = struct {
                     last_tool_name = try self.allocator.dupe(u8, call_name);
 
                     if (consecutive_same_tool > max_consecutive_same) {
-                        std.debug.print("[Turn {d}] Runaway detected: {s} called {d} times consecutively, forcing completion\n", .{ turns, call_name, consecutive_same_tool });
+                        std.debug.print("[Turn {d}] Runaway detected: {f} called {d} times consecutively, forcing completion\n", .{ turns, shown.line(call_name), consecutive_same_tool });
                         return AgentResult{
                             .final_response = try self.allocator.dupe(u8, response.message.content),
                             .turns_used = turns,
@@ -571,8 +595,8 @@ pub const AgentExecutor = struct {
             };
             defer result.deinit();
 
-            std.debug.print("\n{s}\n\n", .{result.final_response});
-            const effective_model = self.agent_config.provider.model orelse getDefaultModel(self.agent_config.provider.name);
+            std.debug.print("\n{f}\n\n", .{shown.lines(result.final_response)});
+            const effective_model = self.model();
             if (pricing.calculateCost(effective_model, result.total_input_tokens, result.total_output_tokens)) |cost| {
                 var cost_buf: [64]u8 = undefined;
                 std.debug.print("[{d} turns, {d} tool calls, {d}/{d} tokens, {s}]\n\n", .{
@@ -604,4 +628,3 @@ fn getEnvVarForProvider(provider: []const u8) [:0]const u8 {
     return "API_KEY";
 }
 
-const getDefaultModel = @import("../config.zig").defaultModel;

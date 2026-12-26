@@ -14,6 +14,7 @@ const MediaConfig = types.MediaConfig;
 
 const http_sentinel = @import("http-sentinel");
 const HttpClient = http_sentinel.HttpClient;
+const download = @import("../../download.zig");
 
 // ============================================================================
 // API Constants
@@ -54,7 +55,8 @@ pub fn generateVeo(
     defer allocator.free(payload);
 
     // Build URL with API key
-    const url = try std.fmt.allocPrint(allocator,
+    const url = try std.fmt.allocPrint(
+        allocator,
         "{s}/models/{s}:predictLongRunning?key={s}",
         .{ VEO_API_BASE, VEO_MODEL, api_key },
     );
@@ -190,61 +192,12 @@ fn extractVideoData(allocator: Allocator, api_key: []const u8, response: std.jso
     const video = first_sample.get("video") orelse return error.InvalidResponse;
     const uri = video.object.get("uri") orelse return error.InvalidResponse;
 
-    // Download video from URI
-    return downloadFromUri(allocator, api_key, uri.string);
-}
-
-fn downloadFromUri(allocator: Allocator, api_key: []const u8, uri: []const u8) ![]u8 {
-    // Add API key to URI (use ? if first param, & otherwise)
-    const separator: []const u8 = if (std.mem.indexOf(u8, uri, "?") != null) "&" else "?";
-    const download_url = try std.fmt.allocPrint(allocator, "{s}{s}key={s}", .{ uri, separator, api_key });
-    defer allocator.free(download_url);
-
-    // Use pure native HTTP client
-    var client = try HttpClient.init(allocator);
-    defer client.deinit();
-
-    const headers = [_]http.Header{
-        .{ .name = "Accept-Encoding", .value = "identity" },
-    };
-
-    // Use pure native HTTP client download with redirect handling (up to 100MB)
-    var response = try client.downloadLargeFile(download_url, &headers, .{
-        .max_body_size = 100 * 1024 * 1024,
+    const bytes = try download.fetch(allocator, uri.string, .{
+        .hosts = &.{"generativelanguage.googleapis.com"},
+        .header = .{ .name = "x-goog-api-key", .value = api_key },
     });
-    defer response.deinit();
-
-    if (response.status != .ok) {
-        std.debug.print("  HTTP download failed with status: {any}\n", .{response.status});
-        return error.DownloadFailed;
-    }
-
-    const size_mb = @as(f64, @floatFromInt(response.body.len)) / (1024.0 * 1024.0);
-    std.debug.print("  Downloaded: {d:.2} MB\n", .{size_mb});
-
-    const io = client.io();
-    const tmp_path = "/tmp/veo_video_download.mp4";
-
-    // Best-effort delete of any stale temp file from a prior run.
-    std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
-
-    // Natively write the downloaded bytes to the temp file
-    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp_path, .data = response.body }) catch |err| {
-        std.debug.print("  Native writeFile to {s} failed: {any}\n", .{ tmp_path, err });
-        return error.WriteError;
-    };
-
-    // Read back to verify
-    const verified_data = std.Io.Dir.cwd().readFileAlloc(io, tmp_path, allocator, std.Io.Limit.limited(100 * 1024 * 1024)) catch |err| {
-        std.debug.print("  Native read verification failed: {any}\n", .{err});
-        return error.ReadError;
-    };
-    errdefer allocator.free(verified_data);
-
-    // Clean up temporary file
-    std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
-
-    return verified_data;
+    std.debug.print("  Downloaded: {d:.2} MB\n", .{@as(f64, @floatFromInt(bytes.len)) / (1024.0 * 1024.0)});
+    return bytes;
 }
 
 fn printProgress(poll_count: u32) void {

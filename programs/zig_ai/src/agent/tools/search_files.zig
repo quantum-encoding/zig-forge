@@ -7,6 +7,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
+const beneath = security.beneath;
 
 pub const SearchFilesArgs = struct {
     pattern: []const u8,
@@ -34,7 +35,18 @@ pub fn execute(
     errdefer result.deinit(allocator);
 
     var match_count: u32 = 0;
-    try searchDirectory(allocator, sandbox, canonical_path, args.pattern, args.file_pattern, &result, &match_count, args.max_results);
+    const files = sandbox.files();
+    if (beneath.Names.of(files, canonical_path)) |names| {
+        defer names.deinit();
+        try searchDirectory(allocator, sandbox, names, canonical_path, args, &result, &match_count, 0);
+    } else |_| {
+        const content = files.readFile(allocator, canonical_path, types.max_searched_file) catch |err| {
+            return types.ToolOutput.error_result(allocator, beneath.message(err));
+        };
+        defer allocator.free(content);
+        const name = std.fs.path.basename(canonical_path);
+        if (matchesFilePattern(name, args.file_pattern)) try searchContent(allocator, name, content, args, &result, &match_count);
+    }
 
     if (match_count == 0) {
         return types.ToolOutput.success_result(allocator, "No matches found");
@@ -55,119 +67,61 @@ pub fn execute(
 fn searchDirectory(
     allocator: std.mem.Allocator,
     sandbox: *security.Sandbox,
+    names: beneath.Names,
     path: []const u8,
-    pattern: []const u8,
-    file_pattern: []const u8,
+    args: SearchFilesArgs,
     result: *std.ArrayListUnmanaged(u8),
     match_count: *u32,
-    max_results: u32,
+    depth: u32,
 ) !void {
-    if (match_count.* >= max_results) return;
+    if (depth > 100) return;
 
-    const path_z = try allocator.allocSentinel(u8, path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, path);
+    while (names.next()) |name| {
+        if (full(args, result, match_count.*)) return;
 
-    // Try to open as directory
-    const dir = std.c.opendir(path_z.ptr);
-    if (dir == null) {
-        // Not a directory - try to search as file
-        if (matchesFilePattern(std.fs.path.basename(path), file_pattern)) {
-            try searchFile(allocator, path, pattern, result, match_count, max_results);
-        }
-        return;
-    }
-    defer _ = std.c.closedir(dir.?);
-
-    while (std.c.readdir(dir.?)) |entry| {
-        if (match_count.* >= max_results) break;
-
-        const name = std.mem.span(@as([*:0]const u8, @ptrCast(&entry.name)));
-        if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
-
-        const subpath = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ path, name });
+        const what = beneath.info(names.fd, name) orelse continue;
+        const subpath = try std.fs.path.join(allocator, &.{ path, name });
         defer allocator.free(subpath);
 
-        const sub_z = try allocator.dupeSentinel(u8, subpath, 0);
-        defer allocator.free(sub_z);
-
-        if (security.isLink(sub_z)) {
-            // To a file of the sandbox only: links to directories make circles.
-            const real = sandbox.validatePath(subpath) catch continue;
-            allocator.free(real);
-            if (std.c.opendir(sub_z)) |d| {
-                _ = std.c.closedir(d);
-                continue;
-            }
-            if (matchesFilePattern(name, file_pattern)) try searchFile(allocator, subpath, pattern, result, match_count, max_results);
-        } else if (entry.type == std.c.DT.DIR or entry.type == std.c.DT.UNKNOWN) {
-            // Searches a file too, where the filesystem doesn't tell what it is.
-            try searchDirectory(allocator, sandbox, subpath, pattern, file_pattern, result, match_count, max_results);
-        } else if (entry.type == std.c.DT.REG and matchesFilePattern(name, file_pattern)) {
-            try searchFile(allocator, subpath, pattern, result, match_count, max_results);
+        if (what.kind == .directory) {
+            const below = beneath.Names.at(names.fd, name) catch continue;
+            defer below.deinit();
+            try searchDirectory(allocator, sandbox, below, subpath, args, result, match_count, depth + 1);
+        } else if (matchesFilePattern(name, args.file_pattern)) {
+            const content = (try types.searchable(allocator, sandbox, names.fd, name, what.kind, subpath)) orelse continue;
+            defer allocator.free(content);
+            try searchContent(allocator, name, content, args, result, match_count);
         }
     }
 }
 
-/// Search a single file for pattern matches
-fn searchFile(
+fn full(args: SearchFilesArgs, result: *const std.ArrayListUnmanaged(u8), match_count: u32) bool {
+    return match_count >= args.max_results or result.items.len >= types.max_search_output;
+}
+
+/// Search a single file's content for pattern matches
+fn searchContent(
     allocator: std.mem.Allocator,
-    path: []const u8,
-    pattern: []const u8,
+    name: []const u8,
+    content: []const u8,
+    args: SearchFilesArgs,
     result: *std.ArrayListUnmanaged(u8),
     match_count: *u32,
-    max_results: u32,
 ) !void {
-    const path_z = try allocator.allocSentinel(u8, path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, path);
+    var line_num: u32 = 0;
+    var lines = std.mem.splitScalar(u8, content, '\n');
+    while (lines.next()) |line| {
+        line_num += 1;
+        if (line.len == 0 and lines.peek() == null) return; // What follows the last line's end
+        if (std.mem.indexOf(u8, line, args.pattern) == null) continue;
 
-    const file = std.c.fopen(path_z.ptr, "rb") orelse return;
-    defer _ = std.c.fclose(file);
-
-    // Read file content in chunks (limit to 1MB for search)
-    var content_buf: std.ArrayListUnmanaged(u8) = .empty;
-    defer content_buf.deinit(allocator);
-
-    var buf: [4096]u8 = undefined;
-    const max_size: usize = 1048576;
-    while (true) {
-        const read_count = std.c.fread(&buf, 1, buf.len, file);
-        if (read_count > 0) {
-            if (content_buf.items.len + read_count > max_size) break;
-            try content_buf.appendSlice(allocator, buf[0..read_count]);
-        }
-        if (read_count < buf.len) break;
-    }
-
-    if (content_buf.items.len == 0) return;
-    const content = content_buf.items;
-
-    // Search line by line
-    var line_num: u32 = 1;
-    var line_start: usize = 0;
-
-    for (content, 0..) |c, i| {
-        if (c == '\n' or i == content.len - 1) {
-            const line_end = if (c == '\n') i else i + 1;
-            const line = content[line_start..line_end];
-
-            if (std.mem.indexOf(u8, line, pattern) != null) {
-                // Found match
-                const match_line = try std.fmt.allocPrint(allocator, "{s}:{d}: {s}\n", .{
-                    std.fs.path.basename(path),
-                    line_num,
-                    std.mem.trim(u8, line, &[_]u8{ '\r', '\n' }),
-                });
-                defer allocator.free(match_line);
-                try result.appendSlice(allocator, match_line);
-                match_count.* += 1;
-
-                if (match_count.* >= max_results) return;
-            }
-
-            line_start = i + 1;
-            line_num += 1;
+        const short = try types.shortLine(allocator, std.mem.trim(u8, line, "\r"));
+        defer allocator.free(short);
+        try result.print(allocator, "{s}:{d}: {s}\n", .{ name, line_num, short });
+        match_count.* += 1;
+        if (full(args, result, match_count.*)) {
+            if (match_count.* < args.max_results) try result.appendSlice(allocator, types.cut_note);
+            return;
         }
     }
 }

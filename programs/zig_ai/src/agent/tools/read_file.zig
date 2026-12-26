@@ -30,35 +30,13 @@ pub fn execute(
     };
     defer allocator.free(canonical_path);
 
-    // Open file using C API
-    const path_z = try allocator.allocSentinel(u8, canonical_path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, canonical_path);
-
-    const file = std.c.fopen(path_z.ptr, "rb") orelse {
-        return types.ToolOutput.error_result(allocator, "File not found or cannot be opened");
+    const content = sandbox.files().readFile(allocator, canonical_path, max_file_size) catch |err| {
+        if (err != error.FileTooLarge) return types.ToolOutput.error_result(allocator, security.beneath.message(err));
+        const msg = try std.fmt.allocPrint(allocator, "File too large (> {d} bytes)", .{max_file_size});
+        defer allocator.free(msg);
+        return types.ToolOutput.error_result(allocator, msg);
     };
-    defer _ = std.c.fclose(file);
-
-    // Read content in chunks (no fseek/ftell in Zig 0.16)
-    var content_buf: std.ArrayListUnmanaged(u8) = .empty;
-    defer content_buf.deinit(allocator);
-
-    var buf: [4096]u8 = undefined;
-    while (true) {
-        const read_count = std.c.fread(&buf, 1, buf.len, file);
-        if (read_count > 0) {
-            if (content_buf.items.len + read_count > max_file_size) {
-                const msg = try std.fmt.allocPrint(allocator, "File too large (> {d} bytes)", .{max_file_size});
-                defer allocator.free(msg);
-                return types.ToolOutput.error_result(allocator, msg);
-            }
-            try content_buf.appendSlice(allocator, buf[0..read_count]);
-        }
-        if (read_count < buf.len) break;
-    }
-
-    const content = content_buf.items;
+    defer allocator.free(content);
 
     // Apply line offset and limit
     const filtered = applyLineFilter(allocator, content, args.offset, args.limit) catch {

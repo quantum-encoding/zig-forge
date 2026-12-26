@@ -5,6 +5,7 @@
 //! Compatible with AI provider tool calling formats
 
 const std = @import("std");
+const security = @import("../security/mod.zig");
 
 pub const ToolError = error{
     ToolNotFound,
@@ -56,6 +57,45 @@ pub const ToolOutput = struct {
         };
     }
 };
+
+/// What a search gives the model at most, what it gives of one line, and the largest file it
+/// reads.
+pub const max_search_output = 256 * 1024;
+pub const max_line = 1000;
+pub const max_searched_file = 10 * 1024 * 1024;
+pub const cut_note = "... (the output is cut here: narrow the search)\n";
+
+/// The caller owns the result.
+pub fn shortLine(allocator: std.mem.Allocator, line: []const u8) ![]const u8 {
+    if (line.len <= max_line) return allocator.dupe(u8, line);
+    var end: usize = max_line;
+    while (end > max_line - 4 and line[end] & 0xC0 == 0x80) end -= 1;
+    return std.fmt.allocPrint(allocator, "{s}... (line cut, {d} bytes)", .{ line[0..end], line.len });
+}
+
+/// The content of a file that a search came upon, or null where it is none to read. A link is
+/// read where it leads to a file of the sandbox; links to directories make circles.
+pub fn searchable(
+    allocator: std.mem.Allocator,
+    sandbox: *security.Sandbox,
+    dir: c_int,
+    name: [:0]const u8,
+    kind: security.beneath.Kind,
+    path: []const u8,
+) !?[]u8 {
+    const content = switch (kind) {
+        .file => security.beneath.readAt(allocator, dir, name, max_searched_file),
+        .link => blk: {
+            const real = sandbox.validatePath(path) catch |err| {
+                return if (err == error.OutOfMemory) error.OutOfMemory else null;
+            };
+            defer allocator.free(real);
+            break :blk sandbox.files().readFile(allocator, real, max_searched_file);
+        },
+        else => return null,
+    };
+    return content catch |err| if (err == error.OutOfMemory) error.OutOfMemory else null;
+}
 
 // Tool definitions for AI providers
 
