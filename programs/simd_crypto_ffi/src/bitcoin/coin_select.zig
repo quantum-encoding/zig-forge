@@ -757,7 +757,7 @@ test "amounts, fees and values that overflow 64 bits are refused or saturated, n
     // Effective value saturates at the ends of i64.
     try std.testing.expectEqual(@as(i64, std.math.maxInt(i64)), effectiveValue(CoinUtxo.p2wpkh(max, 0), 0));
     try std.testing.expectEqual(@as(i64, std.math.minInt(i64)), effectiveValue(CoinUtxo.p2wpkh(0, 0), max));
-    try std.testing.expectEqual(@as(i64, std.math.minInt(i64)), effectiveValue(CoinUtxo.p2wpkh(0, 0), (1 << 63) / INPUT_VSIZE_P2WPKH + 1));
+    try std.testing.expectEqual(@as(i64, std.math.minInt(i64)), effectiveValue(CoinUtxo.p2wpkh(0, 0), @as(u64, 1 << 63) / INPUT_VSIZE_P2WPKH + 1));
 }
 
 test "calculateFee and estimateVsize are exact whenever the result fits, Overflow otherwise" {
