@@ -171,6 +171,7 @@ pub fn orchestratorRun(
         return;
     };
 
+    defer ffi_allocator.free(configs.agent.sandbox.root);
     var orch = orchestrator_mod.Orchestrator.init(ffi_allocator, configs.agent, configs.orch);
     defer orch.deinit();
 
@@ -217,6 +218,7 @@ pub fn orchestratorRunFromPlan(
         return;
     };
 
+    defer ffi_allocator.free(configs.agent.sandbox.root);
     var orch = orchestrator_mod.Orchestrator.init(ffi_allocator, configs.agent, configs.orch);
     defer orch.deinit();
 

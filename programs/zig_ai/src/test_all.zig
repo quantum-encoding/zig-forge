@@ -68,6 +68,7 @@ const research_web_search = @import("research/web_search.zig");
 const execute_command = @import("agent/tools/execute_command.zig");
 
 test {
+    _ = @import("agent/config.zig");
     _ = @import("agent/orchestrator.zig");
     _ = @import("agent/security/beneath.zig");
     _ = @import("agent/task_graph.zig");
@@ -115,6 +116,7 @@ test {
     std.testing.refAllDecls(text_templates);
     _ = @import("tls_connection.zig");
     _ = @import("random.zig");
+    _ = @import("download.zig");
 
     // Compile the executor's public entrypoints (and, transitively, the
     // internal runCommand that now builds argv from command_parser.parse).

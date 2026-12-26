@@ -17,6 +17,7 @@
 const std = @import("std");
 const http_sentinel = @import("http-sentinel");
 const types = @import("types.zig");
+const download = @import("../download.zig");
 
 const BATCHES_API = "https://api.anthropic.com/v1/messages/batches";
 const ANTHROPIC_VERSION = "2023-06-01";
@@ -85,19 +86,13 @@ pub fn getResults(
 
     const results_url = info.results_url orelse return types.BatchApiError.ResultsNotReady;
 
-    // Fetch the results JSONL
-    var client = try http_sentinel.HttpClient.init(allocator);
-    defer client.deinit();
-
-    const headers = makeHeaders(api_key);
-    var response = try client.get(results_url, &headers);
-    defer response.deinit();
-
-    if (response.status != .ok) {
-        return handleErrorStatus(response.status);
-    }
-
-    return parseBatchResults(allocator, response.body);
+    const lines = try download.fetch(allocator, results_url, .{
+        .hosts = &.{"api.anthropic.com"},
+        .header = .{ .name = "x-api-key", .value = api_key },
+        .version = .{ .name = "anthropic-version", .value = ANTHROPIC_VERSION },
+    });
+    defer allocator.free(lines);
+    return parseBatchResults(allocator, lines);
 }
 
 /// Cancel an in-progress batch.

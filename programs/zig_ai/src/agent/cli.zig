@@ -145,17 +145,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
     if (config_name) |name| {
         // Try loading by name or path
-        if (std.mem.endsWith(u8, name, ".json")) {
-            agent_config = config.AgentConfig.loadFromFile(allocator, name) catch |err| {
-                std.debug.print("Error loading config from {s}: {}\n", .{ name, err });
-                std.process.exit(1);
-            };
-        } else {
-            agent_config = config.AgentConfig.loadByName(allocator, name) catch |err| {
-                std.debug.print("Error loading config '{s}': {}\n", .{ name, err });
-                std.process.exit(1);
-            };
-        }
+        agent_config = config.AgentConfig.load(allocator, name) catch std.process.exit(1);
     } else if (sandbox_root) |root| {
         // Create default config with given sandbox root
         agent_config = createDefaultConfig(allocator, root) catch |err| {
@@ -167,6 +157,8 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
         printHelp();
         std.process.exit(1);
     }
+
+    defer agent_config.deinit();
 
     // Create executor
     var agent_executor = executor.AgentExecutor.init(allocator, agent_config) catch |err| {
@@ -276,7 +268,7 @@ fn printHelp() void {
         \\
         \\Config locations:
         \\  ~/.config/zig_ai/agents/<name>.json
-        \\  ./config/agents/<name>.json
+        \\  any other by its path, ending in .json
         \\
     , .{});
 }
@@ -353,8 +345,11 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
                 std.debug.print("Error: --max-cost requires a value\n", .{});
                 return;
             }
-            // Parse float from string
-            max_cost = parseFloat(args[i]);
+            max_cost = std.fmt.parseFloat(f64, args[i]) catch -1;
+            if (!(max_cost >= 0 and max_cost <= 1e9)) {
+                std.debug.print("Error: --max-cost takes a number of dollars, such as 2.50; 0 is no limit\n", .{});
+                std.process.exit(1);
+            }
         } else if (std.mem.eql(u8, arg, "--no-save-plan")) {
             save_plan = false;
         } else if (std.mem.eql(u8, arg, "--audit-log")) {
@@ -391,17 +386,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
     var agent_config: config.AgentConfig = undefined;
 
     if (config_name) |name| {
-        if (std.mem.endsWith(u8, name, ".json")) {
-            agent_config = config.AgentConfig.loadFromFile(allocator, name) catch |err| {
-                std.debug.print("Error loading config from {s}: {}\n", .{ name, err });
-                std.process.exit(1);
-            };
-        } else {
-            agent_config = config.AgentConfig.loadByName(allocator, name) catch |err| {
-                std.debug.print("Error loading config '{s}': {}\n", .{ name, err });
-                std.process.exit(1);
-            };
-        }
+        agent_config = config.AgentConfig.load(allocator, name) catch std.process.exit(1);
     } else {
         agent_config = createDefaultConfig(allocator, sandbox_root.?) catch |err| {
             std.debug.print("Error creating config: {}\n", .{err});
@@ -428,6 +413,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
     std.debug.print("║  Workers: {s: <38}║\n", .{worker_provider});
     std.debug.print("╚══════════════════════════════════════════════════╝\n", .{});
 
+    defer agent_config.deinit();
     var orch = orchestrator_mod.Orchestrator.init(allocator, agent_config, orch_config);
     defer orch.deinit();
 
@@ -468,28 +454,6 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
     if (!result.success) std.process.exit(1);
 }
 
-/// Simple float parser for CLI args (no std.fmt.parseFloat in Zig 0.16)
-fn parseFloat(s: []const u8) f64 {
-    var result: f64 = 0;
-    var decimal_place: f64 = 0;
-    var after_dot = false;
-
-    for (s) |c| {
-        if (c == '.') {
-            after_dot = true;
-            decimal_place = 0.1;
-        } else if (c >= '0' and c <= '9') {
-            if (after_dot) {
-                result += @as(f64, @floatFromInt(c - '0')) * decimal_place;
-                decimal_place *= 0.1;
-            } else {
-                result = result * 10 + @as(f64, @floatFromInt(c - '0'));
-            }
-        }
-    }
-    return result;
-}
-
 fn listAgents(allocator: std.mem.Allocator) !void {
     std.debug.print("\nAvailable agent configs:\n\n", .{});
 
@@ -525,10 +489,7 @@ fn listAgents(allocator: std.mem.Allocator) !void {
 }
 
 fn showAgent(allocator: std.mem.Allocator, name: []const u8) !void {
-    var agent_config = config.AgentConfig.loadByName(allocator, name) catch |err| {
-        std.debug.print("Error loading config '{s}': {}\n", .{ name, err });
-        std.process.exit(1);
-    };
+    var agent_config = config.AgentConfig.load(allocator, name) catch std.process.exit(1);
     defer agent_config.deinit();
 
     std.debug.print("\nAgent: {s}\n", .{agent_config.agent_name});

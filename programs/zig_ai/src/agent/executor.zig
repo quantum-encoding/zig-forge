@@ -39,6 +39,7 @@ fn countRecentToolMessages(messages: []const ai.AIMessage) usize {
 // HTTP sentinel imports (AI providers)
 const http_sentinel = @import("http-sentinel");
 const ai = http_sentinel.ai;
+const defaultModel = @import("../config.zig").defaultModel;
 
 pub const ExecutorError = error{
     ConfigNotFound,
@@ -46,6 +47,7 @@ pub const ExecutorError = error{
     ProviderNotSupported,
     ApiKeyMissing,
     MaxTurnsReached,
+    CostLimitReached,
     ToolExecutionFailed,
     OutOfMemory,
 };
@@ -127,6 +129,13 @@ pub const AgentExecutor = struct {
     parallel_tool_calls: ?bool = null,
     allowed_function_names: ?[]const []const u8 = null,
 
+    /// No request is made once this much is spent. Null: no limit.
+    max_cost_usd: ?f64 = null,
+    /// Of all runs, also of those that ended with an error.
+    input_tokens: u32 = 0,
+    output_tokens: u32 = 0,
+
+    /// The configuration stays the caller's, and has to last as long as this does.
     pub fn init(allocator: std.mem.Allocator, agent_config: config.AgentConfig) !AgentExecutor {
         // Initialize sandbox
         const sandbox_config = security.SandboxConfig{
@@ -183,7 +192,12 @@ pub const AgentExecutor = struct {
         self.allocator.destroy(self.io_threaded);
         self.tool_registry.deinit();
         self.sandbox.deinit();
-        self.agent_config.deinit();
+    }
+
+    /// What the runs so far cost; null if the model has no known price.
+    pub fn spent(self: *const AgentExecutor) ?f64 {
+        const provider = self.agent_config.provider;
+        return pricing.calculateCost(provider.model orelse defaultModel(provider.name), self.input_tokens, self.output_tokens);
     }
 
     /// Run agent with a task
@@ -341,6 +355,7 @@ pub const AgentExecutor = struct {
 
         // Agentic loop
         while (turns < self.agent_config.provider.max_turns) {
+            if (self.max_cost_usd) |max| if (!(self.spent() orelse max < max)) return ExecutorError.CostLimitReached;
             turns += 1;
 
             if (self.on_event) |emit| {
@@ -362,8 +377,10 @@ pub const AgentExecutor = struct {
             };
             defer response.deinit();
 
-            total_input += response.usage.input_tokens;
-            total_output += response.usage.output_tokens;
+            total_input +|= response.usage.input_tokens;
+            total_output +|= response.usage.output_tokens;
+            self.input_tokens +|= response.usage.input_tokens;
+            self.output_tokens +|= response.usage.output_tokens;
 
             // Capture response ID for conversation chaining (Responses API)
             if (uses_responses_api) {
