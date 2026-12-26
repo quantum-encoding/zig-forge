@@ -14,11 +14,16 @@ const std = @import("std");
 // Constants
 // =============================================================================
 
-/// Maximum number of inputs/outputs we'll parse (prevent DoS)
-pub const MAX_INPUTS: usize = 4096;
-pub const MAX_OUTPUTS: usize = 4096;
-pub const MAX_SCRIPT_SIZE: usize = 10000;
-pub const MAX_WITNESS_ITEMS: usize = 500;
+// There is no limit on scripts, witness items or counts of its own: consensus allows a witness
+// item of almost a whole block (BIP-342). A count is instead refused when the bytes that are
+// left cannot hold that many of the smallest entry, which bounds every allocation by the input.
+
+/// txid, vout, script length and sequence.
+const MIN_INPUT_SIZE: usize = 32 + 4 + 1 + 4;
+/// Value and script length.
+const MIN_OUTPUT_SIZE: usize = 8 + 1;
+/// The item's length.
+const MIN_WITNESS_ITEM_SIZE: usize = 1;
 
 // SegWit marker and flag bytes
 const SEGWIT_MARKER: u8 = 0x00;
@@ -142,13 +147,7 @@ pub const Transaction = struct {
 pub const ParseError = error{
     /// Input buffer too short
     UnexpectedEof,
-    /// Too many inputs
-    TooManyInputs,
-    /// Too many outputs
-    TooManyOutputs,
-    /// Script exceeds maximum size
-    ScriptTooLarge,
-    /// Invalid varint encoding
+    /// A CompactSize longer than its value needs; Bitcoin Core refuses those too
     InvalidVarint,
     /// Invalid SegWit marker
     InvalidSegwitMarker,
@@ -156,8 +155,6 @@ pub const ParseError = error{
     OutOfMemory,
     /// Witness data for non-segwit transaction
     UnexpectedWitness,
-    /// Too many witness items
-    TooManyWitnessItems,
 };
 
 // =============================================================================
@@ -178,23 +175,38 @@ pub fn readVarint(data: []const u8, offset: *usize) ParseError!u64 {
         if (offset.* + 2 > data.len) return ParseError.UnexpectedEof;
         const value = std.mem.readInt(u16, data[offset.*..][0..2], .little);
         offset.* += 2;
+        if (value < 0xfd) return ParseError.InvalidVarint;
         return value;
     } else if (first == 0xfe) {
         if (offset.* + 4 > data.len) return ParseError.UnexpectedEof;
         const value = std.mem.readInt(u32, data[offset.*..][0..4], .little);
         offset.* += 4;
+        if (value <= 0xffff) return ParseError.InvalidVarint;
         return value;
     } else {
         if (offset.* + 8 > data.len) return ParseError.UnexpectedEof;
         const value = std.mem.readInt(u64, data[offset.*..][0..8], .little);
         offset.* += 8;
+        if (value <= 0xffffffff) return ParseError.InvalidVarint;
         return value;
     }
 }
 
+/// Read how many entries of at least `min_size` bytes follow.
+fn readCount(data: []const u8, offset: *usize, min_size: usize) ParseError!usize {
+    const count = try readVarint(data, offset);
+    if (count > (data.len - offset.*) / min_size) return ParseError.UnexpectedEof;
+    return @intCast(count);
+}
+
+/// Read a length and that many bytes.
+fn readSized(data: []const u8, offset: *usize) ParseError![]const u8 {
+    return readBytes(data, offset, try readCount(data, offset, 1));
+}
+
 /// Read fixed number of bytes from buffer
 fn readBytes(data: []const u8, offset: *usize, len: usize) ParseError![]const u8 {
-    if (offset.* + len > data.len) return ParseError.UnexpectedEof;
+    if (len > data.len - offset.*) return ParseError.UnexpectedEof;
     const result = data[offset.* .. offset.* + len];
     offset.* += len;
     return result;
@@ -312,11 +324,10 @@ pub fn parseTransaction(allocator: std.mem.Allocator, data: []const u8) ParseErr
     }
 
     // Input count
-    const input_count = try readVarint(data, &offset);
-    if (input_count > MAX_INPUTS) return ParseError.TooManyInputs;
+    const input_count = try readCount(data, &offset, MIN_INPUT_SIZE);
 
     // Parse inputs
-    const inputs = allocator.alloc(TxInput, @intCast(input_count)) catch return ParseError.OutOfMemory;
+    const inputs = allocator.alloc(TxInput, input_count) catch return ParseError.OutOfMemory;
     errdefer allocator.free(inputs);
 
     for (inputs) |*input| {
@@ -329,9 +340,7 @@ pub fn parseTransaction(allocator: std.mem.Allocator, data: []const u8) ParseErr
         const vout = try readU32(data, &offset);
 
         // Script length and data
-        const script_len = try readVarint(data, &offset);
-        if (script_len > MAX_SCRIPT_SIZE) return ParseError.ScriptTooLarge;
-        const script_sig = try readBytes(data, &offset, @intCast(script_len));
+        const script_sig = try readSized(data, &offset);
 
         // Sequence
         const sequence = try readU32(data, &offset);
@@ -353,11 +362,10 @@ pub fn parseTransaction(allocator: std.mem.Allocator, data: []const u8) ParseErr
     };
 
     // Output count
-    const output_count = try readVarint(data, &offset);
-    if (output_count > MAX_OUTPUTS) return ParseError.TooManyOutputs;
+    const output_count = try readCount(data, &offset, MIN_OUTPUT_SIZE);
 
     // Parse outputs
-    const outputs = allocator.alloc(TxOutput, @intCast(output_count)) catch return ParseError.OutOfMemory;
+    const outputs = allocator.alloc(TxOutput, output_count) catch return ParseError.OutOfMemory;
     errdefer allocator.free(outputs);
 
     for (outputs) |*output| {
@@ -365,9 +373,7 @@ pub fn parseTransaction(allocator: std.mem.Allocator, data: []const u8) ParseErr
         const value = try readU64(data, &offset);
 
         // Script length and data
-        const script_len = try readVarint(data, &offset);
-        if (script_len > MAX_SCRIPT_SIZE) return ParseError.ScriptTooLarge;
-        const script_pubkey = try readBytes(data, &offset, @intCast(script_len));
+        const script_pubkey = try readSized(data, &offset);
 
         // Analyze script type
         const analysis = analyzeScript(script_pubkey);
@@ -384,18 +390,15 @@ pub fn parseTransaction(allocator: std.mem.Allocator, data: []const u8) ParseErr
     const witness_start = offset;
     if (is_segwit) {
         for (inputs) |*input| {
-            const witness_count = try readVarint(data, &offset);
-            if (witness_count > MAX_WITNESS_ITEMS) return ParseError.TooManyWitnessItems;
+            const witness_count = try readCount(data, &offset, MIN_WITNESS_ITEM_SIZE);
 
-            const witness_items = allocator.alloc([]const u8, @intCast(witness_count)) catch return ParseError.OutOfMemory;
+            const witness_items = allocator.alloc([]const u8, witness_count) catch return ParseError.OutOfMemory;
             // Assign immediately so the errdefer above frees this array even if
             // an item-length read below fails part-way through the loop.
             input.witness = witness_items;
 
             for (witness_items) |*item| {
-                const item_len = try readVarint(data, &offset);
-                if (item_len > MAX_SCRIPT_SIZE) return ParseError.ScriptTooLarge;
-                item.* = try readBytes(data, &offset, @intCast(item_len));
+                item.* = try readSized(data, &offset);
             }
         }
     }
@@ -454,7 +457,8 @@ pub fn freeTransaction(allocator: std.mem.Allocator, tx: *const Transaction) voi
 /// witness data is not committed to by the txid (it lives in the wtxid instead),
 /// so it must be stripped before hashing or every modern tx yields a wrong id.
 ///
-/// Returns a parse error if the buffer is not a structurally valid transaction.
+/// Returns a parse error if the buffer does not start with a structurally valid transaction.
+/// Bytes after it are neither hashed nor refused; `Transaction.raw_size` says where it ends.
 pub fn computeTxid(data: []const u8) ParseError![32]u8 {
     var offset: usize = 0;
 
@@ -474,27 +478,21 @@ pub fn computeTxid(data: []const u8) ParseError![32]u8 {
     const body_start = offset;
 
     // Inputs
-    const input_count = try readVarint(data, &offset);
-    if (input_count > MAX_INPUTS) return ParseError.TooManyInputs;
+    const input_count = try readCount(data, &offset, MIN_INPUT_SIZE);
     var i: usize = 0;
     while (i < input_count) : (i += 1) {
         _ = try readBytes(data, &offset, 32); // prevout txid
         _ = try readU32(data, &offset); // prevout vout
-        const script_len = try readVarint(data, &offset);
-        if (script_len > MAX_SCRIPT_SIZE) return ParseError.ScriptTooLarge;
-        _ = try readBytes(data, &offset, @intCast(script_len)); // scriptSig
+        _ = try readSized(data, &offset); // scriptSig
         _ = try readU32(data, &offset); // sequence
     }
 
     // Outputs
-    const output_count = try readVarint(data, &offset);
-    if (output_count > MAX_OUTPUTS) return ParseError.TooManyOutputs;
+    const output_count = try readCount(data, &offset, MIN_OUTPUT_SIZE);
     var j: usize = 0;
     while (j < output_count) : (j += 1) {
         _ = try readU64(data, &offset); // value
-        const script_len = try readVarint(data, &offset);
-        if (script_len > MAX_SCRIPT_SIZE) return ParseError.ScriptTooLarge;
-        _ = try readBytes(data, &offset, @intCast(script_len)); // scriptPubKey
+        _ = try readSized(data, &offset); // scriptPubKey
     }
 
     // End of the legacy body (= witness_start for a SegWit tx).
@@ -504,13 +502,10 @@ pub fn computeTxid(data: []const u8) ParseError![32]u8 {
     if (is_segwit) {
         var w_in: usize = 0;
         while (w_in < input_count) : (w_in += 1) {
-            const witness_count = try readVarint(data, &offset);
-            if (witness_count > MAX_WITNESS_ITEMS) return ParseError.TooManyWitnessItems;
+            const witness_count = try readCount(data, &offset, MIN_WITNESS_ITEM_SIZE);
             var w: usize = 0;
             while (w < witness_count) : (w += 1) {
-                const item_len = try readVarint(data, &offset);
-                if (item_len > MAX_SCRIPT_SIZE) return ParseError.ScriptTooLarge;
-                _ = try readBytes(data, &offset, @intCast(item_len));
+                _ = try readSized(data, &offset);
             }
         }
     }
@@ -534,12 +529,11 @@ pub fn computeTxid(data: []const u8) ParseError![32]u8 {
     return txid;
 }
 
-/// Get total input value (requires looking up previous outputs - returns 0 here)
-/// Note: Actual value requires UTXO lookup, this is a placeholder
+/// Sum of the output values, saturating: a malformed transaction can declare more than 2^64 - 1.
 pub fn getTotalOutputValue(tx: *const Transaction) u64 {
     var total: u64 = 0;
     for (tx.outputs) |output| {
-        total += output.value;
+        total +|= output.value;
     }
     return total;
 }
@@ -581,7 +575,10 @@ test "script type detection - P2PKH" {
     // Standard P2PKH script: OP_DUP OP_HASH160 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG
     const script = [_]u8{
         0x76, 0xa9, 0x14, // OP_DUP OP_HASH160 PUSH(20)
-        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a,
+        0x01, 0x02, 0x03,
+        0x04, 0x05, 0x06,
+        0x07, 0x08, 0x09,
+        0x0a,
         0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, // 20-byte hash
         0x88, 0xac, // OP_EQUALVERIFY OP_CHECKSIG
     };
@@ -596,7 +593,11 @@ test "script type detection - P2WPKH" {
     // Native SegWit P2WPKH: OP_0 <20 bytes>
     const script = [_]u8{
         0x00, 0x14, // OP_0 PUSH(20)
-        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a,
+        0x01, 0x02,
+        0x03, 0x04,
+        0x05, 0x06,
+        0x07, 0x08,
+        0x09, 0x0a,
         0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, // 20-byte hash
     };
 
@@ -711,4 +712,64 @@ test "parseTransaction frees witness array when a witness item read fails (no le
     try std.testing.expectError(ParseError.UnexpectedEof, result);
     // If the test reaches here without std.testing.allocator reporting a leak,
     // the witness array was freed on the error path.
+}
+
+/// Version, marker and flag, one input spending 05..05:0 and one output of 1 satoshi to OP_1:
+/// everything up to the witness.
+const one_in_one_out = [_]u8{ 2, 0, 0, 0, 0, 1, 1 } ++ @as([32]u8, @splat(5)) ++
+    [_]u8{ 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0x51 };
+
+test "witnesses larger than 10,000 bytes and 500 items are read, as BIP-342 allows" {
+    const allocator = std.testing.allocator;
+    // One item of 11,000 bytes, then 600 items of none.
+    const large = one_in_one_out ++ [_]u8{ 1, 0xfd, 0xf8, 0x2a } ++ @as([11_000]u8, @splat(9)) ++ @as([4]u8, @splat(0));
+    const many = one_in_one_out ++ [_]u8{ 0xfd, 0x58, 0x02 } ++ @as([600]u8, @splat(0)) ++ @as([4]u8, @splat(0));
+    // python-bitcoinlib 0.12.2, CTransaction.GetTxid(); the witness is not part of it.
+    var txid: [32]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&txid, "50f539932c0f897ba6de88d9eefb918a81d1547bd74795c9faa93de248e9e62d");
+    for ([_][]const u8{ &large, &many }, [_]usize{ 1, 600 }) |raw, items| {
+        try std.testing.expectEqual(txid, try computeTxid(raw));
+        const tx = try parseTransaction(allocator, raw);
+        defer freeTransaction(allocator, &tx);
+        try std.testing.expectEqual(items, tx.inputs[0].witness.len);
+        try std.testing.expectEqual(raw.len, tx.raw_size);
+    }
+}
+
+test "a count that the remaining bytes cannot hold is refused before anything is allocated" {
+    const no_memory = std.testing.failing_allocator;
+    const inputs = [_]u8{ 2, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff, 0xff } ++ @as([64]u8, @splat(0));
+    try std.testing.expectError(error.UnexpectedEof, parseTransaction(no_memory, &inputs));
+    try std.testing.expectError(error.UnexpectedEof, computeTxid(&inputs));
+
+    // The largest length there is must not wrap around the offset either.
+    const script = [_]u8{ 2, 0, 0, 0, 1 } ++ @as([36]u8, @splat(0)) ++ @as([9]u8, @splat(0xff)) ++ @as([64]u8, @splat(0));
+    try std.testing.expectError(error.UnexpectedEof, computeTxid(&script));
+}
+
+test "a CompactSize longer than its value needs is refused, as Bitcoin Core does" {
+    for ([_][]const u8{
+        &.{ 0xfd, 0xfc, 0 },
+        &.{ 0xfe, 0xff, 0xff, 0, 0 },
+        &.{ 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0 },
+    }) |bytes| {
+        var offset: usize = 0;
+        try std.testing.expectError(error.InvalidVarint, readVarint(bytes, &offset));
+    }
+    for ([_][]const u8{
+        &.{ 0xfd, 0xfd, 0 },
+        &.{ 0xfe, 0, 0, 1, 0 },
+        &.{ 0xff, 0, 0, 0, 0, 1, 0, 0, 0 },
+    }, [_]u64{ 0xfd, 0x10000, 0x100000000 }) |bytes, value| {
+        var offset: usize = 0;
+        try std.testing.expectEqual(value, try readVarint(bytes, &offset));
+    }
+}
+
+test "the sum of the outputs saturates" {
+    const raw = [_]u8{ 2, 0, 0, 0, 1 } ++ @as([36]u8, @splat(5)) ++ [_]u8{ 0, 0xff, 0xff, 0xff, 0xff, 2 } ++
+        (@as([8]u8, @splat(0xff)) ++ [_]u8{0}) ++ [_]u8{ 1, 0, 0, 0, 0, 0, 0, 0, 0 } ++ @as([4]u8, @splat(0));
+    const tx = try parseTransaction(std.testing.allocator, &raw);
+    defer freeTransaction(std.testing.allocator, &tx);
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u64)), getTotalOutputValue(&tx));
 }
