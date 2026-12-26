@@ -7,7 +7,7 @@ Reproduce, from this folder:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR [NAME...]
 ```
 
-Recorded 25 Dec 2026 with the patched Zig 0.17.0: 44 mutations, 44 red; the unchanged copy
+Recorded 26 Dec 2026 with the patched Zig 0.17.0: 50 mutations, 50 red; the unchanged copy
 (`none`) passes. The expected values come from the decoders and encoders named in
 `testdata/manifest.txt`, except in the tests of limits, damage and round trips.
 
@@ -54,6 +54,12 @@ What the first runs changed:
 | `avif-crop` | `avif.zig` | avifdec |
 | `avif-premultiplied` | `avif.zig` | avifdec |
 | `avif-extent` | `avif.zig` | damaged |
+| `avif-references` | `avif.zig` | limits: AVIF |
+| `avif-listed-twice` | `avif.zig` | limits: AVIF |
+| `avif-frames` | `avif.zig` | limits: AV1 |
+| `avif-work` | `avif.zig` | limits: AV1 |
+| `avif-animation-work` | `avif.zig` | limits: an AVIF |
+| `avif-frame-headers` | `avif.zig` | limits: AV1 |
 | `exif-turn` | `types.zig` | EXIF |
 | `icc-tetrahedra` | `icc.zig` | Little CMS |
 | `icc-lab-scale` | `icc.zig` | Little CMS |

@@ -27,6 +27,13 @@ pub fn build(b: *std.Build) void {
     const fuzz = b.addExecutable(.{ .name = "fuzz", .root_module = consumer(b, "src/fuzz.zig", safe, target, Optimize.ReleaseSafe) });
     b.step("fuzz", "Install the fuzzer (always ReleaseSafe): zig-out/bin/fuzz SECONDS SEED DIR...").dependOn(&b.addInstallArtifact(fuzz, .{}).step);
 
+    // The one thing here that links C: the libraries that the results are compared with.
+    const p = consumer(b, "tools/partners.zig", safe, target, Optimize.ReleaseSafe);
+    p.link_libc = true;
+    for ([_][]const u8{ "png", "turbojpeg", "webp", "gif" }) |name| p.linkSystemLibrary(name, .{});
+    const partners = b.addExecutable(.{ .name = "partners", .root_module = p, .use_llvm = true, .use_lld = if (target.result.os.tag == .linux) true else null });
+    b.step("partners", "Install tools/partners.zig (always ReleaseSafe)").dependOn(&b.addInstallArtifact(partners, .{}).step);
+
     // An OS call, libc or std.fs use in the core fails here.
     const bare = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
