@@ -76,6 +76,7 @@ pub const CrashFs = struct {
             .unlink = unlink,
             .rmdir = rmdir,
             .syncDir = syncDir,
+            .syncAll = syncAll,
             .mkdirOwn = mkdirOwn,
             .ownAs = ownAs,
         } };
@@ -364,6 +365,15 @@ pub const CrashFs = struct {
             .remove => |o| if (o.dir == ino) {
                 op.settled = true;
             },
+            else => {},
+        };
+    }
+    /// Not what is in files: nothing may count on that.
+    fn syncAll(ctx: *anyopaque, _: []const []const u8) Error!void {
+        const self = of(ctx);
+        if (self.cut) return error.IoFailed;
+        for (self.log.items) |*op| switch (op.what) {
+            .add, .remove => op.settled = true,
             else => {},
         };
     }

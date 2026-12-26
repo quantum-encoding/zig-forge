@@ -18,7 +18,7 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The later stages cost more, and only run on a mutant that the earlier ones left alive.
-# "quick" is anchor, client, boot, edge, rule and room tests in one program, by the compiler's own fast backend.
+# "quick" is all of src/quick_tests.zig in one program. ReleaseSafe keeps every check.
 STAGES = ["quick", "conformance", ["test-power_tests", "test-fuzz", "test-walk"]]
 if os.environ.get("QUICK"):
     STAGES = STAGES[:1]  # who survives this needs the full run
@@ -78,7 +78,7 @@ def main():
                     out = p.stdout.decode(errors="replace")
                     red = ["conformance: " + f for f in re.findall(r"^FAILED \S*::(\S+)", out, re.M)]
                 else:
-                    command = [zig, "test", "--dep", "testdata", "-Mroot=src/quick_tests.zig", "-Mtestdata=tests/data.zig"] if stage == "quick" else [zig, "build", *stage, "-j2", "--summary", "all"]
+                    command = [zig, "test", "-OReleaseSafe", "--dep", "testdata", "-Mroot=src/quick_tests.zig", "-Mtestdata=tests/data.zig"] if stage == "quick" else [zig, "build", *stage, "-j2", "--summary", "all"]
                     p = subprocess.run(command, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900, env=env)
                     out = p.stdout.decode(errors="replace")
                     if re.search(r"\d+ compilation errors", out) or (stage == "quick" and p.returncode and not re.search(r"^\d+/\d+ ", out, re.M)):

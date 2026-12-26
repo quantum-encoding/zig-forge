@@ -584,3 +584,71 @@ test "a package that is gone from the downloads does not come back" {
     };
     try testing.expect(seen);
 }
+
+/// Every path below `dir`.
+fn walkNames(a: std.mem.Allocator, fs: zpkg.vfs.Fs, dir: []const u8, out: *std.array_hash_map.String(void)) !void {
+    for (try fs.list(a, dir)) |e| {
+        const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, e.name });
+        try out.put(a, path, {});
+        if (e.kind == .dir) try walkNames(a, fs, path, out);
+    }
+}
+
+test "what a killed zpkg had deleted does not come back once the next one has written anything" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.spec("libgreet", "1.0.0", &.{}, &.{ .{ .path = "lib/a/b", .content = "b" }, .{ .path = "lib/a/c", .content = "c" } })});
+    defer w.end();
+    for ([_][]const u8{ "1.0.1", "1.0.2" }) |v| {
+        _ = try w.install(&.{"libgreet"});
+        try w.repo.publish(&.{world.spec("libgreet", v, &.{}, &.{.{ .path = "lib/a/b", .content = v }})});
+        _ = try w.upgrade();
+    }
+    try w.c.fs.unlink("zpkg/state.0");
+    const Next = enum { refresh, remove, rollback, activate };
+    for (std.enums.values(Next)) |next| {
+        var k: usize = 0;
+        var finished = false;
+        while (!finished) : (k += 1) {
+            errdefer std.debug.print("{t} after a gc killed at {d}\n", .{ next, k });
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var d = try w.disk.settle(a);
+            d.budget = k;
+            var c = world.clientOn(a, &d);
+            _ = c.collect() catch |e| if (!d.cut) return e;
+            finished = !d.cut;
+            // The machine stays on.
+            d.cut = false;
+            var there: std.array_hash_map.String(void) = .empty;
+            try walkNames(a, d.fs(), "zpkg", &there);
+            // The first change that the next one makes, or the first few.
+            for (1..6) |writes| {
+                d.budget = writes;
+                c = world.clientOn(a, &d);
+                _ = switch (next) {
+                    .refresh => if (c.refresh(w.repo.fetcher())) |_| {} else |_| {},
+                    .remove => if (c.remove(&.{"libgreet"})) |_| {} else |_| {},
+                    .rollback => if (c.rollback(null)) |_| {} else |_| {},
+                    .activate => if (c.activate()) |_| {} else |_| {},
+                };
+                d.cut = false;
+                for (0..3) |seed| {
+                    var prng: std.Random.DefaultPrng = .init(seed);
+                    var after = try d.afterCut(a, .unordered, prng.random());
+                    var back: std.array_hash_map.String(void) = .empty;
+                    try walkNames(a, after.fs(), "zpkg", &back);
+                    for (back.keys()) |p| {
+                        for ([_][]const u8{ "zpkg/gen/1", "zpkg/gen/2", "zpkg/store/1-", "zpkg/store/2-" }) |old| {
+                            if (std.mem.startsWith(u8, p, old) and !there.contains(p)) {
+                                std.debug.print("{s} is back\n", .{p});
+                                return error.CameBack;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try testing.expect(k > 10);
+    }
+}

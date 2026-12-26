@@ -1,6 +1,7 @@
 //! `vfs.Fs` on a real system, through std.Io.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const vfs = @import("zpkg").vfs;
 const Io = std.Io;
 const File = Io.File;
@@ -31,6 +32,7 @@ pub const OsFs = struct {
             .unlink = unlink,
             .rmdir = rmdir,
             .syncDir = syncDir,
+            .syncAll = if (builtin.os.tag == .linux) syncAll else null,
             .mkdirOwn = mkdirOwn,
             .ownAs = ownAs,
         } };
@@ -85,7 +87,7 @@ pub const OsFs = struct {
 
     /// std's `File.Stat` leaves the owner out.
     fn ownerOf(fd: std.posix.fd_t) Error!struct { u32, u32 } {
-        if (@import("builtin").os.tag == .linux) {
+        if (builtin.os.tag == .linux) {
             const linux = std.os.linux;
             var st: linux.Statx = undefined;
             if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .UID = true, .GID = true }, &st)) != .SUCCESS) return error.IoFailed;
@@ -199,5 +201,17 @@ pub const OsFs = struct {
         const d = s.root.openFile(s.io, orDot(path), .{ .allow_directory = true }) catch |e| return mapped(e);
         defer d.close(s.io);
         d.sync(s.io) catch |e| return mapped(e);
+    }
+
+    fn syncAll(ctx: *anyopaque, folders: []const []const u8) Error!void {
+        const s = of(ctx);
+        const d = s.root.openFile(s.io, orDot(folders[0]), .{ .allow_directory = true }) catch |e| return mapped(e);
+        defer d.close(s.io);
+        return switch (std.os.linux.errno(std.os.linux.syncfs(d.handle))) {
+            .SUCCESS => {},
+            .NOSPC, .DQUOT => error.NoSpaceLeft,
+            .NOSYS => for (folders) |f| try syncDir(ctx, f),
+            else => error.IoFailed,
+        };
     }
 };

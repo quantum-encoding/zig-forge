@@ -248,6 +248,11 @@ pub const Disk = struct {
         const n = &d.inodes.items[i];
         n.safe_names = try n.names.clone(d.a);
     }
+    fn syncAll(ctx: *anyopaque, _: []const []const u8) Error!void {
+        const d = of(ctx);
+        try d.step(false);
+        for (d.inodes.items) |*n| n.safe_names = try n.names.clone(d.a);
+    }
     fn readLink(ctx: *anyopaque, a: Allocator, path: []const u8) Error![]const u8 {
         const d = of(ctx);
         const i = try d.look(path) orelse return error.FileNotFound;
@@ -290,7 +295,7 @@ pub const Disk = struct {
     }
 
     pub fn fs(d: *Disk) vfs.Fs {
-        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir, .mkdirOwn = mkdirOwn } };
+        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir, .syncAll = syncAll, .mkdirOwn = mkdirOwn } };
     }
 };
 

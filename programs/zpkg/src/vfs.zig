@@ -39,6 +39,8 @@ pub const Fs = struct {
         unlink: *const fn (*anyopaque, []const u8) Error!void,
         rmdir: *const fn (*anyopaque, []const u8) Error!void,
         syncDir: *const fn (*anyopaque, []const u8) Error!void,
+        /// Flush every name on the filesystem that `folders` are on, or at least those in them.
+        syncAll: ?*const fn (*anyopaque, folders: []const []const u8) Error!void = null,
         /// A new directory that only its owner can look into, from the start.
         mkdirOwn: ?*const fn (*anyopaque, []const u8) Error!void = null,
         /// Give `to` the owner and then the mode of `from`.
@@ -58,6 +60,11 @@ pub const Fs = struct {
         return fs.vtable.mkdir(fs.ctx, path);
     }
 
+    /// The names in `folders` at least, and in what is below them where the filesystem can do that.
+    pub fn syncAll(fs: Fs, folders: []const []const u8) Error!void {
+        if (fs.vtable.syncAll) |f| return f(fs.ctx, folders);
+        for (folders) |f| try fs.syncDir(f);
+    }
     pub fn mkdirOwn(fs: Fs, path: []const u8) Error!void {
         return if (fs.vtable.mkdirOwn) |f| f(fs.ctx, path) else fs.vtable.mkdir(fs.ctx, path);
     }

@@ -1219,3 +1219,31 @@ return s.highest != 0 and
 return e == error.NoWord;
 --->
 return true;
+=== flush-first client.zig what a killed zpkg deleted is not flushed before the next one writes
+        try c.fs.syncAll(&.{ base ++ "/gen", base ++ "/store", base ++ "/plan", base ++ "/dl" });
+--->
+
+=== flush-refresh client.zig the metadata is written before that
+        try c.flushDeletions();
+        const meta = c.metaStore();
+--->
+        const meta = c.metaStore();
+=== flush-settle client.zig remove and rollback write before that
+    fn settle(c: *Client, s: State) Error!State {
+        try c.flushDeletions();
+--->
+    fn settle(c: *Client, s: State) Error!State {
+=== flush-configure client.zig the start of the machine writes before that
+    fn configure(c: *Client, from: State) Error!State {
+        try c.flushDeletions();
+--->
+    fn configure(c: *Client, from: State) Error!State {
+=== flush-state client.zig a state file is made anew before that
+        try c.flushDeletions();
+        try c.statePair().write(
+--->
+        try c.statePair().write(
+=== flush-own client.zig what this run deleted counts as flushed
+        c.unflushed = true;
+--->
+

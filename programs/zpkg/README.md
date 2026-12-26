@@ -33,6 +33,16 @@ zpkg upgrade; zpkg rollback
 Installed programs are under `/run/zpkg/current`. A package made with `--system` takes effect at the next
 start, and stays only after `zpkg confirm`, which also tells the kernel (`/dev/trial`) that the trial is over.
 
+**`/etc`.** A file that you have changed stays as it is; the new version goes beside it as `NAME.zpkg-new`. While `zpkg status` says
+that configuration is not finished, leave `/etc` alone. What you change there then is copied to `/var/lib/zpkg/saved` before it is
+replaced, and zpkg prints where. The copies stay until you delete them.
+
+**A full disk.** `zpkg gc` deletes every generation but the current one and the one before it, and what interrupted
+operations left. After a power cut run `e2fsck` first: deleting on a damaged disk can destroy files in use. Where the kernel can tell, `gc`
+refuses on a disk that is not known to be sound; `zpkg gc --even-if-damaged` deletes all the same.
+
+**A damaged package database.** `zpkg rollback` goes back to the generation before.
+
 ## What is checked, and by whom
 
 Run on 25 Dec 2026, on Linux (x86_64) with the forge's Zig 0.17.0-p2:
@@ -72,9 +82,9 @@ The last two rows are of earlier versions of zpkg and of the test.
 **The one check that failed** was a 43rd cut on aarch64 that could not be made: the disk was full. Every cut upgrade
 can leave its download and what it had unpacked, about 100 MB here, and zpkg deleted that only when told to, with
 `zpkg gc`. It said `download failed`. The system was whole; after `gc` the same upgrade went through on a copy of that
-disk. Now zpkg says that the disk is full, and names `zpkg gc`; and where the system vouches for the disk, `install`
-and `upgrade` begin by deleting such leftovers. No released kernel does that yet, so there it does nothing so far, and
-it has been tested only on simulated disks.
+disk. Now zpkg says that the disk is full, and names `zpkg gc` and `e2fsck`; and where the system vouches for the disk, `install`
+and `upgrade` begin by deleting such leftovers. No released kernel does that yet, so there it does nothing so far. It has
+been tested on simulated disks, and by an auditor on Linux's ext4 with the kernel's word made up; not inside Zigix.
 
 | Damage | What has to happen |
 |---|---|

@@ -143,6 +143,8 @@ pub const Client = struct {
     unsaved: std.ArrayList([]const u8) = .empty,
     /// Below `saved_dir`, for this run.
     save_number: u64 = 0,
+    /// Names may have been deleted, by this run or by one that was killed, and not flushed.
+    unflushed: bool = true,
     /// What this operation has made and no state names, newest last.
     made: std.ArrayList([]const u8) = .empty,
     /// The kernel's side of an update on trial, where it has one.
@@ -222,7 +224,17 @@ pub const Client = struct {
         return @max(try c.nextNumber(base ++ "/gen") - 1, s.highest, s.target.number, s.good.number, s.booted, s.config, s.failed);
     }
 
+    /// Before anything can be given blocks: a power cut could bring a deleted name back with blocks that are
+    /// another file's by then.
+    fn flushDeletions(c: *Client) Error!void {
+        if (!c.unflushed) return;
+        try c.fs.syncAll(&.{ base ++ "/gen", base ++ "/store", base ++ "/plan", base ++ "/dl" });
+        c.unflushed = false;
+    }
+
     fn saveState(c: *Client, s: State) Error!void {
+        // It makes the second state file if that is gone.
+        try c.flushDeletions();
         try c.statePair().write(c.arena, &s.encode());
     }
 
@@ -447,12 +459,14 @@ pub const Client = struct {
 
     /// Whatever comes next builds on this state and this /etc.
     fn settle(c: *Client, s: State) Error!State {
+        try c.flushDeletions();
         try c.statePair().settle(c.arena);
         return if (try c.configDue(s) == .yes) c.configure(s) else s;
     }
 
     /// Make /etc that of the generation that should be running.
     fn configure(c: *Client, from: State) Error!State {
+        try c.flushDeletions();
         var s = try c.settlePlan(from);
         const to = s.live().number;
         if (s.config == to) return s;
@@ -782,6 +796,7 @@ pub const Client = struct {
 
     /// Bring the signed metadata up to date.
     pub fn refresh(c: *Client, fetcher: tuf.Fetcher) Error!tuf.Updater {
+        try c.flushDeletions();
         const meta = c.metaStore();
         if (try meta.load(meta.ctx, c.arena, clock)) |text| {
             const last = std.fmt.parseInt(i64, text, 10) catch return error.StateDamaged;
@@ -1290,6 +1305,7 @@ pub const Client = struct {
             }
         }
         if (sound) |k| if (!k.maps(k.ctx, folder)) return error.NotSound;
+        c.unflushed = true;
         if (st.kind == .dir) try c.fs.rmdir(path) else try c.fs.unlink(path);
         // The leftover itself, once nothing is in it.
         if (std.mem.count(u8, path, "/") == 2) try c.fs.syncDir(folder);
@@ -1335,6 +1351,7 @@ pub const Client = struct {
             try c.removeSound(asks, try c.print(base ++ "/{s}/{s}", .{ d, e.name }), limits.max_path_depth + 2);
             n += 1;
         };
+        try c.flushDeletions();
         if (try c.configDue(s) == .yes) {
             for ([_]*std.ArrayList([]const u8){ &c.skipped, &c.unsaved }) |l| l.* = .empty;
             c.saved = .empty;
