@@ -43,6 +43,7 @@ in Node; `demo.html` was read, and not opened in a browser.
 |---|---|
 | `zig build test`, empty cache, Zig 0.17.0-p2 and 0.16.0 | 64 of 64 |
 | `tools/tokens.zig`, ReleaseSafe, eight seeds, and `tools/referee.py` in CPython 3.11 | 16,000,000 tokens, no panic, all as the referee says; the service took 822,666 and the module 1,919,278 |
+| The same with eight other seeds, after `zig_jwt` refused `crit` and tokens at `exp` itself | 16,000,000 tokens, all as the referee says; 645,594 and 1,917,202 |
 | `tools/mutate.py` | 33 of 34 noticed; [MUTATIONS.md](MUTATIONS.md) |
 | `zig-lens --strict` | clean |
 
