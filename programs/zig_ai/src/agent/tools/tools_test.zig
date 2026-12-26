@@ -515,13 +515,16 @@ test "what the user is asked, and each answer" {
     p.registry.external_commands = .{ .auto = &.{} };
     p.sandbox.cmd_val.allowed_commands = &.{ "sh", "chown" };
     const mkdir = "{\"path\":\"d\",\"reason\":\"\\u001b[2Jx\"}";
-    const chown = "{\"command\":\"chown --version\"}";
+    // To its own owner, which any system allows.
+    try p.file("r/f", "x\n");
+    var buf_c: [64]u8 = undefined;
+    const chown = try std.fmt.bufPrint(&buf_c, "{{\"command\":\"chown {d} f\"}}", .{std.c.getuid()});
     const cases = [_]struct { tool: []const u8, json: []const u8, answer: []const u8, ok: bool, shown: []const u8 }{
         .{ .tool = "mkdir", .json = mkdir, .answer = "", .ok = false, .shown = "  path: d\n  reason: \\u{1b}[2Jx\n" },
         .{ .tool = "mkdir", .json = mkdir, .answer = "\n", .ok = false, .shown = "Allow?" },
         .{ .tool = "mkdir", .json = mkdir, .answer = "no y\n", .ok = false, .shown = "Allow?" },
         .{ .tool = "mkdir", .json = mkdir, .answer = " Y\n", .ok = true, .shown = "Allow?" },
-        .{ .tool = "execute_command", .json = chown, .answer = "y\n", .ok = false, .shown = "  command: chown --version\n" },
+        .{ .tool = "execute_command", .json = chown, .answer = "y\n", .ok = false, .shown = "  command: chown " },
         .{ .tool = "execute_command", .json = chown, .answer = "yes\n", .ok = true, .shown = "Type \"yes\"" },
         .{ .tool = "confirm_action", .json = "{\"action\":\"a\\u001b[1A\"}", .answer = "n\n", .ok = false, .shown = "a\\u{1b}[1A" },
     };
