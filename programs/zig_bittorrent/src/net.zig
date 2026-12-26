@@ -742,10 +742,9 @@ pub const Session = struct {
         const from = new.address;
         if (!s.welcome(from) or s.conns.items.len >= s.options.max_connections) return drop(&new);
         // One host cannot take all the places.
-        const host = bt.address.withPort(from, 0);
         var silent: usize = 0;
         var all: usize = 0;
-        for (s.conns.items) |c| if (!c.outgoing and bt.address.eql(bt.address.withPort(c.address, 0), host)) {
+        for (s.conns.items) |c| if (!c.outgoing and bt.address.sameParty(c.address, from)) {
             all += 1;
             silent += @intFromBool(c.phase != .open);
         };

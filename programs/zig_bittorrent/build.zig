@@ -42,6 +42,14 @@ pub fn build(b: *std.Build) void {
         suite.dependOn(&b.addRunArtifact(t).step);
     }
 
+    const attack = b.step("attack", "Build the programs that attack the library: tools/attack_*.zig");
+    for ([_][]const u8{ "cost", "swarm", "udp" }) |name| {
+        const m = b.createModule(.{ .root_source_file = b.path(b.fmt("tools/attack_{s}.zig", .{name})), .target = target, .optimize = optimize, .link_libc = true });
+        m.addImport("zig_bittorrent", core);
+        const x = b.addExecutable(.{ .name = b.fmt("attack-{s}", .{name}), .root_module = m, .use_llvm = true, .use_lld = if (linux) true else null });
+        attack.dependOn(&b.addInstallArtifact(x, .{}).step);
+    }
+
     const freestanding = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const t = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .freestanding, .abi = .none });

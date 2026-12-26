@@ -4,6 +4,7 @@
 const std = @import("std");
 const bt = @import("zig_bittorrent");
 const config = @import("config");
+const os = @import("os.zig");
 const wire = bt.wire;
 const merkle = bt.merkle;
 const Swarm = bt.swarm.Swarm;
@@ -611,6 +612,190 @@ test "blocks are served as asked, and only to those whose turn it is" {
     try testing.expectEqual(null, raw.closed());
 }
 
+test "no more are served than there are slots, whatever they say about their interest" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const t = try torrent(arena.allocator(), .{});
+    var net: Net = .init(arena.allocator(), &t, 1);
+    defer net.deinit();
+    const s = try net.add(.seed, .{ .slots = 1 });
+    var raws: [2]Raw = undefined;
+    for (&raws, 1..) |*raw, i| {
+        const id = try s.swarm.add(false, null, net.now);
+        const h: wire.Handshake = .{ .reserved = .{ .fast = true }, .hash = s.swarm.v2.?[0..20].*, .peer_id = @splat(@intCast(i)) };
+        try s.swarm.receive(id, &h.encode(), net.now);
+        raw.* = .{ .net = &net, .n = s, .id = id };
+    }
+    try raws[0].send(.interested);
+    _ = try raws[0].expect(.unchoke);
+    try raws[1].send(.interested);
+    try testing.expectError(error.NoSuchMessage, raws[1].expect(.unchoke));
+    try raws[0].send(.not_interested);
+    _ = try raws[0].expect(.choke);
+    try raws[1].send(.not_interested);
+    try raws[1].send(.interested);
+    _ = try raws[1].expect(.unchoke);
+    // And what the first asks for is not for it any more.
+    const b: wire.Block = .{ .piece = 0, .begin = 0, .length = 100 };
+    try raws[0].send(.{ .request = b });
+    _ = try raws[0].expect(.reject);
+}
+
+test "who does not read what it asked for gives its slot to one who does" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const t = try torrent(arena.allocator(), .{});
+    var net: Net = .init(arena.allocator(), &t, 1);
+    defer net.deinit();
+    const s = try net.add(.seed, .{ .slots = 2 });
+    var raws: [12]Raw = undefined;
+    const b: wire.Block = .{ .piece = 0, .begin = 0, .length = 16384 };
+    // The last one reads.
+    const reader = raws.len - 1;
+    for (&raws, 1..) |*raw, i| {
+        const id = try s.swarm.add(false, null, net.now);
+        const h: wire.Handshake = .{ .reserved = .{ .fast = true }, .hash = s.swarm.v2.?[0..20].*, .peer_id = @splat(@intCast(i)) };
+        try s.swarm.receive(id, &h.encode(), net.now);
+        raw.* = .{ .net = &net, .n = s, .id = id };
+        try raw.send(.interested);
+    }
+    for (0..2) |i| _ = try raws[i].expect(.unchoke);
+    var turns: usize = 0;
+    var got: usize = 0;
+    for (0..60) |_| {
+        net.now += 1000;
+        try s.swarm.tick(net.now);
+        for (&raws, 0..) |*raw, i| {
+            if (i != reader) {
+                // One request at a time, so that none is over a limit.
+                if (s.swarm.output(raw.id).len < 20_000) try raw.send(.{ .request = b });
+                continue;
+            }
+            if (raw.expect(.unchoke)) |_| {
+                turns += 1;
+            } else |_| {}
+            if (turns == 0) continue;
+            try raw.send(.{ .request = b });
+            if (raw.expect(.piece)) |_| {
+                got += 1;
+            } else |_| {}
+        }
+    }
+    // It is there at the latest when the others have had their five seconds, and then stays.
+    try testing.expectEqual(1, turns);
+    try testing.expect(got >= 20);
+}
+
+test "a slot is lost by not reading, not by reading slowly, and comes back with reading" {
+    for ([_]bool{ true, false }) |slowly| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const t = try torrent(arena.allocator(), .{});
+        var net: Net = .init(arena.allocator(), &t, 1);
+        defer net.deinit();
+        const s = try net.add(.seed, .{});
+        const raw: Raw = try .init(&net, s, .{ .fast = true }, true);
+        try raw.send(.interested);
+        _ = try raw.expect(.unchoke);
+        for (0..3) |i| try raw.send(.{ .request = .{ .piece = @intCast(i), .begin = 0, .length = 16384 } });
+        var turns = [2]usize{ 0, 0 };
+        for (0..25) |_| {
+            net.now += 1000;
+            try s.swarm.tick(net.now);
+            // Too little for the end of what waits to be reached.
+            if (slowly) try s.swarm.sent(raw.id, 1000, net.now);
+        }
+        if (slowly) {
+            // The rest of the pieces, and nothing behind them.
+            try testing.expectEqual(3 * (16384 + 13) - 25_000, s.swarm.output(raw.id).len);
+            continue;
+        }
+        while (raw.n.swarm.output(raw.id).len != 0) {
+            const d = (try wire.decode(s.swarm.output(raw.id), 1 << 24)).?;
+            turns[0] += @intFromBool(d.message == .choke);
+            turns[1] += @intFromBool(d.message == .unchoke);
+            try s.swarm.sent(raw.id, d.len, net.now);
+        }
+        try testing.expectEqual([2]usize{ 1, 0 }, turns);
+        net.now += 1000;
+        try s.swarm.tick(net.now);
+        _ = try raw.expect(.unchoke);
+    }
+}
+
+test "a host with many connections leaves a slot to another" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const t = try torrent(arena.allocator(), .{});
+    var net: Net = .init(arena.allocator(), &t, 1);
+    defer net.deinit();
+    const s = try net.add(.seed, .{ .slots = 2 });
+    var raws: [6]Raw = undefined;
+    // The last one is from elsewhere.
+    for (&raws, 1..) |*raw, i| {
+        const id = try s.swarm.add(false, .{ .ip4 = .{ .bytes = .{ 30, 0, 0, if (i == raws.len) 2 else 1 }, .port = @intCast(i) } }, net.now);
+        const h: wire.Handshake = .{ .reserved = .{ .fast = true }, .hash = s.swarm.v2.?[0..20].*, .peer_id = @splat(@intCast(i)) };
+        try s.swarm.receive(id, &h.encode(), net.now);
+        raw.* = .{ .net = &net, .n = s, .id = id };
+        net.now += 1;
+        try raw.send(.interested);
+    }
+    for (0..2) |i| _ = try raws[i].expect(.unchoke);
+    // A slot is free, and the others of the first host have waited longer, or ask just then.
+    try raws[0].send(.not_interested);
+    try raws[0].send(.interested);
+    _ = try raws[5].expect(.unchoke);
+    for (raws[2..5]) |*raw| try testing.expectError(error.NoSuchMessage, raw.expect(.unchoke));
+}
+
+/// An info dictionary of version 2 whose hashes are made up.
+fn madeUp(a: Allocator, files: usize, length: u64) !bt.Metainfo {
+    var w: std.Io.Writer.Allocating = .init(a);
+    try w.writer.writeAll("d9:file treed");
+    for (0..files) |i| try w.writer.print("8:{d:0>8}d0:d6:lengthi{d}e11:pieces root32:{d:0>32}ee", .{ i, length, i });
+    try w.writer.writeAll("e12:meta versioni2e4:name1:t12:piece lengthi16384ee");
+    return bt.metainfo.parseInfo(a, w.written());
+}
+
+test "small messages are cheap with many pieces or files whose hashes are not known" {
+    const Nothing = struct {
+        fn read(_: *anyopaque, _: u32, _: u32, _: []u8) error{StorageFailed}!void {
+            return error.StorageFailed;
+        }
+        fn write(_: *anyopaque, _: u32, _: []const u8) error{StorageFailed}!void {
+            return error.StorageFailed;
+        }
+    };
+    for ([_]usize{ 1, 100_000 }, [_]u64{ 1 << 35, 40_000 }) |files, length| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const m = try madeUp(arena.allocator(), files, length);
+        var prng: std.Random.DefaultPrng = .init(1);
+        var s: Swarm = try .init(testing.allocator, .{ .metainfo = m }, .{ .peer_id = @splat('a') }, prng.random());
+        defer s.deinit();
+        const have: Bits = try .initEmpty(arena.allocator(), m.piece_count);
+        var nothing: u8 = 0;
+        try s.start(.{ .ctx = &nothing, .readFn = Nothing.read, .writeFn = Nothing.write }, &have, 1000);
+        // The first has everything. Of the others, who have the last piece alone, one is asked for
+        // its hash, and the other has nothing that could be asked for.
+        for (0..3) |i| {
+            const id = try s.add(false, null, 1000);
+            const h: wire.Handshake = .{ .reserved = .{ .fast = true }, .hash = m.v2.?[0..20].*, .peer_id = @splat(@intCast(i)) };
+            try s.receive(id, &h.encode(), 1000);
+            const what: wire.Message = if (i == 0) .have_all else .{ .have = m.piece_count - 1 };
+            // This costs once, a few hundred times what follows.
+            for ([_]wire.Message{ what, .unchoke }) |x| try s.receive(id, wire.encode(x).slice(), 1000);
+            const begin = os.micros();
+            const times = 1000;
+            for (0..times) |_| try s.receive(id, wire.encode(.keep_alive).slice(), 1000);
+            const each = (os.micros() - begin) / times;
+            errdefer std.debug.print("{d} files, peer {d}: {d} us each\n", .{ files, i, each });
+            // Looking at each piece or file takes many times as long in this build.
+            try testing.expect(each < 2000);
+        }
+    }
+}
+
 test "hashes are served that prove themselves, at every layer" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -692,12 +877,26 @@ test "a peer that reads nothing cannot fill the memory" {
     const b: wire.Block = .{ .piece = 0, .begin = 0, .length = 16384 };
     const m = &s.swarm.m.?;
     const hashes: wire.HashRange = .{ .root = m.files[0].root.?, .base = 1, .index = 0, .length = 64, .proof_layers = 6 };
-    for ([_]wire.Message{ .{ .request = b }, .{ .hash_request = hashes }, .{ .extended = .{ .id = 1, .payload = "d8:msg_typei0e5:piecei0ee" } } }, 0..) |flood, i| for ([_]bool{ false, true }) |interested| {
+    const floods = [_][]const wire.Message{
+        &.{.{ .request = b }},
+        &.{.{ .hash_request = hashes }},
+        &.{.{ .extended = .{ .id = 1, .payload = "d8:msg_typei0e5:piecei0ee" } }},
+        // The first is answered at the end of the bytes it came with, and here it is taken back before.
+        &.{ .{ .request = b }, .{ .cancel = b } },
+        &.{ .interested, .not_interested },
+    };
+    for (floods, 0..) |flood, i| for ([_]bool{ false, true }) |interested| {
         const raw: Raw = try .init(&net, s, .{ .fast = true, .extensions = true }, true);
         try raw.send(.{ .extended = .{ .id = 0, .payload = "d1:md11:ut_metadatai1eee" } });
         if (interested) try raw.send(.interested);
         for (0..200_000) |_| {
-            try raw.send(flood);
+            var bytes: [200]u8 = undefined;
+            var w: std.Io.Writer = .fixed(&bytes);
+            for (flood) |x| {
+                try w.writeAll(wire.encode(x).slice());
+                if (x == .extended) try w.writeAll(x.extended.payload);
+            }
+            try s.swarm.receive(raw.id, w.buffered(), net.now);
             try testing.expect(s.swarm.output(raw.id).len < 3 << 20);
             if (raw.closed()) |why| {
                 try testing.expectEqual(bt.swarm.Reason.protocol_error, why);

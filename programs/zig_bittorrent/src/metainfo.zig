@@ -212,16 +212,23 @@ pub const Metainfo = struct {
     /// Accept `hashes` as the piece layer of every file with this root, if they are.
     /// They have to live as long as `m`.
     pub fn setLayer(m: *Metainfo, root: *const merkle.Hash, hashes: []const u8) error{InvalidPieceLayers}!void {
-        const layer = m.pieceLayer();
         var found = false;
-        for (m.files) |*f| {
-            if (f.length <= m.piece_length) continue;
-            if (!std.mem.eql(u8, &f.root.?, root)) continue;
-            if (!found and !layerFits(f, layer, hashes)) return error.InvalidPieceLayers;
-            found = true;
-            f.layer = hashes;
-        }
+        for (m.files) |*f| if (f.root) |*x| if (std.mem.eql(u8, x, root)) try m.setOne(f, hashes, &found);
         if (!found) return error.InvalidPieceLayers;
+    }
+
+    /// The same for files, by their index, that are known to have one root.
+    pub fn setLayerOf(m: *Metainfo, files: []const u32, hashes: []const u8) error{InvalidPieceLayers}!void {
+        var found = false;
+        for (files) |i| try m.setOne(&m.files[i], hashes, &found);
+        if (!found) return error.InvalidPieceLayers;
+    }
+
+    fn setOne(m: *const Metainfo, f: *File, hashes: []const u8, checked: *bool) error{InvalidPieceLayers}!void {
+        if (f.length <= m.piece_length) return;
+        if (!checked.* and !layerFits(f, m.pieceLayer(), hashes)) return error.InvalidPieceLayers;
+        checked.* = true;
+        f.layer = hashes;
     }
 };
 

@@ -102,6 +102,8 @@ const max_asked = 200;
 const snub_timeout = 120_000;
 const choke_interval = 10_000;
 const optimistic_interval = 30_000;
+/// Who takes nothing of what waits for it for this long needs no slot.
+const stall_timeout = 5_000;
 const hash_rest = 15_000;
 const max_leaf_work = 64 << 20;
 const pex_interval = 60_000;
@@ -132,6 +134,14 @@ const Peer = struct {
     in: std.ArrayList(u8) = .empty,
     out: std.ArrayList(u8) = .empty,
     out_start: usize = 0,
+    /// Something was taken since the last tick.
+    moved: bool = false,
+    /// Since when something waits for it and nothing is taken.
+    still_since: ?Time = null,
+    /// How often it lost its slot for that.
+    stalls: u8 = 0,
+    /// When it said that it wants something, or lost its slot.
+    waits_since: Time = 0,
 
     choking_us: bool = true,
     choked: bool = true,
@@ -201,6 +211,10 @@ const Peer = struct {
         p.hash_queue.deinit(gpa);
         p.pex_told.deinit(gpa);
         p.* = .{ .generation = p.generation +% 1 };
+    }
+
+    fn stalled(p: *const Peer, now: Time) bool {
+        return now -| (p.still_since orelse return false) >= stall_timeout;
     }
 
     /// Whether every request gets an answer: the fast extension, and version 2.
@@ -296,6 +310,13 @@ pub const Swarm = struct {
     metadata: ?Metadata = null,
     /// Parallel to `m.files`, for the files whose piece layer is missing.
     fetches: []?LayerFetch = &.{},
+    /// The files that have a hash tree, by its root, identical ones in their order.
+    by_root: []u32 = &.{},
+    /// Files whose piece layer is missing. None before `first_missing`.
+    missing: usize = 0,
+    first_missing: usize = 0,
+    /// Pieces whose own hash is known. Only kept while layers are missing.
+    known: Bits = .{},
     trees: []?Tree = &.{},
     scratch: []u8 = &.{},
 
@@ -354,6 +375,8 @@ pub const Swarm = struct {
         s.dropMetadata();
         for (s.fetches) |*f| if (f.*) |*x| s.freeFetch(x);
         s.gpa.free(s.fetches);
+        s.gpa.free(s.by_root);
+        s.known.deinit(s.gpa);
         for (s.trees) |t| if (t) |x| s.gpa.free(x.hashes);
         s.gpa.free(s.trees);
         s.gpa.free(s.scratch);
@@ -378,6 +401,7 @@ pub const Swarm = struct {
         @memset(s.availability, 0);
         s.fetches = try s.gpa.alloc(?LayerFetch, m.files.len);
         @memset(s.fetches, null);
+        try s.indexFiles();
         s.trees = try s.gpa.alloc(?Tree, m.files.len);
         @memset(s.trees, null);
         s.scratch = try s.gpa.alloc(u8, @max(block_length, wire.max_hashes * 32 * 2));
@@ -399,6 +423,48 @@ pub const Swarm = struct {
             try s.updateInterest(p);
             try s.fill(p, now);
         }
+    }
+
+    fn indexFiles(s: *Swarm) Allocator.Error!void {
+        const m = &s.m.?;
+        var n: usize = 0;
+        for (m.files) |*f| n += @intFromBool(f.root != null);
+        s.by_root = try s.gpa.alloc(u32, n);
+        n = 0;
+        for (m.files, 0..) |*f, i| {
+            if (f.root == null) continue;
+            s.by_root[n] = @intCast(i);
+            n += 1;
+            s.missing += @intFromBool(lacksLayer(m, f));
+        }
+        std.mem.sort(u32, s.by_root, m.files, struct {
+            fn lessThan(files: []const metainfo.File, a: u32, b: u32) bool {
+                return std.mem.order(u8, &files[a].root.?, &files[b].root.?) == .lt;
+            }
+        }.lessThan);
+        if (s.missing == 0) return;
+        s.known = try .initFull(s.gpa, m.piece_count);
+        for (m.files) |*f| if (lacksLayer(m, f)) s.known.setRangeValue(piecesOf(m, f), false);
+    }
+
+    /// Of a file with a hash tree, which begins with a piece of its own.
+    fn piecesOf(m: *const Metainfo, f: *const metainfo.File) std.bit_set.Range {
+        const first: usize = @intCast(f.offset / m.piece_length);
+        return .{ .start = first, .end = first + @as(usize, @intCast(merkle.parts(f.length, m.piece_length))) };
+    }
+
+    /// The files with this root.
+    fn withRoot(s: *const Swarm, root: *const merkle.Hash) []const u32 {
+        const Context = struct {
+            files: []const metainfo.File,
+            root: *const merkle.Hash,
+            fn compare(c: @This(), i: u32) std.math.Order {
+                return std.mem.order(u8, c.root, &c.files[i].root.?);
+            }
+        };
+        const m = &(s.m orelse return &.{});
+        const from, const to = std.sort.equalRange(u32, s.by_root, Context{ .files = m.files, .root = root }, Context.compare);
+        return s.by_root[from..to];
     }
 
     pub fn complete(s: *const Swarm) bool {
@@ -533,6 +599,7 @@ pub const Swarm = struct {
         const p = s.find(id) orelse return;
         p.out_start += n;
         p.sent_at = now;
+        if (n != 0) p.moved = true;
         if (p.out_start == p.out.items.len) {
             p.out.clearRetainingCapacity();
             p.out_start = 0;
@@ -658,7 +725,6 @@ pub const Swarm = struct {
         } else if (p.fast) try s.send(p, .have_none);
         if (p.extensions) try s.sendExtensions(p);
         if (p.dht and s.dhtAllowed()) try s.send(p, .{ .port = s.options.dht_port });
-        try s.unchokeFree(p);
     }
 
     fn sameHost(a: ?Address, b: ?Address) bool {
@@ -726,10 +792,16 @@ pub const Swarm = struct {
                 if (p.live == 0) p.useful_at = now;
             },
             .interested => {
+                try keepsUp(p);
+                if (!p.interested_in_us) p.waits_since = now;
                 p.interested_in_us = true;
-                try s.unchokeFree(p);
+                try s.fillSlots(now);
             },
-            .not_interested => p.interested_in_us = false,
+            .not_interested => {
+                p.interested_in_us = false;
+                // Its slot goes to others, and it would count for nothing if it kept it.
+                try s.choke(p);
+            },
             .have => |piece| {
                 if (s.storage == null) {
                     if (s.m) |*m| if (piece >= m.piece_count) return error.ProtocolError;
@@ -762,6 +834,7 @@ pub const Swarm = struct {
             .suggest, .allowed_fast => if (!p.fast) return error.ProtocolError,
             .request => |b| try s.requested(p, b),
             .cancel => |b| {
+                try keepsUp(p);
                 for (p.queue.items, 0..) |q, i| if (q.eql(b)) {
                     _ = p.queue.orderedRemove(i);
                     if (p.answers()) try s.send(p, .{ .reject = b });
@@ -1040,8 +1113,6 @@ pub const Swarm = struct {
     }
 
     fn rarest(s: *Swarm, p: *const Peer) ?u32 {
-        const m = &s.m.?;
-        const complete_layers = m.layersCompleteCached();
         const size = @bitSizeOf(Bits.MaskInt);
         const words = (p.have.bit_length + size - 1) / size;
         const first = s.random.uintLessThan(usize, words);
@@ -1052,9 +1123,9 @@ pub const Swarm = struct {
         for (0..words) |k| {
             const w = (first + k) % words;
             var bits = p.have.masks[w] & ~s.have.masks[w] & ~s.in_progress.masks[w];
+            if (s.missing != 0) bits &= s.known.masks[w];
             while (bits != 0) : (bits &= bits - 1) {
                 const piece: u32 = @intCast(w * size + @ctz(bits));
-                if (!complete_layers and m.pieceRoot(piece) == null) continue;
                 seen += 1;
                 const n = s.availability[piece];
                 if (n > least) continue;
@@ -1188,9 +1259,13 @@ pub const Swarm = struct {
         try p.queue.append(s.gpa, b);
     }
 
-    fn refuse(s: *Swarm, p: *Peer, b: wire.Block) PeerError!void {
-        // A peer that keeps asking while nothing it gets is read would fill the memory.
+    /// A peer that keeps asking for answers and reads none would fill the memory.
+    fn keepsUp(p: *const Peer) error{ProtocolError}!void {
         if (waiting(p) > output_mark * 2) return error.ProtocolError;
+    }
+
+    fn refuse(s: *Swarm, p: *Peer, b: wire.Block) PeerError!void {
+        try keepsUp(p);
         if (p.answers()) try s.send(p, .{ .reject = b });
     }
 
@@ -1232,12 +1307,48 @@ pub const Swarm = struct {
         try s.send(p, .unchoke);
     }
 
-    /// While there is room nobody waits for the next round.
-    fn unchokeFree(s: *Swarm, p: *Peer) Allocator.Error!void {
-        if (!p.interested_in_us or !p.choked) return;
-        var busy: u32 = 0;
-        for (s.peers) |*o| busy += @intFromBool(o.used and !o.closing and !o.choked and o.interested_in_us);
-        if (busy < s.options.upload_slots) try s.unchoke(p);
+    /// While there is room nobody waits for the next round. A slot goes to whose host has the
+    /// fewest: else one that connects again and again would have them all.
+    fn fillSlots(s: *Swarm, now: Time) Allocator.Error!void {
+        while (true) {
+            var busy: usize = 0;
+            var best: ?*Peer = null;
+            var best_rank: [3]u64 = undefined;
+            for (s.peers) |*p| {
+                if (!p.used or p.closing or !p.interested_in_us) continue;
+                if (!p.choked) {
+                    busy += 1;
+                    if (busy >= s.options.upload_slots) return;
+                    continue;
+                }
+                if (p.stalled(now)) continue;
+                var own: u64 = 0;
+                if (p.address) |a| for (s.peers) |*o| {
+                    if (!o.used or o.closing or o.choked) continue;
+                    own += @intFromBool(address.sameParty(a, o.address orelse continue));
+                };
+                const rank: [3]u64 = .{ own, p.stalls, p.waits_since };
+                if (best == null or std.mem.order(u64, &rank, &best_rank) == .lt) {
+                    best = p;
+                    best_rank = rank;
+                }
+            }
+            if (s.options.upload_slots == 0) return;
+            try s.unchoke(best orelse return);
+        }
+    }
+
+    /// Those who do not read lose their slots.
+    fn chokeStalled(s: *Swarm, now: Time) Allocator.Error!void {
+        for (s.peers) |*p| {
+            if (!p.used) continue;
+            if (waiting(p) == 0) p.still_since = null else if (p.moved or p.still_since == null) p.still_since = now;
+            p.moved = false;
+            if (p.closing or p.choked or !p.stalled(now)) continue;
+            try s.choke(p);
+            p.stalls +|= 1;
+            p.waits_since = now;
+        }
     }
 
     fn round(s: *Swarm, now: Time) Allocator.Error!void {
@@ -1248,7 +1359,7 @@ pub const Swarm = struct {
             var n: u32 = 0;
             s.optimistic = null;
             for (s.peers) |*p| {
-                if (!p.used or p.closing or !p.choked or !p.interested_in_us) continue;
+                if (!p.used or p.closing or !p.choked or !p.interested_in_us or p.stalled(now)) continue;
                 n += 1;
                 if (s.random.uintLessThan(u32, n) == 0) s.optimistic = s.idOf(p);
             }
@@ -1260,12 +1371,15 @@ pub const Swarm = struct {
             var better: u32 = 0;
             const mine = if (seeding) p.rate_up else p.rate;
             for (s.peers) |*o| {
-                if (o == p or !o.used or o.closing or !o.interested_in_us) continue;
+                if (o == p or !o.used or o.closing or !o.interested_in_us or o.stalled(now)) continue;
                 const theirs = if (seeding) o.rate_up else o.rate;
                 better += @intFromBool(theirs > mine or (theirs == mine and @intFromPtr(o) < @intFromPtr(p)));
             }
-            const chosen = p.interested_in_us and (better < slots - @intFromBool(s.optimistic != null and slots > 1) or s.optimistic == s.idOf(p));
-            if (chosen) try s.unchoke(p) else if (p.interested_in_us) try s.choke(p);
+            const chosen = p.interested_in_us and !p.stalled(now) and (better < slots - @intFromBool(s.optimistic != null and slots > 1) or s.optimistic == s.idOf(p));
+            if (chosen) try s.unchoke(p) else if (p.interested_in_us) {
+                if (!p.choked) p.waits_since = now;
+                try s.choke(p);
+            }
         }
     }
 
@@ -1514,10 +1628,11 @@ pub const Swarm = struct {
 
     fn askHashes(s: *Swarm, p: *Peer, now: Time) Allocator.Error!void {
         const m = &s.m.?;
-        if (!p.v2 or p.hash_pending != null or now < p.hashes_rest_until or m.layersCompleteCached()) return;
+        if (!p.v2 or p.hash_pending != null or now < p.hashes_rest_until or s.missing == 0 or p.have_count == 0) return;
         const base = m.pieceLayer();
-        for (m.files, s.fetches) |*f, *slot| {
-            if (f.length <= m.piece_length or f.layer.len != 0) continue;
+        while (s.first_missing < m.files.len and !lacksLayer(m, &m.files[s.first_missing])) s.first_missing += 1;
+        for (m.files[s.first_missing..], s.fetches[s.first_missing..]) |*f, *slot| {
+            if (!lacksLayer(m, f)) continue;
             const n = merkle.layerLength(f.length, base);
             const chunk = chunkLength(n);
             if (slot.* == null) {
@@ -1552,15 +1667,19 @@ pub const Swarm = struct {
                 return s.send(p, .{ .hash_request = r });
             }
         }
+        // Looking through all files again for each of its messages would cost too much.
+        p.hashes_rest_until = now + 1000;
+    }
+
+    fn lacksLayer(m: *const Metainfo, f: *const metainfo.File) bool {
+        return f.root != null and f.length > m.piece_length and f.layer.len == 0;
     }
 
     fn unaskHashes(s: *Swarm, p: *Peer) void {
         const r = p.hash_pending orelse return;
         p.hash_pending = null;
         if (s.fetches.len == 0) return;
-        for (s.m.?.files, s.fetches) |*f, *slot| if (slot.*) |*x| {
-            if (std.mem.eql(u8, &f.root.?, &r.root)) x.asked.unset(r.index / r.length);
-        };
+        for (s.withRoot(&r.root)) |i| if (s.fetches[i]) |*x| x.asked.unset(r.index / r.length);
     }
 
     fn freeFetch(s: *Swarm, x: *LayerFetch) void {
@@ -1577,9 +1696,9 @@ pub const Swarm = struct {
         const top = merkle.rootOfLayer(own, r.base);
         if (!merkle.proves(top, r.index / r.length, hashes[own.len..], &r.root)) return s.close(p, .bad_data);
         const m = &s.m.?;
-        for (m.files, s.fetches) |*f, *slot| {
-            const x = &(slot.* orelse continue);
-            if (!std.mem.eql(u8, &f.root.?, &r.root)) continue;
+        const same = s.withRoot(&r.root);
+        for (same) |file| {
+            const x = &(s.fetches[file] orelse continue);
             const from = r.index * 32;
             if (from >= x.hashes.len) return error.ProtocolError;
             const n = @min(own.len, x.hashes.len - from);
@@ -1587,15 +1706,16 @@ pub const Swarm = struct {
             x.chunks.set(r.index / r.length);
             if (x.chunks.count() != x.chunks.bit_length) continue;
             const layer = try s.arena.allocator().dupe(u8, x.hashes);
-            m.setLayer(&r.root, layer) catch return error.ProtocolError;
-            s.freeFetch(x);
-            slot.* = null;
+            m.setLayerOf(same, layer) catch return error.ProtocolError;
             // Identical files share the layer, and their requests end with it.
-            for (m.files, s.fetches) |*g, *other| if (other.*) |*y| {
-                if (g.layer.len == 0) continue;
-                s.freeFetch(y);
-                other.* = null;
-            };
+            for (same) |i| {
+                const f = &m.files[i];
+                if (f.length <= m.piece_length) continue;
+                s.missing -= 1;
+                s.known.setRangeValue(piecesOf(m, f), true);
+                if (s.fetches[i]) |*y| s.freeFetch(y);
+                s.fetches[i] = null;
+            }
             break;
         }
         try s.fillAll(now);
@@ -1612,9 +1732,9 @@ pub const Swarm = struct {
 
     fn collectHashes(s: *Swarm, p: *Peer, r: *const wire.HashRange) (Allocator.Error || error{Refused})![]u8 {
         const m = &s.m.?;
-        const file = for (m.files, 0..) |*f, i| {
-            if (f.root) |*root| if (std.mem.eql(u8, root, &r.root)) break i;
-        } else return error.Refused;
+        const same = s.withRoot(&r.root);
+        if (same.len == 0) return error.Refused;
+        const file = same[0];
         const f = &m.files[file];
         const piece_layer = m.pieceLayer();
         const height = merkle.layersAbove(merkle.blockCount(f.length));
@@ -1763,10 +1883,12 @@ pub const Swarm = struct {
             if (now -| p.sent_at > keep_alive_interval and waiting(p) == 0) try s.send(p, .keep_alive);
             if (p.remote_pex != 0 and s.pexAllowed() and now -| p.pex_at > pex_interval and waiting(p) < output_mark) try s.tellPeers(p, now);
         }
+        try s.chokeStalled(now);
         if (now -| s.choke_at >= choke_interval) {
             s.choke_at = now;
             try s.round(now);
         }
+        try s.fillSlots(now);
         try s.fillAll(now);
     }
 };

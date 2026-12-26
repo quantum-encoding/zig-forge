@@ -90,6 +90,38 @@ test "only one encoding is accepted" {
     _ = try bencode.parse(a, "d0:i1e1:ai1e2:aai1e1:bi1e1:\xffi1ee", .{});
 }
 
+test "what is read takes no more memory than it needs" {
+    const Asked = struct {
+        most: usize = 0,
+        fn allocator(c: *@This()) std.mem.Allocator {
+            return .{ .ptr = c, .vtable = &.{ .alloc = alloc, .resize = std.mem.Allocator.noResize, .remap = std.mem.Allocator.noRemap, .free = free } };
+        }
+        fn alloc(ctx: *anyopaque, n: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.most += n;
+            return testing.allocator.rawAlloc(n, alignment, ra);
+        }
+        fn free(_: *anyopaque, m: []u8, alignment: std.mem.Alignment, ra: usize) void {
+            testing.allocator.rawFree(m, alignment, ra);
+        }
+    };
+    const count = 100_000;
+    for ([_][]const u8{ "i0e", "le", "de", "li0ee", "d0:0:e" }, [_]usize{ 1, 1, 1, 2, 2 }) |small, values| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(testing.allocator);
+        try text.append(testing.allocator, 'l');
+        for (0..count) |_| try text.appendSlice(testing.allocator, small);
+        try text.append(testing.allocator, 'e');
+        var asked: Asked = .{};
+        var arena: std.heap.ArenaAllocator = .init(asked.allocator());
+        defer arena.deinit();
+        const v = try bencode.parse(arena.allocator(), text.items, .{});
+        try testing.expectEqual(count, v.list.len);
+        errdefer std.debug.print("{s}: {d} bytes for each value\n", .{ small, asked.most / count / values });
+        try testing.expect(asked.most < count * values * 150);
+    }
+}
+
 test "depth and the number of values are bounded" {
     var arena = arenaFor(testing.allocator);
     defer arena.deinit();
@@ -375,6 +407,7 @@ test "paths that leave the directory, or meet" {
     // An overlong "/", and a right-to-left override.
     try testing.expectError(error.UnsafePath, parseV1(a, "d6:lengthi1e4:pathl2:\xc0\xafee"));
     try testing.expectError(error.UnsafePath, parseV1(a, "d6:lengthi1e4:pathl4:a\u{202e}ee"));
+    try testing.expectError(error.UnsafePath, parseV1(a, "d6:lengthi1e4:pathl3:a\u{61c}ee"));
     try testing.expectError(error.UnsafePath, parseV1(a, "d6:lengthi1e4:pathlee"));
     try testing.expectError(error.UnsafePath, metainfo.parse(a, "d4:infod6:lengthi1e4:name2:.." ++ v1_tail ++ "e"));
     try testing.expectError(error.PathConflict, parseV1(a, "d6:lengthi1e4:pathl1:aee" ++ "d6:lengthi1e4:pathl1:aee"));

@@ -1,7 +1,7 @@
 # zig_bittorrent
 
 `zig_bittorrent` reads and writes torrent files (BitTorrent version 1, version 2 and hybrids) and
-magnet links, and exchanges the files with peers over TCP. `zbt` is its command line tool, meant
+magnet links, and exchanges the files with peers over TCP and uTP. `zbt` is its command line tool, meant
 for moving large files between machines of one's own.
 
 Peers are the ones you name, those that connect, and those that trackers and other peers tell of.
@@ -95,6 +95,13 @@ name at a time and follows no symbolic link. `src/net.zig` is one thread with on
 - One peer can hold at most a few MiB of memory. Unfinished pieces take up to 64 MiB for each
   torrent, or two pieces if that is more.
 
+- A peer that asks for more than 1 MiB of answers without reading any is left. One that says that it
+  wants nothing gives its slot back, and so does one that has read nothing for five seconds. A free
+  slot goes to whose host has the fewest.
+- In IPv6 all addresses with the same first 64 bits count as one host, for the number of its
+  connections and for its share of the DHT node's tables. Of those who only begin a uTP connection the
+  oldest makes room for the newest.
+
 Not there: rate limits, choosing files, web seeds, super-seeding, allowed-fast sets, BitTorrent's
 obfuscation (MSE). A hybrid known only by its version 1 hash needs a peer that speaks version 2.
 While `zbt` checks a disk it does nothing else.
@@ -129,6 +136,10 @@ Good to know:
 | Damaged torrents | libtorrent 2.1.3 | `tools/read_compare.py`: 80,000 on 25 Dec 2026, which found three rules missing here; since then none is accepted here and refused there, but for files beyond libtorrent's largest |
 | Examples | BEP 3, 5, 9, 29, 42, 44 | `zig build test` |
 | Exchanges | libtorrent 2.1.3 | `tools/interop.py`: 62 cases in network namespaces, both directions, every version, torrent files and magnet links, chains of five, peer exchange, a peer that serves damaged data, interruption, encryption, closed groups, trackers (with Debian's opentracker), uTP with and without loss, the DHT with torrents and items in both directions, strangers that send noise, nothing or too many requests |
+
+`zig build attack -Doptimize=ReleaseSafe` makes three programs that attack the library: `attack-cost`
+(what one peer's messages cost), `attack-swarm` (strangers around an honest pair) and `attack-udp` (the
+DHT node and uTP). Someone other than the author has audited it: [AUDIT.md](AUDIT.md).
 
 `src/swarm_tests.zig` lets swarms talk to each other through memory with liars, floods, damaged and
 disordered messages and failing allocations; there the author's code judges itself.

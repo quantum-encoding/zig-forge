@@ -14,7 +14,7 @@ pub fn checkComponent(name: []const u8) error{ UnsafePath, PathTooLong }!void {
     while (it.nextCodepoint()) |c| switch (c) {
         0...0x1f, 0x7f...0x9f, '/', '\\' => return error.UnsafePath,
         // Marks that reorder or hide what follows them on a terminal.
-        0x200b...0x200f, 0x2028...0x202e, 0x2060...0x2069, 0xfeff => return error.UnsafePath,
+        0x061c, 0x200b...0x200f, 0x2028...0x202e, 0x2060...0x2069, 0xfeff => return error.UnsafePath,
         else => {},
     };
 }
