@@ -121,6 +121,7 @@ test "a key" {
     const offer = (try p.event()).?.login;
     try expectEqualStrings("me", offer.user);
     try expectEqual(p.key.publicKey(), offer.how.key_offer);
+    try expectEqual(null, offer.signature);
     try p.s.answer(true);
     try p.expectHeard(.{ @as(u8, 60), "ssh-ed25519", &blob });
     // The yes to the offer has let nobody in.
@@ -134,6 +135,12 @@ test "a key" {
     try p.signed("me", &p.c.session_id.?, null);
     const login = (try p.event()).?.login;
     try expectEqual(p.key.publicKey(), login.how.key);
+    // Another process can check it from what it knows itself.
+    var buf: [512]u8 = undefined;
+    const signature = ssh.keys.signatureBlob(login.signature.?);
+    try login.how.key.verify(ssh.keys.proofOf(&buf, &p.c.session_id.?, "me", login.how.key).?, &signature);
+    try expectError(error.BadSignature, login.how.key.verify(ssh.keys.proofOf(&buf, &p.c.session_id.?, "root", login.how.key).?, &signature));
+    try expect(ssh.keys.proofOf(&buf, &p.c.session_id.?, &@as([ssh.server.max_user]u8, @splat('x')), login.how.key) != null);
     try p.s.answer(false);
     try p.refused();
     try expectEqual(3, p.s.failures);

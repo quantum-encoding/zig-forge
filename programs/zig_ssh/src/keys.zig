@@ -78,7 +78,7 @@ pub fn blobFingerprint(blob: []const u8) [50]u8 {
     return out;
 }
 
-fn parseSignature(blob: []const u8) wire.Error![64]u8 {
+pub fn parseSignature(blob: []const u8) wire.Error![64]u8 {
     var r: wire.Reader = .init(blob);
     // zig-lens-ignore: EQL-FOR-SECRETS the name of a public algorithm
     if (!std.mem.eql(u8, try r.string(), algorithm)) return error.Malformed;
@@ -89,6 +89,24 @@ fn parseSignature(blob: []const u8) wire.Error![64]u8 {
 
 pub fn signatureBlob(signature: [64]u8) [signature_blob_length]u8 {
     return signature_head.* ++ signature;
+}
+
+/// What a user signs to log in with a key (RFC 4252 section 7); null for a name longer than any server takes.
+pub fn proofOf(buf: *[512]u8, session_id: *const [32]u8, user: []const u8, key: PublicKey) ?[]const u8 {
+    var w: wire.Writer = .init(buf);
+    write(&w, session_id, user, key) catch return null;
+    return w.written();
+}
+
+fn write(w: *wire.Writer, session_id: *const [32]u8, user: []const u8, key: PublicKey) wire.Writer.Full!void {
+    try w.string(session_id);
+    try w.byte(50); // SSH_MSG_USERAUTH_REQUEST
+    try w.string(user);
+    try w.string("ssh-connection");
+    try w.string("publickey");
+    try w.boolean(true);
+    try w.string(algorithm);
+    try w.string(&key.blob());
 }
 
 /// Whoever holds a private key. The key itself may live elsewhere.
