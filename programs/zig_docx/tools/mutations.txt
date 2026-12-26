@@ -1,0 +1,64 @@
+# Steps of the readers and writers that refuse nothing, for the tests to notice.
+zip ==> return std.ascii.eqlIgnoreCase(a, b); ==> return std.mem.eql(u8, a, b);
+zip ==> return exact orelse last; ==> return last;
+zip ==> if (exact != null) return null; ==> 
+docx ==> try take(&self.nodes_left, 1);\n        if (self.current_hyperlink_url) ==> if (self.current_hyperlink_url)
+docx ==> if (self.current_hyperlink_url) |url| try take(&self.repeated_left, url.len); ==> 
+docx ==> if (label) |l| try take(&self.repeated_left, l.len); ==> 
+docx ==> try ParserState.take(&state.repeated_left, text.len); ==> 
+docx ==> for (counts[lvl + 1 ..]) |*deeper| deeper.* = 0; ==> 
+docx ==> if (counts[lvl] == 0) start else counts[lvl] +| 1 ==> if (counts[lvl] == 0) @min(start, 1) else counts[lvl] +| 1
+docx ==> xml.getRelAttr(es.attrs, "embed") ==> xml.getAttr(es.attrs, "embed-")
+docx ==> if (same) return data; ==> if (same or data.len > 0) return data;
+rels ==> if (!entry.found_existing) entry.value_ptr.* = i; ==> entry.value_ptr.* = i;
+styles ==> if (!entry.found_existing) entry.value_ptr.* = i; ==> entry.value_ptr.* = i;
+styles ==> s.base = index.get(s.based_on); ==> s.base = null;
+styles ==> or std.mem.eql(u8, v, "off") ==> 
+numbering ==> if (!num.found_existing) num.value_ptr.* = a; ==> num.value_ptr.* = a;
+numbering ==> .start = o.start orelse defined.level.start ==> .start = defined.level.start
+mdx ==> '{' => true, ==> '{' => false,
+mdx ==> '}' => how.braces, ==> '}' => false,
+mdx ==> '[' => how.bracketed or before == ']', ==> '[' => how.bracketed,
+mdx ==> '(', ':' => before == ']', ==> '(', ':' => false,
+mdx ==> ']' => how.bracketed or i + 1 == text.len and ==> ']' => how.bracketed and i + 1 == text.len and
+mdx ==> '&' => startsEntity(text[i..]), ==> '&' => false,
+mdx ==> '!' => i + 1 == text.len and after == '[', ==> '!' => false,
+mdx ==> '\\' => i + 1 == text.len or std.ascii.isPrint(after) ==> '\\' => std.ascii.isPrint(after)
+mdx ==> '<' => try w.writeAll("&lt;"), ==> '<' => try w.writeAll("<"),
+mdx ==> if (how.bracketed) " " else &.{c} ==> &.{c}
+mdx ==> line_start.* = c == '\n' or c == '\r'; ==> line_start.* = false;
+mdx ==> (startsWithWord(text[i..], "import") or startsWithWord(text[i..], "export")) ==> startsWithWord(text[i..], "import")
+mdx ==> if (c == '&' and startsEntity(url[i..])) return false; ==> 
+mdx ==> '&' => try w.writeAll(if (startsEntity(url[i..])) "&amp;" else "&"), ==> '&' => try w.writeAll(if (i > url.len) "&amp;" else "&"),
+mdx ==> if (entry.found_existing) return self.refs.items[entry.value_ptr.*]; ==> 
+mdx ==> else => c.* = '_', ==> else => {},
+mdx ==> var start = base.len -| max_image_name; ==> var start: usize = 0;
+mdx ==> for (0..@min(p.numbering_level, max_list_level)) ==> for (0..p.numbering_level)
+md_parser ==> @min(indent / 2, level_count - 1) ==> indent / 2
+md_parser ==> trimmed.len >= "<!---->".len and ==> trimmed.len >= 4 and
+md_parser ==> if (line[end] == '\\' and end + 1 < line.len and line[end + 1] == '|') end += 1; ==> 
+md_parser ==> if (widths.items.len != column_count) return false; ==> if (widths.items.len > column_count + 9) return false;
+md_parser ==> if (i - at <= MAX_BRACKET_TEXT) close[at] = i; ==> close[at] = i;
+md_parser ==> if (std.mem.indexOfPos(u8, before, from, self.needle)) |at| self.at = at; ==> if (before.len > text.len) self.at = null;
+md_parser ==> (c == '(' or c == ':') and i > 0 and text[i - 1] == ']' ==> false
+md_parser ==> if (c == '&' and std.mem.startsWith(u8, text[i..], "&lt;")) { ==> if (false) {
+md_parser ==> if (attrs.len <= MAX_SPAN_ATTRS) ==> if (true)
+md_parser ==> if (self.open_text.items.len > 0 and !sameLook(self.open, style)) try self.flush(); ==> 
+md_parser ==> const searched = self.from orelse return self.search(text, from); ==> const searched = from + 1; if (true) return self.search(text, from);
+docx_writer ==> if (self.index.get(url)) |i| return self.formatRId(i); ==> 
+docx_writer ==> std.ascii.isAlphanumeric(lower[ext_len]) ==> lower[ext_len] != 0
+docx_writer ==> if (!entry.found_existing) entry.value_ptr.* = images.entries.items[idx].rel_id; ==> entry.value_ptr.* = images.entries.items[idx].rel_id;
+docx_writer ==> @min(p.numbering_level, max_list_level) ==> p.numbering_level
+docx_writer ==> and !std.mem.eql(u8, char, "\u{FFFE}") ==> 
+docx_writer ==> std.unicode.utf8ValidateSlice(text[i..][0..n]) ==> true
+xlsx ==> options.budget.cells -= 1; ==> 
+xlsx ==> options.budget.text -= value.len; ==> 
+xlsx ==> if (!rel.is_worksheet) continue; ==> 
+xlsx ==> if (!std.mem.startsWith(u8, target, "/")) try ==> try
+xlsx ==> _ = parts.pop() else ==> {} else
+xlsx ==> book.shared_strings_path orelse "xl/sharedStrings.xml" ==> "xl/sharedStrings.xml"
+xlsx ==> book.styles_path orelse "xl/styles.xml" ==> "xl/styles.xml"
+xlsx ==> next_row = n +| 1;\n                        row_is_placed = true; ==> 
+xlsx ==> try mdx.writeText(&text.writer, sheet.cells[i].value, .{}, &line_start, ' '); ==> try text.writer.writeAll(sheet.cells[i].value); line_start = true;
+xlsx ==> std.mem.eql(u8, trimmed, "1") or std.mem.eql(u8, trimmed, "true") ==> std.mem.eql(u8, trimmed, "1")
+word_diff ==> self.pairs_left -= pairs; ==> 

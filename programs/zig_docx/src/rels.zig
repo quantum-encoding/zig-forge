@@ -23,6 +23,13 @@ pub const Relationship = struct {
 
 pub fn parseRelationships(allocator: std.mem.Allocator, xml_data: []const u8) ![]Relationship {
     var rels: std.ArrayListUnmanaged(Relationship) = .empty;
+    errdefer {
+        for (rels.items) |rel| {
+            allocator.free(rel.id);
+            allocator.free(rel.target);
+        }
+        rels.deinit(allocator);
+    }
 
     var parser = xml.XmlParser.init(xml_data);
     while (parser.next()) |event| {
@@ -45,10 +52,14 @@ pub fn parseRelationships(allocator: std.mem.Allocator, xml_data: []const u8) ![
                     else
                         .other;
 
+                    const owned_id = try allocator.dupe(u8, id);
+                    errdefer allocator.free(owned_id);
+                    // An attribute value: "?a=1&amp;b=2" means "?a=1&b=2".
+                    const owned_target = try xml.decodeAlloc(allocator, target);
+                    errdefer allocator.free(owned_target);
                     try rels.append(allocator, .{
-                        .id = try allocator.dupe(u8, id),
-                        // An attribute value: "?a=1&amp;b=2" means "?a=1&b=2".
-                        .target = try xml.decodeAlloc(allocator, target),
+                        .id = owned_id,
+                        .target = owned_target,
                         .rel_type = rel_type,
                         .external = std.mem.eql(u8, target_mode, "External"),
                     });
@@ -58,7 +69,21 @@ pub fn parseRelationships(allocator: std.mem.Allocator, xml_data: []const u8) ![
         }
     }
 
+    try parser.finish();
     return rels.toOwnedSlice(allocator);
+}
+
+/// Relationship id to place in the list. Of two with one id the first counts.
+pub const RelIndex = std.StringHashMapUnmanaged(usize);
+
+pub fn indexRels(allocator: std.mem.Allocator, rels: []const Relationship) !RelIndex {
+    var index: RelIndex = .empty;
+    errdefer index.deinit(allocator);
+    for (rels, 0..) |rel, i| {
+        const entry = try index.getOrPut(allocator, rel.id);
+        if (!entry.found_existing) entry.value_ptr.* = i;
+    }
+    return index;
 }
 
 pub fn findRelById(rels: []const Relationship, id: []const u8) ?*const Relationship {

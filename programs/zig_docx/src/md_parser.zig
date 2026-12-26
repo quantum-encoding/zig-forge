@@ -40,6 +40,7 @@ const std = @import("std");
 const test_alloc = @import("test_alloc.zig");
 const docx = @import("docx.zig");
 const LayoutSettings = @import("docx_writer.zig").LayoutSettings;
+const level_count = @import("numbering.zig").level_count;
 const StyleType = @import("styles.zig").StyleType;
 const isSafeLinkUrl = @import("mdx.zig").isSafeLinkUrl;
 
@@ -183,7 +184,7 @@ pub fn parseMarkdownWith(allocator: std.mem.Allocator, markdown: []const u8, opt
 
         // ── HTML comment directives ──
         const trimmed = std.mem.trim(u8, line, " \t");
-        if (std.mem.startsWith(u8, trimmed, "<!--") and std.mem.endsWith(u8, trimmed, "-->")) {
+        if (trimmed.len >= "<!---->".len and std.mem.startsWith(u8, trimmed, "<!--") and std.mem.endsWith(u8, trimmed, "-->")) {
             const comment = std.mem.trim(u8, trimmed[4 .. trimmed.len - 3], " \t");
             if (std.mem.startsWith(u8, comment, "letterhead:")) {
                 const path = std.mem.trim(u8, comment["letterhead:".len..], " \t");
@@ -366,8 +367,13 @@ fn parseHeading(line: []const u8) ?HeadingResult {
 
 const ListItem = struct { text: []const u8, level: u8 };
 
+/// Two spaces per nesting level, as deep as a .docx has them.
+fn listLevel(indent: usize) u8 {
+    return @intCast(@min(indent / 2, level_count - 1));
+}
+
 fn parseUnorderedListItem(line: []const u8) ?ListItem {
-    var indent: u8 = 0;
+    var indent: usize = 0;
     var i: usize = 0;
     while (i < line.len and (line[i] == ' ' or line[i] == '\t')) : (i += 1) {
         indent += if (line[i] == '\t') 4 else 1;
@@ -378,14 +384,14 @@ fn parseUnorderedListItem(line: []const u8) ?ListItem {
     {
         return .{
             .text = std.mem.trim(u8, line[i + 2 ..], " \t"),
-            .level = indent / 2, // 2 spaces per nesting level
+            .level = listLevel(indent),
         };
     }
     return null;
 }
 
 fn parseOrderedListItem(line: []const u8) ?ListItem {
-    var indent: u8 = 0;
+    var indent: usize = 0;
     var i: usize = 0;
     while (i < line.len and (line[i] == ' ' or line[i] == '\t')) : (i += 1) {
         indent += if (line[i] == '\t') 4 else 1;
@@ -397,7 +403,7 @@ fn parseOrderedListItem(line: []const u8) ?ListItem {
     if (line[i] == '.' and i + 1 < line.len and line[i + 1] == ' ') {
         return .{
             .text = std.mem.trim(u8, line[i + 2 ..], " \t"),
-            .level = indent / 2,
+            .level = listLevel(indent),
         };
     }
     return null;
@@ -434,11 +440,22 @@ fn parseTableRow(allocator: std.mem.Allocator, line: []const u8) !docx.TableRow 
         cells.deinit(allocator);
     }
 
-    // Split by | and trim, skipping leading/trailing empty segments
-    var iter = std.mem.splitScalar(u8, line, '|');
-    while (iter.next()) |segment| {
-        const cell_text = std.mem.trim(u8, segment, " \t");
-        if (cell_text.len == 0 and (cells.items.len == 0 or iter.peek() == null)) continue;
+    var unescaped: std.ArrayList(u8) = .empty;
+    defer unescaped.deinit(allocator);
+
+    // Split by | and trim, skipping leading/trailing empty segments. A `\|`
+    // is a `|` in the cell's text, whatever mark it stands in (GFM, 4.10).
+    var start: usize = 0;
+    while (start <= line.len) {
+        var end = start;
+        unescaped.clearRetainingCapacity();
+        while (end < line.len and line[end] != '|') : (end += 1) {
+            if (line[end] == '\\' and end + 1 < line.len and line[end + 1] == '|') end += 1;
+            try unescaped.append(allocator, line[end]);
+        }
+        start = end + 1;
+        const cell_text = std.mem.trim(u8, unescaped.items, " \t");
+        if (cell_text.len == 0 and (cells.items.len == 0 or end == line.len)) continue;
 
         const runs = try parseInlineFormatting(allocator, cell_text);
         const paras = allocator.alloc(docx.Paragraph, 1) catch |err| {
@@ -533,6 +550,7 @@ const PendingTable = struct {
         defer widths.deinit(allocator);
         var borderless = false;
         var any = false;
+        const column_count = self.columns();
         var it = std.mem.tokenizeAny(u8, trimmed[1 .. trimmed.len - 1], " \t");
         while (it.next()) |tok| {
             if (std.mem.eql(u8, tok, "borders=none")) {
@@ -546,7 +564,7 @@ const PendingTable = struct {
                     if (w == 0) return false;
                     try widths.append(allocator, w);
                 }
-                if (widths.items.len != self.columns()) return false;
+                if (widths.items.len != column_count) return false;
             } else return false;
             any = true;
         }
@@ -772,23 +790,75 @@ fn parseSpanAttrs(attrs: []const u8, base: docx.Run) ?docx.Run {
     return if (any) style else null;
 }
 
-/// Index of the `]` matching the `[` at `start`, counting nested pairs.
-fn findBracketClose(text: []const u8, start: usize) ?usize {
-    var depth: u32 = 1;
-    var i = start + 1;
-    const limit = @min(text.len, start + 1 + MAX_BRACKET_TEXT);
-    while (i < limit) : (i += 1) {
-        if (text[i] == '\\') {
-            i += 1;
+/// For every `[` in `text` the index of the `]` that matches it, counting
+/// nested pairs and passing over escaped characters; 0 where there is none
+/// within MAX_BRACKET_TEXT. Null when `text` has no `[`.
+fn matchBrackets(allocator: std.mem.Allocator, text: []const u8) !?[]usize {
+    const first = std.mem.indexOfScalar(u8, text, '[') orelse return null;
+    const close = try allocator.alloc(usize, text.len);
+    errdefer allocator.free(close);
+    @memset(close, 0);
+    var open: std.ArrayList(usize) = .empty;
+    defer open.deinit(allocator);
+    // The first bracket may be escaped: then nobody asks for its match, and the
+    // brackets inside it still find theirs.
+    var i = first;
+    while (i < text.len) : (i += 1) switch (text[i]) {
+        '\\' => i += 1,
+        '[' => try open.append(allocator, i),
+        ']' => if (open.pop()) |at| {
+            if (i - at <= MAX_BRACKET_TEXT) close[at] = i;
+        },
+        else => {},
+    };
+    return close;
+}
+
+/// The first `needle` at or after a position. It remembers what it has gone
+/// through, so positions that move forward, or a little back, cost one pass.
+const NextOf = struct {
+    needle: []const u8,
+    from: ?usize = null,
+    at: ?usize = null,
+
+    fn find(self: *NextOf, text: []const u8, from: usize) ?usize {
+        const searched = self.from orelse return self.search(text, from);
+        if (from >= searched) {
+            if (self.at == null or self.at.? >= from) return self.at;
+            return self.search(text, from);
+        }
+        const before = text[0..@min(text.len, searched + self.needle.len - 1)];
+        if (std.mem.indexOfPos(u8, before, from, self.needle)) |at| self.at = at;
+        self.from = from;
+        return self.at;
+    }
+
+    fn search(self: *NextOf, text: []const u8, from: usize) ?usize {
+        self.from = from;
+        self.at = std.mem.indexOfPos(u8, text, from, self.needle);
+        return self.at;
+    }
+};
+
+/// Longest attribute list a marked span may have.
+const MAX_SPAN_ATTRS: usize = 1024;
+
+/// `text` with the backslashes of its escapes taken out. Caller frees.
+fn unescapeAlloc(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.ensureTotalCapacityPrecise(allocator, text.len);
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        if (std.mem.startsWith(u8, text[i..], "&lt;")) {
+            try out.append(allocator, '<');
+            i += 3;
             continue;
         }
-        if (text[i] == '[') depth += 1;
-        if (text[i] == ']') {
-            depth -= 1;
-            if (depth == 0) return i;
-        }
+        if (isEscape(text, i)) i += 1;
+        try out.append(allocator, text[i]);
     }
-    return null;
+    return out.toOwnedSlice(allocator);
 }
 
 /// The closing `delim` of a `~~…~~` / `==…==` mark opened just before `from`:
@@ -802,9 +872,17 @@ fn findCloser(text: []const u8, from: usize, delim: []const u8) ?usize {
     return null;
 }
 
+/// Whether a backslash at `i` keeps the character after it as typed. In `](`
+/// and `]:` it does so too, though `\\(` alone stays, as TeX has it.
+fn isEscape(text: []const u8, i: usize) bool {
+    if (text[i] != '\\' or i + 1 == text.len) return false;
+    const c = text[i + 1];
+    return isEscapable(c) or (c == '(' or c == ':') and i > 0 and text[i - 1] == ']';
+}
+
 fn isEscapable(c: u8) bool {
     return switch (c) {
-        '\\', '`', '*', '~', '=', '[', ']', '{', '}' => true,
+        '\\', '`', '*', '~', '=', '[', ']', '{', '}', '<', '&', '!' => true,
         else => false,
     };
 }
@@ -817,7 +895,7 @@ fn isEscapable(c: u8) bool {
 ///   {--deleted--}  {++inserted++}  {~~old~>new~~}  {==highlighted==}
 ///
 /// Marks nest with each other and with bold and italic. A backslash before
-/// one of ``\ ` * ~ = [ ] { }`` keeps that character as typed.
+/// one of ``\ ` * ~ = [ ] { } < & !`` keeps that character as typed, and `&lt;` is `<`.
 pub fn parseInlineFormatting(allocator: std.mem.Allocator, text: []const u8) ![]docx.Run {
     return parseInlineMarked(allocator, text, .{});
 }
@@ -827,18 +905,25 @@ pub fn parseInlineMarked(allocator: std.mem.Allocator, text: []const u8, marks: 
     var p = InlineParser{ .allocator = allocator, .marks = marks };
     errdefer p.deinit();
     try p.parseInto(text, .{ .text = "" }, 0);
+    try p.flush();
 
     // A paragraph with no runs at all is invisible; keep one empty run.
     if (p.runs.items.len == 0) try p.runs.append(allocator, .{ .text = "" });
-    return p.runs.toOwnedSlice(allocator);
+    const runs = try p.runs.toOwnedSlice(allocator);
+    p.open_text.deinit(allocator);
+    return runs;
 }
 
 const InlineParser = struct {
     allocator: std.mem.Allocator,
     marks: MarkColors,
     runs: std.ArrayListUnmanaged(docx.Run) = .empty,
+    /// The run plain text is being added to, when `open_text` has any.
+    open: docx.Run = .{ .text = "" },
+    open_text: std.ArrayList(u8) = .empty,
 
     fn deinit(self: *InlineParser) void {
+        self.open_text.deinit(self.allocator);
         for (self.runs.items) |r| {
             if (r.text.len > 0) self.allocator.free(r.text);
             if (r.hyperlink_url) |u| self.allocator.free(u);
@@ -847,22 +932,28 @@ const InlineParser = struct {
         self.runs.deinit(self.allocator);
     }
 
-    /// Append `text` in `style`, joined onto the previous run when the two
-    /// look the same (an escape splits text that reads as one run).
+    /// Append `text` in `style`, joined onto the plain text before it when the
+    /// two look the same (an escape splits text that reads as one run).
     fn plain(self: *InlineParser, style: docx.Run, text: []const u8) !void {
         if (text.len == 0) return;
-        if (self.runs.items.len > 0) {
-            const last = &self.runs.items[self.runs.items.len - 1];
-            if (last.text.len > 0 and sameLook(last.*, style) and joinable(last.*) and joinable(style)) {
-                const joined = try std.mem.concat(self.allocator, u8, &.{ last.text, text });
-                self.allocator.free(last.text);
-                last.text = joined;
-                return;
-            }
-        }
-        var run = style;
-        run.text = try self.allocator.dupe(u8, text);
-        errdefer self.allocator.free(run.text);
+        if (self.open_text.items.len > 0 and !sameLook(self.open, style)) try self.flush();
+        self.open = style;
+        try self.open_text.appendSlice(self.allocator, text);
+    }
+
+    fn flush(self: *InlineParser) !void {
+        if (self.open_text.items.len == 0) return;
+        try self.runs.ensureUnusedCapacity(self.allocator, 1);
+        var run = self.open;
+        run.text = try self.allocator.dupe(u8, self.open_text.items);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
+        self.runs.appendAssumeCapacity(run);
+        self.open_text.clearRetainingCapacity();
+    }
+
+    /// Append a run that no text joins: code, a link or a picture.
+    fn single(self: *InlineParser, run: docx.Run) !void {
+        try self.flush();
         try self.runs.append(self.allocator, run);
     }
 
@@ -875,28 +966,43 @@ const InlineParser = struct {
         // text, later openers of that kind are not searched for again.
         var no_strike_close = false;
         var no_mark_close = false;
-        var no_critic_close = false;
+        var next_tick: NextOf = .{ .needle = "`" };
+        var next_paren: NextOf = .{ .needle = ")" };
+        var next_brace: NextOf = .{ .needle = "}" };
+        var next_arrow: NextOf = .{ .needle = "~>" };
+        var critic_closers: [4]NextOf = .{ .{ .needle = "--}" }, .{ .needle = "++}" }, .{ .needle = "==}" }, .{ .needle = "~~}" } };
+        const brackets = try matchBrackets(self.allocator, text);
+        defer if (brackets) |b| self.allocator.free(b);
 
         while (i < text.len) {
             const c = text[i];
 
             // Backslash escape: the next character is kept, not interpreted.
-            if (c == '\\' and i + 1 < text.len and isEscapable(text[i + 1])) {
+            if (isEscape(text, i)) {
                 try self.plain(style, text[plain_start..i]);
                 plain_start = i + 1;
                 i += 2;
                 continue;
             }
 
+            // The one entity: `<` cannot always have a backslash (mdx.writeText).
+            if (c == '&' and std.mem.startsWith(u8, text[i..], "&lt;")) {
+                try self.plain(style, text[plain_start..i]);
+                try self.plain(style, "<");
+                i += 4;
+                plain_start = i;
+                continue;
+            }
+
             // Inline code
             if (c == '`') {
-                if (std.mem.indexOfScalarPos(u8, text, i + 1, '`')) |end| {
+                if (next_tick.find(text, i + 1)) |end| {
                     try self.plain(style, text[plain_start..i]);
                     var code = style;
                     code.is_code = true;
                     code.text = try self.allocator.dupe(u8, text[i + 1 .. end]);
                     errdefer self.allocator.free(code.text);
-                    try self.runs.append(self.allocator, code);
+                    try self.single(code);
                     i = end + 1;
                     plain_start = i;
                     continue;
@@ -904,13 +1010,16 @@ const InlineParser = struct {
             }
 
             // CriticMarkup: {--deleted--} {++inserted++} {==highlighted==} {~~old~>new~~}
-            if (c == '{' and !no_critic_close and i + 2 < text.len and text[i + 1] == text[i + 2]) {
+            if (c == '{' and i + 2 < text.len and text[i + 1] == text[i + 2]) {
                 const m = text[i + 1];
-                if (m == '-' or m == '+' or m == '=' or m == '~') {
-                    const closer = [3]u8{ m, m, '}' };
-                    if (std.mem.indexOfPos(u8, text, i + 3, &closer)) |close| {
+                if (std.mem.indexOfScalar(u8, "-+=~", m)) |kind| {
+                    if (critic_closers[kind].find(text, i + 3)) |close| {
                         const inner = text[i + 3 .. close];
-                        const arrow = if (m == '~') std.mem.indexOf(u8, inner, "~>") else null;
+                        const arrow: ?usize = blk: {
+                            if (m != '~') break :blk null;
+                            const at = next_arrow.find(text, i + 3) orelse break :blk null;
+                            break :blk if (at + 2 <= close) at - (i + 3) else null;
+                        };
                         if (m != '~' or arrow != null) {
                             try self.plain(style, text[plain_start..i]);
                             switch (m) {
@@ -930,8 +1039,6 @@ const InlineParser = struct {
                             plain_start = i;
                             continue;
                         }
-                    } else if (std.mem.indexOfScalarPos(u8, text, i + 3, '}') == null) {
-                        no_critic_close = true;
                     }
                 }
             }
@@ -956,15 +1063,15 @@ const InlineParser = struct {
 
             // Image ![alt](path): the run carries the path until the image is resolved.
             if (c == '!' and i + 1 < text.len and text[i + 1] == '[') {
-                if (findBracketClose(text, i + 1)) |close_bracket| {
+                if (closeOf(brackets, i + 1)) |close_bracket| {
                     if (close_bracket + 1 < text.len and text[close_bracket + 1] == '(') {
-                        if (std.mem.indexOfScalarPos(u8, text, close_bracket + 2, ')')) |close_paren| {
+                        if (next_paren.find(text, close_bracket + 2)) |close_paren| {
                             try self.plain(style, text[plain_start..i]);
-                            const alt_text = try self.allocator.dupe(u8, text[i + 2 .. close_bracket]);
+                            const alt_text = try unescapeAlloc(self.allocator, text[i + 2 .. close_bracket]);
                             errdefer self.allocator.free(alt_text);
                             const img_path = try self.allocator.dupe(u8, text[close_bracket + 2 .. close_paren]);
                             errdefer self.allocator.free(img_path);
-                            try self.runs.append(self.allocator, .{ .text = alt_text, .image_rel_id = img_path });
+                            try self.single(.{ .text = alt_text, .image_rel_id = img_path });
                             i = close_paren + 1;
                             plain_start = i;
                             continue;
@@ -975,10 +1082,10 @@ const InlineParser = struct {
 
             // Link [text](url), or a marked span [text]{color=… bg=… strike underline}
             if (c == '[') {
-                if (findBracketClose(text, i)) |close_bracket| {
+                if (closeOf(brackets, i)) |close_bracket| {
                     const next: u8 = if (close_bracket + 1 < text.len) text[close_bracket + 1] else 0;
                     if (next == '(') {
-                        if (std.mem.indexOfScalarPos(u8, text, close_bracket + 2, ')')) |close_paren| {
+                        if (next_paren.find(text, close_bracket + 2)) |close_paren| {
                             try self.plain(style, text[plain_start..i]);
                             // H3 (writer side) — scheme allowlist. An unsafe
                             // destination (javascript:, data:, file:, …) must
@@ -986,21 +1093,23 @@ const InlineParser = struct {
                             // relationship in the DOCX; keep the visible text,
                             // drop the hyperlink.
                             const url_src = text[close_bracket + 2 .. close_paren];
-                            const link_text = try self.allocator.dupe(u8, text[i + 1 .. close_bracket]);
+                            const link_text = try unescapeAlloc(self.allocator, text[i + 1 .. close_bracket]);
                             errdefer self.allocator.free(link_text);
                             const url = if (isSafeLinkUrl(url_src)) try self.allocator.dupe(u8, url_src) else null;
                             errdefer if (url) |u| self.allocator.free(u);
                             var link = style;
                             link.text = link_text;
                             link.hyperlink_url = url;
-                            try self.runs.append(self.allocator, link);
+                            try self.single(link);
                             i = close_paren + 1;
                             plain_start = i;
                             continue;
                         }
                     } else if (next == '{') {
-                        if (std.mem.indexOfScalarPos(u8, text, close_bracket + 2, '}')) |close_brace| {
-                            if (parseSpanAttrs(text[close_bracket + 2 .. close_brace], style)) |span_style| {
+                        if (next_brace.find(text, close_bracket + 2)) |close_brace| {
+                            const attrs = text[close_bracket + 2 .. close_brace];
+                            const marked = if (attrs.len <= MAX_SPAN_ATTRS) parseSpanAttrs(attrs, style) else null;
+                            if (marked) |span_style| {
                                 try self.plain(style, text[plain_start..i]);
                                 try self.parseInto(text[i + 1 .. close_bracket], span_style, depth + 1);
                                 i = close_brace + 1;
@@ -1016,7 +1125,8 @@ const InlineParser = struct {
             if (c == '*') {
                 var star_count: usize = 0;
                 while (i + star_count < text.len and text[i + star_count] == '*' and star_count < 3) star_count += 1;
-                // Find a closing run of at least as many asterisks. A longer run
+                // Find a closing run of at least as many asterisks. A search in vain
+                // means there is none, so all of them together take one pass. A longer run
                 // closes with its last ones; the rest belong to marks opened inside.
                 var search_from = i + star_count;
                 var matched = false;
@@ -1061,9 +1171,9 @@ fn optRgbEql(a: ?docx.Rgb, b: ?docx.Rgb) bool {
     return std.mem.eql(u8, &a.?, &b.?);
 }
 
-/// A run plain text may be joined onto: not code, a link or an image.
-fn joinable(r: docx.Run) bool {
-    return !r.is_code and r.hyperlink_url == null and r.image_rel_id == null;
+fn closeOf(brackets: ?[]const usize, open: usize) ?usize {
+    const close = (brackets orelse return null)[open];
+    return if (close == 0) null else close;
 }
 
 // ── YAML frontmatter parser ─────────────────────────────────────

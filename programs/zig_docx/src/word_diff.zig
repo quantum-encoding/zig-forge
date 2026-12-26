@@ -36,6 +36,21 @@ pub const Segment = struct {
 /// search needs grows as the product of the two lengths.
 pub const MAX_CELLS: usize = 4_000_000;
 
+/// Token pairs that may still be compared for a whole document. Past them two
+/// texts are not searched for what they share: one replaces the other.
+pub const Effort = struct {
+    pairs_left: u64 = 1 << 32,
+
+    /// Whether `before` and `after` may still be compared. Their lengths
+    /// bound their numbers of tokens.
+    pub fn take(self: *Effort, before: []const u8, after: []const u8) bool {
+        const pairs = @min(@as(u64, before.len + 1) * (after.len + 1), MAX_CELLS) + before.len + after.len;
+        if (pairs > self.pairs_left) return false;
+        self.pairs_left -= pairs;
+        return true;
+    }
+};
+
 /// The tokens of `text`: alternating runs of whitespace and of everything
 /// else, which concatenated give `text` back.
 pub fn tokenize(allocator: std.mem.Allocator, text: []const u8) ![][]const u8 {

@@ -280,7 +280,7 @@ const Converter = struct {
     /// Write `![Image n](name)` for a picture and carry its bytes along; false
     /// when the document does not hold it.
     fn imageRef(self: *Converter, rid: []const u8) !bool {
-        const rel = zdocx.rels.findRelById(self.doc.relationships, rid) orelse return false;
+        const rel = self.doc.findRel(rid) orelse return false;
         var bytes: ?[]const u8 = null;
         for (self.doc.media) |m| {
             if (zdocx.mediaNameMatches(m.name, rel.target)) {

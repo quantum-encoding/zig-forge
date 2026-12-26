@@ -433,6 +433,7 @@ fn buildDocument(arena: Allocator, sheet: *const Sheet) !docx.Document {
     try rows.append(arena, .{ .cells = try arena.dupe(docx.TableCell, header_cells[0..widths.len]), .header = true, .cant_split = true });
 
     var runs: std.ArrayListUnmanaged(docx.Run) = .empty;
+    var effort: word_diff.Effort = .{};
     for (sheet.groups) |group| {
         if (group.name.len > 0) {
             // keepNext holds the name row on the page of the first item under it.
@@ -443,7 +444,10 @@ fn buildDocument(arena: Allocator, sheet: *const Sheet) !docx.Document {
             });
         }
         for (group.items) |item| {
-            const segs = try word_diff.diffWords(arena, item.before, item.after);
+            const segs: []const word_diff.Segment = if (effort.take(item.before, item.after))
+                try word_diff.diffWords(arena, item.before, item.after)
+            else
+                try arena.dupe(word_diff.Segment, &.{.{ .kind = .changed, .before = item.before, .after = item.after }});
             const where = try b.cell(&.{try b.paragraph(&.{.{ .text = item.where, .bold = true }}, .{})}, null, 1);
             const note: ?docx.Paragraph = if (item.note.len > 0)
                 try b.paragraph(&.{.{ .text = item.note, .italic = true, .fg = sheet.colors.note, .half_points = 17 }}, .{})
@@ -570,6 +574,9 @@ pub fn compareDocx(arena: Allocator, before_docx: []const u8, after_docx: []cons
 
     const ops = try word_diff.diffTokens(arena, ta, tb);
 
+    var effort: word_diff.Effort = .{};
+    var scratch: std.heap.ArenaAllocator = .init(arena);
+    defer scratch.deinit();
     var groups: std.ArrayListUnmanaged(Group) = .empty;
     var items: std.ArrayListUnmanaged(Item) = .empty;
     var group_name: []const u8 = "";
@@ -595,12 +602,15 @@ pub fn compareDocx(arena: Allocator, before_docx: []const u8, after_docx: []cons
         }
         // Pair each removed paragraph with the next added one most like it
         // (in order); what is left over was removed or added outright.
+        // Past `effort` they are not compared, and nothing is paired.
         var next_b = b0;
         for (a0..ia) |ra| {
             var best: ?usize = null;
             var best_score: f32 = PAIR_SIMILARITY;
             for (next_b..ib) |cb| {
-                const score = try word_diff.similarity(arena, ta[ra], tb[cb]);
+                if (!effort.take(ta[ra], tb[cb])) break;
+                const score = try word_diff.similarity(scratch.allocator(), ta[ra], tb[cb]);
+                _ = scratch.reset(.retain_capacity);
                 if (score >= best_score) {
                     best = cb;
                     best_score = score;

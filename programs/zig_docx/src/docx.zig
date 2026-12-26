@@ -195,6 +195,14 @@ pub const MediaFile = struct {
 pub const MAX_MEDIA_FILES: usize = 1024;
 pub const MAX_MEDIA_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 
+/// Paragraphs, runs, rows and cells a document may have in all. Each takes
+/// only a few bytes in a file that is packed well, and a hundred here.
+pub const MAX_NODES: usize = 4 * 1024 * 1024;
+
+/// Bytes a document may take in text that it holds once and shows many times:
+/// link targets, list labels, notes.
+pub const MAX_REPEATED_BYTES: usize = 256 * 1024 * 1024;
+
 /// M7 — reduce a `word/`-relative ZIP entry path to a safe `media/<basename>`.
 ///
 /// ZIP entry names are attacker-controlled: `word/media/../../../etc/passwd`
@@ -204,7 +212,7 @@ pub const MAX_MEDIA_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 /// safe path component under `media/`.
 pub fn sanitizeMediaName(rel_path: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, rel_path, "media/")) return null;
-    const tail = rel_path["media/".len ..];
+    const tail = rel_path["media/".len..];
 
     // Must be exactly one component: no separators of either flavour.
     if (tail.len == 0 or tail.len > 128) return null;
@@ -241,57 +249,79 @@ pub const Document = struct {
     // Owned sub-allocations (freed in deinit)
     relationships: []const rels.Relationship = &[_]rels.Relationship{},
     style_map: []const styles.StyleInfo = &[_]styles.StyleInfo{},
+    /// Where in `relationships` each id is; empty when they were not read
+    /// from a file.
+    rel_index: rels.RelIndex = .empty,
+
+    /// The relationship a link or picture names.
+    pub fn findRel(self: *const Document, id: []const u8) ?*const rels.Relationship {
+        if (self.rel_index.count() == 0) return rels.findRelById(self.relationships, id);
+        return &self.relationships[self.rel_index.get(id) orelse return null];
+    }
 
     pub fn deinit(self: *Document) void {
-        for (self.elements) |elem| {
-            switch (elem) {
-                .paragraph => |p| freeParagraph(self.allocator, &p),
-                .table => |t| {
-                    for (t.rows) |row| {
-                        for (row.cells) |cell| {
-                            for (cell.paragraphs) |p| freeParagraph(self.allocator, &p);
-                            self.allocator.free(cell.paragraphs);
-                        }
-                        self.allocator.free(row.cells);
-                    }
-                    self.allocator.free(t.rows);
-                    // col_widths and col_weights are heap-allocated by builders
-                    // that set them (fra.zig, the Markdown parser's layout
-                    // mode); the DOCX parser leaves both as the empty default.
-                    // Guard on len so freeing the static empty slice is a no-op.
-                    if (t.col_widths.len > 0) self.allocator.free(t.col_widths);
-                    if (t.col_weights.len > 0) self.allocator.free(t.col_weights);
-                },
-            }
-        }
+        self.rel_index.deinit(self.allocator);
+        for (self.elements) |elem| freeElement(self.allocator, elem);
         self.allocator.free(self.elements);
-        for (self.media) |m| {
-            self.allocator.free(m.data);
-            self.allocator.free(m.name);
-        }
+        freeMedia(self.allocator, self.media);
         self.allocator.free(self.media);
-        for (self.relationships) |rel| {
-            self.allocator.free(rel.id);
-            self.allocator.free(rel.target);
-        }
-        if (self.relationships.len > 0) self.allocator.free(self.relationships);
-        for (self.style_map) |s| {
-            self.allocator.free(s.id);
-            if (s.based_on.len > 0) self.allocator.free(s.based_on);
-        }
-        if (self.style_map.len > 0) self.allocator.free(self.style_map);
-    }
-
-    fn freeParagraph(allocator: std.mem.Allocator, p: *const Paragraph) void {
-        for (p.runs) |run| {
-            if (run.text.len > 0) allocator.free(run.text);
-            if (run.hyperlink_url) |url| allocator.free(url);
-            if (run.image_rel_id) |rel| allocator.free(rel);
-        }
-        allocator.free(p.runs);
-        if (p.list_label) |l| allocator.free(l);
+        freeRels(self.allocator, self.relationships);
+        styles.freeStyles(self.allocator, self.style_map);
     }
 };
+
+fn freeMedia(allocator: std.mem.Allocator, media: []const MediaFile) void {
+    for (media) |m| {
+        allocator.free(m.data);
+        allocator.free(m.name);
+    }
+}
+
+fn freeRels(allocator: std.mem.Allocator, relationships: []const rels.Relationship) void {
+    for (relationships) |rel| {
+        allocator.free(rel.id);
+        allocator.free(rel.target);
+    }
+    if (relationships.len > 0) allocator.free(relationships);
+}
+
+fn freeElement(allocator: std.mem.Allocator, elem: Element) void {
+    switch (elem) {
+        .paragraph => |p| freeParagraph(allocator, p),
+        .table => |t| {
+            for (t.rows) |row| freeRow(allocator, row);
+            allocator.free(t.rows);
+            // col_widths and col_weights are heap-allocated by builders
+            // that set them (fra.zig, the Markdown parser's layout
+            // mode); the DOCX parser leaves both as the empty default.
+            // Guard on len so freeing the static empty slice is a no-op.
+            if (t.col_widths.len > 0) allocator.free(t.col_widths);
+            if (t.col_weights.len > 0) allocator.free(t.col_weights);
+        },
+    }
+}
+
+fn freeRow(allocator: std.mem.Allocator, row: TableRow) void {
+    for (row.cells) |cell| freeCell(allocator, cell);
+    allocator.free(row.cells);
+}
+
+fn freeCell(allocator: std.mem.Allocator, cell: TableCell) void {
+    for (cell.paragraphs) |p| freeParagraph(allocator, p);
+    allocator.free(cell.paragraphs);
+}
+
+fn freeParagraph(allocator: std.mem.Allocator, p: Paragraph) void {
+    for (p.runs) |run| freeRun(allocator, run);
+    allocator.free(p.runs);
+    if (p.list_label) |l| allocator.free(l);
+}
+
+fn freeRun(allocator: std.mem.Allocator, run: Run) void {
+    if (run.text.len > 0) allocator.free(run.text);
+    if (run.hyperlink_url) |url| allocator.free(url);
+    if (run.image_rel_id) |rel| allocator.free(rel);
+}
 
 // =============================================================================
 // Parser State Machine
@@ -301,10 +331,7 @@ pub const Document = struct {
 const max_list_level: u8 = 8;
 
 /// One numbered list's running count at each level.
-const ListCount = struct {
-    num_id: u32,
-    counts: [max_list_level + 1]u32 = @splat(0),
-};
+const ListCounts = [max_list_level + 1]u32;
 
 /// Tables are at most this many columns wide in Word; a span or offset past
 /// it is a mistake or an attack.
@@ -386,7 +413,13 @@ const ParserState = struct {
     /// The document's numbering definitions (borrowed for the parse).
     numbering: numbering.Numbering = .{},
     /// Each numbered list's running count per level, by numId.
-    list_counts: std.ArrayListUnmanaged(ListCount) = .empty,
+    list_counts: std.AutoHashMapUnmanaged(u32, ListCounts) = .empty,
+    /// Where the relationships and styles are, by id.
+    rel_index: rels.RelIndex = .empty,
+    style_index: styles.StyleIndex = .empty,
+    /// How much of MAX_NODES and MAX_REPEATED_BYTES is left.
+    nodes_left: usize = MAX_NODES,
+    repeated_left: usize = MAX_REPEATED_BYTES,
 
     // Current run being built
     current_text: std.ArrayListUnmanaged(u8),
@@ -420,19 +453,37 @@ const ParserState = struct {
         };
     }
 
+    /// Frees what was read and is not part of a document yet: everything,
+    /// when reading ends with an error.
     fn deinit(self: *ParserState) void {
+        const a = self.allocator;
         if (self.interrupted) |*held| {
-            held.runs.deinit(self.allocator);
-            held.text.deinit(self.allocator);
+            for (held.runs.items) |run| freeRun(a, run);
+            held.runs.deinit(a);
+            held.text.deinit(a);
         }
-        self.box_paragraphs.deinit(self.allocator);
-        self.note_refs.deinit(self.allocator);
-        self.list_counts.deinit(self.allocator);
-        self.current_text.deinit(self.allocator);
-        self.current_runs.deinit(self.allocator);
-        self.cell_paragraphs.deinit(self.allocator);
-        self.row_cells.deinit(self.allocator);
-        self.table_rows.deinit(self.allocator);
+        for (self.elements.items) |elem| freeElement(a, elem);
+        self.elements.deinit(a);
+        for (self.box_paragraphs.items) |p| freeParagraph(a, p);
+        self.box_paragraphs.deinit(a);
+        self.note_refs.deinit(a);
+        self.list_counts.deinit(a);
+        self.rel_index.deinit(a);
+        self.style_index.deinit(a);
+        self.current_text.deinit(a);
+        for (self.current_runs.items) |run| freeRun(a, run);
+        self.current_runs.deinit(a);
+        for (self.cell_paragraphs.items) |p| freeParagraph(a, p);
+        self.cell_paragraphs.deinit(a);
+        for (self.row_cells.items) |cell| freeCell(a, cell);
+        self.row_cells.deinit(a);
+        for (self.table_rows.items) |row| freeRow(a, row);
+        self.table_rows.deinit(a);
+    }
+
+    fn take(left: *usize, n: usize) error{TooLarge}!void {
+        if (n > left.*) return error.TooLarge;
+        left.* -= n;
     }
 
     fn finishRun(self: *ParserState) !void {
@@ -444,24 +495,11 @@ const ParserState = struct {
     /// which stays in force: one w:r can hold text, a picture and more text.
     fn emitRun(self: *ParserState) !void {
         if (self.current_text.items.len == 0 and self.current_image_rel == null) return;
+        try take(&self.nodes_left, 1);
+        if (self.current_hyperlink_url) |url| try take(&self.repeated_left, url.len);
 
-        const text = if (self.current_text.items.len > 0)
-            try self.allocator.dupe(u8, self.current_text.items)
-        else
-            "";
-
-        // Dupe pointer-into-XML strings so they outlive the XML buffer
-        const hyper_url = if (self.current_hyperlink_url) |url|
-            try self.allocator.dupe(u8, url)
-        else
-            null;
-        const img_rel = if (self.current_image_rel) |rel|
-            try self.allocator.dupe(u8, rel)
-        else
-            null;
-
-        try self.current_runs.append(self.allocator, .{
-            .text = text,
+        var run: Run = .{
+            .text = "",
             .bold = self.current_bold,
             .italic = self.current_italic,
             .underline = self.current_underline,
@@ -469,9 +507,13 @@ const ParserState = struct {
             .highlight = self.current_highlight,
             .fg = self.current_fg,
             .bg = self.current_bg,
-            .hyperlink_url = hyper_url,
-            .image_rel_id = img_rel,
-        });
+        };
+        // Copies: the text goes on, the link and the picture outlive the XML.
+        errdefer freeRun(self.allocator, run);
+        if (self.current_text.items.len > 0) run.text = try self.allocator.dupe(u8, self.current_text.items);
+        if (self.current_hyperlink_url) |url| run.hyperlink_url = try self.allocator.dupe(u8, url);
+        if (self.current_image_rel) |rel| run.image_rel_id = try self.allocator.dupe(u8, rel);
+        try self.current_runs.append(self.allocator, run);
 
         self.current_text.items.len = 0;
         // Don't clear hyperlink_url here — it persists across runs within a hyperlink
@@ -488,20 +530,17 @@ const ParserState = struct {
         self.current_bg = null;
     }
 
-    /// The next number at a level of a numbered list: its start the first
-    /// time, one more after that. A deeper level starts again after it, as
-    /// Word restarts a sub-list under each new item.
-    fn nextListNumber(self: *ParserState, num_id: u32, ilvl: u8, start: u32) !u32 {
+    /// The count of a numbered list with the next number at `ilvl`: its start
+    /// the first time, one more after that. A deeper level starts again after
+    /// it, as Word restarts a sub-list under each new item.
+    fn countListItem(self: *ParserState, num_id: u32, ilvl: u8, start: u32) !*const ListCounts {
         const lvl = @min(ilvl, max_list_level);
-        const entry = for (self.list_counts.items) |*c| {
-            if (c.num_id == num_id) break c;
-        } else blk: {
-            try self.list_counts.append(self.allocator, .{ .num_id = num_id });
-            break :blk &self.list_counts.items[self.list_counts.items.len - 1];
-        };
-        entry.counts[lvl] = if (entry.counts[lvl] == 0) start else entry.counts[lvl] + 1;
-        for (entry.counts[lvl + 1 ..]) |*deeper| deeper.* = 0;
-        return entry.counts[lvl];
+        const entry = try self.list_counts.getOrPut(self.allocator, num_id);
+        const counts = entry.value_ptr;
+        if (!entry.found_existing) counts.* = @splat(0);
+        counts[lvl] = if (counts[lvl] == 0) start else counts[lvl] +| 1;
+        for (counts[lvl + 1 ..]) |*deeper| deeper.* = 0;
+        return counts;
     }
 
     fn finishParagraph(self: *ParserState) !void {
@@ -525,10 +564,10 @@ const ParserState = struct {
             if (num_id) |id| {
                 if (self.numbering.level(id, level)) |lvl| {
                     if (lvl.format == .ordered) {
-                        list_number = try self.nextListNumber(id, level, lvl.start);
-                        for (self.list_counts.items) |*c| {
-                            if (c.num_id == id) label = try self.numbering.label(self.allocator, id, level, &c.counts);
-                        }
+                        const counts = try self.countListItem(id, level, lvl.start);
+                        list_number = counts[@min(level, max_list_level)];
+                        label = try self.numbering.label(self.allocator, id, level, counts);
+                        if (label) |l| try take(&self.repeated_left, l.len);
                     }
                 }
             }
@@ -557,6 +596,7 @@ const ParserState = struct {
         }
         if (!is_list) list_number = null;
 
+        try take(&self.nodes_left, 1);
         const para = Paragraph{
             .style = self.current_style,
             .runs = try self.current_runs.toOwnedSlice(self.allocator),
@@ -566,12 +606,18 @@ const ParserState = struct {
             .list_number = list_number,
             .list_label = label,
         };
+        label = null;
 
         if (self.box_depth > 0) {
+            errdefer freeParagraph(self.allocator, para);
             try self.box_paragraphs.append(self.allocator, para);
         } else {
-            try self.placeParagraph(para);
-            for (self.box_paragraphs.items) |boxed| try self.placeParagraph(boxed);
+            {
+                errdefer freeParagraph(self.allocator, para);
+                try self.reserveParagraphs(1 + self.box_paragraphs.items.len);
+            }
+            self.placeParagraph(para);
+            for (self.box_paragraphs.items) |boxed| self.placeParagraph(boxed);
             self.box_paragraphs.clearRetainingCapacity();
         }
 
@@ -582,11 +628,21 @@ const ParserState = struct {
         self.current_num_id = null;
     }
 
-    fn placeParagraph(self: *ParserState, para: Paragraph) !void {
+    fn reserveParagraphs(self: *ParserState, n: usize) !void {
         if (self.in_table_cell) {
-            try self.cell_paragraphs.append(self.allocator, para);
+            try self.cell_paragraphs.ensureUnusedCapacity(self.allocator, n);
         } else {
-            try self.elements.append(self.allocator, .{ .paragraph = para });
+            try self.elements.ensureUnusedCapacity(self.allocator, n);
+        }
+    }
+
+    fn placeParagraph(self: *ParserState, para: Paragraph) void {
+        if (self.in_table_cell) {
+            // zig-lens-ignore: ASSUME-CAPACITY reserved by reserveParagraphs
+            self.cell_paragraphs.appendAssumeCapacity(para);
+        } else {
+            // zig-lens-ignore: ASSUME-CAPACITY reserved by reserveParagraphs
+            self.elements.appendAssumeCapacity(.{ .paragraph = para });
         }
     }
 
@@ -623,6 +679,7 @@ const ParserState = struct {
         if (self.box_depth > 0) return;
         const held = self.interrupted orelse return;
         self.interrupted = null;
+        for (self.current_runs.items) |run| freeRun(self.allocator, run);
         self.current_runs.deinit(self.allocator);
         self.current_text.deinit(self.allocator);
         self.current_runs = held.runs;
@@ -644,7 +701,10 @@ const ParserState = struct {
     }
 
     fn finishCell(self: *ParserState) !void {
-        try self.row_cells.append(self.allocator, .{
+        try take(&self.nodes_left, 1);
+        try self.row_cells.ensureUnusedCapacity(self.allocator, 1);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
+        self.row_cells.appendAssumeCapacity(.{
             .paragraphs = try self.cell_paragraphs.toOwnedSlice(self.allocator),
             .col_span = self.current_col_span,
         });
@@ -652,13 +712,19 @@ const ParserState = struct {
     }
 
     fn finishRow(self: *ParserState) !void {
-        try self.table_rows.append(self.allocator, .{
+        try take(&self.nodes_left, 1);
+        try self.table_rows.ensureUnusedCapacity(self.allocator, 1);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
+        self.table_rows.appendAssumeCapacity(.{
             .cells = try self.row_cells.toOwnedSlice(self.allocator),
         });
     }
 
     fn finishTable(self: *ParserState) !void {
-        try self.elements.append(self.allocator, .{
+        try take(&self.nodes_left, 1);
+        try self.elements.ensureUnusedCapacity(self.allocator, 1);
+        // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
+        self.elements.appendAssumeCapacity(.{
             .table = .{
                 .rows = try self.table_rows.toOwnedSlice(self.allocator),
             },
@@ -708,6 +774,7 @@ const ParserState = struct {
             // The row starts this many columns in: an empty cell holds them.
             const skipped = std.fmt.parseInt(u16, xml.getAttr(es.attrs, "val") orelse "", 10) catch 0;
             if (self.in_table_row and !self.in_table_cell and skipped > 0) {
+                try take(&self.nodes_left, 1);
                 try self.row_cells.append(self.allocator, .{ .col_span = @min(skipped, max_table_columns) });
             }
         } else if (std.mem.eql(u8, name, "tc")) {
@@ -727,7 +794,8 @@ const ParserState = struct {
         } else if (self.in_para_props and std.mem.eql(u8, name, "pStyle")) {
             // Paragraph style reference
             if (xml.getAttr(es.attrs, "val")) |style_id| {
-                if (styles.findStyleById(self.style_map, style_id)) |info| {
+                if (self.style_index.get(style_id)) |at| {
+                    const info = &self.style_map[at];
                     self.current_style = info.style_type;
                     self.current_style_info = info;
                 } else {
@@ -749,9 +817,9 @@ const ParserState = struct {
         } else if (std.mem.eql(u8, name, "hyperlink")) {
             self.in_hyperlink = true;
             // Look up relationship for URL
-            if (xml.getAttr(es.attrs, "id")) |rid| {
-                if (rels.findRelById(self.relationships, rid)) |rel| {
-                    self.current_hyperlink_url = rel.target;
+            if (xml.getRelAttr(es.attrs, "id")) |rid| {
+                if (self.rel_index.get(rid)) |at| {
+                    self.current_hyperlink_url = self.relationships[at].target;
                 }
             }
         } else if (std.mem.eql(u8, name, "r")) {
@@ -780,7 +848,7 @@ const ParserState = struct {
             self.in_drawing = true;
         } else if (self.in_drawing and std.mem.eql(u8, name, "blip")) {
             // Image reference: r:embed="rId4"
-            if (xml.getAttr(es.attrs, "embed")) |rid| {
+            if (xml.getRelAttr(es.attrs, "embed")) |rid| {
                 try self.emitRun(); // the text in front of the picture
                 self.current_image_rel = rid;
                 try self.emitRun();
@@ -984,6 +1052,7 @@ fn parseNotes(allocator: std.mem.Allocator, data: []const u8) ![]Note {
         },
         .text => |t| if (in_text and id != null and skip == 0) try text.appendSlice(allocator, t),
     };
+    try parser.finish();
     return notes.toOwnedSlice(allocator);
 }
 
@@ -994,8 +1063,7 @@ fn appendNotes(allocator: std.mem.Allocator, archive: *zip.ZipArchive, state: *P
     var parts: [2][]Note = .{ &.{}, &.{} };
     defer for (parts) |notes| freeNotes(allocator, notes);
     for ([_][]const u8{ "word/footnotes.xml", "word/endnotes.xml" }, &parts) |path, *notes| {
-        const entry = archive.findEntry(path) orelse continue;
-        const data = try archive.extract(entry);
+        const data = try readPart(allocator, archive, path) orelse continue;
         defer allocator.free(data);
         notes.* = try parseNotes(allocator, data);
     }
@@ -1006,6 +1074,8 @@ fn appendNotes(allocator: std.mem.Allocator, archive: *zip.ZipArchive, state: *P
 
     for (state.note_refs.items, 1..) |ref, n| {
         const text = by_id[@intFromBool(ref.endnote)].get(ref.id) orelse continue;
+        try ParserState.take(&state.nodes_left, 2);
+        try ParserState.take(&state.repeated_left, text.len);
         const runs = try allocator.alloc(Run, 1);
         errdefer allocator.free(runs);
         const line = try std.fmt.allocPrint(allocator, "[{d}] {s}", .{ n, text });
@@ -1015,11 +1085,7 @@ fn appendNotes(allocator: std.mem.Allocator, archive: *zip.ZipArchive, state: *P
     }
 }
 
-/// An ST_OnOff attribute: absent means on; "0", "false" and "off" mean off.
-fn onOffValue(val: ?[]const u8) bool {
-    const v = val orelse return true;
-    return !(std.mem.eql(u8, v, "0") or std.mem.eql(u8, v, "false") or std.mem.eql(u8, v, "off"));
-}
+const onOffValue = styles.onOffValue;
 
 // Make classifyStyleId accessible from styles module
 pub const classifyStyleId = styles.classifyStyleId;
@@ -1028,19 +1094,38 @@ pub const classifyStyleId = styles.classifyStyleId;
 // Public API
 // =============================================================================
 
+/// An entry's data, owned by `allocator`, which need not be the archive's.
+fn extractWith(allocator: std.mem.Allocator, archive: *zip.ZipArchive, entry: *const zip.Entry) ![]u8 {
+    const data = try archive.extract(entry);
+    const same = archive.allocator.ptr == allocator.ptr and archive.allocator.vtable == allocator.vtable;
+    if (same) return data;
+    defer archive.allocator.free(data);
+    return allocator.dupe(u8, data);
+}
+
+/// The part called `path` as UTF-8, or null when the archive has none.
+/// Caller frees.
+pub fn readPart(allocator: std.mem.Allocator, archive: *zip.ZipArchive, path: []const u8) !?[]u8 {
+    const entry = archive.findEntry(path) orelse return null;
+    return try xml.toUtf8(allocator, try extractWith(allocator, archive, entry));
+}
+
+/// The document in `archive`. One that is damaged, breaks off or passes a
+/// limit is an error, never a shorter document; only a picture that cannot be
+/// read is left out of `media`, while the text still refers to it.
 pub fn parseDocument(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Document {
     // 1. Parse relationships
     var relationships: []const rels.Relationship = &[_]rels.Relationship{};
-    if (archive.findEntry("word/_rels/document.xml.rels")) |entry| {
-        const rels_xml = try archive.extract(entry);
+    errdefer freeRels(allocator, relationships);
+    if (try readPart(allocator, archive, "word/_rels/document.xml.rels")) |rels_xml| {
         defer allocator.free(rels_xml);
         relationships = try rels.parseRelationships(allocator, rels_xml);
     }
 
     // 2. Parse styles (optional)
     var style_map: []const styles.StyleInfo = &[_]styles.StyleInfo{};
-    if (archive.findEntry("word/styles.xml")) |entry| {
-        const styles_xml = try archive.extract(entry);
+    errdefer styles.freeStyles(allocator, style_map);
+    if (try readPart(allocator, archive, "word/styles.xml")) |styles_xml| {
         defer allocator.free(styles_xml);
         style_map = try styles.parseStyles(allocator, styles_xml);
     }
@@ -1048,21 +1133,21 @@ pub fn parseDocument(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Do
     // 3. Parse numbering (optional): which lists are numbered, and from where.
     var list_numbering: numbering.Numbering = .{};
     defer list_numbering.deinit(allocator);
-    if (archive.findEntry("word/numbering.xml")) |entry| {
-        const numbering_xml = try archive.extract(entry);
+    if (try readPart(allocator, archive, "word/numbering.xml")) |numbering_xml| {
         defer allocator.free(numbering_xml);
         list_numbering = try numbering.parseNumbering(allocator, numbering_xml);
     }
 
     // 4. Parse document.xml
-    const doc_entry = archive.findEntry("word/document.xml") orelse
+    const doc_xml = try readPart(allocator, archive, "word/document.xml") orelse
         return error.InvalidDocx;
-    const doc_xml = try archive.extract(doc_entry);
     defer allocator.free(doc_xml);
 
     var state = ParserState.init(allocator, relationships, style_map);
     state.numbering = list_numbering;
     defer state.deinit();
+    state.rel_index = try rels.indexRels(allocator, relationships);
+    state.style_index = try styles.indexStyles(allocator, style_map);
     var parser = xml.XmlParser.init(doc_xml);
     // A run holding only a space (`<w:t xml:space="preserve"> </w:t>`) is
     // common in Word output; skipping it would glue the words either side.
@@ -1075,11 +1160,16 @@ pub fn parseDocument(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Do
             .text => |text| try state.handleText(text),
         }
     }
+    try parser.finish();
 
     try appendNotes(allocator, archive, &state);
 
     // 5. Extract media files
     var media: std.ArrayListUnmanaged(MediaFile) = .empty;
+    errdefer {
+        freeMedia(allocator, media.items);
+        media.deinit(allocator);
+    }
     var media_bytes: usize = 0;
     for (archive.entries) |*entry| {
         if (std.mem.startsWith(u8, entry.filename, "word/media/")) {
@@ -1087,34 +1177,41 @@ pub fn parseDocument(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Do
             // document with tens of thousands of tiny images is cheap to build
             // and expensive to hold in the Document model that FFI consumers
             // then walk.
-            if (media.items.len >= MAX_MEDIA_FILES) break;
+            if (media.items.len >= MAX_MEDIA_FILES) return error.TooLarge;
 
             // M7 — the ZIP entry name is attacker-controlled and ends up in the
             // public `Document.media[].name`, which FFI consumers (and the
             // images API) hand back to callers who may write it to disk.
             // Reduce it to a safe basename before it can become a zip-slip.
-            const safe_name = sanitizeMediaName(entry.filename["word/".len ..]) orelse continue;
+            const safe_name = sanitizeMediaName(entry.filename["word/".len..]) orelse continue;
 
-            const data = archive.extract(entry) catch continue;
-            media_bytes += data.len;
-            if (media_bytes > MAX_MEDIA_TOTAL_BYTES) {
-                allocator.free(data);
-                break;
-            }
+            if (entry.uncompressed_size > MAX_MEDIA_TOTAL_BYTES - media_bytes) return error.TooLarge;
+            const data = extractWith(allocator, archive, entry) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => continue,
+            };
             errdefer allocator.free(data);
-            try media.append(allocator, .{
-                .name = try allocator.dupe(u8, safe_name),
-                .data = data,
-            });
+            media_bytes += data.len;
+            const name = try allocator.dupe(u8, safe_name);
+            errdefer allocator.free(name);
+            try media.append(allocator, .{ .name = name, .data = data });
         }
     }
 
+    const media_files = try media.toOwnedSlice(allocator);
+    errdefer {
+        freeMedia(allocator, media_files);
+        allocator.free(media_files);
+    }
+    const elements = try state.elements.toOwnedSlice(allocator);
+    defer state.rel_index = .empty;
     return .{
-        .elements = try state.elements.toOwnedSlice(allocator),
-        .media = try media.toOwnedSlice(allocator),
+        .elements = elements,
+        .media = media_files,
         .allocator = allocator,
         .relationships = relationships,
         .style_map = style_map,
+        .rel_index = state.rel_index,
     };
 }
 
@@ -1230,6 +1327,22 @@ test {
     // Tier-1 external anchors (LibreOffice-authored fixture, CPython-verified
     // CRCs/text, PKWARE APPNOTE + ECMA-376 structural constants).
     _ = @import("tier1_anchors.zig");
+    _ = @import("attack_tests.zig");
+}
+
+test "runs count against the nodes a document may have" {
+    var state = ParserState.init(std.testing.allocator, &.{}, &.{});
+    defer state.deinit();
+    state.nodes_left = 1;
+    try state.handleElementStart(.{ .name = "p", .attrs = .{ .raw = "" }, .self_closing = false });
+    for ([_]bool{ true, false }) |fits| {
+        try state.handleElementStart(.{ .name = "r", .attrs = .{ .raw = "" }, .self_closing = false });
+        try state.handleElementStart(.{ .name = "t", .attrs = .{ .raw = "" }, .self_closing = false });
+        try state.handleText("a");
+        try state.handleElementEnd("t");
+        const end = state.handleElementEnd("r");
+        if (fits) try end else try std.testing.expectError(error.TooLarge, end);
+    }
 }
 
 test "parse minimal document XML" {
@@ -1253,11 +1366,7 @@ test "parse minimal document XML" {
     ;
 
     var state = ParserState.init(allocator, &[_]rels.Relationship{}, &[_]styles.StyleInfo{});
-    defer state.current_text.deinit(allocator);
-    defer state.current_runs.deinit(allocator);
-    defer state.cell_paragraphs.deinit(allocator);
-    defer state.row_cells.deinit(allocator);
-    defer state.table_rows.deinit(allocator);
+    defer state.deinit();
     var parser = xml.XmlParser.init(doc_xml);
 
     while (parser.next()) |event| {
@@ -1308,11 +1417,7 @@ test "paragraph formatting - italic and underline" {
     ;
 
     var state = ParserState.init(allocator, &[_]rels.Relationship{}, &[_]styles.StyleInfo{});
-    defer state.current_text.deinit(allocator);
-    defer state.current_runs.deinit(allocator);
-    defer state.cell_paragraphs.deinit(allocator);
-    defer state.row_cells.deinit(allocator);
-    defer state.table_rows.deinit(allocator);
+    defer state.deinit();
     var parser = xml.XmlParser.init(doc_xml);
 
     while (parser.next()) |event| {
@@ -1367,11 +1472,7 @@ test "table generation with cells and rows" {
     ;
 
     var state = ParserState.init(allocator, &[_]rels.Relationship{}, &[_]styles.StyleInfo{});
-    defer state.current_text.deinit(allocator);
-    defer state.current_runs.deinit(allocator);
-    defer state.cell_paragraphs.deinit(allocator);
-    defer state.row_cells.deinit(allocator);
-    defer state.table_rows.deinit(allocator);
+    defer state.deinit();
     var parser = xml.XmlParser.init(doc_xml);
 
     while (parser.next()) |event| {
@@ -1421,11 +1522,7 @@ test "list items with numbering level" {
     ;
 
     var state = ParserState.init(allocator, &[_]rels.Relationship{}, &[_]styles.StyleInfo{});
-    defer state.current_text.deinit(allocator);
-    defer state.current_runs.deinit(allocator);
-    defer state.cell_paragraphs.deinit(allocator);
-    defer state.row_cells.deinit(allocator);
-    defer state.table_rows.deinit(allocator);
+    defer state.deinit();
     var parser = xml.XmlParser.init(doc_xml);
 
     while (parser.next()) |event| {
@@ -1485,12 +1582,7 @@ test "numId: numbered items count on past a paragraph, restart below, and numId 
     defer list_numbering.deinit(allocator);
     var state = ParserState.init(allocator, &[_]rels.Relationship{}, &[_]styles.StyleInfo{});
     state.numbering = list_numbering;
-    defer state.list_counts.deinit(allocator);
-    defer state.current_text.deinit(allocator);
-    defer state.current_runs.deinit(allocator);
-    defer state.cell_paragraphs.deinit(allocator);
-    defer state.row_cells.deinit(allocator);
-    defer state.table_rows.deinit(allocator);
+    defer state.deinit();
     var parser = xml.XmlParser.init(doc_xml);
     while (parser.next()) |event| {
         switch (event) {
@@ -1541,11 +1633,7 @@ test "text extraction from generated document" {
     ;
 
     var state = ParserState.init(allocator, &[_]rels.Relationship{}, &[_]styles.StyleInfo{});
-    defer state.current_text.deinit(allocator);
-    defer state.current_runs.deinit(allocator);
-    defer state.cell_paragraphs.deinit(allocator);
-    defer state.row_cells.deinit(allocator);
-    defer state.table_rows.deinit(allocator);
+    defer state.deinit();
     var parser = xml.XmlParser.init(doc_xml);
 
     while (parser.next()) |event| {
@@ -1589,11 +1677,7 @@ test "cell colspan parsing" {
     ;
 
     var state = ParserState.init(allocator, &[_]rels.Relationship{}, &[_]styles.StyleInfo{});
-    defer state.current_text.deinit(allocator);
-    defer state.current_runs.deinit(allocator);
-    defer state.cell_paragraphs.deinit(allocator);
-    defer state.row_cells.deinit(allocator);
-    defer state.table_rows.deinit(allocator);
+    defer state.deinit();
     var parser = xml.XmlParser.init(doc_xml);
 
     while (parser.next()) |event| {
@@ -1637,11 +1721,7 @@ test "space-only runs are kept; deleted text and field codes are not run text" {
     ;
 
     var state = ParserState.init(allocator, &[_]rels.Relationship{}, &[_]styles.StyleInfo{});
-    defer state.current_text.deinit(allocator);
-    defer state.current_runs.deinit(allocator);
-    defer state.cell_paragraphs.deinit(allocator);
-    defer state.row_cells.deinit(allocator);
-    defer state.table_rows.deinit(allocator);
+    defer state.deinit();
     var parser = xml.XmlParser.init(doc_xml);
     parser.keep_whitespace = true;
 
@@ -1677,15 +1757,7 @@ test "strike, highlight, colour and shading are read from a run" {
         \\</w:p></w:body></w:document>
     ;
     var state = ParserState.init(allocator, &.{}, &.{});
-    defer {
-        for (state.elements.items) |el| switch (el) {
-            .paragraph => |p| Document.freeParagraph(allocator, &p),
-            .table => {},
-        };
-        state.elements.deinit(allocator);
-        state.current_runs.deinit(allocator);
-        state.current_text.deinit(allocator);
-    }
+    defer state.deinit();
     var parser = xml.XmlParser.init(doc_xml);
     while (parser.next()) |ev| switch (ev) {
         .element_start => |es| try state.handleElementStart(es),
