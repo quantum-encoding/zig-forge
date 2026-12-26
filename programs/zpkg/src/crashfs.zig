@@ -42,6 +42,10 @@ pub const CrashFs = struct {
     cut: bool = false,
     /// Bytes left on the disk; a name takes `name_room`. Not known to `settle` and `afterCut`.
     room: usize = std.math.maxInt(usize),
+    /// What changes now is in /run, in memory, and takes nothing of the disk.
+    in_memory: bool = false,
+    /// Names that can still be made, on a disk that runs out of inodes.
+    names: usize = std.math.maxInt(usize),
     /// Flushes fail for want of room, as where blocks are given out late.
     sync_full: bool = false,
     /// Nothing but /run can be changed.
@@ -72,6 +76,8 @@ pub const CrashFs = struct {
             .unlink = unlink,
             .rmdir = rmdir,
             .syncDir = syncDir,
+            .mkdirOwn = mkdirOwn,
+            .ownAs = ownAs,
         } };
     }
 
@@ -168,7 +174,9 @@ pub const CrashFs = struct {
     const name_room = 64;
 
     fn takeRoom(self: *CrashFs, what: @FieldType(Op, "what")) Error!void {
+        if (self.in_memory) return;
         const nodes = self.nodes.items;
+        if (what == .add and self.names == 0) return error.NoSpaceLeft;
         const needs: usize, const gives: usize = switch (what) {
             .add => .{ name_room, 0 },
             .remove => |o| .{ 0, name_room + nodes[nodes[o.dir].names.get(o.name).?].data.items.len },
@@ -177,6 +185,8 @@ pub const CrashFs = struct {
         };
         if (needs > self.room) return error.NoSpaceLeft;
         self.room = self.room - needs +| gives;
+        if (what == .add) self.names -= 1;
+        if (what == .remove) self.names +|= 1;
     }
 
     fn walk(self: *CrashFs, path: []const u8, follow_last: bool, depth: usize) Error!?u32 {
@@ -224,12 +234,28 @@ pub const CrashFs = struct {
         const ino: u32 = @intCast(self.nodes.items.len);
         try self.nodes.append(self.arena, .{ .kind = .other });
         const a = self.arena;
+        self.in_memory = inMemory(path);
+        defer self.in_memory = false;
         try self.change(.{ .add = .{ .dir = dir, .name = try a.dupe(u8, name), .ino = ino, .kind = kind, .mode = mode, .target = try a.dupe(u8, target) } });
         return ino;
     }
 
+    fn inMemory(path: []const u8) bool {
+        return std.mem.startsWith(u8, path, "run/");
+    }
+
     fn mkdir(ctx: *anyopaque, path: []const u8) Error!void {
         _ = try of(ctx).add(path, .dir, 0o755, "");
+    }
+    fn mkdirOwn(ctx: *anyopaque, path: []const u8) Error!void {
+        _ = try of(ctx).add(path, .dir, 0o700, "");
+    }
+    /// Not a change that a cut can undo: nothing here asks for the mode afterwards but the tests.
+    fn ownAs(ctx: *anyopaque, from: vfs.Handle, to: vfs.Handle) Error!void {
+        const nodes = of(ctx).nodes.items;
+        // Never after something is in it: it may be nobody else's business.
+        if (nodes[@intCast(to)].data.items.len != 0 or nodes[@intCast(to)].mode != 0o600) return error.IoFailed;
+        nodes[@intCast(to)].mode = nodes[@intCast(from)].mode;
     }
     fn createNew(ctx: *anyopaque, path: []const u8, mode: u16) Error!vfs.Handle {
         return try of(ctx).add(path, .file, mode, "");
@@ -317,6 +343,8 @@ pub const CrashFs = struct {
         if (dir_wanted and n.kind != .dir) return error.NotDir;
         if (!dir_wanted and n.kind == .dir) return error.IsDir;
         if (dir_wanted and n.names.count() != 0) return error.DirNotEmpty;
+        self.in_memory = inMemory(path);
+        defer self.in_memory = false;
         try self.change(.{ .remove = .{ .dir = dir, .name = try self.arena.dupe(u8, name) } });
     }
     fn unlink(ctx: *anyopaque, path: []const u8) Error!void {

@@ -50,6 +50,7 @@ pub fn build(b: *std.Build) void {
         .{ "room_tests", optimize },
         .{ "free_tests", optimize },
         .{ "attack_tests", optimize },
+        .{ "due_tests", optimize },
         .{ "trial", optimize },
         .{ "sound", optimize },
         // These replay whole installations thousands of times. ReleaseSafe keeps every check.

@@ -79,6 +79,8 @@ pub fn main(init: std.process.Init) void {
             if (trial) watch(init.io, wait);
             if (c.activate()) |g| {
                 say("generation {d}{s}", .{ g.number, if (trial) ", on trial" else "" });
+                for (c.saved.items) |f| say("/{s} had been changed; that version is now /{s}", .{ f.path, f.copy });
+                for (c.unsaved.items) |p| say("/{s} had been changed and stays: it could not be saved", .{p});
             } else |e| {
                 say("cannot activate: {t}", .{e});
                 if (trial) restart();

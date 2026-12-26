@@ -46,6 +46,9 @@ pub const State = struct {
     /// A plan (/zpkg/plan/N.json) to be carried out, or 0.
     plan: u64 = 0,
     plan_sha256: [32]u8 = @splat(0),
+    /// The highest number of any generation that was ever committed, or 0 when that is not known. It is in
+    /// five bytes that programs older than it ignore and write as zero.
+    highest: u64 = 0,
 
     /// The generation that should be running now.
     pub fn live(s: State) Generation {
@@ -65,6 +68,7 @@ pub const State = struct {
         out[0] = version;
         out[1] = @intFromEnum(s.status);
         out[2] = s.tries;
+        std.mem.writeInt(u40, out[3..8], std.math.cast(u40, s.highest) orelse 0, .little);
         var at: usize = 8;
         for ([_]Generation{ s.target, s.good }) |g| {
             std.mem.writeInt(u64, out[at..][0..8], g.number, .little);
@@ -87,7 +91,7 @@ pub const State = struct {
     /// Kernel paths borrow from `bytes`.
     pub fn decode(bytes: []const u8) ?State {
         if (bytes.len != encoded_len or bytes[0] != version or bytes[1] > 1 or bytes[2] > max_tries) return null;
-        var s: State = .{ .status = @enumFromInt(bytes[1]), .tries = bytes[2] };
+        var s: State = .{ .status = @enumFromInt(bytes[1]), .tries = bytes[2], .highest = std.mem.readInt(u40, bytes[3..8], .little) };
         var at: usize = 8;
         for ([_]*Generation{ &s.target, &s.good }) |g| {
             g.number = std.mem.readInt(u64, bytes[at..][0..8], .little);

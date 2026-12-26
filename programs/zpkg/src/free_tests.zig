@@ -56,7 +56,8 @@ test "leftovers go, each flushed, and what can be gone back to stays" {
     try testing.expectEqual(1 + names_in_machine, kernel.asked);
     var flushed: usize = 0;
     for (w.disk.log.items[from..]) |op| flushed += @intFromBool(op.settled);
-    try testing.expectEqual(in_machine, flushed);
+    // Inside the generation too, before its database goes and after it.
+    try testing.expectEqual(in_machine + 2, flushed);
     try testing.expectEqual(0, try w.c.freeLeftovers());
     _ = try w.c.rollback(2);
     try world.expectNames("libgreet 1.0.0", a, &w.c);
@@ -99,12 +100,29 @@ test "a generation that cannot be read is a leftover only if it is the newest of
     try testing.expect(std.mem.indexOf(u8, ten, "10") != null);
     try fs.mkdirNew("zpkg/gen/10");
     try fs.writeNew("zpkg/gen/10/db.json", 0o644, ten);
+    const pair: zpkg.slots.Pair = .{ .fs = fs, .path = zpkg.state.path, .max = zpkg.state.State.encoded_len, .fixed = zpkg.state.file_size };
+    var s = try w.c.loadState();
+    // The state knows that neither was ever committed.
+    {
+        var d = try w.disk.settle(a);
+        var c = world.clientOn(a, &d);
+        c.sound = world.says_yes.sound();
+        // Unless programs are found in it now.
+        try d.fs().mkdirAll("run/zpkg");
+        try d.fs().replaceLink("/zpkg/gen/10/tree", zpkg.client.current_link);
+        try testing.expectEqual(0, try c.freeLeftovers());
+        try testing.expectEqualStrings("generation 9 cannot be read", c.left_alone);
+        try d.fs().replaceLink("/zpkg/gen/3/tree", zpkg.client.current_link);
+        try testing.expectEqual(in_machine + 1, try c.freeLeftovers());
+        try testing.expectEqual(3, (try world.whole(a, &c)).len);
+    }
+    // One written by an older zpkg does not.
+    s.highest = 0;
+    try pair.write(a, &s.encode());
     try stays(&w, "generation 9 cannot be read");
     // An update that was given up counts as named.
     try fs.removeTree(a, "zpkg/gen/10", 3);
-    var s = try w.c.loadState();
     s.failed = 9;
-    const pair: zpkg.slots.Pair = .{ .fs = fs, .path = zpkg.state.path, .max = zpkg.state.State.encoded_len, .fixed = zpkg.state.file_size };
     try pair.write(a, &s.encode());
     try stays(&w, "generation 9 cannot be read");
 }

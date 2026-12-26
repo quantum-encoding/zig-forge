@@ -388,15 +388,20 @@ test "one state file is enough, whichever it is, and the next change makes the o
         defer w.end();
         const a = w.arena.allocator();
         _ = try w.install(&.{"hello"});
-        const before = try w.c.loadState();
+        var before = try w.c.loadState();
         // The older of the two, by writing the same once more if need be.
         if (try newestIs(a, w.c.fs, lost)) try rewrite(a, w.c.fs, before);
         try w.c.fs.unlink(lost);
+        // Which numbers have been given is not known then: the lost one could have been the newer one.
+        try testing.expectEqual(before.target.number, before.highest);
+        before.highest = 0;
         try testing.expectEqualDeep(before, try w.c.loadState());
         try testing.expectError(error.AlreadySetUp, w.c.setUp(w.repo.root));
         _ = try w.c.remove(&.{"hello"});
         try expectNames("", a, &w.c);
         try testing.expect(try w.c.fs.lstat(lost) != null);
+        const after = try w.c.loadState();
+        try testing.expectEqual(after.target.number, after.highest);
     }
 }
 

@@ -63,7 +63,9 @@ pub fn main(init: std.process.Init) u8 {
     var out = Io.File.stdout().writerStreaming(io, &out_buf);
     var err = Io.File.stderr().writerStreaming(io, &err_buf);
     var app: App = .{ .arena = init.arena.allocator(), .gpa = init.gpa, .io = io, .out = &out.interface, .err = &err.interface };
-    const ok = if (run(&app, init)) |_| true else |e| blk: {
+    const ran = run(&app, init);
+    if (active) |c| aboutConfig(&app, c) catch {};
+    const ok = if (ran) |_| true else |e| blk: {
         if (e != error.Reported) explain(&app, e);
         break :blk false;
     };
@@ -190,7 +192,14 @@ fn run(app: *App, init: std.process.Init) !void {
             try app.out.writeAll("\n");
             if (s.status == .trial) try app.out.print("update to {d}: {s}, {d} tries left\n", .{ s.target.number, if (s.booted == s.target.number) "running, not confirmed" else "waits for a restart", s.tries });
             if (s.failed != 0) try app.out.print("update to {d} was given up\n", .{s.failed});
-            if (s.plan != 0) try app.out.writeAll("configuration not finished: run zpkg activate\n");
+            switch (try c.configDue(s)) {
+                .no => {},
+                .yes => try app.out.writeAll("configuration not finished: leave /etc as it is, then run zpkg activate\n"),
+                .at_start => try app.out.writeAll("restart to go back; its configuration follows then\n"),
+            }
+            // Only for who may look.
+            const saved = c.savedCount() catch 0;
+            if (saved != 0) try app.out.print("{d} files that people changed are kept in /" ++ zpkg.client.saved_dir ++ "\n", .{saved});
         },
         .confirm => {
             var none: u8 = 0;
@@ -200,7 +209,6 @@ fn run(app: *App, init: std.process.Init) !void {
         },
         .activate => {
             try app.out.print("generation {d}\n", .{(try c.activate()).number});
-            try leftOut(app, c.skipped.items);
         },
         .gc => {
             if (rest.len == 1) {
@@ -208,8 +216,7 @@ fn run(app: *App, init: std.process.Init) !void {
                 c.even_if_damaged = true;
             } else if (c.word() == .none) app.err.writeAll("zpkg: this system does not say whether the disk is sound; after a power cut run e2fsck before gc\n") catch {};
             try app.out.print("{d} deleted\n", .{try c.collect()});
-            try leftOut(app, c.skipped.items);
-            if (c.configuration_due) return app.fail("the disk is still full, and configuration is not finished: make room, then run zpkg activate", .{});
+            if (c.configuration_due) return app.fail("the disk is still full, and configuration is not finished: leave /etc as it is, make room, then run zpkg activate", .{});
         },
     }
 }
@@ -241,7 +248,6 @@ fn show(app: *App, r: zpkg.client.Result) !void {
         else try app.out.print("~ {s} {s} -> {s}\n", .{ ch.name, ch.from.?, ch.to.? });
     }
     for (r.kept) |k| try app.out.print("kept your /{s}; the new one is /{s}.zpkg-new\n", .{ k, k });
-    try leftOut(app, r.skipped);
     try app.out.print("generation {d}{s}\n", .{ r.generation, if (r.restart) ": restart to use it" else "" });
 }
 
@@ -249,11 +255,14 @@ fn show(app: *App, r: zpkg.client.Result) !void {
 fn free(app: *App, c: *zpkg.client.Client) !void {
     const n = try c.freeLeftovers();
     if (n != 0) try app.out.print("{d} leftovers of interrupted operations deleted\n", .{n});
-    if (c.left_alone.len != 0) try app.out.print("leftovers of interrupted operations stay: {s}\n", .{c.left_alone});
+    if (c.left_alone.len != 0) try app.out.print("leftovers of interrupted operations stay: {s}; zpkg gc deletes them, after e2fsck\n", .{c.left_alone});
 }
 
-fn leftOut(app: *App, paths: []const []const u8) !void {
-    for (paths) |p| try app.out.print("left out /{s}: something else is in its place\n", .{p});
+/// What became of /etc, whether or not the rest went well.
+fn aboutConfig(app: *App, c: *zpkg.client.Client) !void {
+    for (c.saved.items) |f| try app.out.print("/{s} was changed while configuration was due; that version is now /{s}\n", .{ f.path, f.copy });
+    for (c.unsaved.items) |p| try app.out.print("/{s} was changed while configuration was due and stays: it could not be saved in /" ++ zpkg.client.saved_dir ++ "\n", .{p});
+    for (c.skipped.items) |p| try app.out.print("left out /{s}: something else is in its place\n", .{p});
 }
 
 fn refresh(app: *App, c: *zpkg.client.Client) !zpkg.tuf.Updater {
@@ -279,6 +288,9 @@ fn refresh(app: *App, c: *zpkg.client.Client) !zpkg.tuf.Updater {
 
 fn explain(app: *App, e: anyerror) void {
     const c = active;
+    if (c) |x| if (x.loadState()) |s| if (x.configDue(s)) |due| if (due == .yes)
+        app.err.writeAll("zpkg: configuration is not finished: leave /etc as it is until zpkg activate has run\n") catch {}
+    else |_| {} else |_| {};
     const r: zpkg.resolve.Report = if (c) |x| x.report else .{};
     const by = if (r.needed_by.len != 0) r.needed_by else "you";
     const told: Exit = switch (e) {

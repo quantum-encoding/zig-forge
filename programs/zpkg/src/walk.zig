@@ -372,6 +372,8 @@ const Life = struct {
     edited: std.array_hash_map.String([]const u8) = .empty,
     /// A person removed these: whether they are there is not this test's business.
     unknown: std.array_hash_map.String(void) = .empty,
+    /// Every generation that a state has named, by its number, and its database.
+    committed: std.array_hash_map.Auto(u64, []const u8) = .empty,
 
     /// What always holds once a machine has settled.
     fn check(l: *Life) !void {
@@ -384,6 +386,12 @@ const Life = struct {
         if (s.config != s.live().number) return error.OtherConfiguration;
         const link = try c.fs.readLink(l.a, zpkg.client.current_link);
         if (!std.mem.eql(u8, link, try std.fmt.allocPrint(l.a, "/zpkg/gen/{d}/tree", .{s.live().number}))) return error.OtherLink;
+        for ([_]u64{ s.target.number, s.good.number, s.booted, s.failed, s.config }) |g| if (g != 0) {
+            const text = try c.fs.readFile(l.a, try std.fmt.allocPrint(l.a, "zpkg/gen/{d}/db.json", .{g}), 1 << 20) orelse continue;
+            const had = try l.committed.getOrPut(l.a, g);
+            if (!had.found_existing) had.value_ptr.* = text;
+            if (!std.mem.eql(u8, had.value_ptr.*, text)) return error.NumberGivenTwice;
+        };
         const db = try c.list();
         for (conf) |path| {
             const got = try world.read(&c, path);
@@ -498,6 +506,8 @@ const Life = struct {
         c4 = l.m.client();
         const still = try world.whole(l.a, &c4);
         for (whole) |g| {
+            // One that was written and never committed is a leftover.
+            if (!l.committed.contains(try std.fmt.parseInt(u64, g, 10))) continue;
             for (still) |h| {
                 if (std.mem.eql(u8, g, h)) break;
             } else return error.GenerationLost;

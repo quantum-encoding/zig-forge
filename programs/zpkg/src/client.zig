@@ -19,6 +19,9 @@ const State = state.State;
 pub const base = "zpkg";
 pub const current_link = "run/zpkg/current";
 const beside = ".zpkg-new";
+/// Where a person's version of a configuration file goes when /etc has to have another one: /N/path below
+/// it. Nothing reads these as configuration, as programs do with everything in a conf.d.
+pub const saved_dir = "var/lib/zpkg/saved";
 /// The latest time at which metadata was accepted; "+" as `tuf.MetaStore` says.
 const clock = "+clock";
 
@@ -107,6 +110,8 @@ pub const Result = struct {
     restart: bool = false,
 };
 
+pub const Saved = struct { path: []const u8, copy: []const u8 };
+
 const Action = struct {
     path: []const u8,
     do: enum { write, beside, delete },
@@ -130,6 +135,14 @@ pub const Client = struct {
     conflict: []const u8 = "",
     /// Configuration files that found no place in /etc.
     skipped: std.ArrayList([]const u8) = .empty,
+    /// Files in /etc that a person changed while configuration was due, and where their versions are.
+    saved: std.ArrayList(Saved) = .empty,
+    /// Such files whose versions could not be saved: they are as the person left them.
+    unsaved: std.ArrayList([]const u8) = .empty,
+    /// Below `saved_dir`, for this run.
+    save_number: u64 = 0,
+    /// What this operation has made and no state names, newest last.
+    made: std.ArrayList([]const u8) = .empty,
     /// The kernel's side of an update on trial, where it has one.
     kernel_trial: ?KernelTrial = null,
     /// Why `confirm` could not end it. The update is confirmed all the same.
@@ -184,8 +197,8 @@ pub const Client = struct {
         try c.fs.syncDir("");
         const meta = c.metaStore();
         try meta.save(meta.ctx, "root", root);
-        const db = try c.writeGeneration(&.{});
-        const s: State = .{ .target = db };
+        const db = try c.writeGeneration(.{}, &.{});
+        const s: State = .{ .target = db, .config = db.number, .highest = db.number };
         // The first makes it set up. Twice, so that both files exist from now on.
         try c.saveState(s);
         try c.saveState(s);
@@ -196,7 +209,15 @@ pub const Client = struct {
         if (!second and try c.fs.lstat(state.path ++ ".0") == null) return error.NotSetUp;
         // The first file alone and unreadable: setting up was cut off while writing it.
         const d = try c.statePair().read(c.arena) orelse return if (second) error.StateDamaged else error.NotSetUp;
-        return State.decode(d.payload) orelse error.StateDamaged;
+        var s = State.decode(d.payload) orelse return error.StateDamaged;
+        // The one that cannot be read may have been the newer one, and name a higher generation.
+        if (d.alone) s.highest = 0;
+        return s;
+    }
+
+    /// Of all generations on the disk and in the state.
+    fn highestThere(c: *Client, s: State) Error!u64 {
+        return @max(try c.nextNumber(base ++ "/gen") - 1, s.highest, s.target.number, s.good.number, s.booted, s.config, s.failed);
     }
 
     fn saveState(c: *Client, s: State) Error!void {
@@ -278,12 +299,12 @@ pub const Client = struct {
     }
 
     /// The links and the database of a new generation, flushed. Nothing refers to it yet.
-    fn writeGeneration(c: *Client, packages: []const Package) Error!state.Generation {
-        const number = try c.nextNumber(base ++ "/gen");
+    fn writeGeneration(c: *Client, s: State, packages: []const Package) Error!state.Generation {
+        const number = try c.highestThere(s) + 1;
         const dir = try c.print(base ++ "/gen/{d}", .{number});
         const tree = try c.print("{s}/tree", .{dir});
+        try c.made.append(c.arena, dir);
         try c.fs.mkdirNew(dir);
-        errdefer c.fs.removeTree(c.arena, dir, limits.max_path_depth + 2) catch {};
         try c.fs.mkdirNew(tree);
         var seen: std.array_hash_map.String(tar.Kind) = .empty;
         var kernel: state.Kernel = .{};
@@ -386,29 +407,72 @@ pub const Client = struct {
         return .{ .file = (try package.hashFile(c.fs, path)).sha256 };
     }
 
-    /// Write the plan down, flushed, and enter it in `s`.
+    /// Write the plan down, flushed, and enter it in `s`. One without actions is as good as carried out.
     fn recordPlan(c: *Client, s: *State, plan: Plan) Error!void {
+        if (plan.actions.len == 0) {
+            s.config = plan.to;
+            return;
+        }
         const number = try c.nextNumber(base ++ "/plan");
         const text = try json.stringify(c.arena, plan);
         if (text.len > limits.max_plan) return error.TooLarge;
-        try c.fs.writeNew(try c.print(base ++ "/plan/{d}.json", .{number}), 0o644, text);
+        const path = try c.print(base ++ "/plan/{d}.json", .{number});
+        try c.made.append(c.arena, path);
+        try c.fs.writeNew(path, 0o644, text);
         try c.fs.syncDir(base ++ "/plan");
         s.plan = number;
         s.plan_sha256 = try json.unhex(32, &json.hexDigest(text));
     }
 
-    /// Carry out the plan the state names, from the start, whether or not some of it was done. What /etc
-    /// has no place for is left out and listed in `skipped`: the generation runs already, and every
-    /// later operation begins here.
-    fn finishPlan(c: *Client, s: State) Error!State {
-        // Whatever comes next builds on this state, /etc and gc included.
+    pub const Due = enum {
+        no,
+        yes,
+        /// The generation that runs is on its way out: the next start does it.
+        at_start,
+    };
+
+    /// Whether /etc is still to become that of the generation that should be running.
+    pub fn configDue(c: *Client, s: State) Error!Due {
+        const live = s.live();
+        if (s.plan == 0 and s.config == live.number) return .no;
+        if (s.booted != 0 and s.booted != live.number) {
+            const running = c.databaseOf(s.booted) catch |e| return if (e == error.OutOfMemory) e else .yes;
+            if (!c.sameSystem(running, try c.loadDatabase(live))) return .at_start;
+        }
+        return .yes;
+    }
+
+    /// Whatever comes next builds on this state and this /etc.
+    fn settle(c: *Client, s: State) Error!State {
+        try c.statePair().settle(c.arena);
+        return if (try c.configDue(s) == .yes) c.configure(s) else s;
+    }
+
+    /// Make /etc that of the generation that should be running.
+    fn configure(c: *Client, from: State) Error!State {
+        var s = try c.settlePlan(from);
+        const to = s.live().number;
+        if (s.config == to) return s;
+        errdefer c.takeBack();
+        try c.recordPlan(&s, try c.makePlan(s.config, to));
+        try c.commit(s);
+        return c.settlePlan(s);
+    }
+
+    /// Deal with the plan the state names, from the start, whether or not some of it was done: carry it out
+    /// if it leads to the generation that should be running, undo it if that one was given up. What /etc
+    /// has no place for is left out and listed in `skipped`: the generation runs already, and every later
+    /// operation begins here.
+    fn settlePlan(c: *Client, s: State) Error!State {
         try c.statePair().settle(c.arena);
         if (s.plan == 0) return s;
         const plan = try c.loadPlan(s);
+        const forward = plan.to == s.live().number;
+        // Only what undoing puts back is needed; to know a person's changes there are copies.
+        const before = c.configOf(s.config) catch |e| if (e == error.OutOfMemory or !forward) return e else std.array_hash_map.String(ConfigFile).empty;
         for (plan.actions) |a| {
             const path = if (a.do == .beside) try c.print("{s}" ++ beside, .{a.path}) else a.path;
-            const did = if (a.do == .delete) c.dropConfig(path) else c.putConfig(a, path);
-            did catch |e| switch (e) {
+            c.carryOut(a, path, before.get(a.path), forward) catch |e| switch (e) {
                 error.FileNotFound, error.PathAlreadyExists, error.NotDir, error.IsDir, error.NotPermitted => try c.skipped.append(c.arena, path),
                 else => return e,
             };
@@ -416,9 +480,117 @@ pub const Client = struct {
         var done = s;
         done.plan = 0;
         done.plan_sha256 = @splat(0);
-        done.config = plan.to;
+        if (forward) done.config = plan.to;
         try c.saveState(done);
         return done;
+    }
+
+    const Version = struct { bytes: []const u8, mode: u16 };
+
+    fn carryOut(c: *Client, a: Action, path: []const u8, before: ?ConfigFile, forward: bool) Error!void {
+        const new = if (a.do == .delete) null else try c.fromStore(a.from, a.mode, forward);
+        const old = if (before) |b| try c.fromStore(try c.print("{s}/{s}", .{ b.store, a.path }), b.file.mode, !forward) else null;
+        var left: Left = .as_it_is;
+        if (a.do != .beside) if (try c.fs.lstat(path)) |st| {
+            if (st.kind != .file) return error.PathAlreadyExists;
+            left = try c.leftOf(path, st.size, old, new) orelse edited: {
+                // Changed by a person since the plan was made. On removal such a file stays, as always.
+                if (forward and new == null) return;
+                c.save(path) catch |e| switch (e) {
+                    error.FileNotFound, error.PathAlreadyExists, error.NotDir, error.IsDir, error.NotPermitted => return c.unsaved.append(c.arena, path),
+                    else => return e,
+                };
+                break :edited .as_it_is;
+            };
+        };
+        if (if (forward) new else old) |v| try c.putConfig(path, v, left) else try c.dropConfig(path);
+    }
+
+    /// One that is only compared with may be unreadable: then what is there counts as a person's.
+    fn fromStore(c: *Client, from: []const u8, mode: u16, wanted: bool) Error!?Version {
+        const bytes = try c.fs.readFile(c.arena, try c.print(base ++ "/store/{s}", .{from}), limits.max_config);
+        return .{ .mode = mode, .bytes = bytes orelse return if (wanted) error.DatabaseDamaged else null };
+    }
+
+    /// What to go back to when there is no room to go on: always one whole version.
+    const Left = union(enum) { as_it_is, length: usize, nothing };
+
+    /// Null unless what is there is the old version, the new one, or what `putConfig` can leave of the two
+    /// when the power fails, as far as that can be told from an edit.
+    fn leftOf(c: *Client, path: []const u8, size: u64, old: ?Version, new: ?Version) Error!?Left {
+        if (size > limits.max_config) return null;
+        const is = try c.fs.readFile(c.arena, path, limits.max_config) orelse return null;
+        for ([_]?Version{ old, new }) |v| if (v) |x| if (std.mem.eql(u8, is, x.bytes)) return .as_it_is;
+        const n = (new orelse return null).bytes;
+        // Written where nothing was.
+        const o = (old orelse return if (std.mem.startsWith(u8, n, is)) .nothing else null).bytes;
+        const short, const long = if (o.len < n.len) .{ o, n } else .{ n, o };
+        // The end of the longer one comes first, and goes last.
+        const grown = try std.mem.concat(c.arena, u8, &.{ short, long[short.len..] });
+        if (is.len > short.len and is.len < long.len) return if (std.mem.startsWith(u8, grown, is)) .{ .length = short.len } else null;
+        if (is.len != long.len) return null;
+        var at: usize = 0;
+        while (at < is.len) : (at += sector) {
+            const part = is[at..@min(is.len, at + sector)];
+            for ([_][]const u8{ long, grown }) |x| {
+                if (std.mem.eql(u8, x[at..][0..part.len], part)) break;
+            } else return null;
+        }
+        return .as_it_is;
+    }
+
+    /// The least that a disk writes whole.
+    const sector = 512;
+
+    /// Copy a person's file to a place of its own, flushed, for whoever could read it and nobody else.
+    fn save(c: *Client, path: []const u8) Error!void {
+        const hash = try package.hashFile(c.fs, path);
+        try c.fs.mkdirAll(vfs.parentOf(saved_dir));
+        if (try c.fs.lstat(saved_dir)) |st| {
+            if (st.kind != .dir) return error.NotDir;
+            if (st.mode & 0o077 != 0) return error.NotPermitted;
+            // A run that was interrupted may have saved it already.
+            for (try c.fs.list(c.arena, saved_dir)) |e| {
+                const copy = try c.print(saved_dir ++ "/{s}/{s}", .{ e.name, path });
+                const there = try c.fs.lstat(copy) orelse continue;
+                if (there.kind != .file or !std.mem.eql(u8, &(try package.hashFile(c.fs, copy)).sha256, &hash.sha256)) continue;
+                return c.saved.append(c.arena, .{ .path = path, .copy = copy });
+            }
+        } else {
+            try c.fs.mkdirOwn(saved_dir);
+            try c.fs.syncDir(vfs.parentOf(saved_dir));
+        }
+        if (c.save_number == 0) c.save_number = try c.nextNumber(saved_dir);
+        const top = try c.print(saved_dir ++ "/{d}", .{c.save_number});
+        const copy = try c.print("{s}/{s}", .{ top, path });
+        var end = top.len;
+        while (true) {
+            const dir = copy[0..end];
+            if (try c.fs.lstat(dir) == null) {
+                try c.fs.mkdirOwn(dir);
+                try c.fs.syncDir(vfs.parentOf(dir));
+            }
+            end = std.mem.indexOfScalarPos(u8, copy, end + 1, '/') orelse break;
+        }
+        {
+            const from = try c.fs.openRead(path);
+            defer c.fs.close(from);
+            const to = try c.fs.createNew(copy, 0o600);
+            defer c.fs.close(to);
+            errdefer c.fs.unlink(copy) catch {};
+            try c.fs.ownAs(from, to);
+            var buf: [16384]u8 = undefined;
+            var at: u64 = 0;
+            while (true) {
+                const n = try c.fs.read(from, at, &buf);
+                if (n == 0) break;
+                try c.fs.write(to, at, buf[0..n]);
+                at += n;
+            }
+            try c.fs.sync(to);
+        }
+        try c.fs.syncDir(vfs.parentOf(copy));
+        try c.saved.append(c.arena, .{ .path = path, .copy = copy });
     }
 
     fn loadPlan(c: *Client, s: State) Error!Plan {
@@ -434,17 +606,36 @@ pub const Client = struct {
         try c.fs.syncDir(vfs.parentOf(path));
     }
 
-    fn putConfig(c: *Client, a: Action, path: []const u8) Error!void {
-        const bytes = try c.fs.readFile(c.arena, try c.print(base ++ "/store/{s}", .{a.from}), limits.max_config) orelse return error.DatabaseDamaged;
+    /// Whole or not at all, whatever room the disk has: that there is not enough is found out behind the end of
+    /// what is there, and taken back as `left` says. A power cut can leave some of each version, but only at
+    /// the longer one's length, where neither needs more room; and the plan is carried out again before
+    /// anything reads it.
+    fn putConfig(c: *Client, path: []const u8, v: Version, left: Left) Error!void {
         try c.fs.mkdirAll(vfs.parentOf(path));
-        const h = c.fs.openWrite(path) catch |e| switch (e) {
-            error.FileNotFound => try c.fs.createNew(path, a.mode),
-            else => return e,
-        };
-        defer c.fs.close(h);
-        try c.fs.write(h, 0, bytes);
-        try c.fs.setLen(h, bytes.len);
-        try c.fs.sync(h);
+        if (c.fs.openWrite(path)) |h| {
+            defer c.fs.close(h);
+            const has: usize = @intCast((try c.fs.lstat(path) orelse return error.FileNotFound).size);
+            if (v.bytes.len > has) {
+                errdefer switch (left) {
+                    .as_it_is => c.fs.setLen(h, has) catch {},
+                    .length => |n| c.fs.setLen(h, n) catch {},
+                    .nothing => c.fs.unlink(path) catch {},
+                };
+                try c.fs.write(h, has, v.bytes[has..]);
+                try c.fs.sync(h);
+            }
+            try c.fs.write(h, 0, v.bytes[0..@min(has, v.bytes.len)]);
+            try c.fs.sync(h);
+            try c.fs.setLen(h, v.bytes.len);
+            try c.fs.sync(h);
+        } else |e| {
+            if (e != error.FileNotFound) return e;
+            const h = try c.fs.createNew(path, v.mode);
+            defer c.fs.close(h);
+            errdefer c.fs.unlink(path) catch {};
+            try c.fs.write(h, 0, v.bytes);
+            try c.fs.sync(h);
+        }
         // All the way up: a run that was interrupted may have made the directories, and not flushed them.
         var dir = path;
         while (dir.len != 0) {
@@ -479,6 +670,7 @@ pub const Client = struct {
         next.good = s.target;
         next.target = g;
         next.failed = 0;
+        next.highest = if (s.highest == 0) try c.highestThere(s) else @max(s.highest, g.number);
         const running: Database = if (s.booted == 0 or s.booted == old.number) old else c.databaseOf(s.booted) catch old;
         // Only a boot loader that reads the state writes `booted`. Without one there are no trials
         // and `system` packages are like others.
@@ -489,16 +681,32 @@ pub const Client = struct {
         if (restart) {
             next.status = .trial;
             next.tries = state.max_tries;
-            try c.saveState(next);
+            try c.commit(next);
         } else {
-            const plan = try c.makePlan(s.config, g.number);
+            // One that `settle` left for the next start.
+            const now = try c.settlePlan(s);
+            next.plan = now.plan;
+            next.plan_sha256 = now.plan_sha256;
+            next.config = now.config;
+            const plan = try c.makePlan(next.config, g.number);
             kept = try c.keptBy(plan);
             try c.recordPlan(&next, plan);
-            try c.saveState(next); // the commit
+            try c.commit(next);
             try c.link(g.number);
-            _ = try c.finishPlan(next);
+            _ = try c.settlePlan(next);
         }
         return .{ .generation = g.number, .changes = try c.diff(old, new), .kept = kept, .skipped = c.skipped.items, .restart = restart };
+    }
+
+    /// The state from now on. Whether or not this fails, what was made for it may be named by it.
+    fn commit(c: *Client, s: State) Error!void {
+        c.made = .empty;
+        try c.saveState(s);
+    }
+
+    /// Nothing names what this operation has made. A generation goes before the packages in it.
+    fn takeBack(c: *Client) void {
+        while (c.made.pop()) |path| c.fs.removeTree(c.arena, path, limits.max_path_depth + 2) catch {};
     }
 
     /// Of a generation the state names by its number only, without its digest.
@@ -595,9 +803,14 @@ pub const Client = struct {
 
     /// The state and the packages an operation starts from, after finishing an interrupted one.
     fn begin(c: *Client) Error!struct { s: State, db: Database } {
-        const s = try c.finishPlan(try c.loadState());
+        c.made = .empty;
+        const s = try c.settle(try c.loadState());
         if (s.status == .trial) return error.UpdatePending;
-        return .{ .s = s, .db = try c.loadDatabase(s.target) };
+        const db = try c.loadDatabase(s.target);
+        // All that will be read later is read once before anything is written.
+        for (db.packages) |p| _ = try c.loadManifest(p);
+        _ = try c.configOf(s.config);
+        return .{ .s = s, .db = db };
     }
 
     fn installedCandidates(c: *Client, db: Database) Error![]resolve.Candidate {
@@ -608,12 +821,14 @@ pub const Client = struct {
 
     pub fn install(c: *Client, u: *tuf.Updater, requests: []const Request) Error!Result {
         const at = try c.begin();
+        errdefer c.takeBack();
         return c.solveAndSwitch(at.s, at.db, u, requests, false);
     }
 
     /// Everything installed, to the newest versions that go together.
     pub fn upgrade(c: *Client, u: *tuf.Updater) Error!Result {
         const at = try c.begin();
+        errdefer c.takeBack();
         return c.solveAndSwitch(at.s, at.db, u, &.{}, true);
     }
 
@@ -634,25 +849,19 @@ pub const Client = struct {
             for (chosen) |pick| if (pick.id != null and pick.info.system) return error.LoaderNotSeen;
 
         const packages = try c.arena.alloc(Package, chosen.len);
-        var fetched: std.ArrayList([]const u8) = .empty;
-        // Until the generation is written nothing refers to them; after that they stay whatever happens.
-        errdefer for (fetched.items) |store| c.fs.removeTree(c.arena, store, limits.max_path_depth + 2) catch {};
         for (chosen, packages) |pick, *p| {
             const before = db.find(pick.info.name);
             p.* = if (pick.id) |id| try c.fetch(u, id, pick.info) else before.?;
-            if (pick.id != null) try fetched.append(c.arena, try c.print(base ++ "/store/{s}", .{p.store}));
             p.explicit = if (before) |b| b.explicit else false;
             for (requests) |r| if (std.mem.eql(u8, r.name, p.info.name)) {
                 p.explicit = true;
             };
         }
-        const g = try c.generationOf(db, packages) orelse return .{};
-        fetched = .empty;
-        return c.switchTo(s, g);
+        return c.switchTo(s, try c.generationOf(s, db, packages) orelse return .{});
     }
 
     /// A new generation with these packages, or null when it would be the same as `db`.
-    fn generationOf(c: *Client, db: Database, packages: []Package) Error!?state.Generation {
+    fn generationOf(c: *Client, s: State, db: Database, packages: []Package) Error!?state.Generation {
         std.mem.sort(Package, packages, {}, struct {
             fn lt(_: void, a: Package, b: Package) bool {
                 return std.mem.order(u8, a.info.name, b.info.name) == .lt;
@@ -663,7 +872,7 @@ pub const Client = struct {
                 if (!a.same(b)) break;
             } else return null;
         }
-        return try c.writeGeneration(packages);
+        return try c.writeGeneration(s, packages);
     }
 
     /// Download, check, and unpack into a new place in the store.
@@ -674,7 +883,7 @@ pub const Client = struct {
         const file = try c.print(base ++ "/dl/{d}.zpk", .{try c.nextNumber(base ++ "/dl")});
         // What was made just now can go again: a mirror could fill the disk with what is refused. After
         // a power cut it stays for `gc`.
-        errdefer c.fs.unlink(file) catch {};
+        try c.made.append(c.arena, file);
         {
             const h = try c.fs.createNew(file, 0o600);
             defer c.fs.close(h);
@@ -686,7 +895,7 @@ pub const Client = struct {
         }
         const store = try c.print("{d}-{s}-{s}", .{ try c.nextNumber(base ++ "/store"), info.name, info.version });
         const place = try c.print(base ++ "/store/{s}", .{store});
-        errdefer c.fs.removeTree(c.arena, place, limits.max_path_depth + 2) catch {};
+        try c.made.append(c.arena, place);
         const h = try c.fs.openRead(file);
         var buf: [4096]u8 = undefined;
         var r: vfs.FileReader = .init(c.fs, h, &buf);
@@ -702,6 +911,7 @@ pub const Client = struct {
     /// Remove packages, and what only they needed.
     pub fn remove(c: *Client, names: []const []const u8) Error!Result {
         const at = try c.begin();
+        errdefer c.takeBack();
         var wants: std.ArrayList(resolve.Want) = .empty;
         for (names) |n| if (at.db.find(n) == null) {
             c.report = .{ .name = n };
@@ -724,12 +934,14 @@ pub const Client = struct {
         };
         const packages = try c.arena.alloc(Package, left.len);
         for (left, packages) |l, *p| p.* = at.db.find(l.info.name).?;
-        return c.switchTo(at.s, try c.generationOf(at.db, packages) orelse return .{});
+        return c.switchTo(at.s, try c.generationOf(at.s, at.db, packages) orelse return .{});
     }
 
     /// Back to the generation before, or to `to`. Drops an update that is not confirmed.
     pub fn rollback(c: *Client, to: ?u64) Error!Result {
-        const s = try c.finishPlan(try c.loadState());
+        var s = try c.loadState();
+        c.made = .empty;
+        errdefer c.takeBack();
         if (s.status == .trial and (to == null or to.? == s.good.number)) {
             const old = try c.loadDatabase(s.target);
             const good = try c.loadDatabase(s.good);
@@ -739,25 +951,28 @@ pub const Client = struct {
             next.target = s.good;
             // Its system may already be running; then the way back is a restart too.
             const restart = s.booted == s.target.number;
+            // A plan that is due stays so: it is undone at the next start, or the next time round.
+            try c.statePair().settle(c.arena);
             try c.saveState(next);
             return .{ .generation = s.good.number, .changes = try c.diff(old, good), .restart = restart };
         }
         if (s.status == .trial) return error.UpdatePending;
+        s = try c.settle(s);
         if (to == null or to.? == s.good.number) {
             if (s.good.number == 0 or s.good.number == s.target.number) return error.NoSuchGeneration;
             return c.switchTo(s, s.good);
         }
-        return c.switchTo(s, try c.generation(to.?));
+        return c.switchTo(s, try c.generation(s, to.?));
     }
 
     /// A generation that is on the disk but not in the state: its database and packages must hold up.
-    fn generation(c: *Client, number: u64) Error!state.Generation {
+    fn generation(c: *Client, s: State, number: u64) Error!state.Generation {
         const text = try c.fs.readFile(c.arena, try c.print(base ++ "/gen/{d}/db.json", .{number}), limits.max_db) orelse return error.NoSuchGeneration;
         const db = c.parseDatabase(text) catch return error.NoSuchGeneration;
         if (db.number != number) return error.NoSuchGeneration;
         // An interrupted operation can have left it incomplete. Make it anew from its packages.
         for (db.packages) |p| if ((try c.checkPackage(p)).len != 0) return error.DatabaseDamaged;
-        return c.writeGeneration(db.packages);
+        return c.writeGeneration(s, db.packages);
     }
 
     pub fn list(c: *Client) Error!Database {
@@ -847,18 +1062,22 @@ pub const Client = struct {
         // Zigix mounts a damaged disk read-only. The programs are of use then too, and the state
         // still says which configuration is due. Nor is any other trouble with /etc a reason to
         // leave the machine without its programs.
-        const configured = c.configure(s, g.number);
+        const configured = if (c.configure(s)) |_| {} else |e| e;
         try c.link(g.number);
         configured catch |e| if (e != error.ReadOnly) return e;
         return g;
     }
 
-    fn configure(c: *Client, from: State, number: u64) Error!void {
-        var s = try c.finishPlan(from);
-        if (s.config == number) return;
-        try c.recordPlan(&s, try c.makePlan(s.config, number));
-        try c.saveState(s);
-        _ = try c.finishPlan(s);
+    /// How many versions of people's files are kept in `saved_dir`, which zpkg never deletes.
+    pub fn savedCount(c: *Client) Error!usize {
+        return if (try c.fs.lstat(saved_dir) == null) 0 else c.countFiles(saved_dir, limits.max_path_depth + 2);
+    }
+
+    fn countFiles(c: *Client, dir: []const u8, depth: usize) Error!usize {
+        var n: usize = 0;
+        for (try c.fs.list(c.arena, dir)) |e|
+            n += if (e.kind == .dir and depth != 0) try c.countFiles(try c.print("{s}/{s}", .{ dir, e.name }), depth - 1) else 1;
+        return n;
     }
 
     /// The system that is running works: keep it.
@@ -887,7 +1106,9 @@ pub const Client = struct {
         c.left_alone = "";
         const sound = c.sound orelse return 0;
         if (!sound.maps(sound.ctx, base ++ "/dl")) return 0;
-        const s = try c.finishPlan(try c.loadState());
+        const at = try c.loadState();
+        // On a full disk the configuration may have to wait for what is deleted here.
+        const s = c.settle(at) catch |e| if (e == error.NoSpaceLeft) try c.loadState() else return e;
         if (s.status == .trial) return 0;
         const found = c.findLeftovers(s) catch |e| {
             if (e == error.OutOfMemory) return e;
@@ -923,19 +1144,30 @@ pub const Client = struct {
         for ([_]u64{ s.booted, s.config }) |n| if (n != 0) {
             _ = c.databaseOf(n) catch |e| return c.notUnderstood(e, n);
         };
-        // Then whatever else is there. One that cannot be read was never committed if it is the newest of
-        // all: commits come in the order of the numbers. An older one may have been, and the disk damaged it.
-        var above = @max(s.target.number, s.good.number, s.booted, s.config, s.failed);
+        // Then whatever else is there. Commits come in the order of the numbers, so one above the highest that
+        // was committed never was. Where that is not known, only one that cannot be read and is the newest of
+        // all counts: an older one may have been committed, and the disk damaged it.
+        var above = @max(s.target.number, s.good.number, s.booted, s.config, s.failed, s.highest);
+        const linked = try c.linkedNumber();
         var broken: std.ArrayList(u64) = .empty;
         var used: std.array_hash_map.String(void) = .empty;
         for (try c.fs.list(c.arena, base ++ "/gen")) |e| {
             const n = ownNumber(e.name) orelse return c.leaveAlone(try c.print(base ++ "/gen/{s} is not zpkg's", .{e.name}));
             if (e.kind != .dir) return c.leaveAlone(try c.print(base ++ "/gen/{s} is no directory", .{e.name}));
+            // What is left when the last step of a deletion did not happen; and `rmdir` takes nothing else.
+            if ((try c.fs.list(c.arena, try c.print(base ++ "/gen/{d}", .{n}))).len == 0) {
+                try out.append(c.arena, try c.print(base ++ "/gen/{d}", .{n}));
+                continue;
+            }
             if (try c.unfinished(n)) {
                 try broken.append(c.arena, n);
                 continue;
             }
             const db = c.databaseOf(n) catch |err| return c.notUnderstood(err, n);
+            if (s.highest != 0 and n > s.highest and n != linked) {
+                try out.append(c.arena, try c.print(base ++ "/gen/{d}", .{n}));
+                continue;
+            }
             for (db.packages) |p| {
                 // Its packages are flushed before it is written: something else has gone wrong here.
                 const there = try c.fs.lstat(try c.print(base ++ "/store/{s}", .{p.store}));
@@ -955,6 +1187,13 @@ pub const Client = struct {
             if (ownNumber(e.name[0..dash]) != null and plainName(e.name)) try out.append(c.arena, try c.print(base ++ "/store/{s}", .{e.name}));
         }
         return out.items;
+    }
+
+    /// The generation that programs are found in now, or 0.
+    fn linkedNumber(c: *Client) Error!u64 {
+        const to = c.fs.readLink(c.arena, current_link) catch |e| return if (e == error.OutOfMemory) e else 0;
+        const rest = std.mem.cutPrefix(u8, to, "/" ++ base ++ "/gen/") orelse return 0;
+        return ownNumber(std.mem.sliceTo(rest, '/')) orelse 0;
     }
 
     fn notUnderstood(c: *Client, e: Error, number: u64) Error {
@@ -1004,9 +1243,19 @@ pub const Client = struct {
         const folder = vfs.parentOf(path);
         if (st.kind == .dir) {
             if (depth == 0) return error.IoFailed;
+            // The database of a generation goes last, when the rest is gone for good: until then it can still be
+            // gone back to, and after that its folder is empty.
+            const db = try c.print("{s}/db.json", .{path});
+            const last = std.mem.eql(u8, vfs.parentOf(path), base ++ "/gen") and try c.fs.lstat(db) != null;
             for (try c.fs.list(c.arena, path)) |e| {
                 if (!plainName(e.name)) return error.IoFailed;
+                if (last and std.mem.eql(u8, e.name, "db.json")) continue;
                 try c.removeSound(sound, try c.print("{s}/{s}", .{ path, e.name }), depth - 1);
+            }
+            if (last) {
+                try c.fs.syncDir(path);
+                try c.removeSound(sound, db, depth - 1);
+                try c.fs.syncDir(path);
             }
         }
         if (sound) |k| if (!k.maps(k.ctx, folder)) return error.NotSound;
@@ -1023,15 +1272,10 @@ pub const Client = struct {
             .none => null,
             .not_sound => return error.NotSound,
         };
-        const found = try c.loadState();
-        const s = c.finishPlan(found) catch |e| full: {
-            if (e != error.NoSpaceLeft) return e;
-            // The plan waits until something is deleted: nothing else would make room for it. But a flush
-            // too can fail for want of room, and nothing goes before the state is safe.
-            try c.statePair().settle(c.arena);
-            break :full found;
-        };
-        // An update may have been given up since; its plan still takes files from its packages.
+        try c.statePair().settle(c.arena);
+        // On a full disk the configuration waits until something is deleted: nothing else would make room for it.
+        const s = c.settle(try c.loadState()) catch |e| if (e == error.NoSpaceLeft) try c.loadState() else return e;
+        // If it is undone, its files are still what a person's changes are told from.
         const plan_to = if (s.plan == 0) 0 else (try c.loadPlan(s)).to;
         var keep: std.array_hash_map.String(void) = .empty;
         var gens: std.ArrayList(u64) = .empty;
@@ -1064,9 +1308,10 @@ pub const Client = struct {
             try c.removeSound(asks, try c.print(base ++ "/{s}/{s}", .{ d, e.name }), limits.max_path_depth + 2);
             n += 1;
         };
-        if (s.plan != 0) {
-            c.skipped = .empty;
-            _ = c.finishPlan(s) catch |e| if (e == error.NoSpaceLeft) {
+        if (try c.configDue(s) == .yes) {
+            for ([_]*std.ArrayList([]const u8){ &c.skipped, &c.unsaved }) |l| l.* = .empty;
+            c.saved = .empty;
+            _ = c.settle(s) catch |e| if (e == error.NoSpaceLeft) {
                 c.configuration_due = true;
             } else return e;
         }

@@ -1,0 +1,508 @@
+//! Configuration that is due: carried out or undone, on a full disk, over a person's edits; and the highest number.
+
+const std = @import("std");
+const zpkg = @import("root.zig");
+const world = @import("world.zig");
+const crashfs = @import("crashfs.zig");
+const testing = std.testing;
+const state = zpkg.state;
+const World = world.World;
+const Client = zpkg.client.Client;
+const read = world.read;
+const saved_dir = zpkg.client.saved_dir;
+
+fn text(comptime c: u8, comptime n: usize) []const u8 {
+    return &@as([n]u8, @splat(c));
+}
+
+/// Of each file in /etc: as it is with the old system, and with the new one.
+const files = [_]struct { path: []const u8, old: ?[]const u8, new: ?[]const u8 }{
+    .{ .path = "etc/a.conf", .old = text('a', 700), .new = text('A', 1900) },
+    .{ .path = "etc/b.conf", .old = text('b', 1900), .new = text('B', 700) },
+    .{ .path = "etc/c.conf", .old = text('c', 600), .new = text('C', 600) },
+    .{ .path = "etc/d/gone.conf", .old = text('d', 1300), .new = null },
+    .{ .path = "etc/e/fresh.conf", .old = null, .new = text('E', 1300) },
+};
+const old_system = system("1.0.0", false);
+const new_system = system("2.0.0", true);
+
+fn system(comptime version: []const u8, comptime new: bool) world.Spec {
+    const items = comptime items: {
+        var out: []const world.Item = &.{.{ .path = "boot/kernel", .content = "kernel " ++ version }};
+        for (files) |f| if (if (new) f.new else f.old) |c| {
+            out = out ++ [_]world.Item{.{ .path = f.path, .content = c }};
+        };
+        break :items out;
+    };
+    return world.system("base", version, items);
+}
+
+/// The new system has started for the first time, and has not looked at /etc yet.
+fn started(w: *World) !void {
+    try w.start(&.{old_system});
+    errdefer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"base"});
+    _ = try world.boot(a, &w.c);
+    _ = try w.c.activate();
+    try w.repo.publish(&.{new_system});
+    _ = try w.upgrade();
+    _ = try world.boot(a, &w.c);
+    try w.c.fs.mkdirAll("run/zpkg");
+}
+
+fn giveUp(a: std.mem.Allocator, c: *Client) !void {
+    while ((try c.loadState()).status == .trial) _ = try world.boot(a, c);
+    try c.fs.mkdirAll("run/zpkg");
+}
+
+fn content(c: *Client, path: []const u8) !?[]const u8 {
+    return c.fs.readFile(c.arena, path, 1 << 20);
+}
+
+fn same(x: ?[]const u8, y: ?[]const u8) bool {
+    if (x == null or y == null) return x == null and y == null;
+    return std.mem.eql(u8, x.?, y.?);
+}
+
+fn expectAll(c: *Client, new: bool) !void {
+    for (files) |f| if (!same(try content(c, f.path), if (new) f.new else f.old)) {
+        std.debug.print("{s} is not the {s} one\n", .{ f.path, if (new) "new" else "old" });
+        return error.WrongConfiguration;
+    };
+}
+
+fn count(c: *Client, dir: []const u8) !usize {
+    return (c.fs.list(c.arena, dir) catch |e| return if (e == error.FileNotFound) 0 else e).len;
+}
+
+test "an update given up half way through /etc is undone, with any room on the disk or none" {
+    var w: World = .{ .arena = undefined };
+    try started(&w);
+    defer w.end();
+    var due: usize = 0;
+    var undone_without_room: usize = 0;
+    var k: usize = 0;
+    var finished = false;
+    while (!finished) : (k += 1) for ([_]usize{ 0, 300, 1100, 4000, std.math.maxInt(usize) }) |room| for ([_]usize{ 0, std.math.maxInt(usize) }) |names| {
+        errdefer std.debug.print("cut at {d}, room {d}, names {d}\n", .{ k, room, names });
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var d = try w.disk.settle(a);
+        d.budget = k;
+        var c = world.clientOn(a, &d);
+        _ = c.activate() catch |e| if (!d.cut) return e;
+        finished = !d.cut;
+        var prng: std.Random.DefaultPrng = .init(0);
+        var after = try d.afterCut(a, .ordered, prng.random());
+        c = world.clientOn(a, &after);
+        try giveUp(a, &c);
+        const old = (try c.loadState()).target.number;
+        const waits = (try c.loadState()).plan != 0;
+        after.room = room;
+        after.names = names;
+        const ok = if (c.activate()) |_| true else |e| if (e == error.NoSpaceLeft) false else return e;
+        // The machine starts, whatever became of /etc.
+        try testing.expectEqualStrings(try std.fmt.allocPrint(a, "/zpkg/gen/{d}/tree", .{old}), try c.fs.readLink(a, zpkg.client.current_link));
+        try testing.expectEqual(0, (try c.verify()).len);
+        // Each file is one of the two, never part of one.
+        for (files) |f| {
+            const is = try content(&c, f.path);
+            if (!same(is, f.old) and !same(is, f.new)) {
+                std.debug.print("{s} is half a file\n", .{f.path});
+                return error.HalfAFile;
+            }
+        }
+        const s = try c.loadState();
+        try testing.expectEqual(if (ok) Client.Due.no else .yes, try c.configDue(s));
+        if (!ok) {
+            due += 1;
+            // Leftovers and gc are no way round it.
+            c.sound = world.says_yes.sound();
+            _ = try c.freeLeftovers();
+            _ = try c.collect();
+            try testing.expectEqual(try c.configDue(try c.loadState()) == .yes, c.configuration_due);
+            after.room = std.math.maxInt(usize);
+            after.names = std.math.maxInt(usize);
+            _ = try c.activate();
+        } else if (room == 0 and names == 0 and waits) undone_without_room += 1;
+        try expectAll(&c, false);
+        try testing.expectEqual(old, (try c.loadState()).config);
+        try testing.expectEqual(0, try count(&c, saved_dir));
+    };
+    errdefer std.debug.print("{d} cuts, {d} due, {d} undone on a full disk\n", .{ k, due, undone_without_room });
+    try testing.expect(k > 15 and due > 10 and undone_without_room > 3);
+}
+
+test "a start that cannot even write its plan leaves the configuration due, and says so" {
+    var w: World = .{ .arena = undefined };
+    try started(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.c.activate();
+    try expectAll(&w.c, true);
+    try giveUp(a, &w.c);
+    const plans = try count(&w.c, "zpkg/plan");
+    w.disk.names = 0;
+    try testing.expectError(error.NoSpaceLeft, w.c.activate());
+    try testing.expectEqual(Client.Due.yes, try w.c.configDue(try w.c.loadState()));
+    try testing.expectEqual(plans, try count(&w.c, "zpkg/plan"));
+    // gc makes the room for it.
+    w.disk.names = std.math.maxInt(usize);
+    try w.c.fs.writeNew("zpkg/dl/9.zpk", 0o600, "half");
+    w.disk.names = 0;
+    _ = try w.c.collect();
+    try testing.expect(!w.c.configuration_due);
+    try expectAll(&w.c, false);
+}
+
+test "a full disk does not keep an update from being dropped; until the restart it keeps its configuration" {
+    for ([_]usize{ 0, std.math.maxInt(usize) }) |room| {
+        var w: World = .{ .arena = undefined };
+        try started(&w);
+        defer w.end();
+        const a = w.arena.allocator();
+        w.disk.room = if (room == 0) 1500 else room;
+        if (w.c.activate()) |_| try testing.expect(room != 0) else |e| try testing.expectEqual(error.NoSpaceLeft, e);
+        w.disk.room = room;
+        const plan = (try w.c.loadState()).plan;
+        const r = try w.c.rollback(null);
+        try testing.expect(r.restart);
+        try testing.expectEqual(Client.Due.at_start, try w.c.configDue(try w.c.loadState()));
+        const a_conf = try content(&w.c, "etc/a.conf");
+        w.c.sound = world.says_yes.sound();
+        _ = try w.c.freeLeftovers();
+        _ = try w.c.collect();
+        try testing.expect(!w.c.configuration_due);
+        try testing.expectEqual(plan, (try w.c.loadState()).plan);
+        try testing.expect(same(a_conf, try content(&w.c, "etc/a.conf")));
+        _ = try world.boot(a, &w.c);
+        w.disk.room = std.math.maxInt(usize);
+        _ = try w.c.activate();
+        try expectAll(&w.c, false);
+        try testing.expectEqual(0, (try w.c.verify()).len);
+    }
+}
+
+test "after a dropped update the next change does not wait for the restart" {
+    var w: World = .{ .arena = undefined };
+    try started(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.c.activate();
+    _ = try w.c.rollback(null);
+    try w.repo.publish(&.{world.lib1});
+    // Another system than the one that runs, so on trial again.
+    try testing.expect((try w.install(&.{"libgreet"})).restart);
+    _ = try world.boot(a, &w.c);
+    _ = try w.c.activate();
+    try expectAll(&w.c, false);
+    try testing.expectEqual(0, (try w.c.verify()).len);
+}
+
+/// Each change to the plan's files that a person can make while it waits.
+fn whileDue(w: *World) !void {
+    try started(w);
+    errdefer w.end();
+    // The plan is committed, and none of it done.
+    var k: usize = 0;
+    while (true) : (k += 1) {
+        var d = try w.disk.settle(w.arena.allocator());
+        d.budget = k;
+        var c = world.clientOn(w.arena.allocator(), &d);
+        _ = c.activate() catch {};
+        var prng: std.Random.DefaultPrng = .init(0);
+        d = try d.afterCut(w.arena.allocator(), .ordered, prng.random());
+        c = world.clientOn(w.arena.allocator(), &d);
+        if ((try c.loadState()).plan == 0) continue;
+        w.disk = d;
+        w.c = world.clientOn(w.arena.allocator(), &w.disk);
+        try expectAll(&w.c, false);
+        try w.c.fs.mkdirAll("run/zpkg");
+        return;
+    }
+}
+
+fn edit(c: *Client, path: []const u8, mine: []const u8, mode: u16) !void {
+    if (try c.fs.lstat(path) != null) try c.fs.unlink(path);
+    try c.fs.mkdirAll(zpkg.vfs.parentOf(path));
+    try c.fs.writeNew(path, mode, mine);
+}
+
+test "what a person changed while configuration was due is kept, elsewhere and for the same eyes" {
+    for ([_]bool{ true, false }) |forward| {
+        var w: World = .{ .arena = undefined };
+        try whileDue(&w);
+        defer w.end();
+        const a = w.arena.allocator();
+        if (!forward) try giveUp(a, &w.c);
+        const mine = "mine, and longer than nothing\n";
+        for (files) |f| try edit(&w.c, f.path, mine, 0o640);
+        // Of an earlier time: never written over.
+        for ([_][]const u8{ "var", "var/lib", "var/lib/zpkg" }) |d| try w.c.fs.mkdir(d);
+        for ([_][]const u8{ saved_dir, saved_dir ++ "/7", saved_dir ++ "/7/etc" }) |d| try w.c.fs.mkdirOwn(d);
+        try w.c.fs.writeNew(saved_dir ++ "/7/etc/a.conf", 0o600, "earlier");
+
+        _ = try w.c.activate();
+        try testing.expectEqualStrings("earlier", try read(&w.c, saved_dir ++ "/7/etc/a.conf"));
+        for (files) |f| {
+            const goes = forward and f.new == null;
+            errdefer std.debug.print("{s}, forward {}\n", .{ f.path, forward });
+            // One that was to go stays where it is, as on every removal.
+            try testing.expect(same(if (goes) mine else if (forward) f.new else f.old, try content(&w.c, f.path)));
+            const copy = try std.fmt.allocPrint(a, saved_dir ++ "/8/{s}", .{f.path});
+            const st = try w.c.fs.lstat(copy);
+            try testing.expectEqual(goes, st == null);
+            if (goes) continue;
+            try testing.expectEqualStrings(mine, try read(&w.c, copy));
+            try testing.expectEqual(0o640, st.?.mode);
+            for (w.c.saved.items) |x| {
+                if (std.mem.eql(u8, x.path, f.path)) break try testing.expectEqualStrings(copy, x.copy);
+            } else return error.NotNamed;
+        }
+        for ([_][]const u8{ saved_dir ++ "/8", saved_dir ++ "/8/etc", saved_dir ++ "/8/etc/e" }) |d| try testing.expectEqual(0o700, (try w.c.fs.lstat(d)).?.mode);
+        try testing.expectEqual(w.c.saved.items.len + 1, try w.c.savedCount());
+        // Nothing beside the files, where programs would read it.
+        for (try w.c.fs.list(a, "etc")) |e| try testing.expect(std.mem.indexOf(u8, e.name, "zpkg") == null);
+        _ = try w.c.collect();
+        try testing.expectEqualStrings("earlier", try read(&w.c, saved_dir ++ "/7/etc/a.conf"));
+        try testing.expect(try w.c.savedCount() > 1);
+    }
+}
+
+test "a person's version is there after a power cut too, once or not yet needed" {
+    var w: World = .{ .arena = undefined };
+    try whileDue(&w);
+    defer w.end();
+    const mine = text('m', 1000);
+    try edit(&w.c, "etc/a.conf", mine, 0o600);
+    var k: usize = 0;
+    var finished = false;
+    while (!finished) : (k += 1) for ([_]crashfs.Model{ .ordered, .unordered, .unordered, .unordered }, 0..) |model, seed| {
+        errdefer std.debug.print("cut at {d}, {t} {d}\n", .{ k, model, seed });
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var d = try w.disk.settle(a);
+        d.budget = k;
+        var c = world.clientOn(a, &d);
+        _ = c.activate() catch |e| if (!d.cut) return e;
+        finished = !d.cut;
+        var prng: std.Random.DefaultPrng = .init(seed);
+        var after = try d.afterCut(a, model, prng.random());
+        c = world.clientOn(a, &after);
+        _ = try c.activate();
+        try expectAll(&c, true);
+        var copies: usize = 0;
+        for (try c.fs.list(a, saved_dir)) |e| {
+            const is = try content(&c, try std.fmt.allocPrint(a, saved_dir ++ "/{s}/etc/a.conf", .{e.name})) orelse continue;
+            copies += @intFromBool(std.mem.eql(u8, is, mine));
+        }
+        try testing.expectEqual(1, copies);
+    };
+}
+
+test "a person's version that cannot be saved is not replaced" {
+    const Case = enum { no_room, no_names, a_file, a_link, open_to_all };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("{t}\n", .{case});
+        var w: World = .{ .arena = undefined };
+        try whileDue(&w);
+        defer w.end();
+        const fs = w.c.fs;
+        try edit(&w.c, "etc/a.conf", "mine", 0o600);
+        try fs.mkdir("var");
+        switch (case) {
+            .no_room => w.disk.room = 3,
+            .no_names => w.disk.names = 0,
+            .a_file => try fs.writeNew("var/lib", 0o644, ""),
+            .a_link => {
+                try fs.mkdirNew("home");
+                try fs.mkdirAll("var/lib/zpkg");
+                try fs.symlink("../../../home", saved_dir);
+            },
+            .open_to_all => try fs.mkdirAll(saved_dir),
+        }
+        const full = case == .no_room or case == .no_names;
+        if (w.c.activate()) |_| try testing.expect(!full) else |e| try testing.expectEqual(error.NoSpaceLeft, e);
+        try testing.expectEqualStrings("mine", try read(&w.c, "etc/a.conf"));
+        if (full) {
+            try testing.expectEqual(Client.Due.yes, try w.c.configDue(try w.c.loadState()));
+        } else {
+            try testing.expectEqualStrings("etc/a.conf", w.c.unsaved.items[0]);
+            try testing.expectEqualStrings(files[1].new.?, try read(&w.c, "etc/b.conf"));
+        }
+    }
+}
+
+// ---- the highest number ----
+
+fn pairOf(c: *Client) zpkg.slots.Pair {
+    return .{ .fs = c.fs, .path = state.path, .max = state.State.encoded_len, .fixed = state.file_size };
+}
+
+/// What a zpkg or a loader from before the field makes of a state: the same with five zeros.
+fn throughOld(c: *Client) !void {
+    var bytes = (try c.loadState()).encode();
+    @memset(bytes[3..8], 0);
+    try pairOf(c).write(c.arena, &bytes);
+}
+
+test "the highest number is in bytes that were zero, inside what the digest covers" {
+    var s: state.State = .{ .target = .{ .number = 5 }, .config = 5, .tries = 2 };
+    const old = s.encode();
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0 }, old[3..8]);
+    try testing.expectEqual(0, state.State.decode(&old).?.highest);
+    s.highest = 0x0102030405;
+    const new = s.encode();
+    try testing.expectEqual(s.highest, state.State.decode(&new).?.highest);
+    // Nothing else moved: this is all that a program from before it sees.
+    try testing.expectEqualSlices(u8, old[0..3], new[0..3]);
+    try testing.expectEqualSlices(u8, old[8..], new[8..]);
+    for ([_][]const u8{ &old, &new }) |payload| {
+        var slot: [state.file_size]u8 = undefined;
+        zpkg.slots.encode(&slot, 9, payload);
+        try testing.expect(zpkg.slots.decode(&slot) != null);
+        for (3..8) |i| {
+            slot[zpkg.slots.header_len + i] ^= 1;
+            try testing.expect(zpkg.slots.decode(&slot) == null);
+            slot[zpkg.slots.header_len + i] ^= 1;
+        }
+    }
+    // More than fits is not known, rather than wrong.
+    s.highest = 1 << 40;
+    try testing.expectEqual(0, state.State.decode(&s.encode()).?.highest);
+}
+
+test "old and new programs in turn: no committed generation is ever a leftover" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.lib1});
+    defer w.end();
+    const a = w.arena.allocator();
+    w.c.sound = world.says_yes.sound();
+    const versions = [_][]const u8{ "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6" };
+    _ = try w.install(&.{"libgreet"});
+    for (versions, 0..) |v, i| {
+        // Every second operation is an old program's, and so is each restart's loader now and then.
+        try w.repo.publish(&.{world.spec("libgreet", v, &.{}, &.{.{ .path = "lib/greet", .content = v }})});
+        const before = try world.whole(a, &w.c);
+        if (i % 2 == 0) try throughOld(&w.c);
+        try testing.expectEqual(0, try w.c.freeLeftovers());
+        try testing.expectEqualDeep(before, try world.whole(a, &w.c));
+        _ = try w.upgrade();
+        // Known again, and above all that is there: also a whole one that nobody may take for uncommitted.
+        const s = try w.c.loadState();
+        try testing.expectEqual(s.target.number, s.highest);
+        if (i % 2 == 0) try throughOld(&w.c);
+        // Back to an old one, by its number: the newest is then no longer named by the state.
+        if (i == 2) {
+            try throughOld(&w.c);
+            _ = try w.c.rollback(null);
+            try testing.expectEqual(s.target.number, (try w.c.loadState()).highest);
+        }
+        try testing.expectEqual(0, try w.c.freeLeftovers());
+        try testing.expectEqualStrings("", w.c.left_alone);
+    }
+}
+
+test "a generation written and not committed is a leftover, though it is whole" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.lib1});
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"libgreet"});
+    try w.repo.publish(&.{world.lib2});
+    // The last cut before the new state can be read.
+    var k: usize = 0;
+    var last: @TypeOf(w.disk) = undefined;
+    while (true) : (k += 1) {
+        var d = try w.disk.settle(a);
+        d.budget = k;
+        var c = world.clientOn(a, &d);
+        var u = c.refresh(w.repo.fetcher()) catch continue;
+        _ = c.upgrade(&u) catch {};
+        var prng: std.Random.DefaultPrng = .init(0);
+        d = try d.afterCut(a, .ordered, prng.random());
+        c = world.clientOn(a, &d);
+        if ((try c.loadState()).target.number != 2) break;
+        last = d;
+    }
+    for ([_]bool{ true, false }) |known| {
+        var d = try last.settle(a);
+        var c = world.clientOn(a, &d);
+        if (!known) try throughOld(&c);
+        c.sound = world.says_yes.sound();
+        try testing.expectEqual(3, (try world.whole(a, &c)).len);
+        // Its folder and its package.
+        try testing.expectEqual(@as(usize, if (known) 2 else 0), try c.freeLeftovers());
+        try testing.expectEqual(@as(usize, if (known) 2 else 3), (try world.whole(a, &c)).len);
+        try testing.expectEqual(0, (try c.verify()).len);
+    }
+    // One of the two state files is damaged: the other may be from before a commit.
+    var d = try last.settle(a);
+    var c = world.clientOn(a, &d);
+    const other = 1 - ((try pairOf(&c).read(a)).?.seq + 1) % 2;
+    const h = try c.fs.openWrite(try std.fmt.allocPrint(a, state.path ++ ".{d}", .{other}));
+    try c.fs.write(h, 100, "xx");
+    if (zpkg.slots.decode((try c.fs.readFile(a, state.path ++ ".0", 4096)).?) != null) try testing.expect(zpkg.slots.decode((try c.fs.readFile(a, state.path ++ ".1", 4096)).?) == null);
+    c.sound = world.says_yes.sound();
+    try testing.expectEqual(0, (try c.loadState()).highest);
+    _ = try c.freeLeftovers();
+    try testing.expectEqual(3, (try world.whole(a, &c)).len);
+}
+
+test "no number is given twice, though gc has deleted the generation that had it" {
+    var w: World = .{ .arena = undefined };
+    try world.booted(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.upgrade();
+    const given = (try w.c.loadState()).target.number;
+    _ = try w.c.rollback(null);
+    _ = try w.c.collect();
+    try testing.expect(try w.c.fs.lstat(try std.fmt.allocPrint(a, "zpkg/gen/{d}", .{given})) == null);
+    _ = try w.upgrade();
+    try testing.expectEqual(given + 1, (try w.c.loadState()).target.number);
+}
+
+test "a gc cut off anywhere leaves only whole generations and what goes by itself" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.lib1});
+    defer w.end();
+    for ([_]world.Spec{ world.lib2, world.lib3 }) |s| {
+        _ = try w.install(&.{"libgreet"});
+        try w.repo.publish(&.{s});
+        _ = try w.upgrade();
+    }
+    var k: usize = 0;
+    var finished = false;
+    while (!finished) : (k += 1) for (0..6) |seed| {
+        errdefer std.debug.print("cut at {d}, seed {d}\n", .{ k, seed });
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var d = try w.disk.settle(a);
+        d.budget = k;
+        var c = world.clientOn(a, &d);
+        _ = c.collect() catch |e| if (!d.cut) return e;
+        finished = !d.cut;
+        var prng: std.Random.DefaultPrng = .init(seed);
+        var after = try d.afterCut(a, if (seed == 0) .ordered else .unordered, prng.random());
+        c = world.clientOn(a, &after);
+        c.sound = world.says_yes.sound();
+        const whole = try world.whole(a, &c);
+        _ = try c.freeLeftovers();
+        try testing.expectEqualStrings("", c.left_alone);
+        try testing.expectEqual(0, try world.leftovers(a, &c));
+        try testing.expectEqualDeep(whole, try world.whole(a, &c));
+        // Each that is there can be gone back to, also where its links had gone already.
+        for (whole) |name| {
+            var copy = try after.settle(a);
+            var c2 = world.clientOn(a, &copy);
+            const n = try std.fmt.parseInt(u64, name, 10);
+            if (n != (try c2.loadState()).target.number) _ = try c2.rollback(n);
+            try testing.expectEqual(0, (try c2.verify()).len);
+        }
+    };
+}

@@ -51,11 +51,15 @@ const Slots = struct {
     fn load(s: *Slots) ?state.State {
         var found: ?state.State = null;
         var own: u64 = 0;
+        var both = true;
         for (0..2) |i| {
+            var fine = false;
+            defer both = both and fine;
             s.readSlot(i) catch continue;
             const d = slots.decode(&s.bytes[i]) orelse continue;
             s.seq = @max(s.seq, d.seq);
             const decoded = state.State.decode(d.payload) orelse continue;
+            fine = true;
             if (found == null or d.seq > own) {
                 found = decoded;
                 own = d.seq;
@@ -63,6 +67,8 @@ const Slots = struct {
             }
         }
         s.superseded = s.seq != own;
+        // The one that cannot be read may have been the newer one, and name a higher generation.
+        if (found != null and !both) found.?.highest = 0;
         return found;
     }
 

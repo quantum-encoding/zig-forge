@@ -95,9 +95,14 @@ test "attack: leftovers go by themselves although gc has made a number free that
     const s = try w.c.loadState();
     try testing.expect(s.failed > s.target.number and s.status == .confirmed);
     _ = try w.c.collect();
-    // The next upgrade is cut off while it writes its generation.
+    // The next upgrade is cut off while it writes its generation, which does not get that number again.
     try testing.expect(try w.c.fs.lstat(try std.fmt.allocPrint(a, "zpkg/gen/{d}", .{s.failed})) == null);
-    try broken(&w, s.failed);
+    var probe = try w.disk.settle(a);
+    var c = world.clientOn(a, &probe);
+    var u = try c.refresh(w.repo.fetcher());
+    _ = try c.upgrade(&u);
+    try testing.expect((try c.loadState()).target.number > s.failed);
+    try broken(&w, (try c.loadState()).target.number);
     try w.c.fs.writeNew("zpkg/dl/1.zpk", 0o600, "half");
     w.c.sound = world.says_yes.sound();
     const n = try w.c.freeLeftovers();

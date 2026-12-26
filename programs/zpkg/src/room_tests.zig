@@ -90,7 +90,7 @@ test "gc frees a full disk on which the last operation's configuration is still 
     }
 }
 
-test "gc keeps what a plan needs whose generation was given up since" {
+test "gc undoes a plan whose generation was given up since" {
     var w: World = .{ .arena = undefined };
     try world.dueOnFullDisk(&w, .trial);
     defer w.end();
@@ -98,10 +98,12 @@ test "gc keeps what a plan needs whose generation was given up since" {
     try testing.expect(due.plan != 0);
     // The plan leads to a generation that the state no longer names.
     for ([_]u64{ due.target.number, due.good.number, due.booted, due.config }) |n| try testing.expect(n != due.failed);
+    // Undoing it takes no room.
     _ = try w.c.collect();
-    try testing.expect(w.c.configuration_due);
-    w.disk.room = std.math.maxInt(usize);
-    _ = try w.c.activate();
+    try testing.expect(!w.c.configuration_due);
+    const s = try w.c.loadState();
+    try testing.expectEqual(0, s.plan);
+    try testing.expectEqual(due.target.number, s.config);
     try testing.expectEqualStrings("(none)", try read(&w.c, "etc/due.conf"));
     try testing.expectEqual(0, (try w.c.verify()).len);
 }
