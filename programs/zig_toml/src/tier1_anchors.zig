@@ -435,7 +435,7 @@ test "anchor invalid: [[a]] then [a] (kind conflict)" {
 }
 
 test "anchor invalid: dotted key conflicts with [header] redefine" {
-    try parseErr("a.b = 1\n[a.b]\nc = 2\n", error.DuplicateTable);
+    try parseErr("a.b = 1\n[a.b]\nc = 2\n", error.DuplicateKey);
 }
 
 test "anchor invalid: extending static array via [[name]]" {

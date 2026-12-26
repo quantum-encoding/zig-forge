@@ -14,8 +14,8 @@
 //!     the pre-audit version is now an explicit `DuplicateKey` /
 //!     `DuplicateTable` / `DuplicateInlineKey` error.
 //!   * **Depth-bounded recursion.** `max_depth` (default 512) caps the
-//!     nesting of inline arrays/tables AND of dotted keys (`a.a.….a`) and
-//!     table headers (`[a.a.….a]`). A deeply-nested payload returns
+//!     nesting of table headers (`[a.a.….a]`), dotted keys (`a.a.….a`) and
+//!     inline arrays/tables, added up. A deeply-nested payload returns
 //!     `MaxDepthExceeded` instead of building a chain that overflows the C
 //!     stack. Teardown (`Table.deinit`) is iterative (explicit work-stack),
 //!     so even a legitimately deep tree frees without recursing.
@@ -64,9 +64,8 @@ const Allocator = std.mem.Allocator;
 // Public types
 // ============================================================================
 
-/// Maximum combined nesting of inline arrays and inline tables. Matches the
-/// limit used by `zig_msgpack` and msgpack-c. Configurable via
-/// `Parser.max_depth`.
+/// Maximum depth of the tree, see `Parser.depth`. Matches the limit used by
+/// `zig_msgpack` and msgpack-c. Configurable via `Parser.max_depth`.
 pub const DEFAULT_MAX_DEPTH: u32 = 512;
 
 pub const ParseError = error{
@@ -266,8 +265,9 @@ pub const Parser = struct {
     pos: usize,
     line: usize,
     col: usize,
-    /// Combined depth of inline arrays and inline tables. Bumped on entry to
-    /// `parseArray` / `parseInlineTable`; checked against `max_depth`.
+    /// How deep the value being parsed is in the tree: the header's segments, the tables of
+    /// dotted keys, inline arrays and inline tables together. An element of an array of tables
+    /// counts once. Checked against `max_depth`.
     depth: u32,
     /// Cap on `depth`. Set by `init`; callers may override before `parse`.
     max_depth: u32,
@@ -372,6 +372,7 @@ pub const Parser = struct {
         // Walk the dotted segments, creating implicit_header intermediates
         // as needed; the final segment is the declared table.
         const parent = try self.walkPathThroughImplicitHeaders(segments.items[0 .. segments.items.len - 1]);
+        self.depth = @intCast(segments.items.len);
         const leaf = segments.items[segments.items.len - 1];
 
         // Now resolve the final segment.
@@ -426,6 +427,7 @@ pub const Parser = struct {
         try self.expectLineEnd();
 
         const parent = try self.walkPathThroughImplicitHeaders(segments.items[0 .. segments.items.len - 1]);
+        self.depth = @intCast(segments.items.len);
         const leaf = segments.items[segments.items.len - 1];
 
         if (parent.entries.getEntry(leaf)) |entry| {
@@ -486,7 +488,7 @@ pub const Parser = struct {
                     .table => |t| {
                         switch (t.kind) {
                             .inline_frozen => return error.CannotExtendInlineTable,
-                            .implicit_dotted => return error.DuplicateTable,
+                            // A header can add tables below one that dotted keys made.
                             else => current = t,
                         }
                     },
@@ -554,6 +556,9 @@ pub const Parser = struct {
             };
         }
 
+        const depth = self.depth;
+        self.depth += @intCast(segments.items.len - 1);
+        defer self.depth = depth;
         var value = try self.parseValue();
         // From here, any error must `deinit` the parsed value.
         errdefer value.deinit(self.allocator);
@@ -582,7 +587,7 @@ pub const Parser = struct {
         // walks/creates. Without this, `a.a.a.….a = 1` with N segments builds
         // an N-deep chain from ~2N bytes — the same stack-overflow DoS the
         // inline depth cap already blocks for `[[…]]`/`{…}`.
-        if (segments.len >= self.max_depth) return error.MaxDepthExceeded;
+        if (segments.len > 0 and segments.len >= self.max_depth -| self.depth) return error.MaxDepthExceeded;
         var current = root;
         for (segments) |segment| {
             if (current.kind == .inline_frozen) return error.CannotExtendInlineTable;
@@ -625,8 +630,11 @@ pub const Parser = struct {
 
         while (true) {
             self.skipWhitespaceLine();
-            const segment = try self.parseKeySegment();
-            try segments.append(self.allocator, segment);
+            {
+                const segment = try self.parseKeySegment();
+                errdefer self.allocator.free(segment);
+                try segments.append(self.allocator, segment);
+            }
             self.skipWhitespaceLine();
 
             if (self.eof()) break;
@@ -710,7 +718,7 @@ pub const Parser = struct {
                 return out.toOwnedSlice(self.allocator);
             }
             if (c == '\n' or c == '\r') return error.UnterminatedString;
-            if (isDisallowedControlSingleLine(c)) return error.ControlCharacterInString;
+            if (isDisallowedControl(c)) return error.ControlCharacterInString;
             if (c == '\\') {
                 self.advance();
                 try self.consumeEscape(&out, false);
@@ -733,7 +741,7 @@ pub const Parser = struct {
                 return out;
             }
             if (c == '\n' or c == '\r') return error.UnterminatedString;
-            if (isDisallowedControlSingleLine(c)) return error.ControlCharacterInString;
+            if (isDisallowedControl(c)) return error.ControlCharacterInString;
             self.advance();
         }
     }
@@ -744,8 +752,8 @@ pub const Parser = struct {
         self.advance(); // skip """
 
         // Per spec, a newline immediately after opening """ is trimmed.
-        if (!self.eof() and self.peek() == '\r') self.advance();
-        if (!self.eof() and self.peek() == '\n') self.advance();
+        if (self.peek() == '\r' and self.atNewline()) self.advance();
+        if (self.peek() == '\n') self.advance();
 
         var out: std.ArrayListUnmanaged(u8) = .empty;
         errdefer out.deinit(self.allocator);
@@ -779,7 +787,7 @@ pub const Parser = struct {
                     self.advance(); // '\'
                     while (!self.eof()) {
                         const w = self.peek();
-                        if (w == ' ' or w == '\t' or w == '\n' or w == '\r') {
+                        if (w == ' ' or w == '\t' or self.atNewline()) {
                             self.advance();
                         } else break;
                     }
@@ -788,7 +796,7 @@ pub const Parser = struct {
                 self.advance(); // '\'
                 try self.consumeEscape(&out, false);
             } else {
-                if (isDisallowedControlMultiline(c)) return error.ControlCharacterInString;
+                if (isDisallowedControl(c) and !self.atNewline()) return error.ControlCharacterInString;
                 try out.append(self.allocator, c);
                 self.advance();
             }
@@ -801,8 +809,8 @@ pub const Parser = struct {
         self.advance(); // skip '''
 
         // Trim a single leading newline per spec.
-        if (!self.eof() and self.peek() == '\r') self.advance();
-        if (!self.eof() and self.peek() == '\n') self.advance();
+        if (self.peek() == '\r' and self.atNewline()) self.advance();
+        if (self.peek() == '\n') self.advance();
 
         var out: std.ArrayListUnmanaged(u8) = .empty;
         errdefer out.deinit(self.allocator);
@@ -824,7 +832,7 @@ pub const Parser = struct {
                 return Value{ .string = try out.toOwnedSlice(self.allocator) };
             }
             const c = self.peek();
-            if (isDisallowedControlMultiline(c)) return error.ControlCharacterInString;
+            if (isDisallowedControl(c) and !self.atNewline()) return error.ControlCharacterInString;
             try out.append(self.allocator, c);
             self.advance();
         }
@@ -1020,7 +1028,7 @@ pub const Parser = struct {
         // Reject leading zero for multi-digit integers: 042 is invalid.
         if (self.peek() == '0' and self.pos + 1 < self.input.len) {
             const next = self.input[self.pos + 1];
-            if (isDigit(next)) return error.InvalidNumber;
+            if (isDigit(next) or next == '_') return error.InvalidNumber;
         }
 
         // Consume digit run with `_` separators between digits.
@@ -1087,7 +1095,9 @@ pub const Parser = struct {
         return Value{ .integer = parsed };
     }
 
+    /// At least one digit.
     fn consumeDigitsWithUnderscores(self: *Parser, base: u8) ParseError!void {
+        if (self.eof() or !isDigitForBase(self.peek(), base)) return error.InvalidNumber;
         var last_was_digit = false;
         while (!self.eof()) {
             const c = self.peek();
@@ -1241,6 +1251,12 @@ pub const Parser = struct {
         return std.mem.eql(u8, self.input[self.pos .. self.pos + prefix.len], prefix);
     }
 
+    /// At a line feed, or at a carriage return before one. Alone it is no line ending in TOML,
+    /// and other parsers read on where this one would begin a line.
+    fn atNewline(self: *const Parser) bool {
+        return self.peek() == '\n' or (self.peek() == '\r' and self.peekAt(1) == '\n');
+    }
+
     fn advance(self: *Parser) void {
         if (self.pos < self.input.len) {
             if (self.input[self.pos] == '\n') {
@@ -1265,7 +1281,7 @@ pub const Parser = struct {
     fn skipWhitespaceAndNewlines(self: *Parser) void {
         while (!self.eof()) {
             const c = self.peek();
-            if (c == ' ' or c == '\t' or c == '\n' or c == '\r') self.advance() else break;
+            if (c == ' ' or c == '\t' or self.atNewline()) self.advance() else break;
         }
     }
 
@@ -1274,7 +1290,7 @@ pub const Parser = struct {
     fn skipWhitespaceAndNewlinesAndComments(self: *Parser) ParseError!void {
         while (!self.eof()) {
             const c = self.peek();
-            if (c == ' ' or c == '\t' or c == '\n' or c == '\r') {
+            if (c == ' ' or c == '\t' or self.atNewline()) {
                 self.advance();
             } else if (c == '#') {
                 try self.skipComment();
@@ -1286,7 +1302,7 @@ pub const Parser = struct {
 
     fn skipComment(self: *Parser) ParseError!void {
         while (!self.eof() and self.peek() != '\n') {
-            if (isDisallowedControlComment(self.peek())) return error.ControlCharacterInComment;
+            if (isDisallowedControl(self.peek()) and !self.atNewline()) return error.ControlCharacterInComment;
             self.advance();
         }
         if (!self.eof()) self.advance(); // consume newline
@@ -1297,7 +1313,7 @@ pub const Parser = struct {
         self.skipWhitespaceLine();
         if (self.eof()) return;
         const c = self.peek();
-        if (c == '\n' or c == '\r') {
+        if (self.atNewline()) {
             self.advance();
             return;
         }
@@ -1363,27 +1379,10 @@ fn freeValueRecursive(self: *Value, allocator: Allocator) void {
     }
 }
 
-/// Control characters disallowed in single-line basic/literal strings and in
-/// TOML keys. Tab (U+0009) is the only permitted control char; `\n`/`\r` are
-/// handled separately by the string scanners (they terminate the string with
-/// `UnterminatedString`). DEL (U+007F) is also disallowed per TOML 1.0.
-fn isDisallowedControlSingleLine(c: u8) bool {
+/// Control characters that no string and no comment may hold as they are. The callers allow
+/// line endings where there can be some.
+fn isDisallowedControl(c: u8) bool {
     return (c < 0x20 and c != '\t') or c == 0x7F;
-}
-
-/// Control characters disallowed in multiline basic/literal strings. Tab,
-/// line feed, and carriage return are permitted (the latter two are content /
-/// line endings); all other C0 controls and DEL are rejected.
-fn isDisallowedControlMultiline(c: u8) bool {
-    return (c < 0x20 and c != '\t' and c != '\n' and c != '\r') or c == 0x7F;
-}
-
-/// Control characters disallowed in comments. A comment is terminated by
-/// `\n`, so the scanner never sees a line feed inside the body; tab and a
-/// trailing `\r` (CRLF) are permitted, everything else in C0 plus DEL is
-/// rejected.
-fn isDisallowedControlComment(c: u8) bool {
-    return (c < 0x20 and c != '\t' and c != '\n' and c != '\r') or c == 0x7F;
 }
 
 // ============================================================================
@@ -1779,4 +1778,109 @@ test "a value that is in an array is freed once" {
     try testing.expectError(error.ExpectedCommaOrBracket, parseToml(testing.allocator, "a = [[\"x\"]"));
     try testing.expectError(error.ExpectedCommaOrBracket, parseToml(testing.allocator, "a = [{b = 1}; 2]"));
     try testing.expectError(error.ControlCharacterInComment, parseToml(testing.allocator, "a = ['x', # \x01\n]"));
+}
+
+test "a carriage return alone ends no line" {
+    try testing.expectError(error.ControlCharacterInComment, parseToml(testing.allocator, "# x\rb = 1\n"));
+    try testing.expectError(error.UnexpectedCharacter, parseToml(testing.allocator, "a = 1\rb = 2\n"));
+    try testing.expectError(error.InvalidKey, parseToml(testing.allocator, "\ra = 1\n"));
+    try testing.expectError(error.InvalidValue, parseToml(testing.allocator, "a = [\r1]\n"));
+    for ([_][]const u8{ "a = \"\"\"\rx\"\"\"", "a = '''\rx'''", "a = \"\"\"x\ry\"\"\"", "a = '''x\ry'''", "a = \"\"\"x\\\n\ry\"\"\"" }) |text|
+        try testing.expectError(error.ControlCharacterInString, parseToml(testing.allocator, text));
+    var t = try parseToml(testing.allocator, "# x\r\na = [\r\n1]\r\n\r\nb = \"\"\"\r\nx\\\r\n y\r\n\"\"\"\r\n");
+    defer t.deinit(testing.allocator);
+    try testing.expectEqualStrings("xy\r\n", t.get("b").?.string);
+}
+
+test "a number has digits before its point" {
+    for ([_][]const u8{ "a = +.5", "a = -.5", "a = +", "a = -e1", "a = 0x", "a = 0_1", "a = -0_0.5" }) |text|
+        try testing.expectError(error.InvalidNumber, parseToml(testing.allocator, text));
+}
+
+test "a header below a table of dotted keys" {
+    var t = try parseToml(testing.allocator, "[fruit]\napple.color = 1\n[fruit.apple.texture]\nsmooth = true\n");
+    defer t.deinit(testing.allocator);
+    const apple = t.get("fruit").?.table.get("apple").?.table;
+    try testing.expectEqual(true, apple.get("texture").?.table.get("smooth").?.boolean);
+    try testing.expectError(error.DuplicateTable, parseToml(testing.allocator, "[fruit]\napple.color = 1\n[fruit.apple]\n"));
+}
+
+test "headers, dotted keys and inline values have one depth together" {
+    for ([_]struct { []const u8, u32 }{
+        .{ "[a.b]\nc.d = [{e.f = 1}]", 7 },
+        .{ "[[a.b]]\nc.d = [{e.f = 1}]", 7 },
+        .{ "a = {b.c = {d.e = 1}}", 5 },
+        .{ "a = [[[]]]", 3 },
+    }) |x| {
+        const text, const needed = x;
+        var few = try Parser.init(testing.allocator, text);
+        few.max_depth = needed - 1;
+        try testing.expectError(error.MaxDepthExceeded, few.parse());
+        var enough = try Parser.init(testing.allocator, text);
+        enough.max_depth = needed;
+        var t = try enough.parse();
+        t.deinit(testing.allocator);
+    }
+}
+
+test "times and dates at their limits" {
+    for ([_][]const u8{ "23:59:60", "2000-02-29", "2024-02-29T00:00:00+23:59", "0000-01-01", "9999-12-31 23:59:59.999999999Z" }) |x| {
+        var b: [64]u8 = undefined;
+        var t = try parseToml(testing.allocator, try std.fmt.bufPrint(&b, "a = {s}", .{x}));
+        defer t.deinit(testing.allocator);
+        try testing.expectEqualStrings(x, t.get("a").?.datetime);
+    }
+    for ([_][]const u8{
+        "24:00:00",                  "00:60:00",                  "00:00:61",                 "00:00:00Z",                "00:00:00.",        "00:00-00",
+        "1900-02-29",                "2023-02-29",                "2024-00-01",               "2024-13-01",               "2024-01-00",       "2024-04-31",
+        "2024-01-01T00:00:00+24:00", "2024-01-01T00:00:00+00:60", "2024-01-01T00:00:00+0000", "2024-01-01T00:00:00+00:0", "2024-01-01T00:00", "2024-01-01.00:00:00",
+        "2024-01-01T",               "2024-0101",                 "2024-01T00:00:00",
+    }) |x| {
+        var b: [64]u8 = undefined;
+        try testing.expectError(error.InvalidDateTime, parseToml(testing.allocator, try std.fmt.bufPrint(&b, "a = {s}", .{x})));
+    }
+}
+
+test "a document that ends anywhere" {
+    const text = "[[a.b]]\r\nc.\"d\\u0041\" = [1_0, {e = 0x1F, f = 'x'}, 1.5e+3, \"\"\"\\\n y\\U0001F600\"\"\", '''z''']\n[g]\nh = 2024-02-29T01:02:03.4+05:06 # i\n";
+    for (0..text.len) |n| {
+        // A copy, so that reading behind the end is noticed.
+        const part = try testing.allocator.dupe(u8, text[0..n]);
+        defer testing.allocator.free(part);
+        var t = parseToml(testing.allocator, part) catch continue;
+        t.deinit(testing.allocator);
+    }
+    var t = try parseToml(testing.allocator, text);
+    t.deinit(testing.allocator);
+}
+
+test "nothing is lost when there is no memory" {
+    const text = "[[a.b]]\nc.d = [1, {e.f = 'x'}, \"y\"]\n[[a.b]]\n[g.h]\ni = 2024-02-29\n'j k' = {}\n[g]\n";
+    var n: usize = 0;
+    while (true) : (n += 1) {
+        var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = n });
+        // `deinit` does without the memory that it is refused.
+        if (parseToml(failing.allocator(), text)) |x| {
+            var t = x;
+            t.deinit(failing.allocator());
+        } else |e| try testing.expectEqual(error.OutOfMemory, e);
+        if (!failing.has_induced_failure) break;
+    }
+    try testing.expect(n > 40);
+}
+
+test "other characters in the place of those that have to be there" {
+    for ([_]struct { []const u8, ParseError }{
+        .{ "[[a\"]\n", error.ExpectedDoubleCloseBracket },
+        .{ "a : 1", error.ExpectedEquals },
+        .{ "a = \"\\u+041\"", error.InvalidUnicodeEscape },
+        .{ "a = \"\\u0_41\"", error.InvalidUnicodeEscape },
+        .{ "a = \"\\U-0000041\"", error.InvalidUnicodeEscape },
+        .{ "a = 2024-0T-01", error.InvalidDateTime },
+        .{ "a = 2024--1-01", error.InvalidDateTime },
+        .{ "a = 2024-01T01", error.InvalidDateTime },
+        .{ "a = 00:0T:00", error.InvalidDateTime },
+        .{ "a = 2024-01-01T00:00:00+0T:00", error.InvalidDateTime },
+        .{ "a = 2024-01-01T00:00:00+00-00", error.InvalidDateTime },
+    }) |x| try testing.expectError(x[1], parseToml(testing.allocator, x[0]));
 }
