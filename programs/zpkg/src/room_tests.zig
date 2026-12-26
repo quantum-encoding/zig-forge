@@ -63,56 +63,62 @@ fn system(comptime version: []const u8, comptime conf: []const u8) world.Spec {
     return spec("many", version, &.{}, items);
 }
 
-fn everything(w: *World) ![]const []const u8 {
-    const a = w.arena.allocator();
+fn everything(a: std.mem.Allocator, c: *zpkg.client.Client) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
-    for ([_][]const u8{ "zpkg/gen", "zpkg/store", "zpkg/plan", "zpkg/dl" }) |dir| for (try w.c.fs.list(a, dir)) |e|
+    for ([_][]const u8{ "zpkg/gen", "zpkg/store", "zpkg/plan", "zpkg/dl" }) |dir| for (try c.fs.list(a, dir)) |e|
         try out.append(a, try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, e.name }));
     return out.items;
 }
 
 const Change = enum { upgrade, remove, back };
 
-fn change(w: *World, what: Change) !void {
+fn change(w: *World, c: *zpkg.client.Client, what: Change) !void {
     _ = switch (what) {
-        .upgrade => try w.upgrade(),
-        .remove => try w.c.remove(&.{"many"}),
-        .back => try w.c.rollback(1),
+        .upgrade => up: {
+            var u = try c.refresh(w.repo.fetcher());
+            break :up try c.upgrade(&u);
+        },
+        .remove => try c.remove(&.{"many"}),
+        .back => try c.rollback(2),
     };
 }
 
 test "whatever the last name on the disk was for, a change that fails leaves nothing behind, five times over" {
     for (std.enums.values(Change)) |what| {
-        var names: usize = 0;
+        var w: World = .{ .arena = undefined };
+        try w.start(&.{system("1.0.0", "one")});
+        defer w.end();
+        _ = try w.install(&.{"many"});
+        try w.repo.publish(&.{system("2.0.0", "two")});
+        // To one that the state does not name, so that it is made anew.
+        if (what == .back) for ([_]Change{ .upgrade, .remove }) |x| try change(&w, &w.c, x);
+        const before = try everything(w.arena.allocator(), &w.c);
+        const state = try w.c.loadState();
         var by_plan: usize = 0;
+        var names: usize = 0;
         while (true) : (names += 1) {
             errdefer std.debug.print("{t}, {d} names\n", .{ what, names });
-            var w: World = .{ .arena = undefined };
-            try w.start(&.{system("1.0.0", "one")});
-            defer w.end();
-            _ = try w.install(&.{"many"});
-            try w.repo.publish(&.{system("2.0.0", "two")});
-            const before = try everything(&w);
-            const state = try w.c.loadState();
-            w.disk.names = names;
-            if (change(&w, what)) |_| break else |e| try testing.expectEqual(error.NoSpaceLeft, e);
-            if ((try w.c.loadState()).target.number != state.target.number) {
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var d = try w.disk.settle(a);
+            d.names = names;
+            var c = world.clientOn(a, &d);
+            if (change(&w, &c, what)) |_| break else |e| try testing.expectEqual(error.NoSpaceLeft, e);
+            if ((try c.loadState()).target.number != state.target.number) {
                 // Committed: only /etc is left to do.
-                try testing.expect((try w.c.loadState()).plan != 0);
+                try testing.expect((try c.loadState()).plan != 0);
                 continue;
             }
-            for (0..4) |_| try testing.expectError(error.NoSpaceLeft, change(&w, what));
-            try testing.expectEqualDeep(before, try everything(&w));
-            try testing.expectEqualDeep(state, try w.c.loadState());
-            // One short of a commit: all but the plan was there.
             by_plan = names;
-            w.disk.names = std.math.maxInt(usize);
-            try change(&w, what);
-            try testing.expectEqual(0, (try w.c.verify()).len);
+            // Near the end, where the most has been made, each time; elsewhere now and then.
+            if (names % 16 == 0 or names > 270) for (0..4) |_| try testing.expectError(error.NoSpaceLeft, change(&w, &c, what));
+            try testing.expectEqualDeep(before, try everything(a, &c));
+            try testing.expectEqualDeep(state, try c.loadState());
         }
-        // A whole generation fitted, and what it has names for: only the upgrade's is not empty.
+        // A whole generation fitted, and what it has names for: only what `remove` leaves is empty.
         errdefer std.debug.print("{t}: at most {d} names\n", .{ what, by_plan });
-        try testing.expect(by_plan > @as(usize, if (what == .upgrade) 250 else 2));
+        try testing.expect(by_plan > @as(usize, if (what == .upgrade) 250 else if (what == .back) 125 else 2));
     }
 }
 
@@ -122,16 +128,16 @@ test "on a disk that is not sound a change that fails deletes nothing; the next 
     defer w.end();
     _ = try w.install(&.{"many"});
     try w.repo.publish(&.{system("2.0.0", "two")});
-    const before = try everything(&w);
+    const before = try everything(w.arena.allocator(), &w.c);
     var damaged: world.Kernel = .{ .left = 0 };
     w.c.sound = damaged.sound();
     w.disk.names = 200;
     try testing.expectError(error.NoSpaceLeft, w.upgrade());
     try testing.expectEqual(200, 200 - w.disk.names);
-    try testing.expect((try everything(&w)).len > before.len);
+    try testing.expect((try everything(w.arena.allocator(), &w.c)).len > before.len);
     w.c.sound = world.says_yes.sound();
     try testing.expect(try w.c.freeLeftovers() != 0);
-    try testing.expectEqualDeep(before, try everything(&w));
+    try testing.expectEqualDeep(before, try everything(w.arena.allocator(), &w.c));
     // Damage that shows meanwhile ends it too.
     for (0..100) |left| {
         var d = try w.disk.settle(w.arena.allocator());

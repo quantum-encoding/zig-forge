@@ -108,6 +108,8 @@ pub const Result = struct {
     skipped: []const []const u8 = &.{},
     /// The change is tried at the next boot.
     restart: bool = false,
+    /// The generation gone back from, if it cannot be read: then `changes` does not say all.
+    unreadable: u64 = 0,
 };
 
 pub const Saved = struct { path: []const u8, copy: []const u8 };
@@ -369,7 +371,8 @@ pub const Client = struct {
 
     /// Decide what happens to each file in /etc on the way from one generation to another.
     fn makePlan(c: *Client, from: u64, to: u64) Error!Plan {
-        const old = try c.configOf(from);
+        // If it is not known what was there, all that differs counts as a person's.
+        const old = c.configOf(from) catch |e| if (e == error.OutOfMemory) return e else std.array_hash_map.String(ConfigFile).empty;
         const new = try c.configOf(to);
         var actions: std.ArrayList(Action) = .empty;
         for (new.keys(), new.values()) |path, n| {
@@ -664,7 +667,8 @@ pub const Client = struct {
 
     /// Make `g` the generation of this machine: now, or on trial at the next boot.
     fn switchTo(c: *Client, s: State, g: state.Generation) Error!Result {
-        const old = try c.loadDatabase(s.target);
+        const readable = try c.replaced(s.target);
+        const old = readable orelse Database{ .number = s.target.number, .packages = &.{} };
         const new = try c.loadDatabase(g);
         var next = s;
         next.good = s.target;
@@ -675,7 +679,8 @@ pub const Client = struct {
         const running: Database = if (s.booted == 0 or s.booted == old.number) old else c.databaseOf(s.booted) catch old;
         // Only a boot loader that reads the state writes `booted`. Without one there are no trials
         // and `system` packages are like others.
-        const other_system = !c.sameSystem(running, new);
+        const unknown = readable == null and running.number == old.number;
+        const other_system = unknown or !c.sameSystem(running, new);
         if (other_system and s.booted == 0 and c.config.has_loader) return error.LoaderNotSeen;
         const restart = other_system and s.booted != 0;
         var kept: []const []const u8 = &.{};
@@ -696,7 +701,13 @@ pub const Client = struct {
             try c.link(g.number);
             _ = try c.settlePlan(next);
         }
-        return .{ .generation = g.number, .changes = try c.diff(old, new), .kept = kept, .skipped = c.skipped.items, .restart = restart };
+        return .{ .generation = g.number, .changes = try c.diff(old, new), .kept = kept, .skipped = c.skipped.items, .restart = restart, .unreadable = if (readable == null) old.number else 0 };
+    }
+
+    /// The database of the generation that another one takes the place of. Damage to it must not keep
+    /// anybody from going back; what builds on it has read it before.
+    fn replaced(c: *Client, g: state.Generation) Error!?Database {
+        return c.loadDatabase(g) catch |e| if (e == error.OutOfMemory) e else null;
     }
 
     /// The state from now on. Whether or not this fails, what was made for it may be named by it.
@@ -715,7 +726,7 @@ pub const Client = struct {
     /// Of a generation the state names by its number only, without its digest.
     pub fn databaseOf(c: *Client, number: u64) Error!Database {
         const text = try c.fs.readFile(c.arena, try c.print(base ++ "/gen/{d}/db.json", .{number}), limits.max_db) orelse return error.DatabaseDamaged;
-        const db = try c.parseDatabase(text);
+        const db = c.parseDatabase(text) catch |e| return if (e == error.OutOfMemory) e else error.DatabaseDamaged;
         return if (db.number == number) db else error.DatabaseDamaged;
     }
 
@@ -908,6 +919,8 @@ pub const Client = struct {
         if (!unpacked.manifest.info.eql(info)) return error.SignedInfoMismatch;
         try c.fs.syncDir(base ++ "/store");
         try c.fs.unlink(file);
+        // Else a power cut could bring the name back when its blocks are another file's.
+        try c.fs.syncDir(base ++ "/dl");
         return .{ .info = info, .explicit = false, .store = store, .manifest_sha256 = unpacked.manifest_sha256 };
     }
 
@@ -946,7 +959,7 @@ pub const Client = struct {
         c.made = .empty;
         errdefer c.takeBack();
         if (s.status == .trial and (to == null or to.? == s.good.number)) {
-            const old = try c.loadDatabase(s.target);
+            const old = try c.replaced(s.target);
             const good = try c.loadDatabase(s.good);
             var next = s;
             next.status = .confirmed;
@@ -957,10 +970,16 @@ pub const Client = struct {
             // A plan that is due stays so: it is undone at the next start, or the next time round.
             try c.statePair().settle(c.arena);
             try c.saveState(next);
-            return .{ .generation = s.good.number, .changes = try c.diff(old, good), .restart = restart };
+            return .{
+                .generation = s.good.number,
+                .changes = try c.diff(old orelse .{ .number = s.target.number, .packages = &.{} }, good),
+                .restart = restart,
+                .unreadable = if (old == null) s.target.number else 0,
+            };
         }
         if (s.status == .trial) return error.UpdatePending;
-        s = try c.settle(s);
+        // Where /etc cannot become that of a damaged generation, it becomes that of the one gone back to.
+        s = c.settle(s) catch |e| if (e != error.OutOfMemory and try c.replaced(s.target) == null) s else return e;
         if (to == null or to.? == s.good.number) {
             if (s.good.number == 0 or s.good.number == s.target.number) return error.NoSuchGeneration;
             return c.switchTo(s, s.good);

@@ -522,3 +522,65 @@ test "a gc cut off anywhere leaves only whole generations and what goes by itsel
         }
     };
 }
+
+test "a generation whose database is damaged can be gone back from, wherever it had come to" {
+    const Case = enum { confirmed, trial, half_configured, planless };
+    for (std.enums.values(Case)) |case| for ([_]bool{ false, true }) |gone| {
+        errdefer std.debug.print("{t}, gone {}\n", .{ case, gone });
+        var w: World = .{ .arena = undefined };
+        if (case == .half_configured) try whileDue(&w) else try started(&w);
+        defer w.end();
+        const a = w.arena.allocator();
+        if (case == .confirmed or case == .trial) _ = try w.c.activate();
+        if (case != .trial) _ = try w.c.confirm();
+        const s = try w.c.loadState();
+        const db = try std.fmt.allocPrint(a, "zpkg/gen/{d}/db.json", .{s.target.number});
+        if (gone) try w.c.fs.unlink(db) else {
+            const h = try w.c.fs.openWrite(db);
+            try w.c.fs.write(h, 0, "not a database");
+        }
+        try testing.expectError(if (case == .trial) error.UpdatePending else error.DatabaseDamaged, w.upgrade());
+        const r = try w.c.rollback(null);
+        // What system that was is not known, so it is on trial.
+        try testing.expect(r.restart);
+        try testing.expectEqual(s.target.number, r.unreadable);
+        _ = try world.boot(a, &w.c);
+        try w.c.fs.mkdirAll("run/zpkg");
+        _ = try w.c.activate();
+        try testing.expectEqualStrings("kernel 1.0.0", try world.readLive(&w.c, "boot/kernel"));
+        if ((try w.c.loadState()).status == .trial) _ = try w.c.confirm();
+        try testing.expectEqual(Client.Due.no, try w.c.configDue(try w.c.loadState()));
+        try testing.expectEqual(0, (try w.c.verify()).len);
+        // Nothing of a person's is taken for the damaged generation's; the old files are at least beside.
+        for (files) |f| if (f.old) |old| {
+            const beside = try std.fmt.allocPrint(a, "{s}.zpkg-new", .{f.path});
+            try testing.expect(same(old, try content(&w.c, f.path)) or same(old, try content(&w.c, beside)));
+        };
+        if (case == .planless) try expectAll(&w.c, false);
+        // And it goes on from there.
+        try w.repo.publish(&.{world.lib1});
+        try testing.expect((try w.install(&.{"libgreet"})).generation != 0);
+    };
+}
+
+test "a package that is gone from the downloads does not come back" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.lib1});
+    defer w.end();
+    const a = w.arena.allocator();
+    var seen = false;
+    for (0..400) |k| for (0..3) |seed| {
+        var d = try w.disk.settle(a);
+        d.budget = k;
+        var c = world.clientOn(a, &d);
+        var u = c.refresh(w.repo.fetcher()) catch continue;
+        _ = c.install(&u, &.{.{ .name = "libgreet" }}) catch {};
+        // Once a generation is being written, its blocks may be the download's.
+        if ((try d.fs().list(a, "zpkg/gen")).len < 2) continue;
+        seen = true;
+        var prng: std.Random.DefaultPrng = .init(seed);
+        var after = try d.afterCut(a, .unordered, prng.random());
+        try testing.expectEqual(0, (try after.fs().list(a, "zpkg/dl")).len);
+    };
+    try testing.expect(seen);
+}

@@ -251,6 +251,7 @@ fn show(app: *App, r: zpkg.client.Result) !void {
         else if (ch.to == null) try app.out.print("- {s} {s}\n", .{ ch.name, ch.from.? }) //
         else try app.out.print("~ {s} {s} -> {s}\n", .{ ch.name, ch.from.?, ch.to.? });
     }
+    if (r.unreadable != 0) try app.out.print("the database of generation {d} is damaged: not every change may be listed\n", .{r.unreadable});
     for (r.kept) |k| try app.out.print("kept your /{s}; the new one is /{s}.zpkg-new\n", .{ k, k });
     try app.out.print("generation {d}{s}\n", .{ r.generation, if (r.restart) ": restart to use it" else "" });
 }
@@ -322,6 +323,7 @@ fn explain(app: *App, e: anyerror) void {
         error.NotSound => app.fail("the disk is not known to be sound, and deleting could destroy files in use: run e2fsck from another system, restart, then zpkg gc. zpkg gc --even-if-damaged deletes all the same", .{}),
         error.ReadOnly => app.fail("the disk is read-only; after a power cut it may need e2fsck", .{}),
         error.NotPermitted => app.fail("not permitted; zpkg changes the system as root", .{}),
+        error.DatabaseDamaged => app.fail("the package database is damaged: zpkg rollback goes back to the generation before. After a power cut run e2fsck first", .{}),
         error.NoSuchGeneration => app.fail("no such generation", .{}),
         else => app.fail("{t}", .{e}),
     };
