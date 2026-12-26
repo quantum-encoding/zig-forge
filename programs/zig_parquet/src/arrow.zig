@@ -719,8 +719,11 @@ fn write(w: *Io.Writer, a: *const Array, i: usize, effort: *value.Effort) WriteE
         .binary, .large_binary, .binary_view, .fixed_size_binary => {
             const b = a.bytes(i);
             try effort.spend(b.len);
-            const name = a.field.extension() orelse "";
-            if (b.len == 16 and std.mem.eql(u8, name, "arrow.uuid")) return value.writeUuid(w, b[0..16]);
+            if (b.len == 16) {
+                // The name is looked for in all of the metadata, for each value.
+                try effort.spend(64 * a.field.metadata.len);
+                if (std.mem.eql(u8, a.field.extension() orelse "", "arrow.uuid")) return value.writeUuid(w, b[0..16]);
+            }
             try quoted(w, base64, .{b});
         },
         .decimal => |d| {

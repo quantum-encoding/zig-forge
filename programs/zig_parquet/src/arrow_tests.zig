@@ -658,3 +658,62 @@ test "indices in dictionaries that were replaced" {
     try put(&d[1], &outer, &d[0], &.{ "\x01", "\x02" }, .outer);
     try std.testing.expectError(error.InvalidIndex, c.check(&b));
 }
+
+test "a name that is looked for in all metadata counts" {
+    const uuid: Field = .{ .type = .{ .fixed_size_binary = 16 }, .metadata = &.{ .{ .key = "a", .value = "b" }, .{ .key = "ARROW:extension:name", .value = "arrow.uuid" } } };
+    const a: Array = .{ .field = &uuid, .len = 1, .data = "0123456789abcdef" };
+    var none: std.Io.Writer.Discarding = .init(&.{});
+    // The value, its bytes, and two entries with one for the search.
+    try parquet.arrow.writeValue(&none.writer, &a, 0, .{ .row_max = 5 });
+    try std.testing.expectError(error.RowTooLarge, parquet.arrow.writeValue(&none.writer, &a, 0, .{ .row_max = 4 }));
+}
+
+test "a file has each dictionary once" {
+    const f: Field = .{ .type = .bool, .dictionary = .{ .id = 1, .index = .{ .bits = 8, .signed = true } } };
+    const schema: parquet.arrow.Schema = .{ .fields = &.{f} };
+    var d: parquet.arrow.Dictionary = .{};
+    defer d.deinit(gpa);
+    for (0..2) |_| try d.add(gpa, .{ .field = &f, .len = 1, .data = "\x01" });
+    for ([_]?usize{ null, 1, 0 }) |again| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var w: parquet.ipc.Writer = try .init(gpa, &out.writer, &schema, .{ .format = .file });
+        defer w.deinit();
+        try w.batch(&.{ .len = 1, .columns = &.{.{ .field = &f, .len = 1, .data = "\x00", .dictionary = &d }} });
+        try std.testing.expectEqual(2, w.dictionary_blocks.items.len);
+        // The index leads to a message a second time: to an addition, or to what begins it.
+        if (again) |i| try w.dictionary_blocks.append(gpa, w.dictionary_blocks.items[i]);
+        try w.finish();
+        const source: parquet.Source = .memory(out.written());
+        if (parquet.ipc.File.open(gpa, &source, .{})) |file| {
+            var x = file;
+            defer x.deinit();
+            try std.testing.expect(again == null or again == 1);
+        } else |e| {
+            try std.testing.expectEqual(error.InvalidDictionary, e);
+            try std.testing.expectEqual(0, again);
+        }
+    }
+}
+
+test "a file says twice where a body begins" {
+    const f: Field = .{ .type = .bool };
+    const schema: parquet.arrow.Schema = .{ .fields = &.{f} };
+    for ([_]i8{ 0, 8, -8 }) |wrong| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var w: parquet.ipc.Writer = try .init(gpa, &out.writer, &schema, .{ .format = .file });
+        defer w.deinit();
+        for (0..2) |_| try w.batch(&.{ .len = 1, .columns = &.{.{ .field = &f, .len = 1, .data = "\x01" }} });
+        const b = &w.batch_blocks.items[0].metadata;
+        b.* = @intCast(@as(i64, b.*) + wrong);
+        try w.finish();
+        const source: parquet.Source = .memory(out.written());
+        var file: parquet.ipc.File = try .open(gpa, &source, .{});
+        defer file.deinit();
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const got = file.batch(arena.allocator(), 0);
+        if (wrong == 0) try std.testing.expectEqual(1, (try got).len) else try std.testing.expectError(error.InvalidMetadata, got);
+    }
+}

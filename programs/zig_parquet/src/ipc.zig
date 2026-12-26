@@ -75,6 +75,9 @@ const Shared = struct {
     dictionaries: std.AutoHashMapUnmanaged(i64, *Entry) = .empty,
     held: usize = 0,
     codec: Codec,
+    /// In a file each dictionary is there once, with additions. That also bounds the work of
+    /// opening it: any number of entries of the index can lead to the same message.
+    once: bool = false,
 
     /// `field` is one of those that have the dictionary.
     const Entry = struct {
@@ -128,6 +131,7 @@ const Shared = struct {
         const e = s.dictionaries.get(try m.header.get(i64, 0, 0)) orelse return error.InvalidDictionary;
         const data = try m.header.table(1) orelse return error.InvalidMetadata;
         if (!try m.header.get(bool, 2, false)) {
+            if (s.once and e.dictionary.parts.items.len > 0) return error.InvalidDictionary;
             e.dictionary = .{ .version = e.dictionary.version +% 1 };
             _ = e.memory.reset(.free_all);
             s.count(e);
@@ -415,6 +419,7 @@ pub const File = struct {
 
         var f: File = .{ .shared = .init(gpa, options), .source = source, .batches = &.{} };
         errdefer f.shared.deinit();
+        f.shared.once = true;
         const arena = f.shared.arena.allocator();
         const footer = try arena.alloc(u8, n);
         const end = source.size - tail.len - n;
@@ -477,7 +482,8 @@ pub const File = struct {
         const new = std.mem.readInt(u32, all[0..4], .little) == 0xffffffff;
         const head: usize = if (new) 8 else 4;
         const n = std.mem.readInt(u32, all[head - 4 ..][0..4], .little);
-        if (n > all.len - head) return error.InvalidMetadata;
+        // The body begins behind both, so other lengths would mean other values.
+        if (n != all.len - head) return error.InvalidMetadata;
         const m: Message = try .init(all[head..][0..n]);
         if (m.body > b.body) return error.InvalidMetadata;
         return .{ m, try f.get(arena, b.offset + b.metadata, @intCast(m.body)) };
