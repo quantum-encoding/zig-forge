@@ -41,6 +41,13 @@ pub fn build(b: *std.Build) void {
     const fuzz_exe = b.addExecutable(.{ .name = "fuzz", .root_module = fuzz, .use_llvm = true, .use_lld = lld });
     b.step("fuzz", "Build tools/fuzz").dependOn(&b.addInstallArtifact(fuzz_exe, .{}).step);
 
+    // Checks stay on: a panic is a finding too.
+    const partners = b.createModule(.{ .root_source_file = b.path("tools/partners.zig"), .target = target, .optimize = Optimize.ReleaseSafe, .link_libc = true });
+    partners.addImport("delta", m);
+    partners.linkSystemLibrary("bz2", .{});
+    const partners_exe = b.addExecutable(.{ .name = "partners", .root_module = partners, .use_llvm = true, .use_lld = lld });
+    b.step("partners", "Build tools/partners, which needs libbz2").dependOn(&b.addInstallArtifact(partners_exe, .{}).step);
+
     const cli = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize });
     cli.addImport("delta", core);
     b.installArtifact(b.addExecutable(.{ .name = "zdelta", .root_module = cli, .use_llvm = true, .use_lld = lld }));
