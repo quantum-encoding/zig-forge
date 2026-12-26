@@ -4,11 +4,8 @@
   "version": "1.0.0",
   "author": "Zig Guardian Forge",
   "threat_model": "Untrusted Python scripts (e.g., AI-generated code, third-party libraries)",
-
   "syscalls": {
     "default_action": "kill",
-    "comment": "Default to SECCOMP_RET_KILL - any unlisted syscall terminates process",
-
     "allowed": [
       "read",
       "write",
@@ -152,8 +149,6 @@
       "copy_file_range",
       "rseq",
       "execve",
-      "io_uring_setup",
-      "io_uring_enter",
       "clone3",
       "chmod",
       "fchmod",
@@ -166,13 +161,10 @@
       "renameat",
       "renameat2",
       "memfd_create",
-      "execveat",
-      "socketpair",
       "pidfd_open",
       "pidfd_send_signal",
-      "recvfrom"
+      "close_range"
     ],
-
     "blocked": [
       "unlink",
       "unlinkat",
@@ -188,7 +180,6 @@
       "lchown",
       "fchownat",
       "mount",
-      "umount",
       "umount2",
       "pivot_root",
       "chroot",
@@ -241,104 +232,33 @@
       "setsockopt",
       "getsockopt",
       "execveat"
-    ],
-
-    "conditional": [
-      {
-        "comment": "Block write operations on protected system paths",
-        "syscall": "open",
-        "rules": [
-          {
-            "description": "Block O_WRONLY|O_RDWR|O_CREAT|O_TRUNC on /etc/",
-            "arg": 1,
-            "op": "masked_eq",
-            "mask": "O_WRONLY|O_RDWR|O_CREAT|O_TRUNC",
-            "action_if_match": "check_path",
-            "paths_blocked": ["/etc/", "/boot/", "/sys/", "/proc/sys/", "/usr/lib/", "/usr/bin/", "/lib/", "/lib64/", "/bin/", "/sbin/"]
-          }
-        ]
-      },
-      {
-        "comment": "Block write operations on protected system paths (openat variant)",
-        "syscall": "openat",
-        "rules": [
-          {
-            "description": "Block O_WRONLY|O_RDWR|O_CREAT|O_TRUNC on /etc/",
-            "arg": 2,
-            "op": "masked_eq",
-            "mask": "O_WRONLY|O_RDWR|O_CREAT|O_TRUNC",
-            "action_if_match": "check_path",
-            "paths_blocked": ["/etc/", "/boot/", "/sys/", "/proc/sys/", "/usr/lib/", "/usr/bin/", "/lib/", "/lib64/", "/bin/", "/sbin/"]
-          }
-        ]
-      }
     ]
   },
-
-  "capabilities": {
-    "comment": "Drop all Linux capabilities - process runs as unprivileged user",
-    "drop_all": true,
-    "keep": []
-  },
-
   "namespaces": {
-    "comment": "Isolate process in separate namespaces (future enhancement)",
-    "enabled": [],
     "network": "none"
   },
-
   "filesystem": {
-    "comment": "Path-based access control (enforced via conditional syscall rules above)",
-    "protected_paths": [
-      "/etc/",
-      "/boot/",
-      "/sys/",
-      "/proc/sys/",
-      "/usr/lib/",
-      "/usr/bin/",
-      "/lib/",
-      "/lib64/",
-      "/bin/",
-      "/sbin/"
-    ],
-    "writable_sandbox": [
-      "/tmp/",
-      "/home/founder/sandbox/",
-      "/home/founder/tmp/",
-      "/var/tmp/"
+    "hidden_paths": [
+      "~/.ssh",
+      "~/.gnupg",
+      "~/.aws",
+      "~/.config/gcloud",
+      "~/.azure",
+      "~/.kube",
+      "~/.docker",
+      "~/.netrc",
+      "~/.git-credentials",
+      "~/.password-store",
+      "~/.mozilla",
+      "~/.config/google-chrome",
+      "~/.config/chromium",
+      "~/.config/gh"
     ]
   },
-
   "limits": {
-    "comment": "Resource limits (future enhancement)",
     "max_open_files": 1024,
     "max_memory_mb": 4096,
     "max_cpu_time_sec": 300,
     "max_processes": 128
-  },
-
-  "audit": {
-    "comment": "Logging and audit configuration",
-    "log_violations": true,
-    "log_allowed": false,
-    "log_target": "stderr",
-    "auditd_integration": true,
-    "auditd_key": "zig_jail_python_safe"
-  },
-
-  "metadata": {
-    "created": "2025-10-06",
-    "tested_with": ["Python 3.11", "Python 3.12"],
-    "use_cases": [
-      "Running untrusted Python scripts from AI code generation",
-      "Executing third-party Python libraries with unknown security posture",
-      "Data processing scripts that should not modify system state"
-    ],
-    "known_limitations": [
-      "Subprocess creation IS allowed (fork/execve) but child processes inherit the seccomp filter",
-      "Cannot create network sockets - all socket syscalls blocked",
-      "Cannot delete or rename files anywhere on filesystem (unlink/rmdir blocked)",
-      "Cannot write to system directories (conditional rules - future enhancement)"
-    ]
   }
 }

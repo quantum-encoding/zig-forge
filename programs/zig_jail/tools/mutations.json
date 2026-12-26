@@ -1,0 +1,415 @@
+[
+ {
+  "file": "src/capabilities.zig",
+  "what": "bounding set kept",
+  "old": "if (!kept) _ =",
+  "new": "if (!kept and i > 64) _ =",
+  "test": "capabilities"
+ },
+ {
+  "file": "src/capabilities.zig",
+  "what": "other sets kept",
+  "old": ".effective = lo, .permitted = lo, .inheritable = lo",
+  "new": ".effective = lo | 0xffff, .permitted = lo | 0xffff, .inheritable = lo",
+  "test": "capabilities"
+ },
+ {
+  "file": "src/capabilities.zig",
+  "what": "upper half kept",
+  "old": ".effective = hi, .permitted = hi",
+  "new": ".effective = hi | 1, .permitted = hi | 1",
+  "test": "capabilities"
+ },
+ {
+  "file": "src/capabilities.zig",
+  "what": "kept ones not raised",
+  "old": "if (keep >> @intCast(n) & 1 == 1) {",
+  "new": "if (keep >> @intCast(n) & 1 == 2) {",
+  "test": "capabilities"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "no_new_privs",
+  "old": "linux.PR.SET_NO_NEW_PRIVS), 1,",
+  "new": "linux.PR.GET_NO_NEW_PRIVS), 0,",
+  "test": "capabilities"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "no filter",
+  "old": "try seccomp.install(job.filter);",
+  "new": "seccomp.install(job.filter[0..0]) catch {};",
+  "test": "filters"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "network of the host",
+  "old": "if (profile.namespaces.network == .none) flags",
+  "new": "if (profile.namespaces.network != .none) flags",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "processes of the host",
+  "old": "| linux.CLONE.NEWPID",
+  "new": "",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "IPC of the host",
+  "old": " | linux.CLONE.NEWIPC",
+  "new": "",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "first process readable",
+  "old": "linux.PR.SET_DUMPABLE), 0",
+  "new": "linux.PR.SET_DUMPABLE), 1",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "jail outlives its parent",
+  "old": "@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL)",
+  "new": "@intFromEnum(linux.PR.SET_PDEATHSIG), 0 * @intFromEnum(linux.SIG.KILL)",
+  "test": "ends"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "descriptors stay",
+  "old": "_ = try check(linux.syscall3(.close_range, 3,",
+  "new": "_ = try check(linux.syscall3(.close_range, 600,",
+  "test": "descriptors"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "standard streams not filled",
+  "old": "for (0..3) |n|",
+  "new": "for (0..0) |n|",
+  "test": "descriptors"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "limit open_files",
+  "old": "try set(.NOFILE, n, n)",
+  "new": "std.mem.doNotOptimizeAway(n)",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "limit cpu_time_sec",
+  "old": "try set(.CPU, n, @as(u64, n) + 1)",
+  "new": "std.mem.doNotOptimizeAway(n)",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "limit memory_mb",
+  "old": "try set(.DATA, @as(u64, n) << 20, @as(u64, n) << 20)",
+  "new": "std.mem.doNotOptimizeAway(n)",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "limit processes",
+  "old": "try set(.NPROC, @as(u64, n) + 1, @as(u64, n) + 1)",
+  "new": "std.mem.doNotOptimizeAway(n)",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "limit can be raised",
+  "old": "try set(.NOFILE, n, n)",
+  "new": "try set(.NOFILE, n, 1 << 20)",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "group: processes",
+  "old": "try g.set(\"pids.max\", @as(u64, n) + 1)",
+  "new": "std.mem.doNotOptimizeAway(n)",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "group: memory",
+  "old": "try g.set(\"memory.max\", @as(u64, n) << 20)",
+  "new": "std.mem.doNotOptimizeAway(n)",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "group: not joined",
+  "old": "if (group) |*g| try g.add(pid);",
+  "new": "",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "group: not removed",
+  "old": "defer if (group) |*g| g.remove();",
+  "new": "",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "time",
+  "old": "over = !try waitFor(pid, sec)",
+  "new": "over = !try waitFor(pid, sec) and false",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "/dev/zero with a data limit",
+  "old": ".zero = as_root or limits.max_memory_mb == null",
+  "new": ".zero = true",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "uncounted memory",
+  "old": ".data_limit_only = !as_root and limits.max_memory_mb != null",
+  "new": ".data_limit_only = false",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "scratch size",
+  "old": ".scratch_mb = limits.max_memory_mb orelse 1024",
+  "new": ".scratch_mb = 1024",
+  "test": "limits"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "setuid",
+  "old": "if (std.c.getauxval(23) != 0)",
+  "new": "if (std.c.getauxval(23) == 77)",
+  "test": "refusals"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "kept without root",
+  "old": "if (keep != 0 and !as_root) return",
+  "new": "if (keep != 0 and !as_root and keep == 1) return",
+  "test": "capabilities"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "./profiles searched",
+  "old": "const default_dir = \"/etc/zig-jail/profiles\"",
+  "new": "const default_dir = \"./profiles\"",
+  "test": "refusals"
+ },
+ {
+  "file": "src/main.zig",
+  "what": "relative home",
+  "old": "if (std.fs.path.isAbsolute(dir)) dir else null",
+  "new": "dir",
+  "test": "files"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "root writable",
+  "old": ".dir, .other => if (try treeIfThere(path, RDONLY | NOSUID | NODEV))",
+  "new": ".dir, .other => if (try treeIfThere(path, NOSUID | NODEV))",
+  "test": "files"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "only the top read-only",
+  "old": "if (attr != 0) try setAttr(f, \"\", AT_EMPTY_PATH | AT_RECURSIVE, attr);\n    return f;\n}\n\n/// The same",
+  "new": "if (attr != 0) try setAttr(f, \"\", AT_EMPTY_PATH, attr);\n    return f;\n}\n\n/// The same",
+  "test": "files"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "host mounts: only the top read-only",
+  "old": "    const f: i32 = @intCast(rc);\n    if (attr != 0) try setAttr(f, \"\", AT_EMPTY_PATH | AT_RECURSIVE, attr);",
+  "new": "    const f: i32 = @intCast(rc);\n    if (attr != 0) try setAttr(f, \"\", AT_EMPTY_PATH, attr);",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "setuid files",
+  "old": "treeIfThere(path, RDONLY | NOSUID | NODEV)) |t| {\n                    try out",
+  "new": "treeIfThere(path, RDONLY | NODEV)) |t| {\n                    try out",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "bind :ro",
+  "old": "if (b.readonly) RDONLY else 0",
+  "new": "if (b.readonly) 0 else 0",
+  "test": "files"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "mounts reach the host",
+  "old": "MS_REC | MS_PRIVATE",
+  "new": "MS_REC | (1 << 20)",
+  "test": "files"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "/proc writable",
+  "old": "root ++ \"/proc\", RDONLY |",
+  "new": "root ++ \"/proc\", 0 |",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "host root still there",
+  "old": "_ = try check(linux.umount2(\".\", MNT_DETACH), \"leaving the host's root\");",
+  "new": "",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "own root writable",
+  "old": "try setAttr(AT_FDCWD, \"/\", 0, RDONLY | NOSUID | NODEV);",
+  "new": "",
+  "test": "files"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "nothing hidden",
+  "old": "for (fs.hidden_paths) |p| {",
+  "new": "for (fs.hidden_paths[0..0]) |p| {",
+  "test": "files"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "no /tmp of its own",
+  "old": "    .{ .from = \"/tmp/tmp\", .to = \"/tmp\" },\n",
+  "new": "",
+  "test": "files"
+ },
+ {
+  "file": "src/namespace.zig",
+  "what": "any mode is writable",
+  "old": "if (mode) |m| if (!std.mem.eql(u8, m, \"ro\")) return error.InvalidBind;",
+  "new": "",
+  "test": "refusals"
+ },
+ {
+  "file": "src/seccomp.zig",
+  "what": "other architectures",
+  "old": ".{ .code = JEQ, .jt = 1, .k = AUDIT_ARCH_X86_64 }",
+  "new": ".{ .code = JEQ, .jt = 1, .jf = 1, .k = AUDIT_ARCH_X86_64 }",
+  "test": "filters"
+ },
+ {
+  "file": "src/seccomp.zig",
+  "what": "x32",
+  "old": ".{ .code = JGE, .jf = 1, .k = X32_BIT }",
+  "new": ".{ .code = JGE, .jt = 1, .jf = 1, .k = X32_BIT }",
+  "test": "filters"
+ },
+ {
+  "file": "src/seccomp.zig",
+  "what": "blocked allowed",
+  "old": "for (p.syscalls.blocked) |n| try whole(arena, &out, n, RET_KILL)",
+  "new": "for (p.syscalls.blocked) |n| try whole(arena, &out, n, RET_ALLOW)",
+  "test": "filters"
+ },
+ {
+  "file": "src/seccomp.zig",
+  "what": "rings",
+  "old": ".{ .name = \"io_uring_setup\", .errno = ENOSYS },",
+  "new": "",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/seccomp.zig",
+  "what": "clone",
+  "old": "const CLONE_NEW_ANY = 0x7e020000",
+  "new": "const CLONE_NEW_ANY = 0x6e020000",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/seccomp.zig",
+  "what": "clone3",
+  "old": ".{ .name = \"clone3\", .errno = ENOSYS },",
+  "new": "",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/seccomp.zig",
+  "what": "unshare",
+  "old": ".{ .name = \"unshare\", .errno = EPERM },",
+  "new": "",
+  "test": "namespaces"
+ },
+ {
+  "file": "src/seccomp.zig",
+  "what": "TIOCSTI",
+  "old": "const TIOCSTI = 0x5412",
+  "new": "const TIOCSTI = 0x5413",
+  "test": "terminal"
+ },
+ {
+  "file": "src/seccomp.zig",
+  "what": "keyrings",
+  "old": ".{ .name = \"keyctl\", .errno = EPERM },",
+  "new": "",
+  "test": "unit"
+ },
+ {
+  "file": "src/seccomp.zig",
+  "what": "default",
+  "old": ".kill => RET_KILL,",
+  "new": ".kill => RET_ALLOW,",
+  "test": "unit"
+ },
+ {
+  "file": "src/seccomp.zig",
+  "what": "number not read again",
+  "old": "        .{ .code = RET, .k = ret },\n        .{ .code = LD, .k = 0 },",
+  "new": "        .{ .code = RET, .k = ret },\n        .{ .code = AND, .k = 0xffffffff },",
+  "test": "unit"
+ },
+ {
+  "file": "src/profile.zig",
+  "what": "unknown names skipped",
+  "old": "if (syscalls.number(n) == null) return fail(error.UnknownSyscall, n);",
+  "new": "if (n.len == 0) return fail(error.UnknownSyscall, n);",
+  "test": "unit"
+ },
+ {
+  "file": "src/profile.zig",
+  "what": "rings may be allowed",
+  "old": "std.mem.startsWith(u8, n, \"io_uring_\")",
+  "new": "std.mem.startsWith(u8, n, \"io_uring_x\")",
+  "test": "unit"
+ },
+ {
+  "file": "src/profile.zig",
+  "what": "unknown keys",
+  "old": ".{ .allocate = .alloc_always }",
+  "new": ".{ .allocate = .alloc_always, .ignore_unknown_fields = true }",
+  "test": "unit"
+ },
+ {
+  "file": "src/profile.zig",
+  "what": "allowed and blocked",
+  "old": "if (has(s.blocked, n)) return",
+  "new": "if (has(s.blocked, n) and n.len == 0) return",
+  "test": "unit"
+ },
+ {
+  "file": "src/profile.zig",
+  "what": "getrandom",
+  "old": "and !has(s.blocked, \"getrandom\")) return",
+  "new": "and !has(s.blocked, \"getrandom\") and e == 0) return",
+  "test": "unit"
+ },
+ {
+  "file": "src/profile.zig",
+  "what": "path as a name",
+  "old": "and c != '.') return false",
+  "new": "and c != '.' and c != '/') return false",
+  "test": "refusals"
+ }
+]
