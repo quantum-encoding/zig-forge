@@ -187,6 +187,9 @@ pub const Disk = struct {
     fn mkdir(ctx: *anyopaque, path: []const u8) Error!void {
         _ = try make(ctx, path, .{ .kind = .dir });
     }
+    fn mkdirOwn(ctx: *anyopaque, path: []const u8) Error!void {
+        _ = try make(ctx, path, .{ .kind = .dir, .mode = 0o700 });
+    }
     fn createNew(ctx: *anyopaque, path: []const u8, mode: u16) Error!vfs.Handle {
         return try make(ctx, path, .{ .kind = .file, .mode = mode });
     }
@@ -245,6 +248,15 @@ pub const Disk = struct {
         const n = &d.inodes.items[i];
         n.safe_names = try n.names.clone(d.a);
     }
+    /// No more than is promised: the names in these folders. Nothing may count on the rest.
+    fn syncAll(ctx: *anyopaque, folders: []const []const u8) Error!void {
+        const d = of(ctx);
+        try d.step(false);
+        for (folders) |f| {
+            const n = &d.inodes.items[try d.look(f) orelse continue];
+            n.safe_names = try n.names.clone(d.a);
+        }
+    }
     fn readLink(ctx: *anyopaque, a: Allocator, path: []const u8) Error![]const u8 {
         const d = of(ctx);
         const i = try d.look(path) orelse return error.FileNotFound;
@@ -287,7 +299,7 @@ pub const Disk = struct {
     }
 
     pub fn fs(d: *Disk) vfs.Fs {
-        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir } };
+        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir, .syncAll = syncAll, .mkdirOwn = mkdirOwn } };
     }
 };
 
@@ -302,11 +314,13 @@ const Op = union(enum) { install: []const u8, remove: []const u8, upgrade, rollb
 fn perform(op: Op, c: *Client, repo: *world.Repo) !void {
     switch (op) {
         .install => |name| {
+            _ = try c.freeLeftovers();
             var u = try c.refresh(repo.fetcher());
             _ = try c.install(&u, &.{.{ .name = name }});
         },
         .remove => |name| _ = try c.remove(&.{name}),
         .upgrade => {
+            _ = try c.freeLeftovers();
             var u = try c.refresh(repo.fetcher());
             _ = try c.upgrade(&u);
         },
@@ -322,9 +336,11 @@ const Machine = struct {
     a: Allocator,
     disk: *Disk,
     loader: bool,
+    /// Whether the kernel vouches for the filesystem.
+    sound: bool = false,
 
     fn client(m: Machine) Client {
-        return .{ .arena = m.a, .fs = m.disk.fs(), .now = world.now, .config = .{ .arch = "x86_64", .has_loader = m.loader } };
+        return .{ .arena = m.a, .fs = m.disk.fs(), .now = world.now, .config = .{ .arch = "x86_64", .has_loader = m.loader }, .sound = if (m.sound) world.says_yes.sound() else null };
     }
 
     /// Power on: the loader, then zpkg-init. The power may fail there too.
@@ -346,7 +362,10 @@ const Machine = struct {
     fn load(m: Machine, c: *Client) !void {
         const state = zpkg.state;
         const p: zpkg.slots.Pair = .{ .fs = c.fs, .path = state.path, .max = state.State.encoded_len, .fixed = state.file_size };
-        const b = state.State.decode((try p.read(m.a)).?.payload).?.boot();
+        const d = (try p.read(m.a)).?;
+        var s = state.State.decode(d.payload).?;
+        if (d.alone) s.or_higher = true;
+        const b = s.boot();
         const k = b.start.kernel;
         if (k.path.len != 0) {
             const image = try c.fs.readFile(m.a, k.path, 1 << 20) orelse return if (m.disk.off) error.IoFailed else error.NoKernel;
@@ -368,6 +387,8 @@ const Life = struct {
     edited: std.array_hash_map.String([]const u8) = .empty,
     /// A person removed these: whether they are there is not this test's business.
     unknown: std.array_hash_map.String(void) = .empty,
+    /// Every generation that a state has named, by its number, and its database.
+    committed: std.array_hash_map.Auto(u64, []const u8) = .empty,
 
     /// What always holds once a machine has settled.
     fn check(l: *Life) !void {
@@ -380,6 +401,12 @@ const Life = struct {
         if (s.config != s.live().number) return error.OtherConfiguration;
         const link = try c.fs.readLink(l.a, zpkg.client.current_link);
         if (!std.mem.eql(u8, link, try std.fmt.allocPrint(l.a, "/zpkg/gen/{d}/tree", .{s.live().number}))) return error.OtherLink;
+        for ([_]u64{ s.target.number, s.good.number, s.booted, s.failed, s.config }) |g| if (g != 0) {
+            const text = try c.fs.readFile(l.a, try std.fmt.allocPrint(l.a, "zpkg/gen/{d}/db.json", .{g}), 1 << 20) orelse continue;
+            const had = try l.committed.getOrPut(l.a, g);
+            if (!had.found_existing) had.value_ptr.* = text;
+            if (!std.mem.eql(u8, had.value_ptr.*, text)) return error.NumberGivenTwice;
+        };
         const db = try c.list();
         for (conf) |path| {
             const got = try world.read(&c, path);
@@ -437,7 +464,7 @@ const Life = struct {
 
         // The same without a fault, on a copy.
         var other = try l.m.disk.copy(l.a);
-        const twin: Machine = .{ .a = l.a, .disk = &other, .loader = l.m.loader };
+        const twin: Machine = .{ .a = l.a, .disk = &other, .loader = l.m.loader, .sound = l.m.sound };
         const before = try twin.seen();
         const may_before = try startable(twin);
         // What is not flushed may be lost: then it is as before that.
@@ -450,17 +477,51 @@ const Life = struct {
         const after = try twin.seen();
         const may_after = try startable(twin);
 
+        // Only gc takes away what can be gone back to.
+        var c4 = l.m.client();
+        const whole = if (op == .collect) &.{} else try world.whole(l.a, &c4);
+
         const fault: Fault = if (r.uintLessThan(u8, 3) == 0) .none else r.enumValue(Fault);
         l.m.disk.arm(fault, r.uintAtMost(usize, changes));
         var c = l.m.client();
         const done = if (perform(op, &c, &l.repo)) |_| true else |e| if (l.m.disk.hit or refusal(op, e)) false else return e;
         const hit = l.m.disk.hit;
+        var collected = op == .collect;
+        // On a disk that stays full a person runs gc, and the power may fail there too.
+        if (l.m.disk.full and r.boolean()) {
+            l.m.disk.hit = false;
+            l.m.disk.fault = if (r.boolean()) .power else .none;
+            l.m.disk.left = r.uintLessThan(usize, 40);
+            var c3 = l.m.client();
+            _ = c3.collect() catch |e| if (!l.m.disk.off) return e;
+            collected = true;
+        }
         const off = l.m.disk.off;
         l.m.disk.clear();
         if (!hit and done != fine) return error.OtherOutcome;
         if (off) try l.m.start(true) else {
             var c2 = l.m.client();
+            // Somebody edits a file while configuration waits.
+            const due = try c2.configDue(try c2.loadState()) == .yes and r.boolean();
+            const path = conf[r.uintLessThan(usize, conf.len)];
+            const mine = try std.fmt.allocPrint(l.a, "meanwhile {d}", .{n});
+            const fs = l.m.disk.fs();
+            if (due) {
+                if (try fs.lstat(path) != null) try fs.unlink(path);
+                try fs.mkdirAll(vfs.parentOf(path));
+                try fs.writeNew(path, 0o600, mine);
+                try fs.syncDir(vfs.parentOf(path));
+                _ = l.unknown.orderedRemove(path);
+            }
             _ = try c2.activate();
+            if (due) {
+                if (std.mem.eql(u8, mine, try world.read(&c2, path))) try l.edited.put(l.a, path, mine) else {
+                    _ = l.edited.orderedRemove(path);
+                    for (c2.saved.items) |s| {
+                        if (std.mem.eql(u8, s.path, path) and std.mem.eql(u8, mine, try world.read(&c2, s.copy))) break;
+                    } else return error.EditLost;
+                }
+            }
         }
         const got = try l.m.seen();
         // A restart may start the update, or give it up.
@@ -476,6 +537,16 @@ const Life = struct {
             std.debug.print("{d}: {t} {t} at {d} of {d}, hit {}, done {}: {s} | target {d} good {d} booted {d} config {d} plan {d} {t}\n", .{ n, op, fault, l.m.disk.left, changes, hit, done, got, t.target.number, t.good.number, t.booted, t.config, t.plan, t.status });
         }
         try l.check();
+        if (collected) return;
+        c4 = l.m.client();
+        const still = try world.whole(l.a, &c4);
+        for (whole) |g| {
+            // One that was written and never committed is a leftover.
+            if (!l.committed.contains(try std.fmt.parseInt(u64, g, 10))) continue;
+            for (still) |h| {
+                if (std.mem.eql(u8, g, h)) break;
+            } else return error.GenerationLost;
+        }
     }
 
     /// What a restart may come up with: the target, or after enough failed starts the good one.
@@ -517,7 +588,7 @@ pub fn life(gpa: Allocator, seed: u64) !void {
     var prng: std.Random.DefaultPrng = .init(seed);
     const r = prng.random();
     var disk: Disk = try .init(a, r);
-    var l: Life = .{ .a = a, .repo = try .init(a), .m = .{ .a = a, .disk = &disk, .loader = r.boolean() } };
+    var l: Life = .{ .a = a, .repo = try .init(a), .m = .{ .a = a, .disk = &disk, .loader = r.boolean(), .sound = r.boolean() } };
     var published: usize = 1 + r.uintLessThan(usize, 4);
     try l.repo.publish(universe[0..published]);
     try disk.fs().mkdirNew("run");
@@ -561,6 +632,30 @@ test "a slot that was written but never flushed is not relied on" {
             if (std.mem.eql(u8, got.payload, t)) break;
         } else return error.Unexpected;
     }
+}
+
+test "what a slot was given lasts from then on, also in a file that had to be made" {
+    for (0..200) |seed| for ([_]usize{ 1, 2, 4 }) |writes| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var prng: std.Random.DefaultPrng = .init(seed);
+        var d: Disk = try .init(a, prng.random());
+        const p: zpkg.slots.Pair = .{ .fs = d.fs(), .path = "s", .max = 2000 };
+        const texts = [_][]const u8{ "one", "two", "three", "four" };
+        for (texts[0..writes]) |t| try p.write(a, t);
+        if (writes == 4) {
+            try d.fs().unlink("s.0");
+            try d.fs().syncDir("");
+            try p.write(a, "last");
+        }
+        // Nothing more is written.
+        d.arm(.power, 0);
+        try std.testing.expectError(error.IoFailed, d.fs().mkdir("x"));
+        try d.restart();
+        const last = if (writes == 4) "last" else texts[writes - 1];
+        try std.testing.expectEqualStrings(last, (try p.read(a) orelse return error.BothLost).payload);
+    };
 }
 
 test "a slot's file that was lost and made again has a name that lasts" {
@@ -624,6 +719,47 @@ test "what is carried on with after an error is as safe as what had none" {
             try l.check();
             if (!hit) break;
         }
+    }
+}
+
+test "after a change whose flush failed, /etc is not touched before the state is safe" {
+    const edit = universe[7..8];
+    for ([_]Op{ .{ .install = "edit" }, .{ .remove = "edit" } }) |op| {
+        var at: usize = 0;
+        var failed = true;
+        while (failed) : (at += 1) {
+            var k: usize = 0;
+            var cut = true;
+            while (cut) : (k += 1) {
+                var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+                defer arena.deinit();
+                const a = arena.allocator();
+                var prng: std.Random.DefaultPrng = .init(at);
+                var disk: Disk = try .init(a, prng.random());
+                var l: Life = .{ .a = a, .repo = try .init(a), .m = .{ .a = a, .disk = &disk, .loader = false } };
+                errdefer std.debug.print("{t}, step {d}, power at {d} of activate\n", .{ op, at, k });
+                try l.repo.publish(universe[0..1]);
+                try l.repo.publish(edit);
+                for ([_][]const u8{ "run", "etc" }) |d| try disk.fs().mkdirNew(d);
+                try disk.fs().syncDir("");
+                var c = l.m.client();
+                try c.setUp(l.repo.root);
+                if (op == .remove) try perform(.{ .install = "edit" }, &c, &l.repo);
+                disk.arm(.broken, at);
+                c = l.m.client();
+                perform(op, &c, &l.repo) catch {};
+                failed = disk.hit;
+                disk.arm(.power, k);
+                c = l.m.client();
+                _ = c.activate() catch |e| if (!disk.hit) return e;
+                cut = disk.hit;
+                disk.clear();
+                try disk.loseUnflushed();
+                try l.m.start(false);
+                try l.check();
+            }
+        }
+        try std.testing.expect(at > 20);
     }
 }
 

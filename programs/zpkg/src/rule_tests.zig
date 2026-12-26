@@ -328,24 +328,23 @@ test "a manifest in the store is the one that was installed, and a file's mode i
 
 test "a plan for /etc is carried out only as it was committed" {
     var w: World = .{ .arena = undefined };
-    try w.start(&.{lib1});
+    try w.start(&.{ world.lib1, world.hello1 });
     defer w.end();
     const a = w.arena.allocator();
-    _ = try w.install(&.{"libgreet"});
+    _ = try w.install(&.{"hello"});
     const pair: zpkg.slots.Pair = .{ .fs = w.c.fs, .path = zpkg.state.path, .max = zpkg.state.State.encoded_len, .fixed = zpkg.state.file_size };
     var s = try w.c.loadState();
-    try w.c.fs.writeNew("etc/theirs", 0o644, "theirs");
-    const plan = try std.mem.concat(a, u8, &.{ "{\"to\":", try number(a, s.target.number), ",\"actions\":[{\"path\":\"etc/theirs\",\"do\":\"delete\"}]}" });
+    const plan = try std.mem.concat(a, u8, &.{ "{\"to\":", try number(a, s.target.number), ",\"actions\":[{\"path\":\"etc/old.conf\",\"do\":\"delete\"}]}" });
     try w.c.fs.writeNew("zpkg/plan/99.json", 0o644, plan);
     s.plan = 99;
     s.plan_sha256 = @splat(1);
     try pair.write(a, &s.encode());
-    try testing.expectError(error.StateDamaged, w.c.remove(&.{"libgreet"}));
-    try testing.expectEqualStrings("theirs", try world.read(&w.c, "etc/theirs"));
+    try testing.expectError(error.StateDamaged, w.c.remove(&.{"hello"}));
+    try testing.expectEqualStrings("old", try world.read(&w.c, "etc/old.conf"));
     s.plan_sha256 = try zpkg.json.unhex(32, &zpkg.json.hexDigest(plan));
     try pair.write(a, &s.encode());
-    _ = try w.c.remove(&.{"libgreet"});
-    try testing.expectEqualStrings("(none)", try world.read(&w.c, "etc/theirs"));
+    _ = try w.c.activate();
+    try testing.expectEqualStrings("(none)", try world.read(&w.c, "etc/old.conf"));
 }
 
 test "gc keeps the generation that runs when the state has gone back from it" {
@@ -634,4 +633,72 @@ test "loader: whatever the state files, the kernels and the disk are like" {
         }
     }
     try testing.expect(trials > 500);
+}
+
+test "keys that crowd a few places in the map are few enough, or refused before they get there" {
+    const max = zpkg.limits.max_json_keys;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The map takes a place by the low bits of this hash. All 14 that it uses for so many keys would be the worst
+    // case, and take long to find; these 8 leave 64 places.
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(a, "[{\"x:\":0},{");
+    var n: u64 = 0;
+    var picked: usize = 0;
+    while (picked < max) : (n += 1) {
+        var key: [10]u8 = undefined;
+        _ = try std.fmt.bufPrint(&key, "{x:0>10}", .{n});
+        if (std.array_hash_map.hashString(&key) & 0xff != 0) continue;
+        if (picked != 0) try text.append(a, ',');
+        try text.print(a, "\"{s}\":{{\"y\":0}}", .{key}); // zig-lens-ignore: JSON-IN-FMT hexadecimal digits only
+        picked += 1;
+    }
+    const got = try zpkg.json.parse(a, try std.mem.concat(a, u8, &.{ text.items, "}]" }));
+    try testing.expectEqual(max, got.array.items[1].object.count());
+    try testing.expectError(error.InvalidJson, zpkg.json.parse(a, try std.mem.concat(a, u8, &.{ text.items, ",\"one more\":0}]" })));
+}
+
+test "metadata without hashes in its parent is short, whatever the fetcher says" {
+    const max = zpkg.limits.max_unhashed;
+    for ([_]bool{ false, true }) |unbounded| for ([_]bool{ false, true }) |hashed| for ([_]usize{ max, max + 1 }) |length| {
+        errdefer std.debug.print("unbounded {}, hashed {}, {d}\n", .{ unbounded, hashed, length });
+        var w: World = .{ .arena = undefined };
+        try w.start(&.{lib1});
+        defer w.end();
+        const a = w.arena.allocator();
+        const signer = w.repo.by.signers[0];
+        const long = try a.alloc(u8, length);
+        @memset(long, ' ');
+        const snapshot = w.repo.files.get("1.snapshot.json").?;
+        @memcpy(long[0..snapshot.len], snapshot);
+        try w.repo.files.put(a, "1.snapshot.json", long);
+        const hashes = if (hashed) try std.mem.concat(a, u8, &.{ ",\"hashes\":{\"sha256\":\"", &zpkg.json.hexDigest(long), "\"}" }) else "";
+        try w.repo.files.put(a, "timestamp.json", try sign(a, signer, &.{ "{\"_type\":\"timestamp\",\"version\":1,\"meta\":{\"snapshot.json\":{\"version\":1", hashes, "}}", head, "}" }));
+        var f = w.repo.fetcher();
+        const Unbounded = struct {
+            var asked: usize = 0;
+            fn all(ctx: *anyopaque, _: Allocator, name: []const u8, most: usize) zpkg.tuf.FetchError![]u8 {
+                if (std.mem.eql(u8, name, "1.snapshot.json")) asked = most;
+                const r: *world.Repo = @ptrCast(@alignCast(ctx));
+                return r.a.dupe(u8, r.files.get(name) orelse return error.NotFound);
+            }
+        };
+        if (unbounded) f.metadata = Unbounded.all;
+        if (hashed or length == max) _ = try w.c.refresh(f) else try testing.expectError(error.TooLarge, w.c.refresh(f));
+        if (unbounded) try testing.expectEqual(@as(usize, if (hashed) zpkg.limits.max_snapshot else max), Unbounded.asked);
+    };
+}
+
+test "no repository is signed that names more packages than a client reads" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const by: zpkg.repo.RoleKeys = .{ .signers = &.{try .fromSeed(a, @splat(7))}, .threshold = 1 };
+    const list = try a.alloc(zpkg.repo.PackageTarget, zpkg.limits.max_json_keys + 1);
+    for (list, 0..) |*p, i| p.* = .{ .info = .{ .name = try std.fmt.allocPrint(a, "p{d}", .{i}), .version = "1.0.0", .arch = "any" }, .length = 1, .sha256 = @splat(0) };
+    try testing.expectError(error.TooManyTargets, zpkg.repo.targets(a, 1, now, list, by));
+    const most = try zpkg.repo.targets(a, 1, now, list[1..], by);
+    try testing.expect(most.len <= zpkg.limits.max_targets);
+    _ = try zpkg.json.parse(a, most);
 }
