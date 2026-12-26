@@ -760,7 +760,7 @@ test "the saved metadata has the prompt as it was given" {
     const a = std.testing.allocator;
     const odd = "a\"b\\c\nd";
     var buf: [128]u8 = undefined;
-    const root = try std.fmt.bufPrint(&buf, "/tmp/zig_ai_storage_test_{x}", .{std.testing.random_seed});
+    const root = try std.fmt.bufPrint(&buf, "/tmp/zig_ai_storage_test_{d}", .{std.c.getpid()});
     var threaded: std.Io.Threaded = .init(a, .{});
     defer threaded.deinit();
     const io = threaded.io();

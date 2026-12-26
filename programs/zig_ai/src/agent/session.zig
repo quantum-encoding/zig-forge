@@ -141,7 +141,7 @@ test "a session file has the goal as it was given" {
     const a = std.testing.allocator;
     const odd = "a\"b\\c\nd";
     var buf: [128]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&buf, "/tmp/zig_ai_session_test_{x}", .{std.testing.random_seed}, 0);
+    const path = try std.fmt.bufPrintSentinel(&buf, "/tmp/zig_ai_session_test_{d}", .{std.c.getpid()}, 0);
     defer _ = std.c.unlink(path);
     const session: Session = .{ .id = "s", .created_at = 3, .goal = odd, .plan_json = "{\"tasks\":[]}", .total_input_tokens = 1, .total_output_tokens = 2, .allocator = a };
     try session.save(path);

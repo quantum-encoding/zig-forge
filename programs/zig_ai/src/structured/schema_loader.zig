@@ -207,7 +207,7 @@ test "SchemaLoader basic" {
 test "schemas are found by file name, and the later one of a name wins" {
     const a = std.testing.allocator;
     var buf: [128]u8 = undefined;
-    const dir = try std.fmt.bufPrintSentinel(&buf, "/tmp/zig_ai_schema_test_{x}", .{std.testing.random_seed}, 0);
+    const dir = try std.fmt.bufPrintSentinel(&buf, "/tmp/zig_ai_schema_test_{d}", .{std.c.getpid()}, 0);
     var threaded: std.Io.Threaded = .init(a, .{});
     defer threaded.deinit();
     const io = threaded.io();
