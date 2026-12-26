@@ -536,7 +536,7 @@ const catalogue = [_]world.Spec{
 var obey = false;
 /// One life, told step by step.
 var trace = false;
-var counts: struct { free: usize = 0, exact: usize = 0, gone: usize = 0, cuts: usize = 0, unsound: usize = 0, full: usize = 0, back: usize = 0, odd: usize = 0, due: usize = 0 } = .{};
+var counts: struct { free: usize = 0, exact: usize = 0, gone: usize = 0, cuts: usize = 0, unsound: usize = 0, full: usize = 0, back: usize = 0, odd: usize = 0, due: usize = 0, configs: usize = 0, taken_for_edits: usize = 0 } = .{};
 
 const Life = struct {
     a: Allocator,
@@ -629,6 +629,21 @@ const Life = struct {
         std.debug.print("\n", .{});
     }
 
+    fn sameConfig(l: *Life, store: []const u8, path: []const u8) !void {
+        for (l.d.entries(try std.fmt.allocPrint(l.a, "{s}{s}", .{ store, path })).keys()) |k| {
+            const at = try std.fmt.allocPrint(l.a, "{s}/{s}", .{ path, k });
+            const want = try l.d.text(try std.fmt.allocPrint(l.a, "{s}{s}", .{ store, at })) orelse {
+                try l.sameConfig(store, at);
+                continue;
+            };
+            counts.configs += 1;
+            if (!std.mem.eql(u8, want, try l.d.text(at) orelse "")) {
+                std.debug.print("/{s} is not that of its generation\n", .{at});
+                return error.WrongConfiguration;
+            }
+        }
+    }
+
     /// What the state names is whole, and so is what runs.
     fn sane(l: *Life) !void {
         var c = l.client();
@@ -648,8 +663,12 @@ const Life = struct {
             for ((try c.databaseOf(n)).packages) |p| if ((try c.checkPackage(p)).len != 0) return error.NamedIsDamaged;
         };
         counts.due += @intFromBool(to != 0);
-        // Nobody edits /etc here, so nothing is ever to be kept for anybody.
-        if (l.d.word and l.d.entries("var/lib/zpkg/saved").count() != 0) return error.NobodyEdited;
+        if (l.d.word and s.plan == 0) {
+            // Nobody edits /etc here, so it is that of its generation.
+            for (try storesOf(l.d, s.config) orelse return error.NamedIsDamaged) |p| try l.sameConfig(try std.fmt.allocPrint(l.a, "zpkg/store/{s}/", .{p}), "etc");
+            // A new file whose length is on the disk and whose content is not counts as edited: a power cut does that.
+            counts.taken_for_edits += @intFromBool(l.d.entries("var/lib/zpkg/saved").count() != 0);
+        }
         if (!std.mem.eql(u8, "mine", try l.d.text("home/letter") orelse "")) return error.LetterLost;
     }
 
@@ -806,11 +825,7 @@ const Life = struct {
                 std.debug.print("{s} is left after op {d}\n", .{ k, op });
                 return error.LeftBehind;
             };
-        // Nobody edits /etc here.
-        if (d.word) if (c.saved.items.len + c.unsaved.items.len != 0) {
-            for (c.saved.items) |x| std.debug.print("{s} counts as edited\n", .{x.path});
-            return error.NobodyEdited;
-        };
+        counts.taken_for_edits += @intFromBool(d.word and c.saved.items.len + c.unsaved.items.len != 0);
         const ran_out = d.ran_out or c.configuration_due;
         if (d.off) try l.start() else d.calm();
         if (ran_out) {

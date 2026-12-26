@@ -323,3 +323,91 @@ test "attack: where /proc is an empty folder it is not known that the kernel nev
     try std.testing.expect(!Maps.ask(&m, "tmp"));
     try std.testing.expect(!Maps.silent(&m, "tmp"));
 }
+
+test "attack: an edit is a person's where only its middle differs, and where it is too long to be configuration" {
+    const old: []const u8 = &@as([1500]u8, @splat('o'));
+    const new: []const u8 = &@as([1500]u8, @splat('n'));
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.spec("conf", "1.0.0", &.{}, &.{.{ .path = "etc/x.conf", .content = old }})});
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"conf"});
+    try w.repo.publish(&.{world.spec("conf", "2.0.0", &.{}, &.{.{ .path = "etc/x.conf", .content = new }})});
+    const middle = try a.dupe(u8, old);
+    middle[700] = '!';
+    const long = try a.alloc(u8, zpkg.limits.max_config + 1);
+    @memset(long, 'o');
+    var due: usize = 0;
+    for (0..200) |k| for ([_][]const u8{ middle, long }) |edit| {
+        var d = try w.disk.settle(a);
+        d.budget = k;
+        var c = world.clientOn(a, &d);
+        var u = c.refresh(w.repo.fetcher()) catch continue;
+        _ = c.upgrade(&u) catch {};
+        if (!d.cut) continue;
+        var after = try d.settle(a);
+        c = world.clientOn(a, &after);
+        if ((try c.loadState()).plan == 0) continue;
+        due += 1;
+        const h = try c.fs.openWrite("etc/x.conf");
+        try c.fs.setLen(h, 0);
+        try c.fs.write(h, 0, edit);
+        try c.fs.mkdirAll("run/zpkg");
+        _ = try c.activate();
+        try std.testing.expectEqual(1, c.saved.items.len);
+        const kept = (try c.fs.readFile(a, c.saved.items[0].copy, 1 << 26)).?;
+        try std.testing.expect(std.mem.eql(u8, edit, kept));
+        try std.testing.expect(std.mem.eql(u8, new, (try c.fs.readFile(a, "etc/x.conf", 1 << 26)).?));
+    };
+    try std.testing.expect(due > 4);
+}
+
+test "attack: after a damaged state file a rollback forgets no generation that may have been committed" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.lib1});
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"libgreet"});
+    try w.repo.publish(&.{world.lib2});
+    var seen: usize = 0;
+    for (0..300) |k| for ([_][]const u8{ "zpkg/state.0", "zpkg/state.1" }) |file| {
+        var d = try w.disk.settle(a);
+        d.budget = k;
+        var c = world.clientOn(a, &d);
+        var u = c.refresh(w.repo.fetcher()) catch continue;
+        _ = c.upgrade(&u) catch {};
+        var after = try d.settle(a);
+        c = world.clientOn(a, &after);
+        c.sound = world.says_yes.sound();
+        if ((try c.loadState()).target.number != 3) continue;
+        const h = try c.fs.openWrite(file);
+        try c.fs.write(h, 100, "damage");
+        if ((try c.loadState()).target.number != 2) continue;
+        seen += 1;
+        _ = try c.rollback(null);
+        _ = try c.freeLeftovers();
+        try std.testing.expect(try c.fs.lstat("zpkg/gen/3/db.json") != null);
+    };
+    try std.testing.expect(seen != 0);
+}
+
+test "attack: while a system that cannot be read still runs, any change waits for the restart" {
+    var w: World = .{ .arena = undefined };
+    try world.booted(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.upgrade();
+    _ = try world.boot(a, &w.c);
+    try w.c.fs.mkdirAll("run/zpkg");
+    _ = try w.c.activate();
+    _ = try w.c.confirm();
+    const s = try w.c.loadState();
+    const h = try w.c.fs.openWrite(try std.fmt.allocPrint(a, "zpkg/gen/{d}/db.json", .{s.target.number}));
+    try w.c.fs.setLen(h, 10);
+    try std.testing.expect((try w.c.rollback(null)).restart);
+    const link = try w.c.fs.readLink(a, zpkg.client.current_link);
+    try w.repo.publish(&.{world.lib1});
+    const r = try w.install(&.{"libgreet"});
+    try std.testing.expect(r.restart);
+    try std.testing.expectEqualStrings(link, try w.c.fs.readLink(a, zpkg.client.current_link));
+}
