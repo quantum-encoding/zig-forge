@@ -198,6 +198,18 @@ def main():
         os.chmod(f"{root}/zpkg/lock", 0o600)
     expect("an unknown package", ["install", "nothing"], 1, "no version of nothing")
 
+    # A disk that is really full: a tmpfs of 1 MiB, in a namespace of its own.
+    put("src/large/share/large", bytes(3 << 20))
+    repo_tool("pack", f"{work}/src/large", f"{work}/pkg", "--name", "large", "--version", "1.0.0", "--arch", "any")
+    repo_tool("publish", repo, "--keys", f"{work}/keys", f"{work}/pkg/large-1.0.0-any.zpk")
+    os.mkdir(f"{work}/small")
+    inside = ["unshare", "-rm", "sh", "-c", 'mount -t tmpfs -o size=1m none "$1" && cp -a "$2/." "$1" && shift 2 && exec "$@"', "sh", f"{work}/small", root]
+    if shutil.which("unshare") and run(*inside, "true")[0] == 0:
+        code, out = run(*inside, os.path.join(BIN, "zpkg"), "--root", f"{work}/small", "install", "large")
+        check("a full disk is called that, and gc is named", code == 1 and "the disk is full" in out and "zpkg gc" in out, out)
+    else:
+        print("      no namespaces here: the full disk was not tried")
+
     # New keys for everything; the old root keys vouch for the new root.
     os.mkdir(f"{work}/keys2")
     for role in ("root-c", "root-d", "targets", "snapshot", "timestamp"):

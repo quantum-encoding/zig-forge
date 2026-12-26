@@ -40,6 +40,8 @@ pub const CrashFs = struct {
     /// Changes that still succeed; then every operation fails.
     budget: usize = std.math.maxInt(usize),
     cut: bool = false,
+    /// Bytes left on the disk; a name takes `name_room`. Not known to `settle` and `afterCut`.
+    room: usize = std.math.maxInt(usize),
     /// Nothing but /run can be changed.
     read_only: bool = false,
 
@@ -155,9 +157,24 @@ pub const CrashFs = struct {
     fn change(self: *CrashFs, what: @FieldType(Op, "what")) Error!void {
         if (self.budget == 0) self.cut = true;
         if (self.cut) return error.IoFailed;
+        try self.takeRoom(what);
         self.budget -= 1;
         try self.log.append(self.arena, .{ .what = what });
         try self.apply(what);
+    }
+
+    const name_room = 64;
+
+    fn takeRoom(self: *CrashFs, what: @FieldType(Op, "what")) Error!void {
+        const nodes = self.nodes.items;
+        const needs: usize, const gives: usize = switch (what) {
+            .add => .{ name_room, 0 },
+            .remove => |o| .{ 0, name_room + nodes[nodes[o.dir].names.get(o.name).?].data.items.len },
+            .write => |o| .{ @as(usize, @intCast(o.offset + o.bytes.len)) -| nodes[o.ino].data.items.len, 0 },
+            .set_len => |o| .{ @as(usize, @intCast(o.len)) -| nodes[o.ino].data.items.len, nodes[o.ino].data.items.len -| @as(usize, @intCast(o.len)) },
+        };
+        if (needs > self.room) return error.NoSpaceLeft;
+        self.room = self.room - needs +| gives;
     }
 
     fn walk(self: *CrashFs, path: []const u8, follow_last: bool, depth: usize) Error!?u32 {

@@ -18,7 +18,7 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The later stages cost more, and only run on a mutant that the earlier ones left alive.
-# "quick" is anchor, client, boot, edge and rule tests in one program, by the compiler's own fast backend.
+# "quick" is anchor, client, boot, edge, rule and room tests in one program, by the compiler's own fast backend.
 STAGES = ["quick", "conformance", ["test-power_tests", "test-fuzz", "test-walk"]]
 if os.environ.get("QUICK"):
     STAGES = STAGES[:1]  # who survives this needs the full run

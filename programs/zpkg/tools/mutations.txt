@@ -708,3 +708,16 @@ st.rdev_major != d.major or
             else => {},
         }
     }
+=== full-download client.zig a full disk is a failed download
+            u.download(path, target, &w.interface) catch |e| return w.err orelse e;
+--->
+            try u.download(path, target, &w.interface);
+=== full-download-end client.zig a disk that is full at the end of a download is not named
+            w.interface.flush() catch |e| return w.err orelse e;
+--->
+            try w.interface.flush();
+=== full-metadata client.zig a disk too full for metadata is not named
+            error.NoSpaceLeft => error.NoSpaceLeft,
+            else => error.StoreFailed,
+--->
+            else => error.StoreFailed,

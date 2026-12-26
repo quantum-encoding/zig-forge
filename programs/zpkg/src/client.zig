@@ -518,7 +518,11 @@ pub const Client = struct {
 
     fn metaSave(ctx: *anyopaque, role: []const u8, bytes: []const u8) tuf.StoreError!void {
         const c: *Client = @ptrCast(@alignCast(ctx));
-        (try c.metaPair(role)).write(c.arena, bytes) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.StoreFailed;
+        (try c.metaPair(role)).write(c.arena, bytes) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.NoSpaceLeft => error.NoSpaceLeft,
+            else => error.StoreFailed,
+        };
     }
 
     /// A deleted role is an empty one: no file is removed.
@@ -649,8 +653,9 @@ pub const Client = struct {
             defer c.fs.close(h);
             var buf: [16384]u8 = undefined;
             var w: vfs.FileWriter = .init(c.fs, h, &buf);
-            try u.download(path, target, &w.interface);
-            try w.interface.flush();
+            // Whatever the fetcher makes of it, a disk that cannot be written is not the network's fault.
+            u.download(path, target, &w.interface) catch |e| return w.err orelse e;
+            w.interface.flush() catch |e| return w.err orelse e;
         }
         const store = try c.print("{d}-{s}-{s}", .{ try c.nextNumber(base ++ "/store"), info.name, info.version });
         const place = try c.print(base ++ "/store/{s}", .{store});

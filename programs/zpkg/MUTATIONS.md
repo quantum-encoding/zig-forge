@@ -14,6 +14,8 @@ rounds. A mutant stops at the first stage that catches it, so "tests red" is not
 
 Recorded 25 Dec 2026 with Zig 0.17.0-p2: 155 mutations, 155 red, in one complete run.
 The 10 about `/dev/trial` came later and ran by themselves, on Linux: 26 Dec 2026, 10 red.
+So did the three about a full disk (`full-`), the same day: 3 red. `full-download-end` had **survived** at first: every
+download in the test was larger than the buffer in front of the file. One is smaller now.
 
 106 are by zpkg's author, 59 by its auditor; the auditor's begin with `a-`. The six in `src/trial.zig` need
 Linux: elsewhere its tests are skipped.
@@ -217,3 +219,6 @@ and `rollback` now. After that the 14 of `src/client.zig` ran once more, all red
 | `trial-minor`: any device of that major number is written to | `src/trial.zig` | red | 1: the trial device: another device in its place |
 | `trial-none`: a kernel without the device is an error | `src/trial.zig` | red | 1: the trial device: the one with its number is written to, and none is no error |
 | `trial-refused`: a device that refuses is not noticed | `src/trial.zig` | red | 1: the trial device: the one with its number is written to, and none is no error |
+| `full-download`: a full disk is a failed download | `src/client.zig` | red | 1: a disk that is full is said to be, whatever was being written, and gc gets through |
+| `full-download-end`: a disk that is full at the end of a download is not named | `src/client.zig` | red | 1: a disk that is full is said to be, whatever was being written, and gc gets through |
+| `full-metadata`: a disk too full for metadata is not named | `src/client.zig` | red | 2: a disk that is full is said to be, whatever was being written, and gc gets through; setting up on a full disk says so |

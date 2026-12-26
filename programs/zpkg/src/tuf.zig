@@ -27,7 +27,7 @@ pub const Error = json.Error || error{
 };
 
 pub const FetchError = error{ NotFound, TooLarge, FetchFailed, OutOfMemory };
-pub const StoreError = error{ StoreFailed, OutOfMemory };
+pub const StoreError = error{ StoreFailed, NoSpaceLeft, OutOfMemory };
 
 /// Gets files of the repository. Names are ready to be put behind the base URL: percent-encoded.
 pub const Fetcher = struct {

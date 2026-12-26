@@ -196,6 +196,8 @@ pub const FileWriter = struct {
     fs: Fs,
     handle: Handle,
     pos: u64 = 0,
+    /// Why a write failed, which `std.Io.Writer` cannot say.
+    err: ?Error = null,
     interface: std.Io.Writer,
 
     pub fn init(fs: Fs, handle: Handle, buffer: []u8) FileWriter {
@@ -204,7 +206,10 @@ pub const FileWriter = struct {
 
     fn put(self: *FileWriter, bytes: []const u8) std.Io.Writer.Error!void {
         if (bytes.len == 0) return;
-        self.fs.write(self.handle, self.pos, bytes) catch return error.WriteFailed;
+        self.fs.write(self.handle, self.pos, bytes) catch |e| {
+            self.err = e;
+            return error.WriteFailed;
+        };
         self.pos += bytes.len;
     }
 

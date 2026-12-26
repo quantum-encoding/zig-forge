@@ -39,9 +39,9 @@ Run on 25 Dec 2026, on Linux (x86_64) with the forge's Zig 0.17.0-p2:
 
 | Run | Result | Judged by |
 |---|---|---|
-| `zig build test` | 101 of 101 on Linux, from a fresh cache; elsewhere the 3 about `/dev/trial` are skipped | RFC 8032 section 7.1 vectors; OpenSSL's signature over CPython's canonical JSON; a GNU tar 1.35 archive; 63 hostile archives by CPython; semver.org's precedence examples; ext2 and ext4 images by e2fsprogs. The rest are zpkg's own tests: client, edge cases, single rules, power cuts, 400 random lives of a machine, 20,000 fuzz rounds |
+| `zig build test` | 103 of 103 on Linux (26 Dec), from a fresh cache; elsewhere the 3 about `/dev/trial` are skipped | RFC 8032 section 7.1 vectors; OpenSSL's signature over CPython's canonical JSON; a GNU tar 1.35 archive; 63 hostile archives by CPython; semver.org's precedence examples; ext2 and ext4 images by e2fsprogs. The rest are zpkg's own tests: client, edge cases, single rules, power cuts, 400 random lives of a machine, 20,000 fuzz rounds |
 | `tools/tuf-conformance.sh WORKDIR` | 119 of 119 | theupdateframework/tuf-conformance v2.5.0 |
-| `tools/end-to-end.py WORKDIR OPENSSL GNU_TAR` | 50 of 50 | OpenSSL verifies the signatures, GNU tar reads and rewrites the packages; over HTTP on the loopback |
+| `tools/end-to-end.py WORKDIR OPENSSL GNU_TAR` | 51 of 51 (26 Dec) | OpenSSL verifies the signatures, GNU tar reads and rewrites the packages; over HTTP on the loopback; a tmpfs that is full |
 | `zig build fuzz -- 120` | 2,151,000 rounds, clean | No panic, no leak, nothing written outside: archives, manifests, root metadata, JSON, keys, versions, dates, link targets, state slots, disk images |
 | `zig build walk -- 300` | 10,474 lives of a machine, clean | Random operations on a simulated disk with power cuts, full disks and failed writes |
 | `tools/differential.py JUDGE SECONDS` | Nothing taken that the other refuses; numbers in AUDIT.md | python-tuf, securesystemslib, CPython's tarfile, e2fsprogs |
@@ -71,8 +71,8 @@ The last two rows are of earlier versions of zpkg and of the test.
 
 **The one check that failed** was a 43rd cut on aarch64 that could not be made: the disk was full. Every cut upgrade
 can leave its download and what it had unpacked, about 100 MB here, and zpkg deletes that only when told to, with
-`zpkg gc`. It said `download failed`, not that the disk was full. The system was whole; after `gc` the same upgrade
-went through on a copy of that disk.
+`zpkg gc`. It said `download failed`; it says now that the disk is full, and names `zpkg gc`. The system was whole;
+after `gc` the same upgrade went through on a copy of that disk.
 
 | Damage | What has to happen |
 |---|---|

@@ -112,7 +112,8 @@ fn run(app: *App, init: std.process.Init) !void {
 
     if (what == .init) {
         const root = Io.Dir.cwd().readFileAlloc(app.io, rest[0], app.arena, .limited(zpkg.limits.max_root)) catch |e| return app.fail("{s}: {t}", .{ rest[0], e });
-        return c.setUp(root);
+        // Nothing is there yet that gc could delete.
+        return c.setUp(root) catch |e| if (e == error.NoSpaceLeft) app.fail("the disk is full", .{}) else e;
     }
     _ = try c.loadState(); // so that nobody makes a lock where there is no zpkg
     const reads = what == .list or what == .search or what == .verify or what == .status;
@@ -263,6 +264,7 @@ fn explain(app: *App, e: anyerror) void {
         error.NoUpdatePending => app.fail("no update to confirm", .{}),
         error.NotBootedYet => app.fail("the update is not running yet: restart first", .{}),
         error.LoaderNotSeen => app.fail("restart once before a system update: the boot loader has not seen zpkg yet", .{}),
+        error.NoSpaceLeft => app.fail("the disk is full; zpkg gc deletes what interrupted operations left", .{}),
         error.ReadOnly => app.fail("the disk is read-only; after a power cut it may need e2fsck", .{}),
         error.NotPermitted => app.fail("not permitted; zpkg changes the system as root", .{}),
         error.NoSuchGeneration => app.fail("no such generation", .{}),
