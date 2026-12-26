@@ -24,6 +24,8 @@ const Writer = message.Writer;
 const never = cache_mod.never;
 
 pub const port = 5353;
+/// Records of ours compared with one message, for its questions, its known answers and its answers.
+const max_looks = 8192;
 pub const max_addresses = 16;
 pub const max_subtypes = 8;
 
@@ -935,7 +937,7 @@ pub const Engine = struct {
         const shared_delay = if (tc) e.random.intRangeAtMost(i64, 400, 500) else e.random.intRangeAtMost(i64, 20, 120);
         var reply: Reply = .{ .to = p.source, .port = p.source_port, .id = m.header.id, .waits = tc };
         // Repeating a question many times in one message does not get it more attention.
-        var looks: usize = 8192;
+        var looks: usize = max_looks;
         var it = m.questions();
         while (it.next()) |q| {
             if (looks == 0) break;
@@ -1009,6 +1011,8 @@ pub const Engine = struct {
     fn readKnown(e: *Engine, now: i64, m: *const Message) void {
         var s: Scratch = .{};
         var r: Rendered = undefined;
+        // What is known beyond this is only sent once more.
+        var looks: usize = max_looks;
         var it = m.records();
         while (it.next(&s)) |item| {
             if (item.record.class != message.class_in or message.isPseudo(item.record.type)) continue;
@@ -1025,7 +1029,8 @@ pub const Engine = struct {
                 q.differs = e.serial;
             };
             var refs: Refs = .{ .e = e };
-            while (e.matching(&refs, h)) |ref| {
+            while (looks != 0) : (looks -= 1) {
+                const ref = e.matching(&refs, h) orelse break;
                 e.render(ref, &r);
                 // At least half of the true lifetime (section 7.1).
                 if (r.type == item.record.type and item.record.ttl >= r.ttl / 2 and name.eql(r.name.wireFormat(), item.record.name) and
@@ -1184,12 +1189,13 @@ pub const Engine = struct {
             return;
         }
         var s: Scratch = .{};
+        var looks: usize = max_looks;
         var it = m.records();
         while (it.next(&s)) |item| {
             const r = item.record;
             if (r.class != message.class_in or message.isPseudo(r.type)) continue;
             const h = e.cache.hash(r.name);
-            e.hearOwn(now, h, r, p.multicast);
+            e.hearOwn(now, h, r, p.multicast, &looks);
         }
         const source = e.cache.hash(p.source.slice());
         // First what is asked for, then what those records point to, in any order in the message.
@@ -1236,7 +1242,7 @@ pub const Engine = struct {
     }
 
     /// A record in somebody's response that may concern one of our names.
-    fn hearOwn(e: *Engine, now: i64, h: u32, r: Record, multicast: bool) void {
+    fn hearOwn(e: *Engine, now: i64, h: u32, r: Record, multicast: bool, looks: *usize) void {
         var i: usize = 0;
         while (i <= e.offered.len) : (i += 1) {
             const owner: Owner = @fromBackingInt(@intCast(i));
@@ -1256,7 +1262,8 @@ pub const Engine = struct {
         if (!multicast) return;
         var refs: Refs = .{ .e = e };
         var x: Rendered = undefined;
-        while (e.matching(&refs, h)) |ref| {
+        while (looks.* != 0) : (looks.* -= 1) {
+            const ref = e.matching(&refs, h) orelse break;
             e.render(ref, &x);
             if (x.type != r.type or !name.eql(x.name.wireFormat(), r.name) or !message.sameData(x.type, x.rdata, r.rdata)) continue;
             const mine = e.mineOf(ref);

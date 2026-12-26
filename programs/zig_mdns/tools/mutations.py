@@ -45,6 +45,8 @@ MUTATIONS = [
     ("flood-query", "engine.zig", "more than one query a second", "q.last + 1000);", "q.last);"),
     ("flood-slow", "engine.zig", "names are tried without limit", "< 10_000) c.slow = true;", "< 0) c.slow = true;"),
     ("flood-looks", "engine.zig", "matches in one message have no limit", "looks -= 1;", "looks -= 0;"),
+    ("flood-known", "engine.zig", "known answers in one message are compared without limit", "while (looks != 0) : (looks -= 1) {", "while (looks != 0) : (looks -= 0) {"),
+    ("flood-heard", "engine.zig", "answers in one message are compared without limit", "while (looks.* != 0) : (looks.* -= 1) {", "while (looks.* != 0) : (looks.* -= 0) {"),
     # claiming
     ("claim-probes", "engine.zig", "two probes", "c.probes == 3", "c.probes == 2"),
     ("claim-gap", "engine.zig", "probes 200 ms apart", "c.at = now + 250;", "c.at = now + 200;"),

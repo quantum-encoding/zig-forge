@@ -1169,6 +1169,37 @@ test "one question a thousand times over uses up the attention a message gets" {
     }
 }
 
+test "records without end use up the attention a message gets" {
+    const reverse = comptime wire("10.2.0.192.in-addr.arpa");
+    const other: mdns.Record = .{ .name = http_name, .type = .PTR, .ttl = 4500, .rdata = "\x01x\x05_http\x04_tcp\x05local\x00" };
+    // The last record would have an effect: a known answer is left out, and one with a short life corrected.
+    for ([_]bool{ false, true }) |response| for ([_]usize{ 1, 500 }) |repeats| {
+        const w = try World.init(35);
+        defer w.deinit();
+        const e = try w.node(0, "box", .{});
+        for (0..20) |i| {
+            var l: [8]u8 = undefined;
+            _ = try e.offer(w.now, .{ .instance = try std.fmt.bufPrint(&l, "s{d}", .{i}), .type = http, .port = 80 });
+        }
+        try w.run(5000);
+        w.forget();
+        var buf: [mdns.message.max_message]u8 = undefined;
+        var m: mdns.message.Writer = .init(&buf);
+        if (!response) try m.question(reverse, .PTR, false);
+        for (0..repeats) |_| try m.record(.answer, other);
+        try m.record(.answer, .{ .name = reverse, .type = .PTR, .ttl = if (response) 1 else 120, .rdata = "\x03box\x05local\x00" });
+        try w.deliver(1, null, 5353, m.finish(.{ .response = response }));
+        try w.run(1000);
+        var found = false;
+        for (w.log.items) |s| if (s.from == 0) {
+            var it = (try Message.parse(s.bytes)).records();
+            var scratch: mdns.message.Scratch = .{};
+            while (it.next(&scratch)) |x| found = found or name.eql(x.record.name, reverse);
+        };
+        try expectEqual(response == (repeats == 1), found);
+    };
+}
+
 test "a flood of small records fills the entries first" {
     const w = try World.init(32);
     defer w.deinit();
