@@ -8,6 +8,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
+const beneath = security.beneath;
 
 pub const GrepArgs = struct {
     pattern: []const u8,
@@ -42,128 +43,101 @@ pub fn execute(
     };
     defer allocator.free(canonical_path);
 
-    var matches: std.ArrayListUnmanaged(Match) = .empty;
+    var found = Found{};
     defer {
-        for (matches.items) |m| {
+        for (found.matches.items) |m| {
             allocator.free(m.file);
             allocator.free(m.content);
         }
-        matches.deinit(allocator);
+        found.matches.deinit(allocator);
     }
 
-    // Check if path is file or directory
-    const path_z = try allocator.allocSentinel(u8, canonical_path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, canonical_path);
-
-    const dir = std.c.opendir(path_z.ptr);
-    if (dir != null) {
-        _ = std.c.closedir(dir.?);
-        // It's a directory - search recursively
-        try searchDirectory(allocator, sandbox, canonical_path, args, &matches, 0);
-    } else {
-        // It's a file - search directly
-        try searchFile(allocator, canonical_path, args, &matches);
+    const files = sandbox.files();
+    if (beneath.Names.of(files, canonical_path)) |names| {
+        defer names.deinit();
+        try searchDirectory(allocator, sandbox, names, canonical_path, args, &found, 0);
+    } else |_| {
+        const content = files.readFile(allocator, canonical_path, types.max_searched_file) catch |err| {
+            return types.ToolOutput.error_result(allocator, beneath.message(err));
+        };
+        defer allocator.free(content);
+        try searchContent(allocator, canonical_path, content, args, &found);
     }
 
-    // Format output
-    return formatOutput(allocator, matches.items, args.max_matches);
+    return formatOutput(allocator, found);
 }
+
+const Found = struct {
+    matches: std.ArrayListUnmanaged(Match) = .empty,
+    bytes: usize = 0,
+    /// There was no room for a line.
+    cut: bool = false,
+
+    fn full(self: *const Found, args: GrepArgs) bool {
+        return self.cut or self.matches.items.len >= args.max_matches;
+    }
+
+    fn add(self: *Found, allocator: std.mem.Allocator, file: []const u8, line_num: usize, line: []const u8, is_context: bool) !void {
+        if (self.cut) return;
+        // With the numbers and marks around them.
+        const size = file.len + @min(line.len, types.max_line) + 64;
+        if (self.bytes + size > types.max_search_output) {
+            self.cut = true;
+            return;
+        }
+        const name = try allocator.dupe(u8, file);
+        errdefer allocator.free(name);
+        const content = try types.shortLine(allocator, line);
+        errdefer allocator.free(content);
+        try self.matches.append(allocator, .{ .file = name, .line_num = line_num, .content = content, .is_context = is_context });
+        self.bytes += size;
+    }
+};
 
 fn searchDirectory(
     allocator: std.mem.Allocator,
     sandbox: *security.Sandbox,
+    names: beneath.Names,
     dir_path: []const u8,
     args: GrepArgs,
-    matches: *std.ArrayListUnmanaged(Match),
+    found: *Found,
     depth: u32,
 ) !void {
-    if (depth > 20) return; // Prevent infinite recursion
-    if (matches.items.len >= args.max_matches) return;
+    if (depth > 20) return;
 
-    const dir_z = try allocator.allocSentinel(u8, dir_path.len, 0);
-    defer allocator.free(dir_z);
-    @memcpy(dir_z, dir_path);
+    while (names.next()) |name| {
+        if (found.full(args)) return;
+        if (name[0] == '.') continue; // Skip hidden files
 
-    const dir = std.c.opendir(dir_z.ptr) orelse return;
-    defer _ = std.c.closedir(dir);
-
-    while (std.c.readdir(dir)) |entry| {
-        if (matches.items.len >= args.max_matches) break;
-
-        const name = std.mem.span(@as([*:0]const u8, @ptrCast(&entry.name)));
-        if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
-        if (name.len > 0 and name[0] == '.') continue; // Skip hidden files
-
-        const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, name });
+        const what = beneath.info(names.fd, name) orelse continue;
+        const full_path = try std.fs.path.join(allocator, &.{ dir_path, name });
         defer allocator.free(full_path);
 
-        const path_z = try allocator.dupeSentinel(u8, full_path, 0);
-        defer allocator.free(path_z);
-
-        const is_dir = blk: {
-            const d = std.c.opendir(path_z) orelse break :blk false;
-            _ = std.c.closedir(d);
-            break :blk true;
-        };
-        if (security.isLink(path_z)) {
-            // To a file of the sandbox only: links to directories make circles.
-            if (is_dir) continue;
-            const real = sandbox.validatePath(full_path) catch continue;
-            allocator.free(real);
-        } else if (!is_dir and entry.type != std.c.DT.REG and entry.type != std.c.DT.UNKNOWN) continue;
-
-        if (is_dir) {
-            if (args.recursive) {
-                try searchDirectory(allocator, sandbox, full_path, args, matches, depth + 1);
-            }
-        } else {
-            // Check include pattern
-            if (args.include_pattern) |pattern| {
-                if (!matchGlob(name, pattern)) continue;
-            }
-            try searchFile(allocator, full_path, args, matches);
+        if (what.kind == .directory) {
+            if (!args.recursive) continue;
+            const below = beneath.Names.at(names.fd, name) catch continue;
+            defer below.deinit();
+            try searchDirectory(allocator, sandbox, below, full_path, args, found, depth + 1);
+            continue;
         }
+        if (args.include_pattern) |pattern| {
+            if (!matchGlob(name, pattern)) continue;
+        }
+        const content = (try types.searchable(allocator, sandbox, names.fd, name, what.kind, full_path)) orelse continue;
+        defer allocator.free(content);
+        try searchContent(allocator, full_path, content, args, found);
     }
 }
 
-fn searchFile(
+fn searchContent(
     allocator: std.mem.Allocator,
     file_path: []const u8,
+    content: []const u8,
     args: GrepArgs,
-    matches: *std.ArrayListUnmanaged(Match),
+    found: *Found,
 ) !void {
-    if (matches.items.len >= args.max_matches) return;
-
-    // Read file content
-    const path_z = try allocator.allocSentinel(u8, file_path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, file_path);
-
-    const file = std.c.fopen(path_z.ptr, "rb") orelse return;
-    defer _ = std.c.fclose(file);
-
-    // Read file in chunks
-    var content: std.ArrayListUnmanaged(u8) = .empty;
-    defer content.deinit(allocator);
-
-    var buf: [8192]u8 = undefined;
-    while (true) {
-        const read_count = std.c.fread(&buf, 1, buf.len, file);
-        if (read_count > 0) {
-            // Check for binary content (null bytes in first chunk)
-            if (content.items.len == 0) {
-                for (buf[0..read_count]) |b| {
-                    if (b == 0) return; // Skip binary files
-                }
-            }
-            try content.appendSlice(allocator, buf[0..read_count]);
-            if (content.items.len > 10 * 1024 * 1024) return; // 10MB limit
-        }
-        if (read_count < buf.len) break;
-    }
-
-    if (content.items.len == 0) return;
+    // Skip binary files
+    if (std.mem.indexOfScalar(u8, content[0..@min(content.len, 8192)], 0) != null) return;
 
     // Prepare pattern for matching
     var pattern_lower: ?[]u8 = null;
@@ -180,19 +154,19 @@ fn searchFile(
     defer lines.deinit(allocator);
 
     var line_start: usize = 0;
-    for (content.items, 0..) |c, i| {
+    for (content, 0..) |c, i| {
         if (c == '\n') {
-            try lines.append(allocator, content.items[line_start..i]);
+            try lines.append(allocator, content[line_start..i]);
             line_start = i + 1;
         }
     }
-    if (line_start < content.items.len) {
-        try lines.append(allocator, content.items[line_start..]);
+    if (line_start < content.len) {
+        try lines.append(allocator, content[line_start..]);
     }
 
     // Find matches
     for (lines.items, 0..) |line, line_idx| {
-        if (matches.items.len >= args.max_matches) break;
+        if (found.full(args)) break;
 
         const match_found = if (args.ignore_case)
             containsIgnoreCase(line, pattern_lower.?)
@@ -206,35 +180,20 @@ fn searchFile(
             if (args.context_lines > 0) {
                 const start = if (line_idx > args.context_lines) line_idx - args.context_lines else 0;
                 for (start..line_idx) |ctx_idx| {
-                    if (matches.items.len >= args.max_matches) break;
-                    try matches.append(allocator, .{
-                        .file = try allocator.dupe(u8, file_path),
-                        .line_num = ctx_idx + 1,
-                        .content = try allocator.dupe(u8, lines.items[ctx_idx]),
-                        .is_context = true,
-                    });
+                    if (found.full(args)) break;
+                    try found.add(allocator, file_path, ctx_idx + 1, lines.items[ctx_idx], true);
                 }
             }
 
             // Add matching line
-            try matches.append(allocator, .{
-                .file = try allocator.dupe(u8, file_path),
-                .line_num = line_idx + 1,
-                .content = try allocator.dupe(u8, line),
-                .is_context = false,
-            });
+            try found.add(allocator, file_path, line_idx + 1, line, false);
 
             // Add context lines after
             if (args.context_lines > 0) {
                 const end = @min(line_idx + args.context_lines + 1, lines.items.len);
                 for ((line_idx + 1)..end) |ctx_idx| {
-                    if (matches.items.len >= args.max_matches) break;
-                    try matches.append(allocator, .{
-                        .file = try allocator.dupe(u8, file_path),
-                        .line_num = ctx_idx + 1,
-                        .content = try allocator.dupe(u8, lines.items[ctx_idx]),
-                        .is_context = true,
-                    });
+                    if (found.full(args)) break;
+                    try found.add(allocator, file_path, ctx_idx + 1, lines.items[ctx_idx], true);
                 }
             }
         }
@@ -289,37 +248,17 @@ fn matchGlob(name: []const u8, pattern: []const u8) bool {
     return p_idx == pattern.len;
 }
 
-fn formatOutput(allocator: std.mem.Allocator, matches: []const Match, max_matches: u32) !types.ToolOutput {
-    if (matches.len == 0) {
-        return types.ToolOutput{
-            .success = true,
-            .content = try allocator.dupe(u8, "No matches found"),
-            .allocator = allocator,
-        };
-    }
+fn formatOutput(allocator: std.mem.Allocator, found: Found) !types.ToolOutput {
+    if (found.matches.items.len == 0) return types.ToolOutput.success_result(allocator, "No matches found");
 
     var result: std.ArrayListUnmanaged(u8) = .empty;
     errdefer result.deinit(allocator);
 
-    const count = @min(matches.len, max_matches);
-    for (matches[0..count]) |m| {
-        const prefix = if (m.is_context) "-" else ":";
-        const line = try std.fmt.allocPrint(allocator, "{s}{s}{d}{s}{s}\n", .{
-            m.file,
-            prefix,
-            m.line_num,
-            prefix,
-            m.content,
-        });
-        defer allocator.free(line);
-        try result.appendSlice(allocator, line);
+    for (found.matches.items) |m| {
+        const mark: u8 = if (m.is_context) '-' else ':';
+        try result.print(allocator, "{s}{c}{d}{c}{s}\n", .{ m.file, mark, m.line_num, mark, m.content });
     }
-
-    if (matches.len > max_matches) {
-        const truncated = try std.fmt.allocPrint(allocator, "\n... truncated ({d} total matches)\n", .{matches.len});
-        defer allocator.free(truncated);
-        try result.appendSlice(allocator, truncated);
-    }
+    if (found.cut) try result.appendSlice(allocator, types.cut_note);
 
     return types.ToolOutput{
         .success = true,

@@ -57,21 +57,12 @@ pub fn execute(
         };
         defer allocator.free(canonical_path);
 
-        // Count file
-        const counts = countFile(allocator, canonical_path, max_file_size) catch |err| {
-            const msg = try std.fmt.allocPrint(allocator, "wc: {s}: {s}\n", .{
-                path,
-                switch (err) {
-                    error.FileNotFound => "No such file or directory",
-                    error.IsDirectory => "Is a directory",
-                    error.FileTooLarge => "File too large",
-                    else => "Read error",
-                },
-            });
-            defer allocator.free(msg);
-            try output.appendSlice(allocator, msg);
+        const content = sandbox.files().readFile(allocator, canonical_path, max_file_size) catch |err| {
+            try output.print(allocator, "wc: {s}: {s}\n", .{ path, security.beneath.message(err) });
             continue;
         };
+        defer allocator.free(content);
+        const counts = count(content);
 
         // Accumulate totals
         totals.lines += counts.lines;
@@ -106,58 +97,17 @@ pub fn execute(
     };
 }
 
-fn countFile(allocator: std.mem.Allocator, path: []const u8, max_size: usize) !Counts {
-    const path_z = try allocator.allocSentinel(u8, path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, path);
-
-    // Check if it's a directory
-    const dir = std.c.opendir(path_z.ptr);
-    if (dir != null) {
-        _ = std.c.closedir(dir.?);
-        return error.IsDirectory;
-    }
-
-    const file = std.c.fopen(path_z.ptr, "rb") orelse return error.FileNotFound;
-    defer _ = std.c.fclose(file);
-
-    var counts = Counts{};
+fn count(content: []const u8) Counts {
+    var counts = Counts{ .bytes = content.len };
     var in_word = false;
-    var total_read: usize = 0;
-
-    var buf: [8192]u8 = undefined;
-    while (true) {
-        const read_count = std.c.fread(&buf, 1, buf.len, file);
-        if (read_count == 0) break;
-
-        total_read += read_count;
-        if (total_read > max_size) return error.FileTooLarge;
-
-        counts.bytes += read_count;
-
-        for (buf[0..read_count]) |c| {
-            // Count lines
-            if (c == '\n') {
-                counts.lines += 1;
-            }
-
-            // Count words (whitespace-separated)
-            const is_space = (c == ' ' or c == '\t' or c == '\n' or c == '\r' or
-                c == '\x0b' or c == '\x0c');
-            if (is_space) {
-                in_word = false;
-            } else if (!in_word) {
-                in_word = true;
-                counts.words += 1;
-            }
-
-            // Count UTF-8 characters (not continuation bytes)
-            if ((c & 0xC0) != 0x80) {
-                counts.chars += 1;
-            }
-        }
+    for (content) |c| {
+        if (c == '\n') counts.lines += 1;
+        const is_space = c == ' ' or (c >= '\t' and c <= '\r');
+        if (!is_space and !in_word) counts.words += 1;
+        in_word = !is_space;
+        // UTF-8 characters: all but continuation bytes
+        if (c & 0xC0 != 0x80) counts.chars += 1;
     }
-
     return counts;
 }
 

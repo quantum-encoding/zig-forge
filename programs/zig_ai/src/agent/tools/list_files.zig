@@ -7,6 +7,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
+const beneath = security.beneath;
 
 pub const ListFilesArgs = struct {
     path: []const u8 = ".",
@@ -34,7 +35,11 @@ pub fn execute(
     errdefer result.deinit(allocator);
 
     var file_count: u32 = 0;
-    try listDirectory(allocator, canonical_path, &result, 0, args.max_depth, args.recursive, &file_count, max_files);
+    const names = beneath.Names.of(sandbox.files(), canonical_path) catch {
+        return types.ToolOutput.error_result(allocator, "Not a directory, or it cannot be opened");
+    };
+    defer names.deinit();
+    try listDirectory(allocator, names, &result, 0, args.max_depth, args.recursive, &file_count, max_files);
 
     if (result.items.len == 0) {
         return types.ToolOutput.success_result(allocator, "(empty directory)");
@@ -50,8 +55,8 @@ pub fn execute(
 /// List directory contents recursively
 fn listDirectory(
     allocator: std.mem.Allocator,
-    path: []const u8,
-    result: *std.ArrayListUnmanaged(u8),
+    names: beneath.Names,
+    result:*std.ArrayListUnmanaged(u8),
     depth: u32,
     max_depth: u32,
     recursive: bool,
@@ -63,24 +68,9 @@ fn listDirectory(
         return;
     }
 
-    // Open directory using C API
-    const path_z = try allocator.allocSentinel(u8, path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, path);
-
-    const dir = std.c.opendir(path_z.ptr);
-    if (dir == null) return; // Skip unreadable directories
-    defer _ = std.c.closedir(dir.?);
-
-    while (std.c.readdir(dir.?)) |entry| {
+    while (names.next()) |name| {
         if (file_count.* >= max_files) break;
-
-        const name = std.mem.span(@as([*:0]const u8, @ptrCast(&entry.name)));
-
-        // Skip . and ..
-        if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) {
-            continue;
-        }
+        const what = beneath.info(names.fd, name) orelse continue;
 
         // Add indentation
         var i: u32 = 0;
@@ -88,8 +78,7 @@ fn listDirectory(
             try result.appendSlice(allocator, "  ");
         }
 
-        // Determine type (macOS uses 'type' not 'd_type')
-        const is_dir = entry.type == 4; // DT_DIR
+        const is_dir = what.kind == .directory;
         const suffix: []const u8 = if (is_dir) "/" else "";
 
         try result.appendSlice(allocator, name);
@@ -99,9 +88,9 @@ fn listDirectory(
 
         // Recurse if directory and recursive mode
         if (is_dir and recursive and depth < max_depth) {
-            const subpath = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ path, name });
-            defer allocator.free(subpath);
-            try listDirectory(allocator, subpath, result, depth + 1, max_depth, recursive, file_count, max_files);
+            const below = beneath.Names.at(names.fd, name) catch continue;
+            defer below.deinit();
+            try listDirectory(allocator, below, result, depth + 1, max_depth, recursive, file_count, max_files);
         }
     }
 }

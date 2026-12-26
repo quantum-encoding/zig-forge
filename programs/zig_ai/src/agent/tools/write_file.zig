@@ -7,6 +7,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
+const beneath = security.beneath;
 
 pub const WriteFileArgs = struct {
     path: []const u8,
@@ -37,24 +38,9 @@ pub fn execute(
     };
     defer allocator.free(canonical_path);
 
-    // Ensure parent directory exists
-    const parent_dir = std.fs.path.dirname(canonical_path) orelse ".";
-    try ensureDirectoryExists(allocator, parent_dir);
-
-    // Write file using C API
-    const path_z = try allocator.allocSentinel(u8, canonical_path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, canonical_path);
-
-    const file = std.c.fopen(path_z.ptr, "wb") orelse {
-        return types.ToolOutput.error_result(allocator, "Failed to create/open file for writing");
+    write(sandbox.files(), canonical_path, args.content) catch |err| {
+        return types.ToolOutput.error_result(allocator, beneath.message(err));
     };
-    defer _ = std.c.fclose(file);
-
-    const written = std.c.fwrite(args.content.ptr, 1, args.content.len, file);
-    if (written != args.content.len) {
-        return types.ToolOutput.error_result(allocator, "Failed to write complete content");
-    }
 
     const msg = try std.fmt.allocPrint(allocator, "Successfully wrote {d} bytes to {s}", .{ args.content.len, args.path });
     return types.ToolOutput{
@@ -64,35 +50,15 @@ pub fn execute(
     };
 }
 
-/// Ensure directory exists, creating if necessary
-fn ensureDirectoryExists(allocator: std.mem.Allocator, path: []const u8) !void {
-    const path_z = try allocator.allocSentinel(u8, path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, path);
-
-    // Check if exists by trying to open as directory
-    const dir = std.c.opendir(path_z.ptr);
-    if (dir != null) {
-        _ = std.c.closedir(dir.?);
-        return; // Exists
-    }
-
-    // Try to create using mkdir -p equivalent
-    var current: std.ArrayListUnmanaged(u8) = .empty;
-    defer current.deinit(allocator);
-
-    for (path) |c| {
-        try current.append(allocator, c);
-        if (c == '/') {
-            const partial_z = try allocator.allocSentinel(u8, current.items.len, 0);
-            defer allocator.free(partial_z);
-            @memcpy(partial_z, current.items);
-            _ = std.c.mkdir(partial_z.ptr, 0o755);
-        }
-    }
-
-    // Final mkdir
-    _ = std.c.mkdir(path_z.ptr, 0o755);
+/// Makes the directories above the file too.
+fn write(files: beneath.Root, path: []const u8, content: []const u8) beneath.Error!void {
+    try files.makeDirectories(std.fs.path.dirname(path) orelse "/");
+    const place = try files.place(path);
+    defer place.deinit();
+    const fd = try beneath.openToWrite(place.dir, place.name(), false);
+    defer beneath.close(fd);
+    try beneath.empty(fd);
+    try beneath.writeAll(fd, content);
 }
 
 /// Parse arguments from JSON

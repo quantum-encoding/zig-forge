@@ -69,6 +69,7 @@ const execute_command = @import("agent/tools/execute_command.zig");
 
 test {
     _ = @import("agent/orchestrator.zig");
+    _ = @import("agent/security/beneath.zig");
     _ = @import("agent/task_graph.zig");
     _ = @import("agent/session.zig");
     std.testing.refAllDecls(security_command_parser);

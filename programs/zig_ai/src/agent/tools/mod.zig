@@ -26,7 +26,7 @@ pub const kill_process = @import("kill_process.zig");
 pub const process_table = @import("process_table.zig");
 pub const plan_tasks = @import("plan_tasks.zig");
 
-const arguments = @import("arguments.zig");
+pub const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
 const config = @import("../config.zig");
 
@@ -237,9 +237,10 @@ pub const ToolRegistry = struct {
         }
 
         if (std.mem.eql(u8, tool_name, "list_files")) {
-            const args = list_files.parseArgs(arena.allocator(), args_json) catch {
+            var args = list_files.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for list_files");
             };
+            args.max_depth = @min(args.max_depth, self.limits.max_directory_depth);
             return list_files.execute(self.allocator, sandbox, args, self.limits.max_files_per_operation);
         }
 
@@ -293,9 +294,10 @@ pub const ToolRegistry = struct {
         }
 
         if (std.mem.eql(u8, tool_name, "find")) {
-            const args = find.parseArgs(arena.allocator(), args_json) catch {
+            var args = find.parseArgs(arena.allocator(), args_json) catch {
                 return ToolOutput.error_result(self.allocator, "Invalid arguments for find");
             };
+            args.max_depth = @min(args.max_depth, self.limits.max_directory_depth);
             return find.execute(self.allocator, sandbox, args);
         }
 
