@@ -68,7 +68,6 @@ Writer ==> other[v.len - 1] ^= 0x80; ==>
 Writer ==> if (done < values.len) try c.spell(gpa); ==> if (done < values.len) c.dictionary = null;
 Writer ==> if (float) c.nans += @intFromBool(std.math.isNan(v)); ==> 
 Writer ==> if (o == .float16 and o.isNan(v)) { ==> if (false) {
-Writer ==> if (o == .decimal and v.len == 0) continue; ==> 
 Writer ==> .is_compressed = compressed, ==> .is_compressed = true,
 Writer ==> c.uncompressed += c.pages.items.len - start - stored.len + body.items.len; ==> c.uncompressed += c.pages.items.len - start;
 Writer ==> .first_row_index = @intCast(c.all_rows) ==> .first_row_index = @intCast(c.all_entries)
@@ -107,3 +106,17 @@ value ==> const n = 1 + bytes / 64; ==> const n = bytes / 64;
 value ==> e.left -= n; ==> 
 value ==> const n = 1 + bytes / 64; ==> const n = 1 + bytes / 65536;
 codec ==> .zstd => in / 4 *| (128 << 10), ==> .zstd => in / 4 *| (127 << 10),
+bounds ==> const negative = a.len > 0 and a[0] ==> const negative = a[0]
+bounds ==> (b.len > 0 and b[0] >= 0x80) ==> (b[0] >= 0x80)
+value ==> if (v.len == 16) try writeUuid(w, v[0..16]) else try writeBinary(w, v) ==> try writeUuid(w, v[0..16])
+arrow ==> try effort.spend(64 * a.field.metadata.len); ==> 
+ipc ==> f.shared.once = true; ==> 
+Rows ==> const x = &r.cursors[l].?; ==> r.effort.left += 1; const x = &r.cursors[l].?;
+Rows ==> new - old > m.max -| m.used ==> new - old > m.max
+Rows ==> if (after < x.end_leaf) after ==> if (true) after
+Rows ==> else nodes[x.end].next ==> else x.end
+Rows ==> before.next = @intCast(l) ==> before.next = before.next
+Rows ==> e == error.OutOfMemory and m.full ==> e == error.OutOfMemory
+Rows ==> m.used -= b.len; ==> 
+Rows ==> @max(ahead_least, ahead_all / @max(1, columns)) ==> ahead_all
+Writer ==> if (o == .decimal and raw.len == 0) "\x00" else raw ==> raw

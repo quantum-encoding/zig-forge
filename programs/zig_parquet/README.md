@@ -232,6 +232,7 @@ statistics, page indexes and Bloom filters, is compared with the values.
 - `zig build fuzz` builds the fuzzer, which damages files and reads them between guard pages.
   What can still be read is written, and read again.
 - `tools/mutate.py` breaks the code in one place at a time: see MUTATIONS.md.
+- `AUDIT.md` has what an audit by somebody else read, ran and found.
 - `zig build bench` builds the measuring of speed: see below.
 
 The tests passed on x86_64 Linux with Zig 0.17.0 (the forge's) and 0.16.0. Built for macOS, all
