@@ -23,22 +23,18 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const net = std.Io.net;
 const http = std.http;
-const crypto = std.crypto;
-const tls = crypto.tls;
 
-/// WebSocket client for connecting to wss:// or ws:// endpoints
+/// WebSocket client for connecting to wss:// or ws:// endpoints. One thread at a time: `receive`
+/// also sends, to answer pings and the server's close. It waits as long as the server is silent.
 pub const Client = struct {
     allocator: Allocator,
     io_threaded: *Io.Threaded,
     http_client: http.Client,
     connection: ?*http.Client.Connection = null,
+    protocol: websocket.Connection,
     state: ConnectionState = .connecting,
-    host: []const u8 = "",
-    path: []const u8 = "",
-    sec_websocket_key: [24]u8 = undefined,
-    /// Upper bound on a single incoming message payload. A server frame
-    /// declaring more than this is rejected before allocating, defeating
-    /// attacker-controlled memory-exhaustion DoS. Default 16 MiB.
+    /// Upper bound on an incoming message, in however many frames it comes. Refused before
+    /// room is made for it.
     max_message_size: usize = 16 * 1024 * 1024,
 
     pub fn init(allocator: Allocator) !Client {
@@ -54,268 +50,179 @@ pub const Client = struct {
                 .allocator = allocator,
                 .io = io_threaded.io(),
             },
+            .protocol = .init(allocator, false),
         };
     }
 
     pub fn deinit(self: *Client) void {
-        if (self.connection) |conn| {
-            conn.closing = true;
-            self.http_client.connection_pool.release(conn, self.io_threaded.io());
-        }
+        self.drop();
+        self.protocol.deinit();
         self.http_client.deinit();
         self.io_threaded.deinit();
         self.allocator.destroy(self.io_threaded);
-        if (self.host.len > 0) self.allocator.free(self.host);
-        if (self.path.len > 0) self.allocator.free(self.path);
     }
 
     /// Connect to a WebSocket URL and perform upgrade handshake
     pub fn connect(self: *Client, url: []const u8) !void {
-        // Parse URL
-        const parsed = try parseWsUrl(url);
-        self.host = try self.allocator.dupe(u8, parsed.host);
-        self.path = try self.allocator.dupe(u8, parsed.path);
+        if (self.state != .connecting) return error.AlreadyConnected;
+        const uri = try httpUri(url);
 
-        // Generate Sec-WebSocket-Key (16 random bytes, base64 encoded).
-        // RFC 6455 §4.1 requires this nonce to be selected randomly from a
-        // strong source of entropy — use the CSPRNG, not a clock-seeded PRNG.
+        // RFC 6455 §4.1 requires this nonce to be selected randomly from a strong source of
+        // entropy.
         var random_bytes: [16]u8 = undefined;
         websocket.secureRandomBytes(&random_bytes);
-        _ = std.base64.standard.Encoder.encode(&self.sec_websocket_key, &random_bytes);
+        var key: [24]u8 = undefined;
+        _ = std.base64.standard.Encoder.encode(&key, &random_bytes);
 
-        // Convert wss:// to https:// for the HTTP upgrade request
-        var https_url_buf: [2048]u8 = undefined;
-        const https_url = blk: {
-            if (std.mem.startsWith(u8, url, "wss://")) {
-                const rest = url[6..];
-                const len = std.fmt.bufPrint(&https_url_buf, "https://{s}", .{rest}) catch return error.UrlTooLong;
-                break :blk https_url_buf[0..len.len];
-            } else if (std.mem.startsWith(u8, url, "ws://")) {
-                const rest = url[5..];
-                const len = std.fmt.bufPrint(&https_url_buf, "http://{s}", .{rest}) catch return error.UrlTooLong;
-                break :blk https_url_buf[0..len.len];
-            } else {
-                break :blk url;
-            }
-        };
-
-        const uri = try std.Uri.parse(https_url);
-
-        // Create HTTP request with WebSocket upgrade headers
-        var req = self.http_client.request(.GET, uri, .{
+        var req = try self.http_client.request(.GET, uri, .{
             .redirect_behavior = .not_allowed,
+            .headers = .{ .connection = .{ .override = "Upgrade" }, .accept_encoding = .omit },
             .extra_headers = &[_]http.Header{
                 .{ .name = "Upgrade", .value = "websocket" },
-                .{ .name = "Connection", .value = "Upgrade" },
-                .{ .name = "Sec-WebSocket-Key", .value = &self.sec_websocket_key },
+                .{ .name = "Sec-WebSocket-Key", .value = &key },
                 .{ .name = "Sec-WebSocket-Version", .value = "13" },
             },
-        }) catch |err| {
-            std.debug.print("WebSocket: Failed to create request: {any}\n", .{err});
-            return err;
-        };
-        errdefer req.deinit();
-
-        // Send the upgrade request (GET has no body)
-        req.sendBodiless() catch |err| {
-            std.debug.print("WebSocket: Failed to send request: {any}\n", .{err});
-            return err;
+        });
+        defer req.deinit();
+        // What was said for a WebSocket is nothing for the next request.
+        errdefer if (req.connection) |c| {
+            c.closing = true;
         };
 
-        // Receive response head
-        const response = req.receiveHead(&.{}) catch |err| {
-            std.debug.print("WebSocket: Failed to receive response: {any}\n", .{err});
-            return err;
-        };
+        try req.sendBodiless();
+        const response = try req.receiveHead(&.{});
+        if (response.head.status != .switching_protocols) return error.UpgradeFailed;
+        if (!answers(response.head, &key)) return error.HandshakeFailed;
 
-        // Check for 101 Switching Protocols
-        if (response.head.status != .switching_protocols) {
-            std.debug.print("WebSocket: Server returned {any} instead of 101\n", .{response.head.status});
-            return error.UpgradeFailed;
-        }
+        self.connection = req.connection;
+        req.connection = null; // ours from here on
+        self.protocol.max_message_size = self.max_message_size;
+        self.protocol.state = .open;
+        self.state = .open;
+    }
 
-        // RFC 6455 §4.1: the client MUST fail the connection unless the
-        // response carries `Upgrade: websocket`, `Connection: Upgrade`, and a
-        // `Sec-WebSocket-Accept` whose value is the base64(SHA1(key + GUID)).
-        // A bare 101 (proxy confusion / request smuggling) is NOT sufficient.
-        var saw_upgrade = false;
-        var saw_connection = false;
-        var accept_ok = false;
-        var it = response.head.iterateHeaders();
+    /// RFC 6455 §4.1: all that a server's answer needs, and nothing that we did not ask for. A
+    /// 101 alone may come from a server that takes the frames for something else.
+    fn answers(head: http.Client.Response.Head, key: *const [24]u8) bool {
+        var upgrade = false;
+        var connection = false;
+        var accept: usize = 0;
+        var it = head.iterateHeaders();
         while (it.next()) |header| {
             if (std.ascii.eqlIgnoreCase(header.name, "Upgrade")) {
-                if (std.ascii.eqlIgnoreCase(header.value, "websocket")) saw_upgrade = true;
+                if (!std.ascii.eqlIgnoreCase(header.value, "websocket")) return false;
+                upgrade = true;
             } else if (std.ascii.eqlIgnoreCase(header.name, "Connection")) {
-                // May be a comma-separated token list (e.g. "keep-alive, Upgrade").
                 var tokens = std.mem.tokenizeAny(u8, header.value, ", \t");
                 while (tokens.next()) |tok| {
-                    if (std.ascii.eqlIgnoreCase(tok, "upgrade")) saw_connection = true;
+                    if (std.ascii.eqlIgnoreCase(tok, "upgrade")) connection = true;
                 }
             } else if (std.ascii.eqlIgnoreCase(header.name, "Sec-WebSocket-Accept")) {
-                accept_ok = Handshake.validate(self.allocator, &self.sec_websocket_key, header.value) catch false;
-            }
+                if (!Handshake.matches(key, header.value)) return false;
+                accept += 1;
+            } else if (std.ascii.eqlIgnoreCase(header.name, "Sec-WebSocket-Extensions") or
+                std.ascii.eqlIgnoreCase(header.name, "Sec-WebSocket-Protocol")) return false;
         }
-        if (!saw_upgrade or !saw_connection or !accept_ok) {
-            std.debug.print("WebSocket: handshake validation failed (upgrade={}, connection={}, accept={})\n", .{ saw_upgrade, saw_connection, accept_ok });
-            return error.HandshakeFailed;
-        }
-
-        // Keep the connection alive for WebSocket communication
-        self.connection = req.connection;
-        req.connection = null; // Prevent request from closing the connection
-
-        self.state = .open;
-        std.debug.print("WebSocket: Connected to {s}\n", .{self.host});
+        return upgrade and connection and accept == 1;
     }
 
     /// Send a text message
     pub fn sendText(self: *Client, message: []const u8) !void {
-        try self.sendFrame(.text, message);
+        if (!std.unicode.utf8ValidateSlice(message)) return error.InvalidUtf8;
+        try self.sendMessage(.text, message);
     }
 
     /// Send a binary message
     pub fn sendBinary(self: *Client, data: []const u8) !void {
-        try self.sendFrame(.binary, data);
+        try self.sendMessage(.binary, data);
     }
 
-    /// Send a WebSocket frame
-    fn sendFrame(self: *Client, opcode: Opcode, payload: []const u8) !void {
+    fn sendMessage(self: *Client, opcode: Opcode, payload: []const u8) !void {
         if (self.state != .open) return error.ConnectionNotOpen;
-        const conn = self.connection orelse return error.ConnectionNotOpen;
-
         // Create masked frame (client must mask)
         var frame = try Frame.initMasked(self.allocator, true, opcode, payload);
         defer frame.deinit(self.allocator);
+        try self.sendFrame(&frame);
+    }
 
+    fn sendFrame(self: *Client, frame: *const Frame) !void {
+        const conn = self.connection orelse return error.ConnectionNotOpen;
         const frame_bytes = try frame.toBytes(self.allocator);
         defer self.allocator.free(frame_bytes);
-
-        // Write to connection
-        const writer = conn.writer();
-        writer.writeAll(frame_bytes) catch |err| {
-            std.debug.print("WebSocket: Write error: {any}\n", .{err});
-            return error.WriteFailed;
-        };
-        conn.flush() catch {};
+        errdefer self.drop(); // half a frame may be out
+        conn.writer().writeAll(frame_bytes) catch return error.WriteFailed;
+        conn.flush() catch return error.WriteFailed;
     }
 
-    /// Receive a message (blocks until message received)
+    fn sendClose(self: *Client, code: u16) !void {
+        if (self.protocol.close_sent) return;
+        var frame = try self.protocol.createCloseFrame(code, "");
+        defer frame.deinit(self.allocator);
+        try self.sendFrame(&frame);
+    }
+
+    /// Ends the connection below.
+    fn drop(self: *Client) void {
+        self.state = .closed;
+        const conn = self.connection orelse return;
+        conn.closing = true;
+        self.http_client.connection_pool.release(conn, self.io_threaded.io());
+        self.connection = null;
+    }
+
+    /// Waits for a whole message, or the server's close, which is a message too and is answered.
+    /// Null once the connection is closed. After an error the connection is closed, and the
+    /// server told why if it broke a rule.
     pub fn receive(self: *Client) !?Message {
         if (self.state != .open) return null;
-        const conn = self.connection orelse return null;
+        return self.nextMessage() catch |err| {
+            if (self.connection != null and err != error.ReadFailed) self.sendClose(@intFromEnum(websocket.closeCodeOf(err))) catch {};
+            self.drop();
+            return err;
+        };
+    }
 
-        var reader = conn.reader();
-
-        // Iterative frame loop: ping/pong are handled inline and we continue
-        // to the next frame rather than recursing, so a server streaming an
-        // unbounded flood of control frames cannot grow the stack.
+    fn nextMessage(self: *Client) !?Message {
+        const reader = self.connection.?.reader();
         while (true) {
-            // Read frame header (at least 2 bytes)
-            var header_buf: [14]u8 = undefined; // Max header size
-            reader.readSliceAll(header_buf[0..2]) catch |err| {
-                if (err == error.EndOfStream) {
-                    self.state = .closed;
+            var head: [websocket.max_header]u8 = undefined;
+            reader.readSliceAll(head[0..2]) catch |err| switch (err) {
+                error.EndOfStream => {
+                    self.drop();
                     return null;
-                }
-                return err;
+                },
+                else => return error.ReadFailed,
             };
+            const len = websocket.FrameHeader.length(head[0..2].*);
+            reader.readSliceAll(head[2..len]) catch return error.ReadFailed;
+            const header = (try websocket.FrameHeader.fromBytes(head[0..len])).header;
+            try self.protocol.checkHeader(header);
 
-            // Parse minimal header
-            const byte1 = header_buf[0];
-            const byte2 = header_buf[1];
+            const payload = try self.allocator.alloc(u8, @intCast(header.payload_len));
+            var kept = false;
+            defer if (!kept) self.allocator.free(payload);
+            reader.readSliceAll(payload) catch return error.ReadFailed;
+            // `checkHeader` lets no masked frame of a server through.
+            try self.protocol.processFrame(&.{ .fin = header.fin, .opcode = header.opcode, .payload = payload });
 
-            const fin = (byte1 & 0x80) != 0;
-            const opcode_val = byte1 & 0x0F;
-            const opcode: Opcode = switch (opcode_val) {
-                0x0 => .continuation,
-                0x1 => .text,
-                0x2 => .binary,
-                0x8 => .close,
-                0x9 => .ping,
-                0xA => .pong,
-                else => return error.InvalidOpcode,
-            };
-
-            const masked = (byte2 & 0x80) != 0;
-            var payload_len: u64 = byte2 & 0x7F;
-
-            // Extended payload length
-            if (payload_len == 126) {
-                reader.readSliceAll(header_buf[2..4]) catch return error.ReadFailed;
-                payload_len = std.mem.readInt(u16, header_buf[2..4], .big);
-            } else if (payload_len == 127) {
-                reader.readSliceAll(header_buf[2..10]) catch return error.ReadFailed;
-                payload_len = std.mem.readInt(u64, header_buf[2..10], .big);
+            if (header.opcode == .close) {
+                self.sendClose(self.protocol.close_code orelse @intFromEnum(websocket.CloseCode.normal_closure)) catch {};
+                self.drop();
+                kept = true;
+                return .{ .opcode = .close, .payload = payload, .allocator = self.allocator };
             }
-
-            // Bound the attacker-controlled length BEFORE allocating. This
-            // both defeats memory-exhaustion DoS and keeps the @intCast below
-            // in range on 32-bit targets (where usize < u64).
-            if (payload_len > self.max_message_size) return error.MessageTooBig;
-
-            // Masking key (if present)
-            var masking_key: ?[4]u8 = null;
-            if (masked) {
-                var key: [4]u8 = undefined;
-                reader.readSliceAll(&key) catch return error.ReadFailed;
-                masking_key = key;
+            if (self.protocol.getPendingPong()) |data| {
+                defer self.allocator.free(data);
+                try self.sendMessage(.pong, data);
             }
-
-            // Read payload
-            const payload = try self.allocator.alloc(u8, @intCast(payload_len));
-            errdefer self.allocator.free(payload);
-
-            if (payload_len > 0) {
-                reader.readSliceAll(payload) catch return error.ReadFailed;
-
-                // Unmask if needed
-                if (masking_key) |key| {
-                    for (payload, 0..) |*byte, i| {
-                        byte.* ^= key[i % 4];
-                    }
-                }
-            }
-
-            // Handle control frames
-            if (opcode == .close) {
-                self.state = .closing;
-                // Send close response
-                self.sendFrame(.close, &[_]u8{ 0x03, 0xe8 }) catch {}; // 1000 = normal
-                self.state = .closed;
-            } else if (opcode == .ping) {
-                // Respond with pong, then read the next frame.
-                self.sendFrame(.pong, payload) catch {};
-                self.allocator.free(payload);
-                continue;
-            } else if (opcode == .pong) {
-                // Ignore pong, read the next frame.
-                self.allocator.free(payload);
-                continue;
-            }
-
-            return Message{
-                .opcode = opcode,
-                .payload = payload,
-                .fin = fin,
-                .allocator = self.allocator,
-            };
+            if (try self.protocol.getMessage()) |m| return .{ .opcode = m.opcode, .payload = m.payload, .allocator = self.allocator };
         }
     }
 
-    /// Close the connection gracefully
+    /// Says goodbye and closes, without waiting for the server's answer.
     pub fn close(self: *Client) void {
-        if (self.state == .closed) return;
-
-        // Send close frame
-        self.sendFrame(.close, &[_]u8{ 0x03, 0xe8 }) catch {}; // 1000 = normal closure
-
-        if (self.connection) |conn| {
-            conn.closing = true;
-            self.http_client.connection_pool.release(conn, self.io_threaded.io());
-            self.connection = null;
-        }
-
-        self.state = .closed;
+        if (self.state == .open) self.sendClose(@intFromEnum(websocket.CloseCode.normal_closure)) catch {};
+        self.drop();
     }
 
     pub fn isOpen(self: *const Client) bool {
@@ -323,11 +230,10 @@ pub const Client = struct {
     }
 };
 
-/// Received WebSocket message
+/// A whole message, or the server's close
 pub const Message = struct {
     opcode: Opcode,
     payload: []u8,
-    fin: bool,
     allocator: Allocator,
 
     pub fn deinit(self: *Message) void {
@@ -352,72 +258,30 @@ pub const Message = struct {
     }
 };
 
-/// Parsed WebSocket URL
-const ParsedWsUrl = struct {
-    host: []const u8,
-    port: u16,
-    path: []const u8,
-    use_tls: bool,
-};
-
-fn parseWsUrl(url: []const u8) !ParsedWsUrl {
-    var use_tls = true;
-    var rest = url;
-
-    if (std.mem.startsWith(u8, url, "wss://")) {
-        rest = url[6..];
-        use_tls = true;
-    } else if (std.mem.startsWith(u8, url, "ws://")) {
-        rest = url[5..];
-        use_tls = false;
-    } else {
+/// The URL as one for `http.Client`. RFC 6455 §3 has no fragments. A line break in it would add
+/// lines to the request.
+fn httpUri(url: []const u8) !std.Uri {
+    for (url) |c| if (c <= ' ' or c >= 0x7f or c == '#') return error.InvalidUrl;
+    var uri = try std.Uri.parse(url);
+    uri.scheme = if (std.ascii.eqlIgnoreCase(uri.scheme, "wss"))
+        "https"
+    else if (std.ascii.eqlIgnoreCase(uri.scheme, "ws"))
+        "http"
+    else
         return error.InvalidProtocol;
-    }
-
-    // Find path
-    var host_end: usize = rest.len;
-    for (rest, 0..) |c, i| {
-        if (c == '/') {
-            host_end = i;
-            break;
-        }
-    }
-
-    const host_part = rest[0..host_end];
-    var host = host_part;
-    var port: u16 = if (use_tls) 443 else 80;
-
-    // Check for port
-    if (std.mem.indexOf(u8, host_part, ":")) |colon| {
-        host = host_part[0..colon];
-        port = std.fmt.parseInt(u16, host_part[colon + 1 ..], 10) catch return error.InvalidPort;
-    }
-
-    const path = if (host_end < rest.len) rest[host_end..] else "/";
-
-    return ParsedWsUrl{
-        .host = host,
-        .port = port,
-        .path = path,
-        .use_tls = use_tls,
-    };
+    return uri;
 }
 
 // Tests
-test "URL parsing wss" {
-    const parsed = try parseWsUrl("wss://example.com/path?key=value");
-    try std.testing.expectEqualStrings("example.com", parsed.host);
-    try std.testing.expectEqual(@as(u16, 443), parsed.port);
-    try std.testing.expectEqualStrings("/path?key=value", parsed.path);
-    try std.testing.expect(parsed.use_tls);
-}
-
-test "URL parsing ws with port" {
-    const parsed = try parseWsUrl("ws://localhost:8080/ws");
-    try std.testing.expectEqualStrings("localhost", parsed.host);
-    try std.testing.expectEqual(@as(u16, 8080), parsed.port);
-    try std.testing.expectEqualStrings("/ws", parsed.path);
-    try std.testing.expect(!parsed.use_tls);
+test "URLs" {
+    const uri = try httpUri("wss://example.com/path?key=value");
+    try std.testing.expectEqualStrings("https", uri.scheme);
+    try std.testing.expectEqual(null, uri.port);
+    try std.testing.expectEqualStrings("/path", uri.path.percent_encoded);
+    try std.testing.expectEqual(8080, (try httpUri("ws://[::1]:8080/ws")).port.?);
+    try std.testing.expectError(error.InvalidProtocol, httpUri("https://example.com/"));
+    for ([_][]const u8{ "ws://a/x\r\nCookie:y", "ws://a\n/", "ws://a/ b", "ws://a/#b", "ws://a/\x7f" }) |bad|
+        try std.testing.expectError(error.InvalidUrl, httpUri(bad));
 }
 
 test "the client connects, sends a message and closes" {
@@ -442,8 +306,7 @@ test "the client connects, sends a message and closes" {
                 const name = "sec-websocket-key: ";
                 if (std.ascii.startsWithIgnoreCase(line, name)) key = line[name.len..][0..24].*;
             }
-            const accept = try Handshake.generateAccept(std.testing.allocator, &key);
-            defer std.testing.allocator.free(accept);
+            const accept = Handshake.acceptFor(&key);
             try writer.interface.print("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n" ++
                 "Connection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\n\r\n", .{accept});
             const frame = try reader.interface.takeArray(2 + 4 + 5);
@@ -496,4 +359,127 @@ test "a redirect is refused at once, on a connection the server keeps open" {
     const url = try std.fmt.bufPrint(&buf, "ws://127.0.0.1:{d}/x", .{listener.socket.address.ip4.port});
     try std.testing.expectError(error.TooManyHttpRedirects, client.connect(url));
     try std.testing.expect(start.durationTo(Io.Timestamp.now(io, .awake)).nanoseconds < 2 * std.time.ns_per_s);
+}
+
+/// A server that answers the upgrade with `extra` lines, sends `frames` and keeps what comes back.
+const Scripted = struct {
+    listener: *net.Server,
+    extra: []const u8 = "",
+    accept: ?[]const u8 = null,
+    /// The right Sec-WebSocket-Accept once more.
+    twice: bool = false,
+    frames: []const u8 = "",
+    back: [64]u8 = undefined,
+    back_len: usize = 0,
+
+    /// `leave` hangs up after the frames.
+    fn serve(s: *Scripted, io: Io, leave: bool) void {
+        const stream = s.listener.accept(io) catch return;
+        defer stream.close(io);
+        var in_buffer: [4096]u8 = undefined;
+        var reader = stream.reader(io, &in_buffer);
+        var writer = stream.writer(io, &.{});
+        var key: [24]u8 = undefined;
+        while (true) {
+            const line = std.mem.trimEnd(u8, reader.interface.takeDelimiterInclusive('\n') catch return, "\r\n");
+            if (line.len == 0) break;
+            const name = "sec-websocket-key: ";
+            if (std.ascii.startsWithIgnoreCase(line, name)) key = line[name.len..][0..24].*;
+        }
+        const accept = Handshake.acceptFor(&key);
+        if (s.twice) writer.interface.print("HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: {s}\r\n", .{accept}) catch return;
+        // In one piece: the first frames may come with the answer.
+        writer.interface.print("{s}Upgrade: websocket\r\nConnection: Upgrade\r\n" ++
+            "Sec-WebSocket-Accept: {s}\r\n{s}\r\n{s}", .{ if (s.twice) "" else "HTTP/1.1 101 Switching Protocols\r\n", s.accept orelse &accept, s.extra, s.frames }) catch return;
+        if (leave) return;
+        s.back_len = reader.interface.readSliceShort(&s.back) catch 0;
+    }
+
+    /// The frames we sent, unmasked: two bytes of header each, then the payload.
+    fn sent(s: *Scripted, out: *[64]u8) []const u8 {
+        var from: usize = 0;
+        var n: usize = 0;
+        while (from < s.back_len) {
+            const len = s.back[from + 1] & 0x7f;
+            const mask = s.back[from + 2 ..][0..4];
+            out[n..][0..2].* = .{ s.back[from], len };
+            for (s.back[from + 6 ..][0..len], 0..) |c, i| out[n + 2 + i] = c ^ mask[i % 4];
+            from += 6 + @as(usize, len);
+            n += 2 + @as(usize, len);
+        }
+        return out[0..n];
+    }
+};
+
+test "what a server sends, and what it is told" {
+    const io = std.testing.io;
+    const Case = struct { frames: []const u8, first: anyerror!?[]const u8, back: []const u8 };
+    for ([_]Case{
+        // Whole messages, a ping answered between, and the close with its own code.
+        .{ .frames = "\x01\x03Hel\x89\x02hi\x80\x02lo\x88\x02\x03\xe9", .first = "Hello", .back = "\x8a\x02hi\x88\x02\x03\xe9" },
+        .{ .frames = "\x88\x00", .first = "", .back = "\x88\x02\x03\xe8" },
+        .{ .frames = "\x81\x81\x00\x00\x00\x00a", .first = error.MaskedFrame, .back = "\x88\x02\x03\xea" },
+        .{ .frames = "\x89\x7e\x00\x7e", .first = error.ControlFrameTooLarge, .back = "\x88\x02\x03\xea" },
+        .{ .frames = "\x81\x01\xff", .first = error.InvalidUtf8, .back = "\x88\x02\x03\xef" },
+        .{ .frames = "\x02\x01a\x00\x7f\x00\x00\x00\x00\x01\x00\x00\x00", .first = error.MessageTooLarge, .back = "\x88\x02\x03\xf1" },
+        .{ .frames = "\x81\x05Hel", .first = error.ReadFailed, .back = "" },
+        .{ .frames = "", .first = @as(?[]const u8, null), .back = "" },
+    }) |c| {
+        const address = try net.IpAddress.parseIp4("127.0.0.1", 0);
+        var listener = try address.listen(io, .{ .reuse_address = true });
+        defer listener.deinit(io);
+        var script: Scripted = .{ .listener = &listener, .frames = c.frames };
+        // These two end by the server's own hanging up.
+        const hangs_up = c.back.len == 0;
+        const thread = try std.Thread.spawn(.{}, Scripted.serve, .{ &script, io, hangs_up });
+        {
+            defer thread.join();
+            var client: Client = try .init(std.testing.allocator);
+            defer client.deinit();
+            var buf: [64]u8 = undefined;
+            try client.connect(try std.fmt.bufPrint(&buf, "ws://127.0.0.1:{d}/x", .{listener.socket.address.ip4.port}));
+            if (client.receive()) |message| {
+                const want = try c.first;
+                try std.testing.expectEqual(want == null, message == null);
+                if (message) |got| {
+                    var m = got;
+                    defer m.deinit();
+                    try std.testing.expectEqualStrings(want.?, m.payload);
+                    if (m.isText()) {
+                        var end = (try client.receive()).?;
+                        defer end.deinit();
+                        try std.testing.expect(end.isClose());
+                    }
+                }
+            } else |err| try std.testing.expectError(err, c.first);
+            try std.testing.expect(!client.isOpen());
+            try std.testing.expectEqual(null, try client.receive());
+            try std.testing.expectError(error.ConnectionNotOpen, client.sendText("a"));
+        }
+        var out: [64]u8 = undefined;
+        try std.testing.expectEqualStrings(c.back, script.sent(&out));
+    }
+}
+
+test "an answer that is not the one to our upgrade" {
+    const io = std.testing.io;
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" },
+        .{ "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n", null },
+        .{ "Sec-WebSocket-Extensions: permessage-deflate\r\n", null },
+        .{ "Sec-WebSocket-Protocol: chat\r\n", null },
+        .{ "Upgrade: h2c\r\n", null },
+        .{ "twice", null },
+    }) |c| {
+        const address = try net.IpAddress.parseIp4("127.0.0.1", 0);
+        var listener = try address.listen(io, .{ .reuse_address = true });
+        defer listener.deinit(io);
+        var script: Scripted = .{ .listener = &listener, .extra = if (std.mem.eql(u8, c[0], "twice")) "" else c[0], .twice = std.mem.eql(u8, c[0], "twice"), .accept = c[1] };
+        const thread = try std.Thread.spawn(.{}, Scripted.serve, .{ &script, io, false });
+        defer thread.join();
+        var client: Client = try .init(std.testing.allocator);
+        defer client.deinit();
+        var buf: [64]u8 = undefined;
+        try std.testing.expectError(error.HandshakeFailed, client.connect(try std.fmt.bufPrint(&buf, "ws://127.0.0.1:{d}/x", .{listener.socket.address.ip4.port})));
+    }
 }

@@ -1,0 +1,212 @@
+[
+ {
+  "file": "src/websocket.zig",
+  "what": "reserved bits pass",
+  "old": "if (rsv1 or rsv2 or rsv3) return error.ReservedBits;",
+  "new": ""
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "16-bit length need not be minimal",
+  "old": "if (payload_len_7 == 126 and payload_len < 126) return error.LengthNotMinimal;",
+  "new": ""
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "64-bit length need not be minimal",
+  "old": "payload_len_7 == 127 and payload_len < 65536",
+  "new": "payload_len_7 == 127 and payload_len < 65535"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "top bit of the length passes",
+  "old": "if (payload_len >> 63 != 0) return error.FrameTooLarge;",
+  "new": ""
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "fragmented control frame in the parser",
+  "old": "            if (!fin) return error.FragmentedControlFrame;",
+  "new": ""
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "mask direction",
+  "old": "if (header.mask != self.is_server) return",
+  "new": "if (false) return"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "frames after close",
+  "old": "if (self.close_received) return error.FrameAfterClose;",
+  "new": ""
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "continuation of nothing",
+  "old": "if (self.message_opcode == null) return error.UnexpectedContinuation;",
+  "new": ""
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "new message inside another",
+  "old": "} else if (self.message_opcode != null) return error.FragmentationError;",
+  "new": "}"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "no limit on a message",
+  "old": "if (header.payload_len > self.max_message_size - self.fragments.items.len) return error.MessageTooLarge;",
+  "new": ""
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "limit is per frame",
+  "old": "self.max_message_size - self.fragments.items.len)",
+  "new": "self.max_message_size)"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "messages not checked for UTF-8",
+  "old": "if (self.message_opcode == .text and !std.unicode.utf8ValidateSlice(self.fragments.items)) return error.InvalidUtf8;",
+  "new": ""
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "binary messages checked for UTF-8",
+  "old": "self.message_opcode == .text and !std",
+  "new": "self.message_opcode != null and !std"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "message given out before its last frame",
+  "old": "if (!frame.fin) return;",
+  "new": ""
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "message given out twice",
+  "old": "        self.message_complete = false;\n        return .{",
+  "new": "        return .{"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "1015 may be sent",
+  "old": "1000...1003, 1007...1014,",
+  "new": "1000...1003, 1007...1015,"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "codes of applications refused",
+  "old": ", 3000...4999 => true",
+  "new": " => true"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "our close not masked",
+  "old": "const frame = if (self.is_server)",
+  "new": "const frame = if (true)"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "close with any code sent",
+  "old": "if (!CloseCode.isValid(self.code)) return error.InvalidCloseCode;\n        if (self.reason",
+  "new": "if (self.reason"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "close too long sent",
+  "old": "if (self.reason.len > max_control_payload - 2) return error.ControlFrameTooLarge;",
+  "new": ""
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "pong lost without memory",
+  "old": "const pong = try self.allocator.dupe(u8, frame.payload);\n                if (self.pending_pong) |old_pong| self.allocator.free(old_pong);",
+  "new": "if (self.pending_pong) |old_pong| self.allocator.free(old_pong);\n                self.pending_pong = null;\n                const pong = try self.allocator.dupe(u8, frame.payload);"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "keys of any form",
+  "old": "if (key.len != 24 or !std.mem.endsWith(u8, key, \"==\")) return false;",
+  "new": ""
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "mask key not turned",
+  "old": "byte.* ^= key[i % 4]",
+  "new": "byte.* ^= key[i % 3]"
+ },
+ {
+  "file": "src/websocket.zig",
+  "what": "GUID of the handshake",
+  "old": "5AB0DC85B11\"",
+  "new": "5AB0DC85B12\""
+ },
+ {
+  "file": "src/client.zig",
+  "what": "second accept header passes",
+  "old": "accept == 1",
+  "new": "accept >= 1"
+ },
+ {
+  "file": "src/client.zig",
+  "what": "accept not checked",
+  "old": "if (!Handshake.matches(key, header.value)) return false;",
+  "new": "if (!Handshake.matches(key, header.value) and header.value.len == 0) return false;"
+ },
+ {
+  "file": "src/client.zig",
+  "what": "extension nobody asked for",
+  "old": "if (std.ascii.eqlIgnoreCase(header.name, \"Sec-WebSocket-Extensions\") or",
+  "new": "if ("
+ },
+ {
+  "file": "src/client.zig",
+  "what": "another upgrade beside ours",
+  "old": "if (!std.ascii.eqlIgnoreCase(header.value, \"websocket\")) return false;",
+  "new": ""
+ },
+ {
+  "file": "src/client.zig",
+  "what": "line breaks in the URL",
+  "old": "if (c <= ' ' or",
+  "new": "if ("
+ },
+ {
+  "file": "src/client.zig",
+  "what": "fragment in the URL",
+  "old": " or c == '#') return",
+  "new": ") return"
+ },
+ {
+  "file": "src/client.zig",
+  "what": "header not checked before the payload",
+  "old": "            try self.protocol.checkHeader(header);\n",
+  "new": ""
+ },
+ {
+  "file": "src/client.zig",
+  "what": "no answer to ping",
+  "old": "if (self.protocol.getPendingPong()) |data| {",
+  "new": "if (self.protocol.getPendingPong()) |data| {\n                if (true) { self.allocator.free(data); continue; }"
+ },
+ {
+  "file": "src/client.zig",
+  "what": "close not answered",
+  "old": "self.sendClose(self.protocol.close_code orelse @intFromEnum(websocket.CloseCode.normal_closure)) catch {};\n                self.drop",
+  "new": "self.drop"
+ },
+ {
+  "file": "src/client.zig",
+  "what": "server not told of an error",
+  "old": "if (self.connection != null and err != error.ReadFailed) self",
+  "new": "if (false) self"
+ },
+ {
+  "file": "src/client.zig",
+  "what": "connection kept after an error",
+  "old": "            self.drop();\n            return err;",
+  "new": "            return err;"
+ }
+]
