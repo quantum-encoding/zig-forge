@@ -59,3 +59,60 @@ test "setting up on a full disk says so" {
     disk.room = 700;
     try testing.expectError(error.NoSpaceLeft, c.setUp(w.repo.root));
 }
+
+test "gc frees a full disk on which the last operation's configuration is still due" {
+    for ([_]bool{ true, false }) |leftover| {
+        var w: World = .{ .arena = undefined };
+        try world.dueOnFullDisk(&w, .confirmed);
+        defer w.end();
+        const due = try w.c.loadState();
+        try testing.expect(due.plan != 0);
+        if (leftover) {
+            const room = w.disk.room;
+            w.disk.room = std.math.maxInt(usize);
+            try w.c.fs.writeNew("zpkg/dl/9.zpk", 0o600, big.files[0].content);
+            w.disk.room = room;
+        }
+        _ = try w.c.collect();
+        const s = try w.c.loadState();
+        if (leftover) {
+            try testing.expect(!w.c.configuration_due);
+            try testing.expectEqual(0, s.plan);
+        } else {
+            // Nothing to free: it is still due, and gc says so.
+            try testing.expect(w.c.configuration_due);
+            try testing.expectEqual(due.plan, s.plan);
+            w.disk.room = std.math.maxInt(usize);
+            _ = try w.c.activate();
+        }
+        try testing.expectEqualStrings(world.due_conf, try read(&w.c, "etc/due.conf"));
+        try testing.expectEqual(0, (try w.c.verify()).len);
+    }
+}
+
+test "gc keeps what a plan needs whose generation was given up since" {
+    var w: World = .{ .arena = undefined };
+    try world.dueOnFullDisk(&w, .trial);
+    defer w.end();
+    const due = try w.c.loadState();
+    try testing.expect(due.plan != 0);
+    // The plan leads to a generation that the state no longer names.
+    for ([_]u64{ due.target.number, due.good.number, due.booted, due.config }) |n| try testing.expect(n != due.failed);
+    _ = try w.c.collect();
+    try testing.expect(w.c.configuration_due);
+    w.disk.room = std.math.maxInt(usize);
+    _ = try w.c.activate();
+    try testing.expectEqualStrings("(none)", try read(&w.c, "etc/due.conf"));
+    try testing.expectEqual(0, (try w.c.verify()).len);
+}
+
+test "gc deletes nothing when the state cannot be flushed for want of room" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.lib1});
+    defer w.end();
+    _ = try w.install(&.{"libgreet"});
+    try w.c.fs.writeNew("zpkg/dl/9.zpk", 0o600, "half");
+    w.disk.sync_full = true;
+    try testing.expectError(error.NoSpaceLeft, w.c.collect());
+    try testing.expect(try w.c.fs.lstat("zpkg/dl/9.zpk") != null);
+}

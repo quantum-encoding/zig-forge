@@ -455,6 +455,14 @@ const Life = struct {
         var c = l.m.client();
         const done = if (perform(op, &c, &l.repo)) |_| true else |e| if (l.m.disk.hit or refusal(op, e)) false else return e;
         const hit = l.m.disk.hit;
+        // On a disk that stays full a person runs gc, and the power may fail there too.
+        if (l.m.disk.full and r.boolean()) {
+            l.m.disk.hit = false;
+            l.m.disk.fault = if (r.boolean()) .power else .none;
+            l.m.disk.left = r.uintLessThan(usize, 40);
+            var c3 = l.m.client();
+            _ = c3.collect() catch |e| if (!l.m.disk.off) return e;
+        }
         const off = l.m.disk.off;
         l.m.disk.clear();
         if (!hit and done != fine) return error.OtherOutcome;

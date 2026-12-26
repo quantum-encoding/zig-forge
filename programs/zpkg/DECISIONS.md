@@ -134,7 +134,9 @@ A file whose place is taken by a directory, a link or anything else that is not 
 is no directory, is left out and named; the rest of the plan goes on. At boot the generation is linked before
 its configuration is looked at, so that `/etc` can never keep a system from starting.
 
-`gc` deletes nothing unless it can read what every generation it keeps needs.
+`gc` deletes nothing unless it can read what every generation it keeps needs. On a full disk the configuration that
+is due may have no room. Then `gc` deletes first, keeps the plan and the generation it leads to, even if that
+was given up since, and carries the plan out at the end. If there is still no room, the plan stays and `gc` says so.
 
 ## 8. Whole-system updates
 

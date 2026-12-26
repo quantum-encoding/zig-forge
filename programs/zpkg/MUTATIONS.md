@@ -14,7 +14,7 @@ rounds. A mutant stops at the first stage that catches it, so "tests red" is not
 
 Recorded 25 Dec 2026 with Zig 0.17.0-p2: 155 mutations, 155 red, in one complete run.
 The 10 about `/dev/trial` came later and ran by themselves, on Linux: 26 Dec 2026, 10 red.
-So did the three about a full disk (`full-`), the same day: 3 red. `full-download-end` had **survived** at first: every
+So did the nine about a full disk (`full-`), the same day: 9 red. `full-download-end` had **survived** at first: every
 download in the test was larger than the buffer in front of the file. One is smaller now.
 
 106 are by zpkg's author, 59 by its auditor; the auditor's begin with `a-`. The six in `src/trial.zig` need
@@ -222,3 +222,9 @@ and `rollback` now. After that the 14 of `src/client.zig` ran once more, all red
 | `full-download`: a full disk is a failed download | `src/client.zig` | red | 1: a disk that is full is said to be, whatever was being written, and gc gets through |
 | `full-download-end`: a disk that is full at the end of a download is not named | `src/client.zig` | red | 1: a disk that is full is said to be, whatever was being written, and gc gets through |
 | `full-metadata`: a disk too full for metadata is not named | `src/client.zig` | red | 2: a disk that is full is said to be, whatever was being written, and gc gets through; setting up on a full disk says so |
+| `full-gc`: gc on a full disk stops at the configuration that is due | `src/client.zig` | red | 2: gc frees a full disk on which the last operation's configuration is still due; gc keeps what a plan needs whose generation was given up since |
+| `full-gc-generation`: gc forgets the generation that the plan leads to | `src/client.zig` | red | 1: gc keeps what a plan needs whose generation was given up since |
+| `full-gc-plan`: gc deletes a plan that is due | `src/client.zig` | red | 2: gc frees a full disk on which the last operation's configuration is still due; gc keeps what a plan needs whose generation was given up since |
+| `full-gc-finish`: gc leaves the plan for later though there is room again | `src/client.zig` | red | 2: gc frees a full disk on which the last operation's configuration is still due; gc keeps what a plan needs whose generation was given up since |
+| `full-gc-untold`: nobody hears that the configuration is still due | `src/client.zig` | red | 2: gc frees a full disk on which the last operation's configuration is still due; gc keeps what a plan needs whose generation was given up since |
+| `full-gc-unflushed`: gc on a full disk builds on a state that may not be flushed | `src/client.zig` | red | 1: gc deletes nothing when the state cannot be flushed for want of room |

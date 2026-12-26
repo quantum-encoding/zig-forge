@@ -132,6 +132,8 @@ pub const Client = struct {
     kernel_trial: ?KernelTrial = null,
     /// Why `confirm` could not end it. The update is confirmed all the same.
     kernel_trial_error: ?anyerror = null,
+    /// `collect` freed what it could, and there is still no room for the configuration that is due.
+    configuration_due: bool = false,
 
     pub const KernelTrial = struct { ctx: *anyopaque, end: *const fn (*anyopaque) anyerror!void };
 
@@ -381,9 +383,7 @@ pub const Client = struct {
         // Whatever comes next builds on this state, /etc and gc included.
         try c.statePair().settle(c.arena);
         if (s.plan == 0) return s;
-        const text = try c.fs.readFile(c.arena, try c.print(base ++ "/plan/{d}.json", .{s.plan}), limits.max_plan) orelse return error.StateDamaged;
-        if (!std.mem.eql(u8, &json.hexDigest(text), &std.fmt.bytesToHex(s.plan_sha256, .lower))) return error.StateDamaged;
-        const plan = std.json.parseFromSliceLeaky(Plan, c.arena, text, .{}) catch return error.StateDamaged;
+        const plan = try c.loadPlan(s);
         for (plan.actions) |a| {
             const path = if (a.do == .beside) try c.print("{s}" ++ beside, .{a.path}) else a.path;
             const did = if (a.do == .delete) c.dropConfig(path) else c.putConfig(a, path);
@@ -398,6 +398,12 @@ pub const Client = struct {
         done.config = plan.to;
         try c.saveState(done);
         return done;
+    }
+
+    fn loadPlan(c: *Client, s: State) Error!Plan {
+        const text = try c.fs.readFile(c.arena, try c.print(base ++ "/plan/{d}.json", .{s.plan}), limits.max_plan) orelse return error.StateDamaged;
+        if (!std.mem.eql(u8, &json.hexDigest(text), &std.fmt.bytesToHex(s.plan_sha256, .lower))) return error.StateDamaged;
+        return std.json.parseFromSliceLeaky(Plan, c.arena, text, .{}) catch return error.StateDamaged;
     }
 
     fn dropConfig(c: *Client, path: []const u8) Error!void {
@@ -852,7 +858,16 @@ pub const Client = struct {
 
     /// Delete what no kept generation uses, the remains of interrupted operations included.
     pub fn collect(c: *Client) Error!usize {
-        const s = try c.finishPlan(try c.loadState());
+        const found = try c.loadState();
+        const s = c.finishPlan(found) catch |e| full: {
+            if (e != error.NoSpaceLeft) return e;
+            // The plan waits until something is deleted: nothing else would make room for it. But a flush
+            // too can fail for want of room, and nothing goes before the state is safe.
+            try c.statePair().settle(c.arena);
+            break :full found;
+        };
+        // An update may have been given up since; its plan still takes files from its packages.
+        const plan_to = if (s.plan == 0) 0 else (try c.loadPlan(s)).to;
         var keep: std.array_hash_map.String(void) = .empty;
         var gens: std.ArrayList(u64) = .empty;
         // If one of these cannot be read, it is not known what may go.
@@ -861,7 +876,7 @@ pub const Client = struct {
             try gens.append(c.arena, g.number);
             for ((try c.loadDatabase(g)).packages) |p| try keep.put(c.arena, p.store, {});
         }
-        for ([_]u64{ s.booted, s.config }) |n| {
+        for ([_]u64{ s.booted, s.config, plan_to }) |n| {
             if (n == 0) continue;
             try gens.append(c.arena, n);
             for ((try c.databaseOf(n)).packages) |p| try keep.put(c.arena, p.store, {});
@@ -878,10 +893,18 @@ pub const Client = struct {
             try c.fs.removeTree(c.arena, try c.print(base ++ "/store/{s}", .{e.name}), limits.max_path_depth + 2);
             n += 1;
         }
+        const plan = try c.print("{d}.json", .{s.plan});
         for ([_][]const u8{ "plan", "dl" }) |d| for (try c.fs.list(c.arena, try c.print(base ++ "/{s}", .{d}))) |e| {
+            if (s.plan != 0 and std.mem.eql(u8, d, "plan") and std.mem.eql(u8, e.name, plan)) continue;
             try c.fs.unlink(try c.print(base ++ "/{s}/{s}", .{ d, e.name }));
             n += 1;
         };
+        if (s.plan != 0) {
+            c.skipped = .empty;
+            _ = c.finishPlan(s) catch |e| if (e == error.NoSpaceLeft) {
+                c.configuration_due = true;
+            } else return e;
+        }
         return n;
     }
 };

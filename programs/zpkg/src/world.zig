@@ -195,3 +195,35 @@ pub fn booted(w: *World) !void {
     _ = try w.c.activate();
     try w.repo.publish(&.{base2});
 }
+
+pub const due_conf = &@as([3000]u8, @splat('d'));
+
+/// A machine whose last operation could not finish /etc because the disk is full. With `.trial` it was an
+/// update's first start, and the update has been given up since.
+pub fn dueOnFullDisk(w: *World, what: state.Status) !void {
+    const files = [_]Item{ .{ .path = "etc/due.conf", .content = due_conf }, .{ .path = "boot/kernel", .content = "kernel 2" } };
+    // Of the rooms that there may be, the first that lets the plan be written and not carried out.
+    for (0..100) |step| {
+        try booted(w);
+        errdefer w.end();
+        try w.repo.publish(&.{if (what == .trial) system("base", "3.0.0", &files) else spec("due", "1.0.0", &.{}, files[0..1])});
+        if (what == .trial) {
+            _ = try w.upgrade();
+            _ = try boot(w.arena.allocator(), &w.c);
+            try w.c.fs.mkdirAll("run/zpkg");
+        } else {
+            // Going back downloads nothing, so that nothing is freed on the way.
+            _ = try w.install(&.{"due"});
+            _ = try w.c.remove(&.{"due"});
+        }
+        w.disk.room = step * 100;
+        const e: ?anyerror = if (what == .trial) if (w.c.activate()) |_| null else |e| e else if (w.c.rollback(null)) |_| null else |e| e;
+        if (e != null and e.? != error.NoSpaceLeft) return e.?;
+        if ((try w.c.loadState()).plan != 0) break;
+        w.end();
+    } else return error.NeverDue;
+    w.disk.room = 0;
+    if (what == .trial) {
+        while ((try w.c.loadState()).status == .trial) _ = try boot(w.arena.allocator(), &w.c);
+    }
+}

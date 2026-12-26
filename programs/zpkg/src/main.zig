@@ -195,7 +195,11 @@ fn run(app: *App, init: std.process.Init) !void {
             try app.out.print("generation {d}\n", .{(try c.activate()).number});
             try leftOut(app, c.skipped.items);
         },
-        .gc => try app.out.print("{d} deleted\n", .{try c.collect()}),
+        .gc => {
+            try app.out.print("{d} deleted\n", .{try c.collect()});
+            try leftOut(app, c.skipped.items);
+            if (c.configuration_due) return app.fail("the disk is still full, and configuration is not finished: make room, then run zpkg activate", .{});
+        },
     }
 }
 

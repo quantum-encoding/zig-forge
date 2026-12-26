@@ -596,9 +596,9 @@ st.kind == .file and
 --->
         std.mem.doNotOptimizeAway(whole);
 === a-gc-booted client.zig gc forgets the generation that runs, and the one whose configuration is there
-        for ([_]u64{ s.booted, s.config }) |n| {
+        for ([_]u64{ s.booted, s.config, plan_to }) |n| {
 --->
-        for ([_]u64{}) |n| {
+        for ([_]u64{plan_to}) |n| {
 === a-old-build client.zig a system package of an older build is no change of system
             if (!std.mem.eql(u8, p.store, q.store)) return false;
 --->
@@ -633,8 +633,9 @@ st.kind == .file and
 
 === a-state-unflushed client.zig an operation builds on a state that may not be flushed
         try c.statePair().settle(c.arena);
+        if (s.plan == 0) return s;
 --->
-
+        if (s.plan == 0) return s;
 === a-config-gone client.zig a deletion that a run before this one did is not flushed
         c.fs.unlink(path) catch |e| if (e != error.FileNotFound) return e;
 --->
@@ -721,3 +722,32 @@ st.rdev_major != d.major or
             else => error.StoreFailed,
 --->
             else => error.StoreFailed,
+=== full-gc client.zig gc on a full disk stops at the configuration that is due
+            if (e != error.NoSpaceLeft) return e;
+            // The plan waits
+--->
+            if (e != error.NoSpaceLeft or found.plan != 0) return e;
+            // The plan waits
+=== full-gc-generation client.zig gc forgets the generation that the plan leads to
+        for ([_]u64{ s.booted, s.config, plan_to }) |n| {
+--->
+        for ([_]u64{ s.booted, s.config, plan_to * 0 }) |n| {
+=== full-gc-plan client.zig gc deletes a plan that is due
+            if (s.plan != 0 and std.mem.eql(u8, d, "plan") and std.mem.eql(u8, e.name, plan)) continue;
+--->
+            std.mem.doNotOptimizeAway(plan);
+=== full-gc-finish client.zig gc leaves the plan for later though there is room again
+        if (s.plan != 0) {
+            c.skipped
+--->
+        if (false) {
+            c.skipped
+=== full-gc-untold client.zig nobody hears that the configuration is still due
+                c.configuration_due = true;
+--->
+                c.configuration_due = false;
+=== full-gc-unflushed client.zig gc on a full disk builds on a state that may not be flushed
+            try c.statePair().settle(c.arena);
+            break :full found;
+--->
+            break :full found;

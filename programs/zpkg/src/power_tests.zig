@@ -19,7 +19,7 @@ const hello2 = world.hello2;
 const boot = world.boot;
 const booted = world.booted;
 
-const Doing = enum { set_up, install, upgrade, remove, rollback, system_upgrade, boot, activate, confirm, collect };
+const Doing = enum { set_up, install, upgrade, remove, rollback, system_upgrade, boot, activate, confirm, collect, collect_full, collect_full_given_up };
 
 fn prepare(w: *World, what: Doing) !void {
     switch (what) {
@@ -38,6 +38,12 @@ fn prepare(w: *World, what: Doing) !void {
             try w.repo.publish(&.{ lib2, hello2 });
             if (what == .rollback or what == .collect) _ = try w.upgrade();
             if (what == .collect) _ = try w.c.rollback(1 + 1);
+        },
+        .collect_full, .collect_full_given_up => {
+            try world.dueOnFullDisk(w, if (what == .collect_full) .confirmed else .trial);
+            // Something that gc can free, or not enough of it.
+            w.disk.room = std.math.maxInt(usize);
+            try w.c.fs.writeNew("zpkg/dl/9.zpk", 0o600, &@as([2000]u8, @splat('x')));
         },
         .system_upgrade, .boot, .activate, .confirm => {
             try booted(w);
@@ -64,8 +70,12 @@ fn perform(what: Doing, a: Allocator, c: *Client, repo: *Repo) !void {
         .boot => _ = try boot(a, c),
         .activate => _ = try c.activate(),
         .confirm => _ = try c.confirm(),
-        .collect => _ = try c.collect(),
+        .collect, .collect_full, .collect_full_given_up => _ = try c.collect(),
     }
+}
+
+fn full(what: Doing) bool {
+    return what == .collect_full or what == .collect_full_given_up;
 }
 
 /// What a person or a program can tell of the machine, or null when zpkg is not set up.
@@ -75,7 +85,7 @@ fn seen(a: Allocator, c: *Client) !?[]const u8 {
     try out.print(a, "{s}; {t} {d}; ", .{ try names(a, c), s.status, s.tries });
     const target = try c.loadDatabase(s.target);
     for (target.packages) |p| try out.print(a, "{s} {s}, ", .{ p.info.name, p.info.version });
-    for ([_][]const u8{ "etc/hello.conf", "etc/old.conf", "etc/motd" }) |f| try out.print(a, "{s}={s}; ", .{ f, try read(c, f) });
+    for ([_][]const u8{ "etc/hello.conf", "etc/old.conf", "etc/motd", "etc/due.conf" }) |f| try out.print(a, "{s}={s}; ", .{ f, try read(c, f) });
     return out.items;
 }
 
@@ -87,6 +97,7 @@ fn cutAt(what: Doing, w: *World, k: usize, model: crashfs.Model, seed: u64, befo
     const a = arena.allocator();
     var disk = try w.disk.settle(a);
     disk.budget = k;
+    if (full(what)) disk.room = 0;
     var c = clientOn(a, &disk);
     const done = if (perform(what, a, &c, &w.repo)) |_| true else |e| if (disk.cut) false else return e;
     var prng: std.Random.DefaultPrng = .init(seed);
@@ -127,8 +138,10 @@ fn cutEverywhere(what: Doing) !void {
     if (what != .set_up) _ = try c0.activate();
     const before = try seen(a, &c0);
     var d1 = try w.disk.settle(a);
+    if (full(what)) d1.room = 0;
     var c1 = clientOn(a, &d1);
     try perform(what, a, &c1, &w.repo);
+    d1.room = std.math.maxInt(usize);
     _ = try c1.activate();
     const after = (try seen(a, &c1)).?;
 
@@ -174,4 +187,10 @@ test "power cut at every change: confirm" {
 }
 test "power cut at every change: gc" {
     try cutEverywhere(.collect);
+}
+test "power cut at every change: gc on a full disk, with configuration due" {
+    try cutEverywhere(.collect_full);
+}
+test "power cut at every change: gc on a full disk, with configuration due of an update given up" {
+    try cutEverywhere(.collect_full_given_up);
 }

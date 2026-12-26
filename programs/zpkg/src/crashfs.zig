@@ -42,6 +42,8 @@ pub const CrashFs = struct {
     cut: bool = false,
     /// Bytes left on the disk; a name takes `name_room`. Not known to `settle` and `afterCut`.
     room: usize = std.math.maxInt(usize),
+    /// Flushes fail for want of room, as where blocks are given out late.
+    sync_full: bool = false,
     /// Nothing but /run can be changed.
     read_only: bool = false,
 
@@ -262,6 +264,7 @@ pub const CrashFs = struct {
     fn sync(ctx: *anyopaque, h: vfs.Handle) Error!void {
         const self = of(ctx);
         if (self.cut) return error.IoFailed;
+        if (self.sync_full) return error.NoSpaceLeft;
         for (self.log.items) |*op| switch (op.what) {
             .write => |w| if (w.ino == h) {
                 op.settled = true;
