@@ -100,7 +100,6 @@ pub const Sandbox = struct {
         errdefer self.allocator.free(canonical);
 
         if (!self.isWritable(canonical)) {
-            self.allocator.free(canonical);
             return SandboxError.PathNotWritable;
         }
 
@@ -213,4 +212,10 @@ test "no isolation is claimed" {
     defer sandbox.deinit();
     try std.testing.expect(!sandbox.hasStrongIsolation());
     try std.testing.expect(std.mem.indexOf(u8, sandbox.getPlatformInfo(), "jail") == null);
+}
+
+test "a path that may not be written to" {
+    var sandbox = try Sandbox.init(std.testing.allocator, .{ .root = "/usr", .writable_paths = &.{"/usr/nosuch"} });
+    defer sandbox.deinit();
+    try std.testing.expectError(SandboxError.PathNotWritable, sandbox.validateWritablePath("/usr/bin"));
 }

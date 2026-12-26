@@ -67,7 +67,6 @@ pub const PathValidator = struct {
 
         // Check if within sandbox
         if (!isPathWithinRoot(canonical, self.canonical_root)) {
-            self.allocator.free(canonical);
             return PathError.PathOutsideSandbox;
         }
 
@@ -112,16 +111,32 @@ pub fn canonicalizePath(allocator: std.mem.Allocator, path: []const u8) ![]const
     var resolved_buf: [std.fs.max_path_bytes]u8 = undefined;
     const result = std.c.realpath(path_z.ptr, &resolved_buf);
 
-    if (result == null) {
-        // Path doesn't exist yet - manually resolve . and ..
-        return manualCanonicalize(allocator, path);
-    }
+    if (result == null) return canonicalizeMissing(allocator, path);
 
     const resolved = std.mem.span(result.?);
     return allocator.dupe(u8, resolved);
 }
 
-/// Manual path canonicalization for non-existent paths
+/// A path that doesn't exist yet: what exists of it is resolved with its links, for the
+/// kernel will follow those when the file is made.
+fn canonicalizeMissing(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
+    const plain = try manualCanonicalize(allocator, path);
+    defer allocator.free(plain);
+    const plain_z = try allocator.dupeSentinel(u8, plain, 0);
+    defer allocator.free(plain_z);
+
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (std.c.realpath(plain_z.ptr, &buf)) |r| return allocator.dupe(u8, std.mem.span(r));
+    // Only what isn't there may be missing: a link to nowhere, or one in a circle, is there.
+    if (std.c.readlink(plain_z.ptr, &buf, buf.len) >= 0) return PathError.InvalidPath;
+
+    const parent = std.fs.path.dirname(plain) orelse return allocator.dupe(u8, plain);
+    const above = try canonicalizeMissing(allocator, parent);
+    defer allocator.free(above);
+    return std.fs.path.join(allocator, &.{ above, std.fs.path.basename(plain) });
+}
+
+/// Resolves . and .. by the text alone.
 fn manualCanonicalize(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
     var components: std.ArrayListUnmanaged([]const u8) = .empty;
     defer components.deinit(allocator);
@@ -202,4 +217,56 @@ test "manual canonicalize" {
     const result2 = try manualCanonicalize(allocator, "foo/bar/../baz");
     defer allocator.free(result2);
     try std.testing.expectEqualStrings("foo/baz", result2);
+}
+
+test "a link in the sandbox is no way out for a file that doesn't exist yet" {
+    const a = std.testing.allocator;
+    const tmp = if (std.c.getenv("TMPDIR")) |t| std.mem.span(t) else "/tmp";
+    const base = try std.fmt.allocPrintSentinel(a, "{s}/zig-ai-paths.{d}", .{ std.mem.trimEnd(u8, tmp, "/"), std.c.getpid() }, 0);
+    defer a.free(base);
+    const made = [_][]const u8{ "", "/root", "/root/dir", "/outside" };
+    for (made) |d| {
+        const p = try std.fmt.allocPrintSentinel(a, "{s}{s}", .{ base, d }, 0);
+        defer a.free(p);
+        try std.testing.expectEqual(@as(c_int, 0), std.c.mkdir(p, 0o700));
+    }
+    const links = [_][2][]const u8{ .{ "../outside", "/root/out" }, .{ "../outside/new", "/root/dangling" }, .{ "dir", "/root/in" } };
+    for (links) |l| {
+        const target = try a.dupeSentinel(u8, l[0], 0);
+        defer a.free(target);
+        const p = try std.fmt.allocPrintSentinel(a, "{s}{s}", .{ base, l[1] }, 0);
+        defer a.free(p);
+        try std.testing.expectEqual(@as(c_int, 0), std.c.symlink(target, p));
+    }
+    defer {
+        for ([_][]const u8{ "/root/out", "/root/dangling", "/root/in" }) |d| {
+            const p = std.fmt.allocPrintSentinel(a, "{s}{s}", .{ base, d }, 0) catch unreachable;
+            defer a.free(p);
+            _ = std.c.unlink(p);
+        }
+        var i = made.len;
+        while (i > 0) {
+            i -= 1;
+            const p = std.fmt.allocPrintSentinel(a, "{s}{s}", .{ base, made[i] }, 0) catch unreachable;
+            defer a.free(p);
+            _ = std.c.rmdir(p);
+        }
+    }
+    const root = try std.fmt.allocPrint(a, "{s}/root", .{base});
+    defer a.free(root);
+    var v = try PathValidator.init(a, root, &.{}, &.{});
+    defer v.deinit();
+    for ([_][]const u8{ "out", "out/new", "out/a/b", "dir/../out/new", "dangling", "dangling/x", "in/../../x", "../x" }) |p| {
+        if (v.validatePath(p)) |got| {
+            defer a.free(got);
+            std.debug.print("{s} -> {s}\n", .{ p, got });
+            return error.Escaped;
+        } else |_| {}
+    }
+    for ([_][2][]const u8{ .{ "new", "/new" }, .{ "in/new", "/dir/new" }, .{ "a/b/c", "/a/b/c" }, .{ "dir/./x/../y", "/dir/y" } }) |c| {
+        const got = try v.validatePath(c[0]);
+        defer a.free(got);
+        try std.testing.expect(std.mem.startsWith(u8, got, v.canonical_root));
+        try std.testing.expectEqualStrings(c[1], got[v.canonical_root.len..]);
+    }
 }
