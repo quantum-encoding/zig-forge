@@ -64,11 +64,12 @@ pub fn build(b: *std.Build) void {
     // ============================================================
     // Tests
     //
-    // Two test entry points, both gated by `zig build test`:
+    // Three test entry points, both gated by `zig build test`:
     //   1. lib.zig         — Tier 2 (failure modes) + Tier 3 (roundtrips)
     //                        discovered via the refAllDecls trampoline in
     //                        lib.zig.
     //   2. tier1_anchors   — externally-anchored toml-test/spec vectors.
+    //   3. corpus_test     — all cases of toml-test for TOML 1.0.0.
     //
     // Per /CLAUDE.md rule #1, removing or weakening tier1_anchors.zig
     // requires a re-audit, not a refactor. The lib.zig tests are gravy.
@@ -88,7 +89,16 @@ pub fn build(b: *std.Build) void {
     anchors_test_module.addImport("zig_toml", lib_module);
     const anchor_tests = b.addTest(.{ .root_module = anchors_test_module });
 
+    const corpus_test_module = b.createModule(.{
+        .root_source_file = b.path("src/corpus_test.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    corpus_test_module.addImport("zig_toml", lib_module);
+    const corpus_tests = b.addTest(.{ .root_module = corpus_test_module });
+
     const test_step = b.step("test", "Run unit tests, tier-2 failure modes, and tier-1 spec anchors");
     test_step.dependOn(&b.addRunArtifact(lib_unit_tests).step);
     test_step.dependOn(&b.addRunArtifact(anchor_tests).step);
+    test_step.dependOn(&b.addRunArtifact(corpus_tests).step);
 }
