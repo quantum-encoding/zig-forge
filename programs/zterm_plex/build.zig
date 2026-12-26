@@ -180,6 +180,10 @@ pub fn build(b: *std.Build) void {
     const fd_qa_cmd = b.addSystemCommand(&.{ "python3", "tests/zterm_fd_qa.py" });
     fd_qa_cmd.step.dependOn(b.getInstallStep());
     qa_step.dependOn(&fd_qa_cmd.step);
+    // The server beside clients that say nothing, stop halfway or do not read.
+    const callers_qa_cmd = b.addSystemCommand(&.{ "python3", "tests/zterm_callers_qa.py" });
+    callers_qa_cmd.step.dependOn(b.getInstallStep());
+    qa_step.dependOn(&callers_qa_cmd.step);
 
     // ==========================================================================
     // Tests

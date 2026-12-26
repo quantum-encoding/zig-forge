@@ -721,22 +721,27 @@ fn appendSgr(out: *std.ArrayList(u8), alloc: std.mem.Allocator, cell: *const ter
 /// The pane's content as text: the last `hist_lines` scrollback rows, then the
 /// live grid. `escapes` preserves colors/attrs as SGR.
 pub fn writeCapture(conn: sys.fd_t, pane: *session.Pane, alloc: std.mem.Allocator, hist_lines: usize, escapes: bool) !void {
-    const term = &pane.terminal;
-    const grid = term.getCurrentGrid();
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(alloc);
+    try appendCapture(&out, pane, alloc, hist_lines, escapes);
+    cwrite(conn, out.items);
+}
+
+/// What `writeCapture` sends, for a caller that sends it itself.
+pub fn appendCapture(out: *std.ArrayList(u8), pane: *session.Pane, alloc: std.mem.Allocator, hist_lines: usize, escapes: bool) !void {
+    const term = &pane.terminal;
+    const grid = term.getCurrentGrid();
 
     var last_style = terminal.Cell.default;
 
     const back = @min(hist_lines, term.scrollback.len);
     var i: usize = term.scrollback.len - back;
     while (i < term.scrollback.len) : (i += 1) {
-        try appendRow(&out, alloc, term.scrollback.line(i), escapes, &last_style);
+        try appendRow(out, alloc, term.scrollback.line(i), escapes, &last_style);
     }
     var r: u16 = 0;
     while (r < grid.rows) : (r += 1) {
-        try appendRow(&out, alloc, grid.rowSlice(r), escapes, &last_style);
+        try appendRow(out, alloc, grid.rowSlice(r), escapes, &last_style);
     }
     if (escapes) try out.appendSlice(alloc, "\x1b[0m");
-    cwrite(conn, out.items);
 }

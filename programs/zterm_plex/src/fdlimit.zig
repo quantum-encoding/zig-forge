@@ -70,6 +70,16 @@ pub const Reserve = struct {
         return size;
     }
 
+    /// Let go of one, for one connection to be accepted.
+    pub fn releaseOne(self: *Reserve) void {
+        if (is_windows) return;
+        for (&self.fds) |*fd| if (fd.* >= 0) {
+            _ = c.close(fd.*);
+            fd.* = -1;
+            return;
+        };
+    }
+
     pub fn release(self: *Reserve) void {
         if (is_windows) return;
         for (&self.fds) |*fd| {
@@ -103,6 +113,10 @@ test "the reserve is held, let go and taken back" {
     const highest = std.mem.max(c_int, &r.fds);
     r.release();
     for (r.fds) |fd| try std.testing.expectEqual(@as(c_int, -1), fd);
+    try std.testing.expectEqual(Reserve.size, r.fill());
+    r.releaseOne();
+    try std.testing.expectEqual(1, std.mem.count(c_int, &r.fds, &.{-1}));
+    r.release();
     try std.testing.expect(r.roomFor(2));
     // The same numbers again: what roomFor tried out is closed.
     try std.testing.expectEqual(highest, std.mem.max(c_int, &r.fds));
