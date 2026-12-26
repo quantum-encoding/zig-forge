@@ -26,7 +26,7 @@ All but the last line was shown on the original.
 | Unit tests | 34, `zig build test`; with 150 simulated clusters and 1,500 without time |
 | Clusters in simulated time | `attack cluster`: 1,839,804 with 7.9 million crashes, 460,052 of them in the middle of a write; 184 million requests |
 | Without time, any message at any moment | `attack disorder`: 57,968,725 |
-| Damaged logs | `attack log`: @LOG@ logs, cut, overwritten or with bytes behind them |
+| Damaged logs | `attack log`: 5,170,349 logs, cut, overwritten or with bytes behind them |
 | A peer that lies | `attack liar`: 8,128,416 rounds: no crash, and what is committed here stays |
 | Damaged messages and requests | `attack bytes`: 8,482,475 rounds of 100 |
 | A real port | `attack port`: strangers, clients that never read, damaged frames; an honest client was served 2,249,043 times, in 13 ms at the most |
