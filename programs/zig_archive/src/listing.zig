@@ -2,7 +2,7 @@
 //! what tools/judge.py prints. For tests and tools.
 
 const std = @import("std");
-const tar = @import("tar.zig");
+pub const tar = @import("tar.zig");
 const cpio = @import("cpio.zig");
 pub const zip = @import("zip.zig");
 const Writer = std.Io.Writer;

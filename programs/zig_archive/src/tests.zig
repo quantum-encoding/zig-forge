@@ -407,7 +407,7 @@ test "records that are refused" {
     for ([_]u8{ '5', 'S' }, [_]tar.Error{ error.BadRecord, error.Ambiguous }) |flag, e| {
         var b: Build = .{};
         try b.meta('x', s);
-        try b.header(.{ .flag = flag });
+        try b.header(.{ .flag = flag, .magic = if (flag == 'S') "ustar  " else "ustar\x0000", .extra = &.{.{ 483, "0" }} });
         try b.end();
         try t.expectError(e, b.read(.{}));
     }
@@ -462,8 +462,8 @@ test "headers that are refused" {
         .{ .{ .flag = 'S', .magic = "ustar  " }, error.BadRecord },
         .{ .{ .flag = 'S', .magic = "ustar  ", .extra = &.{ .{ 483, "10" }, .{ 386, "0" }, .{ 398, "1" } } }, error.BadRecord },
         .{ .{ .flag = 'S', .magic = "ustar  ", .extra = &.{ .{ 483, "10" }, .{ 386, "x" }, .{ 398, "0" } } }, error.BadRecord },
-        // It goes on, but with nothing.
-        .{ .{ .flag = 'S', .magic = "ustar  ", .extra = &.{ .{ 483, "10" }, .{ 482, "\x01" } } }, error.BadRecord },
+        // It has ended, and is said to go on.
+        .{ .{ .flag = 'S', .magic = "ustar  ", .extra = &.{ .{ 483, "10" }, .{ 482, "\x01" } } }, error.Ambiguous },
     }) |x| {
         var b: Build = .{};
         try b.header(x[0]);
@@ -503,6 +503,36 @@ test "headers that contradict each other" {
             std.debug.print("{s}\n", .{x[0][0][1]});
             return e;
         };
+    }
+}
+
+test "sparse files that programs read differently" {
+    // GNU tar 1.34 lists "hidden", and libarchive 3.6 and CPython 3.11 do not.
+    const map = [_]struct { usize, []const u8 }{ .{ 386, "00000000000" }, .{ 398, "00000001000" }, .{ 482, "\x01" }, .{ 483, "00000001000" } };
+    var b: Build = .{};
+    try b.header(.{ .flag = 'S', .magic = "ustar  ", .size = "1000", .extra = &map });
+    try b.data(&@as([512]u8, @splat(0)));
+    try b.header(.{ .name = "hidden" });
+    try b.end();
+    try t.expectError(error.Ambiguous, b.read(.{}));
+
+    // GNU tar passes over the first three of the entries behind the first of these. Of the
+    // second libarchive gives 512 bytes, and with GNU's magic 4096.
+    for ([_][]const u8{ "ustar", "" }, [_]?tar.Error{ null, error.Ambiguous }) |magic, e| {
+        try b.meta('x', "22 GNU.sparse.major=1\n22 GNU.sparse.minor=0\n28 GNU.sparse.realsize=4096\n");
+        try b.header(.{ .size = "2000", .magic = magic });
+        var data: [1024]u8 = @splat(0);
+        @memcpy(data[0..8], "1\n0\n512\n");
+        try b.data(&data);
+        for (0..12) |_| try b.header(.{});
+        try b.end();
+        if (e) |x| try t.expectError(x, b.read(.{})) else try t.expectEqual(13, try b.read(.{}));
+    }
+    for ([_][]const u8{ "ustar  ", "ustar", "" }, [_]?tar.Error{ null, error.Ambiguous, error.Ambiguous }) |magic, e| {
+        try b.header(.{ .flag = 'S', .magic = magic, .size = "1000", .extra = &.{ map[0], map[1], .{ 483, "00000010000" } } });
+        try b.data(&@as([512]u8, @splat('z')));
+        try b.end();
+        if (e) |x| try t.expectError(x, b.read(.{})) else try t.expectEqual(1, try b.read(.{}));
     }
 }
 

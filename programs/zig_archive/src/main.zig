@@ -418,9 +418,7 @@ fn create(a: *App, path: []const u8, from: []const [:0]const u8) !void {
     var buf: [65536]u8 = undefined;
     var fw = f.writer(a.io, &buf);
     const out = &fw.interface;
-    // Or it would go into itself.
-    const own = try f.stat(a.io);
-    var c: Creator = .{ .a = a, .kind = kind, .own = own.inode };
+    var c: Creator = .{ .a = a, .kind = kind, .own = f };
     switch (pack) {
         .none => try c.all(out, from),
         .gzip => {
@@ -479,7 +477,8 @@ const Zstd = struct {
 const Creator = struct {
     a: *App,
     kind: std.meta.Tag(To),
-    own: Io.File.INode,
+    /// The archive.
+    own: Io.File,
     to: To = undefined,
     ino: u32 = 0,
 
@@ -508,6 +507,14 @@ const Creator = struct {
         }
     }
 
+    /// Whether this is the archive, which would go into itself. Files of two disks can have the
+    /// same number, but hardly the same times too.
+    fn isOwn(c: *Creator, st: Io.File.Stat) !bool {
+        const own = try c.own.stat(c.a.io);
+        return st.inode == own.inode and st.size == own.size and
+            st.mtime.nanoseconds == own.mtime.nanoseconds and st.ctime.nanoseconds == own.ctime.nanoseconds;
+    }
+
     /// `sub` in `dir`, which is called `name` in the archive, and all that is in it.
     fn put(c: *Creator, dir: Dir, sub: []const u8, name: []const u8) anyerror!void {
         const io = c.a.io;
@@ -518,7 +525,7 @@ const Creator = struct {
         const sec: i64 = @intCast(@divFloor(ns, std.time.ns_per_s));
         switch (st.kind) {
             .file => {
-                if (st.inode == c.own) return;
+                if (try c.isOwn(st)) return;
                 const f = try dir.openFile(io, sub, .{ .follow_symlinks = false });
                 defer f.close(io);
                 const now = try f.stat(io);

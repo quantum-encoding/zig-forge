@@ -27,6 +27,9 @@ pub const Options = struct {
     links: enum { inside, any } = .inside,
     times: bool = true,
     max_entries: u32 = 1 << 20,
+    /// Directories that one name may lead through. Each is opened anew for an entry that is not
+    /// in the same one as that before it.
+    max_depth: u16 = 256,
     /// Of one file, with its holes.
     max_file: u64 = 1 << 40,
     /// Of all files, without holes.
@@ -226,6 +229,7 @@ pub const Extractor = struct {
         if (x.entries > x.options.max_entries) return error.LimitExceeded;
         var b: [names.path_max]u8 = undefined;
         const p = try names.clean(&b, name);
+        if (std.mem.count(u8, p, "/") > x.options.max_depth) return error.LimitExceeded;
         @memcpy(x.path_buf[0..p.len], p);
         x.path = x.path_buf[0..p.len];
         return p.len > 0;

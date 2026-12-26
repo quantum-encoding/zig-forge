@@ -541,10 +541,14 @@ pub const Reader = struct {
         e.size = r.stored;
         if (e.typeflag == 'S') {
             if (over.isSparse()) return error.Ambiguous;
+            // Without GNU's magic libarchive takes it for a file without holes.
+            if (!gnu) return error.Ambiguous;
             e.size = unsigned(b[483..495], null) orelse return error.BadRecord;
             e.sparse = try r.oldSparse(&b);
         } else if (over.isSparse()) {
             if (e.kind != .file) return error.BadRecord;
+            // GNU tar goes on at another place behind such a file if the magic is not pax's.
+            if (!posix) return error.Ambiguous;
             e.size = over.sparse_size orelse return error.BadRecord;
             if (over.sparse_name) |s| e.name = s;
             if (over.sparse_major) |major| {
@@ -600,30 +604,32 @@ pub const Reader = struct {
     /// The map in a header of type S, which goes on in blocks of its own.
     fn oldSparse(r: *Reader, head: *const Block) Error![]const Segment {
         var list: std.ArrayList(Segment) = .empty;
-        try r.oldSegments(&list, head[386..482]);
+        var full = try r.oldSegments(&list, head[386..482]);
         var more = head[482] != 0;
         while (more) {
+            // The map has ended and is said to go on: GNU tar takes the next block for contents,
+            // others for more of the map.
+            if (!full) return error.Ambiguous;
             var b: Block = undefined;
             try r.take(&b);
-            const before = list.items.len;
-            try r.oldSegments(&list, b[0..504]);
+            full = try r.oldSegments(&list, b[0..504]);
             more = b[504] != 0;
-            // Or the map could go on without end.
-            if (more and list.items.len == before) return error.BadRecord;
         }
         return list.items;
     }
 
-    fn oldSegments(r: *Reader, list: *std.ArrayList(Segment), f: []const u8) Error!void {
+    /// False if the map ends before `f` does.
+    fn oldSegments(r: *Reader, list: *std.ArrayList(Segment), f: []const u8) Error!bool {
         var i: usize = 0;
         while (i + 24 <= f.len) : (i += 24) {
-            if (f[i + 12] == 0) return;
+            if (f[i + 12] == 0) return false;
             if (list.items.len >= r.options.limits.segments) return error.LimitExceeded;
             try list.append(r.arena.allocator(), .{
                 .offset = unsigned(f[i..][0..12], null) orelse return error.BadRecord,
                 .len = unsigned(f[i + 12 ..][0..12], null) orelse return error.BadRecord,
             });
         }
+        return true;
     }
 
     /// Version 1.0 has the map before the data, as lines that are filled up to a block.

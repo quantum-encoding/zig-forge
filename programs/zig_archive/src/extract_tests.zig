@@ -356,6 +356,21 @@ test "a tree from cpio" {
     try s.untouched();
 }
 
+test "names that lead deep" {
+    for ([_]u16{ 3, 2 }) |depth| for ([_]Pair{ .{ .{ .name = "./a//b/./c/f" }, "" }, .{ .{ .name = "a/b/c/d/", .kind = .dir }, "" }, .{ .{ .name = "a/b/c/l", .kind = .symlink, .link = "f" }, "" } }) |p| {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        var s: Scratch = .{};
+        try s.make();
+        defer s.drop();
+        const r = run(&s, try archiveOf(arena.allocator(), &.{p}), .{ .max_depth = depth });
+        if (depth == 3) try r else {
+            try t.expectError(error.LimitExceeded, r);
+            try t.expectEqualStrings("", try s.tree(arena.allocator()));
+        }
+    };
+}
+
 test "a tree from ZIP" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
