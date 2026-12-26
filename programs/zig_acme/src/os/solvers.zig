@@ -86,7 +86,9 @@ pub const Webroot = struct {
     fn write(w: *Webroot, ch: acme.Challenge) !void {
         var dir = try w.root.createDirPathOpen(w.io, well_known[1..], .{});
         defer dir.close(w.io);
-        // The token is base64url, checked by the client: no slash, no dot.
+        // The token is base64url, checked by the client: no slash, no dot. A file from before a
+        // crash may be there, as a server can offer the same token again.
+        dir.deleteFile(w.io, ch.token) catch |e| if (e != error.FileNotFound) return e;
         const f = try dir.createFile(w.io, ch.token, .{ .exclusive = true, .permissions = .fromMode(0o644) });
         defer f.close(w.io);
         errdefer dir.deleteFile(w.io, ch.token) catch {};
@@ -208,6 +210,25 @@ test Tokens {
         try testing.expectEqual(null, t.answer(p, &out));
     s.removeFn(s.ctx, one);
     try testing.expectEqual(null, t.answer(well_known ++ "abc", &out));
+}
+
+test "Webroot: an answer left over from a crash" {
+    const io = testing.io;
+    var buf: [512]u8 = undefined;
+    const path = try @import("store.zig").scratch(&buf);
+    defer std.Io.Dir.cwd().deleteTree(io, path) catch {};
+    var root = try std.Io.Dir.cwd().createDirPathOpen(io, path, .{});
+    defer root.close(io);
+    var w: Webroot = .{ .io = io, .root = root };
+    const s = w.solver();
+    var ch: acme.Challenge = .{ .type = .@"http-01", .name = "a.example", .token = "abc", .key_authorization = "abc.old" };
+    try s.presentFn(s.ctx, ch);
+    ch.key_authorization = "abc.new";
+    try s.presentFn(s.ctx, ch);
+    var text: [32]u8 = undefined;
+    try testing.expectEqualStrings("abc.new", try root.readFile(io, well_known[1..] ++ "abc", &text));
+    s.removeFn(s.ctx, ch);
+    try testing.expectError(error.FileNotFound, root.statFile(io, well_known[1..] ++ "abc", .{}));
 }
 
 test "Front: certificates, a challenge beside them, and a file that cannot be used" {

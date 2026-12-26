@@ -155,7 +155,12 @@ def orders():
     check("renewal information was asked for", "GET /draft-ietf-acme-ari" in log_of("main") or "renewal-info" in log_of("main").lower() or "renewalInfo" in log_of("main"), log_of("main"))
 
     # RFC 9773: the server moves the window into the past.
+    path = os.path.join(WORK, "a", "one.example.pem")
+    aged = lambda: os.utime(path, (time.time() - 7200,) * 2)
     main.set_window(leaf(before), json.dumps({"suggestedWindow": {"start": "2020-01-01T00:00:00Z", "end": "2020-01-02T00:00:00Z"}, "explanationURL": "https://example.com/\x1b[31mwhy"}))
+    rc, out = zacme(main, "a", *http, "--interval", "60", ",".join(names))
+    check("a certificate of the last hour is not renewed at a suggestion", rc == 0 and "0 new, 0 failed" in out and read("a", "one.example") == before, out)
+    aged()
     rc, out = zacme(main, "a", *http, "--interval", "60", ",".join(names))
     after = read("a", "one.example")
     check("renewed at the server's suggestion", rc == 0 and "1 new" in out and serial(after) != serial(before), out)
@@ -163,6 +168,7 @@ def orders():
     check("Pebble took it as the replacement", "is a replacement of" in log_of("main"), log_of("main"))
     judge("renewed", main, "a", names)
     check("the key is new", after.split("-----END")[0] != before.split("-----END")[0])
+    aged()
     main.set_window(leaf(after), "{\"suggestedWindow\":[[[")
     rc, out = zacme(main, "a", *http, "--interval", "60", ",".join(names))
     check("nonsense as renewal information does no harm", rc == 0 and "0 new, 0 failed" in out and "no renewal information" in out, out)

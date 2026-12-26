@@ -16,10 +16,16 @@ pub const Decision = union(enum) {
     wait: u64,
 };
 
-/// The rule for one certificate. Whatever the server suggests, no certificate gets into the
-/// last tenth of its life. `next_look`: see `bySuggestion`.
-pub fn decide(leaf: *const x509.Leaf, info: ?Client.RenewalInfo, now: i64, next_look: ?i64, entropy: tls.Entropy) Decision {
+/// A certificate this new is not replaced because the server suggests it, or a server that
+/// always does would be asked for one every minute.
+pub const min_age_s = 60 * 60;
+
+/// The rule for one certificate, which has been here for `age` seconds. Whatever the server
+/// suggests, no certificate gets into the last tenth of its life. `next_look`: see
+/// `bySuggestion`.
+pub fn decide(leaf: *const x509.Leaf, age: u64, info: ?Client.RenewalInfo, now: i64, next_look: ?i64, entropy: tls.Entropy) Decision {
     const last = byAge(leaf, 10, now, next_look);
+    if (last == .wait and info != null and age < min_age_s) return .{ .wait = @min(last.wait, clamp(min_age_s - age)) };
     const i = info orelse return byAge(leaf, 3, now, next_look);
     if (last == .renew) return .renew;
     return switch (bySuggestion(i, now, next_look, entropy)) {
@@ -59,9 +65,12 @@ fn uniform(entropy: tls.Entropy, n: u64) u64 {
 
 /// How long to leave a server alone after `failures` attempts in a row went wrong: an hour, two,
 /// four, up to a day, or as long as the server asked for. Between nine and eleven tenths of it.
-pub fn backoff(failures: u32, retry_after: ?u64, entropy: tls.Entropy) u64 {
+/// `left` is the rest of the certificate's life in seconds, 0 without one: whatever the server
+/// asked for, there is another attempt in the first half of it, and one a day without one.
+pub fn backoff(failures: u32, retry_after: ?u64, left: u64, entropy: tls.Entropy) u64 {
     const base = @min(@as(u64, 3600) << @intCast(@min(failures -| 1, 5)), max_check_s);
-    const s = @max(base, @min(retry_after orelse 0, 7 * max_check_s));
+    const most = if (left == 0) max_check_s else std.math.clamp(left / 2, 3600, 7 * max_check_s);
+    const s = @min(@max(base, retry_after orelse 0), most);
     return s - s / 10 + uniform(entropy, s / 5);
 }
 
@@ -87,12 +96,17 @@ test decide {
     const leaf: x509.Leaf = .{ .serial = "", .authority_key_id = "", .not_before = 0, .not_after = 1_000_000 };
     // The server wants it later than its last tenth, at 900,000.
     const info: Client.RenewalInfo = .{ .start = 990_000, .end = 999_000, .ask_again = 80_000, .explanation_url = null };
-    try testing.expectEqual(Decision{ .wait = 80_000 }, decide(&leaf, info, 700_000, null, e));
-    try testing.expectEqual(Decision{ .wait = 50_000 }, decide(&leaf, info, 850_000, null, e));
-    try testing.expectEqual(Decision.renew, decide(&leaf, info, 900_000, null, e));
-    try testing.expectEqual(Decision.renew, decide(&leaf, null, 700_000, null, e));
+    try testing.expectEqual(Decision{ .wait = 80_000 }, decide(&leaf, min_age_s, info, 700_000, null, e));
+    try testing.expectEqual(Decision{ .wait = 50_000 }, decide(&leaf, min_age_s, info, 850_000, null, e));
+    try testing.expectEqual(Decision.renew, decide(&leaf, min_age_s, info, 900_000, null, e));
+    try testing.expectEqual(Decision.renew, decide(&leaf, min_age_s, null, 700_000, null, e));
     // Or at once: the certificate may be about to be revoked.
-    try testing.expectEqual(Decision.renew, decide(&leaf, .{ .start = 1, .end = 2, .ask_again = 1, .explanation_url = null }, 10, null, e));
+    try testing.expectEqual(Decision.renew, decide(&leaf, min_age_s, .{ .start = 1, .end = 2, .ask_again = 1, .explanation_url = null }, 10, null, e));
+    // But not again and again. Its age still counts.
+    const past: Client.RenewalInfo = .{ .start = 1, .end = 2, .ask_again = 1, .explanation_url = null };
+    try testing.expectEqual(Decision{ .wait = min_age_s - 60 }, decide(&leaf, 60, past, 10, null, e));
+    try testing.expectEqual(Decision{ .wait = 100 }, decide(&leaf, 60, past, 899_900, null, e));
+    try testing.expectEqual(Decision.renew, decide(&leaf, 60, past, 900_000, null, e));
 }
 
 test bySuggestion {
@@ -112,10 +126,16 @@ test bySuggestion {
 test backoff {
     var v: u64 = 0;
     const e: tls.Entropy = .{ .ctx = &v, .fillFn = fixed };
-    try testing.expectEqual(3240, backoff(1, null, e));
-    try testing.expectEqual(6480, backoff(2, null, e));
-    try testing.expectEqual(77_760, backoff(4_000_000, null, e));
-    try testing.expectEqual(90_000, backoff(1, 100_000, e));
+    const long = 90 * max_check_s;
+    try testing.expectEqual(3240, backoff(1, null, long, e));
+    try testing.expectEqual(6480, backoff(2, null, long, e));
+    try testing.expectEqual(77_760, backoff(4_000_000, null, long, e));
+    try testing.expectEqual(90_000, backoff(1, 100_000, long, e));
+    try testing.expectEqual(7 * 77_760, backoff(1, std.math.maxInt(u64), long, e));
+    // Two days are left, and the server says a week.
+    try testing.expectEqual(77_760, backoff(1, 7 * max_check_s, 2 * max_check_s, e));
+    try testing.expectEqual(3240, backoff(9, 7 * max_check_s, 60, e));
+    try testing.expectEqual(77_760, backoff(1, 7 * max_check_s, 0, e));
     v = 719;
-    try testing.expectEqual(3240 + 719, backoff(1, null, e));
+    try testing.expectEqual(3240 + 719, backoff(1, null, long, e));
 }

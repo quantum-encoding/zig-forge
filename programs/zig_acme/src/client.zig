@@ -179,6 +179,9 @@ pub const Options = struct {
     /// Most time spent waiting for one name's check, and for the certificate.
     max_wait_ms: u64 = 5 * 60 * 1000,
     first_poll_ms: u64 = 1000,
+    /// Most time for everything one client does, slow answers included. The certificates after
+    /// this one wait for it.
+    max_total_s: u32 = 30 * 60,
 };
 
 /// One conversation with one certificate authority. Everything it allocates stays in `arena`,
@@ -192,6 +195,8 @@ pub const Client = struct {
     account_url: ?[]const u8 = null,
     nonce_buf: [limits.max_nonce]u8 = undefined,
     nonce_len: usize = 0,
+    started: ?i64 = null,
+    received: usize = 0,
     /// After `Refused`, `RateLimited` or `ChallengeFailed`.
     problem: ?Problem = null,
     retry_after: ?u64 = null,
@@ -215,8 +220,12 @@ pub const Client = struct {
 
     fn exchange(c: *Client, request: Request) Error!Response {
         try checkUrl(request.url);
+        const now = c.env.now();
+        if (c.started == null) c.started = now;
+        if (now -| c.started.? > c.options.max_total_s) return error.TimedOut;
         const r = try c.env.sendFn(c.env.ctx, c.arena, request);
-        if (r.body.len > request.max_body) return error.ResponseTooLarge;
+        c.received +|= r.body.len;
+        if (r.body.len > request.max_body or c.received > limits.max_received) return error.ResponseTooLarge;
         if (r.replay_nonce) |n| {
             // RFC 8555 section 6.5.1: anything else is to be ignored.
             if (n.len <= limits.max_nonce and jws.isBase64url(n)) {

@@ -60,6 +60,13 @@ pub const Store = struct {
         return s.read(gpa, try fileName(&buf, "", name, ".pem"));
     }
 
+    /// Seconds since that file was written; 0 if the clock says it is still to come.
+    pub fn certificateAge(s: *Store, name: []const u8, now: i64) !u64 {
+        var buf: FileName = undefined;
+        const st = try s.dir.statFile(s.io, try fileName(&buf, "", name, ".pem"), .{});
+        return @intCast(@max(0, now -| st.mtime.toSeconds()));
+    }
+
     pub fn writeCertificate(s: *Store, gpa: Allocator, name: []const u8, issued: *const acme.Issued) !void {
         const text = try std.mem.concat(gpa, u8, &.{ issued.key_pem, issued.chain.pem });
         defer free(gpa, text);
@@ -136,7 +143,7 @@ pub const Store = struct {
 const testing = std.testing;
 
 /// Under $TMPDIR, never inside the repository.
-fn scratch(buf: []u8) ![]const u8 {
+pub fn scratch(buf: []u8) ![]const u8 {
     const base = if (std.c.getenv("TMPDIR")) |t| std.mem.trimEnd(u8, std.mem.span(t), "/") else "/tmp";
     var id: [8]u8 = undefined;
     acme.tls.system.entropy.fill(&id);
@@ -171,6 +178,10 @@ test "files, their modes and their replacement" {
     try testing.expectEqual(0o600, try modeOf(&s, "example.com.pem"));
     const again = try s.accountKey(gpa, acme.tls.system.entropy);
     try testing.expectEqualSlices(u8, &a.secret_key.bytes, &again.secret_key.bytes);
+
+    const wrote = (try s.dir.statFile(io, "example.com.pem", .{})).mtime.toSeconds();
+    try testing.expectEqual(90, try s.certificateAge("example.com", wrote + 90));
+    try testing.expectEqual(0, try s.certificateAge("example.com", wrote - 90));
 
     // A reader that has the old file open keeps the old file.
     const old = try s.dir.openFile(io, "example.com.pem", .{});

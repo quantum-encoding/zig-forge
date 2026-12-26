@@ -46,7 +46,9 @@ the new one, whole. Every certificate gets a new private key.
 
 At the moment the server suggests (RFC 9773), picked at random in its window; without a
 suggestion, when a third of the lifetime is left; and always once the last tenth begins. After a
-failure it waits an hour, then longer each time, or as long as the server's `Retry-After` says.
+failure it waits an hour, then longer each time, or as long as the server's `Retry-After` says, but
+never longer than half of what is left of the certificate's life, and a day without a certificate.
+A suggestion is not followed for a certificate less than an hour old.
 The time is kept in the store, so restarts do not get around it.
 
 ## With zerve
@@ -67,7 +69,8 @@ both cases open connections go on with the certificate they began with.
 
 Give `Client` an arena: it frees nothing.
 
-What a server sends is bounded (`src/limits.zig`), addresses must be `https`, tokens base64url,
+What a server sends is bounded, each response and all of them together (`src/limits.zig`), and so is
+the time an order may take (`Options.max_total_s`, half an hour). Addresses must be `https`, tokens base64url,
 authorizations for names that were asked for, and the certificate must fit the key, the names
 and the time and be signed by the next one in the chain. Text from the server is stripped of
 control characters before it is logged. That the chain ends at a root a browser trusts is not
@@ -98,11 +101,11 @@ The RFCs are from `https://www.rfc-editor.org/rfc/`; `tools/make_anchors.sh` mak
 
 `tools/pebble.py` runs the programs against Pebble v2.9.0
 (github.com/letsencrypt/pebble, commit 39065bb084771bb1c31046e0fd0c3c200a9e8b45), which refuses one good nonce in ten except under load;
-OpenSSL and Python's `ssl` judge the results. 25 Dec 2026, on Linux x86_64: 59 checks, none
+OpenSSL and Python's `ssl` judge the results. 26 Dec 2026, on Linux x86_64: 60 checks, none
 failed. Among them: all three ways to answer, external account binding, renewal at the server's
 suggestion and by age (a certificate that lives 62 seconds), refused names and failed
 challenges; and zerve renewing its own certificate about every three seconds for 25 seconds,
-while 77,438 requests on 8 lasting connections and 27,297 new connections all succeeded.
+while 86,353 requests on 8 lasting connections and 40,588 new connections all succeeded.
 
 On 25 Dec 2026 `zacme once --http`, on macOS arm64 behind a Cloudflare Tunnel, got one certificate
 for one name from Let's Encrypt's staging server and then one from its production server, each at the
