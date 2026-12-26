@@ -318,8 +318,111 @@ fn chromeScene(comptime scale: u16) *const fn (std.mem.Allocator, zr.Surface) an
     }.render;
 }
 
+/// The form for repairing, as it opens and after a wrong password.
+fn rescueScene(comptime scale: u16, comptime wrong: bool) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return struct {
+        fn never(_: *anyopaque, _: []const u8, _: []const u8) void {}
+        fn back(_: *anyopaque) void {}
+        fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
+            var g: login.Greeter = undefined;
+            var x: u8 = 0;
+            try g.init(a, &x, never);
+            defer g.deinit();
+            g.ui.scale = scale;
+            g.ui.theme.scale = scale;
+            g.ui.resize(360, 270);
+            g.forRescue(back);
+            if (wrong) g.refused();
+            g.ui.paintAll(s);
+        }
+    }.render;
+}
+
+const Asked = struct {
+    rescues: usize = 0,
+    backs: usize = 0,
+    submits: usize = 0,
+    right: bool = false,
+
+    fn of(ctx: *anyopaque) *Asked {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn submit(ctx: *anyopaque, name: []const u8, password: []const u8) void {
+        of(ctx).submits += 1;
+        of(ctx).right = std.mem.eql(u8, name, login.rescue_name) and std.mem.eql(u8, password, "pw"); // zig-lens-ignore: EQL-FOR-SECRETS a test's own
+    }
+    fn rescue(ctx: *anyopaque) void {
+        of(ctx).rescues += 1;
+    }
+    fn back(ctx: *anyopaque) void {
+        of(ctx).backs += 1;
+    }
+    fn type_(g: *login.Greeter, text: []const u8) void {
+        for (text) |ch| press(g, if (ch == '\r') zui.event.sym.@"return" else if (ch == '\t') zui.event.sym.tab else ch, &.{ch});
+    }
+    fn press(g: *login.Greeter, s: u32, text: []const u8) void {
+        const k: zui.event.Key = .{ .sym = s, .text = text };
+        const o = g.options();
+        if (!o.on_key.?(o.ctx, k)) g.ui.dispatch(.{ .key = k });
+    }
+};
+
+test "the name for repairing: another login screen, before the password takes a key, however one gets there" {
+    for ([_][]const u8{ ":rescue\r", ":rescue\r\r", ":rescue\tr", ":rescue\tsecret\r" }) |keys| {
+        var asked: Asked = .{};
+        var g: login.Greeter = undefined;
+        try g.init(testing.allocator, &asked, Asked.submit);
+        defer g.deinit();
+        g.on_rescue = Asked.rescue;
+        Asked.type_(&g, keys);
+        try testing.expect(asked.rescues == 1 and asked.submits == 0 and g.password.text().len == 0 and g.busy);
+    }
+    // By the button, too.
+    var asked: Asked = .{};
+    var g: login.Greeter = undefined;
+    try g.init(testing.allocator, &asked, Asked.submit);
+    defer g.deinit();
+    g.on_rescue = Asked.rescue;
+    g.ui.resize(360, 270);
+    Asked.type_(&g, ":rescue");
+    const b = g.sign_in.node.bounds;
+    for ([_]bool{ true, false }) |down| g.ui.dispatch(.{ .button = .{ .x = @floatFromInt(b.x + 5), .y = @floatFromInt(b.y + 5), .pressed = down } });
+    try testing.expect(asked.rescues == 1 and asked.submits == 0);
+    // Where it is turned off it is a name nobody has.
+    var plain: login.Greeter = undefined;
+    var other: Asked = .{};
+    try plain.init(testing.allocator, &other, Asked.submit);
+    defer plain.deinit();
+    Asked.type_(&plain, ":rescue\rpw\r");
+    try testing.expect(other.rescues == 0 and other.submits == 1);
+}
+
+test "the form for repairing asks for one password, says one thing of a wrong one, and lets one go back" {
+    var asked: Asked = .{};
+    var g: login.Greeter = undefined;
+    try g.init(testing.allocator, &asked, Asked.submit);
+    defer g.deinit();
+    g.ui.resize(360, 270);
+    g.forRescue(Asked.back);
+    Asked.type_(&g, "\t\t\tpw\r");
+    // Tab went round what there is, and the name is not there to be changed.
+    Asked.type_(&g, "pw\r");
+    try testing.expect(asked.submits == 1 and asked.rescues == 0);
+    g.refused();
+    try testing.expectEqualStrings("That password was not accepted.", g.message.text);
+    Asked.type_(&g, "pw\r");
+    try testing.expect(asked.submits == 2 and asked.right and g.password.text().len == 0);
+    // Nothing is taken while it is checked, not even going back.
+    Asked.press(&g, zui.event.sym.escape, "");
+    try testing.expect(asked.backs == 0);
+    g.refused();
+    Asked.type_(&g, "half");
+    Asked.press(&g, zui.event.sym.escape, "");
+    try testing.expect(asked.backs == 1 and g.password.text().len == 0 and g.busy);
+}
+
 test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
-    var scenes: [scales.len * (shots + login_shots + 1)]harness.Scene = undefined;
+    var scenes: [scales.len * (shots + login_shots + 1) + 3]harness.Scene = undefined;
     var names: [2 * (shots + login_shots)][64]u8 = undefined;
     defer for (&taken) |*t| {
         t.deinit();
@@ -351,6 +454,11 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .width = 320 * scale,
         .height = 300 * scale,
         .render = chromeScene(scale),
+    };
+    scenes[scenes.len - 3 ..].* = .{
+        .{ .name = "rescue@1x", .width = 360, .height = 270, .render = rescueScene(1, false) },
+        .{ .name = "rescue@2x", .width = 720, .height = 540, .render = rescueScene(2, false) },
+        .{ .name = "rescue-wrong@1x", .width = 360, .height = 270, .render = rescueScene(1, true) },
     };
     try harness.check(testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");
 }

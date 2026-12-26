@@ -6,6 +6,10 @@ const zui = @import("zui");
 const client = @import("zcomp_client");
 const w = zui.widgets;
 const Widget = zui.Widget;
+const sym = zui.event.sym;
+
+/// What to give as the name for repairing the computer as root. No account can be called so.
+pub const rescue_name = ":rescue";
 
 pub const Greeter = struct {
     ui: zui.Ui = undefined,
@@ -22,6 +26,13 @@ pub const Greeter = struct {
     busy: bool = false,
     /// Gets the name and password once; the password field is wiped when it returns.
     on_submit: *const fn (*anyopaque, name: []const u8, password: []const u8) void = undefined,
+    /// `rescue_name` was given. The service is to start another login screen, in the form that
+    /// `forRescue` makes: this one takes no key for the password. Null: it is a name like any other.
+    on_rescue: ?*const fn (*anyopaque) void = null,
+    /// Of that form: the user went back.
+    on_cancel: ?*const fn (*anyopaque) void = null,
+    rescuing: bool = false,
+    explain: w.Label = .{ .text = "Root's password opens a shell as root." },
     ctx: *anyopaque = undefined,
 
     /// `self` stays where it is afterwards.
@@ -40,6 +51,21 @@ pub const Greeter = struct {
         self.ui.setFocus(self.name.widget());
     }
 
+    /// Ask for root's password alone. What is submitted has `rescue_name` for the name.
+    pub fn forRescue(self: *Greeter, on_cancel: *const fn (*anyopaque) void) void {
+        self.rescuing = true;
+        self.on_cancel = on_cancel;
+        self.title.text = "Repair";
+        self.explain.ink = self.ui.theme.ink2;
+        self.explain.node.ui = &self.ui;
+        self.password.placeholder = "Root's password";
+        self.sign_in.label = "Open the shell";
+        self.name.setText(rescue_name);
+        self.kids[1] = self.explain.widget();
+        self.ui.relayout();
+        self.ready();
+    }
+
     pub fn deinit(self: *Greeter) void {
         self.password.setText("");
         self.ui.deinit();
@@ -51,12 +77,24 @@ pub const Greeter = struct {
 
     fn nameEntered(ctx: ?*anyopaque, ui: *zui.Ui, _: usize) void {
         const self: *Greeter = @ptrCast(@alignCast(ctx.?));
+        if (self.rescue()) return;
         if (self.name.text().len > 0) ui.setFocus(self.password.widget());
+    }
+
+    /// Whether it is time for the other form; then nothing more is taken here.
+    fn rescue(self: *Greeter) bool {
+        const f = self.on_rescue orelse return false;
+        if (self.rescuing or self.busy or !std.mem.eql(u8, self.name.text(), rescue_name)) return false;
+        self.busy = true;
+        self.password.setText("");
+        self.say("One moment", self.ui.theme.ink2);
+        f(self.ctx);
+        return true;
     }
 
     fn submit(ctx: ?*anyopaque, ui: *zui.Ui, _: usize) void {
         const self: *Greeter = @ptrCast(@alignCast(ctx.?));
-        if (self.busy) return;
+        if (self.busy or self.rescue()) return;
         if (self.name.text().len == 0) return ui.setFocus(self.name.widget());
         self.busy = true;
         self.on_submit(self.ctx, self.name.text(), self.password.text());
@@ -77,7 +115,7 @@ pub const Greeter = struct {
 
     /// Checked and refused. The words are the same whatever the reason.
     pub fn refused(self: *Greeter) void {
-        self.again("That name and password do not match.");
+        self.again(if (self.rescuing) "That password was not accepted." else "That name and password do not match.");
     }
 
     pub fn wait(self: *Greeter, seconds: u32) void {
@@ -98,13 +136,22 @@ pub const Greeter = struct {
 
     pub fn ready(self: *Greeter) void {
         self.busy = false;
-        self.say("", self.ui.theme.ink2);
-        self.ui.setFocus(self.name.widget());
+        self.say(if (self.rescuing) "Esc goes back to signing in." else "", self.ui.theme.ink2);
+        self.ui.setFocus(if (self.rescuing) self.password.widget() else self.name.widget());
     }
 
-    fn key(ctx: *anyopaque, _: zui.event.Key) bool {
+    fn key(ctx: *anyopaque, k: zui.event.Key) bool {
         const self: *Greeter = @ptrCast(@alignCast(ctx));
-        return self.busy;
+        if (self.busy) return true;
+        if (self.rescuing) {
+            if (k.sym != sym.escape) return false;
+            self.busy = true;
+            self.password.setText("");
+            self.on_cancel.?(self.ctx);
+            return true;
+        }
+        // However the password came to have the keys.
+        return self.password.node.focused and self.rescue();
     }
 
     fn ignoreClose(_: *anyopaque) void {}
