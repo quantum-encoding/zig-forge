@@ -35,8 +35,7 @@ pub const Styles = struct {
     pub const empty: Styles = .{ .xf_kinds = &.{}, .allocator = undefined };
 
     pub fn parse(allocator: std.mem.Allocator, xml_data: []const u8) !Styles {
-        const Custom = struct { id: u32, kind: DateKind };
-        var customs: std.ArrayListUnmanaged(Custom) = .empty;
+        var customs: std.AutoHashMapUnmanaged(u32, DateKind) = .empty;
         defer customs.deinit(allocator);
         var xf_ids: std.ArrayListUnmanaged(u32) = .empty;
         defer xf_ids.deinit(allocator);
@@ -52,7 +51,7 @@ pub const Styles = struct {
                         const raw = xml.getAttr(e.attrs, "formatCode") orelse continue;
                         const code = try xml.decodeAlloc(allocator, raw);
                         defer allocator.free(code);
-                        try customs.append(allocator, .{ .id = id, .kind = classifyFormat(code) });
+                        try customs.put(allocator, id, classifyFormat(code));
                     } else if (std.mem.eql(u8, e.name, "cellXfs")) {
                         in_cell_xfs = true;
                     } else if (in_cell_xfs and std.mem.eql(u8, e.name, "xf")) {
@@ -67,12 +66,12 @@ pub const Styles = struct {
             }
         }
 
+        try parser.finish();
+
         const kinds = try allocator.alloc(DateKind, xf_ids.items.len);
         for (xf_ids.items, kinds) |id, *k| {
             // A custom format with a built-in id replaces the built-in.
-            k.* = for (customs.items) |c| {
-                if (c.id == id) break c.kind;
-            } else builtinKind(id);
+            k.* = customs.get(id) orelse builtinKind(id);
         }
         return .{ .xf_kinds = kinds, .allocator = allocator };
     }
@@ -206,6 +205,7 @@ pub fn formatSerial(buf: *[32]u8, serial: f64, kind: DateKind, date1904: bool) ?
 
     if (!date1904 and serial > 0 and serial < 60) day += 1;
     const civil = civilFromDays(day + if (date1904) epoch_1904_days else epoch_1900_days);
+    if (civil.year > 9999) return null;
     const y: u32 = @intCast(civil.year);
     if (ms == 0 and kind == .date)
         return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{ y, civil.month, civil.day }) catch null;

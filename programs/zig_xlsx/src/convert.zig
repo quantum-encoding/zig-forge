@@ -13,11 +13,7 @@
 //! freestanding wasm module and under `zig build test`.
 
 const std = @import("std");
-const zip = @import("zip.zig");
-const workbook_mod = @import("workbook.zig");
-const shared_strings_mod = @import("shared_strings.zig");
-const styles_mod = @import("styles.zig");
-const worksheet_mod = @import("worksheet.zig");
+const file = @import("file.zig");
 
 pub const Error = error{
     NotZip,
@@ -27,6 +23,8 @@ pub const Error = error{
     BadRels,
     BadSharedStrings,
     BadStyles,
+    BadSheet,
+    TooLarge,
     OutOfMemory,
 };
 
@@ -39,112 +37,59 @@ pub fn errorMessage(err: Error) []const u8 {
         error.BadRels => "failed to read workbook rels",
         error.BadSharedStrings => "failed to parse sharedStrings",
         error.BadStyles => "failed to parse styles",
+        error.BadSheet => "failed to read a sheet",
+        error.TooLarge => "the contents are too large",
         error.OutOfMemory => "out of memory",
     };
 }
 
 /// The JSON for the workbook in `data`, allocated with `allocator` at its
-/// exact length. `data` is only borrowed. A sheet whose XML is missing or
-/// unreadable is written with no rows.
+/// exact length. `data` is only borrowed. A sheet that is missing or damaged
+/// is an error: an empty one would pass for a sheet without data.
 pub fn xlsxToJson(allocator: std.mem.Allocator, data: []const u8) Error![]u8 {
-    var archive = zip.ZipArchive.openFromMemory(allocator, data) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.NotZip,
-    };
-    defer archive.close();
-
-    const wb_data = try extractRequired(&archive, "xl/workbook.xml", error.MissingWorkbook, error.BadWorkbook);
-    defer allocator.free(wb_data);
-    const rels_data = try extractRequired(&archive, "xl/_rels/workbook.xml.rels", error.MissingRels, error.BadRels);
-    defer allocator.free(rels_data);
-
-    var workbook = workbook_mod.WorkbookInfo.parse(allocator, wb_data, rels_data) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-    };
-    defer workbook.deinit();
-
-    var shared: shared_strings_mod.SharedStrings = .{ .strings = .empty, .allocator = allocator };
-    if (archive.findEntry("xl/sharedStrings.xml")) |entry| {
-        const ss_data = archive.extract(entry) catch |err| return mapZip(err, error.BadSharedStrings);
-        defer allocator.free(ss_data);
-        shared = shared_strings_mod.SharedStrings.parse(allocator, ss_data) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-        };
-    }
-    defer shared.deinit();
-
-    var styles: styles_mod.Styles = .empty;
-    if (archive.findEntry("xl/styles.xml")) |entry| {
-        const st_data = archive.extract(entry) catch |err| return mapZip(err, error.BadStyles);
-        defer allocator.free(st_data);
-        styles = styles_mod.Styles.parse(allocator, st_data) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-        };
-    }
-    defer styles.deinit();
+    var budget: file.Budget = .{};
+    var workbook = file.XlsxFile.openFromMemory(allocator, data, &budget) catch |err| return mapped(err);
+    defer workbook.close();
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
     defer out.deinit(allocator);
     try out.appendSlice(allocator, "{\"sheets\":[");
-
-    for (workbook.sheets, 0..) |sheet_info, si| {
+    for (workbook.workbook.sheets, 0..) |sheet_info, si| {
         if (si != 0) try out.append(allocator, ',');
         try out.appendSlice(allocator, "{\"name\":");
         try appendEscaped(allocator, &out, sheet_info.name);
         try out.appendSlice(allocator, ",\"rows\":[");
-        try appendSheetRows(allocator, &out, &archive, sheet_info.path, &shared, .{
-            .styles = &styles,
-            .date1904 = workbook.date1904,
-        });
+        var sheet = workbook.readSheetAt(allocator, si, &budget) catch |err| return mapped(err);
+        defer sheet.deinit(allocator);
+        for (sheet.rows, 0..) |row, ri| {
+            if (ri != 0) try out.append(allocator, ',');
+            try out.append(allocator, '[');
+            for (row, 0..) |cell, ci| {
+                if (ci != 0) try out.append(allocator, ',');
+                if (cell) |value| try appendEscaped(allocator, &out, value) else try out.appendSlice(allocator, "null");
+            }
+            try out.append(allocator, ']');
+        }
         try out.appendSlice(allocator, "]}");
     }
     try out.appendSlice(allocator, "]}");
-
     return out.toOwnedSlice(allocator);
 }
 
-fn appendSheetRows(
-    allocator: std.mem.Allocator,
-    out: *std.ArrayListUnmanaged(u8),
-    archive: *const zip.ZipArchive,
-    path: []const u8,
-    shared: *const shared_strings_mod.SharedStrings,
-    options: worksheet_mod.Options,
-) Error!void {
-    const entry = archive.findEntry(path) orelse return;
-    const ws_data = archive.extract(entry) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return,
+fn mapped(err: file.XlsxError) Error {
+    return switch (err) {
+        error.NotAnXlsxFile, error.ReadFailed => error.NotZip,
+        error.SheetNotFound => error.BadSheet,
+        error.MissingWorkbook => error.MissingWorkbook,
+        error.BadWorkbook => error.BadWorkbook,
+        error.MissingRels => error.MissingRels,
+        error.BadRels => error.BadRels,
+        error.BadSharedStrings => error.BadSharedStrings,
+        error.BadStyles => error.BadStyles,
+        error.BadSheet => error.BadSheet,
+        error.TooLarge => error.TooLarge,
+        error.OutOfMemory => error.OutOfMemory,
     };
-    defer allocator.free(ws_data);
-
-    var sheet = worksheet_mod.parseWorksheetWith(allocator, ws_data, shared, options) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-    };
-    defer sheet.deinit(allocator);
-
-    for (sheet.rows, 0..) |row, ri| {
-        if (ri != 0) try out.append(allocator, ',');
-        try out.append(allocator, '[');
-        for (row, 0..) |cell, ci| {
-            if (ci != 0) try out.append(allocator, ',');
-            if (cell) |value| {
-                try appendEscaped(allocator, out, value);
-            } else {
-                try out.appendSlice(allocator, "null");
-            }
-        }
-        try out.append(allocator, ']');
-    }
-}
-
-fn extractRequired(archive: *const zip.ZipArchive, name: []const u8, missing: Error, unreadable: Error) Error![]u8 {
-    const entry = archive.findEntry(name) orelse return missing;
-    return archive.extract(entry) catch |err| mapZip(err, unreadable);
-}
-
-fn mapZip(err: zip.ZipError, otherwise: Error) Error {
-    return if (err == error.OutOfMemory) error.OutOfMemory else otherwise;
 }
 
 /// `s` as a JSON string literal (RFC 8259 §7): quote, backslash and control
@@ -223,17 +168,14 @@ fn expectJson(wb: []const u8, sheet: []const u8, shared: ?[]const u8, styles: ?[
 }
 
 test "xlsxToJson: rows after a gap stay on their own row" {
-    try expectJson(
-        workbookXml(""),
+    try expectJson(workbookXml(""),
         \\<worksheet><sheetData>
         \\<row r="2"><c r="A2" t="s"><v>0</v></c><c r="C2"><v>1.5</v></c></row>
         \\<row r="4" s="1" customFormat="1"><c r="A4" s="1"/></row>
         \\<row r="5"><c r="B5"><v>7</v></c></row>
         \\<row r="9" s="1" customFormat="1"/>
         \\</sheetData></worksheet>
-    ,
-        "<sst><si><t>Retention</t></si></sst>",
-        null,
+    , "<sst><si><t>Retention</t></si></sst>", null,
         \\{"sheets":[{"name":"Data","rows":[[],["Retention",null,"1.5"],[],[],[null,"7"]]}]}
     );
 }
@@ -265,13 +207,10 @@ test "xlsxToJson: date-styled numbers become ISO 8601, plain numbers stay as sto
 }
 
 test "xlsxToJson: rich text, line ends and escapes" {
-    try expectJson(
-        workbookXml(""),
+    try expectJson(workbookXml(""),
         \\<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row></sheetData></worksheet>
-    ,
-        "<sst><si><r><t>Loft Access:</t></r><r><t xml:space=\"preserve\"> </t></r><r><t>Increase \"x\"</t></r></si>" ++
-            "<si><t>a\r\nb_x0009_c</t></si></sst>",
-        null,
+    , "<sst><si><r><t>Loft Access:</t></r><r><t xml:space=\"preserve\"> </t></r><r><t>Increase \"x\"</t></r></si>" ++
+        "<si><t>a\r\nb_x0009_c</t></si></sst>", null,
         \\{"sheets":[{"name":"Data","rows":[["Loft Access: Increase \"x\"","a\nb\tc"]]}]}
     );
 }

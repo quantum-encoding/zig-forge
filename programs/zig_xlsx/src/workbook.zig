@@ -16,107 +16,85 @@ pub const SheetInfo = struct {
 };
 
 pub const WorkbookInfo = struct {
-    sheets: []SheetInfo,
+    sheets: []const SheetInfo,
     /// `<workbookPr date1904="1"/>`: date serials count days from 1904-01-01
     /// instead of 1900-01-01.
     date1904: bool = false,
-    allocator: std.mem.Allocator,
-    allocated_strings: std.ArrayListUnmanaged([]const u8),
+    /// Where the relationships say these parts are.
+    shared_strings_path: ?[]const u8 = null,
+    styles_path: ?[]const u8 = null,
+    arena: std.heap.ArenaAllocator,
 
-    pub fn parse(allocator: std.mem.Allocator, workbook_xml: []const u8, rels_xml: []const u8) !WorkbookInfo {
-        var self = WorkbookInfo{
-            .sheets = &.{},
-            .allocator = allocator,
-            .allocated_strings = .empty,
-        };
-        errdefer self.deinit();
+    pub fn parse(allocator: std.mem.Allocator, workbook_xml: []const u8, rels_xml: []const u8) error{ OutOfMemory, Malformed }!WorkbookInfo {
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+        var self: WorkbookInfo = .{ .sheets = &.{}, .arena = undefined };
 
-        // Parse .rels to build rId → target map
-        var rels = std.StringHashMapUnmanaged([]const u8).empty;
+        const Rel = struct { target: []const u8, is_worksheet: bool };
+        var rels: std.StringHashMapUnmanaged(Rel) = .empty;
         defer rels.deinit(allocator);
 
-        {
-            var parser = xml.XmlParser.init(rels_xml);
-            while (parser.next()) |event| {
-                switch (event) {
-                    .element_start => |e| {
-                        if (std.mem.eql(u8, e.name, "Relationship")) {
-                            const id = xml.getAttr(e.attrs, "Id") orelse continue;
-                            const target = xml.getAttr(e.attrs, "Target") orelse continue;
-                            // Only include worksheet relationships
-                            const rel_type = xml.getAttr(e.attrs, "Type") orelse "";
-                            if (std.mem.indexOf(u8, rel_type, "worksheet") != null or
-                                std.mem.indexOf(u8, target, "worksheets/") != null)
-                            {
-                                rels.put(allocator, id, target) catch continue;
-                            }
-                        }
-                    },
-                    else => {},
-                }
-            }
-        }
+        var parser = xml.XmlParser.init(rels_xml);
+        while (parser.next()) |event| switch (event) {
+            .element_start => |e| if (std.mem.eql(u8, e.name, "Relationship")) {
+                const id = xml.getAttr(e.attrs, "Id") orelse continue;
+                const target = xml.getAttr(e.attrs, "Target") orelse continue;
+                const rel_type = xml.getAttr(e.attrs, "Type") orelse "";
+                try rels.put(allocator, id, .{
+                    .target = target,
+                    .is_worksheet = std.mem.indexOf(u8, rel_type, "worksheet") != null or
+                        std.mem.indexOf(u8, target, "worksheets/") != null,
+                });
+                if (std.mem.endsWith(u8, rel_type, "/sharedStrings")) self.shared_strings_path = try partName(a, target);
+                if (std.mem.endsWith(u8, rel_type, "/styles")) self.styles_path = try partName(a, target);
+            },
+            else => {},
+        };
+        try parser.finish();
 
-        // Parse workbook.xml to get sheet names and rIds
         var sheets: std.ArrayListUnmanaged(SheetInfo) = .empty;
-        defer sheets.deinit(allocator);
-
-        {
-            var parser = xml.XmlParser.init(workbook_xml);
-            while (parser.next()) |event| {
-                switch (event) {
-                    .element_start => |e| {
-                        if (std.mem.eql(u8, e.name, "workbookPr")) {
-                            if (xml.getAttr(e.attrs, "date1904")) |v| {
-                                self.date1904 = std.mem.eql(u8, v, "1") or std.mem.eql(u8, v, "true");
-                            }
-                        } else if (std.mem.eql(u8, e.name, "sheet")) {
-                            const name = xml.getAttr(e.attrs, "name") orelse continue;
-                            const rid = xml.getAttr(e.attrs, "id") orelse continue;
-
-                            const target = rels.get(rid) orelse continue;
-
-                            // Build full path from target
-                            // Target can be: "worksheets/sheet1.xml" (relative)
-                            //            or: "/xl/worksheets/sheet1.xml" (absolute)
-                            const path = blk: {
-                                if (std.mem.startsWith(u8, target, "/xl/"))
-                                    break :blk std.fmt.allocPrint(allocator, "{s}", .{target[1..]}) catch continue
-                                else if (std.mem.startsWith(u8, target, "/"))
-                                    break :blk std.fmt.allocPrint(allocator, "{s}", .{target[1..]}) catch continue
-                                else
-                                    break :blk std.fmt.allocPrint(allocator, "xl/{s}", .{target}) catch continue;
-                            };
-                            try self.allocated_strings.append(allocator, path);
-
-                            const name_copy = xml.decodeAlloc(allocator, name) catch continue;
-                            try self.allocated_strings.append(allocator, name_copy);
-
-                            sheets.append(allocator, .{
-                                .name = name_copy,
-                                .path = path,
-                            }) catch continue;
-                        }
-                    },
-                    else => {},
+        parser = xml.XmlParser.init(workbook_xml);
+        while (parser.next()) |event| switch (event) {
+            .element_start => |e| if (std.mem.eql(u8, e.name, "workbookPr")) {
+                if (xml.getAttr(e.attrs, "date1904")) |v| {
+                    self.date1904 = std.mem.eql(u8, v, "1") or std.mem.eql(u8, v, "true");
                 }
-            }
-        }
+            } else if (std.mem.eql(u8, e.name, "sheet")) {
+                const name = xml.getAttr(e.attrs, "name") orelse return error.Malformed;
+                const id = xml.getPrefixedAttr(e.attrs, "id") orelse return error.Malformed;
+                const rel = rels.get(id) orelse return error.Malformed;
+                // Chart sheets and dialogs have no cells.
+                if (!rel.is_worksheet) continue;
+                try sheets.append(a, .{ .name = try xml.decodeAlloc(a, name), .path = try partName(a, rel.target) });
+            },
+            else => {},
+        };
+        try parser.finish();
 
-        self.sheets = allocator.dupe(SheetInfo, sheets.items) catch return error.OutOfMemory;
+        self.sheets = sheets.items;
+        self.arena = arena;
         return self;
     }
 
     pub fn deinit(self: *WorkbookInfo) void {
-        for (self.allocated_strings.items) |s| {
-            self.allocator.free(s);
-        }
-        self.allocated_strings.deinit(self.allocator);
-        if (self.sheets.len > 0) {
-            self.allocator.free(self.sheets);
-        }
+        self.arena.deinit();
     }
 };
+
+/// The name in the archive of a relationship's target, which is relative to
+/// `xl/` unless it starts with a slash.
+fn partName(a: std.mem.Allocator, raw_target: []const u8) ![]const u8 {
+    const target = try xml.decodeAlloc(a, raw_target);
+    var parts: std.ArrayListUnmanaged([]const u8) = .empty;
+    if (!std.mem.startsWith(u8, target, "/")) try parts.append(a, "xl");
+    var it = std.mem.splitScalar(u8, target, '/');
+    while (it.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".")) continue;
+        if (std.mem.eql(u8, part, "..")) _ = parts.pop() else try parts.append(a, part);
+    }
+    return std.mem.join(a, "/", parts.items);
+}
 
 test "parse workbook" {
     const workbook_xml =

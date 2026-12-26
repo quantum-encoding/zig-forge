@@ -3,17 +3,53 @@
 
 //! Minimal streaming XML parser for XLSX files
 //!
-//! Handles the subset of XML found in xlsx: elements with attributes, text
-//! content (whitespace-only text included), the predefined entities,
-//! character references and end-of-line handling. Skips processing
-//! instructions, comments and DOCTYPE; CDATA is not supported (Excel does
-//! not write it).
+//! Handles what xlsx parts hold: elements with attributes, text content
+//! (whitespace-only text included), CDATA, the predefined entities, character
+//! references and end-of-line handling. Skips processing instructions,
+//! comments and DOCTYPE. It does not check well-formedness, except that
+//! `finish` tells a document that breaks off from a whole one.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+const whitespace = " \t\r\n";
 
 pub const Attr = struct {
+    /// As written, with its prefix.
     name: []const u8,
+    /// As written: `decodeAlloc` resolves references.
     value: []const u8,
+};
+
+/// The attributes of one start tag, read from its text when asked for, so
+/// that there is no limit on how many a tag may have.
+pub const Attrs = struct {
+    raw: []const u8,
+
+    pub fn iterate(self: Attrs) Iterator {
+        return .{ .raw = self.raw };
+    }
+
+    pub const Iterator = struct {
+        raw: []const u8,
+        pos: usize = 0,
+
+        pub fn next(self: *Iterator) ?Attr {
+            const raw = self.raw;
+            while (true) {
+                const start = std.mem.indexOfNonePos(u8, raw, self.pos, whitespace) orelse return null;
+                const end = std.mem.indexOfAnyPos(u8, raw, start, "=" ++ whitespace) orelse return null;
+                const eq = std.mem.indexOfNonePos(u8, raw, end, whitespace) orelse return null;
+                self.pos = eq;
+                if (raw[eq] != '=') continue;
+                const open = std.mem.indexOfNonePos(u8, raw, eq + 1, whitespace) orelse return null;
+                if (raw[open] != '"' and raw[open] != '\'') return null;
+                const close = std.mem.indexOfScalarPos(u8, raw, open + 1, raw[open]) orelse return null;
+                self.pos = close + 1;
+                return .{ .name = raw[start..end], .value = raw[open + 1 .. close] };
+            }
+        }
+    };
 };
 
 pub const Event = union(enum) {
@@ -23,219 +59,197 @@ pub const Event = union(enum) {
 
     pub const ElementStart = struct {
         name: []const u8,
-        attrs: []const Attr,
+        attrs: Attrs,
         self_closing: bool,
     };
 };
 
 pub const XmlParser = struct {
     data: []const u8,
-    pos: usize,
-    attrs_buf: [32]Attr,
-    // Buffer for decoded entity text
-    entity_buf: [4096]u8,
-    pending_self_close: ?[]const u8,
+    pos: usize = 0,
+    /// Buffer for decoded text.
+    buf: [4096]u8 = undefined,
+    pending_self_close: ?[]const u8 = null,
+    /// Where the text or CDATA section being given out ends. It is kept,
+    /// since a long one comes in pieces and looking again for each of them
+    /// takes time in the square of its length.
+    run_end: usize = 0,
+    in_cdata: bool = false,
+    /// Open elements.
+    depth: usize = 0,
+    seen_element: bool = false,
+    /// A tag, comment or section has no end, or an end tag no start.
+    broken: bool = false,
 
     pub fn init(data: []const u8) XmlParser {
-        return .{
-            .data = data,
-            .pos = 0,
-            .attrs_buf = undefined,
-            .entity_buf = undefined,
-            .pending_self_close = null,
-        };
+        return .{ .data = data };
     }
 
-    // Internal result of one scan step. `.skip` means a construct
-    // (comment/PI/DOCTYPE) was consumed and the caller should continue
-    // scanning; `.done` means end-of-input. Skipped constructs loop in
-    // `next` rather than recursing, so a file with many consecutive
-    // skippable constructs cannot overflow the stack.
-    const Step = union(enum) {
-        event: Event,
-        skip: void,
-        done: void,
-    };
+    /// Whether the document, read to its end, was a whole one.
+    pub fn finish(self: *const XmlParser) error{Malformed}!void {
+        if (self.broken or self.depth != 0 or !self.seen_element) return error.Malformed;
+    }
 
     pub fn next(self: *XmlParser) ?Event {
-        // If we had a self-closing tag, emit the end event
         if (self.pending_self_close) |name| {
             self.pending_self_close = null;
+            self.depth -= 1;
             return .{ .element_end = name };
         }
-
-        // Iterative scan: skipped constructs `continue` the loop instead of
-        // recursing via `self.next()` (stack-overflow DoS on hostile input,
-        // e.g. 100k `<!---->` comments). Each step advances `self.pos`, so the
-        // loop always makes progress and terminates.
+        // Skipped constructs loop here rather than recurse, so that many of
+        // them in a row do not use up the stack.
         while (self.pos < self.data.len) {
-            const step = if (self.data[self.pos] == '<')
-                self.parseTag()
-            else
-                self.parseText();
-            switch (step) {
-                .event => |ev| return ev,
-                .skip => continue,
-                .done => return null,
-            }
+            if (self.in_cdata and self.pos == self.run_end) {
+                self.in_cdata = false;
+                self.pos += "]]>".len;
+            } else if (self.in_cdata) {
+                return self.textEvent();
+            } else if (self.data[self.pos] != '<') {
+                if (self.pos >= self.run_end) self.run_end = std.mem.indexOfScalarPos(u8, self.data, self.pos, '<') orelse self.data.len;
+                return self.textEvent();
+            } else if (self.parseTag()) |event| return event;
         }
         return null;
     }
 
-    fn parseTag(self: *XmlParser) Step {
-        self.pos += 1; // skip '<'
-        if (self.pos >= self.data.len) return .done;
+    /// The next piece of the text up to `run_end`. Whitespace-only text is
+    /// given out too: a rich-text run of just " " is content.
+    fn textEvent(self: *XmlParser) Event {
+        const raw = self.data[self.pos..self.run_end];
+        const plain = std.mem.indexOfAny(u8, raw, if (self.in_cdata) "\r" else "&\r") orelse raw.len;
+        if (plain == raw.len or plain > self.buf.len) {
+            self.pos += plain;
+            return .{ .text = raw[0..plain] };
+        }
+        const decoded = decodeRun(raw, &self.buf, !self.in_cdata);
+        self.pos += decoded.consumed;
+        return .{ .text = decoded.text };
+    }
 
-        const ch = self.data[self.pos];
-
-        if (ch == '/') {
-            // End tag: </name>
-            self.pos += 1;
-            const name_start = self.pos;
-            while (self.pos < self.data.len and self.data[self.pos] != '>') {
-                self.pos += 1;
-            }
-            const name = std.mem.trim(u8, self.data[name_start..self.pos], " \t\n\r");
-            if (self.pos < self.data.len) self.pos += 1; // skip '>'
-            return .{ .event = .{ .element_end = stripNamespace(name) } };
+    /// Reads what starts with '<'; null if that was nothing to report.
+    fn parseTag(self: *XmlParser) ?Event {
+        const rest = self.data[self.pos..];
+        if (std.mem.startsWith(u8, rest, "<!--")) {
+            self.skipPast(4, "-->");
+            return null;
+        }
+        if (std.mem.startsWith(u8, rest, "<![CDATA[")) {
+            self.pos += "<![CDATA[".len;
+            self.run_end = std.mem.indexOfPos(u8, self.data, self.pos, "]]>") orelse {
+                self.breakOff();
+                return null;
+            };
+            self.in_cdata = true;
+            return null;
+        }
+        if (std.mem.startsWith(u8, rest, "<?")) {
+            self.skipPast(2, "?>");
+            return null;
+        }
+        if (std.mem.startsWith(u8, rest, "<!")) {
+            self.skipDoctype();
+            return null;
+        }
+        if (std.mem.startsWith(u8, rest, "</")) {
+            const start = self.pos + 2;
+            const end = std.mem.indexOfScalarPos(u8, self.data, start, '>') orelse {
+                self.breakOff();
+                return null;
+            };
+            self.pos = end + 1;
+            if (self.depth == 0) self.broken = true else self.depth -= 1;
+            return .{ .element_end = stripNamespace(std.mem.trim(u8, self.data[start..end], whitespace)) };
         }
 
-        if (ch == '?' or ch == '!') {
-            // Processing instruction or comment/DOCTYPE — skip to '>'
-            self.skipToClose();
-            return .skip;
+        const name_start = self.pos + 1;
+        const name_end = std.mem.indexOfAnyPos(u8, self.data, name_start, ">/" ++ whitespace) orelse {
+            self.breakOff();
+            return null;
+        };
+        // The end of the tag is the first '>' outside quotes.
+        var end = name_end;
+        while (true) {
+            end = std.mem.indexOfAnyPos(u8, self.data, end, ">\"'") orelse {
+                self.breakOff();
+                return null;
+            };
+            if (self.data[end] == '>') break;
+            end = 1 + (std.mem.indexOfScalarPos(u8, self.data, end + 1, self.data[end]) orelse {
+                self.breakOff();
+                return null;
+            });
         }
-
-        // Start tag: <name attr="val" ...> or <name .../>
-        const name_start = self.pos;
-        while (self.pos < self.data.len) {
-            const c = self.data[self.pos];
-            if (c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == '>' or c == '/') break;
-            self.pos += 1;
-        }
-        const raw_name = self.data[name_start..self.pos];
-        const name = stripNamespace(raw_name);
-
-        // Parse attributes
-        var attr_count: usize = 0;
-        self.skipWhitespace();
-
-        while (self.pos < self.data.len and self.data[self.pos] != '>' and self.data[self.pos] != '/') {
-            // Attribute name
-            const attr_name_start = self.pos;
-            while (self.pos < self.data.len) {
-                const c = self.data[self.pos];
-                if (c == '=' or c == ' ' or c == '>' or c == '/') break;
-                self.pos += 1;
-            }
-            const attr_name = self.data[attr_name_start..self.pos];
-
-            self.skipWhitespace();
-            if (self.pos >= self.data.len or self.data[self.pos] != '=') {
-                self.skipWhitespace();
-                continue;
-            }
-            self.pos += 1; // skip '='
-            self.skipWhitespace();
-
-            // Attribute value
-            if (self.pos >= self.data.len) break;
-            const quote = self.data[self.pos];
-            if (quote != '"' and quote != '\'') break;
-            self.pos += 1;
-
-            const val_start = self.pos;
-            while (self.pos < self.data.len and self.data[self.pos] != quote) {
-                self.pos += 1;
-            }
-            const attr_value = self.data[val_start..self.pos];
-            if (self.pos < self.data.len) self.pos += 1; // skip closing quote
-
-            if (attr_count < self.attrs_buf.len) {
-                self.attrs_buf[attr_count] = .{
-                    .name = stripNamespace(attr_name),
-                    .value = attr_value,
-                };
-                attr_count += 1;
-            }
-
-            self.skipWhitespace();
-        }
-
-        // Check for self-closing
-        var self_closing = false;
-        if (self.pos < self.data.len and self.data[self.pos] == '/') {
-            self_closing = true;
-            self.pos += 1;
-        }
-        if (self.pos < self.data.len and self.data[self.pos] == '>') {
-            self.pos += 1;
-        }
-
-        if (self_closing) {
-            self.pending_self_close = name;
-        }
-
-        return .{ .event = .{ .element_start = .{
+        const self_closing = end > name_end and self.data[end - 1] == '/';
+        const name = stripNamespace(self.data[name_start..name_end]);
+        self.pos = end + 1;
+        self.seen_element = true;
+        self.depth += 1;
+        if (self_closing) self.pending_self_close = name;
+        return .{ .element_start = .{
             .name = name,
-            .attrs = self.attrs_buf[0..attr_count],
+            .attrs = .{ .raw = self.data[name_end .. end - @intFromBool(self_closing)] },
             .self_closing = self_closing,
-        } } };
+        } };
     }
 
-    fn parseText(self: *XmlParser) Step {
-        const start = self.pos;
-        var end = start;
-        while (end < self.data.len and self.data[end] != '<') end += 1;
-        const raw = self.data[start..end];
-
-        // Whitespace-only text is emitted too: a rich-text run of just " "
-        // (`<t xml:space="preserve"> </t>`) is content. Consumers only
-        // collect text inside the elements they care about, so the
-        // indentation between elements never reaches them.
-        if (std.mem.indexOfAny(u8, raw, "&\r") == null) {
-            self.pos = end;
-            return .{ .event = .{ .text = raw } };
-        }
-
-        // Entities, character references and CR line ends are decoded into
-        // the fixed buffer. A long text decodes in chunks: the undecoded rest
-        // is the next text event, and consumers concatenate text events.
-        const decoded = decodeText(raw, &self.entity_buf);
-        self.pos = start + decoded.consumed;
-        return .{ .event = .{ .text = decoded.text } };
+    fn breakOff(self: *XmlParser) void {
+        self.broken = true;
+        self.pos = self.data.len;
     }
 
-    fn skipWhitespace(self: *XmlParser) void {
-        while (self.pos < self.data.len) {
-            const c = self.data[self.pos];
-            if (c != ' ' and c != '\t' and c != '\n' and c != '\r') break;
-            self.pos += 1;
-        }
+    fn skipPast(self: *XmlParser, opening: usize, closing: []const u8) void {
+        const at = std.mem.indexOfPos(u8, self.data, self.pos + opening, closing) orelse return self.breakOff();
+        self.pos = at + closing.len;
     }
 
-    fn skipToClose(self: *XmlParser) void {
-        // Handle comments <!-- ... --> specially
-        if (self.pos + 2 < self.data.len and self.data[self.pos] == '!' and
-            self.data[self.pos + 1] == '-' and self.data[self.pos + 2] == '-')
-        {
-            self.pos += 3;
-            while (self.pos + 2 < self.data.len) {
-                if (self.data[self.pos] == '-' and self.data[self.pos + 1] == '-' and self.data[self.pos + 2] == '>') {
-                    self.pos += 3;
-                    return;
-                }
+    /// `<!DOCTYPE …>` with its internal subset in brackets, if any.
+    fn skipDoctype(self: *XmlParser) void {
+        self.pos += 2;
+        var in_subset = false;
+        while (self.pos < self.data.len) switch (self.data[self.pos]) {
+            '"', '\'' => |quote| {
+                self.pos = 1 + (std.mem.indexOfScalarPos(u8, self.data, self.pos + 1, quote) orelse return self.breakOff());
+            },
+            '<' => if (std.mem.startsWith(u8, self.data[self.pos..], "<!--")) self.skipPast(4, "-->") else {
                 self.pos += 1;
-            }
-        }
-
-        // Skip to matching '>'
-        while (self.pos < self.data.len and self.data[self.pos] != '>') {
-            self.pos += 1;
-        }
-        if (self.pos < self.data.len) self.pos += 1;
+            },
+            '[', ']' => |c| {
+                in_subset = c == '[';
+                self.pos += 1;
+            },
+            '>' => {
+                self.pos += 1;
+                if (!in_subset) return;
+            },
+            else => self.pos += 1,
+        };
+        self.broken = true;
     }
 };
+
+/// `bytes`, one part of a package, as UTF-8. Takes `bytes` over: they are the
+/// result or are freed. A part is UTF-8, or UTF-16 with a byte order mark
+/// (ECMA-376 Part 2, 8.1.4); anything else is `Malformed`.
+pub fn toUtf8(allocator: Allocator, bytes: []u8) error{ OutOfMemory, Malformed }![]u8 {
+    const endian: std.builtin.Endian = if (std.mem.startsWith(u8, bytes, "\xff\xfe"))
+        .little
+    else if (std.mem.startsWith(u8, bytes, "\xfe\xff"))
+        .big
+    else {
+        if (std.unicode.utf8ValidateSlice(bytes)) return bytes;
+        allocator.free(bytes);
+        return error.Malformed;
+    };
+    defer allocator.free(bytes);
+    if (bytes.len % 2 != 0) return error.Malformed;
+    const units = try allocator.alloc(u16, bytes.len / 2 - 1);
+    defer allocator.free(units);
+    for (units, 1..) |*u, i| u.* = std.mem.nativeToLittle(u16, std.mem.readInt(u16, bytes[i * 2 ..][0..2], endian));
+    return std.unicode.utf16LeToUtf8Alloc(allocator, units) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Malformed,
+    };
+}
 
 /// Strip XML namespace prefix (e.g., "x:sheet" → "sheet")
 fn stripNamespace(name: []const u8) []const u8 {
@@ -259,6 +273,11 @@ pub const Decoded = struct {
 /// with a buffer of at least 4 bytes it always makes progress, and with
 /// `buf.len >= input.len` it decodes everything (decoding never grows text).
 pub fn decodeText(input: []const u8, buf: []u8) Decoded {
+    return decodeRun(input, buf, true);
+}
+
+/// `decodeText`; without `references` for CDATA, where `&` is only itself.
+fn decodeRun(input: []const u8, buf: []u8, references: bool) Decoded {
     var out: usize = 0;
     var i: usize = 0;
     while (i < input.len) {
@@ -272,7 +291,7 @@ pub fn decodeText(input: []const u8, buf: []u8) Decoded {
                 continue;
             }
             piece[0] = '\n';
-        } else if (c == '&') {
+        } else if (c == '&' and references) {
             if (decodeReference(input[i..], &piece)) |ref| {
                 piece_len = ref.len;
                 used = ref.used;
@@ -336,10 +355,20 @@ fn matchEntity(data: []const u8, entity: []const u8) bool {
     return std.mem.eql(u8, data[0..entity.len], entity);
 }
 
-/// Helper to get attribute value by name from an event
-pub fn getAttr(attrs: []const Attr, name: []const u8) ?[]const u8 {
-    for (attrs) |attr| {
-        if (std.mem.eql(u8, attr.name, name)) return attr.value;
+/// The value of the attribute `name`, which has no prefix: `q:r` is another
+/// attribute than `r`.
+pub fn getAttr(attrs: Attrs, name: []const u8) ?[]const u8 {
+    var it = attrs.iterate();
+    while (it.next()) |attr| if (std.mem.eql(u8, attr.name, name)) return attr.value;
+    return null;
+}
+
+/// The value of the first attribute `local` that has a prefix (`r:id`).
+pub fn getPrefixedAttr(attrs: Attrs, local: []const u8) ?[]const u8 {
+    var it = attrs.iterate();
+    while (it.next()) |attr| {
+        const colon = std.mem.indexOfScalar(u8, attr.name, ':') orelse continue;
+        if (std.mem.eql(u8, attr.name[colon + 1 ..], local)) return attr.value;
     }
     return null;
 }
@@ -355,7 +384,7 @@ test "basic XML parsing" {
     // <child attr="val">
     const e2 = parser.next().?;
     try std.testing.expectEqualStrings("child", e2.element_start.name);
-    try std.testing.expectEqualStrings("val", e2.element_start.attrs[0].value);
+    try std.testing.expectEqualStrings("val", getAttr(e2.element_start.attrs, "attr").?);
 
     // text
     const e3 = parser.next().?;
@@ -395,7 +424,7 @@ test "namespace stripping" {
 
     const e2 = parser.next().?;
     try std.testing.expectEqualStrings("sheet", e2.element_start.name);
-    try std.testing.expectEqualStrings("rId1", getAttr(e2.element_start.attrs, "id").?);
+    try std.testing.expectEqualStrings("rId1", getPrefixedAttr(e2.element_start.attrs, "id").?);
 }
 
 test "entity decoding" {
