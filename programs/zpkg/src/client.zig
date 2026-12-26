@@ -705,9 +705,11 @@ pub const Client = struct {
         try c.saveState(s);
     }
 
-    /// Nothing names what this operation has made. A generation goes before the packages in it.
+    /// Nothing names what this operation has made. A generation goes before the packages in it. On a disk
+    /// that the kernel does not call sound it stays, a leftover like any other.
     fn takeBack(c: *Client) void {
-        while (c.made.pop()) |path| c.fs.removeTree(c.arena, path, limits.max_path_depth + 2) catch {};
+        const asks = c.asking() catch return;
+        while (c.made.pop()) |path| c.removeSound(asks, path, limits.max_path_depth + 2) catch return;
     }
 
     /// Of a generation the state names by its number only, without its digest.
@@ -1237,6 +1239,15 @@ pub const Client = struct {
         return if (sound.silent(sound.ctx, base ++ "/dl")) .none else .not_sound;
     }
 
+    /// Whom to ask before each deletion that is not made by itself: nobody where no kernel ever says anything.
+    fn asking(c: *Client) error{NotSound}!?Sound {
+        return switch (c.word()) {
+            .sound => c.sound,
+            .none => null,
+            .not_sound => error.NotSound,
+        };
+    }
+
     /// `path` and what is below it. No link is followed, and `sound` is asked before each name goes:
     /// the kernel may have met damage since the last one.
     fn removeSound(c: *Client, sound: ?Sound, path: []const u8, depth: usize) Error!void {
@@ -1268,11 +1279,7 @@ pub const Client = struct {
     /// Delete what no kept generation uses, the remains of interrupted operations included. Where the kernel
     /// can say whether the disk is sound, it has to, before each name.
     pub fn collect(c: *Client) Error!usize {
-        const asks: ?Sound = if (c.even_if_damaged) null else switch (c.word()) {
-            .sound => c.sound,
-            .none => null,
-            .not_sound => return error.NotSound,
-        };
+        const asks = if (c.even_if_damaged) null else try c.asking();
         try c.statePair().settle(c.arena);
         // On a full disk the configuration waits until something is deleted: nothing else would make room for it.
         const s = c.settle(try c.loadState()) catch |e| if (e == error.NoSpaceLeft) try c.loadState() else return e;

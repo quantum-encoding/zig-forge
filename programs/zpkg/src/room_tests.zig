@@ -49,6 +49,103 @@ test "a disk that is full is said to be, whatever was being written, and gc gets
     }
 }
 
+/// As many names as a small system has: a generation takes far more of them than a package.
+fn system(comptime version: []const u8, comptime conf: []const u8) world.Spec {
+    const items = comptime items: {
+        @setEvalBranchQuota(100_000);
+        var out: [122]world.Item = undefined;
+        for (out[0..120], 0..) |*i, n| i.* = .{ .path = std.fmt.comptimePrint("lib/{d}/{d}", .{ n / 10, n }), .content = "x" };
+        out[120] = .{ .path = "etc/changed.conf", .content = conf };
+        out[121] = .{ .path = "etc/" ++ version, .content = "only here" };
+        const done = out;
+        break :items &done;
+    };
+    return spec("many", version, &.{}, items);
+}
+
+fn everything(w: *World) ![]const []const u8 {
+    const a = w.arena.allocator();
+    var out: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ "zpkg/gen", "zpkg/store", "zpkg/plan", "zpkg/dl" }) |dir| for (try w.c.fs.list(a, dir)) |e|
+        try out.append(a, try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, e.name }));
+    return out.items;
+}
+
+const Change = enum { upgrade, remove, back };
+
+fn change(w: *World, what: Change) !void {
+    _ = switch (what) {
+        .upgrade => try w.upgrade(),
+        .remove => try w.c.remove(&.{"many"}),
+        .back => try w.c.rollback(1),
+    };
+}
+
+test "whatever the last name on the disk was for, a change that fails leaves nothing behind, five times over" {
+    for (std.enums.values(Change)) |what| {
+        var names: usize = 0;
+        var by_plan: usize = 0;
+        while (true) : (names += 1) {
+            errdefer std.debug.print("{t}, {d} names\n", .{ what, names });
+            var w: World = .{ .arena = undefined };
+            try w.start(&.{system("1.0.0", "one")});
+            defer w.end();
+            _ = try w.install(&.{"many"});
+            try w.repo.publish(&.{system("2.0.0", "two")});
+            const before = try everything(&w);
+            const state = try w.c.loadState();
+            w.disk.names = names;
+            if (change(&w, what)) |_| break else |e| try testing.expectEqual(error.NoSpaceLeft, e);
+            if ((try w.c.loadState()).target.number != state.target.number) {
+                // Committed: only /etc is left to do.
+                try testing.expect((try w.c.loadState()).plan != 0);
+                continue;
+            }
+            for (0..4) |_| try testing.expectError(error.NoSpaceLeft, change(&w, what));
+            try testing.expectEqualDeep(before, try everything(&w));
+            try testing.expectEqualDeep(state, try w.c.loadState());
+            // One short of a commit: all but the plan was there.
+            by_plan = names;
+            w.disk.names = std.math.maxInt(usize);
+            try change(&w, what);
+            try testing.expectEqual(0, (try w.c.verify()).len);
+        }
+        // A whole generation fitted, and what it has names for: only the upgrade's is not empty.
+        errdefer std.debug.print("{t}: at most {d} names\n", .{ what, by_plan });
+        try testing.expect(by_plan > @as(usize, if (what == .upgrade) 250 else 2));
+    }
+}
+
+test "on a disk that is not sound a change that fails deletes nothing; the next sound one frees it" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{system("1.0.0", "one")});
+    defer w.end();
+    _ = try w.install(&.{"many"});
+    try w.repo.publish(&.{system("2.0.0", "two")});
+    const before = try everything(&w);
+    var damaged: world.Kernel = .{ .left = 0 };
+    w.c.sound = damaged.sound();
+    w.disk.names = 200;
+    try testing.expectError(error.NoSpaceLeft, w.upgrade());
+    try testing.expectEqual(200, 200 - w.disk.names);
+    try testing.expect((try everything(&w)).len > before.len);
+    w.c.sound = world.says_yes.sound();
+    try testing.expect(try w.c.freeLeftovers() != 0);
+    try testing.expectEqualDeep(before, try everything(&w));
+    // Damage that shows meanwhile ends it too.
+    for (0..100) |left| {
+        var d = try w.disk.settle(w.arena.allocator());
+        d.names = 200;
+        var c = world.clientOn(w.arena.allocator(), &d);
+        damaged = .{ .left = left };
+        c.sound = damaged.sound();
+        var u = try c.refresh(w.repo.fetcher());
+        try testing.expectError(error.NoSpaceLeft, c.upgrade(&u));
+        try testing.expect(damaged.asked <= left + 1);
+        try testing.expect(d.names <= left);
+    }
+}
+
 test "setting up on a full disk says so" {
     var w: World = .{ .arena = undefined };
     try w.start(&.{});

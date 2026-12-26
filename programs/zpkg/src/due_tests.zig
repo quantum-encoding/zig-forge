@@ -292,6 +292,15 @@ test "a person's version is there after a power cut too, once or not yet needed"
         var prng: std.Random.DefaultPrng = .init(seed);
         var after = try d.afterCut(a, model, prng.random());
         c = world.clientOn(a, &after);
+        // It could be shadow: at no moment more eyes than the file itself has.
+        if (try after.fs().lstat("var/lib/zpkg") != null) for (try after.fs().list(a, "var/lib/zpkg")) |e| {
+            const dir = try std.fmt.allocPrint(a, "var/lib/zpkg/{s}", .{e.name});
+            try testing.expectEqual(0o700, (try after.fs().lstat(dir)).?.mode);
+            for (try after.fs().list(a, dir)) |n| {
+                const st = try after.fs().lstat(try std.fmt.allocPrint(a, "{s}/{s}/etc/a.conf", .{ dir, n.name })) orelse continue;
+                try testing.expectEqual(0o600, st.mode);
+            }
+        };
         _ = try c.activate();
         try expectAll(&c, true);
         var copies: usize = 0;

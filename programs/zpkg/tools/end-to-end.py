@@ -13,6 +13,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -114,7 +115,15 @@ def main():
         subprocess.run([gnu_tar, "--format=ustar", "--numeric-owner", "--owner=0", "--group=0", "--mtime=@0", "-b1", "--no-recursion", "-C", f"{work}/x", "-cf", f"{work}/again.tar"]
                        + [n.rstrip("/") for n in names.split("\n") if n], check=True)
         with open(z, "rb") as a, open(f"{work}/again.tar", "rb") as b:
-            check("GNU tar writes the same bytes from the unpacked files", a.read() == b.read())
+            ours, theirs = bytearray(a.read()), bytearray(b.read())
+        # Before 1.35 it writes "0000000" where a file that is no device has no device number; the checksum follows.
+        old_tar = tuple(map(int, re.search(r"(\d+)\.(\d+)", run(gnu_tar, "--version")[1]).groups())) < (1, 35)
+        if old_tar and len(ours) == len(theirs):
+            for at in range(0, len(theirs), 512):
+                if theirs[at + 257:at + 262] == b"ustar" and theirs[at + 329:at + 345] == b"0000000\0" * 2 and ours[at + 329:at + 345] == bytes(16):
+                    theirs[at + 329:at + 345] = bytes(16)
+                    theirs[at + 148:at + 156] = b"%06o\0 " % (sum(theirs[at:at + 148]) + 8 * 32 + sum(theirs[at + 156:at + 512]))
+        check("GNU tar writes the same bytes from the unpacked files", ours == theirs)
 
     repo = f"{work}/repo"
     repo_tool("root", repo, "--keys", f"{work}/keys", "--threshold", "2")
