@@ -24,18 +24,19 @@ All but the last line was shown on the original.
 
 | | |
 |---|---|
-| Unit tests | 34, `zig build test`; with 150 simulated clusters and 1,500 without time |
-| Clusters in simulated time | `attack cluster`: 1,839,804 with 7.9 million crashes, 460,052 of them in the middle of a write; 184 million requests |
-| Without time, any message at any moment | `attack disorder`: 57,968,725 |
-| Damaged logs | `attack log`: 5,170,349 logs, cut, overwritten or with bytes behind them |
-| A peer that lies | `attack liar`: 8,128,416 rounds: no crash, and what is committed here stays |
-| Damaged messages and requests | `attack bytes`: 8,482,475 rounds of 100 |
-| A real port | `attack port`: strangers, clients that never read, damaged frames; an honest client was served 2,249,043 times, in 13 ms at the most |
-| Real processes | `tools/kill.py`: 12 clusters of 3 or 5 nodes for four minutes each, 1,285 kills and 407 pauses; 875,449 operations, all linearizable as judged by [Porcupine](https://github.com/anishathalye/porcupine) |
+| Unit tests | 52, `zig build test`; with 150 simulated clusters and 1,500 without time |
+| Clusters in simulated time | `attack cluster`: 2,137,358 with 10.6 million crashes, 607,432 syncs that failed and 579,535 last writes that were damaged later; 124 million requests |
+| Without time, any message at any moment | `attack disorder`: 55,859,694 |
+| Damaged logs | `attack log`: 2,838,111 logs, cut, overwritten or with bytes behind them |
+| A peer that lies | `attack liar`: 5,652,042 rounds: no crash, and what is committed here stays |
+| Damaged messages and requests | `attack bytes`: 5,884,746 rounds of 100 |
+| A real port | `attack port`: strangers, clients that never read, damaged frames; an honest client was served 1,839,560 times, in 96 ms at the most |
+| Real processes | `tools/kill.py`: 12 clusters of 3 or 5 nodes for four minutes each, 1,208 kills and 416 pauses; 805,259 operations, all linearizable as judged by [Porcupine](https://github.com/anishathalye/porcupine) |
 | Another implementation | `tools/other_client.py`: the encryption and the requests again, in Python with `cryptography`; its bytes are in a test |
-| Mutations | 57 of 57 red ([MUTATIONS.md](MUTATIONS.md)) |
+| Mutations | 84 of 84 red ([MUTATIONS.md](MUTATIONS.md)) |
 
-The attacks ran in ReleaseSafe for 30 minutes. After they began, only how `node.zig` records its largest queue changed.
+The attacks ran in ReleaseSafe for 30 minutes, on the program as it is here but for the time that a stranger has, which
+became an option of the library. The real processes were this program.
 
 Whether the judges see anything: Porcupine refuses falsified histories, and those of a server that answers reads
 from its own copy (4 of 4). A leader that reads without asking the others, and requests carried out twice, it did not
