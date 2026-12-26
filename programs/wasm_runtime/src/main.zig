@@ -59,7 +59,8 @@ fn printUsage() void {
         \\WASM Runtime - WebAssembly Interpreter
         \\
         \\Usage:
-        \\  wasm run <file.wasm> [args...]    Run a WASM module
+        \\  wasm run [--fuel N] [--memory MiB] <file.wasm> [args...]
+        \\                                    Run a WASM module
         \\  wasm info <file.wasm>             Show module information
         \\  wasm validate <file.wasm>         Validate a WASM module
         \\  wasm version                      Show version
@@ -73,18 +74,32 @@ fn printUsage() void {
     , .{});
 }
 
-fn runCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
+fn runCommand(allocator: std.mem.Allocator, all: []const []const u8) !void {
+    var limits: wasm_runtime.Limits = .{};
+    var args = all;
+    while (args.len > 3 and std.mem.startsWith(u8, args[2], "--")) : (args = args[2..]) {
+        const n = std.fmt.parseInt(u64, args[3], 10) catch null;
+        if (std.mem.eql(u8, args[2], "--fuel") and n != null) {
+            limits.fuel = n;
+        } else if (std.mem.eql(u8, args[2], "--memory") and n != null and n.? <= 4096) {
+            limits.memory_pages = @intCast(n.? * 16);
+        } else {
+            printErr("Error: {s} {s}\n", .{ args[2], args[3] });
+            std.process.exit(1);
+        }
+    }
     if (args.len < 3) {
         printErr("Error: missing WASM file path\n", .{});
         std.process.exit(1);
     }
 
     const path = args[2];
-    const wasm_args = if (args.len > 3) args[3..] else &[_][]const u8{};
+    // As everywhere, the first argument is the program's own name.
+    const wasm_args = args[2..];
 
     // Read WASM file
     const io = std.Io.Threaded.global_single_threaded.io();
-    const data = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, std.Io.Limit.limited(100 * 1024 * 1024)) catch |err| {
+    const data = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, std.Io.Limit.limited(wasm_runtime.core.binary.MAX_MODULE + 1)) catch |err| {
         printErr("Error: cannot read file '{s}': {}\n", .{ path, err });
         std.process.exit(1);
     };
@@ -118,6 +133,7 @@ fn runCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     // Create WASI instance
     var wasi_instance = wasm_runtime.instantiateWasi(allocator, &module, .{
         .args = wasm_args,
+        .limits = limits,
     }) catch |err| {
         printErr("Error: failed to instantiate module: {}\n", .{err});
         std.process.exit(1);
@@ -130,14 +146,15 @@ fn runCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     print("Running {s}...\n", .{entry_name});
 
     // Run
-    const exit_code = wasi_instance.run() catch |err| {
+    const exit_code = wasi_instance.runEntry(entry_name) catch |err| {
         printErr("Error: execution failed: {}\n", .{err});
         std.process.exit(1);
     };
 
     if (exit_code != 0) {
         printErr("Process exited with code: {d}\n", .{exit_code});
-        std.process.exit(@truncate(@as(u32, @bitCast(exit_code))));
+        // A process has 8 bits for this; what is not zero must not become zero.
+        std.process.exit(@max(1, @as(u8, @truncate(exit_code))));
     }
 }
 
@@ -151,7 +168,7 @@ fn infoCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
     // Read WASM file
     const io = std.Io.Threaded.global_single_threaded.io();
-    const data = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, std.Io.Limit.limited(100 * 1024 * 1024)) catch |err| {
+    const data = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, std.Io.Limit.limited(wasm_runtime.core.binary.MAX_MODULE + 1)) catch |err| {
         printErr("Error: cannot read file '{s}': {}\n", .{ path, err });
         std.process.exit(1);
     };
@@ -188,7 +205,7 @@ fn infoCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (module.imports.len > 0) {
         print("\nImports ({d}):\n", .{module.imports.len});
         for (module.imports) |imp| {
-            print("  {s}.{s}: ", .{ imp.module, imp.name });
+            print("  {f}.{f}: ", .{ name(imp.module), name(imp.name) });
             switch (imp.desc) {
                 .func => |type_idx| print("func[{d}]\n", .{type_idx}),
                 .table => print("table\n", .{}),
@@ -223,8 +240,8 @@ fn infoCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     // Exports
     print("\nExports ({d}):\n", .{module.exports.len});
     for (module.exports) |exp| {
-        print("  {s}: {s}[{d}]\n", .{
-            exp.name,
+        print("  {f}: {s}[{d}]\n", .{
+            name(exp.name),
             @tagName(exp.desc.kind),
             exp.desc.idx,
         });
@@ -239,7 +256,7 @@ fn infoCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (module.custom_sections.len > 0) {
         print("\nCustom sections ({d}):\n", .{module.custom_sections.len});
         for (module.custom_sections) |cs| {
-            print("  {s} ({d} bytes)\n", .{ cs.name, cs.data.len });
+            print("  {f} ({d} bytes)\n", .{ name(cs.name), cs.data.len });
         }
     }
 }
@@ -254,7 +271,7 @@ fn validateCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
 
     // Read WASM file
     const io = std.Io.Threaded.global_single_threaded.io();
-    const data = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, std.Io.Limit.limited(100 * 1024 * 1024)) catch |err| {
+    const data = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, std.Io.Limit.limited(wasm_runtime.core.binary.MAX_MODULE + 1)) catch |err| {
         printErr("Error: cannot read file '{s}': {}\n", .{ path, err });
         std.process.exit(1);
     };
@@ -268,6 +285,11 @@ fn validateCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
     defer module.deinit();
 
     print("VALID: {s}\n", .{path});
+}
+
+/// A name out of the module, which must not write control sequences to the terminal.
+fn name(bytes: []const u8) @TypeOf(std.zig.fmtString("")) {
+    return std.zig.fmtString(bytes);
 }
 
 fn print(comptime fmt: []const u8, args: anytype) void {

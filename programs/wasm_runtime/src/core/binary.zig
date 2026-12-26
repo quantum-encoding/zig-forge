@@ -7,7 +7,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
-const opcodes = @import("opcodes.zig");
+const validate = @import("validate.zig");
 
 const ValType = types.ValType;
 const FuncType = types.FuncType;
@@ -29,16 +29,21 @@ pub const VERSION: [4]u8 = .{ 0x01, 0x00, 0x00, 0x00 };
 /// https://webassembly.github.io/spec/core/syntax/types.html#memory-types
 pub const MAX_MEMORY_PAGES: u32 = 65536;
 
-/// Runtime resource bound on table size (NOT a spec limit — the spec allows
-/// up to 2^32-1 elements). A declared table is allocated eagerly at
-/// instantiation, so an unbounded count is a trivial memory-exhaustion vector
-/// from an untrusted module.
-pub const MAX_TABLE_ELEMS: u32 = 10_000_000;
-
-/// Runtime resource bound on the number of locals a single function may
-/// declare. Locals are allocated per call frame; unbounded counts multiply by
-/// the call depth.
-pub const MAX_FUNC_LOCALS: u32 = 100_000;
+// Limits an implementation may set (Core Specification, appendix A.2). These are
+// the numbers of the WebAssembly JavaScript Interface, "Implementation-defined
+// Limits", which the browsers' engines share, so that a module that loads there
+// loads here.
+pub const MAX_ITEMS: u32 = 1_000_000;
+pub const MAX_SEGMENTS: u32 = 100_000;
+pub const MAX_TABLES: u32 = 100_000;
+pub const MAX_PARAMS: u32 = 1_000;
+pub const MAX_RESULTS: u32 = 1_000;
+pub const MAX_FUNC_LOCALS: u32 = 50_000;
+pub const MAX_FUNC_BODY: u32 = 7_654_321;
+/// Less than the engines take: a decoded module can be 16 times its bytes.
+pub const MAX_MODULE: usize = 64 << 20;
+/// Not in that list; the engines use this number.
+pub const MAX_BR_TABLE: u32 = 65_520;
 
 /// Section IDs
 pub const SectionId = enum(u8) {
@@ -58,49 +63,38 @@ pub const SectionId = enum(u8) {
     _,
 };
 
-/// Parsed WASM module
+/// A decoded and validated module, made by `parse`. It borrows from the bytes it
+/// was parsed from, which must live as long as it does.
 pub const Module = struct {
     allocator: std.mem.Allocator,
 
-    // Type section
     types: []FuncType = &.{},
-
-    // Import section
     imports: []Import = &.{},
     import_func_count: u32 = 0,
     import_table_count: u32 = 0,
     import_mem_count: u32 = 0,
     import_global_count: u32 = 0,
-
-    // Function section (type indices)
+    /// Type indices of the module's own functions.
     func_types: []u32 = &.{},
-
-    // Table section
     tables: []TableType = &.{},
-
-    // Memory section
     memories: []MemType = &.{},
-
-    // Global section
     globals: []Global = &.{},
-
-    // Export section
     exports: []Export = &.{},
-
-    // Start function index
     start: ?u32 = null,
-
-    // Element section
     elements: []types.Elem = &.{},
-
-    // Code section (function bodies)
     codes: []Code = &.{},
-
-    // Data section
     datas: []types.Data = &.{},
-
-    // Custom sections
+    data_count: ?u32 = null,
     custom_sections: []CustomSection = &.{},
+
+    // The index spaces, imports first.
+    /// Type index of each function.
+    funcs: []u32 = &.{},
+    /// The place in `imports` of each imported function.
+    import_funcs: []u32 = &.{},
+    tables_all: []TableType = &.{},
+    mems: []MemType = &.{},
+    globals_all: []GlobalType = &.{},
 
     pub const Global = struct {
         type: GlobalType,
@@ -110,11 +104,17 @@ pub const Module = struct {
     pub const Code = struct {
         locals: []LocalDecl,
         body: []const u8,
+        /// Without the parameters.
+        local_count: u32,
+        max_height: u32 = 0,
+        jumps: []validate.Jump = &.{},
     };
 
     pub const LocalDecl = struct {
         count: u32,
         val_type: ValType,
+        /// Sum of the counts up to and with this one.
+        end: u32,
     };
 
     pub const CustomSection = struct {
@@ -123,102 +123,40 @@ pub const Module = struct {
     };
 
     pub fn deinit(self: *Module) void {
-        // Free type params/results
-        for (self.types) |t| {
-            self.allocator.free(t.params);
-            self.allocator.free(t.results);
-        }
-        self.allocator.free(self.types);
-
-        // Free imports
-        for (self.imports) |imp| {
-            self.allocator.free(imp.module);
-            self.allocator.free(imp.name);
-        }
-        self.allocator.free(self.imports);
-
-        self.allocator.free(self.func_types);
-        self.allocator.free(self.tables);
-        self.allocator.free(self.memories);
-
-        // Free globals
-        for (self.globals) |g| {
-            self.allocator.free(g.init);
-        }
-        self.allocator.free(self.globals);
-
-        // Free exports
-        for (self.exports) |e| {
-            self.allocator.free(e.name);
-        }
-        self.allocator.free(self.exports);
-
-        // Free codes
+        const a = self.allocator;
+        for (self.types) |t| freeType(a, t);
+        a.free(self.types);
+        a.free(self.imports);
+        a.free(self.func_types);
+        a.free(self.tables);
+        a.free(self.memories);
+        a.free(self.globals);
+        a.free(self.exports);
         for (self.codes) |c| {
-            self.allocator.free(c.locals);
+            a.free(c.locals);
+            a.free(c.jumps);
         }
-        self.allocator.free(self.codes);
-
-        // Free custom sections
-        for (self.custom_sections) |cs| {
-            self.allocator.free(cs.name);
-        }
-        self.allocator.free(self.custom_sections);
-
-        // Free data sections
-        for (self.datas) |d| {
-            self.allocator.free(d.init);
-            switch (d.mode) {
-                .active => |active| self.allocator.free(active.offset.instrs),
-                .passive => {},
-            }
-        }
-        self.allocator.free(self.datas);
-
-        // Free element segments
-        for (self.elements) |e| {
-            if (e.owns_init_bytes) {
-                for (e.init) |ie| self.allocator.free(ie.instrs);
-            }
-            self.allocator.free(e.init);
-        }
-        self.allocator.free(self.elements);
+        a.free(self.codes);
+        a.free(self.custom_sections);
+        a.free(self.datas);
+        for (self.elements) |e| freeElem(a, e);
+        a.free(self.elements);
+        a.free(self.funcs);
+        a.free(self.import_funcs);
+        a.free(self.tables_all);
+        a.free(self.mems);
+        a.free(self.globals_all);
     }
 
     /// Get function count (imports + defined)
     pub fn funcCount(self: *const Module) u32 {
-        return self.import_func_count + @as(u32, @intCast(self.func_types.len));
+        return @intCast(self.funcs.len);
     }
 
     /// Get function type by function index
     pub fn getFuncType(self: *const Module, func_idx: u32) ?FuncType {
-        if (func_idx < self.import_func_count) {
-            // Import function
-            var idx: u32 = 0;
-            for (self.imports) |imp| {
-                switch (imp.desc) {
-                    .func => |type_idx| {
-                        if (idx == func_idx) {
-                            if (type_idx < self.types.len) {
-                                return self.types[type_idx];
-                            }
-                        }
-                        idx += 1;
-                    },
-                    else => {},
-                }
-            }
-        } else {
-            // Defined function
-            const local_idx = func_idx - self.import_func_count;
-            if (local_idx < self.func_types.len) {
-                const type_idx = self.func_types[local_idx];
-                if (type_idx < self.types.len) {
-                    return self.types[type_idx];
-                }
-            }
-        }
-        return null;
+        if (func_idx >= self.funcs.len) return null;
+        return self.types[self.funcs[func_idx]];
     }
 
     /// Find export by name
@@ -233,23 +171,21 @@ pub const Module = struct {
 
     /// Get import by function index (for imported functions)
     pub fn getImport(self: *const Module, func_idx: u32) ?Import {
-        if (func_idx >= self.import_func_count) return null;
-
-        var idx: u32 = 0;
-        for (self.imports) |imp| {
-            switch (imp.desc) {
-                .func => {
-                    if (idx == func_idx) {
-                        return imp;
-                    }
-                    idx += 1;
-                },
-                else => {},
-            }
-        }
-        return null;
+        if (func_idx >= self.import_funcs.len) return null;
+        return self.imports[self.import_funcs[func_idx]];
     }
 };
+
+fn freeType(a: std.mem.Allocator, t: FuncType) void {
+    a.free(t.params);
+    a.free(t.results);
+}
+
+fn freeElem(a: std.mem.Allocator, e: types.Elem) void {
+    switch (e.init) {
+        inline else => |list| a.free(list),
+    }
+}
 
 /// Binary reader with LEB128 support
 pub const Reader = struct {
@@ -336,7 +272,7 @@ pub const Reader = struct {
         return try self.readSigned(64);
     }
 
-    /// Shared signed-LEB128 decoder for `bits` in {32, 64}.
+    /// Shared signed-LEB128 decoder for `bits` in {32, 33, 64}.
     fn readSigned(self: *Reader, comptime bits: u7) !i64 {
         var result: i64 = 0;
         var shift: usize = 0;
@@ -387,17 +323,20 @@ pub const Reader = struct {
         return @bitCast(std.mem.readInt(u64, bytes[0..8], .little));
     }
 
-    pub fn readName(self: *Reader, allocator: std.mem.Allocator) ![]u8 {
-        const len = try self.readU32();
-        if (self.pos + len > self.data.len) return error.UnexpectedEof;
-        const name = try allocator.dupe(u8, self.data[self.pos..][0..len]);
-        self.pos += len;
+    pub fn readName(self: *Reader) ![]const u8 {
+        const name = try self.readBytes(try self.readU32());
+        if (!std.unicode.utf8ValidateSlice(name)) return error.InvalidUtf8;
         return name;
     }
 
     pub fn readValType(self: *Reader) !ValType {
         const byte = try self.readByte();
         return std.enums.fromInt(ValType, byte) orelse error.InvalidValType;
+    }
+
+    pub fn readRefType(self: *Reader) !ValType {
+        const t = try self.readValType();
+        return if (t.isRef()) t else error.InvalidValType;
     }
 
     pub fn readBlockType(self: *Reader) !BlockType {
@@ -414,8 +353,8 @@ pub const Reader = struct {
             return .{ .val_type = vt };
         }
 
-        // Otherwise it's a type index (signed LEB128)
-        const idx = try self.readI32();
+        // Otherwise a type index, encoded as a signed 33-bit number.
+        const idx = try self.readSigned(33);
         if (idx < 0) return error.InvalidBlockType;
         return .{ .type_idx = @intCast(idx) };
     }
@@ -451,9 +390,8 @@ pub const Reader = struct {
     }
 
     pub fn readTableType(self: *Reader) !TableType {
-        const elem_type = try self.readValType();
+        const elem_type = try self.readRefType();
         const limits = try self.readLimits();
-        if (limits.min > MAX_TABLE_ELEMS) return error.InvalidLimits;
         return .{ .elem_type = elem_type, .limits = limits };
     }
 
@@ -468,9 +406,17 @@ pub const Reader = struct {
         return count;
     }
 
+    /// A count with a limit of this implementation.
+    pub fn readVec(self: *Reader, max: u32) !u32 {
+        const count = try self.readCount();
+        if (count > max) return error.TooMany;
+        return count;
+    }
+
     pub fn readGlobalType(self: *Reader) !GlobalType {
         const val_type = try self.readValType();
         const mut_byte = try self.readByte();
+        if (mut_byte > 1) return error.InvalidGlobal;
         return .{
             .val_type = val_type,
             .mutable = mut_byte == 0x01,
@@ -478,482 +424,270 @@ pub const Reader = struct {
     }
 };
 
-pub const ParseError = error{
+pub const DecodeError = error{
     InvalidMagic,
     InvalidVersion,
     InvalidSection,
-    InvalidValType,
-    InvalidBlockType,
-    InvalidLeb128,
-    UnexpectedEof,
     InvalidFuncType,
     InvalidImport,
     InvalidExport,
-    OutOfMemory,
     InvalidCode,
     InvalidGlobal,
     InvalidData,
     InvalidElement,
-    InvalidLimits,
-    CountExceedsSection,
-    TooManyLocals,
+    UnexpectedEof,
+    /// More of something than this implementation takes.
+    TooMany,
+    OutOfMemory,
 };
 
-/// Parse a WASM binary module
+pub const ParseError = DecodeError || validate.Error;
+
+/// Decode and validate a module. It keeps slices of `data`.
 pub fn parse(allocator: std.mem.Allocator, data: []const u8) ParseError!Module {
+    var module = try decode(allocator, data);
+    errdefer module.deinit();
+    try validate.module(&module, allocator);
+    return module;
+}
+
+fn List(comptime T: type) type {
+    return std.ArrayList(T);
+}
+
+/// The error of a section, unless the fault is not in the bytes.
+fn as(e: anyerror, section: DecodeError) DecodeError {
+    return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooMany => error.TooMany,
+        else => section,
+    };
+}
+
+fn decode(allocator: std.mem.Allocator, data: []const u8) DecodeError!Module {
+    if (data.len > MAX_MODULE) return error.TooMany;
     var reader = Reader.init(data);
 
-    // Check magic
     const magic = reader.readBytes(4) catch return error.InvalidMagic;
-    if (!std.mem.eql(u8, magic, &MAGIC)) {
-        return error.InvalidMagic;
-    }
-
-    // Check version
+    if (!std.mem.eql(u8, magic, &MAGIC)) return error.InvalidMagic;
     const version = reader.readBytes(4) catch return error.InvalidVersion;
-    if (!std.mem.eql(u8, version, &VERSION)) {
-        return error.InvalidVersion;
-    }
+    if (!std.mem.eql(u8, version, &VERSION)) return error.InvalidVersion;
 
     var module = Module{ .allocator = allocator };
     errdefer module.deinit();
 
-    // Temporary lists for building
-    var types_list = std.ArrayList(FuncType).empty;
-    defer types_list.deinit(allocator);
-    var imports_list = std.ArrayList(Import).empty;
-    defer imports_list.deinit(allocator);
-    var func_types_list = std.ArrayList(u32).empty;
-    defer func_types_list.deinit(allocator);
-    var tables_list = std.ArrayList(TableType).empty;
-    defer tables_list.deinit(allocator);
-    var memories_list = std.ArrayList(MemType).empty;
-    defer memories_list.deinit(allocator);
-    var globals_list = std.ArrayList(Module.Global).empty;
-    defer globals_list.deinit(allocator);
-    var exports_list = std.ArrayList(Export).empty;
-    defer exports_list.deinit(allocator);
-    var codes_list = std.ArrayList(Module.Code).empty;
-    defer codes_list.deinit(allocator);
-    var custom_list = std.ArrayList(Module.CustomSection).empty;
-    defer custom_list.deinit(allocator);
-    var datas_list = std.ArrayList(types.Data).empty;
-    defer datas_list.deinit(allocator);
-    var elements_list = std.ArrayList(types.Elem).empty;
-    defer elements_list.deinit(allocator);
+    var custom: List(Module.CustomSection) = .empty;
+    defer custom.deinit(allocator);
 
-    // The `defer …deinit(allocator)` above each list frees only the list's own
-    // backing array — NOT the allocations the parsed elements own (type
-    // param/result slices, import and export names, global/data init bytes,
-    // per-function local declarations). Ownership does not move into `module`
-    // until the toOwnedSlice block at the very bottom, so a parse error in any
-    // later section left everything parsed so far unreachable and unfreed.
-    // Feeding a stream of malformed modules leaked memory without bound.
-    errdefer {
-        for (types_list.items) |t| {
-            allocator.free(t.params);
-            allocator.free(t.results);
-        }
-        for (imports_list.items) |imp| {
-            allocator.free(imp.module);
-            allocator.free(imp.name);
-        }
-        for (globals_list.items) |g| allocator.free(g.init);
-        for (exports_list.items) |e| allocator.free(e.name);
-        for (codes_list.items) |c| allocator.free(c.locals);
-        for (custom_list.items) |cs| allocator.free(cs.name);
-        for (datas_list.items) |d| {
-            allocator.free(d.init);
-            switch (d.mode) {
-                .active => |active| allocator.free(active.offset.instrs),
-                .passive => {},
-            }
-        }
-        for (elements_list.items) |e| {
-            if (e.owns_init_bytes) {
-                for (e.init) |ie| allocator.free(ie.instrs);
-            }
-            allocator.free(e.init);
-        }
-    }
+    // Binary Format §5.5.2: each section at most once and in this order, custom
+    // sections anywhere. The data count stands before the code that needs it.
+    const order = [_]u8{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 10 };
+    var last: u8 = 0;
 
-    // Binary Format §5.5.2: the non-custom sections must appear at most once
-    // and in increasing order of section id (custom sections may appear
-    // anywhere). Accepting a repeated or out-of-order section means two
-    // decoders can disagree about which of two conflicting sections wins —
-    // exactly the ambiguity a validator exists to remove.
-    var last_section_id: u8 = 0;
-
-    // Parse sections
     while (!reader.isEof()) {
-        const section_id_byte = reader.readByte() catch break;
-        const section_id: SectionId = @enumFromInt(section_id_byte);
-        if (section_id != .custom) {
-            if (section_id_byte <= last_section_id) return error.InvalidSection;
-            last_section_id = section_id_byte;
+        const id = try reader.readByte();
+        if (id >= order.len) return error.InvalidSection;
+        if (id != 0) {
+            if (order[id] <= last) return error.InvalidSection;
+            last = order[id];
         }
-        const section_size = reader.readU32() catch return error.InvalidSection;
-
-        if (reader.pos + section_size > reader.data.len) {
-            return error.UnexpectedEof;
-        }
-
-        const section_end = reader.pos + section_size;
-        var section_reader = Reader.init(reader.data[reader.pos..section_end]);
-
-        switch (section_id) {
+        const size = reader.readU32() catch return error.InvalidSection;
+        var r = Reader.init(try reader.readBytes(size));
+        const section: SectionId = @enumFromInt(id);
+        switch (section) {
             .custom => {
-                const name = section_reader.readName(allocator) catch continue;
-                const remaining_data = section_reader.data[section_reader.pos..];
-                custom_list.append(allocator, .{
-                    .name = name,
-                    .data = remaining_data,
-                }) catch return error.OutOfMemory;
+                const name = r.readName() catch return error.InvalidSection;
+                if (custom.items.len == MAX_ITEMS) return error.TooMany;
+                try custom.append(allocator, .{ .name = name, .data = r.data[r.pos..] });
+                continue;
             },
-
-            .type => {
-                const count = section_reader.readCount() catch return error.InvalidSection;
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
-                    const ft = parseType(allocator, &section_reader) catch return error.InvalidFuncType;
-                    types_list.append(allocator, ft) catch return error.OutOfMemory;
-                }
-            },
-
-            .import => {
-                const count = section_reader.readCount() catch return error.InvalidSection;
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
-                    const imp = parseImport(allocator, &section_reader) catch return error.InvalidImport;
-                    imports_list.append(allocator, imp) catch return error.OutOfMemory;
-
-                    // Count imports by kind
-                    switch (imp.desc) {
-                        .func => module.import_func_count += 1,
-                        .table => module.import_table_count += 1,
-                        .mem => module.import_mem_count += 1,
-                        .global => module.import_global_count += 1,
-                    }
-                }
-            },
-
-            .function => {
-                const count = section_reader.readCount() catch return error.InvalidSection;
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
-                    const type_idx = section_reader.readU32() catch return error.InvalidSection;
-                    func_types_list.append(allocator, type_idx) catch return error.OutOfMemory;
-                }
-            },
-
-            .table => {
-                const count = section_reader.readCount() catch return error.InvalidSection;
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
-                    const tt = section_reader.readTableType() catch return error.InvalidSection;
-                    tables_list.append(allocator, tt) catch return error.OutOfMemory;
-                }
-            },
-
-            .memory => {
-                const count = section_reader.readCount() catch return error.InvalidSection;
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
-                    const mt = section_reader.readMemType() catch return error.InvalidSection;
-                    memories_list.append(allocator, mt) catch return error.OutOfMemory;
-                }
-            },
-
-            .global => {
-                const count = section_reader.readCount() catch return error.InvalidSection;
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
-                    const g = parseGlobal(allocator, &section_reader) catch return error.InvalidGlobal;
-                    globals_list.append(allocator, g) catch return error.OutOfMemory;
-                }
-            },
-
-            .@"export" => {
-                const count = section_reader.readCount() catch return error.InvalidSection;
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
-                    const exp = parseExport(allocator, &section_reader) catch return error.InvalidExport;
-                    exports_list.append(allocator, exp) catch return error.OutOfMemory;
-                }
-            },
-
-            .start => {
-                module.start = section_reader.readU32() catch return error.InvalidSection;
-            },
-
-            .element => {
-                const count = section_reader.readCount() catch return error.InvalidSection;
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
-                    const elem = parseElement(allocator, &section_reader) catch return error.InvalidElement;
-                    elements_list.append(allocator, elem) catch return error.OutOfMemory;
-                }
-            },
-
-            .code => {
-                const count = section_reader.readCount() catch return error.InvalidSection;
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
-                    const code = parseCode(allocator, &section_reader) catch return error.InvalidCode;
-                    codes_list.append(allocator, code) catch return error.OutOfMemory;
-                }
-            },
-
-            .data => {
-                const count = section_reader.readCount() catch return error.InvalidSection;
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
-                    const data_entry = parseDataEntry(allocator, &section_reader) catch return error.InvalidData;
-                    datas_list.append(allocator, data_entry) catch return error.OutOfMemory;
-                }
-            },
-
-            .data_count => {
-                // Skip - just a count for validation
-            },
-
-            _ => {
-                // Unknown section - skip
-            },
+            .type => module.types = try vec(FuncType, allocator, &r, MAX_ITEMS, parseType, freeType, error.InvalidFuncType),
+            .import => module.imports = try vec(Import, allocator, &r, MAX_ITEMS, parseImport, null, error.InvalidImport),
+            .function => module.func_types = try vec(u32, allocator, &r, MAX_ITEMS, parseIndex, null, error.InvalidSection),
+            .table => module.tables = try vec(TableType, allocator, &r, MAX_TABLES, parseTable, null, error.InvalidSection),
+            .memory => module.memories = try vec(MemType, allocator, &r, MAX_TABLES, parseMemory, null, error.InvalidSection),
+            .global => module.globals = try vec(Module.Global, allocator, &r, MAX_ITEMS, parseGlobal, null, error.InvalidGlobal),
+            .@"export" => module.exports = try vec(Export, allocator, &r, MAX_ITEMS, parseExport, null, error.InvalidExport),
+            .start => module.start = r.readU32() catch return error.InvalidSection,
+            .element => module.elements = try vec(types.Elem, allocator, &r, MAX_SEGMENTS, parseElement, freeElem, error.InvalidElement),
+            .code => module.codes = try vec(Module.Code, allocator, &r, MAX_ITEMS, parseCode, freeCode, error.InvalidCode),
+            .data => module.datas = try vec(types.Data, allocator, &r, MAX_SEGMENTS, parseDataEntry, null, error.InvalidData),
+            .data_count => module.data_count = r.readU32() catch return error.InvalidSection,
+            _ => return error.InvalidSection,
         }
-
-        reader.pos = section_end;
+        if (!r.isEof()) return error.InvalidSection;
     }
 
-    // Transfer ownership
-    module.types = types_list.toOwnedSlice(allocator) catch return error.OutOfMemory;
-    module.imports = imports_list.toOwnedSlice(allocator) catch return error.OutOfMemory;
-    module.func_types = func_types_list.toOwnedSlice(allocator) catch return error.OutOfMemory;
-    module.tables = tables_list.toOwnedSlice(allocator) catch return error.OutOfMemory;
-    module.memories = memories_list.toOwnedSlice(allocator) catch return error.OutOfMemory;
-    module.globals = globals_list.toOwnedSlice(allocator) catch return error.OutOfMemory;
-    module.exports = exports_list.toOwnedSlice(allocator) catch return error.OutOfMemory;
-    module.codes = codes_list.toOwnedSlice(allocator) catch return error.OutOfMemory;
-    module.custom_sections = custom_list.toOwnedSlice(allocator) catch return error.OutOfMemory;
-    module.datas = datas_list.toOwnedSlice(allocator) catch return error.OutOfMemory;
-    module.elements = elements_list.toOwnedSlice(allocator) catch return error.OutOfMemory;
-
+    if (module.codes.len != module.func_types.len) return error.InvalidCode;
+    if (module.data_count) |n| if (n != module.datas.len) return error.InvalidData;
+    module.custom_sections = try custom.toOwnedSlice(allocator);
+    try indexSpaces(&module);
     return module;
+}
+
+fn vec(
+    comptime T: type,
+    allocator: std.mem.Allocator,
+    r: *Reader,
+    max: u32,
+    comptime item: anytype,
+    comptime free: ?fn (std.mem.Allocator, T) void,
+    comptime fault: DecodeError,
+) DecodeError![]T {
+    const count = r.readVec(max) catch |e| return as(e, error.InvalidSection);
+    const list = try allocator.alloc(T, count);
+    var done: usize = 0;
+    errdefer {
+        if (free) |f| for (list[0..done]) |x| f(allocator, x);
+        allocator.free(list);
+    }
+    for (list) |*x| {
+        x.* = item(allocator, r) catch |e| return as(e, fault);
+        done += 1;
+    }
+    return list;
+}
+
+fn indexSpaces(m: *Module) DecodeError!void {
+    for (m.imports) |imp| switch (imp.desc) {
+        .func => m.import_func_count += 1,
+        .table => m.import_table_count += 1,
+        .mem => m.import_mem_count += 1,
+        .global => m.import_global_count += 1,
+    };
+    const a = m.allocator;
+    m.funcs = try a.alloc(u32, m.import_func_count + m.func_types.len);
+    m.import_funcs = try a.alloc(u32, m.import_func_count);
+    m.tables_all = try a.alloc(TableType, m.import_table_count + m.tables.len);
+    m.mems = try a.alloc(MemType, m.import_mem_count + m.memories.len);
+    m.globals_all = try a.alloc(GlobalType, m.import_global_count + m.globals.len);
+    var f: usize = 0;
+    var t: usize = 0;
+    var mem: usize = 0;
+    var g: usize = 0;
+    for (m.imports, 0..) |imp, i| switch (imp.desc) {
+        .func => |x| {
+            m.funcs[f] = x;
+            m.import_funcs[f] = @intCast(i);
+            f += 1;
+        },
+        .table => |x| {
+            m.tables_all[t] = x;
+            t += 1;
+        },
+        .mem => |x| {
+            m.mems[mem] = x;
+            mem += 1;
+        },
+        .global => |x| {
+            m.globals_all[g] = x;
+            g += 1;
+        },
+    };
+    @memcpy(m.funcs[f..], m.func_types);
+    @memcpy(m.tables_all[t..], m.tables);
+    @memcpy(m.mems[mem..], m.memories);
+    for (m.globals_all[g..], m.globals) |*to, from| to.* = from.type;
+}
+
+fn parseIndex(_: std.mem.Allocator, r: *Reader) !u32 {
+    return r.readU32();
+}
+
+fn parseTable(_: std.mem.Allocator, r: *Reader) !TableType {
+    return r.readTableType();
+}
+
+fn parseMemory(_: std.mem.Allocator, r: *Reader) !MemType {
+    return r.readMemType();
 }
 
 fn parseType(allocator: std.mem.Allocator, reader: *Reader) !FuncType {
     const form = try reader.readByte();
     if (form != 0x60) return error.InvalidFuncType;
 
-    // Params. `readCount` bounds the declared length by the bytes that remain,
-    // so a forged count cannot drive a huge up-front allocation.
-    const param_count = try reader.readCount();
-    const params = try allocator.alloc(ValType, param_count);
+    const params = try valTypes(allocator, reader, MAX_PARAMS);
     errdefer allocator.free(params);
-    for (params) |*p| {
-        p.* = try reader.readValType();
-    }
-
-    // Results
-    const result_count = try reader.readCount();
-    const results = try allocator.alloc(ValType, result_count);
-    errdefer allocator.free(results);
-    for (results) |*r| {
-        r.* = try reader.readValType();
-    }
-
-    return .{ .params = params, .results = results };
+    return .{ .params = params, .results = try valTypes(allocator, reader, MAX_RESULTS) };
 }
 
-fn parseImport(allocator: std.mem.Allocator, reader: *Reader) !Import {
-    const module_name = try reader.readName(allocator);
-    errdefer allocator.free(module_name);
+fn valTypes(allocator: std.mem.Allocator, reader: *Reader, max: u32) ![]ValType {
+    const list = try allocator.alloc(ValType, try reader.readVec(max));
+    errdefer allocator.free(list);
+    for (list) |*t| t.* = try reader.readValType();
+    return list;
+}
 
-    const name = try reader.readName(allocator);
-    errdefer allocator.free(name);
-
-    const kind_byte = try reader.readByte();
-    // `@enumFromInt` on an out-of-range value is illegal behavior — it panics
-    // in safe builds. The kind byte comes straight off the wire, so an invalid
-    // one must be an error, not a host crash.
-    const kind: ExternKind = std.enums.fromInt(ExternKind, kind_byte) orelse
+fn parseImport(_: std.mem.Allocator, reader: *Reader) !Import {
+    const module_name = try reader.readName();
+    const name = try reader.readName();
+    const kind = std.enums.fromInt(ExternKind, try reader.readByte()) orelse
         return error.InvalidImport;
-
-    const desc: Import.ImportDesc = switch (kind) {
-        .func => .{ .func = try reader.readU32() },
-        .table => .{ .table = try reader.readTableType() },
-        .mem => .{ .mem = try reader.readMemType() },
-        .global => .{ .global = try reader.readGlobalType() },
-    };
-
     return .{
         .module = module_name,
         .name = name,
-        .desc = desc,
-    };
-}
-
-fn parseExport(allocator: std.mem.Allocator, reader: *Reader) !Export {
-    const name = try reader.readName(allocator);
-    errdefer allocator.free(name);
-
-    const kind_byte = try reader.readByte();
-    const kind: ExternKind = std.enums.fromInt(ExternKind, kind_byte) orelse
-        return error.InvalidExport;
-    const idx = try reader.readU32();
-
-    return .{
-        .name = name,
-        .desc = .{
-            .kind = kind,
-            .idx = idx,
+        .desc = switch (kind) {
+            .func => .{ .func = try reader.readU32() },
+            .table => .{ .table = try reader.readTableType() },
+            .mem => .{ .mem = try reader.readMemType() },
+            .global => .{ .global = try reader.readGlobalType() },
         },
     };
 }
 
-fn parseGlobal(allocator: std.mem.Allocator, reader: *Reader) !Module.Global {
+fn parseExport(_: std.mem.Allocator, reader: *Reader) !Export {
+    const name = try reader.readName();
+    const kind = std.enums.fromInt(ExternKind, try reader.readByte()) orelse
+        return error.InvalidExport;
+    return .{ .name = name, .desc = .{ .kind = kind, .idx = try reader.readU32() } };
+}
+
+fn parseGlobal(_: std.mem.Allocator, reader: *Reader) !Module.Global {
     const gt = try reader.readGlobalType();
-
-    const init = try allocator.dupe(u8, try readConstExpr(reader));
-
-    return .{
-        .type = gt,
-        .init = init,
-    };
+    return .{ .type = gt, .init = try readConstExpr(reader) };
 }
 
+/// Binary Format §5.5.13: the declared size bounds the function. The validator
+/// reads the body and refuses one whose last `end` is not its last byte.
 fn parseCode(allocator: std.mem.Allocator, reader: *Reader) !Module.Code {
-    // Binary Format §5.5.13: `code := size:u32 code:func`, where `size` is the
-    // byte length of the function that follows. It was previously discarded on
-    // the grounds that position tracking makes it redundant — but that means a
-    // module whose declared size disagrees with its actual body is ACCEPTED,
-    // and the two decoders (ours and any other) then disagree about where the
-    // next function begins. Validate it against what we actually consume.
-    const declared_size = try reader.readU32();
-    if (declared_size > reader.remaining()) return error.InvalidCode;
-    const func_start = reader.pos;
+    const size = try reader.readU32();
+    if (size > MAX_FUNC_BODY) return error.TooMany;
+    var r = Reader.init(try reader.readBytes(size));
 
-    // Parse locals
-    const local_count = try reader.readCount();
-    const locals = try allocator.alloc(Module.LocalDecl, local_count);
+    const locals = try allocator.alloc(Module.LocalDecl, try r.readVec(MAX_FUNC_LOCALS));
     errdefer allocator.free(locals);
-
-    // Each declaration carries a repeat count; the SUM is what gets allocated
-    // per call frame. Sum with overflow checking and bound it, otherwise a
-    // handful of declarations each claiming 2^32-1 locals either wraps or
-    // demands a terabyte-scale frame.
-    var total_locals: u64 = 0;
+    var total: u64 = 0;
     for (locals) |*l| {
-        l.count = try reader.readU32();
-        l.val_type = try reader.readValType();
-        total_locals += l.count;
-        if (total_locals > MAX_FUNC_LOCALS) return error.TooManyLocals;
+        l.count = try r.readU32();
+        l.val_type = try r.readValType();
+        total += l.count;
+        // More than a u32 holds is malformed; the limit is ours.
+        if (total > std.math.maxInt(u32)) return error.InvalidCode;
+        if (total > MAX_FUNC_LOCALS) return error.TooMany;
+        l.end = @intCast(total);
     }
-
-    // Body is remaining bytes (including end opcode)
-    const body_start = reader.pos;
-
-    // Skip to find end of function.
-    //
-    // Every opcode with immediates must consume them here, or an immediate
-    // byte gets mistaken for an opcode and the body boundary lands in the
-    // wrong place — which silently reinterprets the rest of the code section.
-    var depth: u32 = 1;
-    while (depth > 0) {
-        const byte = try reader.readByte();
-        switch (byte) {
-            0x02, 0x03, 0x04 => {
-                depth = try std.math.add(u32, depth, 1); // block, loop, if
-                _ = try reader.readBlockType();
-            },
-            0x0B => depth -= 1, // end
-            0x41 => _ = try reader.readI32(),
-            0x42 => _ = try reader.readI64(),
-            0x43 => _ = try reader.readBytes(4),
-            0x44 => _ = try reader.readBytes(8),
-            // br, br_if, call, local.*, global.*, table.get, table.set
-            0x0C, 0x0D, 0x10, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26 => _ = try reader.readU32(),
-            0x0E => {
-                // br_table: a vector of `count` labels plus the default label.
-                const count = try reader.readCount();
-                var i: u32 = 0;
-                while (i <= count) : (i += 1) _ = try reader.readU32();
-            },
-            0x1C => {
-                // select_t: a vector of result value types
-                const count = try reader.readCount();
-                var i: u32 = 0;
-                while (i < count) : (i += 1) _ = try reader.readByte();
-            },
-            0x28...0x3E => {
-                _ = try reader.readU32(); // align
-                _ = try reader.readU32(); // offset
-            },
-            0x3F, 0x40 => _ = try reader.readU32(),
-            0x11 => {
-                _ = try reader.readU32();
-                _ = try reader.readU32();
-            },
-            0xD0 => _ = try reader.readByte(), // ref.null <reftype>
-            0xD2 => _ = try reader.readU32(), // ref.func <funcidx>
-            0xFC => {
-                // Prefixed (saturating-truncation / bulk-memory) family
-                const sub = try reader.readU32();
-                switch (sub) {
-                    0...7 => {}, // i32/i64.trunc_sat_* — no immediates
-                    8 => { // memory.init dataidx memidx
-                        _ = try reader.readU32();
-                        _ = try reader.readU32();
-                    },
-                    9 => _ = try reader.readU32(), // data.drop dataidx
-                    10 => { // memory.copy src dst
-                        _ = try reader.readU32();
-                        _ = try reader.readU32();
-                    },
-                    11 => _ = try reader.readU32(), // memory.fill memidx
-                    12 => { // table.init elemidx tableidx
-                        _ = try reader.readU32();
-                        _ = try reader.readU32();
-                    },
-                    13 => _ = try reader.readU32(), // elem.drop elemidx
-                    14 => { // table.copy dst src
-                        _ = try reader.readU32();
-                        _ = try reader.readU32();
-                    },
-                    15, 16, 17 => _ = try reader.readU32(), // table.grow/size/fill
-                    else => return error.InvalidCode,
-                }
-            },
-            else => {},
-        }
-    }
-
-    if (reader.pos - func_start != declared_size) return error.InvalidCode;
-
-    return .{
-        .locals = locals,
-        .body = reader.data[body_start..reader.pos],
-    };
+    return .{ .locals = locals, .body = r.data[r.pos..], .local_count = @intCast(total) };
 }
 
-/// Consume a constant expression (`expr` terminated by the `end` opcode,
-/// 0x0B) and return the encoded bytes, borrowed from the reader's buffer.
-/// Every constant opcode's immediates must be consumed, or an immediate byte
-/// gets mistaken for the terminator.
+fn freeCode(allocator: std.mem.Allocator, code: Module.Code) void {
+    allocator.free(code.locals);
+}
+
+/// The bytes of a constant expression with its `end`, borrowed from the
+/// reader's buffer. Every constant opcode's immediates are consumed, or an
+/// immediate byte gets mistaken for the terminator.
 fn readConstExpr(reader: *Reader) ![]const u8 {
     const start = reader.pos;
     while (true) {
-        const byte = try reader.readByte();
-        if (byte == 0x0B) break; // end
-        switch (byte) {
+        switch (try reader.readByte()) {
+            0x0B => break, // end
             0x41 => _ = try reader.readI32(), // i32.const
             0x42 => _ = try reader.readI64(), // i64.const
             0x43 => _ = try reader.readBytes(4), // f32.const
             0x44 => _ = try reader.readBytes(8), // f64.const
-            0x23 => _ = try reader.readU32(), // global.get
-            0xD0 => _ = try reader.readByte(), // ref.null
-            0xD2 => _ = try reader.readU32(), // ref.func
-            else => {},
+            0x23, 0xD2 => _ = try reader.readU32(), // global.get, ref.func
+            0xD0 => _ = try reader.readRefType(), // ref.null
+            else => return error.InvalidConstExpr,
         }
     }
     return reader.data[start..reader.pos];
@@ -973,143 +707,46 @@ fn parseElement(allocator: std.mem.Allocator, reader: *Reader) !types.Elem {
     const is_passive_or_declarative = (flags & 0x01) != 0;
     const has_explicit_table = (flags & 0x02) != 0;
 
-    var table_idx: u32 = 0;
-    var offset_bytes: []const u8 = &.{};
-
-    if (!is_passive_or_declarative) {
-        // Active segment: optional table index, then the offset expression.
-        if (has_explicit_table) table_idx = try reader.readU32();
-        offset_bytes = try readConstExpr(reader);
-    }
+    const mode: types.Elem.Mode = if (is_passive_or_declarative)
+        (if (has_explicit_table) .declarative else .passive)
+    else
+        .{ .active = .{
+            .table_idx = if (has_explicit_table) try reader.readU32() else 0,
+            .offset = .{ .instrs = try readConstExpr(reader) },
+        } };
 
     // Element kind / reference type byte. Present for every form except the
-    // two "active, table 0, funcidx vector" shorthands (flags 0 and 4).
+    // two "active, table 0" shorthands (flags 0 and 4).
     var elem_type: ValType = .funcref;
     if (flags != 0 and flags != 4) {
         if (uses_expressions) {
-            elem_type = try reader.readValType();
-        } else {
-            const kind = try reader.readByte();
-            if (kind != 0x00) return error.InvalidElement; // only elemkind 0 (funcref) exists
-            elem_type = .funcref;
+            elem_type = try reader.readRefType();
+        } else if (try reader.readByte() != 0x00) {
+            return error.InvalidElement; // only elemkind 0 (funcref) exists
         }
     }
 
     const count = try reader.readCount();
-    const inits = try allocator.alloc(types.InitExpr, count);
-    errdefer allocator.free(inits);
-
-    // Track how many synthesized encodings have been allocated so a failure
-    // partway through the vector frees exactly those, and no more.
-    var built: usize = 0;
-    errdefer if (!uses_expressions) {
-        for (inits[0..built]) |ie| allocator.free(ie.instrs);
-    };
-
-    for (inits) |*ie| {
-        if (uses_expressions) {
-            ie.* = .{ .instrs = try readConstExpr(reader) };
-        } else {
-            // A bare funcidx; synthesize the equivalent `ref.func x; end`
-            // encoding so the interpreter's single evalInitExpr path handles
-            // both forms identically.
-            const func_idx = try reader.readU32();
-            var buf: [6]u8 = undefined;
-            buf[0] = 0xD2; // ref.func
-            var n: usize = 1;
-            var v = func_idx;
-            while (true) {
-                var b: u8 = @intCast(v & 0x7F);
-                v >>= 7;
-                if (v != 0) b |= 0x80;
-                buf[n] = b;
-                n += 1;
-                if (v == 0) break;
-            }
-            buf[n] = 0x0B; // end
-            n += 1;
-            ie.* = .{ .instrs = try allocator.dupe(u8, buf[0..n]) };
-        }
-        built += 1;
+    if (uses_expressions) {
+        const list = try allocator.alloc(types.InitExpr, count);
+        errdefer allocator.free(list);
+        for (list) |*x| x.* = .{ .instrs = try readConstExpr(reader) };
+        return .{ .type = elem_type, .init = .{ .exprs = list }, .mode = mode };
     }
-
-    // Owned only for the synthesized-encoding path; the expression path
-    // borrows from the module buffer. Track which so deinit frees correctly.
-    return .{
-        .type = elem_type,
-        .init = inits,
-        .owns_init_bytes = !uses_expressions,
-        .mode = if (is_passive_or_declarative)
-            (if (has_explicit_table) types.Elem.Mode{ .declarative = {} } else types.Elem.Mode{ .passive = {} })
-        else
-            types.Elem.Mode{ .active = .{ .table_idx = table_idx, .offset = .{ .instrs = offset_bytes } } },
-    };
+    const list = try allocator.alloc(u32, count);
+    errdefer allocator.free(list);
+    for (list) |*x| x.* = try reader.readU32();
+    return .{ .type = elem_type, .init = .{ .funcs = list }, .mode = mode };
 }
 
-fn parseDataEntry(allocator: std.mem.Allocator, reader: *Reader) !types.Data {
+fn parseDataEntry(_: std.mem.Allocator, reader: *Reader) !types.Data {
     const flags = try reader.readU32();
-
-    switch (flags) {
-        0 => {
-            // Active data with memory 0 and offset expression
-            const expr_instrs = try allocator.dupe(u8, try readConstExpr(reader));
-            // The data-length read below can fail on a malformed module; without
-            // this the offset expression leaks on that path.
-            errdefer allocator.free(expr_instrs);
-
-            // Read data bytes
-            // `readBytes` bounds-checks `data_len` (attacker-controlled) before
-            // slicing; the previous direct slice panicked on an over-long
-            // declared length.
-            const data_len = try reader.readU32();
-            const init = try allocator.dupe(u8, try reader.readBytes(data_len));
-
-            return .{
-                .init = init,
-                .mode = .{ .active = .{
-                    .mem_idx = 0,
-                    .offset = .{ .instrs = expr_instrs },
-                } },
-            };
-        },
-        1 => {
-            // Passive data segment
-            // `readBytes` bounds-checks `data_len` (attacker-controlled) before
-            // slicing; the previous direct slice panicked on an over-long
-            // declared length.
-            const data_len = try reader.readU32();
-            const init = try allocator.dupe(u8, try reader.readBytes(data_len));
-
-            return .{
-                .init = init,
-                .mode = .passive,
-            };
-        },
-        2 => {
-            // Active data with explicit memory index
-            const mem_idx = try reader.readU32();
-
-            const expr_instrs = try allocator.dupe(u8, try readConstExpr(reader));
-            // The data-length read below can fail on a malformed module; without
-            // this the offset expression leaks on that path.
-            errdefer allocator.free(expr_instrs);
-
-            // `readBytes` bounds-checks `data_len` (attacker-controlled) before
-            // slicing; the previous direct slice panicked on an over-long
-            // declared length.
-            const data_len = try reader.readU32();
-            const init = try allocator.dupe(u8, try reader.readBytes(data_len));
-
-            return .{
-                .init = init,
-                .mode = .{ .active = .{
-                    .mem_idx = mem_idx,
-                    .offset = .{ .instrs = expr_instrs },
-                } },
-            };
-        },
-        else => return error.InvalidData,
-    }
+    if (flags > 2) return error.InvalidData;
+    const mode: types.Data.Mode = if (flags == 1) .passive else .{ .active = .{
+        .mem_idx = if (flags == 2) try reader.readU32() else 0,
+        .offset = .{ .instrs = try readConstExpr(reader) },
+    } };
+    return .{ .init = try reader.readBytes(try reader.readU32()), .mode = mode };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

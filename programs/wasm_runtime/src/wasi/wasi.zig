@@ -9,12 +9,14 @@
 //! • fd_write - Write to file descriptor
 //! • fd_read - Read from file descriptor
 //! • fd_close - Close file descriptor
-//! • fd_seek - Seek in file descriptor
 //! • proc_exit - Exit process
 //! • args_get, args_sizes_get - Command line arguments
 //! • environ_get, environ_sizes_get - Environment variables
 //! • clock_time_get - Get current time
 //! • random_get - Get random bytes
+//!
+//! Every other function answers ENOSYS. There are no files and no directories:
+//! a guest has the three standard descriptors and no way to open another.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -143,41 +145,6 @@ pub const ClockId = enum(u32) {
     thread_cputime_id = 3,
 };
 
-/// WASI file descriptor rights
-pub const Rights = packed struct(u64) {
-    fd_datasync: bool = false,
-    fd_read: bool = false,
-    fd_seek: bool = false,
-    fd_fdstat_set_flags: bool = false,
-    fd_sync: bool = false,
-    fd_tell: bool = false,
-    fd_write: bool = false,
-    fd_advise: bool = false,
-    fd_allocate: bool = false,
-    path_create_directory: bool = false,
-    path_create_file: bool = false,
-    path_link_source: bool = false,
-    path_link_target: bool = false,
-    path_open: bool = false,
-    fd_readdir: bool = false,
-    path_readlink: bool = false,
-    path_rename_source: bool = false,
-    path_rename_target: bool = false,
-    path_filestat_get: bool = false,
-    path_filestat_set_size: bool = false,
-    path_filestat_set_times: bool = false,
-    fd_filestat_get: bool = false,
-    fd_filestat_set_size: bool = false,
-    fd_filestat_set_times: bool = false,
-    path_symlink: bool = false,
-    path_remove_directory: bool = false,
-    path_unlink_file: bool = false,
-    poll_fd_readwrite: bool = false,
-    sock_shutdown: bool = false,
-    sock_accept: bool = false,
-    _padding: u34 = 0,
-};
-
 /// WASI configuration
 pub const Config = struct {
     args: []const []const u8 = &.{},
@@ -185,24 +152,7 @@ pub const Config = struct {
     stdin: ?std.Io.File = null,
     stdout: ?std.Io.File = null,
     stderr: ?std.Io.File = null,
-    /// NOT IMPLEMENTED — accepted for forward compatibility and currently
-    /// DISCARDED by `WasiInstance.init`. No filesystem is exposed to the
-    /// guest; only the three standard FDs exist. Do not rely on this field as
-    /// a sandbox boundary: setting it grants nothing and restricts nothing.
-    preopens: []const Preopen = &.{},
-
-    pub const Preopen = struct {
-        guest_path: []const u8,
-        host_path: []const u8,
-    };
-};
-
-/// File descriptor state
-const Fd = struct {
-    file: ?std.Io.File,
-    preopen_path: ?[]const u8,
-    rights: Rights,
-    fdflags: u16,
+    limits: interpreter.Limits = .{},
 };
 
 /// WASI-enabled instance wrapper
@@ -211,44 +161,23 @@ pub const WasiInstance = struct {
     instance: Instance,
     config: Config,
 
-    /// Open file descriptors
-    fds: std.ArrayList(Fd),
+    /// Standard input, output and error, by descriptor.
+    files: [3]std.Io.File,
 
     /// Exit code (set by proc_exit)
     exit_code: ?u32 = null,
 
     pub fn init(allocator: std.mem.Allocator, module: *const Module, config: Config) !WasiInstance {
-        var wasi = WasiInstance{
+        return .{
             .allocator = allocator,
-            .instance = try Instance.init(allocator, module),
+            .instance = try Instance.initOptions(allocator, module, .{ .limits = config.limits }),
             .config = config,
-            .fds = .empty,
+            .files = .{
+                config.stdin orelse std.Io.File.stdin(),
+                config.stdout orelse std.Io.File.stdout(),
+                config.stderr orelse std.Io.File.stderr(),
+            },
         };
-
-        // Set up standard FDs
-        try wasi.fds.append(allocator, .{
-            .file = config.stdin orelse std.Io.File.stdin(),
-            .preopen_path = null,
-            .rights = .{ .fd_read = true },
-            .fdflags = 0,
-        });
-        try wasi.fds.append(allocator, .{
-            .file = config.stdout orelse std.Io.File.stdout(),
-            .preopen_path = null,
-            .rights = .{ .fd_write = true },
-            .fdflags = 0,
-        });
-        try wasi.fds.append(allocator, .{
-            .file = config.stderr orelse std.Io.File.stderr(),
-            .preopen_path = null,
-            .rights = .{ .fd_write = true },
-            .fdflags = 0,
-        });
-
-        // Set up preopens (skip for MVP - complex to handle properly)
-        _ = config.preopens;
-
-        return wasi;
     }
 
     /// Set up the import resolver on the instance
@@ -274,79 +203,47 @@ pub const WasiInstance = struct {
             return error.InvalidFunction;
         }
 
-        // Dispatch to WASI functions
-        if (std.mem.eql(u8, func_name, "fd_write")) {
-            return self.fdWrite(args);
-        } else if (std.mem.eql(u8, func_name, "fd_read")) {
-            return self.fdRead(args);
-        } else if (std.mem.eql(u8, func_name, "fd_close")) {
-            return self.fdClose(args);
-        } else if (std.mem.eql(u8, func_name, "proc_exit")) {
-            return self.procExit(args);
-        } else if (std.mem.eql(u8, func_name, "args_sizes_get")) {
-            return self.argsSizesGet(args);
-        } else if (std.mem.eql(u8, func_name, "args_get")) {
-            return self.argsGet(args);
-        } else if (std.mem.eql(u8, func_name, "environ_sizes_get")) {
-            return self.environSizesGet(args);
-        } else if (std.mem.eql(u8, func_name, "environ_get")) {
-            return self.environGet(args);
-        } else if (std.mem.eql(u8, func_name, "clock_time_get")) {
-            return self.clockTimeGet(args);
-        } else if (std.mem.eql(u8, func_name, "random_get")) {
-            return self.randomGet(args);
-        }
-
-        // Unknown WASI function - return ENOSYS
-        return .{ .i32 = @intFromEnum(Errno.nosys) };
+        return self.callWasi(func_name, args);
     }
 
     pub fn deinit(self: *WasiInstance) void {
-        // Close preopened directories (skip stdin/stdout/stderr)
-        if (self.fds.items.len > 3) {
-            for (self.fds.items[3..]) |fd| {
-                _ = fd; // File handles are just ints, no close needed for now
-            }
-        }
-        self.fds.deinit(self.allocator);
         self.instance.deinit();
     }
 
     /// Run the _start function
     pub fn run(self: *WasiInstance) !u32 {
-        _ = self.instance.call("_start", &.{}) catch |err| {
-            if (self.exit_code) |code| return code;
+        return self.runEntry("_start");
+    }
+
+    /// Run an exported function without parameters; its exit code.
+    pub fn runEntry(self: *WasiInstance, name: []const u8) !u32 {
+        _ = self.instance.call(name, &.{}) catch |err| {
+            if (err == error.Exit) return self.exit_code.?;
             return err;
         };
-        return self.exit_code orelse 0;
+        return 0;
     }
 
     /// Call a WASI function
-    pub fn callWasi(self: *WasiInstance, name: []const u8, args: []const Value) !?Value {
-        // Check for WASI import functions
-        if (std.mem.eql(u8, name, "fd_write")) {
-            return self.fdWrite(args);
-        } else if (std.mem.eql(u8, name, "fd_read")) {
-            return self.fdRead(args);
-        } else if (std.mem.eql(u8, name, "fd_close")) {
-            return self.fdClose(args);
-        } else if (std.mem.eql(u8, name, "proc_exit")) {
-            return self.procExit(args);
-        } else if (std.mem.eql(u8, name, "args_sizes_get")) {
-            return self.argsSizesGet(args);
-        } else if (std.mem.eql(u8, name, "args_get")) {
-            return self.argsGet(args);
-        } else if (std.mem.eql(u8, name, "environ_sizes_get")) {
-            return self.environSizesGet(args);
-        } else if (std.mem.eql(u8, name, "environ_get")) {
-            return self.environGet(args);
-        } else if (std.mem.eql(u8, name, "clock_time_get")) {
-            return self.clockTimeGet(args);
-        } else if (std.mem.eql(u8, name, "random_get")) {
-            return self.randomGet(args);
-        }
+    pub fn callWasi(self: *WasiInstance, name: []const u8, args: []const Value) interpreter.TrapError!?Value {
+        const calls = std.StaticStringMap(*const fn (*WasiInstance, []const Value) interpreter.TrapError!?Value).initComptime(.{
+            .{ "fd_write", fdWrite },
+            .{ "fd_read", fdRead },
+            .{ "fd_close", fdClose },
+            .{ "proc_exit", procExit },
+            .{ "args_sizes_get", argsSizesGet },
+            .{ "args_get", argsGet },
+            .{ "environ_sizes_get", environSizesGet },
+            .{ "environ_get", environGet },
+            .{ "clock_time_get", clockTimeGet },
+            .{ "random_get", randomGet },
+        });
+        const f = calls.get(name) orelse return errno(.nosys);
+        return f(self, args);
+    }
 
-        return .{ .i32 = @intFromEnum(Errno.nosys) };
+    fn errno(e: Errno) Value {
+        return .{ .i32 = @intFromEnum(e) };
     }
 
     fn getMemory(self: *WasiInstance) ?*Memory {
@@ -358,181 +255,112 @@ pub const WasiInstance = struct {
     // WASI Functions
     // ═══════════════════════════════════════════════════════════════════════
 
+    /// The most buffers one call takes, as Linux's IOV_MAX.
+    const max_iovs = 1024;
+
+    /// The guest's next buffer of the list at `iovs`, cut so that the sum still
+    /// fits the i32 a caller gets.
+    fn iov(self: *WasiInstance, mem: *Memory, iovs: u32, i: u32, sum: usize) (interpreter.TrapError || error{Fault})![]u8 {
+        const at = @as(u64, iovs) + @as(u64, i) * 8;
+        const ptr = mem.load(u32, at) catch return error.Fault;
+        const len = mem.load(u32, at + 4) catch return error.Fault;
+        const buf = mem.slice(ptr, len) catch return error.Fault;
+        try self.instance.charge(buf.len);
+        return buf[0..@min(buf.len, std.math.maxInt(i32) - sum)];
+    }
+
     /// fd_write(fd, iovs_ptr, iovs_len, nwritten_ptr) -> errno
-    fn fdWrite(self: *WasiInstance, args: []const Value) ?Value {
-        if (args.len < 4) return .{ .i32 = @intFromEnum(Errno.inval) };
-
-        const fd_num: u32 = @bitCast(args[0].asI32());
-        const iovs_ptr: u32 = @bitCast(args[1].asI32());
-        const iovs_len: u32 = @bitCast(args[2].asI32());
-        const nwritten_ptr: u32 = @bitCast(args[3].asI32());
-
-        if (fd_num >= self.fds.items.len) {
-            return .{ .i32 = @intFromEnum(Errno.badf) };
-        }
-
-        const fd = &self.fds.items[fd_num];
-        const file = fd.file orelse return .{ .i32 = @intFromEnum(Errno.badf) };
-        const mem = self.getMemory() orelse return .{ .i32 = @intFromEnum(Errno.fault) };
-        const io = std.Io.Threaded.global_single_threaded.io();
-
-        var total_written: usize = 0;
-
-        var i: u32 = 0;
-        while (i < iovs_len) : (i += 1) {
-            // Both `iovs_ptr` and `iovs_len` are guest-supplied u32s; the
-            // iovec address must be computed in usize or the u32 multiply and
-            // add panic in safe builds long before the bounds check runs.
-            const iov_base_wide = @as(usize, iovs_ptr) + @as(usize, i) * 8;
-            if (iov_base_wide + 8 > mem.data.len) return .{ .i32 = @intFromEnum(Errno.fault) };
-            const iov_base: u32 = @intCast(iov_base_wide);
-
-            // Read iovec: { buf_ptr: u32, buf_len: u32 }
-            const buf_ptr = mem.loadI32(iov_base) catch return .{ .i32 = @intFromEnum(Errno.fault) };
-            const buf_len = mem.loadI32(iov_base + 4) catch return .{ .i32 = @intFromEnum(Errno.fault) };
-
-            if (buf_len == 0) continue;
-
-            const addr: u32 = @bitCast(buf_ptr);
-            const len: usize = @intCast(@as(u32, @bitCast(buf_len)));
-
-            if (addr + len > mem.data.len) {
-                return .{ .i32 = @intFromEnum(Errno.fault) };
-            }
-
-            const buf = mem.data[addr..][0..len];
-            file.writeStreamingAll(io, buf) catch return .{ .i32 = @intFromEnum(Errno.io) };
-            total_written += len;
-        }
-
-        // Write number of bytes written
-        mem.storeI32(nwritten_ptr, @intCast(total_written)) catch {
-            return .{ .i32 = @intFromEnum(Errno.fault) };
-        };
-
-        return .{ .i32 = @intFromEnum(Errno.success) };
+    fn fdWrite(self: *WasiInstance, args: []const Value) interpreter.TrapError!?Value {
+        return self.transfer(args, .write);
     }
 
     /// fd_read(fd, iovs_ptr, iovs_len, nread_ptr) -> errno
-    fn fdRead(self: *WasiInstance, args: []const Value) ?Value {
-        if (args.len < 4) return .{ .i32 = @intFromEnum(Errno.inval) };
-
-        const fd_num: u32 = @bitCast(args[0].asI32());
-        const iovs_ptr: u32 = @bitCast(args[1].asI32());
-        const iovs_len: u32 = @bitCast(args[2].asI32());
-        const nread_ptr: u32 = @bitCast(args[3].asI32());
-
-        if (fd_num >= self.fds.items.len) {
-            return .{ .i32 = @intFromEnum(Errno.badf) };
-        }
-
-        const fd = &self.fds.items[fd_num];
-        const file = fd.file orelse return .{ .i32 = @intFromEnum(Errno.badf) };
-        const mem = self.getMemory() orelse return .{ .i32 = @intFromEnum(Errno.fault) };
-        const io = std.Io.Threaded.global_single_threaded.io();
-
-        var total_read: usize = 0;
-
-        var i: u32 = 0;
-        while (i < iovs_len) : (i += 1) {
-            // Both `iovs_ptr` and `iovs_len` are guest-supplied u32s; the
-            // iovec address must be computed in usize or the u32 multiply and
-            // add panic in safe builds long before the bounds check runs.
-            const iov_base_wide = @as(usize, iovs_ptr) + @as(usize, i) * 8;
-            if (iov_base_wide + 8 > mem.data.len) return .{ .i32 = @intFromEnum(Errno.fault) };
-            const iov_base: u32 = @intCast(iov_base_wide);
-
-            const buf_ptr = mem.loadI32(iov_base) catch return .{ .i32 = @intFromEnum(Errno.fault) };
-            const buf_len = mem.loadI32(iov_base + 4) catch return .{ .i32 = @intFromEnum(Errno.fault) };
-
-            if (buf_len == 0) continue;
-
-            const addr: u32 = @bitCast(buf_ptr);
-            const len: usize = @intCast(@as(u32, @bitCast(buf_len)));
-
-            if (addr + len > mem.data.len) {
-                return .{ .i32 = @intFromEnum(Errno.fault) };
-            }
-
-            const buf = mem.data[addr..][0..len];
-            const bytes_read = file.readStreaming(io, &.{buf}) catch return .{ .i32 = @intFromEnum(Errno.io) };
-            total_read += bytes_read;
-
-            if (bytes_read < len) break; // EOF or would block
-        }
-
-        mem.storeI32(nread_ptr, @intCast(total_read)) catch {
-            return .{ .i32 = @intFromEnum(Errno.fault) };
-        };
-
-        return .{ .i32 = @intFromEnum(Errno.success) };
+    fn fdRead(self: *WasiInstance, args: []const Value) interpreter.TrapError!?Value {
+        return self.transfer(args, .read);
     }
 
-    /// fd_close(fd) -> errno
-    fn fdClose(self: *WasiInstance, args: []const Value) ?Value {
-        if (args.len < 1) return .{ .i32 = @intFromEnum(Errno.inval) };
+    fn transfer(self: *WasiInstance, args: []const Value, way: enum { read, write }) interpreter.TrapError!?Value {
+        if (args.len < 4) return errno(.inval);
+        const fd = args[0].asU32();
+        const iovs = args[1].asU32();
+        const count = args[2].asU32();
+        const done_ptr = args[3].asU32();
 
-        const fd_num: u32 = @bitCast(args[0].asI32());
+        if (fd >= self.files.len or (fd == 0) != (way == .read)) return errno(.badf);
+        if (count > max_iovs) return errno(.inval);
+        const mem = self.getMemory() orelse return errno(.fault);
+        // Before anything is read or written: what the guest can't be told of
+        // must not have happened.
+        _ = mem.slice(done_ptr, 4) catch return errno(.fault);
 
-        // Can't close stdin/stdout/stderr
-        if (fd_num < 3) return .{ .i32 = @intFromEnum(Errno.badf) };
-
-        if (fd_num >= self.fds.items.len) {
-            return .{ .i32 = @intFromEnum(Errno.badf) };
+        const io = std.Io.Threaded.global_single_threaded.io();
+        const file = self.files[fd];
+        var sum: usize = 0;
+        for (0..count) |i| {
+            const buf = self.iov(mem, iovs, @intCast(i), sum) catch |e| switch (e) {
+                error.Fault => return errno(.fault),
+                else => |x| return x,
+            };
+            if (buf.len == 0) continue;
+            if (way == .write) {
+                file.writeStreamingAll(io, buf) catch return errno(.io);
+                sum += buf.len;
+            } else {
+                const n = file.readStreaming(io, &.{buf}) catch |e| switch (e) {
+                    error.EndOfStream => break,
+                    else => return errno(.io),
+                };
+                sum += n;
+                if (n < buf.len) break;
+            }
         }
+        mem.store(u32, done_ptr, @intCast(sum)) catch return errno(.fault);
+        return errno(.success);
+    }
 
-        var fd = &self.fds.items[fd_num];
-        if (fd.file) |f| {
-            const io = std.Io.Threaded.global_single_threaded.io();
-            f.close(io);
-            fd.file = null;
-        }
-
-        return .{ .i32 = @intFromEnum(Errno.success) };
+    /// fd_close(fd) -> errno. The standard descriptors are the host's.
+    fn fdClose(_: *WasiInstance, _: []const Value) interpreter.TrapError!?Value {
+        return errno(.badf);
     }
 
     /// proc_exit(code) -> noreturn
-    fn procExit(self: *WasiInstance, args: []const Value) ?Value {
-        if (args.len < 1) {
-            self.exit_code = 1;
-        } else {
-            self.exit_code = @bitCast(args[0].asI32());
-        }
-        return null;
+    fn procExit(self: *WasiInstance, args: []const Value) interpreter.TrapError!?Value {
+        self.exit_code = if (args.len < 1) 1 else args[0].asU32();
+        return error.Exit;
     }
 
     /// args_sizes_get(argc_ptr, argv_buf_size_ptr) -> errno
-    fn argsSizesGet(self: *WasiInstance, args: []const Value) ?Value {
-        if (args.len < 2) return .{ .i32 = @intFromEnum(Errno.inval) };
+    fn argsSizesGet(self: *WasiInstance, args: []const Value) interpreter.TrapError!?Value {
+        if (args.len < 2) return errno(.inval);
 
         const argc_ptr: u32 = @bitCast(args[0].asI32());
         const argv_buf_size_ptr: u32 = @bitCast(args[1].asI32());
 
-        const mem = self.getMemory() orelse return .{ .i32 = @intFromEnum(Errno.fault) };
+        const mem = self.getMemory() orelse return errno(.fault);
 
         var buf_size: u32 = 0;
         for (self.config.args) |arg| {
             buf_size += @intCast(arg.len + 1); // +1 for null terminator
         }
 
-        mem.storeI32(argc_ptr, @intCast(self.config.args.len)) catch {
-            return .{ .i32 = @intFromEnum(Errno.fault) };
+        mem.store(i32, argc_ptr, @intCast(self.config.args.len)) catch {
+            return errno(.fault);
         };
-        mem.storeI32(argv_buf_size_ptr, @intCast(buf_size)) catch {
-            return .{ .i32 = @intFromEnum(Errno.fault) };
+        mem.store(i32, argv_buf_size_ptr, @intCast(buf_size)) catch {
+            return errno(.fault);
         };
 
-        return .{ .i32 = @intFromEnum(Errno.success) };
+        return errno(.success);
     }
 
     /// args_get(argv_ptr, argv_buf_ptr) -> errno
-    fn argsGet(self: *WasiInstance, args: []const Value) ?Value {
-        if (args.len < 2) return .{ .i32 = @intFromEnum(Errno.inval) };
+    fn argsGet(self: *WasiInstance, args: []const Value) interpreter.TrapError!?Value {
+        if (args.len < 2) return errno(.inval);
 
         const argv_ptr: u32 = @bitCast(args[0].asI32());
         const argv_buf_ptr: u32 = @bitCast(args[1].asI32());
 
-        const mem = self.getMemory() orelse return .{ .i32 = @intFromEnum(Errno.fault) };
+        const mem = self.getMemory() orelse return errno(.fault);
 
         // All pointer arithmetic below mixes guest-supplied base pointers with
         // host-side lengths. Compute in usize and bounds-check against the
@@ -542,15 +370,15 @@ pub const WasiInstance = struct {
         for (self.config.args, 0..) |arg, i| {
             const slot = @as(usize, argv_ptr) + i * 4;
             const dest_start = @as(usize, argv_buf_ptr) + buf_offset;
-            if (slot + 4 > mem.data.len) return .{ .i32 = @intFromEnum(Errno.fault) };
+            if (slot + 4 > mem.data.len) return errno(.fault);
             if (dest_start + arg.len + 1 > mem.data.len) {
-                return .{ .i32 = @intFromEnum(Errno.fault) };
+                return errno(.fault);
             }
-            if (dest_start > std.math.maxInt(u32)) return .{ .i32 = @intFromEnum(Errno.fault) };
+            if (dest_start > std.math.maxInt(u32)) return errno(.fault);
 
             // Write pointer to argv array
-            mem.storeI32(@intCast(slot), @bitCast(@as(u32, @intCast(dest_start)))) catch {
-                return .{ .i32 = @intFromEnum(Errno.fault) };
+            mem.store(i32, @intCast(slot), @bitCast(@as(u32, @intCast(dest_start)))) catch {
+                return errno(.fault);
             };
 
             @memcpy(mem.data[dest_start..][0..arg.len], arg);
@@ -559,41 +387,41 @@ pub const WasiInstance = struct {
             buf_offset += arg.len + 1;
         }
 
-        return .{ .i32 = @intFromEnum(Errno.success) };
+        return errno(.success);
     }
 
     /// environ_sizes_get(environ_count_ptr, environ_buf_size_ptr) -> errno
-    fn environSizesGet(self: *WasiInstance, args: []const Value) ?Value {
-        if (args.len < 2) return .{ .i32 = @intFromEnum(Errno.inval) };
+    fn environSizesGet(self: *WasiInstance, args: []const Value) interpreter.TrapError!?Value {
+        if (args.len < 2) return errno(.inval);
 
         const count_ptr: u32 = @bitCast(args[0].asI32());
         const buf_size_ptr: u32 = @bitCast(args[1].asI32());
 
-        const mem = self.getMemory() orelse return .{ .i32 = @intFromEnum(Errno.fault) };
+        const mem = self.getMemory() orelse return errno(.fault);
 
         var buf_size: u32 = 0;
         for (self.config.env) |kv| {
             buf_size += @intCast(kv[0].len + 1 + kv[1].len + 1); // KEY=VALUE\0
         }
 
-        mem.storeI32(count_ptr, @intCast(self.config.env.len)) catch {
-            return .{ .i32 = @intFromEnum(Errno.fault) };
+        mem.store(i32, count_ptr, @intCast(self.config.env.len)) catch {
+            return errno(.fault);
         };
-        mem.storeI32(buf_size_ptr, @intCast(buf_size)) catch {
-            return .{ .i32 = @intFromEnum(Errno.fault) };
+        mem.store(i32, buf_size_ptr, @intCast(buf_size)) catch {
+            return errno(.fault);
         };
 
-        return .{ .i32 = @intFromEnum(Errno.success) };
+        return errno(.success);
     }
 
     /// environ_get(environ_ptr, environ_buf_ptr) -> errno
-    fn environGet(self: *WasiInstance, args: []const Value) ?Value {
-        if (args.len < 2) return .{ .i32 = @intFromEnum(Errno.inval) };
+    fn environGet(self: *WasiInstance, args: []const Value) interpreter.TrapError!?Value {
+        if (args.len < 2) return errno(.inval);
 
         const environ_ptr: u32 = @bitCast(args[0].asI32());
         const environ_buf_ptr: u32 = @bitCast(args[1].asI32());
 
-        const mem = self.getMemory() orelse return .{ .i32 = @intFromEnum(Errno.fault) };
+        const mem = self.getMemory() orelse return errno(.fault);
 
         // See argsGet: usize arithmetic plus an explicit bounds check on every
         // guest pointer, rather than u32 adds that panic before the check.
@@ -606,15 +434,15 @@ pub const WasiInstance = struct {
 
             const slot = @as(usize, environ_ptr) + i * 4;
             const dest_start = @as(usize, environ_buf_ptr) + buf_offset;
-            if (slot + 4 > mem.data.len) return .{ .i32 = @intFromEnum(Errno.fault) };
+            if (slot + 4 > mem.data.len) return errno(.fault);
             if (dest_start + total_len > mem.data.len) {
-                return .{ .i32 = @intFromEnum(Errno.fault) };
+                return errno(.fault);
             }
-            if (dest_start > std.math.maxInt(u32)) return .{ .i32 = @intFromEnum(Errno.fault) };
+            if (dest_start > std.math.maxInt(u32)) return errno(.fault);
 
             // Write pointer
-            mem.storeI32(@intCast(slot), @bitCast(@as(u32, @intCast(dest_start)))) catch {
-                return .{ .i32 = @intFromEnum(Errno.fault) };
+            mem.store(i32, @intCast(slot), @bitCast(@as(u32, @intCast(dest_start)))) catch {
+                return errno(.fault);
             };
 
             @memcpy(mem.data[dest_start..][0..key.len], key);
@@ -625,23 +453,23 @@ pub const WasiInstance = struct {
             buf_offset += total_len;
         }
 
-        return .{ .i32 = @intFromEnum(Errno.success) };
+        return errno(.success);
     }
 
     /// clock_time_get(clock_id, precision, time_ptr) -> errno
-    fn clockTimeGet(self: *WasiInstance, args: []const Value) ?Value {
-        if (args.len < 3) return .{ .i32 = @intFromEnum(Errno.inval) };
+    fn clockTimeGet(self: *WasiInstance, args: []const Value) interpreter.TrapError!?Value {
+        if (args.len < 3) return errno(.inval);
 
         const clock_id: u32 = @bitCast(args[0].asI32());
         // precision is args[1] - ignored
         const time_ptr: u32 = @bitCast(args[2].asI32());
 
-        const mem = self.getMemory() orelse return .{ .i32 = @intFromEnum(Errno.fault) };
+        const mem = self.getMemory() orelse return errno(.fault);
 
         // The guest picks the clock id; an unknown one must return EINVAL
         // rather than panic on an invalid enum conversion.
         const clock: ClockId = std.enums.fromInt(ClockId, clock_id) orelse
-            return .{ .i32 = @intFromEnum(Errno.inval) };
+            return errno(.inval);
         const timestamp: i64 = switch (clock) {
             .realtime => blk: {
                 var ts: std.c.timespec = undefined;
@@ -657,37 +485,38 @@ pub const WasiInstance = struct {
                 }
                 break :blk ts.sec * 1_000_000_000 + ts.nsec;
             },
-            else => return .{ .i32 = @intFromEnum(Errno.inval) },
+            else => return errno(.inval),
         };
 
-        mem.storeI64(time_ptr, timestamp) catch {
-            return .{ .i32 = @intFromEnum(Errno.fault) };
+        mem.store(i64, time_ptr, timestamp) catch {
+            return errno(.fault);
         };
 
-        return .{ .i32 = @intFromEnum(Errno.success) };
+        return errno(.success);
     }
 
     /// random_get(buf_ptr, buf_len) -> errno
-    fn randomGet(self: *WasiInstance, args: []const Value) ?Value {
-        if (args.len < 2) return .{ .i32 = @intFromEnum(Errno.inval) };
+    fn randomGet(self: *WasiInstance, args: []const Value) interpreter.TrapError!?Value {
+        if (args.len < 2) return errno(.inval);
 
         const buf_ptr: u32 = @bitCast(args[0].asI32());
         const buf_len: u32 = @bitCast(args[1].asI32());
 
-        const mem = self.getMemory() orelse return .{ .i32 = @intFromEnum(Errno.fault) };
+        const mem = self.getMemory() orelse return errno(.fault);
 
         // Widen before adding: both operands are guest-controlled u32 and the
         // non-wrapping add panicked in safe builds.
         const end = @as(usize, buf_ptr) + @as(usize, buf_len);
         if (end > mem.data.len) {
-            return .{ .i32 = @intFromEnum(Errno.fault) };
+            return errno(.fault);
         }
 
+        try self.instance.charge(buf_len);
         getRandomBytes(mem.data[buf_ptr..][0..buf_len]) catch {
-            return .{ .i32 = @intFromEnum(Errno.nosys) };
+            return errno(.nosys);
         };
 
-        return .{ .i32 = @intFromEnum(Errno.success) };
+        return errno(.success);
     }
 };
 

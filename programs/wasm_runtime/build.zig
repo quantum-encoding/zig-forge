@@ -46,6 +46,20 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the wasm CLI");
     run_step.dependOn(&run_cmd.step);
 
+    const tools = b.step("tools", "Build the spec suite's runner and the comparison with wasmtime");
+    for ([_][]const u8{ "spec", "compare" }) |name| {
+        const exe = b.addExecutable(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("tools/{s}.zig", .{name})),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "wasm_runtime", .module = wasm_module }},
+            }),
+        });
+        tools.dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
+
     // =========================================================================
     // TESTS
     // =========================================================================
@@ -53,10 +67,15 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/lib.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
     });
 
+    // LLD: the self-hosted linker refuses the crt1.o of glibc 2.44 and later.
+    const linux = target.result.os.tag == .linux;
     const lib_tests = b.addTest(.{
         .root_module = test_module,
+        .use_llvm = if (linux) true else null,
+        .use_lld = if (linux) true else null,
     });
 
     const run_lib_tests = b.addRunArtifact(lib_tests);
