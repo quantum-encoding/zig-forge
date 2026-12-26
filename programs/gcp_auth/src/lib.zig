@@ -15,6 +15,8 @@ const HttpClient = http_sentinel.HttpClient;
 
 pub const rsa = @import("rsa.zig");
 pub const jwt = @import("jwt.zig");
+const endpoint = @import("endpoint.zig");
+pub const parseTokenResponse = endpoint.parseTokenResponse;
 
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const METADATA_TOKEN_URL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
@@ -58,6 +60,18 @@ pub const Token = struct {
     }
 };
 
+/// Puts what `fetched` has in the cache. When that failed, the old token goes on for as long as it
+/// is good: it is renewed a minute before its end.
+fn renewed(cached: *?Token, fetched: anytype, now: i64) ![]const u8 {
+    const new = fetched catch |err| {
+        if (cached.*) |*old| if (now < old.expires_at) return old.access_token;
+        return err;
+    };
+    if (cached.*) |*old| old.deinit();
+    cached.* = new;
+    return cached.*.?.access_token;
+}
+
 pub const TokenError = error{
     TokenExchangeFailed,
     MetadataUnavailable,
@@ -68,7 +82,8 @@ pub const TokenError = error{
     OutOfMemory,
 };
 
-/// A cached, auto-refreshing token source.
+/// A cached, auto-refreshing token source. For one thread at a time: a refresh frees the token
+/// that another thread may still be reading.
 pub const TokenProvider = union(enum) {
     service_account: ServiceAccountProvider,
     adc: ADCProvider,
@@ -124,6 +139,8 @@ pub const ServiceAccountProvider = struct {
         defer parsed.deinit();
 
         const sa = parsed.value;
+        // Of the parser's arena, which does not wipe what it frees.
+        defer std.crypto.secureZero(u8, @constCast(sa.private_key));
 
         const private_key = rsa.parsePrivateKeyPem(allocator, sa.private_key) catch return error.InvalidCredentials;
         errdefer {
@@ -161,7 +178,7 @@ pub const ServiceAccountProvider = struct {
         const io = io_threaded.io();
         const json_bytes = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024)) catch
             return error.NoCredentialsFound;
-        defer allocator.free(json_bytes);
+        defer wipeAndFree(allocator, json_bytes);
 
         return fromJson(allocator, json_bytes, scope);
     }
@@ -170,28 +187,26 @@ pub const ServiceAccountProvider = struct {
         const now = epochSeconds(io);
         if (self.cached_token) |*t| {
             if (!t.isExpired(now)) return t.access_token;
-            t.deinit();
-            self.cached_token = null;
         }
 
-        // Create JWT assertion
+        const fetched = self.fetch(client, now);
+        return renewed(&self.cached_token, fetched, epochSeconds(io));
+    }
+
+    fn fetch(self: *ServiceAccountProvider, client: *HttpClient, now: i64) !Token {
         const assertion = try jwt.createSignedJwt(self.allocator, &self.private_key, .{
             .issuer = self.client_email,
             .scope = self.scope,
             .audience = self.token_uri,
         }, now);
-        defer self.allocator.free(assertion);
+        defer wipeAndFree(self.allocator, assertion);
 
-        // Build form body
         const body = try std.fmt.allocPrint(self.allocator,
             "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={s}",
             .{assertion},
         );
-        defer self.allocator.free(body);
-
-        // Exchange for access token
-        self.cached_token = try exchangeToken(self.allocator, client, self.token_uri, body, now);
-        return self.cached_token.?.access_token;
+        defer wipeAndFree(self.allocator, body);
+        return endpoint.exchangeToken(self.allocator, client, self.token_uri, body, now);
     }
 
     pub fn deinit(self: *ServiceAccountProvider) void {
@@ -238,7 +253,7 @@ pub const ADCProvider = struct {
         const io = io_threaded.io();
         const json_bytes = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024)) catch
             return error.NoCredentialsFound;
-        defer allocator.free(json_bytes);
+        defer wipeAndFree(allocator, json_bytes);
 
         return initFromJson(allocator, json_bytes);
     }
@@ -251,12 +266,19 @@ pub const ADCProvider = struct {
         defer parsed.deinit();
 
         const adc = parsed.value;
+        defer for ([_][]const u8{ adc.client_secret, adc.refresh_token }) |secret| std.crypto.secureZero(u8, @constCast(secret));
+
+        const client_id = try allocator.dupe(u8, adc.client_id);
+        errdefer allocator.free(client_id);
+        const client_secret = try allocator.dupe(u8, adc.client_secret);
+        errdefer wipeAndFree(allocator, client_secret);
+        const refresh_token = try allocator.dupe(u8, adc.refresh_token);
 
         return .{
             .allocator = allocator,
-            .client_id = try allocator.dupe(u8, adc.client_id),
-            .client_secret = try allocator.dupe(u8, adc.client_secret),
-            .refresh_token = try allocator.dupe(u8, adc.refresh_token),
+            .client_id = client_id,
+            .client_secret = client_secret,
+            .refresh_token = refresh_token,
             .cached_token = null,
         };
     }
@@ -265,18 +287,27 @@ pub const ADCProvider = struct {
         const now = epochSeconds(io);
         if (self.cached_token) |*t| {
             if (!t.isExpired(now)) return t.access_token;
-            t.deinit();
-            self.cached_token = null;
         }
 
-        const body = try std.fmt.allocPrint(self.allocator,
-            "client_id={s}&client_secret={s}&refresh_token={s}&grant_type=refresh_token",
-            .{ self.client_id, self.client_secret, self.refresh_token },
-        );
-        defer self.allocator.free(body);
+        const fetched = self.fetch(client, now);
+        return renewed(&self.cached_token, fetched, epochSeconds(io));
+    }
 
-        self.cached_token = try exchangeToken(self.allocator, client, TOKEN_ENDPOINT, body, now);
-        return self.cached_token.?.access_token;
+    fn fetch(self: *ADCProvider, client: *HttpClient, now: i64) !Token {
+        const body = try self.form();
+        defer wipeAndFree(self.allocator, body);
+        return endpoint.exchangeToken(self.allocator, client, TOKEN_ENDPOINT, body, now);
+    }
+
+    /// The caller owns it, and wipes it.
+    pub fn form(self: *const ADCProvider) ![]u8 {
+        const id = try jwt.urlEncode(self.allocator, self.client_id);
+        defer self.allocator.free(id);
+        const secret = try jwt.urlEncode(self.allocator, self.client_secret);
+        defer wipeAndFree(self.allocator, secret);
+        const refresh = try jwt.urlEncode(self.allocator, self.refresh_token);
+        defer wipeAndFree(self.allocator, refresh);
+        return std.fmt.allocPrint(self.allocator, "client_id={s}&client_secret={s}&refresh_token={s}&grant_type=refresh_token", .{ id, secret, refresh });
     }
 
     pub fn deinit(self: *ADCProvider) void {
@@ -315,23 +346,10 @@ pub const MetadataProvider = struct {
         const now = epochSeconds(io);
         if (self.cached_token) |*t| {
             if (!t.isExpired(now)) return t.access_token;
-            t.deinit();
-            self.cached_token = null;
         }
 
-        // SECURITY: Use getNoRedirect to prevent the Metadata-Flavor: Google
-        // header from being forwarded to a redirect target. The metadata server
-        // uses plaintext HTTP — an attacker with DNS poisoning or MITM could
-        // inject a 302 to exfiltrate the token. Refusing redirects blocks this.
-        var response = client.getNoRedirect(METADATA_TOKEN_URL, &.{
-            .{ .name = "Metadata-Flavor", .value = "Google" },
-        }) catch return error.MetadataUnavailable;
-        defer response.deinit();
-
-        if (response.status != .ok) return error.MetadataUnavailable;
-
-        self.cached_token = try parseTokenResponse(self.allocator, response.body, now);
-        return self.cached_token.?.access_token;
+        const fetched = endpoint.metadataToken(self.allocator, client, METADATA_TOKEN_URL, now);
+        return renewed(&self.cached_token, fetched, epochSeconds(io));
     }
 
     pub fn deinit(self: *MetadataProvider) void {
@@ -360,33 +378,20 @@ pub const StaticProvider = struct {
 // ============================================================================
 
 /// Detect credentials in priority order:
-/// 1. GOOGLE_APPLICATION_CREDENTIALS env var (service account file)
+/// 1. The file that GOOGLE_APPLICATION_CREDENTIALS names, of a service account or a user. When it is
+///    not there or not usable that is an error, as in Google's libraries: whoever names a file does
+///    not want to be somebody else.
 /// 2. GCP metadata server (Cloud Run / GCE)
 /// 3. Application Default Credentials (~/.config/gcloud/...)
 pub fn autoDetect(allocator: std.mem.Allocator, client: *HttpClient, scope: []const u8, environ_map: ?*const std.process.Environ.Map) !TokenProvider {
-    // 1. Explicit service account file via env var
     if (environ_map) |em| {
         if (em.get("GOOGLE_APPLICATION_CREDENTIALS")) |path| {
-            const sa = ServiceAccountProvider.fromFile(allocator, path, scope) catch |err| switch (err) {
-                error.NoCredentialsFound, error.InvalidCredentials => null,
-                else => return err,
-            };
-            if (sa) |provider| return .{ .service_account = provider };
+            if (path.len > 0) return fromCredentialsFile(allocator, path, scope);
         }
     }
 
-    // 2. Metadata server (fast fail if not on GCP)
-    // SECURITY: No redirects — same reason as MetadataProvider.getToken
-    {
-        var response = client.getNoRedirect(METADATA_PROJECT_URL, &.{
-            .{ .name = "Metadata-Flavor", .value = "Google" },
-        }) catch null;
-        if (response) |*r| {
-            defer r.deinit();
-            if (r.status == .ok) {
-                return .{ .metadata = MetadataProvider.init(allocator) };
-            }
-        }
+    if (endpoint.isMetadataServer(client, METADATA_PROJECT_URL)) {
+        return .{ .metadata = MetadataProvider.init(allocator) };
     }
 
     // 3. Application Default Credentials
@@ -401,9 +406,33 @@ pub fn autoDetect(allocator: std.mem.Allocator, client: *HttpClient, scope: []co
     return error.NoCredentialsFound;
 }
 
+fn fromCredentialsFile(allocator: std.mem.Allocator, path: []const u8, scope: []const u8) !TokenProvider {
+    var io_threaded: std.Io.Threaded = .init(allocator, .{});
+    const json_bytes = std.Io.Dir.cwd().readFileAlloc(io_threaded.io(), path, allocator, .limited(1024 * 1024)) catch
+        return error.NoCredentialsFound;
+    defer wipeAndFree(allocator, json_bytes);
+    return fromCredentials(allocator, json_bytes, scope);
+}
+
+fn fromCredentials(allocator: std.mem.Allocator, json_bytes: []const u8, scope: []const u8) !TokenProvider {
+    const kind = std.json.parseFromSlice(struct { type: []const u8 }, allocator, json_bytes, .{ .ignore_unknown_fields = true }) catch
+        return error.InvalidCredentials;
+    defer kind.deinit();
+    if (std.mem.eql(u8, kind.value.type, "service_account"))
+        return .{ .service_account = try ServiceAccountProvider.fromJson(allocator, json_bytes, scope) };
+    if (std.mem.eql(u8, kind.value.type, "authorized_user"))
+        return .{ .adc = try ADCProvider.initFromJson(allocator, json_bytes) };
+    return error.InvalidCredentials;
+}
+
 // ============================================================================
 // Shared helpers
 // ============================================================================
+
+fn wipeAndFree(allocator: std.mem.Allocator, secret: []u8) void {
+    std.crypto.secureZero(u8, secret);
+    allocator.free(secret);
+}
 
 /// Validate that a token URI points to a known Google endpoint.
 ///
@@ -436,57 +465,6 @@ pub fn isAllowedTokenUri(uri: []const u8) bool {
     }
     return false;
 }
-
-/// POST to a token endpoint and parse the response.
-fn exchangeToken(allocator: std.mem.Allocator, client: *HttpClient, url: []const u8, body: []const u8, now: i64) !Token {
-    var response = client.post(url, &.{
-        .{ .name = "Content-Type", .value = "application/x-www-form-urlencoded" },
-    }, body) catch return error.HttpError;
-    defer response.deinit();
-
-    if (response.status != .ok) return error.TokenExchangeFailed;
-
-    return parseTokenResponse(allocator, response.body, now);
-}
-
-/// Parse a Google OAuth2 token response JSON into a `Token`.
-///
-/// Pure and side-effect-free (no network): given the raw response body and the
-/// current epoch seconds it returns the cached token, clamping `expires_in`
-/// into `[0, 7200]` so a hostile/buggy token endpoint cannot pin a stale token
-/// forever or drive `now + expires_in` to overflow. Exposed so the clamp and
-/// the malformed-body error path are directly testable without a live endpoint.
-/// Returns `error.InvalidTokenResponse` on malformed JSON or a missing
-/// `access_token`.
-pub fn parseTokenResponse(allocator: std.mem.Allocator, body: []const u8, now: i64) !Token {
-    const parsed = std.json.parseFromSlice(TokenResponse, allocator, body, .{
-        .ignore_unknown_fields = true,
-        .allocate = .alloc_always,
-    }) catch return error.InvalidTokenResponse;
-    defer parsed.deinit();
-
-    const tr = parsed.value;
-    const access_token = allocator.dupe(u8, tr.access_token) catch return error.OutOfMemory;
-
-    // Clamp expires_in to a sane range. A malicious token endpoint could
-    // return a huge value (caching a stale/revoked token forever) or a
-    // negative value (causing arithmetic overflow). Google tokens max at 3600s
-    // but we allow up to 7200s for safety margin.
-    const raw_expires: i64 = tr.expires_in orelse 3600;
-    const expires_in: i64 = @max(0, @min(raw_expires, 7200));
-
-    return Token{
-        .access_token = access_token,
-        .expires_at = now + expires_in,
-        .allocator = allocator,
-    };
-}
-
-const TokenResponse = struct {
-    access_token: []const u8,
-    expires_in: ?i64 = null,
-    token_type: ?[]const u8 = null,
-};
 
 // ============================================================================
 // Convenience: GCP API client helper
@@ -608,4 +586,53 @@ pub fn apiDelete(
 
 test {
     std.testing.refAllDecls(@This());
+}
+
+test "a failed renewal leaves the old token for as long as it is good" {
+    const a = std.testing.allocator;
+    const failed: anyerror!Token = error.TokenExchangeFailed;
+    var cached: ?Token = .{ .access_token = try a.dupe(u8, "old"), .expires_at = 1000, .allocator = a };
+    defer if (cached) |*t| t.deinit();
+    try std.testing.expectEqualStrings("old", try renewed(&cached, failed, 999));
+    try std.testing.expectError(error.TokenExchangeFailed, renewed(&cached, failed, 1000));
+    const fresh: anyerror!Token = .{ .access_token = try a.dupe(u8, "new"), .expires_at = 2000, .allocator = a };
+    try std.testing.expectEqualStrings("new", try renewed(&cached, fresh, 1000));
+}
+
+test "the file that is named decides who we are" {
+    const a = std.testing.allocator;
+    var client = try HttpClient.init(a);
+    defer client.deinit();
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    try env.put("GOOGLE_APPLICATION_CREDENTIALS", "/dev/null/not-there.json");
+    try std.testing.expectError(error.NoCredentialsFound, autoDetect(a, &client, "s", &env));
+    try env.put("GOOGLE_APPLICATION_CREDENTIALS", "/dev/null");
+    try std.testing.expectError(error.InvalidCredentials, autoDetect(a, &client, "s", &env));
+
+    for ([_][]const u8{ "{}", "{\"type\":\"external_account\"}", "{\"type\":\"service_account\"}", "{\"type\":\"authorized_user\"}" }) |json| {
+        try std.testing.expectError(error.InvalidCredentials, fromCredentials(a, json, "s"));
+    }
+    var user = try fromCredentials(a, "{\"type\":\"authorized_user\",\"client_id\":\"i\",\"client_secret\":\"c\",\"refresh_token\":\"r\"}", "s");
+    defer user.deinit();
+    try std.testing.expect(user == .adc);
+}
+
+fn loadUser(allocator: std.mem.Allocator) !void {
+    var user = try ADCProvider.initFromJson(allocator, "{\"client_id\":\"i\",\"client_secret\":\"c\",\"refresh_token\":\"r\"}");
+    defer user.deinit();
+    allocator.free(try user.form());
+}
+
+test "no allocation that fails leaks" {
+    // initFromJson says InvalidCredentials for want of memory in the parser as well.
+    var n: usize = 0;
+    while (true) : (n += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = n });
+        loadUser(failing.allocator()) catch {
+            try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+            continue;
+        };
+        break;
+    }
 }
