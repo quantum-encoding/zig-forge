@@ -86,7 +86,11 @@ pub const RequestCounts = struct {
     expired: u32 = 0,
 
     pub fn total(self: RequestCounts) u32 {
-        return self.processing + self.succeeded + self.errored + self.canceled + self.expired;
+        return self.processing +| self.done();
+    }
+
+    pub fn done(self: RequestCounts) u32 {
+        return self.succeeded +| self.errored +| self.canceled +| self.expired;
     }
 };
 

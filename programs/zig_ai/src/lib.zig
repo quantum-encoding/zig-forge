@@ -240,7 +240,7 @@ export fn zig_ai_text_send(
     response_out.usage = .{
         .input_tokens = result.usage.input_tokens,
         .output_tokens = result.usage.output_tokens,
-        .total_tokens = result.usage.input_tokens + result.usage.output_tokens,
+        .total_tokens = result.usage.input_tokens +| result.usage.output_tokens,
         .cost_usd = 0,
     };
     response_out.provider = s.config_provider;
@@ -293,7 +293,7 @@ export fn zig_ai_text_query(
     response_out.usage = .{
         .input_tokens = result.usage.input_tokens,
         .output_tokens = result.usage.output_tokens,
-        .total_tokens = result.usage.input_tokens + result.usage.output_tokens,
+        .total_tokens = result.usage.input_tokens +| result.usage.output_tokens,
         .cost_usd = 0,
     };
     response_out.provider = provider_c;
@@ -1334,6 +1334,22 @@ export fn zig_ai_research_response_free(response: *CResearchResponse) void {
     response.* = std.mem.zeroes(CResearchResponse);
 }
 
+fn sourcesJson(list: anytype) ![:0]u8 {
+    var out: std.Io.Writer.Allocating = .init(ffi_allocator);
+    defer out.deinit();
+    var jw: std.json.Stringify = .{ .writer = &out.writer };
+    try jw.beginArray();
+    for (list) |src| try jw.write(.{ .title = src.title, .uri = src.uri });
+    try jw.endArray();
+    return out.toOwnedSliceSentinel(0);
+}
+
+test "sources are whole JSON" {
+    const json = try sourcesJson(&[_]struct { title: []const u8, uri: []const u8 }{.{ .title = "a\"},{", .uri = "u" }});
+    defer ffi_allocator.free(json);
+    try std.testing.expectEqualStrings("[{\"title\":\"a\\\"},{\",\"uri\":\"u\"}]", json);
+}
+
 fn fillResearchResponse(response_out: *CResearchResponse, result: *research_types.ResearchResponse) void {
     // Dupe content
     const content_copy = ffi_allocator.dupeSentinel(u8, result.content, 0) catch {
@@ -1343,45 +1359,17 @@ fn fillResearchResponse(response_out: *CResearchResponse, result: *research_type
         return;
     };
 
-    // Build sources JSON
-    var sources_json: std.ArrayListUnmanaged(u8) = .empty;
-    sources_json.appendSlice(ffi_allocator, "[") catch {
+    const sources_z = sourcesJson(result.sources) catch {
         ffi_allocator.free(content_copy);
         response_out.success = false;
         response_out.error_code = ErrorCode.OUT_OF_MEMORY;
         return;
     };
-
-    for (result.sources, 0..) |src, idx| {
-        if (idx > 0) sources_json.append(ffi_allocator, ',') catch break;
-        sources_json.appendSlice(ffi_allocator, "{\"title\":\"") catch break;
-        sources_json.appendSlice(ffi_allocator, src.title) catch break;
-        sources_json.appendSlice(ffi_allocator, "\",\"uri\":\"") catch break;
-        sources_json.appendSlice(ffi_allocator, src.uri) catch break;
-        sources_json.appendSlice(ffi_allocator, "\"}") catch break;
-    }
-    sources_json.append(ffi_allocator, ']') catch {};
-
-    // Null-terminate sources JSON
-    const sources_slice = sources_json.toOwnedSlice(ffi_allocator) catch {
-        ffi_allocator.free(content_copy);
-        response_out.success = false;
-        response_out.error_code = ErrorCode.OUT_OF_MEMORY;
-        return;
-    };
-    const sources_z = ffi_allocator.dupeSentinel(u8, sources_slice, 0) catch {
-        ffi_allocator.free(sources_slice);
-        ffi_allocator.free(content_copy);
-        response_out.success = false;
-        response_out.error_code = ErrorCode.OUT_OF_MEMORY;
-        return;
-    };
-    ffi_allocator.free(sources_slice);
 
     response_out.success = true;
     response_out.error_code = ErrorCode.SUCCESS;
     response_out.content = .{ .ptr = content_copy.ptr, .len = result.content.len };
-    response_out.sources_json = .{ .ptr = sources_z.ptr, .len = sources_z.len - 1 }; // exclude sentinel from len
+    response_out.sources_json = .{ .ptr = sources_z.ptr, .len = sources_z.len };
     response_out.input_tokens = result.input_tokens;
     response_out.output_tokens = result.output_tokens;
 }
@@ -1460,39 +1448,12 @@ fn fillSearchResponse(response_out: *CSearchResponse, result: *search_types.Sear
         return;
     };
 
-    // Build sources JSON
-    var sources_json: std.ArrayListUnmanaged(u8) = .empty;
-    sources_json.appendSlice(ffi_allocator, "[") catch {
+    const sources_z = sourcesJson(result.sources) catch {
         ffi_allocator.free(content_copy);
         response_out.success = false;
         response_out.error_code = ErrorCode.OUT_OF_MEMORY;
         return;
     };
-
-    for (result.sources, 0..) |src, idx| {
-        if (idx > 0) sources_json.append(ffi_allocator, ',') catch break;
-        sources_json.appendSlice(ffi_allocator, "{\"title\":\"") catch break;
-        sources_json.appendSlice(ffi_allocator, src.title) catch break;
-        sources_json.appendSlice(ffi_allocator, "\",\"uri\":\"") catch break;
-        sources_json.appendSlice(ffi_allocator, src.uri) catch break;
-        sources_json.appendSlice(ffi_allocator, "\"}") catch break;
-    }
-    sources_json.append(ffi_allocator, ']') catch {};
-
-    const sources_slice = sources_json.toOwnedSlice(ffi_allocator) catch {
-        ffi_allocator.free(content_copy);
-        response_out.success = false;
-        response_out.error_code = ErrorCode.OUT_OF_MEMORY;
-        return;
-    };
-    const sources_z = ffi_allocator.dupeSentinel(u8, sources_slice, 0) catch {
-        ffi_allocator.free(sources_slice);
-        ffi_allocator.free(content_copy);
-        response_out.success = false;
-        response_out.error_code = ErrorCode.OUT_OF_MEMORY;
-        return;
-    };
-    ffi_allocator.free(sources_slice);
 
     // Dupe response_id
     var rid_cstr: CString = .{ .ptr = null, .len = 0 };
@@ -1510,7 +1471,7 @@ fn fillSearchResponse(response_out: *CSearchResponse, result: *search_types.Sear
     response_out.success = true;
     response_out.error_code = ErrorCode.SUCCESS;
     response_out.content = .{ .ptr = content_copy.ptr, .len = result.content.len };
-    response_out.sources_json = .{ .ptr = sources_z.ptr, .len = sources_z.len - 1 };
+    response_out.sources_json = .{ .ptr = sources_z.ptr, .len = sources_z.len };
     response_out.input_tokens = result.input_tokens;
     response_out.output_tokens = result.output_tokens;
     response_out.response_id = rid_cstr;
@@ -1703,28 +1664,14 @@ export fn zig_ai_batch_api_results(
         ffi_allocator.free(items);
     }
 
-    // Serialize to JSONL — full representation of every field
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    for (items) |item| {
-        serializeBatchResultItem(&buf, &item) catch continue;
-        buf.append(ffi_allocator, '\n') catch continue;
-    }
-    const jsonl = buf.toOwnedSlice(ffi_allocator) catch {
+    const written = writeResults(items) catch {
         result_out.success = false;
         result_out.error_code = ErrorCode.OUT_OF_MEMORY;
         return;
     };
-    const jsonl_z = ffi_allocator.dupeSentinel(u8, jsonl, 0) catch {
-        ffi_allocator.free(jsonl);
-        result_out.success = false;
-        result_out.error_code = ErrorCode.OUT_OF_MEMORY;
-        return;
-    };
-    ffi_allocator.free(jsonl);
-
     result_out.success = true;
     result_out.error_code = ErrorCode.SUCCESS;
-    result_out.value = .{ .ptr = jsonl_z.ptr, .len = jsonl_z.len - 1 };
+    result_out.value = .{ .ptr = written.ptr, .len = written.len };
 }
 
 /// Cancel a batch.
@@ -1820,31 +1767,14 @@ export fn zig_ai_batch_api_list(
         ffi_allocator.free(batches);
     }
 
-    // Serialize to JSON array — full representation of every batch
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    buf.appendSlice(ffi_allocator, "[") catch {};
-    for (batches, 0..) |b, idx| {
-        if (idx > 0) buf.append(ffi_allocator, ',') catch {};
-        serializeBatchInfo(&buf, &b) catch continue;
-    }
-    buf.append(ffi_allocator, ']') catch {};
-
-    const json = buf.toOwnedSlice(ffi_allocator) catch {
+    const written = writeBatches(batches) catch {
         result_out.success = false;
         result_out.error_code = ErrorCode.OUT_OF_MEMORY;
         return;
     };
-    const json_z = ffi_allocator.dupeSentinel(u8, json, 0) catch {
-        ffi_allocator.free(json);
-        result_out.success = false;
-        result_out.error_code = ErrorCode.OUT_OF_MEMORY;
-        return;
-    };
-    ffi_allocator.free(json);
-
     result_out.success = true;
     result_out.error_code = ErrorCode.SUCCESS;
-    result_out.value = .{ .ptr = json_z.ptr, .len = json_z.len - 1 };
+    result_out.value = .{ .ptr = written.ptr, .len = written.len };
 }
 
 /// Free batch API info response.
@@ -1860,129 +1790,57 @@ export fn zig_ai_batch_api_info_free(info: *CBatchApiInfo) void {
 // Batch API JSON Serialization Helpers
 // ============================================================================
 
-/// Serialize a BatchResultItem to a complete JSON object in the buffer.
-/// Includes all fields: custom_id, status, content, model, input_tokens,
-/// output_tokens, stop_reason, error_type, error_message.
-fn serializeBatchResultItem(buf: *std.ArrayListUnmanaged(u8), item: *const batch_api_types.BatchResultItem) !void {
-    try buf.appendSlice(ffi_allocator, "{\"custom_id\":\"");
-    try batch_api_client.escapeJsonString(ffi_allocator, buf, item.custom_id);
-    try buf.appendSlice(ffi_allocator, "\",\"status\":\"");
-    try buf.appendSlice(ffi_allocator, @tagName(item.result_type));
-    try buf.appendSlice(ffi_allocator, "\"");
-
-    // Content (response text for succeeded results)
-    if (item.content) |content| {
-        try buf.appendSlice(ffi_allocator, ",\"content\":\"");
-        try batch_api_client.escapeJsonString(ffi_allocator, buf, content);
-        try buf.appendSlice(ffi_allocator, "\"");
-    } else {
-        try buf.appendSlice(ffi_allocator, ",\"content\":null");
+fn writeResults(items: []const batch_api_types.BatchResultItem) ![:0]u8 {
+    var out: std.Io.Writer.Allocating = .init(ffi_allocator);
+    defer out.deinit();
+    for (items) |item| {
+        try std.json.Stringify.value(.{
+            .custom_id = item.custom_id,
+            .status = @tagName(item.result_type),
+            .content = item.content,
+            .model = item.model,
+            .input_tokens = item.input_tokens,
+            .output_tokens = item.output_tokens,
+            .stop_reason = item.stop_reason,
+            .error_type = item.error_type,
+            .error_message = item.error_message,
+        }, .{}, &out.writer);
+        try out.writer.writeByte('\n');
     }
-
-    // Model used
-    if (item.model) |model| {
-        try buf.appendSlice(ffi_allocator, ",\"model\":\"");
-        try batch_api_client.escapeJsonString(ffi_allocator, buf, model);
-        try buf.appendSlice(ffi_allocator, "\"");
-    } else {
-        try buf.appendSlice(ffi_allocator, ",\"model\":null");
-    }
-
-    // Token usage — emitted as two separate object fields, not a hand-formatted
-    // JSON fragment. Stays inside the surrounding ArrayList-based serializer.
-    try buf.appendSlice(ffi_allocator, ",\"input_tokens\":");
-    var tok_buf: [32]u8 = undefined;
-    // zig-lens-ignore: JSON-IN-FMT Numeric-only `{d}` format string. JSON tokens live in the appendSlice calls, not this bufPrint.
-    try buf.appendSlice(ffi_allocator, try std.fmt.bufPrint(&tok_buf, "{d}", .{item.input_tokens}));
-    try buf.appendSlice(ffi_allocator, ",\"output_tokens\":");
-    // zig-lens-ignore: JSON-IN-FMT Numeric-only `{d}` format string.
-    try buf.appendSlice(ffi_allocator, try std.fmt.bufPrint(&tok_buf, "{d}", .{item.output_tokens}));
-
-    // Stop reason
-    if (item.stop_reason) |sr| {
-        try buf.appendSlice(ffi_allocator, ",\"stop_reason\":\"");
-        try batch_api_client.escapeJsonString(ffi_allocator, buf, sr);
-        try buf.appendSlice(ffi_allocator, "\"");
-    } else {
-        try buf.appendSlice(ffi_allocator, ",\"stop_reason\":null");
-    }
-
-    // Error fields (populated for errored results)
-    if (item.error_type) |et| {
-        try buf.appendSlice(ffi_allocator, ",\"error_type\":\"");
-        try batch_api_client.escapeJsonString(ffi_allocator, buf, et);
-        try buf.appendSlice(ffi_allocator, "\"");
-    } else {
-        try buf.appendSlice(ffi_allocator, ",\"error_type\":null");
-    }
-
-    if (item.error_message) |em| {
-        try buf.appendSlice(ffi_allocator, ",\"error_message\":\"");
-        try batch_api_client.escapeJsonString(ffi_allocator, buf, em);
-        try buf.appendSlice(ffi_allocator, "\"");
-    } else {
-        try buf.appendSlice(ffi_allocator, ",\"error_message\":null");
-    }
-
-    try buf.appendSlice(ffi_allocator, "}");
+    return out.toOwnedSliceSentinel(0);
 }
 
-/// Serialize a BatchInfo to a complete JSON object in the buffer.
-/// Includes all fields: id, processing_status, request_counts (processing/succeeded/
-/// errored/canceled/expired), created_at, ended_at, expires_at, results_url.
-fn serializeBatchInfo(buf: *std.ArrayListUnmanaged(u8), info: *const batch_api_types.BatchInfo) !void {
-    try buf.appendSlice(ffi_allocator, "{\"id\":\"");
-    try batch_api_client.escapeJsonString(ffi_allocator, buf, info.id);
-    try buf.appendSlice(ffi_allocator, "\",\"processing_status\":\"");
-    try buf.appendSlice(ffi_allocator, info.processing_status.toString());
-    try buf.appendSlice(ffi_allocator, "\"");
+fn writeBatches(batches: []const batch_api_types.BatchInfo) ![:0]u8 {
+    var out: std.Io.Writer.Allocating = .init(ffi_allocator);
+    defer out.deinit();
+    var jw: std.json.Stringify = .{ .writer = &out.writer };
+    try jw.beginArray();
+    for (batches) |b| try jw.write(.{
+        .id = b.id,
+        .processing_status = b.processing_status.toString(),
+        .request_counts = b.request_counts,
+        .created_at = b.created_at,
+        .ended_at = b.ended_at,
+        .expires_at = b.expires_at,
+        .results_url = b.results_url,
+    });
+    try jw.endArray();
+    return out.toOwnedSliceSentinel(0);
+}
 
-    // Request counts as nested object
-    const rc = info.request_counts;
-    var num_buf: [32]u8 = undefined;
-    try buf.appendSlice(ffi_allocator, ",\"request_counts\":{\"processing\":");
-    // zig-lens-ignore: JSON-IN-FMT Numeric-only `{d}` format. The JSON tokens live in the appendSlice calls.
-    try buf.appendSlice(ffi_allocator, try std.fmt.bufPrint(&num_buf, "{d}", .{rc.processing}));
-    try buf.appendSlice(ffi_allocator, ",\"succeeded\":");
-    // zig-lens-ignore: JSON-IN-FMT Numeric-only `{d}` format.
-    try buf.appendSlice(ffi_allocator, try std.fmt.bufPrint(&num_buf, "{d}", .{rc.succeeded}));
-    try buf.appendSlice(ffi_allocator, ",\"errored\":");
-    // zig-lens-ignore: JSON-IN-FMT Numeric-only `{d}` format.
-    try buf.appendSlice(ffi_allocator, try std.fmt.bufPrint(&num_buf, "{d}", .{rc.errored}));
-    try buf.appendSlice(ffi_allocator, ",\"canceled\":");
-    // zig-lens-ignore: JSON-IN-FMT Numeric-only `{d}` format.
-    try buf.appendSlice(ffi_allocator, try std.fmt.bufPrint(&num_buf, "{d}", .{rc.canceled}));
-    try buf.appendSlice(ffi_allocator, ",\"expired\":");
-    // zig-lens-ignore: JSON-IN-FMT Numeric-only `{d}` format.
-    try buf.appendSlice(ffi_allocator, try std.fmt.bufPrint(&num_buf, "{d}", .{rc.expired}));
-    try buf.appendSlice(ffi_allocator, "}");
-
-    // Timestamps
-    try buf.appendSlice(ffi_allocator, ",\"created_at\":\"");
-    try batch_api_client.escapeJsonString(ffi_allocator, buf, info.created_at);
-    try buf.appendSlice(ffi_allocator, "\"");
-
-    if (info.ended_at) |ea| {
-        try buf.appendSlice(ffi_allocator, ",\"ended_at\":\"");
-        try batch_api_client.escapeJsonString(ffi_allocator, buf, ea);
-        try buf.appendSlice(ffi_allocator, "\"");
-    } else {
-        try buf.appendSlice(ffi_allocator, ",\"ended_at\":null");
-    }
-
-    try buf.appendSlice(ffi_allocator, ",\"expires_at\":\"");
-    try batch_api_client.escapeJsonString(ffi_allocator, buf, info.expires_at);
-    try buf.appendSlice(ffi_allocator, "\"");
-
-    if (info.results_url) |ru| {
-        try buf.appendSlice(ffi_allocator, ",\"results_url\":\"");
-        try batch_api_client.escapeJsonString(ffi_allocator, buf, ru);
-        try buf.appendSlice(ffi_allocator, "\"");
-    } else {
-        try buf.appendSlice(ffi_allocator, ",\"results_url\":null");
-    }
-
-    try buf.appendSlice(ffi_allocator, "}");
+test "batches and results are whole JSON, also without any" {
+    const none = try writeResults(&.{});
+    defer ffi_allocator.free(none);
+    try std.testing.expectEqualStrings("", none);
+    const empty = try writeBatches(&.{});
+    defer ffi_allocator.free(empty);
+    try std.testing.expectEqualStrings("[]", empty);
+    var odd = "a\"b\n".*;
+    const one = try writeBatches(&.{.{ .id = &odd, .processing_status = .ended, .request_counts = .{ .errored = 3 }, .created_at = &odd, .expires_at = &odd, .allocator = ffi_allocator }});
+    defer ffi_allocator.free(one);
+    try std.testing.expectEqualStrings(
+        \\[{"id":"a\"b\n","processing_status":"ended","request_counts":{"processing":0,"succeeded":0,"errored":3,"canceled":0,"expired":0},"created_at":"a\"b\n","ended_at":null,"expires_at":"a\"b\n","results_url":null}]
+    , one);
 }
 
 // ============================================================================
