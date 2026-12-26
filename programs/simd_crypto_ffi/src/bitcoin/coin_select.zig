@@ -784,8 +784,11 @@ test "calculateFee and estimateVsize are exact whenever the result fits, Overflo
 
 test "calculateFee and estimateVsize report overflow" {
     try std.testing.expectError(error.Overflow, calculateFee(1, 1, std.math.maxInt(u64)));
-    try std.testing.expectError(error.Overflow, estimateVsize(std.math.maxInt(usize), 1));
-    try std.testing.expectError(error.Overflow, estimateVsize(1, std.math.maxInt(usize)));
+    // The size of 2^32 - 1 inputs still fits.
+    if (@sizeOf(usize) == 8) {
+        try std.testing.expectError(error.Overflow, estimateVsize(std.math.maxInt(usize), 1));
+        try std.testing.expectError(error.Overflow, estimateVsize(1, std.math.maxInt(usize)));
+    }
     try std.testing.expectEqual(@as(u64, 110), try estimateVsize(1, 1));
 }
 
