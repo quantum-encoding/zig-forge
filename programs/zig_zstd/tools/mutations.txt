@@ -10,6 +10,8 @@ huffman ==> bits_max = 12 ==> bits_max = 11
 Xz ==> (0 -% d.packed_size) & 3 ==> (0 -% d.packed_size) & 1
 Xz ==> (0 -% d.index_size) & 3 ==> (0 -% d.index_size) & 1
 Xz ==> if (c >= 0xa0) d.core.lzma.reset() ==> if (c >= 0xc0) d.core.lzma.reset()
+Xz ==> if (n > d.memory.len) { ==> if (n != d.ring.buf.len) {
+Xz ==> @as(u64, d.memory.len) * 2 ==> @as(u64, d.memory.len)
 filters ==> (to +% 0x800) & 0xfffff000 ==> to & 0xfffff000
 filters ==> (f.now(i) +% 8) ==> f.now(i)
 filters ==> (f.now(i) +% 4)) >> 1 ==> f.now(i)) >> 1

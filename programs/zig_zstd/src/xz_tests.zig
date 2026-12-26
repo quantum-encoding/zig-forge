@@ -115,6 +115,47 @@ test "the memory limit holds, and tells what is needed" {
     try testing.expectEqualStrings("Hello\nWorld!\n", got);
 }
 
+/// Adds up all that was ever asked for.
+const Counted = struct {
+    total: usize = 0,
+
+    fn allocator(c: *Counted) std.mem.Allocator {
+        return .{ .ptr = c, .vtable = &.{ .alloc = alloc, .resize = std.mem.Allocator.noResize, .remap = std.mem.Allocator.noRemap, .free = free } };
+    }
+    fn alloc(p: *anyopaque, n: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const c: *Counted = @ptrCast(@alignCast(p));
+        c.total += n;
+        return testing.allocator.rawAlloc(n, a, ra);
+    }
+    fn free(_: *anyopaque, m: []u8, a: std.mem.Alignment, ra: usize) void {
+        testing.allocator.rawFree(m, a, ra);
+    }
+};
+
+test "memory for dictionaries is kept from one block to the next" {
+    const chunk = "\x01\x00\x04hello\x00";
+    // 1.5 MiB and 1 MiB by turns; then the size of each block, one more than that before.
+    const turns = [2][]const u8{ blockOf("\x00\x21\x01\x11", chunk), blockOf("\x00\x21\x01\x10", chunk) };
+    const sizes = comptime blk: {
+        var s: [100][]const u8 = undefined;
+        for (&s, 0..) |*x, i| x.* = blockOf("\x80" ++ [2]u8{ 0x80 | i, 8 } ++ "\x21\x01\x28", chunk);
+        break :blk s;
+    };
+    for ([_][]const []const u8{ &turns, &sizes }, [_]usize{ 3 << 19, 1 << 12 }) |blocks, most| {
+        var counted: Counted = .{};
+        var d: Xz = try .init(counted.allocator(), .{});
+        defer d.deinit();
+        const before = counted.total;
+        for (0..100) |i| {
+            var out: [64]u8 = undefined;
+            const s = try d.decode(blocks[i % blocks.len][0 .. 12 + 12 + 8], &out);
+            try testing.expectEqualStrings("hello", out[0..s.out]);
+            d.reset();
+        }
+        try testing.expect(counted.total - before <= most);
+    }
+}
+
 test "every cut is noticed" {
     for (vectors.xz) |v| {
         if (!std.mem.eql(u8, v.name, "xz/good-2-lzma2.xz")) continue;
