@@ -127,6 +127,7 @@ pub const AgentExecutor = struct {
     parallel_tool_calls: ?bool = null,
     allowed_function_names: ?[]const []const u8 = null,
 
+    /// The configuration stays the caller's, and has to last as long as this does.
     pub fn init(allocator: std.mem.Allocator, agent_config: config.AgentConfig) !AgentExecutor {
         // Initialize sandbox
         const sandbox_config = security.SandboxConfig{
@@ -183,7 +184,6 @@ pub const AgentExecutor = struct {
         self.allocator.destroy(self.io_threaded);
         self.tool_registry.deinit();
         self.sandbox.deinit();
-        self.agent_config.deinit();
     }
 
     /// Run agent with a task

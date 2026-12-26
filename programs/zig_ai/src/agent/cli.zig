@@ -168,6 +168,8 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
         std.process.exit(1);
     }
 
+    defer agent_config.deinit();
+
     // Create executor
     var agent_executor = executor.AgentExecutor.init(allocator, agent_config) catch |err| {
         std.debug.print("Error initializing agent: {}\n", .{err});
@@ -428,6 +430,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
     std.debug.print("║  Workers: {s: <38}║\n", .{worker_provider});
     std.debug.print("╚══════════════════════════════════════════════════╝\n", .{});
 
+    defer agent_config.deinit();
     var orch = orchestrator_mod.Orchestrator.init(allocator, agent_config, orch_config);
     defer orch.deinit();
 

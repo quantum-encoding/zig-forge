@@ -593,3 +593,15 @@ test "a plan with too many tasks isn't begun" {
     try std.testing.expect(!r.success);
     try std.testing.expectEqualStrings("The plan has 2 tasks, and max_tasks is 1", r.summary);
 }
+
+test "the configuration outlasts each agent that was made from it" {
+    const a = std.testing.allocator;
+    var cfg = try config.AgentConfig.parseJson(a, "{\"agent_name\":\"t\",\"sandbox\":{\"root\":\"/nosuch\",\"writable_paths\":[\"out\"]}}");
+    defer cfg.deinit();
+    for (0..3) |_| {
+        var one = try executor.AgentExecutor.init(a, cfg);
+        one.deinit();
+    }
+    try std.testing.expectEqualStrings("/nosuch", cfg.sandbox.root);
+    try std.testing.expectEqualStrings("out", cfg.sandbox.writable_paths[0]);
+}

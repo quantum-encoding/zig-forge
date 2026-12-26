@@ -277,7 +277,7 @@ pub const AgentConfig = struct {
     }
 
     /// Parse JSON content into AgentConfig
-    fn parseJson(allocator: std.mem.Allocator, content: []const u8) !AgentConfig {
+    pub fn parseJson(allocator: std.mem.Allocator, content: []const u8) !AgentConfig {
         const parsed = std.json.parseFromSlice(std.json.Value, allocator, content, .{
             .allocate = .alloc_always,
         }) catch {
