@@ -90,6 +90,10 @@ pub const Orchestrator = struct {
     orch_config: config.OrchestratorConfig,
     on_event: OrchestratorEventCallback,
     audit: ?audit_mod.AuditLog,
+    /// Spent so far, by the architect and all workers.
+    input_tokens: u32 = 0,
+    output_tokens: u32 = 0,
+    cost_usd: f64 = 0,
 
     pub fn init(
         allocator: Allocator,
@@ -127,40 +131,17 @@ pub const Orchestrator = struct {
         if (self.on_event) |emit| emit(.{ .phase_start = .{ .phase = "ARCHITECT" } });
         if (self.audit) |*a| a.logPhase("architect", "starting");
 
+        if (try self.unpriced(self.orch_config.architect_provider, self.orch_config.architect_model)) |why| return self.stopped(why);
         var graph = self.runArchitect(goal) catch |err| {
             if (self.audit) |*a| a.logPhase("architect_failed", @errorName(err));
-            return OrchestratorResult{
-                .success = false,
-                .tasks_completed = 0,
-                .tasks_failed = 0,
-                .tasks_skipped = 0,
-                .total_input_tokens = 0,
-                .total_output_tokens = 0,
-                .total_cost_usd = 0,
-                .plan_path = null,
-                .summary = try self.allocator.dupe(u8, "Architect phase failed"),
-                .allocator = self.allocator,
-            };
+            return self.stopped(try std.fmt.allocPrint(self.allocator, "Architect phase failed: {t}", .{err}));
         };
         defer graph.deinit();
 
         // Phase 2: Validate (already done in plan_tasks tool, but double-check)
         if (self.on_event) |emit| emit(.{ .phase_start = .{ .phase = "VALIDATE" } });
 
-        graph.validate() catch {
-            return OrchestratorResult{
-                .success = false,
-                .tasks_completed = 0,
-                .tasks_failed = 0,
-                .tasks_skipped = 0,
-                .total_input_tokens = 0,
-                .total_output_tokens = 0,
-                .total_cost_usd = 0,
-                .plan_path = null,
-                .summary = try self.allocator.dupe(u8, "Plan validation failed"),
-                .allocator = self.allocator,
-            };
-        };
+        graph.validate() catch return self.stopped(try self.allocator.dupe(u8, "Plan validation failed"));
 
         const exec_summary = graph.executionSummary(self.allocator) catch "?";
         defer self.allocator.free(exec_summary);
@@ -200,40 +181,49 @@ pub const Orchestrator = struct {
     pub fn runFromPlan(self: *Orchestrator, plan_json: []const u8) !OrchestratorResult {
         if (self.audit) |*a| a.logPhase("resume", "loading plan");
 
-        var graph = task_graph.TaskGraph.parseFromJson(self.allocator, plan_json) catch {
-            return OrchestratorResult{
-                .success = false,
-                .tasks_completed = 0,
-                .tasks_failed = 0,
-                .tasks_skipped = 0,
-                .total_input_tokens = 0,
-                .total_output_tokens = 0,
-                .total_cost_usd = 0,
-                .plan_path = null,
-                .summary = try self.allocator.dupe(u8, "Failed to parse plan JSON"),
-                .allocator = self.allocator,
-            };
-        };
+        var graph = task_graph.TaskGraph.parseFromJson(self.allocator, plan_json) catch
+            return self.stopped(try self.allocator.dupe(u8, "Failed to parse plan JSON"));
         defer graph.deinit();
 
-        graph.validate() catch {
-            return OrchestratorResult{
-                .success = false,
-                .tasks_completed = 0,
-                .tasks_failed = 0,
-                .tasks_skipped = 0,
-                .total_input_tokens = 0,
-                .total_output_tokens = 0,
-                .total_cost_usd = 0,
-                .plan_path = null,
-                .summary = try self.allocator.dupe(u8, "Plan validation failed"),
-                .allocator = self.allocator,
-            };
-        };
+        graph.validate() catch return self.stopped(try self.allocator.dupe(u8, "Plan validation failed"));
 
         if (self.on_event) |emit| emit(.{ .phase_start = .{ .phase = "EXECUTE (resume)" } });
 
         return self.executeTaskGraph(&graph, null);
+    }
+
+    /// Nothing was carried out. Takes `summary`.
+    fn stopped(self: *Orchestrator, summary: []const u8) OrchestratorResult {
+        return .{
+            .success = false,
+            .tasks_completed = 0,
+            .tasks_failed = 0,
+            .tasks_skipped = 0,
+            .total_input_tokens = self.input_tokens,
+            .total_output_tokens = self.output_tokens,
+            .total_cost_usd = self.cost_usd,
+            .plan_path = null,
+            .summary = summary,
+            .allocator = self.allocator,
+        };
+    }
+
+    /// Spending cannot be held to a limit that cannot be measured. Null if it can, or if there
+    /// is no limit.
+    fn unpriced(self: *Orchestrator, provider: []const u8, model: ?[]const u8) !?[]const u8 {
+        const name = model orelse getDefaultModel(provider);
+        if (self.orch_config.max_cost_usd <= 0 or pricing.calculateCost(name, 0, 0) != null) return null;
+        return try std.fmt.allocPrint(self.allocator, "{f} has no known price, so the cost limit cannot be kept", .{shown.line(name)});
+    }
+
+    fn remaining(self: *const Orchestrator) ?f64 {
+        return if (self.orch_config.max_cost_usd > 0) self.orch_config.max_cost_usd - self.cost_usd else null;
+    }
+
+    fn count(self: *Orchestrator, agent: *const executor.AgentExecutor) void {
+        self.input_tokens +|= agent.input_tokens;
+        self.output_tokens +|= agent.output_tokens;
+        self.cost_usd += agent.spent() orelse 0;
     }
 
     /// Phase 1: Run the architect agent to produce a task DAG
@@ -287,6 +277,8 @@ pub const Orchestrator = struct {
 
         // Wrap the architect event handler
         arch_executor.on_event = &defaultArchitectEventHandler;
+        arch_executor.max_cost_usd = self.remaining();
+        defer self.count(&arch_executor);
 
         const task_prompt = std.fmt.allocPrint(self.allocator,
             \\GOAL: {s}
@@ -296,8 +288,9 @@ pub const Orchestrator = struct {
         , .{goal}) catch return OrchestratorError.OutOfMemory;
         defer self.allocator.free(task_prompt);
 
-        var result = arch_executor.run(task_prompt) catch {
-            return OrchestratorError.ArchitectFailed;
+        var result = arch_executor.run(task_prompt) catch |err| return switch (err) {
+            error.CostLimitReached => error.CostLimitReached,
+            else => OrchestratorError.ArchitectFailed,
         };
         defer result.deinit();
 
@@ -320,37 +313,21 @@ pub const Orchestrator = struct {
                 .tasks_completed = 0,
                 .tasks_failed = 0,
                 .tasks_skipped = @intCast(graph.tasks.items.len),
-                .total_input_tokens = 0,
-                .total_output_tokens = 0,
-                .total_cost_usd = 0,
+                .total_input_tokens = self.input_tokens,
+                .total_output_tokens = self.output_tokens,
+                .total_cost_usd = self.cost_usd,
                 .plan_path = plan_path,
                 .summary = try std.fmt.allocPrint(self.allocator, "The plan has {d} tasks, and max_tasks is {d}", .{ graph.tasks.items.len, self.orch_config.max_tasks }),
                 .allocator = self.allocator,
             };
         }
 
-        const order = graph.topologicalSort(self.allocator) catch {
-            return OrchestratorResult{
-                .success = false,
-                .tasks_completed = 0,
-                .tasks_failed = 0,
-                .tasks_skipped = 0,
-                .total_input_tokens = 0,
-                .total_output_tokens = 0,
-                .total_cost_usd = 0,
-                .plan_path = plan_path,
-                .summary = try self.allocator.dupe(u8, "Failed to sort task graph"),
-                .allocator = self.allocator,
-            };
-        };
+        const order = try graph.topologicalSort(self.allocator);
         defer self.allocator.free(order);
 
         var completed: u32 = 0;
         var failed: u32 = 0;
         var skipped: u32 = 0;
-        var total_input: u32 = 0;
-        var total_output: u32 = 0;
-        var total_cost: f64 = 0;
 
         for (order) |idx| {
             const task = &graph.tasks.items[idx];
@@ -373,14 +350,16 @@ pub const Orchestrator = struct {
                 continue;
             }
 
-            // Check cost limit
-            if (self.orch_config.max_cost_usd > 0 and total_cost >= self.orch_config.max_cost_usd) {
+            const why: ?[]const u8 = if (self.orch_config.max_cost_usd > 0 and self.cost_usd >= self.orch_config.max_cost_usd)
+                try self.allocator.dupe(u8, "cost limit reached")
+            else
+                try self.unpriced(task.provider, task.model);
+            if (why) |reason| {
+                defer self.allocator.free(reason);
                 task.status = .skipped;
                 skipped += 1;
-                if (self.on_event) |emit| emit(.{ .worker_skipped = .{
-                    .task_id = task.id,
-                    .reason = "cost limit reached",
-                } });
+                if (self.on_event) |emit| emit(.{ .worker_skipped = .{ .task_id = task.id, .reason = reason } });
+                if (self.audit) |*a| a.logTaskStatus(task.id, "skipped", 0, 0, 0);
                 continue;
             }
 
@@ -402,19 +381,6 @@ pub const Orchestrator = struct {
             const elapsed_ms = elapsed_ns / std.time.ns_per_ms;
             task.duration_ns = elapsed_ns;
 
-            total_input += task.input_tokens;
-            total_output += task.output_tokens;
-
-            // Calculate cost for this task
-            const effective_model = task.model orelse getDefaultModel(task.provider);
-            if (pricing.calculateCost(effective_model, task.input_tokens, task.output_tokens)) |cost| {
-                total_cost += cost;
-            } else if (self.orch_config.max_cost_usd > 0) {
-                // Spending cannot be held to a limit that cannot be measured.
-                std.debug.print("[orchestrator] {s} has no known price, so the cost limit cannot be kept; stopping\n", .{effective_model});
-                total_cost = @max(total_cost, self.orch_config.max_cost_usd);
-            }
-
             if (task.status == .completed) {
                 completed += 1;
             } else {
@@ -427,7 +393,7 @@ pub const Orchestrator = struct {
                     .success = task.status == .completed,
                     .duration_ms = elapsed_ms,
                 } });
-                emit(.{ .cost_update = .{ .total_usd = total_cost } });
+                emit(.{ .cost_update = .{ .total_usd = self.cost_usd } });
             }
 
             if (self.audit) |*a| {
@@ -445,8 +411,8 @@ pub const Orchestrator = struct {
                 if (plan_path) |pp| {
                     var sess = session_mod.Session.create(self.allocator, "", graph) catch null;
                     if (sess) |*s| {
-                        s.total_input_tokens = total_input;
-                        s.total_output_tokens = total_output;
+                        s.total_input_tokens = self.input_tokens;
+                        s.total_output_tokens = self.output_tokens;
                         s.save(pp) catch {};
                         s.deinit();
                     }
@@ -472,9 +438,9 @@ pub const Orchestrator = struct {
             completed,
             failed,
             skipped,
-            total_input,
-            total_output,
-            pricing.formatCost(&cost_buf, total_cost),
+            self.input_tokens,
+            self.output_tokens,
+            pricing.formatCost(&cost_buf, self.cost_usd),
         }) catch try self.allocator.dupe(u8, "Orchestration complete");
 
         return OrchestratorResult{
@@ -482,9 +448,9 @@ pub const Orchestrator = struct {
             .tasks_completed = completed,
             .tasks_failed = failed,
             .tasks_skipped = skipped,
-            .total_input_tokens = total_input,
-            .total_output_tokens = total_output,
-            .total_cost_usd = total_cost,
+            .total_input_tokens = self.input_tokens,
+            .total_output_tokens = self.output_tokens,
+            .total_cost_usd = self.cost_usd,
             .plan_path = plan_path,
             .summary = summary,
             .allocator = self.allocator,
@@ -541,10 +507,15 @@ pub const Orchestrator = struct {
             worker_executor.context_injection = context;
         }
 
-        // Run the worker
-        var result = worker_executor.run(task.prompt) catch {
+        worker_executor.max_cost_usd = self.remaining();
+        defer {
+            self.count(&worker_executor);
+            task.input_tokens = worker_executor.input_tokens;
+            task.output_tokens = worker_executor.output_tokens;
+        }
+        var result = worker_executor.run(task.prompt) catch |err| {
             task.status = .failed;
-            task.error_msg = "Worker agent returned error";
+            task.error_msg = if (err == error.CostLimitReached) "cost limit reached" else "Worker agent returned error";
             return;
         };
         defer result.deinit();
@@ -552,8 +523,6 @@ pub const Orchestrator = struct {
         // Store results
         task.status = if (result.success) .completed else .failed;
         task.result = self.allocator.dupe(u8, result.final_response) catch null;
-        task.input_tokens = result.total_input_tokens;
-        task.output_tokens = result.total_output_tokens;
 
         // Track the allocated result string
         if (task.result) |r| {
@@ -605,4 +574,34 @@ test "the configuration outlasts each agent that was made from it" {
     }
     try std.testing.expectEqualStrings("/nosuch", cfg.sandbox.root);
     try std.testing.expectEqualStrings("out", cfg.sandbox.writable_paths[0]);
+}
+
+test "with a cost limit, a model without a known price isn't asked" {
+    const a = std.testing.allocator;
+    var o = Orchestrator.init(a, .{ .allocator = a, .agent_name = "t", .sandbox = .{ .root = "/nosuch" } }, .{ .architect_model = "none\x1b", .max_cost_usd = 1, .audit_log = false });
+    defer o.deinit();
+    o.on_event = null;
+    var r = try o.run("goal");
+    defer r.deinit();
+    try std.testing.expectEqualStrings("none\\u{1b} has no known price, so the cost limit cannot be kept", r.summary);
+
+    var p = try o.runFromPlan("[{\"id\":\"a\",\"description\":\"d\",\"prompt\":\"p\",\"model\":\"none\"}]");
+    defer p.deinit();
+    try std.testing.expectEqual(1, p.tasks_skipped);
+}
+
+test "what the architect spent is no longer there for the workers" {
+    const a = std.testing.allocator;
+    var o = Orchestrator.init(a, .{ .allocator = a, .agent_name = "t", .sandbox = .{ .root = "/nosuch" } }, .{ .max_cost_usd = 1, .audit_log = false });
+    defer o.deinit();
+    o.on_event = null;
+    var agent = try executor.AgentExecutor.init(a, o.agent_config);
+    defer agent.deinit();
+    agent.input_tokens = 50_000_000;
+    o.count(&agent);
+    try std.testing.expect(o.remaining().? < 0);
+    var r = try o.runFromPlan("[{\"id\":\"a\",\"description\":\"d\",\"prompt\":\"p\"}]");
+    defer r.deinit();
+    try std.testing.expectEqual(1, r.tasks_skipped);
+    try std.testing.expectEqual(50_000_000, r.total_input_tokens);
 }

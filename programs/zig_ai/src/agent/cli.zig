@@ -345,8 +345,11 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
                 std.debug.print("Error: --max-cost requires a value\n", .{});
                 return;
             }
-            // Parse float from string
-            max_cost = parseFloat(args[i]);
+            max_cost = std.fmt.parseFloat(f64, args[i]) catch -1;
+            if (!(max_cost >= 0 and max_cost <= 1e9)) {
+                std.debug.print("Error: --max-cost takes a number of dollars, such as 2.50; 0 is no limit\n", .{});
+                std.process.exit(1);
+            }
         } else if (std.mem.eql(u8, arg, "--no-save-plan")) {
             save_plan = false;
         } else if (std.mem.eql(u8, arg, "--audit-log")) {
@@ -449,28 +452,6 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
         std.debug.print("Plan saved: {s}\n", .{pp});
     }
     if (!result.success) std.process.exit(1);
-}
-
-/// Simple float parser for CLI args (no std.fmt.parseFloat in Zig 0.16)
-fn parseFloat(s: []const u8) f64 {
-    var result: f64 = 0;
-    var decimal_place: f64 = 0;
-    var after_dot = false;
-
-    for (s) |c| {
-        if (c == '.') {
-            after_dot = true;
-            decimal_place = 0.1;
-        } else if (c >= '0' and c <= '9') {
-            if (after_dot) {
-                result += @as(f64, @floatFromInt(c - '0')) * decimal_place;
-                decimal_place *= 0.1;
-            } else {
-                result = result * 10 + @as(f64, @floatFromInt(c - '0'));
-            }
-        }
-    }
-    return result;
 }
 
 fn listAgents(allocator: std.mem.Allocator) !void {
