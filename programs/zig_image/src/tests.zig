@@ -232,7 +232,7 @@ test "encoders give back random pictures of every size and kind" {
         for (0..w * h) |p| {
             if (p % run == 0) c = r.int(u32) & mask | (if (k % 6 == 3 or k % 6 == 5) @as(u32, 0xff000000) else 0);
             const gray = c & 0xff;
-            std.mem.writeInt(u32, i.pixels[p * 4 ..][0..4], if (k % 5 == 0) gray * 0x010101 | c & 0xff000000 else c, .little);
+            std.mem.writeInt(u32, i.pixels[p * 4 ..][0..4], if (k % 5 == 0) (gray * 0x010101) | (c & 0xff000000) else c, .little);
         }
         inline for (.{ zi.encode.png, zi.encode.webp }) |encode| {
             var out: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -534,6 +534,19 @@ test "limits: AVIF items whose properties or references are repeated" {
     try testing.expectError(error.TooLarge, Avif.info("", 1, 8193));
     // As libavif, which refuses a second list for the same item.
     try testing.expectError(error.Damaged, Avif.info("", 2, 1));
+}
+
+test "AVIF: a property that is not known is passed over, unless it is essential" {
+    for ([_]bool{ false, true }) |essential| {
+        const d = try Avif.make("", 1, 1);
+        defer testing.allocator.free(d);
+        const list = std.mem.indexOf(u8, d, "ipma").? + 4 + 4 + 4 + 2;
+        try testing.expectEqualSlices(u8, &.{ 2, 1, 2 }, d[list..][0..3]);
+        const known = std.mem.indexOf(u8, d, "av1C").?;
+        d[known..][0..4].* = "abcd".*;
+        if (essential) d[list + 2] |= 0x80;
+        if (essential) try testing.expectError(error.Unsupported, zi.info(testing.allocator, d, .{})) else _ = zi.info(testing.allocator, d, .{}) catch |e| try testing.expect(e != error.Unsupported);
+    }
 }
 
 test "limits: AV1 frames in one AVIF picture" {

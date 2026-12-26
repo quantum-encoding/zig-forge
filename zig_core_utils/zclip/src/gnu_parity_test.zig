@@ -48,6 +48,14 @@ test "Apple's pbpaste gets what was copied, and zclip what pbcopy did" {
     try std.testing.expectEqualStrings("", (try run(a, &(ours ++ .{"-o"}), "")).stdout);
 }
 
+test "ISO 8859-1 as UTF-8" {
+    var two: [2]u8 = undefined;
+    const toUtf8 = @import("latin1.zig").toUtf8;
+    // As `iconv -f ISO-8859-1 -t UTF-8` has them.
+    for ([_]struct { u8, []const u8 }{ .{ 'a', "a" }, .{ 0x7f, "\x7f" }, .{ 0x80, "\xc2\x80" }, .{ 0xa3, "\xc2\xa3" }, .{ 0xc0, "\xc3\x80" }, .{ 0xe9, "\xc3\xa9" }, .{ 0xff, "\xc3\xbf" } }) |c|
+        try std.testing.expectEqualStrings(c[1], toUtf8(c[0], &two));
+}
+
 test "without a display" {
     if (darwin) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(gpa);
