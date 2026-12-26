@@ -1,0 +1,386 @@
+[
+ {
+  "file": "src/core/binary.zig",
+  "what": "any section number",
+  "old": "if (id >= order.len) return error.InvalidSection;",
+  "new": "if (id >= order.len) { _ = reader.readBytes(reader.readU32() catch 0) catch {}; continue; }"
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "sections in any order",
+  "old": "if (order[id] <= last) return error.InvalidSection;",
+  "new": ""
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "data count after the code",
+  "old": "8, 9, 11, 12, 10 }",
+  "new": "8, 9, 10, 11, 12 }"
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "bytes after a section's last item",
+  "old": "if (!r.isEof()) return error.InvalidSection;\n    }",
+  "new": "}"
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "a custom section without a name",
+  "old": "const name = r.readName() catch return error.InvalidSection;",
+  "new": "const name = r.readName() catch \"\";"
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "names not in UTF-8",
+  "old": "if (!std.unicode.utf8ValidateSlice(name)) return error.InvalidUtf8;",
+  "new": ""
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "functions without code",
+  "old": "if (module.codes.len != module.func_types.len) return error.InvalidCode;",
+  "new": "if (module.codes.len > module.func_types.len) return error.InvalidCode; if (module.codes.len < module.func_types.len) module.func_types = allocator.realloc(module.func_types, module.codes.len) catch return error.OutOfMemory;"
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "a data count that is wrong",
+  "old": "if (module.data_count) |n| if (n != module.datas.len) return error.InvalidData;",
+  "new": ""
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "no limit on locals",
+  "old": "if (total > MAX_FUNC_LOCALS) return error.TooMany;",
+  "new": ""
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "a count with nothing behind it",
+  "old": "if (count > self.remaining()) return error.CountExceedsSection;",
+  "new": "if (count > self.data.len * 1_000_000_000) return error.CountExceedsSection;"
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "any mutability",
+  "old": "if (mut_byte > 1) return error.InvalidGlobal;",
+  "new": ""
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "a memory past 4 GiB",
+  "old": "if (limits.min > MAX_MEMORY_PAGES) return error.InvalidLimits;",
+  "new": ""
+ },
+ {
+  "file": "src/core/binary.zig",
+  "what": "not validated",
+  "old": "    try validate.module(&module, allocator);\n",
+  "new": "    if (false) try validate.module(&module, allocator);\n"
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "values of any type",
+  "old": "if (got != want) return error.TypeMismatch;\n    }\n\n    fn popAll",
+  "new": "_ = want;\n        _ = got;\n    }\n\n    fn popAll"
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "values from under the block",
+  "old": "if (f.vals.items.len == c.height) return if (c.dead) null else error.TypeMismatch;",
+  "new": "if (f.vals.items.len == 0) return if (c.dead) null else error.TypeMismatch;"
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "values left in a block",
+  "old": "if (f.vals.items.len != f.top().height) return error.TypeMismatch;",
+  "new": ""
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "if without else changes types",
+  "old": "if (!std.mem.eql(ValType, c.params, c.results)) return error.TypeMismatch;",
+  "new": ""
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "else without if",
+  "old": "if (f.top().kind != .@\"if\") return error.InvalidCode;",
+  "new": ""
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "code after the end",
+  "old": "if (!f.r.isEof()) return error.InvalidCode;",
+  "new": ""
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "alignment",
+  "old": "if (alignment > natural) return error.InvalidAlignment;",
+  "new": "if (alignment > natural + 32) return error.InvalidAlignment;"
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "no memory",
+  "old": "if (f.m.mems.len == 0) return error.UnknownMemory;",
+  "new": "if (f.m.mems.len > 1) return error.UnknownMemory;"
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "two memories",
+  "old": "if (m.mems.len > 1) return error.MultipleMemories;",
+  "new": ""
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "constant globals written",
+  "old": "if (!g.mutable) return error.ImmutableGlobal;",
+  "new": ""
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "undeclared references",
+  "old": "if (!f.declared.isSet(i)) return error.UndeclaredReference;",
+  "new": ""
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "offsets of any type",
+  "old": "if (got != want) return error.TypeMismatch;\n    const last",
+  "new": "_ = want;\n    std.mem.doNotOptimizeAway(got);\n    const last"
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "own globals in constants",
+  "old": "if (g >= m.import_global_count) return error.UnknownGlobal;",
+  "new": "if (g >= m.globals_all.len) return error.UnknownGlobal;"
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "start with parameters",
+  "old": "if (t.params.len != 0 or t.results.len != 0) return error.InvalidStart;",
+  "new": "if (t.params.len > 1000) return error.InvalidStart;"
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "segments of another type",
+  "old": "if (m.tables_all[a.table_idx].elem_type != e.type) return error.TypeMismatch;",
+  "new": ""
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "two exports of a name",
+  "old": "if (names.getOrPutAssumeCapacity(e.name).found_existing) return error.DuplicateExport;",
+  "new": "_ = names.getOrPutAssumeCapacity(e.name);"
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "br_table's labels differ",
+  "old": "if (arity) |a| if (a != want.len) return error.TypeMismatch;",
+  "new": ""
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "no bound on the work",
+  "old": "if (n > f.work) return error.FunctionTooComplex;\n        f.work -= n;",
+  "new": "_ = f;\n        std.mem.doNotOptimizeAway(n);"
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "loops branch to their end",
+  "old": "return if (c.kind == .loop) c.params else c.results;",
+  "new": "return c.results;"
+ },
+ {
+  "file": "src/core/validate.zig",
+  "what": "cursor not set where a jump lands",
+  "old": "f.jumps.items[at].cursor = @intCast(f.jumps.items.len);",
+  "new": "f.jumps.items[at].cursor = @intCast(at + 1);"
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "addresses come round",
+  "old": "return @as(u64, e.popAs(u32)) + offset;",
+  "new": "return e.popAs(u32) +% offset;"
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "no bound on memory",
+  "old": "if (end > self.data.len) return error.OutOfBoundsMemoryAccess;",
+  "new": "if (end > self.data.len + 1) return error.OutOfBoundsMemoryAccess;"
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "no bound on tables",
+  "old": "if (@as(u64, at) + len > self.data.len) return error.OutOfBoundsTableAccess;",
+  "new": "if (@as(u64, at) + len > self.data.len + 1) return error.OutOfBoundsTableAccess;"
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "any function through a table",
+  "old": "if (!want.eql(e.i.module.getFuncType(f).?)) return error.IndirectCallTypeMismatch;",
+  "new": "_ = want;"
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "the least integer rem -1",
+  "old": "if (b == -1) break :blk 0;",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "the least integer div -1",
+  "old": "if (b == -1 and a == std.math.minInt(T)) return error.IntegerOverflow;",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "memory past the host's limit",
+  "old": "if (m.limits.min > options.limits.memory_pages) return error.MemoryLimit;",
+  "new": "{ _ = m; }"
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "growth past the host's limit",
+  "old": ".max = @min(t.limits.max orelse Memory.MAX_PAGES, options.limits.memory_pages),",
+  "new": ".max = t.limits.max,"
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "tables past the host's limit",
+  "old": "if (entries > options.limits.table_entries) return error.TableLimit;",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "tables grow past the host's limit",
+  "old": "if (total > self.limits.table_entries or new",
+  "new": "if (new"
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "no fuel for bytes",
+  "old": "self.fuel -= cost;",
+  "new": "self.fuel -= cost / 4096;"
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "no depth",
+  "old": "if (self.frames.items.len >= self.limits.call_depth) return error.CallStackExhaustion;",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "no bound on the stack",
+  "old": "if (need > self.limits.stack_slots) return error.StackOverflow;\n        const len = @min(self.limits.stack_slots, ",
+  "new": "const len = @min(std.math.maxInt(u32), "
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "locals keep what was there",
+  "old": "@memset(self.stack[self.sp..][0..code.local_count], 0);",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "a trap leaves its values",
+  "old": "self.sp = sp;\n            self.frames",
+  "new": "self.frames"
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "a trap leaves its frames",
+  "old": "self.frames.shrinkRetainingCapacity(depth);",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "missing globals are zero",
+  "old": "if (options.globals.len != module.import_global_count) return error.UnknownImport;",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "arguments of any type",
+  "old": "for (args, t.params) |a, p| try self.fits(a, p);",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "the host's results unchecked",
+  "old": "self.fits(v, t.results[0]) catch return error.HostResultMismatch;",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "the host's void unchecked",
+  "old": "if (t.results.len != @intFromBool(result != null)) return error.HostResultMismatch;",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "start does not run",
+  "old": "        try self.start();\n",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "start may fail",
+  "old": "errdefer self.state = .failed;",
+  "new": "errdefer self.state = .ready;"
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "segments stay after drop",
+  "old": "if (e.i.dropped_datas[index]) &.{} else ",
+  "new": ""
+ },
+ {
+  "file": "src/wasi/wasi.zig",
+  "what": "exit goes on",
+  "old": "return error.Exit;",
+  "new": "return null;"
+ },
+ {
+  "file": "src/wasi/wasi.zig",
+  "what": "too many buffers",
+  "old": "if (count > max_iovs) return errno(.inval);",
+  "new": ""
+ },
+ {
+  "file": "src/wasi/wasi.zig",
+  "what": "sum past an i32",
+  "old": "buf[0..@min(buf.len, std.math.maxInt(i32) - sum)]",
+  "new": "buf[0..@min(buf.len, std.math.maxInt(u32) - sum)]"
+ },
+ {
+  "file": "src/wasi/wasi.zig",
+  "what": "the count's place unchecked",
+  "old": "_ = mem.slice(done_ptr, 4) catch return errno(.fault);",
+  "new": ""
+ },
+ {
+  "file": "src/wasi/wasi.zig",
+  "what": "writing to standard input",
+  "old": "(fd == 0) != (way == .read)",
+  "new": "false"
+ },
+ {
+  "file": "src/wasi/wasi.zig",
+  "what": "buffers cost nothing",
+  "old": "try self.instance.charge(64 + @as(u64, buf.len));",
+  "new": "try self.instance.charge(64);"
+ },
+ {
+  "file": "src/wasi/wasi.zig",
+  "what": "the end of input is an error",
+  "old": "error.EndOfStream => break,",
+  "new": ""
+ },
+ {
+  "file": "src/core/interpreter.zig",
+  "what": "no fuel for instructions",
+  "old": "            e.i.fuel -= 1;\n",
+  "new": ""
+ }
+]

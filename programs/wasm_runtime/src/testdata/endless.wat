@@ -1,0 +1,10 @@
+(module
+  (memory 16) (table 2 funcref)
+  (func $deep (export "deep") (local i64 i64 i64 i64 i64 i64 i64 i64) (call $deep))
+  (func (export "spin") (loop (br 0)))
+  (func (export "push") (loop (i32.const 1) (br 0)))
+  (func (export "fill") (loop (memory.fill (i32.const 0) (i32.const 0) (i32.const 1048576)) (br 0)))
+  (func (export "copy") (loop (memory.copy (i32.const 0) (i32.const 0) (i32.const 1048576)) (br 0)))
+  (func (export "grow") (loop (drop (memory.grow (i32.const 0))) (br 0)))
+  (func (export "tgrow") (loop (drop (table.grow (ref.null func) (i32.const 1))) (br 0)))
+  (func (export "trap") (param i32 i32) (i32.const 1) (i32.const 2) (unreachable)))

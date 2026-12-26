@@ -1,0 +1,6 @@
+(module (import "env" "up" (func $up (param i32) (result i32))) (import "env" "base" (global i32))
+  (global $g (mut i32) (i32.const 0))
+  (func $s (global.set $g (call $up (global.get 0)))) (start $s)
+  (func (export "get") (result i32) (global.get $g))
+  (func (export "up") (param i32) (result i32) (call $up (local.get 0)))
+  (func (export "double") (param i32) (result i32) (i32.mul (local.get 0) (i32.const 2))))
