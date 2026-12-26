@@ -409,6 +409,24 @@ test "cat gives no more than one file may have" {
     try std.testing.expect(out.success and out.content.len > 700 and out.content.len < 1100);
 }
 
+test "max_file_size_bytes holds to the byte" {
+    var p: Place = undefined;
+    try p.init(&.{}, &.{});
+    defer p.deinit();
+    p.registry.limits.max_file_size_bytes = 1000;
+    const text: [1001]u8 = @splat('x');
+    try p.file("r/f", text[0..1000]);
+    try p.file("r/g", &text);
+    for ([_][3][]const u8{
+        .{ "read_file", "{\"path\":\"f\"}", "{\"path\":\"g\"}" },
+        .{ "cat", "{\"paths\":[\"f\"]}", "{\"paths\":[\"g\"]}" },
+        .{ "wc", "{\"paths\":[\"f\"]}", "{\"paths\":[\"g\"]}" },
+    }) |c| {
+        try p.says(false, c[0], c[1], "too large");
+        try p.says(true, c[0], c[2], "too large");
+    }
+}
+
 test "a command that prints much to stderr" {
     var p: Place = undefined;
     try p.init(&.{}, &.{});
