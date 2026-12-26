@@ -63,6 +63,23 @@ pub const Value = union(enum) {
     array: ArrayIterator,
     map: MapIterator,
     ext: Extension,
+
+    /// Skip what an array or a map holds; nothing for other values. A container that the caller
+    /// has no use for has to be drained before the `next()` of the one around it, which would
+    /// take the inner elements for its own.
+    pub fn drain(self: Value) !void {
+        switch (self) {
+            .array => |a| {
+                var iter = a;
+                try iter.drain();
+            },
+            .map => |m| {
+                var iter = m;
+                try iter.drain();
+            },
+            else => {},
+        }
+    }
 };
 
 /// Extension type
@@ -146,6 +163,14 @@ pub const ArrayIterator = struct {
         return value;
     }
 
+    /// Skip the elements that are left. See `Value.drain`.
+    pub fn drain(self: *ArrayIterator) !void {
+        while (self.remaining > 0) : (self.remaining -= 1) {
+            errdefer self.remaining = 0;
+            try self.decoder.skip();
+        }
+    }
+
     pub fn len(self: *const ArrayIterator) usize {
         return self.remaining;
     }
@@ -175,6 +200,15 @@ pub const MapIterator = struct {
         };
         self.remaining -= 1;
         return .{ .key = key, .value = value };
+    }
+
+    /// Skip the entries that are left. See `Value.drain`.
+    pub fn drain(self: *MapIterator) !void {
+        while (self.remaining > 0) : (self.remaining -= 1) {
+            errdefer self.remaining = 0;
+            try self.decoder.skip();
+            try self.decoder.skip();
+        }
     }
 
     pub fn len(self: *const MapIterator) usize {
@@ -457,11 +491,12 @@ pub const Decoder = struct {
     pub fn skip(self: *Self) !void {
         // Stack tracks "values still pending at this nesting level."
         // Each stack frame is one level deep, so size = max_depth.
-        var stack_buf: [DEFAULT_MAX_DEPTH]usize = undefined;
+        // 64 bits, because a map of 2^32 - 1 entries has twice as many values.
+        var stack_buf: [DEFAULT_MAX_DEPTH]u64 = undefined;
         var stack_len: usize = 0;
 
         // Start with one value to consume: the root.
-        var pending: usize = 1;
+        var pending: u64 = 1;
 
         while (pending > 0 or stack_len > 0) {
             if (pending == 0) {
@@ -494,7 +529,7 @@ pub const Decoder = struct {
                     stack_buf[stack_len] = pending;
                     stack_len += 1;
                     // A map of N entries has 2N values still to skip.
-                    pending = m.remaining * 2;
+                    pending = @as(u64, m.remaining) * 2;
                 },
                 else => {},
             }
@@ -831,4 +866,92 @@ test "decoder: decodeTimestamp rejects out-of-range nanoseconds in ts96" {
 test "decoder: decodeTimestamp rejects a wrong-length payload" {
     // ext type -1 but 3 bytes — not one of the three spec lengths (4/8/12).
     try std.testing.expectError(error.InvalidTimestamp, decodeTimestamp(.{ .type_id = -1, .data = &[_]u8{ 0, 0, 0 } }));
+}
+
+test "decoder: skip counts the values of the largest maps" {
+    // Twice 2^31 is 0 in 32 bits. `zig build test` runs this on a 32-bit target, too.
+    for ([_][]const u8{ "\xdf\x80\x00\x00\x00\x2a", "\xdf\xff\xff\xff\xff\x2a" }) |data| {
+        var dec = Decoder.init(data);
+        try std.testing.expectError(error.UnexpectedEndOfData, dec.skip());
+    }
+}
+
+test "decoder: a drained value does not give its elements to the map around it" {
+    // {"note": ["role", "admin", {"x": [1]}], "role": "guest"}
+    const data = "\x82\xa4note\x93\xa4role\xa5admin\x81\xa1x\x91\x01\xa4role\xa5guest";
+    var dec = Decoder.init(data);
+    var iter = (try dec.read()).map;
+    const note = (try iter.next()).?;
+    try note.value.drain();
+    const role = (try iter.next()).?;
+    try std.testing.expectEqualStrings("role", role.key.string);
+    try std.testing.expectEqualStrings("guest", role.value.string);
+    try std.testing.expectEqual(null, try iter.next());
+    try std.testing.expect(!dec.hasMore());
+
+    dec = Decoder.init(data);
+    try (try dec.read()).drain();
+    try std.testing.expect(!dec.hasMore());
+    dec = Decoder.init(data[0 .. data.len - 1]);
+    iter = (try dec.read()).map;
+    try std.testing.expectError(error.UnexpectedEndOfData, iter.drain());
+    try std.testing.expectEqual(null, try iter.next());
+}
+
+test "decoder: a message that ends early, in each format" {
+    for ([_][]const u8{
+        "\xcc\x01",                    "\xcd\x01\x02",             "\xce\x01\x02\x03\x04",         "\xcf\x01\x02\x03\x04\x05\x06\x07\x08",
+        "\xd0\x01",                    "\xd1\x01\x02",             "\xd2\x01\x02\x03\x04",         "\xd3\x01\x02\x03\x04\x05\x06\x07\x08",
+        "\xa2ab",                      "\xd9\x02ab",               "\xda\x00\x02ab",               "\xdb\x00\x00\x00\x02ab",
+        "\xc4\x02ab",                  "\xc5\x00\x02ab",           "\xc6\x00\x00\x00\x02ab",       "\xca\x01\x02\x03\x04",
+        "\xcb\x01\x02345678",          "\xd4\x05a",                "\xd5\x05ab",                   "\xd6\x05abcd",
+        "\xd7\x05abcdefgh",            "\xd8\x05abcdefghijklmnop", "\xc7\x03\x05abc",              "\xc8\x00\x03\x05abc",
+        "\xc9\x00\x00\x00\x03\x05abc", "\x92\x01\x02",             "\x81\x01\x02",                 "\xdc\x00\x01\x01",
+        "\xdd\x00\x00\x00\x01\x01",    "\xde\x00\x01\x01\x02",     "\xdf\x00\x00\x00\x01\x01\x02",
+    }) |whole| {
+        for (0..whole.len + 1) |n| {
+            // A copy, so that reading behind the end is noticed.
+            const data = try std.testing.allocator.dupe(u8, whole[0..n]);
+            defer std.testing.allocator.free(data);
+            var dec = Decoder.init(data);
+            if (n == whole.len) {
+                try dec.skip();
+                try std.testing.expectEqual(n, dec.pos);
+            } else try std.testing.expectError(error.UnexpectedEndOfData, dec.skip());
+        }
+    }
+}
+
+test "decoder: skip has one depth for maps and arrays" {
+    // {1: {1: ...}}
+    const data: [2 * (DEFAULT_MAX_DEPTH + 1)]u8 = @bitCast(@as([DEFAULT_MAX_DEPTH + 1][2]u8, @splat(.{ 0x81, 0x01 })));
+    var dec = Decoder.init(&data);
+    dec.max_depth = 4096;
+    try std.testing.expectError(error.MaxDepthExceeded, dec.skip());
+    dec = Decoder.init("\x81\x01\x91\x01");
+    dec.max_depth = 1;
+    try std.testing.expectError(error.MaxDepthExceeded, dec.skip());
+    dec = Decoder.init("\x91\x81\x01\x01");
+    dec.max_depth = 1;
+    try std.testing.expectError(error.MaxDepthExceeded, dec.skip());
+    dec = Decoder.init("\x81\x01\x91\x01");
+    dec.max_depth = 2;
+    try dec.skip();
+}
+
+test "decoder: a map that broke off has no more entries" {
+    var dec = Decoder.init("\x83\x01\xc1\x02\x03");
+    var iter = (try dec.read()).map;
+    try std.testing.expectError(error.InvalidFormat, iter.next());
+    try std.testing.expectEqual(null, try iter.next());
+    dec = Decoder.init("\x83\xc1\x01\x02\x03");
+    iter = (try dec.read()).map;
+    try std.testing.expectError(error.InvalidFormat, iter.next());
+    try std.testing.expectEqual(null, try iter.next());
+}
+
+test "decoder: nanoseconds of a 64-bit timestamp have a limit" {
+    const most = try decodeTimestamp(.{ .type_id = -1, .data = "\xee\x6b\x27\xfc\x00\x00\x00\x01" });
+    try std.testing.expectEqual(Timestamp{ .seconds = 1, .nanoseconds = 999_999_999 }, most);
+    try std.testing.expectError(error.InvalidTimestamp, decodeTimestamp(.{ .type_id = -1, .data = "\xee\x6b\x28\x00\x00\x00\x00\x01" }));
 }

@@ -494,3 +494,38 @@ test "encoder: writeBytes overflow guard against tiny-buffer huge-input" {
     @memset(&giant, 'x');
     try std.testing.expectError(error.BufferOverflow, enc.writeString(&giant));
 }
+
+test "encoder: the last value of each format, and the first of the next" {
+    // The ranges are those of the specification's table of formats.
+    for ([_]struct { i64, []const u8 }{
+        .{ 4294967295, "\xce\xff\xff\xff\xff" },
+        .{ 4294967296, "\xcf\x00\x00\x00\x01\x00\x00\x00\x00" },
+        .{ -2147483648, "\xd2\x80\x00\x00\x00" },
+        .{ -2147483649, "\xd3\xff\xff\xff\xff\x7f\xff\xff\xff" },
+        .{ std.math.minInt(i64), "\xd3\x80\x00\x00\x00\x00\x00\x00\x00" },
+    }) |x| {
+        var buffer: [16]u8 = undefined;
+        var enc = Encoder.init(&buffer);
+        try enc.writeInt(x[0]);
+        try std.testing.expectEqualSlices(u8, x[1], enc.getWritten());
+    }
+    for ([_]struct { i64, []const u8 }{
+        .{ 4294967295, "\xd6\xff\xff\xff\xff\xff" },
+        .{ 4294967296, "\xd7\xff\x00\x00\x00\x01\x00\x00\x00\x00" },
+        .{ 17179869184, "\xc7\x0c\xff\x00\x00\x00\x00\x00\x00\x00\x04\x00\x00\x00\x00" },
+    }) |x| {
+        var buffer: [16]u8 = undefined;
+        var enc = Encoder.init(&buffer);
+        try enc.writeTimestamp(x[0], 0);
+        try std.testing.expectEqualSlices(u8, x[1], enc.getWritten());
+    }
+}
+
+test "encoder: nothing is written behind the buffer" {
+    for (0..9) |n| {
+        var buffer: [9]u8 = @splat(0xaa);
+        var enc = Encoder.init(buffer[0..n]);
+        try std.testing.expectError(error.BufferOverflow, enc.writeUint(std.math.maxInt(u64)));
+        try std.testing.expectEqual(0xaa, buffer[n]);
+    }
+}

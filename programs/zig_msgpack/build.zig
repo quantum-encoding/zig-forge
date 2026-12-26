@@ -115,4 +115,14 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(comprehensive_tests).step);
     test_step.dependOn(&b.addRunArtifact(anchor_tests).step);
     test_step.dependOn(&b.addRunArtifact(fuzz_tests).step);
+
+    // Lengths of 32 bits can overflow `usize` only on a 32-bit target.
+    if (b.graph.host.result.os.tag == .linux and b.graph.host.result.cpu.arch == .x86_64) {
+        const narrow = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("src/lib.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl }),
+            .optimize = optimize,
+        }) });
+        test_step.dependOn(&b.addRunArtifact(narrow).step);
+    }
 }
