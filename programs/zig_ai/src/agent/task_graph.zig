@@ -56,6 +56,7 @@ pub const GraphError = error{
     CycleDetected,
     InvalidDependency,
     DuplicateTaskId,
+    DuplicateDependency,
     EmptyGraph,
     InvalidJson,
     OutOfMemory,
@@ -144,10 +145,10 @@ pub const TaskGraph = struct {
             const description = try graph.dupeValue(obj.get("description") orelse return GraphError.InvalidJson);
             const prompt = try graph.dupeValue(obj.get("prompt") orelse return GraphError.InvalidJson);
 
-            const provider = if (obj.get("provider")) |p|
+            const provider: []const u8 = if (obj.get("provider")) |p|
                 try graph.dupeValue(p)
             else
-                try graph.dupeStr("claude");
+                "claude";
 
             const model: ?[]const u8 = if (obj.get("model")) |m|
                 (if (m == .string) try graph.dupeStr(m.string) else null)
@@ -190,130 +191,59 @@ pub const TaskGraph = struct {
         return graph;
     }
 
-    /// Validate the graph: no cycles, no duplicate IDs, all dependencies exist
+    /// Whether every dependency is a task, once, and the tasks can be put in an order.
     pub fn validate(self: *const TaskGraph) !void {
-        if (self.tasks.items.len == 0) return GraphError.EmptyGraph;
-
-        // Check for duplicate IDs
-        for (self.tasks.items, 0..) |task, i| {
-            for (self.tasks.items[i + 1 ..]) |other| {
-                if (std.mem.eql(u8, task.id, other.id)) {
-                    return GraphError.DuplicateTaskId;
-                }
-            }
-        }
-
-        // Check all dependencies reference existing tasks
-        for (self.tasks.items) |task| {
-            for (task.dependencies) |dep| {
-                if (self.getTask(dep) == null) {
-                    return GraphError.InvalidDependency;
-                }
-            }
-        }
-
-        // Cycle detection via Kahn's algorithm (in-degree counting)
-        const n = self.tasks.items.len;
-        const in_degree = self.allocator.alloc(u32, n) catch return GraphError.OutOfMemory;
-        defer self.allocator.free(in_degree);
-        @memset(in_degree, 0);
-
-        // Compute in-degrees
-        for (self.tasks.items, 0..) |task, i| {
-            _ = i;
-            for (task.dependencies) |dep| {
-                const dep_idx = self.getTaskIndex(dep) orelse return GraphError.InvalidDependency;
-                _ = dep_idx;
-                // The current task depends on dep, so current task gets +1 in-degree
-            }
-        }
-
-        // Actually: in-degree of task i = number of dependencies task i has
-        for (self.tasks.items, 0..) |task, i| {
-            in_degree[i] = @intCast(task.dependencies.len);
-        }
-
-        // BFS queue
-        var queue: std.ArrayListUnmanaged(usize) = .empty;
-        defer queue.deinit(self.allocator);
-
-        for (0..n) |i| {
-            if (in_degree[i] == 0) {
-                queue.append(self.allocator, i) catch return GraphError.OutOfMemory;
-            }
-        }
-
-        var visited: usize = 0;
-        var head: usize = 0;
-
-        while (head < queue.items.len) {
-            const current = queue.items[head];
-            head += 1;
-            visited += 1;
-
-            // For each task that depends on current, decrement in-degree
-            for (self.tasks.items, 0..) |task, i| {
-                for (task.dependencies) |dep| {
-                    if (self.getTaskIndex(dep)) |dep_idx| {
-                        if (dep_idx == current) {
-                            in_degree[i] -= 1;
-                            if (in_degree[i] == 0) {
-                                queue.append(self.allocator, i) catch return GraphError.OutOfMemory;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (visited != n) {
-            return GraphError.CycleDetected;
-        }
+        self.allocator.free(try self.topologicalSort(self.allocator));
     }
 
-    /// Topological sort using Kahn's algorithm. Returns indices into tasks array.
+    /// The tasks' indices, each after those that it depends on. A plan is as long as a model
+    /// makes it, so this looks at each dependency a fixed number of times.
     pub fn topologicalSort(self: *const TaskGraph, allocator: Allocator) ![]usize {
-        const n = self.tasks.items.len;
-        const in_degree = try allocator.alloc(u32, n);
-        defer allocator.free(in_degree);
+        const tasks = self.tasks.items;
+        const n = tasks.len;
+        if (n == 0) return GraphError.EmptyGraph;
 
-        for (self.tasks.items, 0..) |task, i| {
-            in_degree[i] = @intCast(task.dependencies.len);
+        var by_id: std.StringHashMapUnmanaged(usize) = .empty;
+        defer by_id.deinit(allocator);
+        for (tasks, 0..) |task, i| {
+            const entry = try by_id.getOrPut(allocator, task.id);
+            if (entry.found_existing) return GraphError.DuplicateTaskId;
+            entry.value_ptr.* = i;
         }
 
-        var queue: std.ArrayListUnmanaged(usize) = .empty;
-        defer queue.deinit(allocator);
-
-        for (0..n) |i| {
-            if (in_degree[i] == 0) {
-                try queue.append(allocator, i);
+        const waiting = try allocator.alloc(std.ArrayListUnmanaged(usize), n);
+        @memset(waiting, .empty);
+        defer {
+            for (waiting) |*w| w.deinit(allocator);
+            allocator.free(waiting);
+        }
+        const open = try allocator.alloc(usize, n);
+        defer allocator.free(open);
+        const last = try allocator.alloc(?usize, n);
+        defer allocator.free(last);
+        @memset(last, null);
+        for (tasks, 0..) |task, i| {
+            open[i] = task.dependencies.len;
+            for (task.dependencies) |dep| {
+                const d = by_id.get(dep) orelse return GraphError.InvalidDependency;
+                if (last[d] == i) return GraphError.DuplicateDependency;
+                last[d] = i;
+                try waiting[d].append(allocator, i);
             }
         }
 
-        var result: std.ArrayListUnmanaged(usize) = .empty;
-        errdefer result.deinit(allocator);
-
+        var order: std.ArrayListUnmanaged(usize) = .empty;
+        errdefer order.deinit(allocator);
+        for (open, 0..) |o, i| if (o == 0) try order.append(allocator, i);
         var head: usize = 0;
-        while (head < queue.items.len) {
-            const current = queue.items[head];
-            head += 1;
-            try result.append(allocator, current);
-
-            for (self.tasks.items, 0..) |task, i| {
-                for (task.dependencies) |dep| {
-                    if (self.getTaskIndex(dep)) |dep_idx| {
-                        if (dep_idx == current) {
-                            in_degree[i] -= 1;
-                            if (in_degree[i] == 0) {
-                                try queue.append(allocator, i);
-                            }
-                        }
-                    }
-                }
+        while (head < order.items.len) : (head += 1) {
+            for (waiting[order.items[head]].items) |i| {
+                open[i] -= 1;
+                if (open[i] == 0) try order.append(allocator, i);
             }
         }
-
-        return result.toOwnedSlice(allocator);
+        if (order.items.len != n) return GraphError.CycleDetected;
+        return order.toOwnedSlice(allocator);
     }
 
     /// Build context string from completed upstream tasks for a worker
@@ -335,8 +265,9 @@ pub const TaskGraph = struct {
             try ctx.appendSlice(allocator, "\nStatus: completed\nResponse: ");
 
             if (dep.result) |result| {
-                // Truncate to 4000 chars
-                const truncated = if (result.len > 4000) result[0..4000] else result;
+                var end = @min(result.len, 4000);
+                while (end > 0 and end < result.len and result[end] & 0xc0 == 0x80) end -= 1; // whole characters
+                const truncated = result[0..end];
                 try ctx.appendSlice(allocator, truncated);
                 if (result.len > 4000) {
                     try ctx.appendSlice(allocator, "\n... (truncated)");
@@ -426,14 +357,6 @@ pub const TaskGraph = struct {
         return null;
     }
 
-    /// Get the index of a task by ID
-    fn getTaskIndex(self: *const TaskGraph, id: []const u8) ?usize {
-        for (self.tasks.items, 0..) |task, i| {
-            if (std.mem.eql(u8, task.id, id)) return i;
-        }
-        return null;
-    }
-
     /// Check if all dependencies of a task are completed
     pub fn areDependenciesMet(self: *const TaskGraph, task: *const TaskNode) bool {
         for (task.dependencies) |dep_id| {
@@ -482,4 +405,52 @@ test "a plan of other types is refused" {
         "[{\"id\":\"a\",\"description\":\"d\",\"prompt\":\"p\",\"max_turns\":-1}]",
     };
     for (cases) |c| try std.testing.expectError(GraphError.InvalidJson, TaskGraph.parseFromJson(std.testing.allocator, c));
+}
+
+fn testGraph(a: Allocator, deps: []const []const []const u8, names: []const [4]u8) !TaskGraph {
+    var g = TaskGraph.init(a);
+    errdefer g.deinit();
+    for (names, deps) |*name, d| try g.tasks.append(a, .{ .id = name, .description = "d", .prompt = "p", .provider = "", .model = null, .tools = &.{}, .dependencies = d, .max_turns = 1, .status = .pending, .result = null, .error_msg = null, .input_tokens = 0, .output_tokens = 0, .duration_ns = 0 });
+    return g;
+}
+
+test "the order of a plan, and plans without one" {
+    const a = std.testing.allocator;
+    const names: [3][4]u8 = .{ "aaaa".*, "bbbb".*, "cccc".* };
+    var g = try testGraph(a, &.{ &.{ "bbbb", "cccc" }, &.{"cccc"}, &.{} }, &names);
+    defer g.deinit();
+    const order = try g.topologicalSort(a);
+    defer a.free(order);
+    try std.testing.expectEqualSlices(usize, &.{ 2, 1, 0 }, order);
+
+    const wrong = [_]struct { GraphError, [3][]const []const u8 }{
+        .{ error.CycleDetected, .{ &.{"bbbb"}, &.{"aaaa"}, &.{} } },
+        .{ error.CycleDetected, .{ &.{"aaaa"}, &.{}, &.{} } },
+        .{ error.InvalidDependency, .{ &.{"dddd"}, &.{}, &.{} } },
+        .{ error.DuplicateDependency, .{ &.{ "bbbb", "bbbb" }, &.{}, &.{} } },
+    };
+    for (wrong) |w| {
+        var x = try testGraph(a, &w[1], &names);
+        defer x.deinit();
+        try std.testing.expectError(w[0], x.validate());
+    }
+    var twice = try testGraph(a, &.{ &.{}, &.{}, &.{} }, &.{ "aaaa".*, "bbbb".*, "aaaa".* });
+    defer twice.deinit();
+    try std.testing.expectError(error.DuplicateTaskId, twice.validate());
+}
+
+test "a task is told whole characters of what came before" {
+    const a = std.testing.allocator;
+    const names: [2][4]u8 = .{ "aaaa".*, "bbbb".* };
+    var g = try testGraph(a, &.{ &.{}, &.{"aaaa"} }, &names);
+    defer g.deinit();
+    var long: [4003]u8 = undefined;
+    long[0] = 'x';
+    for (0..2001) |i| long[1 + 2 * i ..][0..2].* = "\u{e9}".*;
+    g.tasks.items[0].status = .completed;
+    g.tasks.items[0].result = &long;
+    const context = try g.buildContext(a, "bbbb");
+    defer a.free(context);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(context));
+    try std.testing.expect(std.mem.indexOf(u8, context, "(truncated)") != null);
 }

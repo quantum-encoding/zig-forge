@@ -113,6 +113,7 @@ pub fn execute(allocator: std.mem.Allocator, args: Args) !types.ToolOutput {
             task_graph.GraphError.CycleDetected => "Cycle detected in task dependencies. Tasks must form a DAG.",
             task_graph.GraphError.DuplicateTaskId => "Duplicate task ID found. Each task must have a unique ID.",
             task_graph.GraphError.InvalidDependency => "Task references a dependency that does not exist.",
+            task_graph.GraphError.DuplicateDependency => "A task names the same dependency twice.",
             else => "Task graph validation failed",
         };
         graph.deinit();
