@@ -238,6 +238,8 @@ zig-docx <file> [options]
 zig-docx <folder/>              Batch mode (DOCX only)
 ```
 
+It exits 0 when everything asked for was written, and 1 when a file could not be read, converted or written; the reason is on standard error. A folder goes on past a file that fails and exits 1 at the end.
+
 ### Mode flags
 
 | Flag | Description |
@@ -399,7 +401,7 @@ The same inline syntax as zig_pdf_generator's Markdown, so one text marks up the
 | `{~~old~>new~~}` | the two above, side by side |
 | `{==highlighted==}` | yellow highlighter |
 
-Marks nest with each other and with `**bold**` / `*italic*` (up to 8 deep). `~~` and `==` need a non-space just inside them, so `a == b` stays as typed; so does `[x]{…}` unless every attribute is one of the four above. A backslash before one of ``\ ` * ~ = [ ] { }`` keeps the character as typed.
+Marks nest with each other and with `**bold**` / `*italic*` (up to 8 deep). `~~` and `==` need a non-space just inside them, so `a == b` stays as typed; so does `[x]{…}` unless every attribute is one of the four above. A backslash before one of ``\ ` * ~ = [ ] { } < & !``, or before the second character of `](` and `]:`, keeps the character as typed, and `&lt;` is a `<`.
 
 ```markdown
 Fire doors: {~~No 5~>No 7~~}. The cupboard is kept free ~~free~~ from storage.
@@ -411,6 +413,10 @@ Fire doors: {~~No 5~>No 7~~}. The cupboard is kept free ~~free~~ from storage.
 Converts a Word document to MDX with auto-extracted title from the first `# Heading`, blank lines between paragraphs, and properly rendered lists: an item in a numbered list comes back as `1.`, `2.`… with its real number (read from `word/numbering.xml`: a list's start value, numbering that carries on past a paragraph between items, a sub-list restarting under each new item), a bulleted item as `-`. Struck-through runs come back as `~~text~~` and highlighted runs as `==text==`; spaces at either end of a run are written outside its marks. With `--marks` (`MdxOptions.marks`), runs in the redline look come back as `{--…--}` / `{++…++}` and any other colour, shading or underline as `[text]{color=#… bg=#… underline}`, so Markdown → DOCX → Markdown keeps them. That output is Markdown for zig_docx and zig_pdf_generator, not valid MDX: `{` opens a JSX expression.
 
 Text that Word keeps outside the plain run of paragraphs comes across too. A text box follows the paragraph it is anchored in. A footnote or endnote prints `[1]` where it is referred to and `[1] its text` at the end. A numbered heading keeps its number, and an item labelled `(a)` or `2.1` is written `- (a) …`. A table inside a cell becomes that cell's text; a merged cell leaves the other columns it spans empty, so later cells stay under their headings. Tracked deletions and the old place of moved text are left out. Not read: headers and footers, comments, charts.
+
+What was typed in Word stays text: anything in it that Markdown, HTML or MDX would run, load or link is escaped. `<` is written `&lt;`, `{` is `\{`, `](` is `]\(`, an entity's `&` gets a backslash, and a line that starts with `import` or `export` gets a space in front. So a placeholder typed as `{{name}}` reads `\{\{name}}` in the Markdown. Marks that only change the look (`*`, `#`, `~~`, `>`) stay as typed. The same goes for list labels and for cells in an `.xlsx` table. A link whose target is not `http`, `https`, `mailto` or relative becomes its text.
+
+A picture used more than once keeps one name and one file. File names keep letters, digits, `.`, `-` and `_`.
 
 ```bash
 # Basic
@@ -565,7 +571,7 @@ zig-docx notes.md -i
 
 ### XLSX → CSV or Markdown table
 
-Parses Excel files and outputs CSV by default, or markdown tables with `--markdown`. Sheets come in workbook order with their tab names. Rows and cells sit at their sheet position, so the blank rows Excel leaves out of the file stay blank lines in the CSV (the markdown table leaves them out). Rich-text strings are joined with their spaces, numbers in a date or time style come out as ISO 8601 (`2026-08-25`, `2026-08-25T17:26:00`), booleans as `TRUE`/`FALSE`, and binary float noise past 15 significant digits is rounded off (`0.30000000000000004` → `0.3`). Empty formatted cells add nothing. A sheet wider × taller than 134,217,728 fields is refused (`error.SheetTooLarge`).
+Parses Excel files and outputs CSV by default, or markdown tables with `--markdown`. Sheets come in workbook order with their tab names. Rows and cells sit at their sheet position, so the blank rows Excel leaves out of the file stay blank lines in the CSV (the markdown table leaves them out). Rich-text strings are joined with their spaces, numbers in a date or time style come out as ISO 8601 (`2026-08-25`, `2026-08-25T17:26:00`), booleans as `TRUE`/`FALSE`, and binary float noise past 15 significant digits is rounded off (`0.30000000000000004` → `0.3`). Empty formatted cells add nothing. A sheet wider × taller than 134,217,728 fields is refused (`error.SheetTooLarge`), a workbook with more than 32 Mi cells or 256 MiB of cell text too (`error.TooLarge`). Rows can come in any order. A missing part or shared string is an error, not an empty cell.
 
 ```bash
 # XLSX → CSV (default)
@@ -729,7 +735,11 @@ The DOCX writer emits unique drawing-object IDs per image (which stricter valida
 
 ### Reader hardening
 
-The ZIP reader refuses malformed and hostile archives rather than parsing them optimistically: DEFLATE-bomb caps (256 MB per entry, 1 GB cumulative, independent of the archive's own declared sizes), CRC-32 verification of every extracted entry against the central directory, ZIP64 sentinels rejected rather than read literally, duplicate entry names rejected, and central-directory records bounds-checked in full against the declared directory extent. The XML parser reads CDATA to its real terminator, decodes numeric character references, and chunks oversized entity-bearing text rather than truncating it mid-character. Embedded media names are reduced to a single safe path component before they reach `Document.media[].name` or the images FFI, so a consumer that writes them to disk cannot be walked out of its output directory.
+The ZIP reader refuses malformed and hostile archives rather than parsing them optimistically: DEFLATE-bomb caps (256 MB per entry, 1 GB cumulative, independent of the archive's own declared sizes), CRC-32 verification of every extracted entry against the central directory, ZIP64 sentinels rejected rather than read literally, duplicate entry names rejected (upper and lower case are the same), an entry whose name in front of its data differs from the directory rejected, and central-directory records bounds-checked in full against the declared directory extent. The XML parser needs no stack or memory per element, takes UTF-8 and UTF-16, reads CDATA to its real terminator, decodes numeric character references, and chunks oversized entity-bearing text rather than truncating it mid-character. Embedded media names are reduced to a single safe path component before they reach `Document.media[].name` or the images FFI, so a consumer that writes them to disk cannot be walked out of its output directory.
+
+A document that breaks off, is not well nested or passes a limit is an error with a name (`error.Malformed`, `error.TooLarge`), never a shorter document. The limits: 4 Mi paragraphs, runs, rows and cells; 256 MiB of text that the file holds once and shows many times (link targets, list labels, notes); 1,024 pictures and 128 MiB of them. The one exception is a picture that is damaged itself: it is left out, and the Markdown still refers to it. Text comparison for the redline sheet stops looking for common words after 2^32 word pairs; what is left shows as replaced in full.
+
+A program that reads files of strangers should still limit the memory of the process: a part of 256 MB takes several times as much when read.
 
 ### Testing
 
@@ -742,6 +752,9 @@ The ZIP reader refuses malformed and hostile archives rather than parsing them o
 
 Beyond `zig build test`:
 
+- **`zig build fuzz -- SEED SECONDS`** — damages documents, workbooks and Markdown: no crash, no leak also when memory runs out, no live `<` or `{` in the Markdown, and every `.docx` that is written can be read again.
+- **`tools/judge.py`** — makes `.docx` files whose text is Markdown, HTML and MDX, and compares the text with pandoc's; cmark-gfm must find no tag, attribute or address in the output that is not Markdown's own.
+- **`tools/mutate.py`** — breaks the code in one place at a time and says which tests notice (`MUTATIONS.md`).
 - **`zig build wasm-test`** — the freestanding module under Node, instantiated with `{}`: generates a redline sheet, a tracked-changes sheet, Markdown with marks (and back), a two-document comparison, checks error messages, and that repeated calls do not grow memory.
 - **`tests/redline_golden.sh`** — builds the CLI, makes the reference sheet from `src/testdata/redline_sheet.json` and its tracked twin, then checks the ZIP (`unzip -t`), every XML part (`xmllint`), the text macOS's `textutil` reads, and, when LibreOffice is installed, that it reads every `w:del` / `w:ins` as a tracked change by the named author.
 

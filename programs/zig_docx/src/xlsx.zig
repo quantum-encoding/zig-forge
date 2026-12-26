@@ -4,7 +4,9 @@
 //! xl/_rels/workbook.xml.rels), each with its tab name. Cells are placed by
 //! reference: a <row r="N"> puts its cells on row N and a <c r="C7"> in
 //! column C, so the blank rows and cells Excel leaves out of the file stay
-//! blank. A row or cell without a usable reference follows the previous one.
+//! blank. Rows can come in any order; a row or cell without a usable reference
+//! follows the previous one. A part that is missing, damaged or breaks off is
+//! an error, never a shorter sheet.
 //!
 //! Values: shared and inline strings (rich-text runs joined, phonetic runs
 //! skipped, `_xHHHH_` escapes decoded); numbers as stored, with binary float
@@ -17,6 +19,8 @@ const std = @import("std");
 const xml = @import("xml.zig");
 const zip = @import("zip.zig");
 const styles_mod = @import("xlsx_styles.zig");
+const mdx = @import("mdx.zig");
+const readPart = @import("docx.zig").readPart;
 
 /// Excel's sheet limits: rows 1..1048576, columns A..XFD.
 pub const max_rows: u32 = 1_048_576;
@@ -26,6 +30,18 @@ pub const max_columns: u32 = 16_384;
 /// (rows × columns). Both are rectangular, so one value at XFD1048576 would
 /// otherwise ask for 17 billion empty fields.
 pub const max_table_fields: u64 = 128 * 1024 * 1024;
+
+/// Cells with a value a workbook may have in all its sheets.
+pub const max_cells: usize = 32 * 1024 * 1024;
+
+/// Bytes of cell text in all sheets, counted for every cell that has it: many
+/// cells can share one long string.
+pub const max_text_bytes: usize = 256 * 1024 * 1024;
+
+const Budget = struct {
+    cells: usize = max_cells,
+    text: usize = max_text_bytes,
+};
 
 pub const Cell = struct {
     col: u16, // 0-based column index
@@ -84,21 +100,21 @@ pub const Workbook = struct {
 /// a workbook that lists no sheets (no workbook.xml or rels) falls back to
 /// xl/worksheets/sheet1.xml, sheet2.xml, … named Sheet1, Sheet2, ….
 pub fn parseXlsx(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Workbook {
-    const shared = try readSharedStrings(allocator, archive);
+    var book = try readWorkbook(allocator, archive);
+    defer book.deinit(allocator);
+
+    const shared = try readSharedStrings(allocator, archive, book.shared_strings_path orelse "xl/sharedStrings.xml");
     defer freeStrings(allocator, shared);
 
     var styles: styles_mod.Styles = .empty;
-    if (archive.findEntry("xl/styles.xml")) |entry| {
-        const data = try archive.extract(entry);
+    if (try readPart(allocator, archive, book.styles_path orelse "xl/styles.xml")) |data| {
         defer allocator.free(data);
         styles = try styles_mod.Styles.parse(allocator, data);
     }
     defer styles.deinit();
 
-    var book = try readWorkbook(allocator, archive);
-    defer book.deinit(allocator);
-
-    const options: Options = .{ .styles = &styles, .date1904 = book.date1904 };
+    var budget: Budget = .{};
+    const options: Options = .{ .styles = &styles, .date1904 = book.date1904, .budget = &budget };
 
     var sheets: std.ArrayListUnmanaged(Sheet) = .empty;
     errdefer {
@@ -107,19 +123,17 @@ pub fn parseXlsx(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Workbo
     }
 
     for (book.sheets.items) |ref| {
-        const entry = archive.findEntry(ref.path) orelse return error.SheetMissing;
-        try appendSheet(allocator, &sheets, archive, entry, ref.name, shared, options);
+        if (!try appendSheet(allocator, &sheets, archive, ref.path, ref.name, shared, options)) return error.SheetMissing;
     }
 
-    if (book.sheets.items.len == 0) {
+    if (book.sheets.items.len == 0 and !book.found) {
         var n: usize = 1;
         while (true) : (n += 1) {
             var path_buf: [48]u8 = undefined;
             const path = std.fmt.bufPrint(&path_buf, "xl/worksheets/sheet{d}.xml", .{n}) catch break;
-            const entry = archive.findEntry(path) orelse break;
             var name_buf: [32]u8 = undefined;
             const name = std.fmt.bufPrint(&name_buf, "Sheet{d}", .{n}) catch break;
-            try appendSheet(allocator, &sheets, archive, entry, name, shared, options);
+            if (!try appendSheet(allocator, &sheets, archive, path, name, shared, options)) break;
         }
     }
 
@@ -129,21 +143,23 @@ pub fn parseXlsx(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Workbo
     };
 }
 
+/// False when the archive has no part of that name.
 fn appendSheet(
     allocator: std.mem.Allocator,
     sheets: *std.ArrayListUnmanaged(Sheet),
     archive: *zip.ZipArchive,
-    entry: *const zip.Entry,
+    path: []const u8,
     name: []const u8,
     shared: []const []const u8,
     options: Options,
-) !void {
+) !bool {
     try sheets.ensureUnusedCapacity(allocator, 1);
-    const data = try archive.extract(entry);
+    const data = try readPart(allocator, archive, path) orelse return false;
     defer allocator.free(data);
     const owned_name = try allocator.dupe(u8, name);
     errdefer allocator.free(owned_name);
     const parsed = try parseCells(allocator, data, shared, options);
+    // zig-lens-ignore: ASSUME-CAPACITY reserved by ensureUnusedCapacity above
     sheets.appendAssumeCapacity(.{
         .name = owned_name,
         .cells = parsed.cells,
@@ -151,6 +167,7 @@ fn appendSheet(
         .max_row = parsed.max_row,
         .allocator = allocator,
     });
+    return true;
 }
 
 /// Generate CSV from a sheet: rows 1 to `max_row`, columns A to `max_col`,
@@ -201,44 +218,49 @@ pub fn sheetToCsv(allocator: std.mem.Allocator, sheet: *const Sheet) ![]u8 {
 
 /// Generate a Markdown table from a sheet: one table row per sheet row that
 /// holds a value (blank rows are left out), columns A to `max_col`, with the
-/// header separator after the first row.
+/// header separator after the first row. What Markdown or MDX would run or
+/// load is escaped, as in mdx.writeText.
 pub fn sheetToMarkdown(allocator: std.mem.Allocator, sheet: *const Sheet) ![]u8 {
     try checkTableSize(sheet);
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    var text: std.Io.Writer.Allocating = .init(allocator);
+    defer text.deinit();
+    writeTable(&out.writer, &text, sheet) catch return error.OutOfMemory;
+    return out.toOwnedSlice();
+}
 
+fn writeTable(w: *std.Io.Writer, text: *std.Io.Writer.Allocating, sheet: *const Sheet) !void {
     var i: usize = 0;
     var first = true;
     while (i < sheet.cells.len) {
         const row = sheet.cells[i].row;
-        try buf.append(allocator, '|');
+        try w.writeAll("|");
         var col: u16 = 0;
         while (col <= sheet.max_col) : (col += 1) {
-            try buf.append(allocator, ' ');
+            try w.writeAll(" ");
             if (i < sheet.cells.len and sheet.cells[i].row == row and sheet.cells[i].col == col) {
-                for (sheet.cells[i].value) |c| switch (c) {
-                    '|' => try buf.appendSlice(allocator, "\\|"),
-                    '\n', '\r' => try buf.append(allocator, ' '),
-                    else => try buf.append(allocator, c),
+                text.clearRetainingCapacity();
+                var line_start = false;
+                try mdx.writeText(&text.writer, sheet.cells[i].value, .{}, &line_start, ' ');
+                for (text.written()) |c| switch (c) {
+                    '|' => try w.writeAll("\\|"),
+                    '\n', '\r' => try w.writeAll(" "),
+                    else => try w.writeByte(c),
                 };
                 i += 1;
             }
-            try buf.appendSlice(allocator, " |");
+            try w.writeAll(" |");
         }
-        try buf.append(allocator, '\n');
+        try w.writeAll("\n");
 
         if (first) {
             first = false;
-            try buf.append(allocator, '|');
-            var sep_col: u16 = 0;
-            while (sep_col <= sheet.max_col) : (sep_col += 1) {
-                try buf.appendSlice(allocator, "---|");
-            }
-            try buf.append(allocator, '\n');
+            try w.writeAll("|");
+            for (0..@as(usize, sheet.max_col) + 1) |_| try w.writeAll("---|");
+            try w.writeAll("\n");
         }
     }
-
-    return buf.toOwnedSlice(allocator);
 }
 
 fn checkTableSize(sheet: *const Sheet) error{SheetTooLarge}!void {
@@ -253,6 +275,7 @@ fn checkTableSize(sheet: *const Sheet) error{SheetTooLarge}!void {
 const Options = struct {
     styles: *const styles_mod.Styles,
     date1904: bool,
+    budget: *Budget,
 };
 
 fn freeStrings(allocator: std.mem.Allocator, strings: []const []const u8) void {
@@ -263,10 +286,9 @@ fn freeStrings(allocator: std.mem.Allocator, strings: []const []const u8) void {
 /// xl/sharedStrings.xml as one string per <si>: the text of its <t> runs
 /// joined (rich text), phonetic <rPh> runs left out. Empty when the archive
 /// has no shared strings.
-fn readSharedStrings(allocator: std.mem.Allocator, archive: *zip.ZipArchive) ![]const []const u8 {
-    const entry = archive.findEntry("xl/sharedStrings.xml") orelse
+fn readSharedStrings(allocator: std.mem.Allocator, archive: *zip.ZipArchive, path: []const u8) ![]const []const u8 {
+    const data = try readPart(allocator, archive, path) orelse
         return allocator.alloc([]const u8, 0);
-    const data = try archive.extract(entry);
     defer allocator.free(data);
 
     var strings: std.ArrayListUnmanaged([]const u8) = .empty;
@@ -288,6 +310,8 @@ fn readSharedStrings(allocator: std.mem.Allocator, archive: *zip.ZipArchive) ![]
         .element_start => |e| {
             if (std.mem.eql(u8, e.name, "si")) {
                 in_si = true;
+                // Not one that was open before: its start is past the text's end.
+                in_t = false;
                 rph_depth = 0;
                 text.clearRetainingCapacity();
             } else if (in_si and std.mem.eql(u8, e.name, "rPh")) {
@@ -305,12 +329,14 @@ fn readSharedStrings(allocator: std.mem.Allocator, archive: *zip.ZipArchive) ![]
                 if (rph_depth > 0) rph_depth -= 1;
             } else if (std.mem.eql(u8, name, "si")) {
                 try strings.ensureUnusedCapacity(allocator, 1);
+                // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
                 strings.appendAssumeCapacity(try allocator.dupe(u8, text.items));
                 in_si = false;
             }
         },
         .text => |t| if (in_t) try text.appendSlice(allocator, t),
     };
+    try parser.finish();
 
     return strings.toOwnedSlice(allocator);
 }
@@ -321,8 +347,15 @@ const WorkbookInfo = struct {
     sheets: std.ArrayListUnmanaged(SheetRef) = .empty,
     /// `<workbookPr date1904="1"/>`: serials count days from 1904-01-01.
     date1904: bool = false,
+    /// The archive has a workbook part and its relationships.
+    found: bool = false,
+    /// Where the relationships say these parts are.
+    shared_strings_path: ?[]const u8 = null,
+    styles_path: ?[]const u8 = null,
 
     fn deinit(self: *WorkbookInfo, allocator: std.mem.Allocator) void {
+        if (self.shared_strings_path) |p| allocator.free(p);
+        if (self.styles_path) |p| allocator.free(p);
         for (self.sheets.items) |s| {
             allocator.free(s.name);
             allocator.free(s.path);
@@ -338,16 +371,15 @@ fn readWorkbook(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Workboo
     var info: WorkbookInfo = .{};
     errdefer info.deinit(allocator);
 
-    const wb_entry = archive.findEntry("xl/workbook.xml") orelse return info;
-    const rels_entry = archive.findEntry("xl/_rels/workbook.xml.rels") orelse return info;
-    const wb_data = try archive.extract(wb_entry);
+    const wb_data = try readPart(allocator, archive, "xl/workbook.xml") orelse return info;
     defer allocator.free(wb_data);
-    const rels_data = try archive.extract(rels_entry);
+    const rels_data = try readPart(allocator, archive, "xl/_rels/workbook.xml.rels") orelse return info;
     defer allocator.free(rels_data);
+    info.found = true;
 
-    // Relationship id → target, for worksheet relationships. Keys and values
-    // are slices of rels_data.
-    var targets: std.StringHashMapUnmanaged([]const u8) = .empty;
+    // By relationship id. Keys and values are slices of rels_data.
+    const Rel = struct { target: []const u8, is_worksheet: bool };
+    var targets: std.StringHashMapUnmanaged(Rel) = .empty;
     defer targets.deinit(allocator);
     var rels = xml.XmlParser.init(rels_data);
     while (rels.next()) |event| switch (event) {
@@ -355,14 +387,24 @@ fn readWorkbook(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Workboo
             const id = xml.getAttr(e.attrs, "Id") orelse continue;
             const target = xml.getAttr(e.attrs, "Target") orelse continue;
             const rel_type = xml.getAttr(e.attrs, "Type") orelse "";
-            if (std.mem.endsWith(u8, rel_type, "/worksheet") or
-                (rel_type.len == 0 and std.mem.indexOf(u8, target, "worksheets/") != null))
-            {
-                try targets.put(allocator, id, target);
-            }
+            try targets.put(allocator, id, .{
+                .target = target,
+                .is_worksheet = std.mem.endsWith(u8, rel_type, "/worksheet") or
+                    (rel_type.len == 0 and std.mem.indexOf(u8, target, "worksheets/") != null),
+            });
+            const slot = if (std.mem.endsWith(u8, rel_type, "/sharedStrings"))
+                &info.shared_strings_path
+            else if (std.mem.endsWith(u8, rel_type, "/styles"))
+                &info.styles_path
+            else
+                continue;
+            const path = try partName(allocator, target);
+            if (slot.*) |old| allocator.free(old);
+            slot.* = path;
         },
         else => {},
     };
+    try rels.finish();
 
     var wb = xml.XmlParser.init(wb_data);
     while (wb.next()) |event| switch (event) {
@@ -372,24 +414,39 @@ fn readWorkbook(allocator: std.mem.Allocator, archive: *zip.ZipArchive) !Workboo
                     info.date1904 = std.mem.eql(u8, v, "1") or std.mem.eql(u8, v, "true");
                 }
             } else if (std.mem.eql(u8, e.name, "sheet")) {
-                // `r:id` arrives as `id` (namespace prefixes are stripped).
-                const rid = xml.getAttr(e.attrs, "id") orelse continue;
-                const target = targets.get(rid) orelse continue;
+                const rid = xml.getRelAttr(e.attrs, "id") orelse return error.Malformed;
+                const rel = targets.get(rid) orelse return error.Malformed;
+                if (!rel.is_worksheet) continue;
                 const raw_name = xml.getAttr(e.attrs, "name") orelse "";
                 try info.sheets.ensureUnusedCapacity(allocator, 1);
-                const path = if (target.len > 0 and target[0] == '/')
-                    try allocator.dupe(u8, target[1..])
-                else
-                    try std.fmt.allocPrint(allocator, "xl/{s}", .{target});
+                const path = try partName(allocator, rel.target);
                 errdefer allocator.free(path);
                 const name = try xml.decodeAlloc(allocator, raw_name);
+                // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
                 info.sheets.appendAssumeCapacity(.{ .name = name, .path = path });
             }
         },
         else => {},
     };
+    try wb.finish();
 
     return info;
+}
+
+/// The name in the archive of a relationship's target, which is relative to
+/// `xl/` unless it starts with a slash. Caller frees.
+fn partName(allocator: std.mem.Allocator, raw_target: []const u8) ![]const u8 {
+    const target = try xml.decodeAlloc(allocator, raw_target);
+    defer allocator.free(target);
+    var parts: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer parts.deinit(allocator);
+    if (!std.mem.startsWith(u8, target, "/")) try parts.append(allocator, "xl");
+    var it = std.mem.splitScalar(u8, target, '/');
+    while (it.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".")) continue;
+        if (std.mem.eql(u8, part, "..")) _ = parts.pop() else try parts.append(allocator, part);
+    }
+    return std.mem.join(allocator, "/", parts.items);
 }
 
 const CellType = enum {
@@ -445,6 +502,7 @@ fn parseCells(
     // 1-based row being read, and the row a <row> without `r` would be.
     var row: u32 = 0;
     var next_row: u32 = 1;
+    var row_is_placed = false;
     // 0-based column of the cell being read, and the column a <c> without
     // `r` would be.
     var col: u32 = 0;
@@ -459,18 +517,30 @@ fn parseCells(
             } else if (in_sheet_data and std.mem.eql(u8, e.name, "row")) {
                 in_row = true;
                 row = next_row;
+                row_is_placed = false;
                 if (xml.getAttr(e.attrs, "r")) |r| {
                     const n = std.fmt.parseInt(u32, r, 10) catch 0;
-                    if (n >= next_row and n <= max_rows) row = n;
+                    row_is_placed = n >= 1 and n <= max_rows;
+                    if (row_is_placed) row = n;
                 }
                 next_row = row +| 1;
                 next_col = 0;
             } else if (in_row and std.mem.eql(u8, e.name, "c")) {
                 in_cell = true;
+                // Nothing of a cell that was open before: its text is gone.
+                in_value = false;
+                in_inline = false;
+                in_t = false;
                 text.clearRetainingCapacity();
                 col = next_col;
                 if (xml.getAttr(e.attrs, "r")) |ref| {
                     if (cellColumn(ref)) |c| col = c;
+                    // A row without a number is where its cells say.
+                    if (!row_is_placed) if (cellRow(ref)) |n| {
+                        row = n;
+                        next_row = n +| 1;
+                        row_is_placed = true;
+                    };
                 }
                 next_col = col +| 1;
                 cell_style = if (xml.getAttr(e.attrs, "s")) |s|
@@ -499,6 +569,9 @@ fn parseCells(
                 if (in_cell and row <= max_rows and col < max_columns) {
                     if (try resolveValue(allocator, cell_type, text.items, shared, options, cell_style)) |value| {
                         errdefer allocator.free(value);
+                        if (options.budget.cells == 0 or options.budget.text < value.len) return error.TooLarge;
+                        options.budget.cells -= 1;
+                        options.budget.text -= value.len;
                         try cells.append(allocator, .{ .col = @intCast(col), .row = row, .value = value });
                     }
                 }
@@ -519,6 +592,7 @@ fn parseCells(
         },
         .text => |t| if (in_cell and (in_value or in_t)) try text.appendSlice(allocator, t),
     };
+    try parser.finish();
 
     // Files list cells in order, so this is usually a single pass. The sort
     // is stable, so among cells at one position the last one read is last.
@@ -565,13 +639,15 @@ fn resolveValue(
     const trimmed = std.mem.trim(u8, raw, " \t\r\n");
     switch (cell_type) {
         .shared_string => {
-            const idx = std.fmt.parseInt(usize, trimmed, 10) catch return null;
-            if (idx >= shared.len or shared[idx].len == 0) return null;
+            if (trimmed.len == 0) return null;
+            const idx = std.fmt.parseInt(usize, trimmed, 10) catch return error.Malformed;
+            if (idx >= shared.len) return error.Malformed;
+            if (shared[idx].len == 0) return null;
             return try allocator.dupe(u8, shared[idx]);
         },
         .boolean => {
-            if (std.mem.eql(u8, trimmed, "1")) return try allocator.dupe(u8, "TRUE");
-            if (std.mem.eql(u8, trimmed, "0")) return try allocator.dupe(u8, "FALSE");
+            if (std.mem.eql(u8, trimmed, "1") or std.mem.eql(u8, trimmed, "true")) return try allocator.dupe(u8, "TRUE");
+            if (std.mem.eql(u8, trimmed, "0") or std.mem.eql(u8, trimmed, "false")) return try allocator.dupe(u8, "FALSE");
             if (trimmed.len == 0) return null;
             return try allocator.dupe(u8, trimmed);
         },
@@ -678,6 +754,13 @@ fn cellColumn(ref: []const u8) ?u32 {
     }
     if (letters == 0 or col > max_columns) return null;
     return col - 1;
+}
+
+/// 1-based row of a cell reference ("B3" → 3), or null.
+fn cellRow(ref: []const u8) ?u32 {
+    const digits = std.mem.trimStart(u8, ref, "ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    const n = std.fmt.parseInt(u32, digits, 10) catch return null;
+    return if (n >= 1 and n <= max_rows) n else null;
 }
 
 /// A stored number as display text. Excel keeps 15 significant digits, so a
@@ -887,11 +970,11 @@ test "xlsx csv: commas, quotes and newlines are quoted per RFC 4180" {
     } }, 0, "\"a,b\",\"say \"\"hi\"\"\",\"two\nlines\"\n");
 }
 
-test "xlsx csv: a row number that goes backwards follows the previous row; a repeated cell replaces the earlier one" {
+test "xlsx csv: rows out of order land where their numbers say; a repeated cell replaces the earlier one" {
     try expectCsv(.{ .sheets = &.{
         \\<row r="3"><c r="A3"><v>3</v></c><c r="A3"><v>33</v></c></row>
         \\<row r="2"><c r="B2"><v>4</v></c></row>
-    } }, 0, ",\n,\n33,\n,4\n");
+    } }, 0, ",\n,4\n33,\n");
 }
 
 fn parseBook(a: std.mem.Allocator, bytes: []const u8) !Workbook {
@@ -994,4 +1077,11 @@ test "xlsx: every allocation failure while reading is reported without a leak" {
     });
     defer a.free(bytes);
     try std.testing.checkAllAllocationFailures(a, parseAndRender, .{bytes});
+}
+
+test "cells count against the number a workbook may have" {
+    const styles: styles_mod.Styles = .{ .xf_kinds = &.{}, .allocator = std.testing.allocator };
+    var budget: Budget = .{ .cells = 1 };
+    const cells = "<sheetData><row r=\"1\"><c><v>1</v></c><c><v>2</v></c></row></sheetData>";
+    try std.testing.expectError(error.TooLarge, parseCells(std.testing.allocator, cells, &.{}, .{ .styles = &styles, .date1904 = false, .budget = &budget }));
 }

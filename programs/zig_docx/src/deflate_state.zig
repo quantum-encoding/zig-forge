@@ -45,6 +45,7 @@ const vtable = blk: {
     var out_buf: [16]u8 = undefined;
     var out: std.Io.Writer = .fixed(&out_buf);
     var window: [flate.max_window_len]u8 = undefined;
+    // zig-lens-ignore: CATCH-UNREACHABLE runs at compile time, where it is a compile error
     const c = Compress.init(&out, &window, .raw, .level_6) catch unreachable;
     break :blk c.writer.vtable;
 };

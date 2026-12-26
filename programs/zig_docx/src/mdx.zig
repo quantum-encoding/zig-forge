@@ -6,6 +6,7 @@
 const std = @import("std");
 const docx = @import("docx.zig");
 const rels = @import("rels.zig");
+const max_list_level = @import("numbering.zig").level_count - 1;
 const MarkColors = @import("md_parser.zig").MarkColors;
 
 pub const MdxOptions = struct {
@@ -31,8 +32,8 @@ pub const MdxOptions = struct {
 
 /// An image referenced in the document, resolved to its media file
 pub const ImageRef = struct {
-    index: u16, // 1-based sequential number
-    filename: []const u8, // e.g. "1-image1.png"
+    index: u32, // 1-based sequential number
+    filename: []const u8, // e.g. "1-image1.png"; safe in a path and in Markdown
     media_name: []const u8, // e.g. "media/image1.png" — key into doc.media
 };
 
@@ -50,13 +51,20 @@ pub const MdxResult = struct {
     }
 };
 
-pub fn generateMdx(allocator: std.mem.Allocator, doc: *const docx.Document, options: MdxOptions) !MdxResult {
+pub fn generateMdx(allocator: std.mem.Allocator, doc: *const docx.Document, options: MdxOptions) error{OutOfMemory}!MdxResult {
+    return writeDocument(allocator, doc, options) catch |err| switch (err) {
+        // The output is in memory, so this is all that can fail.
+        error.WriteFailed, error.OutOfMemory => error.OutOfMemory,
+    };
+}
+
+fn writeDocument(allocator: std.mem.Allocator, doc: *const docx.Document, options: MdxOptions) !MdxResult {
     var aw: std.Io.Writer.Allocating = .init(allocator);
     defer aw.deinit();
     const w = &aw.writer;
 
-    var image_counter: u16 = 0;
-    var image_refs: std.ArrayListUnmanaged(ImageRef) = .empty;
+    var images: Images = .{ .allocator = allocator };
+    defer images.deinit();
 
     // Auto-extract title from first heading if not provided
     var auto_title: []const u8 = options.title;
@@ -72,10 +80,10 @@ pub fn generateMdx(allocator: std.mem.Allocator, doc: *const docx.Document, opti
                             var title_buf: std.ArrayList(u8) = .empty;
                             defer title_buf.deinit(allocator);
                             for (p.runs) |run| {
-                                title_buf.appendSlice(allocator, run.text) catch break;
+                                try title_buf.appendSlice(allocator, run.text);
                             }
                             if (title_buf.items.len > 0) {
-                                found_title = title_buf.toOwnedSlice(allocator) catch break;
+                                found_title = try title_buf.toOwnedSlice(allocator);
                                 auto_title = found_title.?;
                             }
                         }
@@ -118,24 +126,76 @@ pub fn generateMdx(allocator: std.mem.Allocator, doc: *const docx.Document, opti
                 }
                 prev_was_empty = false;
 
-                try writeParagraph(allocator, w, &p, doc, &image_counter, &image_refs, options);
+                try writeParagraph(allocator, w, &p, doc, &images, options);
                 // Blank line after every paragraph — required by Markdown for separate <p> tags
                 try w.print("\n\n", .{});
             },
             .table => |t| {
                 prev_was_empty = false;
                 try w.print("\n", .{});
-                try writeTable(allocator, w, &t, doc, &image_counter, &image_refs, options);
+                try writeTable(allocator, w, &t, doc, &images, options);
                 try w.print("\n", .{});
             },
         }
     }
 
+    const text = try aw.toOwnedSlice();
+    errdefer allocator.free(text);
     return .{
-        .mdx = try aw.toOwnedSlice(),
-        .images = try image_refs.toOwnedSlice(allocator),
+        .mdx = text,
+        .images = try images.refs.toOwnedSlice(allocator),
         .allocator = allocator,
     };
+}
+
+/// The pictures referred to so far. One that is used again keeps its name.
+const Images = struct {
+    allocator: std.mem.Allocator,
+    refs: std.ArrayListUnmanaged(ImageRef) = .empty,
+    /// File name of the picture, or the id of a relationship that names none,
+    /// to place in `refs`.
+    by_name: std.StringHashMapUnmanaged(usize) = .empty,
+
+    fn deinit(self: *Images) void {
+        for (self.refs.items) |ref| self.allocator.free(ref.filename);
+        self.refs.deinit(self.allocator);
+        self.by_name.deinit(self.allocator);
+    }
+
+    fn get(self: *Images, doc: *const docx.Document, rel_id: []const u8) !ImageRef {
+        const target: []const u8 = if (doc.findRel(rel_id)) |rel| rel.target else "";
+        const base = docx.mediaBasename(target);
+        const entry = try self.by_name.getOrPut(self.allocator, if (base.len > 0) base else rel_id);
+        if (entry.found_existing) return self.refs.items[entry.value_ptr.*];
+        entry.value_ptr.* = self.refs.items.len;
+        errdefer _ = self.by_name.remove(entry.key_ptr.*);
+
+        const index: u32 = @intCast(self.refs.items.len + 1);
+        const filename = try imageFileName(self.allocator, index, if (base.len > 0) base else "image.png");
+        errdefer self.allocator.free(filename);
+        const ref: ImageRef = .{
+            .index = index,
+            .filename = filename,
+            .media_name = target, // points into doc.relationships (owned by Document)
+        };
+        try self.refs.append(self.allocator, ref);
+        return ref;
+    }
+};
+
+const max_image_name = 120;
+
+/// `1-image1.png`. The name comes from the file, so it keeps only letters,
+/// digits, `.`, `-` and `_`, and the end of a long one.
+fn imageFileName(allocator: std.mem.Allocator, index: u32, base: []const u8) ![]u8 {
+    var start = base.len -| max_image_name;
+    while (start < base.len and base[start] & 0xC0 == 0x80) start += 1;
+    const name = try std.fmt.allocPrint(allocator, "{d}-{s}", .{ index, base[start..] });
+    for (name) |*c| switch (c.*) {
+        'a'...'z', 'A'...'Z', '0'...'9', '.', '-', '_', 0x80...0xFF => {},
+        else => c.* = '_',
+    };
+    return name;
 }
 
 /// `key: "value"` as a YAML double-quoted scalar: a quote or backslash in the
@@ -156,8 +216,7 @@ fn writeParagraph(
     w: anytype,
     p: *const docx.Paragraph,
     doc: *const docx.Document,
-    image_counter: *u16,
-    image_refs: *std.ArrayListUnmanaged(ImageRef),
+    images: *Images,
     options: MdxOptions,
 ) !void {
     const image_mode = options.image_mode;
@@ -175,13 +234,11 @@ fn writeParagraph(
     // List item prefix
     if (p.is_list_item or p.style == .list_paragraph) {
         // Indent based on level
-        var indent: u8 = 0;
-        while (indent < p.numbering_level) : (indent += 1) {
-            try w.print("  ", .{});
-        }
+        for (0..@min(p.numbering_level, max_list_level)) |_| try w.writeAll("  ");
         if (p.list_label) |label| {
             // Markdown numbers items 1, 2, 3; any other label is text.
-            try w.print("- {s} ", .{label});
+            try w.writeAll("- ");
+            try writeLabel(w, label);
         } else if (p.list_number) |n| {
             try w.print("{d}. ", .{n});
         } else {
@@ -205,16 +262,19 @@ fn writeParagraph(
 
     if (has_inline_bullets) {
         // Collect all text, then split on • and emit as list items
-        try writeInlineBulletList(allocator, w, p, doc, image_counter, image_refs, image_mode);
+        try writeInlineBulletList(allocator, w, p, doc, images, image_mode);
         return;
     }
+
+    var line_start = prefix.len == 0 and !p.is_list_item and p.style != .list_paragraph;
 
     // Write runs, adjacent runs that look the same as one marked group.
     var i: usize = 0;
     while (i < p.runs.len) {
         const run = p.runs[i];
         if (run.image_rel_id) |rel_id| {
-            try writeImage(allocator, w, rel_id, doc, image_counter, image_refs, image_mode);
+            try writeImage(w, rel_id, doc, images, image_mode);
+            line_start = false;
             i += 1;
             continue;
         }
@@ -223,7 +283,7 @@ fn writeParagraph(
             continue;
         }
         const end = groupEnd(p.runs, i, options.marks);
-        try writeGroup(allocator, w, p.runs[i..end], options.marks);
+        try writeGroup(allocator, w, p.runs[i..end], options.marks, &line_start, firstByte(p.runs[end..]));
         i = end;
     }
 }
@@ -368,7 +428,15 @@ fn groupEnd(runs: []const docx.Run, start: usize, marks: bool) usize {
 /// Write a group of runs that look the same as one marked stretch. Spaces at
 /// either end go outside the marks: `~~ word~~` does not read as
 /// strike-through, `~~word~~ ` does.
-fn writeGroup(allocator: std.mem.Allocator, w: anytype, group: []const docx.Run, marks: bool) !void {
+/// `next` is the character of the paragraph that follows the group.
+fn writeGroup(
+    allocator: std.mem.Allocator,
+    w: anytype,
+    group: []const docx.Run,
+    marks: bool,
+    line_start: *bool,
+    next: u8,
+) !void {
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(allocator);
     for (group) |r| {
@@ -390,22 +458,102 @@ fn writeGroup(allocator: std.mem.Allocator, w: anytype, group: []const docx.Run,
     const ws = " \t\r\n";
     const core_start = std.mem.indexOfNone(u8, all, ws) orelse all.len;
     const core_end = if (std.mem.lastIndexOfNone(u8, all, ws)) |e| e + 1 else core_start;
+    const how: Escape = .{ .bracketed = link_url != null or look.span(), .braces = marks };
     if (core_start >= core_end or (look.plain() and link_url == null)) {
-        try w.writeAll(all);
-        return;
+        return writeText(w, all, how, line_start, next);
     }
 
-    try w.writeAll(all[0..core_start]);
+    try writeText(w, all[0..core_start], how, line_start, 0);
+    line_start.* = false;
     if (link_url != null) try w.writeAll("[");
     try look.open(w);
-    try w.writeAll(all[core_start..core_end]);
+    try writeText(w, all[core_start..core_end], how, line_start, next);
     try look.close(w);
+    line_start.* = false;
     if (link_url) |u| {
         try w.writeAll("](");
         try writeEscapedLinkUrl(w, u);
         try w.writeAll(")");
     }
-    try w.writeAll(all[core_end..]);
+    try writeText(w, all[core_end..], how, line_start, next);
+}
+
+/// The first character `runs` are written with, marks aside, or 0.
+fn firstByte(runs: []const docx.Run) u8 {
+    for (runs) |r| {
+        if (r.image_rel_id != null) return '!';
+        if (r.text.len > 0) return if (r.hyperlink_url != null) '[' else r.text[0];
+    }
+    return 0;
+}
+
+pub const Escape = struct {
+    /// Inside `[…]`, where a bracket or an empty line could end it.
+    bracketed: bool = false,
+    /// Inside CriticMarkup or beside `{…}` lists, where a `}` could end one.
+    braces: bool = false,
+};
+
+/// Text as typed in Word, with what Markdown or MDX would read as something
+/// that runs or loads escaped: a tag or an MDX expression, a link or
+/// reference, an entity. `next` is the character after `text`, if any.
+/// Marks that only change the look (`*`, `~~`, `#`) stay as typed.
+///
+/// GitHub's Markdown makes a link of a bare address and takes a backslash
+/// after it for a part of the address. So `<` is written as an entity, and in
+/// `](` the second character has the backslash.
+pub fn writeText(w: anytype, text: []const u8, how: Escape, line_start: *bool, next: u8) !void {
+    var before: u8 = 0;
+    for (text, 0..) |c, i| {
+        const after = if (i + 1 < text.len) text[i + 1] else next;
+        // In MDX a line that starts with one of these is JavaScript.
+        if (line_start.* and (startsWithWord(text[i..], "import") or startsWithWord(text[i..], "export"))) try w.writeAll(" ");
+        const escape = switch (c) {
+            '{' => true,
+            '}' => how.braces,
+            '[' => how.bracketed or before == ']',
+            '(', ':' => before == ']',
+            // The rest of a link would start with the next run.
+            ']' => how.bracketed or i + 1 == text.len and after != 0 and std.mem.indexOfScalar(u8, "([:{", after) != null,
+            '&' => startsEntity(text[i..]),
+            '!' => i + 1 == text.len and after == '[',
+            '\\' => i + 1 == text.len or std.ascii.isPrint(after) and !std.ascii.isAlphanumeric(after) and after != ' ' or after == '\n' or after == '\r',
+            else => false,
+        };
+        if (escape) try w.writeAll("\\");
+        switch (c) {
+            '<' => try w.writeAll("&lt;"),
+            // A link's text cannot go over an empty line.
+            '\n', '\r' => try w.writeAll(if (how.bracketed) " " else &.{c}),
+            else => try w.writeAll(&.{c}),
+        }
+        line_start.* = c == '\n' or c == '\r';
+        before = c;
+    }
+}
+
+/// A list label and a space, on one line.
+fn writeLabel(w: anytype, label: []const u8) !void {
+    var line_start = false;
+    var it = std.mem.splitAny(u8, label, "\r\n");
+    while (it.next()) |part| {
+        try writeText(w, part, .{}, &line_start, ' ');
+        try w.writeAll(" ");
+    }
+}
+
+fn startsWithWord(text: []const u8, word: []const u8) bool {
+    return std.mem.startsWith(u8, text, word) and (text.len == word.len or !std.ascii.isAlphanumeric(text[word.len]));
+}
+
+/// Whether `text`, which starts with `&`, starts with an entity (`&lt;`,
+/// `&#60;`, `&#x3c;`), known or not.
+fn startsEntity(text: []const u8) bool {
+    var i: usize = 1;
+    if (i < text.len and text[i] == '#') i += 1;
+    const from = i;
+    while (i < text.len and i < 40 and std.ascii.isAlphanumeric(text[i])) i += 1;
+    return i > from and i < text.len and text[i] == ';';
 }
 
 /// H3 — hyperlink scheme allowlist. Returns true only for URLs safe to emit as
@@ -431,6 +579,8 @@ pub fn isSafeLinkUrl(url_in: []const u8) bool {
     var i: usize = 0;
     while (i < url.len) : (i += 1) {
         const c = url[i];
+        // Whoever reads the link as Markdown or HTML may see a `:` here.
+        if (c == '&' and startsEntity(url[i..])) return false;
         if (c == ':') {
             const scheme = url[0..i];
             return std.ascii.eqlIgnoreCase(scheme, "http") or
@@ -446,25 +596,15 @@ pub fn isSafeLinkUrl(url_in: []const u8) bool {
     return true;
 }
 
-/// Emit a link destination with the characters that would break out of a
-/// markdown `](…)` destination percent-encoded: `(`, `)`, spaces, and any
-/// stray control byte. Prevents a `)` in the URL from terminating the link and
-/// injecting following text as MDX/JSX.
+/// Emit a link destination with the characters that would end a Markdown
+/// `](…)` destination, or mean something else in one, percent-encoded, and an
+/// `&` that would start an entity as `&amp;`.
 fn writeEscapedLinkUrl(w: anytype, url: []const u8) !void {
-    for (url) |c| {
-        switch (c) {
-            '(' => try w.print("%28", .{}),
-            ')' => try w.print("%29", .{}),
-            ' ' => try w.print("%20", .{}),
-            else => {
-                if (c < 0x20 or c == 0x7f) {
-                    try w.print("%{X:0>2}", .{c});
-                } else {
-                    try w.print("{c}", .{c});
-                }
-            },
-        }
-    }
+    for (url, 0..) |c, i| switch (c) {
+        0...' ', 0x7f, '(', ')', '\\', '{', '}', '<', '>', '"', '`' => try w.print("%{X:0>2}", .{c}),
+        '&' => try w.writeAll(if (startsEntity(url[i..])) "&amp;" else "&"),
+        else => try w.writeAll(&.{c}),
+    };
 }
 
 /// Handle paragraphs where the author typed • bullet characters manually
@@ -474,8 +614,7 @@ fn writeInlineBulletList(
     w: anytype,
     p: *const docx.Paragraph,
     doc: *const docx.Document,
-    image_counter: *u16,
-    image_refs: *std.ArrayListUnmanaged(ImageRef),
+    images: *Images,
     image_mode: MdxOptions.ImageMode,
 ) !void {
     // The items are written as plain text: a mark opened in one item could
@@ -484,7 +623,7 @@ fn writeInlineBulletList(
     defer plain.deinit(allocator);
     for (p.runs) |run| {
         if (run.image_rel_id) |rel_id| {
-            try writeImage(allocator, w, rel_id, doc, image_counter, image_refs, image_mode);
+            try writeImage(w, rel_id, doc, images, image_mode);
             continue;
         }
         try plain.appendSlice(allocator, run.text);
@@ -503,10 +642,15 @@ fn writeInlineBulletList(
 
         if (first) {
             // Text before the first bullet — emit as a normal paragraph
-            try w.print("{s}\n\n", .{trimmed});
+            var line_start = true;
+            try writeText(w, trimmed, .{}, &line_start, 0);
+            try w.writeAll("\n\n");
             first = false;
         } else {
-            try w.print("- {s}\n", .{trimmed});
+            var line_start = false;
+            try w.writeAll("- ");
+            try writeText(w, trimmed, .{}, &line_start, 0);
+            try w.writeAll("\n");
         }
     }
 }
@@ -526,8 +670,7 @@ fn writeTable(
     w: anytype,
     table: *const docx.Table,
     doc: *const docx.Document,
-    image_counter: *u16,
-    image_refs: *std.ArrayListUnmanaged(ImageRef),
+    images: *Images,
     options: MdxOptions,
 ) !void {
     if (table.rows.len == 0) return;
@@ -540,7 +683,7 @@ fn writeTable(
             try w.writeAll(" ");
             var text: std.Io.Writer.Allocating = .init(allocator);
             defer text.deinit();
-            try writeCellText(allocator, &text.writer, cell, doc, image_counter, image_refs, options);
+            try writeCellText(allocator, &text.writer, cell, doc, images, options);
             // A `|` or a line break inside the cell would end it.
             for (text.written()) |c| switch (c) {
                 '|' => try w.writeAll("\\|"),
@@ -564,8 +707,7 @@ fn writeCellText(
     w: anytype,
     cell: *const docx.TableCell,
     doc: *const docx.Document,
-    image_counter: *u16,
-    image_refs: *std.ArrayListUnmanaged(ImageRef),
+    images: *Images,
     options: MdxOptions,
 ) !void {
     var first_para = true;
@@ -575,7 +717,7 @@ fn writeCellText(
         }
         first_para = false;
         if (para.list_label) |label| {
-            try w.print("{s} ", .{label});
+            try writeLabel(w, label);
         } else if (para.list_number) |n| {
             try w.print("{d}. ", .{n});
         }
@@ -584,7 +726,7 @@ fn writeCellText(
         while (ri < para.runs.len) {
             const run = para.runs[ri];
             if (run.image_rel_id) |rel_id| {
-                try writeImage(allocator, w, rel_id, doc, image_counter, image_refs, options.image_mode);
+                try writeImage(w, rel_id, doc, images, options.image_mode);
                 ri += 1;
                 continue;
             }
@@ -593,56 +735,24 @@ fn writeCellText(
                 continue;
             }
             const end = groupEnd(para.runs, ri, options.marks);
-            try writeGroup(allocator, w, para.runs[ri..end], options.marks);
+            var line_start = false;
+            try writeGroup(allocator, w, para.runs[ri..end], options.marks, &line_start, firstByte(para.runs[end..]));
             ri = end;
         }
     }
 }
 
 fn writeImage(
-    allocator: std.mem.Allocator,
     w: anytype,
     rel_id: []const u8,
     doc: *const docx.Document,
-    image_counter: *u16,
-    image_refs: *std.ArrayListUnmanaged(ImageRef),
+    images: *Images,
     image_mode: MdxOptions.ImageMode,
 ) !void {
-    image_counter.* += 1;
-    const idx = image_counter.*;
-
-    // Look up relationship to get target path (e.g. "media/image1.png")
-    var target: []const u8 = "";
-    for (doc.relationships) |rel| {
-        if (std.mem.eql(u8, rel.id, rel_id)) {
-            target = rel.target;
-            break;
-        }
-    }
-
-    // Extract just the filename from target (e.g. "media/image1.png" -> "image1.png")
-    const base_name = if (std.mem.lastIndexOfScalar(u8, target, '/')) |slash|
-        target[slash + 1 ..]
-    else if (target.len > 0)
-        target
-    else
-        "image.png";
-
-    // Build numbered filename: "1-image1.png"
-    var name_buf: [256]u8 = undefined;
-    const numbered_name = std.fmt.bufPrint(&name_buf, "{d}-{s}", .{ idx, base_name }) catch base_name;
-
-    // Record the image reference for extraction
-    try image_refs.append(allocator, .{
-        .index = idx,
-        .filename = try allocator.dupe(u8, numbered_name),
-        .media_name = target, // points into doc.relationships (owned by Document)
-    });
-
-    // Write markdown image reference
+    const ref = try images.get(doc, rel_id);
     switch (image_mode) {
-        .file_reference => try w.print("![Image {d}](./images/{s})", .{ idx, numbered_name }),
-        .placeholder => try w.print("![Image {d}]()", .{idx}),
+        .file_reference => try w.print("![Image {d}](./images/{s})", .{ ref.index, ref.filename }),
+        .placeholder => try w.print("![Image {d}]()", .{ref.index}),
     }
 }
 

@@ -51,9 +51,15 @@ pub const ZipWriter = struct {
 
     /// Add a file entry, using DEFLATE for compressible content or STORE for images.
     pub fn addFile(self: *ZipWriter, filename: []const u8, data: []const u8) !void {
+        // Sizes, offsets and counts at their type's end mean ZIP64, which
+        // this writer does not have.
+        if (data.len >= std.math.maxInt(u32) or self.buffer.items.len >= std.math.maxInt(u32) or
+            self.entries.items.len + 1 >= std.math.maxInt(u16)) return error.TooLarge;
         const crc = std.hash.Crc32.hash(data);
         const uncompressed_size: u32 = @intCast(data.len);
         const offset: u32 = @intCast(self.buffer.items.len);
+        const owned_name = try self.allocator.dupe(u8, filename);
+        errdefer self.allocator.free(owned_name);
 
         // Decide method: STORE for small files or binary image data, DEFLATE for text/XML
         const use_deflate = data.len > 64 and !isImageData(filename);
@@ -98,7 +104,7 @@ pub const ZipWriter = struct {
 
         // Record for central directory
         try self.entries.append(self.allocator, .{
-            .filename = try self.allocator.dupe(u8, filename),
+            .filename = owned_name,
             .local_header_offset = offset,
             .compressed_size = compressed_size,
             .uncompressed_size = uncompressed_size,
@@ -110,7 +116,7 @@ pub const ZipWriter = struct {
     /// Finalize the archive: write central directory + EOCD.
     /// Returns the complete ZIP file as an owned byte slice.
     pub fn finish(self: *ZipWriter) ![]u8 {
-        const cd_offset: u32 = @intCast(self.buffer.items.len);
+        const cd_offset = std.math.cast(u32, self.buffer.items.len) orelse return error.TooLarge;
 
         // Central directory entries
         for (self.entries.items) |entry| {
