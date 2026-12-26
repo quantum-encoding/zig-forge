@@ -57,7 +57,8 @@ pub fn write(w: *Writer, node: *const Schema.Node, values: Values, i: usize) Err
     }
 }
 
-/// A value as `Bounds` has it. Its length has to be right.
+/// A value as `Bounds` has it. Bounds of bytes can be shorter than the values: one of UUIDs is
+/// then written as base64.
 pub fn writePlain(w: *Writer, node: *const Schema.Node, v: []const u8) Error!void {
     switch (node.type.?) {
         .boolean => try write(w, node, .{ .boolean = &.{v[0] != 0} }, 0),
@@ -106,7 +107,7 @@ fn writeInt(w: *Writer, node: *const Schema.Node, v: anytype) Error!void {
 fn writeBytes(w: *Writer, node: *const Schema.Node, v: []const u8) Error!void {
     switch (node.logical) {
         .string, .@"enum", .json => try writeString(w, v),
-        .uuid => try writeUuid(w, v[0..16]),
+        .uuid => if (v.len == 16) try writeUuid(w, v[0..16]) else try writeBinary(w, v),
         .float16 => try writeFloat(w, @as(f16, @bitCast(std.mem.readInt(u16, v[0..2], .little)))),
         .interval => try w.print("{{\"months\":{d},\"days\":{d},\"milliseconds\":{d}}}", .{
             std.mem.readInt(u32, v[0..4], .little),
@@ -119,12 +120,14 @@ fn writeBytes(w: *Writer, node: *const Schema.Node, v: []const u8) Error!void {
             try w.writeByte('"');
         },
         .decimal => |d| try writeDecimal(w, v, d.scale),
-        else => {
-            try w.writeByte('"');
-            try std.base64.standard.Encoder.encodeWriter(w, v);
-            try w.writeByte('"');
-        },
+        else => try writeBinary(w, v),
     }
+}
+
+fn writeBinary(w: *Writer, v: []const u8) Writer.Error!void {
+    try w.writeByte('"');
+    try std.base64.standard.Encoder.encodeWriter(w, v);
+    try w.writeByte('"');
 }
 
 pub fn writeUuid(w: *Writer, v: *const [16]u8) Writer.Error!void {
@@ -338,4 +341,12 @@ test "decimals, dates and strings" {
     // The Unicode Standard, table 3-8: 61 F1 80 80 E1 80 C2 62 80 63 80 BF 64.
     try expectWritten("\"a\u{fffd}\u{fffd}\u{fffd}b\u{fffd}c\u{fffd}\u{fffd}d\"", writeString, .{"a\xf1\x80\x80\xe1\x80\xc2b\x80c\x80\xbfd"});
     try expectWritten("\"a\\\"\\u0001\u{fffd}\u{e9}\"", writeString, .{"a\"\x01\xff\u{e9}"});
+}
+
+test "a bound that is shorter than a UUID" {
+    const node: Schema.Node = .{ .name = "x", .repetition = .required, .type = .fixed_len_byte_array, .length = 16, .logical = .uuid, .field_id = null, .parent = 0, .end = 2, .first_leaf = 0, .end_leaf = 1, .def = 0, .rep = 0 };
+    try expectWritten("\"30313233-3435-3637-3839-616263646566\"", writePlain, .{ &node, @as([]const u8, "0123456789abcdef") });
+    try expectWritten("\"\"", writePlain, .{ &node, @as([]const u8, "") });
+    // RFC 4648, 10.
+    try expectWritten("\"Zm9v\"", writePlain, .{ &node, @as([]const u8, "foo") });
 }

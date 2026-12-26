@@ -161,14 +161,14 @@ pub fn columns(gpa: std.mem.Allocator, bytes: []const u8, options: Options) !u64
                 defer c.deinit();
                 sum +%= drain(&c, options.most);
             } else |_| {}
-            if (file.bounds(g, l)) |b| sum +%= look(&b) else |_| {}
+            if (file.bounds(g, l)) |b| sum +%= look(&b, file.schema.nodes[file.schema.leaves[l]]) else |_| {}
             if (file.bloom(g, l)) |found| if (found) |b| {
                 for (0..20) |i| sum +%= @intFromBool(b.mayHold(parquet.Bloom.hash(std.mem.asBytes(&i))) catch false);
             } else {} else |_| {}
             var index = (file.pages(g, l) catch continue) orelse continue;
             defer index.deinit();
             const n = index.pages.len;
-            for (index.pages) |*p| sum +%= look(&p.bounds) +% (index.find(p.first_row) orelse 0);
+            for (index.pages) |*p| sum +%= look(&p.bounds, file.schema.nodes[file.schema.leaves[l]]) +% (index.find(p.first_row) orelse 0);
             if (n == 0) continue;
             var c = file.columnPages(g, l, &index, n / 2, n, options.column) catch continue;
             defer c.deinit();
@@ -185,10 +185,13 @@ pub fn columns(gpa: std.mem.Allocator, bytes: []const u8, options: Options) !u64
     return sum;
 }
 
-fn look(b: *const parquet.Bounds) u64 {
+fn look(b: *const parquet.Bounds, node: parquet.Schema.Node) u64 {
     var sum: u64 = 0;
+    var buffer: [256]u8 = undefined;
+    var w: std.Io.Writer.Discarding = .init(&buffer);
     for ([_]?[]const u8{ b.min, b.max }) |v| if (v) |x| {
         sum +%= std.hash.Crc32.hash(x) +% @intFromBool(b.mayHold(x, x));
+        parquet.value.writePlain(&w.writer, &node, x) catch {};
     };
     return sum;
 }

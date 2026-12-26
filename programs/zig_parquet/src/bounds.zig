@@ -123,8 +123,9 @@ pub const Order = enum {
     }
 
     fn decimals(a: []const u8, b: []const u8) std.math.Order {
-        const negative = a[0] >= 0x80;
-        if (negative != (b[0] >= 0x80)) return if (negative) .lt else .gt;
+        // Of no bytes at all, which a column can have, it is 0.
+        const negative = a.len > 0 and a[0] >= 0x80;
+        if (negative != (b.len > 0 and b[0] >= 0x80)) return if (negative) .lt else .gt;
         // The shorter one is filled up in front with its sign.
         const sign: u8 = if (negative) 0xff else 0;
         const n = @max(a.len, b.len);
@@ -292,4 +293,12 @@ test "bounds that are not to be used" {
     try testing.expectEqual(null, Bounds.ofChunk(&int, null, &s, 5).nulls);
     try testing.expectEqual(null, Bounds.known(6, 5));
     try testing.expectEqual(5, Bounds.known(5, 5));
+}
+
+test "a decimal without bytes is zero" {
+    // A column can have one, and its bounds are then asked for it.
+    try testLess(.decimal, &.{0xff}, "");
+    try testLess(.decimal, "", &.{1});
+    try testing.expectEqual(.eq, Order.compare(.decimal, "", &.{ 0, 0 }));
+    try testing.expectEqual(.eq, Order.compare(.decimal, "", ""));
 }
