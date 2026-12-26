@@ -225,7 +225,7 @@ test "attack: with the running generation's database damaged, the whole one befo
                 else => if (w.c.rollback(to)) |_| null else |e| e,
             };
             errdefer std.debug.print("{s}: {?t}\n", .{ what, e });
-            try std.testing.expectEqual(if (i < 2) error.DatabaseDamaged else null, e);
+            try std.testing.expectEqual(@as(?anyerror, if (i < 2) error.DatabaseDamaged else null), e);
         }
         try world.expectNames("libgreet 1.0.0", a, &w.c);
     }
@@ -322,4 +322,42 @@ test "attack: where /proc is an empty folder it is not known that the kernel nev
     var m: Maps = .{ .root = @intCast(root), .proc = empty };
     try std.testing.expect(!Maps.ask(&m, "tmp"));
     try std.testing.expect(!Maps.silent(&m, "tmp"));
+}
+
+test "attack: an edit is a person's where only its middle differs, and where it is too long to be configuration" {
+    const old: []const u8 = &@as([1500]u8, @splat('o'));
+    const new: []const u8 = &@as([1500]u8, @splat('n'));
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{world.spec("conf", "1.0.0", &.{}, &.{.{ .path = "etc/x.conf", .content = old }})});
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"conf"});
+    try w.repo.publish(&.{world.spec("conf", "2.0.0", &.{}, &.{.{ .path = "etc/x.conf", .content = new }})});
+    const middle = try a.dupe(u8, old);
+    middle[700] = '!';
+    const long = try a.alloc(u8, zpkg.limits.max_config + 1);
+    @memset(long, 'o');
+    var due: usize = 0;
+    for (0..200) |k| for ([_][]const u8{ middle, long }) |edit| {
+        var d = try w.disk.settle(a);
+        d.budget = k;
+        var c = world.clientOn(a, &d);
+        var u = c.refresh(w.repo.fetcher()) catch continue;
+        _ = c.upgrade(&u) catch {};
+        if (!d.cut) continue;
+        var after = try d.settle(a);
+        c = world.clientOn(a, &after);
+        if ((try c.loadState()).plan == 0) continue;
+        due += 1;
+        const h = try c.fs.openWrite("etc/x.conf");
+        try c.fs.setLen(h, 0);
+        try c.fs.write(h, 0, edit);
+        try c.fs.mkdirAll("run/zpkg");
+        _ = try c.activate();
+        try std.testing.expectEqual(1, c.saved.items.len);
+        const kept = (try c.fs.readFile(a, c.saved.items[0].copy, 1 << 26)).?;
+        try std.testing.expect(std.mem.eql(u8, edit, kept));
+        try std.testing.expect(std.mem.eql(u8, new, (try c.fs.readFile(a, "etc/x.conf", 1 << 26)).?));
+    };
+    try std.testing.expect(due > 4);
 }
