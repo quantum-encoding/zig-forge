@@ -485,6 +485,7 @@ pub const Channel = struct {
 
     /// Takes octets from the peer.
     pub fn receive(ch: *Channel, bytes: []const u8) Allocator.Error!void {
+        if (ch.lost) return;
         var rest = bytes;
         while (rest.len > 0) {
             const got = try ch.http.receive(rest);

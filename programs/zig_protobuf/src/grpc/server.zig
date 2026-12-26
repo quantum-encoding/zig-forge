@@ -237,6 +237,10 @@ pub const Options = struct {
     idle_ms: u64 = 300_000,
     /// `serve` gives up a client that takes nothing of what is sent for this long.
     write_timeout_ms: u64 = 60_000,
+    /// Octets waiting to be sent on the connection, beyond which it is given up. Messages wait
+    /// in their calls, so these are the answers of calls that are over, and a client that
+    /// begins ever more without reading how the last ones ended gets here.
+    max_unsent: usize = 4 << 20,
 };
 
 pub const Server = struct {
@@ -329,6 +333,11 @@ pub const Server = struct {
                 try ch.close(c);
                 s.last_call = t;
             } else i += 1;
+        }
+        const unsent = ch.http.pendingOutput().len;
+        if (unsent > s.options.max_unsent) {
+            try ch.lose();
+            ch.http.outputSent(unsent);
         }
         if (ch.calls.items.len == 0 and t >= s.last_call +| s.options.idle_ms) try s.shutdown();
     }

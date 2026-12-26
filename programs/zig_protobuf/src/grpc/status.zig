@@ -59,7 +59,7 @@ pub const Code = enum(u8) {
 
 pub const Status = struct {
     code: Code = .ok,
-    /// UTF-8, for people.
+    /// For people. From a peer it is given as it came: it may hold controls or bytes that are not UTF-8.
     message: []const u8 = "",
 };
 
