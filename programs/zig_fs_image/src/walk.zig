@@ -14,10 +14,13 @@ pub fn Walker(comptime Fs: type) type {
         path: std.ArrayList(u8) = .empty,
         /// A directory that contains itself, or that two others share, would have no end.
         seen: std.AutoHashMapUnmanaged(u64, void) = .empty,
+        /// Directories that share bytes could be read again and again.
+        room: u64 = std.math.maxInt(u64),
 
         pub fn init(v: *Fs.Volume, dir: Fs.Dir) Fs.Error!W {
             var w: W = .{ .v = v };
             errdefer w.deinit();
+            if (@hasDecl(Fs.Volume, "dirBytes")) w.room = (try v.dirBytes()) -| dir.len;
             try w.seen.put(v.gpa, v.root().id(), {});
             try w.seen.put(v.gpa, dir.id(), {});
             try w.stack.append(v.gpa, .{ .it = v.iterate(dir), .len = 0 });
@@ -46,6 +49,10 @@ pub fn Walker(comptime Fs: type) type {
                     const d = try n.asDir();
                     const nothing = Fs.empty_dirs and d.id() == 0;
                     if (!nothing and (try w.seen.getOrPut(gpa, d.id())).found_existing) return error.Corrupt;
+                    if (@hasDecl(Fs.Volume, "dirBytes")) {
+                        if (d.len > w.room) return error.Corrupt;
+                        w.room -= d.len;
+                    }
                     try w.stack.append(gpa, .{ .it = w.v.iterate(d), .len = w.path.items.len });
                 }
                 return n;

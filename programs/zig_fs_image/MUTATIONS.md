@@ -4,11 +4,12 @@ Each mutation breaks one rule in a copy of the source and runs the unit tests (`
 ReleaseSafe). Reproduce with:
 
 ```sh
-python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR [N/3] [id ...]     # from programs/zig_fs_image
+python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR [PART/PARTS] [id ...]     # from programs/zig_fs_image
 ```
 
-Recorded 25 Dec 2026 on Linux with Zig 0.17.0 (patched forge toolchain), in batches: 72 mutations,
-72 red.
+Recorded 25 Dec 2026 on Linux with Zig 0.17.0 (patched forge toolchain), over the final sources: 158 mutations, all
+red ("hung": the tests did not end). In the run over all of them five survived and five
+did not compile; those were run again after the tests, or the mutations, were changed.
 
 Some survived at first, and each showed something:
 
@@ -34,7 +35,23 @@ With exFAT (`ex-`):
 - Zeros behind the valid length, written once more with the sector that a write ends in, were not
   needed: nobody sees what lies there, and whoever makes the file longer writes them. They are gone.
 
-The fuzzer found what no test had: a directory's "." with the attributes of a long name was a
+With SquashFS (`sq-` for reading, `sw-` for writing):
+
+- `sq-raw`: the inode table was too small for the damage, and another check answered first.
+- `sq-short`, `sq-cached`, `sq-tail`: nothing tested these directly. Each has a test.
+- `sq-rest`: the check was made twice, so taking one away changed nothing. One is gone.
+- `sw-rewind`: no file that was there twice was larger than the buffer for output.
+- `sw-sector`: the test of power cuts looked whether an image was sound, not whether files had their contents.
+  With contents it found that making the old image invalid took more than one sector.
+
+With ISO 9660 (`is-` for reading, `iw-` for writing), other programs found more than mutations: the place of
+directories, device numbers, equal files in one place, and links that end an entry with a root.
+`is-boot`, `is-area`, `is-table`, `is-child`, `is-both` and `iw-pad` survived at first: another check answered
+first, or random damage does not meet them. Each has a test.
+
+The fuzzer found what no test had: packed SquashFS metadata larger than a block, a cache entry of a failed read
+that never went away, that the checker did not compare the kinds of inodes with their entries, and an image
+without a table of owners (`sq-absent`). In FAT, a directory's "." with the attributes of a long name was a
 leftover to the checker, and cleaning up erased it (`dot-kind`).
 
 | Mutation | File | Result | Tests that turn red |
@@ -111,3 +128,89 @@ leftover to the checker, and cleaning up erased it (`dot-kind`).
 | `ex-shared`: clusters that two files have are not noticed | `src/exfat_check.zig` | red | exFAT: a directory in itself has an end, and a chain in a circle is damage |
 | `ex-unmarked`: clusters in use that are marked free are not noticed | `src/exfat_check.zig` | red | exFAT: what the checker finds |
 | `ex-unknown`: a volume with entries nobody knows is cleaned up | `src/exfat_check.zig` | red | exFAT: what the checker finds |
+| `sq-used`: an image may be larger than its device | `src/squashfs_format.zig` | red | SquashFS: damaged images; SquashFS: images that are not what they say are refused |
+| `sq-tables`: a table may lie behind the end | `src/squashfs_format.zig` | red | SquashFS: damaged images; SquashFS: images that are not what they say are refused |
+| `sq-slash`: a name may be a path | `src/squashfs_format.zig` | red | SquashFS: what cannot be in an image; SquashFS: what the checker finds |
+| `sq-raw`: a packed block of metadata has no more room than one of data | `src/squashfs.zig` | red | SquashFS: a packed block of metadata may be larger than a block of data |
+| `sq-slot`: a block that could not be read is taken for another | `src/squashfs.zig` | hung |  |
+| `sq-kind`: a file may be of another kind than its directory says | `src/squashfs.zig` | red | SquashFS: a directory that calls a file something else is damaged |
+| `sq-hole`: a hole has old memory in it | `src/squashfs.zig` | red | SquashFS: any part of a file, in any order; SquashFS: images of two other programs hold what Linux finds in them; SquashFS: random trees are in the image as they went in |
+| `sq-back`: blocks are only found forwards | `src/squashfs.zig` | red | SquashFS: any part of a file, in any order; SquashFS: damaged images |
+| `sq-tail`: a tail may lie behind its fragment | `src/squashfs.zig` | red | SquashFS: a tail that begins in its fragment has to end there |
+| `sq-short`: a block may be shorter than its file needs | `src/squashfs.zig` | red | SquashFS: a block with less in it than the file needs is no part of it |
+| `sq-cached`: a block is taken for one of another size | `src/squashfs.zig` | red | SquashFS: a block with less in it than the file needs is no part of it |
+| `sq-value`: a value that many attributes have is read in place | `src/squashfs.zig` | red | SquashFS: images of two other programs hold what Linux finds in them |
+| `sq-rest`: what follows a packed block is ignored | `src/codec.zig` | red | SquashFS: a packed block is all there is, and fits |
+| `sq-count`: fewer inodes than the superblock says are not noticed | `src/squashfs_check.zig` | red | SquashFS: what the checker finds |
+| `sq-links`: wrong link counts are not noticed | `src/squashfs_check.zig` | red | SquashFS: what the checker finds |
+| `sq-lost`: inodes in no directory are not noticed | `src/squashfs_check.zig` | red | SquashFS: what the checker finds |
+| `sq-order`: names in the wrong order are not noticed | `src/squashfs_check.zig` | red | SquashFS: what the checker finds |
+| `sq-twice`: a directory in two places is not noticed | `src/squashfs_check.zig` | red | SquashFS: what the checker finds |
+| `sq-overlap`: blocks that overlap are not noticed | `src/squashfs_check.zig` | red | SquashFS: what the checker finds |
+| `sq-want`: the length of a block is not compared | `src/squashfs_check.zig` | red | SquashFS: what the checker finds |
+| `sq-need`: a tail behind its fragment is not noticed | `src/squashfs_check.zig` | red | SquashFS: what the checker finds |
+| `sq-same`: two inodes with one number are not noticed | `src/squashfs_check.zig` | red | SquashFS: what the checker finds |
+| `sq-export`: wrong exports are not noticed | `src/squashfs_check.zig` | red | SquashFS: what the checker finds |
+| `sq-parent`: a wrong parent is not noticed | `src/squashfs_check.zig` | red | SquashFS: what the checker finds |
+| `sq-absent`: the table of owners need not be there | `src/squashfs_format.zig` | red | SquashFS: images that are not what they say are refused |
+| `sw-last`: the superblock may arrive before the rest | `src/output.zig` | red | ISO 9660: a power cut leaves the old image, the new one or none; SquashFS: a power cut leaves the old image, the new one or none |
+| `sw-old`: an older image is written over before it is none | `src/squashfs_write.zig` | red | SquashFS: a power cut leaves the old image, the new one or none |
+| `sw-sector`: an older image loses its first blocks before its superblock | `src/squashfs_write.zig` | red | SquashFS: a power cut leaves the old image, the new one or none |
+| `sw-rewind`: what comes before a second copy is lost | `src/output.zig` | red | SquashFS: the same contents are stored once; output for SquashFS and ISO 9660: read and taken back, wherever it is |
+| `sw-twice`: the same contents are stored twice | `src/squashfs_write.zig` | red | SquashFS: the same contents are stored once |
+| `sw-order`: names are not put in order | `src/squashfs_write.zig` | red | SquashFS: a large directory is found through its index; SquashFS: no more owners than there are numbers for; SquashFS: random trees are in the image as they went in |
+| `sw-same`: two files may have one name | `src/squashfs_write.zig` | red | SquashFS: random trees are in the image as they went in; SquashFS: what cannot be in an image |
+| `sw-block`: entries under one header have inodes in several blocks | `src/squashfs_write.zig` | red | SquashFS: a large directory is found through its index; SquashFS: no more owners than there are numbers for; SquashFS: random trees are in the image as they went in |
+| `sw-index`: the index says where the wrong name is | `src/squashfs_write.zig` | red | SquashFS: a large directory is found through its index |
+| `sw-header`: a block may begin in the middle of a list | `src/squashfs_write.zig` | red | SquashFS: a large directory is found through its index |
+| `sw-count`: more entries than one header can have | `src/squashfs_write.zig` | red | SquashFS: no more owners than there are numbers for |
+| `sw-links`: hard links are not counted | `src/squashfs_write.zig` | red | SquashFS: random trees are in the image as they went in |
+| `sw-fragment`: a fragment gets more than a block | `src/squashfs_write.zig` | red | SquashFS: random trees are in the image as they went in |
+| `sw-owners`: more owners than there are numbers | `src/squashfs_write.zig` | red | SquashFS: no more owners than there are numbers for |
+| `sw-name`: a name may lead out of the image | `src/squashfs_write.zig` | red | SquashFS: what cannot be in an image |
+| `sw-full`: a pack that did not fit is taken for one | `src/codec.zig` | red | SquashFS: random trees are in the image as they went in |
+| `wk-room`: directories may share what they hold | `src/walk.zig` | red | ISO 9660: directories that go in circles, or share what they hold |
+| `is-both`: the two forms of a number are not compared | `src/iso_format.zig` | red | ISO 9660: a path table says whose directory each one is, and numbers are there twice |
+| `is-name`: a name longer than its record | `src/iso_format.zig` | red | ISO 9660: damaged images |
+| `is-zone`: times are not taken to Greenwich | `src/iso_format.zig` | red | ISO 9660: times |
+| `is-boot`: any catalog is one | `src/iso_format.zig` | red | ISO 9660: a boot catalog has the right sum |
+| `is-dir`: a directory may be outside of the image | `src/iso.zig` | red | ISO 9660: damaged images; ISO 9660: every place where an image can be cut short |
+| `is-extent`: contents may be outside of the image | `src/iso_check.zig` | red | ISO 9660: contents that cannot be where they are said to be |
+| `is-hops`: an area may go on in itself | `src/iso.zig` | hung |  |
+| `is-area`: an area may be longer than its sector | `src/iso.zig` | red | Rock Ridge: what it cannot say |
+| `is-entry`: an entry may be longer than its area | `src/iso.zig` | red | Rock Ridge: what it cannot say |
+| `is-short`: an entry may be shorter than what it says | `src/iso.zig` | red | Rock Ridge: what it cannot say |
+| `is-skip`: bytes of others are taken for Rock Ridge | `src/iso.zig` | red | Rock Ridge: names, attributes and device numbers |
+| `is-xa`: Rock Ridge behind CD-ROM XA is not found | `src/iso.zig` | red | Rock Ridge: names, attributes and device numbers |
+| `is-er`: Rock Ridge that does not say which it is comes first | `src/iso.zig` | red | Rock Ridge: Joliet is taken if nothing says which Rock Ridge it is |
+| `is-relocated`: a moved directory is in two places | `src/iso.zig` | red | ISO 9660: images of three programs hold what Linux finds in them |
+| `is-child`: a moved directory need not be one | `src/iso.zig` | red | Rock Ridge: what it cannot say |
+| `is-associated`: what belongs to another file is one | `src/iso.zig` | red | ISO 9660: a file in several parts, read in any order |
+| `is-safe`: a name may lead somewhere else | `src/iso.zig` | red | Rock Ridge: what it cannot say |
+| `is-kind`: a file may be a directory as well | `src/iso.zig` | red | Rock Ridge: what it cannot say |
+| `is-parts`: only the first part of a file is read | `src/iso.zig` | red | ISO 9660: a file in several parts, read in any order; ISO 9660: a file whose last part is missing; ISO 9660: a file with more bytes than a record can count |
+| `is-back`: reading does not go back | `src/iso.zig` | red | ISO 9660: a file in several parts, read in any order |
+| `is-gap`: a file with gaps is read as if it had none | `src/iso.zig` | red | ISO 9660: contents that cannot be where they are said to be |
+| `is-device`: a device number in one half is taken for a minor one | `src/iso.zig` | red | ISO 9660: equal files are not hard links, and devices are written as libarchive reads them; ISO 9660: images of three programs hold what Linux finds in them; Rock Ridge: names, attributes and device numbers |
+| `is-step`: a link has no slash between two entries | `src/iso.zig` | red | ISO 9660: random trees are in the image as they went in; Rock Ridge: symbolic links |
+| `is-large`: a path table is as large as it says | `src/iso_check.zig` | red | ISO 9660: a path table that says it is large |
+| `is-table`: a path table in another order | `src/iso_check.zig` | red | ISO 9660: a path table says whose directory each one is |
+| `iw-last`: the descriptor may arrive before the rest | `src/iso_write.zig` | red | ISO 9660: a power cut leaves the old image, the new one or none |
+| `iw-old`: an older image is written over before it is none | `src/iso_write.zig` | red | ISO 9660: a power cut leaves the old image, the new one or none |
+| `iw-pad`: what was sent is not read back right | `src/output.zig` | red | output for SquashFS and ISO 9660: read and taken back, wherever it is |
+| `iw-area`: an area goes on in the next sector | `src/iso_write.zig` | red | ISO 9660: many names that become the same; ISO 9660: random trees are in the image as they went in |
+| `iw-cross`: a record goes on in the next sector | `src/iso_write.zig` | red | ISO 9660: many names that become the same; ISO 9660: random trees are in the image as they went in |
+| `iw-key`: names may differ only in their letters | `src/iso_write.zig` | red | ISO 9660: names for Joliet and for ISO 9660 itself |
+| `iw-half`: half a character may be left | `src/iso_write.zig` | red | ISO 9660: names for Joliet and for ISO 9660 itself |
+| `iw-order`: records are not in the order of names | `src/iso_write.zig` | red | ISO 9660: equal files are not hard links, and devices are written as libarchive reads them; ISO 9660: many names that become the same; ISO 9660: names for Joliet and for ISO 9660 itself; ISO 9660: random trees are in the image as they went in; ISO 9660: what a machine starts from is written |
+| `iw-part`: the parts of a file overlap | `src/iso_write.zig` | red | ISO 9660: a file with more bytes than a record can count |
+| `iw-table`: what was in the table's place stays | `src/iso_write.zig` | red | ISO 9660: what a machine starts from is written |
+| `iw-dev`: device numbers are in halves | `src/iso_write.zig` | red | ISO 9660: equal files are not hard links, and devices are written as libarchive reads them |
+| `iw-dev-large`: large device numbers are in one half | `src/iso_write.zig` | red | ISO 9660: equal files are not hard links, and devices are written as libarchive reads them |
+| `iw-shift`: contents are moved from the front | `src/iso_write.zig` | red | ISO 9660: a file with more bytes than a record can count; ISO 9660: random trees are in the image as they went in |
+| `iw-reserve`: what was reserved for directories is not looked at | `src/iso_write.zig` | red | ISO 9660: random trees are in the image as they went in |
+| `iw-left`: bytes from before stay in what was reserved | `src/iso_write.zig` | red | ISO 9660: random trees are in the image as they went in |
+| `iw-sum`: the sum of the boot loader leaves out its end | `src/iso_write.zig` | red | ISO 9660: what a machine starts from is written |
+| `iw-links`: hard links are not counted | `src/iso_write.zig` | red | ISO 9660: random trees are in the image as they went in |
+| `iw-same`: two files may have one name | `src/iso_write.zig` | red | ISO 9660: what cannot be in an image |
+| `iw-name`: a name may lead out of the image | `src/iso_write.zig` | red | ISO 9660: what cannot be in an image |

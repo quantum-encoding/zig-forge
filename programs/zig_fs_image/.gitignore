@@ -1,0 +1,2 @@
+# Test vectors, which the ignore file of the repository leaves out.
+!/src/vectors/iso/*.iso

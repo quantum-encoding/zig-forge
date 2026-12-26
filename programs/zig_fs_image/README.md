@@ -1,7 +1,8 @@
 # zig_fs_image
 
 Reads, writes, makes and checks FAT12, FAT16, FAT32 (with long names) and exFAT filesystem
-images, in pure Zig and without mounting them: a library, and the command line tool `zfsimg`.
+images, and makes, reads and checks SquashFS 4.0 and ISO 9660 images (with Rock Ridge, Joliet and
+El Torito), in pure Zig and without mounting them: a library, and the command line tool `zfsimg`.
 
 The core needs no operating system. The caller supplies storage (`Device`: read, write and
 flush at byte offsets), memory and the time. It compiles for x86_64, aarch64 and riscv64
@@ -17,6 +18,11 @@ zfsimg mkdir|rm|mv|cat|info ...            # `zfsimg --help`
 zfsimg check boot.img                      # 0 clean, 4 problems left
 zfsimg check -y boot.img                   # clean up after a power cut
 zfsimg ls --offset 1048576 disk.img        # a partition of a disk
+zfsimg ls -l root.sqfs                     # SquashFS: with modes, owners, links and attributes
+zfsimg get root.sqfs /etc out
+zfsimg pack rootfs root.sqfs               # a new image of a directory
+zfsimg pack --type iso --boot isolinux/isolinux.bin --boot-info --efi efi.img tree cd.iso
+zfsimg ls --names joliet cd.iso            # as Windows sees it
 ```
 
 ```zig
@@ -31,6 +37,67 @@ const n = try v.read(&file, 0, &buffer);
 _ = try v.rename(&file, v.root(), "second.txt", .{});
 try v.close();                                         // or `sync`, or `deinit` without writing
 ```
+
+## SquashFS
+
+`squashfs.Volume` has `open`, `iterate`, `find`, `lookup`, `read`, `target` (of a symbolic link) and
+`xattrs`; `Walker(squashfs)` and `Listing(squashfs)` go through all of it. Blocks may be packed with
+gzip, xz (with its filters) or zstd. A block, a fragment and 128 KiB of metadata are kept in memory.
+
+`squashfs.Builder` makes images:
+
+```zig
+var b: squashfs.Builder = try .init(gpa, device, .{ .mode = 0o755 }, .{ .compression = .zstd });
+defer b.deinit();
+const etc = try b.addDir(.root, "etc", .{ .mode = 0o755, .mtime = 1_700_000_000 });
+const file = try b.addFile(etc, "hosts", .{ .mode = 0o644, .uid = 5 }, &reader);
+try b.addLink(.root, "hosts", file);                   // also addSymlink, addSpecial
+const size = try b.finish();                           // padded to 4 KiB on the device
+```
+
+Files go to the device as they come, one after the other in one thread; names, inodes and the sizes of blocks
+stay in memory until `finish`. Holes are kept, equal files stored once, files of less than a block share
+blocks, and large directories have an index. An older image on the device is made invalid
+first, and the superblock is written last, after a flush: a power cut leaves the old image, the new one or none.
+
+`pack` takes over modes, owners, times, hard links, devices, pipes and sockets, on Linux extended attributes too, and leaves
+no file behind if it fails. The same directory gives the same image if `--time` is given.
+
+`check` unpacks everything once. It finds blocks that do not unpack, overlap or have another length than
+their file needs, inodes that no directory or two of them lead to, wrong link counts, parents, exports and
+attributes, and names in an order in which Linux would not find them.
+
+`get` writes files with their permissions, directories and symbolic links. It never follows a link of the
+image, as it only goes into directories that it has just made. Owners, times, attributes and set-ID
+bits are left out, hard links become files of their own, and devices, pipes and sockets are named on
+standard error and leave exit status 1. It stops at 64 GiB (`--max-size`): a few hundred bytes can
+claim any amount of zeros.
+
+## ISO 9660
+
+`iso.Volume` has the same functions as `squashfs.Volume`, without `xattrs`, and `boots` for what a machine can
+start from. An image can hold up to three trees of names. The best one is taken: Rock Ridge (names,
+modes, owners, links, devices), then Joliet, then the names of ISO 9660 itself, which are shown as Linux
+shows them, in lower case and without `;1`. `--names` or `Options.tree` chooses another. Files of several parts
+(from 4 GiB on) are read as one.
+
+`iso.Builder` works like `squashfs.Builder`, and `addBoot` names the files that a BIOS or EFI starts
+(El Torito without emulation). With `.info_table` such a file gets the table that ISOLINUX and GRUB look
+for, in the image only. Every image has Rock Ridge, and Joliet unless `.joliet = false`.
+
+- Directories have to come before the contents of files, because libarchive (`bsdtar`, and `tar` on
+  macOS) reads no other order. `pack` finds out first how much room they need. A program can do the same
+  with `initDry`, `addSized`, `measure` and `Options.reserve`; if it does not, `finish` moves the contents.
+- Equal files are stored twice, because libarchive takes files in the same place for hard links.
+- Names for Joliet are cut to 103 characters, and those for ISO 9660 to 30 of A to Z, 0 to 9 and `_`; names that
+  become the same get numbers.
+- The first sector of the first descriptor is written last, after a flush, so that a power cut leaves
+  the old image, the new one or none.
+
+`check` goes through each of the trees. It finds numbers whose two forms differ, directories in two places or in
+themselves, wrong `.` and `..`, records out of order, two files with one name, path tables that do not fit the
+directories, files outside the image or of a kind that cannot be read, and boot catalogs and images that
+are not what they should be. Files may lie over each other: other programs do that on purpose.
 
 ## After a power cut
 
@@ -81,6 +148,18 @@ Changing a damaged volume never leads out of it, but can make the damage worse. 
 
 ## Not supported
 
+- SquashFS: LZMA, LZO and LZ4, and versions before 4.0, are refused. Images are made with zstd or gzip, not
+  xz, and cannot be changed or added to. ACLs (`system.*` attributes) have no place in them: `pack` says which it
+  leaves out.
+- ISO 9660: files that are interleaved, sparse or compressed (zisofs) are listed, not
+  read, and `check` names them. Of several sessions the first is read. ACLs and attributes (AAIP) are ignored. Images
+  are made without padding, checksums, or a partition table for USB sticks (isohybrid), and
+  cannot be changed. Emulated floppies and disks are shown by `info`, not made. Directories
+  deeper than eight levels stay where they are, which the first edition of the standard does not allow.
+- Some programs cannot read all that Rock Ridge can say. genisoimage writes link targets with a step
+  of about 250 bytes or more wrongly, and Linux and this library refuse them. Of images made
+  here, xorriso 1.5.4 refuses those with a link of more than 1024 bytes; libarchive 3.6.2 loses a `/`
+  in links of more than about 250, and cannot make devices with a minor number above 255.
 - Volume labels can be set when a volume is made, not changed. No defragmenting, no resizing.
 - exFAT volumes with two FATs (TexFAT) are read, not changed. If the main boot region is damaged,
   the volume is refused; the backup is not used.
@@ -93,7 +172,7 @@ Changing a damaged volume never leads out of it, but can make the damage worse. 
   written is in UTC.
 - Making bootable volumes: the boot sector only stops the processor.
 - `zfsimg` writes to regular files, not to block devices, and refuses an image that a loop
-  device uses. Links, devices, owners and modes: neither has any, and `put` stops at them.
+  device uses. Links, devices, owners and modes: FAT and exFAT have none, and `put` stops at them.
 - Reading a file of a damaged image that claims 4 GB takes as long as reading 4 GB.
 
 ## Tests
@@ -124,6 +203,28 @@ asks to delete again and again; 1.4.5 finds nothing wrong with the same volumes.
 Apple's `fsck_exfat`, which compares the allocation bitmap too, finds nothing wrong with four volumes that `zfsimg` made and changed there (attached as devices, as
 it does not work on files), nor `fsck_msdos -n` with one of each FAT type. The fuzzer ran 108,000
 damaged FAT and 60,000 damaged exFAT volumes without a failure.
+
+SquashFS, with Linux 6.1, squashfs-tools 4.5.1 and squashfs-tools-ng 1.2.0
+(`sudo python3 -I tools/anchors_squashfs.py zig-out/bin/zfsimg WORKDIR read SEED`): trees with every kind of file,
+odd names, holes, hard links and attributes, packed in 23 ways, with blocks of 4 KiB to 1 MiB. `ls -l -c`
+gives what the mounted image gives, `get` brings it back, and `check` finds nothing. The fuzzer ran 120,000 damaged
+images without a failure; what `check` calls clean could always be read. The images in `src/vectors` come from the same script
+(`vectors`), with the listing that Linux made of them.
+
+The other way (`write SEED`), `zfsimg pack` made images of such trees in 10 ways and two block sizes each: the mounted image and what
+`unsquashfs` unpacks are the same as the directory in every name, mode, owner, time, link count, attribute and
+byte, and `rdsquashfs` unpacks them without complaint. A file of 4,400,000,000 bytes came back the same through Linux.
+
+ISO 9660, with Linux 6.1, xorriso 1.5.4, genisoimage 1.1.11 and bsdtar 3.6.2
+(`sudo python3 -I tools/anchors_iso.py zig-out/bin/zfsimg WORKDIR read SEED`): trees with every kind of file and odd names, packed in 16 ways by genisoimage,
+xorriso and bsdtar. In each tree of names `ls -l -c` gives what the image mounted by Linux gives, `get` brings it back, and
+`check` finds nothing; boot catalogs are as xorriso reports them. The fuzzer ran 120,000 damaged images without a failure.
+
+The other way (`write SEED`), `zfsimg pack` made images of such trees in 5 ways: the mounted image is the same as the
+directory in every name, mode, owner, time, link count and byte, and so is what bsdtar and xorriso unpack, apart from what they
+also get wrong with images made by xorriso (`write_case` lists it). In QEMU a boot sector of its own and ISOLINUX start from
+such images. On macOS 27.3.1 the system's driver (`hdiutil attach`) and `tar` give back the same tree from an image that was packed there.
+
 
 A file that was grown by another driver without writing the new part reads as zeros there. Linux 6.1
 takes such a file for shorter than it is, so this library always writes the zeros.

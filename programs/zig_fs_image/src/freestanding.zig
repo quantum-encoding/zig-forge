@@ -14,6 +14,46 @@ pub export fn zfsimg_exfat(ptr: [*]u8, len: usize, heap: [*]u8, heap_len: usize)
     return change(fsimg.exfat, ptr[0..len], heap[0..heap_len]) catch |e| @intFromError(e);
 }
 
+pub export fn zfsimg_squashfs(ptr: [*]u8, len: usize, heap: [*]u8, heap_len: usize) u32 {
+    return look(fsimg.squashfs, ptr[0..len], heap[0..heap_len]) catch |e| @intFromError(e);
+}
+
+pub export fn zfsimg_iso(ptr: [*]u8, len: usize, heap: [*]u8, heap_len: usize) u32 {
+    return look(fsimg.iso, ptr[0..len], heap[0..heap_len]) catch |e| @intFromError(e);
+}
+
+pub export fn zfsimg_make_squashfs(ptr: [*]u8, len: usize, heap: [*]u8, heap_len: usize) u32 {
+    return make(ptr[0..len], heap[0..heap_len]) catch |e| @intFromError(e);
+}
+
+pub export fn zfsimg_make_iso(ptr: [*]u8, len: usize, heap: [*]u8, heap_len: usize) u32 {
+    return makeIso(ptr[0..len], heap[0..heap_len]) catch |e| @intFromError(e);
+}
+
+fn makeIso(image: []u8, heap: []u8) !u32 {
+    var fba: std.heap.FixedBufferAllocator = .init(heap);
+    var mem: fsimg.device.Mem = .{ .bytes = image };
+    var b: fsimg.iso.Builder = try .init(fba.allocator(), mem.device(), .{ .mode = 0o755 }, .{});
+    const d = try b.addDir(.root, "dir", .{ .mode = 0o755 });
+    var src: std.Io.Reader = .fixed("text");
+    const n = try b.addFile(d, "file", .{ .mode = 0o644 }, &src);
+    try b.addLink(.root, "link", n);
+    _ = try b.addSymlink(.root, "symlink", .{ .mode = 0o777 }, "dir/file");
+    try b.addBoot(n, .{});
+    return @truncate(try b.finish());
+}
+
+fn make(image: []u8, heap: []u8) !u32 {
+    var fba: std.heap.FixedBufferAllocator = .init(heap);
+    var mem: fsimg.device.Mem = .{ .bytes = image };
+    var b: fsimg.squashfs.Builder = try .init(fba.allocator(), mem.device(), .{ .mode = 0o755 }, .{ .compression = if (image.len % 2 == 1) .gzip else .zstd });
+    const d = try b.addDir(.root, "dir", .{ .mode = 0o755 });
+    var src: std.Io.Reader = .fixed("text");
+    const n = try b.addFile(d, "file", .{ .mode = 0o644 }, &src);
+    try b.addLink(.root, "link", n);
+    return @truncate(try b.finish());
+}
+
 fn change(comptime Fs: type, image: []u8, heap: []u8) !u32 {
     var fba: std.heap.FixedBufferAllocator = .init(heap);
     var mem: fsimg.device.Mem = .{ .bytes = image };
@@ -38,4 +78,14 @@ fn change(comptime Fs: type, image: []u8, heap: []u8) !u32 {
     r.deinit();
     try v.close();
     return found;
+}
+
+fn look(comptime Fs: type, image: []u8, heap: []u8) !u32 {
+    var fba: std.heap.FixedBufferAllocator = .init(heap);
+    var mem: fsimg.device.Mem = .{ .bytes = image };
+    var v: Fs.Volume = try .open(fba.allocator(), mem.device(), .{});
+    var hash: std.Io.Writer.Discarding = .init(&.{});
+    try fsimg.Listing(Fs).all(&v, "", .{ .long = true, .sums = true }, &hash.writer);
+    const r = try Fs.check(&v);
+    return @truncate(r.damage);
 }

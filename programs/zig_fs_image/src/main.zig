@@ -6,10 +6,14 @@ const fat = fsimg.fat;
 const exfat = fsimg.exfat;
 const FileDevice = @import("file_device.zig").FileDevice;
 const guard = @import("guard.zig");
+const show = fsimg.show;
+const Viewer = @import("viewer.zig").Viewer;
+const pack = @import("pack.zig");
 
 const usage =
     \\usage: zfsimg info IMAGE                      what is in it, and how full it is
-    \\       zfsimg ls [-c] IMAGE [PATH]            list everything below PATH; -c with SHA-256
+    \\       zfsimg ls [-c] [-l] IMAGE [PATH]       list everything below PATH; -c with SHA-256,
+    \\                                              -l with owners, modes and links
     \\       zfsimg cat IMAGE PATH                  write a file to standard output
     \\       zfsimg get IMAGE PATH HOST             copy a file or directory out; HOST must not exist
     \\       zfsimg put IMAGE HOST PATH             copy a file or directory to PATH
@@ -20,10 +24,14 @@ const usage =
     \\       zfsimg check [-y] IMAGE                -y: clean up after a power cut
     \\       zfsimg mkfs TYPE [options] IMAGE       TYPE: fat, fat12, fat16, fat32
     \\                                              or exfat
+    \\       zfsimg pack [options] HOST IMAGE       make an image of a directory;
+    \\                                              IMAGE must not exist
     \\
     \\  --offset N        the filesystem starts N bytes into IMAGE
     \\  --unordered       change something even if that takes several steps, and a power cut
     \\                    between them could damage it
+    \\  --names TYPE      ISO 9660: rock, joliet or iso (the best there are)
+    \\  --max-size N      get: stop if there is more than this (64G)
     \\
     \\  mkfs:
     \\  --size N[K|M|G]   make IMAGE this large; it must not exist
@@ -31,7 +39,22 @@ const usage =
     \\  --id HEX          serial number (random)
     \\  --cluster N[K]    bytes in a cluster (by size)
     \\  --sector N        bytes in a sector (512)
-    \\  --time SECONDS    the time for everything written, since 1970 (now)
+    \\  --time SECONDS    the time for everything written, since 1970 (now; pack: as it is)
+    \\
+    \\  pack:
+    \\  --type TYPE       squashfs or iso (squashfs)
+    \\  --all-root        everything belongs to root
+    \\  squashfs:
+    \\  --compress TYPE   zstd, gzip or none (zstd)
+    \\  --level N         1 to 22 for zstd (15), 1 to 9 for gzip (9)
+    \\  --block N[K|M]    4K to 1M (128K)
+    \\  --no-xattrs       without extended attributes
+    \\  iso:
+    \\  --label NAME      up to 32 characters (CDROM)
+    \\  --boot PATH       what a BIOS starts, a file in HOST
+    \\  --boot-info       write into it where it is, as ISOLINUX and GRUB want
+    \\  --efi PATH        what EFI starts, a FAT image in HOST
+    \\  --no-joliet       without names for Windows
     \\
     \\Exit status: 0 done, 1 failed, 2 wrong usage; check: 4 if problems are left.
     \\
@@ -43,6 +66,8 @@ const Args = struct {
     words: [4][]const u8 = undefined,
     n: usize = 0,
     sums: bool = false,
+    long: bool = false,
+    max: u64 = 64 << 30,
     recursive: bool = false,
     force: bool = false,
     mend: bool = false,
@@ -54,6 +79,8 @@ const Args = struct {
     cluster: ?u32 = null,
     sector: u32 = 512,
     time: ?i64 = null,
+    pack: pack.Options = .{},
+    tree: ?fsimg.iso.Tree = null,
 
     fn parse(args: []const [:0]const u8) !Args {
         var a: Args = .{};
@@ -69,6 +96,8 @@ const Args = struct {
                 plain = true;
             } else if (is(s, "-c")) {
                 a.sums = true;
+            } else if (is(s, "-l")) {
+                a.long = true;
             } else if (is(s, "-r")) {
                 a.recursive = true;
             } else if (is(s, "-f")) {
@@ -77,11 +106,35 @@ const Args = struct {
                 a.unordered = true;
             } else if (is(s, "-y")) {
                 a.mend = true;
+            } else if (is(s, "--all-root")) {
+                a.pack.all_root = true;
+            } else if (is(s, "--no-xattrs")) {
+                a.pack.xattrs = false;
+            } else if (is(s, "--no-joliet")) {
+                a.pack.iso.joliet = false;
+            } else if (is(s, "--boot-info")) {
+                a.pack.info_table = true;
             } else {
                 i += 1;
                 if (i == args.len) return error.Usage;
                 const v = args[i];
-                if (is(s, "--offset")) {
+                if (is(s, "--max-size")) {
+                    a.max = try number(v);
+                } else if (is(s, "--names")) {
+                    a.tree = if (is(v, "rock")) .rock_ridge else if (is(v, "joliet")) .joliet else if (is(v, "iso")) .plain else return error.Usage;
+                } else if (is(s, "--type")) {
+                    a.pack.type = if (is(v, "squashfs")) .squashfs else if (is(v, "iso")) .iso else return error.Usage;
+                } else if (is(s, "--boot")) {
+                    a.pack.boot = v;
+                } else if (is(s, "--efi")) {
+                    a.pack.efi = v;
+                } else if (is(s, "--compress")) {
+                    a.pack.format.compression = if (is(v, "zstd")) .zstd else if (is(v, "gzip")) .gzip else if (is(v, "none")) null else return error.Usage;
+                } else if (is(s, "--level")) {
+                    a.pack.format.level = std.math.cast(u8, try number(v)) orelse return error.Usage;
+                } else if (is(s, "--block")) {
+                    a.pack.format.block_size = std.math.cast(u32, try number(v)) orelse return error.Usage;
+                } else if (is(s, "--offset")) {
                     a.offset = try number(v);
                 } else if (is(s, "--size")) {
                     a.size = try number(v);
@@ -131,7 +184,7 @@ pub fn main(init: std.process.Init) u8 {
 
 fn explain(e: anyerror) []const u8 {
     return switch (e) {
-        error.NotFat, error.NotExfat => "not a filesystem that zfsimg knows, or cut short",
+        error.NotFat, error.NotExfat, error.NotSquashfs, error.NotIso => "not a filesystem that zfsimg knows, or cut short",
         error.Corrupt => "the filesystem is damaged; see zfsimg check",
         error.NoSpaceLeft => "the filesystem is full",
         error.DirectoryFull => "the directory is full",
@@ -153,6 +206,14 @@ fn explain(e: anyerror) []const u8 {
         error.WouldBlock => "in use by another program",
         error.Unsupported => "it has parts that zfsimg does not know, and would lose",
         error.ReadOnlyVolume => "volumes of this kind can only be read",
+        error.UnsupportedCompression => "compressed with LZMA, LZO or LZ4, which zfsimg does not unpack",
+        error.TooBig => "more than the filesystem has numbers for",
+        error.StatFailed => "cannot look at a file",
+        error.UnsupportedLayout => "an interleaved, sparse or compressed file, which zfsimg does not read",
+        error.NoBootFile => "the file to start from is not in the directory",
+        error.NoSuchTree => "it has no names of that kind",
+        error.TooMuch => "there is more in it than --max-size allows",
+        error.WrongKind => "neither a file nor a directory",
         error.InputOutput => "cannot read or write the image",
         else => @errorName(e),
     };
@@ -216,10 +277,22 @@ fn run(init: std.process.Init) !u8 {
     const words: [2]usize = switch (c) {
         .info, .check => .{ 1, 1 },
         .ls => .{ 1, 2 },
-        .cat, .mkdir, .rm, .mkfs => .{ 2, 2 },
+        .cat, .mkdir, .rm, .mkfs, .pack => .{ 2, 2 },
         .get, .put, .mv => .{ 3, 3 },
     };
     if (a.n < words[0] or a.n > words[1]) return error.Usage;
+
+    if (c == .pack) {
+        var o = a.pack;
+        o.time = if (a.time) |t| std.math.cast(u32, t) orelse return error.BadOption else null;
+        o.format.time = o.time orelse std.math.lossyCast(u32, now);
+        o.iso.time = o.format.time;
+        if (a.label.len != 0) o.iso.label = a.label;
+        const size = try pack.run(gpa, io, a.words[0], a.words[1], o);
+        try out.print("{s}: {s}, {d} bytes\n", .{ a.words[1], if (o.type == .iso) "iso9660" else "squashfs", size });
+        try out.flush();
+        return 0;
+    }
 
     var image: Image = undefined;
     if (c == .mkfs) {
@@ -263,6 +336,20 @@ fn run(init: std.process.Init) !u8 {
     defer image.close();
     var first: [11]u8 = undefined;
     try dev.read(0, &first);
+    if (is(first[0..4], "hsqs")) {
+        if (write) return error.ReadOnlyVolume;
+        var v: fsimg.squashfs.Volume = try .open(gpa, dev, .{});
+        defer v.deinit();
+        return look(fsimg.squashfs, &v, c, &a, io, out);
+    }
+    var magic: [5]u8 = @splat(0);
+    if (dev.size > 16 * 2048 + 6) try dev.read(16 * 2048 + 1, &magic);
+    if (is(&magic, "CD001")) {
+        if (write) return error.ReadOnlyVolume;
+        var v: fsimg.iso.Volume = try .open(gpa, dev, .{ .tree = a.tree });
+        defer v.deinit();
+        return look(fsimg.iso, &v, c, &a, io, out);
+    }
     if (is(first[3..], "EXFAT   ")) {
         var v: exfat.Volume = try .open(gpa, dev, .{ .write = write, .now = now, .unordered = a.unordered });
         return Commands(exfat).run(&v, c, &a, io, out, write);
@@ -271,7 +358,21 @@ fn run(init: std.process.Init) !u8 {
     return Commands(fat).run(&v, c, &a, io, out, write);
 }
 
-const Command = enum { info, ls, cat, get, put, mkdir, rm, mv, check, mkfs };
+/// `Fs` is fsimg.squashfs or fsimg.iso.
+fn look(comptime Fs: type, v: *Fs.Volume, c: Command, a: *const Args, io: std.Io, out: *std.Io.Writer) !u8 {
+    const status = try Viewer(Fs).run(v, a.words[0..a.n], io, out, switch (c) {
+        .info => .info,
+        .ls => .ls,
+        .cat => .cat,
+        .get => .get,
+        .check => .check,
+        else => unreachable,
+    }, .{ .sums = a.sums, .long = a.long, .max = a.max });
+    try out.flush();
+    return status;
+}
+
+const Command = enum { info, ls, cat, get, put, mkdir, rm, mv, check, mkfs, pack };
 
 fn parent(path: []const u8) []const u8 {
     const p = std.mem.trimEnd(u8, path, "/");
@@ -281,33 +382,6 @@ fn parent(path: []const u8) []const u8 {
 fn leaf(path: []const u8) []const u8 {
     const p = std.mem.trimEnd(u8, path, "/");
     return p[if (std.mem.lastIndexOfScalar(u8, p, '/')) |i| i + 1 else 0..];
-}
-
-/// Names come from the image or the host, which allows any bytes: nothing in them may reach the
-/// terminal as a command.
-fn show(out: *std.Io.Writer, path: []const u8) !void {
-    var i: usize = 0;
-    while (i < path.len) {
-        const len = std.unicode.utf8ByteSequenceLength(path[i]) catch 0;
-        const s = path[i..@min(path.len, i + @max(len, 1))];
-        const c: ?u21 = if (s.len == len) std.unicode.utf8Decode(s) catch null else null;
-        if (c == null or c.? < 0x20 or c.? == '\\' or (c.? >= 0x7f and c.? < 0xa0)) {
-            // One byte at a time, as what follows a wrong one may be right.
-            const n = if (c == null) 1 else s.len;
-            for (s[0..n]) |b| try out.print("\\x{x:0>2}", .{b});
-            i += n;
-        } else {
-            try out.writeAll(s);
-            i += s.len;
-        }
-    }
-}
-
-test "names on a terminal" {
-    var buf: [100]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buf);
-    try show(&w, "a\xff\xc3é\x1b[1m\\\u{9b}\xed\xa0\x80\xe6\x97");
-    try std.testing.expectEqualStrings("a\\xff\\xc3é\\x1b[1m\\x5c\\xc2\\x9b\\xed\\xa0\\x80\\xe6\\x97", w.buffered());
 }
 
 /// `Fs` is fsimg.fat or fsimg.exfat.
@@ -328,7 +402,7 @@ fn Commands(comptime Fs: type) type {
 
         fn act(v: *Fs.Volume, c: Command, a: *const Args, io: std.Io, out: *std.Io.Writer) !u8 {
             switch (c) {
-                .mkfs => unreachable,
+                .mkfs, .pack => unreachable,
                 .info => try info(v, out),
                 .ls => try list(v, if (a.n > 1) a.words[1] else "", a.sums, out),
                 .cat => {
