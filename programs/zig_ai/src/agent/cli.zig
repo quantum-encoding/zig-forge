@@ -193,7 +193,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
     std.debug.print("\nAgent: {s}\n", .{agent_config.agent_name});
     std.debug.print("Sandbox: {s}\n", .{agent_executor.sandbox.getRoot()});
     std.debug.print("Provider: {s}\n", .{agent_config.provider.name});
-    std.debug.print("Platform: {s}\n", .{agent_executor.sandbox.getPlatformInfo()});
+    std.debug.print("Isolation: {s}\n", .{agent_executor.sandbox.getPlatformInfo()});
 
     if (interactive) {
         try agent_executor.runInteractive();
@@ -229,7 +229,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
 fn printHelp() void {
     std.debug.print(
         \\
-        \\zig-ai agent - AI Agent with Security Sandbox
+        \\zig-ai agent - AI Agent with path and command rules
         \\
         \\Usage:
         \\  zig-ai agent "task" --config <name>     Run a task
@@ -515,7 +515,7 @@ fn showAgent(allocator: std.mem.Allocator, name: []const u8) !void {
 
     std.debug.print("\nSandbox:\n", .{});
     std.debug.print("  root: {s}\n", .{agent_config.sandbox.root});
-    std.debug.print("  allow_network: {}\n", .{agent_config.sandbox.allow_network});
+    std.debug.print("  allow_network: {} (not enforced)\n", .{agent_config.sandbox.allow_network});
 
     std.debug.print("\nEnabled tools:\n", .{});
     for (agent_config.tools.enabled) |tool| {

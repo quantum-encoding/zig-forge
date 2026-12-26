@@ -1,8 +1,8 @@
 // Copyright (c) 2025 QUANTUM ENCODING LTD
 // Licensed under the MIT License.
 
-//! Platform-agnostic sandbox abstraction
-//! Combines path validation, command validation, and platform-specific enforcement
+//! Path validation for the agent's own tools and command validation. Nothing here isolates a
+//! command that is allowed to run.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -123,18 +123,14 @@ pub const Sandbox = struct {
         return self.path_val.canonical_root;
     }
 
-    /// Get platform-specific enforcement info
-    pub fn getPlatformInfo(self: *const Sandbox) []const u8 {
-        return switch (self.platform) {
-            .linux => "zig_jail (seccomp + namespaces)",
-            .macos => "no enforcement (validation only)",
-            .other => "no enforcement (validation only)",
-        };
+    /// What holds for the commands that the agent runs, for display.
+    pub fn getPlatformInfo(_: *const Sandbox) []const u8 {
+        return "path and command rules only; commands run with your rights, network included";
     }
 
-    /// Check if platform has strong isolation (kernel-level)
-    pub fn hasStrongIsolation(self: *const Sandbox) bool {
-        return self.platform == .linux;
+    /// Whether the kernel keeps commands inside the sandbox.
+    pub fn hasStrongIsolation(_: *const Sandbox) bool {
+        return false;
     }
 };
 
@@ -210,4 +206,11 @@ test "sandbox command validation" {
 
     // rm should not be allowed (not in whitelist)
     try std.testing.expectError(SandboxError.CommandNotAllowed, sandbox.validateCommand("rm file.txt"));
+}
+
+test "no isolation is claimed" {
+    var sandbox = try Sandbox.init(std.testing.allocator, .{ .root = "." });
+    defer sandbox.deinit();
+    try std.testing.expect(!sandbox.hasStrongIsolation());
+    try std.testing.expect(std.mem.indexOf(u8, sandbox.getPlatformInfo(), "jail") == null);
 }
