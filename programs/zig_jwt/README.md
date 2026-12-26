@@ -11,6 +11,13 @@ A pure-Zig JSON Web Token (JWT, RFC 7519) library with HMAC signing and verifica
 
 Signature comparison during verification is constant-time.
 
+What a caller has to know:
+
+- A token without `exp` never expires. Look at `claims.exp` if yours have to.
+- The registered claims have the types of RFC 7519: `iss`, `sub` and `jti` are strings, `aud` a string or an array of strings, and `exp`, `nbf` and `iat` numbers. Anything else, `null` too, is `InvalidPayload`. A time with a fraction is rounded so that the token is valid for less time, not more.
+- An empty key is `InvalidKey`. A short one is taken, but whoever has a token can try keys: use at least as many random bytes as the hash has (RFC 7518, section 3.2).
+- Claims that are not UTF-8 are `InvalidPayload` when signing.
+
 Scope: this library implements only the HMAC family (HS256/HS384/HS512). It does not implement the asymmetric algorithms (RS*, PS*, ES*, EdDSA). The `none` algorithm exists as an enum variant but must never be accepted for verification of untrusted tokens.
 
 ## Library usage
@@ -30,12 +37,13 @@ const token = try builder.sign(.HS256, "secret-key");
 var verifier = jwt.Verifier.init(allocator);
 defer verifier.deinit();
 verifier.setIssuer("my-app");
-const claims = try verifier.verify(token, .HS256, "secret-key");
+var claims = try verifier.verify(token, .HS256, "secret-key");
+defer claims.deinit();
 ```
 
 ## Build
 
-Requires Zig 0.16.
+Zig 0.17.0; 0.16.0 builds it too.
 
 ```sh
 zig build            # build the static library + jwt-demo + jwt-bench
@@ -62,6 +70,8 @@ Options for sign:
 Options for verify:
   --alg <name>       Algorithm: HS256 (default), HS384, HS512
 ```
+
+A token that is not valid, or an option that is not understood, ends it with status 1.
 
 ## Tests
 

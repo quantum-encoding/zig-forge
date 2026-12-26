@@ -64,6 +64,22 @@ pub fn main(init: std.process.Init) !void {
     try stdout.flush();
 }
 
+/// Scripts go by the exit status.
+fn fail(stdout: anytype, comptime format: []const u8, values: anytype) !noreturn {
+    try stdout.print(format, values);
+    try stdout.flush();
+    std.process.exit(1);
+}
+
+/// Text of a token, which may hold control characters for the terminal.
+fn shown(text: []const u8) std.fmt.Alt([]const u8, writeShown) {
+    return .{ .data = text };
+}
+
+fn writeShown(text: []const u8, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    for (text) |c| if (std.ascii.isControl(c)) try w.print("\\x{x:0>2}", .{c}) else try w.writeByte(c);
+}
+
 fn printUsage(stdout: anytype) !void {
     try stdout.print(
         \\zig_jwt - JWT Token Utility
@@ -226,7 +242,7 @@ fn signToken(allocator: std.mem.Allocator, stdout: anytype, args: []const []cons
             audience = args[i + 1];
             i += 1;
         } else if (std.mem.eql(u8, args[i], "--expires") and i + 1 < args.len) {
-            expires = std.fmt.parseInt(i64, args[i + 1], 10) catch 3600;
+            expires = std.fmt.parseInt(i64, args[i + 1], 10) catch try fail(stdout, "--expires takes a number of seconds\n", .{});
             i += 1;
         }
     }
@@ -238,7 +254,7 @@ fn signToken(allocator: std.mem.Allocator, stdout: anytype, args: []const []cons
     if (issuer) |iss| try builder.setIssuer(iss);
     if (audience) |aud| try builder.setAudience(aud);
     builder.setIssuedAt(getUnixTimestamp());
-    builder.setExpiration(getUnixTimestamp() + expires);
+    builder.setExpiration(getUnixTimestamp() +| expires);
 
     const token = try builder.sign(.HS256, secret);
     defer allocator.free(token);
@@ -250,22 +266,13 @@ fn verifyToken(allocator: std.mem.Allocator, stdout: anytype, args: []const []co
     const token = args[2];
     const secret = args[3];
 
-    // Optional --alg lets the CLI verify HS384/HS512 tokens, not just
-    // HS256. Unknown values fall back to HS256 with a warning rather
-    // than silently mis-verifying.
     var algorithm: jwt.Algorithm = .HS256;
     var i: usize = 4;
     while (i < args.len) : (i += 1) {
         // zig-lens-ignore: EQL-FOR-SECRETS comparing a CLI arg to the literal flag name "--alg"; neither operand is a secret. The signature comparison lives in Verifier.verifyHmacSignature (timing-safe).
         if (std.mem.eql(u8, args[i], "--alg") and i + 1 < args.len) {
-            algorithm = jwt.Algorithm.fromString(args[i + 1]) orelse blk: {
-                try stdout.print("Unknown --alg '{s}', defaulting to HS256\n", .{args[i + 1]});
-                break :blk .HS256;
-            };
-            if (algorithm == .none) {
-                try stdout.print("Refusing to verify with alg=none; use HS256/HS384/HS512\n", .{});
-                return;
-            }
+            algorithm = jwt.Algorithm.fromString(args[i + 1]) orelse .none;
+            if (algorithm == .none) try fail(stdout, "--alg takes HS256, HS384 or HS512\n", .{});
             i += 1;
         }
     }
@@ -273,34 +280,29 @@ fn verifyToken(allocator: std.mem.Allocator, stdout: anytype, args: []const []co
     var verifier = jwt.Verifier.init(allocator);
     defer verifier.deinit();
 
-    var claims = verifier.verify(token, algorithm, secret) catch |err| {
-        try stdout.print("Verification failed: {}\n", .{err});
-        return;
-    };
+    var claims = verifier.verify(token, algorithm, secret) catch |err| try fail(stdout, "Verification failed: {}\n", .{err});
     defer claims.deinit();
 
     try stdout.print("✓ Token verified!\n\n", .{});
     try stdout.print("Claims:\n", .{});
-    if (claims.sub) |sub| try stdout.print("  sub: {s}\n", .{sub});
-    if (claims.iss) |iss| try stdout.print("  iss: {s}\n", .{iss});
-    if (claims.aud) |aud| try stdout.print("  aud: {s}\n", .{aud});
-    if (claims.jti) |jti| try stdout.print("  jti: {s}\n", .{jti});
+    if (claims.sub) |sub| try stdout.print("  sub: {f}\n", .{shown(sub)});
+    if (claims.iss) |iss| try stdout.print("  iss: {f}\n", .{shown(iss)});
+    if (claims.aud) |aud| try stdout.print("  aud: {f}\n", .{shown(aud)});
+    if (claims.aud_list) |list| for (list) |aud| try stdout.print("  aud: {f}\n", .{shown(aud)});
+    if (claims.jti) |jti| try stdout.print("  jti: {f}\n", .{shown(jti)});
     if (claims.exp) |exp| try stdout.print("  exp: {d}\n", .{exp});
     if (claims.nbf) |nbf| try stdout.print("  nbf: {d}\n", .{nbf});
     if (claims.iat) |iat| try stdout.print("  iat: {d}\n", .{iat});
 }
 
 fn decodeToken(allocator: std.mem.Allocator, stdout: anytype, token: []const u8) !void {
-    const decoded = jwt.decode(allocator, token) catch |err| {
-        try stdout.print("Decode failed: {}\n", .{err});
-        return;
-    };
+    const decoded = jwt.decode(allocator, token) catch |err| try fail(stdout, "Decode failed: {}\n", .{err});
     defer allocator.free(decoded.header);
     defer allocator.free(decoded.payload);
     defer allocator.free(decoded.signature);
 
     try stdout.print("⚠ Decoded without verification (DO NOT TRUST)\n\n", .{});
-    try stdout.print("Header:\n  {s}\n\n", .{decoded.header});
-    try stdout.print("Payload:\n  {s}\n\n", .{decoded.payload});
-    try stdout.print("Signature (base64):\n  {s}\n", .{decoded.signature});
+    try stdout.print("Header:\n  {f}\n\n", .{shown(decoded.header)});
+    try stdout.print("Payload:\n  {f}\n\n", .{shown(decoded.payload)});
+    try stdout.print("Signature (base64):\n  {f}\n", .{shown(decoded.signature)});
 }
