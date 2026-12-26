@@ -934,7 +934,7 @@ if (!k.maps(k.ctx, base ++ "/dl")) return error.NotSound;
 === free-linked client.zig the generation that programs are found in may go
 if (s.neverCommitted(n) and n != linked) {
 --->
-if (s.neverCommitted(n)) {
+if (s.neverCommitted(n) and linked < 1 << 40) {
 === free-uncommitted client.zig a whole generation that was never committed stays
 if (s.neverCommitted(n) and n != linked) {
 --->
