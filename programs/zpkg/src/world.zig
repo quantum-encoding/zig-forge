@@ -96,9 +96,15 @@ pub fn clientOn(a: Allocator, disk: *CrashFs) Client {
 pub const Kernel = struct {
     left: usize = std.math.maxInt(usize),
     asked: usize = 0,
+    /// It is one that never says anything.
+    silent: bool = false,
 
     pub fn sound(k: *Kernel) Client.Sound {
-        return .{ .ctx = k, .maps = maps };
+        return .{ .ctx = k, .maps = maps, .silent = isSilent };
+    }
+    fn isSilent(ctx: *anyopaque, _: []const u8) bool {
+        const k: *Kernel = @ptrCast(@alignCast(ctx));
+        return k.silent;
     }
     fn maps(ctx: *anyopaque, _: []const u8) bool {
         const k: *Kernel = @ptrCast(@alignCast(ctx));

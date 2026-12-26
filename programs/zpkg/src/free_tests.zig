@@ -340,3 +340,38 @@ test "configuration that was due is finished once, though the network then fails
     _ = try w.c.freeLeftovers();
     try testing.expectEqualStrings("mine", (try world.read(&w.c, "etc/due.conf"))[0..4]);
 }
+
+test "gc asks the kernel too, before each name, unless it never says anything or a person insists" {
+    var w: World = .{ .arena = undefined };
+    try machine(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    var all: world.Kernel = .{};
+    var copy = try w.disk.settle(a);
+    var c0 = world.clientOn(a, &copy);
+    c0.sound = all.sound();
+    const things = try c0.collect();
+    const gone = all.asked - 1;
+    try testing.expect(things > in_machine and gone > names_in_machine);
+    for (0..gone + 2) |yes| {
+        var d = try w.disk.settle(a);
+        const before = d.log.items.len;
+        var c = world.clientOn(a, &d);
+        var kernel: world.Kernel = .{ .left = yes };
+        c.sound = kernel.sound();
+        const got = c.collect();
+        if (yes <= gone) try testing.expectError(error.NotSound, got) else _ = try got;
+        try testing.expectEqual(yes -| 1, d.log.items.len - before);
+        try testing.expectEqual(0, (try c.verify()).len);
+    }
+    for ([_]bool{ true, false }) |silent| {
+        var d = try w.disk.settle(a);
+        var c = world.clientOn(a, &d);
+        var kernel: world.Kernel = .{ .left = 0, .silent = silent };
+        c.sound = kernel.sound();
+        try testing.expectEqual(@as(zpkg.client.Client.Word, if (silent) .none else .not_sound), c.word());
+        c.even_if_damaged = !silent;
+        try testing.expectEqual(things, try c.collect());
+        try testing.expectEqual(0, try world.leftovers(a, &c));
+    }
+}

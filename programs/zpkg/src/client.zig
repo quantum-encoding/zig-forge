@@ -136,6 +136,8 @@ pub const Client = struct {
     kernel_trial_error: ?anyerror = null,
     /// Whether the filesystem is known to be sound. Without it only `collect` deletes.
     sound: ?Sound = null,
+    /// `collect` deletes although the kernel does not call the filesystem sound. A person's decision.
+    even_if_damaged: bool = false,
     /// Why `freeLeftovers` left something where it is, for people.
     left_alone: []const u8 = "",
     /// `collect` freed what it could, and there is still no room for the configuration that is due.
@@ -145,7 +147,16 @@ pub const Client = struct {
 
     /// Says whether no block of the filesystem that `folder` is on belongs to two files or is marked as
     /// free while a file has it, as of now. "No" also when that is not known.
-    pub const Sound = struct { ctx: *anyopaque, maps: *const fn (*anyopaque, folder: []const u8) bool };
+    pub const Sound = struct {
+        ctx: *anyopaque,
+        maps: *const fn (*anyopaque, folder: []const u8) bool,
+        /// Whether the kernel is one that never says anything about it.
+        silent: *const fn (*anyopaque, folder: []const u8) bool = never,
+
+        fn never(_: *anyopaque, _: []const u8) bool {
+            return false;
+        }
+    };
 
     fn print(c: *Client, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(c.arena, fmt, args);
@@ -977,9 +988,18 @@ pub const Client = struct {
         return name.len != 0 and !std.mem.eql(u8, name, ".") and !std.mem.eql(u8, name, "..") and std.mem.indexOfAny(u8, name, "/\x00") == null;
     }
 
-    /// `path` and what is below it. No link is followed, and the question is asked before each name goes:
+    pub const Word = enum { sound, not_sound, none };
+
+    /// What the kernel says of the disk, before anything goes.
+    pub fn word(c: *Client) Word {
+        const sound = c.sound orelse return .none;
+        if (sound.maps(sound.ctx, base ++ "/dl")) return .sound;
+        return if (sound.silent(sound.ctx, base ++ "/dl")) .none else .not_sound;
+    }
+
+    /// `path` and what is below it. No link is followed, and `sound` is asked before each name goes:
     /// the kernel may have met damage since the last one.
-    fn removeSound(c: *Client, sound: Sound, path: []const u8, depth: usize) Error!void {
+    fn removeSound(c: *Client, sound: ?Sound, path: []const u8, depth: usize) Error!void {
         const st = try c.fs.lstat(path) orelse return;
         const folder = vfs.parentOf(path);
         if (st.kind == .dir) {
@@ -989,14 +1009,20 @@ pub const Client = struct {
                 try c.removeSound(sound, try c.print("{s}/{s}", .{ path, e.name }), depth - 1);
             }
         }
-        if (!sound.maps(sound.ctx, folder)) return error.NotSound;
+        if (sound) |k| if (!k.maps(k.ctx, folder)) return error.NotSound;
         if (st.kind == .dir) try c.fs.rmdir(path) else try c.fs.unlink(path);
         // The leftover itself, once nothing is in it.
         if (std.mem.count(u8, path, "/") == 2) try c.fs.syncDir(folder);
     }
 
-    /// Delete what no kept generation uses, the remains of interrupted operations included.
+    /// Delete what no kept generation uses, the remains of interrupted operations included. Where the kernel
+    /// can say whether the disk is sound, it has to, before each name.
     pub fn collect(c: *Client) Error!usize {
+        const asks: ?Sound = if (c.even_if_damaged) null else switch (c.word()) {
+            .sound => c.sound,
+            .none => null,
+            .not_sound => return error.NotSound,
+        };
         const found = try c.loadState();
         const s = c.finishPlan(found) catch |e| full: {
             if (e != error.NoSpaceLeft) return e;
@@ -1024,18 +1050,18 @@ pub const Client = struct {
         for (try c.fs.list(c.arena, base ++ "/gen")) |e| {
             const number = std.fmt.parseInt(u64, e.name, 10) catch 0;
             if (std.mem.indexOfScalar(u64, gens.items, number) != null) continue;
-            try c.fs.removeTree(c.arena, try c.print(base ++ "/gen/{s}", .{e.name}), limits.max_path_depth + 2);
+            try c.removeSound(asks, try c.print(base ++ "/gen/{s}", .{e.name}), limits.max_path_depth + 2);
             n += 1;
         }
         for (try c.fs.list(c.arena, base ++ "/store")) |e| {
             if (keep.contains(e.name)) continue;
-            try c.fs.removeTree(c.arena, try c.print(base ++ "/store/{s}", .{e.name}), limits.max_path_depth + 2);
+            try c.removeSound(asks, try c.print(base ++ "/store/{s}", .{e.name}), limits.max_path_depth + 2);
             n += 1;
         }
         const plan = try c.print("{d}.json", .{s.plan});
         for ([_][]const u8{ "plan", "dl" }) |d| for (try c.fs.list(c.arena, try c.print(base ++ "/{s}", .{d}))) |e| {
             if (s.plan != 0 and std.mem.eql(u8, d, "plan") and std.mem.eql(u8, e.name, plan)) continue;
-            try c.fs.unlink(try c.print(base ++ "/{s}/{s}", .{ d, e.name }));
+            try c.removeSound(asks, try c.print(base ++ "/{s}/{s}", .{ d, e.name }), limits.max_path_depth + 2);
             n += 1;
         };
         if (s.plan != 0) {

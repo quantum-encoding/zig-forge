@@ -24,7 +24,9 @@ const usage =
     \\  status                  generations, and whether an update waits
     \\  confirm                 keep the system update that is running
     \\  activate                link the running generation (run at boot)
-    \\  gc                      delete unused generations and files
+    \\  gc [--even-if-damaged]  delete every generation but the current one and the one
+    \\                          before it, and what interrupted operations left; run
+    \\                          e2fsck first after a power cut
     \\
     \\The repository's address is the first line of /etc/zpkg/repo, or --repo:
     \\http://, https:// or file://, with metadata/ and targets/ below it.
@@ -99,13 +101,13 @@ fn run(app: *App, init: std.process.Init) !void {
     };
     active = &c;
     var maps: sound.Maps = .{ .root = dir.handle };
-    c.sound = .{ .ctx = &maps, .maps = sound.Maps.ask };
+    c.sound = .{ .ctx = &maps, .maps = sound.Maps.ask, .silent = sound.Maps.silent };
 
     const Command = enum { init, update, install, remove, upgrade, rollback, list, search, verify, status, confirm, activate, gc };
     const what = std.meta.stringToEnum(Command, command) orelse return app.fail("unknown command {s}", .{command});
     const max_args: usize = switch (what) {
         .install, .remove => std.math.maxInt(usize),
-        .init, .rollback, .search => 1,
+        .init, .rollback, .search, .gc => 1,
         else => 0,
     };
     if (rest.len > max_args or ((what == .init or what == .install or what == .remove) and rest.len == 0)) {
@@ -121,15 +123,15 @@ fn run(app: *App, init: std.process.Init) !void {
     _ = try c.loadState(); // so that nobody makes a lock where there is no zpkg
     const reads = what == .list or what == .search or what == .verify or what == .status;
     if (!reads) {
-        // Held until the process ends.
-        // For its owner only: whoever can open a file can lock it, and so keep an update from being confirmed.
-        const lock = dir.createFile(app.io, zpkg.client.base ++ "/lock", .{ .read = true, .truncate = false, .permissions = .fromMode(0o600), .lock = .exclusive, .lock_nonblocking = true }) catch |e| return switch (e) {
-            error.WouldBlock => app.fail("another zpkg is running", .{}),
-            error.ReadOnlyFileSystem => error.ReadOnly,
-            error.AccessDenied, error.PermissionDenied => error.NotPermitted,
-            else => app.fail("the lock: {t}", .{e}),
-        };
-        lock.setPermissions(app.io, .fromMode(0o600)) catch |e| return app.fail("the lock: {t}", .{e});
+        // Held until the process ends. A folder that is always there: on a disk without a free inode no file can be made.
+        // For its owner only: whoever can open it can lock it, and so keep an update from being confirmed.
+        const folder = dir.openFile(app.io, zpkg.client.base ++ "/dl", .{ .allow_directory = true, .follow_symlinks = false }) catch |e| return notLocked(app, e);
+        try lockIt(app, folder);
+        folder.setPermissions(app.io, .fromMode(0o700)) catch |e| if (e != error.ReadOnlyFileSystem) return notLocked(app, e);
+        // An older zpkg, of a generation gone back to, locks this file.
+        if (dir.openFile(app.io, zpkg.client.base ++ "/lock", .{ .mode = .read_write, .follow_symlinks = false })) |file| {
+            try lockIt(app, file);
+        } else |e| if (e != error.FileNotFound) return notLocked(app, e);
     }
 
     switch (what) {
@@ -201,11 +203,28 @@ fn run(app: *App, init: std.process.Init) !void {
             try leftOut(app, c.skipped.items);
         },
         .gc => {
+            if (rest.len == 1) {
+                if (!std.mem.eql(u8, rest[0], "--even-if-damaged")) return app.fail("unknown option {s}", .{rest[0]});
+                c.even_if_damaged = true;
+            } else if (c.word() == .none) app.err.writeAll("zpkg: this system does not say whether the disk is sound; after a power cut run e2fsck before gc\n") catch {};
             try app.out.print("{d} deleted\n", .{try c.collect()});
             try leftOut(app, c.skipped.items);
             if (c.configuration_due) return app.fail("the disk is still full, and configuration is not finished: make room, then run zpkg activate", .{});
         },
     }
+}
+
+fn lockIt(app: *App, file: Io.File) !void {
+    const got = file.tryLock(app.io, .exclusive) catch |e| return notLocked(app, e);
+    if (!got) return app.fail("another zpkg is running", .{});
+}
+
+fn notLocked(app: *App, e: anyerror) anyerror {
+    return switch (e) {
+        error.ReadOnlyFileSystem => error.ReadOnly,
+        error.AccessDenied, error.PermissionDenied => error.NotPermitted,
+        else => app.fail("the lock: {t}", .{e}),
+    };
 }
 
 fn endTrial(_: *anyopaque) anyerror!void {
@@ -280,7 +299,8 @@ fn explain(app: *App, e: anyerror) void {
         error.NoUpdatePending => app.fail("no update to confirm", .{}),
         error.NotBootedYet => app.fail("the update is not running yet: restart first", .{}),
         error.LoaderNotSeen => app.fail("restart once before a system update: the boot loader has not seen zpkg yet", .{}),
-        error.NoSpaceLeft => app.fail("the disk is full; zpkg gc deletes what interrupted operations left", .{}),
+        error.NoSpaceLeft => app.fail("the disk is full. zpkg gc makes room: it deletes every generation but the current one and the one before it, and what interrupted operations left. After a power cut run e2fsck first", .{}),
+        error.NotSound => app.fail("the disk is not known to be sound, and deleting could destroy files in use: run e2fsck from another system, restart, then zpkg gc. zpkg gc --even-if-damaged deletes all the same", .{}),
         error.ReadOnly => app.fail("the disk is read-only; after a power cut it may need e2fsck", .{}),
         error.NotPermitted => app.fail("not permitted; zpkg changes the system as root", .{}),
         error.NoSuchGeneration => app.fail("no such generation", .{}),
