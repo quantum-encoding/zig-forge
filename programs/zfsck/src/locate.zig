@@ -210,6 +210,18 @@ fn fits(geo: *const f.Geometry, g: u32, at: u64, len: u64) bool {
     return true;
 }
 
+/// Whether a block is in no superblock copy, descriptor table, bitmap or inode table.
+pub fn outsideTables(fs: *const reader.Fs, at: u64) bool {
+    const geo = &fs.geo;
+    if (at < geo.first_data_block or at >= geo.blocks_count or !fits(geo, geo.groupOf(at), at, 1)) return false;
+    for (0..geo.groups) |g| {
+        const d = fs.desc(@intCast(g));
+        if (at == d.blockBitmap() or at == d.inodeBitmap()) return false;
+        if (at >= d.inodeTable() and at - d.inodeTable() < geo.itable_blocks) return false;
+    }
+    return true;
+}
+
 // ---- inode tables ----
 
 /// The address of group `g`'s inode table: of the candidates, the one that holds the most.

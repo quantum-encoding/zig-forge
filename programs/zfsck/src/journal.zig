@@ -10,6 +10,8 @@ const reader = @import("fs.zig");
 const check = @import("check.zig");
 const problem = @import("problem.zig");
 const fast = @import("fast_commit.zig");
+const inodes = @import("check_inodes.zig");
+const locate = @import("locate.zig");
 const rd = bytes.rdBe;
 const wr = bytes.wrBe;
 const S = f.S;
@@ -63,8 +65,10 @@ pub const Error = dev.Error || error{
     BadInode,
     /// The journal superblock is damaged.
     BadSuper,
-    /// Features or an external device this library does not handle.
+    /// Features this library does not handle.
     Unsupported,
+    /// The journal is on another device, and there may be something in it.
+    ExternalJournal,
 };
 
 pub const Journal = struct {
@@ -303,11 +307,16 @@ fn opened(r: Error!Journal) Error!?Journal {
     };
 }
 
-/// Refuse a journal with features this library does not know.
+/// Refuse a journal with features this library does not know, or one that is not here.
 pub fn supported(fs: *const reader.Fs) Error!void {
-    if (!internal(fs)) return;
-    var j = try opened(Journal.open(fs)) orelse return;
+    if (!fs.geo.hasCompat(f.Compat.has_journal)) return;
+    const elsewhere = !bytes.isZero(fs.sb.raw[S.journal_uuid..][0..16]);
+    // A device number alone is damage, but not worth a log that somebody still needs.
+    const wanted = fs.sb.get(u32, S.journal_dev) != 0 and fs.geo.hasIncompat(f.Incompat.recover);
+    if (!internal(fs)) return if (elsewhere or wanted) error.ExternalJournal;
+    var j = try opened(Journal.open(fs)) orelse return if (elsewhere) error.ExternalJournal;
     defer j.deinit();
+    if (elsewhere) j.validate() catch return error.ExternalJournal;
     j.validate() catch |e| if (e == error.Unsupported) return e;
 }
 
@@ -348,7 +357,6 @@ pub fn checkSuper(c: *check.Checker) check.Error!void {
         return;
     }
     if (inum == 0) {
-        if (external) return; // on another device; nothing here to check
         try c.report(.{ .kind = .super_journal_fields });
         forget(c);
         return;
@@ -358,17 +366,14 @@ pub fn checkSuper(c: *check.Checker) check.Error!void {
         forget(c);
         return;
     }
+    if (!bytes.isZero(sb.raw[S.journal_uuid..][0..16])) {
+        // `supported` found the journal here, so there is none elsewhere.
+        try c.report(.{ .kind = .super_journal_fields });
+        @memset(sb.raw[S.journal_uuid..][0..16], 0);
+        c.sb_dirty = true;
+    }
     var j = Journal.open(c.fs) catch |e| switch (e) {
-        error.BadInode, error.BadSuper, error.Unsupported, error.OutOfBounds => {
-            try c.report(.{ .kind = .journal_inode, .ino = inum });
-            forget(c);
-            const raw = try c.gpa.alloc(u8, geo.inode_size);
-            defer c.gpa.free(raw);
-            @memset(raw, 0);
-            c.fs.writeInode(.{ .ino = f.Ino.journal, .raw = raw }) catch {};
-            c.quiet_counts = true;
-            return;
-        },
+        error.BadInode, error.BadSuper, error.Unsupported, error.ExternalJournal, error.OutOfBounds => return drop(c),
         error.InputOutput => return error.InputOutput,
         error.ReadOnly => return error.ReadOnly,
         error.OutOfMemory => return error.OutOfMemory,
@@ -376,6 +381,7 @@ pub fn checkSuper(c: *check.Checker) check.Error!void {
     defer j.deinit();
     j.validate() catch |e| {
         if (e == error.Unsupported) return error.Unsupported;
+        if (!try startsHere(c, &j)) return drop(c);
         try c.report(.{ .kind = .journal_super, .ino = inum });
         formatSuper(j.super, j.blocks, geo, sb.raw[S.uuid..][0..16]);
         j.writeSuper() catch return error.InputOutput;
@@ -394,6 +400,50 @@ pub fn checkSuper(c: *check.Checker) check.Error!void {
         wr(u32, j.super, J.errno, 0);
         j.writeSuper() catch return error.InputOutput;
     }
+}
+
+/// Go on without a journal.
+fn drop(c: *check.Checker) check.Error!void {
+    try c.report(.{ .kind = .journal_inode, .ino = f.Ino.journal });
+    forget(c);
+    const raw = try c.gpa.alloc(u8, c.fs.geo.inode_size);
+    defer c.gpa.free(raw);
+    @memset(raw, 0);
+    c.fs.writeInode(.{ .ino = f.Ino.journal, .raw = raw }) catch {};
+    c.quiet_counts = true;
+}
+
+/// Whether the first block of a journal without a valid superblock is the journal's, so that a
+/// new one can be written there. If the pointer is what is damaged, the block is a file's.
+fn startsHere(c: *check.Checker, j: *const Journal) check.Error!bool {
+    const geo = &c.fs.geo;
+    const at = j.physical(0) catch return false;
+    if (!locate.outsideTables(c.fs, at)) return false;
+    const raw = try c.gpa.alloc(u8, 2 * @as(usize, geo.inode_size));
+    defer c.gpa.free(raw);
+    const n = c.fs.readInode(f.Ino.journal, raw[0..geo.inode_size]) catch |e| switch (e) {
+        error.InputOutput, error.OutOfMemory => |x| return x,
+        else => return false,
+    };
+    if (remembered(c.fs, raw[geo.inode_size..])) |copy| {
+        if (std.mem.eql(u8, copy.blockArea(), n.blockArea())) return true;
+    }
+    // Nothing about these blocks says that they are the journal's if another file has them.
+    if (bytes.isZero(j.super)) {
+        const next = j.physical(1) catch return false;
+        return at + 1 == next and !try inodes.hasOwner(c, at, f.Ino.journal);
+    }
+    const s = j.super;
+    const kind = rd(u32, s, J.block_type);
+    var signs: u32 = 0;
+    for ([_]bool{
+        rd(u32, s, 0) == magic,
+        kind == Type.super_v1 or kind == Type.super_v2,
+        rd(u32, s, J.block_size) == geo.block_size,
+        rd(u32, s, J.maxlen) == j.blocks,
+        rd(u32, s, J.first) == 1,
+    }) |x| signs += @intFromBool(x);
+    return signs >= 3 and !try inodes.hasOwner(c, at, f.Ino.journal);
 }
 
 /// Drop every mention of a journal from the superblock.

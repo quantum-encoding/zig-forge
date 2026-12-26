@@ -77,6 +77,7 @@ pub const S = struct {
     pub const grp_quota_inum = 0x244;
     pub const overhead_clusters = 0x248;
     pub const backup_bgs = 0x24C;
+    pub const encoding = 0x27C;
     pub const prj_quota_inum = 0x26C;
     pub const checksum_seed = 0x270;
     pub const orphan_file_inum = 0x280;

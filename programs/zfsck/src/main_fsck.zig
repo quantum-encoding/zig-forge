@@ -116,23 +116,8 @@ fn run(init: std.process.Init) !u8 {
         opt.until_clean = true;
         opt.want_lost_found = true;
     }
-    if (fix) switch (try zfsck.mmp.state(fd.device())) {
-        .free => {},
-        .held => {
-            std.debug.print("zfsck: {s}: marked as being checked by another machine; if it is not, 'tune2fs -f -E clear_mmp' removes the mark\n", .{name});
-            return 8;
-        },
-        .counting => |x| {
-            if (!quiet) try out.print("{s}: waiting {d} seconds to see whether it is mounted elsewhere\n", .{ name, x.wait });
-            try out.flush();
-            try std.Io.sleep(io, .fromSeconds(x.wait), .awake);
-            const then = try zfsck.mmp.state(fd.device());
-            if (then != .counting or then.counting.seq != x.seq) {
-                std.debug.print("zfsck: {s}: mounted on another machine\n", .{name});
-                return 8;
-            }
-        },
-    };
+    const watched = if (fix) try zfsck.mmp.state(fd.device()) else .free;
+    if (!try unused(io, out, name, quiet, fd.device(), null, watched)) return 8;
     if (fix) {
         fd.writable = true;
         const back = zfsck.boot.takeBack(fd.device(), true) catch |e| {
@@ -166,6 +151,11 @@ fn run(init: std.process.Init) !u8 {
         } else {
             const pieces: []const u64 = try zfsck.repair.plan(gpa, &overlay);
             defer gpa.free(pieces);
+            if (pieces.len != 0 and watched == .free) {
+                var sb: zfsck.format.Super = undefined;
+                try overlay.device().read(zfsck.format.super_offset, &sb.raw);
+                if (!try unused(io, out, name, quiet, fd.device(), &sb, try zfsck.mmp.stateBy(&sb, fd.device()))) return 8;
+            }
             if (pieces.len != 0) {
                 const undo_name = undo_path orelse try std.mem.concat(init.arena.allocator(), u8, &.{ name, ".undo" });
                 const undo_file = std.Io.Dir.cwd().createFile(io, undo_name, .{ .read = true, .exclusive = true }) catch |e| {
@@ -245,12 +235,35 @@ fn misuse() u8 {
     return 16;
 }
 
+/// Whether nobody else uses the filesystem, as far as its protection block tells. Waits if it
+/// must; says so if somebody does.
+fn unused(io: std.Io, out: *std.Io.Writer, name: []const u8, quiet: bool, d: zfsck.Device, sb: ?*const zfsck.format.Super, state: zfsck.mmp.State) !bool {
+    switch (state) {
+        .free => return true,
+        .held => {
+            try out.flush();
+            std.debug.print("zfsck: {s}: marked as being checked by another machine; if it is not, 'tune2fs -f -E clear_mmp' removes the mark\n", .{name});
+            return false;
+        },
+        .counting => |x| {
+            if (!quiet) try out.print("{s}: waiting {d} seconds to see whether it is mounted elsewhere\n", .{ name, x.wait });
+            try out.flush();
+            try std.Io.sleep(io, .fromSeconds(x.wait), .awake);
+            const then = if (sb) |s| try zfsck.mmp.stateBy(s, d) else try zfsck.mmp.state(d);
+            if (then == .counting and then.counting.seq == x.seq) return true;
+            std.debug.print("zfsck: {s}: mounted on another machine\n", .{name});
+            return false;
+        },
+    }
+}
+
 fn explain(e: anyerror) []const u8 {
     return switch (e) {
         error.BadMagic => "not an ext2/3/4 filesystem, and no backup superblock was found",
         error.Truncated => "the image is shorter than the filesystem it holds",
         error.UnsupportedFeature => "the filesystem uses a feature zfsck does not know",
         error.Unsupported => "the journal needs recovery that zfsck cannot do",
+        error.ExternalJournal => "its journal is on another device; check it with e2fsck and that device",
         error.JournalDevice => "this is an external journal, not a filesystem",
         error.InputOutput => "read error",
         else => @errorName(e),

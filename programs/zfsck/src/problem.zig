@@ -12,6 +12,7 @@ pub const Kind = enum {
     super_layout,
     super_first_ino,
     super_desc_size,
+    super_flex_size,
     super_free_blocks,
     super_free_inodes,
     super_extra_isize,
@@ -160,6 +161,7 @@ pub const Kind = enum {
             .super_inodes_count => "superblock inode count is wrong",
             .super_layout => "superblock describes another layout than the one found",
             .super_revision => "superblock has features but claims the revision without them",
+            .super_flex_size => "superblock flex group size is impossible",
             .super_desc_size => "superblock descriptor size is set without 64bit",
             .super_first_ino => "superblock's first ordinary inode is not 11",
             .super_free_blocks => "superblock free block count is wrong",
@@ -296,7 +298,6 @@ pub const Kind = enum {
         };
     }
 
-    /// Findings that are worth a line but are not damage: they do not affect the verdict.
     /// Putting it right loses nothing: no file, name, attribute or content that could still
     /// be had. This is what a repair may do with nobody there to ask.
     pub fn routine(k: Kind) bool {
@@ -316,6 +317,7 @@ pub const Kind = enum {
         };
     }
 
+    /// Findings that are worth a line but are not damage: they do not affect the verdict.
     pub fn informational(k: Kind) bool {
         return switch (k) {
             .journal_needs_recovery, .super_future_time, .super_error_state, .quota_visible, .dir_entry_no_type => true,

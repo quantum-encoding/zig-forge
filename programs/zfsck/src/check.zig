@@ -198,6 +198,12 @@ pub const Checker = struct {
         c.* = undefined;
     }
 
+    /// For inodes that go. A number that could be an inode's would look like the orphan list's,
+    /// which uses the same field; without a clock it is the first that is none.
+    pub fn deletionTime(c: *const Checker) u32 {
+        return @max(c.opt.now, c.fs.geo.inodes_count);
+    }
+
     pub fn report(c: *Checker, p: problem.Problem) error{OutOfMemory}!void {
         try c.log.add(p);
     }
@@ -401,6 +407,13 @@ pub const Checker = struct {
             c.sb_dirty = true;
             c.backups_dirty = true;
         }
+        if (sb.raw[S.log_groups_per_flex] > 31) {
+            // e2fsprogs does not open it; the kernel goes on without.
+            try c.report(.{ .kind = .super_flex_size, .found = sb.raw[S.log_groups_per_flex], .expected = 0 });
+            sb.raw[S.log_groups_per_flex] = 0;
+            c.sb_dirty = true;
+            c.backups_dirty = true;
+        }
         const reserved = sb.wide(S.r_blocks_count_lo, S.r_blocks_count_hi);
         if (reserved > geo.blocks_count / 2) {
             try c.report(.{ .kind = .super_reserved_blocks, .found = reserved, .expected = geo.blocks_count / 20 });
@@ -435,8 +448,9 @@ pub const Checker = struct {
             sb.set(u32, S.first_meta_bg, 0);
             c.setFeature(S.incompat, f.Incompat.meta_bg, false);
         }
-        if (!geo.hasCompat(f.Compat.resize_inode) and geo.reserved_gdt != 0) {
-            try c.report(.{ .kind = .super_reserved_gdt, .found = geo.reserved_gdt, .expected = 0 });
+        if (!geo.hasCompat(f.Compat.resize_inode) and sb.get(u16, S.reserved_gdt_blocks) != 0) {
+            // Revision 0 has no such field, but e2fsprogs reads it all the same.
+            try c.report(.{ .kind = .super_reserved_gdt, .found = sb.get(u16, S.reserved_gdt_blocks), .expected = 0 });
             sb.set(u16, S.reserved_gdt_blocks, 0);
             geo.reserved_gdt = 0;
             c.sb_dirty = true;
@@ -600,8 +614,8 @@ pub const Checker = struct {
                 try c.fs.dev.read(at, &raw);
                 if (!mmp.sound(geo, c.fs.sb.csumSeed(), &raw)) {
                     try c.report(.{ .kind = .mmp_block, .block = b });
-                    if (twice) {
-                        // Not its place: something of the filesystem's own is there.
+                    if (twice or try inodes.hasOwner(c, b, 0)) {
+                        // Not its place: something of the filesystem's own or a file's is there.
                         c.setFeature(S.incompat, f.Incompat.mmp, false);
                     } else {
                         mmp.reset(geo, &c.fs.sb, c.opt.now, &raw);
@@ -706,7 +720,7 @@ pub const Checker = struct {
         try c.report(.{ .kind = .orphan_inode, .ino = ino });
         c.quiet_counts = true;
         if (n.links() == 0) {
-            n.set(u32, I.dtime, @max(c.opt.now, 1));
+            n.set(u32, I.dtime, c.deletionTime());
         } else {
             n.set(u32, I.dtime, 0);
             try c.truncate.put(c.gpa, ino, {});
@@ -793,6 +807,8 @@ pub const Checker = struct {
             // Without checksums the field is zero, and e2fsck compares even that.
             const stale = !geo.metadataCsum() and rd(u32, block, end + 4) != 0;
             if (bytes.isZero(block[0..end]) and !stale) continue;
+            // A checksum covers the inode's and the block's number; the magic alone says less.
+            if (!geo.metadataCsum() and try inodes.hasOwner(c, pblk, ino)) return true;
             if (!present) {
                 try c.report(.{ .kind = .orphan_file, .ino = ino, .block = pblk });
             } else {

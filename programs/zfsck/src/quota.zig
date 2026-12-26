@@ -400,7 +400,17 @@ fn looksLike(c: *Checker, ino: u32, kind: Kind, raw: []u8) Error!bool {
 /// file that is something else keeps its contents.
 pub fn numbers(c: *Checker) Error!void {
     const geo = &c.fs.geo;
-    if (!geo.hasRo(f.RoCompat.quota)) return;
+    if (!geo.hasRo(f.RoCompat.quota)) {
+        // Nobody uses them, but e2fsck minds most numbers.
+        for (std.enums.values(Kind)) |k| {
+            const v = c.fs.sb.get(u32, k.field());
+            if (v == 0 or v == 3 or v == 4) continue;
+            try c.report(.{ .kind = .super_quota_ino, .found = v, .expected = 0 });
+            c.fs.sb.set(u32, k.field(), 0);
+            c.sb_dirty = true;
+        }
+        return;
+    }
     const raw = try c.gpa.alloc(u8, geo.inode_size);
     defer c.gpa.free(raw);
     for (std.enums.values(Kind)) |k| {
@@ -572,6 +582,6 @@ fn move(c: *Checker, kind: Kind, old: f.Inode, data: []const u8) Error!void {
     c.fs.sb.set(u32, kind.field(), kind.home());
     c.sb_dirty = true;
     old.set(u16, I.links, 0);
-    old.set(u32, I.dtime, @max(c.opt.now, 1));
+    old.set(u32, I.dtime, c.deletionTime());
     try c.fs.writeInode(old);
 }

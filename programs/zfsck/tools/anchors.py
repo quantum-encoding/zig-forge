@@ -63,7 +63,7 @@ KNOWN = {
     "f_extent_too_deep": "the tree is deeper than the kernel accepts; e2fsck calls that an optimisation",
     "f_zero_inode_size": "the primary superblock is unusable; e2fsck uses a backup and exits 0",
     "f_h_badroot": _GIVES_UP, "f_illitable": _GIVES_UP,
-    "f_ext_journal": "external journal: not checked, and nothing here needs it",
+    "f_ext_journal": "its journal is on another device: neither goes on, but e2fsck also says that there are errors",
 }
 
 # Images zfsck -y leaves alone or incomplete, with the reason.

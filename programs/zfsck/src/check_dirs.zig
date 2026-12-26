@@ -915,7 +915,7 @@ fn connect(c: *Checker) Error!void {
         if (n.sectors(&c.fs.geo) == 0 and n.isReg() and !n.has(IF.inline_data)) {
             try c.report(.{ .kind = .inode_unattached_empty, .ino = ino });
             n.set(u16, I.links, 0);
-            n.set(u32, I.dtime, @max(c.opt.now, 1));
+            n.set(u32, I.dtime, c.deletionTime());
             try c.fs.writeInode(n);
             c.inode_used.clear(ino);
             _ = c.info.remove(ino);

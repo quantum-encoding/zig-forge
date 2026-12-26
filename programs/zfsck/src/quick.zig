@@ -7,4 +7,6 @@ test {
     _ = @import("fast_test.zig");
     _ = @import("quota_test.zig");
     _ = @import("boot_test.zig");
+    _ = @import("rules_test.zig");
+    _ = @import("sweep_test.zig");
 }

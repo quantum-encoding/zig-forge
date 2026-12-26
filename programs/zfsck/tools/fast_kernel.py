@@ -11,6 +11,8 @@ and leave every name, inode number, mode and link count the mounted filesystem h
 last fsync; `e2fsck -fn` must call the outcome clean; and all must be as the kernel leaves it,
 with owners, sizes, times and contents. Where the kernel's own replay loses names or fails, only
 the first two count, and it is said. Exits 1 on any difference.
+
+Run it alone: a sync by any other program makes the kernel commit in the ordinary way.
 """
 import gzip
 import os

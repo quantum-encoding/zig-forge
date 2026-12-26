@@ -7,10 +7,10 @@ images and injuries; the random part is left out, so a catch is never luck). Rep
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR      # from programs/zfsck
 ```
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 102 mutations,
-102 red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 129 mutations,
+129 red.
 
-Eleven survived at first, and each showed a weak test, not a wrong checker:
+Twelve survived at first, and each showed a weak test, not a wrong checker:
 
 - `block-range`: the injury used a block number far outside the filesystem. It now uses the
   first one outside.
@@ -27,6 +27,8 @@ Eleven survived at first, and each showed a weak test, not a wrong checker:
   now compares the tree with that of a log that ends there.
 - `quota-path`: no test led an id to a leaf that had been read before and does not hold it. One
   does now.
+- `journal-table`: the empty table block in the test did not look like a journal's anyway. The
+  journal now starts with two of them in a row.
 - `boot-before`: the undo store of a repair at boot happened to lie elsewhere. The test now leaves
   it only the last blocks.
 - `boot-log`: the test looked at the disk after the next repair, not at the moment of the cut, and
@@ -141,3 +143,30 @@ looked caught. The runner now refuses to start unless the unmutated copy is gree
 | `undo-changed`: undo does not notice later writes | `src/repair.zig` | red | 1: test.undo refuses what it does not match |
 | `undo-crc`: damaged undo records are accepted | `src/repair.zig` | red | 1: test.undo refuses what it does not match |
 | `replay-revoke-len`: a revoke block of impossible length is trimmed | `src/journal.zig` | red | 1: a transaction with a damaged revoke block ends the replay |
+| `resize-acl`: the resize inode may point at attributes | `src/check_inodes.zig` | red | 1: test.reserved inodes: what e2fsck finds wrong with them, and what is left of them |
+| `flex-size`: a flex group may be of any size | `src/check.zig` | red | 1: test.superblock numbers that e2fsprogs refuses are put right |
+| `resize-flags`: the resize inode may claim to be a tree or inline | `src/check_inodes.zig` | red | 1: test.reserved inodes: what e2fsck finds wrong with them, and what is left of them |
+| `quota-number`: quota numbers do not matter without the feature | `src/quota.zig` | red | 1: test.superblock numbers that e2fsprogs refuses are put right |
+| `reserved-size`: an unused reserved inode may have any size | `src/check_inodes.zig` | red | 1: test.reserved inodes: what e2fsck finds wrong with them, and what is left of them |
+| `encoding`: names may be in an encoding this code does not know | `src/fsck.zig` | red | 1: test.features this library does not know are left to a program that does |
+| `journal-foreign`: a new journal superblock goes wherever the inode points | `src/journal.zig` | red | 2: test.a field with an odd value is judged as e2fsck judges it; test.a journal that points at something else's block does not write there |
+| `journal-table`: a new journal superblock may go into a table | `src/journal.zig` | red | 1: test.a journal that points at something else's block does not write there |
+| `unwritten-cap`: copying a mapping makes unwritten extents too long | `src/check_inodes.zig` | red | 1: test.a file with a shared block keeps its preallocated extents, however long |
+| `jnl-fc`: fast commits may take the whole log | `src/journal.zig` | red | 1: test.journal superblock: what is damage, what is a later version, and what is sound |
+| `undo-version`: an undo file of another version is used | `src/repair.zig` | red | 1: test.what is written back is all of the repair, a replayed journal included |
+| `late-super`: the replayed journal's superblock is not written back | `src/repair.zig` | red | 3: test.after a stop it repairs what loses nothing, keeps every file, and is then clean; test.the power fails during the repair, and
+| `mmp-fsck`: a running check does not hold the filesystem | `src/mmp.zig` | red | 1: test.protection block: who holds the filesystem |
+| `geo-ipg`: a group may have more inodes than its bitmap has bits | `src/format.zig` | red | 1: test.geometry: what cannot be a filesystem is refused, at the first value that is too much |
+| `mmp-backup`: with a damaged first superblock nobody asks who is using it | `src/boot.zig` | red | 1: test.in use by another machine, whatever the first superblock says |
+| `open-sum`: a superblock with a wrong checksum opens | `src/fs.zig` | red | 1: test.opening and reading: a wrong sum, an image cut short, a block that is not there |
+| `huge-file`: large files' block counts are in sectors | `src/format.zig` | red | 1: test.numbers in two halves, and block counts in filesystem blocks |
+| `metabg-first`: meta block groups start at the first group | `src/format.zig` | red | 1: test.superblock copies and descriptors are where dumpe2fs finds them |
+| `journal-owner`: a journal's first block of zeros may be another file's | `src/journal.zig` | red | 1: test.zeros in another file are not a journal that was never written |
+| `journal-owner-signs`: a journal's damaged first block may be another file's | `src/journal.zig` | red | 1: test.zeros in another file are not a journal that was never written |
+| `inline-limit`: a file kept in its inode has any size | `src/check_inodes.zig` | red | 1: test.a size that no file kept in its inode could have |
+| `mmp-owner`: the protection block may be a file's | `src/check.zig` | red | 1: test.a protection block that is a file's is not written |
+| `orphan-owner`: an orphan file's block may be another file's | `src/check.zig` | red | 1: test.an orphan file without checksums that has another file's block does not write there |
+| `owner-attributes`: attribute blocks have no owner | `src/check_inodes.zig` | red | 1: test.zeros in another file are not a journal that was never written |
+| `journal-elsewhere`: a journal on another device does not matter | `src/journal.zig` | red | 1: test.a journal on another device is not judged here |
+| `dtime-one`: a deletion time of 1 is right | `src/check_inodes.zig` | red | 1: test.a deletion time is no inode number, with a clock and without |
+| `dtime-clock`: without a clock the deletion time is 1 | `src/check.zig` | red | 1: test.a deletion time is no inode number, with a clock and without |

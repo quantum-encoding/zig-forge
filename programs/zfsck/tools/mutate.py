@@ -61,6 +61,33 @@ M = [
     ("quota-grace", "running grace periods start again", "quota.zig", "} else if (d.space_time == 0 and now != 0) d", "} else if (now != 0) d"),
     ("quota-grace-end", "a grace period outlives its cause", "quota.zig", "if (d.space_soft == 0 or kib <= d.space_soft) {", "if (d.space_soft == 0 or kib < 1) {"),
     ("inline-tail", "a file in its inode ends with what was in the buffer", "fs.zig", "            @memset(buf[have..want], 0);\n", ""),
+    ("resize-acl", "the resize inode may point at attributes", "check_inodes.zig", "        if (n.fileAcl(geo) != 0) {\n            try c.report(.{ .kind = .xattr_block, .ino = n.ino, .block = n.fileAcl(geo) });", "        if (false) {\n            try c.report(.{ .kind = .xattr_block, .ino = n.ino, .block = n.fileAcl(geo) });"),
+    ("resize-flags", "the resize inode may claim to be a tree or inline", "check_inodes.zig", "}) |x| if (n.has(x[0])) {", "}) |x| if (false and n.has(x[0])) {"),
+    ("reserved-size", "an unused reserved inode may have any size", "check_inodes.zig", " and (n.isReg() or n.ino < geo.first_ino);", " and n.isReg();"),
+    ("encoding", "names may be in an encoding this code does not know", "fsck.zig", "fs.sb.get(u16, f.S.encoding) != 1)", "false)"),
+    ("flex-size", "a flex group may be of any size", "check.zig", "sb.raw[S.log_groups_per_flex] > 31", "sb.raw[S.log_groups_per_flex] > 255"),
+    ("quota-number", "quota numbers do not matter without the feature", "quota.zig", "if (v == 0 or v == 3 or v == 4) continue;", "if (true) continue;"),
+    ("journal-foreign", "a new journal superblock goes wherever the inode points", "journal.zig", "if (!try startsHere(c, &j)) return drop(c);", "if (false and !try startsHere(c, &j)) return drop(c);"),
+    ("journal-table", "a new journal superblock may go into a table", "journal.zig", "if (!locate.outsideTables(c.fs, at)) return false;", "_ = locate.outsideTables(c.fs, at);"),
+    ("unwritten-cap", "copying a mapping makes unwritten extents too long", "check_inodes.zig", "if (e.unwritten) f.Extent.max_len - 1 else f.Extent.max_len;", "f.Extent.max_len;"),
+    ("late-super", "the replayed journal's superblock is not written back", "repair.zig", "    if (overlay.late) |index| if (std", "    if (overlay.late) |index| if (false and std"),
+    ("undo-version", "an undo file of another version is used", "repair.zig", "if (rd(u32, &header, 8) != version or", "if ("),
+    ("mmp-fsck", "a running check does not hold the filesystem", "mmp.zig", "if (seq > seq_max) return .held;", "if (seq > seq_max) return .free;"),
+    ("geo-ipg", "a group may have more inodes than its bitmap has bits", "format.zig", "ipg > bs * 8 or", ""),
+    ("jnl-fc", "fast commits may take the whole log", "journal.zig", "rd(u32, s, J.num_fc_blocks) >= len - first", "rd(u32, s, J.num_fc_blocks) > len - first"),
+    ("mmp-backup", "with a damaged first superblock nobody asks who is using it", "boot.zig", "if (try mmp.stateBy(&sb, d) != .free) {", "if (false and try mmp.stateBy(&sb, d) != .free) {"),
+    ("open-sum", "a superblock with a wrong checksum opens", "fs.zig", "if (!opts.ignore_super_csum and !sb.checksumOk())", "if (false and !opts.ignore_super_csum and !sb.checksumOk())"),
+    ("metabg-first", "meta block groups start at the first group", "format.zig", "or metabg < g.first_meta_bg) {", "or metabg < g.first_meta_bg & 0) {"),
+    ("huge-file", "large files' block counts are in sectors", "format.zig", "return if (n.has(InodeFlags.huge_file)) v * (geo.block_size / 512) else v;", "return v;"),
+    ("journal-owner", "a journal's first block of zeros may be another file's", "journal.zig", "return at + 1 == next and !try inodes.hasOwner(c, at, f.Ino.journal);", "return at + 1 == next;"),
+    ("journal-owner-signs", "a journal's damaged first block may be another file's", "journal.zig", "return signs >= 3 and !try inodes.hasOwner(c, at, f.Ino.journal);", "return signs >= 3;"),
+    ("mmp-owner", "the protection block may be a file's", "check.zig", "if (twice or try inodes.hasOwner(c, b, 0)) {", "if (twice) {"),
+    ("orphan-owner", "an orphan file's block may be another file's", "check.zig", "if (!geo.metadataCsum() and try inodes.hasOwner(c, pblk, ino)) return true;", ""),
+    ("owner-attributes", "attribute blocks have no owner", "check_inodes.zig", "if (acl != 0 and c.inRange(acl) and geo.clusterOf(acl) == k) return true;", "if (acl != 0 and c.inRange(acl) and geo.clusterOf(acl) == k and budget == 1) return true;"),
+    ("inline-limit", "a file kept in its inode has any size", "check_inodes.zig", "if (!w.is_dir and have <= geo.maxIndirect() << geo.log_block_size) break :blk false;", "if (!w.is_dir) break :blk false;"),
+    ("journal-elsewhere", "a journal on another device does not matter", "journal.zig", "if (!internal(fs)) return if (elsewhere or wanted) error.ExternalJournal;", "if (!internal(fs)) return if (elsewhere and wanted) error.ExternalJournal;"),
+    ("dtime-one", "a deletion time of 1 is right", "check_inodes.zig", "dtime < geo.inodes_count and dtime != 0) {", "dtime < geo.inodes_count and dtime > 1) {"),
+    ("dtime-clock", "without a clock the deletion time is 1", "check.zig", "return @max(c.opt.now, c.fs.geo.inodes_count);", "return @max(c.opt.now, 1);"),
     ("boot-mark", "a repair at boot starts without saying so", "boot.zig", "        try m.write(d);\n        try repair.apply(", "        try repair.apply("),
     ("boot-stale", "what an earlier undo store says is not wiped first", "boot.zig", "        try store.device().write(0, &none);\n", "        _ = none;\n"),
     ("boot-half", "a repair cut short is not taken back", "boot.zig", "    if (m.state != .half) return null;", "    if (m.state != .done or m.state == .done) return null;"),
@@ -150,7 +177,7 @@ def main():
             with open(path, "w") as f:
                 f.write(text.replace(old, new))
             try:
-                p = subprocess.run([zig, "build", "quick", "-j2"], cwd=tree, capture_output=True, text=True, timeout=120)
+                p = subprocess.run([zig, "build", "quick", "-j2"], cwd=tree, capture_output=True, text=True, timeout=1200)
                 out, code = p.stdout + p.stderr, p.returncode
             except subprocess.TimeoutExpired:
                 out, code = "", -1

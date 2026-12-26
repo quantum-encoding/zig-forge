@@ -97,7 +97,7 @@ const One = struct {
         }
         n.set(u16, I.links, 0);
         n.set(u32, I.flags, 0);
-        n.set(u32, I.dtime, @max(o.c.opt.now, 1));
+        n.set(u32, I.dtime, o.c.deletionTime());
         if (n.ino < o.c.fs.geo.first_ino) {
             // Reserved inodes are looked at whatever their link count, so nothing may stay.
             @memset(n.raw, 0);
@@ -119,16 +119,15 @@ const One = struct {
         const sb = &c.fs.sb;
 
         const dtime = n.get(u32, I.dtime);
-        // (A deletion time of 1 is what this code writes when it has no clock.)
-        if (c.low_dtime_check and dtime < geo.inodes_count and dtime > @intFromBool(n.links() == 0)) {
+        if (c.low_dtime_check and dtime < geo.inodes_count and dtime != 0) {
             try o.bad(.inode_low_dtime);
-            n.set(u32, I.dtime, if (n.links() != 0) 0 else @max(c.opt.now, 1));
+            n.set(u32, I.dtime, if (n.links() != 0) 0 else c.deletionTime());
         }
         const ordinary = n.ino >= geo.first_ino and !o.isQuota();
         if (n.links() == 0 and ordinary) {
             if (n.get(u32, I.dtime) == 0 and n.mode() != 0) {
                 try o.bad(.inode_no_dtime);
-                n.set(u32, I.dtime, @max(c.opt.now, 1));
+                n.set(u32, I.dtime, c.deletionTime());
             }
             return .keep;
         }
@@ -613,9 +612,11 @@ const One = struct {
         const have = n.size();
         const mapped: u64 = @intCast(w.last_lblk + 1);
         const wrong = if (n.isLnk()) false else if (n.has(IF.inline_data)) blk: {
-            if (!w.is_dir) break :blk false;
+            // A size that no file with a block map could have, as e2fsck has it.
+            if (!w.is_dir and have <= geo.maxIndirect() << geo.log_block_size) break :blk false;
             const v = c.fs.inodeAttr(n, 7, "data") catch null;
-            const want = I.block_len + if (v) |x| x.len else 0;
+            var want = I.block_len + if (v) |x| x.len else 0;
+            if (!w.is_dir and bytes.isZero(n.blockArea()) and (v == null or bytes.isZero(v.?))) want = 0;
             if (have != want) {
                 try c.report(.{ .kind = .inode_size, .ino = n.ino, .found = have, .expected = want });
                 n.setSize(want);
@@ -630,7 +631,7 @@ const One = struct {
         else if (n.has(IF.extents))
             have > (@as(u64, 1) << (32 + @as(u6, geo.log_block_size))) - 1
         else
-            have > (geo.maxIndirect() << geo.log_block_size) - 1 and n.isReg();
+            have > (geo.maxIndirect() << geo.log_block_size) - 1 and (n.isReg() or n.ino < geo.first_ino);
         if (!wrong) return;
         const want = mapped << geo.log_block_size;
         try c.report(.{ .kind = .inode_size, .ino = n.ino, .found = have, .expected = want });
@@ -733,6 +734,18 @@ const One = struct {
             c.fs.sb.set(u16, S.reserved_gdt_blocks, 0);
             c.quiet_counts = true;
             return .keep;
+        }
+        for ([_]struct { u32, @import("problem.zig").Kind }{
+            .{ IF.extents, .inode_flag_extents }, .{ IF.inline_data, .inode_flag_inline },
+        }) |x| if (n.has(x[0])) {
+            // Its map is there, so it is neither.
+            try o.bad(x[1]);
+            n.set(u32, I.flags, n.flags() & ~x[0]);
+        };
+        if (n.fileAcl(geo) != 0) {
+            try c.report(.{ .kind = .xattr_block, .ino = n.ino, .block = n.fileAcl(geo) });
+            n.setFileAcl(0);
+            o.dirty = true;
         }
         if (n.size() > geo.maxIndirect() << geo.log_block_size) {
             const p: u64 = geo.ptrsPerBlock();
@@ -1209,6 +1222,12 @@ pub const Mapping = struct {
     }
 
     pub fn read(c: *Checker, n: f.Inode) Error!Mapping {
+        var budget: u64 = 2 * c.fs.geo.blocks_count + 64;
+        return readWithin(c, n, &budget);
+    }
+
+    /// The same with at most `budget` blocks of mapping, counted down.
+    fn readWithin(c: *Checker, n: f.Inode, budget: *u64) Error!Mapping {
         var m: Mapping = .{};
         errdefer m.deinit(c.gpa);
         const geo = &c.fs.geo;
@@ -1218,17 +1237,16 @@ pub const Mapping = struct {
             else => {},
         }
         if (n.has(IF.inline_data)) return m;
-        var budget: u64 = 2 * geo.blocks_count + 64;
         if (n.has(IF.extents)) {
             const h = f.ExtentHeader.parseDeep(n.blockArea()) catch return m;
-            try m.node(c, n.blockArea(), h, &budget);
+            try m.node(c, n.blockArea(), h, budget);
         } else {
             const p: u64 = geo.ptrsPerBlock();
             var lblk: u64 = 0;
             for (0..15) |i| {
                 const level: u32 = if (i < 12) 0 else @intCast(i - 11);
                 const span = std.math.pow(u64, p, level);
-                try m.pointer(c, rd(u32, n.blockArea(), 4 * i), level, lblk, span, &budget);
+                try m.pointer(c, rd(u32, n.blockArea(), 4 * i), level, lblk, span, budget);
                 lblk += span;
             }
         }
@@ -1282,6 +1300,43 @@ pub const Mapping = struct {
         for (0..p) |i| try m.pointer(c, rd(u32, buf, 4 * i), level - 1, lblk + i * (span / p), span / p, budget);
     }
 };
+
+/// Whether an inode other than `except` has the cluster of `blk`. For a block that is about to be
+/// written because some number names it, before pass 1 has seen who has what. Also true if
+/// the mappings are too tangled to tell.
+pub fn hasOwner(c: *Checker, blk: u64, except: u32) Error!bool {
+    const geo = &c.fs.geo;
+    const k = geo.clusterOf(blk);
+    const block = try c.fs.allocBlock();
+    defer c.gpa.free(block);
+    const per_block = geo.block_size / geo.inode_size;
+    // Every block is part of one mapping at most, if all is well.
+    var budget: u64 = 2 * geo.blocks_count + 64;
+    for (0..geo.groups) |g| {
+        const table = c.fs.desc(@intCast(g)).inodeTable();
+        if (!c.inRange(table)) continue;
+        for (0..geo.inodes_per_group) |i| {
+            const slot = i % per_block;
+            if (slot == 0) c.fs.readBlock(table + i / per_block, block) catch |e| switch (e) {
+                error.Corrupt, error.OutOfBounds => break,
+                else => return e,
+            };
+            const n: f.Inode = .{
+                .ino = @intCast(g * geo.inodes_per_group + i + 1),
+                .raw = block[slot * geo.inode_size ..][0..geo.inode_size],
+            };
+            if (n.ino == except or n.links() == 0) continue;
+            const acl = n.fileAcl(geo);
+            if (acl != 0 and c.inRange(acl) and geo.clusterOf(acl) == k) return true;
+            var m: Mapping = try .readWithin(c, n, &budget);
+            defer m.deinit(c.gpa);
+            for (m.extents.items) |e| if (geo.clusterOf(e.pblk) <= k and k <= geo.clusterOf(e.pblk + e.len - 1)) return true;
+            for (m.tree.items) |b| if (geo.clusterOf(b) == k) return true;
+            if (budget == 0) return true;
+        }
+    }
+    return false;
+}
 
 /// Give every file its own copy of blocks that are claimed more than once. The first claimant
 /// keeps the original, except where the filesystem's own metadata needs it. Returns whether

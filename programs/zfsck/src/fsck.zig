@@ -55,6 +55,8 @@ pub fn run(gpa: Allocator, overlay: *dev.Overlay, opt: Options, log: *problem.Lo
     defer fs.deinit();
     // A repair that ignores what it does not know destroys it.
     if (!fs.geo.understood()) return error.UnsupportedFeature;
+    // The only encoding there is for names that ignore case: UTF-8 12.1.
+    if (fs.geo.hasIncompat(f.Incompat.casefold) and fs.sb.get(u16, f.S.encoding) != 1) return error.UnsupportedFeature;
     if (opt.replay and fs.geo.hasCompat(f.Compat.has_journal)) {
         var c: check.Checker = try .init(gpa, &fs, .{ .now = opt.now }, log);
         defer c.deinit();

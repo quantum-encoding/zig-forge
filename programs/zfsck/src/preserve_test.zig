@@ -133,6 +133,51 @@ test "features this library does not know are left to a program that does" {
         bytes[1024..2048].* = sb.raw;
         try testing.expectError(error.UnsupportedFeature, mend(bytes));
     }
+    for ([_]u16{ 0, 1, 2 }) |encoding| {
+        const bytes = try hostile.image(gpa, "ext4");
+        defer gpa.free(bytes);
+        var sb: f.Super = undefined;
+        sb.raw = bytes[1024..2048].*;
+        sb.set(u32, S.incompat, sb.get(u32, S.incompat) | f.Incompat.casefold);
+        sb.set(u16, S.encoding, encoding);
+        sb.seal();
+        bytes[1024..2048].* = sb.raw;
+        if (encoding == 1) try mend(bytes) else try testing.expectError(error.UnsupportedFeature, mend(bytes));
+    }
+}
+
+test "superblock numbers that e2fsprogs refuses are put right" {
+    for ([_]struct { usize, u32, u32, zfsck.problem.Kind }{
+        .{ S.log_groups_per_flex, 32, 0, .super_flex_size },
+        .{ S.log_groups_per_flex, 31, 31, .super_checksum },
+        .{ S.usr_quota_inum, 2, 0, .super_quota_ino },
+        .{ S.grp_quota_inum, 7, 0, .super_quota_ino },
+        .{ S.prj_quota_inum, 0xffffffff, 0, .super_quota_ino },
+        .{ S.usr_quota_inum, 3, 3, .super_checksum },
+        .{ S.prj_quota_inum, 12, 0, .super_quota_ino },
+    }) |x| {
+        const at, const value, const after, const kind = x;
+        const bytes = try hostile.image(gpa, "ext4");
+        defer gpa.free(bytes);
+        var sb: f.Super = undefined;
+        sb.raw = bytes[1024..2048].*;
+        if (at == S.log_groups_per_flex) sb.raw[at] = @intCast(value) else sb.set(u32, at, value);
+        // Without its seal the checksum is all there is to find where the number is fine.
+        if (kind != .super_checksum) sb.seal();
+        bytes[1024..2048].* = sb.raw;
+        var mem: zfsck.device.Mem = .{ .bytes = bytes };
+        var overlay: zfsck.Overlay = .init(gpa, mem.device());
+        defer overlay.deinit();
+        var log: zfsck.problem.Log = .{ .gpa = gpa };
+        defer log.deinit();
+        const res = try zfsck.fsck.run(gpa, &overlay, .{ .until_clean = true }, &log);
+        try testing.expect(res.clean and log.has(kind));
+        for (log.items.items) |p| try testing.expectEqual(kind, p.kind);
+        var fs: zfsck.Fs = try .open(gpa, overlay.device(), .{});
+        defer fs.deinit();
+        const have = if (at == S.log_groups_per_flex) fs.sb.raw[at] else fs.sb.get(u32, at);
+        try testing.expectEqual(after, have);
+    }
 }
 
 test "geometry: an inode table larger than 4 GiB of inodes per group" {
@@ -253,13 +298,17 @@ test "a dot-dot entry with an impossible number does not stop the repair" {
 /// 10 MiB, which is two groups with blocks of 1 KiB, and two files, `a` and `b`, of `len` KiB
 /// of their own letter.
 fn twoFiles(version: zfsck.mkfs.Version, block_size: u32, len: u32) ![]u8 {
+    return twoFilesOn(10 << 20, version, block_size, len);
+}
+
+fn twoFilesOn(size: usize, version: zfsck.mkfs.Version, block_size: u32, len: u32) ![]u8 {
     const Fill = struct {
         fn read(ptr: *anyopaque, _: u64, buf: []u8) zfsck.device.Error!void {
             @memset(buf, @as(*const u8, @ptrCast(ptr)).*);
         }
         var bytes: [2]u8 = "ab".*;
     };
-    const out = try gpa.alloc(u8, 10 << 20);
+    const out = try gpa.alloc(u8, size);
     errdefer gpa.free(out);
     @memset(out, 0);
     var mem: zfsck.device.Mem = .{ .bytes = out };
@@ -275,7 +324,7 @@ fn twoFiles(version: zfsck.mkfs.Version, block_size: u32, len: u32) ![]u8 {
     _ = try zfsck.mkfs.make(gpa, mem.device(), .{
         .version = version,
         .block_size = block_size,
-        .journal = false,
+        .journal = version == .ext3,
         .uuid = @splat(7),
         .hash_seed = @splat(9),
         .time = 1_700_000_000,
@@ -802,4 +851,416 @@ test "a file kept in its inode reads as zeros where its size goes past that" {
     try testing.expectEqualStrings("hello", buf[0..5]);
     try testing.expect(std.mem.allEqual(u8, buf[5..1066], 0));
     try testing.expectEqual(66, try fs.read(n, 1000, &buf));
+}
+
+/// What `change` does to inode `ino` of a sound image has to be named `kind`, as e2fsck names
+/// it, and put right without costing the feature the inode is for.
+fn reserved(ino: u32, change: *const fn (f.Inode) void, kind: zfsck.problem.Kind) !void {
+    const bytes = try hostile.image(gpa, "ext4");
+    defer gpa.free(bytes);
+    var mem: zfsck.device.Mem = .{ .bytes = bytes };
+    var before: [1024]u8 = undefined;
+    var after: [1024]u8 = undefined;
+    {
+        var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+        defer fs.deinit();
+        _ = try fs.readInode(ino, &before);
+        const n = try fs.readInode(ino, &after);
+        change(n);
+        try fs.writeInode(n);
+    }
+    var log: zfsck.problem.Log = .{ .gpa = gpa };
+    defer log.deinit();
+    var overlay: zfsck.Overlay = .init(gpa, mem.device());
+    defer overlay.deinit();
+    const res = try zfsck.fsck.run(gpa, &overlay, .{ .until_clean = true }, &log);
+    try testing.expect(res.clean and log.has(kind) and log.damage == 1);
+    var fs: zfsck.Fs = try .open(gpa, overlay.device(), .{});
+    defer fs.deinit();
+    const n = try fs.readInode(ino, &after);
+    try testing.expectEqualSlices(u8, before[0..n.raw.len], n.raw);
+}
+
+test "reserved inodes: what e2fsck finds wrong with them, and what is left of them" {
+    const change = struct {
+        fn acl(n: f.Inode) void {
+            n.setFileAcl(1);
+        }
+        fn size(n: f.Inode) void {
+            n.setSize(0x7fffffffff);
+        }
+        fn inlined(n: f.Inode) void {
+            n.set(u32, I.flags, f.InodeFlags.inline_data);
+        }
+        fn tree(n: f.Inode) void {
+            n.set(u32, I.flags, f.InodeFlags.extents);
+        }
+    };
+    try reserved(7, change.acl, .xattr_block);
+    try reserved(7, change.inlined, .inode_flag_inline);
+    try reserved(7, change.tree, .inode_flag_extents);
+    for ([_]u32{ 5, 6, 9, 10 }) |ino| try reserved(ino, change.size, .inode_size);
+}
+
+test "a journal that points at something else's block does not write there" {
+    // The first block of /file, the superblock, group 0's inode table, a directory.
+    for ([_]enum { data, super, table, zero_table, dir }{ .data, .super, .table, .zero_table, .dir }) |what| for ([_]bool{ false, true }) |replay| {
+        const bytes = try hostile.image(gpa, "ext3");
+        defer gpa.free(bytes);
+        var mem: zfsck.device.Mem = .{ .bytes = bytes };
+        const at: u64 = blk: {
+            var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+            defer fs.deinit();
+            var raw: [1024]u8 = undefined;
+            const at = switch (what) {
+                .data => (try fs.map(try fs.readInode(try fs.resolve("/frag"), &raw), 0)).pblk.?,
+                .super => 1,
+                .table => fs.desc(0).inodeTable(),
+                .zero_table => fs.desc(fs.geo.groups - 1).inodeTable() + fs.geo.itable_blocks - 2,
+                .dir => (try fs.map(try fs.readInode(2, &raw), 0)).pblk.?,
+            };
+            const n = try fs.readInode(8, &raw);
+            std.mem.writeInt(u32, n.blockArea()[0..4], @intCast(at), .little);
+            // Two empty blocks in a row look like a journal that was never written.
+            if (what == .zero_table) std.mem.writeInt(u32, n.blockArea()[4..8], @intCast(at + 1), .little);
+            try fs.writeInode(n);
+            // Without the superblock's copy, only the inode says where the journal is.
+            fs.sb.raw[S.jnl_backup_type] = 0;
+            fs.sb.seal();
+            try mem.device().write(1024, &fs.sb.raw);
+            break :blk at;
+        };
+        const before = try gpa.dupe(u8, bytes[@intCast(at * 1024)..][0..1024]);
+        defer gpa.free(before);
+        var overlay: zfsck.Overlay = .init(gpa, mem.device());
+        defer overlay.deinit();
+        var log: zfsck.problem.Log = .{ .gpa = gpa };
+        defer log.deinit();
+        const res = try zfsck.fsck.run(gpa, &overlay, .{ .until_clean = true, .replay = replay }, &log);
+        try testing.expect(res.clean and log.damage != 0);
+        var after: [1024]u8 = undefined;
+        try overlay.device().read(at * 1024, &after);
+        // The inode table holds the journal's inode, and the superblock the repair.
+        switch (what) {
+            .data, .dir, .zero_table => try testing.expectEqualSlices(u8, before, &after),
+            .super, .table => try testing.expect(std.mem.readInt(u32, after[0..4], .big) != 0xC03B3998),
+        }
+    };
+}
+
+test "a file with a shared block keeps its preallocated extents, however long" {
+    const bytes = try twoFilesOn(180 << 20, .ext4, 1024, 4);
+    defer gpa.free(bytes);
+    var raw: [256]u8 = undefined;
+    // An unwritten extent is at most one block shorter than a written one.
+    const far = 32767;
+    {
+        var mem: zfsck.device.Mem = .{ .bytes = bytes };
+        var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+        defer fs.deinit();
+        const shared = (try fs.map(try fs.readInode(try fs.resolve("/a"), &raw), 0)).pblk.?;
+        const b = try fs.readInode(try fs.resolve("/b"), &raw);
+        const area = b.blockArea();
+        const from = fs.geo.groupFirst(10);
+        for ([_]f.Extent{
+            .{ .lblk = 0, .len = 4, .pblk = shared },
+            .{ .lblk = 100, .len = far, .pblk = from, .unwritten = true },
+            .{ .lblk = 100 + far, .len = 100, .pblk = from + far, .unwritten = true },
+        }, 1..) |e, i| e.encode(area[12 * i ..][0..12]);
+        std.mem.writeInt(u16, area[2..4], 3, .little);
+        b.setSize(4 << 20);
+        try fs.writeInode(b);
+    }
+    try mend(bytes);
+    var mem: zfsck.device.Mem = .{ .bytes = bytes };
+    var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+    defer fs.deinit();
+    const b = try fs.readInode(try fs.resolve("/b"), &raw);
+    var at: u32 = 100;
+    while (at < 100 + far + 100) {
+        const m = try fs.map(b, at);
+        try testing.expect(m.unwritten);
+        at += @intCast(m.len);
+    }
+    try testing.expectEqual(100 + far + 100, at);
+}
+
+test "revision 0: a field it does not have must be empty where e2fsprogs reads it" {
+    const clean = try hostile.image(gpa, "rev0");
+    defer gpa.free(clean);
+    const bytes = try gpa.dupe(u8, clean);
+    defer gpa.free(bytes);
+    var mem: zfsck.device.Mem = .{ .bytes = bytes, .read_only = true };
+    for ([_]u16{ 0, 129 }) |value| {
+        std.mem.writeInt(u16, bytes[1024 + S.reserved_gdt_blocks ..][0..2], value, .little);
+        var log: zfsck.problem.Log = .{ .gpa = gpa };
+        defer log.deinit();
+        var overlay: zfsck.Overlay = .init(gpa, mem.device());
+        defer overlay.deinit();
+        const res = try zfsck.fsck.run(gpa, &overlay, .{ .until_clean = true }, &log);
+        try testing.expect(res.clean);
+        try testing.expectEqual(value != 0, log.has(.super_reserved_gdt));
+        try testing.expectEqual(@intFromBool(value != 0), log.damage);
+        var field: [2]u8 = undefined;
+        try overlay.device().read(1024 + S.reserved_gdt_blocks, &field);
+        try testing.expectEqualSlices(u8, &.{ 0, 0 }, &field);
+    }
+}
+
+test "in use by another machine, whatever the first superblock says" {
+    const bytes = try twoFiles(.ext4, 1024, 4);
+    defer gpa.free(bytes);
+    var mem: zfsck.device.Mem = .{ .bytes = bytes };
+    {
+        var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+        defer fs.deinit();
+        fs.sb.set(u32, S.incompat, fs.sb.get(u32, S.incompat) | f.Incompat.mmp);
+        fs.sb.set(u64, S.mmp_block, 7000);
+        try zfsck.check.writeSupers(&fs, true);
+        var raw: [1024]u8 = undefined;
+        zfsck.mmp.reset(&fs.geo, &fs.sb, 1_800_000_000, &raw);
+        std.mem.writeInt(u32, raw[4..8], 77, .little); // counting
+        std.mem.writeInt(u32, raw[1020..], zfsck.crc.crc32c(fs.sb.csumSeed(), raw[0..1020]), .little);
+        try mem.device().write(7000 * 1024, &raw);
+    }
+    for ([_]bool{ false, true }) |damaged| {
+        // Without a first superblock there is only the backup in group 1 to go by.
+        if (damaged) std.mem.writeInt(u32, bytes[1024 + S.first_data_block ..][0..4], 4000, .little);
+        try testing.expectEqual(damaged, try zfsck.mmp.state(mem.device()) == .free);
+        const before = try gpa.dupe(u8, bytes);
+        defer gpa.free(before);
+        var log: zfsck.problem.Log = .{ .gpa = gpa };
+        defer log.deinit();
+        const r = try zfsck.boot.run(gpa, mem.device(), .{ .now = 1_800_000_000, .everything = true }, &log);
+        try testing.expectEqual(.in_use, r.outcome);
+        try testing.expectEqualSlices(u8, before, bytes);
+    }
+}
+
+/// Two blocks in a row that one file has, from logical block `from` on.
+fn pairOf(fs: *const zfsck.Fs, from: u32, ino_out: *u32) !u64 {
+    var raw: [1024]u8 = undefined;
+    for (fs.geo.first_ino..fs.geo.inodes_count + 1) |ino| {
+        const n = try fs.readInode(@intCast(ino), &raw);
+        if (!n.isReg() or n.links() == 0 or n.has(f.InodeFlags.inline_data)) continue;
+        for (from..@intCast(n.size() >> fs.geo.log_block_size)) |lblk| {
+            const a = (try fs.map(n, @intCast(lblk))).pblk orelse continue;
+            const b = (try fs.map(n, @intCast(lblk + 1))).pblk orelse continue;
+            ino_out.* = @intCast(ino);
+            if (b == a + 1) return a;
+        }
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "zeros in another file are not a journal that was never written" {
+    // The last of these leaves the pair to nobody: only then is it the journal's.
+    for ([_]enum { direct, indirect, attributes, nobody }{ .direct, .indirect, .attributes, .nobody }) |what| for ([_]bool{ false, true }) |signs| {
+        const bytes = try twoFiles(.ext3, 1024, 20);
+        defer gpa.free(bytes);
+        var mem: zfsck.device.Mem = .{ .bytes = bytes };
+        const at: u64 = blk: {
+            var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+            defer fs.deinit();
+            var raw: [1024]u8 = undefined;
+            var ino: u32 = undefined;
+            const at = try pairOf(&fs, if (what == .indirect) 12 else 0, &ino);
+            const zero: [1024]u8 = @splat(0);
+            for (0..2) |i| try fs.writeBlock(at + i, &zero);
+            if (signs) {
+                // A superblock with two of its fields damaged, which could also be the journal's own.
+                var like: [1024]u8 = @splat(0);
+                for ([_][2]u32{ .{ 0, 0xC03B3998 }, .{ 4, 4 }, .{ 0x0C, 1024 } }) |x| std.mem.writeInt(u32, like[x[0]..][0..4], x[1], .big);
+                try fs.writeBlock(at, &like);
+            }
+            if (what == .attributes or what == .nobody) {
+                const n = try fs.readInode(ino, &raw);
+                n.setSize(0);
+                @memset(n.blockArea(), 0);
+                if (what == .attributes) n.setFileAcl(at);
+                try fs.writeInode(n);
+            }
+            const n = try fs.readInode(8, &raw);
+            for (0..2) |i| std.mem.writeInt(u32, n.blockArea()[4 * i ..][0..4], @intCast(at + i), .little);
+            try fs.writeInode(n);
+            fs.sb.raw[S.jnl_backup_type] = 0;
+            fs.sb.seal();
+            try mem.device().write(1024, &fs.sb.raw);
+            break :blk at;
+        };
+        const before = try gpa.dupe(u8, bytes[@intCast(at * 1024)..][0..1024]);
+        defer gpa.free(before);
+        try mend(bytes);
+        const after = bytes[@intCast(at * 1024)..][0..1024];
+        errdefer std.debug.print("{t} {}\n", .{ what, signs });
+        // The block of attributes that are none is free after that, and stays as it is.
+        if (what != .nobody) try testing.expectEqualSlices(u8, before, after) else try testing.expect(!std.mem.eql(u8, before, after));
+        const compat = std.mem.readInt(u32, bytes[1024 + S.compat ..][0..4], .little);
+        try testing.expectEqual(what == .nobody, compat & f.Compat.has_journal != 0);
+    };
+}
+
+test "a protection block that is a file's is not written" {
+    const clean = try twoFiles(.ext4, 1024, 4);
+    defer gpa.free(clean);
+    for ([_]u32{ 0, 3 }) |lblk| {
+        const bytes = try gpa.dupe(u8, clean);
+        defer gpa.free(bytes);
+        var mem: zfsck.device.Mem = .{ .bytes = bytes };
+        {
+            var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+            defer fs.deinit();
+            var raw: [256]u8 = undefined;
+            const at = (try fs.map(try fs.readInode(try fs.resolve("/b"), &raw), lblk)).pblk.?;
+            fs.sb.set(u32, S.incompat, fs.sb.get(u32, S.incompat) | f.Incompat.mmp);
+            fs.sb.set(u64, S.mmp_block, at);
+            fs.sb.seal();
+            try mem.device().write(1024, &fs.sb.raw);
+        }
+        try mend(bytes);
+        try expectSame(clean, bytes);
+        try testing.expectEqual(0, std.mem.readInt(u32, bytes[1024 + S.incompat ..][0..4], .little) & f.Incompat.mmp);
+    }
+}
+
+test "an orphan file without checksums that has another file's block does not write there" {
+    for ([_]bool{ false, true }) |shared| {
+        const bytes = try twoFiles(.ext3, 1024, 20);
+        defer gpa.free(bytes);
+        var mem: zfsck.device.Mem = .{ .bytes = bytes };
+        const at: u64 = blk: {
+            var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+            defer fs.deinit();
+            var ino: u32 = undefined;
+            const at = try pairOf(&fs, 0, &ino);
+            var raw: [1024]u8 = undefined;
+            const n = try fs.readInode(ino, &raw);
+            // An inode number, and the magic at the end.
+            var like: [1024]u8 = @splat(0);
+            std.mem.writeInt(u32, like[0..4], 1, .little);
+            std.mem.writeInt(u32, like[1016..1020], 0x0b10ca04, .little);
+            try fs.writeBlock(at, &like);
+            n.setSize(1024);
+            @memset(n.blockArea(), 0);
+            std.mem.writeInt(u32, n.blockArea()[0..4], @intCast(at), .little);
+            n.setSectors(&fs.geo, 2);
+            try fs.writeInode(n);
+            if (shared) {
+                // The same block in the inode after it.
+                const m = try fs.readInode(ino + 1, &raw);
+                try testing.expect(m.isReg());
+                std.mem.writeInt(u32, m.blockArea()[0..4], @intCast(at), .little);
+                try fs.writeInode(m);
+            }
+            fs.sb.set(u32, S.compat, fs.sb.get(u32, S.compat) | f.Compat.orphan_file);
+            fs.sb.set(u32, S.orphan_file_inum, ino);
+            fs.sb.seal();
+            try mem.device().write(1024, &fs.sb.raw);
+            break :blk at;
+        };
+        const before = try gpa.dupe(u8, bytes[@intCast(at * 1024)..][0..1024]);
+        defer gpa.free(before);
+        try mend(bytes);
+        try testing.expectEqual(shared, std.mem.eql(u8, before, bytes[@intCast(at * 1024)..][0..1024]));
+    }
+}
+
+test "a size that no file kept in its inode could have" {
+    for ([_]u64{ 160528697655306, 9367487224930631680, 0, 1 }) |x| {
+        const bytes = try hostile.image(gpa, "ext4_plain");
+        defer gpa.free(bytes);
+        var mem: zfsck.device.Mem = .{ .bytes = bytes };
+        var raw: [1024]u8 = undefined;
+        var was: [60]u8 = undefined;
+        var ino: u32 = undefined;
+        var size: u64 = undefined;
+        {
+            var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+            defer fs.deinit();
+            ino = for (fs.geo.first_ino..fs.geo.inodes_count + 1) |i| {
+                const n = try fs.readInode(@intCast(i), &raw);
+                if (n.isReg() and n.links() != 0 and n.has(f.InodeFlags.inline_data) and n.size() != 0) break @intCast(i);
+            } else return error.TestUnexpectedResult;
+            const n = try fs.readInode(ino, &raw);
+            was = n.blockArea()[0..60].*;
+            // 0 and 1: the largest one, and one byte more.
+            size = if (x < 2) (fs.geo.maxIndirect() << fs.geo.log_block_size) + x else x;
+            n.setSize(size);
+            try fs.writeInode(n);
+        }
+        try mend(bytes);
+        var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+        defer fs.deinit();
+        const n = try fs.readInode(ino, &raw);
+        // All that is there, and no more.
+        if (x == 0) try testing.expectEqual(size, n.size()) else try testing.expect(n.size() >= 60 and n.size() < 200);
+        var buf: [60]u8 = undefined;
+        try testing.expectEqual(60, try fs.read(n, 0, &buf));
+        try testing.expectEqualSlices(u8, &was, &buf);
+    }
+}
+
+test "a journal on another device is not judged here" {
+    // Journal number, a device, a UUID, transactions to replay.
+    const Case = struct { inum: u32, device: u32 = 0, uuid: u8 = 0, recover: bool = false, want: enum { refused, no_journal, kept } };
+    for ([_]Case{
+        .{ .inum = 0, .uuid = 1, .want = .refused },
+        .{ .inum = 0, .uuid = 1, .device = 0x801, .want = .refused },
+        .{ .inum = 0, .device = 0x801, .recover = true, .want = .refused },
+        .{ .inum = 0, .device = 0x801, .want = .no_journal },
+        // It is here, whatever the UUID says.
+        .{ .inum = 8, .uuid = 1, .want = .kept },
+        .{ .inum = 9, .uuid = 1, .want = .refused },
+    }) |x| {
+        const bytes = try hostile.image(gpa, "ext3");
+        defer gpa.free(bytes);
+        var sb: f.Super = .{ .raw = bytes[1024..2048].* };
+        sb.set(u32, S.journal_inum, x.inum);
+        sb.set(u32, S.journal_dev, x.device);
+        sb.raw[S.journal_uuid] = x.uuid;
+        if (x.recover) sb.set(u32, S.incompat, sb.get(u32, S.incompat) | f.Incompat.recover);
+        sb.seal();
+        bytes[1024..2048].* = sb.raw;
+        errdefer std.debug.print("{any}\n", .{x});
+        if (x.want == .refused) {
+            try testing.expectError(error.ExternalJournal, mend(bytes));
+            continue;
+        }
+        try mend(bytes);
+        sb.raw = bytes[1024..2048].*;
+        try testing.expectEqual(x.want == .kept, sb.get(u32, S.compat) & f.Compat.has_journal != 0);
+        try testing.expect(std.mem.allEqual(u8, sb.raw[S.journal_uuid..][0..16], 0));
+    }
+}
+
+test "a deletion time is no inode number, with a clock and without" {
+    for ([_]u32{ 0, 1_800_000_000 }) |now| for ([_]u32{ 1, 0 }) |was| {
+        const bytes = try hostile.image(gpa, "ext2");
+        defer gpa.free(bytes);
+        var mem: zfsck.device.Mem = .{ .bytes = bytes };
+        var raw: [1024]u8 = undefined;
+        var ino: u32 = undefined;
+        {
+            var fs: zfsck.Fs = try .open(gpa, mem.device(), .{});
+            defer fs.deinit();
+            // An inode that nobody uses, as one that was deleted.
+            ino = fs.geo.inodes_count;
+            const n = try fs.readInode(ino, &raw);
+            try testing.expectEqual(0, n.links());
+            n.set(u16, I.mode, f.Mode.reg | 0o644);
+            n.set(u32, I.dtime, was);
+            try fs.writeInode(n);
+        }
+        var overlay: zfsck.Overlay = .init(gpa, mem.device());
+        defer overlay.deinit();
+        var log: zfsck.problem.Log = .{ .gpa = gpa };
+        defer log.deinit();
+        const res = try zfsck.fsck.run(gpa, &overlay, .{ .now = now, .until_clean = true }, &log);
+        try testing.expect(res.clean and log.damage == 1);
+        try testing.expect(log.has(if (was == 0) .inode_no_dtime else .inode_low_dtime));
+        var fs: zfsck.Fs = try .open(gpa, overlay.device(), .{});
+        defer fs.deinit();
+        const n = try fs.readInode(ino, &raw);
+        try testing.expectEqual(@max(now, fs.geo.inodes_count), n.get(u32, I.dtime));
+    };
 }

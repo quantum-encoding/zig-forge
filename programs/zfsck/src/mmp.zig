@@ -38,9 +38,15 @@ pub fn state(d: dev.Device) dev.Error!State {
     if (d.size < f.super_offset + f.super_size) return .free;
     var sb: f.Super = undefined;
     try d.read(f.super_offset, &sb.raw);
+    return stateBy(&sb, d);
+}
+
+/// The same with a superblock from elsewhere. If the one on the device was unusable, a check
+/// that went by a backup has to ask again before anything is written.
+pub fn stateBy(sb: *const f.Super, d: dev.Device) dev.Error!State {
     const geo = f.Geometry.parse(&sb.raw) catch return .free;
     if (!geo.hasIncompat(f.Incompat.mmp)) return .free;
-    const at = place(&geo, &sb) orelse return .free;
+    const at = place(&geo, sb) orelse return .free;
     var raw: [f.super_size]u8 = undefined;
     d.read(at, &raw) catch |e| return if (e == error.OutOfBounds) .free else e;
     if (!sound(&geo, sb.csumSeed(), &raw)) return .free;

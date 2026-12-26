@@ -266,6 +266,13 @@ pub fn run(gpa: Allocator, d: dev.Device, opt: Options, log: *problem.Log) Error
         report.outcome = .beyond_repair;
         return report;
     }
+    // The superblock on the device may have been too damaged to ask.
+    var sb: f.Super = undefined;
+    try overlay.device().read(f.super_offset, &sb.raw);
+    if (try mmp.stateBy(&sb, d) != .free) {
+        report.outcome = .in_use;
+        return report;
+    }
     // Not the filesystem's, but a log that holds the superblock's block has a copy of it.
     try d.read(0, &first);
     try overlay.device().write(0, &first);
