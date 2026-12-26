@@ -67,6 +67,16 @@ test "archives of Go" {
     }
 }
 
+test "a large window for small contents" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const b: []const u8 = try make(arena.allocator(), &.{zstdEntry("\x28\xb5\x2f\xfd\x00\x88\x29\x00\x00hello")});
+    var z: zip.Reader = try .init(t.allocator, .fixed(&b), .{});
+    defer z.deinit();
+    var room: std.heap.FixedBufferAllocator = .init(try arena.allocator().alloc(u8, 1 << 20));
+    try t.expectEqualStrings("hello", try z.readAlloc(room.allocator(), &z.entries[0], 5));
+}
+
 fn times(comptime s: []const u8, comptime n: usize) *const [s.len * n]u8 {
     return comptime blk: {
         @setEvalBranchQuota(200000);
@@ -205,9 +215,9 @@ test "entries that are refused" {
         .{ error.Overlap, .{ .offset = ones, .extra = "\x01\x00\x08\x00" ++ times("\xff", 8) } },
         // Another name for some programs.
         .{ error.Ambiguous, .{ .extra = "\x75\x70\x00\x00\x75\x70\x00\x00" } },
-        .{ error.Ambiguous, .{ .l_extra = "\x75\x70\x06\x00\x01\x43\xbe\xb7\xe8b" } },
-        .{ error.Ambiguous, .{ .extra = "\x75\x70\x06\x00\x01\x43\xbe\xb7\xe8b", .l_extra = "\x75\x70\x06\x00\x01\x43\xbe\xb7\xe8c" } },
-        .{ error.Ambiguous, .{ .extra = "\x75\x70\x06\x00\x01\x43\xbe\xb7\xe8b", .l_extra = "\x75\x70\x07\x00\x01\x43\xbe\xb7\xe8bc" } },
+        .{ error.Ambiguous, .{ .name = "\x82", .l_extra = "\x75\x70\x07\x00\x01\x81\x0d\xb4\xd1\xc3\xa9" } },
+        .{ error.Ambiguous, .{ .name = "\x82", .extra = "\x75\x70\x07\x00\x01\x81\x0d\xb4\xd1\xc3\xa9", .l_extra = "\x75\x70\x07\x00\x01\x81\x0d\xb4\xd1\xc3\xa8" } },
+        .{ error.Ambiguous, .{ .name = "\x82", .extra = "\x75\x70\x07\x00\x01\x81\x0d\xb4\xd1\xc3\xa9", .l_extra = "\x75\x70\x08\x00\x01\x81\x0d\xb4\xd1\xc3\xa9c" } },
         .{ error.BadHeader, .{ .name = "" } },
         .{ error.BadHeader, .{ .name = "a\x00b" } },
         .{ error.BadHeader, .{ .extra = "\x75\x70\x08\x00\x01\x43\xbe\xb7\xe8b\x00c" } },
@@ -345,14 +355,14 @@ test "names" {
     for (&high, 0x80..) |*c, i| c.* = @intCast(i);
     // CPython: bytes(range(128, 256)).decode("cp437")
     const cp437 = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
-    const field = "\x75\x70\x07\x00\x01\x43\xbe\xb7\xe8\xc3\xa9"; // zlib.crc32(b"a") and "é"
+    const of_a = "\x75\x70\x07\x00\x01\x43\xbe\xb7\xe8\xc3\xa9"; // zlib.crc32(b"a") and "é"
+    const field = "\x75\x70\x07\x00\x01\x81\x0d\xb4\xd1\xc3\xa9"; // zlib.crc32(b"\x82") and "é"
     for ([_]struct { Spec, []const u8 }{
         .{ .{ .name = &high, .host = 0 }, cp437 },
         .{ .{ .name = &high, .host = 3 }, &high },
         .{ .{ .name = &high, .host = 19 }, &high },
         .{ .{ .name = &high, .host = 0, .flags = 1 << 11 }, &high },
-        .{ .{ .extra = field, .l_extra = field }, "é" },
-        .{ .{ .extra = field, .l_extra = field, .flags = 1 << 11 }, "a" },
+        .{ .{ .name = "\x82", .extra = field, .l_extra = field }, "é" },
         // The sum is of another name, which was changed since.
         .{ .{ .name = "b", .extra = field, .l_extra = field }, "b" },
         .{ .{ .extra = "\x75\x70\x07\x00\x02\x43\xbe\xb7\xe8\xc3\xa9" }, "a" },
@@ -367,6 +377,18 @@ test "names" {
         defer z.deinit();
         try t.expectEqualStrings(x[1], z.entries[0].name);
         try t.expectEqualStrings(x[0].name, z.entries[0].raw_name);
+    }
+    // Two names that programs would choose from.
+    const as_a = "\x75\x70\x06\x00\x01\x81\x0d\xb4\xd1\x61"; // "\x82" as "a"
+    const as_dir = "\x75\x70\x09\x00\x01\x81\x0d\xb4\xd1\xc3\xa9\x2f\x61"; // "\x82" as "é/a"
+    for ([_]Spec{
+        .{ .extra = of_a, .l_extra = of_a },
+        .{ .name = "\x82", .extra = field, .l_extra = field, .flags = 1 << 11 },
+        .{ .name = "\x82", .extra = as_a, .l_extra = as_a },
+        .{ .name = "\x82", .extra = as_dir, .l_extra = as_dir },
+    }) |x| {
+        const b: []const u8 = try make(a, &.{x});
+        try t.expectError(error.Ambiguous, zip.Reader.init(t.allocator, .fixed(&b), .{}));
     }
 }
 

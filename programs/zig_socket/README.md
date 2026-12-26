@@ -208,10 +208,8 @@ zig build bench
 zig build test
 ```
 
-Runs ~32 tests across both modules:
-- 12 TCP tests (socket creation, options, IP parsing, platform detection)
-- 18+ WebSocket tests (frames, handshake, fragmentation, close codes)
-- 2 client URL parsing tests
+Runs the 12 TCP tests (socket creation, options, IP parsing, platform detection). The WebSocket part is
+[zig_websocket](../zig_websocket), tested and [audited](../zig_websocket/AUDIT.md) there.
 
 ---
 

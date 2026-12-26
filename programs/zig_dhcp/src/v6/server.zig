@@ -448,7 +448,8 @@ const Context = struct {
         const t = &c.s.table;
         // For the list of leases; nothing depends on it.
         const name = if (c.id.len <= table.max_name) c.id else "";
-        if (e.state == .leased and e.owned(key) and std.mem.eql(u8, &e.mac, &c.peer) and std.mem.eql(u8, e.name(), name)) {
+        const same = e.state == .leased and e.owned(key);
+        if (same) {
             // A lease that has hardly run is confirmed as it is: asking often must not cost writes.
             const left = e.until -| slack -| c.now;
             if (left <= seconds and left >= seconds - seconds / 8) return @intCast(left);
@@ -456,7 +457,9 @@ const Context = struct {
         const before = e.*;
         t.assign(e, key);
         t.set(e, .leased, c.now + seconds + slack);
-        e.mac = c.peer;
+        // DUIDs are multicast, so another host can renew with this one's. The lease stays with the
+        // place that got it.
+        if (!same) e.mac = c.peer;
         e.setName(name);
         c.s.journal.write(t, e, c.now) catch {
             t.set(e, before.state, before.until);

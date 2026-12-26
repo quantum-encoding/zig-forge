@@ -6,6 +6,8 @@ A pure Zig implementation of the Module-Lattice-Based Key-Encapsulation Mechanis
 
 Every claim in this file was checked against the code; the audit trail is in [`docs/CLAIMS-AUDIT.md`](docs/CLAIMS-AUDIT.md). The hybrid wire format and its two combiner versions are specified byte-for-byte in [`docs/HYBRID-V2.md`](docs/HYBRID-V2.md).
 
+[`AUDIT.md`](AUDIT.md) tells what was attacked, found and mended in December 2026.
+
 ## Overview
 
 This library implements NIST's FIPS 203 standard (August 2024) - the first standardized post-quantum key encapsulation mechanism. It provides cryptographic protection against both classical and quantum computer attacks.
@@ -63,9 +65,10 @@ application's own crypto layer, not from this repository.
 ## API Reference
 
 The ML-KEM-768 primitives below live in `src/ml_kem_api.zig` (`pqc` here is that
-source module). `build.zig` does not expose a Zig package module — non-Zig
-consumers link the static/shared `quantum_crypto` library and call the C ABI in
-`include/quantum_vault.h` (`qv_mlkem768_*`, `qv_mldsa65_*`, `qv_hybrid_*`).
+source module; `build.zig` has the module `quantum_crypto` with `kem`, `dsa` and
+`hybrid`). Non-Zig consumers link the static/shared `quantum_crypto` library and
+call the C ABI in `include/quantum_vault.h` (`qv_mlkem768_*`, `qv_mldsa65_*`,
+`qv_hybrid_*`).
 
 ### Key Generation
 
@@ -102,7 +105,7 @@ const K = pqc.decaps768(&my_dk, &ciphertext);
 
 ### Prerequisites
 
-- Zig 0.16.0 (the source uses 0.16 idioms: `std.process.Init`, `std.debug.FullPanic`, `std.Io`)
+- Zig 0.17.0 with the forge's patches, or 0.16.0
 - No external dependencies (pure Zig implementation)
 
 ### Build Commands
@@ -135,6 +138,13 @@ zig build -Doptimize=ReleaseSafe
 # WASM (Cloudflare Workers / browser) -> zig-out/bin/quantum_vault.wasm
 zig build wasm
 ```
+
+`worker/quantum-vault.js` wraps the module for JavaScript: every key, ciphertext, signature and seed
+has to have its exact length, a message at most 1 MiB, and the memory that a call used is wiped after
+it. `node worker/test.mjs` tests it.
+
+**`worker/index.js` is an example, not to be put on the net as it is.** It takes secret keys over HTTP
+and gives them out, to anybody who asks.
 
 On macOS: Zig 0.17 writes 8-byte-aligned Mach-O members, so no repack is needed (the 0.16-era `repack-for-xcode.sh` is retired); build consumed archives with `scripts/build-macos-lib.sh`, which proves the link with `scripts/check-apple-archive.sh`.
 
@@ -202,7 +212,9 @@ are checked in.
 
 Memory usage:
 - Heap: none — no allocator is taken anywhere in `src/` (stack-only implementation)
-- Stack: fixed-size arrays sized by the FIPS parameters; a few KB per operation
+- Stack: fixed-size arrays sized by the FIPS parameters. In release modes at most 32 KB for ML-KEM,
+  48 KB for the hybrid and 144 KB for ML-DSA, in Debug 56, 96 and 208 KB. That much is overwritten
+  after each operation, so a thread that calls it needs it in any case
 
 ## Security Considerations
 
@@ -220,21 +232,28 @@ What is done:
   software-divide call in cryptographic code. (The only divides it permits are `std.crypto`'s
   Keccak sponge dividing a public byte count by its rate.) Run against the code before this
   change it reports 15 such divides in the shipped wasm32 build and 108 in wasm32 ReleaseFast.
-- ML-KEM decapsulation compares the re-encrypted ciphertext with `constantTimeCompare` and picks
-  the real or implicit-rejection secret with `constantTimeSelect`, so a tampered ciphertext is
-  not distinguishable by timing at that step
+- ML-KEM decapsulation compares all of the re-encrypted ciphertext and picks the real or the
+  implicit-rejection secret with a mask. That mask, and those that make a polynomial of the message
+  bits, go through a volatile read: compilers turn masks that they see through into branches
+- **`zig build ct-taint` runs the code under valgrind** (Linux) with the secrets marked as undefined, in
+  ReleaseFast and ReleaseSmall, and fails if a branch or an address depends on one, but for the
+  places that `tools/ct_taint.py` names, where the standards decide by what is sampled or the value
+  is public. For ML-KEM encapsulation and decapsulation there are none
 - ML-DSA's norm check and signature packing centre coefficients and take absolute values with
   masks: no branch on the sign of a secret coefficient
 - ML-DSA signing scrubs unpacked secret polynomials, the masking seed and the per-signature
   randomness on every exit path; ML-KEM and the hybrid KEM scrub their intermediate secrets the
   same way (`std.crypto.secureZero`)
+- The stack that an operation used is overwritten after it (`src/wipe.zig`): the compiler makes copies
+  that no `secureZero` of a variable reaches. `src/wipe_tests.zig` looks for what is left, in all four
+  modes. Results, and registers, are not covered
 
 What is not claimed:
 - ML-DSA signing contains the rejection-sampling loops FIPS 204 mandates; their iteration count
   depends on secret data by design, as in every ML-DSA implementation
-- `ct-check` looks for divides. It does not detect secret-dependent branches or memory access in
-  general, and no ctgrind / dudect / valgrind taint run has been made, so a blanket "constant
-  time" statement is still not one this repository can back
+- `ct-check` looks for divides, on nine targets; `ct-taint` sees only the machine that it runs on, and
+  what its compiler made of the code. ReleaseSafe adds a branch to every sum that could overflow. Nothing was
+  measured, so a blanket "constant time" statement is still not one this repository can back
 - **Debug builds are not constant-time and must not be shipped**; `zig build` without
   `-Doptimize=` is Debug. `zig build cross` and `zig build wasm` pick release modes themselves
 
@@ -248,6 +267,8 @@ What is not claimed:
   error, because implicit rejection looks like success by design. The C ABI checks on every
   call (`QV_MLKEM_INVALID_DK`, `QV_HYBRID_INVALID_SK`); Zig callers that validated a key once at
   import may keep using `decaps768`, as FIPS 203 permits.
+- ML-DSA signing refuses a secret key with coefficients that no key generation makes
+  (`error.InvalidSecretKey`, `QV_MLDSA_INVALID_SK`).
 
 ### Decapsulation Failure Rate
 
@@ -276,8 +297,8 @@ Covers:
 - Key generation validity
 - Encapsulation/decapsulation round-trip
 
-On a host whose glibc startup objects carry `.sframe` relocations (current Arch Linux), Zig
-0.16's linker cannot link the native test executables; use `zig build test
+On a host whose glibc startup objects carry `.sframe` relocations (current Arch Linux), Zig's own
+linker cannot link the native test executables; use `zig build test
 -Dtarget=x86_64-linux-musl`. The library itself is unaffected.
 
 ### Differential Tests
@@ -315,15 +336,16 @@ and run under `zig build test`:
 - `src/nist_vectors.zig` — a second independent ACVP decaps vector and FIPS 203
   size assertions.
 
-What "internal interface" means for ML-DSA, stated precisely: this library
-implements `ML-DSA.Sign_internal` / `ML-DSA.Verify_internal` (FIPS 204
-Algorithms 7 and 8) directly on the caller's message, i.e. `μ = H(tr ‖ M)`.
-It does **not** implement the external `ML-DSA.Sign(sk, M, ctx)` framing
-(`μ = H(tr ‖ 0x00 ‖ len(ctx) ‖ ctx ‖ M`, Algorithms 2 and 3), HashML-DSA, or
-any ACVP `externalMu = true` mode, and no KAT here covers those. A verifier
-that expects the external interface with an empty context will **not** accept
-these signatures (the framing bytes differ). Randomized signing (`rnd` from
-the system RNG) is round-trip tested only, since it cannot be byte-checked.
+- `src/acvp_kats.zig` — all ACVP cases for ML-KEM-768 and ML-DSA-65 that this library has a function for,
+  with the external interface and its contexts, hedged and deterministic (`testdata/acvp/SOURCES.md`).
+- `src/sums.zig` — CCTV's cases for a matrix that needs more hash output than usual and for a comparison
+  that ends at a zero, and the sums over many tests of CCTV (ML-DSA) and Go (ML-KEM).
+
+HashML-DSA and ACVP's `externalMu = true` mode are not implemented, and nothing here covers them.
+
+Larger ones are not kept here. `zig build vectors` builds a tool that reads Wycheproof's JSON files and
+computes the sums over 10,000 or a million tests; `zig build oqs` builds one that compares keys, ciphertexts,
+secrets and signatures with liboqs, damaged ones too.
 
 The hybrid KEM has its own checked-in vectors — combiner-only ones verified
 against an independent Python implementation, and a full-path fixed-seed

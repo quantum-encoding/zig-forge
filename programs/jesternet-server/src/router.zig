@@ -130,7 +130,7 @@ const plain_text_headers: [1]http.Header = .{
 /// via the store's parking mutex.
 var server_store: ?*store_mod.Store = null;
 
-pub fn setStore(store: *store_mod.Store) void {
+pub fn setStore(store: ?*store_mod.Store) void {
     server_store = store;
 }
 
@@ -151,10 +151,7 @@ pub fn dispatch(
     request: *http.Server.Request,
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ_map: *const std.process.Environ.Map,
 ) Response {
-    _ = environ_map;
-
     const target = request.head.target;
     const method = request.head.method;
     const path = if (std.mem.indexOfScalar(u8, target, '?')) |i| target[0..i] else target;

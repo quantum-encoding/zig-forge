@@ -14,7 +14,7 @@ pub const Error = error{ BadAddress, TooManyAddresses, OutOfMemory };
 pub const Mailbox = struct {
     /// Decoded, for display. From the comment behind the address when there is no other name.
     name: []const u8 = "",
-    /// Without quotes, so it may hold any character but controls.
+    /// Without quotes, so it may hold any character but controls. UTF-8, as is `domain`.
     local: []const u8,
     /// Without white space and comments; a domain literal keeps its brackets.
     domain: []const u8,
@@ -180,9 +180,11 @@ const Parser = struct {
             if (!p.l.take('.')) break;
             try local.append(p.a, '.');
         }
-        if (text.hasControl(local.items) or !p.l.take('@')) return error.Syntax;
+        if (!text.isPlain(local.items) or !p.l.take('@')) return error.Syntax;
         p.l.comment = null; // only one behind the address can be a name
-        return .{ .local = local.items, .domain = try p.domain() };
+        const d = try p.domain();
+        if (!text.isPlain(d)) return error.Syntax;
+        return .{ .local = local.items, .domain = d };
     }
 
     fn domain(p: *Parser) E![]const u8 {
@@ -255,14 +257,14 @@ test "lists that are not in the grammar" {
     defer arena.deinit();
     const a = arena.allocator();
     for ([_][]const u8{
-        "a",                 "a@",            "@b",           "a@b c@d",    "a@b <c@d>",
-        "<a@b",              "a@b>",          "<a@b> c",      "<a@b><c@d>", "\"a@b",
-        "a@b (",             "a..b@c",        ".a@b",         "a.@b",       "a@b..c",
-        "a@.b",              "a@b.",          "a@@b",         "a@b@c",      "<@r:a@b",
-        "<>",                "x: a@b",        "x: y: a@b;;",  ": a@b;",     "a@[1.2.3.4",
-        "a@[b]c",            "a@b;",          "\"a\x00b\"@c", "\"a\rb\"@c", "=?utf-8?q?<a@b>?= <c@d>",
-        "a\x00@b",           "x <a@b>, c <d", "<a@b>\r",      "a@b, , c",   "a,b@c",
-        "John, Doe <a@b.c>",
+        "a",                 "a@",            "@b",           "a@b c@d",     "a@b <c@d>",
+        "<a@b",              "a@b>",          "<a@b> c",      "<a@b><c@d>",  "\"a@b",
+        "a@b (",             "a..b@c",        ".a@b",         "a.@b",        "a@b..c",
+        "a@.b",              "a@b.",          "a@@b",         "a@b@c",       "<@r:a@b",
+        "<>",                "x: a@b",        "x: y: a@b;;",  ": a@b;",      "a@[1.2.3.4",
+        "a@[b]c",            "a@b;",          "\"a\x00b\"@c", "\"a\rb\"@c",  "=?utf-8?q?<a@b>?= <c@d>",
+        "a\x00@b",           "x <a@b>, c <d", "<a@b>\r",      "a@b, , c",    "a,b@c",
+        "John, Doe <a@b.c>", "\xe9@b",        "a@\xe9",       "a@b\u{9b}2J", "\"\u{85}\"@b",
     }) |bad| t.expectError(error.BadAddress, parseList(a, bad)) catch |e| {
         std.debug.print("accepted: {s}\n", .{bad});
         return e;
@@ -270,6 +272,9 @@ test "lists that are not in the grammar" {
     for ([_][]const u8{ "", " ", ",", " , (x) ,", "x:;", "x:,;" }) |empty| try t.expectEqual(0, (try parseMailboxes(a, empty)).len);
     for ([_][]const u8{ "a @b", "a@b ", "(x)a@b", "<a@b>", "a@b,", "" }) |bad| try t.expectError(error.BadAddress, parseBare(a, bad));
     try t.expectEqualStrings("a b", (try parseBare(a, "\"a b\"@c.d")).local);
+    const wide = try parseBare(a, "\u{c2}\u{a0}\u{e9}@\u{e9}.d");
+    try t.expectEqualStrings("\u{c2}\u{a0}\u{e9}", wide.local);
+    try t.expectEqualStrings("\u{e9}.d", wide.domain);
 }
 
 test "names" {

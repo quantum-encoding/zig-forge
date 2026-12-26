@@ -56,11 +56,11 @@ pub fn replayFrom(
     store.mutex.lockUncancelable(store.io);
     defer store.mutex.unlock(store.io);
 
-    _ = try store.wal.replay(io, &inner_ctx, replayAdapter);
+    try store.wal.read(io, &inner_ctx, replayAdapter);
     return inner_ctx.emitted;
 }
 
-fn replayAdapter(raw_ctx: ?*anyopaque, seq: u64, op: types.WalOp, payload: []const u8) void {
+fn replayAdapter(raw_ctx: ?*anyopaque, seq: u64, op: types.WalOp, payload: []const u8) anyerror!void {
     const Ctx = struct {
         outer_ctx: ?*anyopaque,
         outer_cb: ReplayCallback,
@@ -78,7 +78,7 @@ fn replayAdapter(raw_ctx: ?*anyopaque, seq: u64, op: types.WalOp, payload: []con
     // recover() replay uses). Previously this @memcpy'd the raw struct
     // and gated on `payload.len == @sizeOf(EventRow)` — a layout/arch
     // change would have silently skipped every event on reconnect.
-    var event = store_mod.deserializeEvent(payload) orelse return;
+    var event = store_mod.deserializeEvent(payload) orelse return error.WalCorrupt;
     event.seq = seq; // seq is set at WAL-write time, not in payload
 
     ctx.outer_cb(ctx.outer_ctx, event);

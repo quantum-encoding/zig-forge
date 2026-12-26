@@ -217,6 +217,39 @@ test "a client that does not read: memory stays bounded" {
     try testing.expect(call.raw.queued() > 1 << 20); // the rest waits where it came from
 }
 
+test "a client that begins calls and does not read how they end is given up" {
+    for ([_]bool{ true, false }) |reads| {
+        var s: grpc.Server = try .init(testing.allocator, &routes, .{ .max_unsent = 100_000 }, clock);
+        defer s.deinit();
+        var c: http2.Connection = try .init(testing.allocator, .client, .{}, clock);
+        defer c.deinit();
+        var most: usize = 0;
+        for (0..20_000) |_| {
+            _ = try c.open(with(2, .{ .name = ":path", .value = "/x" }), true);
+            try s.receive(c.pendingOutput());
+            c.outputSent(c.pendingOutput().len);
+            if (s.isDone()) break;
+            const out = try s.channel.pendingOutput();
+            // It knows, and does as if it had read nothing.
+            const new = out[if (reads) 0 else most..];
+            var rest = new;
+            while (rest.len > 0) rest = rest[(try c.receive(rest)).consumed..];
+            most = @max(most, out.len);
+            if (reads) s.channel.outputSent(out.len);
+        }
+        try testing.expectEqual(!reads, s.isDone());
+        // Beyond it only what the calls then open say as they end.
+        try testing.expect(most <= 101_000);
+        try testing.expectEqual(0, (try s.channel.pendingOutput()).len);
+        if (reads) continue;
+        // Nothing it says is heard any more.
+        _ = try c.open(with(2, .{ .name = ":path", .value = "/x" }), true);
+        try s.receive(c.pendingOutput());
+        try testing.expectEqual(0, (try s.channel.pendingOutput()).len);
+        try testing.expectEqual(0, s.channel.calls.items.len);
+    }
+}
+
 /// Counts what is held.
 const Held = struct {
     now: usize = 0,

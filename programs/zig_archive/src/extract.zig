@@ -32,7 +32,7 @@ pub const Options = struct {
     max_depth: u16 = 256,
     /// Of one file, with its holes.
     max_file: u64 = 1 << 40,
-    /// Of all files, without holes.
+    /// Of all files, without holes, but with a block for what stands behind each of them.
     max_total: u64 = 64 << 30,
     /// Names that have to be remembered to the end, of directories and links, with 64 bytes for
     /// each of them.
@@ -57,6 +57,8 @@ pub const Extractor = struct {
     held: usize = 0,
     counts: Counts = .{},
     entries: u64 = 0,
+    /// A byte between two holes takes a whole block on the disk.
+    scattered: u64 = 0,
     /// What of the compressed archive was read, for ZIP.
     taken: u64 = 0,
     /// The entry being made, to tell where an error was. For one whose name was refused it is
@@ -263,6 +265,7 @@ pub const Extractor = struct {
                 const n = from.skipHole();
                 pos += n;
                 hole = n > 0;
+                if (hole) x.scattered += 4096;
             }
             const n = try from.read(x.buf);
             if (n == 0) break;
@@ -277,7 +280,7 @@ pub const Extractor = struct {
     }
 
     fn bound(x: *const Extractor) error{LimitExceeded}!void {
-        const n = x.counts.bytes;
+        const n = x.counts.bytes + x.scattered;
         if (n > x.options.max_total) return error.LimitExceeded;
         if (n <= x.options.ratio_from) return;
         const from = if (x.options.consumed) |c| c.* else if (x.taken > 0) x.taken else return;

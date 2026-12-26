@@ -48,6 +48,27 @@ pub fn secureRandomBytes(buf: []u8) void {
 /// integer overflow in the header+payload arithmetic. 64 MiB.
 pub const max_frame_size: u64 = 64 * 1024 * 1024;
 
+/// Masks, and unmasks (§5.3).
+pub fn applyMask(payload: []u8, key: [4]u8) void {
+    for (payload, 0..) |*byte, i| byte.* ^= key[i % 4];
+}
+
+/// The longest header.
+pub const max_header = 14;
+
+/// The most a close, ping or pong frame carries (RFC 6455 §5.5).
+pub const max_control_payload = 125;
+
+/// The code to end a connection with (§7.4.1) after one of the errors of this file.
+pub fn closeCodeOf(err: anyerror) CloseCode {
+    return switch (err) {
+        error.InvalidUtf8 => .invalid_frame_payload,
+        error.MessageTooLarge, error.FrameTooLarge => .message_too_big,
+        error.OutOfMemory => .internal_error,
+        else => .protocol_error,
+    };
+}
+
 /// WebSocket frame opcodes (RFC 6455 Section 5.2)
 pub const Opcode = enum(u4) {
     continuation = 0x0,
@@ -86,9 +107,11 @@ pub const CloseCode = enum(u16) {
     bad_gateway = 1014,
     tls_handshake = 1015,
 
+    /// Whether a close frame may carry it (RFC 6455 §7.4). 1004 to 1006 and 1015 are for
+    /// programs to tell each other, and 3000 to 4999 for applications.
     pub fn isValid(code: u16) bool {
         return switch (code) {
-            1000...1003, 1007...1015 => true,
+            1000...1003, 1007...1014, 3000...4999 => true,
             else => false,
         };
     }
@@ -106,6 +129,7 @@ pub const FrameHeader = struct {
 
     /// Serialize frame header to bytes
     pub fn toBytes(self: FrameHeader, allocator: std.mem.Allocator, masking_key: ?[4]u8) ![]u8 {
+        if (self.mask != (masking_key != null)) return error.MaskingKeyMismatch;
         var buffer = std.array_list.AlignedManaged(u8, null).init(allocator);
         defer buffer.deinit();
 
@@ -143,7 +167,17 @@ pub const FrameHeader = struct {
         return buffer.toOwnedSlice();
     }
 
-    /// Parse frame header from bytes
+    /// How long a header is that begins with these two bytes.
+    pub fn length(first: [2]u8) usize {
+        const mask: usize = if (first[1] & 0x80 != 0) 4 else 0;
+        return mask + @as(usize, switch (first[1] & 0x7F) {
+            126 => 4,
+            127 => 10,
+            else => 2,
+        });
+    }
+
+    /// Parse frame header from bytes. Refuses what no extension of ours could have allowed.
     pub fn fromBytes(data: []const u8) !struct { header: FrameHeader, header_len: usize } {
         if (data.len < 2) return error.IncompleteHeader;
 
@@ -166,7 +200,7 @@ pub const FrameHeader = struct {
             else => return error.ReservedOpcode,
         };
 
-        if (opcode.isReserved()) return error.ReservedOpcode;
+        if (rsv1 or rsv2 or rsv3) return error.ReservedBits;
 
         const mask = (byte2 & 0x80) != 0;
         const payload_len_7 = byte2 & 0x7F;
@@ -183,6 +217,14 @@ pub const FrameHeader = struct {
             header_len = 10;
         } else {
             payload_len = payload_len_7;
+        }
+        // The shortest form must be used, and the highest bit is zero (§5.2).
+        if (payload_len_7 == 126 and payload_len < 126) return error.LengthNotMinimal;
+        if (payload_len_7 == 127 and payload_len < 65536) return error.LengthNotMinimal;
+        if (payload_len >> 63 != 0) return error.FrameTooLarge;
+        if (opcode.isControl()) {
+            if (!fin) return error.FragmentedControlFrame;
+            if (payload_len > max_control_payload) return error.ControlFrameTooLarge;
         }
 
         if (mask) {
@@ -261,9 +303,7 @@ pub const Frame = struct {
             const masked_payload = try allocator.dupe(u8, self.payload);
             defer allocator.free(masked_payload);
 
-            for (masked_payload, 0..) |*byte, i| {
-                byte.* ^= key[i % 4];
-            }
+            applyMask(masked_payload, key);
             try buffer.appendSlice(masked_payload);
         } else {
             try buffer.appendSlice(self.payload);
@@ -300,9 +340,7 @@ pub const Frame = struct {
             var key: [4]u8 = undefined;
             @memcpy(&key, key_slice);
             masking_key = key;
-            for (payload, 0..) |*byte, i| {
-                byte.* ^= masking_key.?[i % 4];
-            }
+            applyMask(payload, key);
         }
 
         return .{
@@ -329,7 +367,7 @@ pub const CloseFrame = struct {
     pub fn parse(payload: []const u8) !CloseFrame {
         if (payload.len == 0) {
             return CloseFrame{
-                .code = @intFromEnum(CloseCode.normal_closure),
+                .code = @intFromEnum(CloseCode.no_status_received),
                 .reason = "",
             };
         }
@@ -352,6 +390,9 @@ pub const CloseFrame = struct {
     }
 
     pub fn toBytes(self: CloseFrame, allocator: std.mem.Allocator) ![]u8 {
+        if (!CloseCode.isValid(self.code)) return error.InvalidCloseCode;
+        if (self.reason.len > max_control_payload - 2) return error.ControlFrameTooLarge;
+        if (!std.unicode.utf8ValidateSlice(self.reason)) return error.InvalidUtf8;
         var buffer = std.array_list.AlignedManaged(u8, null).init(allocator);
         defer buffer.deinit();
 
@@ -364,35 +405,38 @@ pub const CloseFrame = struct {
 
 /// WebSocket handshake validation
 pub const Handshake = struct {
+    const guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+    /// Sec-WebSocket-Accept for a Sec-WebSocket-Key
+    pub fn acceptFor(key: []const u8) [28]u8 {
+        var sha: crypto.hash.Sha1 = .init(.{});
+        sha.update(key);
+        sha.update(guid);
+        var out: [28]u8 = undefined;
+        _ = std.base64.standard.Encoder.encode(&out, &sha.finalResult());
+        return out;
+    }
+
+    pub fn matches(key: []const u8, accept: []const u8) bool {
+        return std.mem.eql(u8, &acceptFor(key), accept);
+    }
+
+    /// Whether this is a key as §4.1 has it: 16 bytes in base64. For servers.
+    pub fn isKey(key: []const u8) bool {
+        var nonce: [16]u8 = undefined;
+        if (key.len != 24 or !std.mem.endsWith(u8, key, "==")) return false;
+        std.base64.standard.Decoder.decode(&nonce, key) catch return false;
+        return true;
+    }
+
     /// Generate Sec-WebSocket-Accept from Sec-WebSocket-Key
     pub fn generateAccept(allocator: std.mem.Allocator, key: []const u8) ![]u8 {
-        const magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-
-        // Concatenate key + magic
-        var combined = std.array_list.AlignedManaged(u8, null).init(allocator);
-        defer combined.deinit();
-
-        try combined.appendSlice(key);
-        try combined.appendSlice(magic);
-
-        // SHA1 hash
-        var hash: [20]u8 = undefined;
-        crypto.hash.Sha1.hash(combined.items, &hash, .{});
-
-        // Base64 encode
-        const b64_len = std.base64.standard.Encoder.calcSize(hash.len);
-        const b64_buf = try allocator.alloc(u8, b64_len);
-        _ = std.base64.standard.Encoder.encode(b64_buf, &hash);
-
-        return b64_buf;
+        return allocator.dupe(u8, &acceptFor(key));
     }
 
     /// Validate handshake
-    pub fn validate(allocator: std.mem.Allocator, key: []const u8, accept: []const u8) !bool {
-        const expected = try generateAccept(allocator, key);
-        defer allocator.free(expected);
-
-        return std.mem.eql(u8, expected, accept);
+    pub fn validate(_: std.mem.Allocator, key: []const u8, accept: []const u8) !bool {
+        return matches(key, accept);
     }
 };
 
@@ -404,16 +448,23 @@ pub const ConnectionState = enum {
     closed,
 };
 
-/// WebSocket connection
+/// What one end of a connection receives: the rules between frames, and messages put together.
+/// After an error the connection is to be closed, with `closeCodeOf` if the peer is to be told.
 pub const Connection = struct {
     allocator: std.mem.Allocator,
     state: ConnectionState = .connecting,
     is_server: bool = true,
-    pending_close: bool = false,
+    /// What the peer's close frame said, if it said something.
     close_code: ?u16 = null,
+    close_received: bool = false,
+    close_sent: bool = false,
+    /// The most bytes in one message, however many frames it comes in.
+    max_message_size: usize = 16 << 20,
     fragments: std.array_list.AlignedManaged(u8, null),
+    /// Set from the first frame of a message until it is collected.
+    message_opcode: ?Opcode = null,
+    message_complete: bool = false,
     pending_pong: ?[]u8 = null,
-    fragment_opcode: ?Opcode = null,
 
     pub fn init(allocator: std.mem.Allocator, is_server: bool) Connection {
         return Connection{
@@ -430,99 +481,87 @@ pub const Connection = struct {
         }
     }
 
-    /// Process incoming frame
-    pub fn processFrame(self: *Connection, frame: *Frame) !void {
-        if (frame.opcode.isControl()) {
-            // Control frames must not be fragmented
-            if (!frame.fin) return error.FragmentedControlFrame;
+    /// Whether a frame with this header may come next. To be asked before room is made for the
+    /// payload; `processFrame` asks again.
+    pub fn checkHeader(self: *const Connection, header: FrameHeader) !void {
+        if (self.close_received) return error.FrameAfterClose;
+        // §5.1: a client masks all that it sends, a server nothing.
+        if (header.mask != self.is_server) return if (header.mask) error.MaskedFrame else error.UnmaskedFrame;
+        if (header.rsv1 or header.rsv2 or header.rsv3) return error.ReservedBits;
+        if (header.opcode.isControl()) {
+            if (!header.fin) return error.FragmentedControlFrame;
+            if (header.payload_len > max_control_payload) return error.ControlFrameTooLarge;
+            return;
+        }
+        if (self.message_complete) return error.MessageNotCollected;
+        if (header.opcode == .continuation) {
+            if (self.message_opcode == null) return error.UnexpectedContinuation;
+        } else if (self.message_opcode != null) return error.FragmentationError;
+        if (header.payload_len > self.max_message_size - self.fragments.items.len) return error.MessageTooLarge;
+    }
 
-            // Control frames must have payload <= 125 bytes
-            if (frame.payload.len > 125) return error.ControlFrameTooLarge;
-
-            switch (frame.opcode) {
-                .close => {
-                    self.state = .closing;
-                    if (frame.payload.len > 0) {
-                        const close_frame = try CloseFrame.parse(frame.payload);
-                        self.close_code = close_frame.code;
-                    }
-                },
-                .ping => {
-                    // Store pong payload to be sent by caller
-                    if (self.pending_pong) |old_pong| {
-                        self.allocator.free(old_pong);
-                    }
-                    self.pending_pong = try self.allocator.dupe(u8, frame.payload);
-                },
-                .pong => {},
-                else => return error.InvalidControlFrame,
-            }
-        } else {
-            // Data frames
-            switch (frame.opcode) {
-                .continuation => {
-                    if (self.fragments.items.len == 0) {
-                        return error.UnexpectedContinuation;
-                    }
-                    try self.fragments.appendSlice(frame.payload);
-                    if (frame.fin) {
-                        // Message complete - opcode already stored from first frame
-                    }
-                },
-                .text, .binary => {
-                    if (self.fragments.items.len > 0) {
-                        return error.FragmentationError;
-                    }
-                    if (!frame.fin) {
-                        // Start of fragmented message - store opcode
-                        self.fragment_opcode = frame.opcode;
-                        try self.fragments.appendSlice(frame.payload);
-                    }
-                },
-                else => return error.InvalidDataFrame,
-            }
+    /// Takes a frame, whose payload is unmasked. Afterwards look for `getMessage`,
+    /// `getPendingPong` and `close_received`.
+    pub fn processFrame(self: *Connection, frame: *const Frame) !void {
+        try self.checkHeader(.{
+            .fin = frame.fin,
+            .opcode = frame.opcode,
+            .mask = frame.masking_key != null,
+            .payload_len = frame.payload.len,
+        });
+        switch (frame.opcode) {
+            .close => {
+                const close_frame = try CloseFrame.parse(frame.payload);
+                if (frame.payload.len != 0) self.close_code = close_frame.code;
+                self.close_received = true;
+                self.state = if (self.close_sent) .closed else .closing;
+            },
+            // Of several pings only the last one needs an answer (§5.5.3).
+            .ping => {
+                const pong = try self.allocator.dupe(u8, frame.payload);
+                if (self.pending_pong) |old_pong| self.allocator.free(old_pong);
+                self.pending_pong = pong;
+            },
+            .pong => {},
+            .continuation, .text, .binary => {
+                try self.fragments.appendSlice(frame.payload);
+                if (frame.opcode != .continuation) self.message_opcode = frame.opcode;
+                if (!frame.fin) return;
+                if (self.message_opcode == .text and !std.unicode.utf8ValidateSlice(self.fragments.items)) return error.InvalidUtf8;
+                self.message_complete = true;
+            },
         }
     }
 
-    /// Create close frame
+    /// A frame to end the connection with, or to answer the peer's close with. Masked if we are
+    /// the client.
     pub fn createCloseFrame(self: *Connection, code: u16, reason: []const u8) !Frame {
-        var payload = std.array_list.AlignedManaged(u8, null).init(self.allocator);
-        defer payload.deinit();
-
-        // RFC 6455 §5.5.1 / §7.1.5: the 2-byte close code is transmitted in
-        // network byte order (big-endian), not the host's native order.
-        try payload.appendSlice(&std.mem.toBytes(std.mem.nativeToBig(u16, code)));
-        try payload.appendSlice(reason);
-
-        return Frame.init(
-            self.allocator,
-            true,
-            .close,
-            payload.items,
-        );
+        const payload = try (CloseFrame{ .code = code, .reason = reason }).toBytes(self.allocator);
+        defer self.allocator.free(payload);
+        const frame = if (self.is_server)
+            try Frame.init(self.allocator, true, .close, payload)
+        else
+            try Frame.initMasked(self.allocator, true, .close, payload);
+        self.close_sent = true;
+        self.state = if (self.close_received) .closed else .closing;
+        return frame;
     }
 
-    /// Get pending pong payload and clear it
+    /// The payload that a pong is owed for, once. The caller frees it.
     pub fn getPendingPong(self: *Connection) ?[]u8 {
         const pong = self.pending_pong;
         self.pending_pong = null;
         return pong;
     }
 
-    /// Get reassembled message and clear fragments
-    pub fn getReassembledMessage(self: *Connection) !?struct { opcode: Opcode, payload: []u8 } {
-        if (self.fragments.items.len == 0) return null;
-
-        const opcode = self.fragment_opcode orelse .text;
-        // Make a copy of the payload before clearing fragments
-        const payload = try self.allocator.dupe(u8, self.fragments.items);
-        self.fragment_opcode = null;
-        self.fragments.clearAndFree();
-
-        return .{
-            .opcode = opcode,
-            .payload = payload,
-        };
+    /// A whole message, in however many frames it came, once. The caller frees the payload.
+    pub fn getMessage(self: *Connection) !?struct { opcode: Opcode, payload: []u8 } {
+        if (!self.message_complete) return null;
+        const payload = try self.fragments.toOwnedSlice();
+        const opcode = self.message_opcode.?;
+        self.message_opcode = null;
+        self.message_complete = false;
+        return .{ .opcode = opcode, .payload = payload };
     }
 
     /// Check if connection is closed
@@ -631,7 +670,7 @@ test "Connection state machine" {
     const testing = std.testing;
     const allocator = std.heap.c_allocator;
 
-    var conn = Connection.init(allocator, true);
+    var conn = Connection.init(allocator, false);
     defer conn.deinit();
 
     try testing.expectEqual(ConnectionState.connecting, conn.state);
@@ -667,7 +706,7 @@ test "Ping frame generates pending pong" {
     const testing = std.testing;
     const allocator = std.heap.c_allocator;
 
-    var conn = Connection.init(allocator, true);
+    var conn = Connection.init(allocator, false);
     defer conn.deinit();
 
     const ping_payload = "test ping";
@@ -690,7 +729,7 @@ test "Fragment reassembly across 3 frames" {
     const testing = std.testing;
     const allocator = std.heap.c_allocator;
 
-    var conn = Connection.init(allocator, true);
+    var conn = Connection.init(allocator, false);
     defer conn.deinit();
 
     // First frame: start of fragmented text message
@@ -708,7 +747,7 @@ test "Fragment reassembly across 3 frames" {
     defer frame3.deinit(allocator);
     try conn.processFrame(&frame3);
 
-    const msg = try conn.getReassembledMessage();
+    const msg = try conn.getMessage();
     defer if (msg) |m| allocator.free(m.payload);
 
     try testing.expect(msg != null);
@@ -753,14 +792,18 @@ test "CloseCode validation for reserved codes" {
     try testing.expect(CloseCode.isValid(1000));
     try testing.expect(CloseCode.isValid(1001));
     try testing.expect(CloseCode.isValid(1011));
-    try testing.expect(CloseCode.isValid(1015));
+    try testing.expect(CloseCode.isValid(3000));
+    try testing.expect(CloseCode.isValid(4999));
 
     // Reserved/invalid codes
     try testing.expect(!CloseCode.isValid(1004));
     try testing.expect(!CloseCode.isValid(1005));
     try testing.expect(!CloseCode.isValid(1006));
     try testing.expect(!CloseCode.isValid(999));
+    try testing.expect(!CloseCode.isValid(1015));
     try testing.expect(!CloseCode.isValid(2000));
+    try testing.expect(!CloseCode.isValid(2999));
+    try testing.expect(!CloseCode.isValid(5000));
 }
 
 test "Large payload frame header - 126-byte length" {
@@ -964,7 +1007,7 @@ test "RFC 6455 §5.7 — decode masked \"Hello\" unmasks to plaintext" {
 
 test "RFC 6455 §5.7 — fragmented text \"Hel\"+\"lo\" decodes and reassembles" {
     const allocator = std.testing.allocator;
-    var conn = Connection.init(allocator, true);
+    var conn = Connection.init(allocator, false);
     defer conn.deinit();
 
     const wire1 = [_]u8{ 0x01, 0x03, 0x48, 0x65, 0x6c }; // fin=0, text,       "Hel"
@@ -982,7 +1025,7 @@ test "RFC 6455 §5.7 — fragmented text \"Hel\"+\"lo\" decodes and reassembles"
     try std.testing.expectEqual(Opcode.continuation, f2.frame.opcode);
     try conn.processFrame(&f2.frame);
 
-    const msg = try conn.getReassembledMessage();
+    const msg = try conn.getMessage();
     defer if (msg) |m| allocator.free(m.payload);
     try std.testing.expect(msg != null);
     try std.testing.expectEqualSlices(u8, "Hello", msg.?.payload);
@@ -1027,7 +1070,7 @@ test "RFC 6455 §5.7 — 64 KiB binary uses 64-bit extended length (0x7F)" {
 
 test "close code 1000 is emitted big-endian on the wire (0x03 0xE8)" {
     const allocator = std.testing.allocator;
-    var conn = Connection.init(allocator, true);
+    var conn = Connection.init(allocator, false);
     defer conn.deinit();
 
     var frame = try conn.createCloseFrame(1000, "bye");
@@ -1075,7 +1118,7 @@ test "negative — oversized 64-bit length rejected before allocating" {
 
 test "negative — fragmented control frame rejected" {
     const allocator = std.testing.allocator;
-    var conn = Connection.init(allocator, true);
+    var conn = Connection.init(allocator, false);
     defer conn.deinit();
 
     var frame = try Frame.init(allocator, false, .ping, "x"); // fin=false control
@@ -1085,7 +1128,7 @@ test "negative — fragmented control frame rejected" {
 
 test "negative — control frame with 126-byte payload rejected" {
     const allocator = std.testing.allocator;
-    var conn = Connection.init(allocator, true);
+    var conn = Connection.init(allocator, false);
     defer conn.deinit();
 
     const big = try allocator.alloc(u8, 126);
@@ -1102,4 +1145,145 @@ test "negative — close reason with overlong/surrogate UTF-8 rejected" {
     try std.testing.expectError(error.InvalidUtf8, CloseFrame.parse(&[_]u8{ 0x03, 0xe8, 0xc0, 0x80 }));
     // code 1000 followed by a UTF-16 surrogate (U+D800: 0xED 0xA0 0x80)
     try std.testing.expectError(error.InvalidUtf8, CloseFrame.parse(&[_]u8{ 0x03, 0xe8, 0xed, 0xa0, 0x80 }));
+}
+
+/// Frames of a server, as they come off the wire, to a client that takes 1000 bytes.
+fn receive(wire: []const u8) !Connection {
+    const allocator = std.testing.allocator;
+    var conn = Connection.init(allocator, false);
+    errdefer conn.deinit();
+    conn.max_message_size = 1000;
+    var rest = wire;
+    while (rest.len != 0) {
+        const r = try Frame.fromBytes(allocator, rest);
+        defer allocator.free(r.frame.payload);
+        try conn.processFrame(&r.frame);
+        rest = rest[r.bytes_consumed..];
+    }
+    return conn;
+}
+
+test "what the RFC forbids between and in frames" {
+    const Case = struct { anyerror, []const u8 };
+    for ([_]Case{
+        // §5.2: reserved bits without an extension, lengths that are not the shortest.
+        .{ error.ReservedBits, "\xc1\x00" },
+        .{ error.ReservedBits, "\xa1\x00" },
+        .{ error.ReservedBits, "\x91\x00" },
+        .{ error.LengthNotMinimal, "\x82\x7e\x00\x7d" },
+        .{ error.LengthNotMinimal, "\x82\x7f\x00\x00\x00\x00\x00\x00\xff\xff" },
+        .{ error.FrameTooLarge, "\x82\x7f\x80\x00\x00\x00\x00\x00\x00\x00" },
+        // §5.1
+        .{ error.MaskedFrame, "\x81\x80\x00\x00\x00\x00" },
+        // §5.4, with an empty first fragment too.
+        .{ error.UnexpectedContinuation, "\x80\x00" },
+        .{ error.FragmentationError, "\x01\x00\x81\x00" },
+        .{ error.FragmentationError, "\x01\x01a\x82\x00" },
+        // §5.5
+        .{ error.FragmentedControlFrame, "\x09\x00" },
+        .{ error.ControlFrameTooLarge, "\x89\x7e\x00\x7e" },
+        .{ error.FrameAfterClose, "\x88\x00\x81\x00" },
+        .{ error.InvalidCloseFrame, "\x88\x01a" },
+        .{ error.InvalidCloseCode, "\x88\x02\x03\xed" },
+        .{ error.InvalidCloseCode, "\x88\x02\x03\xf7" },
+        // §8.1: over the whole message.
+        .{ error.InvalidUtf8, "\x81\x01\xe2" },
+        .{ error.InvalidUtf8, "\x01\x01\xe2\x80\x01\x28" },
+    }) |c| try std.testing.expectError(c[0], receive(c[1]));
+    // The header alone, for those who read it before the payload.
+    try std.testing.expectError(error.FrameTooLarge, FrameHeader.fromBytes("\x82\x7f\x80\x00\x00\x00\x00\x01\x00\x00"));
+    try std.testing.expectError(error.FragmentedControlFrame, FrameHeader.fromBytes("\x09\x00"));
+    var binary = try receive("\x82\x01\xff");
+    binary.deinit();
+    try std.testing.expectError(error.UnmaskedFrame, check: {
+        var conn = Connection.init(std.testing.allocator, true);
+        defer conn.deinit();
+        break :check conn.checkHeader(.{ .fin = true, .opcode = .text, .mask = false, .payload_len = 0 });
+    });
+}
+
+test "a message is limited as a whole, before its payload is read" {
+    var conn = try receive("\x02\x7e\x03\xe0" ++ &@as([992]u8, @splat('a')));
+    defer conn.deinit();
+    try std.testing.expectEqual(null, try conn.getMessage());
+    var header: FrameHeader = .{ .fin = false, .opcode = .continuation, .mask = false, .payload_len = 9 };
+    try std.testing.expectError(error.MessageTooLarge, conn.checkHeader(header));
+    header.payload_len = 8;
+    try conn.checkHeader(header);
+}
+
+test "messages of one frame, of empty ones, and with a ping between" {
+    const allocator = std.testing.allocator;
+    var conn = try receive("\x01\x00\x00\x02\xe2\x82\x89\x01p\x89\x01q\x80\x01\xac");
+    defer conn.deinit();
+    const m = (try conn.getMessage()).?;
+    defer allocator.free(m.payload);
+    try std.testing.expectEqual(Opcode.text, m.opcode);
+    try std.testing.expectEqualStrings("\u{20ac}", m.payload);
+    const pong = conn.getPendingPong().?;
+    defer allocator.free(pong);
+    try std.testing.expectEqualStrings("q", pong);
+    var empty = try receive("\x82\x00");
+    defer empty.deinit();
+    const e = (try empty.getMessage()).?;
+    defer allocator.free(e.payload);
+    try std.testing.expectEqual(0, e.payload.len);
+    try std.testing.expectEqual(null, try empty.getMessage());
+}
+
+test "closing takes both sides, and a client's close is masked" {
+    const allocator = std.testing.allocator;
+    var conn = try receive("\x88\x02\x0b\xb8");
+    defer conn.deinit();
+    try std.testing.expectEqual(3000, conn.close_code.?);
+    try std.testing.expectEqual(ConnectionState.closing, conn.state);
+    var frame = try conn.createCloseFrame(1000, "");
+    defer frame.deinit(allocator);
+    try std.testing.expect(frame.masking_key != null);
+    try std.testing.expect(conn.isClosed());
+    try std.testing.expectError(error.InvalidCloseCode, conn.createCloseFrame(1005, ""));
+    try std.testing.expectError(error.ControlFrameTooLarge, conn.createCloseFrame(1000, &@as([124]u8, @splat('a'))));
+}
+
+test "a ping that finds no memory leaves the last one as it was" {
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 1 });
+    var conn = Connection.init(failing.allocator(), false);
+    defer conn.deinit();
+    var payload = "ab".*;
+    const ping: Frame = .{ .fin = true, .opcode = .ping, .payload = &payload };
+    try conn.processFrame(&ping);
+    try std.testing.expectError(error.OutOfMemory, conn.processFrame(&ping));
+    try std.testing.expectEqualStrings("ab", conn.pending_pong.?);
+}
+
+test "keys that a client may send" {
+    try std.testing.expect(Handshake.isKey("dGhlIHNhbXBsZSBub25jZQ=="));
+    for ([_][]const u8{ "", "dGhlIHNhbXBsZSBub25jZQ", "dGhlIHNhbXBsZSBub25jZQAA", "dGhlIHNhbXBsZSBub25jZR==", "dGhl\r\nhbXBsZSBub25jZQ==" }) |bad|
+        try std.testing.expect(!Handshake.isKey(bad));
+}
+
+test "the examples of RFC 6455 section 5.7, written and read" {
+    const allocator = std.testing.allocator;
+    const long: [65536]u8 = @splat(0x5a);
+    for ([_]struct { []const u8, Frame }{
+        .{ "\x81\x05Hello", .{ .fin = true, .opcode = .text, .payload = @constCast("Hello") } },
+        .{ "\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", .{ .fin = true, .opcode = .text, .payload = @constCast("Hello"), .masking_key = .{ 0x37, 0xfa, 0x21, 0x3d } } },
+        .{ "\x01\x03Hel", .{ .fin = false, .opcode = .text, .payload = @constCast("Hel") } },
+        .{ "\x80\x02lo", .{ .fin = true, .opcode = .continuation, .payload = @constCast("lo") } },
+        .{ "\x89\x05Hello", .{ .fin = true, .opcode = .ping, .payload = @constCast("Hello") } },
+        .{ "\x8a\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", .{ .fin = true, .opcode = .pong, .payload = @constCast("Hello"), .masking_key = .{ 0x37, 0xfa, 0x21, 0x3d } } },
+        .{ "\x82\x7e\x01\x00" ++ long[0..256], .{ .fin = true, .opcode = .binary, .payload = @constCast(long[0..256]) } },
+        .{ "\x82\x7f\x00\x00\x00\x00\x00\x01\x00\x00" ++ long, .{ .fin = true, .opcode = .binary, .payload = @constCast(&long) } },
+    }) |c| {
+        const bytes = try c[1].toBytes(allocator);
+        defer allocator.free(bytes);
+        try std.testing.expectEqualSlices(u8, c[0], bytes);
+        const r = try Frame.fromBytes(allocator, c[0]);
+        defer allocator.free(r.frame.payload);
+        try std.testing.expectEqual(c[0].len, r.bytes_consumed);
+        try std.testing.expectEqual(c[1].fin, r.frame.fin);
+        try std.testing.expectEqual(c[1].opcode, r.frame.opcode);
+        try std.testing.expectEqualSlices(u8, c[1].payload, r.frame.payload);
+        try std.testing.expectError(error.IncompleteFrame, Frame.fromBytes(allocator, c[0][0 .. c[0].len - 1]));
+    }
 }

@@ -64,16 +64,17 @@ pub fn build(b: *std.Build) void {
     fuzz_mod.addImport("exercise", exercise);
     fuzz_mod.addAnonymousImport("guard", .{ .root_source_file = b.path("tests/guard.zig") });
     const fuzz = b.addExecutable(.{ .name = "protobuf-fuzz", .root_module = fuzz_mod, .use_llvm = true });
+    const grpc_attack = b.addExecutable(.{ .name = "grpc-attack", .use_llvm = true, .root_module = b.createModule(.{ .root_source_file = b.path("tools/attack_grpc.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
     const grpc_fuzz = b.addExecutable(.{ .name = "grpc-fuzz", .use_llvm = true, .root_module = b.createModule(.{ .root_source_file = b.path("tools/fuzz_grpc.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
     for ([_]std.Build.Module.Import{
         .{ .name = "grpc", .module = grpc },
         .{ .name = "http2", .module = http2 },
         .{ .name = "protos", .module = interop_protos },
         .{ .name = "interop-service", .module = service },
-    }) |i| grpc_fuzz.root_module.addImport(i.name, i.module);
+    }) |i| for ([_]*std.Build.Step.Compile{ grpc_fuzz, grpc_attack }) |exe| exe.root_module.addImport(i.name, i.module);
     grpc_fuzz.root_module.addAnonymousImport("guard", .{ .root_source_file = b.path("tests/guard.zig") });
     const fuzz_step = b.step("fuzz", "Build the fuzzers");
-    for ([_]*std.Build.Step.Compile{ fuzz, grpc_fuzz }) |exe| fuzz_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
+    for ([_]*std.Build.Step.Compile{ fuzz, grpc_fuzz, grpc_attack }) |exe| fuzz_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
 
     const bare = b.step("freestanding", "Compile the runtime without an operating system");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64, .riscv64 }) |arch| {

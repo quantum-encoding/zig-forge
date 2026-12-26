@@ -49,7 +49,7 @@ Rules the loop must keep:
 
 ## Size
 
-`Transport` allocates two receive buffers' worth, 70 KiB, and its output as needed, up to 4 MiB (`max_output`). zsshd has no allocator today; a `FixedBufferAllocator` over 1 MiB with `max_output = 512 << 10` should be enough for one session at a time (`max_sessions = 1`), as output stops at 256 KiB (`channels.write`). To be measured on Zigix.
+`Transport` allocates two receive buffers' worth, 70 KiB, and its output as needed, up to 4 MiB (`max_output`), and to 128 KiB before the login. zsshd has no allocator today; a `FixedBufferAllocator` over 1 MiB with `max_output = 512 << 10` should be enough for one session at a time (`max_sessions = 1`), as output stops at 256 KiB (`channels.write`). To be measured on Zigix.
 
 `Entropy` is `auth.randomBytes`, which must not fail once `randomReady` has said yes: the function that zig_ssh gets ends the process if it does.
 

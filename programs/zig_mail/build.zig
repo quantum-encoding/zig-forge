@@ -48,6 +48,10 @@ pub fn build(b: *std.Build) void {
         compare.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = b.fmt("zig-mail-{s}", .{name}), .root_module = m }), .{}).step);
     }
 
+    const attack_mod = b.createModule(.{ .root_source_file = b.path("tools/attack.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    attack_mod.addImport("zig_mail", mod);
+    b.step("attack", "Build the attacks of tools/attack.zig").dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "mail-attack", .root_module = attack_mod }), .{}).step);
+
     // The core must not need an operating system. Installed, so that code is generated too.
     const freestanding = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {

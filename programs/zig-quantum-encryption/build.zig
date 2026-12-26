@@ -399,7 +399,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     inline for (.{
-        "mlkem768_keygen", "mlkem768_encaps", "mlkem768_decaps", "mlkem768_dkcheck",
+        "mlkem768_keygen",  "mlkem768_encaps", "mlkem768_decaps", "mlkem768_dkcheck",
         "mlkem768_ekcheck", "mldsa65_keygen",  "mldsa65_siggen",  "mldsa65_sigver",
     }) |name| {
         acvp_kat_mod.addAnonymousImport("acvp_" ++ name, .{ .root_source_file = b.path("testdata/acvp/" ++ name ++ ".txt") });
@@ -424,6 +424,32 @@ pub fn build(b: *std.Build) void {
     }) |imp| classical_mod.addAnonymousImport(imp[0], .{ .root_source_file = b.path(imp[1]) });
     const run_classical_tests = b.addRunArtifact(b.addTest(.{ .root_module = classical_mod }));
 
+    const sums_mod = b.createModule(.{ .root_source_file = b.path("src/sums.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    for ([_][]const u8{ "unluckysample", "strcmp" }) |name| {
+        sums_mod.addAnonymousImport(b.fmt("cctv_{s}", .{name}), .{ .root_source_file = b.path(b.fmt("testdata/cctv/{s}.txt", .{name})) });
+    }
+    sums_mod.addAnonymousImport("wycheproof_mldsa65_sign", .{ .root_source_file = b.path("testdata/wycheproof/mldsa65_sign.txt") });
+    const run_sums_tests = b.addRunArtifact(b.addTest(.{ .root_module = sums_mod }));
+
+    // Checks stay on: a panic is a finding too.
+    const pq = b.addModule("quantum_crypto", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    for ([_][2][]const u8{ .{ "vectors", "Build tools/vectors, for test vectors that are not kept here" }, .{ "oqs", "Build tools/oqs, which needs liboqs" } }) |tool| {
+        const m = b.createModule(.{ .root_source_file = b.path(b.fmt("tools/{s}.zig", .{tool[0]})), .target = target, .optimize = optimize, .link_libc = true });
+        m.addImport("pq", pq);
+        if (std.mem.eql(u8, tool[0], "oqs")) for ([_][]const u8{ "oqs", "crypto" }) |name| m.linkSystemLibrary(name, .{});
+        const linux = target.result.os.tag == .linux;
+        const exe = b.addExecutable(.{ .name = tool[0], .root_module = m, .use_llvm = true, .use_lld = if (linux) true else null });
+        b.step(tool[0], tool[1]).dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
+
+    // What stays on the stack, in every mode: each lays out its frames another way.
+    const wipe_step = b.step("wipe-test", "Look for secrets that an operation leaves on the stack");
+    for ([_]Optimize{ Optimize.Debug, Optimize.ReleaseSafe, Optimize.ReleaseFast, Optimize.ReleaseSmall }) |mode| {
+        const m = b.createModule(.{ .root_source_file = b.path("src/wipe_tests.zig"), .target = target, .optimize = mode, .link_libc = true });
+        const compiled = b.addTest(.{ .root_module = m, .filters = &.{"nothing secret stays"} });
+        wipe_step.dependOn(&b.addRunArtifact(compiled).step);
+    }
+
     // Test step
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_ffi_tests.step);
@@ -438,6 +464,8 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_differential_tests.step);
     test_step.dependOn(&run_acvp_kat_tests.step);
     test_step.dependOn(&run_classical_tests.step);
+    test_step.dependOn(&run_sums_tests.step);
+    test_step.dependOn(wipe_step);
 
     // ========================================================================
     // Constant-time regression guard
@@ -447,6 +475,9 @@ pub fn build(b: *std.Build) void {
     const ct_check = b.addSystemCommand(&.{ "python3", "tools/ct_divide_check.py", "--zig", b.graph.zig_exe });
     const ct_check_step = b.step("ct-check", "Fail if the compiler emitted a divide on secret data (KyberSlash guard)");
     ct_check_step.dependOn(&ct_check.step);
+
+    const ct_taint = b.addSystemCommand(&.{ "python3", "tools/ct_taint.py", b.graph.zig_exe });
+    b.step("ct-taint", "Fail if a branch or an address depends on a secret (Linux, valgrind)").dependOn(&ct_taint.step);
 
     // ========================================================================
     // Benchmarks

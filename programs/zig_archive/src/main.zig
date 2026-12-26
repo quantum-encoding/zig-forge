@@ -418,7 +418,7 @@ fn create(a: *App, path: []const u8, from: []const [:0]const u8) !void {
     var buf: [65536]u8 = undefined;
     var fw = f.writer(a.io, &buf);
     const out = &fw.interface;
-    var c: Creator = .{ .a = a, .kind = kind, .own = f };
+    var c: Creator = .{ .a = a, .kind = kind, .own = try identity(f) };
     switch (pack) {
         .none => try c.all(out, from),
         .gzip => {
@@ -474,11 +474,27 @@ const Zstd = struct {
     }
 };
 
+const Identity = struct { dev: u64, ino: u64 };
+
+/// An inode number alone means nothing on another file system.
+fn identity(f: Io.File) error{StatFailed}!Identity {
+    if (@import("builtin").os.tag == .linux) {
+        const linux = std.os.linux;
+        var st: linux.Statx = undefined;
+        const rc = linux.statx(f.handle, "", linux.AT.EMPTY_PATH, .{ .INO = true }, &st);
+        if (linux.errno(rc) != .SUCCESS) return error.StatFailed;
+        return .{ .dev = @as(u64, st.dev_major) << 32 | st.dev_minor, .ino = st.ino };
+    }
+    var st: std.c.Stat = undefined;
+    if (std.c.fstat(f.handle, &st) != 0) return error.StatFailed;
+    return .{ .dev = @as(u32, @bitCast(st.dev)), .ino = st.ino };
+}
+
 const Creator = struct {
     a: *App,
     kind: std.meta.Tag(To),
-    /// The archive.
-    own: Io.File,
+    /// The archive, which does not go into itself.
+    own: Identity,
     to: To = undefined,
     ino: u32 = 0,
 
@@ -509,12 +525,6 @@ const Creator = struct {
 
     /// Whether this is the archive, which would go into itself. Files of two disks can have the
     /// same number, but hardly the same times too.
-    fn isOwn(c: *Creator, st: Io.File.Stat) !bool {
-        const own = try c.own.stat(c.a.io);
-        return st.inode == own.inode and st.size == own.size and
-            st.mtime.nanoseconds == own.mtime.nanoseconds and st.ctime.nanoseconds == own.ctime.nanoseconds;
-    }
-
     /// `sub` in `dir`, which is called `name` in the archive, and all that is in it.
     fn put(c: *Creator, dir: Dir, sub: []const u8, name: []const u8) anyerror!void {
         const io = c.a.io;
@@ -525,9 +535,9 @@ const Creator = struct {
         const sec: i64 = @intCast(@divFloor(ns, std.time.ns_per_s));
         switch (st.kind) {
             .file => {
-                if (try c.isOwn(st)) return;
                 const f = try dir.openFile(io, sub, .{ .follow_symlinks = false });
                 defer f.close(io);
+                if (std.meta.eql(try identity(f), c.own)) return;
                 const now = try f.stat(io);
                 if (now.kind != .file) return error.FileChanged;
                 try c.begin(name, .file, mode, sec, @intCast(@mod(ns, std.time.ns_per_s)), now.size, "");

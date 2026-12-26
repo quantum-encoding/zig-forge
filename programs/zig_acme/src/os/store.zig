@@ -21,18 +21,31 @@ pub const Store = struct {
 
     pub fn open(io: Io, path: []const u8) !Store {
         // The parents, if missing, get the usual mode; only the last is private.
-        if (std.fs.path.dirname(path)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
+        if (std.fs.path.dirname(path)) |parent| if (!std.mem.eql(u8, parent, "/")) try Io.Dir.cwd().createDirPath(io, parent);
         Io.Dir.cwd().createDir(io, path, .fromMode(0o700)) catch |e| if (e != error.PathAlreadyExists) return e;
         const dir = try Io.Dir.cwd().openDir(io, path, .{});
         errdefer dir.close(io);
         const st = try dir.statFile(io, ".", .{});
-        // Others who can write here can replace the keys. A group may be let in to read.
+        // Others who can write here can replace the keys, and its owner can always make that so. A
+        // group may be let in to read.
+        if (try ownerOf(dir) != std.c.geteuid()) return error.DirectoryOwnedByAnother;
         if (st.permissions.toMode() & 0o022 != 0) return error.DirectoryWritableByOthers;
         const lock_file = dir.createFile(io, ".lock", .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .permissions = .fromMode(0o600) }) catch |e| return switch (e) {
             error.WouldBlock => error.DirectoryInUse,
             else => e,
         };
         return .{ .io = io, .dir = dir, .lock_file = lock_file };
+    }
+
+    fn ownerOf(dir: Io.Dir) error{StatFailed}!std.posix.uid_t {
+        if (@import("builtin").os.tag == .linux) {
+            const linux = std.os.linux;
+            var st: linux.Statx = undefined;
+            const rc = linux.statx(dir.handle, "", linux.AT.EMPTY_PATH, .{ .UID = true }, &st);
+            return if (linux.errno(rc) == .SUCCESS and st.mask.UID) st.uid else error.StatFailed;
+        }
+        var st: std.c.Stat = undefined;
+        return if (std.c.fstat(dir.handle, &st) == 0) st.uid else error.StatFailed;
     }
 
     pub fn close(s: *Store) void {
@@ -58,6 +71,13 @@ pub const Store = struct {
     pub fn readCertificate(s: *Store, gpa: Allocator, name: []const u8) !?[]u8 {
         var buf: FileName = undefined;
         return s.read(gpa, try fileName(&buf, "", name, ".pem"));
+    }
+
+    /// Seconds since that file was written; 0 if the clock says it is still to come.
+    pub fn certificateAge(s: *Store, name: []const u8, now: i64) !u64 {
+        var buf: FileName = undefined;
+        const st = try s.dir.statFile(s.io, try fileName(&buf, "", name, ".pem"), .{});
+        return @intCast(@max(0, now -| st.mtime.toSeconds()));
     }
 
     pub fn writeCertificate(s: *Store, gpa: Allocator, name: []const u8, issued: *const acme.Issued) !void {
@@ -136,7 +156,7 @@ pub const Store = struct {
 const testing = std.testing;
 
 /// Under $TMPDIR, never inside the repository.
-fn scratch(buf: []u8) ![]const u8 {
+pub fn scratch(buf: []u8) ![]const u8 {
     const base = if (std.c.getenv("TMPDIR")) |t| std.mem.trimEnd(u8, std.mem.span(t), "/") else "/tmp";
     var id: [8]u8 = undefined;
     acme.tls.system.entropy.fill(&id);
@@ -172,6 +192,10 @@ test "files, their modes and their replacement" {
     const again = try s.accountKey(gpa, acme.tls.system.entropy);
     try testing.expectEqualSlices(u8, &a.secret_key.bytes, &again.secret_key.bytes);
 
+    const wrote = (try s.dir.statFile(io, "example.com.pem", .{})).mtime.toSeconds();
+    try testing.expectEqual(90, try s.certificateAge("example.com", wrote + 90));
+    try testing.expectEqual(0, try s.certificateAge("example.com", wrote - 90));
+
     // A reader that has the old file open keeps the old file.
     const old = try s.dir.openFile(io, "example.com.pem", .{});
     defer old.close(io);
@@ -196,4 +220,6 @@ test "files, their modes and their replacement" {
     try Io.Dir.cwd().setFilePermissions(io, path, .fromMode(0o770), .{});
     s.close();
     try testing.expectError(error.DirectoryWritableByOthers, Store.open(io, path));
+    // Root's, and closed to others.
+    if (std.c.geteuid() != 0) try testing.expectError(error.DirectoryOwnedByAnother, Store.open(io, "/usr"));
 }

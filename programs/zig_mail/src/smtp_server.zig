@@ -22,8 +22,8 @@ pub const Config = struct {
     require_tls: bool = false,
     max_message: usize = 25 << 20,
     max_recipients: usize = 100,
-    /// Bad commands and refused recipients without a message taken in between, before the
-    /// connection is closed.
+    /// Bad commands, refused recipients and refused messages without a message taken in between,
+    /// before the connection is closed.
     max_errors: usize = 10,
     /// Commands in a row that bring no message.
     max_idle_commands: usize = 200,
@@ -279,6 +279,7 @@ pub const Session = struct {
             const used = try body.feed(s.arena.allocator(), bytes);
             s.in.start -= bytes.len - used;
         }
+        s.errors += 1;
         if (body.bare) {
             try s.say(554, "5.6.0 ", &.{"a CR or LF that is not part of a CRLF"});
         } else if (body.too_large) {
@@ -525,6 +526,7 @@ test "commands" {
     defer x.deinit();
     const hi = "EHLO c.example\r\n";
     const from = hi ++ "MAIL FROM:<>\r\n";
+    const send = "MAIL FROM:<>\r\nRCPT TO:<b@b.example>\r\nDATA\r\n";
     for ([_][2][]const u8{
         .{ "", "220 Closed" },
         .{ "QUIT\r\n", "220 221 closed" },
@@ -547,6 +549,8 @@ test "commands" {
         .{ "STARTTLS\r\n", "220 502 Closed" },
         .{ begin ++ "x\r\n.\r\n" ++ "DATA\r\nMAIL FROM:<>\r\n", "220 250 250 250 354 250 503 250 Closed" },
         .{ begin ++ "refuse me\r\n.\r\n", "220 250 250 250 354 451 Closed" },
+        .{ hi ++ repeat(send ++ "refuse me\r\n.\r\n", 11), "220 250 " ++ comptime repeat("250 250 354 451 ", 10) ++ "421 closed" },
+        .{ hi ++ repeat(send ++ "x\n\r\n.\r\n", 11), "220 250 " ++ comptime repeat("250 250 354 554 ", 10) ++ "421 closed" },
         .{ begin ++ "x\r\n.\r", "220 250 250 250 354 Closed" },
     }, 0..) |c, i| {
         errdefer std.debug.print("case {d}\n", .{i});

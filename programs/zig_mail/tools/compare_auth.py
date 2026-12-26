@@ -78,7 +78,7 @@ def change(m):
 def dkimpy(m):
     try:
         return dkim.DKIM(m.encode(), minkey=1024).verify(dnsfunc=txt)
-    except (dkim.DKIMException, ValueError, KeyError, UnicodeError):
+    except (dkim.DKIMException, ValueError, KeyError, IndexError, UnicodeError):
         return False
 
 

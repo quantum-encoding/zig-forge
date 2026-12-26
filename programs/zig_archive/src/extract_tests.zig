@@ -266,6 +266,8 @@ test "special files and limits" {
     try refusedWith(error.LimitExceeded, &.{ .{ a, "123" }, .{ b, "4" } }, .{ .max_total = 3 });
     try refusedWith(error.LimitExceeded, &.{.{ .{ .name = "dddd/a" }, "" }}, .{ .max_names = 67 });
     try attempt(&.{.{ .{ .name = "dddd/a" }, "" }}, .{ .max_names = 68 }, "dddd/ 755\ndddd/a 644 1 ");
+    try refusedWith(error.LimitExceeded, &.{.{ .{ .name = "x/y/./z/a" }, "" }}, .{ .max_depth = 2 });
+    try attempt(&.{.{ .{ .name = "x/y/z/a" }, "" }}, .{ .max_depth = 3 }, "x/ 755\nx/y/ 755\nx/y/z/ 755\nx/y/z/a 644 1 ");
     const read: u64 = 10;
     const data: [101]u8 = @splat('x');
     try refusedWith(error.LimitExceeded, &.{.{ a, data[0..101] }}, .{ .max_ratio = 5, .ratio_from = 50, .consumed = &read });
@@ -300,6 +302,37 @@ test "holes" {
         try x.finish();
         const st = try s.in.statFile(io, "sparse.db", .{});
         try t.expectEqual(1000, st.size);
+    };
+}
+
+test "every part between holes counts as a block" {
+    for (vectors.made) |v| if (std.mem.eql(u8, v[0], "gnu-sparse-1.0.tar")) {
+        var data: u64 = 0;
+        var holes: u64 = 0;
+        var in: Io.Reader = .fixed(v[1]);
+        var r: tar.Reader = .init(t.allocator, &in, .{});
+        while (try r.next()) |e| if (e.kind == .file) {
+            var buf: [512]u8 = undefined;
+            while (true) {
+                holes += @intFromBool(r.skipHole() > 0);
+                const n = try r.read(&buf);
+                if (n == 0) break;
+                data += n;
+            }
+        };
+        r.deinit();
+        try t.expect(holes > 0);
+        for ([_]u64{ data, data + 4096 * holes }, [_]bool{ false, true }) |max, fits| {
+            var s: Scratch = .{};
+            try s.make();
+            defer s.drop();
+            in = .fixed(v[1]);
+            r = .init(t.allocator, &in, .{});
+            defer r.deinit();
+            var x: Extractor = .init(t.allocator, io, s.in, .{ .max_total = max });
+            defer x.deinit();
+            if (fits) try x.addTar(&r) else try t.expectError(error.LimitExceeded, x.addTar(&r));
+        }
     };
 }
 

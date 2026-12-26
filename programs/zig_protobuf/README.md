@@ -126,7 +126,8 @@ fn greet(gpa: std.mem.Allocator, io: std.Io, net: std.Io.net.Stream, arena: std.
 - A call takes no more requests while 1 MiB of its answers waits (`max_queued`); one answer may
   be larger, so a server bounds what it answers.
 - Sending and receiving take turns, so a client that takes a lot can still cancel, and `stop` is
-  seen. One that takes nothing for a minute is given up (`write_timeout_ms`).
+  seen. One that takes nothing for a minute is given up (`write_timeout_ms`), and so is one that lets
+  4 MiB of answers pile up (`max_unsent`).
 - A connection is closed after 5 minutes without calls, or 4 without a sign of life. A call
   without a deadline can last for as long as the client answers. How many connections there may
   be is for the caller to bound.
@@ -160,11 +161,15 @@ Against programs that are not kept here, on x86_64 Linux on 25 December 2026:
 | `zprotoc --zig_out` | googleapis | 7,481 files of Zig, all as `zig fmt` has them; the 3,835 outside `ads/googleads` type-check in one program |
 | `tools/differential.py` | protoc 37.1, damaged .proto files | 15,600 in one run: both refuse 11,578, both give the same descriptors for 4,022 |
 | `zig build fuzz` | itself: what it writes, it reads again | 2.9 million damaged messages, half of them in a build without safety checks |
+| `tools/codec.py` | Google's Python runtime (upb), protobuf 7.37.1, on 26 December | 1.6 million random and damaged messages and 2.9 million JSON texts: both accept or both refuse, and read the same, but for what [AUDIT.md](AUDIT.md) lists |
 | `tools/grpc_interop.sh` | the interoperability tests of grpc-go 1.86.0, its client with our server, our client with its server, over TCP and TLS 1.3 | all pass: 16 tests of its client, 14 of ours and one with 50 calls at once |
 | `grpc-fuzz` | itself: limits and counts hold after each step | 61,000 conversations with a peer that says anything, half of them in a build without safety checks |
 
 `tools/differential.py` leaves out one difference on purpose: protoc accepts `= -{ ... }` as
 the value of an option and forgets the minus sign; `zprotoc` refuses it.
+
+`grpc-attack`, of `zig build fuzz`, measures what a client can cost a server on purpose. Someone other
+than the author has audited this program: [AUDIT.md](AUDIT.md).
 
 `src/google` is generated from `protos` by `tools/regenerate.sh`, and a test compares the two.
 `protos/README.md` has the sources and checksums of Google's files.

@@ -7,6 +7,10 @@
         "build.zig",
         "build.zig.zon",
         "src",
+        "tools",
+        "README.md",
+        "AUDIT.md",
+        "MUTATIONS.md",
     },
     .dependencies = .{},
 }

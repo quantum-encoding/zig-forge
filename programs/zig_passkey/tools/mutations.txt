@@ -111,8 +111,15 @@ authenticator.zig ==> if (bytes.len > a.info.max_message) return error.RequestTo
 authenticator.zig ==> var stop = now >= end; ==> var stop = now >= end + 5000;
 authenticator.zig ==> if (cancelled or !can_cancel) return error.TimedOut; ==> if (!can_cancel) return error.TimedOut;
 authenticator.zig ==> if (a.stale) try a.openChannel(); ==> 
-authenticator.zig ==> if (with != null and !assertion.data.flags.user_verified) return error.BadResponse; ==> 
-authenticator.zig ==> if (with != null and !created.data.flags.user_verified) return error.BadResponse; ==> 
+authenticator.zig ==> return if (a.verification and !assertion.data.flags.user_verified) error.BadResponse else assertion; ==> _ = a; return assertion;
+authenticator.zig ==> a.verification = with != null or request.user_verification; ==> a.verification = with != null;
+authenticator.zig ==> return a.checked(try .parse(try a.command(ctap.get_next_assertion, false), &request)); ==> return .parse(try a.command(ctap.get_next_assertion, false), &request);
+authenticator.zig ==> if ((with != null or request.user_verification) and !created.data.flags.user_verified) return error.BadResponse; ==> 
+authenticator.zig ==> if ((with != null or request.user_verification) and !created ==> if (with != null and !created
+registration.zig ==> try cose.Key.parseNew(attested.public_key) ==> try cose.Key.parse(attested.public_key)
+cose.zig ==> _ = cbor.parse(item.raw, .ctap2) catch return error.BadKey; ==> 
+cose.zig ==> return if (item.map().?.count() == parameters) key else error.BadKey; ==> return if (parameters != 0) key else error.BadKey;
+authentication.zig ==> updated.sign_count = @max(data.sign_count, record.sign_count); ==> updated.sign_count = data.sign_count;
 ctap.zig ==> _ = cbor.parse(bytes, .ctap2) catch return error.BadRequest; ==> 
 authenticator.zig ==> try pin.check(current, 0); ==> 
 authenticator.zig ==> try pin.check(text, 0); ==> 

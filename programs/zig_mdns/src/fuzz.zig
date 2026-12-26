@@ -231,6 +231,63 @@ fn milliseconds() f64 {
     return @as(f64, @floatFromInt(t.sec)) * 1000 + @as(f64, @floatFromInt(t.nsec)) / 1e6;
 }
 
+/// One engine among hosts that send without pause and may give any source address: how much it
+/// can be made to send, and to whom.
+fn flood(gpa: std.mem.Allocator, seed: u64) !struct { most_multicast: usize, most_unicast: usize } {
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const r = prng.random();
+    var e = try Engine.init(gpa, r, .{});
+    defer e.deinit();
+    var now: i64 = 0;
+    try e.setHost(now, "box", &.{ .{ .address = .{ .ip4 = .{ 192, 0, 2, 10 } }, .prefix = 24 }, .{ .address = .{ .ip6 = .{ 0xfe, 0x80 } ++ @as([13]u8, @splat(0)) ++ .{9} }, .prefix = 64 } });
+    const http = try mdns.ServiceType.parse("_http._tcp");
+    for ([_][]const u8{ "x", "x (2)", "10", "2" }) |l| _ = try e.offer(now, .{ .instance = l, .type = http, .port = 80, .subtypes = &.{"_p"} });
+    _ = try e.ask(now, try http.name(), .PTR);
+    var out: [1452]u8 = undefined;
+    // Bytes and packets in each second.
+    var second: i64 = 0;
+    var multicast: usize = 0;
+    var unicast: usize = 0;
+    var most_multicast: usize = 0;
+    var most_unicast: usize = 0;
+    var scratch: [9100]u8 = undefined;
+    while (now < 120_000) {
+        var m: Maker = .{ .r = r, .out = &scratch };
+        const n = m.message();
+        const near = r.uintLessThan(u8, 4) != 0;
+        const source: mdns.Address = if (r.uintLessThan(u8, 4) == 0) .{ .ip6 = .{ @as(u8, if (near) 0xfe else 0x20), 0x80 } ++ @as([13]u8, @splat(0)) ++ .{r.int(u8)} } else .{ .ip4 = .{ @as(u8, if (near) 192 else 198), 0, 2, r.int(u8) } };
+        e.receive(now, .{
+            .source = source,
+            .source_port = if (r.boolean()) r.int(u16) else 5353,
+            .multicast = r.boolean(),
+            .hops = 255,
+            .bytes = scratch[0..n],
+        });
+        while (e.poll(now, &out)) |o| {
+            if (o.to) |to| {
+                unicast += 1;
+                const on_link = switch (to.address) {
+                    .ip4 => |b| b[0] == 192 and b[3] != 255,
+                    .ip6 => |b| b[0] == 0xfe,
+                };
+                if (!on_link or to.port == 0) return error.SentElsewhere;
+            } else multicast += o.bytes.len;
+        }
+        while (e.nextEvent(now)) |_| {}
+        now += r.intRangeAtMost(i64, 0, 2);
+        if (@divFloor(now, 1000) != second) {
+            second = @divFloor(now, 1000);
+            most_multicast = @max(most_multicast, multicast);
+            most_unicast = @max(most_unicast, unicast);
+            multicast = 0;
+            unicast = 0;
+        }
+    }
+    // Twenty a second after a burst of twenty.
+    if (most_unicast > 41) return error.TooManyAnswers;
+    return .{ .most_multicast = most_multicast, .most_unicast = most_unicast };
+}
+
 /// How long messages of the largest size take that are made to be expensive.
 fn costs(gpa: std.mem.Allocator) !void {
     var prng: std.Random.DefaultPrng = .init(1);
@@ -295,12 +352,72 @@ fn costs(gpa: std.mem.Allocator) !void {
     };
 }
 
+/// The same for many records about our own names, as known answers and in responses.
+fn recordCosts(gpa: std.mem.Allocator) !void {
+    var prng: std.Random.DefaultPrng = .init(1);
+    var out: [1452]u8 = undefined;
+    for ([_]usize{ 64, 512 }) |services| for ([_][]const u8{ mdns.name.service_types, "\x05_t000\x04_tcp\x05local\x00" }) |own| for ([_]bool{ false, true }) |many_types| for ([_]bool{ false, true }) |response| {
+        var e = try Engine.init(gpa, prng.random(), .{ .services = services });
+        defer e.deinit();
+        try e.setHost(0, "box", &.{.{ .address = .{ .ip4 = .{ 192, 0, 2, 10 } }, .prefix = 24 }});
+        for (0..services) |i| {
+            var l: [20]u8 = undefined;
+            var t: [20]u8 = undefined;
+            const kind = try std.fmt.bufPrint(&t, "_t{d:0>3}._tcp", .{if (many_types) i else 0});
+            _ = try e.offer(0, .{ .instance = try std.fmt.bufPrint(&l, "s{d}", .{i}), .type = try .parse(kind), .port = 80 });
+        }
+        var now: i64 = 0;
+        while (now < 20_000) : (now += 5) while (e.poll(now, &out)) |_| {};
+        var m: [mdns.message.max_message]u8 = @splat(0);
+        var n: usize = 12;
+        var records: u16 = 0;
+        while (n + own.len + 25 <= m.len) : (records += 1) {
+            const name = if (records == 0) own else "\xc0\x0c";
+            @memcpy(m[n..][0..name.len], name);
+            n += name.len;
+            // The last service's record, so that all are looked at.
+            const data: []const u8 = if (records != 0) &.{ 0xc0, 12 + 0 } else if (own.ptr == mdns.name.service_types.ptr) "\x05_t511\x04_tcp\x05local\x00" else "\x04s511\xc0\x0c";
+            @memcpy(m[n..][0..8], "\x00\x0c\x00\x01\x00\x00\x11\x94");
+            std.mem.writeInt(u16, m[n + 8 ..][0..2], @intCast(data.len), .big);
+            @memcpy(m[n + 10 ..][0..data.len], data);
+            if (records != 0) std.mem.writeInt(u16, m[n + 10 ..][0..2], 0xc000 | @as(u16, @intCast(12 + own.len + 10)), .big);
+            n += 10 + data.len;
+        }
+        std.mem.writeInt(u16, m[6..8], records, .big);
+        if (response) m[2] = 0x84;
+        const before = milliseconds();
+        for (0..5) |_| e.receive(now, .{ .source = .{ .ip4 = .{ 192, 0, 2, 7 } }, .source_port = 5353, .multicast = true, .hops = 255, .bytes = m[0..n] });
+        if (e.stats.malformed != 0) return error.Malformed;
+        std.debug.print("{d} services, {s}, {s} types, {s}: {d} records, {d:.2} ms\n", .{ services, if (response) "response" else "known", if (many_types) "many" else "one", if (own.ptr == mdns.name.service_types.ptr) "types" else "instances", records, (milliseconds() - before) / 5 });
+    };
+}
+
 /// fuzz SEEDS FIRST_SEED: that many engines, 20000 messages each. fuzz cost: expensive messages.
+/// fuzz flood FIRST_SEED SEEDS: what others can make an engine send.
 pub fn main(init: std.process.Init) !void {
     var args = std.process.Args.Iterator.init(init.minimal.args);
     _ = args.next();
     const what = args.next() orelse "10";
-    if (std.mem.eql(u8, what, "cost")) return costs(init.gpa);
+    if (std.mem.eql(u8, what, "cost")) {
+        try costs(init.gpa);
+        return recordCosts(init.gpa);
+    }
+    if (std.mem.eql(u8, what, "flood")) {
+        const from = try std.fmt.parseInt(u64, args.next() orelse "1", 10);
+        const count = try std.fmt.parseInt(u64, args.next() orelse "20", 10);
+        var bytes: usize = 0;
+        var packets: usize = 0;
+        for (from..from + count) |seed| {
+            const got = flood(init.gpa, seed) catch |e| {
+                std.debug.print("flood, seed {d}: {t}\n", .{ seed, e });
+                return e;
+            };
+            bytes = @max(bytes, got.most_multicast);
+            packets = @max(packets, got.most_unicast);
+        }
+        std.debug.print("{d} floods of two minutes from seed {d}: at most {d} bytes multicast and {d} unicast answers in a second\n", .{ count, from, bytes, packets });
+        return;
+    }
     const seeds = try std.fmt.parseInt(u64, what, 10);
     const first = try std.fmt.parseInt(u64, args.next() orelse "1", 10);
     for (first..first + seeds) |seed| run(init.gpa, seed, 20_000) catch |e| {

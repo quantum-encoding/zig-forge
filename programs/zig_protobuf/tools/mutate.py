@@ -67,6 +67,8 @@ MUTANTS = [
     (G, "src/grpc/channel.zig", "c.id > g.last_stream", "c.id > g.last_stream and c.id == 0", "gRPC: GOAWAY ends calls the server has not seen"),
     (G, "src/grpc/server.zig", 'if (h.request != null) return call.fail(.internal, "more than one request message");', "_ = call;", "gRPC: one request for a unary method"),
     (G, "src/grpc/server.zig", "if (state.vtable.waits and !c.in_ended) return;", "", "gRPC: a unary request waits undecoded"),
+    (G, "src/grpc/server.zig", "if (unsent > s.options.max_unsent) {", "if (false) {", "gRPC: answers that nobody reads"),
+    (G, "src/grpc/channel.zig", "        if (ch.lost) return;\n", "", "gRPC: a connection given up hears nothing"),
     (G, "src/grpc/server.zig", "try ch.lose();\n        } else if", "\n        } else if", "gRPC: a silent connection is given up"),
     (G, "src/grpc/client.zig", 'if (try c.receive(arena) != null) return c.wrong("the server sent more than one response");', "_ = try c.receive(arena);", "gRPC: one response for a unary method"),
     (U, "src/grpc/metadata.zig", "for (value) |c| if (c < 0x20 or c > 0x7e) return error.InvalidMetadata;", "", "gRPC: metadata cannot break out of its field"),

@@ -35,6 +35,11 @@ pub fn build(b: *std.Build) void {
     const fuzz = b.addExecutable(.{ .name = "fuzz", .root_module = fuzz_mod });
     b.step("fuzz", "Build the fuzzer: fuzz SEEDS FIRST_SEED").dependOn(&b.addInstallArtifact(fuzz, .{}).step);
 
+    const read_mod = b.createModule(.{ .root_source_file = b.path("tools/read.zig"), .target = target, .optimize = optimize });
+    read_mod.addImport("zig_mdns", mod);
+    const read = b.addExecutable(.{ .name = "mdns-read", .root_module = read_mod });
+    b.step("compare", "Build the program that tools/compare.py asks").dependOn(&b.addInstallArtifact(read, .{}).step);
+
     const fs_step = b.step("freestanding", "Compile the core for x86_64-freestanding and aarch64-freestanding");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const fs_target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .freestanding, .abi = .none });

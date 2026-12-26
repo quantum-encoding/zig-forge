@@ -121,6 +121,7 @@ test "a key" {
     const offer = (try p.event()).?.login;
     try expectEqualStrings("me", offer.user);
     try expectEqual(p.key.publicKey(), offer.how.key_offer);
+    try expectEqual(null, offer.signature);
     try p.s.answer(true);
     try p.expectHeard(.{ @as(u8, 60), "ssh-ed25519", &blob });
     // The yes to the offer has let nobody in.
@@ -134,6 +135,12 @@ test "a key" {
     try p.signed("me", &p.c.session_id.?, null);
     const login = (try p.event()).?.login;
     try expectEqual(p.key.publicKey(), login.how.key);
+    // Another process can check it from what it knows itself.
+    var buf: [512]u8 = undefined;
+    const signature = ssh.keys.signatureBlob(login.signature.?);
+    try login.how.key.verify(ssh.keys.proofOf(&buf, &p.c.session_id.?, "me", login.how.key).?, &signature);
+    try expectError(error.BadSignature, login.how.key.verify(ssh.keys.proofOf(&buf, &p.c.session_id.?, "root", login.how.key).?, &signature));
+    try expect(ssh.keys.proofOf(&buf, &p.c.session_id.?, &@as([ssh.server.max_user]u8, @splat('x')), login.how.key) != null);
     try p.s.answer(false);
     try p.refused();
     try expectEqual(3, p.s.failures);
@@ -275,6 +282,14 @@ test "sessions" {
         try expectEqual(null, try p.event());
         try p.expectHeard(.{ @as(u8, 100), 51 });
     }
+    // One that the caller forgets is refused when the next one comes.
+    try p.say(.{ @as(u8, 98), 1, "env", true, "A", "b" });
+    try expectEqualStrings("A", (try p.event()).?.channel.request.request.env.name);
+    try p.say(.{ @as(u8, 98), 1, "exec", true, "ls" });
+    try expectEqualStrings("ls", (try p.event()).?.channel.request.request.exec);
+    try p.expectHeard(.{ @as(u8, 100), 51 });
+    try ch.reply(t, 1, true);
+    try p.expectHeard(.{ @as(u8, 99), 51 });
     try p.say(.{ @as(u8, 80), "tcpip-forward", true, "", 0 });
     try expectEqual(null, try p.event());
     try p.expectHeard(.{@as(u8, 82)});

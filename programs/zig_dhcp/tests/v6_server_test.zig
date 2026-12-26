@@ -552,3 +552,23 @@ test "v6: leases of a changed configuration are dropped" {
     try b.restart();
     try testing.expectEqual(0, b.server.table.len);
 }
+
+test "v6: renewing in another's name from elsewhere does not make the lease that place's" {
+    for ([_]message.Type{ .release, .decline }) |t| {
+        var b: Bench = .{};
+        try b.init(&.{world.base});
+        defer b.deinit();
+        const got = try b.get("\x00\x03\x00\x01client");
+        const ias: []const Ia = &.{.{ .items = &.{item(got.address)} }};
+        const w = b.disk.writes;
+        _ = (try b.ask(.{ .type = .renew, .server = mine, .src = a("fe80::bad"), .ias = ias })).?;
+        try testing.expectEqual(w, b.disk.writes);
+        b.now += 3600;
+        _ = (try b.ask(.{ .type = .renew, .server = mine, .src = a("fe80::bad"), .ias = ias })).?;
+        _ = (try b.ask(.{ .type = t, .server = mine, .src = a("fe80::bad"), .ias = ias })).?;
+        const e = b.server.table.byAddress(got.address.bytes).?;
+        try testing.expectEqual(.leased, e.state);
+        _ = (try b.ask(.{ .type = t, .server = mine, .ias = ias })).?;
+        try testing.expect(e.state != .leased);
+    }
+}

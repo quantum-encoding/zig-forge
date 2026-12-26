@@ -436,7 +436,8 @@ pub const Connection = struct {
         defer for (answers.items) |a| std.crypto.secureZero(u8, @constCast(a));
         while (q.next()) |question| {
             const buf = try c.arena.alloc(u8, 1024);
-            const prompt = try std.fmt.allocPrint(c.arena, "{f}", .{shown(question.text)});
+            // Whose words these are: a server could ask for the passphrase of a key as we do.
+            const prompt = try std.fmt.allocPrint(c.arena, "({f}@{s}) {f}", .{ shown(c.client.user_buf[0..c.client.user_len]), c.options.host, shown(question.text) });
             try answers.append(c.arena, try readLine(prompt, buf, question.echo));
         }
         c.client.answer(answers.items) catch |e| return c.broken(e);

@@ -4,7 +4,7 @@
 program and runs its tests, which must fail. It starts only when they pass unchanged. A change
 that does not compile does not count.
 
-Run on 25 December 2026 with the forge's Zig 0.17.0-p2, Debug, x86_64 Linux: **62 of 62 were
+Run on 26 December 2026 with the forge's Zig 0.17.0-p2, Debug, x86_64 Linux: **64 of 64 were
 noticed.** The first run missed five: the encoder's depth, the ranges of Duration and of
 Timestamp (read and written), reserved names, and options kept out of descriptors. Each has a
 test since. Of those for gRPC four were missed at first: the test of a client that does not read
@@ -71,6 +71,8 @@ call was over.
 | gRPC: GOAWAY ends calls the server has not seen | `src/grpc/channel.zig` | caught | GOAWAY: calls that the server saw go on, later ones are over |
 | gRPC: one request for a unary method | `src/grpc/server.zig` | caught | requests that are refused |
 | gRPC: a unary request waits undecoded | `src/grpc/server.zig` | caught | open calls that wait hold little, whatever they sent before |
+| gRPC: answers that nobody reads | `src/grpc/server.zig` | caught | a client that begins calls and does not read how they end is given up |
+| gRPC: a connection given up hears nothing | `src/grpc/channel.zig` | caught | a client that begins calls and does not read how they end is given up |
 | gRPC: a silent connection is given up | `src/grpc/server.zig` | caught | the run ends (crash or no end) |
 | gRPC: one response for a unary method | `src/grpc/client.zig` | caught | answers that are not what they should be |
 | gRPC: metadata cannot break out of its field | `src/grpc/metadata.zig` | caught | binary metadata, padded or not, several in one field |

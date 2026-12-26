@@ -15,6 +15,8 @@ pub const max_key_authorization = max_token + 1 + 43;
 pub const max_names = 100;
 /// RFC 1035 section 2.3.4, without the final dot.
 pub const max_name = 253;
+/// All bodies of one client together, which stay in its arena.
+pub const max_received = 8 * 1024 * 1024;
 /// Longest wait taken from a Retry-After header while polling.
 pub const max_retry_after_s = 60;
 /// Times one request is sent again because of its nonce or a failed connection.

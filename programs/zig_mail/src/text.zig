@@ -42,6 +42,13 @@ pub fn hasControl(s: []const u8) bool {
     return false;
 }
 
+/// UTF-8 without control characters, those from U+0080 to U+009F included.
+pub fn isPlain(s: []const u8) bool {
+    if (hasControl(s) or !std.unicode.utf8ValidateSlice(s)) return false;
+    for (s, 0..) |c, i| if (c == 0xc2 and s[i + 1] < 0xa0) return false;
+    return true;
+}
+
 pub fn allOf(s: []const u8, comptime ok: fn (u8) bool) bool {
     for (s) |c| if (!ok(c)) return false;
     return s.len != 0;

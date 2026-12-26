@@ -419,7 +419,7 @@ test "strangers cannot take all the places, nor all the memory" {
     var m: utp.Mux = .{ .gpa = testing.allocator, .random = prng.random(), .max_sockets = 100 };
     defer m.deinit();
     var b: [2000]u8 = undefined;
-    for (0..1000) |i| _ = try m.receive(here[1], packet(4, @intCast(i * 2), 1, 0, "", &b), 0);
+    for (0..1000) |i| _ = try m.receive(.{ .ip4 = .{ .bytes = .{ 40, 0, @intCast(i / 250), @intCast(i % 250) }, .port = 9 } }, packet(4, @intCast(i * 2), 1, 0, "", &b), 0);
     try testing.expectEqual(25, m.sockets.items.len);
     // Ten seconds later they are forgotten.
     var fixed: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -504,4 +504,23 @@ test "any packets in any order" {
             }
         }
     }
+}
+
+test "strangers who only begin do not keep others out" {
+    var prng: std.Random.DefaultPrng = .init(4);
+    var m: utp.Mux = .{ .gpa = testing.allocator, .random = prng.random(), .max_sockets = 64 };
+    defer m.deinit();
+    var b: [100]u8 = undefined;
+    // One host has two of the sixteen places, and the first who came is not put out by it.
+    for (0..40) |i| try testing.expectEqual(i < 2, try m.receive(.{ .ip4 = .{ .bytes = .{ 30, 0, 0, 1 }, .port = @intCast(i + 1) } }, packet(4, 700, 1, 0, "", &b), 1000 + i));
+    try testing.expectEqual(2, m.sockets.items.len);
+    // Many hosts, as many as somebody cares to make up: the oldest goes.
+    for (0..200) |i| try testing.expect(try m.receive(.{ .ip4 = .{ .bytes = .{ 31, 0, 0, @intCast(i) }, .port = 9 } }, packet(4, 700, 1, 0, "", &b), 2000 + i));
+    try testing.expectEqual(16, m.sockets.items.len);
+    const me: Address = .{ .ip4 = .{ .bytes = .{ 32, 0, 0, 1 }, .port = 9 } };
+    try testing.expect(try m.receive(me, packet(4, 700, 1, 0, "", &b), 3000));
+    const seq = m.sockets.items[m.sockets.items.len - 1].next_seq;
+    for (0..15) |i| try testing.expect(try m.receive(.{ .ip4 = .{ .bytes = .{ 33, 0, 0, @intCast(i) }, .port = 9 } }, packet(4, 700, 1, 0, "", &b), 3001 + i));
+    try testing.expect(try m.receive(me, packet(0, 701, 2, seq -% 1, "x", &b), 3100));
+    try testing.expect(m.accepted() != null);
 }

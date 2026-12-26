@@ -41,6 +41,10 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "The tests; freestanding compile check");
     test_step.dependOn(suite_step);
 
+    const reader = b.addExecutable(.{ .name = "dhcp-read", .root_module = b.createModule(.{ .root_source_file = b.path("tools/read.zig"), .target = target, .optimize = optimize }) });
+    reader.root_module.addImport("zig_dhcp", mod);
+    b.step("compare", "Build the program that tools/compare.py asks").dependOn(&b.addInstallArtifact(reader, .{}).step);
+
     const freestanding = b.step("freestanding", "Compile the cores for x86_64- and aarch64-freestanding");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const m = b.createModule(.{

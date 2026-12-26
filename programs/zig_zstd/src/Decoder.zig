@@ -29,6 +29,9 @@ pub const Options = struct {
     /// As zstd without --long or --memory. RFC 8878 asks for 8 MiB at least, and RFC
     /// 9659 makes that the most for HTTP (`http_window_max`).
     window_max: u64 = 1 << 27,
+    /// The most that a frame may hold, if the caller knows it. A frame with more is
+    /// `error.Corrupt`, and no more memory is taken for its window.
+    content_max: ?u64 = null,
     /// A frame that names a dictionary gets that one. One that names none is decoded
     /// with the first of these, as zstd does.
     dictionaries: []const *const Dictionary = &.{},
@@ -227,7 +230,8 @@ fn begin(d: *Decoder, h: frame.Header.Zstd) Error!void {
     if (h.window > d.options.window_max) return error.WindowTooLarge;
     const dictionary = try choose(d.options.dictionaries, h.dictionary);
     // A frame that is smaller than its window never needs all of it.
-    const keep = std.math.cast(usize, @min(h.window, h.content orelse h.window)) orelse return error.OutOfMemory;
+    const most = @min(h.content orelse h.window, d.options.content_max orelse h.window);
+    const keep = std.math.cast(usize, @min(h.window, most)) orelse return error.OutOfMemory;
     const need = std.math.add(usize, keep, tables.block_max + 2 * block.slack) catch return error.OutOfMemory;
     if (d.memory.len < need) {
         d.gpa.free(d.memory);
@@ -258,7 +262,9 @@ fn decodeBlock(d: *Decoder, h: frame.BlockHeader, b: []const u8) Error!void {
     }
     const at = w.at;
     var limit = d.head.blockMax();
-    if (d.head.content) |n| limit = @intCast(@min(limit, n - d.total));
+    for ([_]?u64{ d.head.content, d.options.content_max }) |max| if (max) |n| {
+        limit = @intCast(@min(limit, n -| d.total));
+    };
     try writeBlock(d.blocks, w, h, b, limit);
     const n = w.at - at;
     d.total += n;

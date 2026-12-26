@@ -1,22 +1,59 @@
-# Mutations: how a message is framed
+# Mutations
 
-Each row breaks one check and runs `zig build test` (Zig 0.17.0-p2, x86_64 Linux, 25 December
-2026). Unmodified, 34 of 34 tests pass.
+Each row breaks one check in the source; `red` means that `zig build test` then fails. Made by `tools/mutate.py` from `tools/mutations.json`, whose entries have the exact edits.
 
-| Broken check | Failing test |
-|---|---|
-| parser: request Content-Length through parseInt | a Content-Length is digits only |
-| parser: response Content-Length through parseInt | a Content-Length is digits only |
-| parser: request coding ends with chunked | a request's Transfer-Encoding is chunked, once, or refused |
-| parser: a second Transfer-Encoding is taken | a request's Transfer-Encoding is chunked, once, or refused |
-| parser: response coding by substring | a response is chunked when its last coding is |
-| parser: a stray LF in a header is taken | a header line has no CR, LF or NUL inside |
-| parseDigits: empty is 0 | sizes and codings that another server reads differently are refused |
-| lib: Content-Length through parseInt | sizes and codings that another server reads differently are refused |
-| lib: chunk size through parseInt | sizes and codings that another server reads differently are refused |
-| lib: space before a chunk size is taken | sizes and codings that another server reads differently are refused |
-| lib: request coding ends with chunked | sizes and codings that another server reads differently are refused |
-| lib: a second Transfer-Encoding is taken | sizes and codings that another server reads differently are refused |
-| lib: response coding by suffix | sizes and codings that another server reads differently are refused |
-| lib: a stray LF in a header is taken | sizes and codings that another server reads differently are refused |
-| lib: a stray LF in a chunk line is taken | sizes and codings that another server reads differently are refused |
+| File | Broken | Result |
+|---|---|---|
+| `src/http/parser.zig` | words after the version | red |
+| `src/http/parser.zig` | any method | red |
+| `src/http/parser.zig` | two hosts | red |
+| `src/http/parser.zig` | no host | red |
+| `src/http/parser.zig` | any host | red |
+| `src/http/parser.zig` | any character in a target | red |
+| `src/http/parser.zig` | two lengths | red |
+| `src/http/parser.zig` | two codings | red |
+| `src/http/parser.zig` | length and chunks, or chunks in HTTP/1.0 | red |
+| `src/http/parser.zig` | a response with length and chunks | red |
+| `src/http/parser.zig` | a response's lengths differ | red |
+| `src/http/parser.zig` | a body for HEAD | red |
+| `src/http/parser.zig` | Connection as one word | red |
+| `src/http/parser.zig` | headers named in Connection stay | red |
+| `src/http/parser.zig` | any header name | red |
+| `src/http/parser.zig` | control characters in values | red |
+| `src/http/parser.zig` | numbers by parseInt | red |
+| `src/http/parser.zig` | parameters hide dots | red |
+| `src/http/parser.zig` | decoded once | red |
+| `src/http/parser.zig` | dots | red |
+| `src/http/parser.zig` | backslash | red |
+| `src/http/parser.zig` | control characters in a path | red |
+| `src/http/parser.zig` | two slashes | red |
+| `src/net.zig` | a chunk without its end | red |
+| `src/net.zig` | any trailer | red |
+| `src/net.zig` | CR without LF ends a chunk's line | red |
+| `src/net.zig` | control characters in a chunk's line | red |
+| `src/net.zig` | blank after a chunk's size | red |
+| `src/net.zig` | the limit on chunks together | red |
+| `src/net.zig` | the limit | red |
+| `src/net.zig` | the budget | red |
+| `src/net.zig` | the budget is not given back | red |
+| `src/net.zig` | the deadline | red |
+| `src/proxy/backend.zig` | a kept connection is not looked at | red |
+| `src/proxy/backend.zig` | no rest | red |
+| `src/proxy/backend.zig` | no end of the rest | red |
+| `src/proxy/backend.zig` | weights | red |
+| `src/lib.zig` | extra bytes from a backend | red |
+| `src/lib.zig` | closed backends are kept | red |
+| `src/lib.zig` | another protocol | red |
+| `src/lib.zig` | the client's word for its address | red |
+| `src/lib.zig` | names with _ | red |
+| `src/lib.zig` | X-Real-IP | red |
+| `src/lib.zig` | TRACE | red |
+| `src/lib.zig` | the limit for each client | red |
+| `src/lib.zig` | a body after HEAD | red |
+| `src/lib.zig` | no 100 Continue | red |
+| `src/lib.zig` | 100 Continue for too much | red |
+| `src/proxy/router.zig` | hosts with port | red |
+| `src/proxy/router.zig` | hosts by case | red |
+| `src/proxy/router.zig` | a pattern's ends overlap | red |
+| `src/http/parser.zig` | a broken escape ends the second look | red |
+| `src/http/parser.zig` | broken escapes in a path | red |

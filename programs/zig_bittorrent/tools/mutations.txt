@@ -267,7 +267,7 @@ One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet,
 --->
         if (p.choked or s.failed) return s.refuse(p, b);
 === swarm-refusals swarm.zig refusals without end
-        if (waiting(p) > output_mark * 2) return error.ProtocolError;
+        try keepsUp(p);
         if (p.answers()) try s.send(p, .{ .reject = b });
 --->
         if (p.answers()) try s.send(p, .{ .reject = b });
@@ -448,7 +448,7 @@ if (later >= 2) s.lose
 --->
  or (distance != 1 and spare > 1 << 40)) return;
 === utp-half utp.zig strangers may take all the places
-            if (half >= @max(m.max_sockets / 4, 1)) return false;
+            if (half >= places) m.remove(oldest);
 --->
 === utp-syn utp.zig a connection is there before the other side has shown its address
         if (was == .accepted and s.state == .connected) {
@@ -600,7 +600,7 @@ if ((read_only or !read_only) and d.proof
                 if (c.good(now)) return;
 --->
 === dht-host dht.zig one host with many identities
-            if (!isLocal(n.address) and sameHost(c.node.address, n.address)) return;
+            if (!isLocal(n.address) and address.sameParty(c.node.address, n.address)) return;
         };
         const new
 --->
@@ -649,3 +649,66 @@ return if (now >= x.at) x else null;
     .{ .bytes = &.{ 100, 64 }, .bits = 10 },
 --->
     .{ .bytes = &.{ 100, 64 }, .bits = 16 },
+=== slot-kept swarm.zig a peer that wants nothing keeps its slot
+                try s.choke(p);
+            },
+--->
+            },
+=== unread-cancel swarm.zig requests taken back are answered whether that is read or not
+            .cancel => |b| {
+                try keepsUp(p);
+--->
+            .cancel => |b| {
+=== unread-choke swarm.zig interest is answered whether that is read or not
+            .interested => {
+                try keepsUp(p);
+--->
+            .interested => {
+=== known-pieces swarm.zig pieces are begun whose hash is not known
+            if (s.missing != 0) bits &= s.known.masks[w];
+--->
+=== hash-rest swarm.zig all files are looked through for each message
+        p.hashes_rest_until = now + 1000;
+--->
+=== party-64 address.zig each address of a network is another party
+    if (a == .ip6 and b == .ip6 and
+--->
+    if (a == .ip6 and b == .ip4 and
+=== party-local address.zig a local network is one party
+a.ip6.bytes[0] & 0xe0 == 0x20) return
+--->
+a.ip6.bytes[0] != 0) return
+=== bidi path.zig marks that turn Arabic text
+        0x061c, 0x200b
+--->
+        0x200b
+=== utp-half-own utp.zig one host takes all the places of those who only begin
+            if (own >= @max(places / 8, 1)) return false;
+--->
+=== utp-half-full utp.zig the first who begin keep the places
+            if (half >= places) m.remove(oldest);
+--->
+            if (half >= places) return false;
+=== utp-half-newest utp.zig the newest of those who only begin goes
+s.begun_at < m.sockets.items[oldest].begun_at
+--->
+s.begun_at > m.sockets.items[oldest].begun_at
+=== sizes-list bencode.zig lists grow a little at a time
+std.ArrayList(Value) = try .initCapacity(p.arena, p.size());
+--->
+std.ArrayList(Value) = .empty;
+=== stall-kept swarm.zig who reads nothing keeps its slot until the next round
+            if (p.closing or p.choked or !p.stalled(now)) continue;
+--->
+            if (p.closing or p.choked or p.still_since != null) continue;
+=== stall-round swarm.zig who reads nothing is chosen again
+p.interested_in_us and !p.stalled(now) and (better
+--->
+p.interested_in_us and (better
+=== stall-moved swarm.zig who reads slowly is taken for one who does not read
+        if (n != 0) p.moved = true;
+--->
+=== slot-host swarm.zig how many slots a host has does not matter
+.{ own, p.stalls, p.waits_since }
+--->
+.{ @min(own, 0), p.stalls, p.waits_since }

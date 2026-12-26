@@ -17,8 +17,8 @@ comptime {
     _ = @import("handlers/tokens.zig");
     _ = @import("handlers/settings.zig");
     _ = @import("router.zig");
-    // router.zig has no tests yet — stubs only. Re-add when handler
-    // dispatch lands in #64.
+    _ = @import("head.zig");
+    _ = @import("server.zig");
 }
 
 test "scaffold compiles" {

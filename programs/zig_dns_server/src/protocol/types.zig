@@ -168,6 +168,20 @@ pub const RecordType = enum(u16) {
     DLV = 32769, // DNSSEC lookaside validation
     _,
 
+    /// The types a zone may hold, by their names or as TYPE123 (RFC 3597 section 5). None that
+    /// only exist in questions, no OPT, and no DNAME, whose answers would have to be made up.
+    pub fn fromText(text: []const u8) ?RecordType {
+        const named = [_]RecordType{ .A, .NS, .CNAME, .SOA, .PTR, .MX, .TXT, .AAAA, .SRV, .DS, .CDS, .SSHFP, .TLSA, .SMIMEA, .SPF, .CAA };
+        for (named) |t| if (std.ascii.eqlIgnoreCase(text, @tagName(t))) return t;
+        if (text.len < 5 or !std.ascii.eqlIgnoreCase(text[0..4], "TYPE")) return null;
+        for (text[4..]) |c| if (!std.ascii.isDigit(c)) return null;
+        const n = std.fmt.parseInt(u16, text[4..], 10) catch return null;
+        return switch (n) {
+            0, 39, 41, 128...255 => null,
+            else => @enumFromInt(n),
+        };
+    }
+
     pub fn toString(self: RecordType) []const u8 {
         return switch (self) {
             .A => "A",
@@ -327,6 +341,37 @@ pub const Name = struct {
         return buf[0..out_pos];
     }
 
+    /// A whole name at the start of `data`, without pointers. Null if there is none.
+    pub fn fromWire(data: []const u8) ?Name {
+        var at: usize = 0;
+        while (true) {
+            if (at >= data.len or at >= MAX_NAME_LENGTH or data[at] > MAX_LABEL_LENGTH) return null;
+            if (data[at] == 0) break;
+            at += 1 + @as(usize, data[at]);
+        }
+        var name: Name = .{ .len = @intCast(at + 1) };
+        @memcpy(name.data[0..name.len], data[0..name.len]);
+        return name;
+    }
+
+    /// Without its first label. Not for the root.
+    pub fn parent(self: *const Name) Name {
+        const cut = 1 + self.data[0];
+        var name: Name = .{ .len = self.len - cut };
+        @memcpy(name.data[0..name.len], self.data[cut..self.len]);
+        return name;
+    }
+
+    /// With one more label in front, if there is room.
+    pub fn child(self: *const Name, label: []const u8) ?Name {
+        if (label.len + 1 + self.len > MAX_NAME_LENGTH) return null;
+        var name: Name = .{ .len = @intCast(label.len + 1 + self.len) };
+        name.data[0] = @intCast(label.len);
+        @memcpy(name.data[1..][0..label.len], label);
+        @memcpy(name.data[1 + label.len ..][0..self.len], self.wireFormat());
+        return name;
+    }
+
     /// Get wire format bytes
     pub fn wireFormat(self: *const Name) []const u8 {
         return self.data[0..self.len];
@@ -342,17 +387,17 @@ pub const Name = struct {
         return true;
     }
 
-    /// Check if this name is a subdomain of parent
-    pub fn isSubdomainOf(self: *const Name, parent: *const Name) bool {
-        if (self.len < parent.len) return false;
-        if (parent.len == 1 and parent.data[0] == 0) return true; // Everything is under root
+    /// Check if this name is a `above` or below it
+    pub fn isSubdomainOf(self: *const Name, above: *const Name) bool {
+        if (self.len < above.len) return false;
+        if (above.len == 1 and above.data[0] == 0) return true; // Everything is under root
 
-        const offset = self.len - parent.len;
+        const offset = self.len - above.len;
         // The parent has to start where one of the labels does.
         var pos: usize = 0;
         while (pos < offset) pos += 1 + @as(usize, self.data[pos]);
         if (pos != offset) return false;
-        for (parent.data[0..parent.len], 0..) |b, i| {
+        for (above.data[0..above.len], 0..) |b, i| {
             if (std.ascii.toLower(self.data[offset + i]) != std.ascii.toLower(b)) return false;
         }
         return true;
@@ -380,8 +425,8 @@ pub const Name = struct {
 
 /// Maximum RDATA length
 pub const MAX_RDATA_LENGTH = 65535;
-/// Typical RDATA buffer size
-pub const RDATA_BUFFER_SIZE = 512;
+/// Room for the data of one record, which has to hold an SOA with its names written out: 530.
+pub const RDATA_BUFFER_SIZE = 1024;
 
 /// Resource Record
 pub const ResourceRecord = struct {
@@ -450,29 +495,11 @@ pub const MXRecord = struct {
 
     pub fn fromRdata(rdata: []const u8) ?MXRecord {
         if (rdata.len < 3) return null;
-        var mx = MXRecord{
+        const mx = MXRecord{
             .preference = std.mem.readInt(u16, rdata[0..2], .big),
-            .exchange = Name{},
+            .exchange = Name.fromWire(rdata[2..]) orelse return null,
         };
-
-        // Parse exchange name
-        var pos: usize = 2;
-        var name_pos: usize = 0;
-        while (pos < rdata.len) {
-            const label_len = rdata[pos];
-            if (label_len == 0) {
-                mx.exchange.data[name_pos] = 0;
-                mx.exchange.len = @intCast(name_pos + 1);
-                break;
-            }
-            if (pos + 1 + label_len > rdata.len) return null;
-            mx.exchange.data[name_pos] = label_len;
-            name_pos += 1;
-            @memcpy(mx.exchange.data[name_pos..][0..label_len], rdata[pos + 1 ..][0..label_len]);
-            name_pos += label_len;
-            pos += 1 + label_len;
-        }
-
+        if (mx.exchange.len != rdata.len - 2) return null;
         return mx;
     }
 };
@@ -487,6 +514,17 @@ pub const SOARecord = struct {
     expire: u32,
     minimum: u32, // Negative cache TTL
 
+    /// With its names whole, as `Parser` and zones have them.
+    pub fn fromRdata(rdata: []const u8) ?SOARecord {
+        const mname = Name.fromWire(rdata) orelse return null;
+        const rname = Name.fromWire(rdata[mname.len..]) orelse return null;
+        const at = @as(usize, mname.len) + rname.len;
+        if (rdata.len != at + 20) return null;
+        var n: [5]u32 = undefined;
+        for (&n, 0..) |*v, i| v.* = std.mem.readInt(u32, rdata[at + 4 * i ..][0..4], .big);
+        return .{ .mname = mname, .rname = rname, .serial = n[0], .refresh = n[1], .retry = n[2], .expire = n[3], .minimum = n[4] };
+    }
+
     pub fn defaultTTL(self: *const SOARecord) u32 {
         return self.minimum;
     }
@@ -500,7 +538,7 @@ pub const TXTRecord = struct {
     pub fn fromRdata(rdata: []const u8) ?TXTRecord {
         if (rdata.len == 0) return null;
         const txt_len = rdata[0];
-        if (rdata.len < 1 + txt_len) return null;
+        if (rdata.len - 1 < txt_len) return null;
 
         var txt = TXTRecord{};
         txt.len = txt_len;

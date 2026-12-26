@@ -119,7 +119,7 @@ pub fn handleSeen(request: *http.Server.Request, ctx: router.HandlerCtx) router.
     // JSON object here ({"upTo": N}).
     const SEEN_BODY_LIMIT: usize = 256;
     var body_buf: [256]u8 = undefined;
-    const body_reader = request.readerExpectNone(&body_buf);
+    const body_reader = request.readerExpectContinue(&body_buf) catch return invalidRequest("Failed to read body");
     const body = body_reader.allocRemaining(ctx.allocator, .limited(SEEN_BODY_LIMIT)) catch {
         return invalidRequest("Failed to read body");
     };

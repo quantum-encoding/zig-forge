@@ -112,7 +112,7 @@ pub fn verify(gpa: std.mem.Allocator, response: Response, options: Options) Erro
     // 14 to 17.
     try checkData(&data, options.rp_id, !options.conditional, options.user_verification);
     // 20.
-    const key = try cose.Key.parse(attested.public_key);
+    const key = try cose.Key.parseNew(attested.public_key);
     if (std.mem.findScalar(cose.Algorithm, options.algorithms, key.algorithm) == null) return error.AlgorithmNotOffered;
     // 21, 22.
     const format = attestation.Format.from(format_name) orelse return error.UnsupportedAttestationFormat;

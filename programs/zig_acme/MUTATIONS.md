@@ -15,6 +15,9 @@ Three did not compile and were written differently. The second run was of these 
 runs, besides tests, the code that writes certificate times, PEM and file names was changed so as
 to have no unreachable error paths.
 
+26 Dec 2026: all of them again, with the last seven of the table: 76 mutations, 76 red. Two of the
+seven did not compile at first and were written differently; `directory-owner` ran by itself.
+
 `src/os/http.zig`, `src/os/manager.zig` and the programs have no mutations; `tools/pebble.py` is
 what tests them.
 
@@ -89,3 +92,10 @@ what tests them.
 | `set-leak`: old sets are never freed | `zerve/src/live_tls.zig` | red | live_tls.test.a set lives until its last connection closes; server.test.certificates are replaced under open connections |
 | `set-stale`: connections keep getting the first set | `zerve/src/live_tls.zig` | red | live_tls.test.a set lives until its last connection closes; live_tls.test.taking and replacing sets from several threads; server.test.certificates are replaced under open connections |
 | `challenge-requests`: requests are answered on a tls-alpn-01 check | `zerve/src/server.zig` | red | server.test.certificates are replaced under open connections |
+| `total-time`: slow answers can take any time | `zig_acme/src/client.zig` | red | client_test.test.a slow server and one that says much |
+| `total-bound`: the responses together may be of any length | `zig_acme/src/client.zig` | red | the suite hung |
+| `suggested-again`: a server that always suggests renewal gets an order every minute | `zig_acme/src/renewal.zig` | red | renewal.decltest.decide |
+| `webroot-leftover`: an answer left over from a crash stops every later attempt | `zig_acme/src/os/solvers.zig` | red | solvers.test.Webroot: an answer left over from a crash |
+| `retry-life`: Retry-After may outlast the certificate | `zig_acme/src/renewal.zig` | red | renewal.decltest.backoff |
+| `age`: a certificate's age is not known | `zig_acme/src/os/store.zig` | red | store.test.files, their modes and their replacement |
+| `directory-owner`: another user's directory is used | `zig_acme/src/os/store.zig` | red | store.test.files, their modes and their replacement |

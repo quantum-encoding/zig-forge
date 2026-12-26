@@ -53,6 +53,15 @@ pub fn build(b: *std.Build) void {
     serve.addImport("zig_ssh", mod);
     b.step("serve", "Build the server for tools/interop.py").dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "zig-ssh-serve", .root_module = serve }), .{}).step);
 
+    // Long runs of attacks (tools/attack), always with the safety checks.
+    const attack = b.step("attack", "Build zig-ssh-attack and zig-ssh-files");
+    const safe = library(b, b.createModule(options(b, "src/root.zig", target, Optimize.ReleaseSafe)), target, Optimize.ReleaseSafe);
+    for ([_][]const u8{ "attack", "files" }) |name| {
+        const root = b.createModule(options(b, b.fmt("tools/attack/{s}.zig", .{name}), target, Optimize.ReleaseSafe));
+        root.addImport("zig_ssh", safe);
+        attack.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = b.fmt("zig-ssh-{s}", .{name}), .root_module = root }), .{}).step);
+    }
+
     // Records OpenSSH's side of a connection for the tests (tools/record.sh).
     const record = b.createModule(options(b, "tools/record.zig", target, optimize));
     record.addImport("zig_ssh", mod);

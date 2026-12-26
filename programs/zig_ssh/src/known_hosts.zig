@@ -103,12 +103,18 @@ fn hashMatches(text: []const u8, name: []const u8) bool {
     if (text.len != 3 + hash_text + 1 + hash_text or !std.mem.startsWith(u8, text, "|1|") or text[3 + hash_text] != '|') return false;
     var salt: [HmacSha1.mac_length]u8 = undefined;
     var hash: [HmacSha1.mac_length]u8 = undefined;
-    const decoder = std.base64.standard.Decoder;
-    decoder.decode(&salt, text[3..][0..hash_text]) catch return false;
-    decoder.decode(&hash, text[3 + hash_text + 1 ..]) catch return false;
+    if (!decode20(&salt, text[3..][0..hash_text]) or !decode20(&hash, text[3 + hash_text + 1 ..])) return false;
     var mac: [HmacSha1.mac_length]u8 = undefined;
     HmacSha1.create(&mac, name, &salt);
     return std.mem.eql(u8, &mac, &hash);
+}
+
+/// Without its padding a text of the same length is 21 bytes.
+fn decode20(out: *[HmacSha1.mac_length]u8, text: []const u8) bool {
+    const decoder = std.base64.standard.Decoder;
+    if ((decoder.calcSizeForSlice(text) catch return false) != out.len) return false;
+    decoder.decode(out, text) catch return false;
+    return true;
 }
 
 pub const max_line = max_name + 1 + keys.PublicKey.line_length + 1;

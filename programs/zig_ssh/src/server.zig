@@ -46,6 +46,8 @@ pub const Login = struct {
         key: keys.PublicKey,
         password: []const u8,
     },
+    /// Of a `key`: the user's, over `keys.proofOf`, for a caller that checks it in another process.
+    signature: ?[64]u8 = null,
 };
 
 pub const Event = union(enum) {
@@ -180,7 +182,7 @@ pub const Server = struct {
                 try w.bytes(unsigned);
                 key.verify(w.written(), sig) catch return s.refuse();
                 s.asked = .proof;
-                return .{ .login = .{ .user = s.user(), .how = .{ .key = key } } };
+                return .{ .login = .{ .user = s.user(), .how = .{ .key = key }, .signature = keys.parseSignature(sig) catch unreachable } };
             },
             .password => {
                 if (!s.config.passwords) return s.refuse();

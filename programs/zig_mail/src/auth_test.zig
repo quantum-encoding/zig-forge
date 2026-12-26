@@ -1,6 +1,7 @@
 //! DKIM, SPF, DMARC, ARC and Authentication-Results against the RFCs' own examples.
 
 const std = @import("std");
+const Sha256 = std.crypto.hash.sha2.Sha256;
 const mail = @import("zig_mail");
 const t = std.testing;
 const dkim = mail.dkim;
@@ -142,23 +143,21 @@ test "RFC 6376 section 3.4.5" {
     defer arena.deinit();
     const a = arena.allocator();
     const src = try dkim.Source.init(a, "A: X\r\nB : Y\t\r\n\tZ  \r\n\r\n C \r\nD \t E\r\n\r\n\r\n");
-    var relaxed: std.ArrayList(u8) = .empty;
-    var simple: std.ArrayList(u8) = .empty;
-    for (src.fields) |f| {
-        try dkim.appendField(a, &relaxed, f, .relaxed);
-        try dkim.appendField(a, &simple, f, .simple);
-        try relaxed.appendSlice(a, "\r\n");
-        try simple.appendSlice(a, "\r\n");
-    }
-    try t.expectEqualStrings("a:X\r\nb:Y Z\r\n", relaxed.items);
-    try t.expectEqualStrings("A: X\r\nB : Y\t\r\n\tZ  \r\n", simple.items);
     const h = struct {
         fn of(s: []const u8) [32]u8 {
             var out: [32]u8 = undefined;
-            std.crypto.hash.sha2.Sha256.hash(s, &out, .{});
+            Sha256.hash(s, &out, .{});
             return out;
         }
     }.of;
+    for ([_]dkim.Canon{ .relaxed, .simple }, [_][]const u8{ "a:X\r\nb:Y Z\r\n", "A: X\r\nB : Y\t\r\n\tZ  \r\n" }) |canon, want| {
+        var hash: Sha256 = .init(.{});
+        for (src.fields) |f| {
+            dkim.hashField(&hash, f, canon);
+            hash.update("\r\n");
+        }
+        try t.expectEqual(h(want), hash.finalResult());
+    }
     try t.expectEqual(h(" C\r\nD E\r\n"), dkim.hashBody(src.body, .relaxed, null).?);
     try t.expectEqual(h(" C \r\nD \t E\r\n"), dkim.hashBody(src.body, .simple, null).?);
     try t.expectEqual(h(" C"), dkim.hashBody(src.body, .relaxed, 2).?);
@@ -428,7 +427,7 @@ fn signByHand(a: std.mem.Allocator, m: []const u8, names: []const u8, body: []co
     const src = try dkim.Source.init(a, m);
     var out: mail.text.List = .empty;
     try out.print(a, "DKIM-Signature: v=1; a=ed25519-sha256; c=relaxed/relaxed; d=football.example.com; s=brisbane; h={s}; bh={b64};{s} b=", .{ names, &dkim.hashBody(body, .relaxed, null).?, more });
-    return std.mem.concat(a, u8, &.{ try dkim.finish(a, &out, &key, try dkim.signedHeader(a, src.fields, names, dkim.fieldOf("DKIM-Signature", out.items), .relaxed)), m });
+    return std.mem.concat(a, u8, &.{ try dkim.finish(a, &out, &key, try dkim.headerHash(a, src.fields, names, dkim.fieldOf("DKIM-Signature", out.items), .relaxed)), m });
 }
 
 test "signatures as others make them" {
@@ -531,7 +530,7 @@ test "signed, sealed and verified" {
 
 /// One more ARC set, with a cv=, signed names and further tags of the caller's choice. `signed` keeps what the
 /// seals sign (RFC 8617 section 5.1.1).
-fn sealByHand(a: std.mem.Allocator, signed: *mail.text.List, m: []const u8, n: usize, cv: []const u8, names: []const u8, more: []const u8) ![]const u8 {
+fn sealByHand(a: std.mem.Allocator, signed: *Sha256, m: []const u8, n: usize, cv: []const u8, names: []const u8, more: []const u8) ![]const u8 {
     var seed: [32]u8 = undefined;
     try std.base64.standard.Decoder.decode(&seed, std.mem.trimEnd(u8, piece("ed25519 seed"), "\n"));
     const key: dkim.PrivateKey = try .fromSeed(seed);
@@ -541,15 +540,14 @@ fn sealByHand(a: std.mem.Allocator, signed: *mail.text.List, m: []const u8, n: u
     var out: mail.text.List = .empty;
     try out.print(a, "ARC-Seal: {s}; a=ed25519-sha256; cv={s}; d=football.example.com; s=brisbane; b=", .{ first, cv });
     for ([_][]const u8{ "ARC-Authentication-Results", "ARC-Message-Signature" }, [_][]const u8{ results, signature }) |name, raw| {
-        try dkim.appendField(a, signed, dkim.fieldOf(name, raw[0 .. raw.len - 2]), .relaxed);
-        try signed.appendSlice(a, "\r\n");
+        dkim.hashField(signed, dkim.fieldOf(name, raw[0 .. raw.len - 2]), .relaxed);
+        signed.update("\r\n");
     }
-    const start = signed.items.len;
-    try dkim.appendField(a, signed, dkim.fieldOf("ARC-Seal", out.items), .relaxed);
-    const seal = try dkim.finish(a, &out, &key, signed.items);
-    signed.items.len = start;
-    try dkim.appendField(a, signed, dkim.fieldOf("ARC-Seal", seal[0 .. seal.len - 2]), .relaxed);
-    try signed.appendSlice(a, "\r\n");
+    var own = signed.*;
+    dkim.hashField(&own, dkim.fieldOf("ARC-Seal", out.items), .relaxed);
+    const seal = try dkim.finish(a, &out, &key, own.finalResult());
+    dkim.hashField(signed, dkim.fieldOf("ARC-Seal", seal[0 .. seal.len - 2]), .relaxed);
+    signed.update("\r\n");
     return std.mem.concat(a, u8, &.{ seal, signature, results, m });
 }
 
@@ -568,7 +566,7 @@ test "chains that are well signed and still wrong" {
     }, 0..) |c, i| {
         errdefer std.debug.print("case {d}\n", .{i});
         var zone: Zone = .{ .entries = &rfc_zone };
-        var signed: mail.text.List = .empty;
+        var signed: Sha256 = .init(.{});
         const one = try sealByHand(a, &signed, unsigned_message, 1, c[0], "from", "");
         const two = try sealByHand(a, &signed, one, 2, c[1], c[2], "");
         try t.expectEqual(c[3], (try mail.arc.verify(a, two, zone.resolver())).status);
@@ -578,9 +576,49 @@ test "chains that are well signed and still wrong" {
     }
     var zone: Zone = .{ .entries = &rfc_zone };
     for ([_]mail.arc.Status{ .fail, .pass }, 0..) |want, n| {
-        var signed: mail.text.List = .empty;
+        var signed: Sha256 = .init(.{});
         try t.expectEqual(want, (try mail.arc.verify(a, try sealByHand(a, &signed, unsigned_message, n, "none", "from", ""), zone.resolver())).status);
     }
+}
+
+test "a large header costs its size once, however many signatures cover it" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const key: dkim.PrivateKey = try .fromSeed(@splat(1));
+    var zone: Zone = .{ .entries = &.{txt("s._domainkey.a.example", try std.fmt.allocPrint(a, "k=ed25519; p={b64}", .{&key.ed25519.public_key.toBytes()}))} };
+    const o: dkim.SignOptions = .{ .domain = "a.example", .selector = "s", .key = &key, .now = 0 };
+    const long: [400_000]u8 = @splat('x');
+    var m: []const u8 = "From: a@a.example\r\nSubject: " ++ long ++ "\r\n x\r\n\r\nHi.\r\n";
+    const src = try dkim.Source.init(a, m);
+    for (0..8) |_| m = try std.mem.concat(a, u8, &.{ try dkim.signFields(a, src, "from:subject", "DKIM-Signature", "v=1", o), m });
+    for (0..50) |i| m = try std.mem.concat(a, u8, &.{ try mail.arc.seal(a, m, .{
+        .domain = o.domain,
+        .selector = o.selector,
+        .key = o.key,
+        .now = 0,
+        .results = if (i == 0) "mx; none (" ++ long ++ "\r\n )" else "mx; none",
+        .chain = .{ .status = if (i == 0) .none else .pass, .sets = i },
+    }), m });
+    var fixed: std.heap.FixedBufferAllocator = .init(try a.alloc(u8, 2 * m.len));
+    const r = try dkim.verify(fixed.allocator(), m, zone.resolver(), .{ .now = 0 });
+    for (r) |x| try t.expectEqual(dkim.Status.pass, x.status);
+    try t.expectEqual(8, r.len);
+    fixed.reset();
+    const chain = try mail.arc.verify(fixed.allocator(), m, zone.resolver());
+    try t.expectEqual(mail.arc.Status.pass, chain.status);
+    try t.expectEqual(50, chain.sets);
+}
+
+test "a header over 1 MiB is not looked at" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const long: [1 << 20]u8 = @splat('x');
+    var zone: Zone = .{ .entries = &.{} };
+    try t.expectError(error.HeaderTooLarge, dkim.verify(a, "Subject: " ++ long ++ "\r\n\r\n", zone.resolver(), .{ .now = 0 }));
+    try t.expectError(error.HeaderTooLarge, mail.arc.verify(a, "Subject: " ++ long ++ "\r\n\r\n", zone.resolver()));
+    try t.expectEqual(0, (try dkim.verify(a, "\r\n" ++ long, zone.resolver(), .{ .now = 0 })).len);
 }
 
 test "an older signature over a part of the body does not count" {
@@ -592,7 +630,7 @@ test "an older signature over a part of the body does not count" {
     while (dkim.hashBody(body, .relaxed, whole + 1) != null) whole += 1;
     for ([_][]const u8{ "", try std.fmt.allocPrint(a, "; l={d}", .{whole}) }, [_]usize{ 0, 2 }) |more, oldest| {
         var zone: Zone = .{ .entries = &rfc_zone };
-        var signed: mail.text.List = .empty;
+        var signed: Sha256 = .init(.{});
         const one = try sealByHand(a, &signed, unsigned_message, 1, "none", "from", more);
         try t.expectEqual(mail.arc.Status.pass, (try mail.arc.verify(a, one, zone.resolver())).status);
         const r = try mail.arc.verify(a, try sealByHand(a, &signed, one, 2, "pass", "from", ""), zone.resolver());

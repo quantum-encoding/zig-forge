@@ -1,29 +1,12 @@
-//! ═══════════════════════════════════════════════════════════════════════════
-//! DNS Zone Management
-//! ═══════════════════════════════════════════════════════════════════════════
+//! Zones: the text of RFC 1035 master files in, and who answers for a name out.
 //!
-//! Zone storage and lookup with support for:
-//! • RFC 1035 zone file format parsing
-//! • Hot reload via file watching
-//! • DNSSEC signing integration
-//! • Wildcard record support
-//!
+//! A file is taken whole or refused, with the line in `ZoneParser.line`: a record left out in
+//! silence would be answered with "no such name". `$INCLUDE`, `$GENERATE` and record types
+//! that are not in `RecordType.fromText` are refused; RFC 3597's `TYPE123 \# 2 abcd` works
+//! for any type but DNAME.
 
 const std = @import("std");
 const types = @import("../protocol/types.zig");
-
-/// Simple mutex wrapper using pthread (Mutex removed in Zig 0.16)
-const Mutex = struct {
-    inner: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER,
-
-    pub fn lock(self: *Mutex) void {
-        _ = std.c.pthread_mutex_lock(&self.inner);
-    }
-
-    pub fn unlock(self: *Mutex) void {
-        _ = std.c.pthread_mutex_unlock(&self.inner);
-    }
-};
 
 const Name = types.Name;
 const RecordType = types.RecordType;
@@ -31,16 +14,9 @@ const Class = types.Class;
 const ResourceRecord = types.ResourceRecord;
 const SOARecord = types.SOARecord;
 
-/// Maximum records per zone
-pub const MAX_RECORDS_PER_ZONE = 65536;
-/// Maximum zones
-pub const MAX_ZONES = 256;
+/// The largest file that is read.
+pub const max_file = 256 << 20;
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Zone Record Entry
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// A DNS record entry in a zone
 pub const ZoneRecord = struct {
     name: Name,
     rtype: RecordType,
@@ -49,7 +25,10 @@ pub const ZoneRecord = struct {
     rdata: [types.RDATA_BUFFER_SIZE]u8 = undefined,
     rdlength: u16 = 0,
 
-    /// Convert to ResourceRecord for response
+    pub fn data(self: *const ZoneRecord) []const u8 {
+        return self.rdata[0..self.rdlength];
+    }
+
     pub fn toResourceRecord(self: *const ZoneRecord) ResourceRecord {
         var rr = ResourceRecord{
             .name = self.name,
@@ -58,815 +37,758 @@ pub const ZoneRecord = struct {
             .ttl = self.ttl,
             .rdlength = self.rdlength,
         };
-        @memcpy(rr.rdata[0..self.rdlength], self.rdata[0..self.rdlength]);
+        @memcpy(rr.rdata[0..self.rdlength], self.data());
         return rr;
     }
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Zone
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// DNS Zone
-pub const Zone = struct {
-    allocator: std.mem.Allocator,
-
-    /// Zone origin (e.g., "example.com")
-    origin: Name,
-
-    /// SOA record
-    soa: ?SOARecord = null,
-
-    /// All records in the zone
-    records: std.ArrayListUnmanaged(ZoneRecord) = .empty,
-
-    /// Zone file path for hot reload
-    file_path: ?[]const u8 = null,
-
-    /// Last modification time
-    last_modified: i128 = 0,
-
-    /// DNSSEC enabled
-    dnssec_enabled: bool = false,
-
-    pub fn init(allocator: std.mem.Allocator, origin: Name) Zone {
-        return .{
-            .allocator = allocator,
-            .origin = origin,
-            .records = .empty,
-        };
+const NameContext = struct {
+    pub fn hash(_: NameContext, name: Name) u64 {
+        var lower: [types.MAX_NAME_LENGTH]u8 = undefined;
+        return std.hash.Wyhash.hash(0, std.ascii.lowerString(&lower, name.wireFormat()));
     }
-
-    pub fn deinit(self: *Zone) void {
-        self.records.deinit(self.allocator);
-        if (self.file_path) |path| {
-            self.allocator.free(path);
-        }
-    }
-
-    /// Add a record to the zone
-    pub fn addRecord(self: *Zone, record: ZoneRecord) !void {
-        try self.records.append(self.allocator, record);
-
-        // Extract SOA if this is one
-        if (record.rtype == .SOA) {
-            self.soa = parseSOAFromRdata(record.rdata[0..record.rdlength]);
-        }
-    }
-
-    /// Find records matching name and type
-    pub fn findRecords(
-        self: *const Zone,
-        name: *const Name,
-        rtype: RecordType,
-        results: []ResourceRecord,
-    ) usize {
-        var count: usize = 0;
-
-        for (self.records.items) |*record| {
-            if (count >= results.len) break;
-
-            // Check type match (ANY matches all)
-            const type_match = (rtype == .ANY or record.rtype == rtype);
-            if (!type_match) continue;
-
-            // Check name match (exact or wildcard)
-            if (record.name.eql(name)) {
-                results[count] = record.toResourceRecord();
-                count += 1;
-            } else if (self.isWildcardMatch(record, name)) {
-                var rr = record.toResourceRecord();
-                rr.name = name.*; // Replace wildcard with queried name
-                results[count] = rr;
-                count += 1;
-            }
-        }
-
-        return count;
-    }
-
-    /// Find NS records for the zone
-    pub fn findNS(self: *const Zone, results: []ResourceRecord) usize {
-        return self.findRecords(&self.origin, .NS, results);
-    }
-
-    /// Check if a name exists in the zone
-    pub fn nameExists(self: *const Zone, name: *const Name) bool {
-        for (self.records.items) |*record| {
-            if (record.name.eql(name)) return true;
-        }
-        return false;
-    }
-
-    /// Check for wildcard match
-    fn isWildcardMatch(self: *const Zone, record: *const ZoneRecord, name: *const Name) bool {
-        _ = self;
-
-        // Wildcard records start with "*."
-        if (record.name.len < 2) return false;
-        if (record.name.data[0] != 1 or record.name.data[1] != '*') return false;
-
-        // Get the parent domain from the wildcard (skip "*.")
-        const wildcard_parent_start: usize = 2;
-        const wildcard_parent = record.name.data[wildcard_parent_start..record.name.len];
-
-        // Check if queried name ends with the wildcard parent
-        if (name.len < wildcard_parent.len) return false;
-        const name_suffix_start = name.len - wildcard_parent.len;
-
-        for (wildcard_parent, 0..) |b, i| {
-            if (std.ascii.toLower(name.data[name_suffix_start + i]) != std.ascii.toLower(b)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /// Get the SOA record
-    pub fn getSOA(self: *const Zone) ?ResourceRecord {
-        for (self.records.items) |*record| {
-            if (record.rtype == .SOA and record.name.eql(&self.origin)) {
-                return record.toResourceRecord();
-            }
-        }
-        return null;
-    }
-
-    /// Get default TTL from SOA
-    pub fn defaultTTL(self: *const Zone) u32 {
-        if (self.soa) |soa| {
-            return soa.minimum;
-        }
-        return 3600; // 1 hour default
+    pub fn eql(_: NameContext, a: Name, b: Name) bool {
+        return a.eql(&b);
     }
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Zone File Parser
-// ═══════════════════════════════════════════════════════════════════════════
+/// Records of one name, as positions in `Zone.records`. Empty for a name that only has names
+/// below it, which exists too (RFC 8020).
+pub const Node = []const u32;
+
+pub const Zone = struct {
+    allocator: std.mem.Allocator,
+    origin: Name,
+    soa: ?SOARecord = null,
+    /// To be added to with `addRecord`, which keeps `index`.
+    records: std.ArrayListUnmanaged(ZoneRecord) = .empty,
+    index: std.HashMapUnmanaged(Name, std.ArrayListUnmanaged(u32), NameContext, 80) = .empty,
+
+    pub fn init(allocator: std.mem.Allocator, origin: Name) Zone {
+        return .{ .allocator = allocator, .origin = origin };
+    }
+
+    pub fn deinit(self: *Zone) void {
+        var it = self.index.valueIterator();
+        while (it.next()) |list| list.deinit(self.allocator);
+        self.index.deinit(self.allocator);
+        self.records.deinit(self.allocator);
+    }
+
+    pub fn addRecord(self: *Zone, record: ZoneRecord) !void {
+        if (record.class != .IN) return error.UnsupportedClass;
+        if (!record.name.isSubdomainOf(&self.origin)) return error.OutOfZone;
+        const apex = record.name.len == self.origin.len;
+        var soa: ?SOARecord = null;
+        if (record.rtype == .SOA) {
+            if (!apex) return error.SoaNotAtOrigin;
+            if (self.soa != null) return error.SecondSoa;
+            soa = SOARecord.fromRdata(record.data()) orelse return error.InvalidRdata;
+        }
+        // Neither has a meaning there that servers agree on (RFC 4592 section 4.2).
+        if (record.rtype == .NS and record.name.data[0] == 1 and record.name.data[1] == '*') return error.WildcardNs;
+
+        var ttl = record.ttl;
+        if (self.index.get(record.name)) |node| for (node.items) |i| {
+            const other = &self.records.items[i];
+            if (other.rtype == record.rtype) {
+                if (std.mem.eql(u8, other.data(), record.data())) return;
+                if (record.rtype == .CNAME) return error.SecondCname;
+                ttl = other.ttl; // one for the whole set, RFC 2181 section 5.2
+            } else if ((other.rtype == .CNAME and !besideCname(record.rtype)) or
+                (record.rtype == .CNAME and !besideCname(other.rtype))) return error.CnameAndOther;
+        };
+
+        const at: u32 = @intCast(self.records.items.len);
+        try self.records.append(self.allocator, record);
+        errdefer self.records.items.len -= 1;
+        self.records.items[at].ttl = ttl;
+        var name = record.name;
+        while (true) {
+            const node = try self.index.getOrPut(self.allocator, name);
+            if (!node.found_existing) node.value_ptr.* = .empty;
+            if (name.len <= self.origin.len) break;
+            name = name.parent();
+        }
+        try self.index.getPtr(record.name).?.append(self.allocator, at);
+        if (soa) |s| self.soa = s;
+    }
+
+    fn besideCname(t: RecordType) bool {
+        return t == .RRSIG or t == .NSEC or t == .KEY;
+    }
+
+    pub fn has(self: *const Zone, node: Node, rtype: RecordType) bool {
+        for (node) |i| if (self.records.items[i].rtype == rtype) return true;
+        return false;
+    }
+
+    pub const Found = union(enum) {
+        /// Another zone's from this name down; these are its name servers.
+        cut: Name,
+        node: Node,
+        /// No such name, but a wildcard that stands for it.
+        wildcard: Node,
+        missing,
+    };
+
+    /// RFC 1034 section 4.3.2 with RFC 4592. `name` is in the zone. `above_cut` asks for what
+    /// the parent itself has at a cut, which is DS.
+    pub fn find(self: *const Zone, name: *const Name, above_cut: bool) Found {
+        var closest: ?Name = null;
+        var exact: ?Node = null;
+        var cut: ?Name = null;
+        var at = name.*;
+        while (true) {
+            if (self.index.get(at)) |node| {
+                if (closest == null) closest = at;
+                const whole = at.len == name.len;
+                if (whole) exact = node.items;
+                if (at.len > self.origin.len and self.has(node.items, .NS) and !(whole and above_cut)) cut = at;
+            }
+            if (at.len <= self.origin.len) break;
+            at = at.parent();
+        }
+        if (cut) |c| return .{ .cut = c };
+        if (exact) |node| return .{ .node = node };
+        const encloser = closest orelse return .missing;
+        const star = encloser.child("*") orelse return .missing;
+        return if (self.index.get(star)) |node| .{ .wildcard = node.items } else .missing;
+    }
+
+    /// Records of exactly this name; for ANY all of them. For looking into a zone: `find` is
+    /// what answers are made with.
+    pub fn findRecords(self: *const Zone, name: *const Name, rtype: RecordType, results: []ResourceRecord) usize {
+        const node = self.index.get(name.*) orelse return 0;
+        var count: usize = 0;
+        for (node.items) |i| {
+            const record = &self.records.items[i];
+            if (rtype != .ANY and record.rtype != rtype) continue;
+            if (count == results.len) break;
+            results[count] = record.toResourceRecord();
+            count += 1;
+        }
+        return count;
+    }
+
+    pub fn getSOA(self: *const Zone) ?ResourceRecord {
+        var soa: [1]ResourceRecord = undefined;
+        return if (self.findRecords(&self.origin, .SOA, &soa) == 1) soa[0] else null;
+    }
+};
+
+/// The zones of a server. All are added before it starts; then it is only read.
+pub const ZoneStore = struct {
+    allocator: std.mem.Allocator,
+    zones: std.ArrayListUnmanaged(Zone) = .empty,
+
+    pub fn init(allocator: std.mem.Allocator) ZoneStore {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *ZoneStore) void {
+        for (self.zones.items) |*zone| zone.deinit();
+        self.zones.deinit(self.allocator);
+    }
+
+    /// The store owns the zone unless this fails. The pointers of `findZone` end here.
+    pub fn addZone(self: *ZoneStore, zone: Zone) !void {
+        for (self.zones.items) |*z| if (z.origin.eql(&zone.origin)) return error.ZoneTwice;
+        try self.zones.append(self.allocator, zone);
+    }
+
+    /// The zone with the longest origin that `name` is in. `parent` leaves out the zone that
+    /// begins at the name, if another one has it: for DS.
+    pub fn findZone(self: *const ZoneStore, name: *const Name, parent: bool) ?*const Zone {
+        var best: ?*const Zone = null;
+        var own: ?*const Zone = null;
+        for (self.zones.items) |*zone| {
+            if (!name.isSubdomainOf(&zone.origin)) continue;
+            if (parent and zone.origin.len == name.len) {
+                own = zone;
+            } else if (best == null or zone.origin.len > best.?.origin.len) best = zone;
+        }
+        return best orelse own;
+    }
+
+    /// `origin` is what the file's names are relative to until it says $ORIGIN itself.
+    pub fn loadFile(self: *ZoneStore, io: std.Io, path: []const u8, origin: Name, line: ?*usize) !void {
+        const content = try std.Io.Dir.cwd().readFileAlloc(io, path, self.allocator, .limited(max_file));
+        defer self.allocator.free(content);
+        var parser: ZoneParser = .init(self.allocator, origin);
+        defer if (line) |l| {
+            l.* = parser.line;
+        };
+        var zone = try parser.parse(content);
+        errdefer zone.deinit();
+        try self.addZone(zone);
+    }
+};
+
+// ── Master files ──
+
+const Token = struct { text: []const u8, quoted: bool };
 
 pub const ZoneParser = struct {
     allocator: std.mem.Allocator,
     origin: Name,
-    default_ttl: u32 = 3600,
-    current_name: Name = Name{},
+    /// Where the last entry began that was looked at; after an error, the one to blame.
+    line: usize = 1,
+
+    at: usize = 0,
+    next_line: usize = 1,
+    default_ttl: ?u32 = null,
+    last_ttl: ?u32 = null,
+    owner: ?Name = null,
 
     pub fn init(allocator: std.mem.Allocator, origin: Name) ZoneParser {
-        return .{
-            .allocator = allocator,
-            .origin = origin,
-            .current_name = origin,
-        };
+        return .{ .allocator = allocator, .origin = origin };
     }
 
-    /// Parse a zone file
-    pub fn parseFile(self: *ZoneParser, path: []const u8) !Zone {
-        var io_impl = std.Io.Threaded.init(self.allocator, .{
-            .environ = .{ .block = .{ .slice = @ptrCast(std.mem.span(std.c.environ)) } },
-        });
-        defer io_impl.deinit();
-        const io = io_impl.io();
-
-        const content = try std.Io.Dir.cwd().readFileAlloc(io, path, self.allocator, .limited(10 * 1024 * 1024));
-        defer self.allocator.free(content);
-
-        var zone = Zone.init(self.allocator, self.origin);
-        zone.file_path = try self.allocator.dupe(u8, path);
-
-        try self.parseContent(content, &zone);
-
-        return zone;
-    }
-
-    /// Parse zone file content
-    pub fn parseContent(self: *ZoneParser, content: []const u8, zone: *Zone) !void {
-        var lines = std.mem.splitScalar(u8, content, '\n');
-
-        while (lines.next()) |line| {
-            const trimmed = std.mem.trim(u8, line, " \t\r");
-
-            // Skip empty lines and comments
-            if (trimmed.len == 0) continue;
-            if (trimmed[0] == ';') continue;
-
-            // Handle directives
-            if (trimmed[0] == '$') {
-                try self.parseDirective(trimmed, zone);
+    /// The zone is named by its SOA, which has to come first.
+    pub fn parse(self: *ZoneParser, text: []const u8) !Zone {
+        var tokens: std.ArrayListUnmanaged(Token) = .empty;
+        defer tokens.deinit(self.allocator);
+        var zone: ?Zone = null;
+        errdefer if (zone) |*z| z.deinit();
+        while (try self.entry(text, &tokens)) |blank| {
+            const t = tokens.items;
+            if (!blank and !t[0].quoted and t[0].text[0] == '$') {
+                if (t.len != 2) return error.InvalidDirective;
+                if (std.ascii.eqlIgnoreCase(t[0].text, "$ORIGIN")) {
+                    self.origin = try self.name(t[1]);
+                } else if (std.ascii.eqlIgnoreCase(t[0].text, "$TTL")) {
+                    self.default_ttl = try parseTTL(t[1].text);
+                } else return error.UnsupportedDirective;
                 continue;
             }
-
-            // Parse record
-            if (self.parseRecord(trimmed)) |record| {
-                try zone.addRecord(record);
-            } else |_| {
-                // Log parse error but continue
-                continue;
+            const record = try self.parseRecord(t, blank);
+            if (zone == null) {
+                if (record.rtype != .SOA) return error.SoaNotFirst;
+                zone = .init(self.allocator, record.name);
             }
+            try zone.?.addRecord(record);
         }
+        const z = zone orelse return error.NoSoa;
+        if (!z.has(z.index.get(z.origin).?.items, .NS)) return error.NoNameServers;
+        return z;
     }
 
-    fn parseDirective(self: *ZoneParser, line: []const u8, zone: *Zone) !void {
-        var tokens = std.mem.tokenizeAny(u8, line, " \t");
-
-        const directive = tokens.next() orelse return;
-
-        if (std.mem.eql(u8, directive, "$ORIGIN")) {
-            if (tokens.next()) |origin_str| {
-                self.origin = try Name.fromString(origin_str);
-                self.current_name = self.origin;
-                // Update zone origin
-                zone.origin = self.origin;
-            }
-        } else if (std.mem.eql(u8, directive, "$TTL")) {
-            if (tokens.next()) |ttl_str| {
-                self.default_ttl = try parseTTL(ttl_str);
-            }
-        }
-        // $INCLUDE not supported in this basic implementation
-    }
-
-    fn parseRecord(self: *ZoneParser, line: []const u8) !ZoneRecord {
-        var tokens = std.mem.tokenizeAny(u8, line, " \t");
-
-        // First token could be name, TTL, or class
-        const first = tokens.next() orelse return error.InvalidRecord;
-
-        var record = ZoneRecord{
-            .name = self.current_name,
-            .rtype = .A,
-            .ttl = self.default_ttl,
-        };
-
-        var token_idx: usize = 0;
-        var current_token = first;
-
-        while (true) {
-            // Try to parse as TTL
-            if (parseTTL(current_token)) |ttl| {
-                record.ttl = ttl;
-            } else |_| {
-                // Try to parse as class
-                if (parseClass(current_token)) |class| {
-                    record.class = class;
-                } else |_| {
-                    // Try to parse as record type
-                    if (parseRecordType(current_token)) |rtype| {
-                        record.rtype = rtype;
-                        // Rest is RDATA
-                        break;
-                    } else |_| {
-                        // Must be a name (only valid for first token)
-                        if (token_idx == 0) {
-                            record.name = try self.resolveName(current_token);
-                            self.current_name = record.name;
-                        } else {
-                            return error.InvalidRecord;
-                        }
+    /// The tokens of the next line that has some, with what parentheses join to it. Whether it
+    /// began with a blank, or null at the end.
+    fn entry(self: *ZoneParser, text: []const u8, tokens: *std.ArrayListUnmanaged(Token)) !?bool {
+        tokens.clearRetainingCapacity();
+        var depth: usize = 0;
+        var blank = false;
+        self.line = self.next_line;
+        while (self.at < text.len) {
+            const c = text[self.at];
+            switch (c) {
+                '\n' => {
+                    self.at += 1;
+                    self.next_line += 1;
+                    if (depth != 0) continue;
+                    if (tokens.items.len != 0) return blank;
+                    self.line = self.next_line;
+                    blank = false;
+                },
+                ' ', '\t', '\r' => {
+                    if (tokens.items.len == 0 and depth == 0) blank = true;
+                    self.at += 1;
+                },
+                ';' => self.at = std.mem.indexOfScalarPos(u8, text, self.at, '\n') orelse text.len,
+                '(' => {
+                    depth += 1;
+                    self.at += 1;
+                },
+                ')' => {
+                    if (depth == 0) return error.UnbalancedParentheses;
+                    depth -= 1;
+                    self.at += 1;
+                },
+                else => {
+                    const quoted = c == '"';
+                    if (quoted) self.at += 1;
+                    const start = self.at;
+                    while (self.at < text.len) : (self.at += 1) {
+                        const d = text[self.at];
+                        if (d == '\n') break;
+                        if (d == '\\') {
+                            if (self.at + 1 < text.len and text[self.at + 1] != '\n') self.at += 1;
+                        } else if (if (quoted) d == '"' else std.mem.indexOfScalar(u8, " \t\r;()\"", d) != null) break;
                     }
-                }
+                    try tokens.append(self.allocator, .{ .text = text[start..self.at], .quoted = quoted });
+                    if (quoted) {
+                        if (self.at == text.len or text[self.at] != '"') return error.UnterminatedString;
+                        self.at += 1;
+                    }
+                },
             }
-
-            token_idx += 1;
-            current_token = tokens.next() orelse return error.InvalidRecord;
         }
+        if (depth != 0) return error.UnbalancedParentheses;
+        return if (tokens.items.len != 0) blank else null;
+    }
 
-        // Parse RDATA based on record type
-        const rdata_start = tokens.index;
-        const remaining = if (rdata_start < line.len) line[rdata_start..] else "";
+    fn parseRecord(self: *ZoneParser, tokens: []const Token, blank: bool) !ZoneRecord {
+        var t = tokens;
+        if (!blank) {
+            self.owner = try self.name(t[0]);
+            t = t[1..];
+        }
+        var ttl: ?u32 = null;
+        var class = false;
+        const rtype = while (t.len != 0) : (t = t[1..]) {
+            const text = t[0].text;
+            if (!class and std.ascii.eqlIgnoreCase(text, "IN")) {
+                class = true;
+            } else if (ttl == null and text.len != 0 and std.ascii.isDigit(text[0])) {
+                ttl = try parseTTL(text);
+            } else break RecordType.fromText(text) orelse return error.UnsupportedType;
+        } else return error.InvalidRecord;
 
-        try self.parseRdata(record.rtype, std.mem.trim(u8, remaining, " \t"), &record);
-
+        var out: Rdata = .{};
+        try self.parseRdata(rtype, t[1..], &out);
+        var record: ZoneRecord = .{ .name = self.owner orelse return error.NoOwner, .rtype = rtype, .ttl = 0, .rdata = out.buf, .rdlength = @intCast(out.len) };
+        // RFC 2308 section 4, and RFC 1035 before it.
+        record.ttl = ttl orelse self.default_ttl orelse self.last_ttl orelse
+            if (rtype == .SOA) std.mem.readInt(u32, out.buf[out.len - 4 ..][0..4], .big) else return error.NoTtl;
+        self.last_ttl = record.ttl;
         return record;
     }
 
-    fn resolveName(self: *ZoneParser, name_str: []const u8) !Name {
-        if (name_str.len == 1 and name_str[0] == '@') {
-            return self.origin;
+    fn parseRdata(self: *ZoneParser, rtype: RecordType, tokens: []const Token, out: *Rdata) !void {
+        var t: Fields = .{ .rest = tokens };
+        if (tokens.len != 0 and !tokens[0].quoted and std.mem.eql(u8, tokens[0].text, "\\#")) {
+            _ = try t.next();
+            const len = try t.int(u16);
+            try t.hex(out);
+            if (out.len != len) return error.InvalidRdata;
+            // What is sent for a type has to be of its form, however it was written.
+            if (!wellFormed(rtype, out.buf[0..out.len])) return error.InvalidRdata;
+            return;
         }
-
-        // Check if FQDN (ends with .)
-        if (name_str.len > 0 and name_str[name_str.len - 1] == '.') {
-            return Name.fromString(name_str);
-        }
-
-        // Relative name - append origin
-        var buf: [types.MAX_NAME_LENGTH * 2]u8 = undefined;
-        var name_buf: [256]u8 = undefined;
-        const origin_str = self.origin.toString(&name_buf);
-
-        const full_name = std.fmt.bufPrint(&buf, "{s}.{s}", .{ name_str, origin_str }) catch return error.NameTooLong;
-        return Name.fromString(full_name);
-    }
-
-    fn parseRdata(self: *ZoneParser, rtype: RecordType, rdata_str: []const u8, record: *ZoneRecord) !void {
         switch (rtype) {
-            .A => {
-                const addr = try parseIPv4(rdata_str);
-                @memcpy(record.rdata[0..4], &addr);
-                record.rdlength = 4;
-            },
-            .AAAA => {
-                const addr = try parseIPv6(rdata_str);
-                @memcpy(record.rdata[0..16], &addr);
-                record.rdlength = 16;
-            },
-            .NS, .CNAME, .PTR => {
-                const name = try self.resolveName(rdata_str);
-                @memcpy(record.rdata[0..name.len], name.wireFormat());
-                record.rdlength = name.len;
-            },
+            .A => try out.put(&try parseIPv4(try t.next())),
+            .AAAA => try out.put(&try parseIPv6(try t.next())),
+            .NS, .CNAME, .PTR => try out.put((try self.name(try t.token())).wireFormat()),
             .MX => {
-                var parts = std.mem.tokenizeAny(u8, rdata_str, " \t");
-                const pref_str = parts.next() orelse return error.InvalidRdata;
-                const exchange_str = parts.next() orelse return error.InvalidRdata;
-
-                const preference = std.fmt.parseInt(u16, pref_str, 10) catch return error.InvalidRdata;
-                const exchange = try self.resolveName(exchange_str);
-
-                std.mem.writeInt(u16, record.rdata[0..2], preference, .big);
-                @memcpy(record.rdata[2..][0..exchange.len], exchange.wireFormat());
-                record.rdlength = @intCast(2 + exchange.len);
-            },
-            .TXT => {
-                // Remove quotes if present
-                var text = rdata_str;
-                if (text.len >= 2 and text[0] == '"' and text[text.len - 1] == '"') {
-                    text = text[1 .. text.len - 1];
-                }
-
-                if (text.len > 255) return error.InvalidRdata;
-                record.rdata[0] = @intCast(text.len);
-                @memcpy(record.rdata[1..][0..text.len], text);
-                record.rdlength = @intCast(1 + text.len);
-            },
-            .SOA => {
-                try self.parseSOA(rdata_str, record);
+                try out.int(try t.int(u16));
+                try out.put((try self.name(try t.token())).wireFormat());
             },
             .SRV => {
-                try self.parseSRV(rdata_str, record);
+                for (0..3) |_| try out.int(try t.int(u16));
+                try out.put((try self.name(try t.token())).wireFormat());
+            },
+            .SOA => {
+                for (0..2) |_| try out.put((try self.name(try t.token())).wireFormat());
+                try out.int(try t.int(u32));
+                for (0..4) |_| try out.int(try parseTTL(try t.next()));
+            },
+            .TXT, .SPF => while (true) {
+                var string: [255]u8 = undefined;
+                const s = try unescape(try t.next(), &string);
+                try out.put(&.{@intCast(s.len)});
+                try out.put(s);
+                if (t.rest.len == 0) break;
             },
             .CAA => {
-                try self.parseCAA(rdata_str, record);
+                try out.int(try t.int(u8));
+                const tag = try t.next();
+                if (tag.len == 0 or tag.len > 255) return error.InvalidRdata;
+                for (tag) |c| if (!std.ascii.isAlphanumeric(c)) return error.InvalidRdata;
+                try out.put(&.{@intCast(tag.len)});
+                try out.put(tag);
+                var value: [types.RDATA_BUFFER_SIZE]u8 = undefined;
+                try out.put(try unescape(try t.next(), &value));
             },
-            else => {
-                // Unknown type - store raw
-                if (rdata_str.len > types.RDATA_BUFFER_SIZE) return error.InvalidRdata;
-                @memcpy(record.rdata[0..rdata_str.len], rdata_str);
-                record.rdlength = @intCast(rdata_str.len);
+            .DS, .CDS => {
+                try out.int(try t.int(u16));
+                for (0..2) |_| try out.int(try t.int(u8));
+                try t.hex(out);
             },
+            .SSHFP => {
+                for (0..2) |_| try out.int(try t.int(u8));
+                try t.hex(out);
+            },
+            .TLSA, .SMIMEA => {
+                for (0..3) |_| try out.int(try t.int(u8));
+                try t.hex(out);
+            },
+            else => return error.UnsupportedType,
         }
+        if (t.rest.len != 0) return error.InvalidRdata;
     }
 
-    fn parseSOA(self: *ZoneParser, rdata_str: []const u8, record: *ZoneRecord) !void {
-        var parts = std.mem.tokenizeAny(u8, rdata_str, " \t");
-
-        const mname_str = parts.next() orelse return error.InvalidRdata;
-        const rname_str = parts.next() orelse return error.InvalidRdata;
-        const serial_str = parts.next() orelse return error.InvalidRdata;
-        const refresh_str = parts.next() orelse return error.InvalidRdata;
-        const retry_str = parts.next() orelse return error.InvalidRdata;
-        const expire_str = parts.next() orelse return error.InvalidRdata;
-        const minimum_str = parts.next() orelse return error.InvalidRdata;
-
-        const mname = try self.resolveName(mname_str);
-        const rname = try self.resolveName(rname_str);
-
-        var pos: usize = 0;
-        @memcpy(record.rdata[pos..][0..mname.len], mname.wireFormat());
-        pos += mname.len;
-        @memcpy(record.rdata[pos..][0..rname.len], rname.wireFormat());
-        pos += rname.len;
-
-        std.mem.writeInt(u32, record.rdata[pos..][0..4], std.fmt.parseInt(u32, serial_str, 10) catch return error.InvalidRdata, .big);
-        pos += 4;
-        std.mem.writeInt(u32, record.rdata[pos..][0..4], try parseTTL(refresh_str), .big);
-        pos += 4;
-        std.mem.writeInt(u32, record.rdata[pos..][0..4], try parseTTL(retry_str), .big);
-        pos += 4;
-        std.mem.writeInt(u32, record.rdata[pos..][0..4], try parseTTL(expire_str), .big);
-        pos += 4;
-        std.mem.writeInt(u32, record.rdata[pos..][0..4], try parseTTL(minimum_str), .big);
-        pos += 4;
-
-        record.rdlength = @intCast(pos);
-    }
-
-    fn parseSRV(self: *ZoneParser, rdata_str: []const u8, record: *ZoneRecord) !void {
-        var parts = std.mem.tokenizeAny(u8, rdata_str, " \t");
-
-        const priority_str = parts.next() orelse return error.InvalidRdata;
-        const weight_str = parts.next() orelse return error.InvalidRdata;
-        const port_str = parts.next() orelse return error.InvalidRdata;
-        const target_str = parts.next() orelse return error.InvalidRdata;
-
-        const target = try self.resolveName(target_str);
-
-        var pos: usize = 0;
-        std.mem.writeInt(u16, record.rdata[pos..][0..2], std.fmt.parseInt(u16, priority_str, 10) catch return error.InvalidRdata, .big);
-        pos += 2;
-        std.mem.writeInt(u16, record.rdata[pos..][0..2], std.fmt.parseInt(u16, weight_str, 10) catch return error.InvalidRdata, .big);
-        pos += 2;
-        std.mem.writeInt(u16, record.rdata[pos..][0..2], std.fmt.parseInt(u16, port_str, 10) catch return error.InvalidRdata, .big);
-        pos += 2;
-        @memcpy(record.rdata[pos..][0..target.len], target.wireFormat());
-        pos += target.len;
-
-        record.rdlength = @intCast(pos);
-    }
-
-    fn parseCAA(self: *ZoneParser, rdata_str: []const u8, record: *ZoneRecord) !void {
-        _ = self;
-        var parts = std.mem.tokenizeAny(u8, rdata_str, " \t");
-
-        const flags_str = parts.next() orelse return error.InvalidRdata;
-        const tag = parts.next() orelse return error.InvalidRdata;
-        const value_part = parts.rest();
-
-        var value = value_part;
-        if (value.len >= 2 and value[0] == '"' and value[value.len - 1] == '"') {
-            value = value[1 .. value.len - 1];
+    fn name(self: *const ZoneParser, token: Token) !Name {
+        const text = token.text;
+        if (std.mem.eql(u8, text, "@") and !token.quoted) return if (self.origin.len == 0) error.NoOrigin else self.origin;
+        if (std.mem.eql(u8, text, ".")) return .{ .len = 1, .data = @as([types.MAX_NAME_LENGTH]u8, @splat(0)) };
+        var out: Name = .{};
+        var len: usize = 0;
+        var i: usize = 0;
+        while (i < text.len) {
+            const start = len;
+            len += 1;
+            while (i < text.len and text[i] != '.') {
+                if (len >= types.MAX_NAME_LENGTH) return error.NameTooLong;
+                out.data[len] = try character(text, &i);
+                len += 1;
+            }
+            const n = len - start - 1;
+            if (n == 0) return error.EmptyLabel;
+            if (n > types.MAX_LABEL_LENGTH) return error.LabelTooLong;
+            out.data[start] = @intCast(n);
+            if (i == text.len) {
+                if (self.origin.len == 0) return error.NoOrigin;
+                if (len + self.origin.len > types.MAX_NAME_LENGTH) return error.NameTooLong;
+                @memcpy(out.data[len..][0..self.origin.len], self.origin.wireFormat());
+                out.len = @intCast(len + self.origin.len);
+                return out;
+            }
+            i += 1; // the dot
+            if (len >= types.MAX_NAME_LENGTH) return error.NameTooLong;
         }
-
-        var pos: usize = 0;
-        record.rdata[pos] = std.fmt.parseInt(u8, flags_str, 10) catch return error.InvalidRdata;
-        pos += 1;
-        record.rdata[pos] = @intCast(tag.len);
-        pos += 1;
-        @memcpy(record.rdata[pos..][0..tag.len], tag);
-        pos += tag.len;
-        @memcpy(record.rdata[pos..][0..value.len], value);
-        pos += value.len;
-
-        record.rdlength = @intCast(pos);
+        if (len == 0) return error.EmptyLabel;
+        out.data[len] = 0;
+        out.len = @intCast(len + 1);
+        return out;
     }
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Zone Store (Multi-Zone Management)
-// ═══════════════════════════════════════════════════════════════════════════
+const Rdata = struct {
+    buf: [types.RDATA_BUFFER_SIZE]u8 = undefined,
+    len: usize = 0,
 
-/// Store for multiple zones
-pub const ZoneStore = struct {
-    allocator: std.mem.Allocator,
-    zones: std.ArrayListUnmanaged(Zone) = .empty,
-    mutex: Mutex = .{},
+    fn put(self: *Rdata, bytes: []const u8) !void {
+        if (bytes.len > self.buf.len - self.len) return error.RdataTooLong;
+        @memcpy(self.buf[self.len..][0..bytes.len], bytes);
+        self.len += bytes.len;
+    }
 
-    pub fn init(allocator: std.mem.Allocator) ZoneStore {
-        return .{
-            .allocator = allocator,
-            .zones = .empty,
+    fn int(self: *Rdata, value: anytype) !void {
+        var bytes: [@sizeOf(@TypeOf(value))]u8 = undefined;
+        std.mem.writeInt(@TypeOf(value), &bytes, value, .big);
+        try self.put(&bytes);
+    }
+};
+
+const Fields = struct {
+    rest: []const Token,
+
+    fn token(self: *Fields) !Token {
+        if (self.rest.len == 0) return error.InvalidRdata;
+        defer self.rest = self.rest[1..];
+        return self.rest[0];
+    }
+
+    fn next(self: *Fields) ![]const u8 {
+        return (try self.token()).text;
+    }
+
+    fn int(self: *Fields, comptime T: type) !T {
+        return parseDigits(T, try self.next()) orelse error.InvalidRdata;
+    }
+
+    /// All that is left, whose blanks mean nothing.
+    fn hex(self: *Fields, out: *Rdata) !void {
+        var high: ?u8 = null;
+        while (self.rest.len != 0) for (try self.next()) |c| {
+            const digit = std.fmt.charToDigit(c, 16) catch return error.InvalidRdata;
+            if (high) |h| try out.put(&.{h << 4 | digit});
+            high = if (high == null) digit else null;
         };
-    }
-
-    pub fn deinit(self: *ZoneStore) void {
-        for (self.zones.items) |*zone| {
-            zone.deinit();
-        }
-        self.zones.deinit(self.allocator);
-    }
-
-    /// Add a zone
-    pub fn addZone(self: *ZoneStore, zone: Zone) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        try self.zones.append(self.allocator, zone);
-    }
-
-    /// Load a zone from file
-    pub fn loadFromFile(self: *ZoneStore, path: []const u8) !*Zone {
-        var parser = ZoneParser.init(self.allocator, Name{});
-        const zone = try parser.parseFile(path);
-        try self.addZone(zone);
-        return &self.zones.items[self.zones.items.len - 1];
-    }
-
-    /// Load a zone from file with explicit origin
-    pub fn loadZone(self: *ZoneStore, path: []const u8, origin: Name) !void {
-        var parser = ZoneParser.init(self.allocator, origin);
-        const zone = try parser.parseFile(path);
-        try self.addZone(zone);
-    }
-
-    /// Find the best matching zone for a name
-    pub fn findZone(self: *ZoneStore, name: *const Name) ?*Zone {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        var best_match: ?*Zone = null;
-        var best_match_labels: u8 = 0;
-
-        for (self.zones.items) |*zone| {
-            if (name.isSubdomainOf(&zone.origin)) {
-                const labels = zone.origin.labelCount();
-                if (labels > best_match_labels) {
-                    best_match = zone;
-                    best_match_labels = labels;
-                }
-            }
-        }
-
-        return best_match;
-    }
-
-    /// Reload zones that have changed
-    pub fn reloadChanged(self: *ZoneStore) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        var reloaded: usize = 0;
-
-        for (self.zones.items) |*zone| {
-            if (zone.file_path) |path| {
-                const stat = std.Io.Dir.cwd().statFile(path) catch continue;
-                const mtime = stat.mtime;
-
-                if (mtime > zone.last_modified) {
-                    // Reload zone
-                    var parser = ZoneParser.init(self.allocator, zone.origin);
-                    var new_zone = parser.parseFile(path) catch continue;
-                    new_zone.last_modified = mtime;
-
-                    // Swap zones
-                    zone.deinit();
-                    zone.* = new_zone;
-                    reloaded += 1;
-                }
-            }
-        }
-
-        return reloaded;
+        if (high != null) return error.InvalidRdata;
     }
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Helper Functions
-// ═══════════════════════════════════════════════════════════════════════════
-
-fn parseTTL(s: []const u8) !u32 {
-    if (s.len == 0) return error.InvalidTTL;
-
-    var value: u32 = 0;
-    var num_start: usize = 0;
-
-    for (s, 0..) |c, i| {
-        switch (c) {
-            '0'...'9' => {},
-            's', 'S' => {
-                const num = std.fmt.parseInt(u32, s[num_start..i], 10) catch return error.InvalidTTL;
-                value += num;
-                num_start = i + 1;
-            },
-            'm', 'M' => {
-                const num = std.fmt.parseInt(u32, s[num_start..i], 10) catch return error.InvalidTTL;
-                value += num * 60;
-                num_start = i + 1;
-            },
-            'h', 'H' => {
-                const num = std.fmt.parseInt(u32, s[num_start..i], 10) catch return error.InvalidTTL;
-                value += num * 3600;
-                num_start = i + 1;
-            },
-            'd', 'D' => {
-                const num = std.fmt.parseInt(u32, s[num_start..i], 10) catch return error.InvalidTTL;
-                value += num * 86400;
-                num_start = i + 1;
-            },
-            'w', 'W' => {
-                const num = std.fmt.parseInt(u32, s[num_start..i], 10) catch return error.InvalidTTL;
-                value += num * 604800;
-                num_start = i + 1;
-            },
-            else => return error.InvalidTTL,
-        }
+/// One character, which may be escaped as \X or \DDD.
+fn character(text: []const u8, i: *usize) !u8 {
+    const c = text[i.*];
+    i.* += 1;
+    if (c != '\\') return c;
+    if (i.* == text.len) return error.InvalidEscape;
+    if (!std.ascii.isDigit(text[i.*])) {
+        i.* += 1;
+        return text[i.* - 1];
     }
-
-    // Parse remaining number
-    if (num_start < s.len) {
-        value += std.fmt.parseInt(u32, s[num_start..], 10) catch return error.InvalidTTL;
-    }
-
-    return value;
+    if (text.len - i.* < 3) return error.InvalidEscape;
+    i.* += 3;
+    return parseDigits(u8, text[i.* - 3 .. i.*]) orelse error.InvalidEscape;
 }
 
-fn parseClass(s: []const u8) !Class {
-    if (std.ascii.eqlIgnoreCase(s, "IN")) return .IN;
-    if (std.ascii.eqlIgnoreCase(s, "CH")) return .CH;
-    if (std.ascii.eqlIgnoreCase(s, "HS")) return .HS;
-    return error.InvalidClass;
-}
-
-fn parseRecordType(s: []const u8) !RecordType {
-    if (std.ascii.eqlIgnoreCase(s, "A")) return .A;
-    if (std.ascii.eqlIgnoreCase(s, "AAAA")) return .AAAA;
-    if (std.ascii.eqlIgnoreCase(s, "NS")) return .NS;
-    if (std.ascii.eqlIgnoreCase(s, "CNAME")) return .CNAME;
-    if (std.ascii.eqlIgnoreCase(s, "SOA")) return .SOA;
-    if (std.ascii.eqlIgnoreCase(s, "PTR")) return .PTR;
-    if (std.ascii.eqlIgnoreCase(s, "MX")) return .MX;
-    if (std.ascii.eqlIgnoreCase(s, "TXT")) return .TXT;
-    if (std.ascii.eqlIgnoreCase(s, "SRV")) return .SRV;
-    if (std.ascii.eqlIgnoreCase(s, "CAA")) return .CAA;
-    if (std.ascii.eqlIgnoreCase(s, "DNSKEY")) return .DNSKEY;
-    if (std.ascii.eqlIgnoreCase(s, "DS")) return .DS;
-    if (std.ascii.eqlIgnoreCase(s, "RRSIG")) return .RRSIG;
-    if (std.ascii.eqlIgnoreCase(s, "NSEC")) return .NSEC;
-    if (std.ascii.eqlIgnoreCase(s, "NSEC3")) return .NSEC3;
-    if (std.ascii.eqlIgnoreCase(s, "NSEC3PARAM")) return .NSEC3PARAM;
-    return error.InvalidRecordType;
-}
-
-fn parseIPv4(s: []const u8) ![4]u8 {
-    var result: [4]u8 = undefined;
-    var parts = std.mem.splitScalar(u8, s, '.');
+fn unescape(text: []const u8, out: []u8) ![]const u8 {
+    var len: usize = 0;
     var i: usize = 0;
+    while (i < text.len) : (len += 1) {
+        if (len == out.len) return error.StringTooLong;
+        out[len] = try character(text, &i);
+    }
+    return out[0..len];
+}
 
+/// Digits and nothing else: `std.fmt.parseInt` takes a sign and underscores.
+pub fn parseDigits(comptime T: type, text: []const u8) ?T {
+    if (text.len == 0) return null;
+    for (text) |c| if (!std.ascii.isDigit(c)) return null;
+    return std.fmt.parseInt(T, text, 10) catch null;
+}
+
+/// Seconds, or like 1h30m. At most 2^31-1 (RFC 2181 section 8).
+fn parseTTL(text: []const u8) !u32 {
+    var total: u64 = 0;
+    var start: usize = 0;
+    for (text, 0..) |c, i| {
+        const unit: u64 = switch (std.ascii.toLower(c)) {
+            '0'...'9' => continue,
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            'd' => 86400,
+            'w' => 604800,
+            else => return error.InvalidTtl,
+        };
+        total += unit * (parseDigits(u32, text[start..i]) orelse return error.InvalidTtl);
+        start = i + 1;
+        if (total > std.math.maxInt(u31)) return error.InvalidTtl;
+    }
+    if (start == 0 or start < text.len) total += parseDigits(u32, text[start..]) orelse return error.InvalidTtl;
+    if (total > std.math.maxInt(u31)) return error.InvalidTtl;
+    return @intCast(total);
+}
+
+pub fn parseIPv4(text: []const u8) ![4]u8 {
+    var out: [4]u8 = undefined;
+    var parts = std.mem.splitScalar(u8, text, '.');
+    for (&out) |*b| {
+        const part = parts.next() orelse return error.InvalidIPv4;
+        // Some read 010 as eight.
+        if (part.len > 1 and part[0] == '0') return error.InvalidIPv4;
+        b.* = parseDigits(u8, part) orelse return error.InvalidIPv4;
+    }
+    if (parts.next() != null) return error.InvalidIPv4;
+    return out;
+}
+
+fn parseIPv6(text: []const u8) ![16]u8 {
+    var out: [16]u8 = @splat(0);
+    const gap = std.mem.indexOf(u8, text, "::") orelse {
+        if (try groups(text, &out) != 16) return error.InvalidIPv6;
+        return out;
+    };
+    var tail: [16]u8 = undefined;
+    const before = if (gap == 0) 0 else try groups(text[0..gap], &out);
+    const after = if (gap + 2 == text.len) 0 else try groups(text[gap + 2 ..], &tail);
+    if (before + after > 14) return error.InvalidIPv6;
+    @memcpy(out[16 - after ..], tail[0..after]);
+    return out;
+}
+
+/// Groups of hex digits with a colon between, the last of which may be an IPv4 address.
+fn groups(text: []const u8, out: *[16]u8) !usize {
+    var len: usize = 0;
+    var parts = std.mem.splitScalar(u8, text, ':');
     while (parts.next()) |part| {
-        if (i >= 4) return error.InvalidIPv4;
-        result[i] = std.fmt.parseInt(u8, part, 10) catch return error.InvalidIPv4;
-        i += 1;
+        if (parts.peek() == null and std.mem.indexOfScalar(u8, part, '.') != null) {
+            if (len > 12) return error.InvalidIPv6;
+            out[len..][0..4].* = parseIPv4(part) catch return error.InvalidIPv6;
+            return len + 4;
+        }
+        if (part.len == 0 or part.len > 4 or len == 16) return error.InvalidIPv6;
+        var n: u16 = 0;
+        for (part) |c| n = n << 4 | (std.fmt.charToDigit(c, 16) catch return error.InvalidIPv6);
+        std.mem.writeInt(u16, out[len..][0..2], n, .big);
+        len += 2;
     }
-
-    if (i != 4) return error.InvalidIPv4;
-    return result;
+    return len;
 }
 
-fn parseIPv6(s: []const u8) ![16]u8 {
-    var result: [16]u8 = @splat(0);
-
-    // Handle :: expansion
-    if (std.mem.indexOf(u8, s, "::")) |double_colon| {
-        // Parse before ::
-        var pos: usize = 0;
-        if (double_colon > 0) {
-            var before = std.mem.splitScalar(u8, s[0..double_colon], ':');
-            while (before.next()) |part| {
-                if (pos >= 14) return error.InvalidIPv6;
-                const val = std.fmt.parseInt(u16, part, 16) catch return error.InvalidIPv6;
-                result[pos] = @truncate(val >> 8);
-                result[pos + 1] = @truncate(val);
-                pos += 2;
-            }
-        }
-
-        // Parse after ::
-        var after_parts: [8][]const u8 = undefined;
-        var after_count: usize = 0;
-        if (double_colon + 2 < s.len) {
-            var after = std.mem.splitScalar(u8, s[double_colon + 2 ..], ':');
-            while (after.next()) |part| {
-                if (after_count >= 8) return error.InvalidIPv6;
-                after_parts[after_count] = part;
-                after_count += 1;
-            }
-        }
-
-        // Fill from end
-        var end_pos: usize = 16;
-        var i: usize = after_count;
-        while (i > 0) {
-            i -= 1;
-            if (end_pos < 2) return error.InvalidIPv6;
-            end_pos -= 2;
-            const val = std.fmt.parseInt(u16, after_parts[i], 16) catch return error.InvalidIPv6;
-            result[end_pos] = @truncate(val >> 8);
-            result[end_pos + 1] = @truncate(val);
-        }
-    } else {
-        // No ::, parse all 8 groups
-        var parts = std.mem.splitScalar(u8, s, ':');
-        var pos: usize = 0;
-
-        while (parts.next()) |part| {
-            if (pos >= 16) return error.InvalidIPv6;
-            const val = std.fmt.parseInt(u16, part, 16) catch return error.InvalidIPv6;
-            result[pos] = @truncate(val >> 8);
-            result[pos + 1] = @truncate(val);
-            pos += 2;
-        }
-
-        if (pos != 16) return error.InvalidIPv6;
-    }
-
-    return result;
-}
-
-fn parseSOAFromRdata(rdata: []const u8) ?SOARecord {
-    var pos: usize = 0;
-
-    // Parse MNAME
-    const mname = parseName(rdata, &pos) orelse return null;
-    // Parse RNAME
-    const rname = parseName(rdata, &pos) orelse return null;
-
-    // Need 20 bytes for 5 x u32
-    if (pos + 20 > rdata.len) return null;
-
-    const serial = std.mem.readInt(u32, rdata[pos..][0..4], .big);
-    pos += 4;
-    const refresh = std.mem.readInt(u32, rdata[pos..][0..4], .big);
-    pos += 4;
-    const retry = std.mem.readInt(u32, rdata[pos..][0..4], .big);
-    pos += 4;
-    const expire = std.mem.readInt(u32, rdata[pos..][0..4], .big);
-    pos += 4;
-    const minimum = std.mem.readInt(u32, rdata[pos..][0..4], .big);
-
-    return SOARecord{
-        .mname = mname,
-        .rname = rname,
-        .serial = serial,
-        .refresh = refresh,
-        .retry = retry,
-        .expire = expire,
-        .minimum = minimum,
+/// For the types whose data others take apart. Names are whole, without pointers.
+fn wellFormed(rtype: RecordType, data: []const u8) bool {
+    const at: usize = switch (rtype) {
+        .A => return data.len == 4,
+        .AAAA => return data.len == 16,
+        .SOA => return SOARecord.fromRdata(data) != null,
+        .NS, .CNAME, .PTR => 0,
+        .MX => 2,
+        .SRV => 6,
+        .TXT, .SPF => {
+            var i: usize = 0;
+            while (i < data.len) i += 1 + @as(usize, data[i]);
+            return data.len != 0 and i == data.len;
+        },
+        else => return true,
     };
+    return at < data.len and if (Name.fromWire(data[at..])) |n| n.len == data.len - at else false;
 }
 
-/// Parse a DNS wire-format name from RDATA at the given position.
-/// Wire format: sequence of (length, label_bytes...) terminated by 0 byte.
-fn parseName(data: []const u8, pos: *usize) ?Name {
-    var name = Name{};
-    var name_pos: usize = 0;
+// ── Tests ──
 
-    while (pos.* < data.len) {
-        const label_len = data[pos.*];
-        pos.* += 1;
+const testing = std.testing;
 
-        if (label_len == 0) {
-            // End of name
-            if (name_pos < name.data.len) {
-                name.data[name_pos] = 0;
-                name_pos += 1;
-            }
-            name.len = @intCast(name_pos);
-            return name;
-        }
-
-        // Check bounds
-        if (pos.* + label_len > data.len) return null;
-        if (name_pos + 1 + label_len > name.data.len) return null;
-
-        // Copy label (length prefix + label bytes)
-        name.data[name_pos] = label_len;
-        name_pos += 1;
-        @memcpy(name.data[name_pos..][0..label_len], data[pos.*..][0..label_len]);
-        name_pos += label_len;
-        pos.* += label_len;
-    }
-
-    return null; // Ran out of data before finding terminator
+fn load(text: []const u8) !Zone {
+    var parser: ZoneParser = .init(testing.allocator, .{});
+    return parser.parse(text);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Tests
-// ═══════════════════════════════════════════════════════════════════════════
+const head = "$ORIGIN example.com.\n$TTL 1h\n@ IN SOA ns1 admin ( 1 2 3 ; more\n 4 5 )\n  IN NS ns1\n";
 
-test "parseTTL" {
-    try std.testing.expectEqual(@as(u32, 3600), try parseTTL("3600"));
-    try std.testing.expectEqual(@as(u32, 3600), try parseTTL("1h"));
-    try std.testing.expectEqual(@as(u32, 86400), try parseTTL("1d"));
-    try std.testing.expectEqual(@as(u32, 604800), try parseTTL("1w"));
-    try std.testing.expectEqual(@as(u32, 90061), try parseTTL("1d1h1m1s"));
+fn expectData(zone: *const Zone, name: []const u8, rtype: RecordType, want: []const u8) !void {
+    var rr: [1]ResourceRecord = undefined;
+    try testing.expectEqual(1, zone.findRecords(&try Name.fromString(name), rtype, &rr));
+    try testing.expectEqualSlices(u8, want, rr[0].rdataSlice());
 }
 
-test "parseIPv4" {
-    const addr = try parseIPv4("192.168.1.1");
-    try std.testing.expectEqual([_]u8{ 192, 168, 1, 1 }, addr);
-}
-
-test "parseIPv6" {
-    const addr1 = try parseIPv6("2001:db8::1");
-    try std.testing.expectEqual(@as(u8, 0x20), addr1[0]);
-    try std.testing.expectEqual(@as(u8, 0x01), addr1[1]);
-    try std.testing.expectEqual(@as(u8, 0x01), addr1[15]);
-
-    const addr2 = try parseIPv6("::1");
-    try std.testing.expectEqual(@as(u8, 0x01), addr2[15]);
-}
-
-test "Zone basic operations" {
-    const allocator = std.testing.allocator;
-    const origin = try Name.fromString("example.com");
-
-    var zone = Zone.init(allocator, origin);
+test "the example of RFC 1035 section 5.3" {
+    // As printed, with a TTL, which the RFC takes from the SOA.
+    var zone = try load(
+        \\$ORIGIN ISI.EDU.
+        \\@   IN  SOA     VENERA      Action\.domains (
+        \\                                 20     ; SERIAL
+        \\                                 7200   ; REFRESH
+        \\                                 600    ; RETRY
+        \\                                 3600000; EXPIRE
+        \\                                 60)    ; MINIMUM
+        \\
+        \\        NS      A.ISI.EDU.
+        \\        NS      VENERA
+        \\        NS      VAXA
+        \\        MX      10      VENERA
+        \\        MX      20      VAXA
+        \\
+        \\A       A       26.3.0.103
+        \\
+        \\VENERA  A       10.1.0.52
+        \\        A       128.9.0.32
+        \\
+        \\VAXA    A       10.2.0.27
+        \\        A       128.9.0.33
+    );
     defer zone.deinit();
+    try testing.expectEqual(11, zone.records.items.len);
+    try testing.expectEqualStrings("\x0eAction.domains\x03ISI\x03EDU\x00", zone.soa.?.rname.wireFormat());
+    try testing.expectEqual(3600000, zone.soa.?.expire);
+    try expectData(&zone, "a.isi.edu", .A, &.{ 26, 3, 0, 103 });
+    try testing.expectEqual(60, zone.records.items[4].ttl);
+}
 
-    // Add A record
-    var record = ZoneRecord{
-        .name = try Name.fromString("www.example.com"),
-        .rtype = .A,
-        .ttl = 3600,
-    };
-    @memcpy(record.rdata[0..4], &[_]u8{ 192, 168, 1, 1 });
-    record.rdlength = 4;
+test "data of each type, by hand from its RFC" {
+    var zone = try load(head ++
+        \\a 300 IN A 192.0.2.1 ; a comment
+        \\mx IN 5m A 192.0.2.2
+        \\a AAAA 2001:db8::1
+        \\four AAAA ::ffff:192.0.2.1
+        \\t TXT "a;b \"c\" \195\164" d ( "e"
+        \\  )
+        \\_s._tcp SRV 1 2 65535 @
+        \\caa CAA 128 issue "ca.example; x=y"
+        \\ds DS 60485 5 1 ( 2BB183AF5F22588179A53B0A
+        \\   98631FAD1A292118 )
+        \\e TYPE731 \# 6 abcd (ef 01 23 45)
+        \\e2 A \# 4 0A000001
+        \\a\.b\032c A 192.0.2.3
+    );
+    defer zone.deinit();
+    try expectData(&zone, "a.example.com", .A, &.{ 192, 0, 2, 1 });
+    try expectData(&zone, "mx.example.com", .A, &.{ 192, 0, 2, 2 });
+    try expectData(&zone, "a.example.com", .AAAA, "\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01");
+    try expectData(&zone, "four.example.com", .AAAA, "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xc0\x00\x02\x01");
+    try expectData(&zone, "t.example.com", .TXT, "\x0aa;b \"c\" \xc3\xa4\x01d\x01e");
+    try expectData(&zone, "_s._tcp.example.com", .SRV, "\x00\x01\x00\x02\xff\xff\x07example\x03com\x00");
+    try expectData(&zone, "caa.example.com", .CAA, "\x80\x05issueca.example; x=y");
+    try expectData(&zone, "ds.example.com", .DS, "\xec\x45\x05\x01\x2b\xb1\x83\xaf\x5f\x22\x58\x81\x79\xa5\x3b\x0a\x98\x63\x1f\xad\x1a\x29\x21\x18");
+    try expectData(&zone, "e.example.com", @enumFromInt(731), "\xab\xcd\xef\x01\x23\x45");
+    try expectData(&zone, "e2.example.com", .A, &.{ 10, 0, 0, 1 });
+    try testing.expect(zone.index.get(Name.fromWire("\x05a.b c\x07example\x03com\x00").?) != null);
+}
 
-    try zone.addRecord(record);
+test "a file that cannot be followed is refused, with its line" {
+    inline for (.{
+        .{ error.UnsupportedType, "a FOO x" },
+        .{ error.UnsupportedType, "a DNAME b" },
+        .{ error.UnsupportedType, "a TYPE39 \\# 1 00" },
+        .{ error.UnsupportedType, "a TYPE41 \\# 0" },
+        .{ error.UnsupportedDirective, "$INCLUDE x" },
+        .{ error.InvalidIPv4, "a A 1.2.3" },
+        .{ error.InvalidIPv4, "a A 1.2.3.+4" },
+        .{ error.InvalidIPv4, "a A 1.2.3.04" },
+        .{ error.InvalidIPv6, "a AAAA 1::2::3" },
+        .{ error.InvalidIPv6, "a AAAA 1:2:3:4:5:6:7::8" },
+        .{ error.InvalidIPv6, "a AAAA 12345::" },
+        .{ error.InvalidRdata, "a A 1.2.3.4 5" },
+        .{ error.InvalidRdata, "a MX -1 b" },
+        .{ error.InvalidRdata, "a A \\# 3 000000" },
+        .{ error.InvalidRdata, "a MX \\# 4 0001c000" },
+        .{ error.InvalidRdata, "a DS 1 2 3 abc" },
+        .{ error.RdataTooLong, "a TXT" ++ (" " ++ @as([250]u8, @splat('x'))) ++ (" " ++ @as([250]u8, @splat('x'))) ++ (" " ++ @as([250]u8, @splat('x'))) ++ (" " ++ @as([250]u8, @splat('x'))) ++ (" " ++ @as([250]u8, @splat('x'))) },
+        .{ error.InvalidTtl, "a 7102w A 1.2.3.4" },
+        .{ error.InvalidTtl, "a 2147483648 A 1.2.3.4" },
+        .{ error.OutOfZone, "example.net. A 1.2.3.4" },
+        .{ error.OutOfZone, "badexample.com. A 1.2.3.4" },
+        .{ error.SecondSoa, "@ SOA a b 9 9 9 9 9" },
+        .{ error.SoaNotAtOrigin, "x SOA a b 1 2 3 4 5" },
+        .{ error.CnameAndOther, "ns1 CNAME x\nns1 A 1.2.3.4" },
+        .{ error.CnameAndOther, "x A 1.2.3.4\nx CNAME y" },
+        .{ error.SecondCname, "x CNAME y\nx CNAME z" },
+        .{ error.WildcardNs, "* NS x" },
+        .{ error.EmptyLabel, "a..b A 1.2.3.4" },
+        .{ error.InvalidEscape, "a\\999 A 1.2.3.4" },
+        .{ error.UnterminatedString, "a TXT \"b" },
+        .{ error.UnbalancedParentheses, "a TXT ( b" },
+        .{ error.UnbalancedParentheses, "a TXT b )" },
+        .{ error.LabelTooLong, "a1234567890123456789012345678901234567890123456789012345678901234 A 1.2.3.4" },
+    }) |c| {
+        var parser: ZoneParser = .init(testing.allocator, .{});
+        try testing.expectError(c[0], parser.parse(head ++ c[1]));
+        try testing.expect(parser.line >= 6);
+    }
+    try testing.expectError(error.NoSoa, load("; nothing"));
+    try testing.expectError(error.SoaNotFirst, load("$ORIGIN a.\n$TTL 1\n@ NS b"));
+    try testing.expectError(error.NoNameServers, load("$ORIGIN a.\n@ 1 SOA b c 1 2 3 4 5"));
+    try testing.expectError(error.NoOrigin, load("@ 1 SOA b c 1 2 3 4 5"));
+}
 
-    // Find record
-    var results: [16]ResourceRecord = undefined;
-    const name = try Name.fromString("www.example.com");
-    const count = zone.findRecords(&name, .A, &results);
+test "who answers for a name: RFC 4592 section 2.2.1" {
+    // The zone of the RFC, and its answers.
+    var zone = try load(
+        \\$ORIGIN example.
+        \\example.                 3600 IN  SOA   a. b. 1 2 3 4 5
+        \\example.                 3600     NS    ns.example.com.
+        \\example.                 3600     NS    ns.example.net.
+        \\*.example.               3600     TXT   "this is a wildcard"
+        \\*.example.               3600     MX    10 host1.example.
+        \\sub.*.example.           3600     TXT   "this is not a wildcard"
+        \\host1.example.           3600     A     192.0.2.1
+        \\_ssh._tcp.host1.example. 3600     SRV   0 0 22 host1.example.
+        \\_ssh._tcp.host2.example. 3600     SRV   0 0 22 host1.example.
+        \\subdel.example.          3600     NS    ns.example.com.
+        \\subdel.example.          3600     NS    ns.example.net.
+        \\below.subdel.example.    3600     NS    ns.example.net.
+    );
+    defer zone.deinit();
+    const Tag = std.meta.Tag(Zone.Found);
+    for ([_]struct { []const u8, Tag }{
+        .{ "host3.example", .wildcard },
+        .{ "foo.bar.example", .wildcard },
+        .{ "host1.example", .node },
+        .{ "sub.*.example", .node },
+        .{ "_telnet._tcp.host1.example", .missing },
+        .{ "host.subdel.example", .cut },
+        .{ "ghost.*.example", .missing },
+        .{ "host2.example", .node },
+    }) |c| try testing.expectEqual(c[1], @as(Tag, zone.find(&try Name.fromString(c[0]), false)));
+    const subdel = try Name.fromString("subdel.example");
+    try testing.expectEqual(Tag.cut, @as(Tag, zone.find(&subdel, false)));
+    try testing.expectEqual(Tag.node, @as(Tag, zone.find(&subdel, true)));
+    // What is below a cut is not the zone's, another cut neither.
+    try testing.expect(zone.find(&try Name.fromString("a.below.subdel.example"), false).cut.eql(&subdel));
+}
 
-    try std.testing.expectEqual(@as(usize, 1), count);
+test "a record that finds no memory leaves the zone as it was" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    for (0..12) |n| {
+        failing = .init(testing.allocator, .{ .fail_index = n });
+        var parser: ZoneParser = .init(failing.allocator(), .{});
+        var zone = parser.parse(head ++ "a.b.c A 1.2.3.4\nd A 1.2.3.4\n") catch continue;
+        zone.deinit();
+    }
 }

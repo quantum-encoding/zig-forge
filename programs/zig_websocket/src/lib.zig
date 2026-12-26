@@ -1,17 +1,5 @@
-//! zig_websocket - RFC 6455 WebSocket Protocol Library
-//!
-//! A pure Zig implementation of the WebSocket protocol (RFC 6455)
-//! for frame parsing, building, and handshake validation.
-//!
-//! Features:
-//! - Frame parsing and building
-//! - Masking support (client-to-server)
-//! - Handshake validation (Sec-WebSocket-Key -> Sec-WebSocket-Accept)
-//! - Connection state machine
-//! - Message fragmentation support
-//! - Close frame handling with status codes
-//! - Full RFC 6455 compliance
-//! - WebSocket client with TLS support
+//! RFC 6455 WebSocket frames, handshake keys and message rules for both ends, and a client for
+//! ws:// and wss://. No extensions.
 
 pub const websocket = @import("websocket.zig");
 pub const client = @import("client.zig");

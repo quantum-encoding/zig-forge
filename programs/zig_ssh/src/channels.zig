@@ -75,7 +75,8 @@ pub const Event = union(enum) {
     eof: Id,
     /// The channel is gone, its number free.
     closed: Id,
-    /// Must be answered with `reply` before the next call of `next`.
+    /// To be answered with `reply` before the next call of `next`; without that it is refused
+    /// when the next request comes.
     request: struct { id: Id, request: Request },
     reply: struct { id: Id, asked: Asked, ok: bool },
     /// The peer has answered `keepalive`.
@@ -403,8 +404,9 @@ pub const Channels = struct {
     fn handleRequest(c: *Channels, t: *Transport, id: Id, ch: *Channel, r: *wire.Reader) Error!?Event {
         const name = try r.string();
         const wants_reply = try r.boolean();
-        // The caller has not answered the last one.
-        std.debug.assert(!ch.owes_reply);
+        // What the caller has not answered is refused: answers have to come in order.
+        if (ch.owes_reply and !ch.sent_close) try c.sendInt(t, Message.failure, ch.remote, null);
+        ch.owes_reply = false;
         const Kind = enum { @"pty-req", env, shell, exec, subsystem, @"window-change", signal, @"exit-status", @"exit-signal" };
         const kind = std.meta.stringToEnum(Kind, name);
         const from_server = kind == .@"exit-status" or kind == .@"exit-signal";
