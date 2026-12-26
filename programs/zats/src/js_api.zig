@@ -8,6 +8,12 @@ const std = @import("std");
 const jetstream_mod = @import("jetstream.zig");
 const stream_mod = @import("stream.zig");
 const consumer_mod = @import("consumer.zig");
+const Stream = stream_mod.Stream;
+const Consumer = consumer_mod.Consumer;
+
+/// Streams or consumers in one answer; `offset` asks for the next ones.
+const page = 256;
+const page_bytes = 1 << 20;
 
 pub const JsApiHandler = struct {
     js: *jetstream_mod.JetStream,
@@ -24,7 +30,8 @@ pub const JsApiHandler = struct {
 
         const response = self.dispatch(subject, data) catch |err| {
             self.js.api_errors += 1;
-            return self.errorResponse(errCode(err), errDescription(err));
+            const code, const text = describe(err);
+            return self.errorResponse(code, text);
         };
         return response;
     }
@@ -62,42 +69,42 @@ pub const JsApiHandler = struct {
             return self.handleStreamMsgDelete(name, data);
         }
         if (std.mem.eql(u8, subject, "$JS.API.STREAM.LIST")) {
-            return self.handleStreamList();
+            return self.listResponse(Stream, self.js.streams, null, "streams", data, false);
         }
         if (std.mem.eql(u8, subject, "$JS.API.STREAM.NAMES")) {
-            return self.handleStreamNames();
+            return self.listResponse(Stream, self.js.streams, null, "streams", data, true);
         }
 
         // --- Consumer endpoints ---
 
-        if (startsWith(subject, "$JS.API.CONSUMER.CREATE.")) {
-            const rest = subject["$JS.API.CONSUMER.CREATE.".len..];
-            if (splitFirst(rest, '.')) |parts| {
-                return self.handleConsumerCreate(parts.first, parts.rest, data);
-            }
-            return self.errorResponse(10_003, "bad request") orelse return error.EncodeFailed;
+        for ([_][]const u8{ "$JS.API.CONSUMER.CREATE.", "$JS.API.CONSUMER.DURABLE.CREATE." }) |prefix| {
+            if (!startsWith(subject, prefix)) continue;
+            const parts = splitFirst(subject[prefix.len..], '.') orelse return error.Unsupported;
+            // Clients may put the filter behind the name.
+            const name = splitFirst(parts.rest, '.') orelse return self.handleConsumerCreate(parts.first, parts.rest, null, data);
+            return self.handleConsumerCreate(parts.first, name.first, name.rest, data);
         }
         if (startsWith(subject, "$JS.API.CONSUMER.DELETE.")) {
             const rest = subject["$JS.API.CONSUMER.DELETE.".len..];
             if (splitFirst(rest, '.')) |parts| {
                 return self.handleConsumerDelete(parts.first, parts.rest);
             }
-            return self.errorResponse(10_003, "bad request") orelse return error.EncodeFailed;
+            return error.BadRequest;
         }
         if (startsWith(subject, "$JS.API.CONSUMER.INFO.")) {
             const rest = subject["$JS.API.CONSUMER.INFO.".len..];
             if (splitFirst(rest, '.')) |parts| {
                 return self.handleConsumerInfo(parts.first, parts.rest);
             }
-            return self.errorResponse(10_003, "bad request") orelse return error.EncodeFailed;
+            return error.BadRequest;
         }
         if (startsWith(subject, "$JS.API.CONSUMER.LIST.")) {
             const stream_name = subject["$JS.API.CONSUMER.LIST.".len..];
-            return self.handleConsumerList(stream_name);
+            return self.listResponse(Consumer, self.js.consumers, self.js.getStream(stream_name) orelse return error.StreamNotFound, "consumers", data, false);
         }
         if (startsWith(subject, "$JS.API.CONSUMER.NAMES.")) {
             const stream_name = subject["$JS.API.CONSUMER.NAMES.".len..];
-            return self.handleConsumerNames(stream_name);
+            return self.listResponse(Consumer, self.js.consumers, self.js.getStream(stream_name) orelse return error.StreamNotFound, "consumers", data, true);
         }
 
         self.js.api_errors += 1;
@@ -118,232 +125,120 @@ pub const JsApiHandler = struct {
         }, .{});
     }
 
+    fn parse(self: *JsApiHandler, comptime T: type, data: []const u8) !std.json.Parsed(T) {
+        return std.json.parseFromSlice(T, self.allocator, if (data.len == 0) "{}" else data, .{
+            .ignore_unknown_fields = true,
+            .duplicate_field_behavior = .use_last,
+        }) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidRequest,
+        };
+    }
+
     fn handleStreamCreate(self: *JsApiHandler, name: []const u8, data: []const u8) ![]u8 {
-        const parsed = parseStreamConfig(self.allocator, name, data) catch {
-            return self.errorResponse(10_052, "invalid stream configuration") orelse return error.EncodeFailed;
-        };
-        const config = parsed.config;
-        defer if (parsed.owned_subjects) |s| self.allocator.free(s);
-
-        const stream = self.js.createStream(config) catch |err| {
-            return switch (err) {
-                error.StreamNameExists => self.errorResponse(10_058, "stream name already in use") orelse return error.EncodeFailed,
-                error.InvalidStreamName => self.errorResponse(10_059, "stream name is invalid") orelse return error.EncodeFailed,
-                else => self.errorResponse(10_052, "failed to create stream") orelse return error.EncodeFailed,
-            };
-        };
-
-        return self.streamInfoResponse(stream);
+        const parsed = try self.parse(StreamRequest, data);
+        defer parsed.deinit();
+        return self.streamInfoResponse(try self.js.createStream(try parsed.value.config(name)));
     }
 
     fn handleStreamDelete(self: *JsApiHandler, name: []const u8) ![]u8 {
-        if (!self.js.deleteStream(name)) {
-            return self.errorResponse(10_059, "stream not found") orelse return error.EncodeFailed;
-        }
+        if (!self.js.deleteStream(name)) return error.StreamNotFound;
         return std.json.Stringify.valueAlloc(self.allocator, .{ .success = true }, .{});
     }
 
     fn handleStreamInfo(self: *JsApiHandler, name: []const u8) ![]u8 {
-        const stream = self.js.getStream(name) orelse {
-            return self.errorResponse(10_059, "stream not found") orelse return error.EncodeFailed;
-        };
+        const stream = self.js.getStream(name) orelse return error.StreamNotFound;
         return self.streamInfoResponse(stream);
     }
 
     fn handleStreamPurge(self: *JsApiHandler, name: []const u8, data: []const u8) ![]u8 {
-        const stream = self.js.getStream(name) orelse {
-            return self.errorResponse(10_059, "stream not found") orelse return error.EncodeFailed;
-        };
-
-        var filter: ?[]const u8 = null;
-        if (data.len > 0) {
-            filter = jsonGetString(data, "filter");
-        }
-
-        const purged = stream.purge(filter);
+        const stream = self.js.getStream(name) orelse return error.StreamNotFound;
+        const parsed = try self.parse(struct { filter: ?[]const u8 = null, seq: ?u64 = null, keep: ?u64 = null }, data);
+        defer parsed.deinit();
+        // More would go than was asked for.
+        if (parsed.value.seq != null or parsed.value.keep != null) return error.Unsupported;
+        const purged = stream.purge(parsed.value.filter);
         return std.json.Stringify.valueAlloc(self.allocator, .{ .success = true, .purged = purged }, .{});
     }
 
     fn handleStreamMsgGet(self: *JsApiHandler, name: []const u8, data: []const u8) ![]u8 {
-        const stream = self.js.getStream(name) orelse {
-            return self.errorResponse(10_059, "stream not found") orelse return error.EncodeFailed;
-        };
-
-        if (data.len == 0) {
-            return self.errorResponse(10_003, "bad request") orelse return error.EncodeFailed;
-        }
-
-        if (jsonGetString(data, "last_by_subj")) |subj| {
-            const msg = stream.getMessageBySubject(subj) orelse {
-                return self.errorResponse(10_037, "no message found") orelse return error.EncodeFailed;
-            };
-            return self.storedMessageResponse(msg);
-        }
-
-        if (jsonGetInt(data, "seq")) |seq| {
-            const msg = stream.getMessage(seq) orelse {
-                return self.errorResponse(10_037, "no message found") orelse return error.EncodeFailed;
-            };
-            return self.storedMessageResponse(msg);
-        }
-
-        return self.errorResponse(10_003, "bad request") orelse return error.EncodeFailed;
+        const stream = self.js.getStream(name) orelse return error.StreamNotFound;
+        const parsed = try self.parse(struct { last_by_subj: ?[]const u8 = null, seq: ?u64 = null }, data);
+        defer parsed.deinit();
+        const msg = if (parsed.value.last_by_subj) |subject|
+            stream.getMessageBySubject(subject)
+        else
+            stream.getMessage(parsed.value.seq orelse return error.InvalidRequest);
+        defer if (msg) |m| m.release(stream.allocator);
+        return self.storedMessageResponse(msg orelse return error.MessageNotFound);
     }
 
     fn handleStreamMsgDelete(self: *JsApiHandler, name: []const u8, data: []const u8) ![]u8 {
-        const stream = self.js.getStream(name) orelse {
-            return self.errorResponse(10_059, "stream not found") orelse return error.EncodeFailed;
-        };
-
-        const seq = jsonGetInt(data, "seq") orelse {
-            return self.errorResponse(10_003, "bad request") orelse return error.EncodeFailed;
-        };
-
-        if (!stream.deleteMessage(seq)) {
-            return self.errorResponse(10_037, "no message found") orelse return error.EncodeFailed;
-        }
-
+        const stream = self.js.getStream(name) orelse return error.StreamNotFound;
+        const parsed = try self.parse(struct { seq: ?u64 = null }, data);
+        defer parsed.deinit();
+        if (!stream.deleteMessage(parsed.value.seq orelse return error.InvalidRequest)) return error.MessageNotFound;
         return std.json.Stringify.valueAlloc(self.allocator, .{ .success = true }, .{});
     }
 
-    fn handleStreamList(self: *JsApiHandler) ![]u8 {
+    /// One page of what `of` has, all of it or that of one stream.
+    fn listResponse(self: *JsApiHandler, comptime T: type, of: std.StringHashMapUnmanaged(*T), stream: ?*Stream, field: []const u8, data: []const u8, names: bool) ![]u8 {
+        const parsed = try self.parse(struct { offset: u64 = 0 }, data);
+        defer parsed.deinit();
+        const offset = parsed.value.offset;
         var buf: std.Io.Writer.Allocating = .init(self.allocator);
         defer buf.deinit();
         var jw: std.json.Stringify = .{ .writer = &buf.writer, .options = .{} };
         try jw.beginObject();
-        try jw.objectField("total");
-        try jw.write(self.js.streams.count());
-        try jw.objectField("streams");
+        try jw.objectField("offset");
+        try jw.write(offset);
+        try jw.objectField("limit");
+        try jw.write(page);
+        try jw.objectField(field);
         try jw.beginArray();
-        var it = self.js.streams.iterator();
-        while (it.next()) |entry| {
-            try writeStreamInfo(&jw, entry.value_ptr.*);
+        var total: u64 = 0;
+        var given: u64 = 0;
+        var it = of.valueIterator();
+        while (it.next()) |x| {
+            if (T == Consumer) if (x.*.stream != stream) continue;
+            total += 1;
+            if (total <= offset or given == page or buf.written().len > page_bytes) continue;
+            given += 1;
+            if (names) try jw.write(if (T == Consumer) x.*.name else x.*.config.name) else if (T == Consumer) try writeConsumerInfo(&jw, x.*) else try writeStreamInfo(&jw, x.*);
         }
         try jw.endArray();
-        try jw.endObject();
-        return self.allocator.dupe(u8, buf.written());
-    }
-
-    fn handleStreamNames(self: *JsApiHandler) ![]u8 {
-        var buf: std.Io.Writer.Allocating = .init(self.allocator);
-        defer buf.deinit();
-        var jw: std.json.Stringify = .{ .writer = &buf.writer, .options = .{} };
-        try jw.beginObject();
         try jw.objectField("total");
-        try jw.write(self.js.streams.count());
-        try jw.objectField("streams");
-        try jw.beginArray();
-        var it = self.js.streams.iterator();
-        while (it.next()) |entry| {
-            try jw.write(entry.key_ptr.*);
-        }
-        try jw.endArray();
+        try jw.write(total);
         try jw.endObject();
-        return self.allocator.dupe(u8, buf.written());
+        return buf.toOwnedSlice();
     }
 
     // --- Consumer handlers ---
 
-    fn handleConsumerCreate(self: *JsApiHandler, stream_name: []const u8, consumer_name: []const u8, data: []const u8) ![]u8 {
-        var config = parseConsumerConfig(data);
-        config.name = consumer_name;
-
-        const consumer = self.js.addConsumer(stream_name, config) catch |err| {
-            return switch (err) {
-                error.StreamNotFound => self.errorResponse(10_059, "stream not found") orelse return error.EncodeFailed,
-                error.ConsumerNameExists => self.errorResponse(10_148, "consumer name already in use") orelse return error.EncodeFailed,
-                error.InvalidConsumerName => self.errorResponse(10_153, "consumer name is invalid") orelse return error.EncodeFailed,
-                else => self.errorResponse(10_000, "failed to create consumer") orelse return error.EncodeFailed,
-            };
-        };
-
-        return self.consumerInfoResponse(consumer);
+    fn handleConsumerCreate(self: *JsApiHandler, stream_name: []const u8, consumer_name: []const u8, filter: ?[]const u8, data: []const u8) ![]u8 {
+        // Official clients put the configuration into a field of its own.
+        const outer = try self.parse(struct { config: ?std.json.Value = null }, data);
+        defer outer.deinit();
+        const parsed = if (outer.value.config) |inner|
+            std.json.parseFromValue(ConsumerRequest, self.allocator, inner, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.InvalidRequest,
+            }
+        else
+            try self.parse(ConsumerRequest, data);
+        defer parsed.deinit();
+        const config = try parsed.value.config(consumer_name);
+        if (filter) |f| if (!std.mem.eql(u8, f, config.filter_subject orelse "")) return error.BadRequest;
+        return self.consumerInfoResponse(try self.js.addConsumer(stream_name, config));
     }
 
     fn handleConsumerDelete(self: *JsApiHandler, stream_name: []const u8, consumer_name: []const u8) ![]u8 {
-        if (!self.js.deleteConsumer(stream_name, consumer_name)) {
-            return self.errorResponse(10_014, "consumer not found") orelse return error.EncodeFailed;
-        }
+        if (!self.js.deleteConsumer(stream_name, consumer_name)) return error.ConsumerNotFound;
         return std.json.Stringify.valueAlloc(self.allocator, .{ .success = true }, .{});
     }
 
     fn handleConsumerInfo(self: *JsApiHandler, stream_name: []const u8, consumer_name: []const u8) ![]u8 {
-        const consumer = self.js.getConsumer(stream_name, consumer_name) orelse {
-            return self.errorResponse(10_014, "consumer not found") orelse return error.EncodeFailed;
-        };
-        return self.consumerInfoResponse(consumer);
-    }
-
-    fn handleConsumerList(self: *JsApiHandler, stream_name: []const u8) ![]u8 {
-        if (self.js.getStream(stream_name) == null) {
-            return self.errorResponse(10_059, "stream not found") orelse return error.EncodeFailed;
-        }
-
-        var prefix_buf: [256]u8 = undefined;
-        const prefix = std.fmt.bufPrint(&prefix_buf, "{s}.", .{stream_name}) catch
-            return self.errorResponse(10_000, "internal error") orelse return error.EncodeFailed;
-
-        var count: u32 = 0;
-        var count_it = self.js.consumers.iterator();
-        while (count_it.next()) |entry| {
-            if (entry.key_ptr.*.len >= prefix.len and std.mem.eql(u8, entry.key_ptr.*[0..prefix.len], prefix)) {
-                count += 1;
-            }
-        }
-
-        var buf: std.Io.Writer.Allocating = .init(self.allocator);
-        defer buf.deinit();
-        var jw: std.json.Stringify = .{ .writer = &buf.writer, .options = .{} };
-        try jw.beginObject();
-        try jw.objectField("total");
-        try jw.write(count);
-        try jw.objectField("consumers");
-        try jw.beginArray();
-        var it = self.js.consumers.iterator();
-        while (it.next()) |entry| {
-            if (entry.key_ptr.*.len >= prefix.len and std.mem.eql(u8, entry.key_ptr.*[0..prefix.len], prefix)) {
-                try writeConsumerInfo(&jw, entry.value_ptr.*);
-            }
-        }
-        try jw.endArray();
-        try jw.endObject();
-        return self.allocator.dupe(u8, buf.written());
-    }
-
-    fn handleConsumerNames(self: *JsApiHandler, stream_name: []const u8) ![]u8 {
-        if (self.js.getStream(stream_name) == null) {
-            return self.errorResponse(10_059, "stream not found") orelse return error.EncodeFailed;
-        }
-
-        var prefix_buf: [256]u8 = undefined;
-        const prefix = std.fmt.bufPrint(&prefix_buf, "{s}.", .{stream_name}) catch
-            return self.errorResponse(10_000, "internal error") orelse return error.EncodeFailed;
-
-        var count: u32 = 0;
-        var count_it = self.js.consumers.iterator();
-        while (count_it.next()) |entry| {
-            if (entry.key_ptr.*.len >= prefix.len and std.mem.eql(u8, entry.key_ptr.*[0..prefix.len], prefix)) {
-                count += 1;
-            }
-        }
-
-        var buf: std.Io.Writer.Allocating = .init(self.allocator);
-        defer buf.deinit();
-        var jw: std.json.Stringify = .{ .writer = &buf.writer, .options = .{} };
-        try jw.beginObject();
-        try jw.objectField("total");
-        try jw.write(count);
-        try jw.objectField("consumers");
-        try jw.beginArray();
-        var it = self.js.consumers.iterator();
-        while (it.next()) |entry| {
-            if (entry.key_ptr.*.len >= prefix.len and std.mem.eql(u8, entry.key_ptr.*[0..prefix.len], prefix)) {
-                try jw.write(entry.value_ptr.*.name);
-            }
-        }
-        try jw.endArray();
-        try jw.endObject();
-        return self.allocator.dupe(u8, buf.written());
+        return self.consumerInfoResponse(self.js.getConsumer(stream_name, consumer_name) orelse return error.ConsumerNotFound);
     }
 
     // --- Response formatters ---
@@ -364,43 +259,58 @@ pub const JsApiHandler = struct {
         return self.allocator.dupe(u8, buf.written());
     }
 
-    fn storedMessageResponse(self: *JsApiHandler, msg: anytype) ![]u8 {
-        var ts_buf: [24]u8 = undefined;
-        const ts_str = try std.fmt.bufPrint(&ts_buf, "{d}", .{msg.timestamp_ns});
+    fn storedMessageResponse(self: *JsApiHandler, msg: @import("store/store.zig").StoredMessage) ![]u8 {
+        const encoder = std.base64.standard.Encoder;
+        const data = try self.allocator.alloc(u8, encoder.calcSize(msg.data.len));
+        defer self.allocator.free(data);
+        const headers = msg.headers orelse "";
+        const hdrs = try self.allocator.alloc(u8, encoder.calcSize(headers.len));
+        defer self.allocator.free(hdrs);
+        var ts_buf: [40]u8 = undefined;
         return std.json.Stringify.valueAlloc(self.allocator, .{
             .message = .{
                 .subject = msg.subject,
                 .seq = msg.sequence,
-                .time = ts_str,
+                .time = formatTime(&ts_buf, msg.timestamp_ns),
+                .hdrs = if (headers.len > 0) encoder.encode(hdrs, headers) else null,
+                .data = encoder.encode(data, msg.data),
             },
-        }, .{});
+        }, .{ .emit_null_optional_fields = false });
     }
 
-    fn errorResponse(self: *JsApiHandler, code: u32, description: []const u8) ?[]u8 {
+    /// `code` is a class, as of HTTP; clients decide by it.
+    fn errorResponse(self: *JsApiHandler, err_code: u32, description: []const u8) ?[]u8 {
         return std.json.Stringify.valueAlloc(self.allocator, .{
-            .@"error" = .{ .code = code, .description = description },
+            .@"error" = .{ .code = @as(u32, switch (err_code) {
+                10_014, 10_037, 10_059 => 404,
+                10_000, 10_052 => 500,
+                else => 400,
+            }), .err_code = err_code, .description = description },
         }, .{}) catch null;
     }
 
-    fn errCode(err: anyerror) u32 {
+    fn describe(err: anyerror) struct { u32, []const u8 } {
         return switch (err) {
-            error.StreamNameExists => 10_058,
-            error.InvalidStreamName => 10_059,
-            error.ConsumerNameExists => 10_148,
-            error.InvalidConsumerName => 10_153,
-            error.EncodeFailed => 10_000,
-            else => 10_000,
-        };
-    }
-
-    fn errDescription(err: anyerror) []const u8 {
-        return switch (err) {
-            error.StreamNameExists => "stream name already in use",
-            error.InvalidStreamName => "stream name is invalid",
-            error.ConsumerNameExists => "consumer name already in use",
-            error.InvalidConsumerName => "consumer name is invalid",
-            error.EncodeFailed => "encoding failed",
-            else => "internal error",
+            error.InvalidRequest => .{ 10_025, "invalid JSON" },
+            error.NameMismatch => .{ 10_056, "stream name in subject does not match request" },
+            error.StreamNotFound => .{ 10_059, "stream not found" },
+            error.StreamNameExists => .{ 10_058, "stream name already in use" },
+            error.InvalidStreamName => .{ 10_059, "stream name is invalid" },
+            error.MaxStreamsExceeded => .{ 10_027, "maximum number of streams reached" },
+            error.SubjectsOverlap => .{ 10_065, "subjects overlap with an existing stream" },
+            error.InvalidSubject => .{ 10_052, "subject is invalid" },
+            error.TooManySubjects => .{ 10_052, "too many subjects" },
+            error.UnsupportedRetention, error.UnsupportedDeliverPolicy, error.Unsupported => .{ 10_052, "not supported by this server" },
+            error.CorruptStore => .{ 10_052, "the stream's file is not one of this server's" },
+            error.StoreInUse => .{ 10_052, "the stream's directory is in use" },
+            error.StoreFailed => .{ 10_052, "the stream's file could not be opened" },
+            error.ConsumerNotFound => .{ 10_014, "consumer not found" },
+            error.ConsumerNameExists => .{ 10_148, "consumer name already in use" },
+            error.InvalidConsumerName => .{ 10_153, "consumer name is invalid" },
+            error.TooManyConsumers => .{ 10_026, "maximum consumers limit reached" },
+            error.MessageNotFound => .{ 10_037, "no message found" },
+            error.BadRequest => .{ 10_003, "bad request" },
+            else => .{ 10_000, "internal error" },
         };
     }
 };
@@ -450,11 +360,9 @@ fn writeStreamInfo(jw: *std.json.Stringify, stream: *stream_mod.Stream) !void {
     try jw.write(si.state.consumer_count);
     try jw.endObject();
 
-    // created emitted as a string ("{d}") to match prior wire shape.
-    var created_buf: [24]u8 = undefined;
-    const created_str = try std.fmt.bufPrint(&created_buf, "{d}", .{si.created_ns});
+    var created_buf: [40]u8 = undefined;
     try jw.objectField("created");
-    try jw.write(created_str);
+    try jw.write(formatTime(&created_buf, si.created_ns));
     try jw.endObject();
 }
 
@@ -490,8 +398,6 @@ fn writeConsumerInfo(jw: *std.json.Stringify, consumer: *consumer_mod.Consumer) 
     }
     try jw.endObject();
 
-    try jw.objectField("state");
-    try jw.beginObject();
     try jw.objectField("delivered");
     try jw.beginObject();
     try jw.objectField("stream_seq");
@@ -512,190 +418,103 @@ fn writeConsumerInfo(jw: *std.json.Stringify, consumer: *consumer_mod.Consumer) 
     try jw.write(ci.state.num_redelivered);
     try jw.objectField("num_pending");
     try jw.write(ci.state.num_pending);
-    try jw.endObject();
 
-    var created_buf: [24]u8 = undefined;
-    const created_str = try std.fmt.bufPrint(&created_buf, "{d}", .{ci.created_ns});
+    var created_buf: [40]u8 = undefined;
     try jw.objectField("created");
-    try jw.write(created_str);
+    try jw.write(formatTime(&created_buf, ci.created_ns));
     try jw.endObject();
 }
 
-// --- JSON helpers (pub for use by server.zig) ---
-//
-// These mirror protocol.zig's hand-rolled scanner. See zats.md finding S2 /
-// upgrade U3: key matches are anchored to object structure (`isKeyPosition`) so
-// a key-shaped token inside a value is not mis-matched, and string-value scans
-// skip `\"` escape pairs so an embedded quote does not truncate the value.
-// Returned slices borrow from `data` and are not unescaped (zero-allocation
-// contract).
-
-/// True if `data[pos]` opens an object key: its quote is preceded (ignoring
-/// whitespace) by `{` or `,`.
-fn isKeyPosition(data: []const u8, pos: usize) bool {
-    if (pos == 0) return false;
-    var i = pos;
-    while (i > 0) {
-        i -= 1;
-        switch (data[i]) {
-            ' ', '\t', '\n', '\r' => continue,
-            '{', ',' => return true,
-            else => return false,
-        }
-    }
-    return false;
+/// RFC 3339, UTC.
+fn formatTime(buf: *[40]u8, ns: i64) []const u8 {
+    const t: std.time.epoch.EpochSeconds = .{ .secs = @intCast(@max(0, @divFloor(ns, std.time.ns_per_s))) };
+    const day = t.getEpochDay().calculateYearDay();
+    const month = day.calculateMonthDay();
+    const clock = t.getDaySeconds();
+    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>9}Z", .{
+        day.year,                     month.month.numeric(),                           month.day_index + 1, clock.getHoursIntoDay(), clock.getMinutesIntoHour(),
+        clock.getSecondsIntoMinute(), @as(u64, @intCast(@mod(ns, std.time.ns_per_s))),
+    }) catch unreachable;
 }
 
-pub fn jsonGetString(data: []const u8, key: []const u8) ?[]const u8 {
-    var pos: usize = 0;
-    while (pos + key.len + 4 < data.len) : (pos += 1) {
-        if (data[pos] != '"') continue;
-        if (!isKeyPosition(data, pos)) continue;
-        const key_start = pos + 1;
-        if (key_start + key.len >= data.len) break;
-        if (!std.mem.eql(u8, data[key_start..][0..key.len], key)) continue;
-        if (data[key_start + key.len] != '"') continue;
-        var scan = key_start + key.len + 1;
-        while (scan < data.len and (data[scan] == ' ' or data[scan] == ':')) : (scan += 1) {}
-        if (scan >= data.len or data[scan] != '"') continue;
-        const val_start = scan + 1;
-        var val_end = val_start;
-        while (val_end < data.len and data[val_end] != '"') {
-            if (data[val_end] == '\\' and val_end + 1 < data.len) {
-                val_end += 2;
-            } else {
-                val_end += 1;
-            }
-        }
-        if (val_end >= data.len) continue;
-        return data[val_start..val_end];
+// --- Requests ---
+
+const StreamRequest = struct {
+    name: ?[]const u8 = null,
+    subjects: []const []const u8 = &.{},
+    retention: enum { limits, interest, workqueue } = .limits,
+    max_msgs: i64 = -1,
+    max_bytes: i64 = -1,
+    max_age: i64 = 0,
+    max_msg_size: i32 = -1,
+    storage: stream_mod.StorageType = .file,
+    no_ack: bool = false,
+    discard: stream_mod.DiscardPolicy = .old,
+    duplicate_window: i64 = 120_000_000_000,
+
+    fn config(r: StreamRequest, name: []const u8) !stream_mod.StreamConfig {
+        if (r.name) |n| if (n.len > 0 and !std.mem.eql(u8, n, name)) return error.NameMismatch;
+        return .{
+            .name = name,
+            .subjects = r.subjects,
+            .retention = switch (r.retention) {
+                .limits => .limits,
+                .interest => .interest,
+                .workqueue => .work_queue,
+            },
+            // 0 is what clients send for a field that nobody set.
+            .max_msgs = if (r.max_msgs == 0) -1 else r.max_msgs,
+            .max_bytes = if (r.max_bytes == 0) -1 else r.max_bytes,
+            .max_age_ns = r.max_age,
+            .max_msg_size = if (r.max_msg_size == 0) -1 else r.max_msg_size,
+            .storage = r.storage,
+            .no_ack = r.no_ack,
+            .discard = r.discard,
+            .duplicate_window_ns = if (r.duplicate_window == 0) (StreamRequest{}).duplicate_window else r.duplicate_window,
+        };
     }
-    return null;
-}
-
-pub fn jsonGetInt(data: []const u8, key: []const u8) ?u64 {
-    var pos: usize = 0;
-    while (pos + key.len + 4 < data.len) : (pos += 1) {
-        if (data[pos] != '"') continue;
-        if (!isKeyPosition(data, pos)) continue;
-        const key_start = pos + 1;
-        if (key_start + key.len >= data.len) break;
-        if (!std.mem.eql(u8, data[key_start..][0..key.len], key)) continue;
-        if (data[key_start + key.len] != '"') continue;
-        var scan = key_start + key.len + 1;
-        while (scan < data.len and (data[scan] == ' ' or data[scan] == ':')) : (scan += 1) {}
-        if (scan >= data.len) continue;
-        var end = scan;
-        while (end < data.len and data[end] >= '0' and data[end] <= '9') : (end += 1) {}
-        if (end == scan) continue;
-        return std.fmt.parseInt(u64, data[scan..end], 10) catch continue;
-    }
-    return null;
-}
-
-fn jsonGetStringArray(allocator: std.mem.Allocator, data: []const u8, key: []const u8) ?[][]const u8 {
-    var pos: usize = 0;
-    while (pos + key.len + 4 < data.len) : (pos += 1) {
-        if (data[pos] != '"') continue;
-        if (!isKeyPosition(data, pos)) continue;
-        const key_start = pos + 1;
-        if (key_start + key.len >= data.len) break;
-        if (!std.mem.eql(u8, data[key_start..][0..key.len], key)) continue;
-        if (data[key_start + key.len] != '"') continue;
-        var scan = key_start + key.len + 1;
-        while (scan < data.len and (data[scan] == ' ' or data[scan] == ':')) : (scan += 1) {}
-        if (scan >= data.len or data[scan] != '[') continue;
-        scan += 1;
-
-        var items: std.ArrayListUnmanaged([]const u8) = .empty;
-        while (scan < data.len and data[scan] != ']') {
-            while (scan < data.len and (data[scan] == ' ' or data[scan] == ',')) : (scan += 1) {}
-            if (scan >= data.len or data[scan] == ']') break;
-            if (data[scan] != '"') break;
-            const str_start = scan + 1;
-            var str_end = str_start;
-            while (str_end < data.len and data[str_end] != '"') {
-                if (data[str_end] == '\\' and str_end + 1 < data.len) {
-                    str_end += 2;
-                } else {
-                    str_end += 1;
-                }
-            }
-            if (str_end >= data.len) break;
-            items.append(allocator, data[str_start..str_end]) catch return null;
-            scan = str_end + 1;
-        }
-        return items.toOwnedSlice(allocator) catch null;
-    }
-    return null;
-}
-
-const ParsedConfig = struct {
-    config: stream_mod.StreamConfig,
-    owned_subjects: ?[][]const u8,
 };
 
-fn parseStreamConfig(allocator: std.mem.Allocator, name: []const u8, data: []const u8) !ParsedConfig {
-    var config = stream_mod.StreamConfig{
-        .name = name,
-    };
-    var owned_subjects: ?[][]const u8 = null;
+const ConsumerRequest = struct {
+    durable_name: ?[]const u8 = null,
+    description: ?[]const u8 = null,
+    deliver_subject: ?[]const u8 = null,
+    deliver_group: ?[]const u8 = null,
+    deliver_policy: consumer_mod.DeliverPolicy = .all,
+    opt_start_seq: ?u64 = null,
+    filter_subject: ?[]const u8 = null,
+    ack_policy: consumer_mod.AckPolicy = .explicit,
+    ack_wait: i64 = 30_000_000_000,
+    max_deliver: i64 = -1,
+    max_ack_pending: i64 = 1000,
+    max_waiting: i64 = 512,
+    headers_only: bool = false,
 
-    if (data.len > 0) {
-        if (jsonGetStringArray(allocator, data, "subjects")) |subjects| {
-            config.subjects = subjects;
-            owned_subjects = subjects;
-        }
-
-        if (jsonGetInt(data, "max_msgs")) |v| config.max_msgs = @intCast(v);
-        if (jsonGetInt(data, "max_bytes")) |v| config.max_bytes = @intCast(v);
-        if (jsonGetInt(data, "max_age")) |v| config.max_age_ns = @intCast(v);
-        if (jsonGetInt(data, "max_msg_size")) |v| config.max_msg_size = @intCast(v);
-        if (jsonGetInt(data, "duplicate_window")) |v| config.duplicate_window_ns = @intCast(v);
-
-        if (jsonGetString(data, "retention")) |r| {
-            if (std.mem.eql(u8, r, "interest")) config.retention = .interest;
-            if (std.mem.eql(u8, r, "workqueue")) config.retention = .work_queue;
-        }
-        if (jsonGetString(data, "storage")) |s| {
-            if (std.mem.eql(u8, s, "file")) config.storage = .file;
-        }
-        if (jsonGetString(data, "discard")) |d| {
-            if (std.mem.eql(u8, d, "new")) config.discard = .new;
-        }
+    fn config(r: ConsumerRequest, name: []const u8) !consumer_mod.ConsumerConfig {
+        if (r.headers_only) return error.Unsupported;
+        const some = struct {
+            fn some(text: ?[]const u8) ?[]const u8 {
+                return if ((text orelse return null).len > 0) text else null;
+            }
+        }.some;
+        return .{
+            .name = name,
+            .durable_name = some(r.durable_name),
+            .description = some(r.description),
+            .deliver_subject = some(r.deliver_subject),
+            .deliver_group = some(r.deliver_group),
+            .deliver_policy = r.deliver_policy,
+            .opt_start_seq = r.opt_start_seq,
+            .filter_subject = some(r.filter_subject),
+            .ack_policy = r.ack_policy,
+            .ack_wait_ns = if (r.ack_wait == 0) (ConsumerRequest{}).ack_wait else r.ack_wait,
+            .max_deliver = if (r.max_deliver == 0) -1 else r.max_deliver,
+            .max_ack_pending = if (r.max_ack_pending == 0) (ConsumerRequest{}).max_ack_pending else r.max_ack_pending,
+            .max_waiting = r.max_waiting,
+            .headers_only = r.headers_only,
+        };
     }
-
-    return .{ .config = config, .owned_subjects = owned_subjects };
-}
-
-fn parseConsumerConfig(data: []const u8) consumer_mod.ConsumerConfig {
-    var config = consumer_mod.ConsumerConfig{};
-    if (data.len == 0) return config;
-
-    if (jsonGetString(data, "filter_subject")) |fs| config.filter_subject = fs;
-    if (jsonGetString(data, "durable_name")) |dn| config.durable_name = dn;
-    if (jsonGetString(data, "description")) |d| config.description = d;
-    if (jsonGetString(data, "deliver_subject")) |ds| config.deliver_subject = ds;
-    if (jsonGetString(data, "deliver_group")) |dg| config.deliver_group = dg;
-
-    if (jsonGetInt(data, "ack_wait")) |v| config.ack_wait_ns = @intCast(v);
-    if (jsonGetInt(data, "max_deliver")) |v| config.max_deliver = @intCast(v);
-    if (jsonGetInt(data, "max_ack_pending")) |v| config.max_ack_pending = @intCast(v);
-    if (jsonGetInt(data, "max_waiting")) |v| config.max_waiting = @intCast(v);
-    if (jsonGetInt(data, "opt_start_seq")) |v| config.opt_start_seq = v;
-
-    if (jsonGetString(data, "deliver_policy")) |dp| {
-        if (std.mem.eql(u8, dp, "last")) config.deliver_policy = .last;
-        if (std.mem.eql(u8, dp, "new")) config.deliver_policy = .new;
-        if (std.mem.eql(u8, dp, "by_start_sequence")) config.deliver_policy = .by_start_sequence;
-    }
-    if (jsonGetString(data, "ack_policy")) |ap| {
-        if (std.mem.eql(u8, ap, "none")) config.ack_policy = .none;
-        if (std.mem.eql(u8, ap, "all")) config.ack_policy = .all;
-    }
-
-    return config;
-}
+};
 
 // --- Formatting helpers ---
 
@@ -754,16 +573,6 @@ fn splitFirst(s: []const u8, delim: u8) ?SplitResult {
     return null;
 }
 
-fn appendStr(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, s: []const u8) !void {
-    try buf.appendSlice(allocator, s);
-}
-
-fn appendInt(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, n: anytype) !void {
-    var tmp: [20]u8 = undefined;
-    const s = std.fmt.bufPrint(&tmp, "{d}", .{n}) catch return;
-    try buf.appendSlice(allocator, s);
-}
-
 // --- Tests ---
 
 test "js_api account info" {
@@ -806,7 +615,7 @@ test "js_api stream create duplicate" {
 
     const resp2 = handler.handleRequest("$JS.API.STREAM.CREATE.TEST", "{}").?;
     defer allocator.free(resp2);
-    try std.testing.expect(std.mem.indexOf(u8, resp2, "\"code\":10058") != null);
+    try std.testing.expect(std.mem.indexOf(u8, resp2, "\"err_code\":10058") != null);
 }
 
 test "js_api stream info" {
@@ -831,7 +640,7 @@ test "js_api stream info not found" {
     var handler = JsApiHandler.init(allocator, js);
     const resp = handler.handleRequest("$JS.API.STREAM.INFO.MISSING", "").?;
     defer allocator.free(resp);
-    try std.testing.expect(std.mem.indexOf(u8, resp, "\"code\":10059") != null);
+    try std.testing.expect(std.mem.indexOf(u8, resp, "\"err_code\":10059") != null);
 }
 
 test "js_api stream delete" {
@@ -849,7 +658,7 @@ test "js_api stream delete" {
 
     const resp2 = handler.handleRequest("$JS.API.STREAM.INFO.TEST", "").?;
     defer allocator.free(resp2);
-    try std.testing.expect(std.mem.indexOf(u8, resp2, "\"code\":10059") != null);
+    try std.testing.expect(std.mem.indexOf(u8, resp2, "\"err_code\":10059") != null);
 }
 
 test "js_api stream purge" {
@@ -921,7 +730,7 @@ test "js_api unknown subject" {
     var handler = JsApiHandler.init(allocator, js);
     const resp = handler.handleRequest("$JS.API.UNKNOWN", "").?;
     defer allocator.free(resp);
-    try std.testing.expect(std.mem.indexOf(u8, resp, "\"code\":10000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, resp, "\"err_code\":10000") != null);
 }
 
 test "js_api consumer create" {
@@ -955,7 +764,7 @@ test "js_api consumer create duplicate" {
 
     const resp2 = handler.handleRequest("$JS.API.CONSUMER.CREATE.TEST.C1", "{}").?;
     defer allocator.free(resp2);
-    try std.testing.expect(std.mem.indexOf(u8, resp2, "\"code\":10148") != null);
+    try std.testing.expect(std.mem.indexOf(u8, resp2, "\"err_code\":10148") != null);
 }
 
 test "js_api consumer info" {
@@ -992,7 +801,7 @@ test "js_api consumer delete" {
 
     const resp2 = handler.handleRequest("$JS.API.CONSUMER.INFO.TEST.C1", "").?;
     defer allocator.free(resp2);
-    try std.testing.expect(std.mem.indexOf(u8, resp2, "\"code\":10014") != null);
+    try std.testing.expect(std.mem.indexOf(u8, resp2, "\"err_code\":10014") != null);
 }
 
 test "js_api consumer names" {
@@ -1027,4 +836,86 @@ test "js_api consumer create with deliver_subject" {
     try std.testing.expect(std.mem.indexOf(u8, resp, "\"name\":\"push1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, resp, "\"deliver_subject\":\"my.delivery\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, resp, "\"deliver_group\":\"workers\"") != null);
+}
+
+test "js_api gives a message whole" {
+    const allocator = std.testing.allocator;
+    var js = try jetstream_mod.JetStream.init(allocator, .{});
+    defer js.deinit();
+    const stream = try js.createStream(.{ .name = "TEST", .subjects = &.{"foo"} });
+    _ = try stream.storeMessage("foo", "NATS/1.0\r\n\r\n", "hello", null);
+    var handler = JsApiHandler.init(allocator, js);
+    for ([_][]const u8{ "{\"seq\":1}", "{\"last_by_subj\":\"foo\"}" }) |body| {
+        const resp = handler.handleRequest("$JS.API.STREAM.MSG.GET.TEST", body).?;
+        defer allocator.free(resp);
+        // From base64(1).
+        try std.testing.expect(std.mem.indexOf(u8, resp, "\"hdrs\":\"TkFUUy8xLjANCg0K\",\"data\":\"aGVsbG8=\"") != null);
+    }
+}
+
+test "js_api lists in pages" {
+    const allocator = std.testing.allocator;
+    var js = try jetstream_mod.JetStream.init(allocator, .{});
+    defer js.deinit();
+    var name: [8]u8 = undefined;
+    for (0..page + 10) |i| _ = try js.createStream(.{ .name = try std.fmt.bufPrint(&name, "S{d}", .{i}) });
+    var handler = JsApiHandler.init(allocator, js);
+    for ([_][]const u8{ "", "{\"offset\":256}", "{\"offset\":18446744073709551615}" }, [_]usize{ page, 10, 0 }) |body, want| {
+        const resp = handler.handleRequest("$JS.API.STREAM.LIST", body).?;
+        defer allocator.free(resp);
+        try std.testing.expectEqual(want, std.mem.count(u8, resp, "\"config\""));
+        try std.testing.expect(std.mem.indexOf(u8, resp, "\"total\":266") != null);
+    }
+}
+
+test "js_api refuses what it would not do" {
+    const allocator = std.testing.allocator;
+    var js = try jetstream_mod.JetStream.init(allocator, .{});
+    defer js.deinit();
+    _ = try js.createStream(.{ .name = "TEST" });
+    var handler = JsApiHandler.init(allocator, js);
+    for ([_][2][]const u8{
+        .{ "$JS.API.STREAM.CREATE.W", "{\"retention\":\"workqueue\"}" },
+        .{ "$JS.API.CONSUMER.CREATE.TEST.c", "{\"deliver_policy\":\"last_per_subject\"}" },
+        .{ "$JS.API.CONSUMER.CREATE.TEST.c", "{\"headers_only\":true}" },
+        .{ "$JS.API.STREAM.PURGE.TEST", "{\"keep\":5}" },
+    }) |case| {
+        const resp = handler.handleRequest(case[0], case[1]).?;
+        defer allocator.free(resp);
+        try std.testing.expect(std.mem.indexOf(u8, resp, "not supported") != null);
+    }
+}
+
+test "times as RFC 3339 writes them" {
+    var buf: [40]u8 = undefined;
+    // From date(1).
+    try std.testing.expectEqualStrings("2026-12-26T17:05:04.035240940Z", formatTime(&buf, 1798304704035240940));
+    try std.testing.expectEqualStrings("1970-01-01T00:00:00.000000000Z", formatTime(&buf, 0));
+    _ = formatTime(&buf, std.math.maxInt(i64));
+    _ = formatTime(&buf, std.math.minInt(i64));
+}
+
+test "js_api consumer create with its filter in the subject" {
+    const allocator = std.testing.allocator;
+    var js = try jetstream_mod.JetStream.init(allocator, .{});
+    defer js.deinit();
+    _ = try js.createStream(.{ .name = "TEST" });
+    var handler = JsApiHandler.init(allocator, js);
+    for ([_][3][]const u8{
+        .{ "$JS.API.CONSUMER.CREATE.TEST.a.x.y", "{\"config\":{\"filter_subject\":\"x.y\"}}", "\"name\":\"a\"" },
+        .{ "$JS.API.CONSUMER.DURABLE.CREATE.TEST.b", "{}", "\"name\":\"b\"" },
+        .{ "$JS.API.CONSUMER.CREATE.TEST.c.x.y", "{\"config\":{\"filter_subject\":\"x.z\"}}", "bad request" },
+        .{ "$JS.API.CONSUMER.CREATE.TEST", "{}", "not supported" },
+    }) |case| {
+        const resp = handler.handleRequest(case[0], case[1]).?;
+        defer allocator.free(resp);
+        try std.testing.expect(std.mem.indexOf(u8, resp, case[2]) != null);
+    }
+}
+
+test "js_api takes 0 for not set" {
+    const s = try (StreamRequest{ .max_msgs = 0, .max_bytes = 0, .max_msg_size = 0, .duplicate_window = 0 }).config("S");
+    try std.testing.expectEqualDeep(try (StreamRequest{}).config("S"), s);
+    const c = try (ConsumerRequest{ .ack_wait = 0, .max_deliver = 0, .max_ack_pending = 0 }).config("c");
+    try std.testing.expectEqualDeep(try (ConsumerRequest{}).config("c"), c);
 }

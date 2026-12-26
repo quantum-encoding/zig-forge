@@ -1,7 +1,6 @@
 //! File-Backed Message Storage for JetStream
 //!
-//! Append-only WAL with CRC32 checksums for crash recovery.
-//! Modeled on distributed_kv/src/wal.zig.
+//! An append-only log with CRC32 checksums, read once when it is opened.
 //!
 //! File format:
 //!   Header: magic(4) + version(2) = 6 bytes
@@ -17,553 +16,500 @@
 //!     [data_bytes]
 //!     [4 bytes: CRC32 over bytes from seq through data_bytes]
 //!
-//!   Tombstone (delete marker):
+//!   Tombstone: the message is deleted, and there were sequences up to this one.
 //!     [4 bytes: total_len = 8 (just the seq)]
 //!     [8 bytes: seq LE]
 //!     [4 bytes: CRC32 over the 8 seq bytes]
+//!
+//! A write reaches the disk with `sync`. What cannot be read when opening is never thrown away:
+//! see `recover`.
 
 const std = @import("std");
 const store = @import("store.zig");
-
+const c = std.c;
 const StoredMessage = store.StoredMessage;
 const MessageStore = store.MessageStore;
 const StoreError = store.StoreError;
 
-// C file I/O functions not exposed by Zig 0.16's std.c
-extern "c" fn fseek(stream: *std.c.FILE, offset: c_long, whence: c_int) c_int;
-extern "c" fn ftell(stream: *std.c.FILE) c_long;
-extern "c" fn fflush(stream: *std.c.FILE) c_int;
+const header: [6]u8 = "ZATS".* ++ .{ 1, 0 };
+const tombstone_body = 8;
+const tombstone_size = 16;
+/// seq, timestamp, and the three lengths.
+const fixed_body = 26;
+/// Longer ones are damage: nothing that long is ever written.
+const max_body = 256 << 20;
+/// Dead bytes that are not worth a rewrite.
+const idle_waste = 1 << 20;
 
-const SEEK_SET: c_int = 0;
-const SEEK_END: c_int = 2;
+const log = std.log.scoped(.zats);
 
-/// WAL file magic: "ZATS"
-const MAGIC: [4]u8 = .{ 'Z', 'A', 'T', 'S' };
+const Place = struct {
+    offset: u64,
+    /// Of the whole record.
+    size: u32,
+    subject_len: u16,
+    header_len: u32,
+};
+const Index = @import("index.zig").Index(Place);
 
-/// Current format version
-const VERSION: u16 = 1;
+const Record = struct {
+    seq: u64,
+    timestamp_ns: i64,
+    subject: []const u8,
+    headers: []const u8,
+    data: []const u8,
 
-/// File header size: magic(4) + version(2)
-const FILE_HEADER_SIZE: u64 = 6;
-
-/// Minimum record size: total_len(4) + seq(8) + crc32(4) = tombstone
-const TOMBSTONE_BODY_LEN: u32 = 8;
-
-/// Minimum full message body: seq(8) + ts(8) + subject_len(2) + header_len(4) + data_len(4)
-const MSG_FIXED_OVERHEAD: u32 = 26;
-
-/// Upper bound on a single WAL record body (`total_len`) accepted during
-/// recovery. A record's `total_len` is a file-supplied `u32` that is read
-/// *before* the CRC covering it can be checked, so a corrupt or truncated file
-/// could otherwise name a length up to ~4 GiB and force that much speculative
-/// allocation per record. 256 MiB is far larger than any legitimate broker
-/// message (NATS default max_payload is 1 MiB) while capping the blast radius
-/// of a bad length to a bounded, recoverable failure. Records above this are
-/// treated as corruption and stop recovery.
-const MAX_RECORD_LEN: u32 = 256 * 1024 * 1024;
+    fn parse(body: []const u8) ?Record {
+        if (body.len < fixed_body) return null;
+        const subject_len = std.mem.readInt(u16, body[16..18], .little);
+        var rest = body[18..];
+        if (rest.len < @as(usize, subject_len) + 8) return null;
+        const subject = rest[0..subject_len];
+        rest = rest[subject_len..];
+        const header_len = std.mem.readInt(u32, rest[0..4], .little);
+        rest = rest[4..];
+        if (rest.len < @as(u64, header_len) + 4) return null;
+        const headers = rest[0..header_len];
+        rest = rest[header_len..];
+        if (std.mem.readInt(u32, rest[0..4], .little) != rest.len - 4) return null;
+        return .{
+            .seq = std.mem.readInt(u64, body[0..8], .little),
+            .timestamp_ns = std.mem.readInt(i64, body[8..16], .little),
+            .subject = subject,
+            .headers = headers,
+            .data = rest[4..],
+        };
+    }
+};
 
 pub const FileStore = struct {
-    data_file: ?*std.c.FILE,
-    data_dir: []const u8,
-    data_offset: u64,
-    index: std.AutoHashMapUnmanaged(u64, u64), // seq → file offset
-    subject_last_seq: std.StringHashMapUnmanaged(u64),
-    total_bytes: u64, // logical message data bytes (headers + data)
-    msg_count: u64,
+    fd: c.fd_t,
+    lock_fd: c.fd_t,
+    data_dir: []const u8, // owned
+    size: u64,
+    index: Index,
+    /// Bytes of records that count.
+    live: u64 = 0,
+    /// Not tried again before the file is this long.
+    compact_above: u64 = 0,
+    unsynced: bool = false,
+    /// Records skipped, and bytes set aside, when the file was opened.
+    damaged: u64 = 0,
+    set_aside: u64 = 0,
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator, data_dir: []const u8) !*FileStore {
+        if (std.mem.indexOfScalar(u8, data_dir, 0) != null) return error.StoreFailed;
         const fs = try allocator.create(FileStore);
         errdefer allocator.destroy(fs);
+        const dir = try allocator.dupe(u8, data_dir);
+        errdefer allocator.free(dir);
+        fs.* = .{ .fd = -1, .lock_fd = -1, .data_dir = dir, .size = 0, .index = .{ .allocator = allocator }, .allocator = allocator };
+        errdefer fs.index.deinit();
 
-        // Ensure directory exists
-        ensureDir(data_dir);
+        const dir_z = try allocator.dupeSentinel(u8, dir, 0);
+        defer allocator.free(dir_z);
+        _ = c.mkdir(dir_z.ptr, 0o700);
+        // Two that write one log would destroy it.
+        fs.lock_fd = try fs.open("lock", .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true });
+        errdefer _ = c.close(fs.lock_fd);
+        if (c.flock(fs.lock_fd, c.LOCK.EX | c.LOCK.NB) != 0) return error.StoreInUse;
+        fs.unlink("stream.wal.tmp");
 
-        const owned_dir = try allocator.dupe(u8, data_dir);
-        errdefer allocator.free(owned_dir);
-
-        fs.* = .{
-            .data_file = null,
-            .data_dir = owned_dir,
-            .data_offset = 0,
-            .index = .{},
-            .subject_last_seq = .{},
-            .total_bytes = 0,
-            .msg_count = 0,
-            .allocator = allocator,
-        };
-
-        // Open or create WAL file
-        try fs.openOrCreate();
-
-        // Recover existing data
+        fs.fd = try fs.open("stream.wal", .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true });
+        errdefer _ = c.close(fs.fd);
         try fs.recover();
-
         return fs;
     }
 
     pub fn deinit(self: *FileStore) void {
-        if (self.data_file) |f| {
-            _ = std.c.fclose(f);
-        }
-        self.index.deinit(self.allocator);
-
-        var sit = self.subject_last_seq.iterator();
-        while (sit.next()) |entry| {
-            self.allocator.free(entry.key_ptr.*);
-        }
-        self.subject_last_seq.deinit(self.allocator);
-
+        syncImpl(self);
+        _ = c.close(self.fd);
+        _ = c.close(self.lock_fd);
+        self.index.deinit();
         self.allocator.free(self.data_dir);
         self.allocator.destroy(self);
     }
 
+    /// Takes the files away too. What was set aside stays, and with it the directory.
+    pub fn destroyFiles(self: *FileStore) void {
+        self.unlink("stream.wal");
+        self.unlink("lock");
+        const dir_z = self.allocator.dupeSentinel(u8, self.data_dir, 0) catch return;
+        defer self.allocator.free(dir_z);
+        _ = c.rmdir(dir_z.ptr);
+    }
+
     pub fn messageStore(self: *FileStore) MessageStore {
-        return .{
-            .ptr = @ptrCast(self),
-            .vtable = &vtable,
+        return .{ .ptr = @ptrCast(self), .vtable = &vtable };
+    }
+
+    // ---- files ----
+
+    fn path(self: *FileStore, name: []const u8) ![:0]u8 {
+        return std.fmt.allocPrintSentinel(self.allocator, "{s}/{s}", .{ self.data_dir, name }, 0);
+    }
+
+    fn open(self: *FileStore, name: []const u8, flags: c.O) !c.fd_t {
+        const p = try self.path(name);
+        defer self.allocator.free(p);
+        const fd = c.open(p.ptr, flags, @as(c.mode_t, 0o600));
+        return if (fd < 0) error.StoreFailed else fd;
+    }
+
+    fn unlink(self: *FileStore, name: []const u8) void {
+        const p = self.path(name) catch return;
+        defer self.allocator.free(p);
+        _ = c.unlink(p.ptr);
+    }
+
+    fn syncDir(self: *FileStore) void {
+        const fd = self.open(".", .{ .CLOEXEC = true }) catch return;
+        _ = c.fsync(fd);
+        _ = c.close(fd);
+    }
+
+    fn readAll(fd: c.fd_t, buf: []u8, offset: u64) bool {
+        var done: usize = 0;
+        while (done < buf.len) {
+            const n = c.pread(fd, buf[done..].ptr, buf.len - done, @intCast(offset + done));
+            if (n < 0 and std.posix.errno(n) == .INTR) continue;
+            if (n <= 0) return false;
+            done += @intCast(n);
+        }
+        return true;
+    }
+
+    fn writeAll(fd: c.fd_t, data: []const u8, offset: u64) bool {
+        var done: usize = 0;
+        while (done < data.len) {
+            const n = c.pwrite(fd, data[done..].ptr, data.len - done, @intCast(offset + done));
+            if (n < 0 and std.posix.errno(n) == .INTR) continue;
+            if (n <= 0) return false;
+            done += @intCast(n);
+        }
+        return true;
+    }
+
+    /// All of it or nothing.
+    fn append(self: *FileStore, record: []const u8) StoreError!u64 {
+        const at = self.size;
+        if (!writeAll(self.fd, record, at)) {
+            _ = c.ftruncate(self.fd, @intCast(at));
+            return error.StoreFailed;
+        }
+        self.size += record.len;
+        self.unsynced = true;
+        return at;
+    }
+
+    // ---- opening ----
+
+    const Window = struct {
+        fd: c.fd_t,
+        size: u64,
+        buf: std.ArrayListUnmanaged(u8) = .empty,
+        start: u64 = 0,
+
+        /// `len` bytes at `at`, which must be in the file.
+        fn get(w: *Window, a: std.mem.Allocator, at: u64, len: usize) ![]const u8 {
+            if (at < w.start or at + len > w.start + w.buf.items.len) {
+                const n: usize = @intCast(@min(w.size - at, @max(len, 1 << 20)));
+                try w.buf.resize(a, n);
+                if (!readAll(w.fd, w.buf.items, at)) return error.StoreFailed;
+                w.start = at;
+            }
+            return w.buf.items[@intCast(at - w.start)..][0..len];
+        }
+    };
+
+    const Found = union(enum) {
+        message: Record,
+        tombstone: u64,
+        /// The length can be right, the content is not.
+        damaged,
+        /// Nothing here says where the next would begin.
+        lost,
+    };
+
+    fn look(self: *FileStore, w: *Window, at: u64) !struct { Found, u64 } {
+        const left = w.size - at;
+        if (left < tombstone_size) return .{ .lost, left };
+        const body_len = std.mem.readInt(u32, (try w.get(self.allocator, at, 4))[0..4], .little);
+        const whole = @as(u64, body_len) + 8;
+        if ((body_len != tombstone_body and body_len < fixed_body) or body_len > max_body or whole > left) return .{ .lost, left };
+        const record = try w.get(self.allocator, at, @intCast(whole));
+        const body = record[4..][0..body_len];
+        if (std.hash.Crc32.hash(body) != std.mem.readInt(u32, record[4 + body_len ..][0..4], .little)) return .{ .damaged, whole };
+        if (body_len == tombstone_body) return .{ .{ .tombstone = std.mem.readInt(u64, body[0..8], .little) }, whole };
+        return .{ .{ .message = Record.parse(body) orelse return .{ .damaged, whole } }, whole };
+    }
+
+    /// A record that is damaged is skipped when a good one follows it. Where no next one can be
+    /// found, as after a cut, the rest of the file goes into a file of its own beside the log.
+    fn recover(self: *FileStore) !void {
+        const a = self.allocator;
+        const end = c.lseek(self.fd, 0, c.SEEK.END);
+        if (end < 0) return error.StoreFailed;
+        const size: u64 = @intCast(end);
+
+        var start: [header.len]u8 = undefined;
+        const have = start[0..@min(size, header.len)];
+        if (!readAll(self.fd, have, 0)) return error.StoreFailed;
+        // Not ours, or of a later version: it is left as it is.
+        if (!std.mem.eql(u8, have, header[0..have.len])) return error.CorruptStore;
+        if (have.len < header.len) {
+            if (!writeAll(self.fd, &header, 0)) return error.StoreFailed;
+            self.size = header.len;
+            self.unsynced = true;
+            self.syncDir();
+            return;
+        }
+
+        var w: Window = .{ .fd = self.fd, .size = size };
+        defer w.buf.deinit(a);
+        var at: u64 = header.len;
+        while (at < size) {
+            const found, const len = try self.look(&w, at);
+            switch (found) {
+                .message => |m| {
+                    const subject = try self.index.prepare(m.subject);
+                    self.put(m.seq, .{
+                        .subject = subject,
+                        .timestamp_ns = m.timestamp_ns,
+                        .raw_size = m.headers.len + m.data.len,
+                        .place = .{ .offset = at, .size = @intCast(len), .subject_len = @intCast(m.subject.len), .header_len = @intCast(m.headers.len) },
+                    });
+                },
+                .tombstone => |seq| {
+                    if (self.index.remove(seq)) |e| self.live -= e.place.size;
+                    self.index.last_seq = @max(self.index.last_seq, seq);
+                },
+                .damaged, .lost => {
+                    const next_good = found == .damaged and at + len < size and switch ((try self.look(&w, at + len))[0]) {
+                        .message, .tombstone => true,
+                        else => false,
+                    };
+                    if (!next_good) break;
+                    self.damaged += 1;
+                },
+            }
+            at += len;
+        }
+        if (at < size) {
+            try self.setAside(at, size - at);
+            if (c.ftruncate(self.fd, @intCast(at)) != 0) return error.StoreFailed;
+            self.unsynced = true;
+        }
+        self.size = at;
+        if (self.damaged > 0 or self.set_aside > 0)
+            log.warn("{s}: {d} damaged records skipped, {d} bytes at the end set aside", .{ self.data_dir, self.damaged, self.set_aside });
+    }
+
+    fn setAside(self: *FileStore, from: u64, len: u64) !void {
+        const fd = for (0..1000) |i| {
+            var name: [40]u8 = undefined;
+            break self.open(
+                std.fmt.bufPrint(&name, "stream.wal.damaged-{d}", .{i}) catch unreachable,
+                .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true },
+            ) catch continue;
+        } else return error.CorruptStore;
+        defer _ = c.close(fd);
+        const buf = try self.allocator.alloc(u8, 1 << 20);
+        defer self.allocator.free(buf);
+        var done: u64 = 0;
+        while (done < len) {
+            const part = buf[0..@intCast(@min(buf.len, len - done))];
+            if (!readAll(self.fd, part, from + done) or !writeAll(fd, part, done)) return error.StoreFailed;
+            done += part.len;
+        }
+        if (c.fsync(fd) != 0) return error.StoreFailed;
+        self.syncDir();
+        self.set_aside = len;
+    }
+
+    /// After `prepare`.
+    fn put(self: *FileStore, seq: u64, entry: Index.Entry) void {
+        if (self.index.add(seq, entry)) |old| self.live -= old.place.size;
+        self.live += entry.place.size;
+    }
+
+    // ---- space ----
+
+    fn tombstone(seq: u64) [tombstone_size]u8 {
+        var t: [tombstone_size]u8 = undefined;
+        std.mem.writeInt(u32, t[0..4], tombstone_body, .little);
+        std.mem.writeInt(u64, t[4..12], seq, .little);
+        std.mem.writeInt(u32, t[12..16], std.hash.Crc32.hash(t[4..12]), .little);
+        return t;
+    }
+
+    fn compactIfWorth(self: *FileStore) void {
+        const waste = self.size - header.len - self.live;
+        if (waste <= idle_waste or waste <= self.live or self.size < self.compact_above) return;
+        self.compact() catch {
+            self.compact_above = self.size +| self.size / 2;
         };
     }
 
-    // --- Internal: file operations ---
+    /// Writes what counts into a new file, which then takes the place of the old one.
+    fn compact(self: *FileStore) !void {
+        const a = self.allocator;
+        const seqs = try self.index.select(null);
+        defer a.free(seqs);
+        const offsets = try a.alloc(u64, seqs.len);
+        defer a.free(offsets);
 
-    fn walPath(self: *FileStore) ![]u8 {
-        return std.fmt.allocPrint(self.allocator, "{s}/stream.wal", .{self.data_dir});
+        self.unlink("stream.wal.tmp");
+        const fd = try self.open("stream.wal.tmp", .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true, .CLOEXEC = true });
+        errdefer {
+            _ = c.close(fd);
+            self.unlink("stream.wal.tmp");
+        }
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        defer out.deinit(a);
+        try out.appendSlice(a, &header);
+        var written: u64 = 0;
+        for (seqs, offsets) |seq, *offset| {
+            const place = self.index.entries.get(seq).?.place;
+            offset.* = written + out.items.len;
+            if (!readAll(self.fd, try out.addManyAsSlice(a, place.size), place.offset)) return error.StoreFailed;
+            if (out.items.len < 1 << 20) continue;
+            if (!writeAll(fd, out.items, written)) return error.StoreFailed;
+            written += out.items.len;
+            out.clearRetainingCapacity();
+        }
+        // Sequences are not used twice, even when nothing is left that has the last one.
+        if (seqs.len == 0 or seqs[seqs.len - 1] != self.index.last_seq) try out.appendSlice(a, &tombstone(self.index.last_seq));
+        if (!writeAll(fd, out.items, written)) return error.StoreFailed;
+        written += out.items.len;
+        if (c.fsync(fd) != 0) return error.StoreFailed;
+
+        const from = try self.path("stream.wal.tmp");
+        defer a.free(from);
+        const to = try self.path("stream.wal");
+        defer a.free(to);
+        if (c.rename(from.ptr, to.ptr) != 0) return error.StoreFailed;
+        self.syncDir();
+        _ = c.close(self.fd);
+        self.fd = fd;
+        self.size = written;
+        self.unsynced = false;
+        for (seqs, offsets) |seq, offset| self.index.entries.getPtr(seq).?.place.offset = offset;
     }
 
-    fn openOrCreate(self: *FileStore) !void {
-        const path = try self.walPath();
-        defer self.allocator.free(path);
+    // ---- the store ----
 
-        // Null-terminate
-        const pathZ = try self.allocator.dupeSentinel(u8, path, 0);
-        defer self.allocator.free(pathZ);
-
-        // Try to open existing file
-        var f = std.c.fopen(pathZ.ptr, "r+b");
-        if (f != null) {
-            // Verify header
-            var header: [6]u8 = undefined;
-            const read = std.c.fread(&header, 1, 6, f.?);
-            if (read == 6 and std.mem.eql(u8, header[0..4], &MAGIC)) {
-                // Valid file — seek to end for appending
-                _ = fseek(f.?, 0, SEEK_END);
-                const pos = ftell(f.?);
-                self.data_file = f;
-                self.data_offset = if (pos >= 0) @intCast(pos) else FILE_HEADER_SIZE;
-                return;
-            }
-            // Invalid header — close and recreate
-            _ = std.c.fclose(f.?);
-        }
-
-        // Create new file
-        f = std.c.fopen(pathZ.ptr, "w+b");
-        if (f == null) return StoreError.StoreFailed;
-
-        // Write header
-        var header: [6]u8 = undefined;
-        @memcpy(header[0..4], &MAGIC);
-        std.mem.writeInt(u16, header[4..6], VERSION, .little);
-        const written = std.c.fwrite(&header, 1, 6, f.?);
-        if (written != 6) {
-            _ = std.c.fclose(f.?);
-            return StoreError.StoreFailed;
-        }
-        _ = fflush(f.?);
-
-        self.data_file = f;
-        self.data_offset = FILE_HEADER_SIZE;
+    fn cast(ptr: *anyopaque) *FileStore {
+        return @ptrCast(@alignCast(ptr));
     }
-
-    fn recover(self: *FileStore) !void {
-        const f = self.data_file orelse return;
-
-        // Seek to start of records (past header)
-        _ = fseek(f, @intCast(FILE_HEADER_SIZE), SEEK_SET);
-
-        var offset: u64 = FILE_HEADER_SIZE;
-
-        while (true) {
-            // Read total_len
-            var len_buf: [4]u8 = undefined;
-            if (std.c.fread(&len_buf, 1, 4, f) != 4) break;
-
-            const total_len = std.mem.readInt(u32, &len_buf, .little);
-
-            if (total_len == TOMBSTONE_BODY_LEN) {
-                // Tombstone record: seq(8) + crc32(4)
-                var tomb_buf: [12]u8 = undefined;
-                if (std.c.fread(&tomb_buf, 1, 12, f) != 12) break;
-
-                const seq = std.mem.readInt(u64, tomb_buf[0..8], .little);
-                const expected_crc = std.mem.readInt(u32, tomb_buf[8..12], .little);
-                const actual_crc = std.hash.Crc32.hash(tomb_buf[0..8]);
-
-                if (actual_crc == expected_crc) {
-                    // Valid tombstone — remove from index
-                    if (self.index.fetchRemove(seq)) |removed| {
-                        _ = removed;
-                        if (self.msg_count > 0) self.msg_count -= 1;
-                        // We can't easily recover exact bytes here, but it's approximate
-                    }
-                }
-
-                offset += 4 + 12; // total_len + body + crc
-                continue;
-            }
-
-            // Reject an implausibly large length before allocating: `total_len`
-            // is read straight from the file and cannot be CRC-validated until
-            // after we would have allocated for it, so a corrupt length must not
-            // be trusted to size an allocation. Treat as end-of-valid-log.
-            if (total_len > MAX_RECORD_LEN) break;
-
-            // Full message record: body(total_len) + crc(4)
-            const body_plus_crc = total_len + 4; // body + CRC32
-            const body = self.allocator.alloc(u8, body_plus_crc) catch break;
-            defer self.allocator.free(body);
-
-            const read = std.c.fread(body.ptr, 1, body_plus_crc, f);
-            if (read != body_plus_crc) break;
-
-            // Verify CRC
-            const record_body = body[0..total_len];
-            const expected_crc = std.mem.readInt(u32, body[total_len..][0..4], .little);
-            const actual_crc = std.hash.Crc32.hash(record_body);
-
-            if (actual_crc != expected_crc) break; // Corrupted — stop recovery
-
-            // Parse to get seq and subject for indexing
-            if (total_len < MSG_FIXED_OVERHEAD) {
-                offset += 4 + body_plus_crc;
-                continue;
-            }
-
-            const seq = std.mem.readInt(u64, record_body[0..8], .little);
-            // timestamp at 8..16
-            const subject_len = std.mem.readInt(u16, record_body[16..18], .little);
-
-            if (18 + subject_len + 4 > total_len) {
-                offset += 4 + body_plus_crc;
-                continue;
-            }
-
-            const subject = record_body[18 .. 18 + subject_len];
-            const header_len_offset = 18 + subject_len;
-            const header_len = std.mem.readInt(u32, record_body[header_len_offset..][0..4], .little);
-            const data_len_offset = header_len_offset + 4 + header_len;
-
-            if (data_len_offset + 4 > total_len) {
-                offset += 4 + body_plus_crc;
-                continue;
-            }
-            const data_len = std.mem.readInt(u32, record_body[data_len_offset..][0..4], .little);
-
-            const raw_size = header_len + data_len;
-
-            // Record in index
-            try self.index.put(self.allocator, seq, offset);
-            self.total_bytes += raw_size;
-            self.msg_count += 1;
-
-            // Update subject_last_seq
-            if (self.subject_last_seq.get(subject) == null) {
-                const owned_subj = try self.allocator.dupe(u8, subject);
-                try self.subject_last_seq.put(self.allocator, owned_subj, seq);
-            } else {
-                self.subject_last_seq.getPtr(subject).?.* = seq;
-            }
-
-            offset += 4 + body_plus_crc;
-        }
-
-        // After recovery, process tombstones: we need to re-read to subtract bytes for deleted seqs
-        // Actually, tombstones already removed entries from index above. For byte accounting on
-        // tombstones during recovery, we skip that (approximate). The key correctness property is
-        // that deleted messages don't appear in index.
-
-        // Seek to end for appending
-        _ = fseek(f, 0, SEEK_END);
-        const pos = ftell(f);
-        self.data_offset = if (pos >= 0) @intCast(pos) else offset;
-    }
-
-    // --- VTable implementations ---
 
     fn storeImpl(ptr: *anyopaque, seq: u64, subject: []const u8, headers: ?[]const u8, data: []const u8, timestamp_ns: i64) StoreError!void {
-        const self: *FileStore = @ptrCast(@alignCast(ptr));
-        const f = self.data_file orelse return StoreError.StoreFailed;
+        const self = cast(ptr);
+        const h = headers orelse "";
+        if (subject.len > std.math.maxInt(u16) or h.len > max_body or data.len > max_body) return error.StoreFailed;
+        const body_len = fixed_body + subject.len + h.len + data.len;
+        if (body_len > max_body) return error.StoreFailed;
 
-        const header_len: u32 = if (headers) |h| @intCast(h.len) else 0;
-        const data_len: u32 = @intCast(data.len);
-        const subject_len: u16 = @intCast(subject.len);
+        const name = try self.index.prepare(subject);
+        errdefer self.index.forget(name);
+        var w: std.Io.Writer = .fixed(try self.allocator.alloc(u8, body_len + 8));
+        const record = w.buffer;
+        defer self.allocator.free(record);
+        w.writeInt(u32, @intCast(body_len), .little) catch unreachable;
+        w.writeInt(u64, seq, .little) catch unreachable;
+        w.writeInt(i64, timestamp_ns, .little) catch unreachable;
+        w.writeInt(u16, @intCast(subject.len), .little) catch unreachable;
+        w.writeAll(subject) catch unreachable;
+        w.writeInt(u32, @intCast(h.len), .little) catch unreachable;
+        w.writeAll(h) catch unreachable;
+        w.writeInt(u32, @intCast(data.len), .little) catch unreachable;
+        w.writeAll(data) catch unreachable;
+        w.writeInt(u32, std.hash.Crc32.hash(record[4..][0..body_len]), .little) catch unreachable;
 
-        // total_len = seq(8) + ts(8) + subject_len(2) + subject + header_len(4) + headers + data_len(4) + data
-        const total_len: u32 = 8 + 8 + 2 + @as(u32, subject_len) + 4 + header_len + 4 + data_len;
-
-        // Build the record body for CRC computation
-        const body = self.allocator.alloc(u8, total_len) catch return StoreError.OutOfMemory;
-        defer self.allocator.free(body);
-
-        var pos: usize = 0;
-        std.mem.writeInt(u64, body[pos..][0..8], seq, .little);
-        pos += 8;
-        std.mem.writeInt(i64, body[pos..][0..8], timestamp_ns, .little);
-        pos += 8;
-        std.mem.writeInt(u16, body[pos..][0..2], subject_len, .little);
-        pos += 2;
-        @memcpy(body[pos .. pos + subject_len], subject);
-        pos += subject_len;
-        std.mem.writeInt(u32, body[pos..][0..4], header_len, .little);
-        pos += 4;
-        if (headers) |h| {
-            @memcpy(body[pos .. pos + h.len], h);
-            pos += h.len;
-        }
-        std.mem.writeInt(u32, body[pos..][0..4], data_len, .little);
-        pos += 4;
-        @memcpy(body[pos .. pos + data.len], data);
-
-        const crc = std.hash.Crc32.hash(body);
-
-        // Write: total_len + body + crc
-        const record_offset = self.data_offset;
-
-        var len_buf: [4]u8 = undefined;
-        std.mem.writeInt(u32, &len_buf, total_len, .little);
-        if (std.c.fwrite(&len_buf, 1, 4, f) != 4) return StoreError.StoreFailed;
-
-        if (std.c.fwrite(body.ptr, 1, total_len, f) != total_len) return StoreError.StoreFailed;
-
-        var crc_buf: [4]u8 = undefined;
-        std.mem.writeInt(u32, &crc_buf, crc, .little);
-        if (std.c.fwrite(&crc_buf, 1, 4, f) != 4) return StoreError.StoreFailed;
-
-        _ = fflush(f);
-
-        self.data_offset += 4 + total_len + 4;
-
-        // Update index
-        self.index.put(self.allocator, seq, record_offset) catch return StoreError.OutOfMemory;
-        const raw_size = header_len + data_len;
-        self.total_bytes += raw_size;
-        self.msg_count += 1;
-
-        // Update subject_last_seq
-        if (self.subject_last_seq.get(subject) == null) {
-            const owned_subj = self.allocator.dupe(u8, subject) catch return StoreError.OutOfMemory;
-            self.subject_last_seq.put(self.allocator, owned_subj, seq) catch return StoreError.OutOfMemory;
-        } else {
-            self.subject_last_seq.getPtr(subject).?.* = seq;
-        }
+        const at = try self.append(record);
+        self.put(seq, .{
+            .subject = name,
+            .timestamp_ns = timestamp_ns,
+            .raw_size = h.len + data.len,
+            .place = .{ .offset = at, .size = @intCast(record.len), .subject_len = @intCast(subject.len), .header_len = @intCast(h.len) },
+        });
+        self.compactIfWorth();
     }
 
     fn loadImpl(ptr: *anyopaque, seq: u64) ?StoredMessage {
-        const self: *FileStore = @ptrCast(@alignCast(ptr));
-        const f = self.data_file orelse return null;
-        const offset = self.index.get(seq) orelse return null;
-
-        // Seek to record
-        _ = fseek(f, @intCast(offset), SEEK_SET);
-
-        // Read total_len
-        var len_buf: [4]u8 = undefined;
-        if (std.c.fread(&len_buf, 1, 4, f) != 4) return null;
-        const total_len = std.mem.readInt(u32, &len_buf, .little);
-
-        if (total_len < MSG_FIXED_OVERHEAD) return null;
-
-        // Read body + crc
-        const body_plus_crc = total_len + 4;
-        const buf = self.allocator.alloc(u8, body_plus_crc) catch return null;
-        // Don't free — we'll return slices into this buffer
-
-        if (std.c.fread(buf.ptr, 1, body_plus_crc, f) != body_plus_crc) {
-            self.allocator.free(buf);
-            return null;
-        }
-
-        // Verify CRC
-        const body = buf[0..total_len];
-        const expected_crc = std.mem.readInt(u32, buf[total_len..][0..4], .little);
-        const actual_crc = std.hash.Crc32.hash(body);
-        if (actual_crc != expected_crc) {
-            self.allocator.free(buf);
-            return null;
-        }
-
-        // Parse fields
-        const read_seq = std.mem.readInt(u64, body[0..8], .little);
-        _ = read_seq; // Should match seq
-        const timestamp_ns: i64 = @bitCast(std.mem.readInt(u64, body[8..16], .little));
-        const subject_len = std.mem.readInt(u16, body[16..18], .little);
-        const subject = body[18 .. 18 + subject_len];
-
-        var p: usize = 18 + subject_len;
-        const header_len = std.mem.readInt(u32, body[p..][0..4], .little);
-        p += 4;
-        const hdrs: ?[]const u8 = if (header_len > 0) body[p .. p + header_len] else null;
-        p += header_len;
-
-        const data_len = std.mem.readInt(u32, body[p..][0..4], .little);
-        p += 4;
-        const data = body[p .. p + data_len];
-
-        const raw_size = header_len + data_len;
-
-        // We return slices pointing into buf. The caller doesn't own them — they're valid
-        // as long as the FileStore exists. This matches MemoryStore behavior (returns slices
-        // into owned InternalMessage data).
-        // However, to truly match, we need to keep buf alive. We'll store it in a temp read buffer.
-        // Actually, the vtable pattern returns StoredMessage with borrowed slices. The caller
-        // (stream.getMessage) returns the StoredMessage and consumer.fetch copies what it needs.
-        // The issue is buf will leak. For simplicity, we allocate owned copies like MemoryStore.
-
-        const owned_subject = self.allocator.dupe(u8, subject) catch {
-            self.allocator.free(buf);
+        const self = cast(ptr);
+        const e = self.index.entries.get(seq) orelse return null;
+        const record = self.allocator.alloc(u8, e.place.size) catch return null;
+        const m = m: {
+            if (!readAll(self.fd, record, e.place.offset)) break :m null;
+            const body = record[4 .. record.len - 4];
+            if (std.hash.Crc32.hash(body) != std.mem.readInt(u32, record[record.len - 4 ..][0..4], .little)) break :m null;
+            const m = Record.parse(body) orelse break :m null;
+            break :m if (m.seq == seq) m else null;
+        } orelse {
+            self.allocator.free(record);
             return null;
         };
-        const owned_hdrs = if (hdrs) |h| (self.allocator.dupe(u8, h) catch {
-            self.allocator.free(owned_subject);
-            self.allocator.free(buf);
-            return null;
-        }) else null;
-        const owned_data = self.allocator.dupe(u8, data) catch {
-            self.allocator.free(owned_subject);
-            if (owned_hdrs) |h| self.allocator.free(h);
-            self.allocator.free(buf);
-            return null;
-        };
-
-        self.allocator.free(buf);
-
         return .{
             .sequence = seq,
-            .subject = owned_subject,
-            .headers = owned_hdrs,
-            .data = owned_data,
-            .timestamp_ns = timestamp_ns,
-            .raw_size = raw_size,
+            .subject = m.subject,
+            .headers = if (m.headers.len > 0) m.headers else null,
+            .data = m.data,
+            .timestamp_ns = m.timestamp_ns,
+            .raw_size = m.headers.len + m.data.len,
+            .owned = record,
         };
     }
 
     fn deleteImpl(ptr: *anyopaque, seq: u64) bool {
-        const self: *FileStore = @ptrCast(@alignCast(ptr));
-        const f = self.data_file orelse return false;
-
-        // Check if exists
-        const entry = self.index.fetchRemove(seq) orelse return false;
-        _ = entry;
-
-        // Write tombstone: total_len(4) + seq(8) + crc(4)
-        var tomb: [16]u8 = undefined;
-        std.mem.writeInt(u32, tomb[0..4], TOMBSTONE_BODY_LEN, .little);
-        std.mem.writeInt(u64, tomb[4..12], seq, .little);
-        const crc = std.hash.Crc32.hash(tomb[4..12]);
-        std.mem.writeInt(u32, tomb[12..16], crc, .little);
-
-        // Seek to end and write
-        _ = fseek(f, 0, SEEK_END);
-        _ = std.c.fwrite(&tomb, 1, 16, f);
-        _ = fflush(f);
-        self.data_offset += 16;
-
-        if (self.msg_count > 0) self.msg_count -= 1;
-        // Note: total_bytes accounting is approximate after deletes (we don't track per-message sizes)
-        // This is acceptable — the Stream layer manages limit enforcement via store.count()/bytes()
-
+        const self = cast(ptr);
+        if (!self.index.entries.contains(seq)) return false;
+        _ = self.append(&tombstone(seq)) catch return false;
+        self.live -= self.index.remove(seq).?.place.size;
+        self.compactIfWorth();
         return true;
     }
 
-    fn purgeImpl(ptr: *anyopaque, subject_filter: ?[]const u8) u64 {
-        const self: *FileStore = @ptrCast(@alignCast(ptr));
+    fn purgeImpl(ptr: *anyopaque, filter: ?[]const u8) u64 {
+        const self = cast(ptr);
+        const list = self.index.select(filter) catch return 0;
+        defer self.allocator.free(list);
         var purged: u64 = 0;
-
-        if (subject_filter) |filter| {
-            // Collect sequences to delete by scanning index and reading subjects
-            var to_delete: std.ArrayListUnmanaged(u64) = .empty;
-            defer to_delete.deinit(self.allocator);
-
-            var it = self.index.iterator();
-            while (it.next()) |idx_entry| {
-                const seq = idx_entry.key_ptr.*;
-                // Load message to check subject
-                if (loadImpl(ptr, seq)) |msg| {
-                    const matches = std.mem.eql(u8, msg.subject, filter);
-                    // Free the loaded message data
-                    self.allocator.free(msg.subject);
-                    if (msg.headers) |h| self.allocator.free(h);
-                    self.allocator.free(msg.data);
-
-                    if (matches) {
-                        to_delete.append(self.allocator, seq) catch continue;
-                    }
-                }
-            }
-
-            for (to_delete.items) |seq| {
-                if (deleteImpl(ptr, seq)) purged += 1;
-            }
-
-            // Clean subject index for filter
-            if (self.subject_last_seq.fetchRemove(filter)) |removed| {
-                self.allocator.free(removed.key);
-            }
-        } else {
-            // Full purge
-            purged = self.msg_count;
-            self.index.clearRetainingCapacity();
-            self.msg_count = 0;
-            self.total_bytes = 0;
-
-            // Clear subject index
-            var sit = self.subject_last_seq.iterator();
-            while (sit.next()) |entry| {
-                self.allocator.free(entry.key_ptr.*);
-            }
-            self.subject_last_seq.clearRetainingCapacity();
-
-            // Truncate and rewrite file header
-            if (self.data_file) |f| {
-                _ = std.c.fclose(f);
-                self.data_file = null;
-            }
-
-            const path = self.walPath() catch return purged;
-            defer self.allocator.free(path);
-            const pathZ = self.allocator.dupeSentinel(u8, path, 0) catch return purged;
-            defer self.allocator.free(pathZ);
-
-            const f = std.c.fopen(pathZ.ptr, "w+b");
-            if (f != null) {
-                var header: [6]u8 = undefined;
-                @memcpy(header[0..4], &MAGIC);
-                std.mem.writeInt(u16, header[4..6], VERSION, .little);
-                _ = std.c.fwrite(&header, 1, 6, f.?);
-                _ = fflush(f.?);
-                self.data_file = f;
-                self.data_offset = FILE_HEADER_SIZE;
-            }
-        }
-
+        for (list) |seq| purged += @intFromBool(deleteImpl(ptr, seq));
+        if (filter == null) self.compact() catch {};
         return purged;
     }
 
     fn loadBySubjectImpl(ptr: *anyopaque, subject: []const u8) ?StoredMessage {
-        const self: *FileStore = @ptrCast(@alignCast(ptr));
-        const seq = self.subject_last_seq.get(subject) orelse return null;
-        return loadImpl(ptr, seq);
+        return loadImpl(ptr, cast(ptr).index.lastOf(subject) orelse return null);
     }
 
     fn bytesImpl(ptr: *anyopaque) u64 {
-        const self: *FileStore = @ptrCast(@alignCast(ptr));
-        return self.total_bytes;
+        return cast(ptr).index.bytes;
     }
 
     fn countImpl(ptr: *anyopaque) u64 {
-        const self: *FileStore = @ptrCast(@alignCast(ptr));
-        return self.msg_count;
+        return cast(ptr).index.entries.count();
+    }
+
+    fn timeImpl(ptr: *anyopaque, seq: u64) ?i64 {
+        return (cast(ptr).index.entries.get(seq) orelse return null).timestamp_ns;
+    }
+
+    fn lastSeqImpl(ptr: *anyopaque) u64 {
+        return cast(ptr).index.last_seq;
+    }
+
+    fn footprintImpl(ptr: *anyopaque) store.Footprint {
+        const self = cast(ptr);
+        return .{ .memory = self.index.footprint(), .storage = self.size };
+    }
+
+    fn syncImpl(ptr: *anyopaque) void {
+        const self = cast(ptr);
+        if (!self.unsynced) return;
+        if (c.fsync(self.fd) == 0) self.unsynced = false;
     }
 
     const vtable = MessageStore.VTable{
@@ -574,249 +520,227 @@ pub const FileStore = struct {
         .loadBySubject = &loadBySubjectImpl,
         .bytes = &bytesImpl,
         .count = &countImpl,
+        .time = &timeImpl,
+        .lastSeq = &lastSeqImpl,
+        .footprint = &footprintImpl,
+        .sync = &syncImpl,
     };
 };
 
-fn ensureDir(path: []const u8) void {
-    var buf: [4096]u8 = undefined;
-    if (path.len >= buf.len) return;
-    @memcpy(buf[0..path.len], path);
-    buf[path.len] = 0;
-    const pathZ: [*:0]const u8 = buf[0..path.len :0];
-    _ = std.c.mkdir(pathZ, 0o755);
-}
-
-fn deleteTree(path: []const u8, allocator: std.mem.Allocator) void {
-    // Delete WAL file
-    const wal_path = std.fmt.allocPrint(allocator, "{s}/stream.wal", .{path}) catch return;
-    defer allocator.free(wal_path);
-    const walZ = allocator.dupeSentinel(u8, wal_path, 0) catch return;
-    defer allocator.free(walZ);
-    _ = std.c.unlink(walZ.ptr);
-
-    // Delete directory
-    var buf: [4096]u8 = undefined;
-    if (path.len < buf.len) {
-        @memcpy(buf[0..path.len], path);
-        buf[path.len] = 0;
-        const pathZ: [*:0]const u8 = buf[0..path.len :0];
-        _ = std.c.rmdir(pathZ);
-    }
-}
-
 // --- Tests ---
 
-test "file store and load" {
-    const dir = "/tmp/zats-test-fs-1";
-    defer deleteTree(dir, std.testing.allocator);
+const testing = std.testing;
+const Scratch = @import("../testing_scratch.zig").Scratch;
 
-    var fs = try FileStore.init(std.testing.allocator, dir);
-    defer fs.deinit();
-    var s = fs.messageStore();
-
-    try s.store(1, "foo.bar", null, "hello", 1000);
-    try std.testing.expectEqual(@as(u64, 1), s.count());
-    try std.testing.expectEqual(@as(u64, 5), s.bytes());
-
-    const msg = s.load(1).?;
-    defer {
-        std.testing.allocator.free(msg.subject);
-        if (msg.headers) |h| std.testing.allocator.free(h);
-        std.testing.allocator.free(msg.data);
-    }
-    try std.testing.expectEqual(@as(u64, 1), msg.sequence);
-    try std.testing.expectEqualStrings("foo.bar", msg.subject);
-    try std.testing.expectEqualStrings("hello", msg.data);
-    try std.testing.expect(msg.headers == null);
+fn expectMessage(s: MessageStore, seq: u64, subject: []const u8, headers: ?[]const u8, data: []const u8) !void {
+    const m = s.load(seq) orelse return error.Missing;
+    defer m.release(testing.allocator);
+    try testing.expectEqual(seq, m.sequence);
+    try testing.expectEqualStrings(subject, m.subject);
+    try testing.expectEqualStrings(headers orelse "", m.headers orelse "");
+    try testing.expectEqualStrings(data, m.data);
 }
 
-test "file store with headers" {
-    const dir = "/tmp/zats-test-fs-2";
-    defer deleteTree(dir, std.testing.allocator);
-
-    var fs = try FileStore.init(std.testing.allocator, dir);
-    defer fs.deinit();
-    var s = fs.messageStore();
-
-    try s.store(1, "foo", "NATS/1.0\r\n\r\n", "data", 1000);
-    const msg = s.load(1).?;
-    defer {
-        std.testing.allocator.free(msg.subject);
-        if (msg.headers) |h| std.testing.allocator.free(h);
-        std.testing.allocator.free(msg.data);
-    }
-    try std.testing.expectEqualStrings("NATS/1.0\r\n\r\n", msg.headers.?);
-    try std.testing.expectEqual(@as(u64, 16), s.bytes()); // 12 headers + 4 data
-}
-
-test "file store load not found" {
-    const dir = "/tmp/zats-test-fs-3";
-    defer deleteTree(dir, std.testing.allocator);
-
-    var fs = try FileStore.init(std.testing.allocator, dir);
-    defer fs.deinit();
-    var s = fs.messageStore();
-
-    try std.testing.expect(s.load(999) == null);
-}
-
-test "file store delete" {
-    const dir = "/tmp/zats-test-fs-4";
-    defer deleteTree(dir, std.testing.allocator);
-
-    var fs = try FileStore.init(std.testing.allocator, dir);
-    defer fs.deinit();
-    var s = fs.messageStore();
-
-    try s.store(1, "foo", null, "hello", 1000);
-    try std.testing.expectEqual(@as(u64, 1), s.count());
-
-    try std.testing.expect(s.delete(1));
-    try std.testing.expectEqual(@as(u64, 0), s.count());
-    try std.testing.expect(s.load(1) == null);
-    try std.testing.expect(!s.delete(1));
-}
-
-test "file store purge all" {
-    const dir = "/tmp/zats-test-fs-5";
-    defer deleteTree(dir, std.testing.allocator);
-
-    var fs = try FileStore.init(std.testing.allocator, dir);
-    defer fs.deinit();
-    var s = fs.messageStore();
-
-    try s.store(1, "foo", null, "a", 1000);
-    try s.store(2, "bar", null, "b", 2000);
-    try s.store(3, "foo", null, "c", 3000);
-
-    const purged = s.purge(null);
-    try std.testing.expectEqual(@as(u64, 3), purged);
-    try std.testing.expectEqual(@as(u64, 0), s.count());
-    try std.testing.expectEqual(@as(u64, 0), s.bytes());
-}
-
-test "file store purge by subject" {
-    const dir = "/tmp/zats-test-fs-6";
-    defer deleteTree(dir, std.testing.allocator);
-
-    var fs = try FileStore.init(std.testing.allocator, dir);
-    defer fs.deinit();
-    var s = fs.messageStore();
-
-    try s.store(1, "foo", null, "a", 1000);
-    try s.store(2, "bar", null, "b", 2000);
-    try s.store(3, "foo", null, "c", 3000);
-
-    const purged = s.purge("foo");
-    try std.testing.expectEqual(@as(u64, 2), purged);
-    try std.testing.expectEqual(@as(u64, 1), s.count());
-
-    // bar should still exist
-    const msg = s.load(2).?;
-    defer {
-        std.testing.allocator.free(msg.subject);
-        if (msg.headers) |h| std.testing.allocator.free(h);
-        std.testing.allocator.free(msg.data);
-    }
-    try std.testing.expectEqualStrings("bar", msg.subject);
-}
-
-test "file store load by subject" {
-    const dir = "/tmp/zats-test-fs-7";
-    defer deleteTree(dir, std.testing.allocator);
-
-    var fs = try FileStore.init(std.testing.allocator, dir);
-    defer fs.deinit();
-    var s = fs.messageStore();
-
-    try s.store(1, "foo", null, "first", 1000);
-    try s.store(2, "foo", null, "second", 2000);
-    try s.store(3, "bar", null, "other", 3000);
-
-    const msg = s.loadBySubject("foo").?;
-    defer {
-        std.testing.allocator.free(msg.subject);
-        if (msg.headers) |h| std.testing.allocator.free(h);
-        std.testing.allocator.free(msg.data);
-    }
-    try std.testing.expectEqual(@as(u64, 2), msg.sequence);
-    try std.testing.expectEqualStrings("second", msg.data);
-
-    try std.testing.expect(s.loadBySubject("missing") == null);
-}
-
-test "file store CRC32 verification" {
-    // Verify CRC32 produces non-zero values
-    const data = "test message data";
-    const crc = std.hash.Crc32.hash(data);
-    try std.testing.expect(crc != 0);
-}
-
-test "file store recovery after reopen" {
-    const dir = "/tmp/zats-test-fs-8";
-    defer deleteTree(dir, std.testing.allocator);
-
-    // Store messages
-    {
-        var fs = try FileStore.init(std.testing.allocator, dir);
+test "stored, read and stored again, in any order, and after opening again" {
+    const dir = try Scratch.init();
+    defer dir.deinit();
+    for (0..3) |round| {
+        const fs = try FileStore.init(testing.allocator, dir.path);
         defer fs.deinit();
-        var s = fs.messageStore();
-
-        try s.store(1, "foo", null, "msg1", 1000);
-        try s.store(2, "bar", "NATS/1.0\r\n\r\n", "msg2", 2000);
-        try s.store(3, "foo", null, "msg3", 3000);
-        try std.testing.expect(s.delete(2));
-    }
-
-    // Reopen and verify recovery
-    {
-        var fs = try FileStore.init(std.testing.allocator, dir);
-        defer fs.deinit();
-        var s = fs.messageStore();
-
-        try std.testing.expectEqual(@as(u64, 2), s.count());
-
-        const msg1 = s.load(1).?;
-        defer {
-            std.testing.allocator.free(msg1.subject);
-            if (msg1.headers) |h| std.testing.allocator.free(h);
-            std.testing.allocator.free(msg1.data);
+        const s = fs.messageStore();
+        const from = round * 10;
+        for (from + 1..from + 11) |seq| {
+            var data: [20]u8 = undefined;
+            try s.store(seq, if (seq % 2 == 0) "even" else "odd", if (seq % 3 == 0) "h" else null, try std.fmt.bufPrint(&data, "message {d}", .{seq}), @intCast(seq));
+            // Reading must not move where the next one goes.
+            try expectMessage(s, 1, "odd", null, "message 1");
+            for (1..seq + 1) |i| {
+                var want: [20]u8 = undefined;
+                try expectMessage(s, i, if (i % 2 == 0) "even" else "odd", if (i % 3 == 0) "h" else null, try std.fmt.bufPrint(&want, "message {d}", .{i}));
+            }
         }
-        try std.testing.expectEqualStrings("foo", msg1.subject);
-        try std.testing.expectEqualStrings("msg1", msg1.data);
-
-        // Message 2 was deleted
-        try std.testing.expect(s.load(2) == null);
-
-        const msg3 = s.load(3).?;
-        defer {
-            std.testing.allocator.free(msg3.subject);
-            if (msg3.headers) |h| std.testing.allocator.free(h);
-            std.testing.allocator.free(msg3.data);
-        }
-        try std.testing.expectEqualStrings("msg3", msg3.data);
-
-        // Subject index recovered — last foo is seq 3
-        const last_foo = s.loadBySubject("foo").?;
-        defer {
-            std.testing.allocator.free(last_foo.subject);
-            if (last_foo.headers) |h| std.testing.allocator.free(h);
-            std.testing.allocator.free(last_foo.data);
-        }
-        try std.testing.expectEqual(@as(u64, 3), last_foo.sequence);
+        try testing.expectEqual(from + 10, s.count());
+        try testing.expectEqual(from + 10, s.lastSeq());
+        const last = s.loadBySubject("odd").?;
+        defer last.release(testing.allocator);
+        try testing.expectEqual(from + 9, last.sequence);
     }
 }
 
-test "file store multiple messages byte accounting" {
-    const dir = "/tmp/zats-test-fs-9";
-    defer deleteTree(dir, std.testing.allocator);
-
-    var fs = try FileStore.init(std.testing.allocator, dir);
+test "file store delete, purge and counting" {
+    const dir = try Scratch.init();
+    defer dir.deinit();
+    {
+        const fs = try FileStore.init(testing.allocator, dir.path);
+        defer fs.deinit();
+        const s = fs.messageStore();
+        for (1..7) |seq| try s.store(seq, if (seq % 2 == 0) "a.x" else "b", null, "12345", 0);
+        try testing.expect(s.delete(1));
+        try testing.expect(!s.delete(1));
+        try testing.expectEqual(25, s.bytes());
+        try testing.expectEqual(3, s.purge("a.*"));
+        try testing.expectEqual(10, s.bytes());
+        try testing.expectEqual(null, s.load(2));
+        try testing.expect(s.delete(5));
+    }
+    {
+        const fs = try FileStore.init(testing.allocator, dir.path);
+        defer fs.deinit();
+        const s = fs.messageStore();
+        try testing.expectEqual(1, s.count());
+        try testing.expectEqual(5, s.bytes());
+        try testing.expectEqual(1, s.purge(null));
+        try testing.expectEqual(header.len + tombstone_size, fs.size);
+    }
+    const fs = try FileStore.init(testing.allocator, dir.path);
     defer fs.deinit();
-    var s = fs.messageStore();
+    // A sequence is not given twice.
+    try testing.expectEqual(6, fs.messageStore().lastSeq());
+}
 
-    try s.store(1, "a", null, "12345", 1000); // 5 bytes
-    try s.store(2, "b", null, "67890", 2000); // 5 bytes
-    try std.testing.expectEqual(@as(u64, 10), s.bytes());
-    try std.testing.expectEqual(@as(u64, 2), s.count());
+/// Five messages, the third deleted.
+fn sample(dir: Scratch) ![]u8 {
+    const fs = try FileStore.init(testing.allocator, dir.path);
+    const s = fs.messageStore();
+    for (1..6) |seq| try s.store(seq, "s", "h", &.{ 'm', '0' + @as(u8, @intCast(seq)) }, 7);
+    _ = s.delete(3);
+    fs.deinit();
+    return (try dir.read("stream.wal")).?;
+}
+const sample_record = 8 + fixed_body + 1 + 1 + 2;
+
+test "a log cut at any byte keeps what was whole, sets the rest aside, and goes on" {
+    testing.log_level = .err;
+    const first = try Scratch.init();
+    defer first.deinit();
+    const whole = try sample(first);
+    defer testing.allocator.free(whole);
+    for (0..whole.len) |cut| {
+        const dir = try Scratch.init();
+        defer dir.deinit();
+        try dir.write("stream.wal", whole[0..cut]);
+        const good: usize = if (cut < header.len) 0 else @min(5, (cut - header.len) / sample_record);
+        {
+            const fs = try FileStore.init(testing.allocator, dir.path);
+            defer fs.deinit();
+            const s = fs.messageStore();
+            try testing.expectEqual(good, s.count());
+            for (1..good + 1) |i| try expectMessage(s, i, "s", "h", &.{ 'm', '0' + @as(u8, @intCast(i)) });
+            const next = s.lastSeq() + 1;
+            try s.store(next, "s", null, "new", 8);
+            try expectMessage(s, next, "s", null, "new");
+        }
+        const left = if (cut < header.len) 0 else cut - header.len - good * sample_record;
+        const aside = try dir.read("stream.wal.damaged-0");
+        defer if (aside) |x| testing.allocator.free(x);
+        try testing.expectEqualStrings(whole[cut - left .. cut], aside orelse "");
+        const fs = try FileStore.init(testing.allocator, dir.path);
+        defer fs.deinit();
+        try testing.expectEqual(good + 1, fs.messageStore().count());
+        try testing.expectEqual(0, fs.set_aside + fs.damaged);
+    }
+}
+
+test "a log with any one byte damaged loses at most one message, or all is still there" {
+    testing.log_level = .err;
+    const first = try Scratch.init();
+    defer first.deinit();
+    const whole = try sample(first);
+    defer testing.allocator.free(whole);
+    for (0..whole.len) |at| {
+        const dir = try Scratch.init();
+        defer dir.deinit();
+        const bad = try testing.allocator.dupe(u8, whole);
+        defer testing.allocator.free(bad);
+        bad[at] ^= 0x41;
+        try dir.write("stream.wal", bad);
+        const fs = FileStore.init(testing.allocator, dir.path) catch |err| {
+            try testing.expectEqual(error.CorruptStore, err);
+            try testing.expect(at < header.len);
+            const now = (try dir.read("stream.wal")).?;
+            defer testing.allocator.free(now);
+            try testing.expectEqualStrings(bad, now);
+            continue;
+        };
+        defer fs.deinit();
+        try testing.expect(at >= header.len);
+        const s = fs.messageStore();
+        for ([_]u64{ 1, 2, 4, 5 }) |i| {
+            if (s.time(i) != null) try expectMessage(s, i, "s", "h", &.{ 'm', '0' + @as(u8, @intCast(i)) });
+        }
+        if (fs.set_aside == 0) {
+            try testing.expectEqual(1, fs.damaged);
+            try testing.expect(s.count() >= 3);
+        } else {
+            const aside = (try dir.read("stream.wal.damaged-0")).?;
+            defer testing.allocator.free(aside);
+            try testing.expectEqualStrings(bad[@intCast(fs.size)..], aside);
+        }
+    }
+}
+
+test "a record whose lengths do not agree is damage, whatever its checksum" {
+    testing.log_level = .err;
+    const dir = try Scratch.init();
+    defer dir.deinit();
+    var file: [header.len + 8 + 30]u8 = @splat(0);
+    file[0..header.len].* = header;
+    for ([_][3]u32{ .{ 60000, 0, 0 }, .{ 0, 0xffffffff, 0 }, .{ 0, 0, 0xffffffff }, .{ 4, 0, 1 }, .{ 0, 5, 0 } }) |lens| {
+        std.mem.writeInt(u32, file[6..10], 30, .little);
+        const body = file[10..40];
+        std.mem.writeInt(u16, body[16..18], @intCast(lens[0]), .little);
+        std.mem.writeInt(u32, body[18..22], lens[1], .little);
+        std.mem.writeInt(u32, body[22..26], lens[2], .little);
+        std.mem.writeInt(u32, file[40..44], std.hash.Crc32.hash(body), .little);
+        try dir.write("stream.wal", &file);
+        const fs = try FileStore.init(testing.allocator, dir.path);
+        defer fs.deinit();
+        try testing.expectEqual(0, fs.messageStore().count());
+        try testing.expectEqual(38, fs.set_aside);
+    }
+}
+
+test "one log has one writer" {
+    const dir = try Scratch.init();
+    defer dir.deinit();
+    const fs = try FileStore.init(testing.allocator, dir.path);
+    defer fs.deinit();
+    try testing.expectError(error.StoreInUse, FileStore.init(testing.allocator, dir.path));
+}
+
+test "space of deleted messages comes back" {
+    const dir = try Scratch.init();
+    defer dir.deinit();
+    const data = try testing.allocator.alloc(u8, 10_000);
+    defer testing.allocator.free(data);
+    @memset(data, 'd');
+    {
+        const fs = try FileStore.init(testing.allocator, dir.path);
+        defer fs.deinit();
+        const s = fs.messageStore();
+        for (1..2001) |seq| {
+            try s.store(seq, "s", null, data, @intCast(seq));
+            if (seq > 10) try testing.expect(s.delete(seq - 10));
+            try testing.expect(fs.size < 3 << 20);
+        }
+        for (1991..2001) |seq| try expectMessage(s, seq, "s", null, data);
+    }
+    const fs = try FileStore.init(testing.allocator, dir.path);
+    defer fs.deinit();
+    try testing.expectEqual(10, fs.messageStore().count());
+    try testing.expectEqual(2000, fs.messageStore().lastSeq());
+    try expectMessage(fs.messageStore(), 1995, "s", null, data);
+}
+
+test "a store that is destroyed leaves nothing" {
+    const dir = try Scratch.init();
+    defer dir.deinit();
+    const sub = try dir.file("S");
+    defer testing.allocator.free(sub);
+    const fs = try FileStore.init(testing.allocator, sub);
+    try fs.messageStore().store(1, "s", null, "x", 0);
+    fs.destroyFiles();
+    fs.deinit();
+    try testing.expectEqual(0, c.rmdir(dir.path.ptr));
+    try testing.expectEqual(0, c.mkdir(dir.path.ptr, 0o700));
 }

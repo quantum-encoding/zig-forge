@@ -8,6 +8,7 @@
 //! This module is a pure data structure with no server/connection dependencies.
 
 const std = @import("std");
+const max_tokens = @import("subject.zig").max_tokens;
 
 pub fn SubjectTrie(comptime T: type) type {
     return struct {
@@ -64,31 +65,31 @@ pub fn SubjectTrie(comptime T: type) type {
 
         /// Insert an entry at the given subject.
         /// Subject is dot-separated (e.g., "foo.bar.baz", "foo.*", "foo.>").
+        /// After an error the trie is as it was.
         pub fn insert(self: *Self, subject: []const u8, entry: T) !void {
+            var tokens: usize = 1;
+            for (subject) |c| tokens += @intFromBool(c == '.');
+            if (tokens > max_tokens) return error.SubjectTooDeep;
+            errdefer _ = self.prune(self.root, subject);
             var node = self.root;
             var tokenizer = TokenIterator.init(subject);
-
             while (tokenizer.next()) |token| {
                 if (std.mem.eql(u8, token, ">")) {
-                    // Full wildcard — store at this node's wildcard list
                     try node.full_wildcard_entries.append(self.allocator, entry);
                     self.total_entries += 1;
                     return;
                 }
-
-                // Get or create child node for this token
-                const result = node.children.get(token);
-                if (result) |child| {
+                if (node.children.get(token)) |child| {
                     node = child;
-                } else {
-                    const child = try Node.init(self.allocator);
-                    const owned_key = try self.allocator.dupe(u8, token);
-                    try node.children.put(self.allocator, owned_key, child);
-                    node = child;
+                    continue;
                 }
+                const child = try Node.init(self.allocator);
+                errdefer child.deinit();
+                const owned_key = try self.allocator.dupe(u8, token);
+                errdefer self.allocator.free(owned_key);
+                try node.children.put(self.allocator, owned_key, child);
+                node = child;
             }
-
-            // Exact match — store at the leaf node
             try node.entries.append(self.allocator, entry);
             self.total_entries += 1;
         }
@@ -98,17 +99,31 @@ pub fn SubjectTrie(comptime T: type) type {
         pub fn remove(self: *Self, subject: []const u8, entry: T, eql: *const fn (T, T) bool) bool {
             var node = self.root;
             var tokenizer = TokenIterator.init(subject);
-
-            while (tokenizer.next()) |token| {
-                if (std.mem.eql(u8, token, ">")) {
-                    return removeFromList(&node.full_wildcard_entries, entry, eql, &self.total_entries);
-                }
-
-                const child = node.children.get(token) orelse return false;
-                node = child;
+            const list = while (tokenizer.next()) |token| {
+                if (std.mem.eql(u8, token, ">")) break &node.full_wildcard_entries;
+                node = node.children.get(token) orelse return false;
+            } else &node.entries;
+            if (!removeFromList(list, entry, eql, &self.total_entries)) return false;
+            if (list.items.len == 0) {
+                list.clearAndFree(self.allocator);
+                _ = self.prune(self.root, subject);
             }
+            return true;
+        }
 
-            return removeFromList(&node.entries, entry, eql, &self.total_entries);
+        /// Takes out the nodes along `rest` that lead nowhere. True when `node` is one itself.
+        fn prune(self: *Self, node: *Node, rest: []const u8) bool {
+            const end = std.mem.indexOfScalar(u8, rest, '.') orelse rest.len;
+            if (node.children.getEntry(rest[0..end])) |child| {
+                const after = if (end < rest.len) rest[end + 1 ..] else "";
+                if (self.prune(child.value_ptr.*, after)) {
+                    const key = child.key_ptr.*;
+                    child.value_ptr.*.deinit();
+                    node.children.removeByPtr(child.key_ptr);
+                    self.allocator.free(key);
+                }
+            }
+            return node.children.count() == 0 and node.entries.items.len == 0 and node.full_wildcard_entries.items.len == 0;
         }
 
         /// Find all entries matching the given subject (concrete subject, not pattern).
@@ -131,7 +146,9 @@ pub fn SubjectTrie(comptime T: type) type {
             const is_last = (end >= subject.len);
 
             // Try exact match child
-            if (node.children.get(token)) |child| {
+            // A published "*" is found below, once.
+            const exact = if (std.mem.eql(u8, token, "*")) null else node.children.get(token);
+            if (exact) |child| {
                 if (is_last) {
                     // Last token — collect entries at this child
                     for (child.entries.items) |entry| {
@@ -166,7 +183,7 @@ pub fn SubjectTrie(comptime T: type) type {
         fn removeFromList(list: *std.ArrayListUnmanaged(T), entry: T, eql: *const fn (T, T) bool, total: *usize) bool {
             for (list.items, 0..) |item, i| {
                 if (eql(item, entry)) {
-                    _ = list.orderedRemove(i);
+                    _ = list.swapRemove(i);
                     total.* -= 1;
                     return true;
                 }
@@ -427,4 +444,56 @@ test "token iterator single token" {
 
     try std.testing.expectEqualStrings("foo", it.next().?);
     try std.testing.expect(it.next() == null);
+}
+
+test "trie keeps nothing of what was removed" {
+    const allocator = std.testing.allocator;
+    var t = try TestTrie.init(allocator);
+    defer t.deinit();
+    const subjects = [_][]const u8{ "a", "a.b.c", "a.b", "a.*.c", "a.>", ">", "*", "x.y.z.>" };
+    for (subjects, 0..) |s, i| try t.insert(s, i);
+    for (subjects, 0..) |s, i| try std.testing.expect(t.remove(s, i, &u64Eql));
+    try std.testing.expectEqual(0, t.count());
+    try std.testing.expectEqual(0, t.root.children.count());
+    try std.testing.expect(!t.remove("a.b", 2, &u64Eql));
+}
+
+test "trie is as it was when memory ends during insert" {
+    var t = try TestTrie.init(std.testing.allocator);
+    defer t.deinit();
+    for (0..40) |fail_at| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_at });
+        t.allocator = failing.allocator();
+        defer t.allocator = std.testing.allocator;
+        if (t.insert("a.b.c.d", 1)) |_| {
+            try std.testing.expect(t.remove("a.b.c.d", 1, &u64Eql));
+            return;
+        } else |_| try std.testing.expectEqual(0, t.root.children.count());
+    }
+    return error.NeverEnough;
+}
+
+test "trie refuses a subject too deep to follow" {
+    var t = try TestTrie.init(std.testing.allocator);
+    defer t.deinit();
+    try t.insert(comptime deep(max_tokens), 1);
+    try std.testing.expectError(error.SubjectTooDeep, t.insert(comptime deep(max_tokens + 1), 1));
+}
+
+fn deep(comptime tokens: usize) *const [2 * tokens - 1]u8 {
+    @setEvalBranchQuota(20_000);
+    var s: [2 * tokens - 1]u8 = @splat('a');
+    for (0..tokens - 1) |i| s[2 * i + 1] = '.';
+    const done = s;
+    return &done;
+}
+
+test "a published wildcard is delivered once" {
+    var t = try TestTrie.init(std.testing.allocator);
+    defer t.deinit();
+    try t.insert("foo.*", 1);
+    var found: std.ArrayListUnmanaged(u64) = .empty;
+    defer found.deinit(std.testing.allocator);
+    try t.match("foo.*", &found);
+    try std.testing.expectEqual(1, found.items.len);
 }

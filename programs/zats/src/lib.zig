@@ -10,6 +10,7 @@ const std = @import("std");
 pub const protocol = @import("protocol.zig");
 pub const trie = @import("trie.zig");
 pub const router = @import("router.zig");
+pub const subject = @import("subject.zig");
 pub const connection = @import("connection.zig");
 pub const server = @import("server.zig");
 pub const client = @import("client.zig");
