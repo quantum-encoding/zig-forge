@@ -55,15 +55,24 @@ The power-cut tests in `zig build test` cut a simulated disk.
 base system on trial, `confirm`, `rollback`, three starts nobody confirms and the fall back, and SIGKILL to QEMU in
 the middle of upgrades, spread over the download and what comes after it. An update that is left alone has to
 restart the machine by itself, and a confirmed one must not. Then the disk is damaged in one way after another, as
-listed below. Run on 25 Dec 2026; x86_64 with KVM, aarch64 emulated:
+listed below. Run on 25 and 26 Dec 2026; x86_64 with KVM, aarch64 emulated:
 
 | zigix-os | x86_64 | aarch64 |
 |---|---|---|
-| `2d54344`, with zpkg `c0abc977`: everything, 2 cuts | 60 of 60 | 60 of 60 |
+| `298a2eb`, with zpkg `c0abc977`: everything, 2 cuts | 64 of 64 | 64 of 64 |
+| the same: 10 cuts | 88 of 88: 10 times the old system | 88 of 88: 10 times the old system |
+| `729d6a9`, the same zpkg, an older kernel: everything, 2 cuts | 64 of 64 | 64 of 64 |
+| the same: many cuts | 244 of 244, 43 cuts: 41 old, 2 new | 264 of 265, 42 cuts: 26 old, 16 new |
+| `2d54344`, the same zpkg, a kernel before the write order below: everything, 2 cuts | 60 of 60 | 60 of 60 |
 | `abf84f8`: 4 cuts, one right after the commit, one start from a damaged disk | 43 of 43 | 43 of 43 |
 | `7efbfd2`: many cuts | 72 of 72, 24 cuts: 23 times the old system, once the new | 47 of 47, 10 cuts: 6 old, 4 new |
 
-The rows below the first are of earlier versions of zpkg and of the test.
+The last two rows are of earlier versions of zpkg and of the test.
+
+**The one check that failed** was a 43rd cut on aarch64 that could not be made: the disk was full. Every cut upgrade
+can leave its download and what it had unpacked, about 100 MB here, and zpkg deletes that only when told to, with
+`zpkg gc`. It said `download failed`, not that the disk was full. The system was whole; after `gc` the same upgrade
+went through on a copy of that disk.
 
 | Damage | What has to happen |
 |---|---|
@@ -78,10 +87,14 @@ The rows below the first are of earlier versions of zpkg and of the test.
 
 After each cut the machine started the old system or the new one, whole, and `zpkg verify` found every file as signed.
 
-**After some cuts Zigix mounted the disk read-only**: 2 of 43 on x86_64 and 2 of 14 on aarch64, counting every run on
-those kernels up to `abf84f8` and leaving out the damage done on purpose. Blocks of a file that was being written
-were marked free (ledger DDB0B037). The system runs and is the old or the new one, but nothing can be installed or
-confirmed until `e2fsck` has run from another system. After that, everything was as before.
+**The filesystem after a cut** is judged by `tools/zpkg_judge.py` in zigix-os. It knows every line that `e2fsck -fn` may
+print, and any other is a failure; on filesystems damaged on purpose it is right in 15 of 15 cases. In the first four
+rows it found nothing worse than blocks and inodes that are taken and nobody's, and files with blocks past their
+size, and Zigix never mounted the disk read-only.
+
+Kernels before zigix-os `1780a3d` could mark blocks of a file that was being written as free. They mounted the disk
+read-only after 2 of 43 cuts on x86_64 and 2 of 14 on aarch64, up to `abf84f8`. The system then still runs and is the
+old or the new one, but nothing can be installed or confirmed until `e2fsck` has run from another system.
 
 `tests/vectors/SOURCES.md` has each vector's origin and SHA-256, [MUTATIONS.md](MUTATIONS.md) what turns red when a
 check is removed.
