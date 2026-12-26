@@ -436,12 +436,15 @@ pub const AgentExecutor = struct {
                 }
 
                 // Add assistant message with tool calls to context (deep copy to avoid double-free)
+                var all_sendable = true;
                 var copied_tool_calls = try self.allocator.alloc(ai.common.ToolCall, api_tool_calls.len);
                 for (api_tool_calls, 0..) |call, i| {
+                    const ok = try sendable(self.allocator, call.arguments);
+                    all_sendable = all_sendable and ok;
                     copied_tool_calls[i] = .{
                         .id = try self.allocator.dupe(u8, call.id),
                         .name = try self.allocator.dupe(u8, call.name),
-                        .arguments = try self.allocator.dupe(u8, call.arguments),
+                        .arguments = try self.allocator.dupe(u8, if (ok) call.arguments else "{}"),
                         .allocator = self.allocator,
                     };
                 }
@@ -453,7 +456,7 @@ pub const AgentExecutor = struct {
                     .timestamp = getRealtimeSeconds(),
                     .tool_calls = copied_tool_calls,
                     // Signed reasoning has to go back with the history.
-                    .provider_content = if (response.message.provider_content) |c| try c.dupe(self.allocator) else null,
+                    .provider_content = if (!all_sendable) null else if (response.message.provider_content) |c| try c.dupe(self.allocator) else null,
                     .allocator = self.allocator,
                 };
                 try messages_list.append(self.allocator, assistant_msg);
@@ -468,7 +471,10 @@ pub const AgentExecutor = struct {
                     tool_calls_made += 1;
 
                     // Execute tool
-                    var tool_output = try self.tool_registry.executeTool(&self.sandbox, call.name, call.arguments);
+                    var tool_output = if (!try sendable(self.allocator, call.arguments))
+                        try tools.types.ToolOutput.error_result(self.allocator, "Not run: the arguments are not one JSON object, or are nested too deep")
+                    else
+                        try self.tool_registry.executeTool(&self.sandbox, call.name, call.arguments);
                     defer tool_output.deinit();
 
                     const tool_elapsed_ns = tool_timer.read();
@@ -628,3 +634,30 @@ fn getEnvVarForProvider(provider: []const u8) [:0]const u8 {
     return "API_KEY";
 }
 
+
+/// Whether a call's arguments can go back to the model with the history. The next request is
+/// refused with any that can't, and so is every one after it.
+fn sendable(allocator: std.mem.Allocator, text: []const u8) !bool {
+    if (std.mem.trim(u8, text, " \t\r\n").len == 0) return true;
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{ .parse_numbers = false }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    defer parsed.deinit();
+    return parsed.value == .object and !ai.common.nestsTooDeep(&.{parsed.value});
+}
+
+test "arguments that can be sent back" {
+    const a = std.testing.allocator;
+    for ([_][]const u8{ "", " ", "{}", "{\"a\":[1,{\"b\":null}]}" }) |t| try std.testing.expect(try sendable(a, t));
+    for ([_][]const u8{ "[]", "7", "null", "{", "{}{}", "x" }) |t| try std.testing.expect(!try sendable(a, t));
+    for ([_]struct { usize, bool }{ .{ 199, true }, .{ 200, false }, .{ 100_000, false } }) |c| {
+        const text = try a.alloc(u8, 5 + 2 * c[0] + 1);
+        defer a.free(text);
+        @memcpy(text[0..5], "{\"a\":");
+        @memset(text[5..][0..c[0]], '[');
+        @memset(text[5 + c[0] ..][0..c[0]], ']');
+        text[text.len - 1] = '}';
+        try std.testing.expectEqual(c[1], try sendable(a, text));
+    }
+}

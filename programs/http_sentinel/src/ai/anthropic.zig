@@ -405,7 +405,7 @@ pub const AnthropicClient = struct {
         pub fn onEvent(event: HttpClient.SseEvent, raw: ?*anyopaque) bool {
             const self: *StreamReader = @ptrCast(@alignCast(raw orelse return false));
             if (event.done) return false;
-            return self.handle(event.data) catch self.state.fail(common.AIError.OutOfMemory);
+            return self.handle(event.data) catch |err| self.state.fail(err);
         }
 
         fn blockAt(self: *StreamReader, index: u32) ?*Block {
@@ -419,7 +419,7 @@ pub const AnthropicClient = struct {
 
         /// Unknown events, and known ones with a field missing or mistyped,
         /// are skipped.
-        fn handle(self: *StreamReader, data: []const u8) error{OutOfMemory}!bool {
+        fn handle(self: *StreamReader, data: []const u8) exchange.ReadError!bool {
             const a = self.arena.allocator();
             const value = std.json.parseFromSliceLeaky(std.json.Value, a, data, .{ .allocate = .alloc_always }) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -515,12 +515,12 @@ pub const AnthropicClient = struct {
         /// message was whole.
         pub fn finish(self: *StreamReader) void {
             if (self.stop_reason == null) return;
-            self.end() catch {
-                _ = self.state.fail(common.AIError.OutOfMemory);
+            self.end() catch |err| {
+                _ = self.state.fail(err);
             };
         }
 
-        fn end(self: *StreamReader) error{OutOfMemory}!void {
+        fn end(self: *StreamReader) exchange.ReadError!void {
             self.state.ended = true;
             _ = self.state.emit(.{ .message_stop = .{
                 .stop_reason = self.stop_reason,
@@ -534,7 +534,7 @@ pub const AnthropicClient = struct {
 
         /// The content array the non-streaming API would have returned, when
         /// it holds more than text and tool calls.
-        fn replayContent(self: *StreamReader) error{OutOfMemory}!?[]const u8 {
+        fn replayContent(self: *StreamReader) exchange.ReadError!?[]const u8 {
             const a = self.arena.allocator();
             var needed = false;
             var out: std.ArrayList(std.json.Value) = .empty;

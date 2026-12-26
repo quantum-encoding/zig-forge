@@ -116,17 +116,18 @@ def agent(p):
            "twice the same key": swapped(b'"name"', b'"name": "rm", "name"')}
     if p in ("openai", "grok"):
         for k, v in (("cut arguments", '{"path":'), ("arguments that are a list", "[]"), ("no arguments", ""),
-                     ("deep arguments", '{"path":' * 100000), ("two arguments", '{"path":"a"}{"path":"b"}')):
+                     ("deep arguments", '{"path":' * 100000), ("deep arguments that are JSON", '{"path":' * 300 + "1" + "}" * 300), ("two arguments", '{"path":"a"}{"path":"b"}')):
             odd[k] = make(0, [("read_file", v)])
     else:
         old = b'{"path": "a"}'
         for k, v in (("arguments that are a list", b"[]"), ("arguments that are null", b"null"), ("arguments that are text", b'"{"'),
                      ("deep arguments", b'{"path":' * 100000 + b"1" + b"}" * 100000)):
             odd[k] = swapped(old, v)
-        del odd["deep arguments"]  # not zig_ai's
     for name, reply in odd.items():
         results, shown, code = s.session([reply, "bye"], 20)
         s.check(not s.crashed(shown, code) and b"\x1b[2J" not in shown, "%s: %s: no crash, %s" % (p, name, code))
+        if "arguments" in name and p in ("openai", "grok"):
+            s.check(code == 0, "%s: %s: not the end of the session, %s" % (p, name, code))
         if code == 0:
             s.check(b"bye" in shown or b"Result:" in shown, "%s: %s: the session went on" % (p, name))
 
