@@ -5,7 +5,7 @@ SSH 2 (RFC 4251 to 4254) in pure Zig, client and server, with SFTP version 3, as
 ## What it does
 
 - **Key exchange:** mlkem768x25519-sha256 (draft-ietf-sshm-mlkem-hybrid-kex) and curve25519-sha256 (RFC 8731), also under its older name. ML-KEM-768 is the forge's own (`programs/zig-quantum-encryption`); everything else comes from `std.crypto`.
-- **Host keys:** ssh-ed25519 (RFC 8709).
+- **Host keys:** ssh-ed25519 (RFC 8709). The key may be elsewhere: its holder is given the hash to sign, or the whole exchange, to make the hash itself.
 - **Ciphers:** chacha20-poly1305@openssh.com and aes256-gcm@openssh.com. AES comes first where the processor has instructions for it.
 - **Strict key exchange**, under its standard and its OpenSSH name. A peer without it can only have AES-GCM: `error.StrictKexRequired`.
 - **New keys** after 1 GiB or 2^31 packets in either direction, or when the caller asks (`rekey`). Messages sent meanwhile wait.

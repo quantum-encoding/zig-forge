@@ -770,17 +770,70 @@ test "DER DoS: valid PKCS8 structure but truncated RSA key does not panic" {
 }
 
 // ============================================================================
-// SECURITY: Metadata redirect leak (#8)
-// Note: We can't test actual HTTP redirect behavior without a live server,
-// but we verify the API contract exists and the method is callable.
+// Answers of a server that is broken or hostile
 // ============================================================================
 
-test "HttpClient exposes getNoRedirect method" {
-    // Compile-time verification that getNoRedirect exists on HttpClient.
-    // The method signature must accept (url, headers) and return Response.
-    const http_sentinel = @import("http-sentinel");
-    const T = http_sentinel.HttpClient;
-    // Verify the function exists and has the right type signature
-    const info = @typeInfo(@TypeOf(T.getNoRedirect));
-    try std.testing.expect(info == .@"fn");
+test "parseTokenResponse: only a bearer token of visible characters" {
+    for ([_][]const u8{
+        "{\"access_token\":\"\"}",
+        "{\"access_token\":\"a\\r\\nX-Other: 1\"}",
+        "{\"access_token\":\"a b\"}",
+        "{\"access_token\":\"a\\u0001b\"}",
+        "{\"access_token\":\"a\\r\\nb\"}",
+        "{\"access_token\":\"\\u00e9\"}",
+        "{\"access_token\":[65,66,67]}",
+        "{\"access_token\":null}",
+        "{\"access_token\":\"a\",\"token_type\":\"mac\"}",
+    }) |body| try std.testing.expectError(error.InvalidTokenResponse, gcp.parseTokenResponse(std.testing.allocator, body, 0));
+
+    var token = try gcp.parseTokenResponse(std.testing.allocator, "{\"access_token\":\"a\",\"token_type\":\"bearer\"}", std.math.maxInt(i64));
+    defer token.deinit();
+    try std.testing.expectEqual(std.math.maxInt(i64), token.expires_at);
+}
+
+test "a refresh token and a client secret keep their characters in the form" {
+    var user = try gcp.ADCProvider.initFromJson(std.testing.allocator,
+        \\{"client_id":"i&grant_type=x","client_secret":"s+e/c=r","refresh_token":"1//0r%41"}
+    );
+    defer user.deinit();
+    const form = try user.form();
+    defer std.testing.allocator.free(form);
+    try std.testing.expectEqualStrings("client_id=i%26grant_type%3Dx&client_secret=s%2Be%2Fc%3Dr&refresh_token=1%2F%2F0r%2541&grant_type=refresh_token", form);
+}
+
+fn tlv(list: *std.ArrayList(u8), tag: u8, content: []const u8) !void {
+    try list.appendSlice(std.testing.allocator, &.{ tag, 0x82, @intCast(content.len >> 8), @intCast(content.len & 0xff) });
+    try list.appendSlice(std.testing.allocator, content);
+}
+
+fn parseKeyWithExponents(e: []const u8, d: []const u8) !void {
+    const a = std.testing.allocator;
+    var n: [256]u8 = @splat(0xff);
+    var numbers: std.ArrayList(u8) = .empty;
+    defer numbers.deinit(a);
+    try numbers.appendSlice(a, &.{ 2, 1, 0 });
+    for ([_][]const u8{ &n, e, d }) |number| try tlv(&numbers, 2, number);
+    var key: std.ArrayList(u8) = .empty;
+    defer key.deinit(a);
+    try tlv(&key, 0x30, numbers.items);
+    var info: std.ArrayList(u8) = .empty;
+    defer info.deinit(a);
+    try info.appendSlice(a, &.{ 2, 1, 0, 0x30, 13, 6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1, 5, 0 });
+    try tlv(&info, 4, key.items);
+    var der: std.ArrayList(u8) = .empty;
+    defer der.deinit(a);
+    try tlv(&der, 0x30, info.items);
+    const text = try a.alloc(u8, std.base64.standard.Encoder.calcSize(der.items.len));
+    defer a.free(text);
+    const pem = try std.fmt.allocPrint(a, "-----BEGIN PRIVATE KEY-----\n{s}\n-----END PRIVATE KEY-----\n", .{std.base64.standard.Encoder.encode(text, der.items)});
+    defer a.free(pem);
+    var parsed = try rsa.parsePrivateKeyPem(a, pem);
+    parsed.deinit();
+}
+
+test "exponents longer than the modulus are refused" {
+    const long: [257]u8 = @splat(0x7f);
+    try parseKeyWithExponents(&.{ 1, 0, 1 }, long[0..256]);
+    try std.testing.expectError(error.InvalidRsaKey, parseKeyWithExponents(&.{ 1, 0, 1 }, &long));
+    try std.testing.expectError(error.InvalidRsaKey, parseKeyWithExponents(&long, long[0..256]));
 }

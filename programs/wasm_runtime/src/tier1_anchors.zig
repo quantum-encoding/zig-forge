@@ -100,7 +100,7 @@ fn runExport(
     var module = try binary.parse(allocator, module_bytes);
     defer module.deinit();
 
-    var inst = try interpreter.Instance.init(allocator, &module);
+    var inst = try interpreter.Instance.initOptions(allocator, &module, .{ .limits = .{ .fuel = 1_000_000 } });
     defer inst.deinit();
 
     return try inst.call(name, args);
@@ -503,7 +503,7 @@ test "anchor: element section populates the table so call_indirect resolves" {
     var module = try binary.parse(testing.allocator, mb.bytes());
     defer module.deinit();
     try testing.expectEqual(@as(usize, 1), module.elements.len);
-    try testing.expectEqual(@as(usize, 2), module.elements[0].init.len);
+    try testing.expectEqual(@as(usize, 2), module.elements[0].init.len());
 
     var inst = try interpreter.Instance.init(testing.allocator, &module);
     defer inst.deinit();
@@ -751,31 +751,19 @@ test "reject: unbounded recursion exhausts the call budget, not the host stack" 
     ));
 }
 
-test "reject: a guest that pushes forever hits the operand-stack bound" {
-    // The operand-stack counterpart to the recursion bound. `max_stack_depth`
-    // was declared but never read, so this module — which pushes an i32 every
-    // iteration and never pops — grew the operand stack until the host ran out
-    // of memory. Bytes below are wat2wasm's output for:
+test "reject: a guest that pushes and branches back forever runs out of fuel" {
+    // A branch drops what lies above its target, so the operand stack stays as it
+    // is and only fuel ends this. Bytes below are wat2wasm's output for:
     //
     //   (module (func (export "grow") (loop (i32.const 1) (br 0))))
     const grow = "0061736d01000000010401600000030201000708010467726f7700000a0b010900034041010c000b0b";
 
     var buf: [128]u8 = undefined;
     const module_bytes = try std.fmt.hexToBytes(buf[0..], grow);
-
-    try testing.expectError(error.StackOverflow, runExport(
-        testing.allocator,
-        module_bytes,
-        "grow",
-        &.{},
-    ));
+    try testing.expectError(error.OutOfFuel, runExport(testing.allocator, module_bytes, "grow", &.{}));
 }
 
 test "reject: memory instruction in a module that declares no memory" {
-    // The parser accepts a module with memory instructions but no memory
-    // section; the interpreter indexed `memories[0]` unconditionally, so the
-    // guest could panic the host with an out-of-bounds slice index.
-    //
     //   (func (export "boom") (result i32) (i32.load (i32.const 0)))
     var mb = try ModuleBuilder.init(testing.allocator);
     defer mb.deinit();
@@ -785,7 +773,7 @@ test "reject: memory instruction in a module that declares no memory" {
     try mb.section(7, &[_]u8{ 0x01, 0x04, 'b', 'o', 'o', 'm', 0x00, 0x00 });
     try mb.section(10, &[_]u8{ 0x01, 0x07, 0x00, 0x41, 0x00, 0x28, 0x02, 0x00, 0x0B });
 
-    try testing.expectError(error.InvalidMemory, runExport(testing.allocator, mb.bytes(), "boom", &.{}));
+    try testing.expectError(error.UnknownMemory, binary.parse(testing.allocator, mb.bytes()));
 }
 
 test "reject: out-of-bounds and wrapping memory accesses trap" {
@@ -903,8 +891,8 @@ test "reject: memory.grow with an absurd page count returns -1, not a panic" {
     var mem = try interpreter.Memory.init(testing.allocator, .{ .min = 1 });
     defer mem.deinit();
 
-    try testing.expectEqual(@as(i32, -1), try mem.grow(0xFFFF_FFFF));
-    try testing.expectEqual(@as(i32, -1), try mem.grow(65536));
+    try testing.expectEqual(@as(i32, -1), mem.grow(0xFFFF_FFFF));
+    try testing.expectEqual(@as(i32, -1), mem.grow(65536));
     try testing.expectEqual(@as(u32, 1), mem.size()); // unchanged
 }
 
@@ -981,7 +969,7 @@ fn tryRun(module_bytes: []const u8, export_name: []const u8) void {
     var module = binary.parse(testing.allocator, module_bytes) catch return;
     defer module.deinit();
 
-    var inst = interpreter.Instance.init(testing.allocator, &module) catch return;
+    var inst = interpreter.Instance.initOptions(testing.allocator, &module, .{ .limits = .{ .fuel = 1_000_000 } }) catch return;
     defer inst.deinit();
 
     // Arguments are deliberately arbitrary: a mutated module may have changed
@@ -1030,7 +1018,8 @@ test "reject: code body declaring fewer bytes than it occupies" {
     // Declares 2 bytes but the body runs to 4 (an i32.const before the end).
     try mb.section(10, &[_]u8{ 0x01, 0x02, 0x00, 0x41, 0x00, 0x0B });
 
-    try testing.expectError(error.InvalidCode, binary.parse(testing.allocator, mb.bytes()));
+    // What is left of the body then stands after the section's last item.
+    try testing.expectError(error.InvalidSection, binary.parse(testing.allocator, mb.bytes()));
 }
 
 test "reject: sections out of order or repeated" {

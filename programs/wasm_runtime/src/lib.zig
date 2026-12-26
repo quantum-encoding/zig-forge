@@ -2,13 +2,11 @@
 //! WASM RUNTIME - WebAssembly Interpreter
 //! ═══════════════════════════════════════════════════════════════════════════
 //!
-//! A pure Zig WebAssembly runtime implementation.
+//! An interpreter for WebAssembly 2.0 without SIMD: it validates a module, then
+//! runs it within limits on memory, stack, call depth and instructions.
 //!
-//! Features:
-//! • Full WASM 1.0 MVP instruction set
-//! • Stack-based bytecode interpreter
-//! • Memory management with bounds checking
-//! • WASI preview1 support (fd_write, proc_exit, etc.)
+//! No threads, no linking of modules to one another. WASI preview 1 has the
+//! standard streams, arguments, environment, clocks, random bytes and exit; no files.
 //!
 //! Usage:
 //! ```zig
@@ -19,8 +17,8 @@
 //! var module = try wasm.Module.parse(allocator, bytes);
 //! defer module.deinit();
 //!
-//! // Create instance and run
-//! var instance = try wasm.Instance.init(allocator, &module);
+//! // Create instance and run. Without `fuel` a guest that loops never comes back.
+//! var instance = try wasm.Instance.initOptions(allocator, &module, .{ .limits = .{ .fuel = 1_000_000_000 } });
 //! defer instance.deinit();
 //!
 //! // Call exported function
@@ -31,6 +29,7 @@ pub const core = struct {
     pub const binary = @import("core/binary.zig");
     pub const types = @import("core/types.zig");
     pub const opcodes = @import("core/opcodes.zig");
+    pub const validate = @import("core/validate.zig");
     pub const interpreter = @import("core/interpreter.zig");
 };
 
@@ -43,6 +42,8 @@ pub const Memory = core.interpreter.Memory;
 pub const Value = core.types.Value;
 pub const ValType = core.types.ValType;
 pub const TrapError = core.interpreter.TrapError;
+pub const Limits = core.interpreter.Limits;
+pub const Options = core.interpreter.Options;
 
 /// Parse a WASM binary module
 pub fn parse(allocator: std.mem.Allocator, data: []const u8) core.binary.ParseError!Module {
@@ -100,4 +101,5 @@ test {
     std.testing.refAllDecls(@This());
     // Tier-1 external anchors: spec-derived valid AND malformed modules.
     _ = @import("tier1_anchors.zig");
+    _ = @import("hostile_test.zig");
 }

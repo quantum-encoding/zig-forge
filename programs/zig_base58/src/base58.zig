@@ -92,6 +92,8 @@ pub const MAX_DECODE_INPUT: usize = 1024;
 ///   * BTC/Tron addresses (hash160):  21 bytes pre-checksum
 ///   * BIP32 xprv/xpub serialization: 78 bytes pre-checksum
 ///   * IPFS CIDv0 (sha256 multihash):  34 bytes
+///
+/// The decoder reads back at most about 750 of them (`MAX_DECODE_INPUT` characters).
 pub const MAX_ENCODE_INPUT: usize = 4096;
 
 pub const Error = error{
@@ -136,7 +138,7 @@ pub fn encodeWith(allocator: mem.Allocator, alphabet: *const Alphabet, data: []c
     // Base58 expands by at most ~1.366x; +1 covers ceiling.
     const max_len = ((data.len * 138) / 100) + 1;
     var buf = try allocator.alloc(u8, max_len);
-    defer allocator.free(buf);
+    defer wipeAndFree(allocator, buf);
 
     var buf_len: usize = 0;
     for (data[leading_zeros..]) |byte| {
@@ -177,7 +179,7 @@ pub fn decodeWith(allocator: mem.Allocator, alphabet: *const Alphabet, encoded: 
     }
 
     var buf = try allocator.alloc(u8, encoded.len);
-    defer allocator.free(buf);
+    defer wipeAndFree(allocator, buf);
 
     var buf_len: usize = 0;
     for (encoded[leading_zeros..]) |c| {
@@ -205,6 +207,12 @@ pub fn decodeWith(allocator: mem.Allocator, alphabet: *const Alphabet, encoded: 
     for (0..buf_len) |k| result[leading_zeros + k] = buf[k];
 
     return result;
+}
+
+/// What is encoded may be a private key (WIF, xprv).
+fn wipeAndFree(allocator: mem.Allocator, buf: []u8) void {
+    std.crypto.secureZero(u8, buf);
+    allocator.free(buf);
 }
 
 fn reverseInPlace(s: []u8) void {
@@ -251,14 +259,19 @@ fn checksumEql(a: []const u8, b: []const u8) bool {
 /// callers that need to handle non-standard versioning (e.g. multi-byte
 /// version prefixes used by BIP32 xprv/xpub).
 pub fn encodeCheck(allocator: mem.Allocator, data: []const u8) ![]u8 {
+    return encodeCheckWith(allocator, &Alphabet.bitcoin, data);
+}
+
+/// `encodeCheck` under another alphabet: `Alphabet.ripple` for XRP Ledger addresses.
+pub fn encodeCheckWith(allocator: mem.Allocator, alphabet: *const Alphabet, data: []const u8) ![]u8 {
     var payload = try allocator.alloc(u8, data.len + 4);
-    defer allocator.free(payload);
+    defer wipeAndFree(allocator, payload);
 
     @memcpy(payload[0..data.len], data);
     const checksum = sha256d(payload[0..data.len]);
     @memcpy(payload[data.len..], checksum[0..4]);
 
-    return encode(allocator, payload);
+    return encodeWith(allocator, alphabet, payload);
 }
 
 /// Decode `encoded` and verify the trailing 4-byte SHA-256d checksum. Returns
@@ -266,8 +279,13 @@ pub fn encodeCheck(allocator: mem.Allocator, data: []const u8) ![]u8 {
 /// if the encoder prepended one). For wallet code, prefer
 /// `decodeCheckVersioned` which also verifies the version byte.
 pub fn decodeCheck(allocator: mem.Allocator, encoded: []const u8) ![]u8 {
-    const decoded = try decode(allocator, encoded);
-    defer allocator.free(decoded);
+    return decodeCheckWith(allocator, &Alphabet.bitcoin, encoded);
+}
+
+/// `decodeCheck` under another alphabet.
+pub fn decodeCheckWith(allocator: mem.Allocator, alphabet: *const Alphabet, encoded: []const u8) ![]u8 {
+    const decoded = try decodeWith(allocator, alphabet, encoded);
+    defer wipeAndFree(allocator, decoded);
 
     if (decoded.len < 4) return Error.InvalidChecksum;
 
@@ -302,7 +320,7 @@ pub fn encodeCheckVersioned(
     payload: []const u8,
 ) ![]u8 {
     var buf = try allocator.alloc(u8, 1 + payload.len + 4);
-    defer allocator.free(buf);
+    defer wipeAndFree(allocator, buf);
 
     buf[0] = version;
     @memcpy(buf[1 .. 1 + payload.len], payload);
@@ -326,7 +344,7 @@ pub fn decodeCheckVersioned(
     encoded: []const u8,
 ) ![]u8 {
     const decoded = try decode(allocator, encoded);
-    defer allocator.free(decoded);
+    defer wipeAndFree(allocator, decoded);
 
     // Need at least 1 version byte + 4 checksum bytes.
     if (decoded.len < 5) return Error.PayloadTooShort;
@@ -367,7 +385,7 @@ pub const StreamEncoder = struct {
     }
 
     pub fn deinit(self: *StreamEncoder) void {
-        self.allocator.free(self.buffer);
+        wipeAndFree(self.allocator, self.buffer);
     }
 
     pub fn write(self: *StreamEncoder, data: []const u8) !void {
@@ -396,7 +414,7 @@ pub const StreamDecoder = struct {
     }
 
     pub fn deinit(self: *StreamDecoder) void {
-        self.allocator.free(self.buffer);
+        wipeAndFree(self.allocator, self.buffer);
     }
 
     pub fn feed(self: *StreamDecoder, encoded_chunk: []const u8) !void {
@@ -700,7 +718,6 @@ test "tier2: encodeBatch frees already-encoded slices when a later encode fails"
     }
 }
 
-
 test "tier2: decodeCheckVersioned rejects wrong version (cross-network reuse)" {
     const allocator = std.testing.allocator;
 
@@ -721,6 +738,12 @@ test "tier2: decodeCheckVersioned rejects checksum mutation" {
 
     const result = decodeCheckVersioned(allocator, 0x00, &addr);
     try std.testing.expectError(Error.InvalidChecksum, result);
+}
+
+test "tier2: decodeCheck rejects what is too short for a checksum" {
+    for ([_][]const u8{ "", "1", "111", "2g", "aPEr" }) |short| {
+        try std.testing.expectError(Error.InvalidChecksum, decodeCheck(std.testing.allocator, short));
+    }
 }
 
 test "tier2: decodeCheck rejects checksum mutation in arbitrary payloads" {
@@ -905,4 +928,67 @@ test "alphabet: Bitcoin alphabet rejects characters valid only in Ripple orderin
     defer allocator.free(btc_decoded);
 
     try std.testing.expect(!std.mem.eql(u8, &original, btc_decoded));
+}
+
+test "tier1: XRP Ledger special addresses (xrpl.org) over encodeCheckWith/decodeCheckWith" {
+    const allocator = std.testing.allocator;
+    var one: [21]u8 = @splat(0);
+    one[20] = 1;
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ &@as([21]u8, @splat(0)), "rrrrrrrrrrrrrrrrrrrrrhoLvTp" },
+        .{ &one, "rrrrrrrrrrrrrrrrrrrrBZbvji" },
+    };
+    for (cases) |case| {
+        const address = try encodeCheckWith(allocator, &Alphabet.ripple, case[0]);
+        defer allocator.free(address);
+        try std.testing.expectEqualStrings(case[1], address);
+        const back = try decodeCheckWith(allocator, &Alphabet.ripple, case[1]);
+        defer allocator.free(back);
+        try std.testing.expectEqualSlices(u8, case[0], back);
+    }
+    try std.testing.expectError(Error.InvalidChecksum, decodeCheckWith(allocator, &Alphabet.ripple, "rrrrrrrrrrrrrrrrrrrrBZbvjr"));
+}
+
+/// Looks at what it is given back. `Allocator.free` overwrites it first where safety checks are
+/// on, so this finds something only in ReleaseFast and ReleaseSmall.
+const DirtyFree = struct {
+    child: mem.Allocator,
+    dirty: usize = 0,
+
+    fn allocator(self: *DirtyFree) mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = mem.Allocator.noResize, .remap = mem.Allocator.noRemap, .free = free } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *DirtyFree = @ptrCast(@alignCast(ctx));
+        return self.child.rawAlloc(len, alignment, ra);
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: mem.Alignment, ra: usize) void {
+        const self: *DirtyFree = @ptrCast(@alignCast(ctx));
+        if (!mem.allEqual(u8, memory, 0) and !mem.allEqual(u8, memory, 0xaa)) self.dirty += 1;
+        self.child.rawFree(memory, alignment, ra);
+    }
+};
+
+test "tier2: buffers are given back wiped" {
+    var watch: DirtyFree = .{ .child = std.testing.allocator };
+    const allocator = watch.allocator();
+    var out: [6][]u8 = undefined;
+    const key: [32]u8 = @splat(7);
+    out[0] = try encodeCheck(allocator, &key);
+    out[1] = try decodeCheck(allocator, out[0]);
+    out[2] = try encodeCheckVersioned(allocator, 0x80, &key);
+    out[3] = try decodeCheckVersioned(allocator, 0x80, out[2]);
+    var encoder = try StreamEncoder.init(allocator, key.len);
+    try encoder.write(&key);
+    out[4] = try encoder.finish();
+    encoder.deinit();
+    var decoder = try StreamDecoder.init(allocator, out[4].len);
+    try decoder.feed(out[4]);
+    out[5] = try decoder.finalize();
+    decoder.deinit();
+    const dirty = watch.dirty;
+    for (out) |o| allocator.free(o);
+    try std.testing.expectEqual(0, dirty);
 }
