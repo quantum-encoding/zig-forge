@@ -1491,6 +1491,75 @@ test "a large value gets through a slow way" {
     _ = try c.set("big", &big, 0);
 }
 
+/// Speaks as a node to one client, and answers each request with the next of these; null: it hangs up.
+fn oneNode(listener: std.c.fd_t, list: []const ?kv.Status, left: *std.atomic.Value(usize)) void {
+    var next: usize = 0;
+    while (next < list.len) {
+        const fd = (net.accept(listener) catch null) orelse {
+            net.pause(1);
+            continue;
+        };
+        defer _ = std.c.close(fd);
+        var theirs: [secure.hello_size]u8 = undefined;
+        readAll(fd, &theirs) catch continue;
+        const secret = secure.Secret.from(net.random(32)) catch unreachable;
+        const own = (secure.Hello{ .role = .peer, .id = 1, .public = secret.public }).bytes();
+        _ = net.write(fd, &own) catch continue;
+        var channel = secure.Channel.init(secure.no_key, secret, &theirs, &own, false) catch unreachable;
+        while (next < list.len) {
+            // One frame: its length, and what follows.
+            var buf: [4096]u8 = undefined;
+            readAll(fd, buf[0..4]) catch break;
+            const len = std.mem.readInt(u32, buf[0..4], .little);
+            readAll(fd, buf[4..][0..len]) catch break;
+            const f = (channel.open(buf[0 .. 4 + len], 4096) catch unreachable).?;
+            const status = list[next];
+            next += 1;
+            left.store(list.len - next, .release);
+            var w: std.Io.Writer.Allocating = .init(std.heap.c_allocator);
+            defer w.deinit();
+            w.writer.writeAll(f.message[0..8]) catch unreachable;
+            wire.encodeReply(.{ .status = status orelse break, .version = 7 }, &w.writer) catch unreachable;
+            var out: std.ArrayListUnmanaged(u8) = .empty;
+            defer out.deinit(std.heap.c_allocator);
+            channel.seal(std.heap.c_allocator, &out, &.{w.written()}) catch unreachable;
+            _ = net.write(fd, out.items) catch break;
+        }
+    }
+}
+
+fn readAll(fd: std.c.fd_t, into: []u8) !void {
+    var have: usize = 0;
+    while (have < into.len) have += try net.read(fd, into[have..]) orelse {
+        _ = net.wait(fd, false, 1000);
+        continue;
+    };
+}
+
+test "a client says that a write failed only when it can't have been done" {
+    const S = kv.Status;
+    const Case = struct { list: []const ?S, want: client.Error!u64 };
+    // The first request opens the session.
+    for ([_]Case{
+        .{ .list = &.{ S.ok, S.full }, .want = error.LogFull },
+        .{ .list = &.{ S.ok, S.busy, S.full }, .want = error.LogFull },
+        .{ .list = &.{ S.ok, null, S.full, S.ok }, .want = 7 },
+        .{ .list = &.{ S.ok, S.unknown, S.full, S.full, S.ok }, .want = 7 },
+    }) |case| {
+        const listener, const address = try net.listen(.{ .ip = .{ 127, 0, 0, 1 }, .port = 0 });
+        defer _ = std.c.close(listener);
+        var left: std.atomic.Value(usize) = .init(case.list.len);
+        const t = try std.Thread.spawn(.{}, oneNode, .{ listener, case.list, &left });
+        var c = try client.Client.init(gpa, &.{address}, .{ .timeout_ms = 60_000, .attempt_ms = 60_000 });
+        const got = c.set("a", "1", 0);
+        const rest = left.load(.acquire);
+        c.deinit();
+        if (rest == 0) t.join() else t.detach();
+        try testing.expectEqual(case.want, got);
+        try testing.expectEqual(0, rest);
+    }
+}
+
 test "without keys only this machine is spoken to" {
     const here: net.Address = .{ .ip = .{ 127, 0, 0, 1 }, .port = 0 };
     const all: net.Address = .{ .ip = .{ 0, 0, 0, 0 }, .port = 0 };
@@ -1509,7 +1578,7 @@ test "strangers fill the port, and a client is served all the same" {
     testing.log_level = .err;
     const s = try Scratch.init();
     defer s.deinit();
-    const n = try node.Node.create(std.heap.c_allocator, .{ .id = 1, .listen = .{ .ip = .{ 127, 0, 0, 1 }, .port = 0 }, .peers = &.{}, .data_dir = s.path, .create = true });
+    const n = try node.Node.create(std.heap.c_allocator, .{ .id = 1, .listen = .{ .ip = .{ 127, 0, 0, 1 }, .port = 0 }, .peers = &.{}, .data_dir = s.path, .create = true, .stranger_ms = 600_000 });
     const t = try std.Thread.spawn(.{}, Cluster.run, .{n});
     defer {
         n.stop();

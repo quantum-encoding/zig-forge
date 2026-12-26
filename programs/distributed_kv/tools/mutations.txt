@@ -93,7 +93,6 @@ if (true)
 if (!self.store.isLate(at)) return null;
 --->
 if (at != 1 or !self.store.isLate(at)) return null;
-if (r.wall_ms > 0) return null;
 === time-back kv.zig time goes back with the leader's clock
 self.now = @max(self.now, std.mem.readInt(u64, data[0..8], .little));
 --->
@@ -306,7 +305,7 @@ if (f.message.len != 8) {
 === own-clock raft.zig a leader's clock that jumps is the time
         return std.math.clamp(self.wall_ms, other -| max_skew_ms, other +| max_skew_ms);
 --->
-        return self.wall_ms;
+        return @max(self.wall_ms, other);
 === late-clock raft.zig the latest clock is the time
         const other = all[n - 1 - (self.peer_count + 1) / 2];
 --->
@@ -341,4 +340,4 @@ if (r.status == .full) return r;
 === old-other-list node.zig one node with a wrong list ends all others
                     if (self.replica.raft.lastIndex() == 0) return error.OtherList;
 --->
-                    return error.OtherList;
+                    if (self.replica.raft.lastIndex() < 1 << 40) return error.OtherList;

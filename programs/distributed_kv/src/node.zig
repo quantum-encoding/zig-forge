@@ -37,6 +37,8 @@ pub const Config = struct {
     max_out: usize = 512 << 20,
     /// A peer that takes nothing of what is sent for so long is called again.
     stuck_ms: u32 = 3000,
+    /// Who doesn't prove to know a key for so long is sent away.
+    stranger_ms: u32 = 5000,
 };
 
 /// How many connections there may be, for each kind.
@@ -61,7 +63,6 @@ pub const Places = struct {
         return p.clients + p.strangers + peers;
     }
 };
-const stranger_ms = 5000;
 /// Between two messages about the same trouble.
 const tell_ms = 10_000;
 const max_request = 8 + 64 + 2 * kv.max_key + kv.max_value;
@@ -287,7 +288,7 @@ pub const Node = struct {
         self.queued = 0;
         for (self.conns.values()) |x| {
             self.transmit(x);
-            if (!x.proved and now - x.since > stranger_ms) x.state = .closed;
+            if (!x.proved and now - x.since > self.config.stranger_ms) x.state = .closed;
             // After a break of the network TCP may wait for minutes before it tries again.
             if (x.to != null and now - x.moved > self.config.stuck_ms) x.state = .closed;
             self.queued += x.memory();
