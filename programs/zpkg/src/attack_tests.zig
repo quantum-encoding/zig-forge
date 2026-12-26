@@ -225,7 +225,7 @@ test "attack: with the running generation's database damaged, the whole one befo
                 else => if (w.c.rollback(to)) |_| null else |e| e,
             };
             errdefer std.debug.print("{s}: {?t}\n", .{ what, e });
-            try std.testing.expectEqual(if (i < 2) error.DatabaseDamaged else null, e);
+            try std.testing.expectEqual(if (i < 2) @as(?anyerror, error.DatabaseDamaged) else null, e);
         }
         try world.expectNames("libgreet 1.0.0", a, &w.c);
     }
