@@ -286,6 +286,12 @@ const Disk = struct {
         try d.step();
         d.inodes.items[i].safe_names = try d.inodes.items[i].names.clone(d.a);
     }
+    /// Names only, wherever they are.
+    fn syncAll(ctx: *anyopaque, _: []const []const u8) Error!void {
+        const d = of(ctx);
+        try d.step();
+        for (d.inodes.items) |*n| n.safe_names = try n.names.clone(d.a);
+    }
     fn readLink(ctx: *anyopaque, a: Allocator, path: []const u8) Error![]const u8 {
         const d = of(ctx);
         const i = d.look(path) orelse return error.FileNotFound;
@@ -336,7 +342,7 @@ const Disk = struct {
         return take(ctx, path, true);
     }
     fn fs(d: *Disk) vfs.Fs {
-        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir } };
+        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir, .syncAll = syncAll } };
     }
     fn maps(ctx: *anyopaque, _: []const u8) bool {
         const d = of(ctx);
@@ -560,7 +566,7 @@ const Life = struct {
     }
     fn things(l: *Life) !Names {
         var out: Names = .empty;
-        for ([_][]const u8{ "zpkg/dl", "zpkg/gen", "zpkg/store", "zpkg/plan" }) |f| for (l.d.entries(f).keys()) |k| try out.put(l.a, try std.fmt.allocPrint(l.a, "{s}/{s}", .{ f, k }), 0);
+        for ([_][]const u8{ "zpkg/dl", "zpkg/gen", "zpkg/store" }) |f| for (l.d.entries(f).keys()) |k| try out.put(l.a, try std.fmt.allocPrint(l.a, "{s}/{s}", .{ f, k }), 0);
         return out;
     }
     fn intact(l: *Life, was: std.array_hash_map.String([32]u8), go: Names) !void {
@@ -876,7 +882,7 @@ fn life(gpa: Allocator, seed: u64) !void {
 }
 
 /// How gc's deletions could be flushed.
-const Flush = enum { none, tops_at_end, each, each_and_next, next };
+const Flush = enum { none, tops_at_end, each, each_and_next, next, zpkg };
 
 /// gc, stopped at a change or not; then, the machine still on, an install; then the power fails, and only what was
 /// flushed is there. Returns how many blocks two files have, or null when gc was done before `stop`.
@@ -911,6 +917,11 @@ fn afterGc(gpa: Allocator, how: Flush, stop: ?usize, fails: bool) !?usize {
     d.flush_each = false;
     if (how == .tops_at_end and stop == null) for ([_][]const u8{ "zpkg/gen", "zpkg/store", "zpkg/plan", "zpkg/dl" }) |f| try d.fs().syncDir(f);
     if (how == .next or how == .each_and_next) try flushAll(&d, 0);
+    // What zpkg itself does first, in a run of its own.
+    if (how == .zpkg) {
+        var c2 = l.client();
+        _ = try c2.refresh(l.repo.fetcher());
+    }
 
     // The next operation: a file in a folder that gc deletes nothing from, as meta/ and /etc are.
     const f = try d.fs().createNew("etc/new", 0o644);
