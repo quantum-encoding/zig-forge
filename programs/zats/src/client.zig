@@ -5,7 +5,7 @@
 //! request/reply with inbox pattern.
 
 const std = @import("std");
-const builtin = @import("builtin");
+const socket = @import("socket.zig");
 const protocol = @import("protocol.zig");
 const random = @import("random.zig");
 const posix = std.posix;
@@ -13,9 +13,8 @@ const posix = std.posix;
 const headers_mod = @import("headers.zig");
 const subject_mod = @import("subject.zig");
 
-const no_signal: c_int = if (builtin.os.tag == .linux) std.c.MSG.NOSIGNAL else 0;
-/// SO_NOSIGPIPE of <sys/socket.h>, for systems that have no flag for one send.
-const so_nosigpipe = 0x1022;
+/// Bytes in a millisecond that a server has to take at least, once `timeout_ms` is over.
+const slowest = 100;
 
 /// An INFO of a cluster names many servers.
 const max_control_line = 64 * 1024;
@@ -127,7 +126,7 @@ pub const ClientConfig = struct {
     pass: ?[]const u8 = null,
     /// Of a message that the server sends. A longer one ends the connection.
     max_payload: usize = 8 * 1024 * 1024,
-    /// For `connect`, and for a server that takes nothing more.
+    /// For each step of `connect`, and for a server that takes no more; longer messages have more time.
     timeout_ms: u32 = 5000,
 };
 
@@ -201,21 +200,25 @@ pub const NatsClient = struct {
         self.in.clearRetainingCapacity();
         self.in_start = 0;
 
-        const ms = self.config.timeout_ms;
-        const limit: std.c.timeval = .{ .sec = @intCast(ms / 1000), .usec = @intCast(ms % 1000 * 1000) };
-        _ = std.c.setsockopt(self.fd, std.c.SOL.SOCKET, std.c.SO.SNDTIMEO, &limit, @sizeOf(std.c.timeval));
-        if (builtin.os.tag.isDarwin()) {
-            const yes: c_int = 1;
-            _ = std.c.setsockopt(self.fd, std.c.SOL.SOCKET, so_nosigpipe, &yes, @sizeOf(c_int));
-        }
+        // Nothing here may wait but in `waitUntil`, which has an end.
+        try socket.setNonblocking(self.fd);
+        socket.refuseSignal(self.fd);
 
         const addr = std.c.sockaddr.in{
             .family = std.c.AF.INET,
             .port = std.mem.nativeToBig(u16, self.config.port),
             .addr = std.mem.nativeToBig(u32, ip),
         };
-        if (std.c.connect(self.fd, @ptrCast(&addr), @sizeOf(std.c.sockaddr.in)) < 0) {
-            return error.ConnectionFailed;
+        const rc = std.c.connect(self.fd, @ptrCast(&addr), @sizeOf(std.c.sockaddr.in));
+        if (rc < 0) {
+            switch (posix.errno(rc)) {
+                .INPROGRESS, .INTR => {},
+                else => return error.ConnectionFailed,
+            }
+            if (!self.waitUntil(std.c.POLL.OUT, self.clock() + self.config.timeout_ms)) return error.Timeout;
+            var failed: c_int = 0;
+            var len: std.c.socklen_t = @sizeOf(c_int);
+            if (std.c.getsockopt(self.fd, std.c.SOL.SOCKET, std.c.SO.ERROR, &failed, &len) != 0 or failed != 0) return error.ConnectionFailed;
         }
         self.connected = true;
         try self.shakeHands();
@@ -272,6 +275,16 @@ pub const NatsClient = struct {
     pub fn wait(self: *NatsClient, timeout_ms: u31) void {
         var fds = [1]std.c.pollfd{.{ .fd = self.fd, .events = std.c.POLL.IN, .revents = 0 }};
         _ = std.c.poll(&fds, 1, timeout_ms);
+    }
+
+    /// False if `deadline` came first.
+    fn waitUntil(self: *NatsClient, events: i16, deadline: i64) bool {
+        while (true) {
+            const left = deadline - self.clock();
+            if (left <= 0) return false;
+            var fds = [1]std.c.pollfd{.{ .fd = self.fd, .events = events, .revents = 0 }};
+            if (std.c.poll(&fds, 1, @intCast(@min(left, 1000))) > 0) return true;
+        }
     }
 
     /// Publish a message to a subject.
@@ -445,15 +458,25 @@ pub const NatsClient = struct {
 
     /// All of it, or the connection is over: a command that breaks off would be finished by the next.
     fn sendAll(self: *NatsClient, data: []const u8) !void {
+        errdefer self.connected = false;
+        var deadline: ?i64 = null;
         var total: usize = 0;
         while (total < data.len) {
-            const result = std.c.send(self.fd, data[total..].ptr, data.len - total, no_signal);
-            if (result < 0 and posix.errno(result) == .INTR) continue;
-            if (result <= 0) {
-                self.connected = false;
-                return error.SendFailed;
+            const result = std.c.send(self.fd, data[total..].ptr, data.len - total, socket.no_signal);
+            if (result > 0) {
+                total += @intCast(result);
+                continue;
             }
-            total += @intCast(result);
+            if (result == 0) return error.SendFailed;
+            switch (posix.errno(result)) {
+                .INTR => {},
+                .AGAIN => {
+                    // For all of it, or a server that takes a byte now and then could hold us for ever.
+                    if (deadline == null) deadline = self.clock() + self.config.timeout_ms + @as(i64, @intCast(data.len / slowest));
+                    if (!self.waitUntil(std.c.POLL.OUT, deadline.?)) return error.SendFailed;
+                },
+                else => return error.SendFailed,
+            }
         }
     }
 
@@ -619,6 +642,9 @@ const Pair = struct {
         var fds: [2]std.c.fd_t = undefined;
         try std.testing.expectEqual(0, std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &fds));
         var client = try NatsClient.init(std.testing.allocator, .{});
+        try socket.setNonblocking(fds[0]);
+        socket.refuseSignal(fds[0]);
+        socket.refuseSignal(fds[1]);
         client.fd = fds[0];
         client.connected = true;
         return .{ .client = client, .peer = fds[1] };
@@ -688,11 +714,83 @@ test "long subjects and payloads go out whole" {
     const subject: [1000]u8 = @splat('s');
     _ = try p.client.subscribeChannel(&subject, 1);
     const payload: [70_000]u8 = @splat('p');
-    try p.client.publish("a", &payload);
-    var buf: [80_000]u8 = undefined;
-    var n: usize = 0;
-    while (n < 1008 + 70_015) n += @intCast(std.c.recv(p.peer, buf[n..].ptr, buf.len - n, 0));
+    // The system takes 8 KiB on macOS while nobody reads.
+    var buf: [1008 + 70_015]u8 = undefined;
+    const reader = try std.Thread.spawn(.{}, readAll, .{ p.peer, &buf });
+    const published = p.client.publish("a", &payload);
+    if (published) |_| {} else |_| _ = std.c.shutdown(p.client.fd, std.c.SHUT.RDWR);
+    reader.join();
+    try published;
+    const n = buf.len;
     try std.testing.expectEqualStrings("SUB " ++ subject ++ " 1\r\n" ++ "PUB a 70000\r\n" ++ payload ++ "\r\n", buf[0..n]);
+}
+
+fn readAll(fd: std.c.fd_t, into: []u8) void {
+    var n: usize = 0;
+    while (n < into.len) {
+        const got = std.c.recv(fd, into[n..].ptr, into.len - n, 0);
+        if (got <= 0) return;
+        n += @intCast(got);
+    }
+}
+
+/// Takes a little at a time, for three seconds at most.
+fn readSlowly(fd: std.c.fd_t, stop: *std.atomic.Value(bool)) void {
+    var buf: [512]u8 = undefined;
+    const end = monotonicMs() + 3000;
+    while (!stop.load(.acquire) and monotonicMs() < end) {
+        if (std.c.recv(fd, &buf, buf.len, std.c.MSG.DONTWAIT) == 0) return;
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 20_000_000 }, null);
+    }
+    // Lets go of a sender that waits without an end.
+    _ = std.c.shutdown(fd, std.c.SHUT.RDWR);
+}
+
+test "a server that takes little or nothing doesn't hold the client" {
+    const payload: [100_000]u8 = @splat('p');
+    var p = try Pair.init();
+    defer p.deinit();
+    p.client.config.timeout_ms = 100;
+    // So that there is room again after every few reads.
+    const room: c_int = 8192;
+    try std.testing.expectEqual(0, std.c.setsockopt(p.client.fd, std.c.SOL.SOCKET, std.c.SO.SNDBUF, &room, @sizeOf(c_int)));
+    var stop: std.atomic.Value(bool) = .init(false);
+    const reader = try std.Thread.spawn(.{}, readSlowly, .{ p.peer, &stop });
+    defer {
+        stop.store(true, .release);
+        reader.join();
+    }
+    const before = monotonicMs();
+    for (0..20) |_| p.client.publish("a", &payload) catch |err| {
+        try std.testing.expectEqual(error.SendFailed, err);
+        break;
+    } else return error.TookAll;
+    const took = monotonicMs() - before;
+    // It was given its time, and no more.
+    try std.testing.expect(took >= 100 and took < 2900);
+    // The rest of a broken command would be taken for another.
+    try std.testing.expectError(error.NotConnected, p.client.poll());
+}
+
+test "connecting ends when nobody accepts" {
+    const listener = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0);
+    try std.testing.expect(listener >= 0);
+    defer _ = std.c.close(listener);
+    var addr: std.c.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
+    var len: std.c.socklen_t = @sizeOf(std.c.sockaddr.in);
+    try std.testing.expectEqual(0, std.c.bind(listener, @ptrCast(&addr), len));
+    try std.testing.expectEqual(0, std.c.getsockname(listener, @ptrCast(&addr), &len));
+    try std.testing.expectEqual(0, std.c.listen(listener, 1));
+    // The first ones wait to be accepted, the later ones to be heard at all.
+    var clients: [8]NatsClient = undefined;
+    for (&clients) |*c| c.* = try .init(std.testing.allocator, .{ .port = std.mem.bigToNative(u16, addr.port), .timeout_ms = 100 });
+    defer for (&clients) |*c| c.deinit();
+    for (&clients) |*c| {
+        const before = monotonicMs();
+        if (c.connect()) |_| return error.Connected else |_| {}
+        try std.testing.expect(monotonicMs() - before < 2000);
+        try std.testing.expect(!c.connected);
+    }
 }
 
 test "a channel that holds nothing holds one" {

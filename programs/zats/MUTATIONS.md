@@ -7,11 +7,7 @@ One that does not compile is a mistake in the list, not a catch. Reproduce with:
 WORKERS=2 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR [mutation-id ...]
 ```
 
-Recorded 26 Dec 2026 with Zig 0.17.0-p2: 79 mutations, 79 red. An earlier run of 76 left six alive: who goes
-first when all is too much, a negative batch, sequences after a restart, the longest wait, a start behind the end,
-and the bytes behind a cut. The run of all 77 after that left two: the size of a MSG and what follows a damaged
-record. The tests they lacked were added; those two and a mutation for the size of a PUB were then run by themselves,
-and so were all of the log after its last fix.
+Recorded 26 Dec 2026 with Zig 0.17.0-p2 on Linux x86_64, in one run: 82 mutations, 82 red.
 
 | mutation | file | result | tests red |
 |---|---|---|---|
@@ -94,3 +90,6 @@ and so were all of the log after its last fix.
 | `header-line`: a header's value may hold lines | `src/headers.zig` | red | 1: headers that do not fit, or would be more than they say |
 | `api-count`: a request that fails is counted twice | `src/js_api.zig` | red | 1: a request that fails is counted once, answered or not |
 | `log-length`: a damaged record is believed about its length | `src/store/file_store.zig` | red | 1: a wrong length doesn't pass over good records unsaid |
+| `send-end`: a server that takes no more holds the client | `src/client.zig` | red | 1: a server that takes little or nothing doesn't hold the client |
+| `send-whole-end`: each piece has the whole time again | `src/client.zig` | red | 1: a server that takes little or nothing doesn't hold the client |
+| `connect-end`: connecting has no end | `src/client.zig` | red | 1: connecting ends when nobody accepts |

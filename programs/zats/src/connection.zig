@@ -3,6 +3,7 @@
 //! What has arrived of one client and what waits to be sent to it. Knows no other connection.
 
 const std = @import("std");
+const socket = @import("socket.zig");
 const builtin = @import("builtin");
 const protocol = @import("protocol.zig");
 const posix = std.posix;
@@ -178,7 +179,7 @@ pub const ClientConnection = struct {
     pub fn flush(self: *ClientConnection) error{ConnectionClosed}!void {
         while (self.pending() > 0) {
             const data = self.out.items[self.out_start..];
-            const n = std.c.send(self.fd, @ptrCast(data.ptr), data.len, no_signal);
+            const n = std.c.send(self.fd, @ptrCast(data.ptr), data.len, socket.no_signal);
             if (n > 0) {
                 self.sent(@intCast(n));
                 continue;
@@ -191,15 +192,6 @@ pub const ClientConnection = struct {
         }
     }
 };
-
-/// Someone who has gone must not end the program. Where the flag is missing the socket is told.
-pub const no_signal: u32 = if (@hasDecl(std.c.MSG, "NOSIGNAL")) std.c.MSG.NOSIGNAL else 0;
-
-pub fn refuseSignal(fd: posix.socket_t) void {
-    if (!@hasDecl(std.c.SO, "NOSIGPIPE")) return;
-    const on: c_int = 1;
-    _ = std.c.setsockopt(fd, std.c.SOL.SOCKET, std.c.SO.NOSIGPIPE, std.mem.asBytes(&on), @sizeOf(c_int));
-}
 
 fn messageSize(subject: []const u8, sid: []const u8, reply_to: ?[]const u8, payload: usize) usize {
     // The verb, two lengths of twenty digits, the spaces and the line ends.

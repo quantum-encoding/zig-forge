@@ -311,3 +311,15 @@ One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet,
             return if (agrees) .{ .damaged, whole } else .{ .lost, left };
 --->
             return if (agrees or left > 0) .{ .damaged, whole } else .{ .lost, left };
+=== send-end client.zig a server that takes no more holds the client
+                    if (!self.waitUntil(std.c.POLL.OUT, deadline.?)) return error.SendFailed;
+--->
+                    if (!self.waitUntil(std.c.POLL.OUT, deadline.? + 60_000)) return error.SendFailed;
+=== send-whole-end client.zig each piece has the whole time again
+                    if (deadline == null) deadline =
+--->
+                    deadline =
+=== connect-end client.zig connecting has no end
+if (!self.waitUntil(std.c.POLL.OUT, self.clock() + self.config.timeout_ms)) return error.Timeout;
+--->
+if (!self.waitUntil(std.c.POLL.OUT, self.clock() + self.config.timeout_ms + 60_000)) return error.Timeout;

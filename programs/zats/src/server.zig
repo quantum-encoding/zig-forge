@@ -4,6 +4,7 @@
 //! over std.c sockets (Linux, macOS, BSD).
 
 const std = @import("std");
+const socket = @import("socket.zig");
 const builtin = @import("builtin");
 const protocol = @import("protocol.zig");
 const connection_mod = @import("connection.zig");
@@ -144,7 +145,7 @@ pub const NatsServer = struct {
         };
         if (std.c.bind(self.listen_fd, @ptrCast(&addr), @sizeOf(std.c.sockaddr.in)) < 0) return error.BindFailed;
         if (std.c.listen(self.listen_fd, 128) < 0) return error.ListenFailed;
-        setNonblocking(self.listen_fd);
+        try socket.setNonblocking(self.listen_fd);
     }
 
     /// Run the server event loop. Blocks until stop() is called.
@@ -210,11 +211,14 @@ pub const NatsServer = struct {
                 .AGAIN, .INTR, .CONNABORTED => true,
                 else => false,
             };
-            setNonblocking(fd);
-            connection_mod.refuseSignal(fd);
+            socket.setNonblocking(fd) catch {
+                _ = std.c.close(fd);
+                continue;
+            };
+            socket.refuseSignal(fd);
             _ = self.addConnection(fd, now) catch |err| {
                 const text = "-ERR 'maximum connections exceeded'\r\n";
-                if (err == error.TooManyConnections) _ = std.c.send(fd, text, text.len, connection_mod.no_signal);
+                if (err == error.TooManyConnections) _ = std.c.send(fd, text, text.len, socket.no_signal);
                 _ = std.c.close(fd);
                 continue;
             };
@@ -645,14 +649,6 @@ fn doPoll(fds: [*]PollFd, nfds: u32, timeout_ms: c_int) c_int {
 fn startsWith(haystack: []const u8, prefix: []const u8) bool {
     if (haystack.len < prefix.len) return false;
     return std.mem.eql(u8, haystack[0..prefix.len], prefix);
-}
-
-fn setNonblocking(fd: posix.socket_t) void {
-    if (is_linux) {
-        _ = std.os.linux.fcntl(@intCast(fd), @intCast(std.c.F.SETFL), @as(c_uint, 0o4000));
-    } else {
-        _ = std.c.fcntl(fd, std.c.F.SETFL, @as(c_uint, 0x0004));
-    }
 }
 
 // --- Tests ---

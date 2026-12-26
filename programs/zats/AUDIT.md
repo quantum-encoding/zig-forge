@@ -1,7 +1,7 @@
 # Audit of zats
 
 26 December 2026, of commit 49ec5694, by someone who did not write it. The fixes named here are in
-the history of this directory since then. Zig 0.17.0 with the forge's patch, Linux x86_64.
+the history of this directory since then. Zig 0.17.0 with the forge's patch, Linux x86_64; the tests on macOS (aarch64) too.
 
 **Verdict: promote, for exactly this:** a NATS server on one machine for core messages, with a token or without,
 in a network of one's own, and its client. JetStream as far as the README says, for data that can be made again: not
@@ -18,9 +18,9 @@ as the only place of a message. Not on a public network: there is no TLS.
 | Bytes | `attack bytes`: 469,553 rounds of damaged commands, API requests with any numbers, little memory |
 | Files | `attack store`: 902,565 rounds of a log that is cut, damaged and opened again, against a model of what must be left |
 | Streams | `attack streams`: 5,090,747 rounds of streams and consumers against a model |
-| Mutations | 79 of 79 red ([MUTATIONS.md](MUTATIONS.md)) |
+| Mutations | 82 of 82 red ([MUTATIONS.md](MUTATIONS.md)) |
 
-The attacks ran in ReleaseSafe for 30 minutes on the final code, two seeds of each and eight of `store`. Earlier runs
+The attacks ran in ReleaseSafe for 30 minutes, before the last change of how the client sends and connects, two seeds of each and eight of `store`. Earlier runs
 found two faults in the mended code, which are mended too: a request that failed for want of memory was counted twice,
 and a damaged length could pass over good records of the log without a word.
 
@@ -41,6 +41,8 @@ Each has a test.
   `-NAK` many times was queued as often.
 - The log: a message read moved the place where the next was written, and destroyed others; one damaged byte
   emptied the file. Now a damaged record costs itself, and what cannot be read is set aside.
+- The client waited without an end for a server that took its bytes slowly, and on macOS for one that did not
+  accept.
 - The client did not notice the end of a connection, nor a refused login; it sent subjects with line ends in them,
   and ignored messages with headers.
 
@@ -57,6 +59,7 @@ Each has a test.
 
 ## What was not checked
 
-- macOS: the tests were run on Linux only. Zig 0.16: nothing was built with it.
+- macOS: only the tests were run there (247 of 249; two need Linux), not the attacks, the official client or the
+  mutations. Zig 0.16: nothing was built with it.
 - Speed against nats-server, and streams near the limits of 16 GiB and 1000 streams.
 - A loss of power on a real disk: cuts were made in files.
