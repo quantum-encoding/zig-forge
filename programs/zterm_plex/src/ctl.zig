@@ -17,6 +17,10 @@
 //! Pane ids are FLAT INDICES over windows-then-panes at the time of the call —
 //! stable between layout changes; re-`list` after split/kill.
 //!
+//! The mux draws and types from the loop that serves this socket, so it never
+//! waits for a client (`Clients`) nor for a program to read what is typed
+//! (`tendInput`). A `send` is answered when its pane has the text.
+//!
 //! Socket: $ZTERM_SOCKET, else /tmp/zterm-<uid>.sock (same default as zterm,
 //! a path another zterm still answers on is left to it, and this mux then
 //! runs without a control socket, as inside a pane of `zterm server`);
@@ -31,18 +35,70 @@ const session = @import("session.zig");
 const pty = @import("pty.zig");
 const terminal = @import("terminal.zig");
 const sys = @import("sys.zig");
+const clients = @import("clients.zig");
+const Answer = clients.Answer;
 
 pub const Ctl = struct {
     fd: sys.fd_t,
     path: [:0]u8,
     ident: ?PathIdent = null,
+    clients: clients.Clients,
+    typing: std.ArrayList(Typing) = .empty,
+
+    /// A `send` whose text its pane has not taken yet. Its sender is told when
+    /// it has.
+    const Typing = struct {
+        conn: sys.fd_t,
+        /// The pane's `InputQueue.ident`, and its `taken` once all is in.
+        queue: u64,
+        end: u64,
+        len: usize,
+        json: bool,
+    };
 
     pub fn deinit(self: *Ctl, alloc: std.mem.Allocator) void {
+        for (self.typing.items) |x| _ = sys.close(x.conn);
+        self.typing.deinit(alloc);
+        self.clients.deinit();
         if (self.fd >= 0) _ = sys.close(self.fd);
         if (sys.is_windows) {
             _ = sys.deletePath(self.path);
         } else unlinkIfOurs(self.path, self.ident);
         alloc.free(self.path);
+    }
+
+    /// Answer the senders whose text is in, or whose pane is gone. With `lost`,
+    /// also those whose text that pane does not read.
+    fn typed(self: *Ctl, sess: *session.Session, lost: ?*session.Pane) void {
+        var kept: usize = 0;
+        for (self.typing.items) |x| {
+            const p: ?*session.Pane = find: for (sess.windows.items) |w| {
+                for (w.panes.items) |p| if (p.input.id == x.queue) break :find p;
+            } else null;
+            var why_buf: [96]u8 = undefined;
+            var why: ?[]const u8 = null;
+            if (p == null) {
+                why = "no such pane";
+            } else if (p.?.input.taken < x.end) {
+                if (p != lost) {
+                    self.typing.items[kept] = x;
+                    kept += 1;
+                    continue;
+                }
+                const left: usize = @intCast(@min(x.end - p.?.input.taken, x.len));
+                why = std.fmt.bufPrint(&why_buf, "the pane stopped reading after {d} of {d} bytes", .{ x.len - left, x.len }) catch "the pane stopped reading";
+            }
+            var ans: Answer = .{ .alloc = self.clients.alloc };
+            if (x.json) {
+                if (why) |w| ans.json(.{ .ok = false, .@"error" = w }) else ans.json(.{ .ok = true });
+            } else if (why) |w| {
+                ans.put("err ");
+                ans.put(w);
+                ans.put("\n");
+            } else ans.put("ok\n");
+            self.clients.sendAndClose(x.conn, &ans);
+        }
+        self.typing.items.len = kept;
     }
 };
 
@@ -211,7 +267,7 @@ test "a zterm removes the path it bound, never one bound there since" {
     const path = "zterm-ours-test.sock";
     _ = c.unlink(path);
     defer _ = c.unlink(path);
-    var ours: Ctl = .{ .fd = try listenForTest(path), .path = try alloc.dupeSentinel(u8, path, 0), .ident = pathIdent(path) };
+    var ours: Ctl = .{ .clients = .{ .alloc = alloc }, .fd = try listenForTest(path), .path = try alloc.dupeSentinel(u8, path, 0), .ident = pathIdent(path) };
     // Kept under another name, so its inode number is not reused.
     const aside = "zterm-ours-test.old";
     _ = c.unlink(aside);
@@ -222,7 +278,7 @@ test "a zterm removes the path it bound, never one bound there since" {
     ours.deinit(alloc);
     try std.testing.expect(socketIsLive(path));
 
-    var last: Ctl = .{ .fd = try listenForTest("zterm-ours-test2.sock"), .path = try alloc.dupeSentinel(u8, "zterm-ours-test2.sock", 0), .ident = pathIdent("zterm-ours-test2.sock") };
+    var last: Ctl = .{ .clients = .{ .alloc = alloc }, .fd = try listenForTest("zterm-ours-test2.sock"), .path = try alloc.dupeSentinel(u8, "zterm-ours-test2.sock", 0), .ident = pathIdent("zterm-ours-test2.sock") };
     last.deinit(alloc);
     try std.testing.expect(pathIdent("zterm-ours-test2.sock") == null);
 }
@@ -255,7 +311,7 @@ pub fn bind(alloc: std.mem.Allocator) !Ctl {
     // A pane of `zterm server` inherits the server's $ZTERM_SOCKET: that path
     // is the server's, and its clients', for as long as it answers.
     if (socketIsLive(path)) return error.SocketInUse;
-    if (sys.is_windows) return .{ .fd = try sys.unixListen(path), .path = path };
+    if (sys.is_windows) return .{ .fd = try sys.unixListen(path), .path = path, .clients = .{ .alloc = alloc } };
     _ = c.unlink(path.ptr);
     // Spawned shells must not inherit the listener (or any accepted conn —
     // see accept()): a child holding a conn open means the CLI never sees EOF
@@ -268,17 +324,8 @@ pub fn bind(alloc: std.mem.Allocator) !Ctl {
     // Owner-only: this socket types into the user's shell — default umask
     // leaves it 0755 and any LOCAL user could drive the terminal.
     _ = c.chmod(path.ptr, 0o600);
-    if (c.listen(fd, 16) < 0) return error.ListenFailed;
-    return .{ .fd = fd, .path = path, .ident = pathIdent(path.ptr) };
-}
-
-fn cwrite(fd: sys.fd_t, bytes: []const u8) void {
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const r = sys.write(fd, bytes.ptr + off, bytes.len - off);
-        if (r <= 0) return;
-        off += @intCast(r);
-    }
+    if (c.listen(fd, clients.listen_backlog) < 0) return error.ListenFailed;
+    return .{ .fd = fd, .path = path, .ident = pathIdent(path.ptr), .clients = .{ .alloc = alloc } };
 }
 
 /// Flat pane addressing: windows in order, panes in order within each.
@@ -295,139 +342,173 @@ fn nthPane(sess: *session.Session, n: usize) ?PaneRef {
     return null;
 }
 
-/// Accept one pending connection and serve one request. Returns true when the
-/// command changed layout/focus (caller should clear + full-redraw).
-pub fn accept(
-    listen_fd: sys.fd_t,
+/// Hand every pane the input it has room for now, and give up what a program
+/// does not read; `control`'s senders are told. Returns in how many ms the loop
+/// must come back.
+pub fn tendInput(control: ?*Ctl, sess: *session.Session, now: u64) i64 {
+    var next: u64 = std.time.ns_per_s;
+    for (sess.windows.items) |w| for (w.panes.items) |p| {
+        const fd = p.getFd() orelse continue;
+        switch (p.input.tend(fd, now)) {
+            .empty => {},
+            .waiting => |ns| next = @min(next, ns),
+            .lost => {
+                if (control) |ct| ct.typed(sess, p);
+                p.input.drop(p.allocator);
+            },
+        }
+    };
+    if (control) |ct| ct.typed(sess, null);
+    return @intCast((next + std.time.ns_per_ms - 1) / std.time.ns_per_ms);
+}
+
+/// What a request does to the screen: `true` when the layout or the focus
+/// changed (the caller clears and redraws everything).
+pub fn serve(
+    self: *Ctl,
     sess: *session.Session,
     shell: []const u8,
     env: [*:null]const ?[*:0]const u8,
     alloc: std.mem.Allocator,
 ) bool {
-    const conn = if (sys.is_windows)
-        (sys.acceptConn(listen_fd) catch return false)
-    else
-        pty.cloexecUnderLock(c.accept, .{ listen_fd, null, null });
-    if (conn < 0) return false;
-    defer _ = sys.close(conn);
-
-    // Don't let a stalled client wedge the UI loop.
-    if (sys.is_windows) {
-        sys.setSockTimeouts(conn, 500, 0);
-    } else {
-        const tv = c.timeval{ .sec = 0, .usec = 500_000 };
-        _ = c.setsockopt(conn, c.SOL.SOCKET, c.SO.RCVTIMEO, @ptrCast(&tv), @sizeOf(c.timeval));
+    var redraw = false;
+    const start = sys.monotonicNs();
+    while (self.clients.next()) |x| {
+        var bytes = x.bytes;
+        defer bytes.deinit(alloc);
+        // Serving may take descriptors: a split needs some.
+        self.clients.reserve.release();
+        defer _ = self.clients.reserve.fill();
+        var ans: Answer = .{ .alloc = alloc };
+        var req: Request = .{ .ctl = self, .conn = x.conn, .ans = &ans };
+        if (bytes.items.len >= clients.MAX_REQUEST) {
+            ans.put("{\"ok\":false,\"error\":\"request larger than 8 MiB\"}\n");
+        } else if (handle(&req, std.mem.trimEnd(u8, bytes.items, "\r\n"), sess, shell, env, alloc) catch false) redraw = true;
+        if (req.kept) ans.bytes.deinit(alloc) else self.clients.sendAndClose(x.conn, &ans);
+        if (sys.monotonicNs() -% start >= clients.accept_ns) break;
     }
+    return redraw;
+}
 
-    return handle(conn, sess, shell, env, alloc) catch false;
+/// A request being served, and what is said to it.
+const Request = struct {
+    ctl: *Ctl,
+    conn: sys.fd_t,
+    ans: *Answer,
+    /// Its answer comes later (`Ctl.typing`).
+    kept: bool = false,
+};
+
+/// Type `text` into a pane; the sender is told once the pane has it.
+fn typeFor(req: *Request, p: *session.Pane, text: []const u8, json: bool, alloc: std.mem.Allocator) void {
+    p.terminal.scrollback_offset = 0; // typing snaps to the live bottom
+    if (text.len > 0 and !p.typeInput(text)) {
+        req.ans.put(if (json) "{\"ok\":false,\"error\":\"send failed\"}\n" else "err send failed\n");
+        return;
+    }
+    if (p.input.owed() > 0 and req.ctl.clients.mayWait()) {
+        if (req.ctl.typing.append(alloc, .{ .conn = req.conn, .queue = p.input.ident(), .end = p.input.given, .len = text.len, .json = json })) {
+            req.kept = true;
+            return;
+        } else |_| {}
+    }
+    req.ans.put(if (json) "{\"ok\":true}\n" else "ok\n");
 }
 
 fn handle(
-    conn: sys.fd_t,
+    req: *Request,
+    line: []const u8,
     sess: *session.Session,
     shell: []const u8,
     env: [*:null]const ?[*:0]const u8,
     alloc: std.mem.Allocator,
 ) !bool {
-    var buf: [65536]u8 = undefined;
-    const n = sys.read(conn, &buf) catch return false;
-    if (n == 0) return false;
-    var ln = n;
-    while (ln > 0 and (buf[ln - 1] == '\n' or buf[ln - 1] == '\r')) ln -= 1;
-    const line = buf[0..ln];
-
     // Protocol v2: a request starting with '{' is JSON — binary-safe text
     // (newlines in `send`), `split` with a queued `run` command, `capture`
     // with scrollback depth + SGR escapes. The line protocol stays for
     // hand-typed use.
-    if (line.len > 0 and line[0] == '{') return handleJson(conn, line, sess, shell, env, alloc);
+    if (line.len > 0 and line[0] == '{') return handleJson(req, line, sess, shell, env, alloc);
 
     var it = std.mem.tokenizeScalar(u8, line, ' ');
     const cmd = it.next() orelse return false;
 
     if (std.mem.eql(u8, cmd, "list")) {
-        try doList(conn, sess, alloc);
+        try doList(req.ans, sess, alloc);
         return false;
     } else if (std.mem.eql(u8, cmd, "send")) {
         const id = std.fmt.parseInt(usize, it.next() orelse "", 10) catch {
-            cwrite(conn, "err usage: send <pane> <text>\n");
+            req.ans.put("err usage: send <pane> <text>\n");
             return false;
         };
         const ref = nthPane(sess, id) orelse {
-            cwrite(conn, "err no such pane\n");
+            req.ans.put("err no such pane\n");
             return false;
         };
-        const text = it.rest();
-        ref.pane.terminal.scrollback_offset = 0; // typing snaps to the live bottom
-        if (text.len > 0) ref.pane.sendInput(text) catch {
-            cwrite(conn, "err send failed\n");
-            return false;
-        };
-        cwrite(conn, "ok\n");
+        typeFor(req, ref.pane, it.rest(), false, alloc);
         return false;
     } else if (std.mem.eql(u8, cmd, "enter")) {
         const id = std.fmt.parseInt(usize, it.next() orelse "", 10) catch return false;
         const ref = nthPane(sess, id) orelse {
-            cwrite(conn, "err no such pane\n");
+            req.ans.put("err no such pane\n");
             return false;
         };
-        ref.pane.sendInput("\r") catch {};
-        cwrite(conn, "ok\n");
+        _ = ref.pane.typeInput("\r");
+        req.ans.put("ok\n");
         return false;
     } else if (std.mem.eql(u8, cmd, "capture")) {
         const id = std.fmt.parseInt(usize, it.next() orelse "", 10) catch return false;
         const ref = nthPane(sess, id) orelse {
-            cwrite(conn, "err no such pane\n");
+            req.ans.put("err no such pane\n");
             return false;
         };
-        try writeCapture(conn, ref.pane, alloc, 0, false);
+        try appendCapture(&req.ans.bytes, ref.pane, alloc, 0, false);
         return false;
     } else if (std.mem.eql(u8, cmd, "split")) {
         const dir = it.next() orelse "h";
-        return doSplit(conn, sess, shell, env, dir, null, alloc);
+        return doSplit(req.ans, sess, shell, env, dir, null);
     } else if (std.mem.eql(u8, cmd, "new-window")) {
         const new_win = sess.createWindow() catch {
-            cwrite(conn, "{\"ok\":false,\"error\":\"create failed\"}\n");
+            req.ans.put("{\"ok\":false,\"error\":\"create failed\"}\n");
             return false;
         };
         _ = sess.selectWindow(new_win.index);
         new_win.getActivePane().spawn(shell, env) catch {
-            cwrite(conn, "{\"ok\":false,\"error\":\"spawn failed\"}\n");
+            req.ans.put("{\"ok\":false,\"error\":\"spawn failed\"}\n");
             return true;
         };
-        writePaneOk(conn, alloc, flatIndexOf(sess, new_win.getActivePane()) orelse 0);
+        writePaneOk(req.ans, flatIndexOf(sess, new_win.getActivePane()) orelse 0);
         return true;
     } else if (std.mem.eql(u8, cmd, "focus")) {
         const id = std.fmt.parseInt(usize, it.next() orelse "", 10) catch return false;
         const ref = nthPane(sess, id) orelse {
-            cwrite(conn, "err no such pane\n");
+            req.ans.put("err no such pane\n");
             return false;
         };
         _ = sess.selectWindow(ref.win_idx);
         ref.window.panes.items[ref.window.active_pane_idx].active = false;
         ref.window.active_pane_idx = ref.pane_idx;
         ref.pane.active = true;
-        cwrite(conn, "ok\n");
+        req.ans.put("ok\n");
         return true;
     } else if (std.mem.eql(u8, cmd, "kill")) {
         const id = std.fmt.parseInt(usize, it.next() orelse "", 10) catch return false;
         const ref = nthPane(sess, id) orelse {
-            cwrite(conn, "err no such pane\n");
+            req.ans.put("err no such pane\n");
             return false;
         };
         if (ref.window.panes.items.len <= 1) {
             if (!sess.removeWindow(ref.win_idx)) {
-                cwrite(conn, "err cannot kill the last pane\n");
+                req.ans.put("err cannot kill the last pane\n");
                 return false;
             }
-            cwrite(conn, "ok\n");
+            req.ans.put("ok\n");
             return true;
         }
         _ = ref.window.removePaneReflow(ref.pane.id);
-        cwrite(conn, "ok\n");
+        req.ans.put("ok\n");
         return true;
     }
-    cwrite(conn, "err unknown command\n");
+    req.ans.put("err unknown command\n");
     return false;
 }
 
@@ -443,7 +524,7 @@ const PaneInfo = struct {
     cwd: []const u8,
 };
 
-fn doList(conn: sys.fd_t, sess: *session.Session, alloc: std.mem.Allocator) !void {
+fn doList(ans: *Answer, sess: *session.Session, alloc: std.mem.Allocator) !void {
     var infos: std.ArrayList(PaneInfo) = .empty;
     defer infos.deinit(alloc);
     var flat: usize = 0;
@@ -462,23 +543,19 @@ fn doList(conn: sys.fd_t, sess: *session.Session, alloc: std.mem.Allocator) !voi
             flat += 1;
         }
     }
-    const json = try std.json.Stringify.valueAlloc(alloc, infos.items, .{});
-    defer alloc.free(json);
-    cwrite(conn, json);
-    cwrite(conn, "\n");
+    ans.json(infos.items);
 }
 
 /// Split the active pane, spawn a shell, optionally queue `run` to be typed
 /// when the shell is up (Pane.setBootCommand — spawn-time typing races zsh's
 /// TCSAFLUSH tty init). Shared by both protocol front-ends.
 fn doSplit(
-    conn: sys.fd_t,
+    ans: *Answer,
     sess: *session.Session,
     shell: []const u8,
     env: [*:null]const ?[*:0]const u8,
     dir: []const u8,
     run: ?[]const u8,
-    alloc: std.mem.Allocator,
 ) bool {
     const d: session.SplitDirection = if (dir.len > 0 and (dir[0] == 'v' or dir[0] == 'V'))
         .vertical
@@ -486,27 +563,21 @@ fn doSplit(
         .horizontal;
     const w = sess.getActiveWindow();
     const new_pane = w.split(d, 10_000) catch {
-        cwrite(conn, "{\"ok\":false,\"error\":\"split failed\"}\n");
+        ans.put("{\"ok\":false,\"error\":\"split failed\"}\n");
         return false;
     };
     new_pane.spawn(shell, env) catch {
-        cwrite(conn, "{\"ok\":false,\"error\":\"spawn failed\"}\n");
+        ans.put("{\"ok\":false,\"error\":\"spawn failed\"}\n");
         return true;
     };
     if (run) |r| if (r.len > 0) new_pane.setBootCommand(r);
-    writePaneOk(conn, alloc, flatIndexOf(sess, new_pane) orelse 0);
+    writePaneOk(ans, flatIndexOf(sess, new_pane) orelse 0);
     return true;
 }
 
 /// `{"ok":true,"pane":N}` — serialized, never hand-formatted (JSON-IN-FMT).
-fn writePaneOk(conn: sys.fd_t, alloc: std.mem.Allocator, pane: usize) void {
-    const json = std.json.Stringify.valueAlloc(alloc, .{ .ok = true, .pane = pane }, .{}) catch {
-        cwrite(conn, "{\"ok\":true}\n");
-        return;
-    };
-    defer alloc.free(json);
-    cwrite(conn, json);
-    cwrite(conn, "\n");
+fn writePaneOk(ans: *Answer, pane: usize) void {
+    ans.json(.{ .ok = true, .pane = pane });
 }
 
 /// JSON front-end: {"cmd":"send","pane":1,"text":"line1\nline2"},
@@ -514,7 +585,7 @@ fn writePaneOk(conn: sys.fd_t, alloc: std.mem.Allocator, pane: usize) void {
 /// {"cmd":"capture","pane":0,"lines":100,"escapes":true}, plus
 /// list/enter/focus/kill/new-window mirroring the line protocol.
 fn handleJson(
-    conn: sys.fd_t,
+    req: *Request,
     line: []const u8,
     sess: *session.Session,
     shell: []const u8,
@@ -522,99 +593,94 @@ fn handleJson(
     alloc: std.mem.Allocator,
 ) !bool {
     const parsed = std.json.parseFromSlice(std.json.Value, alloc, line, .{}) catch {
-        cwrite(conn, "{\"ok\":false,\"error\":\"bad json\"}\n");
+        req.ans.put("{\"ok\":false,\"error\":\"bad json\"}\n");
         return false;
     };
     defer parsed.deinit();
     const v = parsed.value;
     if (v != .object) {
-        cwrite(conn, "{\"ok\":false,\"error\":\"expected object\"}\n");
+        req.ans.put("{\"ok\":false,\"error\":\"expected object\"}\n");
         return false;
     }
     const cmd = jsonStr(v, "cmd") orelse {
-        cwrite(conn, "{\"ok\":false,\"error\":\"missing cmd\"}\n");
+        req.ans.put("{\"ok\":false,\"error\":\"missing cmd\"}\n");
         return false;
     };
     const pane_idx: usize = @intCast(@max(jsonInt(v, "pane") orelse 0, 0));
 
     if (std.mem.eql(u8, cmd, "send")) {
         const ref = nthPane(sess, pane_idx) orelse {
-            cwrite(conn, "{\"ok\":false,\"error\":\"no such pane\"}\n");
+            req.ans.put("{\"ok\":false,\"error\":\"no such pane\"}\n");
             return false;
         };
         const text = jsonStr(v, "text") orelse "";
-        ref.pane.terminal.scrollback_offset = 0;
-        if (text.len > 0) ref.pane.sendInput(text) catch {
-            cwrite(conn, "{\"ok\":false,\"error\":\"send failed\"}\n");
-            return false;
-        };
-        cwrite(conn, "{\"ok\":true}\n");
+        typeFor(req, ref.pane, text, true, alloc);
         return false;
     } else if (std.mem.eql(u8, cmd, "split")) {
-        return doSplit(conn, sess, shell, env, jsonStr(v, "dir") orelse "h", jsonStr(v, "run"), alloc);
+        return doSplit(req.ans, sess, shell, env, jsonStr(v, "dir") orelse "h", jsonStr(v, "run"));
     } else if (std.mem.eql(u8, cmd, "capture")) {
         const ref = nthPane(sess, pane_idx) orelse {
-            cwrite(conn, "{\"ok\":false,\"error\":\"no such pane\"}\n");
+            req.ans.put("{\"ok\":false,\"error\":\"no such pane\"}\n");
             return false;
         };
         const lines: usize = @intCast(@max(jsonInt(v, "lines") orelse 0, 0));
         const escapes = jsonBool(v, "escapes") orelse false;
-        try writeCapture(conn, ref.pane, alloc, lines, escapes);
+        try appendCapture(&req.ans.bytes, ref.pane, alloc, lines, escapes);
         return false;
     }
     if (std.mem.eql(u8, cmd, "list")) {
-        try doList(conn, sess, alloc);
+        try doList(req.ans, sess, alloc);
         return false;
     } else if (std.mem.eql(u8, cmd, "enter")) {
         const ref = nthPane(sess, pane_idx) orelse {
-            cwrite(conn, "{\"ok\":false,\"error\":\"no such pane\"}\n");
+            req.ans.put("{\"ok\":false,\"error\":\"no such pane\"}\n");
             return false;
         };
-        ref.pane.sendInput("\r") catch {};
-        cwrite(conn, "{\"ok\":true}\n");
+        _ = ref.pane.typeInput("\r");
+        req.ans.put("{\"ok\":true}\n");
         return false;
     } else if (std.mem.eql(u8, cmd, "focus")) {
         const ref = nthPane(sess, pane_idx) orelse {
-            cwrite(conn, "{\"ok\":false,\"error\":\"no such pane\"}\n");
+            req.ans.put("{\"ok\":false,\"error\":\"no such pane\"}\n");
             return false;
         };
         _ = sess.selectWindow(ref.win_idx);
         ref.window.panes.items[ref.window.active_pane_idx].active = false;
         ref.window.active_pane_idx = ref.pane_idx;
         ref.pane.active = true;
-        cwrite(conn, "{\"ok\":true}\n");
+        req.ans.put("{\"ok\":true}\n");
         return true;
     } else if (std.mem.eql(u8, cmd, "kill")) {
         const ref = nthPane(sess, pane_idx) orelse {
-            cwrite(conn, "{\"ok\":false,\"error\":\"no such pane\"}\n");
+            req.ans.put("{\"ok\":false,\"error\":\"no such pane\"}\n");
             return false;
         };
         if (ref.window.panes.items.len <= 1) {
             if (!sess.removeWindow(ref.win_idx)) {
-                cwrite(conn, "{\"ok\":false,\"error\":\"cannot kill the last pane\"}\n");
+                req.ans.put("{\"ok\":false,\"error\":\"cannot kill the last pane\"}\n");
                 return false;
             }
-            cwrite(conn, "{\"ok\":true}\n");
+            req.ans.put("{\"ok\":true}\n");
             return true;
         }
         _ = ref.window.removePaneReflow(ref.pane.id);
-        cwrite(conn, "{\"ok\":true}\n");
+        req.ans.put("{\"ok\":true}\n");
         return true;
     } else if (std.mem.eql(u8, cmd, "new-window")) {
         const new_win = sess.createWindow() catch {
-            cwrite(conn, "{\"ok\":false,\"error\":\"create failed\"}\n");
+            req.ans.put("{\"ok\":false,\"error\":\"create failed\"}\n");
             return false;
         };
         _ = sess.selectWindow(new_win.index);
         new_win.getActivePane().spawn(shell, env) catch {
-            cwrite(conn, "{\"ok\":false,\"error\":\"spawn failed\"}\n");
+            req.ans.put("{\"ok\":false,\"error\":\"spawn failed\"}\n");
             return true;
         };
         if (jsonStr(v, "run")) |r| if (r.len > 0) new_win.getActivePane().setBootCommand(r);
-        cwrite(conn, "{\"ok\":true}\n");
+        req.ans.put("{\"ok\":true}\n");
         return true;
     }
-    cwrite(conn, "{\"ok\":false,\"error\":\"unknown cmd\"}\n");
+    req.ans.put("{\"ok\":false,\"error\":\"unknown cmd\"}\n");
     return false;
 }
 
@@ -720,14 +786,6 @@ fn appendSgr(out: *std.ArrayList(u8), alloc: std.mem.Allocator, cell: *const ter
 
 /// The pane's content as text: the last `hist_lines` scrollback rows, then the
 /// live grid. `escapes` preserves colors/attrs as SGR.
-pub fn writeCapture(conn: sys.fd_t, pane: *session.Pane, alloc: std.mem.Allocator, hist_lines: usize, escapes: bool) !void {
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(alloc);
-    try appendCapture(&out, pane, alloc, hist_lines, escapes);
-    cwrite(conn, out.items);
-}
-
-/// What `writeCapture` sends, for a caller that sends it itself.
 pub fn appendCapture(out: *std.ArrayList(u8), pane: *session.Pane, alloc: std.mem.Allocator, hist_lines: usize, escapes: bool) !void {
     const term = &pane.terminal;
     const grid = term.getCurrentGrid();

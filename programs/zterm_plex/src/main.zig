@@ -117,7 +117,7 @@ fn handleMouse(sess: *lib.Session, ev: MouseEvent, force_redraw: *bool) void {
         if (t.modes.mouse_tracking != .none) {
             var b: [32]u8 = undefined;
             const seq = std.fmt.bufPrint(&b, "\x1b[<{d};{d};{d}M", .{ ev.btn, lc + 1, lr + 1 }) catch return;
-            pane.sendInput(seq) catch {};
+            _ = pane.typeInput(seq);
         } else if (t.modes.alt_screen) {
             // xterm "alternate scroll": arrows for less/man.
             const seq: []const u8 = if (t.modes.app_cursor)
@@ -125,7 +125,7 @@ fn handleMouse(sess: *lib.Session, ev: MouseEvent, force_redraw: *bool) void {
             else
                 (if (ev.btn == 64) "\x1b[A" else "\x1b[B");
             var k: usize = 0;
-            while (k < 3) : (k += 1) pane.sendInput(seq) catch {};
+            while (k < 3) : (k += 1) _ = pane.typeInput(seq);
         } else {
             const cur = @min(t.scrollback_offset, t.scrollback.len);
             t.scrollback_offset = if (ev.btn == 64)
@@ -148,7 +148,7 @@ fn handleMouse(sess: *lib.Session, ev: MouseEvent, force_redraw: *bool) void {
         var b: [32]u8 = undefined;
         const fin: u8 = if (ev.press) 'M' else 'm';
         const seq = std.fmt.bufPrint(&b, "\x1b[<{d};{d};{d}{c}", .{ ev.btn, lc + 1, lr + 1, fin }) catch return;
-        pane.sendInput(seq) catch {};
+        _ = pane.typeInput(seq);
     }
 }
 
@@ -294,6 +294,13 @@ fn runServer(allocator: std.mem.Allocator, session_name: []const u8) !void {
             }
         }
 
+        // Nobody is waited for: not a program that does not read what is typed,
+        // nor a client of the control socket.
+        const now = sys.monotonicNs();
+        const ctl_ptr: ?*ctl.Ctl = if (control) |*ct| ct else null;
+        var wake = @min(100, ctl.tendInput(ctl_ptr, initial_session, now));
+        if (ctl_ptr) |ct| wake = @min(wake, ct.clients.tend(now));
+
         // Poll stdin + EVERY pane's PTY across all windows: a busy pane in a
         // background split/window must keep draining, or its app blocks on a
         // full PTY buffer the moment focus leaves it — the whole point of a
@@ -305,18 +312,22 @@ fn runServer(allocator: std.mem.Allocator, session_name: []const u8) !void {
         for (initial_session.windows.items) |w| {
             for (w.panes.items) |p| {
                 const fd = p.getFd() orelse continue;
-                try poll_fds.append(allocator, .{ .fd = fd, .events = sys.POLL.IN, .revents = 0 });
+                const want_out: i16 = if (p.input.wantsPoll()) sys.POLL.OUT else 0;
+                try poll_fds.append(allocator, .{ .fd = fd, .events = sys.POLL.IN | want_out, .revents = 0 });
                 try poll_panes.append(allocator, p);
                 try poll_windows.append(allocator, w);
             }
         }
-        // Control socket last, so pane indices stay 1..len(poll_panes).
-        const ctl_idx: ?usize = if (control) |ct| blk: {
-            try poll_fds.append(allocator, .{ .fd = ct.fd, .events = sys.POLL.IN, .revents = 0 });
-            break :blk poll_fds.items.len - 1;
-        } else null;
+        // Control socket and its clients last, so pane indices stay 1..len(poll_panes).
+        const ctl_idx = poll_fds.items.len;
+        if (ctl_ptr) |ct| {
+            const can_accept = ct.clients.canAccept();
+            if (!can_accept) wake = @min(wake, 10);
+            try poll_fds.append(allocator, .{ .fd = ct.fd, .events = if (can_accept) sys.POLL.IN else 0, .revents = 0 });
+            try ct.clients.addPolls(&poll_fds);
+        }
 
-        const n_ready = sys.poll(poll_fds.items, 100) catch 0; // 100ms timeout
+        const n_ready = sys.poll(poll_fds.items, @intCast(@max(wake, 0))) catch 0;
 
         if (n_ready > 0) {
             // Handle user input from stdin
@@ -434,7 +445,7 @@ fn runServer(allocator: std.mem.Allocator, session_name: []const u8) !void {
                                 else => {
                                     // Unknown command, send raw
                                     const active_pane = initial_session.getActiveWindow().getActivePane();
-                                    active_pane.sendInput(&[_]u8{byte}) catch {};
+                                    _ = active_pane.typeInput(&[_]u8{byte});
                                 },
                             }
                         } else if (byte == cfg.prefix_key.char - 'a' + 1 and cfg.prefix_key.mods.ctrl) {
@@ -446,7 +457,7 @@ fn runServer(allocator: std.mem.Allocator, session_name: []const u8) !void {
                         } else {
                             // Send to active pane
                             const active_pane = initial_session.getActiveWindow().getActivePane();
-                            active_pane.sendInput(&[_]u8{byte}) catch {};
+                            _ = active_pane.typeInput(&[_]u8{byte});
                         }
                     }
                 }
@@ -469,14 +480,14 @@ fn runServer(allocator: std.mem.Allocator, session_name: []const u8) !void {
                 }
             }
 
-            // A CLI client (`zterm cli ...`) wants to drive this mux.
-            if (ctl_idx) |ci| {
-                if (poll_fds.items[ci].revents & sys.POLL.IN != 0) {
-                    if (ctl.accept(control.?.fd, initial_session, shell, env, allocator)) {
-                        force_redraw = true;
-                    }
-                }
+            if (ctl_ptr) |ct| {
+                ct.clients.afterPoll(poll_fds.items[ctl_idx + 1 ..]);
+                if (poll_fds.items[ctl_idx].revents & sys.POLL.IN != 0) ct.clients.letIn(ct.fd);
             }
+        }
+        // CLI clients (`zterm cli ...`) that want to drive this mux.
+        if (ctl_ptr) |ct| {
+            if (ctl.serve(ct, initial_session, shell, env, allocator)) force_redraw = true;
         }
 
         // Render

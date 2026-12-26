@@ -111,6 +111,14 @@ pub fn monotonicMs() i64 {
     return @intCast(@as(i128, ts.sec) * 1000 + @divTrunc(ts.nsec, 1_000_000));
 }
 
+/// The same clock in nanoseconds.
+pub fn monotonicNs() u64 {
+    if (is_windows) return @as(u64, @intCast(monotonicMs())) * std.time.ns_per_ms;
+    var ts: c.timespec = undefined;
+    _ = c.clock_gettime(.MONOTONIC, &ts);
+    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+}
+
 /// Sleep `ms` milliseconds.
 pub fn sleepMs(ms: u32) void {
     if (is_windows) return win.Sleep(ms);

@@ -108,6 +108,14 @@ const view = @import("view.zig");
 const config = @import("config.zig");
 const sys = @import("sys.zig");
 const fdlimit = @import("fdlimit.zig");
+const clients = @import("clients.zig");
+const Answer = clients.Answer;
+const flushOut = clients.flushOut;
+const sweep = clients.sweep;
+const input_queue = @import("input_queue.zig");
+const InputQueue = input_queue.InputQueue;
+const PASTE_START = input_queue.PASTE_START;
+const PASTE_END = input_queue.PASTE_END;
 const winpty = if (sys.is_windows) @import("pty_windows.zig") else struct {};
 
 pub const VERSION = "0.3.0";
@@ -130,9 +138,6 @@ extern "c" fn signal(sig: c_int, handler: SignalHandler) SignalHandler;
 pub const RUNNER_NAME = "zterm";
 /// The runner-contract version this server speaks (baton's TestRunner is 2).
 pub const CONTRACT_VERSION = 2;
-/// Largest request line accepted. A brief pasted through `send` is the big
-/// case; anything past this is a mistake or an attack, not a message.
-const MAX_REQUEST: usize = 8 << 20;
 /// Designations are addresses, not prose.
 const NAME_MAX: usize = 64;
 /// baton's DEFAULT_AGENT_EXES (src/wez/driver.rs), verbatim. Interpreters such
@@ -173,26 +178,6 @@ fn cwrite(fd: sys.fd_t, bytes: []const u8) void {
     }
 }
 
-/// Connections the kernel queues for the server while its single-threaded
-/// loop is busy. A front end opens one `view` stream per visible pane, all at
-/// once, and on macOS a connect to a full unix-socket queue fails at once with
-/// ECONNREFUSED, which a client reads as "zterm is not running". The kernel
-/// takes less if its own limit is lower: kern.ipc.somaxconn is 128 on macOS,
-/// net.core.somaxconn 4096 on Linux.
-const listen_backlog = 1024;
-
-/// How long the loop goes on accepting clients that wait, or serving requests,
-/// before it looks after the panes again.
-const accept_ns: u64 = 5 * std.time.ns_per_ms;
-
-fn paccept(lfd: sys.fd_t) !sys.fd_t {
-    // Windows: no process inherits a socket (panes start with bInheritHandles
-    // FALSE), so there is no close-on-exec race to guard.
-    if (sys.is_windows) return sys.acceptConn(lfd);
-    const f = pty.cloexecUnderLock(c.accept, .{ lfd, null, null });
-    if (f < 0) return error.AcceptFailed;
-    return f;
-}
 // Server sockets stay out of spawned shells: `spawn` forks a shell while the
 // client connection is open; without CLOEXEC the child inherits the socket,
 // the server's close is no longer the last close, and the client — which
@@ -203,12 +188,7 @@ fn pclose(fd: sys.fd_t) void {
     _ = sys.close(fd);
 }
 
-fn nowNs() u64 {
-    if (sys.is_windows) return @as(u64, @intCast(sys.monotonicMs())) * std.time.ns_per_ms;
-    var ts: c.timespec = undefined;
-    _ = c.clock_gettime(.MONOTONIC, &ts);
-    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
-}
+const nowNs = sys.monotonicNs;
 
 fn envSlice(name: [:0]const u8) ?[]const u8 {
     return sys.getenv(name);
@@ -674,75 +654,23 @@ const Pane = struct {
     /// The last focus report a viewer sent.
     focused: bool = false,
 
-    /// Input the terminal has not taken yet, from `in_off`.
-    in: std.ArrayList(u8) = .empty,
-    in_off: usize = 0,
-    /// Bytes ever queued, and how many of them are out of the queue again.
-    in_given: u64 = 0,
-    in_taken: u64 = 0,
-    /// When the terminal last took some.
-    in_moved_ns: u64 = 0,
-    /// poll says there is room, a write says there is none (macOS): then poll
-    /// is no help, and the queue is tried every `FLAP_NS`.
-    in_flaps: bool = false,
-
-    fn owed(self: *const Pane) usize {
-        return self.in.items.len - self.in_off;
+    /// Its queue is the terminal's own (`session.Pane.input`).
+    fn input(self: *const Pane) *InputQueue {
+        return &self.spane().input;
     }
 
-    /// Give the terminal `bytes`, behind what still waits. Never waits itself:
-    /// what does not fit now goes in as the program reads (`Server.tendInput`).
-    /// False if they cannot be typed at all.
-    fn push(self: *Pane, alloc: std.mem.Allocator, bytes: []const u8) bool {
+    /// Give the terminal `bytes`. Never waits; see `InputQueue`.
+    fn push(self: *Pane, bytes: []const u8) bool {
         self.spane().terminal.scrollback_offset = 0; // typing snaps the view to the live bottom
-        var rest = bytes;
-        if (self.owed() == 0) {
-            const n = writeNow(self.fd, rest) orelse return false;
-            self.in_given += n;
-            self.in_taken += n;
-            self.in_moved_ns = nowNs();
-            rest = rest[n..];
-        }
-        if (rest.len == 0) return true;
-        if (self.owed() + rest.len > PANE_IN_CAP) return false;
-        self.in.appendSlice(alloc, rest) catch return false;
-        self.in_given += rest.len;
-        return true;
+        return self.spane().typeInput(bytes);
     }
 
     /// Paste `text`, in brackets if the application asked for them.
-    fn paste(self: *Pane, alloc: std.mem.Allocator, text: []const u8) void {
+    fn paste(self: *Pane, text: []const u8) void {
         const bracketed = self.spane().terminal.modes.bracketed_paste;
-        if (bracketed) _ = self.push(alloc, PASTE_START);
-        _ = self.push(alloc, text);
-        if (bracketed) _ = self.push(alloc, PASTE_END);
-    }
-
-    /// Whether something small can be written past the queue.
-    fn takesInput(self: *Pane) bool {
-        if (self.owed() > 0) return false;
-        var pfd = [1]sys.pollfd{.{ .fd = self.fd, .events = sys.POLL.OUT, .revents = 0 }};
-        return (sys.poll(&pfd, 0) catch 0) > 0 and pfd[0].revents & sys.POLL.OUT != 0;
-    }
-
-    /// Give up what waits in the queue. A bracketed paste that has begun is
-    /// still ended, or the application would take all that is typed later for
-    /// pasted text.
-    fn dropInput(self: *Pane, alloc: std.mem.Allocator) void {
-        const rest = self.in.items[self.in_off..];
-        const end = std.mem.indexOf(u8, rest, PASTE_END);
-        const begun = if (end) |e|
-            std.mem.indexOf(u8, rest[0..e], PASTE_START) == null
-        else
-            rest.len < PASTE_END.len and std.mem.endsWith(u8, PASTE_END, rest);
-        const tail = if (!begun) "" else if (end == null) PASTE_END[PASTE_END.len - rest.len ..] else PASTE_END;
-        self.in_taken = self.in_given;
-        self.in.clearRetainingCapacity();
-        self.in_off = 0;
-        if (tail.len > 0) {
-            self.in.appendSlice(alloc, tail) catch return;
-            self.in_given += tail.len;
-        }
+        if (bracketed) _ = self.push(PASTE_START);
+        _ = self.push(text);
+        if (bracketed) _ = self.push(PASTE_END);
     }
 
     fn noteInput(self: *Pane) void {
@@ -775,30 +703,6 @@ const Pane = struct {
     }
 };
 
-/// Input that may wait for one pane: a message of the largest size, and what is
-/// typed behind it.
-const PANE_IN_CAP: usize = 2 * MAX_REQUEST;
-/// Input a program does not begin to read by then is given up, as `Pty.write`
-/// does: typed at last much later, it could go to another program.
-const INPUT_PATIENCE_NS: u64 = @as(u64, pty.Pty.WRITE_STALL_BUDGET_MS) * std.time.ns_per_ms;
-const FLAP_NS: u64 = 5 * std.time.ns_per_ms;
-
-/// Write what a terminal takes at once. Null when it takes nothing ever.
-fn writeNow(fd: sys.fd_t, bytes: []const u8) ?usize {
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const n = sys.write(fd, bytes.ptr + off, bytes.len - off);
-        if (n > 0) {
-            off += @intCast(n);
-            continue;
-        }
-        if (n < 0 and sys.errno(n) == .INTR) continue;
-        if (n == 0 or sys.errno(n) == .AGAIN) break;
-        return null;
-    }
-    return off;
-}
-
 /// A live `zterm attach` connection: raw PTY passthrough for one pane. The
 /// pane's output broadcasts to every attach; attach input writes to the pane.
 /// conn == -1 marks a dead entry awaiting the sweep.
@@ -815,7 +719,7 @@ const Attach = struct {
         return self.out.items.len - self.out_off;
     }
 
-    fn deinit(self: *Attach, alloc: std.mem.Allocator) void {
+    pub fn deinit(self: *Attach, alloc: std.mem.Allocator) void {
         if (self.conn >= 0) pclose(self.conn);
         self.conn = -1;
         self.out.deinit(alloc);
@@ -831,112 +735,6 @@ const ATTACH_FULL: usize = 256 << 10;
 /// A client that has not caught up by then is dropped. It can attach again and
 /// gets a fresh picture.
 const ATTACH_PATIENCE_NS: u64 = 250 * std.time.ns_per_ms;
-
-/// A connection that has not said yet what it wants. Accepting one never waits
-/// for it: it is read when it has something to read.
-const Caller = struct {
-    conn: sys.fd_t,
-    since_ns: u64,
-    /// When its last bytes came; meaningless while `in` is empty.
-    heard_ns: u64 = 0,
-    in: std.ArrayList(u8) = .empty,
-    /// The request is complete, or never will be.
-    ready: bool = false,
-
-    fn deinit(self: *Caller, alloc: std.mem.Allocator) void {
-        if (self.conn >= 0) pclose(self.conn);
-        self.conn = -1;
-        self.in.deinit(alloc);
-        self.in = .empty;
-    }
-};
-
-/// How many callers may be waited for. One more takes the place of the oldest
-/// that has said nothing, so a caller that speaks always gets in.
-const MAX_CALLERS: usize = 256;
-/// When descriptors are short, a client is let go after this long without a
-/// sign of life. Between connecting and speaking a client needs far less.
-const IDLE_NS: u64 = 100 * std.time.ns_per_ms;
-/// How long a caller may say nothing.
-const SILENCE_NS: u64 = 5 * std.time.ns_per_s;
-/// A request need not end in a newline (hand-typed `nc -U` often omits it):
-/// after this long without another byte it is taken as it is.
-const REQUEST_PAUSE_NS: u64 = 500 * std.time.ns_per_ms;
-/// How long one request may take to arrive.
-const REQUEST_NS: u64 = 30 * std.time.ns_per_s;
-
-/// The answer to a request, sent once it is complete.
-const Answer = struct {
-    alloc: std.mem.Allocator,
-    bytes: std.ArrayList(u8) = .empty,
-
-    fn put(self: *Answer, bytes: []const u8) void {
-        self.bytes.appendSlice(self.alloc, bytes) catch {};
-    }
-
-    fn json(self: *Answer, value: anytype) void {
-        const j = std.json.Stringify.valueAlloc(self.alloc, value, .{}) catch
-            return self.put("{\"ok\":false,\"error\":\"out of memory\"}\n");
-        defer self.alloc.free(j);
-        self.put(j);
-        self.put("\n");
-    }
-};
-
-/// An answer its client has not taken yet. The connection is closed behind it.
-const Sending = struct {
-    conn: sys.fd_t,
-    out: std.ArrayList(u8),
-    out_off: usize = 0,
-    /// When the client last took some of it.
-    moved_ns: u64,
-
-    fn deinit(self: *Sending, alloc: std.mem.Allocator) void {
-        if (self.conn >= 0) pclose(self.conn);
-        self.conn = -1;
-        self.out.deinit(alloc);
-        self.out = .empty;
-    }
-};
-
-/// A client that takes nothing of its answer for this long is dropped.
-const ANSWER_PATIENCE_NS: u64 = 2 * std.time.ns_per_s;
-/// Limits on answers that wait for their clients; the oldest goes first.
-const MAX_SENDING: usize = 256;
-const MAX_SENDING_BYTES: usize = 64 << 20;
-
-/// Write what is owed from `off`, as far as the socket takes it. False when
-/// the connection is broken.
-fn flushOut(conn: sys.fd_t, out: *std.ArrayList(u8), off: *usize) bool {
-    while (off.* < out.items.len) {
-        const rest = out.items[off.*..];
-        const n = sys.write(conn, rest.ptr, rest.len);
-        if (n > 0) {
-            off.* += @intCast(n);
-            continue;
-        }
-        if (n < 0 and sys.errno(n) == .INTR) continue;
-        if (n < 0 and sys.errno(n) == .AGAIN) return true;
-        return false;
-    }
-    out.clearRetainingCapacity();
-    off.* = 0;
-    return true;
-}
-
-/// Take entries whose connection is gone out of a list.
-fn sweep(list: anytype, alloc: std.mem.Allocator) void {
-    var kept: usize = 0;
-    for (list.items) |*x| {
-        if (x.conn < 0) {
-            x.deinit(alloc);
-            continue;
-        }
-        list.items[kept] = x.*;
-        kept += 1;
-    }
-    list.items.len = kept;
-}
 
 /// A `view` connection (docs/VIEW-PROTOCOL.md): frames out, input in, on one
 /// non-blocking socket. STATE-SYNCED: a frame is built only when the previous
@@ -979,7 +777,7 @@ const Viewer = struct {
 
     /// Close and release. Idempotent: a viewer can die where it is found
     /// dead and again at the sweep.
-    fn deinit(self: *Viewer, alloc: std.mem.Allocator) void {
+    pub fn deinit(self: *Viewer, alloc: std.mem.Allocator) void {
         if (self.conn >= 0) pclose(self.conn);
         self.conn = -1;
         self.out.deinit(alloc);
@@ -1037,9 +835,6 @@ const Submit = struct {
     written: usize = 0,
 };
 
-/// Bracketed paste (DEC 2004).
-const PASTE_START = "\x1b[200~";
-const PASTE_END = "\x1b[201~";
 /// How often a message to an agent is moved on. Also the time a write has to
 /// reach the reader's side before `unread == 0` is taken to mean "read".
 const INPUT_CHECK_NS: u64 = 20 * std.time.ns_per_ms;
@@ -1109,26 +904,20 @@ const Server = struct {
     submits: std.ArrayList(Submit) = .empty,
     viewers: std.ArrayList(Viewer) = .empty,
     listeners: std.ArrayList(Listener) = .empty,
-    /// In the order they came.
-    callers: std.ArrayList(Caller) = .empty,
-    sending: std.ArrayList(Sending) = .empty,
+    /// Everyone who has not become an attach or a viewer.
+    clients: clients.Clients,
     agent_env: ?[]const u8,
     /// Frame pacing interval (ServerOptions.frame_ms).
     frame_ms: i64 = DEFAULT_FRAME_MS,
     /// Bytes a client sent after its request line, for a request that turns
     /// the connection into a stream (`view`): they are its first input.
     trailing: []const u8 = &.{},
-    /// Let go to serve a request; panes, viewers and attaches never use it up.
-    reserve: fdlimit.Reserve = .{},
     /// The descriptor limit in force, for messages.
     fd_limit: u64 = 0,
     /// Holds the sentence of `tooMany`.
     why_buf: [240]u8 = undefined,
-    /// The last accept failed: the log has been told.
-    accept_failed: bool = false,
 
     fn deinit(self: *Server) void {
-        self.reserve.release();
         // Doors first: once the loop has stopped nothing answers them, and a
         // pane teardown that stalls or dies must not leave a dead door that
         // callers keep probing.
@@ -1138,16 +927,12 @@ const Server = struct {
         }
         for (self.submits.items) |*s| self.finishSubmit(s, false, "zterm server is shutting down");
         self.submits.deinit(self.alloc);
-        for (self.callers.items) |*x| x.deinit(self.alloc);
-        self.callers.deinit(self.alloc);
-        for (self.sending.items) |*x| x.deinit(self.alloc);
-        self.sending.deinit(self.alloc);
+        self.clients.deinit();
         for (self.attaches.items) |*a| a.deinit(self.alloc);
         self.attaches.deinit(self.alloc);
         for (self.viewers.items) |*v| v.deinit(self.alloc);
         self.viewers.deinit(self.alloc);
         for (self.panes.items) |*p| {
-            p.in.deinit(self.alloc);
             capi.zterm_destroy(p.handle);
             if (p.name) |n| self.alloc.free(n);
         }
@@ -1197,7 +982,7 @@ const Server = struct {
         // Owner-only (matches ctl.zig): any local user on a 0755 socket could
         // spawn shells and type into them.
         _ = c.chmod(path.ptr, 0o600);
-        if (c.listen(lfd, listen_backlog) < 0) return error.ListenFailed;
+        if (c.listen(lfd, clients.listen_backlog) < 0) return error.ListenFailed;
         try self.listeners.append(self.alloc, .{ .fd = lfd, .path = path, .kind = kind, .ident = ctl.pathIdent(path.ptr) });
     }
 
@@ -1241,90 +1026,11 @@ const Server = struct {
 
     // ── descriptors ──────────────────────────────────────────────────────────────────────────────────
 
-    /// Accept a connection, with one of the reserve let go: a client is
-    /// answered even when panes and viewers have used up every other
-    /// descriptor. Without it accept() fails, and macOS drops the client
-    /// without a word.
-    fn acceptClient(self: *Server, lfd: sys.fd_t) ?sys.fd_t {
-        // With none left the client waits in the kernel's queue.
-        while (self.reserve.fill() == 0) if (!self.dropIdle()) return null;
-        self.reserve.releaseOne();
-        defer while (self.reserve.fill() < fdlimit.Reserve.size) if (!self.dropIdle()) break;
-        const conn = paccept(lfd) catch {
-            if (!self.accept_failed) std.debug.print("zterm server: a client could not be accepted ({s})\n", .{if (sys.is_windows) "accept failed" else @tagName(posix.errno(-1))});
-            self.accept_failed = true;
-            return null;
-        };
-        self.accept_failed = false;
-        return conn;
-    }
-
-    /// Whether `n` more descriptors can be had for good, beside one that a
-    /// client holds already.
-    fn makeRoom(self: *Server, comptime n: usize) bool {
-        while (!self.reserve.roomFor(n)) {
-            if (self.dropIdle()) continue;
-            // What else is missing from the reserve are clients that come and
-            // go, for whom it is there.
-            var passing: usize = 0;
-            for (self.callers.items) |x| passing += @intFromBool(x.conn >= 0);
-            for (self.sending.items) |x| passing += @intFromBool(x.conn >= 0);
-            const held = self.reserve.fill();
-            if (held < n or held + passing < fdlimit.Reserve.size + n) return false;
-            for (0..n) |_| self.reserve.releaseOne();
-            return true;
-        }
-        return true;
-    }
-
-    /// Descriptors are short: let go of a client that has said or taken
-    /// nothing for `IDLE_NS`. False if there is none.
-    fn dropIdle(self: *Server) bool {
-        const now = nowNs();
-        if (self.dropCaller(now -| IDLE_NS)) return true;
-        for (self.sending.items) |*x| if (x.conn >= 0 and x.moved_ns <= now -| IDLE_NS) {
-            x.deinit(self.alloc);
-            return true;
-        };
-        return false;
-    }
-
-    /// Drop the oldest caller that has said nothing, or else the oldest whose
-    /// request is not complete; only one that was last heard of, or came, by
-    /// `before`. Each is listened to once more first.
-    fn dropCaller(self: *Server, before: u64) bool {
-        var partial: ?*Caller = null;
-        for (self.callers.items) |*x| {
-            if (x.conn < 0 or x.ready or x.since_ns > before) continue;
-            self.hear(x);
-            if (x.conn < 0) return true;
-            if (x.ready) continue;
-            if (x.in.items.len == 0) {
-                x.deinit(self.alloc);
-                return true;
-            }
-            if (partial == null and x.heard_ns <= before) partial = x;
-        }
-        const x = partial orelse return false;
-        x.deinit(self.alloc);
-        return true;
-    }
-
     /// Why one more pane, viewer or attach cannot be had.
     fn tooMany(self: *Server) []const u8 {
         return std.fmt.bufPrint(&self.why_buf, "too many panes and viewers: {d} panes and {d} clients use up this server's {d} descriptors; close some, or start it with a higher limit", .{
             self.panes.items.len, self.viewers.items.len + self.attaches.items.len, self.fd_limit,
         }) catch "too many panes and viewers for this server's descriptor limit";
-    }
-
-    /// What a message being typed keeps back for other requests.
-    const reserve_for_others = fdlimit.Reserve.size / 2;
-
-    /// Whether a sender's connection may stay open until its text is typed.
-    /// These end by themselves within seconds and may use half of the reserve.
-    fn mayWait(self: *Server) bool {
-        while (self.reserve.fill() < reserve_for_others) if (!self.dropIdle()) return false;
-        return true;
     }
 
     const busy_now = "too many open connections and panes to take a message now; try again";
@@ -1371,7 +1077,7 @@ const Server = struct {
     fn spawn(self: *Server, o: SpawnOpts, why: *[]const u8) ?u64 {
         // Both ends of the terminal. The first look, as a folder cannot be
         // told from a file either without a descriptor.
-        if (!self.makeRoom(2)) {
+        if (!self.clients.makeRoom(2)) {
             why.* = self.tooMany();
             return null;
         }
@@ -1447,8 +1153,7 @@ const Server = struct {
             }
             capi.zterm_destroy(p.handle);
             if (p.name) |n| self.alloc.free(n);
-            var gone = self.panes.orderedRemove(idx);
-            gone.in.deinit(self.alloc);
+            _ = self.panes.orderedRemove(idx);
             return true;
         }
         return false;
@@ -1466,24 +1171,22 @@ const Server = struct {
         while (!stop_requested.load(.monotonic)) {
             const input_wake = self.tendInput(nowNs());
             self.advanceSubmits(nowNs());
-            var wake = @min(input_wake, self.tendClients(nowNs()));
+            var wake = @min(input_wake, self.clients.tend(nowNs()), self.tendAttaches(nowNs()));
             // Viewers: flush owed bytes, build frames that are due.
             if (self.pumpViewers()) |ms| wake = @min(wake, ms);
             sweep(&self.attaches, self.alloc);
             sweep(&self.viewers, self.alloc);
-            sweep(&self.callers, self.alloc);
-            sweep(&self.sending, self.alloc);
 
             pfds.clearRetainingCapacity();
             polled_panes.clearRetainingCapacity();
             // No descriptor for another client: look again soon.
-            const can_accept = self.reserve.fill() > 0;
+            const can_accept = self.clients.canAccept();
             if (!can_accept) wake = @min(wake, 10);
             for (self.listeners.items) |l| try pfds.append(self.alloc, .{ .fd = l.fd, .events = if (can_accept) sys.POLL.IN else 0, .revents = 0 });
             for (self.panes.items) |p| {
                 if (p.hup) continue;
                 const want_in: i16 = if (self.waitsForAttach(p.id)) 0 else sys.POLL.IN;
-                const want_out: i16 = if (p.owed() > 0 and !p.in_flaps) sys.POLL.OUT else 0;
+                const want_out: i16 = if (p.input().wantsPoll()) sys.POLL.OUT else 0;
                 if (want_in | want_out == 0) continue;
                 try pfds.append(self.alloc, .{ .fd = p.fd, .events = want_in | want_out, .revents = 0 });
                 try polled_panes.append(self.alloc, p.id);
@@ -1499,13 +1202,12 @@ const Server = struct {
                 const want_in: i16 = if (v.out.items.len - v.out_off <= VIEW_OUT_CAP) sys.POLL.IN else 0;
                 try pfds.append(self.alloc, .{ .fd = v.conn, .events = want_in | want_out, .revents = 0 });
             }
-            for (self.callers.items) |x| try pfds.append(self.alloc, .{ .fd = x.conn, .events = if (x.ready) 0 else sys.POLL.IN, .revents = 0 });
-            for (self.sending.items) |x| try pfds.append(self.alloc, .{ .fd = x.conn, .events = sys.POLL.OUT, .revents = 0 });
+            const clients_at = pfds.items.len;
+            try self.clients.addPolls(&pfds);
             const nl = self.listeners.items.len;
             const np = polled_panes.items.len;
             const attach_count = self.attaches.items.len;
             const viewer_count = self.viewers.items.len;
-            const caller_count = self.callers.items.len;
 
             // A viewer's held frame wakes the loop when it falls due (pacing,
             // a synchronized update, a pane awaiting its reap), and so does a
@@ -1549,9 +1251,7 @@ const Server = struct {
                 if (self.hasRawAttach(p.id)) {
                     p.spane().terminal.resp_len = 0;
                 } else {
-                    const t = &p.spane().terminal;
-                    if (t.resp_len > 0) _ = p.push(self.alloc, t.resp_pending[0..t.resp_len]);
-                    t.resp_len = 0;
+                    p.spane().flushResponses();
                 }
                 self.notePaneOutput(p);
                 for (self.attaches.items) |*a| {
@@ -1582,7 +1282,7 @@ const Server = struct {
                     continue;
                 }
                 if (self.findPane(a.pane_id)) |p| {
-                    _ = p.push(self.alloc, io_buf[0..r]);
+                    _ = p.push(io_buf[0..r]);
                     p.noteInput();
                 } else {
                     a.deinit(self.alloc);
@@ -1608,14 +1308,19 @@ const Server = struct {
 
             // Callers: those that speak are heard, new ones let in, and those
             // whose request is complete served.
-            const callers_at = nl + np + attach_count + viewer_count;
-            for (self.callers.items[0..caller_count], 0..) |*x, k| {
-                if (pfds.items[callers_at + k].revents != 0 and x.conn >= 0 and !x.ready) self.hear(x);
-            }
+            self.clients.afterPoll(pfds.items[clients_at..]);
             for (self.listeners.items[0..nl], 0..) |l, k| {
-                if ((pfds.items[k].revents & sys.POLL.IN) != 0) self.letIn(l.fd);
+                if ((pfds.items[k].revents & sys.POLL.IN) != 0) self.clients.letIn(l.fd);
             }
-            self.serveReady();
+            // Requests, for as long as `accept_ns`; the rest have their turn
+            // after the panes.
+            const start = nowNs();
+            while (self.clients.next()) |x| {
+                var bytes = x.bytes;
+                defer bytes.deinit(self.alloc);
+                self.serve(x.conn, bytes.items);
+                if (nowNs() -% start >= clients.accept_ns) break;
+            }
         }
     }
 
@@ -1626,10 +1331,9 @@ const Server = struct {
     fn tendInput(self: *Server, now: u64) i64 {
         var next: u64 = std.time.ns_per_s;
         for (self.panes.items) |*p| {
-            if (p.owed() == 0) continue;
+            if (p.input().owed() == 0) continue;
             if (p.hup) {
-                p.dropInput(self.alloc);
-                p.in.clearRetainingCapacity();
+                p.input().clear();
                 continue;
             }
             // A message for an agent goes to nobody else: before each part of
@@ -1640,27 +1344,11 @@ const Server = struct {
                 if (!raw or !self.recipientPresent(s, p)) self.takeBack(s, p, GONE);
                 break;
             };
-            if (p.owed() == 0) continue;
-            const n = writeNow(p.fd, p.in.items[p.in_off..]) orelse {
-                self.inputLost(p);
-                continue;
-            };
-            p.in_off += n;
-            p.in_taken += n;
-            if (n > 0) p.in_moved_ns = now;
-            p.in_flaps = n == 0;
-            if (p.owed() == 0) {
-                p.in.clearRetainingCapacity();
-                p.in_off = 0;
-                continue;
+            switch (p.input().tend(p.fd, now)) {
+                .empty => {},
+                .waiting => |ns| next = @min(next, ns),
+                .lost => self.inputLost(p),
             }
-            const still = now -| p.in_moved_ns;
-            // The end of a paste alone waits for as long as it takes.
-            if (still < INPUT_PATIENCE_NS) {
-                next = @min(next, if (p.in_flaps) FLAP_NS else INPUT_PATIENCE_NS - still);
-            } else if (p.owed() > PASTE_END.len) {
-                self.inputLost(p);
-            } else next = @min(next, 100 * std.time.ns_per_ms);
         }
         return @intCast((next + std.time.ns_per_ms - 1) / std.time.ns_per_ms);
     }
@@ -1668,122 +1356,26 @@ const Server = struct {
     /// The program does not read: tell whoever waits for its input to go in.
     fn inputLost(self: *Server, p: *Pane) void {
         for (self.submits.items) |*s| {
-            if (s.conn == -2 or s.pane_id != p.id or p.in_taken >= s.end) continue;
+            if (s.conn == -2 or s.pane_id != p.id or p.input().taken >= s.end) continue;
             if (s.state == .entering) {
                 self.finishSubmit(s, false, "the paste was written but the submitting CR was not");
             } else if (s.state == .typing) {
-                const left: usize = @intCast(s.end - p.in_taken);
+                const left: usize = @intCast(s.end - p.input().taken);
                 s.written = s.payload.len -| (left -| s.closing);
                 var wb: [160]u8 = undefined;
                 const why = std.fmt.bufPrint(&wb, "the pane stopped reading after {d} of {d} bytes; NOT submitted", .{ s.written, s.payload.len }) catch "short write; not submitted";
                 if (s.agent != 0) self.takeBack(s, p, why) else self.finishSubmit(s, false, why);
             }
         }
-        p.dropInput(self.alloc);
+        p.input().drop(self.alloc);
     }
 
-    // ── callers ──────────────────────────────────────────────────────────────────────────────────────
+    // ── attaches ─────────────────────────────────────────────────────────────────────────────────────
 
-    /// Accept the clients that wait, for as long as `accept_ns`.
-    fn letIn(self: *Server, lfd: sys.fd_t) void {
-        const start = nowNs();
-        while (true) {
-            var waiting: usize = 0;
-            for (self.callers.items) |x| waiting += @intFromBool(x.conn >= 0);
-            if (waiting >= MAX_CALLERS and !self.dropCaller(nowNs())) return; // all are about to be served
-            const conn = self.acceptClient(lfd) orelse return;
-            sys.setNonblock(conn);
-            self.callers.append(self.alloc, .{ .conn = conn, .since_ns = nowNs() }) catch {
-                pclose(conn);
-                return;
-            };
-            // Most have their request behind them already.
-            self.hear(&self.callers.items[self.callers.items.len - 1]);
-            if (nowNs() -% start >= accept_ns) return;
-            var more = [1]sys.pollfd{.{ .fd = lfd, .events = sys.POLL.IN, .revents = 0 }};
-            if ((sys.poll(&more, 0) catch 0) == 0 or more[0].revents & sys.POLL.IN == 0) return;
-        }
-    }
-
-    /// Read what a caller has sent. Never waits.
-    fn hear(self: *Server, x: *Caller) void {
-        while (!x.ready) {
-            x.in.ensureUnusedCapacity(self.alloc, 4096) catch return x.deinit(self.alloc);
-            const room = x.in.unusedCapacitySlice();
-            const n = sys.read(x.conn, room[0..@min(room.len, MAX_REQUEST - x.in.items.len)]) catch |err| {
-                if (err != error.WouldBlock) x.deinit(self.alloc);
-                return;
-            };
-            if (n == 0) { // the end of the connection ends the request
-                if (x.in.items.len == 0) return x.deinit(self.alloc);
-                x.ready = true;
-                return;
-            }
-            x.heard_ns = nowNs();
-            x.ready = std.mem.indexOfScalar(u8, room[0..n], '\n') != null or x.in.items.len + n >= MAX_REQUEST;
-            x.in.items.len += n;
-        }
-    }
-
-    /// Serve the requests that are complete, the oldest first, for as long as
-    /// `accept_ns`; the others have their turn after the panes.
-    fn serveReady(self: *Server) void {
-        const start = nowNs();
-        var i: usize = 0;
-        while (i < self.callers.items.len) : (i += 1) {
-            if (self.callers.items[i].conn < 0 or !self.callers.items[i].ready) continue;
-            // Out of the list first: serving it may drop other callers.
-            var x = self.callers.items[i];
-            self.callers.items[i] = .{ .conn = -1, .since_ns = 0 };
-            defer x.in.deinit(self.alloc);
-            self.serve(x.conn, x.in.items);
-            if (nowNs() -% start >= accept_ns) return;
-        }
-    }
-
-    /// Flush what clients are owed, and end the patience with those that say
-    /// or take nothing. Returns in how many ms the loop must come back.
-    fn tendClients(self: *Server, now: u64) i64 {
+    /// Send attached clients what they are owed, and drop those that do not
+    /// catch up. Returns in how many ms the loop must come back.
+    fn tendAttaches(self: *Server, now: u64) i64 {
         var next: u64 = std.time.ns_per_s;
-        const until = struct {
-            /// Whether `since` is `limit` ago; if not, when it will be.
-            fn f(soonest: *u64, t: u64, since: u64, limit: u64) bool {
-                const gone = t -| since;
-                if (gone >= limit) return true;
-                soonest.* = @min(soonest.*, limit - gone);
-                return false;
-            }
-        }.f;
-        for (self.callers.items) |*x| {
-            if (x.conn < 0) continue;
-            if (x.ready) {
-                next = 0;
-                continue;
-            }
-            // What came while the loop was busy counts.
-            if (x.in.items.len == 0) {
-                if (now -| x.since_ns >= SILENCE_NS) self.hear(x);
-                if (x.conn >= 0 and x.in.items.len == 0 and until(&next, now, x.since_ns, SILENCE_NS)) x.deinit(self.alloc);
-            } else {
-                if (now -| x.heard_ns >= REQUEST_PAUSE_NS) self.hear(x);
-                if (x.conn >= 0 and !x.ready) {
-                    if (until(&next, now, x.since_ns, REQUEST_NS)) {
-                        x.deinit(self.alloc);
-                    } else if (until(&next, now, x.heard_ns, REQUEST_PAUSE_NS)) x.ready = true;
-                }
-            }
-            if (x.ready) next = 0;
-        }
-        for (self.sending.items) |*x| {
-            if (x.conn < 0) continue;
-            const before = x.out_off;
-            if (!flushOut(x.conn, &x.out, &x.out_off) or x.out.items.len == 0) {
-                x.deinit(self.alloc);
-                continue;
-            }
-            if (x.out_off != before) x.moved_ns = now;
-            if (until(&next, now, x.moved_ns, ANSWER_PATIENCE_NS)) x.deinit(self.alloc);
-        }
         for (self.attaches.items) |*a| {
             if (a.conn < 0 or a.owed() == 0) continue;
             if (!flushOut(a.conn, &a.out, &a.out_off)) {
@@ -1801,7 +1393,7 @@ const Server = struct {
             } else if (a.full_ns == 0) {
                 a.full_ns = now;
                 next = @min(next, ATTACH_PATIENCE_NS);
-            } else if (until(&next, now, a.full_ns, ATTACH_PATIENCE_NS)) a.deinit(self.alloc);
+            } else if (clients.overdue(&next, now, a.full_ns, ATTACH_PATIENCE_NS)) a.deinit(self.alloc);
         }
         return @intCast((next + std.time.ns_per_ms - 1) / std.time.ns_per_ms);
     }
@@ -1812,29 +1404,6 @@ const Server = struct {
         return false;
     }
 
-    /// Send an answer and close behind it. What the client does not take at
-    /// once is sent as it takes it. `ans` is used up.
-    fn sendAndClose(self: *Server, conn: sys.fd_t, ans: *Answer) void {
-        var x: Sending = .{ .conn = conn, .out = ans.bytes, .moved_ns = nowNs() };
-        ans.bytes = .empty;
-        if (!flushOut(x.conn, &x.out, &x.out_off) or x.out.items.len == 0) return x.deinit(self.alloc);
-        self.sending.append(self.alloc, x) catch return x.deinit(self.alloc);
-        var n: usize = 0;
-        var bytes: usize = 0;
-        for (self.sending.items) |s| if (s.conn >= 0) {
-            n += 1;
-            bytes += s.out.items.len;
-        };
-        // The newest stays, however long it is.
-        for (self.sending.items[0 .. self.sending.items.len - 1]) |*s| {
-            if (n <= MAX_SENDING and bytes <= MAX_SENDING_BYTES) return;
-            if (s.conn < 0) continue;
-            n -= 1;
-            bytes -= s.out.items.len;
-            s.deinit(self.alloc);
-        }
-    }
-
     // ── requests ─────────────────────────────────────────────────────────────────────────────────────
 
     const Disposition = enum { close, keep };
@@ -1842,14 +1411,14 @@ const Server = struct {
     /// Serve one request: a line, or all that came if it has no end.
     fn serve(self: *Server, conn: sys.fd_t, request: []const u8) void {
         // Serving may take descriptors for a moment.
-        self.reserve.release();
-        defer _ = self.reserve.fill();
+        self.clients.reserve.release();
+        defer _ = self.clients.reserve.fill();
         var ans: Answer = .{ .alloc = self.alloc };
         const keep = self.handle(conn, &ans, request) catch |e| failed: {
             ans.json(.{ .ok = false, .@"error" = @errorName(e) });
             break :failed .close;
         };
-        if (keep == .close) return self.sendAndClose(conn, &ans);
+        if (keep == .close) return self.clients.sendAndClose(conn, &ans);
         ans.bytes.deinit(self.alloc);
     }
 
@@ -1858,7 +1427,7 @@ const Server = struct {
         if (std.mem.indexOfScalar(u8, request, '\n')) |nl| {
             line = std.mem.cutSuffix(u8, request[0..nl], "\r") orelse request[0..nl];
             self.trailing = request[nl + 1 ..];
-        } else if (request.len >= MAX_REQUEST) {
+        } else if (request.len >= clients.MAX_REQUEST) {
             ans.put("{\"ok\":false,\"error\":\"request larger than 8 MiB\"}\n");
             return .close;
         }
@@ -1891,7 +1460,7 @@ const Server = struct {
                 ans.put("err no such pane\n");
                 return .close;
             };
-            if (text.len > 0) _ = p.push(self.alloc, text);
+            if (text.len > 0) _ = p.push(text);
             ans.put("ok\n");
         } else if (std.mem.eql(u8, cmd, "enter")) {
             const id = std.fmt.parseInt(u64, it.next() orelse "", 10) catch {
@@ -1902,7 +1471,7 @@ const Server = struct {
                 ans.put("err no such pane\n");
                 return .close;
             };
-            _ = p.push(self.alloc, "\r");
+            _ = p.push("\r");
             ans.put("ok\n");
         } else if (std.mem.eql(u8, cmd, "capture")) {
             const id = std.fmt.parseInt(u64, it.next() orelse "", 10) catch {
@@ -1931,7 +1500,7 @@ const Server = struct {
                 ans.put("err no such pane\n");
                 return .close;
             };
-            if (!self.makeRoom(0)) {
+            if (!self.clients.makeRoom(0)) {
                 ans.put("err ");
                 ans.put(self.tooMany());
                 ans.put("\n");
@@ -1948,7 +1517,7 @@ const Server = struct {
             errdefer a.out.deinit(self.alloc);
             try appendSnapshot(&a.out, p.handle, self.alloc);
             // Keystrokes that raced in behind the attach line belong to the pane.
-            if (trailing.len > 0) _ = p.push(self.alloc, trailing);
+            if (trailing.len > 0) _ = p.push(trailing);
             try self.attaches.append(self.alloc, a);
             return .keep;
         } else {
@@ -2039,7 +1608,7 @@ const Server = struct {
                 ans.put("{\"ok\":false,\"error\":\"pane has exited\"}\n");
                 return .close;
             }
-            if (!self.mayWait()) {
+            if (!self.clients.mayWait()) {
                 ans.json(.{ .ok = false, .@"error" = busy_now });
                 return .close;
             }
@@ -2062,7 +1631,7 @@ const Server = struct {
                 ans.put("{\"ok\":false,\"error\":\"no such pane\"}\n");
                 return .close;
             };
-            _ = p.push(self.alloc, "\r");
+            _ = p.push("\r");
             ans.put("{\"ok\":true}\n");
         } else if (std.mem.eql(u8, cmd, "capture")) {
             const p = self.findPane(pane_id) orelse {
@@ -2164,7 +1733,7 @@ const Server = struct {
                 ans.json(.{ .ok = false, .receipt = "failed", .@"error" = why, .door = door });
                 return .close;
             }
-            if (!self.mayWait()) {
+            if (!self.clients.mayWait()) {
                 ans.json(.{ .ok = false, .receipt = "failed", .@"error" = busy_now, .door = door });
                 return .close;
             }
@@ -2249,7 +1818,7 @@ const Server = struct {
             ans.put("{\"t\":\"error\",\"error\":\"no such pane\"}\n");
             return .close;
         };
-        if (!self.makeRoom(0)) {
+        if (!self.clients.makeRoom(0)) {
             ans.json(.{ .t = "error", .@"error" = self.tooMany() });
             return .close;
         }
@@ -2521,14 +2090,14 @@ const Server = struct {
             p.focused = focused;
             if (p.spane().terminal.modes.focus_events) {
                 const seq: []const u8 = if (focused) "\x1b[I" else "\x1b[O";
-                _ = p.push(self.alloc, seq);
+                _ = p.push(seq);
             }
             return;
         }
         const kind = jsonStr(m, "input") orelse return;
         if (std.mem.eql(u8, kind, "text")) {
             const data = jsonStr(m, "data") orelse return;
-            if (data.len > 0) _ = p.push(self.alloc, data);
+            if (data.len > 0) _ = p.push(data);
         } else if (std.mem.eql(u8, kind, "bytes")) {
             const b64 = jsonStr(m, "b64") orelse return;
             const dec = std.base64.standard.Decoder;
@@ -2536,13 +2105,13 @@ const Server = struct {
             const buf = self.alloc.alloc(u8, n) catch return;
             defer self.alloc.free(buf);
             dec.decode(buf, b64) catch return;
-            if (n > 0) _ = p.push(self.alloc, buf[0..n]);
+            if (n > 0) _ = p.push(buf[0..n]);
         } else if (std.mem.eql(u8, kind, "paste")) {
             const data = jsonStr(m, "data") orelse return;
             var clean: std.ArrayList(u8) = .empty;
             defer clean.deinit(self.alloc);
             const text = view.stripPasteEnd(data, &clean, self.alloc) catch return;
-            if (text.len > 0) p.paste(self.alloc, text);
+            if (text.len > 0) p.paste(text);
         } else if (std.mem.eql(u8, kind, "mouse")) {
             const what = jsonStr(m, "kind") orelse return;
             const k: c_int = if (std.mem.eql(u8, what, "press")) 0 else if (std.mem.eql(u8, what, "release")) 1 else if (std.mem.eql(u8, what, "motion")) 2 else return;
@@ -2551,7 +2120,7 @@ const Server = struct {
             const button = jsonInt(m, "button") orelse 0;
             if (!capi.validMouseButton(button)) return;
             const mods = std.math.cast(c_int, jsonInt(m, "mods") orelse 0) orelse return;
-            if (p.takesInput()) _ = capi.zterm_mouse(p.handle, k, @intCast(button), y, x, mods);
+            if (p.input().canPass(p.fd)) _ = capi.zterm_mouse(p.handle, k, @intCast(button), y, x, mods);
         }
     }
 
@@ -2717,7 +2286,7 @@ const Server = struct {
             else
                 ans.json(.{ .ok = false, .@"error" = detail }),
         }
-        self.sendAndClose(s.conn, &ans);
+        self.clients.sendAndClose(s.conn, &ans);
         self.alloc.free(s.payload);
         if (s.before.len > 0) self.alloc.free(s.before);
         if (s.tail.len > 0) self.alloc.free(s.tail);
@@ -2771,12 +2340,10 @@ const Server = struct {
         // Once the paste has shown, all of it was read: what is unread since
         // is somebody else's typing.
         if (s.state != .queued and !s.landed) {
-            p.dropInput(self.alloc);
-            p.in.clearRetainingCapacity();
-            p.in_taken = p.in_given;
+            p.input().clear();
             if (p.spane().pty) |*pt| pt.discardInput();
         }
-        if (s.bracket_open and self.recipientPresent(s, p)) _ = p.push(self.alloc, PASTE_END);
+        if (s.bracket_open and self.recipientPresent(s, p)) _ = p.push(PASTE_END);
         self.finishSubmit(s, false, why);
     }
 
@@ -2811,7 +2378,7 @@ const Server = struct {
         const pt = if (pane.pty) |*x| x else return self.finishSubmit(s, false, GONE);
         var input = pt.inputState() orelse
             return self.takeBack(s, p, "the pane's terminal cannot be examined; NOT submitted");
-        input.unread += p.owed();
+        input.unread += p.input().owed();
         // An agent on its way out puts the terminal back in line mode, where
         // `unread` no longer counts what it left behind.
         if (!input.raw and s.state != .queued) return self.takeBack(s, p, GONE);
@@ -2842,14 +2409,14 @@ const Server = struct {
                 else
                     return self.typeAgentText(s, p, now);
                 s.bracket_open = !modes.focus_events;
-                if (!p.push(self.alloc, probe) or p.owed() > 0) self.takeBack(s, p, DEAF);
+                if (!p.push(probe) or p.input().owed() > 0) self.takeBack(s, p, DEAF);
             },
             .probed => {
                 if (input.unread == 0) return self.typeAgentText(s, p, now);
                 if (now >= s.deadline) self.takeBack(s, p, DEAF);
             },
             .typing => {
-                if (p.in_taken < s.end) return; // `tendInput` gives up if it takes too long
+                if (p.input().taken < s.end) return; // `tendInput` gives up if it takes too long
                 s.written = s.payload.len;
                 s.bracket_open = false;
                 s.state = .pasted;
@@ -2897,16 +2464,16 @@ const Server = struct {
     fn typeText(self: *Server, s: *Submit, p: *Pane, open: bool, close: bool) bool {
         const all = std.mem.concat(self.alloc, u8, &.{ if (open) PASTE_START else "", s.payload, if (close) PASTE_END else "" }) catch return false;
         defer self.alloc.free(all);
-        if (!p.push(self.alloc, all)) return false;
-        s.end = p.in_given;
+        if (!p.push(all)) return false;
+        s.end = p.input().given;
         s.closing = if (close) PASTE_END.len else 0;
         s.state = .typing;
         return true;
     }
 
     fn submitCr(self: *Server, s: *Submit, p: *Pane, now: u64) void {
-        if (!p.push(self.alloc, "\r")) return self.finishSubmit(s, false, "the paste was written but the submitting CR was not");
-        s.end = p.in_given;
+        if (!p.push("\r")) return self.finishSubmit(s, false, "the paste was written but the submitting CR was not");
+        s.end = p.input().given;
         s.state = .entering;
         p.submitted_ns = now;
         self.entered(s, p);
@@ -2914,7 +2481,7 @@ const Server = struct {
 
     /// Tell the sender, once the terminal has the CR.
     fn entered(self: *Server, s: *Submit, p: *Pane) void {
-        if (p.in_taken < s.end) return;
+        if (p.input().taken < s.end) return;
         const detail = if (s.landed or s.payload.len == 0)
             "zterm hosts no transcript, so consumption is not observable here; submitted after the paste showed on screen"
         else
@@ -2929,7 +2496,7 @@ const Server = struct {
         switch (s.state) {
             .queued => {
                 // Behind what others are typing.
-                if (p.owed() > 0) return;
+                if (p.input().owed() > 0) return;
                 if (s.enter and s.payload.len > 0) {
                     s.before = self.screenNorm(p) catch &.{};
                     const norm = normalizeWs(self.alloc, s.payload) catch &.{};
@@ -2941,7 +2508,7 @@ const Server = struct {
                 self.stepSubmit(s, now);
             },
             .typing => {
-                if (p.in_taken < s.end) return; // `tendInput` gives up if it takes too long
+                if (p.input().taken < s.end) return; // `tendInput` gives up if it takes too long
                 s.written = s.payload.len;
                 if (!s.enter) return self.finishSubmit(s, true, "written without a submit (enter=false)");
                 s.state = .pasted;
@@ -3043,6 +2610,7 @@ fn runServer(alloc: std.mem.Allocator, opts: ServerOptions) !void {
         .pid = sys.selfPid(),
         .agent_env = envSlice("BATON_AGENT_EXES"),
         .frame_ms = opts.frame_ms,
+        .clients = .{ .alloc = alloc, .who = "zterm server" },
     };
     defer srv.deinit();
     srv.fd_limit = fdlimit.raise();
@@ -3929,6 +3497,8 @@ test {
     _ = ctl;
     _ = view;
     _ = fdlimit;
+    _ = clients;
+    _ = input_queue;
 }
 
 test "a burst of viewers fits in the listen queue while the loop is busy" {
@@ -3942,7 +3512,7 @@ test "a burst of viewers fits in the listen queue while the loop is busy" {
     try std.testing.expect(lfd >= 0);
     defer _ = c.close(lfd);
     try std.testing.expect(c.bind(lfd, @ptrCast(&addr), @sizeOf(c.sockaddr.un)) == 0);
-    try std.testing.expect(c.listen(lfd, listen_backlog) == 0);
+    try std.testing.expect(c.listen(lfd, clients.listen_backlog) == 0);
     // Forty connects with nothing accepted: a 30-tile viewer plus headroom.
     var fds: [40]c_int = undefined;
     var opened: usize = 0;
@@ -3970,27 +3540,6 @@ test "a clipboard event carries the application's base64 as written, or nothing"
     try testing.expect(f("c;aGk\x07=") == null); // BEL would end the client's OSC
     try testing.expect(f("c;\x1b]0;owned") == null);
     try testing.expect(f("c;aGk=?") == null);
-}
-
-test "input that is given up still ends a paste that has begun, and only that" {
-    const alloc = std.testing.allocator;
-    const cases = [_]struct { waiting: []const u8, off: usize, left: []const u8 }{
-        .{ .waiting = "plain keys", .off = 3, .left = "" },
-        .{ .waiting = PASTE_START ++ "text" ++ PASTE_END, .off = 0, .left = "" },
-        .{ .waiting = PASTE_START ++ "text" ++ PASTE_END, .off = 8, .left = PASTE_END },
-        .{ .waiting = "xt" ++ PASTE_END ++ "keys" ++ PASTE_START ++ "more" ++ PASTE_END, .off = 0, .left = PASTE_END },
-        // The end itself is half written.
-        .{ .waiting = "t" ++ PASTE_END, .off = 4, .left = PASTE_END[3..] },
-    };
-    for (cases) |x| {
-        var p: Pane = .{ .id = 1, .handle = undefined, .fd = -1, .in_off = x.off, .in_given = 100, .in_taken = 100 };
-        defer p.in.deinit(alloc);
-        try p.in.appendSlice(alloc, x.waiting);
-        p.in_taken -= p.owed();
-        p.dropInput(alloc);
-        try std.testing.expectEqualStrings(x.left, p.in.items[p.in_off..]);
-        try std.testing.expectEqual(p.in_given - x.left.len, p.in_taken);
-    }
 }
 
 test "runner socket path follows baton's home_base tiers" {

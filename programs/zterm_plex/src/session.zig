@@ -6,6 +6,7 @@
 const std = @import("std");
 const pty_mod = @import("pty.zig");
 const sys = @import("sys.zig");
+const InputQueue = @import("input_queue.zig").InputQueue;
 const terminal_mod = @import("terminal.zig");
 const parser_mod = @import("parser.zig");
 const config = @import("config.zig");
@@ -107,6 +108,10 @@ pub const Pane = struct {
     boot_cmd: [1024]u8,
     boot_len: usize,
 
+    /// Input the program has not read yet, for hosts that use `typeInput` and
+    /// tend it from their loop.
+    input: InputQueue = .{},
+
     /// Set once this pane's child exit has been handed to the host. The pane's
     /// master fd keeps reporting EOF/HUP on every poll forever, so without
     /// this latch each drain would re-raise the same exit and the host would
@@ -159,6 +164,7 @@ pub const Pane = struct {
             p.close();
         }
         self.terminal.deinit();
+        self.input.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 
@@ -279,11 +285,15 @@ pub const Pane = struct {
     pub fn flushResponses(self: *Self) void {
         const t = &self.terminal;
         if (t.resp_len == 0) return;
-        const n = t.resp_len;
+        _ = self.typeInput(t.resp_pending[0..t.resp_len]);
         t.resp_len = 0;
-        // Replies are tens of bytes; a short write means the child stopped
-        // reading, and a partial reply would read as keystrokes — drop it.
-        _ = self.writeInput(t.resp_pending[0..n]) catch {};
+    }
+
+    /// Type `data`, behind what still waits to be read. Never waits: the host
+    /// calls `input.tend` until all of it is in. False if it cannot be typed.
+    pub fn typeInput(self: *Self, data: []const u8) bool {
+        const fd = self.getFd() orelse return false;
+        return self.input.push(self.allocator, fd, data);
     }
 
     /// Send input to the PTY

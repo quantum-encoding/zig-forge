@@ -184,6 +184,9 @@ pub fn build(b: *std.Build) void {
     const callers_qa_cmd = b.addSystemCommand(&.{ "python3", "tests/zterm_callers_qa.py" });
     callers_qa_cmd.step.dependOn(b.getInstallStep());
     qa_step.dependOn(&callers_qa_cmd.step);
+    const mux_callers_qa_cmd = b.addSystemCommand(&.{ "python3", "tests/mux_callers_qa.py" });
+    mux_callers_qa_cmd.step.dependOn(b.getInstallStep());
+    qa_step.dependOn(&mux_callers_qa_cmd.step);
 
     // ==========================================================================
     // Tests
