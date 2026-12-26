@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Several processes of a program that lives machine lives, each from a seed of its own: PROGRAM SECONDS PROCESSES FIRST.
+"""Several processes of a program that lives machine lives, each from a seed of its own: PROGRAM SECONDS PROCESSES FIRST [ARGUMENT].
 
 One that dies or finds something stops all the others at once, is shown whole, and makes this exit 1. Lives are counted
 only from processes that ended well.
@@ -10,7 +10,7 @@ program, seconds, n, first = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys
 runs = []
 for i in range(n):
     log = tempfile.TemporaryFile("w+")
-    runs.append((first + i * 10_000_000, log, subprocess.Popen([program, str(first + i * 10_000_000), seconds], stdout=log, stderr=log)))
+    runs.append((first + i * 10_000_000, log, subprocess.Popen([program, str(first + i * 10_000_000), seconds, *sys.argv[5:]], stdout=log, stderr=log)))
 lives, left = 0, list(runs)
 while left:
     time.sleep(0.5)
