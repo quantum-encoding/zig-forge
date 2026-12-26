@@ -85,27 +85,46 @@ pub fn describe(allocator: std.mem.Allocator, json: []const u8) !?[]u8 {
 
 /// Appends `s` with every control character, and those that hide or turn text, as an escape.
 pub fn appendPlain(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), s: []const u8) !void {
-    var i: usize = 0;
-    while (i < s.len) {
-        const n = std.unicode.utf8ByteSequenceLength(s[i]) catch 0;
-        const char: ?u21 = if (n > 0 and i + n <= s.len) std.unicode.utf8Decode(s[i..][0..n]) catch null else null;
-        if (char) |c| {
-            const plain = switch (c) {
-                0...0x1f, 0x7f...0x9f, 0xad, 0x61c, 0x180e, 0x200b...0x200f, 0x2028...0x202e, 0x2060...0x206f, 0xfe00...0xfe0f, 0xfeff, 0xe0000...0xe0fff => false,
-                else => true,
-            };
-            if (plain) {
-                try out.appendSlice(allocator, s[i..][0..n]);
+    try out.print(allocator, "{f}", .{line(s)});
+}
+
+/// What a model wrote, for the terminal: `{f}` prints it with escapes as `appendPlain` does.
+pub fn line(s: []const u8) Plain {
+    return .{ .text = s, .lines = false };
+}
+
+/// The same, with tabs and new lines as they are.
+pub fn lines(s: []const u8) Plain {
+    return .{ .text = s, .lines = true };
+}
+
+pub const Plain = struct {
+    text: []const u8,
+    lines: bool,
+
+    pub fn format(self: Plain, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        const s = self.text;
+        var i: usize = 0;
+        while (i < s.len) {
+            const n = std.unicode.utf8ByteSequenceLength(s[i]) catch 0;
+            const char: ?u21 = if (n > 0 and i + n <= s.len) std.unicode.utf8Decode(s[i..][0..n]) catch null else null;
+            if (char) |c| {
+                const plain = switch (c) {
+                    '\t', '\n' => self.lines,
+                    0...8, 0xb...0x1f, 0x7f...0x9f, 0xad, 0x61c, 0x180e, 0x200b...0x200f, 0x2028...0x202e, 0x2060...0x206f, 0xfe00...0xfe0f, 0xfeff, 0xe0000...0xe0fff => false,
+                    else => true,
+                };
+                if (plain) {
+                    try out.writeAll(s[i..][0..n]);
+                } else if (c == '\n') try out.writeAll("\\n") else try out.print("\\u{{{x}}}", .{c});
+                i += n;
             } else {
-                if (c == '\n') try out.appendSlice(allocator, "\\n") else try out.print(allocator, "\\u{{{x}}}", .{c});
+                try out.print("\\x{x:0>2}", .{s[i]});
+                i += 1;
             }
-            i += n;
-        } else {
-            try out.print(allocator, "\\x{x:0>2}", .{s[i]});
-            i += 1;
         }
     }
-}
+};
 
 test "what a person is shown" {
     const a = std.testing.allocator;
@@ -139,4 +158,11 @@ test "bytes that are no text" {
     defer out.deinit(a);
     try appendPlain(a, &out, "a\xff\xc3");
     try std.testing.expectEqualStrings("a\\xff\\xc3", out.items);
+}
+
+test "a model's text on the terminal" {
+    const a = std.testing.allocator;
+    const got = try std.fmt.allocPrint(a, "{f}|{f}", .{ lines("a\n\tb\r\x1b[2J\u{9b}\u{202e}é"), line("a\n\tb") });
+    defer a.free(got);
+    try std.testing.expectEqualStrings("a\n\tb\\u{d}\\u{1b}[2J\\u{9b}\\u{202e}é|a\\n\\u{9}b", got);
 }

@@ -8,6 +8,7 @@ const std = @import("std");
 const config = @import("config.zig");
 const security = @import("security/mod.zig");
 const tools = @import("tools/mod.zig");
+const shown = tools.arguments;
 const pricing = @import("pricing.zig");
 const Timer = @import("../timer.zig").Timer;
 
@@ -78,13 +79,13 @@ fn defaultEventHandler(event: ToolEvent) void {
     switch (event) {
         .turn_start => |e| std.debug.print("\n[Turn {d}] Sending to provider...\n", .{e.turn}),
         .tool_start => |e| {
-            std.debug.print("[agent] {s}", .{e.name});
-            if (e.reason) |r| std.debug.print(" - {s}", .{r});
+            std.debug.print("[agent] {f}", .{shown.line(e.name)});
+            if (e.reason) |r| std.debug.print(" - {f}", .{shown.line(r)});
             std.debug.print("\n", .{});
         },
         .tool_complete => |e| {
             const symbol: []const u8 = if (e.success) "✓" else "✗";
-            std.debug.print("[agent] {s} {s} ({d}ms)\n", .{ symbol, e.name, e.duration_ms });
+            std.debug.print("[agent] {s} {f} ({d}ms)\n", .{ symbol, shown.line(e.name), e.duration_ms });
         },
         .turn_complete => |e| {
             if (!e.has_tool_calls) {
@@ -350,7 +351,7 @@ pub const AgentExecutor = struct {
             // instead of the full conversation history — the server has the rest
             loop_config.previous_response_id = prev_response_id;
             const context = if (prev_response_id != null and uses_responses_api)
-                messages_list.items[messages_list.items.len -| countRecentToolMessages(messages_list.items) ..]
+                messages_list.items[messages_list.items.len -| countRecentToolMessages(messages_list.items)..]
             else
                 messages_list.items;
 
@@ -392,7 +393,7 @@ pub const AgentExecutor = struct {
                     last_tool_name = try self.allocator.dupe(u8, call_name);
 
                     if (consecutive_same_tool > max_consecutive_same) {
-                        std.debug.print("[Turn {d}] Runaway detected: {s} called {d} times consecutively, forcing completion\n", .{ turns, call_name, consecutive_same_tool });
+                        std.debug.print("[Turn {d}] Runaway detected: {f} called {d} times consecutively, forcing completion\n", .{ turns, shown.line(call_name), consecutive_same_tool });
                         return AgentResult{
                             .final_response = try self.allocator.dupe(u8, response.message.content),
                             .turns_used = turns,
@@ -571,7 +572,7 @@ pub const AgentExecutor = struct {
             };
             defer result.deinit();
 
-            std.debug.print("\n{s}\n\n", .{result.final_response});
+            std.debug.print("\n{f}\n\n", .{shown.lines(result.final_response)});
             const effective_model = self.agent_config.provider.model orelse getDefaultModel(self.agent_config.provider.name);
             if (pricing.calculateCost(effective_model, result.total_input_tokens, result.total_output_tokens)) |cost| {
                 var cost_buf: [64]u8 = undefined;

@@ -4,6 +4,7 @@
 //! Agent CLI command handlers
 
 const std = @import("std");
+const shown = @import("tools/arguments.zig");
 const config = @import("config.zig");
 const executor = @import("executor.zig");
 const security = @import("security/mod.zig");
@@ -15,6 +16,7 @@ const http_sentinel = @import("http-sentinel");
 const ai = http_sentinel.ai;
 
 pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
+    try security.process.hideEnvironment(allocator);
     if (args.len < 2) {
         printHelp();
         return;
@@ -52,14 +54,14 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: --config requires a name or path\n", .{});
-                return;
+                std.process.exit(1);
             }
             config_name = args[i];
         } else if (std.mem.eql(u8, arg, "--sandbox") or std.mem.eql(u8, arg, "-s")) {
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: --sandbox requires a path\n", .{});
-                return;
+                std.process.exit(1);
             }
             sandbox_root = args[i];
         } else if (std.mem.eql(u8, arg, "list")) {
@@ -69,7 +71,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: 'show' requires an agent name\n", .{});
-                return;
+                std.process.exit(1);
             }
             try showAgent(allocator, args[i]);
             return;
@@ -92,28 +94,28 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: --mcp requires a server URL\n", .{});
-                return;
+                std.process.exit(1);
             }
             try mcp_tools_list.append(allocator, .{ .server_url = args[i] });
         } else if (std.mem.eql(u8, arg, "--collection")) {
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: --collection requires a collection ID\n", .{});
-                return;
+                std.process.exit(1);
             }
             try collection_list.append(allocator, args[i]);
         } else if (std.mem.eql(u8, arg, "--file-id")) {
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: --file-id requires a file ID\n", .{});
-                return;
+                std.process.exit(1);
             }
             try file_id_list.append(allocator, args[i]);
         } else if (std.mem.eql(u8, arg, "--tool-choice")) {
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: --tool-choice requires a value\n", .{});
-                return;
+                std.process.exit(1);
             }
             const val = args[i];
             if (std.mem.eql(u8, val, "auto")) {
@@ -134,7 +136,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
             task = arg;
         } else {
             std.debug.print("Unknown option: {s}\n", .{arg});
-            return;
+            std.process.exit(1);
         }
     }
 
@@ -146,30 +148,30 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
         if (std.mem.endsWith(u8, name, ".json")) {
             agent_config = config.AgentConfig.loadFromFile(allocator, name) catch |err| {
                 std.debug.print("Error loading config from {s}: {}\n", .{ name, err });
-                return;
+                std.process.exit(1);
             };
         } else {
             agent_config = config.AgentConfig.loadByName(allocator, name) catch |err| {
                 std.debug.print("Error loading config '{s}': {}\n", .{ name, err });
-                return;
+                std.process.exit(1);
             };
         }
     } else if (sandbox_root) |root| {
         // Create default config with given sandbox root
         agent_config = createDefaultConfig(allocator, root) catch |err| {
             std.debug.print("Error creating config: {}\n", .{err});
-            return;
+            std.process.exit(1);
         };
     } else {
         std.debug.print("Error: Either --config or --sandbox is required\n", .{});
         printHelp();
-        return;
+        std.process.exit(1);
     }
 
     // Create executor
     var agent_executor = executor.AgentExecutor.init(allocator, agent_config) catch |err| {
         std.debug.print("Error initializing agent: {}\n", .{err});
-        return;
+        std.process.exit(1);
     };
     defer agent_executor.deinit();
 
@@ -202,12 +204,12 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
         var result = agent_executor.run(t) catch |err| {
             std.debug.print("\nError running task: {}\n", .{err});
-            return;
+            std.process.exit(1);
         };
         defer result.deinit();
 
         std.debug.print("\n══════════════════════════════════════════════════\n", .{});
-        std.debug.print("Result:\n{s}\n", .{result.final_response});
+        std.debug.print("Result:\n{f}\n", .{shown.lines(result.final_response)});
         std.debug.print("══════════════════════════════════════════════════\n", .{});
         const effective_model = getEffectiveModel(agent_config.provider);
         std.debug.print("\nTurns: {d}, Tool calls: {d}, Tokens: {d}/{d}\n", .{
@@ -298,42 +300,69 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
 
         if (std.mem.eql(u8, arg, "--sandbox") or std.mem.eql(u8, arg, "-s")) {
             i += 1;
-            if (i >= args.len) { std.debug.print("Error: --sandbox requires a path\n", .{}); return; }
+            if (i >= args.len) {
+                std.debug.print("Error: --sandbox requires a path\n", .{});
+                return;
+            }
             sandbox_root = args[i];
         } else if (std.mem.eql(u8, arg, "--config") or std.mem.eql(u8, arg, "-c")) {
             i += 1;
-            if (i >= args.len) { std.debug.print("Error: --config requires a name\n", .{}); return; }
+            if (i >= args.len) {
+                std.debug.print("Error: --config requires a name\n", .{});
+                return;
+            }
             config_name = args[i];
         } else if (std.mem.eql(u8, arg, "--architect")) {
             i += 1;
-            if (i >= args.len) { std.debug.print("Error: --architect requires a provider\n", .{}); return; }
+            if (i >= args.len) {
+                std.debug.print("Error: --architect requires a provider\n", .{});
+                return;
+            }
             architect_provider = args[i];
         } else if (std.mem.eql(u8, arg, "--worker")) {
             i += 1;
-            if (i >= args.len) { std.debug.print("Error: --worker requires a provider\n", .{}); return; }
+            if (i >= args.len) {
+                std.debug.print("Error: --worker requires a provider\n", .{});
+                return;
+            }
             worker_provider = args[i];
         } else if (std.mem.eql(u8, arg, "--architect-model")) {
             i += 1;
-            if (i >= args.len) { std.debug.print("Error: --architect-model requires a model\n", .{}); return; }
+            if (i >= args.len) {
+                std.debug.print("Error: --architect-model requires a model\n", .{});
+                return;
+            }
             architect_model = args[i];
         } else if (std.mem.eql(u8, arg, "--worker-model")) {
             i += 1;
-            if (i >= args.len) { std.debug.print("Error: --worker-model requires a model\n", .{}); return; }
+            if (i >= args.len) {
+                std.debug.print("Error: --worker-model requires a model\n", .{});
+                return;
+            }
             worker_model = args[i];
         } else if (std.mem.eql(u8, arg, "--plan")) {
             i += 1;
-            if (i >= args.len) { std.debug.print("Error: --plan requires a path\n", .{}); return; }
+            if (i >= args.len) {
+                std.debug.print("Error: --plan requires a path\n", .{});
+                return;
+            }
             resume_plan = args[i];
         } else if (std.mem.eql(u8, arg, "--max-cost")) {
             i += 1;
-            if (i >= args.len) { std.debug.print("Error: --max-cost requires a value\n", .{}); return; }
+            if (i >= args.len) {
+                std.debug.print("Error: --max-cost requires a value\n", .{});
+                return;
+            }
             // Parse float from string
             max_cost = parseFloat(args[i]);
         } else if (std.mem.eql(u8, arg, "--no-save-plan")) {
             save_plan = false;
         } else if (std.mem.eql(u8, arg, "--audit-log")) {
             i += 1;
-            if (i >= args.len) { std.debug.print("Error: --audit-log requires a path\n", .{}); return; }
+            if (i >= args.len) {
+                std.debug.print("Error: --audit-log requires a path\n", .{});
+                return;
+            }
             audit_path = args[i];
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
             printHelp();
@@ -342,7 +371,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
             goal = arg;
         } else {
             std.debug.print("Unknown option: {s}\n", .{arg});
-            return;
+            std.process.exit(1);
         }
     }
 
@@ -350,12 +379,12 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
     if (goal == null and resume_plan == null) {
         std.debug.print("Error: Provide a goal or --plan to resume\n", .{});
         printHelp();
-        return;
+        std.process.exit(1);
     }
 
     if (sandbox_root == null) {
         std.debug.print("Error: --sandbox is required for orchestrate\n", .{});
-        return;
+        std.process.exit(1);
     }
 
     // Load or create agent config
@@ -365,18 +394,18 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
         if (std.mem.endsWith(u8, name, ".json")) {
             agent_config = config.AgentConfig.loadFromFile(allocator, name) catch |err| {
                 std.debug.print("Error loading config from {s}: {}\n", .{ name, err });
-                return;
+                std.process.exit(1);
             };
         } else {
             agent_config = config.AgentConfig.loadByName(allocator, name) catch |err| {
                 std.debug.print("Error loading config '{s}': {}\n", .{ name, err });
-                return;
+                std.process.exit(1);
             };
         }
     } else {
         agent_config = createDefaultConfig(allocator, sandbox_root.?) catch |err| {
             std.debug.print("Error creating config: {}\n", .{err});
-            return;
+            std.process.exit(1);
         };
     }
 
@@ -411,19 +440,19 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
         // Load the session file to get the plan JSON
         var sess = @import("session.zig").Session.load(allocator, plan_path) catch |err| {
             std.debug.print("Error loading plan: {}\n", .{err});
-            return;
+            std.process.exit(1);
         };
         defer sess.deinit();
 
         result = orch.runFromPlan(sess.plan_json) catch |err| {
             std.debug.print("Error running from plan: {}\n", .{err});
-            return;
+            std.process.exit(1);
         };
     } else {
         std.debug.print("\nGoal: {s}\n", .{goal.?});
         result = orch.run(goal.?) catch |err| {
             std.debug.print("Error running orchestration: {}\n", .{err});
-            return;
+            std.process.exit(1);
         };
     }
     defer result.deinit();
@@ -436,6 +465,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
     if (result.plan_path) |pp| {
         std.debug.print("Plan saved: {s}\n", .{pp});
     }
+    if (!result.success) std.process.exit(1);
 }
 
 /// Simple float parser for CLI args (no std.fmt.parseFloat in Zig 0.16)
@@ -497,7 +527,7 @@ fn listAgents(allocator: std.mem.Allocator) !void {
 fn showAgent(allocator: std.mem.Allocator, name: []const u8) !void {
     var agent_config = config.AgentConfig.loadByName(allocator, name) catch |err| {
         std.debug.print("Error loading config '{s}': {}\n", .{ name, err });
-        return;
+        std.process.exit(1);
     };
     defer agent_config.deinit();
 
@@ -556,7 +586,7 @@ fn initAgent(allocator: std.mem.Allocator, name: []const u8, sandbox_root: []con
 
     const file = std.c.fopen(file_z.ptr, "wb") orelse {
         std.debug.print("Error: Failed to create config file\n", .{});
-        return;
+        std.process.exit(1);
     };
     defer _ = std.c.fclose(file);
 

@@ -8,6 +8,7 @@
 //! Phase 3: EXECUTE   - Cheap worker AIs execute tasks in dependency order
 
 const std = @import("std");
+const shown = @import("tools/arguments.zig");
 const Allocator = std.mem.Allocator;
 const config = @import("config.zig");
 const executor = @import("executor.zig");
@@ -65,13 +66,13 @@ fn defaultOrchestratorEventHandler(event: OrchestratorEvent) void {
     switch (event) {
         .phase_start => |e| std.debug.print("\n[orchestrator] Phase: {s}\n", .{e.phase}),
         .architect_turn => |e| std.debug.print("[architect] Turn {d}...\n", .{e.turn}),
-        .plan_accepted => |e| std.debug.print("[orchestrator] Plan accepted: {d} tasks. Order: {s}\n", .{ e.task_count, e.execution_order }),
-        .worker_start => |e| std.debug.print("\n[worker:{s}] Starting ({s})...\n", .{ e.task_id, e.provider }),
+        .plan_accepted => |e| std.debug.print("[orchestrator] Plan accepted: {d} tasks. Order: {f}\n", .{ e.task_count, shown.line(e.execution_order) }),
+        .worker_start => |e| std.debug.print("\n[worker:{f}] Starting ({s})...\n", .{ shown.line(e.task_id), e.provider }),
         .worker_complete => |e| {
             const symbol: []const u8 = if (e.success) "completed" else "FAILED";
-            std.debug.print("[worker:{s}] {s} ({d}ms)\n", .{ e.task_id, symbol, e.duration_ms });
+            std.debug.print("[worker:{f}] {s} ({d}ms)\n", .{ shown.line(e.task_id), symbol, e.duration_ms });
         },
-        .worker_skipped => |e| std.debug.print("[worker:{s}] Skipped: {s}\n", .{ e.task_id, e.reason }),
+        .worker_skipped => |e| std.debug.print("[worker:{f}] Skipped: {f}\n", .{ shown.line(e.task_id), shown.line(e.reason) }),
         .cost_update => |e| {
             var buf: [64]u8 = undefined;
             std.debug.print("[orchestrator] Running cost: {s}\n", .{pricing.formatCost(&buf, e.total_usd)});
@@ -564,10 +565,10 @@ pub const Orchestrator = struct {
 fn defaultArchitectEventHandler(event: executor.ToolEvent) void {
     switch (event) {
         .turn_start => |e| std.debug.print("[architect] Turn {d}...\n", .{e.turn}),
-        .tool_start => |e| std.debug.print("[architect] {s}\n", .{e.name}),
+        .tool_start => |e| std.debug.print("[architect] {f}\n", .{shown.line(e.name)}),
         .tool_complete => |e| {
             const symbol: []const u8 = if (e.success) "done" else "failed";
-            std.debug.print("[architect] {s} {s} ({d}ms)\n", .{ e.name, symbol, e.duration_ms });
+            std.debug.print("[architect] {f} {s} ({d}ms)\n", .{ shown.line(e.name), symbol, e.duration_ms });
         },
         .turn_complete => {},
     }
