@@ -75,6 +75,10 @@ pub const REQUEST_PAUSE_NS: u64 = 500 * std.time.ns_per_ms;
 /// How long one request may take to arrive.
 pub const REQUEST_NS: u64 = 30 * std.time.ns_per_s;
 
+/// What requests that are still arriving may hold together. One of the largest
+/// size always fits.
+const MAX_ARRIVING_BYTES: usize = 64 << 20;
+
 /// The answer to a request, sent once it is complete.
 pub const Answer = struct {
     alloc: std.mem.Allocator,
@@ -281,6 +285,7 @@ pub const Clients = struct {
     /// Read all that a caller has sent. Never waits.
     fn hear(self: *Clients, x: *Caller) void {
         while (x.in.items.len < MAX_REQUEST) {
+            if (x.in.capacity - x.in.items.len < 4096 and !self.mayGrow(x)) return x.deinit(self.alloc);
             x.in.ensureUnusedCapacity(self.alloc, 4096) catch return x.deinit(self.alloc);
             const room = x.in.unusedCapacitySlice();
             const n = sys.read(x.conn, room[0..@min(room.len, MAX_REQUEST - x.in.items.len)]) catch |err| {
@@ -297,6 +302,29 @@ pub const Clients = struct {
             x.in.items.len += n;
         }
         x.ready = true;
+    }
+
+    /// Keep what callers hold together within `MAX_ARRIVING_BYTES` before `x`
+    /// takes more: the largest unfinished request goes, one that has gone quiet
+    /// before one that still arrives. False if there is none beside `x`.
+    fn mayGrow(self: *Clients, x: *const Caller) bool {
+        const quiet = sys.monotonicNs() -| IDLE_NS;
+        while (true) {
+            var held: usize = 0;
+            var largest: ?*Caller = null;
+            for (self.callers.items) |*o| {
+                held += o.in.capacity;
+                if (o == x or o.conn < 0 or o.ready or o.in.items.len == 0) continue;
+                if (largest) |l| {
+                    const o_quiet = o.heard_ns <= quiet;
+                    const l_quiet = l.heard_ns <= quiet;
+                    if (if (o_quiet == l_quiet) o.in.capacity <= l.in.capacity else l_quiet) continue;
+                }
+                largest = o;
+            }
+            if (held < MAX_ARRIVING_BYTES) return true;
+            (largest orelse return false).deinit(self.alloc);
+        }
     }
 
     /// Send an answer and close behind it. What the client does not take at

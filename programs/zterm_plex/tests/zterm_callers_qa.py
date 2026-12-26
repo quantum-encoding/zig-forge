@@ -295,6 +295,57 @@ def drip():
 
 
 beside("one that sends a byte now and then", drip)
+
+
+def rss():
+    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(srv.p.pid)], capture_output=True, text=True).stdout or 0) >> 10
+
+
+def unfinished(n, secs, beside=None):
+    """`n` requests of 7 MiB that never end: all of it as fast as it goes, then a byte now
+    and then. How much the server grew, how many it kept, and what `beside` returned."""
+    before, most = rss(), 0
+    left = {srv.connect(): 7 << 20 for _ in range(n)}
+    held = list(left)
+    [s.setblocking(False) for s in held]
+    out = []
+    other = threading.Thread(target=lambda: out.append(beside()))
+    look, end = 0, time.monotonic() + secs
+    while time.monotonic() < end or other.is_alive():
+        for s in list(left):
+            try:
+                left[s] -= s.send(b"x" * min(65536, max(1, left[s])))
+            except BlockingIOError:
+                pass
+            except OSError:
+                del left[s]
+        if time.monotonic() > look:
+            look = time.monotonic() + .1
+            most = max(most, rss() - before)
+        if all(n <= 0 for n in left.values()):
+            if beside and not other.ident:
+                other.start()
+            time.sleep(.05)
+    [s.close() for s in held]
+    return most, len(left), out
+
+
+def large_message():
+    sink = srv.run("stty raw -echo; echo ready; head -c 7340032 | wc -c; sleep 600")
+    end = time.time() + 10
+    while "ready" not in srv.ask({"cmd": "capture", "pane": sink}) and time.time() < end:
+        time.sleep(.05)
+    return srv.cmd(cmd="send", pane=sink, text="z" * (7 << 20)).get("bytes")
+
+
+if not MEASURE:
+    most, still, _ = beside("40 large requests that never end", lambda: unfinished(40, 4))
+    print(f"      the server grew by {most} MiB, {still} of them stayed")
+    ok("together they hold no more than they may", most < 200, most)
+    ok("some are let go, not all", 0 < still < 40, still)
+    ok("a large message arrives whole after them", large_message() == 7 << 20)
+    _, still, got = beside("a large message and three such requests", lambda: unfinished(3, 1, large_message))
+    ok("which fit together", got == [7 << 20] and still == 3, (got, still))
 if not MEASURE:
     s = srv.connect()
     for part in (b'{"cm', b'd":"li', b'st"}', b"\n"):

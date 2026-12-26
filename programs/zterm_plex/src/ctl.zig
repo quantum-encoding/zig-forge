@@ -19,7 +19,9 @@
 //!
 //! The mux draws and types from the loop that serves this socket, so it never
 //! waits for a client (`Clients`) nor for a program to read what is typed
-//! (`tendInput`). A `send` is answered when its pane has the text.
+//! (`tendInput`). A `send` is answered when its pane has the text. Input the
+//! terminal takes none of for 0.25 s is DROPPED: a sender is told, keys and
+//! pastes typed at the mux go without a word.
 //!
 //! Socket: $ZTERM_SOCKET, else /tmp/zterm-<uid>.sock (same default as zterm,
 //! a path another zterm still answers on is left to it, and this mux then

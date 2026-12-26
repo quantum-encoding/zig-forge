@@ -213,6 +213,15 @@ try:
         lg = launch(kind); rc = message("still\nhere"); got = logged(lg)
         check(f"an agent that stays gets a multi-line message whole, in one paste {kind}".strip(), rc["receipt"] == "written"
               and got.startswith(b"\x1b[200~") and got.endswith(b"still\nhere\x1b[201~\r") and got.count(b"\x1b") == 2, (rc, got))
+    # The agent reads the paste, stops reading while somebody else types more than the
+    # terminal holds, and exits before the CR.
+    lg = launch(); mark = f"{base}/ran-full"; res = {}
+    a = threading.Thread(target=one, args=("a", f"AGENT-MUTE\ntouch {mark}\nbye")); a.start()
+    wait_for(lambda: b"AGENT-MUTE" in open(lg, "rb").read(), 5)
+    req(ctl_sock, f"send {ap} " + "w" * 20000); a.join()
+    check("an agent that leaves with its terminal full, before the CR: failed, not written",
+          res["a"]["receipt"] == "failed" and "NOT submitted" in res["a"]["error"], res)
+    check("…and the shell behind it is given no Enter", left_alone(mark), capture(ap)[-400:])
     J(ctl_sock, {"cmd": "kill", "pane": ap})
 
     # ── a pane whose shell EXITS must not spin the server. The pre-fix loop

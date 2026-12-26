@@ -127,6 +127,14 @@ pub const InputQueue = struct {
         }
     }
 
+    /// Take out one byte, the one that was given as number `at` (from 0),
+    /// unless the terminal has it already.
+    pub fn takeOut(self: *InputQueue, at: u64) void {
+        if (at < self.taken) return;
+        _ = self.bytes.orderedRemove(self.off + @as(usize, @intCast(at - self.taken)));
+        self.taken += 1;
+    }
+
     /// Give up all of it.
     pub fn clear(self: *InputQueue) void {
         self.taken = self.given;

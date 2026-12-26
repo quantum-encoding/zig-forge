@@ -54,9 +54,16 @@
 //!
 //! The server never waits for a client. A connection may say nothing for 5 s;
 //! 256 may be silent or unfinished at a time, then the oldest goes. A request
-//! without its newline is taken as it is 0.5 s after its last byte. An answer
-//! is sent as its client reads, and given up when it takes nothing for 2 s; an
-//! attached client that falls 256 KiB behind has 0.25 s to catch up.
+//! without its newline is taken as it is 0.5 s after its last byte. Requests
+//! still arriving may hold 64 MiB together, then the largest goes, one that has
+//! gone quiet first. An answer is sent as its client reads, and given up when
+//! it takes nothing for 2 s; an attached client that falls 256 KiB behind has
+//! 0.25 s to catch up.
+//!
+//! Nor does it wait for the program in a pane. Input the program does not read
+//! yet waits its turn, up to 16 MiB. When the terminal has taken none of it for
+//! 0.25 s, all that still waits is DROPPED: keys and pastes from an attach or a
+//! viewer without a word, a JSON or runner `send` with an error that says so.
 //!
 //! ## Running it
 //!
@@ -1338,12 +1345,13 @@ const Server = struct {
             }
             // A message for an agent goes to nobody else: before each part of
             // it the agent is looked for again.
-            for (self.submits.items) |*s| if (s.agent != 0 and s.state == .typing and s.pane_id == p.id) {
-                const pt = if (p.spane().pty) |*x| x else break;
-                const raw = if (pt.inputState()) |i| i.raw else false;
+            for (self.submits.items) |*s| {
+                if (s.agent == 0 or s.conn == -2 or s.pane_id != p.id or p.input().taken >= s.end) continue;
+                if (s.state != .typing and s.state != .entering) continue;
+                const raw = if (p.spane().pty) |*pt| (if (pt.inputState()) |i| i.raw else false) else false;
                 if (!raw or !self.recipientPresent(s, p)) self.takeBack(s, p, GONE);
                 break;
-            };
+            }
             switch (p.input().tend(p.fd, now)) {
                 .empty => {},
                 .waiting => |ns| next = @min(next, ns),
@@ -2337,9 +2345,11 @@ const Server = struct {
     /// agent still there, then tell the sender. Input the terminal keeps
     /// would be read by the shell once the agent exits.
     fn takeBack(self: *Server, s: *Submit, p: *Pane, why: []const u8) void {
-        // Once the paste has shown, all of it was read: what is unread since
-        // is somebody else's typing.
-        if (s.state != .queued and !s.landed) {
+        // Once the paste has shown, or the CR was given, all of the paste was
+        // read: what is unread since is somebody else's typing.
+        if (s.state == .entering) {
+            p.input().takeOut(s.end - 1);
+        } else if (s.state != .queued and !s.landed) {
             p.input().clear();
             if (p.spane().pty) |*pt| pt.discardInput();
         }
@@ -2367,6 +2377,8 @@ const Server = struct {
     /// receipt. What stays possible is an agent dying in the instant between
     /// reading the probe and reading the text.
     fn stepAgentSubmit(self: *Server, s: *Submit, p: *Pane, now: u64) void {
+        // An agent may leave because of the message: it was submitted.
+        if (s.state == .entering and p.input().taken >= s.end) return self.entered(s, p);
         if (now < s.next_check) return;
         s.next_check = now + INPUT_CHECK_NS;
         const pane = p.spane();
@@ -2422,7 +2434,7 @@ const Server = struct {
                 s.state = .pasted;
                 s.deadline = now + settleNs(s.payload.len);
             },
-            .entering => self.entered(s, p),
+            .entering => {}, // `tendInput` gives up if it takes too long
             .pasted => {
                 if (!s.landed) {
                     if (self.screenNorm(p)) |screen| {
@@ -3540,6 +3552,50 @@ test "a clipboard event carries the application's base64 as written, or nothing"
     try testing.expect(f("c;aGk\x07=") == null); // BEL would end the client's OSC
     try testing.expect(f("c;\x1b]0;owned") == null);
     try testing.expect(f("c;aGk=?") == null);
+}
+
+test "a CR still in the queue does not outlive the agent it was for; others' keys do" {
+    if (sys.is_windows) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const h = capi.createInArgv(24, 80, &.{ "/bin/sleep", "30" }, null, false, &.{}, null) orelse return error.NoPane;
+    defer capi.zterm_destroy(h);
+    for ([_]bool{ true, false }) |landed| {
+        // A pipe in the terminal's place shows what is typed.
+        var typed: [2]c_int = undefined;
+        var asker: [2]c_int = undefined;
+        try std.testing.expect(c.pipe(&typed) == 0);
+        defer for (typed) |f| {
+            _ = c.close(f);
+        };
+        try std.testing.expect(c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &asker) == 0);
+        defer _ = c.close(asker[1]);
+        for (typed ++ asker) |f| sys.setNonblock(f);
+
+        var srv: Server = .{ .alloc = alloc, .pid = 0, .agent_env = null, .clients = .{ .alloc = alloc } };
+        defer {
+            srv.panes.deinit(alloc);
+            srv.submits.deinit(alloc);
+            srv.clients.deinit();
+        }
+        try srv.panes.append(alloc, .{ .id = 1, .handle = h, .fd = typed[1] });
+        const p = &srv.panes.items[0];
+        p.input().* = .{ .given = 102, .taken = 100, .moved_ns = nowNs() };
+        defer {
+            p.input().deinit(alloc);
+            p.input().* = .{};
+        }
+        try p.input().bytes.appendSlice(alloc, "\rk");
+        // No process has the pipe in its foreground: the agent is gone.
+        try srv.submits.append(alloc, .{ .pane_id = 1, .conn = asker[0], .proto = .runner, .payload = try alloc.dupe(u8, "hi"), .paste = true, .enter = true, .agent = 1, .state = .entering, .end = 101, .landed = landed });
+        _ = srv.tendInput(nowNs());
+
+        var buf: [512]u8 = undefined;
+        try std.testing.expectEqualStrings("k", buf[0..try sys.read(typed[0], &buf)]);
+        try std.testing.expectEqual(p.input().given, p.input().taken);
+        const answer = buf[0..try sys.read(asker[1], &buf)];
+        try std.testing.expect(std.mem.indexOf(u8, answer, "\"receipt\":\"failed\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, answer, "NOT submitted") != null);
+    }
 }
 
 test "runner socket path follows baton's home_base tiers" {
