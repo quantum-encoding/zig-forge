@@ -44,6 +44,20 @@ pub const ZipArchive = struct {
     owns_data: bool,
     allocator: std.mem.Allocator,
     filenames: [][]const u8, // owned copies of filenames
+    index: Index,
+
+    /// Part names are equal if they differ only in ASCII case (ECMA-376
+    /// Part 2, 6.2.2.3).
+    const Index = std.HashMapUnmanaged([]const u8, u32, struct {
+        pub fn hash(_: @This(), name: []const u8) u64 {
+            var h = std.hash.Wyhash.init(0);
+            for (name) |c| h.update(&.{std.ascii.toLower(c)});
+            return h.final();
+        }
+        pub fn eql(_: @This(), a: []const u8, b: []const u8) bool {
+            return std.ascii.eqlIgnoreCase(a, b);
+        }
+    }, 80);
 
     const EOCD_SIGNATURE: u32 = 0x06054b50;
     const CD_SIGNATURE: u32 = 0x02014b50;
@@ -87,6 +101,9 @@ pub const ZipArchive = struct {
             allocator.free(filenames);
         }
 
+        var index: Index = .empty;
+        errdefer index.deinit(allocator);
+
         var offset: usize = cd_offset;
         while (i < cd_entries) : (i += 1) {
             if (offset + 46 > data.len) return ZipError.CorruptArchive;
@@ -106,6 +123,16 @@ pub const ZipArchive = struct {
             const name_src = data[offset + 46 .. offset + 46 + name_len];
             const name_copy = allocator.dupe(u8, name_src) catch return ZipError.OutOfMemory;
             filenames[i] = name_copy;
+            // Which of two entries counts differs from reader to reader.
+            const slot = index.getOrPut(allocator, name_copy) catch |err| {
+                allocator.free(name_copy);
+                return err;
+            };
+            if (slot.found_existing) {
+                allocator.free(name_copy);
+                return ZipError.CorruptArchive;
+            }
+            slot.value_ptr.* = @intCast(i);
 
             entries[i] = .{
                 .filename = name_copy,
@@ -116,7 +143,7 @@ pub const ZipArchive = struct {
                 .crc32 = crc,
             };
 
-            offset += 46 + name_len + extra_len + comment_len;
+            offset += @as(usize, 46) + name_len + extra_len + comment_len;
         }
 
         return .{
@@ -125,14 +152,12 @@ pub const ZipArchive = struct {
             .owns_data = false,
             .allocator = allocator,
             .filenames = filenames,
+            .index = index,
         };
     }
 
     pub fn findEntry(self: *const ZipArchive, name: []const u8) ?*const Entry {
-        for (self.entries) |*entry| {
-            if (std.mem.eql(u8, entry.filename, name)) return entry;
-        }
-        return null;
+        return &self.entries[self.index.get(name) orelse return null];
     }
 
     pub fn extract(self: *const ZipArchive, entry: *const Entry) ZipError![]u8 {
@@ -155,6 +180,7 @@ pub const ZipArchive = struct {
         const data_end: u64 = data_start + @as(u64, entry.compressed_size);
 
         if (data_end > self.data.len) return ZipError.CorruptArchive;
+        if (!std.mem.eql(u8, self.data[lh + 30 ..][0..local_name_len], entry.filename)) return ZipError.CorruptArchive;
 
         // data_end <= data.len (a usize), so both casts are in range.
         const compressed = self.data[@as(usize, @intCast(data_start))..@as(usize, @intCast(data_end))];
@@ -174,6 +200,7 @@ pub const ZipArchive = struct {
     }
 
     pub fn close(self: *ZipArchive) void {
+        self.index.deinit(self.allocator);
         for (self.filenames) |f| {
             self.allocator.free(f);
         }
@@ -191,13 +218,24 @@ pub const ZipArchive = struct {
         const min_offset: usize = if (data.len >= 22) data.len - 22 else return null;
         const max_search: usize = if (data.len > 65557) data.len - 65557 else 0;
 
+        // The archive's comment may hold the signature too. The record whose
+        // comment ends with the file is the one, and two of them are none;
+        // without such a record it is the last.
+        var exact: ?usize = null;
+        var last: ?usize = null;
         var offset: usize = min_offset;
         while (offset >= max_search) {
-            if (readU32(data, offset) == EOCD_SIGNATURE) return offset;
+            if (readU32(data, offset) == EOCD_SIGNATURE) {
+                if (offset + 22 + readU16(data, offset + 20) == data.len) {
+                    if (exact != null) return null;
+                    exact = offset;
+                }
+                if (last == null) last = offset;
+            }
             if (offset == 0) break;
             offset -= 1;
         }
-        return null;
+        return exact orelse last;
     }
 
     fn inflate(allocator: std.mem.Allocator, compressed: []const u8, uncompressed_size: u32) ZipError![]u8 {

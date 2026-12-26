@@ -196,12 +196,19 @@ pub const Transcript = struct {
     init: []const u8,
     reply: []const u8,
 
+    fn fields(t: *const Transcript) [7][]const u8 {
+        return .{ t.client_version, t.server_version, t.client_kexinit, t.server_kexinit, t.host_key, t.init, t.reply };
+    }
+
+    /// The text that `hash` is the SHA-256 of. It has the secret in it.
+    pub fn write(t: *const Transcript, shared: *const Shared, w: *wire.Writer) wire.Writer.Full!void {
+        for (t.fields()) |field| try w.string(field);
+        try w.bytes(shared.encoded());
+    }
+
     pub fn hash(t: *const Transcript, shared: *const Shared) [32]u8 {
         var h = Sha256.init(.{});
-        for ([_][]const u8{
-            t.client_version, t.server_version, t.client_kexinit, t.server_kexinit,
-            t.host_key,       t.init,           t.reply,
-        }) |field| {
+        for (t.fields()) |field| {
             var len: [4]u8 = undefined;
             std.mem.writeInt(u32, &len, @intCast(field.len), .big);
             h.update(&len);
@@ -211,6 +218,17 @@ pub const Transcript = struct {
         return h.finalResult();
     }
 };
+
+/// The hash of a text of `Transcript.write`, if it is of an exchange with this host key. The key has the same
+/// place in it whatever the method.
+pub fn hashFor(text: []const u8, host_key: []const u8) ?[32]u8 {
+    var r: wire.Reader = .init(text);
+    for (0..4) |_| _ = r.string() catch return null;
+    if (!std.mem.eql(u8, r.string() catch return null, host_key)) return null;
+    var h: [32]u8 = undefined;
+    Sha256.hash(text, &h, .{});
+    return h;
+}
 
 /// RFC 4253 section 7.2. `letter` is 'A' to 'F'.
 pub fn deriveKey(out: []u8, shared: *const Shared, exchange_hash: *const [32]u8, letter: u8, session_id: *const [32]u8) void {

@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const wire = @import("wire.zig");
+const kex = @import("kex.zig");
 const Ed25519 = std.crypto.sign.Ed25519;
 
 pub const algorithm = "ssh-ed25519";
@@ -114,6 +115,8 @@ pub const Signer = struct {
     public: PublicKey,
     context: *const anyopaque,
     signFn: *const fn (*const anyopaque, []const u8) error{SigningFailed}![64]u8,
+    /// For a host key: is given the whole exchange, whose hash it is to sign. Without it `signFn` gets the hash.
+    exchangeFn: ?*const fn (*const anyopaque, *const kex.Transcript, *const kex.Shared) error{SigningFailed}![64]u8 = null,
 
     pub fn sign(s: Signer, message: []const u8) error{SigningFailed}![64]u8 {
         return s.signFn(s.context, message);
