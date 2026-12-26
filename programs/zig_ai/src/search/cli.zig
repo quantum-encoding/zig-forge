@@ -14,11 +14,8 @@ const types = @import("types.zig");
 const grok_search = @import("grok_search.zig");
 const pricing = @import("../agent/pricing.zig");
 
-// C file functions for Zig 0.16 compatibility
-const FILE = std.c.FILE;
-extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
-extern "c" fn fclose(stream: *FILE) c_int;
-extern "c" fn fwrite(ptr: [*]const u8, size: usize, nmemb: usize, stream: *FILE) usize;
+const reply = @import("../reply.zig");
+const sources = @import("../sources.zig");
 
 pub const SearchConfig = struct {
     mode: types.SearchMode = .web_search,
@@ -203,7 +200,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
         .enable_video_understanding = config.enable_video_understanding,
     };
 
-    std.debug.print("[{s}] Searching: {s}\n\n", .{ config.mode.displayName(), q });
+    std.debug.print("[{s}] Searching: {f}\n\n", .{ config.mode.displayName(), reply.lines(q) });
 
     // Execute search
     var result = grok_search.search(allocator, api_key, request) catch |err| {
@@ -216,19 +213,9 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
         try outputJson(allocator, &result, config.mode);
     } else {
         // Print content
-        std.debug.print("{s}\n", .{result.content});
+        std.debug.print("{f}\n", .{reply.lines(result.content)});
 
-        // Print sources
-        if (config.show_sources and result.sources.len > 0) {
-            std.debug.print("\n--- Sources ({d}) ---\n", .{result.sources.len});
-            for (result.sources, 1..) |src, idx| {
-                if (src.title.len > 0) {
-                    std.debug.print("{d}. {s}\n   {s}\n", .{ idx, src.title, src.uri });
-                } else {
-                    std.debug.print("{d}. {s}\n", .{ idx, src.uri });
-                }
-            }
-        }
+        if (config.show_sources) sources.show(result.sources);
 
         // Print usage stats
         if (result.input_tokens > 0 or result.output_tokens > 0) {
@@ -274,89 +261,31 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
     // Save to file if requested
     if (config.output_file) |path| {
-        try saveToFile(path, result.content);
+        try reply.save(path, result.content);
         std.debug.print("\nSaved to: {s}\n", .{path});
     }
 }
 
-fn outputJson(allocator: std.mem.Allocator, result: *types.SearchResponse, mode: types.SearchMode) !void {
-    var json_buf: std.ArrayListUnmanaged(u8) = .empty;
-    defer json_buf.deinit(allocator);
-
-    try json_buf.appendSlice(allocator, "{\"mode\":\"");
-    try json_buf.appendSlice(allocator, mode.toString());
-    try json_buf.appendSlice(allocator, "\",\"content\":\"");
-    try escapeJsonString(allocator, &json_buf, result.content);
-
-    try json_buf.appendSlice(allocator, "\",\"sources\":[");
-    for (result.sources, 0..) |src, idx| {
-        if (idx > 0) try json_buf.append(allocator, ',');
-        try json_buf.appendSlice(allocator, "{\"title\":\"");
-        try escapeJsonString(allocator, &json_buf, src.title);
-        try json_buf.appendSlice(allocator, "\",\"uri\":\"");
-        try escapeJsonString(allocator, &json_buf, src.uri);
-        try json_buf.appendSlice(allocator, "\"}");
-    }
-
-    const tokens_part = try std.fmt.allocPrint(allocator,
-        \\],"input_tokens":{d},"output_tokens":{d},"reasoning_tokens":{d},"cached_tokens":{d}
-    , .{ result.input_tokens, result.output_tokens, result.reasoning_tokens, result.cached_tokens });
-    defer allocator.free(tokens_part);
-    try json_buf.appendSlice(allocator, tokens_part);
-
-    // Server-side tool usage
-    if (result.tool_usage.total() > 0) {
-        const tu = try std.fmt.allocPrint(allocator,
-            \\,"tool_usage":{{"web_search":{d},"x_search":{d},"code_execution":{d},"view_image":{d},"view_x_video":{d},"collections_search":{d},"mcp":{d}}}
-        , .{
-            result.tool_usage.web_search_calls,
-            result.tool_usage.x_search_calls,
-            result.tool_usage.code_execution_calls,
-            result.tool_usage.view_image_calls,
-            result.tool_usage.view_x_video_calls,
-            result.tool_usage.collections_search_calls,
-            result.tool_usage.mcp_calls,
-        });
-        defer allocator.free(tu);
-        try json_buf.appendSlice(allocator, tu);
-    }
-
-    try json_buf.append(allocator, '}');
-
-    std.debug.print("{s}\n", .{json_buf.items});
-}
-
-fn saveToFile(path: []const u8, content: []u8) !void {
-    var path_buf: [4096]u8 = undefined;
-    if (path.len >= path_buf.len) return error.InvalidArgument;
-    @memcpy(path_buf[0..path.len], path);
-    path_buf[path.len] = 0;
-    const path_z: [*:0]const u8 = path_buf[0..path.len :0];
-
-    const file = fopen(path_z, "w") orelse return error.IoError;
-    defer _ = fclose(file);
-    _ = fwrite(content.ptr, 1, content.len, file);
-}
-
-fn escapeJsonString(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(u8), s: []const u8) !void {
-    for (s) |c| {
-        switch (c) {
-            '"' => try list.appendSlice(allocator, "\\\""),
-            '\\' => try list.appendSlice(allocator, "\\\\"),
-            '\n' => try list.appendSlice(allocator, "\\n"),
-            '\r' => try list.appendSlice(allocator, "\\r"),
-            '\t' => try list.appendSlice(allocator, "\\t"),
-            else => {
-                if (c < 0x20) {
-                    var hex_buf: [6]u8 = undefined;
-                    const hex = try std.fmt.bufPrint(&hex_buf, "\\u{x:0>4}", .{c});
-                    try list.appendSlice(allocator, hex);
-                } else {
-                    try list.append(allocator, c);
-                }
-            },
-        }
-    }
+fn outputJson(allocator: std.mem.Allocator, result: *const types.SearchResponse, mode: types.SearchMode) !void {
+    const used = result.tool_usage;
+    try reply.printJson(allocator, .{
+        .mode = mode.toString(),
+        .content = result.content,
+        .sources = result.sources,
+        .input_tokens = result.input_tokens,
+        .output_tokens = result.output_tokens,
+        .reasoning_tokens = result.reasoning_tokens,
+        .cached_tokens = result.cached_tokens,
+        .tool_usage = .{
+            .web_search = used.web_search_calls,
+            .x_search = used.x_search_calls,
+            .code_execution = used.code_execution_calls,
+            .view_image = used.view_image_calls,
+            .view_x_video = used.view_x_video_calls,
+            .collections_search = used.collections_search_calls,
+            .mcp = used.mcp_calls,
+        },
+    });
 }
 
 fn printHelp() void {
