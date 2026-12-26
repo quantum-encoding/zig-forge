@@ -480,6 +480,76 @@ test "a log damaged anywhere but in its last batch is not used, and stays as it 
     }
 }
 
+test "wherever a start ends early, the next one knows that the end was lost" {
+    const s = try Scratch.init();
+    defer s.deinit();
+    _ = try sample(s);
+    const whole = try s.bytes("raft.log");
+    defer gpa.free(whole);
+    // Ends at its `left`th change of the file.
+    const Early = struct {
+        inner: wal.File,
+        left: usize,
+
+        const Early = @This();
+        fn of(ctx: *anyopaque) !*Early {
+            const self: *Early = @ptrCast(@alignCast(ctx));
+            if (self.left == 0) return error.Early;
+            self.left -= 1;
+            return self;
+        }
+        fn file(self: *Early) wal.File {
+            return .{ .ctx = self, .vtable = &.{ .read = read, .write = write, .sync = sync, .size = size, .cut = cut, .aside = aside } };
+        }
+        fn read(ctx: *anyopaque, at: u64, into: []u8) !void {
+            const self: *Early = @ptrCast(@alignCast(ctx));
+            return self.inner.vtable.read(self.inner.ctx, at, into);
+        }
+        fn size(ctx: *anyopaque) !u64 {
+            const self: *Early = @ptrCast(@alignCast(ctx));
+            return self.inner.vtable.size(self.inner.ctx);
+        }
+        fn write(ctx: *anyopaque, at: u64, b: []const u8) !void {
+            const self = try of(ctx);
+            return self.inner.vtable.write(self.inner.ctx, at, b);
+        }
+        fn sync(ctx: *anyopaque) !void {
+            _ = try of(ctx);
+        }
+        fn cut(ctx: *anyopaque, to: u64) !void {
+            const self = try of(ctx);
+            return self.inner.vtable.cut(self.inner.ctx, to);
+        }
+        fn aside(ctx: *anyopaque, _: u64, _: u64) !void {
+            _ = try of(ctx);
+        }
+    };
+    for (0..10) |left| {
+        try s.put("raft.log", whole[0 .. whole.len - 1]);
+        {
+            var dir = try disk.Dir.open(s.path, false, 1, &three, @splat(7));
+            defer dir.close();
+            var early: Early = .{ .inner = dir.file(), .left = left };
+            var restored: raft.Raft.Restored = .{};
+            if (wal.Log.open(gpa, early.file(), 1, &three, &restored)) |log| {
+                var l = log;
+                l.deinit();
+                for (restored.log.items) |e| gpa.free(e.data);
+                restored.log.deinit(gpa);
+                try testing.expect(left > 5);
+            } else |err| try testing.expectEqual(error.Early, err);
+        }
+        var o: Opened = undefined;
+        try o.open(s.path, false);
+        defer o.close();
+        try expectState(o.restored, 2);
+        try testing.expect(o.restored.lost_end);
+        const p = try s.child("raft.log.damaged-0");
+        defer gpa.free(p);
+        _ = std.c.unlink(p);
+    }
+}
+
 test "after a cut the log goes on" {
     const s = try Scratch.init();
     defer s.deinit();
@@ -1562,6 +1632,7 @@ test "clients leave room for the other nodes" {
     testing.log_level = .err;
     // Both ends are in this process.
     net.allowFiles(2048);
+    if (net.fileLimit() < 1400) return error.SkipZigTest;
     const s = try Scratch.init();
     defer s.deinit();
     const peer: node.Peer = .{ .id = 2, .address = .{ .ip = .{ 127, 0, 0, 1 }, .port = 1 } };
@@ -1586,7 +1657,7 @@ test "clients leave room for the other nodes" {
     try testing.expectEqual(1, peers);
 }
 
-test "without files left a node waits, and takes who called when there are some" {
+test "without files left a node waits, and takes callers when there are some" {
     testing.log_level = .err;
     const s = try Scratch.init();
     defer s.deinit();
@@ -1609,6 +1680,9 @@ test "without files left a node waits, and takes who called when there are some"
     try testing.expectEqual(0, n.conns.count());
     // Not asked for again before then.
     try testing.expect(n.accept_after > n.now);
+    // Who called before is still there on Linux, and dropped on macOS.
+    const again = net.connect(n.address) orelse return error.NoConnection;
+    defer _ = std.c.close(again);
     while (n.conns.count() == 0) try patience.turn(n);
 }
 

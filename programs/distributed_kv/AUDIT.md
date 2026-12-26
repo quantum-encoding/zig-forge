@@ -1,10 +1,11 @@
 # Audit of distributed_kv
 
-26 December 2026. The program as it was at commit ce959542 did not do what its README said and was built anew. **The
-new code was written and attacked by the same author**: whoever wants to rely on it should have it read by another.
-Zig 0.17.0 with the forge's patch, Linux x86_64; the tests on macOS (aarch64) too.
+26 December 2026. The program as it was at commit ce959542 did not do what its README said and was built anew. The
+new code was attacked by its author, then read and attacked by somebody else, who found what the author had not seen;
+what is written since then was again checked by its author only. Zig 0.17.0 with the forge's patch, Linux x86_64; the
+tests on macOS (aarch64) too.
 
-**Verdict:** it does what the README says, within the limits there. Not promoted before someone else has read it.
+**Verdict:** it does what the README says, within the limits there. Not promoted.
 
 ## What was wrong before
 
@@ -47,9 +48,31 @@ see in runs of 25 s; the simulator sees both.
 - Answers of one turn were not counted: clients could make a node use much more memory than its limit.
 - A connection to another node that was cut off could take minutes to come back.
 
+## What the second reader found
+
+All of it was shown with programs, on real disks, networks and processes, and is mended unless it says otherwise.
+The simulator could see hardly any of it; it can now, where the last column names it.
+
+| | Now | Seen by |
+|---|---|---|
+| After a sync that failed, a restart believed what only the system's memory held; confirmed writes were lost later | the last batch is written again before it counts | simulator, a disk that fails once |
+| A follower whose last entry was damaged never got it back, and leader and follower sent messages without a pause | the leader takes back what it believed | simulator |
+| A node with an older copy of its log loses confirmed writes | **stays**: a node can't know. It is refused where the same leader still leads | test |
+| Nodes with different lists of nodes had two leaders | they don't speak to each other, and a new node ends; groups that never meet **stay** two clusters | test, four processes |
+| One jump of the leader's clock moved the time in the log for ever | the leader's clock counts within five seconds of the others'; with one node, or when most jump, it **stays** | simulator |
+| With a full disk each start left another file, and after 1,000 there was no start | an unfinished copy is removed | test |
+| Values of 1 MiB were sent again at each heartbeat, so that slower networks carried nothing else | once, until an election's time without a sign | test; 4, 8 and 20 Mbit/s |
+| After a break of the network nodes found each other minutes later | a connection whose bytes nobody acknowledges is made anew | a break of 56 s: 1.2 s |
+| `LogFull` for a write that had been carried out | answered from the session; what is uncertain ends as `Timeout` | simulator |
+| A start took minutes on a torn value full of false headers | a header has its own checksum | test |
+| With 256 files for the process clients left none for the other nodes | the number of clients follows the limit | test |
+| An entry that a version can't read ended every node | it is not taken | test |
+| Many long lists cost a leader its office | one long list in a turn, single keys first | test: others wait 125 ms, before 1.9 s |
+
 ## What stays
 
-- The limits in the README: the log is never shortened, the nodes are fixed, a node without its log can't come back.
+- The limits in the README: the log is never shortened, the nodes are fixed, a node without its log, or with an older
+  one, can't come back.
 - Who has the peers' key can do anything to the cluster.
 - A client that is not answered for long may have its session forgotten after 10,000 others: then it is told
   `SessionLost`, and can't know whether its last write was carried out.
@@ -58,6 +81,8 @@ see in runs of 25 s; the simulator sees both.
 
 ## What was not checked
 
-- Real loss of power, and disks that say yes to a flush too early.
-- Networks between real machines: all processes ran on one.
+- Disks that say yes to a flush too early. Cuts of the power were played through by the second reader, on ext4, xfs and
+  btrfs, with the program as it was before the changes above.
+- Networks between real machines: all processes ran on one, some with a slow or broken network between them.
+- Bandwidth and connections are not in the simulator, nor nodes with different lists of nodes.
 - macOS: only the tests were run there. Zig 0.16: nothing was built with it.

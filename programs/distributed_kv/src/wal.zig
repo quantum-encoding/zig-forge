@@ -107,21 +107,22 @@ pub const Log = struct {
             self.size += batch_header + records.len;
             self.number += 1;
         }
+        if (self.size < size and try self.batchBehind(size)) return error.DamagedLog;
+        // Those before it were durable when it was begun.
+        try buf.resize(gpa, @intCast(last.size));
+        try file.read(last.at, buf.items);
+        try file.vtable.write(file.ctx, last.at, buf.items);
+        try file.vtable.sync(file.ctx);
         if (self.size < size) {
-            if (try self.batchBehind(size)) return error.DamagedLog;
             self.set_aside = size - self.size;
             try file.vtable.aside(file.ctx, self.size, self.set_aside);
-            try file.vtable.cut(file.ctx, self.size);
             found.lost_end = true;
+            errdefer self.batch.deinit(gpa);
             try self.begin(1);
             try self.batch.append(gpa, 3);
-            errdefer self.batch.deinit(gpa);
+            // Over the damage, and only then is the rest cut off: until one says that something is lost, the other does.
             try sync(&self);
-        } else {
-            // Those before it were durable when it was begun.
-            try buf.resize(gpa, @intCast(last.size));
-            try file.read(last.at, buf.items);
-            try file.vtable.write(file.ctx, last.at, buf.items);
+            if (self.size < size) try file.vtable.cut(file.ctx, self.size);
             try file.vtable.sync(file.ctx);
         }
         restored.* = found;
