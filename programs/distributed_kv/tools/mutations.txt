@@ -234,3 +234,11 @@ if (waits == other_waits) x.heard > i.heard else other_waits
 if (x.to != null and now - x.moved > self.config.stuck_ms) x.state = .closed;
 --->
 if (x.to != null and now - x.moved > 1000 * @as(u64, self.config.stuck_ms)) x.state = .closed;
+=== no-files node.zig without files left a node asks again without a pause
+                self.accept_after = now + 100;
+--->
+                self.accept_after = now;
+=== attempt client.zig each attempt has the time of the first
+                        attempt *|= 2;
+--->
+                        attempt *|= 1;

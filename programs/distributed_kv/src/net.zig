@@ -66,12 +66,24 @@ pub fn listen(a: Address) !struct { c.fd_t, Address } {
     return .{ fd, .{ .ip = a.ip, .port = std.mem.bigToNative(u16, s.port) } };
 }
 
-pub fn accept(listener: c.fd_t) ?c.fd_t {
+/// Null: nobody calls. `NoRoom`: somebody may, but the system has nothing left to take them with.
+pub fn accept(listener: c.fd_t) error{NoRoom}!?c.fd_t {
     const fd = c.accept(listener, null, null);
-    if (fd < 0) return null;
+    if (fd < 0) return switch (c.errno(fd)) {
+        .AGAIN, .INTR, .CONNABORTED => null,
+        else => error.NoRoom,
+    };
     if (prepare(fd)) return fd;
     _ = c.close(fd);
     return null;
+}
+
+/// So many files may be open, if the system lets this process have them.
+pub fn allowFiles(count: u32) void {
+    var limit: c.rlimit = undefined;
+    if (c.getrlimit(.NOFILE, &limit) != 0 or limit.cur >= count) return;
+    limit.cur = @min(count, limit.max);
+    _ = c.setrlimit(.NOFILE, &limit);
 }
 
 /// Begun, not done: see `connected`.

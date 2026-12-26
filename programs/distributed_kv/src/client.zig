@@ -167,16 +167,22 @@ pub const Client = struct {
         // Here, where it can still be said what is wrong with it.
         _ = kv.Request.decode(out.written()) catch return error.Invalid;
         var tried: usize = 0;
+        // Longer after each round: a large value may need more than the first time on a slow way, however often it
+        // is sent.
+        var attempt = self.options.attempt_ms;
         while (true) {
             const now = net.monotonicMs();
             if (now >= until) return error.Timeout;
-            const r = self.once(out.written(), @min(until, now + self.options.attempt_ms)) catch |err| switch (err) {
+            const r = self.once(out.written(), @min(until, now +| attempt)) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.NoAnswer => {
                     self.hangUp();
                     self.at = (self.at + 1) % self.nodes.len;
                     tried += 1;
-                    if (tried % self.nodes.len == 0) net.pause(@min(until -| net.monotonicMs(), 100));
+                    if (tried % self.nodes.len == 0) {
+                        attempt *|= 2;
+                        net.pause(@min(until -| net.monotonicMs(), 100));
+                    }
                     continue;
                 },
             };

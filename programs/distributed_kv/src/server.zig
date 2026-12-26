@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const lib = @import("lib.zig");
+const net = @import("net.zig");
 const options = @import("options.zig");
 const fail = options.fail;
 
@@ -83,6 +84,7 @@ pub fn main(init: std.process.Init) !void {
     if (config.data_dir.len == 0) fail("--data is needed\n\n{s}", .{usage});
     config.peers = peers.items;
 
+    net.allowFiles(lib.node.max_connections + 32);
     const node = lib.Node.create(std.heap.c_allocator, config) catch |err| fail("{s}", .{switch (err) {
         error.NoDataDirectory => "the data directory is not there; a new node needs --init",
         error.NoLog => "there is no log in the data directory. A new node needs --init. One that had a log may not come back without it: it would forget what it has promised",

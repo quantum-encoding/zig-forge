@@ -843,8 +843,6 @@ const Cluster = struct {
             .create = create,
             .peer_key = peer_key,
             .client_key = client_key,
-            .heartbeat_ms = 20,
-            .election_ms = 200,
         });
         self.threads[i] = try std.Thread.spawn(.{}, run, .{self.nodes[i]});
     }
@@ -884,7 +882,7 @@ test "three nodes, their clients, and one node away" {
     var cluster: Cluster = undefined;
     try cluster.init();
     defer cluster.deinit();
-    var c = try cluster.client_(Cluster.client_key, 20_000);
+    var c = try cluster.client_(Cluster.client_key, 60_000);
     defer c.deinit();
     const v = try c.set("a", "1", 0);
     const big: [kv.max_value]u8 = @splat('b');
@@ -926,6 +924,75 @@ test "three nodes, their clients, and one node away" {
     }
 }
 
+/// Passes on what a client says at `rate` bytes in a millisecond, and the answers at once.
+const Slow = struct {
+    listener: std.c.fd_t,
+    to: net.Address,
+    rate: usize,
+    stop: std.atomic.Value(bool) = .init(false),
+
+    fn run(self: *Slow) void {
+        var left: ?std.c.fd_t = null;
+        var right: std.c.fd_t = -1;
+        var queue: std.ArrayListUnmanaged(u8) = .empty;
+        defer queue.deinit(std.heap.c_allocator);
+        var buf: [64 * 1024]u8 = undefined;
+        defer if (left) |fd| {
+            _ = std.c.close(fd);
+            _ = std.c.close(right);
+        };
+        while (!self.stop.load(.acquire)) {
+            net.pause(1);
+            if (left == null) {
+                left = (net.accept(self.listener) catch null) orelse continue;
+                right = net.connect(self.to) orelse @panic("no connection");
+                queue.clearRetainingCapacity();
+                while (!net.wait(right, true, 100)) {}
+            }
+            self.pass(left.?, right, &queue, &buf) catch {
+                _ = std.c.close(left.?);
+                _ = std.c.close(right);
+                left = null;
+            };
+        }
+    }
+    fn pass(self: *Slow, left: std.c.fd_t, right: std.c.fd_t, queue: *std.ArrayListUnmanaged(u8), buf: []u8) !void {
+        if (try net.read(left, buf[0..self.rate])) |n| try queue.appendSlice(std.heap.c_allocator, buf[0..n]);
+        const n = try net.write(right, queue.items) orelse 0;
+        std.mem.copyForwards(u8, queue.items, queue.items[n..]);
+        queue.items.len -= n;
+        const back = try net.read(right, buf) orelse return;
+        var done: usize = 0;
+        while (done < back) done += try net.write(left, buf[done..back]) orelse 0;
+    }
+};
+
+test "a large value gets through a slow way" {
+    testing.log_level = .err;
+    const s = try Scratch.init();
+    defer s.deinit();
+    const n = try node.Node.create(std.heap.c_allocator, .{ .id = 1, .listen = .{ .ip = .{ 127, 0, 0, 1 }, .port = 0 }, .peers = &.{}, .data_dir = s.path, .create = true });
+    const t = try std.Thread.spawn(.{}, Cluster.run, .{n});
+    defer {
+        n.stop();
+        t.join();
+        n.destroy();
+    }
+    const listener, const address = try net.listen(.{ .ip = .{ 127, 0, 0, 1 }, .port = 0 });
+    defer _ = std.c.close(listener);
+    // It takes half a second at least, five times as long as the first attempt.
+    var slow: Slow = .{ .listener = listener, .to = n.address, .rate = 2000 };
+    const between = try std.Thread.spawn(.{}, Slow.run, .{&slow});
+    defer {
+        slow.stop.store(true, .release);
+        between.join();
+    }
+    var c = try client.Client.init(gpa, &.{address}, .{ .timeout_ms = 20_000, .attempt_ms = 100 });
+    defer c.deinit();
+    const big: [kv.max_value]u8 = @splat('b');
+    _ = try c.set("big", &big, 0);
+}
+
 test "without keys only this machine is spoken to" {
     const here: net.Address = .{ .ip = .{ 127, 0, 0, 1 }, .port = 0 };
     const all: net.Address = .{ .ip = .{ 0, 0, 0, 0 }, .port = 0 };
@@ -956,7 +1023,7 @@ test "strangers fill the port, and a client is served all the same" {
     defer for (idle) |fd| {
         _ = std.c.close(fd);
     };
-    var c = try client.Client.init(gpa, &.{n.address}, .{ .timeout_ms = 3000 });
+    var c = try client.Client.init(gpa, &.{n.address}, .{ .timeout_ms = 60_000 });
     defer c.deinit();
     _ = try c.set("a", "1", 0);
     for (idle) |fd| _ = net.write(fd, "GET / HTTP/1.1\r\nHost: kv\r\n\r\nGET / HTTP/1.1\r\nHost: kv\r\n\r\n") catch {};
@@ -981,14 +1048,27 @@ test "strangers fill the port, and a client is served all the same" {
             answers += 1;
         }
         if (answers == 100) break;
-        if (!net.wait(x.fd, false, 3000)) return error.NoAnswer;
+        if (!net.wait(x.fd, false, 60_000)) return error.NoAnswer;
         have += (try net.read(x.fd, in[have..])) orelse 0;
     }
 }
 
+/// A test waits for what is to happen, on a busy machine too. This only ends one that would wait for ever.
+const Patience = struct {
+    end: ?u64 = null,
+
+    fn turn(p: *Patience, n: *node.Node) !void {
+        if (p.end == null) p.end = net.monotonicMs() + 60_000;
+        if (net.monotonicMs() > p.end.?) return error.NeverHappened;
+        try n.turn(1);
+    }
+};
+
 /// A client by hand, on a node whose `turn` is called here.
 const Raw = struct {
     fd: std.c.fd_t,
+    /// What the node calls the connection.
+    number: u64 = 0,
     channel: ?secure.Channel = null,
     secret: secure.Secret,
     hello: [secure.hello_size]u8,
@@ -997,17 +1077,41 @@ const Raw = struct {
         const fd = net.connect(n.address) orelse return error.NoConnection;
         const secret: secure.Secret = try .from(net.random(32));
         const hello = (secure.Hello{ .role = role, .id = id, .public = secret.public }).bytes();
-        try n.turn(1);
-        _ = try net.write(fd, &hello);
-        try n.turn(1);
-        try n.turn(1);
         var x: Raw = .{ .fd = fd, .secret = secret, .hello = hello };
+        var patience: Patience = .{};
+        while (!net.wait(fd, true, 0)) try patience.turn(n);
+        if (try net.write(fd, &hello) != hello.len) return error.NotSent;
         var theirs: [secure.hello_size]u8 = undefined;
-        if ((net.read(fd, &theirs) catch null) orelse 0 != theirs.len) return x;
+        var have: usize = 0;
+        x.number = try x.numberIn(n, &patience);
+        while (have < theirs.len) {
+            // Refused.
+            have += (net.read(fd, theirs[have..]) catch return x) orelse 0;
+            try patience.turn(n);
+        }
         x.channel = try .init(secure.no_key, secret, &hello, &theirs, true);
         if (role == .peer) try x.say(n, &.{}) else try x.ask(n, .{ .op = .{ .get = .{ .key = "a" } } });
-        try n.turn(1);
+        // Closed at once is an answer, too.
+        while (!proved(n, role, x.number) and n.conns.contains(x.number)) try patience.turn(n);
         return x;
+    }
+    /// Of this connection, by the address it calls from.
+    fn numberIn(x: *const Raw, n: *node.Node, patience: *Patience) !u64 {
+        var own: std.c.sockaddr.in = undefined;
+        var len: std.c.socklen_t = @sizeOf(std.c.sockaddr.in);
+        if (std.c.getsockname(x.fd, @ptrCast(&own), &len) != 0) return error.NoName;
+        while (true) {
+            for (n.conns.values()) |conn| {
+                var other: std.c.sockaddr.in = undefined;
+                len = @sizeOf(std.c.sockaddr.in);
+                if (std.c.getpeername(conn.fd, @ptrCast(&other), &len) == 0 and other.port == own.port) return conn.number;
+            }
+            try patience.turn(n);
+        }
+    }
+    fn proved(n: *node.Node, role: secure.Role, number: u64) bool {
+        const x = n.conns.get(number) orelse return false;
+        return x.proved and x.role == role;
     }
     fn say(x: *Raw, n: *node.Node, message: []const u8) !void {
         var out: std.ArrayListUnmanaged(u8) = .empty;
@@ -1028,6 +1132,8 @@ const Raw = struct {
 
 test "clients leave room for the other nodes" {
     testing.log_level = .err;
+    // Both ends are in this process.
+    net.allowFiles(2048);
     const s = try Scratch.init();
     defer s.deinit();
     const peer: node.Peer = .{ .id = 2, .address = .{ .ip = .{ 127, 0, 0, 1 }, .port = 1 } };
@@ -1044,14 +1150,38 @@ test "clients leave room for the other nodes" {
         if (all.items[0].channel != null) try all.items[0].ask(n, .{ .op = .{ .get = .{ .key = "a" } } });
     }
     for (all.items) |x| try testing.expect(x.channel != null);
-    var first_there = false;
-    for (n.conns.values()) |x| first_there = first_there or x.number <= 2 and x.role == .client;
-    try testing.expect(first_there);
+    try testing.expect(n.conns.contains(all.items[0].number));
     try all.append(gpa, try .call(n, .peer, 2));
     try testing.expect(all.items[all.items.len - 1].channel != null);
     var peers: usize = 0;
     for (n.conns.values()) |x| peers += @intFromBool(x.role == .peer and x.to == null and x.proved);
     try testing.expectEqual(1, peers);
+}
+
+test "without files left a node waits, and takes who called when there are some" {
+    testing.log_level = .err;
+    const s = try Scratch.init();
+    defer s.deinit();
+    const n = try node.Node.create(gpa, .{ .id = 1, .listen = .{ .ip = .{ 127, 0, 0, 1 }, .port = 0 }, .peers = &.{}, .data_dir = s.path, .create = true });
+    defer n.destroy();
+    var before: std.c.rlimit = undefined;
+    try testing.expectEqual(0, std.c.getrlimit(.NOFILE, &before));
+    const fd = net.connect(n.address) orelse return error.NoConnection;
+    defer _ = std.c.close(fd);
+    // `fd` is the first number that was free.
+    var none = before;
+    none.cur = @intCast(fd + 1);
+    try testing.expectEqual(0, std.c.setrlimit(.NOFILE, &none));
+    var patience: Patience = .{};
+    const waited = while (n.accept_after == 0) {
+        patience.turn(n) catch |err| break err;
+    } else {};
+    try testing.expectEqual(0, std.c.setrlimit(.NOFILE, &before));
+    try waited;
+    try testing.expectEqual(0, n.conns.count());
+    // Not asked for again before then.
+    try testing.expect(n.accept_after > n.now);
+    while (n.conns.count() == 0) try patience.turn(n);
 }
 
 test "answers that nobody reads have a limit" {
@@ -1072,12 +1202,12 @@ test "answers that nobody reads have a limit" {
         _ = std.c.close(x.fd);
     };
     try all[0].ask(n, .{ .op = .open });
-    for (0..5) |_| try n.turn(1);
+    var patience: Patience = .{};
+    while (n.replica.store.sessions.count() == 0) try patience.turn(n);
     try big.writer.writeInt(u64, 0, .little);
-    try (kv.Request{ .session = n.replica.store.applied, .number = 1, .op = .{ .set = .{ .key = "a", .value = value } } }).encode(&big.writer);
+    try (kv.Request{ .session = n.replica.store.sessions.keys()[0], .number = 1, .op = .{ .set = .{ .key = "a", .value = value } } }).encode(&big.writer);
     try all[0].say(n, big.written());
-    for (0..5) |_| try n.turn(1);
-    try testing.expect(n.replica.store.find("a") != null);
+    while (n.replica.store.find("a") == null) try patience.turn(n);
     // Each asks for 60 MiB, all in one turn.
     for (&all) |*x| {
         var out: std.ArrayListUnmanaged(u8) = .empty;
@@ -1087,8 +1217,9 @@ test "answers that nobody reads have a limit" {
         for (0..60) |_| try x.channel.?.seal(gpa, &out, &.{buf[0 .. 8 + b.len]});
         try testing.expectEqual(out.items.len, try net.write(x.fd, out.items));
     }
-    for (0..5) |_| {
-        try n.turn(5);
+    const asked = n.next_token;
+    while (n.next_token < asked + 10 * 60) {
+        try patience.turn(n);
         // Over the limit by what one answer made a list grow.
         try testing.expect(n.most_queued <= 40 << 20);
     }
@@ -1103,26 +1234,27 @@ test "a peer that takes nothing is called again" {
     defer s.deinit();
     const deaf, const address = try net.listen(.{ .ip = .{ 127, 0, 0, 1 }, .port = 0 });
     defer _ = std.c.close(deaf);
-    const n = try node.Node.create(gpa, .{ .id = 1, .listen = .{ .ip = .{ 127, 0, 0, 1 }, .port = 0 }, .peers = &.{.{ .id = 2, .address = address }}, .data_dir = s.path, .create = true, .stuck_ms = 200 });
+    const n = try node.Node.create(gpa, .{ .id = 1, .listen = .{ .ip = .{ 127, 0, 0, 1 }, .port = 0 }, .peers = &.{.{ .id = 2, .address = address }}, .data_dir = s.path, .create = true, .stuck_ms = 600_000 });
     defer n.destroy();
-    const fd = while (true) {
-        try n.turn(5);
-        if (net.accept(deaf)) |fd| break fd;
+    var patience: Patience = .{};
+    var heard: std.ArrayListUnmanaged(std.c.fd_t) = .empty;
+    defer heard.deinit(gpa);
+    defer for (heard.items) |fd| {
+        _ = std.c.close(fd);
     };
-    defer _ = std.c.close(fd);
-    const secret: secure.Secret = try .from(net.random(32));
-    _ = try net.write(fd, &(secure.Hello{ .role = .peer, .id = 2, .public = secret.public }).bytes());
-    // More than the system keeps for a connection.
     const x = while (true) {
-        try n.turn(5);
-        const x = n.conns.get(n.links[0].conn.?).?;
+        try patience.turn(n);
+        if (try net.accept(deaf)) |fd| {
+            try heard.append(gpa, fd);
+            const secret: secure.Secret = try .from(net.random(32));
+            _ = try net.write(fd, &(secure.Hello{ .role = .peer, .id = 2, .public = secret.public }).bytes());
+        }
+        const x = n.conns.get(n.links[0].conn orelse continue) orelse continue;
         if (x.state == .ready) break x;
     };
+    n.config.stuck_ms = 200;
     const old = x.number;
+    // More than the system keeps for a connection.
     try x.out.appendNTimes(n.gpa, 0, 16 << 20);
-    const end = net.monotonicMs() + 5000;
-    while (n.links[0].conn == null or n.links[0].conn.? == old) {
-        if (net.monotonicMs() > end) return error.StillTheOldOne;
-        try n.turn(5);
-    }
+    while (n.links[0].conn == null or n.links[0].conn.? == old) try patience.turn(n);
 }

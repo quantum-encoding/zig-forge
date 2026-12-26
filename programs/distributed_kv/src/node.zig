@@ -43,7 +43,7 @@ const max_clients = 448;
 /// Who has not proved to know a key.
 const max_strangers = 64;
 /// The rest is for the other nodes.
-const max_connections = max_clients + max_strangers + 4 * raft.max_nodes;
+pub const max_connections = max_clients + max_strangers + 4 * raft.max_nodes;
 const stranger_ms = 5000;
 const max_request = 8 + 64 + 2 * kv.max_key + kv.max_value;
 /// A message has at most this, or one entry.
@@ -118,6 +118,7 @@ pub const Node = struct {
     stopping: std.atomic.Value(bool) = .init(false),
     was: raft.Role = .follower,
     now: u64 = 0,
+    accept_after: u64 = 0,
     /// Memory of all connections' `out`, or less: small growth is counted at the end of a turn.
     queued: usize = 0,
     most_queued: usize = 0,
@@ -210,7 +211,8 @@ pub const Node = struct {
     pub fn turn(self: *Node, wait_ms: i32) !void {
         const gpa = self.gpa;
         self.polls.clearRetainingCapacity();
-        try self.polls.append(gpa, .{ .fd = self.listener, .events = c.POLL.IN, .revents = 0 });
+        // While there is no room `poll` would return at once, for nothing.
+        try self.polls.append(gpa, .{ .fd = self.listener, .events = if (self.now >= self.accept_after) c.POLL.IN else 0, .revents = 0 });
         var wait = wait_ms;
         for (self.conns.values()) |x| {
             var events: i16 = 0;
@@ -294,7 +296,10 @@ pub const Node = struct {
 
     fn accept(self: *Node, now: u64) void {
         for (0..32) |_| {
-            const fd = net.accept(self.listener) orelse return;
+            const fd = (net.accept(self.listener) catch {
+                self.accept_after = now + 100;
+                return;
+            }) orelse return;
             var strangers: usize = 0;
             var oldest: ?*Conn = null;
             for (self.conns.values()) |x| if (!x.proved and x.to == null and x.state != .closed) {
