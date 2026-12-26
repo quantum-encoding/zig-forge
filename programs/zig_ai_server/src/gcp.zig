@@ -43,71 +43,128 @@ test "the project comes from the environment, and only a proper ID" {
     }
 }
 
+/// For all threads of the server. A token provider and an HTTP client each serve one thread at a time.
 pub const GcpContext = struct {
     allocator: std.mem.Allocator,
-    http_client: hs.HttpClient,
+    clients: hs.ClientPool,
     provider: gcp_auth.TokenProvider,
     project_id: []const u8,
+    /// Guards `provider` and `failed_at`.
+    lock: std.Io.Mutex = .init,
+    failed_at: ?i64 = null,
 
-    /// Initialize GCP context via autoDetect (SA key → Metadata → ADC).
+    /// While Google's servers do not answer, one request in so many seconds waits for them. The
+    /// others would wait in turn, each for as long as the first.
+    const seconds_between_failures = 5;
+
+    /// Initialize GCP context via autoDetect (credentials file → metadata → ADC).
     pub fn init(
         allocator: std.mem.Allocator,
         project_id: []const u8,
         environ_map: *const std.process.Environ.Map,
     ) !GcpContext {
-        var http_client = try hs.HttpClient.init(allocator);
-        errdefer http_client.deinit();
-
-        const provider = try gcp_auth.autoDetect(
-            allocator,
-            &http_client,
-            gcp_auth.SCOPE_CLOUD_PLATFORM,
-            environ_map,
-        );
+        var clients: hs.ClientPool = .init(allocator, .{});
+        errdefer clients.deinit();
+        const client = try clients.acquire();
+        defer clients.release(client);
 
         return .{
+            .provider = try gcp_auth.autoDetect(allocator, client, gcp_auth.SCOPE_CLOUD_PLATFORM, environ_map),
             .allocator = allocator,
-            .http_client = http_client,
-            .provider = provider,
+            .clients = clients,
             .project_id = project_id,
         };
     }
 
     pub fn deinit(self: *GcpContext) void {
         self.provider.deinit();
-        self.http_client.deinit();
+        self.clients.deinit();
+    }
+
+    /// A copy: the provider frees its own when another thread renews it.
+    fn token(self: *GcpContext, client: *hs.HttpClient) ![]u8 {
+        const io = self.clients.io;
+        self.lock.lockUncancelable(io);
+        defer self.lock.unlock(io);
+        if (self.failed_at) |at| {
+            if (gcp_auth.epochSeconds(io) -| at < seconds_between_failures) return error.TokenUnavailable;
+        }
+        const current = self.provider.getToken(client) catch |err| {
+            self.failed_at = gcp_auth.epochSeconds(io);
+            return err;
+        };
+        self.failed_at = null;
+        return self.allocator.dupe(u8, current);
+    }
+
+    fn Answer(comptime call: anytype) type {
+        return @typeInfo(@typeInfo(@TypeOf(call)).@"fn".return_type.?).error_union.payload;
+    }
+
+    /// `call` is one of gcp_auth's `api…` functions, `rest` what it takes after the allocator.
+    fn authorized(self: *GcpContext, client: *hs.HttpClient, comptime call: anytype, rest: anytype) anyerror!Answer(call) {
+        const copy = try self.token(client);
+        defer {
+            std.crypto.secureZero(u8, copy);
+            self.allocator.free(copy);
+        }
+        var held: gcp_auth.TokenProvider = .{ .static_token = .init(copy) };
+        return @call(.auto, call, .{ &held, client, self.allocator } ++ rest);
+    }
+
+    fn pooled(self: *GcpContext, comptime call: anytype, rest: anytype) anyerror!Answer(call) {
+        const client = try self.clients.acquire();
+        defer self.clients.release(client);
+        return self.authorized(client, call, rest);
     }
 
     /// Authenticated GET
     pub fn get(self: *GcpContext, url: []const u8) !hs.HttpClient.Response {
-        return gcp_auth.apiGet(&self.provider, &self.http_client, self.allocator, url);
+        return self.pooled(gcp_auth.apiGet, .{url});
     }
 
     /// Authenticated POST
     pub fn post(self: *GcpContext, url: []const u8, body: []const u8) !hs.HttpClient.Response {
-        return gcp_auth.apiPost(&self.provider, &self.http_client, self.allocator, url, body);
+        return self.pooled(gcp_auth.apiPost, .{ url, body });
     }
 
     /// Authenticated PATCH (Firestore upsert, etc.)
     pub fn patch(self: *GcpContext, url: []const u8, body: []const u8) !hs.HttpClient.Response {
-        return gcp_auth.apiPatch(&self.provider, &self.http_client, self.allocator, url, body);
+        return self.pooled(gcp_auth.apiPatch, .{ url, body });
     }
 
     /// Authenticated PATCH with a fresh HTTP connection.
     /// Avoids stale connection pool issues after GET requests.
     pub fn patchFresh(self: *GcpContext, url: []const u8, body: []const u8) !hs.HttpClient.Response {
-        var fresh = hs.HttpClient.init(self.allocator) catch return error.HttpError;
+        var fresh: hs.HttpClient = .initWithIo(self.allocator, self.clients.io);
         defer fresh.deinit();
-        return gcp_auth.apiPatch(&self.provider, &fresh, self.allocator, url, body);
+        return self.authorized(&fresh, gcp_auth.apiPatch, .{ url, body });
     }
 
     /// Authenticated DELETE
     pub fn delete(self: *GcpContext, url: []const u8) !hs.HttpClient.Response {
-        return gcp_auth.apiDelete(&self.provider, &self.http_client, self.allocator, url);
+        return self.pooled(gcp_auth.apiDelete, .{url});
     }
 
-    /// Authenticated streaming POST — returns SSE event reader
+    /// Authenticated streaming POST. The response is read whole, and does not need the client.
     pub fn postStreaming(self: *GcpContext, url: []const u8, body: []const u8) !*hs.HttpClient.StreamingResponse {
-        return gcp_auth.apiPostStreaming(&self.provider, &self.http_client, self.allocator, url, body);
+        return self.pooled(gcp_auth.apiPostStreaming, .{ url, body });
     }
 };
+
+test "a thread has its own copy of the token" {
+    const a = std.testing.allocator;
+    var ctx: GcpContext = .{
+        .allocator = a,
+        .clients = .initWithIo(a, std.testing.io, .{}),
+        .provider = .{ .static_token = .init("ya29.test") },
+        .project_id = "test-project",
+    };
+    defer ctx.clients.deinit();
+    const client = try ctx.clients.acquire();
+    defer ctx.clients.release(client);
+    const mine = try ctx.token(client);
+    defer a.free(mine);
+    try std.testing.expectEqualStrings("ya29.test", mine);
+    try std.testing.expect(mine.ptr != ctx.provider.static_token.token.ptr);
+}
