@@ -124,6 +124,8 @@ const Disk = struct {
     }
     /// e2fsck: each file gets blocks of its own.
     fn repair(d: *Disk) !void {
+        @memcpy(d.safe, d.data);
+        for (d.inodes.items) |*n| n.safe_names = try n.names.clone(d.a);
         _ = try d.mount();
         const seen = try d.a.alloc(bool, total);
         @memset(seen, false);
@@ -155,7 +157,8 @@ const Disk = struct {
                 d.used[b.*] = true;
             }
             n.now.blocks = own;
-            n.safe.blocks = own;
+            // Nothing is under way when a disk is mounted or repaired.
+            n.safe = n.now;
             try queue.appendSlice(d.a, n.names.values());
         }
         return shared;
@@ -621,6 +624,9 @@ const Life = struct {
     /// Somebody or something puts a thing there that zpkg did not write, or damages what no state names.
     fn odd(l: *Life) !void {
         const d = l.d;
+        const size = d.size;
+        d.size = Disk.total;
+        defer d.size = size;
         counts.odd += 1;
         const n = 1 + d.r.uintLessThan(u64, 40);
         switch (d.r.uintLessThan(u8, 12)) {
@@ -851,7 +857,9 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("{t}\n", .{e});
         if (seconds < 2) if (@errorReturnTrace()) |t| std.debug.dumpErrorReturnTrace(t);
         bad += 1;
-        if (bad == 5 and !obey) break;
+        if (!obey) break;
     };
     std.debug.print("{d} lives from {d}, {d} bad; {any}\n", .{ seed - first, first, bad, counts });
+    // Whoever runs several counts only those that ended well.
+    if (bad != 0) return error.BadLives;
 }

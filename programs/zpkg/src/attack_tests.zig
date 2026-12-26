@@ -1,5 +1,5 @@
-//! An auditor's cases about full disks and leftovers, of 26 Dec 2026. Each says what has to hold. The first five are
-//! red on 39e5c407: they are findings. The others are green, and kill mutants that every suite had let live.
+//! An auditor's cases about full disks and leftovers, of 26 Dec 2026. Each says what has to hold. The first five
+//! and the last are red on 39e5c407: they are findings. The others are green, and kill mutants that every suite had let live.
 
 const std = @import("std");
 const zpkg = @import("root.zig");
@@ -205,5 +205,28 @@ test "attack: nothing goes where a folder or a database is a link or of another 
         try testing.expectEqual(0, try w.c.freeLeftovers());
         try testing.expect(w.c.left_alone.len != 0);
         try testing.expect(try fs.lstat("zpkg/dl/7.zpk") != null);
+    }
+}
+
+test "attack: with the running generation's database damaged, the whole one before it can be gone back to" {
+    for ([_]?u64{ null, 2 }) |to| {
+        var w: World = .{ .arena = undefined };
+        try w.start(&.{world.lib1});
+        defer w.end();
+        const a = w.arena.allocator();
+        _ = try w.install(&.{"libgreet"});
+        try w.repo.publish(&.{world.lib2});
+        _ = try w.upgrade();
+        const h = try w.c.fs.openWrite("zpkg/gen/3/db.json");
+        try w.c.fs.write(h, 0, "{\"signatures\":[");
+        for ([_][]const u8{ "activate", "upgrade", "rollback" }, 0..) |what, i| {
+            const e: ?anyerror = switch (i) {
+                0 => if (w.c.activate()) |_| null else |e| e,
+                1 => if (w.upgrade()) |_| null else |e| e,
+                else => if (w.c.rollback(to)) |_| null else |e| e,
+            };
+            std.debug.print("{s}: {?t}; ", .{ what, e });
+        }
+        try world.expectNames("libgreet 1.0.0", a, &w.c);
     }
 }
