@@ -1,29 +1,10 @@
-//! Quantum DNS Server CLI
-//!
-//! High-performance authoritative DNS server
-//!
-//! Usage:
-//!   dns-server [options]
-//!
-//! Options:
-//!   -c, --config <file>     Configuration file path
-//!   -z, --zone <file>       Zone file to load (can be specified multiple times)
-//!   -p, --port <port>       DNS port (default: 53)
-//!   -b, --bind <address>    Bind address (default: 0.0.0.0)
-//!   --tcp                   Enable TCP listener
-//!   --doh                   Enable DNS over HTTPS
-//!   --dot                   Enable DNS over TLS (needs --tls-cert and --tls-key)
-//!   --dnssec                Enable DNSSEC signing
-//!   -v, --verbose           Verbose output
-//!   -h, --help              Show this help
+//! dns-server: the command line of the authoritative server.
 
 const std = @import("std");
 const dns = @import("dns");
 
 const Server = dns.Server;
-const Config = dns.Config;
 const ZoneStore = dns.ZoneStore;
-const ZoneParser = dns.ZoneParser;
 
 pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.c_allocator;
@@ -40,53 +21,37 @@ pub fn main(init: std.process.Init) !void {
     var zones = ZoneStore.init(allocator);
     defer zones.deinit();
 
-    // Load zone files
-    for (args.zone_files.items) |zone_file| {
-        loadZoneFile(&zones, zone_file, args.verbose) catch |err| {
-            std.debug.print("Error loading zone file '{s}': {}\n", .{ zone_file, err });
-            return err;
+    for (args.zone_files.items) |path| {
+        var line: usize = 0;
+        zones.loadFile(init.io, path, .{}, &line) catch |err| {
+            if (line != 0) std.debug.print("{s}:{d}: {t}\n", .{ path, line, err }) else std.debug.print("{s}: {t}\n", .{ path, err });
+            std.process.exit(1);
         };
+        const zone = &zones.zones.items[zones.zones.items.len - 1];
+        var buf: [256]u8 = undefined;
+        std.debug.print("{s}: zone {s}, {d} records\n", .{ path, zone.origin.toString(&buf), zone.records.items.len });
     }
+    if (zones.zones.items.len == 0) std.debug.print("No zones: every query will be refused\n", .{});
 
-    if (zones.zones.items.len == 0) {
-        std.debug.print("Warning: No zones loaded. Server will respond with REFUSED for all queries.\n", .{});
-    }
-
-    // Build server configuration
-    var bind_addr_buf: [16]u8 = undefined;
-    const bind_addr = std.fmt.bufPrint(&bind_addr_buf, "{d}.{d}.{d}.{d}", .{
-        args.bind_address[0],
-        args.bind_address[1],
-        args.bind_address[2],
-        args.bind_address[3],
-    }) catch "0.0.0.0";
-
-    const config = Config{
+    const bind_addr = args.bind_address;
+    var server = Server.init(allocator, &zones, .{
         .listen_addr = bind_addr,
         .port = args.port,
         .tcp_port = if (args.enable_tcp) args.port else 0,
-        .rate_limit_enabled = true,
-        .rate_limit_qps = 100,
-        .cache_enabled = true,
-        .cache_size = 10000,
-    };
-
-    // Print startup banner
-    printBanner(args, &zones);
-
-    // Initialize and start server
-    var server = Server.init(allocator, &zones, config);
+        .rate_limit = args.rate_limit,
+    });
     defer server.deinit();
 
     // Set up signal handlers for graceful shutdown
     setupSignalHandlers(&server);
 
     // Start server
-    std.debug.print("Starting DNS server...\n", .{});
     server.start() catch |err| {
         std.debug.print("Server start error: {}\n", .{err});
         return err;
     };
+
+    std.debug.print("DNS on {s} port {d}\n", .{ bind_addr, args.port });
 
     var dot: DoT = undefined;
     if (args.enable_dot) {
@@ -113,7 +78,7 @@ const DoT = struct {
     server: dns.DoTServer,
     thread: std.Thread,
 
-    fn start(self: *DoT, init: std.process.Init, args: Args, listen_addr: []const u8, handler: *dns.server.QueryHandler) !void {
+    fn start(self: *DoT, init: std.process.Init, args: Args, listen_addr: []const u8, handler: *const dns.server.QueryHandler) !void {
         const a = init.arena.allocator();
         const cwd = std.Io.Dir.cwd();
         const limit: std.Io.Limit = .limited(dns.tls.credentials.max_pem_len);
@@ -142,19 +107,16 @@ const DoT = struct {
 };
 
 const Args = struct {
-    config_file: ?[]const u8 = null,
     zone_files: std.ArrayListUnmanaged([]const u8) = .empty,
     allocator: std.mem.Allocator = undefined,
     port: u16 = 53,
-    bind_address: [4]u8 = .{ 0, 0, 0, 0 },
+    bind_address: []const u8 = "0.0.0.0",
+    rate_limit: u32 = 100,
     enable_tcp: bool = true,
-    enable_doh: bool = false,
     enable_dot: bool = false,
     dot_port: u16 = 853,
     tls_cert: ?[]const u8 = null,
     tls_key: ?[]const u8 = null,
-    enable_dnssec: bool = false,
-    verbose: bool = false,
     show_help: bool = false,
 
     fn deinit(self: *Args) void {
@@ -182,44 +144,35 @@ fn parseArgs(allocator: std.mem.Allocator, init: std.process.Init) !Args {
 
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
-        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+        if (is(arg, "-h", "--help")) {
             args.show_help = true;
             return args;
-        } else if (std.mem.eql(u8, arg, "-v") or std.mem.eql(u8, arg, "--verbose")) {
-            args.verbose = true;
-        } else if (std.mem.eql(u8, arg, "--tcp")) {
-            args.enable_tcp = true;
-        } else if (std.mem.eql(u8, arg, "--doh")) {
-            args.enable_doh = true;
-        } else if (std.mem.eql(u8, arg, "--dot")) {
+        } else if (is(arg, "--no-tcp", "")) {
+            args.enable_tcp = false;
+        } else if (is(arg, "--dot", "")) {
             args.enable_dot = true;
-        } else if (std.mem.eql(u8, arg, "--dot-port") or std.mem.eql(u8, arg, "--tls-cert") or std.mem.eql(u8, arg, "--tls-key")) {
+        } else {
+            const known = is(arg, "-z", "--zone") or is(arg, "-p", "--port") or is(arg, "-b", "--bind") or is(arg, "--rate-limit", "") or
+                is(arg, "--dot-port", "") or is(arg, "--tls-cert", "") or is(arg, "--tls-key", "");
+            if (!known) fail("unknown option", arg);
             i += 1;
-            if (i >= argv.len) return error.MissingValue;
-            if (std.mem.eql(u8, arg, "--dot-port")) {
-                args.dot_port = try std.fmt.parseInt(u16, argv[i], 10);
-            } else if (std.mem.eql(u8, arg, "--tls-cert")) {
-                args.tls_cert = argv[i];
-            } else args.tls_key = argv[i];
-        } else if (std.mem.eql(u8, arg, "--dnssec")) {
-            args.enable_dnssec = true;
-        } else if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--config")) {
-            i += 1;
-            if (i < argv.len) args.config_file = argv[i];
-        } else if (std.mem.eql(u8, arg, "-z") or std.mem.eql(u8, arg, "--zone")) {
-            i += 1;
-            if (i < argv.len) {
-                try args.zone_files.append(allocator, argv[i]);
-            }
-        } else if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--port")) {
-            i += 1;
-            if (i < argv.len) {
-                args.port = std.fmt.parseInt(u16, argv[i], 10) catch 53;
-            }
-        } else if (std.mem.eql(u8, arg, "-b") or std.mem.eql(u8, arg, "--bind")) {
-            i += 1;
-            if (i < argv.len) {
-                args.bind_address = parseIPv4(argv[i]) catch .{ 0, 0, 0, 0 };
+            if (i == argv.len) fail("no value for", arg);
+            const value = argv[i];
+            if (is(arg, "-z", "--zone")) {
+                try args.zone_files.append(allocator, value);
+            } else if (is(arg, "-b", "--bind")) {
+                _ = dns.server.srv.parseAddr(value, 0) catch fail("not an IPv4 address:", value);
+                args.bind_address = value;
+            } else if (is(arg, "--tls-cert", "")) {
+                args.tls_cert = value;
+            } else if (is(arg, "--tls-key", "")) {
+                args.tls_key = value;
+            } else if (is(arg, "--rate-limit", "")) {
+                args.rate_limit = std.fmt.parseInt(u32, value, 10) catch fail("not a number:", value);
+            } else {
+                const port = std.fmt.parseInt(u16, value, 10) catch 0;
+                if (port == 0) fail("not a port:", value);
+                if (is(arg, "--dot-port", "")) args.dot_port = port else args.port = port;
             }
         }
     }
@@ -227,124 +180,31 @@ fn parseArgs(allocator: std.mem.Allocator, init: std.process.Init) !Args {
     return args;
 }
 
-fn parseIPv4(str: []const u8) ![4]u8 {
-    var result: [4]u8 = undefined;
-    var iter = std.mem.splitScalar(u8, str, '.');
-    var i: usize = 0;
-
-    while (iter.next()) |part| : (i += 1) {
-        if (i >= 4) return error.InvalidAddress;
-        result[i] = std.fmt.parseInt(u8, part, 10) catch return error.InvalidAddress;
-    }
-
-    if (i != 4) return error.InvalidAddress;
-    return result;
+fn is(arg: []const u8, short: []const u8, long: []const u8) bool {
+    return std.mem.eql(u8, arg, short) or (long.len != 0 and std.mem.eql(u8, arg, long));
 }
 
-fn loadZoneFile(zones: *ZoneStore, path: []const u8, verbose: bool) !void {
-    if (verbose) {
-        std.debug.print("Loading zone file: {s}\n", .{path});
-    }
-
-    const zone = try zones.loadFromFile(path);
-
-    if (verbose) {
-        var buf: [256]u8 = undefined;
-        const origin_str = zone.origin.toString(&buf);
-        std.debug.print("  Loaded zone: {s} ({d} records)\n", .{ origin_str, zone.records.items.len });
-    }
-}
-
-fn printBanner(args: Args, zones: *const ZoneStore) void {
-    std.debug.print(
-        \\
-        \\╔══════════════════════════════════════════════════════════════╗
-        \\║              QUANTUM DNS SERVER v1.0.0                       ║
-        \\║     High-Performance Authoritative DNS Server                ║
-        \\╠══════════════════════════════════════════════════════════════╣
-        \\
-    , .{});
-
-    std.debug.print("║  Bind Address: {d}.{d}.{d}.{d}:{d:<23}║\n", .{
-        args.bind_address[0],
-        args.bind_address[1],
-        args.bind_address[2],
-        args.bind_address[3],
-        args.port,
-    });
-
-    std.debug.print("║  Protocols:    UDP", .{});
-    if (args.enable_tcp) std.debug.print(", TCP", .{});
-    if (args.enable_doh) std.debug.print(", DoH", .{});
-    if (args.enable_dot) std.debug.print(", DoT", .{});
-    std.debug.print("{s:<23}║\n", .{""});
-
-    std.debug.print("║  DNSSEC:       {s:<35}║\n", .{
-        if (args.enable_dnssec) "Enabled" else "Disabled",
-    });
-
-    std.debug.print("║  Zones:        {d:<35}║\n", .{zones.zones.items.len});
-
-    std.debug.print("║  Cache:        10000 entries                      ║\n", .{});
-    std.debug.print("║  Rate Limit:   100 qps                            ║\n", .{});
-
-    std.debug.print(
-        \\╚══════════════════════════════════════════════════════════════╝
-        \\
-    , .{});
+fn fail(what: []const u8, arg: []const u8) noreturn {
+    std.debug.print("{s} {s} (--help lists the options)\n", .{ what, arg });
+    std.process.exit(2);
 }
 
 fn printHelp() void {
     std.debug.print(
-        \\Quantum DNS Server - High-Performance Authoritative DNS
+        \\dns-server: answers for the zones it is given
         \\
-        \\USAGE:
-        \\    dns-server [OPTIONS]
+        \\  -z, --zone <file>       A zone file (may be repeated)
+        \\  -b, --bind <address>    IPv4 address (default 0.0.0.0)
+        \\  -p, --port <port>       UDP and TCP port (default 53)
+        \\  --no-tcp                UDP only
+        \\  --rate-limit <n>        UDP answers a second to one /24 (default 100, 0 is no limit)
+        \\  --dot                   DNS over TLS 1.3
+        \\  --dot-port <port>       Its port (default 853)
+        \\  --tls-cert <file>       Certificate chain, PEM, Ed25519 or P-256
+        \\  --tls-key <file>        Its private key, PEM
+        \\  -h, --help
         \\
-        \\OPTIONS:
-        \\    -c, --config <file>     Load configuration from file
-        \\    -z, --zone <file>       Load zone file (can be repeated)
-        \\    -p, --port <port>       DNS port (default: 53)
-        \\    -b, --bind <address>    Bind address (default: 0.0.0.0)
-        \\    --tcp                   Enable TCP listener (default: on)
-        \\    --doh                   Enable DNS over HTTPS (port 443)
-        \\    --dot                   Enable DNS over TLS (TLS 1.3 only)
-        \\    --dot-port <port>       DNS over TLS port (default: 853)
-        \\    --tls-cert <file>       Certificate chain for --dot (PEM, Ed25519 or P-256)
-        \\    --tls-key <file>        Its private key (PEM)
-        \\    --dnssec                Enable DNSSEC signing
-        \\    -v, --verbose           Verbose output
-        \\    -h, --help              Show this help
-        \\
-        \\EXAMPLES:
-        \\    # Start server with zone file
-        \\    dns-server -z /etc/dns/example.com.zone
-        \\
-        \\    # Start with multiple zones
-        \\    dns-server -z example.com.zone -z example.org.zone
-        \\
-        \\    # Enable DoT and DNSSEC
-        \\    dns-server --dot --tls-cert chain.pem --tls-key key.pem --dnssec -z secure.example.zone
-        \\
-        \\    # Custom port and address
-        \\    dns-server -b 127.0.0.1 -p 5353 -z local.zone
-        \\
-        \\ZONE FILE FORMAT:
-        \\    Standard RFC 1035 zone file format:
-        \\
-        \\    $ORIGIN example.com.
-        \\    $TTL 3600
-        \\    @       IN SOA  ns1.example.com. admin.example.com. (
-        \\                    2024010101 ; serial
-        \\                    3600       ; refresh
-        \\                    900        ; retry
-        \\                    604800     ; expire
-        \\                    86400 )    ; minimum
-        \\    @       IN NS   ns1.example.com.
-        \\    @       IN NS   ns2.example.com.
-        \\    @       IN A    192.0.2.1
-        \\    www     IN A    192.0.2.2
-        \\    mail    IN MX   10 mail.example.com.
+        \\Zone files are those of RFC 1035, without $INCLUDE. One with an error is refused.
         \\
     , .{});
 }
@@ -369,7 +229,6 @@ var signal_server: ?*Server = null;
 fn handleSignal(sig: std.posix.SIG) callconv(.c) void {
     _ = sig;
     if (signal_server) |server| {
-        std.debug.print("\nReceived shutdown signal, stopping server...\n", .{});
         server.stop();
     }
 }

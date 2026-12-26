@@ -147,8 +147,7 @@ pub const Parser = struct {
                 const start_pos = self.pos;
                 const exchange = try self.parseName();
                 if (self.pos != start_pos + (rdlength - 2)) return error.InvalidRdata;
-                const total_len = 2 + exchange.len;
-                if (total_len > types.RDATA_BUFFER_SIZE) return error.BufferTooSmall;
+                const total_len = @as(usize, 2) + exchange.len;
                 @memcpy(rr.rdata[2..][0..exchange.len], exchange.wireFormat());
                 rr.rdlength = @intCast(total_len);
                 self.pos = start_pos + (rdlength - 2);
@@ -531,11 +530,10 @@ test "Parser.parseName with compression" {
         // Header (12 bytes)
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         // Name: example.com
-        0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
-        0x03, 'c', 'o', 'm',
+        0x07, 'e',  'x',  'a',  'm',  'p',  'l',  'e',  0x03, 'c',  'o',  'm',
         0x00,
         // Another name with compression pointer to offset 12
-        0x03, 'w', 'w', 'w',
+        0x03, 'w',  'w',  'w',
         0xC0, 0x0C, // Pointer to "example.com" at offset 12
     };
 
@@ -604,9 +602,12 @@ test "Message.parse full query" {
         0x00, 0x00, // NSCOUNT
         0x00, 0x00, // ARCOUNT
         // Question: google.com A IN
-        0x06, 'g', 'o', 'o', 'g', 'l', 'e',
-        0x03, 'c', 'o', 'm',
-        0x00,
+        0x06, 'g',
+        'o',  'o',
+        'g',  'l',
+        'e',  0x03,
+        'c',  'o',
+        'm',  0x00,
         0x00, 0x01, // A
         0x00, 0x01, // IN
     };
@@ -659,4 +660,12 @@ test "Message.parse: sections stay apart when one overflows its storage" {
     try std.testing.expectEqual(@as(u8, 16), msg.question_count);
     try std.testing.expectEqual(@as(u8, 1), msg.answer_count);
     try std.testing.expectEqualStrings("\x7f\x00\x00\x01", msg.answers[0].rdataSlice());
+}
+
+test "Parser.parseRecord: an MX whose exchange has the greatest length" {
+    const wire = "\x00\x00\x0f\x00\x01\x00\x00\x00\x00\x01\x01\x00\x0a" ++ "\x3f" ++ @as([63]u8, @splat('a')) ++ "\x3f" ++ @as([63]u8, @splat('a')) ++ "\x3f" ++ @as([63]u8, @splat('a')) ++ "\x3d" ++ @as([61]u8, @splat('a')) ++ "\x00";
+    var parser = Parser.init(wire);
+    const rr = try parser.parseRecord();
+    try std.testing.expectEqual(257, rr.rdlength);
+    try std.testing.expectEqual(255, types.MXRecord.fromRdata(rr.rdataSlice()).?.exchange.len);
 }
