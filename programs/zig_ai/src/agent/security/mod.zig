@@ -9,6 +9,7 @@ pub const command_parser = @import("command_parser.zig");
 pub const command_validator = @import("command_validator.zig");
 pub const sandbox = @import("sandbox.zig");
 pub const process = @import("process.zig");
+pub const beneath = @import("beneath.zig");
 
 // Re-export main types
 pub const PathValidator = path_validator.PathValidator;
@@ -33,5 +34,5 @@ pub const default_allowed_commands = sandbox.default_allowed_commands;
 pub const globMatch = command_validator.globMatch;
 pub const containsDangerousPattern = command_validator.containsDangerousPattern;
 pub const canonicalizePath = path_validator.canonicalizePath;
-pub const isLink = path_validator.isLink;
 pub const openOwn = path_validator.openOwn;
+pub const isPathWithinRoot = path_validator.isPathWithinRoot;

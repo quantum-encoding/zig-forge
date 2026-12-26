@@ -393,15 +393,15 @@ pub const StreamReader = struct {
         const self: *StreamReader = @ptrCast(@alignCast(raw orelse return false));
         if (event.done) {
             // The [DONE] sentinel: the server says the stream is whole.
-            if (!self.state.ended) self.end(null) catch return self.state.fail(common.AIError.OutOfMemory);
+            if (!self.state.ended) self.end(null) catch |err| return self.state.fail(err);
             return false;
         }
-        return self.handle(event.data) catch self.state.fail(common.AIError.OutOfMemory);
+        return self.handle(event.data) catch |err| self.state.fail(err);
     }
 
     /// Unknown events, and known ones with a field missing or mistyped, are
     /// skipped.
-    fn handle(self: *StreamReader, data: []const u8) error{OutOfMemory}!bool {
+    fn handle(self: *StreamReader, data: []const u8) exchange.ReadError!bool {
         const a = self.arena.allocator();
         const value = std.json.parseFromSliceLeaky(std.json.Value, a, data, .{ .allocate = .alloc_always }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -484,7 +484,7 @@ pub const StreamReader = struct {
     /// The server closed the stream without the closing event.
     pub fn finish(_: *StreamReader) void {}
 
-    fn end(self: *StreamReader, response: ?std.json.ObjectMap) error{OutOfMemory}!void {
+    fn end(self: *StreamReader, response: ?std.json.ObjectMap) exchange.ReadError!void {
         self.state.ended = true;
         const usage: common.UsageStats = if (response) |r| readUsage(r) else .{};
         var replay = false;

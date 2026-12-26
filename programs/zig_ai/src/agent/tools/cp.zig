@@ -8,6 +8,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
+const beneath = security.beneath;
 
 pub const CpArgs = struct {
     source: []const u8,
@@ -45,48 +46,13 @@ pub fn execute(
         return types.ToolOutput.error_result(allocator, "Source and destination are the same file");
     }
 
-    // Check source exists
-    const src_z = try allocator.allocSentinel(u8, src_path.len, 0);
-    defer allocator.free(src_z);
-    @memcpy(src_z, src_path);
-
-    const src_file = std.c.fopen(src_z.ptr, "rb") orelse {
-        return types.ToolOutput.error_result(allocator, "Source file does not exist or is not readable");
+    const total_bytes = copyFile(sandbox.files(), src_path, dst_path, args.overwrite) catch |err| {
+        return types.ToolOutput.error_result(allocator, switch (err) {
+            error.Exists => "Destination already exists (use overwrite: true to replace)",
+            error.SameFile => "Source and destination are the same file",
+            else => |e| beneath.message(e),
+        });
     };
-    defer _ = std.c.fclose(src_file);
-
-    // Check if destination already exists
-    const dst_z = try allocator.allocSentinel(u8, dst_path.len, 0);
-    defer allocator.free(dst_z);
-    @memcpy(dst_z, dst_path);
-
-    if (!args.overwrite) {
-        const existing = std.c.fopen(dst_z.ptr, "rb");
-        if (existing != null) {
-            _ = std.c.fclose(existing.?);
-            return types.ToolOutput.error_result(allocator, "Destination already exists (use overwrite: true to replace)");
-        }
-    }
-
-    // Copy file content
-    const dst_file = std.c.fopen(dst_z.ptr, "wb") orelse {
-        return types.ToolOutput.error_result(allocator, "Cannot create destination file");
-    };
-    defer _ = std.c.fclose(dst_file);
-
-    var total_bytes: usize = 0;
-    var buf: [8192]u8 = undefined;
-    while (true) {
-        const read_count = std.c.fread(&buf, 1, buf.len, src_file);
-        if (read_count > 0) {
-            const written = std.c.fwrite(&buf, 1, read_count, dst_file);
-            if (written != read_count) {
-                return types.ToolOutput.error_result(allocator, "Write error during copy");
-            }
-            total_bytes += read_count;
-        }
-        if (read_count < buf.len) break;
-    }
 
     const result = try std.fmt.allocPrint(allocator, "Copied {s} -> {s} ({d} bytes)", .{ src_path, dst_path, total_bytes });
     return types.ToolOutput{
@@ -94,6 +60,25 @@ pub fn execute(
         .content = result,
         .allocator = allocator,
     };
+}
+
+fn copyFile(files: beneath.Root, src: []const u8, dst: []const u8, overwrite: bool) (beneath.Error || error{SameFile})!usize {
+    const from_place = try files.place(src);
+    defer from_place.deinit();
+    const from = try beneath.openToRead(from_place.dir, from_place.name());
+    defer beneath.close(from);
+
+    const to_place = try files.place(dst);
+    defer to_place.deinit();
+    const to = try beneath.openToWrite(to_place.dir, to_place.name(), !overwrite);
+    defer beneath.close(to);
+
+    // Under two names it can be one file, and emptying the one would empty the other.
+    const a = beneath.info(from, "") orelse return error.ReadFailed;
+    const b = beneath.info(to, "") orelse return error.WriteFailed;
+    if (a.same(b)) return error.SameFile;
+    try beneath.empty(to);
+    return beneath.copy(from, to);
 }
 
 /// Parse arguments from JSON

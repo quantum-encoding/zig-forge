@@ -8,8 +8,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
-
-extern "c" fn ferror(file: *std.c.FILE) c_int;
+const beneath = security.beneath;
 
 pub const MvArgs = struct {
     source: []const u8,
@@ -43,101 +42,43 @@ pub fn execute(
     };
     defer allocator.free(dst_path);
 
-    // Check source exists
-    const src_z = try allocator.allocSentinel(u8, src_path.len, 0);
-    defer allocator.free(src_z);
-    @memcpy(src_z, src_path);
-
-    // Verify source exists (try as file, then as directory)
-    const src_exists = blk: {
-        if (security.isLink(src_z.ptr)) break :blk true;
-        const f = std.c.fopen(src_z.ptr, "rb");
-        if (f != null) {
-            _ = std.c.fclose(f.?);
-            break :blk true;
-        }
-        const d = std.c.opendir(src_z.ptr);
-        if (d != null) {
-            _ = std.c.closedir(d.?);
-            break :blk true;
-        }
-        break :blk false;
+    const across = move(sandbox.files(), src_path, dst_path, args.overwrite) catch |err| {
+        return types.ToolOutput.error_result(allocator, switch (err) {
+            error.Exists => "Destination already exists (use overwrite: true to replace)",
+            error.Failed => "Cannot move (a directory only takes the place of an empty one, and only files move across filesystems)",
+            else => |e| beneath.message(e),
+        });
     };
 
-    if (!src_exists) {
-        return types.ToolOutput.error_result(allocator, "Source does not exist");
-    }
-
-    // Check if destination already exists
-    const dst_z = try allocator.allocSentinel(u8, dst_path.len, 0);
-    defer allocator.free(dst_z);
-    @memcpy(dst_z, dst_path);
-
-    if (!args.overwrite) {
-        const existing_f = std.c.fopen(dst_z.ptr, "rb");
-        if (existing_f != null) {
-            _ = std.c.fclose(existing_f.?);
-            return types.ToolOutput.error_result(allocator, "Destination already exists (use overwrite: true to replace)");
-        }
-        const existing_d = std.c.opendir(dst_z.ptr);
-        if (existing_d != null) {
-            _ = std.c.closedir(existing_d.?);
-            return types.ToolOutput.error_result(allocator, "Destination already exists (use overwrite: true to replace)");
-        }
-    }
-
-    // Try rename (works on same filesystem)
-    if (std.c.rename(src_z.ptr, dst_z.ptr) == 0) {
-        const result = try std.fmt.allocPrint(allocator, "Moved {s} -> {s}", .{ src_path, dst_path });
-        return types.ToolOutput{
-            .success = true,
-            .content = result,
-            .allocator = allocator,
-        };
-    }
-
-    // Fallback: copy + delete (cross-filesystem)
-    // Only works for regular files. A link's content is that of another file.
-    if (security.isLink(src_z.ptr)) return types.ToolOutput.error_result(allocator, "Links cannot be moved across filesystems");
-    const src_file = std.c.fopen(src_z.ptr, "rb") orelse {
-        return types.ToolOutput.error_result(allocator, "Cannot open source for cross-filesystem move (directories cannot be moved across filesystems)");
-    };
-    defer _ = std.c.fclose(src_file);
-
-    const dst_file = std.c.fopen(dst_z.ptr, "wb") orelse {
-        return types.ToolOutput.error_result(allocator, "Cannot create destination file");
-    };
-    var dst_open = true;
-    defer if (dst_open) {
-        _ = std.c.fclose(dst_file);
-    };
-
-    var buf: [8192]u8 = undefined;
-    while (true) {
-        const read_count = std.c.fread(&buf, 1, buf.len, src_file);
-        if (read_count > 0) {
-            const written = std.c.fwrite(&buf, 1, read_count, dst_file);
-            if (written != read_count) {
-                return types.ToolOutput.error_result(allocator, "Write error during move");
-            }
-        }
-        if (read_count < buf.len) break;
-    }
-
-    dst_open = false;
-    if (std.c.fclose(dst_file) != 0 or ferror(src_file) != 0) {
-        return types.ToolOutput.error_result(allocator, "Copy failed; the source is kept");
-    }
-
-    // Remove source after successful copy
-    _ = std.c.unlink(src_z.ptr);
-
-    const result = try std.fmt.allocPrint(allocator, "Moved {s} -> {s} (cross-filesystem)", .{ src_path, dst_path });
+    const result = try std.fmt.allocPrint(allocator, "Moved {s} -> {s}{s}", .{ src_path, dst_path, if (across) " (cross-filesystem)" else "" });
     return types.ToolOutput{
         .success = true,
         .content = result,
         .allocator = allocator,
     };
+}
+
+/// Whether the file went to another filesystem, which takes a copy.
+fn move(files: beneath.Root, src: []const u8, dst: []const u8, overwrite: bool) (beneath.Error || error{Failed})!bool {
+    const from = try files.place(src);
+    defer from.deinit();
+    const to = try files.place(dst);
+    defer to.deinit();
+    const moved = beneath.info(from.dir, from.name()) orelse return error.NotFound;
+    if (!overwrite and beneath.info(to.dir, to.name()) != null) return error.Exists;
+
+    if (std.c.renameat(from.dir, from.name(), to.dir, to.name()) == 0) return false;
+    // A link's content is that of another file.
+    if (std.c.errno(-1) != .XDEV or moved.kind != .file) return error.Failed;
+
+    const in = try beneath.openToRead(from.dir, from.name());
+    defer beneath.close(in);
+    const out = try beneath.openToWrite(to.dir, to.name(), !overwrite);
+    defer beneath.close(out);
+    try beneath.empty(out);
+    _ = try beneath.copy(in, out);
+    if (std.c.unlinkat(from.dir, from.name(), 0) != 0) return error.Failed;
+    return true;
 }
 
 /// Parse arguments from JSON

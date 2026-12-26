@@ -168,11 +168,6 @@ pub fn openOwn(allocator: std.mem.Allocator, path: []const u8, how: enum { write
     };
 }
 
-pub fn isLink(path: [*:0]const u8) bool {
-    var buf: [1]u8 = undefined;
-    return std.c.readlink(path, &buf, buf.len) >= 0;
-}
-
 /// Canonicalize a path (resolve ., .., symlinks)
 /// Caller owns returned memory
 pub fn canonicalizePath(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
@@ -252,7 +247,7 @@ fn manualCanonicalize(allocator: std.mem.Allocator, path: []const u8) ![]const u
 }
 
 /// Check if path is within root directory
-fn isPathWithinRoot(path: []const u8, root: []const u8) bool {
+pub fn isPathWithinRoot(path: []const u8, root: []const u8) bool {
     if (std.mem.eql(u8, root, "/")) return path.len > 0 and path[0] == '/';
 
     // Path must start with root

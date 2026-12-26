@@ -199,8 +199,18 @@ pub const Reply = struct {
     }
 };
 
-/// `value` as compact JSON text.
-pub fn jsonText(allocator: std.mem.Allocator, value: anytype) ![]u8 {
+/// Why a piece of a reply cannot be kept.
+pub const ReadError = error{ OutOfMemory, InvalidResponse };
+
+/// `value` as compact JSON text. Parsed JSON that nests deeper than
+/// `common.max_json_depth` is `InvalidResponse`.
+pub fn jsonText(allocator: std.mem.Allocator, value: anytype) ReadError![]u8 {
+    const too_deep = switch (@TypeOf(value)) {
+        std.json.Value => common.nestsTooDeep(&.{value}),
+        []std.json.Value, []const std.json.Value => common.nestsTooDeep(value),
+        else => false,
+    };
+    if (too_deep) return error.InvalidResponse;
     return std.json.Stringify.valueAlloc(allocator, value, .{});
 }
 
@@ -235,4 +245,30 @@ test "errorFromResponse: every status of the providers' error tables has a defin
         .{ .status = 529, .want = error.ServiceUnavailable },
     };
     for (cases) |c| try std.testing.expectEqual(c.want, errorFromResponse(@enumFromInt(c.status), c.body));
+}
+
+test "jsonText: 100,000 levels are an error on a small stack, and parsing them needs no more" {
+    const Try = struct {
+        fn run(result: *anyerror!void) void {
+            result.* = check();
+        }
+        fn check() !void {
+            const gpa = std.heap.smp_allocator;
+            for ([_][2][]const u8{ .{ "[", "]" }, .{ "{\"a\":[", "]}" } }) |pair| {
+                var body: std.ArrayList(u8) = .empty;
+                defer body.deinit(gpa);
+                try body.appendSlice(gpa, "{\"a\":");
+                for (0..100_000) |_| try body.appendSlice(gpa, pair[0]);
+                for (0..100_000) |_| try body.appendSlice(gpa, pair[1]);
+                try body.append(gpa, '}');
+                const parsed = try parseObject(gpa, body.items);
+                defer parsed.deinit();
+                try std.testing.expectError(error.InvalidResponse, jsonText(gpa, parsed.value));
+            }
+        }
+    };
+    var result: anyerror!void = error.NotRun;
+    const thread = try std.Thread.spawn(.{ .stack_size = 512 << 10 }, Try.run, .{&result});
+    thread.join();
+    try result;
 }

@@ -1,7 +1,8 @@
 //! A damage region: a bounded set of rectangles whose union covers everything added.
 //!
 //! Invariants, whatever is added:
-//! - every pixel of every added rectangle is covered;
+//! - every pixel of every added rectangle is covered, if it is within 2^30 of the origin (see
+//!   `Rect.fromEdges`);
 //! - no stored rectangle reaches outside the bounding box of what was added;
 //! - at most `capacity` rectangles, so a frame's present list is bounded.
 //! Rectangles may overlap. Repainting a region recomposes each pixel from scratch, so painting
@@ -66,7 +67,7 @@ pub const Region = struct {
     fn coalesceOnce(self: *Region) void {
         var best_i: usize = 0;
         var best_j: usize = 1;
-        var best: u64 = std.math.maxInt(u64);
+        var best: u128 = std.math.maxInt(u128);
         for (0..self.len) |i| {
             for (i + 1..self.len) |j| {
                 const w = waste(self.rects[i], self.rects[j]);
@@ -122,15 +123,17 @@ pub const Region = struct {
     }
 };
 
-/// Area of the bounding box not covered by `a` or `b`.
-fn waste(a: Rect, b: Rect) u64 {
-    const covered_area = a.area() + b.area() - a.intersect(b).area();
-    return a.unionBounds(b).area() -| covered_area;
+/// Area of the bounding box not covered by `a` or `b`, neither of them empty. Of the whole box,
+/// though its sides may not fit a `Rect`.
+fn waste(a: Rect, b: Rect) u128 {
+    const w: u128 = @intCast(@max(a.right(), b.right()) - @min(a.x, b.x));
+    const h: u128 = @intCast(@max(a.bottom(), b.bottom()) - @min(a.y, b.y));
+    return w * h + a.intersect(b).area() - a.area() - b.area();
 }
 
 /// The union of `a` and `b` is itself a rectangle.
 fn exactUnion(a: Rect, b: Rect) bool {
-    return waste(a, b) == 0;
+    return waste(a, b) == 0 and a.unionBounds(b).containsRect(a) and a.unionBounds(b).containsRect(b);
 }
 
 const testing = std.testing;
@@ -200,6 +203,24 @@ test "clip intersects every rectangle and drops what falls outside" {
     g.clip(Rect.init(0, 0, 50, 50));
     try testing.expectEqual(@as(usize, 1), g.len);
     try testing.expect(g.rects[0].eql(Rect.init(0, 0, 10, 10)));
+}
+
+test "a rectangle far away does not take what is near with it" {
+    const mn = std.math.minInt(i32);
+    const mx = std.math.maxInt(i32);
+    var g: Region = .{};
+    g.add(Rect.init(-1, 0, 100, 10));
+    g.add(Rect.init(mn, 0, mx, 10));
+    try testing.expect(covered(&g, Rect.init(-1, 0, 100, 10)));
+    try testing.expect(g.contains(mn, 5));
+    // The same when the region is full and merges what wastes least.
+    g.clear();
+    for (0..100) |i| {
+        const k: i32 = @intCast(i);
+        g.add(Rect.init(mn + k, mn + 2 * k, 1, 1));
+        g.add(Rect.init(20 * k, 7 * k, 3, 3));
+    }
+    for (0..100) |i| try testing.expect(covered(&g, Rect.init(20 * @as(i32, @intCast(i)), 7 * @as(i32, @intCast(i)), 3, 3)));
 }
 
 test "hostile rectangles saturate instead of overflowing" {

@@ -8,6 +8,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
+const beneath = security.beneath;
 
 pub const FindArgs = struct {
     path: []const u8 = ".",
@@ -52,8 +53,11 @@ pub fn execute(
         results.deinit(allocator);
     }
 
-    // Search
-    try findInDirectory(allocator, canonical_path, args, &results, 0);
+    const names = beneath.Names.of(sandbox.files(), canonical_path) catch {
+        return types.ToolOutput.error_result(allocator, "Not a directory, or it cannot be opened");
+    };
+    defer names.deinit();
+    try findInDirectory(allocator, names, canonical_path, args, &results, 0);
 
     // Format output
     return formatOutput(allocator, results.items);
@@ -61,33 +65,28 @@ pub fn execute(
 
 fn findInDirectory(
     allocator: std.mem.Allocator,
+    names: beneath.Names,
     dir_path: []const u8,
     args: FindArgs,
     results: *std.ArrayListUnmanaged(FindResult),
     depth: u32,
 ) !void {
-    if (depth > args.max_depth) return;
-    if (results.items.len >= args.max_results) return;
-
-    const dir_z = try allocator.allocSentinel(u8, dir_path.len, 0);
-    defer allocator.free(dir_z);
-    @memcpy(dir_z, dir_path);
-
-    const dir = std.c.opendir(dir_z.ptr) orelse return;
-    defer _ = std.c.closedir(dir);
-
-    while (std.c.readdir(dir)) |entry| {
+    while (names.next()) |name| {
         if (results.items.len >= args.max_results) break;
 
-        const name = std.mem.span(@as([*:0]const u8, @ptrCast(&entry.name)));
-        if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
-
-        const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, name });
+        const full_path = try std.fs.path.join(allocator, &.{ dir_path, name });
         defer allocator.free(full_path);
 
-        const path_z = try allocator.dupeSentinel(u8, full_path, 0);
-        defer allocator.free(path_z);
-        const info = getFileInfo(path_z, entry.type, args.min_size != null or args.max_size != null) orelse continue;
+        const what = beneath.info(names.fd, name) orelse continue;
+        const info = FileInfo{
+            .size = std.math.cast(usize, what.size) orelse std.math.maxInt(usize),
+            .file_type = switch (what.kind) {
+                .file => .file,
+                .directory => .directory,
+                .link => .symlink,
+                .other => continue,
+            },
+        };
 
         if (checkCriteria(name, info, args)) {
             const kept = try allocator.dupe(u8, full_path);
@@ -95,8 +94,10 @@ fn findInDirectory(
             try results.append(allocator, .{ .path = kept, .file_type = info.file_type, .size = info.size });
         }
 
-        if (info.file_type == .directory) {
-            try findInDirectory(allocator, full_path, args, results, depth + 1);
+        if (info.file_type == .directory and depth < args.max_depth) {
+            const below = beneath.Names.at(names.fd, name) catch continue;
+            defer below.deinit();
+            try findInDirectory(allocator, below, full_path, args, results, depth + 1);
         }
     }
 }
@@ -105,33 +106,6 @@ const FileInfo = struct {
     file_type: FindArgs.FileType,
     size: usize,
 };
-
-/// Null for what is no file: a pipe, say, would hold whoever opens it. A link is a link, and
-/// where it leads is not looked at.
-fn getFileInfo(path: [:0]const u8, kind: u8, with_size: bool) ?FileInfo {
-    if (security.isLink(path)) return .{ .file_type = .symlink, .size = 0 };
-    if (std.c.opendir(path)) |dir| {
-        _ = std.c.closedir(dir);
-        return .{ .file_type = .directory, .size = 0 };
-    }
-    if (kind != std.c.DT.REG and kind != std.c.DT.UNKNOWN) return null;
-    if (!with_size) return .{ .file_type = .file, .size = 0 };
-
-    const file = std.c.fopen(path, "rb") orelse return .{ .file_type = .file, .size = 0 };
-    defer _ = std.c.fclose(file);
-
-    // Count bytes by reading
-    var size: usize = 0;
-    var buf: [8192]u8 = undefined;
-    while (true) {
-        const read_count = std.c.fread(&buf, 1, buf.len, file);
-        size += read_count;
-        if (read_count < buf.len) break;
-        if (size > 100 * 1024 * 1024) break; // 100MB cap for size check
-    }
-
-    return .{ .file_type = .file, .size = size };
-}
 
 fn checkCriteria(name: []const u8, info: FileInfo, args: FindArgs) bool {
     // Check file type

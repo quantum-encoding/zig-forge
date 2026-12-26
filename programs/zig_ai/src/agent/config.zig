@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! Agent configuration loading and validation
-//! Loads JSON config files from ~/.config/zig_ai/agents/ or ./config/agents/
+//! Loads JSON config files by name from ~/.config/zig_ai/agents/, or by path
 
 const std = @import("std");
 const security = @import("security/mod.zig");
@@ -55,13 +55,6 @@ pub const ConfirmationRule = struct {
         medium,
         high,
         critical,
-
-        pub fn fromString(s: []const u8) RiskLevel {
-            if (std.mem.eql(u8, s, "low")) return .low;
-            if (std.mem.eql(u8, s, "high")) return .high;
-            if (std.mem.eql(u8, s, "critical")) return .critical;
-            return .medium;
-        }
 
         pub fn symbol(self: RiskLevel) []const u8 {
             return switch (self) {
@@ -228,284 +221,156 @@ pub const AgentConfig = struct {
         self._allocated_ext_rule_arrays.deinit(self.allocator);
     }
 
-    /// Load config from a file path
+    /// The configuration in the file at `path`. What is wrong with it is said on the terminal.
     pub fn loadFromFile(allocator: std.mem.Allocator, path: []const u8) !AgentConfig {
-        // Read file using C API (Zig 0.16 compatible)
-        const path_z = try allocator.allocSentinel(u8, path.len, 0);
-        defer allocator.free(path_z);
-        @memcpy(path_z, path);
-
-        const file = std.c.fopen(path_z.ptr, "rb") orelse {
-            return ConfigError.ConfigNotFound;
+        const io = std.Io.Threaded.global_single_threaded.io();
+        const content = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1 << 20)) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.FileNotFound => {
+                std.debug.print("{s}: no such file\n", .{path});
+                return error.ConfigNotFound;
+            },
+            else => {
+                std.debug.print("{s}: {t}\n", .{ path, err });
+                return error.InvalidConfig;
+            },
         };
-        defer _ = std.c.fclose(file);
+        defer allocator.free(content);
+        var buf: [512]u8 = undefined;
+        var why: std.Io.Writer = .fixed(&buf);
+        return parseJson(allocator, content, &why) catch |err| {
+            std.debug.print("{s}:{s}\n", .{ path, why.buffered() });
+            return err;
+        };
+    }
 
-        // Read content in chunks (no fseek/ftell in Zig 0.16 C bindings)
-        var content: std.ArrayListUnmanaged(u8) = .empty;
-        defer content.deinit(allocator);
-
-        var buf: [4096]u8 = undefined;
-        while (true) {
-            const read_count = std.c.fread(&buf, 1, buf.len, file);
-            if (read_count > 0) {
-                try content.appendSlice(allocator, buf[0..read_count]);
+    /// `name` is a path if it ends in .json, and otherwise one of the user's own configurations.
+    /// Those of the current folder are somebody else's, so they are used only by their path.
+    pub fn load(allocator: std.mem.Allocator, name: []const u8) !AgentConfig {
+        if (std.mem.endsWith(u8, name, ".json")) return loadFromFile(allocator, name);
+        const home = std.mem.span(std.c.getenv("HOME") orelse {
+            std.debug.print("HOME is not set, so give the configuration by its path\n", .{});
+            return error.ConfigNotFound;
+        });
+        const path = try std.fmt.allocPrint(allocator, "{s}/.config/zig_ai/agents/{s}.json", .{ home, name });
+        defer allocator.free(path);
+        return loadFromFile(allocator, path) catch |err| {
+            if (err == error.ConfigNotFound) {
+                const here = try std.fmt.allocPrintSentinel(allocator, "./config/agents/{s}.json", .{name}, 0);
+                defer allocator.free(here);
+                if (std.c.access(here, 0) == 0) std.debug.print("To use the one in this folder: --config {s}\n", .{here});
             }
-            if (read_count < buf.len) break; // EOF or error
-        }
-
-        if (content.items.len == 0) return ConfigError.InvalidConfig;
-
-        return parseJson(allocator, content.items);
+            return err;
+        };
     }
 
-    /// Load config by name (searches config directories)
-    pub fn loadByName(allocator: std.mem.Allocator, name: []const u8) !AgentConfig {
-        // Try user config first
-        const home = std.mem.span(std.c.getenv("HOME") orelse "/tmp");
-        const user_path = try std.fmt.allocPrint(allocator, "{s}/.config/zig_ai/agents/{s}.json", .{ home, name });
-        defer allocator.free(user_path);
-
-        if (loadFromFile(allocator, user_path)) |config| {
-            return config;
-        } else |_| {}
-
-        // Try project config
-        const project_path = try std.fmt.allocPrint(allocator, "./config/agents/{s}.json", .{name});
-        defer allocator.free(project_path);
-
-        return loadFromFile(allocator, project_path);
-    }
-
-    /// Parse JSON content into AgentConfig
-    fn parseJson(allocator: std.mem.Allocator, content: []const u8) !AgentConfig {
-        const parsed = std.json.parseFromSlice(std.json.Value, allocator, content, .{
-            .allocate = .alloc_always,
-        }) catch {
+    /// `why` gets the line or the field that is wrong.
+    pub fn parseJson(allocator: std.mem.Allocator, content: []const u8, why: *std.Io.Writer) !AgentConfig {
+        var scanner: std.json.Scanner = .initCompleteInput(allocator, content);
+        defer scanner.deinit();
+        var at: std.json.Scanner.Diagnostics = .{};
+        scanner.enableDiagnostics(&at);
+        const parsed = std.json.parseFromTokenSource(std.json.Value, allocator, &scanner, .{ .allocate = .alloc_always }) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            why.print("{d}:{d}: {t}", .{ at.getLine(), at.getColumn(), err }) catch {};
             return ConfigError.InvalidJson;
         };
         defer parsed.deinit();
 
-        const root = parsed.value.object;
-
-        var config = AgentConfig{
-            .agent_name = "",
-            .sandbox = .{ .root = "" },
-            .allocator = allocator,
-        };
+        var config = AgentConfig{ .agent_name = "unnamed", .sandbox = .{ .root = "" }, .allocator = allocator };
         errdefer config.deinit();
 
-        // Parse required fields
-        if (root.get("agent_name")) |v| {
-            config.agent_name = try dupeAndTrack(&config, v.string);
-        } else {
-            config.agent_name = try dupeAndTrack(&config, "unnamed");
+        if (parsed.value != .object) {
+            why.writeAll(" expected an object") catch {};
+            return ConfigError.InvalidConfig;
         }
+        const root: Section = .{ .config = &config, .fields = parsed.value.object, .why = why };
 
-        // Parse sandbox (required)
-        if (root.get("sandbox")) |sandbox_val| {
-            const sandbox_obj = sandbox_val.object;
-            if (sandbox_obj.get("root")) |r| {
-                config.sandbox.root = try dupeAndTrack(&config, r.string);
-            } else {
-                return ConfigError.MissingSandboxRoot;
-            }
+        try root.text("agent_name", &config.agent_name);
+        try root.text("description", &config.description);
+        try root.text("version", &config.version);
+        try root.text("system_prompt", &config.system_prompt);
 
-            if (sandbox_obj.get("allow_network")) |n| {
-                config.sandbox.allow_network = n.bool;
-            }
-
-            if (sandbox_obj.get("isolation")) |v| {
-                if (v != .string) return ConfigError.InvalidConfig;
-                config.sandbox.isolation = std.meta.stringToEnum(security.Isolation, v.string) orelse return ConfigError.InvalidConfig;
-            }
-            if (sandbox_obj.get("jail_program")) |v| {
-                if (v != .string) return ConfigError.InvalidConfig;
-                config.sandbox.jail_program = try dupeAndTrack(&config, v.string);
-            }
-            if (sandbox_obj.get("jail_profiles")) |v| {
-                if (v != .string) return ConfigError.InvalidConfig;
-                config.sandbox.jail_profiles = try dupeAndTrack(&config, v.string);
-            }
-
-            if (sandbox_obj.get("writable_paths")) |wp| {
-                config.sandbox.writable_paths = try parseStringArray(&config, wp.array.items);
-            }
-
-            if (sandbox_obj.get("pass_env")) |pe| {
-                config.sandbox.pass_env = try parseStringArray(&config, pe.array.items);
-            }
-
-            if (sandbox_obj.get("readonly_paths")) |rp| {
-                config.sandbox.readonly_paths = try parseStringArray(&config, rp.array.items);
-            }
-        } else {
+        const sandbox = try root.section("sandbox") orelse return ConfigError.MissingSandboxRoot;
+        try sandbox.text("root", &config.sandbox.root);
+        if (config.sandbox.root.len == 0) {
+            why.writeAll(" sandbox.root is missing") catch {};
             return ConfigError.MissingSandboxRoot;
         }
+        try sandbox.flag("allow_network", &config.sandbox.allow_network);
+        try sandbox.choice("isolation", &config.sandbox.isolation);
+        try sandbox.text("jail_program", &config.sandbox.jail_program);
+        try sandbox.text("jail_profiles", &config.sandbox.jail_profiles);
+        try sandbox.list("writable_paths", &config.sandbox.writable_paths);
+        try sandbox.list("readonly_paths", &config.sandbox.readonly_paths);
+        try sandbox.list("pass_env", &config.sandbox.pass_env);
 
-        // Parse optional fields
-        if (root.get("description")) |v| {
-            config.description = try dupeAndTrack(&config, v.string);
+        if (try root.section("provider")) |s| {
+            try s.text("name", &config.provider.name);
+            try s.text("model", &config.provider.model);
+            try s.number("max_tokens", &config.provider.max_tokens);
+            try s.number("max_turns", &config.provider.max_turns);
+            try s.number("temperature", &config.provider.temperature);
         }
 
-        if (root.get("version")) |v| {
-            config.version = try dupeAndTrack(&config, v.string);
+        if (try root.section("tools")) |s| {
+            try s.list("enabled", &config.tools.enabled);
+            try s.list("disabled", &config.tools.disabled);
+            if (try s.section("execute_command")) |e| {
+                const x = &config.tools.execute_command;
+                try e.list("allowed_commands", &x.allowed_commands);
+                try e.list("banned_patterns", &x.banned_patterns);
+                try e.number("timeout_ms", &x.timeout_ms);
+                try e.number("max_output_bytes", &x.max_output_bytes);
+                try e.flag("kill_process_group", &x.kill_process_group);
+            }
+            if (s.get("require_confirmation")) |v| config.tools.require_confirmation = try confirmationRules(s, v);
+            if (try s.section("permissions")) |p| {
+                try p.list("auto", &config.tools.permissions.auto);
+                try p.list("confirm", &config.tools.permissions.confirm);
+                try p.list("blocked_commands", &config.tools.permissions.blocked_commands);
+            }
+            if (try s.section("external_commands")) |e| {
+                try e.list("auto", &config.tools.external_commands.auto);
+                try e.list("confirm", &config.tools.external_commands.confirm);
+                try e.list("blocked", &config.tools.external_commands.blocked);
+            }
+            if (try s.section("external_rules")) |r| config.tools.external_rules = try externalRules(r);
         }
 
-        if (root.get("system_prompt")) |v| {
-            config.system_prompt = try dupeAndTrack(&config, v.string);
+        if (try root.section("orchestrator")) |s| {
+            config.orchestrator = .{};
+            const o = &config.orchestrator.?;
+            try s.text("architect_provider", &o.architect_provider);
+            try s.text("architect_model", &o.architect_model);
+            try s.number("architect_max_turns", &o.architect_max_turns);
+            try s.text("worker_provider", &o.worker_provider);
+            try s.text("worker_model", &o.worker_model);
+            try s.number("worker_max_turns", &o.worker_max_turns);
+            try s.flag("save_plan", &o.save_plan);
+            try s.text("plan_path", &o.plan_path);
+            try s.flag("audit_log", &o.audit_log);
+            try s.text("audit_path", &o.audit_path);
+            try s.number("max_tasks", &o.max_tasks);
+            try s.number("max_cost_usd", &o.max_cost_usd);
         }
 
-        // Parse provider
-        if (root.get("provider")) |prov_val| {
-            const prov_obj = prov_val.object;
-            if (prov_obj.get("name")) |n| {
-                config.provider.name = try dupeAndTrack(&config, n.string);
-            }
-            if (prov_obj.get("model")) |m| {
-                config.provider.model = try dupeAndTrack(&config, m.string);
-            }
-            if (prov_obj.get("max_tokens")) |t| {
-                config.provider.max_tokens = @intCast(t.integer);
-            }
-            if (prov_obj.get("max_turns")) |t| {
-                config.provider.max_turns = @intCast(t.integer);
-            }
-            if (prov_obj.get("temperature")) |t| {
-                config.provider.temperature = @floatCast(t.float);
-            }
-        }
-
-        // Parse tools
-        if (root.get("tools")) |tools_val| {
-            const tools_obj = tools_val.object;
-            if (tools_obj.get("enabled")) |e| {
-                config.tools.enabled = try parseStringArray(&config, e.array.items);
-            }
-            if (tools_obj.get("disabled")) |d| {
-                config.tools.disabled = try parseStringArray(&config, d.array.items);
-            }
-
-            if (tools_obj.get("execute_command")) |exec_val| {
-                const exec_obj = exec_val.object;
-                if (exec_obj.get("allowed_commands")) |ac| {
-                    config.tools.execute_command.allowed_commands = try parseStringArray(&config, ac.array.items);
-                }
-                if (exec_obj.get("banned_patterns")) |bp| {
-                    config.tools.execute_command.banned_patterns = try parseStringArray(&config, bp.array.items);
-                }
-                if (exec_obj.get("timeout_ms")) |t| {
-                    config.tools.execute_command.timeout_ms = @intCast(t.integer);
-                }
-                if (exec_obj.get("max_output_bytes")) |m| {
-                    config.tools.execute_command.max_output_bytes = @intCast(m.integer);
-                }
-                if (exec_obj.get("kill_process_group")) |k| {
-                    config.tools.execute_command.kill_process_group = k.bool;
-                }
-            }
-
-            // Parse confirmation rules (legacy)
-            if (tools_obj.get("require_confirmation")) |rules_val| {
-                config.tools.require_confirmation = try parseConfirmationRules(&config, rules_val.array.items);
-            }
-
-            // Parse permission tiers
-            if (tools_obj.get("permissions")) |perms_val| {
-                const perms_obj = perms_val.object;
-                if (perms_obj.get("auto")) |a| {
-                    config.tools.permissions.auto = try parseStringArray(&config, a.array.items);
-                }
-                if (perms_obj.get("confirm")) |c| {
-                    config.tools.permissions.confirm = try parseStringArray(&config, c.array.items);
-                }
-                if (perms_obj.get("blocked_commands")) |b| {
-                    config.tools.permissions.blocked_commands = try parseStringArray(&config, b.array.items);
-                }
-            }
-
-            // Parse external command tiers
-            if (tools_obj.get("external_commands")) |ext_val| {
-                const ext_obj = ext_val.object;
-                if (ext_obj.get("auto")) |a| {
-                    config.tools.external_commands.auto = try parseStringArray(&config, a.array.items);
-                }
-                if (ext_obj.get("confirm")) |c| {
-                    config.tools.external_commands.confirm = try parseStringArray(&config, c.array.items);
-                }
-                if (ext_obj.get("blocked")) |b| {
-                    config.tools.external_commands.blocked = try parseStringArray(&config, b.array.items);
-                }
-            }
-
-            // Parse external rules (per-command subcommand tiers)
-            if (tools_obj.get("external_rules")) |rules_val| {
-                config.tools.external_rules = try parseExternalRules(&config, rules_val.object);
-            }
-        }
-
-        // Parse orchestrator config
-        if (root.get("orchestrator")) |orch_val| {
-            const orch_obj = orch_val.object;
-            var orch = OrchestratorConfig{};
-
-            if (orch_obj.get("architect_provider")) |v| {
-                orch.architect_provider = try dupeAndTrack(&config, v.string);
-            }
-            if (orch_obj.get("architect_model")) |v| {
-                orch.architect_model = try dupeAndTrack(&config, v.string);
-            }
-            if (orch_obj.get("architect_max_turns")) |v| {
-                orch.architect_max_turns = @intCast(v.integer);
-            }
-            if (orch_obj.get("worker_provider")) |v| {
-                orch.worker_provider = try dupeAndTrack(&config, v.string);
-            }
-            if (orch_obj.get("worker_model")) |v| {
-                orch.worker_model = try dupeAndTrack(&config, v.string);
-            }
-            if (orch_obj.get("worker_max_turns")) |v| {
-                orch.worker_max_turns = @intCast(v.integer);
-            }
-            if (orch_obj.get("save_plan")) |v| {
-                orch.save_plan = v.bool;
-            }
-            if (orch_obj.get("plan_path")) |v| {
-                orch.plan_path = try dupeAndTrack(&config, v.string);
-            }
-            if (orch_obj.get("audit_log")) |v| {
-                orch.audit_log = v.bool;
-            }
-            if (orch_obj.get("audit_path")) |v| {
-                orch.audit_path = try dupeAndTrack(&config, v.string);
-            }
-            if (orch_obj.get("max_tasks")) |v| {
-                orch.max_tasks = @intCast(v.integer);
-            }
-            if (orch_obj.get("max_cost_usd")) |v| {
-                orch.max_cost_usd = if (v == .float) @floatCast(v.float) else @floatFromInt(v.integer);
-            }
-
-            config.orchestrator = orch;
-        }
-
-        // Parse limits
-        if (root.get("limits")) |limits_val| {
-            const limits_obj = limits_val.object;
-            if (limits_obj.get("max_file_size_bytes")) |m| {
-                config.limits.max_file_size_bytes = @intCast(m.integer);
-            }
-            if (limits_obj.get("max_files_per_operation")) |m| {
-                config.limits.max_files_per_operation = @intCast(m.integer);
-            }
-            if (limits_obj.get("max_directory_depth")) |m| {
-                config.limits.max_directory_depth = @intCast(m.integer);
-            }
-            if (limits_obj.get("max_total_output_bytes")) |m| {
-                config.limits.max_total_output_bytes = @intCast(m.integer);
-            }
+        if (try root.section("limits")) |s| {
+            try s.number("max_file_size_bytes", &config.limits.max_file_size_bytes);
+            try s.number("max_files_per_operation", &config.limits.max_files_per_operation);
+            try s.number("max_directory_depth", &config.limits.max_directory_depth);
+            try s.number("max_total_output_bytes", &config.limits.max_total_output_bytes);
         }
 
         return config;
+    }
+
+    /// Another sandbox than the file's. The file's relative paths are looked for below it.
+    pub fn moveTo(self: *AgentConfig, root: []const u8) !void {
+        const real = try security.canonicalizePath(self.allocator, root);
+        errdefer self.allocator.free(real);
+        try self._allocated_strings.append(self.allocator, real);
+        self.sandbox.root = real;
     }
 
     /// Check if a tool is enabled
@@ -528,90 +393,140 @@ pub const AgentConfig = struct {
     }
 };
 
-// Helper to duplicate string and track for cleanup
-fn dupeAndTrack(config: *AgentConfig, s: []const u8) ![]const u8 {
-    const duped = try config.allocator.dupe(u8, s);
-    try config._allocated_strings.append(config.allocator, duped);
-    return duped;
-}
+/// One object of the file. Each function leaves the default where the field is missing or null.
+const Section = struct {
+    config: *AgentConfig,
+    fields: std.json.ObjectMap,
+    why: *std.Io.Writer,
+    name: []const u8 = "",
+    parent: ?*const Section = null,
 
-// Helper to parse array of strings
-fn parseStringArray(config: *AgentConfig, items: []const std.json.Value) ![]const []const u8 {
-    var result = try config.allocator.alloc([]const u8, items.len);
-    errdefer config.allocator.free(result);
-
-    for (items, 0..) |item, i| {
-        result[i] = try dupeAndTrack(config, item.string);
+    fn get(self: *const Section, key: []const u8) ?std.json.Value {
+        const v = self.fields.get(key) orelse return null;
+        return if (v == .null) null else v;
     }
 
-    // Track the array itself for cleanup
-    try config._allocated_arrays.append(config.allocator, result);
-    return result;
-}
+    fn writeName(self: *const Section) std.Io.Writer.Error!void {
+        if (self.parent) |p| {
+            try p.writeName();
+            try self.why.print("{s}.", .{self.name});
+        }
+    }
 
-// Helper to parse confirmation rules array
-fn parseConfirmationRules(config: *AgentConfig, items: []const std.json.Value) ![]const ConfirmationRule {
-    var result = try config.allocator.alloc(ConfirmationRule, items.len);
-    errdefer config.allocator.free(result);
+    fn wrong(self: *const Section, key: []const u8, want: []const u8) ConfigError {
+        self.why.writeByte(' ') catch {};
+        self.writeName() catch {};
+        self.why.print("{s}: expected {s}", .{ key, want }) catch {};
+        return ConfigError.InvalidConfig;
+    }
 
-    for (items, 0..) |item, i| {
-        const obj = item.object;
+    fn section(self: *const Section, key: []const u8) ConfigError!?Section {
+        const v = self.get(key) orelse return null;
+        if (v != .object) return self.wrong(key, "an object");
+        return .{ .config = self.config, .fields = v.object, .why = self.why, .name = key, .parent = self };
+    }
 
-        // Tool name is required
-        const tool = if (obj.get("tool")) |t| try dupeAndTrack(config, t.string) else "";
+    fn text(self: *const Section, key: []const u8, to: anytype) ConfigError!void {
+        const v = self.get(key) orelse return;
+        if (v != .string or std.mem.indexOfScalar(u8, v.string, 0) != null) return self.wrong(key, "text");
+        to.* = try self.keep(v.string);
+    }
 
-        // Pattern is optional
-        const pattern = if (obj.get("pattern")) |p| try dupeAndTrack(config, p.string) else null;
+    fn flag(self: *const Section, key: []const u8, to: *bool) ConfigError!void {
+        const v = self.get(key) orelse return;
+        if (v != .bool) return self.wrong(key, "true or false");
+        to.* = v.bool;
+    }
 
-        // Risk level is optional with default
-        const risk_level = if (obj.get("risk_level")) |r|
-            ConfirmationRule.RiskLevel.fromString(r.string)
-        else
-            .medium;
+    fn choice(self: *const Section, key: []const u8, to: anytype) ConfigError!void {
+        const E = @TypeOf(to.*);
+        const v = self.get(key) orelse return;
+        to.* = (if (v == .string) std.meta.stringToEnum(E, v.string) else null) orelse
+            return self.wrong(key, "one of its known words");
+    }
 
-        result[i] = .{
-            .tool = tool,
-            .pattern = pattern,
-            .risk_level = risk_level,
+    fn number(self: *const Section, key: []const u8, to: anytype) ConfigError!void {
+        const T = @TypeOf(to.*);
+        const v = self.get(key) orelse return;
+        if (@typeInfo(T) == .float) {
+            const n: f64 = switch (v) {
+                .integer => |i| @floatFromInt(i),
+                .float => |x| x,
+                else => -1,
+            };
+            if (!(n >= 0 and n <= 1e9)) return self.wrong(key, "a number, 0 or more");
+            to.* = @floatCast(n);
+        } else {
+            to.* = (if (v == .integer) std.math.cast(T, v.integer) else null) orelse
+                return self.wrong(key, "a whole number, 0 or more, that isn't too large");
+        }
+    }
+
+    fn list(self: *const Section, key: []const u8, to: *[]const []const u8) ConfigError!void {
+        const v = self.get(key) orelse return;
+        if (v != .array) return self.wrong(key, "a list of texts");
+        const a = self.config.allocator;
+        const out = try a.alloc([]const u8, v.array.items.len);
+        self.config._allocated_arrays.append(a, out) catch |err| {
+            a.free(out);
+            return err;
         };
+        for (v.array.items, out) |item, *o| {
+            if (item != .string or std.mem.indexOfScalar(u8, item.string, 0) != null) return self.wrong(key, "a list of texts");
+            o.* = try self.keep(item.string);
+        }
+        to.* = out;
     }
 
-    // Track the array itself for cleanup
-    try config._allocated_rule_arrays.append(config.allocator, result);
-    return result;
+    fn keep(self: *const Section, s: []const u8) ConfigError![]const u8 {
+        const a = self.config.allocator;
+        const copy = try a.dupe(u8, s);
+        self.config._allocated_strings.append(a, copy) catch |err| {
+            a.free(copy);
+            return err;
+        };
+        return copy;
+    }
+};
+
+fn confirmationRules(tools: Section, v: std.json.Value) ConfigError![]const ConfirmationRule {
+    const key = "require_confirmation";
+    if (v != .array) return tools.wrong(key, "a list of objects");
+    const a = tools.config.allocator;
+    const out = try a.alloc(ConfirmationRule, v.array.items.len);
+    tools.config._allocated_rule_arrays.append(a, out) catch |err| {
+        a.free(out);
+        return err;
+    };
+    for (v.array.items, out) |item, *rule| {
+        if (item != .object) return tools.wrong(key, "a list of objects");
+        const s: Section = .{ .config = tools.config, .fields = item.object, .why = tools.why, .name = key, .parent = &tools };
+        rule.* = .{ .tool = "" };
+        try s.text("tool", &rule.tool);
+        if (rule.tool.len == 0) return s.wrong("tool", "the name of a tool");
+        try s.text("pattern", &rule.pattern);
+        try s.choice("risk_level", &rule.risk_level);
+    }
+    return out;
 }
 
-// Helper to parse external rules (per-command subcommand tiers)
-fn parseExternalRules(config: *AgentConfig, obj: std.json.ObjectMap) ![]const ExternalRule {
-    var result = try config.allocator.alloc(ExternalRule, obj.count());
-    errdefer config.allocator.free(result);
-
-    var i: usize = 0;
-    var it = obj.iterator();
-    while (it.next()) |entry| {
-        const command = try dupeAndTrack(config, entry.key_ptr.*);
-        const rule_obj = entry.value_ptr.*.object;
-
-        result[i] = .{
-            .command = command,
-            .auto_subcommands = if (rule_obj.get("auto_subcommands")) |a|
-                try parseStringArray(config, a.array.items)
-            else
-                &.{},
-            .confirm_subcommands = if (rule_obj.get("confirm_subcommands")) |c|
-                try parseStringArray(config, c.array.items)
-            else
-                &.{},
-            .blocked_subcommands = if (rule_obj.get("blocked_subcommands")) |b|
-                try parseStringArray(config, b.array.items)
-            else
-                &.{},
-        };
-        i += 1;
+fn externalRules(rules: Section) ConfigError![]const ExternalRule {
+    const a = rules.config.allocator;
+    const out = try a.alloc(ExternalRule, rules.fields.count());
+    rules.config._allocated_ext_rule_arrays.append(a, out) catch |err| {
+        a.free(out);
+        return err;
+    };
+    var it = rules.fields.iterator();
+    for (out) |*rule| {
+        const key = it.next().?.key_ptr.*;
+        const s = try rules.section(key) orelse return rules.wrong(key, "an object");
+        rule.* = .{ .command = try rules.keep(key) };
+        try s.list("auto_subcommands", &rule.auto_subcommands);
+        try s.list("confirm_subcommands", &rule.confirm_subcommands);
+        try s.list("blocked_subcommands", &rule.blocked_subcommands);
     }
-
-    try config._allocated_ext_rule_arrays.append(config.allocator, result);
-    return result;
+    return out;
 }
 
 /// Get config directories
@@ -624,9 +539,56 @@ pub fn getConfigDirs(allocator: std.mem.Allocator) ![]const []const u8 {
     const user_dir = try std.fmt.allocPrint(allocator, "{s}/.config/zig_ai/agents/", .{home});
     try dirs.append(allocator, user_dir);
 
-    // Project config
-    const project_dir = try allocator.dupe(u8, "./config/agents/");
-    try dirs.append(allocator, project_dir);
-
     return dirs.toOwnedSlice(allocator);
+}
+
+test "a configuration of the wrong kind says where" {
+    const a = std.testing.allocator;
+    const cases = [_][2][]const u8{
+        .{ "[]", " expected an object" },
+        .{ "{\"sandbox\":7}", " sandbox: expected an object" },
+        .{ "{\"sandbox\":{}}", " sandbox.root is missing" },
+        .{ "{\"sandbox\":{\"root\":[]}}", " sandbox.root: expected text" },
+        .{ "{\"sandbox\":{\"root\":\"/a\\u0000b\"}}", " sandbox.root: expected text" },
+        .{ "{\"sandbox\":{\"root\":\"/r\",\"isolation\":\"jial\"}}", " sandbox.isolation: expected one of its known words" },
+        .{ "{\"sandbox\":{\"root\":\"/r\",\"readonly_paths\":\"x\"}}", " sandbox.readonly_paths: expected a list of texts" },
+        .{ "{\"sandbox\":{\"root\":\"/r\",\"readonly_paths\":[\"x\",7]}}", " sandbox.readonly_paths: expected a list of texts" },
+        .{ "{\"sandbox\":{\"root\":\"/r\"},\"provider\":{\"max_turns\":-1}}", " provider.max_turns: expected a whole number, 0 or more, that isn't too large" },
+        .{ "{\"sandbox\":{\"root\":\"/r\"},\"tools\":{\"execute_command\":{\"kill_process_group\":1}}}", " tools.execute_command.kill_process_group: expected true or false" },
+        .{ "{\"sandbox\":{\"root\":\"/r\"},\"tools\":{\"external_rules\":{\"git\":7}}}", " tools.external_rules.git: expected an object" },
+        .{ "{\"sandbox\":{\"root\":\"/r\"},\"tools\":{\"require_confirmation\":[{\"pattern\":\"x\"}]}}", " tools.require_confirmation.tool: expected the name of a tool" },
+        .{ "{\"sandbox\":{\"root\":\"/r\"},\"orchestrator\":{\"max_cost_usd\":-1}}", " orchestrator.max_cost_usd: expected a number, 0 or more" },
+        .{ "{\n\"sandbox\":{\"root\":\"/r\"},\n}", "3:1: SyntaxError" },
+        .{ "{\"sandbox\":{\"root\":\"/r\",\"root\":\"/\"}}", "1:35: DuplicateField" },
+    };
+    for (cases) |c| {
+        var buf: [512]u8 = undefined;
+        var why: std.Io.Writer = .fixed(&buf);
+        if (AgentConfig.parseJson(a, c[0], &why)) |got| {
+            var g = got;
+            g.deinit();
+            return error.TestUnexpectedResult;
+        } else |_| try std.testing.expectEqualStrings(c[1], why.buffered());
+    }
+}
+
+test "a configuration with everything" {
+    const a = std.testing.allocator;
+    var why: std.Io.Writer = .fixed(&.{});
+    var c = try AgentConfig.parseJson(a,
+        \\{"agent_name":"n","system_prompt":null,"sandbox":{"root":"/r","isolation":"jail","pass_env":["A"]},
+        \\"provider":{"name":"grok","temperature":1,"max_turns":3},
+        \\"tools":{"enabled":["cat"],"require_confirmation":[{"tool":"rm","risk_level":"critical"}],
+        \\"external_rules":{"git":{"blocked_subcommands":["push"]}}},"orchestrator":{"max_cost_usd":0.5}}
+    , &why);
+    defer c.deinit();
+    try std.testing.expectEqualStrings("/r", c.sandbox.root);
+    try std.testing.expectEqualStrings("A", c.sandbox.pass_env[0]);
+    try std.testing.expectEqual(1, c.provider.temperature);
+    try std.testing.expectEqual(3, c.provider.max_turns);
+    try std.testing.expectEqualStrings("cat", c.tools.enabled[0]);
+    try std.testing.expectEqual(.critical, c.tools.require_confirmation[0].risk_level);
+    try std.testing.expectEqualStrings("push", c.tools.external_rules[0].blocked_subcommands[0]);
+    try std.testing.expectEqual(0.5, c.orchestrator.?.max_cost_usd);
+    try std.testing.expectEqual(null, c.system_prompt);
 }

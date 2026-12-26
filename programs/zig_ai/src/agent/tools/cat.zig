@@ -51,20 +51,8 @@ pub fn execute(
         };
         defer allocator.free(canonical_path);
 
-        // Read file
-        const content = readFile(allocator, canonical_path, max_file_size) catch |err| {
-            const msg = try std.fmt.allocPrint(allocator, "{s}: {s}", .{
-                path,
-                switch (err) {
-                    error.FileNotFound => "No such file",
-                    error.IsDirectory => "Is a directory",
-                    error.FileTooLarge => "File too large",
-                    else => "Read error",
-                },
-            });
-            defer allocator.free(msg);
-            try output.appendSlice(allocator, msg);
-            try output.append(allocator, '\n');
+        const content = sandbox.files().readFile(allocator, canonical_path, max_file_size) catch |err| {
+            try output.print(allocator, "{s}: {s}\n", .{ path, security.beneath.message(err) });
             continue;
         };
         defer allocator.free(content);
@@ -130,39 +118,6 @@ pub fn execute(
         .content = try output.toOwnedSlice(allocator),
         .allocator = allocator,
     };
-}
-
-fn readFile(allocator: std.mem.Allocator, path: []const u8, max_size: usize) ![]u8 {
-    const path_z = try allocator.allocSentinel(u8, path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, path);
-
-    // Check if it's a directory
-    const dir = std.c.opendir(path_z.ptr);
-    if (dir != null) {
-        _ = std.c.closedir(dir.?);
-        return error.IsDirectory;
-    }
-
-    const file = std.c.fopen(path_z.ptr, "rb") orelse return error.FileNotFound;
-    defer _ = std.c.fclose(file);
-
-    var content: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer content.deinit(allocator);
-
-    var buf: [8192]u8 = undefined;
-    while (true) {
-        const read_count = std.c.fread(&buf, 1, buf.len, file);
-        if (read_count > 0) {
-            try content.appendSlice(allocator, buf[0..read_count]);
-            if (content.items.len > max_size) {
-                return error.FileTooLarge;
-            }
-        }
-        if (read_count < buf.len) break;
-    }
-
-    return content.toOwnedSlice(allocator);
 }
 
 /// Parse arguments from JSON
