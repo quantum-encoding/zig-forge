@@ -606,7 +606,7 @@ export fn quantum_version() [*:0]const u8 {
 }
 /// Get Zig stdlib version used for crypto implementations
 export fn quantum_zig_version() [*:0]const u8 {
-    return "zig-0.16.0-dev.1484";
+    return "zig-" ++ @import("builtin").zig_version_string;
 }
 // =============================================================================
 // Tests
@@ -1283,8 +1283,8 @@ pub const CParsedTx = extern struct {
     outputs: [MAX_TX_OUTPUTS]CTxOutput,
 };
 
-/// Thread-local allocator for parsing (uses page allocator)
-threadlocal var tx_parse_allocator = std.heap.page_allocator;
+/// Not page_allocator: every input has a witness array of its own, a page each.
+const tx_parse_allocator = std.heap.c_allocator;
 
 /// Parse a raw Bitcoin transaction
 ///
@@ -1319,9 +1319,6 @@ export fn quantum_bitcoin_parse_tx(
     const tx = bitcoin_tx.parseTransaction(tx_parse_allocator, data) catch |err| {
         switch (err) {
             bitcoin_tx.ParseError.UnexpectedEof => setLastError("Bitcoin parse: unexpected end of data"),
-            bitcoin_tx.ParseError.TooManyInputs => setLastError("Bitcoin parse: too many inputs"),
-            bitcoin_tx.ParseError.TooManyOutputs => setLastError("Bitcoin parse: too many outputs"),
-            bitcoin_tx.ParseError.ScriptTooLarge => setLastError("Bitcoin parse: script too large"),
             bitcoin_tx.ParseError.InvalidVarint => setLastError("Bitcoin parse: invalid varint"),
             bitcoin_tx.ParseError.OutOfMemory => setLastError("Bitcoin parse: out of memory"),
             else => setLastError("Bitcoin parse: unknown error"),
@@ -1644,8 +1641,9 @@ pub const CMerkleProof = extern struct {
     index: u32,
     /// Total number of transactions in the block (caller-supplied). This pins the
     /// required Merkle depth so a valid-root proof cannot be replayed at the wrong
-    /// depth (CVE-2012-2459). MUST be non-zero. Previously the FFI layer synthesized
-    /// this as 1<<hash_count, which made the depth check tautological.
+    /// depth, with an inner node as the transaction (CVE-2017-12842). MUST be non-zero, and
+    /// from a source the proof's sender does not control: a sender who chooses it chooses the
+    /// depth. Electrum's blockchain.transaction.get_merkle does not report it.
     tx_count: u32,
 };
 
@@ -3386,7 +3384,6 @@ test "sighash all constant" {
 // COIN SELECTION FFI
 // =============================================================================
 // C-compatible interface for Bitcoin coin selection algorithms.
-// Implements Branch and Bound (BnB) and Largest-First algorithms.
 // =============================================================================
 
 const coin_select = @import("bitcoin/coin_select.zig");
@@ -3409,12 +3406,16 @@ pub const CSelectionParams = extern struct {
     fee_rate: u64,
     /// Number of outputs (affects fee calculation)
     output_count: u32,
-    /// Minimum change amount (below this, add to fee instead)
+    /// Minimum change amount (below this, or below 546, add to fee instead)
     min_change: u64,
     /// Whether to prefer avoiding change (1 = true, 0 = false)
     prefer_no_change: u8,
     /// Reserved for alignment
-    _reserved: [7]u8,
+    _reserved: [3]u8,
+    /// Virtual bytes of the outputs beyond 31 each: 12 for a P2TR or P2WSH output, 3 for
+    /// P2PKH, 1 for P2SH. The last four of what older callers declare as seven
+    /// reserved bytes, and set to 0.
+    extra_output_vsize: u32 = 0,
 };
 
 /// C-compatible selection result
@@ -3450,7 +3451,8 @@ pub const CoinSelectResult = enum(c_int) {
 
 /// Select UTXOs to fund a transaction
 ///
-/// Uses Branch and Bound as primary algorithm, falls back to Largest-First.
+/// The lowest fee with few inputs: never a higher fee, nor more inputs, than Largest-First.
+/// UTXOs that cost more to spend than they hold are left out.
 ///
 /// Parameters:
 /// - utxos: Array of CCoinUtxo structures
@@ -3504,6 +3506,7 @@ export fn quantum_coin_select(
         .output_count = params.output_count,
         .min_change = params.min_change,
         .prefer_no_change = params.prefer_no_change != 0,
+        .extra_output_vsize = params.extra_output_vsize,
     };
 
     // Perform selection
@@ -3566,6 +3569,7 @@ export fn quantum_coin_select_largest_first(
         .output_count = params.output_count,
         .min_change = params.min_change,
         .prefer_no_change = params.prefer_no_change != 0,
+        .extra_output_vsize = params.extra_output_vsize,
     };
 
     var internal_result: coin_select.SelectionResult = undefined;
@@ -3626,6 +3630,7 @@ export fn quantum_coin_select_smallest_first(
         .output_count = params.output_count,
         .min_change = params.min_change,
         .prefer_no_change = params.prefer_no_change != 0,
+        .extra_output_vsize = params.extra_output_vsize,
     };
 
     var internal_result: coin_select.SelectionResult = undefined;
@@ -4001,7 +4006,7 @@ test "quantum_spv_verify_merkle_proof refuses an odd leaf with a distinct siblin
     try std.testing.expectEqual(@as(u64, 0), quantum_spv_difficulty(0x1d80ffff));
 }
 
-test "quantum_spv_verify_merkle_proof honors caller tx_count (CVE-2012-2459 pin at the FFI boundary)" {
+test "quantum_spv_verify_merkle_proof honors caller tx_count (the depth pin at the FFI boundary)" {
     // 4-tx tree, our tx at index 0 (see spv.zig "Merkle Proof Verification - Valid").
     const tx_hash = spv.hashDoubleSha256("Transaction Data");
     const sibling_a = spv.hashDoubleSha256("Sibling A");

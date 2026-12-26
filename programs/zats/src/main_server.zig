@@ -6,6 +6,27 @@ const std = @import("std");
 const zats = @import("zats");
 const Io = std.Io;
 
+const usage =
+    \\zats-server — NATS-compatible message broker
+    \\
+    \\Usage: zats-server [OPTIONS]
+    \\
+    \\Options:
+    \\  --host ADDR   IPv4 address to listen on (default: 0.0.0.0, all)
+    \\  --port PORT   Listen port (default: 4222)
+    \\  --name NAME   Server name (default: zats)
+    \\  --token TOKEN Auth token
+    \\  --jetstream   Enable JetStream
+    \\  --store-dir D JetStream file store directory
+    \\  -h, --help    Show this help
+    \\
+;
+
+fn fail(comptime form: []const u8, args: anytype) noreturn {
+    std.debug.print("zats-server: " ++ form ++ "\n", args);
+    std.process.exit(2);
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
@@ -14,43 +35,43 @@ pub fn main(init: std.process.Init) !void {
     var stdout_writer = Io.File.stdout().writerStreaming(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
 
-    // Parse args
     var config = zats.ServerConfig{};
     var enable_jetstream = false;
     var store_dir: ?[]const u8 = null;
-    const args = try init.minimal.args.toSlice(arena);
 
-    var i: usize = 1; // skip program name
+    // A mistyped --token must not start a server that is open to all.
+    const args = try init.minimal.args.toSlice(arena);
+    var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
-        if (std.mem.eql(u8, arg, "--port") and i + 1 < args.len) {
-            i += 1;
-            config.port = std.fmt.parseInt(u16, args[i], 10) catch 4222;
-        } else if (std.mem.eql(u8, arg, "--name") and i + 1 < args.len) {
-            i += 1;
-            config.server_name = args[i];
-        } else if (std.mem.eql(u8, arg, "--token") and i + 1 < args.len) {
-            i += 1;
-            config.auth_token = args[i];
-        } else if (std.mem.eql(u8, arg, "--store-dir") and i + 1 < args.len) {
-            i += 1;
-            store_dir = args[i];
-        } else if (std.mem.eql(u8, arg, "--jetstream") or std.mem.eql(u8, arg, "-js")) {
+        if (std.mem.eql(u8, arg, "--jetstream") or std.mem.eql(u8, arg, "-js")) {
             enable_jetstream = true;
-        } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
-            try stdout.print("zats-server — NATS-compatible message broker\n\n", .{});
-            try stdout.print("Usage: zats-server [OPTIONS]\n\n", .{});
-            try stdout.print("Options:\n", .{});
-            try stdout.print("  --port PORT   Listen port (default: 4222)\n", .{});
-            try stdout.print("  --name NAME   Server name (default: zats)\n", .{});
-            try stdout.print("  --token TOKEN Auth token\n", .{});
-            try stdout.print("  --jetstream   Enable JetStream\n", .{});
-            try stdout.print("  --store-dir D JetStream file store directory\n", .{});
-            try stdout.print("  -h, --help    Show this help\n", .{});
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+            try stdout.writeAll(usage);
             try stdout.flush();
             return;
         }
+        const known = for ([_][]const u8{ "--host", "--port", "--name", "--token", "--store-dir" }) |k| {
+            if (std.mem.eql(u8, arg, k)) break true;
+        } else false;
+        if (!known) fail("unknown option: {s}", .{arg});
+        i += 1;
+        if (i == args.len) fail("{s} needs a value", .{arg});
+        const value = args[i];
+        if (std.mem.eql(u8, arg, "--host")) {
+            config.host = value;
+        } else if (std.mem.eql(u8, arg, "--port")) {
+            config.port = std.fmt.parseInt(u16, value, 10) catch fail("not a port: {s}", .{value});
+        } else if (std.mem.eql(u8, arg, "--name")) {
+            config.server_name = value;
+        } else if (std.mem.eql(u8, arg, "--token")) {
+            if (value.len == 0) fail("--token is empty", .{});
+            config.auth_token = value;
+        } else store_dir = value;
     }
+    if (store_dir != null and !enable_jetstream) fail("--store-dir needs --jetstream", .{});
 
     try stdout.print("\n", .{});
     try stdout.print("  zats v1.0.0 — NATS-Compatible Message Broker\n", .{});
@@ -66,7 +87,7 @@ pub fn main(init: std.process.Init) !void {
     try stdout.print("\n", .{});
     try stdout.flush();
 
-    var server = try zats.NatsServer.init(arena, config);
+    var server = try zats.NatsServer.init(std.heap.c_allocator, config);
     defer server.deinit();
 
     if (enable_jetstream) {

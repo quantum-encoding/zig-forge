@@ -31,7 +31,11 @@ pub fn main(init: std.process.Init) !void {
             const server_str = args[i];
             if (std.mem.indexOf(u8, server_str, ":")) |colon| {
                 config.host = server_str[0..colon];
-                config.port = std.fmt.parseInt(u16, server_str[colon + 1 ..], 10) catch 4222;
+                config.port = std.fmt.parseInt(u16, server_str[colon + 1 ..], 10) catch {
+                    try stderr.print("Error: not a port: {s}\n", .{server_str[colon + 1 ..]});
+                    try stderr.flush();
+                    std.process.exit(2);
+                };
             } else {
                 config.host = server_str;
             }
@@ -51,16 +55,16 @@ pub fn main(init: std.process.Init) !void {
     const subj = subject orelse {
         try stderr.print("Error: subject required\nUsage: zats-sub SUBJECT\n", .{});
         try stderr.flush();
-        return;
+        std.process.exit(1);
     };
 
-    var client = try zats.NatsClient.init(arena, config);
+    var client = try zats.NatsClient.init(std.heap.c_allocator, config);
     defer client.deinit();
 
     client.connect() catch |err| {
         try stderr.print("Error: failed to connect to {s}:{d} ({any})\n", .{ config.host, config.port, err });
         try stderr.flush();
-        return;
+        std.process.exit(1);
     };
 
     const ch = try client.subscribeChannel(subj, 1024);
@@ -70,8 +74,11 @@ pub fn main(init: std.process.Init) !void {
 
     // Main loop — poll for messages
     while (client.connected) {
-        client.poll() catch {
-            break;
+        client.wait(1000);
+        client.poll() catch |err| {
+            try stderr.print("Error: {s} ({any})\n", .{ client.last_error orelse "connection lost", err });
+            try stderr.flush();
+            std.process.exit(1);
         };
 
         while (ch.next()) |msg_val| {

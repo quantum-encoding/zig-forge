@@ -5,16 +5,22 @@
 //! acks to consumers, and provides account info.
 
 const std = @import("std");
+const NameMap = @import("hash.zig").NameMap;
 const stream_mod = @import("stream.zig");
 const trie_mod = @import("trie.zig");
 const headers_mod = @import("headers.zig");
 const consumer_mod = @import("consumer.zig");
+const subject_mod = @import("subject.zig");
+const Footprint = @import("store/store.zig").Footprint;
 
 pub const JetStreamConfig = struct {
     domain: ?[]const u8 = null, // optional domain for multi-tenancy
     store_dir: ?[]const u8 = null, // directory for file-backed streams
-    max_memory: i64 = -1, // -1 = unlimited
-    max_streams: i32 = -1,
+    /// What all streams may take, the index of those on disk included; -1 = unlimited.
+    max_memory: i64 = 1 << 30,
+    max_storage: i64 = 16 << 30,
+    max_streams: i32 = 1000,
+    max_consumers: i32 = 10_000,
 };
 
 pub const AccountInfo = struct {
@@ -26,6 +32,11 @@ pub const AccountInfo = struct {
     api_errors: u64,
 };
 
+/// Of one stream. Each is compared with those of every other.
+const max_subjects = 256;
+/// As long as a control line can bring.
+const max_subject_len = 4096;
+
 pub const PushDelivery = struct {
     deliver_subject: []const u8,
     deliver_group: ?[]const u8,
@@ -33,16 +44,19 @@ pub const PushDelivery = struct {
 };
 
 pub const JetStream = struct {
-    streams: std.StringHashMapUnmanaged(*stream_mod.Stream),
-    consumers: std.StringHashMapUnmanaged(*consumer_mod.Consumer), // key: "stream.consumer"
+    streams: NameMap(*stream_mod.Stream),
+    consumers: NameMap(*consumer_mod.Consumer), // key: "stream.consumer"
     subject_trie: trie_mod.SubjectTrie(*stream_mod.Stream),
     config: JetStreamConfig,
     api_total: u64,
     api_errors: u64,
+    /// The sum of what was counted of each stream.
+    used: Footprint = .{},
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator, config: JetStreamConfig) !*JetStream {
         const js = try allocator.create(JetStream);
+        errdefer allocator.destroy(js);
         js.* = .{
             .streams = .{},
             .consumers = .{},
@@ -67,7 +81,6 @@ pub const JetStream = struct {
         // Then free streams
         var it = self.streams.iterator();
         while (it.next()) |entry| {
-            self.allocator.free(entry.key_ptr.*);
             entry.value_ptr.*.deinit();
         }
         self.streams.deinit(self.allocator);
@@ -92,36 +105,67 @@ pub const JetStream = struct {
             return error.MaxStreamsExceeded;
         }
 
-        const stream = try stream_mod.Stream.initWithStoreDir(self.allocator, config, self.config.store_dir);
-
-        // Register in streams map
-        const owned_name = try self.allocator.dupe(u8, config.name);
-        try self.streams.put(self.allocator, owned_name, stream);
-
-        // Register subject patterns in trie
-        for (config.subjects) |subject| {
-            try self.subject_trie.insert(subject, stream);
+        if (config.subjects.len > max_subjects) return error.TooManySubjects;
+        for (config.subjects, 0..) |subject, i| {
+            if (subject.len > max_subject_len or !subject_mod.validPattern(subject)) return error.InvalidSubject;
+            // Requests and answers of the API are no messages.
+            const api = subject_mod.overlap(subject, "$JS.API.>") or subject_mod.overlap(subject, "$JS.ACK.>");
+            if (std.mem.startsWith(u8, subject, "$JS.") or (api and !config.no_ack)) return error.InvalidSubject;
+            for (config.subjects[0..i]) |other| if (subject_mod.overlap(subject, other)) return error.SubjectsOverlap;
+            // A message would be kept by one of two streams only.
+            var it = self.streams.valueIterator();
+            while (it.next()) |other| for (other.*.config.subjects) |o| {
+                if (subject_mod.overlap(subject, o)) return error.SubjectsOverlap;
+            };
         }
 
+        const stream = try stream_mod.Stream.initWithStoreDir(self.allocator, config, self.config.store_dir);
+        errdefer stream.deinit();
+        try self.streams.ensureUnusedCapacity(self.allocator, 1);
+        var done: usize = 0;
+        errdefer for (stream.config.subjects[0..done]) |subject| {
+            _ = self.subject_trie.remove(subject, stream, &streamEql);
+        };
+        for (stream.config.subjects) |subject| {
+            try self.subject_trie.insert(subject, stream);
+            done += 1;
+        }
+        self.streams.putAssumeCapacity(stream.config.name, stream);
+        self.count(stream);
         return stream;
     }
 
-    /// Delete a stream by name. Also removes all consumers for the stream.
+    /// Delete a stream by name, with its messages and consumers.
     pub fn deleteStream(self: *JetStream, name: []const u8) bool {
-        const entry = self.streams.fetchRemove(name) orelse return false;
-        const stream = entry.value;
-
-        // Remove all consumers for this stream
-        self.removeConsumersForStream(name);
-
-        // Remove from subject trie
-        for (stream.config.subjects) |subject| {
-            _ = self.subject_trie.remove(subject, stream, &streamEql);
+        const stream = self.streams.get(name) orelse return false;
+        while (true) {
+            var it = self.consumers.valueIterator();
+            const consumer = while (it.next()) |c| {
+                if (c.*.stream == stream) break c.*;
+            } else break;
+            std.debug.assert(self.deleteConsumer(name, consumer.name));
         }
-
-        self.allocator.free(entry.key);
-        stream.deinit();
+        for (stream.config.subjects) |subject| {
+            std.debug.assert(self.subject_trie.remove(subject, stream, &streamEql));
+        }
+        std.debug.assert(self.streams.remove(name));
+        self.used.memory -= stream.counted.memory;
+        self.used.storage -= stream.counted.storage;
+        stream.destroy();
         return true;
+    }
+
+    fn count(self: *JetStream, stream: *stream_mod.Stream) void {
+        const is = stream.store.footprint();
+        self.used.memory = self.used.memory - stream.counted.memory + is.memory;
+        self.used.storage = self.used.storage - stream.counted.storage + is.storage;
+        stream.counted = is;
+    }
+
+    fn hasRoom(self: *const JetStream, stream: *const stream_mod.Stream, size: u64) bool {
+        const file = stream.file_store_ptr != null;
+        return (self.config.max_memory < 0 or self.used.memory +| (if (file) 0 else size) <= self.config.max_memory) and
+            (self.config.max_storage < 0 or !file or self.used.storage +| size <= self.config.max_storage);
     }
 
     /// Get a stream by name.
@@ -139,17 +183,18 @@ pub const JetStream = struct {
             return error.InvalidConsumerName;
         }
 
-        // Build composite key: "stream.consumer"
+        if (config.filter_subject) |f| if (f.len > max_subject_len or !subject_mod.validPattern(f)) return error.InvalidSubject;
+        if (config.deliver_subject) |d| if (d.len > max_subject_len or !subject_mod.validLiteral(d) or std.mem.startsWith(u8, d, "$JS.")) return error.InvalidSubject;
+        if (self.config.max_consumers > 0 and self.consumers.count() >= self.config.max_consumers) return error.TooManyConsumers;
+
         const key = try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ stream_name, config.name });
-
-        if (self.consumers.get(key) != null) {
-            self.allocator.free(key);
-            return error.ConsumerNameExists;
-        }
-
+        errdefer self.allocator.free(key);
+        if (self.consumers.contains(key)) return error.ConsumerNameExists;
+        try self.consumers.ensureUnusedCapacity(self.allocator, 1);
         const consumer = try consumer_mod.Consumer.init(self.allocator, config, stream, stream_name);
-        try self.consumers.put(self.allocator, key, consumer);
+        self.consumers.putAssumeCapacity(key, consumer);
         stream.consumer_count += 1;
+        if (consumer.isPush()) stream.push_count += 1;
         return consumer;
     }
 
@@ -157,15 +202,12 @@ pub const JetStream = struct {
     pub fn deleteConsumer(self: *JetStream, stream_name: []const u8, consumer_name: []const u8) bool {
         var key_buf: [512]u8 = undefined;
         const key = std.fmt.bufPrint(&key_buf, "{s}.{s}", .{ stream_name, consumer_name }) catch return false;
-
         const removed = self.consumers.fetchRemove(key) orelse return false;
+        const consumer = removed.value;
+        consumer.stream.consumer_count -= 1;
+        if (consumer.isPush()) consumer.stream.push_count -= 1;
+        consumer.deinit();
         self.allocator.free(removed.key);
-        removed.value.deinit();
-
-        // Decrement stream's consumer count
-        if (self.getStream(stream_name)) |stream| {
-            if (stream.consumer_count > 0) stream.consumer_count -= 1;
-        }
         return true;
     }
 
@@ -176,45 +218,39 @@ pub const JetStream = struct {
         return self.consumers.get(key);
     }
 
-    /// Intercept a publish and store in matching streams.
-    /// Returns PubAck JSON if the message was captured by a stream, null otherwise.
-    pub fn interceptPublish(self: *JetStream, subject: []const u8, reply_to: ?[]const u8, hdrs: ?[]const u8, data: []const u8) ?[]const u8 {
-        _ = reply_to;
-
-        // Find matching streams
+    /// The stream that keeps messages with this subject.
+    pub fn streamOf(self: *JetStream, subject: []const u8) ?*stream_mod.Stream {
+        if (!subject_mod.validLiteral(subject)) return null;
         var matches: std.ArrayListUnmanaged(*stream_mod.Stream) = .empty;
         defer matches.deinit(self.allocator);
-
         self.subject_trie.match(subject, &matches) catch return null;
-        if (matches.items.len == 0) return null;
+        return if (matches.items.len == 0) null else matches.items[0];
+    }
 
-        // Extract Nats-Msg-Id from headers for dedup
-        var msg_id: ?[]const u8 = null;
-        if (hdrs) |h| {
-            const parsed = headers_mod.Headers{ .raw = h };
-            msg_id = parsed.get("Nats-Msg-Id");
-        }
-
-        // Store in first matching stream
-        const stream = matches.items[0];
-        const ack = stream.storeMessage(subject, hdrs, data, msg_id) catch return null;
-
-        // Format PubAck as JSON via Stringify.
-        var buf: [256]u8 = undefined;
-        var bw = std.Io.Writer.fixed(&buf);
-        var jw: std.json.Stringify = .{ .writer = &bw, .options = .{} };
-        jw.beginObject() catch return null;
-        jw.objectField("stream") catch return null;
-        jw.write(ack.stream) catch return null;
-        jw.objectField("seq") catch return null;
-        jw.write(ack.seq) catch return null;
-        if (ack.duplicate) {
-            jw.objectField("duplicate") catch return null;
-            jw.write(true) catch return null;
-        }
-        jw.endObject() catch return null;
-
-        return self.allocator.dupe(u8, bw.buffered()) catch null;
+    /// Store in the stream that wants this subject. Returns what to answer, as JSON: the PubAck,
+    /// or why the message was not kept. Null if no stream wants it.
+    pub fn interceptPublish(self: *JetStream, subject: []const u8, reply_to: ?[]const u8, hdrs: ?[]const u8, data: []const u8) ?[]const u8 {
+        _ = reply_to;
+        const stream = self.streamOf(subject) orelse return null;
+        const msg_id = if (hdrs) |h| (headers_mod.Headers{ .raw = h }).get("Nats-Msg-Id") else null;
+        const size = subject.len + data.len + if (hdrs) |h| h.len else 0;
+        const result = if (self.hasRoom(stream, size)) stream.storeMessage(subject, hdrs, data, msg_id) else error.InsufficientResources;
+        self.count(stream);
+        const ack = result catch |err| return std.json.Stringify.valueAlloc(self.allocator, .{
+            .@"error" = .{ .code = 503, .err_code = 10077, .description = @as([]const u8, switch (err) {
+                error.InsufficientResources => "insufficient resources",
+                error.MaxPayloadExceeded => "message size exceeds maximum allowed",
+                error.MaxMsgsExceeded => "maximum messages exceeded",
+                error.MaxBytesExceeded => "maximum bytes exceeded",
+                else => "message could not be stored",
+            }) },
+            .stream = stream.config.name,
+            .seq = 0,
+        }, .{}) catch null;
+        return (if (ack.duplicate)
+            std.json.Stringify.valueAlloc(self.allocator, .{ .stream = ack.stream, .seq = ack.seq, .duplicate = true }, .{})
+        else
+            std.json.Stringify.valueAlloc(self.allocator, .{ .stream = ack.stream, .seq = ack.seq }, .{})) catch null;
     }
 
     /// Intercept an ack publish ($JS.ACK.*) and route to the appropriate consumer.
@@ -233,7 +269,7 @@ pub const JetStream = struct {
     pub fn getPushDeliveries(self: *JetStream, stream_name: []const u8, subject: []const u8) std.ArrayListUnmanaged(PushDelivery) {
         var deliveries: std.ArrayListUnmanaged(PushDelivery) = .empty;
 
-        // Iterate consumers to find push consumers for this stream
+        if ((self.getStream(stream_name) orelse return deliveries).push_count == 0) return deliveries;
         var it = self.consumers.iterator();
         while (it.next()) |entry| {
             const consumer = entry.value_ptr.*;
@@ -266,7 +302,7 @@ pub const JetStream = struct {
     }
 
     /// Periodic maintenance tick. Called from server's poll loop.
-    /// Runs ack timeout checks on consumers and dedup cleanup on streams.
+    /// Ack timeouts, retention by age, and what was stored reaches the disk.
     pub fn tick(self: *JetStream, now_ns: i64) void {
         // Check ack timeouts on all consumers
         var con_it = self.consumers.iterator();
@@ -274,10 +310,13 @@ pub const JetStream = struct {
             entry.value_ptr.*.checkAckTimeouts(now_ns);
         }
 
-        // Run retention enforcement + dedup cleanup on all streams
         var stream_it = self.streams.iterator();
         while (stream_it.next()) |entry| {
-            entry.value_ptr.*.cleanupDedup();
+            const stream = entry.value_ptr.*;
+            stream.enforceRetention();
+            stream.cleanupDedup();
+            stream.store.sync();
+            self.count(stream);
         }
     }
 
@@ -312,30 +351,6 @@ pub const JetStream = struct {
     }
 
     // --- Internal ---
-
-    fn removeConsumersForStream(self: *JetStream, stream_name: []const u8) void {
-        // Build prefix: "stream_name."
-        var prefix_buf: [256]u8 = undefined;
-        const prefix = std.fmt.bufPrint(&prefix_buf, "{s}.", .{stream_name}) catch return;
-
-        // Collect keys to remove
-        var to_remove: std.ArrayListUnmanaged([]const u8) = .empty;
-        defer to_remove.deinit(self.allocator);
-
-        var it = self.consumers.iterator();
-        while (it.next()) |entry| {
-            if (entry.key_ptr.*.len >= prefix.len and std.mem.eql(u8, entry.key_ptr.*[0..prefix.len], prefix)) {
-                to_remove.append(self.allocator, entry.key_ptr.*) catch {};
-            }
-        }
-
-        for (to_remove.items) |key| {
-            if (self.consumers.fetchRemove(key)) |removed| {
-                self.allocator.free(removed.key);
-                removed.value.deinit();
-            }
-        }
-    }
 
     fn streamEql(a: *stream_mod.Stream, b: *stream_mod.Stream) bool {
         return a == b;
@@ -631,31 +646,19 @@ test "jetstream tick ack timeout" {
 }
 
 test "jetstream store_dir propagation" {
-    const allocator = std.testing.allocator;
-    var js = try JetStream.init(allocator, .{ .store_dir = "/tmp/zats-test-js-sd" });
+    const dir = try @import("testing_scratch.zig").Scratch.init();
+    defer dir.deinit();
+    const js = try JetStream.init(std.testing.allocator, .{ .store_dir = dir.path });
     defer js.deinit();
-
-    // Create a file-backed stream — should use store_dir
-    const stream = try js.createStream(.{
-        .name = "FSTREAM",
-        .storage = .file,
-    });
+    const stream = try js.createStream(.{ .name = "FSTREAM", .storage = .file });
     try std.testing.expect(stream.file_store_ptr != null);
-
-    // Clean up. Each path is a comptime string literal; their `*const [N:0]u8`
-    // form coerces directly to `[*:0]const u8` for the libc unlink/rmdir
-    // calls, so the previous catch-unreachable dupeZ dance is unnecessary.
-    defer {
-        const dir = "/tmp/zats-test-js-sd/FSTREAM";
-        _ = std.c.unlink(dir ++ "/stream.wal");
-        _ = std.c.rmdir(dir);
-        _ = std.c.rmdir("/tmp/zats-test-js-sd");
-    }
 }
 
 test "jetstream account info with storage" {
     const allocator = std.testing.allocator;
-    var js = try JetStream.init(allocator, .{ .store_dir = "/tmp/zats-test-js-acct" });
+    const dir = try @import("testing_scratch.zig").Scratch.init();
+    defer dir.deinit();
+    var js = try JetStream.init(allocator, .{ .store_dir = dir.path });
     defer js.deinit();
 
     // Memory stream
@@ -675,14 +678,71 @@ test "jetstream account info with storage" {
     });
     _ = try file_stream.storeMessage("file", null, "world", null);
 
-    defer {
-        const dir = "/tmp/zats-test-js-acct/FILE";
-        _ = std.c.unlink(dir ++ "/stream.wal");
-        _ = std.c.rmdir(dir);
-        _ = std.c.rmdir("/tmp/zats-test-js-acct");
-    }
-
     const info = js.accountInfo();
     try std.testing.expect(info.memory > 0);
     try std.testing.expect(info.storage > 0);
+}
+
+test "deleting a stream takes all of its consumers, whatever its name's length" {
+    const allocator = std.testing.allocator;
+    const js = try JetStream.init(allocator, .{});
+    defer js.deinit();
+    const name = &@as([255]u8, @splat('N'));
+    _ = try js.createStream(.{ .name = name });
+    _ = try js.createStream(.{ .name = "other" });
+    _ = try js.addConsumer(name, .{ .name = &@as([255]u8, @splat('C')), .deliver_subject = "d" });
+    _ = try js.addConsumer(name, .{ .name = "b" });
+    _ = try js.addConsumer("other", .{ .name = "b" });
+    try std.testing.expect(js.deleteStream(name));
+    try std.testing.expectEqual(1, js.consumers.count());
+    try std.testing.expect(js.getConsumer("other", "b") != null);
+}
+
+test "subjects that two streams would share, or that are the API's" {
+    const js = try JetStream.init(std.testing.allocator, .{});
+    defer js.deinit();
+    _ = try js.createStream(.{ .name = "A", .subjects = &.{ "a.*", "b" } });
+    for ([_][]const []const u8{ &.{"a.x"}, &.{"*.x"}, &.{ "c.*", "c.d" } }) |subjects|
+        try std.testing.expectError(error.SubjectsOverlap, js.createStream(.{ .name = "B", .subjects = subjects }));
+    for ([_][]const []const u8{ &.{">"}, &.{"$JS.API.>"}, &.{"a..b"}, &.{"x\ny"}, &.{""}, &.{"*.API.x"} }) |subjects|
+        try std.testing.expectError(error.InvalidSubject, js.createStream(.{ .name = "B", .subjects = subjects }));
+    try std.testing.expectEqual(1, js.streams.count());
+    try std.testing.expect(js.deleteStream("A"));
+    try std.testing.expectEqual(0, js.subject_trie.root.children.count());
+}
+
+test "what all streams take is limited, and why a message is not kept is said" {
+    const allocator = std.testing.allocator;
+    const js = try JetStream.init(allocator, .{ .max_memory = 100_000, .max_streams = 2, .max_consumers = 1 });
+    defer js.deinit();
+    _ = try js.createStream(.{ .name = "A", .subjects = &.{"a"} });
+    _ = try js.createStream(.{ .name = "B", .subjects = &.{"b"}, .max_msgs = 1, .discard = .new, .max_msg_size = 5 });
+    try std.testing.expectError(error.MaxStreamsExceeded, js.createStream(.{ .name = "C" }));
+    _ = try js.addConsumer("A", .{ .name = "1" });
+    try std.testing.expectError(error.TooManyConsumers, js.addConsumer("A", .{ .name = "2" }));
+    const say = struct {
+        fn say(j: *JetStream, subject: []const u8, data: []const u8, want: []const u8) !void {
+            const answer = j.interceptPublish(subject, null, null, data).?;
+            defer j.allocator.free(answer);
+            if (std.mem.indexOf(u8, answer, want) == null) {
+                std.debug.print("{s}\n", .{answer});
+                return error.OtherAnswer;
+            }
+        }
+    }.say;
+    try say(js, "b", "x", "\"seq\":1");
+    try say(js, "b", "x", "maximum messages exceeded");
+    try say(js, "b", "123456", "message size exceeds maximum allowed");
+    // Messages without content cost too.
+    const n = for (0..5000) |i| {
+        say(js, "a", "", "\"seq\"") catch unreachable;
+        if (js.used.memory > 100_000) break i;
+    } else return error.NoLimit;
+    try std.testing.expect(n > 100);
+    try say(js, "a", "", "insufficient resources");
+    _ = js.getStream("A").?.purge(null);
+    js.tick(0);
+    try std.testing.expect(js.deleteStream("A"));
+    try std.testing.expect(js.deleteStream("B"));
+    try std.testing.expectEqual(Footprint{}, js.used);
 }

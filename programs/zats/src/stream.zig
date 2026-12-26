@@ -8,7 +8,9 @@ const store_mod = @import("store/store.zig");
 const memory_store_mod = @import("store/memory_store.zig");
 const file_store_mod = @import("store/file_store.zig");
 const headers_mod = @import("headers.zig");
+const idOf = @import("hash.zig").id;
 
+/// Only `limits` is done; a stream with another is refused.
 pub const RetentionPolicy = enum {
     limits, // Default — discard old when limits exceeded
     interest, // Discard when no consumers have interest
@@ -61,13 +63,62 @@ pub const PubAck = struct {
     duplicate: bool,
 };
 
-const DedupEntry = struct {
-    seq: u64,
-    timestamp_ns: i64,
+/// Ids of messages that came lately, by their hash: how long an id is does not matter then.
+const Dedup = struct {
+    const Id = [16]u8;
+    const Entry = struct { seq: u64, timestamp_ns: i64 };
+    /// The oldest is forgotten when there are more.
+    const max_entries = 1 << 20;
+
+    map: std.AutoHashMapUnmanaged(Id, Entry) = .empty,
+    /// Oldest first from `start` on.
+    order: std.ArrayListUnmanaged(Id) = .empty,
+    start: usize = 0,
+
+    pub fn count(self: *const Dedup) u32 {
+        return self.map.count();
+    }
+
+    fn deinit(self: *Dedup, a: std.mem.Allocator) void {
+        self.map.deinit(a);
+        self.order.deinit(a);
+    }
+
+    fn prepare(self: *Dedup, a: std.mem.Allocator) !void {
+        if (self.start > self.order.items.len / 2) {
+            const rest = self.order.items[self.start..];
+            std.mem.copyForwards(Id, self.order.items, rest);
+            self.order.shrinkRetainingCapacity(rest.len);
+            self.start = 0;
+        }
+        try self.map.ensureUnusedCapacity(a, 1);
+        try self.order.ensureUnusedCapacity(a, 1);
+    }
+
+    /// After `prepare`. The id is not there.
+    fn add(self: *Dedup, id: Id, entry: Entry) void {
+        self.map.putAssumeCapacity(id, entry);
+        self.order.appendAssumeCapacity(id); // zig-lens-ignore: ASSUME-CAPACITY `prepare` made the room
+        if (self.count() > max_entries) self.dropOldest();
+    }
+
+    fn dropOldest(self: *Dedup) void {
+        _ = self.map.remove(self.order.items[self.start]);
+        self.start += 1;
+    }
+
+    fn expire(self: *Dedup, before: i64) void {
+        while (self.start < self.order.items.len) {
+            if (self.map.get(self.order.items[self.start]).?.timestamp_ns >= before) return;
+            self.dropOldest();
+        }
+    }
 };
 
 pub const Stream = struct {
+    /// Everything in it is the stream's own.
     config: StreamConfig,
+    config_arena: std.heap.ArenaAllocator,
     store: store_mod.MessageStore,
     mem_store: ?*memory_store_mod.MemoryStore,
     file_store_ptr: ?*file_store_mod.FileStore,
@@ -76,228 +127,169 @@ pub const Stream = struct {
     first_ts: i64,
     last_ts: i64,
     created_ns: i64,
-    dedup_map: std.StringHashMapUnmanaged(DedupEntry),
+    dedup_map: Dedup,
     consumer_count: u32,
+    /// Those of them that are pushed to.
+    push_count: u32 = 0,
+    /// What it takes, as the coordinator last counted.
+    counted: store_mod.Footprint = .{},
+    clock: *const fn () i64,
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator, config: StreamConfig) !*Stream {
         return initWithStoreDir(allocator, config, null);
     }
 
+    /// Messages that the store directory has of a stream with this name are taken up.
     pub fn initWithStoreDir(allocator: std.mem.Allocator, config: StreamConfig, store_dir: ?[]const u8) !*Stream {
+        if (config.retention != .limits) return error.UnsupportedRetention;
         const s = try allocator.create(Stream);
         errdefer allocator.destroy(s);
-
-        const now_ns = getNowNs();
-
-        if (config.storage == .file) {
-            if (store_dir) |dir| {
-                // Ensure parent store_dir exists
-                ensureDir(dir);
-
-                // Build stream-specific directory: {store_dir}/{stream_name}/
-                const stream_dir = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir, config.name });
-                defer allocator.free(stream_dir);
-
-                const fs = try file_store_mod.FileStore.init(allocator, stream_dir);
-
-                s.* = .{
-                    .config = config,
-                    .mem_store = null,
-                    .file_store_ptr = fs,
-                    .store = fs.messageStore(),
-                    .next_seq = 1,
-                    .first_seq = 0,
-                    .first_ts = 0,
-                    .last_ts = 0,
-                    .created_ns = now_ns,
-                    .dedup_map = .{},
-                    .consumer_count = 0,
-                    .allocator = allocator,
-                };
-
-                // After recovery, sync next_seq/first_seq from store state
-                if (fs.msg_count > 0) {
-                    s.rebuildSeqState();
-                }
-
-                return s;
-            }
-        }
-
-        // Default: memory store
-        const ms = try allocator.create(memory_store_mod.MemoryStore);
-        ms.* = memory_store_mod.MemoryStore.init(allocator);
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        errdefer arena.deinit();
+        var own = config;
+        own.name = try arena.allocator().dupe(u8, config.name);
+        const subjects = try arena.allocator().alloc([]const u8, config.subjects.len);
+        for (subjects, config.subjects) |*to, from| to.* = try arena.allocator().dupe(u8, from);
+        own.subjects = subjects;
 
         s.* = .{
-            .config = config,
-            .mem_store = ms,
+            .config = own,
+            .config_arena = arena,
+            .mem_store = null,
             .file_store_ptr = null,
-            .store = ms.messageStore(),
+            .store = undefined,
             .next_seq = 1,
             .first_seq = 0,
             .first_ts = 0,
             .last_ts = 0,
-            .created_ns = now_ns,
+            .created_ns = getNowNs(),
             .dedup_map = .{},
             .consumer_count = 0,
+            .clock = getNowNs,
             .allocator = allocator,
         };
+        if (config.storage == .file and store_dir != null) {
+            ensureDir(store_dir.?);
+            const stream_dir = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ store_dir.?, own.name });
+            defer allocator.free(stream_dir);
+            const fs = try file_store_mod.FileStore.init(allocator, stream_dir);
+            s.file_store_ptr = fs;
+            s.store = fs.messageStore();
+            errdefer {
+                s.dedup_map.deinit(allocator);
+                fs.deinit();
+            }
+            try s.takeUp();
+            return s;
+        }
+        const ms = try allocator.create(memory_store_mod.MemoryStore);
+        ms.* = memory_store_mod.MemoryStore.init(allocator);
+        s.mem_store = ms;
+        s.store = ms.messageStore();
         return s;
     }
 
     pub fn deinit(self: *Stream) void {
-        // Free dedup keys
-        var it = self.dedup_map.iterator();
-        while (it.next()) |entry| {
-            self.allocator.free(entry.key_ptr.*);
-        }
         self.dedup_map.deinit(self.allocator);
-
-        if (self.file_store_ptr) |fs| {
-            fs.deinit();
-        }
+        if (self.file_store_ptr) |fs| fs.deinit();
         if (self.mem_store) |ms| {
             ms.deinit();
             self.allocator.destroy(ms);
         }
+        self.config_arena.deinit();
         self.allocator.destroy(self);
     }
 
-    /// Rebuild sequence state from file store after recovery.
-    fn rebuildSeqState(self: *Stream) void {
-        // Scan index to find min/max sequence
-        var min_seq: u64 = std.math.maxInt(u64);
-        var max_seq: u64 = 0;
+    /// The end of a deleted stream: its files go too.
+    pub fn destroy(self: *Stream) void {
+        if (self.file_store_ptr) |fs| fs.destroyFiles();
+        self.deinit();
+    }
 
-        const fs = self.file_store_ptr orelse return;
-        var idx_it = fs.index.iterator();
-        while (idx_it.next()) |entry| {
-            const seq = entry.key_ptr.*;
-            if (seq < min_seq) min_seq = seq;
-            if (seq > max_seq) max_seq = seq;
-        }
-
-        if (max_seq > 0) {
-            self.first_seq = min_seq;
-            self.next_seq = max_seq + 1;
-
-            // Recover timestamps from first and last messages
-            if (self.store.load(min_seq)) |msg| {
-                self.first_ts = msg.timestamp_ns;
-                self.allocator.free(msg.subject);
-                if (msg.headers) |h| self.allocator.free(h);
-                self.allocator.free(msg.data);
-            }
-            if (self.store.load(max_seq)) |msg| {
-                self.last_ts = msg.timestamp_ns;
-                self.allocator.free(msg.subject);
-                if (msg.headers) |h| self.allocator.free(h);
-                self.allocator.free(msg.data);
-            }
+    /// Sequences, times and the ids of late messages from what the store has.
+    fn takeUp(self: *Stream) !void {
+        const fs = self.file_store_ptr.?;
+        self.next_seq = self.store.lastSeq() +| 1;
+        const seqs = try fs.index.select(null);
+        defer self.allocator.free(seqs);
+        if (seqs.len == 0) return;
+        self.first_seq = seqs[0];
+        self.first_ts = self.store.time(seqs[0]).?;
+        for (seqs) |seq| self.last_ts = @max(self.last_ts, self.store.time(seq).?);
+        if (self.config.duplicate_window_ns <= 0) return;
+        const oldest = self.clock() -| self.config.duplicate_window_ns;
+        var from = seqs.len;
+        while (from > 0 and seqs.len - from < Dedup.max_entries and self.store.time(seqs[from - 1]).? >= oldest) from -= 1;
+        for (seqs[from..]) |seq| {
+            const msg = self.store.load(seq) orelse continue;
+            defer msg.release(self.allocator);
+            const parsed: headers_mod.Headers = .{ .raw = msg.headers orelse continue };
+            const id = idOf(parsed.get("Nats-Msg-Id") orelse continue);
+            if (self.dedup_map.map.contains(id)) continue;
+            try self.dedup_map.prepare(self.allocator);
+            self.dedup_map.add(id, .{ .seq = seq, .timestamp_ns = msg.timestamp_ns });
         }
     }
 
     /// Store a message in the stream. Returns a PubAck.
     pub fn storeMessage(self: *Stream, subject: []const u8, hdrs: ?[]const u8, data: []const u8, msg_id: ?[]const u8) !PubAck {
-        const now_ns = getNowNs();
+        // The order of times is that of sequences, whatever the clock does.
+        const now_ns = @max(self.clock(), self.last_ts);
+        const size: u64 = data.len + if (hdrs) |h| h.len else 0;
 
-        // Check max_msg_size
-        if (self.config.max_msg_size > 0) {
-            const total_size = (if (hdrs) |h| h.len else 0) + data.len;
-            if (total_size > @as(usize, @intCast(self.config.max_msg_size))) {
-                return error.MaxPayloadExceeded;
-            }
+        if (self.config.max_msg_size > 0 and size > self.config.max_msg_size) return error.MaxPayloadExceeded;
+
+        self.expireDedup(now_ns);
+        const id = if (msg_id != null and self.config.duplicate_window_ns > 0) idOf(msg_id.?) else null;
+        if (id) |x| {
+            if (self.dedup_map.map.get(x)) |entry| return .{ .stream = self.config.name, .seq = entry.seq, .duplicate = true };
+            try self.dedup_map.prepare(self.allocator);
         }
 
-        // Dedup check
-        if (msg_id) |mid| {
-            if (self.dedup_map.get(mid)) |entry| {
-                // Check if within dedup window
-                if (self.config.duplicate_window_ns > 0) {
-                    const age = now_ns - entry.timestamp_ns;
-                    if (age < self.config.duplicate_window_ns) {
-                        return .{
-                            .stream = self.config.name,
-                            .seq = entry.seq,
-                            .duplicate = true,
-                        };
-                    }
-                }
-            }
+        if (self.config.max_bytes > 0) {
+            const had = if (self.config.discard == .new) self.store.bytes() else 0;
+            if (had +| size > self.config.max_bytes) return error.MaxBytesExceeded;
         }
-
-        // Check discard policy for new messages
-        if (self.config.discard == .new) {
-            if (self.config.max_msgs > 0 and self.store.count() >= @as(u64, @intCast(self.config.max_msgs))) {
-                return error.MaxMsgsExceeded;
-            }
-            if (self.config.max_bytes > 0 and self.store.bytes() + (if (hdrs) |h| h.len else 0) + data.len > @as(u64, @intCast(self.config.max_bytes))) {
-                return error.MaxBytesExceeded;
-            }
-        }
+        if (self.config.discard == .new and self.config.max_msgs > 0 and self.store.count() >= self.config.max_msgs)
+            return error.MaxMsgsExceeded;
+        if (self.next_seq == std.math.maxInt(u64)) return error.NoMoreSequences;
 
         const seq = self.next_seq;
-        self.next_seq += 1;
-
         try self.store.store(seq, subject, hdrs, data, now_ns);
-
-        if (self.first_seq == 0) {
+        self.next_seq += 1;
+        if (self.store.count() == 1) {
             self.first_seq = seq;
             self.first_ts = now_ns;
         }
         self.last_ts = now_ns;
+        if (id) |x| self.dedup_map.add(x, .{ .seq = seq, .timestamp_ns = now_ns });
 
-        // Record dedup entry
-        if (msg_id) |mid| {
-            const owned_mid = try self.allocator.dupe(u8, mid);
-            // Remove old entry if exists (to replace)
-            if (self.dedup_map.fetchRemove(mid)) |old| {
-                self.allocator.free(old.key);
-            }
-            try self.dedup_map.put(self.allocator, owned_mid, .{ .seq = seq, .timestamp_ns = now_ns });
-        }
-
-        // Enforce retention limits
         self.enforceRetention();
-
-        return .{
-            .stream = self.config.name,
-            .seq = seq,
-            .duplicate = false,
-        };
+        return .{ .stream = self.config.name, .seq = seq, .duplicate = false };
     }
 
-    /// Get a message by sequence number.
+    /// Get a message by sequence number. The caller releases it.
     pub fn getMessage(self: *Stream, seq: u64) ?store_mod.StoredMessage {
         return self.store.load(seq);
     }
 
-    /// Get the last message for a subject.
+    /// Get the last message for a subject. The caller releases it.
     pub fn getMessageBySubject(self: *Stream, subject: []const u8) ?store_mod.StoredMessage {
         return self.store.loadBySubject(subject);
     }
 
     /// Delete a specific message by sequence.
     pub fn deleteMessage(self: *Stream, seq: u64) bool {
-        const deleted = self.store.delete(seq);
-        if (deleted and seq == self.first_seq) {
-            self.advanceFirstSeq();
-        }
-        return deleted;
+        if (!self.store.delete(seq)) return false;
+        if (seq == self.first_seq) self.advanceFirstSeq();
+        return true;
     }
 
-    /// Purge messages, optionally filtered by subject.
+    /// Purge messages, optionally those whose subject matches a pattern.
     pub fn purge(self: *Stream, subject_filter: ?[]const u8) u64 {
         const purged = self.store.purge(subject_filter);
-        if (subject_filter == null) {
-            // Full purge — reset sequences
-            self.first_seq = self.next_seq;
-            self.first_ts = 0;
-            self.last_ts = 0;
-        } else {
-            self.advanceFirstSeq();
-        }
+        if (self.store.time(self.first_seq) == null) self.advanceFirstSeq();
         return purged;
     }
 
@@ -309,7 +301,7 @@ pub const Stream = struct {
                 .messages = self.store.count(),
                 .bytes = self.store.bytes(),
                 .first_seq = if (self.store.count() > 0) self.first_seq else 0,
-                .last_seq = if (self.next_seq > 1) self.next_seq - 1 else 0,
+                .last_seq = self.next_seq - 1,
                 .first_ts = self.first_ts,
                 .last_ts = self.last_ts,
                 .consumer_count = self.consumer_count,
@@ -318,117 +310,59 @@ pub const Stream = struct {
         };
     }
 
-    fn enforceRetention(self: *Stream) void {
-        // Max messages
-        if (self.config.max_msgs > 0) {
-            const max: u64 = @intCast(self.config.max_msgs);
-            while (self.store.count() > max) {
-                if (!self.store.delete(self.first_seq)) break;
-                self.advanceFirstSeq();
-            }
+    /// Drops the oldest until the limits hold.
+    pub fn enforceRetention(self: *Stream) void {
+        const oldest = if (self.config.max_age_ns > 0) self.clock() -| self.config.max_age_ns else std.math.minInt(i64);
+        while (self.store.count() > 0) {
+            const over = (self.config.max_msgs > 0 and self.store.count() > self.config.max_msgs) or
+                (self.config.max_bytes > 0 and self.store.bytes() > self.config.max_bytes) or
+                self.first_ts < oldest;
+            if (!over or !self.deleteMessage(self.first_seq)) return;
         }
-
-        // Max bytes
-        if (self.config.max_bytes > 0) {
-            const max: u64 = @intCast(self.config.max_bytes);
-            while (self.store.bytes() > max) {
-                if (!self.store.delete(self.first_seq)) break;
-                self.advanceFirstSeq();
-            }
-        }
-
-        // Max age
-        if (self.config.max_age_ns > 0) {
-            const now_ns = getNowNs();
-            const cutoff = now_ns - self.config.max_age_ns;
-
-            while (self.store.count() > 0) {
-                const msg = self.store.load(self.first_seq) orelse break;
-                const ts = msg.timestamp_ns;
-                self.freeLoadedMsg(msg);
-                if (ts >= cutoff) break;
-                _ = self.store.delete(self.first_seq);
-                self.advanceFirstSeq();
-            }
-        }
-
-        // Dedup cleanup
-        self.cleanupDedup();
     }
 
     /// Remove expired entries from the dedup map.
     pub fn cleanupDedup(self: *Stream) void {
-        if (self.config.duplicate_window_ns <= 0) return;
+        self.expireDedup(self.clock());
+    }
 
-        const now_ns = getNowNs();
-        var to_remove: std.ArrayListUnmanaged([]const u8) = .empty;
-        defer to_remove.deinit(self.allocator);
-
-        var it = self.dedup_map.iterator();
-        while (it.next()) |entry| {
-            const age = now_ns - entry.value_ptr.timestamp_ns;
-            if (age > self.config.duplicate_window_ns) {
-                to_remove.append(self.allocator, entry.key_ptr.*) catch {};
-            }
-        }
-
-        for (to_remove.items) |key| {
-            if (self.dedup_map.fetchRemove(key)) |removed| {
-                self.allocator.free(removed.key);
-            }
-        }
+    fn expireDedup(self: *Stream, now_ns: i64) void {
+        self.dedup_map.expire(now_ns -| self.config.duplicate_window_ns +| 1);
     }
 
     fn advanceFirstSeq(self: *Stream) void {
-        // Find next existing message
-        var seq = self.first_seq + 1;
-        while (seq < self.next_seq) : (seq += 1) {
-            if (self.store.load(seq)) |msg| {
-                self.first_seq = seq;
-                self.first_ts = msg.timestamp_ns;
-                self.freeLoadedMsg(msg);
-                return;
-            }
-        }
-        // No more messages
-        self.first_seq = self.next_seq;
         self.first_ts = 0;
-    }
-
-    /// Free a loaded message if using file store (which returns owned allocations).
-    fn freeLoadedMsg(self: *Stream, msg: store_mod.StoredMessage) void {
-        if (self.file_store_ptr != null) {
-            self.allocator.free(msg.subject);
-            if (msg.headers) |h| self.allocator.free(h);
-            self.allocator.free(msg.data);
+        if (self.store.count() == 0) {
+            self.first_seq = self.next_seq;
+            return;
+        }
+        while (self.first_seq < self.next_seq) {
+            self.first_seq += 1;
+            self.first_ts = self.store.time(self.first_seq) orelse continue;
+            return;
         }
     }
 };
 
-extern "c" fn time(t: ?*isize) isize;
-
-fn getNowNs() i64 {
-    return @as(i64, time(null)) * 1_000_000_000;
+pub fn getNowNs() i64 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.REALTIME, &ts);
+    return @as(i64, ts.sec) *| 1_000_000_000 +| ts.nsec;
 }
 
 fn ensureDir(path: []const u8) void {
     var buf: [4096]u8 = undefined;
-    if (path.len >= buf.len) return;
-    @memcpy(buf[0..path.len], path);
-    buf[path.len] = 0;
-    const pathZ: [*:0]const u8 = buf[0..path.len :0];
-    _ = std.c.mkdir(pathZ, 0o755);
+    const path_z = std.fmt.bufPrintSentinel(&buf, "{s}", .{path}, 0) catch return;
+    _ = std.c.mkdir(path_z.ptr, 0o700);
 }
 
-/// Validate a stream name: no spaces, tabs, dots, wildcards, or dollar signs.
+/// A name is a token of subjects and a directory.
 pub fn validateStreamName(name: []const u8) bool {
-    if (name.len == 0) return false;
-    for (name) |c| {
-        switch (c) {
-            ' ', '\t', '.', '*', '>', '$' => return false,
-            else => {},
-        }
-    }
+    if (name.len == 0 or name.len > 255) return false;
+    for (name) |c| switch (c) {
+        0...' ', 0x7f, '.', '*', '>', '$', '/', '\\' => return false,
+        else => {},
+    };
     return true;
 }
 
@@ -648,29 +582,145 @@ test "stream dedup cleanup" {
     try std.testing.expectEqual(@as(u32, 1), s.dedup_map.count());
 }
 
-test "stream with file store" {
+test "stream with file store, opened again and deleted" {
     const allocator = std.testing.allocator;
-    const dir = "/tmp/zats-test-stream-fs";
-    // Clean up test dir (stream will create subdirectory)
-    const stream_dir = "/tmp/zats-test-stream-fs/TEST";
-    defer {
-        // Clean up WAL + dirs. Each path is a comptime literal; their
-        // `*const [N:0]u8` coerces to `[*:0]const u8` for libc directly.
-        _ = std.c.unlink(stream_dir ++ "/stream.wal");
-        _ = std.c.rmdir(stream_dir);
-        _ = std.c.rmdir(dir);
+    const dir = try @import("testing_scratch.zig").Scratch.init();
+    defer dir.deinit();
+    const config: StreamConfig = .{ .name = "TEST", .storage = .file };
+    for (1..4) |seq| {
+        const s = try Stream.initWithStoreDir(allocator, config, dir.path);
+        defer s.deinit();
+        const ack = try s.storeMessage("orders.new", null, "order", null);
+        try std.testing.expectEqualStrings("TEST", ack.stream);
+        try std.testing.expectEqual(seq, ack.seq);
+        try std.testing.expectEqual(seq, s.info().state.messages);
+        try std.testing.expectEqual(1, s.info().state.first_seq);
     }
-
-    var s = try Stream.initWithStoreDir(allocator, .{
-        .name = "TEST",
-        .storage = .file,
-    }, dir);
+    {
+        const s = try Stream.initWithStoreDir(allocator, config, dir.path);
+        defer s.deinit();
+        try std.testing.expect(s.deleteMessage(3));
+    }
+    {
+        const s = try Stream.initWithStoreDir(allocator, config, dir.path);
+        defer s.deinit();
+        try std.testing.expectEqual(4, (try s.storeMessage("orders.new", null, "order", null)).seq);
+    }
+    (try Stream.initWithStoreDir(allocator, config, dir.path)).destroy();
+    const s = try Stream.initWithStoreDir(allocator, config, dir.path);
     defer s.deinit();
+    try std.testing.expectEqual(0, s.info().state.messages);
+}
 
-    const ack = try s.storeMessage("orders.new", null, "order1", null);
-    try std.testing.expectEqualStrings("TEST", ack.stream);
-    try std.testing.expectEqual(@as(u64, 1), ack.seq);
-    try std.testing.expect(!ack.duplicate);
+test "a message is a duplicate after a restart too" {
+    const dir = try @import("testing_scratch.zig").Scratch.init();
+    defer dir.deinit();
+    for (0..2) |round| {
+        const s = try Stream.initWithStoreDir(std.testing.allocator, .{ .name = "TEST", .storage = .file }, dir.path);
+        defer s.deinit();
+        const ack = try s.storeMessage("a", "NATS/1.0\r\nNats-Msg-Id: one\r\n\r\n", "x", "one");
+        try std.testing.expectEqual(round == 1, ack.duplicate);
+        try std.testing.expectEqual(1, ack.seq);
+    }
+}
 
-    try std.testing.expectEqual(@as(u64, 1), s.info().state.messages);
+test "max_bytes on disk keeps what fits" {
+    const dir = try @import("testing_scratch.zig").Scratch.init();
+    defer dir.deinit();
+    const s = try Stream.initWithStoreDir(std.testing.allocator, .{ .name = "TEST", .storage = .file, .max_bytes = 30 }, dir.path);
+    defer s.deinit();
+    for (0..20) |_| _ = try s.storeMessage("a", null, "1234567890", null);
+    try std.testing.expectEqual(3, s.info().state.messages);
+    try std.testing.expectError(error.MaxBytesExceeded, s.storeMessage("a", null, &@as([31]u8, @splat('x')), null));
+    try std.testing.expectEqual(3, s.info().state.messages);
+}
+
+test "a stream keeps its configuration when that of its maker is gone" {
+    const allocator = std.testing.allocator;
+    var name = "ORDERS".*;
+    var subject = "orders.>".*;
+    var subjects = [_][]const u8{&subject};
+    const s = try Stream.init(allocator, .{ .name = &name, .subjects = &subjects });
+    defer s.deinit();
+    @memset(&name, 'x');
+    @memset(&subject, 'x');
+    subjects[0] = "gone";
+    try std.testing.expectEqualStrings("ORDERS", s.config.name);
+    try std.testing.expectEqualStrings("orders.>", s.config.subjects[0]);
+}
+
+var test_now: i64 = 0;
+fn testClock() i64 {
+    return test_now;
+}
+
+test "age, at the greatest numbers too" {
+    test_now = 100;
+    const s = try Stream.init(std.testing.allocator, .{ .name = "S", .max_age_ns = 10, .duplicate_window_ns = 5 });
+    defer s.deinit();
+    s.clock = testClock;
+    _ = try s.storeMessage("a", null, "1", "id");
+    test_now = 104;
+    try std.testing.expect((try s.storeMessage("a", null, "2", "id")).duplicate);
+    test_now = 105;
+    try std.testing.expect(!(try s.storeMessage("a", null, "2", "id")).duplicate);
+    // A clock that goes back makes nothing older than what was before.
+    test_now = 50;
+    _ = try s.storeMessage("a", null, "3", null);
+    try std.testing.expectEqual(105, s.store.time(3).?);
+    test_now = 111;
+    s.enforceRetention();
+    try std.testing.expectEqual(2, s.first_seq);
+    test_now = 116;
+    s.enforceRetention();
+    try std.testing.expectEqual(0, s.info().state.messages);
+    try std.testing.expectEqual(3, s.info().state.last_seq);
+
+    const max = std.math.maxInt(i64);
+    const big = try Stream.init(std.testing.allocator, .{ .name = "B", .max_age_ns = max, .duplicate_window_ns = max, .max_bytes = max, .max_msgs = max, .max_msg_size = std.math.maxInt(i32) });
+    defer big.deinit();
+    _ = try big.storeMessage("a", null, "1", "id");
+    try std.testing.expect((try big.storeMessage("a", null, "1", "id")).duplicate);
+}
+
+test "ids are forgotten in the order they came, and take little" {
+    test_now = 0;
+    const s = try Stream.init(std.testing.allocator, .{ .name = "S", .max_msgs = 1, .duplicate_window_ns = 100 });
+    defer s.deinit();
+    s.clock = testClock;
+    const id = try std.testing.allocator.alloc(u8, 100_000);
+    defer std.testing.allocator.free(id);
+    @memset(id, 'i');
+    for (0..5000) |i| {
+        test_now = @intCast(i);
+        std.mem.writeInt(u64, id[0..8], i, .little);
+        _ = try s.storeMessage("a", null, "", id);
+        try std.testing.expect(s.dedup_map.count() <= 100);
+        try std.testing.expect(s.dedup_map.order.items.len <= 300);
+    }
+}
+
+test "the first sequence follows what is deleted" {
+    const s = try Stream.init(std.testing.allocator, .{ .name = "S" });
+    defer s.deinit();
+    for (0..6) |_| _ = try s.storeMessage("a.b", null, "x", null);
+    try std.testing.expect(s.deleteMessage(2));
+    try std.testing.expect(s.deleteMessage(1));
+    try std.testing.expectEqual(3, s.info().state.first_seq);
+    try std.testing.expectEqual(4, s.purge("a.*"));
+    try std.testing.expectEqual(0, s.info().state.first_seq);
+    const ack = try s.storeMessage("a", null, "x", null);
+    try std.testing.expectEqual(7, ack.seq);
+    try std.testing.expectEqual(7, s.info().state.first_seq);
+}
+
+test "a name cannot leave the store directory" {
+    for ([_][]const u8{ "a/b", "/etc", "a\\b", "a\x00b", "..", "a\nb", &@as([256]u8, @splat('N')) }) |name|
+        try std.testing.expect(!validateStreamName(name));
+    try std.testing.expect(validateStreamName(&@as([255]u8, @splat('N'))));
+}
+
+test "retention that is not done is refused" {
+    try std.testing.expectError(error.UnsupportedRetention, Stream.init(std.testing.allocator, .{ .name = "S", .retention = .work_queue }));
+    try std.testing.expectError(error.UnsupportedRetention, Stream.init(std.testing.allocator, .{ .name = "S", .retention = .interest }));
 }

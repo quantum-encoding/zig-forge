@@ -81,7 +81,8 @@ test "paths: the scalar build has no SIMD/crypto-extension path, the native buil
     if (build_options.scalar_only) {
         try testing.expect(!sha2_accelerated);
         if (builtin.cpu.arch == .aarch64) try testing.expect(!chacha_vectorised);
-        try testing.expect(blake3_simd_degree <= 2);
+        // Every x86_64 CPU has SSE2, four lanes.
+        try testing.expect(blake3_simd_degree <= if (builtin.cpu.arch == .x86_64) 4 else 2);
     } else if (builtin.cpu.arch == .aarch64 and builtin.os.tag == .macos) {
         // Every Apple-silicon Mac has the ARMv8 SHA-2 extension and NEON.
         try testing.expect(sha2_accelerated and chacha_vectorised and blake3_simd_degree >= 4);
