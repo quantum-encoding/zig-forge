@@ -683,7 +683,15 @@ test "going back from a damaged database leaves nothing that gc cannot judge, wh
         try testing.expectEqual(to_older, now.status == .trial);
         try testing.expectEqual(to_older, now.good.number != now.target.number);
         try testing.expectEqual(Client.Due.at_start, try w.c.configDue(now));
-        // Nor is /etc touched before the restart.
+        // Nor does a change before the restart change what is kept.
+        const more = !to_older;
+        if (more) {
+            const i = try w.c.remove(&.{"libgreet"});
+            try testing.expect(i.restart and i.running_unknown);
+        } else try testing.expect(r.running_unknown);
+        w.c.sound = world.says_yes.sound();
+        try testing.expectEqual(0, try w.c.freeLeftovers());
+        // Nor is /etc touched.
         const conf = try content(&w.c, "etc/a.conf");
         try testing.expect(try w.c.collect() != 0);
         try testing.expect(same(conf, try content(&w.c, "etc/a.conf")));
@@ -694,7 +702,7 @@ test "going back from a damaged database leaves nothing that gc cannot judge, wh
         _ = try world.boot(a, &w.c);
         try w.c.fs.mkdirAll("run/zpkg");
         _ = try w.c.activate();
-        if (to_older) _ = try w.c.confirm();
+        if (to_older or more) _ = try w.c.confirm();
         // Then nothing of it is needed.
         _ = try w.c.collect();
         try testing.expectEqual(0, w.c.unreadable.items.len);

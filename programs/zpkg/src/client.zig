@@ -110,6 +110,8 @@ pub const Result = struct {
     restart: bool = false,
     /// The generation gone back from, if it cannot be read: then `changes` does not say all.
     unreadable: u64 = 0,
+    /// The database of the system that runs until the restart cannot be read.
+    running_unknown: bool = false,
 };
 
 pub const Saved = struct { path: []const u8, copy: []const u8 };
@@ -732,7 +734,7 @@ pub const Client = struct {
             try c.link(g.number);
             _ = try c.settlePlan(next);
         }
-        return .{ .generation = g.number, .changes = try c.diff(old, new), .kept = kept, .skipped = c.skipped.items, .restart = restart, .unreadable = if (readable == null) old.number else 0 };
+        return .{ .generation = g.number, .changes = try c.diff(old, new), .kept = kept, .skipped = c.skipped.items, .restart = restart, .unreadable = if (readable == null) old.number else 0, .running_unknown = running == null and restart };
     }
 
     /// The database of a generation that another one takes the place of. Damage to it must not keep

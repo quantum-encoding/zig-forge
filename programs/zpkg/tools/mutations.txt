@@ -1161,9 +1161,9 @@ if (e != error.OutOfMemory and try c.readableOf(s.target) == null) s else return
 --->
 return e;
 === back-said client.zig it is not said that the old database could not be read
-.unreadable = if (readable == null) old.number else 0 };
+.unreadable = if (readable == null) old.number else 0,
 --->
-.unreadable = 0 };
+.unreadable = 0,
 === high-given client.zig a number may be given again
         const number = try c.highestThere(s) + 1;
 --->
@@ -1333,3 +1333,7 @@ readable else c.databaseOf(s.booted) catch old;
 --->
         if (size > limits.max_config) return .as_it_is;
         const is
+=== back-running-said client.zig it is not said that the running system's database cannot be read
+.running_unknown = running == null and restart };
+--->
+.running_unknown = false };

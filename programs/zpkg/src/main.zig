@@ -255,6 +255,7 @@ fn show(app: *App, r: zpkg.client.Result) !void {
     if (r.unreadable != 0) try app.out.print("the database of generation {d} is damaged: not every change may be listed\n", .{r.unreadable});
     for (r.kept) |k| try app.out.print("kept your /{s}; the new one is /{s}.zpkg-new\n", .{ k, k });
     try app.out.print("generation {d}{s}\n", .{ r.generation, if (r.restart) ": restart to use it" else "" });
+    if (r.running_unknown) try app.out.writeAll("it takes effect after a restart: the running system's database cannot be read\n");
 }
 
 /// Before the metadata is refreshed: that needs room too.
