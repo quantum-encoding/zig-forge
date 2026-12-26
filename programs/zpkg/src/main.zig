@@ -220,6 +220,7 @@ fn run(app: *App, init: std.process.Init) !void {
                 c.even_if_damaged = true;
             } else if (c.word() == .none) app.err.writeAll("zpkg: this system does not say whether the disk is sound; after a power cut run e2fsck before gc\n") catch {};
             try app.out.print("{d} deleted\n", .{try c.collect()});
+            for (c.unreadable.items) |n| try app.out.print("generation {d} cannot be read; it stays, and what may belong to it\n", .{n});
             if (c.configuration_due) return app.fail("the disk is still full, and configuration is not finished: leave /etc as it is, make room, then run zpkg activate", .{});
         },
     }

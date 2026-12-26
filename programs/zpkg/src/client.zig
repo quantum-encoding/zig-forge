@@ -157,6 +157,8 @@ pub const Client = struct {
     even_if_damaged: bool = false,
     /// Why `freeLeftovers` left something where it is, for people.
     left_alone: []const u8 = "",
+    /// Generations that `collect` kept without being able to read them.
+    unreadable: std.ArrayList(u64) = .empty,
     /// `collect` freed what it could, and there is still no room for the configuration that is due.
     configuration_due: bool = false,
 
@@ -451,7 +453,7 @@ pub const Client = struct {
         const live = s.live();
         if (s.plan == 0 and s.config == live.number) return .no;
         if (s.booted != 0 and s.booted != live.number) {
-            const running = c.databaseOf(s.booted) catch |e| return if (e == error.OutOfMemory) e else .yes;
+            const running = c.databaseOf(s.booted) catch |e| return if (e == error.OutOfMemory) e else .at_start;
             if (!c.sameSystem(running, try c.loadDatabase(live))) return .at_start;
         }
         return .yes;
@@ -681,26 +683,35 @@ pub const Client = struct {
 
     /// Make `g` the generation of this machine: now, or on trial at the next boot.
     fn switchTo(c: *Client, s: State, g: state.Generation) Error!Result {
-        const readable = try c.replaced(s.target);
+        const readable = try c.readableOf(s.target);
         const old = readable orelse Database{ .number = s.target.number, .packages = &.{} };
         const new = try c.loadDatabase(g);
         var next = s;
         next.good = s.target;
         next.target = g;
         next.failed = 0;
+        if (readable == null) {
+            // Nobody can go back to it, and `gc` could not tell what it needs.
+            next.failed = s.target.number;
+            next.good = if (s.good.number != 0 and try c.readableOf(s.good) != null) s.good else g;
+        }
         next.highest = if (s.highest == 0 or s.or_higher) try c.highestThere(s) else @max(s.highest, g.number);
         next.or_higher = false;
         const running: Database = if (s.booted == 0 or s.booted == old.number) old else c.databaseOf(s.booted) catch old;
         // Only a boot loader that reads the state writes `booted`. Without one there are no trials
         // and `system` packages are like others.
-        const unknown = readable == null and running.number == old.number;
+        // Without a loader there is no other system that could be running.
+        const unknown = readable == null and running.number == old.number and s.booted != 0;
         const other_system = unknown or !c.sameSystem(running, new);
         if (other_system and s.booted == 0 and c.config.has_loader) return error.LoaderNotSeen;
         const restart = other_system and s.booted != 0;
         var kept: []const []const u8 = &.{};
         if (restart) {
-            next.status = .trial;
-            next.tries = state.max_tries;
+            // A trial needs another one to fall back on.
+            if (next.good.number != g.number) {
+                next.status = .trial;
+                next.tries = state.max_tries;
+            }
             try c.commit(next);
         } else {
             // One that `settle` left for the next start.
@@ -718,9 +729,9 @@ pub const Client = struct {
         return .{ .generation = g.number, .changes = try c.diff(old, new), .kept = kept, .skipped = c.skipped.items, .restart = restart, .unreadable = if (readable == null) old.number else 0 };
     }
 
-    /// The database of the generation that another one takes the place of. Damage to it must not keep
+    /// The database of a generation that another one takes the place of. Damage to it must not keep
     /// anybody from going back; what builds on it has read it before.
-    fn replaced(c: *Client, g: state.Generation) Error!?Database {
+    fn readableOf(c: *Client, g: state.Generation) Error!?Database {
         return c.loadDatabase(g) catch |e| if (e == error.OutOfMemory) e else null;
     }
 
@@ -974,7 +985,7 @@ pub const Client = struct {
         c.made = .empty;
         errdefer c.takeBack();
         if (s.status == .trial and (to == null or to.? == s.good.number)) {
-            const old = try c.replaced(s.target);
+            const old = try c.readableOf(s.target);
             const good = try c.loadDatabase(s.good);
             var next = s;
             next.status = .confirmed;
@@ -994,7 +1005,7 @@ pub const Client = struct {
         }
         if (s.status == .trial) return error.UpdatePending;
         // Where /etc cannot become that of a damaged generation, it becomes that of the one gone back to.
-        s = c.settle(s) catch |e| if (e != error.OutOfMemory and try c.replaced(s.target) == null) s else return e;
+        s = c.settle(s) catch |e| if (e != error.OutOfMemory and try c.readableOf(s.target) == null) s else return e;
         if (to == null or to.? == s.good.number) {
             if (s.good.number == 0 or s.good.number == s.target.number) return error.NoSuchGeneration;
             return c.switchTo(s, s.good);
@@ -1311,6 +1322,33 @@ pub const Client = struct {
         if (std.mem.count(u8, path, "/") == 2) try c.fs.syncDir(folder);
     }
 
+    /// The packages that links in and below `dir` lead to; how many links there are.
+    fn keepLinked(c: *Client, dir: []const u8, keep: *std.array_hash_map.String(void), depth: usize) Error!usize {
+        if (depth == 0) return error.DatabaseDamaged;
+        var n: usize = 0;
+        for (try c.fs.list(c.arena, dir)) |e| {
+            const path = try c.print("{s}/{s}", .{ dir, e.name });
+            if (e.kind == .dir) {
+                n += try c.keepLinked(path, keep, depth - 1);
+            } else if (e.kind == .link) if (storeIn(try c.fs.readLink(c.arena, path))) |store| {
+                try keep.put(c.arena, store, {});
+                n += 1;
+            };
+        }
+        return n;
+    }
+
+    /// The name behind "store/" in a path as zpkg writes it.
+    fn storeIn(path: []const u8) ?[]const u8 {
+        const rest = std.mem.cutPrefix(u8, path, base ++ "/store/") orelse rest: {
+            var up = path;
+            while (std.mem.cutPrefix(u8, up, "../")) |r| up = r;
+            break :rest std.mem.cutPrefix(u8, up, "store/") orelse return null;
+        };
+        const store = std.mem.sliceTo(rest, '/');
+        return if (store.len == 0) null else store;
+    }
+
     /// Delete what no kept generation uses, the remains of interrupted operations included. Where the kernel
     /// can say whether the disk is sound, it has to, before each name.
     pub fn collect(c: *Client) Error!usize {
@@ -1322,16 +1360,25 @@ pub const Client = struct {
         const plan_to = if (s.plan == 0) 0 else (try c.loadPlan(s)).to;
         var keep: std.array_hash_map.String(void) = .empty;
         var gens: std.ArrayList(u64) = .empty;
-        // If one of these cannot be read, it is not known what may go.
-        for ([_]state.Generation{ s.target, s.good }) |g| {
-            if (g.number == 0) continue;
-            try gens.append(c.arena, g.number);
-            for ((try c.loadDatabase(g)).packages) |p| try keep.put(c.arena, p.store, {});
-        }
-        for ([_]u64{ s.booted, s.config, plan_to }) |n| {
-            if (n == 0) continue;
+        // If this one cannot be read, there is another way first: `rollback`.
+        try gens.append(c.arena, s.target.number);
+        for ((try c.loadDatabase(s.target)).packages) |p| try keep.put(c.arena, p.store, {});
+        c.unreadable = .empty;
+        var judged = true;
+        for ([_]u64{ s.good.number, s.booted, s.config, plan_to }) |n| {
+            if (n == 0 or std.mem.indexOfScalar(u64, gens.items, n) != null) continue;
             try gens.append(c.arena, n);
-            for ((try c.databaseOf(n)).packages) |p| try keep.put(c.arena, p.store, {});
+            const readable = if (n == s.good.number) c.loadDatabase(s.good) else c.databaseOf(n);
+            if (readable) |db| {
+                for (db.packages) |p| try keep.put(c.arena, p.store, {});
+            } else |e| {
+                if (e == error.OutOfMemory) return e;
+                try c.unreadable.append(c.arena, n);
+                // The loader may still have to start its kernel, and programs may be running from its links.
+                if (n == s.good.number) if (storeIn(s.good.kernel.path)) |store| try keep.put(c.arena, try c.arena.dupe(u8, store), {});
+                const links = c.keepLinked(try c.print(base ++ "/gen/{d}/tree", .{n}), &keep, limits.max_path_depth + 2) catch |x| if (x == error.OutOfMemory) return x else 0;
+                if (links == 0) judged = false;
+            }
         }
         var n: usize = 0;
         for (try c.fs.list(c.arena, base ++ "/gen")) |e| {
@@ -1340,11 +1387,12 @@ pub const Client = struct {
             try c.removeSound(asks, try c.print(base ++ "/gen/{s}", .{e.name}), limits.max_path_depth + 2);
             n += 1;
         }
-        for (try c.fs.list(c.arena, base ++ "/store")) |e| {
+        // Where nothing says what such a generation needs, every package stays.
+        if (judged) for (try c.fs.list(c.arena, base ++ "/store")) |e| {
             if (keep.contains(e.name)) continue;
             try c.removeSound(asks, try c.print(base ++ "/store/{s}", .{e.name}), limits.max_path_depth + 2);
             n += 1;
-        }
+        };
         const plan = try c.print("{d}.json", .{s.plan});
         for ([_][]const u8{ "plan", "dl" }) |d| for (try c.fs.list(c.arena, try c.print(base ++ "/{s}", .{d}))) |e| {
             if (s.plan != 0 and std.mem.eql(u8, d, "plan") and std.mem.eql(u8, e.name, plan)) continue;

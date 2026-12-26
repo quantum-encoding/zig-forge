@@ -54,6 +54,8 @@ pub const Maps = struct {
         // One step at a time, so that no link is followed on the way either.
         var fd = try open(linux.AT.FDCWD, m.proc, true);
         defer _ = linux.close(fd);
+        // An empty folder, where procfs is not mounted, says nothing about the kernel.
+        if (try kindOf(fd) != m.magic) return error.NotThere;
         for ([_][*:0]const u8{ "fs", "ext4", name, "maps" }, 0..) |part, i| {
             const next = open(fd, part, i != 3) catch |e| return if (e == error.NoName and i != 3) error.NoWord else e;
             _ = linux.close(fd);
