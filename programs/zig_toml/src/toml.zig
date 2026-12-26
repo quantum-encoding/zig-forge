@@ -58,6 +58,7 @@
 //! buffer, so the caller may free the input immediately after parsing.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
 // ============================================================================
@@ -102,18 +103,46 @@ pub const ParseError = error{
     InvalidCharacter,
 };
 
+/// Hashes keys with a secret. With a hash that everybody can compute, a document can have keys
+/// that all fall into the same place, and reading it takes time by the square of their number.
+pub const KeyContext = struct {
+    secret: [16]u8,
+
+    pub fn hash(c: KeyContext, key: []const u8) u64 {
+        return std.crypto.auth.siphash.SipHash64(1, 3).toInt(key, &c.secret);
+    }
+
+    pub fn eql(_: KeyContext, a: []const u8, b: []const u8) bool {
+        return std.mem.eql(u8, a, b);
+    }
+
+    /// From the operating system. Where it has nothing to give, the secret is a fixed one.
+    pub fn random() KeyContext {
+        var c: KeyContext = .{ .secret = @splat(0) };
+        if (builtin.os.tag == .linux) {
+            // It does not wait while the system starts.
+            _ = std.os.linux.getrandom(&c.secret, c.secret.len, 1);
+        } else if (builtin.os.tag.isDarwin() or builtin.link_libc and @TypeOf(std.c.arc4random_buf) != void) {
+            std.c.arc4random_buf(&c.secret, c.secret.len);
+        }
+        return c;
+    }
+};
+
 /// A TOML table. Owns its entries (keys are duped, values are owned).
 ///
 /// Internal state flags (kind) are used by the parser to enforce strict
 /// duplicate/redefinition rules. After parsing completes the flags are
 /// ignored by callers.
 pub const Table = struct {
-    entries: std.StringHashMap(Value),
+    entries: Entries,
 
     /// Parser-internal lifecycle tag. Tracks whether this table was created
     /// by `[a]`, `[[a]]`, dotted-key inference, header inference, or inline.
     /// Callers may ignore this.
     kind: Kind = .root,
+
+    pub const Entries = std.HashMap([]const u8, Value, KeyContext, std.hash_map.default_max_load_percentage);
 
     pub const Kind = enum {
         /// The top-level document table.
@@ -135,7 +164,11 @@ pub const Table = struct {
     };
 
     pub fn init(allocator: Allocator) Table {
-        return .{ .entries = std.StringHashMap(Value).init(allocator) };
+        return .initContext(allocator, .random());
+    }
+
+    fn initContext(allocator: Allocator, context: KeyContext) Table {
+        return .{ .entries = .initContext(allocator, context) };
     }
 
     /// Recursively free every string, array, and nested table owned by this
@@ -183,7 +216,7 @@ pub const Table = struct {
         return self.entries.count();
     }
 
-    pub fn iterator(self: *Table) std.StringHashMap(Value).Iterator {
+    pub fn iterator(self: *Table) Entries.Iterator {
         return self.entries.iterator();
     }
 };
@@ -398,7 +431,7 @@ pub const Parser = struct {
             // Create new explicit-header table.
             const new_table = try self.allocator.create(Table);
             errdefer self.allocator.destroy(new_table);
-            new_table.* = Table.init(self.allocator);
+            new_table.* = .initContext(self.allocator, self.root_table.entries.ctx);
             new_table.kind = .explicit_header;
             errdefer new_table.deinit(self.allocator);
 
@@ -438,7 +471,7 @@ pub const Parser = struct {
                     // Append a new aot_element.
                     const new_table = try self.allocator.create(Table);
                     errdefer self.allocator.destroy(new_table);
-                    new_table.* = Table.init(self.allocator);
+                    new_table.* = .initContext(self.allocator, self.root_table.entries.ctx);
                     new_table.kind = .aot_element;
                     errdefer new_table.deinit(self.allocator);
 
@@ -452,7 +485,7 @@ pub const Parser = struct {
             // Create new array with one aot_element.
             const new_table = try self.allocator.create(Table);
             errdefer self.allocator.destroy(new_table);
-            new_table.* = Table.init(self.allocator);
+            new_table.* = .initContext(self.allocator, self.root_table.entries.ctx);
             new_table.kind = .aot_element;
             errdefer new_table.deinit(self.allocator);
 
@@ -506,7 +539,7 @@ pub const Parser = struct {
                 // Create implicit_header intermediate.
                 const new_table = try self.allocator.create(Table);
                 errdefer self.allocator.destroy(new_table);
-                new_table.* = Table.init(self.allocator);
+                new_table.* = .initContext(self.allocator, self.root_table.entries.ctx);
                 new_table.kind = .implicit_header;
                 errdefer new_table.deinit(self.allocator);
 
@@ -611,7 +644,7 @@ pub const Parser = struct {
             } else {
                 const new_table = try self.allocator.create(Table);
                 errdefer self.allocator.destroy(new_table);
-                new_table.* = Table.init(self.allocator);
+                new_table.* = .initContext(self.allocator, self.root_table.entries.ctx);
                 new_table.kind = .implicit_dotted;
                 errdefer new_table.deinit(self.allocator);
 
@@ -1189,7 +1222,7 @@ pub const Parser = struct {
 
         const table = try self.allocator.create(Table);
         errdefer self.allocator.destroy(table);
-        table.* = Table.init(self.allocator);
+        table.* = .initContext(self.allocator, self.root_table.entries.ctx);
         // NOTE: kind stays at the default (.root) during construction so the
         // inline_frozen check in parseKeyValueLine doesn't reject our own
         // initial population. The freeze is applied below, right before we
@@ -1887,4 +1920,19 @@ test "other characters in the place of those that have to be there" {
         .{ "a = 2024-01-01T00:00:00+0T:00", error.InvalidDateTime },
         .{ "a = 2024-01-01T00:00:00+00-00", error.InvalidDateTime },
     }) |x| try testing.expectError(x[1], parseToml(testing.allocator, x[0]));
+}
+
+test "each document has a secret of its own for its keys" {
+    const text = "[a.b]\nc.d = {e = 1}\n[[f]]\n";
+    var one = try parseToml(testing.allocator, text);
+    defer one.deinit(testing.allocator);
+    var other = try parseToml(testing.allocator, text);
+    defer other.deinit(testing.allocator);
+    const secret = one.entries.ctx.secret;
+    try testing.expect(!std.mem.eql(u8, &secret, &other.entries.ctx.secret));
+    const b = one.get("a").?.table.get("b").?.table;
+    for ([_]*const Table{ one.get("a").?.table, b, b.get("c").?.table, b.get("c").?.table.get("d").?.table, one.get("f").?.array.items.items[0].table }) |t|
+        try testing.expectEqualSlices(u8, &secret, &t.entries.ctx.secret);
+    // The hash depends on the secret.
+    try testing.expect(one.entries.ctx.hash("a") != other.entries.ctx.hash("a"));
 }
