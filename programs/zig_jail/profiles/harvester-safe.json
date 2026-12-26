@@ -4,12 +4,9 @@
   "version": "1.0.0",
   "author": "Quantum Garden Forge - The Triumvirate",
   "threat_model": "Trusted Rust binary (codebase_compiler) compiling workspace into artifact - needs read access to all files and write access to output file only",
-
   "syscalls": {
     "default_action": "errno",
-    "comment": "Based on strace analysis - minimal syscalls for parallel file compilation",
     "errno_value": 13,
-
     "allowed": [
       "read",
       "pread64",
@@ -86,7 +83,6 @@
       "fchmod",
       "copy_file_range"
     ],
-
     "blocked": [
       "unlink",
       "unlinkat",
@@ -114,7 +110,6 @@
       "syncfs",
       "flock",
       "mount",
-      "umount",
       "umount2",
       "pivot_root",
       "chroot",
@@ -135,82 +130,33 @@
       "bpf",
       "userfaultfd",
       "perf_event_open"
-    ],
-
-    "conditional": []
+    ]
   },
-
-  "capabilities": {
-    "comment": "Drop all capabilities - no special privileges needed",
-    "drop_all": true,
-    "keep": []
-  },
-
   "namespaces": {
-    "comment": "No namespace isolation - harvester needs access to workspace filesystem",
-    "enabled": [],
     "network": "none"
   },
-
   "filesystem": {
-    "comment": "Workspace path will be bind-mounted - harvester can read entire workspace and write output",
-    "protected_paths": [],
-    "writable_sandbox": []
+    "hidden_paths": [
+      "~/.ssh",
+      "~/.gnupg",
+      "~/.aws",
+      "~/.config/gcloud",
+      "~/.azure",
+      "~/.kube",
+      "~/.docker",
+      "~/.netrc",
+      "~/.git-credentials",
+      "~/.password-store",
+      "~/.mozilla",
+      "~/.config/google-chrome",
+      "~/.config/chromium",
+      "~/.config/gh"
+    ]
   },
-
   "limits": {
     "max_open_files": 2048,
     "max_memory_mb": 1024,
     "max_cpu_time_sec": 60,
     "max_processes": 32
-  },
-
-  "audit": {
-    "log_violations": true,
-    "log_allowed": false,
-    "log_target": "stderr",
-    "auditd_integration": true,
-    "auditd_key": "zig_jail_harvester_safe"
-  },
-
-  "metadata": {
-    "created": "2025-10-17",
-    "tested_with": ["codebase_compiler v1.0.0"],
-    "use_cases": [
-      "Perpetual Cultivation Loop - harvesting workspace into Sovereign Artifact",
-      "Parallel file compilation with minimal syscall overhead",
-      "Trusted Rust binary with read-mostly workload"
-    ],
-    "known_limitations": [
-      "Can create directories and write files (by design - needs to create output)",
-      "Cannot delete or rename files (safety - preserves workspace integrity)",
-      "No network access (harvester is offline-only)",
-      "Cannot modify file permissions except via fchmod (needed for output file)"
-    ],
-    "syscall_analysis": {
-      "comment": "Based on strace reconnaissance of codebase_compiler",
-      "critical_syscalls": [
-        "write - required for output file",
-        "mkdir - required for creating output directory structure",
-        "fchmod - required for setting output file permissions",
-        "copy_file_range - used for efficient file copying",
-        "getdents64 - required for directory traversal"
-      ],
-      "removed_from_shell_readonly": [
-        "Removed: waitpid, ttyname, isatty, tcgetattr (terminal control - not needed)",
-        "Removed: clone, clone3, fork, vfork, execveat (process spawning - harvester is single-process)",
-        "Removed: ioctl (terminal operations - not needed)"
-      ],
-      "added_to_shell_readonly": [
-        "Added: write (required for output file)",
-        "Added: mkdir, mkdirat (required for output directory)",
-        "Added: fchmod (required for output file permissions)",
-        "Added: copy_file_range (efficient file operations)"
-      ]
-    },
-    "usage_examples": [
-      "zig-jail --profile=harvester-safe --bind=/workspace:/workspace -- codebase_compiler --path /workspace --output /workspace/harvest.md",
-      "execute_sandboxed(app_handle, SecurityProfile::HarvesterSafe, \"codebase_compiler\", &args, workspace_path)"
-    ]
   }
 }

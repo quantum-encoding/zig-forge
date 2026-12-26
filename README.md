@@ -73,7 +73,7 @@ zig-forge/
 | **zig_darwin_kit** | Apple C-framework helpers — ObjC block ABI, mach time, audit tokens, macOS version, `malloc`-owned out-params. | `libdarwin_kit.a` | Complete |
 | **zig_secret_scanner** | Secret detection — 50+ patterns (AWS, GitHub, Stripe, etc.), entropy analysis, git hooks, SARIF output. | `zss` | Complete |
 | **guardian_shield** | Guardian Shield v9: the Linux kernel (BPF-LSM) keeps AI coding agents away from the files you name. Also eBPF monitoring. | `guardian_shield_loader`, `zig_sentinel` | Complete |
-| **zig_jail** | Syscall sandbox — seccomp-BPF, namespaces, capability dropping, security profiles. | `zig-jail` | Complete |
+| **zig_jail** | Runs a program with fewer rights — namespaces, read-only root, limits, no capabilities, seccomp profiles. Linux x86_64. | `zig-jail` | Beta |
 | **zig_port_scanner** | TCP port scanner — multi-threaded, service detection, poll()-based non-blocking I/O. | `zig-port-scanner` | Complete |
 | **electrum_ffi** | Electrum wallet FFI — scripthash computation, JSON-RPC request framing, response parsing (no networking). | `libelectrum_ffi.a` | Complete |
 | **mempool_sniffer** | Bitcoin mempool monitor — P2P protocol, whale detection, cross-platform (io_uring/kqueue/poll). | `libmempool_sniffer_core.a` | WIP |

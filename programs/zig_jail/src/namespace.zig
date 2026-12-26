@@ -1,325 +1,316 @@
-// namespace.zig - Mount namespace and bind-mount support for zig-jail
-// Purpose: Isolate filesystem access using Linux mount namespaces
-//
-// The Doctrine of Proxied Sovereignty:
-//   The agent operates through trusted emissaries (bind mounts),
-//   never touching the hostile world directly.
+//! What the program sees of the machine: a root directory of its own, made of read-only views of
+//! the host's directories, and its own /dev, /proc, /run and /tmp.
 
 const std = @import("std");
 const linux = std.os.linux;
+const Profile = @import("profile.zig").Profile;
+const s = @import("sys.zig");
+const check = s.check;
 
-// Linux namespace constants (from linux/sched.h)
-pub const CLONE_NEWNS: u32 = 0x00020000;    // New mount namespace
-pub const CLONE_NEWPID: u32 = 0x20000000;   // New PID namespace (optional)
-pub const CLONE_NEWNET: u32 = 0x40000000;   // New network namespace (optional)
-pub const CLONE_NEWUTS: u32 = 0x04000000;   // New UTS namespace (optional)
-pub const CLONE_NEWIPC: u32 = 0x08000000;   // New IPC namespace (optional)
+pub const Bind = struct {
+    source: [:0]const u8,
+    target: [:0]const u8,
+    readonly: bool,
 
-// Mount flags (from linux/mount.h)
-pub const MS_BIND: u32 = 4096;              // Bind mount
-pub const MS_REC: u32 = 16384;              // Recursive bind mount
-pub const MS_RDONLY: u32 = 1;               // Read-only mount
-pub const MS_NOSUID: u32 = 2;               // No setuid/setgid
-pub const MS_NODEV: u32 = 4;                // No device files
-pub const MS_NOEXEC: u32 = 8;               // No executables
-pub const MS_REMOUNT: u32 = 32;             // Remount existing mount
-
-// ============================================================
-// Bind Mount Configuration
-// ============================================================
-
-pub const BindMount = struct {
-    source: []const u8,      // Host path (e.g., /home/user/workspace)
-    target: []const u8,      // Sandbox path (e.g., /sandbox/workspace)
-    readonly: bool,          // Mount as read-only
-    recursive: bool,         // Recursive bind mount
-};
-
-pub const NamespaceConfig = struct {
-    enable_mount_ns: bool,   // Create new mount namespace
-    enable_pid_ns: bool,     // Create new PID namespace (optional)
-    enable_net_ns: bool,     // Create new network namespace (optional)
-    bind_mounts: []BindMount,
-
-    /// Default configuration - mount namespace only
-    pub fn init() NamespaceConfig {
+    /// SOURCE:TARGET or SOURCE:TARGET:ro
+    pub fn parse(arena: std.mem.Allocator, spec: []const u8) !Bind {
+        var it = std.mem.splitScalar(u8, spec, ':');
+        const source = it.first();
+        const target = it.next() orelse return error.InvalidBind;
+        const mode = it.next();
+        if (it.next() != null) return error.InvalidBind;
+        if (mode) |m| if (!std.mem.eql(u8, m, "ro")) return error.InvalidBind;
+        for ([_][]const u8{ source, target }) |p| if (!std.fs.path.isAbsolute(p)) return error.InvalidBind;
+        var parts = std.mem.tokenizeScalar(u8, target, '/');
+        if (parts.peek() == null) return error.InvalidBind;
+        while (parts.next()) |p| if (std.mem.eql(u8, p, "..") or std.mem.eql(u8, p, ".")) return error.InvalidBind;
         return .{
-            .enable_mount_ns = true,
-            .enable_pid_ns = false,
-            .enable_net_ns = false,
-            .bind_mounts = &[_]BindMount{},
+            .source = try arena.dupeSentinel(u8, source, 0),
+            .target = try arena.dupeSentinel(u8, target, 0),
+            .readonly = mode != null,
         };
     }
 };
 
-// ============================================================
-// Namespace Creation
-// ============================================================
+pub const View = struct {
+    profile: *const Profile,
+    binds: []const Bind,
+    home: ?[]const u8,
+    /// Whether /dev/zero is there: shared mappings of it are memory that RLIMIT_DATA doesn't count.
+    zero: bool,
+    /// The most that the program can write to /tmp, /var/tmp and /dev/shm together.
+    scratch_mb: u32,
+};
 
-/// Create new namespaces using unshare(2)
-/// Must be called BEFORE fork() to affect child process
-pub fn createNamespaces(config: *const NamespaceConfig) !void {
-    var flags: u32 = 0;
+const AT_FDCWD = linux.AT.FDCWD;
+const AT_EMPTY_PATH = 0x1000;
+const AT_RECURSIVE = 0x8000;
+const OPEN_TREE_CLONE = 1;
+const OPEN_TREE_CLOEXEC = 0o2000000;
+const MOVE_MOUNT_F_EMPTY_PATH = 4;
 
-    if (config.enable_mount_ns) {
-        flags |= CLONE_NEWNS;
-        std.debug.print("[namespace] Creating mount namespace\n", .{});
-    }
+const RDONLY = 1;
+const NOSUID = 2;
+const NODEV = 4;
 
-    if (config.enable_pid_ns) {
-        flags |= CLONE_NEWPID;
-        std.debug.print("[namespace] Creating PID namespace\n", .{});
-    }
+const MS_REC = 16384;
+const MS_PRIVATE = 1 << 18;
+const MNT_DETACH = 2;
 
-    if (config.enable_net_ns) {
-        flags |= CLONE_NEWNET;
-        std.debug.print("[namespace] Creating network namespace\n", .{});
-    }
-
-    if (flags == 0) {
-        return; // No namespaces requested
-    }
-
-    // Call unshare(2) to create new namespaces
-    const result = linux.unshare(flags);
-    if (result != 0) {
-        std.debug.print("[namespace] ⚠️  unshare() failed with error: {d}\n", .{result});
-        return error.UnshareFailed;
-    }
-
-    std.debug.print("[namespace] ✓ Namespaces created\n", .{});
+fn at(dir: i32) usize {
+    return @bitCast(@as(isize, dir));
 }
 
-// ============================================================
-// Bind Mount Operations
-// ============================================================
-
-/// Perform all bind mounts specified in configuration
-/// Must be called AFTER createNamespaces() and BEFORE execve()
-pub fn setupBindMounts(config: *const NamespaceConfig) !void {
-    if (config.bind_mounts.len == 0) {
-        return; // No bind mounts requested
-    }
-
-    std.debug.print("[namespace] Setting up {d} bind mount(s)\n", .{config.bind_mounts.len});
-
-    for (config.bind_mounts, 0..) |bind_mount, i| {
-        try performBindMount(&bind_mount, i + 1);
-    }
-
-    std.debug.print("[namespace] ✓ All bind mounts complete\n", .{});
+fn setAttr(dir: i32, path: [*:0]const u8, flags: usize, set: u64) !void {
+    const attr: extern struct { set: u64, clr: u64 = 0, propagation: u64 = 0, userns: u64 = 0 } = .{ .set = set };
+    _ = try check(linux.syscall5(.mount_setattr, at(dir), @intFromPtr(path), flags, @intFromPtr(&attr), @sizeOf(@TypeOf(attr))), "mount_setattr");
 }
 
-/// Perform a single bind mount operation
-fn performBindMount(bind_mount: *const BindMount, index: usize) !void {
-    const io = std.Io.Threaded.global_single_threaded.io();
+fn cloneTree(path: [*:0]const u8) usize {
+    return linux.syscall3(.open_tree, at(AT_FDCWD), @intFromPtr(path), OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE);
+}
 
-    std.debug.print("[namespace] [{d}] Bind mount: {s} → {s}", .{index, bind_mount.source, bind_mount.target});
+/// A detached copy of what is mounted at `path` and below it.
+fn tree(path: [:0]const u8, attr: u64) !i32 {
+    const f = try s.fd(cloneTree(path), path);
+    if (attr != 0) try setAttr(f, "", AT_EMPTY_PATH | AT_RECURSIVE, attr);
+    return f;
+}
 
-    if (bind_mount.readonly) {
-        std.debug.print(" (read-only)\n", .{});
-    } else {
-        std.debug.print(" (read-write)\n", .{});
+/// The same, or null for a path that doesn't exist.
+fn treeIfThere(path: [:0]const u8, attr: u64) !?i32 {
+    const rc = cloneTree(path);
+    switch (linux.errno(rc)) {
+        .NOENT, .NOTDIR => return null,
+        // Hidden from this user already: nothing that the program could open either.
+        .ACCES => return null,
+        else => _ = try check(rc, path),
     }
+    const f: i32 = @intCast(rc);
+    if (attr != 0) try setAttr(f, "", AT_EMPTY_PATH | AT_RECURSIVE, attr);
+    return f;
+}
 
-    // Step 1: Ensure source path exists
-    std.Io.Dir.cwd().access(io, bind_mount.source, .{}) catch |err| {
-        std.debug.print("[namespace]     ⚠️  Source path does not exist: {s}\n", .{bind_mount.source});
-        return err;
+fn attach(f: i32, path: [:0]const u8) !void {
+    _ = try check(linux.syscall5(.move_mount, at(f), @intFromPtr(""), at(AT_FDCWD), @intFromPtr(path.ptr), MOVE_MOUNT_F_EMPTY_PATH), path);
+    _ = linux.close(f);
+}
+
+fn mountFs(kind: [*:0]const u8, path: [*:0]const u8, flags: u32, data: ?[*:0]const u8) !void {
+    _ = try check(linux.mount(kind, path, kind, flags, @intFromPtr(data)), std.mem.span(path));
+}
+
+fn mkdir(path: [*:0]const u8, mode: linux.mode_t) !void {
+    const rc = linux.mkdir(path, mode);
+    if (linux.errno(rc) != .EXIST) _ = try check(rc, std.mem.span(path));
+}
+
+fn touch(path: [*:0]const u8) !void {
+    const f = try s.fd(linux.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o644), std.mem.span(path));
+    _ = linux.close(f);
+}
+
+const Kind = enum { dir, link, other, none };
+
+fn kindOf(path: [*:0]const u8, follow: bool) !Kind {
+    const flags: linux.O = .{ .PATH = true, .NOFOLLOW = !follow, .CLOEXEC = true };
+    const rc = linux.open(path, flags, 0);
+    switch (linux.errno(rc)) {
+        .NOENT, .NOTDIR => return .none,
+        else => {},
+    }
+    const f = try s.fd(rc, std.mem.span(path));
+    defer _ = linux.close(f);
+    var stx: linux.Statx = undefined;
+    _ = try check(linux.statx(f, "", AT_EMPTY_PATH, .{ .TYPE = true }, &stx), std.mem.span(path));
+    return switch (stx.mode & linux.S.IFMT) {
+        linux.S.IFDIR => .dir,
+        linux.S.IFLNK => .link,
+        else => .other,
     };
+}
 
-    // Step 2: Create target directory if it doesn't exist
-    std.Io.Dir.cwd().createDirPath(io, bind_mount.target) catch |err| {
-        std.debug.print("[namespace]     ⚠️  Failed to create target directory: {s}\n", .{bind_mount.target});
-        return err;
+/// Makes the place for a mount, with the directories that lead to it. The host's
+/// directories are read-only by now, but for those that the caller made writable.
+fn place(path: [:0]const u8, kind: Kind) !void {
+    if (try kindOf(path, true) != .none) return;
+    var buf: [std.fs.max_path_bytes:0]u8 = undefined;
+    if (path.len >= buf.len) return error.NameTooLong;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    for (1..path.len) |i| if (buf[i] == '/') {
+        buf[i] = 0;
+        try mkdir(buf[0..i :0], 0o755);
+        buf[i] = '/';
     };
+    if (kind == .dir) try mkdir(path, 0o755) else try touch(path);
+}
 
-    // Step 3: Perform bind mount using mount(2)
-    var mount_flags: u32 = MS_BIND;
-    if (bind_mount.recursive) {
-        mount_flags |= MS_REC;
-    }
+const Entry = struct { path: [:0]const u8, kind: Kind, tree: i32 = -1, link: [:0]const u8 = "" };
 
-    // Convert paths to null-terminated C strings
-    const source_z = try std.posix.toPosixPath(bind_mount.source);
-    const target_z = try std.posix.toPosixPath(bind_mount.target);
-
-    // mount(source, target, NULL, MS_BIND, NULL)
-    const result = linux.mount(
-        &source_z,
-        &target_z,
-        null,
-        mount_flags,
-        0,
-    );
-
-    if (result != 0) {
-        std.debug.print("[namespace]     ⚠️  mount() failed with result: {d}\n", .{result});
-        return error.MountFailed;
-    }
-
-    std.debug.print("[namespace]     ✓ Bind mount successful\n", .{});
-
-    // Step 4: If read-only, remount with MS_RDONLY
-    if (bind_mount.readonly) {
-        const remount_flags = MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV;
-
-        const remount_result = linux.mount(
-            &source_z,
-            &target_z,
-            null,
-            remount_flags,
-            0,
-        );
-
-        if (remount_result != 0) {
-            std.debug.print("[namespace]     ⚠️  remount(readonly) failed with result: {d}\n", .{remount_result});
-            return error.RemountFailed;
+/// What the host's root holds, but for what the program gets of its own.
+fn hostRoot(arena: std.mem.Allocator) ![]Entry {
+    var out: std.ArrayList(Entry) = .empty;
+    const dir = try s.fd(linux.open("/", .{ .DIRECTORY = true, .CLOEXEC = true }, 0), "/");
+    defer _ = linux.close(dir);
+    var buf: [8192]u8 align(8) = undefined;
+    while (true) {
+        const n = try check(linux.getdents64(dir, &buf, buf.len), "/");
+        if (n == 0) break;
+        var i: usize = 0;
+        while (i < n) {
+            const len = std.mem.readInt(u16, buf[i + 16 ..][0..2], .native);
+            const name = std.mem.sliceTo(buf[i + 19 .. i + len], 0);
+            i += len;
+            const own = [_][]const u8{ ".", "..", "dev", "proc", "run", "tmp" };
+            if (for (own) |o| {
+                if (std.mem.eql(u8, o, name)) break true;
+            } else false) continue;
+            const path = try std.mem.concatWithSentinel(arena, u8, &.{ "/", name }, 0);
+            const kind = try kindOf(path, false);
+            switch (kind) {
+                .none => {},
+                .link => {
+                    const target = try arena.alloc(u8, std.fs.max_path_bytes);
+                    const got = try check(linux.readlinkat(AT_FDCWD, path, target.ptr, target.len), path);
+                    try out.append(arena, .{ .path = path, .kind = .link, .link = try arena.dupeSentinel(u8, target[0..got], 0) });
+                },
+                .dir, .other => if (try treeIfThere(path, RDONLY | NOSUID | NODEV)) |t| {
+                    try out.append(arena, .{ .path = path, .kind = kind, .tree = t });
+                },
+            }
         }
-
-        std.debug.print("[namespace]     ✓ Remounted as read-only\n", .{});
     }
+    return out.items;
 }
 
-// ============================================================
-// Helper Functions
-// ============================================================
+const Mount = struct { tree: i32, target: [:0]const u8, kind: Kind };
 
-/// Parse a bind mount specification from CLI format
-/// Format: "/host/path:/sandbox/path" or "/host/path:/sandbox/path:ro"
-pub fn parseBindMount(allocator: std.mem.Allocator, spec: []const u8) !BindMount {
-    var iter = std.mem.splitScalar(u8, spec, ':');
+const stage = "/tmp";
+const root = "/tmp/root";
+const scratch = [_]struct { from: [:0]const u8, to: [:0]const u8 }{
+    .{ .from = "/tmp/tmp", .to = "/tmp" },
+    .{ .from = "/tmp/vartmp", .to = "/var/tmp" },
+    .{ .from = "/tmp/shm", .to = "/dev/shm" },
+};
 
-    const source = iter.next() orelse return error.InvalidBindMount;
-    const target = iter.next() orelse return error.InvalidBindMount;
-    const mode = iter.next();
+/// In new mount and process namespaces: gives the caller its root. `cwd` is kept if it is there.
+pub fn enter(arena: std.mem.Allocator, v: *const View) !void {
+    const fs = &v.profile.filesystem;
+    var cwd_buf: [std.fs.max_path_bytes:0]u8 = undefined;
+    const cwd_len = linux.getcwd(&cwd_buf, cwd_buf.len);
+    const cwd: [:0]const u8 = if (linux.errno(cwd_len) == .SUCCESS and cwd_buf[0] == '/') std.mem.sliceTo(&cwd_buf, 0) else "/";
 
-    const readonly = if (mode) |m| std.mem.eql(u8, m, "ro") else false;
+    _ = try check(linux.mount(null, "/", null, MS_REC | MS_PRIVATE, 0), "making the mounts private");
 
-    return BindMount{
-        .source = try allocator.dupe(u8, source),
-        .target = try allocator.dupe(u8, target),
-        .readonly = readonly,
-        .recursive = true, // Default to recursive
+    // All of the host that the program gets is copied before anything covers it.
+    const entries = try hostRoot(arena);
+    var mounts: std.ArrayList(Mount) = .empty;
+    for (fs.writable_paths) |p| {
+        const path = try arena.dupeSentinel(u8, p, 0);
+        const t = try treeIfThere(path, NOSUID | NODEV) orelse continue;
+        try mounts.append(arena, .{ .tree = t, .target = path, .kind = try kindOf(path, true) });
+    }
+    for (v.binds) |b| {
+        const attr: u64 = if (b.readonly) RDONLY else 0;
+        try mounts.append(arena, .{ .tree = try tree(b.source, attr | NOSUID | NODEV), .target = b.target, .kind = try kindOf(b.source, true) });
+    }
+    const resolve = "/run/systemd/resolve";
+    if (v.profile.namespaces.network == .host) if (try treeIfThere(resolve, RDONLY | NOSUID | NODEV)) |t| {
+        try mounts.insert(arena, 0, .{ .tree = t, .target = resolve, .kind = .dir });
     };
-}
-
-/// Validate a bind mount specification
-pub fn validateBindMount(bind_mount: *const BindMount) !void {
-    const io = std.Io.Threaded.global_single_threaded.io();
-
-    // Ensure source is an absolute path
-    if (!std.fs.path.isAbsolute(bind_mount.source)) {
-        std.debug.print("[namespace] ⚠️  Source must be absolute path: {s}\n", .{bind_mount.source});
-        return error.InvalidBindMount;
-    }
-
-    // Ensure target is an absolute path
-    if (!std.fs.path.isAbsolute(bind_mount.target)) {
-        std.debug.print("[namespace] ⚠️  Target must be absolute path: {s}\n", .{bind_mount.target});
-        return error.InvalidBindMount;
-    }
-
-    // Warn if source doesn't exist (will fail at mount time)
-    std.Io.Dir.cwd().access(io, bind_mount.source, .{}) catch {
-        std.debug.print("[namespace] ⚠️  Warning: Source path may not exist: {s}\n", .{bind_mount.source});
-    };
-}
-
-// =============================================================================
-// Tests
-// =============================================================================
-
-test "namespace: Parse bind mount with absolute paths" {
-    const allocator = std.testing.allocator;
-    const spec = "/host/path:/container/path";
-
-    const mount = try parseBindMount(allocator, spec);
-    defer {
-        allocator.free(mount.source);
-        allocator.free(mount.target);
+    var nodes: std.ArrayList(Mount) = .empty;
+    for ([_][:0]const u8{ "/dev/null", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/zero" }) |p| {
+        if (!v.zero and std.mem.eql(u8, p, "/dev/zero")) continue;
+        try nodes.append(arena, .{ .tree = try tree(p, NOSUID), .target = p, .kind = .other });
     }
 
-    try std.testing.expectEqualSlices(u8, "/host/path", mount.source);
-    try std.testing.expectEqualSlices(u8, "/container/path", mount.target);
-    try std.testing.expectEqual(false, mount.readonly);
-}
-
-test "namespace: Parse bind mount with read-only flag" {
-    const allocator = std.testing.allocator;
-    const spec = "/host/path:/container/path:ro";
-
-    const mount = try parseBindMount(allocator, spec);
-    defer {
-        allocator.free(mount.source);
-        allocator.free(mount.target);
+    const size = try std.fmt.allocPrintSentinel(arena, "mode=755,size={d}m,nr_inodes={d}", .{ v.scratch_mb, @min(@as(u64, v.scratch_mb) * 256, 1 << 30) }, 0);
+    try mountFs("tmpfs", stage, NOSUID | NODEV, size);
+    for (scratch) |x| {
+        try mkdir(x.from, 0o777);
+        _ = try check(linux.chmod(x.from, 0o1777), x.from);
     }
+    var own: [scratch.len]i32 = undefined;
+    for (scratch, &own) |x, *t| t.* = try tree(x.from, 0);
 
-    try std.testing.expectEqualSlices(u8, "/host/path", mount.source);
-    try std.testing.expectEqualSlices(u8, "/container/path", mount.target);
-    try std.testing.expectEqual(true, mount.readonly);
+    try mkdir(root, 0o755);
+    try mountFs("tmpfs", root, NOSUID | NODEV, "mode=755,size=1m,nr_inodes=4096");
+    for (entries) |e| {
+        const to = try std.mem.concatWithSentinel(arena, u8, &.{ root, e.path }, 0);
+        switch (e.kind) {
+            .link => _ = try check(linux.symlinkat(e.link, AT_FDCWD, to), to),
+            .dir => {
+                try mkdir(to, 0o755);
+                try attach(e.tree, to);
+            },
+            .other => {
+                try touch(to);
+                try attach(e.tree, to);
+            },
+            .none => unreachable,
+        }
+    }
+    for ([_][*:0]const u8{ root ++ "/dev", root ++ "/proc", root ++ "/run", root ++ "/tmp" }) |p| try mkdir(p, 0o755);
+    // Before the host's /proc goes: the kernel wants to see a whole one in a user namespace.
+    try mountFs("proc", root ++ "/proc", RDONLY | NOSUID | NODEV | 8, null);
+
+    _ = try check(linux.chdir(root), root);
+    _ = try check(linux.pivot_root(".", "."), "pivot_root");
+    _ = try check(linux.umount2(".", MNT_DETACH), "leaving the host's root");
+    _ = try check(linux.chdir("/"), "/");
+
+    // Nothing below here names the host's files but by the copies made above.
+    for (nodes.items) |m| {
+        try touch(m.target);
+        try attach(m.tree, m.target);
+    }
+    try mkdir("/dev/shm", 0o755);
+    for ([_][2][*:0]const u8{ .{ "/proc/self/fd", "/dev/fd" }, .{ "/proc/self/fd/0", "/dev/stdin" }, .{ "/proc/self/fd/1", "/dev/stdout" }, .{ "/proc/self/fd/2", "/dev/stderr" } }) |l| {
+        _ = try check(linux.symlinkat(l[0], AT_FDCWD, l[1]), std.mem.span(l[1]));
+    }
+    for (scratch, own) |x, t| {
+        if (try kindOf(x.to, true) == .none) {
+            _ = linux.close(t);
+            continue;
+        }
+        try attach(t, x.to);
+    }
+    for (mounts.items) |m| {
+        try place(m.target, m.kind);
+        try attach(m.tree, m.target);
+    }
+    for (fs.hidden_paths) |p| {
+        const path = if (std.mem.startsWith(u8, p, "~/"))
+            try std.mem.concatWithSentinel(arena, u8, &.{ v.home orelse return error.HomeUnknown, p[1..] }, 0)
+        else
+            try arena.dupeSentinel(u8, p, 0);
+        const rc = linux.open(path, .{ .PATH = true, .CLOEXEC = true }, 0);
+        switch (linux.errno(rc)) {
+            .NOENT, .NOTDIR, .ACCES => continue,
+            else => _ = linux.close(try s.fd(rc, path)),
+        }
+        if (try kindOf(path, true) == .dir)
+            try mountFs("tmpfs", path, RDONLY | NOSUID | NODEV, "mode=000,size=4k,nr_inodes=1")
+        else
+            try attach(try tree("/dev/null", RDONLY | NOSUID), path);
+    }
+    // The directories of the root itself, not what is mounted in them.
+    try setAttr(AT_FDCWD, "/", 0, RDONLY | NOSUID | NODEV);
+
+    if (linux.errno(linux.chdir(cwd)) != .SUCCESS) _ = try check(linux.chdir("/"), "/");
 }
 
-test "namespace: Bind mount missing target" {
-    const allocator = std.testing.allocator;
-    const spec = "/host/path";
-
-    try std.testing.expectError(error.InvalidBindMount, parseBindMount(allocator, spec));
-}
-
-test "namespace: BindMount structure" {
-    const bind = BindMount{
-        .source = "/host",
-        .target = "/container",
-        .readonly = true,
-        .recursive = true,
-    };
-
-    try std.testing.expectEqualSlices(u8, "/host", bind.source);
-    try std.testing.expectEqualSlices(u8, "/container", bind.target);
-    try std.testing.expectEqual(true, bind.readonly);
-    try std.testing.expectEqual(true, bind.recursive);
-}
-
-test "namespace: NamespaceConfig initialization" {
-    const config = NamespaceConfig.init();
-
-    try std.testing.expectEqual(true, config.enable_mount_ns);
-    try std.testing.expectEqual(false, config.enable_pid_ns);
-    try std.testing.expectEqual(false, config.enable_net_ns);
-    try std.testing.expectEqual(@as(usize, 0), config.bind_mounts.len);
-}
-
-test "namespace: Validate absolute path requirement for source" {
-    const bind = BindMount{
-        .source = "relative/path",
-        .target = "/container",
-        .readonly = false,
-        .recursive = true,
-    };
-
-    try std.testing.expectError(error.InvalidBindMount, validateBindMount(&bind));
-}
-
-test "namespace: Validate absolute path requirement for target" {
-    const bind = BindMount{
-        .source = "/host",
-        .target = "relative/path",
-        .readonly = false,
-        .recursive = true,
-    };
-
-    try std.testing.expectError(error.InvalidBindMount, validateBindMount(&bind));
-}
-
-test "namespace: Mount flags constants" {
-    try std.testing.expectEqual(@as(u32, 4096), MS_BIND);
-    try std.testing.expectEqual(@as(u32, 16384), MS_REC);
-    try std.testing.expectEqual(@as(u32, 1), MS_RDONLY);
-}
-
-test "namespace: Clone constants for namespaces" {
-    try std.testing.expectEqual(@as(u32, 0x00020000), CLONE_NEWNS);
-    try std.testing.expectEqual(@as(u32, 0x20000000), CLONE_NEWPID);
-    try std.testing.expectEqual(@as(u32, 0x40000000), CLONE_NEWNET);
+test "binds: read-only is spelt in one way, and paths are absolute and plain" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rw = try Bind.parse(a, "/a:/b");
+    try std.testing.expect(!rw.readonly);
+    try std.testing.expectEqualStrings("/a", rw.source);
+    try std.testing.expectEqualStrings("/b", rw.target);
+    try std.testing.expect((try Bind.parse(a, "/a:/b:ro")).readonly);
+    for ([_][]const u8{ "", "/a", "/a:", ":/b", "a:/b", "/a:b", "/a:/b:RO", "/a:/b:rw", "/a:/b:", "/a:/b:ro:", "/a:/b:ro,x", "/a:/", "/a:/b/../c", "/a:/./b" }) |x| {
+        try std.testing.expectError(error.InvalidBind, Bind.parse(a, x));
+    }
 }

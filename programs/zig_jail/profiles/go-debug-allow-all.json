@@ -6,7 +6,6 @@
   "threat_model": "Untrusted source code compilation (AI-generated code, third-party code)",
   "syscalls": {
     "default_action": "allow",
-    "comment": "Default to SECCOMP_RET_KILL - any unlisted syscall terminates process",
     "allowed": [
       "read",
       "write",
@@ -152,7 +151,6 @@
       "rseq",
       "execve",
       "execveat",
-      "faccessat",
       "memfd_create",
       "mkdir",
       "mkdirat",
@@ -181,7 +179,6 @@
       "lchown",
       "fchownat",
       "mount",
-      "umount",
       "umount2",
       "pivot_root",
       "chroot",
@@ -234,52 +231,31 @@
       "getsockopt"
     ]
   },
-  "capabilities": {
-    "comment": "Drop all Linux capabilities - process runs as unprivileged user",
-    "drop_all": true,
-    "keep": []
+  "namespaces": {
+    "network": "none"
   },
   "filesystem": {
-    "comment": "Compilers can read system libraries but only write to sandbox",
-    "protected_paths": [
-      "/boot/",
-      "/sys/",
-      "/proc/sys/"
-    ],
-    "writable_sandbox": [
-      "/tmp/",
-      "/home/founder/sandbox/",
-      "/home/founder/tmp/",
-      "/var/tmp/"
+    "hidden_paths": [
+      "~/.ssh",
+      "~/.gnupg",
+      "~/.aws",
+      "~/.config/gcloud",
+      "~/.azure",
+      "~/.kube",
+      "~/.docker",
+      "~/.netrc",
+      "~/.git-credentials",
+      "~/.password-store",
+      "~/.mozilla",
+      "~/.config/google-chrome",
+      "~/.config/chromium",
+      "~/.config/gh"
     ]
   },
   "limits": {
-    "comment": "Resource limits for compilation",
     "max_open_files": 2048,
     "max_memory_mb": 8192,
     "max_cpu_time_sec": 600,
     "max_processes": 256
-  },
-  "metadata": {
-    "created": "2025-10-17",
-    "tested_with": [
-      "gcc",
-      "clang",
-      "rustc",
-      "zig",
-      "go"
-    ],
-    "use_cases": [
-      "Compiling C/C++ code with gcc/clang",
-      "Building Rust projects with cargo",
-      "Compiling Zig programs",
-      "Building Go binaries"
-    ],
-    "known_limitations": [
-      "Subprocess creation allowed (compilers spawn multiple processes)",
-      "Network blocked - cannot fetch dependencies",
-      "Cannot delete or rename files (unlink/rmdir blocked)",
-      "Can read system libraries (/usr/lib, /usr/include)"
-    ]
   }
 }
