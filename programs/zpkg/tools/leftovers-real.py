@@ -163,7 +163,7 @@ def life(first):
     disk.mount()
     sh(f"{BIN}/zpkg", "--root", MNT, "init", f"{REPO}/metadata/1.root.json")
     os.makedirs(f"{MNT}/etc", exist_ok=True)
-    os.sync()
+    sh("sync", "-f", MNT)
     for _ in range(25):
         op = R.choice(["install"] * 6 + ["upgrade"] * 3 + ["remove"] * 2 + ["rollback", "gc"])
         name = R.choice(("small", "large", "many"))
