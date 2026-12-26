@@ -217,6 +217,9 @@ const Disk = struct {
     fn mkdir(ctx: *anyopaque, path: []const u8) Error!void {
         _ = try make(ctx, path, .{ .kind = .dir });
     }
+    fn mkdirOwn(ctx: *anyopaque, path: []const u8) Error!void {
+        _ = try make(ctx, path, .{ .kind = .dir, .mode = 0o700 });
+    }
     fn createNew(ctx: *anyopaque, path: []const u8, mode: u16) Error!vfs.Handle {
         return try make(ctx, path, .{ .kind = .file, .mode = mode });
     }
@@ -342,7 +345,7 @@ const Disk = struct {
         return take(ctx, path, true);
     }
     fn fs(d: *Disk) vfs.Fs {
-        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir, .syncAll = syncAll } };
+        return .{ .ctx = d, .vtable = &.{ .mkdir = mkdir, .createNew = createNew, .openWrite = open, .openRead = open, .read = read, .write = write, .setLen = setLen, .sync = sync, .close = close, .symlink = symlink, .readLink = readLink, .replaceLink = replaceLink, .lstat = lstat, .list = list, .unlink = unlink, .rmdir = rmdir, .syncDir = syncDir, .syncAll = syncAll, .mkdirOwn = mkdirOwn } };
     }
     fn maps(ctx: *anyopaque, _: []const u8) bool {
         const d = of(ctx);
