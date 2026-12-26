@@ -925,7 +925,12 @@ pub const Client = struct {
                 continue;
             }
             const db = c.databaseOf(n) catch |err| return c.notUnderstood(err, n);
-            for (db.packages) |p| try used.put(c.arena, p.store, {});
+            for (db.packages) |p| {
+                // Its packages are flushed before it is written: something else has gone wrong here.
+                const there = try c.fs.lstat(try c.print(base ++ "/store/{s}", .{p.store}));
+                if (there == null or there.?.kind != .dir) return c.notUnderstood(error.DatabaseDamaged, n);
+                try used.put(c.arena, p.store, {});
+            }
             above = @max(above, n);
         }
         for (broken.items) |n| {

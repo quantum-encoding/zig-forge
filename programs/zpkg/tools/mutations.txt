@@ -852,3 +852,11 @@ std.mem.startsWith(u8, word[0..n], "checked") or
             if (!std.meta.eql(d, device)) return false;
 --->
             if (!std.meta.eql(d, device)) m.device = device;
+=== free-missing client.zig a generation that lists a package which is not there counts as whole
+                if (there == null or there.?.kind != .dir) return c.notUnderstood(error.DatabaseDamaged, n);
+--->
+                std.mem.doNotOptimizeAway(there);
+=== free-number client.zig a new package may move into a folder that is there
+        const store = try c.print("{d}-{s}-{s}", .{ try c.nextNumber(base ++ "/store"), info.name, info.version });
+--->
+        const store = try c.print("{d}-{s}-{s}", .{ 9, info.name, info.version });

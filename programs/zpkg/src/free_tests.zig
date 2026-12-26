@@ -3,6 +3,7 @@
 const std = @import("std");
 const zpkg = @import("root.zig");
 const world = @import("world.zig");
+const crashfs = @import("crashfs.zig");
 const testing = std.testing;
 const vfs = zpkg.vfs;
 const World = world.World;
@@ -247,4 +248,95 @@ test "a deletion that fails is the last" {
     try testing.expect(try fs.lstat("zpkg/store/9-new-1.0.0/new") != null);
     w.c.fs = fs;
     try testing.expectEqual(in_machine - 1, try w.c.freeLeftovers());
+}
+
+test "a generation that lists a package which is not there keeps everything; one without packages does not" {
+    var w: World = .{ .arena = undefined };
+    try machine(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    // An older one, and then the one that runs.
+    for ([_]u64{ 2, 3 }) |n| {
+        const store = (try w.c.databaseOf(n)).packages[0].store;
+        var d = try w.disk.settle(a);
+        try d.fs().removeTree(a, try std.fmt.allocPrint(a, "zpkg/store/{s}", .{store}), 4);
+        var other: World = .{ .arena = w.arena, .disk = d };
+        other.c = world.clientOn(a, &other.disk);
+        try stays(&other, "is not as");
+    }
+    // Generation 1 has none.
+    try testing.expectEqual(0, (try w.c.databaseOf(1)).packages.len);
+    w.c.sound = world.says_yes.sound();
+    try testing.expectEqual(in_machine, try w.c.freeLeftovers());
+}
+
+test "half a leftover is never taken for a package's own, wherever the deletion was cut" {
+    var w: World = .{ .arena = undefined };
+    try machine(&w);
+    defer w.end();
+    try w.repo.publish(&.{world.spec("new", "1.0.0", &.{}, &.{.{ .path = "bin/other", .content = "other" }})});
+    var k: usize = 0;
+    var halves: usize = 0;
+    var finished = false;
+    while (!finished) : (k += 1) for ([_]crashfs.Model{ .ordered, .unordered, .unordered, .unordered }, 0..) |model, seed| {
+        errdefer std.debug.print("cut at {d}, {t} {d}\n", .{ k, model, seed });
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var d = try w.disk.settle(a);
+        d.budget = k;
+        var c = world.clientOn(a, &d);
+        c.sound = world.says_yes.sound();
+        _ = try c.freeLeftovers();
+        finished = !d.cut;
+        var prng: std.Random.DefaultPrng = .init(seed);
+        var after = try d.afterCut(a, model, prng.random());
+        // Without the kernel's word, so that the half is still there when the number is chosen.
+        c = world.clientOn(a, &after);
+        const old = "zpkg/store/9-new-1.0.0";
+        const half = try c.fs.lstat(old) != null;
+        halves += @intFromBool(half and try c.fs.lstat(old ++ "/new") == null);
+        var u = try c.refresh(w.repo.fetcher());
+        _ = try c.install(&u, &.{.{ .name = "new" }});
+        const got = (try c.list()).find("new").?.store;
+        try testing.expectEqual(half, !std.mem.eql(u8, got, "9-new-1.0.0") and !std.mem.eql(u8, got, "4-new-1.0.0") and !std.mem.eql(u8, got, "3-new-1.0.0"));
+        try testing.expectEqual(0, (try c.verify()).len);
+        // And the next run with it takes the half away.
+        c.sound = world.says_yes.sound();
+        c.left_alone = "";
+        _ = try c.freeLeftovers();
+        if (c.left_alone.len == 0) try testing.expect(try c.fs.lstat(old) == null);
+        try testing.expectEqual(0, (try c.verify()).len);
+    };
+    try testing.expect(halves != 0);
+}
+
+test "configuration that was due is finished once, though the network then fails twice" {
+    var w: World = .{ .arena = undefined };
+    try world.dueOnFullDisk(&w, .confirmed);
+    defer w.end();
+    w.disk.room = std.math.maxInt(usize);
+    w.c.sound = world.says_yes.sound();
+    var changes: [2]usize = undefined;
+    for (&changes) |*n| {
+        const from = w.disk.log.items.len;
+        _ = try w.c.freeLeftovers();
+        n.* = w.disk.log.items.len - from;
+        const s = try w.c.loadState();
+        try testing.expectEqual(0, s.plan);
+        try testing.expectEqual(s.target.number, s.config);
+        try testing.expectEqualStrings(world.due_conf, try world.read(&w.c, "etc/due.conf"));
+        // A repository without anything stands for no network.
+        const files = w.repo.files;
+        w.repo.files = .empty;
+        try testing.expectError(error.NotFound, w.c.refresh(w.repo.fetcher()));
+        w.repo.files = files;
+    }
+    try testing.expect(changes[0] != 0);
+    try testing.expectEqual(0, changes[1]);
+    // An edit made in between is a person's, and stays.
+    const h = try w.c.fs.openWrite("etc/due.conf");
+    try w.c.fs.write(h, 0, "mine");
+    _ = try w.c.freeLeftovers();
+    try testing.expectEqualStrings("mine", (try world.read(&w.c, "etc/due.conf"))[0..4]);
 }

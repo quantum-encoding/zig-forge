@@ -119,7 +119,11 @@ needs room too. The kernel's word is `/proc/fs/ext4/MAJOR:MINOR/maps` (`src/soun
   numbers, so it was never committed, or it is an update that was dropped and has been damaged since.
 - What stays, for `gc`: every generation that can be gone back to, an uncommitted one that is whole, and every name
   that zpkg does not give. Nothing goes at all, and zpkg says why, if a generation that the state names is not as it
-  was committed, an older one cannot be read, or a database is JSON of a kind this zpkg does not know. Nothing goes during a trial.
+  was committed, an older one cannot be read, one lists a package that is not in the store, or a database is JSON of a
+  kind this zpkg does not know. Nothing goes during a trial.
+- A `remove` or `rollback` after the interruption makes a whole generation above the broken one, and then nothing goes
+  by itself until `gc` has run. An operation cut off between its last write and the commit leaves a whole generation,
+  which stays for `gc` too.
 - One leftover at a time, each flushed. No link is followed, and no name leads out of the three folders.
 
 If the word were wrong, a block that a live file also has could be given to the next file. zpkg could not see that
