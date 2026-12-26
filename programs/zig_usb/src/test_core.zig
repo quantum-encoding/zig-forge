@@ -315,6 +315,27 @@ test "a hub that goes quiet is reset, and its devices come back" {
     try b.log.expect("-\n-\n+ 05e3:0608 port 1 route 0 high\n+ 413c:2107 port 1 route 3 low Quiet Key\n");
 }
 
+test "a flood of events does not keep poll from ending" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var kb = bench.keyboard();
+    b.hc.plug(1, kb.device());
+    b.run(500);
+    for (0..1000) |_| try b.hc.events.append(testing.allocator, .{ .port = 2 });
+    // Looking at the clock is what takes time here: ten events or so are taken.
+    b.platform.reading_takes = 50_000;
+    var polls: usize = 0;
+    while (b.hc.events.items.len != 0) : (polls += 1) {
+        const from = b.platform.now;
+        const next = b.host.poll();
+        try testing.expect(b.platform.now - from < 1_000_000);
+        // The rest is asked for at once.
+        if (b.hc.events.items.len != 0) try testing.expect(next.? <= b.platform.now);
+    }
+    try testing.expect(polls > 50);
+}
+
 test "a dead controller is restarted and everything found again" {
     var b: Bench = undefined;
     try b.init(.{});

@@ -384,7 +384,9 @@ pub const Model = struct {
             12 => {
                 if (!s.addressed) return 19;
                 const add = self.context(t.parameter, 0)[1];
-                std.debug.assert(add & 1 == 1 and self.context(t.parameter, 0)[0] == 0);
+                // An endpoint is dropped only to be added anew in the same command.
+                const drop = self.context(t.parameter, 0)[0];
+                std.debug.assert(add & 1 == 1 and drop & 3 == 0 and drop & ~add == 0);
                 const c = self.context(t.parameter, 1);
                 const old = self.context(s.context, 0);
                 old[0] = c[0];

@@ -32,6 +32,9 @@ const max_events_per_poll = 1024;
 const tick_ns = 5 * ms;
 
 pub const Options = struct {
+    /// `poll` takes no further event after this long, and asks to be called again at once: the
+    /// embedder holds a lock around it, and a device can keep it busy.
+    max_poll_ns: u64 = 500_000,
     max_devices: u8 = 32,
     max_hubs: u8 = 8,
     max_hids: u8 = 16,
@@ -128,6 +131,7 @@ pub const Host = struct {
     restarts: u8 = 0,
     last_restart: u64 = 0,
     failed: bool = false,
+    max_poll_ns: u64,
 
     pub fn init(gpa: std.mem.Allocator, plat: platform.Platform, hc: hcd.Controller, sink: Sink, options: Options) error{ OutOfMemory, OutOfDma }!Host {
         const devices = try gpa.alloc(Device, options.max_devices);
@@ -150,6 +154,7 @@ pub const Host = struct {
         dirty.setRangeValue(.{ .start = 1, .end = root.len }, true);
         return .{
             .hc = hc,
+            .max_poll_ns = options.max_poll_ns,
             .root_dirty = dirty,
             .platform = plat,
             .gpa = gpa,
@@ -206,6 +211,7 @@ pub const Host = struct {
     fn takeEvents(self: *Host, budget: *usize) void {
         while (budget.* > 0 and !self.failed) : (budget.* -= 1) {
             self.handle(self.hc.nextEvent() orelse return);
+            if (self.platform.nowNs() -| self.now >= self.max_poll_ns) budget.* = 1;
         }
     }
 

@@ -17,6 +17,8 @@ pub const Platform = struct {
     limit: usize = std.math.maxInt(usize),
     /// Time spent in busy-waits.
     waited: u64 = 0,
+    /// Time that looking at the clock takes.
+    reading_takes: u64 = 0,
     cut_off: usize = 0,
 
     const Block = struct { bytes: []align(4096) u8, phys: u64 };
@@ -68,6 +70,7 @@ pub const Platform = struct {
 
     fn nowNs(ctx: *anyopaque) u64 {
         const self: *Platform = @ptrCast(@alignCast(ctx));
+        self.now += self.reading_takes;
         return self.now;
     }
 
