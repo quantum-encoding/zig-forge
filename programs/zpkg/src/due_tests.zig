@@ -731,3 +731,57 @@ test "gc without a readable generation before it frees what no link of that one 
         try testing.expectEqual(0, (try c.verify()).len);
     }
 }
+
+test "what a power cut leaves of zpkg's own writing is not taken for a person's" {
+    const c1 = files[0];
+    const c2 = files[1];
+    const fresh = files[4];
+    const Case = struct { path: []const u8, is: []const u8, ours: bool = true };
+    const zeros = &@as([2000]u8, @splat(0));
+    const cases = [_]Case{
+        // Nothing was there: its length came through, and some or none of its content.
+        .{ .path = fresh.path, .is = zeros[0..1300] },
+        .{ .path = fresh.path, .is = zeros[0..700] },
+        .{ .path = fresh.path, .is = "" },
+        .{ .path = fresh.path, .is = fresh.new.?[0..512] ++ zeros[0..788] },
+        .{ .path = fresh.path, .is = zeros[0..512] ++ fresh.new.?[512..] },
+        .{ .path = fresh.path, .is = fresh.new.?[0..900] },
+        // 700 bytes, to become 1900.
+        .{ .path = c1.path, .is = c1.old.? ++ zeros[0..1200] },
+        .{ .path = c1.path, .is = c1.old.? ++ zeros[0..300] },
+        .{ .path = c1.path, .is = c1.old.? ++ c1.new.?[700..1024] ++ zeros[0..876] },
+        .{ .path = c1.path, .is = c1.old.? ++ c1.new.?[700..] },
+        .{ .path = c1.path, .is = c1.new.?[0..512] ++ c1.old.?[512..] ++ c1.new.?[700..] },
+        // Not so: zeros where nothing was written yet, or that are too many, or one byte that is neither's.
+        .{ .path = c1.path, .is = zeros[0..700], .ours = false },
+        .{ .path = c1.path, .is = zeros[0..1900], .ours = false },
+        .{ .path = fresh.path, .is = zeros[0..1301], .ours = false },
+        .{ .path = fresh.path, .is = zeros[0..600] ++ "x" ++ zeros[0..699], .ours = false },
+        .{ .path = c1.path, .is = c1.old.?[0..300], .ours = false },
+        .{ .path = c2.path, .is = "", .ours = false },
+    };
+    for (cases, 0..) |case, i| for ([_]bool{ true, false }) |forward| for ([_]bool{ true, false }) |full| {
+        errdefer std.debug.print("case {d}, forward {}, full {}\n", .{ i, forward, full });
+        if (full and !case.ours) continue;
+        var w: World = .{ .arena = undefined };
+        try whileDue(&w);
+        defer w.end();
+        const a = w.arena.allocator();
+        if (!forward) try giveUp(a, &w.c);
+        try edit(&w.c, case.path, case.is, 0o644);
+        if (full) {
+            // Whole, though there is no room to go on.
+            w.disk.room = 0;
+            if (w.c.activate()) |_| {} else |e| try testing.expectEqual(error.NoSpaceLeft, e);
+            for (files) |f| if (std.mem.eql(u8, f.path, case.path)) {
+                const is = try content(&w.c, f.path);
+                // One that nobody has got to yet is as it was.
+                try testing.expect(same(is, f.old) or same(is, f.new) or same(is, case.is));
+            };
+            w.disk.room = std.math.maxInt(usize);
+        }
+        _ = try w.c.activate();
+        try testing.expectEqual(@as(usize, if (case.ours) 0 else 1), try count(&w.c, saved_dir));
+        if (case.ours) try expectAll(&w.c, forward);
+    };
+}
