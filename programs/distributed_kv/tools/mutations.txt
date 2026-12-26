@@ -61,7 +61,7 @@ return if (x.crc == self.checksum(x.number, buf.items)) buf.items else null;
 --->
 return if (x.crc != 1) buf.items else null;
 === wal-behind wal.zig damage in the middle is taken for the end
-if (try self.batchBehind(size)) return error.DamagedLog;
+        if (self.size < size and try self.batchBehind(size)) return error.DamagedLog;
 --->
 
 === wal-cut wal.zig what was cut short stays before the next batch
