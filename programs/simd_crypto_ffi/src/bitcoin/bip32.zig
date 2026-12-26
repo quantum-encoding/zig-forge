@@ -714,8 +714,8 @@ fn isValidPrivateKey(key: *const [32]u8) bool {
     return !scalar.isZero();
 }
 
-/// Derive compressed public key from private key
-fn derivePublicKey(private_key: *const [32]u8) ![33]u8 {
+/// Derive compressed public key from private key; InvalidKey unless it is in 1...n-1
+pub fn derivePublicKey(private_key: *const [32]u8) error{InvalidKey}![33]u8 {
     var scalar = Secp256k1.scalar.Scalar.fromBytes(private_key.*, .big) catch return error.InvalidKey;
     defer std.crypto.secureZero(u8, std.mem.asBytes(&scalar));
     var scalar_be = scalar.toBytes(.big);
