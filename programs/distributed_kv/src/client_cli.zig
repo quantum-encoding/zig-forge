@@ -1,346 +1,134 @@
-//! Distributed KV Client CLI
-//!
-//! Command-line client for interacting with the distributed KV store.
-//!
-//! Usage:
-//!   kv-client --nodes 127.0.0.1:8000,127.0.0.1:8001 get <key>
-//!   kv-client --nodes 127.0.0.1:8000 set <key> <value> [--ttl <ms>]
-//!   kv-client --nodes 127.0.0.1:8000 delete <key>
-//!   kv-client --nodes 127.0.0.1:8000 cas <key> <version> <value>
-//!   kv-client --nodes 127.0.0.1:8000 list [prefix] [--limit <n>]
+//! kv-client: one operation.
 
 const std = @import("std");
 const lib = @import("lib.zig");
+const options = @import("options.zig");
+const fail = options.fail;
 
-const VERSION = "1.0.0";
+const usage =
+    \\Usage: kv-client [options] COMMAND
+    \\
+    \\  get KEY
+    \\  set KEY VALUE
+    \\  delete KEY
+    \\  cas KEY VERSION VALUE    Only if the key has this version; 0: if it isn't there
+    \\  list [PREFIX]
+    \\
+    \\  --node ADDR:PORT         A node; once for each (default: 127.0.0.1:7000)
+    \\  --key FILE               The clients' key
+    \\  --ttl MS                 For set and cas: the key goes after this time
+    \\  --timeout MS             (default: 10000)
+    \\
+    \\Exit: 0 done, 1 no such key or another version, 2 wrong use, 3 no answer: it may have been done or not
+    \\
+;
 
 pub fn main(init: std.process.Init) !void {
-    const allocator = std.heap.c_allocator;
-
-    // Collect args into array for indexed access
-    var args_list: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer args_list.deinit(allocator);
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
-    while (args_iter.next()) |arg| {
-        try args_list.append(allocator, arg);
-    }
-    const args = args_list.items;
-
-    if (args.len < 2) {
-        printHelp();
-        return;
-    }
-
-    var nodes: []const u8 = "127.0.0.1:8000";
-    var command: ?[]const u8 = null;
-    var cmd_args = std.ArrayListUnmanaged([]const u8).empty;
-    defer cmd_args.deinit(allocator);
-    var ttl_ms: ?u64 = null;
-    var limit: u32 = 100;
-
-    // Parse arguments
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    var nodes: std.ArrayListUnmanaged(lib.Address) = .empty;
+    var words: std.ArrayListUnmanaged([]const u8) = .empty;
+    var o: lib.client.Options = .{};
+    var ttl: u64 = 0;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
-
-        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
-            printHelp();
+        if (!std.mem.startsWith(u8, arg, "--") or words.items.len > 0) {
+            try words.append(arena, arg);
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--help")) {
+            std.debug.print("{s}", .{usage});
             return;
         }
-
-        if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-v")) {
-            std.debug.print("kv-client {s}\n", .{VERSION});
-            return;
-        }
-
-        if (std.mem.eql(u8, arg, "--nodes") or std.mem.eql(u8, arg, "-n")) {
-            i += 1;
-            if (i >= args.len) {
-                std.debug.print("Error: --nodes requires a value\n", .{});
-                std.process.exit(1);
-            }
-            nodes = args[i];
-            continue;
-        }
-
-        if (std.mem.eql(u8, arg, "--ttl")) {
-            i += 1;
-            if (i >= args.len) {
-                std.debug.print("Error: --ttl requires a value\n", .{});
-                std.process.exit(1);
-            }
-            ttl_ms = std.fmt.parseInt(u64, args[i], 10) catch {
-                std.debug.print("Error: Invalid TTL value\n", .{});
-                std.process.exit(1);
-            };
-            continue;
-        }
-
-        if (std.mem.eql(u8, arg, "--limit")) {
-            i += 1;
-            if (i >= args.len) {
-                std.debug.print("Error: --limit requires a value\n", .{});
-                std.process.exit(1);
-            }
-            limit = std.fmt.parseInt(u32, args[i], 10) catch {
-                std.debug.print("Error: Invalid limit value\n", .{});
-                std.process.exit(1);
-            };
-            continue;
-        }
-
-        // First non-option argument is the command
-        if (command == null) {
-            command = arg;
-        } else {
-            try cmd_args.append(allocator, arg);
-        }
+        i += 1;
+        if (i == args.len) fail("{s} needs a value", .{arg});
+        const value = args[i];
+        if (std.mem.eql(u8, arg, "--node")) {
+            try nodes.append(arena, lib.Address.parse(value) catch fail("not an address: {s}", .{value}));
+        } else if (std.mem.eql(u8, arg, "--key")) {
+            o.key = options.keyFile(arena, value);
+        } else if (std.mem.eql(u8, arg, "--ttl")) {
+            ttl = std.fmt.parseInt(u64, value, 10) catch fail("not a time: {s}", .{value});
+        } else if (std.mem.eql(u8, arg, "--timeout")) {
+            o.timeout_ms = std.fmt.parseInt(u32, value, 10) catch fail("not a time: {s}", .{value});
+        } else fail("unknown option: {s}\n\n{s}", .{ arg, usage });
     }
-
-    const cmd = command orelse {
-        std.debug.print("Error: No command specified\n", .{});
-        printHelp();
-        return;
-    };
-
-    // Parse node addresses
-    var node_list = std.ArrayListUnmanaged([]const u8).empty;
-    defer node_list.deinit(allocator);
-
-    var iter = std.mem.splitScalar(u8, nodes, ',');
-    while (iter.next()) |addr| {
-        if (addr.len > 0) {
-            try node_list.append(allocator, addr);
-        }
-    }
-
-    if (node_list.items.len == 0) {
-        std.debug.print("Error: No valid node addresses\n", .{});
-        std.process.exit(1);
-    }
-
-    // Create client
-    var client = lib.Client.init(allocator, node_list.items) catch |err| {
-        std.debug.print("Error: Failed to create client: {}\n", .{err});
-        std.process.exit(1);
-    };
+    if (nodes.items.len == 0) try nodes.append(arena, .{ .ip = .{ 127, 0, 0, 1 }, .port = 7000 });
+    var client = lib.Client.init(std.heap.c_allocator, nodes.items, o) catch |err| fail("{s}", .{switch (err) {
+        error.KeyNeeded => "addresses other than 127.x.x.x need --key",
+        else => @errorName(err),
+    }});
     defer client.deinit();
 
-    // Execute command
-    if (std.mem.eql(u8, cmd, "get")) {
-        if (cmd_args.items.len < 1) {
-            std.debug.print("Error: get requires a key\n", .{});
-            std.process.exit(1);
-        }
-        executeGet(&client, cmd_args.items[0]);
-    } else if (std.mem.eql(u8, cmd, "set")) {
-        if (cmd_args.items.len < 2) {
-            std.debug.print("Error: set requires key and value\n", .{});
-            std.process.exit(1);
-        }
-        executeSet(&client, cmd_args.items[0], cmd_args.items[1], ttl_ms);
-    } else if (std.mem.eql(u8, cmd, "delete") or std.mem.eql(u8, cmd, "del")) {
-        if (cmd_args.items.len < 1) {
-            std.debug.print("Error: delete requires a key\n", .{});
-            std.process.exit(1);
-        }
-        executeDelete(&client, cmd_args.items[0]);
-    } else if (std.mem.eql(u8, cmd, "cas")) {
-        if (cmd_args.items.len < 3) {
-            std.debug.print("Error: cas requires key, version, and value\n", .{});
-            std.process.exit(1);
-        }
-        const version = std.fmt.parseInt(u64, cmd_args.items[1], 10) catch {
-            std.debug.print("Error: Invalid version number\n", .{});
-            std.process.exit(1);
-        };
-        executeCas(&client, cmd_args.items[0], version, cmd_args.items[2], ttl_ms);
-    } else if (std.mem.eql(u8, cmd, "list") or std.mem.eql(u8, cmd, "keys")) {
-        const prefix = if (cmd_args.items.len > 0) cmd_args.items[0] else "";
-        executeList(allocator, &client, prefix, limit);
-    } else if (std.mem.eql(u8, cmd, "exists")) {
-        if (cmd_args.items.len < 1) {
-            std.debug.print("Error: exists requires a key\n", .{});
-            std.process.exit(1);
-        }
-        executeExists(&client, cmd_args.items[0]);
-    } else {
-        std.debug.print("Error: Unknown command: {s}\n", .{cmd});
-        printHelp();
-    }
-}
-
-fn executeGet(client: *lib.Client, key: []const u8) void {
-    var response = client.get(key) catch |err| {
-        switch (err) {
-            lib.ClientError.KeyNotFound => {
-                std.debug.print("(nil)\n", .{});
-                return;
-            },
-            lib.ClientError.NoLeader => {
-                std.debug.print("Error: No leader available\n", .{});
-                std.process.exit(1);
-            },
-            lib.ClientError.AllNodesFailed, lib.ClientError.ConnectionFailed => {
-                std.debug.print("Error: All nodes unreachable\n", .{});
-                std.process.exit(1);
-            },
-            else => {
-                std.debug.print("Error: {}\n", .{err});
-                std.process.exit(1);
-            },
-        }
+    var buf: [4096]u8 = undefined;
+    var file = std.Io.File.stdout().writerStreaming(init.io, &buf);
+    const out = &file.interface;
+    const code = run(&client, words.items, ttl, out) catch |err| code: {
+        std.debug.print("{s}\n", .{switch (err) {
+            error.Timeout => "no answer in time: it may have been done or not",
+            error.SessionLost => "the session was forgotten: it may have been done or not",
+            error.LogFull => "the log has reached its limit: nothing more can be written",
+            error.Invalid => "refused: a key has 1 to 4096 bytes, a value 1 MiB at most",
+            else => @errorName(err),
+        }});
+        break :code @as(u8, switch (err) {
+            error.Timeout, error.SessionLost => 3,
+            else => 2,
+        });
     };
-    defer response.deinit(client.allocator);
-
-    std.debug.print("{s}\n", .{response.value});
-    std.debug.print("(version: {d})\n", .{response.version});
+    try out.flush();
+    if (code != 0) std.process.exit(code);
 }
 
-fn executeSet(client: *lib.Client, key: []const u8, value: []const u8, ttl_ms: ?u64) void {
-    const response = client.set(key, value, ttl_ms) catch |err| {
-        switch (err) {
-            lib.ClientError.NoLeader => {
-                std.debug.print("Error: No leader available\n", .{});
-                std.process.exit(1);
-            },
-            lib.ClientError.AllNodesFailed, lib.ClientError.ConnectionFailed => {
-                std.debug.print("Error: All nodes unreachable\n", .{});
-                std.process.exit(1);
-            },
-            else => {
-                std.debug.print("Error: {}\n", .{err});
-                std.process.exit(1);
-            },
-        }
+fn run(client: *lib.Client, w: []const []const u8, ttl: u64, out: *std.Io.Writer) !u8 {
+    const command = if (w.len > 0) std.meta.stringToEnum(enum { get, set, delete, cas, list }, w[0]) else null;
+    const n: usize = switch (command orelse fail("{s}", .{usage})) {
+        .get, .delete => 2,
+        .set => 3,
+        .cas => 4,
+        .list => @min(@max(w.len, 1), 2),
     };
-
-    std.debug.print("OK (version: {d})\n", .{response.version});
-}
-
-fn executeDelete(client: *lib.Client, key: []const u8) void {
-    const response = client.delete(key) catch |err| {
-        switch (err) {
-            lib.ClientError.NoLeader => {
-                std.debug.print("Error: No leader available\n", .{});
-                std.process.exit(1);
+    if (w.len != n) fail("{s}", .{usage});
+    switch (command.?) {
+        .get => {
+            const v = try client.get(w[1]) orelse {
+                std.debug.print("no such key\n", .{});
+                return 1;
+            };
+            defer v.deinit(client.gpa);
+            try out.writeAll(v.value);
+            try out.writeByte('\n');
+            std.debug.print("version {d}\n", .{v.version});
+        },
+        .set => std.debug.print("version {d}\n", .{try client.set(w[1], w[2], ttl)}),
+        .delete => if (!try client.delete(w[1])) {
+            std.debug.print("no such key\n", .{});
+            return 1;
+        },
+        .cas => switch (try client.cas(w[1], std.fmt.parseInt(u64, w[2], 10) catch fail("not a version: {s}", .{w[2]}), w[3], ttl)) {
+            .done => |v| std.debug.print("version {d}\n", .{v}),
+            .other_version => |v| {
+                std.debug.print("the key has version {d}\n", .{v});
+                return 1;
             },
-            lib.ClientError.AllNodesFailed, lib.ClientError.ConnectionFailed => {
-                std.debug.print("Error: All nodes unreachable\n", .{});
-                std.process.exit(1);
-            },
-            else => {
-                std.debug.print("Error: {}\n", .{err});
-                std.process.exit(1);
-            },
-        }
-    };
-
-    if (response.deleted) {
-        std.debug.print("OK (deleted)\n", .{});
-    } else {
-        std.debug.print("OK (not found)\n", .{});
+        },
+        .list => {
+            var after: []const u8 = "";
+            var last: [lib.kv.max_key]u8 = undefined;
+            while (true) {
+                const keys = try client.list(if (n == 2) w[1] else "", after, 1000);
+                defer client.freeList(keys);
+                if (keys.len == 0) break;
+                for (keys) |k| {
+                    try out.writeAll(k);
+                    try out.writeByte('\n');
+                }
+                const k = keys[keys.len - 1];
+                @memcpy(last[0..k.len], k);
+                after = last[0..k.len];
+            }
+        },
     }
-}
-
-fn executeCas(client: *lib.Client, key: []const u8, version: u64, value: []const u8, ttl_ms: ?u64) void {
-    const response = client.cas(key, version, value, ttl_ms) catch |err| {
-        switch (err) {
-            lib.ClientError.NoLeader => {
-                std.debug.print("Error: No leader available\n", .{});
-                std.process.exit(1);
-            },
-            lib.ClientError.AllNodesFailed, lib.ClientError.ConnectionFailed => {
-                std.debug.print("Error: All nodes unreachable\n", .{});
-                std.process.exit(1);
-            },
-            else => {
-                std.debug.print("Error: {}\n", .{err});
-                std.process.exit(1);
-            },
-        }
-    };
-
-    if (response.success) {
-        std.debug.print("OK (new version: {d})\n", .{response.new_version});
-    } else {
-        std.debug.print("FAILED (version mismatch)\n", .{});
-    }
-}
-
-fn executeList(allocator: std.mem.Allocator, client: *lib.Client, prefix: []const u8, limit: u32) void {
-    const keys = client.listKeys(prefix, limit) catch |err| {
-        switch (err) {
-            lib.ClientError.NoLeader => {
-                std.debug.print("Error: No leader available\n", .{});
-                std.process.exit(1);
-            },
-            lib.ClientError.AllNodesFailed, lib.ClientError.ConnectionFailed => {
-                std.debug.print("Error: All nodes unreachable\n", .{});
-                std.process.exit(1);
-            },
-            else => {
-                std.debug.print("Error: {}\n", .{err});
-                std.process.exit(1);
-            },
-        }
-    };
-    defer {
-        for (keys) |k| allocator.free(k);
-        allocator.free(keys);
-    }
-
-    if (keys.len == 0) {
-        std.debug.print("(empty)\n", .{});
-        return;
-    }
-
-    for (keys, 1..) |key, i| {
-        std.debug.print("{d}) {s}\n", .{ i, key });
-    }
-}
-
-fn executeExists(client: *lib.Client, key: []const u8) void {
-    const exists = client.exists(key) catch |err| {
-        std.debug.print("Error: {}\n", .{err});
-        std.process.exit(1);
-    };
-
-    if (exists) {
-        std.debug.print("(true)\n", .{});
-    } else {
-        std.debug.print("(false)\n", .{});
-    }
-}
-
-fn printHelp() void {
-    std.debug.print(
-        \\Distributed KV Client v{s}
-        \\
-        \\Usage: kv-client [OPTIONS] <COMMAND> [ARGS]
-        \\
-        \\Options:
-        \\  --nodes <addrs>    Comma-separated node addresses (default: 127.0.0.1:8000)
-        \\  --ttl <ms>         TTL in milliseconds for set/cas commands
-        \\  --limit <n>        Maximum keys for list command (default: 100)
-        \\  --help             Show this help
-        \\  --version          Show version
-        \\
-        \\Commands:
-        \\  get <key>                    Get value by key
-        \\  set <key> <value>            Set key-value pair
-        \\  delete <key>                 Delete a key
-        \\  cas <key> <version> <value>  Compare-and-swap
-        \\  list [prefix]                List keys with optional prefix
-        \\  exists <key>                 Check if key exists
-        \\
-        \\Examples:
-        \\  kv-client --nodes 127.0.0.1:8000,127.0.0.1:8001 set mykey myvalue
-        \\  kv-client --nodes 127.0.0.1:8000 get mykey
-        \\  kv-client set mykey myvalue --ttl 60000
-        \\  kv-client delete mykey
-        \\  kv-client list user:
-        \\  kv-client cas mykey 5 newvalue
-        \\
-    , .{VERSION});
+    return 0;
 }
