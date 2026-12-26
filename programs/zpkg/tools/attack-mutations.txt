@@ -1,0 +1,116 @@
+An auditor's own breakages of the change about full disks and leftovers, for tools/mutate.py; the format is that of mutations.txt.
+=== b-dl-kind client.zig a folder among the downloads is a leftover
+            if (e.kind == .file and ownNumber(number)
+--->
+            if (ownNumber(number)
+=== b-booted client.zig a damaged generation that runs, or whose configuration is there, does not stop it
+            _ = c.databaseOf(n) catch |e| return c.notUnderstood(e, n);
+        };
+--->
+            _ = c.databaseOf(n) catch continue;
+        };
+=== b-above-booted client.zig what runs does not count for the newest number
+        var above = @max(s.target.number, s.good.number, s.booted, s.config, s.failed);
+--->
+        var above = @max(s.target.number, s.good.number, s.config, s.failed);
+=== b-above-config client.zig whose configuration is there does not count for the newest number
+        var above = @max(s.target.number, s.good.number, s.booted, s.config, s.failed);
+--->
+        var above = @max(s.target.number, s.good.number, s.booted, s.failed);
+=== b-above-good client.zig the generation before does not count for the newest number
+        var above = @max(s.target.number, s.good.number, s.booted, s.config, s.failed);
+--->
+        var above = @max(s.target.number, s.booted, s.config, s.failed);
+=== b-spelling client.zig a number may begin with a zero
+        if (text.len == 0 or text[0] == '0') return null;
+--->
+        if (text.len == 0) return null;
+=== b-sign client.zig a number may have a sign or a line in it
+        for (text) |ch| if (!std.ascii.isDigit(ch)) return null;
+        return std.fmt
+--->
+        return std.fmt
+=== b-gen-kind client.zig a generation that is no folder is passed over
+            if (e.kind != .dir) return c.leaveAlone(try c.print(base ++ "/gen/{s} is no directory", .{e.name}));
+--->
+            if (e.kind != .dir) continue;
+=== b-store-kind client.zig a file in the store is a leftover
+            if (used.contains(e.name) or e.kind != .dir) continue;
+--->
+            if (used.contains(e.name)) continue;
+=== b-db-kind client.zig a database that is no file, or too long, is half written
+        if (st.kind != .file or st.size > limits.max_db) return false;
+--->
+        if (st.kind != .file or st.size > limits.max_db) return true;
+=== b-unreadable client.zig a database that cannot be opened is half written
+        const text = try c.fs.readFile(c.arena, path, limits.max_db) orelse return false;
+        return
+--->
+        const text = try c.fs.readFile(c.arena, path, limits.max_db) orelse return true;
+        return
+=== b-plan-first client.zig leftovers go before the configuration that is due
+        const s = try c.finishPlan(try c.loadState());
+        if (s.status == .trial) return 0;
+        const found
+--->
+        const s = try c.loadState();
+        if (s.status == .trial) return 0;
+        const found
+=== b-store-first client.zig packages go before the generations that list them
+        return out.items;
+    }
+
+    fn notUnderstood
+--->
+        std.mem.reverse([]const u8, out.items);
+        return out.items;
+    }
+
+    fn notUnderstood
+=== b-top-folder client.zig zpkg's own folder may be a link
+        for ([_][]const u8{ "", "/dl", "/gen", "/store" }) |d| {
+            const st
+--->
+        for ([_][]const u8{ "/dl", "/gen", "/store" }) |d| {
+            const st
+=== b-gen-folder client.zig the folder of the generations may be a link
+        for ([_][]const u8{ "", "/dl", "/gen", "/store" }) |d| {
+            const st
+--->
+        for ([_][]const u8{ "", "/dl", "/store" }) |d| {
+            const st
+=== b-count client.zig a deletion that stopped counts all
+                return n;
+            };
+        }
+        return found.len;
+--->
+                return n + 1;
+            };
+        }
+        return found.len;
+=== b-gc-skipped client.zig what found no place is named twice by gc
+            c.skipped = .empty;
+            _ = c.finishPlan(s)
+--->
+            _ = c.finishPlan(s)
+=== b-gc-other-error client.zig gc goes on whatever is wrong with the configuration
+            if (e != error.NoSpaceLeft) return e;
+            // The plan waits
+--->
+            if (e == error.OutOfMemory) return e;
+            // The plan waits
+=== b-ask-top client.zig the kernel is asked about the leftover's folder only
+        if (!sound.maps(sound.ctx, folder)) return error.NotSound;
+--->
+        if (!sound.maps(sound.ctx, base ++ "/dl")) return error.NotSound;
+=== b-first-word client.zig the first question is not asked
+        if (!sound.maps(sound.ctx, base ++ "/dl")) return 0;
+--->
+=== b-proc-length sound.zig what follows the word does not matter
+        while (n < word.len) {
+--->
+        while (n < 8) {
+=== b-sound-regular sound.zig what speaks for the kernel need not be a file
+        if (st.mode & linux.S.IFMT != linux.S.IFREG) return false;
+--->
