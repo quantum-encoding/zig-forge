@@ -241,6 +241,15 @@ pub fn boot(a: Allocator, c: *Client) ![]const u8 {
 pub const base1 = system("base", "1.0.0", &.{ .{ .path = "boot/kernel", .content = "kernel 1" }, .{ .path = "bin/init", .content = "init 1" }, .{ .path = "etc/motd", .content = "motd 1" } });
 pub const base2 = system("base", "2.0.0", &.{ .{ .path = "boot/kernel", .content = "kernel 2" }, .{ .path = "bin/init", .content = "init 2" }, .{ .path = "etc/motd", .content = "motd 2" } });
 
+/// Starts the machine until the loader has given the update up; one that never does is an error, not a loop.
+pub fn untilGivenUp(a: Allocator, c: *Client) !void {
+    for (0..state.max_tries + 1) |_| {
+        if ((try c.loadState()).status != .trial) return;
+        _ = try boot(a, c);
+    }
+    if ((try c.loadState()).status == .trial) return error.NeverGivenUp;
+}
+
 pub fn booted(w: *World) !void {
     try w.start(&.{base1});
     errdefer w.end();
@@ -277,7 +286,5 @@ pub fn dueOnFullDisk(w: *World, what: state.Status) !void {
         w.end();
     } else return error.NeverDue;
     w.disk.room = 0;
-    if (what == .trial) {
-        while ((try w.c.loadState()).status == .trial) _ = try boot(w.arena.allocator(), &w.c);
-    }
+    if (what == .trial) try untilGivenUp(w.arena.allocator(), &w.c);
 }

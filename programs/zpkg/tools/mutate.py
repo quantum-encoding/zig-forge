@@ -4,7 +4,7 @@
     python3 -I tools/mutate.py ZIG WORKDIR CONFORMANCE_DIR [mutation-id ...]
 
 Each mutation replaces one snippet, which must occur exactly once, in a copy of the source below
-WORKDIR; the tree itself is not touched. WORKERS run at a time (1). First the unchanged source has to pass
+WORKDIR; the tree itself is not touched. WORKERS run at a time (1), each program with at most 6 GiB. First the unchanged source has to pass
 everything, twice. A mutation is red only if the test program ended with an error and named a test that failed. One
 that does not compile is a mistake in the list (tools/mutations.txt), not a catch. `check-comment` changes a
 comment only: it has to survive, or this tool sees red where nothing is. CONFORMANCE_DIR is the WORKDIR of an earlier
@@ -14,7 +14,9 @@ import concurrent.futures
 import os
 import queue
 import re
+import resource
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -28,6 +30,25 @@ WORKERS = int(os.environ.get("WORKERS", "1"))  # each takes two processors
 
 # What only a repository of many keys and roles can tell: the conformance suite judges these too.
 TUF_FILES = {"tuf.zig", "keys.zig", "json.zig", "time.zig"}
+
+
+# A mutant may ask for memory without end, and take the machine with it.
+MEMORY = 6 << 30
+SECONDS = 900
+
+
+def ran(command, cwd, env):
+    """Exit code, or None if it had to be stopped, and output. What it started ends with it."""
+    p = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True,
+                         preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_DATA, (MEMORY, MEMORY)))
+    code = None
+    try:
+        out, _ = p.communicate(timeout=SECONDS)
+        code = p.returncode
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out, _ = p.communicate()
+    return code, out.decode(errors="replace")
 
 
 # Changes nothing, so it has to survive.
@@ -70,23 +91,23 @@ def main():
             if stage == "conformance":
                 if not tuf:
                     continue
-                p = subprocess.run([zig, "build", "tuf-client", "-j2"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900, env=env)
-                if p.returncode:
-                    return "INVALID: the conformance client does not compile", [], log + p.stdout.decode(errors="replace")
-                p = subprocess.run([f"{conformance}/venv/bin/python", "-m", "pytest", "tuf_conformance", "-q", "-rf", "-p", "no:cacheprovider",
+                code, out = ran([zig, "build", "tuf-client", "-j2"], tree, env)
+                if code != 0:
+                    return "INVALID: the conformance client does not compile", [], log + out
+                code, out = ran([f"{conformance}/venv/bin/python", "-m", "pytest", "tuf_conformance", "-q", "-rf", "-p", "no:cacheprovider",
                                     "--entrypoint", os.path.join(tree, "zig-out/bin/tuf-client")],
-                                   cwd=f"{conformance}/suite", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900, env=env)
-                out = p.stdout.decode(errors="replace")
+                                f"{conformance}/suite", env)
                 failed = ["conformance: " + f for f in re.findall(r"^FAILED \S*::(\S+)", out, re.M)]
             else:
                 command = [zig, "test", "-OReleaseSafe", "--dep", "testdata", "-Mroot=src/quick_tests.zig", "-Mtestdata=tests/data.zig"] if stage == "quick" else [zig, "build", *stage, "-j2", "--summary", "all"]
-                p = subprocess.run(command, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900, env=env)
-                out = p.stdout.decode(errors="replace")
-                if re.search(r"\d+ compilation errors", out) or (stage == "quick" and p.returncode and not re.search(r"^\d+/\d+ ", out, re.M)):
+                code, out = ran(command, tree, env)
+                if re.search(r"\d+ compilation errors", out) or (stage == "quick" and code and not re.search(r"^\d+/\d+ ", out, re.M)):
                     return "INVALID: does not compile", [], log + out
                 failed = failed_quick(out) if stage == "quick" else sorted(set(re.findall(r"\w+\.test\.(.+?)' (?:failed|leaked|terminated|crashed|timed)", out)))
             log += out
-            if p.returncode:
+            if code is None:
+                return f"UNCLEAR: still running after {SECONDS} s", [], log
+            if code:
                 return ("red" if failed else "UNCLEAR: it failed and named no test"), failed, log
         return "SURVIVED", [], log
 

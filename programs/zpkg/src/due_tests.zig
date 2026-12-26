@@ -52,7 +52,7 @@ fn started(w: *World) !void {
 }
 
 fn giveUp(a: std.mem.Allocator, c: *Client) !void {
-    while ((try c.loadState()).status == .trial) _ = try world.boot(a, c);
+    try world.untilGivenUp(a, c);
     try c.fs.mkdirAll("run/zpkg");
 }
 

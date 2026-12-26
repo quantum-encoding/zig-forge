@@ -85,12 +85,36 @@ compiled.
 
 ## After the audit
 
-By another session, on 26 Dec 2026, each with tests and mutations of its own (`full-`, `free-` and `sound-` in
-MUTATIONS.md); **no auditor has looked at them yet**:
+By another session, on 26 Dec 2026, each with tests and mutations of its own:
 
 - A full disk is called that, and is no failed download. `gc` works on one though configuration is still due.
 - `install` and `upgrade` delete the leftovers of interrupted operations where the kernel vouches for the disk:
-  DECISIONS.md section 6. Not run inside Zigix yet.
+  DECISIONS.md section 6.
+
+A second auditor then attacked that code, with tests (`src/attack_tests.zig`), a simulator at the level of blocks
+(`src/second_tests.zig`) and a script that kills and cuts zpkg on a real ext4 (`tools/leftovers-real.py`). It had 15
+findings, none of them a wrong deletion by `install` or `upgrade`. All are mended, and each has a test that was red before:
+
+| | Found | Now |
+|---|---|---|
+| 1 | "The disk is full" sent people to `gc` without `e2fsck`, which on a damaged disk destroys files in use | The message names `e2fsck`; `gc` asks the kernel, and refuses unless told `--even-if-damaged` |
+| 2 | An operation that failed before its commit left a whole generation that only `gc` took | Everything is read and checked before the first write, and what fails later is taken back |
+| 3 | `gc` finished the plan of an update that had been given up, so the old system ran with the new `/etc` | Such a plan is undone; `/etc` belongs to the generation that runs |
+| 4 | A generation's number could be given twice | The state keeps the highest |
+| 5 | `gc` cut off inside a generation left half of one, which looked like a damaged one | What was never committed is known by its number: a leftover, whole or not |
+| 6 | Without a free inode `gc` could not make its lock file | It locks a folder |
+| 7 | What a person changed in `/etc` while configuration was due was overwritten without a word | It is kept in `/var/lib/zpkg/saved`, and zpkg says where |
+| 8 | With a damaged package database there was no way back | `zpkg rollback` works without it, and names the generation |
+| 9 | What `gc` had deleted could come back after a power cut, with blocks that a later write had taken | Deletions are flushed before the next write. What another program writes before that is a limit: README, "Not supported" |
+| 10 | After going back from a damaged database, `gc` stopped at it for good | `gc` goes on, keeps whatever that generation may need, and says so |
+| 11 | An empty `/proc` counted as a kernel that never says anything of a disk | It counts as not known, and nothing is deleted |
+| 12 | A flush on a read-only disk was no "read-only" | It is |
+| 13 | Before the restart after 10, every change was refused, with advice that did not help | Changes go through, take effect with the restart, and zpkg says so |
+| 14 | A new configuration file that a power cut left with its length but not its content was called a person's | Zeros behind the old content are zpkg's own; what is said is true in any case |
+| 15 | The mend of 14 took half of a new version of the same length for a person's | It is known as zpkg's own |
+
+It also found that `tools/mutate.py` took any printed line for a failed test, so that a change of a comment came out as
+caught. Every result from then was thrown away; see MUTATIONS.md.
 
 ## Where zpkg is stricter than python-tuf
 
