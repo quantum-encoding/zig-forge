@@ -430,8 +430,13 @@ const Loop = struct {
     }
 
     fn correct(l: *Loop) void {
-        const now = os.raw();
-        const wall_minus_raw = os.wall() -| os.raw();
+        const reading = zntp.clock.compare(os) orelse {
+            if (!l.refusing) say("held up too often to read the clock", .{});
+            l.refusing = true;
+            return;
+        };
+        const now = reading.raw;
+        const wall_minus_raw = reading.wall_minus_raw;
         const e = l.client.correction(now, wall_minus_raw) orelse return;
         const offset = e.unix_minus_raw -| wall_minus_raw;
         const agree = @popCount(e.truechimers);
@@ -444,14 +449,16 @@ const Loop = struct {
             return;
         }
         const first = !l.synchronized;
-        const action = l.discipline.act(offset, e);
+        const action = l.discipline.act(now, offset, e);
         const status: keeper.Status = switch (action) {
             .none => .done,
             .step => l.request(.step, e.unix_minus_raw),
             .slew => l.request(.slew, offset),
             .refuse => .refused,
+            .wait => return,
         };
         if (status != .done) {
+            if (first) l.discipline.notDone();
             if (!l.refusing) say("not correcting the clock by {d:.3} s: {t}", .{ time.toSeconds(offset), status });
             l.refusing = true;
             return;

@@ -7,6 +7,7 @@
 const std = @import("std");
 const time = @import("time.zig");
 const discipline = @import("discipline.zig");
+const clocks = @import("clock.zig");
 
 pub const Op = enum(u64) { step = 1, slew = 2, frequency = 3, save_drift = 4, _ };
 
@@ -16,29 +17,33 @@ pub const Request = extern struct {
     value: i64,
 };
 
-pub const Status = enum(i64) { done = 0, refused = 1, unsupported = 2, failed = 3, _ };
+pub const Status = enum(i64) { done = 0, refused = 1, unsupported = 2, failed = 3, held_up = 4, _ };
 
 pub const ClockError = error{ Unsupported, Failed };
+const Error = ClockError || error{ Refused, HeldUp };
 
 pub fn handle(guard: *discipline.Guard, clock: anytype, request: Request) Status {
     apply(guard, clock, request) catch |e| return switch (e) {
         error.Refused => .refused,
         error.Unsupported => .unsupported,
         error.Failed => .failed,
+        error.HeldUp => .held_up,
     };
     return .done;
 }
 
-fn apply(guard: *discipline.Guard, clock: anytype, request: Request) (ClockError || error{Refused})!void {
+fn apply(guard: *discipline.Guard, clock: anytype, request: Request) Error!void {
     switch (@as(Op, @enumFromInt(request.op))) {
         .step => {
-            const raw = clock.raw();
-            if (!guard.allowStep(raw, clock.wall(), request.value +| raw)) return error.Refused;
-            try clock.set(request.value);
+            const now = clocks.compare(clock) orelse return error.HeldUp;
+            if (!guard.allowStep(now.raw, now.wall_minus_raw +| now.raw, request.value +| now.raw)) return error.Refused;
+            try clocks.set(clock, request.value);
+            clock.markSynchronized();
         },
         .slew => {
             if (!guard.allowSlew(request.value)) return error.Refused;
             try clock.slew(request.value);
+            clock.markSynchronized();
         },
         .frequency => {
             if (!discipline.Guard.allowFrequency(request.value)) return error.Refused;

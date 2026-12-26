@@ -275,22 +275,19 @@ pub const SystemClock = struct {
         return @import("os.zig").wall();
     }
 
-    pub fn set(c: SystemClock, unix_minus_raw: i64) keeper.ClockError!void {
+    pub fn set(_: SystemClock, target: i64) keeper.ClockError!void {
         if (!can_set_clock) return error.Unsupported;
-        const target = unix_minus_raw +| c.raw();
         const ts: linux.timespec = .{
             .sec = @intCast(@divFloor(target, time.ns_per_s)),
             .nsec = @intCast(@mod(target, time.ns_per_s)),
         };
         if (linux.errno(linux.clock_settime(.REALTIME, &ts)) != .SUCCESS) return error.Failed;
-        c.markSynchronized();
     }
 
-    pub fn slew(c: SystemClock, delta: i64) keeper.ClockError!void {
+    pub fn slew(_: SystemClock, delta: i64) keeper.ClockError!void {
         if (!can_set_clock) return error.Unsupported;
         var t: Timex = .{ .modes = Timex.OFFSET_SINGLESHOT, .offset = @divTrunc(delta, 1000) };
         try adjtimex(&t);
-        c.markSynchronized();
     }
 
     pub fn setFrequency(_: SystemClock, ppb: i64) keeper.ClockError!void {
@@ -300,7 +297,7 @@ pub const SystemClock = struct {
     }
 
     /// Linux copies the time to the hardware clock only while it is marked synchronized.
-    fn markSynchronized(_: SystemClock) void {
+    pub fn markSynchronized(_: SystemClock) void {
         var t: Timex = .{ .modes = Timex.STATUS | Timex.MAXERROR | Timex.ESTERROR };
         adjtimex(&t) catch {};
     }

@@ -782,15 +782,35 @@ const FakeClock = struct {
     saved: ?i64 = null,
     writes: usize = 0,
 
+    /// Every call from number `held_from` on, `held_calls` of them, starts this much late.
+    held_ns: i64 = 0,
+    held_from: usize = 0,
+    held_calls: usize = 0,
+    calls: usize = 0,
+    synchronized: usize = 0,
+
+    fn call(c: *FakeClock) void {
+        if (c.calls >= c.held_from and c.calls - c.held_from < c.held_calls) {
+            c.raw_ns += c.held_ns;
+            c.wall_ns += c.held_ns;
+        }
+        c.calls += 1;
+    }
     pub fn raw(c: *FakeClock) i64 {
+        c.call();
         return c.raw_ns;
     }
     pub fn wall(c: *FakeClock) i64 {
+        c.call();
         return c.wall_ns;
     }
-    pub fn set(c: *FakeClock, unix_minus_raw: i64) zntp.keeper.ClockError!void {
-        c.wall_ns = unix_minus_raw + c.raw_ns;
+    pub fn set(c: *FakeClock, unix_ns: i64) zntp.keeper.ClockError!void {
+        c.call();
+        c.wall_ns = unix_ns;
         c.writes += 1;
+    }
+    pub fn markSynchronized(c: *FakeClock) void {
+        c.synchronized += 1;
     }
     pub fn slew(c: *FakeClock, delta: i64) zntp.keeper.ClockError!void {
         c.slewed = delta;
@@ -825,6 +845,7 @@ test "the clock process does what it is asked within its bounds and nothing else
     try testing.expectEqual(@as(?i64, 77), clock.saved);
 
     const before = clock;
+    try testing.expectEqual(@as(usize, 2), clock.synchronized);
     try testing.expectEqual(.refused, ask(&guard, &clock, .slew, std.math.minInt(i64)));
     try testing.expectEqual(.refused, ask(&guard, &clock, .frequency, 500_001));
     try testing.expectEqual(.refused, ask(&guard, &clock, .save_drift, std.math.minInt(i64)));
@@ -836,6 +857,101 @@ test "the clock process does what it is asked within its bounds and nothing else
         try testing.expectEqual(.refused, zntp.keeper.handle(&guard, &clock, r));
     }
     try testing.expectEqual(before, clock);
+}
+
+// ---- a program that is held up ----
+
+fn stepRequest(unix_minus_raw: i64) zntp.keeper.Request {
+    return .{ .op = @intFromEnum(zntp.keeper.Op.step), .value = unix_minus_raw };
+}
+
+test "held up between any two calls, a right clock is not called wrong" {
+    for ([_]i64{ 1, 3 * ms, 1570 * ms, 60 * s_ns }) |pause| for (1..4) |calls| for (0..12) |from| {
+        var c: FakeClock = .{ .wall_ns = truth0 + 5 * s_ns, .held_ns = pause, .held_from = from, .held_calls = calls };
+        // Once in peace is enough; a pause that ends the attempts must give no reading.
+        const r = zntp.clock.compare(&c) orelse {
+            try testing.expect(pause > zntp.clock.enough);
+            continue;
+        };
+        try testing.expect(@abs(r.wall_minus_raw - truth0) <= r.within);
+        try testing.expect(r.within <= zntp.clock.enough);
+    };
+}
+
+test "held up between any two calls, a step ends at the right time" {
+    for ([_]i64{ 3 * ms, 40 * ms, 700 * ms, 1570 * ms }) |pause| for (1..4) |calls| for (0..16) |from| {
+        var guard: zntp.Guard = .{ .floor = time.default_floor, .sanity_bound = 1000 * s_ns };
+        var c: FakeClock = .{ .wall_ns = truth0, .held_ns = pause, .held_from = from, .held_calls = calls };
+        // 2 s slow, as at boot.
+        const status = zntp.keeper.handle(&guard, &c, stepRequest(truth0 - 3 * s_ns));
+        const wrong = @abs(c.wall_ns - c.raw_ns - (truth0 - 3 * s_ns));
+        switch (status) {
+            .done => try testing.expect(wrong <= 2 * zntp.clock.close),
+            // Never touched, and the guard's free step is still there.
+            .held_up => {
+                try testing.expectEqual(@as(usize, 0), c.writes);
+                try testing.expect(!guard.stepped);
+            },
+            else => return error.TestUnexpectedResult,
+        }
+    };
+}
+
+test "held up in every call, the clock is left alone" {
+    var guard: zntp.Guard = .{ .floor = time.default_floor, .sanity_bound = 1000 * s_ns };
+    var c: FakeClock = .{ .wall_ns = truth0, .held_ns = 1570 * ms, .held_calls = std.math.maxInt(usize) };
+    try testing.expect(zntp.clock.compare(&c) == null);
+    try testing.expectEqual(.held_up, zntp.keeper.handle(&guard, &c, stepRequest(truth0)));
+    try testing.expectEqual(@as(usize, 0), c.writes + c.synchronized);
+}
+
+test "held up from the moment the clock is set on: not done, and not marked right" {
+    var guard: zntp.Guard = .{ .floor = time.default_floor, .sanity_bound = 1000 * s_ns };
+    var c: FakeClock = .{ .wall_ns = truth0, .held_ns = 1570 * ms, .held_from = 5, .held_calls = std.math.maxInt(usize) };
+    try testing.expectEqual(.held_up, zntp.keeper.handle(&guard, &c, stepRequest(truth0)));
+    try testing.expect(c.writes > 0);
+    try testing.expectEqual(@as(usize, 0), c.synchronized);
+}
+
+test "clocks that move in ticks of 10 ms can be read and set" {
+    const Ticks = struct {
+        ns: i64 = 0,
+        offset: i64 = 0,
+        const tick = 10 * ms;
+        fn now(c: *@This()) i64 {
+            c.ns += 300_000;
+            return c.ns;
+        }
+        pub fn raw(c: *@This()) i64 {
+            return @divFloor(c.now(), tick) * tick;
+        }
+        // Half a tick apart from the raw one.
+        pub fn wall(c: *@This()) i64 {
+            return @divFloor(c.now() + tick / 2, tick) * tick + c.offset;
+        }
+        pub fn set(c: *@This(), unix_ns: i64) error{}!void {
+            c.offset = unix_ns - @divFloor(c.now() + tick / 2, tick) * tick;
+        }
+    };
+    var c: Ticks = .{};
+    try testing.expect(zntp.clock.compare(&c) != null);
+    try zntp.clock.set(&c, truth0);
+    try testing.expect(@abs(c.offset - truth0) <= 2 * Ticks.tick);
+}
+
+test "no second step before something was measured after the first" {
+    var d: zntp.Discipline = .init(.{ .step_only = true });
+    var e: zntp.client.Estimate = .{ .unix_minus_raw = 0, .jitter = 1e-3, .distance = 0.01, .truechimers = 7, .survivors = 3, .newest = 9 * s_ns };
+    try testing.expectEqual(.step, d.act(10 * s_ns, 2 * s_ns, e));
+    try testing.expectEqual(.wait, d.act(11 * s_ns, 1570 * ms, e));
+    e.newest = 12 * s_ns;
+    try testing.expectEqual(.step, d.act(12 * s_ns, 1570 * ms, e));
+    // A first step that was not carried out is asked for again, however small.
+    var first: zntp.Discipline = .init(.{});
+    try testing.expectEqual(.step, first.act(10 * s_ns, 500 * ms, e));
+    first.notDone();
+    e.newest = 13 * s_ns;
+    try testing.expectEqual(.step, first.act(13 * s_ns, 500 * ms, e));
 }
 
 // ---- configuration ----

@@ -1,6 +1,7 @@
 //! zntp: NTPv4 client core. No I/O, no clock, no allocation; see README.md for the scope.
 
 pub const time = @import("time.zig");
+pub const clock = @import("clock.zig");
 pub const packet = @import("packet.zig");
 pub const filter = @import("filter.zig");
 pub const frequency = @import("frequency.zig");

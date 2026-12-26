@@ -26,6 +26,10 @@ time after the floor, unless the clock was right enough to be slewed; then no sl
 at start; everything later is slewed by the kernel at up to 500 ppm. If the servers later agree on
 a change beyond `maxchange`, the clock is left alone and a line is logged; restart zntp to accept it.
 
+A program can be held up for seconds between two system calls. So the wall clock is read between two
+readings of the raw one, which bound the error (`clock.zig`), and a clock that was set is read back and set again if
+it is off. If no reading is good to 50 ms, nothing is corrected until the next answer.
+
 Where the kernel has no `adjtimex` (Zigix today), the clock cannot be slewed: it is stepped
 whenever it is more than 128 ms wrong.
 
@@ -94,7 +98,7 @@ server nts.example.net nts ntsport 4460
 
 ## Tests
 
-`zig build test` (72 tests, all passing on 25 December 2026) runs the vectors, key establishment against `zig_tls`'s server in the same process, the simulated networks (lying, silent, lossy and rate-limiting
+`zig build test` (78 tests, all passing on 26 December 2026) runs the vectors, key establishment against `zig_tls`'s server in the same process, the simulated networks (lying, silent, lossy and rate-limiting
 servers, wrong and drifting clocks, the 2036 wrap), hostile input and the freestanding compile.
 `zig build suite --fuzz` fuzzes three paths: plain answers, key establishment answers and protected answers. Sources of the expected values are in
 `ANCHORS.md`, the mutation tests in `MUTATIONS.md`.
@@ -129,3 +133,8 @@ and an HTTPS fetch of letsencrypt.org that failed before `zntp once` returned 20
 The same day a loaded x86_64 guest whose timer lost ticks showed the clock staying at 2020 for as
 long as it ran; the rough correction above is the answer to that. With it, and with every system
 call traced to the serial port, nine starts in a row from 2020 were right after 7 to 22 s.
+
+On 26 December 2026, in an x86_64 guest under KVM that was held up again and again for eight minutes, the version
+before `clock.zig` stepped a right clock by 1.6 to 3.2 s, twice in one run, which left it 1.57 s behind, and three
+times in the other. In one run of the present version the clock was stepped at the start only and stayed right to
+0.01 s, and the log says that zntp was held up.

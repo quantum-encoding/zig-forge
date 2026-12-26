@@ -122,6 +122,8 @@ pub const Estimate = struct {
     distance: f64,
     truechimers: u16,
     survivors: u16,
+    /// When the newest sample it rests on arrived, on the raw clock.
+    newest: i64,
     /// Good to a few seconds only.
     rough: bool = false,
 };
@@ -401,6 +403,7 @@ pub const Client = struct {
             .distance = widest,
             .truechimers = r.truechimers,
             .survivors = r.survivors,
+            .newest = c.newest(r.truechimers),
             .rough = true,
         };
     }
@@ -433,7 +436,16 @@ pub const Client = struct {
             .distance = r.distance,
             .truechimers = r.truechimers,
             .survivors = r.survivors,
+            .newest = c.newest(r.truechimers),
         };
+    }
+
+    fn newest(c: *const Client, sources: u16) i64 {
+        var at: i64 = std.math.minInt(i64);
+        for (c.sources, 0..) |s, i| if (sources >> @intCast(i) & 1 != 0) {
+            if (s.filter.newest()) |e| at = @max(at, e.at);
+        };
+        return at;
     }
 
     /// Take the frequency error of the raw clock from the servers in `truechimers`, but follow them

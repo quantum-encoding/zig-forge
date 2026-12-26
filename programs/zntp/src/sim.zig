@@ -126,8 +126,9 @@ pub const Sim = struct {
     fn react(s: *Sim) void {
         const e = s.client.correction(s.raw, s.wall_offset) orelse return;
         const offset = e.unix_minus_raw - s.wall_offset;
-        switch (s.discipline.act(offset, e)) {
+        switch (s.discipline.act(s.raw, offset, e)) {
             .none => {},
+            .wait => return,
             .refuse => {
                 s.refusals += 1;
                 return;

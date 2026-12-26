@@ -26,6 +26,8 @@ pub const Action = union(enum) {
     step,
     slew,
     refuse,
+    /// Nothing was measured since the last step: a second one could only repeat its error.
+    wait,
 };
 
 pub const Discipline = struct {
@@ -33,14 +35,25 @@ pub const Discipline = struct {
     synchronized: bool = false,
     poll: u5,
     jiggle: i32 = 0,
+    /// Raw clock at the last step.
+    stepped_at: ?i64 = null,
 
     pub fn init(options: Options) Discipline {
         return .{ .options = options, .poll = options.min_poll };
     }
 
     /// update(), but a rough first estimate steps and leaves the free first step to a good one.
-    pub fn act(d: *Discipline, offset: i64, e: client.Estimate) Action {
-        return if (e.rough and !d.synchronized) .step else d.update(offset, e.jitter);
+    /// `now` on the raw clock.
+    pub fn act(d: *Discipline, now: i64, offset: i64, e: client.Estimate) Action {
+        if (d.stepped_at) |at| if (e.newest <= at) return .wait;
+        const action: Action = if (e.rough and !d.synchronized) .step else d.update(offset, e.jitter);
+        if (action == .step) d.stepped_at = now;
+        return action;
+    }
+
+    /// The first step was not carried out: the next correction is the first again.
+    pub fn notDone(d: *Discipline) void {
+        d.synchronized = false;
     }
 
     /// `offset`: true time minus wall clock, nanoseconds; `jitter` in seconds.

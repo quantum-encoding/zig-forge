@@ -8,8 +8,8 @@ Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <scratch dir>
 ```
 
-Recorded 25 December 2026 with the patched forge Zig 0.17.0, all 128 on the same source. The first 81 are the
-author's, the rest from the audit. Survivors along the way each got a test, or the code they were in
+Recorded 26 December 2026 with the patched forge Zig 0.17.0, all 135 on the same source. The `held-` and
+`step-` ones came with the reading of the clock in `clock.zig`; the audit of 25 December had the other 128. Survivors along the way each got a test, or the code they were in
 was found to do nothing and removed.
 
 | mutation | file | result | tests red |
@@ -56,6 +56,13 @@ was found to do nothing and removed.
 | `keeper-slew`: the clock process slews by any amount | `src/keeper.zig` | red | 1: the clock process does what it is asked within its bounds and nothing else |
 | `keeper-frequency`: the clock process takes any frequency | `src/keeper.zig` | red | 1: the clock process does what it is asked within its bounds and nothing else |
 | `keeper-step`: the clock process steps without asking the guard | `src/keeper.zig` | red | 1: the clock process does what it is asked within its bounds and nothing else |
+| `held-bracket`: the raw clock is not read again after the wall clock | `src/clock.zig` | red | 4: held up between any two calls, a right clock is not called wrong; held up between any two calls, a step ends at the right time; held up from the moment the clock is set on: not done, and not marked right; held up in every call, the clock is left alone |
+| `held-enough`: a reading counts however long the program was held up | `src/clock.zig` | red | 4: held up between any two calls, a right clock is not called wrong; held up between any two calls, a step ends at the right time; held up from the moment the clock is set on: not done, and not marked right; held up in every call, the clock is left alone |
+| `held-read-back`: the clock is not read back after it is set | `src/clock.zig` | red | 2: held up between any two calls, a step ends at the right time; held up from the moment the clock is set on: not done, and not marked right |
+| `held-again`: a clock found wrong after it is set counts as set | `src/clock.zig` | red | 1: held up from the moment the clock is set on: not done, and not marked right |
+| `held-before`: the clock is set though it cannot be read | `src/keeper.zig` | red | 1: held up in every call, the clock is left alone |
+| `step-wait`: a second step on measurements from before the first | `src/discipline.zig` | red | 1: no second step before something was measured after the first |
+| `step-not-done`: a first step that failed is not asked for again | `src/discipline.zig` | red | 1: no second step before something was measured after the first |
 | `config-host`: any characters pass as a host name | `src/config.zig` | red | 3: configuration files; key establishment answers that must be refused; servers on the command line |
 | `config-root`: the network process may be configured to stay root | `src/config.zig` | red | 1: configuration files |
 | `config-poll`: a poll interval below the polite floor is accepted | `src/config.zig` | red | 1: configuration files |
@@ -83,7 +90,7 @@ was found to do nothing and removed.
 | `rough-waiting`: a server that has no address yet holds up the rough estimate | `src/client.zig` | red | 1: a raw clock that loses ticks still gets the year right |
 | `rough-quorum`: a rough estimate needs no majority | `src/client.zig` | red | 1: silencing the honest servers does not hand the clock to two liars |
 | `rough-age`: an old rough sample is as good as a new one | `src/client.zig` | red | 1: a raw clock that loses ticks still gets the year right |
-| `rough-newest`: the rough sample is the oldest | `src/filter.zig` | red | 1: two colluding liars of four: no majority, the clock is left alone |
+| `rough-newest`: the rough sample is the oldest | `src/filter.zig` | red | 2: an old honest answer does not vouch for a liar; two colluding liars of four: no majority, the clock is left alone |
 | `rough-first`: a rough first step counts as the first good one | `src/discipline.zig` | red | 1: after a rough step the first good estimate still steps |
 | `tls-alpn`: the protocol is not named to the server | `src/ke.zig` | red | 1: test.no keys from a server that is not the right one, or does not speak NTS |
 | `tls-name`: the certificate may be for any name | `src/ke.zig` | red | 1: test.no keys from a server that is not the right one, or does not speak NTS |
@@ -143,7 +150,7 @@ was found to do nothing and removed.
 | `config-host-dash`: a host may begin with a dash | `src/config.zig` | red | 1: configuration files |
 | `config-minsources`: more agreement may be asked for than there are servers | `src/config.zig` | red | 1: configuration files |
 
-128 mutations, 128 red.
+135 mutations, 135 red.
 
 ## Against chronyd
 
