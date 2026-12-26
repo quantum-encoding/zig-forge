@@ -80,7 +80,7 @@ fn bootCase(gpa: std.mem.Allocator, t: *Tally, clean: []const u8, seed: u64) !vo
     defer overlay.deinit();
     var log: zfsck.problem.Log = .{ .gpa = gpa };
     defer log.deinit();
-    const want: ?[]u8 = if (zfsck.fsck.run(gpa, &overlay, .{ .now = 1_800_000_000, .until_clean = true, .replay = true }, &log)) |res|
+    const want: ?[]u8 = if (zfsck.fsck.run(gpa, &overlay, .{ .now = 1_800_000_000, .until_clean = true, .replay = true, .free_past_end = true }, &log)) |res|
         (if (res.clean) try listing(gpa, overlay.device()) else null)
     else |_|
         null;

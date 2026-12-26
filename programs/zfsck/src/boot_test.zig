@@ -36,7 +36,7 @@ fn repairedListing(bytes: []const u8) ![]u8 {
     defer overlay.deinit();
     var log: zfsck.problem.Log = .{ .gpa = gpa };
     defer log.deinit();
-    const res = try zfsck.fsck.run(gpa, &overlay, .{ .now = now, .until_clean = true, .replay = true }, &log);
+    const res = try zfsck.fsck.run(gpa, &overlay, .{ .now = now, .until_clean = true, .replay = true, .free_past_end = true }, &log);
     try testing.expect(res.clean);
     return listing(overlay.device());
 }

@@ -8,5 +8,6 @@ test {
     _ = @import("quota_test.zig");
     _ = @import("boot_test.zig");
     _ = @import("rules_test.zig");
+    _ = @import("past_end_test.zig");
     _ = @import("sweep_test.zig");
 }

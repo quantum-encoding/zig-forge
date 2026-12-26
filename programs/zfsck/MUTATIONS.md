@@ -7,8 +7,8 @@ images and injuries; the random part is left out, so a catch is never luck). Rep
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR      # from programs/zfsck
 ```
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 129 mutations,
-129 red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 143 mutations,
+143 red.
 
 Twelve survived at first, and each showed a weak test, not a wrong checker:
 
@@ -170,3 +170,17 @@ looked caught. The runner now refuses to start unless the unmutated copy is gree
 | `journal-elsewhere`: a journal on another device does not matter | `src/journal.zig` | red | 1: test.a journal on another device is not judged here |
 | `dtime-one`: a deletion time of 1 is right | `src/check_inodes.zig` | red | 1: test.a deletion time is no inode number, with a clock and without |
 | `dtime-clock`: without a clock the deletion time is 1 | `src/check.zig` | red | 1: test.a deletion time is no inode number, with a clock and without |
+| `end-csum`: past the end: a wrong inode checksum is no reason to ask | `src/check_inodes.zig` | red | 1: test.a size that may be the damage is left to somebody who can say |
+| `end-ahead`: past the end: what is allocated ahead does not count | `src/check_inodes.zig` | red | 1: test.what was allocated ahead stays, in front of blocks that go and without them |
+| `end-verity`: past the end: a verity tree is taken for it | `src/check_inodes.zig` | red | 1: test.a verity file's tree is past its end on purpose |
+| `end-asks`: past the end: freeing needs a yes | `src/problem.zig` | red | 4: test.blocks past the end are freed, and the size stays; test.the last block of an encrypted file is not touched; test.the power fails at every write of this repair; test.what was allocated ahead stays, in front of blocks that go and without them |
+| `end-count`: past the end: the block count is not asked | `src/check_inodes.zig` | red | 2: test.a size that may be the damage is left to somebody who can say; test.one block more in the count than the size leaves is one too many |
+| `end-unwritten`: past the end: what is allocated ahead goes too | `src/check_inodes.zig` | red | 1: test.what was allocated ahead stays, in front of blocks that go and without them |
+| `end-one`: past the end: a single block is left | `src/check_inodes.zig` | red | 1: test.blocks past the end are freed, and the size stays |
+| `end-off`: past the end: the size grows at boot | `src/boot.zig` | red | 4: test.blocks past the end are freed, and the size stays; test.the last block of an encrypted file is not touched; test.the power fails at every write of this repair; test.what was allocated ahead stays, in front of blocks that go and without them |
+| `end-count-one`: past the end: a count one block too large is good enough | `src/check_inodes.zig` | red | 1: test.one block more in the count than the size leaves is one too many |
+| `end-tail`: past the end: the last block keeps its end | `src/check_inodes.zig` | red | 1: test.blocks past the end are freed, and the size stays |
+| `end-tree`: past the end: map blocks past the end count too | `src/check_inodes.zig` | red | 1: test.one block more in the count than the size leaves is one too many |
+| `end-encrypted`: past the end: an encrypted last block is cleared too | `src/check_inodes.zig` | red | 1: test.the last block of an encrypted file is not touched |
+| `end-dir`: past the end: directories too | `src/check_inodes.zig` | red | 1: test.a directory that is larger than it says is not a file that grew |
+| `end-journal`: past the end: reserved inodes too | `src/check_inodes.zig` | red | 1: test.the journal is not a file that grew |

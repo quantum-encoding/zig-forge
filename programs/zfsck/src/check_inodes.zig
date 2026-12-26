@@ -63,16 +63,17 @@ const One = struct {
     policy: u32 = 0,
     /// The attribute block this inode was counted as a user of.
     counted: ?u64 = null,
+    csum_ok: bool = true,
 
     const Keep = enum { keep, drop };
 
     fn check(o: *One) Error!void {
         const c = o.c;
         const n = o.n;
-        const csum_ok = n.checksumOk(&c.fs.geo, c.fs.seed);
+        o.csum_ok = n.checksumOk(&c.fs.geo, c.fs.seed);
         const keep = try o.examine();
         if (keep == .drop) try o.erase();
-        if (!csum_ok and !o.dirty) {
+        if (!o.csum_ok and !o.dirty) {
             try c.report(.{ .kind = .inode_checksum, .ino = n.ino });
             o.dirty = true;
         }
@@ -546,7 +547,13 @@ const One = struct {
 
         var w: Walk = .{ .c = c, .n = n, .is_dir = n.isDir() };
         defer w.deinit();
-        if (c.truncate.contains(n.ino)) w.cut = (n.size() + geo.block_size - 1) >> geo.log_block_size;
+        w.end = (n.size() +| (geo.block_size - 1)) >> geo.log_block_size;
+        if (c.truncate.contains(n.ino)) {
+            w.cut = w.end;
+        } else if (c.opt.cut) |cut| if (cut.contains(n.ino)) {
+            w.cut = w.end;
+            w.keep_unwritten = true;
+        };
         const kind = n.kind();
         const mapped = !n.has(IF.inline_data) and switch (kind) {
             f.Mode.reg, f.Mode.dir => true,
@@ -591,9 +598,11 @@ const One = struct {
             d.block_count = c.dir_blocks.items.len - d.first_block;
             d.rebuild = w.collapsed;
         }
+        if (w.keep_unwritten) try o.clearTail(&w);
         try o.size(&w);
         const sectors = o.clusters * geo.cluster_ratio * (geo.block_size / 512);
-        if (!geo.hurd and n.sectors(geo) != sectors) {
+        // The count of a file whose blocks past the end go next is right once they are gone.
+        if (!geo.hurd and n.sectors(geo) != sectors and !c.past_end.contains(n.ino)) {
             // Freeing blocks past the end changes the count by design.
             if (w.cut == null) try c.report(.{ .kind = .inode_blocks, .ino = n.ino, .found = n.sectors(geo), .expected = sectors });
             n.setSectors(geo, sectors);
@@ -611,6 +620,7 @@ const One = struct {
         const geo = &c.fs.geo;
         const have = n.size();
         const mapped: u64 = @intCast(w.last_lblk + 1);
+        if (o.unfinished(w)) return c.past_end.put(c.gpa, n.ino, have);
         const wrong = if (n.isLnk()) false else if (n.has(IF.inline_data)) blk: {
             // A size that no file with a block map could have, as e2fsck has it.
             if (!w.is_dir and have <= geo.maxIndirect() << geo.log_block_size) break :blk false;
@@ -638,6 +648,53 @@ const One = struct {
         if (want > have) try c.grown.put(c.gpa, n.ino, have);
         n.setSize(want);
         o.dirty = true;
+    }
+
+    /// Whether the file grew and the power went before its size said so: the blocks past the end
+    /// were never confirmed to anybody, and may hold what another file had there before.
+    fn unfinished(o: *One, w: *const Walk) bool {
+        const c = o.c;
+        const n = o.n;
+        const geo = &c.fs.geo;
+        const sb = &c.fs.sb;
+        if (c.opt.cut == null or w.cut != null or w.last_init < 0 or @as(u64, @intCast(w.last_init)) < w.end) return false;
+        if (!n.isReg() or n.ino < geo.first_ino or n.has(IF.inline_data | IF.verity | IF.ea_inode | IF.compr)) return false;
+        if (o.isQuota() or n.ino == sb.get(u32, S.orphan_file_inum)) return false;
+        if (geo.hasRo(f.RoCompat.shared_blocks)) return false;
+        // The size itself could be what is damaged, and with it goes the file. The checksum
+        // covers it. Without one, the inode's own block count is the second witness: it is
+        // written together with the size, and may not count more than the size leaves.
+        if (geo.metadataCsum()) return o.csum_ok;
+        var within = o.clusters - w.clusters + w.tree_within;
+        var prev: ?u64 = null;
+        for (w.extents.items) |e| {
+            const len = if (e.unwritten) e.len else @min(e.len, w.end -| e.lblk);
+            if (len == 0) continue;
+            const first = geo.clusterOf(e.pblk);
+            const last = geo.clusterOf(e.pblk + len - 1);
+            within += last - first + @intFromBool(prev != first);
+            prev = last;
+        }
+        return n.sectors(geo) <= within * geo.cluster_ratio * (geo.block_size / 512);
+    }
+
+    /// What lies behind the end in the last block shows when the file grows.
+    fn clearTail(o: *One, w: *const Walk) Error!void {
+        const c = o.c;
+        const geo = &c.fs.geo;
+        const tail: usize = @intCast(o.n.size() % geo.block_size);
+        // Of an encrypted block every byte is needed.
+        if (tail == 0 or o.n.has(IF.encrypt)) return;
+        for (w.extents.items) |e| {
+            if (e.unwritten or e.lblk >= w.end or e.end() < w.end) continue;
+            const blk = e.pblk + (w.end - 1 - e.lblk);
+            const buf = try c.fs.allocBlock();
+            defer c.gpa.free(buf);
+            try c.fs.readBlock(blk, buf);
+            if (bytes.isZero(buf[tail..])) return;
+            @memset(buf[tail..], 0);
+            try c.fs.writeBlock(blk, buf);
+        }
     }
 
     fn attrBlock(o: *One) Error!void {
@@ -822,6 +879,12 @@ const Walk = struct {
     bad_list: bool = false,
     /// Free everything from this logical block on.
     cut: ?u64 = null,
+    /// But not what was allocated ahead of need, which reads as zeros.
+    keep_unwritten: bool = false,
+    /// The first logical block past the end of the file.
+    end: u64 = std.math.maxInt(u64),
+    /// Blocks of `tree` that the file needs up to its end.
+    tree_within: u64 = 0,
     /// The mapping as it stands after dropping the invalid parts.
     extents: std.ArrayList(f.Extent) = .empty,
     /// Extent tree or indirect blocks.
@@ -971,7 +1034,7 @@ const Walk = struct {
                     w.rewrite = true;
                     continue;
                 }
-                if (w.cut) |cut| if (e.end() > cut) {
+                if (w.cut) |cut| if (e.end() > cut and !(w.keep_unwritten and e.unwritten)) {
                     w.rewrite = true;
                     if (e.lblk >= cut) continue;
                     e.len = @intCast(cut - e.lblk);
@@ -1018,6 +1081,7 @@ const Walk = struct {
             if (!try c.claim(x.child)) w.tree_shared = true;
             w.clusters += 1;
             try w.tree.append(c.gpa, x.child);
+            w.tree_within += @intFromBool(x.lblk < w.end);
             try w.extentNode(child, ch.?, limit);
         }
     }
@@ -1153,6 +1217,7 @@ const Walk = struct {
         if (!try c.claim(blk)) w.tree_shared = true;
         w.clusters += 1;
         try w.tree.append(c.gpa, blk);
+        w.tree_within += @intFromBool(lblk < w.end);
         const sub = span / geo.ptrsPerBlock();
         var changed = false;
         for (0..geo.ptrsPerBlock()) |i| {

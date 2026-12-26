@@ -261,7 +261,7 @@ pub fn run(gpa: Allocator, d: dev.Device, opt: Options, log: *problem.Log) Error
 
     var overlay: dev.Overlay = .init(gpa, d);
     defer overlay.deinit();
-    const res = try fsck.run(gpa, &overlay, .{ .now = opt.now, .until_clean = true, .replay = true }, log);
+    const res = try fsck.run(gpa, &overlay, .{ .now = opt.now, .until_clean = true, .replay = true, .free_past_end = true }, log);
     if (!res.clean) {
         report.outcome = .beyond_repair;
         return report;

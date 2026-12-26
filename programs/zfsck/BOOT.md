@@ -40,9 +40,27 @@ something. `-y` is for a person who has read the list, not for a boot script.
 
 **What it repairs without asking** is what loses nothing that could still be had: free counts,
 bitmaps, link counts, checksums of bitmaps, a log to replay, files that were deleted while
-open, names of files that no longer exist, files without a name (they go to `/lost+found`),
-quota usage. `Kind.routine` in `src/problem.zig` is the list. One problem outside it and nothing
-at all is written: exit 4.
+open, blocks past the end of a file (see below), names of files that no longer exist, files
+without a name (they go to `/lost+found`), quota usage. `Kind.routine`
+in `src/problem.zig` is the list. One problem outside it and nothing at all is written: exit 4.
+
+**Blocks past the end of a regular file** are freed and the size stays: the file was growing, and
+nobody was told that this part of it is safe. What is behind the end in the last block is
+cleared, so that it does not show when the file grows; whether the kernel does that too makes
+no difference then. The size itself must not be what is damaged, or the file would go with it:
+
+- with `metadata_csum` the inode's checksum has to be right;
+- without it, the inode's block count may not be larger than what the file has up to its end,
+  with its map blocks. A kernel that writes size and count together, after the new blocks are in
+  the map, leaves both as they were. If only the size is damaged, the count still speaks for
+  all the blocks. A kernel that writes the count ahead of the size is refused here.
+
+If not, it is damage like any other: exit 4, and with `-y` the size grows to cover the blocks. The same
+goes for a block that another file has too. Blocks allocated ahead (unwritten extents) stay, and
+the files that keep something past their end on purpose, those with fs-verity, are left alone.
+Directories and other types are never shortened. One block past the end is freed as well, where
+e2fsck finds nothing wrong. The tail of a last block is only cleared in files that had blocks past the
+end.
 
 **A power cut during the repair** is taken back at the next start. There is no other disk for an
 undo file, so the old contents go to blocks that are free before and after the repair, and the

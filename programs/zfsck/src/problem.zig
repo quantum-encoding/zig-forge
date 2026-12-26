@@ -79,6 +79,8 @@ pub const Kind = enum {
     inode_is_dir,
     inode_symlink,
     inode_size,
+    /// The file grew, and its size had not been written yet.
+    inode_past_end,
     inode_blocks,
     inode_block_mapped,
     root_not_dir,
@@ -227,6 +229,7 @@ pub const Kind = enum {
             .inode_is_dir => "special file is really a directory",
             .inode_symlink => "symbolic link is invalid",
             .inode_size => "inode size is wrong",
+            .inode_past_end => "inode has blocks past the end of the file",
             .inode_blocks => "inode block count is wrong",
             .inode_block_mapped => "block-mapped file on a bigalloc filesystem",
             .root_not_dir => "root inode is not a directory",
@@ -308,7 +311,7 @@ pub const Kind = enum {
             .block_uninit, .inode_uninit, .desc_itable_unused, .desc_counts_range => true,
             .journal_needs_recovery, .journal_flag_clear, .orphan_inode => true,
             .quota_space, .quota_inodes => true,
-            .inode_no_dtime, .inode_low_dtime, .inode_dtime, .inode_blocks => true,
+            .inode_no_dtime, .inode_low_dtime, .inode_dtime, .inode_blocks, .inode_past_end => true,
             .link_count, .super_dir_nlink, .ea_inode_refs, .xattr_refcount => true,
             .lost_found, .inode_unattached, .inode_unattached_empty, .dir_unconnected, .dir_parent => true,
             // The name of a file that is not there any more.

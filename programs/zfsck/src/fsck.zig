@@ -25,6 +25,10 @@ pub const Options = struct {
     want_lost_found: bool = false,
     /// Keep going until a run finds nothing (a repair), or stop after one complete run.
     until_clean: bool = false,
+    /// Files whose size was not brought up to date before the power went keep their size, and
+    /// the blocks past it are freed. Without it, or if that may not be what happened, the size
+    /// grows to cover the blocks, as in e2fsck.
+    free_past_end: bool = false,
 };
 
 pub const Error = check.Error || reader.OpenError || jnl.Error || error{
@@ -86,11 +90,13 @@ pub fn run(gpa: Allocator, overlay: *dev.Overlay, opt: Options, log: *problem.Lo
             else => return e,
         }
     }
+    var cut: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer cut.deinit(gpa);
     while (res.runs < max_runs) {
         res.runs += 1;
         const before = log.damage;
         overlay.altered = false;
-        var c: check.Checker = try .init(gpa, &fs, .{ .now = opt.now, .want_lost_found = opt.want_lost_found, .quiet_counts = behind }, log);
+        var c: check.Checker = try .init(gpa, &fs, .{ .now = opt.now, .want_lost_found = opt.want_lost_found, .quiet_counts = behind, .cut = if (opt.free_past_end) &cut else null }, log);
         defer c.deinit();
         const outcome = c.run();
         if (c.gave_up) return res;

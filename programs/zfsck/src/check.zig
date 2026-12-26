@@ -45,6 +45,9 @@ pub const Options = struct {
     want_lost_found: bool = false,
     /// Bitmaps and counts are known to be behind: correct them without calling it damage.
     quiet_counts: bool = false,
+    /// Files whose blocks past the end are to be freed. A run adds those it finds, the next
+    /// one frees them. Null: their size grows instead.
+    cut: ?*std.AutoHashMapUnmanaged(u32, void) = null,
 };
 
 /// What pass 1 learned about an inode in use.
@@ -127,6 +130,8 @@ pub const Checker = struct {
     grown: std.AutoHashMapUnmanaged(u32, u64) = .empty,
     /// Orphans with links left: their blocks past the end are to be freed.
     truncate: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    /// Files with blocks past their end, and their size.
+    past_end: std.AutoHashMapUnmanaged(u32, u64) = .empty,
     /// Groups whose bitmaps or inode table must move once free space is known.
     relocate: std.ArrayList(u32) = .empty,
     bad_itable: std.AutoHashMapUnmanaged(u32, void) = .empty,
@@ -193,6 +198,7 @@ pub const Checker = struct {
         c.evicted.deinit(c.gpa);
         c.grown.deinit(c.gpa);
         c.truncate.deinit(c.gpa);
+        c.past_end.deinit(c.gpa);
         c.relocate.deinit(c.gpa);
         c.bad_itable.deinit(c.gpa);
         c.* = undefined;
@@ -235,6 +241,15 @@ pub const Checker = struct {
             if (try inodes.separateShared(c)) return error.Restart;
             // Going on would write into blocks that others still use.
             if (c.unresolved) c.gave_up = true;
+        }
+        // Not before shared blocks are settled: one of these may be another file's, too.
+        if (c.past_end.count() != 0 and !c.gave_up) {
+            var it = c.past_end.iterator();
+            while (it.next()) |e| {
+                try c.report(.{ .kind = .inode_past_end, .ino = e.key_ptr.*, .found = e.value_ptr.* });
+                try c.opt.cut.?.put(c.gpa, e.key_ptr.*, {});
+            }
+            return error.Restart;
         }
         try dirs.run(c);
         if (!c.gave_up) try quota.run(c);

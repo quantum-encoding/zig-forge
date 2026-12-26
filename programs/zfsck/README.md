@@ -53,6 +53,12 @@ asking if that loses nothing, keeps the old contents in free blocks of the same 
 takes a repair that was cut short back the next time. [BOOT.md](BOOT.md) has its rules, its exit
 codes and what a kernel has to offer it. No system uses it yet.
 
+A regular file with blocks past its end, as a power cut leaves one that was growing, is where the
+two differ. `zfsck -y` makes the size cover the blocks, as `e2fsck -p` and `-y` do without asking (in an
+extent tree with index blocks e2fsck frees them instead). `zfsck-boot` keeps the size and frees the
+blocks: no `fsync` confirmed them, and they may hold what a deleted file had there. If the size
+itself may be the damage it asks; BOOT.md says how it tells.
+
 ## Making images
 
 ```sh
@@ -132,6 +138,7 @@ debugfs, dumpe2fs and resize2fs.
 | `journal`: random journals written by debugfs in 7 formats, some with a damaged log: the blocks they name are what `e2fsck -fy` leaves | 140/140 (812 transactions, 42 damaged logs). With other seeds e2fsck now and then discards a damaged log whole, where zfsck replays the transactions before the damage |
 | `tools/fast_kernel.py`: a random workload on ext4 with fast commits, mounted by Linux 6.1; the image copied while in use: names, inode numbers, modes and links after `zfsck -y` are those the mounted filesystem had | 120/120 (seeds 1000-1059 and 2000-2059, 2106 fast commits) |
 | `tools/quota_kernel.py`: quota files that Linux 6.1 kept during a random workload by many owners, with limits: right as they are; then, with random bytes in them changed, after `zfsck -y`: nothing for `e2fsck -fn` to find, and the usage that was there | 200/200 (seeds 0-39, 1000-1039, 2000-2039, 3000-3039 and 4000-4039, 14453 entries); 4537 of 4566 limits survived, 4229 with `e2fsck -fy` |
+| `tools/past_end.py`: files in nine kinds of filesystem given a smaller size with debugfs; after `zfsck-boot`, `e2fsck -fn` finds nothing, the files are their first bytes and have the blocks they have after `debugfs punch`, or up to three empty map blocks more; with a wrong checksum or the full block count it refuses and writes nothing | 540/540 (378 repaired, 162 refused; 90 seeds each from 10000, 11000, 12000, 13000, 14000 and 15000) |
 | `tools/boot_kernel.py`: filesystems that Linux 6.1 had mounted, copied in the middle of a workload; `zfsck-boot` on the copy, killed at a random write up to three times: `e2fsck -fn` finds nothing and every synced file is whole, or the copy is refused | 400 disks (seeds 3001-3200 and 4001-4200), 360 kills: 348 sound, 52 refused, 0 wrong |
 
 In 10 of those 120 the kernel's own replay lost names or could not mount the copy, so what was
@@ -184,6 +191,8 @@ sudo python3 -I tools/boot_kernel.py WORKDIR [COUNT] [SEED]   # the same; needs 
   repair, and at random ones over damaged images.
 - `src/boot_test.zig`: the same for a repair at boot, whose undo store is on the device itself, and
   for the repair after a cut being cut short in turn.
+- `src/past_end_test.zig`: blocks past the end of a file, what is freed and what is not, and a cut
+  at every write of that repair.
 - `src/mkfs_test.zig`: mkfs in memory over versions, sizes and random options, checked and read
   back by zfsck itself; a regression guard, not an anchor.
 - Hostile input, in ReleaseSafe: 801,000 cases over ten images, some with journals to replay, and

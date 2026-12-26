@@ -1,7 +1,7 @@
 # Audit of zfsck
 
-25 and 26 Dec 2026, starting from commit `57171ce9`, on the code of `705ea841`; only tools and
-documents changed after it.
+25 and 26 Dec 2026, starting from commit `57171ce9`, on the code of `705ea841`; only tools,
+documents and the part for `zfsck-boot` named under "Changed" came after it.
 
 The auditor did not write the checker, the repair, the journal replay or `zmkfs`. The auditor did
 write what was added since: fast commits, quota files, the repair at boot, `locate.zig` and `mmp.zig`,
@@ -18,7 +18,9 @@ and no system has started with it.
 - The README's first sentence and every command in it, run as written. The numbers in its table
   come from runs on this code, except the large ones of `fast_kernel`, `quota_kernel` and
   `boot_kernel`, from earlier commits of the same day. Shorter ones on this code: 60 of 60, 40 of 40,
-  and 120 disks with 121 kills, 0 wrong.
+  and 120 disks with 121 kills: 114 sound,
+  6 refused, 0 wrong. All refused ones were ext2 or ext4 without a journal, where directories or inodes had not
+  reached the disk: there a power cut can leave what `zfsck-boot` does not repair without asking.
 - Anchors. The fixtures are made by mke2fs, debugfs, e2fsck and Linux. `tools/gen_fixtures.py`, run
   again with e2fsprogs 1.47.4, gives the same name hashes and the same replayed journal blocks; the
   file listings differ only in what comes from the machine (times, inode order, the group's
@@ -36,18 +38,19 @@ and no system has started with it.
   8,200 images on this code, 9 refused, nothing for `e2fsck -fn` to find in the others.
 - Fuzzing in ReleaseSafe: 90,000 damaged images checked and repaired in memory, and 12,000
   repairs at boot with power cuts, on this code; 711,000 and 71,000 on `12354789`. No failure.
-- `zig build test` with a fresh cache on x86_64 Linux in Debug: 124 of 124. The programs compile
+- `zig build test` with a fresh cache on x86_64 Linux in Debug: 124 of 124 (135 of 135
+  with the part for `zfsck-boot`). The programs compile
   with Zig 0.16 and 0.17, and `zig-lens --strict` finds nothing that gates.
 - Time and memory: an image of 20 GiB with 300,000 files takes 0.9 s to check. An empty one of 8 TiB
   takes 1.5 s and 106 MiB, where e2fsck takes 1.2 s and 8 MiB.
 
 ## Mutations
 
-129 named ones (`MUTATIONS.md`), all caught, 12 only after a test was made better.
+143 named ones (`MUTATIONS.md`), all caught, 12 only after a test was made better.
 
 Besides, on `12354789`, every condition was switched off in turn, mechanically, in ten source
-files. 573 of those changes to `if` conditions passed the tests. Of these, 266 change what the program does to at
-least one of 465 images (209 from e2fsprogs, the rest damaged at random), so the comparison with
+files. 573 of those changes to `if` conditions passed the tests. Of these, 266 change what the program does to
+at least one of 465 images (209 from e2fsprogs, the rest damaged at random), so the comparison with
 e2fsck sees them. Of the 307 others, 35 are caught by tests written for this audit. That leaves
 about 275 that no test or image tells apart. They were read in a list, not proven harmless one by
 one. Most are second lines of defence behind another check, shortcuts, or choices between two
@@ -62,6 +65,8 @@ of the other kinds of mechanical change (limits off by one, `and` for `or`) were
 - A size that no file kept in its inode can have is corrected to what is there.
 - A filesystem whose journal is on another device is refused, as e2fsck does without that device.
   A device number without a UUID, and a UUID next to a journal that is here, are cleared.
+- After the audit, in `zfsck-boot` only: blocks past the end of a regular file are freed and the size
+  stays (`src/past_end_test.zig`, `tools/past_end.py`). The second reader has not read this part.
 - A deletion time that could be an inode number is corrected without exception.
 - Before a repair is written, the protection block is asked again with the superblock that the
   check settled on.
