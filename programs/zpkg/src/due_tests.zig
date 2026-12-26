@@ -652,3 +652,82 @@ test "what a killed zpkg had deleted does not come back once the next one has wr
         try testing.expect(k > 10);
     }
 }
+
+test "going back from a damaged database leaves nothing that gc cannot judge, while the damaged one still runs too" {
+    for ([_]enum { links, no_links }{ .links, .no_links }) |tree| for ([_]bool{ false, true }) |to_older| {
+        errdefer std.debug.print("{t}, older {}\n", .{ tree, to_older });
+        var w: World = .{ .arena = undefined };
+        try started(&w);
+        defer w.end();
+        const a = w.arena.allocator();
+        _ = try w.c.activate();
+        _ = try w.c.confirm();
+        // One more that nobody needs, so that there is something to free.
+        try w.repo.publish(&.{world.lib1});
+        _ = try w.install(&.{"libgreet"});
+        _ = try w.c.activate();
+        _ = try w.c.remove(&.{"libgreet"});
+        _ = try world.boot(a, &w.c);
+        const s = try w.c.loadState();
+        const kernel = try std.fmt.allocPrint(a, "{s}", .{s.target.kernel.path});
+        const h = try w.c.fs.openWrite(try std.fmt.allocPrint(a, "zpkg/gen/{d}/db.json", .{s.target.number}));
+        try w.c.fs.setLen(h, 10);
+        if (tree == .no_links) try w.c.fs.removeTree(a, try std.fmt.allocPrint(a, "zpkg/gen/{d}/tree", .{s.target.number}), 40);
+        const r = try w.c.rollback(if (to_older) 2 else null);
+        const now = try w.c.loadState();
+        try testing.expect(r.restart);
+        try testing.expectEqual(s.target.number, now.failed);
+        // What the loader falls back on can be read, and is another one, or there is no trial.
+        try testing.expect(now.good.number != s.target.number);
+        _ = try w.c.loadDatabase(now.good);
+        try testing.expectEqual(to_older, now.status == .trial);
+        try testing.expectEqual(to_older, now.good.number != now.target.number);
+        try testing.expectEqual(Client.Due.at_start, try w.c.configDue(now));
+        // Nor is /etc touched before the restart.
+        const conf = try content(&w.c, "etc/a.conf");
+        try testing.expect(try w.c.collect() != 0);
+        try testing.expect(same(conf, try content(&w.c, "etc/a.conf")));
+        try testing.expectEqualSlices(u64, &.{s.target.number}, w.c.unreadable.items);
+        // It runs until the restart.
+        try testing.expect(try w.c.fs.lstat(kernel) != null);
+        try testing.expect(try w.c.fs.lstat(try std.fmt.allocPrint(a, "zpkg/gen/{d}", .{s.target.number})) != null);
+        _ = try world.boot(a, &w.c);
+        try w.c.fs.mkdirAll("run/zpkg");
+        _ = try w.c.activate();
+        if (to_older) _ = try w.c.confirm();
+        // Then nothing of it is needed.
+        _ = try w.c.collect();
+        try testing.expectEqual(0, w.c.unreadable.items.len);
+        try testing.expect(try w.c.fs.lstat(try std.fmt.allocPrint(a, "zpkg/gen/{d}", .{s.target.number})) == null);
+        try testing.expectEqual(0, (try w.c.verify()).len);
+    };
+}
+
+test "gc without a readable generation before it frees what no link of that one leads to" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{ world.lib1, world.hello1 });
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.install(&.{"hello"});
+    try w.repo.publish(&.{world.spec("libgreet", "1.0.1", &.{}, &.{.{ .path = "lib/greet", .content = "1" }})});
+    _ = try w.upgrade();
+    try w.repo.publish(&.{world.spec("libgreet", "1.0.2", &.{}, &.{.{ .path = "lib/greet", .content = "2" }})});
+    _ = try w.upgrade();
+    const s = try w.c.loadState();
+    const good = (try w.c.loadDatabase(s.good)).packages;
+    const h = try w.c.fs.openWrite(try std.fmt.allocPrint(a, "zpkg/gen/{d}/db.json", .{s.good.number}));
+    try w.c.fs.setLen(h, 0);
+    for ([_]bool{ true, false }) |links| {
+        var d = try w.disk.settle(a);
+        var c = world.clientOn(a, &d);
+        const tree = try std.fmt.allocPrint(a, "zpkg/gen/{d}/tree", .{s.good.number});
+        if (!links) try c.fs.removeTree(a, tree, 40);
+        const before = (try c.fs.list(a, "zpkg/store")).len;
+        try testing.expectEqual(4, before);
+        _ = try c.collect();
+        // Without a link everything stays; with them, the oldest package that only a deleted generation had goes.
+        try testing.expectEqual(@as(usize, if (links) 3 else 4), (try c.fs.list(a, "zpkg/store")).len);
+        for (good) |p| try testing.expectEqual(0, (try c.checkPackage(p)).len);
+        try testing.expectEqual(0, (try c.verify()).len);
+    }
+}

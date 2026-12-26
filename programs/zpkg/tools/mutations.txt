@@ -1,4 +1,10 @@
 One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet, "--->", its replacement.
+=== check-comment client.zig nothing but a comment is different: it has to survive
+    /// The least that a disk writes whole.
+    const sector = 512;
+--->
+    /// THE LEAST that a disk writes whole.
+    const sector = 512;
 === threshold tuf.zig one good signature is enough, whatever the threshold
         if (good.items.len < role.threshold) return error.Unsigned;
 --->
@@ -577,9 +583,9 @@ st.kind == .file and
 --->
         std.mem.doNotOptimizeAway(whole);
 === a-gc-booted client.zig gc forgets the generation that runs, and the one whose configuration is there
-        for ([_]u64{ s.booted, s.config, plan_to }) |n| {
+        for ([_]u64{ s.good.number, s.booted, s.config, plan_to }) |n| {
 --->
-        for ([_]u64{plan_to}) |n| {
+        for ([_]u64{ s.good.number, plan_to }) |n| {
 === a-old-build client.zig a system package of an older build is no change of system
             if (!std.mem.eql(u8, p.store, q.store)) return false;
 --->
@@ -704,9 +710,9 @@ st.rdev_major != d.major or
 --->
             else => error.StoreFailed,
 === full-gc-generation client.zig gc forgets the generation that the plan leads to
-        for ([_]u64{ s.booted, s.config, plan_to }) |n| {
+        for ([_]u64{ s.good.number, s.booted, s.config, plan_to }) |n| {
 --->
-        for ([_]u64{ s.booted, s.config, plan_to * 0 }) |n| {
+        for ([_]u64{ s.good.number, s.booted, s.config, plan_to * 0 }) |n| {
 === full-gc-plan client.zig gc deletes a plan that is due
             if (s.plan != 0 and std.mem.eql(u8, d, "plan") and std.mem.eql(u8, e.name, plan)) continue;
 --->
@@ -934,7 +940,7 @@ if (!k.maps(k.ctx, base ++ "/dl")) return error.NotSound;
 === free-linked client.zig the generation that programs are found in may go
 if (s.neverCommitted(n) and n != linked) {
 --->
-if (s.neverCommitted(n)) {
+if (s.neverCommitted(n) and linked < 1 << 40) {
 === free-uncommitted client.zig a whole generation that was never committed stays
 if (s.neverCommitted(n) and n != linked) {
 --->
@@ -983,10 +989,6 @@ if (n == 0) {
         // On a full disk the conf
 --->
         // On a full disk the conf
-=== gc-plan-gen client.zig gc deletes the generation that a plan leads to
-[_]u64{ s.booted, s.config, plan_to }
---->
-[_]u64{ s.booted, s.config, plan_to * 0 }
 === due-forward client.zig a plan is finished though its generation was given up
         const forward = plan.to == s.live().number;
 --->
@@ -1159,7 +1161,7 @@ if (e != error.OutOfMemory) e else null;
 
     /// The state
 === back-unknown-system client.zig a system that is not known counts as the same
-        const unknown = readable == null and running.number == old.number;
+        const unknown = readable == null and running.number == old.number and s.booted != 0;
 --->
         const unknown = false;
 === back-config client.zig without the old database there is no plan
@@ -1167,7 +1169,7 @@ if (e != error.OutOfMemory) e else null;
 --->
         const old = try c.configOf(from);
 === back-settle client.zig a damaged generation's configuration has to be finished first
-if (e != error.OutOfMemory and try c.replaced(s.target) == null) s else return e;
+if (e != error.OutOfMemory and try c.readableOf(s.target) == null) s else return e;
 --->
 return e;
 === back-said client.zig it is not said that the old database could not be read
@@ -1247,3 +1249,50 @@ return true;
         c.unflushed = true;
 --->
 
+=== back-good client.zig the damaged generation becomes the one to go back to
+            next.good = if (s.good.number != 0 and try c.readableOf(s.good) != null) s.good else g;
+--->
+
+=== back-failed client.zig the damaged generation is not marked
+            next.failed = s.target.number;
+--->
+
+=== back-trial client.zig a trial has nothing else to fall back on
+            if (next.good.number != g.number) {
+--->
+            if (next.good.number != 0) {
+=== back-etc client.zig the configuration of a damaged generation goes while it runs
+return if (e == error.OutOfMemory) e else .at_start;
+--->
+return if (e == error.OutOfMemory) e else .yes;
+=== gc-unread client.zig gc stops at a generation before that cannot be read
+                if (e == error.OutOfMemory) return e;
+                try c.unreadable.append
+--->
+                if (e != error.WrongType) return e;
+                try c.unreadable.append
+=== gc-unread-said client.zig nobody hears of a generation that gc could not read
+                try c.unreadable.append(c.arena, n);
+--->
+
+=== gc-unread-links client.zig gc deletes the packages of a generation that it cannot read
+                if (links == 0) judged = false;
+--->
+                judged = judged and links < 1 << 40;
+=== gc-unread-kept client.zig links do not count for what such a generation needs
+                try keep.put(c.arena, store, {});
+                n += 1;
+--->
+                n += store.len;
+=== gc-unread-kernel client.zig the kernel that the loader falls back on goes
+                if (n == s.good.number) if (storeIn(s.good.kernel.path)) |store| try keep.put(c.arena, try c.arena.dupe(u8, store), {});
+--->
+
+=== sound-empty sound.zig an empty /proc counts as a kernel that says nothing
+        if (try kindOf(fd) != m.magic) return error.NotThere;
+--->
+
+=== back-loaderless client.zig without a loader nobody can go back from a damaged database
+running.number == old.number and s.booted != 0;
+--->
+running.number == old.number;

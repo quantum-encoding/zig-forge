@@ -210,6 +210,7 @@ pub const OsFs = struct {
         return switch (std.os.linux.errno(std.os.linux.syncfs(d.handle))) {
             .SUCCESS => {},
             .NOSPC, .DQUOT => error.NoSpaceLeft,
+            .ROFS => error.ReadOnly,
             .NOSYS => for (folders) |f| try syncDir(ctx, f),
             else => error.IoFailed,
         };

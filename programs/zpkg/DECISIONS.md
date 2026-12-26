@@ -107,7 +107,8 @@ has been given. Unless the kernel says that this disk is sound, zpkg therefore d
 earlier, interrupted operation on its own; `zpkg gc` does, and is to be run after `e2fsck`.
 
 **Who may delete, on whose word.** The kernel's word is described below. It has three values here: sound, not sound, and
-none, where the kernel is one that never says anything about a disk.
+none, where the kernel is one that never says anything about a disk. Without a procfs at `/proc` that is not known, and
+counts as "not sound".
 
 | | sound | not sound | none |
 |---|---|---|---|
@@ -175,8 +176,10 @@ which holds the SHA-256 of each package's manifest, which holds the SHA-256 of e
 walks that chain.
 
 **Going back never needs the generation gone back from.** If its database cannot be read, `rollback` says that it cannot
-list every change, takes its system for another one, so that where a loader takes part the way back is a trial, and
-counts every file in `/etc` that differs as a person's. Everything else that builds on a generation needs it whole.
+list every change, takes its system for another one, so that where a loader takes part a restart is needed, and
+counts every file in `/etc` that differs as a person's. The generation is marked as given up, and never becomes the one
+"before": that is what the state had there, if it can be read, or else the one gone back to. In the latter
+case there is no trial, as there would be nothing else to fall back on. Everything else that builds on a generation needs it whole.
 
 **No number is given twice.** The state keeps the highest number of any generation that was committed. A new one gets the
 next after that, after every folder in `gen` and after every number that the state names.
@@ -214,7 +217,9 @@ A file whose place is taken by a directory, a link or anything else that is not 
 is no directory, is left out and named; the rest of the plan goes on. At boot the generation is linked before
 its configuration is looked at, so that `/etc` can never keep a system from starting.
 
-`gc` deletes nothing unless it can read what every generation it keeps needs. On a full disk the configuration that
+`gc` deletes nothing unless it can read the current generation. Another one that it has to keep and cannot read, because it
+still runs, say, stays, and so does every package that a link of that generation leads to, and the kernel that the state names for
+it; without a single link, every package stays. `gc` says so. On a full disk the configuration that
 is due may have no room. Then `gc` deletes first, keeps the plan and the generation it leads to, even if that
 was given up since, and settles the configuration at the end. If there is still no room, the plan stays and `gc` says so.
 

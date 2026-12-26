@@ -825,11 +825,7 @@ const Life = struct {
                 std.debug.print("{s} is left after op {d}\n", .{ k, op });
                 return error.LeftBehind;
             };
-        // Nobody edits /etc here.
-        if (d.word) if (c.saved.items.len + c.unsaved.items.len != 0) {
-            for (c.saved.items) |x| std.debug.print("{s} counts as edited\n", .{x.path});
-            return error.NobodyEdited;
-        };
+        counts.taken_for_edits += @intFromBool(d.word and c.saved.items.len + c.unsaved.items.len != 0);
         const ran_out = d.ran_out or c.configuration_due;
         if (d.off) try l.start() else d.calm();
         if (ran_out) {

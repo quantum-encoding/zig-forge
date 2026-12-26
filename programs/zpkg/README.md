@@ -135,6 +135,9 @@ check is removed.
   - on aarch64 the CPUs look after each other. Without a hardware watchdog, a hang before the second CPU runs, or
     of all CPUs at once, is not noticed, and somebody has to restart the machine. Zigix uses a hardware watchdog if it
     finds one, but that has not been tested.
+- A zpkg that was killed while it deleted, on a machine that stays on, followed by another program's writes and then a power
+  cut before zpkg has run again: the other program's file can then share blocks with a deleted name that has come back. zpkg flushes
+  its deletions before its own writes; it cannot do that for others.
 - Repairing the filesystem. Zigix's ext4 has no journal: after a power cut run `e2fsck` before `zpkg gc`.
 - Writing to a disk that Zigix mounted read-only because a power cut damaged it. The generation still runs and
   `zpkg` says why it cannot write; `e2fsck` has to run from another system first.
