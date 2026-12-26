@@ -145,17 +145,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
     if (config_name) |name| {
         // Try loading by name or path
-        if (std.mem.endsWith(u8, name, ".json")) {
-            agent_config = config.AgentConfig.loadFromFile(allocator, name) catch |err| {
-                std.debug.print("Error loading config from {s}: {}\n", .{ name, err });
-                std.process.exit(1);
-            };
-        } else {
-            agent_config = config.AgentConfig.loadByName(allocator, name) catch |err| {
-                std.debug.print("Error loading config '{s}': {}\n", .{ name, err });
-                std.process.exit(1);
-            };
-        }
+        agent_config = config.AgentConfig.load(allocator, name) catch std.process.exit(1);
     } else if (sandbox_root) |root| {
         // Create default config with given sandbox root
         agent_config = createDefaultConfig(allocator, root) catch |err| {
@@ -278,7 +268,7 @@ fn printHelp() void {
         \\
         \\Config locations:
         \\  ~/.config/zig_ai/agents/<name>.json
-        \\  ./config/agents/<name>.json
+        \\  any other by its path, ending in .json
         \\
     , .{});
 }
@@ -393,17 +383,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
     var agent_config: config.AgentConfig = undefined;
 
     if (config_name) |name| {
-        if (std.mem.endsWith(u8, name, ".json")) {
-            agent_config = config.AgentConfig.loadFromFile(allocator, name) catch |err| {
-                std.debug.print("Error loading config from {s}: {}\n", .{ name, err });
-                std.process.exit(1);
-            };
-        } else {
-            agent_config = config.AgentConfig.loadByName(allocator, name) catch |err| {
-                std.debug.print("Error loading config '{s}': {}\n", .{ name, err });
-                std.process.exit(1);
-            };
-        }
+        agent_config = config.AgentConfig.load(allocator, name) catch std.process.exit(1);
     } else {
         agent_config = createDefaultConfig(allocator, sandbox_root.?) catch |err| {
             std.debug.print("Error creating config: {}\n", .{err});
@@ -528,10 +508,7 @@ fn listAgents(allocator: std.mem.Allocator) !void {
 }
 
 fn showAgent(allocator: std.mem.Allocator, name: []const u8) !void {
-    var agent_config = config.AgentConfig.loadByName(allocator, name) catch |err| {
-        std.debug.print("Error loading config '{s}': {}\n", .{ name, err });
-        std.process.exit(1);
-    };
+    var agent_config = config.AgentConfig.load(allocator, name) catch std.process.exit(1);
     defer agent_config.deinit();
 
     std.debug.print("\nAgent: {s}\n", .{agent_config.agent_name});

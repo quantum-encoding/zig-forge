@@ -68,6 +68,7 @@ const research_web_search = @import("research/web_search.zig");
 const execute_command = @import("agent/tools/execute_command.zig");
 
 test {
+    _ = @import("agent/config.zig");
     _ = @import("agent/orchestrator.zig");
     _ = @import("agent/security/beneath.zig");
     _ = @import("agent/task_graph.zig");

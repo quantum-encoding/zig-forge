@@ -596,7 +596,8 @@ test "a plan with too many tasks isn't begun" {
 
 test "the configuration outlasts each agent that was made from it" {
     const a = std.testing.allocator;
-    var cfg = try config.AgentConfig.parseJson(a, "{\"agent_name\":\"t\",\"sandbox\":{\"root\":\"/nosuch\",\"writable_paths\":[\"out\"]}}");
+    var why: std.Io.Writer = .fixed(&.{});
+    var cfg = try config.AgentConfig.parseJson(a, "{\"agent_name\":\"t\",\"sandbox\":{\"root\":\"/nosuch\",\"writable_paths\":[\"out\"]}}", &why);
     defer cfg.deinit();
     for (0..3) |_| {
         var one = try executor.AgentExecutor.init(a, cfg);
