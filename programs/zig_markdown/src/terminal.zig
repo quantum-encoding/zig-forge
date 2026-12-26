@@ -22,8 +22,9 @@ pub const Options = struct {
     styles: bool = false,
 };
 
-/// Of an address, what is more than this is cut off.
+/// Of an address, what is more than this is cut out, but never of the host.
 const address_max = 500;
+const userinfo_max = 200;
 const left_to_right_mark = "\u{200e}";
 
 const Style = packed struct(u8) {
@@ -433,7 +434,22 @@ fn address(f: *Flow, doc: *const Document, link: Index) !void {
     if (f.word_width > 0 or f.column > 0) try f.blank();
     try f.char('(');
     for (doc.prefix(link)) |c| try f.char(c);
-    for (to[0..@min(to.len, address_max)]) |c| {
+    const host = url.host(to);
+    if (to.len <= address_max or host.end <= address_max) {
+        try addressPart(f, to[0..@min(to.len, address_max)]);
+    } else if (host.start <= userinfo_max) {
+        try addressPart(f, to[0..host.end]);
+    } else {
+        try addressPart(f, to[0..userinfo_max]);
+        try f.char('…');
+        try addressPart(f, to[host.start..host.end]);
+    }
+    if (to.len > @max(address_max, host.end)) try f.char('…');
+    try f.char(')');
+}
+
+fn addressPart(f: *Flow, s: []const u8) !void {
+    for (s) |c| {
         if (url.isPlain(c)) {
             try f.char(c);
         } else {
@@ -441,8 +457,6 @@ fn address(f: *Flow, doc: *const Document, link: Index) !void {
             for ([_]u8{ '%', digits[c >> 4], digits[c & 15] }) |x| try f.char(x);
         }
     }
-    if (to.len > address_max) try f.char('…');
-    try f.char(')');
 }
 
 fn code(p: *Page, s: []const u8) !void {

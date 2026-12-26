@@ -41,7 +41,7 @@ pub fn isUnicodeSpace(c: u21) bool {
 
 /// Characters that show nothing themselves but can hide or reorder what is around them.
 pub fn isHidden(c: u21) bool {
-    return c >= 0x600 and within(&tables.hidden, c);
+    return c >= 0x300 and within(&tables.hidden, c);
 }
 
 /// Columns that a character takes on a terminal.
