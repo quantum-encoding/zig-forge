@@ -255,7 +255,7 @@ test "a dictionary only where it makes the column smaller" {
 
 test "sizes of chunks, and decimals without bytes" {
     var strings: [300][]const u8 = @splat("the same, and again");
-    // Nothing at all is no number, so it is no bound either.
+    // Read as 0, but no bound itself.
     strings[7] = "";
     var sizes: [2][2]i64 = undefined;
     for ([_]parquet.format.Codec{ .uncompressed, .snappy }, &sizes) |codec, *s| {
@@ -269,7 +269,9 @@ test "sizes of chunks, and decimals without bytes" {
         var file: parquet.File = try .open(gpa, &source, .{});
         defer file.deinit();
         const m = file.meta.row_groups[0].columns[0].meta_data.?;
-        try std.testing.expectEqualStrings(strings[0], m.statistics.?.min_value.?);
+        try std.testing.expectEqualStrings("\x00", m.statistics.?.min_value.?);
+        try std.testing.expectEqualStrings(strings[0], m.statistics.?.max_value.?);
+        try std.testing.expect((try file.bounds(0, 0)).mayHold("", ""));
         s.* = .{ m.total_uncompressed_size, m.total_compressed_size };
     }
     try std.testing.expectEqual(sizes[0][0], sizes[0][1]);
@@ -298,4 +300,207 @@ test "a page of nothing but NaN, and where a Bloom filter ends" {
             try std.testing.expectEqual(new.len - 8 - footer, @as(u64, @intCast(m.bloom_filter_offset.? + m.bloom_filter_length.?)));
         }
     }
+}
+
+/// A row of nested columns, and how it looks with some of them.
+const nested = [_]parquet.format.SchemaElement{
+    .{ .name = "root", .num_children = 4 },
+    .{ .name = "a", .type = .int32, .repetition = .required },
+    .{ .name = "g", .num_children = 3, .repetition = .optional },
+    .{ .name = "b", .type = .int32, .repetition = .required },
+    .{ .name = "h", .num_children = 2, .repetition = .optional },
+    .{ .name = "c", .type = .int32, .repetition = .required },
+    .{ .name = "d", .type = .int32, .repetition = .required },
+    .{ .name = "e", .type = .int32, .repetition = .required },
+    .{ .name = "m", .num_children = 1, .repetition = .required, .converted_type = .map },
+    .{ .name = "kv", .num_children = 2, .repetition = .repeated },
+    .{ .name = "k", .type = .int32, .repetition = .required },
+    .{ .name = "v", .type = .int32, .repetition = .required },
+    .{ .name = "z", .type = .int32, .repetition = .required },
+};
+
+fn nestedFile(there: bool) ![]u8 {
+    return nestedLevels(if (there) .{ null, 1, 2, 2, 1, 1, 1, null } else .{ null, 0, 0, 0, 0, 0, 0, null }, null);
+}
+
+/// Definition levels of the first entry of each column, for those that have any, and of a second
+/// one of the two in the map.
+fn nestedLevels(defs: [8]?u8, second: ?[2]u8) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var w: parquet.Writer = try .init(gpa, &out.writer, &nested, .{});
+    defer w.deinit();
+    const full = [_]?u8{ null, 1, 2, 2, 1, 1, 1, null };
+    for (defs, full, 0..) |def, most, l| {
+        const more = if (l == 5 or l == 6) second else null;
+        const all = [2]u8{ def orelse 0, if (more) |m| m[l - 5] else 0 };
+        const n = 1 + @as(usize, @intFromBool(more != null));
+        var values: [2]i32 = undefined;
+        var present: usize = 0;
+        for (all[0..n]) |d| if (d == most orelse 0) {
+            values[present] = @intCast(l);
+            present += 1;
+        };
+        try w.append(l, .{
+            .len = n,
+            .def = if (most != null) all[0..n] else null,
+            .rep = if (l == 5 or l == 6) ([2]u8{ 0, 1 })[0..n] else null,
+            .values = .{ .int32 = values[0..present] },
+        });
+    }
+    try w.endGroup();
+    try w.finish(null);
+    return out.toOwnedSlice();
+}
+
+fn nestedRow(bytes: []const u8, wanted: []const u8, row_max: usize, text: []u8) ![]const u8 {
+    const source: parquet.Source = .memory(bytes);
+    var file: parquet.File = try .open(gpa, &source, .{});
+    defer file.deinit();
+    var some: [8]bool = undefined;
+    for (&some, file.schema.leaves) |*x, l| x.* = std.mem.find(u8, wanted, file.schema.nodes[l].name) != null;
+    var r: parquet.Rows = try .init(gpa, &file, 0, &some, .{});
+    defer r.deinit();
+    r.row_max = row_max;
+    var w: std.Io.Writer = .fixed(text);
+    const more = try r.next(&w);
+    try std.testing.expectEqual(wanted.len > 0, more);
+    if (more) try std.testing.expect(!try r.next(&w));
+    return w.buffered();
+}
+
+test "rows of some of the columns" {
+    var text: [200]u8 = undefined;
+    const full = try nestedFile(true);
+    defer gpa.free(full);
+    const some = [_]struct { []const u8, []const u8 }{
+        .{ "abcdekvz", "{\"a\":0,\"g\":{\"b\":1,\"h\":{\"c\":2,\"d\":3},\"e\":4},\"m\":[{\"key\":5,\"value\":6}],\"z\":7}" },
+        .{ "a", "{\"a\":0}" },
+        .{ "z", "{\"z\":7}" },
+        .{ "az", "{\"a\":0,\"z\":7}" },
+        .{ "b", "{\"g\":{\"b\":1}}" },
+        .{ "d", "{\"g\":{\"h\":{\"d\":3}}}" },
+        .{ "cv", "{\"g\":{\"h\":{\"c\":2}},\"m\":[{\"value\":6}]}" },
+        .{ "ek", "{\"g\":{\"e\":4},\"m\":[{\"key\":5}]}" },
+        .{ "be", "{\"g\":{\"b\":1,\"e\":4}}" },
+        .{ "", "" },
+    };
+    for (some) |x| try std.testing.expectEqualStrings(x[1], try nestedRow(full, x[0], 100, &text));
+    const empty = try nestedFile(false);
+    defer gpa.free(empty);
+    try std.testing.expectEqualStrings("{\"a\":0,\"g\":null,\"m\":[],\"z\":7}", try nestedRow(empty, "abcdekvz", 100, &text));
+    try std.testing.expectEqualStrings("{\"g\":null}", try nestedRow(empty, "ce", 100, &text));
+}
+
+test "levels that say something else than those around them" {
+    var text: [200]u8 = undefined;
+    const Case = struct { [8]?u8, ?[2]u8, ?[]const u8 };
+    const cases = [_]Case{
+        .{ .{ null, 1, 1, 1, 1, 1, 1, null }, .{ 1, 1 }, "{\"a\":0,\"g\":{\"b\":1,\"h\":null,\"e\":4},\"m\":[{\"key\":5,\"value\":6},{\"key\":5,\"value\":6}],\"z\":7}" },
+        // `g` is there by `b`, and not there by `c` and `d`, or by `e`.
+        .{ .{ null, 1, 0, 0, 1, 1, 1, null }, null, null },
+        .{ .{ null, 1, 2, 2, 0, 1, 1, null }, null, null },
+        // `d` is not there, and `c` is.
+        .{ .{ null, 1, 2, 1, 1, 1, 1, null }, null, null },
+        // The second entry of the map is there by its repetition level only.
+        .{ .{ null, 1, 1, 1, 1, 1, 1, null }, .{ 0, 0 }, null },
+        .{ .{ null, 1, 1, 1, 1, 1, 1, null }, .{ 1, 0 }, null },
+    };
+    for (cases) |c| {
+        const b = try nestedLevels(c[0], c[1]);
+        defer gpa.free(b);
+        const got = nestedRow(b, "abcdekvz", 100, &text);
+        if (c[2]) |want| try std.testing.expectEqualStrings(want, try got) else try std.testing.expectError(error.ColumnsDisagree, got);
+    }
+    // What differs in columns that are not asked for is not seen.
+    const b = try nestedLevels(cases[1][0], null);
+    defer gpa.free(b);
+    try std.testing.expectEqualStrings("{\"g\":{\"b\":1}}", try nestedRow(b, "b", 100, &text));
+}
+
+// A list of optional elements, one level deeper than the map above.
+test "an element behind the first is there" {
+    const elements = [_]parquet.format.SchemaElement{
+        .{ .name = "root", .num_children = 1 },
+        .{ .name = "l", .num_children = 1, .repetition = .optional, .converted_type = .list },
+        .{ .name = "list", .num_children = 1, .repetition = .repeated },
+        .{ .name = "element", .type = .int32, .repetition = .optional },
+    };
+    for ([_]?[]const u8{ null, null, "{\"l\":[7,null]}" }, 0..) |want, def| {
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var w: parquet.Writer = try .init(gpa, &out.writer, &elements, .{});
+        defer w.deinit();
+        try w.append(0, .{ .len = 2, .def = &.{ 3, @intCast(def) }, .rep = &.{ 0, 1 }, .values = .{ .int32 = &.{7} } });
+        try w.endGroup();
+        try w.finish(null);
+        const source: parquet.Source = .memory(out.written());
+        var file: parquet.File = try .open(gpa, &source, .{});
+        defer file.deinit();
+        var r: parquet.Rows = try .init(gpa, &file, 0, null, .{});
+        defer r.deinit();
+        var text: [50]u8 = undefined;
+        var line: std.Io.Writer = .fixed(&text);
+        if (want) |x| {
+            try std.testing.expect(try r.next(&line));
+            try std.testing.expectEqualStrings(x, line.buffered());
+        } else try std.testing.expectError(error.ColumnsDisagree, r.next(&line));
+    }
+}
+
+test "columns that have nothing in a row count" {
+    var text: [200]u8 = undefined;
+    const empty = try nestedFile(false);
+    defer gpa.free(empty);
+    // The name, and each of the columns asked for.
+    for ([_][]const u8{ "bcde", "cd", "e" }) |wanted| {
+        _ = try nestedRow(empty, wanted, 1 + wanted.len, &text);
+        try std.testing.expectError(error.RowTooLarge, nestedRow(empty, wanted, wanted.len, &text));
+    }
+}
+
+test "the columns of a row group share their memory" {
+    const n = 20_000;
+    const zeros: [n]i64 = @splat(0);
+    var elements: [6]parquet.format.SchemaElement = @splat(.{ .name = "x", .type = .int64, .repetition = .required });
+    elements[0] = .{ .name = "root", .num_children = 5 };
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    {
+        var w: parquet.Writer = try .init(gpa, &out.writer, &elements, .{ .column = .{ .encoding = .plain } });
+        defer w.deinit();
+        for (0..5) |l| try w.append(l, .{ .len = n, .def = null, .rep = null, .values = .{ .int64 = &zeros } });
+        try w.endGroup();
+        try w.finish(null);
+    }
+    try std.testing.expect(out.written().len < 5000);
+    const source: parquet.Source = .memory(out.written());
+    var file: parquet.File = try .open(gpa, &source, .{});
+    defer file.deinit();
+    var none: std.Io.Writer.Discarding = .init(&.{});
+    var used: usize = undefined;
+    {
+        var r: parquet.Rows = try .init(gpa, &file, 0, null, .{});
+        defer r.deinit();
+        for (0..n) |_| try std.testing.expect(try r.next(&none.writer));
+        try std.testing.expect(!try r.next(&none.writer));
+        used = r.memory.used;
+        try std.testing.expect(used > 5 * n * 8);
+        for (r.cursors) |*c| {
+            c.*.?.column.deinit();
+            c.* = null;
+        }
+        try std.testing.expectEqual(0, r.memory.used);
+    }
+    {
+        // Too little for the batches, and for the rows from the middle on.
+        try std.testing.expectError(error.MemoryMax, parquet.Rows.initWith(gpa, &file, 0, null, .{ .memory_max = 1000 }));
+        try std.testing.expectError(error.MemoryMax, parquet.Rows.initFromWith(gpa, &file, 0, null, n / 2, .{ .memory_max = 5 * n * 8 }));
+        var r: parquet.Rows = try .initWith(gpa, &file, 0, null, .{ .memory_max = 5 * n * 8 });
+        defer r.deinit();
+        try std.testing.expectError(error.MemoryMax, r.next(&none.writer));
+    }
+    var r: parquet.Rows = try .initWith(gpa, &file, 0, null, .{ .memory_max = 2 * used });
+    defer r.deinit();
+    try std.testing.expect(try r.next(&none.writer));
 }

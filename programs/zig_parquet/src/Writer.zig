@@ -459,13 +459,13 @@ const Chunk = struct {
             .byte_array, .fixed_len_byte_array => {
                 var low: ?[]const u8 = null;
                 var high: []const u8 = undefined;
-                for (values) |v| {
+                for (values) |raw| {
+                    // No bytes are read as the decimal 0, and are no bound.
+                    const v = if (o == .decimal and raw.len == 0) "\x00" else raw;
                     if (o == .float16 and o.isNan(v)) {
                         c.nans += 1;
                         continue;
                     }
-                    // No value at all as a decimal.
-                    if (o == .decimal and v.len == 0) continue;
                     if (low == null) {
                         low = v;
                         high = v;

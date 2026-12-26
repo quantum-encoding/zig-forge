@@ -21,6 +21,7 @@ const usage =
     \\  -c A,B.C      Only these columns or groups
     \\  --row-max N   Values that one row may have; 64 bytes of a string count
     \\                as one more (default 33554432)
+    \\  --memory-max N  Bytes that the columns may take together (default 2147483648)
     \\
     \\Options of rewrite:
     \\  --codec NAME      uncompressed, snappy, gzip, zstd (default) or lz4_raw
@@ -83,6 +84,7 @@ fn run(init: std.process.Init, args: []const [:0]const u8, w: *Io.Writer) (Failu
     var skip: u64 = 0;
     var columns: ?[]const u8 = null;
     var row_max: usize = parquet.value.Effort.default;
+    var memory_max: ?usize = null;
     var i: usize = 2;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -90,6 +92,10 @@ fn run(init: std.process.Init, args: []const [:0]const u8, w: *Io.Writer) (Failu
             i += 1;
             if (i == args.len) return fail("{s} needs a value", .{a});
             row_max = try number(usize, a, args[i]);
+        } else if (std.mem.eql(u8, a, "--memory-max")) {
+            i += 1;
+            if (i == args.len) return fail("{s} needs a value", .{a});
+            memory_max = try number(usize, a, args[i]);
         } else if (std.mem.eql(u8, a, "-n") or std.mem.eql(u8, a, "-s") or std.mem.eql(u8, a, "-c")) {
             i += 1;
             if (i == args.len) return fail("{s} needs a value", .{a});
@@ -117,6 +123,7 @@ fn run(init: std.process.Init, args: []const [:0]const u8, w: *Io.Writer) (Failu
     source.read(0, head[0..@min(size, head.len)]) catch |e| return fail("{s}: {t}", .{ name, e });
     if (arrowFormat(&head, size)) |format| {
         if (columns != null) return fail("-c is only for Parquet files", .{});
+        if (memory_max != null) return fail("--memory-max is only for Parquet files", .{});
         return arrow(init, w, name, f, &source, format == .stream, command, skip, most, row_max);
     }
     var file = parquet.File.open(init.gpa, &source, .{}) catch |e| return fail("{s}: {t}", .{ name, e });
@@ -129,7 +136,7 @@ fn run(init: std.process.Init, args: []const [:0]const u8, w: *Io.Writer) (Failu
     } else if (std.mem.eql(u8, command, "pages")) {
         try pages(w, name, &file);
     } else if (std.mem.eql(u8, command, "cat")) {
-        try cat(init, w, name, &file, columns, skip, most, row_max);
+        try cat(init, w, name, &file, columns, skip, most, row_max, .{ .memory_max = memory_max orelse parquet.Rows.memory_default });
     } else if (std.mem.eql(u8, command, "check")) {
         try check(w, name, &file);
     } else return fail("unknown command {s}; see zparquet --help", .{command});
@@ -510,7 +517,7 @@ fn pageBounds(w: *Io.Writer, node: *const parquet.Schema.Node, b: *const parquet
     try w.writeAll("}\n");
 }
 
-fn cat(init: std.process.Init, w: *Io.Writer, path: []const u8, file: *const parquet.File, columns: ?[]const u8, skip: u64, most: u64, row_max: usize) !void {
+fn cat(init: std.process.Init, w: *Io.Writer, path: []const u8, file: *const parquet.File, columns: ?[]const u8, skip: u64, most: u64, row_max: usize, options: parquet.Rows.Options) !void {
     const s = &file.schema;
     const wanted = try init.gpa.alloc(bool, s.leaves.len);
     defer init.gpa.free(wanted);
@@ -532,7 +539,7 @@ fn cat(init: std.process.Init, w: *Io.Writer, path: []const u8, file: *const par
             continue;
         }
         defer before = 0;
-        const start = if (before > 0) parquet.Rows.initFrom(init.gpa, file, g, wanted, before, .{}) else parquet.Rows.init(init.gpa, file, g, wanted, .{});
+        const start = if (before > 0) parquet.Rows.initFromWith(init.gpa, file, g, wanted, before, options) else parquet.Rows.initWith(init.gpa, file, g, wanted, options);
         var rows = start catch |e| return fail("{s}: row group {d}: {t}", .{ path, g, e });
         defer rows.deinit();
         rows.row_max = row_max;
