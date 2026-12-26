@@ -3965,7 +3965,7 @@ test "attach: the pane's existing scrollback comes with it, more than a screenfu
     var buf: [32]u8 = undefined;
     var i: usize = 1;
     while (i <= 15) : (i += 1) {
-        rig.app(std.fmt.bufPrint(&buf, "line {d}\r\n", .{i}) catch unreachable);
+        rig.app(try std.fmt.bufPrint(&buf, "line {d}\r\n", .{i}));
     }
     const held = AttachRig.term(rig.pane).scrollback.len;
     try std.testing.expect(held > 4);
@@ -4002,7 +4002,7 @@ test "attach --alt-screen: the host's scrollback is left alone" {
     var buf: [32]u8 = undefined;
     var i: usize = 1;
     while (i <= 9) : (i += 1) {
-        rig.app(std.fmt.bufPrint(&buf, "line {d}\r\n", .{i}) catch unreachable);
+        rig.app(try std.fmt.bufPrint(&buf, "line {d}\r\n", .{i}));
     }
     try std.testing.expectEqual(@as(?HistoryAsk, null), try rig.sync());
     try rig.expectSameScreen();

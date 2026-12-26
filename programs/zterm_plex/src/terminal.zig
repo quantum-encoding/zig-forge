@@ -508,6 +508,14 @@ pub const Grid = struct {
         self.clearRegion(top, 0, clear_end, self.cols - 1, template);
     }
 
+    /// A copy at another size, cut off or with room to spare.
+    fn resized(self: *Self, rows: u16, cols: u16) !Self {
+        var g = try init(self.allocator, rows, cols);
+        const n = @min(self.cols, cols);
+        for (0..@min(self.rows, rows)) |i| @memcpy(g.rowSlice(@intCast(i))[0..n], self.rowSlice(@intCast(i))[0..n]);
+        return g;
+    }
+
     pub fn resize(self: *Self, new_rows: u16, new_cols: u16) !void {
         const new_size = @as(usize, new_rows) * @as(usize, new_cols);
         const new_cells = try self.allocator.alloc(Cell, new_size);
@@ -529,10 +537,12 @@ pub const Grid = struct {
             );
         }
 
-        // Soft-wrap flags don't survive a width change (reflow is out of scope);
-        // start fresh, all rows unwrapped.
+        // A line cut to another width no longer runs on into the next one.
         const new_wrapped = try self.allocator.alloc(bool, new_rows);
         @memset(new_wrapped, false);
+        if (new_cols == self.cols) {
+            for (new_wrapped[0..copy_rows], 0..) |*w, i| w.* = self.isRowWrapped(@intCast(i));
+        }
 
         self.allocator.free(self.cells);
         self.allocator.free(self.wrapped);
@@ -559,6 +569,8 @@ pub const Grid = struct {
 pub const Scrollback = struct {
     allocator: std.mem.Allocator,
     cells: []Cell,
+    /// Whether the line in a slot runs on in the next, as `Grid.wrapped` has it.
+    wrapped: []bool,
     cols: u16,
     capacity_lines: usize,
     head: usize, // index of the oldest retained line
@@ -566,9 +578,14 @@ pub const Scrollback = struct {
 
     pub fn init(allocator: std.mem.Allocator, capacity_lines: usize, cols: u16) !Scrollback {
         const cells = try reserve(allocator, capacity_lines, cols);
+        errdefer release(allocator, cells);
+        // Not filled either: a slot's flag is written with it.
+        const flags = if (capacity_lines == 0) null else allocator.rawAlloc(capacity_lines, .of(bool), @returnAddress()) orelse return error.OutOfMemory;
+        const wrapped: []bool = if (flags) |f| @as([*]bool, @ptrCast(f))[0..capacity_lines] else &.{};
         return .{
             .allocator = allocator,
             .cells = cells,
+            .wrapped = wrapped,
             .cols = cols,
             .capacity_lines = capacity_lines,
             .head = 0,
@@ -578,6 +595,7 @@ pub const Scrollback = struct {
 
     pub fn deinit(self: *Scrollback) void {
         release(self.allocator, self.cells);
+        if (self.wrapped.len > 0) self.allocator.rawFree(std.mem.sliceAsBytes(self.wrapped), .of(bool), @returnAddress());
     }
 
     /// `capacity_lines * cols` cells with no contents written.
@@ -601,8 +619,14 @@ pub const Scrollback = struct {
     /// full. `row` is the visible-width slice; up to `cols` cells are kept and
     /// a shorter row is padded with blanks, so every cell of the slot is set.
     pub fn push(self: *Scrollback, row: []const Cell) void {
+        self.pushRow(row, false);
+    }
+
+    /// The same, of a row that runs on in the next one if `wrapped`.
+    pub fn pushRow(self: *Scrollback, row: []const Cell, wrapped: bool) void {
         if (self.capacity_lines == 0) return;
         const slot = (self.head + self.len) % self.capacity_lines;
+        self.wrapped[slot] = wrapped;
         const start = slot * @as(usize, self.cols);
         const n = @min(row.len, @as(usize, self.cols));
         @memcpy(self.cells[start .. start + n], row[0..n]);
@@ -627,10 +651,15 @@ pub const Scrollback = struct {
         return self.cells[start .. start + self.cols];
     }
 
+    /// Whether that line runs on in the next.
+    pub fn isWrapped(self: *const Scrollback, index: usize) bool {
+        return self.wrapped[(self.head + index) % self.capacity_lines];
+    }
+
     /// Reallocate for a new column width (rare; resize path only). History is
     /// PRESERVED: each line is truncated or blank-padded to the new width.
-    /// (Reflow — re-wrapping long lines across the new width — stays out of
-    /// scope; a narrower window loses the clipped tails, not the lines.)
+    /// (`Terminal.rewrap` wraps them again instead; without it a narrower
+    /// window loses the clipped tails, not the lines.)
     pub fn resizeCols(self: *Scrollback, new_cols: u16) !void {
         if (new_cols == self.cols) return;
         const new_cells = try reserve(self.allocator, self.capacity_lines, new_cols);
@@ -647,7 +676,134 @@ pub const Scrollback = struct {
         self.cells = new_cells;
         self.cols = new_cols;
         self.head = 0;
+        @memset(self.wrapped[0..self.len], false);
         // len unchanged — the history survives the resize.
+    }
+};
+
+/// Lines wrapped again at another width: the rows of a history and of the screen
+/// after it, joined where one ran on into the next, and cut at `cols`.
+const Rewrap = struct {
+    history: *const Scrollback,
+    grid: *Grid,
+    /// How many of their rows there are to go through.
+    count: usize = 0,
+    cols: u16,
+    line: []Cell = &.{},
+    /// For each of the rows, the new one its first cell is in.
+    map: []usize = &.{},
+    /// Two places to follow, and where they are now. A column may be one past the last.
+    points: [2]?Point = .{ null, null },
+    found: [2]?Point = .{ null, null },
+    /// The first new row that is on the screen.
+    top: usize = 0,
+
+    const Point = struct { row: usize, col: usize };
+    const Into = struct { history: *Scrollback, grid: *Grid };
+
+    fn row(self: *Rewrap, i: usize) []const Cell {
+        return if (i < self.history.len) self.history.line(i) else self.grid.rowSlice(@intCast(i - self.history.len));
+    }
+
+    fn runsOn(self: *Rewrap, i: usize) bool {
+        if (i + 1 >= self.count) return false;
+        return if (i < self.history.len) self.history.isWrapped(i) else self.grid.isRowWrapped(@intCast(i - self.history.len));
+    }
+
+    /// The cells up to the last that shows something other than its background.
+    fn contentOf(cells: []const Cell) usize {
+        var n = cells.len;
+        while (n > 0) : (n -= 1) {
+            const c = &cells[n - 1];
+            if ((c.char != ' ' and c.char != 0) or c.width != 1 or c.attrs.inverse or c.attrs.underline or c.attrs.strikethrough) break;
+        }
+        return n;
+    }
+
+    /// The number of new rows. Without `into` they are only counted, and `map` and `found` filled in.
+    fn run(self: *Rewrap, into: ?Into) usize {
+        var made: usize = 0;
+        var at: usize = 0;
+        for (0..self.count) |i| {
+            const cells = self.row(i);
+            const on = self.runsOn(i);
+            var n = if (on) cells.len else contentOf(cells);
+            if (on) {
+                // The column left empty before a wide character that had no room in it. (A blank that was
+                // written there looks the same, and goes too.)
+                const next = self.row(i + 1);
+                if (n > 1 and next.len > 0 and next[0].width == 2 and cells[n - 1].char == ' ' and cells[n - 1].width == 1) n -= 1;
+            }
+            // Blanks before the cursor were typed.
+            for (self.points) |p| if (p) |x| if (x.row == i and !on) {
+                n = @max(n, @min(x.col, cells.len));
+            };
+            var c: usize = 0;
+            var first = true;
+            while (c < n) {
+                const wide = cells[c].width == 2 and c + 1 < cells.len and cells[c + 1].width == 0;
+                const w: usize = if (wide and self.cols > 1) 2 else 1;
+                if (at + w > self.cols) {
+                    if (into) |t| {
+                        @memset(self.line[at..], Cell.default);
+                        self.put(t, made, true);
+                    }
+                    made += 1;
+                    at = 0;
+                }
+                if (first) self.map[i] = made;
+                first = false;
+                self.follow(i, c, made, at);
+                if (w == 2) self.follow(i, c + 1, made, at + 1);
+                if (into != null) {
+                    @memcpy(self.line[at..][0..w], cells[c..][0..w]);
+                    // Half of a wide character, or one in a window of one column.
+                    if (w == 1 and cells[c].width != 1) {
+                        self.line[at].char = ' ';
+                        self.line[at].width = 1;
+                    }
+                }
+                at += w;
+                c += if (wide) 2 else 1;
+            }
+            if (first) self.map[i] = made;
+            // The cursor may be further right than anything.
+            for (n..cells.len + 1) |x| self.follow(i, x, made, @min(at + (x - n), self.cols));
+            if (on) continue;
+            if (into) |t| {
+                // Only a background: as much of it as there is room for.
+                const rest = @min(cells.len - n, self.cols - at);
+                @memcpy(self.line[at..][0..rest], cells[n..][0..rest]);
+                @memset(self.line[at + rest ..], Cell.default);
+                self.put(t, made, false);
+            }
+            made += 1;
+            at = 0;
+        }
+        return made;
+    }
+
+    fn follow(self: *Rewrap, i: usize, c: usize, to: usize, col: usize) void {
+        for (self.points, &self.found) |p, *f| if (p) |x| {
+            if (x.row == i and x.col == c) f.* = .{ .row = to, .col = col };
+        };
+    }
+
+    fn put(self: *Rewrap, into: Into, n: usize, on: bool) void {
+        if (n < self.top) return into.history.pushRow(self.line, on);
+        if (n - self.top >= into.grid.rows) return;
+        const r: u16 = @intCast(n - self.top);
+        @memcpy(into.grid.rowSlice(r), self.line);
+        into.grid.setRowWrapped(r, on);
+    }
+
+    /// As a cursor on the screen has it: past the last column is on it, with the wrap to come.
+    fn place(self: *const Rewrap, p: Point, rows: u16) struct { row: u16, col: u16, pending: bool } {
+        return .{
+            .row = @intCast(@min(p.row -| self.top, rows - 1)),
+            .col = @intCast(@min(p.col, self.cols - 1)),
+            .pending = p.col >= self.cols,
+        };
     }
 };
 
@@ -804,6 +960,12 @@ pub const Terminal = struct {
     /// The lowest line whose marks changed since the host last took it
     /// (`takeMarksTouched`), or null. Lets a view send only the changed tail.
     marks_touched: ?i64 = null,
+
+    /// Whether a new size wraps the primary screen's lines and its history
+    /// again, so that a narrower window loses nothing and a wider one joins
+    /// what was wrapped. Line numbers change with it: marks and images follow
+    /// theirs, and a host that keeps numbers of its own has to ask again.
+    rewrap: bool = false,
 
     pub const GfxPending = struct {
         id: u32,
@@ -1180,7 +1342,8 @@ pub const Terminal = struct {
         if (!self.modes.alt_screen) {
             var i: u16 = 0;
             while (i < n and self.scroll_region.top + i <= self.scroll_region.bottom) : (i += 1) {
-                self.scrollback.push(self.grid.rowSlice(self.scroll_region.top + i));
+                const row = self.scroll_region.top + i;
+                self.scrollback.pushRow(self.grid.rowSlice(row), self.grid.isRowWrapped(row));
             }
             // A view scrolled back into history stays on the lines it shows
             // while output streams in below: the offset grows with each line
@@ -1603,6 +1766,7 @@ pub const Terminal = struct {
 
     /// Resize terminal
     pub fn resize(self: *Self, rows: u16, cols: u16) !void {
+        if (self.rewrap and rows > 0 and cols > 0) return self.resizeRewrapped(rows, cols);
         // Losing rows below the cursor drops blank space; losing rows the
         // cursor sits on or above would drop the lines the application just
         // wrote (and the prompt). Like xterm, scroll the top of the primary
@@ -1650,11 +1814,130 @@ pub const Terminal = struct {
 
         // Resize tab stops
         self.tab_stops.deinit();
-        self.tab_stops = try std.DynamicBitSet.initEmpty(self.allocator, cols);
+        self.tab_stops = try defaultTabStops(self.allocator, cols);
+    }
+
+    fn defaultTabStops(allocator: std.mem.Allocator, cols: u16) !std.DynamicBitSet {
+        var stops = try std.DynamicBitSet.initEmpty(allocator, cols);
         var col: usize = 8;
-        while (col < cols) : (col += 8) {
-            self.tab_stops.set(col);
+        while (col < cols) : (col += 8) stops.set(col);
+        return stops;
+    }
+
+    /// `resize` with `rewrap`. All memory is had before anything changes: on an
+    /// error the terminal is as it was.
+    fn resizeRewrapped(self: *Self, rows: u16, cols: u16) !void {
+        const alt = self.modes.alt_screen;
+        const primary: *Grid = if (alt and self.alt_grid != null) &self.alt_grid.? else &self.grid;
+        const graphics: *gfx.GraphicsState = if (alt and self.alt_graphics != null) &self.alt_graphics.? else &self.graphics;
+        // While the alternate screen shows, the cursor is that one's.
+        const cursor_row: u16 = if (alt) (if (self.saved_cursor) |c| c.row else 0) else self.cursor.row;
+
+        var r: Rewrap = .{ .history = &self.scrollback, .grid = primary, .cols = cols };
+        var used: u16 = primary.rows;
+        while (used > 1 and used - 1 > cursor_row and Rewrap.contentOf(primary.rowSlice(used - 1)) == 0) used -= 1;
+        r.count = self.scrollback.len + used;
+        const before: i64 = @intCast(self.scrollback.len);
+        const oldest = graphics.epoch - before;
+
+        const map = try self.allocator.alloc(usize, r.count);
+        defer self.allocator.free(map);
+        var history = try Scrollback.init(self.allocator, self.scrollback.capacity_lines, cols);
+        errdefer history.deinit();
+        var grid = try Grid.init(self.allocator, rows, cols);
+        errdefer grid.deinit();
+        var other: ?Grid = if (alt) try self.grid.resized(rows, cols) else null;
+        errdefer if (other) |*g| g.deinit();
+        var kept: ?Grid = if (self.kept_alt) |*g| try g.resized(rows, cols) else null;
+        errdefer if (kept) |*g| g.deinit();
+        const line = try self.allocator.alloc(Cell, cols);
+        defer self.allocator.free(line);
+        var dirty = try std.DynamicBitSet.initFull(self.allocator, rows);
+        errdefer dirty.deinit();
+        const stops = try defaultTabStops(self.allocator, cols);
+
+        // Where everything goes, and then it goes there.
+        r.line = line;
+        r.map = map;
+        if (!alt) r.points[0] = .{ .row = self.scrollback.len + self.cursor.row, .col = @as(usize, self.cursor.col) + @intFromBool(self.pending_wrap) };
+        if (self.saved_cursor) |c| r.points[1] = .{ .row = self.scrollback.len + @min(c.row, used - 1), .col = @as(usize, c.col) + @intFromBool(c.pending_wrap) };
+        const total = r.run(null);
+        const main: Rewrap.Point = r.found[if (alt) 1 else 0] orelse .{ .row = map[r.count - 1], .col = 0 };
+        // What was at the bottom stays there; else the first line on the screen
+        // stays the first. The cursor's line is always on the screen.
+        const anchor = map[self.scrollback.len];
+        const least = total -| rows;
+        const top = @min(if (used == primary.rows) least else @max(anchor, least), main.row);
+        r.top = top;
+        _ = r.run(.{ .history = &history, .grid = &grid });
+
+        // The first line that was on the screen keeps its number.
+        const epoch = graphics.epoch + @as(i64, @intCast(top)) - @as(i64, @intCast(anchor));
+        const T = struct {
+            fn lineOf(m: []const usize, first: i64, at: i64, new_top: usize, new_epoch: i64) i64 {
+                // Older than what is held, or below what is used: as far from it as it was.
+                const i = at - first;
+                const known: usize = @intCast(std.math.clamp(i, 0, @as(i64, @intCast(m.len)) - 1));
+                return new_epoch + @as(i64, @intCast(m[known])) - @as(i64, @intCast(new_top)) + (i - @as(i64, @intCast(known)));
+            }
+        };
+        for (self.marks.items) |*m| m.line = T.lineOf(map, oldest, m.line, top, epoch);
+        for (graphics.placements.items) |*p| p.anchor_line = T.lineOf(map, oldest, p.anchor_line, top, epoch);
+        graphics.next_expiry = std.math.minInt(i64);
+        graphics.epoch = epoch;
+        self.graphics_gen +%= 1;
+        // A view into the past goes on showing the line it had at its top.
+        if (self.scrollback_offset > 0) {
+            const shown = map[self.scrollback.len - @min(self.scrollback_offset, self.scrollback.len)];
+            self.scrollback_offset = @intCast(@min(top -| shown, history.len));
         }
+
+        self.scrollback.deinit();
+        self.scrollback = history;
+        primary.deinit();
+        primary.* = grid;
+        if (other) |g| {
+            self.grid.deinit();
+            self.grid = g;
+        }
+        if (kept) |g| {
+            self.kept_alt.?.deinit();
+            self.kept_alt = g;
+        }
+        self.dirty_rows.deinit();
+        self.dirty_rows = dirty;
+        self.tab_stops.deinit();
+        self.tab_stops = stops;
+        self.scroll_region = .{ .top = 0, .bottom = rows - 1 };
+
+        if (alt) {
+            self.cursor.row = @min(self.cursor.row, rows - 1);
+            self.cursor.col = @min(self.cursor.col, cols - 1);
+            self.pending_wrap = false;
+        } else {
+            const at = r.place(main, rows);
+            self.cursor.row = at.row;
+            self.cursor.col = at.col;
+            self.pending_wrap = at.pending;
+        }
+        if (self.saved_cursor) |*c| {
+            const at = r.place(r.found[1].?, rows);
+            c.row = at.row;
+            c.col = at.col;
+            c.pending_wrap = at.pending;
+        }
+        if (self.saved_cursor_alt) |*c| {
+            c.row = @min(c.row, rows - 1);
+            c.col = @min(c.col, cols - 1);
+            c.pending_wrap = false;
+        }
+        const marked: i64 = epoch - @as(i64, @intCast(self.scrollback.len));
+        var k: usize = 0;
+        while (k < self.marks.items.len and self.marks.items[k].line < marked) k += 1;
+        std.mem.copyForwards(Mark, self.marks.items[0 .. self.marks.items.len - k], self.marks.items[k..]);
+        self.marks.items.len -= k;
+        if (self.marks.items.len > 0) self.marks_touched = marked;
+        if (graphics.prune(self.allocator, marked, &self.graphics_freed)) self.graphics_gen +%= 1;
     }
 
     /// Mark a row as dirty (needs redraw)
@@ -2293,7 +2576,8 @@ test "scrollback ring is reserved, not written, until lines are pushed" {
     try std.testing.expectEqual(@as(u21, 'x'), sb.line(1)[0].char);
 
     sb.deinit();
-    try std.testing.expectEqual(@as(usize, 1), probe.freed);
+    // The cells and the flags.
+    try std.testing.expectEqual(@as(usize, 2), probe.freed);
     try std.testing.expect(!probe.written_past_kept);
 }
 
@@ -2313,7 +2597,8 @@ test "scrollback resizeCols reserves the new ring and writes only retained lines
 
     probe.kept_bytes = 120 * @sizeOf(Cell);
     sb.deinit();
-    try std.testing.expectEqual(@as(usize, 2), probe.freed);
+    // The two rings of cells and the flags.
+    try std.testing.expectEqual(@as(usize, 3), probe.freed);
     try std.testing.expect(!probe.written_past_kept);
 }
 
@@ -2471,4 +2756,268 @@ test "ring buffer" {
     try std.testing.expectEqual(@as(u32, 2), rb.get(0).?.*);
     try std.testing.expectEqual(@as(u32, 3), rb.get(1).?.*);
     try std.testing.expectEqual(@as(u32, 4), rb.get(2).?.*);
+}
+
+// ---- rewrap -------------------------------------------------------------------------------------
+
+/// Feed `text` with `|` for a new line.
+fn say(t: *Terminal, text: []const u8) void {
+    var it = (std.unicode.Utf8View.init(text) catch @panic("not UTF-8")).iterator();
+    while (it.nextCodepoint()) |c| {
+        if (c == '|') {
+            t.newline();
+            t.carriageReturn();
+        } else t.putChar(c);
+    }
+}
+
+fn testTerminal(rows: u16, cols: u16, history: u32) !Terminal {
+    var t = try Terminal.init(std.testing.allocator, rows, cols, history);
+    t.rewrap = true;
+    return t;
+}
+
+/// History and screen, a line each, without the blanks at the end; `>` after one that runs on, `/` before the
+/// screen, `#` where the cursor is (`*` with a wrap to come).
+fn showAll(t: *Terminal, buf: []u8) []const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    for (0..t.scrollback.len + t.grid.rows) |i| {
+        const h = t.scrollback.len;
+        if (i == h) w.writeAll("/") catch @panic("room");
+        const cells = if (i < h) t.scrollback.line(i) else t.grid.rowSlice(@intCast(i - h));
+        const here = !t.modes.alt_screen and i >= h and i - h == t.cursor.row;
+        const on = if (i < h) t.scrollback.isWrapped(i) else t.grid.isRowWrapped(@intCast(i - h));
+        var n = if (on) cells.len else Rewrap.contentOf(cells);
+        if (here) n = @max(n, t.cursor.col + 1);
+        for (cells[0..n], 0..) |*c, x| {
+            if (here and x == t.cursor.col) w.writeAll(if (t.pending_wrap) "*" else "#") catch @panic("room");
+            if (c.width == 0) continue;
+            if (!here or x != t.cursor.col or t.pending_wrap or c.char != ' ') w.print("{u}", .{c.char}) catch @panic("room");
+        }
+        w.writeAll(if (on) ">|" else "|") catch @panic("room");
+    }
+    return std.mem.trimEnd(u8, w.buffered(), "|");
+}
+
+fn expectAll(t: *Terminal, want: []const u8) !void {
+    var b: [8192]u8 = undefined;
+    try std.testing.expectEqualStrings(want, showAll(t, &b));
+}
+
+test "rewrap: a narrower screen loses nothing, and the old size brings everything back" {
+    var t = try testTerminal(4, 8, 100);
+    defer t.deinit();
+    say(&t, "abcdefgh12|short||$ x");
+    try expectAll(&t, "abcdefgh>|/12|short||$ x#");
+    try t.resize(4, 4);
+    try expectAll(&t, "abcd>|efgh>|12|/shor>|t||$ x#");
+    try t.resize(4, 5);
+    try expectAll(&t, "abcde>|/fgh12|short||$ x#");
+    try t.resize(4, 8);
+    try expectAll(&t, "abcdefgh>|/12|short||$ x#");
+    try t.resize(4, 10);
+    try expectAll(&t, "/abcdefgh12|short||$ x#");
+    // And taller, there are blanks below.
+    try t.resize(6, 10);
+    try expectAll(&t, "/abcdefgh12|short||$ x#");
+}
+
+test "rewrap: a screen that is not full keeps its first line first" {
+    var t = try testTerminal(4, 8, 100);
+    defer t.deinit();
+    say(&t, "old1|old2|old3|old4|old5");
+    // As `clear` does: what was on the screen is gone, history is not.
+    t.grid.clearRegion(0, 0, 3, 7, Cell.default);
+    t.cursor.row = 0;
+    t.cursor.col = 0;
+    say(&t, "abcdefgh");
+    try expectAll(&t, "old1|/abcdefg*h");
+    try t.resize(4, 10);
+    try expectAll(&t, "old1|/abcdefgh#");
+    try t.resize(4, 4);
+    try expectAll(&t, "old1|/abcd>|efg*h");
+    say(&t, "i");
+    try t.resize(4, 20);
+    try expectAll(&t, "old1|/abcdefghi#");
+}
+
+test "rewrap: the cursor stays at its character, and blanks before it were typed" {
+    var t = try testTerminal(3, 10, 10);
+    defer t.deinit();
+    say(&t, "$ ab    ");
+    try t.resize(3, 4);
+    try expectAll(&t, "/$ ab>|   * ");
+    say(&t, "c");
+    try t.resize(3, 10);
+    try expectAll(&t, "/$ ab    c#");
+    t.cursor.col = 3;
+    try t.resize(3, 3);
+    try expectAll(&t, "/$ a>|#b  >|  c");
+}
+
+test "rewrap: wide characters are never cut in two" {
+    var t = try testTerminal(6, 6, 20);
+    defer t.deinit();
+    say(&t, "a漢字漢字|x");
+    try expectAll(&t, "/a漢字 >|漢字|x#");
+    try t.resize(6, 5);
+    try expectAll(&t, "/a漢字>|漢字|x#");
+    try t.resize(6, 4);
+    try expectAll(&t, "/a漢 >|字漢>|字|x#");
+    try t.resize(6, 12);
+    try expectAll(&t, "/a漢字漢字|x#");
+    for (0..9) |c| try std.testing.expectEqual(@as(u2, if (c == 0) 1 else if (c % 2 == 1) 2 else 0), t.grid.getCell(0, @intCast(c)).width);
+}
+
+test "rewrap: under another screen the first one is wrapped, and its cursor comes back" {
+    var t = try testTerminal(3, 8, 20);
+    defer t.deinit();
+    say(&t, "abcdefgh12|$ vi");
+    t.saveCursor();
+    try t.enterAltScreen(.clear);
+    t.cursor.row = 0;
+    t.cursor.col = 0;
+    say(&t, "PAGEPAGE|x");
+    try t.resize(3, 4);
+    try std.testing.expectEqual(@as(u21, 'E'), t.grid.getCell(0, 3).char);
+    try std.testing.expect(!t.grid.isRowWrapped(0));
+    try t.resize(3, 6);
+    t.exitAltScreen(.clear);
+    t.restoreCursor();
+    try expectAll(&t, "/abcdef>|gh12|$ vi#");
+}
+
+test "rewrap: marks and pictures stay with their lines, and what falls out of history is dropped" {
+    var t = try testTerminal(3, 8, 4);
+    defer t.deinit();
+    t.recordMark(.prompt, null);
+    say(&t, "abcdefgh1234|");
+    t.recordMark(.output, null);
+    say(&t, "zz|");
+    t.recordMark(.prompt, null);
+    say(&t, "$ ");
+    const at = struct {
+        fn f(x: *Terminal, line: i64) u21 {
+            const i = line - x.graphics.epoch;
+            return if (i < 0) x.scrollback.line(@intCast(@as(i64, @intCast(x.scrollback.len)) + i))[0].char else x.grid.getCell(@intCast(i), 0).char;
+        }
+    }.f;
+    const want = [_]u21{ 'a', 'z', '$' };
+    try t.graphics.placements.append(std.testing.allocator, .{ .image_id = 1, .anchor_line = t.marks.items[1].line, .col = 0, .cell_w = 1, .cell_h = 1 });
+    for ([_]u16{ 8, 4, 5, 20, 3 }) |cols| {
+        try t.resize(3, cols);
+        try std.testing.expectEqual(@as(u21, 'z'), at(&t, t.graphics.placements.items[0].anchor_line));
+        for (t.marks.items, want[want.len - t.marks.items.len ..]) |m, c| try std.testing.expectEqual(c, at(&t, m.line));
+    }
+    try std.testing.expectEqual(@as(usize, 3), t.marks.items.len);
+    try t.resize(3, 2);
+    // Eight rows and four in history: the first line has lost its beginning.
+    try std.testing.expectEqual(@as(usize, 4), t.scrollback.len);
+    try std.testing.expectEqual(@as(usize, 2), t.marks.items.len);
+    for (t.marks.items, want[1..]) |m, c| try std.testing.expectEqual(c, at(&t, m.line));
+}
+
+test "rewrap: the line that was the first on the screen keeps its number" {
+    for ([_]u16{ 4, 3, 8, 30 }) |cols| {
+        var t = try testTerminal(3, 8, 40);
+        defer t.deinit();
+        say(&t, "aaaaaaaa|bbbbbbbb|cc|dd");
+        try expectAll(&t, "aaaaaaaa|/bbbbbbbb|cc|dd#");
+        const first = t.graphics.epoch;
+        try t.resize(3, cols);
+        const row = first - t.graphics.epoch;
+        const h = &t.scrollback;
+        const cells = if (row < 0) h.line(@intCast(@as(i64, @intCast(h.len)) + row)) else t.grid.rowSlice(@intCast(row));
+        try std.testing.expectEqual(@as(u21, 'b'), cells[0].char);
+    }
+}
+
+test "rewrap: a view into history keeps the line at its top" {
+    var t = try testTerminal(2, 6, 50);
+    defer t.deinit();
+    say(&t, "one|twotwotwo|three|four|five");
+    t.scrollback_offset = 2;
+    const top = t.scrollback.line(t.scrollback.len - 2)[0].char;
+    for ([_]u16{ 3, 9, 2, 6 }) |cols| {
+        try t.resize(2, cols);
+        try std.testing.expectEqual(top, t.scrollback.line(t.scrollback.len - t.scrollback_offset)[0].char);
+    }
+}
+
+test "rewrap: without memory everything is as it was" {
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    var t = try Terminal.init(failing.allocator(), 3, 8, 20);
+    t.rewrap = true;
+    defer t.deinit();
+    say(&t, "abcdefgh12|more|$ x");
+    try t.enterAltScreen(.keep);
+    t.exitAltScreen(.keep);
+    var b: [8192]u8 = undefined;
+    var c: [8192]u8 = undefined;
+    const before = showAll(&t, &b);
+    var n: usize = 0;
+    while (true) : (n += 1) {
+        failing.fail_index = failing.alloc_index + n;
+        const r = t.resize(5, 4);
+        failing.fail_index = std.math.maxInt(usize);
+        if (r) |_| break else |_| {}
+        try std.testing.expectEqualStrings(before, showAll(&t, &c));
+        try std.testing.expectEqual(@as(u16, 8), t.grid.cols);
+        try std.testing.expectEqual(@as(u16, 8), t.kept_alt.?.cols);
+    }
+    try std.testing.expectEqual(@as(usize, 10), n);
+}
+
+test "rewrap: whatever is printed, no size loses or adds a character" {
+    var rng = std.Random.DefaultPrng.init(0x7a77);
+    const r = rng.random();
+    for (0..300) |_| {
+        var t = try testTerminal(r.intRangeAtMost(u16, 1, 9), r.intRangeAtMost(u16, 2, 14), 400);
+        defer t.deinit();
+        // The lines by themselves, without blanks at an end.
+        var want: std.ArrayList(u21) = .empty;
+        defer want.deinit(std.testing.allocator);
+        for (0..r.uintLessThan(usize, 30)) |_| {
+            for (0..r.uintLessThan(usize, 30)) |_| {
+                const c: u21 = if (r.uintLessThan(u8, 5) == 0) 0x6f22 else 'a' + @as(u21, r.uintLessThan(u8, 26));
+                t.putChar(c);
+                try want.append(std.testing.allocator, c);
+            }
+            try want.append(std.testing.allocator, '\n');
+            t.newline();
+            t.carriageReturn();
+        }
+        for (0..8) |_| {
+            if (r.uintLessThan(u8, 5) == 0) {
+                if (t.modes.alt_screen) {
+                    t.exitAltScreen(.keep);
+                    t.restoreCursor();
+                } else {
+                    t.saveCursor();
+                    try t.enterAltScreen(.keep);
+                }
+            }
+            try t.resize(r.intRangeAtMost(u16, 1, 12), r.intRangeAtMost(u16, 2, 40));
+            try std.testing.expect(t.cursor.row < t.grid.rows and t.cursor.col < t.grid.cols);
+        }
+        if (t.modes.alt_screen) {
+            t.exitAltScreen(.clear);
+            t.restoreCursor();
+        }
+        var got: std.ArrayList(u21) = .empty;
+        defer got.deinit(std.testing.allocator);
+        const total = t.scrollback.len + t.cursor.row;
+        for (0..total) |i| {
+            const h = t.scrollback.len;
+            const cells = if (i < h) t.scrollback.line(i) else t.grid.rowSlice(@intCast(i - h));
+            const on = if (i < h) t.scrollback.isWrapped(i) else t.grid.isRowWrapped(@intCast(i - h));
+            for (cells, 0..) |c, x| {
+                if (c.width == 2) try std.testing.expect(x + 1 < cells.len and cells[x + 1].width == 0);
+                if (c.width != 0 and c.char != ' ') try got.append(std.testing.allocator, c.char);
+            }
+            if (!on) try got.append(std.testing.allocator, '\n');
+        }
+        try std.testing.expectEqualSlices(u21, want.items, got.items);
+        try std.testing.expectEqual(@as(u16, 0), t.cursor.col);
+    }
 }
