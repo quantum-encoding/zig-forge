@@ -18,6 +18,7 @@
 //!   zig-ai gemini --temp 0.5 "Explain async/await"
 
 const std = @import("std");
+const reply = @import("reply.zig");
 
 // Helper to get environment variable (replaces removed std.process.getEnvVarOwned)
 fn getEnvVarOwned(allocator: std.mem.Allocator, key: [:0]const u8) ![]u8 {
@@ -181,6 +182,9 @@ pub const Provider = enum {
     }
 };
 
+/// The longest question that can be typed.
+const longest_line = 1 << 20;
+
 pub const CLI = struct {
     allocator: std.mem.Allocator,
     config: CLIConfig,
@@ -211,7 +215,7 @@ pub const CLI = struct {
         var response = try self.sendToProvider(prompt, null);
         defer response.deinit();
 
-        std.debug.print("Response:\n{s}\n\n", .{response.message.content});
+        std.debug.print("Response:\n{f}\n\n", .{reply.lines(response.message.content)});
 
         // Display citations if present (from xAI Responses API)
         self.printCitations(response);
@@ -229,7 +233,7 @@ pub const CLI = struct {
             std.debug.print("\n", .{});
             const saved = saveCodeBlocks(self.allocator, response.message.content, base_name) catch |err| {
                 std.debug.print("Error saving code blocks: {}\n", .{err});
-                return;
+                return err;
             };
             if (saved > 0) {
                 std.debug.print("Total: {d} file(s) saved\n", .{saved});
@@ -257,8 +261,9 @@ pub const CLI = struct {
         defer conversation.deinit();
 
         const stdin_file = std.Io.File.stdin();
-        var stdin_buffer: [256]u8 = undefined;
-        var stdin_reader = stdin_file.reader(io, &stdin_buffer);
+        const stdin_buffer = try self.allocator.alloc(u8, longest_line);
+        defer self.allocator.free(stdin_buffer);
+        var stdin_reader = stdin_file.reader(io, stdin_buffer);
 
         const stdout_file = std.Io.File.stdout();
         var stdout_buffer: [256]u8 = undefined;
@@ -324,10 +329,14 @@ pub const CLI = struct {
 
             // Send to AI
             const context_slice = conversation.messages.items;
-            var response = try self.sendToProvider(trimmed, context_slice);
+            var response = self.sendToProvider(trimmed, context_slice) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                std.debug.print("Error: {t}\n", .{err});
+                continue;
+            };
             defer response.deinit();
 
-            try stdout_writer.interface.print("\n{s}:\n{s}\n", .{ self.config.provider.displayName(), response.message.content });
+            try stdout_writer.interface.print("\n{s}:\n{f}\n", .{ self.config.provider.displayName(), reply.lines(response.message.content) });
             try stdout_writer.interface.flush();
 
             self.printCitations(response);
@@ -336,17 +345,26 @@ pub const CLI = struct {
                 self.printUsageStats(response);
             }
 
-            // Add to conversation history
-            const user_msg = ai.AIMessage{
-                .id = try ai.common.generateId(self.allocator, io),
-                .role = .user,
-                .content = try self.allocator.dupe(u8, trimmed),
-                .timestamp = getRealtimeSeconds(),
-                .allocator = self.allocator,
-            };
-            try conversation.addMessage(user_msg);
-            try conversation.addMessage(response.message);
+            // An empty answer can't be sent back: its question is asked again without it.
+            if (response.message.content.len == 0) continue;
+            try self.remember(&conversation, io, .user, trimmed);
+            try self.remember(&conversation, io, .assistant, response.message.content);
         }
+    }
+
+    /// The conversation frees its messages itself, so it gets a copy.
+    fn remember(self: *CLI, conversation: *ai.ConversationContext, io: std.Io, role: @FieldType(ai.AIMessage, "role"), content: []const u8) !void {
+        const id = try ai.common.generateId(self.allocator, io);
+        errdefer self.allocator.free(id);
+        const copy = try self.allocator.dupe(u8, content);
+        errdefer self.allocator.free(copy);
+        try conversation.addMessage(.{
+            .id = id,
+            .role = role,
+            .content = copy,
+            .timestamp = getRealtimeSeconds(),
+            .allocator = self.allocator,
+        });
     }
 
     pub fn sendToProvider(
@@ -354,49 +372,24 @@ pub const CLI = struct {
         prompt: []const u8,
         context: ?[]const ai.AIMessage,
     ) !ai.AIResponse {
-        // Load images if provided
-        var images: ?[]ai.common.ImageInput = null;
-        var loaded_images: []ai.common.ImageInput = &.{};
+        var images: std.ArrayListUnmanaged(ai.common.ImageInput) = .empty;
         defer {
-            for (loaded_images) |*img| {
-                img.deinit();
-            }
-            if (images != null) {
-                self.allocator.free(loaded_images);
-            }
+            for (images.items) |*img| img.deinit();
+            images.deinit(self.allocator);
         }
-
         if (self.config.image_paths) |paths| {
-            loaded_images = try self.allocator.alloc(ai.common.ImageInput, paths.len);
-            var count: usize = 0;
-            errdefer {
-                for (loaded_images[0..count]) |*img| {
-                    img.deinit();
-                }
-                self.allocator.free(loaded_images);
-            }
-
-            // Io handle for file reads (loadImageFromFile needs it for Dir ops)
             var file_io = std.Io.Threaded.init_single_threaded;
-            const fio = file_io.io();
-
             for (paths) |path| {
-                if (ai.common.ImageInput.isHttpUrl(path)) {
-                    // Direct HTTPS URL — pass through without downloading
-                    loaded_images[count] = ai.common.ImageInput.fromUrl(
-                        try self.allocator.dupe(u8, path),
-                        self.allocator,
-                    );
-                } else {
-                    // Local file — load and base64 encode
-                    loaded_images[count] = ai.common.loadImageFromFile(self.allocator, fio, path) catch |err| {
+                var image = if (ai.common.ImageInput.isHttpUrl(path))
+                    ai.common.ImageInput.fromUrl(try self.allocator.dupe(u8, path), self.allocator)
+                else
+                    ai.common.loadImageFromFile(self.allocator, file_io.io(), path) catch |err| {
                         std.debug.print("Error loading image '{s}': {}\n", .{ path, err });
                         return err;
                     };
-                }
-                count += 1;
+                errdefer image.deinit();
+                try images.append(self.allocator, image);
             }
-            images = loaded_images;
         }
 
         const config_base = ai.common.RequestConfig{
@@ -404,7 +397,7 @@ pub const CLI = struct {
             .max_tokens = self.config.max_tokens,
             .temperature = self.config.temperature,
             .system_prompt = self.config.system_prompt,
-            .images = images,
+            .images = if (images.items.len > 0) images.items else null,
             .server_tools = self.config.server_tools,
             .mcp_tools = self.config.mcp_tools,
             .include = self.config.include,
@@ -445,6 +438,7 @@ pub const CLI = struct {
         var config = ai.ClaudeClient.defaultConfig();
         if (base_config.model.len > 0) config.model = base_config.model;
         config.max_tokens = base_config.max_tokens;
+        config.timeout_ms = reply.longest_ms;
         config.temperature = base_config.temperature;
         config.system_prompt = base_config.system_prompt;
         config.images = base_config.images;
@@ -471,6 +465,7 @@ pub const CLI = struct {
         var config = ai.DeepSeekClient.defaultConfig();
         if (base_config.model.len > 0) config.model = base_config.model;
         config.max_tokens = base_config.max_tokens;
+        config.timeout_ms = reply.longest_ms;
         config.temperature = base_config.temperature;
         config.system_prompt = base_config.system_prompt;
         // Note: DeepSeek doesn't support vision, images will be ignored
@@ -497,6 +492,7 @@ pub const CLI = struct {
         var config = ai.GeminiClient.defaultConfig();
         if (base_config.model.len > 0) config.model = base_config.model;
         config.max_tokens = base_config.max_tokens;
+        config.timeout_ms = reply.longest_ms;
         config.temperature = base_config.temperature;
         config.system_prompt = base_config.system_prompt;
         config.images = base_config.images;
@@ -530,6 +526,7 @@ pub const CLI = struct {
         var config = ai.GrokClient.defaultConfig();
         if (base_config.model.len > 0) config.model = base_config.model;
         config.max_tokens = base_config.max_tokens;
+        config.timeout_ms = reply.longest_ms;
         config.temperature = base_config.temperature;
         config.system_prompt = base_config.system_prompt;
         config.images = base_config.images;
@@ -570,6 +567,7 @@ pub const CLI = struct {
         var config = ai.OpenAIClient.defaultConfig();
         if (base_config.model.len > 0) config.model = base_config.model;
         config.max_tokens = base_config.max_tokens;
+        config.timeout_ms = reply.longest_ms;
         config.temperature = base_config.temperature;
         config.system_prompt = base_config.system_prompt;
         config.images = base_config.images;
@@ -597,6 +595,7 @@ pub const CLI = struct {
         var config = ai.VertexClient.defaultConfig();
         if (base_config.model.len > 0) config.model = base_config.model;
         config.max_tokens = base_config.max_tokens;
+        config.timeout_ms = reply.longest_ms;
         config.temperature = base_config.temperature;
         config.system_prompt = base_config.system_prompt;
         config.images = base_config.images;
@@ -612,7 +611,7 @@ pub const CLI = struct {
         if (response.citations) |citations| {
             std.debug.print("Sources ({d}):\n", .{citations.len});
             for (citations, 0..) |url, i| {
-                std.debug.print("  [{d}] {s}\n", .{ i + 1, url });
+                std.debug.print("  [{d}] {f}\n", .{ i + 1, reply.line(url) });
             }
             std.debug.print("\n", .{});
         }
@@ -659,8 +658,8 @@ pub fn printUsage() void {
     std.debug.print("╔══════════════════════════════════════════════════════════════╗\n", .{});
     std.debug.print("║  AI Providers CLI - Universal AI Command Line Tool          ║\n", .{});
     std.debug.print("║  Text: Claude, DeepSeek, Gemini, GPT-5.2, Grok, Vertex       ║\n", .{});
-    std.debug.print("║  Images: DALL-E, Grok, Imagen, Gemini                        ║\n", .{});
-    std.debug.print("║  Video: Sora, Veo, Grok  |  Music: Lyria                     ║\n", .{});
+    std.debug.print("║  Images: GPT-Image, Grok, Imagen, Gemini                     ║\n", .{});
+    std.debug.print("║  Video: Veo, Grok  |  Music: Lyria                           ║\n", .{});
     std.debug.print("╚══════════════════════════════════════════════════════════════╝\n", .{});
     std.debug.print("\n", .{});
     std.debug.print("TEXT GENERATION:\n", .{});
@@ -671,8 +670,6 @@ pub fn printUsage() void {
     std.debug.print("  Text providers: claude, deepseek, gemini, grok, openai, vertex\n", .{});
     std.debug.print("\n", .{});
     std.debug.print("IMAGE GENERATION:\n", .{});
-    std.debug.print("  zig-ai dalle3 \"prompt\"                  - DALL-E 3 (OPENAI_API_KEY)\n", .{});
-    std.debug.print("  zig-ai dalle2 \"prompt\"                  - DALL-E 2 (OPENAI_API_KEY)\n", .{});
     std.debug.print("  zig-ai gpt-image \"prompt\"               - GPT-Image (OPENAI_API_KEY)\n", .{});
     std.debug.print("  zig-ai grok-image \"prompt\"              - Grok (XAI_API_KEY)\n", .{});
     std.debug.print("  zig-ai imagen \"prompt\"                  - Imagen (GEMINI_API_KEY)\n", .{});
@@ -682,7 +679,6 @@ pub fn printUsage() void {
     std.debug.print("  zig-ai --list-image-providers           - List image providers\n", .{});
     std.debug.print("\n", .{});
     std.debug.print("VIDEO GENERATION:\n", .{});
-    std.debug.print("  zig-ai sora \"prompt\"                    - OpenAI Sora 2 (OPENAI_API_KEY)\n", .{});
     std.debug.print("  zig-ai veo \"prompt\"                     - Google Veo 2 (GEMINI_API_KEY)\n", .{});
     std.debug.print("  zig-ai grok-video \"prompt\"              - Grok Imagine Video (XAI_API_KEY)\n", .{});
     std.debug.print("\n", .{});
@@ -690,7 +686,6 @@ pub fn printUsage() void {
     std.debug.print("\n", .{});
     std.debug.print("MUSIC GENERATION:\n", .{});
     std.debug.print("  zig-ai lyria \"prompt\"                   - Google Lyria 2 (gcloud auth)\n", .{});
-    std.debug.print("  zig-ai lyria-realtime \"prompt\"          - Lyria instant clips (gcloud auth)\n", .{});
     std.debug.print("\n", .{});
     std.debug.print("  Music options: -d <duration>, --bpm <bpm>, --seed <num>\n", .{});
     std.debug.print("\n", .{});
@@ -764,9 +759,7 @@ pub fn printUsage() void {
     std.debug.print("  zig-ai gemini \"Describe this video\" --video clip.mp4\n", .{});
     std.debug.print("  zig-ai gemini \"Summarize\" --youtube https://youtube.com/watch?v=xxx\n", .{});
     std.debug.print("  zig-ai gemini \"What's in this PDF?\" --pdf report.pdf\n", .{});
-    std.debug.print("  zig-ai dalle3 \"a cosmic duck in space\"\n", .{});
     std.debug.print("  zig-ai grok-image \"quantum computer\" -n 4\n", .{});
-    std.debug.print("  zig-ai sora \"a cat playing piano\" -d 10\n", .{});
     std.debug.print("  zig-ai lyria \"ambient space soundscape\"\n", .{});
     std.debug.print("  zig-ai --interactive gemini\n", .{});
     std.debug.print("\n", .{});
@@ -909,23 +902,8 @@ pub fn saveCodeBlocks(allocator: std.mem.Allocator, content: []const u8, base_na
             try std.fmt.allocPrint(allocator, "{s}_{d}.{s}", .{ base_name, count + 1, ext });
         defer allocator.free(filename);
 
-        // Write file using C API (Zig 0.16 compatible)
-        const filename_z = try allocator.dupeSentinel(u8, filename, 0);
-        defer allocator.free(filename_z);
-
-        const file = std.c.fopen(filename_z, "wb") orelse {
-            std.debug.print("Failed to create file: {s}\n", .{filename});
-            continue;
-        };
-        defer _ = std.c.fclose(file);
-
-        const written = std.c.fwrite(block.content.ptr, 1, block.content.len, file);
-        if (written != block.content.len) {
-            std.debug.print("Warning: incomplete write to {s}\n", .{filename});
-            continue;
-        }
-
-        std.debug.print("Saved: {s} ({d} bytes, {s})\n", .{ filename, block.content.len, block.language });
+        try reply.save(filename, block.content);
+        std.debug.print("Saved: {s} ({d} bytes, {f})\n", .{ filename, block.content.len, reply.line(block.language) });
         saved += 1;
     }
 

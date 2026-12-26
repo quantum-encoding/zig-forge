@@ -19,11 +19,7 @@ const voice = @import("voice/mod.zig");
 const live = @import("live/mod.zig");
 const text_templates = @import("text/templates.zig");
 
-// C file I/O for file upload (not in std.c on Zig 0.16)
-extern "c" fn fseek(stream: *std.c.FILE, offset: c_long, whence: c_int) c_int;
-extern "c" fn ftell(stream: *std.c.FILE) c_long;
-const SEEK_END: c_int = 2;
-const SEEK_SET: c_int = 0;
+const reply = @import("reply.zig");
 
 pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.c_allocator;
@@ -215,7 +211,10 @@ pub fn main(init: std.process.Init) !void {
                 std.debug.print("Error: --temperature requires a value\n", .{});
                 return error.MissingArgument;
             }
-            config.temperature = try std.fmt.parseFloat(f32, args[i]);
+            config.temperature = batch_api.cli.parseTemperature(args[i]) catch |err| {
+                std.debug.print("Error: --temperature is a number from 0 to 2\n", .{});
+                return err;
+            };
         } else if (std.mem.eql(u8, arg, "--max-tokens") or std.mem.eql(u8, arg, "-m")) {
             i += 1;
             if (i >= args.len) {
@@ -311,6 +310,10 @@ pub fn main(init: std.process.Init) !void {
                     std.debug.print("Error: Invalid longitude in --maps-location\n", .{});
                     return error.InvalidArgument;
                 };
+                if (!(@abs(config.maps_latitude.?) <= 90 and @abs(config.maps_longitude.?) <= 180)) {
+                    std.debug.print("Error: --maps-location is not a place\n", .{});
+                    return error.InvalidArgument;
+                }
             } else {
                 std.debug.print("Error: --maps-location format is lat,lng (e.g. 37.78,-122.40)\n", .{});
                 return error.InvalidArgument;
@@ -542,6 +545,7 @@ pub fn main(init: std.process.Init) !void {
         // Write results
         const results = try executor.getResults();
         try batch.writeResults(allocator, results, output_file, batch_full_responses);
+        if (executor.failed.load(.acquire) > 0) return error.RequestsFailed;
 
         return;
     }
@@ -606,54 +610,18 @@ pub fn main(init: std.process.Init) !void {
         const api_key = std.mem.span(api_key_ptr.?);
         var grok_client = try cli.ai.GrokClient.init(allocator, api_key);
         defer grok_client.deinit();
+        grok_client.http_client.request_timeout_ns = longest_ns;
 
         for (file_path_list.items) |path| {
-            // Read file from disk using C API
-            const path_z = try allocator.allocSentinel(u8, path.len, 0);
-            defer allocator.free(path_z);
-            @memcpy(path_z, path);
-
-            const fp = std.c.fopen(path_z.ptr, "rb") orelse {
-                std.debug.print("Error: Cannot open file: {s}\n", .{path});
-                return error.FileNotFound;
-            };
-            defer _ = std.c.fclose(fp);
-
-            // Get file size
-            _ = fseek(fp, 0, SEEK_END);
-            const size_long = ftell(fp);
-            if (size_long < 0) {
-                std.debug.print("Error: Cannot determine file size: {s}\n", .{path});
-                return error.FileNotFound;
-            }
-            _ = fseek(fp, 0, SEEK_SET);
-            const size: usize = @intCast(size_long);
-
-            if (size > 48 * 1024 * 1024) {
-                std.debug.print("Error: File exceeds 48MB limit: {s}\n", .{path});
-                return error.InvalidArgument;
-            }
-
-            const file_data = try allocator.alloc(u8, size);
+            const file_data = try readFile(allocator, path, grok_limit);
             defer allocator.free(file_data);
-            const read = std.c.fread(file_data.ptr, 1, size, fp);
-            if (read != size) {
-                std.debug.print("Error: Failed to read file: {s}\n", .{path});
-                return error.FileNotFound;
-            }
-
-            // Extract filename from path
-            const filename = if (std.mem.lastIndexOfScalar(u8, path, '/')) |idx|
-                path[idx + 1 ..]
-            else
-                path;
-
+            const filename = std.fs.path.basename(path);
             std.debug.print("Uploading {s}...", .{filename});
             const file_id = grok_client.uploadFile(file_data, filename) catch |err| {
                 std.debug.print(" failed: {}\n", .{err});
                 return err;
             };
-            std.debug.print(" {s}\n", .{file_id});
+            std.debug.print(" {f}\n", .{reply.line(file_id)});
             try file_id_list.append(allocator, file_id);
         }
     }
@@ -677,43 +645,16 @@ pub fn main(init: std.process.Init) !void {
         const gemini_key = std.mem.span(gemini_key_ptr.?);
         var gemini_client = try cli.ai.GeminiClient.init(allocator, gemini_key);
         defer gemini_client.deinit();
+        gemini_client.http_client.request_timeout_ns = longest_ns;
 
         // Upload each video file
         for (video_paths.items) |path| {
-            const path_z = try allocator.allocSentinel(u8, path.len, 0);
-            defer allocator.free(path_z);
-            @memcpy(path_z, path);
-
-            const fp = std.c.fopen(path_z.ptr, "rb") orelse {
-                std.debug.print("Error: Cannot open video: {s}\n", .{path});
-                return error.FileNotFound;
-            };
-            defer _ = std.c.fclose(fp);
-
-            _ = fseek(fp, 0, SEEK_END);
-            const size_long = ftell(fp);
-            if (size_long < 0) {
-                std.debug.print("Error: Cannot determine file size: {s}\n", .{path});
-                return error.FileNotFound;
-            }
-            _ = fseek(fp, 0, SEEK_SET);
-            const size: usize = @intCast(size_long);
-
-            const file_data = try allocator.alloc(u8, size);
+            const file_data = try readFile(allocator, path, gemini_limit);
             defer allocator.free(file_data);
-            const read = std.c.fread(file_data.ptr, 1, size, fp);
-            if (read != size) {
-                std.debug.print("Error: Failed to read video: {s}\n", .{path});
-                return error.FileNotFound;
-            }
-
-            const filename = if (std.mem.lastIndexOfScalar(u8, path, '/')) |idx|
-                path[idx + 1 ..]
-            else
-                path;
+            const filename = std.fs.path.basename(path);
             const mime = cli.ai.common.ImageInput.mimeTypeFromPath(path);
 
-            std.debug.print("Uploading {s} ({d} bytes)...\n", .{ filename, size });
+            std.debug.print("Uploading {s} ({d} bytes)...\n", .{ filename, file_data.len });
             const result = gemini_client.uploadFile(file_data, filename, mime) catch |err| {
                 std.debug.print("Error uploading video: {}\n", .{err});
                 return err;
@@ -732,7 +673,7 @@ pub fn main(init: std.process.Init) !void {
                 file_uri = uri;
             }
 
-            std.debug.print("Ready: {s}\n", .{file_uri});
+            std.debug.print("Ready: {f}\n", .{reply.line(file_uri)});
             // Add as image URL (Gemini uses same file_data format for video)
             try image_paths.append(allocator, file_uri);
         }
@@ -792,299 +733,136 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
+const longest_ns = reply.longest_ms * std.time.ns_per_ms;
+const grok_limit = 48 << 20;
+/// The API takes 2 GB, but a file is read whole.
+const gemini_limit = 2 << 30;
+
+fn readFile(allocator: std.mem.Allocator, path: []const u8, limit: usize) ![]u8 {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    return std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(limit)) catch |err| {
+        if (err == error.StreamTooLong)
+            std.debug.print("Error: {s} exceeds {d} MB\n", .{ path, limit >> 20 })
+        else
+            std.debug.print("Error: Cannot read {s}: {t}\n", .{ path, err });
+        return err;
+    };
+}
+
+fn keyOf(names: []const [:0]const u8) ![]const u8 {
+    for (names) |name| if (std.c.getenv(name)) |key| return std.mem.span(key);
+    std.debug.print("Error: {s} not set\n", .{names[0]});
+    return error.MissingApiKey;
+}
+
+fn fourth(args: []const []const u8, what: []const u8) ![]const u8 {
+    if (args.len > 3) return args[3];
+    std.debug.print("Error: '{s} {s}' requires {s}\n", .{ args[1], args[2], what });
+    return error.MissingArgument;
+}
+
+fn told(what: []const u8, err: anyerror) anyerror {
+    std.debug.print("Error {s}: {t}\n", .{ what, err });
+    return err;
+}
+
 /// File management subcommand: zig-ai file upload/list/delete
 fn runFileCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
-    if (args.len < 3) {
-        printFileHelp();
-        return;
-    }
-
-    const api_key_ptr = std.c.getenv("XAI_API_KEY");
-    if (api_key_ptr == null) {
-        std.debug.print("Error: XAI_API_KEY not set\n", .{});
-        return;
-    }
-    const api_key = std.mem.span(api_key_ptr.?);
-
-    var client = try cli.ai.GrokClient.init(allocator, api_key);
+    if (args.len < 3) return printFileHelp();
+    var client = try cli.ai.GrokClient.init(allocator, try keyOf(&.{"XAI_API_KEY"}));
     defer client.deinit();
+    client.http_client.request_timeout_ns = longest_ns;
 
     const subcmd = args[2];
-
     if (std.mem.eql(u8, subcmd, "upload")) {
-        if (args.len < 4) {
-            std.debug.print("Error: 'file upload' requires a file path\n", .{});
-            return;
-        }
-        const path = args[3];
-
-        // Read file
-        const path_z = try allocator.allocSentinel(u8, path.len, 0);
-        defer allocator.free(path_z);
-        @memcpy(path_z, path);
-
-        const fp = std.c.fopen(path_z.ptr, "rb") orelse {
-            std.debug.print("Error: Cannot open file: {s}\n", .{path});
-            return;
-        };
-        defer _ = std.c.fclose(fp);
-
-        _ = fseek(fp, 0, SEEK_END);
-        const size_long = ftell(fp);
-        if (size_long < 0) {
-            std.debug.print("Error: Cannot determine file size\n", .{});
-            return;
-        }
-        _ = fseek(fp, 0, SEEK_SET);
-        const size: usize = @intCast(size_long);
-
-        if (size > 48 * 1024 * 1024) {
-            std.debug.print("Error: File exceeds 48MB limit\n", .{});
-            return;
-        }
-
-        const file_data = try allocator.alloc(u8, size);
+        const path = try fourth(args, "a file path");
+        const file_data = try readFile(allocator, path, grok_limit);
         defer allocator.free(file_data);
-        const read = std.c.fread(file_data.ptr, 1, size, fp);
-        if (read != size) {
-            std.debug.print("Error: Failed to read file\n", .{});
-            return;
-        }
-
-        const filename = if (std.mem.lastIndexOfScalar(u8, path, '/')) |idx|
-            path[idx + 1 ..]
-        else
-            path;
-
-        const file_id = client.uploadFile(file_data, filename) catch |err| {
-            std.debug.print("Error uploading file: {}\n", .{err});
-            return;
-        };
+        const file_id = client.uploadFile(file_data, std.fs.path.basename(path)) catch |err| return told("uploading file", err);
         defer allocator.free(file_id);
-
-        std.debug.print("{s}\n", .{file_id});
+        std.debug.print("{f}\n", .{reply.line(file_id)});
     } else if (std.mem.eql(u8, subcmd, "list")) {
-        const response = client.listFiles() catch |err| {
-            std.debug.print("Error listing files: {}\n", .{err});
-            return;
-        };
+        const response = client.listFiles() catch |err| return told("listing files", err);
         defer allocator.free(response);
-
-        // Parse and display
-        const parsed = std.json.parseFromSlice(
-            std.json.Value,
-            allocator,
-            response,
-            .{ .allocate = .alloc_always },
-        ) catch {
-            std.debug.print("{s}\n", .{response});
-            return;
-        };
+        const parsed = std.json.parseFromSlice(std.json.Value, allocator, response, .{}) catch return told("listing files", error.InvalidResponse);
         defer parsed.deinit();
-
-        if (parsed.value.object.get("data")) |data| {
-            if (data == .array) {
-                if (data.array.items.len == 0) {
-                    std.debug.print("No files uploaded.\n", .{});
-                    return;
-                }
-                std.debug.print("{s:<30} {s:<30} {s:>10}\n", .{ "ID", "Filename", "Size" });
-                std.debug.print("{s}\n", .{&@as([72]u8, @splat('-'))});
-                for (data.array.items) |item| {
-                    const id = if (item.object.get("id")) |v| (if (v == .string) v.string else "?") else "?";
-                    const fname = if (item.object.get("filename")) |v| (if (v == .string) v.string else "?") else "?";
-                    const bytes: i64 = if (item.object.get("bytes")) |v| (if (v == .integer) v.integer else 0) else 0;
-                    std.debug.print("{s:<30} {s:<30} {d:>10}\n", .{ id, fname, bytes });
-                }
-            }
-        } else {
-            std.debug.print("{s}\n", .{response});
-        }
+        const files = reply.list(parsed.value, .{"data"});
+        if (files.len == 0) return std.debug.print("No files uploaded.\n", .{});
+        std.debug.print("{s:<30} {s:<30} {s:>10}\n", .{ "ID", "Filename", "Size" });
+        std.debug.print("{s}\n", .{&@as([72]u8, @splat('-'))});
+        for (files) |item| std.debug.print("{f} {f} {d:>10}\n", .{
+            reply.padded(reply.text(item, .{"id"}) orelse "?", 30),
+            reply.padded(reply.text(item, .{"filename"}) orelse "?", 30),
+            reply.count(item, .{"bytes"}),
+        });
     } else if (std.mem.eql(u8, subcmd, "delete")) {
-        if (args.len < 4) {
-            std.debug.print("Error: 'file delete' requires a file ID\n", .{});
-            return;
-        }
-        client.deleteFile(args[3]) catch |err| {
-            std.debug.print("Error deleting file: {}\n", .{err});
-            return;
-        };
-        std.debug.print("Deleted: {s}\n", .{args[3]});
+        const id = try fourth(args, "a file ID");
+        client.deleteFile(id) catch |err| return told("deleting file", err);
+        std.debug.print("Deleted: {s}\n", .{id});
     } else {
         std.debug.print("Unknown file command: {s}\n", .{subcmd});
         printFileHelp();
+        return error.UnknownCommand;
     }
 }
 
 /// Gemini file management subcommand: zig-ai gemini-file upload/list/delete/status
 fn runGeminiFileCommand(allocator: std.mem.Allocator, args: []const []const u8) !void {
-    if (args.len < 3) {
-        printGeminiFileHelp();
-        return;
-    }
-
-    const api_key_ptr = std.c.getenv("GEMINI_API_KEY") orelse std.c.getenv("GOOGLE_GENAI_API_KEY");
-    if (api_key_ptr == null) {
-        std.debug.print("Error: GEMINI_API_KEY not set\n", .{});
-        return;
-    }
-    const api_key = std.mem.span(api_key_ptr.?);
-
-    var client = try cli.ai.GeminiClient.init(allocator, api_key);
+    if (args.len < 3) return printGeminiFileHelp();
+    var client = try cli.ai.GeminiClient.init(allocator, try keyOf(&.{ "GEMINI_API_KEY", "GOOGLE_GENAI_API_KEY" }));
     defer client.deinit();
+    client.http_client.request_timeout_ns = longest_ns;
 
     const subcmd = args[2];
-
+    const a_name = "a file name (e.g., files/abc123)";
     if (std.mem.eql(u8, subcmd, "upload")) {
-        if (args.len < 4) {
-            std.debug.print("Error: 'gemini-file upload' requires a file path\n", .{});
-            return;
-        }
-        const path = args[3];
-
-        // Read file
-        const path_z = try allocator.allocSentinel(u8, path.len, 0);
-        defer allocator.free(path_z);
-        @memcpy(path_z, path);
-
-        const fp = std.c.fopen(path_z.ptr, "rb") orelse {
-            std.debug.print("Error: Cannot open file: {s}\n", .{path});
-            return;
-        };
-        defer _ = std.c.fclose(fp);
-
-        _ = fseek(fp, 0, SEEK_END);
-        const size_long = ftell(fp);
-        if (size_long < 0) {
-            std.debug.print("Error: Cannot determine file size\n", .{});
-            return;
-        }
-        _ = fseek(fp, 0, SEEK_SET);
-        const size: usize = @intCast(size_long);
-
-        const file_data = try allocator.alloc(u8, size);
+        const path = try fourth(args, "a file path");
+        const file_data = try readFile(allocator, path, gemini_limit);
         defer allocator.free(file_data);
-        const read = std.c.fread(file_data.ptr, 1, size, fp);
-        if (read != size) {
-            std.debug.print("Error: Failed to read file\n", .{});
-            return;
-        }
-
-        const filename = if (std.mem.lastIndexOfScalar(u8, path, '/')) |idx|
-            path[idx + 1 ..]
-        else
-            path;
+        const filename = std.fs.path.basename(path);
         const mime = cli.ai.common.ImageInput.mimeTypeFromPath(path);
-
-        std.debug.print("Uploading {s} ({d} bytes, {s})...\n", .{ filename, size, mime });
-        const result = client.uploadFile(file_data, filename, mime) catch |err| {
-            std.debug.print("Error uploading file: {}\n", .{err});
-            return;
-        };
+        std.debug.print("Uploading {s} ({d} bytes, {s})...\n", .{ filename, file_data.len, mime });
+        const result = client.uploadFile(file_data, filename, mime) catch |err| return told("uploading file", err);
         defer allocator.free(result);
-
-        std.debug.print("{s}\n", .{result});
-
-        // If still processing, offer to wait
-        if (std.mem.startsWith(u8, result, "files/")) {
-            std.debug.print("File is still processing. Use 'gemini-file status {s}' to check.\n", .{result});
-        }
+        std.debug.print("{f}\n", .{reply.line(result)});
+        if (std.mem.startsWith(u8, result, "files/"))
+            std.debug.print("File is still processing. Use 'gemini-file status {f}' to check.\n", .{reply.line(result)});
     } else if (std.mem.eql(u8, subcmd, "status")) {
-        if (args.len < 4) {
-            std.debug.print("Error: 'gemini-file status' requires a file name (e.g., files/abc123)\n", .{});
-            return;
-        }
-        const json = client.getFileStatus(args[3]) catch |err| {
-            std.debug.print("Error getting file status: {}\n", .{err});
-            return;
-        };
+        const json = client.getFileStatus(try fourth(args, a_name)) catch |err| return told("getting file status", err);
         defer allocator.free(json);
-
-        // Parse and show key fields
-        const parsed = std.json.parseFromSlice(
-            std.json.Value,
-            allocator,
-            json,
-            .{ .allocate = .alloc_always },
-        ) catch {
-            std.debug.print("{s}\n", .{json});
-            return;
-        };
+        const parsed = std.json.parseFromSlice(std.json.Value, allocator, json, .{}) catch return told("getting file status", error.InvalidResponse);
         defer parsed.deinit();
-
-        const name = if (parsed.value.object.get("name")) |v| (if (v == .string) v.string else "?") else "?";
-        const state = if (parsed.value.object.get("state")) |v| (if (v == .string) v.string else "?") else "?";
-        const uri = if (parsed.value.object.get("uri")) |v| (if (v == .string) v.string else "-") else "-";
-        const display = if (parsed.value.object.get("displayName")) |v| (if (v == .string) v.string else "-") else "-";
-        const mime_type = if (parsed.value.object.get("mimeType")) |v| (if (v == .string) v.string else "-") else "-";
-
-        std.debug.print("Name:     {s}\n", .{name});
-        std.debug.print("Display:  {s}\n", .{display});
-        std.debug.print("State:    {s}\n", .{state});
-        std.debug.print("MIME:     {s}\n", .{mime_type});
-        std.debug.print("URI:      {s}\n", .{uri});
+        inline for (.{ .{ "Name:     ", "name" }, .{ "Display:  ", "displayName" }, .{ "State:    ", "state" }, .{ "MIME:     ", "mimeType" }, .{ "URI:      ", "uri" } }) |field|
+            std.debug.print("{s}{f}\n", .{ field[0], reply.line(reply.text(parsed.value, .{field[1]}) orelse "-") });
     } else if (std.mem.eql(u8, subcmd, "wait")) {
-        if (args.len < 4) {
-            std.debug.print("Error: 'gemini-file wait' requires a file name (e.g., files/abc123)\n", .{});
-            return;
-        }
-        std.debug.print("Waiting for {s} to become ACTIVE...\n", .{args[3]});
-        const uri = client.waitForFile(args[3], 60) catch |err| {
-            std.debug.print("Error: {}\n", .{err});
-            return;
-        };
+        const name = try fourth(args, a_name);
+        std.debug.print("Waiting for {s} to become ACTIVE...\n", .{name});
+        const uri = client.waitForFile(name, 60) catch |err| return told("waiting for file", err);
         defer allocator.free(uri);
-        std.debug.print("Ready: {s}\n", .{uri});
+        std.debug.print("Ready: {f}\n", .{reply.line(uri)});
     } else if (std.mem.eql(u8, subcmd, "list")) {
-        const response = client.listFiles() catch |err| {
-            std.debug.print("Error listing files: {}\n", .{err});
-            return;
-        };
+        const response = client.listFiles() catch |err| return told("listing files", err);
         defer allocator.free(response);
-
-        const parsed = std.json.parseFromSlice(
-            std.json.Value,
-            allocator,
-            response,
-            .{ .allocate = .alloc_always },
-        ) catch {
-            std.debug.print("{s}\n", .{response});
-            return;
-        };
+        const parsed = std.json.parseFromSlice(std.json.Value, allocator, response, .{}) catch return told("listing files", error.InvalidResponse);
         defer parsed.deinit();
-
-        if (parsed.value.object.get("files")) |files| {
-            if (files == .array) {
-                if (files.array.items.len == 0) {
-                    std.debug.print("No files uploaded.\n", .{});
-                    return;
-                }
-                std.debug.print("{s:<30} {s:<20} {s:<12} {s}\n", .{ "Name", "Display Name", "State", "MIME" });
-                std.debug.print("{s}\n", .{&@as([80]u8, @splat('-'))});
-                for (files.array.items) |item| {
-                    const name = if (item.object.get("name")) |v| (if (v == .string) v.string else "?") else "?";
-                    const display = if (item.object.get("displayName")) |v| (if (v == .string) v.string else "?") else "?";
-                    const state = if (item.object.get("state")) |v| (if (v == .string) v.string else "?") else "?";
-                    const mime_type = if (item.object.get("mimeType")) |v| (if (v == .string) v.string else "?") else "?";
-                    std.debug.print("{s:<30} {s:<20} {s:<12} {s}\n", .{ name, display, state, mime_type });
-                }
-            }
-        } else {
-            std.debug.print("{s}\n", .{response});
-        }
+        const files = reply.list(parsed.value, .{"files"});
+        if (files.len == 0) return std.debug.print("No files uploaded.\n", .{});
+        std.debug.print("{s:<30} {s:<20} {s:<12} {s}\n", .{ "Name", "Display Name", "State", "MIME" });
+        std.debug.print("{s}\n", .{&@as([80]u8, @splat('-'))});
+        for (files) |item| std.debug.print("{f} {f} {f} {f}\n", .{
+            reply.padded(reply.text(item, .{"name"}) orelse "?", 30),
+            reply.padded(reply.text(item, .{"displayName"}) orelse "?", 20),
+            reply.padded(reply.text(item, .{"state"}) orelse "?", 12),
+            reply.line(reply.text(item, .{"mimeType"}) orelse "?"),
+        });
     } else if (std.mem.eql(u8, subcmd, "delete")) {
-        if (args.len < 4) {
-            std.debug.print("Error: 'gemini-file delete' requires a file name (e.g., files/abc123)\n", .{});
-            return;
-        }
-        client.deleteFile(args[3]) catch |err| {
-            std.debug.print("Error deleting file: {}\n", .{err});
-            return;
-        };
-        std.debug.print("Deleted: {s}\n", .{args[3]});
+        const name = try fourth(args, a_name);
+        client.deleteFile(name) catch |err| return told("deleting file", err);
+        std.debug.print("Deleted: {s}\n", .{name});
     } else {
         std.debug.print("Unknown gemini-file command: {s}\n", .{subcmd});
         printGeminiFileHelp();
+        return error.UnknownCommand;
     }
 }
 
@@ -1095,15 +873,9 @@ fn runEmbedCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
         return;
     }
 
-    const api_key_ptr = std.c.getenv("GEMINI_API_KEY") orelse std.c.getenv("GOOGLE_GENAI_API_KEY");
-    if (api_key_ptr == null) {
-        std.debug.print("Error: GEMINI_API_KEY not set\n", .{});
-        return;
-    }
-    const api_key = std.mem.span(api_key_ptr.?);
-
-    var client = try cli.ai.GeminiClient.init(allocator, api_key);
+    var client = try cli.ai.GeminiClient.init(allocator, try keyOf(&.{ "GEMINI_API_KEY", "GOOGLE_GENAI_API_KEY" }));
     defer client.deinit();
+    client.http_client.request_timeout_ns = longest_ns;
 
     // Parse options
     var task_type: ?cli.ai.common.EmbeddingTaskType = null;
@@ -1119,7 +891,7 @@ fn runEmbedCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: --task requires a value\n", .{});
-                return;
+                return error.InvalidArgument;
             }
             task_type = cli.ai.common.EmbeddingTaskType.fromString(args[i]);
             if (task_type == null) {
@@ -1128,17 +900,17 @@ fn runEmbedCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
                 std.debug.print("       retrieval_document, retrieval_query, code_retrieval_query,\n", .{});
                 std.debug.print("       question_answering, fact_verification\n", .{});
                 std.debug.print("Short: similarity, search, document, code, qa, fact\n", .{});
-                return;
+                return error.InvalidArgument;
             }
         } else if (std.mem.eql(u8, arg, "--dim") or std.mem.eql(u8, arg, "-d")) {
             i += 1;
             if (i >= args.len) {
                 std.debug.print("Error: --dim requires a value (128-3072)\n", .{});
-                return;
+                return error.InvalidArgument;
             }
             dimensionality = std.fmt.parseInt(u32, args[i], 10) catch {
                 std.debug.print("Error: Invalid dimension '{s}'\n", .{args[i]});
-                return;
+                return error.InvalidArgument;
             };
         } else if (std.mem.eql(u8, arg, "--json")) {
             json_output = true;
@@ -1153,38 +925,22 @@ fn runEmbedCommand(allocator: std.mem.Allocator, args: []const []const u8) !void
     if (texts.items.len == 0) {
         std.debug.print("Error: No text provided\n", .{});
         printEmbedHelp();
-        return;
+        return error.MissingArgument;
     }
 
-    const results = client.embedContent(texts.items, task_type, dimensionality) catch |err| {
-        std.debug.print("Error generating embeddings: {}\n", .{err});
-        return;
-    };
+    const results = client.embedContent(texts.items, task_type, dimensionality) catch |err| return told("generating embeddings", err);
     defer {
         for (results) |*r| @constCast(r).deinit();
         allocator.free(results);
     }
 
+    for (results) |r| for (r.values) |v| if (!std.math.isFinite(v)) return told("generating embeddings", error.InvalidResponse);
     if (json_output) {
-        // JSON output for programmatic use
-        std.debug.print("[", .{});
-        for (results, 0..) |result, ri| {
-            if (ri > 0) std.debug.print(",", .{});
-            std.debug.print("\n  {{\"text\":", .{});
-            // Print escaped text
-            const escaped = cli.ai.common.escapeJsonString(allocator, texts.items[ri]) catch {
-                std.debug.print("\"?\"", .{});
-                continue;
-            };
-            defer allocator.free(escaped);
-            std.debug.print("\"{s}\",\"dimensions\":{d},\"values\":[", .{ escaped, result.values.len });
-            for (result.values, 0..) |v, vi| {
-                if (vi > 0) std.debug.print(",", .{});
-                std.debug.print("{d:.8}", .{v});
-            }
-            std.debug.print("]}}", .{});
-        }
-        std.debug.print("\n]\n", .{});
+        const Row = struct { text: []const u8, dimensions: usize, values: []const f64 };
+        const rows = try allocator.alloc(Row, results.len);
+        defer allocator.free(rows);
+        for (rows, results, texts.items) |*row, r, t| row.* = .{ .text = t, .dimensions = r.values.len, .values = r.values };
+        try reply.printJson(allocator, rows);
     } else {
         // Human-readable output
         for (results, 0..) |result, ri| {
