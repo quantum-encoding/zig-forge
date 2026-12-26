@@ -19,6 +19,8 @@ Each row breaks one check in the source; `red` means that the named tests then f
 | `src/cipher.zig` | GCM counter in the wrong bytes | recordings | red |
 | `src/kex.zig` | hybrid secrets in the wrong order | recordings | red |
 | `src/kex.zig` | hybrid secret as an mpint | recordings | red |
+| `src/kex.zig` | an exchange with any host key has a hash | transport | red |
+| `src/transport.zig` | the host key's holder is given the hash alone | transport | red |
 | `src/kex.zig` | point of small order accepted | anchors | red |
 | `src/kex.zig` | client value of the wrong length | hostile | red |
 | `src/kex.zig` | exchange hash leaves out a KEXINIT | recordings | red |

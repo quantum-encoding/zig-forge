@@ -104,6 +104,63 @@ test "every method with every cipher, byte by byte and at once" {
     };
 }
 
+/// A host key whose holder makes the hash itself.
+const Holder = struct {
+    key: ssh.keys.PrivateKey,
+    /// Whose exchanges it signs.
+    only: ssh.keys.PublicKey,
+    signed: usize = 0,
+
+    fn signer(h: *const Holder) ssh.keys.Signer {
+        return .{ .public = h.key.publicKey(), .context = h, .signFn = never, .exchangeFn = sign };
+    }
+
+    fn never(_: *const anyopaque, _: []const u8) error{SigningFailed}![64]u8 {
+        return error.SigningFailed;
+    }
+
+    fn sign(context: *const anyopaque, transcript: *const ssh.kex.Transcript, shared: *const ssh.kex.Shared) error{SigningFailed}![64]u8 {
+        const h: *Holder = @ptrCast(@alignCast(@constCast(context)));
+        var buf: [8192]u8 = undefined;
+        var w: ssh.wire.Writer = .init(&buf);
+        transcript.write(shared, &w) catch return error.SigningFailed;
+        const hash = ssh.kex.hashFor(w.written(), &h.only.blob()) orelse return error.SigningFailed;
+        h.signed += 1;
+        return h.key.signer().sign(&hash);
+    }
+};
+
+test "a host key's holder is given the exchange, and signs none of another key's" {
+    for (ssh.kex.Method.default_order) |m| {
+        var p: Pair = undefined;
+        try p.init(.{ .methods = &.{m} }, .{});
+        defer p.deinit();
+        var holder: Holder = .{ .key = p.host, .only = p.host.publicKey() };
+        p.server.config.host_key = holder.signer();
+        try p.connect(1 << 20);
+        p.authenticated();
+        try p.client.rekey();
+        try p.client.send("\x50hello");
+        try p.settle(&.{"\x50hello"}, &.{});
+        try expectEqual(2, holder.signed);
+    }
+    var p: Pair = undefined;
+    try p.init(.{}, .{});
+    defer p.deinit();
+    const other: ssh.keys.PrivateKey = try .fromSeed(@splat(8));
+    var holder: Holder = .{ .key = p.host, .only = other.publicKey() };
+    p.server.config.host_key = holder.signer();
+    try expectError(error.SigningFailed, p.connect(1 << 20));
+}
+
+test "a text that is no exchange has no hash" {
+    const four_empty: [16]u8 = @splat(0);
+    try expectEqual(null, ssh.kex.hashFor("", ""));
+    try expectEqual(null, ssh.kex.hashFor(&four_empty, ""));
+    try expectEqual(null, ssh.kex.hashFor(&four_empty ++ "\x00\x00\x00\x02k", "k"));
+    try expect(ssh.kex.hashFor(&four_empty ++ "\x00\x00\x00\x01k", "k") != null);
+}
+
 test "the client's order decides" {
     var p: Pair = undefined;
     try p.init(.{ .ciphers = &.{ .aes256_gcm, .chacha20_poly1305 }, .methods = &.{ .curve25519_sha256, .mlkem768x25519_sha256 } }, .{});
