@@ -15,7 +15,8 @@
 //!
 //! Rows and cells are placed by their `r` reference: Excel leaves blank rows
 //! and cells out of the file, so row 5 can follow row 3. A skipped row is an
-//! empty row in `Sheet.rows`, a skipped cell a null. A row with no values
+//! empty row in `Sheet.rows`, a skipped cell a null. They may come in any
+//! order; of two cells of one reference the later one counts. A row with no values
 //! (a styled but empty row) is not kept unless a later row needs it as
 //! padding, so trailing formatted rows add nothing.
 
@@ -48,7 +49,28 @@ pub const Sheet = struct {
     }
 };
 
+/// What one workbook may expand to. A few hundred bytes can ask for more than
+/// any machine has: a row whose only cell is in the last column, or one long
+/// shared string that every cell uses.
+pub const Budget = struct {
+    /// Bytes of parts unpacked, counted again for each reading.
+    unpacked: u64 = 2 << 30,
+    /// Empty rows and cells put in where the file leaves some out.
+    blanks: u64 = 32 << 20,
+    /// Bytes of cell text, counted for every cell that has it.
+    text: u64 = 1 << 30,
+
+    pub fn take(left: *u64, n: u64) error{TooLarge}!void {
+        if (n > left.*) return error.TooLarge;
+        left.* -= n;
+    }
+};
+
+pub const Error = error{ OutOfMemory, Malformed, TooLarge };
+
 pub const Options = struct {
+    /// What the sheet may still take; without one, a new one.
+    budget: ?*Budget = null,
     /// Cell styles from xl/styles.xml; numbers in a date or time style are
     /// written as ISO 8601 text. Without styles every number stays as stored.
     styles: ?*const styles_mod.Styles = null,
@@ -69,7 +91,9 @@ pub fn parseWorksheetWith(
     xml_data: []const u8,
     shared_strings: *const SharedStrings,
     options: Options,
-) !Sheet {
+) Error!Sheet {
+    var own_budget: Budget = .{};
+    const budget = options.budget orelse &own_budget;
     var rows: std.ArrayListUnmanaged([]const ?[]const u8) = .empty;
     defer rows.deinit(allocator);
 
@@ -101,6 +125,7 @@ pub fn parseWorksheetWith(
     // `r` attribute would be.
     var row_index: usize = 0;
     var next_row_index: usize = 0;
+    var row_is_placed = false;
 
     var cell_type: CellType = .number;
     var cell_col: usize = 0;
@@ -122,19 +147,31 @@ pub fn parseWorksheetWith(
                     current_cells.clearRetainingCapacity();
                     row_has_value = false;
                     row_index = next_row_index;
+                    row_is_placed = false;
                     if (xml.getAttr(e.attrs, "r")) |r| {
                         const n = std.fmt.parseInt(usize, r, 10) catch 0;
-                        if (n >= 1 and n <= max_rows and n - 1 >= next_row_index) row_index = n - 1;
+                        row_is_placed = n >= 1 and n <= max_rows;
+                        if (row_is_placed) row_index = n - 1;
                     }
                     next_row_index = row_index + 1;
                 } else if (std.mem.eql(u8, e.name, "c") and in_row) {
                     in_cell = true;
+                    // Nothing of a cell that was open before: its text is gone.
+                    in_value = false;
+                    in_inline_str = false;
+                    in_inline_t = false;
                     value_text.clearRetainingCapacity();
 
                     // A cell without a usable reference follows the previous one.
                     cell_col = current_cells.items.len;
                     if (xml.getAttr(e.attrs, "r")) |ref| {
                         if (cellColumn(ref)) |col| cell_col = col;
+                        // A row without a number is where its cells say.
+                        if (!row_is_placed) if (cellRow(ref)) |row| {
+                            row_index = row;
+                            next_row_index = row + 1;
+                            row_is_placed = true;
+                        };
                     }
                     cell_style = if (xml.getAttr(e.attrs, "s")) |s|
                         std.fmt.parseInt(usize, s, 10) catch 0
@@ -164,11 +201,25 @@ pub fn parseWorksheetWith(
                 } else if (std.mem.eql(u8, name, "row")) {
                     if (in_row and row_has_value) {
                         // Pad the rows Excel left out, then commit this one.
-                        while (rows.items.len < row_index) try rows.append(allocator, &.{});
-                        const row = try allocator.dupe(?[]const u8, current_cells.items);
-                        errdefer allocator.free(row);
-                        try allocated_rows.append(allocator, row);
-                        try rows.append(allocator, row);
+                        if (rows.items.len <= row_index) {
+                            const missing = row_index + 1 - rows.items.len;
+                            try Budget.take(&budget.blanks, missing - 1);
+                            try rows.appendNTimes(allocator, &.{}, missing);
+                        }
+                        // Rows can come in any order, and one in two parts.
+                        const before = rows.items[row_index];
+                        const cells = current_cells.items;
+                        const row = try allocator.alloc(?[]const u8, @max(before.len, cells.len));
+                        {
+                            errdefer allocator.free(row);
+                            if (before.len != 0) try Budget.take(&budget.blanks, row.len);
+                            try allocated_rows.append(allocator, row);
+                        }
+                        for (row, 0..) |*cell, i| {
+                            cell.* = if (i < cells.len) cells[i] else null;
+                            if (cell.* == null and i < before.len) cell.* = before[i];
+                        }
+                        rows.items[row_index] = row;
                     }
                     in_row = false;
                 } else if (std.mem.eql(u8, name, "c")) {
@@ -189,12 +240,17 @@ pub fn parseWorksheetWith(
                         // Fill gaps (sparse columns). An empty (styled) cell
                         // past the last value adds nothing to the row.
                         if (resolved.value != null or cell_col < current_cells.items.len) {
-                            while (current_cells.items.len <= cell_col) {
-                                try current_cells.append(allocator, null);
+                            if (current_cells.items.len <= cell_col) {
+                                const missing = cell_col + 1 - current_cells.items.len;
+                                try Budget.take(&budget.blanks, missing - 1);
+                                try current_cells.appendNTimes(allocator, null, missing);
                             }
                             current_cells.items[cell_col] = resolved.value;
                         }
-                        if (resolved.value != null) row_has_value = true;
+                        if (resolved.value) |value| {
+                            try Budget.take(&budget.text, value.len);
+                            row_has_value = true;
+                        }
                     }
                     in_cell = false;
                     in_value = false;
@@ -223,6 +279,7 @@ pub fn parseWorksheetWith(
             },
         }
     }
+    try parser.finish();
 
     return .{
         .rows = try allocator.dupe([]const ?[]const u8, rows.items),
@@ -262,21 +319,27 @@ const Resolved = struct {
 fn resolveCell(
     allocator: std.mem.Allocator,
     cell_type: CellType,
-    raw_value: []const u8,
+    text: []const u8,
     shared_strings: *const SharedStrings,
     options: Options,
     style: usize,
-) !Resolved {
+) error{ OutOfMemory, Malformed }!Resolved {
+    const raw_value = switch (cell_type) {
+        .inline_string, .formula_string => text,
+        else => std.mem.trim(u8, text, " \t\r\n"),
+    };
     if (raw_value.len == 0) return .{ .value = null };
 
     switch (cell_type) {
         .shared_string => {
             // raw_value is an index into shared strings
-            const idx = std.fmt.parseInt(usize, raw_value, 10) catch return .{ .value = null };
-            return .{ .value = shared_strings.get(idx) };
+            const idx = std.fmt.parseInt(usize, raw_value, 10) catch return error.Malformed;
+            return .{ .value = shared_strings.get(idx) orelse return error.Malformed };
         },
         .boolean => {
-            return .{ .value = if (std.mem.eql(u8, raw_value, "1")) "true" else "false" };
+            if (std.mem.eql(u8, raw_value, "1") or std.mem.eql(u8, raw_value, "true")) return .{ .value = "true" };
+            if (std.mem.eql(u8, raw_value, "0") or std.mem.eql(u8, raw_value, "false")) return .{ .value = "false" };
+            return error.Malformed;
         },
         .formula_string => {
             const v = try allocator.dupe(u8, raw_value);
@@ -329,6 +392,13 @@ pub fn cellColumn(ref: []const u8) ?usize {
     return col - 1;
 }
 
+/// 0-based row of a cell reference ("B3" → 2), or null without a usable one.
+fn cellRow(ref: []const u8) ?usize {
+    const digits = std.mem.trimStart(u8, ref, "ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    const n = std.fmt.parseInt(usize, digits, 10) catch return null;
+    return if (n >= 1 and n <= max_rows) n - 1 else null;
+}
+
 /// Parse column letters from a cell reference like "B3" → 1, "AA1" → 26.
 /// A reference without letters, or past XFD, reads as column 0.
 pub fn parseCellColumn(ref: []const u8) usize {
@@ -361,8 +431,7 @@ test "parse simple worksheet" {
         \\</worksheet>
     ;
 
-    var ss = try @import("shared_strings.zig").SharedStrings.parse(
-        std.testing.allocator,
+    var ss = try @import("shared_strings.zig").SharedStrings.parse(std.testing.allocator,
         \\<?xml version="1.0"?><sst><si><t>Name</t></si><si><t>Value</t></si></sst>
     );
     defer ss.deinit();
@@ -392,8 +461,7 @@ test "cell value types - string, number, boolean" {
         \\</worksheet>
     ;
 
-    var ss = try @import("shared_strings.zig").SharedStrings.parse(
-        std.testing.allocator,
+    var ss = try @import("shared_strings.zig").SharedStrings.parse(std.testing.allocator,
         \\<?xml version="1.0"?><sst><si><t>Hello</t></si></sst>
     );
     defer ss.deinit();
@@ -401,10 +469,10 @@ test "cell value types - string, number, boolean" {
     var sheet = try parseWorksheet(std.testing.allocator, xml_data, &ss);
     defer sheet.deinit(std.testing.allocator);
 
-    try std.testing.expectEqualStrings("Hello", sheet.rows[0][0].?);     // shared string
-    try std.testing.expectEqualStrings("3.14", sheet.rows[0][1].?);      // number
-    try std.testing.expectEqualStrings("true", sheet.rows[0][2].?);      // boolean
-    try std.testing.expectEqualStrings("Inline", sheet.rows[0][3].?);    // inline string
+    try std.testing.expectEqualStrings("Hello", sheet.rows[0][0].?); // shared string
+    try std.testing.expectEqualStrings("3.14", sheet.rows[0][1].?); // number
+    try std.testing.expectEqualStrings("true", sheet.rows[0][2].?); // boolean
+    try std.testing.expectEqualStrings("Inline", sheet.rows[0][3].?); // inline string
 }
 
 test "sparse cells - null values" {
@@ -420,8 +488,7 @@ test "sparse cells - null values" {
         \\</worksheet>
     ;
 
-    var ss = try @import("shared_strings.zig").SharedStrings.parse(
-        std.testing.allocator,
+    var ss = try @import("shared_strings.zig").SharedStrings.parse(std.testing.allocator,
         \\<?xml version="1.0"?><sst></sst>
     );
     defer ss.deinit();
@@ -430,7 +497,7 @@ test "sparse cells - null values" {
     defer sheet.deinit(std.testing.allocator);
 
     try std.testing.expectEqualStrings("1", sheet.rows[0][0].?);
-    try std.testing.expect(sheet.rows[0][1] == null);  // B1 is empty
+    try std.testing.expect(sheet.rows[0][1] == null); // B1 is empty
     try std.testing.expectEqualStrings("3", sheet.rows[0][2].?);
 }
 

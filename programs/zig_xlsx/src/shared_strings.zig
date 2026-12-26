@@ -39,6 +39,8 @@ pub const SharedStrings = struct {
                 .element_start => |e| {
                     if (std.mem.eql(u8, e.name, "si")) {
                         in_si = true;
+                        // Not one that was open before: its start is past the text's end.
+                        in_t = false;
                         rph_depth = 0;
                         current_text.clearRetainingCapacity();
                     } else if (std.mem.eql(u8, e.name, "rPh") and in_si) {
@@ -72,6 +74,7 @@ pub const SharedStrings = struct {
                 },
             }
         }
+        try parser.finish();
 
         return self;
     }

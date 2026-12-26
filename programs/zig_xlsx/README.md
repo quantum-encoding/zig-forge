@@ -44,6 +44,9 @@ zig-xlsx data.xlsx --headers
 # {"sheets":[{"name":"Sheet1","rows":[{},{"Name":"Alice","Age":"30","Joined":"2026-08-25"}]}]}
 ```
 
+No two keys are equal: a name that is taken gets `_2`, `_3` and so on, and a
+column without a header is called by its letters.
+
 **List sheets**:
 
 ```bash
@@ -51,11 +54,25 @@ zig-xlsx data.xlsx --list
 # {"sheets":["Sheet1","Revenue","Summary"]}
 ```
 
+## Errors
+
+Exit code 0 means that all of the output was written, 1 that something went
+wrong, 2 that the arguments are wrong. A part that is missing, damaged or
+breaks off is an error, never an empty sheet; so are a sheet that `-s` does not
+find, a cell whose shared string does not exist, and an archive that two readers
+could read in two ways (two entries of one name, an entry with another name in
+front of its data).
+
+A small file can ask for a very large result, so a workbook may not have more
+than 2 GiB of unpacked parts, 512 MiB in one of them, 32 Mi blank cells and rows
+between the others, or 1 GiB of text from shared strings and the like. Parts of
+that size with values in them still take several times as much memory.
+
 ## How It Works
 
 - Manual ZIP parsing (EOCD scan + central directory + local file headers)
 - DEFLATE decompression via `std.compress.flate`
-- Hand-written streaming XML parser (no DOM, no dependencies)
+- Hand-written streaming XML parser (no DOM, no dependencies), UTF-8 and UTF-16
 - Handles shared strings (rich text, phonetic runs skipped), inline strings,
   numeric cells, booleans, errors, sparse rows and sparse columns
 - Reads `xl/styles.xml` (cellXfs, custom and built-in number formats) to tell
@@ -76,6 +93,8 @@ and the host frees the output with `xlsx_free(ptr, len)` and its own input with
 cd programs/zig_xlsx
 zig build            # binary at zig-out/bin/zig-xlsx
 zig build test       # unit tests
+zig build fuzz -- SEED SECONDS   # made-up and damaged workbooks
+python3 -I tools/compare.py zig-out/bin/zig-xlsx SECONDS   # against openpyxl
 zig build wasm-web   # zig-out/bin/zig_xlsx_web.wasm
 zig build wasm-test  # the wasm module under Node, one instance for every call
 ```

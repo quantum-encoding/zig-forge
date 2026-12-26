@@ -1,0 +1,32 @@
+# Steps of the readers that refuse nothing, for the tests to notice.
+zip ==> std.ascii.eqlIgnoreCase(a, b) ==> std.mem.eql(u8, a, b)
+zip ==> return exact orelse last; ==> return last;
+zip ==> if (exact != null) return null; ==> 
+xml ==> if (self.pos >= self.run_end) self.run_end ==> self.run_end
+xml ==> plain > self.buf.len ==> plain > 0
+xml ==> &self.buf, !self.in_cdata) ==> &self.buf, true)
+xml ==> self.skipPast(2, "?>"); ==> self.skipPast(2, ">");
+xml ==> self.data, end, ">\"'") ==> self.data, end, ">")
+xml ==> end > name_end and self.data[end - 1] == '/' ==> self.data[end - 1] == '/' and end > name_start + 99
+xml ==> if (raw[eq] != '=') continue; ==> if (raw[eq] != '=') return null;
+xml ==> const colon = std.mem.indexOfScalar(u8, attr.name, ':') orelse continue; ==> const colon = std.mem.indexOfScalar(u8, attr.name, ':') orelse 0;
+xml ==> if (std.mem.eql(u8, attr.name, name)) return attr.value; ==> if (std.mem.endsWith(u8, attr.name, name)) return attr.value;
+shared_strings ==> e.name, "t") and in_si and rph_depth == 0 ==> e.name, "t") and in_si
+styles ==> if (ms >= ms_per_day) { ==> if (ms > ms_per_day) {
+styles ==> if (civil.year > 9999) return null; ==> 
+workbook ==> if (!rel.is_worksheet) continue; ==> 
+workbook ==> if (!std.mem.startsWith(u8, target, "/")) try ==> try
+workbook ==> _ = parts.pop() else ==> {} else
+workbook ==> try xml.decodeAlloc(a, raw_target) ==> raw_target
+worksheet ==> row_index = row; ==> 
+worksheet ==> next_row_index = row + 1; ==> 
+worksheet ==> next_row_index = row_index + 1; ==> next_row_index += 1;
+worksheet ==> if (cell.* == null and i < before.len) cell.* = before[i]; ==> 
+worksheet ==> if (before.len != 0) try Budget.take(&budget.blanks, row.len); ==> 
+worksheet ==> try Budget.take(&budget.text, value.len); ==> _ = value;
+worksheet ==> .inline_string, .formula_string => text, ==> .inline_string => text,
+file ==> try Budget.take(&budget.unpacked, entry.uncompressed_size); ==> 
+file ==> workbook.shared_strings_path orelse "xl/sharedStrings.xml" ==> "xl/sharedStrings.xml"
+file ==> workbook.styles_path orelse "xl/styles.xml" ==> "xl/styles.xml"
+convert ==> readSheetAt(allocator, si, ==> readSheetAt(allocator, 0,
+main ==> [_]bool{ true, false } ==> [_]bool{ false, true }
