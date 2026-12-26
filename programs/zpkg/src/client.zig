@@ -45,6 +45,8 @@ pub const Error = package.Error || tuf.Error || tuf.FetchError || tuf.StoreError
     LoaderNotSeen,
     NoSuchGeneration,
     KernelPathTooLong,
+    /// The filesystem is not known to be sound, or no longer.
+    NotSound,
 };
 
 pub const Config = struct {
@@ -132,10 +134,18 @@ pub const Client = struct {
     kernel_trial: ?KernelTrial = null,
     /// Why `confirm` could not end it. The update is confirmed all the same.
     kernel_trial_error: ?anyerror = null,
+    /// Whether the filesystem is known to be sound. Without it only `collect` deletes.
+    sound: ?Sound = null,
+    /// Why `freeLeftovers` left something where it is, for people.
+    left_alone: []const u8 = "",
     /// `collect` freed what it could, and there is still no room for the configuration that is due.
     configuration_due: bool = false,
 
     pub const KernelTrial = struct { ctx: *anyopaque, end: *const fn (*anyopaque) anyerror!void };
+
+    /// Says whether no block of the filesystem that `folder` is on belongs to two files or is marked as
+    /// free while a file has it, as of now. "No" also when that is not known.
+    pub const Sound = struct { ctx: *anyopaque, maps: *const fn (*anyopaque, folder: []const u8) bool };
 
     fn print(c: *Client, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(c.arena, fmt, args);
@@ -481,7 +491,7 @@ pub const Client = struct {
     }
 
     /// Of a generation the state names by its number only, without its digest.
-    fn databaseOf(c: *Client, number: u64) Error!Database {
+    pub fn databaseOf(c: *Client, number: u64) Error!Database {
         const text = try c.fs.readFile(c.arena, try c.print(base ++ "/gen/{d}/db.json", .{number}), limits.max_db) orelse return error.DatabaseDamaged;
         const db = try c.parseDatabase(text);
         return if (db.number == number) db else error.DatabaseDamaged;
@@ -775,7 +785,7 @@ pub const Client = struct {
         return bad.items;
     }
 
-    fn checkPackage(c: *Client, p: Package) Error![]const []const u8 {
+    pub fn checkPackage(c: *Client, p: Package) Error![]const []const u8 {
         var bad: std.ArrayList([]const u8) = .empty;
         const dir = try c.print(base ++ "/store/{s}", .{p.store});
         const m = c.loadManifest(p) catch |e| {
@@ -854,6 +864,130 @@ pub const Client = struct {
             c.kernel_trial_error = e;
         };
         return s.target.number;
+    }
+
+    // ---- the leftovers of interrupted operations ----
+
+    /// Before an operation that needs room: delete what interrupted ones left, one at a time and each
+    /// flushed. Much less than `collect` deletes, and only while `sound` says yes: where a block belongs to
+    /// two files, deleting one of them breaks the other. Whatever is not as expected stays, and
+    /// `left_alone` says why; the operation can go on all the same.
+    pub fn freeLeftovers(c: *Client) Error!usize {
+        c.left_alone = "";
+        const sound = c.sound orelse return 0;
+        if (!sound.maps(sound.ctx, base ++ "/dl")) return 0;
+        const s = try c.finishPlan(try c.loadState());
+        if (s.status == .trial) return 0;
+        const found = c.findLeftovers(s) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            if (c.left_alone.len == 0) c.left_alone = try c.print("{t}", .{e});
+            return 0;
+        };
+        for (found, 0..) |path, n| {
+            c.removeSound(sound, path, limits.max_path_depth + 2) catch |e| {
+                if (e == error.OutOfMemory) return error.OutOfMemory;
+                c.left_alone = try c.print("{s}: {t}", .{ path, e });
+                return n;
+            };
+        }
+        return found.len;
+    }
+
+    /// Paths, in the order in which they may go.
+    fn findLeftovers(c: *Client, s: State) Error![]const []const u8 {
+        for ([_][]const u8{ "", "/dl", "/gen", "/store" }) |d| {
+            const st = try c.fs.lstat(try c.print(base ++ "{s}", .{d}));
+            if (st == null or st.?.kind != .dir) return c.leaveAlone(try c.print(base ++ "{s} is no directory", .{d}));
+        }
+        var out: std.ArrayList([]const u8) = .empty;
+        for (try c.fs.list(c.arena, base ++ "/dl")) |e| {
+            const number = std.mem.cutSuffix(u8, e.name, ".zpk") orelse continue;
+            if (e.kind == .file and ownNumber(number) != null) try out.append(c.arena, try c.print(base ++ "/dl/{s}", .{e.name}));
+        }
+
+        // What the state names has to be there, as it was committed.
+        for ([_]state.Generation{ s.target, s.good }) |g| if (g.number != 0) {
+            _ = c.loadDatabase(g) catch |e| return c.notUnderstood(e, g.number);
+        };
+        for ([_]u64{ s.booted, s.config }) |n| if (n != 0) {
+            _ = c.databaseOf(n) catch |e| return c.notUnderstood(e, n);
+        };
+        // Then whatever else is there. One that cannot be read was never committed if it is the newest of
+        // all: commits come in the order of the numbers. An older one may have been, and the disk damaged it.
+        var above = @max(s.target.number, s.good.number, s.booted, s.config, s.failed);
+        var broken: std.ArrayList(u64) = .empty;
+        var used: std.array_hash_map.String(void) = .empty;
+        for (try c.fs.list(c.arena, base ++ "/gen")) |e| {
+            const n = ownNumber(e.name) orelse return c.leaveAlone(try c.print(base ++ "/gen/{s} is not zpkg's", .{e.name}));
+            if (e.kind != .dir) return c.leaveAlone(try c.print(base ++ "/gen/{s} is no directory", .{e.name}));
+            if (try c.unfinished(n)) {
+                try broken.append(c.arena, n);
+                continue;
+            }
+            const db = c.databaseOf(n) catch |err| return c.notUnderstood(err, n);
+            for (db.packages) |p| try used.put(c.arena, p.store, {});
+            above = @max(above, n);
+        }
+        for (broken.items) |n| {
+            if (n <= above) return c.leaveAlone(try c.print("generation {d} cannot be read", .{n}));
+            try out.append(c.arena, try c.print(base ++ "/gen/{d}", .{n}));
+        }
+
+        for (try c.fs.list(c.arena, base ++ "/store")) |e| {
+            if (used.contains(e.name) or e.kind != .dir) continue;
+            const dash = std.mem.indexOfScalar(u8, e.name, '-') orelse continue;
+            if (ownNumber(e.name[0..dash]) != null and plainName(e.name)) try out.append(c.arena, try c.print(base ++ "/store/{s}", .{e.name}));
+        }
+        return out.items;
+    }
+
+    fn notUnderstood(c: *Client, e: Error, number: u64) Error {
+        if (e != error.OutOfMemory) c.left_alone = try c.print("generation {d} is not as this zpkg would have written it", .{number});
+        return e;
+    }
+
+    fn leaveAlone(c: *Client, why: []const u8) Error {
+        c.left_alone = why;
+        return error.DatabaseDamaged;
+    }
+
+    /// Whether a generation has no database, or half of one. JSON that says something else than expected
+    /// is not that: a newer zpkg may have written it.
+    fn unfinished(c: *Client, number: u64) Error!bool {
+        const path = try c.print(base ++ "/gen/{d}/db.json", .{number});
+        const st = try c.fs.lstat(path) orelse return true;
+        if (st.kind != .file or st.size > limits.max_db) return false;
+        const text = try c.fs.readFile(c.arena, path, limits.max_db) orelse return false;
+        return !try std.json.validate(c.arena, text);
+    }
+
+    /// A number as zpkg writes it.
+    fn ownNumber(text: []const u8) ?u64 {
+        if (text.len == 0 or text[0] == '0') return null;
+        for (text) |ch| if (!std.ascii.isDigit(ch)) return null;
+        return std.fmt.parseInt(u64, text, 10) catch null;
+    }
+
+    fn plainName(name: []const u8) bool {
+        return name.len != 0 and !std.mem.eql(u8, name, ".") and !std.mem.eql(u8, name, "..") and std.mem.indexOfAny(u8, name, "/\x00") == null;
+    }
+
+    /// `path` and what is below it. No link is followed, and the question is asked before each name goes:
+    /// the kernel may have met damage since the last one.
+    fn removeSound(c: *Client, sound: Sound, path: []const u8, depth: usize) Error!void {
+        const st = try c.fs.lstat(path) orelse return;
+        const folder = vfs.parentOf(path);
+        if (st.kind == .dir) {
+            if (depth == 0) return error.IoFailed;
+            for (try c.fs.list(c.arena, path)) |e| {
+                if (!plainName(e.name)) return error.IoFailed;
+                try c.removeSound(sound, try c.print("{s}/{s}", .{ path, e.name }), depth - 1);
+            }
+        }
+        if (!sound.maps(sound.ctx, folder)) return error.NotSound;
+        if (st.kind == .dir) try c.fs.rmdir(path) else try c.fs.unlink(path);
+        // The leftover itself, once nothing is in it.
+        if (std.mem.count(u8, path, "/") == 2) try c.fs.syncDir(folder);
     }
 
     /// Delete what no kept generation uses, the remains of interrupted operations included.

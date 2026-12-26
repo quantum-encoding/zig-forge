@@ -1,0 +1,250 @@
+//! What zpkg deletes by itself, and what it leaves alone.
+
+const std = @import("std");
+const zpkg = @import("root.zig");
+const world = @import("world.zig");
+const testing = std.testing;
+const vfs = zpkg.vfs;
+const World = world.World;
+
+/// Generations 1 (empty), 2 (libgreet 1.0.0) and 3 (1.1.0), 3 running; and three leftovers.
+fn machine(w: *World) !void {
+    try w.start(&.{world.lib1});
+    errdefer w.end();
+    _ = try w.install(&.{"libgreet"});
+    try w.repo.publish(&.{world.lib2});
+    _ = try w.upgrade();
+    const fs = w.disk.fs();
+    try fs.writeNew("zpkg/dl/7.zpk", 0o600, "half a package");
+    try fs.mkdirNew("zpkg/gen/9");
+    try fs.mkdirNew("zpkg/gen/9/tree");
+    try fs.writeNew("zpkg/gen/9/db.json", 0o644, "{\"format\":1,\"num");
+    try fs.mkdirNew("zpkg/store/9-new-1.0.0");
+    try fs.writeNew("zpkg/store/9-new-1.0.0/new", 0o755, "new");
+}
+const in_machine = 3;
+/// Names in them, with their own: each is asked about.
+const names_in_machine = 1 + 3 + 2;
+
+fn stays(w: *World, why: []const u8) !void {
+    const before = w.disk.log.items.len;
+    var kernel: world.Kernel = .{};
+    w.c.sound = kernel.sound();
+    w.c.left_alone = "";
+    try testing.expectEqual(0, try w.c.freeLeftovers());
+    try testing.expectEqual(before, w.disk.log.items.len);
+    if (std.mem.indexOf(u8, w.c.left_alone, why) == null) {
+        std.debug.print("said: {s}\n", .{w.c.left_alone});
+        return error.OtherReason;
+    }
+}
+
+test "leftovers go, each flushed, and what can be gone back to stays" {
+    var w: World = .{ .arena = undefined };
+    try machine(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    var kernel: world.Kernel = .{};
+    w.c.sound = kernel.sound();
+    const from = w.disk.log.items.len;
+    try testing.expectEqual(in_machine, try w.c.freeLeftovers());
+    try testing.expectEqualStrings("", w.c.left_alone);
+    try testing.expectEqual(0, try world.leftovers(a, &w.c));
+    try testing.expectEqual(3, (try world.whole(a, &w.c)).len);
+    // The first question is whether to look at all.
+    try testing.expectEqual(1 + names_in_machine, kernel.asked);
+    var flushed: usize = 0;
+    for (w.disk.log.items[from..]) |op| flushed += @intFromBool(op.settled);
+    try testing.expectEqual(in_machine, flushed);
+    try testing.expectEqual(0, try w.c.freeLeftovers());
+    _ = try w.c.rollback(2);
+    try world.expectNames("libgreet 1.0.0", a, &w.c);
+}
+
+test "nothing goes unless the kernel says yes, and nothing more once it no longer does" {
+    var w: World = .{ .arena = undefined };
+    try machine(&w);
+    defer w.end();
+    const from = w.disk.log.items.len;
+    w.c.sound = null;
+    try testing.expectEqual(0, try w.c.freeLeftovers());
+    for (0..names_in_machine + 1) |yes| {
+        var d = try w.disk.settle(w.arena.allocator());
+        const before = d.log.items.len;
+        var c = world.clientOn(w.arena.allocator(), &d);
+        var kernel: world.Kernel = .{ .left = yes };
+        c.sound = kernel.sound();
+        _ = try c.freeLeftovers();
+        try testing.expectEqual(yes -| 1, d.log.items.len - before);
+        try testing.expectEqual(yes + 1, kernel.asked);
+        try testing.expectEqual(yes != 0, std.mem.indexOf(u8, c.left_alone, "NotSound") != null);
+    }
+    try testing.expectEqual(from, w.disk.log.items.len);
+}
+
+test "a generation that cannot be read is a leftover only if it is the newest of all" {
+    var w: World = .{ .arena = undefined };
+    try machine(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    const fs = w.c.fs;
+    // Older than what the state names.
+    const old = try world.read(&w.c, "zpkg/gen/1/db.json");
+    try fs.unlink("zpkg/gen/1/db.json");
+    try stays(&w, "generation 1 cannot be read");
+    try fs.writeNew("zpkg/gen/1/db.json", 0o644, old);
+    // Newer than that, and a whole one is newer still.
+    const ten = try std.mem.replaceOwned(u8, a, try world.read(&w.c, "zpkg/gen/3/db.json"), "\"number\": 3", "\"number\": 10");
+    try testing.expect(std.mem.indexOf(u8, ten, "10") != null);
+    try fs.mkdirNew("zpkg/gen/10");
+    try fs.writeNew("zpkg/gen/10/db.json", 0o644, ten);
+    try stays(&w, "generation 9 cannot be read");
+    // An update that was given up counts as named.
+    try fs.removeTree(a, "zpkg/gen/10", 3);
+    var s = try w.c.loadState();
+    s.failed = 9;
+    const pair: zpkg.slots.Pair = .{ .fs = fs, .path = zpkg.state.path, .max = zpkg.state.State.encoded_len, .fixed = zpkg.state.file_size };
+    try pair.write(a, &s.encode());
+    try stays(&w, "generation 9 cannot be read");
+}
+
+test "nothing goes while something is there that zpkg does not understand" {
+    var w: World = .{ .arena = undefined };
+    try machine(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    const fs = w.c.fs;
+    // Of a newer zpkg, or with another number than its folder.
+    for ([_][]const u8{ "{\"format\":2,\"number\":9,\"things\":[]}", "{\"format\":1,\"number\":8,\"packages\":[]}" }) |text| {
+        try fs.unlink("zpkg/gen/9/db.json");
+        try fs.writeNew("zpkg/gen/9/db.json", 0o644, text);
+        try stays(&w, "generation 9 is not as");
+    }
+    try fs.removeTree(a, "zpkg/gen/9", 3);
+    try fs.mkdirNew("zpkg/gen/old");
+    try stays(&w, "gen/old is not zpkg's");
+    try fs.rmdir("zpkg/gen/old");
+    // The generation that runs is not as it was committed.
+    const path = "zpkg/gen/3/db.json";
+    const text = try world.read(&w.c, path);
+    try fs.unlink(path);
+    try fs.writeNew(path, 0o644, "{\"format\":1,\"number\":3,\"packages\":[]}");
+    try stays(&w, "generation 3 is not as");
+    try fs.unlink(path);
+    try fs.writeNew(path, 0o644, text);
+    w.c.sound = world.says_yes.sound();
+    try testing.expectEqual(2, try w.c.freeLeftovers());
+}
+
+test "nothing goes during a trial" {
+    var w: World = .{ .arena = undefined };
+    try world.booted(&w);
+    defer w.end();
+    _ = try w.upgrade();
+    try w.c.fs.writeNew("zpkg/dl/7.zpk", 0o600, "half");
+    try stays(&w, "");
+}
+
+/// A folder that lists names no filesystem should have.
+const Hostile = struct {
+    var real: *const vfs.Fs.VTable = undefined;
+    var folder: []const u8 = "";
+    var name: []const u8 = "";
+    var kind: vfs.Kind = .dir;
+    /// Something was looked at by a path that goes up. The simulated disk has no `..`; a real one has.
+    var strayed = false;
+
+    fn lstat(ctx: *anyopaque, path: []const u8) vfs.Error!?vfs.Stat {
+        if (std.mem.indexOf(u8, path, "..") != null) strayed = true;
+        return real.lstat(ctx, path);
+    }
+
+    fn list(ctx: *anyopaque, a: std.mem.Allocator, path: []const u8) vfs.Error![]vfs.Entry {
+        const got = try real.list(ctx, a, path);
+        if (!std.mem.eql(u8, path, folder)) return got;
+        const out = try a.alloc(vfs.Entry, got.len + 1);
+        @memcpy(out[0..got.len], got);
+        out[got.len] = .{ .name = name, .kind = kind };
+        return out;
+    }
+};
+
+test "no name leads out of the three folders, and no link is followed" {
+    var w: World = .{ .arena = undefined };
+    try machine(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    const fs = w.c.fs;
+    try fs.mkdirNew("home");
+    try fs.writeNew("home/letter", 0o600, "mine");
+    // Links in a leftover go; what they lead to stays. Names that zpkg does not give stay.
+    try fs.symlink("../../../home", "zpkg/store/9-new-1.0.0/out");
+    try fs.symlink("../../home", "zpkg/store/8-link-1.0.0");
+    try fs.mkdirNew("zpkg/store/mine");
+    try fs.writeNew("zpkg/dl/notes", 0o600, "mine");
+    try fs.writeNew("zpkg/dl/notes.zpk", 0o600, "mine");
+    const table = fs.vtable.*;
+    Hostile.real = &table;
+    var changed = table;
+    changed.list = Hostile.list;
+    changed.lstat = Hostile.lstat;
+    w.c.fs = .{ .ctx = fs.ctx, .vtable = &changed };
+    w.c.sound = world.says_yes.sound();
+    const cases = [_]struct { []const u8, []const u8, vfs.Kind }{
+        // First, while that leftover is there: a name like these keeps it from going.
+        .{ "zpkg/store/9-new-1.0.0", "../../../home/letter", .file },
+        .{ "zpkg/store/9-new-1.0.0", "..", .dir },
+        .{ "zpkg/dl", "../../home/letter", .file },
+        .{ "zpkg/store", "5-x/../../../home", .dir },
+        .{ "zpkg/store", "..", .dir },
+    };
+    for (cases) |case| {
+        Hostile.folder, Hostile.name, Hostile.kind = case;
+        _ = try w.c.freeLeftovers();
+        try testing.expect(!Hostile.strayed);
+        try testing.expectEqualStrings("mine", try world.read(&w.c, "home/letter"));
+        try testing.expect(try fs.lstat("zpkg/store") != null);
+    }
+    Hostile.folder = "";
+    _ = try w.c.freeLeftovers();
+    try testing.expectEqualStrings("", w.c.left_alone);
+    try testing.expect(try fs.lstat("zpkg/store/9-new-1.0.0") == null);
+    for ([_][]const u8{ "zpkg/store/mine", "zpkg/dl/notes", "zpkg/dl/notes.zpk", "zpkg/store/8-link-1.0.0", "home/letter" }) |p| try testing.expect(try fs.lstat(p) != null);
+    try testing.expectEqual(3, (try world.whole(a, &w.c)).len);
+}
+
+test "a folder that is a link is not looked into" {
+    for ([_][]const u8{ "zpkg/dl", "zpkg/store" }) |folder| {
+        var w: World = .{ .arena = undefined };
+        try w.start(&.{world.lib1});
+        defer w.end();
+        const fs = w.c.fs;
+        try fs.mkdirNew("home");
+        try fs.writeNew("home/7.zpk", 0o600, "mine");
+        try fs.mkdirNew("home/7-mine-1.0.0");
+        try fs.rmdir(folder);
+        try fs.symlink("../home", folder);
+        try stays(&w, "is no directory");
+    }
+}
+
+test "a deletion that fails is the last" {
+    var w: World = .{ .arena = undefined };
+    try machine(&w);
+    defer w.end();
+    w.c.sound = world.says_yes.sound();
+    const fs = w.c.fs;
+    var changed = fs.vtable.*;
+    changed.rmdir = struct {
+        fn no(_: *anyopaque, _: []const u8) vfs.Error!void {
+            return error.IoFailed;
+        }
+    }.no;
+    w.c.fs = .{ .ctx = fs.ctx, .vtable = &changed };
+    // The download goes; then a folder of the generation does not.
+    try testing.expectEqual(1, try w.c.freeLeftovers());
+    try testing.expectEqualStrings("zpkg/gen/9: IoFailed", w.c.left_alone);
+    try testing.expect(try fs.lstat("zpkg/store/9-new-1.0.0/new") != null);
+    w.c.fs = fs;
+    try testing.expectEqual(in_machine - 1, try w.c.freeLeftovers());
+}

@@ -302,11 +302,13 @@ const Op = union(enum) { install: []const u8, remove: []const u8, upgrade, rollb
 fn perform(op: Op, c: *Client, repo: *world.Repo) !void {
     switch (op) {
         .install => |name| {
+            _ = try c.freeLeftovers();
             var u = try c.refresh(repo.fetcher());
             _ = try c.install(&u, &.{.{ .name = name }});
         },
         .remove => |name| _ = try c.remove(&.{name}),
         .upgrade => {
+            _ = try c.freeLeftovers();
             var u = try c.refresh(repo.fetcher());
             _ = try c.upgrade(&u);
         },
@@ -322,9 +324,11 @@ const Machine = struct {
     a: Allocator,
     disk: *Disk,
     loader: bool,
+    /// Whether the kernel vouches for the filesystem.
+    sound: bool = false,
 
     fn client(m: Machine) Client {
-        return .{ .arena = m.a, .fs = m.disk.fs(), .now = world.now, .config = .{ .arch = "x86_64", .has_loader = m.loader } };
+        return .{ .arena = m.a, .fs = m.disk.fs(), .now = world.now, .config = .{ .arch = "x86_64", .has_loader = m.loader }, .sound = if (m.sound) world.says_yes.sound() else null };
     }
 
     /// Power on: the loader, then zpkg-init. The power may fail there too.
@@ -437,7 +441,7 @@ const Life = struct {
 
         // The same without a fault, on a copy.
         var other = try l.m.disk.copy(l.a);
-        const twin: Machine = .{ .a = l.a, .disk = &other, .loader = l.m.loader };
+        const twin: Machine = .{ .a = l.a, .disk = &other, .loader = l.m.loader, .sound = l.m.sound };
         const before = try twin.seen();
         const may_before = try startable(twin);
         // What is not flushed may be lost: then it is as before that.
@@ -450,11 +454,16 @@ const Life = struct {
         const after = try twin.seen();
         const may_after = try startable(twin);
 
+        // Only gc takes away what can be gone back to.
+        var c4 = l.m.client();
+        const whole = if (op == .collect) &.{} else try world.whole(l.a, &c4);
+
         const fault: Fault = if (r.uintLessThan(u8, 3) == 0) .none else r.enumValue(Fault);
         l.m.disk.arm(fault, r.uintAtMost(usize, changes));
         var c = l.m.client();
         const done = if (perform(op, &c, &l.repo)) |_| true else |e| if (l.m.disk.hit or refusal(op, e)) false else return e;
         const hit = l.m.disk.hit;
+        var collected = op == .collect;
         // On a disk that stays full a person runs gc, and the power may fail there too.
         if (l.m.disk.full and r.boolean()) {
             l.m.disk.hit = false;
@@ -462,6 +471,7 @@ const Life = struct {
             l.m.disk.left = r.uintLessThan(usize, 40);
             var c3 = l.m.client();
             _ = c3.collect() catch |e| if (!l.m.disk.off) return e;
+            collected = true;
         }
         const off = l.m.disk.off;
         l.m.disk.clear();
@@ -484,6 +494,14 @@ const Life = struct {
             std.debug.print("{d}: {t} {t} at {d} of {d}, hit {}, done {}: {s} | target {d} good {d} booted {d} config {d} plan {d} {t}\n", .{ n, op, fault, l.m.disk.left, changes, hit, done, got, t.target.number, t.good.number, t.booted, t.config, t.plan, t.status });
         }
         try l.check();
+        if (collected) return;
+        c4 = l.m.client();
+        const still = try world.whole(l.a, &c4);
+        for (whole) |g| {
+            for (still) |h| {
+                if (std.mem.eql(u8, g, h)) break;
+            } else return error.GenerationLost;
+        }
     }
 
     /// What a restart may come up with: the target, or after enough failed starts the good one.
@@ -525,7 +543,7 @@ pub fn life(gpa: Allocator, seed: u64) !void {
     var prng: std.Random.DefaultPrng = .init(seed);
     const r = prng.random();
     var disk: Disk = try .init(a, r);
-    var l: Life = .{ .a = a, .repo = try .init(a), .m = .{ .a = a, .disk = &disk, .loader = r.boolean() } };
+    var l: Life = .{ .a = a, .repo = try .init(a), .m = .{ .a = a, .disk = &disk, .loader = r.boolean(), .sound = r.boolean() } };
     var published: usize = 1 + r.uintLessThan(usize, 4);
     try l.repo.publish(universe[0..published]);
     try disk.fs().mkdirNew("run");

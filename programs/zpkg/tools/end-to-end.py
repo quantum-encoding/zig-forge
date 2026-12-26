@@ -198,6 +198,13 @@ def main():
         os.chmod(f"{root}/zpkg/lock", 0o600)
     expect("an unknown package", ["install", "nothing"], 1, "no version of nothing")
 
+    put("root/zpkg/dl/99.zpk", b"half a package")
+    expect("an install where the kernel says nothing of the disk", ["install", "hello"], 0, "+ hello 2.0.0")
+    check("leaves the leftovers alone", os.path.exists(f"{root}/zpkg/dl/99.zpk"))
+    expect("and gc does not", ["gc"], 0, "deleted")
+    check("so that they are gone", not os.path.exists(f"{root}/zpkg/dl/99.zpk"))
+    expect("remove once more", ["remove", "hello"], 0, "- hello 2.0.0")
+
     # A disk that is really full: a tmpfs of 1 MiB, in a namespace of its own.
     put("src/large/share/large", bytes(3 << 20))
     repo_tool("pack", f"{work}/src/large", f"{work}/pkg", "--name", "large", "--version", "1.0.0", "--arch", "any")

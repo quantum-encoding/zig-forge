@@ -5,6 +5,7 @@ const builtin = @import("builtin");
 const zpkg = @import("zpkg");
 const os = @import("os.zig");
 const trial = @import("trial.zig");
+const sound = @import("sound.zig");
 const fetch = @import("fetch.zig");
 const Io = std.Io;
 
@@ -97,6 +98,8 @@ fn run(app: *App, init: std.process.Init) !void {
         .config = .{ .arch = app.arch, .has_loader = on_zigix and std.mem.eql(u8, app.root, "/") },
     };
     active = &c;
+    var maps: sound.Maps = .{ .root = dir.handle };
+    c.sound = .{ .ctx = &maps, .maps = sound.Maps.ask };
 
     const Command = enum { init, update, install, remove, upgrade, rollback, list, search, verify, status, confirm, activate, gc };
     const what = std.meta.stringToEnum(Command, command) orelse return app.fail("unknown command {s}", .{command});
@@ -138,10 +141,12 @@ fn run(app: *App, init: std.process.Init) !void {
         .install => {
             const requests = try app.arena.alloc(zpkg.client.Request, rest.len);
             for (rest, requests) |text, *r| r.* = zpkg.client.Request.parse(text) catch return app.fail("not a package: {s}", .{text});
+            try free(app, &c);
             var u = try refresh(app, &c);
             try show(app, try c.install(&u, requests));
         },
         .upgrade => {
+            try free(app, &c);
             var u = try refresh(app, &c);
             try show(app, try c.upgrade(&u));
         },
@@ -219,6 +224,13 @@ fn show(app: *App, r: zpkg.client.Result) !void {
     for (r.kept) |k| try app.out.print("kept your /{s}; the new one is /{s}.zpkg-new\n", .{ k, k });
     try leftOut(app, r.skipped);
     try app.out.print("generation {d}{s}\n", .{ r.generation, if (r.restart) ": restart to use it" else "" });
+}
+
+/// Before the metadata is refreshed: that needs room too.
+fn free(app: *App, c: *zpkg.client.Client) !void {
+    const n = try c.freeLeftovers();
+    if (n != 0) try app.out.print("{d} leftovers of interrupted operations deleted\n", .{n});
+    if (c.left_alone.len != 0) try app.out.print("leftovers of interrupted operations stay: {s}\n", .{c.left_alone});
 }
 
 fn leftOut(app: *App, paths: []const []const u8) !void {

@@ -92,6 +92,51 @@ pub fn clientOn(a: Allocator, disk: *CrashFs) Client {
     return .{ .arena = a, .fs = disk.fs(), .now = now, .config = .{ .arch = "x86_64" } };
 }
 
+/// A kernel that says yes, `left` times.
+pub const Kernel = struct {
+    left: usize = std.math.maxInt(usize),
+    asked: usize = 0,
+
+    pub fn sound(k: *Kernel) Client.Sound {
+        return .{ .ctx = k, .maps = maps };
+    }
+    fn maps(ctx: *anyopaque, _: []const u8) bool {
+        const k: *Kernel = @ptrCast(@alignCast(ctx));
+        k.asked += 1;
+        if (k.left == 0) return false;
+        k.left -= 1;
+        return true;
+    }
+};
+pub var says_yes: Kernel = .{};
+
+/// The generations on the disk that can be gone back to, one line each.
+pub fn whole(a: Allocator, c: *Client) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (try c.fs.list(a, "zpkg/gen")) |e| {
+        const db = c.databaseOf(try std.fmt.parseInt(u64, e.name, 10)) catch continue;
+        for (db.packages) |p| {
+            if ((try c.checkPackage(p)).len != 0) break;
+        } else try out.append(a, e.name);
+    }
+    return out.items;
+}
+
+/// Downloads, generations without a database, and packages that no generation has.
+pub fn leftovers(a: Allocator, c: *Client) !usize {
+    var n = (try c.fs.list(a, "zpkg/dl")).len;
+    var used: std.array_hash_map.String(void) = .empty;
+    for (try c.fs.list(a, "zpkg/gen")) |e| {
+        const db = c.databaseOf(try std.fmt.parseInt(u64, e.name, 10)) catch {
+            n += 1;
+            continue;
+        };
+        for (db.packages) |p| try used.put(a, p.store, {});
+    }
+    for (try c.fs.list(a, "zpkg/store")) |e| n += @intFromBool(!used.contains(e.name));
+    return n;
+}
+
 /// "name version, name version" of the running generation.
 pub fn names(a: Allocator, c: *Client) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;

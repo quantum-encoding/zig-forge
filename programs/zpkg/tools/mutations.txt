@@ -751,3 +751,104 @@ st.rdev_major != d.major or
             break :full found;
 --->
             break :full found;
+=== free-unasked client.zig leftovers go without a word from the kernel
+        if (!sound.maps(sound.ctx, folder)) return error.NotSound;
+--->
+        if (!sound.maps(sound.ctx, folder)) c.left_alone = "";
+=== free-asked-once client.zig the kernel is asked before the first deletion only
+        const sound = c.sound orelse return 0;
+--->
+        const asked = c.sound orelse return 0;
+        const sound: Sound = .{ .ctx = c, .maps = struct {
+            fn yes(_: *anyopaque, _: []const u8) bool {
+                return true;
+            }
+        }.yes };
+        if (!asked.maps(asked.ctx, base ++ "/dl")) return 0;
+=== free-on-trial client.zig leftovers go during a trial
+        if (s.status == .trial) return 0;
+        const found
+--->
+        const found
+=== free-old-broken client.zig a damaged generation of any age is a leftover
+            if (n <= above) return c.leaveAlone(try c.print("generation {d} cannot be read", .{n}));
+--->
+=== free-failed client.zig an update that was given up does not count as committed
+s.booted, s.config, s.failed);
+--->
+s.booted, s.config);
+=== free-whole-above client.zig a damaged generation below a whole one that the state does not name is a leftover
+            above = @max(above, n);
+--->
+            above = @max(above, 0);
+=== free-other-json client.zig a database that is JSON of another kind counts as half written
+        return !try std.json.validate(c.arena, text);
+--->
+        _ = c.parseDatabase(text) catch return true;
+        return false;
+=== free-named client.zig what the state names need not be as it was committed
+            _ = c.loadDatabase(g) catch |e| return c.notUnderstood(e, g.number);
+        };
+--->
+            _ = g.db_sha256;
+        };
+=== free-foreign-gen client.zig something else among the generations is passed over
+orelse return c.leaveAlone(try c.print(base ++ "/gen/{s} is not zpkg's", .{e.name}));
+--->
+orelse continue;
+=== free-used client.zig packages of generations that can be gone back to are leftovers
+            if (used.contains(e.name) or e.kind != .dir) continue;
+--->
+            if (e.kind != .dir) continue;
+=== free-folder-link client.zig a folder that is a link is looked into
+            if (st == null or st.?.kind != .dir) return
+--->
+            if (st == null) return
+=== free-store-name client.zig a name in the store may lead elsewhere
+ and plainName(e.name)) try out
+--->
+) try out
+=== free-inner-name client.zig a name in a leftover may lead elsewhere
+                if (!plainName(e.name)) return error.IoFailed;
+--->
+=== free-dl-name client.zig whatever is among the downloads goes
+if (e.kind == .file and ownNumber(number) != null) try out
+--->
+if (e.kind == .file and number.len != 0) try out
+=== free-follow client.zig a link in a leftover is followed
+        const st = try c.fs.lstat(path) orelse return;
+        const folder
+--->
+        var st = try c.fs.lstat(path) orelse return;
+        if (st.kind == .link) {
+            _ = c.fs.list(c.arena, path) catch {};
+            st.kind = .dir;
+        }
+        const folder
+=== free-unflushed client.zig a deletion is not flushed
+        if (std.mem.count(u8, path, "/") == 2) try c.fs.syncDir(folder);
+--->
+=== free-go-on client.zig after a deletion that failed the next one is tried
+                c.left_alone = try c.print("{s}: {t}", .{ path, e });
+                return n;
+--->
+                c.left_alone = try c.print("{s}: {t}", .{ path, e });
+                if (n > found.len) return n;
+=== sound-word sound.zig any word that begins like the right one will do
+std.mem.eql(u8, word[0..n], "checked\n") or
+--->
+std.mem.startsWith(u8, word[0..n], "checked") or
+=== sound-magic sound.zig a file on any filesystem speaks for the kernel
+        if (try kindOf(fd) != m.magic) return false;
+--->
+=== sound-own-device sound.zig the file may be on the filesystem that it speaks of
+        if (st.dev_major == device.major and st.dev_minor == device.minor) return false;
+--->
+=== sound-link sound.zig links are followed on the way to the file
+.NOFOLLOW = true, .DIRECTORY = is_dir
+--->
+.NOFOLLOW = false, .DIRECTORY = is_dir
+=== sound-other-device sound.zig a second filesystem is asked about as well
+            if (!std.meta.eql(d, device)) return false;
+--->
+            if (!std.meta.eql(d, device)) m.device = device;

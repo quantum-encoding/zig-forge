@@ -7,5 +7,7 @@ test {
     _ = @import("edge_tests.zig");
     _ = @import("rule_tests.zig");
     _ = @import("room_tests.zig");
+    _ = @import("free_tests.zig");
     _ = @import("trial.zig");
+    _ = @import("sound.zig");
 }

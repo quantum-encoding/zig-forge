@@ -103,9 +103,27 @@ So zpkg MUST NOT depend on rename, and does not depend on it on any system:
 
 What this cannot repair: without a journal, a cut while files are being created can leave ext4's own
 bitmaps behind its inodes. Deleting the half-made files could then free blocks that something else
-has been given. zpkg therefore never deletes the remains of an earlier, interrupted operation on its own;
-`zpkg gc` does, and is to be run after `e2fsck`. What an operation has itself just written it does take back when
-a package turns out to be refused, so that a bad mirror cannot fill the disk. The kernel side is filed as work for zigix-os.
+has been given. Unless the kernel says that this disk is sound, zpkg therefore does not delete the remains of an
+earlier, interrupted operation on its own; `zpkg gc` does, and is to be run after `e2fsck`. What an operation has
+itself just written it does take back when a package turns out to be refused, so that a bad mirror cannot fill the disk.
+
+**Leftovers that go by themselves.** `install` and `upgrade` begin with it, before the metadata is refreshed: that
+needs room too. The kernel's word is `/proc/fs/ext4/MAJOR:MINOR/maps` (`src/sound.zig`), for the device that `/zpkg` is on:
+
+- `checked`: the disk was looked at when it was mounted, and as of now no block is in use twice, or free and in use.
+  Every other word, no such file, or one that is not on procfs means no. There is no setting to say otherwise, and
+  no list of versions: a rollback can bring an older kernel back.
+- It is read again before each name is deleted. The first "no" and the first error end it, and the operation goes on.
+- What goes: downloads; packages in the store that no generation has; and a generation whose `db.json` is missing or no
+  JSON, if its number is above every one that the state names and every whole one. Commits come in the order of the
+  numbers, so it was never committed, or it is an update that was dropped and has been damaged since.
+- What stays, for `gc`: every generation that can be gone back to, an uncommitted one that is whole, and every name
+  that zpkg does not give. Nothing goes at all, and zpkg says why, if a generation that the state names is not as it
+  was committed, an older one cannot be read, or a database is JSON of a kind this zpkg does not know. Nothing goes during a trial.
+- One leftover at a time, each flushed. No link is followed, and no name leads out of the three folders.
+
+If the word were wrong, a block that a live file also has could be given to the next file. zpkg could not see that
+beforehand; `verify` would find it afterwards. That is why only a check of this disk since it was mounted counts.
 
 ## 7. Generations
 

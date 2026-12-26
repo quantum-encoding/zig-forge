@@ -83,6 +83,15 @@ compiled.
   size limit, the lock file mode 600.
 - `zpkg-repo publish` goes on after a publication that was interrupted. On Zigix a request without a working timer fails.
 
+## After the audit
+
+By another session, on 26 Dec 2026, each with tests and mutations of its own (`full-`, `free-` and `sound-` in
+MUTATIONS.md); **no auditor has looked at them yet**:
+
+- A full disk is called that, and is no failed download. `gc` works on one though configuration is still due.
+- `install` and `upgrade` delete the leftovers of interrupted operations where the kernel vouches for the disk:
+  DECISIONS.md section 6. Not run inside Zigix yet.
+
 ## Where zpkg is stricter than python-tuf
 
 Refused by zpkg, taken by python-tuf 7.0.0: a name twice in one JSON object, one key under two ids, a key id that is not
