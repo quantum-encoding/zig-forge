@@ -39,12 +39,13 @@ What the embedder supplies (`src/platform.zig`):
 |---|---|
 | `dmaAlloc`, `dmaFree` | zeroed, physically contiguous, coherent memory with its bus address; blocks up to 64 KiB must not cross a 64 KiB boundary |
 | `nowNs` | a monotonic clock |
-| `relax` | a pause in the bounded waits of a controller reset |
+| `relax` | a pause in the bounded waits of `xhci.Controller.init` and `deinit` |
+| `cutOff` | optional: keeps a controller that neither halts nor resets off the bus (PCI: Bus Master Enable) before its memory is given back |
 | `Mmio` | 32-bit reads and writes of BAR 0 (`Mmio.direct` for a mapped window) |
 | an interrupt | call `poll` after it; or leave interrupts off (`.interrupts = false`) and poll on a timer |
 
-`poll` never blocks, except while a dead controller is being reset (bounded, about two seconds at
-worst). One lock around `poll`, `submitDisk` and `setLeds` makes the stack usable from several
+`poll` never blocks: a dead controller is halted, reset and started again in steps, one a call.
+One lock around `poll`, `submitDisk` and `setLeds` makes the stack usable from several
 CPUs; it has none of its own.
 
 What comes back, through one callback (`usb.Event`): devices attached, detached and refused;

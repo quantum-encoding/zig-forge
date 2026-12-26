@@ -15,11 +15,14 @@ pub const Platform = struct {
     next_phys: u64 = 0x1_2340_0000,
     /// Fail allocations once this many are live.
     limit: usize = std.math.maxInt(usize),
+    /// Time spent in busy-waits.
+    waited: u64 = 0,
+    cut_off: usize = 0,
 
     const Block = struct { bytes: []align(4096) u8, phys: u64 };
 
     pub fn platform(self: *Platform) usb.Platform {
-        return .{ .ctx = self, .vtable = &.{ .dmaAlloc = alloc, .dmaFree = free, .nowNs = nowNs, .relax = relax } };
+        return .{ .ctx = self, .vtable = &.{ .dmaAlloc = alloc, .dmaFree = free, .nowNs = nowNs, .relax = relax, .cutOff = cutOff } };
     }
 
     pub fn deinit(self: *Platform) void {
@@ -71,6 +74,12 @@ pub const Platform = struct {
     fn relax(ctx: *anyopaque) void {
         const self: *Platform = @ptrCast(@alignCast(ctx));
         self.now += 100_000;
+        self.waited += 100_000;
+    }
+
+    fn cutOff(ctx: *anyopaque) void {
+        const self: *Platform = @ptrCast(@alignCast(ctx));
+        self.cut_off += 1;
     }
 };
 

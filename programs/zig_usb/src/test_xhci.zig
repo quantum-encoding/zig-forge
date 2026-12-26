@@ -204,6 +204,40 @@ test "internal errors: everything handed back, controller reset, devices found a
     try b.log.expect("disk 0 gone\n-\nfailed\n");
 }
 
+test "poll never waits, whatever the controller does" {
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    const memory = try gpa.alloc(u8, 1 << 16);
+    defer gpa.free(memory);
+    var disk = bench.disk(memory);
+    b.model.plug(1, disk.device());
+    b.run(500);
+    b.log.text.clearRetainingCapacity();
+    const mem = try b.dma(4096);
+    defer b.platform.platform().dmaFree(mem);
+    b.platform.waited = 0;
+    b.model.internal_error = true;
+    b.run(500);
+    try b.log.expect("disk 0 gone\n-\nrestarted\n+ 0951:1666 port 1 route 0 high DataTraveler\ndisk 0: 128 x 512 Pocket Disk\n");
+    try testing.expectEqual(0, b.platform.waited);
+
+    // A reset that does not end: nothing is handed back while the controller may still write.
+    var q: usb.DiskRequest = .{ .op = .read, .blocks = 8, .buffer = mem.phys };
+    try b.host.submitDisk(0, &q);
+    _ = b.host.poll();
+    b.model.never_ready = true;
+    b.model.internal_error = true;
+    b.run(900);
+    try testing.expectEqual(.pending, q.result);
+    try testing.expectEqual(0, b.platform.cut_off);
+    b.run(300);
+    try testing.expectEqual(.gone, q.result);
+    try testing.expectEqual(1, b.platform.cut_off);
+    try b.log.expect("disk 0 gone\n-\nfailed\n");
+    try testing.expectEqual(0, b.platform.waited);
+}
+
 test "a refused command fails its device, not the controller" {
     for ([_][2]u8{ .{ 9, 9 }, .{ 11, 4 }, .{ 12, 8 }, .{ 12, 17 } }) |x| {
         var b: Bench = undefined;
