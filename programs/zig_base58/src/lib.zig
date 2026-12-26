@@ -21,6 +21,8 @@ pub const decodeWith = base58.decodeWith;
 // Base58Check (double SHA-256, Bitcoin/Tron/DOGE/LTC compatible)
 pub const encodeCheck = base58.encodeCheck;
 pub const decodeCheck = base58.decodeCheck;
+pub const encodeCheckWith = base58.encodeCheckWith;
+pub const decodeCheckWith = base58.decodeCheckWith;
 
 // Versioned helpers — preferred for wallet code
 pub const encodeCheckVersioned = base58.encodeCheckVersioned;
@@ -33,4 +35,5 @@ pub const encodeBatch = base58.encodeBatch;
 
 // Limits and errors
 pub const MAX_DECODE_INPUT = base58.MAX_DECODE_INPUT;
+pub const MAX_ENCODE_INPUT = base58.MAX_ENCODE_INPUT;
 pub const Error = base58.Error;
