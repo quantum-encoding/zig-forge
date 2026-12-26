@@ -26,6 +26,12 @@
 //! ```
 
 const std = @import("std");
+
+/// No per-thread signal stack. std puts one of 256 KB in thread-local storage
+/// for its crash handler, which this library never installs, and glibc takes
+/// thread-local storage out of the stack of every thread in the host program.
+pub const std_options: std.Options = .{ .signal_stack_size = null };
+
 const warnings = @import("warnings.zig");
 const jv = @import("jv.zig");
 const local_files = @import("local_files.zig");

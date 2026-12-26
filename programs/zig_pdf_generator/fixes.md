@@ -130,3 +130,15 @@ be put in a document); such a server must call the switch.
 
 Archives built from commits before this one need 512 KB or more: do not call
 them from a background thread.
+
+## Wave 8 — 2026-12-24 — drawing needs about 40 KB of stack
+
+| Files | Was | Is |
+|-------|-----|----|
+| src/deflate_state.zig, zig_docx deflate_state.zig, zip_writer.zig | `Compress.init` returned the deflate state by value: a frame of 99 KB in ReleaseFast, 230 KB in ReleaseSmall, 460 KB in a Debug build with LLVM | Set up in place on the heap |
+| src/json.zig | `parseInvoiceFromValue` returned the invoice by value. Debug gave each `try` a copy, 578 KB in all; optimised frames were 5.5 KB (ReleaseFast) and 15.5 KB (ReleaseSmall) | It fills the caller's struct: 30 KB in Debug |
+| src/ffi.zig | The archives carried std's 256 KB per-thread signal stack, for a crash handler the library never installs. glibc takes it out of the stack of every thread in a program that links the archive | Turned off |
+| src/stack_tests.zig | On glibc the test's own threads lost the same 256 KB, so it crashed in Debug and could not start its thread in ReleaseFast, on Zig 0.16 and 0.17 alike | Allows for it, and gives drawing 256 KB in every build mode |
+
+The most stack any document used, ReleaseFast: 127 KB before and about 40 KB
+after on arm64; 388 KB before and 42 KB after on x86_64 glibc.

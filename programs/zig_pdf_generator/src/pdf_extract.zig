@@ -2761,7 +2761,7 @@ fn pngWrap(
     const out_buf = try arena.alloc(u8, raster.len + raster.len / 512 + 512);
     var cw: std.Io.Writer = .fixed(out_buf);
     const state = try arena.create(DeflateState);
-    state.start(&cw) catch return ExtractError.OutOfMemory;
+    state.start(&cw, .zlib) catch return ExtractError.OutOfMemory;
     state.compressor.writer.writeAll(raster) catch return ExtractError.UnsupportedFilter;
     state.compressor.finish() catch return ExtractError.UnsupportedFilter;
     const idat = cw.buffered();

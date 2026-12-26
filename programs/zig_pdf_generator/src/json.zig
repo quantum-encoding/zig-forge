@@ -149,7 +149,9 @@ pub fn parseInvoiceJson(allocator: std.mem.Allocator, json_str: []const u8) !inv
     };
     defer parsed.deinit();
 
-    return parseInvoiceFromValue(allocator, parsed.value);
+    var data: invoice.InvoiceData = undefined;
+    try parseInvoiceFromValue(allocator, parsed.value, &data);
+    return data;
 }
 
 /// Refuse a `payment_summary` that breaks its contract, before anything is
@@ -180,8 +182,10 @@ fn checkPaymentSummary(obj: std.json.ObjectMap) !void {
     }
 }
 
-/// Parse InvoiceData from parsed JSON value
-fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !invoice.InvoiceData {
+/// Read a parsed JSON value into `data`. The caller owns the struct: a Debug
+/// build gives every `try` in a function that returns one its own copy, over
+/// 500 KB of stack here.
+fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value, data: *invoice.InvoiceData) !void {
     if (root != .object) return error.InvalidJson;
 
     const obj = root.object;
@@ -225,7 +229,7 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
     try jv.checkListAmounts(obj, "adjustments", &.{"amount"});
     try jv.checkCryptoAmount(obj);
 
-    var data = invoice.InvoiceData{};
+    data.* = .{};
 
     // Parse string fields (always allocate, even defaults, so freeInvoiceData works correctly)
     data.document_type = try dupeJsonString(allocator, obj, "document_type") orelse
@@ -598,11 +602,10 @@ fn parseInvoiceFromValue(allocator: std.mem.Allocator, root: std.json.Value) !in
     data.signature_title = try dupeJsonString(allocator, obj, "signature_title") orelse try allocator.dupe(u8, "");
     data.signature_image_base64 = try dupeJsonString(allocator, obj, "signature_image_base64");
 
-    deriveTotals(&data, obj) catch |err| {
-        freeInvoiceData(allocator, &data);
+    deriveTotals(data, obj) catch |err| {
+        freeInvoiceData(allocator, data);
         return err;
     };
-    return data;
 }
 
 /// Totals the payload leaves out are derived; a key that is present — even

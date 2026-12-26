@@ -35,6 +35,7 @@ pub const claude_code = if (is_browser) struct {} else @import("claude_code.zig"
 pub const md_parser = @import("md_parser.zig");
 pub const docx_writer = @import("docx_writer.zig");
 pub const zip_writer = @import("zip_writer.zig");
+pub const deflate_state = @import("deflate_state.zig");
 pub const ffi = @import("ffi.zig");
 /// std.heap.wasm_allocator guarded against its shrink leak; for WASM builds.
 pub const wasm_heap = @import("wasm_heap.zig");
@@ -1211,6 +1212,7 @@ test {
     _ = rels;
     _ = styles;
     _ = numbering;
+    _ = @import("deflate_state.zig");
     _ = @import("test_alloc.zig");
     _ = mdx;
     // Previously-dark test files: without an explicit reference here their

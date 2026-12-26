@@ -6,12 +6,21 @@
 //! small thread. A frame too big is a crash of this test, not a failed check.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const lib = @import("lib.zig");
 const testing = std.testing;
 
-/// Optimised frames get half of an Apple thread. A Debug build holds a copy of
-/// most temporaries, so it gets more; the engine is never shipped as one.
-const stack_size = if (std.debug.runtime_safety) 768 * 1024 else 256 * 1024;
+/// What drawing may use: half of an Apple thread, in every build mode. Optimised
+/// builds use under 60 KB. A Debug build keeps a copy of most temporaries, so it
+/// is the first to show a large struct being returned or copied by value.
+const drawing_size = 256 * 1024;
+
+/// std.Thread gives each thread it starts a signal stack in thread-local
+/// storage, 256 KB by default. glibc takes that storage out of the thread's
+/// stack; musl and Apple keep it apart. ffi.zig turns it off for the library, but
+/// this test's root is not ffi.zig.
+const signal_size = if (builtin.link_libc and builtin.target.isGnuLibC()) std.options.signal_stack_size orelse 0 else 0;
+const stack_size = drawing_size + signal_size;
 
 const Job = struct {
     file: []const u8,
