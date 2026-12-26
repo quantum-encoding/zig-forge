@@ -1,7 +1,7 @@
 //! Token Service WASM FFI
 //!
 //! Standalone WebAssembly JWT authentication module.
-//! No external dependencies - all crypto implemented inline.
+//! No packages: the crypto is inline, and JSON is read by std.json's scanner.
 //! Designed for browser-based auth systems.
 //!
 //! TRUST MODEL — READ BEFORE USING
@@ -16,8 +16,9 @@
 //! with the secret held privately. Do not ship this as the sole verifier.
 //!
 //! What it does guarantee: `verify_token` pins the header `alg` to HS256 and
-//! refuses anything else (including `alg:none`) before computing the HMAC, and
-//! compares signatures in constant time. `sign_token` JSON-escapes the subject
+//! refuses anything else (including `alg:none`) before computing the HMAC,
+//! compares signatures in constant time, and takes `sub`, `exp` and `nbf` only
+//! from the top of the payload, once each. A token without `exp` does not expire. `sign_token` JSON-escapes the subject
 //! so a hostile `user_id` cannot inject claims.
 
 const std = @import("std");
@@ -33,6 +34,7 @@ var g_result_buf: [8192]u8 = undefined;
 var g_result_len: usize = 0;
 var g_error_code: i32 = 0;
 var g_input_buf: [4096]u8 = undefined;
+var g_json_buf: [16384]u8 = undefined;
 
 // Error codes
 pub const ERR_OK: i32 = 0;
@@ -63,9 +65,11 @@ const wasm_host = struct {
 };
 
 const native_host = struct {
+    /// 2023-11-14T22:13:20Z.
+    var time: i32 = 1_700_000_000;
+
     fn js_get_timestamp() i32 {
-        // Fixed, deterministic clock for tests (2023-11-14T22:13:20Z).
-        return 1_700_000_000;
+        return time;
     }
     fn js_get_random_bytes(ptr: [*]u8, len: u32) void {
         std.c.arc4random_buf(ptr, len);
@@ -116,7 +120,7 @@ export fn uuid_v4() u32 {
 
 /// Generate UUID v7 (timestamp-sortable)
 export fn uuid_v7() u32 {
-    const timestamp_ms: u64 = @as(u64, @intCast(js_get_timestamp())) * 1000;
+    const timestamp_ms: u64 = @as(u64, @intCast(unixTime())) * 1000;
 
     var bytes: [16]u8 = undefined;
     js_get_random_bytes(&bytes, 16);
@@ -172,8 +176,8 @@ export fn base58_encode(data_ptr: [*]const u8, data_len: u32) u32 {
 
     // Convert to base58 using repeated division
     var num: [512]u8 = undefined;
-    @memcpy(num[0..data_len], data);
-    var num_len: usize = data_len;
+    var num_len: usize = data_len - leading_zeros;
+    std.mem.copyForwards(u8, num[0..num_len], data[leading_zeros..]);
 
     while (num_len > 0) {
         var remainder: u32 = 0;
@@ -326,7 +330,10 @@ fn base64UrlEncode(input: []const u8, output: []u8) usize {
     return out_idx;
 }
 
+/// Null for what is not base64url, or not as an encoder writes it, or longer than `output`.
 fn base64UrlDecode(input: []const u8, output: []u8) ?usize {
+    if (input.len % 4 == 1 or input.len / 4 * 3 + (input.len % 4) * 3 / 4 > output.len) return null;
+
     var decode_table: [256]u8 = undefined;
     for (&decode_table) |*v| v.* = 0xFF;
     for (base64url_alphabet, 0..) |c, i| {
@@ -351,6 +358,7 @@ fn base64UrlDecode(input: []const u8, output: []u8) ?usize {
             out_idx += 1;
         }
     }
+    if (buf & (@as(u32, 1) << @intCast(bits)) - 1 != 0) return null;
 
     return out_idx;
 }
@@ -613,117 +621,64 @@ fn jsonEscapeInto(s: []const u8, out: []u8) ?usize {
     return n;
 }
 
-/// Read the JSON string that starts at `json[start]` (i.e. `start` is the byte
-/// just after the opening quote), decoding the escapes `jsonEscapeInto` can
-/// emit, and writing the unescaped bytes to `out`. Returns the number of bytes
-/// written, or null on a malformed / oversized string.
-///
-/// A naive `indexOf(pos, "\"")` scan would stop at an ESCAPED quote and report
-/// a truncated subject, so extraction has to understand escaping too.
-fn jsonUnescapeStringInto(json: []const u8, start: usize, out: []u8) ?usize {
-    var i = start;
-    var n: usize = 0;
-    while (i < json.len) {
-        const c = json[i];
-        if (c == '"') return n; // unescaped closing quote
-        if (n >= out.len) return null;
-        if (c != '\\') {
-            out[n] = c;
-            n += 1;
-            i += 1;
-            continue;
-        }
-        if (i + 1 >= json.len) return null;
-        const e = json[i + 1];
-        switch (e) {
-            '"', '\\', '/' => {
-                out[n] = e;
-                n += 1;
-                i += 2;
-            },
-            'b' => {
-                out[n] = 0x08;
-                n += 1;
-                i += 2;
-            },
-            'f' => {
-                out[n] = 0x0c;
-                n += 1;
-                i += 2;
-            },
-            'n' => {
-                out[n] = '\n';
-                n += 1;
-                i += 2;
-            },
-            'r' => {
-                out[n] = '\r';
-                n += 1;
-                i += 2;
-            },
-            't' => {
-                out[n] = '\t';
-                n += 1;
-                i += 2;
-            },
-            'u' => {
-                // Only the \u00XX form this module emits is decoded; any
-                // other \u escape (including surrogate pairs) is refused
-                // rather than mis-decoded.
-                if (i + 6 > json.len) return null;
-                if (json[i + 2] != '0' or json[i + 3] != '0') return null;
-                const hi = hexVal(json[i + 4]) orelse return null;
-                const lo = hexVal(json[i + 5]) orelse return null;
-                out[n] = (hi << 4) | lo;
-                n += 1;
-                i += 6;
-            },
-            else => return null,
-        }
-    }
-    return null; // ran off the end without a closing quote
+/// What a JSON object has under these names, at its top. Null for anything that is no object, for
+/// one of the names twice, and for what does not fit into `g_json_buf`. Strings are valid until
+/// the next call. Not std.json's parser for types: its floats would make the module eight times
+/// as large.
+fn members(comptime names: []const []const u8, json: []const u8) ?[names.len]?std.json.Token {
+    return membersOrError(names, json) catch null;
 }
 
-fn hexVal(c: u8) ?u8 {
-    return switch (c) {
-        '0'...'9' => c - '0',
-        'a'...'f' => c - 'a' + 10,
-        'A'...'F' => c - 'A' + 10,
+fn membersOrError(comptime names: []const []const u8, json: []const u8) !?[names.len]?std.json.Token {
+    var fixed: std.heap.FixedBufferAllocator = .init(&g_json_buf);
+    const a = fixed.allocator();
+    var s: std.json.Scanner = .initCompleteInput(a, json);
+    var found: [names.len]?std.json.Token = @splat(null);
+    if (try s.next() != .object_begin) return null;
+    while (true) {
+        const key = switch (try s.nextAlloc(a, .alloc_if_needed)) {
+            .string => |k| k,
+            .allocated_string => |k| k,
+            .object_end => break,
+            else => return null,
+        };
+        const slot = for (names, &found) |name, *f| {
+            if (std.mem.eql(u8, name, key)) break f;
+        } else {
+            try s.skipValue();
+            continue;
+        };
+        if (slot.* != null) return null;
+        switch (try s.peekNextTokenType()) {
+            .string, .number => slot.* = try s.nextAlloc(a, .alloc_if_needed),
+            else => {
+                try s.skipValue();
+                slot.* = .null;
+            },
+        }
+    }
+    if (try s.next() != .end_of_document) return null;
+    return found;
+}
+
+fn asString(t: ?std.json.Token) ?[]const u8 {
+    return switch (t orelse return null) {
+        .string, .allocated_string => |s| s,
         else => null,
     };
 }
 
-/// Locate the value of a top-level JSON string member `"<key>":"…"` and return
-/// the index of its first content byte (just past the opening quote).
-/// Tolerates whitespace around the colon. Returns null if absent.
-fn findStringValueStart(json: []const u8, key: []const u8) ?usize {
-    var search: usize = 0;
-    while (std.mem.indexOfPos(u8, json, search, key)) |k| {
-        // The key must itself be quoted: "key"
-        if (k == 0 or json[k - 1] != '"') {
-            search = k + 1;
-            continue;
-        }
-        var i = k + key.len;
-        if (i >= json.len or json[i] != '"') {
-            search = k + 1;
-            continue;
-        }
-        i += 1;
-        while (i < json.len and (json[i] == ' ' or json[i] == '\t' or json[i] == '\n' or json[i] == '\r')) i += 1;
-        if (i >= json.len or json[i] != ':') {
-            search = k + 1;
-            continue;
-        }
-        i += 1;
-        while (i < json.len and (json[i] == ' ' or json[i] == '\t' or json[i] == '\n' or json[i] == '\r')) i += 1;
-        if (i >= json.len or json[i] != '"') {
-            search = k + 1;
-            continue;
-        }
-        return i + 1;
-    }
-    return null;
+/// Whole seconds, as this module writes them.
+fn asTime(t: std.json.Token) ?i64 {
+    return switch (t) {
+        .number, .allocated_number => |s| std.fmt.parseInt(i64, s, 10) catch null,
+        else => null,
+    };
+}
+
+/// Seconds since 1970. The import gives the low 32 bits, whose sign is no sign from 2038 on.
+fn unixTime() i64 {
+    return @as(u32, @bitCast(js_get_timestamp()));
 }
 
 // ==========================================================================
@@ -738,6 +693,8 @@ export fn init(secret_ptr: [*]const u8, secret_len: u32) i32 {
     }
 
     @memcpy(g_secret[0..secret_len], secret_ptr[0..secret_len]);
+    // The secret came through it.
+    std.crypto.secureZero(u8, &g_input_buf);
     g_secret_len = secret_len;
     g_error_code = ERR_OK;
     return ERR_OK;
@@ -750,12 +707,12 @@ export fn sign_token(user_id_ptr: [*]const u8, user_id_len: u32, expires_in: i32
         return 0;
     }
 
-    if (user_id_len == 0 or user_id_len > 256) {
+    if (user_id_len == 0 or user_id_len > 256 or !std.unicode.utf8ValidateSlice(user_id_ptr[0..user_id_len])) {
         g_error_code = ERR_INVALID_INPUT;
         return 0;
     }
 
-    const now: i64 = js_get_timestamp();
+    const now = unixTime();
     const exp = now + @as(i64, expires_in);
 
     // Build header: {"alg":"HS256","typ":"JWT"}
@@ -827,6 +784,12 @@ export fn sign_token(user_id_ptr: [*]const u8, user_id_len: u32, expires_in: i32
     return @intCast(g_result_len);
 }
 
+fn refuse(code: i32) i32 {
+    g_error_code = code;
+    g_result_len = 0;
+    return 0;
+}
+
 /// Verify a JWT token
 export fn verify_token(token_ptr: [*]const u8, token_len: u32) i32 {
     if (g_secret_len == 0) {
@@ -863,36 +826,14 @@ export fn verify_token(token_ptr: [*]const u8, token_len: u32) i32 {
     const signing_input = token[0..dot2.?];
     const provided_sig = token[dot2.? + 1 ..];
 
-    // Enforce the header algorithm BEFORE doing any crypto. The HMAC compare
-    // below already makes `alg:none` / alg-confusion forgeries fail, but
-    // being algorithm-blind means a token whose header claims RS256 (or
-    // anything else) would still be accepted on an HMAC match. Fail closed on
-    // anything that is not exactly HS256, matching the native zig_jwt path.
+    // Only HS256, whatever else the key would fit. An extension that has to be understood
+    // (RFC 7515, 4.1.11) is not.
     {
-        var header_json: [256]u8 = undefined;
-        const header_len = base64UrlDecode(token[0..dot1.?], &header_json) orelse {
-            g_error_code = ERR_VERIFY_FAILED;
-            return 0;
-        };
-        const header = header_json[0..header_len];
-
-        const alg_start = findStringValueStart(header, "alg") orelse {
-            g_error_code = ERR_VERIFY_FAILED;
-            return 0;
-        };
-        var alg_buf: [32]u8 = undefined;
-        const alg_len = jsonUnescapeStringInto(header, alg_start, &alg_buf) orelse {
-            g_error_code = ERR_VERIFY_FAILED;
-            return 0;
-        };
-        // `alg` is a public, enum-like header field that the caller supplied
-        // themselves, not a secret — an early exit leaks nothing they do not
-        // already know. The signature comparison below is the constant-time one.
+        var buf: [1024]u8 = undefined;
+        const len = base64UrlDecode(token[0..dot1.?], &buf) orelse return refuse(ERR_VERIFY_FAILED);
+        const alg, const crit = members(&.{ "alg", "crit" }, buf[0..len]) orelse return refuse(ERR_VERIFY_FAILED);
         // zig-lens-ignore: EQL-FOR-SECRETS public enum-like header field, attacker-supplied, no secret compared
-        if (!std.mem.eql(u8, alg_buf[0..alg_len], "HS256")) {
-            g_error_code = ERR_VERIFY_FAILED;
-            return 0;
-        }
+        if (!std.mem.eql(u8, asString(alg) orelse "", "HS256") or crit != null) return refuse(ERR_VERIFY_FAILED);
     }
 
     // Compute expected signature
@@ -916,7 +857,7 @@ export fn verify_token(token_ptr: [*]const u8, token_len: u32) i32 {
         return 0;
     }
 
-    // Decode payload to check expiration. Sized for the largest payload a
+    // Sized for the largest payload a
     // `token_len <= 4096` token can carry (base64 decodes to 3/4 of input).
     const payload_b64 = token[dot1.? + 1 .. dot2.?];
     var payload: [3072]u8 = undefined;
@@ -925,50 +866,14 @@ export fn verify_token(token_ptr: [*]const u8, token_len: u32) i32 {
         return 0;
     };
 
-    // Simple exp extraction (look for "exp":). Parsed with saturating
-    // arithmetic and a digit cap: a payload carrying a 400-digit `exp` would
-    // otherwise overflow i64 and panic (integer overflow is checked in
-    // Debug/ReleaseSafe), turning a malformed token into a crash.
-    const payload_str = payload[0..payload_len];
-    if (std.mem.indexOf(u8, payload_str, "\"exp\":")) |exp_idx| {
-        var exp_start = exp_idx + 6;
-        var exp_val: i64 = 0;
-        var digits: usize = 0;
-        while (exp_start < payload_len and payload_str[exp_start] >= '0' and payload_str[exp_start] <= '9') {
-            if (digits < 19) {
-                exp_val = std.math.add(i64, std.math.mul(i64, exp_val, 10) catch std.math.maxInt(i64), payload_str[exp_start] - '0') catch std.math.maxInt(i64);
-            } else {
-                // More digits than i64 can hold: clamp (far-future expiry).
-                exp_val = std.math.maxInt(i64);
-            }
-            digits += 1;
-            exp_start += 1;
-        }
-        if (digits == 0) {
-            // "exp" present but not a number — refuse rather than silently
-            // treating the token as never expiring.
-            g_error_code = ERR_VERIFY_FAILED;
-            return 0;
-        }
-
-        const now: i64 = js_get_timestamp();
-        if (exp_val < now) {
-            g_error_code = ERR_TOKEN_EXPIRED;
-            return 0;
-        }
-    }
-
-    // Extract subject for result, decoding JSON escapes. A plain scan to the
-    // next `"` would truncate a subject that legitimately contains an escaped
-    // quote (which sign_token now emits).
-    g_result_len = 0;
-    if (findStringValueStart(payload_str, "sub")) |sub_start| {
-        const sub_len = jsonUnescapeStringInto(payload_str, sub_start, &g_result_buf) orelse {
-            g_error_code = ERR_VERIFY_FAILED;
-            return 0;
-        };
-        g_result_len = sub_len;
-    }
+    const sub_value, const exp, const nbf = members(&.{ "sub", "exp", "nbf" }, payload[0..payload_len]) orelse return refuse(ERR_VERIFY_FAILED);
+    const sub = asString(sub_value) orelse return refuse(ERR_VERIFY_FAILED);
+    const now = unixTime();
+    if (nbf) |t| if (now < asTime(t) orelse return refuse(ERR_VERIFY_FAILED)) return refuse(ERR_VERIFY_FAILED);
+    if (exp) |t| if (now >= asTime(t) orelse return refuse(ERR_VERIFY_FAILED)) return refuse(ERR_TOKEN_EXPIRED);
+    if (sub.len > g_result_buf.len) return refuse(ERR_BUFFER_TOO_SMALL);
+    @memcpy(g_result_buf[0..sub.len], sub);
+    g_result_len = sub.len;
 
     g_error_code = ERR_OK;
     return 1;
@@ -1320,11 +1225,10 @@ test "verify_token: alg:none with an empty signature is refused" {
     try testing.expectEqual(ERR_VERIFY_FAILED, g_error_code);
 }
 
-test "verify_token: an absurdly long exp does not overflow i64" {
+test "verify_token: an exp of 60 digits is refused" {
     const secret = "my-secret-key-123";
     try testing.expectEqual(ERR_OK, init(secret, secret.len));
 
-    // 60-digit exp — pre-hardening this panicked on integer overflow.
     const payload = "{\"sub\":\"a\",\"exp\":" ++ "999999999999999999999999999999999999999999999999999999999999" ++ "}";
     const header = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
 
@@ -1340,8 +1244,8 @@ test "verify_token: an absurdly long exp does not overflow i64" {
     token[n] = '.';
     const total = n + 1 + base64UrlEncode(&mac, token[n + 1 ..]);
 
-    // Clamps to maxInt(i64) -> far-future -> valid, no crash.
-    try testing.expectEqual(@as(i32, 1), verify_token(&token, @intCast(total)));
+    try testing.expectEqual(@as(i32, 0), verify_token(&token, @intCast(total)));
+    try testing.expectEqual(ERR_VERIFY_FAILED, g_error_code);
 }
 
 test "verify_token: a non-numeric exp is refused, not ignored" {
@@ -1382,4 +1286,133 @@ test "verify_token: expired token (exp < fixed test clock) is rejected" {
 
     try testing.expectEqual(@as(i32, 0), verify_token(&token, tok_len));
     try testing.expectEqual(ERR_TOKEN_EXPIRED, g_error_code);
+}
+
+/// A token with these parts under this secret, by std.crypto and std.base64.
+fn externalToken(buf: *[4096]u8, secret: []const u8, header: []const u8, payload: []const u8) []const u8 {
+    const enc = std.base64.url_safe_no_pad.Encoder;
+    var n = enc.encode(buf, header).len;
+    buf[n] = '.';
+    n += 1 + enc.encode(buf[n + 1 ..], payload).len;
+    var mac: [32]u8 = undefined;
+    std.crypto.auth.hmac.sha2.HmacSha256.create(&mac, buf[0..n], secret);
+    buf[n] = '.';
+    return buf[0 .. n + 1 + enc.encode(buf[n + 1 ..], &mac).len];
+}
+
+const usual_header = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
+
+test "verify_token: headers" {
+    const secret = "my-secret-key-123";
+    try testing.expectEqual(ERR_OK, init(secret, secret.len));
+    var buf: [4096]u8 = undefined;
+    inline for (.{
+        .{ usual_header, 1 },
+        .{ " { \"typ\" : \"JWT\" , \"alg\" : \"HS\\u003256\" } ", 1 },
+        .{ "{\"alg\":\"HS256\",\"x\":\"" ++ @as([990]u8, @splat('A')) ++ "\"}", 1 },
+        // Longer than there is room for. No signature is needed to get here.
+        .{ "{\"alg\":\"HS256\",\"x\":\"" ++ @as([1100]u8, @splat('A')) ++ "\"}", 0 },
+        .{ "{\"alg\":\"HS256\",\"x\":\"" ++ @as([2900]u8, @splat('A')) ++ "\"}", 0 },
+        .{ "{\"x\":{\"alg\":\"HS256\"},\"alg\":\"none\"}", 0 },
+        .{ "{\"alg\":\"HS256\",\"alg\":\"HS256\"}", 0 },
+        .{ "{\"alg\":\"HS256\",\"crit\":[\"exp\"]}", 0 },
+        .{ "{\"typ\":\"JWT\"}", 0 },
+        .{ "{\"alg\":\"HS256\"", 0 },
+    }) |x| {
+        const token = externalToken(&buf, secret, x[0], "{\"sub\":\"a\"}");
+        try testing.expectEqual(@as(i32, x[1]), verify_token(token.ptr, @intCast(token.len)));
+        if (x[1] == 0) try testing.expectEqual(ERR_VERIFY_FAILED, g_error_code);
+    }
+}
+
+test "verify_token: claims count where RFC 7519 has them" {
+    const secret = "my-secret-key-123";
+    try testing.expectEqual(ERR_OK, init(secret, secret.len));
+    var buf: [4096]u8 = undefined;
+    // The clock of the tests is at 1700000000.
+    for ([_]struct { []const u8, i32 }{
+        .{ "{\"sub\":\"a\"}", ERR_OK },
+        .{ "{\"sub\":\"a\",\"exp\":1700000001}", ERR_OK },
+        .{ "{\"sub\":\"a\",\"exp\":1700000000}", ERR_TOKEN_EXPIRED },
+        .{ "{\"sub\":\"a\",\"exp\" : 1}", ERR_TOKEN_EXPIRED },
+        .{ "{\"sub\":\"a\",\"\\u0065xp\":1}", ERR_TOKEN_EXPIRED },
+        .{ "{\"x\":{\"exp\":9999999999,\"sub\":\"root\"},\"sub\":\"a\",\"exp\":1}", ERR_TOKEN_EXPIRED },
+        .{ "{\"x\":{\"exp\":1,\"sub\":\"root\"},\"sub\":\"a\",\"exp\":9999999999}", ERR_OK },
+        .{ "{\"sub\":\"a\",\"nbf\":1700000000}", ERR_OK },
+        .{ "{\"sub\":\"a\",\"nbf\":1700000001}", ERR_VERIFY_FAILED },
+        .{ "{\"sub\":\"a\",\"sub\":\"root\"}", ERR_VERIFY_FAILED },
+        .{ "{\"sub\":\"a\",\"exp\":1,\"exp\":9999999999}", ERR_VERIFY_FAILED },
+        .{ "{\"exp\":9999999999}", ERR_VERIFY_FAILED },
+        .{ "{\"sub\":\"a\"} {}", ERR_VERIFY_FAILED },
+        .{ "[\"sub\",\"a\"]", ERR_VERIFY_FAILED },
+        .{ "{\"sub\":[97]}", ERR_VERIFY_FAILED },
+        .{ "{\"sub\":\"a\",\"exp\":null}", ERR_VERIFY_FAILED },
+        .{ "{\"sub\":\"a\",\"nbf\":[1]}", ERR_VERIFY_FAILED },
+        .{ "{\"sub\":\"\\u0061\",\"x\":[{\"y\":[]}]}", ERR_OK },
+    }) |x| {
+        const token = externalToken(&buf, secret, usual_header, x[0]);
+        errdefer std.debug.print("{s}\n", .{x[0]});
+        try testing.expectEqual(@intFromBool(x[1] == ERR_OK), verify_token(token.ptr, @intCast(token.len)));
+        try testing.expectEqual(x[1], g_error_code);
+        try testing.expectEqualStrings(if (x[1] == ERR_OK) "a" else "", g_result_buf[0..g_result_len]);
+    }
+}
+
+test "verify_token: a signature of another length" {
+    const secret = "my-secret-key-123";
+    try testing.expectEqual(ERR_OK, init(secret, secret.len));
+    var buf: [4096]u8 = undefined;
+    const token = externalToken(&buf, secret, usual_header, "{\"sub\":\"a\"}");
+    const n: u32 = @intCast(token.len);
+    try testing.expectEqual(1, verify_token(&buf, n));
+    for ("A=. \x00") |c| {
+        buf[n] = c;
+        try testing.expectEqual(0, verify_token(&buf, n + 1));
+    }
+    // Down to none, and to no dot.
+    for (1..45) |less| try testing.expectEqual(0, verify_token(&buf, n - @as(u32, @intCast(less))));
+}
+
+test "the clock after 2038" {
+    const secret = "my-secret-key-123";
+    try testing.expectEqual(ERR_OK, init(secret, secret.len));
+    defer native_host.time = 1_700_000_000;
+    // Math.floor(Date.now() / 1000) of 2147483700, as an i32.
+    native_host.time = -2147483596;
+    var buf: [4096]u8 = undefined;
+    for ([_][]const u8{ "{\"sub\":\"a\",\"exp\":2147483000}", "{\"sub\":\"a\",\"exp\":2147483701}" }, [_]i32{ 0, 1 }) |payload, want| {
+        const token = externalToken(&buf, secret, usual_header, payload);
+        try testing.expectEqual(want, verify_token(token.ptr, @intCast(token.len)));
+    }
+    try testing.expectEqual(36, uuid_v7());
+    // 2147483700000 ms is 0x1f40000cb20.
+    try testing.expectEqualStrings("01f40000-cb20-7", g_result_buf[0..15]);
+}
+
+test "sign_token: a subject has to be UTF-8" {
+    const secret = "my-secret-key-123";
+    try testing.expectEqual(ERR_OK, init(secret, secret.len));
+    try testing.expectEqual(0, sign_token("a\xff", 2, 60));
+    try testing.expectEqual(ERR_INVALID_INPUT, g_error_code);
+}
+
+test "init: the secret does not stay in the input buffer" {
+    @memcpy(g_input_buf[0..6], "secret");
+    try testing.expectEqual(ERR_OK, init(&g_input_buf, 6));
+    try testing.expect(std.mem.allEqual(u8, &g_input_buf, 0));
+    try testing.expectEqualStrings("secret", g_secret[0..g_secret_len]);
+}
+
+test "Base58 encode: only zeros (Bitcoin Core's vector of ten, and others)" {
+    const zeros: [10]u8 = @splat(0);
+    for ([_]usize{ 1, 2, 10 }) |n| {
+        try testing.expectEqual(n, base58_encode(&zeros, @intCast(n)));
+        try testing.expectEqualStrings("1111111111"[0..n], g_result_buf[0..g_result_len]);
+    }
+}
+
+test "Base64URL decode: no more than there is room for" {
+    var out: [4]u8 = undefined;
+    try testing.expectEqual(4, base64UrlDecode("AAAAAA", &out));
+    for ([_][]const u8{ "AAAAAAA", "AAAAAAAA", "A", "AAAAA", "AB", "AAB" }) |s| try testing.expectEqual(null, base64UrlDecode(s, &out));
 }

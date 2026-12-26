@@ -1,0 +1,35 @@
+# file ==> text ==> new text
+lib ==> config.secret.len < 32 or ==> 
+lib ==>  or !std.unicode.utf8ValidateSlice(user_id)) { ==> ) {
+lib ==> try builder.setJwtId(id); ==> _ = id;
+lib ==> .refresh => "\"token_use\":\"refresh\"", ==> .refresh => "\"token_use\":\"access\"",
+lib ==> return self.verifyUse(token, .refresh); ==> return self.verifyUse(token, .access);
+lib ==> try useOf(self.allocator, claims) != use) ==> use != use)
+lib ==> claims.exp == null or ==> 
+lib ==> claims.sub == null or claims.sub.?.len == 0 or ==> claims.sub == null or
+lib ==> verifier.now_fn = self.config.now_fn; ==> 
+lib ==> try verifier.setIssuer(self.config.issuer); ==> 
+lib ==> error.TokenExpired => error.TokenExpired, ==> error.TokenExpired => error.InvalidToken,
+lib ==> if (self.revocation_filter.contains(token)) return; ==> 
+lib ==> if (use == .access) self.active_sessions.dec(); ==> if (use != use) {} else self.active_sessions.dec();
+lib ==> const use = try useOf(self.allocator, claims) orelse return error.InvalidToken; ==> const use = (useOf(self.allocator, claims) catch null) orelse .refresh;
+lib ==> errdefer self.allocator.free(session_b58); ==> 
+lib ==> errdefer self.allocator.free(access_token); ==> 
+wasm_ffi ==> if (input.len % 4 == 1 or input.len / 4 * 3 + (input.len % 4) * 3 / 4 > output.len) return null; ==> if (input.len % 4 == 1) return null;
+wasm_ffi ==> if (input.len % 4 == 1 or  ==> if (
+wasm_ffi ==> if (buf & (@as(u32, 1) << @intCast(bits)) - 1 != 0) return null; ==> 
+wasm_ffi ==> return @as(u32, @bitCast(js_get_timestamp())); ==> return js_get_timestamp();
+wasm_ffi ==> if (slot.* != null) return null; ==> 
+wasm_ffi ==> if (try s.next() != .end_of_document) return null; ==> 
+wasm_ffi ==> if (try s.next() != .object_begin) return null; ==> _ = try s.next();
+wasm_ffi ==> "HS256") or crit != null) ==> "HS256") or (crit != null and false))
+wasm_ffi ==> if (!std.mem.eql(u8, asString(alg) orelse "", "HS256") or ==> if ((alg == null and false) or
+wasm_ffi ==> if (now >= asTime(t) ==> if (now > asTime(t)
+wasm_ffi ==> if (now < asTime(t) ==> if (now <= asTime(t)
+wasm_ffi ==> const sub = asString(sub_value) orelse return refuse(ERR_VERIFY_FAILED); ==> const sub = asString(sub_value) orelse "";
+wasm_ffi ==>  or !std.unicode.utf8ValidateSlice(user_id_ptr[0..user_id_len])) { ==> ) {
+wasm_ffi ==> std.crypto.secureZero(u8, &g_input_buf); ==> 
+wasm_ffi ==> data_len - leading_zeros; ==> data_len;
+wasm_ffi ==> if (diff != 0) { ==> if (false) {
+wasm_ffi ==> if (expected_len != provided_sig.len) { ==> if (false) {
+wasm_ffi ==> fn refuse(code: i32) i32 {\n    g_error_code = code;\n    g_result_len = 0; ==> fn refuse(code: i32) i32 {\n    g_error_code = code;
