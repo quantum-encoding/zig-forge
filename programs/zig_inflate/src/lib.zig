@@ -2,7 +2,8 @@
 //!
 //! `std.compress.flate.Decompress` reads the gzip CRC-32 and length and the
 //! zlib Adler-32 into `container_metadata` and leaves comparing them to its
-//! caller; a caller that does not gets damaged data with no error.
+//! caller; a caller that does not gets damaged data with no error. It passes
+//! over the header's own check bits, reserved flags and CRC-16.
 //! `std.http.Client` ends a body whose connection closed before its
 //! Content-Length was reached as an ordinary end of stream. The readers here
 //! turn both into errors.
@@ -41,6 +42,7 @@ pub const Inflate = struct {
     crc: std.hash.Crc32 = .init(),
     adler: std.hash.Adler32 = .{},
     len: u32 = 0,
+    begun: bool = false,
     done: bool = false,
 
     /// The decoder's window and the bytes `reader` holds for its caller.
@@ -79,6 +81,10 @@ pub const Inflate = struct {
         const self: *Inflate = @alignCast(@fieldParentPtr("reader", r));
         if (self.err != null) return error.ReadFailed;
         while (!self.done) {
+            if (!self.begun) {
+                self.begin() catch |why| return self.fail(why);
+                self.begun = true;
+            }
             const decoded = self.decoder.reader.peekGreedy(1) catch |e| switch (e) {
                 error.EndOfStream => {
                     self.endMember() catch |why| return self.fail(why);
@@ -108,6 +114,59 @@ pub const Inflate = struct {
         return error.ReadFailed;
     }
 
+    /// Reads the container's header. std's decoder passes over the parts of it that say
+    /// whether it is whole, so it is given the stream from the first block on.
+    fn begin(self: *Inflate) Error!void {
+        var head: Header = .{ .input = self.decoder.input };
+        switch (self.container) {
+            .gzip => try head.gzip(),
+            .zlib => {
+                const cmf = try head.byte();
+                const flags = try head.byte();
+                if (cmf & 15 != 8 or cmf >> 4 > 7) return error.InvalidStream;
+                if ((@as(u16, cmf) << 8 | flags) % 31 != 0) return error.InvalidStream;
+                // FDICT: the data needs a dictionary, and there is no way to give one.
+                if (flags & 0x20 != 0) return error.InvalidStream;
+            },
+            .raw => {},
+        }
+        self.decoder.state = .block_header;
+    }
+
+    const Header = struct {
+        input: *Reader,
+        crc: std.hash.Crc32 = .init(),
+
+        fn byte(h: *Header) Error!u8 {
+            const b = h.input.takeByte() catch |e| switch (e) {
+                error.EndOfStream => return error.Truncated,
+                error.ReadFailed => |x| return x,
+            };
+            h.crc.update(&.{b});
+            return b;
+        }
+
+        fn gzip(h: *Header) Error!void {
+            for ("\x1f\x8b\x08") |want| if (try h.byte() != want) return error.InvalidStream;
+            const flags = try h.byte();
+            // RFC 1952 §2.3.1.2: these may announce a field, and what follows would be misread.
+            if (flags & 0xe0 != 0) return error.InvalidStream;
+            for (0..6) |_| _ = try h.byte();
+            if (flags & 4 != 0) {
+                const low: u16 = try h.byte();
+                const len = @as(u16, try h.byte()) << 8 | low;
+                for (0..len) |_| _ = try h.byte();
+            }
+            // The name and the comment, each up to a zero.
+            for ([2]u8{ 8, 16 }) |flag| if (flags & flag != 0) while (try h.byte() != 0) {};
+            if (flags & 2 != 0) {
+                const want: u16 = @truncate(h.crc.final());
+                const low: u16 = try h.byte();
+                if (@as(u16, try h.byte()) << 8 | low != want) return error.ChecksumMismatch;
+            }
+        }
+    };
+
     fn endMember(self: *Inflate) Error!void {
         switch (self.decoder.container_metadata) {
             .gzip => |stored| {
@@ -135,6 +194,7 @@ pub const Inflate = struct {
             self.decoder = .init(input, .gzip, self.decoder.reader.buffer);
             self.crc = .init();
             self.len = 0;
+            self.begun = false;
             return;
         }
         if (self.trailing == .reject) return error.TrailingData;
