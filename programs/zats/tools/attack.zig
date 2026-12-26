@@ -536,7 +536,9 @@ fn store(gpa: std.mem.Allocator, r: Random) !u64 {
                 const size = fs.size;
                 fs.deinit();
                 const fd = std.c.open(log.ptr, .{ .ACCMODE = .RDWR }, @as(std.c.mode_t, 0));
-                const from = r.intRangeAtMost(u64, 6, size);
+                // Often where a record begins, with its length.
+                const at_record = spans.items.len > 0 and r.boolean();
+                const from = if (at_record) spans.items[r.uintLessThan(usize, spans.items.len)].from else r.intRangeAtMost(u64, 6, size);
                 var to = from;
                 const cut = r.boolean() or from == size;
                 if (cut) {
@@ -544,7 +546,7 @@ fn store(gpa: std.mem.Allocator, r: Random) !u64 {
                 } else {
                     var noise: [40]u8 = undefined;
                     r.bytes(&noise);
-                    to = @min(size, from + r.intRangeAtMost(u64, 1, noise.len));
+                    to = @min(size, from + r.intRangeAtMost(u64, 1, if (at_record) 4 else noise.len));
                     _ = std.c.pwrite(fd, &noise, @intCast(to - from), @intCast(from));
                 }
                 _ = std.c.close(fd);

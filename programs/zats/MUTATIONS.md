@@ -7,10 +7,11 @@ One that does not compile is a mistake in the list, not a catch. Reproduce with:
 WORKERS=2 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR [mutation-id ...]
 ```
 
-Recorded 26 Dec 2026 with Zig 0.17.0-p2: 78 mutations, 78 red. An earlier run of 76 left six alive: who goes
+Recorded 26 Dec 2026 with Zig 0.17.0-p2: 79 mutations, 79 red. An earlier run of 76 left six alive: who goes
 first when all is too much, a negative batch, sequences after a restart, the longest wait, a start behind the end,
 and the bytes behind a cut. The run of all 77 after that left two: the size of a MSG and what follows a damaged
-record. The tests they lacked were added; those two and a mutation for the size of a PUB were then run by themselves.
+record. The tests they lacked were added; those two and a mutation for the size of a PUB were then run by themselves,
+and so were all of the log after its last fix.
 
 | mutation | file | result | tests red |
 |---|---|---|---|
@@ -74,10 +75,10 @@ record. The tests they lacked were added; those two and a mutation for the size 
 | `api-page`: lists of any length | `src/js_api.zig` | red | 1: js_api lists in pages |
 | `api-keep`: a purge that should keep some takes all | `src/js_api.zig` | red | 1: js_api refuses what it would not do |
 | `log-magic`: a file of somebody else is written over | `src/store/file_store.zig` | red | 1: a log with any one byte damaged loses at most one message, or all is still there |
-| `log-crc`: checksums are not looked at | `src/store/file_store.zig` | red | 1: a log with any one byte damaged loses at most one message, or all is still there |
-| `log-lengths`: a record's data may be shorter than it says | `src/store/file_store.zig` | red | 1: a record whose lengths do not agree is damage, whatever its checksum |
-| `log-headers`: a record's headers may be longer than it | `src/store/file_store.zig` | red | 1: a record whose lengths do not agree is damage, whatever its checksum |
-| `log-aside`: what cannot be read is thrown away | `src/store/file_store.zig` | red | 3: a log cut at any byte keeps what was whole, sets the rest aside, and goes on; a log with any one byte damaged loses at most one message, or all is still there; a record whose lengths do not agree is damage, whatever its checksum |
+| `log-crc`: checksums are not looked at | `src/store/file_store.zig` | red | 2: a log with any one byte damaged loses at most one message, or all is still there; a wrong length doesn't pass over good records unsaid |
+| `log-lengths`: a record's data may be shorter than it says | `src/store/file_store.zig` | red | 2: a record whose lengths do not agree is damage, whatever its checksum; a wrong length doesn't pass over good records unsaid |
+| `log-headers`: a record's headers may be longer than it | `src/store/file_store.zig` | red | 2: a log with any one byte damaged loses at most one message, or all is still there; a record whose lengths do not agree is damage, whatever its checksum |
+| `log-aside`: what cannot be read is thrown away | `src/store/file_store.zig` | red | 4: a log cut at any byte keeps what was whole, sets the rest aside, and goes on; a log with any one byte damaged loses at most one message, or all is still there; a record whose lengths do not agree is damage, whatever its checksum; and 1 more |
 | `log-skip`: one damaged record ends the log | `src/store/file_store.zig` | red | 1: a log with any one byte damaged loses at most one message, or all is still there |
 | `log-tail`: what cannot be read stays before the next record | `src/store/file_store.zig` | red | 1: a log with any one byte damaged loses at most one message, or all is still there |
 | `log-lock`: two write one log | `src/store/file_store.zig` | red | 1: one log has one writer |
@@ -92,3 +93,4 @@ record. The tests they lacked were added; those two and a mutation for the size 
 | `client-503`: that nobody listens is an answer | `src/client.zig` | red | 1: a request that nobody answers ends at once |
 | `header-line`: a header's value may hold lines | `src/headers.zig` | red | 1: headers that do not fit, or would be more than they say |
 | `api-count`: a request that fails is counted twice | `src/js_api.zig` | red | 1: a request that fails is counted once, answered or not |
+| `log-length`: a damaged record is believed about its length | `src/store/file_store.zig` | red | 1: a wrong length doesn't pass over good records unsaid |

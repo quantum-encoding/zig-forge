@@ -242,8 +242,9 @@ One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet,
 --->
         if (!std.mem.eql(u8, have, header[0..have.len])) _ = c.ftruncate(self.fd, 0);
 === log-crc store/file_store.zig checksums are not looked at
-        if (std.hash.Crc32.hash(body) != std.mem.readInt(u32, record[4 + body_len ..][0..4], .little)) return .{ .damaged, whole };
+        if (std.hash.Crc32.hash(body) != std.mem.readInt(u32, record[4 + body_len ..][0..4], .little)) {
 --->
+        if (body_len == max_body + 1) {
 === log-lengths store/file_store.zig a record's data may be shorter than it says
         if (std.mem.readInt(u32, rest[0..4], .little) != rest.len - 4) return null;
 --->
@@ -306,3 +307,7 @@ One rule broken at a time, for tools/mutate.py: "=== id file what", the snippet,
 --->
         self.js.api_errors += 1;
         return error.UnknownRequest;
+=== log-length store/file_store.zig a damaged record is believed about its length
+            return if (agrees) .{ .damaged, whole } else .{ .lost, left };
+--->
+            return if (agrees or left > 0) .{ .damaged, whole } else .{ .lost, left };

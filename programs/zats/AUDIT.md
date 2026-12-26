@@ -18,10 +18,11 @@ as the only place of a message. Not on a public network: there is no TLS.
 | Bytes | `attack bytes`: @BYTES@ rounds of damaged commands, API requests with any numbers, little memory |
 | Files | `attack store`: @STORE@ rounds of a log that is cut, damaged and opened again, against a model of what must be left |
 | Streams | `attack streams`: @STREAMS@ rounds of streams and consumers against a model |
-| Mutations | 78 of 78 red ([MUTATIONS.md](MUTATIONS.md)) |
+| Mutations | 79 of 79 red ([MUTATIONS.md](MUTATIONS.md)) |
 
-The attacks ran in ReleaseSafe, three seeds of each for 30 minutes on the final code. An earlier run of 40 minutes found
-one fault, which is mended: a request that failed for want of memory was counted twice.
+The attacks ran in ReleaseSafe for 30 minutes on the final code, two seeds of each and eight of `store`. Earlier runs
+found two faults in the mended code, which are mended too: a request that failed for want of memory was counted twice,
+and a damaged length could pass over good records of the log without a word.
 
 ## What was fixed
 
@@ -46,6 +47,7 @@ Each has a test.
 ## What stays
 
 - Streams are there again only when they are created again; consumers begin anew.
+- A damaged record of a deletion is skipped like others: then its message is there again.
 - An answer to a publish comes before the message is on the disk: that takes up to a second, and a crash of the machine
   can lose what was confirmed in it.
 - Everybody with the token may do everything, `$JS.API` included.

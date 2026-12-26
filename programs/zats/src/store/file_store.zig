@@ -240,12 +240,16 @@ pub const FileStore = struct {
         if ((body_len != tombstone_body and body_len < fixed_body) or body_len > max_body or whole > left) return .{ .lost, left };
         const record = try w.get(self.allocator, at, @intCast(whole));
         const body = record[4..][0..body_len];
-        if (std.hash.Crc32.hash(body) != std.mem.readInt(u32, record[4 + body_len ..][0..4], .little)) return .{ .damaged, whole };
+        if (std.hash.Crc32.hash(body) != std.mem.readInt(u32, record[4 + body_len ..][0..4], .little)) {
+            // The checksum doesn't cover the length. It is believed if the lengths inside agree with it.
+            const agrees = body_len == tombstone_body or Record.parse(body) != null;
+            return if (agrees) .{ .damaged, whole } else .{ .lost, left };
+        }
         if (body_len == tombstone_body) return .{ .{ .tombstone = std.mem.readInt(u64, body[0..8], .little) }, whole };
         return .{ .{ .message = Record.parse(body) orelse return .{ .damaged, whole } }, whole };
     }
 
-    /// A record that is damaged is skipped when a good one follows it. Where no next one can be
+    /// A record that is damaged is skipped when its length is right and a good one follows it. Where no next one can be
     /// found, as after a cut, the rest of the file goes into a file of its own beside the log.
     fn recover(self: *FileStore) !void {
         const a = self.allocator;
@@ -680,7 +684,8 @@ test "a log with any one byte damaged loses at most one message, or all is still
         }
         // Its length is right and a good record follows: only this one is lost.
         const in_record = (at - header.len) % sample_record;
-        if (at < header.len + 2 * sample_record and in_record >= 4) try testing.expectEqual(0, fs.set_aside);
+        const in_length = in_record < 4 or (in_record >= 20 and in_record < 22) or (in_record >= 23 and in_record < 27) or (in_record >= 28 and in_record < 32);
+        if (at < header.len + 2 * sample_record and !in_length) try testing.expectEqual(0, fs.set_aside);
         if (fs.set_aside == 0) {
             try testing.expectEqual(1, fs.damaged);
             try testing.expect(s.count() >= 3);
@@ -690,6 +695,20 @@ test "a log with any one byte damaged loses at most one message, or all is still
             try testing.expectEqualStrings(bad[@intCast(fs.size)..], aside);
         }
     }
+}
+
+test "a wrong length doesn't pass over good records unsaid" {
+    testing.log_level = .err;
+    const dir = try Scratch.init();
+    defer dir.deinit();
+    const whole = try sample(dir);
+    defer testing.allocator.free(whole);
+    // The first says that it ends where the second does.
+    std.mem.writeInt(u32, whole[header.len..][0..4], 2 * sample_record - 8, .little);
+    try dir.write("stream.wal", whole);
+    const fs = try FileStore.init(testing.allocator, dir.path);
+    defer fs.deinit();
+    try testing.expectEqual(whole.len - header.len, fs.set_aside);
 }
 
 test "a record whose lengths do not agree is damage, whatever its checksum" {
