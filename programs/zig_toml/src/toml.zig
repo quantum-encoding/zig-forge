@@ -1923,7 +1923,7 @@ test "other characters in the place of those that have to be there" {
 }
 
 test "each document has a secret of its own for its keys" {
-    const text = "[a.b]\nc.d = {e = 1}\n[[f]]\n";
+    const text = "[a.b]\nc.d = {e = 1}\n[[f]]\n[[f]]\n";
     var one = try parseToml(testing.allocator, text);
     defer one.deinit(testing.allocator);
     var other = try parseToml(testing.allocator, text);
@@ -1931,7 +1931,7 @@ test "each document has a secret of its own for its keys" {
     const secret = one.entries.ctx.secret;
     try testing.expect(!std.mem.eql(u8, &secret, &other.entries.ctx.secret));
     const b = one.get("a").?.table.get("b").?.table;
-    for ([_]*const Table{ one.get("a").?.table, b, b.get("c").?.table, b.get("c").?.table.get("d").?.table, one.get("f").?.array.items.items[0].table }) |t|
+    for ([_]*const Table{ one.get("a").?.table, b, b.get("c").?.table, b.get("c").?.table.get("d").?.table, one.get("f").?.array.items.items[0].table, one.get("f").?.array.items.items[1].table }) |t|
         try testing.expectEqualSlices(u8, &secret, &t.entries.ctx.secret);
     // The hash depends on the secret.
     try testing.expect(one.entries.ctx.hash("a") != other.entries.ctx.hash("a"));
