@@ -128,6 +128,12 @@ pub const Client = struct {
     conflict: []const u8 = "",
     /// Configuration files that found no place in /etc.
     skipped: std.ArrayList([]const u8) = .empty,
+    /// The kernel's side of an update on trial, where it has one.
+    kernel_trial: ?KernelTrial = null,
+    /// Why `confirm` could not end it. The update is confirmed all the same.
+    kernel_trial_error: ?anyerror = null,
+
+    pub const KernelTrial = struct { ctx: *anyopaque, end: *const fn (*anyopaque) anyerror!void };
 
     fn print(c: *Client, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(c.arena, fmt, args);
@@ -831,6 +837,11 @@ pub const Client = struct {
         s.status = .confirmed;
         s.tries = 0;
         try c.saveState(s);
+        // Only once a power cut cannot undo the confirmation: until then the kernel has to restart
+        // the machine when it fails.
+        if (c.kernel_trial) |t| t.end(t.ctx) catch |e| {
+            c.kernel_trial_error = e;
+        };
         return s.target.number;
     }
 

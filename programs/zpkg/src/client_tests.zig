@@ -233,6 +233,110 @@ test "a system update waits for its boot, and stays once confirmed" {
     for (0..5) |_| try testing.expectEqualStrings("kernel 2", try boot(a, &w.c));
 }
 
+/// Stands for /dev/trial. Told, it looks at what a power cut at that moment would leave.
+const Kernel = struct {
+    w: *World,
+    told: usize = 0,
+    refuses: bool = false,
+
+    fn end(ctx: *anyopaque) anyerror!void {
+        const k: *Kernel = @ptrCast(@alignCast(ctx));
+        k.told += 1;
+        var prng: std.Random.DefaultPrng = .init(k.told);
+        for (0..50) |_| {
+            var left = try k.w.disk.afterCut(k.w.arena.allocator(), .unordered, prng.random());
+            var c = world.clientOn(k.w.arena.allocator(), &left);
+            try testing.expectEqual(.confirmed, (try c.loadState()).status);
+        }
+        if (k.refuses) return error.Refused;
+    }
+};
+
+/// The simulated disk, on which one write or flush fails, and does nothing.
+const Failing = struct {
+    disk: *@import("crashfs.zig").CrashFs,
+    vtable: zpkg.vfs.Fs.VTable = undefined,
+    left: usize,
+    failed: ?enum { write, sync, sync_dir } = null,
+
+    fn fs(f: *Failing) zpkg.vfs.Fs {
+        f.vtable = f.disk.fs().vtable.*;
+        f.vtable.write = write;
+        f.vtable.sync = sync;
+        f.vtable.syncDir = syncDir;
+        return .{ .ctx = f.disk, .vtable = &f.vtable };
+    }
+    var active: *Failing = undefined;
+    fn fails(what: @typeInfo(@FieldType(Failing, "failed")).optional.child) bool {
+        if (active.left == 0 and active.failed == null) {
+            active.failed = what;
+            return true;
+        }
+        active.left -|= 1;
+        return false;
+    }
+    fn write(_: *anyopaque, h: zpkg.vfs.Handle, offset: u64, bytes: []const u8) zpkg.vfs.Error!void {
+        return if (fails(.write)) error.IoFailed else active.disk.fs().write(h, offset, bytes);
+    }
+    fn sync(_: *anyopaque, h: zpkg.vfs.Handle) zpkg.vfs.Error!void {
+        return if (fails(.sync)) error.IoFailed else active.disk.fs().sync(h);
+    }
+    fn syncDir(_: *anyopaque, path: []const u8) zpkg.vfs.Error!void {
+        return if (fails(.sync_dir)) error.IoFailed else active.disk.fs().syncDir(path);
+    }
+};
+
+test "the kernel hears of a confirmation that a power cut cannot undo, and of no other" {
+    var steps: usize = 0;
+    var flushes: usize = 0;
+    var writes: usize = 0;
+    while (true) : (steps += 1) {
+        var w: World = .{ .arena = undefined };
+        try booted(&w);
+        defer w.end();
+        const a = w.arena.allocator();
+        var k: Kernel = .{ .w = &w };
+        w.c.kernel_trial = .{ .ctx = &k, .end = Kernel.end };
+        _ = try w.upgrade();
+        try testing.expectError(error.NotBootedYet, w.c.confirm());
+        try testing.expectEqualStrings("kernel 2", try boot(a, &w.c));
+        _ = try w.c.activate();
+        var failing: Failing = .{ .disk = &w.disk, .left = steps };
+        Failing.active = &failing;
+        w.c.fs = failing.fs();
+        const number = w.c.confirm() catch {
+            try testing.expectEqual(0, k.told);
+            if (failing.failed.? == .write) writes += 1 else flushes += 1;
+            try testing.expect(steps < 100);
+            continue;
+        };
+        try testing.expectEqual(null, failing.failed);
+        try testing.expectEqual(1, k.told);
+        try testing.expectEqual(null, w.c.kernel_trial_error);
+        try testing.expectEqual(number, (try w.c.loadState()).target.number);
+        try testing.expectError(error.NoUpdatePending, w.c.confirm());
+        try testing.expectEqual(1, k.told);
+        break;
+    }
+    // The newest state's file and directory are flushed, then the other one is written and flushed.
+    try testing.expectEqual(1, writes);
+    try testing.expectEqual(3, flushes);
+}
+
+test "a kernel that does not take the word leaves the update confirmed" {
+    var w: World = .{ .arena = undefined };
+    try booted(&w);
+    defer w.end();
+    const a = w.arena.allocator();
+    _ = try w.upgrade();
+    _ = try boot(a, &w.c);
+    var k: Kernel = .{ .w = &w, .refuses = true };
+    w.c.kernel_trial = .{ .ctx = &k, .end = Kernel.end };
+    _ = try w.c.confirm();
+    try testing.expectEqual(error.Refused, w.c.kernel_trial_error.?);
+    for (0..5) |_| try testing.expectEqualStrings("kernel 2", try boot(a, &w.c));
+}
+
 test "where the loader reads the state, no system package before it has done so" {
     var w: World = .{ .arena = undefined };
     try w.start(&.{ world.base1, lib1 });

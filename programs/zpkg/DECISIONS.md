@@ -151,6 +151,12 @@ A generation holding a different `system` package is not switched to; it is *tri
    that restarts the machine if nobody confirms in time.
 4. `zpkg confirm`, run once the system is up, makes the target the known-good generation.
 
+While an update is on trial, a Zigix kernel that has `/dev/trial` restarts the machine after a panic or a
+standstill. `confirm` ends that by writing `0` there, after the confirmed state is flushed and only then: told
+before, a kernel that failed at that moment would stay stopped with the update still on trial. It writes only to
+the character device 10:240, checked on what it has opened; anything else at that path is left as it is. A kernel
+without the device is no error, and any other failure is a message: the update is confirmed all the same.
+
 On Zigix `zpkg` runs on one thread: the kernel ends a thread that std.Io interrupts, and the others then
 wait for ever (ledger B2054ACD). Without a second thread there is no timer to cancel a request, so a
 process timer ends `zpkg` when nothing has arrived for 60 seconds, or when a file takes longer in all than

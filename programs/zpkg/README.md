@@ -31,7 +31,7 @@ zpkg upgrade; zpkg rollback
 ```
 
 Installed programs are under `/run/zpkg/current`. A package made with `--system` takes effect at the next
-start, and stays only after `zpkg confirm`.
+start, and stays only after `zpkg confirm`, which also tells the kernel (`/dev/trial`) that the trial is over.
 
 ## What is checked, and by whom
 
@@ -39,7 +39,7 @@ Run on 25 Dec 2026, on Linux (x86_64) with the forge's Zig 0.17.0-p2:
 
 | Run | Result | Judged by |
 |---|---|---|
-| `zig build test` | 96 of 96, from a fresh cache | RFC 8032 section 7.1 vectors; OpenSSL's signature over CPython's canonical JSON; a GNU tar 1.35 archive; 63 hostile archives by CPython; semver.org's precedence examples; ext2 and ext4 images by e2fsprogs. The rest are zpkg's own tests: client, edge cases, single rules, power cuts, 400 random lives of a machine, 20,000 fuzz rounds |
+| `zig build test` | 101 of 101 on Linux, from a fresh cache; elsewhere the 3 about `/dev/trial` are skipped | RFC 8032 section 7.1 vectors; OpenSSL's signature over CPython's canonical JSON; a GNU tar 1.35 archive; 63 hostile archives by CPython; semver.org's precedence examples; ext2 and ext4 images by e2fsprogs. The rest are zpkg's own tests: client, edge cases, single rules, power cuts, 400 random lives of a machine, 20,000 fuzz rounds |
 | `tools/tuf-conformance.sh WORKDIR` | 119 of 119 | theupdateframework/tuf-conformance v2.5.0 |
 | `tools/end-to-end.py WORKDIR OPENSSL GNU_TAR` | 50 of 50 | OpenSSL verifies the signatures, GNU tar reads and rewrites the packages; over HTTP on the loopback |
 | `zig build fuzz -- 120` | 2,151,000 rounds, clean | No panic, no leak, nothing written outside: archives, manifests, root metadata, JSON, keys, versions, dates, link targets, state slots, disk images |

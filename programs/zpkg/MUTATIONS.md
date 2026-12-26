@@ -13,8 +13,10 @@ stops there); then, for the TUF files, the conformance suite; then power cuts, r
 rounds. A mutant stops at the first stage that catches it, so "tests red" is not every test that would.
 
 Recorded 25 Dec 2026 with Zig 0.17.0-p2: 155 mutations, 155 red, in one complete run.
+The 10 about `/dev/trial` came later and ran by themselves, on Linux: 26 Dec 2026, 10 red.
 
-96 are by zpkg's author, 59 by its auditor; the auditor's begin with `a-`.
+106 are by zpkg's author, 59 by its auditor; the auditor's begin with `a-`. The six in `src/trial.zig` need
+Linux: elsewhere its tests are skipped.
 
 ## The auditor's
 
@@ -205,3 +207,13 @@ and `rollback` now. After that the 14 of `src/client.zig` ran once more, all red
 | `a-pattern-byte`: a question mark is one byte | `src/tuf.zig` | red | 1: a question mark in a path pattern is one character, not one byte |
 | `a-owner`: an archive's owner and time are not looked at | `src/tar.zig` | red | 1: an archive's owner and time are numbers |
 | `a-slot-name-unflushed`: the name of the newest slot is taken for flushed | `src/slots.zig` | red | 1: a slot's file that was lost and made again has a name that lasts |
+| `trial-early`: the kernel hears of a confirmation before it is flushed | `src/client.zig` | red | 2: the kernel hears of a confirmation that a power cut cannot undo, and of no other; a kernel that does not take the word leaves the update confirmed |
+| `trial-anyway`: the kernel hears of a confirmation that could not be saved | `src/client.zig` | red | 1: the kernel hears of a confirmation that a power cut cannot undo, and of no other |
+| `trial-fatal`: a kernel that refuses makes the confirmation fail | `src/client.zig` | red | 1: a kernel that does not take the word leaves the update confirmed |
+| `trial-untold`: the kernel is not told | `src/client.zig` | red | 2: the kernel hears of a confirmation that a power cut cannot undo, and of no other; a kernel that does not take the word leaves the update confirmed |
+| `trial-link`: a link in the device's place is followed | `src/trial.zig` | red | 1: the trial device: a file, a link, a pipe and a directory in its place |
+| `trial-kind`: a file or a pipe in the device's place is written to | `src/trial.zig` | red | 1: the trial device: a file, a link, a pipe and a directory in its place |
+| `trial-major`: any device of that minor number is written to | `src/trial.zig` | red | 1: the trial device: another device in its place |
+| `trial-minor`: any device of that major number is written to | `src/trial.zig` | red | 1: the trial device: another device in its place |
+| `trial-none`: a kernel without the device is an error | `src/trial.zig` | red | 1: the trial device: the one with its number is written to, and none is no error |
+| `trial-refused`: a device that refuses is not noticed | `src/trial.zig` | red | 1: the trial device: the one with its number is written to, and none is no error |

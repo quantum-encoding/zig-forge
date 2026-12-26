@@ -654,4 +654,57 @@ st.kind == .file and
         // Its name too: the first writing makes it, and so does one after the file was lost.
         try p.fs.syncDir(vfs.parentOf(p.path));
 --->
-
+=== trial-early client.zig the kernel hears of a confirmation before it is flushed
+        try c.saveState(s);
+        // Only once a power cut cannot undo the confirmation: until then the kernel has to restart
+        // the machine when it fails.
+        if (c.kernel_trial) |t| t.end(t.ctx) catch |e| {
+            c.kernel_trial_error = e;
+        };
+--->
+        if (c.kernel_trial) |t| t.end(t.ctx) catch |e| {
+            c.kernel_trial_error = e;
+        };
+        try c.saveState(s);
+=== trial-anyway client.zig the kernel hears of a confirmation that could not be saved
+        try c.saveState(s);
+        // Only once
+--->
+        defer if (c.kernel_trial) |t| t.end(t.ctx) catch {};
+        try c.saveState(s);
+        // Only once
+=== trial-fatal client.zig a kernel that refuses makes the confirmation fail
+            c.kernel_trial_error = e;
+--->
+            c.kernel_trial_error = e;
+            return error.IoFailed;
+=== trial-untold client.zig the kernel is not told
+        if (c.kernel_trial) |t| t.end(t.ctx) catch |e| {
+--->
+        if (c.kernel_trial) |t| if (s.target.number == 0) t.end(t.ctx) catch |e| {
+=== trial-link trial.zig a link in the device's place is followed
+.NOFOLLOW = true, 
+--->
+=== trial-kind trial.zig a file or a pipe in the device's place is written to
+        if (st.mode & linux.S.IFMT != linux.S.IFCHR) return error.NotTheDevice;
+        if (st.rdev_major != d.major or st.rdev_minor != d.minor) return error.NotTheDevice;
+--->
+        if (st.mode & linux.S.IFMT == linux.S.IFCHR and (st.rdev_major != d.major or st.rdev_minor != d.minor)) return error.NotTheDevice;
+=== trial-major trial.zig any device of that minor number is written to
+st.rdev_major != d.major or 
+--->
+=== trial-minor trial.zig any device of that major number is written to
+ or st.rdev_minor != d.minor
+--->
+=== trial-none trial.zig a kernel without the device is an error
+            .NOENT => return,
+--->
+            .NOENT => return error.Refused,
+=== trial-refused trial.zig a device that refuses is not noticed
+            else => return error.Refused,
+        }
+    }
+--->
+            else => {},
+        }
+    }

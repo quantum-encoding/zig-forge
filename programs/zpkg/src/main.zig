@@ -4,6 +4,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const zpkg = @import("zpkg");
 const os = @import("os.zig");
+const trial = @import("trial.zig");
 const fetch = @import("fetch.zig");
 const Io = std.Io;
 
@@ -183,13 +184,22 @@ fn run(app: *App, init: std.process.Init) !void {
             if (s.failed != 0) try app.out.print("update to {d} was given up\n", .{s.failed});
             if (s.plan != 0) try app.out.writeAll("configuration not finished: run zpkg activate\n");
         },
-        .confirm => try app.out.print("generation {d} confirmed\n", .{try c.confirm()}),
+        .confirm => {
+            var none: u8 = 0;
+            if (on_zigix and std.mem.eql(u8, app.root, "/")) c.kernel_trial = .{ .ctx = &none, .end = endTrial };
+            try app.out.print("generation {d} confirmed\n", .{try c.confirm()});
+            if (c.kernel_trial_error) |e| app.err.print("zpkg: /dev/trial: {t}; until the next start the kernel restarts the machine if it fails\n", .{e}) catch {};
+        },
         .activate => {
             try app.out.print("generation {d}\n", .{(try c.activate()).number});
             try leftOut(app, c.skipped.items);
         },
         .gc => try app.out.print("{d} deleted\n", .{try c.collect()}),
     }
+}
+
+fn endTrial(_: *anyopaque) anyerror!void {
+    return (trial.Device{}).end();
 }
 
 var active: ?*zpkg.client.Client = null;
