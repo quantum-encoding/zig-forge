@@ -247,7 +247,7 @@ fn manualCanonicalize(allocator: std.mem.Allocator, path: []const u8) ![]const u
 }
 
 /// Check if path is within root directory
-fn isPathWithinRoot(path: []const u8, root: []const u8) bool {
+pub fn isPathWithinRoot(path: []const u8, root: []const u8) bool {
     if (std.mem.eql(u8, root, "/")) return path.len > 0 and path[0] == '/';
 
     // Path must start with root

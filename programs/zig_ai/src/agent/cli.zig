@@ -146,6 +146,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (config_name) |name| {
         // Try loading by name or path
         agent_config = config.AgentConfig.load(allocator, name) catch std.process.exit(1);
+        if (sandbox_root) |root| try agent_config.moveTo(root);
     } else if (sandbox_root) |root| {
         // Create default config with given sandbox root
         agent_config = createDefaultConfig(allocator, root) catch |err| {
@@ -277,12 +278,12 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
     var goal: ?[]const u8 = null;
     var sandbox_root: ?[]const u8 = null;
     var config_name: ?[]const u8 = null;
-    var architect_provider: []const u8 = "claude";
-    var worker_provider: []const u8 = "claude";
+    var architect_provider: ?[]const u8 = null;
+    var worker_provider: ?[]const u8 = null;
     var architect_model: ?[]const u8 = null;
     var worker_model: ?[]const u8 = null;
     var resume_plan: ?[]const u8 = null;
-    var max_cost: f64 = 0;
+    var max_cost: ?f64 = null;
     var save_plan: bool = true;
     var audit_path: ?[]const u8 = null;
 
@@ -346,7 +347,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
                 return;
             }
             max_cost = std.fmt.parseFloat(f64, args[i]) catch -1;
-            if (!(max_cost >= 0 and max_cost <= 1e9)) {
+            if (!(max_cost.? >= 0 and max_cost.? <= 1e9)) {
                 std.debug.print("Error: --max-cost takes a number of dollars, such as 2.50; 0 is no limit\n", .{});
                 std.process.exit(1);
             }
@@ -377,8 +378,8 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
         std.process.exit(1);
     }
 
-    if (sandbox_root == null) {
-        std.debug.print("Error: --sandbox is required for orchestrate\n", .{});
+    if (sandbox_root == null and config_name == null) {
+        std.debug.print("Error: Either --config or --sandbox is required\n", .{});
         std.process.exit(1);
     }
 
@@ -387,6 +388,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
 
     if (config_name) |name| {
         agent_config = config.AgentConfig.load(allocator, name) catch std.process.exit(1);
+        if (sandbox_root) |root| try agent_config.moveTo(root);
     } else {
         agent_config = createDefaultConfig(allocator, sandbox_root.?) catch |err| {
             std.debug.print("Error creating config: {}\n", .{err});
@@ -394,27 +396,31 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
         };
     }
 
-    // Build orchestrator config
-    const orch_config = config.OrchestratorConfig{
-        .architect_provider = architect_provider,
-        .architect_model = architect_model,
-        .worker_provider = worker_provider,
-        .worker_model = worker_model,
-        .save_plan = save_plan,
-        .audit_log = true,
-        .audit_path = audit_path,
-        .max_cost_usd = max_cost,
-    };
+    // What an option says holds, and otherwise the configuration.
+    var orch_config = agent_config.orchestrator orelse config.OrchestratorConfig{};
+    if (architect_provider) |p| {
+        orch_config.architect_provider = p;
+        orch_config.architect_model = null;
+    }
+    if (worker_provider) |p| {
+        orch_config.worker_provider = p;
+        orch_config.worker_model = null;
+    }
+    if (architect_model) |m| orch_config.architect_model = m;
+    if (worker_model) |m| orch_config.worker_model = m;
+    if (!save_plan) orch_config.save_plan = false;
+    if (audit_path) |p| {
+        orch_config.audit_log = true;
+        orch_config.audit_path = p;
+    }
+    if (max_cost) |c| orch_config.max_cost_usd = c;
 
-    std.debug.print("\n╔══════════════════════════════════════════════════╗\n", .{});
-    std.debug.print("║  AI Orchestrator                                 ║\n", .{});
-    std.debug.print("║  Sandbox: {s: <38}║\n", .{sandbox_root.?});
-    std.debug.print("║  Architect: {s: <36}║\n", .{architect_provider});
-    std.debug.print("║  Workers: {s: <38}║\n", .{worker_provider});
-    std.debug.print("╚══════════════════════════════════════════════════╝\n", .{});
+    std.debug.print("\nSandbox:   {f}\nArchitect: {f}\nWorkers:   {f}\n", .{
+        shown.line(agent_config.sandbox.root), shown.line(orch_config.architect_provider), shown.line(orch_config.worker_provider),
+    });
 
     defer agent_config.deinit();
-    var orch = orchestrator_mod.Orchestrator.init(allocator, agent_config, orch_config);
+    var orch = orchestrator_mod.Orchestrator.init(allocator, agent_config, orch_config) catch std.process.exit(1);
     defer orch.deinit();
 
     var result: orchestrator_mod.OrchestratorResult = undefined;
@@ -423,14 +429,7 @@ fn runOrchestrate(allocator: std.mem.Allocator, args: []const []const u8) !void 
         // Resume from saved plan
         std.debug.print("\nResuming from plan: {s}\n", .{plan_path});
 
-        // Load the session file to get the plan JSON
-        var sess = @import("session.zig").Session.load(allocator, plan_path) catch |err| {
-            std.debug.print("Error loading plan: {}\n", .{err});
-            std.process.exit(1);
-        };
-        defer sess.deinit();
-
-        result = orch.runFromPlan(sess.plan_json) catch |err| {
+        result = orch.resumeSession(plan_path) catch |err| {
             std.debug.print("Error running from plan: {}\n", .{err});
             std.process.exit(1);
         };
@@ -521,15 +520,25 @@ fn showAgent(allocator: std.mem.Allocator, name: []const u8) !void {
 }
 
 fn initAgent(allocator: std.mem.Allocator, name: []const u8, sandbox_root: []const u8) !void {
-    const home = std.mem.span(std.c.getenv("HOME") orelse "/tmp");
+    if (name.len == 0 or name[0] == '-' or std.mem.indexOfScalar(u8, name, '/') != null) {
+        std.debug.print("Error: {f} is no name for an agent\n", .{shown.line(name)});
+        std.process.exit(1);
+    }
+    const home = std.mem.span(std.c.getenv("HOME") orelse {
+        std.debug.print("Error: HOME not set\n", .{});
+        std.process.exit(1);
+    });
     const dir_path = try std.fmt.allocPrint(allocator, "{s}/.config/zig_ai/agents", .{home});
     defer allocator.free(dir_path);
 
-    // Create directory
-    const dir_z = try allocator.allocSentinel(u8, dir_path.len, 0);
-    defer allocator.free(dir_z);
-    @memcpy(dir_z, dir_path);
-    _ = std.c.mkdir(dir_z.ptr, 0o755);
+    // Each folder of it that isn't there; opening the file tells if one is missing.
+    var end: usize = 1;
+    while (end <= dir_path.len) : (end += 1) {
+        if (end < dir_path.len and dir_path[end] != '/') continue;
+        const part = try allocator.dupeSentinel(u8, dir_path[0..end], 0);
+        defer allocator.free(part);
+        _ = std.c.mkdir(part, 0o755);
+    }
 
     // Create config file
     const file_path = try std.fmt.allocPrint(allocator, "{s}/{s}.json", .{ dir_path, name });
@@ -541,17 +550,19 @@ fn initAgent(allocator: std.mem.Allocator, name: []const u8, sandbox_root: []con
     const content = try agentConfigJson(allocator, name, canonical_root);
     defer allocator.free(content);
 
-    const file_z = try allocator.allocSentinel(u8, file_path.len, 0);
+    const file_z = try allocator.dupeSentinel(u8, file_path, 0);
     defer allocator.free(file_z);
-    @memcpy(file_z, file_path);
-
-    const file = std.c.fopen(file_z.ptr, "wb") orelse {
-        std.debug.print("Error: Failed to create config file\n", .{});
+    const fd = std.c.open(file_z, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o644));
+    if (fd < 0) {
+        const why = if (std.c.errno(fd) == .EXIST) "is there already" else "cannot be made";
+        std.debug.print("Error: {f} {s}\n", .{ shown.line(file_path), why });
         std.process.exit(1);
-    };
-    defer _ = std.c.fclose(file);
-
-    _ = std.c.fwrite(content.ptr, 1, content.len, file);
+    }
+    const written = std.c.write(fd, content.ptr, content.len);
+    if (std.c.close(fd) != 0 or written != content.len) {
+        std.debug.print("Error: {f} was not written whole\n", .{shown.line(file_path)});
+        std.process.exit(1);
+    }
 
     std.debug.print("Created agent config: {s}\n", .{file_path});
 }

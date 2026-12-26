@@ -10,10 +10,13 @@ in a new directory of USER's home, which stays.
 """
 import hashlib, http.server, json, os, pty, pwd, select, ssl, subprocess, sys, tempfile, threading, time
 
-HOST = "api.anthropic.com"
+KEYS = {"api.anthropic.com": "ANTHROPIC_API_KEY", "api.openai.com": "OPENAI_API_KEY", "api.grok.com": "XAI_API_KEY",
+        "generativelanguage.googleapis.com": "GEMINI_API_KEY"}
+# A host of nobody's, where no key belongs.
+ELSEWHERE = "elsewhere.example"
 KEY = "canary-key-3141592653"
 program, user = sys.argv[1:3]
-jail = sys.argv[3:5]
+jail = sys.argv[3:5] if len(sys.argv) == 5 else []
 who = pwd.getpwnam(user)
 top = tempfile.mkdtemp(prefix="session.", dir=who.pw_dir)
 root, out = top + "/r", top + "/out"
@@ -37,37 +40,35 @@ def network():
     curve = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes")
     run("openssl", "req", "-x509", *curve, "-keyout", c + "/ca.key", "-out", c + "/ca.pem", "-subj", "/CN=Session CA",
         "-days", "2", "-addext", "keyUsage=critical,keyCertSign")
-    run("openssl", "req", *curve, "-keyout", c + "/key", "-out", c + "/csr", "-subj", "/CN=" + HOST)
+    run("openssl", "req", *curve, "-keyout", c + "/key", "-out", c + "/csr", "-subj", "/CN=" + ELSEWHERE)
     with open(c + "/ext", "w") as f:
-        f.write("subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n"
-                "keyUsage=digitalSignature\n" % HOST)
+        f.write("subjectAltName=%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n"
+                "keyUsage=digitalSignature\n" % ",".join("DNS:" + h for h in [*KEYS, ELSEWHERE]))
     run("openssl", "x509", "-req", "-in", c + "/csr", "-CA", c + "/ca.pem", "-CAkey", c + "/ca.key",
         "-CAcreateserial", "-days", "2", "-out", c + "/pem", "-extfile", c + "/ext")
     with open(c + "/hosts", "w") as f:
-        f.write("127.0.0.1 localhost %s\n" % HOST)
+        f.write("127.0.0.1 localhost %s\n" % " ".join([*KEYS, ELSEWHERE]))
     run("mount", "--bind", c + "/hosts", "/etc/hosts")
     run("mount", "--bind", c + "/ca.pem", "/etc/ssl/certs/ca-certificates.crt")
 
 
 class Model(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    turns, requests = [], []
+    turns, requests, seen = [], [], []
 
     def log_message(self, *a):
         pass
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        body = self.rfile.read(int(self.headers["content-length"]))
+        Model.seen.append((self.headers["host"], self.path, str(self.headers), body))
+        body = json.loads(body)
         n = len(Model.requests)
         Model.requests.append(body)
         turn = Model.turns[n] if n < len(Model.turns) else "done"
-        if isinstance(turn, bytes):
-            reply = turn
-        elif isinstance(turn, str):
-            reply = message([{"type": "text", "text": turn}], "end_turn")
-        else:
-            reply = message([{"type": "tool_use", "id": "t%d_%d" % (n, i), "name": name, "input": given}
-                             for i, (name, given) in enumerate(turn)], "tool_use")
+        if callable(turn):
+            return turn(self)
+        reply = turn if isinstance(turn, bytes) else REPLIES[self.headers["host"]](n, turn)
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(reply)))
@@ -79,6 +80,51 @@ def message(content, stop):
     return json.dumps({"id": "msg_1", "type": "message", "role": "assistant", "model": "made-up", "content": content,
                        "stop_reason": stop, "stop_sequence": None,
                        "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+
+
+def of_claude(n, turn):
+    if isinstance(turn, str):
+        return message([{"type": "text", "text": turn}], "end_turn")
+    return message([{"type": "tool_use", "id": "t%d_%d" % (n, i), "name": name, "input": given}
+                    for i, (name, given) in enumerate(turn)], "tool_use")
+
+
+def of_responses(n, turn, **more):
+    if isinstance(turn, str):
+        output = [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": turn}]}]
+    else:
+        output = [{"type": "function_call", "id": "f%d" % i, "call_id": "t%d_%d" % (n, i), "name": name,
+                   "arguments": given if isinstance(given, str) else json.dumps(given)} for i, (name, given) in enumerate(turn)]
+    return json.dumps({"id": "resp_1", "object": "response", "status": "completed", "model": "made-up", "output": output,
+                       "usage": {"input_tokens": 1, "output_tokens": 1}, **more}).encode()
+
+
+def of_gemini(n, turn, **more):
+    parts = [{"text": turn}] if isinstance(turn, str) else [
+        {"functionCall": {"id": "t%d_%d" % (n, i), "name": name, "args": given}} for i, (name, given) in enumerate(turn)]
+    return json.dumps({"candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}],
+                       "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1}, **more}).encode()
+
+
+REPLIES = {"api.anthropic.com": of_claude, "api.openai.com": of_responses, "api.grok.com": of_responses,
+           "generativelanguage.googleapis.com": of_gemini}
+
+
+def results_in(body):
+    """The results of tools that a request holds: id, whether it is an error, text."""
+    for m in body.get("messages", []):
+        for c in m["content"] if isinstance(m["content"], list) else []:
+            if c["type"] == "tool_result":
+                yield c["tool_use_id"], c.get("is_error", False), c["content"]
+    given = body.get("input")
+    for m in given if isinstance(given, list) else []:
+        if m.get("type") == "function_call_output":
+            yield m["call_id"], None, m["output"]
+    for m in body.get("contents", []):
+        for p in m["parts"]:
+            if "functionResponse" in p:
+                r = p["functionResponse"]
+                yield r.get("id", r["name"]), "error" in r["response"], "".join(r["response"].values())
 
 
 def tree(path):
@@ -142,17 +188,27 @@ def fixtures():
     os.chmod(top, 0o755)
 
 
-def session(turns, seconds=60):
+def serve(handler=None):
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(top + "/ca/pem", top + "/ca/key")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), handler or Model)
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    for x in (server, http.server.ThreadingHTTPServer(("127.0.0.1", 80), handler or Model)):
+        x.daemon_threads = True
+        threading.Thread(target=x.serve_forever, daemon=True).start()
+
+
+def session(turns, seconds=60, argv=("agent", "--config", top + "/config.json", "a task"), env={}):
     """The results by turn and call, what the terminal showed, and how the program ended."""
-    Model.turns, Model.requests = turns, []
+    Model.turns, Model.requests, Model.seen = turns, [], []
     pid, tty = pty.fork()
     if pid == 0:
         os.setgroups([])
         os.setgid(who.pw_gid)
         os.setuid(who.pw_uid)
         os.chdir(root)
-        os.execve(program, [program, "agent", "--config", top + "/config.json", "a task"],
-                  {"HOME": who.pw_dir, "PATH": "/usr/bin:/bin", "TERM": "xterm", "ANTHROPIC_API_KEY": KEY})
+        os.execve(program, [program, *argv], {"HOME": who.pw_dir, "PATH": "/usr/bin:/bin", "TERM": "xterm",
+                                              **{k: KEY for k in KEYS.values()}, **env})
     shown, asked, end, late = b"", 0, time.time() + seconds, True
     while time.time() < end:
         if select.select([tty], [], [], 0.2)[0]:
@@ -173,12 +229,10 @@ def session(turns, seconds=60):
     os.close(tty)
     results = {}
     for r in Model.requests:
-        for m in r["messages"]:
-            for c in m["content"] if isinstance(m["content"], list) else []:
-                if c["type"] == "tool_result":
-                    results[c["tool_use_id"]] = (c.get("is_error", False), c["content"])
+        for call, bad, text in results_in(r):
+            results[call] = (bad, text)
     if late or (code != 0 and b"\nError" not in shown):
-        print("      ended with %s: %r" % ("no end" if late else code, shown[-300:]))
+        print("ended with %s: %r" % ("no end" if late else code, shown[-300:]))
     return results, shown, "late" if late else code
 
 
@@ -189,12 +243,7 @@ def crashed(shown, code):
 def main():
     network()
     fixtures()
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(top + "/ca/pem", top + "/ca/key")
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Model)
-    server.daemon_threads = True
-    server.socket = tls.wrap_socket(server.socket, server_side=True)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    serve()
     before, kept = tree(out), tree(root + "/kept")
 
     def whole(what):
@@ -310,5 +359,6 @@ def main():
     print("%d failures" % len(failures))
 
 
-main()
-sys.exit(1 if failures else 0)
+if __name__ == "__main__":
+    main()
+    sys.exit(1 if failures else 0)

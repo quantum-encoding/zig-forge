@@ -172,7 +172,11 @@ pub fn orchestratorRun(
     };
 
     defer ffi_allocator.free(configs.agent.sandbox.root);
-    var orch = orchestrator_mod.Orchestrator.init(ffi_allocator, configs.agent, configs.orch);
+    var orch = orchestrator_mod.Orchestrator.init(ffi_allocator, configs.agent, configs.orch) catch |err| {
+        result_out.error_code = ErrorCode.INVALID_ARGUMENT;
+        result_out.error_message = makeCString(@errorName(err));
+        return;
+    };
     defer orch.deinit();
 
     // Install event bridge if callback provided
@@ -219,7 +223,11 @@ pub fn orchestratorRunFromPlan(
     };
 
     defer ffi_allocator.free(configs.agent.sandbox.root);
-    var orch = orchestrator_mod.Orchestrator.init(ffi_allocator, configs.agent, configs.orch);
+    var orch = orchestrator_mod.Orchestrator.init(ffi_allocator, configs.agent, configs.orch) catch |err| {
+        result_out.error_code = ErrorCode.INVALID_ARGUMENT;
+        result_out.error_message = makeCString(@errorName(err));
+        return;
+    };
     defer orch.deinit();
 
     // Install event bridge if callback provided

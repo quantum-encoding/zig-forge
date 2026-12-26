@@ -35,3 +35,4 @@ pub const globMatch = command_validator.globMatch;
 pub const containsDangerousPattern = command_validator.containsDangerousPattern;
 pub const canonicalizePath = path_validator.canonicalizePath;
 pub const openOwn = path_validator.openOwn;
+pub const isPathWithinRoot = path_validator.isPathWithinRoot;

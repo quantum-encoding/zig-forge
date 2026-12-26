@@ -194,10 +194,15 @@ pub const AgentExecutor = struct {
         self.sandbox.deinit();
     }
 
+    /// The model that is asked, and whose price counts.
+    fn model(self: *const AgentExecutor) []const u8 {
+        const provider = self.agent_config.provider;
+        return provider.model orelse defaultModel(provider.name);
+    }
+
     /// What the runs so far cost; null if the model has no known price.
     pub fn spent(self: *const AgentExecutor) ?f64 {
-        const provider = self.agent_config.provider;
-        return pricing.calculateCost(provider.model orelse defaultModel(provider.name), self.input_tokens, self.output_tokens);
+        return pricing.calculateCost(self.model(), self.input_tokens, self.output_tokens);
     }
 
     /// Run agent with a task
@@ -340,6 +345,7 @@ pub const AgentExecutor = struct {
 
         // Build config with tools
         var loop_config = req_config;
+        loop_config.model = self.model();
         loop_config.tools = tool_defs.items;
 
         // For Responses API providers (Grok, OpenAI): enable store + previous_response_id
@@ -590,7 +596,7 @@ pub const AgentExecutor = struct {
             defer result.deinit();
 
             std.debug.print("\n{f}\n\n", .{shown.lines(result.final_response)});
-            const effective_model = self.agent_config.provider.model orelse getDefaultModel(self.agent_config.provider.name);
+            const effective_model = self.model();
             if (pricing.calculateCost(effective_model, result.total_input_tokens, result.total_output_tokens)) |cost| {
                 var cost_buf: [64]u8 = undefined;
                 std.debug.print("[{d} turns, {d} tool calls, {d}/{d} tokens, {s}]\n\n", .{
@@ -622,4 +628,3 @@ fn getEnvVarForProvider(provider: []const u8) [:0]const u8 {
     return "API_KEY";
 }
 
-const getDefaultModel = @import("../config.zig").defaultModel;
