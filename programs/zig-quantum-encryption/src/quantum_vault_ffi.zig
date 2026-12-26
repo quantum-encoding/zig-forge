@@ -7,13 +7,14 @@
 //! Memory management: caller allocates, library fills.
 //! Thread safety: no global state.
 //!
-//! Version: 1.2.0 (see `VERSION_STRING`; quantum-vault-sys/build.rs refuses a
+//! Version: 1.2.1 (see `VERSION_STRING`; quantum-vault-sys/build.rs refuses a
 //! static library whose embedded string does not match it)
 
 const std = @import("std");
 const ml_kem = @import("ml_kem_api.zig");
 const ml_dsa = @import("ml_dsa.zig");
 const hybrid = @import("hybrid.zig");
+const wipe = @import("wipe.zig");
 
 // ============================================================================
 // Algorithm Size Constants
@@ -166,8 +167,16 @@ pub const QvHybridEncapsResult = extern struct {
 // ML-KEM-768 API
 // ============================================================================
 
+/// What the functions here use of the stack for keys and secrets before they are copied out;
+/// what is called from here wipes its own.
+const stack_depth = 32 * 1024;
+
 /// Generate ML-KEM-768 key pair for key encapsulation
 export fn qv_mlkem768_keygen(keypair: *QvMlKemKeyPair) QvError {
+    return wipe.call(stack_depth, mlkem768Keygen, .{keypair});
+}
+
+fn mlkem768Keygen(keypair: *QvMlKemKeyPair) QvError {
     const result = ml_kem.keyGen768() catch |err| return switch (err) {
         error.RandomnessFailure => .rng_failure,
         else => .mlkem_keygen_failed,
@@ -179,6 +188,13 @@ export fn qv_mlkem768_keygen(keypair: *QvMlKemKeyPair) QvError {
 
 /// Encapsulate: generate shared secret and ciphertext using public key
 export fn qv_mlkem768_encaps(
+    ek: *const QvMlKemEncapsKey,
+    result: *QvMlKemEncapsResult,
+) QvError {
+    return wipe.call(stack_depth, mlkem768Encaps, .{ ek, result });
+}
+
+fn mlkem768Encaps(
     ek: *const QvMlKemEncapsKey,
     result: *QvMlKemEncapsResult,
 ) QvError {
@@ -197,6 +213,14 @@ export fn qv_mlkem768_encaps(
 
 /// Decapsulate: recover shared secret from ciphertext using private key
 export fn qv_mlkem768_decaps(
+    dk: *const QvMlKemDecapsKey,
+    ct: *const QvMlKemCiphertext,
+    shared_secret: *[MLKEM768_SS_SIZE]u8,
+) QvError {
+    return wipe.call(stack_depth, mlkem768Decaps, .{ dk, ct, shared_secret });
+}
+
+fn mlkem768Decaps(
     dk: *const QvMlKemDecapsKey,
     ct: *const QvMlKemCiphertext,
     shared_secret: *[MLKEM768_SS_SIZE]u8,
@@ -226,10 +250,17 @@ export fn qv_mldsa65_keygen(
     keypair: *QvMlDsaKeyPair,
     seed: ?*const [MLDSA65_SEED_SIZE]u8,
 ) QvError {
+    return wipe.call(stack_depth, mldsa65Keygen, .{ keypair, seed });
+}
+
+fn mldsa65Keygen(
+    keypair: *QvMlDsaKeyPair,
+    seed: ?*const [MLDSA65_SEED_SIZE]u8,
+) QvError {
     const result = ml_dsa.keyGen(seed) catch |err| return switch (err) {
         error.RandomnessFailure => .rng_failure,
         error.SigningFailed => .mldsa_keygen_failed,
-        error.ContextTooLong => unreachable, // key generation takes no context
+        error.ContextTooLong, error.InvalidSecretKey => unreachable, // key generation takes no context
     };
     @memcpy(&keypair.pk.data, &result.pk.data);
     @memcpy(&keypair.sk.data, &result.sk.data);
@@ -244,15 +275,17 @@ export fn qv_mldsa65_keygen_random(keypair: *QvMlDsaKeyPair) QvError {
 /// Sign message with ML-DSA-65 (with randomization option)
 export fn qv_mldsa65_sign(
     sk: *const QvMlDsaSecretKey,
-    message: [*]const u8,
+    message: ?[*]const u8,
     message_len: usize,
     signature: *QvMlDsaSignature,
     randomized: bool,
 ) QvError {
+    const msg: []const u8 = if (message_len == 0) "" else (message orelse return .invalid_parameter)[0..message_len];
     const secret_key: *const ml_dsa.SecretKey = @ptrCast(sk);
-    const sig = ml_dsa.sign(secret_key, message[0..message_len], randomized) catch |err| return switch (err) {
+    const sig = ml_dsa.sign(secret_key, msg, randomized) catch |err| return switch (err) {
         error.RandomnessFailure => .rng_failure,
         error.SigningFailed => .mldsa_signing_failed,
+        error.InvalidSecretKey => .mldsa_invalid_sk,
         error.ContextTooLong => unreachable, // the internal interface has no context
     };
     @memcpy(&signature.data, &sig.data);
@@ -262,7 +295,7 @@ export fn qv_mldsa65_sign(
 /// Sign message with randomized ML-DSA-65
 export fn qv_mldsa65_sign_randomized(
     sk: *const QvMlDsaSecretKey,
-    message: [*]const u8,
+    message: ?[*]const u8,
     message_len: usize,
     signature: *QvMlDsaSignature,
 ) QvError {
@@ -272,7 +305,7 @@ export fn qv_mldsa65_sign_randomized(
 /// Sign message with deterministic ML-DSA-65
 export fn qv_mldsa65_sign_deterministic(
     sk: *const QvMlDsaSecretKey,
-    message: [*]const u8,
+    message: ?[*]const u8,
     message_len: usize,
     signature: *QvMlDsaSignature,
 ) QvError {
@@ -282,14 +315,15 @@ export fn qv_mldsa65_sign_deterministic(
 /// Verify ML-DSA-65 signature
 export fn qv_mldsa65_verify(
     pk: *const QvMlDsaPublicKey,
-    message: [*]const u8,
+    message: ?[*]const u8,
     message_len: usize,
     signature: *const QvMlDsaSignature,
 ) QvError {
+    const msg: []const u8 = if (message_len == 0) "" else (message orelse return .invalid_parameter)[0..message_len];
     const public_key: *const ml_dsa.PublicKey = @ptrCast(pk);
     const sig: *const ml_dsa.Signature = @ptrCast(signature);
 
-    if (ml_dsa.verify(public_key, message[0..message_len], sig)) {
+    if (ml_dsa.verify(public_key, msg, sig)) {
         return .success;
     }
     return .mldsa_verification_failed;
@@ -303,22 +337,24 @@ export fn qv_mldsa65_verify(
 /// `qv_mldsa65_verify`. Layouts and sizes are identical; only the framing differs, and a
 /// signature does not record which was used - the verifier must call the matching function.
 ///
-/// `context` may be NULL when `context_len` is 0. `context_len` above 255 returns
+/// `message` and `context` may be NULL when their length is 0. `context_len` above 255 returns
 /// QV_ERROR_INVALID_PARAMETER.
 export fn qv_mldsa65_sign_v2(
     sk: *const QvMlDsaSecretKey,
-    message: [*]const u8,
+    message: ?[*]const u8,
     message_len: usize,
     context: ?[*]const u8,
     context_len: usize,
     signature: *QvMlDsaSignature,
     randomized: bool,
 ) QvError {
+    const msg: []const u8 = if (message_len == 0) "" else (message orelse return .invalid_parameter)[0..message_len];
     const ctx: []const u8 = if (context_len == 0) "" else (context orelse return .invalid_parameter)[0..context_len];
     const secret_key: *const ml_dsa.SecretKey = @ptrCast(sk);
-    const sig = ml_dsa.signWithContext(secret_key, message[0..message_len], ctx, randomized) catch |err| return switch (err) {
+    const sig = ml_dsa.signWithContext(secret_key, msg, ctx, randomized) catch |err| return switch (err) {
         error.RandomnessFailure => .rng_failure,
         error.SigningFailed => .mldsa_signing_failed,
+        error.InvalidSecretKey => .mldsa_invalid_sk,
         error.ContextTooLong => .invalid_parameter,
     };
     @memcpy(&signature.data, &sig.data);
@@ -328,16 +364,17 @@ export fn qv_mldsa65_sign_v2(
 /// Verify a signature made by `qv_mldsa65_sign_v2` or by any conforming ML-DSA-65 signer.
 export fn qv_mldsa65_verify_v2(
     pk: *const QvMlDsaPublicKey,
-    message: [*]const u8,
+    message: ?[*]const u8,
     message_len: usize,
     context: ?[*]const u8,
     context_len: usize,
     signature: *const QvMlDsaSignature,
 ) QvError {
+    const msg: []const u8 = if (message_len == 0) "" else (message orelse return .invalid_parameter)[0..message_len];
     const ctx: []const u8 = if (context_len == 0) "" else (context orelse return .invalid_parameter)[0..context_len];
     const public_key: *const ml_dsa.PublicKey = @ptrCast(pk);
     const sig: *const ml_dsa.Signature = @ptrCast(signature);
-    if (ml_dsa.verifyWithContext(public_key, message[0..message_len], ctx, sig)) return .success;
+    if (ml_dsa.verifyWithContext(public_key, msg, ctx, sig)) return .success;
     return .mldsa_verification_failed;
 }
 
@@ -347,6 +384,10 @@ export fn qv_mldsa65_verify_v2(
 
 /// Generate hybrid key pair (ML-KEM-768 + X25519)
 export fn qv_hybrid_keygen(keypair: *QvHybridKeyPair) QvError {
+    return wipe.call(stack_depth, hybridKeygen, .{keypair});
+}
+
+fn hybridKeygen(keypair: *QvHybridKeyPair) QvError {
     const result = hybrid.keyGen() catch return .hybrid_keygen_failed;
     @memcpy(&keypair.ek.data, &result.ek);
     @memcpy(&keypair.dk.data, &result.dk);
@@ -360,11 +401,19 @@ export fn qv_hybrid_encaps(
     ek: *const QvHybridEncapsKey,
     result: *QvHybridEncapsResult,
 ) QvError {
-    return hybridEncaps(ek, result, .v1);
+    return wipe.call(stack_depth, hybridEncaps, .{ ek, result, hybrid.Version.v1 });
 }
 
 /// Hybrid decapsulation, v1 combiner.
 export fn qv_hybrid_decaps(
+    dk: *const QvHybridDecapsKey,
+    ct: *const QvHybridCiphertext,
+    shared_secret: *[HYBRID_SS_SIZE]u8,
+) QvError {
+    return wipe.call(stack_depth, hybridDecaps, .{ dk, ct, shared_secret });
+}
+
+fn hybridDecaps(
     dk: *const QvHybridDecapsKey,
     ct: *const QvHybridCiphertext,
     shared_secret: *[HYBRID_SS_SIZE]u8,
@@ -384,11 +433,19 @@ export fn qv_hybrid_encaps_v2(
     ek: *const QvHybridEncapsKey,
     result: *QvHybridEncapsResult,
 ) QvError {
-    return hybridEncaps(ek, result, .v2);
+    return wipe.call(stack_depth, hybridEncaps, .{ ek, result, hybrid.Version.v2 });
 }
 
 /// Hybrid decapsulation, v2 combiner.
 export fn qv_hybrid_decaps_v2(
+    dk: *const QvHybridDecapsKey,
+    ct: *const QvHybridCiphertext,
+    shared_secret: *[HYBRID_SS_SIZE]u8,
+) QvError {
+    return wipe.call(stack_depth, hybridDecapsV2, .{ dk, ct, shared_secret });
+}
+
+fn hybridDecapsV2(
     dk: *const QvHybridDecapsKey,
     ct: *const QvHybridCiphertext,
     shared_secret: *[HYBRID_SS_SIZE]u8,
@@ -450,7 +507,7 @@ export fn qv_constant_time_eq(a: [*]const u8, b: [*]const u8, len: usize) bool {
 /// literal from the source and refuses to link a prebuilt archive that does
 /// not embed the same string, so a stale library fails the build instead of
 /// silently shipping old code.
-pub const VERSION_STRING = "quantum-vault-pqc-1.2.0";
+pub const VERSION_STRING = "quantum-vault-pqc-1.2.1";
 
 /// Get library version string
 export fn qv_version() [*:0]const u8 {
@@ -513,7 +570,7 @@ pub const C_HEADER =
     \\ * Auto-generated from quantum_vault_ffi.zig
     \\ * Do not edit manually.
     \\ *
-    \\ * Version: 1.2.0 (qv_version() returns "quantum-vault-pqc-1.2.0")
+    \\ * Version: 1.2.1 (qv_version() returns "quantum-vault-pqc-1.2.1")
     \\ */
     \\
     \\#ifndef QUANTUM_VAULT_H
@@ -934,7 +991,7 @@ test "Hybrid FFI v2 combiner KAT" {
 }
 
 test "Version string" {
-    try std.testing.expectEqualStrings("quantum-vault-pqc-1.2.0", std.mem.span(qv_version()));
+    try std.testing.expectEqualStrings("quantum-vault-pqc-1.2.1", std.mem.span(qv_version()));
     try std.testing.expectEqualStrings(VERSION_STRING, std.mem.span(qv_version()));
 }
 
@@ -985,7 +1042,6 @@ fn ffiPanic(msg: []const u8, ret_addr: ?usize) noreturn {
 /// to the default handler in a future toolchain.
 pub const panic = std.debug.FullPanic(ffiPanic);
 
-
 test "FFI: ML-DSA-65 v2 (standard interface) round trip, context binding and limits" {
     var kp: QvMlDsaKeyPair = undefined;
     try std.testing.expectEqual(QvError.success, qv_mldsa65_keygen(&kp, null));
@@ -1033,4 +1089,29 @@ test "FFI: a corrupt decapsulation key is an error, not a silently wrong secret"
     hbad.data[2336 + 3] ^= 0x80; // the stored H(ek) of the ML-KEM half
     try std.testing.expectEqual(QvError.hybrid_invalid_sk, qv_hybrid_decaps_v2(&hbad, &henc.ciphertext, &hss));
     try std.testing.expectEqual(QvError.hybrid_invalid_sk, qv_hybrid_decaps(&hbad, &henc.ciphertext, &hss));
+}
+
+test "FFI: an empty message may be NULL, and a damaged ML-DSA secret key is an error" {
+    var kp: QvMlDsaKeyPair = undefined;
+    try std.testing.expectEqual(QvError.success, qv_mldsa65_keygen(&kp, &@as([32]u8, @splat(1))));
+    var sig: QvMlDsaSignature = undefined;
+    const m = "x";
+    try std.testing.expectEqual(QvError.success, qv_mldsa65_sign(&kp.sk, null, 0, &sig, false));
+    try std.testing.expectEqual(QvError.success, qv_mldsa65_verify(&kp.pk, m, 0, &sig));
+    try std.testing.expectEqual(QvError.invalid_parameter, qv_mldsa65_verify(&kp.pk, null, 1, &sig));
+    try std.testing.expectEqual(QvError.success, qv_mldsa65_sign_v2(&kp.sk, null, 0, null, 0, &sig, false));
+    try std.testing.expectEqual(QvError.success, qv_mldsa65_verify_v2(&kp.pk, m, 0, null, 0, &sig));
+    try std.testing.expectEqual(QvError.invalid_parameter, qv_mldsa65_verify_v2(&kp.pk, null, 1, null, 0, &sig));
+    try std.testing.expectEqual(QvError.invalid_parameter, qv_mldsa65_sign_v2(&kp.sk, null, 1, null, 0, &sig, false));
+    try std.testing.expectEqual(QvError.invalid_parameter, qv_mldsa65_sign(&kp.sk, null, 1, &sig, false));
+
+    // The first and the last byte of s1 and s2, each half of them.
+    for ([_]usize{ 128, 128 + 11 * 128 - 1 }) |at| for ([_]u8{ 0x90, 0x09 }) |bad| {
+        var sk = kp.sk;
+        std.mem.asBytes(&sk)[at] = bad;
+        try std.testing.expectEqual(QvError.mldsa_invalid_sk, qv_mldsa65_sign(&sk, m, 1, &sig, false));
+        try std.testing.expectEqual(QvError.mldsa_invalid_sk, qv_mldsa65_sign_v2(&sk, m, 1, null, 0, &sig, true));
+        std.mem.asBytes(&sk)[at] = 0x88;
+        try std.testing.expectEqual(QvError.success, qv_mldsa65_sign(&sk, m, 1, &sig, false));
+    };
 }

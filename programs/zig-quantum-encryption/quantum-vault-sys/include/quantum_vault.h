@@ -6,7 +6,7 @@
  * Auto-generated from quantum_vault_ffi.zig
  * Do not edit manually.
  *
- * Version: 1.2.0 (qv_version() returns "quantum-vault-pqc-1.2.0")
+ * Version: 1.2.1 (qv_version() returns "quantum-vault-pqc-1.2.1")
  */
 
 #ifndef QUANTUM_VAULT_H

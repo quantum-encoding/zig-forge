@@ -1,5 +1,5 @@
 //! ML-KEM High-Level API
-//! 
+//!
 //! This module provides the main ML-KEM functions:
 //! - KeyGen: Generate encapsulation/decapsulation key pair
 //! - Encaps: Encapsulate a shared secret
@@ -11,6 +11,7 @@ const std = @import("std");
 const crypto = std.crypto;
 const ntt = @import("ml_kem.zig");
 const rng = @import("rng.zig");
+const wipe = @import("wipe.zig");
 
 const Poly = ntt.Poly;
 const Params = ntt.Params;
@@ -40,10 +41,9 @@ pub const DecapsulationKey768 = struct {
 
     /// The decapsulation key contains:
     /// - s_hat: secret vector in NTT form (384*k bytes)
-    /// - ek: encapsulation key (384*k + 32 bytes)  
+    /// - ek: encapsulation key (384*k + 32 bytes)
     /// - H(ek): hash of encapsulation key (32 bytes)
     /// - z: implicit rejection seed (32 bytes)
-
     pub fn getSecretVector(self: *const DecapsulationKey768) []const u8 {
         return self.data[0..1152]; // 384 * 3
     }
@@ -99,11 +99,18 @@ pub const MlKemError = error{
 
 /// Generate an ML-KEM-768 key pair
 ///
-/// This function generates a fresh encapsulation key (public) and 
+/// This function generates a fresh encapsulation key (public) and
 /// decapsulation key (private) using cryptographically secure randomness.
 ///
 /// Returns: (ek, dk) key pair, or error if RNG fails
 pub fn keyGen768() MlKemError!KeyPair768 {
+    return wipe.call(stack_depth, keyGenRandom, .{});
+}
+
+/// What any function here uses of the stack (wipe_tests.zig).
+const stack_depth = wipe.deep(32 * 1024, 56 * 1024);
+
+fn keyGenRandom() MlKemError!KeyPair768 {
     // Step 1-2: Generate random seeds d and z
     var d: [32]u8 = undefined;
     var z: [32]u8 = undefined;
@@ -111,14 +118,17 @@ pub fn keyGen768() MlKemError!KeyPair768 {
     rng.fillSecureRandomSafe(&d) catch return MlKemError.RandomnessFailure;
     rng.fillSecureRandomSafe(&z) catch return MlKemError.RandomnessFailure;
 
-    // Call internal key generation
-    return keyGenInternal768(&d, &z);
+    return keyGenSeeded(&d, &z);
 }
 
 /// ML-KEM.KeyGen_internal (Algorithm 16)
 /// Deterministic key generation from seeds d and z. Public so NIST KAT
 /// anchors can drive it deterministically (FIPS 203 keyGen vectors give d, z).
 pub fn keyGenInternal768(d: *const [32]u8, z: *const [32]u8) MlKemError!KeyPair768 {
+    return wipe.call(stack_depth, keyGenSeeded, .{ d, z });
+}
+
+fn keyGenSeeded(d: *const [32]u8, z: *const [32]u8) MlKemError!KeyPair768 {
     var ek: EncapsulationKey768 = undefined;
     var dk: DecapsulationKey768 = undefined;
 
@@ -230,6 +240,10 @@ pub fn keyGenInternal768(d: *const [32]u8, z: *const [32]u8) MlKemError!KeyPair7
 ///
 /// Returns: (K, c) where K is the shared secret and c is the ciphertext
 pub fn encaps768(ek: *const EncapsulationKey768) MlKemError!EncapsResult768 {
+    return wipe.call(stack_depth, encapsRandom, .{ek});
+}
+
+fn encapsRandom(ek: *const EncapsulationKey768) MlKemError!EncapsResult768 {
     // Step 1: Input validation - check that all coefficients decode to valid values
     if (!validateEncapsulationKey768(ek)) {
         return MlKemError.InvalidEncapsulationKey;
@@ -239,14 +253,17 @@ pub fn encaps768(ek: *const EncapsulationKey768) MlKemError!EncapsResult768 {
     var m: [32]u8 = undefined;
     rng.fillSecureRandomSafe(&m) catch return MlKemError.RandomnessFailure;
 
-    // Call internal encapsulation
-    return encapsInternal768(ek, &m);
+    return encapsSeeded(ek, &m);
 }
 
 /// ML-KEM.Encaps_internal (Algorithm 17)
 /// Deterministic encapsulation from message m. Public so NIST KAT anchors can
 /// drive it deterministically (FIPS 203 encaps vectors give ek, m -> c, K).
 pub fn encapsInternal768(ek: *const EncapsulationKey768, m: *const [32]u8) MlKemError!EncapsResult768 {
+    return wipe.call(stack_depth, encapsSeeded, .{ ek, m });
+}
+
+fn encapsSeeded(ek: *const EncapsulationKey768, m: *const [32]u8) MlKemError!EncapsResult768 {
     // FIPS 203 §7.2 modulus check. It lives here, not only in `encaps768`, because this function
     // is `pub`: a caller driving it directly would otherwise encapsulate to a non-canonical key
     // (every coefficient silently reduced mod q) that a conforming peer rejects.
@@ -308,7 +325,7 @@ pub fn validateDecapsulationKey768(dk: *const DecapsulationKey768) bool {
     const stored_hash: *const [32]u8 = dk.data[s_hat_len + ek_len ..][0..32];
 
     const computed = ntt.hashH(ek_bytes);
-    if (!constantTimeCompare(&computed, stored_hash)) return false;
+    if (!std.crypto.timing_safe.eql([32]u8, computed, stored_hash.*)) return false;
 
     const ek = EncapsulationKey768{ .data = ek_bytes.* };
     return validateEncapsulationKey768(&ek);
@@ -328,13 +345,6 @@ pub fn decaps768Checked(dk: *const DecapsulationKey768, c: *const Ciphertext768)
 // ML-KEM.Decaps (Algorithm 21)
 // ============================================================================
 
-/// Decapsulate a ciphertext to recover the shared secret
-///
-/// This function uses the decapsulation key to recover the shared secret
-/// from a ciphertext. If the ciphertext is invalid (possibly tampered),
-/// implicit rejection returns a pseudorandom value derived from z.
-///
-/// Returns: K (shared secret)
 /// Best-effort zeroization of a stack value's backing bytes, robust against
 /// compiler Dead-Store Elimination (writes through a volatile slice via
 /// `std.crypto.secureZero`). Used with `defer` to scrub intermediate secrets in
@@ -344,7 +354,18 @@ inline fn scrubValue(ptr: anytype) void {
     std.crypto.secureZero(u8, std.mem.asBytes(ptr));
 }
 
+/// Decapsulate a ciphertext to recover the shared secret
+///
+/// This function uses the decapsulation key to recover the shared secret
+/// from a ciphertext. If the ciphertext is invalid (possibly tampered),
+/// implicit rejection returns a pseudorandom value derived from z.
+///
+/// Returns: K (shared secret)
 pub fn decaps768(dk: *const DecapsulationKey768, c: *const Ciphertext768) SharedSecret {
+    return wipe.call(stack_depth, decapsUnwiped, .{ dk, c });
+}
+
+fn decapsUnwiped(dk: *const DecapsulationKey768, c: *const Ciphertext768) SharedSecret {
     // Step 1: Extract components from decapsulation key
     const s_hat_bytes = dk.getSecretVector();
     const ek = dk.getEncapsulationKey();
@@ -379,15 +400,10 @@ pub fn decaps768(dk: *const DecapsulationKey768, c: *const Ciphertext768) Shared
     // Step 5: Re-encrypt with r' to get c'
     const c_prime = kpkeEncrypt768(ek, &m_prime, &r_prime);
 
-    // Step 6: Constant-time comparison
-    // If c == c', return K', else return K_bar (implicit rejection)
-    const equal = constantTimeCompare(&c.data, &c_prime.data);
-
-    // Constant-time select
+    // Step 6: K' if c == c', else K_bar (implicit rejection)
+    const same = maskIfEqual(&c.data, &c_prime.data);
     var K: SharedSecret = undefined;
-    for (0..32) |i| {
-        K[i] = constantTimeSelect(equal, k_prime[i], k_bar[i]);
-    }
+    for (&K, k_prime, k_bar) |*out, a, b| out.* = (same & a) | (~same & b);
 
     return K;
 }
@@ -603,8 +619,8 @@ fn decompressMessage(m: *const [32]u8, result: *Poly) void {
         const bit_idx: u3 = @intCast(i % 8);
         const bit = (m[byte_idx] >> bit_idx) & 1;
 
-        // Decompress_1: 0 -> 0, 1 -> (q+1)/2 ≈ 1665
-        result.coeffs[i] = if (bit == 1) 1665 else 0;
+        // Decompress_1: 0 -> 0, 1 -> (q+1)/2 = 1665
+        result.coeffs[i] = hidden(@as(i16, 0) - bit) & 1665;
     }
 }
 
@@ -643,21 +659,19 @@ fn decodeAndDecompress(input: []const u8, comptime d: comptime_int, result: *Pol
     }
 }
 
-/// Constant-time comparison of two byte arrays
-fn constantTimeCompare(a: []const u8, b: []const u8) bool {
-    if (a.len != b.len) return false;
-
-    var diff: u8 = 0;
-    for (a, b) |x, y| {
-        diff |= x ^ y;
-    }
-    return diff == 0;
+/// `x`, and the compiler does not know that. It turns masks that it sees through into branches,
+/// here on the message that is decrypted.
+inline fn hidden(x: anytype) @TypeOf(x) {
+    var copy = x;
+    const p: *volatile @TypeOf(x) = &copy;
+    return p.*;
 }
 
-/// Constant-time select: returns a if condition is true, b otherwise
-fn constantTimeSelect(condition: bool, a: u8, b: u8) u8 {
-    const mask = @as(u8, 0) -% @intFromBool(condition);
-    return (mask & a) | (~mask & b);
+/// All ones if the two are the same, else zero.
+fn maskIfEqual(a: *const [1088]u8, b: *const [1088]u8) u8 {
+    var diff: u8 = 0;
+    for (a, b) |x, y| diff |= x ^ y;
+    return hidden(@as(u8, @truncate((@as(u16, diff) -% 1) >> 8)));
 }
 
 // ============================================================================

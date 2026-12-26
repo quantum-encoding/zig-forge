@@ -442,6 +442,14 @@ pub fn build(b: *std.Build) void {
         b.step(tool[0], tool[1]).dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
 
+    // What stays on the stack, in every mode: each lays out its frames another way.
+    const wipe_step = b.step("wipe-test", "Look for secrets that an operation leaves on the stack");
+    for ([_]Optimize{ Optimize.Debug, Optimize.ReleaseSafe, Optimize.ReleaseFast, Optimize.ReleaseSmall }) |mode| {
+        const m = b.createModule(.{ .root_source_file = b.path("src/wipe_tests.zig"), .target = target, .optimize = mode, .link_libc = true });
+        const compiled = b.addTest(.{ .root_module = m, .filters = &.{"nothing secret stays"} });
+        wipe_step.dependOn(&b.addRunArtifact(compiled).step);
+    }
+
     // Test step
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_ffi_tests.step);
@@ -457,6 +465,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_acvp_kat_tests.step);
     test_step.dependOn(&run_classical_tests.step);
     test_step.dependOn(&run_sums_tests.step);
+    test_step.dependOn(wipe_step);
 
     // ========================================================================
     // Constant-time regression guard
@@ -466,6 +475,9 @@ pub fn build(b: *std.Build) void {
     const ct_check = b.addSystemCommand(&.{ "python3", "tools/ct_divide_check.py", "--zig", b.graph.zig_exe });
     const ct_check_step = b.step("ct-check", "Fail if the compiler emitted a divide on secret data (KyberSlash guard)");
     ct_check_step.dependOn(&ct_check.step);
+
+    const ct_taint = b.addSystemCommand(&.{ "python3", "tools/ct_taint.py", b.graph.zig_exe });
+    b.step("ct-taint", "Fail if a branch or an address depends on a secret (Linux, valgrind)").dependOn(&ct_taint.step);
 
     // ========================================================================
     // Benchmarks
