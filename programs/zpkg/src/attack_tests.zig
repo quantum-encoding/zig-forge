@@ -46,7 +46,7 @@ test "attack: an operation that a full disk ends before the commit takes back al
             bad += 1;
         }
     }
-    std.debug.print("{d} sizes of disk, from {d}; room enough: {d}\n", .{ bad, first, room });
+    errdefer std.debug.print("{d} sizes of disk, from {d}; room enough: {d}\n", .{ bad, first, room });
     try testing.expectEqual(0, bad);
 }
 
@@ -66,7 +66,6 @@ test "attack: an operation that fails each time does not leave a package each ti
         _ = try w.c.freeLeftovers();
         try testing.expectError(error.DatabaseDamaged, w.upgrade());
     }
-    std.debug.print("{d} generations, {d} packages\n", .{ try generations(&w), try stores(&w) });
     try testing.expect(try stores(&w) <= 2);
 }
 
@@ -106,7 +105,7 @@ test "attack: leftovers go by themselves although gc has made a number free that
     try w.c.fs.writeNew("zpkg/dl/1.zpk", 0o600, "half");
     w.c.sound = world.says_yes.sound();
     const n = try w.c.freeLeftovers();
-    std.debug.print("{d} deleted; said: {s}\n", .{ n, w.c.left_alone });
+    errdefer std.debug.print("{d} deleted; said: {s}\n", .{ n, w.c.left_alone });
     try testing.expectEqual(2, n);
 }
 
@@ -135,7 +134,7 @@ test "attack: leftovers go by themselves after a gc that was cut off" {
         }
         if (over) break;
     }
-    std.debug.print("{d} of {d} cuts\n", .{ stuck, cuts });
+    errdefer std.debug.print("{d} of {d} cuts\n", .{ stuck, cuts });
     try testing.expectEqual(0, stuck);
 }
 
@@ -225,7 +224,8 @@ test "attack: with the running generation's database damaged, the whole one befo
                 1 => if (w.upgrade()) |_| null else |e| e,
                 else => if (w.c.rollback(to)) |_| null else |e| e,
             };
-            std.debug.print("{s}: {?t}; ", .{ what, e });
+            errdefer std.debug.print("{s}: {?t}\n", .{ what, e });
+            try std.testing.expectEqual(if (i < 2) error.DatabaseDamaged else null, e);
         }
         try world.expectNames("libgreet 1.0.0", a, &w.c);
     }
@@ -302,8 +302,8 @@ test "attack: after going back from a damaged database a full disk can still be 
     var u = try w.c.refresh(w.repo.fetcher());
     w.disk.room = 0;
     try std.testing.expectError(error.NoSpaceLeft, w.c.upgrade(&u));
-    if (w.c.rollback(null)) |_| {} else |e| std.debug.print("what the message tells to do: {t}; ", .{e});
-    if (w.c.collect()) |n| std.debug.print("{d} deleted\n", .{n}) else |e| {
+    if (w.c.rollback(null)) |_| {} else |_| {}
+    if (w.c.collect()) |_| {} else |e| {
         std.debug.print("gc: {t}\n", .{e});
         return error.NoWayToMakeRoom;
     }

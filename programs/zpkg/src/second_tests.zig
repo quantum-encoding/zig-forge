@@ -15,7 +15,7 @@ const Allocator = std.mem.Allocator;
 const Client = zpkg.client.Client;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
-const bs = 256;
+const bs = 512;
 const Names = std.array_hash_map.String(u32);
 const Extent = struct { size: usize = 0, blocks: []const u32 = &.{} };
 const Inode = struct {
@@ -648,6 +648,8 @@ const Life = struct {
             for ((try c.databaseOf(n)).packages) |p| if ((try c.checkPackage(p)).len != 0) return error.NamedIsDamaged;
         };
         counts.due += @intFromBool(to != 0);
+        // Nobody edits /etc here, so nothing is ever to be kept for anybody.
+        if (l.d.word and l.d.entries("var/lib/zpkg/saved").count() != 0) return error.NobodyEdited;
         if (!std.mem.eql(u8, "mine", try l.d.text("home/letter") orelse "")) return error.LetterLost;
     }
 
@@ -820,7 +822,7 @@ const Life = struct {
                 if (r.boolean()) d.left = r.uintLessThan(usize, 40);
                 d.kills = true;
                 if (c2.collect()) |_| {
-                    if (c2.configuration_due != ((try newest(d)).plan != 0)) return error.Untold;
+                    if (!d.off and c2.configuration_due != (try c2.configDue(try c2.loadState()) == .yes)) return error.Untold;
                 } else |e| if (!d.hit and e != error.NoSpaceLeft) return e;
                 collected = true;
                 if (d.off) try l.start() else d.calm();
