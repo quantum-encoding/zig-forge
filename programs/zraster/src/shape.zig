@@ -253,12 +253,40 @@ fn blur(comptime impl: Impl, allocator: std.mem.Allocator, data: []u8, w: u32, h
 const V = @Vector(lanes, u32);
 
 /// The blurred coverage of a `w`×`h` rounded box, padded by 3σ on each side.
+///
+/// Between the corners all rows, or columns, are the same: a smaller box is blurred, and its
+/// middle repeated. This gives the same bytes as blurring all of it.
 pub fn shadowMask(comptime impl: Impl, allocator: std.mem.Allocator, key: ShadowKey) !Mask {
     if (key.w == 0 or key.h == 0 or key.sigma > max_sigma) return error.InvalidSize;
+    const full_w = @as(u32, key.w) + 2 * key.pad();
+    const full_h = @as(u32, key.h) + 2 * key.pad();
+    if (full_w > Surface.max_dim or full_h > Surface.max_dim) return error.InvalidSize;
+    // A corner reaches as far as its radius, and the blur of it 3σ more.
+    const corner = @min(key.radius, (@min(key.w, key.h) + 1) / 2) + key.pad() + 1;
+    var small = key;
+    small.w = @intCast(@min(key.w, 2 * corner + 1));
+    small.h = @intCast(@min(key.h, 2 * corner + 1));
+    const m = try blurredBox(impl, allocator, small);
+    if (small.eql(key)) return m;
+    defer allocator.free(m.data);
+    const data = try allocator.alloc(u8, @as(usize, full_w) * full_h);
+    const half_w = m.width / 2;
+    const half_h = m.height / 2;
+    var y: u32 = 0;
+    while (y < full_h) : (y += 1) {
+        const from = m.row(if (y <= half_h) y else if (full_h - y <= half_h) m.height - (full_h - y) else half_h);
+        const to = data[@as(usize, y) * full_w ..][0..full_w];
+        @memcpy(to[0..half_w], from[0..half_w]);
+        @memset(to[half_w .. full_w - half_w], from[half_w]);
+        @memcpy(to[full_w - half_w ..], from[m.width - half_w ..]);
+    }
+    return .{ .data = data, .width = full_w, .height = full_h, .stride = full_w };
+}
+
+fn blurredBox(comptime impl: Impl, allocator: std.mem.Allocator, key: ShadowKey) !Mask {
     const p = key.pad();
     const w = @as(u32, key.w) + 2 * p;
     const h = @as(u32, key.h) + 2 * p;
-    if (w > Surface.max_dim or h > Surface.max_dim) return error.InvalidSize;
     const data = try allocator.alloc(u8, @as(usize, w) * h);
     errdefer allocator.free(data);
     const fp: f32 = @floatFromInt(p);
@@ -274,7 +302,8 @@ pub fn shadowMask(comptime impl: Impl, allocator: std.mem.Allocator, key: Shadow
 
 pub const max_sigma = 64;
 
-/// Shadow masks by size, radius and sigma; least recently used out first.
+/// Shadow masks by size, radius and sigma; least recently used out first, when there are
+/// `capacity` or more than `max_bytes` of them. The newest is always kept.
 pub const ShadowCache = struct {
     entries: [capacity]Entry = undefined,
     len: usize = 0,
@@ -283,6 +312,7 @@ pub const ShadowCache = struct {
     rendered: u64 = 0,
 
     pub const capacity = 16;
+    pub const max_bytes = 256 << 20;
 
     const Entry = struct { key: ShadowKey, mask: Mask, used: u64 };
 
@@ -296,18 +326,20 @@ pub const ShadowCache = struct {
         }
         const m = try shadowMask(.simd, allocator, key);
         self.rendered += 1;
-        const slot = if (self.len < capacity) blk: {
-            self.len += 1;
-            break :blk &self.entries[self.len - 1];
-        } else blk: {
-            var lru = &self.entries[0];
-            for (self.entries[1..]) |*e| {
-                if (e.used < lru.used) lru = e;
+        var bytes = m.data.len;
+        for (self.entries[0..self.len]) |e| bytes += e.mask.data.len;
+        while (self.len == capacity or (self.len > 0 and bytes > max_bytes)) {
+            var lru: usize = 0;
+            for (self.entries[0..self.len], 0..) |e, i| {
+                if (e.used < self.entries[lru].used) lru = i;
             }
-            allocator.free(lru.mask.data);
-            break :blk lru;
-        };
-        slot.* = .{ .key = key, .mask = m, .used = self.tick };
+            bytes -= self.entries[lru].mask.data.len;
+            allocator.free(self.entries[lru].mask.data);
+            self.len -= 1;
+            self.entries[lru] = self.entries[self.len];
+        }
+        self.entries[self.len] = .{ .key = key, .mask = m, .used = self.tick };
+        self.len += 1;
         return m;
     }
 
@@ -506,4 +538,35 @@ test "box shadow lands around the rectangle with its offset" {
     try testing.expectEqual(@as(u8, 248), coverageOf(s, 18, 19));
     try testing.expectEqual(@as(u8, 0), coverageOf(s, 2, 2));
     try testing.expect(coverageOf(s, 13, 14) > coverageOf(s, 6, 14));
+}
+
+test "a shadow has the same bytes as one that is blurred whole" {
+    var prng = std.Random.DefaultPrng.init(0x5ad0);
+    const r = prng.random();
+    for (0..400) |i| {
+        const sigma = r.uintLessThan(u16, 9);
+        const key = ShadowKey{ .w = r.intRangeAtMost(u16, 1, 150), .h = r.intRangeAtMost(u16, 1, 150), .radius = if (i % 8 == 0) 999 else r.uintLessThan(u16, 30), .sigma = sigma };
+        const got = try shadowMask(.simd, testing.allocator, key);
+        defer testing.allocator.free(got.data);
+        const want = try blurredBox(.simd, testing.allocator, key);
+        defer testing.allocator.free(want.data);
+        try testing.expectEqual([2]u32{ want.width, want.height }, [2]u32{ got.width, got.height });
+        try testing.expectEqualSlices(u8, want.data, got.data);
+    }
+}
+
+test "the shadow cache keeps a bounded number of bytes, and always the newest" {
+    var cache: ShadowCache = .{};
+    defer cache.deinit(testing.allocator);
+    for (0..8) |i| {
+        const m = try cache.get(testing.allocator, .{ .w = 10000, .h = @intCast(10000 + i), .radius = 4, .sigma = 0 });
+        try testing.expectEqual(@as(u8, 255), m.row(5000)[5000]);
+        var bytes: usize = 0;
+        for (cache.entries[0..cache.len]) |e| bytes += e.mask.data.len;
+        try testing.expect(bytes <= ShadowCache.max_bytes);
+    }
+    try testing.expectEqual(@as(usize, 2), cache.len);
+    try testing.expectEqual(@as(u64, 8), cache.rendered);
+    _ = try cache.get(testing.allocator, .{ .w = 10000, .h = 10006, .radius = 4, .sigma = 0 });
+    try testing.expectEqual(@as(u64, 8), cache.rendered);
 }
