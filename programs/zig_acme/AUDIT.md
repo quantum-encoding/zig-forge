@@ -23,19 +23,11 @@ the code.
 | A full disk | tmpfs, filled before a renewal | an error before anything is ordered, the old certificate stays, and with room again it renews |
 | Pebble v2.9.0 | `tools/pebble.py` | 60 checks, none failed |
 | Damaged answers | the test of that name in ReleaseSafe, six other seeds, 90 s each | no crash |
-<<<<<<< origin/main
-| Tests, mutations, `zig-lens --strict` | | all pass; 75 of 75 red; clean |
-
-## Mended
-
-Read in the code, each with a test:
-=======
 | Tests, mutations, `zig-lens --strict` | | all pass; 76 of 76 red; clean |
 
 ## Mended
 
 Read in the code, but for the last, each with a test:
->>>>>>> 9684a672
 
 - The limits were for one request or one wait. With 100 names, a server that answers slowly could hold
   an order for many hours, and fill memory with its answers, while other certificates waited for their
@@ -46,20 +38,12 @@ Read in the code, but for the last, each with a test:
   most half of what is left of its life, and a day without a certificate.
 - A server that always suggests renewal (RFC 9773) was asked for a new certificate every minute.
   Its suggestion is not followed in a certificate's first hour here.
-<<<<<<< origin/main
-
-## Left as it is
-
-- The store refuses a directory that its group or others can write to, but does not look at who owns it.
-  README asks that it belong to the user zacme runs as.
-=======
 - The store took a directory that belongs to another user, who could have replaced the keys in it.
   It is refused, as one that others can write to was before.
 - A store directly under `/`, such as `/certs`, could not be opened. Shown.
 
 ## Left as it is
 
->>>>>>> 9684a672
 - A new certificate replaces the old one even if it ends sooner. The server decides that.
 - `max_total_s` goes by the system's clock. If that is set forward during an order, the order ends early
   and is tried again after the pause.
