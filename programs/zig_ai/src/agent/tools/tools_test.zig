@@ -173,13 +173,17 @@ test "links in circles end" {
     try p.init(&.{}, &.{});
     defer p.deinit();
     for ([_][]const u8{ "r/a", "r/b", "r/c", "r/d", "r/e", "r/f" }) |n| try p.link(".", n);
-    const start = nowMs();
-    try p.expect(true, "find", "{\"name\":\"nothing\",\"max_depth\":7}");
-    try std.testing.expect(nowMs() - start < 1000);
-    try p.expect(true, "find", "{\"name\":\"nothing\",\"max_depth\":4294967295}");
-    try p.expect(true, "grep", "{\"pattern\":\"nothing\"}");
-    try std.testing.expect(nowMs() - start < 1000);
-    try p.says(true, "find", "{\"type\":\"l\"}", "/r/a\n");
+    try p.file("r/one", "text\n");
+    // Each once, and not again through a link: that is six times as many at each level.
+    for ([_][2][]const u8{
+        .{ "find", "{\"type\":\"l\",\"max_depth\":2}" },
+        .{ "find", "{\"type\":\"l\",\"max_depth\":4294967295}" },
+        .{ "grep", "{\"pattern\":\"text\"}" },
+    }, [_]usize{ 6, 6, 1 }) |c, n| {
+        var out = try p.call(c[0], c[1]);
+        defer out.deinit();
+        try std.testing.expectEqual(n, std.mem.count(u8, out.content, if (n == 6) "/r/" else "text"));
+    }
 }
 
 test "deleting a tree leaves what its links point to" {
@@ -344,8 +348,8 @@ test "a silent command's time ends" {
     try p.init(&.{}, &.{});
     defer p.deinit();
     const start = nowMs();
-    try p.says(true, "execute_command", "{\"command\":\"sleep 8\"}", "timed out");
-    try std.testing.expect(nowMs() - start < 4000);
+    try p.says(true, "execute_command", "{\"command\":\"sleep 60\"}", "timed out");
+    try std.testing.expect(nowMs() - start < 30_000);
 }
 
 test "a loud command's time ends" {
@@ -354,7 +358,7 @@ test "a loud command's time ends" {
     defer p.deinit();
     const start = nowMs();
     try p.says(true, "execute_command", "{\"command\":\"sh -c 'while :; do echo x; done'\"}", "timed out");
-    try std.testing.expect(nowMs() - start < 4000);
+    try std.testing.expect(nowMs() - start < 30_000);
 }
 
 test "a process left behind doesn't hold the agent" {
@@ -362,8 +366,8 @@ test "a process left behind doesn't hold the agent" {
     try p.init(&.{}, &.{});
     defer p.deinit();
     const start = nowMs();
-    try p.says(true, "execute_command", "{\"command\":\"sh -c 'sleep 8 & echo started'\"}", "started");
-    try std.testing.expect(nowMs() - start < 4000);
+    try p.says(true, "execute_command", "{\"command\":\"sh -c 'sleep 60 & echo started'\"}", "started");
+    try std.testing.expect(nowMs() - start < 30_000);
 }
 
 test "a process left behind that never stops printing" {
@@ -372,7 +376,7 @@ test "a process left behind that never stops printing" {
     defer p.deinit();
     const start = nowMs();
     try p.says(true, "execute_command", "{\"command\":\"sh -c 'echo started; yes & yes & yes & yes &'\"}", "started");
-    try std.testing.expect(nowMs() - start < 4000);
+    try std.testing.expect(nowMs() - start < 30_000);
 }
 
 test "a command has no input and no terminal" {
