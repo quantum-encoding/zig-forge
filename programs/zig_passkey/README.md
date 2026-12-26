@@ -63,7 +63,7 @@ The client of an authenticator has duties, too:
 
 - It decides which **RP ID** a site may use. The library takes any; a browser allows a site's own domain and its registrable parents.
 - **PINs** come as UTF-8 in Normalization Form C, and the caller erases its copy. A wrong one costs one of few attempts: never repeat one unasked.
-- The authenticator is not believed. Responses are bounded and must answer the request: RP ID, algorithm, credential, and verification of the user where a token was sent. Keepalives do not make the wait longer. Its copies of shared secrets, PIN hashes and tokens are erased after use; what `std.crypto` leaves on the stack is not.
+- The authenticator is not believed. Responses are bounded and must answer the request: RP ID, algorithm, credential, and verification of the user where it was asked for. Keepalives do not make the wait longer. Its copies of shared secrets, PIN hashes and tokens are erased after use; what `std.crypto` leaves on the stack is not.
 
 ## Scope
 
@@ -74,10 +74,12 @@ The client of an authenticator has duties, too:
 
 ### Choices a caller should know of
 
-- **A counter that does not go up is an error** (`CounterNotIncreased`). The specification leaves it to the relying party; `accept_stale_counter` reports it instead.
+- **A counter that does not go up is an error** (`CounterNotIncreased`). The specification leaves it to the relying party; `accept_stale_counter` reports it instead, and the record keeps the higher count.
 - **Android keys must be described by secure hardware**; `android_hardware_only = false` also takes software's word.
 - **SHA-1 is refused** in TPM statements and certificate signatures. Older Windows machines attest with it: `sha1 = true`.
 - **fido-u2f signs neither the AAGUID, nor the flags, nor the counter.** Do not take the model from them.
+- **A credential's public key is stored as it came**, so registration takes only what section 6.5.1 allows: CTAP2's canonical form, with the parameters its type needs and no others.
+- `crossOrigin` without a `topOrigin` is accepted when `cross_origin` is set, whatever `top_origins` holds: browsers of before Level 3 do not send the latter.
 - Extension outputs are returned, not interpreted.
 
 ### Not supported
@@ -118,7 +120,7 @@ On Linux, `zpasskey` also talks to an authenticator, and prints what `register` 
 | CanoKey's software authenticator (`e8a919b3`, Apache-2.0), over /dev/uhid and /dev/hidraw | a session with each PIN protocol: PIN set, wrong, changed; credentials with and without PIN, ES256 and Ed25519; assertions with and without IDs; refusals | recorded by `src/record.zig`; `zig build test` replays it and compares every byte sent |
 | The same, and py_webauthn | 6 credentials made and used through `zpasskey`; both verifiers agree on each | `tools/check_client.py` |
 | python-fido2 2.3.0 | shared secrets, encryption and MACs of both PIN protocols, 8 cases | `zig build test`, made by `tools/make_pin_vectors.py` |
-| Its own tests | 119 checks broken, one at a time | `tools/mutate.py`, [MUTATIONS.md](MUTATIONS.md) |
+| Its own tests | 125 checks broken, one at a time | `tools/mutate.py`, [MUTATIONS.md](MUTATIONS.md) |
 
 On five chains the answer differs from OpenSSL's on purpose: accepted when a second anchor has the same name; refused for certificates out of order, 1024-bit RSA, P-521, and SHA-1.
 

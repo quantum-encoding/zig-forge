@@ -218,6 +218,8 @@ pub fn verifyPath(chain: []const Certificate, anchors: []const []const u8, optio
 }
 
 fn issued(c: *const Certificate, issuer: *const Certificate, between: u32, options: PathOptions) bool {
+    // First, because reading the key is slow and the caller may have hundreds of anchors.
+    if (!std.mem.eql(u8, c.parsed.issuer(), issuer.parsed.subject())) return false;
     if (issuer.parsed.basic_constraints.path_len) |max| if (between > max) return false;
     switch (c.parsed.signature_algorithm) {
         .sha1WithRSAEncryption => if (!options.sha1) return false,

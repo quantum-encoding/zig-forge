@@ -257,6 +257,19 @@ pub const Key = struct {
         return .{ .algorithm = algorithm, .public = public };
     }
 
+    /// The key of a new credential, whose bytes are stored as they came. Section 6.5.1: in the
+    /// CTAP2 canonical form, and with no parameters but those its type needs.
+    pub fn parseNew(item: cbor.Item) Error!Key {
+        const key = try parse(item);
+        _ = cbor.parse(item.raw, .ctap2) catch return error.BadKey;
+        const parameters: usize = switch (key.public) {
+            .p256, .p384, .secp256k1 => 5,
+            .ed25519, .rsa => 4,
+            .ml_dsa => 3,
+        };
+        return if (item.map().?.count() == parameters) key else error.BadKey;
+    }
+
     pub fn verify(key: Key, signature: []const u8, parts: []const []const u8) VerifyError!void {
         return key.public.verify(key.algorithm, signature, parts);
     }

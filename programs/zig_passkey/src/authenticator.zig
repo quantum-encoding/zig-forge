@@ -63,6 +63,8 @@ pub const Authenticator = struct {
     stale: bool = false,
     status: ctap.Status = .ok,
     refusal: ctaphid.Refusal = .other,
+    /// The last getAssertion asked for the user to be verified, and so for what follows it.
+    verification: bool = false,
     request: [max_message]u8 = undefined,
     response: [max_message]u8 = undefined,
     /// What `info` points into.
@@ -294,7 +296,7 @@ pub const Authenticator = struct {
         var r = request;
         if (with) |t| r.auth = .{ .mac = t.authenticate(&.{r.client_data_hash}), .protocol = t.protocol };
         const created: ctap.Created = try .parse(try a.send(r.encode(&a.request), true), &r);
-        if (with != null and !created.data.flags.user_verified) return error.BadResponse;
+        if ((with != null or request.user_verification) and !created.data.flags.user_verified) return error.BadResponse;
         return created;
     }
 
@@ -304,12 +306,15 @@ pub const Authenticator = struct {
     pub fn getAssertion(a: *Authenticator, request: ctap.GetAssertion, with: ?*const pin.Token) Error!ctap.Assertion {
         var r = request;
         if (with) |t| r.auth = .{ .mac = t.authenticate(&.{r.client_data_hash}), .protocol = t.protocol };
-        const assertion: ctap.Assertion = try .parse(try a.send(r.encode(&a.request), true), &r);
-        if (with != null and !assertion.data.flags.user_verified) return error.BadResponse;
-        return assertion;
+        a.verification = with != null or request.user_verification;
+        return a.checked(try .parse(try a.send(r.encode(&a.request), true), &r));
     }
 
     pub fn nextAssertion(a: *Authenticator, request: ctap.GetAssertion) Error!ctap.Assertion {
-        return .parse(try a.command(ctap.get_next_assertion, false), &request);
+        return a.checked(try .parse(try a.command(ctap.get_next_assertion, false), &request));
+    }
+
+    fn checked(a: *const Authenticator, assertion: ctap.Assertion) Error!ctap.Assertion {
+        return if (a.verification and !assertion.data.flags.user_verified) error.BadResponse else assertion;
     }
 };

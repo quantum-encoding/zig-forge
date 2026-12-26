@@ -581,6 +581,30 @@ test "registration: authenticator data" {
     try c.expectRegister(error.BadAttestationStatement);
 }
 
+test "registration: a public key with more in it, or written another way" {
+    var c: Case = undefined;
+    try c.init("none.ES256");
+    defer c.deinit();
+    const a = c.arena.allocator();
+    const good = try Object.read(a, c.registration.attestation_object);
+    const id_len = std.mem.readInt(u16, good.data[53..55], .big);
+    const before = good.data[0 .. 55 + id_len];
+    const key = good.data[before.len..];
+    try t.expectEqualStrings("\xa5\x01\x02\x03\x26\x20\x01\x21", key[0..8]);
+    for ([_]struct { []const []const u8, Outcome }{
+        .{ &.{key}, null },
+        .{ &.{ "\xa6", key[1..], "\x38\x45\x40" }, error.BadKey }, // -70: h''
+        .{ &.{ "\xa5\x03\x26\x01\x02", key[5..] }, error.BadKey },
+        .{ &.{ "\xa5\x18\x01", key[2..] }, error.BadKey },
+        .{ &.{ "\xb8\x05", key[1..] }, error.BadKey },
+        .{ &.{ "\xbf", key[1..], "\xff" }, error.BadKey },
+    }) |x| {
+        var o = good;
+        o.data = try std.mem.concat(a, u8, &.{ before, try std.mem.concat(a, u8, x[0]) });
+        try expectObject(&c, o, x[1]);
+    }
+}
+
 test "login: each check" {
     var c: Case = undefined;
     try c.init("none.ES256");
@@ -622,7 +646,7 @@ test "login: each check" {
     c.login_options.accept_stale_counter = true;
     const stale = try c.authenticate();
     try t.expectEqual(pk.authentication.Counter.not_increased, stale.counter);
-    try t.expectEqual(0, stale.credential.sign_count);
+    try t.expectEqual(1, stale.credential.sign_count);
     c.restore(&good);
     // Every bit of the signature, and of the data it covers after the checked header.
     for (0..c.login.signature.len) |i| {
