@@ -201,7 +201,7 @@ test "hmac_sha256 rejects out-of-bounds inputs" {
     try testing.expectEqual(@as(u32, 0), wfk.hmac_sha256(secret.ptr, 4097, msg.ptr, 1));
 }
 
-test "generate_api_key produces vn_ + 64 hex on native (std.crypto.random)" {
+test "generate_api_key produces vn_ + 64 hex" {
     const n = wfk.generate_api_key();
     try testing.expectEqual(@as(u32, 67), n);
     const key = wfk.get_result_ptr()[0..n];
@@ -212,4 +212,36 @@ test "generate_api_key produces vn_ + 64 hex on native (std.crypto.random)" {
     }
     wfk.clear_result_buf();
     try testing.expectEqual(@as(u32, 0), wfk.get_result_len());
+}
+
+test "keys differ" {
+    var last: [67]u8 = @splat(0);
+    for (0..64) |_| {
+        try testing.expectEqual(@as(u32, 67), wfk.generate_api_key());
+        const key = wfk.get_result_ptr()[0..67];
+        try testing.expect(!std.mem.eql(u8, key[3..19], last[3..19]));
+        last = key.*;
+    }
+}
+
+test "a refused call leaves no earlier result" {
+    try testing.expectEqual(@as(u32, 67), wfk.generate_api_key());
+    try testing.expectEqual(@as(u32, 0), wfk.hmac_sha256("s", 0, "m", 1));
+    try testing.expectEqual(@as(u32, 0), wfk.get_result_len());
+    for (wfk.get_result_ptr()[0..67]) |byte| try testing.expectEqual(@as(u8, 0), byte);
+    try testing.expectEqual(wfk.ERR_INVALID_INPUT, wfk.get_error_code());
+}
+
+test "the input buffer holds the longest call there is, and is wiped" {
+    const input = wfk.get_input_ptr();
+    const size = wfk.get_input_size();
+    try testing.expectEqual(@as(u32, 4096 + 65536 + 64), size);
+    @memset(input[0..size], 0x61);
+    const hex = hmacHex(input[0..4096], input[4096..][0..65536]);
+    // python3: hmac.new(b"a"*4096, b"a"*65536, "sha256").hexdigest()
+    try testing.expectEqualStrings("753c0ddab9e10b19527475d555be44d2f355a79826dffbc3cbd223e47dc2ba0e", hex);
+    @memcpy(input[4096 + 65536 ..][0..64], hex);
+    try testing.expectEqual(@as(i32, 1), wfk.hmac_sha256_verify(input, 4096, input + 4096, 65536, input + 4096 + 65536, 64));
+    wfk.clear_input_buf();
+    for (input[0..size]) |byte| try testing.expectEqual(@as(u8, 0), byte);
 }
