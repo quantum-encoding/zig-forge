@@ -123,4 +123,5 @@ These need the reference programs, and were run with zstd 1.5.7 and xz 5.8.2:
 
 `zig build fuzz -Doptimize=ReleaseSafe` builds a fuzzer for the decoders, dictionaries and
 the encoder: `fuzz SECONDS SEED FILE...`. It uses the same guards, so it finds reads and
-writes outside a buffer in `-Doptimize=ReleaseFast` too.
+writes outside a buffer in `-Doptimize=ReleaseFast` too. `zig build partners` builds one that
+decodes damaged files with libzstd and liblzma as well, and compares; `AUDIT.md` has what came of it.
