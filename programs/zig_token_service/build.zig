@@ -130,4 +130,14 @@ pub fn build(b: *std.Build) void {
     });
     const run_wasm_tests = b.addRunArtifact(wasm_tests);
     test_step.dependOn(&run_wasm_tests.step);
+
+    // Checks stay on: a panic is a finding too.
+    const safe = b.createModule(.{ .root_source_file = b.path("src/lib.zig"), .target = target, .optimize = Optimize.ReleaseSafe, .link_libc = true });
+    for ([_][]const u8{ "uuid", "jwt", "ratelimit", "metrics", "bloom", "base58" }) |name|
+        safe.addImport(name, b.dependency(b.fmt("zig_{s}", .{name}), .{ .target = target, .optimize = Optimize.ReleaseSafe }).module(name));
+    const tokens = b.createModule(.{ .root_source_file = b.path("tools/tokens.zig"), .target = target, .optimize = Optimize.ReleaseSafe, .link_libc = true });
+    tokens.addImport("token_service", safe);
+    tokens.addImport("wasm_ffi", b.createModule(.{ .root_source_file = b.path("src/wasm_ffi.zig"), .target = target, .optimize = Optimize.ReleaseSafe, .link_libc = true }));
+    const tokens_exe = b.addExecutable(.{ .name = "tokens", .root_module = tokens });
+    b.step("tokens", "Build tools/tokens").dependOn(&b.addInstallArtifact(tokens_exe, .{}).step);
 }

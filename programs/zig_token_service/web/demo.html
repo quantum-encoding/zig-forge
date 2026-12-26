@@ -121,7 +121,7 @@
         let memory = null;
 
         const encoder = new TextEncoder();
-        const decoder = new TextDecoder();
+        const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
         function writeToInput(str) {
             const bytes = encoder.encode(str);
@@ -142,6 +142,14 @@
             const ptr = wasm.get_result_ptr();
             const len = wasm.get_result_len();
             return new Uint8Array(memory.buffer, ptr, len).slice();
+        }
+
+        // What tokens and fields contain is text, never HTML.
+        function show(output, kind, word, rest = '') {
+            const span = document.createElement('span');
+            span.className = kind;
+            span.textContent = word;
+            output.replaceChildren(span, rest);
         }
 
         async function loadWasm() {
@@ -183,11 +191,10 @@
             try {
                 const { ptr, len } = writeToInput(document.getElementById('secret').value);
                 const result = wasm.init(ptr, len);
-                output.innerHTML = result === 0
-                    ? `<span class="success">Initialized!</span> Secret: ${len} bytes`
-                    : `<span class="error">Failed: ${result}</span>`;
+                if (result === 0) show(output, 'success', 'Initialized!', ` Secret: ${len} bytes`);
+                else show(output, 'error', `Failed: ${result}`);
             } catch (err) {
-                output.innerHTML = `<span class="error">${err.message}</span>`;
+                show(output, 'error', err.message);
             }
         };
 
@@ -201,14 +208,14 @@
 
                 if (tokenLen === 0) {
                     const err = wasm.get_error_code();
-                    output.innerHTML = `<span class="error">Failed: ${err === -1 ? 'Not initialized' : 'Error ' + err}</span>`;
+                    show(output, 'error', `Failed: ${err === -1 ? 'Not initialized' : 'Error ' + err}`);
                 } else {
                     const token = readResult();
-                    output.innerHTML = `<span class="success">Signed!</span>\n${token}`;
+                    show(output, 'success', 'Signed!', `\n${token}`);
                     document.getElementById('tokenInput').value = token;
                 }
             } catch (err) {
-                output.innerHTML = `<span class="error">${err.message}</span>`;
+                show(output, 'error', err.message);
             }
         };
 
@@ -216,21 +223,21 @@
             const output = document.getElementById('verifyOutput');
             output.style.display = 'block';
             const token = document.getElementById('tokenInput').value;
-            if (!token) { output.innerHTML = '<span class="error">Enter a token</span>'; return; }
+            if (!token) { show(output, 'error', 'Enter a token'); return; }
 
             try {
                 const { ptr, len } = writeToInput(token);
                 const valid = wasm.verify_token(ptr, len);
 
                 if (valid === 1) {
-                    output.innerHTML = `<span class="success">VALID</span> | User: ${readResult()}`;
+                    show(output, 'success', 'VALID', ` | User: ${readResult()}`);
                 } else {
                     const err = wasm.get_error_code();
                     const msgs = { [-1]: 'Not initialized', [-4]: 'Bad signature', [-5]: 'Expired' };
-                    output.innerHTML = `<span class="error">INVALID</span> | ${msgs[err] || 'Error ' + err}`;
+                    show(output, 'error', 'INVALID', ` | ${msgs[err] || 'Error ' + err}`);
                 }
             } catch (err) {
-                output.innerHTML = `<span class="error">${err.message}</span>`;
+                show(output, 'error', err.message);
             }
         };
 
@@ -239,9 +246,9 @@
             output.style.display = 'block';
             try {
                 wasm.uuid_v4();
-                output.innerHTML = `<span class="info">UUID v4:</span> ${readResult()}`;
+                show(output, 'info', 'UUID v4:', ` ${readResult()}`);
             } catch (err) {
-                output.innerHTML = `<span class="error">${err.message}</span>`;
+                show(output, 'error', err.message);
             }
         };
 
@@ -250,9 +257,9 @@
             output.style.display = 'block';
             try {
                 wasm.uuid_v7();
-                output.innerHTML = `<span class="info">UUID v7:</span> ${readResult()}`;
+                show(output, 'info', 'UUID v7:', ` ${readResult()}`);
             } catch (err) {
-                output.innerHTML = `<span class="error">${err.message}</span>`;
+                show(output, 'error', err.message);
             }
         };
 
@@ -264,14 +271,14 @@
                 const { ptr, len } = writeToInput(input);
                 const resultLen = wasm.base58_encode(ptr, len);
                 if (resultLen === 0) {
-                    output.innerHTML = `<span class="error">Encode failed</span>`;
+                    show(output, 'error', 'Encode failed');
                 } else {
                     const encoded = readResult();
-                    output.innerHTML = `<span class="success">Encoded:</span> ${encoded}\n<span class="label">"${input}" → Base58</span>`;
+                    show(output, 'success', 'Encoded:', ` ${encoded}\n"${input}" → Base58`);
                     document.getElementById('base58Input').value = encoded;
                 }
             } catch (err) {
-                output.innerHTML = `<span class="error">${err.message}</span>`;
+                show(output, 'error', err.message);
             }
         };
 
@@ -283,15 +290,15 @@
                 const { ptr, len } = writeToInput(input);
                 const resultLen = wasm.base58_decode(ptr, len);
                 if (resultLen === 0) {
-                    output.innerHTML = `<span class="error">Decode failed (invalid Base58)</span>`;
+                    show(output, 'error', 'Decode failed (invalid Base58)');
                 } else {
                     const bytes = readResultBytes();
                     const decoded = decoder.decode(bytes);
-                    output.innerHTML = `<span class="success">Decoded:</span> "${decoded}"\n<span class="label">Base58 → text</span>`;
+                    show(output, 'success', 'Decoded:', ` "${decoded}"\nBase58 → text`);
                     document.getElementById('base58Input').value = decoded;
                 }
             } catch (err) {
-                output.innerHTML = `<span class="error">${err.message}</span>`;
+                show(output, 'error', err.message);
             }
         };
 

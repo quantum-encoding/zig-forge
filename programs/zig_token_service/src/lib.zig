@@ -47,7 +47,7 @@ pub const NowFn = jwt.NowFn;
 
 /// Token Service configuration
 pub const Config = struct {
-    /// Secret key for signing JWTs
+    /// Key for HS256. Not copied. RFC 7518, 3.2 wants 32 bytes at least.
     secret: []const u8,
     /// Issuer (`iss`) stamped on every minted token AND required on every
     /// verified token. Without this, any token signed with the same secret by
@@ -87,7 +87,7 @@ pub const TokenService = struct {
 
     pub fn init(allocator: std.mem.Allocator, config: Config) !Self {
         // Input validation
-        if (config.secret.len == 0 or config.secret.len > 512) {
+        if (config.secret.len < 32 or config.secret.len > 512) {
             return error.InvalidSecretKeyLength;
         }
 
@@ -121,14 +121,22 @@ pub const TokenService = struct {
     /// Sign one HS256 token for `user_id` with iat=`now`, exp=`now + ttl`.
     /// All crypto and JSON serialization happen inside the audited `zig_jwt`
     /// (canonical library) — nothing is hand-rolled here.
-    fn signFor(self: *Self, user_id: []const u8, now: i64, ttl: i64) ![]u8 {
+    ///
+    /// `use` keeps a refresh token from passing for an access token, and `id` makes tokens that
+    /// one user gets in the same second differ, so that revoking one does not revoke the others.
+    fn signFor(self: *Self, user_id: []const u8, now: i64, ttl: i64, use: Use, id: []const u8) ![]u8 {
         var builder = jwt.Builder.init(self.allocator);
         defer builder.deinit();
 
         try builder.setSubject(user_id);
         try builder.setIssuer(self.config.issuer);
         builder.setIssuedAt(now);
-        builder.setExpiration(now + ttl);
+        builder.setExpiration(now +| ttl);
+        try builder.setJwtId(id);
+        try builder.setCustomClaims(switch (use) {
+            .access => "\"token_use\":\"access\"",
+            .refresh => "\"token_use\":\"refresh\"",
+        });
 
         return try builder.sign(.HS256, self.config.secret);
     }
@@ -136,7 +144,7 @@ pub const TokenService = struct {
     /// Issue a new access token for a user
     pub fn issueToken(self: *Self, user_id: []const u8) !TokenResult {
         // Input validation
-        if (user_id.len == 0 or user_id.len > 256) {
+        if (user_id.len == 0 or user_id.len > 256 or !std.unicode.utf8ValidateSlice(user_id)) {
             self.tokens_rejected.inc();
             return error.InvalidSubject;
         }
@@ -158,14 +166,13 @@ pub const TokenService = struct {
         // (jwt.quickSign reads the host clock directly, hence the Builder.)
         const now = self.config.now_fn();
 
-        const access_token = try self.signFor(user_id, now, self.config.access_ttl);
+        const session_b58 = try base58.encode(self.allocator, &session_id);
+        errdefer self.allocator.free(session_b58);
+
+        const access_token = try self.signFor(user_id, now, self.config.access_ttl, .access, session_b58);
         errdefer self.allocator.free(access_token);
 
-        const refresh_token = try self.signFor(user_id, now, self.config.refresh_ttl);
-        errdefer self.allocator.free(refresh_token);
-
-        // Encode session ID as base58 for display
-        const session_b58 = try base58.encode(self.allocator, &session_id);
+        const refresh_token = try self.signFor(user_id, now, self.config.refresh_ttl, .refresh, session_b58);
 
         // Update metrics
         self.tokens_issued.add(2); // access + refresh
@@ -179,8 +186,17 @@ pub const TokenService = struct {
         };
     }
 
-    /// Verify a token and return claims if valid
+    /// Verify an access token and return claims if valid
     pub fn verifyToken(self: *Self, token: []const u8) !VerifyResult {
+        return self.verifyUse(token, .access);
+    }
+
+    /// The same for a refresh token.
+    pub fn verifyRefreshToken(self: *Self, token: []const u8) !VerifyResult {
+        return self.verifyUse(token, .refresh);
+    }
+
+    fn verifyUse(self: *Self, token: []const u8, use: Use) !VerifyResult {
         // Check rate limit
         if (!self.rate_limiter.tryAcquireOne()) {
             self.tokens_rejected.inc();
@@ -193,43 +209,53 @@ pub const TokenService = struct {
             return error.TokenRevoked;
         }
 
-        // Verify JWT signature and validate claims. The Verifier enforces
-        // HS256 (alg confusion and `alg:none` are refused inside zig_jwt),
-        // exp/nbf against the INJECTED clock, and the expected issuer — a
-        // token signed with this secret by a different issuer is rejected.
-        // There is no second, redundant expiry check here: `validate_exp`
-        // above is the single source of truth for expiry.
-        var verifier = jwt.Verifier.init(self.allocator);
-        defer verifier.deinit();
-        verifier.now_fn = self.config.now_fn;
-        try verifier.setIssuer(self.config.issuer);
-
-        var claims = verifier.verify(token, .HS256, self.config.secret) catch |err| {
+        var claims = self.checkClaims(token) catch |err| {
             self.tokens_rejected.inc();
-            // Preserve the expiry distinction callers already depend on;
-            // everything else collapses to InvalidToken so verification
-            // failures do not leak which check tripped.
-            return switch (err) {
-                error.TokenExpired => error.TokenExpired,
-                else => error.InvalidToken,
-            };
+            return err;
         };
         defer claims.deinit();
+        if (claims.sub == null or claims.sub.?.len == 0 or claims.exp == null or try useOf(self.allocator, claims) != use) {
+            self.tokens_rejected.inc();
+            return error.InvalidToken;
+        }
 
+        const user_id = try self.allocator.dupe(u8, claims.sub.?);
         self.tokens_verified.inc();
-
         return VerifyResult{
-            .user_id = try self.allocator.dupe(u8, claims.sub orelse ""),
-            .expires_at = claims.exp orelse 0,
+            .user_id = user_id,
+            .expires_at = claims.exp.?,
             .issued_at = claims.iat orelse 0,
         };
     }
 
-    /// Revoke a token (add to bloom filter)
-    pub fn revokeToken(self: *Self, token: []const u8) void {
+    /// Signature, HS256, issuer, and exp and nbf by the injected clock.
+    fn checkClaims(self: *Self, token: []const u8) error{ TokenExpired, InvalidToken, OutOfMemory }!jwt.Claims {
+        var verifier = jwt.Verifier.init(self.allocator);
+        defer verifier.deinit();
+        verifier.now_fn = self.config.now_fn;
+        try verifier.setIssuer(self.config.issuer);
+        // Everything else is InvalidToken, so that nobody learns which check it was.
+        return verifier.verify(token, .HS256, self.config.secret) catch |err| switch (err) {
+            error.TokenExpired => error.TokenExpired,
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidToken,
+        };
+    }
+
+    /// Refuse this token from now on; its partner of the same session has to be revoked too.
+    /// Only a token of this service gets into the filter, or strangers could fill it until it
+    /// refuses everybody. An expired one is refused anyhow.
+    pub fn revokeToken(self: *Self, token: []const u8) !void {
+        if (self.revocation_filter.contains(token)) return;
+        var claims = self.checkClaims(token) catch |err| return switch (err) {
+            error.TokenExpired => {},
+            else => err,
+        };
+        defer claims.deinit();
+        const use = try useOf(self.allocator, claims) orelse return error.InvalidToken;
         self.revocation_filter.add(token);
         self.tokens_revoked.inc();
-        self.active_sessions.dec();
+        if (use == .access) self.active_sessions.dec();
     }
 
     /// Get Prometheus-formatted metrics
@@ -246,6 +272,15 @@ pub const TokenService = struct {
         try writer.writeAll("\n");
     }
 };
+
+const Use = enum { access, refresh };
+
+fn useOf(allocator: std.mem.Allocator, claims: jwt.Claims) error{OutOfMemory}!?Use {
+    const T = struct { token_use: ?[]const u8 = null };
+    const p = std.json.parseFromSlice(T, allocator, claims.custom orelse return null, .{ .ignore_unknown_fields = true }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null;
+    defer p.deinit();
+    return std.meta.stringToEnum(Use, p.value.token_use orelse return null);
+}
 
 pub const TokenResult = struct {
     access_token: []const u8,
@@ -335,10 +370,11 @@ test "anchor: RFC 7515 A.1 spec token verifies through TokenService" {
     });
     defer service.deinit();
 
-    const result = try service.verifyToken(rfc7515_token);
-    defer result.deinit(allocator);
-
-    try std.testing.expectEqual(@as(i64, 1300819380), result.expires_at);
+    var claims = try service.checkClaims(rfc7515_token);
+    defer claims.deinit();
+    try std.testing.expectEqual(@as(i64, 1300819380), claims.exp.?);
+    // It names no user.
+    try std.testing.expectError(error.InvalidToken, service.verifyToken(rfc7515_token));
 }
 
 test "anchor: RFC 7515 A.1 token with one flipped signature byte is rejected" {
@@ -356,7 +392,7 @@ test "anchor: RFC 7515 A.1 token with one flipped signature byte is rejected" {
 
     // Final signature character 'k' -> 'j'.
     const tampered = rfc7515_token[0 .. rfc7515_token.len - 1] ++ "j";
-    try std.testing.expectError(error.InvalidToken, service.verifyToken(tampered));
+    try std.testing.expectError(error.InvalidToken, service.checkClaims(tampered));
 }
 
 test "anchor: RFC 7515 A.1 token expires against the INJECTED clock" {
@@ -380,7 +416,7 @@ test "anchor: a token signed by an INDEPENDENT std.crypto signer verifies" {
 
     const secret = "test-secret-key-at-least-32-chars";
     const header = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
-    const payload = "{\"iss\":\"token-service\",\"sub\":\"external-alice\",\"exp\":2000000000}";
+    const payload = "{\"iss\":\"token-service\",\"sub\":\"external-alice\",\"exp\":2000000000,\"token_use\":\"access\"}";
 
     // Build header.payload with std's base64url — nothing from this repo.
     const enc = std.base64.url_safe_no_pad.Encoder;
@@ -504,6 +540,143 @@ test "TokenService initialization with valid config" {
     try std.testing.expect(service.config.refresh_ttl == 86400);
 }
 
+test "a secret has 32 bytes at least" {
+    try std.testing.expectError(error.InvalidSecretKeyLength, TokenService.init(std.testing.allocator, .{ .secret = "0123456789012345678901234567890" }));
+    var service = try TokenService.init(std.testing.allocator, .{ .secret = "01234567890123456789012345678901" });
+    service.deinit();
+}
+
+/// This payload under the secret of `strict`, by std.crypto and std.base64.
+fn externalToken(buf: *[1024]u8, payload: []const u8) []const u8 {
+    const enc = std.base64.url_safe_no_pad.Encoder;
+    var n = enc.encode(buf, "{\"alg\":\"HS256\",\"typ\":\"JWT\"}").len;
+    buf[n] = '.';
+    n += 1 + enc.encode(buf[n + 1 ..], payload).len;
+    var mac: [32]u8 = undefined;
+    std.crypto.auth.hmac.sha2.HmacSha256.create(&mac, buf[0..n], strict.secret);
+    buf[n] = '.';
+    return buf[0 .. n + 1 + enc.encode(buf[n + 1 ..], &mac).len];
+}
+
+const strict: Config = .{ .secret = "test-secret-key-at-least-32-chars", .issuer = "i", .now_fn = &rfc7515ClockBeforeExp, .rate_limit = 1e6, .burst_capacity = 1e6 };
+
+test "a token has to say who, until when and what for" {
+    var service = try TokenService.init(std.testing.allocator, strict);
+    defer service.deinit();
+    var buf: [1024]u8 = undefined;
+    const good = try service.verifyToken(externalToken(&buf, "{\"iss\":\"i\",\"sub\":\"a\",\"exp\":2000000000,\"token_use\":\"access\"}"));
+    good.deinit(std.testing.allocator);
+    for ([_][]const u8{
+        "{\"iss\":\"i\",\"exp\":2000000000,\"token_use\":\"access\"}",
+        "{\"iss\":\"i\",\"sub\":\"\",\"exp\":2000000000,\"token_use\":\"access\"}",
+        "{\"iss\":\"i\",\"sub\":\"a\",\"token_use\":\"access\"}",
+        "{\"iss\":\"i\",\"sub\":\"a\",\"exp\":2000000000}",
+        "{\"iss\":\"i\",\"sub\":\"a\",\"exp\":2000000000,\"token_use\":\"refresh\"}",
+        "{\"iss\":\"i\",\"sub\":\"a\",\"exp\":2000000000,\"x\":{\"token_use\":\"access\"}}",
+    }) |payload| {
+        errdefer std.debug.print("{s}\n", .{payload});
+        try std.testing.expectError(error.InvalidToken, service.verifyToken(externalToken(&buf, payload)));
+    }
+    try std.testing.expectEqual(6, service.tokens_rejected.get());
+}
+
+test "a refresh token is no access token, nor the other way round" {
+    var service = try TokenService.init(std.testing.allocator, strict);
+    defer service.deinit();
+    const r = try service.issueToken("a");
+    defer r.deinit(std.testing.allocator);
+    try std.testing.expectError(error.InvalidToken, service.verifyToken(r.refresh_token));
+    try std.testing.expectError(error.InvalidToken, service.verifyRefreshToken(r.access_token));
+    const v = try service.verifyRefreshToken(r.refresh_token);
+    defer v.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("a", v.user_id);
+}
+
+test "revoking one session leaves another of the same second" {
+    var service = try TokenService.init(std.testing.allocator, strict);
+    defer service.deinit();
+    const one = try service.issueToken("a");
+    defer one.deinit(std.testing.allocator);
+    const two = try service.issueToken("a");
+    defer two.deinit(std.testing.allocator);
+    try service.revokeToken(one.access_token);
+    try std.testing.expectError(error.TokenRevoked, service.verifyToken(one.access_token));
+    (try service.verifyToken(two.access_token)).deinit(std.testing.allocator);
+}
+
+test "only tokens of this service get into the filter, and once" {
+    var service = try TokenService.init(std.testing.allocator, strict);
+    defer service.deinit();
+    const r = try service.issueToken("a");
+    defer r.deinit(std.testing.allocator);
+    var forged: [1024]u8 = undefined;
+    @memcpy(forged[0..r.access_token.len], r.access_token);
+    // A bit in the middle of the signature.
+    forged[r.access_token.len - 20] = if (forged[r.access_token.len - 20] == 'A') 'B' else 'A';
+    for ([_][]const u8{ "", "x", "a.b.c", forged[0..r.access_token.len] }) |token|
+        try std.testing.expectError(error.InvalidToken, service.revokeToken(token));
+    try std.testing.expectEqual(0, service.revocation_filter.count);
+    for (0..2) |_| try service.revokeToken(r.access_token);
+    try service.revokeToken(r.refresh_token);
+    try std.testing.expectEqual(2, service.tokens_revoked.get());
+    try std.testing.expectEqual(0, service.active_sessions.get());
+}
+
+test "a revoked token cannot be written in another way" {
+    var service = try TokenService.init(std.testing.allocator, strict);
+    defer service.deinit();
+    const r = try service.issueToken("a");
+    defer r.deinit(std.testing.allocator);
+    try service.revokeToken(r.access_token);
+    var buf: [1024]u8 = undefined;
+    const n = r.access_token.len;
+    @memcpy(buf[0..n], r.access_token);
+    // The last character has two bits that count for nothing.
+    for ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") |c| {
+        buf[n - 1] = c;
+        if (service.verifyToken(buf[0..n])) |v| {
+            v.deinit(std.testing.allocator);
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
+    for ([_][]const u8{ "=", " ", "\n", ".", "\x00" }) |s| {
+        @memcpy(buf[0..n], r.access_token);
+        buf[n] = s[0];
+        try std.testing.expectError(error.InvalidToken, service.verifyToken(buf[0 .. n + 1]));
+    }
+}
+
+test "a user has to be UTF-8" {
+    var service = try TokenService.init(std.testing.allocator, strict);
+    defer service.deinit();
+    try std.testing.expectError(error.InvalidSubject, service.issueToken("a\xff"));
+}
+
+test "memory that runs out" {
+    // zig_jwt has other names than OutOfMemory for some of it. What counts is an error, and no leak.
+    for (0..1000) |n| {
+        var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = n });
+        const a = failing.allocator();
+        const all = struct {
+            fn all(x: std.mem.Allocator) !void {
+                var service = try TokenService.init(x, strict);
+                defer service.deinit();
+                const r = try service.issueToken("a");
+                defer r.deinit(x);
+                (try service.verifyToken(r.access_token)).deinit(x);
+                try service.revokeToken(r.access_token);
+            }
+        }.all(a);
+        if (failing.has_induced_failure) {
+            if (all) |_| return error.TestUnexpectedResult else |_| {}
+        } else {
+            try std.testing.expect(n > 20);
+            return all;
+        }
+    }
+    return error.TestUnexpectedResult;
+}
+
 test "TokenService rejects empty secret" {
     const allocator = std.heap.c_allocator;
 
@@ -608,7 +781,7 @@ test "Revoked token fails verification" {
     }
 
     // Revoke the token
-    service.revokeToken(token_result.access_token);
+    try service.revokeToken(token_result.access_token);
 
     // Verify after revocation should fail
     const verify_result = service.verifyToken(token_result.access_token);
@@ -692,7 +865,7 @@ test "Metrics track token revocation" {
 
     const initial = service.tokens_revoked.get();
 
-    service.revokeToken(token_result.access_token);
+    try service.revokeToken(token_result.access_token);
 
     const after = service.tokens_revoked.get();
     try std.testing.expect(after == initial + 1);
