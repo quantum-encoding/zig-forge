@@ -32,7 +32,7 @@ picture, is as before; the README says how exact each is.
 | `tools/judge.py` with the code before, 2,127 fonts and 2.28 million glyphs, against fontTools 4.38 and FreeType 2.12.1 | characters, metrics, points and contours: no difference |
 | The same after, 1,202 fonts and 1,417,533 glyphs, with each cut | the same; pixels as in the README |
 | Glyphs more than 12 of 255 apart with the fine cut, in 60 of those fonts | 2,624, and in all of them the contours, drawn one by one and added, give zfont's picture: they overlap |
-| 43,270,830 damaged fonts, 22,481,573 of them opened, 438,694,585 glyphs drawn | no crash; the slowest font took 0.1 s for 40 glyphs |
+| 43,270,740 damaged fonts, 22,481,591 of them opened, 438,692,501 glyphs drawn | no crash; the slowest font took 0.1 s for 40 glyphs |
 | `tools/mutate.py` | 35 of 35 noticed; see MUTATIONS.md |
 | Tests of the programs that use zfont, with the code before and after | see below |
 | `zig-lens --strict` | clean |
