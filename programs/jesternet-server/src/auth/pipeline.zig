@@ -146,13 +146,12 @@ pub const TokenRow = struct {
 pub fn authorize(
     request: *const http.Server.Request,
     /// Current epoch in MILLISECONDS. See nowMs(). Passing seconds
-    /// silently allows every expired token through; the debug-build
-    /// assertion below catches that at the earliest moment.
+    /// would allow every expired token, so it is refused.
     now_ms: i64,
     store: ?TokenStore,
     requirement: ScopeRequirement,
 ) AuthResult {
-    assertMsScale(now_ms);
+    if (!isPlausibleMs(now_ms)) return .{ .denied = .{ .status = .service_unavailable, .body = body_store_unavailable } };
 
     // Step 1 — extract the raw token from the Authorization header.
     // Accepts Bearer (the documented form) and Basic (git's smart-
@@ -317,27 +316,16 @@ pub fn repoPatternMatches(pattern: []const u8, owner: []const u8, name: []const 
 /// `authorize(...)` as `now_ms`. Requires an `io` context (Zig
 /// 0.16's clocks live behind the I/O subsystem, not a free function).
 ///
-/// The pipeline asserts (in debug builds) that the value is plausibly
-/// in ms via `assertMsScale`, so a future "fix" that switches to
-/// `.toSeconds()` here will fail loudly the next time auth runs.
+/// `authorize` lets nobody in with a value that can't be ms.
 pub fn nowMs(io: std.Io) i64 {
     const t: std.Io.Timestamp = .now(io, .real);
     return t.toMilliseconds();
 }
 
-/// Defensive sanity check: a value of less than 10^11 (which is
-/// approximately year 1973 in seconds, but only ~year 1970 + 100
-/// days in ms) is almost certainly seconds, not milliseconds.
-/// Used internally by authorize() in debug builds to catch the
-/// caller-passed-seconds-instead-of-ms bug at the earliest
-/// possible moment.
-fn assertMsScale(value: i64) void {
-    // Plausibility bound: 10^11 ms ≈ year 1973. Any modern timestamp
-    // in ms is comfortably above this; any seconds timestamp post-Y2K
-    // is comfortably below it. The gap is wide enough that this catch
-    // is robust against drift and DST-style adjustments.
-    const MIN_PLAUSIBLE_MS: i64 = 100_000_000_000;
-    std.debug.assert(value > MIN_PLAUSIBLE_MS);
+/// False for seconds since 1970, and for a clock that was never set: either would let expired
+/// tokens in.
+fn isPlausibleMs(value: i64) bool {
+    return value > 100_000_000_000;
 }
 
 // ── Error bodies ──
@@ -430,35 +418,53 @@ test "nowMs returns a value in millisecond scale" {
     try std.testing.expect(ms < 100_000_000_000_000);
 }
 
-test "assertMsScale catches seconds-instead-of-ms" {
-    // assertMsScale is debug-build only; we can't easily test the
-    // panic path in a normal test. But we CAN test that legitimate
-    // ms values pass and the threshold is at the right magnitude.
-    // 1.7e12 is the current ms epoch; 1.7e9 is what `std.time` would
-    // have returned in seconds before the 0.16 API removal.
-    const ms_value: i64 = 1_747_900_000_000; // ~year 2025 in ms
-    const sec_value: i64 = 1_747_900_000; // same moment in seconds
-
-    // The threshold (10^11) sits comfortably between these two by
-    // orders of magnitude, so a single off-by-1000 mistake is
-    // immediately catchable.
-    try std.testing.expect(ms_value > 100_000_000_000);
-    try std.testing.expect(sec_value < 100_000_000_000);
+/// `authorize` for a GET with `authorization`, against a store that knows one token.
+fn testAuthorize(authorization: []const u8, now_ms: i64, row: ?TokenRow, requirement: ScopeRequirement) !AuthResult {
+    const Known = struct {
+        var known: ?TokenRow = null;
+        fn lookup(_: *anyopaque, hash: [32]u8) ?TokenRow {
+            return if (std.mem.eql(u8, &hash, &tokens.hashToken(test_token))) known else null;
+        }
+        fn use(_: *anyopaque, _: []const u8) void {}
+    };
+    Known.known = row;
+    var buf: [512]u8 = undefined;
+    const head = try std.fmt.bufPrint(&buf, "GET / HTTP/1.1\r\nHost: a\r\n{s}\r\n", .{authorization});
+    var in: std.Io.Reader = .fixed(head);
+    var out: std.Io.Writer = .fixed(&.{});
+    in.buffer = head;
+    var server: http.Server = .init(&in, &out);
+    const request = try server.receiveHead();
+    var ctx: u8 = 0;
+    return authorize(&request, now_ms, .{ .ctx = &ctx, .lookup = Known.lookup, .record_use = Known.use }, requirement);
 }
 
-test "fail-closed: null store returns 503, NOT 401" {
-    // Mock a request — we can't construct http.Server.Request from
-    // unit tests easily, so this test only exercises the post-extract
-    // branches. The store-null branch is reachable via the public API
-    // (the routes pass `null` in the #61 scaffold phase), and it MUST
-    // return service_unavailable rather than ok or unauthorized.
-    // The token-format check happens before the store check, so a
-    // syntactically valid bearer with no store still returns 503.
-    //
-    // Direct test of the early-return branch by simulating the
-    // post-step-2 state:
-    const result_status = http.Status.service_unavailable;
-    try std.testing.expectEqual(result_status, http.Status.service_unavailable);
-    // Real end-to-end coverage lands when #64 wires routes through
-    // authorize() and the conformance suite hits them.
+const test_token = "jnpat_jak_d4554b81_75abc1dfa1c5245b783012a05fdcd712226201baac2e6556b92eaf6a86dd1778";
+const test_bearer = "Authorization: Bearer " ++ test_token ++ "\r\n";
+
+test "who is let in" {
+    const now: i64 = 1_747_900_000_000;
+    const one: TokenRow = .{ .scopes = .{ .repo_read = true }, .repo_pattern = .fromSlice("jak/*"), .expires_at = now };
+    const read: ScopeRequirement = .{ .repo_read = .{ .owner = "jak", .name = "x" } };
+    try std.testing.expect(try testAuthorize(test_bearer, now, one, .any_authenticated) == .ok);
+    try std.testing.expect(try testAuthorize(test_bearer, now, one, read) == .ok);
+
+    const cases = [_]struct { []const u8, i64, ?TokenRow, ScopeRequirement, http.Status }{
+        .{ "", now, one, .any_authenticated, .unauthorized },
+        .{ "Authorization: Bearer x\r\n", now, one, .any_authenticated, .unauthorized },
+        .{ "Authorization: Digest " ++ test_token ++ "\r\n", now, one, .any_authenticated, .unauthorized },
+        .{ test_bearer, now, null, .any_authenticated, .unauthorized },
+        .{ test_bearer, now + 1, one, .any_authenticated, .unauthorized },
+        // Seconds, and a clock that was never set.
+        .{ test_bearer, @divTrunc(now, 1000), one, .any_authenticated, .service_unavailable },
+        .{ test_bearer, 0, one, .any_authenticated, .service_unavailable },
+        .{ test_bearer, now, .{ .revoked = true }, .any_authenticated, .unauthorized },
+        .{ test_bearer, now, one, .{ .repo_read = .{ .owner = "other", .name = "x" } }, .forbidden },
+        .{ test_bearer, now, .{ .scopes = .{ .repo_write = true }, .repo_pattern = .fromSlice("*") }, read, .forbidden },
+        .{ test_bearer, now, one, .{ .repo_write = .{ .owner = "jak", .name = "x" } }, .forbidden },
+    };
+    for (cases) |c| {
+        const got = try testAuthorize(c[0], c[1], c[2], c[3]);
+        try std.testing.expectEqual(c[4], got.denied.status);
+    }
 }
