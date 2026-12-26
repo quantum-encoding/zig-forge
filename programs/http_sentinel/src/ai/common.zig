@@ -1007,6 +1007,38 @@ pub fn validateModelName(model: []const u8) AIError!void {
     }
 }
 
+/// How deep JSON from outside may nest. `std.json.Stringify` goes one call
+/// deeper for each level: with safety checks it panics past 256, without them
+/// the stack ends some day. What a request puts around a value has room up to
+/// there, so a reply that was accepted can be sent back.
+pub const max_json_depth = 200;
+
+/// Whether an array or object in `values` nests more than `max_json_depth`
+/// deep. Asked before a value goes to `Stringify`; parsing does not recurse.
+pub fn nestsTooDeep(values: []const std.json.Value) bool {
+    // What is left to look at on each level.
+    var levels: [max_json_depth + 1][]const std.json.Value = undefined;
+    levels[0] = values;
+    var depth: usize = 0;
+    while (true) {
+        if (levels[depth].len == 0) {
+            if (depth == 0) return false;
+            depth -= 1;
+            continue;
+        }
+        const value = levels[depth][0];
+        levels[depth] = levels[depth][1..];
+        const inner = switch (value) {
+            .array => |a| a.items,
+            .object => |o| o.values(),
+            else => continue,
+        };
+        if (depth == max_json_depth) return true;
+        depth += 1;
+        levels[depth] = inner;
+    }
+}
+
 /// Write caller- or upstream-supplied JSON text — a tool's `input_schema`, a
 /// tool call's `arguments` — into `jw` as one JSON object. The text is parsed
 /// and re-emitted instead of spliced, so bytes that are not exactly one
@@ -1026,7 +1058,7 @@ pub fn writeJsonObject(allocator: std.mem.Allocator, jw: *std.json.Stringify, ra
         else => return AIError.InvalidRequest,
     };
     defer parsed.deinit();
-    if (parsed.value != .object) return AIError.InvalidRequest;
+    if (parsed.value != .object or nestsTooDeep(&.{parsed.value})) return AIError.InvalidRequest;
     try jw.write(parsed.value);
 }
 
@@ -1301,7 +1333,7 @@ pub fn writeJsonElements(allocator: std.mem.Allocator, jw: *std.json.Stringify, 
         else => return AIError.InvalidRequest,
     };
     defer parsed.deinit();
-    if (parsed.value != .array) return AIError.InvalidRequest;
+    if (parsed.value != .array or nestsTooDeep(parsed.value.array.items)) return AIError.InvalidRequest;
     for (parsed.value.array.items) |item| try jw.write(item);
 }
 
@@ -1314,6 +1346,25 @@ fn writeObjectForTest(raw: []const u8) ![]u8 {
     try writeJsonObject(std.testing.allocator, &jw, raw);
     try jw.endObject();
     return aw.toOwnedSlice();
+}
+
+test "nestsTooDeep: arrays and objects count alike, wherever the deepest one lies" {
+    const allocator = std.testing.allocator;
+    for ([_]usize{ 1, max_json_depth, max_json_depth + 1, 5000 }) |levels| {
+        for ([_][3][]const u8{ .{ "[", "]", "[]" }, .{ "{\"a\":", "}", "{}" } }) |c| {
+            var text: std.ArrayList(u8) = .empty;
+            defer text.deinit(allocator);
+            for (1..levels) |_| try text.appendSlice(allocator, c[0]);
+            try text.appendSlice(allocator, c[2]);
+            for (1..levels) |_| try text.appendSlice(allocator, c[1]);
+            const parsed = try std.json.parseFromSlice(std.json.Value, allocator, text.items, .{});
+            defer parsed.deinit();
+            const beside: std.json.Value = .{ .integer = 1 };
+            try std.testing.expectEqual(levels > max_json_depth, nestsTooDeep(&.{parsed.value}));
+            try std.testing.expectEqual(levels > max_json_depth, nestsTooDeep(&.{ beside, parsed.value, beside }));
+        }
+    }
+    try std.testing.expect(!nestsTooDeep(&.{}));
 }
 
 test "writeJsonObject M5: well-formed objects are re-emitted, numbers verbatim" {

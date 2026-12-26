@@ -864,3 +864,182 @@ test "Gemini speech: a WAV file from the model is not wrapped in a second header
     defer gpa.free(out);
     try std.testing.expectEqualStrings(&wav, out);
 }
+
+// ---------------------------------------------------------------------------
+// JSON nested too deep
+// ---------------------------------------------------------------------------
+
+/// An object nested `levels` deep.
+fn nested(levels: usize) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (1..levels) |_| try out.appendSlice(gpa, "{\"a\":");
+    try out.appendSlice(gpa, "{}");
+    try out.appendNTimes(gpa, '}', levels - 1);
+    return out.toOwnedSlice(gpa);
+}
+
+fn joined(parts: []const []const u8) ![]u8 {
+    return std.mem.concat(gpa, u8, parts);
+}
+
+test "nested too deep: a tool call's input in a Claude reply is InvalidResponse" {
+    const deep = try nested(300);
+    defer gpa.free(deep);
+    const body = try joined(&.{ "{\"id\":\"m\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"f\",\"input\":", deep, "}],\"stop_reason\":\"tool_use\"}" });
+    defer gpa.free(body);
+    var p: Provider = undefined;
+    try p.init(.json, &.{body});
+    defer p.deinit();
+    var client = try ai.ClaudeClient.initWithConfig(gpa, .{ .api_key = "k", .base_url = p.url() });
+    defer client.deinit();
+    try std.testing.expectError(error.InvalidResponse, client.sendMessage("a", ai.ClaudeClient.defaultConfig()));
+}
+
+test "nested too deep: a function call's args in a Gemini reply are InvalidResponse" {
+    const deep = try nested(300);
+    defer gpa.free(deep);
+    const body = try joined(&.{ "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"f\",\"args\":", deep, "}}]},\"finishReason\":\"STOP\"}]}" });
+    defer gpa.free(body);
+    var p: Provider = undefined;
+    try p.init(.json, &.{body});
+    defer p.deinit();
+    var client = try ai.GeminiClient.initWithConfig(gpa, .{ .api_key = "k", .base_url = p.url() });
+    defer client.deinit();
+    try std.testing.expectError(error.InvalidResponse, client.sendMessage("a", ai.GeminiClient.defaultConfig()));
+}
+
+test "nested too deep: an item kept for replay in a Responses reply is InvalidResponse" {
+    const deep = try nested(300);
+    defer gpa.free(deep);
+    const body = try joined(&.{ "{\"id\":\"r\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"summary\":", deep, "},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"C\"}]}]}" });
+    defer gpa.free(body);
+    var p: Provider = undefined;
+    try p.init(.json, &.{body});
+    defer p.deinit();
+    var client = try ai.OpenAIClient.initWithConfig(gpa, .{ .api_key = "k", .base_url = p.url() });
+    defer client.deinit();
+    try std.testing.expectError(error.InvalidResponse, client.sendMessage("a", ai.OpenAIClient.defaultConfig()));
+}
+
+test "nested too deep: a Claude stream whose pieces add up to such an input fails as InvalidResponse" {
+    const deep = try nested(300);
+    defer gpa.free(deep);
+    // The input arrives as text in pieces; the thinking block has the turn rebuilt.
+    var pieces: std.ArrayList(u8) = .empty;
+    defer pieces.deinit(gpa);
+    var at: usize = 0;
+    while (at < deep.len) : (at += 100) {
+        try pieces.appendSlice(gpa, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":");
+        const text = try std.json.Stringify.valueAlloc(gpa, deep[at..@min(at + 100, deep.len)], .{});
+        defer gpa.free(text);
+        try pieces.appendSlice(gpa, text);
+        try pieces.appendSlice(gpa, "}}\n\n");
+    }
+    const body = try joined(&.{
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"f\",\"input\":{}}}\n\n",
+        pieces.items,
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+    });
+    defer gpa.free(body);
+    var p: Provider = undefined;
+    try p.init(.events, &.{body});
+    defer p.deinit();
+    var client = try ai.ClaudeClient.initWithConfig(gpa, .{ .api_key = "k", .base_url = p.url() });
+    defer client.deinit();
+    var r: Recorder = .{};
+    defer r.deinit();
+    try std.testing.expectError(error.InvalidResponse, client.client.sendMessageStreamingWithEvents("a", &.{}, ai.ClaudeClient.defaultConfig(), Recorder.onEvent, &r));
+    try std.testing.expectEqual(@as(usize, 0), r.stops);
+}
+
+test "nested too deep: a function call in a Gemini stream and an item in a Responses stream fail as InvalidResponse" {
+    const deep = try nested(300);
+    defer gpa.free(deep);
+    const gemini_body = try joined(&.{ "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"f\",\"args\":", deep, "}}]},\"finishReason\":\"STOP\"}]}\n\n" });
+    defer gpa.free(gemini_body);
+    const signed_body = try joined(&.{ "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thoughtSignature\":\"s\",\"later\":", deep, "}]},\"finishReason\":\"STOP\"}]}\n\n" });
+    defer gpa.free(signed_body);
+    const responses_body = try joined(&.{ "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"summary\":", deep, "}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n" });
+    defer gpa.free(responses_body);
+    var p: Provider = undefined;
+    try p.init(.events, &.{ gemini_body, signed_body, responses_body });
+    defer p.deinit();
+    var gemini = try ai.GeminiClient.initWithConfig(gpa, .{ .api_key = "k", .base_url = p.url() });
+    defer gemini.deinit();
+    var openai = try ai.OpenAIClient.initWithConfig(gpa, .{ .api_key = "k", .base_url = p.url() });
+    defer openai.deinit();
+    var r: Recorder = .{};
+    defer r.deinit();
+    for (0..2) |_| try std.testing.expectError(error.InvalidResponse, gemini.sendMessageStreamingWithEvents("a", &.{}, ai.GeminiClient.defaultConfig(), Recorder.onEvent, &r));
+    try std.testing.expectError(error.InvalidResponse, openai.sendMessageStreamingWithEvents("a", &.{}, ai.OpenAIClient.defaultConfig(), Recorder.onEvent, &r));
+    try std.testing.expectEqual(@as(usize, 0), r.stops);
+}
+
+test "nested too deep: a tool's schema, a call's arguments and a kept turn are InvalidRequest" {
+    const deep = try nested(300);
+    defer gpa.free(deep);
+    const turn = try joined(&.{ "[", deep, "]" });
+    defer gpa.free(turn);
+    // Nothing is sent, so nobody needs to listen.
+    const base = "http://127.0.0.1:1";
+    var claude = try ai.ClaudeClient.initWithConfig(gpa, .{ .api_key = "k", .base_url = base });
+    defer claude.deinit();
+    var gemini = try ai.GeminiClient.initWithConfig(gpa, .{ .api_key = "k", .base_url = base });
+    defer gemini.deinit();
+    var openai = try ai.OpenAIClient.initWithConfig(gpa, .{ .api_key = "k", .base_url = base });
+    defer openai.deinit();
+    const tools = [_]common.ToolDefinition{.{ .name = "f", .description = "", .input_schema = deep }};
+    // OpenAI's arguments are a string and pass through a reply unread.
+    var calls = [_]common.ToolCall{.{ .id = "t", .name = "f", .arguments = deep, .allocator = gpa }};
+    var called = [_]common.AIMessage{message(.assistant, "")};
+    called[0].tool_calls = &calls;
+    inline for (.{ .{ &claude, ai.ClaudeClient, "claude" }, .{ &gemini, ai.GeminiClient, "gemini" }, .{ &openai, ai.OpenAIClient, "openai" } }) |c| {
+        var config = c[1].defaultConfig();
+        try std.testing.expectError(error.InvalidRequest, c[0].sendMessageWithContext("a", &called, config));
+        var kept = [_]common.AIMessage{message(.assistant, "")};
+        kept[0].provider_content = .{ .provider = c[2], .json = turn };
+        try std.testing.expectError(error.InvalidRequest, c[0].sendMessageWithContext("a", &kept, config));
+        config.tools = &tools;
+        try std.testing.expectError(error.InvalidRequest, c[0].sendMessage("a", config));
+    }
+}
+
+test "nested deep: whatever depth a reply is accepted with, it can be sent back" {
+    var bodies: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (bodies.items) |b| gpa.free(b);
+        bodies.deinit(gpa);
+    }
+    const first = 185;
+    const last = 260;
+    for (first..last) |levels| {
+        const input = try nested(levels);
+        defer gpa.free(input);
+        try bodies.append(gpa, try joined(&.{ "{\"id\":\"m\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"f\",\"input\":", input, "}],\"stop_reason\":\"tool_use\"}" }));
+    }
+    const plain = "{\"id\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"C\"}],\"stop_reason\":\"end_turn\"}";
+    var accepted: usize = 0;
+    for (bodies.items) |body| {
+        var p: Provider = undefined;
+        try p.init(.json, &.{ body, plain, plain });
+        defer p.deinit();
+        var client = try ai.ClaudeClient.initWithConfig(gpa, .{ .api_key = "k", .base_url = p.url() });
+        defer client.deinit();
+        const config = ai.ClaudeClient.defaultConfig();
+        var reply = client.sendMessage("a", config) catch |err| {
+            try std.testing.expectEqual(error.InvalidResponse, err);
+            continue;
+        };
+        defer reply.deinit();
+        accepted += 1;
+        // As the provider wrote it, and from the portable fields.
+        for ([_]?common.ProviderContent{ reply.message.provider_content, null }) |content| {
+            var history = [_]common.AIMessage{reply.message};
+            history[0].provider_content = content;
+            var next = try client.sendMessageWithContext("b", &history, config);
+            next.deinit();
+        }
+    }
+    try std.testing.expect(accepted > 0 and accepted < last - first);
+}

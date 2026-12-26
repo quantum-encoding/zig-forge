@@ -363,11 +363,11 @@ pub const StreamReader = struct {
     pub fn onEvent(event: HttpClient.SseEvent, raw: ?*anyopaque) bool {
         const self: *StreamReader = @ptrCast(@alignCast(raw orelse return false));
         if (event.done) return false;
-        return self.handle(event.data) catch self.state.fail(common.AIError.OutOfMemory);
+        return self.handle(event.data) catch |err| self.state.fail(err);
     }
 
     /// Chunks with a field missing or mistyped are skipped.
-    fn handle(self: *StreamReader, data: []const u8) error{OutOfMemory}!bool {
+    fn handle(self: *StreamReader, data: []const u8) exchange.ReadError!bool {
         const a = self.arena.allocator();
         const value = std.json.parseFromSliceLeaky(std.json.Value, a, data, .{ .allocate = .alloc_always }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -416,8 +416,8 @@ pub const StreamReader = struct {
         const reason = self.finish_reason orelse return;
         self.state.ended = true;
         const content = if (self.replay)
-            exchange.jsonText(self.arena.allocator(), self.parts.items) catch {
-                _ = self.state.fail(common.AIError.OutOfMemory);
+            exchange.jsonText(self.arena.allocator(), self.parts.items) catch |err| {
+                _ = self.state.fail(err);
                 return;
             }
         else
