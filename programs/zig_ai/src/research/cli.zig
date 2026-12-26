@@ -15,11 +15,8 @@ const web_search = @import("web_search.zig");
 const deep_research = @import("deep_research.zig");
 const pricing = @import("../agent/pricing.zig");
 
-// C file functions for Zig 0.16 compatibility
-const FILE = std.c.FILE;
-extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
-extern "c" fn fclose(stream: *FILE) c_int;
-extern "c" fn fwrite(ptr: [*]const u8, size: usize, nmemb: usize, stream: *FILE) usize;
+const reply = @import("../reply.zig");
+const sources = @import("../sources.zig");
 
 pub const ResearchConfig = struct {
     mode: types.ResearchMode = .web_search,
@@ -151,7 +148,7 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
         .thinking = config.thinking,
     };
 
-    std.debug.print("[{s}] Researching: {s}\n\n", .{ config.mode.displayName(), q });
+    std.debug.print("[{s}] Researching: {f}\n\n", .{ config.mode.displayName(), reply.lines(q) });
 
     // Execute research
     var result = switch (config.mode) {
@@ -167,19 +164,9 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
         try outputJson(allocator, &result, config.mode);
     } else {
         // Print report content
-        std.debug.print("{s}\n", .{result.content});
+        std.debug.print("{f}\n", .{reply.lines(result.content)});
 
-        // Print sources
-        if (config.show_sources and result.sources.len > 0) {
-            std.debug.print("\n--- Sources ({d}) ---\n", .{result.sources.len});
-            for (result.sources, 1..) |src, idx| {
-                if (src.title.len > 0) {
-                    std.debug.print("{d}. {s}\n   {s}\n", .{ idx, src.title, src.uri });
-                } else {
-                    std.debug.print("{d}. {s}\n", .{ idx, src.uri });
-                }
-            }
-        }
+        if (config.show_sources) sources.show(result.sources);
 
         // Print usage stats
         if (result.input_tokens > 0 or result.output_tokens > 0) {
@@ -201,76 +188,19 @@ pub fn run(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
     // Save to file if requested
     if (config.output_file) |path| {
-        try saveToFile(path, result.content);
+        try reply.save(path, result.content);
         std.debug.print("\nReport saved to: {s}\n", .{path});
     }
 }
 
-fn outputJson(allocator: std.mem.Allocator, result: *types.ResearchResponse, mode: types.ResearchMode) !void {
-    // Build JSON output manually
-    var json_buf: std.ArrayListUnmanaged(u8) = .empty;
-    defer json_buf.deinit(allocator);
-
-    try json_buf.appendSlice(allocator, "{\"mode\":\"");
-    try json_buf.appendSlice(allocator, mode.toString());
-    try json_buf.appendSlice(allocator, "\",\"content\":\"");
-
-    // Escape content for JSON
-    try escapeJsonString(allocator, &json_buf, result.content);
-
-    try json_buf.appendSlice(allocator, "\",\"sources\":[");
-
-    for (result.sources, 0..) |src, idx| {
-        if (idx > 0) try json_buf.append(allocator, ',');
-        try json_buf.appendSlice(allocator, "{\"title\":\"");
-        try escapeJsonString(allocator, &json_buf, src.title);
-        try json_buf.appendSlice(allocator, "\",\"uri\":\"");
-        try escapeJsonString(allocator, &json_buf, src.uri);
-        try json_buf.appendSlice(allocator, "\"}");
-    }
-
-    const tokens_part = try std.fmt.allocPrint(allocator,
-        \\],"input_tokens":{d},"output_tokens":{d}}}
-    , .{ result.input_tokens, result.output_tokens });
-    defer allocator.free(tokens_part);
-
-    try json_buf.appendSlice(allocator, tokens_part);
-
-    std.debug.print("{s}\n", .{json_buf.items});
-}
-
-fn saveToFile(path: []const u8, content: []u8) !void {
-    // Need null-terminated path for fopen
-    var path_buf: [4096]u8 = undefined;
-    if (path.len >= path_buf.len) return error.InvalidArgument;
-    @memcpy(path_buf[0..path.len], path);
-    path_buf[path.len] = 0;
-    const path_z: [*:0]const u8 = path_buf[0..path.len :0];
-
-    const file = fopen(path_z, "w") orelse return error.IoError;
-    defer _ = fclose(file);
-    _ = fwrite(content.ptr, 1, content.len, file);
-}
-
-fn escapeJsonString(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(u8), s: []const u8) !void {
-    for (s) |c| {
-        switch (c) {
-            '"' => try list.appendSlice(allocator, "\\\""),
-            '\\' => try list.appendSlice(allocator, "\\\\"),
-            '\n' => try list.appendSlice(allocator, "\\n"),
-            '\r' => try list.appendSlice(allocator, "\\r"),
-            '\t' => try list.appendSlice(allocator, "\\t"),
-            else => {
-                if (c < 0x20) {
-                    var buf: [6]u8 = undefined;
-                    const hex = try std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{c});
-                    try list.appendSlice(allocator, hex);
-                } else {
-                    try list.append(allocator, c);
-                }
-            },
-        }
-    }
+fn outputJson(allocator: std.mem.Allocator, result: *const types.ResearchResponse, mode: types.ResearchMode) !void {
+    try reply.printJson(allocator, .{
+        .mode = mode.toString(),
+        .content = result.content,
+        .sources = result.sources,
+        .input_tokens = result.input_tokens,
+        .output_tokens = result.output_tokens,
+    });
 }
 
 fn printHelp() void {

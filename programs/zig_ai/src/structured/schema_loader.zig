@@ -17,15 +17,11 @@
 const std = @import("std");
 const types = @import("types.zig");
 
-// C file functions for Zig 0.16 compatibility
-const FILE = std.c.FILE;
-extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
-extern "c" fn fclose(stream: *FILE) c_int;
-extern "c" fn fread(ptr: [*]u8, size: usize, nmemb: usize, stream: *FILE) usize;
-extern "c" fn fseek(stream: *FILE, offset: c_long, whence: c_int) c_int;
-extern "c" fn ftell(stream: *FILE) c_long;
-const SEEK_END: c_int = 2;
-const SEEK_SET: c_int = 0;
+const beneath = @import("../agent/security/beneath.zig");
+const nestsTooDeep = @import("http-sentinel").ai.common.nestsTooDeep;
+const reply = @import("../reply.zig");
+
+const max_file = 1024 * 1024;
 
 pub const SchemaLoader = struct {
     allocator: std.mem.Allocator,
@@ -111,7 +107,7 @@ pub const SchemaLoader = struct {
             if (full_path.len < path_buf.len) {
                 path_buf[full_path.len] = 0;
                 self.loadSchemaFile(path_buf[0..full_path.len :0]) catch |err| {
-                    std.debug.print("Warning: Failed to load schema {s}: {any}\n", .{ name, err });
+                    std.debug.print("Warning: Failed to load schema {f}: {t}\n", .{ reply.line(name), err });
                 };
             }
         }
@@ -120,7 +116,7 @@ pub const SchemaLoader = struct {
     /// Load a single schema from file
     fn loadSchemaFile(self: *SchemaLoader, path: [:0]const u8) !void {
         // Read file content
-        const content = try self.readFile(path);
+        const content = try beneath.readAt(self.allocator, std.c.AT.FDCWD, path, max_file);
         defer self.allocator.free(content);
 
         // Parse JSON
@@ -133,7 +129,7 @@ pub const SchemaLoader = struct {
         defer parsed.deinit();
 
         const root = parsed.value;
-        if (root != .object) return error.InvalidSchema;
+        if (root != .object or nestsTooDeep(&.{root})) return error.InvalidSchema;
 
         // Extract name
         const name_value = root.object.get("name") orelse return error.InvalidSchema;
@@ -171,29 +167,6 @@ pub const SchemaLoader = struct {
         }
         try self.schemas.put(name, schema);
     }
-
-    /// Read file content using C API
-    fn readFile(self: *SchemaLoader, path: [:0]const u8) ![]u8 {
-        const file = fopen(path, "rb") orelse return error.FileOpenFailed;
-        defer _ = fclose(file);
-
-        // Get file size
-        if (fseek(file, 0, SEEK_END) != 0) return error.FileReadFailed;
-        const size_long = ftell(file);
-        if (size_long < 0) return error.FileReadFailed;
-        const size: usize = @intCast(size_long);
-
-        if (fseek(file, 0, SEEK_SET) != 0) return error.FileReadFailed;
-
-        // Read content
-        const content = try self.allocator.alloc(u8, size);
-        errdefer self.allocator.free(content);
-
-        const bytes_read = fread(content.ptr, 1, size, file);
-        if (bytes_read != size) return error.FileReadFailed;
-
-        return content;
-    }
 };
 
 test "SchemaLoader basic" {
@@ -204,10 +177,12 @@ test "SchemaLoader basic" {
     try std.testing.expectEqual(@as(usize, 0), loader.count());
 }
 
+extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+
 test "schemas are found by file name, and the later one of a name wins" {
     const a = std.testing.allocator;
     var buf: [128]u8 = undefined;
-    const dir = try std.fmt.bufPrintSentinel(&buf, "/tmp/zig_ai_schema_test_{x}", .{std.testing.random_seed}, 0);
+    const dir = try std.fmt.bufPrintSentinel(&buf, "/tmp/zig_ai_schema_test_{d}", .{std.c.getpid()}, 0);
     var threaded: std.Io.Threaded = .init(a, .{});
     defer threaded.deinit();
     const io = threaded.io();
@@ -217,6 +192,11 @@ test "schemas are found by file name, and the later one of a name wins" {
     const long = "a-schema-with-a-rather-long-file-name.json";
     try d.writeFile(io, .{ .sub_path = long, .data = "{\"name\":\"one\",\"schema\":{\"a\\\"b\":{\"type\":\"string\"}}}" });
     try d.writeFile(io, .{ .sub_path = "x.json", .data = "{\"name\":\"two\",\"schema\":{}}" });
+    const deep: [2000]u8 = @splat('[');
+    const closing: [2000]u8 = @splat(']');
+    try d.writeFile(io, .{ .sub_path = "deep.json", .data = "{\"name\":\"deep\",\"schema\":" ++ &deep ++ &closing ++ "}" });
+    var pipe_buf: [160]u8 = undefined;
+    try std.testing.expectEqual(0, mkfifo(try std.fmt.bufPrintSentinel(&pipe_buf, "{s}/pipe.json", .{dir}, 0), 0o600));
     try d.writeFile(io, .{ .sub_path = "x.txt", .data = "{\"name\":\"three\",\"schema\":{}}" });
 
     var loader = SchemaLoader.init(a);

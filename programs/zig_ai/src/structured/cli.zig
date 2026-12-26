@@ -12,6 +12,7 @@ const types = @import("types.zig");
 const schema_loader = @import("schema_loader.zig");
 const providers = @import("providers/mod.zig");
 const templates = @import("templates.zig");
+const reply = @import("../reply.zig");
 
 // C file functions for Zig 0.16 compatibility
 const FILE = std.c.FILE;
@@ -43,51 +44,51 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
             i += 1;
             if (i >= args.len) {
                 printErr("Error: --schema requires a value\n");
-                return;
+                std.process.exit(1);
             }
             config.schema_name = args[i];
         } else if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--provider")) {
             i += 1;
             if (i >= args.len) {
                 printErr("Error: --provider requires a value\n");
-                return;
+                std.process.exit(1);
             }
             config.provider = types.Provider.fromString(args[i]) orelse {
                 printErr("Error: Unknown provider '");
                 printErr(args[i]);
                 printErr("'. Valid: openai, claude, gemini, grok, deepseek\n");
-                return;
+                std.process.exit(1);
             };
         } else if (std.mem.eql(u8, arg, "-m") or std.mem.eql(u8, arg, "--model")) {
             i += 1;
             if (i >= args.len) {
                 printErr("Error: --model requires a value\n");
-                return;
+                std.process.exit(1);
             }
             config.model = args[i];
         } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
             i += 1;
             if (i >= args.len) {
                 printErr("Error: --output requires a value\n");
-                return;
+                std.process.exit(1);
             }
             config.output_file = args[i];
         } else if (std.mem.eql(u8, arg, "--system")) {
             i += 1;
             if (i >= args.len) {
                 printErr("Error: --system requires a value\n");
-                return;
+                std.process.exit(1);
             }
             config.system_prompt = args[i];
         } else if (std.mem.eql(u8, arg, "--max-tokens")) {
             i += 1;
             if (i >= args.len) {
                 printErr("Error: --max-tokens requires a value\n");
-                return;
+                std.process.exit(1);
             }
             config.max_tokens = std.fmt.parseInt(u32, args[i], 10) catch {
                 printErr("Error: Invalid --max-tokens value\n");
-                return;
+                std.process.exit(1);
             };
         } else if (std.mem.eql(u8, arg, "--raw")) {
             config.show_raw = true;
@@ -95,25 +96,25 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
             i += 1;
             if (i >= args.len) {
                 printErr("Error: --template requires a name\n");
-                return;
+                std.process.exit(1);
             }
             template_name = args[i];
         } else if (std.mem.eql(u8, arg, "-P") or std.mem.eql(u8, arg, "--param")) {
             i += 1;
             if (i >= args.len) {
                 printErr("Error: --param requires key=value\n");
-                return;
+                std.process.exit(1);
             }
             if (std.mem.indexOf(u8, args[i], "=")) |eq_pos| {
                 const key = args[i][0..eq_pos];
                 const value = args[i][eq_pos + 1 ..];
                 template_params.put(allocator, key, value) catch {
                     printErr("Error: Out of memory\n");
-                    return;
+                    std.process.exit(1);
                 };
             } else {
                 printErr("Error: --param format is key=value\n");
-                return;
+                std.process.exit(1);
             }
         } else if (std.mem.eql(u8, arg, "--struct-templates")) {
             templates.listTemplates();
@@ -124,7 +125,7 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
             printErr("Error: Unknown option '");
             printErr(arg);
             printErr("'\n");
-            return;
+            std.process.exit(1);
         }
     }
 
@@ -132,19 +133,19 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
     if (prompt == null) {
         printErr("Error: Missing prompt\n");
         printStructuredHelp();
-        return;
+        std.process.exit(1);
     }
 
     // Error if both --schema and -T provided
     if (config.schema_name != null and template_name != null) {
         printErr("Error: Cannot use both --schema and --template. Choose one.\n");
-        return;
+        std.process.exit(1);
     }
 
     if (config.schema_name == null and template_name == null) {
         printErr("Error: --schema or --template (-T) is required\n");
         printStructuredHelp();
-        return;
+        std.process.exit(1);
     }
 
     // Resolve schema: from template or from file
@@ -165,18 +166,18 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
             printErr(tname);
             printErr("'\n");
             printErr("Use 'zig-ai struct-templates' to see available templates\n");
-            return;
+            std.process.exit(1);
         };
 
         template_schema = templates.toSchema(allocator, tmpl) catch {
             printErr("Error: Failed to create schema from template\n");
-            return;
+            std.process.exit(1);
         };
 
         // Build system prompt from template (interpolate params)
         const tmpl_sys = templates.buildSystemPrompt(allocator, tmpl, &template_params) catch {
             printErr("Error: Failed to build system prompt from template\n");
-            return;
+            std.process.exit(1);
         };
 
         // Stack template system prompt with --system if both provided
@@ -184,7 +185,7 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
             template_system_prompt = std.fmt.allocPrint(allocator, "{s}\n\n{s}", .{ tmpl_sys, existing }) catch {
                 allocator.free(tmpl_sys);
                 printErr("Error: Out of memory\n");
-                return;
+                std.process.exit(1);
             };
             allocator.free(tmpl_sys);
         } else {
@@ -198,7 +199,7 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
             printErr("Error loading schemas: ");
             printErr(@errorName(err));
             printErr("\n");
-            return;
+            std.process.exit(1);
         };
 
         file_schema = loader.?.get(config.schema_name.?) orelse {
@@ -206,7 +207,7 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
             printErr(config.schema_name.?);
             printErr("' not found\n");
             printErr("Use 'zig-ai schemas list' to see available schemas\n");
-            return;
+            std.process.exit(1);
         };
     }
 
@@ -219,7 +220,7 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
         printErr("Error: ");
         printErr(env_var);
         printErr(" environment variable not set\n");
-        return;
+        std.process.exit(1);
     }
     const api_key = std.mem.span(api_key_ptr.?);
 
@@ -250,7 +251,7 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
             else => @errorName(err),
         });
         printErr("\n");
-        return;
+        std.process.exit(1);
     };
     defer response.deinit();
 
@@ -259,7 +260,7 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
         // Allocate null-terminated path
         const path_z = allocator.allocSentinel(u8, output_path.len, 0) catch {
             printErr("Error: Out of memory\n");
-            return;
+            std.process.exit(1);
         };
         defer allocator.free(path_z);
         @memcpy(path_z, output_path);
@@ -269,12 +270,13 @@ pub fn runStructured(allocator: std.mem.Allocator, args: []const []const u8) !vo
             printErr("Error: Could not open output file '");
             printErr(output_path);
             printErr("'\n");
-            return;
+            std.process.exit(1);
         }
-        defer _ = fclose(file.?);
-
-        _ = fwrite(response.json_output.ptr, 1, response.json_output.len, file.?);
-        _ = fwrite("\n", 1, 1, file.?);
+        const written = fwrite(response.json_output.ptr, 1, response.json_output.len, file.?) + fwrite("\n", 1, 1, file.?);
+        if (fclose(file.?) != 0 or written != response.json_output.len + 1) {
+            printErr("Error: Could not write the output file\n");
+            std.process.exit(1);
+        }
 
         printOut("Output written to: ");
         printOut(output_path);
@@ -320,7 +322,7 @@ pub fn runSchemas(allocator: std.mem.Allocator, args: []const []const u8) !void 
     } else if (std.mem.eql(u8, subcommand, "show")) {
         if (args.len < 4) {
             printErr("Error: 'schemas show' requires a schema name\n");
-            return;
+            std.process.exit(1);
         }
         try showSchema(allocator, args[3]);
     } else if (std.mem.eql(u8, subcommand, "path")) {
@@ -332,6 +334,7 @@ pub fn runSchemas(allocator: std.mem.Allocator, args: []const []const u8) !void 
         printErr(subcommand);
         printErr("'\n");
         printSchemasHelp();
+        std.process.exit(1);
     }
 }
 
@@ -343,12 +346,12 @@ fn listSchemas(allocator: std.mem.Allocator) !void {
         printErr("Error loading schemas: ");
         printErr(@errorName(err));
         printErr("\n");
-        return;
+        std.process.exit(1);
     };
 
     const names = loader.listNames(allocator) catch {
         printErr("Error: Out of memory\n");
-        return;
+        std.process.exit(1);
     };
     defer allocator.free(names);
 
@@ -376,14 +379,14 @@ fn showSchema(allocator: std.mem.Allocator, name: []const u8) !void {
         printErr("Error loading schemas: ");
         printErr(@errorName(err));
         printErr("\n");
-        return;
+        std.process.exit(1);
     };
 
     const schema = loader.get(name) orelse {
         printErr("Error: Schema '");
         printErr(name);
         printErr("' not found\n");
-        return;
+        std.process.exit(1);
     };
 
     printOut("Schema: ");
@@ -491,9 +494,9 @@ fn printSchemasHelp() void {
 }
 
 fn printOut(s: []const u8) void {
-    std.debug.print("{s}", .{s});
+    std.debug.print("{f}", .{reply.lines(s)});
 }
 
 fn printErr(s: []const u8) void {
-    std.debug.print("{s}", .{s});
+    std.debug.print("{f}", .{reply.lines(s)});
 }

@@ -224,7 +224,7 @@ export fn zig_ai_text_send(
     response_out.usage = .{
         .input_tokens = result.usage.input_tokens,
         .output_tokens = result.usage.output_tokens,
-        .total_tokens = result.usage.input_tokens + result.usage.output_tokens,
+        .total_tokens = result.usage.input_tokens +| result.usage.output_tokens,
         .cost_usd = 0,
     };
     response_out.provider = s.config_provider;
@@ -278,7 +278,7 @@ export fn zig_ai_text_query(
     response_out.usage = .{
         .input_tokens = result.usage.input_tokens,
         .output_tokens = result.usage.output_tokens,
-        .total_tokens = result.usage.input_tokens + result.usage.output_tokens,
+        .total_tokens = result.usage.input_tokens +| result.usage.output_tokens,
         .cost_usd = 0,
     };
     response_out.provider = provider;

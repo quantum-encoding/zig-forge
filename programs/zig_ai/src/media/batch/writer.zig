@@ -6,7 +6,9 @@ const types = @import("types.zig");
 
 // C file functions for Zig 0.16 compatibility
 const FILE = std.c.FILE;
-extern "c" fn fputs(s: [*:0]const u8, stream: *FILE) c_int;
+extern "c" fn ferror(stream: *FILE) c_int;
+extern "c" fn fflush(stream: *FILE) c_int;
+const csv = @import("../../csv.zig");
 
 /// Write batch results to a CSV file
 pub fn writeResults(
@@ -23,15 +25,12 @@ pub fn writeResults(
     // Write header
     writeStr(file, "id,status,provider,prompt,image_paths,execution_time_ms,file_size_bytes,error\n");
 
-    // Write each result
     for (results) |*result| {
         const line = try resultToCsv(allocator, result);
         defer allocator.free(line);
-
-        var line_buf: [8192]u8 = undefined;
-        const line_z = std.fmt.bufPrintSentinel(&line_buf, "{s}", .{line}, 0) catch continue;
-        _ = fputs(line_z, file);
+        writeStr(file, line);
     }
+    if (ferror(file) != 0 or fflush(file) != 0) return error.WriteError;
 
     std.debug.print("Results written to: {s}\n", .{output_path});
 }
@@ -50,83 +49,37 @@ pub fn generateOutputFilename(allocator: std.mem.Allocator) ![]u8 {
 
 /// Convert a single result to a CSV line
 fn resultToCsv(allocator: std.mem.Allocator, result: *const types.ImageBatchResult) ![]const u8 {
-    // Build image_paths as semicolon-separated string
-    var paths_buf: std.ArrayList(u8) = .empty;
-    defer paths_buf.deinit(allocator);
-    for (result.image_paths, 0..) |path, i| {
-        if (i > 0) try paths_buf.append(allocator, ';');
-        try paths_buf.appendSlice(allocator, path);
-    }
-    const paths_str = if (paths_buf.items.len > 0) paths_buf.items else "";
-
-    const provider_name = if (result.provider) |p| @tagName(p) else "";
-    const error_msg = result.error_message orelse "";
-
-    // Escape prompt for CSV (double quotes inside, wrap in quotes)
-    const escaped_prompt = try escapeCsvField(allocator, result.prompt);
-    defer allocator.free(escaped_prompt);
-
-    const escaped_error = try escapeCsvField(allocator, error_msg);
-    defer allocator.free(escaped_error);
-
-    return std.fmt.allocPrint(allocator, "{},{s},{s},{s},{s},{},{},{s}\n", .{
-        result.id,
-        result.status.toString(),
-        provider_name,
-        escaped_prompt,
-        paths_str,
-        result.execution_time_ms,
-        result.file_size_bytes,
-        escaped_error,
-    });
-}
-
-/// Escape a string for CSV: wrap in quotes if it contains commas, quotes, or newlines
-fn escapeCsvField(allocator: std.mem.Allocator, field: []const u8) ![]const u8 {
-    var needs_quoting = false;
-    var quote_count: usize = 0;
-
-    for (field) |c| {
-        if (c == '"') {
-            needs_quoting = true;
-            quote_count += 1;
-        } else if (c == ',' or c == '\n' or c == '\r') {
-            needs_quoting = true;
-        }
-    }
-
-    if (!needs_quoting) return allocator.dupe(u8, field);
-
-    // Allocate: 2 for wrapping quotes + field length + extra quotes for escaping
-    var result = try allocator.alloc(u8, field.len + quote_count + 2);
-    var j: usize = 0;
-    result[j] = '"';
-    j += 1;
-
-    for (field) |c| {
-        if (c == '"') {
-            result[j] = '"';
-            j += 1;
-            result[j] = '"';
-            j += 1;
-        } else {
-            result[j] = c;
-            j += 1;
-        }
-    }
-
-    result[j] = '"';
-    j += 1;
-
-    // Trim to actual size (should match, but be safe)
-    if (j < result.len) {
-        const trimmed = try allocator.dupe(u8, result[0..j]);
-        allocator.free(result);
-        return trimmed;
-    }
-    return result;
+    const paths = try std.mem.join(allocator, ";", result.image_paths);
+    defer allocator.free(paths);
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.print(allocator, "{d},{s},{s},", .{ result.id, result.status.toString(), if (result.provider) |p| @tagName(p) else "" });
+    try csv.append(allocator, &out, result.prompt);
+    try out.append(allocator, ',');
+    try csv.append(allocator, &out, paths);
+    try out.print(allocator, ",{d},{d},", .{ result.execution_time_ms, result.file_size_bytes });
+    try csv.append(allocator, &out, result.error_message orelse "");
+    try out.append(allocator, '\n');
+    return out.toOwnedSlice(allocator);
 }
 
 fn writeStr(file: *FILE, s: []const u8) void {
     _ = std.c.fwrite(s.ptr, 1, s.len, file);
+}
+
+test "a long prompt has its row" {
+    const a = std.testing.allocator;
+    const prompt: [9000]u8 = @splat('p');
+    var paths = [_][]const u8{ "a,b.png", "c.png" };
+    const result: types.ImageBatchResult = .{ .id = 3, .prompt = &prompt, .status = .success, .image_paths = &paths, .allocator = a };
+    const tmp = if (std.c.getenv("TMPDIR")) |t| std.mem.trimEnd(u8, std.mem.span(t), "/") else "/tmp";
+    const path = try std.fmt.allocPrintSentinel(a, "{s}/zig-ai-results.{d}", .{ tmp, std.c.getpid() }, 0);
+    defer a.free(path);
+    var results = [_]types.ImageBatchResult{result};
+    try writeResults(a, &results, path);
+    defer _ = std.c.unlink(path);
+    const text = try @import("../storage.zig").readFile(a, path);
+    defer a.free(text);
+    try std.testing.expect(std.mem.endsWith(u8, text, "p,\"a,b.png;c.png\",0,0,\n"));
+    try std.testing.expect(text.len > 9000);
 }

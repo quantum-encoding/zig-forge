@@ -133,6 +133,16 @@ pub fn build(b: *std.Build) void {
     const ffi_test_step = b.step("test-ffi", "Run FFI module tests");
     ffi_test_step.dependOn(&run_ffi_tests.step);
 
+    const c_api_test_module = b.createModule(.{
+        .root_source_file = b.path("src/lib.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    c_api_test_module.addImport("http-sentinel", http_sentinel_module);
+    c_api_test_module.addImport("zig_toml", zig_toml_module);
+    ffi_test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = c_api_test_module })).step);
+
     // ============================================================
     // Model Connectivity Tests
     // ============================================================

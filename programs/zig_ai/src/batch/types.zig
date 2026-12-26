@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const cli = @import("../cli.zig");
+const csv = @import("../csv.zig");
 
 /// Represents a single batch request from CSV
 pub const BatchRequest = struct {
@@ -53,57 +54,26 @@ pub const BatchResult = struct {
         }
     }
 
-    /// Truncate text for CSV output (max 200 chars)
-    fn truncate(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
-        if (text.len <= 200) {
-            return try allocator.dupe(u8, text);
-        }
-        const truncated = text[0..197];
-        return try std.fmt.allocPrint(allocator, "{s}...", .{truncated});
-    }
-
-    /// Write result as CSV row
+    /// Write result as CSV row, with the start of the prompt and of the response
     pub fn toCsv(self: *const BatchResult, allocator: std.mem.Allocator) ![]const u8 {
-        const truncated_prompt = try truncate(allocator, self.prompt);
-        defer allocator.free(truncated_prompt);
-
-        const truncated_response = if (self.response) |resp|
-            try truncate(allocator, resp)
-        else
-            try allocator.dupe(u8, "");
-        defer allocator.free(truncated_response);
-
-        const error_str = self.error_message orelse "";
-
-        // Escape CSV fields (double quotes)
-        const escaped_prompt = try escapeCsvField(allocator, truncated_prompt);
-        defer allocator.free(escaped_prompt);
-
-        const escaped_response = try escapeCsvField(allocator, truncated_response);
-        defer allocator.free(escaped_response);
-
-        const escaped_error = try escapeCsvField(allocator, error_str);
-        defer allocator.free(escaped_error);
-
-        var cost_buffer: [32]u8 = undefined;
-        const cost_text = if (self.cost) |usd| try std.fmt.bufPrint(&cost_buffer, "{d:.6}", .{usd}) else "";
-
-        const provider_name = @tagName(self.provider);
-        // zig-lens-ignore: JSON-IN-FMT CSV row construction — fields pre-escaped via escapeCsvField; the `,"` markers are CSV not JSON.
-        return try std.fmt.allocPrint(allocator,
-            "{},{s},\"{s}\",\"{s}\",{},{},{s},{},\"{s}\"\n",
-            .{
-                self.id,
-                provider_name,
-                escaped_prompt,
-                escaped_response,
-                self.input_tokens,
-                self.output_tokens,
-                cost_text,
-                self.execution_time_ms,
-                escaped_error,
-            },
-        );
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        errdefer out.deinit(allocator);
+        try out.print(allocator, "{d},{t},", .{ self.id, self.provider });
+        for ([_][]const u8{ self.prompt, self.response orelse "" }) |text| {
+            const shown = csv.start(text, 197);
+            if (shown.len < text.len) {
+                const cut = try std.fmt.allocPrint(allocator, "{s}...", .{shown});
+                defer allocator.free(cut);
+                try csv.append(allocator, &out, cut);
+            } else try csv.append(allocator, &out, text);
+            try out.append(allocator, ',');
+        }
+        try out.print(allocator, "{d},{d},", .{ self.input_tokens, self.output_tokens });
+        if (self.cost) |usd| try out.print(allocator, "{d:.6}", .{usd});
+        try out.print(allocator, ",{d},", .{self.execution_time_ms});
+        try csv.append(allocator, &out, self.error_message orelse "");
+        try out.append(allocator, '\n');
+        return out.toOwnedSlice(allocator);
     }
 };
 
@@ -118,39 +88,6 @@ pub const BatchConfig = struct {
     timeout_ms: u64 = 120000,
     show_progress: bool = true,
 };
-
-/// Escape CSV field (handle quotes and commas)
-fn escapeCsvField(allocator: std.mem.Allocator, field: []const u8) ![]const u8 {
-    var needs_escape = false;
-    for (field) |c| {
-        if (c == '"' or c == ',' or c == '\n') {
-            needs_escape = true;
-            break;
-        }
-    }
-
-    if (!needs_escape) {
-        return try allocator.dupe(u8, field);
-    }
-
-    // Count quotes to allocate right size
-    var quote_count: usize = 0;
-    for (field) |c| {
-        if (c == '"') quote_count += 1;
-    }
-
-    var result = try std.ArrayList(u8).initCapacity(allocator, field.len + quote_count);
-    errdefer result.deinit(allocator);
-
-    for (field) |c| {
-        if (c == '"') {
-            try result.append(allocator, '"'); // Escape quote with double quote
-        }
-        try result.append(allocator, c);
-    }
-
-    return result.toOwnedSlice(allocator);
-}
 
 test "BatchRequest basic" {
     const allocator = std.testing.allocator;
@@ -184,18 +121,7 @@ test "BatchResult CSV generation" {
     };
     defer result.deinit();
 
-    const csv = try result.toCsv(allocator);
-    defer allocator.free(csv);
-
-    try std.testing.expect(std.mem.indexOf(u8, csv, "deepseek") != null);
-    try std.testing.expect(std.mem.indexOf(u8, csv, "What is Zig?") != null);
-}
-
-test "CSV field escaping" {
-    const allocator = std.testing.allocator;
-
-    const escaped = try escapeCsvField(allocator, "Hello \"World\"");
-    defer allocator.free(escaped);
-
-    try std.testing.expectEqualStrings("Hello \"\"World\"\"", escaped);
+    const row = try result.toCsv(allocator);
+    defer allocator.free(row);
+    try std.testing.expectEqualStrings("1,deepseek,What is Zig?,Zig is a programming language,10,20,0.000010,1234,\n", row);
 }

@@ -11,6 +11,7 @@ const builtin = @import("builtin");
 const types = @import("types.zig");
 const Timer = @import("../timer.zig").Timer;
 const Mutex = @import("../mutex.zig").Mutex;
+const backoff = @import("../backoff.zig");
 
 // Helper to get environment variable (replaces removed std.process.getEnvVarOwned)
 fn getEnvVarOwned(allocator: std.mem.Allocator, key: [:0]const u8) ![]u8 {
@@ -46,7 +47,7 @@ pub const BatchExecutor = struct {
     ) !BatchExecutor {
         const io_threaded = try allocator.create(std.Io.Threaded);
         io_threaded.* = std.Io.Threaded.init(allocator, .{
-            .concurrent_limit = std.Io.Limit.limited(config.concurrency),
+            .async_limit = std.Io.Limit.limited(config.concurrency),
             .environ = .{ .block = .{ .slice = @ptrCast(std.mem.span(std.c.environ)) } },
         });
         return .{
@@ -90,10 +91,8 @@ pub const BatchExecutor = struct {
 
         // Spawn work for each request
         for (self.requests) |*request| {
-            group.concurrent(io, executeRequestWrapper, .{ self, request }) catch |err| {
-                std.debug.print("Failed to spawn concurrent task: {}\n", .{err});
-                continue;
-            };
+            // Waits its turn when there are more than may run at a time.
+            group.async(io, executeRequestWrapper, .{ self, request });
         }
 
         // Wait for all work to complete
@@ -157,12 +156,12 @@ pub const BatchExecutor = struct {
 
         // Execute with retries
         var attempts: u32 = 0;
-        const max_attempts = self.config.retry_count + 1;
+        const max_attempts = self.config.retry_count +| 1;
 
         while (attempts < max_attempts) : (attempts += 1) {
             if (attempts > 0) {
                 // Exponential backoff
-                const delay_ms = @as(u64, 1000) * (@as(u64, 1) << @intCast(attempts - 1));
+                const delay_ms = backoff.delayMs(attempts);
                 const ts: std.c.timespec = .{
                     .sec = @intCast(delay_ms / 1000),
                     .nsec = @intCast((delay_ms % 1000) * 1_000_000),
@@ -226,6 +225,8 @@ pub const BatchExecutor = struct {
                 // Continue to retry
             }
         }
+        self.storeResult(result);
+        _ = self.failed.fetchAdd(1, .release);
     }
 
     /// Execute request with appropriate provider
@@ -241,6 +242,7 @@ pub const BatchExecutor = struct {
             .max_tokens = request.max_tokens,
             .system_prompt = request.system_prompt,
             .max_turns = 1, // Single turn for batch processing
+            .timeout_ms = @import("../reply.zig").longest_ms,
         };
 
         // Execute based on provider

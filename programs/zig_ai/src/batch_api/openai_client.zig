@@ -20,215 +20,88 @@
 //!   GET    /v1/files/{file_id}/content    — Download results
 
 const std = @import("std");
-const http_sentinel = @import("http-sentinel");
+const reply = @import("../reply.zig");
 const types = @import("types.zig");
-const client = @import("client.zig");
+const api = @import("api.zig");
+
+const Allocator = std.mem.Allocator;
+const Value = std.json.Value;
+
+const multipart = @import("http-sentinel").multipart;
+const random = @import("../random.zig");
 
 const OPENAI_API = "https://api.openai.com/v1";
 const FILES_API = OPENAI_API ++ "/files";
 const BATCHES_API = OPENAI_API ++ "/batches";
 pub const DEFAULT_MODEL = @import("../config.zig").Defaults.openai_small;
 
-const MULTIPART_BOUNDARY = "----ZigBatchUpload9X2kR7mN";
-
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
-
-/// Create a new OpenAI batch from input rows. Internally uploads JSONL file
-/// then creates the batch. Returns BatchInfo with the batch ID.
-pub fn create(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    model: []const u8,
-    rows: []const types.BatchInputRow,
-    config: types.BatchCreateConfig,
-) !types.BatchInfo {
-    const effective_model = if (model.len > 0) model else DEFAULT_MODEL;
-
-    // Step 1: Build JSONL payload
-    const jsonl = try buildJsonlPayload(allocator, rows, config, effective_model);
+/// Create a new OpenAI batch from input rows: uploads them as a JSONL file, then creates
+/// the batch.
+pub fn create(allocator: Allocator, api_key: []const u8, model: []const u8, rows: []const types.BatchInputRow, config: types.BatchCreateConfig) !types.BatchInfo {
+    const jsonl = try buildJsonlPayload(allocator, rows, config, if (model.len > 0) model else DEFAULT_MODEL);
     defer allocator.free(jsonl);
-
-    // Step 2: Upload file
-    const file_id = try uploadFile(allocator, api_key, jsonl);
-    defer allocator.free(file_id);
-
-    // Step 3: Create batch
-    const endpoint_url = detectEndpoint(effective_model);
-    const batch_payload = try std.json.Stringify.valueAlloc(allocator, .{
-        .input_file_id = file_id,
-        .endpoint = endpoint_url,
-        .completion_window = "24h",
-    }, .{});
-    defer allocator.free(batch_payload);
-
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    var auth = try makeJsonHeaders(allocator, api_key);
-    defer auth.deinit(allocator);
-    var response = try http_client.post(BATCHES_API, &auth.headers, batch_payload);
-    defer response.deinit();
-
-    if (response.status != .ok and response.status != .created) {
-        return handleOpenAIError(response.status, response.body);
-    }
-
-    return parseOpenAIBatchInfo(allocator, response.body);
+    return createFromPayload(allocator, api_key, jsonl, model);
 }
 
-/// Create an OpenAI batch from a pre-built JSONL payload (for FFI use).
-/// Uploads the JSONL file and creates the batch.
-pub fn createFromPayload(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    payload: []const u8,
-    model: []const u8,
-) !types.BatchInfo {
-    const effective_model = if (model.len > 0) model else DEFAULT_MODEL;
-
-    // Upload file
+/// Create an OpenAI batch from a pre-built JSONL payload.
+pub fn createFromPayload(allocator: Allocator, api_key: []const u8, payload: []const u8, model: []const u8) !types.BatchInfo {
     const file_id = try uploadFile(allocator, api_key, payload);
     defer allocator.free(file_id);
-
-    // Create batch
-    const endpoint_url = detectEndpoint(effective_model);
-    const batch_payload = try std.json.Stringify.valueAlloc(allocator, .{
+    const body = try std.json.Stringify.valueAlloc(allocator, .{
         .input_file_id = file_id,
-        .endpoint = endpoint_url,
+        .endpoint = detectEndpoint(if (model.len > 0) model else DEFAULT_MODEL),
         .completion_window = "24h",
     }, .{});
-    defer allocator.free(batch_payload);
-
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    var auth = try makeJsonHeaders(allocator, api_key);
+    defer allocator.free(body);
+    const auth = try api.Bearer.init(allocator, api_key);
     defer auth.deinit(allocator);
-    var response = try http_client.post(BATCHES_API, &auth.headers, batch_payload);
-    defer response.deinit();
-
-    if (response.status != .ok and response.status != .created) {
-        return handleOpenAIError(response.status, response.body);
-    }
-
-    return parseOpenAIBatchInfo(allocator, response.body);
+    return infoOf(allocator, try service(&auth).call(allocator, BATCHES_API, body));
 }
 
 /// Get the current status of an OpenAI batch.
-pub fn getStatus(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    batch_id: []const u8,
-) !types.BatchInfo {
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    const endpoint = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ BATCHES_API, batch_id });
-    defer allocator.free(endpoint);
-
-    var auth = try makeJsonHeaders(allocator, api_key);
+pub fn getStatus(allocator: Allocator, api_key: []const u8, batch_id: []const u8) !types.BatchInfo {
+    const auth = try api.Bearer.init(allocator, api_key);
     defer auth.deinit(allocator);
-    var response = try http_client.get(endpoint, &auth.headers);
-    defer response.deinit();
-
-    if (response.status != .ok) {
-        return handleOpenAIError(response.status, response.body);
-    }
-
-    return parseOpenAIBatchInfo(allocator, response.body);
+    return infoOf(allocator, try service(&auth).callFor(allocator, BATCHES_API, batch_id, "", null));
 }
 
-/// Download batch results. Gets status to find output_file_id, then downloads
-/// the output file via the Files API and parses the JSONL.
-pub fn getResults(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    batch_id: []const u8,
-) ![]types.BatchResultItem {
-    // Get status to find output_file_id
+/// Download batch results, from the file that the status names.
+pub fn getResults(allocator: Allocator, api_key: []const u8, batch_id: []const u8) ![]types.BatchResultItem {
     var info = try getStatus(allocator, api_key, batch_id);
     defer info.deinit();
+    if (info.processing_status != .ended) return error.ResultsNotReady;
+    const file_id = info.output_file_id orelse return error.ResultsNotReady;
+    if (!reply.isName(file_id)) return error.ParseError;
 
-    if (info.processing_status != .ended) {
-        return types.BatchApiError.ResultsNotReady;
-    }
-
-    const output_file_id = info.output_file_id orelse {
-        return types.BatchApiError.ResultsNotReady;
-    };
-
-    // Download the output file
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    const file_url = try std.fmt.allocPrint(allocator, "{s}/{s}/content", .{ FILES_API, output_file_id });
-    defer allocator.free(file_url);
-
-    var auth = try makeJsonHeaders(allocator, api_key);
+    const auth = try api.Bearer.init(allocator, api_key);
     defer auth.deinit(allocator);
-    var response = try http_client.get(file_url, &auth.headers);
+    const url = try std.fmt.allocPrint(allocator, "{s}/{s}/content", .{ FILES_API, file_id });
+    defer allocator.free(url);
+    var response = try reply.ask(allocator, "OpenAI", url, &auth.headers, null);
     defer response.deinit();
-
-    if (response.status != .ok) {
-        return handleOpenAIError(response.status, response.body);
-    }
-
-    return parseOpenAIResults(allocator, response.body);
+    var results: api.Results = .{};
+    errdefer results.deinit(allocator);
+    try results.addLines(allocator, response.body, readResult);
+    return results.items.toOwnedSlice(allocator);
 }
 
 /// Cancel an in-progress OpenAI batch.
-pub fn cancel(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    batch_id: []const u8,
-) !types.BatchInfo {
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    const endpoint = try std.fmt.allocPrint(allocator, "{s}/{s}/cancel", .{ BATCHES_API, batch_id });
-    defer allocator.free(endpoint);
-
-    var auth = try makeJsonHeaders(allocator, api_key);
+pub fn cancel(allocator: Allocator, api_key: []const u8, batch_id: []const u8) !types.BatchInfo {
+    const auth = try api.Bearer.init(allocator, api_key);
     defer auth.deinit(allocator);
-    var response = try http_client.post(endpoint, &auth.headers, "");
-    defer response.deinit();
-
-    if (response.status != .ok) {
-        return handleOpenAIError(response.status, response.body);
-    }
-
-    return parseOpenAIBatchInfo(allocator, response.body);
+    return infoOf(allocator, try service(&auth).callFor(allocator, BATCHES_API, batch_id, "/cancel", ""));
 }
 
 /// List recent OpenAI batches.
-pub fn listBatches(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    limit: u32,
-) ![]types.BatchInfo {
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    const endpoint = try std.fmt.allocPrint(allocator, "{s}?limit={}", .{ BATCHES_API, limit });
-    defer allocator.free(endpoint);
-
-    var auth = try makeJsonHeaders(allocator, api_key);
+pub fn listBatches(allocator: Allocator, api_key: []const u8, limit: u32) ![]types.BatchInfo {
+    const auth = try api.Bearer.init(allocator, api_key);
     defer auth.deinit(allocator);
-    var response = try http_client.get(endpoint, &auth.headers);
-    defer response.deinit();
-
-    if (response.status != .ok) {
-        return handleOpenAIError(response.status, response.body);
-    }
-
-    return parseOpenAIBatchList(allocator, response.body);
+    const url = try std.fmt.allocPrint(allocator, "{s}?limit={d}", .{ BATCHES_API, limit });
+    defer allocator.free(url);
+    const parsed = try service(&auth).call(allocator, url, null);
+    defer parsed.deinit();
+    return listOf(allocator, reply.list(parsed.value, .{"data"}));
 }
-
-// ---------------------------------------------------------------------------
-// JSONL payload builder
-// ---------------------------------------------------------------------------
 
 /// Build JSONL payload for OpenAI batch. Each line is a complete request.
 /// Auto-detects endpoint from model name (text vs image vs responses API).
@@ -251,8 +124,7 @@ pub fn buildJsonlPayload(
         const effective_model = row.model orelse model;
 
         var id_buf: [32]u8 = undefined;
-        const default_id = try std.fmt.bufPrint(&id_buf, "req-{d}", .{idx + 1});
-        const custom_id = row.custom_id orelse default_id;
+        const custom_id = try api.rowId(&id_buf, row, idx);
 
         var jw: std.json.Stringify = .{ .writer = &payload.writer, .options = .{} };
         try jw.beginObject();
@@ -307,9 +179,9 @@ pub fn buildJsonlPayload(
             try jw.objectField("max_tokens");
             try jw.write(row.max_tokens orelse config.max_tokens);
 
-            if (row.temperature orelse config.temperature) |t| {
+            if (api.Temperature.of(row, config)) |t| {
                 try jw.objectField("temperature");
-                try jw.print("{d:.2}", .{t});
+                try jw.write(t);
             }
         }
 
@@ -317,414 +189,123 @@ pub fn buildJsonlPayload(
         try jw.endObject();
     }
 
-    return try allocator.dupe(u8, payload.written());
+    return payload.toOwnedSlice();
 }
 
-// ---------------------------------------------------------------------------
-// File upload (multipart/form-data)
-// ---------------------------------------------------------------------------
-
-/// Upload a JSONL file to OpenAI Files API. Returns the file ID.
-fn uploadFile(
-    allocator: std.mem.Allocator,
-    api_key: []const u8,
-    jsonl_content: []const u8,
-) ![]u8 {
-    // Build multipart body
-    var body: std.ArrayListUnmanaged(u8) = .empty;
-    defer body.deinit(allocator);
-
-    // Field: purpose
-    try body.appendSlice(allocator, "--" ++ MULTIPART_BOUNDARY ++ "\r\n");
-    try body.appendSlice(allocator, "Content-Disposition: form-data; name=\"purpose\"\r\n\r\n");
-    try body.appendSlice(allocator, "batch\r\n");
-
-    // Field: file
-    try body.appendSlice(allocator, "--" ++ MULTIPART_BOUNDARY ++ "\r\n");
-    try body.appendSlice(allocator, "Content-Disposition: form-data; name=\"file\"; filename=\"batch_input.jsonl\"\r\n");
-    try body.appendSlice(allocator, "Content-Type: application/jsonl\r\n\r\n");
-    try body.appendSlice(allocator, jsonl_content);
-    try body.appendSlice(allocator, "\r\n");
-
-    // Closing boundary
-    try body.appendSlice(allocator, "--" ++ MULTIPART_BOUNDARY ++ "--\r\n");
-
-    const multipart_body = try allocator.dupe(u8, body.items);
-    defer allocator.free(multipart_body);
-
-    // Headers: Authorization + Content-Type with boundary
-    const content_type = "multipart/form-data; boundary=" ++ MULTIPART_BOUNDARY;
-    const headers = [_]std.http.Header{
-        .{ .name = "Content-Type", .value = content_type },
-        .{ .name = "Authorization", .value = try std.fmt.allocPrint(allocator, "Bearer {s}", .{api_key}) },
-    };
-    defer allocator.free(@constCast(headers[1].value));
-
-    var http_client = try http_sentinel.HttpClient.init(allocator);
-    defer http_client.deinit();
-
-    var response = try http_client.post(FILES_API, &headers, multipart_body);
-    defer response.deinit();
-
-    if (response.status != .ok and response.status != .created) {
-        return types.BatchApiError.FileUploadFailed;
-    }
-
-    // Parse file ID from response
-    const parsed = std.json.parseFromSlice(
-        std.json.Value,
-        allocator,
-        response.body,
-        .{ .allocate = .alloc_always },
-    ) catch return types.BatchApiError.ParseError;
+/// Uploads the requests, and returns the file's name.
+fn uploadFile(allocator: Allocator, api_key: []const u8, jsonl: []const u8) ![]u8 {
+    var bytes: [16]u8 = undefined;
+    try random.fill(&bytes);
+    const boundary = "zig-ai-" ++ std.fmt.bytesToHex(bytes, .lower);
+    var form = try multipart.buildWithBoundary(allocator, boundary, &.{
+        .{ .name = "purpose", .data = "batch" },
+        .{ .name = "file", .filename = "batch_input.jsonl", .content_type = "application/jsonl", .data = jsonl },
+    });
+    defer form.deinit();
+    const auth = try api.Bearer.init(allocator, api_key);
+    defer auth.deinit(allocator);
+    const s: api.Service = .{ .name = "OpenAI", .headers = &.{ .{ .name = "Content-Type", .value = form.content_type }, auth.headers[1] } };
+    const parsed = try s.call(allocator, FILES_API, form.bytes);
     defer parsed.deinit();
-
-    const root = parsed.value;
-    if (root != .object) return types.BatchApiError.ParseError;
-
-    const file_id = try client.getJsonString(root, "id") orelse return types.BatchApiError.ParseError;
-    return try allocator.dupe(u8, file_id);
+    return allocator.dupe(u8, reply.text(parsed.value, .{"id"}) orelse return error.ParseError);
 }
 
-// ---------------------------------------------------------------------------
-// Response parsers
-// ---------------------------------------------------------------------------
+fn service(auth: *const api.Bearer) api.Service {
+    return .{ .name = "OpenAI", .headers = &auth.headers };
+}
 
-fn parseOpenAIBatchInfo(allocator: std.mem.Allocator, body: []const u8) !types.BatchInfo {
-    const parsed = std.json.parseFromSlice(
-        std.json.Value,
-        allocator,
-        body,
-        .{ .allocate = .alloc_always },
-    ) catch return types.BatchApiError.ParseError;
+fn infoOf(allocator: Allocator, parsed: api.Json) !types.BatchInfo {
     defer parsed.deinit();
-
-    const root = parsed.value;
-    if (root != .object) return types.BatchApiError.ParseError;
-
-    // Check for error
-    if (root.object.get("error")) |err_obj| {
-        if (err_obj == .object) {
-            if (try client.getJsonString(err_obj, "type")) |err_type| {
-                if (std.mem.eql(u8, err_type, "invalid_api_key")) return types.BatchApiError.InvalidApiKey;
-                if (std.mem.eql(u8, err_type, "not_found_error")) return types.BatchApiError.BatchNotFound;
-            }
-        }
-        return types.BatchApiError.ServerError;
-    }
-
-    // Batch ID
-    const id = try client.getJsonString(root, "id") orelse return types.BatchApiError.ParseError;
-
-    // Status
-    const status_str = try client.getJsonString(root, "status") orelse "validating";
-    const processing_status = mapOpenAIStatus(status_str);
-
-    // Request counts: {total, completed, failed}
-    var counts = types.RequestCounts{};
-    if (root.object.get("request_counts")) |rc| {
-        if (rc == .object) {
-            const total = client.getJsonU32(rc, "total");
-            const completed = client.getJsonU32(rc, "completed");
-            const failed = client.getJsonU32(rc, "failed");
-
-            counts.succeeded = completed;
-            counts.errored = failed;
-            if (total > completed + failed) {
-                counts.processing = total - completed - failed;
-            }
-        }
-    }
-
-    // Map terminal statuses to appropriate counts
-    if (processing_status == .ended and counts.succeeded == 0 and counts.errored == 0 and counts.processing > 0) {
-        if (std.mem.eql(u8, status_str, "expired")) {
-            counts.expired = counts.processing;
-            counts.processing = 0;
-        } else if (std.mem.eql(u8, status_str, "cancelled")) {
-            counts.canceled = counts.processing;
-            counts.processing = 0;
-        } else if (std.mem.eql(u8, status_str, "failed")) {
-            counts.errored = counts.processing;
-            counts.processing = 0;
-        }
-    }
-
-    // Timestamps (OpenAI uses unix timestamps)
-    const created_at = formatTimestamp(allocator, root, "created_at");
-    const expires_at = formatTimestamp(allocator, root, "expires_at");
-    const ended_at = formatTimestamp(allocator, root, "completed_at");
-
-    // Output file ID (for downloading results)
-    const output_file_id = try client.getJsonString(root, "output_file_id");
-
-    // Endpoint (for display)
-    const endpoint_str = try client.getJsonString(root, "endpoint");
-
-    return types.BatchInfo{
-        .id = try allocator.dupe(u8, id),
-        .processing_status = processing_status,
-        .request_counts = counts,
-        .created_at = created_at orelse try allocator.dupe(u8, "unknown"),
-        .ended_at = ended_at,
-        .expires_at = expires_at orelse try allocator.dupe(u8, "unknown"),
-        .results_url = if (endpoint_str) |ep| try allocator.dupe(u8, ep) else null,
-        .provider = .openai,
-        .raw_status = try allocator.dupe(u8, status_str),
-        .output_file_id = if (output_file_id) |ofi| try allocator.dupe(u8, ofi) else null,
-        .allocator = allocator,
-    };
+    var times: Times = .{};
+    return (readInfo(parsed.value, &times) orelse return error.ParseError).own(allocator, .openai);
 }
 
-fn parseOpenAIResults(allocator: std.mem.Allocator, body: []const u8) ![]types.BatchResultItem {
-    var results: std.ArrayListUnmanaged(types.BatchResultItem) = .empty;
-    errdefer {
-        for (results.items) |*r| r.deinit();
-        results.deinit(allocator);
-    }
-
-    // Body is JSONL — split by newlines
-    var line_iter = std.mem.splitScalar(u8, body, '\n');
-    while (line_iter.next()) |line| {
-        const trimmed = std.mem.trim(u8, line, &std.ascii.whitespace);
-        if (trimmed.len == 0) continue;
-
-        const parsed = std.json.parseFromSlice(
-            std.json.Value,
-            allocator,
-            trimmed,
-            .{ .allocate = .alloc_always },
-        ) catch continue;
-        defer parsed.deinit();
-
-        const root = parsed.value;
-        if (root != .object) continue;
-
-        var item = types.BatchResultItem{
-            .custom_id = try allocator.dupe(u8, "unknown"),
-            .result_type = .errored,
-            .allocator = allocator,
-        };
-        errdefer item.deinit();
-
-        // custom_id
-        if (try client.getJsonString(root, "custom_id")) |cid| {
-            allocator.free(item.custom_id);
-            item.custom_id = try allocator.dupe(u8, cid);
-        }
-
-        // Check for error
-        if (root.object.get("error")) |err_val| {
-            if (err_val == .object) {
-                if (try client.getJsonString(err_val, "code")) |code| {
-                    item.error_type = try allocator.dupe(u8, code);
-                }
-                if (try client.getJsonString(err_val, "message")) |msg| {
-                    item.error_message = try allocator.dupe(u8, msg);
-                }
-                item.result_type = .errored;
-                try results.append(allocator, item);
-                continue;
-            }
-            // null error means success path
-        }
-
-        // Parse response
-        if (root.object.get("response")) |resp| {
-            if (resp != .object) {
-                try results.append(allocator, item);
-                continue;
-            }
-
-            // Check status_code
-            const status_code = client.getJsonU32(resp, "status_code");
-            if (status_code != 200 and status_code != 0) {
-                item.result_type = .errored;
-                var code_buf: [16]u8 = undefined;
-                const code_str = std.fmt.bufPrint(&code_buf, "{}", .{status_code}) catch "error";
-                item.error_type = try allocator.dupe(u8, code_str);
-                try results.append(allocator, item);
-                continue;
-            }
-
-            // Parse body
-            if (resp.object.get("body")) |resp_body| {
-                if (resp_body == .object) {
-                    item.result_type = .succeeded;
-
-                    // Text results: choices[0].message.content
-                    if (resp_body.object.get("choices")) |choices| {
-                        if (choices == .array and choices.array.items.len > 0) {
-                            const choice = choices.array.items[0];
-                            if (choice == .object) {
-                                if (choice.object.get("message")) |msg| {
-                                    if (msg == .object) {
-                                        if (try client.getJsonString(msg, "content")) |content| {
-                                            item.content = try allocator.dupe(u8, content);
-                                        }
-                                    }
-                                }
-                                // finish_reason → stop_reason
-                                if (try client.getJsonString(choice, "finish_reason")) |fr| {
-                                    item.stop_reason = try allocator.dupe(u8, fr);
-                                }
-                            }
-                        }
-                    }
-
-                    // Responses API: output[0].content[0].text
-                    if (item.content == null) {
-                        if (resp_body.object.get("output")) |output| {
-                            if (output == .array and output.array.items.len > 0) {
-                                const out_item = output.array.items[0];
-                                if (out_item == .object) {
-                                    if (out_item.object.get("content")) |content_arr| {
-                                        if (content_arr == .array and content_arr.array.items.len > 0) {
-                                            const content_item = content_arr.array.items[0];
-                                            if (content_item == .object) {
-                                                if (try client.getJsonString(content_item, "text")) |text| {
-                                                    item.content = try allocator.dupe(u8, text);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Image results: data[0].b64_json
-                    if (item.content == null) {
-                        if (resp_body.object.get("data")) |data| {
-                            if (data == .array and data.array.items.len > 0) {
-                                const data_item = data.array.items[0];
-                                if (data_item == .object) {
-                                    if (try client.getJsonString(data_item, "b64_json")) |b64| {
-                                        // Store base64 data as content with [IMAGE] prefix
-                                        item.content = try std.fmt.allocPrint(allocator, "[IMAGE:{d}bytes]", .{b64.len});
-                                        item.image_path = try allocator.dupe(u8, b64);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Usage tokens
-                    if (resp_body.object.get("usage")) |usage| {
-                        if (usage == .object) {
-                            item.input_tokens = client.getJsonU32(usage, "prompt_tokens");
-                            item.output_tokens = client.getJsonU32(usage, "completion_tokens");
-                            // Also check total_tokens variants
-                            if (item.output_tokens == 0) {
-                                item.output_tokens = client.getJsonU32(usage, "total_tokens");
-                            }
-                        }
-                    }
-
-                    // Model
-                    if (try client.getJsonString(resp_body, "model")) |m| {
-                        item.model = try allocator.dupe(u8, m);
-                    }
-                }
-            }
-        }
-
-        try results.append(allocator, item);
-    }
-
-    return results.toOwnedSlice(allocator);
-}
-
-fn parseOpenAIBatchList(allocator: std.mem.Allocator, body: []const u8) ![]types.BatchInfo {
-    const parsed = std.json.parseFromSlice(
-        std.json.Value,
-        allocator,
-        body,
-        .{ .allocate = .alloc_always },
-    ) catch return types.BatchApiError.ParseError;
-    defer parsed.deinit();
-
-    const root = parsed.value;
-    if (root != .object) return types.BatchApiError.ParseError;
-
-    const data_arr = root.object.get("data") orelse {
-        var empty: std.ArrayListUnmanaged(types.BatchInfo) = .empty;
-        return empty.toOwnedSlice(allocator);
-    };
-    if (data_arr != .array) return types.BatchApiError.ParseError;
-
+fn listOf(allocator: Allocator, items: []const Value) ![]types.BatchInfo {
     var infos: std.ArrayListUnmanaged(types.BatchInfo) = .empty;
     errdefer {
-        for (infos.items) |*info| info.deinit();
+        for (infos.items) |*i| i.deinit();
         infos.deinit(allocator);
     }
-
-    for (data_arr.array.items) |item| {
-        if (item != .object) continue;
-
-        const id = try client.getJsonString(item, "id") orelse continue;
-        const status_str = try client.getJsonString(item, "status") orelse "validating";
-        const processing_status = mapOpenAIStatus(status_str);
-
-        var counts = types.RequestCounts{};
-        if (item.object.get("request_counts")) |rc| {
-            if (rc == .object) {
-                const total = client.getJsonU32(rc, "total");
-                const completed = client.getJsonU32(rc, "completed");
-                const failed = client.getJsonU32(rc, "failed");
-                counts.succeeded = completed;
-                counts.errored = failed;
-                if (total > completed + failed) {
-                    counts.processing = total - completed - failed;
-                }
-            }
-        }
-
-        const created_at = formatTimestamp(allocator, item, "created_at");
-        const expires_at = formatTimestamp(allocator, item, "expires_at");
-        const ended_at = formatTimestamp(allocator, item, "completed_at");
-        const output_file_id = try client.getJsonString(item, "output_file_id");
-
-        try infos.append(allocator, .{
-            .id = try allocator.dupe(u8, id),
-            .processing_status = processing_status,
-            .request_counts = counts,
-            .created_at = created_at orelse try allocator.dupe(u8, "unknown"),
-            .ended_at = ended_at,
-            .expires_at = expires_at orelse try allocator.dupe(u8, "unknown"),
-            .results_url = null,
-            .provider = .openai,
-            .raw_status = try allocator.dupe(u8, status_str),
-            .output_file_id = if (output_file_id) |ofi| try allocator.dupe(u8, ofi) else null,
-            .allocator = allocator,
-        });
+    for (items) |item| {
+        var times: Times = .{};
+        var info = try (readInfo(item, &times) orelse continue).own(allocator, .openai);
+        errdefer info.deinit();
+        try infos.append(allocator, info);
     }
-
     return infos.toOwnedSlice(allocator);
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+/// The texts of the reply's times, which are numbers of seconds.
+const Times = struct {
+    buf: [3][24]u8 = undefined,
 
-const JsonHeaders = struct {
-    headers: [2]std.http.Header,
-    bearer_alloc: []u8,
-
-    fn deinit(self: @This(), allocator: std.mem.Allocator) void {
-        allocator.free(self.bearer_alloc);
+    fn text(self: *Times, n: usize, v: Value, key: []const u8) ?[]const u8 {
+        const seconds: i64 = switch ((if (v == .object) v.object.get(key) else null) orelse return null) {
+            .integer => |i| i,
+            .float => |f| std.math.lossyCast(i64, f),
+            else => return null,
+        };
+        return std.fmt.bufPrint(&self.buf[n], "{d}", .{seconds}) catch null;
     }
 };
 
-fn makeJsonHeaders(allocator: std.mem.Allocator, api_key: []const u8) !JsonHeaders {
-    const bearer = try std.fmt.allocPrint(allocator, "Bearer {s}", .{api_key});
+fn readInfo(v: Value, times: *Times) ?api.Info {
+    const state = reply.text(v, .{"status"}) orelse "validating";
+    const total = reply.count(v, .{ "request_counts", "total" });
+    const completed = reply.count(v, .{ "request_counts", "completed" });
+    const failed = reply.count(v, .{ "request_counts", "failed" });
+    var counts: types.RequestCounts = .{ .succeeded = completed, .errored = failed, .processing = total -| completed -| failed };
+    const status = mapOpenAIStatus(state);
+    if (status == .ended and completed == 0 and failed == 0) {
+        const n = counts.processing;
+        if (std.mem.eql(u8, state, "expired")) counts = .{ .expired = n };
+        if (std.mem.eql(u8, state, "cancelled")) counts = .{ .canceled = n };
+        if (std.mem.eql(u8, state, "failed")) counts = .{ .errored = n };
+    }
     return .{
-        .headers = .{
-            .{ .name = "Content-Type", .value = "application/json" },
-            .{ .name = "Authorization", .value = bearer },
-        },
-        .bearer_alloc = bearer,
+        .id = reply.text(v, .{"id"}) orelse return null,
+        .status = status,
+        .counts = counts,
+        .created_at = times.text(0, v, "created_at"),
+        .expires_at = times.text(1, v, "expires_at"),
+        .ended_at = times.text(2, v, "completed_at"),
+        .results_url = reply.text(v, .{"endpoint"}),
+        .raw_status = state,
+        .output_file_id = reply.text(v, .{"output_file_id"}),
     };
+}
+
+fn readResult(allocator: Allocator, results: *api.Results, v: Value) !void {
+    var r: api.Result = .{ .id = reply.text(v, .{"custom_id"}) };
+    var buf: [40]u8 = undefined;
+    const code = reply.count(v, .{ "response", "status_code" });
+    const body = reply.at(v, .{ "response", "body" }) orelse .null;
+    const err = reply.at(v, .{"error"}) orelse .null;
+    if (err == .object) {
+        r.error_type = reply.text(err, .{"code"});
+        r.error_message = reply.text(err, .{"message"});
+    } else if (code != 200 and code != 0) {
+        r.error_type = try std.fmt.bufPrint(&buf, "{d}", .{code});
+        r.error_message = reply.text(body, .{ "error", "message" });
+    } else if (body == .object) {
+        api.readChat(&r, body);
+        if (r.content == null) r.content = responsesText(body);
+        if (r.input_tokens == 0) r.input_tokens = reply.count(body, .{ "usage", "input_tokens" });
+        if (r.output_tokens == 0) r.output_tokens = reply.count(body, .{ "usage", "output_tokens" });
+        if (r.content == null) if (reply.text(body, .{ "data", 0, "b64_json" })) |b64| {
+            r.content = try std.fmt.bufPrint(&buf, "[IMAGE:{d}bytes]", .{b64.len});
+            r.image = b64;
+        };
+    }
+    try results.add(allocator, r);
+}
+
+/// The first text of the Responses API's output; reasoning can come before it.
+fn responsesText(body: Value) ?[]const u8 {
+    for (reply.list(body, .{"output"})) |item| for (reply.list(item, .{"content"})) |part| {
+        if (reply.text(part, .{"text"})) |t| return t;
+    };
+    return null;
 }
 
 /// Auto-detect the batch endpoint from the model name.
@@ -759,31 +340,46 @@ fn mapOpenAIStatus(status: []const u8) types.BatchStatus {
     return .in_progress;
 }
 
-/// Format a unix timestamp integer field to a string.
-fn formatTimestamp(allocator: std.mem.Allocator, obj: std.json.Value, key: []const u8) ?[]u8 {
-    if (obj != .object) return null;
-    const val = obj.object.get(key) orelse return null;
-    if (val == .integer) {
-        return std.fmt.allocPrint(allocator, "{}", .{val.integer}) catch null;
+test "numbers of a batch, whatever they are" {
+    const a = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(Value, a,
+        \\{"data":[{"id":"b","status":"completed","request_counts":{"total":4294967295,"completed":4294967295,"failed":4294967295},"created_at":1e300,"expires_at":-5,"completed_at":"x"},
+        \\{"id":"c","status":"expired","request_counts":{"total":4,"completed":-1}},{"id":7},3]}
+    , .{});
+    defer parsed.deinit();
+    const infos = try listOf(a, reply.list(parsed.value, .{"data"}));
+    defer {
+        for (infos) |*i| i.deinit();
+        a.free(infos);
     }
-    if (val == .float) {
-        const int_val: i64 = @intFromFloat(val.float);
-        return std.fmt.allocPrint(allocator, "{}", .{int_val}) catch null;
-    }
-    return null;
+    try std.testing.expectEqual(2, infos.len);
+    try std.testing.expectEqualStrings("9223372036854775807", infos[0].created_at);
+    try std.testing.expectEqual(null, infos[0].ended_at);
+    try std.testing.expectEqual(0, infos[0].request_counts.processing);
+    try std.testing.expectEqual(std.math.maxInt(u32), infos[0].request_counts.total());
+    try std.testing.expectEqual(4, infos[1].request_counts.expired);
 }
 
-/// Handle OpenAI HTTP error status codes.
-fn handleOpenAIError(status: std.http.Status, body: []const u8) types.BatchApiError {
-    _ = body;
-    return switch (status) {
-        .unauthorized => types.BatchApiError.InvalidApiKey,
-        .forbidden => types.BatchApiError.InvalidApiKey,
-        .not_found => types.BatchApiError.BatchNotFound,
-        .too_many_requests => types.BatchApiError.RateLimitExceeded,
-        .bad_request => types.BatchApiError.InvalidRequest,
-        else => types.BatchApiError.ServerError,
-    };
+test "results of each endpoint" {
+    const a = std.testing.allocator;
+    var results: api.Results = .{};
+    defer results.deinit(a);
+    try results.addLines(a,
+        \\{"custom_id":"chat","response":{"status_code":200,"body":{"choices":[{"message":{"content":"x"}}],"usage":{"prompt_tokens":1,"completion_tokens":2}}},"error":null}
+        \\{"custom_id":"responses","response":{"body":{"output":[{"type":"reasoning"},{"content":[{"text":"y"}]}],"usage":{"input_tokens":3,"output_tokens":4}}}}
+        \\{"custom_id":"image","response":{"body":{"data":[{"b64_json":"aaaa"}]}}}
+        \\{"custom_id":"refused","response":{"status_code":400,"body":{"error":{"message":"m"}}}}
+        \\{"custom_id":"failed","error":{"code":"c","message":"n"}}
+    , readResult);
+    const r = results.items.items;
+    try std.testing.expectEqual(5, r.len);
+    try std.testing.expectEqualStrings("x", r[0].content.?);
+    try std.testing.expectEqualStrings("y", r[1].content.?);
+    try std.testing.expectEqual(4, r[1].output_tokens);
+    try std.testing.expectEqualStrings("aaaa", r[2].image_path.?);
+    try std.testing.expectEqualStrings("400", r[3].error_type.?);
+    try std.testing.expectEqualStrings("m", r[3].error_message.?);
+    try std.testing.expectEqual(.errored, r[4].result_type);
 }
 
 test "batch endpoint: images, Chat Completions only for GPT-4, Responses for the rest" {
