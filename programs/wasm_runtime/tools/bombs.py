@@ -38,7 +38,6 @@ table = b"\x41\0\x0e" + u(65520) + b"\0" * 65521
 mod("br_table", T, sec(3, b"\x08" + b"\0" * 8), sec(10, b"\x08", func(table * (BODY // len(table))) * 8))
 many("functions", func(b""))
 many("locals", func(b"\x20\xc0\x84\x03\x1a" * 50, u(25000) + b"\2\x7f" * 25000))
-n = 10_000
 wide = b"\x60\0" + u(1000) + b"\x7f" * 1000
 mod("wide_types", sec(1, u(60000), wide * 60000))
 body = func(b"\2\1\0\x0b\0" * (BODY // 5))

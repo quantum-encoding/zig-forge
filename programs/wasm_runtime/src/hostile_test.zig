@@ -424,6 +424,18 @@ test "WASI: buffers outside the memory, too many of them, and more than can be t
     try testing.expectEqual(@as(i32, @intFromEnum(E.fault)), (try w.instance.call("random", &.{ .{ .i32 = -1 }, .{ .i32 = 2 } })).?.i32);
     try testing.expectEqual(@as(i32, 0), (try w.instance.call("random", &.{ .{ .i32 = 65504 }, .{ .i32 = 32 } })).?.i32);
 
+    // Nothing is read when the guest can't be told how much.
+    const zeros = try std.Io.Dir.cwd().openFile(io, "/dev/zero", .{});
+    defer zeros.close(io);
+    w.files[0] = zeros;
+    try mem.store(u32, 1024, 2048);
+    try mem.store(u32, 2048, 0xFFFFFFFF);
+    for ([_]i32{ -1, 64 }, [_]E{ .fault, .success }, [_]u32{ 0xFFFFFFFF, 0 }) |told, e, left| {
+        const r = try w.instance.call("read", &.{ .{ .i32 = 0 }, .{ .i32 = 1024 }, .{ .i32 = 1 }, .{ .i32 = told } });
+        try testing.expectEqual(@as(i32, @intFromEnum(e)), r.?.i32);
+        try testing.expectEqual(left, try mem.load(u32, 2048));
+    }
+
     // 1024 times 3 MiB is more than an i32 counts, and each byte is paid for.
     try testing.expectEqual(@as(i32, 1), mem.grow(48));
     for (0..1024) |i| {

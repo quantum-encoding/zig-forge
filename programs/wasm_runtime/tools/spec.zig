@@ -1,5 +1,7 @@
-//! Runs one file of the WebAssembly spec's test suite, as `wast2json` (wabt) writes it.
-//! spec FILE.json   prints one line for each command that did not go as the suite says.
+//! Runs the WebAssembly specification's test suite, as `wast2json` (wabt) writes it.
+//! spec SUITE.tar.gz | FILE.json   prints a line for each command that did not go
+//! as the suite says. test/spec-2.0.tar.gz is the tag wg-2.0 without SIMD, with
+//! the suite's licence (Apache 2.0).
 
 const std = @import("std");
 const wasm = @import("wasm_runtime");
@@ -13,6 +15,8 @@ const Suite = struct {
     arena: std.mem.Allocator,
     io: std.Io,
     dir: []const u8,
+    /// The archive's files, when there is one.
+    files: ?*const std.StringHashMapUnmanaged([]const u8) = null,
     current: ?*Loaded = null,
     named: std.StringHashMapUnmanaged(*Loaded) = .empty,
     registered: std.StringHashMapUnmanaged(*Loaded) = .empty,
@@ -28,7 +32,8 @@ const Suite = struct {
         std.debug.print("  line {d}: " ++ fmt ++ "\n", .{s.line} ++ args);
     }
 
-    fn read(s: *Suite, name: []const u8) ![]u8 {
+    fn read(s: *Suite, name: []const u8) ![]const u8 {
+        if (s.files) |f| return f.get(name) orelse error.FileNotFound;
         const path = try std.fs.path.join(s.arena, &.{ s.dir, name });
         return std.Io.Dir.cwd().readFileAlloc(s.io, path, s.arena, .limited(1 << 28));
     }
@@ -202,6 +207,22 @@ fn matches(want: Json, got: Value) bool {
     };
 }
 
+fn unpack(arena: std.mem.Allocator, archive: []const u8) !std.StringHashMapUnmanaged([]const u8) {
+    var files: std.StringHashMapUnmanaged([]const u8) = .empty;
+    var in: std.Io.Reader = .fixed(archive);
+    const window = try arena.alloc(u8, std.compress.flate.max_window_len);
+    var gzip: std.compress.flate.Decompress = .init(&in, .gzip, window);
+    var name_buffer: [1024]u8 = undefined;
+    var link_buffer: [1024]u8 = undefined;
+    var it: std.tar.Iterator = .init(&gzip.reader, .{ .file_name_buffer = &name_buffer, .link_name_buffer = &link_buffer });
+    while (try it.next()) |file| {
+        var out: std.Io.Writer.Allocating = .init(arena);
+        try it.streamRemaining(file, &out.writer);
+        try files.put(arena, try arena.dupe(u8, file.name), out.written());
+    }
+    return files;
+}
+
 pub fn main(init: std.process.Init) !void {
     var it = std.process.Args.Iterator.init(init.minimal.args);
     _ = it.next();
@@ -209,9 +230,31 @@ pub fn main(init: std.process.Init) !void {
     const io = std.Io.Threaded.global_single_threaded.io();
     var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
     var s: Suite = .{ .gpa = std.heap.c_allocator, .arena = arena.allocator(), .io = io, .dir = std.fs.path.dirname(path) orelse "." };
-    const text = try s.read(std.fs.path.basename(path));
-    const doc = try std.json.parseFromSliceLeaky(Json, s.arena, text, .{});
-    for (doc.object.get("commands").?.array.items) |c| try s.command(c.object);
-    std.debug.print("{s}: passed {d} failed {d} skipped {d}\n", .{ std.fs.path.basename(path), s.passed, s.failed, s.skipped });
-    if (s.failed != 0) std.process.exit(1);
+
+    var names: std.ArrayList([]const u8) = .empty;
+    if (std.mem.endsWith(u8, path, ".tar.gz")) {
+        const files = try s.arena.create(std.StringHashMapUnmanaged([]const u8));
+        files.* = try unpack(s.arena, try s.read(std.fs.path.basename(path)));
+        s.files = files;
+        var keys = files.keyIterator();
+        while (keys.next()) |k| if (std.mem.endsWith(u8, k.*, ".json")) try names.append(s.arena, k.*);
+    } else try names.append(s.arena, std.fs.path.basename(path));
+
+    var failed: usize = 0;
+    var total: usize = 0;
+    for (names.items) |name| {
+        var one = s;
+        const doc = try std.json.parseFromSliceLeaky(Json, s.arena, try s.read(name), .{});
+        for (doc.object.get("commands").?.array.items) |c| try one.command(c.object);
+        total += one.passed;
+        failed += one.failed;
+        if (names.items.len == 1 or one.failed != 0)
+            std.debug.print("{s}: passed {d} failed {d} skipped {d}\n", .{ name, one.passed, one.failed, one.skipped });
+    }
+    // An archive that lost its files must not pass.
+    if (s.files != null and total < 27_000) {
+        std.debug.print("only {d} commands were judged\n", .{total});
+        std.process.exit(1);
+    }
+    if (failed != 0) std.process.exit(1);
 }

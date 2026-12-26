@@ -11,6 +11,8 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // LLD: the self-hosted linker refuses the crt1.o of glibc 2.44 and later.
+    const linux = target.result.os.tag == .linux;
 
     // =========================================================================
     // WASM RUNTIME LIBRARY MODULE
@@ -35,6 +37,8 @@ pub fn build(b: *std.Build) void {
     const wasm_exe = b.addExecutable(.{
         .name = "wasm",
         .root_module = cli_module,
+        .use_llvm = if (linux) true else null,
+        .use_lld = if (linux) true else null,
     });
     b.installArtifact(wasm_exe);
 
@@ -46,10 +50,13 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the wasm CLI");
     run_step.dependOn(&run_cmd.step);
 
+    const test_step = b.step("test", "Run the unit tests and the specification's test suite");
     const tools = b.step("tools", "Build the spec suite's runner and the comparison with wasmtime");
     for ([_][]const u8{ "spec", "compare" }) |name| {
         const exe = b.addExecutable(.{
             .name = name,
+            .use_llvm = if (linux) true else null,
+            .use_lld = if (linux) true else null,
             .root_module = b.createModule(.{
                 .root_source_file = b.path(b.fmt("tools/{s}.zig", .{name})),
                 .target = target,
@@ -58,6 +65,12 @@ pub fn build(b: *std.Build) void {
             }),
         });
         tools.dependOn(&b.addInstallArtifact(exe, .{}).step);
+        if (std.mem.eql(u8, name, "spec")) {
+            const suite = b.addRunArtifact(exe);
+            suite.addFileArg(b.path("test/spec-2.0.tar.gz"));
+            suite.expectExitCode(0);
+            test_step.dependOn(&suite.step);
+        }
     }
 
     // =========================================================================
@@ -70,8 +83,6 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
 
-    // LLD: the self-hosted linker refuses the crt1.o of glibc 2.44 and later.
-    const linux = target.result.os.tag == .linux;
     const lib_tests = b.addTest(.{
         .root_module = test_module,
         .use_llvm = if (linux) true else null,
@@ -79,6 +90,5 @@ pub fn build(b: *std.Build) void {
     });
 
     const run_lib_tests = b.addRunArtifact(lib_tests);
-    const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_lib_tests.step);
 }

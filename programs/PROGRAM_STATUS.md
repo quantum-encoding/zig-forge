@@ -39,7 +39,7 @@ run on that system. A pass says that the step ran, not that the program is audit
 | `timeseries_db` | Columnar storage for OHLCV (candlestick) market data, written in Zig | pass | 20/20 | pass |  |  |  |
 | `variable_tester` |  | pass | 2/2 | pass |  |  |  |
 | `warp_gate` | Peer-to-peer code transfer without cloud intermediaries | pass | 26/26 | pass |  |  |  |
-| `wasm_runtime` |  | pass | 46/46 | pass |  |  |  |
+| `wasm_runtime` | An interpreter for WebAssembly 2.0 without SIMD: it validates a module, then runs it within limits that the host sets | pass | 61/61 | pass |  |  |  |
 | `zats` | A NATS-compatible message broker and client library written in Zig | pass | 189/189 | pass |  |  |  |
 | `zbrowse` | `zbrowse` is a small web browser in pure Zig | pass | 111/111 |  |  |  |  |
 | `zcomp` | `zcomp` is the core of zigix's compositor (GUI_SPEC §3.2, §3.3 in zigix-os) | pass | 127/127 |  |  |  |  |

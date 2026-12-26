@@ -238,6 +238,8 @@ pub const WasiInstance = struct {
             .{ "clock_time_get", clockTimeGet },
             .{ "random_get", randomGet },
         });
+        // A call to the system is worth about a hundred instructions.
+        try self.instance.charge(64 * 100);
         const f = calls.get(name) orelse return errno(.nosys);
         return f(self, args);
     }
@@ -265,7 +267,8 @@ pub const WasiInstance = struct {
         const ptr = mem.load(u32, at) catch return error.Fault;
         const len = mem.load(u32, at + 4) catch return error.Fault;
         const buf = mem.slice(ptr, len) catch return error.Fault;
-        try self.instance.charge(buf.len);
+        // An empty buffer is work too.
+        try self.instance.charge(64 + @as(u64, buf.len));
         return buf[0..@min(buf.len, std.math.maxInt(i32) - sum)];
     }
 
@@ -511,7 +514,8 @@ pub const WasiInstance = struct {
             return errno(.fault);
         }
 
-        try self.instance.charge(buf_len);
+        // The kernel takes some 2 ns for a byte: one unit each.
+        try self.instance.charge(@as(u64, buf_len) * 64);
         getRandomBytes(mem.data[buf_ptr..][0..buf_len]) catch {
             return errno(.nosys);
         };

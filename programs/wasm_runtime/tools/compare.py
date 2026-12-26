@@ -86,6 +86,7 @@ class Theirs:
         w = self.w
         store = w.Store(self.engine)
         store.set_fuel(20_000_000)
+        store.set_limits(memory_size=1024 << 16)  # as compare.zig sets it
         module = w.Module(self.engine, data)
         out = []
         imports = []
@@ -180,6 +181,9 @@ def work(job, compare, tools, seconds, folder, seed):
     def run(data):
         w = theirs.w
         module = w.Module(theirs.engine, data)
+        names = [(i.module, i.name) for i in module.imports]
+        if len(set(names)) != len(names):
+            return  # the resolver knows a function by its names only
         calls = []
         for e in module.exports:
             if isinstance(e.type, w.FuncType):

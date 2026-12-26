@@ -408,7 +408,7 @@ pub const Instance = struct {
         const index = func_idx - m.import_func_count;
         const code = &m.codes[index];
         try self.room(self.sp + code.local_count + code.max_height + 1);
-        try self.charge(@as(u64, code.local_count) * 8);
+        try self.charge((t.params.len + t.results.len + code.local_count) * 8);
         @memset(self.stack[self.sp..][0..code.local_count], 0);
         self.sp += code.local_count;
         try self.frames.append(self.allocator, .{ .func = index, .pc = 0, .cursor = 0, .base = @intCast(base) });
@@ -416,6 +416,7 @@ pub const Instance = struct {
 
     fn host(self: *Instance, func_idx: u32, t: FuncType, base: usize) TrapError!void {
         const resolver = self.import_resolver orelse return error.UnknownImport;
+        try self.charge(t.params.len * 8);
         const import = self.module.getImport(func_idx).?;
         var few: [16]Value = undefined;
         const args = if (t.params.len <= few.len) few[0..t.params.len] else try self.allocator.alloc(Value, t.params.len);
@@ -488,7 +489,7 @@ pub const Instance = struct {
                 try self.invoke(f);
             } else {
                 const n = t.results.len;
-                std.mem.copyForwards(u64, self.stack[frame.base..][0..n], self.stack[e.sp - n ..][0..n]);
+                @memmove(self.stack[frame.base..][0..n], self.stack[e.sp - n ..][0..n]);
                 self.sp = frame.base + n;
                 _ = self.frames.pop();
             }
@@ -529,10 +530,11 @@ const Exec = struct {
         e.push(if (@bitSizeOf(@TypeOf(v)) == 32) @as(u32, @bitCast(v)) else @bitCast(v));
     }
 
-    fn jump(e: *Exec, at: u32) void {
+    fn jump(e: *Exec, at: u32) TrapError!void {
         const j = e.jumps[at];
+        if (j.arity >= 8) try e.i.charge(@as(u64, j.arity) * 8);
         const to = e.operands + j.height;
-        std.mem.copyForwards(u64, e.st[to..][0..j.arity], e.st[e.sp - j.arity ..][0..j.arity]);
+        @memmove(e.st[to..][0..j.arity], e.st[e.sp - j.arity ..][0..j.arity]);
         e.sp = to + j.arity;
         e.r.pos = j.pc;
         e.cursor = j.cursor;
@@ -693,18 +695,18 @@ const Exec = struct {
                 .block, .loop => _ = try e.r.readBlockType(),
                 .@"if" => {
                     _ = try e.r.readBlockType();
-                    if (e.popAs(u32) == 0) e.jump(e.cursor) else e.cursor += 1;
+                    if (e.popAs(u32) == 0) try e.jump(e.cursor) else e.cursor += 1;
                 },
                 // Met only at the end of the first arm.
-                .@"else" => e.jump(e.cursor),
-                .br => e.jump(e.cursor),
+                .@"else" => try e.jump(e.cursor),
+                .br => try e.jump(e.cursor),
                 .br_if => {
                     _ = try e.r.readU32();
-                    if (e.popAs(u32) != 0) e.jump(e.cursor) else e.cursor += 1;
+                    if (e.popAs(u32) != 0) try e.jump(e.cursor) else e.cursor += 1;
                 },
                 .br_table => {
                     const n = try e.r.readU32();
-                    e.jump(e.cursor + @min(e.popAs(u32), n));
+                    try e.jump(e.cursor + @min(e.popAs(u32), n));
                 },
                 .@"return" => return null,
                 .call => return try e.r.readU32(),
@@ -953,7 +955,7 @@ const Exec = struct {
                 const from = try e.memory().slice(e.popAs(u32), len);
                 const to = try e.memory().slice(e.popAs(u32), len);
                 try e.i.charge(len);
-                move(u8, to, from);
+                @memmove(to, from);
             },
             .memory_fill => {
                 _ = try e.r.readByte();
@@ -981,7 +983,7 @@ const Exec = struct {
                 const from = try out_of.range(e.popAs(u32), len);
                 const to = try into.range(e.popAs(u32), len);
                 try e.i.charge(@as(u64, len) * 8);
-                move(u64, to, from);
+                @memmove(to, from);
             },
             .table_grow => {
                 const table = try e.r.readU32();
@@ -1002,15 +1004,6 @@ const Exec = struct {
         }
     }
 };
-
-/// The two may overlap.
-fn move(comptime T: type, to: []T, from: []const T) void {
-    if (@intFromPtr(to.ptr) <= @intFromPtr(from.ptr)) {
-        std.mem.copyForwards(T, to, from);
-    } else {
-        std.mem.copyBackwards(T, to, from);
-    }
-}
 
 /// To the nearest integer, the even one of two as near.
 fn nearest(comptime F: type, a: F) F {
