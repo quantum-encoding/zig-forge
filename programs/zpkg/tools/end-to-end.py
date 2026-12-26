@@ -220,6 +220,7 @@ def main():
     repo_tool("publish", repo, "--keys", f"{work}/keys", f"{work}/pkg/large-1.0.0-any.zpk")
     os.mkdir(f"{work}/small")
     space = ["unshare", "-m"] if os.getuid() == 0 else ["unshare", "-rm"]
+    # zig-lens-ignore: SHELL-CHILD the script is fixed; paths are its arguments
     inside = [*space, "sh", "-c", 'mount -t tmpfs -o size=1m none "$1" && cp -a "$2/." "$1" && shift 2 && exec "$@"', "sh", f"{work}/small", root]
     if shutil.which("unshare") and run(*inside, "true")[0] == 0:
         code, out = run(*inside, os.path.join(BIN, "zpkg"), "--root", f"{work}/small", "install", "large")
