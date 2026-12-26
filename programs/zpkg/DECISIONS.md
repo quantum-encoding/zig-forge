@@ -148,7 +148,9 @@ A generation holding a different `system` package is not switched to; it is *tri
    kernel that fails a check is treated the same way; if both fail, the EFI partition's kernel starts.
 3. The first process, `zpkg-init`, makes `/run/zpkg/current` for the generation the loader chose and
    starts that generation's init. While the update is unconfirmed it also leaves a watchdog behind
-   that restarts the machine if nobody confirms in time.
+   that restarts the machine if nobody confirms in time: 600 seconds, or the number in `/etc/zpkg/confirm-within`.
+   It is read before a new package's configuration is in place, so a package that brings the file changes only
+   later starts, not its own first trial.
 4. `zpkg confirm`, run once the system is up, makes the target the known-good generation.
 
 While an update is on trial, a Zigix kernel that has a guard for it restarts the machine after a panic or a

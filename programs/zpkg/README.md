@@ -118,6 +118,7 @@ check is removed.
   with `[trial]` into its log when an update starts. With an older one, a kernel that panics or hangs stays
   stopped until somebody restarts the machine. With the guard:
   - a panic restarts the machine after some seconds, a CPU that stands still after about 65;
+  - a disk that has not answered for 60 seconds counts as a hang; a slow one that answers does not;
   - a kernel that goes round in circles but still takes its timer's interrupts is not noticed;
   - on aarch64 the CPUs look after each other. Without a hardware watchdog, a hang before the second CPU runs, or
     of all CPUs at once, is not noticed, and somebody has to restart the machine. Zigix uses a hardware watchdog if it
