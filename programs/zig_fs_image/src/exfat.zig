@@ -1177,7 +1177,7 @@ pub const Volume = struct {
         try v.begin();
         try v.fresh(n);
         var first = n.raw[0];
-        if (attributes) |a| first[4] = first[4] & ~@as(u8, Attr.settable) | a & Attr.settable;
+        if (attributes) |a| first[4] = (first[4] & ~@as(u8, Attr.settable)) | (a & Attr.settable);
         if (modified) |s| {
             const t: Time = .fromUnix(s);
             wr(u32, &first, 12, t.stamp);

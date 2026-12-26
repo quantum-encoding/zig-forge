@@ -391,7 +391,7 @@ pub const Volume = struct {
             .fat16 => wr(u16, v.win, i, @intCast(value & 0xffff)),
             .fat32 => {
                 // The upper four bits are not ours.
-                wr(u32, v.win, i, rd(u32, v.win, i) & 0xf000_0000 | value & 0x0fff_ffff);
+                wr(u32, v.win, i, (rd(u32, v.win, i) & 0xf000_0000) | (value & 0x0fff_ffff));
                 last = i + 3;
             },
         }
@@ -993,7 +993,7 @@ pub const Volume = struct {
     pub fn setMeta(v: *Volume, n: *Node, attributes: ?u8, modified: ?i64) Error!void {
         try v.begin();
         var raw = n.raw;
-        if (attributes) |a| raw[11] = raw[11] & ~@as(u8, Attr.settable) | a & Attr.settable;
+        if (attributes) |a| raw[11] = (raw[11] & ~@as(u8, Attr.settable)) | (a & Attr.settable);
         if (modified) |s| {
             const t: Time = .fromUnix(s);
             wr(u16, &raw, 22, t.time);
