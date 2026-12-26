@@ -225,7 +225,7 @@ def main():
         specs = [("%s@%s" % (l, d)) for _, l, d in ours] if ours != "bad" else None
 
         def senders(who, theirs):
-            if ours == "bad" or theirs is None or theirs == "bad":
+            if ours == "bad" or z["from"] is None or theirs is None or theirs == "bad":
                 if i < len(good):
                     differ(i, who + " From", ours, theirs)
                 return

@@ -129,15 +129,20 @@ pub const Part = struct {
 };
 
 /// A name that can be created in a directory: the last component, without characters that mean
-/// something to a file system on any common system, not hidden, at most 200 bytes. Null if
-/// nothing is left.
+/// something to a file system on any common system or that hide what the name is, not hidden, at
+/// most 200 bytes. Null if nothing is left.
 pub fn safeFileName(a: Allocator, name: []const u8) Allocator.Error!?[]const u8 {
     const base = name[if (std.mem.lastIndexOfAny(u8, name, "/\\")) |i| i + 1 else 0..];
+    var clean: text.List = .empty;
+    try text.appendUtf8(a, &clean, base, .replace);
     var out: text.List = .empty;
-    try text.appendUtf8(a, &out, base, .replace);
-    for (out.items) |*c| switch (c.*) {
-        '<', '>', ':', '"', '|', '?', '*', '\t' => c.* = '_',
-        else => {},
+    var it = std.unicode.Utf8View.initUnchecked(clean.items).iterator();
+    while (it.nextCodepointSlice()) |c| switch (std.unicode.utf8Decode(c) catch unreachable) { // zig-lens-ignore: CATCH-UNREACHABLE appendUtf8 writes nothing else
+        '<', '>', ':', '"', '|', '?', '*', '\t' => try out.append(a, '_'),
+        // Line ends, characters without a width, and those that turn the direction: "exe.gpj"
+        // behind one of them is shown as "jpg.exe".
+        0x061c, 0x200b, 0x200e, 0x200f, 0x2028...0x202e, 0x2060...0x206f, 0xfeff => try out.append(a, '_'),
+        else => try out.appendSlice(a, c),
     };
     var n = std.mem.trim(u8, out.items, " .");
     if (n.len > 200) {
@@ -373,10 +378,11 @@ test "file names" {
     defer arena.deinit();
     const a = arena.allocator();
     const cases = [_]struct { []const u8, ?[]const u8 }{
-        .{ "../../etc/passwd", "passwd" }, .{ "C:\\x\\y.txt", "y.txt" }, .{ ".bashrc", "bashrc" },
-        .{ "a/", null },                   .{ "..", null },              .{ "", null },
-        .{ "NUL.txt", "_NUL.txt" },        .{ "com1", "_com1" },         .{ "common.txt", "common.txt" },
-        .{ "a:b?.txt", "a_b_.txt" },       .{ "a\x00b", "a\u{FFFD}b" },  .{ "r\u{e9}sum\u{e9}.pdf", "r\u{e9}sum\u{e9}.pdf" },
+        .{ "../../etc/passwd", "passwd" },    .{ "C:\\x\\y.txt", "y.txt" },                                .{ ".bashrc", "bashrc" },
+        .{ "a/", null },                      .{ "..", null },                                             .{ "", null },
+        .{ "NUL.txt", "_NUL.txt" },           .{ "com1", "_com1" },                                        .{ "common.txt", "common.txt" },
+        .{ "a:b?.txt", "a_b_.txt" },          .{ "a\x00b", "a\u{FFFD}b" },                                 .{ "r\u{e9}sum\u{e9}.pdf", "r\u{e9}sum\u{e9}.pdf" },
+        .{ "a\u{202e}gpj.exe", "a_gpj.exe" }, .{ "a\u{2028}\u{2066}\u{200b}\u{feff}\u{61c}b", "a_____b" }, .{ "\u{200d}\u{2030}", "\u{200d}\u{2030}" },
     };
     for (cases) |c| {
         const got = try safeFileName(a, c[0]);

@@ -23,12 +23,17 @@ pub const Source = struct {
     whole: *[2]?[32]u8,
 
     pub const max_fields = 2000;
+    /// Bytes. Every signature hashes what it covers again.
+    pub const max_header = 1 << 20;
+
+    pub const Error = error{ OutOfMemory, TooManyFields, HeaderTooLarge };
 
     /// Bare LF line ends count as CRLF.
-    pub fn init(a: Allocator, message: []const u8) (Allocator.Error || error{TooManyFields})!Source {
+    pub fn init(a: Allocator, message: []const u8) Error!Source {
         var out: std.ArrayList(Field) = .empty;
         var it: header.Iterator = .{ .bytes = message };
         while (it.next()) |f| {
+            if (it.pos > max_header) return error.HeaderTooLarge;
             if (out.items.len == max_fields) return error.TooManyFields;
             try out.append(a, f);
         }
@@ -96,25 +101,41 @@ pub fn hashBody(body: []const u8, canon: Canon, limit: ?u64) ?[32]u8 {
     return b.hash.finalResult();
 }
 
-/// Sections 3.4.1 and 3.4.2, without the line end behind the field.
-pub fn appendField(a: Allocator, out: *text.List, f: Field, canon: Canon) Allocator.Error!void {
+/// Sections 3.4.1 and 3.4.2, without the line end behind the field. Hashed and not stored:
+/// fifty signatures can cover one large header.
+pub fn hashField(hash: *Sha256, f: Field, canon: Canon) void {
     if (canon == .relaxed) {
-        for (f.name) |c| try out.append(a, std.ascii.toLower(c));
-        try out.append(a, ':');
-        // Unfolded first: a CR without LF is no white space but an ordinary character.
-        var words = std.mem.tokenizeAny(u8, try header.unfold(a, f.value), " \t");
-        const first = out.items.len;
-        while (words.next()) |w| {
-            if (out.items.len != first) try out.append(a, ' ');
-            try out.appendSlice(a, w);
+        for (f.name) |c| hash.update(&.{std.ascii.toLower(c)});
+        hash.update(":");
+        var some = false;
+        var space = false;
+        var at: usize = 0;
+        while (at < f.value.len) {
+            // A CR without LF is no white space but an ordinary character.
+            const line = text.lineAt(f.value, at);
+            at = line.next;
+            var i: usize = 0;
+            while (i < line.text.len) {
+                if (text.isWsp(line.text[i])) {
+                    space = true;
+                    i += 1;
+                    continue;
+                }
+                const word = i;
+                while (i < line.text.len and !text.isWsp(line.text[i])) i += 1;
+                if (some and space) hash.update(" ");
+                some = true;
+                space = false;
+                hash.update(line.text[word..i]);
+            }
         }
         return;
     }
     var at: usize = 0;
     while (at < f.raw.len) {
         const line = text.lineAt(f.raw, at);
-        if (at != 0) try out.appendSlice(a, "\r\n");
-        try out.appendSlice(a, line.text);
+        if (at != 0) hash.update("\r\n");
+        hash.update(line.text);
         at = line.next;
     }
 }
@@ -133,12 +154,12 @@ pub fn withoutSignature(a: Allocator, s: []const u8) Allocator.Error![]const u8 
     return s;
 }
 
-/// The bytes that are signed: the fields `names` (separated by colons) picks, each name taking
+/// The hash of what is signed: the fields `names` (separated by colons) picks, each name taking
 /// the lowest one not taken yet, and `own` with its signature left out and no line end.
-pub fn signedHeader(a: Allocator, fields: []const Field, names: []const u8, own: Field, canon: Canon) Allocator.Error![]const u8 {
-    var out: text.List = .empty;
-    const taken = try a.alloc(bool, fields.len);
-    @memset(taken, false);
+pub fn headerHash(a: Allocator, fields: []const Field, names: []const u8, own: Field, canon: Canon) Allocator.Error![32]u8 {
+    std.debug.assert(fields.len <= Source.max_fields);
+    var hash: Sha256 = .init(.{});
+    var taken: [Source.max_fields]bool = @splat(false);
     var it = std.mem.splitScalar(u8, names, ':');
     while (it.next()) |n| {
         const name = text.trim(n);
@@ -147,13 +168,13 @@ pub fn signedHeader(a: Allocator, fields: []const Field, names: []const u8, own:
             i -= 1;
             if (taken[i] or !fields[i].is(name)) continue;
             taken[i] = true;
-            try appendField(a, &out, fields[i], canon);
-            try out.appendSlice(a, "\r\n");
+            hashField(&hash, fields[i], canon);
+            hash.update("\r\n");
             break;
         }
     }
-    try appendField(a, &out, try unsigned(a, own), canon);
-    return out.items;
+    hashField(&hash, try unsigned(a, own), canon);
+    return hash.finalResult();
 }
 
 pub fn unsigned(a: Allocator, f: Field) Allocator.Error!Field {
@@ -222,7 +243,7 @@ pub const Options = struct {
 };
 
 /// One result for each DKIM-Signature field, top to bottom. Use an arena.
-pub fn verify(a: Allocator, message: []const u8, resolver: dns.Resolver, options: Options) (Allocator.Error || error{TooManyFields})![]const Result {
+pub fn verify(a: Allocator, message: []const u8, resolver: dns.Resolver, options: Options) Source.Error![]const Result {
     const src = try Source.init(a, message);
     return verifySource(a, src, resolver, options);
 }
@@ -331,7 +352,7 @@ fn verifyOne(a: Allocator, src: Source, f: Field, resolver: dns.Resolver, option
     }
     const bh = src.bodyHash(s.body_canon, s.length) orelse return with(r, .permerror, .body_changed);
     if (!std.mem.eql(u8, &bh, s.body_hash)) return with(r, .fail, .body_changed);
-    const digest = rsa.sha256(try signedHeader(a, src.fields, s.names, f, s.header_canon));
+    const digest = try headerHash(a, src.fields, s.names, f, s.header_canon);
     if (!key.verify(&digest, s.signature)) return with(r, .fail, .signature);
     if (s.length != null and !options.allow_partial_body) return with(r, .policy, .partial_body);
     return with(r, .pass, .none);
@@ -462,7 +483,7 @@ pub const SignOptions = struct {
     body_canon: Canon = .relaxed,
 };
 
-pub const SignError = error{ OutOfMemory, TooManyFields, BadDomain, BadKey, NoFrom, BadTime };
+pub const SignError = error{ OutOfMemory, TooManyFields, HeaderTooLarge, BadDomain, BadKey, NoFrom, BadTime };
 
 /// Signed when they are there. From and those that should come once are signed one time more
 /// than they occur, so that none can be added (section 8.15).
@@ -512,16 +533,15 @@ pub fn signFields(a: Allocator, src: Source, names: []const u8, field_name: []co
         col += n.len;
     }
     try out.print(a, ";\r\n bh={b64};\r\n b=", .{&bh});
-    return finish(a, &out, o.key, try signedHeader(a, src.fields, names, fieldOf(field_name, out.items), o.header_canon));
+    return finish(a, &out, o.key, try headerHash(a, src.fields, names, fieldOf(field_name, out.items), o.header_canon));
 }
 
 pub fn fieldOf(name: []const u8, raw: []const u8) Field {
     return .{ .name = name, .value = raw[name.len + 1 ..], .raw = raw };
 }
 
-/// Signs `signed` and writes the result, folded, behind the "b=" that `out` ends with.
-pub fn finish(a: Allocator, out: *text.List, key: *const PrivateKey, signed: []const u8) SignError![]const u8 {
-    const digest = rsa.sha256(signed);
+/// Signs `digest` and writes the result, folded, behind the "b=" that `out` ends with.
+pub fn finish(a: Allocator, out: *text.List, key: *const PrivateKey, digest: [32]u8) SignError![]const u8 {
     var buf: [512]u8 = undefined;
     const s = try key.sign(&digest, &buf);
     var b64: [std.base64.standard.Encoder.calcSize(512)]u8 = undefined;

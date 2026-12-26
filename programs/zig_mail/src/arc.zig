@@ -2,11 +2,11 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Sha256 = std.crypto.hash.sha2.Sha256;
 const text = @import("text.zig");
 const header = @import("header.zig");
 const tags = @import("tags.zig");
 const dns = @import("dns.zig");
-const rsa = @import("rsa.zig");
 const dkim = @import("dkim.zig");
 const Field = header.Field;
 
@@ -65,7 +65,7 @@ fn instance(value: []const u8, first: bool) ?usize {
 }
 
 /// Section 5.2. Every error counts as `fail`, a failure of the DNS too. Use an arena.
-pub fn verify(a: Allocator, message: []const u8, resolver: dns.Resolver) (Allocator.Error || error{TooManyFields})!Result {
+pub fn verify(a: Allocator, message: []const u8, resolver: dns.Resolver) dkim.Source.Error!Result {
     return verifySource(a, try dkim.Source.init(a, message), resolver);
 }
 
@@ -96,14 +96,12 @@ pub fn verifySource(a: Allocator, src: dkim.Source, resolver: dns.Resolver) Allo
     if (!try signatureHolds(a, src, sets.items[sets.len - 1].signature.?, resolver, true)) return r;
 
     // What every seal signs begins with what the one before it signs.
-    var signed: text.List = .empty;
-    var ends: [max_sets][2]usize = undefined;
-    for (sets.items[0..sets.len], 0..) |s, i| {
-        for ([_]Field{ s.results.?, s.signature.? }) |f| try appendLine(a, &signed, f);
-        const start = signed.items.len;
-        ends[i][0] = start;
-        try appendLine(a, &signed, s.seal.?);
-        ends[i][1] = signed.items.len;
+    var signed: Sha256 = .init(.{});
+    var before: [max_sets]Sha256 = undefined;
+    for (sets.items[0..sets.len], before[0..sets.len]) |s, *b| {
+        for ([_]Field{ s.results.?, s.signature.? }) |f| hashLine(&signed, f);
+        b.* = signed;
+        hashLine(&signed, s.seal.?);
     }
     var i = sets.len;
     while (i > 0) {
@@ -111,10 +109,8 @@ pub fn verifySource(a: Allocator, src: dkim.Source, resolver: dns.Resolver) Allo
         const l = &lists[i];
         const key = sealKey(a, l, resolver) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else r;
         const signature = tags.base64(a, l.get("b") orelse return r) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else r;
-        var own: text.List = .empty;
-        try own.appendSlice(a, signed.items[0..ends[i][0]]);
-        try dkim.appendField(a, &own, try dkim.unsigned(a, sets.items[i].seal.?), .relaxed);
-        const digest = rsa.sha256(own.items);
+        dkim.hashField(&before[i], try dkim.unsigned(a, sets.items[i].seal.?), .relaxed);
+        const digest = before[i].finalResult();
         if (!key.verify(&digest, signature)) return r;
     }
     r.status = .pass;
@@ -125,9 +121,9 @@ pub fn verifySource(a: Allocator, src: dkim.Source, resolver: dns.Resolver) Allo
     return r;
 }
 
-fn appendLine(a: Allocator, out: *text.List, f: Field) Allocator.Error!void {
-    try dkim.appendField(a, out, f, .relaxed);
-    try out.appendSlice(a, "\r\n");
+fn hashLine(hash: *Sha256, f: Field) void {
+    dkim.hashField(hash, f, .relaxed);
+    hash.update("\r\n");
 }
 
 fn sealKey(a: Allocator, l: *const tags.List, resolver: dns.Resolver) (dkim.Key.Error || error{ Syntax, Algorithm })!dkim.Key {
@@ -153,7 +149,7 @@ fn signatureHolds(a: Allocator, src: dkim.Source, f: Field, resolver: dns.Resolv
     const bh = src.bodyHash(s.body_canon, s.length) orelse return false;
     // zig-lens-ignore: EQL-FOR-SECRETS both hashes follow from the message
     if (!std.mem.eql(u8, &bh, s.body_hash)) return false;
-    const digest = rsa.sha256(try dkim.signedHeader(a, src.fields, s.names, f, s.header_canon));
+    const digest = try dkim.headerHash(a, src.fields, s.names, f, s.header_canon);
     return key.verify(&digest, s.signature);
 }
 
@@ -195,14 +191,14 @@ pub fn seal(a: Allocator, message: []const u8, o: SealOptions) SealError![]const
     const signature = try dkim.signFields(a, src, names.items, "ARC-Message-Signature", first, .{ .domain = o.domain, .selector = o.selector, .key = o.key, .now = o.now });
 
     const cv: Status = if (n == 1 and !sets.broken) .none else if (o.chain.status == .pass and o.chain.sets == sets.len and !sets.broken) .pass else .fail;
-    var signed: text.List = .empty;
+    var signed: Sha256 = .init(.{});
     if (cv == .pass) for (sets.items[0..sets.len]) |s| {
-        for ([_]?Field{ s.results, s.signature, s.seal }) |f| try appendLine(a, &signed, f orelse return error.ChainClosed);
+        for ([_]?Field{ s.results, s.signature, s.seal }) |f| hashLine(&signed, f orelse return error.ChainClosed);
     };
-    for ([_][]const u8{ "ARC-Authentication-Results", "ARC-Message-Signature" }, [_][]const u8{ results, signature }) |name, raw| try appendLine(a, &signed, dkim.fieldOf(name, raw[0 .. raw.len - 2]));
+    for ([_][]const u8{ "ARC-Authentication-Results", "ARC-Message-Signature" }, [_][]const u8{ results, signature }) |name, raw| hashLine(&signed, dkim.fieldOf(name, raw[0 .. raw.len - 2]));
     var out: text.List = .empty;
     try out.print(a, "ARC-Seal: {s}; a={s}; cv={s};\r\n d={s}; s={s};\r\n t={d};\r\n b=", .{ first, o.key.name(), @tagName(cv), o.domain, o.selector, o.now });
-    try dkim.appendField(a, &signed, dkim.fieldOf("ARC-Seal", out.items), .relaxed);
-    _ = try dkim.finish(a, &out, o.key, signed.items);
+    dkim.hashField(&signed, dkim.fieldOf("ARC-Seal", out.items), .relaxed);
+    _ = try dkim.finish(a, &out, o.key, signed.finalResult());
     return std.mem.concat(a, u8, &.{ out.items, signature, results });
 }

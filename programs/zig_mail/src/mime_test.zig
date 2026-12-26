@@ -304,9 +304,10 @@ test "what the writer refuses" {
     _ = try written(a, d, false);
     d = plain;
     for ([_]mail.Mailbox{
-        .{ .local = "", .domain = "b" },    .{ .local = "a", .domain = "" },      .{ .local = "a", .domain = "b..c" },
-        .{ .local = "a", .domain = "b c" }, .{ .local = "a", .domain = "b>" },    .{ .local = "a", .domain = "[b]c" },
-        .{ .local = "a", .domain = "." },   .{ .local = "a\xff", .domain = "b" },
+        .{ .local = "", .domain = "b" },        .{ .local = "a", .domain = "" },        .{ .local = "a", .domain = "b..c" },
+        .{ .local = "a", .domain = "b c" },     .{ .local = "a", .domain = "b>" },      .{ .local = "a", .domain = "[b]c" },
+        .{ .local = "a", .domain = "." },       .{ .local = "a\xff", .domain = "b" },   .{ .local = "a\n", .domain = "b" },
+        .{ .local = "a\u{9b}", .domain = "b" }, .{ .local = "a", .domain = "b\u{9b}" },
     }) |bad| {
         d.to = &.{bad};
         try t.expectError(error.BadAddress, written(a, d, true));
