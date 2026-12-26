@@ -81,8 +81,8 @@ meanwhile, cannot lead it elsewhere.
 - A hard link has to lead to a regular file below the directory.
 - Devices, pipes and sockets are an error or skipped, never made. Setuid, setgid and sticky
   bits are dropped, owners are not set, and the umask applies.
-- Entries, bytes of one file and of all, names to be remembered, and how much larger than the
-  archive the files get, are bounded; `extract.Options` has the numbers.
+- Entries, the depth of a name, bytes of one file and of all, names to be remembered, and how
+  much larger than the archive the files get, are bounded; `extract.Options` has the numbers.
 
 An error stops it. What was made before stays, the file in the making does not.
 
@@ -109,6 +109,14 @@ An archive that programs read differently is refused, not interpreted: `error.Am
 - two long names, or two sets of pax records, for one entry, and a long name together with a
   `path` record;
 - `path`, `linkpath`, `size` and `GNU.sparse.*` as global records;
+- sparse files whose header has not the magic that belongs to them, whose map has ended and is said
+  to go on, or whose records are not all there or do not agree: GNU tar and others then find
+  different entries;
+- a prefix in a header of GNU's or without a magic, which only some programs put before the name;
+- `path`, `linkpath` or `size` as an empty record, and anything but zeros behind the records of an
+  entry, where CPython reads on;
+- cpio archives that have both entries with a sum (070702) and without: GNU cpio passes over those
+  that are not of the first one's kind;
 - names with something behind a NUL, records and numbers with anything but what belongs there;
 - an archive without its end mark (`allow_missing_end` takes it), and anything but zeros
   behind it (`.trailing = .leave` stops there).
@@ -119,11 +127,16 @@ And of ZIP archives:
 - entries where the local header, or the descriptor behind the data, says something else than
   the directory: method, sizes, CRC-32, name, Info-ZIP's other name, or the flags for
   encryption and UTF-8;
+- those where Info-ZIP's other name is not a way to read the bytes of the name: some programs go by
+  the one, some by the other;
 - those with two end records or two directories to choose from, or two of the same extra field
   where it matters;
 - contents whose size or CRC-32 is wrong, or with more behind them;
 - anything behind the archive (`allow_trailing` takes it). Something before it is fine, as in
   programs that unpack themselves.
+
+The local header is read when an entry is opened, as `extract` does with each, directories too. A list of
+`entries` alone is what the directory says.
 
 A name that is there twice is an error from `find`. `unlisted` tells how many bytes before the
 directory belong to no entry; the directory does not mention those, and some programs that read

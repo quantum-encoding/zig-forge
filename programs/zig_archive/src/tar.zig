@@ -174,6 +174,9 @@ const Over = struct {
     sparse_map: ?[]const u8 = null,
     sparse_major: ?u64 = null,
     sparse_minor: ?u64 = null,
+    sparse_blocks: ?u64 = null,
+    /// What star says of sparse files. Some programs take it for the size.
+    star_size: ?u64 = null,
     segments: std.ArrayList(Segment) = .empty,
     /// The last sparse record was an offset, which its length has to follow.
     half: bool = false,
@@ -197,11 +200,18 @@ const Over = struct {
         @"GNU.sparse.minor",
         @"GNU.sparse.offset",
         @"GNU.sparse.numbytes",
+        @"GNU.sparse.numblocks",
+        @"SCHILY.realsize",
     };
 
     fn set(o: *Over, a: Allocator, limits: Limits, r: Record) Error!void {
         const key = std.meta.stringToEnum(Key, r.key) orelse return;
         const v = r.value;
+        switch (key) {
+            // pax takes this for no record at all, others for an empty name or no data.
+            .path, .linkpath, .size, .@"GNU.sparse.name" => if (v.len == 0) return error.Ambiguous,
+            else => {},
+        }
         switch (key) {
             .path => o.path = try text(v),
             .linkpath => o.link = try text(v),
@@ -214,10 +224,20 @@ const Over = struct {
             .atime => o.atime = try moment(v),
             .ctime => o.ctime = try moment(v),
             .@"GNU.sparse.name" => o.sparse_name = try text(v),
-            .@"GNU.sparse.realsize", .@"GNU.sparse.size" => o.sparse_size = try count(v),
+            .@"GNU.sparse.realsize", .@"GNU.sparse.size" => {
+                const n = try count(v);
+                if (o.sparse_size != null and n != o.sparse_size) return error.Ambiguous;
+                o.sparse_size = n;
+            },
             .@"GNU.sparse.map" => o.sparse_map = v,
             .@"GNU.sparse.major" => o.sparse_major = try count(v),
             .@"GNU.sparse.minor" => o.sparse_minor = try count(v),
+            .@"GNU.sparse.numblocks" => {
+                // It begins a map for libarchive, while others only count.
+                if (o.segments.items.len > 0) return error.Ambiguous;
+                o.sparse_blocks = try count(v);
+            },
+            .@"SCHILY.realsize" => o.star_size = try count(v),
             .@"GNU.sparse.offset" => {
                 if (o.half) return error.BadRecord;
                 if (o.segments.items.len >= limits.segments) return error.LimitExceeded;
@@ -262,7 +282,7 @@ const Over = struct {
 
     fn isSparse(o: *const Over) bool {
         return o.sparse_name != null or o.sparse_size != null or o.sparse_map != null or
-            o.sparse_major != null or o.sparse_minor != null or o.segments.items.len > 0;
+            o.sparse_major != null or o.sparse_minor != null or o.sparse_blocks != null or o.segments.items.len > 0;
     }
 };
 
@@ -461,7 +481,11 @@ pub const Reader = struct {
             if (meta > @as(u64, limits.meta) + block) return error.LimitExceeded;
             const text = try a.alloc(u8, @intCast(size));
             try r.take(text);
-            try r.skip(paddingOf(size));
+            // CPython reads the padding as well.
+            var filler: Block = undefined;
+            const rest = filler[0..@intCast(paddingOf(size))];
+            try r.take(rest);
+            if (!isZero(rest)) return error.Ambiguous;
             switch (flag) {
                 'L', 'K' => {
                     const which = if (flag == 'L') &long_name else &long_link;
@@ -470,7 +494,11 @@ pub const Reader = struct {
                     if (stop == 0 or !isZero(text[stop..])) return error.BadRecord;
                     which.* = text[0..stop];
                 },
-                'g' => try r.addGlobals(try parseRecords(a, text)),
+                'g' => {
+                    // Some programs forget what they read for the entry when these follow.
+                    if (extended or long_name != null or long_link != null) return error.Ambiguous;
+                    try r.addGlobals(try parseRecords(a, text));
+                },
                 else => {
                     if (extended) return error.Ambiguous;
                     extended = true;
@@ -499,6 +527,9 @@ pub const Reader = struct {
             '6' => .fifo,
             else => .other,
         };
+        // Of what is no prefix here, some programs make one.
+        if (gnu and (number(b[345..357], 0) == null or number(b[357..369], 0) == null) or
+            !gnu and !posix and b[345] != 0) return error.Ambiguous;
         const name = std.mem.sliceTo(b[0..100], 0);
         const prefix: []const u8 = if (posix) std.mem.sliceTo(b[345..if (star) 476 else 500], 0) else "";
         e.name = long_name orelse over.path orelse if (prefix.len > 0)
@@ -541,15 +572,24 @@ pub const Reader = struct {
         e.size = r.stored;
         if (e.typeflag == 'S') {
             if (over.isSparse()) return error.Ambiguous;
+            // Without GNU's magic libarchive takes it for a file without holes.
+            if (!gnu) return error.Ambiguous;
             e.size = unsigned(b[483..495], null) orelse return error.BadRecord;
             e.sparse = try r.oldSparse(&b);
         } else if (over.isSparse()) {
             if (e.kind != .file) return error.BadRecord;
+            // GNU tar goes on at another place behind such a file if the magic is not pax's.
+            if (!posix) return error.Ambiguous;
             e.size = over.sparse_size orelse return error.BadRecord;
-            if (over.sparse_name) |s| e.name = s;
+            if (over.sparse_name) |s| {
+                // GNU's own `path` is a made up name for programs that do not know these.
+                if (over.path) |x| if (!std.mem.eql(u8, x, s) and std.mem.indexOf(u8, x, "GNUSparseFile.") == null) return error.Ambiguous;
+                e.name = s;
+            }
             if (over.sparse_major) |major| {
                 if (major == 1) {
-                    if ((over.sparse_minor orelse 0) != 0) return error.Unsupported;
+                    if (over.sparse_minor == null) return error.Ambiguous;
+                    if (over.sparse_minor != 0) return error.Unsupported;
                     if (over.sparse_map != null or over.segments.items.len > 0) return error.Ambiguous;
                     e.sparse = try r.mapFromData();
                 } else if (major != 0) return error.Unsupported;
@@ -557,13 +597,22 @@ pub const Reader = struct {
             if (e.sparse == null) e.sparse = if (over.sparse_map) |s| from_text: {
                 if (over.segments.items.len > 0) return error.Ambiguous;
                 break :from_text try mapFromText(a, limits, s);
-            } else over.segments.items;
+            } else if (over.sparse_blocks != null) over.segments.items else return error.Ambiguous;
+            if (over.sparse_blocks) |n| if (n != e.sparse.?.len) return error.Ambiguous;
         }
-        if (e.sparse) |m| try checkMap(m, e.size, r.stored);
+        if (e.sparse) |m| {
+            try checkMap(m, e.size, r.stored);
+            // GNU tar ends every map with a part, if an empty one. Some programs go by that.
+            if (m.len == 0 and e.size > 0) return error.Ambiguous;
+        }
+        if (over.star_size) |n| if (n != e.size) return error.Ambiguous;
 
         if (e.name.len == 0) return error.BadHeader;
         // v7 has no other mark for a directory.
-        if (e.kind == .file and e.sparse == null and e.name[e.name.len - 1] == '/') e.kind = .dir;
+        if (e.kind == .file and e.name[e.name.len - 1] == '/') {
+            if (e.sparse != null) return error.Ambiguous;
+            e.kind = .dir;
+        }
         switch (e.kind) {
             .file, .other => {},
             // Some programs pass over the data that such a header announces, some do not.
@@ -600,30 +649,32 @@ pub const Reader = struct {
     /// The map in a header of type S, which goes on in blocks of its own.
     fn oldSparse(r: *Reader, head: *const Block) Error![]const Segment {
         var list: std.ArrayList(Segment) = .empty;
-        try r.oldSegments(&list, head[386..482]);
+        var full = try r.oldSegments(&list, head[386..482]);
         var more = head[482] != 0;
         while (more) {
+            // The map has ended and is said to go on: GNU tar takes the next block for contents,
+            // others for more of the map.
+            if (!full) return error.Ambiguous;
             var b: Block = undefined;
             try r.take(&b);
-            const before = list.items.len;
-            try r.oldSegments(&list, b[0..504]);
+            full = try r.oldSegments(&list, b[0..504]);
             more = b[504] != 0;
-            // Or the map could go on without end.
-            if (more and list.items.len == before) return error.BadRecord;
         }
         return list.items;
     }
 
-    fn oldSegments(r: *Reader, list: *std.ArrayList(Segment), f: []const u8) Error!void {
+    /// False if the map ends before `f` does.
+    fn oldSegments(r: *Reader, list: *std.ArrayList(Segment), f: []const u8) Error!bool {
         var i: usize = 0;
         while (i + 24 <= f.len) : (i += 24) {
-            if (f[i + 12] == 0) return;
+            if (f[i + 12] == 0) return false;
             if (list.items.len >= r.options.limits.segments) return error.LimitExceeded;
             try list.append(r.arena.allocator(), .{
                 .offset = unsigned(f[i..][0..12], null) orelse return error.BadRecord,
                 .len = unsigned(f[i + 12 ..][0..12], null) orelse return error.BadRecord,
             });
         }
+        return true;
     }
 
     /// Version 1.0 has the map before the data, as lines that are filled up to a block.

@@ -35,3 +35,5 @@ fse_encode ==> const max = 2 * threshold - 1 - left ==> const max = 2 * threshol
 # Copies in whole pieces, near the end of what may be read or written.
 block ==> @min(lit_end + 1, (literals.room + 1) -| piece) ==> @max(1, @min(lit_end + 1, (literals.room + 1) -| piece))
 block ==> @min(end + 1, (w.out.len + 1) -| slack) ==> end + 1
+Decoder ==> @min(h.content orelse h.window, d.options.content_max orelse h.window) ==> (h.content orelse h.window)
+Decoder ==> { d.head.content, d.options.content_max } ==> { d.head.content, null }

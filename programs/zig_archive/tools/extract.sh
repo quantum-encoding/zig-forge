@@ -44,4 +44,7 @@ for f in t.tar.gz t.tar.zst t.tar.xz; do
   head -c -3 "$f" > cut; "$z" test cut > "$log" 2>&1 && { echo "TAKES a cut $f"; fail=1; }
   (cat "$f"; echo more) > cut; "$z" test cut > "$log" 2>&1 && { echo "TAKES more behind $f"; fail=1; }
 done
+# Files on another file system that have the archive's inode number go into it all the same.
+got=$(unshare -Urm bash -c 'mkdir one two && mount -t tmpfs x one && mount -t tmpfs x two && touch two/{1..40} && "$1" create one/a.tar two && "$1" list one/a.tar | grep -c /[0-9]' _ "$z")
+[ "$got" = 40 ] || { echo "MISSES files of another file system: $got of 40"; fail=1; }
 echo "$n comparisons"; [ $fail = 0 ] && echo "all the same"; exit $fail

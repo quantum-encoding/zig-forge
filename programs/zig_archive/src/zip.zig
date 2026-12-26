@@ -519,6 +519,7 @@ fn parseCentral(a: Allocator, b: []const u8, before: u64, dir_at: u64) Error!Ent
     e.name = try readableName(a, &e);
     // Some programs would cut the name there.
     if (e.name.len == 0 or std.mem.indexOfScalar(u8, e.raw_name, 0) != null or std.mem.indexOfScalar(u8, e.name, 0) != null) return error.BadHeader;
+    if (secondName(&e)) |other| if (!sameName(&e, other)) return error.Ambiguous;
     return e;
 }
 
@@ -595,13 +596,33 @@ fn separate(a: Allocator, entries: []Entry, before: u64, dir_at: u64) Error!void
     std.debug.assert(limit >= before);
 }
 
+/// Info-ZIP's name in UTF-8, if it is for this entry.
+fn secondName(e: *const Entry) ?[]const u8 {
+    const f = field(e.extra, field_name) orelse return null;
+    if (f.len <= 5 or f[0] != 1 or le(u32, f, 1) != std.hash.Crc32.hash(e.raw_name)) return null;
+    return if (std.unicode.utf8ValidateSlice(f[5..])) f[5..] else null;
+}
+
+/// Whether `other` can be what the entry's own bytes say in some code page. Programs that do
+/// not know the field would otherwise see a file of another name.
+fn sameName(e: *const Entry, other: []const u8) bool {
+    if (e.flags & flag_utf8 != 0 or isAscii(e.raw_name)) return std.mem.eql(u8, other, e.raw_name);
+    // No code page has ASCII from 0x80 on, or a slash as the second half of a character.
+    if (isAscii(other)) return false;
+    return std.mem.count(u8, other, "/") == std.mem.count(u8, e.raw_name, "/") or
+        std.mem.indexOfScalar(u8, e.raw_name, '\\') != null;
+}
+
+fn isAscii(s: []const u8) bool {
+    for (s) |c| if (c >= 0x80) return false;
+    return true;
+}
+
 /// The field with a name in UTF-8, else the flag for UTF-8, else what the system that made
 /// the entry used: bytes as they are on Unix, code page 437 on others.
 fn readableName(a: Allocator, e: *const Entry) Allocator.Error![]const u8 {
     if (e.flags & flag_utf8 != 0) return e.raw_name;
-    if (field(e.extra, field_name)) |f| {
-        if (f.len > 5 and f[0] == 1 and le(u32, f, 1) == std.hash.Crc32.hash(e.raw_name) and std.unicode.utf8ValidateSlice(f[5..])) return f[5..];
-    }
+    if (secondName(e)) |other| return other;
     if (e.host == 3 or e.host == 19) return e.raw_name;
     const has = struct {
         fn f(s: []const u8, c: u8) bool {
@@ -703,7 +724,11 @@ pub const Contents = struct {
         switch (e.method) {
             .deflate => c.method = .{ .deflate = .init(&c.part.reader, .raw, .reject, &c.window) },
             .zstd => {
-                const d: zstd.Decoder = try .init(gpa, .{ .window_max = z.options.max_window });
+                const d: zstd.Decoder = try .init(gpa, .{
+                    .window_max = z.options.max_window,
+                    // Or a few bytes could ask for the largest window. One more, to tell what is too long.
+                    .content_max = e.size +| 1,
+                });
                 c.method = .{ .zstd = d };
             },
             else => {},

@@ -45,6 +45,13 @@ pub fn build(b: *std.Build) void {
         const exe = b.addExecutable(.{ .name = p[0], .root_module = tool, .use_llvm = true, .use_lld = if (linux) true else null });
         b.step(p[0], "Build tools/" ++ p[0]).dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
+
+    // Checks stay on: a panic is a finding too.
+    const partners = b.createModule(.{ .root_source_file = b.path("tools/partners.zig"), .target = target, .optimize = Optimize.ReleaseSafe, .link_libc = true });
+    partners.addImport("listing", listing);
+    partners.linkSystemLibrary("archive", .{});
+    const partners_exe = b.addExecutable(.{ .name = "partners", .root_module = partners, .use_llvm = true, .use_lld = if (linux) true else null });
+    b.step("partners", "Build tools/partners, which needs libarchive").dependOn(&b.addInstallArtifact(partners_exe, .{}).step);
 }
 
 /// The command line tool.
