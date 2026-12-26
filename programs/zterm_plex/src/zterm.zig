@@ -54,9 +54,16 @@
 //!
 //! The server never waits for a client. A connection may say nothing for 5 s;
 //! 256 may be silent or unfinished at a time, then the oldest goes. A request
-//! without its newline is taken as it is 0.5 s after its last byte. An answer
-//! is sent as its client reads, and given up when it takes nothing for 2 s; an
-//! attached client that falls 256 KiB behind has 0.25 s to catch up.
+//! without its newline is taken as it is 0.5 s after its last byte. Requests
+//! still arriving may hold 64 MiB together, then the largest goes, one that has
+//! gone quiet first. An answer is sent as its client reads, and given up when
+//! it takes nothing for 2 s; an attached client that falls 256 KiB behind has
+//! 0.25 s to catch up.
+//!
+//! Nor does it wait for the program in a pane. Input the program does not read
+//! yet waits its turn, up to 16 MiB. When the terminal has taken none of it for
+//! 0.25 s, all that still waits is DROPPED: keys and pastes from an attach or a
+//! viewer without a word, a JSON or runner `send` with an error that says so.
 //!
 //! ## Running it
 //!
@@ -745,6 +752,14 @@ const Pane = struct {
         }
     }
 
+    /// Take one byte out of the queue, the one that was given as number `at`
+    /// (from 0), unless the terminal has it already.
+    fn takeOut(self: *Pane, at: u64) void {
+        if (at < self.in_taken) return;
+        _ = self.in.orderedRemove(self.in_off + @as(usize, @intCast(at - self.in_taken)));
+        self.in_taken += 1;
+    }
+
     fn noteInput(self: *Pane) void {
         self.input_seq +%= 1;
     }
@@ -864,6 +879,10 @@ const SILENCE_NS: u64 = 5 * std.time.ns_per_s;
 const REQUEST_PAUSE_NS: u64 = 500 * std.time.ns_per_ms;
 /// How long one request may take to arrive.
 const REQUEST_NS: u64 = 30 * std.time.ns_per_s;
+
+/// What requests that are still arriving may hold together. One of the largest
+/// size always fits.
+const MAX_ARRIVING_BYTES: usize = 64 << 20;
 
 /// The answer to a request, sent once it is complete.
 const Answer = struct {
@@ -1634,12 +1653,13 @@ const Server = struct {
             }
             // A message for an agent goes to nobody else: before each part of
             // it the agent is looked for again.
-            for (self.submits.items) |*s| if (s.agent != 0 and s.state == .typing and s.pane_id == p.id) {
-                const pt = if (p.spane().pty) |*x| x else break;
-                const raw = if (pt.inputState()) |i| i.raw else false;
+            for (self.submits.items) |*s| {
+                if (s.agent == 0 or s.conn == -2 or s.pane_id != p.id or p.in_taken >= s.end) continue;
+                if (s.state != .typing and s.state != .entering) continue;
+                const raw = if (p.spane().pty) |*pt| (if (pt.inputState()) |i| i.raw else false) else false;
                 if (!raw or !self.recipientPresent(s, p)) self.takeBack(s, p, GONE);
                 break;
-            };
+            }
             if (p.owed() == 0) continue;
             const n = writeNow(p.fd, p.in.items[p.in_off..]) orelse {
                 self.inputLost(p);
@@ -1708,6 +1728,7 @@ const Server = struct {
     /// Read what a caller has sent. Never waits.
     fn hear(self: *Server, x: *Caller) void {
         while (!x.ready) {
+            if (x.in.capacity - x.in.items.len < 4096 and !self.mayGrow(x)) return x.deinit(self.alloc);
             x.in.ensureUnusedCapacity(self.alloc, 4096) catch return x.deinit(self.alloc);
             const room = x.in.unusedCapacitySlice();
             const n = sys.read(x.conn, room[0..@min(room.len, MAX_REQUEST - x.in.items.len)]) catch |err| {
@@ -1722,6 +1743,29 @@ const Server = struct {
             x.heard_ns = nowNs();
             x.ready = std.mem.indexOfScalar(u8, room[0..n], '\n') != null or x.in.items.len + n >= MAX_REQUEST;
             x.in.items.len += n;
+        }
+    }
+
+    /// Keep what callers hold together within `MAX_ARRIVING_BYTES` before `x`
+    /// takes more: the largest unfinished request goes, one that has gone quiet
+    /// before one that still arrives. False if there is none beside `x`.
+    fn mayGrow(self: *Server, x: *const Caller) bool {
+        const quiet = nowNs() -| IDLE_NS;
+        while (true) {
+            var held: usize = 0;
+            var largest: ?*Caller = null;
+            for (self.callers.items) |*o| {
+                held += o.in.capacity;
+                if (o == x or o.conn < 0 or o.ready or o.in.items.len == 0) continue;
+                if (largest) |l| {
+                    const o_quiet = o.heard_ns <= quiet;
+                    const l_quiet = l.heard_ns <= quiet;
+                    if (if (o_quiet == l_quiet) o.in.capacity <= l.in.capacity else l_quiet) continue;
+                }
+                largest = o;
+            }
+            if (held < MAX_ARRIVING_BYTES) return true;
+            (largest orelse return false).deinit(self.alloc);
         }
     }
 
@@ -2768,9 +2812,11 @@ const Server = struct {
     /// agent still there, then tell the sender. Input the terminal keeps
     /// would be read by the shell once the agent exits.
     fn takeBack(self: *Server, s: *Submit, p: *Pane, why: []const u8) void {
-        // Once the paste has shown, all of it was read: what is unread since
-        // is somebody else's typing.
-        if (s.state != .queued and !s.landed) {
+        // Once the paste has shown, or the CR was given, all of the paste was
+        // read: what is unread since is somebody else's typing.
+        if (s.state == .entering) {
+            p.takeOut(s.end - 1);
+        } else if (s.state != .queued and !s.landed) {
             p.dropInput(self.alloc);
             p.in.clearRetainingCapacity();
             p.in_taken = p.in_given;
@@ -2800,6 +2846,8 @@ const Server = struct {
     /// receipt. What stays possible is an agent dying in the instant between
     /// reading the probe and reading the text.
     fn stepAgentSubmit(self: *Server, s: *Submit, p: *Pane, now: u64) void {
+        // An agent may leave because of the message: it was submitted.
+        if (s.state == .entering and p.in_taken >= s.end) return self.entered(s, p);
         if (now < s.next_check) return;
         s.next_check = now + INPUT_CHECK_NS;
         const pane = p.spane();
@@ -2855,7 +2903,7 @@ const Server = struct {
                 s.state = .pasted;
                 s.deadline = now + settleNs(s.payload.len);
             },
-            .entering => self.entered(s, p),
+            .entering => {}, // `tendInput` gives up if it takes too long
             .pasted => {
                 if (!s.landed) {
                     if (self.screenNorm(p)) |screen| {
@@ -3990,6 +4038,46 @@ test "input that is given up still ends a paste that has begun, and only that" {
         p.dropInput(alloc);
         try std.testing.expectEqualStrings(x.left, p.in.items[p.in_off..]);
         try std.testing.expectEqual(p.in_given - x.left.len, p.in_taken);
+    }
+}
+
+test "a CR still in the queue does not outlive the agent it was for; others' keys do" {
+    if (sys.is_windows) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const h = capi.createInArgv(24, 80, &.{ "/bin/sleep", "30" }, null, false, &.{}, null) orelse return error.NoPane;
+    defer capi.zterm_destroy(h);
+    for ([_]bool{ true, false }) |landed| {
+        // A pipe in the terminal's place shows what is typed.
+        var typed: [2]c_int = undefined;
+        var asker: [2]c_int = undefined;
+        try std.testing.expect(c.pipe(&typed) == 0);
+        defer for (typed) |f| {
+            _ = c.close(f);
+        };
+        try std.testing.expect(c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &asker) == 0);
+        defer _ = c.close(asker[1]);
+        for (typed ++ asker) |f| sys.setNonblock(f);
+
+        var srv: Server = .{ .alloc = alloc, .pid = 0, .agent_env = null };
+        defer {
+            for (srv.panes.items) |*p| p.in.deinit(alloc);
+            srv.panes.deinit(alloc);
+            srv.submits.deinit(alloc);
+            srv.sending.deinit(alloc);
+        }
+        try srv.panes.append(alloc, .{ .id = 1, .handle = h, .fd = typed[1], .in_given = 102, .in_taken = 100, .in_moved_ns = nowNs() });
+        const p = &srv.panes.items[0];
+        try p.in.appendSlice(alloc, "\rk");
+        // No process has the pipe in its foreground: the agent is gone.
+        try srv.submits.append(alloc, .{ .pane_id = 1, .conn = asker[0], .proto = .runner, .payload = try alloc.dupe(u8, "hi"), .paste = true, .enter = true, .agent = 1, .state = .entering, .end = 101, .landed = landed });
+        _ = srv.tendInput(nowNs());
+
+        var buf: [512]u8 = undefined;
+        try std.testing.expectEqualStrings("k", buf[0..try sys.read(typed[0], &buf)]);
+        try std.testing.expectEqual(p.in_given, p.in_taken);
+        const answer = buf[0..try sys.read(asker[1], &buf)];
+        try std.testing.expect(std.mem.indexOf(u8, answer, "\"receipt\":\"failed\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, answer, "NOT submitted") != null);
     }
 }
 
