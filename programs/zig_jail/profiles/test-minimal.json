@@ -4,7 +4,30 @@
   "version": "1.0.0",
   "syscalls": {
     "default_action": "kill",
-    "allowed": ["exit_group"],
+    "allowed": [
+      "exit_group"
+    ],
     "blocked": []
+  },
+  "namespaces": {
+    "network": "none"
+  },
+  "filesystem": {
+    "hidden_paths": [
+      "~/.ssh",
+      "~/.gnupg",
+      "~/.aws",
+      "~/.config/gcloud",
+      "~/.azure",
+      "~/.kube",
+      "~/.docker",
+      "~/.netrc",
+      "~/.git-credentials",
+      "~/.password-store",
+      "~/.mozilla",
+      "~/.config/google-chrome",
+      "~/.config/chromium",
+      "~/.config/gh"
+    ]
   }
 }

@@ -33,8 +33,7 @@ const ALLOWED_AUDIENCES = [_][]const u8{
     "com.quantumencoding.vibing-with-grok.web",
 };
 
-/// JWKS cache — refreshed every 24h or on kid miss
-var apple_cache: ?oidc.JwksCache = null;
+var apple_keys: oidc.KeySource = .{ .url = APPLE_JWKS_URL };
 
 // ── Request ────────────────────────────────────────────────────
 
@@ -88,35 +87,11 @@ pub fn handle(
 
     const now = oidc.epochSeconds(io);
 
-    // Ensure JWKS cache is fresh
-    if (apple_cache == null or apple_cache.?.isStale(now)) {
-        apple_cache = oidc.fetchJwks(allocator, &ctx.http_client, APPLE_JWKS_URL, now) catch {
-            std.debug.print("  Apple JWKS fetch failed\n", .{});
-            return .{ .status = .service_unavailable, .body =
-                \\{"error":"service_unavailable","message":"Failed to fetch Apple signing keys"}
-            };
-        };
-        std.debug.print("  Apple JWKS: cached {d} keys\n", .{apple_cache.?.count});
-    }
-
-    // Verify JWT signature + extract claims
-    var claims = oidc.verifyJwt(allocator, parsed.value.id_token, &apple_cache.?) catch |err| {
-        // On KeyNotFound, try refreshing JWKS (key rotation)
-        if (err == error.KeyNotFound) {
-            apple_cache = oidc.fetchJwks(allocator, &ctx.http_client, APPLE_JWKS_URL, now) catch {
-                return .{ .status = .unauthorized, .body =
-                    \\{"error":"authentication_error","message":"Failed to verify Apple ID token (key refresh failed)"}
-                };
-            };
-            // Retry with refreshed cache
-            var retry_claims = oidc.verifyJwt(allocator, parsed.value.id_token, &apple_cache.?) catch {
-                return .{ .status = .unauthorized, .body =
-                    \\{"error":"authentication_error","message":"Invalid or expired Apple ID token"}
-                };
-            };
-            return handleVerifiedClaims(allocator, io, s, ctx, &retry_claims, parsed.value.nonce, parsed.value.name, now);
-        }
+    var claims = apple_keys.verify(allocator, &ctx.clients, parsed.value.id_token, now) catch |err| {
         std.debug.print("  Apple JWT verify failed: {}\n", .{err});
+        if (err == error.JwksFetchFailed) return .{ .status = .service_unavailable, .body =
+            \\{"error":"service_unavailable","message":"Failed to fetch Apple signing keys"}
+        };
         return .{ .status = .unauthorized, .body =
             \\{"error":"authentication_error","message":"Invalid or expired Apple ID token"}
         };

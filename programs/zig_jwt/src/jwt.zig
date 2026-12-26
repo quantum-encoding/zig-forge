@@ -85,6 +85,8 @@ pub const Error = error{
     InvalidAudience,
     InvalidSubject,
     MissingClaim,
+    /// An empty key: anybody can sign with it.
+    InvalidKey,
     OutOfMemory,
 };
 
@@ -226,6 +228,7 @@ pub const Builder = struct {
     /// compile, they just have to demonstrate the rejection.
     pub fn sign(self: *Self, algorithm: Algorithm, secret: []const u8) ![]u8 {
         if (algorithm == .none) return Error.InvalidAlgorithm;
+        if (secret.len == 0) return Error.InvalidKey;
 
         // Build header via std.json.Stringify. The values interpolated
         // here are both library-controlled (algorithm.name() returns
@@ -288,6 +291,11 @@ pub const Builder = struct {
     ///      json.Stringify owns the output escape, so the token
     ///      remains parseable.
     fn buildPayload(self: *Self) ![]u8 {
+        // Stringify writes bytes that are not UTF-8 as an array of numbers.
+        for ([_]?[]const u8{ self.claims.iss, self.claims.sub, self.claims.aud, self.claims.jti }) |claim| {
+            if (claim) |v| if (!std.unicode.utf8ValidateSlice(v)) return Error.InvalidPayload;
+        }
+
         var aw: std.Io.Writer.Allocating = .init(self.allocator);
         errdefer aw.deinit();
         var jw: std.json.Stringify = .{ .writer = &aw.writer, .options = .{} };
@@ -418,6 +426,7 @@ pub const Verifier = struct {
         if (algorithm == .none) {
             return Error.InvalidAlgorithm;
         }
+        if (secret.len == 0) return Error.InvalidKey;
 
         // Split token into parts
         var parts: [3][]const u8 = undefined;
@@ -435,7 +444,7 @@ pub const Verifier = struct {
         const signature_b64 = parts[2];
 
         // Decode and validate header algorithm
-        const header_json = try base64UrlDecode(self.allocator, header_b64);
+        const header_json = try decodePart(self.allocator, header_b64);
         defer self.allocator.free(header_json);
 
         // Extract algorithm from header and validate it matches.
@@ -464,7 +473,7 @@ pub const Verifier = struct {
         }
 
         // Decode payload
-        const payload_json = try base64UrlDecode(self.allocator, payload_b64);
+        const payload_json = try decodePart(self.allocator, payload_b64);
         defer self.allocator.free(payload_json);
 
         // Parse claims
@@ -582,6 +591,13 @@ pub fn base64UrlDecode(allocator: Allocator, encoded: []const u8) ![]u8 {
     return result;
 }
 
+fn decodePart(allocator: Allocator, encoded: []const u8) Error![]u8 {
+    return base64UrlDecode(allocator, encoded) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => Error.InvalidToken,
+    };
+}
+
 /// Sign data with HMAC
 fn signData(allocator: Allocator, algorithm: Algorithm, secret: []const u8, data: []const u8) ![]u8 {
     return switch (algorithm) {
@@ -626,7 +642,7 @@ fn verifyHmacSignature(
     // verifier does on hostile input.
     if (signature_b64.len > 256) return false;
 
-    const provided = base64UrlDecode(allocator, signature_b64) catch return false;
+    const provided = base64UrlDecode(allocator, signature_b64) catch |e| return if (e == error.OutOfMemory) e else false;
     defer allocator.free(provided);
 
     // Use an explicit local to make the defer ordering obvious to
@@ -696,9 +712,40 @@ fn isRegisteredClaim(key: []const u8) bool {
 }
 
 const HeaderJson = struct {
-    alg: ?[]const u8 = null,
-    typ: ?[]const u8 = null,
+    alg: Text = .{},
+    typ: Text = .{},
     crit: Present = .{},
+};
+
+/// A JSON string. std.json also reads an array of small numbers as a `[]const u8`, and null as
+/// one that is not there.
+const Text = struct {
+    value: ?[]const u8 = null,
+
+    pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) !Text {
+        if (try source.peekNextTokenType() != .string) return error.UnexpectedToken;
+        return .{ .value = try std.json.innerParse([]const u8, allocator, source, options) };
+    }
+};
+
+/// NumericDate (RFC 7519, section 2): a JSON number, of which `down` or `up` is the whole second.
+/// std.json also reads a string as a number.
+const Time = struct {
+    down: ?i64 = null,
+    up: ?i64 = null,
+
+    pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) !Time {
+        if (try source.peekNextTokenType() != .number) return error.UnexpectedToken;
+        const text = switch (try source.nextAllocMax(allocator, .alloc_if_needed, options.max_value_len.?)) {
+            inline .number, .allocated_number => |t| t,
+            else => unreachable,
+        };
+        if (std.fmt.parseInt(i64, text, 10)) |whole| return .{ .down = whole, .up = whole } else |_| {}
+        const f = try std.fmt.parseFloat(f64, text);
+        // Above 2^53 a float says no longer which second is meant.
+        if (!(@abs(f) <= 1 << 53)) return error.Overflow;
+        return .{ .down = @floor(f), .up = @ceil(f) };
+    }
 };
 
 /// Whether a member is there, whatever its value.
@@ -712,18 +759,28 @@ const Present = struct {
 };
 
 const PayloadJson = struct {
-    iss: ?[]const u8 = null,
-    sub: ?[]const u8 = null,
-    // `aud` is intentionally a std.json.Value, not `?[]const u8`: RFC
-    // 7519 §4.1.3 allows both a JSON string and a JSON array of strings.
-    // Typing it as a string would make any RFC-legal array-form token
-    // fail parsing (fail-closed, but a real interop bug against
-    // externally-minted tokens). parsePayload narrows it below.
-    aud: ?std.json.Value = null,
-    exp: ?i64 = null,
-    nbf: ?i64 = null,
-    iat: ?i64 = null,
-    jti: ?[]const u8 = null,
+    iss: Text = .{},
+    sub: Text = .{},
+    // A string or an array of strings (RFC 7519, 4.1.3). parsePayload narrows it.
+    aud: Audience = .none,
+    exp: Time = .{},
+    nbf: Time = .{},
+    iat: Time = .{},
+    jti: Text = .{},
+};
+
+const Audience = union(enum) {
+    none,
+    one: []const u8,
+    many: []const Text,
+
+    pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) !Audience {
+        return switch (try source.peekNextTokenType()) {
+            .string => .{ .one = try std.json.innerParse([]const u8, allocator, source, options) },
+            .array_begin => .{ .many = try std.json.innerParse([]const Text, allocator, source, options) },
+            else => error.UnexpectedToken,
+        };
+    }
 };
 
 /// Parse JWT payload JSON into Claims using std.json.
@@ -733,47 +790,35 @@ fn parsePayload(allocator: Allocator, json: []const u8) !Claims {
 
     const parsed = std.json.parseFromSlice(PayloadJson, allocator, json, .{
         .ignore_unknown_fields = true,
-    }) catch {
-        return Error.InvalidPayload;
-    };
+    }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else Error.InvalidPayload;
     defer parsed.deinit();
 
-    if (parsed.value.iss) |s| claims.iss = try allocator.dupe(u8, s);
-    if (parsed.value.sub) |s| claims.sub = try allocator.dupe(u8, s);
-    if (parsed.value.jti) |s| claims.jti = try allocator.dupe(u8, s);
+    if (parsed.value.iss.value) |s| claims.iss = try allocator.dupe(u8, s);
+    if (parsed.value.sub.value) |s| claims.sub = try allocator.dupe(u8, s);
+    if (parsed.value.jti.value) |s| claims.jti = try allocator.dupe(u8, s);
 
-    // Narrow `aud`: string → claims.aud, array-of-strings → claims.aud_list.
-    // Any other JSON shape (number, bool, object, or an array with a
-    // non-string member) is a malformed audience — reject fail-closed
-    // rather than silently drop it. Strings are duped out before the
-    // parser arena (parsed.deinit) frees them.
-    if (parsed.value.aud) |aud_val| {
-        switch (aud_val) {
-            .string, .number_string => |s| claims.aud = try allocator.dupe(u8, s),
-            .array => |arr| {
-                const list = try allocator.alloc([]const u8, arr.items.len);
-                var filled: usize = 0;
-                errdefer {
-                    for (list[0..filled]) |e| allocator.free(e);
-                    allocator.free(list);
-                }
-                for (arr.items) |item| {
-                    switch (item) {
-                        .string, .number_string => |s| {
-                            list[filled] = try allocator.dupe(u8, s);
-                            filled += 1;
-                        },
-                        else => return Error.InvalidPayload,
-                    }
-                }
-                claims.aud_list = list;
-            },
-            else => return Error.InvalidPayload,
-        }
+    // The parser's arena goes with `parsed`, so the strings are copied.
+    switch (parsed.value.aud) {
+        .none => {},
+        .one => |s| claims.aud = try allocator.dupe(u8, s),
+        .many => |items| {
+            const list = try allocator.alloc([]const u8, items.len);
+            var filled: usize = 0;
+            errdefer {
+                for (list[0..filled]) |e| allocator.free(e);
+                allocator.free(list);
+            }
+            for (items) |item| {
+                list[filled] = try allocator.dupe(u8, item.value.?);
+                filled += 1;
+            }
+            claims.aud_list = list;
+        },
     }
-    claims.exp = parsed.value.exp;
-    claims.nbf = parsed.value.nbf;
-    claims.iat = parsed.value.iat;
+    // A part of a second makes a token end earlier and begin later, not the reverse.
+    claims.exp = parsed.value.exp.down;
+    claims.nbf = parsed.value.nbf.up;
+    claims.iat = parsed.value.iat.down;
 
     // Keep the original payload bytes so callers can read custom
     // claims (everything outside the registered set above) without
@@ -791,12 +836,12 @@ fn parsePayload(allocator: Allocator, json: []const u8) !Claims {
 fn extractAlgorithmFromHeader(allocator: Allocator, json: []const u8) !?Algorithm {
     const parsed = std.json.parseFromSlice(HeaderJson, allocator, json, .{
         .ignore_unknown_fields = true,
-    }) catch return null;
+    }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null;
     defer parsed.deinit();
 
     // Extensions that have to be understood (RFC 7515, 4.1.11). None is.
     if (parsed.value.crit.there) return Error.InvalidHeader;
-    const alg_str = parsed.value.alg orelse return null;
+    const alg_str = parsed.value.alg.value orelse return null;
     return Algorithm.fromString(alg_str);
 }
 
@@ -812,7 +857,7 @@ pub fn quickSign(allocator: Allocator, subject: []const u8, issuer: []const u8, 
     try builder.setSubject(subject);
     try builder.setIssuer(issuer);
     builder.setIssuedAt(getUnixTimestamp());
-    builder.setExpiration(getUnixTimestamp() + expires_in_seconds);
+    builder.setExpiration(getUnixTimestamp() +| expires_in_seconds);
 
     return try builder.sign(algorithm, secret);
 }
@@ -1609,4 +1654,92 @@ test "a value that cannot be replaced for want of memory stays" {
             try std.testing.expectError(error.OutOfMemory, set(&x, "b"));
         };
     }
+}
+
+fn signedToken(allocator: Allocator, header: []const u8, payload: []const u8, key: []const u8) ![]u8 {
+    const h = try base64UrlEncode(allocator, header);
+    defer allocator.free(h);
+    const p = try base64UrlEncode(allocator, payload);
+    defer allocator.free(p);
+    const input = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ h, p });
+    defer allocator.free(input);
+    const mac = try signData(allocator, .HS256, key, input);
+    defer allocator.free(mac);
+    return std.fmt.allocPrint(allocator, "{s}.{s}", .{ input, mac });
+}
+
+test "claims of another JSON type than RFC 7519 gives them are refused" {
+    const allocator = std.testing.allocator;
+    const header = "{\"alg\":\"HS256\"}";
+    for ([_][]const u8{
+        "{\"sub\":[97,100,109,105,110]}", "{\"iss\":[120]}",                "{\"jti\":[120]}",
+        "{\"aud\":[[120]]}",              "{\"sub\":null}",                 "{\"iss\":1}",
+        "{\"exp\":\"99999999999\"}",      "{\"exp\":null}",                 "{\"nbf\":null}",
+        "{\"nbf\":\"1\"}",                "{\"iat\":\"1\"}",                "{\"exp\":true}",
+        "{\"exp\":1e300}",                "{\"exp\":[1]}",                  "{\"exp\":99999999999999999999}",
+        "{\"aud\":null}",                 "{\"aud\":99999999999999999999}", "{\"aud\":[99999999999999999999]}",
+        "{\"aud\":[null]}",               "{\"aud\":{}}",
+    }) |payload| {
+        const token = try signedToken(allocator, header, payload, "key");
+        defer allocator.free(token);
+        try std.testing.expectError(Error.InvalidPayload, quickVerify(allocator, token, .HS256, "key"));
+    }
+    for ([_][]const u8{ "{\"alg\":[72,83,50,53,54]}", "{\"alg\":null}", "{\"alg\":\"HS256\",\"typ\":[74]}" }) |h| {
+        const token = try signedToken(allocator, h, "{}", "key");
+        defer allocator.free(token);
+        try std.testing.expectError(Error.InvalidAlgorithm, quickVerify(allocator, token, .HS256, "key"));
+    }
+}
+
+test "times with a fraction are numbers too (RFC 7519, section 2)" {
+    const allocator = std.testing.allocator;
+    const token = try signedToken(allocator, "{\"alg\":\"HS256\"}", "{\"exp\":4000000000.5,\"nbf\":1.5,\"iat\":-1.5}", "key");
+    defer allocator.free(token);
+    var claims = try quickVerify(allocator, token, .HS256, "key");
+    defer claims.deinit();
+    try std.testing.expectEqual(4000000000, claims.exp.?);
+    try std.testing.expectEqual(2, claims.nbf.?);
+    try std.testing.expectEqual(-2, claims.iat.?);
+}
+
+test "an empty key neither signs nor verifies" {
+    const allocator = std.testing.allocator;
+    var builder = Builder.init(allocator);
+    defer builder.deinit();
+    try std.testing.expectError(Error.InvalidKey, builder.sign(.HS256, ""));
+    const token = try signedToken(allocator, "{\"alg\":\"HS256\"}", "{}", "");
+    defer allocator.free(token);
+    try std.testing.expectError(Error.InvalidKey, quickVerify(allocator, token, .HS256, ""));
+}
+
+test "claims that are not UTF-8 are not signed" {
+    const allocator = std.testing.allocator;
+    inline for (.{ Builder.setIssuer, Builder.setSubject, Builder.setAudience, Builder.setJwtId }) |set| {
+        var builder = Builder.init(allocator);
+        defer builder.deinit();
+        try set(&builder, "ad\xffmin");
+        try std.testing.expectError(Error.InvalidPayload, builder.sign(.HS256, "key"));
+    }
+}
+
+test "what is not base64url is InvalidToken, and quickSign takes any lifetime" {
+    const allocator = std.testing.allocator;
+    for ([_][]const u8{ "a.e30.AAAA", "*.e30.AAAA", "e30=.e30.AAAA" }) |token| {
+        try std.testing.expectError(Error.InvalidToken, quickVerify(allocator, token, .HS256, "key"));
+    }
+    const token = try quickSign(allocator, "s", "i", std.math.maxInt(i64), .HS256, "key");
+    defer allocator.free(token);
+    var claims = try quickVerify(allocator, token, .HS256, "key");
+    defer claims.deinit();
+}
+
+fn verifyAll(allocator: Allocator, token: []const u8) !void {
+    var claims = try quickVerify(allocator, token, .HS256, "key");
+    claims.deinit();
+}
+
+test "every allocation of a verification may fail" {
+    const token = try signedToken(std.testing.allocator, "{\"alg\":\"HS256\"}", "{\"iss\":\"i\",\"sub\":\"\\u0061\",\"aud\":[\"x\",\"y\"],\"jti\":\"j\",\"exp\":4e9}", "key");
+    defer std.testing.allocator.free(token);
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, verifyAll, .{token});
 }

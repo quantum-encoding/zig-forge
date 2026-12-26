@@ -95,9 +95,6 @@ const App = struct {
     }
 
     pub fn run(self: *Self) void {
-        // Initialize crypto tables
-        crypto.GF256.init();
-
         // Main loop
         while (self.running) {
             // Handle input
