@@ -1,0 +1,320 @@
+[
+ {
+  "file": "src/http/parser.zig",
+  "what": "words after the version",
+  "old": "if (parts.next() != null) return error.InvalidRequest;",
+  "new": ""
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "any method",
+  "old": "if (!isToken(r.method_name)) return error.InvalidRequest;",
+  "new": ""
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "two hosts",
+  "old": "hosts > 1 or",
+  "new": ""
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "no host",
+  "old": "(hosts == 0 and r.version == .http_1_1)",
+  "new": "false"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "any host",
+  "old": "if (hosts == 1 and !isHost(r.host)) return error.InvalidHost;",
+  "new": ""
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "any character in a target",
+  "old": "if (c <= ' ' or c >= 0x7f or c == '#' or c == '\\\\') return error.InvalidTarget;",
+  "new": "if (c == ' ') return error.InvalidTarget;"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "two lengths",
+  "old": "if (length != null) return error.ConflictingFraming;",
+  "new": ""
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "two codings",
+  "old": "    if (codings > 1) return error.UnsupportedEncoding;\n    // In HTTP",
+  "new": "    // In HTTP"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "length and chunks, or chunks in HTTP/1.0",
+  "old": "    if (codings == 1 and (length != null or r.version == .http_1_0)) return error.ConflictingFraming;\n    r.body = if (codings == 1) .chunked else if",
+  "new": "    r.body = if (codings == 1) .chunked else if"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "a response with length and chunks",
+  "old": "    if (codings == 1 and (length != null or r.version == .http_1_0)) return error.ConflictingFraming;\n    r.body = if (to_head",
+  "new": "    r.body = if (to_head"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "a response's lengths differ",
+  "old": "if (length != null and length.? != n) return error.InvalidContentLength;",
+  "new": ""
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "a body for HEAD",
+  "old": "if (to_head or ",
+  "new": "if ((to_head and r.status < 100) or "
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "Connection as one word",
+  "old": "!r.headers.lists(\"Connection\", \"close\")",
+  "new": "!std.ascii.eqlIgnoreCase(r.headers.get(\"Connection\") orelse \"\", \"close\")"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "headers named in Connection stay",
+  "old": "return headers.lists(\"Connection\", name);",
+  "new": "return headers.len > max_headers;"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "any header name",
+  "old": "!isToken(h.name) or ",
+  "new": ""
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "control characters in values",
+  "old": " or !isText(h.value)",
+  "new": ""
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "numbers by parseInt",
+  "old": "    if (text.len == 0) return null;\n    var n: usize = 0;",
+  "new": "    if (text.len != 0 and text[0] == '+') return parseDigits(text[1..], base);\n    var n: usize = 0;"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "parameters hide dots",
+  "old": "segment[0 .. std.mem.indexOfScalar(u8, segment, ';') orelse segment.len]",
+  "new": "segment"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "decoded once",
+  "old": "for (0..3) |_| {\n        len = decode",
+  "new": "for (0..1) |_| {\n        len = decode"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "dots",
+  "old": "if (hasDots(decoded[0..len])) return null;",
+  "new": ""
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "backslash",
+  "old": "if (c == '\\\\') '/' else c",
+  "new": "c"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "control characters in a path",
+  "old": "if (c < ' ' or c == 0x7f) return null;",
+  "new": ""
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "two slashes",
+  "old": "or (c == '/' and n != 0 and buf[n - 1] == '/')",
+  "new": ""
+ },
+ {
+  "file": "src/net.zig",
+  "what": "a chunk without its end",
+  "old": "if (try self.byte() != '\\r' or try self.byte() != '\\n') return error.InvalidChunk;",
+  "new": "_ = try self.byte(); _ = try self.byte();"
+ },
+ {
+  "file": "src/net.zig",
+  "what": "any trailer",
+  "old": "_ = http.parseHeader(text) catch return error.InvalidChunk;",
+  "new": ""
+ },
+ {
+  "file": "src/net.zig",
+  "what": "CR without LF ends a chunk's line",
+  "old": "if (try self.byte() != '\\n') return error.InvalidChunk;",
+  "new": "_ = try self.byte();"
+ },
+ {
+  "file": "src/net.zig",
+  "what": "control characters in a chunk's line",
+  "old": "if (!http.isText(line[0..len])) return error.InvalidChunk;",
+  "new": ""
+ },
+ {
+  "file": "src/net.zig",
+  "what": "blank after a chunk's size",
+  "old": "if (end == text.len) text else ",
+  "new": ""
+ },
+ {
+  "file": "src/net.zig",
+  "what": "the limit on chunks together",
+  "old": "if (size > limit - out.list.items.len) return error.TooLarge;",
+  "new": "if (size > limit) return error.TooLarge;"
+ },
+ {
+  "file": "src/net.zig",
+  "what": "the limit",
+  "old": "if (bytes.len > limit - self.list.items.len) return error.TooLarge;",
+  "new": "if (limit == 0) return error.TooLarge;"
+ },
+ {
+  "file": "src/net.zig",
+  "what": "the budget",
+  "old": "if (have < n) return error.Busy;",
+  "new": "if (have < n) return;"
+ },
+ {
+  "file": "src/net.zig",
+  "what": "the budget is not given back",
+  "old": "self.budget.give(self.list.capacity);",
+  "new": ""
+ },
+ {
+  "file": "src/net.zig",
+  "what": "the deadline",
+  "old": "if (now >= self.deadline) return error.Timeout;\n            if (waitFor(self.fd, events, @intCast(@min(self.deadline - now, tick_ms)))) return;",
+  "new": "if (waitFor(self.fd, events, @intCast(@min(self.deadline -| now, tick_ms)))) return;"
+ },
+ {
+  "file": "src/proxy/backend.zig",
+  "what": "a kept connection is not looked at",
+  "old": "if (isQuiet(fd)) return",
+  "new": "if (fd >= 0) return"
+ },
+ {
+  "file": "src/proxy/backend.zig",
+  "what": "no rest",
+  "old": "self.rests_until.store(net.nowMs() + self.config.rest_ms, .monotonic);",
+  "new": "{}"
+ },
+ {
+  "file": "src/proxy/backend.zig",
+  "what": "no end of the rest",
+  "old": "return net.nowMs() >= self.rests_until.load(.monotonic);",
+  "new": "return self.rests_until.load(.monotonic) == 0;"
+ },
+ {
+  "file": "src/proxy/backend.zig",
+  "what": "weights",
+  "old": "sum += b.config.weight;",
+  "new": "sum += self.weights / self.backends.items.len + b.config.weight * 0;"
+ },
+ {
+  "file": "src/lib.zig",
+  "what": "extra bytes from a backend",
+  "old": "return response.persistent and conn.isEmpty();",
+  "new": "return response.persistent;"
+ },
+ {
+  "file": "src/lib.zig",
+  "what": "closed backends are kept",
+  "old": "return response.persistent and conn.isEmpty();",
+  "new": "return conn.isEmpty();"
+ },
+ {
+  "file": "src/lib.zig",
+  "what": "another protocol",
+  "old": "if (r.status == 101) return error.InvalidResponse;",
+  "new": ""
+ },
+ {
+  "file": "src/lib.zig",
+  "what": "the client's word for its address",
+  "old": "if (std.ascii.startsWithIgnoreCase(name, \"X-Forwarded-\")) return true;",
+  "new": ""
+ },
+ {
+  "file": "src/lib.zig",
+  "what": "names with _",
+  "old": "if (std.mem.indexOfScalar(u8, name, '_') != null) return true;",
+  "new": ""
+ },
+ {
+  "file": "src/lib.zig",
+  "what": "X-Real-IP",
+  "old": "\"X-Real-IP\", ",
+  "new": ""
+ },
+ {
+  "file": "src/lib.zig",
+  "what": "TRACE",
+  "old": "request.method == .CONNECT or request.method == .TRACE",
+  "new": "request.method == .CONNECT"
+ },
+ {
+  "file": "src/lib.zig",
+  "what": "the limit for each client",
+  "old": "if (same < self.config.max_per_client) free else null",
+  "new": "free"
+ },
+ {
+  "file": "src/lib.zig",
+  "what": "a body after HEAD",
+  "old": "if (!is_head.*) try writeAll(out, &.{s.body});",
+  "new": "try writeAll(out, &.{s.body});"
+ },
+ {
+  "file": "src/lib.zig",
+  "what": "no 100 Continue",
+  "old": "if (wanted and fits and client.isEmpty())",
+  "new": "if (wanted and fits and !client.isEmpty())"
+ },
+ {
+  "file": "src/lib.zig",
+  "what": "100 Continue for too much",
+  "old": "request.body.length <= self.config.max_body",
+  "new": "true"
+ },
+ {
+  "file": "src/proxy/router.zig",
+  "what": "hosts with port",
+  "old": "request.host[0..end]",
+  "new": "request.host[0..@max(end, request.host.len)]"
+ },
+ {
+  "file": "src/proxy/router.zig",
+  "what": "hosts by case",
+  "old": "std.ascii.lowerString(&lower[1], host)",
+  "new": "host"
+ },
+ {
+  "file": "src/proxy/router.zig",
+  "what": "a pattern's ends overlap",
+  "old": "if (value.len < prefix.len + suffix.len) return false;",
+  "new": ""
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "a broken escape ends the second look",
+  "old": "} else if (strict) return null;",
+  "new": "} else if (strict or i != 0) return null;"
+ },
+ {
+  "file": "src/http/parser.zig",
+  "what": "broken escapes in a path",
+  "old": "} else if (strict) return null;",
+  "new": "} else if (strict and i == 0) return null;"
+ }
+]

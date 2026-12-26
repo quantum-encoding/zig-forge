@@ -4,8 +4,7 @@
 //!   "listen": { "addr": "0.0.0.0", "port": 8080 },
 //!   "backends": { "api": [{ "host": "10.0.0.1", "port": 8001 }] },
 //!   "routes": [
-//!     { "path": "/api/", "backend": "api" },
-//!     { "path": "/edge/", "wasm": "functions/handler.wasm" }
+//!     { "path": "/api/", "backend": "api" }
 //!   ]
 //! }
 //!
@@ -28,8 +27,7 @@ pub const Server = struct {
 
 pub const RouteEntry = struct {
     path: []const u8,
-    backend: ?[]const u8 = null,
-    wasm: ?[]const u8 = null,
+    backend: []const u8,
 };
 
 pub const Config = struct {
@@ -49,16 +47,12 @@ pub fn apply(config: Config, server: *proxy.ProxyServer) !void {
         if (entry.value_ptr.len == 0) return error.EmptyBackend;
         const pool = try server.createPool(entry.key_ptr.*);
         for (entry.value_ptr.*) |s| {
-            _ = try proxy.backend.parseAddr(s.host, s.port);
             try pool.addBackend(.{ .id = entry.key_ptr.*, .host = s.host, .port = s.port, .weight = s.weight });
         }
     }
     for (config.routes) |route| {
-        if ((route.backend == null) == (route.wasm == null)) return error.RouteNeedsOneTarget;
-        if (route.backend) |name| {
-            const pool = server.getPool(name) orelse return error.UnknownBackend;
-            try server.getRouter().addPrefix(route.path, pool);
-        } else try server.getRouter().addWasm(route.path, route.wasm.?);
+        const pool = server.getPool(route.backend) orelse return error.UnknownBackend;
+        try server.getRouter().addPrefix(route.path, pool);
     }
 }
 
@@ -80,7 +74,7 @@ test "backends and routes come from the file" {
         \\{ "listen": { "addr": "127.0.0.1", "port": 9000 },
         \\  "backends": { "api": [{ "host": "10.0.0.1", "port": 8001, "weight": 50 }, { "host": "10.0.0.2", "port": 8002 }],
         \\                "web": [{ "host": "10.0.0.3", "port": 80 }] },
-        \\  "routes": [{ "path": "/api/", "backend": "api" }, { "path": "/edge/", "wasm": "h.wasm" }] }
+        \\  "routes": [{ "path": "/api/", "backend": "api" }, { "path": "/", "backend": "web" }] }
     );
     try testing.expectEqualStrings("127.0.0.1", config.listen.addr.?);
     try testing.expectEqual(9000, config.listen.port.?);
@@ -93,19 +87,16 @@ test "backends and routes come from the file" {
     try testing.expectEqualStrings("10.0.0.1", api.backends.items[0].config.host);
     try testing.expectEqual(8002, api.backends.items[1].config.port);
 
-    var parser = proxy.Parser.init("GET /api/x HTTP/1.1\r\nHost: a\r\n\r\n");
-    const api_request = try parser.parseRequest();
-    try testing.expectEqual(api, server.getRouter().getTarget(&api_request).?.backend);
-    parser = .init("GET /edge/x HTTP/1.1\r\nHost: a\r\n\r\n");
-    const edge_request = try parser.parseRequest();
-    try testing.expectEqualStrings("h.wasm", server.getRouter().getTarget(&edge_request).?.wasm.module_path);
+    try testing.expectEqual(50, api.backends.items[0].config.weight);
+    try testing.expectEqual(api, server.getRouter().getTarget(&.{ .path = "/api/x" }).?.backend);
+    try testing.expectEqual(server.getPool("web").?, server.getRouter().getTarget(&.{ .path = "/x" }).?.backend);
 }
 
 test "a file that cannot be followed is refused" {
     try expectRefused(error.UnknownBackend,
         \\{ "backends": { "a": [{ "host": "10.0.0.1", "port": 1 }] }, "routes": [{ "path": "/", "backend": "b" }] }
     );
-    try expectRefused(error.RouteNeedsOneTarget,
+    try expectRefused(error.MissingField,
         \\{ "routes": [{ "path": "/" }] }
     );
     try expectRefused(error.EmptyBackend,
@@ -113,6 +104,12 @@ test "a file that cannot be followed is refused" {
     );
     try expectRefused(error.InvalidAddress,
         \\{ "backends": { "a": [{ "host": "example.com", "port": 1 }] } }
+    );
+    try expectRefused(error.InvalidWeight,
+        \\{ "backends": { "a": [{ "host": "10.0.0.1", "port": 1, "weight": 0 }] } }
+    );
+    try expectRefused(error.UnknownField,
+        \\{ "routes": [{ "path": "/", "wasm": "x" }] }
     );
     try expectRefused(error.UnknownField,
         \\{ "backend": {} }

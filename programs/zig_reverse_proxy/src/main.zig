@@ -1,32 +1,4 @@
-//! Quantum Edge Proxy - CLI
-//!
-//! High-performance reverse proxy with WASM edge function support.
-//!
-//! Usage:
-//!   edge-proxy [options]
-//!
-//! Options:
-//!   -c, --config <file>   Configuration file path
-//!   -p, --port <port>     Listen port (default: 8080)
-//!   -b, --bind <addr>     Bind address (default: 0.0.0.0)
-//!   -w, --workers <n>     Worker thread count (0 = auto)
-//!   -v, --verbose         Enable verbose logging
-//!   -h, --help            Show this help message
-//!
-//! Configuration file format (JSON):
-//! {
-//!   "listen": { "addr": "0.0.0.0", "port": 8080 },
-//!   "backends": {
-//!     "api": [
-//!       { "host": "10.0.0.1", "port": 8001, "weight": 100 },
-//!       { "host": "10.0.0.2", "port": 8002, "weight": 100 }
-//!     ]
-//!   },
-//!   "routes": [
-//!     { "path": "/api/", "backend": "api" },
-//!     { "path": "/edge/", "wasm": "functions/handler.wasm" }
-//!   ]
-//! }
+//! edge-proxy: the command line of the reverse proxy.
 
 const std = @import("std");
 const proxy = @import("proxy");
@@ -39,8 +11,6 @@ const CliConfig = struct {
     config_file: ?[]const u8 = null,
     listen_port: ?u16 = null,
     listen_addr: ?[]const u8 = null,
-    worker_threads: u32 = 0,
-    verbose: bool = false,
 };
 
 // =============================================================================
@@ -74,15 +44,13 @@ pub fn main(init: std.process.Init) !void {
     const listen_addr = cli.listen_addr orelse listen.addr orelse "0.0.0.0";
     const listen_port = cli.listen_port orelse listen.port orelse 8080;
 
-    std.log.info("Quantum Edge Proxy starting...", .{});
+    std.log.info("edge-proxy starting", .{});
     std.log.info("Listen: {s}:{d}", .{ listen_addr, listen_port });
 
     // Create server
     var server = proxy.ProxyServer.init(allocator, .{
         .listen_addr = listen_addr,
         .listen_port = listen_port,
-        .worker_threads = cli.worker_threads,
-        .access_log = cli.verbose,
     });
     defer server.deinit();
 
@@ -129,11 +97,6 @@ fn parseArgs(minimal_args: anytype) !CliConfig {
             config.listen_port = std.fmt.parseInt(u16, port_str, 10) catch return error.InvalidPort;
         } else if (std.mem.eql(u8, arg, "-b") or std.mem.eql(u8, arg, "--bind")) {
             config.listen_addr = args.next() orelse return error.MissingArgument;
-        } else if (std.mem.eql(u8, arg, "-w") or std.mem.eql(u8, arg, "--workers")) {
-            const workers_str = args.next() orelse return error.MissingArgument;
-            config.worker_threads = std.fmt.parseInt(u32, workers_str, 10) catch return error.InvalidWorkers;
-        } else if (std.mem.eql(u8, arg, "-v") or std.mem.eql(u8, arg, "--verbose")) {
-            config.verbose = true;
         } else {
             std.log.err("Unknown argument: {s}", .{arg});
             return error.UnknownArgument;
@@ -145,7 +108,7 @@ fn parseArgs(minimal_args: anytype) !CliConfig {
 
 fn printUsage() void {
     const usage =
-        \\Quantum Edge Proxy - High-performance reverse proxy with WASM edge functions
+        \\edge-proxy: an HTTP/1.1 reverse proxy
         \\
         \\Usage:
         \\  edge-proxy [options]
@@ -154,13 +117,11 @@ fn printUsage() void {
         \\  -c, --config <file>   Configuration file path (JSON)
         \\  -p, --port <port>     Listen port (default: 8080)
         \\  -b, --bind <addr>     Bind address (default: 0.0.0.0)
-        \\  -w, --workers <n>     Worker thread count (0 = auto)
-        \\  -v, --verbose         Enable verbose logging
         \\  -h, --help            Show this help message
         \\
         \\Examples:
         \\  edge-proxy -p 80 -c /etc/proxy/config.json
-        \\  edge-proxy -b 127.0.0.1 -p 8080 -v
+        \\  edge-proxy -b 127.0.0.1 -p 8080
         \\
         \\Configuration file format (JSON):
         \\  {
@@ -169,8 +130,7 @@ fn printUsage() void {
         \\      "api": [{ "host": "10.0.0.1", "port": 8001 }]
         \\    },
         \\    "routes": [
-        \\      { "path": "/api/", "backend": "api" },
-        \\      { "path": "/edge/", "wasm": "functions/handler.wasm" }
+        \\      { "path": "/api/", "backend": "api" }
         \\    ]
         \\  }
         \\
@@ -193,7 +153,6 @@ fn setupDefaultRoutes(server: *proxy.ProxyServer) !void {
     try pool.addBackend(.{
         .host = "127.0.0.1",
         .port = 8081,
-        .health_check_path = "/health",
     });
 
     // Setup routes
@@ -230,7 +189,6 @@ fn printRoutes(server: *proxy.ProxyServer) void {
     for (router_inst.routes.items) |route| {
         const target_type: []const u8 = switch (route.target) {
             .backend => "backend",
-            .wasm => "wasm",
             .static => "static",
             .redirect => "redirect",
         };
@@ -257,8 +215,6 @@ fn setupSignalHandlers() void {
 
 fn handleSignal(sig: std.posix.SIG) callconv(.c) void {
     _ = sig;
-    std.log.info("Received shutdown signal", .{});
-
     if (global_server) |server| {
         server.stop();
     }
