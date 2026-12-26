@@ -50,6 +50,8 @@ const Disk = struct {
     yeses: ?usize = null,
     /// Answers "yes" that the kernel still gives.
     yes: usize = std.math.maxInt(usize),
+    /// The folder is flushed after each name taken out of it, as a change of its own.
+    flush_each: bool = false,
 
     const total = 6000;
 
@@ -81,7 +83,10 @@ const Disk = struct {
 
     /// The power comes back.
     fn restart(d: *Disk) !void {
-        const lean = d.r.uintLessThan(u8, 5); // 0: all is there, 1: only what was flushed
+        return d.restartWith(d.r.uintLessThan(u8, 5));
+    }
+    /// 0: all is there, 1: only what was flushed.
+    fn restartWith(d: *Disk, lean: u8) !void {
         for (d.data, d.safe) |*x, *y| {
             if (!d.kept(lean)) x.* = y.*;
             y.* = x.*;
@@ -322,6 +327,7 @@ const Disk = struct {
         _ = d.inodes.items[p].names.orderedRemove(name);
         if (d.inodes.items[p].names.count() % 8 == 0) d.names -|= 1;
         for (n.now.blocks) |b| d.used[b] = false;
+        if (d.flush_each) try syncDir(ctx, vfs.parentOf(path));
     }
     fn unlink(ctx: *anyopaque, path: []const u8) Error!void {
         return take(ctx, path, false);
@@ -624,6 +630,8 @@ const Life = struct {
     /// Somebody or something puts a thing there that zpkg did not write, or damages what no state names.
     fn odd(l: *Life) !void {
         const d = l.d;
+        // Where files share blocks, damage to one is damage to another, perhaps to what runs.
+        if (!d.word) return;
         const size = d.size;
         d.size = Disk.total;
         defer d.size = size;
@@ -831,6 +839,74 @@ fn life(gpa: Allocator, seed: u64) !void {
     }
     errdefer std.debug.print("seed {d}, at the end\n", .{seed});
     try l.back();
+}
+
+/// How gc's deletions could be flushed.
+const Flush = enum { none, tops_at_end, each, each_and_next, next };
+
+/// gc, stopped at a change or not; then, the machine still on, an install; then the power fails, and only what was
+/// flushed is there. Returns how many blocks two files have, or null when gc was done before `stop`.
+fn afterGc(gpa: Allocator, how: Flush, stop: ?usize, fails: bool) !?usize {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng: std.Random.DefaultPrng = .init(1);
+    var d: Disk = try .init(a, prng.random(), Disk.total);
+    var l: Life = .{ .a = a, .d = &d, .repo = try .init(a), .loader = false };
+    try l.repo.publish(&.{ world.hello1, world.lib1 });
+    for ([_][]const u8{ "run", "etc" }) |f| try d.fs().mkdirNew(f);
+    try d.fs().syncDir("");
+    var c = l.client();
+    try c.setUp(l.repo.root);
+    var u = try c.refresh(l.repo.fetcher());
+    _ = try c.install(&u, &.{.{ .name = "hello" }});
+    for ([_]world.Spec{ world.lib2, world.hello2 }) |s| {
+        try l.repo.publish(&.{s});
+        u = try c.refresh(l.repo.fetcher());
+        _ = try c.upgrade(&u);
+    }
+    // Only gc's own deletions are looked at.
+    try flushAll(&d, 0);
+
+    d.flush_each = how == .each or how == .each_and_next;
+    if (stop) |n| d.left = n;
+    d.kills = !fails;
+    if (c.collect()) |_| {} else |e| if (!d.hit) return e;
+    if (stop != null and !d.hit) return null;
+    d.calm();
+    d.flush_each = false;
+    if (how == .tops_at_end and stop == null) for ([_][]const u8{ "zpkg/gen", "zpkg/store", "zpkg/plan", "zpkg/dl" }) |f| try d.fs().syncDir(f);
+    if (how == .next or how == .each_and_next) try flushAll(&d, 0);
+
+    // The next operation: a file in a folder that gc deletes nothing from, as meta/ and /etc are.
+    const f = try d.fs().createNew("etc/new", 0o644);
+    try d.fs().write(f, 0, &@as([bs * 100]u8, @splat('n')));
+    try d.fs().sync(f);
+    try d.fs().syncDir("etc");
+    try d.restartWith(1);
+    return try d.mount();
+}
+fn flushAll(d: *Disk, at: u32) !void {
+    const n = &d.inodes.items[at];
+    n.safe_names = try n.names.clone(d.a);
+    for (n.names.values()) |i| try flushAll(d, i);
+}
+
+test "which flushes keep gc's deletions from coming back with blocks of others" {
+    for (std.enums.values(Flush)) |how| {
+        std.debug.print("{t}: gc done: {?d} blocks twice", .{ how, try afterGc(std.testing.allocator, how, null, false) });
+        for ([_]bool{ false, true }) |fails| {
+            var stops: usize = 0;
+            var bad: usize = 0;
+            var worst: usize = 0;
+            while (try afterGc(std.testing.allocator, how, stops, fails)) |n| : (stops += 1) {
+                bad += @intFromBool(n != 0);
+                worst = @max(worst, n);
+            }
+            std.debug.print("; {s} at each of {d} changes: {d} bad, at most {d} blocks", .{ if (fails) "an error" else "killed", stops, bad, worst });
+        }
+        std.debug.print("\n", .{});
+    }
 }
 
 test "second opinion: nothing but leftovers goes, in the lives of 300 machines" {
