@@ -55,6 +55,7 @@ pub fn execute(
         const msg = switch (err) {
             error.Timeout => "Command timed out",
             error.ForkFailed => "Failed to execute command",
+            error.NoDirectory => "Working directory cannot be opened",
             else => "Command execution failed",
         };
         return types.ToolOutput.error_result(allocator, msg);
@@ -130,12 +131,8 @@ fn runCommand(
 
     if (argv_storage.items.len == 0) return error.ForkFailed;
 
-    // Null-terminate work_dir for chdir(2). Allocating in the
-    // parent (not the child) keeps the post-fork window free of
-    // allocator calls — async-signal-safety best-effort.
-    const work_dir_z = try allocator.allocSentinel(u8, work_dir.len, 0);
-    defer allocator.free(work_dir_z);
-    @memcpy(work_dir_z, work_dir);
+    const cwd = sandbox.files().openDirectory(work_dir) catch return error.NoDirectory;
+    defer security.beneath.close(cwd);
 
     const env = try sandbox.environment(allocator);
     defer allocator.free(env);
@@ -172,7 +169,7 @@ fn runCommand(
         _ = std.c.close(stderr_pipe[1]);
 
         // Change to working directory
-        if (std.c.chdir(work_dir_z.ptr) != 0) {
+        if (std.c.fchdir(cwd) != 0) {
             std.c._exit(1);
         }
 

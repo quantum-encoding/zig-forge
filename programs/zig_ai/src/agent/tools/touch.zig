@@ -8,6 +8,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
+const beneath = security.beneath;
 
 pub const TouchArgs = struct {
     path: []const u8,
@@ -30,18 +31,9 @@ pub fn execute(
     };
     defer allocator.free(canonical_path);
 
-    const path_z = try allocator.allocSentinel(u8, canonical_path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, canonical_path);
-
-    // Open in append mode - creates if doesn't exist, doesn't truncate if it does
-    const file = std.c.fopen(path_z.ptr, "ab") orelse {
-        return types.ToolOutput.error_result(allocator, "Cannot create or open file");
+    touch(sandbox.files(), canonical_path) catch |err| {
+        return types.ToolOutput.error_result(allocator, beneath.message(err));
     };
-    _ = std.c.fclose(file);
-
-    // Update timestamp by opening again (utimes not available in Zig 0.16 C bindings)
-    // The fopen above already updates atime; re-opening with "ab" is sufficient
 
     const result = try std.fmt.allocPrint(allocator, "Touched: {s}", .{canonical_path});
     return types.ToolOutput{
@@ -50,6 +42,17 @@ pub fn execute(
         .allocator = allocator,
     };
 }
+
+fn touch(files: beneath.Root, path: []const u8) beneath.Error!void {
+    const place = try files.place(path);
+    defer place.deinit();
+    const fd = try beneath.openToWrite(place.dir, place.name(), false);
+    defer beneath.close(fd);
+    // Null means the present time.
+    if (futimens(fd, null) != 0) return error.WriteFailed;
+}
+
+extern "c" fn futimens(fd: c_int, times: ?*const [2]std.c.timespec) c_int;
 
 /// Parse arguments from JSON
 pub fn parseArgs(allocator: std.mem.Allocator, json_str: []const u8) !TouchArgs {

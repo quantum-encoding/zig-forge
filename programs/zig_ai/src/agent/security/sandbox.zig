@@ -9,10 +9,12 @@ const builtin = @import("builtin");
 const path_validator = @import("path_validator.zig");
 const command_validator = @import("command_validator.zig");
 const process = @import("process.zig");
+const beneath = @import("beneath.zig");
 
 pub const SandboxError = error{
     PathOutsideSandbox,
     PathNotWritable,
+    InvalidPath,
     CommandNotAllowed,
     BannedPatternMatch,
     SandboxInitFailed,
@@ -170,7 +172,8 @@ pub const Sandbox = struct {
             return switch (err) {
                 path_validator.PathError.PathOutsideSandbox => SandboxError.PathOutsideSandbox,
                 path_validator.PathError.PathContainsNullByte => SandboxError.PathOutsideSandbox,
-                else => SandboxError.OutOfMemory,
+                error.OutOfMemory => SandboxError.OutOfMemory,
+                else => SandboxError.InvalidPath,
             };
         };
     }
@@ -202,6 +205,11 @@ pub const Sandbox = struct {
         errdefer self.allocator.free(entry);
         if (!self.isWritable(entry) or self.path_val.holdsReadonly(entry)) return SandboxError.PathNotWritable;
         return entry;
+    }
+
+    /// Where the tools open what was validated.
+    pub fn files(self: *const Sandbox) beneath.Root {
+        return .{ .path = self.path_val.canonical_root };
     }
 
     /// Validate a command against security rules

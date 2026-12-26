@@ -8,6 +8,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
+const beneath = security.beneath;
 
 pub const RmArgs = struct {
     path: []const u8,
@@ -42,94 +43,54 @@ pub fn execute(
         return types.ToolOutput.error_result(allocator, "Refusing to remove sandbox root directory");
     }
 
-    // Check if target exists and its type
-    const path_z = try allocator.allocSentinel(u8, canonical_path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, canonical_path);
-
-    const is_dir = !security.isLink(path_z.ptr) and isDirectory(path_z.ptr);
-
-    if (is_dir) {
-        if (!args.recursive) {
-            return types.ToolOutput.error_result(allocator, "Cannot remove directory without recursive flag");
+    var removed: usize = 0;
+    remove(sandbox.files(), canonical_path, args.recursive, &removed) catch |err| {
+        if (err == error.NotFound and args.force and removed == 0) {
+            return types.ToolOutput.success_result(allocator, "Nothing to remove");
         }
+        if (removed == 0) return types.ToolOutput.error_result(allocator, switch (err) {
+            error.NotFound => "File does not exist",
+            error.IsDirectory => "Cannot remove directory without recursive flag",
+            else => "Failed to remove",
+        });
+        const msg = try std.fmt.allocPrint(allocator, "Failed to remove directory (removed {d} items before the error)", .{removed});
+        defer allocator.free(msg);
+        return types.ToolOutput.error_result(allocator, msg);
+    };
 
-        var removed: usize = 0;
-        removeDirectoryRecursive(allocator, canonical_path, &removed, 0) catch |err| {
-            const msg = try std.fmt.allocPrint(allocator, "Failed to remove directory (removed {d} items before error: {any})", .{ removed, err });
-            return types.ToolOutput{
-                .success = false,
-                .content = try allocator.dupe(u8, ""),
-                .error_message = msg,
-                .allocator = allocator,
-            };
-        };
-
-        const result = try std.fmt.allocPrint(allocator, "Removed directory and {d} items: {s}", .{ removed, canonical_path });
-        return types.ToolOutput{
-            .success = true,
-            .content = result,
-            .allocator = allocator,
-        };
-    } else {
-        if (std.c.unlink(path_z.ptr) != 0 and !args.force) {
-            return types.ToolOutput.error_result(allocator, if (std.c.errno(-1) == .NOENT) "File does not exist" else "Failed to remove file");
-        }
-
-        const result = try std.fmt.allocPrint(allocator, "Removed: {s}", .{canonical_path});
-        return types.ToolOutput{
-            .success = true,
-            .content = result,
-            .allocator = allocator,
-        };
-    }
+    const result = if (removed == 1)
+        try std.fmt.allocPrint(allocator, "Removed: {s}", .{canonical_path})
+    else
+        try std.fmt.allocPrint(allocator, "Removed directory and {d} items: {s}", .{ removed - 1, canonical_path });
+    return types.ToolOutput{
+        .success = true,
+        .content = result,
+        .allocator = allocator,
+    };
 }
 
-fn isDirectory(path: [*:0]const u8) bool {
-    const dir = std.c.opendir(path) orelse return false;
-    _ = std.c.closedir(dir);
-    return true;
+const Error = beneath.Error || error{Failed};
+
+fn remove(files: beneath.Root, path: []const u8, recursive: bool, removed: *usize) Error!void {
+    const place = try files.place(path);
+    defer place.deinit();
+    const what = beneath.info(place.dir, place.name()) orelse return error.NotFound;
+    if (what.kind == .directory and !recursive) return error.IsDirectory;
+    try removeAt(place.dir, place.name(), what.kind, removed, 0);
 }
 
-fn removeDirectoryRecursive(
-    allocator: std.mem.Allocator,
-    dir_path: []const u8,
-    removed: *usize,
-    depth: u32,
-) !void {
-    if (depth > 20) return error.ExecutionFailed;
-    if (removed.* > 10000) return error.ExecutionFailed; // Safety cap
-
-    const dir_z = try allocator.allocSentinel(u8, dir_path.len, 0);
-    defer allocator.free(dir_z);
-    @memcpy(dir_z, dir_path);
-
-    const dir = std.c.opendir(dir_z.ptr) orelse return error.ExecutionFailed;
-    defer _ = std.c.closedir(dir);
-
-    while (std.c.readdir(dir)) |entry| {
-        if (removed.* > 10000) return error.ExecutionFailed;
-
-        const name = std.mem.span(@as([*:0]const u8, @ptrCast(&entry.name)));
-        if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
-
-        const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, name });
-        defer allocator.free(full_path);
-
-        const fp_z = try allocator.allocSentinel(u8, full_path.len, 0);
-        defer allocator.free(fp_z);
-        @memcpy(fp_z, full_path);
-
-        if (!security.isLink(fp_z.ptr) and isDirectory(fp_z.ptr)) {
-            try removeDirectoryRecursive(allocator, full_path, removed, depth + 1);
-        } else {
-            if (std.c.unlink(fp_z.ptr) != 0) return error.ExecutionFailed;
-            removed.* += 1;
+/// A link goes itself, and what it points to stays.
+fn removeAt(dir: c_int, name: [:0]const u8, kind: beneath.Kind, removed: *usize, depth: u32) Error!void {
+    if (depth > 20 or removed.* > 10000) return error.Failed; // Safety cap
+    if (kind == .directory) {
+        const names = try beneath.Names.at(dir, name);
+        defer names.deinit();
+        while (names.next()) |n| {
+            const what = beneath.info(names.fd, n) orelse return error.Failed;
+            try removeAt(names.fd, n, what.kind, removed, depth + 1);
         }
     }
-
-    // Remove the now-empty directory
-    if (std.c.rmdir(dir_z.ptr) != 0) return error.ExecutionFailed;
+    if (std.c.unlinkat(dir, name, if (kind == .directory) std.c.AT.REMOVEDIR else 0) != 0) return error.Failed;
     removed.* += 1;
 }
 

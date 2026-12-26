@@ -9,6 +9,7 @@ const builtin = @import("builtin");
 const types = @import("types.zig");
 const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
+const beneath = security.beneath;
 
 pub const TrashFileArgs = struct {
     path: []const u8,
@@ -33,27 +34,17 @@ pub fn execute(
     };
     defer allocator.free(canonical_path);
 
-    // Check file exists by trying to open it
-    const path_z = try allocator.allocSentinel(u8, canonical_path.len, 0);
-    defer allocator.free(path_z);
-    @memcpy(path_z, canonical_path);
-
-    // Try to open the file to verify it exists and is readable
-    const file = std.c.fopen(path_z.ptr, "rb");
-    if (file == null) {
+    const place = sandbox.files().place(canonical_path) catch |err| {
+        return types.ToolOutput.error_result(allocator, beneath.message(err));
+    };
+    defer place.deinit();
+    const what = beneath.info(place.dir, place.name()) orelse {
         return types.ToolOutput.error_result(allocator, "File does not exist - it may have already been deleted or moved to trash");
-    }
-    _ = std.c.fclose(file.?);
-
-    // Check if it's a directory by trying to open as directory
-    const dir = std.c.opendir(path_z.ptr);
-    if (dir != null) {
-        _ = std.c.closedir(dir.?);
-        return types.ToolOutput.error_result(allocator, "Path is a directory, not a file");
-    }
+    };
+    if (what.kind == .directory) return types.ToolOutput.error_result(allocator, "Path is a directory, not a file");
 
     // Move to trash based on platform
-    const result = moveToTrash(allocator, canonical_path, path_z.ptr);
+    const result = moveToTrash(allocator, &place);
 
     if (result) |trash_path| {
         defer allocator.free(trash_path);
@@ -80,172 +71,79 @@ const TrashError = error{
 };
 
 /// Move file to trash - platform specific
-fn moveToTrash(allocator: std.mem.Allocator, path: []const u8, path_z: [*:0]const u8) TrashError![]const u8 {
-    if (comptime builtin.os.tag == .macos) {
-        return moveToTrashMacOS(allocator, path, path_z);
-    } else if (comptime builtin.os.tag == .linux) {
-        return moveToTrashLinux(allocator, path);
-    } else {
-        return error.TrashNotSupported;
-    }
+fn moveToTrash(allocator: std.mem.Allocator, place: *const beneath.Place) TrashError![]const u8 {
+    return switch (builtin.os.tag) {
+        .macos => moveToTrashMacOS(allocator, place),
+        // The freedesktop.org place
+        .linux => moveToTrashManual(allocator, place, "/.local/share/Trash/files"),
+        else => error.TrashNotSupported,
+    };
 }
 
-// PATH-resolved exec. std.c in Zig 0.16 only exposes execve; declare
-// execvp directly so we can spawn `trash` without spelling the full
-// `/usr/local/bin/trash` (or wherever Homebrew installs it).
-extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
-
-/// macOS: Use 'trash' command if available, otherwise mv to ~/.Trash.
-///
-/// Audit (SHELL-CHILD): the previous implementation built
-/// `trash "<path>" 2>/dev/null` as a shell string with the path
-/// interpolated via allocPrint, then ran `/bin/sh -c <string>`.
-/// That's an RCE primitive: a path containing `"` breaks out of the
-/// quoted segment (`trash "a"; rm -rf $HOME #" 2>/dev/null`). The
-/// agent never controls the path argument directly — it goes
-/// through trash_file's sandbox validation — but defense in depth
-/// means we don't TRUST that property; we eliminate the shell.
-///
-/// The new version execs `trash` directly with argv = `["trash",
-/// path]`. The `2>/dev/null` is replaced by an in-Zig dup2 of
-/// `/dev/null` onto fd 2 in the child, after fork but before exec.
-/// Both operations (open + dup2) are async-signal-safe and need no
-/// allocator state.
-fn moveToTrashMacOS(allocator: std.mem.Allocator, path: []const u8, path_z: [*:0]const u8) TrashError![]const u8 {
-    // Null-terminated argv strings allocated in the parent so the
-    // post-fork window does not touch the allocator. The program
-    // name is a literal so it doesn't need dup'ing.
-    const path_arg_z = allocator.allocSentinel(u8, path.len, 0) catch return error.OutOfMemory;
-    defer allocator.free(path_arg_z);
-    @memcpy(path_arg_z, path);
-
-    const argv = [_:null]?[*:0]const u8{ "trash", path_arg_z.ptr, null };
+/// With the `trash` command where there is one, which gets the bare name in the open directory;
+/// otherwise into ~/.Trash.
+fn moveToTrashMacOS(allocator: std.mem.Allocator, place: *const beneath.Place) TrashError![]const u8 {
+    // Behind ./ a name can't be an option.
+    const arg = std.fmt.allocPrintSentinel(allocator, "./{s}", .{place.name()}, 0) catch return error.OutOfMemory;
+    defer allocator.free(arg);
+    const argv = [_:null]?[*:0]const u8{ "trash", arg.ptr };
 
     const pid = std.c.fork();
-    if (pid < 0) {
-        // Fork failed, fall back to manual move
-        return moveToTrashManual(allocator, path, path_z, "/.Trash");
-    }
-
     if (pid == 0) {
-        // Child process. Replicate the `2>/dev/null` shell redirect
-        // by opening /dev/null and dup2'ing it onto fd 2. If the
-        // open fails we let stderr stay on the inherited fd — the
-        // exit code still drives the parent's decision.
-        const devnull_fd = std.c.open("/dev/null", .{ .ACCMODE = .WRONLY }, @as(std.c.mode_t, 0));
-        if (devnull_fd >= 0) {
-            _ = std.c.dup2(devnull_fd, 2);
-            _ = std.c.close(devnull_fd);
-        }
-        _ = execvp("trash", &argv);
-        std.c.exit(127);
+        const none = std.c.open("/dev/null", .{ .ACCMODE = .WRONLY }, @as(std.c.mode_t, 0));
+        _ = std.c.dup2(none, 1);
+        _ = std.c.dup2(none, 2);
+        if (std.c.fchdir(place.dir) == 0) _ = security.process.execvp("trash", &argv);
+        std.c._exit(127);
     }
-
-    // Parent: wait for child
-    var status: c_int = 0;
-    _ = std.c.waitpid(pid, &status, 0);
-
-    const exit_code = (status >> 8) & 0xFF;
-    if (exit_code == 0) {
-        // Success with trash command
-        const result = std.fmt.allocPrint(allocator, "~/.Trash/{s}", .{std.fs.path.basename(path)}) catch return error.OutOfMemory;
-        return result;
+    if (pid > 0) {
+        var status: c_int = 0;
+        _ = std.c.waitpid(pid, &status, 0);
+        if (status == 0) return std.fmt.allocPrint(allocator, "~/.Trash/{s}", .{place.name()}) catch error.OutOfMemory;
     }
-
-    // Fall back to manual ~/.Trash move
-    return moveToTrashManual(allocator, path, path_z, "/.Trash");
+    return moveToTrashManual(allocator, place, "/.Trash");
 }
 
-/// Linux: Use freedesktop.org trash spec (~/.local/share/Trash)
-fn moveToTrashLinux(allocator: std.mem.Allocator, path: []const u8) TrashError![]const u8 {
-    const path_z = allocator.allocSentinel(u8, path.len, 0) catch return error.OutOfMemory;
-    defer allocator.free(path_z);
-    @memcpy(path_z, path);
+/// Moves the file into a directory of the user's home, under a name with the time that isn't
+/// taken there.
+fn moveToTrashManual(allocator: std.mem.Allocator, place: *const beneath.Place, suffix: []const u8) TrashError![]const u8 {
+    const home = std.mem.span(std.c.getenv("HOME") orelse return error.TrashFailed);
+    const dir_path = std.fmt.allocPrintSentinel(allocator, "{s}{s}", .{ home, suffix }, 0) catch return error.OutOfMemory;
+    defer allocator.free(dir_path);
+    for (home.len + 1..dir_path.len + 1) |i| {
+        if (i < dir_path.len and dir_path[i] != '/') continue;
+        const part = allocator.dupeSentinel(u8, dir_path[0..i], 0) catch return error.OutOfMemory;
+        defer allocator.free(part);
+        _ = std.c.mkdir(part, 0o700);
+    }
+    const dir = std.c.open(dir_path, .{ .DIRECTORY = true, .CLOEXEC = true });
+    if (dir < 0) return error.TrashFailed;
+    defer beneath.close(dir);
 
-    return moveToTrashManual(allocator, path, path_z.ptr, "/.local/share/Trash/files");
-}
-
-/// Manual trash: move file to trash directory with timestamp to avoid conflicts
-fn moveToTrashManual(allocator: std.mem.Allocator, path: []const u8, path_z: [*:0]const u8, trash_suffix: []const u8) TrashError![]const u8 {
-    // Get home directory
-    const home = std.c.getenv("HOME") orelse return error.TrashFailed;
-    const home_str = std.mem.span(home);
-
-    // Get timestamp for unique naming - Zig 0.16 compatible
     var ts: std.c.timespec = undefined;
     _ = std.c.clock_gettime(.REALTIME, &ts);
-    const timestamp = ts.sec;
-
-    // Build trash path: ~/.Trash/filename.timestamp or ~/.local/share/Trash/files/filename.timestamp
-    const basename = std.fs.path.basename(path);
-    const trash_path = std.fmt.allocPrint(allocator, "{s}{s}/{s}.{d}", .{
-        home_str,
-        trash_suffix,
-        basename,
-        timestamp,
-    }) catch return error.OutOfMemory;
-    errdefer allocator.free(trash_path);
-
-    // Ensure trash directory exists
-    const trash_dir = std.fmt.allocPrint(allocator, "{s}{s}", .{ home_str, trash_suffix }) catch return error.OutOfMemory;
-    defer allocator.free(trash_dir);
-
-    const trash_dir_z = allocator.allocSentinel(u8, trash_dir.len, 0) catch return error.OutOfMemory;
-    defer allocator.free(trash_dir_z);
-    @memcpy(trash_dir_z, trash_dir);
-
-    // Create trash directory if needed (mkdir -p equivalent)
-    _ = std.c.mkdir(trash_dir_z.ptr, 0o755);
-
-    // Move file using rename
-    const trash_path_z = allocator.allocSentinel(u8, trash_path.len, 0) catch return error.OutOfMemory;
-    defer allocator.free(trash_path_z);
-    @memcpy(trash_path_z, trash_path);
-
-    if (std.c.rename(path_z, trash_path_z.ptr) != 0) {
-        // rename failed (possibly cross-device), try copy+delete
-        if (!copyAndDelete(allocator, path_z, trash_path_z.ptr)) {
-            return error.TrashFailed;
+    for (0..100) |n| {
+        const name = std.fmt.allocPrintSentinel(allocator, "{s}.{d}.{d}", .{ place.name(), ts.sec, n }, 0) catch return error.OutOfMemory;
+        defer allocator.free(name);
+        if (beneath.info(dir, name) != null) continue;
+        if (std.c.renameat(place.dir, place.name(), dir, name) != 0) {
+            if (std.c.errno(-1) != .XDEV) return error.TrashFailed;
+            copyAndDelete(place, dir, name) catch return error.TrashFailed;
         }
+        return std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, name }) catch error.OutOfMemory;
     }
-
-    return trash_path;
+    return error.TrashFailed;
 }
 
-/// Copy file then delete original (for cross-device moves)
-fn copyAndDelete(allocator: std.mem.Allocator, src: [*:0]const u8, dst: [*:0]const u8) bool {
-    // Its content is that of another file.
-    if (security.isLink(src)) return false;
-
-    // Open source
-    const src_file = std.c.fopen(src, "rb") orelse return false;
-    defer _ = std.c.fclose(src_file);
-
-    // Open destination
-    const dst_file = std.c.fopen(dst, "wb") orelse return false;
-    defer _ = std.c.fclose(dst_file);
-
-    // Copy in chunks
-    var buf: [8192]u8 = undefined;
-    while (true) {
-        const read_count = std.c.fread(&buf, 1, buf.len, src_file);
-        if (read_count == 0) break;
-
-        const write_count = std.c.fwrite(&buf, 1, read_count, dst_file);
-        if (write_count != read_count) {
-            // Write failed, clean up
-            _ = std.c.unlink(dst);
-            return false;
-        }
-    }
-
-    // Delete original
-    _ = allocator; // unused but might need for error handling
-    if (std.c.unlink(src) != 0) {
-        return false;
-    }
-
-    return true;
+/// Between filesystems. A link isn't copied: its content is that of another file.
+fn copyAndDelete(place: *const beneath.Place, dir: c_int, name: [:0]const u8) beneath.Error!void {
+    const from = try beneath.openToRead(place.dir, place.name());
+    defer beneath.close(from);
+    const to = try beneath.openToWrite(dir, name, true);
+    defer beneath.close(to);
+    errdefer _ = std.c.unlinkat(dir, name, 0);
+    _ = try beneath.copy(from, to);
+    if (std.c.unlinkat(place.dir, place.name(), 0) != 0) return error.WriteFailed;
 }
 
 /// Parse arguments from JSON

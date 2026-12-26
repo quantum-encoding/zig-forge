@@ -8,6 +8,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const arguments = @import("arguments.zig");
 const security = @import("../security/mod.zig");
+const beneath = security.beneath;
 
 pub const MkdirArgs = struct {
     path: []const u8,
@@ -31,23 +32,19 @@ pub fn execute(
     };
     defer allocator.free(canonical_path);
 
+    const files = sandbox.files();
     if (args.parents) {
-        // Create parent directories
-        try createParents(allocator, canonical_path);
+        files.makeDirectories(canonical_path) catch {
+            return types.ToolOutput.error_result(allocator, "Failed to create directory");
+        };
     } else {
-        // Single directory creation
-        const path_z = try allocator.allocSentinel(u8, canonical_path.len, 0);
-        defer allocator.free(path_z);
-        @memcpy(path_z, canonical_path);
-
-        if (std.c.mkdir(path_z.ptr, 0o755) != 0) {
-            // Check if already exists
-            const dir = std.c.opendir(path_z.ptr);
-            if (dir != null) {
-                _ = std.c.closedir(dir.?);
-                return types.ToolOutput.error_result(allocator, "Directory already exists");
-            }
+        const place = files.place(canonical_path) catch {
             return types.ToolOutput.error_result(allocator, "Failed to create directory (parent may not exist, use parents: true)");
+        };
+        defer place.deinit();
+        if (std.c.mkdirat(place.dir, place.name(), 0o755) != 0) {
+            const there = beneath.info(place.dir, place.name()) != null;
+            return types.ToolOutput.error_result(allocator, if (there) "Path already exists" else "Failed to create directory");
         }
     }
 
@@ -57,32 +54,6 @@ pub fn execute(
         .content = result,
         .allocator = allocator,
     };
-}
-
-/// Create directory and all parent directories
-fn createParents(allocator: std.mem.Allocator, path: []const u8) !void {
-    // Walk through path components and create each
-    var i: usize = 1; // Skip leading /
-    while (i <= path.len) : (i += 1) {
-        if (i == path.len or path[i] == '/') {
-            const partial = path[0..i];
-            const partial_z = try allocator.allocSentinel(u8, partial.len, 0);
-            defer allocator.free(partial_z);
-            @memcpy(partial_z, partial);
-
-            // Try to create - ignore EEXIST
-            const result = std.c.mkdir(partial_z.ptr, 0o755);
-            if (result != 0) {
-                // Check if it already exists as a directory (that's fine)
-                const dir = std.c.opendir(partial_z.ptr);
-                if (dir != null) {
-                    _ = std.c.closedir(dir.?);
-                    continue;
-                }
-                return error.ExecutionFailed;
-            }
-        }
-    }
 }
 
 /// Parse arguments from JSON
