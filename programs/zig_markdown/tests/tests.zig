@@ -196,6 +196,49 @@ test "a terminal gets no control characters and no misleading order" {
     try expectTerminal("|a|b|\n|-|-|\n|\u{5d0}|\u{5d1}|", .{}, "a │ b\n──┼──\n\u{5d0}\u{200e} │ \u{5d1}\u{200e}\n");
 }
 
+test "a terminal shows the host of a long address" {
+    // Up to the first of / \ ? #, a browser goes to what is behind the last @.
+    const o: md.terminal.Options = .{ .width = 1000 };
+    const zeros: [600]u8 = @splat('0');
+    const slashes: [600]u8 = @splat('/');
+    const good = "http://good.example:";
+    try expectTerminal("[a](" ++ good ++ zeros ++ "@evil.example/b)", o, "a (" ++ good ++ zeros[0 .. 200 - good.len] ++ "…@evil.example…)\n");
+    try expectTerminal("[a](//good.example:" ++ zeros ++ "@evil.example)", o, "a (//good.example:" ++ zeros[0 .. 200 - "//good.example:".len] ++ "…@evil.example)\n");
+    // Browsers skip the zeros of a port.
+    try expectTerminal("[a](http://x@evil.example:" ++ zeros ++ "80/b)", o, "a (http://x@evil.example:" ++ zeros ++ "80…)\n");
+    try expectTerminal("[a](http:" ++ slashes ++ "evil.example\\?b)", o, "a (http:" ++ slashes[0..195] ++ "…evil.example…)\n");
+    try expectTerminal("[a](http://b.c/" ++ zeros ++ ")", o, "a (http://b.c/" ++ zeros[0 .. 500 - "http://b.c/".len] ++ "…)\n");
+}
+
+test "characters that nobody sees" {
+    // DerivedCoreProperties.txt of Unicode, Default_Ignorable_Code_Point.
+    const unseen = [_]u21{ 0x34f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180e, 0x200b, 0x2060, 0x2065, 0x3164, 0xfeff, 0xffa0, 0xfff0, 0xfff8, 0x1bca0, 0x1d173, 0xe0000, 0xe0002, 0xe0041, 0xe0080, 0xe0100, 0xe01ef, 0xe01f0, 0xe0fff };
+    for (unseen) |c| {
+        var b: [100]u8 = undefined;
+        const source = try std.fmt.bufPrint(&b, "a{u}b&#{d};c\n\n```\nd{u}\n```\n", .{ c, c, c });
+        var shown: [100]u8 = undefined;
+        try expectTerminal(source, .{}, try std.fmt.bufPrint(&shown, "abc\n\n    d<U+{X:0>4}>\n", .{c}));
+        var doc = try md.parse(gpa, source, .gfm);
+        defer doc.deinit();
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        try md.text.render(&doc, &out.writer);
+        try testing.expectEqualStrings("abc\nd\n", out.written());
+    }
+    // These change how the character before or after them looks.
+    for ([_][]const u8{ "\u{2764}\u{fe0f}", "\u{1f468}\u{200d}\u{1f469}", "\u{645}\u{200c}\u{647}", "\u{1820}\u{180b}", "1\u{fe0f}\u{20e3}", "\u{915}\u{94d}\u{200d}\u{937}" }) |s| {
+        var doc = try md.parse(gpa, s, .gfm);
+        defer doc.deinit();
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        try md.text.render(&doc, &out.writer);
+        try testing.expectEqualStrings(s, std.mem.trimEnd(u8, out.written(), "\n"));
+        out.clearRetainingCapacity();
+        try md.terminal.render(&doc, gpa, &out.writer, .{});
+        try testing.expectEqualStrings(s, std.mem.trimEnd(u8, out.written(), "\n"));
+    }
+}
+
 test "footnotes" {
     const s = "a[^x] ![^X] [^y] [^*z*]\n\n[^y]:\n    b\n\n    - c\n[^x]: d\n[^x]: e\n[^unused]: f\n";
     var doc = try md.parse(gpa, s, .github);

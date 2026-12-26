@@ -51,14 +51,19 @@ that does not want this needs a Content-Security-Policy, or must not write image
 
 **Terminal.** The output has no control characters but line feeds and, with `styles`, its own
 color sequences. Characters that reorder text are shown as `<U+202E>`, other invisible ones are
-left out, or shown in code. A link always shows where it goes, unless its text is its address.
+left out, or shown in code. ZWJ, ZWNJ, the soft hyphen, and the variation selectors 1 to 16 and of
+Mongolian stay, for the scripts and emoji that need them. A Markdown link always shows where it
+goes, unless its text is its address: an address over 500 bytes is cut, but not in its host. Of a
+link in raw HTML only the text is shown.
 
 **Size.** Time and memory are in proportion to the length, whatever is in the document.
 `tools/scaling.zig` measures this. No function calls itself, so depth takes no stack.
 Documents over `max_len` (64 MiB unless told otherwise, at most 256 MiB) are refused. Two limits
 keep the output of a short document short: the definitions of links that are used again and
 again (100,000 bytes, or the document's length), and the cells that rows are short of (10,000
-more than the document's length). What is over them stays text, or is left out.
+more than the document's length). What is over them stays text, or is left out. On a terminal a
+thematic break or a row of a table takes a line of the terminal's width, however short it is in
+the document.
 
 ## Not supported
 
@@ -91,7 +96,12 @@ These need more:
   not as cmark" quotes it.
 - `tools/fuzz.zig` checks everything in `tools/check.zig` on made-up and damaged documents.
 - `tools/scaling.zig` measures 65 patterns, and random repeated ones, at four sizes.
+- `tools/page.mjs` (Node, jsdom, DOMPurify) looks at what a browser makes of the pages of hostile
+  documents.
+- `tools/points.py` puts every character there is into the terminal and text output.
 - `tools/mutate.py` breaks the code on purpose: see MUTATIONS.md.
+
+`AUDIT.md` says what an attack on it found.
 
 What other Markdown code in the forge should move here, and how, is in MIGRATION.md.
 

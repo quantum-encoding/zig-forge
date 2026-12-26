@@ -110,3 +110,12 @@ scan ==> i == 2 or i > 1001 or ==> i == 2 or
 html ==> parent.tag == .footnote and n.next == Document.none ==> parent.tag == .footnote
 html ==> if (x.uses > 1) try w.print("-{d}", .{x.uses}); ==> {}
 html ==> n.last == Document.none or doc.at(n.last).tag != .paragraph ==> n.last == Document.none
+terminal ==> to.len <= address_max or host.end <= address_max ==> true
+terminal ==> host.start <= userinfo_max ==> true
+terminal ==> try addressPart(f, to[host.start..host.end]); ==> {}
+terminal ==> to.len > @max(address_max, host.end) ==> to.len > address_max
+url ==> address[i] <= ' ' or address[i] == '/' or address[i] == '\\' ==> address[i] <= ' ' or address[i] == '/'
+url ==> address[i] <= ' ' or ==> false or
+url ==> std.mem.lastIndexOfScalar(u8, address[i..end], '@') ==> std.mem.indexOfScalar(u8, address[i..end], '@')
+url ==> i += 1 else i = 0; ==> i = 0 else i = 0;
+chars ==> c >= 0x300 and within(&tables.hidden, c) ==> c >= 0x600 and within(&tables.hidden, c)

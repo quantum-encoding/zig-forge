@@ -1,6 +1,6 @@
 """Writes src/tables.zig: gen_tables.py DIRECTORY > src/tables.zig
 
-DIRECTORY holds UnicodeData.txt, CaseFolding.txt and EastAsianWidth.txt from
+DIRECTORY holds UnicodeData.txt, CaseFolding.txt, EastAsianWidth.txt and DerivedCoreProperties.txt from
 https://www.unicode.org/Public/18.0.0/ucd/ and https://html.spec.whatwg.org/entities.json."""
 import hashlib, json, sys
 
@@ -8,6 +8,7 @@ SHA = {
     "UnicodeData.txt": "0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950",
     "CaseFolding.txt": "a004797658a457bec4dc11683e39f69249ea3b595b752dbea6721c4c9f587b0d",
     "EastAsianWidth.txt": "a0cf29eacd00cfcaec4381c6b7c281685f18dbb4e7ff82b4076ccb342ca839aa",
+    "DerivedCoreProperties.txt": "09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9",
     "entities.json": "d741d877ac77c4194c4ad526b5b4a19aef8dfe411ab840a466891cdbb9f362e6",
 }
 
@@ -50,6 +51,16 @@ for l in read("EastAsianWidth.txt").splitlines():
         a, _, b = r.partition("..")
         wide |= set(range(int(a, 16), int(b or a, 16) + 1))
 
+ignorable = set()
+for l in read("DerivedCoreProperties.txt").splitlines():
+    r, _, w = l.split("#")[0].partition(";")
+    if w.strip() == "Default_Ignorable_Code_Point":
+        a, _, b = r.strip().partition("..")
+        ignorable |= set(range(int(a, 16), int(b or a, 16) + 1))
+# These change how their neighbors look: soft hyphen, ZWNJ and ZWJ, and the variation selectors of
+# Mongolian and of symbols. Those of single ideographs, U+E0100 and on, no terminal shows.
+seen = {0xad, 0x200c, 0x200d, 0x180b, 0x180c, 0x180d, 0x180f} | set(range(0xfe00, 0xfe10))
+
 print("""//! Written by tools/gen_tables.py from Unicode 18.0.0 and the entity list of the HTML
 //! standard. Ranges are inclusive and sorted.
 
@@ -58,8 +69,8 @@ table("Categories P and S, without ASCII.", "punctuation", [c for c, g in cat.it
 zero = {c for c, g in cat.items() if g in ("Mn", "Me", "Cf", "Zl", "Zp") and c != 0xad} | set(range(0x1160, 0x1200))
 table("Characters that take no column: marks, format characters, and vowels and finals of Hangul.", "zero_width", zero)
 table("Characters that take two columns.", "wide", wide - zero)
-table("Format characters, private use, and the line and paragraph separators, without ZWNJ and ZWJ.", "hidden",
-      [c for c, g in cat.items() if g in ("Cf", "Zl", "Zp") and c not in (0x200c, 0x200d) and c != 0xad])
+table("Format characters, the line and paragraph separators, and what Unicode says to ignore if it is\n/// not supported; without the soft hyphen, ZWNJ, ZWJ and the variation selectors 1 to 16 and of Mongolian.", "hidden",
+      ({c for c, g in cat.items() if g in ("Cf", "Zl", "Zp")} | ignorable) - seen)
 
 one, many = {}, {}
 for l in read("CaseFolding.txt").splitlines():
