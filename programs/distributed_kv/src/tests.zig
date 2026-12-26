@@ -731,10 +731,18 @@ test "a start with a torn batch is short, whatever is in the batch" {
 test "a damaged end that can't be kept leaves nothing behind, and the log as it was" {
     const s = try Scratch.init();
     defer s.deinit();
-    _ = try sample(s);
-    const whole = try s.bytes("raft.log");
+    const ends = try sample(s);
+    const good: usize = @intCast(ends[2]);
+    // More of it than of the log, so that there is room to write in the log and none for the copy.
+    const whole = try gpa.alloc(u8, 5000);
     defer gpa.free(whole);
-    try s.put("raft.log", whole[0 .. whole.len - 1]);
+    @memset(whole, 'x');
+    {
+        const b = try s.bytes("raft.log");
+        defer gpa.free(b);
+        @memcpy(whole[0..b.len], b);
+    }
+    try s.put("raft.log", whole);
     var before: std.c.rlimit = undefined;
     try testing.expectEqual(0, std.c.getrlimit(.FSIZE, &before));
     const ignore: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.IGN }, .mask = std.posix.sigemptyset(), .flags = 0 };
@@ -742,7 +750,7 @@ test "a damaged end that can't be kept leaves nothing behind, and the log as it 
     std.posix.sigaction(.XFSZ, &ignore, &old);
     defer std.posix.sigaction(.XFSZ, &old, null);
     var none = before;
-    none.cur = 4;
+    none.cur = good + 100;
     var o: Opened = undefined;
     for (0..3) |_| {
         try testing.expectEqual(0, std.c.setrlimit(.FSIZE, &none));
@@ -753,11 +761,11 @@ test "a damaged end that can't be kept leaves nothing behind, and the log as it 
         try testing.expectError(error.NotThere, s.bytes("raft.log.damaged-0"));
         const now = try s.bytes("raft.log");
         defer gpa.free(now);
-        try testing.expectEqualStrings(whole[0 .. whole.len - 1], now);
+        try testing.expectEqualStrings(whole, now);
     }
     try o.open(s.path, false);
     defer o.close();
-    try expectState(o.restored, 2);
+    try expectState(o.restored, 3);
     gpa.free(try s.bytes("raft.log.damaged-0"));
 }
 
