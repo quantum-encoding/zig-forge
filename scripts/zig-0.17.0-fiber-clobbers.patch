@@ -7,6 +7,8 @@ the two across a switch is lost.
 contextSwitch names x18 and either names lr or comes with a compiler that hands x30 to LLVM as lr
 (scripts/zig-0.17.0-asm-clobbers.patch does that; it is for the compiler's source and in no
 install). scripts/test-zig-asm-clobbers.sh, run with that release, tells.
+Not urgent: a new patch level means a new install on every machine that stamps archives, and every
+archive stamped again. So it goes in at a quiet moment, together with whatever else p3 gets.
 Apply: cd <zig-0.17.0 install> && patch -p0 < zig-0.17.0-fiber-clobbers.patch
 --- lib/std/Io/fiber.zig
 +++ lib/std/Io/fiber.zig
