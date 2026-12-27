@@ -5,7 +5,7 @@
 #
 # <work-dir> is outside the repository: BoringSSL (about 10 MB, test directories only), the Go
 # module cache and the results go there. Needs git, go and the forge's Zig ($ZIG, or
-# ~/.local/zig-0.17.0-p2/zig). Exits non-zero if any test fails.
+# ~/.local/zig-0.17.0-p3/zig). Exits non-zero if any test fails.
 set -euo pipefail
 
 COMMIT=9ad24e37bd811266de61a78e96e79b115c74ce1a
@@ -13,7 +13,7 @@ URL=https://boringssl.googlesource.com/boringssl
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 WORK="$(mkdir -p "${1:?usage: tools/bogo.sh <work-dir> [runner flags]}" && cd "$1" && pwd -P)"
 shift
-ZIG="${ZIG:-$HOME/.local/zig-0.17.0-p2/zig}"
+ZIG="${ZIG:-$HOME/.local/zig-0.17.0-p3/zig}"
 
 if [ ! -d "$WORK/boringssl/.git" ]; then
   git init -q "$WORK/boringssl"

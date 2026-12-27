@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mutation tests: break one rule at a time and see the suite turn red.
 
-    python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig [NAME...]
+    python3 -I tools/mutate.py ~/.local/zig-0.17.0-p3/zig [NAME...]
 
 Works on a copy in a temporary directory, so the tree is never left broken. A mutant that
 does not compile is a fault of this list, not a catch. Prints a table for MUTATIONS.md.

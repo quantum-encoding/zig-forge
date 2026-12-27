@@ -1,0 +1,41 @@
+The registers that a switch between two stacks loses on aarch64, onto the official 0.17.0 tarball.
+Io/fiber.zig: contextSwitch says that x30 is overwritten, but LLVM knows that register as lr only
+and ignores the name x30, and it does not say so of x18, which code for Linux and for no operating
+system may use (Apple, Windows and Android reserve it). In optimized builds a value kept in one of
+the two across a switch is lost.
+0.17.1 and 0.18.0-dev.2031 (2026-12-26) have both faults. This patch can go when a release's
+contextSwitch names x18 and either names lr or comes with a compiler that hands x30 to LLVM as lr
+(scripts/zig-0.17.0-asm-clobbers.patch does that; it is for the compiler's source and in no
+install). scripts/test-zig-asm-clobbers.sh, run with that release, tells.
+Apply: cd <zig-0.17.0 install> && patch -p0 < zig-0.17.0-fiber-clobbers.patch
+--- lib/std/Io/fiber.zig
++++ lib/std/Io/fiber.zig
+@@ -22,6 +22,11 @@
+     },
+     else => |arch| @compileError("unimplemented architecture: " ++ @tagName(arch)),
+ };
++
++/// Where LLVM keeps no value in x18, and warns if it is named as a clobber.
++const aarch64_x18_reserved = builtin.os.tag.isDarwin() or builtin.os.tag == .windows or
++    builtin.os.tag == .fuchsia or builtin.abi.isAndroid() or builtin.abi.isOpenHarmony() or
++    builtin.cpu.has(.aarch64, .reserve_x18);
+ 
+ pub const Switch = extern struct { old: *Context, new: *Context };
+ 
+@@ -60,6 +65,7 @@
+               .x15 = true,
+               .x16 = true,
+               .x17 = true,
++              .x18 = !aarch64_x18_reserved,
+               .x19 = true,
+               .x20 = true,
+               .x21 = true,
+@@ -70,7 +76,7 @@
+               .x26 = true,
+               .x27 = true,
+               .x28 = true,
+-              .x30 = true,
++              .lr = true, // LLVM does not know the clobber "x30"
+               .z0 = true,
+               .z1 = true,
+               .z2 = true,

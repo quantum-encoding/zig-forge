@@ -103,7 +103,7 @@ echo "-- checking prerequisites --"
 # The forge's patched Zig 0.17.0 (scripts/patch-zig-0.17.sh) where it is installed, else the zig
 # on PATH. ZIG=/path/to/zig overrides.
 if [ -z "${ZIG:-}" ]; then
-  ZIG="$HOME/.local/zig-0.17.0-p2/zig"
+  ZIG="$HOME/.local/zig-0.17.0-p3/zig"
   [ -x "$ZIG" ] || ZIG=zig
 fi
 # The required version is read from the hook kit's build (it targets the

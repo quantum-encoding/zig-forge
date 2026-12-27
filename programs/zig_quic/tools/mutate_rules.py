@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The auditor's mutations: each breaks one rule in the source and runs all tests.
 
-    python3 -I tools/mutate_rules.py ~/.local/zig-0.17.0-p2/zig [--jobs N] [id...]
+    python3 -I tools/mutate_rules.py ~/.local/zig-0.17.0-p3/zig [--jobs N] [id...]
 
 Works on copies in a temporary directory. Prints one line per mutation, with the number of red
 tests and the first of them. Exit 1 if any mutation survived or did not compile.

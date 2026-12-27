@@ -66,7 +66,7 @@ fi
 echo "-- checking prerequisites --"
 # The forge's patched Zig 0.17.0 (scripts/patch-zig-0.17.sh) where it is installed, else the zig
 # on PATH. CHRONOS_DAEMON_ZIG=/path/to/zig overrides.
-DAEMON_ZIG="${CHRONOS_DAEMON_ZIG:-$HOME/.local/zig-0.17.0-p2/zig}"
+DAEMON_ZIG="${CHRONOS_DAEMON_ZIG:-$HOME/.local/zig-0.17.0-p3/zig}"
 [ -n "${CHRONOS_DAEMON_ZIG:-}" ] || [ -x "$DAEMON_ZIG" ] || DAEMON_ZIG=zig
 if ! command -v "$DAEMON_ZIG" >/dev/null 2>&1; then
   fail "zig not found (required: Zig 0.16+)" "install Zig 0.16+ from https://ziglang.org/download/"

@@ -61,7 +61,7 @@ glibc CRT. macOS builds native. Override with `CHRONOS_ZIG_TARGET` (e.g.
 > `libdbus-1` (a system library), so it **cannot** use the static-musl path —
 > it builds against **glibc**. It is built and tested with the forge's patched
 > Zig 0.17.0 (`scripts/patch-zig-0.17.sh`), which the script picks up from
-> `~/.local/zig-0.17.0-p2`; set `CHRONOS_DAEMON_ZIG=/path/to/zig` for another.
+> `~/.local/zig-0.17.0-p3`; set `CHRONOS_DAEMON_ZIG=/path/to/zig` for another.
 > The C libraries are bound by hand, so their headers are not read by the build,
 > only checked for by the script.
 >

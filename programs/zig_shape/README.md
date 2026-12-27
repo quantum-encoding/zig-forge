@@ -21,7 +21,7 @@ zig build test --fuzz           # Zig's fuzzer
 zig build test-draw -Dupdate-goldens=true                     # redraw goldens/sample.png
 zig build hb-conformance -- <vectors.txt> <font directory>    # HarfBuzz's whole test suite, below
 zig build fuzz-fonts -- <seconds> <seed> <font.ttf>...        # damaged copies of real fonts
-python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <dir>   # mutation tests (MUTATIONS.md)
+python3 -I tools/mutate.py ~/.local/zig-0.17.0-p3/zig <dir>   # mutation tests (MUTATIONS.md)
 ```
 
 ## Use

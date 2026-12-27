@@ -18,7 +18,7 @@ python3 -I tools/fuzz_merge.py zig-out/bin           # the order in which zlog p
 python3 -I tools/fuzz_damage.py zig-out/bin          # damaged files; as root with `50 1 full`: a full disk
 python3 -I tools/vm_test.py zig-out/bin reuse <kernel>          # process numbers used again, on a kernel with pidfds for senders
 sudo unshare -pf --mount-proc python3 -I tools/root_test.py zig-out/bin   # started as root; process numbers used again
-python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig          # mutation tests (MUTATIONS.md)
+python3 -I tools/mutate.py ~/.local/zig-0.17.0-p3/zig          # mutation tests (MUTATIONS.md)
 ```
 
 ## Running it

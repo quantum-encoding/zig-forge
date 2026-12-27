@@ -4,7 +4,7 @@
 echo "Building WebSocket test..."
 
 # The forge's Zig (scripts/patch-zig-0.17.sh at the root of the repository).
-ZIG="${ZIG:-$HOME/.local/zig-0.17.0-p2/zig}"
+ZIG="${ZIG:-$HOME/.local/zig-0.17.0-p3/zig}"
 
 # Create zig-out/bin directory if it doesn't exist
 mkdir -p zig-out/bin
