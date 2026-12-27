@@ -1,0 +1,53 @@
+A clobber of inline assembly reaches LLVM by the name LLVM knows the register by.
+
+Zig hands `.x30 = true` on as "~{x30}". LLVM knows that register as "lr" only, and ignores a
+clobber that it does not know, without a word: a value may be kept in x30 across assembly that
+overwrites it. std.Io.fiber.contextSwitch on aarch64 is such assembly. Clang turns the
+names into LLVM's before it hands them on (GCCRegAliases); Zig does so for MIPS alone.
+
+  aarch64   x29 -> fp, x30 -> lr
+  arm       r13 -> sp, r14 -> lr
+
+Of the other names in std.lang.assembly.Clobbers for aarch64, arm, x86, x86_64, riscv32 and
+riscv64, LLVM 22 does not know status and control registers, which hold no values (cc, fpcr,
+fpsr, mxcsr, rflags, fflags, frm, ...), and the tiles of SME's ZA, which it has no
+name for (use .za). Other CPUs were not looked at.
+
+This one is for the compiler's source: it takes a build of the compiler to have it.
+Test: scripts/test-zig-asm-clobbers.sh.
+
+--- src/codegen/llvm/FuncGen.zig
++++ src/codegen/llvm/FuncGen.zig
+@@ -8036,9 +8036,15 @@
+         else => {},
+     }
+ 
+-    try llvm_constraints.ensureUnusedCapacity(gpa, zig_name.len + 4);
++    // LLVM ignores a clobber whose name it does not know.
++    const llvm_name = switch (target.cpu.arch) {
++        .aarch64, .aarch64_be => aarch64_clobber_overrides.get(zig_name) orelse zig_name,
++        .arm, .armeb, .thumb, .thumbeb => arm_clobber_overrides.get(zig_name) orelse zig_name,
++        else => zig_name,
++    };
++    try llvm_constraints.ensureUnusedCapacity(gpa, llvm_name.len + 4);
+     llvm_constraints.appendSliceAssumeCapacity("~{");
+-    llvm_constraints.appendSliceAssumeCapacity(zig_name);
++    llvm_constraints.appendSliceAssumeCapacity(llvm_name);
+     llvm_constraints.appendSliceAssumeCapacity("},");
+     return 1;
+ }
+@@ -8170,6 +8176,14 @@
+     return len > 1024 * 512;
+ }
+ 
++const aarch64_clobber_overrides: std.StaticStringMap([]const u8) = .initComptime(.{
++    .{ "x29", "fp" },
++    .{ "x30", "lr" },
++});
++const arm_clobber_overrides: std.StaticStringMap([]const u8) = .initComptime(.{
++    .{ "r13", "sp" },
++    .{ "r14", "lr" },
++});
+ const mips_clobber_overrides = std.StaticStringMap(enum {
+     @"$msair",
+     @"$msacsr",
