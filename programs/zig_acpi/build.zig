@@ -21,13 +21,13 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     const test_step = b.step("test", "Every suite; freestanding check");
-    for ([_][]const u8{ "load", "hostile" }) |name| {
+    for ([_][]const u8{ "load", "run", "hostile" }) |name| {
         const mod = b.createModule(.{
             .root_source_file = b.path(b.fmt("src/test_{s}.zig", .{name})),
             .target = target,
             .optimize = optimize,
         });
-        for ([_][]const u8{ "kinds", "qemu-q35-dsdt", "qemu-pc-dsdt", "qemu-virt-dsdt", "qemu-virt-ssdt" }) |t|
+        for ([_][]const u8{ "kinds", "run", "start", "qemu-q35-dsdt", "qemu-pc-dsdt", "qemu-virt-dsdt", "qemu-virt-ssdt" }) |t|
             mod.addAnonymousImport(t, .{ .root_source_file = b.path(b.fmt("tables/{s}.aml", .{t})) });
         const run = b.addRunArtifact(b.addTest(.{ .name = name, .root_module = mod }));
         test_step.dependOn(&run.step);

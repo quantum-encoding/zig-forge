@@ -1,11 +1,19 @@
-//! ACPI bytecode (AML): tables, and the names that they make. See README.md.
+//! ACPI bytecode (AML): tables, the names that they make, and evaluating them. See README.md.
 pub const table = @import("table.zig");
 pub const code = @import("code.zig");
 pub const namespace = @import("namespace.zig");
-pub const Value = @import("value.zig").Value;
+pub const convert = @import("convert.zig");
+pub const Value = @import("heap.zig").Value;
 pub const Memory = @import("memory.zig").Memory;
+const host = @import("host.zig");
+pub const Host = host.Host;
+pub const Place = host.Place;
+pub const Touch = host.Touch;
 const interpreter = @import("interpreter.zig");
 pub const Interpreter = interpreter.Interpreter;
 pub const Limits = interpreter.Limits;
 pub const Problem = interpreter.Problem;
+pub const start = @import("start.zig");
+pub const Named = interpreter.Named;
+pub const Outcome = interpreter.Outcome;
 pub const Error = interpreter.Error;

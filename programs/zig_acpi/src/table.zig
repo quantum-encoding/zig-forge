@@ -7,6 +7,8 @@ pub const Error = error{ Truncated, BadLength, BadChecksum, NotBytecode };
 pub const Table = struct {
     signature: [4]u8,
     revision: u8,
+    /// All of it, and no more.
+    bytes: []const u8,
     /// The bytecode after the header.
     code: []const u8,
 
@@ -23,6 +25,6 @@ pub const Table = struct {
         var sum: u8 = 0;
         for (bytes[0..len]) |b| sum +%= b;
         if (sum != 0) return error.BadChecksum;
-        return .{ .signature = signature, .revision = bytes[8], .code = bytes[HEADER..len] };
+        return .{ .signature = signature, .revision = bytes[8], .bytes = bytes[0..len], .code = bytes[HEADER..len] };
     }
 };

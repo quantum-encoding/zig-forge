@@ -27,7 +27,7 @@ pub fn many(comptime byte: u8, comptime n: usize) []const u8 {
     return &b;
 }
 fn start() !acpi.Interpreter {
-    return .init(t.allocator, .{});
+    return .init(t.allocator, .{}, .{});
 }
 fn get(i: *acpi.Interpreter, comptime path: []const u8) !*acpi.namespace.Node {
     return i.space.find(i.space.root, .{ .from_root = true, .segments = path });
@@ -42,24 +42,24 @@ test "a table is taken whole or refused" {
     defer i.deinit();
     var b = good;
     b[40] ^= 1;
-    try t.expectError(error.BadChecksum, i.load(&b));
+    try t.expectError(error.BadChecksum, i.load(&b, .nothing));
     b = good;
     b[0] = 'X';
     seal(&b);
-    try t.expectError(error.NotBytecode, i.load(&b));
+    try t.expectError(error.NotBytecode, i.load(&b, .nothing));
     b = good;
     b[4] = 35;
     seal(&b);
-    try t.expectError(error.BadLength, i.load(&b));
+    try t.expectError(error.BadLength, i.load(&b, .nothing));
     b = good;
     b[4] += 1;
     seal(&b);
-    try t.expectError(error.Truncated, i.load(&b));
-    try t.expectError(error.Truncated, i.load(good[0..35]));
-    try t.expectError(error.Truncated, i.load(""));
+    try t.expectError(error.Truncated, i.load(&b, .nothing));
+    try t.expectError(error.Truncated, i.load(good[0..35], .nothing));
+    try t.expectError(error.Truncated, i.load("", .nothing));
     try t.expectError(error.NotFound, get(&i, "AAAA"));
     // What lies behind the table is not its own.
-    try i.load(&(good ++ [_]u8{ 0xEE, 0xEE, 0xEE }));
+    try i.load(&(good ++ [_]u8{ 0xEE, 0xEE, 0xEE }), .nothing);
     try t.expectEqual(1, try integer(&i, "AAAA"));
     try t.expectEqual(0, i.problem_count);
 }
@@ -67,7 +67,7 @@ test "a table is taken whole or refused" {
 test "every kind of object" {
     var i = try start();
     defer i.deinit();
-    try i.load(@embedFile("kinds"));
+    try i.load(@embedFile("kinds"), .nothing);
     try t.expectEqual(0, i.problem_count);
     try t.expectEqual(0x1234, try integer(&i, "NUM_"));
     try t.expectEqual(0x123456789ABCDEF0, try integer(&i, "BIG_"));
@@ -83,10 +83,10 @@ test "every kind of object" {
     try t.expectEqual(0x1234, long.len);
     try t.expectEqual(.none, std.meta.activeTag(long[1]));
     try t.expectEqual(try get(&i, "NUM_"), (try get(&i, "ALN_")).real());
-    try t.expectEqual(3, (try get(&i, "MTX_")).object.mutex);
+    try t.expectEqual(3, (try get(&i, "MTX_")).object.mutex.level);
     const m = (try get(&i, "MTH_")).object.method;
     try t.expectEqual(2, m.arguments);
-    try t.expect(m.serialized and m.wide);
+    try t.expect(m.serialized);
     try t.expectEqual(5, m.code.len);
     try t.expectEqual(acpi.namespace.Region{ .space = 0, .address = 0x1000, .length = 0x20 }, (try get(&i, "REG_")).object.region);
     const w = (try get(&i, "WRD_")).object.field;
@@ -116,15 +116,15 @@ test "QEMU's tables load without a word" {
     inline for (.{ "qemu-q35-dsdt", "qemu-pc-dsdt" }) |name| {
         var i = try start();
         defer i.deinit();
-        try i.load(@embedFile(name));
+        try i.load(@embedFile(name), .nothing);
         try t.expectEqual(0, i.problem_count);
         try t.expectEqual(4, (try get(&i, S5)).object.data.package.items.len);
         try t.expect((try get(&i, "_SB_PCI0")).object == .device);
     }
     var i = try start();
     defer i.deinit();
-    try i.load(@embedFile("qemu-virt-dsdt"));
-    try i.load(@embedFile("qemu-virt-ssdt"));
+    try i.load(@embedFile("qemu-virt-dsdt"), .nothing);
+    try i.load(@embedFile("qemu-virt-ssdt"), .nothing);
     try t.expectEqual(0, i.problem_count);
 }
 
@@ -132,9 +132,9 @@ test "numbers have 32 bits when the first table is of revision 1" {
     inline for (.{ .{ 1, 0xFFFFFFFF }, .{ 2, 0xFFFFFFFFFFFFFFFF } }) |c| {
         var i = try start();
         defer i.deinit();
-        try i.load(&wrap("DSDT", c[0], "\x08AAAA\xFF"));
+        try i.load(&wrap("DSDT", c[0], "\x08AAAA\xFF"), .nothing);
         // Another table does not change it.
-        try i.load(&wrap("SSDT", 3 - c[0], "\x08BBBB\x74\x00\x01\x00"));
+        try i.load(&wrap("SSDT", 3 - c[0], "\x08BBBB\x74\x00\x01\x00"), .nothing);
         try t.expectEqual(c[1], try integer(&i, "AAAA"));
         try t.expectEqual(c[1], try integer(&i, "BBBB"));
     }
@@ -143,7 +143,7 @@ test "numbers have 32 bits when the first table is of revision 1" {
 test "an SSDT does not say how wide numbers are" {
     var i = try start();
     defer i.deinit();
-    try i.load(&wrap("SSDT", 1, "\x08AAAA\xFF"));
+    try i.load(&wrap("SSDT", 1, "\x08AAAA\xFF"), .nothing);
     try t.expectEqual(0xFFFFFFFFFFFFFFFF, try integer(&i, "AAAA"));
 }
 
@@ -164,7 +164,7 @@ test "a part of a buffer keeps inside it" {
     }) |c| {
         var i = try start();
         defer i.deinit();
-        try i.load(&wrap("DSDT", 2, buffer ++ c[0]));
+        try i.load(&wrap("DSDT", 2, buffer ++ c[0]), .nothing);
         if (@as(?u64, c[1])) |at| {
             const f = (try get(&i, "PART")).object.field;
             try t.expectEqual(at, f.at);
@@ -180,7 +180,7 @@ test "a part of a buffer keeps inside it" {
 test "a broken term is left out and the rest stays" {
     var j = try start();
     defer j.deinit();
-    try j.load(&wrap("DSDT", 2, "\x08AAAA\x01" ++ "\x10\x0BXXXX\x08IN00\x01" ++ "\x5B\x82\x0CDEV0\x02\x08LOST\x01" ++ "\x08AAAA\x00" ++ "\x08BBBB\x01"));
+    try j.load(&wrap("DSDT", 2, "\x08AAAA\x01" ++ "\x10\x0BXXXX\x08IN00\x01" ++ "\x5B\x82\x0CDEV0\x02\x08LOST\x01" ++ "\x08AAAA\x00" ++ "\x08BBBB\x01"), .nothing);
     try t.expectEqual(3, j.problem_count);
     try t.expectEqual(error.NotFound, j.problems[0].why);
     try t.expectEqual(error.BadOperator, j.problems[1].why);
@@ -195,7 +195,7 @@ test "a broken term is left out and the rest stays" {
 test "a plain name is looked for upwards, one with a path is not" {
     var i = try start();
     defer i.deinit();
-    try i.load(&wrap("DSDT", 2, "\x08AAAA\x0A\x07" ++ "\x5B\x82\x18DEV0" ++ "\x08BBBB" ++ "AAAA" ++ "\x08CCCC" ++ "^AAAA"));
+    try i.load(&wrap("DSDT", 2, "\x08AAAA\x0A\x07" ++ "\x5B\x82\x18DEV0" ++ "\x08BBBB" ++ "AAAA" ++ "\x08CCCC" ++ "^AAAA"), .nothing);
     try t.expectEqual(7, try integer(&i, "DEV0BBBB"));
     try t.expectEqual(7, try integer(&i, "DEV0CCCC"));
     try t.expectError(error.NotFound, i.space.find(try get(&i, "DEV0"), .{ .up = 1, .segments = "BBBB" }));
