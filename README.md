@@ -1,12 +1,12 @@
 # zig-forge
 
-144 programs and libraries, 143 core utilities, a DOOM port and an operating system, written in Zig by QUANTUM ENCODING LTD.
+145 programs and libraries, 143 core utilities, a DOOM port and an operating system, written in Zig by QUANTUM ENCODING LTD.
 
 Each directory under `programs/` stands alone: its own build file, its own tests, and in most cases a README that says what it does, what it doesn't, and how it was checked. Take the one you need.
 
 | Directory | Contents |
 |---|---|
-| [`programs/`](programs) | The 144 programs and libraries [listed below](#programs-and-libraries) |
+| [`programs/`](programs) | The 145 programs and libraries [listed below](#programs-and-libraries) |
 | [`zig_core_utils/`](zig_core_utils) | `ls`, `grep`, `sed`, `tar` and [143 in all](#core-utilities) |
 | [`zigix_dev/`](zigix_dev) | [Zigix](#zigix), an operating system for x86_64, ARM64 and RISC-V |
 | [`zig_doom/`](zig_doom) | DOOM |
@@ -205,6 +205,7 @@ The code ranges from audited libraries to experiments, so read a program's READM
 | Program | What it does |
 |---|---|
 | [zfsck](programs/zfsck) | Makes, checks and repairs ext2, ext3 and ext4 |
+| [zig_acpi](programs/zig_acpi) | ACPI bytecode (AML): a machine's tables and the names in them; `acpi` |
 | [zig_fs_image](programs/zig_fs_image) | FAT12, FAT16, FAT32 and exFAT images |
 | [zig_usb](programs/zig_usb) | USB host stack for xHCI controllers |
 | [zig_vmm](programs/zig_vmm) | Virtual machines on KVM and Apple's Hypervisor; `zvmm` |
