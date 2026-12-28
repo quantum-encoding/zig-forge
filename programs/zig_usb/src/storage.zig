@@ -123,6 +123,8 @@ pub const Storage = struct {
     lun: u8 = 0,
     /// The command on the wire is REQUEST SENSE for the one before it.
     sensing: bool = false,
+    /// The command that it is about was failed by the disk, not lost on the bus.
+    refused: bool = false,
     command: scsi.Command = undefined,
     data: u64 = 0,
     data_actual: u32 = 0,
@@ -428,16 +430,25 @@ pub const Storage = struct {
             self.sensing = false;
             const sense = if (outcome == .passed) scsi.Sense.parse(small) orelse scsi.Sense.none else scsi.Sense.none;
             // The disk says it once. When the answer went astray, it may have been that.
-            if (l.unflushed and (outcome != .passed or sense.losesWrites())) l.lost = true;
+            const flushing = l.state == .ready and l.head != null and l.head.?.op == .flush;
+            if (l.unflushed and (outcome != .passed or sense.losesWrites() or flushing and sense.endsFlush(self.refused))) l.lost = true;
             return self.onSense(host, l, sense.meaning());
         }
         switch (outcome) {
             .passed => {},
-            .broken => return self.onSense(host, l, .retry),
+            .broken => {
+                if (l.state != .ready or !l.unflushed) return self.onSense(host, l, .retry);
+                // What the disk had to say of its cache may have gone with the command.
+                self.whole = false;
+                self.refused = false;
+                self.sensing = true;
+                return self.issue(host, scsi.requestSense(), self.dma.?.phys + small_at);
+            },
             .failed => {
                 // Write protection is asked for, not required; the sense is of no interest.
                 if (l.state == .mode) return self.ready(host, l, false);
                 self.whole = self.data_actual == self.command.length;
+                self.refused = true;
                 self.sensing = true;
                 return self.issue(host, scsi.requestSense(), self.dma.?.phys + small_at);
             },

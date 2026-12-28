@@ -210,6 +210,13 @@ pub const Sense = struct {
         return self.key == 0x6 and self.asc == 0x29;
     }
 
+    /// Whether a flush that ends so had begun, and is not to be tried again: the next one passes
+    /// over what this one dropped. A unit that is not ready, or has news, has not begun.
+    /// `refused`: the disk said that it failed, and not only the bus.
+    pub fn endsFlush(self: Sense, refused: bool) bool {
+        return !self.deferred and (self.key == 0xb or self.key == 0 and refused);
+    }
+
     pub const Meaning = enum {
         /// Nothing wrong, or recovered.
         good,

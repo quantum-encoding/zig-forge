@@ -232,6 +232,64 @@ test "a disk that was reset with nothing in its cache: nobody is troubled" {
     }
 }
 
+test "a flush that the disk gives up is not tried again: the next would pass over what is gone" {
+    var medium: [256 * 512]u8 = undefined;
+    for ([_][3]u8{ .{ 0xb, 0, 6 }, .{ 0, 0, 0 } }) |sense| {
+        var r: Rig = undefined;
+        try cached(&r, &medium);
+        defer r.deinit();
+        try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+        r.disk.condition(sense[0], sense[1], sense[2]);
+        try testing.expectEqual(.device_error, try r.io(.flush, 0, 0));
+        // It was told, and what comes after that is new.
+        try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+        try testing.expectEqual(.ok, try r.io(.flush, 0, 0));
+        // Nothing was in the cache.
+        r.disk.condition(sense[0], sense[1], sense[2]);
+        try testing.expectEqual(.ok, try r.io(.flush, 0, 0));
+        // A write is sent again with its data, whatever is in the cache.
+        for (0..2) |_| {
+            r.disk.condition(sense[0], sense[1], sense[2]);
+            try testing.expectEqual(.ok, try r.io(.write, 8, 1));
+        }
+        try testing.expectEqual(.ok, try r.io(.flush, 0, 0));
+    }
+}
+
+test "a command lost on the bus: nothing is taken for lost but what the disk says" {
+    var medium: [256 * 512]u8 = undefined;
+    for ([_]usb.storage.Operation{ .read, .write, .flush }) |op| {
+        for ([_]bool{ false, true }) |blinked| {
+            var r: Rig = undefined;
+            try cached(&r, &medium);
+            defer r.deinit();
+            try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+            if (blinked) r.disk.blink();
+            r.disk.fault = .bad_tag;
+            r.disk.fault_count = 1;
+            const first = try r.io(op, 9, 1);
+            try testing.expectEqual(0, r.disk.fault_count);
+            const lost: usb.storage.Result = if (blinked) .device_error else .ok;
+            // A read has nothing to do with the cache; the flush after it is told.
+            try testing.expectEqual(if (op == .read) .ok else lost, first);
+            if (op != .flush) try testing.expectEqual(lost, try r.io(.flush, 0, 0));
+        }
+    }
+}
+
+test "a flush that had not begun is tried again" {
+    var medium: [256 * 512]u8 = undefined;
+    // Becoming ready; the mode parameters have changed.
+    for ([_][3]u8{ .{ 2, 4, 1 }, .{ 6, 0x2a, 1 } }) |sense| {
+        var r: Rig = undefined;
+        try cached(&r, &medium);
+        defer r.deinit();
+        try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+        r.disk.condition(sense[0], sense[1], sense[2]);
+        try testing.expectEqual(.ok, try r.io(.flush, 0, 0));
+    }
+}
+
 test "every flush that was waiting when the cache was lost is told" {
     var medium: [256 * 512]u8 = undefined;
     var r: Rig = undefined;
@@ -276,14 +334,18 @@ test "an error that belongs to a write long confirmed: the flush does not pass" 
 }
 
 test "why a command failed is not to be had: the worst is assumed of the cache" {
-    var r: Rig = undefined;
-    try r.init(plain);
-    defer r.deinit();
-    try testing.expectEqual(.ok, try r.io(.write, 7, 1));
-    r.disk.condition(6, 0x29, 0);
-    r.disk.fault = .silent_data;
-    r.disk.fault_count = 1; // the flush has no data, so it is the sense data
-    try testing.expectEqual(.device_error, try r.io(.flush, 0, 0));
+    for ([_]usb.storage.Operation{ .flush, .write }) |op| {
+        var r: Rig = undefined;
+        try r.init(plain);
+        defer r.deinit();
+        try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+        r.disk.condition(6, 0x29, 0);
+        r.disk.fault = .silent_data;
+        // The sense data; before it the write's own data, too.
+        r.disk.fault_count = if (op == .write) 2 else 1;
+        try testing.expectEqual(.device_error, try r.io(op, 9, 1));
+        try testing.expectEqual(0, r.disk.fault_count);
+    }
 }
 
 test "recovered, says the sense data, but the blocks never came: asked for again" {
