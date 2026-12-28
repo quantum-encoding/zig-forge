@@ -109,7 +109,11 @@ test "a device that stops answering times out through Stop Endpoint" {
 
 test "polling only when told to is enough, for silent devices too" {
     var b: Bench = undefined;
-    try b.init(plain);
+    try b.init(struct {
+        fn f(m: *Model) void {
+            m.guarded = true;
+        }
+    }.f);
     defer b.deinit();
     const memory = try gpa.alloc(u8, 1 << 16);
     defer gpa.free(memory);
@@ -151,6 +155,46 @@ const Quiet = struct {
         return .nak;
     }
 };
+
+test "a SuperSpeed link that fails or never comes up is reset warm, and its disk is found" {
+    for ([_]Model.Link{ .inactive, .compliance }) |link| {
+        for ([_]bool{ false, true }) |working| {
+            var b: Bench = undefined;
+            try b.init(plain);
+            defer b.deinit();
+            const memory = try gpa.alloc(u8, 1 << 20);
+            defer gpa.free(memory);
+            var disk = bench.disk(memory);
+            disk.std_.device = &bench.disk_ss_device;
+            disk.std_.configurations = &.{&bench.disk_ss_config};
+            disk.speed = .super;
+            if (working) {
+                b.model.plug(5, disk.device());
+                b.run(1000);
+            }
+            const before = std.mem.count(u8, b.log.text.items, "disk 0: 2048 x 512");
+            try testing.expectEqual(@intFromBool(working), before);
+            b.model.breakLink(5, disk.device(), link);
+            _ = b.runLazily(3000);
+            try testing.expectEqual(before + 1, std.mem.count(u8, b.log.text.items, "disk 0: 2048 x 512"));
+        }
+    }
+}
+
+test "an idle controller wakes for lost links only if it can lose them without a word" {
+    for ([_]bool{ false, true }) |guarded| {
+        var b: Bench = undefined;
+        try b.init(if (guarded) struct {
+            fn f(m: *Model) void {
+                m.guarded = true;
+            }
+        }.f else plain);
+        defer b.deinit();
+        b.run(100);
+        const calls = b.runLazily(10_000);
+        try testing.expect(if (guarded) calls < 3 else calls >= 9 and calls < 15);
+    }
+}
 
 test "a hung command is aborted and the rest go on" {
     var b: Bench = undefined;

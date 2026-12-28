@@ -42,6 +42,10 @@ pub fn decodePortStatus(b: *const [4]u8, superspeed: bool) hcd.PortStatus {
     };
     if (superspeed) {
         s.powered = status & 0x200 != 0;
+        const link = status >> 5 & 15;
+        s.stuck = s.powered and !s.resetting and (link == 6 or link == 10);
+        s.connected = s.connected or s.stuck;
+        s.changed.reset = change & 0x30 != 0;
         s.speed = .super;
     } else {
         s.powered = status & 0x100 != 0;
@@ -65,6 +69,8 @@ pub const Hub = struct {
     clears_len: u8 = 0,
     power_after: bool = false,
     reset_after: bool = false,
+    /// It has to be a warm one.
+    warm: bool = false,
     settle_until: u64 = 0,
     next_reset_poll: u64 = 0,
     errors: u8 = 0,
@@ -241,6 +247,7 @@ pub const Hub = struct {
         const action = host.stepPort(p, .{ .hub = self.device, .port = self.port }, s);
         self.clears_len = 0;
         self.reset_after = action == .reset;
+        self.warm = s.stuck;
         if (s.changed.connect) self.addClear(F.c_connection);
         if (s.changed.enable and !self.superspeed) self.addClear(F.c_enable);
         if (s.changed.reset) self.addClear(F.c_reset);
@@ -279,7 +286,7 @@ pub const Hub = struct {
         if (self.reset_after) {
             self.reset_after = false;
             self.state = .reset;
-            return self.send(host, request.setPortFeature(self.port, F.reset));
+            return self.send(host, request.setPortFeature(self.port, if (self.warm) F.bh_reset else F.reset));
         }
         self.state = .idle;
     }

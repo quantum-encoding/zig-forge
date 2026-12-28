@@ -18,6 +18,11 @@ const control_timeout_ms = 1000;
 const enumeration_timeout_ns = 10_000 * platform.ns_per_ms;
 /// Tries of one request before the device is given up on (the port then resets and starts over).
 const max_attempts = 3;
+/// USB 2.0 §9.2.6.3 gives a device 2 ms after SET_ADDRESS; slow devices need more. An xHCI
+/// controller leaves the wait to software (§4.6.5).
+pub const address_recovery_ns = 10 * platform.ns_per_ms;
+/// Before a request that failed is sent again: a device may not be ready for it yet.
+const again_ns = 50 * platform.ns_per_ms;
 /// Configurations looked at for one with an interface we drive.
 const max_configurations = 8;
 /// Interfaces bound on one device.
@@ -141,6 +146,8 @@ pub const Enumerator = struct {
     configuration: u8 = 0,
     language: u16 = 0x0409,
     transfer: hcd.Transfer = .{ .owner = .enumeration },
+    /// When `transfer.setup` is to be sent, while it waits.
+    send_at: ?u64 = null,
     dma: platform.Dma,
     binds_buf: [max_binds]Bind = undefined,
     binds: u8 = 0,
@@ -194,7 +201,9 @@ pub const Enumerator = struct {
         switch (self.step) {
             .open => if (op == .open) {
                 if (!ok) return host.enumerationFailed(.no_response);
-                self.get(host, .first_eight, request.getDescriptor(descriptor.Type.device, 0, 0, 8));
+                self.step = .first_eight;
+                self.transfer.setup = request.getDescriptor(descriptor.Type.device, 0, 0, 8);
+                self.send_at = host.now + address_recovery_ns;
             },
             .packet_size => if (op == .set_max_packet0) {
                 if (!ok) return host.enumerationFailed(.controller_refused);
@@ -281,7 +290,17 @@ pub const Enumerator = struct {
     fn again(self: *Enumerator, host: *Host) void {
         self.attempts += 1;
         if (self.attempts >= max_attempts) return host.enumerationFailed(.no_response);
-        self.get(host, self.step, self.transfer.setup.?);
+        self.send_at = host.now + again_ns;
+    }
+
+    pub fn tick(self: *Enumerator, host: *Host) void {
+        const at = self.send_at orelse return;
+        if (self.step == .idle or self.step == .aborted) {
+            self.send_at = null;
+        } else if (host.now >= at) {
+            self.send_at = null;
+            self.get(host, self.step, self.transfer.setup.?);
+        }
     }
 
     fn nextConfiguration(self: *Enumerator, host: *Host) void {

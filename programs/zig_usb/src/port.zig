@@ -165,7 +165,8 @@ pub const Port = struct {
             self.state = .failed;
         } else {
             self.state = .debounce;
-            self.deadline = now + debounce_ns;
+            // Longer each time: some devices are not awake yet when they are first asked.
+            self.deadline = now + debounce_ns * (@as(u64, 1) << @intCast(self.tries));
         }
     }
 };

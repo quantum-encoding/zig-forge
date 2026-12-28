@@ -99,6 +99,8 @@ trusting a new keyboard if that matters.
 | Stop Endpoint or Disable Slot that had to be aborted | controller reset, since it may still be using the memory |
 | host system error, internal error, registers reading all ones | everything handed back, controller reset, devices found again; `controller_failed` when that fails |
 | a disk out of step | Bulk-Only reset recovery with the data toggles started over on both sides, then a port reset |
+| a SuperSpeed link that failed (Inactive) or never came up (Compliance), at which the port says that nothing is connected | warm reset. Compliance sends no event, so such ports are looked at once a second, unless the controller enters it only when asked (CTC). Behind a hub, Compliance is noticed only when the hub reports the port |
+| a device that does not answer at first | 10 ms after its address was set, 50 ms before a request is sent again, and from try to try longer before the next reset |
 | a port switched off by an over-current | powered again once the over-current is over |
 
 ## What is checked, and against what

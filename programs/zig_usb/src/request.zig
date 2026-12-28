@@ -25,6 +25,7 @@ pub const PortFeature = struct {
     pub const reset: u16 = 4;
     pub const power: u16 = 8;
     pub const c_connection: u16 = 16;
+    pub const bh_reset: u16 = 28;
     pub const c_enable: u16 = 17;
     pub const c_suspend: u16 = 18;
     pub const c_over_current: u16 = 19;

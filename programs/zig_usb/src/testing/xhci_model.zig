@@ -33,6 +33,7 @@ const Slot = struct {
     root_port: u8 = 0,
     route: u20 = 0,
     addressed: bool = false,
+    addressed_at: u64 = 0,
     endpoints: [32]Endpoint = @splat(.{}),
 };
 
@@ -40,6 +41,8 @@ const Port = struct {
     device: ?sim.Device = null,
     sc: u32 = 1 << 9,
     reset_done_at: u64 = 0,
+    /// The end of the last reset.
+    reset_at: u64 = 0,
 };
 
 pub const Model = struct {
@@ -84,6 +87,8 @@ pub const Model = struct {
     refuse_kind: u6 = 0,
     refuse_code: u8 = 0,
     never_ready: bool = false,
+    /// Compliance is entered only when software asks for it (CTC).
+    guarded: bool = false,
 
     commands_seen: [64]usize = @splat(0),
     resets: usize = 0,
@@ -111,6 +116,18 @@ pub const Model = struct {
         self.portChange(n, 1 << 17);
     }
 
+    pub const Link = enum(u4) { inactive = 6, compliance = 10 };
+
+    /// The SuperSpeed link of what is plugged in at `n` fails, or never comes up (§4.19.1.2,
+    /// figure 4-27): nothing is connected by the port's word. Compliance is not even told.
+    pub fn breakLink(self: *Model, n: u8, device: sim.Device, link: Link) void {
+        const p = &self.ports[n];
+        p.device = device;
+        const was = p.sc & 1;
+        p.sc = p.sc & 0x00fe0000 | 1 << 9 | @as(u32, @backingInt(link)) << 5 | was << 17;
+        if (link == .inactive) self.portChange(n, 1 << 22);
+    }
+
     fn portChange(self: *Model, n: u8, bits: u32) void {
         self.ports[n].sc |= bits;
         if (!self.halted) self.event(.{ .parameter = @as(u64, n) << 24, .status = 1 << 24, .control = 34 << 10 });
@@ -129,6 +146,7 @@ pub const Model = struct {
             0x10 => @intFromBool(!self.narrow) | (if (self.big_contexts) @as(u32, 4) else 0) | legacy / 4 << 16,
             0x14 => doorbell,
             0x18 => runtime,
+            0x1c => @as(u32, @intFromBool(self.guarded)) << 3,
             op + 0x00 => self.cmd,
             op + 0x04 => @as(u32, @intFromBool(self.halted)) | @as(u32, @intFromBool(self.system_error)) << 2 |
                 @as(u32, @intFromBool(self.event_pending)) << 3 | @as(u32, @intFromBool(self.never_ready)) << 11 |
@@ -233,6 +251,8 @@ pub const Model = struct {
         const p = &self.ports[n];
         p.sc &= ~(v & 0x00fe0000); // change bits are write 1 to clear
         if (v & 2 != 0) p.sc &= ~@as(u32, 2); // writing 1 disables the port
+        const broken = p.sc >> 5 & 15 != 0;
+        if (broken and v & 1 << 31 == 0) return;
         if (v & (1 << 4 | 1 << 31) != 0 and p.device != null) {
             p.sc = p.sc & ~@as(u32, 2) | 1 << 4;
             p.reset_done_at = self.platform.now + 12_000_000;
@@ -380,7 +400,10 @@ pub const Model = struct {
                     .super => 4,
                     .super_plus => 5,
                 }));
+                // USB 2.0 §7.1.7.5: a device need not hear anything in the 10 ms after a reset.
+                if (self.platform.now < self.ports[s.root_port].reset_at + 10_000_000) return 4;
                 s.addressed = true;
+                s.addressed_at = self.platform.now;
                 return 1;
             },
             12 => {
@@ -460,6 +483,14 @@ pub const Model = struct {
         if (self.command_hung and !self.command_running) self.command_hung = false;
         if (!self.command_hung) self.runCommands();
         for (self.ports[1..], 1..) |*p, n| if (p.sc & 1 << 4 != 0 and self.platform.now >= p.reset_done_at) {
+            const broken = p.sc >> 5 & 15 != 0;
+            p.reset_at = self.platform.now;
+            if (broken) {
+                p.sc &= ~@as(u32, 1 << 4);
+                self.plug(@intCast(n), p.device);
+                self.portChange(@intCast(n), 1 << 21 | 1 << 19);
+                continue;
+            }
             p.sc = p.sc & ~@as(u32, 1 << 4) | 2;
             self.portChange(@intCast(n), 1 << 21);
         };
@@ -527,7 +558,8 @@ pub const Model = struct {
                 std.debug.assert(s.length == total);
                 std.debug.assert(trbs[0].control >> 16 & 3 == @as(u32, if (total == 0) 0 else if (is_in) 3 else 2));
                 std.debug.assert((trbs[n - 1].control >> 16 & 1 == 1) == !(is_in and total > 0));
-                reply = d.control(s, data);
+                // USB 2.0 §9.2.6.3: nor in the 2 ms after SET_ADDRESS, which are software's to wait.
+                if (self.platform.now >= self.slots[slot].addressed_at + 2_000_000) reply = d.control(s, data);
             } else reply = if (is_in) d.in(dci / 2 | 0x80, data) else d.out(dci / 2, data);
         }
         switch (reply) {

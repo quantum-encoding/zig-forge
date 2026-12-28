@@ -35,6 +35,7 @@ const Cap = struct {
     const hccparams1 = 0x10;
     const dboff = 0x14;
     const rtsoff = 0x18;
+    const hccparams2 = 0x1c;
 };
 
 const Op = struct {
@@ -74,6 +75,7 @@ const Portsc = struct {
     const over_current: u32 = 1 << 3;
     const reset: u32 = 1 << 4;
     const power: u32 = 1 << 9;
+    const cold_attach: u32 = 1 << 24;
     const c_connect: u32 = 1 << 17;
     const c_enable: u32 = 1 << 18;
     const c_warm_reset: u32 = 1 << 19;
@@ -166,6 +168,7 @@ const reset_limit = 1000 * ms;
 const start_limit = 100 * ms;
 /// Event TRBs handled in one poll.
 const max_events_per_poll = 512;
+const look_every = 1000 * ms;
 
 const Ring = struct {
     dma: Dma,
@@ -320,6 +323,9 @@ pub const Controller = struct {
     port_power: bool = false,
     /// Root ports the Supported Protocol capability gives to USB 3.
     superspeed: std.StaticBitSet(256) = .empty,
+    /// Their links go into Compliance when a device does not answer at once.
+    may_comply: bool = false,
+    next_look: u64 = 0,
 
     devices: []Device,
     slot_device: [256]u8 = @splat(no_device),
@@ -494,6 +500,8 @@ pub const Controller = struct {
             if (next == 0) break;
             at += next * 4;
         }
+        // Where Compliance has to be asked for (CTC, §5.3.9), no port gets there by itself.
+        self.may_comply = self.superspeed.count() != 0 and m.read32(Cap.hccparams2) & 1 << 3 == 0;
     }
 
     /// USB Legacy Support (§7.1): the BIOS runs USB keyboards through SMM until asked to stop.
@@ -625,8 +633,10 @@ pub const Controller = struct {
         const v = self.readPort(port);
         if (v == 0xffffffff) return .{}; // the controller is gone; `poll` will notice
         const id = v >> 10 & 15;
+        const stuck = self.isStuck(port, v);
         return .{
-            .connected = v & Portsc.connected != 0,
+            .connected = v & Portsc.connected != 0 or stuck,
+            .stuck = stuck,
             .enabled = v & Portsc.enabled != 0,
             .resetting = v & (Portsc.reset | Portsc.warm_reset) != 0,
             .over_current = v & Portsc.over_current != 0,
@@ -665,10 +675,24 @@ pub const Controller = struct {
 
     fn portReset(self: *const Controller, port: u8) void {
         const v = self.readPort(port);
+        self.writePort(port, v & Portsc.keep | (if (self.isStuck(port, v)) Portsc.warm_reset else Portsc.reset));
+    }
+
+    /// Link state Inactive or Compliance, or a device that was attached while the controller slept.
+    fn isStuck(self: *const Controller, port: u8, v: u32) bool {
+        if (!self.superspeed.isSet(port) or v & Portsc.power == 0 or v & Portsc.reset != 0) return false;
         const link = v >> 5 & 15;
-        // A SuperSpeed link that went inactive or into compliance only answers a warm reset.
-        const warm = self.superspeed.isSet(port) and (link == 6 or link == 10);
-        self.writePort(port, v & Portsc.keep | (if (warm) Portsc.warm_reset else Portsc.reset));
+        return link == 6 or link == 10 or v & Portsc.cold_attach != 0;
+    }
+
+    /// A port that goes into Compliance sets no change flag and sends no event (§4.19.4).
+    fn lookForStuck(self: *Controller, now: u64) void {
+        if (!self.may_comply or now < self.next_look) return;
+        self.next_look = now + look_every;
+        for (1..@as(usize, self.ports) + 1) |n| {
+            const v = self.readPort(@intCast(n));
+            if (v != 0xffffffff and self.isStuck(@intCast(n), v)) self.changed_ports.set(n);
+        }
     }
 
     // ---- commands ----
@@ -1216,6 +1240,7 @@ pub const Controller = struct {
         self.updateEventDequeue(8);
 
         const now = self.platform.nowNs();
+        self.lookForStuck(now);
         if (self.abort_deadline) |end| {
             if (now >= end) return self.die();
         } else if (self.commands.used > 0 and now >= self.pending[self.oldest].deadline) {
@@ -1376,6 +1401,7 @@ pub const Controller = struct {
                 first = @min(first, t.hc.deadline_ns);
             };
         };
+        if (self.may_comply) first = @min(first, self.next_look);
         return if (first == std.math.maxInt(u64)) null else first;
     }
 

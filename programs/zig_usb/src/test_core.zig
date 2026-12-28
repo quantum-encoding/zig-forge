@@ -636,6 +636,22 @@ test "ten milliseconds between a reset and the first request (USB 2.0 7.1.7.5)" 
     try testing.expectEqual(.active, b.host.devices[0].state);
 }
 
+test "a link below a SuperSpeed hub that failed is reset warm" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var top = bench.superHub();
+    var below = bench.superHub();
+    b.hc.plug(1, top.device());
+    b.run(1000);
+    top.plug(2, below.device());
+    top.ports[2].enabled = false;
+    top.ports[2].link = 6;
+    b.run(1500);
+    try testing.expectEqual(1, top.ports[2].warm_resets);
+    try b.log.expect("+ 174c:3074 port 1 route 0 super\n+ 174c:3074 port 1 route 2 super\n");
+}
+
 test "a device whose reports are longer than there is room for is not listened to" {
     var b: Bench = undefined;
     try b.init(.{});

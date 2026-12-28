@@ -232,6 +232,9 @@ pub const Hub = struct {
         change: u16 = 0,
         over: bool = false,
         resets: usize = 0,
+        /// A SuperSpeed link that is not up (6, 10): nothing is connected by the hub's word.
+        link: u4 = 0,
+        warm_resets: usize = 0,
     };
 
     pub const vtable: Device.VTable = .{ .control = control, .in = in, .out = out, .hub = hub };
@@ -280,7 +283,8 @@ pub const Hub = struct {
                 var status: u16 = 0;
                 if (p.powered) {
                     status |= if (self.speed.isSuper()) 0x200 else 0x100;
-                    if (p.child) |c| {
+                    status |= @as(u16, p.link) << 5;
+                    if (p.link == 0) if (p.child) |c| {
                         status |= 1;
                         if (p.enabled) status |= 2;
                         if (!self.speed.isSuper()) status |= switch (c.speed) {
@@ -288,7 +292,7 @@ pub const Hub = struct {
                             .high => 0x400,
                             else => 0,
                         };
-                    }
+                    };
                 }
                 if (p.over) status |= 8;
                 var b: [4]u8 = undefined;
@@ -305,7 +309,13 @@ pub const Hub = struct {
                     if (!p.powered and self.std_.configured != 0 and p.child != null) p.change |= 1;
                     p.powered = true;
                 },
-                4 => {
+                28 => {
+                    p.warm_resets += 1;
+                    p.link = 0;
+                    p.change |= 0x31;
+                    p.enabled = p.child != null;
+                },
+                4 => if (p.link == 0) {
                     p.resets += 1;
                     p.change |= 0x10;
                     if (self.failing_resets > 0) {

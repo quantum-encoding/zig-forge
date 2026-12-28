@@ -196,6 +196,7 @@ pub const Host = struct {
         self.takeEvents(&budget);
         if (self.failed) return null;
         self.tickRoot();
+        self.enumerator.tick(self);
         for (self.hubs) |*h| h.tick(self);
         for (self.hids) |*h| h.tick(self);
         for (self.storages) |*s| s.tick(self);
@@ -218,6 +219,7 @@ pub const Host = struct {
     /// Whether a driver or a port waits for time to pass. Requests in flight are the
     /// controller's to time.
     fn timed(self: *const Host) bool {
+        if (self.enumerator.send_at != null) return true;
         for (self.root[1..]) |*p| if (p.timed()) return true;
         for (self.hubs) |*h| if (h.timed()) return true;
         for (self.hids) |*h| if (h.timed()) return true;

@@ -164,6 +164,10 @@ pub const PortStatus = struct {
     speed: Speed = .full,
     /// A SuperSpeed link trains by itself and is enabled without a reset.
     superspeed_port: bool = false,
+    /// A SuperSpeed link that failed, or never came up. The port itself says that nothing is
+    /// connected (xHCI §4.19.1.2, USB 3.2 §10.3.1), and only a warm reset brings the device back:
+    /// it is given as `connected`.
+    stuck: bool = false,
     changed: Change = .{},
 };
 
