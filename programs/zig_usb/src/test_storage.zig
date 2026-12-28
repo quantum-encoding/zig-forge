@@ -182,6 +182,110 @@ test "conditions a disk reports" {
     }
 }
 
+/// A rig whose disk has a cache that forgets.
+fn cached(r: *Rig, medium: *[256 * 512]u8) !void {
+    try r.init(plain);
+    @memcpy(medium, r.memory);
+    r.disk.medium = medium;
+}
+
+test "a disk that was reset with writes in its cache: the flush after them does not pass" {
+    var medium: [256 * 512]u8 = undefined;
+    // What hears of it first makes no difference.
+    for ([_]usb.storage.Operation{ .read, .write, .flush }) |first| {
+        var r: Rig = undefined;
+        try cached(&r, &medium);
+        defer r.deinit();
+        @memset(r.mem.bytes[0..512], 0xdd);
+        try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+        r.disk.blink();
+        switch (first) {
+            .read => try testing.expectEqual(.ok, try r.io(.read, 9, 1)),
+            // Until somebody has been told, nothing goes on top of what is missing.
+            .write => for (0..2) |_| try testing.expectEqual(.device_error, try r.io(.write, 9, 1)),
+            .flush => {},
+        }
+        try testing.expect(medium[7 * 512] != 0xdd);
+        try testing.expectEqual(.device_error, try r.io(.flush, 0, 0));
+        // It was told, once; from here on it is a disk like any other.
+        @memset(r.mem.bytes[0..512], 0xdd);
+        try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+        try testing.expectEqual(.ok, try r.io(.flush, 0, 0));
+        try testing.expectEqual(0xdd, medium[7 * 512]);
+    }
+}
+
+test "a disk that was reset with nothing in its cache: nobody is troubled" {
+    var medium: [256 * 512]u8 = undefined;
+    for ([_]bool{ false, true }) |wrote| {
+        var r: Rig = undefined;
+        try cached(&r, &medium);
+        defer r.deinit();
+        if (wrote) {
+            try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+            try testing.expectEqual(.ok, try r.io(.flush, 0, 0));
+        }
+        for ([_]usb.storage.Operation{ .read, .flush, .write }) |op| {
+            r.disk.blink();
+            try testing.expectEqual(.ok, try r.io(op, 9, 1));
+        }
+    }
+}
+
+test "every flush that was waiting when the cache was lost is told" {
+    var medium: [256 * 512]u8 = undefined;
+    var r: Rig = undefined;
+    try cached(&r, &medium);
+    defer r.deinit();
+    try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+    r.disk.blink();
+    var q: [4]usb.DiskRequest = undefined;
+    for (&q, [_]usb.storage.Operation{ .flush, .write, .flush, .read }) |*x, op| {
+        x.* = .{ .op = op, .blocks = 1, .buffer = r.mem.phys };
+        try r.b.host.submitDisk(0, x);
+    }
+    for (&q, [_]usb.storage.Result{ .device_error, .device_error, .device_error, .ok }) |*x, result|
+        try testing.expectEqual(result, try r.b.wait(x));
+}
+
+test "a write of several commands is not whole when the disk was reset between them" {
+    var medium: [256 * 512]u8 = undefined;
+    var r: Rig = undefined;
+    try cached(&r, &medium);
+    defer r.deinit();
+    // 200 blocks take two commands.
+    var q: usb.DiskRequest = .{ .op = .write, .blocks = 200, .buffer = r.mem.phys };
+    try r.b.host.submitDisk(0, &q);
+    while (q.completed == 0) r.b.run(1);
+    try testing.expectEqual(.pending, q.result);
+    r.disk.blink();
+    try testing.expectEqual(.device_error, try r.b.wait(&q));
+    try testing.expectEqual(.device_error, try r.io(.flush, 0, 0));
+}
+
+test "an error that belongs to a write long confirmed: the flush does not pass" {
+    var r: Rig = undefined;
+    try r.init(plain);
+    defer r.deinit();
+    try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+    r.disk.condition(3, 0x0c, 0);
+    r.disk.deferred = true;
+    // The read that hears of it has nothing to do with it, and is asked for again.
+    try testing.expectEqual(.ok, try r.io(.read, 9, 1));
+    try testing.expectEqual(.device_error, try r.io(.flush, 0, 0));
+}
+
+test "why a command failed is not to be had: the worst is assumed of the cache" {
+    var r: Rig = undefined;
+    try r.init(plain);
+    defer r.deinit();
+    try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+    r.disk.condition(6, 0x29, 0);
+    r.disk.fault = .silent_data;
+    r.disk.fault_count = 1; // the flush has no data, so it is the sense data
+    try testing.expectEqual(.device_error, try r.io(.flush, 0, 0));
+}
+
 test "recovered, says the sense data, but the blocks never came: asked for again" {
     var r: Rig = undefined;
     try r.init(plain);
@@ -206,6 +310,45 @@ test "recovered with all its blocks is done, and not asked for twice" {
     const before = r.disk.commands;
     try testing.expectEqual(.ok, try r.io(.read, 7, 1));
     try testing.expectEqual(before + 2, r.disk.commands); // the read, and what went wrong
+}
+
+fn misstating(d: *sim.Disk) void {
+    d.misstates = true;
+}
+
+test "a disk that takes back everything it sends, its own size too, is not believed" {
+    var r: Rig = undefined;
+    try r.init(misstating);
+    defer r.deinit();
+    try r.b.log.expect(added);
+    try testing.expectEqual(.ok, try r.io(.read, 3, 200));
+    try testing.expectEqualSlices(u8, r.memory[3 * 512 ..][0 .. 200 * 512], r.mem.bytes[0 .. 200 * 512]);
+    @memset(r.mem.bytes[0..512], 0xdd);
+    try testing.expectEqual(.ok, try r.io(.write, 7, 1));
+    try testing.expect(std.mem.allEqual(u8, r.memory[7 * 512 ..][0..512], 0xdd));
+    // Bytes that did not come over the wire are still missed.
+    r.disk.fault = .passed_short;
+    r.disk.fault_count = 1;
+    const before = r.disk.commands;
+    try testing.expectEqual(.ok, try r.io(.read, 3, 8));
+    try testing.expectEqual(before + 2, r.disk.commands);
+    try testing.expectEqualSlices(u8, r.memory[3 * 512 ..][0 .. 8 * 512], r.mem.bytes[0 .. 8 * 512]);
+}
+
+test "an INQUIRY that is taken back does not make the disk's other answers better" {
+    var r: Rig = undefined;
+    try r.init(struct {
+        fn f(d: *sim.Disk) void {
+            d.fault = .passed_residue;
+            d.fault_count = 1;
+        }
+    }.f);
+    defer r.deinit();
+    try r.b.log.expect(added);
+    r.disk.fault_count = 1;
+    const before = r.disk.commands;
+    try testing.expectEqual(.ok, try r.io(.read, 7, 1));
+    try testing.expectEqual(before + 2, r.disk.commands);
 }
 
 test "blocks the status takes back were not read" {

@@ -287,6 +287,8 @@ pub const Options = struct {
     max_devices: u8 = 32,
     /// Turn on the interrupter. Without it the embedder polls on a timer.
     interrupts: bool = true,
+    /// Bus addresses from here on do not reach memory, for a controller known to say that they do.
+    reach: u64 = std.math.maxInt(u64),
 };
 
 pub const InitError = error{
@@ -312,7 +314,9 @@ pub const Controller = struct {
     slots: u8 = 0,
     ports: u8 = 0,
     context_size: usize = 32,
-    can_64: bool = true,
+    /// The first bus address that it cannot use. Memory for it, and that behind its transfers, lies
+    /// below: `submit` refuses any other.
+    reach: u64 = std.math.maxInt(u64),
     port_power: bool = false,
     /// Root ports the Supported Protocol capability gives to USB 3.
     superspeed: std.StaticBitSet(256) = .empty,
@@ -412,11 +416,15 @@ pub const Controller = struct {
 
     fn alloc(self: *const Controller, len: usize, alignment: usize) error{OutOfDma}!Dma {
         const d = try self.platform.dmaAlloc(len, alignment);
-        if (!self.can_64 and d.phys + len > 1 << 32) {
+        if (!self.reaches(d.phys, len)) {
             self.platform.dmaFree(d);
             return error.OutOfDma;
         }
         return d;
+    }
+
+    fn reaches(self: *const Controller, at: u64, len: u64) bool {
+        return at < self.reach and len <= self.reach - at;
     }
 
     // ---- registers ----
@@ -457,7 +465,7 @@ pub const Controller = struct {
         self.slots = @min(@as(u8, @truncate(p1)), self.options.max_devices);
         self.ports = @truncate(p1 >> 24);
         const hcc = m.read32(Cap.hccparams1);
-        self.can_64 = hcc & 1 != 0;
+        self.reach = if (hcc & 1 != 0) self.options.reach else @min(self.options.reach, 1 << 32);
         self.context_size = if (hcc & 4 != 0) 64 else 32;
         self.port_power = hcc & 8 != 0;
         self.doorbells = m.read32(Cap.dboff) & ~@as(u32, 3);
@@ -1001,6 +1009,8 @@ pub const Controller = struct {
         if (dci == 0 or (dci == 1) != (t.setup != null)) return error.Invalid;
         const e = &d.endpoints[dci];
         if (e.state == .disabled or d.adding >> @intCast(dci) & 1 != 0) return error.Invalid;
+
+        if (t.length != 0 and !self.reaches(t.buffer, t.length)) return error.Invalid;
 
         var trbs: [max_pieces]Trb = undefined;
         const n = if (t.setup) |s| try controlTrbs(t, s, &trbs) else try dataTrbs(t, e.max_packet, &trbs);

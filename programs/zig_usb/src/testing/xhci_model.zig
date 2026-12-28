@@ -65,6 +65,8 @@ pub const Model = struct {
     slots: [slot_count + 1]Slot = @splat(.{}),
     /// Context size 64, to prove the driver reads HCCPARAMS1.
     big_contexts: bool = false,
+    /// Its addresses have 32 bits.
+    narrow: bool = false,
     scratchpads: u32 = 3,
     bios_owned: bool = true,
     /// USB 3 ports, from this number up.
@@ -124,7 +126,7 @@ pub const Model = struct {
             0x00 => 0x0110_0000 | op,
             0x04 => slot_count | 1 << 8 | port_count << 24,
             0x08 => 0xf0 | (self.scratchpads & 31) << 27 | (self.scratchpads >> 5) << 21,
-            0x10 => 1 | (if (self.big_contexts) @as(u32, 4) else 0) | legacy / 4 << 16,
+            0x10 => @intFromBool(!self.narrow) | (if (self.big_contexts) @as(u32, 4) else 0) | legacy / 4 << 16,
             0x14 => doorbell,
             0x18 => runtime,
             op + 0x00 => self.cmd,

@@ -10,6 +10,8 @@ python3 -I tools/mutate.py -j 4 ~/.local/zig-0.17.0-p2/zig      # from programs/
 Recorded 25 Dec 2026 with the forge's patched Zig 0.17.0: 110 mutations, 110 red. The rows named
 `a-…` are the auditor's (`AUDIT.md`), chosen without regard to the others.
 
+The rows named `cache-…`, `residue-…` and `reach-…` were added and run on 28 Dec 2026: 14 mutations, 14 red.
+
 The first runs did better work than the last. Nine mutations survived, and what they showed is
 now tested: a descriptor of unknown type running past the end, the extra-transaction bits of
 wMaxPacketSize, a device swapped on a SuperSpeed port (enabled again before anyone looks), a
@@ -80,7 +82,7 @@ port number, which the host checks again, so it is not in the list.
 | `xhci-interval`: full-speed bInterval is taken as an exponent | `src/xhci.zig` | red | 1: intervals (xHCI table 6-12) |
 | `a-sense-whole`: recovered means done, data or no data | `src/storage.zig` | red | 1: recovered, says the sense data, but the blocks never came: asked for again |
 | `a-sense-never-whole`: recovered never means done | `src/storage.zig` | red | 1: recovered with all its blocks is done, and not asked for twice |
-| `a-csw-min`: the residue is not subtracted from what arrived | `src/storage.zig` | red | 1: blocks the status takes back were not read |
+| `a-csw-min`: the residue is not subtracted from what arrived | `src/storage.zig` | red | 2: an INQUIRY that is taken back does not make the disk's other answers better; blocks the status takes back were not read |
 | `a-csw-signature`: a status without its signature is accepted | `src/scsi.zig` | red | 2: a transport that goes wrong is brought back in step, and the data is right; status wrapper: only a meaningful one is believed |
 | `a-csw-phase`: a phase error is only a failed command | `src/scsi.zig` | red | 3: a transport that goes wrong is brought back in step, and the data is right; status wrapper: only a meaningful one is believed; the pipes are started over after reset recovery, when the controller has time |
 | `a-csw-length`: a status of any length is read | `src/scsi.zig` | red | 3: a transport that goes wrong is brought back in step, and the data is right; hostile: status wrappers, sense, inquiry and capacity bytes; status wrapper: only a meaningful one is believed |
@@ -133,3 +135,17 @@ port number, which the host checks again, so it is not in the list.
 | `a-root-power`: a root port stays off after an over-current | `src/xhci.zig` | red | 1: a root port switched off by an over-current is powered again once that is over |
 | `a-slot-taken`: a slot number already in use is accepted | `src/xhci.zig` | red | 1: a controller that hands out a slot twice, or loses events |
 | `a-event-lost`: lost events are ignored | `src/xhci.zig` | red | 1: a controller that hands out a slot twice, or loses events |
+| `cache-reset`: a reset of the disk loses nothing | `src/scsi.zig` | red | 3: a disk that was reset with writes in its cache: the flush after them does not pass; a write of several commands is not whole when the disk was reset between them; every flush that was waiting when the cache was lost is told |
+| `cache-deferred`: an error of an earlier write is taken for this command's | `src/scsi.zig` | red | 1: an error that belongs to a write long confirmed: the flush does not pass |
+| `cache-deferred-lost`: an error of an earlier write is nobody's | `src/scsi.zig` | red | 1: an error that belongs to a write long confirmed: the flush does not pass |
+| `cache-sense-lost`: sense data that went astray said nothing of the cache | `src/storage.zig` | red | 1: why a command failed is not to be had: the worst is assumed of the cache |
+| `cache-writes`: writes go on over what was lost | `src/storage.zig` | red | 3: a disk that was reset with writes in its cache: the flush after them does not pass; a write of several commands is not whole when the disk was reset between them; every flush that was waiting when the cache was lost is told |
+| `cache-one-flush`: only the first of the flushes that wait is told | `src/storage.zig` | red | 1: every flush that was waiting when the cache was lost is told |
+| `cache-for-ever`: a flush that has told of the loss does not end it | `src/storage.zig` | red | 1: a disk that was reset with writes in its cache: the flush after them does not pass |
+| `cache-flushed`: a flush that is done does not count | `src/storage.zig` | red | 1: a disk that was reset with nothing in its cache: nobody is troubled |
+| `residue-size`: a disk that takes back its own size is believed | `src/storage.zig` | red | 1: a disk that takes back everything it sends, its own size too, is not believed |
+| `residue-name`: a disk that takes back its name is dropped | `src/storage.zig` | red | 2: a disk that takes back everything it sends, its own size too, is not believed; an INQUIRY that is taken back does not make the disk's other answers better |
+| `residue-any`: a name that is taken back makes all it says unbelievable | `src/storage.zig` | red | 1: an INQUIRY that is taken back does not make the disk's other answers better |
+| `reach-transfer`: a transfer may go where the controller cannot | `src/xhci.zig` | red | 1: a controller is not given memory that it cannot reach |
+| `reach-own`: memory of the controller's own may lie where it cannot | `src/xhci.zig` | red | 1: a controller that says it reaches everything, and is known not to |
+| `reach-32`: a controller with 32 address bits gets more | `src/xhci.zig` | red | 1: a controller is not given memory that it cannot reach |

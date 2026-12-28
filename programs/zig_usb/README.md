@@ -150,6 +150,10 @@ and 150 runs of three devices answering at random.
 - A controller that cannot even be reset (`controller_failed`): requests are handed back, but it
   may still write to their memory. Take away its bus mastering before using that again.
 - Disks with blocks other than 512, 1024, 2048 or 4096 bytes.
+- A disk that gives a wrong residue with every command, and also drops part of a write: nothing on
+  the bus shows it.
+- A disk that was reset, if the one status that would lead to its unit attention is lost on the
+  wire as well: a flush may then pass over writes that are gone.
 
 ## Adoption plan for Zigix
 

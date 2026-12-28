@@ -368,11 +368,18 @@ pub const Disk = struct {
     /// Reported for every command that asks for the medium.
     always: ?[3]u8 = null,
 
+    /// Says with every command that nothing of its data moved.
+    misstates: bool = false,
+
     fault: Fault = .none,
     fault_count: usize = 0,
     resets: usize = 0,
     commands: usize = 0,
     flushes: usize = 0,
+    /// What outlives a loss of power, when set: the medium behind a cache that forgets.
+    medium: ?[]u8 = null,
+    /// The next sense data is of a command that had passed (71h).
+    deferred: bool = false,
 
     state: enum { command, data_in, data_out, status, wedged } = .command,
     tag: u32 = 0,
@@ -394,6 +401,13 @@ pub const Disk = struct {
     pub fn condition(self: *Disk, key: u8, asc: u8, ascq: u8) void {
         self.conditions[self.conditions_len] = .{ key, asc, ascq };
         self.conditions_len += 1;
+    }
+
+    /// The power fails for a moment, too short for the port to see: what was not flushed is
+    /// lost, and the next command is told of a reset.
+    pub fn blink(self: *Disk) void {
+        @memcpy(self.bytes, self.medium.?);
+        self.condition(6, 0x29, 0);
     }
 
     /// Power-on state.
@@ -451,7 +465,8 @@ pub const Disk = struct {
             0x00 => {},
             0x03 => {
                 @memset(&self.small, 0);
-                self.small[0] = 0x70;
+                self.small[0] = if (self.deferred) 0x71 else 0x70;
+                self.deferred = false;
                 self.small[2] = self.sense[0];
                 self.small[7] = 10;
                 self.small[12] = self.sense[1];
@@ -493,7 +508,10 @@ pub const Disk = struct {
                     if (!write) self.reply = self.bytes[@intCast(at)..][0..@intCast(len)];
                 }
             },
-            0x35 => self.flushes += 1,
+            0x35 => {
+                self.flushes += 1;
+                if (self.medium) |m| @memcpy(m, self.bytes);
+            },
             else => self.fail(5, 0x20, 0),
         }
         self.residue = self.length;
@@ -558,6 +576,7 @@ pub const Disk = struct {
                 return .{ .ok = n };
             },
             .status => {
+                if (self.misstates) self.residue = self.length;
                 if (self.hit(.stall_csw)) {
                     self.std_.halted |= Standard.halt(endpoint);
                     return .stall;

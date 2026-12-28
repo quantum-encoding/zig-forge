@@ -285,6 +285,46 @@ test "controllers that make no sense are refused" {
     }.f));
 }
 
+test "a controller is not given memory that it cannot reach" {
+    const narrow = struct {
+        fn f(m: *Model) void {
+            m.narrow = true;
+            m.platform.next_phys = 0x1000_0000;
+        }
+    }.f;
+    var b: Bench = undefined;
+    try b.init(narrow);
+    defer b.deinit();
+    try testing.expectEqual(1 << 32, b.xhci.reach);
+    const memory = try gpa.alloc(u8, 1 << 16);
+    defer gpa.free(memory);
+    var disk = bench.disk(memory);
+    b.model.plug(1, disk.device());
+    b.run(500);
+    const hc = b.xhci.controller();
+    for ([_]struct { u64, u32 }{ .{ 1 << 32, 1 }, .{ (1 << 32) - 512, 513 }, .{ 0x1_2340_0000, 512 }, .{ std.math.maxInt(u64), 1 } }) |x| {
+        var t: usb.hcd.Transfer = .{ .device = 0, .endpoint = 0x81, .buffer = x[0], .length = x[1] };
+        try testing.expectError(error.Invalid, hc.submit(&t));
+    }
+    b.model.halted = true;
+    var last: usb.hcd.Transfer = .{ .device = 0, .endpoint = 0x81, .buffer = (1 << 32) - 512, .length = 512 };
+    try hc.submit(&last);
+    b.model.halted = false;
+}
+
+test "a controller that says it reaches everything, and is known not to" {
+    var b: Bench = undefined;
+    try b.init(plain);
+    defer b.deinit();
+    try testing.expectEqual(std.math.maxInt(u64), b.xhci.reach);
+    // The platform's memory lies above 4 GiB, and below 64.
+    var model: Model = .{ .platform = &b.platform };
+    try testing.expectError(error.OutOfDma, usb.xhci.Controller.init(gpa, b.platform.platform(), model.mmio(), .{ .reach = 1 << 32 }));
+    var second: usb.xhci.Controller = try .init(gpa, b.platform.platform(), model.mmio(), .{ .reach = 1 << 36 });
+    defer second.deinit();
+    try testing.expectEqual(1 << 36, second.reach);
+}
+
 test "transfers are cut at 64 KiB boundaries with the packets left counted" {
     // §4.11.2.4's rule worked by hand: 70000 bytes from 0x1FF00, packets of 512.
     var b: Bench = undefined;

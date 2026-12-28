@@ -182,21 +182,32 @@ pub const Sense = struct {
     key: u4,
     asc: u8,
     ascq: u8,
+    /// It is about a command that had passed, and the one it answers was not carried out.
+    deferred: bool = false,
 
     pub const none: Sense = .{ .key = 0, .asc = 0, .ascq = 0 };
 
     /// Fixed (70h, 71h) and descriptor (72h, 73h) formats.
     pub fn parse(b: []const u8) ?Sense {
         if (b.len < 1) return null;
+        const deferred = b[0] & 1 != 0;
         return switch (b[0] & 0x7f) {
             0x70, 0x71 => if (b.len < 3) null else .{
                 .key = @truncate(b[2]),
                 .asc = if (b.len > 12 and b[7] >= 5) b[12] else 0,
                 .ascq = if (b.len > 13 and b[7] >= 6) b[13] else 0,
+                .deferred = deferred,
             },
-            0x72, 0x73 => if (b.len < 4) null else .{ .key = @truncate(b[1]), .asc = b[2], .ascq = b[3] },
+            0x72, 0x73 => if (b.len < 4) null else .{ .key = @truncate(b[1]), .asc = b[2], .ascq = b[3], .deferred = deferred },
             else => null,
         };
+    }
+
+    /// Whether writes that had passed, and were not flushed, may be gone: the unit was reset or
+    /// lost its power (29h), or one of them failed after all.
+    pub fn losesWrites(self: Sense) bool {
+        if (self.deferred) return self.key > 1;
+        return self.key == 0x6 and self.asc == 0x29;
     }
 
     pub const Meaning = enum {
@@ -219,6 +230,7 @@ pub const Sense = struct {
 
     /// SPC-4 tables 48 (sense keys) and 49 (additional codes).
     pub fn meaning(self: Sense) Meaning {
+        if (self.deferred) return .retry;
         return switch (self.key) {
             0x1 => .good,
             0x0 => .retry,

@@ -46,6 +46,9 @@ pub const Result = enum {
     gone,
 };
 
+/// A flush that is `ok` says that every write that was `ok` before it is on the medium. One that
+/// is not leaves open which of them are. A disk that may have lost writes refuses all others until
+/// a flush has said so.
 pub const Operation = enum { read, write, flush };
 
 /// One disk request. The submitter keeps it, and the memory behind `buffer`, in place until
@@ -90,6 +93,10 @@ const Lun = struct {
     inquiry: scsi.Inquiry = undefined,
     capacity: scsi.Capacity = .{ .blocks = 0, .block_size = 0 },
     write_protected: bool = false,
+    /// Blocks were written since the last flush.
+    unflushed: bool = false,
+    /// Some of those may be gone, and no flush has said so yet.
+    lost: bool = false,
     head: ?*Request = null,
     tail: ?*Request = null,
 
@@ -122,6 +129,8 @@ pub const Storage = struct {
     csw_retried: bool = false,
     /// All the data of the command REQUEST SENSE asks about went over.
     whole: bool = false,
+    /// What it says of bytes that did not move is of no use.
+    misstates: bool = false,
     recoveries: u8 = 0,
     tag: u32 = 0,
     blocks: u16 = 0,
@@ -208,7 +217,8 @@ pub const Storage = struct {
             const i: u8 = @intCast((self.lun + n) % max_luns);
             if (!self.luns[i].hasWork(host.now)) continue;
             self.lun = i;
-            return self.next(host);
+            self.next(host);
+            if (self.phase != .idle) return;
         }
     }
 
@@ -237,12 +247,26 @@ pub const Storage = struct {
             .mode => self.issue(host, scsi.modeSense(), small),
             .ready => {
                 const r = l.head orelse return;
+                if (l.lost and r.op != .read) return refuse(l, r);
                 if (r.op == .flush) return self.issue(host, scsi.synchronizeCache(), 0);
                 const size = l.capacity.block_size;
                 self.blocks = @intCast(@min(r.blocks - r.completed, max_command_bytes / size));
                 self.issue(host, scsi.transfer(r.op == .write, r.lba + r.completed, self.blocks, size), r.buffer + @as(u64, r.completed) * size);
             },
         }
+    }
+
+    fn refuse(l: *Lun, r: *Request) void {
+        if (r.op == .flush) {
+            // One that waits behind it answers for the same writes.
+            var q = r.next;
+            while (q) |other| : (q = other.next) if (other.op == .flush) break;
+            if (q == null) {
+                l.lost = false;
+                l.unflushed = false;
+            }
+        }
+        finish(l, r, .device_error);
     }
 
     // ---- the transport ----
@@ -337,7 +361,7 @@ pub const Storage = struct {
                 const csw = scsi.decodeCsw(self.dma.?.bytes[csw_at..][0..t.actual], self.tag, self.command.length) catch
                     return self.recover(host);
                 self.recoveries = 0;
-                self.data_actual = @min(self.data_actual, self.command.length - csw.residue);
+                self.data_actual = @min(self.data_actual, self.command.length - self.takenBack(csw.status == .passed, csw.residue));
                 self.phase = .idle;
                 self.commandDone(host, if (csw.status == .passed) .passed else .failed);
             },
@@ -357,6 +381,26 @@ pub const Storage = struct {
                 self.restartPipes(host);
             },
         }
+    }
+
+    /// How many of the bytes that came were not meant. Many sticks say so of all, with every
+    /// command. One that says it of its own size, which is whole and makes sense, does not know.
+    fn takenBack(self: *Storage, passed: bool, residue: u32) u32 {
+        if (self.misstates) return 0;
+        if (residue == 0 or !passed or self.data_actual != self.command.length) return residue;
+        switch (self.command.cdb[0]) {
+            // Its own length is in it. Of other commands this says nothing.
+            scsi.Op.inquiry => {
+                const said = @as(u32, self.dma.?.bytes[small_at + 4]) + 5;
+                if (said > self.command.length - residue) return self.command.length -| said;
+            },
+            scsi.Op.read_capacity10 => if (scsi.parseCapacity10(self.dma.?.bytes[small_at..][0..self.data_actual])) |_| {
+                self.misstates = true;
+                return 0;
+            } else |_| {},
+            else => {},
+        }
+        return residue;
     }
 
     fn restartPipes(self: *Storage, host: *Host) void {
@@ -383,6 +427,8 @@ pub const Storage = struct {
         if (self.sensing) {
             self.sensing = false;
             const sense = if (outcome == .passed) scsi.Sense.parse(small) orelse scsi.Sense.none else scsi.Sense.none;
+            // The disk says it once. When the answer went astray, it may have been that.
+            if (l.unflushed and (outcome != .passed or sense.losesWrites())) l.lost = true;
             return self.onSense(host, l, sense.meaning());
         }
         switch (outcome) {
@@ -441,6 +487,8 @@ pub const Storage = struct {
         advance(l, .spinning);
         l.started = false;
         l.capacity = .{ .blocks = 0, .block_size = 0 };
+        l.unflushed = false;
+        l.lost = false;
         l.give_up_at = host.now + ready_deadline_ns;
     }
 
@@ -464,10 +512,14 @@ pub const Storage = struct {
 
     fn requestDone(self: *Storage, host: *Host, l: *Lun) void {
         const r = l.head orelse return;
-        if (r.op == .flush) return finish(l, r, .ok);
+        if (r.op == .flush) {
+            l.unflushed = false;
+            return finish(l, r, .ok);
+        }
         // "Passed" with bytes missing is not a finished read or write.
         if (self.data_actual != self.command.length) return self.onSense(host, l, .retry);
         r.completed += self.blocks;
+        if (r.op == .write) l.unflushed = true;
         l.retries = 0;
         if (r.completed == r.blocks) finish(l, r, .ok);
     }
