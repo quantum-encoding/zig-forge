@@ -276,6 +276,6 @@ An operating system written in Zig that runs Linux programs. It has its own kern
 
 ## License
 
-MIT, unless a program has a license file of its own.
+MIT, unless a program has a license file of its own or its sources name another license. [`zig_doom/`](zig_doom) is translated from id Software's DOOM source and is under GPL-2.0.
 
 Copyright 2025-2026 QUANTUM ENCODING LTD · [quantumencoding.io](https://quantumencoding.io) · rich@quantumencoding.io
