@@ -87,6 +87,8 @@ pub const Model = struct {
     refuse_kind: u6 = 0,
     refuse_code: u8 = 0,
     never_ready: bool = false,
+    /// The next doorbells of endpoints other than 0 are not heard.
+    lose_rings: usize = 0,
     /// Compliance is entered only when software asks for it (CTC).
     guarded: bool = false,
 
@@ -342,7 +344,7 @@ pub const Model = struct {
         return @ptrCast(self.platform.at(base + index * size, 32).ptr);
     }
 
-    fn setState(self: *Model, slot: u8, dci: usize, state: u3) void {
+    pub fn setState(self: *Model, slot: u8, dci: usize, state: u3) void {
         self.slots[slot].endpoints[dci].state = state;
         const c = self.context(self.slots[slot].context, dci);
         c[0] = c[0] & ~@as(u32, 7) | state;
@@ -469,6 +471,10 @@ pub const Model = struct {
             return;
         }
         std.debug.assert(slot <= slot_count and target >= 1 and target < 32);
+        if (target > 1 and self.lose_rings > 0) {
+            self.lose_rings -= 1;
+            return;
+        }
         const e = &self.slots[slot].endpoints[target];
         // Ringing for a halted endpoint does nothing (§4.10.2.1).
         if (e.state == 1 or e.state == 3) {

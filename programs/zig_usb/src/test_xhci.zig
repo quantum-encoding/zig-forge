@@ -79,6 +79,31 @@ test "a stalled, broken or babbling input endpoint is recovered and keeps workin
     }
 }
 
+test "an input endpoint that stands without a word is started again" {
+    for ([_]enum { ring, halt, wrong }{ .ring, .halt, .wrong }) |how| {
+        var b: Bench = undefined;
+        try b.init(plain);
+        defer b.deinit();
+        var kb = bench.keyboard();
+        if (how == .ring) b.model.lose_rings = 1;
+        b.model.plug(1, kb.device());
+        b.run(400);
+        const slot = b.xhci.devices[0].slot;
+        switch (how) {
+            .ring => {},
+            .halt => b.model.setState(slot, 3, 2),
+            .wrong => b.model.setState(slot, 3, 4),
+        }
+        if (how != .ring) try testing.expectEqualStrings(if (how == .halt) "halted" else "error", b.xhci.endpointSays(0, 0x81));
+        b.log.text.clearRetainingCapacity();
+        b.run(3500);
+        kb.push(&.{ 0, 0, 5, 0, 0, 0, 0, 0 });
+        b.run(5);
+        try b.log.expect("key 70005 down\n");
+        try testing.expectEqualStrings("running", b.xhci.endpointSays(0, 0x81));
+    }
+}
+
 test "an input endpoint that never recovers resets the device, then gives it up" {
     var b: Bench = undefined;
     try b.init(plain);

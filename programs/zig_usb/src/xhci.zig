@@ -253,6 +253,9 @@ const Endpoint = struct {
     max_packet: u16 = 0,
     /// The controller halted it while a Stop Endpoint was in flight.
     halted: bool = false,
+    periodic: bool = false,
+    /// Looks in a row at which the controller said that it does not run.
+    down: u8 = 0,
     head: ?*hcd.Transfer = null,
     tail: ?*hcd.Transfer = null,
 };
@@ -326,6 +329,7 @@ pub const Controller = struct {
     /// Their links go into Compliance when a device does not answer at once.
     may_comply: bool = false,
     next_look: u64 = 0,
+    next_ring: u64 = 0,
 
     devices: []Device,
     slot_device: [256]u8 = @splat(no_device),
@@ -695,6 +699,45 @@ pub const Controller = struct {
         }
     }
 
+    /// A keyboard's transfer waits without a limit on time, so nothing would end it if a doorbell
+    /// or the word that the endpoint stopped was lost.
+    /// `deadline` does not ask for this: it is done when the embedder polls now and then.
+    fn lookForSilent(self: *Controller, now: u64) void {
+        if (now < self.next_ring) return;
+        self.next_ring = now + look_every;
+        for (self.devices, 0..) |*d, index| {
+            if (d.state != .open) continue;
+            for (d.endpoints[2..], 2..) |*e, dci| {
+                if (!e.periodic or e.state != .running) continue;
+                const t = e.head orelse continue;
+                switch (self.word(d.output.?, dci, 0).* & 7) {
+                    // Halted, or in error. Its event may still be on the way at the first look.
+                    2, 4 => {
+                        e.down += 1;
+                        if (e.down < 2) continue;
+                        e.down = 0;
+                        self.giveBack(e, t, .controller_error, 0);
+                        self.endpointFailed(@intCast(index), @intCast(dci), 0);
+                        if (self.dead) return;
+                    },
+                    // One that runs already takes no notice (§4.7).
+                    else => {
+                        e.down = 0;
+                        self.doorbell(d.slot, @intCast(dci));
+                    },
+                }
+            }
+        }
+    }
+
+    /// What the controller says of an endpoint (§6.2.3, table 6-8).
+    pub fn endpointSays(self: *const Controller, index: u8, address: u8) []const u8 {
+        const d = &self.devices[index];
+        if (d.state != .open or d.output == null) return "closed";
+        const names = [_][]const u8{ "disabled", "running", "halted", "stopped", "error", "?", "?", "?" };
+        return names[self.word(d.output.?, dciOf(address), 0).* & 7];
+    }
+
     // ---- commands ----
 
     fn command(self: *Controller, trb: Trb, what: Command) hcd.OpenError!void {
@@ -923,7 +966,7 @@ pub const Controller = struct {
             // Kept out of `running` until the controller has accepted it, but no longer
             // `disabled`, so that `freeDevice` finds the ring.
             const ring: Ring = try .init(self);
-            e.* = .{ .state = .moving, .ring = ring, .max_packet = c.max_packet };
+            e.* = .{ .state = .moving, .ring = ring, .max_packet = c.max_packet, .periodic = c.kind == .interrupt };
             d.adding |= @as(u32, 1) << @intCast(dci);
             last = @max(last, dci);
             const burst = @as(u32, c.max_burst) + 1;
@@ -1241,6 +1284,8 @@ pub const Controller = struct {
 
         const now = self.platform.nowNs();
         self.lookForStuck(now);
+        self.lookForSilent(now);
+        if (self.dead) return;
         if (self.abort_deadline) |end| {
             if (now >= end) return self.die();
         } else if (self.commands.used > 0 and now >= self.pending[self.oldest].deadline) {

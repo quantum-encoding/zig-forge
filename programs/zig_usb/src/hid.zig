@@ -33,6 +33,12 @@ pub const Hid = struct {
     decoder: input.Decoder = .{},
     attempts: u8 = 0,
     errors: u8 = 0,
+    max_packet: u16 = 8,
+    /// For who looks after a device that seems to do nothing: input reports that came,
+    /// transfers that failed, and how the last of those did.
+    received: u32 = 0,
+    failed: u32 = 0,
+    last_failure: hcd.Status = .ok,
     retry_at: u64 = 0,
     /// LEDs asked for and not yet sent.
     leds: ?input.Leds = null,
@@ -65,6 +71,7 @@ pub const Hid = struct {
             .interface = b.interface,
             .endpoint = b.in.address,
             .report_length = b.report_length,
+            .max_packet = @max(b.in.maxPacket(), 1),
             .index = index,
             .dma = dma,
             .decoder = .{ .source = index },
@@ -151,7 +158,8 @@ pub const Hid = struct {
         const longest = self.parsed.?.longest(.input);
         if (longest == 0 or longest > max_input) return self.giveUp();
         self.in.buffer = self.dma.?.phys + max_descriptor;
-        self.in.length = longest;
+        // Whole packets: a device that fills up its last one would be cut off as babbling.
+        self.in.length = @min(std.mem.alignForwardAnyAlign(u32, longest, self.max_packet), max_input);
         host.submit(&self.in) catch return self.fail(host);
         if (self.announced) return;
         self.announced = true;
@@ -197,6 +205,7 @@ pub const Hid = struct {
             else => return,
         }
         self.errors = 0;
+        self.received +%= 1;
         const bytes = self.dma.?.bytes[max_descriptor..][0..@min(self.in.actual, max_input)];
         // The device cannot overwrite the report while it is read: the next transfer is
         // queued only after.
@@ -208,6 +217,8 @@ pub const Hid = struct {
     fn inputFailed(self: *Hid, host: *Host) void {
         if (self.state == .stopped or self.state == .free) return;
         self.errors += 1;
+        self.failed +%= 1;
+        self.last_failure = if (self.state == .clear_halt) self.control.status else self.in.status;
         if (self.errors >= max_errors) return self.fail(host);
         self.retry_at = host.now + (@as(u64, 10) << @intCast(self.errors)) * ms;
         // A LED request may still be out; `tick` waits for it.

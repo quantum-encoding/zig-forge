@@ -136,6 +136,29 @@ test "through the stack: LEDs, absolute pointer, boot fallback" {
     try b.log.expect("+ 093a:2510 port 2 route 0 low\nmove 3,4 buttons 1 wheel 0\n");
 }
 
+test "a report filled up to a whole packet; what came and what failed is counted" {
+    var b: bench.Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var ms = bench.mouse();
+    b.hc.plug(1, ms.device());
+    b.run(300);
+    b.log.text.clearRetainingCapacity();
+    ms.push(&.{ 1, 3, 4, 0, 0, 0, 0, 0 });
+    b.run(3);
+    try b.log.expect("move 3,4 buttons 1 wheel 0\n");
+    try testing.expectEqual(1, b.host.hids[0].received);
+    try testing.expectEqual(0, b.host.hids[0].failed);
+    ms.fail_with = .stall;
+    ms.fail_count = 1;
+    b.run(100);
+    ms.push(&.{ 0, 1, 0 });
+    b.run(3);
+    try testing.expectEqual(2, b.host.hids[0].received);
+    try testing.expectEqual(1, b.host.hids[0].failed);
+    try testing.expectEqual(.stalled, b.host.hids[0].last_failure);
+}
+
 test "descriptors that would exhaust or confuse the parser" {
     const Case = struct { e: report.Error, b: []const u8 };
     const cases = [_]Case{
