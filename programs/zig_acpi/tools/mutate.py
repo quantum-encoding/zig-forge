@@ -85,13 +85,21 @@ M = [
 
 
 def main():
+    # A terminal that goes, or a kill, ends the suites too: they have sessions of their own.
+    for s in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(s, lambda *_: sys.exit(1))
     args = sys.argv[1:]
     if args[0] == "-j":  # N workers, each with a copy and a cache of its own
         n, zig = int(args[1]), args[2]
         names = args[3:] or [m[0] for m in M]
         print("| mutation | file | result | tests red |\n|---|---|---|---|", flush=True)
         workers = [subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), zig] + names[i::n], stdout=subprocess.PIPE, text=True) for i in range(n) if names[i::n]]
-        rows = [w.communicate()[0].splitlines()[2:] for w in workers]
+        try:
+            rows = [w.communicate()[0].splitlines()[2:] for w in workers]
+        finally:
+            for w in workers:
+                if w.poll() is None:
+                    w.terminate()
         print("\n".join(sorted(sum(rows, []), key=lambda r: names.index(r.split("`")[1]))))
         sys.exit(max(w.returncode for w in workers))
     zig, only = os.path.abspath(args[0]), set(args[1:])
@@ -118,6 +126,9 @@ def main():
             os.killpg(r.pid, signal.SIGKILL)
             r.wait()
             out, code = "error: 'hang.test.(the suite did not end)' failed", 1
+        except BaseException:
+            os.killpg(r.pid, signal.SIGKILL)
+            raise
         finally:
             open(path, "w").write(text)
         if re.search(r"DiskQuota|NoSpaceLeft|quota exceeded", out):
