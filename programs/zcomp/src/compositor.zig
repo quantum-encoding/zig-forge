@@ -64,6 +64,8 @@ pub const Options = struct {
     /// For the login screen: one client with one window, centred, with no title bar, so there
     /// is nothing to move, resize or close, and nothing can be put over it.
     kiosk: bool = false,
+    /// Null: "us".
+    layout: ?*const keymap.Layout = null,
 };
 
 /// A flip the device never reports is given up on after this long.
@@ -284,6 +286,7 @@ pub const Compositor = struct {
             .opts = opts,
             .chrome = try Chrome.init(allocator, opts.theme, opts.kiosk),
             .cursor_image = backend_mod.arrow(opts.theme.scale),
+            .keys = .{ .altgr = if (opts.layout) |l| l.altgr else false },
         };
         if (opts.kiosk) {
             c.opts.limits.max_clients = 1;
@@ -579,7 +582,7 @@ pub const Compositor = struct {
 
     fn request(c: *Compositor, cl: *Client, object: u32, req: p.Request, fds: []const zwp.Fd, taken: *bool, now: u64) error{OutOfMemory}!void {
         switch (req) {
-            .hello => c.send(cl, 0, cl.session.welcome(c.opts.theme.scale, keymap.name)),
+            .hello => c.send(cl, 0, cl.session.welcome(c.opts.theme.scale, if (c.opts.layout) |l| l.name else keymap.name)),
             .window_create => |m| {
                 try cl.windows.ensureUnusedCapacity(c.allocator, 1);
                 const w = try c.allocator.create(Window);
@@ -1247,7 +1250,7 @@ pub const Compositor = struct {
 
     fn sendKey(c: *Compositor, w: *Window, code: u16, state: p.KeyState, now: u64) void {
         const mods = c.keys.modifiers();
-        const r = keymap.resolve(code, mods);
+        const r = keymap.resolveIn(c.opts.layout, code, state, c.keys);
         const serial = c.nextSerial();
         remember(w.client, serial, now);
         c.send(w.client, w.id, .{ .key = .{

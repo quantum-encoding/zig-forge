@@ -1,6 +1,7 @@
 //! The keyboard layout zcomp owns (GUI_SPEC §3.2): evdev key codes to XKB keysyms and the text
 //! a key types, for the "us" layout. Agrees with libxkbcommon for every key code below 128
-//! under Shift, Caps Lock, Control and Num Lock (`testdata/xkb-us.txt`).
+//! under Shift, Caps Lock, Control and Num Lock (`testdata/xkb-us.txt`). Whoever runs zcomp may
+//! give another layout (`Layout`).
 
 const std = @import("std");
 const zwp = @import("zwp");
@@ -29,10 +30,29 @@ pub fn isButton(code: u16) bool {
     return code >= btn_first and code <= btn_last;
 }
 
+/// Another layout than "us", from whoever runs zcomp (`Options.layout`).
+pub const Layout = struct {
+    name: []const u8,
+    /// The right Alt chooses among a key's symbols, and is no Alt.
+    altgr: bool,
+    /// What `code` gives; null for a key that is the same as in "us". Called for every key that is no
+    /// modifier, and for a release too, so that a layout with dead keys knows what came between.
+    type: *const fn (code: u16, state: zwp.protocol.KeyState, held: Held) ?Typed,
+
+    pub const Held = struct { shift: bool, caps: bool, altgr: bool, ctrl: bool, alt: bool, super: bool };
+    pub const Typed = struct {
+        keysym: u32,
+        /// The characters it types, without Control's effect: none for a dead key, two for an accent
+        /// and a letter that do not go together.
+        chars: [2]u21 = @splat(0),
+        len: u2 = 0,
+    };
+};
+
 pub const Resolved = struct {
     /// 0 when the layout has no symbol for the key.
     keysym: u32 = 0,
-    utf8: [4]u8 = undefined,
+    utf8: [8]u8 = undefined,
     len: u8 = 0,
 
     pub fn text(r: *const Resolved) []const u8 {
@@ -45,6 +65,8 @@ pub const State = struct {
     held: u8 = 0,
     caps: bool = false,
     num: bool = false,
+    /// The right Alt is AltGr.
+    altgr: bool = false,
 
     fn bit(code: u16) u8 {
         return switch (code) {
@@ -81,7 +103,7 @@ pub const State = struct {
         return .{
             .shift = s.held & 0b11 != 0,
             .ctrl = s.held & 0b1100 != 0,
-            .alt = s.held & 0b11_0000 != 0,
+            .alt = s.held & @as(u8, if (s.altgr) 0b01_0000 else 0b11_0000) != 0,
             .super = s.held & 0b1100_0000 != 0,
             .caps_lock = s.caps,
             .num_lock = s.num,
@@ -211,7 +233,67 @@ pub fn resolve(code: u16, m: Modifiers) Resolved {
     return r;
 }
 
+/// `resolve` in `layout`, if there is one.
+pub fn resolveIn(layout: ?*const Layout, code: u16, state: zwp.protocol.KeyState, s: State) Resolved {
+    const m = s.modifiers();
+    const l = layout orelse return resolve(code, m);
+    if (State.isModifier(code)) {
+        // ISO_Level3_Shift
+        return if (code == key.right_alt and l.altgr) .{ .keysym = 0xfe03 } else resolve(code, m);
+    }
+    const typed = l.type(code, state, .{
+        .shift = m.shift,
+        .caps = m.caps_lock,
+        .altgr = l.altgr and s.held & State.bit(key.right_alt) != 0,
+        .ctrl = m.ctrl,
+        .alt = m.alt,
+        .super = m.super,
+    }) orelse return resolve(code, m);
+    var r = Resolved{ .keysym = typed.keysym };
+    for (typed.chars[0..typed.len]) |c| r.len += @intCast(std.unicode.utf8Encode(if (m.ctrl) control(c) else c, r.utf8[r.len..]) catch 0);
+    return r;
+}
+
 const testing = std.testing;
+
+test "another layout: AltGr is no Alt, its keys are asked for, the others are as they were" {
+    const L = struct {
+        var last: ?Layout.Held = null;
+        fn typed(code: u16, state: zwp.protocol.KeyState, held: Layout.Held) ?Layout.Typed {
+            last = held;
+            if (state == .released) return .{ .keysym = 'x' };
+            return switch (code) {
+                2 => .{ .keysym = 'x', .chars = .{ if (held.altgr) '|' else 0x20ac, 0 }, .len = 1 },
+                3 => .{ .keysym = 'y', .chars = .{ 0x10ffff, 0x10ffff }, .len = 2 },
+                4 => .{ .keysym = 0xfe51 },
+                26 => .{ .keysym = '[', .chars = .{ '[', 0 }, .len = 1 },
+                else => null,
+            };
+        }
+        const l: Layout = .{ .name = "x", .altgr = true, .type = typed };
+    };
+    var s: State = .{ .altgr = true };
+    try testing.expectEqualStrings("\u{20ac}", resolveIn(&L.l, 2, .pressed, s).text());
+    s.update(key.right_alt, true);
+    try testing.expect(!s.modifiers().alt);
+    try testing.expectEqual(@as(u32, 0xfe03), resolveIn(&L.l, key.right_alt, .pressed, s).keysym);
+    try testing.expectEqualStrings("|", resolveIn(&L.l, 2, .pressed, s).text());
+    try testing.expect(L.last.?.altgr and !L.last.?.alt);
+    s.update(key.left_alt, true);
+    try testing.expect(s.modifiers().alt);
+    s.update(key.left_alt, false);
+    s.update(key.left_ctrl, true);
+    try testing.expectEqualStrings("\x1b", resolveIn(&L.l, 26, .pressed, s).text());
+    s = .{ .altgr = true };
+    try testing.expectEqual(@as(u8, 8), resolveIn(&L.l, 3, .pressed, s).len);
+    try testing.expectEqual(@as(u8, 0), resolveIn(&L.l, 4, .pressed, s).len);
+    try testing.expectEqualStrings("a", resolveIn(&L.l, 30, .pressed, s).text());
+    // Without one: as ever.
+    var plain_state: State = .{};
+    plain_state.update(key.right_alt, true);
+    try testing.expect(plain_state.modifiers().alt);
+    try testing.expectEqual(resolve(key.right_alt, .{}).keysym, resolveIn(null, key.right_alt, .pressed, plain_state).keysym);
+}
 
 test "anchor: every key agrees with libxkbcommon's us layout" {
     const text = @embedFile("testdata/xkb-us.txt");

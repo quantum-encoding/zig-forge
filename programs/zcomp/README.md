@@ -28,7 +28,7 @@ theme; the demos' widgets) by path.
 | `backend` | the backend interface, and `Memory` |
 | `gpu` | the `/dev/gpu0` backend over a two-call `Device` (ioctl, sealed memory): two scanout buffers with ages, damage rectangles, flips, the hardware cursor |
 | `input` | evdev records to events: packets, `SYN_DROPPED` and key-state resync, absolute ranges |
-| `keymap` | the "us" layout: key code and modifiers to XKB keysym and text |
+| `keymap` | the "us" layout: key code and modifiers to XKB keysym and text; `Options.layout` takes another from whoever runs zcomp |
 | `access` | who may connect: the runtime directory's type, owner and mode; the peer's uid |
 | `chrome` | the ground, borders and title bars |
 

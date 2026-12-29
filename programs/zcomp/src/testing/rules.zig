@@ -183,6 +183,30 @@ test "handshake: hello is answered with the version, the scale and the keymap" {
     try testing.expectEqualStrings("us", m.keymap_name);
 }
 
+test "another layout: its name in the handshake, its characters in the keys" {
+    const L = struct {
+        fn typed(code: u16, state: p.KeyState, held: zcomp.keymap.Layout.Held) ?zcomp.keymap.Layout.Typed {
+            _ = held;
+            if (code != 39) return null;
+            return .{ .keysym = 0xf1, .chars = .{ @intCast('n' + @intFromEnum(state)), 0 }, .len = 1 };
+        }
+        const l: zcomp.keymap.Layout = .{ .name = "es", .altgr = true, .type = typed };
+    };
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    w.comp.opts.layout = &L.l;
+    const c = try w.connect();
+    try c.send(0, .{ .hello = .{ .protocol_version = p.version_max, .client_name = "x" } });
+    try testing.expectEqualStrings("es", (try c.last(.welcome)).keymap_name);
+    _ = try c.window(10, 100, 80, red);
+    try w.key(39, true);
+    try testing.expectEqualStrings("o", (try c.last(.key)).utf8);
+    try w.key(39, false);
+    try testing.expectEqualStrings("", (try c.last(.key)).utf8);
+    try expectEqual(@as(u32, 0xf1), (try c.last(.key)).keysym);
+}
+
 test "handshake: nothing is accepted before hello, and hello only once" {
     var w: World = undefined;
     try setup(&w);
