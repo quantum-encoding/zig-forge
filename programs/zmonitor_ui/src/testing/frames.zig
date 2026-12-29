@@ -13,7 +13,7 @@ const sym = zui.event.sym;
 
 const width = 720;
 const height = 480;
-const What = enum { busy, uncounted, asks, force, others };
+const What = enum { busy, uncounted, asks, force, others, overview };
 
 fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
@@ -35,6 +35,7 @@ fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator,
             };
             switch (what) {
                 .busy, .uncounted => sys.key(sym.home),
+                .overview => sys.key('1'),
                 .asks => {
                     sys.key(sym.home);
                     sys.key(sym.delete);
@@ -44,7 +45,7 @@ fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator,
                     sys.key(sym.delete);
                     sys.key(sym.tab);
                     sys.key(sym.@"return");
-                    for (0..3) |_| sys.win.tick();
+                    for (0..m.window.patience) |_| sys.win.tick();
                 },
                 .others => for (sys.win.list.rows, 0..) |p, i| {
                     if (p.pid == 40) sys.win.list.select(i);
@@ -60,6 +61,7 @@ test "goldens: busy, not counted, and the questions" {
         .{ .name = "busy@1x", .width = width, .height = height, .render = scene(1, .busy) },
         .{ .name = "busy@2x", .width = 2 * width, .height = 2 * height, .render = scene(2, .busy) },
         .{ .name = "uncounted@1x", .width = width, .height = height, .render = scene(1, .uncounted) },
+        .{ .name = "overview@1x", .width = width, .height = height, .render = scene(1, .overview) },
         .{ .name = "asks@1x", .width = width, .height = height, .render = scene(1, .asks) },
         .{ .name = "force@1x", .width = width, .height = height, .render = scene(1, .force) },
         .{ .name = "others@1x", .width = width, .height = height, .render = scene(1, .others) },

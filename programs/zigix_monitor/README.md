@@ -1,37 +1,39 @@
 # zigix_monitor
 
-A terminal system monitor for Linux that reads live system state from `/proc` and renders it as a real-time TUI dashboard with a PC-98 amber colour scheme.
+A system monitor in the terminal: what the window of `../zmonitor_ui` shows, for a machine that one
+reaches over SSH. Both have their parsers, rates and orders from the same files (`../zmonitor_ui/src/data.zig`),
+so that they show the same numbers.
 
-## What it does
+| Page | |
+|---|---|
+| 1 Overview | A curve for each CPU, memory, disks, network, temperature, the busiest programs |
+| 2 CPUs | The same curves, larger, with clock rate and temperature of each |
+| 3 Memory | Used and cache, and the programs that have the most |
+| 4 Disks, 5 Network | A curve for each device, read and written, received and sent |
+| 6 Programs | All, sorted by a column |
+| 7 Services | Whether anybody listens at the ports of well-known services |
+| 8 Log | What changed while the monitor ran: load, memory, damaged frames |
 
-`zigix-monitor` is a single-binary interactive terminal application built on the in-tree `zig_tui` framework (referenced from `../zig_tui`). It collects a system snapshot from `/proc` and refreshes it on a timer, presenting four tabs:
+In a CPU's curve the time in which it waited for a lock of the kernel is a second area, on systems that
+count it (`/proc/vitals`). What a system does not count is not shown, with a word why.
 
-- **Overview** — per-core CPU bars, total CPU, memory/swap usage, disk, uptime, and load averages.
-- **Services** — a fixed list of well-known services with port/status detection via `/proc/net/tcp`.
-- **Network** — per-interface RX/TX traffic counters with computed transfer rates.
-- **Logs** — event log derived from changes observed between snapshots.
+A column of a curve is one second, the newest at the right. The page is looked at once a second, and only
+characters that changed are sent. At the lower right it says what it costs itself.
 
-A header, tab bar, and status bar (hostname, kernel version, key hints, clock) frame the content area.
+## Keys
 
-## Platform
+`1` to `8`, Left and Right, Tab: another page. On Programs, Left and Right choose the column and Space
+turns the order round. Up, Down, Page Up and Down, Home and End scroll. `q`, Esc or Ctrl+C: end.
 
-Linux only. Data collection reads the Linux `/proc` filesystem, so the monitor produces meaningful output on Linux hosts. The source notes the same `/proc` interface is intended for future Zigix kernel integration.
+It ends no programs; the window does.
 
-## Controls
-
-- `1`–`4` — switch to a tab by number
-- `←` / `→` — move between tabs
-- `↑` / `↓` — scroll the log view (Logs tab)
-- `q`, `Q`, or `Esc` — quit
-
-## Build & run
-
-Uses Zig 0.16.
+## Build
 
 ```sh
-zig build          # build the executable
-zig build run      # build and run the monitor
-zig build test     # run unit tests
+zig build                                  # zig-out/bin/zigix-monitor
+zig build -Dtarget=x86_64-linux-none       # needs no C library: runs on Zigix, too
+zig build test
+zig build screen -- 1 16 150 44            # page 1 of a made-up machine with 16 CPUs, 150 by 44
 ```
 
-The build reaches into the sibling `../zig_tui` directory for the TUI module, so it expects the surrounding `zig-forge/programs` layout.
+It reads `/proc`, so it has something to show on Linux and Zigix only.

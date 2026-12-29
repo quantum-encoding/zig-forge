@@ -1,17 +1,17 @@
-// Logs tab — scrollable event feed generated from system state changes.
+//! What changed while somebody looked. Times are UTC.
 
 const std = @import("std");
 const tui = @import("zig_tui");
 const theme = @import("../theme.zig");
-const sysinfo = @import("../sysinfo.zig");
+const collect = @import("../collect.zig");
 
 const Buffer = tui.Buffer;
 const Rect = tui.Rect;
-const Style = tui.Style;
+const State = @import("../state.zig").State;
 
 const MAX_ENTRIES = 200;
 
-pub const Severity = enum {
+const Severity = enum {
     info,
     warn,
     alert,
@@ -29,18 +29,18 @@ var count: usize = 0;
 var head: usize = 0; // Next write position in ring buffer
 var scroll_offset: usize = 0;
 
-// Previous snapshot for delta detection
-var prev_cpu_total: f32 = 0;
-var prev_mem_pct: f32 = 0;
-var initialized: bool = false;
+/// Of the look before.
+var busy_before: f32 = 0;
+var memory_before: ?f32 = null;
+var errors_before: ?u64 = null;
+var looks: u32 = 0;
 
-pub fn addEntry(sev: Severity, msg: []const u8) void {
+fn addEntry(sev: Severity, msg: []const u8) void {
     var entry = &entries[head];
     entry.severity = sev;
 
-    // Format timestamp from current time via a checked clock read; on failure
-    // fall back to epoch 0 rather than reading undefined memory.
-    const epoch_secs: u64 = sysinfo.currentEpochSecs() orelse 0;
+    // Without a clock: 1970.
+    const epoch_secs: u64 = collect.clock() orelse 0;
     formatEpoch(epoch_secs, &entry.timestamp);
 
     const len = @min(msg.len, entry.message.len);
@@ -51,147 +51,53 @@ pub fn addEntry(sev: Severity, msg: []const u8) void {
     if (count < MAX_ENTRIES) count += 1;
 }
 
-pub fn checkForEvents(snap: *const sysinfo.SystemSnapshot) void {
-    if (!initialized) {
-        addEntry(.info, "System monitor started");
-        addEntry(.info, "Collecting initial system data...");
-        initialized = true;
-        prev_cpu_total = snap.cpu_total;
-        if (snap.mem_total_kb > 0) {
-            prev_mem_pct = @as(f32, @floatFromInt(snap.mem_used_kb)) / @as(f32, @floatFromInt(snap.mem_total_kb)) * 100.0;
-        }
-        return;
-    }
+/// Notes what is another than at the look before: each once, however long it lasts.
+pub fn look(s: *const State) void {
+    var m: [96]u8 = undefined;
+    if (looks == 0) addEntry(.info, "Monitor started");
+    looks +%= 1;
 
-    // CPU spike detection
-    if (snap.cpu_total > 80.0 and prev_cpu_total <= 80.0) {
-        var msg_buf: [96]u8 = undefined;
-        const msg = std.fmt.bufPrint(&msg_buf, "CPU usage spike: {d:.0}%", .{snap.cpu_total}) catch "CPU spike detected";
-        addEntry(.warn, msg);
-    } else if (snap.cpu_total > 95.0) {
-        var msg_buf: [96]u8 = undefined;
-        const msg = std.fmt.bufPrint(&msg_buf, "CPU critical: {d:.0}%", .{snap.cpu_total}) catch "CPU critical";
-        addEntry(.alert, msg);
+    const busy = s.past.all.last() orelse 0;
+    if (busy > 95 and busy_before <= 95) {
+        addEntry(.alert, std.fmt.bufPrint(&m, "CPUs at {d:.0} %", .{busy}) catch "");
+    } else if (busy > 80 and busy_before <= 80) {
+        addEntry(.warn, std.fmt.bufPrint(&m, "CPUs at {d:.0} %", .{busy}) catch "");
     }
+    busy_before = busy;
 
-    // Memory usage change detection
-    if (snap.mem_total_kb > 0) {
-        const mem_pct = @as(f32, @floatFromInt(snap.mem_used_kb)) / @as(f32, @floatFromInt(snap.mem_total_kb)) * 100.0;
-        const delta = if (mem_pct > prev_mem_pct) mem_pct - prev_mem_pct else prev_mem_pct - mem_pct;
-        if (delta > 5.0) {
-            var msg_buf: [96]u8 = undefined;
-            const msg = std.fmt.bufPrint(&msg_buf, "Memory usage: {d:.0}% (was {d:.0}%)", .{ mem_pct, prev_mem_pct }) catch "Memory change";
-            addEntry(.info, msg);
+    if (s.now.memory) |x| if (x.total > 0) {
+        const used = @as(f32, @floatFromInt(x.total - x.free)) * 100 / @as(f32, @floatFromInt(x.total));
+        const before = memory_before orelse used;
+        if (used > 90 and before <= 90) addEntry(.warn, "Memory over 90 % used");
+        if (memory_before == null or @abs(used - before) > 5) {
+            if (memory_before != null) addEntry(.info, std.fmt.bufPrint(&m, "Memory {d:.0} % used, was {d:.0} %", .{ used, before }) catch "");
+            memory_before = used;
         }
-        if (mem_pct > 90.0 and prev_mem_pct <= 90.0) {
-            addEntry(.warn, "Memory usage above 90%");
-        }
-        prev_mem_pct = mem_pct;
-    }
-
-    // Network error detection
-    var i: u8 = 0;
-    while (i < snap.net_iface_count) : (i += 1) {
-        const iface = &snap.net_ifaces[i];
-        const total_err = iface.rx_errors + iface.tx_errors;
-        if (total_err > 0) {
-            const name = iface.name[0..iface.name_len];
-            // Only log if this is a non-lo interface with meaningful errors
-            if (!std.mem.eql(u8, name, "lo")) {
-                var msg_buf: [96]u8 = undefined;
-                const msg = std.fmt.bufPrint(&msg_buf, "Network errors on {s}: {d}", .{ name, total_err }) catch "Network errors";
-                addEntry(.warn, msg);
-                break; // One per refresh cycle
-            }
-        }
-    }
-
-    // Periodic heartbeat every ~30 refreshes (~60 seconds)
-    const refresh_count = struct {
-        var val: u32 = 0;
     };
-    refresh_count.val += 1;
-    if (refresh_count.val % 30 == 0) {
-        var msg_buf: [96]u8 = undefined;
-        var up_buf: [32]u8 = undefined;
-        const up = sysinfo.formatUptime(snap.uptime_secs, &up_buf);
-        const msg = std.fmt.bufPrint(&msg_buf, "Heartbeat - uptime {s}, CPU {d:.0}%", .{ up, snap.cpu_total }) catch "Heartbeat";
-        addEntry(.info, msg);
-    }
 
-    prev_cpu_total = snap.cpu_total;
+    var errors: u64 = 0;
+    for (s.past.cards.slice()) |*c| errors +|= c.errors;
+    if (errors_before) |e| if (errors > e) addEntry(.warn, std.fmt.bufPrint(&m, "Network: {d} damaged frames more", .{errors - e}) catch "");
+    errors_before = errors;
 }
 
-pub fn render(buf: *Buffer, area: Rect, snap: *const sysinfo.SystemSnapshot) void {
-    _ = snap;
-    if (area.height < 4) return;
-    var y = area.y;
-
-    _ = buf.writeStr(area.x, y, "SYSTEM LOG", theme.title_style);
-
-    // Entry count
-    var cnt_buf: [24]u8 = undefined;
-    const cnt_str = std.fmt.bufPrint(&cnt_buf, "[{d} entries]", .{count}) catch "?";
-    _ = buf.writeStr(area.x + 14, y, cnt_str, theme.dim_style);
-    y += 2;
-
-    if (count == 0) {
-        _ = buf.writeStr(area.x + 1, y, "No events recorded yet.", theme.dim_style);
-        return;
-    }
-
-    // Calculate visible range (show newest at bottom)
-    const visible_rows = if (area.height > 3) area.height - 3 else 1;
-    const display_count = @min(count, visible_rows);
-
-    // Start index: ring buffer math
-    // The newest entry is at (head - 1 + MAX) % MAX
-    // We want to display `display_count` entries ending at the newest
-    const start_logical = count -| display_count -| scroll_offset;
-
-    var row: usize = 0;
-    while (row < display_count) : (row += 1) {
-        if (y >= area.y + area.height) break;
-
-        const logical_idx = start_logical + row;
-        if (logical_idx >= count) break;
-
-        // Convert logical index to ring buffer index
-        // Oldest entry is at (head - count + MAX) % MAX
-        const oldest_ring = (head + MAX_ENTRIES - count) % MAX_ENTRIES;
-        const ring_idx = (oldest_ring + logical_idx) % MAX_ENTRIES;
-
-        const entry = &entries[ring_idx];
-        const msg = entry.message[0..entry.message_len];
-
-        // Severity indicator and color
-        const sev_str = switch (entry.severity) {
-            .info => "INFO ",
-            .warn => "WARN ",
-            .alert => "ALERT",
+pub fn render(b: *Buffer, r: Rect) void {
+    // The newest is the last line.
+    scroll_offset = @min(scroll_offset, count -| r.height);
+    const n = @min(count, r.height);
+    const from = count - n - scroll_offset;
+    for (0..n) |i| {
+        const e = &entries[(head + MAX_ENTRIES - count + from + i) % MAX_ENTRIES];
+        const y: u16 = @intCast(r.y + i);
+        const word = switch (e.severity) {
+            .info => "Info     ",
+            .warn => "Warning  ",
+            .alert => "Critical ",
         };
-        const sev_style = switch (entry.severity) {
-            .info => theme.dim_style,
-            .warn => Style{ .fg = theme.amber_bright, .attrs = .{ .bold = true } },
-            .alert => Style{ .fg = theme.red_amber, .attrs = .{ .bold = true } },
-        };
-        const msg_style = switch (entry.severity) {
-            .info => theme.text_style,
-            .warn => Style{ .fg = theme.amber_bright },
-            .alert => Style{ .fg = theme.red_amber },
-        };
-
-        var x = area.x + 1;
-        // Timestamp
-        x += buf.writeStr(x, y, &entry.timestamp, theme.dim_style);
-        x += buf.writeStr(x, y, " ", theme.dim_style);
-        // Severity
-        x += buf.writeStr(x, y, sev_str, sev_style);
-        x += buf.writeStr(x, y, " ", theme.dim_style);
-        // Message
-        _ = buf.writeStr(x, y, msg, msg_style);
-
-        y += 1;
+        const style = if (e.severity == .info) theme.text else theme.strong;
+        var x = r.x + b.writeTruncated(r.x, y, r.width, &e.timestamp, theme.faint) + 1;
+        x += b.writeTruncated(x, y, r.right() -| x, word, style);
+        _ = b.writeTruncated(x, y, r.right() -| x, e.message[0..e.message_len], style);
     }
 }
 
@@ -208,13 +114,7 @@ pub fn scrollDown() void {
 // bounded stdlib year loop cannot spin toward u64::MAX or overflow the year.
 const MAX_EPOCH: u64 = 253402300799;
 
-// Epoch-to-date formatter (UTC), bounded via std.time.epoch.
-//
-// The previous hand-rolled `while (true)` subtracted a year's worth of days per
-// iteration with no cap: a near-`u64::MAX` epoch spun ~5e16 iterations (render
-// hang) and eventually overflowed the year counter (panic in safe builds). This
-// uses std.time.epoch's fixed leap-year-aware calendar math and clamps the input
-// so the internal per-year loop is bounded to at most ~8000 iterations.
+// UTC, by the calendar of std.time.epoch, whose loop over the years the limit above bounds.
 fn formatEpoch(epoch: u64, buf: *[19]u8) void {
     const clamped: u64 = @min(epoch, MAX_EPOCH);
     const es = std.time.epoch.EpochSeconds{ .secs = clamped };

@@ -1,5 +1,5 @@
-//! The window: how busy the system is and has been, the programs that run, and ending one, which is
-//! always asked first and only offered for one's own.
+//! The window: pages of how busy the system is and has been, and one of the programs that run, where
+//! one can be ended, which is always asked first and only offered for one's own.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -8,6 +8,9 @@ const client = @import("zcomp_client");
 const names = @import("names");
 const sample = @import("sample.zig");
 const table = @import("table.zig");
+const tabs = @import("tabs.zig");
+const history = @import("history.zig");
+const View = @import("view.zig").View;
 const w = zui.widgets;
 const Rect = zr.Rect;
 const sym = zui.event.sym;
@@ -21,6 +24,8 @@ pub const Host = struct {
     vt: *const VTable,
     /// Who looks. 0 may end anybody's.
     uid: u32,
+    /// This program itself, to tell what it costs.
+    pid: ?u32 = null,
 
     pub const VTable = struct {
         /// Fill it with what is so now. What cannot be told is left as it is.
@@ -31,25 +36,23 @@ pub const Host = struct {
 };
 
 /// Milliseconds between two samples.
-pub const period = 2000;
+pub const period = 1000;
 /// Samples after which a program that was asked to end is taken not to.
-const patience = 3;
+pub const patience = 6;
 
 pub const Window = struct {
     ui: zui.Ui = undefined,
     allocator: std.mem.Allocator,
     host: Host,
     now: Sample,
-    cpu: Card = .{ .title = "Processor" },
-    memory: Card = .{ .title = "Memory" },
-    disk: Card = .{ .title = "Disk", .plain = true },
+    past: history.Past = .{},
+    tabs: tabs.Tabs = .{},
+    view: View,
     list: table.Table,
     status: w.Label = .{ .text = "" },
     end: w.Button = .{ .label = "End\u{2026}" },
     root: w.Box = .{ .padding = 8, .spacing = 8 },
-    top: w.Box = .{ .dir = .horizontal },
     foot: w.Box = .{ .dir = .horizontal },
-    top_kids: [3]zui.Widget = undefined,
     foot_kids: [2]zui.Widget = undefined,
     kids: [3]zui.Widget = undefined,
     dialog: w.Dialog = .{ .title = "", .message = "", .buttons = &.{} },
@@ -57,9 +60,7 @@ pub const Window = struct {
     asking: ?struct { pid: u32, started: u64, force: bool } = null,
     asked: ?struct { pid: u32, started: u64, looks: u32 = 0 } = null,
     quit: bool = false,
-    cpu_buf: [48]u8 = undefined,
-    memory_buf: [80]u8 = undefined,
-    disk_buf: [80]u8 = undefined,
+    note_buf: [48]u8 = undefined,
     status_buf: [names.max_shown + 100]u8 = undefined,
     text_buf: [names.max_shown + 300]u8 = undefined,
 
@@ -70,33 +71,49 @@ pub const Window = struct {
             .host = host,
             .now = .{ .arena = std.heap.ArenaAllocator.init(allocator) },
             .list = .{ .ctx = self, .changed = selectionChanged },
+            .view = .{ .past = &self.past, .now = &self.now },
         };
         const theme = try zui.Theme.zinc(allocator);
         self.status.ink = theme.ink2;
         self.end.on_click = .{ .ctx = self, .f = endClicked };
         self.dialog.on_result = .{ .ctx = self, .f = answered };
-        self.top_kids = .{ self.cpu.widget(), self.memory.widget(), self.disk.widget() };
-        self.top.kids = &self.top_kids;
-        self.top.constraints = &.{ .{ .flex = 1 }, .{ .flex = 1 }, .{ .flex = 1 } };
+        self.tabs.changed = .{ .ctx = self, .f = turned };
         self.foot_kids = .{ self.status.widget(), self.end.widget() };
         self.foot.kids = &self.foot_kids;
         self.foot.constraints = &.{ .{ .flex = 1 }, .{ .fixed = 84 } };
-        self.kids = .{ self.top.widget(), self.list.widget(), self.foot.widget() };
+        self.kids = .{ self.tabs.widget(), self.list.widget(), self.foot.widget() };
         self.root.kids = &self.kids;
-        self.root.constraints = &.{ .{ .fixed = 96 }, .{ .flex = 1 }, .{ .fixed = 32 } };
+        self.root.constraints = &.{ .{ .fixed = 32 }, .{ .flex = 1 }, .{ .fixed = 32 } };
         try self.ui.init(allocator, theme, self.root.widget());
-        self.ui.setFocus(self.list.widget());
+        // The tree has one page at a time.
+        self.view.node.ui = &self.ui;
         self.tick();
         if (self.list.has_cpu) self.list.sortBy(.cpu);
+        self.open(self.tabs.page);
     }
 
     pub fn deinit(self: *Window) void {
         self.ui.deinit();
+        self.past.deinit(self.allocator);
         self.now.arena.deinit();
     }
 
+    pub fn open(self: *Window, page: tabs.Page) void {
+        self.tabs.page = page;
+        const programs = page == .programs;
+        self.kids[1] = if (programs) self.list.widget() else self.view.widget();
+        self.foot.kids = self.foot_kids[0..if (programs) 2 else 1];
+        self.view.open(page);
+        self.ui.relayout();
+        self.ui.setFocus(if (programs) self.list.widget() else self.tabs.widget());
+        self.say();
+    }
+    fn turned(ctx: ?*anyopaque, _: *zui.Ui, page: usize) void {
+        of(ctx.?).open(@fromBackingInt(@intCast(page)));
+    }
+
     pub fn options(self: *Window) client.Options {
-        return .{ .title = "Monitor", .name = "monitor", .width = 720, .height = 480, .min_width = 560, .min_height = 280, .on_key = key, .on_close = closing, .ctx = self };
+        return .{ .title = "Monitor", .name = "monitor", .width = 1100, .height = 700, .min_width = 640, .min_height = 400, .on_key = key, .on_close = closing, .ctx = self };
     }
 
     /// Look again; every `period`.
@@ -108,27 +125,25 @@ pub const Window = struct {
         self.list.has_resident = for (s.list.items) |p| {
             if (p.resident > 0) break true;
         } else false;
+        // What cannot be kept is a gap in the curves.
+        self.past.add(self.allocator, &s, &self.now) catch {};
         self.list.set(s.list.items);
         self.now.arena.deinit();
         self.now = s;
-
-        self.cpu.set(if (s.cpu == null) "not counted here" else if (s.busy) |b| std.fmt.bufPrint(&self.cpu_buf, "{d} % of {d} {s}", .{ (b + 5) / 10, s.cpus, if (s.cpus == 1) "core" else "cores" }) catch "" else "\u{2026}", s.busy);
-        self.memory.set(used(&self.memory_buf, s.memory), if (s.memory) |m| part(m) else null);
-        self.disk.set(used(&self.disk_buf, s.disk), if (s.disk) |m| part(m) else null);
+        self.view.changed();
+        self.tabs.say(self.cost());
         self.wait();
         self.say();
     }
 
-    fn used(buf: *[80]u8, m: ?@import("proc.zig").Memory) []const u8 {
-        const x = m orelse return "not known";
-        var a: [32]u8 = undefined;
-        var b: [32]u8 = undefined;
-        return std.fmt.bufPrint(buf, "{s} of {s}", .{ table.bytes(&a, x.total - x.free), table.bytes(&b, x.total) }) catch "";
-    }
-
-    fn part(m: @import("proc.zig").Memory) ?u32 {
-        if (m.total == 0) return null;
-        return @intCast(@as(u128, m.total - m.free) * 1000 / m.total);
+    /// What this window itself uses.
+    fn cost(self: *Window) []const u8 {
+        const me = self.host.pid orelse return "";
+        for (self.now.list.items) |p| if (p.pid == me) {
+            const v = p.share orelse return "";
+            return std.fmt.bufPrint(&self.note_buf, "This window: {d}.{d} % of one CPU", .{ v / 10, v % 10 }) catch "";
+        };
+        return "";
     }
 
     /// Someone who was asked to end: gone, or, after a while, still there.
@@ -163,7 +178,7 @@ pub const Window = struct {
         var safe: [names.max_shown]u8 = undefined;
         self.status.setText(if (self.asked != null)
             "Waiting for it to end\u{2026}"
-        else if (self.list.current()) |p| (if (self.may(p))
+        else if (self.tabs.page != .programs) self.about() else if (self.list.current()) |p| (if (self.may(p))
             std.fmt.bufPrint(&self.status_buf, "{s}, number {d}", .{ names.safe(&safe, p.name), p.pid }) catch ""
         else if (p.pid == 1)
             "All other programs hang on this one: it cannot be ended here."
@@ -188,6 +203,7 @@ pub const Window = struct {
     // ---- ending one ------------------------------------------------------------------------
 
     fn endSelected(self: *Window) void {
+        if (self.tabs.page != .programs) return;
         const p = self.list.current() orelse return;
         if (self.asked == null and self.ui.n_overlays == 0 and self.may(p)) self.ask(p, false);
     }
@@ -239,63 +255,10 @@ pub const Window = struct {
     }
     fn key(ctx: *anyopaque, k: zui.event.Key) bool {
         const self = of(ctx);
-        if (self.ui.n_overlays > 0 or k.sym != sym.delete) return false;
+        if (self.ui.n_overlays > 0) return false;
+        if (self.tabs.number(&self.ui, k)) return true;
+        if (k.sym != sym.delete or self.tabs.page != .programs) return false;
         self.endSelected();
         return true;
-    }
-};
-
-fn tenths(v: u32) i32 {
-    return @intCast(@min(v, 1000));
-}
-
-/// A number, and how it was: a bar for each sample of the last two minutes.
-pub const Card = struct {
-    node: zui.Node = .{},
-    title: []const u8,
-    text: []const u8 = "",
-    history: sample.History = .{},
-    /// One bar for now, instead of the history: for what hardly changes.
-    plain: bool = false,
-
-    pub fn widget(self: *Card) zui.Widget {
-        return zui.widget.make(Card, self);
-    }
-    pub fn measure(_: *Card, _: *zui.Ui) zui.widget.Size {
-        return .{ .w = 160, .h = 96 };
-    }
-    fn set(self: *Card, text: []const u8, v: ?u32) void {
-        self.text = text;
-        self.history.push(v);
-        self.node.invalidate();
-    }
-    pub fn paint(self: *Card, p: *zui.Painter) void {
-        const t = p.ui.theme;
-        const b = self.node.bounds;
-        const radius: f32 = @floatFromInt(t.radius);
-        p.rounded(b, radius, t.card);
-        const q = p.clipped(b.inset(1));
-        const line = Rect.init(b.x + 12, b.y + 8, @max(0, b.w - 24), 18);
-        const y = p.ui.baseline(.ui, t.font_size, line);
-        q.text(@floatFromInt(line.x), y, self.title, .ui, t.font_size, t.ink2);
-        q.text(@as(f32, @floatFromInt(line.right())) - p.ui.textWidth(.ui, t.font_size, self.text), y, self.text, .ui, t.font_size, t.ink);
-        const area = Rect.init(line.x, b.y + 34, line.w, @max(1, b.h - 44));
-        if (self.plain) {
-            const bar = Rect.init(area.x, area.y + 4, area.w, 10);
-            q.rounded(bar, 4, t.card2);
-            if (self.history.values[sample.History.size - 1]) |v| if (v > 0) q.rounded(Rect.init(bar.x, bar.y, @max(8, @divTrunc(bar.w * tenths(v), 1000)), bar.h), 4, if (v >= 900) t.danger else t.accent);
-        } else {
-            const floor = @as(i32, @intCast(area.bottom())) - 1;
-            q.fill(Rect.init(area.x, floor, area.w, 1), t.rule);
-            for (self.history.values, 0..) |have, i| {
-                const v = have orelse continue;
-                const n: i32 = @intCast(i);
-                const x0 = area.x + @divTrunc(area.w * n, sample.History.size);
-                const x1 = area.x + @divTrunc(area.w * (n + 1), sample.History.size);
-                const h = @max(1, @divTrunc((area.h - 1) * tenths(v), 1000));
-                q.fill(Rect.init(x0, floor - h, @max(1, x1 - x0 - 1), h), t.accent);
-            }
-        }
-        p.border(b, radius, 1, t.rule);
     }
 };

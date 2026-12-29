@@ -24,6 +24,21 @@ pub const Process = struct {
     }
 };
 
+/// One processor. What is null is not counted.
+pub const Core = struct {
+    cpu: ?proc.Cpu = null,
+    /// Nanoseconds since boot in which it waited for the kernel's lock.
+    lock_wait: ?u64 = null,
+    kilohertz: ?u64 = null,
+    celsius: ?u64 = null,
+    /// How many programs wait for it.
+    queue: ?u64 = null,
+};
+
+/// Processors, disks and network cards that are looked at.
+pub const most_cpus = 256;
+pub const most_devices = 16;
+
 pub const Sample = struct {
     /// Holds the processes and their names.
     arena: std.heap.ArenaAllocator,
@@ -34,6 +49,16 @@ pub const Sample = struct {
     /// Of the disk the system is on.
     disk: ?proc.Memory = null,
     uptime: ?u64 = null,
+    /// When, in nanoseconds of a clock that only goes on.
+    at: ?u64 = null,
+    cores: []Core = &.{},
+    /// When the counts of /proc/vitals were taken, by the same clock.
+    vitals_at: ?u64 = null,
+    /// How many programs wait for a processor now, if there is one queue for all.
+    queue: ?u64 = null,
+    cache: ?u64 = null,
+    disks: ?[]proc.Disk = null,
+    cards: ?[]proc.Card = null,
     /// Tenths of a percent of all processors since the sample before.
     busy: ?u32 = null,
 
@@ -43,6 +68,70 @@ pub const Sample = struct {
         x.name = try a.dupe(u8, p.name);
         x.owner = try a.dupe(u8, p.owner);
         try s.list.append(a, x);
+    }
+
+    fn coreAt(s: *Sample, n: usize) error{OutOfMemory}!?*Core {
+        if (n >= most_cpus) return null;
+        if (n >= s.cores.len) {
+            const more = try s.arena.allocator().alloc(Core, n + 1);
+            @memcpy(more[0..s.cores.len], s.cores);
+            @memset(more[s.cores.len..], .{});
+            s.cores = more;
+        }
+        return &s.cores[n];
+    }
+
+    /// /proc/stat.
+    pub fn addStat(s: *Sample, text: []const u8) error{OutOfMemory}!void {
+        s.cpu = proc.cpu(text);
+        s.cpus = proc.cpus(text);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |l| {
+            const n, const c = proc.core(l) orelse continue;
+            (try s.coreAt(n) orelse continue).cpu = c;
+        }
+    }
+
+    /// /proc/vitals. A name that is not known here is passed over.
+    pub fn addVitals(s: *Sample, text: []const u8) error{OutOfMemory}!void {
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |l| {
+            if (std.mem.startsWith(u8, l, "at_ns ")) s.vitals_at = std.fmt.parseInt(u64, l[6..], 10) catch null;
+            if (std.mem.startsWith(u8, l, "queue ")) s.queue = std.fmt.parseInt(u64, l[6..], 10) catch null;
+            const n, const name, const v = proc.vital(l) orelse continue;
+            const c = try s.coreAt(n) orelse continue;
+            const to = if (std.mem.eql(u8, name, "lock_wait_ns")) &c.lock_wait else if (std.mem.eql(u8, name, "khz")) &c.kilohertz else if (std.mem.eql(u8, name, "celsius")) &c.celsius else if (std.mem.eql(u8, name, "queue")) &c.queue else continue;
+            to.* = v;
+        }
+    }
+
+    /// /proc/diskstats: whole disks, and none that never did anything.
+    pub fn addDisks(s: *Sample, text: []const u8) error{OutOfMemory}!void {
+        const a = s.arena.allocator();
+        var list: std.ArrayList(proc.Disk) = .empty;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        lines: while (lines.next()) |l| {
+            var d = proc.disk(l) orelse continue;
+            if (d.reads == 0 and d.writes == 0 or list.items.len == most_devices) continue;
+            for (list.items) |x| if (proc.partOf(d.name, x.name)) continue :lines;
+            d.name = try a.dupe(u8, d.name);
+            try list.append(a, d);
+        }
+        s.disks = list.items;
+    }
+
+    /// /proc/net/dev, but for the one that a system has to talk to itself.
+    pub fn addCards(s: *Sample, text: []const u8) error{OutOfMemory}!void {
+        const a = s.arena.allocator();
+        var list: std.ArrayList(proc.Card) = .empty;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |l| {
+            var c = proc.card(l) orelse continue;
+            if (std.mem.eql(u8, c.name, "lo") or list.items.len == most_devices) continue;
+            c.name = try a.dupe(u8, c.name);
+            try list.append(a, c);
+        }
+        s.cards = list.items;
     }
 
     /// Work out the shares since `before`.
@@ -69,15 +158,3 @@ fn tenths(part: u64, all: u64, times: u32) u32 {
     // The two are read one after the other: a little more than all is all.
     return @intCast(@min(v, 1000 * @as(u128, times)));
 }
-
-/// The last minutes, oldest first.
-pub const History = struct {
-    values: [size]?u32 = @splat(null),
-
-    pub const size = 60;
-
-    pub fn push(h: *History, v: ?u32) void {
-        std.mem.copyForwards(?u32, h.values[0 .. size - 1], h.values[1..]);
-        h.values[size - 1] = v;
-    }
-};

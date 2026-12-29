@@ -1,13 +1,12 @@
-// Services tab — shows known services with port/status detection via /proc/net/tcp.
+//! Services by the ports they are known to have, from /proc/net/tcp and udp.
 
 const std = @import("std");
 const tui = @import("zig_tui");
 const theme = @import("../theme.zig");
-const sysinfo = @import("../sysinfo.zig");
+const collect = @import("../collect.zig");
 
 const Buffer = tui.Buffer;
 const Rect = tui.Rect;
-const Style = tui.Style;
 
 const ServiceDef = struct {
     name: []const u8,
@@ -24,33 +23,21 @@ const known_services = [_]ServiceDef{
     .{ .name = "ssh", .port = 22, .proto = "TCP", .description = "Secure Shell" },
 };
 
-// Cache for port listening state (refreshed externally)
 var listening_ports: [65536]bool = @splat(false);
-var ports_loaded: bool = false;
+/// Whether this system tells of open ports at all.
+var known: bool = false;
 
-pub fn refresh() void {
+/// `scratch` is emptied.
+pub fn refresh(scratch: *std.heap.ArenaAllocator) void {
+    const a = scratch.allocator();
+    defer _ = scratch.reset(.retain_capacity);
     @memset(&listening_ports, false);
-    ports_loaded = false;
-
-    // /proc/net/tcp holds one line per socket; a few hundred sockets exceed 8 KB
-    // and truncating past a watched LISTEN entry makes a running service report
-    // STOPPED. Size generously and read the whole file (shared robust reader).
-    var buf: [262144]u8 = undefined;
-
-    // Parse /proc/net/tcp for TCP LISTEN ports
-    if (sysinfo.readProcFile("/proc/net/tcp", &buf)) |data| {
-        parseTcpPorts(data);
-    }
-    // Parse /proc/net/tcp6
-    if (sysinfo.readProcFile("/proc/net/tcp6", &buf)) |data| {
-        parseTcpPorts(data);
-    }
-    // Parse /proc/net/udp for UDP ports
-    if (sysinfo.readProcFile("/proc/net/udp", &buf)) |data| {
-        parseUdpPorts(data);
-    }
-
-    ports_loaded = true;
+    known = false;
+    for ([_][]const u8{ "/proc/net/tcp", "/proc/net/tcp6" }) |path| if (collect.readFile(a, path)) |text| {
+        parseTcpPorts(text);
+        known = true;
+    };
+    if (collect.readFile(a, "/proc/net/udp")) |text| parseUdpPorts(text);
 }
 
 fn parseTcpPorts(data: []const u8) void {
@@ -96,75 +83,24 @@ fn parseUdpPorts(data: []const u8) void {
     }
 }
 
-pub fn render(buf: *Buffer, area: Rect, snap: *const sysinfo.SystemSnapshot) void {
-    _ = snap;
-    if (area.height < 4) return;
-
-    var y = area.y;
-    _ = buf.writeStr(area.x, y, "SERVICES", theme.title_style);
-    y += 2;
-
-    // Column headers
-    const col_name = area.x + 1;
-    const col_status = area.x + 20;
-    const col_port = area.x + 32;
-    const col_proto = area.x + 40;
-    const col_desc = area.x + 48;
-
-    const hdr_style = Style{ .fg = theme.amber_bright, .bg = theme.amber_dark, .attrs = .{ .bold = true } };
-
-    // Header background
-    buf.fill(Rect{ .x = area.x, .y = y, .width = area.width, .height = 1 }, tui.Cell.styled(' ', hdr_style));
-    _ = buf.writeStr(col_name, y, "Service", hdr_style);
-    _ = buf.writeStr(col_status, y, "Status", hdr_style);
-    _ = buf.writeStr(col_port, y, "Port", hdr_style);
-    _ = buf.writeStr(col_proto, y, "Proto", hdr_style);
-    if (area.width > 50) _ = buf.writeStr(col_desc, y, "Description", hdr_style);
-    y += 1;
-
-    // Separator
-    {
-        var sx: u16 = area.x;
-        while (sx < area.x + area.width) : (sx += 1) {
-            buf.setChar(sx, y, 0x2500, Style{ .fg = theme.amber_dim }); // ─
-        }
-        y += 1;
+pub fn render(b: *Buffer, r: Rect) void {
+    if (!known) {
+        const n = b.writeStr(r.x, r.y, "Services", theme.strong);
+        _ = b.writeStr(r.x + n + 2, r.y, "Open ports are not told by this system", theme.text);
+        return;
     }
-
-    // Service rows
-    for (known_services) |svc| {
-        if (y >= area.y + area.height) break;
-
-        const is_running = ports_loaded and listening_ports[svc.port];
-        const row_style = theme.text_style;
-
-        _ = buf.writeStr(col_name, y, svc.name, row_style);
-
-        if (is_running) {
-            _ = buf.writeStr(col_status, y, "RUNNING", Style{ .fg = theme.amber_bright, .attrs = .{ .bold = true } });
-        } else {
-            _ = buf.writeStr(col_status, y, "STOPPED", Style{ .fg = theme.amber_dim });
-        }
-
-        var port_buf: [8]u8 = undefined;
-        const port_str = std.fmt.bufPrint(&port_buf, "{d}", .{svc.port}) catch "?";
-        _ = buf.writeStr(col_port, y, port_str, row_style);
-        _ = buf.writeStr(col_proto, y, svc.proto, theme.dim_style);
-        if (area.width > 50) _ = buf.writeStr(col_desc, y, svc.description, theme.dim_style);
-
-        y += 1;
+    const at = [_]u16{ 0, 16, 26, 33, 42 };
+    for ([_][]const u8{ "Service", "Status", "Port", "Protocol", "Description" }, at) |t, x| {
+        if (x < r.width) _ = b.writeTruncated(r.x + x, r.y, r.width - x, t, theme.faint);
     }
-
-    // Footer hint
-    y += 1;
-    if (y < area.y + area.height) {
-        var summary_buf: [64]u8 = undefined;
-        var running_count: u16 = 0;
-        for (known_services) |svc| {
-            if (ports_loaded and listening_ports[svc.port]) running_count += 1;
+    for (known_services, 1..) |svc, i| {
+        if (i >= r.height) return;
+        const y: u16 = @intCast(r.y + i);
+        const on = listening_ports[svc.port];
+        var n: [8]u8 = undefined;
+        for ([_][]const u8{ svc.name, if (on) "Running" else "Stopped", std.fmt.bufPrint(&n, "{d}", .{svc.port}) catch "", svc.proto, svc.description }, at, 0..) |t, x, k| {
+            if (x < r.width) _ = b.writeTruncated(r.x + x, y, r.width - x, t, if (k == 1 and on) theme.strong else if (k > 2 or k == 1) theme.faint else theme.text);
         }
-        const summary = std.fmt.bufPrint(&summary_buf, " {d}/{d} services active", .{ running_count, known_services.len }) catch "?";
-        _ = buf.writeStr(area.x, y, summary, theme.dim_style);
     }
 }
 

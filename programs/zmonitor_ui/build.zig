@@ -29,5 +29,15 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = suite_mod }));
     run.setCwd(b.path("."));
     if (update_goldens) run.has_side_effects = true;
-    b.step("test", "Parsers, samples, the window, and golden frames").dependOn(&run.step);
+    const tests = b.step("test", "Parsers, samples, curves, the window, and golden frames");
+    tests.dependOn(&run.step);
+    tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
+
+    const pic = b.createModule(.{ .root_source_file = b.path("src/testing/picture.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &imports });
+    pic.addImport("zmonitor_ui", mod);
+    pic.addImport("zraster_testing", zr.module("zraster_testing"));
+    const draw = b.addRunArtifact(b.addExecutable(.{ .name = "picture", .root_module = pic }));
+    draw.has_side_effects = true;
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) draw.addPassthruArgs() else if (b.args) |args| draw.addArgs(args);
+    b.step("picture", "The overview with made-up numbers as PNGs: zig build picture -- DIR").dependOn(&draw.step);
 }

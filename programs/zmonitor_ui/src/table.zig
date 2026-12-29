@@ -5,19 +5,22 @@ const std = @import("std");
 const zui = @import("zui");
 const zr = @import("zraster");
 const names = @import("names");
+const ground = @import("card.zig");
 const Process = @import("sample.zig").Process;
+const rank = @import("rank.zig");
+pub const bytes = @import("proc.zig").bytes;
 const Rect = zr.Rect;
 const sym = zui.event.sym;
 
 pub const row_h = 22;
-pub const Column = enum { name, pid, owner, cpu, memory, state };
+pub const Column = rank.Column;
 
 /// Where each begins, from the left, and which are set to the right.
 const Place = struct { column: Column, head: []const u8, from_right: i32, width: i32, right: bool };
 const places = [_]Place{
     .{ .column = .pid, .head = "Number", .from_right = 430, .width = 64, .right = true },
     .{ .column = .owner, .head = "User", .from_right = 350, .width = 92, .right = false },
-    .{ .column = .cpu, .head = "Processor", .from_right = 250, .width = 72, .right = true },
+    .{ .column = .cpu, .head = "CPU", .from_right = 250, .width = 72, .right = true },
     .{ .column = .memory, .head = "Memory", .from_right = 170, .width = 70, .right = true },
     .{ .column = .state, .head = "State", .from_right = 84, .width = 76, .right = false },
 };
@@ -76,30 +79,13 @@ pub const Table = struct {
     }
 
     fn sort(self: *Table) void {
-        std.mem.sort(Process, self.rows, @as(*const Table, self), less);
-    }
-
-    fn less(self: *const Table, a: Process, b: Process) bool {
-        const order: std.math.Order = switch (self.by) {
-            .name => .eq,
-            .pid => std.math.order(a.pid, b.pid),
-            .owner => std.mem.order(u8, a.owner, b.owner),
-            .cpu => std.math.order(a.share orelse 0, b.share orelse 0),
-            .memory => std.math.order(self.memory(a), self.memory(b)),
-            .state => std.math.order(@intFromEnum(a.state), @intFromEnum(b.state)),
-        };
-        // Equal ones by name and number, so that they do not change places by themselves.
-        const o = if (order != .eq) order else switch (std.ascii.orderIgnoreCase(a.name, b.name)) {
-            .eq => std.math.order(a.pid, b.pid),
-            else => |x| x,
-        };
-        return if (order != .eq and self.up or order == .eq and self.by == .name and self.up) o == .gt else o == .lt;
+        std.mem.sort(Process, self.rows, rank.Order{ .by = self.by, .up = self.up, .has_resident = self.has_resident }, rank.Order.less);
     }
 
     pub fn sortBy(self: *Table, column: Column) void {
         if (column == .cpu and !self.has_cpu) return;
-        // The most first, of what one wants to know the most of; again: the other way round.
-        self.up = if (self.by == column) !self.up else column == .cpu or column == .memory;
+        // Again: the other way round.
+        self.up = if (self.by == column) !self.up else rank.mostFirst(column);
         self.by = column;
         self.sort();
         self.show();
@@ -123,22 +109,39 @@ pub const Table = struct {
         self.changed(self.ctx);
     }
 
+    /// By the next column to the right, or the left.
+    fn next(self: *Table, step: i32) void {
+        var c = @as(i32, @backingInt(self.by)) + step;
+        if (c == @backingInt(Column.cpu) and !self.has_cpu) c += step;
+        if (c >= 0 and c < std.enums.values(Column).len) self.sortBy(@fromBackingInt(@intCast(c)));
+    }
+
+    fn go(self: *Table, key: u32) bool {
+        if (self.rows.len == 0) return false;
+        const at = self.index();
+        const last = self.rows.len - 1;
+        const to = switch (key) {
+            sym.up => if (at) |i| i -| 1 else last,
+            sym.down => if (at) |i| i + 1 else 0,
+            sym.page_up => (at orelse 0) -| self.visible(),
+            sym.page_down => (at orelse 0) + self.visible(),
+            sym.home => 0,
+            sym.end => last,
+            else => return false,
+        };
+        self.select(@min(to, last));
+        return true;
+    }
+
     pub fn event(self: *Table, _: *zui.Ui, e: zui.Event) bool {
         switch (e) {
             .key => |k| {
-                if (self.rows.len == 0) return false;
-                const at = self.index();
-                const last = self.rows.len - 1;
-                const to = switch (k.sym) {
-                    sym.up => if (at) |i| i -| 1 else last,
-                    sym.down => if (at) |i| i + 1 else 0,
-                    sym.page_up => (at orelse 0) -| self.visible(),
-                    sym.page_down => (at orelse 0) + self.visible(),
-                    sym.home => 0,
-                    sym.end => last,
-                    else => return false,
-                };
-                self.select(@min(to, last));
+                switch (k.sym) {
+                    sym.left => self.next(-1),
+                    sym.right => self.next(1),
+                    sym.space => self.sortBy(self.by),
+                    else => return self.go(k.sym),
+                }
             },
             .button => |b| {
                 if (!b.pressed or b.button != zui.event.button_left) return true;
@@ -147,8 +150,9 @@ pub const Table = struct {
                     self.sortBy(self.columnAt(@intFromFloat(b.x)));
                     return true;
                 }
-                const i = self.top + @as(usize, @intCast(@divFloor(y - row_h, row_h)));
-                if (i < self.rows.len) self.select(i);
+                const k: usize = @intCast(@divFloor(y - row_h, row_h));
+                const i = self.top + k;
+                if (k < self.visible() and i < self.rows.len) self.select(i);
             },
             .scroll => |s| {
                 const step: i64 = @intFromFloat(std.math.clamp(@round(s.dy * 3), -1e6, 1e6));
@@ -172,7 +176,7 @@ pub const Table = struct {
     pub fn paint(self: *Table, p: *zui.Painter) void {
         const t = p.ui.theme;
         const b = self.node.bounds;
-        p.rounded(b, @floatFromInt(t.radius), t.card);
+        ground.fill(p.*, b, t.card);
         const q = p.clipped(b.inset(1));
         const head = Rect.init(b.x + 1, b.y + 1, b.w - 2, row_h);
         q.fill(head, t.card2);
@@ -184,7 +188,7 @@ pub const Table = struct {
             const text = if (c.column == .memory and !self.has_resident) "Reserved" else c.head;
             self.word(q, head, c.column, text, line, if (self.by == c.column) t.ink else t.ink2);
         }
-        for (0..self.visible() + 1) |k| {
+        for (0..self.visible()) |k| {
             const i = self.top + k;
             if (i >= self.rows.len) break;
             const x = self.rows[i];
@@ -208,7 +212,7 @@ pub const Table = struct {
                 .other => "",
             }, y, t.ink2);
         }
-        p.border(b, @floatFromInt(t.radius), 1, if (self.node.focused) t.accent else t.rule);
+        ground.border(p.*, b, if (self.node.focused) t.accent else t.rule);
     }
 
     fn word(self: *Table, p: zui.Painter, r: Rect, column: Column, text: []const u8, y: i32, ink: zr.Pixel) void {
@@ -224,14 +228,3 @@ pub const Table = struct {
         p.clipped(Rect.init(r.x, r.y, @intCast(@max(0, right - places[0].from_right - r.x)), r.h)).text(@floatFromInt(r.x + 10), y, text, .ui, px, ink);
     }
 };
-
-/// "812 kB", "1.4 GB", as the file browser has sizes: in thousands.
-pub fn bytes(buf: *[32]u8, n: u64) []const u8 {
-    if (n < 1000) return std.fmt.bufPrint(buf, "{d} B", .{n}) catch "";
-    var v = n;
-    var unit: usize = 0;
-    while (v >= 999_950) : (unit += 1) v = (v + 500) / 1000;
-    const t = (v + 50) / 100;
-    if (t < 100) return std.fmt.bufPrint(buf, "{d}.{d} {c}B", .{ t / 10, t % 10, "kMGTPE"[unit] }) catch "";
-    return std.fmt.bufPrint(buf, "{d} {c}B", .{ (t + 5) / 10, "kMGTPE"[unit] }) catch "";
-}

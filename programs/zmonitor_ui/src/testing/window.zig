@@ -6,6 +6,7 @@ const zr = @import("zraster");
 const m = @import("zmonitor_ui");
 const Window = m.Window;
 const Fault = m.window.Fault;
+const patience = m.window.patience;
 const Process = m.sample.Process;
 const testing = std.testing;
 const expect = testing.expect;
@@ -20,11 +21,16 @@ pub const System = struct {
     sent: [64]u8 = undefined,
     len: usize = 0,
     fault: ?Fault = null,
+    /// How many of each: processors, disks and cards, with counts that jump about.
+    devices: usize = 0,
+    at: u64 = 1,
+    x: std.Random.DefaultPrng = .init(1),
 
     pub fn init(s: *System, gpa: std.mem.Allocator, uid: u32, list: []const Process, cpu: ?m.proc.Cpu) !void {
         s.* = .{ .list = list, .cpu = cpu };
         try s.win.init(gpa, .{ .ctx = s, .vt = &.{ .look = look, .end = end }, .uid = uid });
         s.win.ui.resize(720, 480);
+        s.win.open(.programs);
     }
     fn look(ctx: *anyopaque, out: *m.sample.Sample) void {
         const s: *System = @ptrCast(@alignCast(ctx));
@@ -34,6 +40,19 @@ pub const System = struct {
         out.memory = .{ .total = 4 << 30, .free = 3 << 30 };
         out.disk = .{ .total = 2_000_000_000, .free = 150_000_000 };
         out.uptime = 3 * 3600 + 25 * 60;
+        if (s.devices == 0) return;
+        const a = out.arena.allocator();
+        const r = s.x.random();
+        out.at = s.at;
+        out.vitals_at = s.at;
+        out.cores = a.alloc(m.sample.Core, s.devices * s.devices) catch return;
+        for (out.cores) |*c| c.* = .{ .cpu = .{ .busy = r.int(u16), .all = r.int(u32) }, .lock_wait = r.int(u32), .celsius = r.int(u7), .kilohertz = if (r.boolean()) r.int(u64) else null };
+        const disks = a.alloc(m.proc.Disk, s.devices) catch return;
+        for (disks, 0..) |*d, i| d.* = .{ .name = ([_][]const u8{ "sda", "\x1b[31m", "nvme0n1", "vda" })[i], .reads = r.int(u64), .read = r.int(u64), .writes = r.int(u16), .written = r.int(u40), .busy = r.int(u20) };
+        out.disks = disks;
+        const cards = a.alloc(m.proc.Card, s.devices) catch return;
+        for (cards, 0..) |*d, i| d.* = .{ .name = ([_][]const u8{ "eth0", "", "eth1", "wlan0" })[i], .received = r.int(u64), .frames_in = r.int(u64), .sent = r.int(u16), .frames_out = r.int(u40), .errors = r.int(u64), .dropped = 1 };
+        out.cards = cards;
     }
     fn end(ctx: *anyopaque, pid: u32, started: u64, force: bool) Fault!void {
         const s: *System = @ptrCast(@alignCast(ctx));
@@ -126,21 +145,20 @@ test "one that does not end is asked about again; force is a question of its own
     s.key(sym.delete);
     s.key(sym.tab);
     s.key(sym.@"return");
-    s.win.tick();
-    s.win.tick();
+    for (1..patience) |_| s.win.tick();
     try expect(!s.asks());
     s.win.tick();
     try expect(s.asks());
     try eq("It did not end. Make it?", s.win.dialog.title);
     s.key(sym.@"return");
     try eq("60 ", s.sent[0..s.len]);
-    for (0..5) |_| s.win.tick();
+    for (0..patience + 2) |_| s.win.tick();
     try expect(!s.asks());
     // Once more, and this time it is made to.
     s.key(sym.delete);
     s.key(sym.tab);
     s.key(sym.@"return");
-    for (0..3) |_| s.win.tick();
+    for (0..patience) |_| s.win.tick();
     s.key(sym.tab);
     s.key(sym.@"return");
     try eq("60 60 60! ", s.sent[0..s.len]);
@@ -158,7 +176,7 @@ test "one that does not end is asked about again; force is a question of its own
         n += 1;
     };
     s.list = left[0..n];
-    for (0..4) |_| s.win.tick();
+    for (0..patience + 1) |_| s.win.tick();
     try expect(!s.asks() and s.win.list.selected == null);
 }
 
@@ -212,8 +230,7 @@ test "shares: of the time between two samples, of one processor; what is not cou
     try expect(s.win.now.busy == null and s.win.list.rows[0].share == null);
     s.cpu = null;
     s.win.tick();
-    try eq("not counted here", s.win.cpu.text);
-    try expect(!s.win.list.has_cpu);
+    try expect(!s.win.list.has_cpu and s.win.past.all.last() == null);
 }
 
 test "sorting by a click on a head, and the selection stays with its program" {
@@ -239,6 +256,16 @@ test "sorting by a click on a head, and the selection stays with its program" {
     try eq("55 40 56 1 50 70 60 ", s.order(&b));
     s.click(t.x + 20, t.y + 30);
     try expect(s.win.list.current().?.pid == 55);
+    // By keys: the column to the right, over one that is not there, and to the left end.
+    for (0..3) |_| s.key(sym.right);
+    try expect(s.win.list.by == .memory);
+    try eq("50 55 40 56 1 60 70 ", s.order(&b));
+    s.key(sym.space);
+    try eq("70 60 1 56 40 55 50 ", s.order(&b));
+    for (0..9) |_| s.key(sym.right);
+    try expect(s.win.list.by == .state);
+    for (0..9) |_| s.key(sym.left);
+    try eq("60 70 50 1 56 40 55 ", s.order(&b));
 }
 
 test "hostile: keys, clicks and programs that come and go; no signal without a yes, and every picture is whole" {
@@ -256,12 +283,12 @@ test "hostile: keys, clicks and programs that come and go; no signal without a y
     s.win.ui.paintAll(a);
     var bytes: [15]u8 = undefined;
     var sent: usize = 0;
-    for (0..3000) |i| {
+    for (0..9000) |i| {
         var yes = false;
         const asks = s.asks();
         switch (r.uintLessThan(u8, 8)) {
             0...3 => {
-                const keys = [_]u32{ sym.up, sym.down, sym.end, sym.home, sym.delete, sym.tab, sym.@"return", sym.escape };
+                const keys = [_]u32{ sym.up, sym.down, sym.end, sym.home, sym.delete, sym.tab, sym.@"return", sym.escape, '1', '2', '6', '6', '6' };
                 const k = keys[r.uintLessThan(usize, keys.len)];
                 yes = asks and k == sym.@"return" and s.win.dialog.focused_button == 0;
                 s.key(k);
@@ -295,4 +322,56 @@ test "hostile: keys, clicks and programs that come and go; no signal without a y
     }
     errdefer std.debug.print("walk: {d} sent\n", .{sent});
     try expect(sent > 3);
+}
+
+test "pages by key and by click; nothing is ended where no program is seen" {
+    var s: System = undefined;
+    try s.init(testing.allocator, 1000, &programs, null);
+    defer s.win.deinit();
+    s.win.list.select(0);
+    for (0..5) |i| {
+        s.key('1' + @as(u32, @intCast(i)));
+        try testing.expectEqual(i, @intFromEnum(s.win.tabs.page));
+        s.key(sym.delete);
+        try expect(!s.asks());
+    }
+    // The row of pages has the focus: arrows go along it.
+    s.key(sym.right);
+    try expect(s.win.tabs.page == .programs);
+    s.key(sym.delete);
+    try expect(s.asks());
+    // Under a question the keys are the question's.
+    s.key('1');
+    try expect(s.asks() and s.win.tabs.page == .programs);
+    s.key(sym.escape);
+    s.click(20, 20);
+    try expect(s.win.tabs.page == .overview);
+}
+
+test "every page at every size: whole, and drawn in parts the same as at once" {
+    const a = testing.allocator;
+    var s: System = undefined;
+    try s.init(a, 1000, &programs, .{ .busy = 0, .all = 100 });
+    defer s.win.deinit();
+    var prng = std.Random.DefaultPrng.init(8);
+    const r = prng.random();
+    for ([_][2]u32{ .{ 1, 1 }, .{ 40, 900 }, .{ 640, 400 }, .{ 1300, 90 }, .{ 1100, 700 } }) |size| {
+        var part = try zr.Surface.init(a, size[0], size[1]);
+        defer part.deinit(a);
+        var full = try zr.Surface.init(a, size[0], size[1]);
+        defer full.deinit(a);
+        s.win.ui.resize(size[0], size[1]);
+        for (std.enums.values(m.tabs.Page)) |page| {
+            s.win.open(page);
+            for (0..12) |_| {
+                s.devices = r.uintLessThan(usize, 5);
+                s.at += r.uintLessThan(u64, 4) * std.time.ns_per_s;
+                s.cpu = if (r.uintLessThan(u8, 6) == 0) null else .{ .busy = r.uintLessThan(u64, 1000), .all = 1000 + r.uintLessThan(u64, 9000) };
+                s.win.tick();
+                _ = s.win.ui.paint(part);
+                s.win.ui.paintAll(full);
+                try expect(part.eql(full));
+            }
+        }
+    }
 }

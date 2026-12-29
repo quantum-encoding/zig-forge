@@ -76,6 +76,7 @@ pub const Renderer = render.Renderer;
 pub const TerminalMode = render.TerminalMode;
 
 // App module
+pub const platform = @import("platform/platform.zig");
 pub const app = @import("app/app.zig");
 pub const Application = app.Application;
 pub const Config = app.Config;

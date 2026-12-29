@@ -1,0 +1,12 @@
+# The light theme, over zinc.toml.
+
+[colors]
+ground = "#f1f1f3"
+card = "#ffffff"
+card-2 = "#e6e6ea"
+rule = "rgba(0,0,0,0.12)"
+ink = "#19191b"
+ink-2 = "#5f5f68"
+accent = "#257de0"
+signal = "#b45309"
+danger = "#c62828"
