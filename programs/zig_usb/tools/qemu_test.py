@@ -9,7 +9,7 @@ and pulled with device_add and device_del, disks are files whose contents are ch
 after. Only emulated devices are used; no usb-host, nothing of the machine's own. Prints one line
 per check and exits 1 if any failed.
 """
-import concurrent.futures, hashlib, json, os, random, socket, subprocess, sys, tempfile, threading, time
+import concurrent.futures, errno, hashlib, json, os, random, socket, subprocess, sys, tempfile, threading, time
 
 STEP_TIMEOUT = 60  # a loaded machine under TCG is slow; a passing step takes well under a second
 MACHINES = {
@@ -314,6 +314,95 @@ def faults(images, arch, work, controller):
         m.close()
 
 
+def network(images, arch, work, controller):
+    """A network card whose wire ends here: the image sends every frame back."""
+    here, there = os.path.join(work, "here"), os.path.join(work, "there")
+    wire = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    wire.bind(here)
+    wire.settimeout(STEP_TIMEOUT)
+    wire.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+    rng, mine, card = random.Random(6), bytes.fromhex("020000000001"), bytes.fromhex("525400123456")
+    m = Machine(images, arch, work, [
+        "-device", controller + ",id=x", "-device", "usb-hub,bus=x.0,port=2,id=hub",
+        "-netdev", "dgram,id=n,local.type=unix,local.path=%s,remote.type=unix,remote.path=%s" % (there, here),
+        "-device", "usb-net,id=c0,netdev=n,mac=52:54:00:12:34:56,bus=x.0,port=1"])
+
+    def frame(n):
+        return card + mine + b"\x88\xb5" + rng.randbytes(n - 14)
+
+    def send(f):
+        """macOS says at once that the other end is full, Linux waits."""
+        end = time.time() + STEP_TIMEOUT
+        while True:
+            try:
+                wire.sendto(f, there)
+                return
+            except OSError as e:
+                if e.errno != errno.ENOBUFS:
+                    raise
+            if time.time() > end:
+                raise Failed("the card takes no frame; the image said %r" % m.lines[-6:])
+            time.sleep(0.001)
+
+    def back(sent, what):
+        try:
+            got = wire.recv(4096)
+        except socket.timeout:
+            raise Failed("%s: nothing came back; the image said %r" % (what, m.lines[-6:]))
+        if got != mine + card + sent[12:]:
+            raise Failed("%s: %d bytes came back, and not the same" % (what, len(got)))
+
+    def drain():
+        wire.settimeout(1)
+        try:
+            while True:
+                wire.recv(4096)
+        except socket.timeout:
+            wire.settimeout(STEP_TIMEOUT)
+
+    try:
+        m.expect("card 0: 525400123456")
+        yield "the card in its second configuration, with the address it was given"
+        lengths = sorted({n + d for n in range(64, 1515, 64) for d in (-1, 0, 1)} | {60, 61, 1513, 1514})
+        for n in lengths:
+            f = frame(n)
+            send(f)
+            back(f, "%d bytes" % n)
+        yield "%d lengths from 60 to 1514 bytes, around every full packet: each the same when it comes back" % len(lengths)
+        waiting, total = [], 0
+        for i in range(3000):
+            f = frame(rng.randint(60, 1514))
+            send(f)
+            waiting.append(f)
+            total += len(f)
+            if len(waiting) == 4:
+                back(waiting.pop(0), "frame %d" % (i - 3))
+        for f in waiting:
+            back(f, "the last ones")
+        yield "3000 frames (%d bytes), four on their way at a time: none lost, order kept" % total
+        for n in (1519, 1536, 2047, 2048):
+            send(frame(n))
+            f = frame(100)
+            send(f)
+            back(f, "after one of %d bytes" % n)
+        yield "frames longer than Ethernet's are left out, and the ones after them are whole"
+        for port in ("2.1", "1", "2.1"):
+            for _ in range(20):
+                send(frame(1514))
+            m.command("device_del", id="c0")
+            m.expect("card 0 gone", "-")
+            drain()
+            m.command("device_add", driver="usb-net", id="c0", netdev="n", mac="52:54:00:12:34:56", bus="x.0", port=port)
+            m.expect("card 0: 525400123456")
+            f = frame(777)
+            send(f)
+            back(f, "plugged in again at port " + port)
+        yield "pulled out with frames on their way and plugged in again, behind a hub too, three times"
+    finally:
+        m.close()
+        wire.close()
+
+
 def run(job):
     images, arch, scenario, controller = job
     name = "%s %s %s" % (arch, controller, scenario.__name__)
@@ -330,8 +419,8 @@ def run(job):
 
 def main():
     images, archs = sys.argv[1], sys.argv[2:] or list(MACHINES)
-    jobs = [(images, a, s, "qemu-xhci") for a in archs for s in (input_and_hubs, storage, faults)]
-    jobs += [(images, a, input_and_hubs, "nec-usb-xhci") for a in archs]
+    jobs = [(images, a, s, "qemu-xhci") for a in archs for s in (input_and_hubs, storage, faults, network)]
+    jobs += [(images, a, s, "nec-usb-xhci") for a in archs for s in (input_and_hubs, network)]
     passed = failed = 0
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         for ok, out in pool.map(run, jobs):

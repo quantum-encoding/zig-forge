@@ -1,6 +1,6 @@
 //! A bare-metal test image: finds the xHCI controller, runs the stack on it, and prints every
 //! event on the serial port, where tools/qemu_test.py reads them. When a disk appears it is
-//! read, written and read again. Between events the CPU sleeps until the controller interrupts.
+//! read, written and read again, and a network card gets its frames back. Between events the CPU sleeps until the controller interrupts.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -213,6 +213,16 @@ const Exercise = struct {
 };
 
 var exercise: Exercise = .{};
+
+/// What has the test's own Ethernet type goes back to who sent it.
+fn echo(card: u8, bytes: []const u8) void {
+    var buf: [1518]u8 = undefined;
+    const frame = buf[0..bytes.len];
+    @memcpy(frame, bytes);
+    if (std.mem.readInt(u16, frame[12..14], .big) != 0x88b5) return;
+    std.mem.swap([6]u8, frame[0..6], frame[6..12]);
+    host.sendFrame(card, frame) catch |e| print("card {d}: {t}\n", .{ card, e });
+}
 var host: usb.Host = undefined;
 
 fn onEvent(_: *anyopaque, e: usb.Event) void {
@@ -233,7 +243,11 @@ fn onEvent(_: *anyopaque, e: usb.Event) void {
             if (!exercise.active) exercise.begin(d);
         },
         .disk_removed => |d| print("disk {d} gone\n", .{d.disk}),
-        .network_added, .network_frame, .network_link, .network_ready, .network_removed => {},
+        .network_added => |n| print("card {d}: {x}\n", .{ n.card, &n.address }),
+        .network_frame => |f| echo(f.card, f.bytes),
+        .network_link => |l| print("card {d}: link {s}\n", .{ l.card, if (l.up) "up" else "down" }),
+        .network_ready => {},
+        .network_removed => |n| print("card {d} gone\n", .{n.card}),
         .controller_restarted => print("restarted\n", .{}),
         .controller_failed => print("failed\n", .{}),
     }
@@ -252,7 +266,7 @@ fn run() !void {
     const gpa = fixed.allocator();
     var controller: usb.xhci.Controller = try .init(gpa, platform, mmio, .{});
     exercise.buffer = try platform.dmaAlloc(Exercise.window, page);
-    host = try .init(gpa, platform, controller.controller(), .{ .ctx = &nothing, .call = onEvent }, .{});
+    host = try .init(gpa, platform, controller.controller(), .{ .ctx = &nothing, .call = onEvent }, .{ .max_networks = 1 });
     print("ready: {d} ports, {d} slots\n", .{ controller.ports, controller.slots });
     var idle = false;
     while (true) {
