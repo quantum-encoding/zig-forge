@@ -347,12 +347,14 @@ pub export fn zterm_create_argv(rows: u16, cols: u16, argv: ?[*]const ?[*:0]cons
         list[i] = std.mem.sliceTo(entry, 0);
     }
     if (!std.fs.path.isAbsolute(list[0])) return null;
-    return createInArgv(rows, cols, list, null, false, &.{}, out_id);
+    return createInArgv(rows, cols, list, null, false, &.{}, null, out_id);
 }
 
 /// Pane-identity variables a child must not inherit from whatever started
 /// this process: a stale one names somebody else's pane.
-const PANE_ENV_KEYS = [_][]const u8{ "ZTERM_PANE=", "WEZTERM_PANE=" };
+const PANE_ENV_KEYS = [_][]const u8{ "ZTERM_PANE=", "WEZTERM_PANE=", OWNER_KEY };
+/// The agent session a pane belongs to, so what it spawns can name the same one.
+const OWNER_KEY = "BATON_OWNER_SESSION=";
 
 /// Whether two "KEY=value" entries name the same variable.
 fn sameEnvKey(a: []const u8, b: []const u8) bool {
@@ -368,18 +370,24 @@ fn sameEnvKey(a: []const u8, b: []const u8) bool {
 const SpawnEnv = struct {
     env: [:null]?[*:0]const u8,
     own: [:0]u8,
+    owner: ?[:0]u8,
 
     /// `extra` are whole "KEY=value" entries the caller validated; each
     /// replaces an inherited entry with the same key. They are borrowed, and
     /// must outlive the spawn.
-    fn init(id: u64, extra: []const [:0]const u8) ?SpawnEnv {
+    fn init(id: u64, extra: []const [:0]const u8, owner_id: ?[]const u8) ?SpawnEnv {
         const base = childEnviron();
         var n: usize = 0;
         while (base[n] != null) : (n += 1) {}
         const own = std.fmt.allocPrintSentinel(alloc, "ZTERM_PANE={d}", .{id}, 0) catch return null;
-        // n inherited + extra + ours; allocSentinel adds the terminating null.
-        const env = alloc.allocSentinel(?[*:0]const u8, n + extra.len + 1, null) catch {
+        const owner: ?[:0]u8 = if (owner_id) |w| (std.fmt.allocPrintSentinel(alloc, OWNER_KEY ++ "{s}", .{w}, 0) catch {
             alloc.free(own);
+            return null;
+        }) else null;
+        // n inherited + extra + ours; allocSentinel adds the terminating null.
+        const env = alloc.allocSentinel(?[*:0]const u8, n + extra.len + 2, null) catch {
+            alloc.free(own);
+            if (owner) |w| alloc.free(w);
             return null;
         };
         var i: usize = 0;
@@ -396,14 +404,19 @@ const SpawnEnv = struct {
         }
         env[i] = own.ptr;
         i += 1;
+        if (owner) |w| {
+            env[i] = w.ptr;
+            i += 1;
+        }
         // Dropped inherited entries leave slots; null them so execve stops at the first.
         while (i < env.len) : (i += 1) env[i] = null;
-        return .{ .env = env, .own = own };
+        return .{ .env = env, .own = own, .owner = owner };
     }
 
     fn deinit(self: SpawnEnv) void {
         alloc.free(self.env);
         alloc.free(self.own);
+        if (self.owner) |w| alloc.free(w);
     }
 };
 
@@ -424,17 +437,19 @@ const SpawnEnv = struct {
 /// environment only, replacing inherited entries of the same keys; it is
 /// applied only with `export_pane_id` (the server path).
 pub fn createIn(rows: u16, cols: u16, shell: ?[]const u8, cwd: ?[]const u8, export_pane_id: bool, extra_env: []const [:0]const u8, out_id: ?*u64) ?*ZtermSession {
-    return createWith(rows, cols, shell, &.{}, cwd, export_pane_id, extra_env, out_id);
+    return createWith(rows, cols, shell, &.{}, cwd, export_pane_id, extra_env, null, out_id);
 }
 
 /// `createIn` with a program instead of a login shell: `argv` runs as the
 /// pane's own process (`Pane.spawnArgvIn`; `argv[0]` absolute). An empty
-/// `argv` starts the login shell, exactly as `createIn`.
-pub fn createInArgv(rows: u16, cols: u16, argv: []const [:0]const u8, cwd: ?[]const u8, export_pane_id: bool, extra_env: []const [:0]const u8, out_id: ?*u64) ?*ZtermSession {
-    return createWith(rows, cols, null, argv, cwd, export_pane_id, extra_env, out_id);
+/// `argv` starts the login shell, exactly as `createIn`. `owner` (validated by
+/// the caller) is exported as `BATON_OWNER_SESSION`, on the same terms as
+/// `extra_env`.
+pub fn createInArgv(rows: u16, cols: u16, argv: []const [:0]const u8, cwd: ?[]const u8, export_pane_id: bool, extra_env: []const [:0]const u8, owner: ?[]const u8, out_id: ?*u64) ?*ZtermSession {
+    return createWith(rows, cols, null, argv, cwd, export_pane_id, extra_env, owner, out_id);
 }
 
-fn createWith(rows: u16, cols: u16, shell: ?[]const u8, argv: []const [:0]const u8, cwd: ?[]const u8, export_pane_id: bool, extra_env: []const [:0]const u8, out_id: ?*u64) ?*ZtermSession {
+fn createWith(rows: u16, cols: u16, shell: ?[]const u8, argv: []const [:0]const u8, cwd: ?[]const u8, export_pane_id: bool, extra_env: []const [:0]const u8, owner: ?[]const u8, out_id: ?*u64) ?*ZtermSession {
     const r: u16 = if (rows == 0) 24 else rows;
     const co: u16 = if (cols == 0) 80 else cols;
     const rect = session.Rect{ .x = 0, .y = 0, .width = co, .height = r };
@@ -451,7 +466,7 @@ fn createWith(rows: u16, cols: u16, shell: ?[]const u8, argv: []const [:0]const 
     const pane = sess.getActiveWindow().getActivePane();
     const shell_path: []const u8 = shell orelse defaultShell();
     if (export_pane_id) {
-        const se = SpawnEnv.init(id, extra_env) orelse {
+        const se = SpawnEnv.init(id, extra_env, owner) orelse {
             sess.deinit();
             return null;
         };

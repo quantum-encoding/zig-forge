@@ -58,10 +58,21 @@ untouched), each replacing an inherited variable of the same name:
 ```
 
 At most 32 variables; keys `[A-Z_][A-Z0-9_]*`, 1–64 bytes, and never
-`ZTERM_PANE` (the server sets it) or `WEZTERM_PANE`; values strings of at
+`ZTERM_PANE` (the server sets it), `WEZTERM_PANE` or `BATON_OWNER_SESSION`
+(see `owner`); values strings of at
 most 4096 bytes with no NUL. Anything else refuses the whole spawn with
 `{"ok":false,"error":"…"}`. This is how a front end turns shell
 integration (and so `marks`) on for the panes it spawns.
+
+### Spawn owner
+
+`{"cmd":"spawn"}` takes an optional `owner`: the id of the agent session the
+pane belongs to, 1–64 of `[A-Za-z0-9._-]`; anything else refuses the spawn.
+Every `list` row carries `owner` (null when none was given), and the pane's
+programs see it as `BATON_OWNER_SESSION`. `zterm cli spawn` fills it from the
+first valid of `CLAUDE_CODE_SESSION_ID`, `BATON_SESSION_ID` and
+`BATON_OWNER_SESSION`, so a pane opened by an agent, or from a pane the agent
+opened, names that agent.
 
 ### Reattaching after a restart
 
