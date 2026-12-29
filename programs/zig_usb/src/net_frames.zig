@@ -31,8 +31,9 @@ pub fn addressFromText(text: []const u8) ?Address {
 }
 
 /// A transfer ends with a short packet, so one that fills its last packet needs an empty one after it.
+/// An endpoint without a packet size makes no pipe (enumeration.packetSizeAllowed); here it is only no crash.
 pub fn needsEmptyPacket(length: usize, max_packet: u16) bool {
-    return length % max_packet == 0;
+    return max_packet != 0 and length % max_packet == 0;
 }
 
 fn get32(b: []const u8, at: usize) u32 {

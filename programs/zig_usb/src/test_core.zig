@@ -778,3 +778,34 @@ test "a device that answers only just in time does not hold the bus for long" {
     b.run(12_000);
     try b.log.expect("refused port 1 route 0: no_response\n");
 }
+
+test "packet sizes: none is no pipe, and each speed has its own" {
+    const allowed = usb.enumeration.packetSizeAllowed;
+    const Speed = usb.hcd.Speed;
+    for (std.enums.values(Speed)) |speed| for ([_]u8{ 2, 3 }) |attributes| for ([_]u8{ 1, 0x81 }) |address| {
+        // With the bits for more transactions, too: they are no size.
+        for ([_]u16{ 0, 0x800, 0x1800, 0xf800 }) |raw|
+            try testing.expect(!allowed(.{ .address = address, .attributes = attributes, .max_packet_raw = raw, .interval = 1 }, speed));
+        var count: usize = 0;
+        for (0..0x800) |n| {
+            if (allowed(.{ .address = address, .attributes = attributes, .max_packet_raw = @intCast(n), .interval = 1 }, speed)) count += 1;
+        }
+        const bulk = attributes == 2;
+        try testing.expectEqual(@as(usize, switch (speed) {
+            .low => if (bulk) 0 else 8,
+            .full => if (bulk) 4 else 64,
+            else => if (bulk) 1 else 1024,
+        }), count);
+    };
+}
+
+test "a disk whose pipe has no packet size, in either direction, is not bound" {
+    const ok = [_]u8{ 9, 2, 32, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 2, 8, 6, 0x50, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0 };
+    var out: [usb.enumeration.max_binds]usb.enumeration.Bind = undefined;
+    try testing.expectEqual(1, usb.enumeration.plan(try usb.descriptor.Configuration.parse(&ok), .high, &out).len);
+    for ([_]usize{ 23, 30 }) |at| {
+        var b = ok;
+        b[at] = 0;
+        try testing.expectEqual(0, usb.enumeration.plan(try usb.descriptor.Configuration.parse(&b), .high, &out).len);
+    }
+}

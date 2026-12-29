@@ -26,6 +26,7 @@ test "a transfer that fills its last packet needs an empty one" {
     try testing.expect(!net.needsEmptyPacket(1023, 512));
     try testing.expect(!net.needsEmptyPacket(1514, 64));
     try testing.expect(net.needsEmptyPacket(1024, 1024));
+    try testing.expect(!net.needsEmptyPacket(1024, 0));
 }
 
 const cdc_header = [_]u8{ 5, 0x24, 0, 0x10, 1 };

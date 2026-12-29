@@ -12,7 +12,8 @@ Recorded 25 Dec 2026 with the forge's patched Zig 0.17.0: 110 mutations, 110 red
 
 The rows named `cache-…`, `residue-…` and `reach-…` were added and run on 28 Dec 2026: 14 mutations, 14 red.
 
-The rows named `net-…`, `ecm-…` and `rndis-…` were added and run on 29 Dec 2026: 37 mutations, 37 red. Two were
+The rows named `net-…`, `ecm-…` and `rndis-…`, `plan-packet-zero` and `plan-packet-out` were added and run on
+29 Dec 2026: 40 mutations, 40 red. Two were
 replaced first: they let `8 + offset` wrap in 32 bits, which changes nothing, since what comes out is refused as
 too small. The sum of offset and length is what may not wrap.
 
@@ -38,7 +39,9 @@ port number, which the host checks again, so it is not in the list.
 | `desc-endpoint-zero`: endpoint number 0 is accepted | `src/descriptor.zig` | red | 1: structure that does not hold together is refused |
 | `desc-max-packet`: wMaxPacketSize keeps its transaction bits | `src/descriptor.zig` | red | 1: wMaxPacketSize: size in bits 10..0, extra transactions in 12..11 (USB 2.0 table 9-13) |
 | `desc-mps0`: any bMaxPacketSize0 passes at full speed | `src/descriptor.zig` | red | 1: bMaxPacketSize0 by speed |
-| `plan-packet-size`: packet sizes the speed forbids are bound | `src/enumeration.zig` | red | 1: devices that describe themselves impossibly |
+| `plan-packet-size`: packet sizes the speed forbids are bound | `src/enumeration.zig` | red | 2: a disk whose pipe has no packet size, in either direction, is not bound; devices that describe themselves impossibly |
+| `plan-packet-zero`: an interrupt pipe without a packet size is bound | `src/enumeration.zig` | red | 1: packet sizes: none is no pipe, and each speed has its own |
+| `plan-packet-out`: the packet size of the pipe out is not looked at | `src/enumeration.zig` | red | 1: a disk whose pipe has no packet size, in either direction, is not bound |
 | `enum-one-at-a-time`: two devices may be at the default address | `src/host.zig` | red | 5: a hub or keyboard whose reports only fail is reset, not asked for ever; a hub that does not take its turn on the bus loses it; a hub that keeps reporting new devices does not keep another hub's waiting; and 2 more |
 | `enum-mps0-update`: endpoint 0 keeps the assumed packet size | `src/enumeration.zig` | red | 1: full speed: endpoint 0 takes the size the device gives |
 | `enum-config-length`: a configuration longer than the buffer is asked for | `src/enumeration.zig` | red | 2: devices that describe themselves impossibly; hostile: devices answering at random never crash the host or leak |
@@ -157,6 +160,7 @@ port number, which the host checks again, so it is not in the list.
 | `net-nothing`: an address of zeros is a card's | `src/net_frames.zig` | red | 1: address: of one card, from text and from bytes |
 | `net-text`: text of any length is an address | `src/net_frames.zig` | red | 1: address: of one card, from text and from bytes |
 | `net-empty`: no empty packet after a full one | `src/net_frames.zig` | red | 1: a transfer that fills its last packet needs an empty one |
+| `net-packet-zero`: a packet size of 0 is divided by | `src/net_frames.zig` | red | 1: a transfer that fills its last packet needs an empty one |
 | `ecm-long`: a frame may be any size | `src/net_frames.zig` | red | 1: ecm: a transfer is a frame |
 | `ecm-short`: a frame may be shorter than its header | `src/net_frames.zig` | red | 1: ecm: a transfer is a frame |
 | `ecm-other-union`: another interface's union is taken | `src/net_frames.zig` | red | 1: ecm: the class descriptors |

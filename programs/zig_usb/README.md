@@ -114,13 +114,13 @@ trusting a new keyboard if that matters.
 | QEMU 11.2's devices and controllers, both architectures | `zig build qemu` | 46 checks in 8 scenarios: keyboards, mice, tablets and disks, behind hubs and not, plugged and pulled, with a sector that cannot be read |
 | hid-tools decoding report descriptors made up at random (`tools/hid_vectors.py … random`) | `zig build recordings` | 100,000 descriptors, 640,364 reports, 7,590,398 values in the audit's run |
 
-`zig build test` runs 140 tests. Beside the anchors they cover enumeration, hubs five deep, hot
+`zig build test` runs 142 tests. Beside the anchors they cover enumeration, hubs five deep, hot
 unplugging at every moment, disks that break the transport in twelve ways, and devices answering at
 random, over a scripted controller; and the xHCI driver over two register models. The first was
 written by the driver's author. The second (`testing/adversary.zig`) was written during the audit,
 from the specification alone: it moves single packets, keeps data toggles on both sides, takes
 each 32-bit register write by itself and refuses any access to memory the driver does not hold.
-QEMU is the third reading. 161 mutations are recorded in `MUTATIONS.md`, and `AUDIT.md` says what
+QEMU is the third reading. 164 mutations are recorded in `MUTATIONS.md`, and `AUDIT.md` says what
 the audit did.
 
 Zig's coverage-guided fuzzer ran the descriptor parsers 200,788 times and the report descriptor
