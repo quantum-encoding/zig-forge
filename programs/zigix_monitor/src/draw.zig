@@ -12,10 +12,13 @@ const Track = data.Track;
 pub const Curve = struct { track: *const Track, ink: tui.Color };
 
 /// How many eighths of a row high; null: not known.
-fn level(v: f32, lo: f32, hi: f32, rows: u16) ?u32 {
+fn exact(v: f32, lo: f32, hi: f32, rows: u16) ?u32 {
     if (std.math.isNan(v)) return null;
     const all: f32 = @floatFromInt(@as(u32, rows) * 8);
-    const n: u32 = @intFromFloat(@round(std.math.clamp((v - lo) / (hi - lo), 0, 1) * all));
+    return @intFromFloat(@round(std.math.clamp((v - lo) / (hi - lo), 0, 1) * all));
+}
+fn level(v: f32, lo: f32, hi: f32, rows: u16) ?u32 {
+    const n = exact(v, lo, hi, rows) orelse return null;
     // A little is not nothing.
     return if (n == 0 and v > lo) 1 else n;
 }
@@ -25,6 +28,8 @@ fn block(eighths: u32) u21 {
 }
 
 /// `over` is drawn upon `under`. Nought is a faint line at the bottom, not known is nothing at all.
+/// What of `over` is too low to be seen is left out: as the lowest step it would cover all that a
+/// little of `under` has, and look like the whole of it.
 pub fn chart(b: *Buffer, r: Rect, under: Curve, over: ?Curve, lo: f32, hi: f32) void {
     if (r.height == 0) return;
     const w: usize = @min(r.width, Track.size);
@@ -32,7 +37,7 @@ pub fn chart(b: *Buffer, r: Rect, under: Curve, over: ?Curve, lo: f32, hi: f32) 
         const i = Track.size - w + c;
         const x: u16 = @intCast(r.x + (r.width - w) + c);
         const p = level(under.track.at(i), lo, hi, r.height);
-        const q = if (over) |o| level(o.track.at(i), lo, hi, r.height) else null;
+        const q = if (over) |o| exact(o.track.at(i), lo, hi, r.height) else null;
         if (p == null and q == null) continue;
         for (0..r.height) |k| {
             const below: u32 = @intCast((r.height - 1 - k) * 8);
@@ -98,6 +103,21 @@ test "a curve: nought, a little, half, all, unknown" {
     try expectRow(&b, 1, " \u{2581}\u{2581}\u{2584}\u{2588}\u{2588} ");
     // Nought and a little look alike but for their colour.
     try testing.expect(b.get(1, 1).?.style.fg.eql(theme.faint.fg) and b.get(2, 1).?.style.fg.eql(theme.first));
+}
+
+test "a little of the second does not cover a little of the first" {
+    var b = try Buffer.init(testing.allocator, 2, 2);
+    defer b.deinit();
+    b.clearStyle(.{});
+    var t: Track = .{};
+    var o: Track = .{};
+    for ([_]f32{ 2, 0 }, [_]f32{ 0.1, 0 }) |v, w| {
+        t.push(v);
+        o.push(w);
+    }
+    chart(&b, .init(0, 0, 2, 2), .{ .track = &t, .ink = theme.first }, .{ .track = &o, .ink = theme.second }, 0, 100);
+    try expectRow(&b, 1, "\u{2581}\u{2581}");
+    try testing.expect(b.get(0, 1).?.style.fg.eql(theme.first) and b.get(1, 1).?.style.fg.eql(theme.faint.fg));
 }
 
 test "one area upon another" {

@@ -14,6 +14,8 @@ pub const Look = struct {
     wash: zr.Pixel = 0,
     /// Half of the line's thickness, in device pixels.
     half: f32 = 0.9,
+    /// Where it is lower than this, there is no line: for one upon another, which it would cover.
+    least: f32 = -std.math.inf(f32),
 };
 
 const tile = 32;
@@ -40,7 +42,7 @@ pub fn draw(c: zr.Canvas, r: Rect, t: *const Track, lo: f32, hi: f32, look: Look
             const x = x0 - near + @as(i32, @intCast(k)) - r.x;
             const v = t.between(@as(f32, @floatFromInt(x)) * step);
             y.* = low - tall * std.math.clamp((v - lo) / (hi - lo), 0, 1);
-            if (std.math.isNan(v)) {
+            if (std.math.isNan(v) or v < look.least) {
                 y.* = Track.unknown;
                 whole = false;
             } else {
@@ -118,6 +120,23 @@ pub fn round(v: f32) f32 {
 }
 
 const testing = std.testing;
+
+test "what is lower than the least has no line" {
+    const a = testing.allocator;
+    var s = try zr.Surface.init(a, 40, 20);
+    defer s.deinit(a);
+    const c = zr.Canvas.init(s);
+    c.fillSrc(s.bounds(), 0);
+    var t: Track = .{};
+    for (0..Track.size) |i| t.push(if (i < Track.size / 2) 1 else 50);
+    draw(c, s.bounds(), &t, 0, 100, .{ .line = 0xffffffff, .least = 10 });
+    var left: usize = 0;
+    var right: usize = 0;
+    for (0..20) |y| for (s.row(@intCast(y)), 0..) |v, x| if (v != 0) {
+        if (x < 18) left += 1 else right += 1;
+    };
+    try testing.expect(left == 0 and right > 20);
+}
 
 test "no peak that was not measured" {
     var t: Track = .{};

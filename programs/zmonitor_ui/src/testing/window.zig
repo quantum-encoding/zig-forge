@@ -23,6 +23,8 @@ pub const System = struct {
     fault: ?Fault = null,
     /// How many of each: processors, disks and cards, with counts that jump about.
     devices: usize = 0,
+    /// Or these processors, and no more.
+    cores: []const m.sample.Core = &.{},
     at: u64 = 1,
     x: std.Random.DefaultPrng = .init(1),
 
@@ -40,6 +42,11 @@ pub const System = struct {
         out.memory = .{ .total = 4 << 30, .free = 3 << 30 };
         out.disk = .{ .total = 2_000_000_000, .free = 150_000_000 };
         out.uptime = 3 * 3600 + 25 * 60;
+        if (s.cores.len > 0) {
+            out.at = s.at;
+            out.vitals_at = s.at;
+            out.cores = out.arena.allocator().dupe(m.sample.Core, s.cores) catch return;
+        }
         if (s.devices == 0) return;
         const a = out.arena.allocator();
         const r = s.x.random();
@@ -374,4 +381,39 @@ test "every page at every size: whole, and drawn in parts the same as at once" {
             }
         }
     }
+}
+
+/// The page of the processors after ten seconds in which each of two worked `busy` hundredths of
+/// the time, and waited `wait` nanoseconds of each second for the lock.
+fn waited(a: std.mem.Allocator, busy: u64, wait: u64) !zr.Surface {
+    var s: System = undefined;
+    try s.init(a, 0, &programs, .{ .busy = 0, .all = 1000 });
+    defer s.win.deinit();
+    s.key('2');
+    var cores: [2]m.sample.Core = @splat(.{ .cpu = .{ .busy = 0, .all = 0 }, .lock_wait = 0 });
+    s.cores = &cores;
+    for (0..10) |_| {
+        s.at += std.time.ns_per_s;
+        for (&cores) |*c| c.* = .{ .cpu = .{ .busy = c.cpu.?.busy + busy, .all = c.cpu.?.all + 100 }, .lock_wait = c.lock_wait.? + wait };
+        s.win.tick();
+    }
+    const out = try zr.Surface.init(a, 720, 480);
+    s.win.ui.paintAll(out);
+    return out;
+}
+
+test "an idle processor shows no wait for the lock, and one that waits does" {
+    const a = testing.allocator;
+    for ([_]u64{ 0, 2 }) |busy| {
+        var none = try waited(a, busy, 0);
+        defer none.deinit(a);
+        var little = try waited(a, busy, 2 * std.time.ns_per_ms);
+        defer little.deinit(a);
+        try expect(none.eql(little));
+    }
+    var none = try waited(a, 60, 0);
+    defer none.deinit(a);
+    var much = try waited(a, 60, 300 * std.time.ns_per_ms);
+    defer much.deinit(a);
+    try expect(!none.eql(much));
 }

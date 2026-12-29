@@ -360,7 +360,7 @@ pub const View = struct {
             var b: [16]u8 = undefined;
             if (c.busy.last()) |v| write(q, l, std.fmt.bufPrint(&b, "{d:.0} %", .{v}) catch "", 12, t.ink, .right);
         }
-        curve(q, Rect.init(r.x, r.y + head, r.w, r.h - head), &.{ &c.busy, &c.lock_wait }, 0, 100, false);
+        curve(q, Rect.init(r.x, r.y + head, r.w, r.h - head), &.{ &c.busy, &c.lock_wait }, 0, 100, .part);
     }
 
     fn memory(self: *View, p: *zui.Painter, r: Rect) void {
@@ -452,7 +452,7 @@ fn scaled(q: zui.Painter, r: Rect, more: i32, tracks: []const *const Track, lo: 
     if (area.h < 40) {
         // No room for a scale in words: the curve alone.
         const alone = Rect.init(r.x + pad, r.y + 36 + more, r.w - 2 * pad, r.h - 44 - more);
-        if (alone.h >= 12) curve(q, alone, tracks, lo, hi, false);
+        if (alone.h >= 12) curve(q, alone, tracks, lo, hi, .small);
         return;
     }
     const l = Rect.init(r.x + pad, area.y - 9, 56, 18);
@@ -461,12 +461,15 @@ fn scaled(q: zui.Painter, r: Rect, more: i32, tracks: []const *const Track, lo: 
     const below = Rect.init(area.x, area.y + area.h + 4, area.w, 18);
     write(q, below, "2 minutes ago", 11, t.ink2, .left);
     write(q, below, "now", 11, t.ink2, .right);
-    curve(q, area, tracks, lo, hi, true);
+    curve(q, area, tracks, lo, hi, .lines);
 }
 
 /// `lines`: also at the top and in the middle.
-fn curve(q: zui.Painter, r: Rect, tracks: []const *const Track, lo: f32, hi: f32, lines: bool) void {
+/// `part`: the second is a part of the first, and has no line where it would only cover the first's.
+const Curves = enum { part, small, lines };
+fn curve(q: zui.Painter, r: Rect, tracks: []const *const Track, lo: f32, hi: f32, kind: Curves) void {
     const t = q.ui.theme;
+    const lines = kind == .lines;
     if (lines) for ([_]i32{ 0, @divTrunc(r.h, 2) }) |y| q.fill(Rect.init(r.x, r.y + y, r.w, 1), t.rule);
     q.fill(Rect.init(r.x, r.y + r.h - 1, r.w, 1), t.rule);
     const inks = Inks.of(t);
@@ -478,6 +481,7 @@ fn curve(q: zui.Painter, r: Rect, tracks: []const *const Track, lo: f32, hi: f32
             // A wash is a share of the whole: only where the scale begins at nought.
             .wash = if (lo == 0) zr.color.scale(ink, 36) else 0,
             .half = thick,
+            .least = if (i == 0 or kind != .part) lo else lo + (hi - lo) * 3 * thick / @as(f32, @floatFromInt(@max(1, q.dev(r).h))),
         });
     }
 }
