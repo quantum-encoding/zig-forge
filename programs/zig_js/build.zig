@@ -4,8 +4,11 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Zig's own backend builds several times faster; use it with -Dllvm=false while editing.
-    const llvm = b.option(bool, "llvm", "Use LLVM and LLD (default true)") orelse true;
+    // -Dllvm=false builds several times faster on x86_64. On aarch64 Zig 0.17.0's own backend does not
+    // finish compiling this engine and takes memory until the machine has none left.
+    const llvm = b.option(bool, "llvm", "Use LLVM and LLD (default true; false on x86_64 only)") orelse true;
+    if (!llvm and target.result.cpu.arch == .aarch64)
+        std.process.fatal("-Dllvm=false is not supported on aarch64: Zig's own backend runs out of memory on zig_js", .{});
     const lld = llvm and target.result.ofmt == .elf;
 
     // The engine: freestanding-safe, no libc. Allocator, clock, randomness and module loading

@@ -7,7 +7,7 @@ Each mutation edits one snippet in a copy of the program, runs `zig build test`,
 stays green) the test262 files named with it. N mutants run at a time. Prints a Markdown table
 for MUTATIONS.md; exits 1 if a mutation survives or does not compile.
 """
-import concurrent.futures, os, queue, resource, shutil, signal, subprocess, sys, tempfile
+import concurrent.futures, os, platform, queue, resource, shutil, signal, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(here)
@@ -154,7 +154,9 @@ trees = queue.Queue()
 
 def build(tree, step, seconds):
     # A directory of its own for each worker: the local cache lives in it.
-    return run([zig, "build", step, "-j2", "-Dllvm=false"], seconds, tree)
+    # Zig's own backend is faster, but build.zig refuses it on aarch64.
+    fast = ["-Dllvm=false"] if platform.machine() in ("x86_64", "AMD64") else []
+    return run([zig, "build", step, "-j2"] + fast, seconds, tree)
 
 
 def judge(m):
