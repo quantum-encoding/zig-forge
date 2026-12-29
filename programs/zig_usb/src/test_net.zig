@@ -298,8 +298,9 @@ const notify_ep = [_]u8{ 7, 5, 0x83, 3, 16, 0, 8 };
 const data_0 = [_]u8{ 9, 4, 3, 0, 0, 10, 0, 0, 0 };
 const data_1 = [_]u8{ 9, 4, 3, 1, 2, 10, 0, 0, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0 };
 
-fn config(comptime interfaces: u8, comptime body: []const u8) [9 + body.len]u8 {
-    return [_]u8{ 9, 2, 9 + body.len, 0, interfaces, 2, 0, 0x80, 50 } ++ body[0..body.len].*;
+/// `body`: a pointer to an array.
+fn config(interfaces: u8, body: anytype) [9 + body.len]u8 {
+    return [_]u8{ 9, 2, 9 + body.len, 0, interfaces, 2, 0, 0x80, 50 } ++ body.*;
 }
 
 const ecm_config = config(2, &(control_if ++ notify_ep ++ data_0 ++ data_1));
@@ -340,7 +341,7 @@ test "plan: a card without a way to tell of its link is one, a card without endp
     const Case = struct { usize, u8 };
     for ([_]Case{
         .{ 5, 0xff }, // no data class
-        .{ 9 + 2, 0x82 }, // two ways in
+        .{ 16 + 2, 0x82 }, // two ways in
         .{ 9 + 4, 1 }, // a size no pipe has at this speed
         .{ 16 + 4, 1 },
         .{ 9 + 2, 0x83 }, // the endpoint that tells of the link, once more
