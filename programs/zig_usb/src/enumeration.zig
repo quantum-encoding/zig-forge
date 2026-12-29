@@ -50,6 +50,8 @@ pub const Bind = struct {
     report_length: u16 = 0,
     /// The string that holds a network card's address.
     address_string: u8 = 0,
+    /// The network card speaks RNDIS, not ECM.
+    rndis: bool = false,
 };
 
 /// Whether an endpoint's packet size is one its speed allows (USB 2.0 §5.5-5.8, USB 3.2 §9.6.6).
@@ -110,8 +112,14 @@ pub fn plan(c: descriptor.Configuration, speed: hcd.Speed, networks: bool, out: 
                 };
             },
             descriptor.Class.communications => blk: {
-                if (!networks or i.subclass != ethernet_control) continue;
+                if (!networks) continue;
+                if (net_frames.rndis.is(i.class, i.subclass, i.protocol)) break :blk rndis(c, &s) orelse continue;
+                if (i.subclass != ethernet_control) continue;
                 break :blk network(c, &s) orelse continue;
+            },
+            0xe0, 0xef => blk: {
+                if (!networks or !net_frames.rndis.is(i.class, i.subclass, i.protocol)) continue;
+                break :blk rndis(c, &s) orelse continue;
             },
             else => continue,
         };
@@ -143,20 +151,36 @@ const ethernet_control = 6;
 
 fn network(c: descriptor.Configuration, control: *const descriptor.Setting) ?Bind {
     const f = net_frames.ecm.Function.parse(control) orelse return null;
+    var b = card(c, control, f.data_interface) orelse return null;
+    b.address_string = f.address_string;
+    return b;
+}
+
+fn rndis(c: descriptor.Configuration, control: *const descriptor.Setting) ?Bind {
+    var b = card(c, control, net_frames.rndis.dataInterface(control) orelse return null) orelse return null;
+    b.rndis = true;
+    return b;
+}
+
+fn card(c: descriptor.Configuration, control: *const descriptor.Setting, data_interface: u8) ?Bind {
     var it = c.settings();
     while (it.next() catch null) |s| {
-        if (s.interface.number != f.data_interface or s.interface.class != descriptor.Class.cdc_data) continue;
+        if (s.interface.number != data_interface or s.interface.class != descriptor.Class.cdc_data) continue;
         return .{
             .kind = .network,
             .interface = control.interface,
             .in = s.find(.in, .bulk) orelse continue,
             .out = s.find(.out, .bulk) orelse continue,
             .notify = control.find(.in, .interrupt),
-            .data = .{ .interface = f.data_interface, .alternate = s.interface.alternate },
-            .address_string = f.address_string,
+            .data = .{ .interface = data_interface, .alternate = s.interface.alternate },
         };
     }
     return null;
+}
+
+fn speaks(binds: []const Bind, rndis_: bool) bool {
+    for (binds) |b| if (b.kind == .network and b.rndis == rndis_) return true;
+    return false;
 }
 
 fn endpointBit(e: descriptor.Endpoint) u32 {
@@ -187,6 +211,9 @@ pub const Enumerator = struct {
     attempts: u8 = 0,
     give_up_at: u64 = 0,
     configuration: u8 = 0,
+    /// One with RNDIS, while a later one is looked for that has ECM.
+    second_best: ?u8 = null,
+    went_back: bool = false,
     language: u16 = 0x0409,
     transfer: hcd.Transfer = .{ .owner = .enumeration },
     /// When `transfer.setup` is to be sent, while it waits.
@@ -313,6 +340,14 @@ pub const Enumerator = struct {
                 const c = descriptor.Configuration.parse(data) catch return self.nextConfiguration(host);
                 const binds = plan(c, d.speed, host.networks.len != 0, &self.binds_buf);
                 if (binds.len == 0 or c.value == 0) return self.nextConfiguration(host);
+                if (!self.went_back and !host.rndis_first) {
+                    if (self.second_best != null) {
+                        if (!speaks(binds, false)) return self.nextConfiguration(host);
+                    } else if (speaks(binds, true) and !speaks(binds, false)) {
+                        self.second_best = self.configuration;
+                        return self.nextConfiguration(host);
+                    }
+                }
                 self.binds = @intCast(binds.len);
                 d.configuration = c.value;
                 self.strings(host);
@@ -373,6 +408,11 @@ pub const Enumerator = struct {
         self.configuration += 1;
         if (self.configuration < @min(d.descriptor.configurations, max_configurations))
             return self.getConfigurationHeader(host);
+        if (self.second_best) |n| if (!self.went_back) {
+            self.went_back = true;
+            self.configuration = n;
+            return self.getConfigurationHeader(host);
+        };
         // Nothing here for us. The device stays addressed and unconfigured, which draws at most
         // 100 mA and holds the port quiet.
         d.configuration = 0;

@@ -266,7 +266,7 @@ fn run() !void {
     const gpa = fixed.allocator();
     var controller: usb.xhci.Controller = try .init(gpa, platform, mmio, .{});
     exercise.buffer = try platform.dmaAlloc(Exercise.window, page);
-    host = try .init(gpa, platform, controller.controller(), .{ .ctx = &nothing, .call = onEvent }, .{ .max_networks = 1 });
+    host = try .init(gpa, platform, controller.controller(), .{ .ctx = &nothing, .call = onEvent }, .{ .max_networks = 1, .rndis_first = @import("options").rndis_first });
     print("ready: {d} ports, {d} slots\n", .{ controller.ports, controller.slots });
     var idle = false;
     while (true) {

@@ -42,6 +42,8 @@ pub const Options = struct {
     max_storage: u8 = 8,
     /// 0: network cards are left alone.
     max_networks: u8 = 0,
+    /// Of a network card that offers both, RNDIS is taken when it comes first. For testing it: ECM is the simpler.
+    rndis_first: bool = false,
     /// The longest configuration descriptor accepted, in bytes.
     configuration_buffer: u16 = 8192,
 };
@@ -144,6 +146,7 @@ pub const Host = struct {
     last_restart: u64 = 0,
     failed: bool = false,
     max_poll_ns: u64,
+    rndis_first: bool,
 
     pub fn init(gpa: std.mem.Allocator, plat: platform.Platform, hc: hcd.Controller, sink: Sink, options: Options) error{ OutOfMemory, OutOfDma }!Host {
         const devices = try gpa.alloc(Device, options.max_devices);
@@ -170,6 +173,7 @@ pub const Host = struct {
         return .{
             .hc = hc,
             .max_poll_ns = options.max_poll_ns,
+            .rndis_first = options.rndis_first,
             .root_dirty = dirty,
             .platform = plat,
             .gpa = gpa,

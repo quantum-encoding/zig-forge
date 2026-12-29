@@ -83,19 +83,24 @@ pub fn build(b: *std.Build) void {
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const t = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .freestanding, .abi = .none });
         const lib = b.createModule(.{ .root_source_file = b.path("src/root.zig"), .target = t, .optimize = Optimize.ReleaseSafe, .red_zone = false });
-        const image = b.addExecutable(.{
-            .name = b.fmt("usb-{s}.elf", .{@tagName(arch)}),
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("image/main.zig"),
-                .target = t,
-                .optimize = Optimize.ReleaseSafe,
-                // Interrupts arrive on the running stack.
-                .red_zone = false,
-            }),
-        });
-        image.root_module.addImport("zig_usb", lib);
-        image.setLinkerScript(b.path(b.fmt("image/{s}.ld", .{@tagName(arch)})));
-        image_step.dependOn(&b.addInstallArtifact(image, .{ .dest_dir = .{ .override = .{ .custom = "image" } } }).step);
+        for ([_]bool{ false, true }) |rndis_first| {
+            const options = b.addOptions();
+            options.addOption(bool, "rndis_first", rndis_first);
+            const image = b.addExecutable(.{
+                .name = b.fmt("usb-{s}{s}.elf", .{ @tagName(arch), if (rndis_first) "-rndis" else "" }),
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("image/main.zig"),
+                    .target = t,
+                    .optimize = Optimize.ReleaseSafe,
+                    // Interrupts arrive on the running stack.
+                    .red_zone = false,
+                }),
+            });
+            image.root_module.addImport("zig_usb", lib);
+            image.root_module.addOptions("options", options);
+            image.setLinkerScript(b.path(b.fmt("image/{s}.ld", .{@tagName(arch)})));
+            image_step.dependOn(&b.addInstallArtifact(image, .{ .dest_dir = .{ .override = .{ .custom = "image" } } }).step);
+        }
     }
     const qemu = b.addSystemCommand(&.{ "python3", "-I", "tools/qemu_test.py" });
     qemu.addArg("zig-out/image");

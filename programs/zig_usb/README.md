@@ -118,16 +118,16 @@ trusting a new keyboard if that matters.
 | `lsusb` (usbutils 020) decoding 73 devices from linux-hardware.org and 36 recorded by libfprint | `zig build test` | 109 devices, every field |
 | hid-tools decoding the devices of its kernel tests | `zig build test` | 18 descriptors |
 | hid-tools decoding the recordings of bentiss/hid-devices | `zig build recordings` | 149 descriptors (136 recordings), 400,446 reports, 6,972,470 values; 26 keys named in remarks. 231 more reports are decoded but not compared: hid-tools misreads their descriptor |
-| QEMU 11.1's devices and controllers, both architectures | `zig build qemu` | 66 checks in 12 scenarios: keyboards, mice, tablets, disks and a network card, behind hubs and not, plugged and pulled, with a sector that cannot be read, and Ethernet frames of every length around a full packet |
+| QEMU 11.1's devices and controllers, both architectures | `zig build qemu` | 86 checks in 16 scenarios: keyboards, mice, tablets, disks and a network card, which speaks ECM and RNDIS, behind hubs and not, plugged and pulled, with a sector that cannot be read, and Ethernet frames of every length around a full packet |
 | hid-tools decoding report descriptors made up at random (`tools/hid_vectors.py … random`) | `zig build recordings` | 100,000 descriptors, 640,364 reports, 7,590,398 values in the audit's run |
 
-`zig build test` runs 168 tests. Beside the anchors they cover enumeration, hubs five deep, hot
+`zig build test` runs 177 tests. Beside the anchors they cover enumeration, hubs five deep, hot
 unplugging at every moment, disks that break the transport in twelve ways, and devices answering at
 random, over a scripted controller; and the xHCI driver over two register models. The first was
 written by the driver's author. The second (`testing/adversary.zig`) was written during the audit,
 from the specification alone: it moves single packets, keeps data toggles on both sides, takes
 each 32-bit register write by itself and refuses any access to memory the driver does not hold.
-QEMU is the third reading. 216 mutations are recorded in `MUTATIONS.md`, and `AUDIT.md` says what
+QEMU is the third reading. 239 mutations are recorded in `MUTATIONS.md`, and `AUDIT.md` says what
 the audit did.
 
 Zig's coverage-guided fuzzer ran the descriptor parsers 200,788 times and the report descriptor
@@ -144,9 +144,10 @@ and 150 runs of three devices answering at random.
 ## Not supported
 
 - Controllers other than xHCI (EHCI, OHCI, UHCI). xHCI drives low-, full- and high-speed devices itself.
-- Network cards other than CDC-ECM: of RNDIS only the formats are there. ECM has run against simulated cards
-  and QEMU's, and no real one. A receive buffer is not cleared after a plain bus error, and the frame that follows may be cut; the
-  checksums of what is in it tell.
+- Network cards that speak neither CDC-ECM nor RNDIS (NCM, and makers' own protocols). Both have run against
+  simulated cards and QEMU's, and no real card or phone. Of a device with both, ECM is taken. A receive buffer is not cleared after a plain bus error, and the frame that follows may be cut; the
+  checksums of what is in it tell. An RNDIS device that ends a full transfer without an empty packet, as QEMU's
+  does, has its last frame wait for the next one.
 - Isochronous transfers, streams, UAS. A UAS disk is used through its Bulk-Only setting when
   that is setting 0, and otherwise not at all.
 - Interface settings other than 0, but for a network card's data; multiple transaction translators (a hub that has them runs with one).

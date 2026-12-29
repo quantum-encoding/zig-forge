@@ -24,11 +24,11 @@ class Failed(Exception):
 
 
 class Machine:
-    def __init__(self, images, arch, work, args):
+    def __init__(self, images, arch, work, args, image=""):
         self.lines, self.cond, self.at = [], threading.Condition(), 0
         path = os.path.join(work, "qmp")
         self.proc = subprocess.Popen(
-            MACHINES[arch] + ["-accel", "tcg", "-m", "256", "-display", "none", "-nodefaults", "-no-reboot", "-kernel", "%s/usb-%s.elf" % (images, arch),
+            MACHINES[arch] + ["-accel", "tcg", "-m", "256", "-display", "none", "-nodefaults", "-no-reboot", "-kernel", "%s/usb-%s%s.elf" % (images, arch, image),
              "-serial", "stdio", "-qmp", "unix:%s,server=on,wait=off" % path] + args,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         threading.Thread(target=self.reader, daemon=True).start()
@@ -314,7 +314,12 @@ def faults(images, arch, work, controller):
         m.close()
 
 
-def network(images, arch, work, controller):
+def rndis(images, arch, work, controller):
+    """The same card, which offers RNDIS before ECM, in the image that takes what comes first."""
+    return network(images, arch, work, controller, "-rndis")
+
+
+def network(images, arch, work, controller, image=""):
     """A network card whose wire ends here: the image sends every frame back."""
     here, there = os.path.join(work, "here"), os.path.join(work, "there")
     wire = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -325,9 +330,12 @@ def network(images, arch, work, controller):
     m = Machine(images, arch, work, [
         "-device", controller + ",id=x", "-device", "usb-hub,bus=x.0,port=2,id=hub",
         "-netdev", "dgram,id=n,local.type=unix,local.path=%s,remote.type=unix,remote.path=%s" % (there, here),
-        "-device", "usb-net,id=c0,netdev=n,mac=52:54:00:12:34:56,bus=x.0,port=1"])
+        "-device", "usb-net,id=c0,netdev=n,mac=52:54:00:12:34:56,bus=x.0,port=1"], image)
 
     def frame(n):
+        # In RNDIS this card does not end a transfer that fills its last packet: the frame would wait for the next.
+        if image and (44 + n) % 64 == 0:
+            n += 1
         return card + mine + b"\x88\xb5" + rng.randbytes(n - 14)
 
     def send(f):
@@ -362,7 +370,7 @@ def network(images, arch, work, controller):
 
     try:
         m.expect("card 0: 525400123456")
-        yield "the card in its second configuration, with the address it was given"
+        yield "the card %s, with the address it was given" % ("speaks RNDIS" if image else "in its second configuration")
         lengths = sorted({n + d for n in range(64, 1515, 64) for d in (-1, 0, 1)} | {60, 61, 1513, 1514})
         for n in lengths:
             f = frame(n)
@@ -419,8 +427,8 @@ def run(job):
 
 def main():
     images, archs = sys.argv[1], sys.argv[2:] or list(MACHINES)
-    jobs = [(images, a, s, "qemu-xhci") for a in archs for s in (input_and_hubs, storage, faults, network)]
-    jobs += [(images, a, s, "nec-usb-xhci") for a in archs for s in (input_and_hubs, network)]
+    jobs = [(images, a, s, "qemu-xhci") for a in archs for s in (input_and_hubs, storage, faults, network, rndis)]
+    jobs += [(images, a, s, "nec-usb-xhci") for a in archs for s in (input_and_hubs, network, rndis)]
     passed = failed = 0
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         for ok, out in pool.map(run, jobs):

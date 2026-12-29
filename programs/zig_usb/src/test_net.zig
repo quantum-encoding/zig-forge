@@ -9,7 +9,11 @@ const rndis = net.rndis;
 const testing = std.testing;
 
 fn le(comptime words: []const u32) [words.len * 4]u8 {
-    var b: [words.len * 4]u8 = undefined;
+    return leOf(words.len, words[0..words.len].*);
+}
+
+fn leOf(comptime n: usize, words: [n]u32) [n * 4]u8 {
+    var b: [n * 4]u8 = undefined;
     for (words, 0..) |w, i| std.mem.writeInt(u32, b[4 * i ..][0..4], w, .little);
     return b;
 }
@@ -419,6 +423,7 @@ const Card = struct {
     news: std.ArrayList(u8) = .empty,
     news_len: usize = 8,
     news_fail: usize = 0,
+    phone: ?Phone = null,
 
     const vtable: sim.Device.VTable = .{ .control = control, .in = in, .out = out };
 
@@ -428,6 +433,7 @@ const Card = struct {
 
     fn deinit(self: *Card) void {
         for ([_]*std.ArrayList(u8){ &self.wire, &self.got, &self.part, &self.news }) |l| l.deinit(gpa);
+        if (self.phone) |*p| p.questions.deinit(gpa);
     }
 
     fn send(self: *Card, bytes: []const u8) !void {
@@ -437,6 +443,7 @@ const Card = struct {
 
     fn control(ctx: *anyopaque, s: usb.hcd.Setup, data: []u8) sim.Reply {
         const self: *Card = @ptrCast(@alignCast(ctx));
+        if (self.phone) |*p| if (p.control(s, data)) |x| return x;
         if (s.request == usb.request.set_interface) {
             if (self.refuse > 0) {
                 self.refuse -= 1;
@@ -960,4 +967,305 @@ test "no memory for a card, or no place: it is there without a driver" {
     b.hc.plug(3, second.device());
     b.run(300);
     try b.log.expect("+ 1234:5678 port 3 route 0 high\n");
+}
+
+// ---- RNDIS ----
+
+const phone_device = sim.deviceDescriptor(0x200, 0, 64, 0x1234, 0x5678, 0);
+const phone_control = [_]u8{ 9, 4, 0, 0, 1, 0xe0, 1, 3, 0 };
+const phone_notify = [_]u8{ 7, 5, 0x83, 3, 8, 0, 9 };
+const phone_data = [_]u8{ 9, 4, 1, 0, 2, 10, 0, 0, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0 };
+const phone_config = config(2, &(phone_control ++ phone_notify ++ phone_data));
+
+/// The control side of a phone that shares its connection.
+const Phone = struct {
+    address: [6]u8 = .{ 2, 0x50, 0, 0, 0xab, 1 },
+    max_transfer: u32 = 1558,
+    /// Says "nothing yet" so often before each answer.
+    late: usize = 0,
+    /// Says nothing at all to the question of this kind.
+    deaf_to: u32 = 0,
+    refuses: u32 = 0,
+    /// Before each answer it asks whether anybody is there.
+    asks: bool = false,
+    /// Each answer is preceded by one to a question nobody asked.
+    stale: bool = false,
+    questions: std.ArrayList(u32) = .empty,
+    alive: usize = 0,
+    fetches: usize = 0,
+    said: [4][64]u8 = undefined,
+    lens: [4]usize = undefined,
+    count: usize = 0,
+    wait: usize = 0,
+
+    fn say(p: *Phone, bytes: []const u8) void {
+        @memcpy(p.said[p.count][0..bytes.len], bytes);
+        p.lens[p.count] = bytes.len;
+        p.count += 1;
+    }
+
+    fn control(p: *Phone, s: usb.hcd.Setup, data: []u8) ?sim.Reply {
+        if (s.request_type == 0x21 and s.request == 0) {
+            p.hear(data);
+            return .{ .ok = data.len };
+        }
+        if (s.request_type != 0xa1 or s.request != 1) return null;
+        std.debug.assert(s.index == 0 and s.length >= 1024);
+        p.fetches += 1;
+        if (p.count == 0 or p.wait > 0) {
+            p.wait -|= 1;
+            return sim.send(&.{0}, data);
+        }
+        defer {
+            p.count -= 1;
+            for (0..p.count) |i| {
+                p.said[i] = p.said[i + 1];
+                p.lens[i] = p.lens[i + 1];
+            }
+        }
+        return sim.send(p.said[0][0..p.lens[0]], data);
+    }
+
+    fn hear(p: *Phone, m: []const u8) void {
+        const kind = std.mem.readInt(u32, m[0..4], .little);
+        const id = std.mem.readInt(u32, m[8..12], .little);
+        std.debug.assert(std.mem.readInt(u32, m[4..8], .little) == m.len);
+        if (kind == 0x8000_0008) {
+            std.debug.assert(id == 77);
+            p.alive += 1;
+            return;
+        }
+        p.questions.append(gpa, kind) catch @panic("oom");
+        if (kind == p.deaf_to) return;
+        p.count = 0;
+        p.wait = p.late;
+        if (p.asks) p.say(&leOf(3, .{ 8, 12, 77 }));
+        if (p.stale) p.say(&leOf(4, .{ 0x8000_0005, 16, id -% 1, 0 }));
+        if (kind == p.refuses) return p.say(&leOf(4, .{ kind | 0x8000_0000, 16, id, 0xc000_00bb }));
+        switch (kind) {
+            2 => p.say(&leOf(13, .{ 0x8000_0002, 52, id, 0, 1, 0, 1, 0, 1, p.max_transfer, 0, 0, 0 })),
+            4 => {
+                std.debug.assert(std.mem.readInt(u32, m[12..16], .little) == rndis.Oid.permanent_address);
+                p.say(&(leOf(6, .{ 0x8000_0004, 30, id, 0, 6, 16 }) ++ p.address));
+            },
+            5 => p.say(&leOf(4, .{ 0x8000_0005, 16, id, 0 })),
+            else => unreachable,
+        }
+    }
+};
+
+fn phoneCard(p: Phone) Card {
+    return .{ .std_ = .{ .device = &phone_device, .configurations = &.{&phone_config}, .strings = &card_strings }, .phone = p };
+}
+
+test "rndis plan: its three numbers, and the interface with the frames" {
+    var out: [usb.enumeration.max_binds]usb.enumeration.Bind = undefined;
+    for ([_][3]u8{ .{ 0xe0, 1, 3 }, .{ 2, 2, 0xff }, .{ 0xef, 4, 1 } }) |k| {
+        var c = phone_control;
+        c[5..8].* = k;
+        const p = try planned(&config(2, &(c ++ phone_notify ++ phone_data)), &out);
+        try testing.expectEqual(1, p.len);
+        try testing.expect(p[0].kind == .network and p[0].rndis);
+        try testing.expectEqual(1, p[0].data.?.interface);
+        for (0..3) |i| {
+            var x = c;
+            x[5 + i] ^= 0x40;
+            try testing.expectEqual(0, (try planned(&config(2, &(x ++ phone_notify ++ phone_data)), &out)).len);
+        }
+    }
+    // It names another one than the next, or itself.
+    var far = phone_data;
+    far[2] = 5;
+    try testing.expectEqual(0, (try planned(&config(2, &(phone_control ++ phone_notify ++ far)), &out)).len);
+    try testing.expectEqual(5, (try planned(&config(2, &(phone_control ++ [_]u8{ 5, 0x24, 6, 0, 5 } ++ phone_notify ++ far)), &out))[0].data.?.interface);
+    try testing.expectEqual(0, (try planned(&config(2, &(phone_control ++ [_]u8{ 5, 0x24, 6, 0, 0 } ++ phone_notify ++ phone_data)), &out)).len);
+    // Itself, and it has a setting that looks right.
+    var own = phone_data;
+    own[2] = 0;
+    own[3] = 1;
+    try testing.expectEqual(0, (try planned(&config(1, &(phone_control ++ [_]u8{ 5, 0x24, 6, 0, 0 } ++ phone_notify ++ own)), &out)).len);
+    var last = phone_control;
+    last[2] = 255;
+    try testing.expectEqual(0, (try planned(&config(2, &(last ++ phone_notify ++ phone_data)), &out)).len);
+}
+
+test "rndis: of two configurations the one with ECM, else back to the first" {
+    const Case = struct { []const []const u8, u8 };
+    const first = comptime blk: {
+        var c = phone_config;
+        c[5] = 1;
+        break :blk c;
+    };
+    const other = comptime blk: {
+        var c = maker_config;
+        c[5] = 3;
+        break :blk c;
+    };
+    const disk = config(1, &[_]u8{ 9, 4, 0, 0, 2, 8, 6, 0x50, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0 });
+    const two = comptime blk: {
+        var d = card_device;
+        d[17] = 2;
+        break :blk d;
+    };
+    for ([_]Case{ .{ &.{ &first, &ecm_config }, 2 }, .{ &.{ &first, &other }, 1 }, .{ &.{ &first, &disk }, 1 } }) |c| {
+        var d: Desk = undefined;
+        try d.init(.{ .std_ = .{ .device = &two, .configurations = c[0], .strings = &card_strings }, .phone = .{} });
+        defer d.deinit();
+        try testing.expectEqual(c[1], d.card.std_.configured);
+        try testing.expectEqual(c[1] == 1, d.net().rndis);
+        try testing.expectEqual(.running, d.net().state);
+    }
+    // Asked for the other way round.
+    var card: Card = .{ .std_ = .{ .device = &two, .configurations = &.{ &first, &ecm_config }, .strings = &card_strings }, .phone = .{} };
+    defer card.deinit();
+    var b: Bench = undefined;
+    try b.init(.{ .max_networks = 1, .rndis_first = true });
+    defer b.deinit();
+    b.hc.plug(1, card.device());
+    b.run(300);
+    try testing.expectEqual(1, card.std_.configured);
+}
+
+test "rndis: a phone is asked three things and is a card, however late its answers are" {
+    for ([_]Phone{ .{}, .{ .late = 5 }, .{ .asks = true }, .{ .stale = true }, .{ .late = 3, .asks = true, .stale = true } }) |p| {
+        var d: Desk = undefined;
+        try d.init(phoneCard(p));
+        defer d.deinit();
+        d.b.run(1000);
+        try d.b.log.expect(came);
+        try testing.expectEqualSlices(u32, &.{ 2, 4, 5 }, d.card.phone.?.questions.items);
+        try testing.expectEqual(@as(usize, if (p.asks) 3 else 0), d.card.phone.?.alive);
+        // It was a card only when the last answer had come.
+        try testing.expectEqual(0, d.card.phone.?.count);
+    }
+}
+
+test "rndis: while an answer is late, the driver asks to be called again" {
+    var d: Desk = undefined;
+    d.card = phoneCard(.{ .late = 5 });
+    try d.b.init(.{ .max_networks = 1 });
+    defer d.deinit();
+    d.b.hc.plug(1, d.card.device());
+    for (0..300) |_| {
+        d.b.run(1);
+        if (d.net().look_at != null) break;
+    }
+    try testing.expect(d.net().look_at != null);
+    try testing.expect(d.b.host.poll() != null);
+    // Once it is going, nothing more is fetched, though its memory is still there.
+    const fetches = d.card.phone.?.fetches;
+    d.net().stop(&d.b.host);
+    d.b.run(100);
+    try testing.expectEqual(fetches, d.card.phone.?.fetches);
+}
+
+test "rndis: a phone that refuses, says nothing, or has no address is not used, and costs no more questions" {
+    const Case = struct { Phone, usize };
+    for ([_]Case{
+        .{ .{ .refuses = 2 }, 1 },
+        .{ .{ .refuses = 4 }, 2 },
+        .{ .{ .refuses = 5 }, 3 },
+        .{ .{ .deaf_to = 2 }, 3 },
+        .{ .{ .deaf_to = 5 }, 5 },
+        .{ .{ .address = .{ 1, 0, 0, 0, 0, 1 } }, 2 },
+        .{ .{ .max_transfer = 1557 }, 3 },
+    }) |c| {
+        var d: Desk = undefined;
+        try d.init(phoneCard(c[0]));
+        defer d.deinit();
+        d.b.run(12_000);
+        try testing.expectEqual(.unused, d.net().state);
+        try testing.expectEqual(c[1], d.card.phone.?.questions.items.len);
+        try testing.expect(!d.b.host.networks[0].timed());
+        try testing.expectError(error.NoCard, d.b.host.sendFrame(0, &@as([60]u8, @splat(0))));
+    }
+}
+
+test "rndis: frames go out with a header, and none fills its last packet" {
+    var d: Desk = undefined;
+    try d.init(phoneCard(.{}));
+    defer d.deinit();
+    var buf: [4096]u8 = undefined;
+    var at: usize = 0;
+    for ([_]usize{ 14, 60, 467, 468, 469, 979, 980, 981, 1491, 1492, 1514 }, 0..) |n, i| {
+        const f = someFrame(&buf, n, @truncate(i));
+        try d.b.host.sendFrame(0, f);
+        d.b.run(5);
+        const got = d.card.got.items[at..];
+        const len = std.mem.readInt(u32, got[0..4], .little);
+        const pad: u32 = @intFromBool((44 + n) % 512 == 0);
+        try testing.expectEqual(44 + n + pad, len);
+        try testing.expectEqualSlices(u8, &leOf(11, .{ 1, len, 36, @intCast(n), 0, 0, 0, 0, 0, 0, 0 }), got[4..48]);
+        try testing.expectEqualSlices(u8, f, got[48..][0..n]);
+        at += 4 + len;
+    }
+    try testing.expectEqual(at, d.card.got.items.len);
+    // It said 1558: a frame with a tag of a network is more than it takes.
+    try testing.expectError(error.BadLength, d.b.host.sendFrame(0, buf[0..1515]));
+}
+
+test "rndis: several frames in one transfer, and what is none between them" {
+    var d: Desk = undefined;
+    try d.init(phoneCard(.{}));
+    defer d.deinit();
+    var buf: [4096]u8 = undefined;
+    var all: std.ArrayList(u8) = .empty;
+    defer all.deinit(gpa);
+    for ([_]usize{ 60, 9, 700, 1000 }, 0..) |n, i| {
+        try all.appendSlice(gpa, &rndis.header(@intCast(n)));
+        try all.appendSlice(gpa, someFrame(&buf, n, @truncate(i)));
+    }
+    try d.card.send(all.items);
+    d.b.run(5);
+    try testing.expectEqual(3, d.net().received);
+    try testing.expectEqual(1, d.net().refused);
+    // One that fills the buffer has sent more than it may; the next is whole.
+    try d.card.send(&@as([2048]u8, @splat(1)));
+    try d.card.send(all.items[0..104]);
+    d.b.run(5);
+    try testing.expectEqual(4, d.net().received);
+    try testing.expectEqual(2, d.net().refused);
+}
+
+test "rndis: the phone tells of its link when it is asked what is new, and is told that somebody is there" {
+    var d: Desk = undefined;
+    try d.init(phoneCard(.{}));
+    defer d.deinit();
+    const p = &d.card.phone.?;
+    for ([_]u32{ 0x4001_000c, 0x4001_000c, 0x4001_000b }, [_]bool{ false, false, true }) |status, up| {
+        p.say(&leOf(5, .{ 7, 20, status, 0, 0 }));
+        try d.card.news.appendSlice(gpa, &.{ 1, 0, 0, 0, 0, 0, 0, 0 });
+        d.b.run(50);
+        try testing.expectEqual(up, d.net().link.up);
+    }
+    p.say(&leOf(3, .{ 8, 12, 77 }));
+    try d.card.news.appendSlice(gpa, &.{ 1, 0, 0, 0, 0, 0, 0, 0 });
+    d.b.run(50);
+    try testing.expectEqual(1, p.alive);
+    // News of which there is nothing to fetch.
+    try d.card.news.appendSlice(gpa, &.{ 1, 0, 0, 0, 0, 0, 0, 0 });
+    d.b.run(50);
+    // Three questions, and five times news.
+    try testing.expectEqual(8, p.fetches);
+    try d.b.host.sendFrame(0, &@as([60]u8, @splat(0)));
+    d.b.run(5);
+    try testing.expectEqual(1, d.card.got_count);
+    try testing.expectEqual(3, p.questions.items.len);
+}
+
+test "rndis: pulled out at every moment of its start, all memory comes back" {
+    for (0..60) |n| {
+        var d: Desk = undefined;
+        d.card = phoneCard(.{ .late = 2, .asks = true });
+        try d.b.init(.{ .max_networks = 1 });
+        defer d.deinit();
+        d.b.hc.plug(1, d.card.device());
+        d.b.run(100 + n * 5);
+        const fetches = d.card.phone.?.fetches;
+        d.b.hc.plug(1, null);
+        d.b.run(60);
+        try testing.expectEqual(fetches, d.card.phone.?.fetches);
+        d.b.run(300);
+        try testing.expectEqual(.free, d.net().state);
+    }
 }

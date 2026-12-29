@@ -1,5 +1,6 @@
-//! CDC-ECM network cards (CDC 1.2, ECM 1.2): one Ethernet frame a transfer. The enumerator has chosen
-//! the setting with the endpoints already. Nothing here waits: a frame that finds no room is refused,
+//! Network cards: CDC-ECM (CDC 1.2, ECM 1.2), one Ethernet frame a transfer, and RNDIS, frames with a
+//! header each and questions over the control pipe. The enumerator has chosen the setting with the
+//! endpoints already. Nothing here waits: a frame that finds no room is refused,
 //! and one that is lost is lost, as on any wire.
 
 const std = @import("std");
@@ -19,14 +20,20 @@ const send_timeout_ms = 5000;
 const max_errors = 6;
 const max_attempts = 3;
 
+/// RNDIS: what a device may send at once. Less than a buffer, so none is ever filled.
+const rndis_transfer = 2040;
+/// An answer that is not there yet is asked for again after this, and not longer than that.
+const answer_pause_ms = 20;
+const answer_timeout_ms = 3000;
+
 const rx_count = 4;
 pub const tx_count = 8;
 /// A multiple of every bulk packet size, and more than a frame: whoever fills it has sent too much.
 const buffer = 2048;
 const tx_at = rx_count * buffer;
 const control_at = tx_at + tx_count * buffer;
-const control_len = 256;
-const notify_at = control_at + 1024;
+const control_len = 1024;
+const notify_at = control_at + control_len;
 const notify_len = 1024;
 const dma_len = notify_at + notify_len;
 
@@ -66,6 +73,17 @@ pub const Net = struct {
     address: frames.Address = @splat(0),
     max_packet_out: u16 = 0,
     attempts: u8 = 0,
+    rndis: bool = false,
+    talk: Talk = .idle,
+    /// The number of the last question.
+    question: u32 = 0,
+    /// When the next look for an answer is, while one waits; and when there will be none.
+    look_at: ?u64 = null,
+    give_up_at: u64 = 0,
+    /// The most the device takes at once.
+    device_takes: u32 = 0,
+    /// It has said that there is something to fetch.
+    has_news: bool = false,
     announced: bool = false,
     in: Pipe = .{},
     out: Pipe = .{},
@@ -96,12 +114,15 @@ pub const Net = struct {
     tx_end: [tx_count]hcd.Transfer = @splat(.{}),
     dma: ?platform.Dma = null,
 
-    pub const State = enum { free, address, filter, running, unused, stopped };
+    /// What the control pipe is used for, in RNDIS.
+    const Talk = enum { idle, asking, fetching, answering };
+    pub const State = enum { free, initialize, address, filter, running, unused, stopped };
 
     pub fn start(self: *Net, host: *Host, index: u8, device: u8, b: enumeration.Bind) error{OutOfDma}!void {
         const dma = try host.platform.dmaAlloc(dma_len, 4096);
         self.* = .{
-            .state = .address,
+            .state = if (b.rndis) .initialize else .address,
+            .rndis = b.rndis,
             .index = index,
             .device = device,
             .control_interface = b.interface.number,
@@ -140,7 +161,7 @@ pub const Net = struct {
             .length = std.mem.alignForwardAnyAlign(u32, 16, e.maxPacket()),
             .owner = .{ .net_notify = index },
         };
-        self.askAddress(host);
+        if (b.rndis) self.ask(host) else self.askAddress(host);
     }
 
     fn askAddress(self: *Net, host: *Host) void {
@@ -162,7 +183,9 @@ pub const Net = struct {
     pub fn onControl(self: *Net, host: *Host) void {
         const ok = self.control.status == .ok;
         if (self.control.status == .gone) return;
+        if (self.talk != .idle) return self.onTalk(host, ok);
         switch (self.state) {
+            .initialize => {},
             .address => {
                 if (!ok) {
                     self.attempts += 1;
@@ -195,10 +218,109 @@ pub const Net = struct {
         }
     }
 
+    /// The question of this state, with a number of its own.
+    fn ask(self: *Net, host: *Host) void {
+        self.question +%= 1;
+        self.give_up_at = host.now + answer_timeout_ms * ms;
+        const b = self.dma.?.bytes[control_at..][0..frames.rndis.max_question];
+        const bytes = switch (self.state) {
+            .initialize => frames.rndis.initialize(b, self.question, rndis_transfer),
+            .address => frames.rndis.query(b, self.question, frames.rndis.Oid.permanent_address),
+            .filter => frames.rndis.set(b, self.question, frames.rndis.Oid.packet_filter, frames.rndis.Filter.directed | frames.rndis.Filter.broadcast | frames.rndis.Filter.all_multicast),
+            else => return,
+        };
+        self.talk = .asking;
+        self.send(host, request.sendEncapsulated(self.control_interface, @intCast(bytes.len)));
+    }
+
+    fn fetch(self: *Net, host: *Host) void {
+        self.look_at = null;
+        self.has_news = false;
+        self.talk = .fetching;
+        self.send(host, request.getEncapsulated(self.control_interface, control_len));
+    }
+
+    fn onTalk(self: *Net, host: *Host, ok: bool) void {
+        const was = self.talk;
+        self.talk = .idle;
+        const running = self.state == .running;
+        switch (was) {
+            .idle => {},
+            .asking => if (ok) self.fetch(host) else self.askAgain(host),
+            .answering => if (!running) self.lookLater(host),
+            .fetching => {
+                const bytes = self.dma.?.bytes[control_at..][0..@min(self.control.actual, control_len)];
+                // A device without an answer sends a byte, or refuses.
+                const said = (if (ok) frames.rndis.answer(bytes) else null) orelse return if (!running) self.lookLater(host);
+                switch (said) {
+                    .asks_alive => |a| {
+                        const m = frames.rndis.keepaliveAnswer(self.dma.?.bytes[control_at..][0..frames.rndis.max_question], a.id);
+                        self.talk = .answering;
+                        return self.send(host, request.sendEncapsulated(self.control_interface, @intCast(m.len)));
+                    },
+                    .link => |up| self.setLink(host, up),
+                    else => if (!running and self.answered(host, said)) return,
+                }
+                if (!running) self.lookLater(host);
+            },
+        }
+    }
+
+    /// Whether it was the answer to the question.
+    fn answered(self: *Net, host: *Host, said: frames.rndis.Answer) bool {
+        switch (said) {
+            .refused => |r| {
+                if (r.id != self.question) return false;
+                self.state = .unused;
+                return true;
+            },
+            .initialized => |i| {
+                if (self.state != .initialize or i.id != self.question) return false;
+                self.device_takes = i.max_transfer;
+                self.state = .address;
+            },
+            .value => |v| {
+                if (self.state != .address or v.id != self.question) return false;
+                self.address = frames.cardAddress(v.value) orelse {
+                    self.state = .unused;
+                    return true;
+                };
+                self.state = .filter;
+            },
+            .set => |s| {
+                if (self.state != .filter or s.id != self.question) return false;
+                self.run(host);
+                return true;
+            },
+            else => return false,
+        }
+        self.attempts = 0;
+        self.ask(host);
+        return true;
+    }
+
+    fn lookLater(self: *Net, host: *Host) void {
+        if (host.now >= self.give_up_at) return self.askAgain(host);
+        self.look_at = host.now + answer_pause_ms * ms;
+    }
+
+    fn askAgain(self: *Net, host: *Host) void {
+        self.attempts += 1;
+        if (self.attempts < max_attempts) return self.ask(host);
+        self.state = .unused;
+    }
+
+    fn setLink(self: *Net, host: *Host, up: bool) void {
+        if (self.link.up == up) return;
+        self.link.up = up;
+        if (self.announced) host.emit(.{ .network_link = self.link });
+    }
+
     fn run(self: *Net, host: *Host) void {
         self.state = .running;
         self.announced = true;
         host.emit(.{ .network_added = .{ .card = self.index, .device = self.device, .address = self.address } });
+        if (self.rndis and !self.link.up) host.emit(.{ .network_link = self.link });
         if (self.listens) host.submit(&self.notify) catch return host.deviceFailed(self.device);
         self.fill(host);
     }
@@ -258,6 +380,13 @@ pub const Net = struct {
         if (full or self.skipping) {
             if (!self.skipping) self.refused +%= 1;
             self.skipping = full;
+        } else if (self.rndis) {
+            var it: frames.rndis.Frames = .{ .rest = bytes };
+            while (it.next()) |frame| {
+                self.received +%= 1;
+                host.emit(.{ .network_frame = .{ .card = self.index, .bytes = frame } });
+            }
+            self.refused +%= it.refused;
         } else if (frames.ecm.frame(bytes)) |frame| {
             self.received +%= 1;
             host.emit(.{ .network_frame = .{ .card = self.index, .bytes = frame } });
@@ -269,16 +398,22 @@ pub const Net = struct {
     pub fn sendFrame(self: *Net, host: *Host, frame: []const u8) SendError!void {
         if (self.state != .running) return error.NoCard;
         if (frame.len < frames.min_frame or frame.len > frames.max_frame) return error.BadLength;
+        if (self.rndis and frames.rndis.packetLen(frame.len, self.max_packet_out) > self.device_takes) return error.BadLength;
         const i = for (0..tx_count) |i| {
             if (!self.out.broken and !self.tx[i].busy and !self.tx_end[i].busy) break i;
         } else {
             self.wanted = true;
             return error.Busy;
         };
-        @memcpy(self.dma.?.bytes[tx_at + i * buffer ..][0..frame.len], frame);
-        self.tx[i].length = @intCast(frame.len);
+        const to = self.dma.?.bytes[tx_at + i * buffer ..][0..buffer];
+        if (self.rndis) {
+            self.tx[i].length = @intCast(frames.rndis.packet(to, frame, self.max_packet_out));
+        } else {
+            @memcpy(to[0..frame.len], frame);
+            self.tx[i].length = @intCast(frame.len);
+        }
         host.submit(&self.tx[i]) catch return error.NoCard;
-        if (frames.needsEmptyPacket(frame.len, self.max_packet_out)) host.submit(&self.tx_end[i]) catch {
+        if (!self.rndis and frames.needsEmptyPacket(frame.len, self.max_packet_out)) host.submit(&self.tx_end[i]) catch {
             // The next frame would be taken for the rest of this one.
             self.out.broken = true;
             self.out.halted = true;
@@ -313,7 +448,8 @@ pub const Net = struct {
         if (self.state != .running or t.status == .gone) return;
         if (t.status == .ok) {
             self.notify_errors = 0;
-            self.hear(host, self.dma.?.bytes[notify_at..][0..@min(t.actual, notify_len)]);
+            // In RNDIS it says one thing only, whatever the bytes are.
+            if (self.rndis) self.has_news = true else self.hear(host, self.dma.?.bytes[notify_at..][0..@min(t.actual, notify_len)]);
         } else {
             // A card that cannot tell of its link can still carry frames.
             self.notify_errors += 1;
@@ -343,7 +479,13 @@ pub const Net = struct {
     }
 
     pub fn tick(self: *Net, host: *Host) void {
-        if (self.state != .running or self.control.busy) return;
+        if (self.control.busy) return;
+        if (self.look_at) |at| {
+            if (host.now >= at) self.fetch(host);
+            return;
+        }
+        if (self.state != .running) return;
+        if (self.has_news and self.mending == null) return self.fetch(host);
         if (self.mending != null) {
             if (self.mend == .restart) self.restartPipe(host);
             return;
@@ -370,11 +512,13 @@ pub const Net = struct {
     }
 
     pub fn timed(self: *const Net) bool {
-        return self.state == .running and (self.in.broken or self.out.broken);
+        return self.look_at != null or (self.state == .running and (self.in.broken or self.out.broken));
     }
 
     pub fn stop(self: *Net, host: *Host) void {
         self.state = .stopped;
+        self.talk = .idle;
+        self.look_at = null;
         if (self.announced) host.emit(.{ .network_removed = .{ .card = self.index } });
         self.announced = false;
     }

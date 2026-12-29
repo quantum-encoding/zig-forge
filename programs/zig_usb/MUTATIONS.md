@@ -17,6 +17,10 @@ on 29 Dec 2026: 51 mutations, 51 red. `card-data-number` and `card-data-kept` su
 replaced first: they let `8 + offset` wrap in 32 bits, which changes nothing, since what comes out is refused as
 too small. The sum of offset and length is what may not wrap.
 
+The rows named `phone-…` were added and run on 29 Dec 2026, and seven rows of the network cards again, since their
+text had moved: 30 mutations, 30 red. `phone-union-self`, `phone-any-other`, `phone-stale`, `phone-timed`,
+`phone-news-again` and `phone-stop-look` survived at first or did not compile, and led to a stricter test each.
+
 The first runs did better work than the last. Nine mutations survived, and what they showed is
 now tested: a descriptor of unknown type running past the end, the extra-transaction bits of
 wMaxPacketSize, a device swapped on a SuperSpeed port (enabled again before anyone looks), a
@@ -197,7 +201,7 @@ port number, which the host checks again, so it is not in the list.
 | `card-unasked`: network cards are bound though nobody asked | `src/enumeration.zig` | red | 2: a card nobody wants is left unconfigured; plan: a network card, its two interfaces and the setting that has the endpoints |
 | `card-modem`: any communications device is a network card | `src/enumeration.zig` | red | 1: plan: a card without a way to tell of its link is one, a card without endpoints is none |
 | `card-data-class`: an interface of another class is a card's data | `src/enumeration.zig` | red | 1: plan: a card without a way to tell of its link is one, a card without endpoints is none |
-| `card-data-number`: any data interface is this card's | `src/enumeration.zig` | red | 1: plan: of two data interfaces a card has the one that it names |
+| `card-data-number`: any data interface is this card's | `src/enumeration.zig` | red | 2: plan: of two data interfaces a card has the one that it names; rndis plan: its three numbers, and the interface with the frames |
 | `card-notify-size`: an endpoint for the link is taken with any packet size | `src/enumeration.zig` | red | 1: plan: a card without a way to tell of its link is one, a card without endpoints is none |
 | `card-notify-shared`: the endpoint for the link may be the one for frames | `src/enumeration.zig` | red | 1: plan: a card without a way to tell of its link is one, a card without endpoints is none |
 | `card-data-taken`: a card may take another driver's interface | `src/enumeration.zig` | red | 1: plan: one data interface has one card, and one card no interface of another driver |
@@ -246,3 +250,26 @@ port number, which the host checks again, so it is not in the list.
 | `ecm-card-range`: any number is a card | `src/host.zig` | red | 1: frames go out whole, in order, and an empty packet ends the full ones |
 | `ecm-place`: a card with a place taken takes it again | `src/host.zig` | red | 1: no memory for a card, or no place: it is there without a driver |
 | `ecm-release-host`: a card is not released when its device closes | `src/host.zig` | red | 2: a pipe that never works again takes the card down, and its port starts over; pulled out at every moment, with frames on their way: all memory comes back, and it works again |
+| `phone-pad`: a message may fill its last packet | `src/net_frames.zig` | red | 1: rndis: frames go out with a header, and none fills its last packet |
+| `phone-pad-length`: the byte more is not part of the message | `src/net_frames.zig` | red | 1: rndis: frames go out with a header, and none fills its last packet |
+| `phone-numbers`: any wireless controller is a phone | `src/net_frames.zig` | red | 1: rndis plan: its three numbers, and the interface with the frames |
+| `phone-modem`: any modem is a phone | `src/net_frames.zig` | red | 2: plan: a card without a way to tell of its link is one, a card without endpoints is none; rndis plan: its three numbers, and the interface with the frames |
+| `phone-union`: the interface with the frames is always the next | `src/net_frames.zig` | red | 1: rndis plan: its three numbers, and the interface with the frames |
+| `phone-first`: a configuration with RNDIS is taken before one with ECM | `src/enumeration.zig` | red | 1: rndis: of two configurations the one with ECM, else back to the first |
+| `phone-back`: without ECM a phone gets no driver | `src/enumeration.zig` | red | 6: rndis: a phone is asked three things and is a card, however late its answers are; rndis: a phone that refuses, says nothing, or has no address is not used, and costs no more questions; rndis: frames go out with a header, and none fills its last packet; and 3 more |
+| `phone-takes`: a phone gets more than it takes | `src/net.zig` | red | 1: rndis: frames go out with a header, and none fills its last packet |
+| `phone-refused`: who refuses is asked again | `src/net.zig` | red | 1: rndis: a phone that refuses, says nothing, or has no address is not used, and costs no more questions |
+| `phone-tries`: a phone that says nothing is asked for ever | `src/net.zig` | red | 1: rndis: a phone that refuses, says nothing, or has no address is not used, and costs no more questions |
+| `phone-wait`: an answer that is late is not waited for | `src/net.zig` | red | 1: rndis: a phone is asked three things and is a card, however late its answers are |
+| `phone-address`: any address is a phone's | `src/net.zig` | red | 1: rndis: a phone that refuses, says nothing, or has no address is not used, and costs no more questions |
+| `phone-alive`: a phone that asks whether anybody is there hears nothing | `src/net.zig` | red | 2: rndis: a phone is asked three things and is a card, however late its answers are; rndis: the phone tells of its link when it is asked what is new, and is told that somebody is there |
+| `phone-news`: what a phone has to tell is not fetched | `src/net.zig` | red | 1: rndis: the phone tells of its link when it is asked what is new, and is told that somebody is there |
+| `phone-link`: a phone's link is always up | `src/net.zig` | red | 1: rndis: the phone tells of its link when it is asked what is new, and is told that somebody is there |
+| `phone-frames`: only the first frame of a transfer is taken | `src/net.zig` | red | 1: rndis: several frames in one transfer, and what is none between them |
+| `phone-frames-refused`: bad frames in a transfer are not counted | `src/net.zig` | red | 1: rndis: several frames in one transfer, and what is none between them |
+| `phone-union-self`: an interface may name itself for the frames | `src/net_frames.zig` | red | 1: rndis plan: its three numbers, and the interface with the frames |
+| `phone-any-other`: on the way to ECM any configuration is taken | `src/enumeration.zig` | red | 1: rndis: of two configurations the one with ECM, else back to the first |
+| `phone-timed`: nobody wakes the driver to look again | `src/net.zig` | red | 1: rndis: while an answer is late, the driver asks to be called again |
+| `phone-news-again`: news are fetched again and again | `src/net.zig` | red | 1: rndis: the phone tells of its link when it is asked what is new, and is told that somebody is there |
+| `phone-stale`: an answer to another question counts | `src/net.zig` | red | 1: rndis: a phone is asked three things and is a card, however late its answers are |
+| `phone-stop-look`: a phone that is gone is still looked at | `src/net.zig` | red | 1: rndis: while an answer is late, the driver asks to be called again |

@@ -151,6 +151,11 @@ pub const Dev = struct {
     net_bad: usize = 0,
     /// What goes wrong with the next packet out and in.
     net_fault: [2]enum { none, stall, err } = .{ .none, .none },
+    /// RNDIS: how many questions came, how many have had their answer, and whether it asked one itself.
+    phone: bool = false,
+    net_asked: u32 = 0,
+    net_answered: u32 = 0,
+    net_asks: bool = false,
 
     // What went by, for the tests.
     lost_out: usize = 0,
@@ -293,10 +298,14 @@ pub const Dev = struct {
             .high => 512,
             else => 1024,
         };
-        try c.appendSlice(g, &.{ 9, 4, 0, 0, 1, 2, 6, 0, 0, 5, 0x24, 0, 0x10, 1, 5, 0x24, 6, 0, 1, 13, 0x24, 15, 4, 0, 0, 0, 0, 0xea, 5, 0, 0, 0 });
+        self.phone = self.temper != null and self.r.boolean();
+        if (self.phone) {
+            try c.appendSlice(g, &.{ 9, 4, 0, 0, 1, 0xe0, 1, 3, 0 });
+        } else try c.appendSlice(g, &.{ 9, 4, 0, 0, 1, 2, 6, 0, 0, 5, 0x24, 0, 0x10, 1, 5, 0x24, 6, 0, 1, 13, 0x24, 15, 4, 0, 0, 0, 0, 0xea, 5, 0, 0, 0 });
         try c.appendSlice(g, &.{ 7, 5, 0x83, 3, 16, 0, 4 });
         if (ss) try c.appendSlice(g, &.{ 6, 0x30, 0, 0, 16, 0 });
-        try c.appendSlice(g, &.{ 9, 4, 1, 0, 0, 10, 0, 0, 0, 9, 4, 1, 1, 2, 10, 0, 0, 0 });
+        if (!self.phone) try c.appendSlice(g, &.{ 9, 4, 1, 0, 0, 10, 0, 0, 0 });
+        try c.appendSlice(g, &.{ 9, 4, 1, @intFromBool(!self.phone), 2, 10, 0, 0, 0 });
         for ([_]u8{ 0x81, 2 }) |address| {
             try c.appendSlice(g, &([_]u8{ 7, 5, address, 2 } ++ le(mps) ++ [_]u8{0}));
             if (ss) try c.appendSlice(g, &.{ 6, 0x30, 0, 0, 0, 0 });
@@ -401,6 +410,9 @@ pub const Dev = struct {
                 },
                 9 => {
                     self.configured = @truncate(s.value);
+                    self.net_asked = 0;
+                    self.net_answered = 0;
+                    self.net_asks = false;
                     self.toggle = .{ 0, 0 };
                     self.halted = .{ 0, 0 };
                     return true;
@@ -441,8 +453,50 @@ pub const Dev = struct {
             },
             9, 11 => true,
             0x43 => self.kind == .network,
+            0 => blk: {
+                if (self.net_asks) self.net_asks = false else self.net_asked += 1;
+                break :blk self.phone;
+            },
+            1 => self.phone and self.phoneSays(),
             else => false,
         };
+    }
+
+    /// Mostly the answer that is waited for, so that most phones get as far as frames.
+    fn phoneSays(self: *Dev) bool {
+        const id = self.net_asked;
+        var m: [13]u32 = @splat(0);
+        var len: u32 = 16;
+        switch (self.r.uintLessThan(u8, 16)) {
+            0 => return self.give(&.{0}),
+            1 => return self.give(self.noise(self.r.uintAtMost(usize, 256))),
+            2 => {
+                m[0..3].* = .{ 8, 12, self.r.int(u32) };
+                len = 12;
+                self.net_asks = true;
+            },
+            3 => {
+                m[0..3].* = .{ 7, 20, 0x4001_000b + @as(u32, self.r.int(u1)) };
+                len = 20;
+            },
+            4 => m[0..4].* = .{ 0x8000_0005, 16, self.r.int(u32), 0 },
+            else => {
+                switch (self.net_answered) {
+                    0 => {
+                        m[0..10].* = .{ 0x8000_0002, 52, id, 0, 1, 0, 1, 0, 1, if (self.r.uintLessThan(u8, 4) == 0) self.r.int(u32) else 1558 };
+                        len = 52;
+                    },
+                    1 => {
+                        m[0..8].* = .{ 0x8000_0004, 30, id, 0, 6, 16, 0x0000_5002, 0x01ab };
+                        len = 30;
+                    },
+                    else => m[0..4].* = .{ 0x8000_0005, 16, id, 0 },
+                }
+                self.net_answered += 1;
+            },
+        }
+        for (&m) |*w| w.* = std.mem.nativeToLittle(u32, w.*);
+        return self.give(std.mem.asBytes(&m)[0..len]);
     }
 
     fn hubRequest(self: *Dev, s: hcd.Setup) bool {
@@ -629,6 +683,14 @@ pub const Dev = struct {
         }
         if (self.temper != null) {
             if (self.r.boolean()) return .nak;
+            if (self.phone and self.r.boolean()) {
+                const n = self.r.uintLessThan(u32, 160);
+                const b = @constCast(self.noise(@min(mps, 44 + @as(usize, n))));
+                if (b.len >= 16) for ([_]u32{ 1, 44 + n, 36, n }, 0..) |v, i| {
+                    if (self.r.uintLessThan(u8, 8) != 0) std.mem.writeInt(u32, b[4 * i ..][0..4], v, .little);
+                };
+                return .{ .data = b };
+            }
             return .{ .data = self.noise(if (self.r.uintLessThan(u8, 4) != 0) mps else self.r.uintAtMost(usize, mps)) };
         }
         if (self.net_at == 0 and self.net_send == 0) return .nak;

@@ -266,6 +266,45 @@ pub const rndis = struct {
         return h;
     }
 
+    pub fn packetLen(length: usize, max_packet: u16) usize {
+        return header_len + length + @intFromBool(needsEmptyPacket(header_len + length, max_packet));
+    }
+
+    /// Makes a transfer of `frame` in `out`, and says how long it is. One that would fill its last
+    /// packet gets a byte more, inside the message: no empty packet has to end it.
+    pub fn packet(out: []u8, frame: []const u8, max_packet: u16) usize {
+        const len = header_len + frame.len;
+        std.debug.assert(packetLen(frame.len, max_packet) <= out.len);
+        out[0..header_len].* = header(@intCast(frame.len));
+        @memcpy(out[header_len..len], frame);
+        if (!needsEmptyPacket(len, max_packet)) return len;
+        put32(out, 4, @intCast(len + 1));
+        out[len] = 0;
+        return len + 1;
+    }
+
+    /// Whether an interface with this class, subclass and protocol is controlled this way: there never
+    /// was one number for it. The last is what vendors' modems say too; those refuse the first question.
+    pub fn is(class: u8, subclass: u8, protocol: u8) bool {
+        return switch (class) {
+            0xe0 => subclass == 1 and protocol == 3,
+            0xef => subclass == 4 and protocol == 1,
+            2 => subclass == 2 and protocol == 0xff,
+            else => false,
+        };
+    }
+
+    /// The interface that carries the frames: the one the control interface names, or else the next.
+    pub fn dataInterface(control: *const descriptor.Setting) ?u8 {
+        var it: descriptor.Iterator = .{ .bytes = control.body };
+        while (it.next() catch return null) |raw| {
+            const b = raw.bytes;
+            if (raw.kind() != 0x24 or b.len < 5 or b[2] != 6) continue;
+            return if (b[3] == control.interface.number and b[4] != b[3]) b[4] else null;
+        }
+        return std.math.add(u8, control.interface.number, 1) catch null;
+    }
+
     /// The frames of one transfer. Each step takes a header's length at least, so it ends.
     pub const Frames = struct {
         rest: []const u8,
