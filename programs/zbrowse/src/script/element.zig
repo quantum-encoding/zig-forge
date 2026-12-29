@@ -1,0 +1,777 @@
+//! `Element`: attributes and what stands on them, and reading and writing markup.
+
+const std = @import("std");
+const dom = @import("../html/dom.zig");
+const bind = @import("bind.zig");
+const exception = @import("exception.zig");
+const handlers = @import("handlers.zig");
+const markup = @import("markup.zig");
+const node = @import("node.zig");
+const world = @import("world.zig");
+const js = bind.js;
+const World = world.World;
+const Wrap = world.Wrap;
+const Value = js.Value;
+const Runtime = js.Runtime;
+const Call = js.Call;
+const Error = bind.Error;
+const NodeId = dom.NodeId;
+const none = dom.none;
+const space = " \t\n\x0c\r";
+
+pub fn this(rt: *Runtime, c: *const Call) Error!NodeId {
+    const id = try node.this(rt, c);
+    if (bind.ofRuntime(rt).doc.get(id).kind != .element) return rt.throwType("Illegal invocation", .{});
+    return id;
+}
+
+// ---- attributes -------------------------------------------------------------------------------------------
+
+pub fn setAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8, value: []const u8) Error!void {
+    try w.rt.tick(1 + value.len / 8);
+    // Writing what is there already gives nothing to draw.
+    const same = for (w.doc.get(id).attrs) |a| {
+        if (a.ns == ns and std.mem.eql(u8, a.name, name)) break std.mem.eql(u8, a.value, value);
+    } else false;
+    if (same) return;
+    try node.grow(w, w.doc.setAttr(id, ns, name, value));
+    w.version += 1;
+    if (ns == .none) try handlers.changed(w, id, name, value);
+}
+
+pub fn removeAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8) Error!void {
+    if (!try node.grow(w, w.doc.removeAttr(id, ns, name))) return;
+    w.version += 1;
+    if (ns == .none) try handlers.changed(w, id, name, null);
+}
+
+fn checkName(w: *World, name: []const u8) Error!void {
+    if (name.len > 0 and std.mem.indexOfAny(u8, name, space ++ "\x00/=>") == null) return;
+    return exception.throw(w, .InvalidCharacterError, "'{s}' is not a valid attribute name", .{name[0..@min(name.len, 100)]});
+}
+
+/// A name as `getAttribute` takes it: with its prefix, and in lower case on HTML elements.
+const Name = struct {
+    text: bind.Text,
+    lower: ?[]u8 = null,
+
+    fn of(w: *World, id: NodeId, v: Value) Error!Name {
+        const t = try bind.text(w.rt, v);
+        errdefer t.deinit();
+        if (w.doc.get(id).ns == .html) for (t.s) |c| if (std.ascii.isUpper(c)) return .{ .text = t, .lower = try std.ascii.allocLowerString(w.a, t.s) };
+        return .{ .text = t };
+    }
+    fn deinit(n: Name) void {
+        if (n.lower) |l| n.text.a.free(l);
+        n.text.deinit();
+    }
+    fn s(n: *const Name) []const u8 {
+        return n.lower orelse n.text.s;
+    }
+};
+
+fn find(w: *World, id: NodeId, qualified: []const u8) ?*dom.Attr {
+    for (w.doc.get(id).attrs) |*a| {
+        const p = markup.attrPrefix(a.ns, a.name);
+        if (qualified.len == p.len + a.name.len and std.mem.startsWith(u8, qualified, p) and std.mem.eql(u8, qualified[p.len..], a.name)) return a;
+    }
+    return null;
+}
+
+const ByName = enum { getAttribute, hasAttribute, removeAttribute, setAttribute, toggleAttribute };
+
+fn byName(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    const what: ByName = @enumFromInt(c.native().magic);
+    try bind.need(rt, c, if (what == .setAttribute) 2 else 1);
+    const n = try Name.of(w, id, c.args[0]);
+    defer n.deinit();
+    switch (what) {
+        .getAttribute => return if (find(w, id, n.s())) |a| bind.string(rt, a.value) else .null,
+        .hasAttribute => return bind.boolean(find(w, id, n.s()) != null),
+        .removeAttribute => {
+            if (find(w, id, n.s())) |a| try removeAttr(w, id, a.ns, a.name);
+            return .undefined;
+        },
+        .setAttribute => {
+            try checkName(w, n.s());
+            const v = try bind.text(rt, c.args[1]);
+            defer v.deinit();
+            // Text becoming a string may have run a script, so the attribute is looked up now.
+            if (find(w, id, n.s())) |a| try setAttr(w, id, a.ns, a.name, v.s) else try setAttr(w, id, .none, n.s(), v.s);
+            return .undefined;
+        },
+        .toggleAttribute => {
+            try checkName(w, n.s());
+            const there = find(w, id, n.s());
+            const want = if (c.arg(1) == .undefined) there == null else rt.toBoolean(c.args[1]);
+            if (want and there == null) try setAttr(w, id, .none, n.s(), "");
+            if (!want) if (there) |a| try removeAttr(w, id, a.ns, a.name);
+            return bind.boolean(want);
+        },
+    }
+}
+
+const namespaces = [_]struct { dom.AttrNs, []const u8 }{
+    .{ .xlink, "http://www.w3.org/1999/xlink" },
+    .{ .xml, "http://www.w3.org/XML/1998/namespace" },
+    .{ .xmlns, "http://www.w3.org/2000/xmlns/" },
+};
+
+const ByNs = enum { getAttributeNS, hasAttributeNS, removeAttributeNS, setAttributeNS };
+
+/// Attributes know the namespaces that HTML's parser gives them; any other is refused.
+fn byNs(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    const what: ByNs = @enumFromInt(c.native().magic);
+    try bind.need(rt, c, if (what == .setAttributeNS) 3 else 2);
+    const uri: bind.Text = try bind.optionalText(rt, c.args[0]) orelse .{ .s = "", .a = w.a };
+    defer uri.deinit();
+    const name = try bind.text(rt, c.args[1]);
+    defer name.deinit();
+    const known: ?dom.AttrNs = if (uri.s.len == 0) .none else for (namespaces) |x| {
+        if (std.mem.eql(u8, x[1], uri.s)) break x[0];
+    } else null;
+    if (what == .setAttributeNS) {
+        try checkName(w, name.s);
+        const ns = known orelse return exception.throw(w, .NotSupportedError, "Attributes in the namespace '{s}' are not supported", .{uri.s[0..@min(uri.s.len, 100)]});
+        const colon = std.mem.indexOfScalar(u8, name.s, ':');
+        if (ns == .none and colon != null) return exception.throw(w, .NamespaceError, "A prefix needs a namespace", .{});
+        const v = try bind.text(rt, c.args[2]);
+        defer v.deinit();
+        try setAttr(w, id, ns, if (colon) |i| name.s[i + 1 ..] else name.s, v.s);
+        return .undefined;
+    }
+    const a = for (w.doc.get(id).attrs) |*a| {
+        if (known != null and a.ns == known.? and std.mem.eql(u8, a.name, name.s)) break a;
+    } else null;
+    switch (what) {
+        .getAttributeNS => return if (a) |x| bind.string(rt, x.value) else .null,
+        .hasAttributeNS => return bind.boolean(a != null),
+        .removeAttributeNS => if (a) |x| try removeAttr(w, id, x.ns, x.name),
+        .setAttributeNS => unreachable,
+    }
+    return .undefined;
+}
+
+fn attrName(rt: *Runtime, a: *const dom.Attr) Error!Value {
+    const p = markup.attrPrefix(a.ns, a.name);
+    if (p.len == 0) return bind.name_(rt, a.name);
+    const s = try std.mem.concat(rt.gpa, u8, &.{ p, a.name });
+    defer rt.gpa.free(s);
+    return bind.name_(rt, s);
+}
+
+fn getAttributeNames(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    const out = try rt.newArray(&.{});
+    for (0..w.doc.get(id).attrs.len) |i| try out.put(rt, .{ .index = @intCast(i) }, try attrName(rt, &w.doc.get(id).attrs[i]), .all);
+    return .{ .object = out };
+}
+
+fn hasAttributes(rt: *Runtime, c: *const Call) Error!Value {
+    return bind.boolean(bind.ofRuntime(rt).doc.get(try this(rt, c)).attrs.len > 0);
+}
+
+// ---- names and reflection ------------------------------------------------------------------------------------
+
+const Names = enum { tagName, localName, namespaceURI, prefix };
+
+fn names(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    const n = w.doc.get(id);
+    return switch (@as(Names, @enumFromInt(c.native().magic))) {
+        .tagName => node.nameOf(w, id),
+        .localName => bind.name_(rt, n.data),
+        .namespaceURI => bind.string(rt, uriOf(n.ns)),
+        .prefix => .null,
+    };
+}
+
+pub fn uriOf(ns: dom.Ns) []const u8 {
+    return switch (ns) {
+        .html => "http://www.w3.org/1999/xhtml",
+        .svg => "http://www.w3.org/2000/svg",
+        .math => "http://www.w3.org/1998/Math/MathML",
+    };
+}
+
+/// Properties that are nothing but an attribute's text.
+const reflected = [_]struct { []const u8, []const u8 }{ .{ "id", "id" }, .{ "className", "class" }, .{ "slot", "slot" } };
+
+fn reflect(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    return bind.string(rt, w.doc.attr(id, reflected[c.native().magic][1]) orelse "");
+}
+
+fn setReflect(rt: *Runtime, c: *const Call) Error!Value {
+    const id = try this(rt, c);
+    const t = try bind.text(rt, c.arg(0));
+    defer t.deinit();
+    try setAttr(bind.ofRuntime(rt), id, .none, reflected[c.native().magic][1], t.s);
+    return .undefined;
+}
+
+// ---- classList -------------------------------------------------------------------------------------------------
+
+/// The words of an attribute, as a set.
+const Tokens = struct {
+    world: *World,
+    object: *js.Object = undefined,
+    id: NodeId,
+    attr: []const u8,
+
+    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = refuse, .keys = keys };
+
+    pub fn trace(t: *Tokens, h: *js.Heap) void {
+        t.world.keepTree(h, t.id);
+    }
+
+    const Set = struct {
+        list: std.ArrayList([]const u8) = .empty,
+
+        fn has(s: *const Set, x: []const u8) bool {
+            for (s.list.items) |y| if (std.mem.eql(u8, x, y)) return true;
+            return false;
+        }
+    };
+
+    /// Views into the attribute, good until it changes.
+    fn read(t: *Tokens) Error!Set {
+        const w = t.world;
+        var s: Set = .{};
+        errdefer s.list.deinit(w.a);
+        var it = std.mem.tokenizeAny(u8, w.doc.attr(t.id, t.attr) orelse "", space);
+        while (it.next()) |x| {
+            try w.rt.tick(1 + s.list.items.len / 4);
+            if (!s.has(x)) try s.list.append(w.a, x);
+        }
+        return s;
+    }
+
+    fn write(t: *Tokens, s: *const Set) Error!void {
+        const w = t.world;
+        if (s.list.items.len == 0 and w.doc.attr(t.id, t.attr) == null) return;
+        const out = try std.mem.join(w.a, " ", s.list.items);
+        defer w.a.free(out);
+        try setAttr(w, t.id, .none, t.attr, out);
+    }
+
+    fn getOwn(rt: *Runtime, o: *js.Object, k: js.Key) Error!?js.Prop {
+        if (k != .index) return null;
+        const t: *Tokens = @ptrCast(@alignCast(o.data.host.ptr.?));
+        var s = try t.read();
+        defer s.list.deinit(rt.gpa);
+        if (k.index >= s.list.items.len) return null;
+        return .{ .value = try bind.string(rt, s.list.items[k.index]), .attr = .{ .enumerable = true, .configurable = true } };
+    }
+    fn refuse(_: *Runtime, _: *js.Object, k: js.Key, _: Value) Error!?bool {
+        return if (k == .index) false else null;
+    }
+    fn keys(rt: *Runtime, o: *js.Object, out: *std.ArrayList(js.Key)) Error!void {
+        const t: *Tokens = @ptrCast(@alignCast(o.data.host.ptr.?));
+        var s = try t.read();
+        defer s.list.deinit(rt.gpa);
+        for (0..s.list.items.len) |i| try out.append(rt.gpa, .{ .index = @intCast(i) });
+    }
+};
+
+fn classList(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    const x = try w.wrap(id);
+    if (x.extra.get(.class_list)) |o| return .{ .object = o };
+    const t = try bind.makeAs(Tokens, w, .DOMTokenList, .{ .world = w, .id = id, .attr = "class" });
+    x.extra.set(.class_list, t.object);
+    return .{ .object = t.object };
+}
+
+/// `el.classList = 'a b'` writes the attribute.
+fn setClassList(rt: *Runtime, c: *const Call) Error!Value {
+    const id = try this(rt, c);
+    const t = try bind.text(rt, c.arg(0));
+    defer t.deinit();
+    try setAttr(bind.ofRuntime(rt), id, .none, "class", t.s);
+    return .undefined;
+}
+
+const TokenOp = enum { length, value, item, contains, add, remove, toggle, replace, toString };
+
+fn tokenOp(rt: *Runtime, c: *const Call) Error!Value {
+    const t = try bind.self(Tokens, rt, c);
+    const w = t.world;
+    const what: TokenOp = @enumFromInt(c.native().magic);
+    switch (what) {
+        .value, .toString => return bind.string(rt, w.doc.attr(t.id, t.attr) orelse ""),
+        .item, .contains, .toggle => try bind.need(rt, c, 1),
+        .replace => try bind.need(rt, c, 2),
+        .length, .add, .remove => {},
+    }
+    if (what == .length or what == .item) {
+        const at = if (what == .item) try rt.toUint32(c.args[0]) else 0;
+        var s = try t.read();
+        defer s.list.deinit(w.a);
+        if (what == .length) return bind.number(s.list.items.len);
+        return if (at < s.list.items.len) bind.string(rt, s.list.items[at]) else .null;
+    }
+    var words: std.ArrayList(bind.Text) = .empty;
+    defer {
+        for (words.items) |x| x.deinit();
+        words.deinit(w.a);
+    }
+    const count: usize = switch (what) {
+        .contains, .toggle => 1,
+        .replace => 2,
+        else => c.args.len,
+    };
+    try words.ensureTotalCapacity(w.a, count);
+    // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
+    for (c.args[0..count]) |v| words.appendAssumeCapacity(try bind.text(rt, v));
+    if (what != .contains) for (words.items) |x| {
+        if (x.s.len == 0) return exception.throw(w, .SyntaxError, "The token must not be empty", .{});
+        if (std.mem.indexOfAny(u8, x.s, space) != null) return exception.throw(w, .InvalidCharacterError, "The token must not contain whitespace", .{});
+    };
+    var s = try t.read();
+    defer s.list.deinit(w.a);
+    try rt.tick(words.items.len * (s.list.items.len / 8 + 1));
+    const first = if (words.items.len > 0) words.items[0].s else "";
+    switch (what) {
+        .contains => return bind.boolean(s.has(first)),
+        .add => for (words.items) |x| if (!s.has(x.s)) try s.list.append(w.a, x.s),
+        .remove => for (words.items) |x| drop(&s, x.s),
+        .toggle => {
+            const there = s.has(first);
+            const force = if (c.args.len > 1 and c.args[1] != .undefined) rt.toBoolean(c.args[1]) else !there;
+            if (force == there) return bind.boolean(there);
+            if (force) try s.list.append(w.a, first) else drop(&s, first);
+            try t.write(&s);
+            return bind.boolean(force);
+        },
+        .replace => {
+            if (!s.has(first)) return bind.boolean(false);
+            const new = words.items[1].s;
+            var n: usize = 0;
+            var put = false;
+            for (s.list.items) |x| {
+                const hit = std.mem.eql(u8, x, first) or std.mem.eql(u8, x, new);
+                if (hit and put) continue;
+                s.list.items[n] = if (hit) new else x;
+                put = put or hit;
+                n += 1;
+            }
+            s.list.shrinkRetainingCapacity(n);
+            try t.write(&s);
+            return bind.boolean(true);
+        },
+        else => unreachable,
+    }
+    try t.write(&s);
+    return .undefined;
+}
+
+fn drop(s: *Tokens.Set, x: []const u8) void {
+    for (s.list.items, 0..) |y, i| if (std.mem.eql(u8, x, y)) {
+        _ = s.list.orderedRemove(i);
+        return;
+    };
+}
+
+fn setTokens(rt: *Runtime, c: *const Call) Error!Value {
+    const t = try bind.self(Tokens, rt, c);
+    const x = try bind.text(rt, c.arg(0));
+    defer x.deinit();
+    try setAttr(t.world, t.id, .none, t.attr, x.s);
+    return .undefined;
+}
+
+// ---- dataset ----------------------------------------------------------------------------------------------------
+
+const Dataset = struct {
+    world: *World,
+    object: *js.Object = undefined,
+    id: NodeId,
+
+    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .keys = keys };
+
+    pub fn trace(t: *Dataset, h: *js.Heap) void {
+        t.world.keepTree(h, t.id);
+    }
+    fn of(o: *js.Object) *Dataset {
+        return @ptrCast(@alignCast(o.data.host.ptr.?));
+    }
+
+    /// `fooBar` → `data-foo-bar`. Null for a name no attribute can have.
+    fn attrOf(rt: *Runtime, k: js.Key) Error!?[]u8 {
+        if (k == .symbol) return null;
+        const t = try bind.text(rt, .{ .string = try rt.keyToString(k) });
+        defer t.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(rt.gpa);
+        try out.appendSlice(rt.gpa, "data-");
+        for (t.s, 0..) |c, i| {
+            if (c == '-' and i + 1 < t.s.len and std.ascii.isLower(t.s[i + 1])) {
+                out.deinit(rt.gpa);
+                return null;
+            }
+            if (std.ascii.isUpper(c)) try out.append(rt.gpa, '-');
+            try out.append(rt.gpa, std.ascii.toLower(c));
+        }
+        return try out.toOwnedSlice(rt.gpa);
+    }
+
+    fn getOwn(rt: *Runtime, o: *js.Object, k: js.Key) Error!?js.Prop {
+        const name = try attrOf(rt, k) orelse return null;
+        defer rt.gpa.free(name);
+        const d = of(o);
+        const v = d.world.doc.attr(d.id, name) orelse return null;
+        return .{ .value = try bind.string(rt, v), .attr = .all };
+    }
+    fn set(rt: *Runtime, o: *js.Object, k: js.Key, v: Value) Error!?bool {
+        if (k == .symbol) return null;
+        const d = of(o);
+        const name = try attrOf(rt, k) orelse return exception.throw(d.world, .SyntaxError, "The name has a hyphen before a lower-case letter", .{});
+        defer rt.gpa.free(name);
+        const t = try bind.text(rt, v);
+        defer t.deinit();
+        try checkName(d.world, name);
+        try setAttr(d.world, d.id, .none, name, t.s);
+        return true;
+    }
+    fn delete(rt: *Runtime, o: *js.Object, k: js.Key) Error!?bool {
+        const name = try attrOf(rt, k) orelse return null;
+        defer rt.gpa.free(name);
+        const d = of(o);
+        if (d.world.doc.attr(d.id, name) == null) return null;
+        try removeAttr(d.world, d.id, .none, name);
+        return true;
+    }
+    fn keys(rt: *Runtime, o: *js.Object, out: *std.ArrayList(js.Key)) Error!void {
+        const d = of(o);
+        for (0..d.world.doc.get(d.id).attrs.len) |i| {
+            const a = d.world.doc.get(d.id).attrs[i];
+            if (a.ns != .none or !std.mem.startsWith(u8, a.name, "data-")) continue;
+            var name: std.ArrayList(u8) = .empty;
+            defer name.deinit(rt.gpa);
+            var up = false;
+            for (a.name[5..], 5..) |c, at| {
+                if (c == '-' and at + 1 < a.name.len and std.ascii.isLower(a.name[at + 1])) {
+                    up = true;
+                    continue;
+                }
+                try name.append(rt.gpa, if (up) std.ascii.toUpper(c) else c);
+                up = false;
+            }
+            try out.append(rt.gpa, try rt.toKeyString(try js.string.fromUtf8(rt, name.items)));
+        }
+    }
+};
+
+pub fn dataset(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    const x = try w.wrap(id);
+    if (x.extra.get(.dataset)) |o| return .{ .object = o };
+    const t = try bind.makeAs(Dataset, w, .DOMStringMap, .{ .world = w, .id = id });
+    x.extra.set(.dataset, t.object);
+    return .{ .object = t.object };
+}
+
+// ---- markup --------------------------------------------------------------------------------------------------------
+
+fn html(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const s = try markup.write(w, try this(rt, c), c.native().magic == 1);
+    defer w.a.free(s);
+    return bind.string(rt, s);
+}
+
+fn setHtml(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    const t = try bind.textOrEmpty(rt, c.arg(0));
+    defer t.deinit();
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    if (c.native().magic == 0) {
+        const n = w.doc.get(id);
+        const into = if (n.content != none) n.content else id;
+        const f = if (t.s.len > 0) try markup.read(w, t.s, id) else none;
+        try node.removeChildren(w, into);
+        if (f != none) try node.insert(w, into, f, none);
+        return .undefined;
+    }
+    const parent = w.doc.get(id).parent;
+    if (parent == none) return .undefined;
+    if (w.doc.get(parent).kind == .document) return exception.throw(w, .NoModificationAllowedError, "The document's element cannot be replaced this way", .{});
+    const f = try markup.read(w, t.s, if (w.doc.get(parent).kind == .fragment) none else parent);
+    const next = w.doc.get(id).next;
+    try node.remove(w, id);
+    try node.insert(w, parent, f, next);
+    return .undefined;
+}
+
+const Place = enum { beforebegin, afterbegin, beforeend, afterend };
+
+/// `insertAdjacentHTML`, `…Element` and `…Text`.
+fn insertAdjacent(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    try bind.need(rt, c, 2);
+    const where = try bind.text(rt, c.args[0]);
+    defer where.deinit();
+    var buf: [12]u8 = undefined;
+    const at = (if (where.s.len > buf.len) null else std.meta.stringToEnum(Place, std.ascii.lowerString(&buf, where.s))) orelse
+        return exception.throw(w, .SyntaxError, "The value provided is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'", .{});
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    const outside = at == .beforebegin or at == .afterend;
+    const what = c.native().magic;
+    const parent = if (outside) w.doc.get(id).parent else id;
+    if (parent == none or (what == 0 and w.doc.get(parent).kind == .document)) {
+        if (what == 0) return exception.throw(w, .NoModificationAllowedError, "The element has no parent element", .{});
+        return .null;
+    }
+    const new = switch (what) {
+        0 => blk: {
+            const t = try bind.text(rt, c.args[1]);
+            defer t.deinit();
+            break :blk try markup.read(w, t.s, if (w.doc.get(parent).kind == .element) parent else none);
+        },
+        1 => blk: {
+            const x = try node.argument(rt, c.args[1]);
+            if (w.doc.get(x).kind != .element) return rt.throwType("parameter 2 is not of type 'Element'", .{});
+            break :blk x;
+        },
+        else => blk: {
+            const t = try bind.text(rt, c.args[1]);
+            defer t.deinit();
+            break :blk try w.pin(try node.grow(w, w.doc.createData(.text, t.s)));
+        },
+    };
+    const n = w.doc.get(id);
+    try node.insert(w, parent, new, switch (at) {
+        .beforebegin => id,
+        .afterbegin => n.first,
+        .beforeend => none,
+        .afterend => n.next,
+    });
+    return if (what == 1) c.args[1] else .undefined;
+}
+
+// ---- the document's part ------------------------------------------------------------------------------------------------
+
+const Create = enum { createElement, createElementNS, createTextNode, createComment, createDocumentFragment, importNode, adoptNode, getElementById, getElementsByName };
+
+fn create(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const doc = try node.this(rt, c);
+    if (w.doc.get(doc).kind != .document) return rt.throwType("Illegal invocation", .{});
+    const what: Create = @enumFromInt(c.native().magic);
+    try bind.need(rt, c, switch (what) {
+        .createDocumentFragment => 0,
+        .createElementNS => 2,
+        else => 1,
+    });
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    switch (what) {
+        .createDocumentFragment => return w.value(try w.pin(try node.grow(w, w.doc.create(.{ .kind = .fragment })))),
+        .createTextNode, .createComment => {
+            const t = try bind.text(rt, c.args[0]);
+            defer t.deinit();
+            return w.value(try w.pin(try node.grow(w, w.doc.createData(if (what == .createComment) .comment else .text, t.s))));
+        },
+        .createElement => {
+            const t = try bind.text(rt, c.args[0]);
+            defer t.deinit();
+            const lower = try std.ascii.allocLowerString(w.a, t.s);
+            defer w.a.free(lower);
+            return w.value(try element(w, .html, lower));
+        },
+        .createElementNS => {
+            const uri: bind.Text = try bind.optionalText(rt, c.args[0]) orelse .{ .s = "", .a = w.a };
+            defer uri.deinit();
+            const t = try bind.text(rt, c.args[1]);
+            defer t.deinit();
+            const ns: dom.Ns = for (std.enums.values(dom.Ns)) |x| {
+                if (std.mem.eql(u8, uri.s, uriOf(x))) break x;
+            } else return exception.throw(w, .NotSupportedError, "Elements in the namespace '{s}' are not supported", .{uri.s[0..@min(uri.s.len, 100)]});
+            const colon = std.mem.indexOfScalar(u8, t.s, ':');
+            return w.value(try element(w, ns, if (colon) |i| t.s[i + 1 ..] else t.s));
+        },
+        .importNode, .adoptNode => {
+            const x = try node.argument(rt, c.args[0]);
+            if (w.doc.get(x).kind == .document) return exception.throw(w, .NotSupportedError, "A document cannot be imported or adopted", .{});
+            if (what == .importNode) return w.value(try node.clone(w, w.doc, x, rt.toBoolean(c.arg(1))));
+            try node.remove(w, x);
+            return c.args[0];
+        },
+        .getElementById => {
+            const t = try bind.text(rt, c.args[0]);
+            defer t.deinit();
+            if (t.s.len == 0) return .null;
+            var x = w.doc.nextInTree(doc, doc);
+            while (x != none) : (x = w.doc.nextInTree(x, doc)) {
+                try rt.tick(1);
+                if (w.doc.get(x).attrs.len > 0) if (w.doc.attr(x, "id")) |v| if (std.mem.eql(u8, v, t.s)) return w.value(x);
+            }
+            return .null;
+        },
+        .getElementsByName => {
+            const t = try bind.text(rt, c.args[0]);
+            defer t.deinit();
+            var found: std.ArrayList(NodeId) = .empty;
+            defer found.deinit(w.a);
+            var x = w.doc.nextInTree(doc, doc);
+            while (x != none) : (x = w.doc.nextInTree(x, doc)) {
+                try rt.tick(1);
+                if (w.doc.get(x).ns == .html) if (w.doc.attr(x, "name")) |v| if (std.mem.eql(u8, v, t.s)) try found.append(w.a, x);
+            }
+            return @import("collection.zig").fixed(w, found.items);
+        },
+    }
+}
+
+/// Pinned.
+fn element(w: *World, ns: dom.Ns, name: []const u8) Error!NodeId {
+    const ok = name.len > 0 and std.mem.indexOfAny(u8, name, space ++ "\x00/>") == null and
+        (std.ascii.isAlphabetic(name[0]) or name[0] == ':' or name[0] == '_' or name[0] >= 0x80);
+    if (!ok) return exception.throw(w, .InvalidCharacterError, "The tag name provided ('{s}') is not a valid name", .{name[0..@min(name.len, 100)]});
+    return w.pin(try node.grow(w, w.doc.createElement(ns, name)));
+}
+
+const Parts = enum { readyState, documentElement, head, body, title, compatMode, characterSet, charset, inputEncoding, contentType, doctype };
+
+fn part(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const d = w.doc;
+    const doc = try node.this(rt, c);
+    if (d.get(doc).kind != .document) return rt.throwType("Illegal invocation", .{});
+    const what: Parts = @enumFromInt(c.native().magic);
+    switch (what) {
+        .compatMode => return bind.name_(rt, if (d.quirks == .quirks) "BackCompat" else "CSS1Compat"),
+        // Pages are turned into UTF-8 as they arrive; what they were written in is not kept.
+        .characterSet, .charset, .inputEncoding => return bind.name_(rt, "UTF-8"),
+        .contentType => return bind.name_(rt, "text/html"),
+        .readyState => return bind.name_(rt, @tagName(w.ready)),
+        .title => {
+            const t = titleOf(d, doc);
+            if (t == none) return bind.string(rt, "");
+            const s = try d.textContent(t, w.a);
+            defer w.a.free(s);
+            var out: std.ArrayList(u8) = .empty;
+            defer out.deinit(w.a);
+            var it = std.mem.tokenizeAny(u8, s, space);
+            while (it.next()) |x| {
+                if (out.items.len > 0) try out.append(w.a, ' ');
+                try out.appendSlice(w.a, x);
+            }
+            return bind.string(rt, out.items);
+        },
+        else => {},
+    }
+    return w.value(childOf(d, doc, what));
+}
+
+fn childOf(d: *const dom.Document, doc: NodeId, what: Parts) NodeId {
+    var x = d.get(doc).first;
+    while (x != none and d.get(x).kind != @as(dom.Kind, if (what == .doctype) .doctype else .element)) x = d.get(x).next;
+    if (x == none or what == .doctype or what == .documentElement) return x;
+    x = if (d.isHtml(x, .html)) d.get(x).first else none;
+    while (x != none) : (x = d.get(x).next) {
+        if (d.isHtml(x, if (what == .head) .head else .body) or (what == .body and d.isHtml(x, .frameset))) break;
+    }
+    return x;
+}
+
+fn titleOf(d: *const dom.Document, doc: NodeId) NodeId {
+    var x = d.nextInTree(doc, doc);
+    while (x != none and !d.isHtml(x, .title)) x = d.nextInTree(x, doc);
+    return x;
+}
+
+fn setTitle(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const doc = try node.this(rt, c);
+    if (w.doc.get(doc).kind != .document) return rt.throwType("Illegal invocation", .{});
+    const t = try bind.text(rt, c.arg(0));
+    defer t.deinit();
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    var x = titleOf(w.doc, doc);
+    if (x == none) {
+        const head = childOf(w.doc, doc, .head);
+        if (head == none) return .undefined;
+        x = try element(w, .html, "title");
+        try node.insert(w, head, x, none);
+    }
+    const s = try w.pin(try node.grow(w, w.doc.createData(.text, t.s)));
+    try node.removeChildren(w, x);
+    try node.insert(w, x, s, none);
+    return .undefined;
+}
+
+// ---- tables ---------------------------------------------------------------------------------------------------------------
+
+fn method(comptime E: type, comptime f: js.NativeFn, comptime name: []const u8, comptime len: u32) bind.Method {
+    return .{ .name = name, .f = f, .len = len, .magic = @intFromEnum(@field(E, name)) };
+}
+
+fn getter(comptime E: type, comptime f: js.NativeFn, comptime name: []const u8) bind.Attribute {
+    return .{ .name = name, .get = f, .magic = @intFromEnum(@field(E, name)) };
+}
+
+pub const attributes = blk: {
+    var list: [reflected.len]bind.Attribute = undefined;
+    for (reflected, 0..) |r, i| list[i] = .{ .name = r[0], .get = reflect, .set = setReflect, .magic = i };
+    const all = list;
+    break :blk all ++ [_]bind.Attribute{
+        getter(Names, names, "tagName"),                                getter(Names, names, "localName"),
+        getter(Names, names, "namespaceURI"),                           getter(Names, names, "prefix"),
+        .{ .name = "classList", .get = classList, .set = setClassList }, .{ .name = "innerHTML", .get = html, .set = setHtml, .magic = 0 },
+        .{ .name = "outerHTML", .get = html, .set = setHtml, .magic = 1 },
+    };
+};
+
+pub const methods = [_]bind.Method{
+    method(ByName, byName, "getAttribute", 1),    method(ByName, byName, "hasAttribute", 1),    method(ByName, byName, "removeAttribute", 1),
+    method(ByName, byName, "setAttribute", 2),    method(ByName, byName, "toggleAttribute", 1), method(ByNs, byNs, "getAttributeNS", 2),
+    method(ByNs, byNs, "hasAttributeNS", 2),      method(ByNs, byNs, "removeAttributeNS", 2),   method(ByNs, byNs, "setAttributeNS", 3),
+    .{ .name = "getAttributeNames", .f = getAttributeNames },
+    .{ .name = "hasAttributes", .f = hasAttributes },
+    .{ .name = "insertAdjacentHTML", .f = insertAdjacent, .len = 2, .magic = 0 },
+    .{ .name = "insertAdjacentElement", .f = insertAdjacent, .len = 2, .magic = 1 },
+    .{ .name = "insertAdjacentText", .f = insertAdjacent, .len = 2, .magic = 2 },
+};
+
+pub const document_attributes = [_]bind.Attribute{
+    getter(Parts, part, "documentElement"), getter(Parts, part, "head"),          getter(Parts, part, "body"),
+    getter(Parts, part, "compatMode"),      getter(Parts, part, "characterSet"),  getter(Parts, part, "charset"),
+    getter(Parts, part, "readyState"),
+    getter(Parts, part, "inputEncoding"),   getter(Parts, part, "contentType"),   getter(Parts, part, "doctype"),
+    .{ .name = "title", .get = part, .set = setTitle, .magic = @intFromEnum(Parts.title) },
+};
+
+pub const document_methods = [_]bind.Method{
+    method(Create, create, "createElement", 1), method(Create, create, "createElementNS", 2),        method(Create, create, "createTextNode", 1),
+    method(Create, create, "createComment", 1), method(Create, create, "createDocumentFragment", 0), method(Create, create, "importNode", 1),
+    method(Create, create, "adoptNode", 1),     method(Create, create, "getElementById", 1),         method(Create, create, "getElementsByName", 1),
+};
+
+pub const interfaces = [_]bind.Interface{
+    .{
+        .id = .DOMTokenList,
+        .attributes = &.{ getter(TokenOp, tokenOp, "length"), .{ .name = "value", .get = tokenOp, .set = setTokens, .magic = @intFromEnum(TokenOp.value) } },
+        .methods = &.{
+            method(TokenOp, tokenOp, "item", 1),   method(TokenOp, tokenOp, "contains", 1), method(TokenOp, tokenOp, "add", 0),     method(TokenOp, tokenOp, "remove", 0),
+            method(TokenOp, tokenOp, "toggle", 1), method(TokenOp, tokenOp, "replace", 2),  method(TokenOp, tokenOp, "toString", 0),
+        },
+        .list = .full,
+    },
+    .{ .id = .DOMStringMap },
+};

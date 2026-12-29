@@ -1,0 +1,721 @@
+//! `Node`, `CharacterData` and `Text`, and what the standard calls the mixins of parents and
+//! children. DOM standard §4.
+
+const std = @import("std");
+const dom = @import("../html/dom.zig");
+const bind = @import("bind.zig");
+const collection = @import("collection.zig");
+const element = @import("element.zig");
+const exception = @import("exception.zig");
+const geometry = @import("geometry.zig");
+const handlers = @import("handlers.zig");
+const select = @import("select.zig");
+const world = @import("world.zig");
+const js = bind.js;
+const World = world.World;
+const Value = js.Value;
+const Runtime = js.Runtime;
+const Call = js.Call;
+const Error = bind.Error;
+const NodeId = dom.NodeId;
+const none = dom.none;
+
+/// The node `this` stands for.
+pub fn this(rt: *Runtime, c: *const Call) Error!NodeId {
+    return (try bind.self(world.Wrap, rt, c)).id;
+}
+
+fn thisKind(rt: *Runtime, c: *const Call, comptime ok: fn (dom.Kind) bool) Error!NodeId {
+    const id = try this(rt, c);
+    if (!ok(bind.ofRuntime(rt).doc.get(id).kind)) return rt.throwType("Illegal invocation", .{});
+    return id;
+}
+
+fn isText(k: dom.Kind) bool {
+    return k == .text or k == .comment or k == .pi;
+}
+fn isOnlyText(k: dom.Kind) bool {
+    return k == .text;
+}
+fn isParent(k: dom.Kind) bool {
+    return k == .element or k == .document or k == .fragment;
+}
+
+pub fn argument(rt: *Runtime, v: Value) Error!NodeId {
+    return (bind.cast(world.Wrap, v) orelse return rt.throwType("The argument is not of type 'Node'", .{})).id;
+}
+
+/// Errors of the document as a script sees them.
+pub fn grow(w: *World, r: anytype) Error!@typeInfo(@TypeOf(r)).error_union.payload {
+    return r catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooManyNodes => w.rt.throwRange("The page has too many nodes", .{}),
+    };
+}
+
+// ---- changing the tree --------------------------------------------------------------------------------
+
+/// "Ensure pre-insertion validity". `replaced` is the child that makes room, if any.
+fn validate(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: NodeId) Error!void {
+    const d = w.doc;
+    const p = d.get(parent);
+    const n = d.get(node);
+    if (!isParent(p.kind)) return exception.throw(w, .HierarchyRequestError, "This node type does not support children", .{});
+    // Templates count: their contents may not hold the template.
+    // Without children it can only be the parent itself, and that spares most insertions the walk.
+    const holds_nothing = n.first == none and n.content == none;
+    if (holds_nothing and parent == node) return exception.throw(w, .HierarchyRequestError, "The new child contains the parent", .{});
+    var up = if (holds_nothing) none else parent;
+    while (up != none) : (up = if (d.get(up).parent != none) d.get(up).parent else d.get(up).host) {
+        try w.rt.tick(1);
+        if (up == node) return exception.throw(w, .HierarchyRequestError, "The new child contains the parent", .{});
+    }
+    const ref = if (replaced != none) replaced else before;
+    if (ref != none and d.get(ref).parent != parent) return exception.throw(w, .NotFoundError, "The reference node is not a child of this node", .{});
+    if (n.kind == .document or (n.kind == .text and p.kind == .document) or (n.kind == .doctype and p.kind != .document))
+        return exception.throw(w, .HierarchyRequestError, "This node may not be inserted here", .{});
+    if (p.kind != .document) return;
+
+    // A document has one element and one doctype, in that order.
+    var elements: usize = @intFromBool(n.kind == .element);
+    var doctypes: usize = @intFromBool(n.kind == .doctype);
+    if (n.kind == .fragment) {
+        var c = n.first;
+        while (c != none) : (c = d.get(c).next) switch (d.get(c).kind) {
+            .element => elements += 1,
+            .text => elements += 2,
+            else => {},
+        };
+    }
+    if (elements + doctypes == 0) return;
+    const bringing_element = elements > 0;
+    var passed = false;
+    var c = p.first;
+    while (c != none) : (c = d.get(c).next) {
+        if (c == ref) passed = true;
+        if (c == replaced) continue;
+        switch (d.get(c).kind) {
+            .element => {
+                elements += 1;
+                if (!bringing_element and !passed) doctypes += 1;
+            },
+            .doctype => {
+                doctypes += 1;
+                if (bringing_element and passed) elements += 1;
+            },
+            else => {},
+        }
+    }
+    if ((bringing_element and elements > 1) or (!bringing_element and doctypes > 1))
+        return exception.throw(w, .HierarchyRequestError, "A document has one element and one doctype before it", .{});
+}
+
+pub fn remove(w: *World, id: NodeId) Error!void {
+    if (w.doc.get(id).parent == none) return;
+    w.doc.detach(id);
+    w.version += 1;
+}
+
+/// Insert a node, or the children of a fragment, that `validate` has passed.
+fn place(w: *World, parent: NodeId, node: NodeId, before: NodeId) Error!void {
+    const d = w.doc;
+    if (d.get(node).kind == .fragment) {
+        while (d.get(node).first != none) {
+            try w.rt.tick(1);
+            const c = d.get(node).first;
+            d.detach(c);
+            d.insert(parent, c, before);
+        }
+    } else {
+        d.detach(node);
+        d.insert(parent, node, before);
+    }
+    w.version += 1;
+}
+
+pub fn insert(w: *World, parent: NodeId, node: NodeId, before_in: NodeId) Error!void {
+    try validate(w, parent, node, before_in, none);
+    const before = if (before_in == node) w.doc.get(node).next else before_in;
+    try place(w, parent, node, before);
+}
+
+pub fn removeChildren(w: *World, parent: NodeId) Error!void {
+    while (w.doc.get(parent).first != none) {
+        try w.rt.tick(1);
+        w.doc.detach(w.doc.get(parent).first);
+    }
+    w.version += 1;
+}
+
+/// Nodes and strings as one node. The result is pinned by the caller's bracket.
+fn gather(w: *World, args: []const Value) Error!NodeId {
+    const d = w.doc;
+    if (args.len == 1) return one(w, args[0]);
+    const f = try w.pin(try grow(w, d.create(.{ .kind = .fragment })));
+    for (args) |v| {
+        const x = try one(w, v);
+        try validate(w, f, x, none, none);
+        try place(w, f, x, none);
+    }
+    return f;
+}
+
+fn one(w: *World, v: Value) Error!NodeId {
+    if (bind.cast(world.Wrap, v)) |x| return w.pin(x.id);
+    const t = try bind.text(w.rt, v);
+    defer t.deinit();
+    return w.pin(try grow(w, w.doc.createData(.text, t.s)));
+}
+
+// ---- Node ----------------------------------------------------------------------------------------------
+
+const Get = enum { nodeType, nodeName, isConnected, ownerDocument, parentNode, parentElement, firstChild, lastChild, previousSibling, nextSibling, nodeValue, textContent };
+
+pub fn nameOf(w: *World, id: NodeId) Error!Value {
+    const n = w.doc.get(id);
+    return switch (n.kind) {
+        .text => bind.name_(w.rt, "#text"),
+        .comment => bind.name_(w.rt, "#comment"),
+        .document => bind.name_(w.rt, "#document"),
+        .fragment => bind.name_(w.rt, "#document-fragment"),
+        .doctype, .pi => bind.name_(w.rt, n.data),
+        .element => {
+            if (n.ns != .html) return bind.name_(w.rt, n.data);
+            var buf: [64]u8 = undefined;
+            if (n.data.len <= buf.len) return bind.name_(w.rt, std.ascii.upperString(&buf, n.data));
+            const s = try std.ascii.allocUpperString(w.a, n.data);
+            defer w.a.free(s);
+            return bind.string(w.rt, s);
+        },
+        .free => unreachable,
+    };
+}
+
+fn root(w: *World, id: NodeId) Error!NodeId {
+    var x = id;
+    while (w.doc.get(x).parent != none) : (x = w.doc.get(x).parent) try w.rt.tick(1);
+    return x;
+}
+
+fn get(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    const n = w.doc.get(id);
+    switch (@as(Get, @enumFromInt(c.native().magic))) {
+        .nodeType => return bind.number(@as(u32, switch (n.kind) {
+            .element => 1,
+            .text => 3,
+            .pi => 7,
+            .comment => 8,
+            .document => 9,
+            .doctype => 10,
+            .fragment => 11,
+            .free => unreachable,
+        })),
+        .nodeName => return nameOf(w, id),
+        .isConnected => return bind.boolean(try root(w, id) == dom.Document.root),
+        .ownerDocument => return if (n.kind == .document) .null else w.value(dom.Document.root),
+        .parentNode => return w.value(n.parent),
+        .parentElement => return if (n.parent != none and w.doc.get(n.parent).kind == .element) w.value(n.parent) else .null,
+        .firstChild => return w.value(n.first),
+        .lastChild => return w.value(n.last),
+        .previousSibling => return w.value(n.prev),
+        .nextSibling => return w.value(n.next),
+        .nodeValue => return dataOf(w, id),
+        .textContent => {
+            if (!isParent(n.kind)) return dataOf(w, id);
+            if (n.kind == .document) return .null;
+            const s = try w.doc.textContent(id, w.a);
+            defer w.a.free(s);
+            try rt.tick(s.len / 8);
+            return bind.string(rt, s);
+        },
+    }
+}
+
+fn dataOf(w: *World, id: NodeId) Error!Value {
+    const n = w.doc.get(id);
+    return if (isText(n.kind)) bind.string(w.rt, content(n)) else .null;
+}
+
+/// The text of a node: a processing instruction keeps its target in `data`.
+fn content(n: *const dom.Node) []const u8 {
+    return if (n.kind == .pi) n.extra else n.data;
+}
+
+pub fn setContent(w: *World, id: NodeId, s: []const u8) Error!void {
+    try w.rt.tick(s.len / 8);
+    try grow(w, if (w.doc.get(id).kind == .pi) w.doc.setExtra(id, s) else w.doc.setData(id, s));
+    w.version += 1;
+}
+
+fn set(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    const t = try bind.textOrEmpty(rt, if (c.arg(0) == .undefined) .null else c.arg(0));
+    defer t.deinit();
+    const kind = w.doc.get(id).kind;
+    if (isText(kind)) {
+        try setContent(w, id, t.s);
+    } else if (c.native().magic == @intFromEnum(Get.textContent) and (kind == .element or kind == .fragment)) {
+        const m = w.pins.items.len;
+        defer w.pins.shrinkRetainingCapacity(m);
+        const new = if (t.s.len > 0) try w.pin(try grow(w, w.doc.createData(.text, t.s))) else none;
+        try removeChildren(w, id);
+        if (new != none) try place(w, id, new, none);
+    }
+    return .undefined;
+}
+
+const Change = enum { appendChild, insertBefore, replaceChild, removeChild };
+
+fn change(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    const what: Change = @enumFromInt(c.native().magic);
+    try bind.need(rt, c, if (what == .insertBefore or what == .replaceChild) 2 else 1);
+    const x = try argument(rt, c.args[0]);
+    switch (what) {
+        .appendChild => try insert(w, id, x, none),
+        .insertBefore => try insert(w, id, x, if (c.args[1].isNullish()) none else try argument(rt, c.args[1])),
+        .removeChild => {
+            if (w.doc.get(x).parent != id) return exception.throw(w, .NotFoundError, "The node to be removed is not a child of this node", .{});
+            try remove(w, x);
+        },
+        .replaceChild => {
+            const old = try argument(rt, c.args[1]);
+            try validate(w, id, x, none, old);
+            const next = w.doc.get(old).next;
+            const before = if (next == x) w.doc.get(x).next else next;
+            if (x != old) {
+                try remove(w, old);
+                try place(w, id, x, before);
+            }
+            return c.args[1];
+        },
+    }
+    return c.args[0];
+}
+
+const Ask = enum { hasChildNodes, contains, isSameNode, isEqualNode, getRootNode, compareDocumentPosition };
+
+fn ask(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const d = w.doc;
+    const id = try this(rt, c);
+    const what: Ask = @enumFromInt(c.native().magic);
+    switch (what) {
+        .hasChildNodes => return bind.boolean(d.get(id).first != none),
+        .getRootNode => return w.value(try root(w, id)),
+        else => {},
+    }
+    if (c.arg(0).isNullish() and what != .compareDocumentPosition) return bind.boolean(false);
+    const other = try argument(rt, c.arg(0));
+    switch (what) {
+        .isSameNode => return bind.boolean(other == id),
+        .contains => {
+            var x = other;
+            while (x != none and x != id) : (x = d.get(x).parent) try rt.tick(1);
+            return bind.boolean(x == id);
+        },
+        .isEqualNode => return bind.boolean(try equal(w, id, other)),
+        .compareDocumentPosition => return bind.number(try compare(w, id, other)),
+        .hasChildNodes, .getRootNode => unreachable,
+    }
+}
+
+fn sameNode(a: *const dom.Node, b: *const dom.Node) bool {
+    const eql = std.mem.eql;
+    if (a.kind != b.kind or a.ns != b.ns or a.attrs.len != b.attrs.len) return false;
+    if (!eql(u8, a.data, b.data) or !eql(u8, a.extra, b.extra) or !eql(u8, a.extra2, b.extra2)) return false;
+    for (a.attrs) |x| {
+        for (b.attrs) |y| {
+            if (x.ns == y.ns and eql(u8, x.name, y.name) and eql(u8, x.value, y.value)) break;
+        } else return false;
+    }
+    return true;
+}
+
+fn equal(w: *World, a: NodeId, b: NodeId) Error!bool {
+    const d = w.doc;
+    var x = a;
+    var y = b;
+    while (true) {
+        const p = d.get(x);
+        const q = d.get(y);
+        try w.rt.tick(1 + p.attrs.len * q.attrs.len + p.data.len / 8);
+        if (!sameNode(p, q) or (p.first == none) != (q.first == none)) return false;
+        if (p.first != none) {
+            x = p.first;
+            y = q.first;
+            continue;
+        }
+        while (x != a and d.get(x).next == none and d.get(y).next == none) {
+            x = d.get(x).parent;
+            y = d.get(y).parent;
+        }
+        if (x == a) return true;
+        x = d.get(x).next;
+        y = d.get(y).next;
+        if (x == none or y == none) return false;
+    }
+}
+
+/// DOCUMENT_POSITION_… of `other` as seen from `id`.
+fn compare(w: *World, id: NodeId, other: NodeId) Error!u32 {
+    const d = w.doc;
+    if (id == other) return 0;
+    const depth = struct {
+        fn f(x: *World, start: NodeId) Error!usize {
+            var n: usize = 0;
+            var i = start;
+            while (x.doc.get(i).parent != none) : (i = x.doc.get(i).parent) {
+                try x.rt.tick(1);
+                n += 1;
+            }
+            return n;
+        }
+    }.f;
+    var a = id;
+    var b = other;
+    const da = try depth(w, a);
+    const db = try depth(w, b);
+    for (0..da -| db) |_| a = d.get(a).parent;
+    for (0..db -| da) |_| b = d.get(b).parent;
+    // 8 contains, 16 contained by, 2 preceding, 4 following
+    if (a == b) return if (da > db) 8 | 2 else 16 | 4;
+    while (d.get(a).parent != d.get(b).parent) {
+        a = d.get(a).parent;
+        b = d.get(b).parent;
+    }
+    // Apart; the order need only be the same each time.
+    if (d.get(a).parent == none) return 1 | 32 | @as(u32, if (b < a) 2 else 4);
+    var x = d.get(a).next;
+    while (x != none) : (x = d.get(x).next) {
+        try w.rt.tick(1);
+        if (x == b) return 4;
+    }
+    return 2;
+}
+
+fn cloneNode(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    if (w.doc.get(id).kind == .document) return exception.throw(w, .NotSupportedError, "Documents cannot be cloned", .{});
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    return w.value(try clone(w, w.doc, id, rt.toBoolean(c.arg(0))));
+}
+
+/// Copy a node, and with `deep` all in it, from `from`, which may be another document. The copy is
+/// pinned. Template contents are copied with their template.
+pub fn clone(w: *World, from: *const dom.Document, src: NodeId, deep: bool) Error!NodeId {
+    const Pair = struct { src: NodeId, copy: NodeId };
+    const top = try w.pin(try grow(w, w.doc.copyNode(from, src)));
+    var todo: std.ArrayList(Pair) = .empty;
+    defer todo.deinit(w.a);
+    if (deep) try todo.append(w.a, .{ .src = src, .copy = top });
+    while (todo.pop()) |p| {
+        const inside = from.get(p.src).content;
+        if (inside != none and w.doc.get(p.copy).content != none) try todo.append(w.a, .{ .src = inside, .copy = w.doc.get(p.copy).content });
+        // Walk down and up again without a stack: markup may be nested as deep as a script likes.
+        var s = p.src;
+        var t = p.copy;
+        while (true) {
+            if (from.get(s).first != none) {
+                s = from.get(s).first;
+            } else {
+                while (s != p.src and from.get(s).next == none) {
+                    s = from.get(s).parent;
+                    t = w.doc.get(t).parent;
+                }
+                if (s == p.src) break;
+                s = from.get(s).next;
+                t = w.doc.get(t).parent;
+            }
+            try w.rt.tick(4);
+            const n = try grow(w, w.doc.copyNode(from, s));
+            w.doc.append(t, n);
+            t = n;
+            const c = from.get(s).content;
+            if (c != none and w.doc.get(n).content != none) try todo.append(w.a, .{ .src = c, .copy = w.doc.get(n).content });
+        }
+    }
+    return top;
+}
+
+fn normalize(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const d = w.doc;
+    const top = try this(rt, c);
+    var x = d.nextInTree(top, top);
+    while (x != none) {
+        try rt.tick(1);
+        if (d.get(x).kind != .text) {
+            x = d.nextInTree(x, top);
+            continue;
+        }
+        if (d.get(x).data.len == 0) {
+            const next = d.nextSkippingChildren(x, top);
+            try remove(w, x);
+            x = next;
+            continue;
+        }
+        while (d.get(x).next != none and d.get(d.get(x).next).kind == .text) {
+            const y = d.get(x).next;
+            try rt.tick(1 + d.get(y).data.len / 8);
+            try grow(w, d.appendData(x, d.get(y).data));
+            try remove(w, y);
+        }
+        x = d.nextInTree(x, top);
+    }
+    return .undefined;
+}
+
+// ---- mixins ---------------------------------------------------------------------------------------------
+
+const Mix = enum { append, prepend, replaceChildren, before, after, replaceWith, remove };
+
+pub fn mix(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const d = w.doc;
+    const id = try this(rt, c);
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    const what: Mix = @enumFromInt(c.native().magic);
+    switch (what) {
+        .remove => {
+            try remove(w, id);
+            return .undefined;
+        },
+        .append, .prepend, .replaceChildren => {
+            if (!isParent(d.get(id).kind)) return rt.throwType("Illegal invocation", .{});
+            const x = try gather(w, c.args);
+            if (what == .replaceChildren) {
+                try validate(w, id, x, none, none);
+                try removeChildren(w, id);
+            }
+            try insert(w, id, x, if (what == .prepend) d.get(id).first else none);
+            return .undefined;
+        },
+        .before, .after, .replaceWith => {},
+    }
+    const parent = d.get(id).parent;
+    if (parent == none) return .undefined;
+    // The nearest sibling that is not itself among the arguments.
+    var near = if (what == .before) d.get(id).prev else d.get(id).next;
+    while (near != none) : (near = if (what == .before) d.get(near).prev else d.get(near).next) {
+        try rt.tick(c.args.len);
+        for (c.args) |v| {
+            if (bind.cast(world.Wrap, v)) |x| if (x.id == near) break;
+        } else break;
+    }
+    const x = try gather(w, c.args);
+    switch (what) {
+        .before => try insert(w, parent, x, if (near == none) d.get(parent).first else d.get(near).next),
+        .after => try insert(w, parent, x, near),
+        .replaceWith => if (d.get(id).parent == parent) {
+            try validate(w, parent, x, none, id);
+            if (x != id) {
+                try remove(w, id);
+                try place(w, parent, x, near);
+            }
+        } else try insert(w, parent, x, near),
+        else => unreachable,
+    }
+    return .undefined;
+}
+
+fn mixin(comptime what: Mix) bind.Method {
+    return .{ .name = @tagName(what), .f = mix, .magic = @intFromEnum(what) };
+}
+
+pub const child_methods = [_]bind.Method{ mixin(.before), mixin(.after), mixin(.replaceWith), mixin(.remove) };
+pub const parent_methods = [_]bind.Method{ mixin(.append), mixin(.prepend), mixin(.replaceChildren) };
+
+// ---- CharacterData ----------------------------------------------------------------------------------------
+
+/// Bytes of `s` before its UTF-16 unit `at`, which is at most its length. A place inside a
+/// surrogate pair counts as the one before it: the page's text is UTF-8 and has no halves.
+fn byteAt(s: []const u8, at: usize) usize {
+    var units: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const n = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+        units += if (n == 4) 2 else 1;
+        if (units > at) return i;
+        i = @min(i + n, s.len);
+    }
+    return s.len;
+}
+
+fn units16(s: []const u8) usize {
+    var n: usize = 0;
+    for (s) |b| {
+        if (b & 0xc0 != 0x80) n += 1;
+        if (b >= 0xf0) n += 1;
+    }
+    return n;
+}
+
+const Edit = enum { data, length, substringData, appendData, insertData, deleteData, replaceData };
+
+fn edit(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try thisKind(rt, c, isText);
+    const what: Edit = @enumFromInt(c.native().magic);
+    try bind.need(rt, c, switch (what) {
+        .data, .length => 0,
+        .appendData => 1,
+        .substringData, .insertData, .deleteData => 2,
+        .replaceData => 3,
+    });
+    const has_range = what != .data and what != .length and what != .appendData;
+    const at: usize = if (has_range) try rt.toUint32(c.args[0]) else 0;
+    const count: usize = if (what == .substringData or what == .deleteData or what == .replaceData) try rt.toUint32(c.args[1]) else 0;
+    const new: ?bind.Text = switch (what) {
+        .appendData, .insertData, .replaceData => try bind.text(rt, c.args[c.args.len -| 1]),
+        else => null,
+    };
+    defer if (new) |t| t.deinit();
+    // The conversions above may have run a script, so the text is looked at only now.
+    const s = content(w.doc.get(id));
+    try rt.tick(s.len / 8);
+    const len = units16(s);
+    if (what == .length) return bind.number(len);
+    if (what == .data) return bind.string(rt, s);
+    if (at > len) return exception.throw(w, .IndexSizeError, "The offset {d} is larger than the node's length ({d})", .{ at, len });
+    const from = if (what == .appendData) s.len else byteAt(s, at);
+    const to = if (what == .appendData) s.len else byteAt(s, @min(at + count, len));
+    if (what == .substringData) return bind.string(rt, s[from..to]);
+    const out = try std.mem.concat(w.a, u8, &.{ s[0..from], if (new) |t| t.s else "", s[to..] });
+    defer w.a.free(out);
+    try setContent(w, id, out);
+    return .undefined;
+}
+
+fn setData(rt: *Runtime, c: *const Call) Error!Value {
+    const id = try thisKind(rt, c, isText);
+    const t = try bind.textOrEmpty(rt, c.arg(0));
+    defer t.deinit();
+    try setContent(bind.ofRuntime(rt), id, t.s);
+    return .undefined;
+}
+
+fn splitText(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try thisKind(rt, c, isOnlyText);
+    try bind.need(rt, c, 1);
+    const at = try rt.toUint32(c.args[0]);
+    const s = w.doc.get(id).data;
+    if (at > units16(s)) return exception.throw(w, .IndexSizeError, "The offset is larger than the node's length", .{});
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    const cut = byteAt(s, at);
+    const new = try w.pin(try grow(w, w.doc.createData(.text, s[cut..])));
+    const head = try w.a.dupe(u8, w.doc.get(id).data[0..cut]);
+    defer w.a.free(head);
+    const n = w.doc.get(id);
+    if (n.parent != none) try place(w, n.parent, new, n.next);
+    try setContent(w, id, head);
+    return w.value(new);
+}
+
+fn wholeText(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const d = w.doc;
+    var x = try thisKind(rt, c, isOnlyText);
+    while (d.get(x).prev != none and d.get(d.get(x).prev).kind == .text) : (x = d.get(x).prev) try rt.tick(1);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(w.a);
+    while (x != none and d.get(x).kind == .text) : (x = d.get(x).next) {
+        try rt.tick(1 + d.get(x).data.len / 8);
+        try out.appendSlice(w.a, d.get(x).data);
+    }
+    return bind.string(rt, out.items);
+}
+
+fn constructData(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const kind: dom.Kind = @enumFromInt(c.native().magic);
+    const proto = try bind.protoFor(w, c, if (kind == .text) .Text else if (kind == .comment) .Comment else .DocumentFragment);
+    try rt.heap.root(&proto.cell);
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    const id = if (kind == .fragment) try w.pin(try grow(w, w.doc.create(.{ .kind = .fragment }))) else blk: {
+        const t: bind.Text = if (c.arg(0) == .undefined) .{ .s = "", .a = w.a } else try bind.text(rt, c.arg(0));
+        defer t.deinit();
+        break :blk try w.pin(try grow(w, w.doc.createData(kind, t.s)));
+    };
+    const x = try w.wrap(id);
+    if (x.base.object.proto != proto) _ = try x.base.object.setProto(rt, proto);
+    return .{ .object = x.base.object };
+}
+
+// ---- tables -----------------------------------------------------------------------------------------------
+
+fn attributes(comptime E: type, comptime getter: js.NativeFn, comptime names: []const []const u8) []const bind.Attribute {
+    var out: [names.len]bind.Attribute = undefined;
+    for (names, 0..) |n, i| out[i] = .{ .name = n, .get = getter, .magic = @intFromEnum(@field(E, n)) };
+    const list = out;
+    return &list;
+}
+
+fn methods(comptime E: type, comptime f: js.NativeFn, comptime names: []const struct { []const u8, u32 }) []const bind.Method {
+    var out: [names.len]bind.Method = undefined;
+    for (names, 0..) |n, i| out[i] = .{ .name = n[0], .f = f, .len = n[1], .magic = @intFromEnum(@field(E, n[0])) };
+    const list = out;
+    return &list;
+}
+
+pub const interfaces = [_]bind.Interface{
+    .{
+        .id = .Node,
+        .parent = .EventTarget,
+        .attributes = attributes(Get, get, &.{ "nodeType", "nodeName", "isConnected", "ownerDocument", "parentNode", "parentElement", "firstChild", "lastChild", "previousSibling", "nextSibling" }) ++ [_]bind.Attribute{
+            .{ .name = "childNodes", .get = collection.childNodes },
+            .{ .name = "nodeValue", .get = get, .set = set, .magic = @intFromEnum(Get.nodeValue) },
+            .{ .name = "textContent", .get = get, .set = set, .magic = @intFromEnum(Get.textContent) },
+        },
+        .methods = methods(Change, change, &.{ .{ "appendChild", 1 }, .{ "insertBefore", 2 }, .{ "replaceChild", 2 }, .{ "removeChild", 1 } }) ++
+            methods(Ask, ask, &.{ .{ "hasChildNodes", 0 }, .{ "contains", 1 }, .{ "isSameNode", 1 }, .{ "isEqualNode", 1 }, .{ "getRootNode", 0 }, .{ "compareDocumentPosition", 1 } }) ++
+            [_]bind.Method{ .{ .name = "cloneNode", .f = cloneNode }, .{ .name = "normalize", .f = normalize } },
+        .constants = &.{
+            .{ "ELEMENT_NODE", 1 },       .{ "ATTRIBUTE_NODE", 2 },          .{ "TEXT_NODE", 3 },
+            .{ "CDATA_SECTION_NODE", 4 }, .{ "ENTITY_REFERENCE_NODE", 5 },   .{ "ENTITY_NODE", 6 },
+            .{ "PROCESSING_INSTRUCTION_NODE", 7 }, .{ "COMMENT_NODE", 8 },   .{ "DOCUMENT_NODE", 9 },
+            .{ "DOCUMENT_TYPE_NODE", 10 }, .{ "DOCUMENT_FRAGMENT_NODE", 11 }, .{ "NOTATION_NODE", 12 },
+            .{ "DOCUMENT_POSITION_DISCONNECTED", 1 }, .{ "DOCUMENT_POSITION_PRECEDING", 2 }, .{ "DOCUMENT_POSITION_FOLLOWING", 4 },
+            .{ "DOCUMENT_POSITION_CONTAINS", 8 }, .{ "DOCUMENT_POSITION_CONTAINED_BY", 16 }, .{ "DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC", 32 },
+        },
+    },
+    .{
+        .id = .CharacterData,
+        .parent = .Node,
+        .attributes = &[_]bind.Attribute{
+            .{ .name = "data", .get = edit, .set = setData, .magic = @intFromEnum(Edit.data) },
+            .{ .name = "length", .get = edit, .magic = @intFromEnum(Edit.length) },
+        } ++ collection.sibling_attributes,
+        .methods = methods(Edit, edit, &.{ .{ "substringData", 2 }, .{ "appendData", 1 }, .{ "insertData", 2 }, .{ "deleteData", 2 }, .{ "replaceData", 3 } }) ++ child_methods,
+    },
+    .{
+        .id = .Text,
+        .parent = .CharacterData,
+        .construct = constructData,
+        .construct_magic = @intFromEnum(dom.Kind.text),
+        .attributes = &.{.{ .name = "wholeText", .get = wholeText }},
+        .methods = &.{.{ .name = "splitText", .f = splitText, .len = 1 }},
+    },
+    .{ .id = .Comment, .parent = .CharacterData, .construct = constructData, .construct_magic = @intFromEnum(dom.Kind.comment) },
+    .{ .id = .ProcessingInstruction, .parent = .CharacterData },
+    .{ .id = .DocumentType, .parent = .Node, .methods = &child_methods },
+    .{ .id = .DocumentFragment, .parent = .Node, .construct = constructData, .construct_magic = @intFromEnum(dom.Kind.fragment), .attributes = &collection.parent_attributes, .methods = &(parent_methods ++ select.parent_methods) },
+    .{ .id = .Document, .parent = .Node, .attributes = &(collection.parent_attributes ++ element.document_attributes ++ handlers.for_document), .methods = &(parent_methods ++ select.parent_methods ++ collection.search_methods ++ element.document_methods) },
+    .{ .id = .HTMLDocument, .parent = .Document },
+    .{
+        .id = .Element,
+        .parent = .Node,
+        .attributes = &(collection.parent_attributes ++ collection.sibling_attributes ++ element.attributes ++ geometry.attributes),
+        .methods = &(parent_methods ++ child_methods ++ select.parent_methods ++ select.element_methods ++ collection.search_methods ++ element.methods ++ geometry.methods),
+    },
+};

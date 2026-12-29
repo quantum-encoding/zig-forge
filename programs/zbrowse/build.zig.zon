@@ -9,5 +9,6 @@
         .zfont = .{ .path = "../zfont" },
         .zwin = .{ .path = "../zwin" },
         .http_sentinel = .{ .path = "../http_sentinel" },
+        .zig_js = .{ .path = "../zig_js" },
     },
 }

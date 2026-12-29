@@ -1,0 +1,593 @@
+//! Scripts against pages, without a window, a network or files.
+
+const std = @import("std");
+const dom = @import("../html/dom.zig");
+const parser = @import("../html/parser.zig");
+const bind = @import("bind.zig");
+const events = @import("events.zig");
+const host = @import("host.zig");
+const interfaces = @import("interfaces.zig");
+const World = @import("world.zig").World;
+const js = bind.js;
+const testing = std.testing;
+const NodeId = dom.NodeId;
+
+const Page = struct {
+    arena: std.heap.ArenaAllocator,
+    prng: std.Random.DefaultPrng = .init(1),
+    time: f64 = 0,
+    doc: dom.Document,
+    world: World,
+    errors: usize = 0,
+    log: std.ArrayList(u8) = .empty,
+
+    fn open(html: []const u8, stress: bool) !*Page {
+        const p = try testing.allocator.create(Page);
+        errdefer testing.allocator.destroy(p);
+        p.* = .{ .arena = .init(testing.allocator), .doc = undefined, .world = undefined };
+        errdefer p.arena.deinit();
+        p.doc = try parser.parse(p.arena.allocator(), testing.allocator, html, .{ .scripting = true });
+        try p.world.init(testing.allocator, &p.doc, .{ .ctx = p, .now = now, .spent = now, .random = random, .post = post });
+        errdefer p.world.deinit();
+        p.world.on_error = onError;
+        const rt = p.world.rt;
+        rt.enter();
+        defer rt.leave();
+        try interfaces.install(&p.world);
+        rt.heap.stress = stress;
+        // Stands in for `document` until there is one: `node('id')`, `cut(node)`, `put(node, node)`.
+        try bind.putMethod(rt, rt.realm.global, .{ .name = "node", .f = node });
+        try bind.putMethod(rt, rt.realm.global, .{ .name = "cut", .f = cut });
+        try bind.putMethod(rt, rt.realm.global, .{ .name = "put", .f = put });
+        try bind.putMethod(rt, rt.realm.global, .{ .name = "gc", .f = gc });
+        return p;
+    }
+
+    fn close(p: *Page) void {
+        p.log.deinit(testing.allocator);
+        p.world.deinit();
+        p.arena.deinit();
+        testing.allocator.destroy(p);
+    }
+
+    fn of(ctx: *anyopaque) *Page {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn now(ctx: *anyopaque) f64 {
+        return of(ctx).time;
+    }
+    fn random(ctx: *anyopaque, out: []u8) void {
+        of(ctx).prng.random().bytes(out);
+    }
+    fn post(ctx: *anyopaque, m: host.Message) error{OutOfMemory}!void {
+        if (m != .log) return;
+        const l = &of(ctx).log;
+        try l.print(testing.allocator, "{s}{d}:{s}\n", .{ @tagName(m.log.level)[0..1], m.log.line, m.log.text });
+    }
+
+    fn expectLog(p: *Page, want: []const u8) !void {
+        defer p.log.clearRetainingCapacity();
+        try testing.expectEqualStrings(want, p.log.items);
+    }
+    fn onError(w: *World, v: js.Value) bind.Error!void {
+        const p: *Page = @fieldParentPtr("world", w);
+        p.errors += 1;
+        const s = try bind.text(w.rt, v);
+        defer s.deinit();
+        if (!std.mem.startsWith(u8, s.s, "Error: expected")) std.debug.print("uncaught: {s}\n", .{s.s});
+    }
+
+    fn node(rt: *js.Runtime, c: *const js.Call) bind.Error!js.Value {
+        const w = bind.ofRuntime(rt);
+        const t = try bind.text(rt, c.arg(0));
+        defer t.deinit();
+        for (w.doc.nodes.items, 0..) |*n, i| {
+            if (n.kind != .element) continue;
+            const id = w.doc.attr(@intCast(i), "id") orelse continue;
+            if (std.mem.eql(u8, id, t.s)) return w.value(@intCast(i));
+        }
+        return .null;
+    }
+    fn idOf(v: js.Value) NodeId {
+        return bind.cast(@import("world.zig").Wrap, v).?.id;
+    }
+    fn cut(rt: *js.Runtime, c: *const js.Call) bind.Error!js.Value {
+        bind.ofRuntime(rt).doc.detach(idOf(c.arg(0)));
+        return .undefined;
+    }
+    fn put(rt: *js.Runtime, c: *const js.Call) bind.Error!js.Value {
+        const d = bind.ofRuntime(rt).doc;
+        d.detach(idOf(c.arg(1)));
+        d.append(idOf(c.arg(0)), idOf(c.arg(1)));
+        return .undefined;
+    }
+    fn gc(rt: *js.Runtime, _: *const js.Call) bind.Error!js.Value {
+        rt.heap.collect();
+        return .undefined;
+    }
+
+    fn run(p: *Page, src: []const u8, want: []const u8) !void {
+        const rt = p.world.rt;
+        rt.enter();
+        defer rt.leave();
+        const v = js.evalScript(rt, src) catch |e| {
+            if (e != error.Throw) return e;
+            const s = try bind.text(rt, try rt.catchValue());
+            defer s.deinit();
+            std.debug.print("{s}\nthrew {s}\n", .{ src, s.s });
+            return error.ScriptThrew;
+        };
+        try rt.rootValue(v);
+        try p.world.checkpoint();
+        const s = try bind.text(rt, v);
+        defer s.deinit();
+        try testing.expectEqualStrings(want, s.s);
+    }
+};
+
+const small = "<!doctype html><body id=body><div id=a><p id=b><span id=c>x</span></p></div><template id=t><i id=i></i></template>";
+
+test "an element is the same object each time, and keeps what a script puts on it" {
+    for ([_]bool{ false, true }) |stress| {
+        const p = try Page.open(small, stress);
+        defer p.close();
+        try p.run("node('a').mark = 7; gc(); node('a') === node('a') && node('a').mark", "7");
+        try p.run("[node('a') instanceof HTMLDivElement, node('b') instanceof HTMLParagraphElement, node('a') instanceof Node, node('a') instanceof EventTarget, Object.prototype.toString.call(node('c'))].join()", "true,true,true,true,[object HTMLSpanElement]");
+        try p.run("try { new HTMLDivElement() } catch (e) { String(e) }", "TypeError: Illegal constructor");
+        try p.run("try { EventTarget.prototype.addEventListener.call({}, 'x', null) } catch (e) { String(e) }", "TypeError: Illegal invocation");
+    }
+}
+
+test "nodes live while something can reach them, and no longer" {
+    for ([_]bool{ false, true }) |stress| {
+        const p = try Page.open(small, stress);
+        defer p.close();
+        const before = p.doc.alive;
+        // One object of the cut tree keeps all of it, its other nodes' objects included.
+        try p.run("node('a').tag = 'a'; var c = node('c'); cut(node('a')); gc(); node('a').tag", "a");
+        try testing.expectEqual(before, p.doc.alive);
+        try p.run("c = null; gc(); node('a')", "null");
+        // div, p, span and the text in it
+        try testing.expectEqual(before - 4, p.doc.alive);
+        // The template's contents live with the template, and it with them.
+        try p.run("var i = node('i'); cut(node('t')); gc(); node('t') !== null", "true");
+        try p.run("i = null; gc(); [node('t'), node('i')].join()", ",");
+        // A node and a script that hold each other are garbage all the same.
+        try p.run("(function () { var b = node('body'); cut(b); b.self = b; b.addEventListener('x', function () { return b }) })(); gc(); node('body')", "null");
+    }
+}
+
+test "events: capture, target, bubble, in the order of the standard" {
+    for ([_]bool{ false, true }) |stress| {
+        const p = try Page.open(small, stress);
+        defer p.close();
+        try p.run(
+            \\var log = [];
+            \\for (const n of ['a', 'b', 'c']) for (const capture of [false, true])
+            \\  node(n).addEventListener('hit', e => log.push(n + e.eventPhase + (e.currentTarget === node(n))), capture);
+            \\globalThis.addEventListener('hit', e => log.push('window' + e.eventPhase), true);
+            \\node('c').dispatchEvent(new Event('hit', { bubbles: true })) + ' ' + log.join()
+        , "true window1,a1true,b1true,c2true,c2true,b3true,a3true");
+        try p.run("log = []; node('c').dispatchEvent(new Event('hit')); log.join()", "window1,a1true,b1true,c2true,c2true");
+        try p.run(
+            \\log = []; var t = new EventTarget(), f = { handleEvent(e) { log.push(this === f, e.detail) } };
+            \\t.addEventListener('x', f, { once: true }); t.addEventListener('x', f);
+            \\t.dispatchEvent(new CustomEvent('x', { detail: 5 })); t.dispatchEvent(new CustomEvent('x', { detail: 6 })); log.join()
+        , "true,5");
+        try p.run(
+            \\var stop = new Event('y', { cancelable: true }); t.addEventListener('y', e => e.preventDefault(), { passive: true });
+            \\var first = t.dispatchEvent(stop); t.addEventListener('y', e => e.preventDefault()); first + ',' + t.dispatchEvent(stop)
+        , "true,false");
+        try p.run(
+            \\log = []; var ac = new AbortController();
+            \\t.addEventListener('z', () => { log.push(1); ac.abort() }, { signal: ac.signal });
+            \\t.addEventListener('z', () => log.push(2), { signal: ac.signal }); t.addEventListener('z', () => log.push(3));
+            \\t.dispatchEvent(new Event('z')); t.dispatchEvent(new Event('z')); log.join() + ac.signal.reason.name
+        , "1,3,3AbortError");
+        try testing.expectEqual(@as(usize, 0), p.errors);
+        try p.run(
+            \\log = []; t.addEventListener('w', () => { throw new Error('expected') }); t.addEventListener('w', () => log.push('next'));
+            \\t.dispatchEvent(new Event('w')); log.join()
+        , "next");
+        try testing.expectEqual(@as(usize, 1), p.errors);
+    }
+}
+
+test "a page taken apart during its own event" {
+    for ([_]bool{ false, true }) |stress| {
+        const p = try Page.open(small, stress);
+        defer p.close();
+        // The path was fixed when the event set out, so removed ancestors still hear of it.
+        try p.run(
+            \\var log = [];
+            \\node('c').addEventListener('hit', function (e) { cut(this); cut(node('b')); cut(node('a')); gc(); log.push('c') });
+            \\node('b').addEventListener('hit', function (e) { log.push('b'); gc() });
+            \\node('a').addEventListener('hit', function (e) { log.push(e.composedPath().length) });
+            \\node('c').dispatchEvent(new Event('hit', { bubbles: true })); gc(); [node('a'), node('b'), node('c'), log.join()].join()
+        , ",,,c,b,7");
+        try p.run(
+            \\log = []; var t = new EventTarget();
+            \\function second() { log.push(2) }
+            \\t.addEventListener('x', () => { log.push(1); t.removeEventListener('x', second); t.addEventListener('x', () => log.push('late')) });
+            \\t.addEventListener('x', second); t.dispatchEvent(new Event('x')); log.join()
+        , "1");
+        try p.run(
+            \\var n = 0, deep = new EventTarget(); deep.addEventListener('x', () => { n++; deep.dispatchEvent(new Event('x')) });
+            \\deep.dispatchEvent(new Event('x')); n > 10 && n <= 200
+        , "true");
+        try p.run("var same = new Event('x'), r; t = new EventTarget(); t.addEventListener('x', () => { try { t.dispatchEvent(same) } catch (e) { r = e.name + e.code } }); t.dispatchEvent(same); r", "InvalidStateError11");
+    }
+}
+
+test "the tree: moving, copying, comparing and refusing" {
+    for ([_]bool{ false, true }) |stress| {
+        const p = try Page.open(small, stress);
+        defer p.close();
+        try p.run(
+            \\var a = node('a'), b = node('b'), c = node('c'), body = node('body');
+            \\[a.nodeType, a.nodeName, a.firstChild === b, b.parentNode === a, c.textContent, a.isConnected, a.ownerDocument.nodeName, a.ownerDocument.parentNode].join()
+        , "1,DIV,true,true,x,true,#document,");
+        try p.run("body.insertBefore(c, a) === c && c.nextSibling === a && b.firstChild === null && a.previousSibling === c", "true");
+        try p.run("function name(f) { try { f(); return 'ok' } catch (e) { return e.name } } [name(() => b.appendChild(a)), name(() => a.appendChild(a)), name(() => a.insertBefore(c, body)), name(() => a.removeChild(c)), name(() => a.appendChild({})), name(() => a.ownerDocument.appendChild(c)), name(() => c.firstChild.appendChild(b))].join()", "HierarchyRequestError,HierarchyRequestError,NotFoundError,NotFoundError,TypeError,HierarchyRequestError,HierarchyRequestError");
+        try p.run("var i = node('i'), t = node('t'); name(() => i.appendChild(t))", "HierarchyRequestError");
+        try p.run("var d = t.cloneNode(true); [d !== t, d.isEqualNode(t), t.cloneNode().isEqualNode(t), d.isConnected].join()", "true,true,true,false");
+        try p.run("[a.compareDocumentPosition(b), b.compareDocumentPosition(a), c.compareDocumentPosition(a), a.compareDocumentPosition(c), a.contains(b), a.contains(null)].join()", "20,10,4,2,true,false");
+        try p.run("a.append('one', c, 'two'); a.normalize(); a.textContent + a.lastChild.nodeName", "onextwo#text");
+        try p.run("c.replaceWith('-', b, '-'); a.textContent + (c.parentNode === null)", "one--twotrue");
+        try p.run("var f = new DocumentFragment; f.append('p', 'q'); a.replaceChildren(f); a.textContent + f.hasChildNodes()", "pqfalse");
+        try p.run("a.textContent = ''; a.hasChildNodes()", "false");
+        // Offsets count UTF-16 units, and the page's text is UTF-8.
+        try p.run("var x = new Text('a\u{1F600}\u{e9}z'); [x.length, x.substringData(3, 1), name(() => x.deleteData(6, 1))].join()", "5,\u{e9},IndexSizeError");
+        try p.run("x.replaceData(1, 2, '-'); var y = x.splitText(2); [x.data, y.data, y.parentNode].join()", "a-,\u{e9}z,");
+        try testing.expectEqual(@as(usize, 0), p.errors);
+    }
+}
+
+test "a tree 100,000 deep is copied, compared, collected and heard through without recursion" {
+    const p = try Page.open(small, false);
+    defer p.close();
+    try p.run(
+        \\var top = node('i').cloneNode(), at = top;
+        \\for (let n = 0; n < 1e5; n++) { const x = top.cloneNode(); at.appendChild(x); at = x }
+        \\gc(); var copy = top.cloneNode(true); [copy.isEqualNode(top), copy.contains(at), top.contains(at), at.getRootNode() === top].join()
+    , "true,false,true,true");
+    const before = p.doc.alive;
+    try p.run("var heard = 0; top.addEventListener('x', () => heard++); at.dispatchEvent(new Event('x', { bubbles: true })); heard", "1");
+    try p.run("at = top = copy = null; gc(); 1", "1");
+    try testing.expect(p.doc.alive + 200_000 <= before);
+}
+
+test "finding elements, and lists that follow the tree" {
+    for ([_]bool{ false, true }) |stress| {
+        const p = try Page.open("<!doctype html><body id=body><ul id=u class='x y'><li id=one class=a>1<li class='a b'>2<li name=three>3</ul><svg id=s><g class=a></g></svg>", stress);
+        defer p.close();
+        try p.run("var u = node('u'), d = u.ownerDocument, all = d.querySelectorAll('.a'); [all.length, all[0].id, all[3], d.querySelector('li + .a') === all[1], all instanceof NodeList].join()", "3,one,,true,true");
+        try p.run("[u.matches('.x.y'), u.matches(':root'), u.firstChild.closest('ul') === u, u.closest('li'), u.querySelector(':scope > .b') === all[1], u.querySelectorAll('ul li').length].join()", "true,false,true,,true,3");
+        try p.run("var e; try { u.querySelector('li >') } catch (x) { e = x } [e.name, e.code, e instanceof DOMException, e instanceof Error].join()", "SyntaxError,12,true,true");
+        try p.run("var kids = u.children, li = u.getElementsByTagName('LI'), a = d.getElementsByClassName('a'); [kids === u.children, kids.length, li.length, a.length, kids.three === kids[2], kids.namedItem('one') === kids.item(0), 'length' in kids].join()", "true,3,3,3,true,true,true");
+        try p.run("u.append(kids[0]); u.append('t'); [kids[2].id, li[2].id, a[0] === all[1], u.childNodes.length, all[0].id, u.lastElementChild === kids[2], u.childElementCount].join()", "one,one,true,4,one,true,3");
+        try p.run("[[...kids].length, Object.keys(kids).join(''), [...u.childNodes.entries()].length, typeof kids.forEach, typeof all.forEach].join()", "3,012,4,undefined,function");
+        // A detached element is no root, and what a list holds lives on.
+        try p.run("u.remove(); u = kids = li = a = null; gc(); [all[0].matches(':root'), all[0].closest('ul').id, all.length].join()", "false,u,3");
+        try testing.expectEqual(@as(usize, 0), p.errors);
+    }
+}
+
+test "attributes, classes and data" {
+    for ([_]bool{ false, true }) |stress| {
+        const p = try Page.open(small, stress);
+        defer p.close();
+        try p.run("var a = document.getElementById('a'); a.setAttribute('TITLE', 5); a.className = 'x  y'; [a.getAttribute('title'), a.hasAttribute('Title'), a.getAttribute('no'), a.getAttributeNames().join('+'), a.id].join()", "5,true,,id+title+class,a");
+        try p.run("var l = a.classList; l.add('z', 'x'); l.remove('y'); [l === a.classList, a.className, l.length, l[1], l.contains('z'), l.toggle('q'), l.toggle('q'), l.toggle('q', false), l.replace('x', 'w'), String(l), [...l].join('+')].join()", "true,x z,2,z,true,true,false,false,true,w z,w+z");
+        try p.run("function name(f) { try { f(); return 'ok' } catch (e) { return e.name } } [name(() => l.add('')), name(() => l.add('a b')), name(() => a.setAttribute('a b', '')), name(() => a.dataset['a-b'] = 1), name(() => document.createElement('1x'))].join()", "SyntaxError,InvalidCharacterError,InvalidCharacterError,SyntaxError,InvalidCharacterError");
+        try p.run("a.dataset.fooBar = 7; [a.getAttribute('data-foo-bar'), a.dataset.fooBar, 'fooBar' in a.dataset, Object.keys(a.dataset).join(), delete a.dataset.fooBar, a.hasAttribute('data-foo-bar'), a.dataset.none].join()", "7,7,true,fooBar,true,false,");
+        try p.run("[a.toggleAttribute('hidden'), a.getAttribute('hidden'), a.toggleAttribute('hidden'), a.toggleAttribute('hidden', false)].join()", "true,,false,false");
+        try p.run("var use = document.createElementNS('http://www.w3.org/2000/svg', 'use'); use.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', '#x'); [use.getAttribute('xlink:href'), use.tagName, use instanceof SVGElement, use.outerHTML].join()", "#x,use,true,<use xlink:href=\"#x\"></use>");
+    }
+}
+
+test "markup in and out" {
+    for ([_]bool{ false, true }) |stress| {
+        const p = try Page.open(small, stress);
+        defer p.close();
+        try p.run("var a = document.getElementById('a'); a.innerHTML", "<p id=\"b\"><span id=\"c\">x</span></p>");
+        try p.run("a.innerHTML = '<b title=\"&lt;&quot;\">1 &lt; 2 &amp;&nbsp;3</b><br><!--c-->'; [a.innerHTML, a.firstChild.title, a.childNodes.length].join('|')", "<b title=\"&lt;&quot;\">1 &lt; 2 &amp;&nbsp;3</b><br><!--c-->|<\"|3");
+        // The context decides: rows belong in tables and vanish elsewhere.
+        try p.run("var t = document.createElement('table'); t.innerHTML = '<tr><td>1'; a.innerHTML = '<tr><td>1'; t.innerHTML + a.innerHTML", "<tbody><tr><td>1</td></tr></tbody>1");
+        try p.run("var m = document.createElement('template'); m.innerHTML = '<tr><td>1</td></tr><i></i>'; [m.childNodes.length, m.innerHTML, m.outerHTML].join()", "0,<tr><td>1</td></tr><i></i>,<template><tr><td>1</td></tr><i></i></template>");
+        try p.run("a.innerHTML = '<i></i>'; a.firstChild.insertAdjacentHTML('beforebegin', '1<u></u>'); a.firstChild.nextSibling.insertAdjacentText('afterbegin', '<'); a.insertAdjacentElement('beforeend', t.cloneNode()); a.innerHTML", "1<u>&lt;</u><i></i><table></table>");
+        try p.run("a.lastChild.outerHTML = '<s>2</s>3'; a.innerHTML", "1<u>&lt;</u><i></i><s>2</s>3");
+        try p.run("var x = document.createElement('script'); x.textContent = 'a<b&&c'; x.outerHTML", "<script>a<b&&c</script>");
+        try p.run("document.title = ' a  b '; [document.title, document.head.innerHTML, document.body.id, document.documentElement.tagName, window === globalThis, self.document === document].join()", "a b,<title> a  b </title>,body,HTML,true,true");
+    }
+}
+
+test "the console writes values out and runs nothing while it does" {
+    for ([_]bool{ false, true }) |stress| {
+        const p = try Page.open(small, stress);
+        defer p.close();
+        try p.run("console.log('a', 1, -0, null, undefined, 5n, Symbol('s'), 'b');\nconsole.warn([1, 'x', [2]], { k: 'v', f() {} }); console.error(new TypeError('no')); 1", "1");
+        try p.expectLog("l1:a 1 -0 null undefined 5n Symbol(s) b\nw2:[1, \"x\", [2]] {k: \"v\", f: function f()}\ne2:TypeError: no\n");
+        try p.run("console.log('%s is %d%% of %o%c', 'x', 5.7, 'y', 'color: red', document.body); console.assert(1, 'no'); console.assert(0, 'yes'); console.count(); console.count(); console.group('g'); console.log('in'); console.groupEnd(); console.log('out'); 1", "1");
+        try p.expectLog("l1:x is 5% of y HTMLBodyElement\ne1:Assertion failed: yes\nl1:default: 1\nl1:default: 2\nl1:g\nl1:  in\nl1:out\n");
+        try p.run(
+            \\var ran = 0, loop = {}; loop.self = loop;
+            \\console.log({ get a() { ran++ }, toString() { ran++ } }, new Proxy({}, { ownKeys() { ran++; return [] }, get() { ran++ } }), loop); ran
+        , "0");
+        try p.expectLog("l2:{a: (...), toString: function toString()} Proxy {} {self: {self: {self: {…}}}}\n");
+        try p.run("console.log('x'.repeat(1e6)); 1", "1");
+        try testing.expect(p.log.items.len < 5000);
+        p.log.clearRetainingCapacity();
+        if (stress) continue;
+        try p.run("for (let i = 0; i < 1e4; i++) console.log(i); 1", "1");
+        try testing.expect(std.mem.endsWith(u8, p.log.items, "Further console messages are not shown\n"));
+        try testing.expect(std.mem.count(u8, p.log.items, "\n") <= 1001);
+    }
+}
+
+const text = @import("../text.zig");
+const page_mod = @import("../page.zig");
+const View = @import("view.zig").View;
+
+test "a thousand changes make one layout, and nothing changed makes none" {
+    const fonts = try text.Fonts.init(testing.allocator);
+    defer fonts.deinit();
+    const page = try page_mod.Page.init(testing.allocator, fonts, "http://localhost/", "<!doctype html><style>p { margin: 0; height: 10px }</style><body style='margin: 0'><div id=d></div>", null);
+    defer page.deinit();
+    const Clock = struct {
+        fn now(_: *anyopaque) f64 {
+            return 0;
+        }
+        fn random(_: *anyopaque, out: []u8) void {
+            @memset(out, 7);
+        }
+        fn post(_: *anyopaque, _: host.Message) error{OutOfMemory}!void {}
+    };
+    var none: u8 = 0;
+    var w: World = undefined;
+    try w.init(testing.allocator, &page.doc, .{ .ctx = &none, .now = Clock.now, .spent = Clock.now, .random = Clock.random, .post = Clock.post });
+    defer w.deinit();
+    var v: View = .init(&w, page, .{ .width = 300, .height = 200 });
+    defer v.deinit();
+    const rt = w.rt;
+    rt.enter();
+    defer rt.leave();
+    try interfaces.install(&w);
+    const d = blk: {
+        for (page.doc.nodes.items, 0..) |*n, i| if (n.kind == .element and n.tag == .div) break :blk @as(NodeId, @intCast(i));
+        unreachable;
+    };
+    _ = try js.evalScript(rt, "var d = document.getElementById('d'); for (let i = 0; i < 1000; i++) { const p = document.createElement('p'); p.textContent = 'row ' + i; d.append(p) }");
+    try testing.expectEqual(@as(f32, 10_000), (try v.rect(d)).h);
+    try testing.expectEqual(@as(u64, 1), v.layouts);
+    _ = try v.rect(d);
+    _ = try v.boxOf(d);
+    try testing.expectEqual(@as(u64, 1), v.layouts);
+    // Writing what is there already changes nothing.
+    _ = try js.evalScript(rt, "d.id = 'd'");
+    _ = try v.fresh();
+    try testing.expectEqual(@as(u64, 1), v.layouts);
+    // Sheets come and go with their elements, and their places are used again.
+    const slots = page.sheets.items.len;
+    for (0..20) |_| {
+        _ = try js.evalScript(rt, "var s = document.createElement('style'); s.textContent = 'p { height: 20px !important }'; document.head.append(s)");
+        try testing.expectEqual(@as(f32, 20_000), (try v.rect(d)).h);
+        _ = try js.evalScript(rt, "s.textContent = 'p { height: 30px !important }'");
+        try testing.expectEqual(@as(f32, 30_000), (try v.rect(d)).h);
+        _ = try js.evalScript(rt, "s.remove(); s = null");
+        try testing.expectEqual(@as(f32, 10_000), (try v.rect(d)).h);
+    }
+    try testing.expect(page.sheets.items.len <= slots + 2);
+    _ = try js.evalScript(rt, "d.textContent = ''; d = null");
+    try testing.expectEqual(@as(f32, 0), (try v.rect(d)).h);
+}
+
+const Engine = @import("engine.zig").Engine;
+const policy = @import("policy.zig");
+
+const Live = struct {
+    fonts: *text.Fonts,
+    engine: *Engine = undefined,
+    log: std.ArrayList(u8) = .empty,
+    clock: f64 = 0,
+
+    fn open(html: []const u8) !*Live {
+        return from(testing.allocator, html, "http://localhost:3000/", .this_computer);
+    }
+
+    fn from(gpa: std.mem.Allocator, html: []const u8, url: []const u8, source: policy.Source) !*Live {
+        return load(gpa, .{ .url = url, .bytes = html, .source = source });
+    }
+
+    fn load(gpa: std.mem.Allocator, page: @import("engine.zig").Load) !*Live {
+        const l = try testing.allocator.create(Live);
+        errdefer testing.allocator.destroy(l);
+        l.* = .{ .fonts = try text.Fonts.init(testing.allocator) };
+        errdefer l.fonts.deinit();
+        errdefer l.log.deinit(testing.allocator);
+        l.engine = try Engine.load(gpa, l.fonts, page, .{ .ctx = l, .now = zero, .spent = spent, .random = random, .post = post }, .{ .width = 400, .height = 300 });
+        return l;
+    }
+
+    fn close(l: *Live) void {
+        l.engine.deinit();
+        l.fonts.deinit();
+        l.log.deinit(testing.allocator);
+        testing.allocator.destroy(l);
+    }
+
+    fn zero(ctx: *anyopaque) f64 {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        return l.clock;
+    }
+
+    /// What was logged, without lines and levels.
+    fn plain(l: *Live) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(testing.allocator);
+        var it = std.mem.tokenizeScalar(u8, l.log.items, '\n');
+        while (it.next()) |x| {
+            try out.appendSlice(testing.allocator, x[(std.mem.indexOfScalar(u8, x, ':') orelse 0) + 1 ..]);
+            try out.append(testing.allocator, '|');
+        }
+        l.log.clearRetainingCapacity();
+        try l.log.appendSlice(testing.allocator, out.items);
+        return l.log.items;
+    }
+    fn spent(_: *anyopaque) f64 {
+        const t = std.Io.Clock.awake.now(testing.io);
+        return @as(f64, @floatFromInt(t.toMilliseconds()));
+    }
+    fn random(_: *anyopaque, out: []u8) void {
+        testing.io.random(out);
+    }
+    fn post(ctx: *anyopaque, m: host.Message) error{OutOfMemory}!void {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        switch (m) {
+            .log => |x| try l.log.print(testing.allocator, "{s}{d}:{s}\n", .{ @tagName(x.level)[0..1], x.line, x.text }),
+            .ended => |s| try l.log.print(testing.allocator, "ended:{s}\n", .{s}),
+            else => {},
+        }
+    }
+
+    fn heightOf(l: *Live, id: []const u8) !f32 {
+        const d = &l.engine.page.doc;
+        for (d.nodes.items, 0..) |*n, i| if (n.kind == .element) if (d.attr(@intCast(i), "id")) |x| if (std.mem.eql(u8, x, id)) return (try l.engine.view.rect(@intCast(i))).h;
+        return error.NoSuchElement;
+    }
+};
+
+test "scripts run as the parser reaches them, and the page is drawn as they left it" {
+    const l = try Live.open(
+        \\<!doctype html><style>div { height: 10px }</style><div id=a></div>
+        \\<script>console.log(document.getElementById('a') !== null, document.getElementById('b')); let shared = 1;</script>
+        \\<div id=b></div><script type="text/plain">nonsense(</script><noscript><div id=c></div></noscript>
+        \\<script>console.log(++shared, document.getElementById('b').nodeName, document.getElementById('c'), document.body.lastChild.nodeName);
+        \\document.getElementById('a').style = 'x'; document.getElementById('a').setAttribute('style', 'height: 70px');
+        \\nothing.here;</script><script>console.log('still')</script><script src=x.js></script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("l2:true null\nl4:2 DIV null SCRIPT\ne6:Uncaught ReferenceError: nothing is not defined\nl6:still\nw6:Script not run: scripts from files are not supported yet\n", l.log.items);
+    try testing.expectEqual(@as(f32, 70), try l.heightOf("a"));
+    try testing.expectEqual(@as(f32, 10), try l.heightOf("b"));
+}
+
+test "a page that is not local gets no engine" {
+    for ([_]struct { []const u8, policy.Source }{ .{ "https://example.com/", .elsewhere }, .{ "http://localhost/", .elsewhere }, .{ "http://example.com/", .this_computer } }) |c| {
+        try testing.expectError(error.Refused, Live.from(testing.allocator, "<script>1</script>", c[0], c[1]));
+    }
+}
+
+test "hostile scripts cost their page its scripts, and nothing else" {
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "for (;;);", "ended:Scripts stopped: they ran for too long\n" },
+        .{ "try { for (;;); } finally { for (;;); }", "ended:Scripts stopped: they ran for too long\n" },
+        .{ "var a = []; for (;;) a.push(new Array(1000).fill(a));", "ended:Scripts stopped: they used too much memory\n" },
+        .{ "var s = 'xxxxxxxx'; for (;;) { s += s; document.body.append(s) }", "" },
+        .{ "for (;;) document.body.append(document.createElement('p'))", "e1:Uncaught RangeError: The page has too many nodes\n" },
+        .{ "(function f() { f() })()", "e1:Uncaught RangeError: Maximum call stack size exceeded\n" },
+        .{ "var t = document.body; t.addEventListener('x', function f() { t.dispatchEvent(new Event('x')) }); t.dispatchEvent(new Event('x'));", "" },
+        .{ "var d = document.body; for (let i = 0; i < 3e4; i++) { const n = document.createElement('div'); d.append(n); d = n }", "" },
+        .{ "document.documentElement.remove(); document.append(document.createElement('html'))", "" },
+        .{ "(async function f() { for (;;) await 0 })()", "ended:Scripts stopped: they ran for too long\n" },
+    };
+    for (cases) |c| {
+        const page = try std.fmt.allocPrint(testing.allocator, "<!doctype html><body><p id=p style='height: 40px'>before</p><script>{s}</script><p id=q>after</p><script>console.log('alive')</script>", .{c[0]});
+        defer testing.allocator.free(page);
+        // Quicker than the allocator that looks for leaks: some of these allocate until they are stopped.
+        const l = try Live.load(std.heap.smp_allocator, .{ .url = "http://localhost/", .bytes = page, .source = .this_computer, .task_ms = if (std.mem.find(u8, c[1], "memory") != null or std.mem.find(u8, c[1], "nodes") != null) 20_000 else 400 });
+        defer l.close();
+        const ended = l.engine.ended != null;
+        if (c[1].len > 0 and !std.mem.startsWith(u8, l.log.items, c[1])) {
+            std.debug.print("{s}\ngot {s}\n", .{ c[0], l.log.items });
+            return error.WrongEnd;
+        }
+        // Where scripts were not ended, the next one runs, unless its place in the page is gone or the page is full;
+        // either way the page is there to draw.
+        const gone = std.mem.startsWith(u8, c[0], "document.documentElement.remove()") or std.mem.find(u8, c[1], "too many nodes") != null;
+        if ((ended or gone) == std.mem.endsWith(u8, l.log.items, "alive\n")) {
+            std.debug.print("{s}\ngot {s}\n", .{ c[0], l.log.items });
+            return error.WrongEnd;
+        }
+        _ = try l.engine.view.fresh();
+    }
+}
+
+test "element.style" {
+    for ([_]bool{ false, true }) |stress| {
+        const p = try Page.open("<!doctype html><p id=p style='color: red; MARGIN: 1px !important; nonsense: 1; width: blue; background: url(a;b)'>", stress);
+        defer p.close();
+        try p.run("var e = document.getElementById('p'), s = e.style; [s === e.style, s.color, s.margin, s.getPropertyPriority('margin'), s.length, s[0], s.width, s.nonsense].join('|')", "true|red|1px|important|3|color||");
+        try p.run("s.backgroundColor = 'rgb(1, 2, 3)'; s.color = ''; s.width = 'what'; s.height = '5px; color: blue'; s['font-size'] = '20px'; s.cssFloat = 'left'; s.cssText", "margin: 1px !important; background: url(a;b); background-color: rgb(1, 2, 3); font-size: 20px; float: left;");
+        try p.run("s.setProperty('--Own', 'a b'); s.setProperty('margin', '2px'); s.setProperty('x;y', '1'); [s.getPropertyValue('--Own'), s.getPropertyValue('--own'), s.margin, s.removeProperty('float'), s.cssFloat, 'transition' in s, 'whatever' in s].join('|')", "a b||2px|left||true|false");
+        try p.run("s.cssText = 'top: 1px; top: 2px'; [e.getAttribute('style'), s.top, [...s].join()].join('|')", "top: 2px;|2px|top");
+        try p.run("e.style = 'left: 3px'; e.setAttribute('style', 'right: 4px'); [s.left, s.right].join('|')", "|4px");
+    }
+}
+
+test "handlers as properties and in the markup" {
+    for ([_]bool{ false, true }) |stress| {
+        const p = try Page.open("<!doctype html><body id=body onload='log.push(\"body\")'><p id=p onclick='log.push(this.id, event.type); return false'><b id=b>", stress);
+        defer p.close();
+        // Nobody has asked for the paragraph yet, and it still hears the click.
+        try p.run("var log = []; document.getElementById('b').dispatchEvent(new Event('click', { bubbles: true, cancelable: true })) + log.join()", "falsep,click");
+        try p.run("var e = document.getElementById('p'), k = () => e.dispatchEvent(new Event('click')); log = []; e.addEventListener('click', () => log.push('l')); e.onclick = () => log.push('new'); k(); [log.join(), typeof e.onclick].join()", "new,l,function");
+        try p.run("log = []; e.onclick = null; k(); e.setAttribute('onclick', 'log.push(1)'); k(); e.removeAttribute('onclick'); k(); [log.join(), e.onclick].join('|')", "l,1,l,l|");
+        try p.run("[typeof document.body.onload, document.body.onload === window.onload, e.onload].join()", "function,true,");
+        try p.run("log = []; window.onerror = (m, f, l, c, x) => { log.push(m, x); return true }; dispatchEvent(new ErrorEvent('error', { message: 'm', error: 5, cancelable: true })) + log.join()", "falsem,5");
+        try testing.expectEqual(@as(usize, 0), p.errors);
+    }
+}
+
+test "sizes and computed styles are those of the page as it is" {
+    const l = try Live.open(
+        \\<!doctype html><style>body { margin: 0 } #a { width: 100px; height: 40px; padding: 5px; border: 2px solid red; margin: 3px 7px; --gap: 4px; color: rgba(0, 0, 0, .5) }
+        \\#b { position: relative; left: 10px; width: 50%; line-height: 18px } #c { display: none }</style><div id=a><div id=b>text</div></div><div id=c></div><div id=t style="width: 20px; height: 20px; transform: translate(5px, 6px)"></div>
+        \\<script>
+        \\const $ = i => document.getElementById(i), r = i => { const b = $(i).getBoundingClientRect(); return [b.x, b.y, b.width, b.height].join() };
+        \\console.log(r('a'), r('b'), r('c'), r('t'));
+        \\console.log($('a').offsetWidth, $('a').clientWidth, $('a').offsetLeft, $('b').offsetTop, $('b').offsetParent.tagName, $('c').offsetParent, innerWidth, document.documentElement.clientHeight);
+        \\const s = getComputedStyle($('a')); console.log(s.width, s.color, s.marginLeft, s.margin, s.getPropertyValue('--gap'), s.borderTopWidth, s.display, getComputedStyle($('t')).transform, s.transitionDuration);
+        \\$('a').style.width = '200px'; console.log($('a').offsetWidth, s.width);
+        \\try { s.width = '1px' } catch (e) { console.log(e.name) }
+        \\document.body.style.height = '2000px'; scrollTo(0, 9999); console.log(scrollY, $('a').getBoundingClientRect().y, JSON.stringify(new DOMRect(1, 2, -3, 4)));
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings(
+        \\l5:7,3,114,54 24,10,50,18 0,0,0,0 5,66,20,20
+        \\l6:114 110 7 10 BODY null 400 300
+        \\l7:100px rgba(0, 0, 0, 0.5) 7px 3px 7px 4px 2px block matrix(1, 0, 0, 1, 5, 6) 0s
+        \\l8:214 200px
+        \\l9:NoModificationAllowedError
+        \\l10:1703 -1700 {"x":1,"y":2,"width":-3,"height":4,"top":2,"right":1,"bottom":6,"left":-2}
+        \\
+    , l.log.items);
+}
+
+test "timers, tasks, microtasks and frames in the order of the standard" {
+    const l = try Live.open(
+        \\<!doctype html><body><script>
+        \\const log = x => console.log(x);
+        \\document.addEventListener('DOMContentLoaded', () => log('content ' + document.readyState));
+        \\addEventListener('load', () => log('load ' + document.readyState)); addEventListener('pageshow', () => log('show'));
+        \\setTimeout(() => { log('t0'); Promise.resolve().then(() => log('micro of t0')) }, 0);
+        \\setTimeout(x => log('t0b ' + x), 0, 'arg'); setTimeout(() => log('t20'), 20); setTimeout(() => log('t10'), 10);
+        \\const c = new MessageChannel(); c.port1.onmessage = e => log('message ' + JSON.stringify(e.data)); c.port2.postMessage({ a: [1, new Date(0)] });
+        \\let n = 0; const iv = setInterval(() => { log('i' + ++n); if (n == 3) clearInterval(iv) }, 30);
+        \\const never = setTimeout(() => log('never'), 1); clearTimeout(never);
+        \\requestAnimationFrame(t => { log('frame ' + typeof t); requestAnimationFrame(() => log('frame 2')) });
+        \\queueMicrotask(() => { log('micro 1'); queueMicrotask(() => log('micro 2')) }); Promise.reject(new Error('lost')); setTimeout('log("text")', 200);
+        \\Promise.reject(1).catch(() => log('caught')); log('end');
+        \\</script>
+    );
+    defer l.close();
+    const e = l.engine;
+    e.loaded();
+    while (e.wait() != null or e.wantsFrame()) {
+        if (e.turn()) continue;
+        l.clock += 5;
+        if (@mod(l.clock, 15) == 0) e.frame();
+    }
+    try testing.expectEqualStrings("end|micro 1|caught|micro 2|content interactive|load complete|show|t0|micro of t0|t0b arg|message {\"a\":[1,\"1970-01-01T00:00:00.000Z\"]}|Uncaught Error: lost|t10|frame number|t20|frame 2|i1|i2|i3|text|", try l.plain());
+}

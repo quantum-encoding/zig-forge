@@ -3,6 +3,10 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // On aarch64 Zig 0.17.0's own backend does not finish compiling zig_js and takes memory until
+    // the machine has none left.
+    const llvm = true;
+    const lld = target.result.ofmt == .elf;
     const zf = b.dependency("zfont", .{ .target = target, .optimize = optimize });
     const zr = b.dependency("zraster", .{ .target = target, .optimize = optimize });
     const fonts = b.createModule(.{ .root_source_file = b.path("fonts/fonts.zig"), .target = target, .optimize = optimize });
@@ -13,6 +17,7 @@ pub fn build(b: *std.Build) void {
     core.addImport("zfont_bundled", zf.module("zfont_bundled"));
     core.addImport("zraster", zr.module("zraster"));
     core.addImport("fonts", fonts);
+    core.addImport("zig_js", b.dependency("zig_js", .{ .target = target, .optimize = optimize }).module("zig_js"));
 
     const http = b.dependency("http_sentinel", .{ .target = target, .optimize = optimize });
     // One file may be the root of one module only, so this is the module the HTTP client uses.
@@ -24,7 +29,7 @@ pub fn build(b: *std.Build) void {
     exe_mod.addImport("zraster", zr.module("zraster"));
     exe_mod.addImport("zwin", zw.module("zwin"));
     exe_mod.addImport("http-sentinel", http.module("http-sentinel"));
-    const exe = b.addExecutable(.{ .name = "zbrowse", .root_module = exe_mod });
+    const exe = b.addExecutable(.{ .name = "zbrowse", .root_module = exe_mod, .use_llvm = llvm, .use_lld = lld });
     b.installArtifact(exe);
     const run = b.addRunArtifact(exe);
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
@@ -32,7 +37,7 @@ pub fn build(b: *std.Build) void {
 
     const filter = b.option([]const u8, "filter", "Run only the tests whose name contains this");
     const test_step = b.step("test", "Conformance, unit, hostile-input and golden tests");
-    const unit = b.addTest(.{ .root_module = core, .filters = if (filter) |f| b.dupeStrings(&.{f}) else &.{} });
+    const unit = b.addTest(.{ .root_module = core, .use_llvm = llvm, .use_lld = lld, .filters = if (filter) |f| b.dupeStrings(&.{f}) else &.{} });
     const run_unit = b.addRunArtifact(unit);
     run_unit.setCwd(b.path("."));
     test_step.dependOn(&run_unit.step);
@@ -52,7 +57,7 @@ pub fn build(b: *std.Build) void {
     const wf = b.addWriteFiles();
     _ = wf.addCopyFile(b.path("goldens/manifest.txt"), "manifest.txt");
     suite_mod.addImport("goldens", b.createModule(.{ .root_source_file = wf.add("goldens.zig", "pub const manifest = @embedFile(\"manifest.txt\");\n") }));
-    const suite = b.addTest(.{ .root_module = suite_mod, .filters = if (filter) |f| b.dupeStrings(&.{f}) else &.{} });
+    const suite = b.addTest(.{ .root_module = suite_mod, .use_llvm = llvm, .use_lld = lld, .filters = if (filter) |f| b.dupeStrings(&.{f}) else &.{} });
     const run_suite = b.addRunArtifact(suite);
     run_suite.setCwd(b.path("."));
     if (update) run_suite.has_side_effects = true;
@@ -68,12 +73,13 @@ pub fn build(b: *std.Build) void {
         bc.addImport("zfont", bf.module("zfont"));
         bc.addImport("zfont_bundled", bf.module("zfont_bundled"));
         bc.addImport("zraster", br.module("zraster"));
+        bc.addImport("zig_js", b.dependency("zig_js", .{ .target = t, .optimize = small }).module("zig_js"));
         bc.addImport("zig_inflate", b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig"), .target = t, .optimize = small }));
         bc.addImport("fonts", b.createModule(.{ .root_source_file = b.path("fonts/fonts.zig"), .target = t, .optimize = small }));
         const m = b.createModule(.{ .root_source_file = b.path("src/freestanding.zig"), .target = t, .optimize = small });
         m.addImport("zbrowse_core", bc);
         m.addImport("zraster", br.module("zraster"));
-        const obj = b.addObject(.{ .name = b.fmt("zbrowse-{s}-freestanding", .{@tagName(arch)}), .root_module = m });
+        const obj = b.addObject(.{ .name = b.fmt("zbrowse-{s}-freestanding", .{@tagName(arch)}), .root_module = m, .use_llvm = llvm });
         bare_step.dependOn(&b.addInstallArtifact(obj, .{ .dest_dir = .{ .override = .{ .custom = "freestanding" } } }).step);
     }
     test_step.dependOn(bare_step);
