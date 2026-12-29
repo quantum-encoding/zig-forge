@@ -50,8 +50,14 @@ CPUs; it has none of its own.
 
 What comes back, through one callback (`usb.Event`): devices attached, detached and refused;
 `input_added`, then keys as HID usages with down and up, and pointer motion, buttons and wheel;
-disks added and removed; the controller restarted or lost. Disk requests are queued with
-`host.submitDisk` and end in the request's own `done`.
+disks added and removed; network cards, which exist only with `max_networks` above 0, added,
+their frames and links, and removed; the controller restarted or lost. Disk requests are queued with
+`host.submitDisk` and end in the request's own `done`. `host.sendFrame` copies a frame and never
+waits: after `Busy`, `network_ready` tells when there is room again.
+
+The bytes of `network_frame` lie in the memory the controller writes received frames to, and are
+the callback's only while it runs: the buffer goes back to the card right after. Copy the frame
+first and check the copy, never the bytes in place, and keep no slice of them.
 
 ## How it is built
 
