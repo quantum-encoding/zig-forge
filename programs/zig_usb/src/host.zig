@@ -39,6 +39,8 @@ pub const Options = struct {
     max_hubs: u8 = 8,
     max_hids: u8 = 16,
     max_storage: u8 = 8,
+    /// 0: network cards are found, and have no driver.
+    max_networks: u8 = 0,
     /// The longest configuration descriptor accepted, in bytes.
     configuration_buffer: u16 = 8192,
 };
@@ -124,6 +126,8 @@ pub const Host = struct {
     /// Root ports to look at; only bits of ports that exist are ever set.
     root_dirty: std.StaticBitSet(256) = .empty,
     enumerator: enumeration.Enumerator,
+    /// Network cards are looked for.
+    networks: bool,
     bus_owner: ?PortRef = null,
     /// When the bus was last seen in use.
     bus_used_at: u64 = 0,
@@ -155,6 +159,7 @@ pub const Host = struct {
         return .{
             .hc = hc,
             .max_poll_ns = options.max_poll_ns,
+            .networks = options.max_networks != 0,
             .root_dirty = dirty,
             .platform = plat,
             .gpa = gpa,
@@ -446,6 +451,7 @@ pub const Host = struct {
                 return h.start(self, @intCast(i), device, b) catch {},
             .storage => for (self.storages, 0..) |*s, i| if (s.state == .free)
                 return s.start(self, @intCast(i), device, b) catch {},
+            .network => {},
         }
     }
 

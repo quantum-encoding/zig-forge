@@ -51,6 +51,10 @@ pub fn setConfiguration(value: u8) Setup {
     return .{ .request_type = 0x00, .request = set_configuration, .value = value };
 }
 
+pub fn setInterface(interface: u8, alternate: u8) Setup {
+    return .{ .request_type = 0x01, .request = set_interface, .value = alternate, .index = interface };
+}
+
 pub fn clearEndpointHalt(endpoint: u8) Setup {
     return .{ .request_type = 0x02, .request = clear_feature, .value = 0, .index = endpoint };
 }

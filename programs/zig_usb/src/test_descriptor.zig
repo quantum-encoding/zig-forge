@@ -221,7 +221,11 @@ fn parseAll(bytes: []const u8) void {
     }
     for (std.enums.values(usb.hcd.Speed)) |speed| {
         var binds: [usb.enumeration.max_binds]usb.enumeration.Bind = undefined;
-        for (usb.enumeration.plan(c, speed, &binds)) |b| std.debug.assert(usb.enumeration.packetSizeAllowed(b.in, speed));
+        for (usb.enumeration.plan(c, speed, true, &binds)) |b| {
+            std.debug.assert(usb.enumeration.packetSizeAllowed(b.in, speed));
+            if (b.out) |e| std.debug.assert(usb.enumeration.packetSizeAllowed(e, speed));
+            if (b.notify) |e| std.debug.assert(usb.enumeration.packetSizeAllowed(e, speed));
+        }
     }
 }
 

@@ -2,6 +2,8 @@
 
 const std = @import("std");
 const usb = @import("root.zig");
+const sim = @import("testing/sim.zig");
+const Bench = @import("testing/bench.zig").Bench;
 const net = usb.net_frames;
 const rndis = net.rndis;
 const testing = std.testing;
@@ -281,4 +283,176 @@ test "hostile: whatever comes, a frame and a value lie in what came, and it ends
     }
     // The test would be worth nothing if nearly all were refused at the door.
     try testing.expect(frames > 100_000 and values > 5_000);
+}
+
+// An adapter as they are sold: a configuration of the maker's own, then ECM, whose data interface has
+// its endpoints in setting 1.
+const card_device = blk: {
+    var d = sim.deviceDescriptor(0x210, 0, 64, 0x1234, 0x5678, 0);
+    d[17] = 2;
+    break :blk d;
+};
+const maker_config = [_]u8{ 9, 2, 32, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 2, 0xff, 0xff, 0, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0 };
+const control_if = [_]u8{ 9, 4, 2, 0, 1, 2, 6, 0, 0 } ++ cdc_header ++ cdc_union ++ cdc_ether;
+const notify_ep = [_]u8{ 7, 5, 0x83, 3, 16, 0, 8 };
+const data_0 = [_]u8{ 9, 4, 3, 0, 0, 10, 0, 0, 0 };
+const data_1 = [_]u8{ 9, 4, 3, 1, 2, 10, 0, 0, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0 };
+
+fn config(comptime interfaces: u8, comptime body: []const u8) [9 + body.len]u8 {
+    return [_]u8{ 9, 2, 9 + body.len, 0, interfaces, 2, 0, 0x80, 50 } ++ body[0..body.len].*;
+}
+
+const ecm_config = config(2, &(control_if ++ notify_ep ++ data_0 ++ data_1));
+
+fn planned(bytes: []const u8, out: *[usb.enumeration.max_binds]usb.enumeration.Bind) ![]usb.enumeration.Bind {
+    return usb.enumeration.plan(try usb.descriptor.Configuration.parse(bytes), .high, true, out);
+}
+
+test "plan: a network card, its two interfaces and the setting that has the endpoints" {
+    var out: [usb.enumeration.max_binds]usb.enumeration.Bind = undefined;
+    // The data interface before the control interface, too.
+    for ([_][]const u8{ &ecm_config, &config(2, &(data_0 ++ data_1 ++ control_if ++ notify_ep)) }) |c| {
+        const p = try planned(c, &out);
+        try testing.expectEqual(1, p.len);
+        try testing.expectEqual(.network, p[0].kind);
+        try testing.expectEqual(2, p[0].interface.number);
+        try testing.expectEqual(3, p[0].data.?.interface);
+        try testing.expectEqual(1, p[0].data.?.alternate);
+        try testing.expectEqual([3]u8{ 0x81, 2, 0x83 }, [3]u8{ p[0].in.address, p[0].out.?.address, p[0].notify.?.address });
+        try testing.expectEqual(7, p[0].address_string);
+    }
+    // Nobody asked for network cards.
+    try testing.expectEqual(0, usb.enumeration.plan(try usb.descriptor.Configuration.parse(&ecm_config), .high, false, &out).len);
+}
+
+test "plan: a card without a way to tell of its link is one, a card without endpoints is none" {
+    var out: [usb.enumeration.max_binds]usb.enumeration.Bind = undefined;
+    var quiet = control_if;
+    quiet[4] = 0;
+    try testing.expectEqual(null, (try planned(&config(2, &(quiet ++ data_0 ++ data_1)), &out))[0].notify);
+    // Its endpoint has no packet size: it is not listened to.
+    var zero = notify_ep;
+    zero[4] = 0;
+    try testing.expectEqual(null, (try planned(&config(2, &(control_if ++ zero ++ data_0 ++ data_1)), &out))[0].notify);
+
+    try testing.expectEqual(0, (try planned(&config(2, &(control_if ++ notify_ep ++ data_0)), &out)).len);
+    try testing.expectEqual(0, (try planned(&config(1, &(control_if ++ notify_ep)), &out)).len);
+    const Case = struct { usize, u8 };
+    for ([_]Case{
+        .{ 5, 0xff }, // no data class
+        .{ 9 + 2, 0x82 }, // two ways in
+        .{ 9 + 4, 1 }, // a size no pipe has at this speed
+        .{ 16 + 4, 1 },
+        .{ 9 + 2, 0x83 }, // the endpoint that tells of the link, once more
+    }) |c| {
+        var d = data_1;
+        d[c[0]] = c[1];
+        errdefer std.debug.print("byte {d} = {x}\n", .{ c[0], c[1] });
+        try testing.expectEqual(0, (try planned(&config(2, &(control_if ++ notify_ep ++ data_0 ++ d)), &out)).len);
+    }
+    // Not Ethernet: a modem.
+    var modem = control_if;
+    modem[6] = 2;
+    try testing.expectEqual(0, (try planned(&config(2, &(modem ++ notify_ep ++ data_0 ++ data_1)), &out)).len);
+}
+
+test "plan: one data interface has one card, and one card no interface of another driver" {
+    var out: [usb.enumeration.max_binds]usb.enumeration.Bind = undefined;
+    var second = control_if;
+    second[2] = 4;
+    second[9 + 5 + 3] = 4;
+    var other = notify_ep;
+    other[2] = 0x84;
+    const p = try planned(&config(3, &(control_if ++ notify_ep ++ data_0 ++ data_1 ++ second ++ other)), &out);
+    try testing.expectEqual(1, p.len);
+    try testing.expectEqual(2, p[0].interface.number);
+
+    // Interface 3 is a disk in setting 0 and calls itself a card's data in setting 1.
+    const disk = [_]u8{ 9, 4, 3, 0, 2, 8, 6, 0x50, 0, 7, 5, 0x85, 2, 0, 2, 0, 7, 5, 6, 2, 0, 2, 0 };
+    const q = try planned(&config(2, &(disk ++ data_1 ++ control_if ++ notify_ep)), &out);
+    try testing.expectEqual(1, q.len);
+    try testing.expectEqual(.storage, q[0].kind);
+}
+
+/// Answers the standard requests; the first `refuse` of SET_INTERFACE it does not take.
+const Card = struct {
+    std_: sim.Standard = .{ .device = &card_device, .configurations = &.{ &maker_config, &ecm_config } },
+    refuse: usize = 0,
+    alternate: ?u16 = null,
+
+    const vtable: sim.Device.VTable = .{ .control = control, .in = in, .out = out };
+
+    fn device(self: *Card) sim.Device {
+        return .{ .ctx = self, .vtable = &vtable, .speed = .high };
+    }
+
+    fn control(ctx: *anyopaque, s: usb.hcd.Setup, data: []u8) sim.Reply {
+        const self: *Card = @ptrCast(@alignCast(ctx));
+        if (s.request == usb.request.set_interface) {
+            if (self.refuse > 0) {
+                self.refuse -= 1;
+                return .stall;
+            }
+            std.debug.assert(self.std_.configured == 2 and s.index == 3);
+            self.alternate = s.value;
+        }
+        return self.std_.control(s, data) orelse .stall;
+    }
+
+    fn in(_: *anyopaque, _: u8, _: []u8) sim.Reply {
+        return .nak;
+    }
+
+    fn out(_: *anyopaque, _: u8, _: []const u8) sim.Reply {
+        return .stall;
+    }
+};
+
+test "a card in its second configuration is configured, and then its setting chosen" {
+    var b: Bench = undefined;
+    try b.init(.{ .max_networks = 1 });
+    defer b.deinit();
+    var card: Card = .{};
+    b.hc.plug(1, card.device());
+    b.run(300);
+    try b.log.expect("+ 1234:5678 port 1 route 0 high\n");
+    try testing.expectEqual(1, card.alternate.?);
+    const log = b.hc.log.items;
+    try testing.expectEqual(usb.request.setConfiguration(2), log[log.len - 2]);
+    try testing.expectEqual(usb.request.setInterface(3, 1), log[log.len - 1]);
+    const halt = sim.Standard.halt;
+    try testing.expectEqual(halt(0x81) | halt(2) | halt(0x83), b.hc.slots[0].endpoints);
+}
+
+test "a card nobody wants is left unconfigured" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    var card: Card = .{};
+    b.hc.plug(1, card.device());
+    b.run(300);
+    try b.log.expect("+ 1234:5678 port 1 route 0 high (no driver)\n");
+    try testing.expectEqual(0, card.std_.configured);
+    try testing.expectEqual(null, card.alternate);
+}
+
+test "a setting that is refused is asked for again, and a device that never takes it is given up" {
+    for ([_]usize{ 2, 1000 }) |n| {
+        var b: Bench = undefined;
+        try b.init(.{ .max_networks = 1 });
+        defer b.deinit();
+        var card: Card = .{ .refuse = n };
+        b.hc.plug(1, card.device());
+        b.run(if (n == 2) 500 else 5000);
+        if (n == 2) {
+            try b.log.expect("+ 1234:5678 port 1 route 0 high\n");
+            try testing.expectEqual(1, card.alternate.?);
+        } else {
+            try testing.expect(std.mem.startsWith(u8, b.log.text.items, "refused port 1 route 0: no_response\n"));
+            try testing.expect(std.mem.indexOfScalar(u8, b.log.text.items, '+') == null);
+            const asked = 1000 - card.refuse;
+            b.run(5000);
+            try testing.expectEqual(asked, 1000 - card.refuse); // no more
+        }
+    }
 }

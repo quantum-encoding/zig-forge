@@ -25,9 +25,11 @@ pub const Type = struct {
 
 pub const Class = struct {
     pub const per_interface: u8 = 0;
+    pub const communications: u8 = 2;
     pub const hid: u8 = 3;
     pub const mass_storage: u8 = 8;
     pub const hub: u8 = 9;
+    pub const cdc_data: u8 = 10;
 };
 
 pub const Error = error{

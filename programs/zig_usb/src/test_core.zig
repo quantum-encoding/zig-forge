@@ -802,10 +802,10 @@ test "packet sizes: none is no pipe, and each speed has its own" {
 test "a disk whose pipe has no packet size, in either direction, is not bound" {
     const ok = [_]u8{ 9, 2, 32, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 2, 8, 6, 0x50, 0, 7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0 };
     var out: [usb.enumeration.max_binds]usb.enumeration.Bind = undefined;
-    try testing.expectEqual(1, usb.enumeration.plan(try usb.descriptor.Configuration.parse(&ok), .high, &out).len);
+    try testing.expectEqual(1, usb.enumeration.plan(try usb.descriptor.Configuration.parse(&ok), .high, false, &out).len);
     for ([_]usize{ 23, 30 }) |at| {
         var b = ok;
         b[at] = 0;
-        try testing.expectEqual(0, usb.enumeration.plan(try usb.descriptor.Configuration.parse(&b), .high, &out).len);
+        try testing.expectEqual(0, usb.enumeration.plan(try usb.descriptor.Configuration.parse(&b), .high, false, &out).len);
     }
 }

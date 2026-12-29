@@ -3,13 +3,14 @@
 //! of these per host, with one transfer and one buffer.
 //!
 //!     open → first 8 bytes → packet size → device descriptor → configuration n (header, all)
-//!          → strings → endpoints in the controller → SET_CONFIGURATION → drivers
+//!          → strings → endpoints in the controller → SET_CONFIGURATION → SET_INTERFACE → drivers
 
 const std = @import("std");
 const descriptor = @import("descriptor.zig");
 const hcd = @import("hcd.zig");
 const request = @import("request.zig");
 const platform = @import("platform.zig");
+const net_frames = @import("net_frames.zig");
 const host_mod = @import("host.zig");
 const Host = host_mod.Host;
 
@@ -37,11 +38,18 @@ pub const Failure = enum {
 };
 
 pub const Bind = struct {
-    kind: enum { hub, hid, storage },
+    kind: enum { hub, hid, storage, network },
+    /// Of a network card: the one that controls it.
     interface: descriptor.Interface,
     in: descriptor.Endpoint,
     out: ?descriptor.Endpoint = null,
+    /// Where a network card tells of its link; not every one does.
+    notify: ?descriptor.Endpoint = null,
+    /// The interface of `in` and `out`, when it is another, and the setting that has them.
+    data: ?struct { interface: u8, alternate: u8 } = null,
     report_length: u16 = 0,
+    /// The string that holds a network card's address.
+    address_string: u8 = 0,
 };
 
 /// Whether an endpoint's packet size is one its speed allows (USB 2.0 §5.5-5.8, USB 3.2 §9.6.6).
@@ -64,8 +72,9 @@ pub fn packetSizeAllowed(e: descriptor.Endpoint, speed: hcd.Speed) bool {
     };
 }
 
-/// The interfaces of a configuration this stack drives, setting 0 only.
-pub fn plan(c: descriptor.Configuration, speed: hcd.Speed, out: *[max_binds]Bind) []Bind {
+/// The interfaces of a configuration this stack drives: in setting 0, but for the data interface of a
+/// network card, which has its endpoints in a later one.
+pub fn plan(c: descriptor.Configuration, speed: hcd.Speed, networks: bool, out: *[max_binds]Bind) []Bind {
     var n: usize = 0;
     var used: u32 = 0;
     var numbers: std.StaticBitSet(256) = .empty;
@@ -74,7 +83,7 @@ pub fn plan(c: descriptor.Configuration, speed: hcd.Speed, out: *[max_binds]Bind
         if (n == out.len) break;
         const i = s.interface;
         if (i.alternate != 0 or numbers.isSet(i.number)) continue;
-        const b: Bind = switch (i.class) {
+        var b: Bind = switch (i.class) {
             descriptor.Class.hub => .{
                 .kind = .hub,
                 .interface = i,
@@ -100,20 +109,54 @@ pub fn plan(c: descriptor.Configuration, speed: hcd.Speed, out: *[max_binds]Bind
                     .out = s.find(.out, .bulk) orelse continue,
                 };
             },
+            descriptor.Class.communications => blk: {
+                if (!networks or i.subclass != ethernet_control) continue;
+                break :blk network(c, &s) orelse continue;
+            },
             else => continue,
         };
         if (!packetSizeAllowed(b.in, speed)) continue;
         if (b.out) |o| if (!packetSizeAllowed(o, speed)) continue;
+        if (b.notify) |e| if (!packetSizeAllowed(e, speed)) {
+            b.notify = null;
+        };
+        if (b.data) |d| if (numbers.isSet(d.interface)) continue;
         // Two interfaces naming one endpoint cannot both have it.
         var mask = endpointBit(b.in);
         if (b.out) |o| mask |= endpointBit(o);
+        if (b.notify) |e| {
+            if (mask & endpointBit(e) != 0) continue;
+            mask |= endpointBit(e);
+        }
         if (used & mask != 0) continue;
         used |= mask;
         numbers.set(i.number);
+        if (b.data) |d| numbers.set(d.interface);
         out[n] = b;
         n += 1;
     }
     return out[0..n];
+}
+
+/// CDC 1.2, table 4: the Ethernet networking control model.
+const ethernet_control = 6;
+
+fn network(c: descriptor.Configuration, control: *const descriptor.Setting) ?Bind {
+    const f = net_frames.ecm.Function.parse(control) orelse return null;
+    var it = c.settings();
+    while (it.next() catch null) |s| {
+        if (s.interface.number != f.data_interface or s.interface.class != descriptor.Class.cdc_data) continue;
+        return .{
+            .kind = .network,
+            .interface = control.interface,
+            .in = s.find(.in, .bulk) orelse continue,
+            .out = s.find(.out, .bulk) orelse continue,
+            .notify = control.find(.in, .interrupt),
+            .data = .{ .interface = f.data_interface, .alternate = s.interface.alternate },
+            .address_string = f.address_string,
+        };
+    }
+    return null;
 }
 
 fn endpointBit(e: descriptor.Endpoint) u32 {
@@ -151,6 +194,8 @@ pub const Enumerator = struct {
     dma: platform.Dma,
     binds_buf: [max_binds]Bind = undefined,
     binds: u8 = 0,
+    /// The bind whose setting is being chosen.
+    choosing: u8 = 0,
 
     pub const Step = enum {
         idle,
@@ -164,6 +209,7 @@ pub const Enumerator = struct {
         product,
         endpoints,
         set_configuration,
+        set_interface,
         /// The device is being torn down; idle again once it has closed.
         aborted,
     };
@@ -265,7 +311,7 @@ pub const Enumerator = struct {
             },
             .configuration => {
                 const c = descriptor.Configuration.parse(data) catch return self.nextConfiguration(host);
-                const binds = plan(c, d.speed, &self.binds_buf);
+                const binds = plan(c, d.speed, host.networks, &self.binds_buf);
                 if (binds.len == 0 or c.value == 0) return self.nextConfiguration(host);
                 self.binds = @intCast(binds.len);
                 d.configuration = c.value;
@@ -283,8 +329,27 @@ pub const Enumerator = struct {
                 }
                 self.endpoints(host);
             },
-            .set_configuration => host.enumerationDone(self.binds_buf[0..self.binds]),
+            .set_configuration => {
+                self.choosing = 0;
+                self.chooseSettings(host);
+            },
+            .set_interface => {
+                self.choosing += 1;
+                self.attempts = 0;
+                self.chooseSettings(host);
+            },
         }
+    }
+
+    /// SET_CONFIGURATION has put every interface into setting 0. The controller has the endpoints of
+    /// the settings chosen here already (xHCI 1.2 §4.6.6 wants it in this order).
+    fn chooseSettings(self: *Enumerator, host: *Host) void {
+        while (self.choosing < self.binds) : (self.choosing += 1) {
+            const data = self.binds_buf[self.choosing].data orelse continue;
+            if (data.alternate == 0) continue;
+            return self.get(host, .set_interface, request.setInterface(data.interface, data.alternate));
+        }
+        host.enumerationDone(self.binds_buf[0..self.binds]);
     }
 
     fn again(self: *Enumerator, host: *Host) void {
@@ -324,13 +389,17 @@ pub const Enumerator = struct {
     fn endpoints(self: *Enumerator, host: *Host) void {
         const d = &host.devices[self.device];
         if (self.binds == 0) return host.enumerationDone(&.{});
-        var list: [max_binds * 2]hcd.EndpointConfig = undefined;
+        var list: [max_binds * 3]hcd.EndpointConfig = undefined;
         var n: usize = 0;
         for (self.binds_buf[0..self.binds]) |b| {
             list[n] = endpointConfig(b.in, d.speed);
             n += 1;
             if (b.out) |o| {
                 list[n] = endpointConfig(o, d.speed);
+                n += 1;
+            }
+            if (b.notify) |e| {
+                list[n] = endpointConfig(e, d.speed);
                 n += 1;
             }
         }
