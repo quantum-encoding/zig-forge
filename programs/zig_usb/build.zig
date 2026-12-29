@@ -18,7 +18,7 @@ pub fn build(b: *std.Build) void {
     // Coverage for `--fuzz` comes from LLVM; the self-hosted backend gives none.
     const llvm = b.option(bool, "llvm", "Build the tests with LLVM (needed for --fuzz)") orelse false;
     // One binary per file, so they run side by side.
-    for ([_][]const u8{ "descriptor", "core", "hid", "storage", "xhci", "xhci_disk", "adversary" }) |name| {
+    for ([_][]const u8{ "descriptor", "core", "hid", "storage", "net", "xhci", "xhci_disk", "adversary" }) |name| {
         const mod = b.createModule(.{
             .root_source_file = b.path(b.fmt("src/test_{s}.zig", .{name})),
             .target = target,

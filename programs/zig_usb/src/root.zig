@@ -13,6 +13,7 @@ pub const input = @import("input.zig");
 pub const hid = @import("hid.zig");
 pub const scsi = @import("scsi.zig");
 pub const storage = @import("storage.zig");
+pub const net_frames = @import("net_frames.zig");
 pub const host = @import("host.zig");
 pub const xhci = @import("xhci.zig");
 

@@ -64,6 +64,7 @@ disks added and removed; the controller restarted or lost. Disk requests are que
 | `hub.zig`, `hid.zig`, `storage.zig` | class drivers |
 | `hid_report.zig`, `input.zig` | report descriptors; reports to keys and motion |
 | `scsi.zig` | SCSI commands and Bulk-Only frames |
+| `net_frames.zig` | Ethernet over USB: the formats of CDC-ECM and RNDIS; no driver uses them yet |
 | `hcd.zig` | what the core asks of a controller |
 | `xhci.zig` | the controller |
 
@@ -136,6 +137,7 @@ and 150 runs of three devices answering at random.
 ## Not supported
 
 - Controllers other than xHCI (EHCI, OHCI, UHCI). xHCI drives low-, full- and high-speed devices itself.
+- Network cards: only the formats of ECM and RNDIS are there, no class driver.
 - Isochronous transfers, streams, UAS. A UAS disk is used through its Bulk-Only setting when
   that is setting 0, and otherwise not at all.
 - Interface settings other than 0; multiple transaction translators (a hub that has them runs with one).

@@ -9,7 +9,7 @@ that must occur exactly once, runs the suite named with it (`zig build test-<sui
 turn at least one test red. A mutation that does not compile is an error of this list, not a
 catch. Prints the table for MUTATIONS.md; exit 1 if any survived or did not compile.
 """
-import os, re, shutil, subprocess, sys, tempfile
+import os, re, shutil, signal, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 M = [
@@ -150,14 +150,63 @@ M += [
 ]
 
 
+# Ethernet over USB.
+M += [
+    ("net-group", "a group's address is a card's", "net_frames.zig", "bytes.len != 6 or bytes[0] & 1 != 0", "bytes.len != 6", "net"),
+    ("net-nothing", "an address of zeros is a card's", "net_frames.zig", "    if (std.mem.allEqual(u8, bytes, 0)) return null;\n", "", "net"),
+    ("net-text", "text of any length is an address", "net_frames.zig", "if (text.len != 12) return null;", "if (text.len < 12) return null;", "net"),
+    ("net-empty", "no empty packet after a full one", "net_frames.zig", "return length % max_packet == 0;", "return length % max_packet == 0 and length == 0;", "net"),
+    ("ecm-long", "a frame may be any size", "net_frames.zig", "transfer.len < min_frame or transfer.len > max_frame", "transfer.len < min_frame", "net"),
+    ("ecm-short", "a frame may be shorter than its header", "net_frames.zig", "transfer.len < min_frame or transfer.len > max_frame", "transfer.len > max_frame", "net"),
+    ("ecm-other-union", "another interface's union is taken", "net_frames.zig", "b[3] != control.interface.number or b[4] == b[3]", "b[4] == b[3]", "net"),
+    ("ecm-same", "one interface may be control and data", "net_frames.zig", "b[3] != control.interface.number or b[4] == b[3]", "b[3] != control.interface.number", "net"),
+    ("ecm-union-twice", "of two unions the last counts", "net_frames.zig", "b.len < 5 or data != null", "b.len < 5", "net"),
+    ("ecm-ether-twice", "of two Ethernet descriptors the last counts", "net_frames.zig", "b.len < 13 or string != null", "b.len < 13", "net"),
+    ("ecm-union-short", "a union without a data interface is read", "net_frames.zig", "b.len < 5 or data != null", "data != null", "net"),
+    ("ecm-ether-short", "a short Ethernet descriptor is read", "net_frames.zig", "b.len < 13 or string != null", "string != null", "net"),
+    ("ecm-segment", "a card for smaller frames is taken", "net_frames.zig", "                        if (std.mem.readInt(u16, b[8..10], .little) < 1514) return null;\n", "", "net"),
+    ("ecm-no-address", "a card without an address is taken", "net_frames.zig", "string == null or string.? == 0", "string == null", "net"),
+    ("ecm-news-interface", "another interface's news are taken", "net_frames.zig", "        if (std.mem.readInt(u16, b[4..6], .little) != control_interface) return null;\n", "        _ = control_interface;\n", "net"),
+    ("ecm-news-type", "anything that comes is news", "net_frames.zig", "b.len < 8 or b[0] != 0xa1", "b.len < 8", "net"),
+    ("ecm-speed-length", "a speed with another length is read", "net_frames.zig", "b.len < 16 or std.mem.readInt(u16, b[6..8], .little) != 8", "b.len < 16", "net"),
+    ("rndis-answer-length", "an answer may be longer than what came", "net_frames.zig", "len < 12 or len > bytes.len", "len < 12", "net"),
+    ("rndis-answer-short", "an answer without a status is read", "net_frames.zig", "        if (len < 16) return null;\n", "", "net"),
+    ("rndis-status", "a refusal counts as an answer", "net_frames.zig", "if (status != 0) return", "if (status == 1) return", "net"),
+    ("rndis-init-short", "a short answer to initialize is read", "net_frames.zig", "if (len < 44) return null;", "if (len < 16) return null;", "net"),
+    ("rndis-version", "any version is spoken", "net_frames.zig", "get32(b, 16) != 1 or get32(b, 28) != 0", "get32(b, 28) != 0", "net"),
+    ("rndis-medium", "any medium is Ethernet", "net_frames.zig", "get32(b, 16) != 1 or get32(b, 28) != 0", "get32(b, 16) != 1", "net"),
+    ("rndis-max", "a device that takes no full frame is used", "net_frames.zig", "                if (max < header_len + 1514) return null;\n", "", "net"),
+    ("rndis-value-before", "a value may lie in the answer's fixed part", "net_frames.zig", "from < 24 or from + n > len) return null;\n                return", "from + n > len) return null;\n                return", "net"),
+    ("rndis-value-past", "a value may run past its message", "net_frames.zig", "from < 24 or from + n > len)", "from < 24 or from + n > bytes.len)", "net"),
+    ("rndis-value-wraps", "a value's offset is added in 32 bits", "net_frames.zig", "const from = @as(u64, 8) + get32(b, 20);", "const from: u64 = 8 +% get32(b, 20);", "net"),
+    ("rndis-frame-before", "a frame may lie in the header", "net_frames.zig", "from >= header_len and from + n <= len", "from + n <= len", "net"),
+    ("rndis-frame-past", "a frame may run into the next message", "net_frames.zig", "from + n <= len and n >=", "from + n <= b.len and n >=", "net"),
+    ("rndis-frame-wraps", "a frame's offset is added in 32 bits", "net_frames.zig", "const from = @as(u64, 8) + get32(b, 8);", "const from: u64 = 8 +% get32(b, 8);", "net"),
+    ("rndis-frame-long", "a frame in a message may be any size", "net_frames.zig", "n >= min_frame and n <= max_frame)", "n >= min_frame)", "net"),
+    ("rndis-frame-short", "a frame in a message may be shorter than its header", "net_frames.zig", "n >= min_frame and n <= max_frame)", "n <= max_frame)", "net"),
+    ("rndis-message-short", "a message may be shorter than its header", "net_frames.zig", "len < header_len or len > b.len) {", "len > b.len) {", "net"),
+    ("rndis-message-past", "a message may run past the transfer", "net_frames.zig", "len < header_len or len > b.len) {", "len < header_len) {", "net"),
+    ("rndis-message-type", "any message holds a frame", "net_frames.zig", "get32(b, 0) != Kind.packet or len <", "len <", "net"),
+    ("rndis-refused", "one bad frame ends the transfer", "net_frames.zig", "                f.refused += 1;\n            }\n", "                f.refused += 1;\n                return null;\n            }\n", "net"),
+    ("rndis-set-offset", "the value of a set is said to lie elsewhere", "net_frames.zig", "put32(m, 20, 20);", "put32(m, 20, 28);", "net"),
+]
+
 def main():
+    # A terminal that goes, or a kill, ends the suites too: they have sessions of their own.
+    for s in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(s, lambda *_: sys.exit(1))
     args = sys.argv[1:]
     if args[0] == "-j":  # N workers, each with a copy and a cache of its own
         n, zig = int(args[1]), args[2]
         names = args[3:] or [m[0] for m in M]
         print("| mutation | file | result | tests red |\n|---|---|---|---|", flush=True)
         workers = [subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), zig] + names[i::n], stdout=subprocess.PIPE, text=True) for i in range(n) if names[i::n]]
-        rows = [w.communicate()[0].splitlines()[2:] for w in workers]
+        try:
+            rows = [w.communicate()[0].splitlines()[2:] for w in workers]
+        finally:
+            for w in workers:
+                if w.poll() is None:
+                    w.terminate()
         print("\n".join(sorted(sum(rows, []), key=lambda r: names.index(r.split("`")[1]))))
         sys.exit(max(w.returncode for w in workers))
     zig, only = os.path.abspath(args[0]), set(args[1:])
@@ -177,10 +226,16 @@ def main():
             continue
         open(path, "w").write(text.replace(find, replace))
         try:
-            r = subprocess.run([zig, "build", *("test-" + x for x in suite.split()), "-j2", "--cache-dir", work + "/cache"], cwd=copy, capture_output=True, text=True, timeout=600)
-            out, code = r.stderr + r.stdout, r.returncode
+            r = subprocess.Popen([zig, "build", *("test-" + x for x in suite.split()), "-j2", "--cache-dir", work + "/cache"], cwd=copy, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+            out, code = r.communicate(timeout=600)[0], r.returncode
         except subprocess.TimeoutExpired:
+            # The test program, too, not only the build that started it.
+            os.killpg(r.pid, signal.SIGKILL)
+            r.wait()
             out, code = "error: 'hang.test.(the suite did not end)' failed", 1
+        except BaseException:
+            os.killpg(r.pid, signal.SIGKILL)
+            raise
         finally:
             open(path, "w").write(text)
         if re.search(r"DiskQuota|NoSpaceLeft|quota exceeded", out):

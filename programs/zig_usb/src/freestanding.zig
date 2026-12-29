@@ -12,5 +12,11 @@ comptime {
     _ = &usb.Host.submitDisk;
     _ = &usb.descriptor.Bos.parse;
     _ = &usb.descriptor.Bos.capability;
+    _ = &usb.net_frames.addressFromText;
+    _ = &usb.net_frames.ecm.Function.parse;
+    _ = &usb.net_frames.ecm.frame;
+    _ = &usb.net_frames.ecm.news;
+    _ = &usb.net_frames.rndis.answer;
+    _ = &usb.net_frames.rndis.Frames.next;
     _ = &usb.Mmio.direct;
 }

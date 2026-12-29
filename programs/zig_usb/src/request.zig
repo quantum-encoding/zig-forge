@@ -16,6 +16,10 @@ pub const hid_set_report: u8 = 9;
 pub const hid_set_idle: u8 = 10;
 pub const hid_set_protocol: u8 = 11;
 
+pub const cdc_send_encapsulated: u8 = 0x00;
+pub const cdc_get_encapsulated: u8 = 0x01;
+pub const cdc_set_packet_filter: u8 = 0x43;
+
 pub const msc_reset: u8 = 0xff;
 pub const msc_get_max_lun: u8 = 0xfe;
 
@@ -81,6 +85,20 @@ pub fn setIdle(interface: u8) Setup {
 
 pub fn setOutputReport(interface: u8, report_id: u8, length: u16) Setup {
     return .{ .request_type = 0x21, .request = hid_set_report, .value = 0x0200 | @as(u16, report_id), .index = interface, .length = length };
+}
+
+/// RNDIS sends its questions this way, and fetches the answers.
+pub fn sendEncapsulated(interface: u8, length: u16) Setup {
+    return .{ .request_type = 0x21, .request = cdc_send_encapsulated, .index = interface, .length = length };
+}
+
+pub fn getEncapsulated(interface: u8, length: u16) Setup {
+    return .{ .request_type = 0xa1, .request = cdc_get_encapsulated, .index = interface, .length = length };
+}
+
+/// ECM: which frames the card passes on.
+pub fn setPacketFilter(interface: u8, filter: u16) Setup {
+    return .{ .request_type = 0x21, .request = cdc_set_packet_filter, .value = filter, .index = interface };
 }
 
 pub fn massStorageReset(interface: u8) Setup {
