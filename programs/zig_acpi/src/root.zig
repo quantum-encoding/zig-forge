@@ -17,3 +17,5 @@ pub const start = @import("start.zig");
 pub const Named = interpreter.Named;
 pub const Outcome = interpreter.Outcome;
 pub const Error = interpreter.Error;
+pub const resource = @import("resource.zig");
+pub const Shadow = @import("shadow.zig").Shadow;

@@ -57,6 +57,19 @@ checksum is wrong is refused. A broken term inside a good table is left out, wit
 block if its end cannot be known; everything else stays. An evaluation that fails gives an error,
 `failed` says where, and its locks are given back.
 
+`resource.List` walks what `_CRS` returns: I2C connections, GPIO interrupts and extended interrupts are taken
+apart, the rest is named by its first byte.
+
+To learn what a table says on a machine that must not be changed, put a `Shadow` between the interpreter and
+your `Host`, and evaluate with `.all`. Writes stay in it, and later reads see them. Only memory and PCI
+configuration are read; `plain` says what is memory. A read of a port or a device's register ends the
+evaluation, so what the method had not set by then is not set: take the results as a claim, and check it.
+
+```zig
+var shadow: acpi_lib.Shadow = .{ .gpa = gpa, .machine = .{ .read = read }, .plain = isMemory, .said = log };
+var acpi: Interpreter = try .init(gpa, .{}, shadow.of());
+```
+
 ## Tables are not trusted
 
 Nothing recurses: blocks, calls and waiting operators lie on a stack in the given memory. Each limit

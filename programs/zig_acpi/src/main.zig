@@ -1,6 +1,7 @@
-//! acpi [-e PATH]... [-r] [-t] [-m BYTE] TABLE...: loads tables from files, the DSDT first, and
+//! acpi [-e PATH]... [-r] [-s] [-t] [-m BYTE] TABLE...: loads tables from files, the DSDT first, and
 //! prints the names, or evaluates those asked for. Nothing touches the machine's own
 //! hardware: regions are memory of this program, filled with BYTE, and -t prints each access.
+//! With -s, before the tables, writes stay in a Shadow, and one that gets out ends the program.
 //! With -r an error calls \_ERR and goes on, as acpiexec does.
 const std = @import("std");
 const acpi = @import("root.zig");
@@ -11,6 +12,7 @@ const Machine = struct {
     bytes: std.AutoHashMapUnmanaged(struct { u8, u64 }, u8) = .empty,
     fill: u8 = 0,
     trace: bool = false,
+    shadowed: bool = false,
     clock: u64 = 1_000_000_000,
     i: *acpi.Interpreter = undefined,
 
@@ -26,8 +28,12 @@ const Machine = struct {
     }
     fn write(ctx: ?*anyopaque, at: acpi.Place, x: u64) error{Refused}!void {
         const m = of(ctx);
+        if (m.shadowed) @panic("a write got out of the shadow");
         if (m.trace) m.out.print("write {x} {x} {d} {x}\n", .{ at.space, at.address, at.bytes, x }) catch return error.Refused;
         for (0..at.bytes) |k| m.bytes.put(m.gpa, .{ at.space, at.address + k }, @truncate(x >> @intCast(8 * k))) catch return error.Refused;
+    }
+    fn plain(_: ?*anyopaque, _: u64, _: u8) bool {
+        return true;
     }
     fn now(ctx: ?*anyopaque) u64 {
         of(ctx).clock += 1000;
@@ -43,6 +49,8 @@ const Machine = struct {
         out.writeByte('\n') catch {};
     }
 };
+
+var told: ?*std.Io.Writer = null;
 
 pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
@@ -61,6 +69,8 @@ pub fn main(init: std.process.Init) !u8 {
         .notify = Machine.notify,
         .debug = Machine.debug,
     });
+    var shadow: acpi.Shadow = .{ .gpa = gpa, .machine = i.host, .plain = Machine.plain, .most = 16 << 20 };
+    defer shadow.deinit();
     defer i.deinit();
     machine.i = &i;
     var args = try init.minimal.args.iterateAllocator(gpa);
@@ -78,7 +88,15 @@ pub fn main(init: std.process.Init) !u8 {
             machine.trace = true;
             continue;
         }
+        if (std.mem.eql(u8, arg, "-s")) {
+            const version = i.host.version;
+            i.host = shadow.of();
+            i.host.version = version;
+            machine.shadowed = true;
+            continue;
+        }
         if (std.mem.eql(u8, arg, "-r")) {
+            told = out;
             i.on_error = number;
             i.host.version = 0x20261217;
             continue;
@@ -120,7 +138,7 @@ pub fn main(init: std.process.Init) !u8 {
 }
 /// acpiexec's number and name for an error (ACPICA, acexcep.h).
 fn number(i: *const acpi.Interpreter, e: acpi.Error) acpi.Named {
-    Machine.of(i.host.ctx).out.print("error {t} in {s} at {x}\n", .{ e, i.failed.method, i.failed.at }) catch {};
+    told.?.print("error {t} in {s} at {x}\n", .{ e, i.failed.method, i.failed.at }) catch {};
     return switch (e) {
         error.NotFound => .{ .number = 0x0005, .name = "AE_NOT_FOUND" },
         error.NoHandler => .{ .number = 0x0006, .name = "AE_NOT_EXIST" },
@@ -143,7 +161,7 @@ fn number(i: *const acpi.Interpreter, e: acpi.Error) acpi.Named {
     };
 }
 fn usage(out: *std.Io.Writer) !u8 {
-    try out.print("acpi [-e PATH]... [-r] [-t] [-m BYTE] TABLE...\n", .{});
+    try out.print("acpi [-e PATH]... [-r] [-s] [-t] [-m BYTE] TABLE...\n", .{});
     return 2;
 }
 fn evaluate(i: *acpi.Interpreter, machine: *Machine, path: []const u8) !acpi.Value {
