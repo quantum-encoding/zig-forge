@@ -58,6 +58,9 @@ pub const Log = struct {
     disks: [64]?usb.storage.DiskInfo = @splat(null),
     last_key_source: u8 = 0,
     inputs: [16]?usb.input.Info = @splat(null),
+    /// Every frame that came, with its length before it.
+    frames: std.ArrayList(u8) = .empty,
+    frame_count: usize = 0,
 
     pub fn sink(self: *Log) usb.Sink {
         return .{ .ctx = self, .call = call };
@@ -91,6 +94,15 @@ pub const Log = struct {
                 self.disks[d.disk] = null;
                 try self.text.print(gpa, "disk {d} gone\n", .{d.disk});
             },
+            .network_added => |n| try self.text.print(gpa, "card {d} {x}\n", .{ n.card, n.address }),
+            .network_frame => |f| {
+                try self.frames.appendSlice(gpa, &std.mem.toBytes(@as(u32, @intCast(f.bytes.len))));
+                try self.frames.appendSlice(gpa, f.bytes);
+                self.frame_count += 1;
+            },
+            .network_link => |l| try self.text.print(gpa, "link {s} {d} {d}\n", .{ if (l.up) "up" else "down", l.down, l.upwards }),
+            .network_ready => try self.text.print(gpa, "room\n", .{}),
+            .network_removed => |n| try self.text.print(gpa, "card {d} gone\n", .{n.card}),
             .controller_restarted => try self.text.print(gpa, "restarted\n", .{}),
             .controller_failed => try self.text.print(gpa, "failed\n", .{}),
         }
@@ -104,6 +116,7 @@ pub const Log = struct {
 
     pub fn deinit(self: *Log) void {
         self.text.deinit(gpa);
+        self.frames.deinit(gpa);
     }
 };
 

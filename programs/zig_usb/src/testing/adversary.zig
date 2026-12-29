@@ -735,12 +735,19 @@ pub const Rig = struct {
     emitted: usize = 0,
     /// Vendor and product of what came and has not gone.
     products: [256]u16 = @splat(0),
+    cards: [max_networks]bool = @splat(false),
+    /// Frames as `netFrame` makes them, and others.
+    frames_good: usize = 0,
+    frames_other: usize = 0,
+    links: usize = 0,
+
+    pub const max_networks = 2;
 
     pub fn init(self: *Rig, gpa: std.mem.Allocator, r: std.Random, big: bool, scratch: u32) !void {
         self.* = .{ .gpa = gpa, .mem = .{ .gpa = gpa, .r = r }, .xhc = undefined };
         self.xhc = .{ .mem = &self.mem, .r = r, .big = big, .scratch = scratch };
         self.xhci = try .init(gpa, self.mem.platform(), self.xhc.mmio(), .{});
-        self.host = try .init(gpa, self.mem.platform(), self.xhci.controller(), .{ .ctx = self, .call = sink }, .{});
+        self.host = try .init(gpa, self.mem.platform(), self.xhci.controller(), .{ .ctx = self, .call = sink }, .{ .max_networks = max_networks });
     }
 
     pub fn deinit(self: *Rig) void {
@@ -781,6 +788,30 @@ pub const Rig = struct {
             .disk_removed => |d| {
                 if (self.disks[d.disk] == null) @panic("disk removed, but never added");
                 self.disks[d.disk] = null;
+            },
+            .network_added => |c| {
+                if (self.cards[c.card] or !self.attached[c.device]) @panic("a card was added twice, or without its device");
+                if (c.address[0] & 1 != 0) @panic("a card with a group's address");
+                self.cards[c.card] = true;
+            },
+            .network_frame => |f| {
+                if (!self.cards[f.card]) @panic("a frame from no card");
+                if (f.bytes.len < 14 or f.bytes.len > 1518) @panic("a frame of no length Ethernet has");
+                if (devices.isNetFrame(f.bytes)) self.frames_good += 1 else self.frames_other += 1;
+            },
+            .network_link => |l| {
+                if (!self.cards[l.card]) @panic("the link of no card");
+                self.links += 1;
+            },
+            .network_ready => |c| {
+                if (!self.cards[c.card]) @panic("room at no card");
+                var buf: [1518]u8 = undefined;
+                self.host.sendFrame(c.card, devices.netFrame(1, &buf)) catch |err| if (err == error.Busy) @panic("told of room, and there is none");
+            },
+            .network_removed => |c| {
+                if (!self.cards[c.card]) @panic("a card went that was not there");
+                self.cards[c.card] = false;
+                if (self.host.sendFrame(c.card, &@as([60]u8, @splat(0)))) |_| @panic("a card that is gone took a frame") else |_| {}
             },
             .controller_restarted => self.restarts += 1,
             .controller_failed => self.failed = true,
@@ -869,6 +900,9 @@ pub const Totals = struct {
     worlds: usize = 0,
     refused: usize = 0,
     keyboards: usize = 0,
+    frames_in: usize = 0,
+    frames_sent: usize = 0,
+    links: usize = 0,
     jobs_ok: usize = 0,
     jobs_failed: usize = 0,
     restarts: usize = 0,
@@ -904,7 +938,7 @@ pub fn life(gpa: std.mem.Allocator, seed: u64, totals: *Totals) !void {
     // Hostile devices, some behind hubs, hubs themselves hostile or not.
     var evil: [8]*Dev = undefined;
     for (&evil) |*d| {
-        const kind = std.enums.values(devices.Kind)[r.uintLessThan(usize, 4)];
+        const kind = std.enums.values(devices.Kind)[r.uintLessThan(usize, 5)];
         const speed: usb.hcd.Speed = switch (r.uintLessThan(u8, 6)) {
             0 => .low,
             1, 2 => .full,
@@ -963,6 +997,16 @@ pub fn life(gpa: std.mem.Allocator, seed: u64, totals: *Totals) !void {
             }
         }
         if (r.uintLessThan(u16, 6) == 0) submit(g, r, disk, &jobs[r.uintLessThan(usize, jobs.len)]);
+        if (r.uintLessThan(u16, 4) == 0) {
+            var buf: [1600]u8 = undefined;
+            const f = buf[0..if (r.uintLessThan(u8, 8) == 0) r.uintLessThan(usize, 1600) else 512];
+            @memset(f, 0x5a);
+            const card = r.uintLessThan(u8, Rig.max_networks + 1);
+            if (g.host.sendFrame(card, f)) |_| {
+                totals.frames_sent += 1;
+                if (f.len < 14 or f.len > 1518 or !g.cards[card]) @panic("a frame was taken that nobody can send");
+            } else |_| {}
+        }
         if (r.uintLessThan(u16, 64) == 0) g.host.setLeds(r.uintLessThan(u8, 17), @bitCast(r.int(u8)));
         if (r.uintLessThan(u16, 2000) == 0) disk.lose_data = 1;
         if (r.uintLessThan(u16, 4000) == 0) disk.bad_status = r.intRangeAtMost(usize, 1, 2);
@@ -1005,6 +1049,7 @@ pub fn life(gpa: std.mem.Allocator, seed: u64, totals: *Totals) !void {
     };
     if (!g.until(40_000, g, Idle.f)) @panic("everything is unplugged and the host is not idle");
     for (g.attached) |a| if (a) @panic("a device that was unplugged never detached");
+    for (g.cards) |c| if (c) @panic("a card is there without its device");
     for (g.keys_down) |k| if (k.count() != 0) @panic("a key stayed down");
     for (&jobs) |*j| {
         if (j.busy) @panic("a request never came back");
@@ -1016,6 +1061,8 @@ pub fn life(gpa: std.mem.Allocator, seed: u64, totals: *Totals) !void {
     totals.worlds += 1;
     totals.refused += g.refused;
     totals.keyboards += g.keyboards;
+    totals.frames_in += g.frames_good + g.frames_other;
+    totals.links += g.links;
     totals.restarts += g.restarts;
     totals.toggle_losses += g.xhc.toggle_losses;
     for (g.xhc.commands) |c| totals.commands += c;

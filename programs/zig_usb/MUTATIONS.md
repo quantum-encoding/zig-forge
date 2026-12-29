@@ -161,8 +161,8 @@ port number, which the host checks again, so it is not in the list.
 | `net-text`: text of any length is an address | `src/net_frames.zig` | red | 1: address: of one card, from text and from bytes |
 | `net-empty`: no empty packet after a full one | `src/net_frames.zig` | red | 1: a transfer that fills its last packet needs an empty one |
 | `net-packet-zero`: a packet size of 0 is divided by | `src/net_frames.zig` | red | 1: a transfer that fills its last packet needs an empty one |
-| `ecm-long`: a frame may be any size | `src/net_frames.zig` | red | 1: ecm: a transfer is a frame |
-| `ecm-short`: a frame may be shorter than its header | `src/net_frames.zig` | red | 1: ecm: a transfer is a frame |
+| `ecm-long`: a frame may be any size | `src/net_frames.zig` | red | 2: ecm: a transfer is a frame; what is no frame is left out whole, and the next one is right |
+| `ecm-short`: a frame may be shorter than its header | `src/net_frames.zig` | red | 2: ecm: a transfer is a frame; what is no frame is left out whole, and the next one is right |
 | `ecm-other-union`: another interface's union is taken | `src/net_frames.zig` | red | 1: ecm: the class descriptors |
 | `ecm-same`: one interface may be control and data | `src/net_frames.zig` | red | 1: ecm: the class descriptors |
 | `ecm-union-twice`: of two unions the last counts | `src/net_frames.zig` | red | 1: ecm: the class descriptors |
@@ -205,3 +205,44 @@ port number, which the host checks again, so it is not in the list.
 | `card-setting`: the setting is not chosen | `src/enumeration.zig` | red | 2: a card in its second configuration is configured, and then its setting chosen; a setting that is refused is asked for again, and a device that never takes it is given up |
 | `card-setting-value`: the card is asked for setting 0 | `src/enumeration.zig` | red | 2: a card in its second configuration is configured, and then its setting chosen; a setting that is refused is asked for again, and a device that never takes it is given up |
 | `card-notify-endpoint`: the controller is not told of the endpoint for the link | `src/enumeration.zig` | red | 1: a card in its second configuration is configured, and then its setting chosen |
+| `cache-flush-again`: a flush that the disk gave up is tried again | `src/scsi.zig` | red | 1: a flush that the disk gives up is not tried again: the next would pass over what is gone |
+| `cache-flush-late`: a flush that had not begun fails | `src/scsi.zig` | red | 1: a flush that had not begun is tried again |
+| `cache-flush-any`: what a write is told of ends the flush | `src/storage.zig` | red | 1: a flush that the disk gives up is not tried again: the next would pass over what is gone |
+| `cache-bus`: a command lost on the bus takes the disk's word with it | `src/storage.zig` | red | 2: a command lost on the bus: nothing is taken for lost but what the disk says; why a command failed is not to be had: the worst is assumed of the cache |
+| `cache-bus-refused`: a flush lost on the bus is taken for one that the disk gave up | `src/storage.zig` | red | 1: a command lost on the bus: nothing is taken for lost but what the disk says |
+| `ecm-filter-lost`: a card that refuses the filter gets no driver | `src/net.zig` | red | 1: frames come in whole, in order, of every length |
+| `ecm-filter-bits`: broadcasts are not asked for | `src/net.zig` | red | 1: a card in its second configuration is configured, and then its setting chosen |
+| `ecm-address-retry`: the address is asked for once | `src/net.zig` | red | 1: a card without an address of its own is not used |
+| `ecm-skip-full`: the end of too long a frame is a frame | `src/net.zig` | red | 1: what is no frame is left out whole, and the next one is right |
+| `ecm-skip-ever`: after too long a frame nothing is one | `src/net.zig` | red | 1: what is no frame is left out whole, and the next one is right |
+| `ecm-refused-empty`: an empty packet counts as a bad frame | `src/net.zig` | red | 1: what is no frame is left out whole, and the next one is right |
+| `ecm-rx-again`: a receive buffer is used once | `src/net.zig` | red | 2: frames come in whole, in order, of every length; what is no frame is left out whole, and the next one is right |
+| `ecm-in-errors`: errors of the receiving pipe are never forgotten | `src/net.zig` | red | 2: a stalled pipe is cleared, and the frames go on; an error on the wire costs a frame, and only a sending pipe is cleared |
+| `ecm-out-errors`: errors of the sending pipe are never forgotten | `src/net.zig` | red | 2: a stalled pipe is cleared, and the frames go on; an error on the wire costs a frame, and only a sending pipe is cleared |
+| `ecm-errors-once`: each transfer of a broken pipe counts as an error | `src/net.zig` | red | 4: a card that takes nothing for long: the frames are given up, and it goes on; a pipe that never works again takes the card down, and its port starts over; an error on the wire costs a frame, and only a sending pipe is cleared; and 1 more |
+| `ecm-empty-packet`: no empty packet ends a full frame | `src/net.zig` | red | 3: a buffer is taken again only when its empty packet is through as well; a card that takes nothing: sending never waits, and room is told of once; frames go out whole, in order, and an empty packet ends the full ones |
+| `ecm-end-busy`: a buffer is free while its empty packet is on its way | `src/net.zig` | red | 1: a buffer is taken again only when its empty packet is through as well |
+| `ecm-send-short`: a frame shorter than its header is sent | `src/net.zig` | red | 1: frames go out whole, in order, and an empty packet ends the full ones |
+| `ecm-send-long`: a frame of any length is sent | `src/net.zig` | red | 1: frames go out whole, in order, and an empty packet ends the full ones |
+| `ecm-send-timeout`: a frame that is not taken waits for ever | `src/net.zig` | red | 1: a card that takes nothing for long: the frames are given up, and it goes on |
+| `ecm-room-each`: room is told of again and again | `src/net.zig` | red | 1: a card that takes nothing: sending never waits, and room is told of once |
+| `ecm-room-cleared`: nobody hears of room after a pipe was mended | `src/net.zig` | red | 2: a card that takes nothing for long: the frames are given up, and it goes on; a pipe that never works again takes the card down, and its port starts over |
+| `ecm-refill`: nothing is received after a pipe was mended | `src/net.zig` | red | 5: a pipe is started over although the controller has no time at first; a pipe that never works again takes the card down, and its port starts over; a stalled pipe is cleared, and the frames go on; and 2 more |
+| `ecm-clear-endpoint`: the wrong pipe is cleared | `src/net.zig` | red | 3: a pipe is started over although the controller has no time at first; a pipe that never works again takes the card down, and its port starts over; a stalled pipe is cleared, and the frames go on |
+| `ecm-clear-soon`: a pipe is mended without a pause | `src/net.zig` | red | 1: the pause before a pipe is cleared grows each time |
+| `ecm-clear-early`: a pipe is cleared with transfers on their way | `src/net.zig` | red | 1: a sending pipe is cleared only when the frames behind the lost one are through |
+| `ecm-clear-always`: a receiving pipe is cleared after any error | `src/net.zig` | red | 1: an error on the wire costs a frame, and only a sending pipe is cleared |
+| `ecm-clear-never`: a stalled receiving pipe is not cleared | `src/net.zig` | red | 4: a pipe is started over although the controller has no time at first; a pipe that never works again takes the card down, and its port starts over; a stalled pipe is cleared, and the frames go on; and 1 more |
+| `ecm-clear-out`: a sending pipe is not cleared after an error | `src/net.zig` | red | 3: a card that takes nothing for long: the frames are given up, and it goes on; a sending pipe is cleared only when the frames behind the lost one are through; an error on the wire costs a frame, and only a sending pipe is cleared |
+| `ecm-restart`: only the device counts its packets from the start | `src/net.zig` | red | 1: a network card goes on after a fault, with both sides' data toggles in step |
+| `ecm-restart-busy`: a controller without time is asked once | `src/net.zig` | red | 1: a pipe is started over although the controller has no time at first |
+| `ecm-link-same`: a link that stays as it is is told of | `src/net.zig` | red | 1: the link: up until the card says otherwise, and told only when it changes |
+| `ecm-link-first`: only the first of two in one transfer is heard | `src/net.zig` | red | 1: the link: up until the card says otherwise, and told only when it changes |
+| `ecm-link-errors`: an endpoint for the link that never works is asked for ever | `src/net.zig` | red | 1: a card that cannot tell of its link still carries frames |
+| `ecm-removed`: nobody hears that a card is gone | `src/net.zig` | red | 4: a card that is going takes no frames, though its memory is still there; a pipe that never works again takes the card down, and its port starts over; pulled out at every moment, with frames on their way: all memory comes back, and it works again; and 1 more |
+| `ecm-removed-unknown`: a card that was never there goes | `src/net.zig` | red | 2: a card that is going takes no frames, though its memory is still there; pulled out at every moment, with frames on their way: all memory comes back, and it works again |
+| `ecm-stopped-send`: frames are taken for a card that is gone | `src/net.zig` | red | 1: a card that is going takes no frames, though its memory is still there |
+| `ecm-release`: a card's memory is not given back | `src/net.zig` | red | 20: a buffer is taken again only when its empty packet is through as well; a card in its second configuration is configured, and then its setting chosen; a card that cannot tell of its link still carries frames; and 17 more |
+| `ecm-card-range`: any number is a card | `src/host.zig` | red | 1: frames go out whole, in order, and an empty packet ends the full ones |
+| `ecm-place`: a card with a place taken takes it again | `src/host.zig` | red | 1: no memory for a card, or no place: it is there without a driver |
+| `ecm-release-host`: a card is not released when its device closes | `src/host.zig` | red | 2: a pipe that never works again takes the card down, and its port starts over; pulled out at every moment, with frames on their way: all memory comes back, and it works again |

@@ -96,6 +96,8 @@ pub const Transfer = struct {
     /// The core's routing: which driver instance this belongs to.
     owner: Owner = .none,
 
+    // An error ends the one transfer. Those queued behind it on its endpoint are still tried.
+
     /// Private to the controller.
     hc: Private = .{},
 
@@ -107,6 +109,14 @@ pub const Transfer = struct {
         hid_control: u8,
         hid_input: u8,
         storage: u8,
+        net_control: u8,
+        net_notify: u8,
+        net_in: Part,
+        net_out: Part,
+        net_out_end: Part,
+
+        /// One of several transfers of a card.
+        pub const Part = struct { card: u8, n: u8 };
     };
 
     pub const Private = struct {

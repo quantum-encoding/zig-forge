@@ -311,7 +311,7 @@ pub const Enumerator = struct {
             },
             .configuration => {
                 const c = descriptor.Configuration.parse(data) catch return self.nextConfiguration(host);
-                const binds = plan(c, d.speed, host.networks, &self.binds_buf);
+                const binds = plan(c, d.speed, host.networks.len != 0, &self.binds_buf);
                 if (binds.len == 0 or c.value == 0) return self.nextConfiguration(host);
                 self.binds = @intCast(binds.len);
                 d.configuration = c.value;

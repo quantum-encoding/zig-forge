@@ -143,6 +143,54 @@ test "reset recovery puts both sides' data toggles back in step" {
     };
 }
 
+test "a network card goes on after a fault, with both sides' data toggles in step" {
+    const devices = @import("testing/adversary_devices.zig");
+    const Fault = @FieldType(adversary.Device, "net_fault");
+    const S = struct {
+        fn both(g: *Rig, card: *adversary.Device, n: usize) !void {
+            var buf: [1518]u8 = undefined;
+            for (0..n) |i| try g.host.sendFrame(0, devices.netFrame(@intCast(40 + i), &buf));
+            card.net_send += n;
+        }
+    };
+    for ([_]usb.hcd.Speed{ .full, .high, .super }) |speed| for (0..5) |before| for ([_]Fault{ .{ .stall, .none }, .{ .err, .none }, .{ .none, .stall }, .{ .none, .err } }) |fault| {
+        errdefer std.debug.print("{t} speed, {d} frames before, {any}\n", .{ speed, before, fault });
+        const b = try Bed.init(20 + before);
+        defer b.deinit();
+        const card = try b.dev(.network, speed);
+        defer adversary.destroy(gpa, card);
+        b.g.xhc.plug(if (speed.isSuper()) adversary.first_super else 1, card);
+        b.g.run(1000);
+        try testing.expect(b.g.cards[0]);
+        const resets = card.bus_resets;
+        try S.both(&b.g, card, before);
+        b.g.run(200);
+        try testing.expectEqual(before, card.net_good);
+        try testing.expectEqual(before, b.g.frames_good);
+        try testing.expectEqual(0, b.g.xhc.toggle_losses);
+
+        // Frames are lost here, and nothing else.
+        card.net_fault = fault;
+        try S.both(&b.g, card, 4);
+        b.g.run(400);
+        const sent = card.net_good;
+        const came = b.g.frames_good;
+        const losses = b.g.xhc.toggle_losses;
+        // A halt takes everything with it that waited to be sent.
+        try testing.expect(sent >= before + @as(usize, if (fault[0] == .stall) 0 else 2) and came >= before + 2);
+        try testing.expect(losses <= 1);
+
+        for (0..3) |_| {
+            try S.both(&b.g, card, 5);
+            b.g.run(200);
+        }
+        try testing.expectEqual(sent + 15, card.net_good);
+        try testing.expectEqual(came + 15, b.g.frames_good);
+        try testing.expectEqual(losses, b.g.xhc.toggle_losses);
+        try testing.expectEqual(resets, card.bus_resets);
+    };
+}
+
 test "a transfer caught half done by its neighbour's timeout goes on where it was" {
     var caught: usize = 0;
     for (0..60) |seed| {

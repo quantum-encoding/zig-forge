@@ -297,6 +297,14 @@ pub const Controller = struct {
         var i: usize = 0;
         while (i < self.queue.items.len) {
             const t = self.queue.items[i];
+            // One after the other on an endpoint, as on the wire.
+            const waits = for (self.queue.items[0..i]) |before| {
+                if (before.device == t.device and before.endpoint == t.endpoint and (before.setup == null) == (t.setup == null)) break true;
+            } else false;
+            if (waits) {
+                i += 1;
+                continue;
+            }
             const status = self.run(t) orelse {
                 i += 1;
                 continue;

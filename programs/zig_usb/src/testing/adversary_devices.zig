@@ -49,7 +49,27 @@ pub const Temper = struct {
     }
 };
 
-pub const Kind = enum { keyboard, disk, hub, composite };
+/// The string "020000000007".
+const net_address = blk: {
+    var b: [26]u8 = @splat(0);
+    b[0..2].* = .{ 26, 3 };
+    for ("020000000007", 0..) |c, i| b[2 + 2 * i] = c;
+    break :blk b;
+};
+
+pub const Kind = enum { keyboard, disk, hub, composite, network };
+
+/// The frame number `n`, both ways: whoever gets one can tell whether it is whole.
+pub fn netFrame(n: u8, buf: *[1518]u8) []u8 {
+    const len = 60 + @as(usize, n) * 97 % 1459;
+    for (buf[0..len], 0..) |*b, i| b.* = n +% @as(u8, @truncate(i * 3));
+    return buf[0..len];
+}
+
+pub fn isNetFrame(bytes: []const u8) bool {
+    var buf: [1518]u8 = undefined;
+    return bytes.len > 0 and std.mem.eql(u8, bytes, netFrame(bytes[0], &buf));
+}
 
 pub const HubPort = struct {
     child: ?*Dev = null,
@@ -121,6 +141,17 @@ pub const Dev = struct {
     ports: [16]HubPort = @splat(.{}),
     port_count: u8 = 4,
 
+    // Network card: frames still to be sent, where it is in this one, and what came.
+    net_send: usize = 0,
+    net_next: u8 = 0,
+    net_at: usize = 0,
+    net_buf: [4096]u8 = undefined,
+    net_len: usize = 0,
+    net_good: usize = 0,
+    net_bad: usize = 0,
+    /// What goes wrong with the next packet out and in.
+    net_fault: [2]enum { none, stall, err } = .{ .none, .none },
+
     // What went by, for the tests.
     lost_out: usize = 0,
 
@@ -145,6 +176,8 @@ pub const Dev = struct {
         self.halted = .{ 0, 0 };
         self.phase = .command;
         self.lose_data = 0;
+        self.net_at = 0;
+        self.net_len = 0;
         self.bus_resets += 1;
         if (self.temper != null and self.chance(200)) self.mute = false;
         if (self.kind == .hub) for (&self.ports) |*p| {
@@ -201,6 +234,10 @@ pub const Dev = struct {
                 try self.interface(0, .hub, 1);
                 n = 1;
             },
+            .network => {
+                try self.networkInterfaces();
+                n = 2;
+            },
             .composite => {
                 n = r.intRangeAtMost(u8, 1, 10);
                 try self.randomReport();
@@ -228,6 +265,7 @@ pub const Dev = struct {
             .disk => .{ 8, 6, 0x50 },
             .hub => .{ 9, 0, 0 },
             .composite => .{ 255, 0, 0 },
+            .network => unreachable,
         };
         try c.appendSlice(self.gpa, &.{ 9, 4, number, 0, eps, class[0], class[1], class[2], 0 });
         if (kind == .keyboard) try c.appendSlice(self.gpa, &([_]u8{ 9, 0x21, 0x11, 1, 0, 1, 0x22 } ++ le(@intCast(self.report.items.len))));
@@ -242,6 +280,26 @@ pub const Dev = struct {
             const address = if (i == 0) ep | 0x80 else ep;
             try c.appendSlice(self.gpa, &([_]u8{ 7, 5, address, if (interrupt) 3 else 2 } ++ le(mps) ++ [_]u8{4}));
             if (self.speed.isSuper()) try c.appendSlice(self.gpa, &.{ 6, 0x30, 0, 0, @truncate(mps), @truncate(mps >> 8) });
+        }
+    }
+
+    fn networkInterfaces(self: *Dev) !void {
+        const c = &self.config;
+        const g = self.gpa;
+        const ss = self.speed.isSuper();
+        const mps: u16 = switch (self.speed) {
+            .low => 8,
+            .full => 64,
+            .high => 512,
+            else => 1024,
+        };
+        try c.appendSlice(g, &.{ 9, 4, 0, 0, 1, 2, 6, 0, 0, 5, 0x24, 0, 0x10, 1, 5, 0x24, 6, 0, 1, 13, 0x24, 15, 4, 0, 0, 0, 0, 0xea, 5, 0, 0, 0 });
+        try c.appendSlice(g, &.{ 7, 5, 0x83, 3, 16, 0, 4 });
+        if (ss) try c.appendSlice(g, &.{ 6, 0x30, 0, 0, 16, 0 });
+        try c.appendSlice(g, &.{ 9, 4, 1, 0, 0, 10, 0, 0, 0, 9, 4, 1, 1, 2, 10, 0, 0, 0 });
+        for ([_]u8{ 0x81, 2 }) |address| {
+            try c.appendSlice(g, &([_]u8{ 7, 5, address, 2 } ++ le(mps) ++ [_]u8{0}));
+            if (ss) try c.appendSlice(g, &.{ 6, 0x30, 0, 0, 0, 0 });
         }
     }
 
@@ -335,6 +393,7 @@ pub const Dev = struct {
                     },
                     3 => return switch (@as(u8, @truncate(s.value))) {
                         0 => self.give(&.{ 4, 3, 9, 4 }),
+                        4 => self.give(&net_address),
                         else => self.give(&.{ 10, 3, 'T', 0, 'e', 0, 's', 0, 't', 0 }),
                     },
                     0x22 => return self.report.items.len > 0 and self.give(self.report.items),
@@ -356,6 +415,12 @@ pub const Dev = struct {
                     }
                     return true;
                 },
+                // The halts and the counting of the setting's endpoints start over (USB 2.0 §9.1.1.5).
+                11 => {
+                    self.toggle = .{ 0, 0 };
+                    self.halted = .{ 0, 0 };
+                    return self.kind == .network;
+                },
                 else => return false,
             },
             0x20 => {
@@ -375,6 +440,7 @@ pub const Dev = struct {
                 break :blk true;
             },
             9, 11 => true,
+            0x43 => self.kind == .network,
             else => false,
         };
     }
@@ -498,6 +564,7 @@ pub const Dev = struct {
             },
             .hub => self.hubStatus(),
             .disk => self.diskIn(ep, mps),
+            .network => self.netIn(ep, mps),
             .composite => switch (self.r.uintLessThan(u8, 8)) {
                 0, 1, 2 => .nak,
                 3 => self.diskIn(ep, mps),
@@ -537,7 +604,60 @@ pub const Dev = struct {
             }
             if (self.chance(t.err)) return .err;
         }
+        if (self.kind == .network) return self.netOut(ep, data, mps);
         return if (self.kind == .keyboard or self.kind == .hub) .stall else self.diskOut(ep, data, mps);
+    }
+
+    // ---- network card ----
+
+    fn netFault(self: *Dev, ep: u4, in_: bool) ?Packet {
+        const f = &self.net_fault[@intFromBool(in_)];
+        defer f.* = .none;
+        return switch (f.*) {
+            .none => null,
+            .stall => self.haltPipe(ep, in_),
+            .err => .err,
+        };
+    }
+
+    fn netIn(self: *Dev, ep: u4, mps: usize) Packet {
+        if (ep == 3) {
+            if (self.temper == null or self.r.uintLessThan(u8, 8) != 0) return .nak;
+            const n = self.noise(@min(mps, 16));
+            if (n.len >= 8 and self.r.boolean()) @memcpy(self.ctl[60000..][0..8], &[_]u8{ 0xa1, 0, self.r.int(u1), 0, 0, 0, 0, 0 });
+            return .{ .data = n[0..self.r.uintAtMost(usize, n.len)] };
+        }
+        if (self.temper != null) {
+            if (self.r.boolean()) return .nak;
+            return .{ .data = self.noise(if (self.r.uintLessThan(u8, 4) != 0) mps else self.r.uintAtMost(usize, mps)) };
+        }
+        if (self.net_at == 0 and self.net_send == 0) return .nak;
+        if (self.netFault(ep, true)) |p| return p;
+        var buf: [1518]u8 = undefined;
+        const f = netFrame(self.net_next, &buf);
+        const n = @min(mps, f.len - self.net_at);
+        @memcpy(self.net_buf[0..n], f[self.net_at..][0..n]);
+        self.net_at += n;
+        if (n < mps) {
+            self.net_at = 0;
+            self.net_next +%= 1;
+            self.net_send -= 1;
+        }
+        return .{ .data = self.net_buf[0..n] };
+    }
+
+    fn netOut(self: *Dev, ep: u4, data: []const u8, mps: usize) Packet {
+        if (self.temper != null) return if (self.r.uintLessThan(u8, 4) == 0) .nak else .ack;
+        if (self.netFault(ep, false)) |p| return p;
+        const room = self.ctl[62000..][0..4096];
+        const n = @min(data.len, room.len - self.net_len);
+        @memcpy(room[self.net_len..][0..n], data[0..n]);
+        self.net_len += n;
+        if (data.len < mps) {
+            if (isNetFrame(room[0..self.net_len])) self.net_good += 1 else self.net_bad += 1;
+            self.net_len = 0;
+        }
+        return .ack;
     }
 
     // ---- Bulk-Only disk ----

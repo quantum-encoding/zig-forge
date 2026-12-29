@@ -14,6 +14,7 @@ const hub_mod = @import("hub.zig");
 const hid_mod = @import("hid.zig");
 const input = @import("input.zig");
 const storage_mod = @import("storage.zig");
+const net_mod = @import("net.zig");
 const Port = @import("port.zig").Port;
 
 const ms = platform.ns_per_ms;
@@ -39,7 +40,7 @@ pub const Options = struct {
     max_hubs: u8 = 8,
     max_hids: u8 = 16,
     max_storage: u8 = 8,
-    /// 0: network cards are found, and have no driver.
+    /// 0: network cards are left alone.
     max_networks: u8 = 0,
     /// The longest configuration descriptor accepted, in bytes.
     configuration_buffer: u16 = 8192,
@@ -71,13 +72,21 @@ pub const Event = union(enum) {
     disk_added: storage_mod.DiskInfo,
     /// No new requests for this disk are accepted; queued ones finish as `.gone`.
     disk_removed: struct { disk: u8 },
+    network_added: net_mod.Info,
+    /// `bytes` is the card's buffer, and valid only during the call.
+    network_frame: struct { card: u8, bytes: []const u8 },
+    network_link: net_mod.Link,
+    /// There is room again, after `sendFrame` had none.
+    network_ready: struct { card: u8 },
+    network_removed: struct { card: u8 },
     /// The controller died and was reset; every device will be found again.
     controller_restarted,
     /// It could not be brought back. Nothing will work until a new `Host` is made.
     controller_failed,
 };
 
-/// Where events go. Called from inside `poll`; it may submit disk requests and set LEDs, but
+/// Where events go. Called from inside `poll`; it may submit disk requests, send
+/// frames and set LEDs, but
 /// must not call `poll`.
 pub const Sink = struct {
     ctx: *anyopaque,
@@ -122,12 +131,11 @@ pub const Host = struct {
     hubs: []hub_mod.Hub,
     hids: []hid_mod.Hid,
     storages: []storage_mod.Storage,
+    networks: []net_mod.Net,
     root: []Port,
     /// Root ports to look at; only bits of ports that exist are ever set.
     root_dirty: std.StaticBitSet(256) = .empty,
     enumerator: enumeration.Enumerator,
-    /// Network cards are looked for.
-    networks: bool,
     bus_owner: ?PortRef = null,
     /// When the bus was last seen in use.
     bus_used_at: u64 = 0,
@@ -146,6 +154,8 @@ pub const Host = struct {
         errdefer gpa.free(hids);
         const storages = try gpa.alloc(storage_mod.Storage, @min(options.max_storage, max_storages));
         errdefer gpa.free(storages);
+        const networks = try gpa.alloc(net_mod.Net, options.max_networks);
+        errdefer gpa.free(networks);
         const root = try gpa.alloc(Port, @as(usize, hc.portCount()) + 1);
         errdefer gpa.free(root);
         const dma = try plat.dmaAlloc(@max(options.configuration_buffer, 256), 64);
@@ -153,13 +163,13 @@ pub const Host = struct {
         @memset(hubs, .{});
         @memset(hids, .{});
         @memset(storages, .{});
+        @memset(networks, .{});
         @memset(root, .{});
         var dirty: std.StaticBitSet(256) = .empty;
         dirty.setRangeValue(.{ .start = 1, .end = root.len }, true);
         return .{
             .hc = hc,
             .max_poll_ns = options.max_poll_ns,
-            .networks = options.max_networks != 0,
             .root_dirty = dirty,
             .platform = plat,
             .gpa = gpa,
@@ -169,6 +179,7 @@ pub const Host = struct {
             .hubs = hubs,
             .hids = hids,
             .storages = storages,
+            .networks = networks,
             .root = root,
             .enumerator = .{ .dma = dma },
         };
@@ -180,11 +191,13 @@ pub const Host = struct {
         for (self.hubs) |*h| if (h.state != .free) h.release(self);
         for (self.hids) |*h| if (h.state != .free) h.release(self);
         for (self.storages) |*s| if (s.state != .free) s.release(self);
+        for (self.networks) |*n| if (n.state != .free) n.release(self);
         self.platform.dmaFree(self.enumerator.dma);
         self.gpa.free(self.devices);
         self.gpa.free(self.hubs);
         self.gpa.free(self.hids);
         self.gpa.free(self.storages);
+        self.gpa.free(self.networks);
         self.gpa.free(self.root);
         self.* = undefined;
     }
@@ -205,6 +218,7 @@ pub const Host = struct {
         for (self.hubs) |*h| h.tick(self);
         for (self.hids) |*h| h.tick(self);
         for (self.storages) |*s| s.tick(self);
+        for (self.networks) |*n| n.tick(self);
         // What the ticks started may have ended at once, and no interrupt will say so.
         self.takeEvents(&budget);
         if (self.failed) return null;
@@ -229,6 +243,7 @@ pub const Host = struct {
         for (self.hubs) |*h| if (h.timed()) return true;
         for (self.hids) |*h| if (h.timed()) return true;
         for (self.storages) |*s| if (s.timed()) return true;
+        for (self.networks) |*n| if (n.timed()) return true;
         return false;
     }
 
@@ -451,7 +466,8 @@ pub const Host = struct {
                 return h.start(self, @intCast(i), device, b) catch {},
             .storage => for (self.storages, 0..) |*s, i| if (s.state == .free)
                 return s.start(self, @intCast(i), device, b) catch {},
-            .network => {},
+            .network => for (self.networks, 0..) |*n, i| if (n.state == .free)
+                return n.start(self, @intCast(i), device, b) catch {},
         }
     }
 
@@ -502,6 +518,7 @@ pub const Host = struct {
             };
             for (self.hids) |*h| if (h.state != .free and h.device == index) h.stop(self);
             for (self.storages) |*s| if (s.state != .free and s.device == index) s.stop(self);
+            for (self.networks) |*n| if (n.state != .free and n.device == index) n.stop(self);
             if (d.opened) self.hc.close(index) else self.closed(index);
         }
     }
@@ -512,6 +529,7 @@ pub const Host = struct {
         for (self.hubs) |*h| if (h.state != .free and h.device == index) h.release(self);
         for (self.hids) |*h| if (h.state != .free and h.device == index) h.release(self);
         for (self.storages) |*s| if (s.state != .free and s.device == index) s.release(self);
+        for (self.networks) |*n| if (n.state != .free and n.device == index) n.release(self);
         if (self.enumerator.step == .aborted and self.enumerator.device == index) self.enumerator.step = .idle;
         const announced = d.announced;
         d.* = .{};
@@ -532,6 +550,7 @@ pub const Host = struct {
                     if (self.hubOn(o.device)) |h| h.onHubInfo(self, ok);
                 } else if (o.op == .restart_endpoints) {
                     for (self.storages) |*s| if (s.state != .free and s.device == o.device) s.onRestarted(self, ok);
+                    for (self.networks) |*n| if (n.state != .free and n.device == o.device) n.onRestarted(self, ok);
                 } else if (self.enumerator.step != .idle and self.enumerator.device == o.device) {
                     self.enumerator.onOperation(self, o.op, ok);
                 }
@@ -546,6 +565,11 @@ pub const Host = struct {
                     .hid_control => |i| self.hids[i].onControl(self),
                     .hid_input => |i| self.hids[i].onInput(self),
                     .storage => |i| self.storages[i].onTransfer(self),
+                    .net_control => |i| self.networks[i].onControl(self),
+                    .net_notify => |i| self.networks[i].onNotify(self),
+                    .net_in => |p| self.networks[p.card].onIn(self, p.n),
+                    .net_out => |p| self.networks[p.card].onOut(self, p.n, false),
+                    .net_out_end => |p| self.networks[p.card].onOut(self, p.n, true),
                 }
             },
             .dead => self.controllerDied(),
@@ -593,5 +617,11 @@ pub const Host = struct {
         const s = disk / storage_mod.max_luns;
         if (s >= self.storages.len) return error.NoDisk;
         return self.storages[s].submitRequest(self, disk % storage_mod.max_luns, request);
+    }
+
+    /// Copies the frame and never waits. What was taken may still be lost, as on any wire.
+    pub fn sendFrame(self: *Host, card: u8, frame: []const u8) net_mod.SendError!void {
+        if (card >= self.networks.len) return error.NoCard;
+        return self.networks[card].sendFrame(self, frame);
     }
 };

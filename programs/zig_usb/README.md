@@ -45,7 +45,7 @@ What the embedder supplies (`src/platform.zig`):
 | an interrupt | call `poll` after it; or leave interrupts off (`.interrupts = false`) and poll on a timer |
 
 `poll` never blocks: a dead controller is halted, reset and started again in steps, one a call.
-One lock around `poll`, `submitDisk` and `setLeds` makes the stack usable from several
+One lock around `poll`, `submitDisk`, `sendFrame` and `setLeds` makes the stack usable from several
 CPUs; it has none of its own.
 
 What comes back, through one callback (`usb.Event`): devices attached, detached and refused;
@@ -61,10 +61,10 @@ disks added and removed; the controller restarted or lost. Disk requests are que
 | `port.zig` | one port from connection to enumeration, as a pure state machine; root and hub ports share it |
 | `enumeration.zig` | one device from address to drivers; one at a time, as USB requires |
 | `host.zig` | device table, topology, teardown, controller restarts |
-| `hub.zig`, `hid.zig`, `storage.zig` | class drivers |
+| `hub.zig`, `hid.zig`, `storage.zig`, `net.zig` | class drivers |
 | `hid_report.zig`, `input.zig` | report descriptors; reports to keys and motion |
 | `scsi.zig` | SCSI commands and Bulk-Only frames |
-| `net_frames.zig` | Ethernet over USB: the formats of CDC-ECM and RNDIS; no driver uses them yet |
+| `net_frames.zig` | Ethernet over USB: the formats of CDC-ECM and RNDIS |
 | `hcd.zig` | what the core asks of a controller |
 | `xhci.zig` | the controller |
 
@@ -100,6 +100,7 @@ trusting a new keyboard if that matters.
 | Stop Endpoint or Disable Slot that had to be aborted | controller reset, since it may still be using the memory |
 | host system error, internal error, registers reading all ones | everything handed back, controller reset, devices found again; `controller_failed` when that fails |
 | a disk out of step | Bulk-Only reset recovery with the data toggles started over on both sides, then a port reset |
+| a network card out of step | a frame is lost. A halted pipe, and any sending one, is cleared when nothing waits on it, with the data toggles started over on both sides; six errors in a row end in a port reset |
 | a SuperSpeed link that failed (Inactive) or never came up (Compliance), at which the port says that nothing is connected | warm reset. Compliance sends no event, so such ports are looked at once a second, unless the controller enters it only when asked (CTC). Behind a hub, Compliance is noticed only when the hub reports the port |
 | a device that does not answer at first | 10 ms after its address was set, 50 ms before a request is sent again, and from try to try longer before the next reset |
 | a port switched off by an over-current | powered again once the over-current is over |
@@ -114,13 +115,13 @@ trusting a new keyboard if that matters.
 | QEMU 11.2's devices and controllers, both architectures | `zig build qemu` | 46 checks in 8 scenarios: keyboards, mice, tablets and disks, behind hubs and not, plugged and pulled, with a sector that cannot be read |
 | hid-tools decoding report descriptors made up at random (`tools/hid_vectors.py … random`) | `zig build recordings` | 100,000 descriptors, 640,364 reports, 7,590,398 values in the audit's run |
 
-`zig build test` runs 149 tests. Beside the anchors they cover enumeration, hubs five deep, hot
+`zig build test` runs 168 tests. Beside the anchors they cover enumeration, hubs five deep, hot
 unplugging at every moment, disks that break the transport in twelve ways, and devices answering at
 random, over a scripted controller; and the xHCI driver over two register models. The first was
 written by the driver's author. The second (`testing/adversary.zig`) was written during the audit,
 from the specification alone: it moves single packets, keeps data toggles on both sides, takes
 each 32-bit register write by itself and refuses any access to memory the driver does not hold.
-QEMU is the third reading. 175 mutations are recorded in `MUTATIONS.md`, and `AUDIT.md` says what
+QEMU is the third reading, though not of network cards. 216 mutations are recorded in `MUTATIONS.md`, and `AUDIT.md` says what
 the audit did.
 
 Zig's coverage-guided fuzzer ran the descriptor parsers 200,788 times and the report descriptor
@@ -137,8 +138,9 @@ and 150 runs of three devices answering at random.
 ## Not supported
 
 - Controllers other than xHCI (EHCI, OHCI, UHCI). xHCI drives low-, full- and high-speed devices itself.
-- Network cards: with `max_networks` an ECM card is configured and its setting chosen, but no class driver
-  moves frames yet. Of RNDIS only the formats are there.
+- Network cards other than CDC-ECM: of RNDIS only the formats are there. ECM has run against simulated cards
+  alone. A receive buffer is not cleared after a plain bus error, and the frame that follows may be cut; the
+  checksums of what is in it tell.
 - Isochronous transfers, streams, UAS. A UAS disk is used through its Bulk-Only setting when
   that is setting 0, and otherwise not at all.
 - Interface settings other than 0, but for a network card's data; multiple transaction translators (a hub that has them runs with one).

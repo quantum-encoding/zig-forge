@@ -233,6 +233,7 @@ fn onEvent(_: *anyopaque, e: usb.Event) void {
             if (!exercise.active) exercise.begin(d);
         },
         .disk_removed => |d| print("disk {d} gone\n", .{d.disk}),
+        .network_added, .network_frame, .network_link, .network_ready, .network_removed => {},
         .controller_restarted => print("restarted\n", .{}),
         .controller_failed => print("failed\n", .{}),
     }
