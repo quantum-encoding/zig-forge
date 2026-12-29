@@ -4,7 +4,7 @@
     python3 -I tools/mutate.py [-j N] ZIG [id ...]   # from programs/zig_usb
 
 Works on a copy in $TMPDIR (about 1 GB with its build cache, left there), so the tree is never
-touched. Each mutation replaces one snippet
+touched. $MUTATE_CACHE names a build cache that is there already, for a run without -j. Each mutation replaces one snippet
 that must occur exactly once, runs the suite named with it (`zig build test-<suite>`), and must
 turn at least one test red. A mutation that does not compile is an error of this list, not a
 catch. Prints the table for MUTATIONS.md; exit 1 if any survived or did not compile.
@@ -192,6 +192,17 @@ M += [
     ("rndis-message-type", "any message holds a frame", "net_frames.zig", "get32(b, 0) != Kind.packet or len <", "len <", "net"),
     ("rndis-refused", "one bad frame ends the transfer", "net_frames.zig", "                f.refused += 1;\n            }\n", "                f.refused += 1;\n                return null;\n            }\n", "net"),
     ("rndis-set-offset", "the value of a set is said to lie elsewhere", "net_frames.zig", "put32(m, 20, 20);", "put32(m, 20, 28);", "net"),
+    ("card-unasked", "network cards are bound though nobody asked", "enumeration.zig", "if (!networks or i.subclass != ethernet_control)", "if (i.subclass != ethernet_control)", "net"),
+    ("card-modem", "any communications device is a network card", "enumeration.zig", "if (!networks or i.subclass != ethernet_control)", "if (!networks)", "net"),
+    ("card-data-class", "an interface of another class is a card's data", "enumeration.zig", "s.interface.number != f.data_interface or s.interface.class != descriptor.Class.cdc_data", "s.interface.number != f.data_interface", "net"),
+    ("card-data-number", "any data interface is this card's", "enumeration.zig", "s.interface.number != f.data_interface or s.interface.class", "s.interface.class", "net"),
+    ("card-notify-size", "an endpoint for the link is taken with any packet size", "enumeration.zig", "        if (b.notify) |e| if (!packetSizeAllowed(e, speed)) {\n            b.notify = null;\n        };\n", "", "net"),
+    ("card-notify-shared", "the endpoint for the link may be the one for frames", "enumeration.zig", "            if (mask & endpointBit(e) != 0) continue;\n", "", "net"),
+    ("card-data-taken", "a card may take another driver's interface", "enumeration.zig", "        if (b.data) |d| if (numbers.isSet(d.interface)) continue;\n", "", "net"),
+    ("card-data-kept", "a card's data interface stays free for another", "enumeration.zig", "        if (b.data) |d| numbers.set(d.interface);\n", "", "net"),
+    ("card-setting", "the setting is not chosen", "enumeration.zig", "            if (data.alternate == 0) continue;\n", "            if (data.alternate != 0) continue;\n", "net"),
+    ("card-setting-value", "the card is asked for setting 0", "enumeration.zig", "request.setInterface(data.interface, data.alternate)", "request.setInterface(data.interface, 0)", "net"),
+    ("card-notify-endpoint", "the controller is not told of the endpoint for the link", "enumeration.zig", "            if (b.notify) |e| {\n                list[n]", "            if (b.notify) |e| if (e.address == 0) {\n                list[n]", "net"),
 ]
 
 def main():
@@ -229,7 +240,7 @@ def main():
             continue
         open(path, "w").write(text.replace(find, replace))
         try:
-            r = subprocess.Popen([zig, "build", *("test-" + x for x in suite.split()), "-j2", "--cache-dir", work + "/cache"], cwd=copy, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+            r = subprocess.Popen([zig, "build", *("test-" + x for x in suite.split()), "-j2", "--cache-dir", os.environ.get("MUTATE_CACHE") or work + "/cache"], cwd=copy, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
             out, code = r.communicate(timeout=600)[0], r.returncode
         except subprocess.TimeoutExpired:
             # The test program, too, not only the build that started it.
