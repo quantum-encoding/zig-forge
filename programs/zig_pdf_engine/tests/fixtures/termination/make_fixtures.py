@@ -10,7 +10,10 @@ script runs poppler's `pdftotext` over it and fails unless poppler reads the
 same words, so the expectations in the Zig tests are anchored on an independent
 implementation. Compression and ASCII85 come from CPython (zlib, base64).
 
-    python3 make_fixtures.py        # rewrites the PDFs next to this script
+The files end in .pdf.bin so that desktop search and previews leave them alone:
+they are malformed on purpose and meant for this engine's parser only.
+
+    python3 make_fixtures.py        # rewrites the files next to this script
 """
 import base64, os, subprocess, sys, zlib
 
@@ -164,16 +167,16 @@ def xref_stream_zero_width():
 
 
 FIXTURES = {
-    "cmap_bfrange_array.pdf": cmap_bfrange_array,
-    "filter_array.pdf": filter_array,
-    "filter_chain_a85_flate.pdf": filter_chain,
-    "page_tree_lies.pdf": page_tree_lies,
-    "xref_stream_zero_width.pdf": xref_stream_zero_width,
+    "cmap_bfrange_array.pdf.bin": cmap_bfrange_array,
+    "filter_array.pdf.bin": filter_array,
+    "filter_chain_a85_flate.pdf.bin": filter_chain,
+    "page_tree_lies.pdf.bin": page_tree_lies,
+    "xref_stream_zero_width.pdf.bin": xref_stream_zero_width,
 }
 
 # poppler refuses to walk the cyclic page tree the same way twice; it is a
 # termination fixture, and its words are checked by the engine test alone.
-NOT_ANCHORED = {"page_tree_lies.pdf", "xref_stream_zero_width.pdf"}
+NOT_ANCHORED = {"page_tree_lies.pdf.bin", "xref_stream_zero_width.pdf.bin"}
 
 if __name__ == "__main__":
     for name, make in FIXTURES.items():

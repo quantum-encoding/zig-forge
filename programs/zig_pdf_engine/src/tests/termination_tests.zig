@@ -38,7 +38,7 @@ fn expectText(comptime name: []const u8, expected: []const u8) !void {
 // 264 of the 629 hung documents. A ToUnicode bfrange whose destination array
 // holds exactly one entry per code, as Qt, Skia and wkhtmltopdf write it.
 test "ToUnicode bfrange array filling its range" {
-    try expectText("cmap_bfrange_array.pdf", "BFRANGE ARRAY TERMINATES");
+    try expectText("cmap_bfrange_array.pdf.bin", "BFRANGE ARRAY TERMINATES");
 }
 
 // 342 of the 629. /Filter written as a one-element array (iText): the filter
@@ -46,23 +46,23 @@ test "ToUnicode bfrange array filling its range" {
 // ')' that closes nothing stalled the lexer. The body's compressed form also
 // ends in 0x0D, which a reader trimming EOLs off stream data cuts away.
 test "/Filter as an array, stream ending in a CR byte" {
-    try expectText("filter_array.pdf", "FILTER ARRAY BODY FN");
+    try expectText("filter_array.pdf.bin", "FILTER ARRAY BODY FN");
 }
 
 // 23 of the 629. The same defect through a two-filter chain (Oracle's PDF
 // driver, ReportLab).
 test "/Filter chain ASCII85 then Flate" {
-    try expectText("filter_chain_a85_flate.pdf", "FILTER CHAIN ASCII85 THEN FLATE");
+    try expectText("filter_chain_a85_flate.pdf.bin", "FILTER CHAIN ASCII85 THEN FLATE");
 }
 
 // Not seen in the 629, found while reading the page loop: /Count claims four
 // billion pages and /Kids loops back on itself.
 test "page tree that lies about /Count and cycles" {
-    try expectText("page_tree_lies.pdf", "ONE REAL PAGE");
+    try expectText("page_tree_lies.pdf.bin", "ONE REAL PAGE");
 
     const dog = Watchdog.arm(20);
     defer dog.disarm();
-    var doc = try Document.open(testing.allocator, fixtures ++ "page_tree_lies.pdf");
+    var doc = try Document.open(testing.allocator, fixtures ++ "page_tree_lies.pdf.bin");
     defer doc.close();
     try testing.expectError(error.PageNotFound, doc.extractPageText(1));
 }
@@ -75,6 +75,6 @@ test "xref stream with zero-width entries is refused" {
 
     try testing.expectError(
         error.InvalidXrefStreamW,
-        Document.open(testing.allocator, fixtures ++ "xref_stream_zero_width.pdf"),
+        Document.open(testing.allocator, fixtures ++ "xref_stream_zero_width.pdf.bin"),
     );
 }
