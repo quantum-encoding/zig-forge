@@ -421,6 +421,38 @@ test "the form for repairing asks for one password, says one thing of a wrong on
     try testing.expect(asked.backs == 1 and g.password.text().len == 0 and g.busy);
 }
 
+test "the login screen says the keyboard's layout, also while a password is typed, and when it changes" {
+    var asked: Asked = .{};
+    var g: login.Greeter = undefined;
+    try g.init(testing.allocator, &asked, Asked.submit);
+    defer g.deinit();
+    g.ui.resize(360, 270);
+    var a = try zr.Surface.init(testing.allocator, 360, 270);
+    defer a.deinit(testing.allocator);
+    var b = try zr.Surface.init(testing.allocator, 360, 270);
+    defer b.deinit(testing.allocator);
+    g.setKeyboard("es");
+    try testing.expectEqualStrings("Zigix (keyboard: es)", g.title.text);
+    g.setKeyboard(null);
+    try testing.expectEqualStrings("Zigix", g.title.text);
+    g.forRescue(Asked.back);
+    g.setKeyboard("us");
+    try testing.expectEqualStrings("Repair (keyboard: us)", g.title.text);
+    // It is drawn with the password's field in use and something in it, and drawn anew when it changes.
+    Asked.type_(&g, "pw");
+    g.ui.paintAll(a);
+    g.setKeyboard("es");
+    g.ui.paintAll(b);
+    try testing.expect(!std.mem.eql(zr.Pixel, a.pixels, b.pixels));
+    g.setKeyboard("us");
+    g.ui.paintAll(b);
+    try testing.expect(std.mem.eql(zr.Pixel, a.pixels, b.pixels));
+    // One that is too long for it is left out.
+    const long: [48]u8 = @splat('x');
+    g.setKeyboard(&long);
+    try testing.expectEqualStrings("Repair", g.title.text);
+}
+
 test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
     var scenes: [scales.len * (shots + login_shots + 1) + 3]harness.Scene = undefined;
     var names: [2 * (shots + login_shots)][64]u8 = undefined;

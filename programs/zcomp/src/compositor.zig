@@ -299,6 +299,12 @@ pub const Compositor = struct {
         return c;
     }
 
+    /// Another keyboard layout from the next key on; null: "us".
+    pub fn setLayout(c: *Compositor, layout: ?*const keymap.Layout) void {
+        c.opts.layout = layout;
+        c.keys.altgr = if (layout) |l| l.altgr else false;
+    }
+
     pub fn deinit(c: *Compositor) void {
         for (c.clients.items) |cl| cl.doomed = true;
         c.sweep();

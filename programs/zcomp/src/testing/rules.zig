@@ -195,7 +195,7 @@ test "another layout: its name in the handshake, its characters in the keys" {
     var w: World = undefined;
     try w.init(.{});
     defer w.deinit();
-    w.comp.opts.layout = &L.l;
+    w.comp.setLayout(&L.l);
     const c = try w.connect();
     try c.send(0, .{ .hello = .{ .protocol_version = p.version_max, .client_name = "x" } });
     try testing.expectEqualStrings("es", (try c.last(.welcome)).keymap_name);
@@ -205,6 +205,13 @@ test "another layout: its name in the handshake, its characters in the keys" {
     try w.key(39, false);
     try testing.expectEqualStrings("", (try c.last(.key)).utf8);
     try expectEqual(@as(u32, 0xf1), (try c.last(.key)).keysym);
+    // The right Alt is AltGr in it, and an Alt again when "us" is back.
+    try w.key(zcomp.keymap.key.right_alt, true);
+    try expect(!(try c.last(.key)).modifiers.alt);
+    w.comp.setLayout(null);
+    try w.key(39, true);
+    try testing.expectEqualStrings(";", (try c.last(.key)).utf8);
+    try expect((try c.last(.key)).modifiers.alt);
 }
 
 test "handshake: nothing is accepted before hello, and hello only once" {
