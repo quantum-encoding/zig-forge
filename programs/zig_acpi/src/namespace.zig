@@ -1,12 +1,20 @@
 //! The tree of names, and what each stands for.
 const std = @import("std");
+const heap = @import("heap.zig");
 const Name = @import("code.zig").Name;
-const Value = @import("value.zig").Value;
-const Bytes = @import("value.zig").Bytes;
+const Value = heap.Value;
+const Bytes = heap.Bytes;
+const Head = heap.Head;
 const Allocator = std.mem.Allocator;
 
-pub const Method = struct { code: []const u8, arguments: u3, serialized: bool, sync: u4, wide: bool };
-pub const Region = struct { space: u8, address: u64, length: u64 };
+pub const Method = struct { code: []const u8, arguments: u3, serialized: bool, sync: u4 };
+pub const Region = struct {
+    space: u8,
+    address: u64,
+    length: u64,
+    /// The bytes of a loaded table; it is read here, and nowhere else.
+    table: ?[]const u8 = null,
+};
 pub const Access = struct {
     /// 0 any, 1 to 4: 8 to 64 bits, 5 a buffer.
     width: u4,
@@ -28,6 +36,8 @@ pub const Field = struct {
     at: u64,
     len: u64,
     access: Access,
+    /// Read as a buffer however short it is.
+    as_buffer: bool = false,
 };
 pub const Object = union(enum) {
     /// Of the specification's own making (\_SB), or named and not yet given.
@@ -41,17 +51,31 @@ pub const Object = union(enum) {
     native,
     region: Region,
     field: Field,
-    mutex: u4,
-    event,
+    mutex: struct { level: u4, held: u32 = 0, before: u4 = 0 },
+    /// How often it was signalled and not waited for.
+    event: u32,
     alias: *Node,
     data: Value,
 
-    pub fn drop(o: Object, gpa: Allocator) void {
-        switch (o) {
-            .data => |v| v.drop(gpa),
-            .field => |f| if (f.in == .buffer) Value.dropBytes(f.in.buffer, gpa),
-            else => {},
-        }
+    /// What it holds on to.
+    pub fn heads(o: Object) [3]?*Head {
+        return switch (o) {
+            .data => |v| .{ v.head(), null, null },
+            .alias => |n| .{ &n.head, null, null },
+            .field => |f| switch (f.in) {
+                .region => |n| .{ &n.head, null, null },
+                .buffer => |b| .{ &b.head, null, null },
+                .index => |x| .{ &x.index.head, &x.data.head, null },
+                .bank => |x| .{ &x.region.head, &x.bank.head, null },
+            },
+            else => @splat(null),
+        };
+    }
+    pub fn share(o: Object) Object {
+        for (o.heads()) |x| if (x) |h| {
+            h.users += 1;
+        };
+        return o;
     }
     /// Whether names can lie in it.
     pub fn holds(o: Object) bool {
@@ -63,6 +87,11 @@ pub const Object = union(enum) {
 };
 
 pub const Node = struct {
+    head: Head = .{ .kind = .node },
+    /// Taken out of the tree; somebody still refers to it.
+    gone: bool = false,
+    /// The next that the same call of a method has made.
+    made: ?*Node = null,
     name: [4]u8,
     parent: ?*Node,
     first: ?*Node = null,
@@ -81,38 +110,52 @@ pub const Node = struct {
 pub const Error = error{ OutOfMemory, TooMany, NotFound, Exists, BadName, NotAScope };
 
 pub const Namespace = struct {
-    gpa: Allocator,
+    heap: *heap.Heap,
     limit: usize,
     count: usize = 0,
     /// Names compared so far: what the searches have cost.
     looked: u64 = 0,
     root: *Node = undefined,
 
-    pub fn init(gpa: Allocator, limit: usize) Error!Namespace {
-        var s: Namespace = .{ .gpa = gpa, .limit = limit };
+    pub fn init(h: *heap.Heap, limit: usize) Error!Namespace {
+        var s: Namespace = .{ .heap = h, .limit = limit };
         s.root = try s.make("\\___".*, null, .scope);
         return s;
     }
-    pub fn deinit(s: *Namespace) void {
-        // Down to a leaf, and back up: no recursion, however deep it is.
-        var n = s.root;
-        while (true) {
-            if (n.first) |c| {
-                n.first = c.next;
-                c.next = null;
-                n = c;
-                continue;
+    /// Take a name and all in it out of the tree.
+    pub fn remove(s: *Namespace, one: *Node) void {
+        const up = one.parent.?;
+        if (up.first == one) {
+            up.first = one.next;
+            if (one.next == null) up.last = null;
+        } else {
+            var before = up.first.?;
+            while (before.next != one) before = before.next.?;
+            before.next = one.next;
+            if (one.next == null) up.last = before;
+        }
+        one.next = null;
+        var todo: ?*Node = one;
+        while (todo) |n| {
+            todo = n.next;
+            if (n.last) |l| {
+                l.next = todo;
+                todo = n.first;
             }
-            const up = n.parent;
-            n.object.drop(s.gpa);
-            s.gpa.destroy(n);
-            n = up orelse return;
+            n.first = null;
+            n.last = null;
+            n.next = null;
+            n.parent = null;
+            n.gone = true;
+            s.count -= 1;
+            s.heap.release(&n.head);
         }
     }
     fn make(s: *Namespace, name: [4]u8, parent: ?*Node, object: Object) Error!*Node {
         if (s.count >= s.limit) return error.TooMany;
-        const n = try s.gpa.create(Node);
+        const n = try s.heap.gpa.create(Node);
         n.* = .{ .name = name, .parent = parent, .object = object };
+        s.heap.link(&n.head);
         s.count += 1;
         return n;
     }
@@ -155,7 +198,8 @@ pub const Namespace = struct {
         const last = name.count() - 1;
         for (0..last) |i| n = s.child(n.real(), name.segment(i)) orelse return error.NotFound;
         n = n.real();
-        if (!n.object.holds()) return error.NotAScope;
+        // What a method names lies in the method.
+        if (!n.object.holds() and n.object != .method and n != from) return error.NotAScope;
         return s.add(n, name.segment(last), object);
     }
 

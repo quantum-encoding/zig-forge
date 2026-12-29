@@ -5,5 +5,9 @@ comptime {
     _ = &acpi.Interpreter.init;
     _ = &acpi.Interpreter.deinit;
     _ = &acpi.Interpreter.load;
+    _ = &acpi.Interpreter.evaluate;
+    _ = &acpi.Interpreter.elementOf;
+    _ = &acpi.start.Start.run;
+    _ = &acpi.start.pci;
     _ = &acpi.namespace.Namespace.walk;
 }

@@ -57,6 +57,8 @@ def same(a, b):
         return y[0] in ("scope", "device")
     if x[0] != y[0]:
         return False
+    if x[0] == "Region" and x[1] == "table":
+        return x[2] == y[-1]
     if x[0] == "Region" and int(x[1], 16) >= 0x80:
         return y[1] == "UserDefinedRegion" and x[2:] == y[2:]
     if x[0] == "BufferField":
@@ -76,7 +78,7 @@ def main():
     for one in sets:
         files = one.split(",")
         try:
-            r = subprocess.run([ours] + files, capture_output=True, text=True, timeout=60)
+            r = subprocess.run([ours, "-r"] + files, capture_output=True, text=True, timeout=60)
             t = subprocess.run([theirs, "-di", "-dr", "-b", "namespace"] + files, capture_output=True, text=True, errors="replace", timeout=60)
         except subprocess.TimeoutExpired as e:
             bad += 1

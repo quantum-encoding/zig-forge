@@ -9,7 +9,7 @@ that must occur exactly once, runs the suite named with it (`zig build test-<sui
 turn at least one test red. A mutation that does not compile is an error of this list, not a
 catch. Prints the table for MUTATIONS.md; exit 1 if any survived or did not compile.
 """
-import os, re, shutil, subprocess, sys, tempfile
+import os, re, shutil, signal, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 M = [
@@ -25,18 +25,38 @@ M = [
     ("search-path", "a name with a path is looked for upwards", "code.zig", "return !n.from_root and n.up == 0 and n.count() == 1;", "return !n.from_root and n.count() == 1;", "load"),
     ("twice", "a name may be given twice", "namespace.zig", "if (s.child(parent, name) != null) return error.Exists;", "", "load"),
     ("limit-names", "names without end", "namespace.zig", "if (s.count >= s.limit) return error.TooMany;", "", "hostile"),
-    ("limit-depth", "depth without end", "interpreter.zig", "if (i.frames.items.len >= i.limits.depth) return error.TooDeep;", "", "hostile"),
-    ("limit-steps", "steps without end", "interpreter.zig", "if (i.steps +| i.space.looked / 16 > i.limits.steps) return error.TooLong;", "", "hostile"),
+    ("limit-depth", "one more than the depth is allowed", "interpreter.zig", "if (i.frames.items.len >= i.limits.depth) return error.TooDeep;", "if (i.frames.items.len > i.limits.depth) return error.TooDeep;", "hostile"),
+    ("limit-steps", "four times the steps are allowed", "interpreter.zig", "if (i.steps +| i.space.looked / 16 > i.limits.steps) {", "if (i.steps +| i.space.looked / 16 > 4 *| i.limits.steps) {", "hostile"),
     ("limit-search", "searching costs nothing", "interpreter.zig", "i.steps +| i.space.looked / 16 >", "i.steps >", "hostile"),
-    ("limit-buffer", "a big buffer costs nothing", "interpreter.zig", "i.steps += says / 64;", "", "hostile"),
-    ("limit-package", "a big package costs nothing", "interpreter.zig", "i.steps += says / 4;", "", "hostile"),
+    ("limit-buffer", "a big buffer costs nothing", "interpreter.zig", "const len = @max(from.len, @as(usize, @intCast(says)));\n                i.steps += len / 64;", "const len = @max(from.len, @as(usize, @intCast(says)));", "load run hostile"),
+    ("limit-package", "a big package costs nothing", "interpreter.zig", "i.steps += says / 4;", "", "load run hostile"),
     ("limit-memory", "memory without end", "memory.zig", "return new <= old or new - old <= m.limit - m.used;", "return new <= old or m.limit != 1;", "hostile"),
     ("width-any", "any table says how wide numbers are", "interpreter.zig", "if (std.mem.eql(u8, &t.signature, \"DSDT\")) i.wide", "i.wide", "load"),
-    ("width-cut", "numbers of 32 bits are not cut", "interpreter.zig", "return if (i.wide) x else x & 0xFFFF_FFFF;", "return if (i.wide) x else x;", "load"),
-    ("else-taken", "the Else of a taken If runs, too", "interpreter.zig", "if (was.skip_else) _ = try i.otherwise();", "", "load"),
+    ("width-cut", "numbers of 32 bits are not cut", "interpreter.zig", "return convert.cut(x, i.wide);", "return convert.cut(x, i.wide or x != 0);", "load"),
+    ("else-taken", "the Else of a taken If runs, too", "interpreter.zig", ".taken => try i.passElse(),", ".taken => {},", "load"),
     ("part-outside", "a part may lie outside its buffer", "interpreter.zig", "if (len == 0 or at > all or len > all - at) return error.OutOfRange;", "if (len > all +| at) return error.OutOfRange;", "load"),
-    ("extra-elements", "elements past the end of a package are kept", "interpreter.zig", "if (n < items.len) items[n] = v else v.drop(i.gpa);", "if (n < items.len) items[n] = v;", "hostile"),
-    ("leave-out", "after a broken term nothing is loaded", "interpreter.zig", "if (outermost) next = if (p.sized) i.r.end else if (whole) i.r.at else p.outer_end;", "if (outermost) next = if (whole) i.r.at else p.outer_end;", "load"),
+    ("extra-elements", "elements past the end of a package are kept", "interpreter.zig", "if (n < items.len) items[n] = v else i.drop(v);", "if (n < items.len) items[n] = v;", "load run hostile"),
+    ("leave-out", "after a broken term nothing is loaded", "interpreter.zig", "next = if (p.sized) i.r.end else p.outer_end;", "next = p.outer_end;", "load run hostile"),
+    ("own-value", "a name shares its value with where it came from", "interpreter.zig", "const own = try i.copyOf(p.value(1));", "const own = p.value(1).share();", "load run hostile"),
+    ("touch-none", "regions are read when nothing may be touched", "field.zig", "if (a.touch == .nothing) return error.NotAllowed;", "", "run"),
+    ("touch-reads", "regions are written when they may only be read", "field.zig", "if (a.touch != .all) return error.NotAllowed;", "", "run"),
+    ("table-written", "a table can be written through a region", "field.zig", "if (region.object == .region and region.object.region.table != null) return error.Refused;", "", "run"),
+    ("region-end", "an access may lie past its region", "field.zig", "if (at > r.length or bytes > r.length - at) return error.OutsideRegion;", "", "load run hostile"),
+    ("preserve", "the neighbours of a field are overwritten", "field.zig", "0 => std.mem.writeInt(u64, &raw, try one(a, .read, f, at / 8, n, 0), .little),", "0 => {},", "run"),
+    ("access-steps", "accesses cost nothing", "field.zig", "if (a.steps.* > a.most) return error.TooLong;", "", "load run hostile"),
+    ("serialized", "a method may take locks in any order", "interpreter.zig", "if (m.level < i.sync) return error.BadLock;", "", "run"),
+    ("not-held", "a lock that nobody has is given back", "interpreter.zig", "if (m.held == 0) return error.NotHeld;", "if (m.held == 0) return i.finish(null);", "run"),
+    ("sleep-limit", "sleeping has no limit", "interpreter.zig", "if (i.waited > i.limits.wait_ns) return error.TooLong;", "", "run"),
+    ("wait-forever", "a wait without an end sleeps", "interpreter.zig", "if (ms == 0xFFFF) return error.WaitsForever;", "", "run"),
+    ("made-names", "a method's names stay when it ends", "interpreter.zig", "if (!n.gone) i.space.remove(n);", "", "run"),
+    ("held-after", "a lock stays taken after an evaluation", "interpreter.zig", "if (n.object == .mutex) n.object.mutex.held = 0;", "", "run"),
+    ("circular", "references are followed without end", "interpreter.zig", "for (0..32) |_| {\n            const v = switch (r) {", "while (true) {\n            const v = switch (r) {", "load run hostile"),
+    ("by-zero", "a division by zero gives zero", "interpreter.zig", "if (b == 0) return error.DivideByZero;\n                try i.storeAt", "if (b == 0) return i.number(0);\n                try i.storeAt", "run"),
+    ("element-operand", "an element's reference is no operand", "interpreter.zig", "try i.operands(p);\n", "", "run"),
+    ("argument-device", "a device that was handed over is written to", "interpreter.zig", ".data, .field, .method => return i.storeNode(n, v, if (how == .copy) .copy else .direct),", ".data, .field, .method, .event, .device => return i.storeNode(n, v, if (how == .copy) .copy else .direct),", "run"),
+    ("end-tag", "an end tag may be cut off", "convert.zig", "return if (list.len - at < 2) error.BadResource else at;", "return at;", "run"),
+    ("absent-init", "an absent device is started", "start.zig", "if (!status.present) return s.next(status.working);", "if (!status.present and !status.working) return s.next(false);", "run"),
+    ("regions-first", "_REG is called for kinds that nobody serves", "start.zig", "x.object.region.space == wanted) return method;", "x.object.region.space != 255 -% (wanted -% wanted)) return method;", "load run hostile"),
 ]
 
 
@@ -67,9 +87,12 @@ def main():
             continue
         open(path, "w").write(text.replace(find, replace))
         try:
-            r = subprocess.run([zig, "build", *("test-" + x for x in suite.split()), "-j2", "--cache-dir", work + "/cache"], cwd=copy, capture_output=True, text=True, timeout=600)
-            out, code = r.stderr + r.stdout, r.returncode
+            r = subprocess.Popen([zig, "build", *("test-" + x for x in suite.split()), "-j2", "--cache-dir", work + "/cache"], cwd=copy, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+            out, code = r.communicate(timeout=600)[0], r.returncode
         except subprocess.TimeoutExpired:
+            # The test program, too, not only the build that started it.
+            os.killpg(r.pid, signal.SIGKILL)
+            r.wait()
             out, code = "error: 'hang.test.(the suite did not end)' failed", 1
         finally:
             open(path, "w").write(text)
