@@ -10,6 +10,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const core = @import("zbrowse_core");
 const fetch = @import("../net/fetch.zig");
+const Live = @import("../script/command.zig").Live;
 const onBigStack = @import("../bigstack.zig").run;
 const Url = core.url.Url;
 const Page = core.page.Page;
@@ -65,6 +66,9 @@ pub const Session = struct {
     origin: Url,
     address: []const u8,
     outcomes: std.ArrayList(Outcome) = .empty,
+    /// The window a page's scripts find. Null: scripts are off.
+    scripts: ?core.page.Options = null,
+    live: ?*Live = null,
 
     const workers = 6;
 
@@ -211,24 +215,50 @@ pub const Session = struct {
                 if (d.body.len == 0) return error.NotLoaded;
                 const t = d.content_type;
                 if (t.len > 0 and std.ascii.findIgnoreCase(t, "html") == null) return error.NotAPage;
+                if (s.scripts) |o_| if (Live.load(s.gpa, s.io, s.fonts, .{ .url = d.url, .bytes = d.body, .content_type = d.content_type, .source = s.source() }, o_) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.NotAPage) |live| {
+                    s.live = live;
+                    return .{ .page = live.engine.page, .status = d.status };
+                };
                 const p = onBigStack(Page.init, .{ s.gpa, s.fonts, d.url, d.body, @as(?[]const u8, d.content_type) }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.NotAPage;
                 return .{ .page = p, .status = d.status };
             },
         }
     }
 
+    pub fn source(s: *const Session) core.script_policy.Source {
+        if (s.root != null) return .folder;
+        return if (core.script_policy.isThisComputer(s.origin.host orelse "")) .this_computer else .elsewhere;
+    }
+
+    pub fn close(s: *Session, p: *Page) void {
+        if (s.live) |l| if (l.engine.page == p) {
+            s.live = null;
+            return l.deinit();
+        };
+        p.deinit();
+    }
+
+    fn place(s: *Session, p: *Page, o: core.page.Options) !void {
+        if (s.live) |l| if (l.engine.page == p) return l.layout(o);
+        try p.layout(o);
+    }
+
     /// Lay the page out, fetching what it wants until it wants nothing more.
     pub fn layout(s: *Session, p: *Page, o: core.page.Options) !void {
-        for (0..8) |_| {
-            try onBigStack(Page.layout, .{ p, o });
+        for (0..if (s.live == null) 8 else 64) |_| {
+            try onBigStack(place, .{ s, p, o });
             const wants = p.takeWants();
-            if (wants.len == 0) return;
+            if (wants.len == 0) {
+                if (s.live) |l| if (l.engine.page == p) if (try onBigStack(Live.settle, .{l})) continue;
+                return;
+            }
             const urls = try s.gpa.alloc(Ask, wants.len);
             defer s.gpa.free(urls);
             for (wants, urls) |w, *q| q.* = .{ .url = w.url, .kind = kindOf(w.kind) };
             var arena = std.heap.ArenaAllocator.init(s.gpa);
             defer arena.deinit();
             const got = try s.all(arena.allocator(), urls);
+            if (s.live) |l| l.arrived();
             for (wants, got) |w, *g| {
                 var out: Outcome = .{ .url = w.url, .kind = kindOf(w.kind) };
                 switch (g.result) {

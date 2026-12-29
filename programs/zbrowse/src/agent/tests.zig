@@ -195,3 +195,26 @@ test "page text is always marked as such" {
         }
     }
 }
+
+test "scripts are off until asked for, and run only on this computer" {
+    const page = sites ++ "scripted";
+    // Off: the page as it was sent.
+    {
+        const r = try run(&.{ "tree", page });
+        defer r.deinit();
+        try testing.expect(r.has("Before") and !r.has("Written by a script") and !r.has("pear"));
+    }
+    try expect(try run(&.{ "tree", page, "--scripts" }), .ok, &.{ "Written by a script", "fig", "pear", "apple" });
+    // Whatever the switch says, a page from elsewhere is loaded without them.
+    const S = @import("session.zig").Session;
+    const fonts = try core.text.Fonts.init(testing.allocator);
+    defer fonts.deinit();
+    for ([_]struct { []const u8, core.script_policy.Source }{
+        .{ "http://localhost:3000", .this_computer }, .{ "http://127.0.0.1", .this_computer }, .{ "https://example.com", .elsewhere },
+        .{ "http://192.168.1.4", .elsewhere },        .{ page, .folder },
+    }) |c| {
+        const s = try S.open(testing.allocator, testing.io, fonts, c[0]);
+        defer s.deinit();
+        try testing.expectEqual(c[1], s.source());
+    }
+}

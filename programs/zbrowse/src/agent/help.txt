@@ -1,4 +1,4 @@
-zbrowse: look at web pages from a terminal. No window, no JavaScript, same input same bytes.
+zbrowse: look at web pages from a terminal. No window, and no JavaScript unless asked.
 
   zbrowse shot  TARGET [-o out.png]    picture of the page
   zbrowse check TARGET                 faults: what a picture does not tell you
@@ -15,6 +15,7 @@ Options for all:
   --path /about          page within a folder target
   --dark                 ask for the dark style
   --json                 full detail as JSON
+  --scripts              run the page's JavaScript (local pages only, off by default)
 shot:   -o FILE  --full (whole page, not one screen)  --element SELECTOR  --scale N
 check:  --strict (warnings count)  --external-links (also try links to other sites)
         --no-links (try none; for sites that are not yours)
