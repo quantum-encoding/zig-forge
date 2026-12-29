@@ -21,6 +21,8 @@ pub const Greeter = struct {
     root: w.Box = .{ .padding = 24, .spacing = 12 },
     kids: [5]Widget = undefined,
     text: [80]u8 = undefined,
+    /// What stands in the empty password field, if it says the keyboard's layout.
+    field: [96]u8 = undefined,
     /// Asked, not answered: keys do nothing, so nothing typed now lands in a field, and
     /// nothing more is sent.
     busy: bool = false,
@@ -64,6 +66,14 @@ pub const Greeter = struct {
         self.kids[1] = self.explain.widget();
         self.ui.relayout();
         self.ready();
+    }
+
+    /// Say in the password field which layout the keyboard has; null: nothing. The program that uses
+    /// this decides which are worth a word, and says so again when it changes.
+    pub fn setKeyboard(self: *Greeter, layout: ?[]const u8) void {
+        const what: []const u8 = if (self.rescuing) "Root's password" else "Password";
+        self.password.placeholder = if (layout) |l| std.fmt.bufPrint(&self.field, "{s} (keyboard: {s})", .{ what, l }) catch what else what;
+        self.password.node.invalidate();
     }
 
     pub fn deinit(self: *Greeter) void {

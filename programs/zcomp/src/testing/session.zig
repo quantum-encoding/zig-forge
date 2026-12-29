@@ -421,6 +421,31 @@ test "the form for repairing asks for one password, says one thing of a wrong on
     try testing.expect(asked.backs == 1 and g.password.text().len == 0 and g.busy);
 }
 
+test "the password field says the keyboard's layout, when there is a word to say, and until a key is typed" {
+    var asked: Asked = .{};
+    var g: login.Greeter = undefined;
+    try g.init(testing.allocator, &asked, Asked.submit);
+    defer g.deinit();
+    g.ui.resize(360, 270);
+    g.setKeyboard("es");
+    try testing.expectEqualStrings("Password (keyboard: es)", g.password.placeholder);
+    g.setKeyboard(null);
+    try testing.expectEqualStrings("Password", g.password.placeholder);
+    g.forRescue(Asked.back);
+    g.setKeyboard("us");
+    try testing.expectEqualStrings("Root's password (keyboard: us)", g.password.placeholder);
+    // After a wrong one it is there again, beside what is said of that.
+    Asked.type_(&g, "pw\r");
+    g.refused();
+    g.setKeyboard("es");
+    try testing.expectEqualStrings("Root's password (keyboard: es)", g.password.placeholder);
+    try testing.expectEqualStrings("That password was not accepted.", g.message.text);
+    // One that is too long for the field is left out.
+    const long: [96]u8 = @splat('x');
+    g.setKeyboard(&long);
+    try testing.expectEqualStrings("Root's password", g.password.placeholder);
+}
+
 test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
     var scenes: [scales.len * (shots + login_shots + 1) + 3]harness.Scene = undefined;
     var names: [2 * (shots + login_shots)][64]u8 = undefined;
