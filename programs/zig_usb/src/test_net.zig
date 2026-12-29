@@ -373,6 +373,18 @@ test "plan: one data interface has one card, and one card no interface of anothe
     const q = try planned(&config(2, &(disk ++ data_1 ++ control_if ++ notify_ep)), &out);
     try testing.expectEqual(1, q.len);
     try testing.expectEqual(.storage, q[0].kind);
+    // The other way round: the card is first, and the disk has nothing.
+    const t = try planned(&config(2, &(control_if ++ notify_ep ++ disk ++ data_1)), &out);
+    try testing.expectEqual(1, t.len);
+    try testing.expectEqual(.network, t[0].kind);
+}
+
+test "plan: of two data interfaces a card has the one that it names" {
+    var out: [usb.enumeration.max_binds]usb.enumeration.Bind = undefined;
+    const foreign = [_]u8{ 9, 4, 5, 0, 2, 10, 0, 0, 0, 7, 5, 0x86, 2, 0, 2, 0, 7, 5, 7, 2, 0, 2, 0 };
+    const p = try planned(&config(3, &(foreign ++ control_if ++ notify_ep ++ data_0 ++ data_1)), &out);
+    try testing.expectEqual(1, p.len);
+    try testing.expectEqual(0x81, p[0].in.address);
 }
 
 /// Answers the standard requests; the first `refuse` of SET_INTERFACE it does not take.

@@ -192,17 +192,17 @@ M += [
     ("rndis-message-type", "any message holds a frame", "net_frames.zig", "get32(b, 0) != Kind.packet or len <", "len <", "net"),
     ("rndis-refused", "one bad frame ends the transfer", "net_frames.zig", "                f.refused += 1;\n            }\n", "                f.refused += 1;\n                return null;\n            }\n", "net"),
     ("rndis-set-offset", "the value of a set is said to lie elsewhere", "net_frames.zig", "put32(m, 20, 20);", "put32(m, 20, 28);", "net"),
-    ("card-unasked", "network cards are bound though nobody asked", "enumeration.zig", "if (!networks or i.subclass != ethernet_control)", "if (i.subclass != ethernet_control)", "net"),
+    ("card-unasked", "network cards are bound though nobody asked", "enumeration.zig", "if (!networks or i.subclass != ethernet_control)", "if (!networks and out.len == 0 or i.subclass != ethernet_control)", "net"),
     ("card-modem", "any communications device is a network card", "enumeration.zig", "if (!networks or i.subclass != ethernet_control)", "if (!networks)", "net"),
     ("card-data-class", "an interface of another class is a card's data", "enumeration.zig", "s.interface.number != f.data_interface or s.interface.class != descriptor.Class.cdc_data", "s.interface.number != f.data_interface", "net"),
     ("card-data-number", "any data interface is this card's", "enumeration.zig", "s.interface.number != f.data_interface or s.interface.class", "s.interface.class", "net"),
-    ("card-notify-size", "an endpoint for the link is taken with any packet size", "enumeration.zig", "        if (b.notify) |e| if (!packetSizeAllowed(e, speed)) {\n            b.notify = null;\n        };\n", "", "net"),
+    ("card-notify-size", "an endpoint for the link is taken with any packet size", "enumeration.zig", "            b.notify = null;\n", "            b.notify = e;\n", "net"),
     ("card-notify-shared", "the endpoint for the link may be the one for frames", "enumeration.zig", "            if (mask & endpointBit(e) != 0) continue;\n", "", "net"),
     ("card-data-taken", "a card may take another driver's interface", "enumeration.zig", "        if (b.data) |d| if (numbers.isSet(d.interface)) continue;\n", "", "net"),
     ("card-data-kept", "a card's data interface stays free for another", "enumeration.zig", "        if (b.data) |d| numbers.set(d.interface);\n", "", "net"),
     ("card-setting", "the setting is not chosen", "enumeration.zig", "            if (data.alternate == 0) continue;\n", "            if (data.alternate != 0) continue;\n", "net"),
     ("card-setting-value", "the card is asked for setting 0", "enumeration.zig", "request.setInterface(data.interface, data.alternate)", "request.setInterface(data.interface, 0)", "net"),
-    ("card-notify-endpoint", "the controller is not told of the endpoint for the link", "enumeration.zig", "            if (b.notify) |e| {\n                list[n]", "            if (b.notify) |e| if (e.address == 0) {\n                list[n]", "net"),
+    ("card-notify-endpoint", "the controller is not told of the endpoint for the link", "enumeration.zig", "            if (b.notify) |e| {\n                list[n] = endpointConfig(e, d.speed);\n                n += 1;\n", "            if (b.notify) |e| {\n                list[n] = endpointConfig(e, d.speed);\n", "net"),
 ]
 
 def main():
