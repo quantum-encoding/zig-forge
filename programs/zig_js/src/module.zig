@@ -432,8 +432,10 @@ pub fn readImport(rt: *Runtime, m: *Module, i: u16) Error!Value {
 
 pub fn importMeta(rt: *Runtime, m: *Module) Error!*Object {
     if (m.meta) |o| return o;
-    m.meta = try Object.create(rt, null, .ordinary);
-    return m.meta.?;
+    const o = try Object.create(rt, null, .ordinary);
+    if (rt.host.import_meta) |f| try f(rt.host.ctx, rt, m, o);
+    m.meta = o;
+    return o;
 }
 
 /// `import(spec)`: always a promise, even for a bad specifier.
@@ -454,6 +456,7 @@ fn startImport(rt: *Runtime, referrer: ?*Module, spec: Value, options: Value, p:
         const w = try options.object.get(rt, .{ .string = try rt.intern(.{ .latin1 = "with" }) });
         if (w != .undefined) return rt.throwType("Import attributes are not supported", .{});
     }
+    if (rt.host.import_module) |f| return f(rt.host.ctx, rt, referrer, s, p);
     const m = try hostLoad(rt, referrer, s);
     // Evaluation waits for a job, so an import cannot run ahead of the modules around it.
     try rt.enqueue(.{ .kind = .import, .realm = rt.realm, .value = .{ .object = p }, .module = m });

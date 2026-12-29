@@ -156,6 +156,17 @@ pub const Host = struct {
     /// one for the same resolved name). `referrer` is null outside modules. Null hook: every
     /// import fails.
     load_module: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, referrer: ?*Module, specifier: *String) Error!*Module = null,
+    /// `import(specifier)`: settle `p` later, with `module.finishImport` once everything the module
+    /// imports can be had from `load_module` at once, or by rejecting it. Null hook:
+    /// `load_module` is called on the spot.
+    import_module: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, referrer: ?*Module, specifier: *String, p: *Object) Error!void = null,
+    /// Fill in a module's `import.meta`, on its first use.
+    import_meta: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, m: *Module, meta: *Object) Error!void = null,
+    /// `visit` the cells the host holds. Runs inside a collection: it may not allocate.
+    roots: ?*const fn (ctx: ?*anyopaque, h: *heap.Heap) void = null,
+    /// Marking is over and nothing is freed yet: cells that are not `marked` are about to die. Drop
+    /// what refers to them. It may free but not allocate.
+    marked: ?*const fn (ctx: ?*anyopaque, h: *heap.Heap) void = null,
     /// A promise was rejected with no handler (`handled` false), or got one later.
     rejection: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, p: Value, reason: Value, handled: bool) void = null,
 };
@@ -800,6 +811,7 @@ pub const Runtime = struct {
         if (rt.current_job) |j| traceJob(h, j);
         for (rt.kept_alive.items) |c| h.visit(c);
         for (rt.pinned.keys()) |c| h.visit(c);
+        if (rt.host.roots) |f| f(rt.host.ctx, h);
     }
 };
 

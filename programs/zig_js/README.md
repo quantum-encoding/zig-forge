@@ -35,6 +35,15 @@ try rt.runJobs();                    // promise reactions run only when the host
 `load_module`, `rejection`. With none set, `Date` stands at the epoch in UTC, `Math.random`
 uses a fixed seed, and every `import` fails.
 
+An embedder with objects of its own, such as a browser's document, has these besides:
+
+- `js.HostClass`: a native object's class, with `finalize`, `trace` (what it keeps alive) and
+  `exotic`, for properties the object answers for itself, such as the elements of a live list.
+- `Host.roots` and `Host.marked`: the host's part in a collection. Cycles that lead through
+  the host's own structures are collected like any other.
+- `Host.import_module`: `import()` that waits for the network; `js.module.finishImport`
+  settles it. `Host.import_meta` fills in `import.meta`.
+
 ## Containment
 
 - Every bytecode instruction charges the instruction budget, and native work charges in

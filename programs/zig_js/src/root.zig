@@ -2,17 +2,29 @@
 pub const Runtime = @import("runtime.zig").Runtime;
 pub const Options = @import("runtime.zig").Options;
 pub const Host = @import("runtime.zig").Host;
+pub const lineColumn = @import("runtime.zig").lineColumn;
 pub const Value = @import("value.zig").Value;
 pub const Attr = @import("value.zig").Attr;
 pub const Error = @import("value.zig").Error;
 pub const Object = @import("object.zig").Object;
 pub const Call = @import("object.zig").Call;
+pub const NativeFn = @import("object.zig").NativeFn;
+pub const HostClass = @import("object.zig").HostClass;
+pub const Exotic = @import("object.zig").Exotic;
+pub const Key = @import("value.zig").Key;
+pub const Prop = @import("value.zig").Prop;
+pub const Heap = @import("heap.zig").Heap;
+pub const Cell = @import("heap.zig").Cell;
 pub const Realm = @import("realm.zig").Realm;
 pub const Module = @import("module.zig").Module;
 pub const string = @import("string.zig");
 pub const number = @import("number.zig");
 pub const function = @import("builtins/function.zig");
 pub const module = @import("module.zig");
+pub const promise = @import("builtins/promise.zig");
+pub const array = @import("builtins/array.zig");
+pub const setup = @import("builtins/setup.zig");
+pub const binary = @import("builtins/binary.zig");
 pub const compiler = @import("compiler.zig");
 pub const vm = @import("vm.zig");
 /// For test programs: an allocator that makes a use after free trap.
@@ -35,4 +47,5 @@ test {
     _ = @import("unicode.zig");
     _ = @import("tests.zig");
     _ = @import("hostile_tests.zig");
+    _ = @import("host_tests.zig");
 }
