@@ -12,6 +12,10 @@ Recorded 25 Dec 2026 with the forge's patched Zig 0.17.0: 110 mutations, 110 red
 
 The rows named `cache-…`, `residue-…` and `reach-…` were added and run on 28 Dec 2026: 14 mutations, 14 red.
 
+The rows named `net-…`, `ecm-…` and `rndis-…` were added and run on 29 Dec 2026: 37 mutations, 37 red. Two were
+replaced first: they let `8 + offset` wrap in 32 bits, which changes nothing, since what comes out is refused as
+too small. The sum of offset and length is what may not wrap.
+
 The first runs did better work than the last. Nine mutations survived, and what they showed is
 now tested: a descriptor of unknown type running past the end, the extra-transaction bits of
 wMaxPacketSize, a device swapped on a SuperSpeed port (enabled again before anyone looks), a
@@ -149,3 +153,40 @@ port number, which the host checks again, so it is not in the list.
 | `reach-transfer`: a transfer may go where the controller cannot | `src/xhci.zig` | red | 1: a controller is not given memory that it cannot reach |
 | `reach-own`: memory of the controller's own may lie where it cannot | `src/xhci.zig` | red | 1: a controller that says it reaches everything, and is known not to |
 | `reach-32`: a controller with 32 address bits gets more | `src/xhci.zig` | red | 1: a controller is not given memory that it cannot reach |
+| `net-group`: a group's address is a card's | `src/net_frames.zig` | red | 1: address: of one card, from text and from bytes |
+| `net-nothing`: an address of zeros is a card's | `src/net_frames.zig` | red | 1: address: of one card, from text and from bytes |
+| `net-text`: text of any length is an address | `src/net_frames.zig` | red | 1: address: of one card, from text and from bytes |
+| `net-empty`: no empty packet after a full one | `src/net_frames.zig` | red | 1: a transfer that fills its last packet needs an empty one |
+| `ecm-long`: a frame may be any size | `src/net_frames.zig` | red | 1: ecm: a transfer is a frame |
+| `ecm-short`: a frame may be shorter than its header | `src/net_frames.zig` | red | 1: ecm: a transfer is a frame |
+| `ecm-other-union`: another interface's union is taken | `src/net_frames.zig` | red | 1: ecm: the class descriptors |
+| `ecm-same`: one interface may be control and data | `src/net_frames.zig` | red | 1: ecm: the class descriptors |
+| `ecm-union-twice`: of two unions the last counts | `src/net_frames.zig` | red | 1: ecm: the class descriptors |
+| `ecm-ether-twice`: of two Ethernet descriptors the last counts | `src/net_frames.zig` | red | 1: ecm: the class descriptors |
+| `ecm-union-short`: a union without a data interface is read | `src/net_frames.zig` | red | 1: ecm: the class descriptors |
+| `ecm-ether-short`: a short Ethernet descriptor is read | `src/net_frames.zig` | red | 1: ecm: the class descriptors |
+| `ecm-segment`: a card for smaller frames is taken | `src/net_frames.zig` | red | 1: ecm: the class descriptors |
+| `ecm-no-address`: a card without an address is taken | `src/net_frames.zig` | red | 1: ecm: the class descriptors |
+| `ecm-news-interface`: another interface's news are taken | `src/net_frames.zig` | red | 1: ecm: link and speed |
+| `ecm-news-type`: anything that comes is news | `src/net_frames.zig` | red | 1: ecm: link and speed |
+| `ecm-speed-length`: a speed with another length is read | `src/net_frames.zig` | red | 1: ecm: link and speed |
+| `rndis-answer-length`: an answer may be longer than what came | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: answers that do not hold together |
+| `rndis-answer-short`: an answer without a status is read | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: answers that do not hold together |
+| `rndis-status`: a refusal counts as an answer | `src/net_frames.zig` | red | 1: rndis: the answers |
+| `rndis-init-short`: a short answer to initialize is read | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: answers that do not hold together |
+| `rndis-version`: any version is spoken | `src/net_frames.zig` | red | 1: rndis: answers that do not hold together |
+| `rndis-medium`: any medium is Ethernet | `src/net_frames.zig` | red | 1: rndis: answers that do not hold together |
+| `rndis-max`: a device that takes no full frame is used | `src/net_frames.zig` | red | 1: rndis: answers that do not hold together |
+| `rndis-value-before`: a value may lie in the answer's fixed part | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: answers that do not hold together |
+| `rndis-value-past`: a value may run past its message | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: answers that do not hold together |
+| `rndis-value-wraps`: where a value ends is reckoned in 32 bits | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: answers that do not hold together |
+| `rndis-frame-before`: a frame may lie in the header | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: a bad frame is left out, a bad message ends the transfer |
+| `rndis-frame-past`: a frame may run into the next message | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: a bad frame is left out, a bad message ends the transfer |
+| `rndis-frame-wraps`: where a frame ends is reckoned in 32 bits | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: a bad frame is left out, a bad message ends the transfer |
+| `rndis-frame-long`: a frame in a message may be any size | `src/net_frames.zig` | red | 1: rndis: a bad frame is left out, a bad message ends the transfer |
+| `rndis-frame-short`: a frame in a message may be shorter than its header | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: a bad frame is left out, a bad message ends the transfer |
+| `rndis-message-short`: a message may be shorter than its header | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: a bad frame is left out, a bad message ends the transfer |
+| `rndis-message-past`: a message may run past the transfer | `src/net_frames.zig` | red | 2: hostile: whatever comes, a frame and a value lie in what came, and it ends; rndis: a bad frame is left out, a bad message ends the transfer |
+| `rndis-message-type`: any message holds a frame | `src/net_frames.zig` | red | 1: rndis: a bad frame is left out, a bad message ends the transfer |
+| `rndis-refused`: one bad frame ends the transfer | `src/net_frames.zig` | red | 1: rndis: a bad frame is left out, a bad message ends the transfer |
+| `rndis-set-offset`: the value of a set is said to lie elsewhere | `src/net_frames.zig` | red | 1: rndis: the questions, word for word |

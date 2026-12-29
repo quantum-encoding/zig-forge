@@ -126,7 +126,7 @@ pub const Model = struct {
         const p = &self.ports[n];
         p.device = device;
         const was = p.sc & 1;
-        p.sc = p.sc & 0x00fe0000 | 1 << 9 | @as(u32, @backingInt(link)) << 5 | was << 17;
+        p.sc = p.sc & 0x00fe0000 | 1 << 9 | @as(u32, @intFromEnum(link)) << 5 | was << 17;
         if (link == .inactive) self.portChange(n, 1 << 22);
     }
 

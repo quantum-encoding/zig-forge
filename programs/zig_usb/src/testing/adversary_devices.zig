@@ -181,7 +181,7 @@ pub const Dev = struct {
             else => 9,
         };
         const version: u16 = if (self.speed.isSuper()) 0x320 else 0x200;
-        self.device = .{ 18, 1, @truncate(version), @truncate(version >> 8), 0, 0, 0, mps0, 0x34, 0x12, @backingInt(self.kind), 0, 0, 1, 1, 2, 0, 1 };
+        self.device = .{ 18, 1, @truncate(version), @truncate(version >> 8), 0, 0, 0, mps0, 0x34, 0x12, @intFromEnum(self.kind), 0, 0, 1, 1, 2, 0, 1 };
         self.config.clearRetainingCapacity();
         try self.config.appendSlice(self.gpa, &.{ 9, 2, 0, 0, 0, 1, 0, 0x80, 50 });
         self.report.clearRetainingCapacity();
