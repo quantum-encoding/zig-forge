@@ -40,6 +40,8 @@ open(os.path.join(home, ".profile"), "w").write(f'PATH="{agent_dir}:$PATH"\n')
 env.pop("BATON_AGENT_EXES", None)
 env.pop("ZTERM_RUNNER_SOCKET", None)   # the runner door is the temp BATON_HOME's
 env["WEZTERM_PANE"] = "77"; env["ZTERM_PANE"] = "88"   # must NOT reach any pane
+env["BATON_OWNER_SESSION"] = "whoever-started-the-server"   # nor this
+for k in ("CLAUDE_CODE_SESSION_ID", "BATON_SESSION_ID"): env.pop(k, None)   # this run's own agent
 srv = subprocess.Popen([Z, "server"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 fails = []
 def check(name, ok, detail=""):
@@ -135,6 +137,63 @@ try:
     check("pane env carries ZTERM_PANE=<own id> and no WEZTERM_PANE",
           wait_for(lambda: os.path.exists(wd + "/ids.txt") and open(wd + "/ids.txt").read().strip() == f"{pane}|"),
           open(wd + "/ids.txt").read() if os.path.exists(wd + "/ids.txt") else "no file")
+    # ── owner: the agent session a pane belongs to
+    rows = lambda: {r["pane"]: r for r in J(ctl_sock, {"cmd": "list"})}
+    def pane_owner_env(p, tag):
+        f = f"{wd}/owner-{tag}.txt"
+        J(ctl_sock, {"cmd": "send", "pane": p, "text": f"echo \"[$BATON_OWNER_SESSION]\" > {f}", "enter": True})
+        wait_for(lambda: os.path.exists(f) and open(f).read().endswith("\n"), 20)
+        return open(f).read().strip() if os.path.exists(f) else "no file"
+    check("a pane spawned without an owner has none, and inherits none", rows()[pane]["owner"] is None
+          and pane_owner_env(pane, "none") == "[]", rows()[pane])
+    SID = "a7a4c3bd-4764-45ac-ad58-0a89040b2a1b"
+    ow = J(ctl_sock, {"cmd": "spawn", "owner": SID, "name": "owned", "cwd": wd})
+    check("spawn with an owner: the reply is unchanged and list reports it",
+          set(ow) == {"ok", "pane"} and rows()[ow["pane"]]["owner"] == SID, ow)
+    check("the owner reaches the pane's programs", pane_owner_env(ow["pane"], "json") == f"[{SID}]")
+    oa = J(ctl_sock, {"cmd": "spawn", "owner": SID, "argv": ["/bin/sh", "-c", "echo own:$BATON_OWNER_SESSION:; exec sleep 30"]})
+    check("an argv pane gets it too", wait_for(lambda: f"own:{SID}:" in capture(oa["pane"]), 10))
+    J(ctl_sock, {"cmd": "kill", "pane": oa["pane"]})
+    J(ctl_sock, {"cmd": "title", "pane": ow["pane"], "title": "renamed"})
+    check("renaming a pane keeps its owner", rows()[ow["pane"]]["owner"] == SID)
+    count = len(rows())
+    for bad in ("", "a b", "x" * 65, "a/b", "a@b", 7, ["a"]):
+        r = J(ctl_sock, {"cmd": "spawn", "owner": bad})
+        check(f"spawn refuses a bad owner ({str(bad)[:8]!r})", r["ok"] is False and "owner must be a session id" in r["error"], r)
+    check("a refused owner opens no pane", len(rows()) == count)
+    np = J(ctl_sock, {"cmd": "spawn", "owner": None})
+    check("an owner of null is no owner", np["ok"] and rows()[np["pane"]]["owner"] is None, np)
+    J(ctl_sock, {"cmd": "kill", "pane": np["pane"]})
+    # The client: same words out as ever, the owner from the first valid id.
+    clean = {k: v for k, v in env.items() if k != "BATON_OWNER_SESSION"}
+    def cli_spawn(extra, *more):
+        r = subprocess.run([Z, "cli", "spawn", *more], env={**clean, **extra}, capture_output=True, text=True)
+        p = json.loads(r.stdout)["pane"]; o = rows()[p]["owner"]; J(ctl_sock, {"cmd": "kill", "pane": p})
+        return r.stdout.replace(str(p), "N"), o
+    WORDS = '{"ok":true,"pane":N}\n'
+    for more in ((), ("--", "true"), ("ignored", "words")):
+        tag = " ".join(("spawn",) + more)
+        check(f"cli {tag}: no session, no owner", cli_spawn({}, *more) == (WORDS, None))
+        check(f"cli {tag}: Claude Code's id first", cli_spawn({"CLAUDE_CODE_SESSION_ID": "c-1", "BATON_SESSION_ID": "b-1", "BATON_OWNER_SESSION": "o-1"}, *more) == (WORDS, "c-1"))
+        check(f"cli {tag}: past an empty and an invalid id", cli_spawn({"CLAUDE_CODE_SESSION_ID": "", "BATON_SESSION_ID": "not valid", "BATON_OWNER_SESSION": "o-1"}, *more) == (WORDS, "o-1"))
+        check(f"cli {tag}: an invalid id alone is no owner, not an error", cli_spawn({"BATON_SESSION_ID": "not valid"}, *more) == (WORDS, None))
+    # What reaches the socket with no session is byte for byte what it was.
+    def request_bytes(*more, extra={}):
+        p = f"{base}/tap.sock"
+        l = socket.socket(socket.AF_UNIX); l.bind(p); l.listen(1); l.settimeout(10)
+        c = subprocess.Popen([Z, "cli", *more], env={**clean, **extra, "ZTERM_SOCKET": p}, stdout=subprocess.DEVNULL)
+        s, _ = l.accept(); got = s.recv(65536); s.sendall(b"x\n"); s.close(); c.wait(); l.close(); os.unlink(p)
+        return got
+    check("cli spawn without a session sends the old line", request_bytes("spawn") == b"spawn\n")
+    check("cli spawn -- without a session sends the old JSON",
+          request_bytes("spawn", "--", "echo", "hi") == b'{"cmd":"spawn","run":"echo hi\\n"}\n')
+    check("cli list is untouched by a session", request_bytes("list", extra={"CLAUDE_CODE_SESSION_ID": "c-1"}) == b"list\n")
+    # Inheritance: a client run INSIDE an owned pane tags what it opens.
+    before = set(rows())
+    J(ctl_sock, {"cmd": "send", "pane": ow["pane"], "text": f"ZTERM_SOCKET={ctl_sock} {os.path.abspath(Z)} cli spawn", "enter": True})
+    check("a pane opened from an owned pane has the same owner", wait_for(lambda: len(set(rows()) - before) == 1, 20)
+          and rows()[(set(rows()) - before).pop()]["owner"] == SID, rows())
+    for p in set(rows()) - before | {ow["pane"]}: J(ctl_sock, {"cmd": "kill", "pane": p})
     row = [x for x in J(ctl_sock, {"cmd": "list"}) if x["pane"] == pane][0]
     check("list reports live cwd, name, tty", row["cwd"] == wd and row["name"] == "scribe" and row["tty"].startswith("/dev/"), row)
     # ── runner list: a shell pane is NOT addressable

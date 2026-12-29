@@ -37,9 +37,11 @@
 //!   * `{"cmd":...}` — the JSON control protocol, shared with ctl.zig (the
 //!            visible mux). Binary-safe text, options, JSON answers:
 //!              list
-//!              spawn   {cwd?, name?, run?, argv?, env?, rows?, cols?} → {ok, pane, exec?}
+//!              spawn   {cwd?, name?, run?, argv?, env?, rows?, cols?, owner?} → {ok, pane, exec?}
 //!                      argv: the pane runs that program itself (argv[0] absolute;
 //!                      no shell, nothing typed) and the reply carries exec:true
+//!                      owner: the agent session the pane belongs to. `list` reports
+//!                      it, and the pane's programs see it as BATON_OWNER_SESSION
 //!              send    {pane, text, paste?, enter?}           → {ok, bytes, entered}
 //!              enter   {pane}
 //!              capture {pane, lines?, escapes?}              → plain text
@@ -368,6 +370,35 @@ pub fn validName(name: []const u8) bool {
     return true;
 }
 
+/// Longest session id a pane may name as its owner.
+pub const OWNER_MAX: usize = 64;
+
+/// A session id a pane may be owned by: 1-64 of `[A-Za-z0-9._-]`.
+pub fn validOwner(id: []const u8) bool {
+    if (id.len == 0 or id.len > OWNER_MAX) return false;
+    for (id) |ch| switch (ch) {
+        'a'...'z', 'A'...'Z', '0'...'9', '.', '_', '-' => {},
+        else => return false,
+    };
+    return true;
+}
+
+/// Where a client finds the session it runs in, nearest first: an agent's own
+/// id, then the owner a pane passes on to what runs in it.
+const OWNER_ENV = [_][:0]const u8{ "CLAUDE_CODE_SESSION_ID", "BATON_SESSION_ID", "BATON_OWNER_SESSION" };
+
+/// The first of `values` (`OWNER_ENV`'s, in order) that is a valid session id.
+pub fn firstOwner(values: []const ?[]const u8) ?[]const u8 {
+    for (values) |v| if (v) |id| if (validOwner(id)) return id;
+    return null;
+}
+
+fn ownerFromEnv() ?[]const u8 {
+    var values: [OWNER_ENV.len]?[]const u8 = undefined;
+    for (OWNER_ENV, 0..) |key, i| values[i] = envSlice(key);
+    return firstOwner(&values);
+}
+
 /// Bounds on a spawn's `env`: a front end passes a handful of variables
 /// (shell integration), not an environment.
 pub const SPAWN_ENV_MAX_VARS: usize = 32;
@@ -376,12 +407,14 @@ pub const SPAWN_ENV_MAX_VALUE: usize = 4096;
 
 /// An environment variable name a spawn may set: `[A-Z_][A-Z0-9_]*`, at most
 /// SPAWN_ENV_MAX_KEY bytes, and not a pane-identity variable (`ZTERM_PANE` is
-/// the server's to set; `WEZTERM_PANE` would name somebody else's pane).
+/// the server's to set; `WEZTERM_PANE` would name somebody else's pane;
+/// `BATON_OWNER_SESSION` is the request's `owner`).
 pub fn validEnvKey(key: []const u8) bool {
     if (key.len == 0 or key.len > SPAWN_ENV_MAX_KEY) return false;
     if (!(std.ascii.isUpper(key[0]) or key[0] == '_')) return false;
     for (key[1..]) |ch| if (!(std.ascii.isUpper(ch) or std.ascii.isDigit(ch) or ch == '_')) return false;
     if (std.mem.eql(u8, key, "ZTERM_PANE") or std.mem.eql(u8, key, "WEZTERM_PANE")) return false;
+    if (std.mem.eql(u8, key, "BATON_OWNER_SESSION")) return false;
     return true;
 }
 
@@ -401,7 +434,7 @@ pub fn parseSpawnEnv(alloc: std.mem.Allocator, env: std.json.Value, why: *[]cons
     var it = map.iterator();
     while (it.next()) |kv| {
         if (!validEnvKey(kv.key_ptr.*)) {
-            why.* = "env keys must be 1-64 characters of [A-Z0-9_], not starting with a digit, and not ZTERM_PANE or WEZTERM_PANE";
+            why.* = "env keys must be 1-64 characters of [A-Z0-9_], not starting with a digit, and not ZTERM_PANE, WEZTERM_PANE or BATON_OWNER_SESSION (use owner)";
             return null;
         }
         const val = switch (kv.value_ptr.*) {
@@ -654,6 +687,8 @@ const Pane = struct {
     fd: sys.fd_t,
     /// The designation, when one was given (spawn `name`, or `title`). Owned.
     name: ?[]u8 = null,
+    /// The agent session this pane belongs to (spawn `owner`). Owned.
+    owner: ?[]u8 = null,
     /// The master reported EOF/HUP: stop polling it (it would report HUP on
     /// every poll forever and spin the loop). Exit status is read lazily.
     hup: bool = false,
@@ -904,6 +939,7 @@ const Server = struct {
         for (self.panes.items) |p| {
             capi.zterm_destroy(p.handle);
             if (p.name) |n| self.alloc.free(n);
+            if (p.owner) |w| self.alloc.free(w);
         }
         self.panes.deinit(self.alloc);
         for (self.listeners.items) |l| self.alloc.free(l.path);
@@ -1063,6 +1099,8 @@ const Server = struct {
         env: []const [:0]const u8 = &.{},
         /// The pane's own program (`parseSpawnArgv`). Empty = a login shell.
         argv: []const [:0]const u8 = &.{},
+        /// The agent session the pane belongs to (`validOwner`).
+        owner: ?[]const u8 = null,
     };
 
     /// Spawn a pane. Returns the pane id, or a sentence saying why not.
@@ -1097,22 +1135,33 @@ const Server = struct {
             why.* = "argv and run are exclusive: argv starts the program itself, run types into a shell";
             return null;
         }
+        if (o.owner) |w| if (!validOwner(w)) {
+            why.* = "owner must be a session id: 1-64 characters of [A-Za-z0-9._-]";
+            return null;
+        };
         const name_copy: ?[]u8 = if (o.name) |n| (self.alloc.dupe(u8, n) catch {
             why.* = "out of memory";
             return null;
         }) else null;
-        var id: u64 = 0;
-        const h = capi.createInArgv(o.rows, o.cols, o.argv, o.cwd, true, o.env, &id) orelse {
+        const owner_copy: ?[]u8 = if (o.owner) |w| (self.alloc.dupe(u8, w) catch {
             if (name_copy) |n| self.alloc.free(n);
+            why.* = "out of memory";
+            return null;
+        }) else null;
+        var id: u64 = 0;
+        const h = capi.createInArgv(o.rows, o.cols, o.argv, o.cwd, true, o.env, o.owner, &id) orelse {
+            if (name_copy) |n| self.alloc.free(n);
+            if (owner_copy) |w| self.alloc.free(w);
             why.* = if (pty.noneLeft())
                 "too many panes: the system has no more terminals to give (macOS: sysctl kern.tty.ptmx_max; Linux: kernel.pty.max)"
             else if (o.argv.len > 0) "could not start the program in a new PTY" else "could not start a shell in a new PTY";
             return null;
         };
         const fd = capi.zterm_pty_fd(h);
-        self.panes.append(self.alloc, .{ .id = id, .handle = h, .fd = fd, .name = name_copy }) catch {
+        self.panes.append(self.alloc, .{ .id = id, .handle = h, .fd = fd, .name = name_copy, .owner = owner_copy }) catch {
             capi.zterm_destroy(h);
             if (name_copy) |n| self.alloc.free(n);
+            if (owner_copy) |w| self.alloc.free(w);
             why.* = "out of memory";
             return null;
         };
@@ -1145,6 +1194,7 @@ const Server = struct {
             }
             capi.zterm_destroy(p.handle);
             if (p.name) |n| self.alloc.free(n);
+            if (p.owner) |w| self.alloc.free(w);
             _ = self.panes.orderedRemove(idx);
             return true;
         }
@@ -1522,6 +1572,8 @@ const Server = struct {
                 .cols = clampDim(jsonInt(v, "cols"), 120),
                 .cwd = jsonStr(v, "cwd"),
                 .name = jsonStr(v, "name"),
+                // Not a string: refused with the other invalid ids.
+                .owner = if (v.object.get("owner")) |w| (if (w == .null) null else jsonStr(v, "owner") orelse "") else null,
                 .run = jsonStr(v, "run"),
                 .env = env,
                 .argv = argv,
@@ -2102,6 +2154,8 @@ const Server = struct {
             pid: i64,
             cwd: []const u8,
             name: ?[]const u8,
+            /// The agent session the pane was spawned for (spawn `owner`).
+            owner: ?[]const u8,
             title: []const u8,
             tty: []const u8,
             alive: bool,
@@ -2140,6 +2194,7 @@ const Server = struct {
                 .pid = child,
                 .cwd = cwd,
                 .name = p.name,
+                .owner = p.owner,
                 .title = scratch[i].title[0..@min(tlen, scratch[i].title.len)],
                 .tty = if (sp.pty) |*pt| pt.getSlavePath() else "",
                 .alive = alive,
@@ -2747,7 +2802,10 @@ fn runClient(alloc: std.mem.Allocator, args: []const []const u8) !void {
             defer alloc.free(json);
             try req.appendSlice(alloc, json);
         } else if (std.mem.eql(u8, verb, "spawn")) {
-            const json = try std.json.Stringify.valueAlloc(alloc, .{ .cmd = "spawn", .run = payload.items }, .{});
+            const json = if (ownerFromEnv()) |owner|
+                try std.json.Stringify.valueAlloc(alloc, .{ .cmd = "spawn", .run = payload.items, .owner = owner }, .{})
+            else
+                try std.json.Stringify.valueAlloc(alloc, .{ .cmd = "spawn", .run = payload.items }, .{});
             defer alloc.free(json);
             try req.appendSlice(alloc, json);
         } else if (std.mem.eql(u8, verb, "send")) {
@@ -2763,6 +2821,12 @@ fn runClient(alloc: std.mem.Allocator, args: []const []const u8) !void {
             std.debug.print("zterm: '--' payload is only supported for split/spawn/send\n", .{});
             return error.BadUsage;
         }
+    } else if (ownerFromEnv() != null and std.mem.eql(u8, args[0], "spawn")) {
+        // The hand-typed line has no owner field. Anything after `spawn` is
+        // ignored there, so it is here.
+        const json = try std.json.Stringify.valueAlloc(alloc, .{ .cmd = "spawn", .owner = ownerFromEnv().? }, .{});
+        defer alloc.free(json);
+        try req.appendSlice(alloc, json);
     } else {
         for (args, 0..) |a, i| {
             if (i != 0) try req.append(alloc, ' ');
@@ -3755,6 +3819,21 @@ test "spawn argv: anything outside the bounds is refused whole" {
     }
 }
 
+test "owner: 1-64 of a session id's characters, and nothing else" {
+    try std.testing.expect(validOwner("a7a4c3bd-4764-45ac-ad58-0a89040b2a1b"));
+    try std.testing.expect(validOwner("zterm-3.8_x"));
+    try std.testing.expect(validOwner(&@as([OWNER_MAX]u8, @splat('a'))));
+    try std.testing.expect(!validOwner(&@as([OWNER_MAX + 1]u8, @splat('a'))));
+    for ([_][]const u8{ "", "a b", "a/b", "a=b", "a\nb", "a@b", "\xc3\xa9" }) |bad| try std.testing.expect(!validOwner(bad));
+}
+
+test "owner: a client takes the first valid id, past empty and invalid ones" {
+    try std.testing.expectEqualStrings("a", firstOwner(&.{ "a", "b", "c" }).?);
+    try std.testing.expectEqualStrings("b", firstOwner(&.{ "", "b", "c" }).?);
+    try std.testing.expectEqualStrings("c", firstOwner(&.{ "no way", null, "c" }).?);
+    try std.testing.expect(firstOwner(&.{ null, "", "x y" }) == null);
+}
+
 test "spawn env: well-formed keys and values become KEY=value entries" {
     const alloc = std.testing.allocator;
     const parsed = try std.json.parseFromSlice(std.json.Value, alloc,
@@ -3795,6 +3874,7 @@ test "spawn env: anything outside the bounds is refused whole" {
         "{\"A\":1}",            "{\"A\":null}",
         "{\"A\":\"x\\u0000y\"}", "{\"ZTERM_PANE\":\"9\"}",
         "{\"WEZTERM_PANE\":\"9\"}", "{\"A=B\":\"x\"}",
+        "{\"BATON_OWNER_SESSION\":\"9\"}",
         long_json,              many,
     };
     for (bad) |src| {
