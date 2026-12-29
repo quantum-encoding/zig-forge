@@ -17,7 +17,7 @@ pub const I2c = struct {
 };
 pub const Pins = struct {
     edge: bool,
-    polarity: enum(u2) { high, low, both, _ },
+    polarity: enum { high, low, both, reserved },
     /// Two bytes each, little endian.
     bytes: []const u8,
     controller: []const u8,
@@ -97,7 +97,12 @@ fn gpio(d: []const u8) Error!Resource {
     if (pins < 23 or name < pins or name > d.len or (name - pins) % 2 != 0) return error.BadResource;
     return .{ .gpio_int = .{
         .edge = d[7] & 1 != 0,
-        .polarity = @fromBackingInt(@intCast(@as(u2, @truncate(d[7] >> 1)))),
+        .polarity = switch (@as(u2, @truncate(d[7] >> 1))) {
+            0 => .high,
+            1 => .low,
+            2 => .both,
+            3 => .reserved,
+        },
         .bytes = d[pins..name],
         .controller = try text(d[name..]),
     } };
