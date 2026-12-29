@@ -11,8 +11,9 @@ python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <test262 dir> [name ...]
 Mutants run under a 12 GiB address-space limit and a time limit, because some of them remove
 the engine's own limits.
 
-Recorded 25 Dec 2026 with the patched Zig 0.17.0: 101 mutations, 101 red. The first 20 are the
-author's, the next 45 the auditor's (`AUDIT.md`), and the last 36 go with the work on speed.
+Recorded 25 Dec 2026 with the patched Zig 0.17.0, the last seven on 30 Dec 2026: 108 mutations,
+108 red. The first 20 are the author's, the next 45 the auditor's (`AUDIT.md`), then 36 go with the
+work on speed and seven with the hooks for a host's objects.
 
 What survived a first pass, and what was done:
 
@@ -129,3 +130,10 @@ What survived a first pass, and what was done:
 | `exec-flags`: a changed flags property is ignored | `src/builtins/regexp.zig` | red | unit: inline caches notice every change they rest on |
 | `exec-lastindex`: lastIndex is not converted | `src/builtins/regexp.zig` | red | unit: inline caches notice every change they rest on; matching gives the same with and without a script watching |
 | `instance-own`: a native Symbol.hasInstance is not called | `src/convert.zig` | red | unit: arrays grow and iterators step the same when a script has changed the rules |
+| `host-cache`: a property only the host knows of is read from a cache | `src/cache.zig` | red | unit: a host object answers for properties of its own |
+| `host-roots`: what the host holds is collected | `src/runtime.zig` | red | unit: one collector for both sides: cycles through the host live and die whole |
+| `host-marked`: the host never hears what dies | `src/heap.zig` | red | unit: one collector for both sides: cycles through the host live and die whole |
+| `host-trace`: what a host object keeps alive is collected | `src/object.zig` | red | unit: one collector for both sides: cycles through the host live and die whole |
+| `host-set`: a refused write goes to an ordinary property | `src/object.zig` | red | unit: a host object answers for properties of its own |
+| `host-delete`: a fixed property of the host can be deleted | `src/object.zig` | red | unit: a host object answers for properties of its own |
+| `host-meta`: import.meta stays empty | `src/module.zig` | red | unit: import() waits for the host, and import.meta is the host's to fill |

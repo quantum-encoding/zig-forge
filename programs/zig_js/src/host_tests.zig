@@ -23,7 +23,7 @@ fn expectEval(rt: *js.Runtime, src: []const u8, want: []const u8) !void {
 }
 
 /// Three numbers at 0..2 and one name, `sum`. Writing to an index stores it, writing `sum` is
-/// refused, deleting an index zeroes it.
+/// refused, deleting an index zeroes it. `never` is not there and cannot be made.
 const Trio = struct {
     items: [3]f64 = .{ 1, 2, 3 },
 
@@ -43,7 +43,7 @@ const Trio = struct {
         return null;
     }
     fn set(rt: *js.Runtime, o: *js.Object, k: js.Key, v: js.Value) js.Error!?bool {
-        if (isSum(k)) return false;
+        if (isSum(k) or k == .string and k.string.flat().eqlAscii("never")) return false;
         if (k != .index or k.index >= 3) return null;
         of(o).items[k.index] = try rt.toNumber(v);
         return true;
@@ -75,12 +75,16 @@ test "a host object answers for properties of its own" {
         }
         try expectEval(rt, "[o[0], o['1'], o[3], o.sum, 'sum' in o, 3 in o, o.toString()].join()", "1,2,,6,true,false,[object Object]");
         try expectEval(rt, "o[0] = '10'; o.extra = 5; o[7] = 6; [o[0], o.sum, o.extra, o[7], Reflect.set(o, 'sum', 1)].join()", "10,15,5,6,false");
+        try expectEval(rt, "o.never = 1; [o.never, 'never' in o, Reflect.set(o, 'never', 1)].join()", ",false,false");
+        // The host's word counts before a setter further up.
+        try expectEval(rt, "let up = 0; Object.defineProperty(Object.prototype, 'never', {set() { up++ }, configurable: true}); let refused = Reflect.set(o, 'never', 1); delete Object.prototype.never; [refused, up].join()", "false,0");
         try expectEval(rt, "Reflect.ownKeys(o).join()", "0,1,2,sum,7,extra");
         try expectEval(rt, "Object.keys(o).join()", "0,1,2,7,extra");
         try expectEval(rt, "(() => { 'use strict'; try { o.sum = 1 } catch (e) { return e.name } })()", "TypeError");
         try expectEval(rt, "[delete o[1], o[1], delete o.sum, delete o.extra, o.extra, delete o.nothing].join()", "true,0,false,true,,true");
         try expectEval(rt, "Object.defineProperty(o, 2, {value: 9}); [o[2], Reflect.defineProperty(o, 'sum', {value: 1}), Reflect.defineProperty(o, 'sum', {get() {}})].join()", "9,false,false");
         // Reading through a cache must not outlive a change only the host knows of.
+        try expectEval(rt, "function p(x) { return x.sum } let q = []; for (let i = 0; i < 4; i++) q.push(p({})); Object.prototype.sum = 'wrong'; for (let i = 0; i < 4; i++) q.push(p(o)); delete Object.prototype.sum; q.join()", ",,,,19,19,19,19");
         try expectEval(rt, "function r(x) { return x.sum } let s = []; for (let i = 0; i < 4; i++) { s.push(r(o)); o[0]++ } s.join()", "19,20,21,22");
         try expectEval(rt, "let c = Object.create(o), d = []; for (let i = 0; i < 3; i++) { d.push(c.sum); o[0]++ } d.join()", "23,24,25");
         try expectEval(rt, "c[0] = 1; [Object.hasOwn(c, 0), c[0], o[0]].join()", "true,1,17");
