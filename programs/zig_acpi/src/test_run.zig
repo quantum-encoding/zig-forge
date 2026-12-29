@@ -167,6 +167,35 @@ test "references" {
     // A ring of references: the end of the evaluation frees it, or the allocator complains.
     try b.gives("\\T01F", "1");
 }
+/// What the compiler does not write: Method (MAIN) with this body.
+fn method(comptime body: []const u8) []const u8 {
+    const b = comptime wrap("DSDT", 2, "\x14" ++ [_]u8{body.len + 6} ++ "MAIN\x00" ++ body);
+    return &b;
+}
+test "a name made in a method has its value for itself" {
+    var b: Bench = .{};
+    // Local0 = Buffer (1) {5}; Name (NNNN, Local0); NNNN[0] = 9; Return (DerefOf (Local0[0]))
+    try b.start(.{}, &.{method("\x70\x11\x04\x0A\x01\x05\x60" ++ "\x08NNNN\x60" ++ "\x70\x0A\x09\x88NNNN\x00\x00" ++ "\xA4\x83\x88\x60\x00\x00")});
+    defer b.i.deinit();
+    try b.gives("\\MAIN", "5");
+}
+test "what a package has no place for is given back" {
+    var b: Bench = .{};
+    // Local0 = Package (1) {1, "a"}; Return (5)
+    try b.start(.{}, &.{method("\x70\x12\x06\x01\x01\x0Da\x00\x60" ++ "\xA4\x0A\x05")});
+    defer b.i.deinit();
+    try b.gives("\\MAIN", "5");
+    const used = b.i.memory.used;
+    try b.gives("\\MAIN", "5");
+    try t.expectEqual(used, b.i.memory.used);
+}
+test "references that lead to each other are seen" {
+    var b: Bench = .{};
+    // Local0 = RefOf (Local1); Local1 = RefOf (Local0); Return (ObjectType (Local0))
+    try b.start(.{}, &.{method("\x70\x71\x61\x60" ++ "\x70\x71\x60\x61" ++ "\xA4\x8E\x60")});
+    defer b.i.deinit();
+    try b.fails("\\MAIN", error.Circular);
+}
 test "operators and conversions, as acpiexec has them" {
     var b: Bench = .{};
     try b.start(.{}, &.{RUN});

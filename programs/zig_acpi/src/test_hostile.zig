@@ -49,7 +49,27 @@ test "a buffer and a package count by their size and end at the limit" {
         try i.load(&b, .nothing);
         try t.expectEqual(error.TooBig, i.problems[0].why);
         try t.expectError(error.OutOfMemory, run(.{ .memory = 60_000 }, &b));
+        // Without a name for it nobody copies it, which counts by itself.
+        try t.expectError(error.TooLong, run(.{ .steps = 1000 }, &comptime wrap("DSDT", 2, c)));
     }
+}
+test "a long field ends at the limit, and not only after its last access" {
+    const Counts = struct {
+        n: usize = 0,
+        fn read(ctx: ?*anyopaque, _: acpi.Place) error{Refused}!u64 {
+            const c: *@This() = @ptrCast(@alignCast(ctx.?));
+            c.n += 1;
+            return 0;
+        }
+    };
+    var c: Counts = .{};
+    // OperationRegion (REGN, SystemMemory, 0, 0x400), and FLDA, 1000 bytes of it, one at a time.
+    const long = comptime wrap("DSDT", 2, "\x5B\x80REGN\x00\x00\x0B\x00\x04" ++ "\x5B\x81\x0DREGN\x01FLDA\x80\xF4\x01");
+    var i: acpi.Interpreter = try .init(t.allocator, .{ .steps = 100 }, .{ .ctx = &c, .read = Counts.read });
+    defer i.deinit();
+    try i.load(&long, .nothing);
+    try t.expectError(error.TooLong, i.begin(try i.named(i.space.root, "\\FLDA"), &.{}, .reads));
+    try t.expect(c.n > 0 and c.n <= 100);
 }
 test "nothing is lost when memory ends, wherever that is" {
     const S = struct {

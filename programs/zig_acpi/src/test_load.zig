@@ -190,6 +190,13 @@ test "a broken term is left out and the rest stays" {
     try t.expect((try get(&j, "DEV0")).object == .device);
     try t.expectError(error.NotFound, get(&j, "IN00"));
     try t.expectError(error.NotFound, get(&j, "DEV0LOST"));
+
+    // An If whose condition is broken: its length is known, so what comes after it is too.
+    var k = try start();
+    defer k.deinit();
+    try k.load(&wrap("DSDT", 2, "\xA0\x04\x5B\xFF\x01" ++ "\x08BBBB\x01"), .nothing);
+    try t.expectEqual(1, k.problem_count);
+    try t.expectEqual(1, try integer(&k, "BBBB"));
 }
 
 test "a plain name is looked for upwards, one with a path is not" {
