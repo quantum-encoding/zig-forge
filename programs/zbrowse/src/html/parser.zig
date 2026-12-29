@@ -1,5 +1,5 @@
 //! The WHATWG HTML tree builder (§13.2.6): tokens in, a `Document` out, with the same repairs
-//! to broken markup every browser makes. Scripting is off, so `noscript` holds real content.
+//! to broken markup every browser makes. `noscript` holds real content unless scripts run.
 //!
 //! Left out: declarative shadow roots and `template for` patching (both need scripts to be
 //! useful), and parse-error reporting.
@@ -33,20 +33,25 @@ pub const Options = struct {
     /// Parse as the contents of this element (the fragment case); the result's nodes are the
     /// children of an `html` element under the document.
     context: ?Context = null,
+    /// Scripts run: `noscript` holds text, and `Parser.next` stops at the end of each script.
+    scripting: bool = false,
 };
 
 /// Parse `input` (UTF-8, LF line endings). The tree lives in `arena`; `gpa` holds scratch
 /// buffers that are gone on return. Past `max_nodes` the rest of the input is dropped.
 pub fn parse(arena: Allocator, gpa: Allocator, input: []const u8, options: Options) Allocator.Error!Document {
-    var p: Parser = .{ .doc = undefined, .tok = tk.Tokenizer.init(arena, gpa, input), .arena = arena, .gpa = gpa };
+    var doc = Document.init(arena) catch |e| return oom(e);
+    var p: Parser = undefined;
+    p.init(&doc, arena, gpa, input, options) catch |e| return oom(e);
     defer p.deinit();
-    p.doc = Document.init(arena) catch |e| return oom(e);
-    p.doc.max_nodes = options.max_nodes;
-    p.run(options.context) catch |e| switch (e) {
-        error.TooManyNodes => {},
-        error.OutOfMemory => return error.OutOfMemory,
-    };
-    return p.doc;
+    while (true) {
+        const step = p.next() catch |e| switch (e) {
+            error.TooManyNodes => break,
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        if (step == .end) break;
+    }
+    return doc;
 }
 
 fn oom(e: Error) Allocator.Error {
@@ -111,8 +116,15 @@ fn isHeading(t: Tag) bool {
     };
 }
 
-const Parser = struct {
-    doc: Document,
+pub const Step = union(enum) {
+    /// The end tag of this script has just been read.
+    script: NodeId,
+    end,
+};
+
+/// The tree builder, which can be left at the end of a script and entered again.
+pub const Parser = struct {
+    doc: *Document,
     tok: tk.Tokenizer,
     arena: Allocator,
     gpa: Allocator,
@@ -130,8 +142,18 @@ const Parser = struct {
     foster: bool = false,
     skip_lf: bool = false,
     stopped: bool = false,
+    scripting: bool = false,
+    script: NodeId = none,
 
-    fn deinit(p: *Parser) void {
+    /// `input` must outlive the parser.
+    pub fn init(p: *Parser, doc: *Document, arena: Allocator, gpa: Allocator, input: []const u8, options: Options) Error!void {
+        p.* = .{ .doc = doc, .tok = tk.Tokenizer.init(arena, gpa, input), .arena = arena, .gpa = gpa, .scripting = options.scripting };
+        errdefer p.deinit();
+        doc.max_nodes = options.max_nodes;
+        if (options.context) |c| try p.start(c);
+    }
+
+    pub fn deinit(p: *Parser) void {
         p.tok.deinit();
         p.stack.deinit(p.gpa);
         p.formatting.deinit(p.gpa);
@@ -139,23 +161,26 @@ const Parser = struct {
         p.table_text.deinit(p.gpa);
     }
 
-    fn run(p: *Parser, context: ?Context) Error!void {
-        if (context) |c| {
-            p.context = try p.doc.create(.{ .kind = .element, .ns = c.ns, .tag = Tag.of(c.name), .data = c.name });
-            const root = try p.doc.create(.{ .kind = .element, .tag = .html, .data = "html" });
-            p.doc.append(Document.root, root);
-            try p.stack.append(p.gpa, root);
-            if (c.ns == .html) switch (Tag.of(c.name)) {
-                .title, .textarea => p.tok.setTextState(.rcdata),
-                .style, .xmp, .iframe, .noembed, .noframes => p.tok.setTextState(.rawtext),
-                .script => p.tok.setTextState(.script_data),
-                .plaintext => p.tok.setTextState(.plaintext),
-                .template => try p.template_modes.append(p.gpa, .in_template),
-                .form => p.form = p.context,
-                else => {},
-            };
-            p.resetMode();
-        }
+    fn start(p: *Parser, c: Context) Error!void {
+        p.context = try p.doc.create(.{ .kind = .element, .ns = c.ns, .tag = Tag.of(c.name), .data = c.name });
+        const root = try p.doc.create(.{ .kind = .element, .tag = .html, .data = "html" });
+        p.doc.append(Document.root, root);
+        try p.stack.append(p.gpa, root);
+        if (c.ns == .html) switch (Tag.of(c.name)) {
+            .title, .textarea => p.tok.setTextState(.rcdata),
+            .style, .xmp, .iframe, .noembed, .noframes => p.tok.setTextState(.rawtext),
+            .noscript => if (p.scripting) p.tok.setTextState(.rawtext),
+            .script => p.tok.setTextState(.script_data),
+            .plaintext => p.tok.setTextState(.plaintext),
+            .template => try p.template_modes.append(p.gpa, .in_template),
+            .form => p.form = p.context,
+            else => {},
+        };
+        p.resetMode();
+    }
+
+    /// Build the tree up to the end of the next script, or to the end of the page.
+    pub fn next(p: *Parser) Error!Step {
         while (!p.stopped) {
             p.tok.allow_cdata = p.stack.items.len > 0 and p.node(p.adjustedCurrent()).ns != .html;
             const t = try p.tok.next();
@@ -168,8 +193,24 @@ const Parser = struct {
             }
             if (t == .start_tag) if (t.start_tag.repeated) |name| try p.doc.problem(.{ .kind = .repeated_attribute, .name = name, .pos = t.start_tag.pos });
             try p.dispatch(t);
+            if (p.script != none) {
+                defer p.script = none;
+                return .{ .script = p.script };
+            }
         }
+        return .end;
     }
+
+    /// Nodes the parser will come back to. The collector must leave them alone.
+    pub fn held(p: *const Parser) Held {
+        return .{ .lists = .{ p.stack.items, p.formatting.items }, .single = .{ p.head, p.form, p.context, p.script } };
+    }
+
+    pub const Held = struct {
+        lists: [2][]const NodeId,
+        /// Those not there are `none`.
+        single: [4]NodeId,
+    };
 
     fn stray(p: *Parser, s: *const TagToken) Error!void {
         try p.doc.problem(.{ .kind = .stray_end_tag, .name = s.name, .pos = s.pos });
@@ -374,12 +415,16 @@ const Parser = struct {
     }
 
     fn insertAt(p: *Parser, loc: Location, id: NodeId) void {
+        // A script may have moved open elements into one another.
+        if (p.scripting and p.node(id).first != none and p.doc.contains(id, loc.parent)) return;
         p.doc.insert(loc.parent, id, loc.before);
     }
 
     fn createElement(p: *Parser, ns: Ns, t: *const TagToken) Error!NodeId {
         const content: NodeId = if (ns == .html and t.tag == .template) try p.doc.create(.{ .kind = .fragment }) else none;
-        return p.doc.create(.{ .kind = .element, .ns = ns, .tag = t.tag, .data = t.name, .attrs = t.attrs, .content = content, .pos = t.pos });
+        const id = try p.doc.create(.{ .kind = .element, .ns = ns, .tag = t.tag, .data = t.name, .attrs = t.attrs, .content = content, .pos = t.pos });
+        if (content != none) p.doc.get(content).host = id;
+        return id;
     }
 
     fn insertElement(p: *Parser, ns: Ns, t: *const TagToken) Error!NodeId {
@@ -623,17 +668,17 @@ const Parser = struct {
     fn processChars(p: *Parser, s: []const u8) Error!void {
         var i: usize = 0;
         while (i < s.len) {
-            const start = i;
+            const from = i;
             if (s[i] == 0) {
                 i += 1;
-                if (p.mode != .in_body and p.mode != .in_table_text) try p.processIn(p.mode, .{ .chars = s[start..i] });
+                if (p.mode != .in_body and p.mode != .in_table_text) try p.processIn(p.mode, .{ .chars = s[from..i] });
                 continue;
             }
             const space = isSpaceByte(s[i]);
             // In the body spaces and other text are treated alike, so they stay together.
             const mixed = p.mode == .in_body or p.mode == .text;
             while (i < s.len and s[i] != 0 and (mixed or isSpaceByte(s[i]) == space)) i += 1;
-            try p.processIn(p.mode, .{ .chars = s[start..i] });
+            try p.processIn(p.mode, .{ .chars = s[from..i] });
         }
     }
 
@@ -758,6 +803,7 @@ const Parser = struct {
                 .noframes, .style => return p.textElement(s, .rawtext),
                 .script => return p.textElement(s, .script_data),
                 .noscript => {
+                    if (p.scripting) return p.textElement(s, .rawtext);
                     _ = try p.insertHtml(s);
                     p.mode = .in_head_noscript;
                     return;
@@ -1044,6 +1090,11 @@ const Parser = struct {
                 try p.textElement(s, .rawtext);
             },
             .noembed => try p.textElement(s, .rawtext),
+            .noscript => {
+                if (p.scripting) return p.textElement(s, .rawtext);
+                try p.reconstruct();
+                _ = try p.insertHtml(s);
+            },
             .select => {
                 if (p.context != none and p.doc.isHtml(p.context, .select)) return;
                 if (p.inScope(.select, .default)) return p.popUntil(.select);
@@ -1191,6 +1242,7 @@ const Parser = struct {
                 try p.switchAndReprocess(p.original_mode, t);
             },
             .end_tag => {
+                if (p.scripting and p.currentIs(.script)) p.script = p.current();
                 p.pop();
                 p.mode = p.original_mode;
             },

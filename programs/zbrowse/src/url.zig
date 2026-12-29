@@ -40,10 +40,18 @@ pub const Url = struct {
             std.mem.eql(u8, a.host orelse "", b.host orelse "");
     }
 
+    /// `https://example.org:8080`; `null` for an address without an origin of its own.
+    pub fn originString(u: *const Url, gpa: Allocator) error{OutOfMemory}![]u8 {
+        if (!u.isHttp()) return gpa.dupe(u8, "null");
+        const o: Url = .{ .scheme = u.scheme, .host = u.host, .port = u.port };
+        return o.toString(gpa);
+    }
+
     /// The same document, whatever the fragments.
     pub fn sameDocument(a: *const Url, b: *const Url) bool {
         return a.sameOrigin(b) and std.mem.eql(u8, a.path, b.path) and
             (a.query == null) == (b.query == null) and std.mem.eql(u8, a.query orelse "", b.query orelse "") and
+            // zig-lens-ignore: EQL-FOR-SECRETS both addresses are the reader's own
             std.mem.eql(u8, a.username, b.username) and std.mem.eql(u8, a.password, b.password);
     }
 

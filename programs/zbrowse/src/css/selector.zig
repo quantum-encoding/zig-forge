@@ -18,6 +18,13 @@ pub const AttrOp = enum { exists, equals, includes, dash, prefix, suffix, substr
 
 pub const Pseudo = enum {
     root,
+    /// The element a script searches from; the root in style sheets.
+    scope,
+    hover,
+    active,
+    focus,
+    focus_within,
+    indeterminate,
     link,
     empty,
     first_child,
@@ -32,7 +39,7 @@ pub const Pseudo = enum {
     required,
     optional,
     open,
-    /// Known states that are never true here: `:hover`, `:focus`, `:visited`, `:target`, …
+    /// Known states that are never true here: `:visited`, `:target`, `:modal`, …
     never,
 };
 
@@ -185,7 +192,7 @@ pub const Parser = struct {
         if (p.parent) |l| {
             s[0] = .{ .is = l };
             result.specificity +|= maxSpecificity(l);
-        } else s[0] = .{ .pseudo = .root };
+        } else s[0] = .{ .pseudo = .scope };
         return s;
     }
 
@@ -351,17 +358,18 @@ pub const Parser = struct {
 
 fn pseudoClass(name: []const u8) ?Pseudo {
     const map = .{
-        .{ "root", .root },               .{ "scope", .root },                 .{ "link", .link },
+        .{ "root", .root },               .{ "scope", .scope },                .{ "link", .link },
         .{ "any-link", .link },           .{ "empty", .empty },                .{ "first-child", .first_child },
         .{ "last-child", .last_child },   .{ "only-child", .only_child },      .{ "first-of-type", .first_of_type },
         .{ "last-of-type", .last_of_type }, .{ "only-of-type", .only_of_type }, .{ "checked", .checked },
         .{ "disabled", .disabled },       .{ "enabled", .enabled },            .{ "required", .required },
-        .{ "optional", .optional },       .{ "open", .open },
+        .{ "optional", .optional },       .{ "open", .open },                  .{ "hover", .hover },
+        .{ "active", .active },           .{ "focus", .focus },                .{ "focus-visible", .focus },
+        .{ "focus-within", .focus_within }, .{ "indeterminate", .indeterminate },
     };
     inline for (map) |m| if (eq(name, m[0])) return m[1];
     inline for (.{
-        "hover",             "active",   "focus",    "focus-visible", "focus-within",    "visited",       "target",  "target-within",
-        "indeterminate",     "default",  "valid",    "invalid",       "user-valid",      "user-invalid",  "in-range", "out-of-range",
+        "visited",           "target",   "target-within", "default",  "valid",    "invalid",       "user-valid",      "user-invalid",  "in-range", "out-of-range",
         "read-only",         "read-write", "placeholder-shown", "autofill", "fullscreen", "modal",       "popover-open", "defined",
         "host",              "playing",  "paused",   "-webkit-autofill", "blank",        "current",       "past",    "future",
     }) |n| if (eq(name, n)) return .never;
@@ -432,7 +440,11 @@ pub const Info = struct {
 
 pub const Matcher = struct {
     doc: *const dom.Document,
-    info: []const Info,
+    /// Null: ids, classes and positions are looked up as they are needed, which suits a few tests
+    /// on a document that changes.
+    info: ?[]const Info,
+    /// What `:scope` stands for; `none` for the root.
+    scope: NodeId = dom.none,
     /// In quirks mode ids and classes compare without regard to case.
     quirks: bool = false,
     steps: u64 = 0,
@@ -468,6 +480,39 @@ pub const Matcher = struct {
             };
         }
         return .{ .doc = doc, .info = info, .quirks = doc.quirks == .quirks };
+    }
+
+    pub fn direct(doc: *const dom.Document) Matcher {
+        return .{ .doc = doc, .info = null, .quirks = doc.quirks == .quirks };
+    }
+
+    fn plainAttr(m: *const Matcher, id: NodeId, name: []const u8) []const u8 {
+        for (m.doc.get(id).attrs) |a| if (a.ns == .none and std.mem.eql(u8, a.name, name)) return a.value;
+        return "";
+    }
+
+    fn hasClass(m: *Matcher, id: NodeId, want: []const u8) bool {
+        if (m.info) |t| {
+            for (t[id].classes) |c| if (m.sameText(c, want)) return true;
+            return false;
+        }
+        const all = m.plainAttr(id, "class");
+        m.steps += all.len / 8;
+        var it = std.mem.tokenizeAny(u8, all, " \t\n\x0c\r");
+        while (it.next()) |c| if (m.sameText(c, want)) return true;
+        return false;
+    }
+
+    /// Position among element siblings, from 1.
+    fn index(m: *Matcher, id: NodeId) u32 {
+        if (m.info) |t| return t[id].index;
+        var n: u32 = 1;
+        var p = m.previous(id);
+        while (p != dom.none) : (p = m.previous(p)) {
+            m.steps += 1;
+            n += 1;
+        }
+        return n;
     }
 
     /// Whether `id` matches `c`, its pseudo-element left aside.
@@ -576,11 +621,11 @@ pub const Matcher = struct {
         switch (s.*) {
             .universal => return true,
             .tag => |t| return if (n.tag != .other or t.tag != .other) n.tag == t.tag else eq(n.data, t.name),
-            .id => |x| return m.info[id].id.len > 0 and m.sameText(m.info[id].id, x),
-            .class => |x| {
-                for (m.info[id].classes) |c| if (m.sameText(c, x)) return true;
-                return false;
+            .id => |x| {
+                const own = if (m.info) |t| t[id].id else m.plainAttr(id, "id");
+                return own.len > 0 and m.sameText(own, x);
             },
+            .class => |x| return m.hasClass(id, x),
             .attr => |a| {
                 for (n.attrs) |x| if (eq(x.name, a.name)) return attrMatches(x.value, a.op, a.value, a.ignore_case);
                 return false;
@@ -621,7 +666,7 @@ pub const Matcher = struct {
     }
 
     fn position(m: *Matcher, id: NodeId, last: bool, of_type: bool) i64 {
-        if (!last and !of_type) return m.info[id].index;
+        if (!last and !of_type) return m.index(id);
         const n = m.doc.get(id);
         var k: i64 = 1;
         var p = if (last) m.following(id) else m.previous(id);
@@ -638,7 +683,13 @@ pub const Matcher = struct {
 
     fn pseudo(m: *Matcher, p: Pseudo, id: NodeId, n: *const dom.Node) bool {
         switch (p) {
-            .root => return m.parent(id) == dom.none,
+            .root => return n.parent == dom.Document.root,
+            .scope => return if (m.scope == dom.none) n.parent == dom.Document.root else id == m.scope,
+            .hover => return m.around(m.doc.hover, id),
+            .active => return m.around(m.doc.active, id),
+            .focus => return m.doc.focus.id == id and m.doc.deref(m.doc.focus) == id,
+            .focus_within => return m.around(m.doc.focus, id),
+            .indeterminate => return if (m.doc.controls.get(id)) |c| c.indeterminate else false,
             .link => return (n.tag == .a or n.tag == .area) and m.doc.attr(id, "href") != null,
             .empty => {
                 var c = n.first;
@@ -648,13 +699,13 @@ pub const Matcher = struct {
                 }
                 return true;
             },
-            .first_child => return m.info[id].index == 1,
+            .first_child => return m.previous(id) == dom.none,
             .last_child => return m.following(id) == dom.none,
-            .only_child => return m.info[id].index == 1 and m.following(id) == dom.none,
+            .only_child => return m.previous(id) == dom.none and m.following(id) == dom.none,
             .first_of_type => return m.position(id, false, true) == 1,
             .last_of_type => return m.position(id, true, true) == 1,
             .only_of_type => return m.position(id, false, true) == 1 and m.position(id, true, true) == 1,
-            .checked => return m.doc.attr(id, "checked") != null or (n.tag == .option and m.doc.attr(id, "selected") != null),
+            .checked => return m.doc.isChecked(id),
             .disabled => return isControl(n.tag) and m.doc.attr(id, "disabled") != null,
             .enabled => return isControl(n.tag) and m.doc.attr(id, "disabled") == null,
             .required => return isControl(n.tag) and m.doc.attr(id, "required") != null,
@@ -662,6 +713,14 @@ pub const Matcher = struct {
             .open => return m.doc.attr(id, "open") != null,
             .never => return false,
         }
+    }
+
+    /// Whether `inner` is `id` or somewhere in it.
+    fn around(m: *Matcher, inner: dom.Ref, id: NodeId) bool {
+        if (inner.id == dom.none) return false;
+        var x = m.doc.deref(inner);
+        while (x != dom.none and x != id) : (x = m.doc.get(x).parent) m.steps += 1;
+        return x == id;
     }
 
     fn isControl(t: dom.Tag) bool {
@@ -730,14 +789,19 @@ fn count(sel: []const u8) !?usize {
     const a = arena_state.allocator();
     const doc = try @import("../html/parser.zig").parse(a, testing.allocator, sample, .{});
     var m = try Matcher.init(a, &doc);
+    var bare = Matcher.direct(&doc);
     const l = try (Parser{ .arena = a }).list(try tk.tokenize(a, sel), false, 0) orelse return null;
     var n: usize = 0;
     for (doc.nodes.items, 0..) |x, id| {
         if (x.kind != .element) continue;
-        for (l) |*c| if (m.matches(c, @intCast(id))) {
-            n += 1;
-            break;
-        };
+        const hit = for (l) |*c| {
+            if (m.matches(c, @intCast(id))) break true;
+        } else false;
+        // With the table of the document or without, the answer is the same.
+        for (l) |*c| {
+            if (bare.matches(c, @intCast(id))) break try testing.expect(hit);
+        } else try testing.expect(!hit);
+        n += @intFromBool(hit);
     }
     return n;
 }

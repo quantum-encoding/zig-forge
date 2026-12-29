@@ -286,7 +286,7 @@ pub const Vars = struct {
     parent: ?*const Vars,
     map: std.StringHashMapUnmanaged(?[]const u8) = .empty,
 
-    fn get(v: ?*const Vars, name: []const u8) ?[]const u8 {
+    pub fn get(v: ?*const Vars, name: []const u8) ?[]const u8 {
         var at = v;
         while (at) |x| : (at = x.parent) if (x.map.get(name)) |r| return r;
         return null;
@@ -465,7 +465,7 @@ const Engine = struct {
     }
 
     fn collect(e: *Engine, ix: *const Index, origin: Origin, id: NodeId) Allocator.Error!void {
-        const info = &e.m.info[id];
+        const info = &e.m.info.?[id];
         if (info.id.len > 0) if (ix.by_id.get(info.id)) |l| try e.test_(ix, l.items, origin, id);
         for (info.classes, 0..) |c, i| {
             // A class written twice must not be tested twice.

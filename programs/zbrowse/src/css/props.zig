@@ -340,9 +340,7 @@ fn parseInner(o: *Out, name_in: []const u8, toks: []const Token) Allocator.Error
 
 /// Whether some value of this property is acted on.
 pub fn isKnown(name: []const u8) bool {
-    if (propOf(name) != null) return true;
-    inline for (.{ "margin", "padding", "inset", "border", "border-width", "border-style", "border-color", "border-radius", "overflow", "background-position", "mask-position", "clip-path", "font", "list-style", "text-decoration", "flex", "flex-flow", "gap", "grid-template", "grid", "grid-area", "grid-row", "grid-column", "clip", "mask", "place-items", "place-content", "place-self" }) |n| if (std.mem.eql(u8, name, n)) return true;
-    return false;
+    return propOf(name) != null or std.meta.stringToEnum(Short, name) != null;
 }
 
 /// Keywords a property accepts, beside what its type allows.
@@ -1068,8 +1066,9 @@ fn resetTo(o: *Out, props: []const Prop, g: Global) Allocator.Error!bool {
     return true;
 }
 
+const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-width", @"border-inline-style", @"border-inline-color", @"border-block-width", @"border-block-style", @"border-block-color", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", @"mask-position", @"-webkit-mask-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", mask, @"-webkit-mask", marker, outline, all, @"white-space-collapse" };
+
 fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!bool {
-    const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-width", @"border-inline-style", @"border-inline-color", @"border-block-width", @"border-block-style", @"border-block-color", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", @"mask-position", @"-webkit-mask-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", mask, @"-webkit-mask", marker, outline, all, @"white-space-collapse" };
     const s = std.meta.stringToEnum(Short, name) orelse return false;
     var r: Reader = .{ .toks = toks };
     const g = globalOf(toks);

@@ -180,7 +180,11 @@ pub const Page = struct {
     /// Resolve an address written in the page. Null when it is not one the web may use here:
     /// only http and https are, so never `file:`, `javascript:` or `data:`.
     pub fn resolve(p: *Page, href: []const u8, base: *const Url) !?Url {
-        const u = url_mod.parse(p.arena.allocator(), href, base) catch |e| switch (e) {
+        return p.resolveIn(p.arena.allocator(), href, base);
+    }
+
+    fn resolveIn(p: *Page, a: Allocator, href: []const u8, base: *const Url) !?Url {
+        const u = url_mod.parse(a, href, base) catch |e| switch (e) {
             error.InvalidUrl => return null,
             error.OutOfMemory => return error.OutOfMemory,
         };
@@ -585,7 +589,7 @@ pub const Page = struct {
     }
 
     fn absolute(p: *Page, href: []const u8, base: *const Url) !?[]const u8 {
-        const u = try p.resolve(href, base) orelse return null;
+        const u = try p.resolveIn(p.view.allocator(), href, base) orelse return null;
         return try u.requestString(p.view.allocator());
     }
 
