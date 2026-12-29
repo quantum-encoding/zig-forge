@@ -114,13 +114,13 @@ trusting a new keyboard if that matters.
 | QEMU 11.2's devices and controllers, both architectures | `zig build qemu` | 46 checks in 8 scenarios: keyboards, mice, tablets and disks, behind hubs and not, plugged and pulled, with a sector that cannot be read |
 | hid-tools decoding report descriptors made up at random (`tools/hid_vectors.py … random`) | `zig build recordings` | 100,000 descriptors, 640,364 reports, 7,590,398 values in the audit's run |
 
-`zig build test` runs 142 tests. Beside the anchors they cover enumeration, hubs five deep, hot
+`zig build test` runs 149 tests. Beside the anchors they cover enumeration, hubs five deep, hot
 unplugging at every moment, disks that break the transport in twelve ways, and devices answering at
 random, over a scripted controller; and the xHCI driver over two register models. The first was
 written by the driver's author. The second (`testing/adversary.zig`) was written during the audit,
 from the specification alone: it moves single packets, keeps data toggles on both sides, takes
 each 32-bit register write by itself and refuses any access to memory the driver does not hold.
-QEMU is the third reading. 164 mutations are recorded in `MUTATIONS.md`, and `AUDIT.md` says what
+QEMU is the third reading. 175 mutations are recorded in `MUTATIONS.md`, and `AUDIT.md` says what
 the audit did.
 
 Zig's coverage-guided fuzzer ran the descriptor parsers 200,788 times and the report descriptor
@@ -137,10 +137,11 @@ and 150 runs of three devices answering at random.
 ## Not supported
 
 - Controllers other than xHCI (EHCI, OHCI, UHCI). xHCI drives low-, full- and high-speed devices itself.
-- Network cards: only the formats of ECM and RNDIS are there, no class driver.
+- Network cards: with `max_networks` an ECM card is configured and its setting chosen, but no class driver
+  moves frames yet. Of RNDIS only the formats are there.
 - Isochronous transfers, streams, UAS. A UAS disk is used through its Bulk-Only setting when
   that is setting 0, and otherwise not at all.
-- Interface settings other than 0; multiple transaction translators (a hub that has them runs with one).
+- Interface settings other than 0, but for a network card's data; multiple transaction translators (a hub that has them runs with one).
 - CLEAR_TT_BUFFER after an error on a low- or full-speed device behind a high-speed hub: bulk and
   control endpoints there may need the port reset that follows repeated errors.
 - Suspend, remote wakeup, link power management, USB role switching, xHCI debug capability.

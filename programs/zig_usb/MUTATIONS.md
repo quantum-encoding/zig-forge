@@ -12,8 +12,8 @@ Recorded 25 Dec 2026 with the forge's patched Zig 0.17.0: 110 mutations, 110 red
 
 The rows named `cache-…`, `residue-…` and `reach-…` were added and run on 28 Dec 2026: 14 mutations, 14 red.
 
-The rows named `net-…`, `ecm-…` and `rndis-…`, `plan-packet-zero` and `plan-packet-out` were added and run on
-29 Dec 2026: 40 mutations, 40 red. Two were
+The rows named `net-…`, `ecm-…`, `rndis-…` and `card-…`, `plan-packet-zero` and `plan-packet-out` were added and run
+on 29 Dec 2026: 51 mutations, 51 red. `card-data-number` and `card-data-kept` survived at first and led to a test each. Two were
 replaced first: they let `8 + offset` wrap in 32 bits, which changes nothing, since what comes out is refused as
 too small. The sum of offset and length is what may not wrap.
 
@@ -194,3 +194,14 @@ port number, which the host checks again, so it is not in the list.
 | `rndis-message-type`: any message holds a frame | `src/net_frames.zig` | red | 1: rndis: a bad frame is left out, a bad message ends the transfer |
 | `rndis-refused`: one bad frame ends the transfer | `src/net_frames.zig` | red | 1: rndis: a bad frame is left out, a bad message ends the transfer |
 | `rndis-set-offset`: the value of a set is said to lie elsewhere | `src/net_frames.zig` | red | 1: rndis: the questions, word for word |
+| `card-unasked`: network cards are bound though nobody asked | `src/enumeration.zig` | red | 2: a card nobody wants is left unconfigured; plan: a network card, its two interfaces and the setting that has the endpoints |
+| `card-modem`: any communications device is a network card | `src/enumeration.zig` | red | 1: plan: a card without a way to tell of its link is one, a card without endpoints is none |
+| `card-data-class`: an interface of another class is a card's data | `src/enumeration.zig` | red | 1: plan: a card without a way to tell of its link is one, a card without endpoints is none |
+| `card-data-number`: any data interface is this card's | `src/enumeration.zig` | red | 1: plan: of two data interfaces a card has the one that it names |
+| `card-notify-size`: an endpoint for the link is taken with any packet size | `src/enumeration.zig` | red | 1: plan: a card without a way to tell of its link is one, a card without endpoints is none |
+| `card-notify-shared`: the endpoint for the link may be the one for frames | `src/enumeration.zig` | red | 1: plan: a card without a way to tell of its link is one, a card without endpoints is none |
+| `card-data-taken`: a card may take another driver's interface | `src/enumeration.zig` | red | 1: plan: one data interface has one card, and one card no interface of another driver |
+| `card-data-kept`: a card's data interface stays free for another | `src/enumeration.zig` | red | 1: plan: one data interface has one card, and one card no interface of another driver |
+| `card-setting`: the setting is not chosen | `src/enumeration.zig` | red | 2: a card in its second configuration is configured, and then its setting chosen; a setting that is refused is asked for again, and a device that never takes it is given up |
+| `card-setting-value`: the card is asked for setting 0 | `src/enumeration.zig` | red | 2: a card in its second configuration is configured, and then its setting chosen; a setting that is refused is asked for again, and a device that never takes it is given up |
+| `card-notify-endpoint`: the controller is not told of the endpoint for the link | `src/enumeration.zig` | red | 1: a card in its second configuration is configured, and then its setting chosen |
