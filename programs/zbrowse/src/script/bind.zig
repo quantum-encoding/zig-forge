@@ -196,6 +196,7 @@ pub const Id = enum {
     ResizeObserverSize,
     MessageChannel,
     MessagePort,
+    BroadcastChannel,
     Animation,
     DOMException,
     URL,
@@ -282,13 +283,27 @@ pub fn putMethod(rt: *Runtime, o: *Object, m: Method) Error!void {
     try o.put(rt, try keyOf(rt, m.name), .{ .object = f }, if (special) .hidden else visible);
 }
 
+/// Members marked `LegacyUnforgeable`: on the object itself and there for good.
+pub fn putOwn(rt: *Runtime, o: *Object, attributes: []const Attribute, methods: []const Method) Error!void {
+    for (attributes) |a| try putAttributeAs(rt, o, a, .{ .enumerable = true });
+    for (methods) |m| {
+        const f = try js.function.newNative(rt, m.f, m.name, m.len, m.magic, &.{});
+        try rt.heap.root(&f.cell);
+        try o.put(rt, try keyOf(rt, m.name), .{ .object = f }, .{ .enumerable = true });
+    }
+}
+
 pub fn putAttribute(rt: *Runtime, o: *Object, a: Attribute) Error!void {
+    return putAttributeAs(rt, o, a, accessor);
+}
+
+fn putAttributeAs(rt: *Runtime, o: *Object, a: Attribute, how: js.Attr) Error!void {
     const mark = rt.heap.mark();
     defer rt.heap.release(mark);
     var buf: [80]u8 = undefined;
     const g = try js.function.newNative(rt, a.get, std.fmt.bufPrint(&buf, "get {s}", .{a.name}) catch a.name, 0, a.magic, &.{});
     const s = if (a.set) |f| try js.function.newNative(rt, f, std.fmt.bufPrint(&buf, "set {s}", .{a.name}) catch a.name, 1, a.set_magic orelse a.magic, &.{}) else null;
-    try o.putAccessor(rt, try keyOf(rt, a.name), g, s, accessor);
+    try o.putAccessor(rt, try keyOf(rt, a.name), g, s, how);
 }
 
 fn illegal(rt: *Runtime, _: *const Call) Error!Value {
@@ -514,6 +529,13 @@ pub fn need(rt: *Runtime, c: *const Call, n: usize) Error!void {
 
 pub fn ofRuntime(rt: *Runtime) *World {
     return @ptrCast(@alignCast(rt.host.ctx.?));
+}
+
+/// A `FrozenArray`. Rooted.
+pub fn frozen(rt: *Runtime, items: []const Value) Error!Value {
+    const o: Value = .{ .object = try rt.newArray(items) };
+    try rt.rootValue(o);
+    return rt.call(.{ .object = ofRuntime(rt).object_freeze.? }, .undefined, &.{o});
 }
 
 /// The values of an iterable or array, rooted for as long as the call.

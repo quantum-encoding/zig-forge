@@ -660,10 +660,13 @@ pub const Matcher = struct {
                 var e = id;
                 while (e != dom.none) : (e = m.parent(e)) {
                     m.steps += 1;
-                    const v = m.doc.attr(e, "lang") orelse continue;
+                    const x = m.doc.get(e);
+                    const v = for (x.attrs) |*a| {
+                        if (a.ns == .xml and std.mem.eql(u8, a.name, "lang")) break a.value;
+                    } else if (x.ns == .html) m.doc.attr(e, "lang") orelse continue else continue;
                     return attrMatches(v, .dash, want, true);
                 }
-                return false;
+                return attrMatches(m.doc.pageLanguage() orelse return false, .dash, want, true);
             },
         }
     }

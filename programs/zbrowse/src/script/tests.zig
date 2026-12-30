@@ -1071,7 +1071,7 @@ test "custom elements: definitions, upgrades, reactions, and what goes wrong" {
     , &.{});
     defer l.close();
     try l.expect("made x-early e|at null 1 null|in e true|true 1 true x-early|made x-early |at null 2 null|at 2 2 null|at 2 null null|in b true|out b true|in b true|out b false|false|made x-early i|in i true|out i false|made x-early |<x-early></x-early>|" ++
-        "NotSupportedError|SyntaxError|NotSupportedError|TypeError|TypeError|Uncaught Error: no|x-bad|defined true|made x-early late|in late true|");
+        "NotSupportedError|SyntaxError|NotSupportedError|TypeError|TypeError|Uncaught Error: no|x-bad|defined true|made x-early |in late true|");
 }
 
 test "SVG elements have their interfaces" {
@@ -1601,4 +1601,116 @@ test "multipart bodies are read as they were written" {
         try p.run(s, "1");
         try p.run("got", "TypeError");
     }
+}
+
+test "options are added, replaced and taken away by number" {
+    const p = try Page.open("<!doctype html><select id=s><option>a<option selected>b</select>", true);
+    defer p.close();
+    try p.run("s[0].text + s.options[1].value + s.length + Object.keys(s.options).slice(0, 2) + (s.options instanceof HTMLOptionsCollection)", "ab20,1true");
+    try p.run("s.options.length = 4; s[4] = new Option('e', '5'); s.options[2] = null; [s.length, s[3].value, s.selectedIndex].join()", "4,5,1");
+    try p.run("s.options.add(new Option('z'), 0); s.options.remove(1); [...s.options].map(o => o.text).join()", "z,b,,e");
+    try p.run("s.options.selectedIndex = 3; s.value", "5");
+    try p.run("s.options.length = 1e6; s.length", "4");
+    try p.run("try { s[0] = 1 } catch (e) { e.name }", "TypeError");
+    try p.run("try { s.add(document.body) } catch (e) { e.name }", "TypeError");
+    try p.run("try { s.add(new Option, document.body) } catch (e) { e.name }", "NotFoundError");
+    try p.run("s.selectedOptions === s.selectedOptions", "true");
+}
+
+test "one option and one radio button are chosen however they come" {
+    const p = try Page.open("<!doctype html><select id=s><option>a<option selected>b</select><form id=f><input type=radio name=r checked id=r1></form>", true);
+    defer p.close();
+    try p.run("s.prepend(new Option('n', 'n', false, true)); s.value + s.selectedOptions.length", "n1");
+    try p.run("s[2].setAttribute('selected', ''); s.value", "n");
+    try p.run("s[1].setAttribute('selected', ''); s.value", "a");
+    try p.run("s.selectedIndex = -1; const v = s.value; s.append(new Option('x')); v + '|' + s.value", "|n");
+    try p.run("s.multiple = true; s[1].selected = s[2].selected = true; s.multiple = false; s.selectedOptions.length", "1");
+    try p.run("const d = document.createElement('div'); d.innerHTML = '<input type=radio name=r checked>'; f.append(d); r1.checked", "false");
+    try p.run("r1.checked = true; const o = document.createElement('input'); o.name = 'q'; o.type = 'radio'; o.checked = true; f.append(o); o.name = 'r'; r1.checked", "false");
+    try p.run("const w = document.createElement('div'); s.append(w); w.append(new Option('deep', 'deep', false, true)); s.value", "deep");
+}
+
+test "a control in a table belongs to the form it was written in" {
+    const l = try Live.open(
+        \\<!doctype html><table><form id=f><tr><td><input name=a id=a value=1><button id=b>x</button></td></tr></form></table><script>
+        \\console.log(a.form === f, f.contains(a), f.elements.length, f.a === a, String(new URLSearchParams(new FormData(f))));
+        \\const g = f; g.remove(); console.log(a.form, b.form); document.body.append(g); console.log(a.form);
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("true false 2 true a=1|null null|null|", try l.plain());
+}
+
+test "output keeps the text that reset brings back" {
+    const p = try Page.open("<!doctype html><form id=f><output id=o>one</output><button id=b command=show-modal>x</button></form>", true);
+    defer p.close();
+    try p.run("o.value = 'two'; o.defaultValue + o.value", "onetwo");
+    try p.run("f.reset(); o.value", "one");
+    try p.run("b.type", "button");
+    try p.run("o.setCustomValidity('a\\r\\nb'); o.validationMessage.length", "0");
+}
+
+test "a pattern that the flag v refuses is ignored" {
+    const p = try Page.open("<!doctype html><input id=a pattern='[(]' value=x><input id=b pattern='[a-c]+' value=x><input id=c pattern='[a-]' value=x>", true);
+    defer p.close();
+    try p.run("[a, b, c].map(x => x.validity.patternMismatch).join()", "false,true,false");
+}
+
+test "buffers and ports are handed over, and only once" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\const why = f => { try { f(); return 'ok'; } catch (e) { return e.name; } };
+        \\const b = new Uint8Array([1, 2, 3]).buffer, v = new Uint8Array(b);
+        \\const c = structuredClone({ b, v }, { transfer: [b] });
+        \\console.log(b.byteLength, v.length, c.b.byteLength, c.v[2], c.v.buffer === c.b);
+        \\console.log(why(() => structuredClone(1, { transfer: [b] })), why(() => structuredClone(1, { transfer: [{}] })), why(() => structuredClone(1, { transfer: null })));
+        \\const n = new ArrayBuffer(4); console.log(why(() => structuredClone(1, { transfer: [n, n] })), why(() => structuredClone(() => 1, { transfer: [n] })), n.byteLength);
+        \\const m = new MessageChannel(), k = new MessageChannel();
+        \\console.log(why(() => m.port1.postMessage(1, [m.port1])));
+        \\k.port1.postMessage('early');
+        \\m.port2.onmessage = e => { const p = e.ports[0]; console.log(e.data, e.ports.length, p === k.port2, Object.isFrozen(e.ports)); p.onmessage = x => { console.log(x.data, x.ports.length); p.close(); }; };
+        \\m.port1.postMessage('port', [k.port2]);
+        \\console.log(why(() => m.port1.postMessage(1, [k.port2])));
+        \\</script>
+    );
+    defer l.close();
+    l.run();
+    try testing.expectEqualStrings("0 0 3 3 true|DataCloneError DataCloneError TypeError|DataCloneError DataCloneError 4|DataCloneError|DataCloneError|port 1 false true|early 0|", try l.plain());
+}
+
+test "a broadcast reaches the others of its name until they are closed" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\const [a, b, c, d] = ['x', 'x', 'y', 'x'].map(n => new BroadcastChannel(n));
+        \\for (const [n, x] of Object.entries({ a, b, c, d })) x.onmessage = e => console.log(n, e.data.v, e.origin);
+        \\a.postMessage({ v: 1 }); d.close();
+        \\try { d.postMessage(1); } catch (e) { console.log(e.name); }
+        \\</script>
+    );
+    defer l.close();
+    l.run();
+    try testing.expectEqualStrings("InvalidStateError|b 1 http://localhost:3000|", try l.plain());
+}
+
+test "a request without CORS takes safe headers only, and a stream is sent by nobody" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\const why = f => { try { f(); return 'ok'; } catch (e) { return e.name; } };
+        \\const r = new Request('/', { mode: 'no-cors', headers: { accept: 'a', 'x-a': '1', 'content-type': 'application/json' } });
+        \\r.headers.append('accept', 'b'.repeat(126)); r.headers.set('range', 'bytes=0-');
+        \\console.log([...r.headers].join(';'));
+        \\console.log(why(() => new Request('/', { mode: 'no-cors', method: 'PUT' })), why(() => new Request('/', { window: 1 })), why(() => new Request('/', { method: 'POST', body: new ReadableStream })));
+        \\const h = new Request('/').headers; h.set('x-http-method-override', 'GET, trace'); h.set('x-method-override', '",TRACE,"'); console.log([...h].join(';'));
+        \\console.log(why(() => new Headers({ [Symbol.iterator]: undefined, 'é\u0100': 1 })), why(() => new Response('', { statusText: '\u0100' })), why(() => Response.error().headers.set('a', 'b')));
+        \\const s = new Request('/', { method: 'POST', duplex: 'half', body: new ReadableStream({ start(c) { c.enqueue(new Uint8Array([104, 105])); c.close(); } }) });
+        \\const t = s.clone(); Promise.all([s.text(), t.text()]).then(x => console.log(x.join()));
+        \\fetch(new Request('/', { method: 'POST', duplex: 'half', body: new ReadableStream })).catch(e => console.log(e.name));
+        \\</script>
+    );
+    defer l.close();
+    l.run();
+    const out = try l.plain();
+    try testing.expect(std.mem.startsWith(u8, out, "accept,a|TypeError TypeError TypeError|x-method-override,\",TRACE,\"|TypeError TypeError TypeError|"));
+    try testing.expect(std.mem.indexOf(u8, out, "hi,hi|") != null);
+    try testing.expectEqual(@as(usize, 0), l.asked.items.len);
 }

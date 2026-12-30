@@ -40,6 +40,15 @@ pub fn newBuffer(rt: *Runtime, proto: *Object, len: u64, shared: bool) Error!*Ob
     };
 }
 
+/// Take the bytes away, as handing a buffer over does. Every view of it is empty from then on.
+pub fn detach(rt: *Runtime, buffer: *Object) void {
+    const b = buffer.data.array_buffer;
+    rt.gpa.free(b.bytes);
+    b.bytes = &.{};
+    b.len = 0;
+    b.detached = true;
+}
+
 pub fn bufferConstructor(rt: *Runtime, c: *const Call) Error!Value {
     const shared = c.native().magic == 1;
     const nt = c.new_target orelse return rt.throwType("Constructor ArrayBuffer requires 'new'", .{});

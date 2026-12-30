@@ -175,7 +175,7 @@ huge, odd and hostile arguments, while the tree is changed and memory collected 
 call). `goldens/` locks drift only; it does not say the picture is right.
 
 For scripts, 3,175 files of web-platform-tests on the DOM, events, timers, modules, forms, history,
-`fetch` and more: 1,174 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
+`fetch` and more: 1,301 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
 `zig build wpt` runs them alone, `-Dwpt=dom/events/` some of them with what fails, `-Dupdate-wpt`
 rewrites the list (`testdata/wpt/README.md`).
 

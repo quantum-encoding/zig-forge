@@ -283,6 +283,23 @@ const location_attributes = blk: {
     break :blk all;
 };
 
+const location_methods = [_]bind.Method{
+    .{ .name = "assign", .f = go, .len = 1, .magic = 0 },
+    .{ .name = "replace", .f = go, .len = 1, .magic = 1 },
+    .{ .name = "reload", .f = go, .magic = 2 },
+    .{ .name = "toString", .f = locationPart, .magic = @intFromEnum(address.Part.href) },
+};
+
+/// Every document has a `location` of its own, with the same functions.
+pub fn putLocation(w: *World, o: *js.Object) Error!void {
+    const rt = w.rt;
+    if (w.location_access[0] == null) {
+        w.location_access[0] = try js.function.newNative(rt, documentLocation, "get location", 0, @intFromEnum(Single.location), &.{});
+        w.location_access[1] = try js.function.newNative(rt, setLocation, "set location", 1, @intFromEnum(address.Part.href), &.{});
+    }
+    try o.putAccessor(rt, try bind.keyOf(rt, "location"), w.location_access[0], w.location_access[1], .{ .enumerable = true });
+}
+
 // ---- single objects ---------------------------------------------------------------------------------------------
 
 /// The objects a window has one of each, made when first asked for.
@@ -313,6 +330,16 @@ fn only(w: *World, s: Single) Error!*js.Object {
         .visualViewport => .VisualViewport,
     };
     const o = (try bind.makeAs(One, w, id, .{ .world = w })).base.object;
+    if (s == .location) {
+        const rt = w.rt;
+        try rt.heap.root(&o.cell);
+        try bind.putOwn(rt, o, &location_attributes, &location_methods);
+        const value_of = try rt.realm.get(.object_prototype).get(rt, try bind.keyOf(rt, "valueOf"));
+        try o.put(rt, try bind.keyOf(rt, "valueOf"), value_of, .none);
+        try o.put(rt, rt.sym(.toPrimitive), .undefined, .none);
+        o.flags.immutable_proto = true;
+        o.flags.stays_extensible = true;
+    }
     w.singles.set(s, o);
     return o;
 }
@@ -571,7 +598,13 @@ fn documentGet(rt: *Runtime, c: *const Call) Error!Value {
         },
         .fullscreenElement, .pointerLockElement => return .null,
         .designMode => return bind.name_(rt, "off"),
-        .dir => return bind.string(rt, ""),
+        .dir => {
+            const x = element.rootOf(d, id);
+            const v: []const u8 = if (x == none) "" else d.attr(x, "dir") orelse "";
+            return bind.name_(rt, for ([_][]const u8{ "ltr", "rtl", "auto" }) |k| {
+                if (std.ascii.eqlIgnoreCase(v, k)) break k;
+            } else "");
+        },
         .implementation => {
             const x = try w.wrap(id);
             if (x.extra.get(.implementation)) |o| return .{ .object = o };
@@ -711,14 +744,25 @@ fn step(comptime m: Move, comptime len: u32) bind.Method {
 pub const document_attributes = blk: {
     var out = table(Doc, documentGet);
     out[@intFromEnum(Doc.cookie)].set = setCookie;
+    out[@intFromEnum(Doc.dir)].set = setDir;
     const all = out;
-    break :blk all ++ [_]bind.Attribute{.{ .name = "location", .get = documentLocation, .set = setLocation, .magic = @intFromEnum(Single.location), .set_magic = @intFromEnum(address.Part.href) }};
+    break :blk all;
 };
+
+fn setDir(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const x = element.rootOf(w.doc, try node.this(rt, c));
+    const t = try bind.text(rt, c.arg(0));
+    defer t.deinit();
+    if (x != none) try element.setAttr(w, x, .none, "dir", t.s);
+    return .undefined;
+}
 
 /// `write` and `writeln`, for the parser to read once the script is done. Later the page would be
 /// thrown away for the new text; it is left as it is, and the console says so.
 fn write(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
+    if (w.custom.parsing) return exception.throw(w, .InvalidStateError, "The parser waits for a custom element", .{});
     if (!w.may_write) {
         try console.line(w, .warn, "document.write() ignored: the page has been read already", 0);
         return .undefined;
@@ -739,7 +783,9 @@ fn write(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 /// `open` and `close` around such writes change nothing.
-fn openOrClose(_: *Runtime, c: *const Call) Error!Value {
+fn openOrClose(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    if (w.custom.parsing) return exception.throw(w, .InvalidStateError, "The parser waits for a custom element", .{});
     return if (c.native().magic == 1) c.this else .undefined;
 }
 
@@ -780,13 +826,6 @@ pub const window_methods = [_]bind.Method{
 pub const interfaces = [_]bind.Interface{
     .{
         .id = .Location,
-        .attributes = &location_attributes,
-        .methods = &.{
-            .{ .name = "assign", .f = go, .len = 1, .magic = 0 },
-            .{ .name = "replace", .f = go, .len = 1, .magic = 1 },
-            .{ .name = "reload", .f = go, .magic = 2 },
-            .{ .name = "toString", .f = locationPart, .magic = @intFromEnum(address.Part.href) },
-        },
     },
     .{
         .id = .History,

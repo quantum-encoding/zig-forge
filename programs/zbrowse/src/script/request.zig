@@ -137,7 +137,7 @@ pub const Headers = struct {
     object: *Object = undefined,
     arena: std.heap.ArenaAllocator,
     list: std.ArrayList(host.Header) = .empty,
-    guard: enum { none, request, response, immutable } = .none,
+    guard: enum { none, request, no_cors, response, immutable } = .none,
 
     pub fn deinit(h: *Headers) void {
         h.arena.deinit();
@@ -204,13 +204,24 @@ pub const Headers = struct {
     }
 
     /// Null: left out without a word, as the standard has it.
-    fn checked(h: *Headers, name: []const u8, value: ?[]const u8) Error!bool {
+    fn checked(h: *Headers, name: []const u8, value: ?[]const u8, adds: bool) Error!bool {
         const rt = h.world.rt;
         if (!network.isToken(name)) return rt.throwType("Invalid header name", .{});
         if (value) |v| if (!network.isValue(v)) return rt.throwType("Invalid header value", .{});
         return switch (h.guard) {
             .immutable => rt.throwType("Headers are immutable", .{}),
             .request => !network.isForbidden(name, value orelse ""),
+            .no_cors => blk: {
+                const known = for ([_][]const u8{ "accept", "accept-language", "content-language", "content-type" }) |n| {
+                    if (eql(name, n)) break true;
+                } else false;
+                const v = value orelse break :blk known;
+                const was = if (adds) try h.get(h.world.a, name) else null;
+                defer if (was) |x| h.world.a.free(x);
+                const all = if (was) |x| try std.mem.concat(h.world.a, u8, &.{ x, ", ", v }) else null;
+                defer if (all) |x| h.world.a.free(x);
+                break :blk known and network.isSafe(.{ .name = name, .value = all orelse v });
+            },
             .response => !eql(name, "set-cookie") and !eql(name, "set-cookie2"),
             .none => true,
         };
@@ -219,18 +230,19 @@ pub const Headers = struct {
     fn fill(h: *Headers, v: Value) Error!void {
         const w = h.world;
         if (v == .undefined) return;
-        if (bind.cast(Headers, v)) |from| {
-            for (from.list.items) |x| if (try h.checked(x.name, x.value)) try h.put(x.name, x.value);
+        // One that a script gave an iterator of its own is read through that.
+        if (bind.cast(Headers, v)) |from| if (try v.object.getOwn(w.rt, w.rt.sym(.iterator)) == null) {
+            for (from.list.items) |x| if (try h.checked(x.name, x.value, true)) try h.put(x.name, x.value);
             return;
-        }
+        };
         var arena: std.heap.ArenaAllocator = .init(w.a);
         defer arena.deinit();
         const a = arena.allocator();
         var list: std.ArrayList(pairs.Pair) = .empty;
-        try pairs.read(w, a, v, &list);
+        try pairs.read(w, a, v, true, &list);
         for (list.items) |x| {
             const value = try narrow(w, a, x.value);
-            if (try h.checked(x.name, value)) try h.put(x.name, value);
+            if (try h.checked(x.name, value, true)) try h.put(x.name, value);
         }
     }
 };
@@ -287,11 +299,11 @@ fn headersAct(rt: *Runtime, c: *const Call) Error!Value {
             const t = try bind.text(rt, c.args[1]);
             defer t.deinit();
             const v = try narrow(w, a, t.s);
-            if (!try h.checked(name.s, v)) return .undefined;
+            if (!try h.checked(name.s, v, what == .append)) return .undefined;
             if (what == .set) h.remove(name.s);
             try h.put(name.s, v);
         },
-        .delete => if (try h.checked(name.s, null)) h.remove(name.s),
+        .delete => if (try h.checked(name.s, null, false)) h.remove(name.s),
         .get, .has => {
             if (!network.isToken(name.s)) return rt.throwType("Invalid header name", .{});
             if (what == .has) return bind.boolean(h.has(name.s));
@@ -392,6 +404,11 @@ fn take(rt: *Runtime, c: *const Call) Error!*Object {
         try k.next();
         return p;
     }
+    // Who took the bytes keeps hold of the stream.
+    if (b.of()) |s| {
+        s.disturbed = true;
+        _ = try stream.hold(s);
+    }
     const v = try converted(w, what, b.bytes, kind);
     try js.promise.resolvePromise(rt, p, v);
     return p;
@@ -490,6 +507,7 @@ fn bodyStream(rt: *Runtime, c: *const Call) Error!Value {
         if (b.used) s.disturbed = true;
         if (b.bytes.len > 0 and !b.used) try s.put(try blob.newBytes(w, b.bytes));
         try s.end();
+        if (b.used) _ = try stream.hold(s);
     }
     return .{ .object = b.stream.? };
 }
@@ -500,9 +518,13 @@ fn bodyUsed(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 /// The body for a copy of its owner.
-fn doubled(w: *World, a: Allocator, b: *const Body) Error!Body {
+fn doubled(w: *World, a: Allocator, b: *Body) Error!Body {
     if (b.isUsed() or b.isLocked()) return w.rt.throwType("The body has been read already", .{});
-    if (b.stream != null and !b.ours) return w.rt.throwType("Copying a body made from a stream is not supported", .{});
+    if (b.stream != null and !b.ours) {
+        const two = try stream.tee(b.of().?, true);
+        b.stream = two[0].object;
+        return .{ .there = true, .stream = two[1].object };
+    }
     try w.rt.tick(b.bytes.len / 64);
     return .{ .there = b.there, .bytes = try a.dupe(u8, b.bytes) };
 }
@@ -529,10 +551,12 @@ const Request = struct {
     promise: ?*Object = null,
     options: std.EnumArray(Option, []const u8) = .init(.{ .mode = "cors", .credentials = "same-origin", .cache = "default", .redirect = "follow", .referrer = "about:client", .referrerPolicy = "", .integrity = "", .priority = "auto" }),
     keepalive: bool = false,
+    /// What a `blob:` address stood for when the request was made.
+    blob: ?*Object = null,
 
     pub fn trace(r: *Request, h: *js.Heap) void {
         h.visit(&r.headers.cell);
-        for ([_]?*Object{ r.signal, r.promise, r.body.stream }) |o| if (o) |x| h.visit(&x.cell);
+        for ([_]?*Object{ r.signal, r.promise, r.body.stream, r.blob }) |o| if (o) |x| h.visit(&x.cell);
     }
 
     pub fn deinit(r: *Request) void {
@@ -569,14 +593,23 @@ fn newRequest(w: *World, proto: *Object, input: Value, init: Value) Error!*Reque
         for (std.enums.values(Option)) |o| r.options.set(o, try a.dupe(u8, x.options.get(o)));
         r.keepalive = x.keepalive;
         r.signal = x.signal;
+        r.blob = x.blob;
     } else {
         const t = try bind.text(rt, input);
         defer t.deinit();
         const u = try reflect.resolve(w, a, try a.dupe(u8, t.s)) orelse return rt.throwType("Failed to parse URL from {s}", .{t.s});
         if (u.username.len > 0 or u.password.len > 0) return rt.throwType("Request cannot be constructed from a URL that includes credentials", .{});
         r.url = try u.toString(a);
+        r.blob = blob.objectOf(w, r.url);
     }
     if (init != .undefined and init != .null and init != .object) return rt.throwType("The provided value is not of type 'RequestInit'", .{});
+    if (!(try bind.member(rt, init, "window")).isNullish()) return rt.throwType("The member window can only be null", .{});
+    const duplex = try bind.member(rt, init, "duplex");
+    if (duplex != .undefined) {
+        const t = try bind.text(rt, duplex);
+        defer t.deinit();
+        if (!std.mem.eql(u8, t.s, "half")) return rt.throwType("'{s}' is not a value of 'duplex'", .{t.s});
+    }
     const m = try bind.member(rt, init, "method");
     if (m != .undefined) {
         const t = try bind.text(rt, m);
@@ -594,7 +627,11 @@ fn newRequest(w: *World, proto: *Object, input: Value, init: Value) Error!*Reque
             } else false;
             if (!ok) return rt.throwType("'{s}' is not a value of '{t}'", .{ t.s, o });
         }
-        r.options.set(o, try a.dupe(u8, t.s));
+        r.options.set(o, try a.dupe(u8, if (o == .referrer) try referrer(w, a, t.s) else t.s));
+    }
+    if (std.mem.eql(u8, r.options.get(.mode), "no-cors")) {
+        if (!network.isSimple(r.method)) return rt.throwType("'{s}' cannot be used with the mode 'no-cors'", .{r.method});
+        h.guard = .no_cors;
     }
     if (std.mem.eql(u8, r.options.get(.cache), "only-if-cached") and !std.mem.eql(u8, r.options.get(.mode), "same-origin")) return rt.throwType("'only-if-cached' needs the mode 'same-origin'", .{});
     if (try bind.flag(rt, init, "keepalive")) r.keepalive = true;
@@ -603,19 +640,31 @@ fn newRequest(w: *World, proto: *Object, input: Value, init: Value) Error!*Reque
         r.signal = (bind.cast(abort.Signal, s) orelse return rt.throwType("member signal is not of type 'AbortSignal'", .{})).base.object;
     }
     const given = try bind.member(rt, init, "headers");
-    if (given != .undefined) try h.fill(given) else if (from) |x| for (bind.cast(Headers, .{ .object = x.headers }).?.list.items) |y| try h.put(y.name, y.value);
+    if (given != .undefined) try h.fill(given) else if (from) |x| for (bind.cast(Headers, .{ .object = x.headers }).?.list.items) |y| {
+        if (h.guard != .no_cors or try h.checked(y.name, y.value, true)) try h.put(y.name, y.value);
+    };
     const reads = std.mem.eql(u8, r.method, "GET") or std.mem.eql(u8, r.method, "HEAD");
     const v = try bind.member(rt, init, "body");
     if (!v.isNullish()) {
         if (reads) return rt.throwType("Request with GET/HEAD method cannot have body", .{});
-        if (bind.cast(stream.Stream, v) != null) return rt.throwType("Sending a stream is not supported", .{});
-        if (try extract(w, a, v, &r.body)) |kind| if (!h.has("content-type")) try h.put("Content-Type", kind);
+        if (bind.cast(stream.Stream, v) != null) {
+            if (duplex == .undefined) return rt.throwType("A body that is a stream needs duplex: 'half'", .{});
+            if (r.keepalive) return rt.throwType("A body that is a stream cannot be kept alive", .{});
+        }
+        if (try extract(w, a, v, &r.body)) |kind| if (!h.has("content-type") and try h.checked("Content-Type", kind, true)) try h.put("Content-Type", kind);
     } else if (from) |x| if (x.body.there) {
         if (reads) return rt.throwType("Request with GET/HEAD method cannot have body", .{});
         r.body = try doubled(w, a, &x.body);
         x.body.used = true;
     };
     return r;
+}
+
+/// Fetch §5.4: a referrer from elsewhere counts as none given.
+fn referrer(w: *World, a: Allocator, s: []const u8) Error![]const u8 {
+    if (s.len == 0) return "";
+    const u = try reflect.resolve(w, a, s) orelse return w.rt.throwType("Failed to parse the referrer's URL", .{});
+    return if (u.sameOrigin(w.page_url)) u.toString(a) else "about:client";
 }
 
 fn constructRequest(rt: *Runtime, c: *const Call) Error!Value {
@@ -626,7 +675,7 @@ fn constructRequest(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = (try newRequest(w, proto, c.args[0], c.arg(1))).object };
 }
 
-const RequestGet = enum { method, url, headers, signal, keepalive, destination, duplex };
+const RequestGet = enum { method, url, headers, signal, keepalive, destination, duplex, isReloadNavigation, isHistoryNavigation };
 
 fn requestGet(rt: *Runtime, c: *const Call) Error!Value {
     const r = try bind.self(Request, rt, c);
@@ -641,6 +690,7 @@ fn requestGet(rt: *Runtime, c: *const Call) Error!Value {
         .keepalive => bind.boolean(r.keepalive),
         .destination => bind.name_(rt, ""),
         .duplex => bind.name_(rt, "half"),
+        .isReloadNavigation, .isHistoryNavigation => .{ .bool = false },
     };
 }
 
@@ -672,6 +722,11 @@ fn fetch(rt: *Runtime, c: *const Call) Error!*Object {
     try rt.heap.root(&p.cell);
     r.promise = p;
     r.body.used = r.body.there;
+    // As a stream it would need HTTP/2; other browsers refuse it over HTTP/1.1 too.
+    if (r.body.stream != null) {
+        try told(w, "Request failed", r.url, "A stream can only be sent over HTTP/2");
+        return rt.throwType("Failed to fetch", .{});
+    }
     if (data_url.is(r.url)) {
         const bytes = try data_url.read(w.a, r.url) orelse return rt.throwType("Failed to fetch", .{});
         defer w.a.free(bytes);
@@ -680,7 +735,7 @@ fn fetch(rt: *Runtime, c: *const Call) Error!*Object {
         return p;
     }
     if (blob.isObjectUrl(r.url)) {
-        const b = blob.ofUrl(w, r.url);
+        const b = if (r.blob) |o| bind.cast(blob.Blob, .{ .object = o }) else null;
         if (b == null or !std.mem.eql(u8, r.method, "GET")) {
             if (rt.throwType("Failed to fetch", .{}) != error.Throw) return error.OutOfMemory;
             try js.promise.rejectPromise(rt, p, try rt.catchValue());
@@ -844,7 +899,10 @@ fn initResponse(w: *World, r: *Response, body: Value, init: Value, kind: ?[]cons
         const x = try bind.text(rt, t);
         defer x.deinit();
         if (!network.isValue(x.s)) return rt.throwType("Invalid statusText", .{});
-        r.status_text = try a.dupe(u8, x.s);
+        var own: std.ArrayList(u8) = .empty;
+        var it = std.unicode.Utf8View.initUnchecked(x.s).iterator();
+        while (it.nextCodepoint()) |k| try own.append(a, std.math.cast(u8, k) orelse return rt.throwType("The statusText has a character outside of ISO-8859-1", .{}));
+        r.status_text = own.items;
     }
     const h = bind.cast(Headers, .{ .object = r.headers }).?;
     try h.fill(try bind.member(rt, init, "headers"));
@@ -872,6 +930,7 @@ fn makeResponse(rt: *Runtime, c: *const Call) Error!Value {
         .@"error" => {
             r.status = 0;
             r.kind = "error";
+            bind.cast(Headers, .{ .object = r.headers }).?.guard = .immutable;
         },
         .json => {
             try bind.need(rt, c, 1);
@@ -920,7 +979,7 @@ fn responseGet(rt: *Runtime, c: *const Call) Error!Value {
     const r = try bind.self(Response, rt, c);
     return switch (@as(ResponseGet, @enumFromInt(c.native().magic))) {
         .status => bind.number(r.status),
-        .statusText => bind.string(rt, r.status_text),
+        .statusText => .{ .string = try js.string.fromLatin1(rt, r.status_text) },
         .ok => bind.boolean(r.status >= 200 and r.status <= 299),
         .headers => .{ .object = r.headers },
         .type => bind.name_(rt, r.kind),
@@ -937,6 +996,7 @@ pub fn install(w: *World) Error!void {
     const json = try rt.realm.global.get(rt, try bind.keyOf(rt, "JSON"));
     w.json_parse = (try bind.member(rt, json, "parse")).object;
     w.json_stringify = (try bind.member(rt, json, "stringify")).object;
+    w.object_freeze = (try bind.member(rt, try rt.realm.global.get(rt, try bind.keyOf(rt, "Object")), "freeze")).object;
     w.on_abort = onAbort;
 }
 
@@ -962,7 +1022,7 @@ pub const interfaces = [_]bind.Interface{
         .id = .Request,
         .construct = constructRequest,
         .len = 1,
-        .attributes = &(attributes(RequestGet, requestGet) ++ attributes(Option, optionOf) ++ body_attributes),
+        .attributes = &(attributes(RequestGet, requestGet) ++ attributes(Option, optionOf)[0..std.enums.values(Option).len - 1].* ++ body_attributes),
         .methods = &(body_methods ++ [_]bind.Method{.{ .name = "clone", .f = cloneRequest }}),
     },
     .{

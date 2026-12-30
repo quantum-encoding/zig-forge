@@ -92,6 +92,32 @@ test "a host object answers for properties of its own" {
     }
 }
 
+test "a host's names give way to what inherits from it, and an object can stay extensible" {
+    const lax: js.HostClass = .{ .name = "LaxTrio", .exotic = &.{ .get_own = Trio.getOwn, .keys = Trio.keys, .names_give_way = true } };
+    for ([_]bool{ false, true }) |stress| {
+        const rt = try js.Runtime.create(t.allocator, .{ .gc_stress = stress });
+        defer rt.destroy();
+        rt.enter();
+        defer rt.leave();
+        var a: Trio = .{};
+        for ([_][]const u8{ "firm", "lax" }, [_]*const js.HostClass{ &Trio.fixed, &lax }) |n, c| {
+            const o = try js.Object.create(rt, rt.realm.get(.object_prototype), .{ .host = .{ .ptr = &a, .tag = c } });
+            try rt.realm.global.put(rt, .{ .string = try rt.intern(.{ .latin1 = n }) }, .{ .object = o }, .hidden);
+        }
+        // `sum` is not writable, which stops an heir's assignment unless the name gives way.
+        try expectEval(rt, "[firm, lax].map(x => { let h = Object.create(x); return [Reflect.set(h, 'sum', 4), Object.hasOwn(h, 'sum'), h.sum] }).join('|')", "false,false,6|true,true,4");
+        // Its indexes do not, and what is stored on it counts as ever.
+        try expectEval(rt, "Object.defineProperty(lax, 'kept', {value: 1}); let h = Object.create(lax); [Reflect.set(h, 0, 7), h[0], Reflect.set(h, 'kept', 2), h.kept].join()", "true,7,false,1");
+        try expectEval(rt, "Object.defineProperty(lax, 'up', {set(v) { this.got = v }}); h.up = 3; [Object.hasOwn(h, 'up'), h.got].join()", "false,3");
+
+        const o = try js.Object.create(rt, rt.realm.get(.object_prototype), .ordinary);
+        o.flags.stays_extensible = true;
+        try rt.realm.global.put(rt, .{ .string = try rt.intern(.{ .latin1 = "open" }) }, .{ .object = o }, .hidden);
+        try expectEval(rt, "[Object.preventExtensions, Object.seal, Object.freeze].map(f => { try { f(open); return 'done' } catch (e) { return e.name } }).join()", "TypeError,TypeError,TypeError");
+        try expectEval(rt, "[Reflect.preventExtensions(open), Object.isExtensible(open), open.x = 1, Object.isFrozen(open)].join()", "false,true,1,false");
+    }
+}
+
 /// Pairs of host objects that know each other only on the host's side.
 const Pairs = struct {
     const Half = struct { pairs: *Pairs, object: ?*js.Object, other: ?*Half };

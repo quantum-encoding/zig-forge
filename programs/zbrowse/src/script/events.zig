@@ -39,7 +39,7 @@ pub const Listener = struct {
 
 // ---- the interfaces and their fields ----------------------------------------------------------------
 
-const FieldKind = enum { long, double, boolean, string, any, window };
+const FieldKind = enum { long, double, boolean, string, any, window, ports };
 const Field = struct { []const u8, FieldKind };
 const Shape = struct { id: bind.Id, parent: ?bind.Id = .Event, fields: []const Field = &.{} };
 
@@ -60,7 +60,7 @@ const shapes = [_]Shape{
     .{ .id = .InputEvent, .parent = .UIEvent, .fields = &.{ .{ "data", .any }, .{ "inputType", .string }, .{ "isComposing", .boolean } } },
     .{ .id = .CompositionEvent, .parent = .UIEvent, .fields = &.{.{ "data", .string }} },
     .{ .id = .FocusEvent, .parent = .UIEvent, .fields = &.{.{ "relatedTarget", .any }} },
-    .{ .id = .MessageEvent, .fields = &.{ .{ "data", .any }, .{ "origin", .string }, .{ "lastEventId", .string }, .{ "source", .any } } },
+    .{ .id = .MessageEvent, .fields = &.{ .{ "data", .any }, .{ "origin", .string }, .{ "lastEventId", .string }, .{ "source", .any }, .{ "ports", .ports } } },
     .{ .id = .ErrorEvent, .fields = &.{ .{ "message", .string }, .{ "filename", .string }, .{ "lineno", .long }, .{ "colno", .long }, .{ "error", .any } } },
     .{ .id = .PromiseRejectionEvent, .fields = &.{ .{ "promise", .any }, .{ "reason", .any } } },
     .{ .id = .PopStateEvent, .fields = &.{.{ "state", .any }} },
@@ -158,16 +158,17 @@ fn blank(rt: *Runtime, k: FieldKind) Value {
         .long, .double => .{ .number = 0 },
         .boolean => .{ .bool = false },
         .string => .{ .string = rt.empty_string },
-        .any, .window => .null,
+        .any, .window, .ports => .null,
     };
 }
 
 fn make(w: *World, shape: u8, proto: *js.Object, kind: *js.string.String) Error!*Event {
     try w.rt.heap.root(&kind.cell);
+    const no_ports: Value = if (shape == comptime shapeIndex(.MessageEvent)) try bind.frozen(w.rt, &.{}) else .null;
     const fields = try w.a.alloc(Value, starts[shape] + shapes[shape].fields.len);
     var s: ?u8 = shape;
     while (s) |x| : (s = parents[x]) for (shapes[x].fields, 0..) |f, i| {
-        fields[starts[x] + i] = blank(w.rt, f[1]);
+        fields[starts[x] + i] = if (f[1] == .ports) no_ports else blank(w.rt, f[1]);
     };
     const e = try bind.make(Event, w, proto, .{ .world = w, .shape = shape, .kind = kind, .fields = fields, .time = w.time() });
     const g = w.is_trusted orelse blk2: {
@@ -181,13 +182,20 @@ fn make(w: *World, shape: u8, proto: *js.Object, kind: *js.string.String) Error!
 
 /// `v` as a field of kind `k` holds it; not given, it is the kind's nothing.
 fn convert(rt: *Runtime, k: FieldKind, v: Value) Error!Value {
-    if (v == .undefined) return blank(rt, k);
+    if (v == .undefined) return if (k == .ports) bind.frozen(rt, &.{}) else blank(rt, k);
     return switch (k) {
         .long => bind.number(try bind.long(rt, v)),
         .double => bind.number(try bind.finite(rt, v)),
         .boolean => bind.boolean(rt.toBoolean(v)),
         .string => .{ .string = try rt.toStr(v) },
         .any => v,
+        .ports => blk: {
+            var list: std.ArrayList(Value) = .empty;
+            defer list.deinit(rt.gpa);
+            try bind.sequence(rt, v, &list);
+            for (list.items) |x| if (!@import("message.zig").isPort(x)) return rt.throwType("member ports is not of type 'MessagePort'", .{});
+            break :blk try bind.frozen(rt, list.items);
+        },
         .window => if (v.isNullish()) .null else if (v == .object and (v.object == rt.realm.global or v.object == rt.realm.global_this)) v else rt.throwType("member view is not of type Window", .{}),
     };
 }

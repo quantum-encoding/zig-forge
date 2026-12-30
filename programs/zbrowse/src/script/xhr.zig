@@ -51,10 +51,13 @@ const Xhr = struct {
     upload: ?*Object = null,
     /// What `response` gave, so that it gives the same again.
     made: Value = .undefined,
+    /// What a `blob:` address stood for at `open`.
+    blob: ?*js.Object = null,
 
     pub fn trace(x: *Xhr, h: *js.Heap) void {
         if (x.upload) |u| h.visit(&u.cell);
         h.visitValue(x.made);
+        if (x.blob) |o| h.visit(&o.cell);
         if (x.media) |m| h.visit(&m.cell);
     }
 
@@ -141,6 +144,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             x.method = try a.dupe(u8, known);
             const to = try reflect.resolve(w, a, try a.dupe(u8, u.s)) orelse return exception.throw(w, .SyntaxError, "Invalid URL", .{});
             x.url = try to.toString(a);
+            x.blob = blob.objectOf(w, x.url);
             if (x.state != .opened) try x.enter(.opened);
         },
         .setRequestHeader => {
@@ -251,7 +255,7 @@ fn late(rt: *Runtime, c: *const Call) Error!Value {
 fn fromBlob(w: *World, target: Value, _: Value) Error!void {
     const x = bind.cast(Xhr, target).?;
     if (!x.sent or !blob.isObjectUrl(x.url)) return;
-    const b = blob.ofUrl(w, x.url) orelse return x.fail("error");
+    const b = bind.cast(blob.Blob, .{ .object = x.blob orelse return x.fail("error") }).?;
     if (!std.mem.eql(u8, x.method, "GET")) return x.fail("error");
     var here: request.FromBlob = .{};
     const answer = here.answer(b, x.url);

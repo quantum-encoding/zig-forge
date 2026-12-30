@@ -168,6 +168,17 @@ fn word(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
     const x = words[c.native().magic];
+    if (std.mem.eql(u8, x[0], "translate")) {
+        var at = id;
+        while (at != none) : (at = w.doc.get(at).parent) {
+            try rt.tick(1);
+            if (w.doc.get(at).kind != .element or w.doc.get(at).ns != .html) continue;
+            const v = w.doc.attr(at, "translate") orelse continue;
+            if (v.len == 0 or std.ascii.eqlIgnoreCase(v, "yes")) return bind.boolean(true);
+            if (std.ascii.eqlIgnoreCase(v, "no")) return bind.boolean(false);
+        }
+        return bind.boolean(true);
+    }
     const v = w.doc.attr(id, x[1]) orelse return bind.boolean(x[2] or c.native().magic == 0 and (w.doc.isHtml(id, .img) or w.doc.isHtml(id, .a) and w.doc.attr(id, "href") != null));
     return bind.boolean(!std.ascii.eqlIgnoreCase(v, "false") and !std.ascii.eqlIgnoreCase(v, "no"));
 }
@@ -273,6 +284,12 @@ const Text = struct {
         const keep = s.white_space == .pre or s.white_space == .pre_wrap or s.white_space == .break_spaces;
         for (d.get(id).data) |b| {
             if (!keep and std.ascii.isWhitespace(b)) {
+                if (b == '\n' and s.white_space == .pre_line) {
+                    t.space = false;
+                    try t.flush();
+                    try t.out.append(t.w.a, '\n');
+                    continue;
+                }
                 const o = t.out.items;
                 if (o.len > 0 and o[o.len - 1] != '\n' and o[o.len - 1] != '\t' and t.breaks == 0) t.space = true;
                 continue;
@@ -440,7 +457,7 @@ fn named(rt: *Runtime, c: *const Call) Error!Value {
         if (n.len > 0) try element.setAttr(w, id, .none, n, t.s) else if (t.s.len > 0) try node.insert(w, id, try node.grow(w, w.doc.createData(.text, t.s)), none);
     }
     if (option and rt.toBoolean(c.arg(2))) try element.setAttr(w, id, .none, "selected", "");
-    if (option and rt.toBoolean(c.arg(3))) try forms.setChecked(w, id, true);
+    if (option) (try node.grow(w, w.doc.control(id))).checked = rt.toBoolean(c.arg(3));
     return w.value(id);
 }
 

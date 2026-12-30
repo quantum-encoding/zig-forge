@@ -53,12 +53,36 @@ const Job = struct {
             if (i >= j.paths.len) return;
             var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
             // Results point into it, and live as long as the program.
-            j.results[i] = j.one(arena.allocator(), j.paths[i]) catch .{ .state = .crash };
+            j.results[i] = j.all(arena.allocator(), j.paths[i]) catch .{ .state = .crash };
         }
     }
 
-    fn one(j: *Job, a: Allocator, path: []const u8) !Result {
-        const at = try std.mem.concat(a, u8, &.{ "/", path });
+    /// A page that names variants of itself is opened once for each, and they count together.
+    fn all(j: *Job, a: Allocator, path: []const u8) !Result {
+        const text = try std.Io.Dir.cwd().readFileAlloc(j.io, try std.fs.path.join(a, &.{ j.root, path }), a, .limited(16 << 20));
+        var sum: ?Result = null;
+        var fails: std.ArrayList([]const u8) = .empty;
+        var it = std.mem.splitSequence(u8, text, "<meta name=");
+        _ = it.next();
+        while (it.next()) |m| {
+            const rest = std.mem.trimStart(u8, m, "\"'");
+            if (!std.mem.startsWith(u8, rest, "variant")) continue;
+            const from = (std.mem.indexOf(u8, rest, "content=") orelse continue) + "content=".len;
+            const quoted = rest[from] == '"' or rest[from] == '\'';
+            const start = from + @intFromBool(quoted);
+            const end = std.mem.indexOfAnyPos(u8, rest, start, if (quoted) rest[from .. from + 1] else " >") orelse continue;
+            const r = try j.one(a, path, rest[start..end]);
+            try fails.appendSlice(a, r.fails);
+            const s = sum orelse Result{};
+            sum = .{ .state = if (s.state == .ok) r.state else s.state, .pass = s.pass + r.pass, .of = s.of + r.of };
+        }
+        var out = sum orelse return j.one(a, path, "");
+        out.fails = fails.items;
+        return out;
+    }
+
+    fn one(j: *Job, a: Allocator, path: []const u8, variant: []const u8) !Result {
+        const at = try std.mem.concat(a, u8, &.{ "/", path, variant });
         const r = std.process.run(a, j.io, .{
             .argv = &.{ j.zbrowse, "tree", j.root, "--path", at, "--scripts", "--json", "--max", "1" },
             .timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } },

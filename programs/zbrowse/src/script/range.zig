@@ -415,7 +415,11 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             _ = try take(r, .drop);
             return .undefined;
         },
-        .extractContents => return w.value(try take(r, .move)),
+        .extractContents => {
+            const f = try take(r, .move);
+            if (try node.documentOf(w, r.start.id) == dom.Document.root) try @import("custom.zig").copied(w, f);
+            return w.value(f);
+        },
         .cloneContents => {
             const f = try take(r, .copy);
             if (try node.documentOf(w, r.start.id) == dom.Document.root) try @import("custom.zig").copied(w, f);

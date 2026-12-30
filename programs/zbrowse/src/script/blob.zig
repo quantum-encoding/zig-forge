@@ -132,9 +132,12 @@ pub fn objectUrl(rt: *Runtime, c: *const Call) Error!Value {
 
 /// What an object URL of this page stands for.
 pub fn ofUrl(w: *const World, url: []const u8) ?*const Blob {
+    return bind.cast(Blob, .{ .object = objectOf(w, url) orelse return null });
+}
+
+pub fn objectOf(w: *const World, url: []const u8) ?*js.Object {
     if (!isObjectUrl(url)) return null;
-    const o = w.object_urls.get(url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len]) orelse return null;
-    return bind.cast(Blob, .{ .object = o });
+    return w.object_urls.get(url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len]);
 }
 
 pub fn isObjectUrl(url: []const u8) bool {
@@ -207,13 +210,20 @@ fn blobGet(rt: *Runtime, c: *const Call) Error!Value {
     };
 }
 
+/// To the nearest whole number, and from the middle to the even one: Web IDL's `[Clamp]`.
+fn evenly(x: f64) f64 {
+    const low = @floor(x);
+    if (x - low == 0.5) return if (@mod(low, 2) == 0) low else low + 1;
+    return @floor(x + 0.5);
+}
+
 fn slice(rt: *Runtime, c: *const Call) Error!Value {
     const b = try bind.self(Blob, rt, c);
     const n: f64 = @floatFromInt(b.bytes.len);
     var at: [2]usize = undefined;
     for ([_]f64{ 0, n }, 0..) |default, i| {
         const x = if (c.arg(i) == .undefined) default else try rt.toNumber(c.args[i]);
-        const y = if (std.math.isNan(x)) 0 else @trunc(x);
+        const y = if (std.math.isNan(x)) 0 else evenly(x);
         at[i] = @intFromFloat(std.math.clamp(if (y < 0) n + y else y, 0, n));
     }
     const kind = if (c.arg(2) == .undefined) null else try bind.text(rt, c.args[2]);
@@ -371,6 +381,7 @@ pub fn readMultipart(w: *World, bytes: []const u8, kind: []const u8) Error!?*For
     if (!std.mem.startsWith(u8, bytes, mark[2..])) return null;
     var rest = bytes[mark.len - 2 ..];
     while (!std.mem.startsWith(u8, rest, "--")) {
+        rest = std.mem.trimStart(u8, rest, " \t");
         if (!std.mem.startsWith(u8, rest, "\r\n")) return null;
         rest = rest[2..];
         const end = std.mem.indexOf(u8, rest, "\r\n\r\n") orelse return null;
@@ -403,7 +414,8 @@ pub fn readMultipart(w: *World, bytes: []const u8, kind: []const u8) Error!?*For
         } else try f.add(own, rest[0..stop]);
         rest = rest[stop + mark.len ..];
     }
-    return f;
+    const tail = std.mem.trimStart(u8, rest[2..], " \t");
+    return if (tail.len == 0 or std.mem.startsWith(u8, tail, "\r\n")) f else null;
 }
 
 fn parameter(s: []const u8, start: []const u8) ?[]const u8 {

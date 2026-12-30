@@ -1,5 +1,5 @@
 //! `ReadableStream` with its default reader and controller, by the Streams standard §4. There are
-//! no byte readers, no `pipeTo` and no `tee`.
+//! no byte readers and no `pipeTo`.
 
 const std = @import("std");
 const bind = @import("bind.zig");
@@ -392,6 +392,114 @@ fn releaseLock(rt: *Runtime, c: *const Call) Error!Value {
     return .undefined;
 }
 
+// ---- tee -------------------------------------------------------------------------------------------------------
+
+/// Two streams that each give all of a third. Streams §4.10.
+const Tee = struct {
+    world: *World,
+    object: *Object = undefined,
+    reader: *Object,
+    branches: [2]?*Object = .{ null, null },
+    gone: [2]bool = .{ false, false },
+    reasons: [2]Value = .{ .undefined, .undefined },
+    /// Of the last `cancel`: settled once both have been.
+    cancelled: *Object,
+    reading: bool = false,
+    again: bool = false,
+    /// The second branch gets copies, as the bodies of a request and its clone must not share.
+    copies: bool,
+
+    pub fn trace(t: *Tee, h: *js.Heap) void {
+        for ([_]*Object{ t.reader, t.cancelled }) |o| h.visit(&o.cell);
+        for (t.branches) |b| if (b) |o| h.visit(&o.cell);
+        for (t.reasons) |v| h.visitValue(v);
+    }
+
+    fn pull(t: *Tee) Error!void {
+        if (t.reading) {
+            t.again = true;
+            return;
+        }
+        t.reading = true;
+        const rt = t.world.rt;
+        const p = try bind.cast(Reader, .{ .object = t.reader }).?.next();
+        const ok = try js.function.newNative(rt, arrived, "", 1, 0, &.{.{ .object = t.object }});
+        try rt.heap.root(&ok.cell);
+        const err = try js.function.newNative(rt, arrived, "", 1, 1, &.{.{ .object = t.object }});
+        try rt.heap.root(&err.cell);
+        try js.promise.thenNative(rt, p, .{ .object = ok }, .{ .object = err });
+    }
+
+    fn arrived(rt: *Runtime, c: *const Call) Error!Value {
+        const t = bind.cast(Tee, c.native().slots[0]).?;
+        t.reading = false;
+        const failed = c.native().magic == 1;
+        const last = !failed and rt.toBoolean(try bind.member(rt, c.arg(0), "done"));
+        const v = if (failed) c.arg(0) else try bind.member(rt, c.arg(0), "value");
+        try rt.rootValue(v);
+        for (t.branches, 0..) |b, i| {
+            const s = bind.cast(Stream, .{ .object = b.? }).?;
+            if (failed) try s.fail(v) else if (t.gone[i]) continue else if (last) try s.end() else {
+                const own = if (i == 1 and t.copies) try @import("clone.zig").copy(t.world, v) else v;
+                try s.put(own);
+            }
+        }
+        if (failed or last) try js.promise.resolvePromise(rt, t.cancelled, .undefined);
+        if (t.again and !failed and !last) {
+            t.again = false;
+            try t.pull();
+        }
+        return .undefined;
+    }
+
+    fn wanted(_: *Runtime, c: *const Call) Error!Value {
+        try bind.cast(Tee, c.native().slots[0]).?.pull();
+        return .undefined;
+    }
+
+    fn unwanted(rt: *Runtime, c: *const Call) Error!Value {
+        const t = bind.cast(Tee, c.native().slots[0]).?;
+        const i = c.native().magic;
+        t.gone[i] = true;
+        t.reasons[i] = c.arg(0);
+        if (t.gone[1 - i]) {
+            const why: Value = .{ .object = try rt.newArray(&t.reasons) };
+            try rt.rootValue(why);
+            const s = bind.cast(Reader, .{ .object = t.reader }).?.stream.?;
+            const p = try bind.cast(Stream, .{ .object = s }).?.stop(why);
+            try js.promise.resolvePromise(rt, t.cancelled, .{ .object = p });
+        }
+        return .{ .object = t.cancelled };
+    }
+};
+
+/// Rooted. `s` is locked from then on.
+pub fn tee(s: *Stream, copies: bool) Error![2]*Stream {
+    const w = s.world;
+    const rt = w.rt;
+    const r = try hold(s);
+    const p = try js.promise.newPromise(rt);
+    try rt.heap.root(&p.cell);
+    const t = try bind.make(Tee, w, rt.realm.get(.object_prototype), .{ .world = w, .reader = r.object, .cancelled = p, .copies = copies });
+    try rt.heap.root(&t.object.cell);
+    var out: [2]*Stream = undefined;
+    for (&out, 0..) |*x, i| {
+        x.* = try create(w);
+        t.branches[i] = x.*.object;
+        const k = try bind.makeAs(Controller, w, .ReadableStreamDefaultController, .{ .world = w, .stream = x.*.object });
+        x.*.controller = k.object;
+        x.*.pull = .{ .object = try js.function.newNative(rt, Tee.wanted, "", 0, 0, &.{.{ .object = t.object }}) };
+        x.*.cancel = .{ .object = try js.function.newNative(rt, Tee.unwanted, "", 1, @intCast(i), &.{.{ .object = t.object }}) };
+    }
+    for (out) |x| try x.fill();
+    return out;
+}
+
+fn teeStream(rt: *Runtime, c: *const Call) Error!Value {
+    const two = try tee(try bind.self(Stream, rt, c), false);
+    return .{ .object = try rt.newArray(&.{ .{ .object = two[0].object }, .{ .object = two[1].object } }) };
+}
+
 // ---- for await ---------------------------------------------------------------------------------------------
 
 fn iterate(rt: *Runtime, c: *const Call) Error!Value {
@@ -472,6 +580,7 @@ pub const interfaces = [_]bind.Interface{
         .construct = construct,
         .attributes = &.{.{ .name = "locked", .get = locked }},
         .methods = &.{
+            .{ .name = "tee", .f = teeStream },
             .{ .name = "getReader", .f = getReader },
             .{ .name = "cancel", .f = promising(cancelStream) },
             .{ .name = "values", .f = iterate },

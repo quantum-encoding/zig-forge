@@ -64,7 +64,6 @@ const referrer: Kind = .{ .one_of = .{ .of = &.{ "", "no-referrer", "no-referrer
 const own_method: Kind = .{ .one_of = .{ .of = &.{ "get", "post", "dialog" }, .missing = "" } };
 const own_enctype: Kind = .{ .one_of = .{ .of = &.{ "application/x-www-form-urlencoded", "multipart/form-data", "text/plain" }, .missing = "" } };
 const input_types: Kind = .{ .one_of = .{ .of = &.{ "text", "hidden", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number", "range", "color", "checkbox", "radio", "file", "submit", "image", "reset", "button" } } };
-const button_types: Kind = .{ .one_of = .{ .of = &.{ "submit", "reset", "button" } } };
 const methods_: Kind = .{ .one_of = .{ .of = &.{ "get", "post", "dialog" } } };
 const enctypes: Kind = .{ .one_of = .{ .of = &.{ "application/x-www-form-urlencoded", "multipart/form-data", "text/plain" } } };
 const lazy: Kind = .{ .one_of = .{ .of = &.{ "eager", "lazy" } } };
@@ -207,7 +206,6 @@ const rows = aria ++ [_]Row{
     .{ .on = .HTMLInputElement, .name = "size", .kind = .{ .size = 20 } },
     .{ .on = .HTMLInputElement, .name = "maxLength", .kind = .{ .limited = -1 } },
     .{ .on = .HTMLInputElement, .name = "minLength", .kind = .{ .limited = -1 } },
-    .{ .on = .HTMLButtonElement, .name = "type", .kind = button_types },
     .{ .on = .HTMLButtonElement, .name = "name" },
     .{ .on = .HTMLButtonElement, .name = "value" },
     .{ .on = .HTMLButtonElement, .name = "disabled", .kind = .flag },

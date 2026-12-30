@@ -25,8 +25,8 @@ const everywhere = [_][]const u8{
     "mouseenter",   "mouseleave",    "mousemove",          "mouseout",       "mouseover",     "mouseup",      "paste",        "pause",
     "play",         "playing",       "pointercancel",      "pointerdown",    "pointerenter",  "pointerleave", "pointermove",  "pointerout",
     "pointerover",  "pointerup",     "progress",           "reset",          "resize",        "scroll",       "scrollend",    "select",
-    "selectstart",  "slotchange",    "submit",             "timeupdate",     "toggle",        "touchcancel",  "touchend",     "touchmove",
-    "touchstart",   "transitioncancel", "transitionend",   "transitionrun",  "transitionstart", "volumechange", "wheel",
+    "selectstart",  "slotchange",    "submit",             "timeupdate",     "toggle",
+    "transitioncancel", "transitionend",   "transitionrun",  "transitionstart", "volumechange", "wheel",
     "webkitanimationend", "webkitanimationiteration", "webkitanimationstart", "webkittransitionend",
 };
 const of_window = [_][]const u8{ "afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload" };

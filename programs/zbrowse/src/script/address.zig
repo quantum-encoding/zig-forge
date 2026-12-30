@@ -406,7 +406,7 @@ fn constructParams(rt: *Runtime, c: *const Call) Error!Value {
     const p = try bind.make(Params, w, proto, .{ .world = w, .arena = .init(w.a) });
     const v = c.arg(0);
     if (v == .object) {
-        try pairs.read(w, p.arena.allocator(), v, &p.list);
+        try pairs.read(w, p.arena.allocator(), v, false, &p.list);
     } else if (v != .undefined) {
         const t = try bind.text(rt, v);
         defer t.deinit();

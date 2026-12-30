@@ -286,11 +286,7 @@ test "indices that collide without the seed do not collide with it" {
 /// Functions the host adds for the tests below.
 const Extra = struct {
     fn detach(rt: *js.Runtime, c: *const js.Call) js.Error!js.Value {
-        const b = c.arg(0).object.data.array_buffer;
-        rt.gpa.free(b.bytes);
-        b.bytes = &.{};
-        b.len = 0;
-        b.detached = true;
+        js.binary.detach(rt, c.arg(0).object);
         return .undefined;
     }
     fn seven(_: *js.Runtime, _: *const js.Call) js.Error!js.Value {

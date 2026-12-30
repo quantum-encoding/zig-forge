@@ -32,14 +32,14 @@ FileAPI/FileReader/workers.html	0/1	workers
 FileAPI/blob/Blob-array-buffer-data-isolation.html	5/5
 FileAPI/blob/Blob-array-buffer.any.html	5/5
 FileAPI/blob/Blob-bytes.any.html	5/5
-FileAPI/blob/Blob-constructor-detached-buffer.any.html	0/4	gap: Blob from a detached ArrayBufferView should be empty assert_equals: expected 0 but got 4
+FileAPI/blob/Blob-constructor-detached-buffer.any.html	4/4
 FileAPI/blob/Blob-constructor-dom.window.html	3/4	channel
 FileAPI/blob/Blob-constructor-endings.any.html	11/11
 FileAPI/blob/Blob-constructor-endings.html	34/34
-FileAPI/blob/Blob-constructor.any.html	68/73	surrogates
+FileAPI/blob/Blob-constructor.any.html	69/73	surrogates
 FileAPI/blob/Blob-newobject.any.html	4/4
 FileAPI/blob/Blob-slice-overflow.any.html	4/4
-FileAPI/blob/Blob-slice.any.html	144/150	gap: Slicing test: slice (1,1). assert_equals: expected 2 but got 3
+FileAPI/blob/Blob-slice.any.html	150/150
 FileAPI/blob/Blob-stream.any.html	5/6	streams
 FileAPI/blob/Blob-text.any.html	16/16
 FileAPI/blob/Blob-textStream.any.html	0/8	streams
@@ -62,9 +62,9 @@ FileAPI/fileReader.any.html	4/4
 FileAPI/filelist-section/filelist.html	7/7
 FileAPI/idlharness.any.html	108/111	idl
 FileAPI/idlharness.html	68/69	idl
-FileAPI/reading-data-section/Determining-Encoding.any.html	2/6	gap: Blob Determing Encoding with encoding argument assert_equals: The FileReader should read the ArrayBuffer through UTF-16BE. expected "hello"
+FileAPI/reading-data-section/Determining-Encoding.any.html	6/6
 FileAPI/reading-data-section/FileReader-event-handler-attributes.any.html	6/6
-FileAPI/reading-data-section/FileReader-multiple-reads.any.html	7/9 error	gap: A new read in an abort handler before loadstart suppresses the old read Test timed out
+FileAPI/reading-data-section/FileReader-multiple-reads.any.html	9/9
 FileAPI/reading-data-section/filereader_abort.any.html	4/4
 FileAPI/reading-data-section/filereader_detach_in_event.window.html	0/2	frames
 FileAPI/reading-data-section/filereader_error.any.html	1/1
@@ -88,19 +88,19 @@ FileAPI/url/url-in-tags-revoke.window.html	0/7 error	frames
 FileAPI/url/url-in-tags.window.html	0/4 error	frames
 FileAPI/url/url-lifetime.html	0/2 error	workers
 FileAPI/url/url-reload.window.html	0/2 error	frames
-FileAPI/url/url-with-fetch.any.html	14/16	gap: Revoke blob URL after creating Request, will fetch promise_test: Unhandled rejection with value: object "TypeError: Failed to fetch"
-FileAPI/url/url-with-xhr.any.html	13/14	gap: Revoke blob URL after open(), will fetch assert_unreached: Got unexpected error event Reached unreachable code
+FileAPI/url/url-with-fetch.any.html	16/16
+FileAPI/url/url-with-xhr.any.html	14/14
 custom-elements/CustomElementRegistry-constructor-and-callbacks-are-held-strongly.html	4/5	frames
 custom-elements/CustomElementRegistry-getName.html	3/4	builtins
 custom-elements/CustomElementRegistry.html	33/46 error	frames
 custom-elements/Document-createElement-customized-builtins.html	1/4	frames
-custom-elements/Document-createElement.html	10/36 error	frames
+custom-elements/Document-createElement.html	25/36 error	frames
 custom-elements/Document-createElementNS-customized-builtins.html	0/3	builtins
 custom-elements/Document-createElementNS-prefix-timing.html	3/3
 custom-elements/Document-createElementNS.html	4/4
 custom-elements/ElementInternals-accessibility-values.html	0/0 error	internals
 custom-elements/ElementInternals-accessibility.html	0/0 error	internals
-custom-elements/ElementInternals-role.html	0/68 error	internals
+custom-elements/ElementInternals-role.html	0/0 crash	internals
 custom-elements/HTMLElement-attachInternals.html	0/4	builtins
 custom-elements/HTMLElement-constructor-customized-builtins.html	0/2	builtins
 custom-elements/HTMLElement-constructor.html	11/12	builtins
@@ -109,7 +109,7 @@ custom-elements/append-children-to-new-parent-cycle.html	0/1 error	frames
 custom-elements/attribute-changed-callback.html	11/13	frames
 custom-elements/builtin-coverage.html	0/111	builtins
 custom-elements/connected-callback-before-insertion-steps.html	0/0 error	builtins
-custom-elements/connected-callbacks-html-fragment-parsing.html	0/8 error	frames
+custom-elements/connected-callbacks-html-fragment-parsing.html	6/8 error	frames
 custom-elements/connected-callbacks-template.html	1/1
 custom-elements/connected-callbacks.html	4/40 error	frames
 custom-elements/createElement-reentrant-construction.window.html	2/2
@@ -147,27 +147,27 @@ custom-elements/form-associated/upgrade-pseudo-class-invalidation.html	0/5 error
 custom-elements/historical.html	1/3	shadow
 custom-elements/htmlconstructor/newtarget-customized-builtins.html	0/10 error	frames
 custom-elements/htmlconstructor/newtarget.html	0/10 error	frames
-custom-elements/microtasks-and-constructors.html	4/5	gap: Microtasks evaluate immediately when the stack is empty inside the parser, causing the checks on no attributes to fail assert_false: The att
+custom-elements/microtasks-and-constructors.html	5/5
 custom-elements/overwritten-customElements-global.html	4/4
 custom-elements/parser/parser-constructs-custom-element-in-document-write.html	1/2	gap: HTML parser must instantiate custom elements inside document.write assert_true: expected true got false
-custom-elements/parser/parser-constructs-custom-element-synchronously.html	0/1	gap: HTML parser must only append nodes that appear before a custom element before instantiating the custom element assert_equals: expected 3 but
+custom-elements/parser/parser-constructs-custom-element-synchronously.html	1/1
 custom-elements/parser/parser-constructs-custom-elements-with-is.html	2/2
 custom-elements/parser/parser-constructs-custom-elements.html	2/2
 custom-elements/parser/parser-custom-element-in-foreign-content.html	1/1
-custom-elements/parser/parser-fallsback-to-unknown-element.html	0/4	gap: HTML parser must create a fallback HTMLUnknownElement when a custom element constructor returns a Text node assert_false: HTML parser must N
-custom-elements/parser/parser-sets-attributes-after-autonomous-constructor.html	1/3	gap: Non-empty, empty, and duplicate attributes: parser attribute mutation records on an autonomous custom element without observedAttributes ass
+custom-elements/parser/parser-fallsback-to-unknown-element.html	4/4
+custom-elements/parser/parser-sets-attributes-after-autonomous-constructor.html	3/3
 custom-elements/parser/parser-sets-attributes-after-built-in-constructor.html	0/0 error	builtins
 custom-elements/parser/parser-sets-attributes-after-built-in-html-script-constructor.html	0/7	frames
-custom-elements/parser/parser-sets-attributes-and-children.html	2/5	frames
-custom-elements/parser/parser-uses-constructed-element.html	0/0 error	gap: Uncaught DOMException
+custom-elements/parser/parser-sets-attributes-and-children.html	5/5
+custom-elements/parser/parser-uses-constructed-element.html	2/2
 custom-elements/parser/parser-uses-registry-of-owner-document.html	0/1 error	frames
 custom-elements/parser/serializing-html-fragments-customized-builtins.html	0/3	builtins
 custom-elements/perform-microtask-checkpoint-before-construction.html	0/2 error	frames
 custom-elements/pseudo-class-defined-customized-builtins.html	0/0 error	frames
 custom-elements/pseudo-class-defined.html	1/1 error	frames
-custom-elements/range-and-constructors.html	1/2	gap: Range.extractContents should invoke constructor in tree order assert_array_equals: lengths differ, expected array ["root-0", "root-0-0"] len
+custom-elements/range-and-constructors.html	2/2
 custom-elements/reaction-enqueued-after-nested-reactions-customized-builtins.html	0/1	builtins
-custom-elements/reaction-order-with-nested-reactions.html	0/1	gap: Reactions pending before a nested invocation run before ones it enqueues assert_array_equals: lengths differ, expected array ["x", "y", "con
+custom-elements/reaction-order-with-nested-reactions.html	1/1
 custom-elements/reaction-timing.html	3/3
 custom-elements/reactions/Animation.html	1/3	frames
 custom-elements/reactions/AriaMixin-element-attributes.html	0/16	frames
@@ -289,21 +289,21 @@ custom-elements/state/state-pseudo-class.html	2/8	internals
 custom-elements/throw-on-dynamic-markup-insertion-counter-construct.html	0/11 error	frames
 custom-elements/throw-on-dynamic-markup-insertion-counter-cross-document.html	0/24	frames
 custom-elements/throw-on-dynamic-markup-insertion-counter-reactions.html	0/11 error	frames
-custom-elements/upgrading.html	12/28 error	frames
+custom-elements/upgrading.html	11/28 error	frames
 custom-elements/upgrading/Document-importNode-customized-builtins.html	0/2 error	frames
 custom-elements/upgrading/Document-importNode.html	0/2 error	frames
 custom-elements/upgrading/Node-cloneNode-customized-builtins.html	0/1	frames
-custom-elements/upgrading/Node-cloneNode.html	6/13 error	frames
+custom-elements/upgrading/Node-cloneNode.html	10/13 error	frames
 custom-elements/upgrading/upgrade-custom-element-error-event.html	0/0 error	frames
 custom-elements/upgrading/upgrading-enqueue-reactions.html	0/5 error	frames
-custom-elements/upgrading/upgrading-parser-created-element.html	1/6	gap: HTMLElement constructor must throw an TypeError when the top of the construction stack is marked AlreadyConstructed due to a custom element
+custom-elements/upgrading/upgrading-parser-created-element.html	6/6
 dom/abort/AbortSignal.any.html	2/2
 dom/abort/abort-signal-any.any.html	14/14
 dom/abort/abort-signal-timeout.html	0/1	frames
 dom/abort/event.any.html	16/16
 dom/abort/reason-constructor.html	0/1	frames
 dom/abort/timeout.any.html	3/3
-dom/collections/HTMLCollection-as-prototype.html	1/2	gap: HTMLCollection as a prototype and setting own properties assert_equals: expected (string) "foo" but got (object) Element node <p id="named">
+dom/collections/HTMLCollection-as-prototype.html	2/2
 dom/collections/HTMLCollection-delete.html	4/4
 dom/collections/HTMLCollection-detached-root-gc.html	5/5
 dom/collections/HTMLCollection-empty-name.html	7/7
@@ -397,7 +397,7 @@ dom/events/event-listener-not-fully-active-navigated.html	0/3 error	frames
 dom/events/event-listener-not-fully-active-target.html	0/16 error	frames
 dom/events/event-src-element-nullable.html	1/1
 dom/events/focus-event-document-move.html	0/1 error	driver
-dom/events/handler-count.html	0/2 error	driver
+dom/events/handler-count.html	0/6 error	driver
 dom/events/label-default-action.html	1/1
 dom/events/legacy-pre-activation-behavior.window.html	1/1
 dom/events/mouse-event-retarget.html	1/1
@@ -463,9 +463,9 @@ dom/events/scrolling/scrollend-event-fired-after-instant-scroll-in-microtask.htm
 dom/events/scrolling/scrollend-event-fired-after-layout-clamping.html	0/1	animation
 dom/events/scrolling/scrollend-event-fired-after-snap.html	0/2	driver
 dom/events/scrolling/scrollend-event-fired-for-mandatory-snap-point-after-load.html	0/1	driver
-dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html	1/8 error	driver
-dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html	2/8 error	driver
-dom/events/scrolling/scrollend-event-fired-for-scrollIntoView.html	2/5	driver
+dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html	8/8
+dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html	8/8
+dom/events/scrolling/scrollend-event-fired-for-scrollIntoView.html	5/5
 dom/events/scrolling/scrollend-event-fired-once-for-interrupted-smooth-scroll.html	0/2	animation
 dom/events/scrolling/scrollend-event-fired-to-document.html	0/2 error	driver
 dom/events/scrolling/scrollend-event-fired-to-element-with-overscroll-behavior.html	0/1	driver
@@ -554,7 +554,7 @@ dom/nodes/Document-createComment.html	6/6
 dom/nodes/Document-createElement-namespace.html	7/51 error	frames
 dom/nodes/Document-createElement.html	49/147	frames
 dom/nodes/Document-createElementNS.html	200/596	frames
-dom/nodes/Document-createEvent-touchevent.window.html	0/3	gap: document.createEvent('TouchEvent') should throw if 'expose legacy touch event APIs' is false The event type 'TouchEvent' is not supported
+dom/nodes/Document-createEvent-touchevent.window.html	3/3
 dom/nodes/Document-createProcessingInstruction.html	48/49	surrogates
 dom/nodes/Document-createTextNode.html	6/6
 dom/nodes/Document-createTreeWalker.html	5/5
@@ -564,7 +564,7 @@ dom/nodes/Document-getElementsByClassName.html	1/1
 dom/nodes/Document-getElementsByTagName.html	18/18
 dom/nodes/Document-getElementsByTagNameNS.html	14/14
 dom/nodes/Document-implementation.html	2/2
-dom/nodes/Document-importNode.html	6/7	gap: Import an Attr node with namespace/prefix correctly. The argument is not of type 'Node'
+dom/nodes/Document-importNode.html	7/7
 dom/nodes/DocumentFragment-constructor.html	2/2
 dom/nodes/DocumentFragment-getElementById.html	0/6	shadow
 dom/nodes/DocumentFragment-querySelectorAll-after-modification.html	1/1
@@ -600,7 +600,7 @@ dom/nodes/Element-previousElementSibling.html	1/1
 dom/nodes/Element-querySelectorAll-context-element.html	3/3
 dom/nodes/Element-remove.html	4/4
 dom/nodes/Element-removeAttribute.html	2/2
-dom/nodes/Element-removeAttributeNS.html	0/1	gap: removeAttributeNS should take a local name. assert_equals: prefix expected "a" but got "xml"
+dom/nodes/Element-removeAttributeNS.html	1/1
 dom/nodes/Element-setAttribute-crbug-1138487.html	1/1
 dom/nodes/Element-setAttribute.html	2/2
 dom/nodes/Element-setAttributeNodeNS.html	0/3	gap: Replacing an attribute prefix preserves name lookup order with namespacedFirst=false undefined is not a function
@@ -616,7 +616,7 @@ dom/nodes/MutationObserver-characterData.html	23/23
 dom/nodes/MutationObserver-childList.html	40/40
 dom/nodes/MutationObserver-cross-realm-callback-report-exception.html	0/0 error	frames
 dom/nodes/MutationObserver-disconnect.html	2/2
-dom/nodes/MutationObserver-document.html	1/4	gap: parser insertion mutations assert_unreached: document observer did not trigger Reached unreachable code
+dom/nodes/MutationObserver-document.html	4/4
 dom/nodes/MutationObserver-inner-outer.html	3/3
 dom/nodes/MutationObserver-overlapping-registrations.html	3/3
 dom/nodes/MutationObserver-sanity.html	16/16
@@ -625,7 +625,7 @@ dom/nodes/MutationObserver-textContent.html	3/4 error	xml
 dom/nodes/MutationObserver-transient-registered-observers.window.html	17/17
 dom/nodes/Node-appendChild-cereactions-vs-script.window.html	0/1	builtins
 dom/nodes/Node-appendChild.html	8/11	frames
-dom/nodes/Node-baseURI.html	4/9	gap: For attributes unassigned to element, baseURI should be document URL Illegal invocation
+dom/nodes/Node-baseURI.html	9/9
 dom/nodes/Node-childNodes-cache-2.html	1/1
 dom/nodes/Node-childNodes-cache.html	1/1
 dom/nodes/Node-childNodes.html	6/6
@@ -635,7 +635,7 @@ dom/nodes/Node-cloneNode-document-with-doctype.html	3/3
 dom/nodes/Node-cloneNode-external-stylesheet-no-bc.sub.html	1/1
 dom/nodes/Node-cloneNode-parser-created-names.html	2/2
 dom/nodes/Node-cloneNode-svg.html	4/4
-dom/nodes/Node-cloneNode.html	132/135	xml
+dom/nodes/Node-cloneNode.html	134/135	xml
 dom/nodes/Node-compareDocumentPosition.html	1444/1444
 dom/nodes/Node-constants.html	8/8
 dom/nodes/Node-contains.html	1482/1482
@@ -643,8 +643,8 @@ dom/nodes/Node-insertBefore.html	40/40
 dom/nodes/Node-isConnected-shadow-dom.html	0/2	shadow
 dom/nodes/Node-isConnected.html	1/2	frames
 dom/nodes/Node-isEqualNode.html	7/9	xml
-dom/nodes/Node-isSameNode.html	8/9	xml
-dom/nodes/Node-lookupNamespaceURI.html	71/75	gap: Disconnected Attr has no namespace URI matching "xml" Illegal invocation
+dom/nodes/Node-isSameNode.html	9/9
+dom/nodes/Node-lookupNamespaceURI.html	75/75
 dom/nodes/Node-mutation-adoptNode.html	2/2
 dom/nodes/Node-nodeName.html	6/6
 dom/nodes/Node-nodeValue.html	7/7
@@ -714,7 +714,7 @@ dom/nodes/ParentNode-querySelectorAll-svg-class.html	1/1
 dom/nodes/ParentNode-querySelectors-exclusive.html	1/1
 dom/nodes/ParentNode-querySelectors-namespaces.html	1/1
 dom/nodes/ParentNode-querySelectors-space-and-dash-attribute-value.html	2/2
-dom/nodes/ParentNode-replaceChildren.html	28/31	gap: Document.replaceChildren() with an element, replacing an existing doctype and element. A document has one element and one doctype before it
+dom/nodes/ParentNode-replaceChildren.html	31/31
 dom/nodes/SameObject-collections.window.html	7/7
 dom/nodes/Text-constructor.html	15/16 error	frames
 dom/nodes/Text-splitText.html	6/6
@@ -727,10 +727,10 @@ dom/nodes/attr-realm-preserved-across-adoption-cases.html	0/12	frames
 dom/nodes/attr-realm-preserved-across-adoption.html	0/1	frames
 dom/nodes/attributes-namednodemap-cross-document.window.html	2/2
 dom/nodes/attributes-namednodemap.html	8/8
-dom/nodes/attributes.html	61/67	frames
+dom/nodes/attributes.html	66/67	frames
 dom/nodes/case.html	285/285
 dom/nodes/create-element-realm-after-adoption.html	0/0 error	frames
-dom/nodes/getElementById-namespaced-id.html	3/4	gap: replace a namespaced ID preserves ID lookup and form association undefined is not a function
+dom/nodes/getElementById-namespaced-id.html	4/4
 dom/nodes/getElementsByClassName-01.htm	1/1
 dom/nodes/getElementsByClassName-02.htm	1/1
 dom/nodes/getElementsByClassName-03.htm	1/1
@@ -788,7 +788,7 @@ dom/nodes/insertion-removing-steps/later-script-removed-by-earlier-script.html	2
 dom/nodes/insertion-removing-steps/script-does-not-run-on-child-removal.window.html	1/1
 dom/nodes/live-collections-batched-mutations.window.html	2/2
 dom/nodes/name-validation.html	2/5	xml
-dom/nodes/namespaced-attribute-mutations.html	19/24	frames
+dom/nodes/namespaced-attribute-mutations.html	23/24	frames
 dom/nodes/node-creation-realm.html	0/13	frames
 dom/nodes/node-realm-adoption-after-frame-removal.html	0/3	frames
 dom/nodes/node-realm-mixed-across-adoption.html	0/4	frames
@@ -832,7 +832,7 @@ dom/ranges/Range-extractContents-around-shadow.html	0/9	shadow
 dom/ranges/Range-extractContents-dynamic-end.html	0/1	frames
 dom/ranges/Range-extractContents-in-ShadowRoot.html	0/4	shadow
 dom/ranges/Range-extractContents.html	1/187 error	frames
-dom/ranges/Range-in-shadow-after-the-shadow-removed.html	0/2	shadow
+dom/ranges/Range-in-shadow-after-the-shadow-removed.html	0/4	shadow
 dom/ranges/Range-insertNode.html	0/0 unfinished	frames
 dom/ranges/Range-intersectsNode-2.html	1/1
 dom/ranges/Range-intersectsNode-binding.html	1/1
@@ -845,7 +845,7 @@ dom/ranges/Range-mutations-dataChange.html	2808/2808
 dom/ranges/Range-mutations-deleteData.html	564/564
 dom/ranges/Range-mutations-insertBefore.html	76/76
 dom/ranges/Range-mutations-insertData.html	382/382
-dom/ranges/Range-mutations-normalize.html	5/6	gap: normalize() collapses a range at a trailing empty text node to a position in the parent assert_equals: expected Element node <div>a</div> bu
+dom/ranges/Range-mutations-normalize.html	6/6
 dom/ranges/Range-mutations-removeChild.html	20/20
 dom/ranges/Range-mutations-replaceChild.html	60/60
 dom/ranges/Range-mutations-replaceData.html	1146/1146
@@ -912,7 +912,7 @@ fetch/api/basic/split-byte-order-mark.any.html	0/5	server
 fetch/api/basic/stream-response.any.html	0/2	server
 fetch/api/basic/stream-safe-creation.any.html	63/63
 fetch/api/basic/text-utf8.any.html	20/30	server
-fetch/api/basic/url-parsing.sub.html	2/3	server
+fetch/api/basic/url-parsing.sub.html	9/9
 fetch/api/body/formdata.any.html	3/3
 fetch/api/body/mime-type.any.html	20/20
 fetch/api/body/textstream.any.html	4/14	streams
@@ -951,14 +951,14 @@ fetch/api/headers/header-setcookie.any.html	24/24
 fetch/api/headers/header-values-last-event-id.any.html	0/1	server
 fetch/api/headers/header-values-normalize.any.html	2/62	server
 fetch/api/headers/header-values.any.html	6/8	server
-fetch/api/headers/headers-basic.any.html	22/23	gap: Create headers with existing headers with custom iterator assert_equals: expected (string) "test" but got (object) null
+fetch/api/headers/headers-basic.any.html	23/23
 fetch/api/headers/headers-casing.any.html	4/4
 fetch/api/headers/headers-combine.any.html	6/6
 fetch/api/headers/headers-errors.any.html	18/18
-fetch/api/headers/headers-forbidden-override.any.html	84/90	gap: header x-http-method-override is allowed to use value ",TRACE", assert_equals: expected (object) null but got (string) "\",TRACE\","
-fetch/api/headers/headers-no-cors.any.html	1/27	gap: "no-cors" Headers object cannot have accept set to sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
+fetch/api/headers/headers-forbidden-override.any.html	90/90
+fetch/api/headers/headers-no-cors.any.html	27/27
 fetch/api/headers/headers-normalize.any.html	3/3
-fetch/api/headers/headers-record.any.html	9/13	gap: Correct operation ordering with two properties one of which has an invalid name assert_equals: expected 5 but got 6
+fetch/api/headers/headers-record.any.html	13/13
 fetch/api/headers/headers-structure.any.html	8/8
 fetch/api/policies/csp-blocked-worker.html	0/0 error	workers
 fetch/api/policies/csp-blocked.html	0/1	server
@@ -993,23 +993,23 @@ fetch/api/request/request-cache-no-cache.any.html	0/4	server
 fetch/api/request/request-cache-no-store.any.html	0/8	server
 fetch/api/request/request-cache-only-if-cached.any.html	0/14	server
 fetch/api/request/request-cache-reload.any.html	0/12	server
-fetch/api/request/request-clone-readable-stream-body.any.html	0/1	gap: new Request(clone) preserves a ReadableStream body that came from clone() promise_test: Unhandled rejection with value: object "TypeError: S
-fetch/api/request/request-clone.sub.html	2/2
-fetch/api/request/request-constructor-init-body-override.any.html	1/2	gap: Check that the body of a new request can be duplicated from an existing Request object promise_test: Unhandled rejection with value: object
+fetch/api/request/request-clone-readable-stream-body.any.html	1/1
+fetch/api/request/request-clone.sub.html	1/2	server
+fetch/api/request/request-constructor-init-body-override.any.html	2/2
 fetch/api/request/request-consume-empty.any.html	13/14	gap: Consume empty FormData request body as text assert_equals: Resolved value should be empty expected 0 but got 49
 fetch/api/request/request-consume.any.html	45/45
 fetch/api/request/request-disturbed.any.html	9/9
-fetch/api/request/request-error.any.html	19/22	gap: RequestInit's window is not null assert_throws_js: Expect TypeError exception function "() => new Request(...args)" did not throw
-fetch/api/request/request-headers.any.html	51/61	gap: Adding valid request header "User-Agent: OK" assert_equals: expected (string) "OK" but got (object) null
-fetch/api/request/request-init-001.sub.html	51/53	server
+fetch/api/request/request-error.any.html	22/22
+fetch/api/request/request-headers.any.html	61/61
+fetch/api/request/request-init-001.sub.html	50/53	server
 fetch/api/request/request-init-002.any.html	8/8
-fetch/api/request/request-init-003.sub.html	4/4
-fetch/api/request/request-init-contenttype.any.html	16/18	gap: Default Content-Type for Request with ReadableStream body Sending a stream is not supported
+fetch/api/request/request-init-003.sub.html	0/0 error	server
+fetch/api/request/request-init-contenttype.any.html	18/18
 fetch/api/request/request-init-priority.any.html	8/8
-fetch/api/request/request-init-stream.any.html	16/23	gap: Constructing a Request with a stream holds the original object. Sending a stream is not supported
+fetch/api/request/request-init-stream.any.html	23/23
 fetch/api/request/request-keepalive-quota.html	3/6	server
 fetch/api/request/request-keepalive.any.html	2/2
-fetch/api/request/request-structure.any.html	21/24	gap: Check isReloadNavigation attribute assert_true: request has isReloadNavigation attribute expected true got false
+fetch/api/request/request-structure.any.html	24/24
 fetch/api/request/url-encoding.html	2/2
 fetch/api/response/json.any.html	2/2
 fetch/api/response/multi-globals/url-parsing.html	0/1	frames
@@ -1019,19 +1019,19 @@ fetch/api/response/response-body-read-task-handling.html	1/2	streams
 fetch/api/response/response-body-stashed-chunk.html	0/1	server
 fetch/api/response/response-cancel-stream.any.html	7/7
 fetch/api/response/response-clone-iframe.window.html	0/1 error	frames
-fetch/api/response/response-clone.any.html	5/21	server
+fetch/api/response/response-clone.any.html	17/21	server
 fetch/api/response/response-consume-empty.any.html	13/14	gap: Consume empty FormData response body as text assert_equals: Resolved value should be empty expected 0 but got 49
 fetch/api/response/response-consume-stream.any.html	9/15	server
 fetch/api/response/response-consume.html	32/40	server
 fetch/api/response/response-error-from-stream.any.html	14/14
-fetch/api/response/response-error.any.html	9/10	gap: Throws TypeError when responseInit's statusText is Ā assert_throws_js: Expect TypeError exception Ā function "function() { new Response("",
-fetch/api/response/response-form-data.html	11/14	gap: Validate form data - onePartWithTransportPadding promise_test: Unhandled rejection with value: object "TypeError: The body is not valid mult
+fetch/api/response/response-error.any.html	10/10
+fetch/api/response/response-form-data.html	14/14
 fetch/api/response/response-from-stream.any.html	3/3
 fetch/api/response/response-headers-guard.any.html	1/1
 fetch/api/response/response-init-001.any.html	9/9
 fetch/api/response/response-init-002.any.html	8/8
 fetch/api/response/response-init-contenttype.any.html	18/18
-fetch/api/response/response-static-error.any.html	1/2	gap: the 'guard' of the Headers instance should be immutable assert_throws_js: function "function () { headers.append('name', 'value'); }" did no
+fetch/api/response/response-static-error.any.html	2/2
 fetch/api/response/response-static-json.any.html	16/16
 fetch/api/response/response-static-redirect.any.html	11/11
 fetch/api/response/response-stream-bad-chunk.any.html	6/6
@@ -1039,7 +1039,7 @@ fetch/api/response/response-stream-disturbed-1.any.html	12/12
 fetch/api/response/response-stream-disturbed-2.any.html	12/12
 fetch/api/response/response-stream-disturbed-3.any.html	12/12
 fetch/api/response/response-stream-disturbed-4.any.html	12/12
-fetch/api/response/response-stream-disturbed-5.any.html	4/12	gap: Getting a body reader after consuming as blob (body source: fetch) assert_throws_js: function "function () { response.body.getReader(); }" d
+fetch/api/response/response-stream-disturbed-5.any.html	12/12
 fetch/api/response/response-stream-disturbed-6.any.html	5/5
 fetch/api/response/response-stream-disturbed-by-pipe.any.html	0/2	streams
 fetch/api/response/response-stream-with-broken-then.any.html	1/6	server
@@ -1128,7 +1128,7 @@ html/browsers/history/the-location-interface/assign_after_load.html	0/1 error	fr
 html/browsers/history/the-location-interface/assign_before_load.html	0/1 error	frames
 html/browsers/history/the-location-interface/assign_before_load_transient_activation.html	0/2 error	driver
 html/browsers/history/the-location-interface/create-script-set-location.html	0/0 error	driver
-html/browsers/history/the-location-interface/document_location.html	2/4	gap: Attribute getter deduplication assert_not_equals: got disallowed value undefined
+html/browsers/history/the-location-interface/document_location.html	4/4
 html/browsers/history/the-location-interface/location-ancestor-origins-csp-sandbox.sub.html	0/1	frames
 html/browsers/history/the-location-interface/location-ancestor-origins-inactive-document.sub.html	0/2	frames
 html/browsers/history/the-location-interface/location-ancestor-origins-new-object.html	0/1	frames
@@ -1141,26 +1141,26 @@ html/browsers/history/the-location-interface/location-encoding-parse.html	0/3 er
 html/browsers/history/the-location-interface/location-getters-about-blank.html	0/1	frames
 html/browsers/history/the-location-interface/location-hash-about-blank.html	0/1	frames
 html/browsers/history/the-location-interface/location-hash-setter-empty-string.html	1/1
-html/browsers/history/the-location-interface/location-non-configurable-toString-valueOf.html	0/2	gap: 'toString' redefinition with accessor fails assert_own_property: expected property "toString" missing
+html/browsers/history/the-location-interface/location-non-configurable-toString-valueOf.html	2/2
 html/browsers/history/the-location-interface/location-origin-idna.sub.window.html	0/1 error	frames
 html/browsers/history/the-location-interface/location-pathname-setter-question-mark.html	0/1	frames
-html/browsers/history/the-location-interface/location-prevent-extensions.html	0/2	gap: Object.preventExtensions throws a TypeError assert_throws_js: function "() => { Object.preventExtensions(location); }" did not throw
+html/browsers/history/the-location-interface/location-prevent-extensions.html	2/2
 html/browsers/history/the-location-interface/location-protocol-setter-non-broken-weird.html	0/5	frames
 html/browsers/history/the-location-interface/location-protocol-setter-non-broken.html	0/10 error	frames
 html/browsers/history/the-location-interface/location-protocol-setter-sameish.html	0/4	frames
 html/browsers/history/the-location-interface/location-protocol-setter-with-colon.sub.html	1/3	frames
 html/browsers/history/the-location-interface/location-protocol-setter.html	0/48	frames
-html/browsers/history/the-location-interface/location-prototype-no-toString-valueOf.html	2/4	gap: 'toString' accessor property is defined assert_not_own_property: unexpected property "toString" is found on object
+html/browsers/history/the-location-interface/location-prototype-no-toString-valueOf.html	4/4
 html/browsers/history/the-location-interface/location-prototype-setting-cross-origin-domain.sub.html	0/0 error	frames
 html/browsers/history/the-location-interface/location-prototype-setting-cross-origin.sub.html	0/0 error	frames
 html/browsers/history/the-location-interface/location-prototype-setting-goes-cross-origin-domain.sub.html	0/0 error	frames
 html/browsers/history/the-location-interface/location-prototype-setting-same-origin-domain.sub.html	0/0 error	frames
-html/browsers/history/the-location-interface/location-prototype-setting-same-origin.html	4/8	gap: Same-origin: setting the prototype to an empty object via Object.setPrototypeOf should throw a TypeError assert_throws_js: function "() => {
+html/browsers/history/the-location-interface/location-prototype-setting-same-origin.html	8/8
 html/browsers/history/the-location-interface/location-replace-cross-site.html	0/10 error	frames
-html/browsers/history/the-location-interface/location-stringifier.html	3/6	gap: Location stringifier assert_throws_js: function "function() { aObject.toString.call(v); }" did not throw
-html/browsers/history/the-location-interface/location-symbol-toprimitive.html	0/1	gap: Location Symbol.toPrimitive Cannot read properties of undefined (reading 'enumerable')
+html/browsers/history/the-location-interface/location-stringifier.html	4/6	gap: Location stringifier assert_throws_js: function "function() { aObject.toString.call(v); }" did not throw
+html/browsers/history/the-location-interface/location-symbol-toprimitive.html	1/1
 html/browsers/history/the-location-interface/location-tojson.html	1/1
-html/browsers/history/the-location-interface/location-valueof.html	0/1	gap: Location valueOf Cannot read properties of undefined (reading 'enumerable')
+html/browsers/history/the-location-interface/location-valueof.html	1/1
 html/browsers/history/the-location-interface/location_assign.html	2/2
 html/browsers/history/the-location-interface/location_assign_about_blank.html	0/1 error	frames
 html/browsers/history/the-location-interface/location_hash.html	5/6	frames
@@ -1211,20 +1211,20 @@ html/dom/elements/global-attributes/dir-auto-form-associated.window.html	0/22	in
 html/dom/elements/global-attributes/dir-bdi-script.html	0/1	gap: BDI test: Directionality assert_equals: expected "rtl" but got "ltr"
 html/dom/elements/global-attributes/dir-not-changed-text-input-typing.html	0/1	driver
 html/dom/elements/global-attributes/dir-slots-directionality.html	0/17	shadow
-html/dom/elements/global-attributes/document-dir.html	0/3	gap: Markup attribute assert_equals: expected "ltr" but got ""
+html/dom/elements/global-attributes/document-dir.html	3/3
 html/dom/elements/global-attributes/id-attribute.html	17/17
 html/dom/elements/global-attributes/id-name-specialcase.html	5/5
 html/dom/elements/global-attributes/id-name.html	1/1
 html/dom/elements/global-attributes/lang-attribute-document-element-replacement.html	0/1	frames
 html/dom/elements/global-attributes/lang-attribute-shadow.window.html	0/6	shadow
-html/dom/elements/global-attributes/lang-attribute.window.html	0/1	gap: unnamespaced lang attribute only works on elements in the HTML namespace assert_true: child matches en-CA expected true got false
+html/dom/elements/global-attributes/lang-attribute.window.html	1/1
 html/dom/elements/global-attributes/mapped-attribute-adopt-001.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-001.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-002.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-003.html	0/1	gap: The browser will recognize a language declared in the HTTP header, when there is no internal language declaration. assert_equals: expected 1
-html/dom/elements/global-attributes/the-lang-attribute-004.html	0/1	gap: The browser will recognize a language declared in a meta element in the head using http-equiv='Content-Language' content='..' (with a single
+html/dom/elements/global-attributes/the-lang-attribute-004.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-005.html	1/1
-html/dom/elements/global-attributes/the-lang-attribute-006.html	0/1	gap: If there is a conflict between the language declarations in the HTTP header and the Content-Language meta element, the UA will recognize the
+html/dom/elements/global-attributes/the-lang-attribute-006.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-007.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-008.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-009.html	1/1
@@ -1233,21 +1233,21 @@ html/dom/elements/global-attributes/the-lang-attribute-011.html	0/1	gap: If ther
 html/dom/elements/global-attributes/the-translate-attribute-007.html	1/1
 html/dom/elements/global-attributes/the-translate-attribute-008.html	1/1
 html/dom/elements/global-attributes/the-translate-attribute-009.html	1/1
-html/dom/elements/global-attributes/the-translate-attribute-010.html	0/1	gap: If the translate attribute is set to no, javascript will detect the translation mode of elements inside that element with no translate flag
+html/dom/elements/global-attributes/the-translate-attribute-010.html	1/1
 html/dom/elements/global-attributes/the-translate-attribute-011.html	1/1
 html/dom/elements/global-attributes/the-translate-attribute-012.html	1/1
-html/dom/elements/global-attributes/translate-enumerated-ascii-case-insensitive.html	0/1	gap: keyword yes assert_equals: non-ASCII invalid expected false but got true
+html/dom/elements/global-attributes/translate-enumerated-ascii-case-insensitive.html	1/1
 html/dom/elements/global-attributes/translate-inherit-no-parent-element.html	3/5	shadow
-html/dom/elements/global-attributes/translate-non-html-translation-mode.html	2/3	gap: Non-HTML elements inherit their parent's no-translation state assert_false: expected false got true
+html/dom/elements/global-attributes/translate-non-html-translation-mode.html	3/3
 html/dom/elements/images/bypass-cache-revalidation.html	0/1 error	server
 html/dom/elements/name-content-attribute-and-property.html	138/141	frames
 html/dom/elements/the-innertext-and-outertext-properties/dynamic-getter.html	9/9
 html/dom/elements/the-innertext-and-outertext-properties/getter-first-letter-marker-multicol.html	1/1
-html/dom/elements/the-innertext-and-outertext-properties/getter.html	222/274	frames
+html/dom/elements/the-innertext-and-outertext-properties/getter.html	224/274	frames
 html/dom/elements/the-innertext-and-outertext-properties/innertext-setter.html	126/126
 html/dom/elements/the-innertext-and-outertext-properties/innertext-svg-never-rendered.html	6/7	svg
-html/dom/elements/the-innertext-and-outertext-properties/innertext-whitespace-pre-line.html	0/2	gap: innerText should be the same for the pre-line and pre examples assert_equals: expected "one\ntwo\nthree\nfour" but got "one two three four"
-html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-spaces.html	1/79	gap: Leading white-space should not appear if white-spaces are collapsible assert_equals: expected " abc" but got "abc"
+html/dom/elements/the-innertext-and-outertext-properties/innertext-whitespace-pre-line.html	2/2
+html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-spaces.html	894/948	gap: Leading white-space should not appear if white-spaces are collapsible assert_equals: expected " abc" but got "abc"
 html/dom/elements/the-innertext-and-outertext-properties/innertext-zero-size-svg.html	0/3	svg
 html/dom/elements/the-innertext-and-outertext-properties/multiple-text-nodes.window.html	1/1
 html/dom/elements/the-innertext-and-outertext-properties/outertext-setter.html	43/43
@@ -1282,7 +1282,7 @@ html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/fo
 html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/focus-tabindex-zero.html	0/1	driver
 html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/tabindex-getter-frame.html	3/8 error	frames
 html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/tabindex-getter.html	0/0 error	frames
-html/interaction/focus/tab-table-caption.html	0/6	driver
+html/interaction/focus/tab-table-caption.html	0/12	driver
 html/interaction/focus/tabindex-focus-flag.html	31/35	frames
 html/interaction/focus/the-autofocus-attribute/autofocus-area.html	0/1	frames
 html/interaction/focus/the-autofocus-attribute/autofocus-dialog.html	0/2	frames
@@ -1323,7 +1323,7 @@ html/semantics/forms/constraints/form-validation-reportValidity.html	128/130	gap
 html/semantics/forms/constraints/form-validation-validate.html	8/8
 html/semantics/forms/constraints/form-validation-validity-badInput.html	11/11
 html/semantics/forms/constraints/form-validation-validity-customError.html	8/8
-html/semantics/forms/constraints/form-validation-validity-patternMismatch.html	78/85	gap: [INPUT in TEXT status] Invalid `v` regular expression gets ignored assert_false: The validity.patternMismatch should be false. expected fals
+html/semantics/forms/constraints/form-validation-validity-patternMismatch.html	85/85
 html/semantics/forms/constraints/form-validation-validity-rangeOverflow-weekmonth.html	19/19
 html/semantics/forms/constraints/form-validation-validity-rangeOverflow.html	49/49
 html/semantics/forms/constraints/form-validation-validity-rangeUnderflow-weekmonth.html	19/19
@@ -1334,28 +1334,28 @@ html/semantics/forms/constraints/form-validation-validity-tooLong.html	63/63
 html/semantics/forms/constraints/form-validation-validity-tooShort.html	63/63
 html/semantics/forms/constraints/form-validation-validity-typeMismatch.html	11/11
 html/semantics/forms/constraints/form-validation-validity-valid-weekmonth.html	8/8
-html/semantics/forms/constraints/form-validation-validity-valid.html	31/35	gap: [INPUT in CHECKBOX status] validity.valid must be false if validity.valueMissing is true assert_false: The validity.valid should be false, w
+html/semantics/forms/constraints/form-validation-validity-valid.html	34/35	gap: [INPUT in CHECKBOX status] validity.valid must be false if validity.valueMissing is true assert_false: The validity.valid should be false, w
 html/semantics/forms/constraints/form-validation-validity-valueMissing-weekmonth.html	19/19
-html/semantics/forms/constraints/form-validation-validity-valueMissing.html	72/80	gap: [INPUT in CHECKBOX status] The checked attribute is false assert_true: The validity.valueMissing should be true, when control is disabled. e
+html/semantics/forms/constraints/form-validation-validity-valueMissing.html	76/80	gap: [INPUT in CHECKBOX status] The checked attribute is false assert_true: The validity.valueMissing should be true, when control is disabled. e
 html/semantics/forms/constraints/form-validation-willValidate-datalist.html	17/17
-html/semantics/forms/constraints/form-validation-willValidate.html	70/73	gap: [INPUT in COLOR status] Must be barred from the constraint validation if it is readonly assert_false: The willValidate attribute should be f
+html/semantics/forms/constraints/form-validation-willValidate.html	73/73
 html/semantics/forms/constraints/input-maxlength-emoji.html	0/1	gap: Emoji gets truncated due to maxlength attribute undefined is not a function
 html/semantics/forms/constraints/input-number-validity-dynamic-value-no-change.html	1/1
 html/semantics/forms/constraints/input-pattern-dynamic-value.html	1/1
 html/semantics/forms/constraints/inputwillvalidate.html	2/2
-html/semantics/forms/constraints/radio-group-valueMissing.html	0/2	gap: valueMissing is true for all group members when checked group member is removed assert_equals: expected true but got false
-html/semantics/forms/constraints/radio-valueMissing.html	4/6	gap: One of the radios is required, but none checked assert_true: The radio4.validity.valueMissing should be true expected true got false
+html/semantics/forms/constraints/radio-group-valueMissing.html	2/2
+html/semantics/forms/constraints/radio-valueMissing.html	6/6
 html/semantics/forms/constraints/using-form-attribute.html	1/1
 html/semantics/forms/customizable-combobox/customizable-combobox-option-attributes.html	0/1	driver
 html/semantics/forms/form-control-infrastructure/association.window.html	1/1
 html/semantics/forms/form-control-infrastructure/form-attribute-tree-mutations.html	3/8	shadow
 html/semantics/forms/form-control-infrastructure/form-named-items-non-descendant.html	1/4	gap: Elements the parser associates with a form that isn't their ancestor are added to the form's named items after a lookup assert_equals: expec
-html/semantics/forms/form-control-infrastructure/form-removal-resets-form-owner.html	1/12	gap: Removing a form resets the form owner of parser-associated controls that stay in the document assert_equals: input is associated with the fo
-html/semantics/forms/form-control-infrastructure/form.html	15/17	gap: label-in-table-with-control.form assert_equals: Sanity check: label.control.form expected Element node <form id="form3"></form> but got null
+html/semantics/forms/form-control-infrastructure/form-removal-resets-form-owner.html	10/12	gap: Removing a form resets the form owner of parser-associated controls that stay in the document assert_equals: input is associated with the fo
+html/semantics/forms/form-control-infrastructure/form.html	17/17
 html/semantics/forms/form-control-infrastructure/form_attribute.html	100/100
-html/semantics/forms/form-control-infrastructure/form_owner_and_table.html	0/1	gap: Form element and form controls nested inside a table are correctly handled assert_equals: input1's form owner must be form2 as per the parsi
+html/semantics/forms/form-control-infrastructure/form_owner_and_table.html	1/1
 html/semantics/forms/form-control-infrastructure/form_owner_and_table_2.html	1/1
-html/semantics/forms/form-control-infrastructure/form_owner_and_table_3.html	0/1	gap: parser inserted flag is not reset by insertions with the owner form, but reset by by removal from the owner form assert_equals: expected Ele
+html/semantics/forms/form-control-infrastructure/form_owner_and_table_3.html	1/1
 html/semantics/forms/form-control-infrastructure/parser-reparented-open-element.html	1/2	gap: Elements parsed into an open container reparented elsewhere in the same document stay associated with the open form assert_equals: input.for
 html/semantics/forms/form-submission-0/FormDataEvent.window.html	0/2	gap: Failing FormDataEvent constructor assert_throws_js: Calling FormDataEvent constructor without 'new' must throw function "() => { FormDataEve
 html/semantics/forms/form-submission-0/SubmitEvent.window.html	5/7	shadow
@@ -1399,23 +1399,23 @@ html/semantics/forms/form-submission-target/form-target-blank-useractivation-mul
 html/semantics/forms/form-submission-target/form-target-blank-useractivation.html	0/3	driver
 html/semantics/forms/form-submission-target/form-target-iframe.html	0/1 error	frames
 html/semantics/forms/form-submission-target/form-target-request-header.html	0/1 error	server
-html/semantics/forms/form-submission-target/rel-base-target.html	0/7	channel
-html/semantics/forms/form-submission-target/rel-button-target.html	0/7	channel
-html/semantics/forms/form-submission-target/rel-form-target.html	0/7	channel
-html/semantics/forms/form-submission-target/rel-input-target.html	0/7	channel
+html/semantics/forms/form-submission-target/rel-base-target.html	0/7 error	channel
+html/semantics/forms/form-submission-target/rel-button-target.html	0/7 error	channel
+html/semantics/forms/form-submission-target/rel-form-target.html	0/7 error	channel
+html/semantics/forms/form-submission-target/rel-input-target.html	0/7 error	channel
 html/semantics/forms/historical-search-event.html	0/1	driver
 html/semantics/forms/historical.html	14/15 error	frames
 html/semantics/forms/input-change-event-properties.html	0/11	driver
 html/semantics/forms/resetting-a-form/reset-event.html	1/1
 html/semantics/forms/resetting-a-form/reset-form-2.html	1/1
 html/semantics/forms/resetting-a-form/reset-form-event-realm.html	0/1	frames
-html/semantics/forms/resetting-a-form/reset-form.html	9/12	gap: Resetting <output> by calling the reset() method assert_equals: The textContent of the output element should be reset. expected (undefined)
-html/semantics/forms/setCustomValidity-normalize-newlines.html	0/1	gap: setCustomValidity should normalize newlines from the given error message assert_equals: expected "First line\nSecond line\nThird line\nFourt
+html/semantics/forms/resetting-a-form/reset-form.html	12/12
+html/semantics/forms/setCustomValidity-normalize-newlines.html	1/1
 html/semantics/forms/textfieldselection/defaultSelection.html	6/6
 html/semantics/forms/textfieldselection/select-event.html	119/270 error	gap: input type search: setRangeText() twice in disconnected node (must fire select only once) Test timed out
 html/semantics/forms/textfieldselection/selection-after-content-change.html	18/18
 html/semantics/forms/textfieldselection/selection-not-application-textarea.html	1/1
-html/semantics/forms/textfieldselection/selection-not-application.html	63/71	gap: selectionStart on an input[type=] returns null assert_equals: expected (object) null but got (number) 0
+html/semantics/forms/textfieldselection/selection-not-application.html	262/262
 html/semantics/forms/textfieldselection/selection-preserved-after-text-password-type-change.html	0/6	driver
 html/semantics/forms/textfieldselection/selection-set-value-after-focus.html	0/1	driver
 html/semantics/forms/textfieldselection/selection-start-end-extra.html	9/11	gap: Removing child nodes in non-dirty textarea should make selection{Start,End} 0 assert_equals: selectionStart after appendChild expected 0 but
@@ -1430,7 +1430,7 @@ html/semantics/forms/the-button-element/button-activate-keyup-prevented.html	0/1
 html/semantics/forms/the-button-element/button-activate.html	0/1 error	frames
 html/semantics/forms/the-button-element/button-checkvalidity.html	1/1
 html/semantics/forms/the-button-element/button-click-resets-with-commandfor.html	3/3
-html/semantics/forms/the-button-element/button-click-submits-with-commandfor.html	3/6	newer
+html/semantics/forms/the-button-element/button-click-submits-with-commandfor.html	6/6
 html/semantics/forms/the-button-element/button-click-submits.html	12/12
 html/semantics/forms/the-button-element/button-events.html	9/9
 html/semantics/forms/the-button-element/button-labels.html	1/1
@@ -1441,7 +1441,7 @@ html/semantics/forms/the-button-element/button-submit-remove-children-jssubmit.h
 html/semantics/forms/the-button-element/button-submit-remove-children.html	0/1 error	frames
 html/semantics/forms/the-button-element/button-submit-remove-jssubmit.html	0/1 error	frames
 html/semantics/forms/the-button-element/button-type-enumerated-ascii-case-insensitive.html	2/2
-html/semantics/forms/the-button-element/button-type.html	3/5	gap: a button in auto state with a command or commandfor attribute should return button type assert_equals: expected "button" but got "submit"
+html/semantics/forms/the-button-element/button-type.html	4/5	gap: a button in auto state with a command or commandfor attribute should return button type assert_equals: expected "button" but got "submit"
 html/semantics/forms/the-button-element/button-untrusted-key-event.html	6/6
 html/semantics/forms/the-button-element/button-validation.html	6/6
 html/semantics/forms/the-button-element/button-validationmessage.html	1/1
@@ -1476,8 +1476,8 @@ html/semantics/forms/the-form-element/form-elements-nameditem-01.html	3/3
 html/semantics/forms/the-form-element/form-elements-nameditem-02.html	1/1
 html/semantics/forms/the-form-element/form-elements-sameobject.html	1/1
 html/semantics/forms/the-form-element/form-indexed-element-shadow.html	0/1	shadow
-html/semantics/forms/the-form-element/form-indexed-element.html	1/2	gap: Trying to delete an indexed property name should never work assert_throws_js: function "function() { "use strict"; delete form[0]; }" did no
-html/semantics/forms/the-form-element/form-indexed-property-names.html	0/1	gap: form indexed property names assert_array_equals: lengths differ, expected array ["0", "1", "2"] length 3, got [] length 0
+html/semantics/forms/the-form-element/form-indexed-element.html	2/2
+html/semantics/forms/the-form-element/form-indexed-property-names.html	1/1
 html/semantics/forms/the-form-element/form-length.html	1/1
 html/semantics/forms/the-form-element/form-nameditem.html	13/17	gap: Named elements should override builtins assert_equals: expected (object) Element node <input type="radio" name="addEventListener"></input> b
 html/semantics/forms/the-form-element/form-requestsubmit.html	8/10 error	frames
@@ -1493,7 +1493,7 @@ html/semantics/forms/the-input-element/checkbox-click-events.html	4/4
 html/semantics/forms/the-input-element/checkbox.html	6/6
 html/semantics/forms/the-input-element/click-user-gesture.html	0/14	driver
 html/semantics/forms/the-input-element/clone.html	19/19
-html/semantics/forms/the-input-element/cloning-steps.html	46/68	gap: input[type=button] element's indeterminateness should be cloned assert_equals: expected true but got false
+html/semantics/forms/the-input-element/cloning-steps.html	68/68
 html/semantics/forms/the-input-element/color-attributes.window.html	0/2	newer
 html/semantics/forms/the-input-element/color.html	26/28	gap: Valid color: AccentColor assert_equals: expected "rgb(0, 0, 0)" but got "#000000"
 html/semantics/forms/the-input-element/color.window.html	24/196	gap: Testing the empty string with color space 'limited-srgb' and without alpha (value) Colors do not match. Actual: #000000 Expected: color(srgb
@@ -1510,7 +1510,7 @@ html/semantics/forms/the-input-element/email-set-value.html	0/1	driver
 html/semantics/forms/the-input-element/email-value-idn.html	0/4	gap: IDN domain in parser-created email value attribute is converted to ASCII assert_equals: expected "test@xn--exmle-hra.com" but got "test@exäm
 html/semantics/forms/the-input-element/email.html	7/8	gap: When the multiple attribute is set, the user agent must run the value sanitization algorithm assert_equals: expected "user1@example.com,user
 html/semantics/forms/the-input-element/files.html	22/24	gap: setting <input type=file>.files assert_equals: FileList should not be copied expected object "[object FileList]" but got object "[object Fil
-html/semantics/forms/the-input-element/focus-dynamic-type-change-on-blur.html	81/81
+html/semantics/forms/the-input-element/focus-dynamic-type-change-on-blur.html	100/100
 html/semantics/forms/the-input-element/focus-dynamic-type-change.html	40/40
 html/semantics/forms/the-input-element/hidden-charset-case-sensitive.html	0/1 error	frames
 html/semantics/forms/the-input-element/hidden.html	9/9
@@ -1525,7 +1525,7 @@ html/semantics/forms/the-input-element/input-seconds-leading-zeroes.html	12/12
 html/semantics/forms/the-input-element/input-setcustomvalidity.html	1/1
 html/semantics/forms/the-input-element/input-step-float.html	1/1
 html/semantics/forms/the-input-element/input-step-realignment.html	1/1
-html/semantics/forms/the-input-element/input-stepdown-02.html	5/6	gap: stepDown() on input with no initial value and positive min value assert_equals: expected "7" but got ""
+html/semantics/forms/the-input-element/input-stepdown-02.html	6/6
 html/semantics/forms/the-input-element/input-stepdown-weekmonth.html	2/2
 html/semantics/forms/the-input-element/input-stepdown.html	5/5
 html/semantics/forms/the-input-element/input-stepup.html	53/53
@@ -1550,8 +1550,8 @@ html/semantics/forms/the-input-element/input-valueasdate.html	30/30
 html/semantics/forms/the-input-element/input-valueasnumber-invalidstateerr.html	1/1
 html/semantics/forms/the-input-element/input-valueasnumber-nan.html	1/1
 html/semantics/forms/the-input-element/input-valueasnumber-stepping.html	7/7
-html/semantics/forms/the-input-element/input-valueasnumber-typeerror.html	2/4	gap: valueAsNumber = Infinity (input type does not apply) assert_throws_js: function "() => input.valueAsNumber = value" threw object "InvalidSta
-html/semantics/forms/the-input-element/input-valueasnumber.html	65/66	gap: valueAsNumber setter on type time (actual valueAsNumber: 2.734333707189448e+26, expected value: 10:54:10.944) assert_equals: expected "10:54
+html/semantics/forms/the-input-element/input-valueasnumber-typeerror.html	4/4
+html/semantics/forms/the-input-element/input-valueasnumber.html	66/66
 html/semantics/forms/the-input-element/input-whitespace.html	0/1	driver
 html/semantics/forms/the-input-element/input-width.html	1/1
 html/semantics/forms/the-input-element/input-willvalidate.html	1/1
@@ -1567,7 +1567,7 @@ html/semantics/forms/the-input-element/number.html	34/34
 html/semantics/forms/the-input-element/password-delete-space.html	0/1	driver
 html/semantics/forms/the-input-element/password.html	5/5
 html/semantics/forms/the-input-element/pattern_attribute.html	4/4
-html/semantics/forms/the-input-element/pattern_attribute_v_flag.html	0/3	channel
+html/semantics/forms/the-input-element/pattern_attribute_v_flag.html	1/3	channel
 html/semantics/forms/the-input-element/radio-click-events.html	4/4
 html/semantics/forms/the-input-element/radio-disconnected-group-owner.html	5/8	shadow
 html/semantics/forms/the-input-element/radio-double-activate-pseudo.html	0/1	driver
@@ -1576,12 +1576,12 @@ html/semantics/forms/the-input-element/radio-focus-navigation-disabled.html	0/1	
 html/semantics/forms/the-input-element/radio-focus-navigation-group-first-focus.html	0/1	driver
 html/semantics/forms/the-input-element/radio-focus-navigation-group-focusable-focus.html	0/2	driver
 html/semantics/forms/the-input-element/radio-focused-and-scrolled-into-view.html	0/1	driver
-html/semantics/forms/the-input-element/radio-form-owner-reset.html	3/7	gap: Changing the form attribute reassociates a radio without joining the ownerless group assert_false: The destination group's radio is unchecke
-html/semantics/forms/the-input-element/radio-form-owner.html	0/1	gap: Adding checked radio button to a form updates radio buttons in same group assert_false: expected false got true
+html/semantics/forms/the-input-element/radio-form-owner-reset.html	5/7	gap: Changing the form attribute reassociates a radio without joining the ownerless group assert_false: The destination group's radio is unchecke
+html/semantics/forms/the-input-element/radio-form-owner.html	1/1
 html/semantics/forms/the-input-element/radio-groupname-case.html	7/7
 html/semantics/forms/the-input-element/radio-input-cancel.html	2/2
 html/semantics/forms/the-input-element/radio-keyboard-navigation-order.html	0/1	driver
-html/semantics/forms/the-input-element/radio-morphed.html	0/1	gap: Setting type attribute must unset checkedness of other elements assert_false: expected false got true
+html/semantics/forms/the-input-element/radio-morphed.html	1/1
 html/semantics/forms/the-input-element/radio-multiple-selected.html	1/1
 html/semantics/forms/the-input-element/radio.html	12/12
 html/semantics/forms/the-input-element/range-2.html	5/5
@@ -1589,7 +1589,7 @@ html/semantics/forms/the-input-element/range-drag-after-selection.html	0/2	drive
 html/semantics/forms/the-input-element/range-remove-on-mousedown.html	0/2	driver
 html/semantics/forms/the-input-element/range.html	24/25	gap: range overflow styles assert_equals: expected "visible" but got ""
 html/semantics/forms/the-input-element/required_attribute.html	1/1
-html/semantics/forms/the-input-element/reset.html	5/6	gap: reset button resets controls associated with their form using the form element pointer assert_equals: expected "foobar" but got "barfoo"
+html/semantics/forms/the-input-element/reset.html	6/6
 html/semantics/forms/the-input-element/search_input.html	2/2
 html/semantics/forms/the-input-element/selection-pointer.html	0/21	driver
 html/semantics/forms/the-input-element/selection-weekmonth.html	6/6
@@ -1622,40 +1622,40 @@ html/semantics/forms/the-label-element/forward-focus-to-associated-element.html	
 html/semantics/forms/the-label-element/label-attributes.sub.html	15/20 error	frames
 html/semantics/forms/the-label-element/label-forwarded-click-pointer-properties.html	0/2	driver
 html/semantics/forms/the-label-element/label-inside-anchor.html	1/1
-html/semantics/forms/the-label-element/labelable-elements.html	23/26	gap: Check if the progress element can access 'labels' Cannot read properties of undefined (reading 'length')
+html/semantics/forms/the-label-element/labelable-elements.html	26/26
 html/semantics/forms/the-label-element/labels-live-attribute-changes.html	1/1
 html/semantics/forms/the-label-element/labels-live-label-removal.html	1/1
 html/semantics/forms/the-label-element/proxy-click-to-associated-element.html	3/3
-html/semantics/forms/the-legend-element/HTMLLegendElement.html	0/3	gap: The legend.form return null when it has no fieldset parent assert_equals: The legend.form return null if it has no fieldset parent. expected
-html/semantics/forms/the-legend-element/legend-form.html	0/2	gap: Check if legend.form returns its parent when it's inside a fieldset assert_equals: expected (object) Element node <form id="testformWithFiel
+html/semantics/forms/the-legend-element/HTMLLegendElement.html	3/3
+html/semantics/forms/the-legend-element/legend-form.html	2/2
 html/semantics/forms/the-meter-element/meter-leading-plus-sign.html	12/12
 html/semantics/forms/the-meter-element/meter.html	50/50
 html/semantics/forms/the-optgroup-element/optgroup-label-legend.html	1/1
 html/semantics/forms/the-optgroup-element/optgroup-removal.window.html	1/1
-html/semantics/forms/the-option-element/option-element-constructor.html	8/11	gap: Option constructor handles selectedness correctly when specified with defaultSelected only assert_false: expected false got true
+html/semantics/forms/the-option-element/option-element-constructor.html	11/11
 html/semantics/forms/the-option-element/option-form.html	1/1
 html/semantics/forms/the-option-element/option-index.html	4/4
-html/semantics/forms/the-option-element/option-label.html	10/12	gap: Single child, empty label assert_equals: expected "" but got "child"
+html/semantics/forms/the-option-element/option-label.html	12/12
 html/semantics/forms/the-option-element/option-selected.html	3/3
 html/semantics/forms/the-option-element/option-text-backslash.html	1/1
-html/semantics/forms/the-option-element/option-text-image.html	6/13	gap: option.text excludes image alternative text and skips image descendants assert_equals: expected "beforeafter" but got "beforeimage textafter
+html/semantics/forms/the-option-element/option-text-image.html	13/13
 html/semantics/forms/the-option-element/option-text-label.html	2/2
-html/semantics/forms/the-option-element/option-text-recurse.html	8/11	svg
-html/semantics/forms/the-option-element/option-text-setter.html	0/1	gap: Verify that using HTMLOptionElement.text setter does not update the existing text child node. assert_equals: Verify that after setting to em
+html/semantics/forms/the-option-element/option-text-recurse.html	10/11	svg
+html/semantics/forms/the-option-element/option-text-setter.html	1/1
 html/semantics/forms/the-option-element/option-text-spaces.html	50/50
 html/semantics/forms/the-option-element/option-value.html	12/12
-html/semantics/forms/the-output-element/mutations.window.html	2/6	gap: Descendant mutations and output.value and .defaultValue assert_equals: .defaultValue start expected (string) "" but got (undefined) undefine
+html/semantics/forms/the-output-element/mutations.window.html	6/6
 html/semantics/forms/the-output-element/output-setcustomvalidity.html	2/2
 html/semantics/forms/the-output-element/output-validity.html	1/1
-html/semantics/forms/the-output-element/output.html	1/2	gap: output value and defaultValue assert_equals: defaultValue should be empty expected (string) "" but got (undefined) undefined
+html/semantics/forms/the-output-element/output.html	2/2
 html/semantics/forms/the-progress-element/progress-2.html	4/4
 html/semantics/forms/the-progress-element/progress-max-setting.html	1/1
 html/semantics/forms/the-progress-element/progress.html	11/11
 html/semantics/forms/the-progress-element/progress.window.html	2/2
 html/semantics/forms/the-progress-element/serialization-regression-test.html	1/1
-html/semantics/forms/the-select-element/common-HTMLOptionsCollection-add.html	0/3	gap: if before and node are the same element nothing should be done undefined is not a function
+html/semantics/forms/the-select-element/common-HTMLOptionsCollection-add.html	3/3
 html/semantics/forms/the-select-element/common-HTMLOptionsCollection-namedItem.html	6/6
-html/semantics/forms/the-select-element/common-HTMLOptionsCollection.html	2/8	gap: Changing the length adds new nodes; The number of new nodes = new length minus old length assert_equals: Number of nodes in collection shoul
+html/semantics/forms/the-select-element/common-HTMLOptionsCollection.html	8/8
 html/semantics/forms/the-select-element/customizable-select-listbox/customizable-select-listbox-keyboard-behavior.optional.html	0/4	newer
 html/semantics/forms/the-select-element/customizable-select-listbox/customizable-select-listbox-mouse-behavior.html	0/4	newer
 html/semantics/forms/the-select-element/customizable-select-listbox/select-listbox-home-end-pagedown-pageup.optional.html	0/2	newer
@@ -1672,14 +1672,14 @@ html/semantics/forms/the-select-element/customizable-select/checkmark-animation.
 html/semantics/forms/the-select-element/customizable-select/nested-options.html	2/3	newer
 html/semantics/forms/the-select-element/customizable-select/option-color-inheritance.html	1/1
 html/semantics/forms/the-select-element/customizable-select/option-disabled-invalid-nesting.html	1/1
-html/semantics/forms/the-select-element/customizable-select/option-disabled-optgroup-wrapper.html	0/3	newer
-html/semantics/forms/the-select-element/customizable-select/option-disabled-optgroup.html	3/6	newer
-html/semantics/forms/the-select-element/customizable-select/option-form-ancestor-select.html	0/2	newer
-html/semantics/forms/the-select-element/customizable-select/option-list-wrapped-optgroup.html	1/2	newer
-html/semantics/forms/the-select-element/customizable-select/option-list.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/option-selectedness-wrapper.html	3/32	newer
+html/semantics/forms/the-select-element/customizable-select/option-disabled-optgroup-wrapper.html	3/3
+html/semantics/forms/the-select-element/customizable-select/option-disabled-optgroup.html	4/6	newer
+html/semantics/forms/the-select-element/customizable-select/option-form-ancestor-select.html	2/2
+html/semantics/forms/the-select-element/customizable-select/option-list-wrapped-optgroup.html	2/2
+html/semantics/forms/the-select-element/customizable-select/option-list.html	1/1
+html/semantics/forms/the-select-element/customizable-select/option-selectedness-wrapper.html	26/32	newer
 html/semantics/forms/the-select-element/customizable-select/picker-icon-animation.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/placeholder-label-option-wrapper.html	2/5	newer
+html/semantics/forms/the-select-element/customizable-select/placeholder-label-option-wrapper.html	3/5	newer
 html/semantics/forms/the-select-element/customizable-select/select-accessibility-minimum-target-size.html	0/6	newer
 html/semantics/forms/the-select-element/customizable-select/select-anchor-regression.html	0/1	newer
 html/semantics/forms/the-select-element/customizable-select/select-arrow-keys-picker-closed.optional.html	0/5	newer
@@ -1707,7 +1707,7 @@ html/semantics/forms/the-select-element/customizable-select/select-optgroup-arro
 html/semantics/forms/the-select-element/customizable-select/select-optgroup-tabindex-focus.html	0/1	newer
 html/semantics/forms/the-select-element/customizable-select/select-option-arrow-scroll.optional.html	0/2	newer
 html/semantics/forms/the-select-element/customizable-select/select-option-hover-styles.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/select-options-id.html	0/3	newer
+html/semantics/forms/the-select-element/customizable-select/select-options-id.html	3/3
 html/semantics/forms/the-select-element/customizable-select/select-pagedown-pageup-alternative.optional.html	0/3	newer
 html/semantics/forms/the-select-element/customizable-select/select-parsing.html	17/17
 html/semantics/forms/the-select-element/customizable-select/select-pick-option-dirtiness.html	0/2	newer
@@ -1756,40 +1756,40 @@ html/semantics/forms/the-select-element/customizable-select/selectedcontent-rest
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-subtree-mutations.html	0/3	newer
 html/semantics/forms/the-select-element/customizable-select/selectedcontent.html	0/11	newer
 html/semantics/forms/the-select-element/customizable-select/switch-picker-appearance.html	0/9	newer
-html/semantics/forms/the-select-element/inserted-or-removed.html	4/5	gap: If an OPTION says it is selected, it should be selected after it is inserted. assert_equals: expected "B" but got "C"
+html/semantics/forms/the-select-element/inserted-or-removed.html	5/5
 html/semantics/forms/the-select-element/option-selectedness-script-mutation.html	5/5
-html/semantics/forms/the-select-element/options-length-too-large.html	3/5	gap: select options.length too large 3 assert_equals: Length of <select> should be 100,000 expected 100000 but got 3
-html/semantics/forms/the-select-element/select-add-optgroup.html	0/1	gap: select.add() with an index should work when the target is inside an optgroup. undefined is not a function
+html/semantics/forms/the-select-element/options-length-too-large.html	5/5
+html/semantics/forms/the-select-element/select-add-optgroup.html	1/1
 html/semantics/forms/the-select-element/select-add.html	2/2
 html/semantics/forms/the-select-element/select-ancestor-subtree-removal.html	3/3
 html/semantics/forms/the-select-element/select-ask-for-reset.html	4/4
-html/semantics/forms/the-select-element/select-attribute-change-reset.html	7/8	gap: Removing a select's multiple attribute keeps the first selected option. assert_true: The first selected option should stay selected. expecte
+html/semantics/forms/the-select-element/select-attribute-change-reset.html	8/8
 html/semantics/forms/the-select-element/select-click-does-not-open-picker.html	1/1
 html/semantics/forms/the-select-element/select-csp-style-src-attr.html	1/1
 html/semantics/forms/the-select-element/select-defineProperty.html	1/1
 html/semantics/forms/the-select-element/select-insertion-inherited-style.html	3/3
 html/semantics/forms/the-select-element/select-listbox-touch.optional.html	0/1	newer
 html/semantics/forms/the-select-element/select-multiple-resize-does-not-autoscroll.html	0/1	driver
-html/semantics/forms/the-select-element/select-multiple.html	2/3	gap: Removing multiple attribute reduces the number of selected OPTIONs to 1 Cannot set properties of null (setting 'selected')
+html/semantics/forms/the-select-element/select-multiple.html	3/3
 html/semantics/forms/the-select-element/select-named-getter.html	3/4	gap: Empty string name assert_equals: expected null but got Element node <option id="">D</option>
 html/semantics/forms/the-select-element/select-placeholder-label-option.html	4/4
 html/semantics/forms/the-select-element/select-pseudo-open-picker-hidden.html	0/4	driver
-html/semantics/forms/the-select-element/select-remove.html	3/4	gap: select.options.remove(n) should work undefined is not a function
+html/semantics/forms/the-select-element/select-remove.html	4/4
 html/semantics/forms/the-select-element/select-restore-invalid-option.html	0/1 error	driver
 html/semantics/forms/the-select-element/select-selectedOptions-and-selected.html	1/1
 html/semantics/forms/the-select-element/select-selectedOptions-and-value.html	1/1
-html/semantics/forms/the-select-element/select-selectedOptions-nesting.window.html	7/11	gap: <select><div><optgroup><div> containing <option><option selected> assert_equals: expected 1 but got 0
-html/semantics/forms/the-select-element/select-selectedOptions.html	7/10	gap: .selectedOptions should always return the same value - [SameObject] assert_equals: expected object "[object HTMLCollection]" but got object
+html/semantics/forms/the-select-element/select-selectedOptions-nesting.window.html	11/11
+html/semantics/forms/the-select-element/select-selectedOptions.html	10/10
 html/semantics/forms/the-select-element/select-setcustomvalidity.html	1/1
-html/semantics/forms/the-select-element/select-setter-dirtiness.html	6/7	gap: The selectedIndex setter of HTMLOptionsCollection sets the dirtiness of the option it selects assert_equals: expected "banana" but got "appl
+html/semantics/forms/the-select-element/select-setter-dirtiness.html	7/7
 html/semantics/forms/the-select-element/select-user-selection-dirtiness.html	0/4	driver
-html/semantics/forms/the-select-element/select-validity-attributes.html	2/3	gap: Removing the multiple attribute when no option is selected assert_equals: expected 0 but got -1
-html/semantics/forms/the-select-element/select-validity-nested-options.html	1/6	gap: Inserting and removing a selected option inside a wrapper element assert_equals: expected "a" but got ""
+html/semantics/forms/the-select-element/select-validity-attributes.html	3/3
+html/semantics/forms/the-select-element/select-validity-nested-options.html	4/6	gap: Inserting and removing a selected option inside a wrapper element assert_equals: expected "a" but got ""
 html/semantics/forms/the-select-element/select-validity-option-descendants.html	3/4	gap: Moving text into and out of a descendant of the placeholder label option undefined is not a function
 html/semantics/forms/the-select-element/select-validity.html	6/6
-html/semantics/forms/the-select-element/select-value.html	3/4	gap: option is child of div assert_equals: expected "1" but got ""
+html/semantics/forms/the-select-element/select-value.html	4/4
 html/semantics/forms/the-select-element/select-willvalidate-readonly-attribute.html	1/1
-html/semantics/forms/the-select-element/selected-index.html	0/14	server
+html/semantics/forms/the-select-element/selected-index.html	14/14
 html/semantics/forms/the-select-element/show-picker-being-cv-hidden.html	0/1	driver
 html/semantics/forms/the-select-element/show-picker-being-rendered.html	0/1	driver
 html/semantics/forms/the-select-element/show-picker-cross-origin-iframe.html	0/4 error	frames
@@ -2369,7 +2369,7 @@ html/webappapis/scripting/event-loops/document-without-browsing-context-parsing.
 html/webappapis/scripting/event-loops/document-without-browsing-context.window.html	5/7	nonce
 html/webappapis/scripting/event-loops/microtask_after_raf.html	1/1
 html/webappapis/scripting/event-loops/microtask_after_script.html	1/1
-html/webappapis/scripting/event-loops/microtask_before_prepare_the_script_element-01.html	0/1	gap: Microtask before prepare-the-script-element steps assert_false: Classic script should not run expected false got true
+html/webappapis/scripting/event-loops/microtask_before_prepare_the_script_element-01.html	1/1
 html/webappapis/scripting/event-loops/new-scroll-event-dispatched-at-next-updating-rendering-time.html	0/1	frames
 html/webappapis/scripting/event-loops/opaque-origin-same-agent.window.html	0/3	frames
 html/webappapis/scripting/event-loops/raf-from-animation-event-serviced-in-same-rendering-update.html	0/1	animation
@@ -2699,7 +2699,7 @@ resize-observer/zoom.html	0/1	layout
 url/IdnaTestV2-removed.any.html	14/21	idna
 url/IdnaTestV2.any.html	1701/2676	idna
 url/a-element-origin.html	437/471	idna
-url/a-element.html	987/990	idna
+url/a-element.html	996/999	idna
 url/data-uri-fragment.html	0/1 error	frames
 url/failure.html	937/1387	frames
 url/historical.any.html	8/8
@@ -2707,13 +2707,13 @@ url/idlharness.any.html	75/77	idl
 url/javascript-urls.window.html	3/6	idna
 url/percent-encoding.window.html	1/19 error	frames
 url/toascii.window.html	487/784	idna
-url/url-constructor.any.html	988/991	idna
+url/url-constructor.any.html	994/997	idna
 url/url-origin.any.html	438/472	gap: Origin parsing: <ws://a@b\c> without base assert_equals: origin expected "ws://b" but got "null"
 url/url-searchparams.any.html	4/4
-url/url-setters-a-area.window.html	535/569	gap: <a>: Setting <http://example.net>.username = '\u{0}\u{1} \u{1f} !"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~\u{7f}\u{80}\u{81}Éé' UTF-8 percent en
+url/url-setters-a-area.window.html	538/572	gap: <a>: Setting <http://example.net>.username = '\u{0}\u{1} \u{1f} !"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~\u{7f}\u{80}\u{81}Éé' UTF-8 percent en
 url/url-setters-lone-surrogates.any.html	5/5
 url/url-setters-stripping.any.html	264/320	gap: Setting pathname with trailing U+0000 (https:) assert_equals: property expected "/test%00" but got "/test"
-url/url-setters.any.html	268/285	gap: URL: Setting <http://example.net>.username = '\u{0}\u{1} \u{1f} !"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~\u{7f}\u{80}\u{81}Éé' UTF-8 percent en
+url/url-setters.any.html	271/288	gap: URL: Setting <http://example.net>.username = '\u{0}\u{1} \u{1f} !"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~\u{7f}\u{80}\u{81}Éé' UTF-8 percent en
 url/url-statics-canparse.any.html	8/8
 url/url-statics-parse.any.html	8/8
 url/url-tojson.any.html	1/1
@@ -2729,18 +2729,18 @@ url/urlsearchparams-set.any.html	2/2
 url/urlsearchparams-size.any.html	4/4
 url/urlsearchparams-sort.any.html	17/17
 url/urlsearchparams-stringifier.any.html	15/15
-webmessaging/Channel_postMessage_Blob.any.html	0/1 error	gap: Test Description: Messages can contain Blobs. null
+webmessaging/Channel_postMessage_Blob.any.html	1/1
 webmessaging/Channel_postMessage_DataCloneErr.any.html	1/1
-webmessaging/Channel_postMessage_clone_port.any.html	0/1	gap: Test Description: Test Description: When the user agent is to clone a port original port, with the clone being owned by owner, it must retur
-webmessaging/Channel_postMessage_clone_port_error.any.html	0/1	channel
+webmessaging/Channel_postMessage_clone_port.any.html	2/2
+webmessaging/Channel_postMessage_clone_port_error.any.html	1/1
 webmessaging/Channel_postMessage_event_properties.any.html	1/1
-webmessaging/Channel_postMessage_ports_readonly_array.any.html	0/1	channel
+webmessaging/Channel_postMessage_ports_readonly_array.any.html	1/1
 webmessaging/Channel_postMessage_target_source.any.html	1/1
-webmessaging/Channel_postMessage_transfer_target_port.any.html	1/3	gap: Transferring the entangled target port detaches it assert_throws_dom: function "() => { structuredClone(null, { transfer: [channel.port2] })
+webmessaging/Channel_postMessage_transfer_target_port.any.html	3/3
 webmessaging/Channel_postMessage_transfer_xsite_incoming_messages.window.html	0/1 error	frames
-webmessaging/Channel_postMessage_with_transfer_entangled.any.html	0/1	gap: An entangled port transferred to the same origin receives messages in order Cannot read properties of undefined
-webmessaging/Channel_postMessage_with_transfer_incoming_messages.any.html	0/1	gap: When transferring a non-enabled port mutiple times, incoming messages sent at various transfer steps are received in order upon enablement.
-webmessaging/Channel_postMessage_with_transfer_outgoing_messages.any.html	0/1	gap: When transferring a port, outgoing messages sent at each transfer step are received in order by the entangled port. Cannot read properties o
+webmessaging/Channel_postMessage_with_transfer_entangled.any.html	1/1
+webmessaging/Channel_postMessage_with_transfer_incoming_messages.any.html	1/1
+webmessaging/Channel_postMessage_with_transfer_outgoing_messages.any.html	1/1
 webmessaging/MessageEvent-trusted.any.html	1/2	workers
 webmessaging/MessageEvent-trusted.window.html	1/1
 webmessaging/MessageEvent.any.html	9/9
@@ -2749,17 +2749,17 @@ webmessaging/MessageEvent_properties.htm	0/1 error	frames
 webmessaging/MessagePort_initial_disabled.any.html	1/1
 webmessaging/MessagePort_onmessage_start.any.html	1/1
 webmessaging/Transferred_objects_unusable.sub.htm	0/1 error	frames
-webmessaging/broadcastchannel/after-navigation.window.html	0/0 error	frames
-webmessaging/broadcastchannel/basics.any.html	0/7	channel
-webmessaging/broadcastchannel/blobs.html	0/2	workers
+webmessaging/broadcastchannel/after-navigation.window.html	0/4 error	frames
+webmessaging/broadcastchannel/basics.any.html	7/7
+webmessaging/broadcastchannel/blobs.html	1/2	workers
 webmessaging/broadcastchannel/cross-origin-redirect.window.html	0/2	frames
 webmessaging/broadcastchannel/cross-origin.html	0/1	server
 webmessaging/broadcastchannel/detached-iframe.html	0/6	frames
-webmessaging/broadcastchannel/inherited-origin.window.html	0/2 error	frames
-webmessaging/broadcastchannel/interface.any.html	0/13	channel
-webmessaging/broadcastchannel/messageerror-listener-gc.html	0/2 error	workers
+webmessaging/broadcastchannel/inherited-origin.window.html	0/6 error	frames
+webmessaging/broadcastchannel/interface.any.html	13/13
+webmessaging/broadcastchannel/messageerror-listener-gc.html	0/2	workers
 webmessaging/broadcastchannel/opaque-origin.html	0/4 error	workers
-webmessaging/broadcastchannel/ordering.html	0/0 error	channel
+webmessaging/broadcastchannel/ordering.html	0/1	channel
 webmessaging/broadcastchannel/origin.window.html	0/1 error	frames
 webmessaging/broadcastchannel/sandbox.html	0/1 error	frames
 webmessaging/broadcastchannel/workers.html	0/10	workers
@@ -2770,7 +2770,7 @@ webmessaging/event.source.htm	0/1 error	frames
 webmessaging/event.source.xorigin.sub.htm	0/1 error	frames
 webmessaging/global-postMessage.html	1/1
 webmessaging/message-channels/basics.any.html	1/1
-webmessaging/message-channels/close.any.html	4/6	gap: Message sent to closed port from transferred port should not arrive. Cannot read properties of undefined
+webmessaging/message-channels/close.any.html	5/6	gap: Message sent to closed port from transferred port should not arrive. Cannot read properties of undefined
 webmessaging/message-channels/cross-document.html	0/1	frames
 webmessaging/message-channels/detach-iframe-during-serialization.window.html	0/1	frames
 webmessaging/message-channels/detached-iframe.window.html	0/2	frames
@@ -2779,8 +2779,8 @@ webmessaging/message-channels/historical.any.html	3/3
 webmessaging/message-channels/implied-start.any.html	1/1
 webmessaging/message-channels/messageerror-listener-gc.html	0/2	workers
 webmessaging/message-channels/no-start.any.html	1/1
-webmessaging/message-channels/transfer-from-closed-port.any.html	0/5	channel
-webmessaging/message-channels/transfer-source-port-during-serialization.any.html	0/2	gap: A getter can transfer the sending port during postMessage() promise_test: Unhandled rejection with value: object "TypeError: Cannot read pro
+webmessaging/message-channels/transfer-from-closed-port.any.html	5/5
+webmessaging/message-channels/transfer-source-port-during-serialization.any.html	2/2
 webmessaging/message-channels/worker-post-after-close.any.html	0/1	workers
 webmessaging/message-channels/worker.any.html	0/1	workers
 webmessaging/messageerror.html	3/3
@@ -2810,12 +2810,12 @@ webmessaging/postMessage_solidus_sorigin.htm	0/1 error	frames
 webmessaging/postMessage_solidus_xorigin.sub.htm	0/1 error	frames
 webmessaging/with-options/broken-origin.html	1/1
 webmessaging/with-options/host-specific-origin.html	1/1
-webmessaging/with-options/message-channel-transferable.html	0/1	channel
+webmessaging/with-options/message-channel-transferable.html	1/1
 webmessaging/with-options/no-target-origin.html	1/1
-webmessaging/with-options/null-transfer.html	0/1	gap: null transfer assert_throws_js: function "() => postMessage('', {transfer: null})" did not throw
+webmessaging/with-options/null-transfer.html	1/1
 webmessaging/with-options/one-arg.html	1/1
 webmessaging/with-options/slash-origin.html	1/1
-webmessaging/with-options/undefined-transferable.html	0/1	gap: undefined as transferable assert_array_equals: value is undefined, expected array
+webmessaging/with-options/undefined-transferable.html	1/1
 webmessaging/with-options/unknown-parameter.html	1/1
 webmessaging/with-ports/001.html	1/1
 webmessaging/with-ports/002.html	1/1
@@ -2836,11 +2836,11 @@ webmessaging/with-ports/018.html	0/1	frames
 webmessaging/with-ports/019.html	0/1	frames
 webmessaging/with-ports/020.html	0/1	frames
 webmessaging/with-ports/021.html	0/1	frames
-webmessaging/with-ports/023.html	0/1	channel
-webmessaging/with-ports/024.html	0/1	channel
-webmessaging/with-ports/025.html	0/1	channel
-webmessaging/with-ports/026.html	0/1	gap: object with length as transferable assert_throws_js: function "function() { postMessage('', '*', {length:1}); }" did not throw
-webmessaging/with-ports/027.html	0/2	channel
+webmessaging/with-ports/023.html	1/1
+webmessaging/with-ports/024.html	1/1
+webmessaging/with-ports/025.html	1/1
+webmessaging/with-ports/026.html	1/1
+webmessaging/with-ports/027.html	2/2
 webmessaging/without-ports/001.html	1/1
 webmessaging/without-ports/002.html	1/1
 webmessaging/without-ports/003.html	1/1
@@ -3185,14 +3185,14 @@ xhr/xmlhttprequest-network-error.htm	0/1	server
 xhr/xmlhttprequest-sync-block-defer-scripts.html	0/1 error	frames
 xhr/xmlhttprequest-sync-block-scripts.html	0/1	sync
 xhr/xmlhttprequest-sync-not-hang-scriptloader.html	0/1 error	frames
-xhr/xmlhttprequest-timeout-aborted.html	0/0 error	server
-xhr/xmlhttprequest-timeout-abortedonmain.html	0/1 error	server
-xhr/xmlhttprequest-timeout-overrides.html	1/1 error	server
-xhr/xmlhttprequest-timeout-overridesexpires.html	1/1 error	server
+xhr/xmlhttprequest-timeout-aborted.html	1/2 error	server
+xhr/xmlhttprequest-timeout-abortedonmain.html	0/2 error	server
+xhr/xmlhttprequest-timeout-overrides.html	2/3 error	server
+xhr/xmlhttprequest-timeout-overridesexpires.html	1/3 error	server
 xhr/xmlhttprequest-timeout-reused.html	0/1 error	server
-xhr/xmlhttprequest-timeout-simple.html	1/1 error	server
-xhr/xmlhttprequest-timeout-synconmain.html	0/0 error	server
-xhr/xmlhttprequest-timeout-twice.html	1/1 error	server
+xhr/xmlhttprequest-timeout-simple.html	2/3 error	server
+xhr/xmlhttprequest-timeout-synconmain.html	1/1 error	server
+xhr/xmlhttprequest-timeout-twice.html	2/3 error	server
 xhr/xmlhttprequest-timeout-worker-aborted.html	0/0 error	workers
 xhr/xmlhttprequest-timeout-worker-overrides.html	0/0 error	workers
 xhr/xmlhttprequest-timeout-worker-overridesexpires.html	0/0 error	workers

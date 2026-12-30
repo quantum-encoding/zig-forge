@@ -98,9 +98,131 @@ pub fn formOf(d: *const Document, id: NodeId) NodeId {
             return if (d.isHtml(c, .form)) c else none;
         return none;
     };
+    if (d.owners.get(id)) |f| return f;
     var at = d.get(id).parent;
     while (at != none) : (at = d.get(at).parent) if (d.isHtml(at, .form)) return at;
     return none;
+}
+
+/// `id` is about to be taken out of its parent. A control the parser gave to a form stays with it
+/// only while both are in one tree.
+pub fn leaving(w: *World, id: NodeId) Error!void {
+    const d = w.doc;
+    if (d.owners.count() > 0) {
+        var it = d.owners.iterator();
+        while (it.next()) |e| {
+            try w.rt.tick(8);
+            if (d.contains(id, e.key_ptr.*) != d.contains(id, e.value_ptr.*)) d.owners.removeByPtr(e.key_ptr);
+        }
+    }
+    if (w.cleared_select) try offer(w, listAround(d, d.get(id).parent));
+}
+
+/// The nodes from `first` to its sibling `last` were put into the tree.
+pub fn arrived(w: *World, first: NodeId, last: NodeId) Error!void {
+    const d = w.doc;
+    const parent = d.get(first).parent;
+    const list = listAround(d, parent);
+    if (list != none and w.cleared_select) try offer(w, list);
+    const deep = list != none or d.isConnected(parent);
+    // Of several that come chosen the last one stays so.
+    var last_chosen = none;
+    var top = first;
+    while (top != none) : (top = if (top == last) none else d.get(top).next) {
+        var x = top;
+        while (x != none) : (x = if (deep) d.nextInTree(x, top) else none) {
+            try w.rt.tick(1);
+            switch (d.get(x).tag) {
+                .option => if (list != none and d.isChecked(x) and selectOf(d, x) == list) {
+                    last_chosen = x;
+                },
+                .input => if (isInput(d, x, .radio) and d.isChecked(x)) try onlyRadio(w, x),
+                else => {},
+            }
+        }
+    }
+    if (last_chosen != none) try onlyOption(w, list, last_chosen);
+}
+
+/// The `select` that `at` is in or is, whatever stands between.
+fn listAround(d: *const Document, at_in: NodeId) NodeId {
+    var at = at_in;
+    while (at != none) : (at = d.get(at).parent) if (d.isHtml(at, .select)) return at;
+    return none;
+}
+
+/// An attribute was set or taken away.
+pub fn attributeChanged(w: *World, id: NodeId, name: []const u8) Error!void {
+    const d = w.doc;
+    const n = d.get(id);
+    if (n.ns != .html) return;
+    const is = std.mem.eql;
+    if (d.owners.count() > 0 and is(u8, name, "form")) _ = d.owners.remove(id);
+    switch (n.tag) {
+        .input => {
+            const checked = is(u8, name, "checked");
+            if (checked) if (d.controls.getPtr(id)) |c| if (!c.dirty) {
+                c.checked = null;
+            };
+            if (checked or is(u8, name, "name") or is(u8, name, "form") or is(u8, name, "type")) if (isInput(d, id, .radio) and d.isChecked(id)) try onlyRadio(w, id);
+        },
+        .option => {
+            const list = selectOf(d, id);
+            if (is(u8, name, "selected")) {
+                if (d.controls.getPtr(id)) |c| if (!c.dirty) {
+                    c.checked = null;
+                };
+                if (list != none and d.isChecked(id)) try onlyOption(w, list, id);
+            } else if (is(u8, name, "disabled")) try offer(w, list);
+        },
+        .optgroup => if (is(u8, name, "disabled")) try offer(w, listAround(d, id)),
+        .select => if (is(u8, name, "multiple") and d.attr(id, "multiple") == null) {
+            const o = firstChosen(d, id);
+            if (o != none) try onlyOption(w, id, o) else try offer(w, id);
+        } else if (is(u8, name, "size")) try offer(w, id),
+        else => {},
+    }
+}
+
+fn firstChosen(d: *const Document, select: NodeId) NodeId {
+    var o = nextOption(d, select, select);
+    while (o != none and !d.isChecked(o)) o = nextOption(d, select, o);
+    return o;
+}
+
+/// A list that shows one line shows its first option again, even if a script had chosen none.
+fn offer(w: *World, select: NodeId) Error!void {
+    if (select == none or !w.cleared_select) return;
+    const d = w.doc;
+    var o = nextOption(d, select, select);
+    while (o != none) : (o = nextOption(d, select, o)) {
+        try w.rt.tick(1);
+        if (d.controls.getPtr(o)) |c| c.indeterminate = false;
+    }
+    w.version += 1;
+}
+
+/// In a list with one choice the others go when `option` is chosen.
+fn onlyOption(w: *World, select: NodeId, option: NodeId) Error!void {
+    const d = w.doc;
+    if (d.attr(select, "multiple") != null) return;
+    var o = nextOption(d, select, select);
+    while (o != none) : (o = nextOption(d, select, o)) {
+        try w.rt.tick(1);
+        if (o != option and d.isChecked(o)) (try node.grow(w, d.control(o))).checked = false;
+    }
+    w.version += 1;
+}
+
+/// One radio button of a group is on.
+fn onlyRadio(w: *World, id: NodeId) Error!void {
+    const d = w.doc;
+    const all = try group(w, id);
+    defer w.a.free(all);
+    for (all) |c| if (c != id and d.isChecked(c)) {
+        (try node.grow(w, d.control(c))).checked = false;
+    };
+    w.version += 1;
 }
 
 pub fn isDisabled(d: *const Document, id: NodeId) bool {
@@ -328,12 +450,17 @@ pub fn setValue(w: *World, id: NodeId, s: []const u8) Error!void {
     // Line breaks are one character in the value of a text area.
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(w.a);
+    try oneBreak(w, &out, s);
+    return store(w, id, out.items);
+}
+
+/// Every line break as one "\n".
+fn oneBreak(w: *World, out: *std.ArrayList(u8), s: []const u8) Error!void {
     var i: usize = 0;
     while (i < s.len) : (i += 1) if (s[i] == '\r') {
         try out.append(w.a, '\n');
         if (i + 1 < s.len and s[i + 1] == '\n') i += 1;
     } else try out.append(w.a, s[i]);
-    return store(w, id, out.items);
 }
 
 fn store(w: *World, id: NodeId, v: []const u8) Error!void {
@@ -386,15 +513,15 @@ pub fn cloned(w: *World, from: NodeId, to: NodeId) Error!void {
     if (c.value) |v| try node.grow(w, d.setControlValue(to, v));
     const x = try node.grow(w, d.control(to));
     x.checked = c.checked;
+    x.dirty = c.dirty;
+    x.indeterminate = c.indeterminate;
     x.typed = c.typed;
 }
 
 // ---- options ----------------------------------------------------------------------------------------------
 
 fn isOption(d: *const Document, top: NodeId, id: NodeId) bool {
-    if (!d.isHtml(id, .option)) return false;
-    const p = d.get(id).parent;
-    return p == top or d.isHtml(p, .optgroup) and d.get(p).parent == top;
+    return d.isHtml(id, .option) and selectOf(d, id) == top;
 }
 
 fn isSelectedOption(d: *const Document, top: NodeId, id: NodeId) bool {
@@ -485,19 +612,43 @@ pub fn neighbour(w: *World, id: NodeId, back: bool) Error!NodeId {
     return none;
 }
 
+/// The list an option belongs to. Other elements may stand between them.
 pub fn selectOf(d: *const Document, option: NodeId) NodeId {
-    const p = d.get(option).parent;
-    if (d.isHtml(p, .select)) return p;
-    if (d.isHtml(p, .optgroup) and d.isHtml(d.get(p).parent, .select)) return d.get(p).parent;
+    var in_group = false;
+    var at = d.get(option).parent;
+    while (at != none) : (at = d.get(at).parent) {
+        if (d.get(at).ns != .html) continue;
+        switch (d.get(at).tag) {
+            .select => return at,
+            .option, .hr => return none,
+            .optgroup => if (in_group) return none else {
+                in_group = true;
+            },
+            else => if (isDatalist(d, at)) return none,
+        }
+    }
     return none;
 }
 
 fn optionText(w: *World, id: NodeId) Error![]u8 {
-    const all = try w.doc.textContent(id, w.a);
-    defer w.a.free(all);
+    const d = w.doc;
+    var all: std.ArrayList(u8) = .empty;
+    defer all.deinit(w.a);
+    var c = d.nextInTree(id, id);
+    while (c != none) {
+        try w.rt.tick(1);
+        const n = d.get(c);
+        // Scripts and what stands in for a picture are not part of the label.
+        if (n.kind == .element and (n.ns != .math and n.tag == .script or n.ns == .html and n.tag == .img)) {
+            c = d.nextSkippingChildren(c, id);
+            continue;
+        }
+        if (n.kind == .text) try all.appendSlice(w.a, n.data);
+        c = d.nextInTree(c, id);
+    }
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(w.a);
-    var it = std.mem.tokenizeAny(u8, all, " \t\n\x0c\r");
+    var it = std.mem.tokenizeAny(u8, all.items, blank);
     while (it.next()) |x| {
         if (out.items.len > 0) try out.append(w.a, ' ');
         try out.appendSlice(w.a, x);
@@ -517,22 +668,20 @@ pub fn choose(w: *World, select: NodeId, option: NodeId) Error!void {
         try w.rt.tick(1);
         const x = try node.grow(w, d.control(c));
         x.checked = c == option;
+        if (c == option) x.dirty = true;
         x.indeterminate = option == none;
     }
+    if (option == none) w.cleared_select = true;
     w.version += 1;
 }
 
 pub fn setChecked(w: *World, id: NodeId, on: bool) Error!void {
     const d = w.doc;
-    (try node.grow(w, d.control(id))).checked = on;
+    const x = try node.grow(w, d.control(id));
+    x.checked = on;
+    x.dirty = true;
     w.version += 1;
-    if (!on or !isInput(d, id, .radio)) return;
-    // One radio button of a group is on.
-    const all = try group(w, id);
-    defer w.a.free(all);
-    for (all) |c| if (c != id and d.isChecked(c)) {
-        (try node.grow(w, d.control(c))).checked = false;
-    };
+    if (on and isInput(d, id, .radio)) try onlyRadio(w, id);
 }
 
 // ---- the text cursor -------------------------------------------------------------------------------------------
@@ -632,7 +781,7 @@ fn barred(d: *const Document, id: NodeId) bool {
     return switch (d.get(id).tag) {
         .input => switch (InputType.of(d, id)) {
             .hidden, .reset, .button => true,
-            else => |t| t.isText() and d.attr(id, "readonly") != null,
+            else => d.attr(id, "readonly") != null,
         },
         .button => !isSubmit(d, id),
         .textarea => d.attr(id, "readonly") != null,
@@ -649,15 +798,23 @@ fn faults(w: *World, id: NodeId) Error!std.EnumSet(Fault) {
     defer w.a.free(v);
     const tag = d.get(id).tag;
     const t = if (tag == .input) InputType.of(d, id) else .text;
-    // What the user cannot change is never missing.
-    const fixed = isDisabled(d, id) or d.attr(id, "readonly") != null and (tag == .textarea or t.isText());
-    if (d.attr(id, "required") != null and !fixed) switch (tag) {
+    // Text the user cannot change is never missing.
+    const fixed = isDisabled(d, id) or d.attr(id, "readonly") != null;
+    if (t == .radio) {
+        const all = try group(w, id);
+        defer w.a.free(all);
+        const on = for (all) |x| {
+            if (d.isChecked(x)) break true;
+        } else false;
+        const named: []const u8 = d.attr(id, "name") orelse "";
+        if (!on and named.len > 0) for (all) |x| if (d.attr(x, "required") != null) f.insert(.valueMissing);
+    } else if (d.attr(id, "required") != null) switch (tag) {
         .input => switch (t) {
             .checkbox => if (!d.isChecked(id)) f.insert(.valueMissing),
-            .radio => if (try chosen(w, id) == none) f.insert(.valueMissing),
-            else => if ((t.isText() or t == .file) and v.len == 0) f.insert(.valueMissing),
+            .file => if (v.len == 0) f.insert(.valueMissing),
+            else => if (t.isText() and v.len == 0 and !fixed) f.insert(.valueMissing),
         },
-        .textarea => if (v.len == 0) f.insert(.valueMissing),
+        .textarea => if (v.len == 0 and !fixed) f.insert(.valueMissing),
         .select => {
             const o = selectedOption(d, id);
             const one = d.attr(id, "multiple") == null and (reflect.integer(d.attr(id, "size") orelse "") orelse 1) <= 1;
@@ -703,7 +860,7 @@ fn faults(w: *World, id: NodeId) Error!std.EnumSet(Fault) {
         } else f.insert(.badInput),
         else => {},
     }
-    if (d.attr(id, "pattern")) |p| if (t.isFree() and p.len > 0) {
+    if (d.attr(id, "pattern")) |p| if (t.isFree() and p.len > 0 and !wrongInV(p)) {
         if (t == .email and d.attr(id, "multiple") != null) {
             var it = std.mem.splitScalar(u8, v, ',');
             while (it.next()) |x| if (!try matchesPattern(w, p, x)) f.insert(.patternMismatch);
@@ -727,6 +884,38 @@ fn isEmail(s: []const u8) bool {
 
 /// `p` is compiled by itself first, so that `a)(b` is no pattern. The standard asks for the `v` flag,
 /// which the engine does not have; `u` takes the same patterns but for its set notation.
+/// Whether the flag `v`, which patterns are read with, would refuse this one. The engine knows only
+/// `u`, which takes more inside brackets; a set inside a set it does not know either.
+fn wrongInV(p: []const u8) bool {
+    var in = false;
+    var start = false;
+    var i: usize = 0;
+    while (i < p.len) : (i += 1) {
+        const c = p[i];
+        if (c == '\\') {
+            i += 1;
+            start = false;
+            continue;
+        }
+        if (!in) {
+            in = c == '[';
+            start = in;
+            if (in and i + 1 < p.len and p[i + 1] == '^') i += 1;
+            continue;
+        }
+        const next = if (i + 1 < p.len) p[i + 1] else 0;
+        switch (c) {
+            ']' => in = false,
+            '(', ')', '[', '{', '}', '/', '|' => return true,
+            '-' => if (start or next == ']') return true,
+            '&', '!', '#', '$', '%', '*', '+', ',', '.', ':', ';', '<', '=', '>', '?', '@', '^', '`', '~' => if (next == c) return true,
+            else => {},
+        }
+        start = false;
+    }
+    return false;
+}
+
 fn patternFound(rt: *Runtime, p: []const u8, source: []const u8, v: []const u8) Error!bool {
     const empty = (try bind.string(rt, "")).string;
     try rt.heap.root(&empty.cell);
@@ -845,10 +1034,19 @@ pub fn elementsOf(w: *World, form: NodeId) Error![]NodeId {
 
 // ---- submitting ------------------------------------------------------------------------------------------------------
 
+const ButtonType = enum { submit, reset, button };
+
+/// One without a type sends its form, unless it has something else to do.
+fn buttonType(d: *const Document, id: NodeId) ButtonType {
+    const t = d.attr(id, "type") orelse "";
+    for (std.enums.values(ButtonType)) |x| if (std.ascii.eqlIgnoreCase(t, @tagName(x))) return x;
+    const other = d.attr(id, "command") != null or d.attr(id, "commandfor") != null or d.isHtml(d.get(id).parent, .select);
+    return if (other) .button else .submit;
+}
+
 pub fn isSubmit(d: *const Document, id: NodeId) bool {
     if (d.isHtml(id, .button)) {
-        const t = d.attr(id, "type") orelse return true;
-        return !std.ascii.eqlIgnoreCase(t, "button") and !std.ascii.eqlIgnoreCase(t, "reset");
+        return buttonType(d, id) == .submit;
     }
     return d.isHtml(id, .input) and switch (InputType.of(d, id)) {
         .submit, .image => true,
@@ -952,9 +1150,11 @@ pub fn reset(w: *World, form: NodeId) Error!void {
         var o = if (d.get(id).tag == .select) nextOption(d, id, id) else none;
         while (o != none) : (o = nextOption(d, id, o)) (try node.grow(w, d.control(o))).* = .{};
         if (d.controls.get(id) == null) continue;
+        if (d.get(id).tag == .output) if (d.liveValue(id)) |v| try fill(w, id, v);
         try node.grow(w, d.setControlValue(id, null));
         const c = try node.grow(w, d.control(id));
         c.checked = null;
+        c.dirty = false;
         c.selection = null;
         c.typed = false;
     }
@@ -968,6 +1168,14 @@ fn getValue(rt: *Runtime, c: *const Call) Error!Value {
     const s = try valueOf(w, try element.this(rt, c));
     defer w.a.free(s);
     return bind.string(rt, s);
+}
+
+/// Put a text, or for "" nothing, in the place of all children.
+fn fill(w: *World, id: NodeId, s: []const u8) Error!void {
+    if (s.len == 0) return node.replaceAll(w, id, none);
+    const text = try w.pin(try node.grow(w, w.doc.createData(.text, s)));
+    defer w.pins.items.len -= 1;
+    try node.replaceAll(w, id, text);
 }
 
 fn putValue(rt: *Runtime, c: *const Call) Error!Value {
@@ -988,8 +1196,13 @@ fn putValue(rt: *Runtime, c: *const Call) Error!Value {
         },
         .option => try element.setAttr(w, id, .none, "value", t.s),
         .output => {
-            const text = try node.grow(w, d.createData(.text, t.s));
-            try node.replaceAll(w, id, text);
+            // The text it had is what `reset` brings back.
+            if (d.liveValue(id) == null) {
+                const was = try d.textContent(id, w.a);
+                defer w.a.free(was);
+                try node.grow(w, d.setControlValue(id, was));
+            }
+            try fill(w, id, t.s);
         },
         else => try setValue(w, id, t.s),
     }
@@ -1019,12 +1232,19 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
             return bind.string(rt, s);
         },
         .label => {
-            if (d.attr(id, "label")) |l| if (l.len > 0) return bind.string(rt, l);
+            if (d.attr(id, "label")) |l| return bind.string(rt, l);
             const s = try optionText(w, id);
             defer w.a.free(s);
             return bind.string(rt, s);
         },
-        .form => return w.value(formOf(d, id)),
+        .form => switch (d.get(id).tag) {
+            .option => {
+                const s = selectOf(d, id);
+                return if (s == none) .null else w.value(formOf(d, s));
+            },
+            .legend => return if (d.isHtml(d.get(id).parent, .fieldset)) w.value(formOf(d, d.get(id).parent)) else .null,
+            else => return w.value(formOf(d, id)),
+        },
         .htmlForm => {
             const x = controlOf(d, id);
             return w.value(if (x == none) none else formOf(d, x));
@@ -1040,18 +1260,16 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
                 defer w.a.free(list);
                 return bind.number(list.len);
             }
-            var n: usize = 0;
-            var o = nextOption(d, id, id);
-            while (o != none) : (o = nextOption(d, id, o)) n += 1;
-            return bind.number(n);
+            return bind.number(try countOptions(w, id));
         },
-        .options => return collection.kept(w, id, .options, .{ .where = isOption }),
-        .selectedOptions => return .{ .object = try collection.live(w, id, .{ .where = isSelectedOption }) },
+        .options => return collection.kept(w, id, .options, .options),
+        .selectedOptions => return collection.kept(w, id, .selected_options, .{ .where = isSelectedOption }),
         .elements => return collection.kept(w, id, .elements, .controls),
         .type => return bind.name_(rt, switch (d.get(id).tag) {
             .select => if (d.attr(id, "multiple") != null) "select-multiple" else "select-one",
             .textarea => "textarea",
             .output => "output",
+            .button => @tagName(buttonType(d, id)),
             else => "fieldset",
         }),
         .valueAsNumber => {
@@ -1104,6 +1322,7 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
         .validationMessage => return bind.string(rt, try messageOf(w, id)),
         .validity => return .{ .object = (try bind.makeAs(Validity, w, .ValidityState, .{ .world = w, .id = id })).object },
         .labels => {
+            if (!isLabelable(d, id)) return .null;
             const x = try w.wrap(id);
             if (x.extra.get(.labels)) |o| return .{ .object = o };
             const o = try collection.live(w, dom.Document.root, .{ .label_of = id });
@@ -1111,6 +1330,7 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
             return .{ .object = o };
         },
         .defaultValue => {
+            if (d.get(id).tag == .output) if (d.liveValue(id)) |v| return bind.string(rt, v);
             const s = try d.textContent(id, w.a);
             defer w.a.free(s);
             return bind.string(rt, s);
@@ -1152,6 +1372,7 @@ fn indexOf(d: *const Document, select: NodeId, option: NodeId) usize {
 
 fn messageOf(w: *World, id: NodeId) Error![]const u8 {
     if (barred(w.doc, id)) return "";
+    if (w.doc.controls.get(id)) |c| if (c.complaint) |x| if (x.len > 0) return x;
     var it = (try faults(w, id)).iterator();
     return switch (it.next() orelse return "") {
         .valueMissing => "Please fill out this field.",
@@ -1163,7 +1384,7 @@ fn messageOf(w: *World, id: NodeId) Error![]const u8 {
         .rangeOverflow => "Please enter a smaller value.",
         .stepMismatch => "Please enter a value of the right step.",
         .badInput => "Please enter a number.",
-        .customError => w.doc.controls.get(id).?.complaint.?,
+        .customError => unreachable,
     };
 }
 
@@ -1186,10 +1407,7 @@ fn put(rt: *Runtime, c: *const Call) Error!Value {
         .text => {
             const t = try bind.text(rt, v);
             defer t.deinit();
-            const text = try node.grow(w, d.createData(.text, t.s));
-            _ = try w.pin(text);
-            defer w.pins.items.len -= 1;
-            try node.replaceAll(w, id, text);
+            try fill(w, id, t.s);
         },
         .label => {
             const t = try bind.text(rt, v);
@@ -1202,33 +1420,24 @@ fn put(rt: *Runtime, c: *const Call) Error!Value {
             while (o != none and n > 0) : (n -= 1) o = nextOption(d, id, o);
             try choose(w, id, o);
         },
-        .length => {
-            var n = try rt.toUint32(v);
-            var o = nextOption(d, id, id);
-            while (o != none and n > 0) : (n -= 1) o = nextOption(d, id, o);
-            while (o != none) {
-                const next = nextOption(d, id, o);
-                try node.remove(w, o);
-                o = next;
-            }
-        },
+        .length => try setLength(w, id, try rt.toUint32(v)),
         .valueAsNumber, .valueAsDate => |which| {
             const t = InputType.of(d, id);
             const is_date = t.dated() != null;
+            if (which == .valueAsNumber and std.math.isInf(try rt.toNumber(v))) return rt.throwType("The provided value is infinite", .{});
             if (if (which == .valueAsNumber) !is_date and t != .number and t != .range else !is_date or t == .@"datetime-local")
                 return exception.throw(w, .InvalidStateError, "This input's type has no such value", .{});
             var x: f64 = undefined;
             if (which == .valueAsNumber) {
                 x = try rt.toNumber(v);
-                if (std.math.isInf(x)) return rt.throwType("The provided value is infinite", .{});
             } else if (v == .null) {
                 x = std.math.nan(f64);
             } else {
                 if (v != .object or v.object.data != .date) return rt.throwType("The provided value is not a Date", .{});
                 x = v.object.data.date;
                 if (t == .month and !std.math.isNan(x)) x = dates.monthOf(x);
-                if (t == .time) x = @mod(x, 86_400_000);
             }
+            if (t == .time and std.math.isFinite(x)) x = @mod(x, 86_400_000);
             const s = if (std.math.isNan(x)) try w.a.dupe(u8, "") else try written(w, t, x);
             defer w.a.free(s);
             try setValue(w, id, s);
@@ -1250,10 +1459,8 @@ fn put(rt: *Runtime, c: *const Call) Error!Value {
         .defaultValue => {
             const t = try bind.text(rt, v);
             defer t.deinit();
-            const text = try node.grow(w, d.createData(.text, t.s));
-            _ = try w.pin(text);
-            defer w.pins.items.len -= 1;
-            try node.replaceAll(w, id, text);
+            const apart = d.get(id).tag == .output and d.liveValue(id) != null;
+            if (apart) try node.grow(w, d.setControlValue(id, t.s)) else try fill(w, id, t.s);
         },
         .action => {
             const t = try bind.text(rt, v);
@@ -1288,7 +1495,7 @@ fn step(w: *World, id: NodeId, up: bool, n: i32) Error!void {
     if (l.max) |max| if (x > max) {
         x = l.at(max, .down);
     };
-    if (if (up) x < was else x > was) return;
+    if (s.len > 0 and (if (up) x < was else x > was)) return;
     const new = try written(w, t, x);
     defer w.a.free(new);
     try setValue(w, id, new);
@@ -1319,6 +1526,124 @@ fn isLabelable(d: *const Document, id: NodeId) bool {
     };
 }
 
+fn countOptions(w: *World, select: NodeId) Error!u32 {
+    var n: u32 = 0;
+    var o = nextOption(w.doc, select, select);
+    while (o != none) : (o = nextOption(w.doc, select, o)) {
+        try w.rt.tick(1);
+        n += 1;
+    }
+    return n;
+}
+
+/// The most options a script may ask for by number.
+const max_options = 100_000;
+
+fn setLength(w: *World, select: NodeId, n: u32) Error!void {
+    const d = w.doc;
+    const have = try countOptions(w, select);
+    if (n > have) return if (n <= max_options) pad(w, select, n - have);
+    var o = optionAt(d, select, @intCast(n));
+    while (o != none) {
+        const next = nextOption(d, select, o);
+        try node.remove(w, o);
+        o = next;
+    }
+}
+
+fn pad(w: *World, select: NodeId, count: u32) Error!void {
+    if (count == 0) return;
+    const d = w.doc;
+    const f = try w.pin(try node.grow(w, d.create(.{ .kind = .fragment })));
+    defer w.pins.items.len -= 1;
+    for (0..count) |_| {
+        try w.rt.tick(4);
+        d.insert(f, try node.grow(w, d.createElement(.html, "option")), none);
+    }
+    try node.insert(w, select, f, none);
+}
+
+/// `select.options[i] = v`: put an option there, or with null take it away.
+pub fn setOption(w: *World, select: NodeId, i: u32, v: Value) Error!void {
+    const d = w.doc;
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    _ = try w.pin(select);
+    if (v.isNullish()) {
+        const o = if (i < max_options) optionAt(d, select, @intCast(i)) else none;
+        return if (o != none) node.remove(w, o);
+    }
+    const x = if (bind.cast(world.Wrap, v)) |x| x.id else none;
+    if (x == none or !d.isHtml(x, .option)) return w.rt.throwType("The value is not of type 'HTMLOptionElement'", .{});
+    _ = try w.pin(x);
+    const have = try countOptions(w, select);
+    if (i < have) {
+        const old = optionAt(d, select, @intCast(i));
+        if (old == x) return;
+        const parent = d.get(old).parent;
+        try node.validate(w, parent, x, old, old);
+        return node.replace(w, parent, old, x);
+    }
+    if (i >= max_options) return;
+    try pad(w, select, i - have);
+    try node.insert(w, select, x, none);
+}
+
+fn addOption(w: *World, select: NodeId, c: *const Call) Error!void {
+    const rt = w.rt;
+    const d = w.doc;
+    try bind.need(rt, c, 1);
+    const o = try node.argument(rt, c.args[0]);
+    if (!d.isHtml(o, .option) and !d.isHtml(o, .optgroup)) return rt.throwType("The first argument is not an option or a group of options", .{});
+    const before: NodeId = switch (c.arg(1)) {
+        .object => try node.argument(rt, c.arg(1)),
+        .undefined, .null => none,
+        else => optionAt(d, select, try bind.long(rt, c.arg(1))),
+    };
+    if (d.contains(o, select)) return exception.throw(w, .HierarchyRequestError, "The element contains the list", .{});
+    if (before != none and (before == select or !d.contains(select, before))) return exception.throw(w, .NotFoundError, "The element to insert before is not in the list", .{});
+    if (before == o) return;
+    try node.insert(w, if (before == none) select else d.get(before).parent, o, before);
+}
+
+const OptionsAct = enum { length, selectedIndex, add, remove };
+
+fn optionsAct(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const l = try bind.self(collection.List, rt, c);
+    if (l.what != .options) return rt.throwType("Illegal invocation", .{});
+    const id = l.top;
+    const magic = c.native().magic;
+    const writes = magic >= 8;
+    switch (@as(OptionsAct, @enumFromInt(magic & 7))) {
+        .length => if (writes) try setLength(w, id, try rt.toUint32(c.arg(0))) else return bind.number(try countOptions(w, id)),
+        .selectedIndex => if (writes) try choose(w, id, optionAt(w.doc, id, try bind.long(rt, c.arg(0)))) else return bind.number(selectedIndex(w.doc, id)),
+        .add => try addOption(w, id, c),
+        .remove => {
+            try bind.need(rt, c, 1);
+            const o = optionAt(w.doc, id, try bind.long(rt, c.args[0]));
+            if (o != none) try node.remove(w, o);
+        },
+    }
+    return .undefined;
+}
+
+pub const options_attributes = [_]bind.Attribute{
+    .{ .name = "length", .get = optionsAct, .set = optionsAct, .magic = 0, .set_magic = 8 },
+    .{ .name = "selectedIndex", .get = optionsAct, .set = optionsAct, .magic = 1, .set_magic = 9 },
+};
+pub const options_methods = [_]bind.Method{
+    .{ .name = "add", .f = optionsAct, .len = 1, .magic = 2 },
+    .{ .name = "remove", .f = optionsAct, .len = 1, .magic = 3 },
+};
+
+fn setType(rt: *Runtime, c: *const Call) Error!Value {
+    const t = try bind.text(rt, c.arg(0));
+    defer t.deinit();
+    try element.setAttr(bind.ofRuntime(rt), try element.this(rt, c), .none, "type", t.s);
+    return .undefined;
+}
+
 const Act = enum { stepUp, stepDown, checkValidity, reportValidity, setCustomValidity, select, setSelectionRange, setRangeText, submit, requestSubmit, reset, add, item, namedItem, remove };
 
 fn act(rt: *Runtime, c: *const Call) Error!Value {
@@ -1335,7 +1660,10 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             try bind.need(rt, c, 1);
             const t = try bind.text(rt, c.args[0]);
             defer t.deinit();
-            const own = try w.a.dupe(u8, t.s);
+            var out: std.ArrayList(u8) = .empty;
+            defer out.deinit(w.a);
+            try oneBreak(w, &out, t.s);
+            const own = try w.a.dupe(u8, out.items);
             errdefer w.a.free(own);
             const x = try node.grow(w, d.control(id));
             if (x.complaint) |old| w.a.free(old);
@@ -1402,21 +1730,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             try submit(w, id, by);
         },
         .reset => try reset(w, id),
-        .add => {
-            try bind.need(rt, c, 1);
-            const o = try node.argument(rt, c.arg(0));
-            const before: NodeId = switch (c.arg(1)) {
-                .object => try node.argument(rt, c.arg(1)),
-                .undefined, .null => none,
-                else => blk: {
-                    var n = try bind.long(rt, c.arg(1));
-                    var x = if (n < 0) none else nextOption(d, id, id);
-                    while (x != none and n > 0) : (n -= 1) x = nextOption(d, id, x);
-                    break :blk x;
-                },
-            };
-            try node.insert(w, if (before == none) id else d.get(before).parent, o, before);
-        },
+        .add => try addOption(w, id, c),
         .item => {
             var n = try rt.toUint32(c.arg(0));
             var o = nextOption(d, id, id);
@@ -1436,9 +1750,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
                 if (d.get(id).parent != none) try node.remove(w, id);
                 return .undefined;
             }
-            var n = try bind.long(rt, c.args[0]);
-            var o = if (n < 0) none else nextOption(d, id, id);
-            while (o != none and n > 0) : (n -= 1) o = nextOption(d, id, o);
+            const o = optionAt(d, id, try bind.long(rt, c.args[0]));
             if (o != none) try node.remove(w, o);
         },
     }
@@ -1498,9 +1810,11 @@ pub fn attributesOf(comptime id: bind.Id) []const bind.Attribute {
         .HTMLTextAreaElement => &(checks ++ texts ++ [_]bind.Attribute{ value, a_(.type, false), a_(.defaultValue, true), a_(.textLength, false), a_(.labels, false) }),
         .HTMLSelectElement => &(checks ++ [_]bind.Attribute{ value, a_(.type, false), a_(.selectedIndex, true), a_(.length, true), a_(.options, false), a_(.selectedOptions, false), a_(.labels, false) }),
         .HTMLObjectElement => &checks,
-        .HTMLButtonElement => &(checks ++ [_]bind.Attribute{a_(.labels, false)}),
+        .HTMLButtonElement => &(checks ++ [_]bind.Attribute{ a_(.labels, false), .{ .name = "type", .get = get, .set = setType, .magic = @intFromEnum(Get.type) } }),
+        .HTMLMeterElement, .HTMLProgressElement => &.{a_(.labels, false)},
+        .HTMLLegendElement => &.{a_(.form, false)},
         .HTMLOptionElement => &.{ value, a_(.selected, true), a_(.index, false), a_(.text, true), a_(.label, true), a_(.form, false) },
-        .HTMLOutputElement => &(checks ++ [_]bind.Attribute{ value, a_(.type, false), a_(.labels, false) }),
+        .HTMLOutputElement => &(checks ++ [_]bind.Attribute{ value, a_(.type, false), a_(.defaultValue, true), a_(.labels, false) }),
         .HTMLFieldSetElement => &(checks ++ [_]bind.Attribute{ a_(.type, false), .{ .name = "elements", .get = fieldsetElements } }),
         .HTMLFormElement => &.{ a_(.elements, false), a_(.length, false), a_(.action, true) },
         .HTMLDataListElement => &.{.{ .name = "options", .get = datalistOptions }},

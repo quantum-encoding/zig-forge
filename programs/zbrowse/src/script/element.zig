@@ -47,6 +47,7 @@ pub fn setAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8, value: [
     w.version += 1;
     if (ns != .none) return;
     if (kind) |k| try forms.retyped(w, id, k);
+    try forms.attributeChanged(w, id, name);
     try handlers.changed(w, id, name, value);
     if (std.mem.eql(u8, name, "src") or std.mem.eql(u8, name, "href")) try named(w, id);
     if (told) try custom.tellAttribute(w, id, name, old, value);
@@ -91,6 +92,7 @@ pub fn removeAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8) Error
     if (!try node.grow(w, w.doc.removeAttr(id, ns, name))) return;
     w.version += 1;
     if (kind) |k| try forms.retyped(w, id, k);
+    if (ns == .none) try forms.attributeChanged(w, id, name);
     if (ns == .none) try handlers.changed(w, id, name, null);
     if (old) |v| try custom.tellAttribute(w, id, name, v, null);
 }
@@ -178,18 +180,10 @@ fn byNs(rt: *Runtime, c: *const Call) Error!Value {
     const name = try bind.text(rt, c.args[1]);
     defer name.deinit();
     if (what == .setAttributeNS) {
-        try checkName(w, name.s);
-        const colon = std.mem.indexOfScalar(u8, name.s, ':');
-        const prefix = if (colon) |i| name.s[0..i] else "";
-        const local = if (colon) |i| name.s[i + 1 ..] else name.s;
-        if (colon != null and (prefix.len == 0 or local.len == 0)) return exception.throw(w, .InvalidCharacterError, "'{s}' is not a valid attribute name", .{name.s[0..@min(name.s.len, 100)]});
-        try checkSpace(w, uri.s, prefix, name.s);
+        const n = try spaced(w, uri.s, name.s);
         const v = try bind.text(rt, c.args[2]);
         defer v.deinit();
-        const ns: dom.AttrNs = if (findNs(w, id, uri.s, local)) |a| a.ns else for ([_]dom.AttrNs{ .none, .xlink, .xml, .xmlns }) |x| {
-            if (std.mem.eql(u8, uri.s, w.doc.attrUri(x))) break x;
-        } else try node.grow(w, w.doc.space(uri.s, prefix)) orelse return exception.throw(w, .NotSupportedError, "The page uses too many namespaces", .{});
-        try setAttr(w, id, ns, local, v.s);
+        try setAttr(w, id, if (findNs(w, id, uri.s, n.local)) |a| a.ns else n.ns, n.local, v.s);
         return .undefined;
     }
     const a = findNs(w, id, uri.s, name.s);
@@ -200,6 +194,20 @@ fn byNs(rt: *Runtime, c: *const Call) Error!Value {
         .setAttributeNS => unreachable,
     }
     return .undefined;
+}
+
+/// The namespace and the local name that an attribute called so has. `local` is a part of `name`.
+pub fn spaced(w: *World, uri: []const u8, name: []const u8) Error!struct { ns: dom.AttrNs, local: []const u8 } {
+    try checkName(w, name);
+    const colon = std.mem.indexOfScalar(u8, name, ':');
+    const prefix = if (colon) |i| name[0..i] else "";
+    const local = if (colon) |i| name[i + 1 ..] else name;
+    if (colon != null and (prefix.len == 0 or local.len == 0)) return exception.throw(w, .InvalidCharacterError, "'{s}' is not a valid attribute name", .{name[0..@min(name.len, 100)]});
+    try checkSpace(w, uri, prefix, name);
+    const ns: dom.AttrNs = for ([_]dom.AttrNs{ .none, .xlink, .xml, .xmlns }) |x| {
+        if (std.mem.eql(u8, uri, w.doc.attrUri(x)) and std.mem.eql(u8, prefix, w.doc.attrPrefix(x, local))) break x;
+    } else try node.grow(w, w.doc.space(uri, prefix)) orelse return exception.throw(w, .NotSupportedError, "The page uses too many namespaces", .{});
+    return .{ .ns = ns, .local = local };
 }
 
 /// "Validate and extract": a prefix that does not go with the namespace.
@@ -731,6 +739,7 @@ fn createIn(rt: *Runtime, c: *const Call, w: *World, doc: NodeId) Error!Value {
             return w.value(try elementNs(w, uri.s, t.s));
         },
         .importNode, .adoptNode => {
+            if (what == .importNode) if (try @import("attr.zig").imported(c.args[0], doc)) |v| return v;
             const x = try node.argument(rt, c.args[0]);
             if (w.doc.get(x).kind == .document) return exception.throw(w, .NotSupportedError, "A document cannot be imported or adopted", .{});
             if (what == .importNode) {
@@ -819,7 +828,7 @@ fn element(w: *World, ns: dom.Ns, name: []const u8) Error!NodeId {
         (std.ascii.isAlphabetic(name[0]) or name[0] == ':' or name[0] == '_' or name[0] >= 0x80);
     if (!ok) return exception.throw(w, .InvalidCharacterError, "The tag name provided ('{s}') is not a valid name", .{name[0..@min(name.len, 100)]});
     if (ns == .html and std.mem.eql(u8, name, "script")) w.loose_scripts = true;
-    if (ns == .html) if (custom.definitionOf(w, name)) |d| if (try custom.create(w, d)) |id| return id;
+    if (ns == .html) if (custom.definitionOf(w, name)) |d| return custom.create(w, d);
     return w.pin(try node.grow(w, w.doc.createElement(ns, name)));
 }
 
@@ -894,6 +903,13 @@ fn setTitle(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 /// The `body` or `frameset` of a document, or `none`.
+/// The element a document has, or `none`.
+pub fn rootOf(d: *const dom.Document, doc: NodeId) NodeId {
+    var x = d.get(doc).first;
+    while (x != dom.none and d.get(x).kind != .element) x = d.get(x).next;
+    return x;
+}
+
 pub fn bodyOf(d: *const dom.Document, doc: NodeId) NodeId {
     return childOf(d, doc, .body);
 }

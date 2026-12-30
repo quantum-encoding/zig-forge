@@ -90,7 +90,9 @@ pub const Pair = struct { name: []const u8, value: []const u8 };
 
 /// Read what a constructor takes: a sequence of pairs, or an object's own properties. The strings
 /// are from `a`.
-pub fn read(w: *World, a: std.mem.Allocator, v: Value, out: *std.ArrayList(Pair)) Error!void {
+///
+/// With `narrow` a character above U+00FF is an error as soon as it is met.
+pub fn read(w: *World, a: std.mem.Allocator, v: Value, narrow: bool, out: *std.ArrayList(Pair)) Error!void {
     const rt = w.rt;
     if (v != .object) return rt.throwType("The provided value cannot be converted to a list of pairs", .{});
     if (try v.object.getMethod(rt, rt.sym(.iterator)) != null) {
@@ -102,23 +104,24 @@ pub fn read(w: *World, a: std.mem.Allocator, v: Value, out: *std.ArrayList(Pair)
             defer two.deinit(rt.gpa);
             try bind.sequence(rt, x, &two);
             if (two.items.len != 2) return rt.throwType("Each pair must be a name and a value", .{});
-            try out.append(a, .{ .name = try own(rt, a, two.items[0]), .value = try own(rt, a, two.items[1]) });
+            try out.append(a, .{ .name = try own(rt, a, two.items[0], narrow), .value = try own(rt, a, two.items[1], narrow) });
         }
         return;
     }
     var keys = try v.object.ownKeys(rt);
     defer keys.deinit(rt.gpa);
     for (keys.items) |k| {
-        if (k == .symbol) continue;
         const p = try v.object.getOwn(rt, k) orelse continue;
         if (!p.attr.enumerable) continue;
-        const name = try own(rt, a, if (k == .index) bind.number(k.index) else Value{ .string = k.string });
-        try out.append(a, .{ .name = name, .value = try own(rt, a, try v.object.get(rt, k)) });
+        if (k == .symbol) return rt.throwType("A name cannot be a symbol", .{});
+        const name = try own(rt, a, if (k == .index) bind.number(k.index) else Value{ .string = k.string }, narrow);
+        try out.append(a, .{ .name = name, .value = try own(rt, a, try v.object.get(rt, k), narrow) });
     }
 }
 
-fn own(rt: *Runtime, a: std.mem.Allocator, v: Value) Error![]const u8 {
+fn own(rt: *Runtime, a: std.mem.Allocator, v: Value, narrow: bool) Error![]const u8 {
     const t = try bind.text(rt, v);
     defer t.deinit();
+    if (narrow) for (t.s) |b| if (b > 0xC3) return rt.throwType("A name or value has a character outside of ISO-8859-1", .{});
     return a.dupe(u8, t.s);
 }

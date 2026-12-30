@@ -108,6 +108,7 @@ pub const Engine = struct {
             interfaces.install(&e.world) catch return error.OutOfMemory;
         }
         try e.parser.init(&p.doc, a, gpa, e.source, .{ .max_nodes = page_mod.limits.max_nodes, .scripting = true });
+        e.parser.host = .{ .ctx = e, .element = parsedElement, .inserted = parsedIn };
         e.parsing = true;
         errdefer if (e.parsing) e.parser.deinit();
         e.world.parser = &e.parser;
@@ -175,13 +176,62 @@ pub const Engine = struct {
         }
     };
 
+    /// Mutation observers hear of what the parser has put in the tree.
+    fn tellPuts(e: *Engine) void {
+        if (e.parser.puts.items.len == 0) return;
+        e.task(e, struct {
+            fn run(e_: *Engine, w: *World) bind.Error!void {
+                const m = w.pins.items.len;
+                defer w.pins.shrinkRetainingCapacity(m);
+                for (e_.parser.puts.items) |x| try w.pins.appendSlice(w.a, &.{ x.parent, x.id, x.prev, x.next });
+                for (e_.parser.puts.items) |x| try observer.children(w, x.parent, &.{x.id}, &.{}, x.prev, x.next);
+            }
+        }.run);
+        e.parser.puts.clearRetainingCapacity();
+    }
+
+    const New = struct {
+        name: []const u8,
+        attrs: []const dom.Attr,
+        fn run(x: New, w: *World) bind.Error!void {
+            return custom.parsed(w, x.name, x.attrs);
+        }
+    };
+
+    fn parsedElement(ctx: *anyopaque, name: []const u8, attrs: []const dom.Attr) parser.Error!?dom.NodeId {
+        const e: *Engine = @ptrCast(@alignCast(ctx));
+        const w = &e.world;
+        if (e.ended != null or custom.definitionOf(w, name) == null) return null;
+        w.version += 1;
+        e.tellPuts();
+        w.custom.parsed = dom.none;
+        e.task(New{ .name = name, .attrs = attrs }, New.run);
+        e.parser.noting = observer.isWatched(w);
+        return if (w.custom.parsed == dom.none) null else w.custom.parsed;
+    }
+
+    fn parsedIn(ctx: *anyopaque, id: dom.NodeId) parser.Error!void {
+        const e: *Engine = @ptrCast(@alignCast(ctx));
+        e.world.custom.parsed = dom.none;
+        e.world.version += 1;
+        e.tellPuts();
+        e.task(id, struct {
+            fn run(x: dom.NodeId, w: *World) bind.Error!void {
+                if (w.doc.isConnected(x)) try custom.inserted(w, x, x);
+            }
+        }.run);
+        e.parser.noting = observer.isWatched(&e.world);
+    }
+
     /// One step of the parser. Gives the script it has come to the end of.
     fn step(e: *Engine) error{OutOfMemory}!?NodeId {
+        e.parser.noting = observer.isWatched(&e.world);
         const x: parser.Step = e.parser.next() catch |x| switch (x) {
             error.TooManyNodes => .end,
             error.OutOfMemory => return error.OutOfMemory,
         };
         e.world.version += 1;
+        e.tellPuts();
         switch (x) {
             .script => |id| return id,
             .end => {

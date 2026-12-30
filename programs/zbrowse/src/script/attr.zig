@@ -73,7 +73,7 @@ pub const Map = struct {
     /// Those a script has asked for and that are still on the element.
     made: std.ArrayList(*Attr) = .empty,
 
-    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .keys = keys };
+    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .names_give_way = true, .keys = keys };
 
     pub fn trace(m: *Map, h: *js.Heap) void {
         h.visit(&m.owner.cell);
@@ -277,11 +277,71 @@ fn createAttribute(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = a.object };
 }
 
+fn createAttributeNs(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    try bind.need(rt, c, 2);
+    const doc = try node.this(rt, c);
+    const uri: bind.Text = try bind.optionalText(rt, c.args[0]) orelse .{ .s = "", .a = w.a };
+    defer uri.deinit();
+    const t = try bind.text(rt, c.args[1]);
+    defer t.deinit();
+    const n = try element.spaced(w, uri.s, t.s);
+    const a = try make(w, n.ns, n.local, "");
+    a.doc = doc;
+    return .{ .object = a.object };
+}
+
+fn copyOf(a: *Attr, doc: NodeId) Error!Value {
+    const n = try make(a.world, a.ns, a.name, a.now());
+    n.doc = doc;
+    return .{ .object = n.object };
+}
+
+/// `importNode` of an attribute. Null when `v` is none.
+pub fn imported(v: Value, doc: NodeId) Error!?Value {
+    return try copyOf(bind.cast(Attr, v) orelse return null, doc);
+}
+
+fn docOf(a: *const Attr) Error!NodeId {
+    return if (a.id()) |e| node.documentOf(a.world, e) else a.doc;
+}
+
+const NodeAct = enum { cloneNode, isSameNode, isEqualNode, contains, hasChildNodes, getRootNode, normalize, lookupNamespaceURI, lookupPrefix, isDefaultNamespace };
+
+/// What `Node` does, for an attribute: it has no parent and no children.
+fn nodeAct(rt: *Runtime, c: *const Call) Error!Value {
+    const a = try bind.self(Attr, rt, c);
+    const w = a.world;
+    const what: NodeAct = @enumFromInt(c.native().magic);
+    switch (what) {
+        .cloneNode => return copyOf(a, try docOf(a)),
+        .hasChildNodes => return bind.boolean(false),
+        .getRootNode => return c.this,
+        .normalize => return .undefined,
+        else => try bind.need(rt, c, 1),
+    }
+    switch (what) {
+        .isSameNode, .contains => return bind.boolean(c.args[0] == .object and c.args[0].object == a.object),
+        .isEqualNode => {
+            const b = bind.cast(Attr, c.args[0]) orelse return bind.boolean(false);
+            const same = std.mem.eql(u8, a.name, b.name) and std.mem.eql(u8, w.doc.attrUri(a.ns), w.doc.attrUri(b.ns));
+            return bind.boolean(same and std.mem.eql(u8, a.now(), b.now()));
+        },
+        else => {},
+    }
+    const t: bind.Text = try bind.optionalText(rt, c.args[0]) orelse .{ .s = "", .a = w.a };
+    defer t.deinit();
+    const e = a.id() orelse dom.none;
+    const found = if (what == .lookupPrefix) if (t.s.len == 0) null else try node.locatePrefix(w, e, t.s) else try node.locate(w, e, if (what == .isDefaultNamespace) "" else t.s);
+    if (what == .isDefaultNamespace) return bind.boolean(std.mem.eql(u8, found orelse "", t.s));
+    return if (found) |s| bind.string(rt, s) else .null;
+}
+
 fn length(rt: *Runtime, c: *const Call) Error!Value {
     return bind.number((try bind.self(Map, rt, c)).attrs().len);
 }
 
-const Get = enum { name, nodeName, localName, prefix, namespaceURI, value, nodeValue, textContent, ownerElement, specified, nodeType, ownerDocument, isConnected, parentNode, parentElement, firstChild, lastChild, previousSibling, nextSibling };
+const Get = enum { name, nodeName, localName, prefix, namespaceURI, value, nodeValue, textContent, ownerElement, specified, nodeType, ownerDocument, baseURI, isConnected, parentNode, parentElement, firstChild, lastChild, previousSibling, nextSibling };
 
 fn get(rt: *Runtime, c: *const Call) Error!Value {
     const a = try bind.self(Attr, rt, c);
@@ -299,7 +359,8 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
         .ownerElement => if (a.owner) |o| .{ .object = o } else .null,
         .specified => bind.boolean(true),
         .nodeType => bind.number(2),
-        .ownerDocument => a.world.value(if (a.id()) |e| try node.documentOf(a.world, e) else a.doc),
+        .ownerDocument => a.world.value(try docOf(a)),
+        .baseURI => @import("window.zig").baseOf(a.world, try docOf(a)),
         .isConnected => bind.boolean(false),
         .parentNode, .parentElement, .firstChild, .lastChild, .previousSibling, .nextSibling => .null,
     };
@@ -325,7 +386,10 @@ pub const element_methods = [_]bind.Method{
     method(.setNamedItem, "setAttributeNodeNS", onElement, 1),
     .{ .name = "removeAttributeNode", .f = removeNode, .len = 1 },
 };
-pub const document_methods = [_]bind.Method{.{ .name = "createAttribute", .f = createAttribute, .len = 1 }};
+pub const document_methods = [_]bind.Method{
+    .{ .name = "createAttribute", .f = createAttribute, .len = 1 },
+    .{ .name = "createAttributeNS", .f = createAttributeNs, .len = 2 },
+};
 
 pub const interfaces = [_]bind.Interface{
     .{ .id = .Attr, .parent = .Node, .attributes = blk: {
@@ -334,6 +398,15 @@ pub const interfaces = [_]bind.Interface{
         for (all, 0..) |x, i| l[i] = .{ .name = @tagName(x), .get = get, .set = switch (x) {
             .value, .nodeValue, .textContent => setValue,
             else => null,
+        }, .magic = @intFromEnum(x) };
+        const done = l;
+        break :blk &done;
+    }, .methods = blk: {
+        const all = std.enums.values(NodeAct);
+        var l: [all.len]bind.Method = undefined;
+        for (all, 0..) |x, i| l[i] = .{ .name = @tagName(x), .f = nodeAct, .len = switch (x) {
+            .cloneNode, .hasChildNodes, .getRootNode, .normalize => 0,
+            else => 1,
         }, .magic = @intFromEnum(x) };
         const done = l;
         break :blk &done;

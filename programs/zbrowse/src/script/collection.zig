@@ -34,6 +34,8 @@ pub const What = union(enum) {
     form_named: []const u8,
     /// The labels of a control.
     label_of: NodeId,
+    /// The options of a `select`.
+    options,
 };
 
 pub const List = struct {
@@ -46,7 +48,7 @@ pub const List = struct {
     items: std.ArrayList(NodeId) = .empty,
     version: ?u64 = null,
 
-    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .keys = keys };
+    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .names_give_way = true, .keys = keys };
 
     pub fn trace(l: *List, h: *js.Heap) void {
         if (l.what == .fixed) {
@@ -101,6 +103,7 @@ pub const List = struct {
             },
             .window_named => |name| return isWindowNamed(d, id, name),
             .where => |f| return f(d, l.top, id),
+            .options => return d.isHtml(id, .option) and forms.selectOf(d, id) == l.top,
             .label_of => |x| return d.isHtml(id, .label) and forms.controlOf(d, id) == x,
             else => unreachable,
         }
@@ -135,7 +138,7 @@ pub const List = struct {
                     if (forms.isListed(d, c) and forms.formOf(d, c) == l.top and (l.what == .controls or isNamed(d, c, l.what.form_named))) try l.items.append(w.a, c);
                 }
             },
-            .tag, .tag_ns, .class, .where, .label_of, .window_named => {
+            .tag, .tag_ns, .class, .where, .options, .label_of, .window_named => {
                 var c = d.nextInTree(l.top, l.top);
                 while (c != dom.none) : (c = d.nextInTree(c, l.top)) {
                     try w.rt.tick(2);
@@ -153,7 +156,7 @@ pub const List = struct {
 
     /// Elements of a collection answer to their `id`, and HTML ones to their `name`.
     fn named(l: *List, rt: *js.Runtime, o: *js.Object, k: js.Key) Error!?NodeId {
-        if (k != .string or l.what == .fixed or l.what == .child_nodes or l.what == .label_of or l.what == .form_named or try bind.isHidden(rt, o, k)) return null;
+        if (k != .string or k.string.len == 0 or l.what == .fixed or l.what == .child_nodes or l.what == .label_of or l.what == .form_named or try bind.isHidden(rt, o, k)) return null;
         const t = try bind.text(rt, .{ .string = k.string });
         defer t.deinit();
         return l.byName(t.s);
@@ -189,7 +192,11 @@ pub const List = struct {
         return .{ .value = try l.answer(id, t.s), .attr = .{ .configurable = true } };
     }
 
-    fn set(rt: *js.Runtime, o: *js.Object, k: js.Key, _: Value) Error!?bool {
+    fn set(rt: *js.Runtime, o: *js.Object, k: js.Key, v: Value) Error!?bool {
+        if (k == .index and of(o).what == .options) {
+            try forms.setOption(of(o).world, of(o).top, k.index, v);
+            return true;
+        }
         return if (k == .index or try of(o).named(rt, o, k) != null) false else null;
     }
 
@@ -235,15 +242,22 @@ fn controlsNamed(w: *World, form: NodeId, name: []const u8) Error!Value {
 
 /// A form knows its controls by name: `form.email`. The standard puts them before the form's own
 /// properties; here they come after, so that every use of a form does not search it.
-pub const form_names: js.Exotic = .{ .get_own = formNamed, .set = notNamed, .delete = undeletable, .keys = noKeys };
+///
+/// A form and a `select` also know their controls and options by number.
+pub const form_names: js.Exotic = .{ .get_own = formNamed, .set = putNumbered, .delete = undeletable, .keys = numbers };
+
+fn numbered(x: *world.Wrap) Error!*List {
+    const form = x.world.doc.isHtml(x.id, .form);
+    return bind.cast(List, if (form) try kept(x.world, x.id, .elements, .controls) else try kept(x.world, x.id, .options, .options)).?;
+}
 
 fn formNamed(rt: *js.Runtime, o: *js.Object, k: js.Key) Error!?js.Prop {
     const x: *world.Wrap = @ptrCast(@alignCast(o.data.host.ptr.?));
     if (k == .index) {
-        const v = try bind.cast(List, try kept(x.world, x.id, .elements, .controls)).?.at(k.index) orelse return null;
+        const v = try (try numbered(x)).at(k.index) orelse return null;
         return .{ .value = v, .attr = .{ .enumerable = true, .configurable = true } };
     }
-    if (k != .string or try bind.isHidden(rt, o, k)) return null;
+    if (k != .string or !x.world.doc.isHtml(x.id, .form) or try bind.isHidden(rt, o, k)) return null;
     const t = try bind.text(rt, .{ .string = k.string });
     defer t.deinit();
     if (t.s.len == 0) return null;
@@ -251,14 +265,23 @@ fn formNamed(rt: *js.Runtime, o: *js.Object, k: js.Key) Error!?js.Prop {
     return if (v == .null) null else .{ .value = v, .attr = .{ .configurable = true } };
 }
 
-/// What a script puts on a form is an ordinary property and hides the control.
-fn notNamed(_: *js.Runtime, _: *js.Object, _: js.Key, _: Value) Error!?bool {
-    return null;
+/// What a script puts on a form by name is an ordinary property and hides the control.
+fn putNumbered(_: *js.Runtime, o: *js.Object, k: js.Key, v: Value) Error!?bool {
+    if (k != .index) return null;
+    const x: *world.Wrap = @ptrCast(@alignCast(o.data.host.ptr.?));
+    if (x.world.doc.isHtml(x.id, .form)) return false;
+    try forms.setOption(x.world, x.id, k.index, v);
+    return true;
 }
-fn undeletable(_: *js.Runtime, _: *js.Object, _: js.Key) Error!?bool {
-    return null;
+fn undeletable(_: *js.Runtime, o: *js.Object, k: js.Key) Error!?bool {
+    if (k != .index) return null;
+    return k.index >= (try (try numbered(@ptrCast(@alignCast(o.data.host.ptr.?)))).update()).len;
 }
-fn noKeys(_: *js.Runtime, _: *js.Object, _: *std.ArrayList(js.Key)) Error!void {}
+fn numbers(rt: *js.Runtime, o: *js.Object, out: *std.ArrayList(js.Key)) Error!void {
+    const n = (try (try numbered(@ptrCast(@alignCast(o.data.host.ptr.?)))).update()).len;
+    try rt.tick(n);
+    for (0..n) |i| try out.append(rt.gpa, .{ .index = @intCast(i) });
+}
 
 /// `RadioNodeList.value`.
 fn radioValue(rt: *js.Runtime, c: *const js.Call) Error!Value {
@@ -298,7 +321,7 @@ pub const Named = struct {
     world: *World,
     object: *js.Object = undefined,
 
-    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .keys = keys };
+    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .names_give_way = true, .keys = keys };
 
     fn getOwn(rt: *js.Runtime, o: *js.Object, k: js.Key) Error!?js.Prop {
         if (k != .string or try bind.isHidden(rt, o, k)) return null;
@@ -355,6 +378,7 @@ pub fn live(w: *World, top: NodeId, what: What) Error!*js.Object {
         .label_of => .NodeList,
         .form_named => .RadioNodeList,
         .controls => .HTMLFormControlsCollection,
+        .options => .HTMLOptionsCollection,
         else => .HTMLCollection,
     };
     return (try bind.makeAs(List, w, id, .{ .world = w, .top = top, .what = what })).object;
@@ -459,4 +483,5 @@ pub const interfaces = [_]bind.Interface{
     },
     .{ .id = .RadioNodeList, .parent = .NodeList, .attributes = &.{.{ .name = "value", .get = radioValue, .set = radioValue, .set_magic = 1 }} },
     .{ .id = .HTMLFormControlsCollection, .parent = .HTMLCollection },
+    .{ .id = .HTMLOptionsCollection, .parent = .HTMLCollection, .attributes = &forms.options_attributes, .methods = &forms.options_methods },
 };

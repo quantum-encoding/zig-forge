@@ -249,6 +249,8 @@ pub const Control = struct {
     /// What was typed or set; null while the attribute counts. Owned by `Document.heap`.
     value: ?[]const u8 = null,
     checked: ?bool = null,
+    /// `checked` was set by the user or a script, so the attribute counts no more.
+    dirty: bool = false,
     indeterminate: bool = false,
     /// A dialog opened with `showModal`.
     modal: bool = false,
@@ -268,6 +270,8 @@ pub const Direction = enum { none, forward, backward };
 pub const State = enum { valid, invalid, @"in-range", @"out-of-range", @"read-only", @"read-write", @"placeholder-shown", modal, defined, target };
 
 pub const Asks = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, id: NodeId, s: State) bool };
+
+pub const xlink_uri = "http://www.w3.org/1999/xlink";
 
 pub const no_pos: u32 = std.math.maxInt(u32);
 
@@ -303,6 +307,8 @@ pub const Document = struct {
     spaces: std.ArrayList(Space) = .empty,
     /// State of form controls that is not in the tree. Allocated from `heap`.
     controls: std.AutoHashMapUnmanaged(NodeId, Control) = .empty,
+    /// The form of a control that the parser put outside of it, as in a table. Allocated from `heap`.
+    owners: std.AutoHashMapUnmanaged(NodeId, NodeId) = .empty,
     /// A `base` element was made at some time, so the tree must be asked for one.
     has_base: bool = false,
     asks: ?Asks = null,
@@ -434,7 +440,7 @@ pub const Document = struct {
     pub fn attrUri(d: *const Document, ns: AttrNs) []const u8 {
         return switch (ns) {
             .none => "",
-            .xlink => "http://www.w3.org/1999/xlink",
+            .xlink => xlink_uri,
             .xml => "http://www.w3.org/XML/1998/namespace",
             .xmlns => "http://www.w3.org/2000/xmlns/",
             _ => d.spaces.items[@intFromEnum(ns) - AttrNs.first_free].uri,
@@ -544,6 +550,13 @@ pub const Document = struct {
                 if (c.value.value) |v| h.free(v);
                 if (c.value.complaint) |v| h.free(v);
             }
+            if (d.owners.count() > 0) {
+                _ = d.owners.remove(id);
+                if (n.tag == .form) {
+                    var it = d.owners.iterator();
+                    while (it.next()) |e| if (e.value_ptr.* == id) d.owners.removeByPtr(e.key_ptr);
+                }
+            }
         }
         n.* = .{ .kind = .free, .next = d.free, .gen = n.gen +% 1 };
         d.free = id;
@@ -556,6 +569,8 @@ pub const Document = struct {
         for (d.nodes.items, 0..) |*n, i| if (n.kind != .free) d.destroy(@intCast(i));
         d.controls.deinit(h);
         d.controls = .empty;
+        d.owners.deinit(h);
+        d.owners = .empty;
         d.heap = null;
     }
 
@@ -592,6 +607,21 @@ pub const Document = struct {
     }
 
     /// Whether a form control is off, by itself or by the `fieldset` it is in.
+    /// What the page says of its language in a `meta`: the last one with a single language in it.
+    pub fn pageLanguage(d: *const Document) ?[]const u8 {
+        var found: ?[]const u8 = null;
+        var x = d.nextInTree(root, root);
+        // In the head, which is short; this is asked for every element that a `:lang` rule may fit.
+        while (x != none and !d.isHtml(x, .body)) : (x = d.nextInTree(x, root)) {
+            if (!d.isHtml(x, .meta) or !std.ascii.eqlIgnoreCase(d.attr(x, "http-equiv") orelse continue, "content-language")) continue;
+            const v = d.attr(x, "content") orelse continue;
+            if (std.mem.indexOfScalar(u8, v, ',') != null) continue;
+            var it = std.mem.tokenizeAny(u8, v, " \t\n\r\x0c");
+            found = it.next() orelse continue;
+        }
+        return found;
+    }
+
     pub fn isDisabled(d: *const Document, id: NodeId) bool {
         const n = d.get(id);
         if (n.kind != .element or n.ns != .html) return false;
@@ -600,7 +630,16 @@ pub const Document = struct {
             else => return false,
         }
         if (d.attr(id, "disabled") != null) return true;
-        if (n.tag == .option) return d.isHtml(n.parent, .optgroup) and d.attr(n.parent, "disabled") != null;
+        if (n.tag == .option) {
+            var up = n.parent;
+            while (up != none) : (up = d.get(up).parent) if (d.get(up).ns == .html) switch (d.get(up).tag) {
+                .optgroup => return d.attr(up, "disabled") != null,
+                // An option inside of these belongs to no group.
+                .select, .option, .hr => return false,
+                else => if (std.mem.eql(u8, d.get(up).data, "datalist")) return false,
+            };
+            return false;
+        }
         var below = id;
         var at = n.parent;
         while (at != none) : (at = d.get(at).parent) {

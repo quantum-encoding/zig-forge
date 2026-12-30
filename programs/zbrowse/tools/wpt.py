@@ -40,6 +40,7 @@ def page(p):
     if scope and "window" not in scope[0]:
         return None
     s = "<!doctype html>\n<meta charset=utf-8>\n" + "".join(f"<title>{v}</title>\n" for k, v in meta if k == "title")
+    s += "".join(f'<meta name="variant" content="{v}">\n' for k, v in meta if k == "variant")
     s += SET_UP + '\n<script src="/resources/testharness.js"></script>\n<script src="/resources/testharnessreport.js"></script>\n'
     s += "".join(f'<script src="{v}"></script>\n' for k, v in meta if k == "script")
     return s + f'<div id=log></div>\n<script src="/{p}"></script>\n'

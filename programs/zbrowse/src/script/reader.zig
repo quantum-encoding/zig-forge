@@ -25,10 +25,13 @@ const Reader = struct {
     turn: u32 = 0,
     way: Way = .readAsText,
     label: ?*js.string.String = null,
+    /// The task of the read under way; an older one finds another here.
+    task: ?*js.Object = null,
 
     pub fn trace(x: *Reader, h: *js.Heap) void {
         h.visitValue(x.result);
         if (x.label) |s| h.visit(&s.cell);
+        if (x.task) |o| h.visit(&o.cell);
     }
 
     fn fire(x: *Reader, name: []const u8, n: usize) Error!void {
@@ -58,15 +61,17 @@ fn read(rt: *Runtime, c: *const Call) Error!Value {
     x.turn += 1;
     x.way = how;
     x.label = label;
-    try w.loop.post(w, .{ .run = started, .a = .{ .object = x.base.object }, .b = .{ .object = b.object } });
+    const task = try rt.newArray(&.{.{ .object = b.object }});
+    x.task = task;
+    try w.loop.post(w, .{ .run = started, .a = .{ .object = x.base.object }, .b = .{ .object = task } });
     return .undefined;
 }
 
 fn started(w: *World, target: Value, from: Value) Error!void {
     const x = bind.cast(Reader, target).?;
-    const b = bind.cast(blob.Blob, from).?;
+    const b = bind.cast(blob.Blob, try from.object.get(w.rt, .{ .index = 0 })).?;
     // `abort` and another read since then leave this task nothing to do.
-    if (x.state != .loading) return;
+    if (x.state != .loading or x.task != from.object) return;
     const turn = x.turn;
     try x.fire("loadstart", 0);
     if (x.turn != turn) return;
@@ -102,10 +107,15 @@ fn made(w: *World, x: *Reader, b: *const blob.Blob) Error!Value {
                 if (charset.fromContentType(b.kind)) |k| if (charset.isKnown(k)) break :blk k;
                 break :blk "utf-8";
             };
-            if (std.ascii.eqlIgnoreCase(label, "utf-8")) return blob.textOf(w, b.bytes);
+            // A byte-order mark says more than any label.
+            const marks = [_]struct { []const u8, []const u8 }{ .{ "\xFE\xFF", "utf-16be" }, .{ "\xFF\xFE", "utf-16le" }, .{ "\xEF\xBB\xBF", "utf-8" } };
+            const mark = for (marks) |m| {
+                if (std.mem.startsWith(u8, b.bytes, m[0])) break m;
+            } else .{ "", label };
+            if (std.ascii.eqlIgnoreCase(mark[1], "utf-8")) return blob.textOf(w, b.bytes);
             var out: std.ArrayList(u8) = .empty;
             defer out.deinit(w.a);
-            _ = try charset.decodeRaw(w.a, &out, b.bytes, label);
+            _ = try charset.decodeRaw(w.a, &out, b.bytes[mark[0].len..], mark[1]);
             return bind.string(rt, out.items);
         },
     }

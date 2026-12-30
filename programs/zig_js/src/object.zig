@@ -312,6 +312,9 @@ pub const Exotic = struct {
     set: ?*const fn (rt: *Runtime, o: *Object, key: Key, value: Value) Error!?bool = null,
     /// False refuses, null declines. Without a hook what `get_own` reports cannot be deleted.
     delete: ?*const fn (rt: *Runtime, o: *Object, key: Key) Error!?bool = null,
+    /// Names that `get_own` reports do not stop an assignment, as Web IDL has it for the names of a
+    /// collection: an object that inherits from it gets a property of its own.
+    names_give_way: bool = false,
     /// Append the keys, rooted. They are listed before stored ones.
     keys: *const fn (rt: *Runtime, o: *Object, out: *std.ArrayList(Key)) Error!void,
 };
@@ -433,7 +436,9 @@ pub const Object = struct {
         /// Class constructors cannot be called without `new`.
         class_constructor: bool = false,
         derived: bool = false,
-        _: u8 = 0,
+        /// `preventExtensions` is refused, as for a window's `location`.
+        stays_extensible: bool = false,
+        _: u7 = 0,
     };
 
     pub fn create(rt: *Runtime, proto: ?*Object, data: Data) Error!*Object {
@@ -751,7 +756,8 @@ pub const Object = struct {
                 .namespace => return false,
                 else => {},
             }
-            if (try o.getOwnNoProxy(rt, key)) |p| {
+            const gives_way = key != .index and if (o.exotic()) |x| x.names_give_way else false;
+            if (if (gives_way) if (o.rawGet(key)) |it| itemProp(it) else null else try o.getOwnNoProxy(rt, key)) |p| {
                 if (p.attr.accessor) {
                     const f = p.set orelse return false;
                     _ = try rt.call(.{ .object = f }, receiver, &.{value});
@@ -1022,7 +1028,7 @@ pub const Object = struct {
 
     pub fn preventExtensions(o: *Object, rt: *Runtime) Error!bool {
         if (o.data == .proxy) return proxy.preventExtensions(rt, o);
-        if (o.data == .typed_array and !typed.isFixedLength(o.data.typed_array)) return false;
+        if (o.data == .typed_array and !typed.isFixedLength(o.data.typed_array) or o.flags.stays_extensible) return false;
         o.flags.extensible = false;
         return true;
     }

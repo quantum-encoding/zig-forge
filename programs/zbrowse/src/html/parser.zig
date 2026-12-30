@@ -123,12 +123,28 @@ pub const Step = union(enum) {
     end,
 };
 
+/// What a page's scripts take part in while its text is read.
+pub const Host = struct {
+    ctx: *anyopaque,
+    /// An element of this name, if a script defines it; it has the attributes already.
+    element: *const fn (ctx: *anyopaque, name: []const u8, attrs: []const dom.Attr) Error!?NodeId,
+    /// The one `element` gave last is in its place.
+    inserted: *const fn (ctx: *anyopaque, id: NodeId) Error!void,
+};
+
+/// A node was put into the tree.
+pub const Put = struct { parent: NodeId, id: NodeId, prev: NodeId, next: NodeId };
+
 /// The tree builder, which can be left at the end of a script and entered again.
 pub const Parser = struct {
     doc: *Document,
     tok: tk.Tokenizer,
     arena: Allocator,
     gpa: Allocator,
+    host: ?Host = null,
+    /// What was put where, while somebody wants to know.
+    puts: std.ArrayList(Put) = .empty,
+    noting: bool = false,
     mode: Mode = .initial,
     original_mode: Mode = .initial,
     stack: std.ArrayList(NodeId) = .empty,
@@ -160,6 +176,7 @@ pub const Parser = struct {
         p.formatting.deinit(p.gpa);
         p.template_modes.deinit(p.gpa);
         p.table_text.deinit(p.gpa);
+        p.puts.deinit(p.gpa);
     }
 
     fn start(p: *Parser, c: Context) Error!void {
@@ -415,10 +432,11 @@ pub const Parser = struct {
         return loc;
     }
 
-    fn insertAt(p: *Parser, loc: Location, id: NodeId) void {
+    fn insertAt(p: *Parser, loc: Location, id: NodeId) Error!void {
         // A script may have moved open elements into one another.
         if (p.scripting and p.node(id).first != none and p.doc.contains(id, loc.parent)) return;
         p.doc.insert(loc.parent, id, loc.before);
+        if (p.noting) try p.puts.append(p.gpa, .{ .parent = loc.parent, .id = id, .prev = p.node(id).prev, .next = p.node(id).next });
     }
 
     fn createElement(p: *Parser, ns: Ns, t: *const TagToken) Error!NodeId {
@@ -429,10 +447,37 @@ pub const Parser = struct {
     }
 
     fn insertElement(p: *Parser, ns: Ns, t: *const TagToken) Error!NodeId {
-        const id = try p.createElement(ns, t);
-        p.insertAt(p.place(null), id);
+        const made = if (ns == .html and std.mem.indexOfScalar(u8, t.name, '-') != null and !p.inTemplate())
+            if (p.host) |h| try h.element(h.ctx, t.name, t.attrs) else null
+        else
+            null;
+        if (made) |x| p.node(x).pos = t.pos;
+        const id = made orelse try p.createElement(ns, t);
+        try p.insertAt(p.place(null), id);
+        if (ns == .html and p.form != none) try p.associate(id);
         try p.stack.append(p.gpa, id);
+        if (made != null) try p.host.?.inserted(p.host.?.ctx, id);
         return id;
+    }
+
+    /// Remember the open form as that of a control which is not inside it, for scripts.
+    fn associate(p: *Parser, id: NodeId) Error!void {
+        const d = p.doc;
+        const h = d.heap orelse return;
+        switch (d.get(id).tag) {
+            .button, .fieldset, .input, .object, .output, .select, .textarea => if (d.attr(id, "form") != null) return,
+            .img => {},
+            else => return,
+        }
+        if (p.inTemplate()) return;
+        var top = id;
+        while (d.get(top).parent != none) {
+            top = d.get(top).parent;
+            if (top == p.form) return;
+        }
+        var other = p.form;
+        while (d.get(other).parent != none) other = d.get(other).parent;
+        if (top == other) try d.owners.put(h, id, p.form);
     }
 
     fn insertHtml(p: *Parser, t: *const TagToken) Error!NodeId {
@@ -454,7 +499,7 @@ pub const Parser = struct {
         if (p.node(loc.parent).kind == .document) return;
         const prev = if (loc.before != none) p.node(loc.before).prev else p.node(loc.parent).last;
         if (prev != none and p.node(prev).kind == .text) return p.doc.appendData(prev, s);
-        p.insertAt(loc, try p.doc.createText(s));
+        try p.insertAt(loc, try p.doc.createText(s));
     }
 
     /// Insert a comment or processing instruction at `parent`, or at the usual place.
@@ -464,7 +509,7 @@ pub const Parser = struct {
             .pi => |x| try p.doc.create(.{ .kind = .pi, .data = x.target, .extra = x.data }),
             else => unreachable,
         };
-        p.insertAt(if (parent) |x| .{ .parent = x } else p.place(null), id);
+        try p.insertAt(if (parent) |x| .{ .parent = x } else p.place(null), id);
     }
 
     fn mergeAttrs(p: *Parser, id: NodeId, t: *const TagToken) Error!void {
@@ -546,7 +591,7 @@ pub const Parser = struct {
         while (i < p.formatting.items.len) : (i += 1) {
             if (p.stack.items.len >= limits.max_depth) return;
             const id = try p.cloneOf(p.formatting.items[i]);
-            p.insertAt(p.place(null), id);
+            try p.insertAt(p.place(null), id);
             try p.stack.append(p.gpa, id);
             p.formatting.items[i] = id;
         }
@@ -608,7 +653,7 @@ pub const Parser = struct {
                 last = clone;
             }
             p.doc.detach(last);
-            p.insertAt(p.place(ancestor), last);
+            try p.insertAt(p.place(ancestor), last);
             const new = try p.cloneOf(fe);
             p.doc.moveChildren(fb, new);
             p.doc.append(fb, new);

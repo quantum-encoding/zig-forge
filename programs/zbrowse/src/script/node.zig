@@ -63,6 +63,9 @@ pub fn grow(w: *World, r: anytype) Error!@typeInfo(@TypeOf(r)).error_union.paylo
 
 // ---- changing the tree --------------------------------------------------------------------------------
 
+/// For `validate`: every child makes room.
+const everything: NodeId = none - 1;
+
 /// "Ensure pre-insertion validity". `replaced` is the child that makes room, if any.
 pub fn validate(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: NodeId) Error!void {
     const d = w.doc;
@@ -78,7 +81,7 @@ pub fn validate(w: *World, parent: NodeId, node: NodeId, before: NodeId, replace
         try w.rt.tick(1);
         if (up == node) return exception.throw(w, .HierarchyRequestError, "The new child contains the parent", .{});
     }
-    const ref = if (replaced != none) replaced else before;
+    const ref = if (replaced != none and replaced != everything) replaced else before;
     if (ref != none and d.get(ref).parent != parent) return exception.throw(w, .NotFoundError, "The reference node is not a child of this node", .{});
     if (n.kind == .document or (n.kind == .text and p.kind == .document) or (n.kind == .doctype and p.kind != .document))
         return exception.throw(w, .HierarchyRequestError, "This node may not be inserted here", .{});
@@ -101,7 +104,7 @@ pub fn validate(w: *World, parent: NodeId, node: NodeId, before: NodeId, replace
     var c = p.first;
     while (c != none) : (c = d.get(c).next) {
         if (c == ref) passed = true;
-        if (c == replaced) continue;
+        if (c == replaced or replaced == everything) continue;
         switch (d.get(c).kind) {
             .element => {
                 elements += 1;
@@ -118,12 +121,18 @@ pub fn validate(w: *World, parent: NodeId, node: NodeId, before: NodeId, replace
         return exception.throw(w, .HierarchyRequestError, "A document has one element and one doctype before it", .{});
 }
 
+/// `id` is about to be taken out of its parent.
+fn leave(w: *World, id: NodeId) Error!void {
+    try range.leaving(w, id);
+    try forms.leaving(w, id);
+}
+
 pub fn remove(w: *World, id: NodeId) Error!void {
     const n = w.doc.get(id);
     if (n.parent == none) return;
     if (observer.isWatched(w)) try observer.children(w, n.parent, &.{}, &.{id}, n.prev, n.next);
     const was = w.doc.isConnected(id);
-    try range.leaving(w, id);
+    try leave(w, id);
     if (w.more_documents) w.doc.get(id).owner = try documentOf(w, id);
     w.doc.detach(id);
     w.version += 1;
@@ -174,19 +183,20 @@ fn placeFor(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: [
         while (d.get(node).first != none) {
             try w.rt.tick(1);
             const c = d.get(node).first;
-            try range.leaving(w, c);
+            try leave(w, c);
             d.detach(c);
             count += 1;
             d.insert(parent, c, before);
         }
     } else {
-        try range.leaving(w, node);
+        try leave(w, node);
         d.detach(node);
         d.insert(parent, node, before);
         count = 1;
     }
     w.version += 1;
     try range.arrived(w, parent, first, count);
+    if (first != none) try forms.arrived(w, first, last);
     if (watched) try observer.children(w, parent, added.items, replaced, if (first == none) (if (before == none) d.get(parent).last else d.get(before).prev) else d.get(first).prev, before);
     if (moved) try custom.removed(w, node);
     if (adopts) try custom.adopted(w, node, from, try documentOf(w, parent));
@@ -222,7 +232,7 @@ pub fn insert(w: *World, parent: NodeId, node: NodeId, before_in: NodeId) Error!
 
 /// Put `node`, or nothing, in the place of all children. The caller has pinned it.
 pub fn replaceAll(w: *World, parent: NodeId, node: NodeId) Error!void {
-    if (node != none) try validate(w, parent, node, none, none);
+    if (node != none) try validate(w, parent, node, none, everything);
     var old: std.ArrayList(NodeId) = .empty;
     defer old.deinit(w.a);
     const m = w.pins.items.len;
@@ -249,7 +259,7 @@ fn removeChildren(w: *World, parent: NodeId) Error!void {
     while (w.doc.get(parent).first != none) {
         try w.rt.tick(1);
         w.doc.get(w.doc.get(parent).first).owner = owner;
-        try range.leaving(w, w.doc.get(parent).first);
+        try leave(w, w.doc.get(parent).first);
         w.doc.detach(w.doc.get(parent).first);
     }
     w.version += 1;
@@ -358,7 +368,7 @@ fn dataOf(w: *World, id: NodeId) Error!Value {
 }
 
 /// DOM §4.4, "locate a namespace". `prefix` is empty for the default one.
-fn locate(w: *World, id: NodeId, prefix: []const u8) Error!?[]const u8 {
+pub fn locate(w: *World, id: NodeId, prefix: []const u8) Error!?[]const u8 {
     const d = w.doc;
     const eql = std.mem.eql;
     var x = id;
@@ -374,7 +384,7 @@ fn locate(w: *World, id: NodeId, prefix: []const u8) Error!?[]const u8 {
     return null;
 }
 
-fn locatePrefix(w: *World, id: NodeId, uri: []const u8) Error!?[]const u8 {
+pub fn locatePrefix(w: *World, id: NodeId, uri: []const u8) Error!?[]const u8 {
     const d = w.doc;
     var x = id;
     while (x != none and d.get(x).kind == .element) : (x = d.get(x).parent) {
@@ -492,7 +502,7 @@ pub fn replace(w: *World, parent: NodeId, old: NodeId, x: NodeId) Error!void {
         gone = &.{old};
         if (observer.isWatched(w)) try observer.leaving(w, parent, gone);
         const was = d.isConnected(old);
-        try range.leaving(w, old);
+        try leave(w, old);
         d.get(old).owner = try documentOf(w, old);
         d.detach(old);
         w.version += 1;
@@ -679,7 +689,8 @@ fn normalize(rt: *Runtime, c: *const Call) Error!Value {
         }
         while (d.get(x).next != none and d.get(d.get(x).next).kind == .text and d.get(d.get(x).next).extra.len == 0) {
             try rt.tick(1);
-            try absorb(w, x, d.get(x).next);
+            // Without text it is only taken out, which leaves a place in it where it was.
+            if (d.get(d.get(x).next).data.len == 0) try remove(w, d.get(x).next) else try absorb(w, x, d.get(x).next);
         }
         x = d.nextInTree(x, top);
     }

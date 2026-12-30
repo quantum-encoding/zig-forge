@@ -46,7 +46,7 @@ const Animated = struct {
         const d = x.world.doc;
         if (!x.href) return d.attr(x.id, "class") orelse "";
         return d.attr(x.id, "href") orelse for (d.get(x.id).attrs) |a| {
-            if (a.ns == .xlink and std.mem.eql(u8, a.name, "href")) break a.value;
+            if (std.mem.eql(u8, d.attrUri(a.ns), dom.xlink_uri) and std.mem.eql(u8, a.name, "href")) break a.value;
         } else "";
     }
 };

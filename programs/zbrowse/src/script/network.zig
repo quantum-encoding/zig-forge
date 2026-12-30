@@ -52,7 +52,8 @@ pub fn answer(a: Allocator, w: Wire, page: *const Url, rules: policy.Rules, r: h
     var headers: std.ArrayList(Header) = .empty;
     for (r.headers) |h| {
         if (!isToken(h.name) or !isValue(h.value)) return failed("A header is malformed");
-        if (isForbidden(h.name, h.value)) continue;
+        // The browser says itself who it is.
+        if (isForbidden(h.name, h.value) or eql(h.name, "user-agent")) continue;
         if (r.mode == .no_cors and !isSafe(h)) continue;
         try headers.append(a, h);
     }
@@ -254,7 +255,7 @@ pub fn normalized(s: []const u8) ?[]const u8 {
     return s;
 }
 
-fn isSimple(method: []const u8) bool {
+pub fn isSimple(method: []const u8) bool {
     return std.mem.eql(u8, method, "GET") or std.mem.eql(u8, method, "HEAD") or std.mem.eql(u8, method, "POST");
 }
 
@@ -264,18 +265,28 @@ pub fn isForbidden(name: []const u8, value: []const u8) bool {
         "accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method", "connection",        "content-length",
         "cookie",         "cookie2",         "date",                           "dnt",                           "expect",            "host",
         "keep-alive",     "origin",          "referer",                        "set-cookie",                    "te",                "trailer",
-        "transfer-encoding", "upgrade",      "via",                            "user-agent",                    "access-control-request-private-network",
+        "transfer-encoding", "upgrade",      "via",                            "access-control-request-private-network",
     }) |n| if (eql(n, name)) return true;
     if (std.ascii.startsWithIgnoreCase(name, "proxy-") or std.ascii.startsWithIgnoreCase(name, "sec-")) return true;
     for ([_][]const u8{ "x-http-method", "x-http-method-override", "x-method-override" }) |n| if (eql(n, name)) {
-        var it = std.mem.splitScalar(u8, value, ',');
-        while (it.next()) |m| if (normalized(std.mem.trim(u8, m, " \t")) == null) return true;
+        // A comma inside quotes does not separate.
+        var from: usize = 0;
+        var quoted = false;
+        var i: usize = 0;
+        while (i <= value.len) : (i += 1) {
+            if (i < value.len and value[i] == '"') quoted = !quoted;
+            if (i < value.len and quoted and value[i] == '\\') i += 1;
+            if (i < value.len and (quoted or value[i] != ',')) continue;
+            const m = std.mem.trim(u8, value[from..@min(i, value.len)], " \t");
+            for ([_][]const u8{ "CONNECT", "TRACE", "TRACK" }) |x| if (eql(m, x)) return true;
+            from = i + 1;
+        }
     };
     return false;
 }
 
 /// Fetch §2.2.2, "CORS-safelisted request-header".
-fn isSafe(h: Header) bool {
+pub fn isSafe(h: Header) bool {
     if (h.value.len > 128) return false;
     const unsafe = "\"():<>?@[\\]{}\x7f";
     if (eql(h.name, "accept") or eql(h.name, "content-type")) {

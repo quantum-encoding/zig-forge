@@ -648,7 +648,7 @@ const Drawer = struct {
     /// A picture written into the document. Ones elsewhere are not fetched.
     fn picture(d: *Drawer, node: NodeId, s: *const Style, m: Matrix) Error!void {
         const href = d.attr(node, "href") orelse for (d.src.doc.get(node).attrs) |a| {
-            if (a.ns == .xlink and std.mem.eql(u8, a.name, "href") or std.mem.eql(u8, a.name, "xlink:href")) break a.value;
+            if (std.mem.eql(u8, d.src.doc.attrUri(a.ns), dom.xlink_uri) and std.mem.eql(u8, a.name, "href") or std.mem.eql(u8, a.name, "xlink:href")) break a.value;
         } else return;
         const img = d.embedded.get(d.gpa, href) orelse return;
         const n = img.size();

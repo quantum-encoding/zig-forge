@@ -44,7 +44,7 @@ pub const Wrap = struct {
     /// Those that look at this node, and live while it does.
     observers: std.ArrayList(*js.Object) = .empty,
 
-    pub const Extra = enum { style, class_list, attributes, dataset, children, child_nodes, options, elements, sheet, rel_list, rows, bodies, labels, implementation, files };
+    pub const Extra = enum { style, class_list, attributes, dataset, children, child_nodes, options, elements, sheet, rel_list, rows, bodies, labels, implementation, files, selected_options };
 
     pub const naming = @import("collection.zig").form_names;
 
@@ -71,6 +71,8 @@ pub const World = struct {
     wraps: std.ArrayList(?*Wrap) = .empty,
     /// Nodes native code is at work on. Used like `Heap.temps`.
     pins: std.ArrayList(NodeId) = .empty,
+    /// A script chose nothing in some list: `selectedIndex = -1`.
+    cleared_select: bool = false,
     /// The parser of the page, while it has not reached the end.
     parser: ?*parser.Parser = null,
     /// Marks of the collection under way.
@@ -108,6 +110,9 @@ pub const World = struct {
     animations: std.ArrayList(*@import("animation.zig").Animation) = .empty,
     /// Scripts have made `script` elements that may still have to run.
     loose_scripts: bool = false,
+    object_freeze: ?*js.Object = null,
+    /// Open `BroadcastChannel`s.
+    channels: std.ArrayList(*js.Object) = .empty,
     json_parse: ?*js.Object = null,
     json_stringify: ?*js.Object = null,
     ready: Ready = .loading,
@@ -126,6 +131,8 @@ pub const World = struct {
     singles: std.EnumArray(window.Single, ?*js.Object) = .initFill(null),
     /// The getter that every event has as a property of its own.
     is_trusted: ?*js.Object = null,
+    /// How every document reads and sets its `location`.
+    location_access: [2]?*js.Object = .{ null, null },
     /// The body whose attributes have become the window's handlers.
     body_told: dom.Ref = .{},
     /// `NodeIterator`s that scripts hold: they step aside when their node goes.
@@ -228,6 +235,7 @@ pub const World = struct {
         w.custom.deinit(w);
         for (w.object_urls.keys()) |k| w.a.free(k);
         w.object_urls.deinit(w.a);
+        w.channels.deinit(w.a);
         w.written.deinit(w.a);
         const ranges = w.ranges;
         w.ranges = .empty;
@@ -354,7 +362,8 @@ pub const World = struct {
         if (id >= w.wraps.items.len) try w.wraps.appendNTimes(w.a, null, id + 1 - w.wraps.items.len);
         const x = try bind.makeAs(Wrap, w, interfaceOf(w.doc.get(id)), .{ .world = w, .id = id });
         w.wraps.items[id] = x;
-        if (w.doc.isHtml(id, .form)) x.base.object.data.host.tag = &bind.Class(Wrap).naming.class;
+        if (w.doc.isHtml(id, .form) or w.doc.isHtml(id, .select)) x.base.object.data.host.tag = &bind.Class(Wrap).naming.class;
+        if (w.doc.get(id).kind == .document) try window.putLocation(w, x.base.object);
         if (w.doc.get(id).kind == .element) try handlers.adopt(w, id, &x.base);
         return x;
     }
@@ -479,10 +488,11 @@ pub const World = struct {
         w.watch.trace(h);
         w.custom.trace(h);
         for (w.object_urls.values()) |o| h.visit(&o.cell);
-        for ([_]?*js.Object{ w.json_parse, w.json_stringify }) |o| if (o) |x| h.visit(&x.cell);
+        for ([_]?*js.Object{ w.json_parse, w.json_stringify, w.object_freeze }) |o| if (o) |x| h.visit(&x.cell);
+        for (w.channels.items) |o| h.visit(&o.cell);
         w.history.trace(h);
         for (w.singles.values) |o| if (o) |x| h.visit(&x.cell);
-        for ([_]?*js.Object{ w.is_trusted, w.selection }) |o| if (o) |x| h.visit(&x.cell);
+        for ([_]?*js.Object{ w.is_trusted, w.selection, w.location_access[0], w.location_access[1] }) |o| if (o) |x| h.visit(&x.cell);
         // One that listens may be all that is left of what a script asked for.
         for (w.queries.items) |q| if (q.base.listeners.items.len > 0) h.visit(&q.base.object.cell);
         for (w.rejections.items) |r| {
@@ -491,6 +501,7 @@ pub const World = struct {
         }
         if (w.event) |o| h.visit(&o.cell);
         w.keepTree(h, 0);
+        w.keepTree(h, w.custom.parsed);
         for (w.pins.items) |id| w.keepTree(h, id);
         for ([_]dom.Ref{ w.doc.focus, w.doc.hover, w.doc.active, w.current_script, w.input.pressed, w.input.armed }) |r| w.keepTree(h, w.doc.deref(r));
         if (w.view) |v| for (v.loose.items) |r| w.keepTree(h, w.doc.deref(r));

@@ -1,6 +1,9 @@
 <!doctype html>
 <meta charset=utf-8>
 <title>BroadcastChannel in frames that inherit their origin</title>
+<meta name="variant" content="?urlType=origin">
+<meta name="variant" content="?urlType=srcdoc">
+<meta name="variant" content="?urlType=blank">
 <script>self.GLOBAL = { isWindow() { return true }, isWorker() { return false }, isShadowRealm() { return false } }</script>
 <script src="/resources/testharness.js"></script>
 <script src="/resources/testharnessreport.js"></script>

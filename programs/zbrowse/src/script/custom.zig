@@ -1,10 +1,12 @@
 //! Custom elements (HTML §4.13), without shadow trees and without customized built-in elements.
 //!
-//! Reactions run as soon as the change that causes them is complete.
+//! A change queues its reactions with the elements concerned and then runs what is queued with
+//! those, older ones first, before the script that made it goes on.
 
 const std = @import("std");
 const dom = @import("../html/dom.zig");
 const bind = @import("bind.zig");
+const element = @import("element.zig");
 const exception = @import("exception.zig");
 const node = @import("node.zig");
 const world = @import("world.zig");
@@ -36,8 +38,27 @@ pub const Registry = struct {
     /// Of `whenDefined`.
     waiting: std.ArrayList(Waiting) = .empty,
     defining: bool = false,
+    queues: std.AutoHashMapUnmanaged(*js.Object, Queue) = .empty,
+    reactions: std.ArrayList(Reaction) = .empty,
+    /// Places in `reactions` that can be used again.
+    spare: ?u32 = null,
+    /// The parser waits for the element of a script; its attributes are not all there.
+    parsing: bool = false,
+    held: bool = false,
+    /// That element, until it is in the tree.
+    parsed: NodeId = none,
     /// The document's version when all in it that could be upgraded was.
     seen: ?u64 = null,
+
+    const Queue = struct { first: u32, last: u32 };
+    const Reaction = struct {
+        definition: *Definition,
+        /// Null: to be upgraded.
+        what: ?Callback,
+        args: [4]Value = @splat(.undefined),
+        len: usize = 0,
+        next: ?u32 = null,
+    };
 
     const Waiting = struct { name: []const u8, promise: *js.Object };
 
@@ -45,6 +66,8 @@ pub const Registry = struct {
         for (r.list.items) |d| d.stack.deinit(w.a);
         r.list.deinit(w.a);
         r.waiting.deinit(w.a);
+        r.queues.deinit(w.a);
+        r.reactions.deinit(w.a);
         if (r.arena) |*a| a.deinit();
     }
 
@@ -54,6 +77,12 @@ pub const Registry = struct {
             for (d.callbacks.values) |v| h.visitValue(v);
         }
         for (r.waiting.items) |x| h.visit(&x.promise.cell);
+        var it = r.queues.iterator();
+        while (it.next()) |q| {
+            h.visit(&q.key_ptr.*.cell);
+            var at: ?u32 = q.value_ptr.first;
+            while (at) |i| : (at = r.reactions.items[i].next) for (r.reactions.items[i].args) |v| h.visitValue(v);
+        }
     }
 
     fn keep(r: *Registry, w: *World) std.mem.Allocator {
@@ -78,10 +107,53 @@ fn definitionFor(w: *const World, id: NodeId) ?*Definition {
     return if (n.kind == .element and n.ns == .html) definitionOf(w, n.data) else null;
 }
 
-fn call(w: *World, id: NodeId, what: Callback, args: []const Value) Error!void {
-    const x = try w.wrap(id);
-    const f = (x.custom orelse return).callbacks.get(what);
-    if (f != .undefined) _ = try w.callback(f, .{ .object = x.base.object }, args);
+/// A reaction of `id`, to be run by `drain`.
+fn enqueue(w: *World, id: NodeId, d: *Definition, what: ?Callback, args: []const Value) Error!void {
+    if (what) |k| if (d.callbacks.get(k) == .undefined) return;
+    const r = &w.custom;
+    const o = (try w.wrap(id)).base.object;
+    var x: Registry.Reaction = .{ .definition = d, .what = what, .len = args.len };
+    @memcpy(x.args[0..args.len], args);
+    try r.queues.ensureUnusedCapacity(w.a, 1);
+    const i = r.spare orelse new: {
+        try r.reactions.append(w.a, x);
+        break :new @as(u32, @intCast(r.reactions.items.len - 1));
+    };
+    if (r.spare != null) r.spare = r.reactions.items[i].next;
+    r.reactions.items[i] = x;
+    const q = r.queues.getOrPutAssumeCapacity(o);
+    if (q.found_existing) r.reactions.items[q.value_ptr.last].next = i else q.value_ptr.first = i;
+    q.value_ptr.last = i;
+}
+
+/// Take the oldest reaction off the queue of `o`.
+fn next(r: *Registry, o: *js.Object) ?Registry.Reaction {
+    const q = r.queues.getPtr(o) orelse return null;
+    const i = q.first;
+    const x = r.reactions.items[i];
+    if (x.next) |n| q.first = n else _ = r.queues.remove(o);
+    r.reactions.items[i].next = r.spare;
+    r.spare = i;
+    return x;
+}
+
+/// Run what is queued with `id`, and what comes to it meanwhile.
+fn drain(w: *World, id: NodeId) Error!void {
+    const r = &w.custom;
+    if (r.queues.count() == 0 or id >= w.wraps.items.len) return;
+    const o = (w.wraps.items[id] orelse return).base.object;
+    const heap = &w.rt.heap;
+    const m = heap.mark();
+    defer heap.release(m);
+    try heap.root(&o.cell);
+    while (next(r, o)) |x| {
+        const inner = heap.mark();
+        defer heap.release(inner);
+        for (x.args) |v| try w.rt.rootValue(v);
+        if (x.what) |k| {
+            _ = try w.callback(x.definition.callbacks.get(k), .{ .object = o }, x.args[0..x.len]);
+        } else try upgrade(w, id, x.definition);
+    }
 }
 
 /// Run the constructor of `d`. Null when it threw, which has been reported.
@@ -100,8 +172,8 @@ fn build(w: *World, d: *Definition) Error!?*js.Object {
     return v.object;
 }
 
-/// For `createElement`. Null when the constructor failed.
-pub fn create(w: *World, d: *Definition) Error!?NodeId {
+/// A new element, made by its constructor; when that fails, one of unknown kind. Pinned.
+pub fn create(w: *World, d: *Definition) Error!NodeId {
     const m = w.rt.heap.mark();
     defer w.rt.heap.release(m);
     // Nothing being upgraded is meant by a constructor called from here.
@@ -111,9 +183,46 @@ pub fn create(w: *World, d: *Definition) Error!?NodeId {
         d.stack.deinit(w.a);
         d.stack = old;
     }
-    const o = try build(w, d) orelse return null;
-    const x = bind.cast(world.Wrap, .{ .object = o }) orelse return null;
-    return try w.pin(x.id);
+    if (try build(w, d)) |o| {
+        const wrap = bind.cast(world.Wrap, .{ .object = o });
+        if (wrap == null or w.doc.get(wrap.?.id).kind != .element or w.doc.get(wrap.?.id).ns != .html) {
+            try typeError(w, "The constructor of '{s}' did not return an HTML element", d.name);
+        } else {
+            const n = w.doc.get(wrap.?.id);
+            if (n.attrs.len == 0 and n.first == none and n.parent == none and std.mem.eql(u8, n.data, d.name)) return w.pin(wrap.?.id);
+            try w.report(try exception.create(w, .NotSupportedError, "The constructor gave the element attributes, children, a parent or another name"));
+        }
+    }
+    const id = try w.pin(try node.grow(w, w.doc.createElement(.html, d.name)));
+    const x = try w.wrap(id);
+    x.custom_failed = true;
+    _ = try x.base.object.setProto(w.rt, w.protos.get(.HTMLUnknownElement).?);
+    return id;
+}
+
+fn typeError(w: *World, comptime fmt: []const u8, name: []const u8) Error!void {
+    const e = w.rt.throwType(fmt, .{name});
+    return if (e == error.Throw) w.report(try w.rt.catchValue()) else e;
+}
+
+/// The parser has come to an element of this name. HTML §13.2.6.1, "create an element for a token".
+/// It is in `Registry.parsed` afterwards.
+pub fn parsed(w: *World, name: []const u8, attrs: []const dom.Attr) Error!void {
+    const r = &w.custom;
+    const d = definitionOf(w, name) orelse return;
+    try w.checkpoint();
+    r.parsing = true;
+    defer r.parsing = false;
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    const id = try create(w, d);
+    r.parsed = id;
+    {
+        r.held = true;
+        defer r.held = false;
+        for (attrs) |a| try element.setAttr(w, id, a.ns, a.name, a.value);
+    }
+    try drain(w, id);
 }
 
 fn upgrade(w: *World, id: NodeId, d: *Definition) Error!void {
@@ -123,21 +232,23 @@ fn upgrade(w: *World, id: NodeId, d: *Definition) Error!void {
     const x = try w.wrap(id);
     if (x.custom != null or x.custom_failed) return;
     x.custom_failed = true;
-    try d.stack.append(w.a, id);
-    const made = try build(w, d);
-    _ = d.stack.pop();
-    if (made == null) return;
-    if (made.? != x.base.object) {
-        return w.report(try exception.create(w, .InvalidStateError, "The constructor returned another object"));
-    }
-    x.custom_failed = false;
-    x.custom = d;
+    // Queued as things are before the constructor runs.
     var i: usize = 0;
     while (i < w.doc.get(id).attrs.len) : (i += 1) {
         const a = w.doc.get(id).attrs[i];
-        if (a.ns == .none) try tellAttribute(w, id, a.name, null, a.value);
+        if (a.ns == .none and isObserved(d, a.name)) try enqueueAttribute(w, id, d, a.name, null, a.value);
     }
-    if (w.doc.isConnected(id)) try call(w, id, .connectedCallback, &.{});
+    if (w.doc.isConnected(id)) try enqueue(w, id, d, .connectedCallback, &.{});
+    try d.stack.append(w.a, id);
+    const made = try build(w, d);
+    _ = d.stack.pop();
+    if (made != null and made.? == x.base.object) {
+        x.custom_failed = false;
+        x.custom = d;
+        return;
+    }
+    while (next(&w.custom, x.base.object)) |_| {}
+    if (made != null) try typeError(w, "The constructor of '{s}' returned another object", d.name);
 }
 
 /// All custom elements from `first` to `last` and below, pinned.
@@ -160,15 +271,15 @@ pub fn inserted(w: *World, first: NodeId, last: NodeId) Error!void {
     defer w.pins.shrinkRetainingCapacity(m);
     try gather(w, first, last);
     const n = w.pins.items.len;
-    for (m..n) |i| {
-        const id = w.pins.items[i];
+    for (w.pins.items[m..n]) |id| {
         const d = definitionFor(w, id) orelse continue;
-        if (id < w.wraps.items.len) if (w.wraps.items[id]) |x| if (x.custom != null) {
-            try call(w, id, .connectedCallback, &.{});
-            continue;
-        };
-        try upgrade(w, id, d);
+        try enqueue(w, id, d, if (customAt(w, id) != null) .connectedCallback else null, &.{});
     }
+    for (m..n) |i| try drain(w, w.pins.items[i]);
+}
+
+fn customAt(w: *const World, id: NodeId) ?*Definition {
+    return if (id < w.wraps.items.len) if (w.wraps.items[id]) |x| x.custom else null else null;
 }
 
 /// The tree under `top` was taken out of the document.
@@ -179,10 +290,8 @@ pub fn removed(w: *World, top: NodeId) Error!void {
     _ = try w.pin(top);
     try gather(w, top, top);
     const n = w.pins.items.len;
-    for (m + 1..n) |i| {
-        const id = w.pins.items[i];
-        if (id < w.wraps.items.len) if (w.wraps.items[id]) |x| if (x.custom != null) try call(w, id, .disconnectedCallback, &.{});
-    }
+    for (w.pins.items[m + 1 .. n]) |id| if (customAt(w, id)) |d| try enqueue(w, id, d, .disconnectedCallback, &.{});
+    for (m + 1..n) |i| try drain(w, w.pins.items[i]);
 }
 
 /// The tree under `top` went from one document to another. It has been put in its place already.
@@ -198,10 +307,8 @@ pub fn adopted(w: *World, top: NodeId, from: NodeId, to: NodeId) Error!void {
     defer w.rt.heap.release(roots);
     const args = [_]Value{ try w.value(from), try w.value(to) };
     for (args) |v| try w.rt.rootValue(v);
-    for (m + 3..n) |i| {
-        const id = w.pins.items[i];
-        if (id < w.wraps.items.len) if (w.wraps.items[id]) |x| if (x.custom != null) try call(w, id, .adoptedCallback, &args);
-    }
+    for (w.pins.items[m + 3 .. n]) |id| if (customAt(w, id)) |d| try enqueue(w, id, d, .adoptedCallback, &args);
+    for (m + 3..n) |i| try drain(w, w.pins.items[i]);
 }
 
 /// A copy of nodes, for the page itself, is complete.
@@ -212,13 +319,21 @@ pub fn copied(w: *World, top: NodeId) Error!void {
 /// Whether changes of this attribute are told to the element.
 pub fn observes(w: *World, id: NodeId, name: []const u8) bool {
     if (w.custom.list.items.len == 0 or id >= w.wraps.items.len) return false;
-    const d = (w.wraps.items[id] orelse return false).custom orelse return false;
+    return isObserved((w.wraps.items[id] orelse return false).custom orelse return false, name);
+}
+
+fn isObserved(d: *const Definition, name: []const u8) bool {
     for (d.observed) |o| if (std.mem.eql(u8, o, name)) return true;
     return false;
 }
 
 pub fn tellAttribute(w: *World, id: NodeId, name: []const u8, old: ?[]const u8, new: ?[]const u8) Error!void {
     if (!observes(w, id, name)) return;
+    try enqueueAttribute(w, id, customAt(w, id).?, name, old, new);
+    if (!w.custom.held) try drain(w, id);
+}
+
+fn enqueueAttribute(w: *World, id: NodeId, d: *Definition, name: []const u8, old: ?[]const u8, new: ?[]const u8) Error!void {
     const rt = w.rt;
     const m = rt.heap.mark();
     defer rt.heap.release(m);
@@ -228,7 +343,7 @@ pub fn tellAttribute(w: *World, id: NodeId, name: []const u8, old: ?[]const u8, 
         v.* = try bind.string(rt, t);
         try rt.rootValue(v.*);
     };
-    try call(w, id, .attributeChangedCallback, &args);
+    try enqueue(w, id, d, .attributeChangedCallback, &args);
 }
 
 /// Upgrade what the parser has put in the document since the last time.
@@ -243,7 +358,8 @@ fn upgradeUnder(w: *World, top: NodeId) Error!void {
     defer w.pins.shrinkRetainingCapacity(m);
     try gather(w, top, top);
     const n = w.pins.items.len;
-    for (m..n) |i| if (definitionFor(w, w.pins.items[i])) |d| try upgrade(w, w.pins.items[i], d);
+    for (w.pins.items[m..n]) |id| if (definitionFor(w, id)) |d| if (customAt(w, id) == null) try enqueue(w, id, d, null, &.{});
+    for (m..n) |i| try drain(w, w.pins.items[i]);
 }
 
 // ---- interfaces -----------------------------------------------------------------------------------------------
@@ -262,7 +378,7 @@ pub fn construct(rt: *Runtime, c: *const Call) Error!Value {
     defer w.pins.shrinkRetainingCapacity(m);
     if (d.stack.items.len > 0) {
         const at = &d.stack.items[d.stack.items.len - 1];
-        if (at.* == none) return exception.throw(w, .InvalidStateError, "The element has been constructed already", .{});
+        if (at.* == none) return rt.throwType("The element has been constructed already", .{});
         const x = try w.wrap(at.*);
         at.* = none;
         _ = try x.base.object.setProto(rt, proto);

@@ -3,7 +3,9 @@
 
 const std = @import("std");
 const bind = @import("bind.zig");
+const blob = @import("blob.zig");
 const exception = @import("exception.zig");
+const message = @import("message.zig");
 const js = bind.js;
 const obj = js.object;
 const World = @import("world.zig").World;
@@ -135,11 +137,47 @@ const Copier = struct {
                 const n = try exception.copy(c.w, e);
                 try c.keep(o, n);
                 return n;
+            } else if (bind.cast(blob.Blob, .{ .object = o })) |b| {
+                const n = try blob.create(c.w, null, b.bytes, b.kind, b.name);
+                n.modified = b.modified;
+                try c.keep(o, n.object);
+                return n.object;
             } else return c.refuse(.{ .object = o }),
             else => return c.refuse(.{ .object = o }),
         }
     }
 };
+
+/// A copy of `v` in which `gives`, buffers and ports, are handed over: here they are empty from then
+/// on. The ports as they arrive go to `ports`. Everything is rooted. HTML §2.7.7.
+pub fn transfer(w: *World, v: Value, gives: []const Value, ports: *std.ArrayList(Value)) Error!Value {
+    var c: Copier = .{ .w = w };
+    defer c.made.deinit(w.a);
+    const refused = struct {
+        fn f(x: *World) Error {
+            return exception.throw(x, .DataCloneError, "A value in the transfer list cannot be handed over", .{});
+        }
+    }.f;
+    for (gives, 0..) |g, i| {
+        for (gives[0..i]) |x| if (x == .object and g == .object and x.object == g.object) return refused(w);
+        const is_buffer = g == .object and g.object.data == .array_buffer and !g.object.data.array_buffer.shared;
+        if (!is_buffer and !message.canMove(g)) return refused(w);
+        // Named before it moves, so that the copy speaks of the port that arrives.
+        if (!is_buffer) try c.keep(g.object, try message.twin(w));
+    }
+    const out = try c.value(v);
+    for (gives) |g| if (g.object.data == .array_buffer) {
+        // A getter in `v` may have given it away.
+        if (g.object.data.array_buffer.detached) return refused(w);
+        _ = try c.object(g.object);
+    } else if (!message.canMove(g)) return refused(w);
+    for (gives) |g| if (g.object.data == .array_buffer) js.binary.detach(w.rt, g.object) else {
+        const to: Value = .{ .object = c.made.get(g.object).? };
+        try message.move(g, to);
+        try ports.append(w.rt.gpa, to);
+    };
+    return out;
+}
 
 /// A copy that shares nothing with `v`. Rooted.
 pub fn copy(w: *World, v: Value) Error!Value {
