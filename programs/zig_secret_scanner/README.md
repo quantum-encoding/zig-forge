@@ -24,9 +24,9 @@ Exit code 0: nothing found. 1: something found. 2: error.
 ## Before each push
 
 `zss hook install`, in the top folder of a repository, writes `.git/hooks/pre-push`, which stops a push when the
-folder holds a secret of level high or above. It replaces a `pre-push` hook that is already there, and
-`zss hook uninstall` deletes whichever is there: keep a copy of your own. Where `zss` is not found, the hook
-prints a warning and lets the push through.
+folder holds a secret of level high or above. If there is a `pre-push` hook of another kind, it changes nothing;
+with `--force` it keeps that one as `pre-push.before-zss`, which then no longer runs. `zss hook uninstall` removes
+only the hook from zss. Where `zss` is not found, the hook prints a warning and lets the push through.
 
 ## Limits
 
