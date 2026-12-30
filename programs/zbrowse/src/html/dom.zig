@@ -739,7 +739,7 @@ pub const Document = struct {
         if (d.attr(id, "disabled") != null) return true;
         if (n.tag == .option) {
             var up = n.parent;
-            while (up != none) : (up = d.get(up).parent) if (d.get(up).ns != .html) d.walked() else switch (d.get(up).tag) {
+            while (up != none) : ({ d.walked(); up = d.get(up).parent; }) if (d.get(up).ns == .html) switch (d.get(up).tag) {
                 .optgroup => return d.attr(up, "disabled") != null,
                 // An option inside of these belongs to no group.
                 .select, .option, .hr => return false,
@@ -750,6 +750,7 @@ pub const Document = struct {
         var below = id;
         var at = n.parent;
         while (at != none) : (at = d.get(at).parent) {
+            d.walked();
             if (d.isHtml(at, .fieldset) and d.attr(at, "disabled") != null) {
                 // What is in the first legend stays usable.
                 var legend = d.get(at).first;

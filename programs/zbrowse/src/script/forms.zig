@@ -214,6 +214,7 @@ pub fn regroup(w: *World, top: NodeId) Error!void {
     var it = d.controls.keyIterator();
     while (it.next()) |key| {
         const id = key.*;
+        try w.worked();
         if (d.get(id).tag != .input or d.attr(id, "form") == null or !isInput(d, id, .radio) or !d.isChecked(id)) continue;
         if (top == none or d.contains(top, id)) try list.append(w.a, id);
     }
@@ -680,6 +681,7 @@ pub fn neighbour(w: *World, id: NodeId, back: bool) Error!NodeId {
     for (1..all.len) |k| {
         const x = all[(if (back) at + all.len - k else at + k) % all.len];
         if (!isDisabled(w.doc, x)) return x;
+        try w.worked();
     }
     return none;
 }
@@ -1092,9 +1094,10 @@ fn checkForm(w: *World, form: NodeId) Error!bool {
     defer w.pins.shrinkRetainingCapacity(m);
     try w.pins.appendSlice(w.a, list);
     var ok = true;
-    for (list) |id| if (w.doc.get(id).tag != .fieldset and !try check(w, id)) {
-        ok = false;
-    };
+    for (list) |id| {
+        try w.worked();
+        if (w.doc.get(id).tag != .fieldset and !try check(w, id)) ok = false;
+    }
     return ok;
 }
 
@@ -1190,11 +1193,13 @@ pub fn entries(w: *World, a: std.mem.Allocator, form: NodeId, submitter: NodeId)
             var all: std.ArrayList(NodeId) = .empty;
             defer all.deinit(w.a);
             try chosenOptions(w, id, &all);
-            for (all.items) |o| if (!isDisabled(d, o)) {
+            for (all.items) |o| {
+                try w.worked();
+                if (isDisabled(d, o)) continue;
                 const v = try optionValue(w, o);
                 defer w.a.free(v);
                 try out.append(a, .{ .name = own, .value = try a.dupe(u8, v) });
-            };
+            }
             continue;
         }
         if (isInput(d, id, .file)) {

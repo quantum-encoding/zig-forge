@@ -656,13 +656,13 @@ pub const Matcher = struct {
 
     fn previous(m: *Matcher, id: NodeId) NodeId {
         var p = m.doc.get(id).prev;
-        while (p != dom.none and m.doc.get(p).kind != .element) p = m.doc.get(p).prev;
+        while (p != dom.none and m.doc.get(p).kind != .element) : (m.steps += 1) p = m.doc.get(p).prev;
         return p;
     }
 
     fn following(m: *Matcher, id: NodeId) NodeId {
         var p = m.doc.get(id).next;
-        while (p != dom.none and m.doc.get(p).kind != .element) p = m.doc.get(p).next;
+        while (p != dom.none and m.doc.get(p).kind != .element) : (m.steps += 1) p = m.doc.get(p).next;
         return p;
     }
 
@@ -675,7 +675,10 @@ pub const Matcher = struct {
         if (first == .child or first == .descendant) {
             if (one and first == .child) {
                 var k = d.get(id).first;
-                while (k != dom.none) : (k = d.get(k).next) if (d.get(k).kind == .element and m.matches(c, k)) return true;
+                while (k != dom.none) : (k = d.get(k).next) {
+                    m.steps += 1;
+                    if (d.get(k).kind == .element and m.matches(c, k)) return true;
+                }
                 return false;
             }
             return m.within(c, id);
@@ -829,6 +832,7 @@ pub const Matcher = struct {
             .empty => {
                 var c = n.first;
                 while (c != dom.none) : (c = m.doc.get(c).next) {
+                    m.steps += 1;
                     const k = m.doc.get(c);
                     if (k.kind == .element or (k.kind == .text and k.data.len > 0)) return false;
                 }
@@ -947,6 +951,24 @@ fn count(sel: []const u8) !?usize {
         n += @intFromBool(hit);
     }
     return n;
+}
+
+test "nodes between elements count as steps" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const many = 5000;
+    const gap: [many][7]u8 = @splat("<!---->".*);
+    const page = try std.mem.concat(a, u8, &.{ "<body><x-a></x-a>", @as(*const [many * 7]u8, @ptrCast(&gap)), "<p>", @as(*const [many * 7]u8, @ptrCast(&gap)), "</p>", @as(*const [many * 7]u8, @ptrCast(&gap)), "<x-b></x-b>" });
+    const doc = try @import("../html/parser.zig").parse(a, testing.allocator, page, .{});
+    const p = doc.find(.p);
+    for ([_]struct { []const u8, bool }{ .{ "x-a ~ p", true }, .{ "x-a + p", true }, .{ "p:first-child", false }, .{ "p:last-child", false }, .{ "p:has(+ x-b)", true }, .{ "p:has(> b)", false }, .{ "p:empty", true } }) |c| {
+        errdefer std.debug.print("{s}\n", .{c[0]});
+        var m = Matcher.direct(&doc);
+        const l = (try (Parser{ .arena = a }).list(try tk.tokenize(a, c[0]), false, 0)).?;
+        try testing.expectEqual(c[1], m.matches(&l[0], p));
+        try testing.expect(m.steps >= many);
+    }
 }
 
 test "selectors match what the Selectors standard says" {

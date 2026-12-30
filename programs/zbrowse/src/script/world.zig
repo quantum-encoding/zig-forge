@@ -5,6 +5,7 @@
 //! holds an object of any node in it.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const dom = @import("../html/dom.zig");
 const parser = @import("../html/parser.zig");
@@ -113,6 +114,8 @@ pub const World = struct {
     steps: u64 = 0,
     /// How many of them have been charged for.
     paid: u64 = 0,
+    /// The most that was charged at one time, for tests.
+    longest: if (builtin.is_test) u64 else void = if (builtin.is_test) 0 else {},
     owner: ?*anyopaque = null,
     loop: Loop = .{},
     net: request.Net = .{},
@@ -572,6 +575,7 @@ pub const World = struct {
     pub fn worked(w: *World) bind.Error!void {
         const n = w.steps -% w.paid;
         w.paid = w.steps;
+        if (builtin.is_test) w.longest = @max(w.longest, n);
         try w.rt.tick(n);
     }
 
@@ -590,6 +594,7 @@ pub const World = struct {
 
     /// The same where nothing can fail; the next step of the script does.
     pub fn noteWork(w: *World) void {
+        if (builtin.is_test) w.longest = @max(w.longest, w.steps -% w.paid);
         w.rt.charge(w.steps -% w.paid);
         w.paid = w.steps;
     }

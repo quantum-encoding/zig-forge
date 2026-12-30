@@ -324,32 +324,125 @@ test "patterns of fields are tried with limits when the page is drawn" {
     try testing.expect(from.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds() < 8000);
 }
 
-/// Load the page `make` builds, then end `script`, which is one call for very much, by the limit on time.
-fn expectStopped(html: []const u8, make: []const u8, script: []const u8) !void {
-    const page = try std.mem.concat(testing.allocator, u8, &.{ "<!doctype html><body>", html, "<script>", make, "; console.log('made')</script><script>function go() { ", script, " }</script>" });
+/// The page `make` builds, whose `go()` is `script`.
+fn made(html: []const u8, make: []const u8, script: []const u8) !*Live {
+    const page = try std.mem.concat(testing.allocator, u8, &.{ "<!doctype html><body>", html, "<script>", chain, make, "; console.log('made')</script><script>function go() { ", script, " }</script>" });
     defer testing.allocator.free(page);
     const l = try Live.load(std.heap.smp_allocator, .{ .url = "http://localhost/", .bytes = page, .source = .this_computer, .task_ms = 60_000 });
-    defer l.close();
+    errdefer l.close();
     try testing.expectEqualStrings("made|", try l.plain());
-    l.engine.task_ms = 300;
     l.engine.total_limit = null;
-    const from = std.Io.Clock.awake.now(testing.io);
+    return l;
+}
+
+/// `chain(n, name)` is the first and the last of `n` elements, each in the one before. Halves are
+/// joined, as adding one at a time looks at all that are there.
+const chain = "function chain(n, name) { if (n < 2) { const e = document.createElement(name); return [e, e] } const a = chain(n >> 1, name), b = chain(n - (n >> 1), name); a[1].append(b[0]); return [a[0], b[1]] } ";
+
+fn callGo(l: *Live) anyerror!void {
     l.engine.task({}, struct {
         fn f(_: void, w: *@import("world.zig").World) bind.Error!void {
             _ = try w.runSource("go()", "", 1, "");
         }
     }.f);
+}
+
+/// End `script`, which is one call for very much, by the limit on time.
+fn expectStopped(html: []const u8, make: []const u8, script: []const u8) !void {
+    return expectStoppedBy(html, make, script, callGo);
+}
+
+fn expectStoppedBy(html: []const u8, make: []const u8, script: []const u8, act: *const fn (*Live) anyerror!void) !void {
+    const l = try made(html, make, script);
+    defer l.close();
+    l.engine.task_ms = 300;
+    l.engine.world.longest = 0;
+    l.engine.world.paid = l.engine.world.steps;
+    const from = std.Io.Clock.awake.now(testing.io);
+    try act(l);
     const ms = from.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
-    errdefer std.debug.print("{s}\n{d} ms\n", .{ script, ms });
+    const longest = @max(l.engine.world.longest, l.engine.world.steps - l.engine.world.paid);
+    errdefer std.debug.print("{s}\n{d} ms, {d} steps at one time\n", .{ script, ms, longest });
     try testing.expect(l.engine.ended == .time);
     try testing.expect(ms < 3000);
+    // One walk may be charged when it is over, a walk from each of many may not.
+    try testing.expect(longest < 1_000_000);
+}
+
+/// `act` goes past at least so many nodes, and they are counted.
+fn expectWalked(html: []const u8, make: []const u8, script: []const u8, act: *const fn (*Live) anyerror!void, least: u64) !void {
+    const l = try made(html, make, script);
+    defer l.close();
+    const before = l.engine.world.steps;
+    try act(l);
+    const n = l.engine.world.steps - before;
+    errdefer std.debug.print("{s}\n{d} steps\n", .{ script, n });
+    try testing.expect(l.engine.ended == null);
+    try testing.expect(n >= least);
+}
+
+fn mouseAt(l: *Live, id: []const u8) ![2]f32 {
+    const r = try l.rectOf(id);
+    return .{ r.x + r.w / 2 - l.engine.world.scroll[0], r.y + r.h / 2 - l.engine.world.scroll[1] };
 }
 
 test "walks from each of many to what is far above them end by the limit on time" {
     const deep = "let e = document.createElement('select'), list = e; for (let i = 0; i < 4e3; i++) e = e.appendChild(document.createElement('div')); const f = document.createDocumentFragment(); for (let i = 0; i < 1e5; i++) f.append(document.createElement('option')); e.append(f)";
     for ([_][]const u8{ "list.selectedIndex", "list.length", "list.options[9e4]", "list.item(9e4)", "list.namedItem('x')", "list.value = 'x'", "list.selectedIndex = 9e4", "list.value" }) |x| try expectStopped("", deep, x);
-    try expectStopped("", "const d = document.createElement('div'); d.innerHTML = '<!---->'.repeat(2e5)", "const c = d.firstChild; for (;;) { d.firstElementChild; c.nextElementSibling }");
     try expectStopped("", "let e = document.body.appendChild(document.createElement('form')); for (let i = 0; i < 4e3; i++) e = e.appendChild(document.createElement('div')); const f = document.createDocumentFragment(); for (let i = 0; i < 1e5; i++) f.append(document.createElement('input')); e.append(f)", "document.querySelector('form:invalid')");
+}
+
+test "a click in many controls that a fieldset turns off ends by the limit on time" {
+    const off = "const all = chain(2e5, 'select'), set = document.createElement('fieldset'); set.disabled = true; set.append(all[0]);";
+    try expectStopped("<input id=x><label id=l for=x></label>", off ++ "const s = document.createElement('span'); all[1].append(s); l.append(set)", "s.click()");
+    try expectStopped("", off ++ "document.body.append(set)", "document.querySelectorAll('select:disabled')");
+    try expectStoppedBy("", off ++ "document.body.append(set)", "", struct {
+        fn f(l: *Live) anyerror!void {
+            _ = try l.engine.view.fresh();
+            l.engine.world.paid = l.engine.world.steps;
+            _ = l.engine.give(.{ .key_down = .{ .key = "Tab", .code = "Tab" } });
+        }
+    }.f);
+    try expectStoppedBy("<div id=s style='height: 20px'>x</div>", off ++ "s.onmousedown = () => all[1].append(s)", "", struct {
+        fn f(l: *Live) anyerror!void {
+            const at = try mouseAt(l, "s");
+            _ = l.engine.give(.{ .press = .{ .x = at[0], .y = at[1] } });
+        }
+    }.f);
+}
+
+test "a form whose controls are far below the top of their tree ends by the limit on time" {
+    // The parser gave them to the form, which does not hold them; they stay its own when all move.
+    const inputs: [20_000][7]u8 = @splat("<input>".*);
+    const page = try std.mem.concat(testing.allocator, u8, &.{ "<div id=g><table><form id=f><tr><td>", @as(*const [140_000]u8, @ptrCast(&inputs)), "</table></div>" });
+    defer testing.allocator.free(page);
+    try expectStopped(page, "const all = chain(4e3, 'div'), form = f; all[1].append(g); if (form.elements.length !== 2e4 || form.firstChild) console.log('not its own')", "form.checkValidity()");
+}
+
+test "walks over siblings and ancestors are counted" {
+    try expectWalked("", "for (let i = 0; i < 5e3; i++) document.insertBefore(document.createComment(''), document.documentElement)", "document.body", callGo, 5000);
+    try expectWalked("<details id=d></details>", "for (let i = 0; i < 5e3; i++) d.append(document.createComment('')); const s = d.appendChild(document.createElement('summary'))", "s.click()", callGo, 5000);
+    try expectWalked("<input id=x><label id=l for=x></label>", "const c = chain(5e3, 'div'); l.append(c[0])", "c[1].click()", callGo, 5000);
+    // Two places deep in the page with nothing in common: each step up from one looks for the other.
+    const two = "const a = chain(400, 'div'), b = chain(400, 'div'); a[1].id = 'a'; b[1].id = 'b'; for (const e of [a[1], b[1]]) e.style.height = '20px'; document.body.append(a[0], b[0])";
+    try expectWalked("", two, "", struct {
+        fn f(l: *Live) anyerror!void {
+            for ([_][]const u8{ "a", "b" }) |id| {
+                const at = try mouseAt(l, id);
+                _ = l.engine.give(.{ .move = .{ .x = at[0], .y = at[1] } });
+            }
+        }
+    }.f, 4 * 400 * 400);
+    const l = try made("", two, "");
+    defer l.close();
+    const a = try mouseAt(l, "a");
+    const b = try mouseAt(l, "b");
+    _ = l.engine.give(.{ .press = .{ .x = a[0], .y = a[1] } });
+    _ = l.engine.give(.{ .move = .{ .x = b[0], .y = b[1] } });
+    const before = l.engine.world.steps;
+    _ = l.engine.give(.{ .release = .{ .x = b[0], .y = b[1] } });
+    try testing.expect(l.engine.ended == null);
+    try testing.expect(l.engine.world.steps - before >= 400 * 400);
 }
 
 test "states that style rules ask for outside of a script have limits of their own" {
@@ -387,6 +480,17 @@ test "the document of a node taken out of a template that has moved" {
         \\console.log(x.ownerDocument.nodeType, x.ownerDocument === t.content.ownerDocument); y.replaceWith('a'); gc(); console.log(y.ownerDocument === t.content.ownerDocument);
         \\const s = t.content.lastChild; const u = s.splitText(1); gc(); console.log(u.ownerDocument === t.content.ownerDocument)</script>
     , "9 true|true|true|");
+}
+
+test "nodes replaced and split in a template whose document has no other for templates yet" {
+    try expect(
+        \\<body><script>
+        \\// Asking for the content makes that other document, so it is asked for before the template moves.
+        \\function made(html) { const t = document.implementation.createHTMLDocument('').createElement('template'); t.innerHTML = html; const c = t.content; document.implementation.createHTMLDocument('').adoptNode(t); return [t, c, c.firstChild] }
+        \\let [t, c, x] = made('one'); const u = x.splitText(1); gc(); console.log(x.data, u.data, u.ownerDocument === t.content.ownerDocument);
+        \\[t, c, x] = made('<u></u>'); const p = document.createElement('p'); c.replaceChild(p, x); gc(); console.log(x.parentNode, x.ownerDocument === t.content.ownerDocument, t.innerHTML);
+        \\[t, c, x] = made('<u></u>'); x.outerHTML = '<b></b>'; gc(); console.log(x.parentNode, x.ownerDocument === t.content.ownerDocument, t.innerHTML); document.createElement('p')</script>
+    , "o ne true|null true <p></p>|null true <b></b>|");
 }
 
 test "reactions run when an assignment by name throws" {

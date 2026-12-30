@@ -541,7 +541,7 @@ pub const Live = struct {
         return .{ .status = 404, .body = "none" };
     }
 
-    fn rectOf(l: *Live, id: []const u8) !@import("view.zig").Rect {
+    pub fn rectOf(l: *Live, id: []const u8) !@import("view.zig").Rect {
         const d = &l.engine.page.doc;
         for (d.nodes.items, 0..) |*n, i| if (n.kind == .element and d.isConnected(@intCast(i))) if (d.attr(@intCast(i), "id")) |x| if (std.mem.eql(u8, x, id)) return l.engine.view.rect(@intCast(i));
         return error.NoSuchElement;
