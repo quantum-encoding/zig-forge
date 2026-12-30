@@ -125,7 +125,7 @@ fn sheetOf(w: *World, id: NodeId) Error!?*Sheet {
     const from: ?[]const u8 = if (loaded) blk: {
         const v = w.view orelse return null;
         const p = try v.linked(id) orelse return null;
-        foreign = !p.base.sameOrigin(w.page_url);
+        foreign = w.reads_nothing or !p.base.sameOrigin(w.page_url);
         break :blk p.text;
     } else null;
     const x = try w.wrap(id);

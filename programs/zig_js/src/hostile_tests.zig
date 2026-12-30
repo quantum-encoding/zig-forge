@@ -27,9 +27,9 @@ const Files = struct {
     sources: []const []const u8,
     made: [8]?*js.Module = @splat(null),
 
-    fn load(ctx: ?*anyopaque, rt: *js.Runtime, _: ?*js.Module, spec: *js.string.String) js.Error!*js.Module {
+    fn load(ctx: ?*anyopaque, rt: *js.Runtime, _: ?*js.Module, r: js.module.Request) js.Error!*js.Module {
         const f: *Files = @ptrCast(@alignCast(ctx.?));
-        for (f.names, f.sources, 0..) |n, s, i| if ((try spec.view(rt)).eqlAscii(n)) {
+        for (f.names, f.sources, 0..) |n, s, i| if ((try r.spec.view(rt)).eqlAscii(n)) {
             if (f.made[i]) |m| return m;
             const m = try js.module.compile(rt, try js.string.fromUtf8(rt, s));
             f.made[i] = m;

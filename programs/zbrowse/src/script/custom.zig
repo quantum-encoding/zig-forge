@@ -1,7 +1,8 @@
 //! Custom elements (HTML §4.13), without shadow trees and without customized built-in elements.
 //!
-//! A change queues its reactions with the elements concerned and then runs what is queued with
-//! those, older ones first, before the script that made it goes on.
+//! A change queues its reactions with the elements concerned. They run when the whole call that made
+//! the change is through (`reacting`), or in a microtask when the browser made it: no script ever
+//! runs in the middle of a change to the tree.
 
 const std = @import("std");
 const dom = @import("../html/dom.zig");
@@ -44,7 +45,11 @@ pub const Registry = struct {
     spare: ?u32 = null,
     /// The parser waits for the element of a script; its attributes are not all there.
     parsing: bool = false,
-    held: bool = false,
+    /// Elements with something queued by the calls that are under way, those of the innermost last.
+    touched: std.ArrayList(NodeId) = .empty,
+    /// The same outside any call, for the microtask.
+    late: std.ArrayList(NodeId) = .empty,
+    in_call: bool = false,
     /// That element, until it is in the tree.
     parsed: NodeId = none,
     /// The document's version when all in it that could be upgraded was.
@@ -67,11 +72,14 @@ pub const Registry = struct {
         r.list.deinit(w.a);
         r.waiting.deinit(w.a);
         r.queues.deinit(w.a);
+        r.touched.deinit(w.a);
+        r.late.deinit(w.a);
         r.reactions.deinit(w.a);
         if (r.arena) |*a| a.deinit();
     }
 
-    pub fn trace(r: *Registry, h: *js.Heap) void {
+    pub fn trace(r: *Registry, w: *World, h: *js.Heap) void {
+        for ([_][]const NodeId{ r.touched.items, r.late.items }) |l| for (l) |id| w.keepTree(h, id);
         for (r.list.items) |d| {
             h.visit(&d.constructor.cell);
             for (d.callbacks.values) |v| h.visitValue(v);
@@ -107,6 +115,137 @@ fn definitionFor(w: *const World, id: NodeId) ?*Definition {
     return if (n.kind == .element and n.ns == .html) definitionOf(w, n.data) else null;
 }
 
+/// What the reactions queued from here on belong to. To be given to `end`.
+pub const Call_ = struct { from: usize, outer: bool };
+
+pub fn begin(w: *World) Call_ {
+    const r = &w.custom;
+    defer r.in_call = true;
+    return .{ .from = r.touched.items.len, .outer = r.in_call };
+}
+
+/// Run what has been queued since `begin`, and what that brings.
+pub fn end(w: *World, x: Call_) Error!void {
+    const r = &w.custom;
+    defer abandon(w, x);
+    var i = x.from;
+    while (i < r.touched.items.len) : (i += 1) try drain(w, r.touched.items[i]);
+}
+
+pub fn abandon(w: *World, x: Call_) void {
+    w.custom.touched.shrinkRetainingCapacity(x.from);
+    w.custom.in_call = x.outer;
+}
+
+fn runLate(rt: *Runtime, _: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const r = &w.custom;
+    defer r.late.clearRetainingCapacity();
+    var i: usize = 0;
+    while (i < r.late.items.len) : (i += 1) try drain(w, r.late.items[i]);
+    return .undefined;
+}
+
+/// `f` as a page calls it: the reactions to what it does run when it is through, even if it throws.
+pub fn reacting(comptime f: js.NativeFn) js.NativeFn {
+    return struct {
+        fn call(rt: *Runtime, c: *const Call) Error!Value {
+            const w = bind.ofRuntime(rt);
+            defer w.noteWork();
+            if (w.custom.list.items.len == 0) return f(rt, c);
+            const x = begin(w);
+            const v = f(rt, c) catch |e| {
+                if (e != error.Throw or w.custom.touched.items.len == x.from) {
+                    abandon(w, x);
+                    return e;
+                }
+                errdefer abandon(w, x);
+                const thrown = try rt.catchValue();
+                try rt.rootValue(thrown);
+                try end(w, x);
+                return rt.throwValue(thrown);
+            };
+            if (w.custom.touched.items.len > x.from) try rt.rootValue(v);
+            try end(w, x);
+            return v;
+        }
+    }.call;
+}
+
+/// `f` with the nodes it goes past charged to the script.
+fn charged(comptime f: js.NativeFn) js.NativeFn {
+    return struct {
+        fn call(rt: *Runtime, c: *const Call) Error!Value {
+            defer bind.ofRuntime(rt).noteWork();
+            return f(rt, c);
+        }
+    }.call;
+}
+
+/// The same for assigning to and deleting what an object has by name.
+pub fn reactingExotic(comptime e: js.Exotic) js.Exotic {
+    const X = struct {
+        fn set(rt: *Runtime, o: *js.Object, k: js.Key, v: Value) Error!?bool {
+            const w = bind.ofRuntime(rt);
+            const x = begin(w);
+            const done = e.set.?(rt, o, k, v) catch |y| {
+                abandon(w, x);
+                return y;
+            };
+            try end(w, x);
+            return done;
+        }
+        fn delete(rt: *Runtime, o: *js.Object, k: js.Key) Error!?bool {
+            const w = bind.ofRuntime(rt);
+            const x = begin(w);
+            const done = e.delete.?(rt, o, k) catch |y| {
+                abandon(w, x);
+                return y;
+            };
+            try end(w, x);
+            return done;
+        }
+    };
+    var out = e;
+    if (e.set != null) out.set = X.set;
+    if (e.delete != null) out.delete = X.delete;
+    return out;
+}
+
+/// The interfaces with every method and setter as `reacting` makes it, and every getter `charged`.
+pub fn reactingAll(comptime all: []const bind.Interface) [all.len]bind.Interface {
+    @setEvalBranchQuota(1_000_000);
+    var out: [all.len]bind.Interface = undefined;
+    for (all, &out) |i, *o| {
+        o.* = i;
+        o.attributes = setters(i.attributes);
+        o.methods = methods(i.methods);
+        o.statics = methods(i.statics);
+    }
+    return out;
+}
+
+fn setters(comptime list: []const bind.Attribute) []const bind.Attribute {
+    var out: [list.len]bind.Attribute = undefined;
+    for (list, &out) |a, *o| {
+        o.* = a;
+        o.get = charged(a.get);
+        if (a.set) |f| o.set = reacting(f);
+    }
+    const done = out;
+    return &done;
+}
+
+fn methods(comptime list: []const bind.Method) []const bind.Method {
+    var out: [list.len]bind.Method = undefined;
+    for (list, &out) |m, *o| {
+        o.* = m;
+        o.f = reacting(m.f);
+    }
+    const done = out;
+    return &done;
+}
+
 /// A reaction of `id`, to be run by `drain`.
 fn enqueue(w: *World, id: NodeId, d: *Definition, what: ?Callback, args: []const Value) Error!void {
     if (what) |k| if (d.callbacks.get(k) == .undefined) return;
@@ -124,6 +263,12 @@ fn enqueue(w: *World, id: NodeId, d: *Definition, what: ?Callback, args: []const
     const q = r.queues.getOrPutAssumeCapacity(o);
     if (q.found_existing) r.reactions.items[q.value_ptr.last].next = i else q.value_ptr.first = i;
     q.value_ptr.last = i;
+    // Room for it first, and it is in the queue already: at worst it runs with the next one.
+    if (r.in_call) return r.touched.append(w.a, id);
+    try r.late.append(w.a, id);
+    if (r.late.items.len > 1) return;
+    const job = try js.function.newNative(w.rt, runLate, "", 0, 0, &.{});
+    try w.rt.enqueue(.{ .kind = .host, .realm = w.rt.realm, .a = .{ .object = job } });
 }
 
 /// Take the oldest reaction off the queue of `o`.
@@ -217,12 +362,10 @@ pub fn parsed(w: *World, name: []const u8, attrs: []const dom.Attr) Error!void {
     defer w.pins.shrinkRetainingCapacity(m);
     const id = try create(w, d);
     r.parsed = id;
-    {
-        r.held = true;
-        defer r.held = false;
-        for (attrs) |a| try element.setAttr(w, id, a.ns, a.name, a.value);
-    }
-    try drain(w, id);
+    const x = begin(w);
+    errdefer abandon(w, x);
+    for (attrs) |a| try element.setAttr(w, id, a.ns, a.name, a.value);
+    try end(w, x);
 }
 
 fn upgrade(w: *World, id: NodeId, d: *Definition) Error!void {
@@ -278,7 +421,6 @@ pub fn inserted(w: *World, first: NodeId, last: NodeId) Error!void {
         const is = customAt(w, id) != null;
         if (is or ours) try enqueue(w, id, d, if (is) .connectedCallback else null, &.{});
     }
-    for (m..n) |i| try drain(w, w.pins.items[i]);
 }
 
 fn customAt(w: *const World, id: NodeId) ?*Definition {
@@ -294,7 +436,6 @@ pub fn removed(w: *World, top: NodeId) Error!void {
     try gather(w, top, top);
     const n = w.pins.items.len;
     for (w.pins.items[m + 1 .. n]) |id| if (customAt(w, id)) |d| try enqueue(w, id, d, .disconnectedCallback, &.{});
-    for (m + 1..n) |i| try drain(w, w.pins.items[i]);
 }
 
 /// The tree under `top` went from one document to another. It has been put in its place already.
@@ -311,7 +452,6 @@ pub fn adopted(w: *World, top: NodeId, from: NodeId, to: NodeId) Error!void {
     const args = [_]Value{ try w.value(from), try w.value(to) };
     for (args) |v| try w.rt.rootValue(v);
     for (w.pins.items[m + 3 .. n]) |id| if (customAt(w, id)) |d| try enqueue(w, id, d, .adoptedCallback, &args);
-    for (m + 3..n) |i| try drain(w, w.pins.items[i]);
 }
 
 /// A copy of nodes, for the page itself, is complete.
@@ -333,7 +473,6 @@ fn isObserved(d: *const Definition, name: []const u8) bool {
 pub fn tellAttribute(w: *World, id: NodeId, name: []const u8, old: ?[]const u8, new: ?[]const u8) Error!void {
     if (!observes(w, id, name)) return;
     try enqueueAttribute(w, id, customAt(w, id).?, name, old, new);
-    if (!w.custom.held) try drain(w, id);
 }
 
 fn enqueueAttribute(w: *World, id: NodeId, d: *Definition, name: []const u8, old: ?[]const u8, new: ?[]const u8) Error!void {
@@ -353,7 +492,10 @@ fn enqueueAttribute(w: *World, id: NodeId, d: *Definition, name: []const u8, old
 pub fn upgradeAll(w: *World) Error!void {
     if (w.custom.list.items.len == 0 or w.custom.seen == w.version) return;
     w.custom.seen = w.version;
+    const x = begin(w);
+    errdefer abandon(w, x);
     try upgradeUnder(w, dom.Document.root);
+    try end(w, x);
 }
 
 fn upgradeUnder(w: *World, top: NodeId) Error!void {
@@ -362,7 +504,6 @@ fn upgradeUnder(w: *World, top: NodeId) Error!void {
     try gather(w, top, top);
     const n = w.pins.items.len;
     for (w.pins.items[m..n]) |id| if (definitionFor(w, id)) |d| if (customAt(w, id) == null) try enqueue(w, id, d, null, &.{});
-    for (m..n) |i| try drain(w, w.pins.items[i]);
 }
 
 // ---- interfaces -----------------------------------------------------------------------------------------------
@@ -452,6 +593,9 @@ fn define(rt: *Runtime, c: *const Call) Error!Value {
         }
     }
     try r.list.append(w.a, d);
+    // `reacting` leaves out the page's first definition.
+    const x = begin(w);
+    errdefer abandon(w, x);
     try upgradeUnder(w, dom.Document.root);
     var i: usize = 0;
     while (i < r.waiting.items.len) {
@@ -463,6 +607,7 @@ fn define(rt: *Runtime, c: *const Call) Error!Value {
         try rt.heap.root(&p.cell);
         try js.promise.resolvePromise(rt, p, f);
     }
+    try end(w, x);
     return .undefined;
 }
 
@@ -471,7 +616,7 @@ const Ask = enum { get, getName, whenDefined, upgrade };
 fn ask(rt: *Runtime, c: *const Call) Error!Value {
     const w = (try bind.self(One, rt, c)).world;
     const r = &w.custom;
-    const what: Ask = @enumFromInt(c.native().magic);
+    const what: Ask = @fromBackingInt(@intCast(c.native().magic));
     try bind.need(rt, c, 1);
     switch (what) {
         .getName => {
@@ -509,9 +654,9 @@ pub const interfaces = [_]bind.Interface{.{
     .id = .CustomElementRegistry,
     .methods = &.{
         .{ .name = "define", .f = define, .len = 2 },
-        .{ .name = "get", .f = ask, .len = 1, .magic = @intFromEnum(Ask.get) },
-        .{ .name = "getName", .f = ask, .len = 1, .magic = @intFromEnum(Ask.getName) },
-        .{ .name = "whenDefined", .f = ask, .len = 1, .magic = @intFromEnum(Ask.whenDefined) },
-        .{ .name = "upgrade", .f = ask, .len = 1, .magic = @intFromEnum(Ask.upgrade) },
+        .{ .name = "get", .f = ask, .len = 1, .magic = @backingInt(Ask.get) },
+        .{ .name = "getName", .f = ask, .len = 1, .magic = @backingInt(Ask.getName) },
+        .{ .name = "whenDefined", .f = ask, .len = 1, .magic = @backingInt(Ask.whenDefined) },
+        .{ .name = "upgrade", .f = ask, .len = 1, .magic = @backingInt(Ask.upgrade) },
     },
 }};

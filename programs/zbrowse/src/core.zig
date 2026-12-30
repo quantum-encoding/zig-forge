@@ -70,6 +70,7 @@ test {
     _ = script_network;
     _ = @import("script/tests.zig");
     _ = @import("script/surface_tests.zig");
+    _ = @import("script/hostile_tests.zig");
     _ = @import("layout/tests.zig");
     _ = @import("html/conformance_tests.zig");
 }

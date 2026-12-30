@@ -275,7 +275,7 @@ pub fn nameKey(rt: *Runtime, s: []const u8) Error!Key {
 }
 
 /// Whether what stands for `k` in a list of named things is hidden, since the list or its prototypes
-/// have a property of that name already.
+/// have a property of that name already. A prototype that is a proxy runs a script here.
 pub fn isHidden(rt: *Runtime, o: *Object, k: Key) Error!bool {
     if (o.shape.lookup(k) != null) return true;
     return if (o.proto) |p| try p.has(rt, k) else false;
@@ -555,7 +555,9 @@ pub fn sequence(rt: *Runtime, v: Value, out: *std.ArrayList(Value)) Error!void {
     const f = try v.object.getMethod(rt, rt.sym(.iterator)) orelse return rt.throwType("The object must have a callable @@iterator property", .{});
     const it = try rt.call(.{ .object = f }, v, &.{});
     if (it != .object) return rt.throwType("Result of the Symbol.iterator method is not an object", .{});
+    try rt.rootValue(it);
     const next = try it.object.get(rt, rt.key(.next));
+    try rt.rootValue(next);
     while (true) {
         const r = try rt.call(next, it, &.{});
         if (r != .object) return rt.throwType("Iterator result is not an object", .{});

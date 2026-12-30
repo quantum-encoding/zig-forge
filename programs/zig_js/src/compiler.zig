@@ -69,7 +69,11 @@ pub fn compile(rt: *Runtime, source: *String, opts: Options) Error!*Code {
         } else return rt.throwSyntax(src, use.pos, "Private field '{f}' must be declared in an enclosing class", .{rt.fmtStr(name)});
     }
 
-    var shared: Shared = .{ .rt = rt, .arena = arena, .source = source, .opts = &opts, .program = prog };
+    var shared: Shared = .{ .rt = rt, .arena = arena, .source = source, .opts = &opts, .program = prog, .origin = null, .importer = null };
+    if (opts.mode == .eval or opts.mode == .function_params) if (rt.active()) |c| {
+        shared.origin = c.origin orelse c.source;
+        shared.importer = c.importer orelse c.module;
+    };
     const code = try Gen.function(&shared, null, prog.func, rt.empty_string);
     if (opts.module) |m| try m.setEntries(rt, prog, code);
     rt.heap.release(temps);
@@ -174,6 +178,8 @@ const Shared = struct {
     source: *String,
     opts: *const Options,
     program: *ast.Program,
+    origin: ?*String,
+    importer: ?*Module,
 };
 
 const Label = struct { pc: u32 = unbound, depth: ?u32 = null, uses: std.ArrayList(u32) = .empty };
@@ -2495,6 +2501,8 @@ const Gen = struct {
             .length = f.length,
             .nlocals = @intCast(g.locals.items.len),
             .module = sh.opts.module,
+            .origin = sh.origin,
+            .importer = sh.importer,
         });
         code.ops = try gpa.dupe(u8, g.ops.items);
         code.consts = try gpa.dupe(Value, g.consts.items);

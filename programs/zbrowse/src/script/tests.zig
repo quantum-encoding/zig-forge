@@ -434,7 +434,7 @@ pub const Live = struct {
     }
 
     /// What was logged, without lines and levels.
-    fn plain(l: *Live) ![]const u8 {
+    pub fn plain(l: *Live) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(testing.allocator);
         var it = std.mem.tokenizeScalar(u8, l.log.items, '\n');
@@ -543,7 +543,7 @@ pub const Live = struct {
 
     fn rectOf(l: *Live, id: []const u8) !@import("view.zig").Rect {
         const d = &l.engine.page.doc;
-        for (d.nodes.items, 0..) |*n, i| if (n.kind == .element) if (d.attr(@intCast(i), "id")) |x| if (std.mem.eql(u8, x, id)) return l.engine.view.rect(@intCast(i));
+        for (d.nodes.items, 0..) |*n, i| if (n.kind == .element and d.isConnected(@intCast(i))) if (d.attr(@intCast(i), "id")) |x| if (std.mem.eql(u8, x, id)) return l.engine.view.rect(@intCast(i));
         return error.NoSuchElement;
     }
 
@@ -552,7 +552,7 @@ pub const Live = struct {
     }
 
     /// Click the middle of the element with this `id`, as a user does.
-    fn click(l: *Live, id: []const u8) !void {
+    pub fn click(l: *Live, id: []const u8) !void {
         const r = try l.rectOf(id);
         const x = r.x + r.w / 2 - l.engine.world.scroll[0];
         const y = r.y + r.h / 2 - l.engine.world.scroll[1];
@@ -793,7 +793,7 @@ test "checkboxes and radio buttons go back when the click is refused" {
     const w = &l.engine.world;
     l.engine.task({}, struct {
         fn run(_: void, x: *World) bind.Error!void {
-            _ = try x.runSource("log($('c').checked, $('r1').checked, $('r2').checked); no = false", "", 1);
+            _ = try x.runSource("log($('c').checked, $('r1').checked, $('r2').checked); no = false", "", 1, "");
         }
     }.run);
     try l.expect("false true false|");
@@ -1999,4 +1999,60 @@ test "details tell once of all that happened, and a stopped request is told of b
     defer l.close();
     l.run();
     try testing.expectEqualStrings("cancelled|cancelled|cancelled|1|abort c|end|true closed open|abort a|", try l.plain());
+}
+
+test "import() in evaluated text goes by the address of the script that evaluates it" {
+    const go = "eval(`import('./m.js').then(m => log(m.default, 'e'))`); Function(`import('./m.js').then(m => log(m.default, 'f'))`)(); setTimeout(`import('./m.js').then(m => log(m.default, 't'))`); const f = eval('() => eval(\"import(`./m.js`)\")'); f().then(m => log(m.default, 'n'))";
+    const l = try Live.serve("<!doctype html>" ++ to_console ++
+        \\<base href=/inline/><script>const own = document.currentScript; document.querySelector('base').href = '/other/';
+        \\eval("import('./m.js').then(m => log(m.default, 'i'))"); setTimeout("import('./m.js').then(m => log(m.default, 'u'))")</script>
+        \\<script src=/classic/go.js></script><script type=module src=/module/go.js></script>
+    , &.{
+        .{ "/classic/go.js", "{" ++ go ++ "}", Live.js_type },
+        .{ "/module/go.js", go, Live.js_type },
+        .{ "/inline/m.js", "export default 'inline'", Live.js_type },
+        .{ "/classic/m.js", "export default 'classic'", Live.js_type },
+        .{ "/module/m.js", "export default 'module'", Live.js_type },
+    });
+    defer l.close();
+    const s = try l.plain();
+    for ([_][]const u8{ "inline i", "inline u", "classic e", "classic f", "classic t", "classic n", "module e", "module f", "module t", "module n" }) |x| if (std.mem.indexOf(u8, s, x) == null) {
+        std.debug.print("'{s}' is not in {s}\n", .{ x, s });
+        return error.TestUnexpectedResult;
+    };
+}
+
+test "elements inside a picture have styles and can have the focus" {
+    const l = try Live.open(
+        \\<!doctype html><style>.k { opacity: .5 } #h { display: none }</style><svg><a id=a tabindex=0></a><g id=h><text id=t tabindex=0>x</text></g><path id=p class=k></path><text id=n>y</text></svg><script>
+        \\for (const x of ['a', 't', 'n']) { document.getElementById(x).focus(); console.log(x, document.activeElement.id) } console.log(getComputedStyle(p).opacity);
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("a a|t a|n a|0.5|", try l.plain());
+}
+
+test "JSON and text modules: one object for each file, and what is refused" {
+    const l = try Live.serve("<!doctype html>" ++ to_console ++
+        \\<script type=module>import a from './a.json' with { type: 'json' }; import { same } from './b.js'; log(a.n, same === a, Object.isFrozen(a));
+        \\const say = (n, p) => p.then((m) => log(n, m.default), (e) => log(n, e.name)); const json = { with: { type: 'json' } };
+        \\await say('again', import('./a.json', json).then((m) => ({ default: m.default === a }))); await say('plain', import('./a.json')); await say('text', import('./text.json', json));
+        \\await say('ld', import('./x.ld', json)); await say('bad', import('./bad.json', json)); await say('gone', import('./gone.json', json));
+        \\await say('css', import('./a.json', { with: { type: 'css' } })); await say('far', import('http://localhost:3001/a.json', json)); await say('is', import('./text.json', { with: { type: 'text' } }).then((m) => ({ default: typeof m.default + m.default }))); log('end')</script>
+        \\<script type=module onload="log('load')" onerror="log('error')">import './a.json' with { type: 'yaml' }</script>
+        \\<script type=module onerror="log('not there')">import './gone.json' with { type: 'json' }</script>
+    , &.{
+        .{ "/a.json", "\xEF\xBB\xBF{\"n\": 7}", "application/json" },
+        .{ "/b.js", "import a from './a.json' with { type: 'json' }; export const same = a", Live.js_type },
+        .{ "/text.json", "1", "text/plain" },
+        .{ "/x.ld", "[1, 2]", "application/ld+json; charset=x" },
+        .{ "/bad.json", "{", "text/json" },
+    });
+    defer l.close();
+    const s = try l.plain();
+    for ([_][]const u8{ "7 true false|", "again true|", "plain TypeError|", "text TypeError|", "ld [1, 2]|", "bad SyntaxError|", "gone TypeError|", "css TypeError|", "far TypeError|", "is string1|", "end|", "Uncaught TypeError: \"yaml\" is not a module type", "not there|" }) |x| if (std.mem.indexOf(u8, s, x) == null) {
+        std.debug.print("'{s}' is not in {s}\n", .{ x, s });
+        return error.TestUnexpectedResult;
+    };
+    try testing.expect(std.mem.indexOf(u8, s, "error|") == null);
 }

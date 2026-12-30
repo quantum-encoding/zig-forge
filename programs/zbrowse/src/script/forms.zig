@@ -94,7 +94,7 @@ pub fn formOf(d: *const Document, id: NodeId) NodeId {
     if (d.attr(id, "form")) |want| if (d.isConnected(id)) {
         if (want.len == 0) return none;
         var top = id;
-        while (d.get(top).parent != none) top = d.get(top).parent;
+        while (d.get(top).parent != none) : (d.walked()) top = d.get(top).parent;
         var c = d.nextInTree(top, top);
         while (c != none) : (c = d.nextInTree(c, top)) if (d.get(c).kind == .element) if (d.attr(c, "id")) |x| if (std.mem.eql(u8, x, want))
             return if (d.isHtml(c, .form)) c else none;
@@ -102,7 +102,10 @@ pub fn formOf(d: *const Document, id: NodeId) NodeId {
     };
     if (d.owners.get(id)) |f| return f;
     var at = d.get(id).parent;
-    while (at != none) : (at = d.get(at).parent) if (d.isHtml(at, .form)) return at;
+    while (at != none) : (at = d.get(at).parent) {
+        if (d.isHtml(at, .form)) return at;
+        d.walked();
+    }
     return none;
 }
 
@@ -575,6 +578,19 @@ fn isSelectedOption(d: *const Document, top: NodeId, id: NodeId) bool {
     return if (d.attr(top, "multiple") != null) d.isChecked(id) else selectedOption(d, top) == id;
 }
 
+/// The options a select shows or sends.
+pub fn chosenOptions(w: *World, select: NodeId, out: *std.ArrayList(NodeId)) Error!void {
+    const d = w.doc;
+    const many = d.attr(select, "multiple") != null;
+    const only = if (many) none else selectedOption(d, select);
+    if (!many and only == none) return w.worked();
+    var o = if (many) nextOption(d, select, select) else only;
+    while (o != none) : (o = if (many) nextOption(d, select, o) else none) {
+        try w.worked();
+        if (!many or d.isChecked(o)) try out.append(w.a, o);
+    }
+}
+
 fn nextOption(d: *const Document, select: NodeId, after: NodeId) NodeId {
     var c = d.nextInTree(after, select);
     while (c != none) : (c = d.nextInTree(c, select)) if (isOption(d, select, c)) return c;
@@ -631,7 +647,7 @@ fn group(w: *World, id: NodeId) Error![]NodeId {
     while (d.get(top).parent != none) top = d.get(top).parent;
     var c = if (name.len == 0) none else d.nextInTree(top, top);
     while (c != none) : (c = d.nextInTree(c, top)) {
-        try w.rt.tick(1);
+        try w.worked();
         if (isInput(d, c, .radio) and std.mem.eql(u8, d.attr(c, "name") orelse "", name) and formOf(d, c) == form) try out.append(w.a, c);
     }
     if (out.items.len == 0) try out.append(w.a, id);
@@ -663,6 +679,7 @@ pub fn selectOf(d: *const Document, option: NodeId) NodeId {
     var in_group = false;
     var at = d.get(option).parent;
     while (at != none) : (at = d.get(at).parent) {
+        d.walked();
         if (d.get(at).ns != .html) continue;
         switch (d.get(at).tag) {
             .select => return at,
@@ -1077,7 +1094,7 @@ fn controlsOf(w: *World, form: NodeId, all: bool) Error![]NodeId {
     while (d.get(top).parent != none) top = d.get(top).parent;
     var c = d.nextInTree(top, top);
     while (c != none) : (c = d.nextInTree(c, top)) {
-        try w.rt.tick(1);
+        try w.worked();
         if ((isListed(d, c) or all and isInput(d, c, .image)) and formOf(d, c) == form) try out.append(w.a, c);
     }
     return out.toOwnedSlice(w.a);
@@ -1119,6 +1136,7 @@ pub fn entries(w: *World, a: std.mem.Allocator, form: NodeId, submitter: NodeId)
     const list = try controlsOf(w, form, true);
     defer w.a.free(list);
     for (list) |id| {
+        try w.worked();
         if (isDisabled(d, id) or d.get(id).tag == .fieldset or d.get(id).tag == .object or d.get(id).tag == .output) continue;
         const button = isSubmit(d, id) or d.isHtml(id, .button) or isInput(d, id, .reset) or isInput(d, id, .button);
         if (button and id != submitter) continue;
@@ -1136,8 +1154,10 @@ pub fn entries(w: *World, a: std.mem.Allocator, form: NodeId, submitter: NodeId)
         if (name.len == 0) continue;
         const own = try a.dupe(u8, name);
         if (d.get(id).tag == .select) {
-            var o = nextOption(d, id, id);
-            while (o != none) : (o = nextOption(d, id, o)) if (isSelectedOption(d, id, o) and !isDisabled(d, o)) {
+            var all: std.ArrayList(NodeId) = .empty;
+            defer all.deinit(w.a);
+            try chosenOptions(w, id, &all);
+            for (all.items) |o| if (!isDisabled(d, o)) {
                 const v = try optionValue(w, o);
                 defer w.a.free(v);
                 try out.append(a, .{ .name = own, .value = try a.dupe(u8, v) });
@@ -1206,8 +1226,13 @@ pub fn encode(out: *std.ArrayList(u8), a: std.mem.Allocator, s: []const u8) erro
 pub fn submit(w: *World, form: NodeId, submitter: NodeId) Error!void {
     const d = w.doc;
     if (!d.isConnected(form)) return;
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    for ([_]NodeId{ form, submitter }) |x| if (x != none) {
+        _ = try w.pin(x);
+    };
     const lax = d.attr(form, "novalidate") != null or submitter != none and d.attr(submitter, "formnovalidate") != null;
-    if (!lax and !try checkForm(w, form)) return;
+    if (!lax and !try checkForm(w, form) or !d.isConnected(form)) return;
     const e = try events.create(w, .SubmitEvent, "submit", .{ .bubbles = true, .cancelable = true });
     e.set(.SubmitEvent, "submitter", if (submitter == none) .null else try w.value(submitter));
     if (!try events.dispatch(w, e, (try w.wrap(form)).base.object)) return;
@@ -1254,6 +1279,9 @@ fn send(w: *World, form: NodeId, submitter: NodeId) Error!void {
 }
 
 pub fn reset(w: *World, form: NodeId) Error!void {
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    _ = try w.pin(form);
     const e = try events.create(w, .Event, "reset", .{ .bubbles = true, .cancelable = true });
     if (!try events.dispatch(w, e, (try w.wrap(form)).base.object)) return;
     const d = w.doc;
@@ -1382,7 +1410,7 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
             return bind.number(try countOptions(w, id));
         },
         .options => return collection.kept(w, id, .options, .options),
-        .selectedOptions => return collection.kept(w, id, .selected_options, .{ .where = isSelectedOption }),
+        .selectedOptions => return collection.kept(w, id, .selected_options, .selected),
         .elements => return collection.kept(w, id, .elements, .controls),
         .type => return bind.name_(rt, switch (d.get(id).tag) {
             .select => if (d.attr(id, "multiple") != null) "select-multiple" else "select-one",
@@ -1629,7 +1657,7 @@ fn step(w: *World, id: NodeId, up: bool, n: i32) Error!void {
 pub fn controlOf(d: *const Document, label: NodeId) NodeId {
     var top = label;
     if (d.attr(label, "for")) |want| {
-        while (d.get(top).parent != none) top = d.get(top).parent;
+        while (d.get(top).parent != none) : (d.walked()) top = d.get(top).parent;
         var c = d.nextInTree(top, top);
         while (c != none) : (c = d.nextInTree(c, top)) if (d.get(c).kind == .element) if (d.attr(c, "id")) |x| if (std.mem.eql(u8, x, want))
             return if (isLabelable(d, c)) c else none;

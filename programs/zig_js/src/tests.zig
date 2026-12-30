@@ -141,6 +141,8 @@ const Embedder = struct {
     calls: u32 = 0,
     /// Rejections nobody has handled yet.
     unhandled: i32 = 0,
+    /// Imports that a module asked for.
+    from_module: u32 = 0,
 
     fn from(ctx: ?*anyopaque) *Embedder {
         return @ptrCast(@alignCast(ctx.?));
@@ -155,8 +157,13 @@ const Embedder = struct {
     fn rejection(ctx: ?*anyopaque, _: *js.Runtime, _: js.Value, _: js.Value, handled: bool) void {
         from(ctx).unhandled += if (handled) -1 else 1;
     }
-    fn load(_: ?*anyopaque, rt: *js.Runtime, _: ?*js.Module, spec: *js.string.String) js.Error!*js.Module {
-        if (!(try spec.view(rt)).eqlAscii("answer")) return rt.throwType("no such module", .{});
+    fn load(ctx: ?*anyopaque, rt: *js.Runtime, referrer: ?*js.Module, r: js.module.Request) js.Error!*js.Module {
+        if (referrer != null) from(ctx).from_module += 1;
+        if (r.kind) |k| {
+            if (!(try k.view(rt)).eqlAscii("json")) return rt.throwType("no such type", .{});
+            return js.module.json(rt, r.spec);
+        }
+        if (!(try r.spec.view(rt)).eqlAscii("answer")) return rt.throwType("no such module", .{});
         return js.module.compile(rt, try js.string.fromUtf8(rt, "export default 42"));
     }
     fn add(rt: *js.Runtime, c: *const js.Call) js.Error!js.Value {
@@ -186,4 +193,58 @@ test "the host grants a clock, a function, a module loader and rejection reports
     try t.expectEqualStrings("5,1000000000000,no such module,42", s);
     // `import('other')` is reported rejected, then handled once `catch` is attached.
     try t.expectEqual(@as(i32, 1), e.unhandled);
+}
+
+test "text a module evaluates imports as the module does" {
+    var e: Embedder = .{};
+    const rt = try js.Runtime.create(t.allocator, .{ .gc_stress = true, .host = .{ .ctx = &e, .load_module = Embedder.load } });
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    const m = try js.module.compile(rt, try js.string.fromUtf8(rt,
+        \\globalThis.got = []; const add = (m) => got.push(m.default); globalThis.late = Function("return import('answer')");
+        \\import('answer').then(add); eval("import('answer')").then(add); (0, eval)("eval(\"import('answer')\")").then(add); late().then(add);
+    ));
+    try rt.heap.root(&m.cell);
+    try js.module.link(rt, m);
+    _ = try js.module.evaluate(rt, m);
+    try rt.runJobs();
+    try t.expectEqual(@as(u32, 4), e.from_module);
+    // Called from outside, the function is still the module's; a script's own text is nobody's.
+    _ = try js.evalScript(rt, "late(); eval(\"import('answer')\")");
+    try rt.runJobs();
+    try t.expectEqual(@as(u32, 5), e.from_module);
+    const v = try js.evalScript(rt, "got.join()");
+    try t.expect((try v.string.view(rt)).eqlAscii("42,42,42,42"));
+}
+
+test "import attributes: the type, what is not known, and JSON modules" {
+    var e: Embedder = .{};
+    const rt = try js.Runtime.create(t.allocator, .{ .gc_stress = true, .host = .{ .ctx = &e, .load_module = Embedder.load } });
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    // The host takes the name of a JSON module for its text.
+    const m = try js.module.compile(rt, try js.string.fromUtf8(rt,
+        \\import a from '{"n":[1,2]}' with { type: 'json' }; import { default as b } from 'answer' with {}; import * as c from ' "x" '
+        \\with { "type": 'json', }; import '3' with { type: 'json' }; export { default as d } from 'null' with { type: 'json' };
+        \\globalThis.got = [a.n.join(), b, c.default, Object.keys(c)]; const say = (f) => f.then((m) => got.push(m.default), (x) => got.push(x.name));
+        \\say(import('{"n":4}', { with: { type: 'json' } }).then((m) => ({ default: m.default.n }))); say(import('answer', {})); say(import('5', { with: { type: 'css' } }));
+        \\say(import('5', { with: { type: 1 } })); say(import('5', { with: { kind: 'json' } })); say(import('{', { with: { type: 'json' } })); say(import('5', { with: 1 }));
+    ));
+    try rt.heap.root(&m.cell);
+    try js.module.link(rt, m);
+    _ = try js.module.evaluate(rt, m);
+    try rt.runJobs();
+    const v = try js.evalScript(rt, "got.map(String).sort().join('|')");
+    const s = try js.string.toUtf8(t.allocator, try v.string.view(rt));
+    defer t.allocator.free(s);
+    try t.expectEqualStrings("1,2|4|42|42|SyntaxError|TypeError|TypeError|TypeError|TypeError|default|x", s);
+    for ([_][]const u8{ "import 'a' with { type: 'json', type: 'json' }", "import 'a' with { type: json }", "import 'a' with", "import 'a' with { [type]: 'json' }", "export * from 'a' with { , }" }) |bad| {
+        try t.expectError(error.Throw, js.module.compile(rt, try js.string.fromUtf8(rt, bad)));
+        _ = try rt.catchValue();
+    }
+    const unknown = try js.module.compile(rt, try js.string.fromUtf8(rt, "import 'answer' with { kind: 'x' }"));
+    try rt.heap.root(&unknown.cell);
+    try t.expectError(error.Throw, js.module.link(rt, unknown));
 }

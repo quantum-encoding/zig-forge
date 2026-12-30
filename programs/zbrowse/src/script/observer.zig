@@ -305,13 +305,16 @@ fn record(w: *World, target: NodeId, change: Change) Error!void {
 
 /// What happens in a tree that was taken out still counts until the observer is called.
 fn follow(w: *World, o: *Observer, parent: NodeId, gone: NodeId) Error!void {
+    var found: std.ArrayList(Reg) = .empty;
+    defer found.deinit(w.a);
     var x = parent;
     while (x != none) : (x = w.doc.get(x).parent) {
         try w.rt.tick(1 + o.regs.items.len);
-        const n = o.regs.items.len;
-        for (0..n) |i| {
-            var r = o.regs.items[i];
-            if (!r.subtree or w.doc.deref(r.node) != x) continue;
+        // Adding one may throw out those whose nodes are gone, and move the rest.
+        found.clearRetainingCapacity();
+        for (o.regs.items) |r| if (r.subtree and w.doc.deref(r.node) == x) try found.append(w.a, r);
+        for (found.items) |r_| {
+            var r = r_;
             r.filter = if (r.filter) |f| try w.a.dupe(u8, f) else null;
             if (!r.transient) r.source = r.node;
             r.transient = true;

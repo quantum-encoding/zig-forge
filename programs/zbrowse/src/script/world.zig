@@ -100,6 +100,10 @@ pub const World = struct {
     activation: ?*const Activation = null,
     /// Whether the running script has had its time.
     interrupt: ?*const fn (w: *World) bool = null,
+    /// Sets the limits for work that no task of the page began.
+    start: ?*const fn (w: *World) void = null,
+    /// Nodes gone past since that was last charged.
+    steps: u64 = 0,
     owner: ?*anyopaque = null,
     loop: Loop = .{},
     net: request.Net = .{},
@@ -120,6 +124,8 @@ pub const World = struct {
     ready: Ready = .loading,
     /// The page's address, as `location` shows it.
     page_url: *const Url = &.{ .scheme = "about", .path = "blank", .is_opaque = true },
+    /// The page may load files of its own origin, but not read them.
+    reads_nothing: bool = false,
     /// Rejected promises nobody has handled so far.
     rejections: std.ArrayList(Rejection) = .empty,
     /// Promises the page was told of, the latest last, in case they are handled after all.
@@ -188,6 +194,8 @@ pub const World = struct {
         name: []const u8,
         /// The line of the file its first line is.
         line: u32,
+        /// What its imports are relative to, or empty for the document's own. Owned by the world.
+        base: []const u8,
     };
 
     pub const Activation = struct {
@@ -267,7 +275,10 @@ pub const World = struct {
         w.rejections.deinit(w.a);
         w.told.deinit(w.a);
         w.collecting.deinit(w.a);
-        for (w.scripts.items) |s| w.a.free(s.name);
+        for (w.scripts.items) |s| {
+            w.a.free(s.name);
+            w.a.free(s.base);
+        }
         w.scripts.deinit(w.a);
         console.deinit(w);
         w.rt.destroy();
@@ -306,21 +317,24 @@ pub const World = struct {
         return &p.base;
     }
 
-    /// Run a classic script whose first line is line `line` of the file `name`.
-    pub fn runSource(w: *World, source: []const u8, name: []const u8, line: u32) bind.Error!js.Value {
+    /// Run a classic script whose first line is line `line` of the file `name`, and whose imports are
+    /// relative to `base_`.
+    pub fn runSource(w: *World, source: []const u8, name: []const u8, line: u32, base_: []const u8) bind.Error!js.Value {
         const s = try js.string.fromUtf8(w.rt, source);
         try w.rt.heap.root(&s.cell);
-        try w.addScript(s, name, line);
+        try w.addScript(s, name, line, base_);
         return js.runScript(w.rt, try js.compiler.compile(w.rt, s, .{}));
     }
 
     /// Remember where a source is from, for messages. Past the first thousand they are forgotten:
     /// a page can make scripts without end.
-    pub fn addScript(w: *World, s: *js.string.String, name: []const u8, line: u32) bind.Error!void {
+    pub fn addScript(w: *World, s: *js.string.String, name: []const u8, line: u32, base_: []const u8) bind.Error!void {
         if (w.scripts.items.len >= 1000) return;
         const own = try w.a.dupe(u8, name);
         errdefer w.a.free(own);
-        try w.scripts.append(w.a, .{ .source = s, .name = own, .line = line });
+        const at = try w.a.dupe(u8, base_);
+        errdefer w.a.free(at);
+        try w.scripts.append(w.a, .{ .source = s, .name = own, .line = line, .base = at });
     }
 
     pub fn scriptOf(w: *const World, s: *const js.string.String) ?*const Script {
@@ -516,7 +530,7 @@ pub const World = struct {
         w.net.trace(h);
         w.loader.trace(h);
         w.watch.trace(h);
-        w.custom.trace(h);
+        w.custom.trace(w, h);
         for (w.object_urls.values()) |o| h.visit(&o.cell);
         for ([_]?*js.Object{ w.json_parse, w.json_stringify, w.object_freeze }) |o| if (o) |x| h.visit(&x.cell);
         for (w.channels.items) |o| h.visit(&o.cell);
@@ -539,7 +553,21 @@ pub const World = struct {
             const held = p.held();
             for (held.lists) |l| for (l) |id| w.keepTree(h, id);
             for (held.single) |id| w.keepTree(h, id);
+            for (p.puts.items) |x| for ([_]NodeId{ x.parent, x.id, x.prev, x.next }) |id| w.keepTree(h, id);
         }
+    }
+
+    /// Charge for the nodes that were gone past.
+    pub fn worked(w: *World) bind.Error!void {
+        const n = w.steps;
+        w.steps = 0;
+        try w.rt.tick(n);
+    }
+
+    /// The same where nothing can fail; the next step of the script does.
+    pub fn noteWork(w: *World) void {
+        w.rt.charge(w.steps);
+        w.steps = 0;
     }
 
     /// Mark the whole tree `id` is in, with the contents of its templates and the objects that

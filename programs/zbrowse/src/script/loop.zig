@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const bind = @import("bind.zig");
+const loader = @import("loader.zig");
 const policy = @import("policy.zig");
 const js = bind.js;
 const World = @import("world.zig").World;
@@ -24,6 +25,13 @@ const Timer = struct {
     level: u32,
     callback: Value,
     args: []Value,
+    /// Of a callback that is text: what its imports are relative to. Owned.
+    base: []const u8 = "",
+
+    fn free(t: *const Timer, w: *World) void {
+        w.a.free(t.args);
+        w.a.free(t.base);
+    }
 };
 
 pub const Task = struct {
@@ -67,7 +75,7 @@ pub const Loop = struct {
     }
 
     pub fn deinit(l: *Loop, w: *World) void {
-        for (l.timers.items) |t| w.a.free(t.args);
+        for (l.timers.items) |*t| t.free(w);
         l.timers.deinit(w.a);
         l.tasks.deinit(w.a);
         l.frames.deinit(w.a);
@@ -143,7 +151,7 @@ pub const Loop = struct {
         const rt = w.rt;
         const t = l.timers.orderedRemove(i);
         var kept = false;
-        defer if (!kept) w.a.free(t.args);
+        defer if (!kept) t.free(w);
         try rt.rootValue(t.callback);
         for (t.args) |x| try rt.rootValue(x);
         l.level = t.level;
@@ -157,7 +165,7 @@ pub const Loop = struct {
         } else {
             const s = try bind.text(rt, t.callback);
             defer s.deinit();
-            _ = w.runSource(s.s, "", 1) catch |e| {
+            _ = w.runSource(s.s, "", 1, t.base) catch |e| {
                 if (e != error.Throw) return e;
                 try w.report(try rt.catchValue());
             };
@@ -166,7 +174,7 @@ pub const Loop = struct {
         if (l.running == null) return;
         l.order += 1;
         const level = t.level +| 1;
-        try l.timers.append(w.a, .{ .id = t.id, .due = w.host.now(w.host.ctx) + clamped(every, level), .order = l.order, .every = every, .level = level, .callback = t.callback, .args = t.args });
+        try l.timers.append(w.a, .{ .id = t.id, .due = w.host.now(w.host.ctx) + clamped(every, level), .order = l.order, .every = every, .level = level, .callback = t.callback, .args = t.args, .base = t.base });
         kept = true;
     }
 
@@ -215,9 +223,11 @@ fn set(rt: *Runtime, c: *const Call) Error!Value {
     const level = l.level + 1;
     const args = try w.a.dupe(Value, if (c.args.len > 2) c.args[2..] else &.{});
     errdefer w.a.free(args);
+    const base: []const u8 = if (f == .object) "" else try loader.activeBase(w);
+    errdefer w.a.free(base);
     l.last_id += 1;
     l.order += 1;
-    try l.timers.append(w.a, .{ .id = l.last_id, .due = w.host.now(w.host.ctx) + clamped(ms, level), .order = l.order, .every = if (repeats) ms else null, .level = level, .callback = f, .args = args });
+    try l.timers.append(w.a, .{ .id = l.last_id, .due = w.host.now(w.host.ctx) + clamped(ms, level), .order = l.order, .every = if (repeats) ms else null, .level = level, .callback = f, .args = args, .base = base });
     return bind.number(l.last_id);
 }
 
@@ -230,7 +240,7 @@ fn clear(rt: *Runtime, c: *const Call) Error!Value {
         l.running = null;
     };
     for (l.timers.items, 0..) |t, i| if (t.id == id) {
-        w.a.free(t.args);
+        t.free(w);
         _ = l.timers.orderedRemove(i);
         break;
     };

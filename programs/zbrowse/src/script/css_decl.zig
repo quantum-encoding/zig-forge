@@ -77,6 +77,7 @@ const Block = struct {
             };
             if (name.len == 0 or (value.len == 0 and !custom(name))) continue;
             if (!try valid(w, name, value)) continue;
+            try w.rt.tick(1 + b.items.items.len / 4);
             // The last of a name wins, and stands where it was written.
             if (b.find(name)) |old| _ = b.items.orderedRemove(old);
             try b.items.append(w.a, .{ .name = name, .value = value, .important = important });
@@ -217,7 +218,7 @@ const Decl = struct {
     id: NodeId,
     kind: enum { attribute, computed, empty } = .attribute,
 
-    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .keys = keys };
+    pub const exotic: js.Exotic = @import("custom.zig").reactingExotic(.{ .get_own = getOwn, .set = set, .delete = delete, .keys = keys });
 
     pub fn trace(d: *Decl, h: *js.Heap) void {
         d.world.keepTree(h, d.id);

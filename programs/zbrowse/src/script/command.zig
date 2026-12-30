@@ -29,6 +29,8 @@ pub const Live = struct {
     /// How far the page's clock was moved ahead of the real one, and how far it may be.
     ahead: f64 = 0,
     ahead_limit: f64 = 0,
+    /// How far the page's clock may go ahead for each step.
+    ahead_ms: f64 = policy.limits.command_ahead_ms,
     /// What a user does once the page has come to rest, one after the other: `click <selector>`,
     /// `type <text>`, `press <key>`, `pick <number>`, `back`, `forward`.
     steps: []const []const u8 = &.{},
@@ -67,7 +69,7 @@ pub const Live = struct {
     }
 
     pub fn layout(l: *Live, o: core.page.Options) !void {
-        if (l.ahead_limit == 0 or !std.meta.eql(o, l.engine.view.options)) l.ahead_limit = l.ahead + policy.limits.command_ahead_ms;
+        if (l.ahead_limit == 0 or !std.meta.eql(o, l.engine.view.options)) l.ahead_limit = l.ahead + l.ahead_ms;
         l.engine.view.resize(o);
         _ = try l.engine.view.fresh();
     }
@@ -104,7 +106,7 @@ pub const Live = struct {
             try l.lines.append(a, .{ .level = .@"error", .line = 0, .text = try std.fmt.allocPrint(a, "Step \"{s}\" not done: {s}", .{ text, why }) });
             l.steps = &.{};
         }
-        l.ahead_limit = l.ahead + policy.limits.command_ahead_ms;
+        l.ahead_limit = l.ahead + l.ahead_ms;
         return true;
     }
 

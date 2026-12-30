@@ -1121,7 +1121,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 rt.sp -= 1;
             },
             .import_call => {
-                const r = try module.dynamicImport(rt, f.code.module, top(rt, 1).*, top(rt, 0).*);
+                const r = try module.dynamicImport(rt, f.code.importer orelse f.code.module, top(rt, 1).*, top(rt, 0).*);
                 rt.sp -= 1;
                 setTop(rt, 0, r);
             },

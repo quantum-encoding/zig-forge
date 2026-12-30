@@ -26,8 +26,6 @@ arraybuffer-transfer ES2024
 Error.isError ES2026
 explicit-resource-management ES2026
 Float16Array ES2025
-import-attributes ES2025
-json-modules ES2025
 iterator-chunking proposal
 iterator-helpers ES2025
 iterator-includes proposal

@@ -213,8 +213,8 @@ const Slow = struct {
     fn of(ctx: ?*anyopaque) *Slow {
         return @ptrCast(@alignCast(ctx.?));
     }
-    fn import(ctx: ?*anyopaque, rt: *js.Runtime, _: ?*js.Module, spec: *js.string.String, p: *js.Object) js.Error!void {
-        if ((try spec.view(rt)).eqlAscii("bad")) return rt.throwType("bad specifier", .{});
+    fn import(ctx: ?*anyopaque, rt: *js.Runtime, _: ?*js.Module, r: js.module.Request, p: *js.Object) js.Error!void {
+        if ((try r.spec.view(rt)).eqlAscii("bad")) return rt.throwType("bad specifier", .{});
         of(ctx).promise = p;
     }
     fn meta(_: ?*anyopaque, rt: *js.Runtime, _: *js.Module, o: *js.Object) js.Error!void {

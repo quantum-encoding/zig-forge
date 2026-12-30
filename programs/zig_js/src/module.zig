@@ -27,13 +27,19 @@ const Import = struct { request: u32, name: ?*String, local: *String };
 const Export = struct { name: ?*String, local: ?*String, request: ?u32, import_name: ?*String };
 const NsEntry = struct { name: *String, binding: Binding };
 
+pub const Request = ast.Request;
+
 pub const Module = struct {
     pub const Status = enum { new, linking, linked, evaluating, evaluating_async, evaluated };
 
     cell: heap.Cell,
     /// Set by the compiler; null only while compiling.
     code: ?*bytecode.Code = null,
-    requests: []*String = &.{},
+    requests: []Request = &.{},
+    /// An import has an attribute other than `type`: linking fails.
+    unknown_attribute: bool = false,
+    /// What `default` is in a module made by `fixed`.
+    given: Value = .empty,
     loaded: []?*Module = &.{},
     imports: []Import = &.{},
     exports: []Export = &.{},
@@ -61,7 +67,11 @@ pub const Module = struct {
 
     pub fn trace(m: *Module, h: *heap.Heap) void {
         if (m.code) |c| h.visit(&c.cell);
-        for (m.requests) |s| h.visit(&s.cell);
+        for (m.requests) |r| {
+            h.visit(&r.spec.cell);
+            if (r.kind) |s| h.visit(&s.cell);
+        }
+        h.visitValue(m.given);
         for (m.loaded) |x| if (x) |y| h.visit(&y.cell);
         for (m.imports) |i| {
             if (i.name) |s| h.visit(&s.cell);
@@ -97,7 +107,8 @@ pub const Module = struct {
     pub fn setEntries(m: *Module, rt: *Runtime, prog: *ast.Program, code: *bytecode.Code) Error!void {
         const gpa = rt.gpa;
         m.code = code;
-        m.requests = try gpa.dupe(*String, prog.requests.items);
+        m.requests = try gpa.dupe(Request, prog.requests.items);
+        m.unknown_attribute = prog.unknown_attribute;
         m.loaded = try gpa.alloc(?*Module, m.requests.len);
         @memset(m.loaded, null);
         m.imports = try gpa.alloc(Import, prog.imports.items.len);
@@ -128,6 +139,20 @@ pub fn compile(rt: *Runtime, source: *String) Error!*Module {
     return m;
 }
 
+/// A synthetic module: `default` is `x`, and there is nothing else in it.
+pub fn fixed(rt: *Runtime, x: Value) Error!*Module {
+    try rt.rootValue(x);
+    const m = try compile(rt, try @import("string.zig").fromLatin1(rt, "export default 0"));
+    m.given = x;
+    return m;
+}
+
+/// A JSON module with this text (ECMA-262 §16.2.1.8.1).
+pub fn json(rt: *Runtime, text: *String) Error!*Module {
+    try rt.heap.root(&text.cell);
+    return fixed(rt, try @import("builtins/json.zig").parseText(rt, text));
+}
+
 // Loading and linking ---------------------------------------------------------------------
 
 /// Load everything `m` reaches. Iterative, so a long import chain cannot recurse.
@@ -136,9 +161,10 @@ fn load(rt: *Runtime, start: *Module) Error!void {
     defer work.deinit(rt.gpa);
     try work.append(rt.gpa, start);
     while (work.pop()) |m| {
-        for (m.loaded, m.requests) |*slot, spec| {
+        try checkAttributes(rt, m);
+        for (m.loaded, m.requests) |*slot, r| {
             if (slot.* != null) continue;
-            const x = try hostLoad(rt, m, spec);
+            const x = try hostLoad(rt, m, r);
             slot.* = x;
             try work.append(rt.gpa, x);
         }
@@ -146,9 +172,17 @@ fn load(rt: *Runtime, start: *Module) Error!void {
     }
 }
 
-fn hostLoad(rt: *Runtime, referrer: ?*Module, spec: *String) Error!*Module {
-    const f = rt.host.load_module orelse return rt.throwType("Cannot load module '{f}': the host provides no loader", .{rt.fmtStr(spec)});
-    const m = try f(rt.host.ctx, rt, referrer, spec);
+/// Throws when an import has attributes that mean nothing. A host that looks at the names of what a
+/// module imports calls this first.
+pub fn checkAttributes(rt: *Runtime, m: *const Module) Error!void {
+    if (m.unknown_attribute) return rt.throwSyntaxMsg(unsupported, .{});
+}
+
+const unsupported = "Import attributes other than 'type' are not supported";
+
+fn hostLoad(rt: *Runtime, referrer: ?*Module, r: Request) Error!*Module {
+    const f = rt.host.load_module orelse return rt.throwType("Cannot load module '{f}': the host provides no loader", .{rt.fmtStr(r.spec)});
+    const m = try f(rt.host.ctx, rt, referrer, r);
     try rt.heap.root(&m.cell);
     return m;
 }
@@ -193,8 +227,8 @@ fn lookupExport(rt: *Runtime, m: *Module, name: *String) Error!Resolution {
 fn requireExport(rt: *Runtime, m: *Module, request: u32, name: *String) Error!Binding {
     return switch (try lookupExport(rt, m.loaded[request].?, name)) {
         .found => |b| b,
-        .none => rt.throwSyntaxMsg("The requested module '{f}' does not provide an export named '{f}'", .{ rt.fmtStr(m.requests[request]), rt.fmtStr(name) }),
-        .ambiguous => rt.throwSyntaxMsg("The requested module '{f}' contains conflicting star exports for name '{f}'", .{ rt.fmtStr(m.requests[request]), rt.fmtStr(name) }),
+        .none => rt.throwSyntaxMsg("The requested module '{f}' does not provide an export named '{f}'", .{ rt.fmtStr(m.requests[request].spec), rt.fmtStr(name) }),
+        .ambiguous => rt.throwSyntaxMsg("The requested module '{f}' contains conflicting star exports for name '{f}'", .{ rt.fmtStr(m.requests[request].spec), rt.fmtStr(name) }),
     };
 }
 
@@ -332,6 +366,7 @@ pub fn evaluate(rt: *Runtime, start: *Module) Error!*Object {
 fn execute(rt: *Runtime, m: *Module) Error!void {
     if (!m.code.?.kind.is_async) {
         _ = try vm.resumeCoroutine(rt, m.body.?, .next, .undefined);
+        if (m.given != .empty) m.env.?.slots[m.slotOf(m.exports[0].local.?).?] = m.given;
         return;
     }
     m.body.?.data.coroutine.owner = m;
@@ -451,15 +486,39 @@ pub fn dynamicImport(rt: *Runtime, referrer: ?*Module, spec: Value, options: Val
 fn startImport(rt: *Runtime, referrer: ?*Module, spec: Value, options: Value, p: *Object) Error!void {
     const s = try rt.toStr(spec);
     try rt.heap.root(&s.cell);
+    var r: Request = .{ .spec = s };
     if (options != .undefined) {
         if (options != .object) return rt.throwType("The second argument of import() must be an object", .{});
         const w = try options.object.get(rt, .{ .string = try rt.intern(.{ .latin1 = "with" }) });
-        if (w != .undefined) return rt.throwType("Import attributes are not supported", .{});
+        try rt.rootValue(w);
+        if (w != .undefined) r.kind = try typeAmong(rt, w);
     }
-    if (rt.host.import_module) |f| return f(rt.host.ctx, rt, referrer, s, p);
-    const m = try hostLoad(rt, referrer, s);
+    if (rt.host.import_module) |f| return f(rt.host.ctx, rt, referrer, r, p);
+    const m = try hostLoad(rt, referrer, r);
     // Evaluation waits for a job, so an import cannot run ahead of the modules around it.
     try rt.enqueue(.{ .kind = .import, .realm = rt.realm, .value = .{ .object = p }, .module = m });
+}
+
+/// The `type` in the attributes `x` of an `import()`. Rooted.
+fn typeAmong(rt: *Runtime, x: Value) Error!?*String {
+    if (x != .object) return rt.throwType("The 'with' option of import() must be an object", .{});
+    const o = x.object;
+    var keys = try o.ownKeys(rt);
+    defer keys.deinit(rt.gpa);
+    var kind: ?*String = null;
+    var other = false;
+    for (keys.items) |k| {
+        try rt.tick(1);
+        if (k == .symbol) continue;
+        const own = try o.getOwn(rt, k) orelse continue;
+        if (!own.attr.enumerable) continue;
+        const y = try o.get(rt, k);
+        if (y != .string) return rt.throwType("The value of an import attribute must be a string", .{});
+        try rt.rootValue(y);
+        const name = try rt.keyToValue(k);
+        if (name == .string and (try name.string.view(rt)).eqlAscii("type")) kind = y.string else other = true;
+    }
+    return if (other) rt.throwType(unsupported, .{}) else kind;
 }
 
 pub fn finishImport(rt: *Runtime, m: *Module, p: *Object) Error!void {

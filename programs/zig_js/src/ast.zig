@@ -217,10 +217,15 @@ pub const ExportEntry = struct {
     pos: u32 = 0,
 };
 
+/// A module that this one names, and its `type` attribute if it has one.
+pub const Request = struct { spec: *String, kind: ?*String = null };
+
 pub const Program = struct {
     func: *Function,
-    requests: std.ArrayList(*String) = .empty,
+    requests: std.ArrayList(Request) = .empty,
     imports: std.ArrayList(ImportEntry) = .empty,
     exports: std.ArrayList(ExportEntry) = .empty,
     has_tla: bool = false,
+    /// An import has an attribute other than `type`.
+    unknown_attribute: bool = false,
 };

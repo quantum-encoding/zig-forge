@@ -36,6 +36,8 @@ pub const What = union(enum) {
     label_of: NodeId,
     /// The options of a `select`.
     options,
+    /// Those of them that are selected.
+    selected,
 };
 
 pub const List = struct {
@@ -48,7 +50,7 @@ pub const List = struct {
     items: std.ArrayList(NodeId) = .empty,
     version: ?u64 = null,
 
-    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .names_give_way = true, .keys = keys };
+    pub const exotic: js.Exotic = @import("custom.zig").reactingExotic(.{ .get_own = getOwn, .set = set, .delete = delete, .names_give_way = true, .keys = keys });
 
     pub fn trace(l: *List, h: *js.Heap) void {
         if (l.what == .fixed) {
@@ -122,6 +124,7 @@ pub const List = struct {
         l.items.clearRetainingCapacity();
         switch (l.what) {
             .fixed => unreachable,
+            .selected => try forms.chosenOptions(w, l.top, &l.items),
             .child_nodes, .children => {
                 var c = d.get(l.top).first;
                 while (c != dom.none) : (c = d.get(c).next) {
@@ -135,13 +138,14 @@ pub const List = struct {
                 var c = d.nextInTree(top, top);
                 while (c != dom.none) : (c = d.nextInTree(c, top)) {
                     try w.rt.tick(2);
+                    try w.worked();
                     if (forms.isListed(d, c) and forms.formOf(d, c) == l.top and (l.what == .controls or isNamed(d, c, l.what.form_named))) try l.items.append(w.a, c);
                 }
                 // Pictures answer to a name no control has.
                 if (l.what == .form_named and l.items.items.len == 0) {
                     c = d.nextInTree(top, top);
                     while (c != dom.none) : (c = d.nextInTree(c, top)) {
-                        try w.rt.tick(1);
+                        try w.worked();
                         if (d.isHtml(c, .img) and isNamed(d, c, l.what.form_named) and forms.formOf(d, c) == l.top) try l.items.append(w.a, c);
                     }
                 }
@@ -149,7 +153,8 @@ pub const List = struct {
             .tag, .tag_ns, .class, .where, .options, .label_of, .window_named => {
                 var c = d.nextInTree(l.top, l.top);
                 while (c != dom.none) : (c = d.nextInTree(c, l.top)) {
-                    try w.rt.tick(2);
+                    try w.rt.tick(1);
+                    try w.worked();
                     if (l.holds(c)) try l.items.append(w.a, c);
                 }
             },
@@ -222,12 +227,22 @@ pub const List = struct {
         if (l.what == .fixed or l.what == .child_nodes or l.what == .label_of or l.what == .form_named) return;
         var seen: std.StringHashMapUnmanaged(void) = .empty;
         defer seen.deinit(rt.gpa);
+        const from = out.items.len;
         for (l.items.items) |id| for ([_][]const u8{ "id", "name" }) |a| {
             const s = d.attr(id, a) orelse continue;
             if (s.len == 0 or a.len == 4 and d.get(id).ns != .html or (try seen.getOrPut(rt.gpa, s)).found_existing) continue;
             const k = try bind.nameKey(rt, s);
-            if (k == .string and !try bind.isHidden(rt, o, k)) try out.append(rt.gpa, k);
+            if (k == .string) try out.append(rt.gpa, k);
         };
+        // All are read before the first question, which may run a script that changes the list.
+        var kept_: usize = from;
+        for (from..out.items.len) |i| {
+            const k = out.items[i];
+            if (try bind.isHidden(rt, o, k)) continue;
+            out.items[kept_] = k;
+            kept_ += 1;
+        }
+        out.shrinkRetainingCapacity(kept_);
     }
 };
 
@@ -252,7 +267,7 @@ fn controlsNamed(w: *World, form: NodeId, name: []const u8) Error!Value {
 /// properties; here they come after, so that every use of a form does not search it.
 ///
 /// A form and a `select` also know their controls and options by number.
-pub const form_names: js.Exotic = .{ .get_own = formNamed, .set = putNumbered, .delete = undeletable, .keys = numbers };
+pub const form_names: js.Exotic = @import("custom.zig").reactingExotic(.{ .get_own = formNamed, .set = putNumbered, .delete = undeletable, .keys = numbers });
 
 fn numbered(x: *world.Wrap) Error!*List {
     const form = x.world.doc.isHtml(x.id, .form);

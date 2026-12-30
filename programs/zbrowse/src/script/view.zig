@@ -175,6 +175,11 @@ pub const View = struct {
             return v.page;
         };
         v.seen = null;
+        // Style rules ask what controls hold, and with that the engine: its patterns, its limits.
+        const rt = v.world.rt;
+        if (rt.entry_depth == 0) if (v.world.start) |f| f(v.world);
+        rt.enter();
+        defer rt.leave();
         try v.scan();
         try v.page.layout(v.options);
         v.layouts += 1;
@@ -654,7 +659,9 @@ pub const View = struct {
 
     pub fn styleOf(v: *View, id: NodeId) !?*const style.Style {
         const p = try v.fresh();
-        return if (id < p.styles.of.len) p.styles.get(id) else null;
+        if (id >= p.styles.of.len) return null;
+        // Inside a picture, the style of the element where it stands.
+        return p.styles.get(id) orelse p.styles.svg.get(.{ .instance = 0, .node = id });
     }
 };
 

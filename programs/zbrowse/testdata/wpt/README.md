@@ -60,33 +60,31 @@ itself, not percentages of the total.
 
 | Folder | Files whole | Subtests |
 |---|---|---|
-| `FileAPI` | 39 of 65 | 739 of 840 |
-| `custom-elements` | 30 of 207 | 2,736 of 4,142 |
+| `FileAPI` | 39 of 65 | 739 of 853 |
+| `custom-elements` | 30 of 207 | 2,737 of 4,142 |
 | `dom/abort` | 4 of 6 | 35 of 37 |
 | `dom/collections` | 12 of 12 | 60 of 60 |
-| `dom/events` | 77 of 180 | 658 of 872 |
+| `dom/events` | 77 of 180 | 662 of 881 |
 | `dom/lists` | 4 of 5 | 188 of 189 |
-| `dom/nodes` | 207 of 310 | 7,955 of 9,721 |
-| `dom/ranges` | 29 of 45 | 40,160 of 40,248 |
+| `dom/nodes` | 207 of 310 | 7,955 of 10,376 |
+| `dom/ranges` | 29 of 45 | 40,163 of 40,747 |
 | `dom/traversal` | 15 of 18 | 1,602 of 1,610 |
-| `fetch` | 92 of 170 | 1,931 of 2,337 |
-| `html/browsers/history` | 54 of 147 | 102 of 415 |
-| `html/dom/elements` | 42 of 61 | 1,646 of 1,818 |
-| `html/interaction/focus` | 14 of 60 | 55 of 142 |
-| `html/semantics/forms` | 270 of 500 | 4,073 of 5,263 |
-| `html/semantics/scripting-1` | 242 of 538 | 1,664 of 2,742 |
+| `fetch` | 92 of 170 | 1,942 of 2,405 |
+| `html/browsers/history` | 54 of 147 | 102 of 416 |
+| `html/dom/elements` | 44 of 61 | 1,651 of 1,818 |
+| `html/interaction/focus` | 14 of 60 | 59 of 148 |
+| `html/semantics/forms` | 271 of 500 | 4,343 of 5,582 |
+| `html/semantics/scripting-1` | 264 of 538 | 1,900 of 3,023 |
 | `html/webappapis/animation-frames` | 11 of 12 | 15 of 15 |
 | `html/webappapis/microtask-queuing` | 3 of 4 | 8 of 8 |
 | `html/webappapis/scripting` | 61 of 109 | 1,415 of 1,646 |
 | `html/webappapis/timers` | 15 of 18 | 25 of 26 |
-| `intersection-observer` | 49 of 168 | 223 of 425 |
+| `intersection-observer` | 49 of 168 | 223 of 428 |
 | `resize-observer` | 18 of 36 | 79 of 103 |
 | `url` | 18 of 33 | 7,557 of 9,327 |
-| `webmessaging` | 72 of 139 | 147 of 231 |
-| `xhr` | 155 of 332 | 974 of 1,455 |
-| all | 1,533 of 3,175 | 74,047 of 83,672 |
+| `webmessaging` | 72 of 139 | 147 of 235 |
+| `xhr` | 155 of 332 | 975 of 1,456 |
+| all | 1,558 of 3,175 | 74,582 of 85,531 |
 
 Why files do not pass whole, by the first thing they use that is missing; many need several:
-frames 614, newer 238, driver 146, sync 93, shadow 61, workers 49, import 40, internals 34, xml 34, whole 34, svg 31, referrer 29, gap 23, animation 23, builtins 22, origin 17, layout 14, cache 14, write 12, password 11, idna 11, disputed 9, streams 8, media 7, cookies 7, time 6, method 6, quota 6, charset 6, idl 5, surrogates 5, server 5, tls 4, nonce 4, bytes 3, carry 3, touch 2, editing 2, address 2, range 1, names 1.
-
-A page's clock ends five seconds ahead of the real one, so some slow tests that would report a part of their subtests are `unfinished` here.
+frames 615, newer 238, driver 145, sync 93, shadow 61, workers 49, internals 34, xml 34, referrer 31, whole 31, svg 29, gap 26, builtins 22, animation 22, origin 18, layout 15, cache 14, import 13, write 12, password 11, idna 11, disputed 10, streams 8, media 7, cookies 7, time 6, method 6, quota 6, charset 6, idl 5, surrogates 5, server 5, tls 4, nonce 4, bytes 3, carry 3, touch 2, editing 2, address 2, range 1, names 1.

@@ -31,8 +31,17 @@ pub fn this(rt: *Runtime, c: *const Call) Error!NodeId {
 
 // ---- attributes -------------------------------------------------------------------------------------------
 
-pub fn setAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8, value: []const u8) Error!void {
-    try w.rt.tick(1 + value.len / 8);
+/// A copy of `name` where it is the text of an attribute itself, which goes with the attribute.
+fn keptName(w: *World, id: NodeId, name: []const u8) Error!?[]u8 {
+    for (w.doc.get(id).attrs) |a| if (a.owned.name and a.name.ptr == name.ptr) return try w.a.dupe(u8, name);
+    return null;
+}
+
+pub fn setAttr(w: *World, id: NodeId, ns: dom.AttrNs, name_in: []const u8, value: []const u8) Error!void {
+    try w.rt.tick(1 + value.len / 8 + w.doc.get(id).attrs.len);
+    const copy = try keptName(w, id, name_in);
+    defer if (copy) |x| w.a.free(x);
+    const name = copy orelse name_in;
     try observer.attribute(w, id, ns, name);
     // Writing what is there already gives nothing to draw.
     const same = for (w.doc.get(id).attrs) |a| {
@@ -87,7 +96,11 @@ pub fn setFlag(w: *World, id: NodeId, name: []const u8, on: bool) Error!void {
     try if (on) setAttr(w, id, .none, name, "") else removeAttr(w, id, .none, name);
 }
 
-pub fn removeAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8) Error!void {
+pub fn removeAttr(w: *World, id: NodeId, ns: dom.AttrNs, name_in: []const u8) Error!void {
+    try w.rt.tick(1 + w.doc.get(id).attrs.len);
+    const copy = try keptName(w, id, name_in);
+    defer if (copy) |x| w.a.free(x);
+    const name = copy orelse name_in;
     for (w.doc.get(id).attrs) |a| if (a.ns == ns and std.mem.eql(u8, a.name, name)) {
         try observer.attribute(w, id, ns, name);
         try attr_nodes.leaving(w, id, ns, name);
@@ -514,7 +527,7 @@ const Dataset = struct {
     object: *js.Object = undefined,
     id: NodeId,
 
-    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .keys = keys };
+    pub const exotic: js.Exotic = custom.reactingExotic(.{ .get_own = getOwn, .set = set, .delete = delete, .keys = keys });
 
     pub fn trace(t: *Dataset, h: *js.Heap) void {
         t.world.keepTree(h, t.id);
@@ -646,27 +659,22 @@ fn insertAdjacent(rt: *Runtime, c: *const Call) Error!Value {
     defer w.pins.shrinkRetainingCapacity(m);
     const outside = at == .beforebegin or at == .afterend;
     const what = c.native().magic;
+    const words_: ?bind.Text = if (what == 1) null else try bind.text(rt, c.args[1]);
+    defer if (words_) |t| t.deinit();
+    // The conversions above may have run a script, so the tree is looked at only now.
     const parent = if (outside) w.doc.get(id).parent else id;
     if (parent == none or (what == 0 and w.doc.get(parent).kind == .document)) {
         if (what == 0) return exception.throw(w, .NoModificationAllowedError, "The element has no parent element", .{});
         return .null;
     }
     const new = switch (what) {
-        0 => blk: {
-            const t = try bind.text(rt, c.args[1]);
-            defer t.deinit();
-            break :blk try markup.read(w, t.s, if (w.doc.get(parent).kind == .element) parent else none, false);
-        },
+        0 => try markup.read(w, words_.?.s, if (w.doc.get(parent).kind == .element) parent else none, false),
         1 => blk: {
             const x = try node.argument(rt, c.args[1]);
             if (w.doc.get(x).kind != .element) return rt.throwType("parameter 2 is not of type 'Element'", .{});
             break :blk x;
         },
-        else => blk: {
-            const t = try bind.text(rt, c.args[1]);
-            defer t.deinit();
-            break :blk try w.pin(try node.grow(w, w.doc.createData(.text, t.s)));
-        },
+        else => try w.pin(try node.grow(w, w.doc.createData(.text, words_.?.s))),
     };
     const n = w.doc.get(id);
     try node.insert(w, parent, new, switch (at) {
@@ -756,7 +764,8 @@ fn createIn(rt: *Runtime, c: *const Call, w: *World, doc: NodeId) Error!Value {
                 if (doc == dom.Document.root) try @import("custom.zig").copied(w, new);
                 return w.value(new);
             }
-            const from = try node.documentOf(w, x);
+            const from = try w.pin(try node.documentOf(w, x));
+            defer w.pins.items.len -= 1;
             try node.remove(w, x);
             w.doc.get(x).owner = doc;
             try @import("custom.zig").adopted(w, x, from, doc);

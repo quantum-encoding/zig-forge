@@ -9,6 +9,15 @@ pub const Rules = struct {
     code_from_other_origins: bool,
     /// `fetch` from one port of this computer to another.
     fetch_other_local_ports: bool,
+    /// `fetch` and the like from the page's own origin. Not for a page that was opened as a single
+    /// file: what lies beside it is not all the page's.
+    read_own_origin: bool = true,
+
+    pub fn of(source: Source) Rules {
+        var r = rules;
+        r.read_own_origin = source != .file;
+        return r;
+    }
 };
 
 /// Both can be opened once a page runs in a process of its own.
@@ -50,8 +59,10 @@ pub const limits = struct {
 
 /// Where the page's bytes came from, as the host saw it, whatever the address says.
 pub const Source = enum {
-    /// A folder or file the user named, read by the host itself.
+    /// A folder the user named, read by the host itself.
     folder,
+    /// A single file the user named.
+    file,
     /// A server on this computer.
     this_computer,
     elsewhere,
@@ -62,7 +73,8 @@ pub fn mayRun(u: *const Url, source: Source) bool {
     const host = u.host orelse return false;
     if (!u.isHttp()) return false;
     return switch (source) {
-        .folder => true,
+        // Such names never leave the computer.
+        .folder, .file => std.mem.endsWith(u8, host, ".localhost"),
         .this_computer => isThisComputer(host),
         .elsewhere => false,
     };
@@ -80,7 +92,7 @@ pub const Reach = enum { refused, same_origin, cross_origin };
 /// leads to once more.
 pub fn mayFetch(r: Rules, page: *const Url, u: *const Url) Reach {
     if (!u.isHttp() or u.host == null) return .refused;
-    if (u.sameOrigin(page)) return .same_origin;
+    if (u.sameOrigin(page)) return if (r.read_own_origin) .same_origin else .refused;
     const host = u.host.?;
     if (!isPrivate(host)) return .cross_origin;
     if (r.fetch_other_local_ports and isThisComputer(host) and isThisComputer(page.host orelse "")) return .cross_origin;
@@ -168,6 +180,9 @@ test "scripts run on local folders and localhost, and nowhere else" {
         .{ "http://127.0.0.1/", Source.elsewhere, false },
         .{ "http://folder.localhost/", Source.elsewhere, false },
         .{ "https://example.com/", Source.elsewhere, false },
+        .{ "http://folder.localhost/a.html", Source.file, true },
+        .{ "https://example.com/", Source.file, false },
+        .{ "https://example.com/", Source.folder, false },
         .{ "file:///etc/hosts", Source.folder, false },
         .{ "data:text/html,x", Source.folder, false },
     };
@@ -241,6 +256,20 @@ test "fetch: own origin and the public web; other local ports refused, and what 
     const folder = try t.url("http://folder.localhost/");
     const other = try t.url("http://localhost:8080/");
     try testing.expectEqual(Reach.refused, mayFetch(open, &folder, &other));
+}
+
+test "a page opened as a single file reads nothing of what lies beside it" {
+    var t: T = .{};
+    defer t.arena.deinit();
+    const page = try t.url("http://folder.localhost/a.html");
+    const beside = try t.url("http://folder.localhost/b.json");
+    const web = try t.url("https://api.example.com/");
+    for ([_]Source{ .folder, .file, .this_computer }) |s| {
+        try testing.expectEqual(@as(Reach, if (s == .file) .refused else .same_origin), mayFetch(.of(s), &page, &beside));
+        try testing.expectEqual(Reach.cross_origin, mayFetch(.of(s), &page, &web));
+        // Scripts beside it are its code all the same.
+        try testing.expect(mayLoadCode(.of(s), &page, &beside));
+    }
 }
 
 test "a page can show only addresses of its own origin as its own" {

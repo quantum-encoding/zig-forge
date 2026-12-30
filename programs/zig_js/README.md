@@ -65,7 +65,7 @@ An embedder with objects of its own, such as a browser's document, has these bes
 
 - Proper tail calls.
 - Anything after ES2023: iterator helpers, Set methods, `v`-flag and modifier regular
-  expressions, resizable buffers, import attributes and JSON modules, `Array.fromAsync`,
+  expressions, resizable buffers, `Array.fromAsync`,
   `Promise.withResolvers`, `using`, Temporal.
 - ECMA-402 (`Intl`): the `toLocale*` methods ignore locales.
 - Blocking `Atomics.wait` and agents: a runtime is single-threaded.
@@ -92,12 +92,13 @@ module). `intl402/` and `staging/` are not run. `test262/skip.txt` lists the ski
 with reasons: all but tail calls are newer than ES2023, or ECMA-402. `test262/failures.txt`
 lists the known failures; the runner rejects any other failure and will not let the list grow.
 
-Recorded 25 Dec 2026 on x86_64 Linux: 49188 files, 40716 pass, 12 fail, 8460 skip. The 12
+Recorded 30 Dec 2026 on Apple silicon, macOS 27: 49188 files, 40806 pass, 12 fail, 8370 skip. The 12
 failures use the ES2024 `v` flag without declaring the feature.
 
 With `--stress`, which collects garbage at every allocation and fills freed memory with a
-pattern that traps, the result is the same: 40716 pass, 12 fail (run with `--timeout 120`: two
-files that decode a million characters one by one are slow this way).
+pattern that traps, the result was the same on 25 Dec 2026: 40716 pass, 12 fail (run with
+`--timeout 120`: two files that decode a million characters one by one are slow this way). The files on
+modules, `import()` and `JSON` ran this way on 30 Dec 2026: 1375 pass, none fail.
 
 <details><summary>Per directory</summary>
 
@@ -179,17 +180,17 @@ files that decode a million characters one by one are slow this way).
 | language/directive-prologue | 62 | 0 | 0 |
 | language/eval-code | 347 | 0 | 0 |
 | language/export | 3 | 0 | 0 |
-| language/expressions | 10762 | 0 | 479 |
+| language/expressions | 10826 | 0 | 415 |
 | language/function-code | 217 | 0 | 0 |
 | language/future-reserved-words | 55 | 0 | 0 |
 | language/global-code | 42 | 0 | 0 |
 | language/identifier-resolution | 14 | 0 | 0 |
 | language/identifiers | 268 | 0 | 0 |
-| language/import | 4 | 0 | 125 |
+| language/import | 16 | 0 | 113 |
 | language/keywords | 25 | 0 | 0 |
 | language/line-terminators | 41 | 0 | 0 |
 | language/literals | 453 | 0 | 83 |
-| language/module-code | 580 | 0 | 21 |
+| language/module-code | 594 | 0 | 7 |
 | language/punctuators | 11 | 0 | 0 |
 | language/reserved-words | 27 | 0 | 0 |
 | language/rest-parameters | 21 | 0 | 0 |
@@ -198,7 +199,7 @@ files that decode a million characters one by one are slow this way).
 | language/statements | 9222 | 0 | 235 |
 | language/types | 113 | 0 | 0 |
 | language/white-space | 67 | 0 | 0 |
-| **total** | 40716 | 12 | 8460 |
+| **total** | 40806 | 12 | 8370 |
 
 </details>
 

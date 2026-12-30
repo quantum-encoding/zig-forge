@@ -11,7 +11,8 @@ This table is the rule. `src/script/policy.zig` holds it as code and its tests c
 |---|---|---|
 | to run at all | only when switched on, and then only for a page in a local folder or file, or on `localhost`, `127.0.0.0/8` or `[::1]` | every other page, whatever the switch says |
 | script code | from the page itself and its own origin | from any other origin, the public web included |
-| files, programs, environment | nothing | all of it; there is no function for it |
+| files | with a folder as the target, every file in it that is not hidden: the folder is one origin, and what a page reads there it can send to the public web. With a single file as the target, none: the scripts, styles and pictures beside it load, and cannot be read | everything outside that folder; with a single file `fetch`, `XMLHttpRequest`, JSON and text modules and `cssRules` of the files beside it |
+| programs, environment | nothing | all of it; there is no function for it |
 | network | `fetch` and `XMLHttpRequest` over `http` and `https`: its own origin, and the public web under CORS | other addresses on this computer or its network, another port of `localhost` included |
 | storage | nothing | cookies (`document.cookie` is always empty), `localStorage`, `sessionStorage`, IndexedDB: these names do not exist |
 | the clock and random numbers | yes | |

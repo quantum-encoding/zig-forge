@@ -54,7 +54,8 @@ const Reader = struct {
         while (n < r.s.len and std.ascii.isDigit(r.s[n])) n += 1;
         if (n < 4 or n > 9) return null;
         const y = r.number(n) orelse return null;
-        return if (y > 0) y else null;
+        // The last year a `Date` can be in.
+        return if (y > 0 and y <= 275_760) y else null;
     }
 
     fn mark(r: *Reader, c: u8) ?void {

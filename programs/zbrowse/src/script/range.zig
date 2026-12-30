@@ -68,6 +68,7 @@ fn indexOf(w: *World, id: NodeId) Error!u32 {
 
 /// `id` is about to be taken out.
 pub fn leaving(w: *World, id: NodeId) Error!void {
+    try w.rt.tick(w.iterators.items.len + w.ranges.items.len);
     for (w.iterators.items) |x| try x.stepAside(id);
     if (w.ranges.items.len == 0) return;
     const parent = w.doc.get(id).parent;
@@ -81,6 +82,7 @@ pub fn leaving(w: *World, id: NodeId) Error!void {
 /// `count` nodes have been put in, from `first` on.
 pub fn arrived(w: *World, parent: NodeId, first: NodeId, count: u32) Error!void {
     if (w.ranges.items.len == 0 or first == none) return;
+    try w.rt.tick(w.ranges.items.len);
     const i = try indexOf(w, first);
     for (w.ranges.items) |r| for ([_]*Point{ &r.start, &r.end }) |p| if (p.id == parent and p.at > i) {
         p.at += count;
@@ -97,6 +99,7 @@ pub fn edited(w: *World, id: NodeId, at: u32, count: u32, new: u32) void {
 /// What was in `id` from `at` on is in `new`, which stands behind it in the tree.
 pub fn cut(w: *World, id: NodeId, at: u32, new: NodeId) Error!void {
     if (w.ranges.items.len == 0) return;
+    try w.rt.tick(w.ranges.items.len);
     const parent = w.doc.get(id).parent;
     const behind = try indexOf(w, new);
     for (w.ranges.items) |r| for ([_]*Point{ &r.start, &r.end }) |p| if (p.id == parent and p.at == behind) {
@@ -110,6 +113,7 @@ pub fn cut(w: *World, id: NodeId, at: u32, new: NodeId) Error!void {
 /// The text of `from` stands in `to` now, from `at` on.
 pub fn joined(w: *World, from: NodeId, to: NodeId, at: u32) Error!void {
     if (w.ranges.items.len == 0) return;
+    try w.rt.tick(w.ranges.items.len);
     const parent = w.doc.get(from).parent;
     const i = try indexOf(w, from);
     for (w.ranges.items) |r| for ([_]*Point{ &r.start, &r.end }) |p| if (p.id == parent and p.at == i) {
@@ -217,7 +221,10 @@ fn createRange(rt: *Runtime, c: *const Call) Error!Value {
 fn common(r: *const Range) Error!NodeId {
     const w = r.world;
     var x = r.start.id;
-    while (!try isIn(w, r.end.id, x)) x = w.doc.get(x).parent;
+    while (!try isIn(w, r.end.id, x)) {
+        x = w.doc.get(x).parent;
+        if (x == none) return torn(w);
+    }
     return x;
 }
 
@@ -319,6 +326,7 @@ fn ask(rt: *Runtime, c: *const Call) Error!Value {
         },
         .comparePoint, .isPointInRange, .intersectsNode => {
             const id = try node.argument(rt, c.arg(0));
+            const at = if (what == .intersectsNode) 0 else try rt.toUint32(c.arg(1));
             const apart = try rootOf(w, id) != try rootOf(w, r.start.id);
             if (what == .intersectsNode) {
                 if (apart) return bind.boolean(false);
@@ -328,7 +336,7 @@ fn ask(rt: *Runtime, c: *const Call) Error!Value {
                 return bind.boolean(try order(w, .{ .id = parent, .at = i }, r.end) == .lt and try order(w, .{ .id = parent, .at = i + 1 }, r.start) == .gt);
             }
             if (apart) return if (what == .isPointInRange) bind.boolean(false) else exception.throw(w, .WrongDocumentError, "The node is in another tree", .{});
-            const p = try check(w, .{ .id = id, .at = try rt.toUint32(c.arg(1)) });
+            const p = try check(w, .{ .id = id, .at = at });
             const where: i32 = if (try order(w, p, r.start) == .lt) -1 else if (try order(w, p, r.end) == .gt) 1 else 0;
             return if (what == .isPointInRange) bind.boolean(where == 0) else bind.number(where);
         },
@@ -439,10 +447,13 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             }
             const f = try take(r, .move);
             if (w.doc.get(id).first != none) try node.replaceAll(w, id, none);
+            _ = try w.pin(id);
             try insert(r, id);
             try node.insert(w, id, f, none);
-            const i = try indexOf(w, id);
+            // Either may have been a script, which can have taken it out again.
             const parent = w.doc.get(id).parent;
+            if (parent == none) return exception.throw(w, .InvalidNodeTypeError, "The node has no parent", .{});
+            const i = try indexOf(w, id);
             r.start = .{ .id = parent, .at = i };
             r.end = .{ .id = parent, .at = i + 1 };
         },
@@ -466,8 +477,10 @@ fn insert(r: *Range, new: NodeId) Error!void {
     try node.remove(w, new);
     const count: u32 = if (d.get(new).kind == .fragment) try lengthOf(w, new) else 1;
     const end = (if (before == none) try lengthOf(w, parent) else try indexOf(w, before)) + count;
+    _ = try w.pin(parent);
     try node.insert(w, parent, new, before);
-    if (single) r.end = .{ .id = parent, .at = end };
+    // A script in it has run, and may have changed everything here.
+    if (single and try rootOf(w, parent) == try rootOf(w, r.start.id)) try set(r, .{ .id = parent, .at = @min(end, try lengthOf(w, parent)) }, false);
 }
 
 const How = enum { drop, move, copy };
@@ -501,7 +514,10 @@ fn take(r: *Range, how: How) Error!NodeId {
     var left = start;
     if (!try isIn(w, end.id, start.id)) {
         var x = start.id;
-        while (!try isIn(w, end.id, w.doc.get(x).parent)) x = w.doc.get(x).parent;
+        while (!try isIn(w, end.id, w.doc.get(x).parent)) {
+            x = w.doc.get(x).parent;
+            if (x == none) return torn(w);
+        }
         left = .{ .id = w.doc.get(x).parent, .at = try indexOf(w, x) + 1 };
     }
     try part(w, f, start, end, how);
@@ -510,6 +526,10 @@ fn take(r: *Range, how: How) Error!NodeId {
         r.end = left;
     }
     return f;
+}
+
+fn torn(w: *World) Error {
+    return exception.throw(w, .InvalidStateError, "The ends of the range are in different trees", .{});
 }
 
 fn part(w: *World, into: NodeId, start: Point, end: Point, how: How) Error!void {
@@ -521,7 +541,10 @@ fn part(w: *World, into: NodeId, start: Point, end: Point, how: How) Error!void 
         return;
     }
     var top = start.id;
-    while (!try isIn(w, end.id, top)) top = d.get(top).parent;
+    while (!try isIn(w, end.id, top)) {
+        top = d.get(top).parent;
+        if (top == none) return torn(w);
+    }
     // The child of `top` that each side is in, when it is only partly in the range.
     const Side = struct {
         fn of(x: *World, t: NodeId, id: NodeId) Error!NodeId {
@@ -656,8 +679,12 @@ fn selAct(rt: *Runtime, c: *const Call) Error!Value {
             if (w.doc.isConnected(p.id)) try select(s, if (s.backwards) r.end else r.start, p);
         },
         .setBaseAndExtent => {
-            const a = try check(w, .{ .id = try node.argument(rt, c.arg(0)), .at = try rt.toUint32(c.arg(1)) });
-            const b = try check(w, .{ .id = try node.argument(rt, c.arg(2)), .at = try rt.toUint32(c.arg(3)) });
+            const from = try node.argument(rt, c.arg(0));
+            const from_at = try rt.toUint32(c.arg(1));
+            const to = try node.argument(rt, c.arg(2));
+            const to_at = try rt.toUint32(c.arg(3));
+            const a = try check(w, .{ .id = from, .at = from_at });
+            const b = try check(w, .{ .id = to, .at = to_at });
             if (w.doc.isConnected(a.id) and w.doc.isConnected(b.id)) try select(s, a, b);
         },
         .selectAllChildren => {
@@ -708,6 +735,8 @@ pub const Walker = struct {
     before: bool = true,
     /// Where an iterator is while it asks its filter: the tree may change under it.
     going: ?struct { at: NodeId, before: bool } = null,
+    /// What the filter was asked about last. The walk goes on from there, so its tree stays.
+    near: NodeId = none,
     is_iterator: bool,
     show: u32,
     filter: Value,
@@ -716,6 +745,7 @@ pub const Walker = struct {
     pub fn trace(x: *Walker, h: *js.Heap) void {
         x.world.keepTree(h, x.top);
         x.world.keepTree(h, x.at);
+        x.world.keepTree(h, x.near);
         if (x.going) |p| x.world.keepTree(h, p.at);
         h.visitValue(x.filter);
     }
@@ -760,6 +790,7 @@ pub const Walker = struct {
         const rt = w.rt;
         try rt.tick(1);
         if (x.active) return exception.throw(w, .InvalidStateError, "The filter is being called already", .{});
+        x.near = id;
         const bit: u5 = switch (w.doc.get(id).kind) {
             .element => 0,
             .text => if (w.doc.get(id).extra.len > 0) 3 else 2,
@@ -853,6 +884,7 @@ fn step(rt: *Runtime, c: *const Call) Error!Value {
                     }
                 }
                 while (n != none) {
+                    try rt.tick(1);
                     const by = if (first) d.get(n).next else d.get(n).prev;
                     if (by != none) {
                         n = by;
@@ -924,6 +956,7 @@ fn iterate(rt: *Runtime, c: *const Call) Error!Value {
     const x = try walker(rt, c, true);
     const d = x.world.doc;
     const next = c.native().magic == 1;
+    if (x.active) return exception.throw(x.world, .InvalidStateError, "The filter is being called already", .{});
     var n = x.at;
     var before = x.before;
     while (true) {

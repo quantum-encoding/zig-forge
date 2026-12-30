@@ -95,12 +95,15 @@ pub const Engine = struct {
         try e.world.init(gpa, &p.doc, h);
         errdefer e.world.deinit();
         e.world.interrupt = overTime;
+        e.world.start = start;
+        p.doc.steps = &e.world.steps;
         e.world.owner = e;
         e.world.on_error = uncaught;
         e.view = .init(&e.world, p, options);
         errdefer e.view.deinit();
         e.world.view = &e.view;
         e.world.page_url = &p.url;
+        e.world.reads_nothing = !policy.Rules.of(l.source).read_own_origin;
         e.began = h.spent(h.ctx);
         {
             e.world.rt.enter();
@@ -217,7 +220,10 @@ pub const Engine = struct {
         e.tellPuts();
         e.task(id, struct {
             fn run(x: dom.NodeId, w: *World) bind.Error!void {
+                const c = custom.begin(w);
+                errdefer custom.abandon(w, c);
                 if (w.doc.isConnected(x)) try custom.inserted(w, x, x);
+                try custom.end(w, c);
             }
         }.run);
         e.parser.noting = observer.isWatched(&e.world);
@@ -394,13 +400,18 @@ pub const Engine = struct {
         return if (e.total_limit) |t| e.total + now > t else false;
     }
 
+    fn start(w: *World) void {
+        const e: *Engine = @ptrCast(@alignCast(w.owner.?));
+        e.began = e.host.spent(e.host.ctx);
+        w.rt.setInstructionLimit(policy.limits.task_work);
+    }
+
     /// Run one task of the page's. An exception in it is reported; a broken limit ends all scripts.
     pub fn task(e: *Engine, ctx: anytype, comptime f: fn (@TypeOf(ctx), *World) bind.Error!void) void {
         if (e.ended != null) return;
         const w = &e.world;
         const rt = w.rt;
-        e.began = e.host.spent(e.host.ctx);
-        rt.setInstructionLimit(policy.limits.task_work);
+        start(w);
         rt.enter();
         defer rt.leave();
         run(ctx, w, f) catch |x| {

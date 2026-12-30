@@ -40,6 +40,9 @@ pub const Type = struct {
     }
 };
 
+/// Each new one is compared with all before it.
+const max_params = 1000;
+
 /// Null for what is no media type. Everything in it is from `a`.
 pub fn parse(a: Allocator, s_in: []const u8) error{OutOfMemory}!?Type {
     const s = std.mem.trim(u8, s_in, white);
@@ -48,7 +51,7 @@ pub fn parse(a: Allocator, s_in: []const u8) error{OutOfMemory}!?Type {
     const sub = std.mem.trimEnd(u8, s[slash + 1 .. i], white);
     if (!isToken(s[0..slash]) or !isToken(sub)) return null;
     var list: std.ArrayList(Type.Param) = .empty;
-    while (i < s.len) {
+    while (i < s.len and list.items.len < max_params) {
         i += 1;
         while (i < s.len and std.mem.indexOfScalar(u8, white, s[i]) != null) i += 1;
         const from = i;
@@ -123,6 +126,12 @@ fn comma(s: []const u8) usize {
         if (!in and s[i] == ',') return i;
     }
     return s.len;
+}
+
+/// "JSON MIME type".
+pub fn isJson(t: ?Type) bool {
+    const x = t orelse return false;
+    return std.mem.eql(u8, x.essence, "application/json") or std.mem.eql(u8, x.essence, "text/json") or std.mem.endsWith(u8, x.essence, "+json");
 }
 
 pub fn isEssence(t: ?Type, name: []const u8) bool {

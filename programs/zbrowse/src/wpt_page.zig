@@ -22,6 +22,8 @@ pub fn main(init: std.process.Init) !void {
     s.rules.fetch_other_local_ports = true;
     const l = try s.load(s.address);
     defer s.close(l.page);
+    // The slow tests give up after 40 seconds of the page's time.
+    if (s.live) |live| live.ahead_ms = 45_000;
     try s.layout(l.page, options);
 
     var buffer: [64 << 10]u8 = undefined;

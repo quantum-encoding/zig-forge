@@ -92,7 +92,7 @@ const elements = blk: {
     break :blk found;
 };
 
-const all = events.interfaces ++ exception.interfaces ++ abort.interfaces ++ node.interfaces ++ collection.interfaces ++ element.interfaces ++ css_decl.interfaces ++ geometry.interfaces ++ message.interfaces ++ forms.interfaces ++ @import("transfer.zig").interfaces ++ address.interfaces ++ window.interfaces ++ blob.interfaces ++ stream.interfaces ++ request.interfaces ++ observer.interfaces ++ animation.interfaces ++ xhr.interfaces ++ @import("reader.zig").interfaces ++ custom.interfaces ++ loop.interfaces ++ attr.interfaces ++ cssom.interfaces ++ range.interfaces ++ markup.interfaces ++ plain ++ svg.interfaces ++ elements;
+const all = custom.reactingAll(&(events.interfaces ++ exception.interfaces ++ abort.interfaces ++ node.interfaces ++ collection.interfaces ++ element.interfaces ++ css_decl.interfaces ++ geometry.interfaces ++ message.interfaces ++ forms.interfaces ++ @import("transfer.zig").interfaces ++ address.interfaces ++ window.interfaces ++ blob.interfaces ++ stream.interfaces ++ request.interfaces ++ observer.interfaces ++ animation.interfaces ++ xhr.interfaces ++ @import("reader.zig").interfaces ++ custom.interfaces ++ loop.interfaces ++ attr.interfaces ++ cssom.interfaces ++ range.interfaces ++ markup.interfaces ++ plain ++ svg.interfaces ++ elements));
 
 /// Methods whose names must not get in the way of a handler's variables.
 fn unscopable(w: *World, id: bind.Id) bind.Error!void {

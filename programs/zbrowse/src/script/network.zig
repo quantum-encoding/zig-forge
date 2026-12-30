@@ -61,7 +61,7 @@ pub fn answer(a: Allocator, w: Wire, page: *const Url, rules: policy.Rules, r: h
     }
     if (r.mode == .no_cors and !isSimple(method)) return failed("The method needs CORS");
 
-    var state: State = .{ .a = a, .w = w, .page = page, .origin = try page.originString(a), .r = r, .method = method, .headers = headers, .body = r.body };
+    var state: State = .{ .a = a, .w = w, .page = page, .origin = if (rules.read_own_origin) try page.originString(a) else "null", .r = r, .method = method, .headers = headers, .body = r.body };
     return state.run(rules);
 }
 
@@ -109,6 +109,9 @@ const State = struct {
             if (cors or !reads) try send.append(a, .{ .name = "Origin", .value = if (s.crossed and s.r.mode == .no_cors) "null" else s.origin });
             const raw = try s.w.send(s.w.ctx, a, .{ .url = address, .kind = s.r.kind, .method = s.method, .headers = send.items, .body = s.body, .near = near });
             if (raw.failure.len > 0) return failed(if (s.crossed) "The request failed" else raw.failure);
+            // Only code comes from beside a page that may not read what is there: in a message about
+            // a mistake the page would see parts of any other file.
+            if (own and !rules.read_own_origin and !std.mem.startsWith(u8, valueOf(raw.headers, "content-type") orelse "", "text/javascript")) return failed("The file is not JavaScript");
             if (cors and !s.allowed(raw.headers)) return failed("The other origin does not let this page read the answer");
 
             if (isRedirect(raw.status)) switch (s.r.redirect) {

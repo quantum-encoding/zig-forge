@@ -766,9 +766,10 @@ pub const document_attributes = blk: {
 
 fn setDir(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
-    const x = element.rootOf(w.doc, try node.this(rt, c));
+    const doc = try node.this(rt, c);
     const t = try bind.text(rt, c.arg(0));
     defer t.deinit();
+    const x = element.rootOf(w.doc, doc);
     if (x != none) try element.setAttr(w, x, .none, "dir", t.s);
     return .undefined;
 }

@@ -75,6 +75,8 @@ pub const Session = struct {
     live: ?*Live = null,
     /// What scripts may load. Only the tests ever set another.
     rules: core.script_policy.Rules = core.script_policy.rules,
+    /// The target is one file; `root` is the folder it lies in.
+    single: bool = false,
 
     const workers = 6;
 
@@ -95,6 +97,8 @@ pub const Session = struct {
                 s.address = folder_origin ++ "/";
             } else {
                 s.root = std.fs.path.dirname(full) orelse return error.BadTarget;
+                s.single = true;
+                s.rules = .of(.file);
                 var out: std.ArrayList(u8) = .empty;
                 try out.appendSlice(a, folder_origin ++ "/");
                 for (std.fs.path.basename(full)) |c| {
@@ -235,7 +239,7 @@ pub const Session = struct {
     }
 
     pub fn source(s: *const Session) core.script_policy.Source {
-        if (s.root != null) return .folder;
+        if (s.root != null) return if (s.single) .file else .folder;
         return if (core.script_policy.isThisComputer(s.origin.host orelse "")) .this_computer else .elsewhere;
     }
 

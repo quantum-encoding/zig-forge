@@ -147,11 +147,16 @@ Two refusals are stricter than in other browsers, each one value in `src/script/
 
 Limits for each page: 256 MiB of script memory, a time limit for each task and for all of them, a
 limit on nested calls, and limits on requests, timers, nodes and what is written to the console. A
-page that breaks one loses its scripts and stays readable. Scripts reach no files and no programs.
+page that breaks one loses its scripts and stays readable. Scripts reach no programs, and these files:
+
+- with a folder as the target, all of it is one origin: scripts on its pages can read every file in
+  it that is not hidden, and send what they read to the public web;
+- with a single file as the target, scripts can read no other file. Scripts, styles and pictures
+  beside the page still load. A build that fetches its own data needs its folder as the target.
 
 Not there: cookies, `localStorage`, `sessionStorage`, IndexedDB; workers, frames, WebSocket,
 EventSource; canvas, audio and video;
-shadow DOM, `ElementInternals` and customized built-in elements; XML documents; JSON, CSS and text
+shadow DOM, `ElementInternals` and customized built-in elements; XML documents; CSS
 modules; writable and transform streams, bodies sent as a stream; `contenteditable`; forms sent with
 POST; `crypto.subtle`; synchronous `XMLHttpRequest`. Boxes
 scroll from scripts, at once and without a smooth way there. `Element.animate` keeps time and tells when it is done, but
@@ -173,10 +178,11 @@ redirects to `file:`, truncation, a gzip bomb, local addresses in disguise. Dama
 every stage. Every property and method a script can reach, called on every kind of object with missing,
 huge, odd and hostile arguments, while the tree is changed and memory collected underneath
 (`src/script/surface.js`; `-Dfilter=member -Drounds=6000 -Dseed=9` for longer, `-Dtrace` names each
-call). `goldens/` locks drift only; it does not say the picture is right.
+call). Pages of random markup whose scripts change the tree from inside of everything that calls them
+back (`src/script/hostile_tests.js`; `-Dfilter="random calls" -Drounds=5000 -Dseed=9`). `goldens/` locks drift only; it does not say the picture is right.
 
 For scripts, 3,175 files of web-platform-tests on the DOM, events, timers, modules, forms, history,
-`fetch` and more: 1,533 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
+`fetch` and more: 1,558 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
 `zig build wpt` runs them alone, `-Dwpt=dom/events/` some of them with what fails, `-Dupdate-wpt`
 rewrites the list (`testdata/wpt/README.md`).
 

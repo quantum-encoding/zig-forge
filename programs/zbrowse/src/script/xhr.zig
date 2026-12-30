@@ -284,6 +284,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             defer t.deinit();
             var arena: std.heap.ArenaAllocator = .init(w.a);
             defer arena.deinit();
+            try rt.tick(t.s.len / 4);
             const own = try mime.parse(arena.allocator(), if (bind.isAscii(t.s)) t.s else "");
             x.media = try rt.intern(.{ .latin1 = if (own) |m| try m.write(arena.allocator()) else "application/octet-stream" });
         },

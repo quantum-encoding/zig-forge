@@ -150,6 +150,9 @@ pub const Parser = struct {
     stack: std.ArrayList(NodeId) = .empty,
     /// Active formatting elements; `none` is a marker.
     formatting: std.ArrayList(NodeId) = .empty,
+    /// The attributes each of them was read with, which its copies get whatever scripts have done to
+    /// it since. In the arena.
+    given: std.AutoHashMapUnmanaged(NodeId, []dom.Attr) = .empty,
     template_modes: std.ArrayList(Mode) = .empty,
     table_text: std.ArrayList(u8) = .empty,
     head: NodeId = none,
@@ -174,6 +177,7 @@ pub const Parser = struct {
         p.tok.deinit();
         p.stack.deinit(p.gpa);
         p.formatting.deinit(p.gpa);
+        p.given.deinit(p.gpa);
         p.template_modes.deinit(p.gpa);
         p.table_text.deinit(p.gpa);
         p.puts.deinit(p.gpa);
@@ -199,6 +203,7 @@ pub const Parser = struct {
 
     /// Build the tree up to the end of the next script, or to the end of the page.
     pub fn next(p: *Parser) Error!Step {
+        p.script = none;
         while (!p.stopped) {
             p.tok.allow_cdata = p.stack.items.len > 0 and p.node(p.adjustedCurrent()).ns != .html;
             const t = try p.tok.next();
@@ -211,10 +216,8 @@ pub const Parser = struct {
             }
             if (t == .start_tag) if (t.start_tag.repeated) |name| try p.doc.problem(.{ .kind = .repeated_attribute, .name = name, .pos = t.start_tag.pos });
             try p.dispatch(t);
-            if (p.script != none) {
-                defer p.script = none;
-                return .{ .script = p.script };
-            }
+            // It stays among those held for as long as the caller is busy with it.
+            if (p.script != none) return .{ .script = p.script };
         }
         return .end;
     }
@@ -523,6 +526,10 @@ pub const Parser = struct {
             if (!have and n.attrs.len + list.items.len < tk.limits.max_attrs) try list.append(p.arena, a);
         }
         if (list.items.len == 0) return;
+        if (n.owned.attrs) {
+            for (list.items) |a| try p.doc.setAttr(id, a.ns, a.name, a.value);
+            return;
+        }
         try list.insertSlice(p.arena, 0, n.attrs);
         n.attrs = list.items;
     }
@@ -545,7 +552,7 @@ pub const Parser = struct {
         return true;
     }
 
-    fn pushFormatting(p: *Parser, id: NodeId) Error!void {
+    fn pushFormatting(p: *Parser, id: NodeId, attrs: []dom.Attr) Error!void {
         const n = p.node(id);
         var same: usize = 0;
         var earliest: usize = 0;
@@ -555,7 +562,7 @@ pub const Parser = struct {
             const e = p.formatting.items[i];
             if (e == none) break;
             const m = p.node(e);
-            if (m.tag == n.tag and m.ns == n.ns and sameAttrs(m.attrs, n.attrs)) {
+            if (m.tag == n.tag and m.ns == n.ns and sameAttrs(p.given.get(e).?, attrs)) {
                 same += 1;
                 earliest = i;
             }
@@ -567,6 +574,7 @@ pub const Parser = struct {
                 break;
             };
         }
+        try p.given.put(p.gpa, id, attrs);
         try p.formatting.append(p.gpa, id);
     }
 
@@ -578,9 +586,13 @@ pub const Parser = struct {
         return std.mem.lastIndexOfScalar(NodeId, p.formatting.items, id);
     }
 
+    /// Another of the active formatting element `id`.
     fn cloneOf(p: *Parser, id: NodeId) Error!NodeId {
         const n = p.node(id).*;
-        return p.createElement(.html, &.{ .name = n.data, .tag = n.tag, .attrs = n.attrs, .pos = n.pos });
+        const attrs = p.given.get(id).?;
+        const new = try p.createElement(.html, &.{ .name = n.data, .tag = n.tag, .attrs = attrs, .pos = n.pos });
+        try p.given.put(p.gpa, new, attrs);
+        return new;
     }
 
     fn reconstruct(p: *Parser) Error!void {
@@ -1082,7 +1094,7 @@ pub const Parser = struct {
                     try p.adoptionAgency(s);
                     try p.reconstruct();
                 }
-                try p.pushFormatting(try p.insertHtml(s));
+                try p.pushFormatting(try p.insertHtml(s), s.attrs);
             },
             .applet, .marquee, .object => {
                 try p.reconstruct();
@@ -1189,7 +1201,7 @@ pub const Parser = struct {
 
     fn formattingStart(p: *Parser, s: *const TagToken) Error!void {
         try p.reconstruct();
-        try p.pushFormatting(try p.insertHtml(s));
+        try p.pushFormatting(try p.insertHtml(s), s.attrs);
     }
 
     fn bodyEnd(p: *Parser, t: Token, s: *const TagToken) Error!void {

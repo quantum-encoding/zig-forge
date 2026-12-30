@@ -158,6 +158,8 @@ pub const Map = struct {
         try rt.tick(n);
         for (0..n) |i| try out.append(rt.gpa, .{ .index = @intCast(i) });
         for (0..n) |i| {
+            // Asking about a name may run a script that takes attributes away.
+            if (i >= m.attrs().len) break;
             const x = m.attrs()[i];
             const p = m.world.doc.attrPrefix(x.ns, x.name);
             const s = try std.mem.concat(rt.gpa, u8, &.{ p, if (p.len > 0) ":" else "", x.name });

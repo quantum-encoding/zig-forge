@@ -71,6 +71,7 @@ pub fn give(w: *World, i: host.Input) Error!bool {
             const t = keyTarget(w);
             const armed = w.doc.deref(s.armed);
             s.armed = .{};
+            if (t != none) _ = try w.pin(t);
             const ok = try key(w, "keyup", t, .{ .key = k.key, .code = k.code, .mods = k.mods });
             if (armed != none and armed == t and ok) try click(w, t, .{});
             return !ok or armed != none;
@@ -222,6 +223,7 @@ fn press(w: *World, to: NodeId, button: u8, clicks: u32, mods: host.Modifiers) E
     var at = to;
     while (at != none and !isFocusable(d, at)) at = d.get(at).parent;
     if (at == none) if (labelled(d, to) != none) return false;
+    if (at != none) _ = try w.pin(at);
     try focus(w, at);
     if (at != none and d.isConnected(at) and forms.isEditable(d, at)) try forms.enter(w, at, false);
     return at != none;
@@ -239,6 +241,7 @@ fn release(w: *World, to: NodeId, button: u8, clicks: u32, mods: host.Modifiers)
         }
     }
     if (to == none) return false;
+    if (from != none) _ = try w.pin(from);
     const m: Mouse = .{ .button = button, .clicks = clicks, .mods = mods };
     var ok = try pointer(w, "pointerup", to, m);
     ok = try pointer(w, "mouseup", to, m) and ok;
@@ -583,6 +586,7 @@ fn after(v: []const u8, at: u32) u32 {
 /// Put `s` in place of the selection, as typing does.
 fn insert(w: *World, at: NodeId, s_in: []const u8, how: []const u8) Error!void {
     const d = w.doc;
+    _ = try w.pin(at);
     var s = s_in;
     if (!d.isHtml(at, .textarea)) s = s[0 .. std.mem.indexOfAny(u8, s, "\r\n") orelse s.len];
     // `maxlength` stops the user, not scripts.
@@ -615,6 +619,7 @@ fn inputEvent(w: *World, kind: []const u8, at: NodeId, s: []const u8, how: []con
 fn pick(w: *World, select: NodeId, n: i32) Error!void {
     const o = forms.optionAt(w.doc, select, n);
     if (o == none or forms.isDisabled(w.doc, o) or forms.selectedOption(w.doc, select) == o) return;
+    _ = try w.pin(select);
     try forms.choose(w, select, o);
     try simple(w, "input", select);
     try simple(w, "change", select);
@@ -778,5 +783,5 @@ fn runLink(w: *World, source: Value, _: Value) Error!void {
     defer t.deinit();
     w.depth += 1;
     defer w.depth -= 1;
-    _ = try w.runSource(t.s, "", 1);
+    _ = try w.runSource(t.s, "", 1, "");
 }

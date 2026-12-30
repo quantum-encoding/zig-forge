@@ -189,6 +189,12 @@ fn placeFor(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: [
     // Only custom elements hear of a change of document.
     const adopts = w.more_documents and w.custom.list.items.len > 0 and !parts;
     const from = if (adopts) try documentOf(w, node) else none;
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    // The node may be all that keeps the document it comes from.
+    for ([_]NodeId{ parent, node, before, from }) |x| if (x != none) {
+        _ = try w.pin(x);
+    };
     const first = if (parts) d.get(node).first else node;
     const last = if (parts) d.get(node).last else node;
     var count: u32 = 0;
@@ -450,7 +456,7 @@ pub fn setContent(w: *World, id: NodeId, s: []const u8) Error!void {
 
 /// The same where only `count` units from `at` on change, into `new` units.
 pub fn replaceText(w: *World, id: NodeId, s: []const u8, at: u32, count: u32, new: u32) Error!void {
-    try w.rt.tick(s.len / 8);
+    try w.rt.tick(s.len / 8 + w.ranges.items.len);
     try observer.data(w, id, content(w.doc.get(id)));
     try grow(w, if (w.doc.get(id).kind == .pi) w.doc.setExtra(id, s) else w.doc.setData(id, s));
     w.version += 1;
@@ -745,9 +751,20 @@ pub fn mix(rt: *Runtime, c: *const Call) Error!Value {
             try remove(w, id);
             return .undefined;
         },
+        else => {},
+    }
+    // What becomes text does so first: that may run a script, and nothing after it does.
+    const args = try w.a.dupe(Value, c.args);
+    defer w.a.free(args);
+    for (args) |*v| {
+        if (bind.cast(world.Wrap, v.*) == null) v.* = .str(try rt.toStr(v.*));
+        try rt.rootValue(v.*);
+    }
+    switch (what) {
+        .remove => unreachable,
         .append, .prepend, .replaceChildren => {
             if (!isParent(d.get(id).kind)) return rt.throwType("Illegal invocation", .{});
-            const x = try gather(w, c.args);
+            const x = try gather(w, args);
             if (what == .replaceChildren) try replaceAll(w, id, x) else try insert(w, id, x, if (what == .prepend) d.get(id).first else none);
             return .undefined;
         },
@@ -755,15 +772,17 @@ pub fn mix(rt: *Runtime, c: *const Call) Error!Value {
     }
     const parent = d.get(id).parent;
     if (parent == none) return .undefined;
+    // The arguments may hold `id` itself, which then leaves it.
+    _ = try w.pin(parent);
     // The nearest sibling that is not itself among the arguments.
     var near = if (what == .before) d.get(id).prev else d.get(id).next;
     while (near != none) : (near = if (what == .before) d.get(near).prev else d.get(near).next) {
-        try rt.tick(c.args.len);
-        for (c.args) |v| {
+        try rt.tick(args.len);
+        for (args) |v| {
             if (bind.cast(world.Wrap, v)) |x| if (x.id == near) break;
         } else break;
     }
-    const x = try gather(w, c.args);
+    const x = try gather(w, args);
     switch (what) {
         .before => try insert(w, parent, x, if (near == none) d.get(parent).first else d.get(near).next),
         .after => try insert(w, parent, x, near),

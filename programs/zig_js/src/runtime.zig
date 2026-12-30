@@ -152,14 +152,15 @@ pub const Host = struct {
     random: ?*const fn (ctx: ?*anyopaque) u64 = null,
     /// Called every few thousand instructions; return true to stop the script.
     interrupt: ?*const fn (ctx: ?*anyopaque) bool = null,
-    /// Resolve and load `specifier`. Return a module from `Runtime.compileModule` (the same
-    /// one for the same resolved name). `referrer` is null outside modules. Null hook: every
+    /// Resolve and load what `r` names; refuse a `kind` it does not know, and give JSON as
+    /// `module.json`. Return a module from `Runtime.compileModule` (the same
+    /// one for the same resolved name and kind). `referrer` is null outside modules. Null hook: every
     /// import fails.
-    load_module: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, referrer: ?*Module, specifier: *String) Error!*Module = null,
+    load_module: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, referrer: ?*Module, r: @import("module.zig").Request) Error!*Module = null,
     /// `import(specifier)`: settle `p` later, with `module.finishImport` once everything the module
     /// imports can be had from `load_module` at once, or by rejecting it. Null hook:
     /// `load_module` is called on the spot.
-    import_module: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, referrer: ?*Module, specifier: *String, p: *Object) Error!void = null,
+    import_module: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, referrer: ?*Module, r: @import("module.zig").Request, p: *Object) Error!void = null,
     /// Fill in a module's `import.meta`, on its first use.
     import_meta: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, m: *Module, meta: *Object) Error!void = null,
     /// `visit` the cells the host holds. Runs inside a collection: it may not allocate.
@@ -550,6 +551,11 @@ pub const Runtime = struct {
         const e = try Object.create(rt, rt.realm.get(which), .{ .err = rt.position() });
         try e.put(rt, rt.key(.message), .{ .string = msg }, .hidden);
         return e;
+    }
+
+    /// The code that is running, if any is.
+    pub fn active(rt: *Runtime) ?*const @import("bytecode.zig").Code {
+        return if (rt.nframes == 0) null else rt.frames[rt.nframes - 1].code;
     }
 
     /// Where the innermost JavaScript frame is.

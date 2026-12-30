@@ -718,7 +718,13 @@ pub const Matcher = struct {
             .required => return isControl(n.tag) and m.doc.attr(id, "required") != null,
             .optional => return isControl(n.tag) and m.doc.attr(id, "required") == null,
             .open => return m.doc.attr(id, "open") != null,
-            .asked => |s| return if (m.doc.asks) |a| a.f(a.ctx, id, s) else false,
+            .asked => |s| {
+                const a = m.doc.asks orelse return false;
+                const before = if (m.doc.steps) |c| c.* else 0;
+                const yes = a.f(a.ctx, id, s);
+                if (m.doc.steps) |c| m.steps += c.* -% before;
+                return yes;
+            },
             .never => return false,
         }
     }

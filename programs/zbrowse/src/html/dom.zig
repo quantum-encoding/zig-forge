@@ -313,6 +313,8 @@ pub const Document = struct {
     /// A `base` element was made at some time, so the tree must be asked for one.
     has_base: bool = false,
     asks: ?Asks = null,
+    /// Counts the nodes that are gone past, for whoever limits the work of scripts.
+    steps: ?*u64 = null,
     focus: Ref = .{},
     /// Whether the focus is to be shown (`:focus-visible`): it came by the keyboard, or to a field.
     focus_visible: bool = false,
@@ -320,6 +322,10 @@ pub const Document = struct {
     active: Ref = .{},
 
     pub const max_problems = 200;
+
+    pub inline fn walked(d: *const Document) void {
+        if (d.steps) |n| n.* +%= 1;
+    }
 
     pub fn problem(d: *Document, x: Problem) Error!void {
         if (d.problems.items.len < max_problems) try d.problems.append(d.arena, x);
@@ -466,12 +472,24 @@ pub const Document = struct {
         return name.len == p.len + 1 + a.name.len and name[p.len] == ':' and std.mem.startsWith(u8, name, p) and std.mem.eql(u8, name[p.len + 1 ..], a.name);
     }
 
+    /// The attributes of a node to write to. A list from the parser is in the arena, where several
+    /// nodes may have the same one, so it is never written: a node's first change gives it its own.
+    fn ownAttrs(d: *Document, id: NodeId) Error![]Attr {
+        const n = d.get(id);
+        if (!n.owned.attrs) {
+            n.attrs = try d.heap.?.dupe(Attr, n.attrs);
+            n.owned.attrs = true;
+        }
+        return @constCast(n.attrs);
+    }
+
     pub fn setAttr(d: *Document, id: NodeId, ns: AttrNs, name: []const u8, value: []const u8) Error!void {
         const h = d.heap.?;
         const v = try h.dupe(u8, value);
         errdefer h.free(v);
         const n = d.get(id);
-        for (n.attrs) |*a| if (a.ns == ns and std.mem.eql(u8, a.name, name)) {
+        for (n.attrs, 0..) |x, i| if (x.ns == ns and std.mem.eql(u8, x.name, name)) {
+            const a = &(try d.ownAttrs(id))[i];
             if (a.owned.value) h.free(a.value);
             a.value = v;
             a.owned.value = true;
@@ -494,10 +512,7 @@ pub const Document = struct {
         const at = for (n.attrs, 0..) |a, i| {
             if (a.ns == old and std.mem.eql(u8, a.name, name)) break i;
         } else return;
-        // The list may be another node's too.
-        if (!n.owned.attrs) n.attrs = try d.heap.?.dupe(Attr, n.attrs);
-        n.owned.attrs = true;
-        @constCast(n.attrs)[at].ns = new;
+        (try d.ownAttrs(id))[at].ns = new;
     }
 
     /// Whether there was such an attribute.
@@ -645,7 +660,7 @@ pub const Document = struct {
         if (d.attr(id, "disabled") != null) return true;
         if (n.tag == .option) {
             var up = n.parent;
-            while (up != none) : (up = d.get(up).parent) if (d.get(up).ns == .html) switch (d.get(up).tag) {
+            while (up != none) : (up = d.get(up).parent) if (d.get(up).ns != .html) d.walked() else switch (d.get(up).tag) {
                 .optgroup => return d.attr(up, "disabled") != null,
                 // An option inside of these belongs to no group.
                 .select, .option, .hr => return false,
@@ -732,7 +747,10 @@ pub const Document = struct {
     /// Whether `id` is `top` or inside it.
     pub fn contains(d: *const Document, top: NodeId, id: NodeId) bool {
         var n = id;
-        while (n != none) : (n = d.get(n).parent) if (n == top) return true;
+        while (n != none) : (n = d.get(n).parent) {
+            if (n == top) return true;
+            d.walked();
+        }
         return false;
     }
 
@@ -748,14 +766,14 @@ pub const Document = struct {
     /// Whether the node is in the page, not in a piece a script holds.
     pub fn isConnected(d: *const Document, id: NodeId) bool {
         var at = id;
-        while (d.get(at).parent != none) at = d.get(at).parent;
+        while (d.get(at).parent != none) : (d.walked()) at = d.get(at).parent;
         return at == root;
     }
 
     /// The same for any document, such as one a script made.
     pub fn isInDocument(d: *const Document, id: NodeId) bool {
         var at = id;
-        while (d.get(at).parent != none) at = d.get(at).parent;
+        while (d.get(at).parent != none) : (d.walked()) at = d.get(at).parent;
         return d.get(at).kind == .document;
     }
 
@@ -768,6 +786,7 @@ pub const Document = struct {
 
     /// The next node after `id` in tree order inside `top`, or `none`.
     pub fn nextInTree(d: *const Document, id: NodeId, top: NodeId) NodeId {
+        d.walked();
         if (d.get(id).first != none) return d.get(id).first;
         return d.nextSkippingChildren(id, top);
     }
@@ -777,6 +796,7 @@ pub const Document = struct {
         while (n != top and n != none) {
             if (d.get(n).next != none) return d.get(n).next;
             n = d.get(n).parent;
+            d.walked();
         }
         return none;
     }
