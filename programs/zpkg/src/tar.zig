@@ -45,11 +45,18 @@ fn slice(h: *const [block]u8, f: Field) []const u8 {
     return h[f.at..][0..f.len];
 }
 
+/// Whether UTF-8 text has one of U+0080 to U+009F, which terminals take for commands.
+pub fn hasC1(s: []const u8) bool {
+    for (s, 1..) |c, next| if (c == 0xc2 and next < s.len and s[next] >= 0x80 and s[next] < 0xa0) return true;
+    return false;
+}
+
 /// Relative, no empty, "." or ".." part, no byte that a name should not have.
 pub fn safePath(path: []const u8) bool {
     if (path.len == 0 or path.len > limits.max_path) return false;
     for (path) |c| if (c < 0x20 or c == 0x7f or c == '\\') return false;
     if (!std.unicode.utf8ValidateSlice(path)) return false;
+    if (hasC1(path)) return false;
     var depth: usize = 0;
     var it = std.mem.splitScalar(u8, path, '/');
     while (it.next()) |part| {
@@ -66,6 +73,7 @@ pub fn safeLink(path: []const u8, target: []const u8) bool {
     if (target.len == 0 or target.len > limits.max_link or target[0] == '/') return false;
     for (target) |c| if (c < 0x20 or c == 0x7f or c == '\\') return false;
     if (!std.unicode.utf8ValidateSlice(target)) return false;
+    if (hasC1(target)) return false;
     var depth: usize = std.mem.count(u8, path, "/");
     var it = std.mem.splitScalar(u8, target, '/');
     var named = false;
