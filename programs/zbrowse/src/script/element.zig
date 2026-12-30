@@ -8,6 +8,7 @@ const exception = @import("exception.zig");
 const handlers = @import("handlers.zig");
 const markup = @import("markup.zig");
 const node = @import("node.zig");
+const shadow = @import("shadow.zig");
 const observer = @import("observer.zig");
 const custom = @import("custom.zig");
 const attr_nodes = @import("attr.zig");
@@ -57,8 +58,14 @@ pub fn setAttr(w: *World, id: NodeId, ns: dom.AttrNs, name_in: []const u8, value
     defer if (old) |v| w.a.free(v);
     const kind = inputType(w, id, ns, name);
     const had = ns == .none and w.doc.attr(id, name) != null;
+    const about = if (ns == .none) shadow.isAboutSlots(w, id, name) else .no;
+    var slots = if (about == .slot) try shadow.before(w, id, none) else shadow.Before{};
+    errdefer slots.deinit(w);
+    if (about == .child) try shadow.childChanged(w, w.doc.get(id).parent, id);
     try node.grow(w, w.doc.setAttr(id, ns, name, value));
     w.version += 1;
+    try shadow.after(w, &slots);
+    if (about == .child) try shadow.childChanged(w, w.doc.get(id).parent, id);
     if (ns != .none) return;
     if (kind) |k| try forms.retyped(w, id, k);
     try forms.attributeChanged(w, id, name);
@@ -67,6 +74,13 @@ pub fn setAttr(w: *World, id: NodeId, ns: dom.AttrNs, name_in: []const u8, value
     if (std.mem.eql(u8, name, "async") and w.doc.isHtml(id, .script)) w.doc.get(id).script.in_order = true;
     if (std.mem.eql(u8, name, "src") or std.mem.eql(u8, name, "href")) try named(w, id);
     if (told) try custom.tellAttribute(w, id, name, old, value);
+    if (movesControls(name)) try custom.noteForms(w);
+}
+
+/// Whether a control may have another form, or be on or off, once this attribute is another.
+fn movesControls(name: []const u8) bool {
+    for ([_][]const u8{ "disabled", "form", "id" }) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
 }
 
 /// What an input is, when the attribute says so.
@@ -109,13 +123,20 @@ pub fn removeAttr(w: *World, id: NodeId, ns: dom.AttrNs, name_in: []const u8) Er
     const old: ?[]u8 = if (ns == .none and custom.observes(w, id, name)) if (w.doc.attr(id, name)) |v| try w.a.dupe(u8, v) else null else null;
     defer if (old) |v| w.a.free(v);
     const kind = inputType(w, id, ns, name);
-    if (!try node.grow(w, w.doc.removeAttr(id, ns, name))) return;
+    const about = if (ns == .none) shadow.isAboutSlots(w, id, name) else .no;
+    var slots = if (about == .slot) try shadow.before(w, id, none) else shadow.Before{};
+    errdefer slots.deinit(w);
+    if (about == .child) try shadow.childChanged(w, w.doc.get(id).parent, id);
+    if (!try node.grow(w, w.doc.removeAttr(id, ns, name))) return slots.deinit(w);
     w.version += 1;
+    try shadow.after(w, &slots);
+    if (about == .child) try shadow.childChanged(w, w.doc.get(id).parent, id);
     if (kind) |k| try forms.retyped(w, id, k);
     if (ns == .none) try forms.attributeChanged(w, id, name);
     if (ns == .none) try handlers.changed(w, id, name, null);
     if (ns == .none and std.mem.eql(u8, name, "open") and w.doc.isHtml(id, .details)) try @import("html.zig").openChanged(w, id, false);
     if (old) |v| try custom.tellAttribute(w, id, name, v, null);
+    if (ns == .none and movesControls(name)) try custom.noteForms(w);
 }
 
 pub fn checkName(w: *World, name: []const u8) Error!void {
@@ -631,14 +652,14 @@ fn setHtml(rt: *Runtime, c: *const Call) Error!Value {
     if (c.native().magic == 0) {
         const n = w.doc.get(id);
         const into = if (n.content != none) n.content else id;
-        const f = if (t.s.len > 0) try markup.read(w, t.s, id, false) else none;
+        const f = if (t.s.len > 0) try markup.read(w, t.s, id, .{}) else none;
         try node.replaceAll(w, into, f);
         return .undefined;
     }
     const parent = w.doc.get(id).parent;
     if (parent == none) return .undefined;
     if (w.doc.get(parent).kind == .document) return exception.throw(w, .NoModificationAllowedError, "The document's element cannot be replaced this way", .{});
-    const f = try markup.read(w, t.s, if (w.doc.get(parent).kind == .fragment) none else parent, false);
+    const f = try markup.read(w, t.s, if (w.doc.get(parent).kind == .fragment) none else parent, .{});
     try node.replace(w, parent, id, f);
     return .undefined;
 }
@@ -668,7 +689,7 @@ fn insertAdjacent(rt: *Runtime, c: *const Call) Error!Value {
         return .null;
     }
     const new = switch (what) {
-        0 => try markup.read(w, words_.?.s, if (w.doc.get(parent).kind == .element) parent else none, false),
+        0 => try markup.read(w, words_.?.s, if (w.doc.get(parent).kind == .element) parent else none, .{}),
         1 => blk: {
             const x = try node.argument(rt, c.args[1]);
             if (w.doc.get(x).kind != .element) return rt.throwType("parameter 2 is not of type 'Element'", .{});

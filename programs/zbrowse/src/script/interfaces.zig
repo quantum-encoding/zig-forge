@@ -25,6 +25,8 @@ const input = @import("input.zig");
 const node = @import("node.zig");
 const observer = @import("observer.zig");
 const custom = @import("custom.zig");
+const shadow = @import("shadow.zig");
+const internals = @import("internals.zig");
 const svg = @import("svg.zig");
 const attr = @import("attr.zig");
 const cssom = @import("cssom.zig");
@@ -43,7 +45,7 @@ const html = styled ++ html_elements.for_elements ++ geometry.html_attributes ++
 
 const plain = [_]bind.Interface{
     .{ .id = .Window, .parent = .EventTarget, .attributes = &(handlers.for_window ++ geometry.window_attributes ++ window.window_attributes), .methods = &(geometry.window_methods ++ loop.window_methods ++ message.window_methods ++ blob.window_methods ++ request.window_methods ++ range.window_methods ++ window.window_methods) },
-    .{ .id = .HTMLElement, .parent = .Element, .construct = custom.construct, .attributes = &html, .methods = &(html_elements.methods_for_all ++ html_elements.methods_for_elements) },
+    .{ .id = .HTMLElement, .parent = .Element, .construct = custom.construct, .attributes = &html, .methods = &(html_elements.methods_for_all ++ html_elements.methods_for_elements ++ internals.element_methods) },
     .{ .id = .SVGElement, .parent = .Element, .attributes = &(styled ++ svg.attributes), .methods = &html_elements.methods_for_all },
     .{ .id = .SVGGraphicsElement, .parent = .SVGElement },
     .{ .id = .SVGSVGElement, .parent = .SVGGraphicsElement },
@@ -82,9 +84,10 @@ const elements = blk: {
         list[n] = .{
             .id = id,
             .attributes = if (id == .HTMLBodyElement) own ++ handlers.for_body else own,
-            .methods = forms.methodsOf(id) ++ html_elements.methodsOf(id) ++ (if (isLink(id)) address.link_methods else [_]bind.Method{}),
+            .methods = (if (id == .HTMLSlotElement) shadow.slot_methods else [_]bind.Method{}) ++ forms.methodsOf(id) ++ html_elements.methodsOf(id) ++ (if (isLink(id)) address.link_methods else [_]bind.Method{}),
             .statics = if (id == .HTMLScriptElement) &loader.script_statics else &.{},
             .parent = if (id == .HTMLAudioElement or id == .HTMLVideoElement) .HTMLMediaElement else .HTMLElement,
+            .list = if (id == .HTMLFormElement or id == .HTMLSelectElement) .iterable else .no,
         };
         n += 1;
     }
@@ -92,7 +95,7 @@ const elements = blk: {
     break :blk found;
 };
 
-const all = custom.reactingAll(&(events.interfaces ++ exception.interfaces ++ abort.interfaces ++ node.interfaces ++ collection.interfaces ++ element.interfaces ++ css_decl.interfaces ++ geometry.interfaces ++ message.interfaces ++ forms.interfaces ++ @import("transfer.zig").interfaces ++ address.interfaces ++ window.interfaces ++ blob.interfaces ++ stream.interfaces ++ request.interfaces ++ observer.interfaces ++ animation.interfaces ++ xhr.interfaces ++ @import("reader.zig").interfaces ++ custom.interfaces ++ loop.interfaces ++ attr.interfaces ++ cssom.interfaces ++ range.interfaces ++ markup.interfaces ++ plain ++ svg.interfaces ++ elements));
+const all = custom.reactingAll(&(events.interfaces ++ exception.interfaces ++ abort.interfaces ++ node.interfaces ++ collection.interfaces ++ element.interfaces ++ css_decl.interfaces ++ geometry.interfaces ++ message.interfaces ++ forms.interfaces ++ @import("transfer.zig").interfaces ++ address.interfaces ++ window.interfaces ++ blob.interfaces ++ stream.interfaces ++ request.interfaces ++ observer.interfaces ++ animation.interfaces ++ xhr.interfaces ++ @import("reader.zig").interfaces ++ custom.interfaces ++ shadow.interfaces ++ internals.interfaces ++ loop.interfaces ++ attr.interfaces ++ cssom.interfaces ++ range.interfaces ++ markup.interfaces ++ plain ++ svg.interfaces ++ elements));
 
 /// Methods whose names must not get in the way of a handler's variables.
 fn unscopable(w: *World, id: bind.Id) bind.Error!void {
@@ -121,6 +124,7 @@ pub fn install(w: *World) bind.Error!void {
     try blob.install(w);
     try request.install(w);
     try custom.install(w);
+    try internals.install(w);
     w.activation = &input.activation;
     const rt = w.rt;
     const g = rt.realm.global;

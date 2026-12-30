@@ -27,6 +27,7 @@ const custom = @import("custom.zig");
 const range = @import("range.zig");
 const attr = @import("attr.zig");
 const cssom = @import("cssom.zig");
+const shadow = @import("shadow.zig");
 
 /// The node `this` stands for.
 pub fn this(rt: *Runtime, c: *const Call) Error!NodeId {
@@ -123,6 +124,7 @@ pub fn validate(w: *World, parent: NodeId, node: NodeId, before: NodeId, replace
 
 /// `id` is about to be taken out of its parent.
 fn leave(w: *World, id: NodeId) Error!void {
+    try shadow.childChanged(w, w.doc.get(id).parent, id);
     try range.leaving(w, id);
     try forms.leaving(w, id);
 }
@@ -132,10 +134,14 @@ pub fn remove(w: *World, id: NodeId) Error!void {
     if (n.parent == none) return;
     if (observer.isWatched(w)) try observer.children(w, n.parent, &.{}, &.{id}, n.prev, n.next);
     const was = w.doc.isInDocument(id);
+    var slots = try shadow.before(w, id, id);
+    errdefer slots.deinit(w);
     try leave(w, id);
     if (w.more_documents) w.doc.get(id).owner = try documentOf(w, id);
     w.doc.detach(id);
     w.version += 1;
+    try shadow.after(w, &slots);
+    try custom.noteForms(w);
     if (was and w.doc.controls.count() > 0) try forms.regroup(w, id);
     if (was) try custom.removed(w, id);
 }
@@ -144,10 +150,23 @@ pub fn remove(w: *World, id: NodeId) Error!void {
 pub fn documentOf(w: *World, id: NodeId) Error!NodeId {
     if (!w.more_documents) return dom.Document.root;
     var top = try root(w, id);
-    const in_template = w.doc.get(top).host != none;
-    while (w.doc.get(top).host != none) top = try root(w, w.doc.get(top).host);
+    var in_template = false;
+    while (w.doc.get(top).host != none) {
+        in_template = in_template or w.doc.hostOf(top) == none;
+        top = try root(w, w.doc.get(top).host);
+    }
     const d = if (w.doc.get(top).kind == .document) top else w.doc.get(top).owner;
     return if (in_template) inertOf(w, d) else d;
+}
+
+/// Whether `id` is in the contents of a template, at any depth.
+fn inTemplate(w: *World, id: NodeId) Error!bool {
+    var top = try root(w, id);
+    while (true) {
+        const h = w.doc.hostOf(top);
+        if (h == none) return w.doc.get(top).host != none;
+        top = try root(w, h);
+    }
 }
 
 /// HTML, "appropriate template contents owner document": nothing in it runs or loads.
@@ -198,6 +217,10 @@ fn placeFor(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: [
     const first = if (parts) d.get(node).first else node;
     const last = if (parts) d.get(node).last else node;
     var count: u32 = 0;
+    var from_slots = if (parts) shadow.Before{} else try shadow.before(w, node, node);
+    errdefer from_slots.deinit(w);
+    var to_slots = try shadow.before(w, parent, node);
+    errdefer to_slots.deinit(w);
     if (parts) {
         while (d.get(node).first != none) {
             try w.rt.tick(1);
@@ -214,8 +237,15 @@ fn placeFor(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: [
         count = 1;
     }
     w.version += 1;
+    try shadow.after(w, &from_slots);
+    try shadow.after(w, &to_slots);
+    if (d.shadows.count() > 0) {
+        var c = first;
+        while (c != none) : (c = if (c == last) none else d.get(c).next) try shadow.childChanged(w, parent, c);
+    }
     try range.arrived(w, parent, first, count);
     if (first != none) try forms.arrived(w, first, last);
+    try custom.noteForms(w);
     if (watched) try observer.children(w, parent, added.items, replaced, if (first == none) (if (before == none) d.get(parent).last else d.get(before).prev) else d.get(first).prev, before);
     if (moved) try custom.removed(w, node);
     if (adopts) try custom.adopted(w, node, from, try documentOf(w, parent));
@@ -233,7 +263,7 @@ fn runScripts(w: *World, parent: NodeId, first: NodeId, last: NodeId) Error!void
     var top = first;
     while (top != none) : (top = if (top == last) none else d.get(top).next) {
         var x = top;
-        while (x != none) : (x = d.nextInTree(x, top)) {
+        while (x != none) : (x = d.nextInAll(x, top)) {
             try w.rt.tick(1);
             if (d.isHtml(x, .script) and !d.get(x).script.started) _ = try w.pin(x);
         }
@@ -274,6 +304,8 @@ pub fn replaceAll(w: *World, parent: NodeId, node: NodeId) Error!void {
 
 fn removeChildren(w: *World, parent: NodeId) Error!void {
     const owner = try documentOf(w, parent);
+    var slots = try shadow.before(w, parent, none);
+    errdefer slots.deinit(w);
     while (w.doc.get(parent).first != none) {
         try w.rt.tick(1);
         w.doc.get(w.doc.get(parent).first).owner = owner;
@@ -281,6 +313,7 @@ fn removeChildren(w: *World, parent: NodeId) Error!void {
         w.doc.detach(w.doc.get(parent).first);
     }
     w.version += 1;
+    try shadow.after(w, &slots);
 }
 
 /// Nodes and strings as one node. The result is pinned by the caller's bracket.
@@ -357,7 +390,7 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
             .free => unreachable,
         })),
         .nodeName => return nameOf(w, id),
-        .isConnected => return bind.boolean(w.doc.get(try root(w, id)).kind == .document),
+        .isConnected => return bind.boolean(w.doc.isInDocument(id)),
         .ownerDocument => {
             if (n.kind == .document) return .null;
             return w.value(try documentOf(w, id));
@@ -520,10 +553,14 @@ pub fn replace(w: *World, parent: NodeId, old: NodeId, x: NodeId) Error!void {
         gone = &.{old};
         if (observer.isWatched(w)) try observer.leaving(w, parent, gone);
         const was = d.isInDocument(old);
+        var slots = try shadow.before(w, old, old);
+        errdefer slots.deinit(w);
         try leave(w, old);
         d.get(old).owner = try documentOf(w, old);
         d.detach(old);
         w.version += 1;
+        try shadow.after(w, &slots);
+        try custom.noteForms(w);
         if (was) try custom.removed(w, old);
     }
     // Reactions of custom elements may have moved things meanwhile.
@@ -540,7 +577,7 @@ fn ask(rt: *Runtime, c: *const Call) Error!Value {
     const what: Ask = @enumFromInt(c.native().magic);
     switch (what) {
         .hasChildNodes => return bind.boolean(d.get(id).first != none),
-        .getRootNode => return w.value(try root(w, id)),
+        .getRootNode => return w.value(if (try bind.flag(rt, c.arg(0), "composed")) d.outermost(id) else try root(w, id)),
         else => {},
     }
     if (c.arg(0).isNullish() and what != .compareDocumentPosition) return bind.boolean(false);
@@ -635,6 +672,7 @@ pub fn compare(w: *World, id: NodeId, other: NodeId) Error!u32 {
 fn cloneNode(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try this(rt, c);
+    if (w.doc.hostOf(id) != none) return exception.throw(w, .NotSupportedError, "A shadow root cannot be cloned", .{});
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
     const owner = if (w.doc.get(id).kind == .document) dom.Document.root else try documentOf(w, id);
@@ -642,7 +680,7 @@ fn cloneNode(rt: *Runtime, c: *const Call) Error!Value {
     if (w.doc.get(id).kind == .document) w.more_documents = true;
     w.doc.get(new).owner = owner;
     // What is in a template belongs to a document of its own, where nothing is upgraded.
-    if (owner == dom.Document.root and w.doc.get(try root(w, id)).host == none) try custom.copied(w, new);
+    if (owner == dom.Document.root and !try inTemplate(w, id)) try custom.copied(w, new);
     return w.value(new);
 }
 
@@ -657,6 +695,7 @@ pub fn clone(w: *World, from: *const dom.Document, src: NodeId, deep: bool) Erro
     var todo: std.ArrayList(Pair) = .empty;
     defer todo.deinit(w.a);
     if (deep) try todo.append(w.a, .{ .src = src, .copy = top });
+    if (try cloneShadow(w, from, src, top)) |s| try todo.append(w.a, .{ .src = s[0], .copy = s[1] });
     while (todo.pop()) |p| {
         const inside = from.get(p.src).content;
         if (inside != none and w.doc.get(p.copy).content != none) try todo.append(w.a, .{ .src = inside, .copy = w.doc.get(p.copy).content });
@@ -683,9 +722,26 @@ pub fn clone(w: *World, from: *const dom.Document, src: NodeId, deep: bool) Erro
             t = n;
             const c = from.get(s).content;
             if (c != none and w.doc.get(n).content != none) try todo.append(w.a, .{ .src = c, .copy = w.doc.get(n).content });
+            if (try cloneShadow(w, from, s, n)) |x| try todo.append(w.a, .{ .src = x[0], .copy = x[1] });
         }
     }
     return top;
+}
+
+/// A shadow tree goes with its element when it was made to. Gives the old root and the new.
+fn cloneShadow(w: *World, from: *const dom.Document, src: NodeId, copy: NodeId) Error!?[2]NodeId {
+    if (from.shadows.count() == 0) return null;
+    var s = from.shadows.get(src) orelse return null;
+    // What comes from the parser's own document is moved here, not copied.
+    if (!s.clonable and from == w.doc) return null;
+    const old = s.root;
+    s.root = try grow(w, w.doc.create(.{ .kind = .fragment, .host = copy }));
+    const new = s.root;
+    w.doc.shadows.put(w.doc.heap.?, copy, s) catch |e| {
+        w.doc.destroy(new);
+        return e;
+    };
+    return .{ old, new };
 }
 
 fn normalize(rt: *Runtime, c: *const Call) Error!Value {
@@ -1021,20 +1077,20 @@ pub const interfaces = [_]bind.Interface{
         .parent = .CharacterData,
         .construct = constructData,
         .construct_magic = @intFromEnum(dom.Kind.text),
-        .attributes = &.{.{ .name = "wholeText", .get = wholeText }},
+        .attributes = &([_]bind.Attribute{.{ .name = "wholeText", .get = wholeText }} ++ shadow.slottable),
         .methods = &.{.{ .name = "splitText", .f = splitText, .len = 1 }},
     },
     .{ .id = .CDATASection, .parent = .Text },
     .{ .id = .Comment, .parent = .CharacterData, .construct = constructData, .construct_magic = @intFromEnum(dom.Kind.comment) },
     .{ .id = .ProcessingInstruction, .parent = .CharacterData, .attributes = &.{.{ .name = "target", .get = targetOf }} },
     .{ .id = .DocumentType, .parent = .Node, .attributes = doctype_attributes, .methods = &child_methods },
-    .{ .id = .DocumentFragment, .parent = .Node, .construct = constructData, .construct_magic = @intFromEnum(dom.Kind.fragment), .attributes = &collection.parent_attributes, .methods = &(parent_methods ++ select.parent_methods) },
-    .{ .id = .Document, .parent = .Node, .construct = constructData, .construct_magic = @intFromEnum(dom.Kind.document), .attributes = &(collection.parent_attributes ++ cssom.document_attributes ++ element.document_attributes ++ handlers.for_document ++ window.document_attributes), .methods = &(parent_methods ++ select.parent_methods ++ collection.search_methods ++ element.document_methods ++ window.document_methods ++ animation.document_methods ++ range.document_methods ++ attr.document_methods) },
+    .{ .id = .DocumentFragment, .parent = .Node, .construct = constructData, .construct_magic = @intFromEnum(dom.Kind.fragment), .attributes = &collection.parent_attributes, .methods = &(parent_methods ++ select.parent_methods ++ shadow.fragment_methods) },
+    .{ .id = .Document, .parent = .Node, .construct = constructData, .construct_magic = @intFromEnum(dom.Kind.document), .attributes = &(collection.parent_attributes ++ cssom.document_attributes ++ element.document_attributes ++ handlers.for_document ++ window.document_attributes), .methods = &(parent_methods ++ select.parent_methods ++ collection.search_methods ++ element.document_methods ++ window.document_methods ++ window.tree_methods ++ animation.document_methods ++ range.document_methods ++ attr.document_methods), .statics = &@import("markup.zig").document_statics },
     .{ .id = .HTMLDocument, .parent = .Document },
     .{
         .id = .Element,
         .parent = .Node,
-        .attributes = &(attr.element_attributes ++ collection.parent_attributes ++ collection.sibling_attributes ++ element.attributes ++ geometry.attributes ++ @import("reflect.zig").of(.Element)[0..].*),
-        .methods = &(attr.element_methods ++ parent_methods ++ child_methods ++ select.parent_methods ++ select.element_methods ++ collection.search_methods ++ element.methods ++ geometry.methods ++ animation.element_methods),
+        .attributes = &(attr.element_attributes ++ collection.parent_attributes ++ collection.sibling_attributes ++ element.attributes ++ geometry.attributes ++ shadow.element_attributes ++ shadow.slottable ++ @import("reflect.zig").of(.Element)[0..].*),
+        .methods = &(attr.element_methods ++ parent_methods ++ child_methods ++ select.parent_methods ++ select.element_methods ++ collection.search_methods ++ element.methods ++ geometry.methods ++ animation.element_methods ++ shadow.element_methods ++ @import("markup.zig").tree_methods),
     },
 };

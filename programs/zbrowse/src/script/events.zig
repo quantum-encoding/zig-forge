@@ -8,6 +8,7 @@ const handlers = @import("handlers.zig");
 const abort = @import("abort.zig");
 const policy = @import("policy.zig");
 const world = @import("world.zig");
+const shadow = @import("shadow.zig");
 const js = bind.js;
 const World = world.World;
 const Value = js.Value;
@@ -169,7 +170,28 @@ pub const Event = struct {
     }
 };
 
-pub const Step = union(enum) { node: NodeId, object: *js.Object };
+/// A stop on an event's way.
+pub const Step = struct {
+    at: union(enum) { node: NodeId, object: *js.Object },
+    /// What it takes for the target: what is in a shadow tree looks like the element outside of it.
+    target: *js.Object,
+    /// It is itself what it takes for the target.
+    is_target: bool = false,
+    /// The same for `relatedTarget`, where the event has one that is a node.
+    related: ?Value = null,
+};
+
+/// Where each interface keeps its `relatedTarget`.
+const related_slots = blk: {
+    var r: [shapes.len]?u8 = @splat(null);
+    for (shapes, 0..) |_, i| {
+        var x: ?u8 = i;
+        while (x) |k| : (x = parents[k]) for (shapes[k].fields, 0..) |f, n| if (std.mem.eql(u8, f[0], "relatedTarget")) {
+            r[i] = starts[k] + n;
+        };
+    }
+    break :blk r;
+};
 
 fn blank(rt: *Runtime, k: FieldKind) Value {
     return switch (k) {
@@ -372,12 +394,17 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
 fn composedPath(rt: *Runtime, c: *const Call) Error!Value {
     const e = try bind.self(Event, rt, c);
     const out = try rt.newArray(&.{});
-    for (e.path, 0..) |s, i| {
-        const v: Value = switch (s) {
-            .node => |id| try e.world.value(id),
+    const d = e.world.doc;
+    // The trees that are closed to the listener are left out.
+    const from = if (e.current) |o| (if (bind.cast(world.Wrap, .{ .object = o })) |x| x.id else dom.Document.root) else dom.Document.root;
+    var n: u32 = 0;
+    for (e.path) |s| {
+        const v: Value = switch (s.at) {
+            .node => |id| if (d.shadows.count() > 0 and shadow.isHidden(d, id, from)) continue else try e.world.value(id),
             .object => |o| .{ .object = o },
         };
-        try out.put(rt, .{ .index = @intCast(i) }, v, .all);
+        try out.put(rt, .{ .index = n }, v, .all);
+        n += 1;
     }
     return .{ .object = out };
 }
@@ -593,15 +620,19 @@ pub fn dispatch(w: *World, e: *Event, target: *js.Object) Error!bool {
 
     var path: std.ArrayList(Step) = .empty;
     defer path.deinit(w.a);
-    if (bind.cast(world.Wrap, .{ .object = target })) |x| {
+    const related = if (related_slots[e.shape]) |i| (if (bind.cast(world.Wrap, e.fields[i])) |x| x.id else dom.none) else dom.none;
+    if (related != dom.none) _ = try w.pin(related);
+    if (bind.cast(world.Wrap, .{ .object = target })) |x| if (w.doc.shadows.count() > 0) {
+        // Moving within an element is nothing to those outside of it.
+        if (!try throughTrees(w, e, x.id, related, &path)) return true;
+    } else {
         var id = x.id;
         while (id != dom.none) : (id = w.doc.get(id).parent) {
             try rt.tick(1);
-            try path.append(w.a, .{ .node = try w.pin(id) });
-            // Loading a picture or a script in the page is no news to the window.
-            if (id == dom.Document.root and !e.kind.flat().eqlAscii("load")) try path.append(w.a, .{ .object = rt.realm.global });
+            try path.append(w.a, .{ .at = .{ .node = try w.pin(id) }, .target = target, .is_target = id == x.id });
+            if (id == dom.Document.root) try window_(w, e, &path, target, null);
         }
-    } else try path.append(w.a, .{ .object = target });
+    } else try path.append(w.a, .{ .at = .{ .object = target }, .target = target, .is_target = true });
 
     e.dispatching = true;
     e.target = target;
@@ -612,9 +643,66 @@ pub fn dispatch(w: *World, e: *Event, target: *js.Object) Error!bool {
     if (activation) |x| {
         // The event is done, and may be sent again, before its click does anything.
         rest(e);
+        e.target = target;
         try w.activation.?.end(w, e, x);
     }
+    const last = path.items[path.items.len - 1];
+    e.target = last.target;
+    if (w.doc.shadows.count() > 0) if (bind.cast(world.Wrap, .{ .object = last.target })) |x| {
+        const hidden = shadow.isInShadow(w.doc, x.id);
+        if (hidden) e.target = null;
+        if (related != dom.none) e.fields[related_slots[e.shape].?] = if (hidden) .null else last.related orelse .null;
+    };
     return !e.canceled;
+}
+
+/// Loading a picture or a script in the page is no news to the window.
+fn window_(w: *World, e: *const Event, path: *std.ArrayList(Step), target: *js.Object, related: ?Value) Error!void {
+    if (e.kind.flat().eqlAscii("load")) return;
+    try path.append(w.a, .{ .at = .{ .object = w.rt.realm.global }, .target = target, .related = related });
+}
+
+/// The way of an event through slots and out of shadow trees (DOM §2.9). False when it would not
+/// be seen to go anywhere.
+fn throughTrees(w: *World, e: *const Event, start: NodeId, related: NodeId, path: *std.ArrayList(Step)) Error!bool {
+    const d = w.doc;
+    const Seen = struct {
+        fn f(x: *World, r: NodeId, from: NodeId) Error!?Value {
+            return if (r == dom.none) null else try x.value(shadow.retarget(x.doc, r, from));
+        }
+    };
+    if (related != dom.none and related != start and shadow.retarget(d, related, start) == start) return false;
+    const top = d.topOf(start);
+    var target = start;
+    var object = (try w.wrap(start)).base.object;
+    var other = try Seen.f(w, related, start);
+    try path.append(w.a, .{ .at = .{ .node = try w.pin(start) }, .target = object, .is_target = true, .related = other });
+    var at = start;
+    while (true) {
+        try w.rt.tick(1);
+        const shown_by = shadow.slotOf(d, at);
+        var up = shown_by;
+        if (up == dom.none) up = d.get(at).parent;
+        const same_tree = shown_by == dom.none and up != dom.none;
+        if (up == dom.none) {
+            up = d.hostOf(at);
+            if (up == dom.none or !e.composed and at == top) return true;
+        }
+        var is_target = false;
+        if (!same_tree) {
+            const r = shadow.retarget(d, target, up);
+            if (related != dom.none) other = try Seen.f(w, related, up);
+            if (r != target) {
+                if (related != dom.none and shadow.retarget(d, related, up) == up) return true;
+                target = up;
+                object = (try w.wrap(up)).base.object;
+                is_target = true;
+            }
+        }
+        try path.append(w.a, .{ .at = .{ .node = try w.pin(up) }, .target = object, .is_target = is_target, .related = other });
+        if (up == dom.Document.root) try window_(w, e, path, object, other);
+        at = up;
+    }
 }
 
 fn rest(e: *Event) void {
@@ -631,19 +719,22 @@ fn walk(w: *World, e: *Event, path: []const Step) Error!void {
     while (i > 0) {
         if (e.stopped) return;
         i -= 1;
-        e.phase = if (i == 0) .at_target else .capturing;
+        e.phase = if (path[i].is_target) .at_target else .capturing;
         try invoke(w, e, path[i], true);
     }
-    for (path, 0..) |s, k| {
-        if (e.stopped or k > 0 and !e.bubbles) return;
-        e.phase = if (k == 0) .at_target else .bubbling;
+    for (path) |s| {
+        if (e.stopped) return;
+        if (!s.is_target and !e.bubbles) continue;
+        e.phase = if (s.is_target) .at_target else .bubbling;
         try invoke(w, e, s, false);
     }
 }
 
 fn invoke(w: *World, e: *Event, at: Step, capture: bool) Error!void {
     const rt = w.rt;
-    const b: *bind.Base = switch (at) {
+    e.target = at.target;
+    if (at.related) |r| e.fields[related_slots[e.shape].?] = r;
+    const b: *bind.Base = switch (at.at) {
         // A node no script has seen has no listeners, unless its markup names one.
         .node => |id| if (id < w.wraps.items.len and w.wraps.items[id] != null)
             &w.wraps.items[id].?.base
@@ -680,7 +771,8 @@ fn invoke(w: *World, e: *Event, at: Step, capture: bool) Error!void {
         e.in_passive = l.passive;
         defer e.in_passive = false;
         const outer = w.event;
-        w.event = e.object;
+        // What happens in a shadow tree is not shown to code that only looks at the window.
+        w.event = if (at.at == .node and shadow.isInShadow(w.doc, at.at.node)) null else e.object;
         defer w.event = outer;
         if (l.handler) {
             try callHandler(w, e, f, b);

@@ -36,6 +36,8 @@ pub const What = union(enum) {
     label_of: NodeId,
     /// The options of a `select`.
     options,
+    /// The rows of a table, those of its heads first and those of its feet last.
+    table_rows,
     /// Those of them that are selected.
     selected,
 };
@@ -125,6 +127,7 @@ pub const List = struct {
         switch (l.what) {
             .fixed => unreachable,
             .selected => try forms.chosenOptions(w, l.top, &l.items),
+            .table_rows => try @import("html.zig").rowsOf(w, l.top, &l.items),
             .child_nodes, .children => {
                 var c = d.get(l.top).first;
                 while (c != dom.none) : (c = d.get(c).next) {

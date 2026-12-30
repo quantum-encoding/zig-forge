@@ -93,6 +93,7 @@ select { padding: 2px 0 }
 input:disabled, select:disabled, textarea:disabled, button:disabled { color: GrayText }
 :focus-visible { outline: auto 1px }
 summary { display: list-item; list-style-type: disclosure-closed; list-style-position: inside }
+slot { display: contents }
 details[open] > summary { list-style-type: disclosure-open }
 details:not([open]) > :not(summary) { display: none }
 progress, meter { display: inline-block; width: 10em; height: 1em; vertical-align: -0.2em; border: 1px solid GrayText }

@@ -12,6 +12,8 @@ const element = @import("element.zig");
 const blob = @import("blob.zig");
 const events = @import("events.zig");
 const exception = @import("exception.zig");
+const custom = @import("custom.zig");
+const internals = @import("internals.zig");
 const node = @import("node.zig");
 const reflect = @import("reflect.zig");
 const world = @import("world.zig");
@@ -84,7 +86,7 @@ pub fn isListed(d: *const Document, id: NodeId) bool {
     return switch (n.tag) {
         .button, .fieldset, .output, .select, .textarea, .object => true,
         .input => InputType.of(d, id) != .image,
-        else => false,
+        else => d.isAssociated(id),
     };
 }
 
@@ -830,14 +832,14 @@ pub fn replaceSelection(w: *World, id: NodeId, with: []const u8) Error!void {
 
 // ---- constraints --------------------------------------------------------------------------------------------------
 
-const Fault = enum { valueMissing, typeMismatch, patternMismatch, tooLong, tooShort, rangeUnderflow, rangeOverflow, stepMismatch, badInput, customError };
+pub const Fault = enum { valueMissing, typeMismatch, patternMismatch, tooLong, tooShort, rangeUnderflow, rangeOverflow, stepMismatch, badInput, customError };
 
 fn isDatalist(d: *const Document, id: NodeId) bool {
     const n = d.get(id);
     return n.kind == .element and n.ns == .html and std.mem.eql(u8, n.data, "datalist");
 }
 
-fn barred(d: *const Document, id: NodeId) bool {
+pub fn barred(d: *const Document, id: NodeId) bool {
     if (isDisabled(d, id)) return true;
     var at = d.get(id).parent;
     while (at != none) : (at = d.get(at).parent) if (isDatalist(d, at)) return true;
@@ -849,13 +851,14 @@ fn barred(d: *const Document, id: NodeId) bool {
         .button => !isSubmit(d, id),
         .textarea => d.attr(id, "readonly") != null,
         .select => false,
-        else => true,
+        else => !d.isAssociated(id) or d.attr(id, "readonly") != null,
     };
 }
 
 fn faults(w: *World, id: NodeId) Error!std.EnumSet(Fault) {
     var f: std.EnumSet(Fault) = .empty;
     const d = w.doc;
+    if (d.isAssociated(id)) return if (internals.of(w, id)) |i| i.faults else f;
     if (d.controls.get(id)) |c| if (c.complaint) |x| if (x.len > 0) f.insert(.customError);
     const v = try valueOf(w, id);
     defer w.a.free(v);
@@ -1052,7 +1055,7 @@ pub fn hasState(ctx: *anyopaque, id: NodeId, s: dom.State) bool {
 fn isBad(w: *World, id: NodeId) ?bool {
     switch (w.doc.get(id).tag) {
         .input, .button, .select, .textarea => {},
-        else => return null,
+        else => if (!w.doc.isAssociated(id)) return null,
     }
     if (barred(w.doc, id)) return null;
     const f = faults(w, id) catch return null;
@@ -1060,7 +1063,7 @@ fn isBad(w: *World, id: NodeId) ?bool {
 }
 
 /// Whether the control may be sent. When not, it gets an `invalid` event.
-fn check(w: *World, id: NodeId) Error!bool {
+pub fn check(w: *World, id: NodeId) Error!bool {
     if (barred(w.doc, id) or (try faults(w, id)).count() == 0) return true;
     const e = try events.create(w, .Event, "invalid", .{ .cancelable = true });
     _ = try events.dispatch(w, e, (try w.wrap(id)).base.object);
@@ -1150,9 +1153,24 @@ pub fn entries(w: *World, a: std.mem.Allocator, form: NodeId, submitter: NodeId)
             });
             continue;
         }
+        const given = if (d.isAssociated(id)) (if (internals.of(w, id)) |i| i.value else .null) else null;
+        if (given) |v| if (bind.cast(blob.FormData, v)) |f| {
+            // It names what it sends itself.
+            for (f.list.items) |x| {
+                const n = try bind.text(w.rt, x[0]);
+                defer n.deinit();
+                try out.append(a, if (x[1] == .object) .{ .name = try a.dupe(u8, n.s), .file = x[1].object } else .{ .name = try a.dupe(u8, n.s), .value = try copyOf(w, a, x[1]) });
+            }
+            continue;
+        };
         const name = d.attr(id, "name") orelse continue;
         if (name.len == 0) continue;
         const own = try a.dupe(u8, name);
+        if (given) |v| {
+            if (v == .object) try out.append(a, .{ .name = own, .file = v.object });
+            if (v == .string) try out.append(a, .{ .name = own, .value = try copyOf(w, a, v) });
+            continue;
+        }
         if (d.get(id).tag == .select) {
             var all: std.ArrayList(NodeId) = .empty;
             defer all.deinit(w.a);
@@ -1179,6 +1197,12 @@ pub fn entries(w: *World, a: std.mem.Allocator, form: NodeId, submitter: NodeId)
 }
 
 /// Lines of at most `cols` characters, broken at a space where there is one.
+fn copyOf(w: *World, a: std.mem.Allocator, v: Value) Error![]u8 {
+    const t = try bind.text(w.rt, v);
+    defer t.deinit();
+    return a.dupe(u8, t.s);
+}
+
 fn wrapped(a: std.mem.Allocator, s: []const u8, cols: usize) error{OutOfMemory}![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     // Where the line starts in `out`, how many characters it has, and where it could be broken.
@@ -1287,7 +1311,12 @@ pub fn reset(w: *World, form: NodeId) Error!void {
     const d = w.doc;
     const list = try elementsOf(w, form);
     defer w.a.free(list);
+    try w.pins.appendSlice(w.a, list);
     for (list) |id| {
+        if (d.isAssociated(id)) {
+            try custom.formReset(w, id);
+            continue;
+        }
         var o = if (d.get(id).tag == .select) nextOption(d, id, id) else none;
         while (o != none) : (o = nextOption(d, id, o)) (try node.grow(w, d.control(o))).* = .{};
         if (id < w.wraps.items.len) if (w.wraps.items[id]) |x| x.extra.set(.files, null);
@@ -1467,14 +1496,10 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
         },
         .willValidate => return bind.boolean(!barred(d, id)),
         .validationMessage => return bind.string(rt, try messageOf(w, id)),
-        .validity => return .{ .object = (try bind.makeAs(Validity, w, .ValidityState, .{ .world = w, .id = id })).object },
+        .validity => return validityOf(w, id),
         .labels => {
             if (!isLabelable(d, id)) return .null;
-            const x = try w.wrap(id);
-            if (x.extra.get(.labels)) |o| return .{ .object = o };
-            const o = try collection.live(w, dom.Document.root, .{ .label_of = id });
-            x.extra.set(.labels, o);
-            return .{ .object = o };
+            return labelsOf(w, id);
         },
         .defaultValue => {
             if (d.get(id).tag == .output) if (d.liveValue(id)) |v| return bind.string(rt, v);
@@ -1515,6 +1540,18 @@ fn indexOf(d: *const Document, select: NodeId, option: NodeId) usize {
     var o = nextOption(d, select, select);
     while (o != none and o != option) : (o = nextOption(d, select, o)) n += 1;
     return n;
+}
+
+pub fn validityOf(w: *World, id: NodeId) Error!Value {
+    return .{ .object = (try bind.makeAs(Validity, w, .ValidityState, .{ .world = w, .id = id })).object };
+}
+
+pub fn labelsOf(w: *World, id: NodeId) Error!Value {
+    const x = try w.wrap(id);
+    if (x.extra.get(.labels)) |o| return .{ .object = o };
+    const o = try collection.live(w, dom.Document.root, .{ .label_of = id });
+    x.extra.set(.labels, o);
+    return .{ .object = o };
 }
 
 fn messageOf(w: *World, id: NodeId) Error![]const u8 {
@@ -1674,7 +1711,7 @@ fn isLabelable(d: *const Document, id: NodeId) bool {
     return switch (n.tag) {
         .button, .meter, .output, .progress, .select, .textarea => true,
         .input => InputType.of(d, id) != .hidden,
-        else => false,
+        else => d.isAssociated(id),
     };
 }
 

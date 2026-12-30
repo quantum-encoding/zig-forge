@@ -15,6 +15,7 @@ const events = @import("events.zig");
 const exception = @import("exception.zig");
 const geometry = @import("geometry.zig");
 const node = @import("node.zig");
+const shadow = @import("shadow.zig");
 const policy = @import("policy.zig");
 const reflect = @import("reflect.zig");
 const world = @import("world.zig");
@@ -601,7 +602,7 @@ fn documentGet(rt: *Runtime, c: *const Call) Error!Value {
         .defaultView => return if (own) .{ .object = rt.realm.global_this } else .null,
         .activeElement => {
             const f = d.deref(d.focus);
-            if (f != none and d.isConnected(f)) return w.value(f);
+            if (f != none and d.isConnected(f)) return w.value(shadow.retarget(d, f, id));
             return w.value(element.bodyOf(d, id));
         },
         .visibilityState => return bind.name_(rt, "visible"),
@@ -675,7 +676,7 @@ fn createHTMLDocument(rt: *Runtime, c: *const Call) Error!Value {
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
     const markup = @import("markup.zig");
-    const id = try markup.document(w, "<!doctype html><html><head></head><body></body></html>");
+    const id = try markup.document(w, "<!doctype html><html><head></head><body></body></html>", false);
     if (c.arg(0) != .undefined) {
         const t = try bind.text(rt, c.arg(0));
         defer t.deinit();
@@ -736,8 +737,27 @@ fn elementFromPoint(rt: *Runtime, c: *const Call) Error!Value {
     const x = try bind.finite(rt, c.args[0]);
     const y = try bind.finite(rt, c.args[1]);
     const v = w.view orelse return .null;
-    if (x < 0 or y < 0 or x > v.options.width or y > v.options.height) return .null;
-    return w.value(try v.elementAt(@floatCast(x), @floatCast(y)));
+    const outside = x < 0 or y < 0 or x > v.options.width or y > v.options.height;
+    const from = if (bind.cast(@import("world.zig").Wrap, c.this)) |n| n.id else dom.Document.root;
+    if (c.native().magic == 0) {
+        const found = if (outside) none else try v.elementAt(@floatCast(x), @floatCast(y));
+        return if (found == none) .null else w.value(shadow.retarget(w.doc, found, from));
+    }
+    var all: std.ArrayList(NodeId) = .empty;
+    defer all.deinit(w.a);
+    if (!outside) _ = try v.elementsAt(@floatCast(x), @floatCast(y), &all);
+    const out = try rt.newArray(&.{});
+    try rt.heap.root(&out.cell);
+    var last: NodeId = none;
+    var n: u32 = 0;
+    for (all.items) |id| {
+        const seen = shadow.retarget(w.doc, id, from);
+        if (seen == last or seen == none) continue;
+        last = seen;
+        try out.put(rt, .{ .index = n }, try w.value(seen), .all);
+        n += 1;
+    }
+    return .{ .object = out };
 }
 
 // ---- tables ----------------------------------------------------------------------------------------------------------------------
@@ -806,6 +826,8 @@ fn openOrClose(rt: *Runtime, c: *const Call) Error!Value {
     return if (c.native().magic == 1) c.this else .undefined;
 }
 
+/// Of documents and shadow roots.
+pub const tree_methods = [_]bind.Method{ .{ .name = "elementFromPoint", .f = elementFromPoint, .len = 2 }, .{ .name = "elementsFromPoint", .f = elementFromPoint, .len = 2, .magic = 1 } };
 pub const document_methods = [_]bind.Method{
     .{ .name = "write", .f = write, .magic = 0 },
     .{ .name = "writeln", .f = write, .magic = 1 },
@@ -813,7 +835,6 @@ pub const document_methods = [_]bind.Method{
     .{ .name = "close", .f = openOrClose, .magic = 2 },
     .{ .name = "hasFocus", .f = hasFocus },
     .{ .name = "createEvent", .f = createEvent, .len = 1 },
-    .{ .name = "elementFromPoint", .f = elementFromPoint, .len = 2 },
 };
 
 pub const window_attributes = blk: {

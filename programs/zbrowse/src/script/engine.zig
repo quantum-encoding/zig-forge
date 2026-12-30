@@ -110,7 +110,7 @@ pub const Engine = struct {
             defer e.world.rt.leave();
             interfaces.install(&e.world) catch return error.OutOfMemory;
         }
-        try e.parser.init(&p.doc, a, gpa, e.source, .{ .max_nodes = page_mod.limits.max_nodes, .scripting = true });
+        try e.parser.init(&p.doc, a, gpa, e.source, .{ .max_nodes = page_mod.limits.max_nodes, .scripting = true, .shadows = true });
         e.parser.host = .{ .ctx = e, .element = parsedElement, .inserted = parsedIn };
         e.parsing = true;
         errdefer if (e.parsing) e.parser.deinit();

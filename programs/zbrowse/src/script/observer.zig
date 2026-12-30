@@ -352,7 +352,7 @@ pub fn children(w: *World, parent: NodeId, added: []const NodeId, removed: []con
     if (added.len + removed.len > 0) try record(w, parent, .{ .children = .{ .added = added, .removed = removed, .prev = prev, .next = next } });
 }
 
-fn queue(w: *World) Error!void {
+pub fn queue(w: *World) Error!void {
     if (w.watch.queued) return;
     const rt = w.rt;
     const job = try js.function.newNative(rt, notifyMutations, "", 0, 0, &.{});
@@ -367,6 +367,7 @@ fn notifyMutations(rt: *Runtime, _: *const Call) Error!Value {
     defer list.deinit(w.a);
     try of(w, .mutation, &list);
     for (list.items) |o| try o.tell();
+    try @import("shadow.zig").tellSlots(w);
     return .undefined;
 }
 

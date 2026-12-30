@@ -3,7 +3,7 @@ let state = seed, depth = 0, left = 500;
 const rnd = (n) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % n; };
 const pick = (l) => l[rnd(l.length)];
 const long = (c) => c.repeat(rnd(4) ? 1 + rnd(6) : 200);
-const held = [], ranges = [], lists = [], walkers = [];
+const held = [], ranges = [], lists = [], walkers = [], roots = [], internals = [];
 const keep = (l, x, n) => { if (l.length < n) l.push(x); else l[rnd(n)] = x; return x; };
 const attempt = (f) => { try { return f(); } catch (e) { if (!(e instanceof Error) && !(e instanceof DOMException) && e !== 5) throw e; } };
 
@@ -100,12 +100,28 @@ const acts = [
   () => { node().querySelectorAll(text(pick(['*', ':invalid', 'x-a > *', 'form:valid', 'option:checked', ':not(b)'])))[0]; },
   () => { node().animate?.([{ opacity: 0 }], number(1)); },
   () => { gc(); },
+  () => { const n = node(), r = n.attachShadow({ mode: pick(['open', 'closed']), delegatesFocus: rnd(2) === 0, slotAssignment: pick(['named', 'manual']), clonable: rnd(2) === 0, serializable: true }); r.innerHTML = '<style>:host { color: red } ::slotted(*) { top: 0 }</style><p part=p><slot name=a></slot><x-a></x-a><slot></slot></p>'; keep(held, r, 12); keep(roots, r, 6); },
+  () => { const r = pick(roots); keep(held, r.host, 12); keep(held, r.querySelector(pick(['slot', 'x-a', '*'])) ?? r, 12); },
+  () => { const r = pick(roots); r.innerHTML = text(pick(pieces) + '<slot></slot>'); },
+  () => { const r = pick(roots), s = r.querySelector('slot'); s.name = text(pick(['a', ''])); s.assign?.(node(), r.host.firstChild); for (const n of s.assignedNodes({ flatten: true })) keep(held, n, 12); s.addEventListener('slotchange', inside); },
+  () => { node().slot = text(pick(['a', '', 'b'])); },
+  () => { const r = pick(roots), c = new CSSStyleSheet(); c.replaceSync('p { color: ' + pick(['red', 'blue']) + ' }'); r.adoptedStyleSheets = sequence(() => c); r.adoptedStyleSheets.push(c); r.adoptedStyleSheets.length = rnd(2); },
+  () => { pick(roots).host.dispatchEvent(new Event('x', { bubbles: true, composed: true })); inner().dispatchEvent(new Event('x', { bubbles: true, composed: true })); },
+  () => { node().getHTML({ serializableShadowRoots: true, get shadowRoots() { inside(); return roots; } }); },
+  () => { node().setHTMLUnsafe(text('<div><template shadowrootmode=open><slot></slot><x-b></x-b></template><i>1</i></div>')); },
+  () => { const i = pick(internals); i.setFormValue(text('v'), text('w')); i.setValidity({ get customError() { inside(); return true; } }, text('m'), i.shadowRoot?.host); i.form; i.labels.length; i.checkValidity(); i.states.add(text('s')); i.states.forEach(inside); i.setValidity({}); },
+  () => { const e = document.createElement('x-b'); keep(held, e, 12); (document.forms[0] ?? document.body).append(e); e.setAttribute('form', 'a'); },
+  () => { document.elementsFromPoint(9, 9).forEach((e) => keep(held, e, 12)); for (const e of node()) keep(held, e, 12); },
 ];
 const act = () => { if (left-- > 0) attempt(pick(acts)); };
 
 for (const n of ['x-a', 'x-b']) customElements.define(n, class extends HTMLElement {
   static observedAttributes = ['id', 'class', 'title', attrs[attrs.length - 1]];
-  constructor() { super(); inside(); }
+  static formAssociated = n === 'x-b';
+  constructor() { super(); if (rnd(2)) keep(internals, this.attachInternals(), 6); if (rnd(4) === 0) keep(roots, this.attachShadow({ mode: 'open' }), 6).innerHTML = '<slot></slot>'; inside(); }
+  formAssociatedCallback() { inside(); }
+  formDisabledCallback() { inside(); }
+  formResetCallback() { inside(); }
   connectedCallback() { inside(); }
   disconnectedCallback() { inside(); }
   adoptedCallback() { inside(); }

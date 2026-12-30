@@ -141,6 +141,7 @@ pub const Tag = enum(u8) {
     search,
     section,
     select,
+    slot,
     small,
     source,
     span,
@@ -218,7 +219,7 @@ pub const Node = struct {
     attrs: []Attr = &.{},
     /// Byte offset of the start tag in the source; `no_pos` for elements the parser made up.
     pos: u32 = no_pos,
-    /// The template whose contents this fragment is.
+    /// The template whose contents this fragment is, or the element whose shadow tree it tops.
     host: NodeId = none,
     /// Of the top of a tree outside any document: the document it belongs to.
     owner: NodeId = 0,
@@ -237,6 +238,33 @@ pub const ScriptState = packed struct {
     started: bool = false,
     /// A script set `async`, so it waits for those before it.
     in_order: bool = false,
+};
+
+const reserved = std.StaticStringMap(void).initComptime(.{
+    .{"annotation-xml"}, .{"color-profile"}, .{"font-face"}, .{"font-face-src"}, .{"font-face-uri"}, .{"font-face-format"}, .{"font-face-name"}, .{"missing-glyph"},
+});
+
+pub fn isCustomName(s: []const u8) bool {
+    if (s.len == 0 or !std.ascii.isLower(s[0]) or std.mem.indexOfScalar(u8, s, '-') == null or reserved.has(s)) return false;
+    for (s) |c| if (c <= ' ' or std.ascii.isUpper(c) or c == '/' or c == '>') return false;
+    return true;
+}
+
+/// The tree behind an element (DOM §4.8), kept by that element.
+pub const Shadow = struct {
+    /// A `fragment` whose `host` is the element.
+    root: NodeId,
+    /// Not to be had through `Element.shadowRoot`.
+    closed: bool = false,
+    /// Slots show what `assign()` gave them, whatever they are named.
+    manual: bool = false,
+    delegates_focus: bool = false,
+    clonable: bool = false,
+    serializable: bool = false,
+    /// From a `template` in the page's text, and no script has taken it over yet.
+    declared: bool = false,
+    /// `ElementInternals.shadowRoot` gives it.
+    internal: bool = false,
 };
 
 /// A node remembered from one event to the next, when it may be gone and its number reused.
@@ -270,7 +298,15 @@ pub const Direction = enum { none, forward, backward };
 /// States of elements that style rules ask for and the tree does not hold.
 pub const State = enum { valid, invalid, @"in-range", @"out-of-range", @"read-only", @"read-write", @"placeholder-shown", modal, defined, target };
 
-pub const Asks = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, id: NodeId, s: State) bool };
+pub const Asks = struct {
+    ctx: *anyopaque,
+    f: *const fn (ctx: *anyopaque, id: NodeId, s: State) bool,
+    /// `:state(name)` of a custom element.
+    named: *const fn (ctx: *anyopaque, id: NodeId, name: []const u8) bool,
+};
+
+/// Of a custom element that is a form control: what it was last told.
+pub const Associated = struct { form: Ref = .{}, disabled: bool = false };
 
 pub const xlink_uri = "http://www.w3.org/1999/xlink";
 
@@ -310,6 +346,12 @@ pub const Document = struct {
     controls: std.AutoHashMapUnmanaged(NodeId, Control) = .empty,
     /// The form of a control that the parser put outside of it, as in a table. Allocated from `heap`.
     owners: std.AutoHashMapUnmanaged(NodeId, NodeId) = .empty,
+    /// Custom elements that are form controls.
+    associated: std.AutoHashMapUnmanaged(NodeId, Associated) = .empty,
+    /// By the element they belong to. Allocated from `heap`.
+    shadows: std.AutoHashMapUnmanaged(NodeId, Shadow) = .empty,
+    /// What `assign()` put in each slot. Allocated from `heap`.
+    handed: std.AutoHashMapUnmanaged(NodeId, []Ref) = .empty,
     /// A `base` element was made at some time, so the tree must be asked for one.
     has_base: bool = false,
     asks: ?Asks = null,
@@ -578,6 +620,9 @@ pub const Document = struct {
                 if (c.value.value) |v| h.free(v);
                 if (c.value.complaint) |v| h.free(v);
             }
+            if (d.shadows.count() > 0) _ = d.shadows.remove(id);
+            if (d.associated.count() > 0) _ = d.associated.remove(id);
+            if (d.handed.fetchRemove(id)) |x| h.free(x.value);
             if (d.owners.count() > 0) {
                 _ = d.owners.remove(id);
                 if (n.tag == .form) {
@@ -597,8 +642,14 @@ pub const Document = struct {
         for (d.nodes.items, 0..) |*n, i| if (n.kind != .free) d.destroy(@intCast(i));
         d.controls.deinit(h);
         d.controls = .empty;
+        d.associated.deinit(h);
+        d.associated = .empty;
         d.owners.deinit(h);
         d.owners = .empty;
+        d.shadows.deinit(h);
+        d.shadows = .empty;
+        d.handed.deinit(h);
+        d.handed = .empty;
         d.heap = null;
     }
 
@@ -650,12 +701,16 @@ pub const Document = struct {
         return found;
     }
 
+    pub fn isAssociated(d: *const Document, id: NodeId) bool {
+        return d.associated.count() > 0 and d.associated.contains(id);
+    }
+
     pub fn isDisabled(d: *const Document, id: NodeId) bool {
         const n = d.get(id);
         if (n.kind != .element or n.ns != .html) return false;
         switch (n.tag) {
             .button, .input, .select, .textarea, .optgroup, .option, .fieldset => {},
-            else => return false,
+            else => if (!d.isAssociated(id)) return false,
         }
         if (d.attr(id, "disabled") != null) return true;
         if (n.tag == .option) {
@@ -763,18 +818,95 @@ pub const Document = struct {
         return null;
     }
 
-    /// Whether the node is in the page, not in a piece a script holds.
-    pub fn isConnected(d: *const Document, id: NodeId) bool {
+    // ---- shadow trees -----------------------------------------------------------------------------
+
+    /// The element whose shadow tree `id` tops; `none` for every other node.
+    pub fn hostOf(d: *const Document, id: NodeId) NodeId {
+        if (id == none) return none;
+        const n = d.get(id);
+        return if (n.kind == .fragment and n.host != none and d.get(n.host).content != id) n.host else none;
+    }
+
+    /// Whether `id` is an element that can have a shadow tree (DOM §4.9, "attach a shadow root").
+    pub fn mayHaveShadow(d: *const Document, id: NodeId) bool {
+        const n = d.get(id);
+        if (n.kind != .element or n.ns != .html) return false;
+        return switch (n.tag) {
+            .article, .aside, .blockquote, .body, .div, .footer, .h1, .h2, .h3, .h4, .h5, .h6, .header, .main, .nav, .p, .section, .span => true,
+            .other => isCustomName(n.data),
+            else => false,
+        };
+    }
+
+    /// Give `host`, which has none, an empty shadow tree.
+    pub fn addShadow(d: *Document, host: NodeId, s: Shadow) Error!NodeId {
+        const a = d.heap orelse d.arena;
+        try d.shadows.ensureUnusedCapacity(a, 1);
+        var own = s;
+        own.root = try d.create(.{ .kind = .fragment, .host = host });
+        d.shadows.putAssumeCapacity(host, own);
+        return own.root;
+    }
+
+    /// The top of the shadow tree of `id`; `none` without one.
+    pub fn shadowOf(d: *const Document, id: NodeId) NodeId {
+        if (d.shadows.count() == 0) return none;
+        return if (d.shadows.get(id)) |s| s.root else none;
+    }
+
+    /// The top of the tree `id` is in, which for a shadow tree is its root.
+    pub fn topOf(d: *const Document, id: NodeId) NodeId {
         var at = id;
         while (d.get(at).parent != none) : (d.walked()) at = d.get(at).parent;
-        return at == root;
+        return at;
+    }
+
+    /// The same, going on from a shadow tree to the one its element is in.
+    pub fn outermost(d: *const Document, id: NodeId) NodeId {
+        var at = d.topOf(id);
+        while (true) {
+            const h = d.hostOf(at);
+            if (h == none) return at;
+            d.walked();
+            at = d.topOf(h);
+        }
+    }
+
+    /// The parent, or the element a shadow tree belongs to.
+    pub fn parentOrHost(d: *const Document, id: NodeId) NodeId {
+        const p = d.get(id).parent;
+        return if (p != none) p else d.hostOf(id);
+    }
+
+    /// The next node in shadow-including tree order: the shadow tree of an element comes between
+    /// the element and its children. The tops of shadow trees are visited too.
+    pub fn nextInAll(d: *const Document, id: NodeId, top: NodeId) NodeId {
+        d.walked();
+        const s = d.shadowOf(id);
+        if (s != none) return s;
+        if (d.get(id).first != none) return d.get(id).first;
+        var n = id;
+        while (n != top and n != none) {
+            if (d.get(n).next != none) return d.get(n).next;
+            const p = d.get(n).parent;
+            if (p != none) {
+                n = p;
+                continue;
+            }
+            n = d.hostOf(n);
+            if (n != none and d.get(n).first != none) return d.get(n).first;
+        }
+        return none;
+    }
+
+    /// Whether the node is in the page, not in a piece a script holds.
+    pub fn isConnected(d: *const Document, id: NodeId) bool {
+        return d.outermost(id) == root;
     }
 
     /// The same for any document, such as one a script made.
     pub fn isInDocument(d: *const Document, id: NodeId) bool {
-        var at = id;
-        while (d.get(at).parent != none) : (d.walked()) at = d.get(at).parent;
-        return d.get(at).kind == .document;
+        return d.get(d.outermost(id)).kind == .document;
     }
 
     /// False for `none`, as callers ask about parents and siblings that may not be there.
@@ -867,6 +999,40 @@ test "numbers are used again, and a reference to a freed node finds nothing" {
         try testing.expectEqual(none, d.deref(r));
         try testing.expect(d.nodes.items.len <= 6 and i < 100);
     }
+}
+
+test "shadow trees are walked between an element and its children" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var d = try Document.init(arena.allocator());
+    d.heap = testing.allocator;
+    defer d.releaseHeap();
+    const host = try d.createElement(.html, "div");
+    const child = try d.createElement(.html, "b");
+    const after = try d.createElement(.html, "i");
+    const inner = try d.createElement(.html, "slot");
+    const s = try d.create(.{ .kind = .fragment, .host = host });
+    try d.shadows.put(testing.allocator, host, .{ .root = s });
+    d.append(Document.root, host);
+    d.append(Document.root, after);
+    d.append(host, child);
+    d.append(s, inner);
+    var seen: [5]NodeId = undefined;
+    var n = d.nextInAll(Document.root, Document.root);
+    for (&seen) |*x| {
+        x.* = n;
+        n = d.nextInAll(n, Document.root);
+    }
+    try testing.expectEqualSlices(NodeId, &.{ host, s, inner, child, after }, &seen);
+    try testing.expectEqual(none, n);
+    try testing.expectEqual(none, d.nextInAll(inner, s));
+    try testing.expectEqual(child, d.nextInTree(host, Document.root));
+    try testing.expect(d.isConnected(inner) and d.topOf(inner) == s);
+    // The contents of a template are no shadow tree, though they know their template too.
+    const t = try d.createElement(.html, "template");
+    d.append(Document.root, t);
+    try testing.expectEqual(none, d.hostOf(d.get(t).content));
+    try testing.expect(!d.isConnected(d.get(t).content));
 }
 
 test "the parser goes on writing where a script has written" {

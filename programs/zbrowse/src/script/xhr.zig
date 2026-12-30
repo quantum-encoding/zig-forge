@@ -455,7 +455,7 @@ fn documentOf(x: *Xhr) Error!Value {
     defer w.a.free(t.text);
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
-    x.made = try w.value(try markup.document(w, t.text));
+    x.made = try w.value(try markup.document(w, t.text, false));
     return x.made;
 }
 

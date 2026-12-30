@@ -1,8 +1,8 @@
 //! The WHATWG HTML tree builder (§13.2.6): tokens in, a `Document` out, with the same repairs
 //! to broken markup every browser makes. `noscript` holds real content unless scripts run.
 //!
-//! Left out: declarative shadow roots and `template for` patching (both need scripts to be
-//! useful), and parse-error reporting.
+//! Left out: `template for` patching, and parse-error reporting. Declarative shadow roots are made
+//! for pages whose scripts run; elsewhere they are templates like any other.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -35,6 +35,8 @@ pub const Options = struct {
     context: ?Context = null,
     /// Scripts run: `noscript` holds text, and `Parser.next` stops at the end of each script.
     scripting: bool = false,
+    /// `<template shadowrootmode>` gives its parent a shadow tree.
+    shadows: bool = false,
 };
 
 /// Parse `input` (UTF-8, LF line endings). The tree lives in `arena`; `gpa` holds scratch
@@ -163,11 +165,12 @@ pub const Parser = struct {
     skip_lf: bool = false,
     stopped: bool = false,
     scripting: bool = false,
+    shadows: bool = false,
     script: NodeId = none,
 
     /// `input` must outlive the parser.
     pub fn init(p: *Parser, doc: *Document, arena: Allocator, gpa: Allocator, input: []const u8, options: Options) Error!void {
-        p.* = .{ .doc = doc, .tok = tk.Tokenizer.init(arena, gpa, input), .arena = arena, .gpa = gpa, .scripting = options.scripting };
+        p.* = .{ .doc = doc, .tok = tk.Tokenizer.init(arena, gpa, input), .arena = arena, .gpa = gpa, .scripting = options.scripting, .shadows = options.shadows };
         errdefer p.deinit();
         doc.max_nodes = options.max_nodes;
         if (options.context) |c| try p.start(c);
@@ -369,7 +372,9 @@ pub const Parser = struct {
     }
 
     fn inTemplate(p: *const Parser) bool {
-        return p.onStack(.template) or (p.context != none and p.doc.isHtml(p.context, .template));
+        // What fills a shadow tree is part of the page.
+        for (p.stack.items) |id| if (p.doc.isHtml(id, .template) and p.doc.hostOf(p.node(id).content) == none) return true;
+        return (p.context != none and p.doc.isHtml(p.context, .template));
     }
 
     fn resetMode(p: *Parser) void {
@@ -872,7 +877,7 @@ pub const Parser = struct {
                     p.frameset_ok = false;
                     p.mode = .in_template;
                     try p.template_modes.append(p.gpa, .in_template);
-                    _ = try p.insertHtml(s);
+                    if (!try p.openShadow(s)) _ = try p.insertHtml(s);
                     return;
                 },
                 .head => return,
@@ -897,6 +902,35 @@ pub const Parser = struct {
         }
         p.pop();
         try p.switchAndReprocess(.after_head, t);
+    }
+
+    /// A template that stands for a shadow tree is not put into the page; what comes in it goes
+    /// into the tree. False when this one does not, or its parent cannot have one.
+    fn openShadow(p: *Parser, t: *const TagToken) Error!bool {
+        if (!p.shadows) return false;
+        const mode = attrOf(t, "shadowrootmode") orelse return false;
+        const closed = std.ascii.eqlIgnoreCase(mode, "closed");
+        if (!closed and !std.ascii.eqlIgnoreCase(mode, "open")) return false;
+        const host = if (p.stack.items.len == 1 and p.context != none) return false else p.current();
+        if (host == p.stack.items[0] or !p.doc.mayHaveShadow(host) or p.doc.shadowOf(host) != none) return false;
+        const root = try p.doc.addShadow(host, .{
+            .root = none,
+            .closed = closed,
+            .manual = std.ascii.eqlIgnoreCase(attrOf(t, "shadowrootslotassignment") orelse "", "manual"),
+            .delegates_focus = attrOf(t, "shadowrootdelegatesfocus") != null,
+            .clonable = attrOf(t, "shadowrootclonable") != null,
+            .serializable = attrOf(t, "shadowrootserializable") != null,
+            .declared = true,
+            .internal = true,
+        });
+        const id = try p.doc.create(.{ .kind = .element, .tag = .template, .data = t.name, .pos = t.pos, .content = root });
+        try p.stack.append(p.gpa, id);
+        return true;
+    }
+
+    fn attrOf(t: *const TagToken, name: []const u8) ?[]const u8 {
+        for (t.attrs) |a| if (a.ns == .none and std.mem.eql(u8, a.name, name)) return a.value;
+        return null;
     }
 
     fn popTemplate(p: *Parser) void {

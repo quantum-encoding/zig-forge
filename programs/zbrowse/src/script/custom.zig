@@ -1,4 +1,4 @@
-//! Custom elements (HTML §4.13), without shadow trees and without customized built-in elements.
+//! Custom elements (HTML §4.13), without customized built-in elements.
 //!
 //! A change queues its reactions with the elements concerned. They run when the whole call that made
 //! the change is through (`reacting`), or in a microtask when the browser made it: no script ever
@@ -20,7 +20,21 @@ const Error = bind.Error;
 const NodeId = dom.NodeId;
 const none = dom.none;
 
-const Callback = enum { connectedCallback, disconnectedCallback, adoptedCallback, attributeChangedCallback };
+const Callback = enum {
+    connectedCallback,
+    disconnectedCallback,
+    adoptedCallback,
+    attributeChangedCallback,
+    // Looked at only when the class says `formAssociated`.
+    formAssociatedCallback,
+    formResetCallback,
+    formDisabledCallback,
+    formStateRestoreCallback,
+
+    fn isOfForms(c: Callback) bool {
+        return @intFromEnum(c) >= @intFromEnum(Callback.formAssociatedCallback);
+    }
+};
 
 pub const Definition = struct {
     name: []const u8,
@@ -28,8 +42,26 @@ pub const Definition = struct {
     callbacks: std.EnumArray(Callback, Value) = .initFill(.undefined),
     /// Names of the attributes to be told of.
     observed: []const []const u8 = &.{},
+    /// `disabledFeatures` has "shadow".
+    no_shadow: bool = false,
+    /// The same of "internals".
+    no_internals: bool = false,
+    /// Its elements are form controls.
+    form_associated: bool = false,
     /// Elements being upgraded, one inside the other; `none` once the constructor has had it.
     stack: std.ArrayList(NodeId) = .empty,
+
+    /// Take the callbacks from the prototype of the class. Rooted.
+    fn look(d: *Definition, rt: *Runtime, proto: Value, of_forms: bool) Error!void {
+        for (std.enums.values(Callback)) |k| {
+            if (k.isOfForms() != of_forms) continue;
+            const v = try bind.member(rt, proto, @tagName(k));
+            if (v == .undefined) continue;
+            if (!v.isCallable()) return rt.throwType("'{t}' is not a function", .{k});
+            try rt.rootValue(v);
+            d.callbacks.set(k, v);
+        }
+    }
 };
 
 pub const Registry = struct {
@@ -388,10 +420,59 @@ fn upgrade(w: *World, id: NodeId, d: *Definition) Error!void {
     if (made != null and made.? == x.base.object) {
         x.custom_failed = false;
         x.custom = d;
+        if (d.form_associated) {
+            try associate(w, id);
+            try noteForm(w, id);
+        }
         return;
     }
     while (next(&w.custom, x.base.object)) |_| {}
     if (made != null) try typeError(w, "The constructor of '{s}' returned another object", d.name);
+}
+
+// ---- form controls ----------------------------------------------------------------------------------------
+
+fn associate(w: *World, id: NodeId) Error!void {
+    const g = try w.doc.associated.getOrPut(w.doc.heap.?, id);
+    if (!g.found_existing) g.value_ptr.* = .{};
+}
+
+/// Queue what a control is to be told of its form and of being switched off.
+fn noteForm(w: *World, id: NodeId) Error!void {
+    const d = w.doc;
+    const c = customAt(w, id) orelse return;
+    const form = d.ref(@import("forms.zig").formOf(d, id));
+    const off = d.isDisabled(id);
+    const x = d.associated.getPtr(id) orelse return;
+    const was = x.*;
+    x.* = .{ .form = form, .disabled = off };
+    const m = w.rt.heap.mark();
+    defer w.rt.heap.release(m);
+    if (d.deref(was.form) != d.deref(form)) {
+        const v = try w.value(d.deref(form));
+        try w.rt.rootValue(v);
+        try enqueue(w, id, c, .formAssociatedCallback, &.{v});
+    }
+    if (was.disabled != off) try enqueue(w, id, c, .formDisabledCallback, &.{.{ .bool = off }});
+}
+
+/// The tree or an attribute has changed: controls may have another form, or be switched on or off.
+pub fn noteForms(w: *World) Error!void {
+    const d = w.doc;
+    if (d.associated.count() == 0) return;
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    var it = d.associated.keyIterator();
+    while (it.next()) |k| {
+        try w.rt.tick(4);
+        try w.pins.append(w.a, k.*);
+    }
+    const n = w.pins.items.len;
+    for (m..n) |i| try noteForm(w, w.pins.items[i]);
+}
+
+pub fn formReset(w: *World, id: NodeId) Error!void {
+    try enqueue(w, id, customAt(w, id) orelse return, .formResetCallback, &.{});
 }
 
 /// All custom elements from `first` to `last` and below, pinned.
@@ -400,7 +481,7 @@ fn gather(w: *World, first: NodeId, last: NodeId) Error!void {
     var top = first;
     while (top != none) : (top = if (top == last) none else d.get(top).next) {
         var x = top;
-        while (x != none) : (x = d.nextInTree(x, top)) {
+        while (x != none) : (x = d.nextInAll(x, top)) {
             try w.rt.tick(1);
             if (definitionFor(w, x) != null) _ = try w.pin(x);
         }
@@ -526,24 +607,21 @@ pub fn construct(rt: *Runtime, c: *const Call) Error!Value {
         const x = try w.wrap(at.*);
         at.* = none;
         _ = try x.base.object.setProto(rt, proto);
+        x.begun = true;
+        // It can be asked about as a control while its constructor still runs.
+        if (d.form_associated) try associate(w, x.id);
         return .{ .object = x.base.object };
     }
     const id = try w.pin(try node.grow(w, w.doc.createElement(.html, d.name)));
     const x = try w.wrap(id);
     _ = try x.base.object.setProto(rt, proto);
     x.custom = d;
+    x.begun = true;
+    if (d.form_associated) try associate(w, id);
     return .{ .object = x.base.object };
 }
 
-const reserved = std.StaticStringMap(void).initComptime(.{
-    .{"annotation-xml"}, .{"color-profile"}, .{"font-face"}, .{"font-face-src"}, .{"font-face-uri"}, .{"font-face-format"}, .{"font-face-name"}, .{"missing-glyph"},
-});
-
-fn isName(s: []const u8) bool {
-    if (s.len == 0 or !std.ascii.isLower(s[0]) or std.mem.indexOfScalar(u8, s, '-') == null or reserved.has(s)) return false;
-    for (s) |c| if (c <= ' ' or std.ascii.isUpper(c) or c == '/' or c == '>') return false;
-    return true;
-}
+pub const isName = dom.isCustomName;
 
 const One = struct { world: *World, object: *js.Object = undefined };
 
@@ -569,13 +647,7 @@ fn define(rt: *Runtime, c: *const Call) Error!Value {
         const proto = try f.object.get(rt, rt.key(.prototype));
         if (proto != .object) return rt.throwType("The constructor's prototype is not an object", .{});
         try rt.rootValue(proto);
-        for (std.enums.values(Callback)) |k| {
-            const v = try bind.member(rt, proto, @tagName(k));
-            if (v == .undefined) continue;
-            if (!v.isCallable()) return rt.throwType("'{t}' is not a function", .{k});
-            try rt.rootValue(v);
-            d.callbacks.set(k, v);
-        }
+        try d.look(rt, proto, false);
         if (d.callbacks.get(.attributeChangedCallback) != .undefined) {
             const names = try bind.member(rt, f, "observedAttributes");
             if (names != .undefined) {
@@ -591,6 +663,20 @@ fn define(rt: *Runtime, c: *const Call) Error!Value {
                 d.observed = out;
             }
         }
+        const without = try bind.member(rt, f, "disabledFeatures");
+        if (without != .undefined) {
+            var list: std.ArrayList(Value) = .empty;
+            defer list.deinit(w.a);
+            try bind.sequence(rt, without, &list);
+            for (list.items) |v| {
+                const s = try bind.text(rt, v);
+                defer s.deinit();
+                if (std.mem.eql(u8, s.s, "shadow")) d.no_shadow = true;
+                if (std.mem.eql(u8, s.s, "internals")) d.no_internals = true;
+            }
+        }
+        d.form_associated = rt.toBoolean(try bind.member(rt, f, "formAssociated"));
+        if (d.form_associated) try d.look(rt, proto, true);
     }
     try r.list.append(w.a, d);
     // `reacting` leaves out the page's first definition.
@@ -616,7 +702,7 @@ const Ask = enum { get, getName, whenDefined, upgrade };
 fn ask(rt: *Runtime, c: *const Call) Error!Value {
     const w = (try bind.self(One, rt, c)).world;
     const r = &w.custom;
-    const what: Ask = @fromBackingInt(@intCast(c.native().magic));
+    const what: Ask = @enumFromInt(c.native().magic);
     try bind.need(rt, c, 1);
     switch (what) {
         .getName => {
@@ -654,9 +740,9 @@ pub const interfaces = [_]bind.Interface{.{
     .id = .CustomElementRegistry,
     .methods = &.{
         .{ .name = "define", .f = define, .len = 2 },
-        .{ .name = "get", .f = ask, .len = 1, .magic = @backingInt(Ask.get) },
-        .{ .name = "getName", .f = ask, .len = 1, .magic = @backingInt(Ask.getName) },
-        .{ .name = "whenDefined", .f = ask, .len = 1, .magic = @backingInt(Ask.whenDefined) },
-        .{ .name = "upgrade", .f = ask, .len = 1, .magic = @backingInt(Ask.upgrade) },
+        .{ .name = "get", .f = ask, .len = 1, .magic = @intFromEnum(Ask.get) },
+        .{ .name = "getName", .f = ask, .len = 1, .magic = @intFromEnum(Ask.getName) },
+        .{ .name = "whenDefined", .f = ask, .len = 1, .magic = @intFromEnum(Ask.whenDefined) },
+        .{ .name = "upgrade", .f = ask, .len = 1, .magic = @intFromEnum(Ask.upgrade) },
     },
 }};

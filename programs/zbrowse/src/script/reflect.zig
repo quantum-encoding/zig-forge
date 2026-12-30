@@ -62,6 +62,13 @@ const aria = blk: {
     break :blk found;
 };
 
+pub const aria_names = blk: {
+    var out: [aria.len][]const u8 = undefined;
+    for (aria, &out) |r, *n| n.* = r.name;
+    const found = out;
+    break :blk found;
+};
+
 const cross_origin: Kind = .nullable;
 const referrer: Kind = .{ .one_of = .{ .of = &.{ "", "no-referrer", "no-referrer-when-downgrade", "same-origin", "origin", "strict-origin", "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url" } } };
 const own_method: Kind = .{ .one_of = .{ .of = &.{ "get", "post", "dialog" }, .missing = "" } };

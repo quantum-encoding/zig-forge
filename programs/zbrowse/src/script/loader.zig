@@ -79,7 +79,7 @@ const Script = struct {
 
 /// What a module is made of. The key of one that is not JavaScript ends in `#` and its kind; of any
 /// other it is the address without a fragment, so they never meet, and all lead to the same file.
-const Made = enum { javascript, json, text };
+const Made = enum { javascript, json, text, css };
 
 /// One module of the page, by its address and kind.
 const Entry = struct {
@@ -411,7 +411,7 @@ pub fn execute(w: *World, s: *Script) Error!void {
         } else try run(w, e.module.?);
     } else if (!missing) {
         const outer = w.current_script;
-        w.current_script = w.doc.ref(wrap.id);
+        w.current_script = if (@import("shadow.zig").isInShadow(w.doc, wrap.id)) .{} else w.doc.ref(wrap.id);
         defer w.current_script = outer;
         w.depth += 1;
         _ = w.runSource(s.source, s.url, s.line, if (s.url.len > 0) bare(s.url) else s.base) catch |e| {
@@ -501,7 +501,7 @@ fn rejected(rt: *Runtime, c: *const Call) Error!Value {
 /// What the module of this kind at `u` goes by. Null for a kind that is not known.
 fn keyOf(w: *World, a: std.mem.Allocator, u: []const u8, kind: ?*js.string.String) Error!?[]const u8 {
     const k = kind orelse return bare(u);
-    for ([_]Made{ .json, .text }) |m| if ((try k.view(w.rt)).eqlAscii(@tagName(m))) return try std.mem.concat(a, u8, &.{ bare(u), "#", @tagName(m) });
+    for ([_]Made{ .json, .text, .css }) |m| if ((try k.view(w.rt)).eqlAscii(@tagName(m))) return try std.mem.concat(a, u8, &.{ bare(u), "#", @tagName(m) });
     return null;
 }
 
@@ -562,6 +562,7 @@ fn moduleCame(w: *World, a: Value, answer: *const host.Answer) Error!void {
     const why = failureOf(answer, e.integrity) orelse @as(?[]const u8, switch (e.made()) {
         .javascript => if (!isJavaScript("", if (kind) |k| k.essence else "")) "The answer is not JavaScript by its Content-Type" else null,
         .json => if (!mime.isJson(kind)) "The answer is not JSON by its Content-Type" else null,
+        .css => if (!mime.isEssence(kind, "text/css")) "The answer is not CSS by its Content-Type" else null,
         .text => null,
     });
     if (why) |x| {
@@ -577,11 +578,13 @@ fn moduleCame(w: *World, a: Value, answer: *const host.Answer) Error!void {
     try settle(w);
 }
 
-fn parse(rt: *Runtime, made: Made, s: *js.string.String) Error!*js.Module {
-    const m = try switch (made) {
+fn parse(w: *World, e: *const Entry, s: *js.string.String, source: []const u8) Error!*js.Module {
+    const rt = w.rt;
+    const m = try switch (e.made()) {
         .javascript => js.module.compile(rt, s),
         .json => js.module.json(rt, s),
         .text => js.module.fixed(rt, .str(s)),
+        .css => js.module.fixed(rt, try @import("cssom.zig").ofText(w, source, e.base())),
     };
     try js.module.checkAttributes(rt, m);
     return m;
@@ -592,7 +595,7 @@ fn compile(w: *World, e: *Entry, source: []const u8, line: u32) Error!void {
     const s = try js.string.fromUtf8(rt, source);
     try rt.heap.root(&s.cell);
     try w.addScript(s, if (w.loader.modules.get(e.url) == e) e.base() else "", line, e.base());
-    const m = parse(rt, e.made(), s) catch |x| {
+    const m = parse(w, e, s, source) catch |x| {
         if (x != error.Throw) return x;
         e.failure = try rt.catchValue();
         e.is_syntax = true;

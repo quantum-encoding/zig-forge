@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const dom = @import("../html/dom.zig");
+const Flat = @import("../html/flat.zig").Flat;
 const tk = @import("tokenizer.zig");
 const values = @import("values.zig");
 const props = @import("props.zig");
@@ -324,7 +325,8 @@ pub const Styles = struct {
     gaps: std.StringArrayHashMapUnmanaged(Gap) = .empty,
     /// A `style` attribute may use shares of a container, as `50cqw` is.
     container_units: bool = false,
-
+    /// The tree that was styled.
+    flat: Flat,
 
     pub const SvgKey = struct { instance: u32, node: NodeId };
     pub const Shown = struct { instance: u32, node: NodeId };
@@ -367,9 +369,13 @@ const Origin = enum(u8) { ua, author };
 const Matched = struct {
     rule: *const sheet.Rule,
     origin: Origin,
+    /// How the tree the rule is from lies to that of the element: 0 is its own, more is further
+    /// out. Among normal declarations the outer tree wins, among important ones the inner.
+    out: i16 = 0,
 
     fn before(_: void, a: Matched, b: Matched) bool {
         if (a.origin != b.origin) return @intFromEnum(a.origin) < @intFromEnum(b.origin);
+        if (a.out != b.out) return a.out < b.out;
         if (a.rule.layer != b.rule.layer) return a.rule.layer < b.rule.layer;
         return tie(a, b);
     }
@@ -377,6 +383,7 @@ const Matched = struct {
     /// The order among `!important` declarations: earlier layers win.
     fn beforeImportant(_: void, a: Matched, b: Matched) bool {
         if (a.origin != b.origin) return @intFromEnum(a.origin) > @intFromEnum(b.origin);
+        if (a.out != b.out) return a.out > b.out;
         if (a.rule.layer != b.rule.layer) return a.rule.layer > b.rule.layer;
         return tie(a, b);
     }
@@ -393,12 +400,22 @@ const Index = struct {
     by_class: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
     by_tag: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
     rest: std.ArrayList(u32) = .empty,
+    /// Rules for the element whose shadow tree the sheets are in, for what is assigned to its
+    /// slots, and for parts of the shadow trees of elements in it.
+    host: std.ArrayList(u32) = .empty,
+    slotted: std.ArrayList(u32) = .empty,
+    part: std.ArrayList(u32) = .empty,
     rules: []const sheet.Rule,
 
     fn build(a: Allocator, rules: []const sheet.Rule, quirks: bool) Allocator.Error!Index {
         var ix: Index = .{ .rules = rules };
         for (rules, 0..) |*r, i| {
+            if (r.selector.across) |x| {
+                try (if (x.kind == .part) &ix.part else &ix.slotted).append(a, @intCast(i));
+                continue;
+            }
             const c = r.selector.compounds[r.selector.compounds.len - 1];
+            if (r.selector.compounds.len == 1 and forHost(c.simples)) try ix.host.append(a, @intCast(i));
             var id: ?[]const u8 = null;
             var class: ?[]const u8 = null;
             var tag: ?[]const u8 = null;
@@ -424,6 +441,15 @@ const Index = struct {
             try list.append(a, @intCast(i));
         }
         return ix;
+    }
+
+    fn forHost(simples: []const selector.Simple) bool {
+        for (simples) |s| switch (s) {
+            .host, .host_context => return true,
+            .is => |l| for (l) |c| if (c.compounds.len == 1 and forHost(c.compounds[0].simples)) return true,
+            else => {},
+        };
+        return false;
     }
 
     fn slot(a: Allocator, m: *std.StringHashMapUnmanaged(std.ArrayList(u32)), key: []const u8) Allocator.Error!*std.ArrayList(u32) {
@@ -473,10 +499,106 @@ const Engine = struct {
     within: []NodeId,
     sizes: *const Sizes,
     has_queries: bool,
+    /// The sheets of each shadow tree that has any, by its root.
+    inner: std.AutoHashMapUnmanaged(NodeId, *const Index) = .empty,
+    /// The top of the tree each node styled so far is in. Empty without shadow trees.
+    tops: []NodeId = &.{},
 
     fn deinit(e: *Engine) void {
         for (&e.matched) |*l| l.deinit(e.gpa);
         e.shared.deinit(e.gpa);
+    }
+
+    /// The page's rules for an element, those of other trees included.
+    fn collectAuthor(e: *Engine, id: NodeId) Allocator.Error!void {
+        const d = e.doc;
+        if (!e.out.flat.active) return e.collect(&e.author, .author, id);
+        defer e.m.host = dom.none;
+        const parent = d.get(id).parent;
+        const top = if (parent == dom.none) dom.Document.root else if (d.get(parent).kind == .element) e.tops[parent] else parent;
+        e.tops[id] = top;
+        if (e.sheetsOf(top)) |ix| {
+            e.m.host = d.hostOf(top);
+            try e.collect(ix, .author, id);
+        }
+        const own = d.shadowOf(id);
+        if (own != dom.none) if (e.inner.get(own)) |ix| {
+            e.m.host = id;
+            for (ix.host.items) |i| if (e.m.matches(&ix.rules[i].selector, id)) try e.took(&ix.rules[i], ix.rules[i].selector.pseudo, .author, std.math.minInt(i16));
+        };
+        var out: i16 = 0;
+        var at = e.out.flat.slot_of.get(id);
+        while (at) |s| : (at = e.out.flat.slot_of.get(s)) {
+            out -|= 1;
+            const ix = e.sheetsOf(e.tops[s]) orelse continue;
+            e.m.host = d.hostOf(e.tops[s]);
+            try e.reach(ix, ix.slotted.items, id, s, out);
+        }
+        try e.collectParts(id);
+    }
+
+    fn sheetsOf(e: *const Engine, top: NodeId) ?*const Index {
+        return if (top == dom.Document.root) &e.author else e.inner.get(top);
+    }
+
+    fn reach(e: *Engine, ix: *const Index, list: []const u32, id: NodeId, via: NodeId, out: i16) Allocator.Error!void {
+        for (list) |i| {
+            const r = &ix.rules[i];
+            if (e.m.reaches(&r.selector, id, via)) try e.took(r, r.selector.across.?.pseudo, .author, out);
+        }
+    }
+
+    /// Rules for `::part()`, from the tree around the element's own and, where `exportparts`
+    /// passes the names on, from those further out.
+    fn collectParts(e: *Engine, id: NodeId) Allocator.Error!void {
+        const d = e.doc;
+        var buf: [16][]const u8 = undefined;
+        var names = words(d.attr(id, "part") orelse return, &buf);
+        var top = e.tops[id];
+        var out: i16 = 0;
+        while (names.len > 0) {
+            const host = d.hostOf(top);
+            if (host == dom.none) return;
+            top = e.tops[host];
+            out +|= 1;
+            if (e.sheetsOf(top)) |ix| {
+                e.m.host = d.hostOf(top);
+                for (ix.part.items) |i| {
+                    const r = &ix.rules[i];
+                    const all = for (r.selector.across.?.names) |want| {
+                        for (names) |n| {
+                            if (std.mem.eql(u8, n, want)) break;
+                        } else break false;
+                    } else true;
+                    if (all and e.m.reaches(&r.selector, id, host)) try e.took(r, r.selector.across.?.pseudo, .author, out);
+                }
+            }
+            var next: [16][]const u8 = undefined;
+            var n: usize = 0;
+            var it = std.mem.splitScalar(u8, d.attr(host, "exportparts") orelse return, ',');
+            while (it.next()) |x| {
+                const colon = std.mem.indexOfScalar(u8, x, ':') orelse x.len;
+                const inner = std.mem.trim(u8, x[0..colon], " \t\n\x0c\r");
+                const outer = if (colon == x.len) inner else std.mem.trim(u8, x[colon + 1 ..], " \t\n\x0c\r");
+                for (names) |k| if (n < next.len and outer.len > 0 and std.mem.eql(u8, k, inner)) {
+                    next[n] = outer;
+                    n += 1;
+                    break;
+                };
+            }
+            @memcpy(buf[0..n], next[0..n]);
+            names = buf[0..n];
+        }
+    }
+
+    fn words(s: []const u8, buf: *[16][]const u8) []const []const u8 {
+        var n: usize = 0;
+        var it = std.mem.tokenizeAny(u8, s, " \t\n\x0c\r");
+        while (it.next()) |x| if (n < buf.len) {
+            buf[n] = x;
+            n += 1;
+        };
+        return buf[0..n];
     }
 
     fn collect(e: *Engine, ix: *const Index, origin: Origin, id: NodeId) Allocator.Error!void {
@@ -497,21 +619,24 @@ const Engine = struct {
     fn test_(e: *Engine, ix: *const Index, list: []const u32, origin: Origin, id: NodeId) Allocator.Error!void {
         for (list) |i| {
             const r = &ix.rules[i];
-            if (!e.m.matches(&r.selector, id)) continue;
-            const which: usize = switch (r.selector.pseudo) {
-                .none => 0,
-                .before => 1,
-                .after => 2,
-                .marker => 3,
-                else => continue,
-            };
-            if (r.container) |q| {
-                // Whether an element is its own `::before`'s container is known once it has a
-                // style, so those rules wait.
-                if (which == 0 and !e.answers(q, e.around)) continue;
-            }
-            try e.matched[which].append(e.gpa, .{ .rule = r, .origin = origin });
+            if (e.m.matches(&r.selector, id)) try e.took(r, r.selector.pseudo, origin, 0);
         }
+    }
+
+    fn took(e: *Engine, r: *const sheet.Rule, pseudo: selector.PseudoElement, origin: Origin, out: i16) Allocator.Error!void {
+        const which: usize = switch (pseudo) {
+            .none => 0,
+            .before => 1,
+            .after => 2,
+            .marker => 3,
+            else => return,
+        };
+        if (r.container) |q| {
+            // Whether an element is its own `::before`'s container is known once it has a
+            // style, so those rules wait.
+            if (which == 0 and !e.answers(q, e.around)) return;
+        }
+        try e.matched[which].append(e.gpa, .{ .rule = r, .origin = origin, .out = out });
     }
 
     // ---- containers ------------------------------------------------------------------------------
@@ -569,10 +694,10 @@ const Engine = struct {
     fn element(e: *Engine, id: NodeId, parent: *const Style) Allocator.Error!*const Style {
         for (&e.matched) |*l| l.clearRetainingCapacity();
         e.node = id;
-        e.around = e.containerFrom(e.doc.get(id).parent);
+        e.around = e.containerFrom(e.out.flat.parent(id));
         e.within[id] = e.around;
         try e.collect(&e.ua, .ua, id);
-        try e.collect(&e.author, .author, id);
+        try e.collectAuthor(id);
         const n = e.doc.get(id);
 
         var hints: std.ArrayList(Decl) = .empty;
@@ -705,16 +830,19 @@ const Engine = struct {
                 ua_done = true;
                 for (hints) |*d| try e.offer(&w, d, s.vars);
             }
-            for (x.rule.decls) |*d| if (!d.important) try e.offer(&w, d, s.vars);
+            if (x.out <= 0) for (x.rule.decls) |*d| if (!d.important) try e.offer(&w, d, s.vars);
         }
         if (!ua_done) for (hints) |*d| try e.offer(&w, d, s.vars);
         for (inline_decls) |*d| if (!d.important) try e.offer(&w, d, s.vars);
+        for (list) |x| if (x.out > 0) for (x.rule.decls) |*d| if (!d.important) try e.offer(&w, d, s.vars);
         if (important) {
             const copy = try e.gpa.dupe(Matched, list);
             defer e.gpa.free(copy);
             std.mem.sort(Matched, copy, {}, Matched.beforeImportant);
-            for (copy) |x| for (x.rule.decls) |*d| if (d.important) try e.offer(&w, d, s.vars);
+            // The browser's own come last of all, those of inner trees after the style attribute.
+            for (copy) |x| if (x.origin == .author and x.out >= 0) for (x.rule.decls) |*d| if (d.important) try e.offer(&w, d, s.vars);
             for (inline_decls) |*d| if (d.important) try e.offer(&w, d, s.vars);
+            for (copy) |x| if (x.origin == .ua or x.out < 0) for (x.rule.decls) |*d| if (d.important) try e.offer(&w, d, s.vars);
         }
 
         s.animated = w.animated;
@@ -1186,21 +1314,27 @@ fn rootElement(doc: *const Document) NodeId {
     return dom.none;
 }
 
-/// Compute the style of every element. `rules` are the page's own; `ua_dark` gives the
-/// browser's default colours their dark values.
-pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *const sheet.Rules, ua_dark: bool, chooser: ?Chooser, sizes: *const Sizes) Allocator.Error!Styles {
+/// The sheets of a shadow tree. Trees with the same sheets share their rules.
+pub const Scope = struct { root: NodeId, rules: *const sheet.Rules };
+
+fn indexOf(arena: Allocator, rules: *const sheet.Rules, quirks: bool) Allocator.Error!Index {
+    const own = try arena.dupe(sheet.Rule, rules.list.items);
+    const ranks = try rules.layerRanks(arena);
+    for (own) |*x| if (x.layer != sheet.unlayered) {
+        x.layer = ranks[x.layer];
+    };
+    return Index.build(arena, own, quirks);
+}
+
+/// Compute the style of every element. `rules` are the page's own, `scopes` those of its shadow
+/// trees; `ua_dark` gives the browser's default colours their dark values.
+pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *const sheet.Rules, scopes: []const Scope, ua_dark: bool, chooser: ?Chooser, sizes: *const Sizes) Allocator.Error!Styles {
     var env = rules.env;
     env.dark = ua_dark;
     var ua = sheet.Rules.init(arena, gpa, env);
     defer ua.list.deinit(gpa);
     try ua.add(ua_text, sheet.unlayered, false);
     const ua_rules = try arena.dupe(sheet.Rule, ua.list.items);
-    const author = try arena.dupe(sheet.Rule, rules.list.items);
-    const ranks = try rules.layerRanks(arena);
-    for (author) |*x| if (x.layer != sheet.unlayered) {
-        x.layer = ranks[x.layer];
-    };
-
     const of = try arena.alloc(?*const Style, doc.nodes.items.len);
     @memset(of, null);
     const within = try arena.alloc(NodeId, doc.nodes.items.len);
@@ -1212,17 +1346,33 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
         .doc = doc,
         .env = rules.env,
         .ua = try Index.build(arena, ua_rules, false),
-        .author = try Index.build(arena, author, quirks),
+        .author = try indexOf(arena, rules, quirks),
         .m = try selector.Matcher.init(arena, doc),
         .registered = &rules.registered,
         .chooser = chooser,
         .sizes = sizes,
         .within = within,
         .has_queries = rules.uses_container,
-        .out = .{ .of = of },
+        .out = .{ .of = of, .flat = try Flat.build(arena, doc) },
         .root = &Style.initial,
     };
     defer e.deinit();
+    if (e.out.flat.active) {
+        e.tops = try arena.alloc(NodeId, doc.nodes.items.len);
+        @memset(e.tops, Document.root);
+        var made: std.AutoHashMapUnmanaged(*const sheet.Rules, *const Index) = .empty;
+        for (scopes) |s| {
+            const g = try made.getOrPut(arena, s.rules);
+            if (!g.found_existing) {
+                const ix = try arena.create(Index);
+                ix.* = try indexOf(arena, s.rules, quirks);
+                g.value_ptr.* = ix;
+            }
+            try e.inner.put(arena, s.root, g.value_ptr.*);
+            e.has_queries = e.has_queries or s.rules.uses_container;
+        }
+    }
+    const flat = &e.out.flat;
 
     const root = rootElement(doc);
     if (root == dom.none) return e.out;
@@ -1232,7 +1382,7 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
         const n = doc.get(id);
         var descend = false;
         if (n.kind == .element) {
-            const parent: *const Style = if (id == root) &Style.initial else e.out.of[n.parent].?;
+            const parent: *const Style = if (id == root) &Style.initial else e.out.of[flat.parent(id)].?;
             const s = try e.element(id, parent);
             e.out.of[id] = s;
             if (id == root) e.root = s;
@@ -1248,16 +1398,16 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
                 descend = false;
             }
         }
-        if (descend and n.first != dom.none) {
-            id = n.first;
+        if (descend and flat.first(id) != dom.none) {
+            id = flat.first(id);
             depth += 1;
             continue;
         }
-        while (id != root and doc.get(id).next == dom.none) {
-            id = doc.get(id).parent;
+        while (id != root and flat.next(id) == dom.none) {
+            id = flat.parent(id);
             depth -= 1;
         }
-        id = if (id == root) dom.none else doc.get(id).next;
+        id = if (id == root) dom.none else flat.next(id);
     }
     return e.out;
 }
@@ -1824,7 +1974,7 @@ const Tester = struct {
         var rules = sheet.Rules.init(a, testing.allocator, .{});
         defer rules.deinit();
         try rules.add(css, sheet.unlayered, false);
-        t.styles = try compute(a, testing.allocator, &t.doc, &rules, false, null, &no_sizes);
+        t.styles = try compute(a, testing.allocator, &t.doc, &rules, &.{}, false, null, &no_sizes);
         return t;
     }
 
@@ -1880,7 +2030,7 @@ test "container queries go by the containers around each element" {
     var rules = sheet.Rules.init(t.arena.allocator(), testing.allocator, .{});
     defer rules.deinit();
     try rules.add(css, sheet.unlayered, false);
-    t.styles = try compute(t.arena.allocator(), testing.allocator, &t.doc, &rules, false, null, &sizes);
+    t.styles = try compute(t.arena.allocator(), testing.allocator, &t.doc, &rules, &.{}, false, null, &sizes);
     // 500 px of body, 220 of p, 100 by 50 of b.
     try testing.expectEqual(@as(f32, 1), t.get(.p).width.px);
     try testing.expect(t.get(.b).width.isAuto() and t.get(.i).width.isAuto());

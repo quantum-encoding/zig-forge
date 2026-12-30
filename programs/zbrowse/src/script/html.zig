@@ -30,7 +30,7 @@ fn dialog(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
     const open = w.doc.attr(id, "open") != null;
-    switch (@as(Dialog, @fromBackingInt(@intCast(c.native().magic)))) {
+    switch (@as(Dialog, @enumFromInt(c.native().magic))) {
         .show, .showModal => |how| {
             if (open) return if (how == .show) .undefined else exception.throw(w, .InvalidStateError, "The dialog is already open", .{});
             if (how == .showModal and !w.doc.isConnected(id)) return exception.throw(w, .InvalidStateError, "The dialog is not in a document", .{});
@@ -150,7 +150,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
     const d = w.doc;
-    switch (@as(Act, @fromBackingInt(@intCast(c.native().magic)))) {
+    switch (@as(Act, @enumFromInt(c.native().magic))) {
         .click => {
             // A click handler that clicks its own element would never end.
             const x = try w.wrap(id);
@@ -262,8 +262,8 @@ fn innerText(rt: *Runtime, c: *const Call) Error!Value {
 
 /// SVG 2 §3.4 and Appendix G, what is only there to be referred to.
 const never_rendered = std.StaticStringMap(void).initComptime(.{
-    .{"clipPath"}, .{"defs"},           .{"desc"},   .{"linearGradient"}, .{"marker"}, .{"mask"},   .{"metadata"},
-    .{"pattern"},  .{"radialGradient"}, .{"script"}, .{"stop"},           .{"style"},  .{"symbol"}, .{"title"},
+    .{"clipPath"}, .{"defs"},     .{"desc"},    .{"linearGradient"}, .{"marker"}, .{"mask"},   .{"metadata"},
+    .{"pattern"},  .{"radialGradient"}, .{"script"}, .{"stop"},     .{"style"},  .{"symbol"}, .{"title"},
 });
 
 const Text = struct {
@@ -401,8 +401,8 @@ pub const for_elements = blk: {
 
 /// Of HTML and SVG elements alike.
 pub const for_all = [_]bind.Attribute{.{ .name = "tabIndex", .get = tabIndex, .set = setTabIndex }};
-pub const methods_for_all = [_]bind.Method{ .{ .name = "focus", .f = act, .magic = @backingInt(Act.focus) }, .{ .name = "blur", .f = act, .magic = @backingInt(Act.blur) } };
-pub const methods_for_elements = [_]bind.Method{.{ .name = "click", .f = act, .magic = @backingInt(Act.click) }};
+pub const methods_for_all = [_]bind.Method{ .{ .name = "focus", .f = act, .magic = @intFromEnum(Act.focus) }, .{ .name = "blur", .f = act, .magic = @intFromEnum(Act.blur) } };
+pub const methods_for_elements = [_]bind.Method{.{ .name = "click", .f = act, .magic = @intFromEnum(Act.click) }};
 
 // ---- text -----------------------------------------------------------------------------------------------------
 
@@ -446,7 +446,7 @@ const Img = enum { naturalWidth, naturalHeight, width, height, complete, current
 fn img(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
-    const what: Img = @fromBackingInt(@intCast(c.native().magic));
+    const what: Img = @enumFromInt(c.native().magic);
     const v = w.view orelse return bind.number(0);
     _ = try v.fresh();
     const picture = v.pictureOf(id);
@@ -479,7 +479,7 @@ fn setSide(rt: *Runtime, c: *const Call) Error!Value {
     const id = try element.this(rt, c);
     var buf: [16]u8 = undefined;
     const n = @max(0, try bind.long(rt, c.arg(0)));
-    try element.setAttr(w, id, .none, @tagName(@as(Img, @fromBackingInt(@intCast(c.native().magic)))), std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable); // zig-lens-ignore: CATCH-UNREACHABLE an i32 has at most 11 characters
+    try element.setAttr(w, id, .none, @tagName(@as(Img, @enumFromInt(c.native().magic))), std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable); // zig-lens-ignore: CATCH-UNREACHABLE an i32 has at most 11 characters
     return .undefined;
 }
 
@@ -528,7 +528,7 @@ const Media = enum { paused, ended, seeking, muted, volume, currentTime, duratio
 fn media(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
-    return switch (@as(Media, @fromBackingInt(@intCast(c.native().magic)))) {
+    return switch (@as(Media, @enumFromInt(c.native().magic))) {
         .paused => .{ .bool = true },
         .ended, .seeking => .{ .bool = false },
         .muted => bind.boolean(w.doc.attr(id, "muted") != null),
@@ -568,13 +568,29 @@ fn getContext(rt: *Runtime, _: *const Call) Error!Value {
 // ---- tables --------------------------------------------------------------------------------------------------------------
 
 fn isRow(d: *const dom.Document, top: NodeId, id: NodeId) bool {
-    if (!d.isHtml(id, .tr)) return false;
-    const p = d.get(id).parent;
-    return p == top or isSection(d, top, p);
+    return d.isHtml(id, .tr) and d.get(id).parent == top;
 }
-fn isSection(d: *const dom.Document, top: NodeId, id: NodeId) bool {
-    return (d.isHtml(id, .thead) or d.isHtml(id, .tbody) or d.isHtml(id, .tfoot)) and d.get(id).parent == top;
+fn isSection(d: *const dom.Document, id: NodeId) bool {
+    return d.isHtml(id, .thead) or d.isHtml(id, .tbody) or d.isHtml(id, .tfoot);
 }
+
+pub fn rowsOf(w: *World, top: NodeId, out: *std.ArrayList(NodeId)) Error!void {
+    const d = w.doc;
+    for ([_]dom.Tag{ .thead, .tbody, .tfoot }) |tag| {
+        var x = d.get(top).first;
+        while (x != none) : (x = d.get(x).next) {
+            try w.worked();
+            if (tag == .tbody and d.isHtml(x, .tr)) try out.append(w.a, x);
+            if (!d.isHtml(x, tag)) continue;
+            var r = d.get(x).first;
+            while (r != none) : (r = d.get(r).next) {
+                try w.worked();
+                if (d.isHtml(r, .tr)) try out.append(w.a, r);
+            }
+        }
+    }
+}
+
 fn isBody(d: *const dom.Document, top: NodeId, id: NodeId) bool {
     return d.isHtml(id, .tbody) and d.get(id).parent == top;
 }
@@ -588,38 +604,107 @@ fn table(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const d = w.doc;
     const id = try element.this(rt, c);
-    switch (@as(Table, @fromBackingInt(@intCast(c.native().magic)))) {
-        .rows => return collection.kept(w, id, .rows, .{ .where = isRow }),
+    switch (@as(Table, @enumFromInt(c.native().magic))) {
+        .rows => return collection.kept(w, id, .rows, if (d.isHtml(id, .table)) .table_rows else .{ .where = isRow }),
         .tBodies => return collection.kept(w, id, .bodies, .{ .where = isBody }),
         .cells => return collection.kept(w, id, .rows, .{ .where = isCell }),
-        .tHead, .tFoot, .caption => |what| {
-            var x = d.get(id).first;
-            while (x != none and !d.isHtml(x, switch (what) {
-                .tHead => .thead,
-                .tFoot => .tfoot,
-                else => .caption,
-            })) x = d.get(x).next;
-            return w.value(x);
-        },
+        .tHead => return w.value(partOf(w, id, .thead)),
+        .tFoot => return w.value(partOf(w, id, .tfoot)),
+        .caption => return w.value(partOf(w, id, .caption)),
         .rowIndex => {
             var top = d.get(id).parent;
-            if (d.isHtml(top, .thead) or d.isHtml(top, .tbody) or d.isHtml(top, .tfoot)) top = d.get(top).parent;
-            return if (d.isHtml(top, .table)) place(w, top, id, isRow) else bind.number(-1);
+            if (isSection(d, top)) top = d.get(top).parent;
+            if (!d.isHtml(top, .table)) return bind.number(-1);
+            var all: std.ArrayList(NodeId) = .empty;
+            defer all.deinit(w.a);
+            try rowsOf(w, top, &all);
+            return bind.number(if (std.mem.indexOfScalar(NodeId, all.items, id)) |i| @as(f64, @floatFromInt(i)) else -1);
         },
-        .sectionRowIndex => return if (d.get(id).parent == none) bind.number(-1) else place(w, d.get(id).parent, id, isRow),
-        .cellIndex => return if (d.get(id).parent == none) bind.number(-1) else place(w, d.get(id).parent, id, isCell),
+        .sectionRowIndex => {
+            const top = d.get(id).parent;
+            return if (isSection(d, top) or d.isHtml(top, .table)) place(w, id, isRow) else bind.number(-1);
+        },
+        .cellIndex => return if (d.isHtml(d.get(id).parent, .tr)) place(w, id, isCell) else bind.number(-1),
     }
 }
 
-fn place(w: *World, top: NodeId, id: NodeId, comptime f: fn (*const dom.Document, NodeId, NodeId) bool) Error!Value {
+/// How many of its kind stand before `id` with the same parent.
+fn place(w: *World, id: NodeId, comptime f: fn (*const dom.Document, NodeId, NodeId) bool) Error!Value {
+    const top = w.doc.get(id).parent;
     var n: i32 = 0;
-    var x = w.doc.nextInTree(top, top);
-    while (x != none) : (x = w.doc.nextInTree(x, top)) {
-        try w.rt.tick(1);
-        if (x == id) return bind.number(n);
+    var x = w.doc.get(id).prev;
+    while (x != none) : (x = w.doc.get(x).prev) {
+        try w.worked();
         if (f(w.doc, top, x)) n += 1;
     }
-    return bind.number(-1);
+    return bind.number(n);
+}
+
+fn partOf(w: *World, id: NodeId, tag: dom.Tag) NodeId {
+    var x = w.doc.get(id).first;
+    while (x != none and !w.doc.isHtml(x, tag)) : (w.doc.walked()) x = w.doc.get(x).next;
+    return x;
+}
+
+const Part = enum { createCaption, createTHead, createTFoot, createTBody, deleteCaption, deleteTHead, deleteTFoot, setCaption, setTHead, setTFoot };
+
+fn changePart(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const d = w.doc;
+    const id = try element.this(rt, c);
+    const what: Part = @enumFromInt(c.native().magic);
+    const tag: dom.Tag = switch (what) {
+        .createCaption, .deleteCaption, .setCaption => .caption,
+        .createTHead, .deleteTHead, .setTHead => .thead,
+        .createTFoot, .deleteTFoot, .setTFoot => .tfoot,
+        .createTBody => .tbody,
+    };
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    const old = if (what == .createTBody) none else partOf(w, id, tag);
+    if (old != none) _ = try w.pin(old);
+    const new = switch (what) {
+        .deleteCaption, .deleteTHead, .deleteTFoot => {
+            if (old != none) try node.remove(w, old);
+            return .undefined;
+        },
+        .createCaption, .createTHead, .createTFoot, .createTBody => if (old != none) return w.value(old) else try w.pin(try node.grow(w, d.createElement(.html, @tagName(tag)))),
+        .setCaption, .setTHead, .setTFoot => blk: {
+            const v = c.arg(0);
+            const x = if (v == .null or v == .undefined) none else try node.argument(rt, v);
+            if (x != none and (d.get(x).kind != .element or d.get(x).ns != .html)) return rt.throwType("The value is not of the right type", .{});
+            if (x != none and !d.isHtml(x, tag)) {
+                if (tag == .caption or !isSection(d, x)) return rt.throwType("The value is not of the right type", .{});
+                return exception.throw(w, .HierarchyRequestError, "The value is not a '{t}' element", .{tag});
+            }
+            if (old != none) try node.remove(w, old);
+            if (x == none) return .undefined;
+            break :blk x;
+        },
+    };
+    var before: NodeId = switch (tag) {
+        .caption => d.get(id).first,
+        .thead => d.get(id).first,
+        else => none,
+    };
+    // A head comes after the caption and the columns.
+    if (tag == .thead) while (before != none and (d.get(before).kind != .element or d.isHtml(before, .caption) or d.isHtml(before, .colgroup))) : (d.walked()) {
+        before = d.get(before).next;
+    };
+    if (tag == .tbody) {
+        var x = d.get(id).last;
+        while (x != none and !d.isHtml(x, .tbody)) : (d.walked()) x = d.get(x).prev;
+        if (x != none) before = d.get(x).next;
+    }
+    try node.insert(w, id, new, before);
+    return if (@intFromEnum(what) >= @intFromEnum(Part.setCaption)) .undefined else w.value(new);
+}
+
+fn change(comptime p: Part) bind.Method {
+    return .{ .name = @tagName(p), .f = changePart, .magic = @intFromEnum(p) };
+}
+fn part(comptime t: Table, comptime p: Part) bind.Attribute {
+    return .{ .name = @tagName(t), .get = table, .magic = @intFromEnum(t), .set = changePart, .set_magic = @intFromEnum(p) };
 }
 
 const Edit = enum { insertRow, deleteRow, insertCell, deleteCell };
@@ -628,24 +713,23 @@ fn editTable(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const d = w.doc;
     const id = try element.this(rt, c);
-    const what: Edit = @fromBackingInt(@intCast(c.native().magic));
+    const what: Edit = @enumFromInt(c.native().magic);
     const at = if (c.arg(0) == .undefined) -1 else try bind.long(rt, c.arg(0));
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
     const rows = what == .insertRow or what == .deleteRow;
-    const f = if (rows) &isRow else &isCell;
-    var n: i32 = 0;
-    var found: NodeId = none;
-    var last: NodeId = none;
-    var x = d.nextInTree(id, id);
-    while (x != none) : (x = d.nextInTree(x, id)) {
-        try rt.tick(1);
-        if (!f(d, id, x)) continue;
-        if (n == at) found = x;
-        last = x;
-        n += 1;
+    var all: std.ArrayList(NodeId) = .empty;
+    defer all.deinit(w.a);
+    if (rows and d.isHtml(id, .table)) try rowsOf(w, id, &all) else {
+        var x = d.get(id).first;
+        while (x != none) : (x = d.get(x).next) {
+            try w.worked();
+            if (if (rows) isRow(d, id, x) else isCell(d, id, x)) try all.append(w.a, x);
+        }
     }
-    if (at < -1 or at > n) return exception.throw(w, .IndexSizeError, "The index is not in the allowed range", .{});
+    const last = all.getLastOrNull() orelse none;
+    const found = if (at >= 0 and at < all.items.len) all.items[@intCast(at)] else none;
+    if (at < -1 or at > all.items.len) return exception.throw(w, .IndexSizeError, "The index is not in the allowed range", .{});
     if (what == .deleteRow or what == .deleteCell) {
         const gone = if (at == -1) last else found;
         if (gone == none and at != -1) return exception.throw(w, .IndexSizeError, "The index is not in the allowed range", .{});
@@ -658,18 +742,22 @@ fn editTable(rt: *Runtime, c: *const Call) Error!Value {
     } else if (last != none) {
         try node.insert(w, d.get(last).parent, new, none);
     } else if (d.isHtml(id, .table)) {
-        const body = try w.pin(try node.grow(w, d.createElement(.html, "tbody")));
+        var body = d.get(id).last;
+        while (body != none and !d.isHtml(body, .tbody)) : (d.walked()) body = d.get(body).prev;
+        if (body == none) {
+            body = try w.pin(try node.grow(w, d.createElement(.html, "tbody")));
+            try node.insert(w, id, body, none);
+        }
         try node.insert(w, body, new, none);
-        try node.insert(w, id, body, none);
     } else try node.insert(w, id, new, none);
     return w.value(new);
 }
 
 fn cut(comptime e: Edit) bind.Method {
-    return .{ .name = @tagName(e), .f = editTable, .magic = @backingInt(e) };
+    return .{ .name = @tagName(e), .f = editTable, .magic = @intFromEnum(e) };
 }
 fn col(comptime t: Table) bind.Attribute {
-    return .{ .name = @tagName(t), .get = table, .magic = @backingInt(t) };
+    return .{ .name = @tagName(t), .get = table, .magic = @intFromEnum(t) };
 }
 
 fn meter(rt: *Runtime, c: *const Call) Error!Value {
@@ -701,7 +789,7 @@ fn gauge(rt: *Runtime, c: *const Call) Error!Value {
     const min = f(w.doc, id, .min) orelse 0;
     const max = @max(min, f(w.doc, id, .max) orelse 1);
     const low = std.math.clamp(f(w.doc, id, .low) orelse min, min, max);
-    return bind.number(switch (@as(Gauge, @fromBackingInt(@intCast(c.native().magic)))) {
+    return bind.number(switch (@as(Gauge, @enumFromInt(c.native().magic))) {
         .min => min,
         .max => max,
         .low => low,
@@ -716,7 +804,7 @@ fn setGauge(rt: *Runtime, c: *const Call) Error!Value {
     const id = try element.this(rt, c);
     const t = try bind.text(rt, bind.number(try bind.finite(rt, c.arg(0))));
     defer t.deinit();
-    try element.setAttr(w, id, .none, @tagName(@as(Gauge, @fromBackingInt(@intCast(c.native().magic)))), t.s);
+    try element.setAttr(w, id, .none, @tagName(@as(Gauge, @enumFromInt(c.native().magic))), t.s);
     return .undefined;
 }
 
@@ -731,7 +819,7 @@ fn setMeter(rt: *Runtime, c: *const Call) Error!Value {
 
 fn names(comptime E: type, comptime get: js.NativeFn) []const bind.Attribute {
     var out: [std.enums.values(E).len]bind.Attribute = undefined;
-    for (std.enums.values(E), 0..) |x, i| out[i] = .{ .name = @tagName(x), .get = get, .magic = @backingInt(x) };
+    for (std.enums.values(E), 0..) |x, i| out[i] = .{ .name = @tagName(x), .get = get, .magic = @intFromEnum(x) };
     const all = out;
     return &all;
 }
@@ -740,7 +828,7 @@ const text_attribute = [_]bind.Attribute{.{ .name = "text", .get = ownTextOf, .s
 
 pub fn attributesOf(comptime id: bind.Id) []const bind.Attribute {
     return switch (id) {
-        .HTMLDialogElement => &.{.{ .name = "returnValue", .get = dialog, .set = setReturnValue, .magic = @backingInt(Dialog.returnValue) }},
+        .HTMLDialogElement => &.{.{ .name = "returnValue", .get = dialog, .set = setReturnValue, .magic = @intFromEnum(Dialog.returnValue) }},
         .HTMLTemplateElement => &.{.{ .name = "content", .get = templateContent }},
         .HTMLScriptElement, .HTMLTitleElement => &text_attribute,
         .HTMLAnchorElement => &.{.{ .name = "text", .get = textOf, .set = setText }},
@@ -753,7 +841,7 @@ pub fn attributesOf(comptime id: bind.Id) []const bind.Attribute {
             break :blk &all;
         },
         .HTMLMediaElement => names(Media, media),
-        .HTMLTableElement => &.{ col(.rows), col(.tBodies), col(.tHead), col(.tFoot), col(.caption) },
+        .HTMLTableElement => &.{ col(.rows), col(.tBodies), part(.tHead, .setTHead), part(.tFoot, .setTFoot), part(.caption, .setCaption) },
         .HTMLTableSectionElement => &.{col(.rows)},
         .HTMLTableRowElement => &.{ col(.cells), col(.rowIndex), col(.sectionRowIndex) },
         .HTMLTableCellElement => &.{col(.cellIndex)},
@@ -771,14 +859,15 @@ pub fn attributesOf(comptime id: bind.Id) []const bind.Attribute {
 pub fn methodsOf(comptime id: bind.Id) []const bind.Method {
     return switch (id) {
         .HTMLDialogElement => &.{
-            .{ .name = "show", .f = dialog, .magic = @backingInt(Dialog.show) },
-            .{ .name = "showModal", .f = dialog, .magic = @backingInt(Dialog.showModal) },
-            .{ .name = "close", .f = dialog, .magic = @backingInt(Dialog.close) },
+            .{ .name = "show", .f = dialog, .magic = @intFromEnum(Dialog.show) },
+            .{ .name = "showModal", .f = dialog, .magic = @intFromEnum(Dialog.showModal) },
+            .{ .name = "close", .f = dialog, .magic = @intFromEnum(Dialog.close) },
         },
         .HTMLImageElement => &.{.{ .name = "decode", .f = settled }},
         .HTMLMediaElement => &.{ .{ .name = "play", .f = play }, .{ .name = "pause", .f = ignored }, .{ .name = "load", .f = ignored }, .{ .name = "canPlayType", .f = cannotPlay, .len = 1 } },
         .HTMLCanvasElement => &.{.{ .name = "getContext", .f = getContext, .len = 1 }},
-        .HTMLTableElement, .HTMLTableSectionElement => &.{ cut(.insertRow), cut(.deleteRow) },
+        .HTMLTableElement => &.{ cut(.insertRow), cut(.deleteRow), change(.createCaption), change(.createTHead), change(.createTFoot), change(.createTBody), change(.deleteCaption), change(.deleteTHead), change(.deleteTFoot) },
+        .HTMLTableSectionElement => &.{ cut(.insertRow), cut(.deleteRow) },
         .HTMLTableRowElement => &.{ cut(.insertCell), cut(.deleteCell) },
         else => &.{},
     };

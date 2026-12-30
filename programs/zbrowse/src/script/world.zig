@@ -38,13 +38,15 @@ pub const Wrap = struct {
     /// Set once it is a custom element, or its constructor has failed.
     custom: ?*custom.Definition = null,
     custom_failed: bool = false,
+    /// Its constructor has got as far as `HTMLElement`.
+    begun: bool = false,
     /// Objects that belong to the node and are the same each time: `style`, `classList`, …
     extra: std.EnumArray(Extra, ?*js.Object) = .initFill(null),
 
     /// Those that look at this node, and live while it does.
     observers: std.ArrayList(*js.Object) = .empty,
 
-    pub const Extra = enum { style, class_list, attributes, dataset, children, child_nodes, options, elements, sheet, rel_list, rows, bodies, labels, implementation, files, selected_options };
+    pub const Extra = enum { style, class_list, attributes, dataset, children, child_nodes, options, elements, sheet, adopted, rel_list, rows, bodies, labels, implementation, files, selected_options, internals };
 
     pub const naming = @import("collection.zig").form_names;
 
@@ -73,6 +75,11 @@ pub const World = struct {
     pins: std.ArrayList(NodeId) = .empty,
     toggles: std.ArrayList(@import("html.zig").Toggle) = .empty,
     toggle_serial: u32 = 0,
+    /// Slots whose `slotchange` is still to come.
+    slots_changed: std.ArrayList(dom.Ref) = .empty,
+    /// The trees whose `adoptedStyleSheets` a script has seen, and what was in them last.
+    adopters: std.ArrayList(dom.Ref) = .empty,
+    adopted_seen: u64 = 0,
     /// A script chose nothing in some list: `selectedIndex = -1`.
     cleared_select: bool = false,
     /// The parser of the page, while it has not reached the end.
@@ -230,7 +237,7 @@ pub const World = struct {
         w.window.object = rt.realm.global;
         w.selectors = .init(rt.gpa);
         doc.heap = rt.gpa;
-        doc.asks = .{ .ctx = w, .f = @import("forms.zig").hasState };
+        doc.asks = .{ .ctx = w, .f = @import("forms.zig").hasState, .named = @import("internals.zig").hasState };
     }
 
     pub fn deinit(w: *World) void {
@@ -243,6 +250,8 @@ pub const World = struct {
         left.deinit(w.a);
         w.pins.deinit(w.a);
         w.toggles.deinit(w.a);
+        w.slots_changed.deinit(w.a);
+        w.adopters.deinit(w.a);
         w.window.listeners.deinit(w.a);
         w.selectors.deinit();
         w.loop.deinit(w);
@@ -385,7 +394,7 @@ pub const World = struct {
         defer w.pins.shrinkRetainingCapacity(m);
         _ = try w.pin(id);
         if (id >= w.wraps.items.len) try w.wraps.appendNTimes(w.a, null, id + 1 - w.wraps.items.len);
-        const x = try bind.makeAs(Wrap, w, interfaceOf(w.doc.get(id)), .{ .world = w, .id = id });
+        const x = try bind.makeAs(Wrap, w, if (w.doc.hostOf(id) != dom.none) .ShadowRoot else interfaceOf(w.doc.get(id)), .{ .world = w, .id = id });
         w.wraps.items[id] = x;
         if (w.doc.isHtml(id, .form) or w.doc.isHtml(id, .select)) x.base.object.data.host.tag = &bind.Class(Wrap).naming.class;
         if (w.doc.get(id).kind == .document) try window.putLocation(w, x.base.object);
@@ -599,10 +608,10 @@ pub const World = struct {
                 x.mark = w.epoch;
                 h.visited += 1;
                 if (n < w.wraps.items.len) if (w.wraps.items[n]) |o| h.visit(&o.base.object.cell);
-                if (x.content != dom.none and d.get(x.content).mark != w.epoch) {
-                    d.get(x.content).gray = list;
-                    list = x.content;
-                }
+                for ([_]NodeId{ x.content, d.shadowOf(n) }) |more| if (more != dom.none and d.get(more).mark != w.epoch) {
+                    d.get(more).gray = list;
+                    list = more;
+                };
             }
         }
     }

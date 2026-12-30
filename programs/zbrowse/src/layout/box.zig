@@ -233,12 +233,13 @@ const Builder = struct {
 
     fn children(b: *Builder, node: NodeId, parent: BoxId, depth: usize) Allocator.Error!void {
         if (b.styles.before.get(node)) |s| try b.generated(s, node, parent, depth);
-        var c = b.doc.get(node).first;
+        const flat = &b.styles.flat;
+        var c = flat.first(node);
         // Of a closed `details` only the summary shows, whatever the page says of the rest.
         const closed = b.doc.isHtml(node, .details) and b.doc.attr(node, "open") == null;
         const legend = if (b.doc.isHtml(node, .fieldset)) b.legendOf(node) else dom.none;
         if (legend != dom.none) try b.onBorder(legend, node, parent, depth);
-        while (c != dom.none) : (c = b.doc.get(c).next) {
+        while (c != dom.none) : (c = flat.next(c)) {
             if (c == legend or closed and !b.doc.isHtml(c, .summary)) continue;
             try b.one(c, node, parent, depth);
             if (closed) break;

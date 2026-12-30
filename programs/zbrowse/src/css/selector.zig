@@ -42,6 +42,8 @@ pub const Pseudo = union(enum) {
     open,
     /// Only who runs the page's scripts can tell; never true without them.
     asked: dom.State,
+    /// `:state(name)`.
+    named: []const u8,
     /// Known states that are never true here: `:visited`, `:autofill`, …
     never,
 };
@@ -62,6 +64,25 @@ pub const Simple = union(enum) {
     /// Selectors that start from the element itself, which `anchor` stands for.
     has: []const Complex,
     anchor,
+    /// The element whose shadow tree the sheet is in, when one of these fits it; any if empty.
+    host: []const Complex,
+    /// The same when one of these fits it or something around it.
+    host_context: []const Complex,
+};
+
+/// A selector whose last step leaves the tree it is written for (CSS Scoping 1, CSS Shadow Parts).
+pub const Across = struct {
+    kind: enum {
+        /// The compounds fit a slot; meant is what is assigned to it.
+        slotted,
+        /// The compounds fit an element; meant are named parts of its shadow tree.
+        part,
+    },
+    /// Names a part must have.
+    names: []const []const u8 = &.{},
+    /// What the element that is meant must be.
+    simples: []const Simple = &.{},
+    pseudo: PseudoElement = .none,
 };
 
 pub const Compound = struct {
@@ -76,7 +97,9 @@ pub const Complex = struct {
     compounds: []const Compound,
     /// ids << 20 | classes << 10 | types
     specificity: u32 = 0,
+    /// `other` when `across` is set, so that who does not know of it finds nothing.
     pseudo: PseudoElement = .none,
+    across: ?*const Across = null,
 };
 
 pub const limits = struct {
@@ -270,6 +293,14 @@ pub const Parser = struct {
                         at.* += 1;
                     } else return null;
                     const legacy = eq(n.text, "before") or eq(n.text, "after") or eq(n.text, "first-line") or eq(n.text, "first-letter");
+                    if (element and args != null and (eq(n.text, "slotted") or eq(n.text, "part"))) {
+                        result.across = try p.across(eq(n.text, "part"), args.?, toks[at.*..], result, depth) orelse return null;
+                        result.pseudo = .other;
+                        result.specificity +|= 1;
+                        at.* = toks.len;
+                        if (out.items.len == 0) try out.append(p.arena, .universal);
+                        return out.items;
+                    }
                     if (element or legacy) {
                         result.pseudo = pseudoElement(n.text) orelse return null;
                         result.specificity +|= 1;
@@ -280,7 +311,7 @@ pub const Parser = struct {
                     if (args) |x| {
                         try out.append(p.arena, try p.functional(n.text, x, result, depth) orelse return null);
                     } else {
-                        try out.append(p.arena, .{ .pseudo = pseudoClass(n.text) orelse return null });
+                        try out.append(p.arena, if (eq(n.text, "host")) .{ .host = &.{} } else .{ .pseudo = pseudoClass(n.text) orelse return null });
                         result.specificity +|= 1 << 10;
                     }
                 },
@@ -288,6 +319,41 @@ pub const Parser = struct {
             }
         }
         return if (out.items.len > 0) out.items else null;
+    }
+
+    /// `after` is what follows the closing bracket.
+    fn across(p: Parser, part: bool, args: []const Token, after: []const Token, result: *Complex, depth: usize) Allocator.Error!?*const Across {
+        const bare: Parser = .{ .arena = p.arena };
+        const x = try p.arena.create(Across);
+        x.* = .{ .kind = if (part) .part else .slotted };
+        if (part) {
+            var names: std.ArrayList([]const u8) = .empty;
+            for (args) |t| switch (t.kind) {
+                .whitespace => {},
+                .ident => try names.append(p.arena, t.text),
+                else => return null,
+            };
+            if (names.items.len == 0) return null;
+            x.names = names.items;
+        } else {
+            const l = try bare.list(args, false, depth + 1) orelse return null;
+            if (l.len != 1 or l[0].compounds.len != 1 or l[0].pseudo != .none) return null;
+            x.simples = l[0].compounds[0].simples;
+            result.specificity +|= l[0].specificity;
+        }
+        if (after.len == 0) return x;
+        if (after[0].kind != .colon) return null;
+        const c = try bare.complex(after, false, depth + 1) orelse return null;
+        if (c.compounds.len != 1 or c.across != null) return null;
+        for (c.compounds[0].simples) |s| switch (s) {
+            .universal => {},
+            .pseudo => |k| if (!part or k == .root or k == .empty) return null,
+            else => return null,
+        };
+        if (part) x.simples = c.compounds[0].simples;
+        x.pseudo = c.pseudo;
+        result.specificity +|= c.specificity;
+        return x;
     }
 
     fn attribute(p: Parser, toks: []const Token) Allocator.Error!?Simple {
@@ -343,6 +409,17 @@ pub const Parser = struct {
             return .{ .has = l };
         }
         result.specificity +|= 1 << 10;
+        if (eq(name, "host") or eq(name, "host-context")) {
+            const l = try p.list(args, false, depth + 1) orelse return null;
+            if (l.len != 1 or l[0].compounds.len != 1 or l[0].pseudo != .none) return null;
+            result.specificity +|= l[0].specificity;
+            return if (eq(name, "host")) .{ .host = l } else .{ .host_context = l };
+        }
+        if (eq(name, "state")) {
+            var r: Reader = .{ .toks = args };
+            const t = r.next() orelse return null;
+            return if (t.kind == .ident and r.next() == null) .{ .named = t.text } else null;
+        }
         if (eq(name, "lang")) {
             var r: Reader = .{ .toks = args };
             const t = r.next() orelse return null;
@@ -354,7 +431,7 @@ pub const Parser = struct {
             return .{ .nth = .{ .a = ab[0], .b = ab[1], .last = k == .@"nth-last-child" or k == .@"nth-last-of-type", .of_type = k == .@"nth-of-type" or k == .@"nth-last-of-type" } };
         }
         // Valid, and never true in this browser.
-        if (eq(name, "host") or eq(name, "host-context") or eq(name, "dir") or eq(name, "state")) return .{ .pseudo = .never };
+        if (eq(name, "dir")) return .{ .pseudo = .never };
         return null;
     }
 };
@@ -374,7 +451,7 @@ fn pseudoClass(name: []const u8) ?Pseudo {
     for (std.enums.values(dom.State)) |s| if (eq(name, @tagName(s))) return .{ .asked = s };
     inline for (.{
         "visited",           "target-within", "default", "user-valid", "user-invalid", "autofill", "fullscreen", "popover-open",
-        "host",              "playing",  "paused",   "-webkit-autofill", "blank",        "current",       "past",    "future",
+        "playing",  "paused",   "-webkit-autofill", "blank",        "current",       "past",    "future",
     }) |n| if (eq(name, n)) return .never;
     return null;
 }
@@ -448,6 +525,9 @@ pub const Matcher = struct {
     info: ?[]const Info,
     /// What `:scope` stands for; `none` for the root.
     scope: NodeId = dom.none,
+    /// The element whose shadow tree the selectors are written in; `none` for the page's own. To
+    /// them it is above the tree, and has no features but those `:host` asks for.
+    host: NodeId = dom.none,
     /// In quirks mode ids and classes compare without regard to case.
     quirks: bool = false,
     steps: u64 = 0,
@@ -528,6 +608,7 @@ pub const Matcher = struct {
 
     fn from(m: *Matcher, compounds: []const Compound, id: NodeId) Result {
         const last = &compounds[compounds.len - 1];
+        if (id == m.host and compounds.len > 1) return .dead;
         for (last.simples) |*s| if (!m.simple(s, id)) return .no;
         if (compounds.len == 1) return .yes;
         const rest = compounds[0 .. compounds.len - 1];
@@ -565,8 +646,12 @@ pub const Matcher = struct {
     }
 
     fn parent(m: *const Matcher, id: NodeId) NodeId {
+        if (id == m.host) return dom.none;
         const p = m.doc.get(id).parent;
-        return if (p != dom.none and m.doc.get(p).kind == .element) p else dom.none;
+        if (p == dom.none) return p;
+        const n = m.doc.get(p);
+        if (n.kind == .element) return p;
+        return if (m.host != dom.none and n.kind == .fragment and n.host == m.host) m.host else dom.none;
     }
 
     fn previous(m: *Matcher, id: NodeId) NodeId {
@@ -621,6 +706,14 @@ pub const Matcher = struct {
         m.steps += 1;
         if (m.steps > m.max_steps) return false;
         const n = m.doc.get(id);
+        if (id == m.host) switch (s.*) {
+            .is, .host, .host_context => {},
+            .not => |l| {
+                // What asks for features is as untrue of it as its opposite.
+                for (l) |*c| for (c.compounds) |k| for (k.simples) |x| if (x != .host and x != .host_context) return false;
+            },
+            else => return false,
+        };
         switch (s.*) {
             .universal => return true,
             .tag => |t| return if (n.tag != .other or t.tag != .other) n.tag == t.tag else eq(n.data, t.name),
@@ -649,6 +742,16 @@ pub const Matcher = struct {
                 return true;
             },
             .anchor => return id == m.anchor,
+            .host => |l| return id == m.host and (l.len == 0 or m.outside(l, id)),
+            .host_context => |l| {
+                if (id != m.host) return false;
+                var x = id;
+                while (x != dom.none) : (x = m.doc.parentOrHost(x)) {
+                    if (m.steps > m.max_steps) return false;
+                    if (m.doc.get(x).kind == .element and m.outside(l, x)) return true;
+                }
+                return false;
+            },
             .has => |l| {
                 const outer = m.anchor;
                 defer m.anchor = outer;
@@ -658,9 +761,10 @@ pub const Matcher = struct {
             },
             .lang => |want| {
                 var e = id;
-                while (e != dom.none) : (e = m.parent(e)) {
+                while (e != dom.none) : (e = m.doc.parentOrHost(e)) {
                     m.steps += 1;
                     const x = m.doc.get(e);
+                    if (x.kind != .element) continue;
                     const v = for (x.attrs) |*a| {
                         if (a.ns == .xml and std.mem.eql(u8, a.name, "lang")) break a.value;
                     } else if (x.ns == .html) m.doc.attr(e, "lang") orelse continue else continue;
@@ -669,6 +773,26 @@ pub const Matcher = struct {
                 return attrMatches(m.doc.pageLanguage() orelse return false, .dash, want, true);
             },
         }
+    }
+
+    /// Match as the tree of `id` itself sees it.
+    fn outside(m: *Matcher, l: []const Complex, id: NodeId) bool {
+        const inside = m.host;
+        defer m.host = inside;
+        m.host = dom.none;
+        for (l) |*c| if (m.matches(c, id)) return true;
+        return false;
+    }
+
+    /// Whether `id`, which is assigned to `via` or is a part of its shadow tree, is what `c` means.
+    pub fn reaches(m: *Matcher, c: *const Complex, id: NodeId, via: NodeId) bool {
+        const x = c.across orelse return false;
+        if (!m.matches(c, via)) return false;
+        const inside = m.host;
+        defer m.host = inside;
+        m.host = dom.none;
+        for (x.simples) |*s| if (!m.simple(s, id)) return false;
+        return true;
     }
 
     fn position(m: *Matcher, id: NodeId, last: bool, of_type: bool) i64 {
@@ -693,7 +817,11 @@ pub const Matcher = struct {
             .scope => return if (m.scope == dom.none) n.parent == dom.Document.root else id == m.scope,
             .hover => return m.around(m.doc.hover, id),
             .active => return m.around(m.doc.active, id),
-            .focus => return m.doc.focus.id == id and m.doc.deref(m.doc.focus) == id,
+            .focus => {
+                if (m.doc.focus.id == id) return m.doc.deref(m.doc.focus) == id;
+                const s = if (m.doc.shadows.count() > 0) m.doc.shadows.get(id) orelse return false else return false;
+                return s.delegates_focus and m.around(m.doc.focus, id);
+            },
             .focus_visible => return m.doc.focus_visible and m.doc.focus.id == id and m.doc.deref(m.doc.focus) == id,
             .focus_within => return m.around(m.doc.focus, id),
             .indeterminate => return if (m.doc.controls.get(id)) |c| c.indeterminate else false,
@@ -714,7 +842,7 @@ pub const Matcher = struct {
             .only_of_type => return m.position(id, false, true) == 1 and m.position(id, true, true) == 1,
             .checked => return m.doc.isChecked(id),
             .disabled => return m.doc.isDisabled(id),
-            .enabled => return isControl(n.tag) and !m.doc.isDisabled(id),
+            .enabled => return (isControl(n.tag) or m.doc.isAssociated(id)) and !m.doc.isDisabled(id),
             .required => return isControl(n.tag) and m.doc.attr(id, "required") != null,
             .optional => return isControl(n.tag) and m.doc.attr(id, "required") == null,
             .open => return m.doc.attr(id, "open") != null,
@@ -725,6 +853,7 @@ pub const Matcher = struct {
                 if (m.doc.steps) |c| m.steps += c.* -% before;
                 return yes;
             },
+            .named => |s| return if (m.doc.asks) |a| a.named(a.ctx, id, s) else false,
             .never => return false,
         }
     }
@@ -733,7 +862,7 @@ pub const Matcher = struct {
     fn around(m: *Matcher, inner: dom.Ref, id: NodeId) bool {
         if (inner.id == dom.none) return false;
         var x = m.doc.deref(inner);
-        while (x != dom.none and x != id) : (x = m.doc.get(x).parent) m.steps += 1;
+        while (x != dom.none and x != id) : (x = m.doc.parentOrHost(x)) m.steps += 1;
         return x == id;
     }
 

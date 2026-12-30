@@ -83,6 +83,7 @@ fn table(comptime names: []const []const u8) [names.len]bind.Attribute {
 }
 
 pub const for_elements = table(&everywhere);
+pub const for_slots = table(&.{"slotchange"});
 pub const for_body = table(&of_window);
 pub const for_document = table(&(everywhere ++ of_document));
 pub const for_window = table(&(everywhere ++ of_window));

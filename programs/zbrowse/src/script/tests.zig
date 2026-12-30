@@ -2038,7 +2038,7 @@ test "JSON and text modules: one object for each file, and what is refused" {
         \\const say = (n, p) => p.then((m) => log(n, m.default), (e) => log(n, e.name)); const json = { with: { type: 'json' } };
         \\await say('again', import('./a.json', json).then((m) => ({ default: m.default === a }))); await say('plain', import('./a.json')); await say('text', import('./text.json', json));
         \\await say('ld', import('./x.ld', json)); await say('bad', import('./bad.json', json)); await say('gone', import('./gone.json', json));
-        \\await say('css', import('./a.json', { with: { type: 'css' } })); await say('far', import('http://localhost:3001/a.json', json)); await say('is', import('./text.json', { with: { type: 'text' } }).then((m) => ({ default: typeof m.default + m.default }))); log('end')</script>
+        \\await say('yaml', import('./a.json', { with: { type: 'yaml' } })); await say('far', import('http://localhost:3001/a.json', json)); await say('is', import('./text.json', { with: { type: 'text' } }).then((m) => ({ default: typeof m.default + m.default }))); log('end')</script>
         \\<script type=module onload="log('load')" onerror="log('error')">import './a.json' with { type: 'yaml' }</script>
         \\<script type=module onerror="log('not there')">import './gone.json' with { type: 'json' }</script>
     , &.{
@@ -2050,9 +2050,260 @@ test "JSON and text modules: one object for each file, and what is refused" {
     });
     defer l.close();
     const s = try l.plain();
-    for ([_][]const u8{ "7 true false|", "again true|", "plain TypeError|", "text TypeError|", "ld [1, 2]|", "bad SyntaxError|", "gone TypeError|", "css TypeError|", "far TypeError|", "is string1|", "end|", "Uncaught TypeError: \"yaml\" is not a module type", "not there|" }) |x| if (std.mem.indexOf(u8, s, x) == null) {
+    for ([_][]const u8{ "7 true false|", "again true|", "plain TypeError|", "text TypeError|", "ld [1, 2]|", "bad SyntaxError|", "gone TypeError|", "yaml TypeError|", "far TypeError|", "is string1|", "end|", "Uncaught TypeError: \"yaml\" is not a module type", "not there|" }) |x| if (std.mem.indexOf(u8, s, x) == null) {
         std.debug.print("'{s}' is not in {s}\n", .{ x, s });
         return error.TestUnexpectedResult;
     };
     try testing.expect(std.mem.indexOf(u8, s, "error|") == null);
+}
+
+// ---- shadow trees -------------------------------------------------------------------------------------------
+
+test "a shadow tree is made once, for elements that may have one, and hides when it is closed" {
+    const l = try Live.open(
+        \\<!doctype html><div id=a></div><section id=b></section><img id=c><x-y id=e></x-y><script>
+        \\const s = a.attachShadow({ mode: 'open', delegatesFocus: true });
+        \\console.log(s instanceof ShadowRoot, s instanceof DocumentFragment, String(s), a.shadowRoot === s, s.host === a, s.mode, s.slotAssignment, s.delegatesFocus, s.clonable);
+        \\const t = b.attachShadow({ mode: 'closed' }); console.log(b.shadowRoot, t.mode);
+        \\for (const f of [() => a.attachShadow({ mode: 'open' }), () => c.attachShadow({ mode: 'open' }), () => e.attachShadow({}), () => e.attachShadow({ mode: 'x' }), () => e.attachShadow(), () => ShadowRoot(), () => new ShadowRoot(), () => s.cloneNode()])
+        \\  try { f(); console.log('no error') } catch (x) { console.log(x.name) }
+        \\s.innerHTML = '<p id=in>one</p><slot></slot>';
+        \\const p = s.getElementById('in');
+        \\console.log(document.getElementById('in'), document.querySelector('p'), s.querySelector('p') === p, a.innerHTML, a.childNodes.length, s.innerHTML);
+        \\console.log(p.isConnected, p.getRootNode() === s, p.getRootNode({ composed: true }) === document, document.contains(p), p.ownerDocument === document, s.parentNode, s.nodeType);
+        \\a.remove(); console.log(p.isConnected, p.getRootNode({ composed: true }) === a);
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("true true [object ShadowRoot] true true open named true false|null closed|" ++
+        "NotSupportedError|NotSupportedError|TypeError|TypeError|TypeError|TypeError|TypeError|NotSupportedError|" ++
+        "null null true  0 <p id=\"in\">one</p><slot></slot>|true true true false true null 11|false true|", try l.plain());
+}
+
+test "slots show what is assigned to them, and tell of changes once" {
+    const l = try Live.open(
+        \\<!doctype html><div id=h><b slot=x>B</b>text<i>I</i></div><script>
+        \\const s = h.attachShadow({ mode: 'open' });
+        \\s.innerHTML = '<slot name=x id=x><u>fallback</u></slot><slot id=rest></slot>';
+        \\const x = s.getElementById('x'), rest = s.getElementById('rest'), b = h.querySelector('b');
+        \\const names = (l) => l.map((n) => n.nodeName).join();
+        \\console.log(names(x.assignedNodes()), names(rest.assignedNodes()), names(rest.assignedElements()), b.assignedSlot === x, x.name);
+        \\s.addEventListener('slotchange', (e) => console.log('change', e.target.id, e.bubbles, e.composed));
+        \\setTimeout(() => {
+        \\  b.slot = ''; b.slot = 'none'; b.slot = '';
+        \\  Promise.resolve().then(() => { console.log(names(x.assignedNodes({ flatten: true })), names(rest.assignedElements())); h.append('more'); });
+        \\});
+        \\</script>
+    );
+    defer l.close();
+    try l.pass(20);
+    l.run();
+    try testing.expectEqualStrings("B #text,I I true x|change x true false|change rest true false|U B,I|change rest true false|", try l.plain());
+}
+
+test "events look the same from outside however deep they start" {
+    const l = try Live.open(
+        \\<!doctype html><div id=out><div id=h><span id=light>x</span></div></div><script>
+        \\const s = h.attachShadow({ mode: 'open' }); s.innerHTML = '<div id=w><slot></slot><button id=b></button></div>';
+        \\const c = s.getElementById('w').attachShadow; const inner = s.getElementById('b'), w = s.getElementById('w');
+        \\const name = (x) => x === window ? 'window' : x === document ? 'document' : x === s ? 'root' : x.id || x.nodeName;
+        \\const see = (e) => console.log(name(e.currentTarget), name(e.target), e.eventPhase, e.composedPath().map(name).join());
+        \\for (const x of [inner, w, s, h, out]) x.addEventListener('t', see);
+        \\inner.dispatchEvent(new Event('t', { bubbles: true }));
+        \\console.log('--'); let kept; const e = new Event('t', { bubbles: true, composed: true });
+        \\inner.dispatchEvent(e); console.log(name(e.target), e.currentTarget, e.composedPath().length);
+        \\console.log('--'); light.dispatchEvent(new Event('t', { bubbles: true }));
+        \\console.log('--'); const m = new MouseEvent('t', { bubbles: true, composed: true, relatedTarget: w }); inner.dispatchEvent(m);
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("b b 2 b,w,root|w b 3 b,w,root|root b 3 b,w,root|--|" ++
+        "b b 2 b,w,root,h,out,BODY,HTML,document,window|w b 3 b,w,root,h,out,BODY,HTML,document,window|root b 3 b,w,root,h,out,BODY,HTML,document,window|" ++
+        "h h 2 b,w,root,h,out,BODY,HTML,document,window|out h 3 b,w,root,h,out,BODY,HTML,document,window|h null 0|--|" ++
+        "w light 3 light,SLOT,w,root,h,out,BODY,HTML,document,window|root light 3 light,SLOT,w,root,h,out,BODY,HTML,document,window|" ++
+        "h light 3 light,SLOT,w,root,h,out,BODY,HTML,document,window|out light 3 light,SLOT,w,root,h,out,BODY,HTML,document,window|--|" ++
+        "b b 2 b,w,root|w b 3 b,w,root|root b 3 b,w,root|", try l.plain());
+}
+
+test "closed trees are left out of the path outside of them, and clicks reach into trees" {
+    const l = try Live.open(
+        \\<!doctype html><style>body { margin: 0 }</style><x-b id=h></x-b><script>
+        \\const s = h.attachShadow({ mode: 'closed' });
+        \\s.innerHTML = '<style>button { position: absolute; left: 0; top: 0; width: 100px; height: 50px }</style><button>go</button>';
+        \\const b = s.querySelector('button');
+        \\b.onclick = (e) => console.log('in', e.composedPath().length, window.event === undefined);
+        \\document.onclick = (e) => console.log('out', e.target.id, e.composedPath().length, window.event === e);
+        \\console.log(document.elementFromPoint(10, 10).id, s.elementFromPoint(10, 10) === b);
+        \\b.click(); b.focus(); console.log(document.activeElement.id, s.activeElement === b, h.matches(':focus'), h.matches(':focus-within'));
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("h true|in 7 true|out h 5 true|h true false true|", try l.plain());
+}
+
+test "rules stay in their tree, and :host, ::slotted and ::part reach out of it" {
+    const l = try Live.open(
+        \\<!doctype html><style>p { color: rgb(1, 1, 1) } x-a::part(p) { width: 77px } #late { height: 9px }</style>
+        \\<x-a id=h class=on><p id=light>light</p></x-a><x-a id=late></x-a><script>
+        \\const css = 'p { color: rgb(2, 2, 2) } :host { display: block; height: 5px } :host(.on) { width: 200px } ::slotted(p) { margin-top: 3px; color: red }';
+        \\for (const x of [h, late]) x.attachShadow({ mode: 'open' }).innerHTML = `<style>${css}</style><p part=p>in</p><slot></slot>`;
+        \\const of = (x, k) => getComputedStyle(x)[k], p = h.shadowRoot.querySelector('p');
+        \\console.log(of(light, 'color'), of(light, 'marginTop'), of(p, 'color'), of(p, 'width'), of(h, 'width'), of(h, 'height'), of(late, 'height'));
+        \\const sheet = new CSSStyleSheet(); sheet.replaceSync('p { color: rgb(3, 3, 3) }');
+        \\h.shadowRoot.adoptedStyleSheets.push(sheet); console.log(of(p, 'color'), of(light, 'color'));
+        \\sheet.insertRule('p { opacity: 0.5 }'); console.log(of(p, 'opacity'));
+        \\h.shadowRoot.adoptedStyleSheets = []; console.log(of(p, 'color'));
+        \\document.adoptedStyleSheets = [sheet]; console.log(of(light, 'color'), document.adoptedStyleSheets.length);
+        \\try { document.adoptedStyleSheets = [document.styleSheets[0]] } catch (e) { console.log(e.name) }
+        \\try { document.styleSheets[0].replaceSync('') } catch (e) { console.log(e.name) }
+        \\sheet.replace('p { color: rgb(4, 4, 4) }').then((x) => console.log(x === sheet, of(light, 'color')));
+        \\</script>
+    );
+    defer l.close();
+    l.run();
+    try testing.expectEqualStrings("rgb(1, 1, 1) 3px rgb(2, 2, 2) 77px 200px 5px 9px|rgb(3, 3, 3) rgb(1, 1, 1)|0.5|rgb(2, 2, 2)|" ++
+        "rgb(3, 3, 3) 1|NotAllowedError|NotAllowedError|true rgb(4, 4, 4)|", try l.plain());
+}
+
+test "templates in the page make shadow trees, and trees are written and copied on request" {
+    const l = try Live.open(
+        \\<!doctype html><div id=h>light<template shadowrootmode=open shadowrootclonable shadowrootserializable><p>in</p><script>console.log('ran', document.currentScript)</script><slot></slot></template></div>
+        \\<div id=second><template shadowrootmode=open></template><template shadowrootmode=open></template></div><img><template shadowrootmode=what></template><script>
+        \\const s = h.shadowRoot; console.log(s !== null, s.querySelector('p').textContent, h.childNodes.length, second.children.length, second.shadowRoot !== null);
+        \\s.querySelector('script').remove();
+        \\console.log(h.getHTML(), h.getHTML({ serializableShadowRoots: true }));
+        \\console.log(second.getHTML({ shadowRoots: [second.shadowRoot] }), h.outerHTML);
+        \\const c = h.cloneNode(true); console.log(c.shadowRoot.innerHTML, second.cloneNode(true).shadowRoot);
+        \\const d = document.createElement('div'); d.innerHTML = '<div><template shadowrootmode=open>x</template></div>'; console.log(d.firstChild.shadowRoot, d.firstChild.children.length);
+        \\d.setHTMLUnsafe('<div><template shadowrootmode=open>x</template></div>'); console.log(d.firstChild.shadowRoot.innerHTML, d.firstChild.children.length);
+        \\console.log(Document.parseHTMLUnsafe('<div><template shadowrootmode=closed></template>').querySelector('template'));
+        \\const again = h.attachShadow({ mode: 'open' }); console.log(again === s, s.childNodes.length);
+        \\try { h.attachShadow({ mode: 'open' }) } catch (e) { console.log(e.name) }
+        \\</script>
+    );
+    defer l.close();
+    const written = "<template shadowrootmode=\"open\" shadowrootserializable=\"\" shadowrootclonable=\"\"><p>in</p><slot></slot></template>light";
+    try testing.expectEqualStrings("ran null|true in 1 1 true|light " ++ written ++ "|" ++
+        "<template shadowrootmode=\"open\"></template><template shadowrootmode=\"open\"></template> <div id=\"h\">light</div>|<p>in</p><slot></slot> null|" ++
+        "null 1|x 0|null|true 0|NotSupportedError|", try l.plain());
+}
+
+test "custom elements work in shadow trees, and trees are freed with their elements" {
+    const l = try Live.open(
+        \\<!doctype html><div id=box></div><script>
+        \\customElements.define('x-in', class extends HTMLElement { connectedCallback() { console.log('in', this.isConnected) } disconnectedCallback() { console.log('out') } });
+        \\customElements.define('x-out', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<x-in></x-in><slot></slot>' } });
+        \\customElements.define('x-no', class extends HTMLElement { static disabledFeatures = ['shadow']; });
+        \\try { document.createElement('x-no').attachShadow({ mode: 'open' }) } catch (e) { console.log(e.name) }
+        \\box.innerHTML = '<x-out></x-out>'; box.innerHTML = '';
+        \\for (let i = 0; i < 3000; i++) { const d = document.createElement('div'); d.attachShadow({ mode: 'open' }).innerHTML = '<p><slot name=a></slot></p>'; d.innerHTML = '<b slot=a></b>'; }
+        \\console.log('end');
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("NotSupportedError|in true|out|end|", try l.plain());
+    l.engine.world.rt.heap.collect();
+    try testing.expect(l.engine.page.doc.alive < 100);
+    try testing.expect(l.engine.page.doc.shadows.count() == 0);
+}
+
+test "a tree that is taken apart while it is being shown costs only itself" {
+    const l = try Live.open(
+        \\<!doctype html><div id=h><b id=b>x</b></div><script>
+        \\const s = h.attachShadow({ mode: 'open' }); s.innerHTML = '<p><slot id=q></slot></p>'; const q = s.getElementById('q');
+        \\q.addEventListener('t', () => { h.remove(); s.innerHTML = ''; b.remove(); });
+        \\h.addEventListener('t', (e) => console.log('still told', e.target.id));
+        \\b.dispatchEvent(new Event('t', { bubbles: true, composed: true })); b.offsetWidth; document.body.offsetWidth;
+        \\const deep = document.createElement('div'); let at = deep;
+        \\for (let i = 0; i < 400; i++) { const r = at.attachShadow({ mode: 'open' }); r.innerHTML = '<div><slot></slot></div><slot></slot>'; at.append(document.createElement('i')); at = r.firstChild; }
+        \\document.body.append(deep); deep.offsetHeight; at.dispatchEvent(new Event('t', { bubbles: true, composed: true })); console.log(at.getRootNode({ composed: true }) === document);
+        \\const loop = document.createElement('div'); const r = loop.attachShadow({ mode: 'open' });
+        \\for (const f of [() => r.append(loop), () => r.appendChild(r), () => loop.append(r)]) try { f(); console.log('went') } catch (e) { console.log(e.name) }
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("still told b|true|HierarchyRequestError|HierarchyRequestError|went|", try l.plain());
+}
+
+test "custom elements are form controls through ElementInternals" {
+    const l = try Live.open(
+        \\<!doctype html><form id=f><fieldset id=set><label id=lab>L <x-in id=x name=n></x-in></label></fieldset></form><form id=g></form><div id=plain></div><script>
+        \\customElements.define('x-in', class extends HTMLElement {
+        \\  static formAssociated = true;
+        \\  constructor() { super(); this.i = this.attachInternals(); }
+        \\  formAssociatedCallback(form) { console.log('form', form && form.id) } formDisabledCallback(off) { console.log('off', off) } formResetCallback() { console.log('reset') }
+        \\});
+        \\customElements.define('x-plain', class extends HTMLElement { constructor() { super(); this.i = this.attachInternals(); } });
+        \\const i = x.i, sent = () => [...new FormData(f)].map((p) => p.join('=')).join('&');
+        \\console.log(i instanceof ElementInternals, i.form === f, f.elements.length, f.elements.n === x, i.labels[0] === lab, lab.control === x, i.willValidate);
+        \\i.setFormValue('one'); console.log(sent()); const d = new FormData; d.append('a', 1); d.append('b', 2); i.setFormValue(d); d.append('c', 3); console.log(sent()); i.setFormValue(null); console.log(sent() === '');
+        \\i.setValidity({ valueMissing: true }, 'needed'); x.addEventListener('invalid', () => console.log('invalid'));
+        \\console.log(i.validity.valueMissing, i.validity.valid, i.validationMessage, f.checkValidity(), x.matches(':invalid')); i.setValidity({}); console.log(i.checkValidity(), x.matches(':valid'), i.validationMessage === '');
+        \\set.disabled = true; console.log(x.matches(':disabled'), i.willValidate); set.disabled = false; f.reset(); g.append(x); x.setAttribute('form', 'f'); x.remove();
+        \\for (const t of [() => i.setValidity({ badInput: true }), () => x.attachInternals(), () => plain.attachInternals(), () => document.createElement('x-plain').i.form, () => i.setValidity({ badInput: true }, 'm', plain), () => new ElementInternals])
+        \\  try { t(); console.log('no error') } catch (e) { console.log(e.name) }
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("form f|true true 2 true true true true|n=one|a=1&b=2|true|invalid|true false needed false true|true true true|" ++
+        "off true|true false|off false|reset|form g|form f|form null|" ++
+        "TypeError|NotSupportedError|NotSupportedError|NotSupportedError|NotFoundError|TypeError|", try l.plain());
+}
+
+test "custom states are a set that style rules see" {
+    const l = try Live.open(
+        \\<!doctype html><style>x-a { color: rgb(1, 1, 1) } x-a:state(on) { color: rgb(2, 2, 2) }</style><x-a id=a></x-a><script>
+        \\customElements.define('x-a', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'closed' }); this.i = this.attachInternals(); } });
+        \\const s = a.i.states, c = () => getComputedStyle(a).color;
+        \\console.log(c(), s instanceof CustomStateSet, s === a.i.states, a.i.shadowRoot.mode); s.add('on'); s.add('on'); console.log(c(), s.size, [...s].join(), s.has('on'));
+        \\console.log(s.delete('on'), c(), s.size); s.add('x'); s.clear(); console.log(s.size); a.i.role = 'button'; a.i.ariaLabel = 'go'; console.log(a.i.role, a.i.ariaLabel, a.i.ariaBusy, a.hasAttribute('role'));
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("rgb(1, 1, 1) true true closed|rgb(2, 2, 2) 1 on true|true rgb(1, 1, 1) 0|0|button go null false|", try l.plain());
+}
+
+test "tables are made and changed by their parts" {
+    const l = try Live.open(
+        \\<!doctype html><table id=t><tfoot><tr id=f></tr></tfoot><tr id=b><td></td><th id=c></th></tr><thead><tr id=h></tr></thead></table><script>
+        \\const ids = (l) => [...l].map((r) => r.id || r.tagName).join(), t = document.getElementById('t'), say = (...x) => console.log(...x), name = (f) => { try { f(); return 'no error' } catch (e) { return e.name } };
+        \\say(ids(t.rows), f.rowIndex, b.rowIndex, h.rowIndex, b.sectionRowIndex, c.cellIndex, document.createElement('tr').rowIndex);
+        \\const k = t.createCaption(); say(k === t.caption, k === t.createCaption(), t.firstChild === k, t.createTHead() === h.parentNode);
+        \\t.deleteTHead(); t.deleteTHead(); const n = t.createTHead(); say(t.tHead === n, k.nextSibling === n); const o = t.createTBody(); say(t.tBodies.length, t.tBodies[1] === o, o.nextSibling);
+        \\t.caption = null; say(t.caption, name(() => { t.tHead = document.createElement('tfoot') }), name(() => { t.tHead = document.createElement('p') }), name(() => { t.caption = 1 }));
+        \\const s = document.createElement('thead'); s.id = 's'; t.tHead = s; say(t.firstChild === s, n.parentNode); t.tFoot = null; say(t.tFoot);
+        \\const e = document.createElement('table'); e.append(document.createElement('tbody'), document.createElement('tbody')); const r = e.insertRow(); say(e.innerHTML, e.lastChild.firstChild === r, r.insertCell().tagName, name(() => e.insertRow(2)), name(() => e.deleteRow(1)));
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("h,b,f 2 1 0 0 1 -1|true true true true|true true|2 true null|null HierarchyRequestError TypeError TypeError|true null|null|" ++
+        "<tbody></tbody><tbody><tr></tr></tbody> true TD IndexSizeError IndexSizeError|", try l.plain());
+}
+
+test "all elements at a place, and forms and selects one by one" {
+    const l = try Live.open(
+        \\<!doctype html><style>body { margin: 0 } div { position: absolute; left: 0; top: 0; width: 50px; height: 50px; background: red }</style><div id=a></div><div id=b><b id=c>text</b></div><div id=d style="pointer-events: none"></div><form id=f><input id=i><button id=k></button></form><select id=s><option id=o><option id=p></select><script>
+        \\const ids = (l) => [...l].map((e) => e.id || e.tagName).join(); console.log(ids(document.elementsFromPoint(40, 40)), document.elementsFromPoint(-1, 0).length, ids(f), ids(s));
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("b,a,HTML 0 i,k o,p|", try l.plain());
+}
+
+test "CSS modules: one sheet for each file, with the addresses of its own place" {
+    const l = try Live.serve("<!doctype html><p id=p>x</p>" ++ to_console ++
+        \\<script type=module>import s from './css/a.css' with { type: 'css' }; import again from './css/a.css' with { type: 'css' }; log(s instanceof CSSStyleSheet, s === again, s.cssRules.length);
+        \\document.adoptedStyleSheets = [s]; const c = getComputedStyle(p); log(c.color, c.backgroundImage); s.replaceSync('p { color: blue }'); log(c.color);
+        \\for (const x of ['./b.txt', './none.css']) await import(x, { with: { type: 'css' } }).then(() => log('came'), (e) => log(e.name)); log('end')</script>
+    , &.{
+        .{ "/css/a.css", "@import 'x.css'; p { color: red; background-image: url(i.png) } } b { top: 1px }", "text/css" },
+        .{ "/b.txt", "p { color: red }", "text/plain" },
+    });
+    defer l.close();
+    const s = try l.plain();
+    for ([_][]const u8{ "true true ", "rgb(255, 0, 0) url(\"http://localhost:3000/css/i.png\")|", "rgb(0, 0, 255)|", "TypeError|", "end|" }) |x| if (std.mem.indexOf(u8, s, x) == null) {
+        std.debug.print("'{s}' is not in {s}\n", .{ x, s });
+        return error.TestUnexpectedResult;
+    };
+    try testing.expect(std.mem.indexOf(u8, s, "came") == null);
 }

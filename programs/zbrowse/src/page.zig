@@ -83,6 +83,8 @@ pub const Page = struct {
     sheets: std.ArrayList(Sheet) = .empty,
     /// Sheets in document order.
     order: std.ArrayList(usize) = .empty,
+    /// Those of the shadow trees, each tree's together and in order. Kept by the scripts' side.
+    inner: std.ArrayList(Inner) = .empty,
     /// Pictures by address; null while (or because) there is none.
     images: std.StringArrayHashMapUnmanaged(?image.Image) = .empty,
     node_images: std.AutoHashMapUnmanaged(dom.NodeId, []const u8) = .empty,
@@ -91,7 +93,7 @@ pub const Page = struct {
     has_script: bool = false,
     /// Offsets of the line breaks in the source, to turn positions into line numbers.
     breaks: []const u32 = &.{},
-    styles: css.Styles = .{ .of = &.{} },
+    styles: css.Styles = .{ .of = &.{}, .flat = undefined },
     /// Fonts the sheets name, with the address resolved.
     font_faces: []const sheet.Rules.FontFace = &.{},
     /// Font files by address, and the fonts made from them, one for each weight in use.
@@ -117,6 +119,15 @@ pub const Page = struct {
     invert: bool = false,
     /// How far the boxes in the page are scrolled, by element. Kept by the scripts' side.
     offsets: render.ScrollOffsets = .empty,
+
+    pub const Inner = struct {
+        root: dom.NodeId,
+        slot: usize,
+
+        pub fn before(_: void, a: Inner, b: Inner) bool {
+            return a.root < b.root;
+        }
+    };
 
     const File = struct {
         bytes: ?[]u8 = null,
@@ -638,6 +649,7 @@ pub const Page = struct {
         var rules = sheet.Rules.init(v, p.gpa, envOf(o));
         defer rules.deinit();
         for (p.order.items) |slot| try p.addRules(&rules, slot, sheet.unlayered);
+        const scopes = try p.scopesOf(rules.env);
         p.font_faces = rules.font_faces.items;
         if (p.font_faces.len > 0 and p.used.bit_length == 0) try p.noteCharacters();
         // Styles that go by a container's size need a layout to know it. No container is sized by
@@ -646,14 +658,19 @@ pub const Page = struct {
         defer sizes.deinit(p.gpa);
         p.unsettled = false;
         p.odd_query = rules.odd_query;
+        var by_size = rules.uses_container or rules.uses_container_units;
+        for (scopes) |s| {
+            p.odd_query = p.odd_query or s.rules.odd_query;
+            by_size = by_size or s.rules.uses_container or s.rules.uses_container_units;
+        }
         var round: usize = 0;
         while (true) : (round += 1) {
             dark = ua_dark or (o.dark and rules.dark_scheme);
-            const styles = try css.compute(v, p.gpa, &p.doc, &rules, dark, p.chooser(), &sizes);
+            const styles = try css.compute(v, p.gpa, &p.doc, &rules, scopes, dark, p.chooser(), &sizes);
             p.styles = styles;
             p.tree = try box.build(v, &p.doc, &styles, .{ .ctx = p, .size = imageSize });
             _ = try flow.run(&p.tree, p.gpa, &p.doc, p.fonts, .{ .width = o.width, .height = o.height, .images = .{ .ctx = p, .size = imageSize } });
-            if (!rules.uses_container and !rules.uses_container_units and !styles.container_units) break;
+            if (!by_size and !styles.container_units) break;
             if (!try p.measureContainers(&sizes)) break;
             if (round + 1 == limits.max_rounds) {
                 p.unsettled = true;
@@ -664,6 +681,47 @@ pub const Page = struct {
         p.display = try list.build(v, p.gpa, &p.tree, &p.doc, p.fonts, o.width, dark);
         p.display.doc = &p.doc;
         p.display.styles = &p.styles;
+    }
+
+    /// The rules of the shadow trees that have sheets. Trees with the same sheets, as the
+    /// instances of a component have, share them.
+    fn scopesOf(p: *Page, env: sheet.Env) ![]const css.Scope {
+        const v = p.view.allocator();
+        var out: std.ArrayList(css.Scope) = .empty;
+        const Made = struct { slots: []const Inner, rules: *const sheet.Rules };
+        var made: std.AutoHashMapUnmanaged(u64, Made) = .empty;
+        const all = p.inner.items;
+        var i: usize = 0;
+        while (i < all.len) {
+            const first = i;
+            var h = std.hash.Wyhash.init(0);
+            while (i < all.len and all[i].root == all[first].root) : (i += 1) {
+                h.update(p.sheets.items[all[i].slot].text orelse "");
+                h.update(std.mem.asBytes(&p.sheets.items[all[i].slot].base));
+            }
+            const slots = all[first..i];
+            const g = try made.getOrPut(v, h.final());
+            const rules = if (g.found_existing and p.sameSheets(g.value_ptr.slots, slots)) g.value_ptr.rules else blk: {
+                const r = try v.create(sheet.Rules);
+                r.* = sheet.Rules.init(v, v, env);
+                for (slots) |s| try p.addRules(r, s.slot, sheet.unlayered);
+                g.value_ptr.* = .{ .slots = slots, .rules = r };
+                break :blk r;
+            };
+            try out.append(v, .{ .root = slots[0].root, .rules = rules });
+        }
+        return out.items;
+    }
+
+    fn sameSheets(p: *const Page, a: []const Inner, b: []const Inner) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |x, y| {
+            if (x.slot == y.slot) continue;
+            const s = &p.sheets.items[x.slot];
+            const t = &p.sheets.items[y.slot];
+            if (s.base != t.base or !std.mem.eql(u8, s.media, t.media) or !std.mem.eql(u8, s.text orelse return false, t.text orelse return false)) return false;
+        }
+        return true;
     }
 
     /// Note the content box of every container. True when one is not what the styles went by.
@@ -712,7 +770,7 @@ pub const Page = struct {
     /// The nearest link around `node`, resolved; null when there is none or it is refused.
     pub fn linkAt(p: *Page, node: dom.NodeId) !?Link {
         var n = node;
-        while (n != dom.none) : (n = p.doc.get(n).parent) {
+        while (n != dom.none) : (n = if (n < p.styles.of.len) p.styles.flat.parent(n) else p.doc.get(n).parent) {
             if (!p.doc.isHtml(n, .a) and !p.doc.isHtml(n, .area)) continue;
             const href = p.doc.attr(n, "href") orelse continue;
             const u = url_mod.parse(p.arena.allocator(), href, &p.base) catch return .{ .node = n, .url = null, .written = href };

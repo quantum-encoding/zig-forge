@@ -7,7 +7,9 @@ const bind = @import("bind.zig");
 const element = @import("element.zig");
 const exception = @import("exception.zig");
 const js = bind.js;
-const World = @import("world.zig").World;
+const node = @import("node.zig");
+const world = @import("world.zig");
+const World = world.World;
 const Value = js.Value;
 const Runtime = js.Runtime;
 const Call = js.Call;
@@ -22,6 +24,12 @@ const Sheet = struct {
     world: *World,
     object: *js.Object = undefined,
     owner: dom.Ref,
+    /// Made by a script with `new`; it shows where it is put into `adoptedStyleSheets`.
+    made: bool = false,
+    /// Owned; of one that was made.
+    media: []const u8 = "",
+    /// What the addresses in it go by when that is not the page's. Owned.
+    base: []const u8 = "",
     /// The element's own text that the rules were read from.
     from: []const u8,
     rules: std.ArrayList(Rule) = .empty,
@@ -38,7 +46,7 @@ const Sheet = struct {
         for (s.rules.items) |r| if (r.object) |o| h.visit(&o.cell);
         if (s.list) |o| h.visit(&o.cell);
         const id = s.world.doc.deref(s.owner);
-        if (id != dom.none) s.world.keepTree(h, id);
+        if (id != dom.none and !s.made) s.world.keepTree(h, id);
     }
 
     pub fn deinit(s: *Sheet) void {
@@ -47,6 +55,8 @@ const Sheet = struct {
         s.rules.deinit(a);
         if (s.joined) |*j| j.deinit(a);
         a.free(s.from);
+        a.free(s.media);
+        a.free(s.base);
     }
 
     fn join(s: *Sheet) Error!void {
@@ -165,13 +175,159 @@ fn sheet(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = s.object };
 }
 
-/// `document.styleSheets`: as of this moment.
-fn styleSheets(rt: *Runtime, _: *const Call) Error!Value {
+// ---- sheets made by scripts ----------------------------------------------------------------------------------
+
+/// `new CSSStyleSheet()`.
+fn make(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
+    const proto = try bind.protoFor(w, c, .CSSStyleSheet);
+    try rt.heap.root(&proto.cell);
+    const o = c.arg(0);
+    if (!o.isNullish() and o != .object) return rt.throwType("parameter 1 is not of type 'CSSStyleSheetInit'", .{});
+    const media = try bind.member(rt, o, "media");
+    const t = if (media == .undefined) null else try bind.text(rt, media);
+    defer if (t) |x| x.deinit();
+    const off = try bind.flag(rt, o, "disabled");
+    const own = try w.a.dupe(u8, if (t) |x| x.s else "");
+    errdefer w.a.free(own);
+    const s = try bind.make(Sheet, w, proto, .{ .world = w, .owner = .{}, .from = &.{}, .made = true, .media = own, .disabled = off });
+    return .{ .object = s.object };
+}
+
+/// The sheet a CSS module gives, from the file at `base`.
+pub fn ofText(w: *World, text: []const u8, base: []const u8) Error!Value {
+    const at = try w.a.dupe(u8, base);
+    const s = bind.makeAs(Sheet, w, .CSSStyleSheet, .{ .world = w, .owner = .{}, .from = &.{}, .made = true, .base = at }) catch |e| {
+        w.a.free(at);
+        return e;
+    };
+    try w.rt.heap.root(&s.object.cell);
+    try refill(s, text);
+    return .{ .object = s.object };
+}
+
+/// Put `text` in the place of all rules. `@import` counts for nothing here.
+fn refill(s: *Sheet, text: []const u8) Error!void {
+    const w = s.world;
+    var rules: std.ArrayList(Rule) = .empty;
+    errdefer {
+        for (rules.items) |r| w.a.free(r.text);
+        rules.deinit(w.a);
+    }
+    try split(w, text, &rules);
+    var i: usize = 0;
+    while (i < rules.items.len) {
+        if (std.ascii.startsWithIgnoreCase(rules.items[i].text, "@import")) w.a.free(rules.orderedRemove(i).text) else i += 1;
+    }
+    for (s.rules.items) |r| w.a.free(r.text);
+    s.rules.deinit(w.a);
+    s.rules = rules;
+    rules = .empty;
+    try s.join();
+    s.changed();
+}
+
+fn replace(rt: *Runtime, c: *const Call) Error!Value {
+    const s = try bind.self(Sheet, rt, c);
+    const w = s.world;
+    const later = c.native().magic == 1;
+    if (!later and c.args.len == 0) try bind.need(rt, c, 1);
+    const p = if (later) try js.promise.newPromise(rt) else null;
+    if (p) |x| try rt.heap.root(&x.cell);
+    const t = try bind.text(rt, c.arg(0));
+    defer t.deinit();
+    if (!s.made) {
+        if (!later) return exception.throw(w, .NotAllowedError, "Only sheets made with the constructor can be replaced", .{});
+        try js.promise.rejectPromise(rt, p.?, try exception.create(w, .NotAllowedError, "Only sheets made with the constructor can be replaced"));
+        return .{ .object = p.? };
+    }
+    try refill(s, t.s);
+    if (p) |x| try js.promise.resolvePromise(rt, x, .{ .object = s.object });
+    return if (p) |x| .{ .object = x } else .undefined;
+}
+
+/// `adoptedStyleSheets`: an array the page may change, and is looked at when the page is drawn.
+fn adopted(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const x = try w.wrap(try node.this(rt, c));
+    if (x.extra.get(.adopted)) |o| return .{ .object = o };
+    const o = try rt.newArray(&.{});
+    try noteAdopter(w, x);
+    x.extra.set(.adopted, o);
+    return .{ .object = o };
+}
+
+fn setAdopted(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const x = try w.wrap(try node.this(rt, c));
+    var list: std.ArrayList(Value) = .empty;
+    defer list.deinit(w.a);
+    const m = rt.heap.mark();
+    defer rt.heap.release(m);
+    try bind.sequence(rt, c.arg(0), &list);
+    for (list.items) |v| {
+        try rt.rootValue(v);
+        const s = bind.cast(Sheet, v) orelse return rt.throwType("Failed to convert value to 'CSSStyleSheet'", .{});
+        if (!s.made) return exception.throw(w, .NotAllowedError, "Only sheets made with the constructor can be adopted", .{});
+    }
+    const o = try rt.newArray(list.items);
+    try noteAdopter(w, x);
+    x.extra.set(.adopted, o);
+    w.version += 1;
+    return .undefined;
+}
+
+/// What the tree topped by `root` has adopted. Things in the list that are no such sheets count
+/// for nothing.
+pub const Adopted = struct { text: []const u8, media: []const u8, base: []const u8 };
+pub fn adoptedBy(w: *World, root: NodeId, out: *std.ArrayList(Adopted)) error{OutOfMemory}!void {
+    if (root >= w.wraps.items.len) return;
+    const o = (w.wraps.items[root] orelse return).extra.get(.adopted) orelse return;
+    for (o.elements.items[0..@min(o.elements.items.len, most_adopted)]) |v| {
+        const s = bind.cast(Sheet, v) orelse continue;
+        if (!s.made or s.disabled) continue;
+        try out.append(w.a, .{ .text = if (s.joined) |j| j.items else "", .media = s.media, .base = s.base });
+    }
+}
+const most_adopted = 256;
+
+/// A page may push to the array it was given without telling anyone, so it is compared before the
+/// page is drawn.
+pub fn noteAdopted(w: *World) void {
+    if (w.adopters.items.len == 0) return;
+    var h = std.hash.Wyhash.init(0);
+    var i: usize = 0;
+    while (i < w.adopters.items.len) {
+        const id = w.doc.deref(w.adopters.items[i]);
+        const x = if (id != dom.none and id < w.wraps.items.len) w.wraps.items[id] else null;
+        const o = (if (x) |k| k.extra.get(.adopted) else null) orelse {
+            _ = w.adopters.orderedRemove(i);
+            continue;
+        };
+        h.update(std.mem.asBytes(&id));
+        for (o.elements.items[0..@min(o.elements.items.len, most_adopted)]) |v| {
+            const at: usize = if (v == .object) @intFromPtr(v.object) else 0;
+            h.update(std.mem.asBytes(&at));
+        }
+        i += 1;
+    }
+    const now = h.final();
+    if (now != w.adopted_seen) w.version += 1;
+    w.adopted_seen = now;
+}
+
+fn noteAdopter(w: *World, x: *world.Wrap) Error!void {
+    if (x.extra.get(.adopted) == null) try w.adopters.append(w.a, w.doc.ref(x.id));
+}
+
+/// The sheets of the page, or of the shadow tree: as of this moment.
+fn styleSheets(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const top = try node.this(rt, c);
     const l = try bind.makeAs(List, w, .StyleSheetList, .{ .world = w, .of = null });
     try rt.heap.root(&l.object.cell);
-    var id = w.doc.nextInTree(dom.Document.root, dom.Document.root);
-    while (id != dom.none) : (id = w.doc.nextInTree(id, dom.Document.root)) {
+    var id = w.doc.nextInTree(top, top);
+    while (id != dom.none) : (id = w.doc.nextInTree(id, top)) {
         try rt.tick(1);
         if (try sheetOf(w, id)) |s| try l.sheets.append(w.a, s.object);
     }
@@ -310,7 +466,7 @@ fn sheetGet(rt: *Runtime, c: *const Call) Error!Value {
         },
         .parentStyleSheet, .ownerRule => return .null,
         .type => return bind.name_(rt, "text/css"),
-        .media => return bind.string(rt, if (lives) w.doc.attr(id, "media") orelse "" else ""),
+        .media => return bind.string(rt, if (s.made) s.media else if (lives) w.doc.attr(id, "media") orelse "" else ""),
         .title => return if (if (lives) w.doc.attr(id, "title") else null) |t| bind.string(rt, t) else .null,
         .disabled => return bind.boolean(s.disabled),
     }
@@ -380,7 +536,9 @@ fn gets(comptime E: type, comptime f: js.NativeFn, comptime all: []const E) []co
 }
 
 pub const style_attributes = [_]bind.Attribute{.{ .name = "sheet", .get = sheet }};
-pub const document_attributes = [_]bind.Attribute{.{ .name = "styleSheets", .get = styleSheets }};
+/// Of documents and shadow roots.
+pub const document_attributes = [_]bind.Attribute{ .{ .name = "styleSheets", .get = styleSheets }, .{ .name = "adoptedStyleSheets", .get = adopted, .set = setAdopted } };
+pub const tree_attributes = document_attributes;
 
 const list_attributes = [_]bind.Attribute{.{ .name = "length", .get = length }};
 const list_methods = [_]bind.Method{.{ .name = "item", .f = item, .len = 1 }};
@@ -388,8 +546,9 @@ const list_methods = [_]bind.Method{.{ .name = "item", .f = item, .len = 1 }};
 pub const interfaces = [_]bind.Interface{
     .{
         .id = .CSSStyleSheet,
+        .construct = make,
         .attributes = gets(Of, sheetGet, &.{ .cssRules, .rules, .ownerNode, .href, .type, .media, .title, .parentStyleSheet, .ownerRule }) ++ [_]bind.Attribute{.{ .name = "disabled", .get = sheetGet, .set = setDisabled, .magic = @intFromEnum(Of.disabled) }},
-        .methods = &.{ .{ .name = "insertRule", .f = insertRule, .len = 1 }, .{ .name = "deleteRule", .f = deleteRule, .len = 1 } },
+        .methods = &.{ .{ .name = "insertRule", .f = insertRule, .len = 1 }, .{ .name = "deleteRule", .f = deleteRule, .len = 1 }, .{ .name = "replaceSync", .f = replace, .len = 1 }, .{ .name = "replace", .f = replace, .len = 1, .magic = 1 } },
     },
     .{ .id = .CSSRuleList, .attributes = &list_attributes, .methods = &list_methods, .list = .iterable },
     .{ .id = .StyleSheetList, .attributes = &list_attributes, .methods = &list_methods, .list = .iterable },

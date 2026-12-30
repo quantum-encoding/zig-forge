@@ -20,6 +20,7 @@ const decode = @import("../image/decode.zig");
 const page_mod = @import("../page.zig");
 const bind = @import("bind.zig");
 const blob = @import("blob.zig");
+const cssom = @import("cssom.zig");
 const events = @import("events.zig");
 const World = @import("world.zig").World;
 const Page = page_mod.Page;
@@ -66,6 +67,9 @@ pub const View = struct {
     holds: bool = false,
     /// The sheet of each `style` element.
     inline_sheets: std.AutoHashMapUnmanaged(NodeId, Inline) = .empty,
+    /// The sheets of `style` elements in shadow trees, by media and text: every instance of a
+    /// component brings the same.
+    shared_sheets: std.StringHashMapUnmanaged(struct { slot: usize, used: bool }) = .empty,
     /// What an address in the page led to, so that each is resolved and asked for once.
     links: std.StringHashMapUnmanaged(?usize) = .empty,
     pictures: std.StringHashMapUnmanaged(?[]const u8) = .empty,
@@ -125,6 +129,12 @@ pub const View = struct {
             v.gpa.free(x.text);
         }
         v.inline_sheets.deinit(v.gpa);
+        var sh = v.shared_sheets.iterator();
+        while (sh.next()) |x| {
+            v.page.sheets.items[x.value_ptr.slot] = .{ .text = "", .base = &v.page.base };
+            v.gpa.free(x.key_ptr.*);
+        }
+        v.shared_sheets.deinit(v.gpa);
         v.free_slots.deinit(v.gpa);
         var a = v.links.keyIterator();
         while (a.next()) |k| v.gpa.free(k.*);
@@ -168,6 +178,7 @@ pub const View = struct {
 
     /// The page as it is now, laid out.
     pub fn fresh(v: *View) !*Page {
+        cssom.noteAdopted(v.world);
         const now = [2]u64{ v.world.version, v.arrivals };
         if (v.seen) |s| if (s[0] == now[0] and s[1] == now[1]) {
             const same = std.meta.eql(v.measured[0], v.world.scroll);
@@ -196,24 +207,27 @@ pub const View = struct {
         const d = &p.doc;
         _ = try v.world.base();
         p.order.clearRetainingCapacity();
+        p.inner.clearRetainingCapacity();
         p.node_images.clearRetainingCapacity();
         p.declares_dark = false;
         v.scanned = v.world.version;
         v.awaited = 0;
         var it = v.inline_sheets.valueIterator();
         while (it.next()) |x| x.used = false;
+        var sh = v.shared_sheets.valueIterator();
+        while (sh.next()) |x| x.used = false;
         if (p.used.bit_length > 0) v.noteCharacters();
-        var id = d.nextInTree(dom.Document.root, dom.Document.root);
-        while (id != dom.none) : (id = d.nextInTree(id, dom.Document.root)) {
+        var id = d.nextInAll(dom.Document.root, dom.Document.root);
+        while (id != dom.none) : (id = d.nextInAll(id, dom.Document.root)) {
             const n = d.get(id);
             if (n.kind != .element or n.ns != .html) continue;
             switch (n.tag) {
                 .style => if (try v.inlineSheet(id)) |slot| {
-                    try p.order.append(a, slot);
+                    try v.order(id, slot);
                     if (try p.awaitsSheet(slot, v.options)) v.awaited += 1;
                 },
                 .link => if (try v.link(id)) |slot| {
-                    try p.order.append(a, slot);
+                    try v.order(id, slot);
                     const at = try p.sheets.items[slot].base.requestString(v.gpa);
                     defer v.gpa.free(at);
                     if (v.came.get(at)) |ok| {
@@ -237,7 +251,32 @@ pub const View = struct {
             if (key) |k| if (!d.get(x).script.started) if (v.arrivalOf(k)) |ok| try v.tell(x, ok);
             if (key != null and !d.get(x).script.started) i += 1 else _ = v.loose.orderedRemove(i);
         }
+        try v.adopted(dom.Document.root);
+        var trees = d.shadows.iterator();
+        while (trees.next()) |t| if (d.isConnected(t.key_ptr.*)) try v.adopted(t.value_ptr.root);
+        std.mem.sort(Page.Inner, p.inner.items, {}, Page.Inner.before);
         try v.sweepSheets();
+    }
+
+    /// What a tree has adopted comes after its own sheets.
+    fn adopted(v: *View, root: NodeId) !void {
+        var found: std.ArrayList(cssom.Adopted) = .empty;
+        defer found.deinit(v.world.a);
+        try cssom.adoptedBy(v.world, root, &found);
+        const p = v.page;
+        const a = p.arena.allocator();
+        for (found.items) |x| {
+            const slot = try v.sharedSheet(x.text, x.media, x.base) orelse continue;
+            if (root == dom.Document.root) try p.order.append(a, slot) else try p.inner.append(a, .{ .root = root, .slot = slot });
+        }
+    }
+
+    /// The sheet of the `style` or `link` at `id` comes next in its tree.
+    fn order(v: *View, id: NodeId, slot: usize) !void {
+        const p = v.page;
+        const a = p.arena.allocator();
+        const top = if (p.doc.shadows.count() == 0) dom.Document.root else p.doc.topOf(id);
+        if (top == dom.Document.root) try p.order.append(a, slot) else try p.inner.append(a, .{ .root = top, .slot = slot });
     }
 
     /// The picture an `img` shows or would show.
@@ -275,11 +314,15 @@ pub const View = struct {
     fn inlineSheet(v: *View, id: NodeId) !?usize {
         const p = v.page;
         const own = try p.doc.textContent(id, v.gpa);
-        const css = if (@import("cssom.zig").textOf(v.world, id, own)) |x| blk: {
+        const css = if (cssom.textOf(v.world, id, own)) |x| blk: {
             defer v.gpa.free(own);
             break :blk try v.gpa.dupe(u8, x);
         } else own;
         errdefer v.gpa.free(css);
+        if (p.doc.shadows.count() > 0 and p.doc.hostOf(p.doc.topOf(id)) != dom.none) {
+            defer v.gpa.free(css);
+            return v.sharedSheet(css, p.doc.attr(id, "media") orelse "", "");
+        }
         const gen = p.doc.get(id).gen;
         const e = try v.inline_sheets.getOrPut(v.gpa, id);
         if (e.found_existing) {
@@ -319,6 +362,43 @@ pub const View = struct {
         return slot;
     }
 
+    fn sharedSheet(v: *View, css: []const u8, media: []const u8, base: []const u8) !?usize {
+        const p = v.page;
+        const key = try std.mem.join(v.gpa, "\x00", &.{ media, css, base });
+        const g = v.shared_sheets.getOrPut(v.gpa, key) catch |e| {
+            v.gpa.free(key);
+            return e;
+        };
+        if (g.found_existing) {
+            v.gpa.free(key);
+            g.value_ptr.used = true;
+            return g.value_ptr.slot;
+        }
+        errdefer {
+            v.shared_sheets.removeByPtr(g.key_ptr);
+            v.gpa.free(key);
+        }
+        if (p.css_bytes + css.len > page_mod.limits.max_css or v.free_slots.items.len == 0 and p.sheets.items.len >= limits.sheets) {
+            v.shared_sheets.removeByPtr(g.key_ptr);
+            v.gpa.free(key);
+            return null;
+        }
+        const slot = v.free_slots.pop() orelse blk: {
+            try p.sheets.append(p.arena.allocator(), .{ .text = "", .base = &p.base });
+            break :blk p.sheets.items.len - 1;
+        };
+        p.css_bytes += css.len;
+        var from: *const @import("../url.zig").Url = &p.base;
+        if (base.len > 0) if (try p.resolve(base, &p.url)) |u| {
+            const own = try p.arena.allocator().create(@TypeOf(from.*));
+            own.* = u;
+            from = own;
+        };
+        p.sheets.items[slot] = .{ .text = key[media.len + 1 ..][0..css.len], .base = from, .media = key[0..media.len] };
+        g.value_ptr.* = .{ .slot = slot, .used = true };
+        return slot;
+    }
+
     /// Take back the places of `style` elements that are no longer in the page.
     fn sweepSheets(v: *View) !void {
         const p = v.page;
@@ -332,6 +412,16 @@ pub const View = struct {
             v.gpa.free(x.value_ptr.text);
             // Removing keeps the other entries where they are.
             v.inline_sheets.removeByPtr(x.key_ptr);
+        }
+        var sh = v.shared_sheets.iterator();
+        while (sh.next()) |x| {
+            if (x.value_ptr.used) continue;
+            const key = x.key_ptr.*;
+            try v.free_slots.append(v.gpa, x.value_ptr.slot);
+            p.css_bytes -|= p.sheets.items[x.value_ptr.slot].text.?.len;
+            p.sheets.items[x.value_ptr.slot] = .{ .text = "", .base = &p.base };
+            v.shared_sheets.removeByPtr(x.key_ptr);
+            v.gpa.free(key);
         }
     }
 
@@ -619,8 +709,9 @@ pub const View = struct {
     /// have no size.
     pub fn isRendered(v: *View, id: NodeId) !bool {
         const d = v.world.doc;
+        const flat = &(try v.fresh()).styles.flat;
         var at = id;
-        while (at != dom.none and d.get(at).kind == .element) : (at = d.get(at).parent) {
+        while (at != dom.none and d.get(at).kind == .element) : (at = flat.parent(at)) {
             const s = try v.styleOf(at) orelse return false;
             if (s.display == .none or at == id and s.visibility != .visible) return false;
         }
@@ -629,6 +720,11 @@ pub const View = struct {
 
     /// The topmost element at a place in the window, or `none`.
     pub fn elementAt(v: *View, x: f32, y: f32) !NodeId {
+        return v.elementsAt(x, y, null);
+    }
+
+    /// The topmost element at a place. All of them go to `all`, from the top down, when it is given.
+    pub fn elementsAt(v: *View, x: f32, y: f32, all: ?*std.ArrayList(NodeId)) !NodeId {
         const p = try v.fresh();
         const d = &p.doc;
         const l = &p.display;
@@ -641,13 +737,17 @@ pub const View = struct {
             const q = render.fromView(l, i, at, &p.offsets, x, y) orelse continue;
             if (!i.rect.contains(q[0], q[1])) continue;
             var id = i.node;
-            while (id != dom.none and d.get(id).kind != .element) id = d.get(id).parent;
+            while (id != dom.none and d.get(id).kind != .element) id = p.styles.flat.parent(id);
             if (id == dom.none) continue;
             if (id < p.styles.of.len) if (p.styles.get(id)) |s| if (s.pointer_events == .none) continue;
-            return id;
+            const out = all orelse return id;
+            try v.world.rt.tick(1 + out.items.len / 8);
+            if (std.mem.indexOfScalar(NodeId, out.items, id) == null) try out.append(v.world.a, id);
         }
         const root = d.find(.html);
-        return if (root != dom.none and d.isConnected(root)) root else dom.none;
+        if (root == dom.none or !d.isConnected(root)) return dom.none;
+        if (all) |out| if (std.mem.indexOfScalar(NodeId, out.items, root) == null) try out.append(v.world.a, root);
+        return root;
     }
 
     /// Good until the page changes.

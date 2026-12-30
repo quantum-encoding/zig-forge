@@ -156,8 +156,7 @@ page that breaks one loses its scripts and stays readable. Scripts reach no prog
 
 Not there: cookies, `localStorage`, `sessionStorage`, IndexedDB; workers, frames, WebSocket,
 EventSource; canvas, audio and video;
-shadow DOM, `ElementInternals` and customized built-in elements; XML documents; CSS
-modules; writable and transform streams, bodies sent as a stream; `contenteditable`; forms sent with
+customized built-in elements and registries of their own for shadow trees; XML documents; writable and transform streams, bodies sent as a stream; `contenteditable`; forms sent with
 POST; `crypto.subtle`; synchronous `XMLHttpRequest`. Boxes
 scroll from scripts, at once and without a smooth way there. `Element.animate` keeps time and tells when it is done, but
 the steps in between are not drawn, and neither are CSS transitions. Text a script gives to
@@ -165,7 +164,7 @@ the steps in between are not drawn, and neither are CSS transitions. Text a scri
 A form finds its fields by name (`form.email`), but its own properties come first: a field called
 `action` is `form.elements.action`. Files get into a file field only from
 scripts, through `DataTransfer`.
-`pattern` is read with the `u` flag, as the engine has no `v`. `MutationObserver` is not told of what the parser adds. `getComputedStyle` knows no
+`pattern` is read with the `u` flag, as the engine has no `v`. `getComputedStyle` knows no
 pseudo-elements. Text is UTF-8, so half a surrogate pair cannot be stored in the document.
 
 ## Tests
