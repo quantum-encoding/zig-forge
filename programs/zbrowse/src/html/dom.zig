@@ -281,6 +281,8 @@ pub const Document = struct {
     /// A `base` element was made at some time, so the tree must be asked for one.
     has_base: bool = false,
     focus: Ref = .{},
+    /// Whether the focus is to be shown (`:focus-visible`): it came by the keyboard, or to a field.
+    focus_visible: bool = false,
     hover: Ref = .{},
     active: Ref = .{},
 
@@ -517,6 +519,36 @@ pub const Document = struct {
     pub fn isChecked(d: *const Document, id: NodeId) bool {
         if (d.controls.get(id)) |c| if (c.checked) |x| return x;
         return d.attr(id, if (d.get(id).tag == .option) "selected" else "checked") != null;
+    }
+
+    /// A checkbox or radio button.
+    pub fn isToggle(d: *const Document, id: NodeId) bool {
+        const kind = if (d.isHtml(id, .input)) d.attr(id, "type") orelse return false else return false;
+        return std.ascii.eqlIgnoreCase(kind, "checkbox") or std.ascii.eqlIgnoreCase(kind, "radio");
+    }
+
+    /// Whether a form control is off, by itself or by the `fieldset` it is in.
+    pub fn isDisabled(d: *const Document, id: NodeId) bool {
+        const n = d.get(id);
+        if (n.kind != .element or n.ns != .html) return false;
+        switch (n.tag) {
+            .button, .input, .select, .textarea, .optgroup, .option, .fieldset => {},
+            else => return false,
+        }
+        if (d.attr(id, "disabled") != null) return true;
+        if (n.tag == .option) return d.isHtml(n.parent, .optgroup) and d.attr(n.parent, "disabled") != null;
+        var below = id;
+        var at = n.parent;
+        while (at != none) : (at = d.get(at).parent) {
+            if (d.isHtml(at, .fieldset) and d.attr(at, "disabled") != null) {
+                // What is in the first legend stays usable.
+                var legend = d.get(at).first;
+                while (legend != none and !d.isHtml(legend, .legend)) legend = d.get(legend).next;
+                if (legend == none or legend != below) return true;
+            }
+            below = at;
+        }
+        return false;
     }
 
     pub fn get(d: *const Document, id: NodeId) *Node {

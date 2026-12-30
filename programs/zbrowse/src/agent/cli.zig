@@ -474,7 +474,7 @@ const Run = struct {
             if (s.display == .none or e.ns != .html) return;
             const known = role(d, n);
             var text: []const u8 = "";
-            if (e.tag == .img) text = d.attr(n, "alt") orelse "" else if (e.tag == .input) text = d.attr(n, "value") orelse d.attr(n, "placeholder") orelse "" else if (s.display != .@"inline" or known != null) text = try r.ownText(v, n);
+            if (e.tag == .img) text = d.attr(n, "alt") orelse "" else if (e.tag == .input) text = (if (std.ascii.eqlIgnoreCase(d.attr(n, "type") orelse "", "password")) null else d.liveValue(n)) orelse d.attr(n, "value") orelse d.attr(n, "placeholder") orelse "" else if (s.display != .@"inline" or known != null) text = try r.ownText(v, n);
             // Boxes that neither mean nor say anything are left out.
             if (known != null or text.len > 0) {
                 try out.append(r.a, .{ .id = n, .depth = depth, .role = known orelse "block", .text = text });

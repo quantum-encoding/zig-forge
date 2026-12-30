@@ -83,11 +83,14 @@ button, input[type=submit], input[type=reset], input[type=button], input[type=fi
 }
 button { white-space: inherit }
 [popover]:not(:popover-open) { display: none }
-input[type=checkbox], input[type=radio] { width: 13px; height: 13px; margin: 3px 4px 3px 4px; padding: 0 }
-input[type=radio] { border-radius: 7px }
+input[type=checkbox], input[type=radio] {
+  margin: 3px 4px 3px 4px; padding: 0; border: 0; border-radius: 0; background-color: transparent;
+}
 input[type=image] { border: 0; padding: 0; background-color: transparent }
 textarea { white-space: pre-wrap; vertical-align: text-bottom; font-family: monospace }
-select { padding-right: 20px }
+select { padding: 2px 0 }
+input:disabled, select:disabled, textarea:disabled, button:disabled { color: GrayText }
+:focus-visible { outline: auto 1px }
 summary { display: list-item; list-style-type: disclosure-closed; list-style-position: inside }
 details[open] > summary { list-style-type: disclosure-open }
 details:not([open]) > :not(summary) { display: none }

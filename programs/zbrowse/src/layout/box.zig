@@ -15,6 +15,9 @@ const Kw = props.Kw;
 pub const BoxId = u32;
 pub const none: BoxId = std.math.maxInt(BoxId);
 
+/// Room before and behind the words of a drop-down list, the arrow's included.
+pub const menu_room = [2]f32{ 4, 20 };
+
 pub const Kind = enum(u8) {
     /// A block container: holds either block-level boxes or inline content, never both.
     block,
@@ -298,7 +301,7 @@ const Builder = struct {
             },
             .img => return b.image(id, s, box, parent),
             .video, .canvas, .embed, .object, .iframe, .audio => return b.media(id, s, box, parent, depth),
-            .input, .select, .textarea => return b.control(id, s, box, parent),
+            .input, .select, .textarea => return b.control(id, s, box, parent, depth),
             .td, .th => {
                 box.colspan = span(b.doc.attr(id, "colspan"));
                 box.rowspan = span(b.doc.attr(id, "rowspan"));
@@ -510,7 +513,7 @@ const Builder = struct {
         if (label.len > 0) _ = try b.t.append(self, .{ .kind = .text, .style = s, .text = label, .inline_level = true });
     }
 
-    fn control(b: *Builder, id: NodeId, s: *const Style, box_in: Box, parent: BoxId) Allocator.Error!void {
+    fn control(b: *Builder, id: NodeId, s: *const Style, box_in: Box, parent: BoxId, depth: usize) Allocator.Error!void {
         const n = b.doc.get(id);
         const eq = std.ascii.eqlIgnoreCase;
         const kind = b.doc.attr(id, "type") orelse "text";
@@ -520,7 +523,15 @@ const Builder = struct {
                 if (eq(kind, "image")) return b.image(id, s, box_in, parent);
                 if (eq(kind, "checkbox") or eq(kind, "radio")) {
                     var box = box_in;
+                    if (!s.native) {
+                        // An empty box for the page's rules, with what they put in front and behind.
+                        if (box.kind == .@"inline") box.kind = .block;
+                        const self = try b.t.append(parent, box);
+                        try b.children(id, self, depth + 1);
+                        return b.fix(self);
+                    }
                     box.kind = .replaced;
+                    box.style = try b.mark(s, eq(kind, "radio"));
                     _ = try b.t.append(parent, box);
                     return;
                 }
@@ -546,8 +557,39 @@ const Builder = struct {
             .select => text = try b.selected(id),
             else => {},
         }
+        if (n.tag == .select and s.native) return b.menu(s, box_in, parent, text);
         // An empty control still has a line's height.
         try b.labelled(try b.controlStyle(id, s), box_in, parent, if (text.len == 0) "\u{200B}" else text);
+    }
+
+    /// The box of a checkbox or radio button, which takes its size and margins from the page but
+    /// neither border, padding nor background.
+    fn mark(b: *Builder, s: *const Style, round: bool) Allocator.Error!*const Style {
+        const out = try b.t.arena.create(Style);
+        out.* = s.*;
+        out.border = @splat(.{});
+        out.padding = @splat(.zero);
+        out.background_color = .transparent;
+        out.background_layers = &.{};
+        out.radius = @splat(if (round) .{ .pct = 0.5 } else .fromPx(2));
+        if (s.width.isAuto()) out.width = .fromPx(13);
+        if (s.height.isAuto()) out.height = .fromPx(13);
+        return out;
+    }
+
+    /// A drop-down list: the chosen option, and room for the arrow that the page's own padding
+    /// does not count.
+    fn menu(b: *Builder, s: *const Style, box_in: Box, parent: BoxId, label: []const u8) Allocator.Error!void {
+        var box = box_in;
+        box.kind = .block;
+        const self = try b.t.append(parent, box);
+        const room = try b.t.arena.create(Style);
+        room.* = s.inherit();
+        room.display = .block;
+        room.margin = .{ .zero, .fromPx(menu_room[1]), .zero, .fromPx(menu_room[0]) };
+        room.overflow_x = .hidden;
+        const inner = try b.t.append(self, .{ .kind = .block, .style = room });
+        _ = try b.t.append(inner, .{ .kind = .text, .style = s, .text = if (label.len == 0) "\u{200B}" else label, .inline_level = true });
     }
 
     /// Default widths of text fields come from their `size`, `cols` and `rows`.

@@ -244,6 +244,7 @@ pub const Flow = struct {
             .grid => try grid.intrinsic(f, id),
             else => if (f.isInline(id)) try inline_.intrinsic(f, id) else try f.blockIntrinsic(id),
         };
+        if (b.kind == .block and !b.anonymous and !b.pseudo and b.node != dom.none and f.doc.isHtml(b.node, .select)) w = f.menuWidth(id, w);
         // A container's width is the same whatever it holds, or `@container` would chase itself.
         if (!b.anonymous and b.style.container != .none and b.kind != .replaced) w = .{ 0, 0 };
         if (b.kind != .replaced and b.kind != .table) {
@@ -255,6 +256,24 @@ pub const Flow = struct {
         n.min_content = w[0];
         n.max_content = w[1];
         return w;
+    }
+
+    /// A drop-down list is as wide as the widest of its options, whichever is chosen.
+    fn menuWidth(f: *Flow, id: BoxId, own: [2]f32) [2]f32 {
+        const b = f.t.get(id);
+        const s = b.style;
+        var most: f32 = 0;
+        var c = f.doc.nextInTree(b.node, b.node);
+        while (c != dom.none) : (c = f.doc.nextInTree(c, b.node)) {
+            f.work += 1;
+            if (f.over()) break;
+            if (!f.doc.isHtml(c, .option)) continue;
+            const t = f.doc.get(c).first;
+            if (t == dom.none or f.doc.get(t).kind != .text) continue;
+            most = @max(most, f.fonts.width(inline_.fontOf(s), s.font_size, std.mem.trim(u8, f.doc.get(t).data, " \t\r\n"), s.letter_spacing));
+        }
+        if (s.native) most += box.menu_room[0] + box.menu_room[1];
+        return .{ @max(own[0], most), @max(own[1], most) };
     }
 
     fn blockIntrinsic(f: *Flow, id: BoxId) Allocator.Error![2]f32 {
@@ -515,7 +534,7 @@ pub const Flow = struct {
         }
         // Buttons and one-line fields centre what is in them.
         if (n.node != dom.none and kind == .block and f.doc.get(n.node).ns == .html) switch (f.doc.get(n.node).tag) {
-            .button, .input, .select => f.shiftContent(id, (n.h - content_h - f.frameY(id)) / 2),
+            .button, .input, .select => if (!f.doc.isToggle(n.node)) f.shiftContent(id, (n.h - content_h - f.frameY(id)) / 2),
             else => {},
         };
 

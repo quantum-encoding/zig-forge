@@ -22,14 +22,14 @@ const space = " \t\n\x0c\r";
 /// Real properties that are stored but that nothing here is drawn by.
 const undrawn = std.StaticStringMap(void).initComptime(blk: {
     const names = .{
-        "accent-color",          "all",                       "animation",                 "animation-delay",        "animation-direction",
+        "all",                       "animation",                 "animation-delay",        "animation-direction",
         "animation-duration",    "animation-fill-mode",       "animation-iteration-count", "animation-name",         "animation-play-state",
-        "animation-timing-function", "appearance",            "backface-visibility",       "break-after",            "break-before",
+        "animation-timing-function", "backface-visibility",       "break-after",            "break-before",
         "break-inside",          "caret-color",               "column-count",              "column-width",           "columns",
         "contain",               "container",                 "container-name",            "container-type",         "content-visibility",
         "cursor",                "direction",                 "font-feature-settings",     "font-kerning",           "font-optical-sizing",
         "font-smooth",           "font-stretch",              "font-variation-settings",   "hyphens",                "image-rendering",
-        "mix-blend-mode",        "object-position",           "offset-path",               "orphans",                "outline",
+        "mix-blend-mode",        "object-position",           "offset-path",               "orphans",
         "overflow-anchor",       "overscroll-behavior",       "overscroll-behavior-x",     "overscroll-behavior-y",  "perspective",
         "perspective-origin",    "pointer-events",            "quotes",                    "resize",                 "rotate",
         "scale",                 "scroll-behavior",           "scroll-margin",             "scroll-margin-top",      "scroll-padding",
@@ -38,7 +38,7 @@ const undrawn = std.StaticStringMap(void).initComptime(blk: {
         "transform-style",       "transition",                "transition-delay",          "transition-duration",    "transition-property",
         "transition-timing-function", "translate",            "unicode-bidi",              "user-select",            "view-transition-name",
         "widows",                "will-change",               "writing-mode",              "zoom",                   "-webkit-user-select",
-        "-webkit-appearance",    "-webkit-font-smoothing",    "-webkit-tap-highlight-color", "-webkit-overflow-scrolling", "-webkit-transition",
+        "-webkit-font-smoothing",    "-webkit-tap-highlight-color", "-webkit-overflow-scrolling", "-webkit-transition",
         "-webkit-animation",     "-webkit-text-size-adjust",
     };
     var kvs: [names.len]struct { []const u8 } = undefined;

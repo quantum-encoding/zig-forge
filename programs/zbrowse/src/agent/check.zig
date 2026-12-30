@@ -450,7 +450,7 @@ pub const Checker = struct {
             var known = l.canvas_images.len == 0;
             for (l.items[0..n]) |*b| {
                 switch (b.kind) {
-                    .fill, .background, .image, .checkbox => {},
+                    .fill, .background, .image, .control => {},
                     else => continue,
                 }
                 if (!c.clipOf(b).contains(x, y)) continue;
@@ -719,7 +719,7 @@ const silent = [_][]const u8{
     "transition",       "transition-duration", "transition-property", "transition-timing-function", "transition-delay",   "transition-behavior", "cursor",        "pointer-events",
     "user-select",      "will-change",         "scroll-behavior",     "scroll-margin",              "scroll-margin-top",  "scroll-padding",      "scroll-padding-top", "scroll-snap-type",
     "scroll-snap-align", "scrollbar-width",    "scrollbar-color",     "scrollbar-gutter",           "overscroll-behavior", "overscroll-behavior-y", "overscroll-behavior-x", "touch-action",
-    "appearance",       "accent-color",        "caret-color",         "text-rendering",             "font-synthesis",     "font-optical-sizing", "font-feature-settings", "font-variant-ligatures",
+    "caret-color",         "text-rendering",             "font-synthesis",     "font-optical-sizing", "font-feature-settings", "font-variant-ligatures",
     "font-variant-numeric", "font-kerning",    "print-color-adjust",  "color-adjust",               "page-break-inside",  "page-break-after",    "page-break-before", "break-inside",
     "break-after",      "break-before",        "contain",             "content-visibility",         "isolation",          "resize",              "outline-offset",  "outline-width",
     "outline-color",    "orphans",             "widows",              "speak",                      "size-adjust",        "text-size-adjust",    "hanging-punctuation", "container-type",

@@ -25,6 +25,8 @@ const none = dom.none;
 /// What outlasts one input.
 pub const State = struct {
     at: [2]f32 = .{ 0, 0 },
+    /// The last thing the user did was press a key, or nothing yet.
+    keys: bool = true,
     /// Buttons that are down, as in `MouseEvent.buttons`.
     buttons: u8 = 0,
     /// Where the main button went down.
@@ -53,6 +55,7 @@ pub fn give(w: *World, i: host.Input) Error!bool {
             return !p or !q;
         },
         .press => |b| {
+            s.keys = false;
             s.at = .{ b.x, b.y };
             return press(w, try hover(w, b.mods), b.button, b.clicks, b.mods);
         },
@@ -60,7 +63,10 @@ pub fn give(w: *World, i: host.Input) Error!bool {
             s.at = .{ b.x, b.y };
             return release(w, try hover(w, b.mods), b.button, b.clicks, b.mods);
         },
-        .key_down => |k| return keyDown(w, k),
+        .key_down => |k| {
+            s.keys = true;
+            return keyDown(w, k);
+        },
         .key_up => |k| {
             const t = keyTarget(w);
             const armed = w.doc.deref(s.armed);
@@ -296,6 +302,7 @@ pub fn focus(w: *World, to: NodeId) Error!void {
     if (to != none) _ = try w.pin(to);
     if (from != none) try commit(w, from);
     d.focus = .{};
+    d.focus_visible = false;
     w.input.armed = .{};
     w.version += 1;
     try focusEvent(w, "blur", from, to, false);
@@ -303,6 +310,7 @@ pub fn focus(w: *World, to: NodeId) Error!void {
     // A listener may have put the focus elsewhere, or taken the element out.
     if (d.deref(d.focus) != none or to == none or !d.isConnected(to)) return;
     d.focus = d.ref(to);
+    d.focus_visible = w.input.keys or forms.isEditable(d, to);
     w.version += 1;
     try remember(w, to);
     try focusEvent(w, "focus", to, from, false);

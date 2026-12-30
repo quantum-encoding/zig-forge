@@ -606,7 +606,7 @@ const Painter = struct {
             .background => |g| p.background(g, i.rect, i.alpha),
             .text => |*t| p.glyphs(i.rect, t, i.alpha, marks),
             .image => |m| p.rounded(i.rect, m.node, m.fit, m.pos, m.radius, i.alpha),
-            .checkbox => |c| p.checkbox(d, c.round, c.checked),
+            .control => |c| p.control(d, c, i.alpha),
             .svg => |x| p.svgPicture(i, x.node, x.style),
             .stencil => |*t| p.glyphs(i.rect, t, i.alpha, &.{}),
             .ring => |q| p.ring(d, q.hole, q.radius, pixel(q.color, i.alpha)),
@@ -828,11 +828,59 @@ const Painter = struct {
         return @intFromFloat(@as(f32, @floatFromInt(v)) * f);
     }
 
-    fn checkbox(p: *Painter, d: Rect, round: bool, checked: bool) void {
-        const r: f32 = if (round) @as(f32, @floatFromInt(d.w)) / 2 else 2 * p.space.scale;
-        p.canvas.roundedRect(zr.RectF.fromRect(d), r, p.colorOf(Color.white, .back, 1));
-        p.canvas.border(zr.RectF.fromRect(d), r, @max(1, p.space.scale), p.colorOf(Color.hex(0x767676), .line, 1));
-        if (checked) p.canvas.roundedRect(zr.RectF.fromRect(d.inset(@divTrunc(d.w, 4))), r / 2, p.colorOf(Color.hex(0x1a5fb4), .line, 1));
+    /// Checkboxes, radio buttons and the arrow of a drop-down list, in whatever size they have.
+    fn control(p: *Painter, d: Rect, c: list.Control, alpha: f32) void {
+        const gpa = p.r.gpa;
+        const side: f32 = @floatFromInt(if (c.kind == .arrow) d.w else @min(d.w, d.h));
+        const x = @as(f32, @floatFromInt(d.x)) + (@as(f32, @floatFromInt(d.w)) - side) / 2;
+        const y = @as(f32, @floatFromInt(d.y)) + (@as(f32, @floatFromInt(d.h)) - side) / 2;
+        if (side < 1) return;
+        const o = &p.r.outline;
+        var line: path.Path = .{};
+        defer line.deinit(gpa);
+        if (c.kind == .arrow) {
+            line.moveTo(gpa, .{ x + side * 0.41, y + side * 0.44 }) catch return;
+            line.lineTo(gpa, .{ x + side * 0.61, y + side * 0.6 }) catch return;
+            line.lineTo(gpa, .{ x + side * 0.81, y + side * 0.44 }) catch return;
+            o.clear();
+            line.stroke(gpa, .{ .width = side * 0.07 }, o) catch return;
+            return p.paintOutline(.non_zero, p.colorOf(c.ink, .text, alpha));
+        }
+        const round = c.kind == .radio;
+        const at: zr.RectF = .{ .x = x, .y = y, .w = side, .h = side };
+        const r = if (round) side / 2 else 2 * p.space.scale;
+        const thin = @max(1, p.space.scale);
+        const paper = if (c.dark) Color.hex(0x3b3b3b) else Color.white;
+        const rim = if (c.disabled) (if (c.dark) Color.hex(0x5c5c5c) else Color.hex(0xc8c8c8)) else if (c.dark) Color.hex(0x858585) else Color.hex(0x767676);
+        const accent = if (c.disabled) rim else c.accent orelse if (c.dark) Color.hex(0x99c8ff) else Color.hex(0x0075ff);
+        // Painted as it is in a page turned dark too: the fill and its mark stay apart.
+        const strong = if (c.disabled) p.colorOf(accent, .line, alpha) else pixel(accent, alpha);
+        const pale = accent.luminance() > 0.5;
+        if (c.state == .off or round) {
+            p.canvas.roundedRect(at, r, p.colorOf(paper, .back, alpha));
+            p.canvas.border(at, r, thin, if (c.state == .off) p.colorOf(rim, .line, alpha) else strong);
+            if (c.state == .off) return;
+            const in = side * 0.23;
+            // A pale dot on white shows by its rim.
+            if (pale and !c.disabled and !c.dark and !p.v.invert) {
+                p.canvas.roundedRect(at, r, strong);
+                p.canvas.roundedRect(.{ .x = x + in - thin, .y = y + in - thin, .w = side - 2 * (in - thin), .h = side - 2 * (in - thin) }, side / 2 - in + thin, pixel(Color.black, alpha));
+            }
+            p.canvas.roundedRect(.{ .x = x + in, .y = y + in, .w = side - 2 * in, .h = side - 2 * in }, side / 2 - in, strong);
+            return;
+        }
+        p.canvas.roundedRect(at, r, strong);
+        if (c.state == .on) {
+            line.moveTo(gpa, .{ x + side * 0.22, y + side * 0.52 }) catch return;
+            line.lineTo(gpa, .{ x + side * 0.42, y + side * 0.72 }) catch return;
+            line.lineTo(gpa, .{ x + side * 0.78, y + side * 0.28 }) catch return;
+        } else {
+            line.moveTo(gpa, .{ x + side * 0.22, y + side * 0.5 }) catch return;
+            line.lineTo(gpa, .{ x + side * 0.78, y + side * 0.5 }) catch return;
+        }
+        o.clear();
+        line.stroke(gpa, .{ .width = side * 0.15 }, o) catch return;
+        p.paintOutline(.non_zero, if (c.disabled) p.colorOf(paper, .back, alpha) else pixel(if (pale) Color.black else Color.white, alpha));
     }
 
     // ---- text ----------------------------------------------------------------------------------

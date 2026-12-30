@@ -52,7 +52,7 @@ test "headless: only the origin named may be local" {
     }
 }
 
-const page_files = [_][]const u8{ "article", "tables", "broken", "effects", "tailwind", "svg", "stacking" };
+const page_files = [_][]const u8{ "article", "tables", "broken", "effects", "tailwind", "svg", "stacking", "controls" };
 
 fn readPage(a: std.mem.Allocator, name: []const u8) ![]u8 {
     var b: [100]u8 = undefined;
@@ -78,7 +78,7 @@ fn scene(comptime name: []const u8, comptime scale: f32, comptime dark: bool) ha
 }
 
 test "golden pictures" {
-    const scenes = [_]harness.Scene{ scene("article", 1, false), scene("article", 2, false), scene("article", 1, true), scene("tables", 1, false), scene("broken", 1, false), scene("effects", 1, false), scene("effects", 2, false), scene("tailwind", 1, false), scene("svg", 1, false), scene("svg", 1, true), scene("stacking", 1, false) };
+    const scenes = [_]harness.Scene{ scene("article", 1, false), scene("article", 2, false), scene("article", 1, true), scene("tables", 1, false), scene("broken", 1, false), scene("effects", 1, false), scene("effects", 2, false), scene("tailwind", 1, false), scene("svg", 1, false), scene("svg", 1, true), scene("stacking", 1, false), scene("controls", 1, false), scene("controls", 2, false), scene("controls", 1, true) };
     try harness.check(testing.allocator, &scenes, @import("goldens").manifest, options.update_goldens, "goldens");
 }
 

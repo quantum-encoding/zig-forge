@@ -171,4 +171,6 @@ every stage. `goldens/` locks drift only; it does not say the picture is right.
 JavaScript of pages from the web (see Scripts), cookies, downloads, AVIF pictures, web fonts with CFF
 outlines (`.otf`) and font axes other than weight, SVG filters and text on a path,
 animations (drawn as they start), columns, subgrid, 3D perspective, right-to-left and shaped scripts (Arabic,
-Hindi), colour emoji, and the multi-byte Asian encodings other than Unicode.
+Hindi), colour emoji, and the multi-byte Asian encodings other than Unicode. A `select` with
+`multiple` or `size` shows one line, sliders and colour and date fields look like text fields, and
+outlines are drawn only on pages whose scripts run.

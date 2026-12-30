@@ -10,6 +10,7 @@ const interfaces = @import("interfaces.zig");
 const World = @import("world.zig").World;
 const js = bind.js;
 const testing = std.testing;
+const zr = @import("zraster");
 const NodeId = dom.NodeId;
 
 const Page = struct {
@@ -575,6 +576,17 @@ const Live = struct {
         l.run();
     }
 
+    /// The page as it is drawn, at two device pixels to one of its own.
+    fn paint(l: *Live) !zr.Surface {
+        const p = try l.engine.view.fresh();
+        var s = try zr.Surface.init(testing.allocator, 800, 600);
+        errdefer s.deinit(testing.allocator);
+        var r: @import("../paint/render.zig").Renderer = .{ .gpa = testing.allocator, .fonts = l.fonts };
+        defer r.deinit();
+        r.draw(s, &p.display, .{ .scale = 2, .area = s.bounds() }, &.empty, &.{});
+        return s;
+    }
+
     /// Everything that is due, without moving the clock.
     fn run(l: *Live) void {
         while (l.engine.turn()) {}
@@ -1136,4 +1148,125 @@ test "idle callbacks run when nothing else is due" {
     , &.{});
     defer l.close();
     try l.expect("script|job|timer|idle false true true|again|");
+}
+
+/// What the 13 by 13 square at a place shows, a letter to the pixel: `.` near white, `#` a strong
+/// colour or a dark one, `o` something between.
+fn look(s: *const zr.Surface, x: usize, y: usize) [13 * 14]u8 {
+    var out: [13 * 14]u8 = undefined;
+    for (0..13) |j| {
+        for (0..13) |i| {
+            const p = s.pixels[(y + j) * 2 * s.stride + (x + i) * 2 + s.stride + 1];
+            const least = @min(p & 0xff, p >> 8 & 0xff, p >> 16 & 0xff);
+            out[j * 14 + i] = if (least > 0xe0) '.' else if (least < 0x90) '#' else 'o';
+        }
+        out[j * 14 + 13] = '\n';
+    }
+    return out;
+}
+
+fn at(s: *const zr.Surface, x: usize, y: usize) u24 {
+    return @truncate(s.pixels[y * 2 * s.stride + x * 2]);
+}
+
+fn count(s: *const zr.Surface, x: usize, y: usize, w: usize, h: usize, color: u24) usize {
+    var n: usize = 0;
+    for (y * 2..(y + h) * 2) |j| for (x * 2..(x + w) * 2) |i| {
+        n += @intFromBool(@as(u24, @truncate(s.pixels[j * s.stride + i])) == color);
+    };
+    return n;
+}
+
+test "checkboxes and radio buttons show their state, whatever the page's rules for fields" {
+    const l = try Live.serve(
+        \\<!doctype html><style>body{margin:0;background:#fff}
+        \\input{position:absolute;margin:0;top:10px;padding:6px 9px;border:1px solid #888;border-radius:6px;background:#fff}</style>
+        \\<input type=checkbox id=a style="left:10px"><input type=checkbox id=b checked style="left:40px"><input type=checkbox id=c style="left:70px">
+        \\<input type=radio id=d style="left:100px"><input type=radio id=e checked style="left:130px">
+        \\<input type=checkbox id=f checked disabled style="left:160px"><input type=checkbox id=g checked style="left:190px;accent-color:#080"><input type=checkbox id=h checked style="left:220px;accent-color:yellow">
+        \\<fieldset disabled style="border:0;padding:0"><input type=radio id=i checked style="left:250px"></fieldset>
+        \\<script>document.getElementById('c').indeterminate = true</script>
+    , &.{});
+    defer l.close();
+    var s = try l.paint();
+    defer s.deinit(testing.allocator);
+    for ("abcdefghi") |id| {
+        const r = try l.rectOf(&.{id});
+        try testing.expectEqual([2]f32{ 13, 13 }, .{ r.w, r.h });
+    }
+    const blue = 0x0075ff;
+    // Empty, but for the edge.
+    try testing.expectEqual(0, count(&s, 10, 10, 13, 13, blue));
+    try testing.expectEqual(9 * 9 * 4, count(&s, 12, 12, 9, 9, 0xffffff));
+    // Filled, with a white tick that starts at the left and ends high at the right.
+    try testing.expect(count(&s, 40, 10, 13, 13, blue) > 300);
+    const tick = count(&s, 40, 10, 13, 13, 0xffffff);
+    try testing.expect(tick > 30 and tick < 200);
+    try testing.expectEqual(@as(u24, 0xffffff), at(&s, 45, 18));
+    try testing.expectEqual(@as(u24, blue), at(&s, 43, 13));
+    // Neither on nor off: a line across the middle.
+    try testing.expectEqual(@as(u24, 0xffffff), at(&s, 76, 16));
+    try testing.expectEqual(@as(u24, blue), at(&s, 76, 13));
+    // A ring, and a dot in it when chosen; the corners stay the page's.
+    try testing.expectEqual(@as(u24, 0xffffff), at(&s, 106, 16));
+    try testing.expectEqual(@as(u24, blue), at(&s, 136, 16));
+    try testing.expectEqual(@as(u24, 0xffffff), at(&s, 132, 16));
+    try testing.expectEqual(@as(u24, 0xffffff), at(&s, 130, 10));
+    // Switched off, by itself or with its fieldset: grey, its mark still there.
+    try testing.expectEqual(0, count(&s, 160, 10, 13, 13, blue));
+    try testing.expectEqual(@as(u24, 0xc8c8c8), at(&s, 163, 13));
+    try testing.expectEqual(@as(u24, 0xffffff), at(&s, 165, 18));
+    try testing.expectEqual(@as(u24, 0xc8c8c8), at(&s, 256, 16));
+    // The page's colour, with a mark that can be seen on it.
+    try testing.expectEqual(@as(u24, 0x008800), at(&s, 193, 13));
+    try testing.expectEqual(@as(u24, 0xffff00), at(&s, 223, 13));
+    try testing.expectEqual(@as(u24, 0x000000), at(&s, 225, 18));
+    // A click changes the picture, and shows no ring; a key does.
+    try l.click("a");
+    var t = try l.paint();
+    defer t.deinit(testing.allocator);
+    const on = look(&s, 40, 10);
+    try testing.expectEqualStrings(&on, &look(&t, 10, 10));
+    try testing.expectEqual(0, count(&t, 5, 5, 23, 4, 0x005fcc));
+    l.press("Tab");
+    var u = try l.paint();
+    defer u.deinit(testing.allocator);
+    try testing.expect(count(&u, 36, 7, 21, 3, 0x005fcc) > 20);
+}
+
+test "appearance: none leaves a control to the page's rules" {
+    const l = try Live.serve(
+        \\<!doctype html><style>body{margin:0;background:#fff}
+        \\input,select{position:absolute;margin:0;top:10px}
+        \\.t{-webkit-appearance:none;appearance:none;width:20px;height:20px;border:2px solid #f00;padding:0;background:#ff0}
+        \\.t:checked{background:#00f}.t::before{content:"";display:block;width:4px;height:4px;background:#0f0}
+        \\select{height:30px;width:100px;border:1px solid #888;background:#fff;color:#000}.n{appearance:none}</style>
+        \\<input type=checkbox class=t style="left:10px"><input type=checkbox class=t checked style="left:40px">
+        \\<select style="left:100px"><option>A</select><select class=n style="left:220px"><option>A</select>
+    , &.{});
+    defer l.close();
+    var s = try l.paint();
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(@as(u24, 0xff0000), at(&s, 11, 11));
+    try testing.expectEqual(@as(u24, 0xffff00), at(&s, 20, 20));
+    try testing.expectEqual(@as(u24, 0x0000ff), at(&s, 50, 20));
+    try testing.expectEqual(@as(u24, 0x00ff00), at(&s, 13, 13));
+    try testing.expectEqual(0, count(&s, 10, 10, 50, 20, 0x0075ff));
+    // The arrow at the end of a list, and none where the page draws its own.
+    try testing.expect(18 * 28 * 4 - count(&s, 180, 11, 18, 28, 0xffffff) > 20);
+    try testing.expectEqual(12 * 28 * 4, count(&s, 300, 11, 12, 28, 0xffffff));
+}
+
+test "a list is as wide as its widest option, and padding counts beside the arrow" {
+    const l = try Live.serve(
+        \\<!doctype html><select id=a><option>A<option>A much longer option</select><br><select id=b><option>A<option selected>A much longer option</select><br>
+        \\<select id=c style="padding-left:10px"><option>A<option>A much longer option</select><br><select id=d disabled><option>A</select>
+        \\<script>const [a, c, d] = [...'acd'].map(x => document.getElementById(x)); console.log(getComputedStyle(c).paddingLeft, getComputedStyle(c).appearance, d.matches(':disabled'), a.matches(':enabled'))</script>
+    , &.{});
+    defer l.close();
+    const a = try l.rectOf("a");
+    try testing.expectEqual(a.w, (try l.rectOf("b")).w);
+    try testing.expectEqual(a.w + 10, (try l.rectOf("c")).w);
+    try testing.expect(a.w > 120 and (try l.rectOf("d")).w < 50);
+    try l.expect("10px auto true true|");
 }

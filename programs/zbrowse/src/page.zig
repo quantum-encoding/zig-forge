@@ -608,6 +608,7 @@ pub const Page = struct {
         _ = p.view.reset(.retain_capacity);
         const v = p.view.allocator();
         const o = p.options;
+        var dark = ua_dark;
         var rules = sheet.Rules.init(v, p.gpa, .{ .width = o.width, .height = o.height, .dark = o.dark, .density = o.density });
         defer rules.deinit();
         for (p.order.items) |slot| try p.addRules(&rules, slot, sheet.unlayered);
@@ -621,7 +622,8 @@ pub const Page = struct {
         p.odd_query = rules.odd_query;
         var round: usize = 0;
         while (true) : (round += 1) {
-            const styles = try css.compute(v, p.gpa, &p.doc, &rules, ua_dark or (o.dark and rules.dark_scheme), p.chooser(), &sizes);
+            dark = ua_dark or (o.dark and rules.dark_scheme);
+            const styles = try css.compute(v, p.gpa, &p.doc, &rules, dark, p.chooser(), &sizes);
             p.styles = styles;
             p.tree = try box.build(v, &p.doc, &styles, .{ .ctx = p, .size = imageSize });
             _ = try flow.run(&p.tree, p.gpa, &p.doc, p.fonts, .{ .width = o.width, .height = o.height, .images = .{ .ctx = p, .size = imageSize } });
@@ -633,7 +635,7 @@ pub const Page = struct {
             }
         }
         try p.backgroundImages(&p.styles);
-        p.display = try list.build(v, p.gpa, &p.tree, &p.doc, p.fonts, o.width);
+        p.display = try list.build(v, p.gpa, &p.tree, &p.doc, p.fonts, o.width, dark);
         p.display.doc = &p.doc;
         p.display.styles = &p.styles;
     }

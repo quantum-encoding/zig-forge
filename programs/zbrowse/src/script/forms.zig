@@ -81,25 +81,7 @@ pub fn formOf(d: *const Document, id: NodeId) NodeId {
 }
 
 pub fn isDisabled(d: *const Document, id: NodeId) bool {
-    const n = d.get(id);
-    if (n.kind != .element or n.ns != .html) return false;
-    switch (n.tag) {
-        .button, .input, .select, .textarea, .optgroup, .option, .fieldset => {},
-        else => return false,
-    }
-    if (d.attr(id, "disabled") != null) return true;
-    if (n.tag == .option) return d.isHtml(n.parent, .optgroup) and d.attr(n.parent, "disabled") != null;
-    var below = id;
-    var at = n.parent;
-    while (at != none) : (at = d.get(at).parent) {
-        if (d.isHtml(at, .fieldset) and d.attr(at, "disabled") != null) {
-            // What is in the first legend stays usable.
-            const legend = firstChild(d, at, .legend);
-            if (legend == none or legend != below) return true;
-        }
-        below = at;
-    }
-    return false;
+    return d.isDisabled(id);
 }
 
 fn firstChild(d: *const Document, id: NodeId, tag: dom.Tag) NodeId {

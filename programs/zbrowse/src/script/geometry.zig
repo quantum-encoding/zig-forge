@@ -371,7 +371,7 @@ fn resolved(o: *Out, s: *const style.Style, b: ?*const box.Box, name: []const u8
         @"z-index", @"box-sizing", @"flex-direction", @"flex-wrap", @"flex-grow", @"flex-shrink", @"flex-basis", @"justify-content",
         @"align-items", @"align-self", @"align-content", order, @"row-gap", @"column-gap", transform, @"border-radius", @"border-top-left-radius",
         @"border-top-right-radius", @"border-bottom-right-radius", @"border-bottom-left-radius", @"object-fit", @"vertical-align", @"list-style-type",
-        @"border-collapse", @"text-decoration-line",
+        @"border-collapse", @"text-decoration-line", @"outline-width", @"outline-style", @"outline-color", @"outline-offset", appearance, @"accent-color",
     };
     switch (std.meta.stringToEnum(P, name) orelse return) {
         .display => try o.kw(s.display),
@@ -466,6 +466,12 @@ fn resolved(o: *Out, s: *const style.Style, b: ?*const box.Box, name: []const u8
         .@"border-bottom-right-radius" => try o.length(s.radius[2], null),
         .@"border-bottom-left-radius" => try o.length(s.radius[3], null),
         .@"object-fit" => try o.kw(s.object_fit),
+        .@"outline-width" => try o.px(if (s.outline.style == .none) 0 else s.outline.width),
+        .@"outline-style" => try o.kw(s.outline.style),
+        .@"outline-color" => try o.color(s.outline.color orelse s.color),
+        .@"outline-offset" => try o.px(s.outline.offset),
+        .appearance => try o.kw(if (s.native) .auto else .none),
+        .@"accent-color" => if (s.accent) |c| try o.color(c) else try o.kw(.auto),
         .@"vertical-align" => try o.kw(s.vertical_align),
         .@"list-style-type" => try o.kw(s.list_type),
         .@"border-collapse" => try o.put(if (s.collapse) "collapse" else "separate"),
