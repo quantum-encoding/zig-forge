@@ -6,5 +6,5 @@
     .dependencies = .{
         .zig_zstd = .{ .path = "../zig_zstd" },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "src", "tools", "vectors", "README.md", "FORMAT.md", "MUTATIONS.md" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tools", "vectors", "README.md", "docs", "FORMAT.md", "MUTATIONS.md" },
 }
