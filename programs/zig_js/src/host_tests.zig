@@ -214,3 +214,17 @@ test "import() waits for the host, and import.meta is the host's to fill" {
     try rt.runJobs();
     try expectEval(rt, "got.join()", "bad specifier,http://a/b.js,true");
 }
+
+test "a host matches a pattern without running what scripts put in RegExp's place" {
+    const rt = try js.Runtime.create(t.allocator, .{ .gc_stress = true });
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    _ = try js.evalScript(rt, "RegExp.prototype.exec = RegExp.prototype.test = () => { throw 1 }");
+    const s = try js.string.fromUtf8(rt, "ab\u{1f310}");
+    try rt.heap.root(&s.cell);
+    for ([_]struct { []const u8, bool }{ .{ "^(?:a|ab.)$", true }, .{ "^b", false }, .{ "\\p{Emoji}$", true } }) |x|
+        try t.expectEqual(x[1], try js.regexp.matches(rt, try js.string.fromUtf8(rt, x[0]), .{ .unicode = true }, s));
+    try t.expectError(error.Throw, js.regexp.matches(rt, try js.string.fromUtf8(rt, "("), .{ .unicode = true }, s));
+    _ = try rt.catchValue();
+}

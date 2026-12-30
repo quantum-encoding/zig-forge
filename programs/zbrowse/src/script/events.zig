@@ -39,7 +39,7 @@ pub const Listener = struct {
 
 // ---- the interfaces and their fields ----------------------------------------------------------------
 
-const FieldKind = enum { long, double, boolean, string, any };
+const FieldKind = enum { long, double, boolean, string, any, window };
 const Field = struct { []const u8, FieldKind };
 const Shape = struct { id: bind.Id, parent: ?bind.Id = .Event, fields: []const Field = &.{} };
 
@@ -52,7 +52,7 @@ const mouse = [_]Field{
 const shapes = [_]Shape{
     .{ .id = .Event, .parent = null },
     .{ .id = .CustomEvent, .fields = &.{.{ "detail", .any }} },
-    .{ .id = .UIEvent, .fields = &.{ .{ "view", .any }, .{ "detail", .long }, .{ "which", .long }, .{ "ctrlKey", .boolean }, .{ "shiftKey", .boolean }, .{ "altKey", .boolean }, .{ "metaKey", .boolean } } },
+    .{ .id = .UIEvent, .fields = &.{ .{ "view", .window }, .{ "detail", .long }, .{ "which", .long }, .{ "ctrlKey", .boolean }, .{ "shiftKey", .boolean }, .{ "altKey", .boolean }, .{ "metaKey", .boolean } } },
     .{ .id = .MouseEvent, .parent = .UIEvent, .fields = &mouse },
     .{ .id = .PointerEvent, .parent = .MouseEvent, .fields = &.{ .{ "pointerId", .long }, .{ "width", .double }, .{ "height", .double }, .{ "pressure", .double }, .{ "pointerType", .string }, .{ "isPrimary", .boolean } } },
     .{ .id = .WheelEvent, .parent = .MouseEvent, .fields = &.{ .{ "deltaX", .double }, .{ "deltaY", .double }, .{ "deltaZ", .double }, .{ "deltaMode", .long } } },
@@ -158,7 +158,7 @@ fn blank(rt: *Runtime, k: FieldKind) Value {
         .long, .double => .{ .number = 0 },
         .boolean => .{ .bool = false },
         .string => .{ .string = rt.empty_string },
-        .any => .null,
+        .any, .window => .null,
     };
 }
 
@@ -169,7 +169,27 @@ fn make(w: *World, shape: u8, proto: *js.Object, kind: *js.string.String) Error!
     while (s) |x| : (s = parents[x]) for (shapes[x].fields, 0..) |f, i| {
         fields[starts[x] + i] = blank(w.rt, f[1]);
     };
-    return bind.make(Event, w, proto, .{ .world = w, .shape = shape, .kind = kind, .fields = fields, .time = w.host.now(w.host.ctx) });
+    const e = try bind.make(Event, w, proto, .{ .world = w, .shape = shape, .kind = kind, .fields = fields, .time = w.time() });
+    const g = w.is_trusted orelse blk2: {
+        const f = try js.function.newNative(w.rt, get, "get isTrusted", 0, @intFromEnum(Get.isTrusted), &.{});
+        w.is_trusted = f;
+        break :blk2 f;
+    };
+    try e.object.putAccessor(w.rt, try bind.keyOf(w.rt, "isTrusted"), g, null, .{ .enumerable = true });
+    return e;
+}
+
+/// `v` as a field of kind `k` holds it; not given, it is the kind's nothing.
+fn convert(rt: *Runtime, k: FieldKind, v: Value) Error!Value {
+    if (v == .undefined) return blank(rt, k);
+    return switch (k) {
+        .long => bind.number(try bind.long(rt, v)),
+        .double => bind.number(try bind.finite(rt, v)),
+        .boolean => bind.boolean(rt.toBoolean(v)),
+        .string => .{ .string = try rt.toStr(v) },
+        .any => v,
+        .window => if (v.isNullish()) .null else if (v == .object and (v.object == rt.realm.global or v.object == rt.realm.global_this)) v else rt.throwType("member view is not of type Window", .{}),
+    };
 }
 
 pub const Init = struct { bubbles: bool = false, cancelable: bool = false, composed: bool = false };
@@ -223,13 +243,7 @@ fn construct(rt: *Runtime, c: *const Call) Error!Value {
     while (s) |x| : (s = parents[x]) for (shapes[x].fields, 0..) |f, i| {
         const v = try bind.member(rt, d, f[0]);
         if (v == .undefined) continue;
-        e.fields[starts[x] + i] = switch (f[1]) {
-            .long => bind.number(try bind.long(rt, v)),
-            .double => bind.number(try bind.finite(rt, v)),
-            .boolean => bind.boolean(rt.toBoolean(v)),
-            .string => .{ .string = try rt.toStr(v) },
-            .any => v,
-        };
+        e.fields[starts[x] + i] = try convert(rt, f[1], v);
     };
     return e.value();
 }
@@ -241,7 +255,7 @@ fn getField(rt: *Runtime, c: *const Call) Error!Value {
     return e.fields[m & 255];
 }
 
-const Get = enum { type, target, srcElement, currentTarget, eventPhase, bubbles, cancelable, defaultPrevented, composed, isTrusted, timeStamp, cancelBubble, returnValue };
+const Get = enum { type, target, srcElement, currentTarget, eventPhase, bubbles, cancelable, defaultPrevented, composed, timeStamp, cancelBubble, returnValue, isTrusted };
 
 fn get(rt: *Runtime, c: *const Call) Error!Value {
     const e = try bind.self(Event, rt, c);
@@ -335,11 +349,8 @@ fn composedPath(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = out };
 }
 
-fn initEvent(rt: *Runtime, c: *const Call) Error!Value {
-    const e = try bind.self(Event, rt, c);
-    try bind.need(rt, c, 1);
-    const kind = try rt.internString(try rt.toStr(c.args[0]));
-    if (e.dispatching) return .undefined;
+fn again(e: *Event, c: *const Call, kind: *js.string.String) void {
+    const rt = e.world.rt;
     e.kind = kind;
     e.bubbles = rt.toBoolean(c.arg(1));
     e.cancelable = rt.toBoolean(c.arg(2));
@@ -349,6 +360,42 @@ fn initEvent(rt: *Runtime, c: *const Call) Error!Value {
     e.canceled = false;
     e.trusted = false;
     e.target = null;
+}
+
+fn kindOfField(comptime id: bind.Id, comptime name: []const u8) FieldKind {
+    var i: ?u8 = shapeIndex(id);
+    while (i) |x| : (i = parents[x]) for (shapes[x].fields) |f| if (std.mem.eql(u8, f[0], name)) return f[1];
+    unreachable;
+}
+
+/// `initMouseEvent` and the like: the event's name, two flags, then `fields`.
+fn initLong(comptime id: bind.Id, comptime fields: []const []const u8) js.NativeFn {
+    return struct {
+        fn f(rt: *Runtime, c: *const Call) Error!Value {
+            const e = try bind.self(Event, rt, c);
+            if (!isA(e.shape, comptime shapeIndex(id))) return rt.throwType("Illegal invocation", .{});
+            try bind.need(rt, c, 1);
+            const kind = try rt.internString(try rt.toStr(c.args[0]));
+            try rt.heap.root(&kind.cell);
+            var v: [fields.len]Value = undefined;
+            inline for (fields, 0..) |n, i| {
+                v[i] = try convert(rt, comptime kindOfField(id, n), c.arg(i + 3));
+                try rt.rootValue(v[i]);
+            }
+            if (e.dispatching) return .undefined;
+            again(e, c, kind);
+            inline for (fields, 0..) |n, i| e.set(id, n, v[i]);
+            return .undefined;
+        }
+    }.f;
+}
+
+fn initEvent(rt: *Runtime, c: *const Call) Error!Value {
+    const e = try bind.self(Event, rt, c);
+    try bind.need(rt, c, 1);
+    const kind = try rt.internString(try rt.toStr(c.args[0]));
+    if (e.dispatching) return .undefined;
+    again(e, c, kind);
     if (c.native().magic == 1) {
         if (!isA(e.shape, comptime shapeIndex(.CustomEvent))) return rt.throwType("Illegal invocation", .{});
         e.set(.CustomEvent, "detail", if (c.args.len > 3) c.args[3] else .null);
@@ -507,37 +554,38 @@ pub fn dispatch(w: *World, e: *Event, target: *js.Object) Error!bool {
     e.dispatching = true;
     e.target = target;
     e.path = path.items;
-    defer {
-        e.dispatching = false;
-        e.path = &.{};
-        e.current = null;
-        e.phase = .none;
-        e.stopped = false;
-        e.stopped_now = false;
-    }
+    defer rest(e);
     const activation = if (w.activation) |a| try a.begin(w, e, path.items) else null;
     try walk(w, e, path.items);
     if (activation) |x| {
-        e.current = null;
-        e.phase = .none;
+        // The event is done, and may be sent again, before its click does anything.
+        rest(e);
         try w.activation.?.end(w, e, x);
     }
     return !e.canceled;
 }
 
+fn rest(e: *Event) void {
+    e.dispatching = false;
+    e.path = &.{};
+    e.current = null;
+    e.phase = .none;
+    e.stopped = false;
+    e.stopped_now = false;
+}
+
 fn walk(w: *World, e: *Event, path: []const Step) Error!void {
     var i = path.len;
     while (i > 0) {
+        if (e.stopped) return;
         i -= 1;
         e.phase = if (i == 0) .at_target else .capturing;
         try invoke(w, e, path[i], true);
-        if (e.stopped) return;
     }
     for (path, 0..) |s, k| {
-        if (k > 0 and !e.bubbles) return;
+        if (e.stopped or k > 0 and !e.bubbles) return;
         e.phase = if (k == 0) .at_target else .bubbling;
         try invoke(w, e, s, false);
-        if (e.stopped) return;
     }
 }
 
@@ -628,8 +676,8 @@ pub const interfaces = blk: {
         } else [_]bind.Attribute{};
         out[i] = .{ .id = s.id, .parent = s.parent, .construct = construct, .construct_magic = i, .len = 1, .attributes = &own };
     }
-    var attributes: [@typeInfo(Get).@"enum".field_names.len]bind.Attribute = undefined;
-    for (@typeInfo(Get).@"enum".field_names, 0..) |n, i| {
+    var attributes: [@typeInfo(Get).@"enum".field_names.len - 1]bind.Attribute = undefined;
+    for (@typeInfo(Get).@"enum".field_names[0..attributes.len], 0..) |n, i| {
         const writable = std.mem.eql(u8, n, "cancelBubble") or std.mem.eql(u8, n, "returnValue");
         attributes[i] = .{ .name = n, .get = get, .set = if (writable) set else null, .magic = i };
     }
@@ -644,7 +692,11 @@ pub const interfaces = blk: {
     };
     out[0].constants = &.{ .{ "NONE", 0 }, .{ "CAPTURING_PHASE", 1 }, .{ "AT_TARGET", 2 }, .{ "BUBBLING_PHASE", 3 } };
     out[shapeIndex(.CustomEvent)].methods = &.{.{ .name = "initCustomEvent", .f = initEvent, .len = 1, .magic = 1 }};
-    for ([_]bind.Id{ .MouseEvent, .KeyboardEvent }) |id| out[shapeIndex(id)].methods = &.{.{ .name = "getModifierState", .f = getModifierState, .len = 1 }};
+    const modifier: bind.Method = .{ .name = "getModifierState", .f = getModifierState, .len = 1 };
+    const keys = [_][]const u8{ "ctrlKey", "altKey", "shiftKey", "metaKey" };
+    out[shapeIndex(.UIEvent)].methods = &.{.{ .name = "initUIEvent", .f = initLong(.UIEvent, &.{ "view", "detail" }), .len = 1 }};
+    out[shapeIndex(.MouseEvent)].methods = &.{ modifier, .{ .name = "initMouseEvent", .f = initLong(.MouseEvent, &([_][]const u8{ "view", "detail", "screenX", "screenY", "clientX", "clientY" } ++ keys ++ [_][]const u8{ "button", "relatedTarget" })), .len = 1 } };
+    out[shapeIndex(.KeyboardEvent)].methods = &.{ modifier, .{ .name = "initKeyboardEvent", .f = initLong(.KeyboardEvent, &([_][]const u8{ "view", "key", "location" } ++ keys)), .len = 1 } };
     out[shapeIndex(.WheelEvent)].constants = &.{ .{ "DOM_DELTA_PIXEL", 0 }, .{ "DOM_DELTA_LINE", 1 }, .{ "DOM_DELTA_PAGE", 2 } };
     break :blk base ++ out;
 };

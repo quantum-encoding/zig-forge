@@ -312,6 +312,13 @@ pub const View = struct {
         return slot;
     }
 
+    /// What the `link` element has loaded. Null while it is on its way, and when it failed.
+    pub fn linked(v: *View, id: NodeId) !?struct { text: []const u8, base: *const url_mod.Url } {
+        const s = v.page.sheets.items[try v.link(id) orelse return null];
+        const t = s.text orelse return null;
+        return if (t.len == 0) null else .{ .text = t, .base = s.base };
+    }
+
     fn picture(v: *View, id: NodeId) !?[]const u8 {
         const p = v.page;
         const d = &p.doc;

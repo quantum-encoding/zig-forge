@@ -212,6 +212,18 @@ pub const Loader = struct {
 
 // ---- scripts -------------------------------------------------------------------------------------------------
 
+/// The "child text content": what stands directly in the element.
+fn ownText(w: *World, id: NodeId) Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(w.a);
+    var c = w.doc.get(id).first;
+    while (c != dom.none) : (c = w.doc.get(c).next) {
+        try w.rt.tick(1);
+        if (w.doc.get(c).kind == .text) try out.appendSlice(w.a, w.doc.get(c).data);
+    }
+    return out.toOwnedSlice(w.a);
+}
+
 /// "Prepare the script element". `line` is that of its first line when the parser met it, else null.
 pub fn prepare(w: *World, id: NodeId, line: ?u32) Error!void {
     const d = w.doc;
@@ -220,9 +232,13 @@ pub fn prepare(w: *World, id: NodeId, line: ?u32) Error!void {
     const kind = kindOf(d, id);
     if (kind == .data) return;
     const src = d.attr(id, "src");
-    const source = try d.textContent(id, w.a);
+    const source = try ownText(w, id);
     defer w.a.free(source);
-    if (src == null and source.len == 0) return;
+    if (src == null and source.len == 0) {
+        // It runs when text is put into it.
+        w.loose_scripts = true;
+        return;
+    }
     const by_parser = line != null;
     d.get(id).script.started = true;
     if (kind == .map) return readMap(w, source);

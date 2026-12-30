@@ -29,6 +29,10 @@ const Sheet = struct {
     joined: ?std.ArrayList(u8) = null,
     list: ?*js.Object = null,
     disabled: bool = false,
+    /// Of a `link`: scripts read it and cannot change it.
+    loaded: bool = false,
+    /// From another origin: scripts may not read it either.
+    foreign: bool = false,
 
     pub fn trace(s: *Sheet, h: *js.Heap) void {
         for (s.rules.items) |r| if (r.object) |o| h.visit(&o.cell);
@@ -112,12 +116,20 @@ fn split(w: *World, s: []const u8, out: *std.ArrayList(Rule)) Error!void {
     }
 }
 
-/// The sheet of a `style` element in the page, the same object until the element's text changes.
+/// The sheet of a `style` or `link` element in the page, the same object until its text changes.
 fn sheetOf(w: *World, id: NodeId) Error!?*Sheet {
     const d = w.doc;
-    if (!d.isHtml(id, .style) or !d.isConnected(id)) return null;
+    const loaded = d.isHtml(id, .link);
+    if (!loaded and !d.isHtml(id, .style) or !d.isConnected(id)) return null;
+    var foreign = false;
+    const from: ?[]const u8 = if (loaded) blk: {
+        const v = w.view orelse return null;
+        const p = try v.linked(id) orelse return null;
+        foreign = !p.base.sameOrigin(w.page_url);
+        break :blk p.text;
+    } else null;
     const x = try w.wrap(id);
-    const own = try d.textContent(id, w.a);
+    const own = if (from) |t| try w.a.dupe(u8, t) else try d.textContent(id, w.a);
     errdefer w.a.free(own);
     if (x.extra.get(.sheet)) |o| {
         const s = bind.cast(Sheet, .{ .object = o }).?;
@@ -132,7 +144,7 @@ fn sheetOf(w: *World, id: NodeId) Error!?*Sheet {
         rules.deinit(w.a);
     }
     try split(w, own, &rules);
-    const s = try bind.makeAs(Sheet, w, .CSSStyleSheet, .{ .world = w, .owner = d.ref(id), .from = own, .rules = rules });
+    const s = try bind.makeAs(Sheet, w, .CSSStyleSheet, .{ .world = w, .owner = d.ref(id), .from = own, .rules = rules, .loaded = loaded, .foreign = foreign });
     x.extra.set(.sheet, s.object);
     return s;
 }
@@ -153,7 +165,7 @@ fn sheet(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = s.object };
 }
 
-/// `document.styleSheets`: those of `style` elements, as of this moment.
+/// `document.styleSheets`: as of this moment.
 fn styleSheets(rt: *Runtime, _: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const l = try bind.makeAs(List, w, .StyleSheetList, .{ .world = w, .of = null });
@@ -284,11 +296,19 @@ fn sheetGet(rt: *Runtime, c: *const Call) Error!Value {
     const lives = id != dom.none and w.doc.isConnected(id) and (try w.wrap(id)).extra.get(.sheet) == s.object;
     switch (@as(Of, @enumFromInt(c.native().magic))) {
         .cssRules, .rules => {
+            if (s.foreign) return exception.throw(w, .SecurityError, "The rules of a style sheet from another origin cannot be read", .{});
             if (s.list == null) s.list = (try bind.makeAs(List, w, .CSSRuleList, .{ .world = w, .of = s })).object;
             return .{ .object = s.list.? };
         },
         .ownerNode => return if (lives) w.value(id) else .null,
-        .href, .parentStyleSheet, .ownerRule => return .null,
+        .href => {
+            if (!s.loaded or !lives) return .null;
+            const p = try w.view.?.linked(id) orelse return .null;
+            const t = try p.base.toString(w.a);
+            defer w.a.free(t);
+            return bind.string(rt, t);
+        },
+        .parentStyleSheet, .ownerRule => return .null,
         .type => return bind.name_(rt, "text/css"),
         .media => return bind.string(rt, if (lives) w.doc.attr(id, "media") orelse "" else ""),
         .title => return if (if (lives) w.doc.attr(id, "title") else null) |t| bind.string(rt, t) else .null,
@@ -296,8 +316,13 @@ fn sheetGet(rt: *Runtime, c: *const Call) Error!Value {
     }
 }
 
+fn mayChange(s: *Sheet) Error!void {
+    if (s.loaded) return exception.throw(s.world, .NotSupportedError, "Only the sheets of style elements can be changed", .{});
+}
+
 fn setDisabled(rt: *Runtime, c: *const Call) Error!Value {
     const s = try bind.self(Sheet, rt, c);
+    try mayChange(s);
     const on = rt.toBoolean(c.arg(0));
     if (on != s.disabled) s.changed();
     s.disabled = on;
@@ -306,6 +331,7 @@ fn setDisabled(rt: *Runtime, c: *const Call) Error!Value {
 
 fn insertRule(rt: *Runtime, c: *const Call) Error!Value {
     const s = try bind.self(Sheet, rt, c);
+    try mayChange(s);
     const w = s.world;
     try bind.need(rt, c, 1);
     const t = try bind.text(rt, c.args[0]);
@@ -334,6 +360,7 @@ fn insertRule(rt: *Runtime, c: *const Call) Error!Value {
 
 fn deleteRule(rt: *Runtime, c: *const Call) Error!Value {
     const s = try bind.self(Sheet, rt, c);
+    try mayChange(s);
     try bind.need(rt, c, 1);
     const at = try rt.toUint32(c.args[0]);
     if (at >= s.rules.items.len) return exception.throw(s.world, .IndexSizeError, "There is no rule {d}", .{at});

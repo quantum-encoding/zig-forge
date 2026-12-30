@@ -89,7 +89,8 @@ pub const interfaces = blk: {
         .id = x[1],
         .parent = if (i <= drawn.len) .SVGGraphicsElement else .SVGElement,
         .attributes = switch (x[1]) {
-            .SVGAElement, .SVGUseElement, .SVGImageElement => &.{.{ .name = "href", .get = animated, .magic = 1 }},
+            .SVGAElement => &.{ .{ .name = "href", .get = animated, .magic = 1 }, @import("element.zig").wordList("relList") },
+            .SVGUseElement, .SVGImageElement => &.{.{ .name = "href", .get = animated, .magic = 1 }},
             else => &.{},
         },
     };

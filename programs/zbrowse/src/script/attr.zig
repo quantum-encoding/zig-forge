@@ -6,7 +6,7 @@ const dom = @import("../html/dom.zig");
 const bind = @import("bind.zig");
 const element = @import("element.zig");
 const exception = @import("exception.zig");
-const markup = @import("markup.zig");
+const node = @import("node.zig");
 const js = bind.js;
 const World = @import("world.zig").World;
 const Value = js.Value;
@@ -24,8 +24,10 @@ const Attr = struct {
     owner: ?*js.Object = null,
     /// While it has no element.
     value: []const u8,
+    doc: NodeId = 0,
 
     pub fn trace(a: *Attr, h: *js.Heap) void {
+        a.world.keepTree(h, a.doc);
         if (a.owner) |o| h.visit(&o.cell);
     }
 
@@ -71,7 +73,7 @@ pub const Map = struct {
     /// Those a script has asked for and that are still on the element.
     made: std.ArrayList(*Attr) = .empty,
 
-    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .keys = keys };
+    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .keys = keys };
 
     pub fn trace(m: *Map, h: *js.Heap) void {
         h.visit(&m.owner.cell);
@@ -105,6 +107,7 @@ pub const Map = struct {
         const own = try m.world.a.dupe(u8, a.now());
         m.world.a.free(a.value);
         a.value = own;
+        a.doc = try node.documentOf(m.world, m.id());
         a.owner = null;
         _ = m.made.swapRemove(i);
     }
@@ -115,8 +118,7 @@ pub const Map = struct {
 
     fn byName(m: *Map, name: []const u8) ?usize {
         for (m.attrs(), 0..) |a, i| {
-            const p = markup.attrPrefix(a.ns, a.name);
-            if (name.len == p.len + a.name.len and std.mem.startsWith(u8, name, p) and std.mem.eql(u8, name[p.len..], a.name)) return i;
+            if (m.world.doc.isCalled(&a, name)) return i;
         }
         return null;
     }
@@ -127,19 +129,42 @@ pub const Map = struct {
             if (k.index >= m.attrs().len) return null;
             return .{ .value = try m.objectOf(k.index), .attr = .{ .enumerable = true, .configurable = true } };
         }
-        if (k != .string) return null;
-        if (o.proto) |p| if (try p.has(rt, k)) return null;
-        const t = try bind.text(rt, .{ .string = k.string });
-        defer t.deinit();
-        return .{ .value = try m.objectOf(m.byName(t.s) orelse return null), .attr = .{ .configurable = true } };
+        return .{ .value = try m.objectOf(try m.named(rt, o, k) orelse return null), .attr = .{ .configurable = true } };
     }
 
-    fn set(_: *Runtime, _: *js.Object, k: js.Key, _: Value) Error!?bool {
-        return if (k == .index) false else null;
+    /// The attribute that property `k` stands for.
+    fn named(m: *Map, rt: *Runtime, o: *js.Object, k: js.Key) Error!?usize {
+        if (k != .string or m.attrs().len == 0 or try bind.isHidden(rt, o, k)) return null;
+        const t = try bind.text(rt, .{ .string = k.string });
+        defer t.deinit();
+        const html = m.world.doc.get(m.id()).ns == .html;
+        if (html) for (t.s) |ch| if (std.ascii.isUpper(ch)) return null;
+        return m.byName(t.s);
+    }
+
+    fn set(rt: *Runtime, o: *js.Object, k: js.Key, _: Value) Error!?bool {
+        return if (k == .index or try cast(o).named(rt, o, k) != null) false else null;
+    }
+
+    fn delete(rt: *Runtime, o: *js.Object, k: js.Key) Error!?bool {
+        const m = cast(o);
+        if (k == .index) return k.index >= m.attrs().len;
+        return if (try m.named(rt, o, k) != null) false else null;
     }
 
     fn keys(rt: *Runtime, o: *js.Object, out: *std.ArrayList(js.Key)) Error!void {
-        for (0..cast(o).attrs().len) |i| try out.append(rt.gpa, .{ .index = @intCast(i) });
+        const m = cast(o);
+        const n = m.attrs().len;
+        try rt.tick(n);
+        for (0..n) |i| try out.append(rt.gpa, .{ .index = @intCast(i) });
+        for (0..n) |i| {
+            const x = m.attrs()[i];
+            const p = m.world.doc.attrPrefix(x.ns, x.name);
+            const s = try std.mem.concat(rt.gpa, u8, &.{ p, if (p.len > 0) ":" else "", x.name });
+            defer rt.gpa.free(s);
+            const k = try bind.nameKey(rt, s);
+            if (try m.named(rt, o, k)) |at| if (at == i) try out.append(rt.gpa, k);
+        }
     }
 };
 
@@ -213,9 +238,7 @@ fn act(rt: *Runtime, c: *const Call, m: *Map) Error!Value {
     if (by_ns) {
         const uri: bind.Text = try bind.optionalText(rt, c.args[0]) orelse .{ .s = "", .a = w.a };
         defer uri.deinit();
-        if (element.attrNs(uri.s)) |ns| for (m.attrs(), 0..) |x, i| if (x.ns == ns and std.mem.eql(u8, x.name, t.s)) {
-            at = i;
-        };
+        if (element.findNs(w, m.id(), uri.s, t.s)) |x| at = (@intFromPtr(x) - @intFromPtr(m.attrs().ptr)) / @sizeOf(dom.Attr);
     } else {
         const lower = if (w.doc.get(m.id()).ns == .html) try std.ascii.allocLowerString(w.a, t.s) else try w.a.dupe(u8, t.s);
         defer w.a.free(lower);
@@ -246,33 +269,39 @@ fn createAttribute(rt: *Runtime, c: *const Call) Error!Value {
     const t = try bind.text(rt, c.args[0]);
     defer t.deinit();
     try element.checkName(w, t.s);
-    const lower = try std.ascii.allocLowerString(w.a, t.s);
+    const doc = try node.this(rt, c);
+    const lower = if (element.isXml(w.doc, doc)) try w.a.dupe(u8, t.s) else try std.ascii.allocLowerString(w.a, t.s);
     defer w.a.free(lower);
-    return .{ .object = (try make(w, .none, lower, "")).object };
+    const a = try make(w, .none, lower, "");
+    a.doc = doc;
+    return .{ .object = a.object };
 }
 
 fn length(rt: *Runtime, c: *const Call) Error!Value {
     return bind.number((try bind.self(Map, rt, c)).attrs().len);
 }
 
-const Get = enum { name, nodeName, localName, prefix, namespaceURI, value, nodeValue, textContent, ownerElement, specified, nodeType };
+const Get = enum { name, nodeName, localName, prefix, namespaceURI, value, nodeValue, textContent, ownerElement, specified, nodeType, ownerDocument, isConnected, parentNode, parentElement, firstChild, lastChild, previousSibling, nextSibling };
 
 fn get(rt: *Runtime, c: *const Call) Error!Value {
     const a = try bind.self(Attr, rt, c);
-    const p = markup.attrPrefix(a.ns, a.name);
+    const p = a.world.doc.attrPrefix(a.ns, a.name);
     return switch (@as(Get, @enumFromInt(c.native().magic))) {
         .name, .nodeName => blk: {
-            const s = try std.mem.concat(a.world.a, u8, &.{ p, a.name });
+            const s = try std.mem.concat(a.world.a, u8, &.{ p, if (p.len > 0) ":" else "", a.name });
             defer a.world.a.free(s);
             break :blk bind.name_(rt, s);
         },
         .localName => bind.name_(rt, a.name),
-        .prefix => if (p.len == 0) .null else bind.name_(rt, p[0 .. p.len - 1]),
-        .namespaceURI => if (a.ns == .none) .null else bind.name_(rt, element.attrUri(a.ns)),
+        .prefix => if (p.len == 0) .null else bind.name_(rt, p),
+        .namespaceURI => if (a.ns == .none) .null else bind.name_(rt, a.world.doc.attrUri(a.ns)),
         .value, .nodeValue, .textContent => bind.string(rt, a.now()),
         .ownerElement => if (a.owner) |o| .{ .object = o } else .null,
         .specified => bind.boolean(true),
         .nodeType => bind.number(2),
+        .ownerDocument => a.world.value(if (a.id()) |e| try node.documentOf(a.world, e) else a.doc),
+        .isConnected => bind.boolean(false),
+        .parentNode, .parentElement, .firstChild, .lastChild, .previousSibling, .nextSibling => .null,
     };
 }
 

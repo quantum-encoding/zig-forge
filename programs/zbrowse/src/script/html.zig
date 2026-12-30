@@ -495,9 +495,9 @@ fn table(rt: *Runtime, c: *const Call) Error!Value {
     const d = w.doc;
     const id = try element.this(rt, c);
     switch (@as(Table, @enumFromInt(c.native().magic))) {
-        .rows => return .{ .object = try collection.live(w, id, .{ .where = isRow }) },
-        .tBodies => return .{ .object = try collection.live(w, id, .{ .where = isBody }) },
-        .cells => return .{ .object = try collection.live(w, id, .{ .where = isCell }) },
+        .rows => return collection.kept(w, id, .rows, .{ .where = isRow }),
+        .tBodies => return collection.kept(w, id, .bodies, .{ .where = isBody }),
+        .cells => return collection.kept(w, id, .rows, .{ .where = isCell }),
         .tHead, .tFoot, .caption => |what| {
             var x = d.get(id).first;
             while (x != none and !d.isHtml(x, switch (what) {

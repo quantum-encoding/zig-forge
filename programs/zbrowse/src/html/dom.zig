@@ -12,7 +12,18 @@ pub const none: NodeId = std.math.maxInt(NodeId);
 
 /// `other`: only scripts make these; `extra` is the address of the namespace, empty for none.
 pub const Ns = enum(u8) { html, svg, math, other };
-pub const AttrNs = enum(u8) { none, xlink, xml, xmlns };
+/// From `_` on, places in `Document.spaces`: only scripts make those.
+pub const AttrNs = enum(u8) {
+    none,
+    xlink,
+    xml,
+    xmlns,
+    _,
+
+    const first_free = 4;
+};
+/// A namespace of attributes and the prefix they are written with.
+pub const Space = struct { uri: []const u8, prefix: []const u8 };
 pub const Kind = enum(u8) { document, fragment, doctype, element, text, comment, pi, free };
 
 pub const Attr = struct {
@@ -208,6 +219,8 @@ pub const Node = struct {
     pos: u32 = no_pos,
     /// The template whose contents this fragment is.
     host: NodeId = none,
+    /// Of the top of a tree outside any document: the document it belongs to.
+    owner: NodeId = 0,
     /// How many nodes have had this number before.
     gen: u32 = 0,
     /// The collection that last found the node alive, and its list of what is left to look at.
@@ -245,6 +258,11 @@ pub const Control = struct {
     complaint: ?[]const u8 = null,
 };
 
+/// States of elements that style rules ask for and the tree does not hold.
+pub const State = enum { valid, invalid, @"in-range", @"out-of-range", @"read-only", @"read-write", @"placeholder-shown", modal, defined, target };
+
+pub const Asks = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, id: NodeId, s: State) bool };
+
 pub const no_pos: u32 = std.math.maxInt(u32);
 
 /// A mistake in the markup that the parser repaired.
@@ -276,10 +294,12 @@ pub const Document = struct {
     alive: u32 = 0,
     /// Names scripts have used, kept once each in the arena.
     names: std.StringHashMapUnmanaged(void) = .empty,
+    spaces: std.ArrayList(Space) = .empty,
     /// State of form controls that is not in the tree. Allocated from `heap`.
     controls: std.AutoHashMapUnmanaged(NodeId, Control) = .empty,
     /// A `base` element was made at some time, so the tree must be asked for one.
     has_base: bool = false,
+    asks: ?Asks = null,
     focus: Ref = .{},
     /// Whether the focus is to be shown (`:focus-visible`): it came by the keyboard, or to a field.
     focus_visible: bool = false,
@@ -393,6 +413,44 @@ pub const Document = struct {
         if (n.owned.extra2) h.free(n.extra2);
         n.extra2 = new;
         n.owned.extra2 = true;
+    }
+
+    /// The mark of attributes in namespace `uri` written with `prefix`, or null when there are too
+    /// many already.
+    pub fn space(d: *Document, uri: []const u8, prefix: []const u8) Error!?AttrNs {
+        for (d.spaces.items, AttrNs.first_free..) |s, i| if (std.mem.eql(u8, s.uri, uri) and std.mem.eql(u8, s.prefix, prefix)) return @enumFromInt(i);
+        if (d.spaces.items.len >= 250 or uri.len + prefix.len > 1000) return null;
+        const own: Space = .{ .uri = try d.arena.dupe(u8, uri), .prefix = try d.arena.dupe(u8, prefix) };
+        try d.spaces.append(d.arena, own);
+        return @enumFromInt(d.spaces.items.len - 1 + AttrNs.first_free);
+    }
+
+    pub fn attrUri(d: *const Document, ns: AttrNs) []const u8 {
+        return switch (ns) {
+            .none => "",
+            .xlink => "http://www.w3.org/1999/xlink",
+            .xml => "http://www.w3.org/XML/1998/namespace",
+            .xmlns => "http://www.w3.org/2000/xmlns/",
+            _ => d.spaces.items[@intFromEnum(ns) - AttrNs.first_free].uri,
+        };
+    }
+
+    /// Without the colon.
+    pub fn attrPrefix(d: *const Document, ns: AttrNs, name: []const u8) []const u8 {
+        return switch (ns) {
+            .none => "",
+            .xlink => "xlink",
+            .xml => "xml",
+            .xmlns => if (std.mem.eql(u8, name, "xmlns")) "" else "xmlns",
+            _ => d.spaces.items[@intFromEnum(ns) - AttrNs.first_free].prefix,
+        };
+    }
+
+    /// Whether `name` is what `a` is called with its prefix.
+    pub fn isCalled(d: *const Document, a: *const Attr, name: []const u8) bool {
+        const p = d.attrPrefix(a.ns, a.name);
+        if (p.len == 0) return std.mem.eql(u8, name, a.name);
+        return name.len == p.len + 1 + a.name.len and name[p.len] == ':' and std.mem.startsWith(u8, name, p) and std.mem.eql(u8, name[p.len + 1 ..], a.name);
     }
 
     pub fn setAttr(d: *Document, id: NodeId, ns: AttrNs, name: []const u8, value: []const u8) Error!void {

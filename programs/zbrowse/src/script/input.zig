@@ -653,7 +653,8 @@ fn beforeClick(w: *World, e: *events.Event, path: []const events.Step) Error!?u6
     if (id == none) return null;
     var p: Pending = .{ .id = @intCast(id) };
     const box = forms.isInput(d, id, .checkbox);
-    if ((box or forms.isInput(d, id, .radio)) and !forms.isDisabled(d, id)) {
+    // Only the user cannot click one that is disabled; an event a script sends works.
+    if (box or forms.isInput(d, id, .radio)) {
         p.checked = d.isChecked(id);
         if (box) {
             if (d.controls.get(id)) |c| p.indeterminate = c.indeterminate;
@@ -679,18 +680,18 @@ fn afterClick(w: *World, e: *events.Event, state: u64) Error!void {
     const box = forms.isInput(d, id, .checkbox);
     const radio = forms.isInput(d, id, .radio);
     if (e.canceled) {
-        if ((!box and !radio) or forms.isDisabled(d, id)) return;
+        if (!box and !radio) return;
         try forms.setChecked(w, id, p.checked);
         if (box) (try node.grow(w, d.control(id))).indeterminate = p.indeterminate;
         if (p.had and !p.checked) try forms.setChecked(w, p.other, true);
         return;
     }
-    if (forms.isDisabled(d, id)) return;
     if (box or radio) {
         if (!d.isConnected(id) or radio and p.checked) return;
         try simple(w, "input", id);
         return simple(w, "change", id);
     }
+    if (forms.isDisabled(d, id)) return;
     switch (d.get(id).tag) {
         .a, .area => try follow(w, id),
         .button, .input => {

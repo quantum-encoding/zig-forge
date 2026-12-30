@@ -250,6 +250,20 @@ pub fn keyOf(rt: *Runtime, name: []const u8) Error!Key {
     return js.setup.keyOf(rt, name);
 }
 
+/// The property called `s`, which may be any text. Rooted.
+pub fn nameKey(rt: *Runtime, s: []const u8) Error!Key {
+    const k = try rt.toKeyString((try string(rt, s)).string);
+    if (k == .string) try rt.heap.root(&k.string.cell);
+    return k;
+}
+
+/// Whether what stands for `k` in a list of named things is hidden, since the list or its prototypes
+/// have a property of that name already.
+pub fn isHidden(rt: *Runtime, o: *Object, k: Key) Error!bool {
+    if (o.shape.lookup(k) != null) return true;
+    return if (o.proto) |p| try p.has(rt, k) else false;
+}
+
 const visible: js.Attr = .all;
 const accessor: js.Attr = .{ .enumerable = true, .configurable = true };
 

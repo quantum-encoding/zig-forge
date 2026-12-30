@@ -38,6 +38,8 @@ const Reg = struct {
     filter: ?[]const u8 = null,
     /// For a node taken out of a tree that was looked at, until the observer is next called.
     transient: bool = false,
+    /// Of a transient one: the node whose registration it stands for.
+    source: dom.Ref = .{},
     box: enum { content, border, device } = .content,
     /// As last told.
     size: [2]f32 = .{ 0, 0 },
@@ -100,8 +102,9 @@ pub const Observer = struct {
         return r.transient;
     }
 
+    /// A transient one goes with the registration it stands for.
     fn isOf(id: NodeId, o: *const Observer, r: *const Reg) bool {
-        return o.world.doc.deref(r.node) == id;
+        return o.world.doc.deref(if (r.transient) r.source else r.node) == id;
     }
 
     fn find(o: *Observer, id: NodeId) ?*Reg {
@@ -273,12 +276,7 @@ fn record(w: *World, target: NodeId, change: Change) Error!void {
                 .attribute => |c| {
                     e.set(.type, try bind.name_(rt, "attributes"));
                     e.set(.attributeName, try bind.name_(rt, c.name));
-                    e.set(.attributeNamespace, switch (c.ns) {
-                        .none => .null,
-                        .xlink => try bind.name_(rt, "http://www.w3.org/1999/xlink"),
-                        .xml => try bind.name_(rt, "http://www.w3.org/XML/1998/namespace"),
-                        .xmlns => try bind.name_(rt, "http://www.w3.org/2000/xmlns/"),
-                    });
+                    e.set(.attributeNamespace, if (c.ns == .none) .null else try bind.name_(rt, w.doc.attrUri(c.ns)));
                     if (old) if (c.old) |s| e.set(.oldValue, try bind.string(rt, s));
                 },
                 .data => |s| {
@@ -311,6 +309,7 @@ fn follow(w: *World, o: *Observer, parent: NodeId, gone: NodeId) Error!void {
             var r = o.regs.items[i];
             if (!r.subtree or w.doc.deref(r.node) != x) continue;
             r.filter = if (r.filter) |f| try w.a.dupe(u8, f) else null;
+            if (!r.transient) r.source = r.node;
             r.transient = true;
             try o.add(gone, r);
             try queue(w);

@@ -489,21 +489,88 @@ fn isEmail(s: []const u8) bool {
     return true;
 }
 
+/// `p` is compiled by itself first, so that `a)(b` is no pattern. The standard asks for the `v` flag,
+/// which the engine does not have; `u` takes the same patterns but for its set notation.
+fn patternFound(rt: *Runtime, p: []const u8, source: []const u8, v: []const u8) Error!bool {
+    const empty = (try bind.string(rt, "")).string;
+    try rt.heap.root(&empty.cell);
+    _ = try js_regexp.matches(rt, (try bind.string(rt, p)).string, .{ .unicode = true }, empty);
+    const s = (try bind.string(rt, source)).string;
+    try rt.heap.root(&s.cell);
+    return js_regexp.matches(rt, s, .{ .unicode = true }, (try bind.string(rt, v)).string);
+}
+
 fn matchesPattern(w: *World, p: []const u8, v: []const u8) Error!bool {
     const rt = w.rt;
     const source = try std.mem.concat(w.a, u8, &.{ "^(?:", p, ")$" });
     defer w.a.free(source);
-    const s = (try bind.string(rt, source)).string;
-    try rt.heap.root(&s.cell);
-    const re = js_regexp.compileNew(rt, rt.realm.get(.regexp_prototype), s, (try bind.name_(rt, "v")).string) catch |e| {
+    const m = rt.heap.mark();
+    defer rt.heap.release(m);
+    return patternFound(rt, p, source, v) catch |e| {
         // A pattern that is none is ignored.
         if (e != error.Throw) return e;
         _ = try rt.catchValue();
         return true;
     };
-    try rt.heap.root(&re.cell);
-    const f = try re.get(rt, try bind.keyOf(rt, "test"));
-    return rt.toBoolean(try rt.call(f, .{ .object = re }, &.{try bind.string(rt, v)}));
+}
+
+/// For style rules. They cannot fail, so a check that broke a limit counts as passed, and the
+/// script that asked ends at its next step.
+pub fn hasState(ctx: *anyopaque, id: NodeId, s: dom.State) bool {
+    const w: *World = @ptrCast(@alignCast(ctx));
+    const d = w.doc;
+    const n = d.get(id);
+    if (s == .defined) return n.ns != .html or std.mem.indexOfScalar(u8, n.data, '-') == null or
+        id < w.wraps.items.len and w.wraps.items[id] != null and w.wraps.items[id].?.custom != null;
+    if (n.kind != .element or n.ns != .html and s != .target) return false;
+    const text = n.tag == .textarea or n.tag == .input and InputType.of(d, id).isText();
+    switch (s) {
+        .defined => unreachable,
+        .target => return if (w.page_url.fragment) |f| f.len > 0 and std.mem.eql(u8, d.attr(id, "id") orelse "", f) else false,
+        .modal => return n.tag == .dialog and d.attr(id, "open") != null and (if (d.controls.get(id)) |c| c.modal else false),
+        .@"read-write", .@"read-only" => {
+            const editable = if (text) !isDisabled(d, id) and d.attr(id, "readonly") == null else if (d.attr(id, "contenteditable")) |v| !std.ascii.eqlIgnoreCase(v, "false") else false;
+            return editable == (s == .@"read-write");
+        },
+        .@"placeholder-shown" => {
+            if (!text or d.attr(id, "placeholder") == null) return false;
+            const v = valueOf(w, id) catch return false;
+            defer w.a.free(v);
+            return v.len == 0;
+        },
+        .valid, .invalid => {
+            if (n.tag == .form or n.tag == .fieldset) {
+                var bad = false;
+                const top = if (n.tag == .form) dom.Document.root else id;
+                var x = d.nextInTree(top, top);
+                while (x != none and !bad) : (x = d.nextInTree(x, top)) {
+                    if (isListed(d, x) and d.get(x).tag != .fieldset and (n.tag == .fieldset or formOf(d, x) == id)) bad = isBad(w, x) orelse false;
+                }
+                return bad == (s == .invalid);
+            }
+            return (isBad(w, id) orelse return false) == (s == .invalid);
+        },
+        .@"in-range", .@"out-of-range" => {
+            if (n.tag != .input or d.attr(id, "min") == null and d.attr(id, "max") == null or barred(d, id)) return false;
+            switch (InputType.of(d, id)) {
+                .number, .range => {},
+                else => return false,
+            }
+            const f = faults(w, id) catch return false;
+            return (f.contains(.rangeOverflow) or f.contains(.rangeUnderflow)) == (s == .@"out-of-range");
+        },
+    }
+}
+
+/// Null for what is never checked.
+fn isBad(w: *World, id: NodeId) ?bool {
+    switch (w.doc.get(id).tag) {
+        .input, .button, .select, .textarea => {},
+        else => return null,
+    }
+    if (barred(w.doc, id)) return null;
+    const f = faults(w, id) catch return null;
+    return f.count() > 0;
 }
 
 /// Whether the control may be sent. When not, it gets an `invalid` event.
@@ -765,7 +832,13 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
         .willValidate => return bind.boolean(!barred(d, id)),
         .validationMessage => return bind.string(rt, try messageOf(w, id)),
         .validity => return .{ .object = (try bind.makeAs(Validity, w, .ValidityState, .{ .world = w, .id = id })).object },
-        .labels => return .{ .object = try collection.live(w, dom.Document.root, .{ .label_of = id }) },
+        .labels => {
+            const x = try w.wrap(id);
+            if (x.extra.get(.labels)) |o| return .{ .object = o };
+            const o = try collection.live(w, dom.Document.root, .{ .label_of = id });
+            x.extra.set(.labels, o);
+            return .{ .object = o };
+        },
         .defaultValue => {
             const s = try d.textContent(id, w.a);
             defer w.a.free(s);

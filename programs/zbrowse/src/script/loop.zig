@@ -207,7 +207,7 @@ fn set(rt: *Runtime, c: *const Call) Error!Value {
     try bind.need(rt, c, 1);
     const repeats = c.native().magic == 1;
     var f = c.args[0];
-    if (!f.isCallable()) f = .{ .string = try rt.toStr(f) };
+    if (!f.isCallable()) f = .str(try rt.toStr(f));
     try rt.rootValue(f);
     const ms: f64 = @floatFromInt(@max(0, try bind.long(rt, c.arg(1))));
     if (l.timers.items.len >= policy.limits.timers) return rt.throwRange("The page has too many timers", .{});

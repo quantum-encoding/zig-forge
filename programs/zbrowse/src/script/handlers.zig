@@ -27,6 +27,7 @@ const everywhere = [_][]const u8{
     "pointerover",  "pointerup",     "progress",           "reset",          "resize",        "scroll",       "scrollend",    "select",
     "selectstart",  "slotchange",    "submit",             "timeupdate",     "toggle",        "touchcancel",  "touchend",     "touchmove",
     "touchstart",   "transitioncancel", "transitionend",   "transitionrun",  "transitionstart", "volumechange", "wheel",
+    "webkitanimationend", "webkitanimationiteration", "webkitanimationstart", "webkittransitionend",
 };
 const of_window = [_][]const u8{ "afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload" };
 const of_document = [_][]const u8{ "readystatechange", "visibilitychange" };
@@ -34,6 +35,12 @@ const of_document = [_][]const u8{ "readystatechange", "visibilitychange" };
 const through_body = [_][]const u8{ "blur", "error", "focus", "load", "resize", "scroll" };
 
 const all = everywhere ++ of_window ++ of_document;
+
+/// The type of event a handler is for. Only the prefixed ones have capitals.
+fn typeOf(name: []const u8) []const u8 {
+    for ([_][]const u8{ "webkitAnimationEnd", "webkitAnimationIteration", "webkitAnimationStart", "webkitTransitionEnd" }) |t| if (std.ascii.eqlIgnoreCase(t, name)) return t;
+    return name;
+}
 
 fn in(list: []const []const u8, name: []const u8) bool {
     for (list) |n| if (std.mem.eql(u8, n, name)) return true;
@@ -52,7 +59,7 @@ fn access(rt: *Runtime, c: *const Call) Error!Value {
     const own = if (c.this.isNullish()) &w.window else w.baseOf(c.this) orelse return rt.throwType("Illegal invocation", .{});
     const kind = all[at >> 1];
     const b = if (bind.cast(world.Wrap, .{ .object = own.object })) |x| owner(w, x.id, kind, own) else own;
-    const k = try rt.intern(.{ .latin1 = kind });
+    const k = try rt.intern(.{ .latin1 = typeOf(kind) });
     if (at & 1 == 0) return events.handler(b, k);
     try events.setHandler(w, b, k, c.arg(0));
     return .undefined;
@@ -78,7 +85,7 @@ pub const for_window = table(&(everywhere ++ of_window));
 /// The event an attribute is the handler of.
 fn kindOf(name: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, name, "on")) return null;
-    for (all) |n| if (std.mem.eql(u8, n, name[2..])) return n;
+    for (all) |n| if (std.mem.eql(u8, n, name[2..])) return typeOf(n);
     return null;
 }
 
@@ -86,7 +93,7 @@ fn kindOf(name: []const u8) ?[]const u8 {
 pub fn written(w: *World, id: NodeId, kind: *js.string.String) bool {
     const n = w.doc.get(id);
     if (n.kind != .element) return false;
-    for (n.attrs) |a| if (a.ns == .none and std.mem.startsWith(u8, a.name, "on") and kind.flat().eqlAscii(a.name[2..])) return true;
+    for (n.attrs) |a| if (a.ns == .none and std.mem.startsWith(u8, a.name, "on") and kind.flat().eqlAscii(typeOf(a.name[2..]))) return true;
     return false;
 }
 

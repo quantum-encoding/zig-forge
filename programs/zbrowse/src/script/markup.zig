@@ -31,15 +31,6 @@ fn isRaw(n: *const dom.Node) bool {
     };
 }
 
-pub fn attrPrefix(ns: dom.AttrNs, name: []const u8) []const u8 {
-    return switch (ns) {
-        .none => "",
-        .xlink => "xlink:",
-        .xml => "xml:",
-        .xmlns => if (std.mem.eql(u8, name, "xmlns")) "" else "xmlns:",
-    };
-}
-
 const Out = struct {
     w: *World,
     b: std.ArrayList(u8) = .empty,
@@ -79,7 +70,8 @@ const Out = struct {
                 try o.put(n.data);
                 for (n.attrs) |a| {
                     try o.put(" ");
-                    try o.put(attrPrefix(a.ns, a.name));
+                    const p = d.attrPrefix(a.ns, a.name);
+                    if (p.len > 0) for ([_][]const u8{ p, ":" }) |s| try o.put(s);
                     try o.put(a.name);
                     try o.put("=\"");
                     try o.escaped(a.value, true);
@@ -221,7 +213,10 @@ fn parseFromString(rt: *Runtime, c: *const Call) Error!Value {
     }
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
-    return w.value(try document(w, t.s));
+    const id = try document(w, t.s);
+    // Such a document has the page's address.
+    try node.grow(w, w.doc.setExtra2(id, "page"));
+    return w.value(id);
 }
 
 pub const interfaces = [_]bind.Interface{

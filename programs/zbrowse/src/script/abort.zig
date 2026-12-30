@@ -124,6 +124,25 @@ fn abortStatic(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = s.base.object };
 }
 
+fn timeout(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    try bind.need(rt, c, 1);
+    const ms = @trunc(try rt.toNumber(c.args[0]));
+    if (!(ms >= 0 and ms <= 9007199254740991)) return rt.throwType("The time is not a whole number that is not negative", .{});
+    const s = try create(w);
+    const f = try js.function.newNative(rt, timedOut, "", 0, 0, &.{.{ .object = s.base.object }});
+    try w.loop.after(w, .{ .object = f }, ms);
+    return .{ .object = s.base.object };
+}
+
+fn timedOut(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const reason = try exception.create(w, .TimeoutError, "signal timed out");
+    try rt.rootValue(reason);
+    try signalAbort(w, bind.cast(Signal, c.native().slots[0]).?, reason);
+    return .undefined;
+}
+
 fn any(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     var list: std.ArrayList(Value) = .empty;
@@ -162,7 +181,7 @@ pub const interfaces = [_]bind.Interface{
             .{ .name = "onabort", .get = onabort, .set = onabort, .set_magic = 1 },
         },
         .methods = &.{.{ .name = "throwIfAborted", .f = throwIfAborted }},
-        .statics = &.{ .{ .name = "abort", .f = abortStatic }, .{ .name = "any", .f = any, .len = 1 } },
+        .statics = &.{ .{ .name = "abort", .f = abortStatic }, .{ .name = "any", .f = any, .len = 1 }, .{ .name = "timeout", .f = timeout, .len = 1 } },
     },
     .{
         .id = .AbortController,

@@ -315,6 +315,7 @@ fn attrPrefix(ns: dom.AttrNs) []const u8 {
         .xlink => "xlink ",
         .xml => "xml ",
         .xmlns => "xmlns ",
+        _ => unreachable,
     };
 }
 

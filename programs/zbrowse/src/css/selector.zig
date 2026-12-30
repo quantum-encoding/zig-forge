@@ -16,7 +16,7 @@ pub const Combinator = enum { descendant, child, next, later };
 
 pub const AttrOp = enum { exists, equals, includes, dash, prefix, suffix, substring };
 
-pub const Pseudo = enum {
+pub const Pseudo = union(enum) {
     root,
     /// The element a script searches from; the root in style sheets.
     scope,
@@ -40,7 +40,9 @@ pub const Pseudo = enum {
     required,
     optional,
     open,
-    /// Known states that are never true here: `:visited`, `:target`, `:modal`, …
+    /// Only who runs the page's scripts can tell; never true without them.
+    asked: dom.State,
+    /// Known states that are never true here: `:visited`, `:autofill`, …
     never,
 };
 
@@ -369,9 +371,9 @@ fn pseudoClass(name: []const u8) ?Pseudo {
         .{ "focus-within", .focus_within }, .{ "indeterminate", .indeterminate },
     };
     inline for (map) |m| if (eq(name, m[0])) return m[1];
+    for (std.enums.values(dom.State)) |s| if (eq(name, @tagName(s))) return .{ .asked = s };
     inline for (.{
-        "visited",           "target",   "target-within", "default",  "valid",    "invalid",       "user-valid",      "user-invalid",  "in-range", "out-of-range",
-        "read-only",         "read-write", "placeholder-shown", "autofill", "fullscreen", "modal",       "popover-open", "defined",
+        "visited",           "target-within", "default", "user-valid", "user-invalid", "autofill", "fullscreen", "popover-open",
         "host",              "playing",  "paused",   "-webkit-autofill", "blank",        "current",       "past",    "future",
     }) |n| if (eq(name, n)) return .never;
     return null;
@@ -713,6 +715,7 @@ pub const Matcher = struct {
             .required => return isControl(n.tag) and m.doc.attr(id, "required") != null,
             .optional => return isControl(n.tag) and m.doc.attr(id, "required") == null,
             .open => return m.doc.attr(id, "open") != null,
+            .asked => |s| return if (m.doc.asks) |a| a.f(a.ctx, id, s) else false,
             .never => return false,
         }
     }

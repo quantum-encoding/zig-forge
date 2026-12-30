@@ -55,6 +55,16 @@ fn isLink(id: bind.Id) bool {
     return id == .HTMLAnchorElement or id == .HTMLAreaElement;
 }
 
+fn words(comptime id: bind.Id) []const bind.Attribute {
+    return switch (id) {
+        .HTMLAnchorElement, .HTMLAreaElement, .HTMLFormElement => &.{element.wordList("relList")},
+        .HTMLLinkElement => &.{ element.wordList("relList"), element.wordList("sizes") },
+        .HTMLOutputElement => &.{element.wordList("htmlFor")},
+        .HTMLIFrameElement => &.{element.wordList("sandbox")},
+        else => &.{},
+    };
+}
+
 fn links(comptime id: bind.Id) []const bind.Attribute {
     return if (isLink(id)) &address.link_attributes else &.{};
 }
@@ -68,7 +78,7 @@ const elements = blk: {
         const name = @tagName(id);
         if (!std.mem.startsWith(u8, name, "HTML") or !std.mem.endsWith(u8, name, "Element")) continue;
         if (id == .HTMLElement or id == .HTMLMediaElement) continue;
-        const own = (if (id == .HTMLStyleElement) cssom.style_attributes else [_]bind.Attribute{}) ++ reflect.of(id) ++ forms.attributesOf(id) ++ html_elements.attributesOf(id) ++ links(id) ++ (if (id == .HTMLScriptElement) loader.script_attributes else [_]bind.Attribute{});
+        const own = (if (id == .HTMLStyleElement or id == .HTMLLinkElement) cssom.style_attributes else [_]bind.Attribute{}) ++ reflect.of(id) ++ forms.attributesOf(id) ++ html_elements.attributesOf(id) ++ links(id) ++ words(id) ++ (if (id == .HTMLScriptElement) loader.script_attributes else [_]bind.Attribute{});
         list[n] = .{
             .id = id,
             .attributes = if (id == .HTMLBodyElement) own ++ handlers.for_body else own,
@@ -84,9 +94,26 @@ const elements = blk: {
 
 const all = events.interfaces ++ exception.interfaces ++ abort.interfaces ++ node.interfaces ++ collection.interfaces ++ element.interfaces ++ css_decl.interfaces ++ geometry.interfaces ++ message.interfaces ++ forms.interfaces ++ address.interfaces ++ window.interfaces ++ blob.interfaces ++ stream.interfaces ++ request.interfaces ++ observer.interfaces ++ animation.interfaces ++ xhr.interfaces ++ custom.interfaces ++ loop.interfaces ++ attr.interfaces ++ cssom.interfaces ++ range.interfaces ++ markup.interfaces ++ plain ++ svg.interfaces ++ elements;
 
+/// Methods whose names must not get in the way of a handler's variables.
+fn unscopable(w: *World, id: bind.Id) bind.Error!void {
+    const rt = w.rt;
+    const p = w.protos.get(id).?;
+    const o = try bind.js.Object.create(rt, null, .ordinary);
+    try rt.heap.root(&o.cell);
+    for ([_][]const u8{ "after", "append", "before", "prepend", "remove", "replaceChildren", "replaceWith", "slot" }) |n| {
+        const k = try bind.keyOf(rt, n);
+        if (try p.getOwn(rt, k) != null) try o.put(rt, k, .{ .bool = true }, .all);
+    }
+    try p.put(rt, rt.sym(.unscopables), .{ .object = o }, .config);
+}
+
 /// Give the page its interfaces, and make the global object its window.
 pub fn install(w: *World) bind.Error!void {
     try bind.install(w, &all);
+    const names = try bind.make(collection.Named, w, w.protos.get(.EventTarget).?, .{ .world = w });
+    try names.object.put(w.rt, w.rt.sym(.toStringTag), .{ .string = try w.rt.intern(.{ .latin1 = "WindowProperties" }) }, .config);
+    if (!try w.protos.get(.Window).?.setProto(w.rt, names.object)) unreachable;
+    for ([_]bind.Id{ .Element, .CharacterData, .DocumentType, .Document, .DocumentFragment }) |id| try unscopable(w, id);
     if (!try w.rt.realm.global.setProto(w.rt, w.protos.get(.Window).?)) unreachable;
     try console.install(w);
     try html_elements.installNamed(w);

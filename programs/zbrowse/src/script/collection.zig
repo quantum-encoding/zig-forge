@@ -28,6 +28,8 @@ pub const What = union(enum) {
     where: *const fn (d: *const dom.Document, top: NodeId, id: NodeId) bool,
     /// The controls of a form, wherever they stand.
     controls,
+    /// Elements of the page that `window[name]` finds. Owned.
+    window_named: []const u8,
     /// The labels of a control.
     label_of: NodeId,
 };
@@ -53,7 +55,7 @@ pub const List = struct {
     pub fn deinit(l: *List) void {
         l.items.deinit(l.world.a);
         switch (l.what) {
-            .tag, .tag_ns, .class => |s| l.world.a.free(s),
+            .tag, .tag_ns, .class, .window_named => |s| l.world.a.free(s),
             else => {},
         }
     }
@@ -79,7 +81,7 @@ pub const List = struct {
             },
             .tag_ns => |want| {
                 const i = std.mem.indexOfScalar(u8, want, '\n').?;
-                const uri = if (n.ns == .other) n.extra else @import("element.zig").uriOf(n.ns);
+                const uri = @import("element.zig").spaceOf(n);
                 return (std.mem.eql(u8, want[0..i], "*") or std.mem.eql(u8, want[0..i], n.data)) and (std.mem.eql(u8, want[i + 1 ..], "*") or std.mem.eql(u8, want[i + 1 ..], uri));
             },
             .class => |want| {
@@ -95,6 +97,7 @@ pub const List = struct {
                 }
                 return any;
             },
+            .window_named => |name| return isWindowNamed(d, id, name),
             .where => |f| return f(d, l.top, id),
             .label_of => |x| return d.isHtml(id, .label) and forms.controlOf(d, id) == x,
             else => unreachable,
@@ -125,7 +128,7 @@ pub const List = struct {
                     if (forms.isListed(d, c) and forms.formOf(d, c) == l.top) try l.items.append(w.a, c);
                 }
             },
-            .tag, .tag_ns, .class, .where, .label_of => {
+            .tag, .tag_ns, .class, .where, .label_of, .window_named => {
                 var c = d.nextInTree(l.top, l.top);
                 while (c != dom.none) : (c = d.nextInTree(c, l.top)) {
                     try w.rt.tick(2);
@@ -142,8 +145,8 @@ pub const List = struct {
     }
 
     /// Elements of a collection answer to their `id`, and HTML ones to their `name`.
-    fn named(l: *List, rt: *js.Runtime, k: js.Key) Error!?NodeId {
-        if (k != .string or l.what == .fixed or l.what == .child_nodes) return null;
+    fn named(l: *List, rt: *js.Runtime, o: *js.Object, k: js.Key) Error!?NodeId {
+        if (k != .string or l.what == .fixed or l.what == .child_nodes or l.what == .label_of or try bind.isHidden(rt, o, k)) return null;
         const t = try bind.text(rt, .{ .string = k.string });
         defer t.deinit();
         return l.byName(t.s);
@@ -168,27 +171,85 @@ pub const List = struct {
             if (k.index >= items.len) return null;
             return .{ .value = try l.world.value(items[k.index]), .attr = .{ .enumerable = true, .configurable = true } };
         }
-        if (k != .string) return null;
-        // What the prototype has goes first, so that an element called `length` hides nothing.
-        if (o.proto) |p| if (try p.has(rt, k)) return null;
-        const id = try l.named(rt, k) orelse return null;
-        return .{ .value = try l.world.value(id), .attr = .{ .configurable = true } };
+        return .{ .value = try l.world.value(try l.named(rt, o, k) orelse return null), .attr = .{ .configurable = true } };
     }
 
-    fn set(_: *js.Runtime, _: *js.Object, k: js.Key, _: Value) Error!?bool {
-        return if (k == .index) false else null;
+    fn set(rt: *js.Runtime, o: *js.Object, k: js.Key, _: Value) Error!?bool {
+        return if (k == .index or try of(o).named(rt, o, k) != null) false else null;
     }
 
-    fn delete(_: *js.Runtime, o: *js.Object, k: js.Key) Error!?bool {
-        if (k != .index) return null;
-        return k.index >= (try of(o).update()).len;
+    fn delete(rt: *js.Runtime, o: *js.Object, k: js.Key) Error!?bool {
+        if (k == .index) return k.index >= (try of(o).update()).len;
+        return if (try of(o).named(rt, o, k) != null) false else null;
     }
 
     fn keys(rt: *js.Runtime, o: *js.Object, out: *std.ArrayList(js.Key)) Error!void {
-        const n = (try of(o).update()).len;
+        const l = of(o);
+        const d = l.world.doc;
+        const n = (try l.update()).len;
         try rt.tick(n);
         for (0..n) |i| try out.append(rt.gpa, .{ .index = @intCast(i) });
+        if (l.what == .fixed or l.what == .child_nodes or l.what == .label_of) return;
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer seen.deinit(rt.gpa);
+        for (l.items.items) |id| for ([_][]const u8{ "id", "name" }) |a| {
+            const s = d.attr(id, a) orelse continue;
+            if (s.len == 0 or a.len == 4 and d.get(id).ns != .html or (try seen.getOrPut(rt.gpa, s)).found_existing) continue;
+            const k = try bind.nameKey(rt, s);
+            if (k == .string and !try bind.isHidden(rt, o, k)) try out.append(rt.gpa, k);
+        };
     }
+};
+
+/// HTML §7.2.2.3, "named access on the Window object".
+fn isWindowNamed(d: *const dom.Document, id: NodeId, name: []const u8) bool {
+    const n = d.get(id);
+    if (n.kind != .element or n.attrs.len == 0) return false;
+    if (d.attr(id, "id")) |x| if (std.mem.eql(u8, x, name)) return true;
+    if (n.ns != .html) return false;
+    return switch (n.tag) {
+        .embed, .form, .img, .object => if (d.attr(id, "name")) |x| std.mem.eql(u8, x, name) else false,
+        else => false,
+    };
+}
+
+/// The object behind the window's own properties that knows the page's elements by name.
+pub const Named = struct {
+    world: *World,
+    object: *js.Object = undefined,
+
+    pub const exotic: js.Exotic = .{ .get_own = getOwn, .set = set, .delete = delete, .keys = keys };
+
+    fn getOwn(rt: *js.Runtime, o: *js.Object, k: js.Key) Error!?js.Prop {
+        if (k != .string or try bind.isHidden(rt, o, k)) return null;
+        const w: *World = @as(*Named, @ptrCast(@alignCast(o.data.host.ptr.?))).world;
+        const d = w.doc;
+        const t = try bind.text(rt, .{ .string = k.string });
+        defer t.deinit();
+        if (t.s.len == 0) return null;
+        var found: NodeId = dom.none;
+        var x = d.nextInTree(dom.Document.root, dom.Document.root);
+        while (x != dom.none) : (x = d.nextInTree(x, dom.Document.root)) {
+            try rt.tick(1);
+            if (!isWindowNamed(d, x, t.s)) continue;
+            if (found != dom.none) {
+                const s = try w.a.dupe(u8, t.s);
+                return .{ .value = .{ .object = try live(w, dom.Document.root, .{ .window_named = s }) }, .attr = .{ .writable = true, .configurable = true } };
+            }
+            found = x;
+        }
+        if (found == dom.none) return null;
+        return .{ .value = try w.value(found), .attr = .{ .writable = true, .configurable = true } };
+    }
+
+    /// Nothing can be put here; an assignment makes a property of the window.
+    fn set(_: *js.Runtime, _: *js.Object, _: js.Key, _: Value) Error!?bool {
+        return false;
+    }
+    fn delete(_: *js.Runtime, _: *js.Object, _: js.Key) Error!?bool {
+        return false;
+    }
+    fn keys(_: *js.Runtime, _: *js.Object, _: *std.ArrayList(js.Key)) Error!void {}
 };
 
 const space = " \t\n\x0c\r";

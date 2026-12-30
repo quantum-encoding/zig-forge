@@ -8,6 +8,7 @@ const sheet = @import("../css/sheet.zig");
 const address = @import("address.zig");
 const bind = @import("bind.zig");
 const clone = @import("clone.zig");
+const collection = @import("collection.zig");
 const console = @import("console.zig");
 const element = @import("element.zig");
 const events = @import("events.zig");
@@ -296,6 +297,10 @@ fn single(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = try only(w, @enumFromInt(c.native().magic)) };
 }
 
+fn documentLocation(rt: *Runtime, c: *const Call) Error!Value {
+    return if (try node.this(rt, c) == dom.Document.root) single(rt, c) else .null;
+}
+
 fn only(w: *World, s: Single) Error!*js.Object {
     if (w.singles.get(s)) |o| return o;
     const id: bind.Id = switch (s) {
@@ -365,7 +370,7 @@ const Perf = enum { now, timeOrigin, mark, measure, clearMarks, clearMeasures, g
 /// Marks and measures are taken and not kept: there is no tool here to look at them.
 fn performance(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
-    const now = @floor(w.host.now(w.host.ctx) * 10) / 10;
+    const now = w.time();
     switch (@as(Perf, @enumFromInt(c.native().magic))) {
         .now => return bind.number(now),
         .timeOrigin => return bind.number(w.host.epoch),
@@ -480,6 +485,15 @@ fn windowGet(rt: *Runtime, c: *const Call) Error!Value {
     };
 }
 
+/// "Replaceable" and `name`: what a script assigns is a property of the window from then on.
+fn windowSet(rt: *Runtime, c: *const Call) Error!Value {
+    const what: Win = @enumFromInt(c.native().magic);
+    const v: Value = if (what == .name or what == .status) .{ .string = try rt.toStr(c.arg(0)) } else c.arg(0);
+    try rt.rootValue(v);
+    try rt.realm.global.put(rt, try bind.keyOf(rt, @tagName(what)), v, .all);
+    return .undefined;
+}
+
 /// `alert`, `confirm`, `prompt`, `print`, `open` and the like need a user to answer. The page is
 /// told that nobody did, and the console says so.
 fn unanswered(rt: *Runtime, c: *const Call) Error!Value {
@@ -504,7 +518,27 @@ fn nothing(_: *Runtime, _: *const Call) Error!Value {
 
 // ---- the document's side -------------------------------------------------------------------------------------------------------
 
-const Doc = enum { URL, documentURI, baseURI, domain, referrer, cookie, lastModified, currentScript, defaultView, activeElement, visibilityState, hidden, implementation, scrollingElement, forms, images, links, scripts, dir, designMode, fullscreenElement, pointerLockElement };
+const Doc = enum { URL, documentURI, domain, referrer, cookie, lastModified, currentScript, defaultView, activeElement, visibilityState, hidden, implementation, scrollingElement, forms, images, links, scripts, dir, designMode, fullscreenElement, pointerLockElement };
+
+/// What addresses in a document are relative to. One a script made has no address, unless it came
+/// from `DOMParser`.
+pub fn baseOf(w: *World, doc: NodeId) Error!Value {
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const s = if (doc == dom.Document.root) try (try w.base()).toString(arena.allocator()) else if (w.doc.get(doc).extra2.len > 0) try w.page_url.toString(arena.allocator()) else "about:blank";
+    return bind.string(w.rt, s);
+}
+
+/// A `DOMImplementation`.
+const Maker = struct {
+    world: *World,
+    object: *js.Object = undefined,
+    doc: NodeId,
+
+    pub fn trace(m: *Maker, h: *js.Heap) void {
+        m.world.keepTree(h, m.doc);
+    }
+};
 
 fn documentGet(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
@@ -515,8 +549,7 @@ fn documentGet(rt: *Runtime, c: *const Call) Error!Value {
     defer arena.deinit();
     const a = arena.allocator();
     switch (@as(Doc, @enumFromInt(c.native().magic))) {
-        .URL, .documentURI => return bind.string(rt, if (own) try w.page_url.toString(a) else "about:blank"),
-        .baseURI => return bind.string(rt, try (try w.base()).toString(a)),
+        .URL, .documentURI => return bind.string(rt, if (own or d.get(id).extra2.len > 0) try w.page_url.toString(a) else "about:blank"),
         .domain => return bind.string(rt, w.page_url.host orelse ""),
         // A page is not told how it was reached, and there are no cookies.
         .referrer, .cookie => return bind.string(rt, ""),
@@ -539,15 +572,16 @@ fn documentGet(rt: *Runtime, c: *const Call) Error!Value {
         .designMode => return bind.name_(rt, "off"),
         .dir => return bind.string(rt, ""),
         .implementation => {
-            if (w.implementation) |o| return .{ .object = o };
-            const o = (try bind.makeAs(One, w, .DOMImplementation, .{ .world = w })).base.object;
-            w.implementation = o;
+            const x = try w.wrap(id);
+            if (x.extra.get(.implementation)) |o| return .{ .object = o };
+            const o = (try bind.makeAs(Maker, w, .DOMImplementation, .{ .world = w, .doc = id })).object;
+            x.extra.set(.implementation, o);
             return .{ .object = o };
         },
-        .forms => return part(w, id, isForm),
-        .images => return part(w, id, isImage),
-        .links => return part(w, id, isLink),
-        .scripts => return part(w, id, isScript),
+        .forms => return collection.kept(w, id, .rows, .{ .where = isForm }),
+        .images => return collection.kept(w, id, .bodies, .{ .where = isImage }),
+        .links => return collection.kept(w, id, .labels, .{ .where = isLink }),
+        .scripts => return collection.kept(w, id, .options, .{ .where = isScript }),
     }
 }
 
@@ -562,10 +596,6 @@ fn isLink(d: *const dom.Document, _: NodeId, id: NodeId) bool {
 }
 fn isScript(d: *const dom.Document, _: NodeId, id: NodeId) bool {
     return d.isHtml(id, .script);
-}
-
-fn part(w: *World, top: NodeId, comptime f: fn (*const dom.Document, NodeId, NodeId) bool) Error!Value {
-    return .{ .object = try @import("collection.zig").live(w, top, .{ .where = f }) };
 }
 
 fn setCookie(rt: *Runtime, c: *const Call) Error!Value {
@@ -610,6 +640,7 @@ fn createHTMLDocument(rt: *Runtime, c: *const Call) Error!Value {
 
 fn createDocumentType(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
+    const maker = try bind.self(Maker, rt, c);
     try bind.need(rt, c, 3);
     var t: [3]bind.Text = undefined;
     var n: usize = 0;
@@ -621,10 +652,10 @@ fn createDocumentType(rt: *Runtime, c: *const Call) Error!Value {
     const id = try w.pin(try node.grow(w, w.doc.createData(.doctype, t[0].s)));
     try node.grow(w, w.doc.setExtra(id, t[1].s));
     try node.grow(w, w.doc.setExtra2(id, t[2].s));
+    w.doc.get(id).owner = maker.doc;
     return w.value(id);
 }
 
-/// The document works as an HTML one does: names in it lose their capitals.
 fn createDocument(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     try bind.need(rt, c, 2);
@@ -636,6 +667,7 @@ fn createDocument(rt: *Runtime, c: *const Call) Error!Value {
     defer w.pins.shrinkRetainingCapacity(m);
     w.more_documents = true;
     const id = try w.pin(try node.grow(w, w.doc.create(.{ .kind = .document })));
+    try node.grow(w, w.doc.setExtra(id, if (std.mem.eql(u8, uri.s, element.uriOf(.html))) "application/xhtml+xml" else if (std.mem.eql(u8, uri.s, element.uriOf(.svg))) "image/svg+xml" else "application/xml"));
     if (!c.arg(2).isNullish()) {
         const t = try node.argument(rt, c.args[2]);
         if (w.doc.get(t).kind != .doctype) return rt.throwType("parameter 3 is not of type 'DocumentType'", .{});
@@ -679,7 +711,7 @@ pub const document_attributes = blk: {
     var out = table(Doc, documentGet);
     out[@intFromEnum(Doc.cookie)].set = setCookie;
     const all = out;
-    break :blk all ++ [_]bind.Attribute{.{ .name = "location", .get = single, .set = setLocation, .magic = @intFromEnum(Single.location), .set_magic = @intFromEnum(address.Part.href) }};
+    break :blk all ++ [_]bind.Attribute{.{ .name = "location", .get = documentLocation, .set = setLocation, .magic = @intFromEnum(Single.location), .set_magic = @intFromEnum(address.Part.href) }};
 };
 
 /// `write` and `writeln`, for the parser to read once the script is done. Later the page would be
@@ -725,7 +757,10 @@ pub const window_attributes = blk: {
     out[@intFromEnum(Single.location)].set = setLocation;
     out[@intFromEnum(Single.location)].set_magic = @intFromEnum(address.Part.href);
     const all = out;
-    break :blk all ++ table(Win, windowGet);
+    var win = table(Win, windowGet);
+    for ([_]Win{ .event, .origin, .length, .name, .status, .frames, .parent, .opener }) |x| win[@intFromEnum(x)].set = windowSet;
+    const more = win;
+    break :blk all ++ more;
 };
 
 pub const window_methods = [_]bind.Method{

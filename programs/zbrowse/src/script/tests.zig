@@ -1314,3 +1314,108 @@ test "where controls and legends stand" {
     try testing.expectEqual(@as(u24, 0xff0000), at(&s, 200, y + 12));
     try testing.expectEqual(0, count(&s, 13, y + 7, 20, 1, 0xff0000));
 }
+
+test "the window knows elements by name, after everything of its own" {
+    const p = try Page.open("<!doctype html><p id=one>1</p><i id=two></i><b id=two></b><form name=f></form><p name=no></p><p id=alert></p><p id=addEventListener></p>", false);
+    defer p.close();
+    try p.run("[one.textContent, two.length, two[1].localName, f.localName, typeof no, typeof alert, typeof addEventListener, 'one' in window, Object.keys(window).includes('one'), window.hasOwnProperty('one')].join()", "1,2,b,form,undefined,function,function,true,false,false");
+    try p.run("one = 5; var two = 6; [one, two, delete window.one, one.textContent].join()", "5,6,true,1");
+    try p.run("var r = []; name = 7; r.push(name === '7'); event = 'e'; document.addEventListener('x', () => r.push(event)); document.dispatchEvent(new Event('x')); origin = 'o'; r.push(origin, document.defaultView.parent === window); r.join()", "true,e,o,true");
+}
+
+test "events: stopped beforehand, sent again from a click, and made the old way" {
+    const p = try Page.open("<!doctype html><div id=d><input type=checkbox id=c></div>", false);
+    defer p.close();
+    try p.run("var o = [], e = new Event('a', { bubbles: true }); for (const t of [window, d]) for (const x of [true, false]) t.addEventListener('a', () => o.push(x), x); e.stopPropagation(); d.dispatchEvent(e); o.push('-'); d.dispatchEvent(e); o.join()", "-,true,true,false,false");
+    try p.run("o = []; e = new MouseEvent('click', { cancelable: true }); c.onchange = () => { o.push(e.eventPhase, e.currentTarget, e.composedPath().length); d.onclick = () => o.push('again'); d.dispatchEvent(e) }; c.dispatchEvent(e); o.join()", "0,,0,again");
+    try p.run("c.onchange = null; c.checked = false; c.disabled = true; c.click(); var was = c.checked; c.dispatchEvent(new MouseEvent('click')); [was, c.checked].join()", "false,true");
+    try p.run("e = document.createEvent('MouseEvents'); e.initMouseEvent('m', true, true, window, 1, 2, 3, 4, 5, true, false, true, false, 2, d); [e.type, e.bubbles, e.view === window, e.detail, e.clientY, e.ctrlKey, e.altKey, e.shiftKey, e.button, e.relatedTarget.id].join()", "m,true,true,1,5,true,false,true,2,d");
+    try p.run("var k = document.createEvent('KeyboardEvent'); k.initKeyboardEvent('k', false, false, null, 'x', 1, false, true); try { new UIEvent('x', { view: 7 }) } catch (x) { o = x.name } [k.key, k.altKey, k.view, o, Object.getOwnPropertyNames(k).join(), k.isTrusted, k.timeStamp <= performance.now()].join()", "x,true,,TypeError,isTrusted,false,true");
+    try p.run("d.onwebkitanimationend = () => o = 'end'; d.dispatchEvent(new Event('webkitAnimationEnd')); [o, d.onanimationend].join()", "end,");
+}
+
+test "collections: names, expandos, and the same object each time" {
+    const p = try Page.open("<!doctype html><table id=t><tr id=r name=x><td>1</table><a id=l rel='a b' href=#>1</a>", true);
+    defer p.close();
+    try p.run("var h = document.getElementsByTagName('a'); [Object.getOwnPropertyNames(h).join('+'), Object.keys(h).join('+'), h.l === l, (() => { 'use strict'; try { h.l = 1 } catch (e) { return e.name } })(), delete h.l].join()", "0+l,0,true,TypeError,false");
+    try p.run("h.later = 1; l.id = 'later'; var s = [h.later]; delete h.later; s.push(h.later === document.links[0]); s.join()", "1,true");
+    try p.run("[t.rows === t.rows, r.cells === r.cells, t.tBodies === t.tBodies, document.links === document.links, Object.getOwnPropertyNames(r.attributes).join('+')].join()", "true,true,true,true,0+1+id+name");
+    try p.run("var a = document.links[0]; [a.relList.contains('b'), a.relList === a.relList, document.createElement('link').relList.supports('modulepreload'), a.rel].join()", "true,true,true,a b");
+    try p.run("with (document.body) { var q = typeof remove } [q, Element.prototype[Symbol.unscopables].before, Node.prototype[Symbol.unscopables]].join()", "undefined,true,");
+}
+
+test "namespaces of attributes, and what nodes look up" {
+    const p = try Page.open("<!doctype html><p id=p>x</p>", true);
+    defer p.close();
+    try p.run("p.setAttributeNS('urn:x', 'k:a', '1'); p.setAttribute('a', '2'); p.setAttributeNS('urn:x', 'z:a', '3'); [p.getAttribute('k:a'), p.getAttribute('a'), p.getAttributeNS('urn:x', 'a'), p.attributes[1].prefix, p.attributes[1].namespaceURI, p.outerHTML, p.cloneNode().getAttribute('k:a')].join()", "3,2,3,k,urn:x,<p id=\"p\" k:a=\"3\" a=\"2\">x</p>,3");
+    try p.run("['x:', ':x', 'xml:x', 'xmlns'].map(n => { try { p.setAttributeNS('u', n, '') } catch (e) { return e.name } }).join()", "InvalidCharacterError,InvalidCharacterError,NamespaceError,NamespaceError");
+    try p.run("var e = document.createElementNS('urn:e', 'e:x'), f = document.createElement('i'); e.append(f); e.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:q', 'urn:q'); [e.lookupNamespaceURI('e'), f.lookupNamespaceURI('q'), f.lookupPrefix('urn:q'), f.isDefaultNamespace('http://www.w3.org/1999/xhtml'), document.lookupNamespaceURI(null), e.lookupPrefix('no'), document.doctype.lookupPrefix('x')].join()", "urn:e,urn:q,q,true,http://www.w3.org/1999/xhtml,,");
+}
+
+test "every node knows its document" {
+    const p = try Page.open("<!doctype html><p id=p>x</p>", true);
+    defer p.close();
+    try p.run("var o = document.implementation.createHTMLDocument('t'), n = o.createElement('i'), c = o.body, x = new Document(); var r = [n.ownerDocument === o, n.appendChild(document.createTextNode('')).ownerDocument === o, (c.remove(), c.ownerDocument === o), p.ownerDocument === document]; document.body.append(n); r.push(n.ownerDocument === document); n.remove(); r.push(n.ownerDocument === document, document.importNode(c).ownerDocument === document, document.adoptNode(c).ownerDocument === document); r.join()", "true,true,true,true,true,true,true,true");
+    try p.run("[o.baseURI, p.baseURI === document.URL, o.location, o.implementation === document.implementation, o.implementation.createDocumentType('a', '', '').ownerDocument === o, x.contentType, x.createElement('Ab').localName, x.createCDATASection('d').nodeType, document.cloneNode(true).body.firstChild.id].join()", "about:blank,true,,false,true,application/xml,Ab,4,p");
+    try p.run("var w = o.createElement('b'); o = c = n = x = null; for (let i = 0; i < 300; i++) document.implementation.createHTMLDocument('y'.repeat(9000)); [w.ownerDocument.title, w.ownerDocument.defaultView].join()", "t,");
+}
+
+test "a node iterator steps aside when its node goes" {
+    const p = try Page.open("<!doctype html><div id=d><a><b></b></a><i></i></div>", true);
+    defer p.close();
+    try p.run("var i = document.createNodeIterator(d, 1); i.nextNode(); i.nextNode(); i.nextNode(); var s = [i.referenceNode.localName]; d.firstChild.remove(); s.push(i.referenceNode.localName, i.pointerBeforeReferenceNode, i.nextNode().localName); i.previousNode(); d.firstChild.remove(); s.push(i.referenceNode.localName, i.pointerBeforeReferenceNode); s.join()", "b,div,false,i,div,false");
+}
+
+test "a signal that aborts by itself" {
+    const l = try Live.serve("<!doctype html>" ++ to_console ++
+        \\<script>const s = AbortSignal.timeout(0); s.onabort = () => log(s.aborted, s.reason.name); log(s.aborted); for (const x of [-1, 1 / 0, 'a']) try { AbortSignal.timeout(x) } catch (e) { log(e.name) }</script>
+    , &.{});
+    defer l.close();
+    try l.expect("false|TypeError|TypeError|TypeError|true TimeoutError|");
+}
+
+test "style rules see what controls hold and what scripts have defined" {
+    const p = try Page.open("<!doctype html><form id=f><input id=a required placeholder=x><input id=n type=number max=5 value=9><textarea id=t readonly>1</textarea></form><x-a id=x></x-a><dialog id=g></dialog>", true);
+    defer p.close();
+    try p.run("var q = s => [...document.querySelectorAll(s)].filter(e => e.id).map(e => e.id).join('+'); [q(':invalid'), q(':placeholder-shown'), q('#f :read-only'), q('input:read-write'), q(':not(:defined)'), q(':out-of-range'), q(':modal')].join()", "f+a+n,a,t,a+n,x,n,");
+    try p.run("a.value = 'v'; n.value = 2; customElements.define('x-a', class extends HTMLElement {}); g.showModal(); [q(':invalid'), q('#f:valid'), q(':placeholder-shown'), q(':not(:defined)'), q(':in-range'), q(':modal')].join()", ",f,,,n,g");
+    try p.run("a.pattern = 'b+'; RegExp.prototype.exec = RegExp.prototype.test = () => document.body.replaceChildren(); [q('input:invalid'), document.body.children.length].join()", "a,3");
+    try p.run("a.value = 'bb'; const good = a.matches(':valid'); a.pattern = 'x)(y'; [good, a.matches(':valid')].join()", "true,true");
+}
+
+test "sheets of links are read, not changed, and only from the page's own origin" {
+    const l = try Live.serve("<!doctype html><link id=k rel=stylesheet href=/a.css sizes='1x1 2x2'><link id=o rel=stylesheet href=http://127.0.0.1:9/b.css><p id=p class=a>x</p>" ++ to_console ++
+        \\<script>addEventListener('load', () => { const s = $('k').sheet, no = f => { try { return f() } catch (e) { return e.name } };
+        \\log(s === $('k').sheet, s.cssRules.length, s.cssRules[0].selectorText, s.href, s.ownerNode.id, no(() => s.insertRule('b{}')), no(() => $('o').sheet.cssRules), document.styleSheets.length, $('k').sizes.length) }); log(document.createElement('link').sheet)</script>
+    , &.{ .{ "/a.css", ".a { color: red }", "text/css" }, .{ "/b.css", ".b { color: red }", "text/css" } });
+    defer l.close();
+    try l.expect("null|true 1 .a http://localhost:3000/a.css k NotSupportedError SecurityError 2 2|");
+}
+
+test "text put into an empty script runs it, before a script put in with it" {
+    const l = try Live.serve("<!doctype html><script id=s></script>" ++ to_console ++
+        \\<script>const f = document.createDocumentFragment(), i = document.createElement('script'); i.textContent = "log('in')"; f.append("log('out')", i); $('s').append(f); $('s').append("log('late')")</script>
+    , &.{});
+    defer l.close();
+    try l.expect("out|in|");
+}
+
+test "ranges, iterators and observers while the tree changes" {
+    const p = try Page.open("<!doctype html><div id=d><a>ab</a><b></b></div>", true);
+    defer p.close();
+    try p.run("var r = document.createRange(), a = d.firstChild; r.setStart(a, 0); r.setEnd(a, 1); a.firstChild.splitText(1); [r.endOffset, document.implementation.createHTMLDocument().createRange().startContainer === document].join()", "2,false");
+    try p.run("var i = document.createNodeIterator(d, 1, n => { if (n.localName === 'a') n.remove(); return 1 }); i.nextNode(); var got = i.nextNode(); [got.localName, i.referenceNode.localName, i.nextNode().localName].join()", "a,div,b");
+    try p.run("var w = document.createTreeWalker(d, 1, n => n.localName === 'i' ? 1 : 0); d.innerHTML = '<u><i></i></u>'; [w.firstChild(), w.nextNode().localName].join()", ",i");
+    try p.run("var o = new MutationObserver(() => {}), u = d.firstChild; o.observe(d, { childList: true, subtree: true }); u.remove(); u.append('x'); o.observe(d, { childList: true }); u.append('y'); o.takeRecords().length", "2");
+}
+
+test "a timer's handler that is neither a function nor a string is made a string first" {
+    const l = try Live.serve("<!doctype html>" ++ to_console ++
+        \\<script>setTimeout({ toString() { setTimeout("log('ONE')", 100); return "log('TWO')" } }, 100); setTimeout(null, 1); setTimeout({}, 200); setTimeout([], 1)</script>
+    , &.{});
+    defer l.close();
+    while (l.engine.wait() != null) {
+        if (!l.engine.turn()) l.clock += 5;
+    }
+    try l.expect("ONE|TWO|Uncaught SyntaxError: Unexpected identifier 'Object' (1:9)|");
+}

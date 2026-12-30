@@ -49,6 +49,16 @@ pub fn compileNew(rt: *Runtime, proto: *Object, source: *String, flags: *String)
     return create(rt, proto, source, flags, try rt.compileRegExp(try source.view(rt), f, .{}));
 }
 
+/// Whether the pattern is found in `s`. Runs nothing a script could have replaced.
+pub fn matches(rt: *Runtime, source: *String, f: regexp.Flags, s: *String) Error!bool {
+    for ([_]*String{ source, s }) |x| try rt.heap.root(&x.cell);
+    const prog = try rt.compileRegExp(try source.view(rt), f, .{});
+    defer prog.release(rt.gpa);
+    const caps = try regexp.exec(rt, prog, try s.view(rt), 0, false) orelse return false;
+    rt.gpa.free(caps);
+    return true;
+}
+
 pub fn constructor(rt: *Runtime, c: *const Call) Error!Value {
     const pattern = c.arg(0);
     const flags = c.arg(1);

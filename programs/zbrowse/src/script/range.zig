@@ -68,6 +68,7 @@ fn indexOf(w: *World, id: NodeId) Error!u32 {
 
 /// `id` is about to be taken out.
 pub fn leaving(w: *World, id: NodeId) Error!void {
+    for (w.iterators.items) |x| try x.stepAside(id);
     if (w.ranges.items.len == 0) return;
     const parent = w.doc.get(id).parent;
     if (parent == none) return;
@@ -93,8 +94,14 @@ pub fn edited(w: *World, id: NodeId, at: u32, count: u32, new: u32) void {
     };
 }
 
-/// What was in `id` from `at` on is in `new`.
-pub fn cut(w: *World, id: NodeId, at: u32, new: NodeId) void {
+/// What was in `id` from `at` on is in `new`, which stands behind it in the tree.
+pub fn cut(w: *World, id: NodeId, at: u32, new: NodeId) Error!void {
+    if (w.ranges.items.len == 0) return;
+    const parent = w.doc.get(id).parent;
+    const behind = try indexOf(w, new);
+    for (w.ranges.items) |r| for ([_]*Point{ &r.start, &r.end }) |p| if (p.id == parent and p.at == behind) {
+        p.at += 1;
+    };
     for (w.ranges.items) |r| for ([_]*Point{ &r.start, &r.end }) |p| if (p.id == id and p.at > at) {
         p.* = .{ .id = new, .at = p.at - at };
     };
@@ -202,8 +209,8 @@ fn construct(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = (try make(w, try bind.protoFor(w, c, .Range), p, p)).object };
 }
 
-fn createRange(rt: *Runtime, _: *const Call) Error!Value {
-    const p: Point = .{ .id = dom.Document.root, .at = 0 };
+fn createRange(rt: *Runtime, c: *const Call) Error!Value {
+    const p: Point = .{ .id = try node.this(rt, c), .at = 0 };
     return .{ .object = (try create(bind.ofRuntime(rt), p, p)).object };
 }
 
@@ -299,7 +306,7 @@ fn ask(rt: *Runtime, c: *const Call) Error!Value {
         },
         .compareBoundaryPoints => {
             const other = bind.cast(Range, c.arg(1)) orelse return rt.throwType("parameter 2 is not of type 'Range'", .{});
-            const how = try rt.toUint32(c.arg(0));
+            const how = try rt.toUint32(c.arg(0)) & 0xffff;
             if (how > 3) return exception.throw(w, .NotSupportedError, "The comparison is not one of the four", .{});
             if (try rootOf(w, r.start.id) != try rootOf(w, other.start.id)) return exception.throw(w, .WrongDocumentError, "The ranges are in different trees", .{});
             const mine = if (how == 0 or how == 3) r.start else r.end;
@@ -684,13 +691,15 @@ fn select(s: *Selection, anchor: Point, focus: Point) Error!void {
 
 // ---- TreeWalker and NodeIterator ------------------------------------------------------------------------------------
 
-const Walker = struct {
+pub const Walker = struct {
     world: *World,
     object: *js.Object = undefined,
     top: NodeId,
     /// `currentNode`, or the iterator's `referenceNode`.
     at: NodeId,
     before: bool = true,
+    /// Where an iterator is while it asks its filter: the tree may change under it.
+    going: ?struct { at: NodeId, before: bool } = null,
     is_iterator: bool,
     show: u32,
     filter: Value,
@@ -699,10 +708,44 @@ const Walker = struct {
     pub fn trace(x: *Walker, h: *js.Heap) void {
         x.world.keepTree(h, x.top);
         x.world.keepTree(h, x.at);
+        if (x.going) |p| x.world.keepTree(h, p.at);
         h.visitValue(x.filter);
     }
 
-    const Verdict = enum { accept, reject, skip };
+    pub fn deinit(x: *Walker) void {
+        const l = &x.world.iterators;
+        if (x.is_iterator) if (std.mem.indexOfScalar(*Walker, l.items, x)) |i| {
+            _ = l.swapRemove(i);
+        };
+    }
+
+    /// DOM §6.1, "pre-remove steps" for `gone`.
+    fn stepAside(x: *Walker, gone: NodeId) Error!void {
+        try x.move(gone, &x.at, &x.before);
+        if (x.going) |*p| try x.move(gone, &p.at, &p.before);
+    }
+
+    fn move(x: *Walker, gone: NodeId, at: *NodeId, before: *bool) Error!void {
+        const d = x.world.doc;
+        if (at.* == x.top or !try isIn(x.world, at.*, gone) or try isIn(x.world, x.top, gone)) return;
+        if (before.*) {
+            const next = d.nextSkippingChildren(gone, x.top);
+            if (next != none) {
+                at.* = next;
+                return;
+            }
+            before.* = false;
+        }
+        at.* = d.get(gone).parent;
+        if (d.get(gone).prev != none) {
+            at.* = d.get(gone).prev;
+            while (d.get(at.*).last != none) at.* = d.get(at.*).last;
+        }
+    }
+
+    /// `other` is for a filter that answers something else, which the steps of the standard treat now
+    /// like one and now like the other.
+    const Verdict = enum { accept, reject, skip, other };
 
     fn test_(x: *Walker, id: NodeId) Error!Verdict {
         const w = x.world;
@@ -711,7 +754,7 @@ const Walker = struct {
         if (x.active) return exception.throw(w, .InvalidStateError, "The filter is being called already", .{});
         const bit: u5 = switch (w.doc.get(id).kind) {
             .element => 0,
-            .text => 2,
+            .text => if (w.doc.get(id).extra.len > 0) 3 else 2,
             .pi => 6,
             .comment => 7,
             .document => 8,
@@ -728,7 +771,12 @@ const Walker = struct {
         const f = if (x.filter.isCallable()) x.filter else try bind.member(rt, x.filter, "acceptNode");
         try rt.rootValue(f);
         const v = try rt.toUint32(try rt.call(f, if (x.filter.isCallable()) .undefined else x.filter, &.{try w.value(id)}));
-        return if (v == 1) .accept else if (v == 2) .reject else .skip;
+        return switch (v & 0xffff) {
+            1 => .accept,
+            2 => .reject,
+            3 => .skip,
+            else => .other,
+        };
     }
 };
 
@@ -739,7 +787,10 @@ fn createWalker(rt: *Runtime, c: *const Call) Error!Value {
     const f = c.arg(2);
     if (!f.isNullish() and f != .object) return rt.throwType("parameter 3 is not of type 'NodeFilter'", .{});
     const show = if (c.arg(1) == .undefined) 0xffffffff else try rt.toUint32(c.arg(1));
-    return .{ .object = (try bind.makeAs(Walker, w, if (iterator) .NodeIterator else .TreeWalker, .{ .world = w, .top = id, .at = id, .is_iterator = iterator, .show = show, .filter = if (f.isNullish()) .null else f })).object };
+    try w.iterators.ensureUnusedCapacity(w.a, 1);
+    const x = try bind.makeAs(Walker, w, if (iterator) .NodeIterator else .TreeWalker, .{ .world = w, .top = id, .at = id, .is_iterator = iterator, .show = show, .filter = if (f.isNullish()) .null else f });
+    if (iterator) try w.iterators.append(w.a, x);
+    return .{ .object = x.object };
 }
 
 fn walker(rt: *Runtime, c: *const Call, iterator: bool) Error!*Walker {
@@ -881,11 +932,22 @@ fn iterate(rt: *Runtime, c: *const Call) Error!Value {
             }
             if (n == none) return .null;
         }
-        if (try x.test_(n) == .accept) break;
+        x.going = .{ .at = n, .before = before };
+        defer x.going = null;
+        const roots = rt.heap.mark();
+        defer rt.heap.release(roots);
+        const v = try x.world.value(n);
+        try rt.rootValue(v);
+        const verdict = try x.test_(n);
+        const p = x.going.?;
+        if (verdict == .accept) {
+            x.at = p.at;
+            x.before = p.before;
+            return v;
+        }
+        n = p.at;
+        before = p.before;
     }
-    x.at = n;
-    x.before = before;
-    return x.world.value(n);
 }
 
 fn nothing(_: *Runtime, _: *const Call) Error!Value {
@@ -942,6 +1004,6 @@ pub const interfaces = [_]bind.Interface{
     },
     .{ .id = .NodeFilter, .constants = &.{
         .{ "FILTER_ACCEPT", 1 }, .{ "FILTER_REJECT", 2 }, .{ "FILTER_SKIP", 3 },              .{ "SHOW_ALL", 0xffffffff },     .{ "SHOW_ELEMENT", 1 },
-        .{ "SHOW_TEXT", 4 },     .{ "SHOW_COMMENT", 128 }, .{ "SHOW_DOCUMENT", 256 }, .{ "SHOW_DOCUMENT_TYPE", 512 }, .{ "SHOW_DOCUMENT_FRAGMENT", 1024 },
+        .{ "SHOW_ATTRIBUTE", 2 }, .{ "SHOW_TEXT", 4 }, .{ "SHOW_CDATA_SECTION", 8 }, .{ "SHOW_ENTITY_REFERENCE", 16 }, .{ "SHOW_ENTITY", 32 }, .{ "SHOW_PROCESSING_INSTRUCTION", 64 }, .{ "SHOW_NOTATION", 2048 }, .{ "SHOW_COMMENT", 128 }, .{ "SHOW_DOCUMENT", 256 }, .{ "SHOW_DOCUMENT_TYPE", 512 }, .{ "SHOW_DOCUMENT_FRAGMENT", 1024 },
     } },
 };

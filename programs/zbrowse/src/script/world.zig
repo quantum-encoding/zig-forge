@@ -44,7 +44,7 @@ pub const Wrap = struct {
     /// Those that look at this node, and live while it does.
     observers: std.ArrayList(*js.Object) = .empty,
 
-    pub const Extra = enum { style, class_list, attributes, dataset, children, child_nodes, options, elements, sheet, rel_list };
+    pub const Extra = enum { style, class_list, attributes, dataset, children, child_nodes, options, elements, sheet, rel_list, rows, bodies, labels, implementation };
 
     pub fn trace(w: *Wrap, h: *js.Heap) void {
         for (w.extra.values) |o| if (o) |x| h.visit(&x.cell);
@@ -120,7 +120,10 @@ pub const World = struct {
     view: ?*View = null,
     history: window.History = .{},
     singles: std.EnumArray(window.Single, ?*js.Object) = .initFill(null),
-    implementation: ?*js.Object = null,
+    /// The getter that every event has as a property of its own.
+    is_trusted: ?*js.Object = null,
+    /// `NodeIterator`s that scripts hold: they step aside when their node goes.
+    iterators: std.ArrayList(*@import("range.zig").Walker) = .empty,
     /// All that scripts hold: they follow what happens to the tree.
     ranges: std.ArrayList(*@import("range.zig").Range) = .empty,
     selection: ?*js.Object = null,
@@ -198,10 +201,12 @@ pub const World = struct {
         w.window.object = rt.realm.global;
         w.selectors = .init(rt.gpa);
         doc.heap = rt.gpa;
+        doc.asks = .{ .ctx = w, .f = @import("forms.zig").hasState };
     }
 
     pub fn deinit(w: *World) void {
         w.doc.releaseHeap();
+        w.doc.asks = null;
         // Objects are finalized by the engine's end, and look at the table.
         const wraps = w.wraps;
         w.wraps = .empty;
@@ -224,6 +229,10 @@ pub const World = struct {
         w.animations = .empty;
         var l = playing;
         l.deinit(w.a);
+        const walking = w.iterators;
+        w.iterators = .empty;
+        var i = walking;
+        i.deinit(w.a);
         w.history.deinit(w);
         w.input.deinit(w);
         const queries = w.queries;
@@ -235,6 +244,11 @@ pub const World = struct {
         w.scripts.deinit(w.a);
         console.deinit(w);
         w.rt.destroy();
+    }
+
+    /// Milliseconds since the page began, no finer than scripts may measure.
+    pub fn time(w: *World) f64 {
+        return @floor(w.host.now(w.host.ctx) * 10) / 10;
     }
 
     /// What addresses in the page are relative to: the first `base` with an `href`, or the page.
@@ -455,7 +469,7 @@ pub const World = struct {
         for ([_]?*js.Object{ w.json_parse, w.json_stringify }) |o| if (o) |x| h.visit(&x.cell);
         w.history.trace(h);
         for (w.singles.values) |o| if (o) |x| h.visit(&x.cell);
-        for ([_]?*js.Object{ w.implementation, w.selection }) |o| if (o) |x| h.visit(&x.cell);
+        for ([_]?*js.Object{ w.is_trusted, w.selection }) |o| if (o) |x| h.visit(&x.cell);
         // One that listens may be all that is left of what a script asked for.
         for (w.queries.items) |q| if (q.base.listeners.items.len > 0) h.visit(&q.base.object.cell);
         for (w.rejections.items) |r| {
@@ -489,6 +503,11 @@ pub const World = struct {
         }
         var list = top;
         d.get(top).gray = dom.none;
+        const owner = d.get(top).owner;
+        if (owner != top and d.get(owner).kind == .document and d.get(owner).mark != w.epoch) {
+            d.get(owner).gray = top;
+            list = owner;
+        }
         while (list != dom.none) {
             const root = list;
             list = d.get(root).gray;
@@ -526,7 +545,7 @@ pub fn interfaceOf(n: *const dom.Node) bind.Id {
         .document => .HTMLDocument,
         .fragment => .DocumentFragment,
         .doctype => .DocumentType,
-        .text => .Text,
+        .text => if (n.extra.len > 0) .CDATASection else .Text,
         .comment => .Comment,
         .pi => .ProcessingInstruction,
         .free => unreachable,

@@ -123,9 +123,18 @@ pub fn remove(w: *World, id: NodeId) Error!void {
     if (observer.isWatched(w)) try observer.children(w, n.parent, &.{}, &.{id}, n.prev, n.next);
     const was = w.doc.isConnected(id);
     try range.leaving(w, id);
+    if (w.more_documents) w.doc.get(id).owner = try documentOf(w, id);
     w.doc.detach(id);
     w.version += 1;
     if (was) try custom.removed(w, id);
+}
+
+/// The document `id` belongs to, whether it is in its tree or not.
+pub fn documentOf(w: *World, id: NodeId) Error!NodeId {
+    if (!w.more_documents) return dom.Document.root;
+    var top = try root(w, id);
+    while (w.doc.get(top).host != none) top = try root(w, w.doc.get(top).host);
+    return if (w.doc.get(top).kind == .document) top else w.doc.get(top).owner;
 }
 
 fn childrenOf(w: *World, parent: NodeId, out: *std.ArrayList(NodeId)) Error!void {
@@ -231,8 +240,10 @@ pub fn replaceAll(w: *World, parent: NodeId, node: NodeId) Error!void {
 }
 
 fn removeChildren(w: *World, parent: NodeId) Error!void {
+    const owner = try documentOf(w, parent);
     while (w.doc.get(parent).first != none) {
         try w.rt.tick(1);
+        w.doc.get(w.doc.get(parent).first).owner = owner;
         try range.leaving(w, w.doc.get(parent).first);
         w.doc.detach(w.doc.get(parent).first);
     }
@@ -266,7 +277,7 @@ const Get = enum { nodeType, nodeName, isConnected, ownerDocument, parentNode, p
 pub fn nameOf(w: *World, id: NodeId) Error!Value {
     const n = w.doc.get(id);
     return switch (n.kind) {
-        .text => bind.name_(w.rt, "#text"),
+        .text => bind.name_(w.rt, if (n.extra.len > 0) "#cdata-section" else "#text"),
         .comment => bind.name_(w.rt, "#comment"),
         .document => bind.name_(w.rt, "#document"),
         .fragment => bind.name_(w.rt, "#document-fragment"),
@@ -304,7 +315,7 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
     switch (@as(Get, @enumFromInt(c.native().magic))) {
         .nodeType => return bind.number(@as(u32, switch (n.kind) {
             .element => 1,
-            .text => 3,
+            .text => if (n.extra.len > 0) 4 else 3,
             .pi => 7,
             .comment => 8,
             .document => 9,
@@ -316,8 +327,7 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
         .isConnected => return bind.boolean(try root(w, id) == dom.Document.root),
         .ownerDocument => {
             if (n.kind == .document) return .null;
-            const top = if (w.more_documents) try root(w, id) else dom.Document.root;
-            return w.value(if (w.doc.get(top).kind == .document) top else dom.Document.root);
+            return w.value(try documentOf(w, id));
         },
         .parentNode => return w.value(n.parent),
         .parentElement => return if (n.parent != none and w.doc.get(n.parent).kind == .element) w.value(n.parent) else .null,
@@ -340,6 +350,65 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
 fn dataOf(w: *World, id: NodeId) Error!Value {
     const n = w.doc.get(id);
     return if (isText(n.kind)) bind.string(w.rt, content(n)) else .null;
+}
+
+/// DOM §4.4, "locate a namespace". `prefix` is empty for the default one.
+fn locate(w: *World, id: NodeId, prefix: []const u8) Error!?[]const u8 {
+    const d = w.doc;
+    const eql = std.mem.eql;
+    var x = id;
+    while (x != none and d.get(x).kind == .element) : (x = d.get(x).parent) {
+        const n = d.get(x);
+        try w.rt.tick(1 + n.attrs.len);
+        if (eql(u8, prefix, "xml")) return d.attrUri(.xml);
+        if (eql(u8, prefix, "xmlns")) return d.attrUri(.xmlns);
+        const uri = element.spaceOf(n);
+        if (uri.len > 0 and eql(u8, n.extra2, prefix)) return uri;
+        for (n.attrs) |a| if (a.ns == .xmlns and eql(u8, a.name, if (prefix.len == 0) "xmlns" else prefix)) return if (a.value.len > 0) a.value else null;
+    }
+    return null;
+}
+
+fn locatePrefix(w: *World, id: NodeId, uri: []const u8) Error!?[]const u8 {
+    const d = w.doc;
+    var x = id;
+    while (x != none and d.get(x).kind == .element) : (x = d.get(x).parent) {
+        const n = d.get(x);
+        try w.rt.tick(1 + n.attrs.len);
+        if (n.extra2.len > 0 and std.mem.eql(u8, element.spaceOf(n), uri)) return n.extra2;
+        for (n.attrs) |a| if (a.ns == .xmlns and !std.mem.eql(u8, a.name, "xmlns") and std.mem.eql(u8, a.value, uri)) return a.name;
+    }
+    return null;
+}
+
+const Lookup = enum { lookupNamespaceURI, lookupPrefix, isDefaultNamespace };
+
+fn lookup(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const d = w.doc;
+    var id = try this(rt, c);
+    try bind.need(rt, c, 1);
+    switch (d.get(id).kind) {
+        .element => {},
+        .document => {
+            id = d.get(id).first;
+            while (id != none and d.get(id).kind != .element) id = d.get(id).next;
+        },
+        .doctype, .fragment => id = none,
+        else => id = d.get(id).parent,
+    }
+    const t: bind.Text = try bind.optionalText(rt, c.args[0]) orelse .{ .s = "", .a = w.a };
+    defer t.deinit();
+    switch (@as(Lookup, @enumFromInt(c.native().magic))) {
+        .lookupNamespaceURI => return if (try locate(w, id, t.s)) |s| bind.string(rt, s) else .null,
+        .lookupPrefix => return if (t.s.len > 0) if (try locatePrefix(w, id, t.s)) |s| bind.string(rt, s) else .null else .null,
+        .isDefaultNamespace => return bind.boolean(std.mem.eql(u8, try locate(w, id, "") orelse "", t.s)),
+    }
+}
+
+fn baseUri(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    return window.baseOf(w, try documentOf(w, try this(rt, c)));
 }
 
 /// The text of a node: a processing instruction keeps its target in `data`.
@@ -419,6 +488,7 @@ pub fn replace(w: *World, parent: NodeId, old: NodeId, x: NodeId) Error!void {
         if (observer.isWatched(w)) try observer.leaving(w, parent, gone);
         const was = d.isConnected(old);
         try range.leaving(w, old);
+        d.get(old).owner = try documentOf(w, old);
         d.detach(old);
         w.version += 1;
         if (was) try custom.removed(w, old);
@@ -532,10 +602,13 @@ pub fn compare(w: *World, id: NodeId, other: NodeId) Error!u32 {
 fn cloneNode(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try this(rt, c);
-    if (w.doc.get(id).kind == .document) return exception.throw(w, .NotSupportedError, "Documents cannot be cloned", .{});
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
-    return w.value(try clone(w, w.doc, id, rt.toBoolean(c.arg(0))));
+    const owner = if (w.doc.get(id).kind == .document) dom.Document.root else try documentOf(w, id);
+    const new = try clone(w, w.doc, id, rt.toBoolean(c.arg(0)));
+    if (w.doc.get(id).kind == .document) w.more_documents = true;
+    w.doc.get(new).owner = owner;
+    return w.value(new);
 }
 
 /// Copy a node, and with `deep` all in it, from `from`, which may be another document. The copy is
@@ -584,7 +657,7 @@ fn normalize(rt: *Runtime, c: *const Call) Error!Value {
     var x = d.nextInTree(top, top);
     while (x != none) {
         try rt.tick(1);
-        if (d.get(x).kind != .text) {
+        if (d.get(x).kind != .text or d.get(x).extra.len > 0) {
             x = d.nextInTree(x, top);
             continue;
         }
@@ -594,7 +667,7 @@ fn normalize(rt: *Runtime, c: *const Call) Error!Value {
             x = next;
             continue;
         }
-        while (d.get(x).next != none and d.get(d.get(x).next).kind == .text) {
+        while (d.get(x).next != none and d.get(d.get(x).next).kind == .text and d.get(d.get(x).next).extra.len == 0) {
             const y = d.get(x).next;
             try rt.tick(1 + d.get(y).data.len / 8);
             const at: u32 = @intCast(units16(d.get(x).data));
@@ -757,9 +830,10 @@ pub fn split(w: *World, id: NodeId, at: u32) Error!NodeId {
     const head = try w.a.dupe(u8, w.doc.get(id).data[0..cut]);
     defer w.a.free(head);
     const n = w.doc.get(id);
+    w.doc.get(new).owner = try documentOf(w, id);
     if (n.parent != none) {
         try place(w, n.parent, new, n.next);
-        range.cut(w, id, at, new);
+        try range.cut(w, id, at, new);
     }
     try replaceText(w, id, head, at, len - at, 0);
     // The object keeps it when nothing else does.
@@ -799,6 +873,7 @@ fn constructData(rt: *Runtime, c: *const Call) Error!Value {
         defer t.deinit();
         break :blk try w.pin(try grow(w, w.doc.createData(kind, t.s)));
     };
+    if (kind == .document) try grow(w, w.doc.setExtra(id, "application/xml"));
     const x = try w.wrap(id);
     if (x.base.object.proto != proto) _ = try x.base.object.setProto(rt, proto);
     return .{ .object = x.base.object };
@@ -851,11 +926,13 @@ pub const interfaces = [_]bind.Interface{
         .parent = .EventTarget,
         .attributes = attributes(Get, get, &.{ "nodeType", "nodeName", "isConnected", "ownerDocument", "parentNode", "parentElement", "firstChild", "lastChild", "previousSibling", "nextSibling" }) ++ [_]bind.Attribute{
             .{ .name = "childNodes", .get = collection.childNodes },
+            .{ .name = "baseURI", .get = baseUri },
             .{ .name = "nodeValue", .get = get, .set = set, .magic = @intFromEnum(Get.nodeValue) },
             .{ .name = "textContent", .get = get, .set = set, .magic = @intFromEnum(Get.textContent) },
         },
         .methods = methods(Change, change, &.{ .{ "appendChild", 1 }, .{ "insertBefore", 2 }, .{ "replaceChild", 2 }, .{ "removeChild", 1 } }) ++
             methods(Ask, ask, &.{ .{ "hasChildNodes", 0 }, .{ "contains", 1 }, .{ "isSameNode", 1 }, .{ "isEqualNode", 1 }, .{ "getRootNode", 0 }, .{ "compareDocumentPosition", 1 } }) ++
+            methods(Lookup, lookup, &.{ .{ "lookupNamespaceURI", 1 }, .{ "lookupPrefix", 1 }, .{ "isDefaultNamespace", 1 } }) ++
             [_]bind.Method{ .{ .name = "cloneNode", .f = cloneNode }, .{ .name = "normalize", .f = normalize } },
         .constants = &.{
             .{ "ELEMENT_NODE", 1 },       .{ "ATTRIBUTE_NODE", 2 },          .{ "TEXT_NODE", 3 },
@@ -883,6 +960,7 @@ pub const interfaces = [_]bind.Interface{
         .attributes = &.{.{ .name = "wholeText", .get = wholeText }},
         .methods = &.{.{ .name = "splitText", .f = splitText, .len = 1 }},
     },
+    .{ .id = .CDATASection, .parent = .Text },
     .{ .id = .Comment, .parent = .CharacterData, .construct = constructData, .construct_magic = @intFromEnum(dom.Kind.comment) },
     .{ .id = .ProcessingInstruction, .parent = .CharacterData, .attributes = &.{.{ .name = "target", .get = targetOf }} },
     .{ .id = .DocumentType, .parent = .Node, .attributes = doctype_attributes, .methods = &child_methods },

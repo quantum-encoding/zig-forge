@@ -110,10 +110,12 @@ const Name = struct {
 };
 
 fn find(w: *World, id: NodeId, qualified: []const u8) ?*dom.Attr {
-    for (w.doc.get(id).attrs) |*a| {
-        const p = markup.attrPrefix(a.ns, a.name);
-        if (qualified.len == p.len + a.name.len and std.mem.startsWith(u8, qualified, p) and std.mem.eql(u8, qualified[p.len..], a.name)) return a;
-    }
+    for (w.doc.get(id).attrs) |*a| if (w.doc.isCalled(a, qualified)) return a;
+    return null;
+}
+
+pub fn findNs(w: *World, id: NodeId, uri: []const u8, name: []const u8) ?*dom.Attr {
+    for (w.doc.get(id).attrs) |*a| if (std.mem.eql(u8, a.name, name) and std.mem.eql(u8, w.doc.attrUri(a.ns), uri)) return a;
     return null;
 }
 
@@ -152,26 +154,9 @@ fn byName(rt: *Runtime, c: *const Call) Error!Value {
     }
 }
 
-const namespaces = [_]struct { dom.AttrNs, []const u8 }{
-    .{ .xlink, "http://www.w3.org/1999/xlink" },
-    .{ .xml, "http://www.w3.org/XML/1998/namespace" },
-    .{ .xmlns, "http://www.w3.org/2000/xmlns/" },
-};
-
-pub fn attrNs(uri: []const u8) ?dom.AttrNs {
-    if (uri.len == 0) return .none;
-    for (namespaces) |x| if (std.mem.eql(u8, x[1], uri)) return x[0];
-    return null;
-}
-
-pub fn attrUri(ns: dom.AttrNs) []const u8 {
-    for (namespaces) |x| if (x[0] == ns) return x[1];
-    return "";
-}
-
 const ByNs = enum { getAttributeNS, hasAttributeNS, removeAttributeNS, setAttributeNS };
 
-/// Attributes know the namespaces that HTML's parser gives them; any other is refused.
+/// Attributes in the namespaces that HTML's parser knows keep the prefix it gives them.
 fn byNs(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try this(rt, c);
@@ -181,20 +166,22 @@ fn byNs(rt: *Runtime, c: *const Call) Error!Value {
     defer uri.deinit();
     const name = try bind.text(rt, c.args[1]);
     defer name.deinit();
-    const known = attrNs(uri.s);
     if (what == .setAttributeNS) {
         try checkName(w, name.s);
-        const ns = known orelse return exception.throw(w, .NotSupportedError, "Attributes in the namespace '{s}' are not supported", .{uri.s[0..@min(uri.s.len, 100)]});
         const colon = std.mem.indexOfScalar(u8, name.s, ':');
-        if (ns == .none and colon != null) return exception.throw(w, .NamespaceError, "A prefix needs a namespace", .{});
+        const prefix = if (colon) |i| name.s[0..i] else "";
+        const local = if (colon) |i| name.s[i + 1 ..] else name.s;
+        if (colon != null and (prefix.len == 0 or local.len == 0)) return exception.throw(w, .InvalidCharacterError, "'{s}' is not a valid attribute name", .{name.s[0..@min(name.s.len, 100)]});
+        try checkSpace(w, uri.s, prefix, name.s);
         const v = try bind.text(rt, c.args[2]);
         defer v.deinit();
-        try setAttr(w, id, ns, if (colon) |i| name.s[i + 1 ..] else name.s, v.s);
+        const ns: dom.AttrNs = if (findNs(w, id, uri.s, local)) |a| a.ns else for ([_]dom.AttrNs{ .none, .xlink, .xml, .xmlns }) |x| {
+            if (std.mem.eql(u8, uri.s, w.doc.attrUri(x))) break x;
+        } else try node.grow(w, w.doc.space(uri.s, prefix)) orelse return exception.throw(w, .NotSupportedError, "The page uses too many namespaces", .{});
+        try setAttr(w, id, ns, local, v.s);
         return .undefined;
     }
-    const a = for (w.doc.get(id).attrs) |*a| {
-        if (known != null and a.ns == known.? and std.mem.eql(u8, a.name, name.s)) break a;
-    } else null;
+    const a = findNs(w, id, uri.s, name.s);
     switch (what) {
         .getAttributeNS => return if (a) |x| bind.string(rt, x.value) else .null,
         .hasAttributeNS => return bind.boolean(a != null),
@@ -204,10 +191,18 @@ fn byNs(rt: *Runtime, c: *const Call) Error!Value {
     return .undefined;
 }
 
+/// "Validate and extract": a prefix that does not go with the namespace.
+fn checkSpace(w: *World, uri: []const u8, prefix: []const u8, name: []const u8) Error!void {
+    const eql = std.mem.eql;
+    if (prefix.len > 0 and uri.len == 0 or eql(u8, prefix, "xml") and !eql(u8, uri, w.doc.attrUri(.xml)) or
+        (eql(u8, prefix, "xmlns") or eql(u8, name, "xmlns")) != eql(u8, uri, w.doc.attrUri(.xmlns)))
+        return exception.throw(w, .NamespaceError, "The prefix and the namespace do not go together", .{});
+}
+
 fn attrName(rt: *Runtime, a: *const dom.Attr) Error!Value {
-    const p = markup.attrPrefix(a.ns, a.name);
+    const p = bind.ofRuntime(rt).doc.attrPrefix(a.ns, a.name);
     if (p.len == 0) return bind.name_(rt, a.name);
-    const s = try std.mem.concat(rt.gpa, u8, &.{ p, a.name });
+    const s = try std.mem.concat(rt.gpa, u8, &.{ p, ":", a.name });
     defer rt.gpa.free(s);
     return bind.name_(rt, s);
 }
@@ -238,6 +233,10 @@ fn names(rt: *Runtime, c: *const Call) Error!Value {
         .namespaceURI => if (n.ns != .other) bind.name_(rt, uriOf(n.ns)) else if (n.extra.len > 0) bind.name_(rt, n.extra) else .null,
         .prefix => if (n.extra2.len > 0) bind.name_(rt, n.extra2) else .null,
     };
+}
+
+pub fn spaceOf(n: *const dom.Node) []const u8 {
+    return if (n.ns == .other) n.extra else uriOf(n.ns);
 }
 
 pub fn uriOf(ns: dom.Ns) []const u8 {
@@ -340,6 +339,48 @@ fn classList(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = t.object };
 }
 
+/// Attributes that are lists of words besides `class`.
+const word_lists = [_]struct { []const u8, []const u8 }{ .{ "relList", "rel" }, .{ "htmlFor", "for" }, .{ "sandbox", "sandbox" }, .{ "sizes", "sizes" } };
+
+pub fn wordList(comptime name: []const u8) bind.Attribute {
+    const i = for (word_lists, 0..) |x, i| {
+        if (std.mem.eql(u8, x[0], name)) break i;
+    } else unreachable;
+    return .{ .name = name, .get = getWords, .set = setWords, .magic = i };
+}
+
+fn getWords(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try this(rt, c);
+    const x = try w.wrap(id);
+    const attr = word_lists[c.native().magic][1];
+    const slot: @import("world.zig").Wrap.Extra = if (std.mem.eql(u8, attr, "sizes")) .bodies else .rel_list;
+    if (x.extra.get(slot)) |o| return .{ .object = o };
+    const t = try bind.makeAs(Tokens, w, .DOMTokenList, .{ .world = w, .id = id, .attr = attr });
+    x.extra.set(slot, t.object);
+    return .{ .object = t.object };
+}
+
+fn setWords(rt: *Runtime, c: *const Call) Error!Value {
+    const id = try this(rt, c);
+    const t = try bind.text(rt, c.arg(0));
+    defer t.deinit();
+    try setAttr(bind.ofRuntime(rt), id, .none, word_lists[c.native().magic][1], t.s);
+    return .undefined;
+}
+
+/// Which words mean something here.
+fn supports(rt: *Runtime, c: *const Call) Error!Value {
+    const t = try bind.self(Tokens, rt, c);
+    try bind.need(rt, c, 1);
+    const x = try bind.text(rt, c.args[0]);
+    defer x.deinit();
+    if (!std.mem.eql(u8, t.attr, "rel")) return rt.throwType("The attribute has no list of supported tokens", .{});
+    for (if (t.world.doc.isHtml(t.id, .link)) &[_][]const u8{ "stylesheet", "modulepreload" } else &[_][]const u8{ "noopener", "noreferrer" }) |k|
+        if (std.ascii.eqlIgnoreCase(k, x.s)) return bind.boolean(true);
+    return bind.boolean(false);
+}
+
 /// `el.classList = 'a b'` writes the attribute.
 fn setClassList(rt: *Runtime, c: *const Call) Error!Value {
     const id = try this(rt, c);
@@ -381,6 +422,7 @@ fn tokenOp(rt: *Runtime, c: *const Call) Error!Value {
     try words.ensureTotalCapacity(w.a, count);
     // zig-lens-ignore: ASSUME-CAPACITY reserved above in this function
     for (c.args[0..count]) |v| words.appendAssumeCapacity(try bind.text(rt, v));
+    if (what == .replace) for (words.items) |x| if (x.s.len == 0) return exception.throw(w, .SyntaxError, "The token must not be empty", .{});
     if (what != .contains) for (words.items) |x| {
         if (x.s.len == 0) return exception.throw(w, .SyntaxError, "The token must not be empty", .{});
         if (std.mem.indexOfAny(u8, x.s, space) != null) return exception.throw(w, .InvalidCharacterError, "The token must not contain whitespace", .{});
@@ -611,12 +653,23 @@ fn insertAdjacent(rt: *Runtime, c: *const Call) Error!Value {
 
 // ---- the document's part ------------------------------------------------------------------------------------------------
 
-const Create = enum { createProcessingInstruction, createElement, createElementNS, createTextNode, createComment, createDocumentFragment, importNode, adoptNode, getElementById, getElementsByName };
+const Create = enum { createCDATASection, createProcessingInstruction, createElement, createElementNS, createTextNode, createComment, createDocumentFragment, importNode, adoptNode, getElementById, getElementsByName };
 
 fn create(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const doc = try node.this(rt, c);
     if (w.doc.get(doc).kind != .document) return rt.throwType("Illegal invocation", .{});
+    const v = try createIn(rt, c, w, doc);
+    switch (@as(Create, @enumFromInt(c.native().magic))) {
+        .getElementById, .getElementsByName => {},
+        else => if (w.more_documents) if (bind.cast(@import("world.zig").Wrap, v)) |x| if (w.doc.get(x.id).parent == none) {
+            w.doc.get(x.id).owner = doc;
+        },
+    }
+    return v;
+}
+
+fn createIn(rt: *Runtime, c: *const Call, w: *World, doc: NodeId) Error!Value {
     const what: Create = @enumFromInt(c.native().magic);
     try bind.need(rt, c, switch (what) {
         .createDocumentFragment => 0,
@@ -632,10 +685,18 @@ fn create(rt: *Runtime, c: *const Call) Error!Value {
             defer t.deinit();
             const data = try bind.text(rt, c.args[1]);
             defer data.deinit();
-            const named_well = t.s.len > 0 and std.mem.indexOfAny(u8, t.s, space ++ "<>&?/=\"'") == null and (std.ascii.isAlphabetic(t.s[0]) or t.s[0] == '_' or t.s[0] == ':' or t.s[0] >= 0x80);
-            if (!named_well or std.mem.indexOf(u8, data.s, "?>") != null) return exception.throw(w, .InvalidCharacterError, "Not a valid processing instruction", .{});
+            if (!isXmlName(t.s) or std.mem.indexOf(u8, data.s, "?>") != null) return exception.throw(w, .InvalidCharacterError, "Not a valid processing instruction", .{});
             const id = try w.pin(try node.grow(w, w.doc.createData(.pi, t.s)));
             try node.grow(w, w.doc.setExtra(id, data.s));
+            return w.value(id);
+        },
+        .createCDATASection => {
+            if (!isXml(w.doc, doc)) return exception.throw(w, .NotSupportedError, "HTML documents have no CDATA sections", .{});
+            const t = try bind.text(rt, c.args[0]);
+            defer t.deinit();
+            if (std.mem.indexOf(u8, t.s, "]]>") != null) return exception.throw(w, .InvalidCharacterError, "The text holds the end of a CDATA section", .{});
+            const id = try w.pin(try node.grow(w, w.doc.createData(.text, t.s)));
+            try node.grow(w, w.doc.setExtra(id, "cdata"));
             return w.value(id);
         },
         .createTextNode, .createComment => {
@@ -646,6 +707,7 @@ fn create(rt: *Runtime, c: *const Call) Error!Value {
         .createElement => {
             const t = try bind.text(rt, c.args[0]);
             defer t.deinit();
+            if (isXml(w.doc, doc)) return w.value(try element(w, if (std.mem.eql(u8, w.doc.get(doc).extra, "application/xhtml+xml")) .html else .other, t.s));
             const lower = try std.ascii.allocLowerString(w.a, t.s);
             defer w.a.free(lower);
             return w.value(try element(w, .html, lower));
@@ -690,6 +752,32 @@ fn create(rt: *Runtime, c: *const Call) Error!Value {
     }
 }
 
+/// Whether a document made by a script is an XML one: such keep their type in `extra`.
+pub fn isXml(d: *const dom.Document, doc: NodeId) bool {
+    return d.get(doc).extra.len > 0;
+}
+
+/// Extensible Markup Language 1.0, production 5.
+fn isXmlName(s: []const u8) bool {
+    const Span = struct { u21, u21 };
+    const start = [_]Span{
+        .{ ':', ':' },       .{ 'A', 'Z' },       .{ '_', '_' },       .{ 'a', 'z' },       .{ 0xc0, 0xd6 },     .{ 0xd8, 0xf6 },
+        .{ 0xf8, 0x2ff },    .{ 0x370, 0x37d },   .{ 0x37f, 0x1fff },  .{ 0x200c, 0x200d }, .{ 0x2070, 0x218f }, .{ 0x2c00, 0x2fef },
+        .{ 0x3001, 0xd7ff }, .{ 0xf900, 0xfdcf }, .{ 0xfdf0, 0xfffd }, .{ 0x10000, 0xeffff },
+    };
+    const more = [_]Span{ .{ '-', '.' }, .{ '0', '9' }, .{ 0xb7, 0xb7 }, .{ 0x300, 0x36f }, .{ 0x203f, 0x2040 } };
+    var it = (std.unicode.Utf8View.init(s) catch return false).iterator();
+    var first = true;
+    while (it.nextCodepoint()) |ch| : (first = false) {
+        for (start) |r| {
+            if (ch >= r[0] and ch <= r[1]) break;
+        } else for (more) |r| {
+            if (!first and ch >= r[0] and ch <= r[1]) break;
+        } else return false;
+    }
+    return !first;
+}
+
 /// An element from a namespace and a name with or without a prefix. Pinned.
 pub fn elementNs(w: *World, uri: []const u8, name: []const u8) Error!NodeId {
     const ns: dom.Ns = for ([_]dom.Ns{ .html, .svg, .math }) |x| {
@@ -699,10 +787,7 @@ pub fn elementNs(w: *World, uri: []const u8, name: []const u8) Error!NodeId {
     const prefix = if (colon) |i| name[0..i] else "";
     if (colon != null and (prefix.len == 0 or std.mem.indexOfAny(u8, prefix, space ++ "\x00/>") != null))
         return exception.throw(w, .InvalidCharacterError, "'{s}' is not a valid name", .{name[0..@min(name.len, 100)]});
-    const xmlns = std.mem.eql(u8, uri, "http://www.w3.org/2000/xmlns/");
-    if (prefix.len > 0 and uri.len == 0 or std.mem.eql(u8, prefix, "xml") and !std.mem.eql(u8, uri, "http://www.w3.org/XML/1998/namespace") or
-        (std.mem.eql(u8, prefix, "xmlns") or std.mem.eql(u8, name, "xmlns")) != xmlns)
-        return exception.throw(w, .NamespaceError, "The prefix and the namespace do not go together", .{});
+    try checkSpace(w, uri, prefix, name);
     const id = try element(w, ns, if (colon) |i| name[i + 1 ..] else name);
     if (ns == .other and uri.len > 0) try node.grow(w, w.doc.setExtra(id, uri));
     if (prefix.len > 0) try node.grow(w, w.doc.setExtra2(id, prefix));
@@ -731,7 +816,7 @@ fn part(rt: *Runtime, c: *const Call) Error!Value {
         .compatMode => return bind.name_(rt, if (d.quirks == .quirks) "BackCompat" else "CSS1Compat"),
         // Pages are turned into UTF-8 as they arrive; what they were written in is not kept.
         .characterSet, .charset, .inputEncoding => return bind.name_(rt, "UTF-8"),
-        .contentType => return bind.name_(rt, "text/html"),
+        .contentType => return bind.name_(rt, if (isXml(d, doc)) d.get(doc).extra else "text/html"),
         .readyState => return bind.name_(rt, @tagName(w.ready)),
         .title => {
             const t = titleOf(d, doc);
@@ -838,7 +923,7 @@ pub const document_attributes = [_]bind.Attribute{
 pub const document_methods = [_]bind.Method{
     method(Create, create, "createElement", 1), method(Create, create, "createElementNS", 2),        method(Create, create, "createTextNode", 1),
     method(Create, create, "createComment", 1), method(Create, create, "createDocumentFragment", 0), method(Create, create, "importNode", 1),
-    method(Create, create, "createProcessingInstruction", 2),
+    method(Create, create, "createProcessingInstruction", 2), method(Create, create, "createCDATASection", 1),
     method(Create, create, "adoptNode", 1),     method(Create, create, "getElementById", 1),         method(Create, create, "getElementsByName", 1),
 };
 
@@ -849,6 +934,7 @@ pub const interfaces = [_]bind.Interface{
         .methods = &.{
             method(TokenOp, tokenOp, "item", 1),   method(TokenOp, tokenOp, "contains", 1), method(TokenOp, tokenOp, "add", 0),     method(TokenOp, tokenOp, "remove", 0),
             method(TokenOp, tokenOp, "toggle", 1), method(TokenOp, tokenOp, "replace", 2),  method(TokenOp, tokenOp, "toString", 0),
+            .{ .name = "supports", .f = supports, .len = 1 },
         },
         .list = .full,
     },

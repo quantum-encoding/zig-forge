@@ -154,7 +154,7 @@ EventSource; canvas, audio and video; shadow DOM and customized built-in element
 `XMLHttpRequest`; `URL.createObjectURL`. `Element.animate` keeps time and tells when it is done, but
 the steps in between are not drawn, and neither are CSS transitions. Text a script gives to
 `document.write` is read when that script has ended, and ignored once the page is complete.
-`MutationObserver` is not told of what the parser adds. `getComputedStyle` knows no
+`pattern` is read with the `u` flag, as the engine has no `v`. `MutationObserver` is not told of what the parser adds. `getComputedStyle` knows no
 pseudo-elements. Text is UTF-8, so half a surrogate pair cannot be stored in the document.
 
 ## Tests
