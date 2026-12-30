@@ -322,7 +322,7 @@ pub const ConfigManager = struct {
         }
 
         std.debug.print("\n🔑 API Configuration:\n", .{});
-        std.debug.print("  • API Key: {s}...\n", .{self.config.api_credentials.api_key[0..@min(10, self.config.api_credentials.api_key.len)]});
+        std.debug.print("  • API key: {s}\n", .{if (self.config.api_credentials.api_key.len > 0) "set" else "not set"});
         std.debug.print("  • Mode: {s}\n", .{if (self.config.api_credentials.paper_trading) "Paper Trading" else "Live Trading"});
 
         std.debug.print("\n📊 Trading Symbols ({} total):\n", .{self.config.symbols.len});

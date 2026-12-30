@@ -144,7 +144,7 @@ pub const RealHFTSystem = struct {
         
         std.debug.print("🚀 Starting Real HFT System...\n", .{});
         std.debug.print("📊 Alpaca account: {s}. Simulation only: no order path\n", .{if (self.config.paper_trading) "paper" else "live"});
-        std.debug.print("🔑 API Key: {s}...\n", .{self.config.api_key[0..@min(10, self.config.api_key.len)]});
+        std.debug.print("🔑 API key: {s}\n", .{if (self.config.api_key.len > 0) "set" else "not set"});
         
         // Connect to Alpaca
         std.debug.print("\n📡 Connecting to Alpaca WebSocket...\n", .{});
