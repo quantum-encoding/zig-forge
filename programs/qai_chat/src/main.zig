@@ -424,7 +424,7 @@ fn usageLogPath(
 }
 
 /// Sanitize the current working directory into a flat directory name.
-/// `/Users/director/work/poly-repo/zig-forge` → `-Users-director-work-poly-repo-zig-forge`.
+/// `/Users/u/work/my-project` → `-Users-u-work-my-project`.
 /// On macOS, strips the `/private` prefix so /tmp/foo lands at `-tmp-foo`,
 /// matching how users say the path. Caller owns.
 fn projectKey(gpa: std.mem.Allocator, io: std.Io) !?[]u8 {

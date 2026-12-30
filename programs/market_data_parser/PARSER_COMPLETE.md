@@ -402,7 +402,7 @@ const spread = book.getSpreadBps();  // ~20 bps
 ### Running Benchmarks
 
 ```bash
-cd /home/founder/zig_forge/zig-market-data-parser
+cd programs/market_data_parser
 
 # Build and run benchmarks
 zig build -Doptimize=ReleaseFast bench

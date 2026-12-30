@@ -159,7 +159,7 @@ mdc_orderbook_destroy(book);
 ### Compile Core Library
 
 ```bash
-cd /home/founder/github_public/quantum-zig-forge/programs/market_data_parser
+cd programs/market_data_parser
 zig build core
 ```
 

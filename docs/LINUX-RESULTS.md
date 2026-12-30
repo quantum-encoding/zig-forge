@@ -33,7 +33,7 @@ The migration docs describe the Mac poly-repo `quantum_vault` (walletcore-mediat
 
 **Validated** by a standalone crate mirroring the *fixed* binding against the fresh producer — 6/6: size==proof_size==1036, version 1.1.0, 2-leaf proof verifies, wrong-root rejected, `tx_count==0` rejected, and **CVE-2012-2459 depth-pin** (1 hash, `tx_count=1000`) rejected.
 
-**Full desktop `cargo build` not completed** — `build.rs` points its Linux `zig_forge_base` at a **stale March pre-Tier-2 checkout** (`/home/founder/github_public/quantum-zig-forge/programs`, still on this box), links ~11 zig libs, and hardcodes `/usr/lib/clang/21` (this host has **clang 22**). See notes at bottom.
+**Full desktop `cargo build` not completed** — `build.rs` points its Linux `zig_forge_base` at a **stale March pre-Tier-2 checkout**, links ~11 zig libs, and hardcodes `/usr/lib/clang/21` (this host has **clang 22**). See notes at bottom.
 
 ---
 
@@ -81,6 +81,6 @@ Need a **native-glibc + LLD** build to confirm (musl gave false negatives on gli
 
 ## quantum_vault build notes (for whoever owns quantum_vault)
 
-- `src-tauri/build.rs` Linux `zig_forge_base` = `/home/founder/github_public/quantum-zig-forge/programs` (**stale March pre-Tier-2 checkout**). Point it at `/home/founder/zig-forge/programs` and rebuild the ~11 dep libs to link against the real Tier-2 tree.
+- `src-tauri/build.rs` Linux `zig_forge_base` names a **stale March pre-Tier-2 checkout**. Point it at the current one and rebuild the ~11 dep libs to link against the real Tier-2 tree.
 - `build.rs:131` hardcodes `/usr/lib/clang/21/lib/linux` for `clang_rt.builtins`; this host has **clang 22**.
 - No walletcore anywhere in the repo — the crypto is an inline binding (`src-tauri/src/core/quantum_crypto.rs`) + `quantum-vault-sys`. The docs' walletcore-mediation assumptions do not apply here.
