@@ -273,7 +273,10 @@ fn runScripts(w: *World, parent: NodeId, first: NodeId, last: NodeId) Error!void
         }
     }
     const n = w.pins.items.len;
-    for (m..n) |i| try @import("loader.zig").prepare(w, w.pins.items[i], null);
+    for (m..n) |i| {
+        try w.worked();
+        try @import("loader.zig").prepare(w, w.pins.items[i], null);
+    }
 }
 
 pub fn insert(w: *World, parent: NodeId, node: NodeId, before_in: NodeId) Error!void {
@@ -312,6 +315,7 @@ fn removeChildren(w: *World, parent: NodeId) Error!void {
     errdefer slots.deinit(w);
     while (w.doc.get(parent).first != none) {
         try w.rt.tick(1);
+        try w.worked();
         w.doc.get(w.doc.get(parent).first).owner = owner;
         try leave(w, w.doc.get(parent).first);
         w.doc.detach(w.doc.get(parent).first);

@@ -27,6 +27,12 @@ pub fn build(b: *std.Build) void {
     const run_unit = b.addRunArtifact(unit);
     run_unit.setCwd(b.path("."));
     test_step.dependOn(&run_unit.step);
+    const pick = b.addTest(.{ .name = "pick", .root_module = core, .use_llvm = llvm, .use_lld = lld, .test_runner = .{ .path = b.path("tools/pick_runner.zig"), .mode = .simple } });
+    const run_pick = b.addRunArtifact(pick);
+    run_pick.setCwd(b.path("."));
+    run_pick.has_side_effects = true;
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_pick.addPassthruArgs() else if (b.args) |a| run_pick.addArgs(a);
+    b.step("pick", "Run the unit tests whose names contain one of the arguments").dependOn(&run_pick.step);
 
     const update = b.option(bool, "update-goldens", "Rewrite goldens/ from the current renderer; look at the PNGs") orelse false;
     opts.addOption(bool, "update_goldens", update);

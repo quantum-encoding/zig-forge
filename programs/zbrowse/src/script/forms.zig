@@ -115,19 +115,39 @@ pub fn formOf(d: *const Document, id: NodeId) NodeId {
 /// only while both are in one tree.
 pub fn leaving(w: *World, id: NodeId) Error!void {
     const d = w.doc;
-    if (d.owners.count() > 0) {
-        var it = d.owners.iterator();
-        while (it.next()) |e| {
-            try w.rt.tick(8);
-            if (d.contains(id, e.key_ptr.*) != d.contains(id, e.value_ptr.*)) d.owners.removeByPtr(e.key_ptr);
-        }
-    }
+    if (d.owners.count() > 0) try disown(w, id);
     if (w.cleared_select) try offer(w, listAround(d, d.get(id).parent));
     // The text a textarea starts with is what is in it.
     const parent = d.get(id).parent;
     if (parent != none and d.isHtml(parent, .textarea) and d.liveValue(parent) == null) if (d.controls.getPtr(parent)) |c| {
         c.selection = .{ 0, 0 };
     };
+}
+
+/// Forget the parser's forms of controls that part from them when `top` goes.
+fn disown(w: *World, top: NodeId) Error!void {
+    const d = w.doc;
+    var going: std.AutoHashMapUnmanaged(NodeId, void) = .empty;
+    defer going.deinit(w.a);
+    var with_form = false;
+    var x = top;
+    while (x != none) : (x = d.nextInTree(x, top)) {
+        try w.rt.tick(1);
+        try w.worked();
+        const is_form = d.isHtml(x, .form);
+        if (!is_form and !d.owners.contains(x)) continue;
+        with_form = with_form or is_form;
+        try going.put(w.a, x, {});
+    }
+    if (with_form) {
+        try w.rt.tick(d.owners.count());
+        var it = d.owners.iterator();
+        while (it.next()) |e| if (going.contains(e.key_ptr.*) != going.contains(e.value_ptr.*)) d.owners.removeByPtr(e.key_ptr);
+        return;
+    }
+    // Without a form each control among them goes alone.
+    var it = going.keyIterator();
+    while (it.next()) |k| _ = d.owners.remove(k.*);
 }
 
 /// The nodes from `first` to its sibling `last` were put into the tree.
@@ -144,6 +164,7 @@ pub fn arrived(w: *World, first: NodeId, last: NodeId) Error!void {
         var x = top;
         while (x != none) : (x = if (deep) d.nextInTree(x, top) else none) {
             try w.rt.tick(1);
+            try w.worked();
             switch (d.get(x).tag) {
                 .option => if (list != none and d.isChecked(x) and selectOf(d, x) == list) {
                     last_chosen = x;

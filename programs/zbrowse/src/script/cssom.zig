@@ -329,6 +329,7 @@ fn styleSheets(rt: *Runtime, c: *const Call) Error!Value {
     var id = w.doc.nextInTree(top, top);
     while (id != dom.none) : (id = w.doc.nextInTree(id, top)) {
         try rt.tick(1);
+        try w.worked();
         if (try sheetOf(w, id)) |s| try l.sheets.append(w.a, s.object);
     }
     return .{ .object = l.object };
