@@ -360,7 +360,7 @@ CREATE TABLE cognitive_states (
 
 **Example:**
 ```
-[CHRONOS] 2025-10-28T11:12:09.910123620Z::claude-code::Verifying git commits::TICK-0000011391::[/home/founder/project]::[/home/founder/project/src] → tool-completion - Write file
+[CHRONOS] 2025-10-28T11:12:09.910123620Z::claude-code::Verifying git commits::TICK-0000011391::[/home/user/project]::[/home/user/project/src] → tool-completion - Write file
 ```
 
 ---
@@ -421,7 +421,7 @@ See [LICENSE-GPL](LICENSE-GPL) for full terms.
 
 For commercial use, integration into proprietary systems, or use by Anthropic PBC, a commercial license is required.
 
-**Contact:** rich@quantumencoding.io
+**Contact:** info@quantumencoding.io
 
 ---
 
@@ -459,7 +459,7 @@ For deep technical details, see:
 ## Support
 
 - **Issues:** https://github.com/quantumencoding/cognitive-telemetry-kit/issues
-- **Email:** rich@quantumencoding.io
+- **Email:** info@quantumencoding.io
 - **Website:** https://quantumencoding.io
 
 ---

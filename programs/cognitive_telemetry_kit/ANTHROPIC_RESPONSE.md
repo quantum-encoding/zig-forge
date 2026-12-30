@@ -179,7 +179,7 @@ This is fundamentally no different than a human watching the screen and taking n
 
 Why? Because I solved a problem your engineering team hasn't. The people get it free because knowledge should be free. But commercial entities building billion-dollar products should respect the work.
 
-**Contact:** rich@quantumencoding.io
+**Contact:** info@quantumencoding.io
 
 ---
 
@@ -233,7 +233,7 @@ The archaeology begins.
 ## Resources
 
 - **GitHub:** https://github.com/quantum-encoding/cognitive-telemetry-kit
-- **Contact:** rich@quantumencoding.io
+- **Contact:** info@quantumencoding.io
 - **Website:** https://quantumencoding.io
 - **Documentation:** See README.md in repository
 
