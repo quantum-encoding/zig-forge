@@ -69,7 +69,7 @@ const n = hll.estimate();
 
 `initWithError(allocator, rate)` picks a precision from the target error and clamps it into the supported `[4, 18]` range instead of failing on very tight rates. The α correction constants match the published table in Flajolet et al. (2007). There is deliberately **no** large-range correction: the classic `-2³²·ln(1 − E/2³²)` term assumes a 32-bit hash, and this implementation hashes with 64-bit Wyhash, so applying it would corrupt estimates above ~1.4e8.
 
-`SparseHyperLogLog` was previously named `HyperLogLogPlusPlus`. That name overclaimed — Heule et al.'s HLL++ additionally stores a higher-precision sparse encoding and applies empirical bias-correction tables, neither of which is implemented here. What this type does provide is sparse storage below the threshold plus an unbiased linear-counting estimator (Whang et al., 1990) in that range; above the threshold it converts to a dense `HyperLogLog` and is exactly as accurate.
+`SparseHyperLogLog` is not HLL++ (Heule et al.): it has neither the sparse encoding of higher precision nor the tables that correct the bias. It has sparse storage below the threshold plus an unbiased linear-counting estimator (Whang et al., 1990) in that range; above the threshold it converts to a dense `HyperLogLog` and is exactly as accurate.
 
 ### Count-Min Sketch
 
@@ -85,7 +85,7 @@ zig build bench    # throughput benchmarks
 zig build run      # CLI demo
 ```
 
-`src/tier1_anchors.zig` holds the external anchors required by [zig-forge/CLAUDE.md](../../CLAUDE.md) golden rule §1. Probabilistic structures have no wire spec to compare against, so the anchors are the published guarantees themselves — every expected value is computed in-test from a formula in a cited paper, never from an observed output of this library:
+`src/tier1_anchors.zig` holds the tests against published results. Probabilistic structures have no wire spec to compare against, so the anchors are the published guarantees themselves — every expected value is computed in-test from a formula in a cited paper, never from an observed output of this library:
 
 - **No false negatives** (Bloom 1970) — exhaustive, not sampled: every inserted key must test positive, for string and integer keys, for both filter variants, after `unionWith`, and after an encode/decode round trip.
 - **False-positive rate** vs `(1 − e^(−kn/m))^k` (Mitzenmacher & Upfal; Kirsch & Mitzenmacher 2006 for the double-hashing equivalence), measured over 200k probes and bounded from both sides.
@@ -98,4 +98,5 @@ zig build run      # CLI demo
 
 ## Status
 
-Not yet on the CLAUDE.md canonical library list. The in-tree consumer is `zig_token_service`, which uses `BloomFilter([]const u8)` for token revocation checks — a use where the one-sided error direction is the safe one (a false positive rejects a valid token; a false negative would accept a revoked one, which is exactly the invariant the anchors test exhaustively).
+Unaudited. `zig_token_service` uses `BloomFilter` to look up revoked tokens: a wrong answer there refuses a valid token,
+and never accepts a revoked one.
