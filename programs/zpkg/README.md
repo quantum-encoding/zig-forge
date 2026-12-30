@@ -22,7 +22,7 @@ allocator, filesystem, fetcher and time. `src/boot.zig` and `src/ext4.zig` run i
 zig build                                   # zig-out/bin
 zpkg-repo keygen keys/root.key              # likewise targets, snapshot, timestamp
 zpkg-repo pack DIR out --name hello --version 1.0.0 --arch x86_64
-python3 -I tools/throwaway-root.py zpkg-repo repo keys -- --name test   # to try it out; real roots: below
+touch keys/THROWAWAY && python3 -I tools/throwaway-root.py zpkg-repo repo keys -- --name test   # real roots: below
 zpkg-repo publish repo --keys keys out/hello-1.0.0-x86_64.zpk
 
 zpkg init 1.root.json                       # once: the root this machine trusts
@@ -46,15 +46,18 @@ somewhere other than the server**: `pack` makes the same bytes from the same fil
 A list is good for 90 days; `zpkg-repo status` fails from 21 days before that on. Run it after each `timestamp`, which also
 renews the snapshot. 
 **The root.** `zpkg-repo public` writes the half of a key that may leave its machine. `root` makes a draft from those, `sign-root`
-adds one signature on each root key's own machine, `publish --root` takes the result. A next root has the keys and the threshold of
+adds one signature on each root key's own machine, `publish --root` takes the result. `--halves` are the signer's own `.pub`
+files, never the server's: a draft with other root or targets keys is refused. A next root has the keys and the threshold of
 the one before unless told otherwise, and `sign-root` shows each difference. After a change of the targets key, the next `sign`
-needs `--last-root`, the root that the last list was signed under. If the old key was stolen together with the online keys,
-replace all three: machines may have seen higher version numbers, which only new snapshot and timestamp keys make them forget.
+needs `--last-root`, the root that the last list was signed under, and a copy of every package: the old key may have signed for
+somebody else. `status` says what the new keys have not signed yet; `timestamp` mends that for the online keys. If the old key
+was stolen together with the online keys, replace all three, and go on from a clean copy of the repository: machines may
+have seen higher version numbers, which only new snapshot and timestamp keys make them forget.
 
 ```sh
 zpkg-repo root repo draft --keys halves --name stable --threshold 2        # server: no secret
-zpkg-repo sign-root draft one --key root-a.key --first --other testing.json      # shows it; again with --yes DIGEST
-zpkg-repo sign-root one two --key root-b.key --first --other testing.json        # on another machine
+zpkg-repo sign-root draft one --key root-a.key --halves mine --first --other testing.json   # shows it; again with --yes DIGEST
+zpkg-repo sign-root one two --key root-b.key --halves mine --first --other testing.json     # on another machine
 zpkg-repo publish repo --root two                                          # server
 ```
 

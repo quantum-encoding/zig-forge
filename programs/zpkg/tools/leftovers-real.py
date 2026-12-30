@@ -155,6 +155,8 @@ def setup():
     os.makedirs(f"{WORK}/pkg")
     for k in ("root", "targets", "snapshot", "timestamp"):
         tool("keygen", f"{WORK}/keys/{k}.key")
+    with open(f"{WORK}/keys/THROWAWAY", "w"):
+        pass
     sh(sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "throwaway-root.py"), f"{BIN}/zpkg-repo", REPO, f"{WORK}/keys", "--", "--name", "test")
     packs = []
     for name, size in ("small", 3000), ("large", 700_000), ("many", 200):

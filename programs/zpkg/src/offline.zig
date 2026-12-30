@@ -25,6 +25,8 @@ pub const Error = tuf.Error || repo.Error || manifest.Error || error{
     NotProposed,
     /// A first root without a name.
     NoName,
+    /// A key that a root gives more than one role.
+    TwoRoles,
 };
 
 /// The packages that a targets file lists.
@@ -103,9 +105,10 @@ pub fn review(a: Allocator, bytes: []const u8, last: []const PackageTarget, blam
     return .{ .list = list, .new = new.items };
 }
 
-/// What a signer was shown, whatever the time: the canonical signed part with 1970 for its end.
-pub fn digest(a: Allocator, number: i64, list: []const PackageTarget) Error![64]u8 {
-    return json.hexDigest(try signedPart(a, try proposal(a, number, 0, list)));
+/// What a signer was shown, whatever the time: the repository, and the canonical signed part with
+/// 1970 for its end.
+pub fn digest(a: Allocator, repository: ?[]const u8, number: i64, list: []const PackageTarget) Error![64]u8 {
+    return json.hexDigest(try std.mem.concat(a, u8, &.{ repository orelse "", "\n", try signedPart(a, try proposal(a, number, 0, list)) }));
 }
 
 /// The highest version in `list` that a machine could have in place of `i`.
@@ -144,6 +147,10 @@ pub fn reviewRoot(a: Allocator, bytes: []const u8) Error!tuf.Root {
     }
     if (!std.mem.eql(u8, try signedPart(a, bytes), try signedPart(a, try draftRoot(a, in)))) return error.NotPlain;
     if (root.repository) |n| if (!manifest.validName(n)) return error.NotPlain;
+    var held: usize = 0;
+    inline for (.{ "root", "timestamp", "snapshot", "targets" }) |name| held += @field(root, name).keyids.len;
+    // Each key is there for a role, and none is there twice under one id: `NotPlain` has seen to it.
+    if (held != root.keys.count()) return error.TwoRoles;
     return root;
 }
 
@@ -162,9 +169,12 @@ pub fn follows(last: ?tuf.Root, new: tuf.Root) Error!void {
     }
 }
 
-/// A key that both have, for whatever role.
-pub fn shared(x: tuf.Root, y: tuf.Root) ?[]const u8 {
-    for (x.keys.keys()) |id| if (y.keys.contains(id)) return id;
+/// A key that both have, for whatever role and however it is written there. The id is the one in `x`.
+pub fn shared(a: Allocator, x: tuf.Root, y: tuf.Root) ?[]const u8 {
+    for (x.keys.keys(), x.keys.values()) |id, k| {
+        const itself = k.identity(a) orelse continue;
+        for (y.keys.values()) |other| if (std.mem.eql(u8, itself, other.identity(a) orelse continue)) return id;
+    }
     return null;
 }
 

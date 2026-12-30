@@ -53,6 +53,8 @@ def main():
     os.mkdir(f"{work}/keys")
     for role in ("root", "targets", "snapshot", "timestamp"):
         subprocess.run([tool, "keygen", f"{work}/keys/{role}.key"], check=True)
+    with open(f"{work}/keys/THROWAWAY", "w"):
+        pass
     subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "throwaway-root.py"), tool, f"{work}/repo", f"{work}/keys", "--", "--name", "test"], check=True)
     out = {}
     threads = [threading.Thread(target=client, args=(k, f"{work}/repo/metadata/1.root.json", out)) for k in ("silent", "head", "body")]

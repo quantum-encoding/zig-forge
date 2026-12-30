@@ -1476,11 +1476,21 @@ if (running) |r| !c.sameSystem(r, new) else false;
         if (new.version != 1) return error.VersionMismatch;
 --->
 
-=== digest-number offline.zig the digest is the same for a list with another number
-    return json.hexDigest(try signedPart(a, try proposal(a, number, 0, list)));
+=== digest-name offline.zig the digest is the same for another repository
+    return json.hexDigest(try std.mem.concat(a, u8, &.{ repository orelse "", "\n", try signedPart(a, try proposal(a, number, 0, list)) }));
 --->
-    _ = number;
-    return json.hexDigest(try signedPart(a, try proposal(a, 1, 0, list)));
+    _ = repository;
+    return json.hexDigest(try signedPart(a, try proposal(a, number, 0, list)));
+=== two-roles offline.zig a key may have two roles
+    if (held != root.keys.count()) return error.TwoRoles;
+--->
+
+=== shared-identity offline.zig a key written otherwise is not found in the other repository
+        const itself = k.identity(a) orelse continue;
+        for (y.keys.values()) |other| if (std.mem.eql(u8, itself, other.identity(a) orelse continue)) return id;
+--->
+        _ = k;
+        if (y.keys.contains(id)) return id;
 === cosign-twice repo.zig a key that signs again has two signatures
         if (!std.mem.eql(u8, try json.getString(try json.object(s), "keyid"), by.id)) try sigs.array.append(s);
 --->
