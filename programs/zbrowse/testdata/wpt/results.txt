@@ -48,7 +48,7 @@ FileAPI/blob/Blob-array-buffer-data-isolation.html	5/5
 FileAPI/blob/Blob-array-buffer.any.html	5/5
 FileAPI/blob/Blob-bytes.any.html	5/5
 FileAPI/blob/Blob-constructor-detached-buffer.any.html	4/4
-FileAPI/blob/Blob-constructor-dom.window.html	3/4	gap: Passing an platform object that supports indexed properties as the blobParts array should work (select). promise_test: Unhandled rejection w
+FileAPI/blob/Blob-constructor-dom.window.html	4/4
 FileAPI/blob/Blob-constructor-endings.any.html	11/11
 FileAPI/blob/Blob-constructor-endings.html	34/34
 FileAPI/blob/Blob-constructor.any.html	69/73	newer
@@ -107,59 +107,59 @@ FileAPI/url/url-with-fetch.any.html	16/16
 FileAPI/url/url-with-xhr.any.html	14/14
 custom-elements/CustomElementRegistry-constructor-and-callbacks-are-held-strongly.html	4/5	frames
 custom-elements/CustomElementRegistry-getName.html	3/4	builtins
-custom-elements/CustomElementRegistry.html	33/46 error	frames
+custom-elements/CustomElementRegistry.html	42/46 error	frames
 custom-elements/Document-createElement-customized-builtins.html	1/4	frames
 custom-elements/Document-createElement.html	25/36 error	frames
 custom-elements/Document-createElementNS-customized-builtins.html	0/3	builtins
 custom-elements/Document-createElementNS-prefix-timing.html	3/3
 custom-elements/Document-createElementNS.html	4/4
-custom-elements/ElementInternals-accessibility-values.html	0/0 error	internals
-custom-elements/ElementInternals-accessibility.html	0/0 error	internals
-custom-elements/ElementInternals-role.html	0/68 error	internals
-custom-elements/HTMLElement-attachInternals.html	0/4	builtins
+custom-elements/ElementInternals-accessibility-values.html	41/49	internals
+custom-elements/ElementInternals-accessibility.html	42/50	internals
+custom-elements/ElementInternals-role.html	0/68	internals
+custom-elements/HTMLElement-attachInternals.html	3/4	builtins
 custom-elements/HTMLElement-constructor-customized-builtins.html	0/2	builtins
 custom-elements/HTMLElement-constructor.html	11/12	builtins
-custom-elements/adopted-callback.html	22/71 error	frames
+custom-elements/adopted-callback.html	42/71 error	frames
 custom-elements/append-children-to-new-parent-cycle.html	0/1 error	frames
 custom-elements/attribute-changed-callback.html	11/13	frames
 custom-elements/builtin-coverage.html	0/111	builtins
 custom-elements/connected-callback-before-insertion-steps.html	0/0 error	builtins
 custom-elements/connected-callbacks-html-fragment-parsing.html	6/8 error	frames
 custom-elements/connected-callbacks-template.html	1/1
-custom-elements/connected-callbacks.html	12/40 error	frames
+custom-elements/connected-callbacks.html	30/40 error	frames
 custom-elements/createElement-reentrant-construction.window.html	2/2
 custom-elements/cross-realm-callback-report-exception.html	0/0 error	frames
 custom-elements/custom-element-reaction-queue.html	0/6 error	frames
 custom-elements/customized-built-in-constructor-exceptions.html	0/5	builtins
-custom-elements/disconnected-callbacks.html	12/40 error	frames
-custom-elements/element-internals-aria-element-reflection.html	0/0 error	driver
-custom-elements/element-internals-shadowroot.html	0/7 error	shadow
+custom-elements/disconnected-callbacks.html	30/40 error	frames
+custom-elements/element-internals-aria-element-reflection.html	6/11	driver
+custom-elements/element-internals-shadowroot.html	7/7
 custom-elements/enqueue-custom-element-callback-reactions-inside-another-callback.html	0/8 error	frames
-custom-elements/form-associated/ElementInternals-NotSupportedError.html	0/1	internals
-custom-elements/form-associated/ElementInternals-form.html	0/0 error	internals
-custom-elements/form-associated/ElementInternals-labels.html	0/3 error	internals
-custom-elements/form-associated/ElementInternals-setFormValue-nullish-value.html	0/0 error	internals
-custom-elements/form-associated/ElementInternals-setFormValue.html	0/55 error	internals
+custom-elements/form-associated/ElementInternals-NotSupportedError.html	1/1
+custom-elements/form-associated/ElementInternals-form.html	2/2
+custom-elements/form-associated/ElementInternals-labels.html	3/3
+custom-elements/form-associated/ElementInternals-setFormValue-nullish-value.html	2/2
+custom-elements/form-associated/ElementInternals-setFormValue.html	1/55 error	internals
 custom-elements/form-associated/ElementInternals-setValidity-normalize-newlines.html	0/2	internals
-custom-elements/form-associated/ElementInternals-target-element-is-held-strongly.html	0/1	internals
-custom-elements/form-associated/ElementInternals-validation.html	0/14 error	internals
-custom-elements/form-associated/disabled-delegatesFocus.html	0/0 error	internals
+custom-elements/form-associated/ElementInternals-target-element-is-held-strongly.html	1/1
+custom-elements/form-associated/ElementInternals-validation.html	14/14
+custom-elements/form-associated/disabled-delegatesFocus.html	0/1	internals
 custom-elements/form-associated/fieldset-elements-after-upgrade.html	0/1	internals
 custom-elements/form-associated/fieldset-elements-during-construction.html	0/1	internals
 custom-elements/form-associated/fieldset-elements.html	0/1	internals
-custom-elements/form-associated/focusability.html	0/1	internals
-custom-elements/form-associated/form-associated-callback-form-attribute-removal.html	0/3 error	internals
+custom-elements/form-associated/focusability.html	1/1
+custom-elements/form-associated/form-associated-callback-form-attribute-removal.html	3/3
 custom-elements/form-associated/form-associated-callback-order-move.html	0/3	internals
 custom-elements/form-associated/form-associated-callback-order.html	0/6	internals
-custom-elements/form-associated/form-associated-callback.html	0/0 error	internals
-custom-elements/form-associated/form-disabled-callback.html	1/10 error	internals
-custom-elements/form-associated/form-disabled-legend.html	0/6 error	internals
-custom-elements/form-associated/form-elements-namedItem.html	0/3	internals
-custom-elements/form-associated/form-reset-callback.html	0/3	internals
-custom-elements/form-associated/form-upgrade-reactions.html	0/6	internals
-custom-elements/form-associated/label-delegatesFocus.html	0/0 error	internals
-custom-elements/form-associated/upgrade-pseudo-class-invalidation.html	0/5 error	internals
-custom-elements/historical.html	1/3	shadow
+custom-elements/form-associated/form-associated-callback.html	3/5	internals
+custom-elements/form-associated/form-disabled-callback.html	8/10 error	internals
+custom-elements/form-associated/form-disabled-legend.html	6/6
+custom-elements/form-associated/form-elements-namedItem.html	2/3	internals
+custom-elements/form-associated/form-reset-callback.html	2/3	internals
+custom-elements/form-associated/form-upgrade-reactions.html	6/6
+custom-elements/form-associated/label-delegatesFocus.html	0/2 error	internals
+custom-elements/form-associated/upgrade-pseudo-class-invalidation.html	2/5	internals
+custom-elements/historical.html	3/3
 custom-elements/htmlconstructor/newtarget-customized-builtins.html	0/10 error	frames
 custom-elements/htmlconstructor/newtarget.html	0/10 error	frames
 custom-elements/microtasks-and-constructors.html	5/5
@@ -244,7 +244,7 @@ custom-elements/registries/Construct.html	0/3	builtins
 custom-elements/registries/CustomElementRegistry-define.html	0/3	builtins
 custom-elements/registries/CustomElementRegistry-initialize.html	0/13	shadow
 custom-elements/registries/CustomElementRegistry-multi-register.html	0/2	builtins
-custom-elements/registries/CustomElementRegistry-upgrade.html	0/0 error	shadow
+custom-elements/registries/CustomElementRegistry-upgrade.html	0/5	shadow
 custom-elements/registries/Document-createElement.html	0/0 error	builtins
 custom-elements/registries/Document-createElementNS.html	0/0 error	builtins
 custom-elements/registries/Document-customElementRegistry.html	0/4	frames
@@ -279,28 +279,28 @@ custom-elements/registries/initial-about-blank.window.html	0/4	frames
 custom-elements/registries/parser-scoped-registry-will-execute-script.html	0/3 error	frames
 custom-elements/registries/per-document.html	0/4 error	frames
 custom-elements/registries/pseudo-class-defined.window.html	0/3	builtins
-custom-elements/registries/scoped-custom-element-registry-customelementregistry-attribute-keep-null.html	0/19 error	frames
+custom-elements/registries/scoped-custom-element-registry-customelementregistry-attribute-keep-null.html	1/19 error	frames
 custom-elements/registries/scoped-custom-element-registry-customelementregistry-attribute.html	0/23 error	frames
-custom-elements/registries/scoped-custom-element-registry-serialization.html	1/25	shadow
+custom-elements/registries/scoped-custom-element-registry-serialization.html	4/25	shadow
 custom-elements/registries/scoped-custom-element-registry-xml-serialization.html	0/26	shadow
 custom-elements/registries/scoped-registry-append.html	0/17	frames
-custom-elements/registries/scoped-registry-define-upgrade-criteria.html	0/14 error	frames
+custom-elements/registries/scoped-registry-define-upgrade-criteria.html	1/14 error	frames
 custom-elements/registries/scoped-registry-define-upgrade-order.html	0/7	frames
 custom-elements/registries/scoped-registry-effective-global-registry.html	0/0 error	frames
 custom-elements/registries/scoped-registry-foreign-elements.window.html	0/7	shadow
 custom-elements/registries/scoped-registry-initialize-upgrades.html	0/12	shadow
 custom-elements/registries/scoped-registry-initialize.html	0/0 error	builtins
 custom-elements/registries/scoped-registry-registry-define-get-etc.html	0/7	builtins
-custom-elements/registries/template.window.html	0/10	shadow
-custom-elements/registries/upgrade.html	3/5	shadow
+custom-elements/registries/template.window.html	1/10	shadow
+custom-elements/registries/upgrade.html	4/5	shadow
 custom-elements/registries/valid-custom-element-names.html	2262/2371	shadow
-custom-elements/shadow-descendant-lifecycle-order.html	0/2	shadow
-custom-elements/state/ElementInternals-states.html	0/4	internals
-custom-elements/state/state-css-selector-invalidation.html	0/6 error	internals
-custom-elements/state/state-css-selector-nth-of.html	0/0 error	internals
-custom-elements/state/state-css-selector-shadow-dom.html	0/0 error	internals
-custom-elements/state/state-css-selector.html	0/0 error	internals
-custom-elements/state/state-pseudo-class.html	2/8	internals
+custom-elements/shadow-descendant-lifecycle-order.html	2/2
+custom-elements/state/ElementInternals-states.html	4/4
+custom-elements/state/state-css-selector-invalidation.html	1/6	internals
+custom-elements/state/state-css-selector-nth-of.html	1/3	internals
+custom-elements/state/state-css-selector-shadow-dom.html	3/3
+custom-elements/state/state-css-selector.html	10/10
+custom-elements/state/state-pseudo-class.html	6/8	internals
 custom-elements/throw-on-dynamic-markup-insertion-counter-construct.html	0/11 error	frames
 custom-elements/throw-on-dynamic-markup-insertion-counter-cross-document.html	0/24	frames
 custom-elements/throw-on-dynamic-markup-insertion-counter-reactions.html	0/11 error	frames
@@ -345,9 +345,9 @@ dom/events/Event-dispatch-bubbles-false.html	5/5
 dom/events/Event-dispatch-bubbles-true.html	5/5
 dom/events/Event-dispatch-click.html	33/33
 dom/events/Event-dispatch-detached-click.html	2/2
-dom/events/Event-dispatch-detached-input-and-change.html	8/12	shadow
+dom/events/Event-dispatch-detached-input-and-change.html	12/12
 dom/events/Event-dispatch-handlers-changed.html	1/1
-dom/events/Event-dispatch-listener-order.window.html	0/1	shadow
+dom/events/Event-dispatch-listener-order.window.html	1/1
 dom/events/Event-dispatch-multiple-cancelBubble.html	1/1
 dom/events/Event-dispatch-multiple-stopPropagation.html	1/1
 dom/events/Event-dispatch-omitted-capture.html	1/1
@@ -404,7 +404,7 @@ dom/events/event-global-is-still-set-when-coercing-beforeunload-result.html	0/1	
 dom/events/event-global-is-still-set-when-reporting-exception-onerror.html	0/1	frames
 dom/events/event-global-replaceable.html	2/2
 dom/events/event-global-set-before-handleEvent-lookup.window.html	1/1
-dom/events/event-global.html	5/8	shadow
+dom/events/event-global.html	8/8
 dom/events/event-handler-attribute-replace-preserves-passive.html	2/2
 dom/events/event-listener-not-fully-active-adopted-node.html	0/5 error	frames
 dom/events/event-listener-not-fully-active-callback.html	0/4 error	frames
@@ -461,9 +461,9 @@ dom/events/non-cancelable-when-passive/passive-wheel-event-listener-on-window.ht
 dom/events/non-cancelable-when-passive/synthetic-events-cancelable.html	8/12	touch
 dom/events/passive-by-default-non-node.html	2/2
 dom/events/passive-by-default.html	100/100
-dom/events/pointer-event-document-move.html	0/1	driver
+dom/events/pointer-event-document-move.html	0/1 error	driver
 dom/events/preventDefault-during-activation-behavior.html	1/1
-dom/events/relatedTarget.window.html	0/0 error	shadow
+dom/events/relatedTarget.window.html	1/6	shadow
 dom/events/remove-all-listeners.html	2/2
 dom/events/scrolling/iframe-chains.html	0/1	driver
 dom/events/scrolling/input-text-scroll-event-when-using-arrow-keys.html	0/2 error	driver
@@ -488,9 +488,9 @@ dom/events/scrolling/scrollend-event-fired-to-window.html	0/1	driver
 dom/events/scrolling/scrollend-event-fires-for-repeat-key-ending-after-scroll-container-end-is-reached.html	0/1	driver
 dom/events/scrolling/scrollend-event-fires-on-visual-viewport.html	0/0 error	driver
 dom/events/scrolling/scrollend-event-fires-to-iframe-window.html	0/0 error	driver
-dom/events/scrolling/scrollend-event-for-user-scroll.html	2/5	driver
+dom/events/scrolling/scrollend-event-for-user-scroll.html	2/5 error	driver
 dom/events/scrolling/scrollend-event-handler-content-attributes.html	4/4
-dom/events/scrolling/scrollend-event-not-fired-on-no-scroll.html	0/4	driver
+dom/events/scrolling/scrollend-event-not-fired-on-no-scroll.html	0/4 error	driver
 dom/events/scrolling/scrollend-fires-to-text-input.html	5/5
 dom/events/scrolling/scrollend-with-snap-on-fractional-offset.html	0/1	animation
 dom/events/scrolling/visibility-hidden-scrolls.html	0/2	driver
@@ -503,7 +503,7 @@ dom/events/scrolling/wheel-event-transactions-target-elements.html	0/1	driver
 dom/events/scrolling/wheel-event-transactions-target-move.html	0/1	driver
 dom/events/scrolling/wheel-event-transactions-target-removal.html	0/1	driver
 dom/events/scrolling/wheel-event-transactions-target-resize.html	0/2	driver
-dom/events/shadow-relatedTarget.html	0/0 error	shadow
+dom/events/shadow-relatedTarget.html	2/2
 dom/events/webkit-animation-end-event.html	4/13 error	animation
 dom/events/webkit-animation-iteration-event.html	4/13 error	animation
 dom/events/webkit-animation-start-event.html	4/13 error	animation
@@ -581,7 +581,7 @@ dom/nodes/Document-getElementsByTagNameNS.html	14/14
 dom/nodes/Document-implementation.html	2/2
 dom/nodes/Document-importNode.html	7/7
 dom/nodes/DocumentFragment-constructor.html	2/2
-dom/nodes/DocumentFragment-getElementById.html	0/6	shadow
+dom/nodes/DocumentFragment-getElementById.html	6/6
 dom/nodes/DocumentFragment-querySelectorAll-after-modification.html	1/1
 dom/nodes/DocumentType-literal.html	1/1
 dom/nodes/DocumentType-remove.html	4/4
@@ -655,7 +655,7 @@ dom/nodes/Node-compareDocumentPosition.html	1444/1444
 dom/nodes/Node-constants.html	8/8
 dom/nodes/Node-contains.html	1482/1482
 dom/nodes/Node-insertBefore.html	40/40
-dom/nodes/Node-isConnected-shadow-dom.html	0/2	shadow
+dom/nodes/Node-isConnected-shadow-dom.html	2/2
 dom/nodes/Node-isConnected.html	1/2	frames
 dom/nodes/Node-isEqualNode.html	7/9	xml
 dom/nodes/Node-isSameNode.html	9/9
@@ -713,7 +713,7 @@ dom/nodes/ParentNode-querySelector-orphan-scope.html	2/2
 dom/nodes/ParentNode-querySelector-parent-context.html	1/1
 dom/nodes/ParentNode-querySelector-scope-in-not.html	1/1
 dom/nodes/ParentNode-querySelector-scope.html	4/4
-dom/nodes/ParentNode-querySelector-shadowroot-nth-child.html	0/1	shadow
+dom/nodes/ParentNode-querySelector-shadowroot-nth-child.html	1/1
 dom/nodes/ParentNode-querySelector-svg-not-root.html	1/1
 dom/nodes/ParentNode-querySelector-tag-case.html	6/6
 dom/nodes/ParentNode-querySelector-xml-capitalization.window.html	0/3	xml
@@ -734,7 +734,7 @@ dom/nodes/SameObject-collections.window.html	7/7
 dom/nodes/Text-constructor.html	15/16 error	frames
 dom/nodes/Text-splitText.html	6/6
 dom/nodes/Text-wholeText.html	1/1
-dom/nodes/adoption.window.html	3/6	shadow
+dom/nodes/adoption.window.html	4/6	shadow
 dom/nodes/append-on-Document.html	5/5
 dom/nodes/attach-shadow-realm-after-adoption.html	0/0 error	frames
 dom/nodes/attr-identity-preserved-across-gc.html	2/3	frames
@@ -795,7 +795,7 @@ dom/nodes/insertion-removing-steps/Node-appendChild-text-in-script.html	1/1
 dom/nodes/insertion-removing-steps/Node-appendChild-three-scripts-from-fragment.html	1/1
 dom/nodes/insertion-removing-steps/Node-appendChild-three-scripts.html	1/1
 dom/nodes/insertion-removing-steps/blur-event.window.html	2/2
-dom/nodes/insertion-removing-steps/change-event.window.html	0/3	driver
+dom/nodes/insertion-removing-steps/change-event.window.html	0/3 error	driver
 dom/nodes/insertion-removing-steps/frame-post-connection-steps.html	0/4	frames
 dom/nodes/insertion-removing-steps/insertion-removing-steps-iframe.window.html	0/4	frames
 dom/nodes/insertion-removing-steps/insertion-removing-steps-script.window.html	1/1
@@ -803,14 +803,14 @@ dom/nodes/insertion-removing-steps/later-script-removed-by-earlier-script.html	2
 dom/nodes/insertion-removing-steps/script-does-not-run-on-child-removal.window.html	1/1
 dom/nodes/live-collections-batched-mutations.window.html	2/2
 dom/nodes/name-validation.html	2/5	xml
-dom/nodes/namespaced-attribute-mutations.html	23/24	frames
+dom/nodes/namespaced-attribute-mutations.html	24/24
 dom/nodes/node-creation-realm.html	0/13	frames
 dom/nodes/node-realm-adoption-after-frame-removal.html	0/3	frames
 dom/nodes/node-realm-mixed-across-adoption.html	0/4	frames
 dom/nodes/node-realm-preserved-across-adoption.html	0/5	frames
 dom/nodes/node-realm-preserved-across-frameless-adoption.html	0/4	frames
 dom/nodes/node-realm-preserved-across-gc.html	0/2	frames
-dom/nodes/post-connection-steps-shadow-tree.html	0/1	shadow
+dom/nodes/post-connection-steps-shadow-tree.html	1/1
 dom/nodes/prepend-on-Document.html	5/5
 dom/nodes/processing-instruction-attributes-clone-and-range.html	0/136	xml
 dom/nodes/processing-instruction-attributes-greater-than.html	0/21	xml
@@ -823,13 +823,13 @@ dom/nodes/querySelector-mixed-case.html	0/1	svg
 dom/nodes/remove-and-adopt-thcrash.html	0/1	frames
 dom/nodes/remove-next-sibling-during-replace-with.html	1/1
 dom/nodes/remove-unscopable.html	6/6
-dom/nodes/rootNode.html	4/5	shadow
+dom/nodes/rootNode.html	5/5
 dom/nodes/svg-template-querySelector.html	3/3
 dom/ranges/Range-adopt-test.html	4/4
 dom/ranges/Range-attribute-nodes.html	0/26	range
 dom/ranges/Range-attributes.html	1/1
-dom/ranges/Range-cloneContents-around-shadow.html	0/9	shadow
-dom/ranges/Range-cloneContents-in-ShadowRoot.html	0/4	shadow
+dom/ranges/Range-cloneContents-around-shadow.html	25/25
+dom/ranges/Range-cloneContents-in-ShadowRoot.html	4/4
 dom/ranges/Range-cloneContents.html	1/187 error	frames
 dom/ranges/Range-cloneRange.html	62/62
 dom/ranges/Range-collapse.html	186/186
@@ -839,19 +839,19 @@ dom/ranges/Range-compareBoundaryPoints.html	9313/9313
 dom/ranges/Range-comparePoint-2.html	3/3
 dom/ranges/Range-comparePoint.html	5580/5580
 dom/ranges/Range-constructor.html	1/1
-dom/ranges/Range-deleteContents-around-shadow.html	0/9	shadow
-dom/ranges/Range-deleteContents-in-ShadowRoot.html	0/4	shadow
+dom/ranges/Range-deleteContents-around-shadow.html	27/27
+dom/ranges/Range-deleteContents-in-ShadowRoot.html	4/4
 dom/ranges/Range-deleteContents.html	1/125 error	frames
 dom/ranges/Range-detach.html	1/1
-dom/ranges/Range-extractContents-around-shadow.html	0/9	shadow
+dom/ranges/Range-extractContents-around-shadow.html	44/44
 dom/ranges/Range-extractContents-dynamic-end.html	0/1	frames
-dom/ranges/Range-extractContents-in-ShadowRoot.html	0/4	shadow
+dom/ranges/Range-extractContents-in-ShadowRoot.html	4/4
 dom/ranges/Range-extractContents.html	1/187 error	frames
-dom/ranges/Range-in-shadow-after-the-shadow-removed.html	0/4	shadow
+dom/ranges/Range-in-shadow-after-the-shadow-removed.html	4/4
 dom/ranges/Range-insertNode.html	0/0 unfinished	frames
 dom/ranges/Range-intersectsNode-2.html	1/1
 dom/ranges/Range-intersectsNode-binding.html	1/1
-dom/ranges/Range-intersectsNode-shadow.html	0/1	shadow
+dom/ranges/Range-intersectsNode-shadow.html	1/1
 dom/ranges/Range-intersectsNode.html	2356/2356
 dom/ranges/Range-isPointInRange.html	5733/5733
 dom/ranges/Range-mutations-appendChild.html	70/70
@@ -1231,7 +1231,7 @@ html/dom/elements/global-attributes/id-attribute.html	17/17
 html/dom/elements/global-attributes/id-name-specialcase.html	5/5
 html/dom/elements/global-attributes/id-name.html	1/1
 html/dom/elements/global-attributes/lang-attribute-document-element-replacement.html	0/1	frames
-html/dom/elements/global-attributes/lang-attribute-shadow.window.html	0/6	shadow
+html/dom/elements/global-attributes/lang-attribute-shadow.window.html	6/6
 html/dom/elements/global-attributes/lang-attribute.window.html	1/1
 html/dom/elements/global-attributes/mapped-attribute-adopt-001.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-001.html	1/1
@@ -1252,13 +1252,13 @@ html/dom/elements/global-attributes/the-translate-attribute-010.html	1/1
 html/dom/elements/global-attributes/the-translate-attribute-011.html	1/1
 html/dom/elements/global-attributes/the-translate-attribute-012.html	1/1
 html/dom/elements/global-attributes/translate-enumerated-ascii-case-insensitive.html	1/1
-html/dom/elements/global-attributes/translate-inherit-no-parent-element.html	3/5	shadow
+html/dom/elements/global-attributes/translate-inherit-no-parent-element.html	5/5
 html/dom/elements/global-attributes/translate-non-html-translation-mode.html	3/3
 html/dom/elements/images/bypass-cache-revalidation.html	0/1 error	cache
 html/dom/elements/name-content-attribute-and-property.html	138/141	frames
 html/dom/elements/the-innertext-and-outertext-properties/dynamic-getter.html	9/9
 html/dom/elements/the-innertext-and-outertext-properties/getter-first-letter-marker-multicol.html	1/1
-html/dom/elements/the-innertext-and-outertext-properties/getter.html	231/274	frames
+html/dom/elements/the-innertext-and-outertext-properties/getter.html	233/276	frames
 html/dom/elements/the-innertext-and-outertext-properties/innertext-setter.html	126/126
 html/dom/elements/the-innertext-and-outertext-properties/innertext-svg-never-rendered.html	7/7
 html/dom/elements/the-innertext-and-outertext-properties/innertext-whitespace-pre-line.html	2/2
@@ -1266,7 +1266,7 @@ html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-sp
 html/dom/elements/the-innertext-and-outertext-properties/innertext-zero-size-svg.html	3/3
 html/dom/elements/the-innertext-and-outertext-properties/multiple-text-nodes.window.html	1/1
 html/dom/elements/the-innertext-and-outertext-properties/outertext-setter.html	43/43
-html/interaction/focus/chrome-object-tab-focus-bug.html	0/1	driver
+html/interaction/focus/chrome-object-tab-focus-bug.html	0/1 error	driver
 html/interaction/focus/composed.window.html	1/1
 html/interaction/focus/document-level-focus-apis/document-has-system-focus.html	0/1	frames
 html/interaction/focus/document-level-focus-apis/document-level-apis.html	2/3	frames
@@ -1274,7 +1274,7 @@ html/interaction/focus/focus-01.html	0/3 error	driver
 html/interaction/focus/focus-02.html	0/3 error	driver
 html/interaction/focus/focus-file-input.html	1/1
 html/interaction/focus/focus-input-type-switch.html	0/1	driver
-html/interaction/focus/focus-keyboard-js.html	0/1	driver
+html/interaction/focus/focus-keyboard-js.html	0/1 error	driver
 html/interaction/focus/focus-management/focus-event-targets-simple.html	1/1
 html/interaction/focus/focus-management/focus-event-view.html	3/5 error	frames
 html/interaction/focus/focus-management/focus-events.html	2/2
@@ -1282,21 +1282,21 @@ html/interaction/focus/focus-selection.html	0/2	editing
 html/interaction/focus/processing-model/blur-non-focusable.html	3/3
 html/interaction/focus/processing-model/focus-fixup-rule-one-no-dialogs.html	1/8	animation
 html/interaction/focus/processing-model/focusVisible-already-focused.html	1/2	newer
-html/interaction/focus/processing-model/focusVisible.html	0/5	newer
+html/interaction/focus/processing-model/focusVisible.html	0/5 error	newer
 html/interaction/focus/processing-model/legend-focusable.html	1/1
 html/interaction/focus/processing-model/legend.html	1/1
 html/interaction/focus/processing-model/preventScroll-nested-scroll-elements.html	1/1
 html/interaction/focus/processing-model/preventScroll-textarea.html	1/1
 html/interaction/focus/processing-model/preventScroll.html	0/0 error	frames
 html/interaction/focus/processing-model/textarea-scroll-selection.html	0/1	gap: programatic focus() scrolls selection into view including ancestors assert_not_equals: Should've scrolled ancestor to show the selection got
-html/interaction/focus/sequential-focus-navigation-after-disabled.html	0/1	driver
+html/interaction/focus/sequential-focus-navigation-after-disabled.html	0/1 error	driver
 html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/focus-tabindex-default-value.html	2/2
-html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/focus-tabindex-negative.html	0/1	driver
-html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/focus-tabindex-order.html	0/1	driver
-html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/focus-tabindex-positive.html	0/1	driver
-html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/focus-tabindex-zero.html	0/1	driver
+html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/focus-tabindex-negative.html	0/1 error	driver
+html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/focus-tabindex-order.html	0/1 error	driver
+html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/focus-tabindex-positive.html	0/1 error	driver
+html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/focus-tabindex-zero.html	0/1 error	driver
 html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/tabindex-getter-frame.html	3/8 error	frames
-html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/tabindex-getter.html	0/0 error	frames
+html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/tabindex-getter.html	117/120	frames
 html/interaction/focus/tab-table-caption.html	0/12	driver
 html/interaction/focus/tabindex-focus-flag.html	31/35	frames
 html/interaction/focus/the-autofocus-attribute/autofocus-area.html	0/1	frames
@@ -1344,7 +1344,7 @@ html/semantics/forms/constraints/form-validation-validity-rangeOverflow.html	49/
 html/semantics/forms/constraints/form-validation-validity-rangeUnderflow-weekmonth.html	19/19
 html/semantics/forms/constraints/form-validation-validity-rangeUnderflow.html	47/47
 html/semantics/forms/constraints/form-validation-validity-stepMismatch.html	27/28	gap: [INPUT in NUMBER status] Step mismatch when step is a very small floating number and value is not its integral multiple assert_true: The val
-html/semantics/forms/constraints/form-validation-validity-textarea-defaultValue.html	2/5	driver
+html/semantics/forms/constraints/form-validation-validity-textarea-defaultValue.html	2/5 error	driver
 html/semantics/forms/constraints/form-validation-validity-tooLong.html	63/63
 html/semantics/forms/constraints/form-validation-validity-tooShort.html	63/63
 html/semantics/forms/constraints/form-validation-validity-typeMismatch.html	11/11
@@ -1363,7 +1363,7 @@ html/semantics/forms/constraints/radio-valueMissing.html	6/6
 html/semantics/forms/constraints/using-form-attribute.html	1/1
 html/semantics/forms/customizable-combobox/customizable-combobox-option-attributes.html	0/1	driver
 html/semantics/forms/form-control-infrastructure/association.window.html	1/1
-html/semantics/forms/form-control-infrastructure/form-attribute-tree-mutations.html	3/8	shadow
+html/semantics/forms/form-control-infrastructure/form-attribute-tree-mutations.html	4/8	shadow
 html/semantics/forms/form-control-infrastructure/form-named-items-non-descendant.html	3/4	gap: Renaming an img associated with a form that isn't its ancestor updates the form's named items assert_equals: expected (object) Element node
 html/semantics/forms/form-control-infrastructure/form-removal-resets-form-owner.html	12/12
 html/semantics/forms/form-control-infrastructure/form.html	17/17
@@ -1395,7 +1395,7 @@ html/semantics/forms/form-submission-0/form-submit-invalid.html	3/3
 html/semantics/forms/form-submission-0/form-submitters.html	5/5
 html/semantics/forms/form-submission-0/getactionurl.html	0/1 error	frames
 html/semantics/forms/form-submission-0/historical.window.html	1/1
-html/semantics/forms/form-submission-0/implicit-submission.optional.html	0/20	driver
+html/semantics/forms/form-submission-0/implicit-submission.optional.html	0/20 error	driver
 html/semantics/forms/form-submission-0/jsurl-navigation-then-form-submit.html	0/1 error	frames
 html/semantics/forms/form-submission-0/multipart-formdata.window.html	0/62 error	frames
 html/semantics/forms/form-submission-0/newline-normalization.html	12/12
@@ -1404,23 +1404,23 @@ html/semantics/forms/form-submission-0/request-submit-activation.html	0/2 error	
 html/semantics/forms/form-submission-0/submission-checks.window.html	0/3	frames
 html/semantics/forms/form-submission-0/submit-button-clicked-in-data-document.html	0/1 error	frames
 html/semantics/forms/form-submission-0/submit-entity-body.html	0/13 error	frames
-html/semantics/forms/form-submission-0/submit-event-shadow-host.html	0/1	shadow
+html/semantics/forms/form-submission-0/submit-event-shadow-host.html	1/1
 html/semantics/forms/form-submission-0/submit-event.html	3/3
 html/semantics/forms/form-submission-0/submit-file.sub.html	0/1 error	frames
 html/semantics/forms/form-submission-0/text-plain.window.html	0/62 error	frames
 html/semantics/forms/form-submission-0/url-encoded.html	0/3 error	frames
 html/semantics/forms/form-submission-0/urlencoded2.window.html	0/62 error	frames
-html/semantics/forms/form-submission-target/form-target-blank-useractivation-multi-globals.html	0/2	driver
-html/semantics/forms/form-submission-target/form-target-blank-useractivation.html	0/3	driver
+html/semantics/forms/form-submission-target/form-target-blank-useractivation-multi-globals.html	0/2 error	driver
+html/semantics/forms/form-submission-target/form-target-blank-useractivation.html	0/3 error	driver
 html/semantics/forms/form-submission-target/form-target-iframe.html	0/1 error	frames
 html/semantics/forms/form-submission-target/form-target-request-header.html	0/1 error	frames
 html/semantics/forms/form-submission-target/rel-base-target.html	0/7 error	referrer
 html/semantics/forms/form-submission-target/rel-button-target.html	0/7 error	referrer
 html/semantics/forms/form-submission-target/rel-form-target.html	0/7 error	referrer
 html/semantics/forms/form-submission-target/rel-input-target.html	0/7 error	referrer
-html/semantics/forms/historical-search-event.html	0/1	driver
+html/semantics/forms/historical-search-event.html	0/1 error	driver
 html/semantics/forms/historical.html	14/15 error	frames
-html/semantics/forms/input-change-event-properties.html	0/11	driver
+html/semantics/forms/input-change-event-properties.html	0/11 error	driver
 html/semantics/forms/resetting-a-form/reset-event.html	1/1
 html/semantics/forms/resetting-a-form/reset-form-2.html	1/1
 html/semantics/forms/resetting-a-form/reset-form-event-realm.html	0/1	frames
@@ -1431,7 +1431,7 @@ html/semantics/forms/textfieldselection/select-event.html	270/270
 html/semantics/forms/textfieldselection/selection-after-content-change.html	18/18
 html/semantics/forms/textfieldselection/selection-not-application-textarea.html	1/1
 html/semantics/forms/textfieldselection/selection-not-application.html	262/262
-html/semantics/forms/textfieldselection/selection-preserved-after-text-password-type-change.html	0/6	driver
+html/semantics/forms/textfieldselection/selection-preserved-after-text-password-type-change.html	0/6 error	driver
 html/semantics/forms/textfieldselection/selection-set-value-after-focus.html	0/1	driver
 html/semantics/forms/textfieldselection/selection-start-end-extra.html	11/11
 html/semantics/forms/textfieldselection/selection-start-end.html	45/45
@@ -1441,7 +1441,7 @@ html/semantics/forms/textfieldselection/setSelectionRange.html	1/1
 html/semantics/forms/textfieldselection/textfieldselection-setRangeText.html	88/88
 html/semantics/forms/textfieldselection/textfieldselection-setSelectionRange.html	49/49
 html/semantics/forms/the-button-element/active-onblur.html	0/1	driver
-html/semantics/forms/the-button-element/button-activate-keyup-prevented.html	0/1	driver
+html/semantics/forms/the-button-element/button-activate-keyup-prevented.html	0/1 error	driver
 html/semantics/forms/the-button-element/button-activate.html	0/1 error	frames
 html/semantics/forms/the-button-element/button-checkvalidity.html	1/1
 html/semantics/forms/the-button-element/button-click-resets-with-commandfor.html	3/3
@@ -1480,25 +1480,25 @@ html/semantics/forms/the-form-element/form-action-reflection.html	3/3
 html/semantics/forms/the-form-element/form-action-submission-with-base-url.html	0/3 error	frames
 html/semantics/forms/the-form-element/form-action-submission.html	0/3 error	frames
 html/semantics/forms/the-form-element/form-action.html	1/1
-html/semantics/forms/the-form-element/form-attribute-form-owner.html	3/4	shadow
+html/semantics/forms/the-form-element/form-attribute-form-owner.html	4/4
 html/semantics/forms/the-form-element/form-autocomplete.html	67/67
 html/semantics/forms/the-form-element/form-checkvalidity.html	1/1
-html/semantics/forms/the-form-element/form-elements-filter.html	1/2	frames
+html/semantics/forms/the-form-element/form-elements-filter.html	2/2
 html/semantics/forms/the-form-element/form-elements-form-owner.html	1/1
 html/semantics/forms/the-form-element/form-elements-interfaces-01.html	3/3
 html/semantics/forms/the-form-element/form-elements-matches.html	2/2
 html/semantics/forms/the-form-element/form-elements-nameditem-01.html	3/3
 html/semantics/forms/the-form-element/form-elements-nameditem-02.html	1/1
 html/semantics/forms/the-form-element/form-elements-sameobject.html	1/1
-html/semantics/forms/the-form-element/form-indexed-element-shadow.html	0/1	shadow
+html/semantics/forms/the-form-element/form-indexed-element-shadow.html	1/1
 html/semantics/forms/the-form-element/form-indexed-element.html	2/2
 html/semantics/forms/the-form-element/form-indexed-property-names.html	1/1
 html/semantics/forms/the-form-element/form-length.html	1/1
 html/semantics/forms/the-form-element/form-nameditem.html	13/17	names
 html/semantics/forms/the-form-element/form-requestsubmit.html	8/10 error	frames
 html/semantics/forms/the-input-element/button.html	5/5
-html/semantics/forms/the-input-element/change-set-value.html	1/2	driver
-html/semantics/forms/the-input-element/change-to-empty-value.html	0/1	driver
+html/semantics/forms/the-input-element/change-set-value.html	1/2 error	driver
+html/semantics/forms/the-input-element/change-to-empty-value.html	0/1 error	driver
 html/semantics/forms/the-input-element/checkable-active-onblur-with-click.html	1/7	driver
 html/semantics/forms/the-input-element/checkable-active-onblur.html	0/2	driver
 html/semantics/forms/the-input-element/checkable-active-space-key-being-disabled.html	0/2	driver
@@ -1506,13 +1506,13 @@ html/semantics/forms/the-input-element/checkable-active-space-key-prevented-defa
 html/semantics/forms/the-input-element/checkable-active-space-key-untrusted-event.html	2/2
 html/semantics/forms/the-input-element/checkbox-click-events.html	4/4
 html/semantics/forms/the-input-element/checkbox.html	6/6
-html/semantics/forms/the-input-element/click-user-gesture.html	0/14	driver
+html/semantics/forms/the-input-element/click-user-gesture.html	0/14 error	driver
 html/semantics/forms/the-input-element/clone.html	19/19
 html/semantics/forms/the-input-element/cloning-steps.html	68/68
 html/semantics/forms/the-input-element/color-attributes.window.html	0/2	newer
 html/semantics/forms/the-input-element/color.html	26/28	newer
 html/semantics/forms/the-input-element/color.window.html	24/196	newer
-html/semantics/forms/the-input-element/date-readonly-keyboard.html	0/1	driver
+html/semantics/forms/the-input-element/date-readonly-keyboard.html	0/1 error	driver
 html/semantics/forms/the-input-element/date.html	6/6
 html/semantics/forms/the-input-element/datetime-local-trailing-zeros.html	1/1
 html/semantics/forms/the-input-element/datetime-local-valueasdate.html	1/1
@@ -1520,8 +1520,8 @@ html/semantics/forms/the-input-element/datetime-local.html	17/17
 html/semantics/forms/the-input-element/datetime-weekmonth.html	14/14
 html/semantics/forms/the-input-element/datetime.html	21/21
 html/semantics/forms/the-input-element/default-type.html	72/72
-html/semantics/forms/the-input-element/defaultValue-clobbering.html	0/2	driver
-html/semantics/forms/the-input-element/email-set-value.html	0/1	driver
+html/semantics/forms/the-input-element/defaultValue-clobbering.html	0/2 error	driver
+html/semantics/forms/the-input-element/email-set-value.html	0/1 error	driver
 html/semantics/forms/the-input-element/email-value-idn.html	0/4	idna
 html/semantics/forms/the-input-element/email.html	8/8
 html/semantics/forms/the-input-element/files.html	24/24
@@ -1532,7 +1532,7 @@ html/semantics/forms/the-input-element/hidden.html	9/9
 html/semantics/forms/the-input-element/image-click-form-data.html	0/1 error	frames
 html/semantics/forms/the-input-element/image-width-height.html	0/32 error	svg
 html/semantics/forms/the-input-element/input-checkvalidity.html	1/1
-html/semantics/forms/the-input-element/input-disabled-fieldset-dynamic.html	0/1	driver
+html/semantics/forms/the-input-element/input-disabled-fieldset-dynamic.html	0/1 error	driver
 html/semantics/forms/the-input-element/input-height.html	1/1
 html/semantics/forms/the-input-element/input-labels.html	1/1
 html/semantics/forms/the-input-element/input-list.html	6/6
@@ -1567,25 +1567,25 @@ html/semantics/forms/the-input-element/input-valueasnumber-nan.html	1/1
 html/semantics/forms/the-input-element/input-valueasnumber-stepping.html	7/7
 html/semantics/forms/the-input-element/input-valueasnumber-typeerror.html	4/4
 html/semantics/forms/the-input-element/input-valueasnumber.html	66/66
-html/semantics/forms/the-input-element/input-whitespace.html	0/1	driver
+html/semantics/forms/the-input-element/input-whitespace.html	0/1 error	driver
 html/semantics/forms/the-input-element/input-width.html	1/1
 html/semantics/forms/the-input-element/input-willvalidate.html	1/1
-html/semantics/forms/the-input-element/maxlength-number.html	0/1	driver
+html/semantics/forms/the-input-element/maxlength-number.html	0/1 error	driver
 html/semantics/forms/the-input-element/maxlength.html	5/5
 html/semantics/forms/the-input-element/minlength.html	5/5
 html/semantics/forms/the-input-element/month.html	15/15
-html/semantics/forms/the-input-element/number-constraint-validation.html	2/5	driver
+html/semantics/forms/the-input-element/number-constraint-validation.html	0/5 error	driver
 html/semantics/forms/the-input-element/number-disabled.html	1/1
-html/semantics/forms/the-input-element/number-invalid-scientific-key-events.html	0/4	driver
+html/semantics/forms/the-input-element/number-invalid-scientific-key-events.html	0/4 error	driver
 html/semantics/forms/the-input-element/number-lang-change.html	2/2
 html/semantics/forms/the-input-element/number.html	34/34
-html/semantics/forms/the-input-element/password-delete-space.html	0/1	driver
+html/semantics/forms/the-input-element/password-delete-space.html	0/1 error	driver
 html/semantics/forms/the-input-element/password.html	5/5
 html/semantics/forms/the-input-element/pattern_attribute.html	4/4
 html/semantics/forms/the-input-element/pattern_attribute_v_flag.html	1/3	gap: <input pattern> supports set difference syntax assert_false: expected false got true
 html/semantics/forms/the-input-element/radio-click-events.html	4/4
-html/semantics/forms/the-input-element/radio-disconnected-group-owner.html	5/8	shadow
-html/semantics/forms/the-input-element/radio-double-activate-pseudo.html	0/1	driver
+html/semantics/forms/the-input-element/radio-disconnected-group-owner.html	6/8	shadow
+html/semantics/forms/the-input-element/radio-double-activate-pseudo.html	0/1 error	driver
 html/semantics/forms/the-input-element/radio-focus-navigation-checked.html	1/5	driver
 html/semantics/forms/the-input-element/radio-focus-navigation-disabled.html	0/1	driver
 html/semantics/forms/the-input-element/radio-focus-navigation-group-first-focus.html	0/1	driver
@@ -1610,9 +1610,9 @@ html/semantics/forms/the-input-element/selection-pointer.html	0/21	driver
 html/semantics/forms/the-input-element/selection-weekmonth.html	6/6
 html/semantics/forms/the-input-element/selection.html	42/42
 html/semantics/forms/the-input-element/show-picker-cross-origin-iframe.html	0/4 error	frames
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html	0/44	driver
-html/semantics/forms/the-input-element/show-picker-does-not-focus.html	0/22	driver
-html/semantics/forms/the-input-element/show-picker-user-gesture.html	0/63	driver
+html/semantics/forms/the-input-element/show-picker-disabled-readonly.html	0/44 error	driver
+html/semantics/forms/the-input-element/show-picker-does-not-focus.html	0/22 error	driver
+html/semantics/forms/the-input-element/show-picker-user-gesture.html	0/63 error	driver
 html/semantics/forms/the-input-element/telephone.html	13/13
 html/semantics/forms/the-input-element/text.html	18/18
 html/semantics/forms/the-input-element/time-2.html	17/17
@@ -1620,7 +1620,7 @@ html/semantics/forms/the-input-element/time-datalist-crash.html	1/1
 html/semantics/forms/the-input-element/time-focus-dynamic-value-change.html	1/1
 html/semantics/forms/the-input-element/time.html	32/32
 html/semantics/forms/the-input-element/type-change-file-to-text-crash.html	1/1
-html/semantics/forms/the-input-element/type-change-in-keypress-listener.html	0/1	driver
+html/semantics/forms/the-input-element/type-change-in-keypress-listener.html	0/1 error	driver
 html/semantics/forms/the-input-element/type-change-state-weekmonth.html	82/82
 html/semantics/forms/the-input-element/type-change-state.html	380/380
 html/semantics/forms/the-input-element/type-change-text-to-file-to-text.html	3/3
@@ -1683,8 +1683,8 @@ html/semantics/forms/the-select-element/customizable-select-multiple-popup/selec
 html/semantics/forms/the-select-element/customizable-select-multiple-popup/selectedcontent-multiple-updates.html	0/6	newer
 html/semantics/forms/the-select-element/customizable-select/base-appearance-inheritance.html	0/1	newer
 html/semantics/forms/the-select-element/customizable-select/button-in-popover.html	0/2	newer
-html/semantics/forms/the-select-element/customizable-select/checkmark-animation.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/nested-options.html	2/3	newer
+html/semantics/forms/the-select-element/customizable-select/checkmark-animation.html	0/1 error	newer
+html/semantics/forms/the-select-element/customizable-select/nested-options.html	2/3 error	newer
 html/semantics/forms/the-select-element/customizable-select/option-color-inheritance.html	1/1
 html/semantics/forms/the-select-element/customizable-select/option-disabled-invalid-nesting.html	1/1
 html/semantics/forms/the-select-element/customizable-select/option-disabled-optgroup-wrapper.html	3/3
@@ -1696,64 +1696,64 @@ html/semantics/forms/the-select-element/customizable-select/option-selectedness-
 html/semantics/forms/the-select-element/customizable-select/picker-icon-animation.html	0/1	newer
 html/semantics/forms/the-select-element/customizable-select/placeholder-label-option-wrapper.html	3/5	newer
 html/semantics/forms/the-select-element/customizable-select/select-accessibility-minimum-target-size.html	0/6	newer
-html/semantics/forms/the-select-element/customizable-select/select-anchor-regression.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/select-arrow-keys-picker-closed.optional.html	0/5	newer
+html/semantics/forms/the-select-element/customizable-select/select-anchor-regression.html	0/1 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-arrow-keys-picker-closed.optional.html	0/5 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-ask-for-reset-base-appearance.html	0/2	newer
 html/semantics/forms/the-select-element/customizable-select/select-base-appearance-computed-style.html	1/11	newer
 html/semantics/forms/the-select-element/customizable-select/select-button-behaviors.html	1/2	newer
 html/semantics/forms/the-select-element/customizable-select/select-click-drag-option.optional.html	0/3	newer
-html/semantics/forms/the-select-element/customizable-select/select-click-option-overlap.optional.html	0/2	newer
-html/semantics/forms/the-select-element/customizable-select/select-dialog-mode-focus.optional.html	0/2	newer
-html/semantics/forms/the-select-element/customizable-select/select-disabled.html	0/2	newer
-html/semantics/forms/the-select-element/customizable-select/select-events-2.optional.html	0/7	newer
+html/semantics/forms/the-select-element/customizable-select/select-click-option-overlap.optional.html	0/2 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-dialog-mode-focus.optional.html	0/2 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-disabled.html	0/2 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-events-2.optional.html	0/7 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-events.optional.html	0/2	newer
 html/semantics/forms/the-select-element/customizable-select/select-focus-visible-with-mouse.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/select-home-end-pagedown-pageup-detailed.optional.html	0/4	newer
-html/semantics/forms/the-select-element/customizable-select/select-home-end-pagedown-pageup.optional.html	0/4	newer
-html/semantics/forms/the-select-element/customizable-select/select-initial-focus-display-animation.html	0/1	newer
+html/semantics/forms/the-select-element/customizable-select/select-home-end-pagedown-pageup-detailed.optional.html	0/4 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-home-end-pagedown-pageup.optional.html	0/4 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-initial-focus-display-animation.html	0/1 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-inside-top-layer.html	0/4 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-iterate-before-beginning.optional.html	0/2	newer
-html/semantics/forms/the-select-element/customizable-select/select-keyboard-behavior.optional.html	0/10	newer
-html/semantics/forms/the-select-element/customizable-select/select-keyboard-focus-change-for-hidden-options.optional.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/select-mouse-behavior.html	0/8	newer
+html/semantics/forms/the-select-element/customizable-select/select-keyboard-behavior.optional.html	0/10 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-keyboard-focus-change-for-hidden-options.optional.html	0/1 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-mouse-behavior.html	0/8 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-mousedown-slot-mutation.optional.html	0/2	newer
 html/semantics/forms/the-select-element/customizable-select/select-multiple-removed.html	1/1
 html/semantics/forms/the-select-element/customizable-select/select-optgroup-arrow-keys.optional.html	0/1	newer
 html/semantics/forms/the-select-element/customizable-select/select-optgroup-tabindex-focus.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/select-option-arrow-scroll.optional.html	0/2	newer
+html/semantics/forms/the-select-element/customizable-select/select-option-arrow-scroll.optional.html	0/2 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-option-hover-styles.html	0/1	newer
 html/semantics/forms/the-select-element/customizable-select/select-options-id.html	3/3
-html/semantics/forms/the-select-element/customizable-select/select-pagedown-pageup-alternative.optional.html	0/3	newer
+html/semantics/forms/the-select-element/customizable-select/select-pagedown-pageup-alternative.optional.html	0/3 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-parsing.html	17/17
-html/semantics/forms/the-select-element/customizable-select/select-pick-option-dirtiness.html	0/2	newer
+html/semantics/forms/the-select-element/customizable-select/select-pick-option-dirtiness.html	0/2 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-pick-option-keydown.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/select-picker-animations.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/select-picker-exit-animation.html	0/1	newer
+html/semantics/forms/the-select-element/customizable-select/select-picker-animations.html	0/1 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-picker-exit-animation.html	0/1 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-picker-hover-active-pseudo.html	0/4	newer
 html/semantics/forms/the-select-element/customizable-select/select-picker-hover-after-picking.html	0/1	newer
 html/semantics/forms/the-select-element/customizable-select/select-picker-interactive-element-focus.optional.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/select-picker-option-animation-reopens.html	0/1	newer
+html/semantics/forms/the-select-element/customizable-select/select-picker-option-animation-reopens.html	0/1 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-picker-option-hover-while-dragging.optional.html	0/2	newer
-html/semantics/forms/the-select-element/customizable-select/select-picker-option-optgroup-client-rects.html	0/8	newer
+html/semantics/forms/the-select-element/customizable-select/select-picker-option-optgroup-client-rects.html	0/8 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-picker-pseudo-box-type.html	2/3	newer
-html/semantics/forms/the-select-element/customizable-select/select-picker-starting-style.html	0/1	newer
+html/semantics/forms/the-select-element/customizable-select/select-picker-starting-style.html	0/1 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-picker-user-modify.html	0/1	newer
 html/semantics/forms/the-select-element/customizable-select/select-pseudo-light-dismiss-invalidation.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/select-pseudo-open-display.html	0/2	newer
-html/semantics/forms/the-select-element/customizable-select/select-pseudo-open-move-remove.html	0/2	newer
-html/semantics/forms/the-select-element/customizable-select/select-pseudo-open-size.html	0/3	newer
+html/semantics/forms/the-select-element/customizable-select/select-pseudo-open-display.html	0/2 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-pseudo-open-move-remove.html	0/2 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-pseudo-open-size.html	0/3 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-pseudo-open-top-layer.html	0/4 error	newer
-html/semantics/forms/the-select-element/customizable-select/select-pseudo-open.html	0/2	newer
+html/semantics/forms/the-select-element/customizable-select/select-pseudo-open.html	0/2 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-size-change.html	1/1
-html/semantics/forms/the-select-element/customizable-select/select-synthetic-events.html	0/2	newer
-html/semantics/forms/the-select-element/customizable-select/select-tabindex-order.html	0/1	newer
+html/semantics/forms/the-select-element/customizable-select/select-synthetic-events.html	0/2 error	newer
+html/semantics/forms/the-select-element/customizable-select/select-tabindex-order.html	0/1 error	newer
 html/semantics/forms/the-select-element/customizable-select/select-value-selectedOption.html	9/11	newer
 html/semantics/forms/the-select-element/customizable-select/select-vertical-writing-mode-navigation.optional.html	0/8	newer
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-attribute-change.html	0/7	newer
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-clone-timing.html	0/7	newer
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-custom-element-reactions.html	0/6	newer
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-custom-element-registry.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/selectedcontent-does-not-clone-omitted-subtrees.html	2/3	newer
+html/semantics/forms/the-select-element/customizable-select/selectedcontent-does-not-clone-omitted-subtrees.html	3/3
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-insertion-removal.html	1/4	newer
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-list-box-pick.html	0/1	newer
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-movebefore.html	0/1	newer
@@ -1762,7 +1762,7 @@ html/semantics/forms/the-select-element/customizable-select/selectedcontent-nest
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-omits-scripts-frames-and-plugins.html	0/2	newer
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-option-insertion.html	1/10	newer
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-parser-adoption-agency.html	0/1	newer
-html/semantics/forms/the-select-element/customizable-select/selectedcontent-parser-removal-csp-strict-dynamic.html	5/8	newer
+html/semantics/forms/the-select-element/customizable-select/selectedcontent-parser-removal-csp-strict-dynamic.html	4/8	newer
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-parser-removal-script-runs-once.html	0/2	newer
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-parser-script-csp-strict-dynamic.html	1/1
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-parser-script-runs-once.html	0/1	newer
@@ -1788,7 +1788,7 @@ html/semantics/forms/the-select-element/select-multiple-resize-does-not-autoscro
 html/semantics/forms/the-select-element/select-multiple.html	3/3
 html/semantics/forms/the-select-element/select-named-getter.html	4/4
 html/semantics/forms/the-select-element/select-placeholder-label-option.html	4/4
-html/semantics/forms/the-select-element/select-pseudo-open-picker-hidden.html	0/4	driver
+html/semantics/forms/the-select-element/select-pseudo-open-picker-hidden.html	0/4 error	driver
 html/semantics/forms/the-select-element/select-remove.html	4/4
 html/semantics/forms/the-select-element/select-restore-invalid-option.html	0/1 error	driver
 html/semantics/forms/the-select-element/select-selectedOptions-and-selected.html	1/1
@@ -1797,7 +1797,7 @@ html/semantics/forms/the-select-element/select-selectedOptions-nesting.window.ht
 html/semantics/forms/the-select-element/select-selectedOptions.html	10/10
 html/semantics/forms/the-select-element/select-setcustomvalidity.html	1/1
 html/semantics/forms/the-select-element/select-setter-dirtiness.html	7/7
-html/semantics/forms/the-select-element/select-user-selection-dirtiness.html	0/4	driver
+html/semantics/forms/the-select-element/select-user-selection-dirtiness.html	0/4 error	driver
 html/semantics/forms/the-select-element/select-validity-attributes.html	3/3
 html/semantics/forms/the-select-element/select-validity-nested-options.html	4/6	newer
 html/semantics/forms/the-select-element/select-validity-option-descendants.html	3/4	newer
@@ -1805,16 +1805,16 @@ html/semantics/forms/the-select-element/select-validity.html	6/6
 html/semantics/forms/the-select-element/select-value.html	4/4
 html/semantics/forms/the-select-element/select-willvalidate-readonly-attribute.html	1/1
 html/semantics/forms/the-select-element/selected-index.html	14/14
-html/semantics/forms/the-select-element/show-picker-being-cv-hidden.html	0/1	driver
-html/semantics/forms/the-select-element/show-picker-being-rendered.html	0/1	driver
+html/semantics/forms/the-select-element/show-picker-being-cv-hidden.html	0/1 error	driver
+html/semantics/forms/the-select-element/show-picker-being-rendered.html	0/1 error	driver
 html/semantics/forms/the-select-element/show-picker-cross-origin-iframe.html	0/4 error	frames
 html/semantics/forms/the-select-element/show-picker-disabled.html	0/1	driver
-html/semantics/forms/the-select-element/show-picker-multiple.html	0/1	driver
-html/semantics/forms/the-select-element/show-picker-size.html	0/1	driver
-html/semantics/forms/the-select-element/show-picker-user-gesture.html	0/2	driver
-html/semantics/forms/the-textarea-element/change-to-empty-value.html	0/1	driver
+html/semantics/forms/the-select-element/show-picker-multiple.html	0/1 error	driver
+html/semantics/forms/the-select-element/show-picker-size.html	0/1 error	driver
+html/semantics/forms/the-select-element/show-picker-user-gesture.html	0/2 error	driver
+html/semantics/forms/the-textarea-element/change-to-empty-value.html	0/1 error	driver
 html/semantics/forms/the-textarea-element/cloning-steps.html	2/2
-html/semantics/forms/the-textarea-element/selection-after-whitespace-change.html	0/1	driver
+html/semantics/forms/the-textarea-element/selection-after-whitespace-change.html	0/1 error	driver
 html/semantics/forms/the-textarea-element/textarea-maxlength.html	5/5
 html/semantics/forms/the-textarea-element/textarea-minlength.html	5/5
 html/semantics/forms/the-textarea-element/textarea-placeholder-lineheight.html	1/2	layout
@@ -1842,23 +1842,23 @@ html/semantics/scripting-1/the-script-element/attr-script-fetchpriority.html	2/2
 html/semantics/scripting-1/the-script-element/change-src-attr-prepare-a-script.html	1/1
 html/semantics/scripting-1/the-script-element/changing-src.html	1/1
 html/semantics/scripting-1/the-script-element/classic-external-unknown-scheme.html	1/1
-html/semantics/scripting-1/the-script-element/css-module/charset-2.html	0/0 error	import
-html/semantics/scripting-1/the-script-element/css-module/charset-bom.html	0/0 error	import
-html/semantics/scripting-1/the-script-element/css-module/charset.html	0/0 error	import
-html/semantics/scripting-1/the-script-element/css-module/content-type-checking.html	0/6 error	import
+html/semantics/scripting-1/the-script-element/css-module/charset-2.html	0/1	import
+html/semantics/scripting-1/the-script-element/css-module/charset-bom.html	1/3	import
+html/semantics/scripting-1/the-script-element/css-module/charset.html	0/5	import
+html/semantics/scripting-1/the-script-element/css-module/content-type-checking.html	3/6	import
 html/semantics/scripting-1/the-script-element/css-module/cors-crossorigin-requests.html	0/3	frames
 html/semantics/scripting-1/the-script-element/css-module/credentials.sub.html	0/1 error	frames
-html/semantics/scripting-1/the-script-element/css-module/css-module-parse-error.html	0/3	import
+html/semantics/scripting-1/the-script-element/css-module/css-module-parse-error.html	1/3	import
 html/semantics/scripting-1/the-script-element/css-module/css-module-worker-test.html	0/3	workers
-html/semantics/scripting-1/the-script-element/css-module/import-css-module-basic.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/css-module/import-css-module-basic.html	3/5 error	import
 html/semantics/scripting-1/the-script-element/css-module/import-css-module-dynamic.html	1/2	import
-html/semantics/scripting-1/the-script-element/css-module/integrity.html	0/0 error	import
-html/semantics/scripting-1/the-script-element/css-module/load-error-events.html	0/8 error	import
-html/semantics/scripting-1/the-script-element/css-module/redirect-relative-urls.html	0/0 error	import
-html/semantics/scripting-1/the-script-element/css-module/redirect.html	0/3	import
+html/semantics/scripting-1/the-script-element/css-module/integrity.html	1/2	import
+html/semantics/scripting-1/the-script-element/css-module/load-error-events.html	8/8
+html/semantics/scripting-1/the-script-element/css-module/redirect-relative-urls.html	0/2	import
+html/semantics/scripting-1/the-script-element/css-module/redirect.html	3/3
 html/semantics/scripting-1/the-script-element/css-module/referrer-policies.sub.html	0/0 error	import
-html/semantics/scripting-1/the-script-element/css-module/relative-urls.html	0/0 error	import
-html/semantics/scripting-1/the-script-element/css-module/repeated-import.html	0/3	gap: CSS Module repeated imports assert_not_equals: Import should have attempted to fetch got disallowed value "0"
+html/semantics/scripting-1/the-script-element/css-module/relative-urls.html	0/1	import
+html/semantics/scripting-1/the-script-element/css-module/repeated-import.html	3/3
 html/semantics/scripting-1/the-script-element/css-module/script-element-css-src.html	1/1
 html/semantics/scripting-1/the-script-element/data-url.html	0/1 error	origin
 html/semantics/scripting-1/the-script-element/dynamically-created-defer-script.html	1/1
@@ -2307,7 +2307,7 @@ html/semantics/scripting-1/the-template-element/template-for/template-for-append
 html/semantics/scripting-1/the-template-element/template-for/template-for-body-scope.html	0/8 error	newer
 html/semantics/scripting-1/the-template-element/template-for/template-for-case-sensitive-dom-inserted.html	0/1	newer
 html/semantics/scripting-1/the-template-element/template-for/template-for-case-sensitive.html	0/1	newer
-html/semantics/scripting-1/the-template-element/template-for/template-for-complexity.html	0/3	newer
+html/semantics/scripting-1/the-template-element/template-for/template-for-complexity.html	1/3	newer
 html/semantics/scripting-1/the-template-element/template-for/template-for-cross-document-dynamic-markup-insertion.html	0/17	newer
 html/semantics/scripting-1/the-template-element/template-for/template-for-cross-document-pagehide-parser-document.html	0/5	newer
 html/semantics/scripting-1/the-template-element/template-for/template-for-duplicate-scope-and-mutations.html	0/6	newer
@@ -2357,10 +2357,10 @@ html/semantics/scripting-1/the-template-element/template-for/template-for-script
 html/semantics/scripting-1/the-template-element/template-for/template-for-shadow-nested.html	0/1	newer
 html/semantics/scripting-1/the-template-element/template-for/template-for-shadow-root.html	0/2	newer
 html/semantics/scripting-1/the-template-element/template-for/template-for-shadow.html	0/1	newer
-html/semantics/scripting-1/the-template-element/template-for/template-for-shadowrootmode-not-attached.html	0/8	newer
+html/semantics/scripting-1/the-template-element/template-for/template-for-shadowrootmode-not-attached.html	1/8	newer
 html/semantics/scripting-1/the-template-element/template-for/template-for-style-in-head.html	0/1	newer
 html/semantics/scripting-1/the-template-element/template-for/template-for-style.html	0/1	newer
-html/semantics/scripting-1/the-template-element/template-for/template-for-superseded-by-shadowrootmode.html	0/1	newer
+html/semantics/scripting-1/the-template-element/template-for/template-for-superseded-by-shadowrootmode.html	1/1
 html/semantics/scripting-1/the-template-element/template-for/template-for-supersedes-invalid-shadowrootmode.html	0/1	newer
 html/semantics/scripting-1/the-template-element/template-for/template-for-title.html	0/1	newer
 html/semantics/scripting-1/the-template-element/template-for/template-for-unclosed-content.html	0/10	newer
@@ -2380,8 +2380,8 @@ html/webappapis/microtask-queuing/queue-microtask-cross-realm-callback-report-ex
 html/webappapis/microtask-queuing/queue-microtask-exceptions.any.html	1/1
 html/webappapis/microtask-queuing/queue-microtask.any.html	5/5
 html/webappapis/microtask-queuing/queue-microtask.window.html	2/2
-html/webappapis/scripting/event-loops/document-without-browsing-context-parsing.window.html	3/8	xml
-html/webappapis/scripting/event-loops/document-without-browsing-context.window.html	5/7	nonce
+html/webappapis/scripting/event-loops/document-without-browsing-context-parsing.window.html	4/8	xml
+html/webappapis/scripting/event-loops/document-without-browsing-context.window.html	6/7	nonce
 html/webappapis/scripting/event-loops/microtask_after_raf.html	1/1
 html/webappapis/scripting/event-loops/microtask_after_script.html	1/1
 html/webappapis/scripting/event-loops/microtask_before_prepare_the_script_element-01.html	1/1
@@ -2589,8 +2589,8 @@ intersection-observer/scroll-margin-propagation.html	0/3 error	newer
 intersection-observer/scroll-margin-with-border-outline.html	0/1	newer
 intersection-observer/scroll-margin-zero.html	1/1
 intersection-observer/scroll-margin.html	0/1	newer
-intersection-observer/shadow-content.html	0/1	shadow
-intersection-observer/slotted-target.html	0/0 error	shadow
+intersection-observer/shadow-content.html	2/2
+intersection-observer/slotted-target.html	1/1
 intersection-observer/svg-clipped-rect-target.html	1/4	svg
 intersection-observer/svg-container-element.html	1/3	svg
 intersection-observer/svg-group-target.html	1/4	svg
@@ -2675,11 +2675,11 @@ intersection-observer/visibility-hidden.html	3/3
 intersection-observer/zero-area-element-hidden.html	2/2
 intersection-observer/zero-area-element-visible.html	2/2
 intersection-observer/zoom-scaled-target.html	1/2	layout
-resize-observer/calculate-depth-for-node.html	0/1	shadow
+resize-observer/calculate-depth-for-node.html	0/1 error	shadow
 resize-observer/callback-cross-realm-report-exception.html	0/0 error	frames
 resize-observer/change-layout-in-error.html	1/1
 resize-observer/entry-size-arrays-cached.html	0/1	gap: ResizeObserver entry arrays are cached promise_test: Unhandled rejection with value: object "TypeError: undefined is not a function"
-resize-observer/eventloop.html	2/3 error	shadow
+resize-observer/eventloop.html	5/5
 resize-observer/fragments.html	2/5	layout
 resize-observer/idlharness.window.html	49/49
 resize-observer/notify.html	7/9 error	animation
