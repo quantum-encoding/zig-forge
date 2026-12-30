@@ -77,6 +77,14 @@ pub const Loop = struct {
         try l.tasks.append(w.a, own);
     }
 
+    /// Call `f` once, `ms` from now.
+    pub fn after(l: *Loop, w: *World, f: Value, ms: f64) Error!void {
+        if (l.timers.items.len >= policy.limits.timers) return w.rt.throwRange("The page has too many timers", .{});
+        l.last_id += 1;
+        l.order += 1;
+        try l.timers.append(w.a, .{ .id = l.last_id, .due = w.host.now(w.host.ctx) + ms, .order = l.order, .every = null, .level = 1, .callback = f, .args = &.{} });
+    }
+
     fn soonest(l: *const Loop) ?usize {
         var best: ?usize = null;
         for (l.timers.items, 0..) |t, i| {

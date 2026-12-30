@@ -33,6 +33,17 @@ pub const Request = struct {
     /// `no_cors`: an answer of another origin may be there, but not read.
     mode: enum { cors, no_cors, same_origin } = .cors,
     redirect: enum { follow, @"error", manual } = .follow,
+
+    pub fn copy(r: *const Request, a: std.mem.Allocator) error{OutOfMemory}!Request {
+        var x = r.*;
+        x.url = try a.dupe(u8, r.url);
+        x.method = try a.dupe(u8, r.method);
+        const h = try a.alloc(Header, r.headers.len);
+        for (h, r.headers) |*to, from| to.* = .{ .name = try a.dupe(u8, from.name), .value = try a.dupe(u8, from.value) };
+        x.headers = h;
+        if (r.body) |b| x.body = try a.dupe(u8, b);
+        return x;
+    }
 };
 
 pub const Answer = struct {
@@ -47,6 +58,18 @@ pub const Answer = struct {
     body: []const u8 = "",
     /// Why there is no answer.
     failure: []const u8 = "",
+
+    pub fn copy(x: *const Answer, a: std.mem.Allocator) error{OutOfMemory}!Answer {
+        var y = x.*;
+        y.status_text = try a.dupe(u8, x.status_text);
+        y.url = try a.dupe(u8, x.url);
+        y.body = try a.dupe(u8, x.body);
+        y.failure = try a.dupe(u8, x.failure);
+        const h = try a.alloc(Header, x.headers.len);
+        for (h, x.headers) |*to, from| to.* = .{ .name = try a.dupe(u8, from.name), .value = try a.dupe(u8, from.value) };
+        y.headers = h;
+        return y;
+    }
 };
 
 pub const Level = enum { log, info, warn, @"error", debug };

@@ -357,7 +357,7 @@ fn img(rt: *Runtime, c: *const Call) Error!Value {
     const what: Img = @enumFromInt(c.native().magic);
     const v = w.view orelse return bind.number(0);
     _ = try v.fresh();
-    const picture = if (v.page.node_images.get(id)) |k| v.page.images.get(k) orelse null else null;
+    const picture = v.pictureOf(id);
     switch (what) {
         .naturalWidth => return bind.number(@as(f64, if (picture) |p| p.size()[0] else 0)),
         .naturalHeight => return bind.number(@as(f64, if (picture) |p| p.size()[1] else 0)),
@@ -372,7 +372,7 @@ fn img(rt: *Runtime, c: *const Call) Error!Value {
             const r = v.flatOf(id);
             return bind.number(@as(f64, if (what == .x) r.x else r.y));
         },
-        .complete => return bind.boolean(picture != null or w.doc.attr(id, "src") == null or w.ready == .complete),
+        .complete => return bind.boolean(w.doc.get(id).script.started or w.doc.attr(id, "src") == null),
         .currentSrc => {
             var arena: std.heap.ArenaAllocator = .init(w.a);
             defer arena.deinit();

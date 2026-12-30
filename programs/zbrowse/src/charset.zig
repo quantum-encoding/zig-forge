@@ -113,13 +113,71 @@ fn decode(gpa: Allocator, bytes_in: []const u8, encoding_in: []const u8) !Decode
     return .{ .text = try out.toOwnedSlice(gpa), .encoding = encoding };
 }
 
+/// Whether `decodeRaw` reads this encoding.
+pub fn isKnown(encoding: []const u8) bool {
+    if (std.mem.startsWith(u8, encoding, "utf-")) return true;
+    for (&tables.tables) |*t| if (std.mem.eql(u8, t.name, encoding)) return true;
+    return false;
+}
+
+/// Decode without looking for a byte-order mark and with line endings as they are. False when
+/// something in it was damaged and became U+FFFD.
+pub fn decodeRaw(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8, encoding: []const u8) !bool {
+    if (std.mem.eql(u8, encoding, "utf-8")) {
+        try utf8(gpa, out, bytes);
+        return std.unicode.utf8ValidateSlice(bytes);
+    }
+    if (std.mem.startsWith(u8, encoding, "utf-16")) {
+        const endian: std.builtin.Endian = if (std.mem.endsWith(u8, encoding, "be")) .big else .little;
+        try utf16(gpa, out, bytes, endian);
+        if (bytes.len % 2 != 0) return false;
+        var i: usize = 0;
+        while (i < bytes.len) : (i += 2) {
+            const u = std.mem.readInt(u16, bytes[i..][0..2], endian);
+            if (u & 0xf800 != 0xd800) continue;
+            if (u >= 0xdc00 or i + 4 > bytes.len or std.mem.readInt(u16, bytes[i + 2 ..][0..2], endian) & 0xfc00 != 0xdc00) return false;
+            i += 2;
+        }
+        return true;
+    }
+    for (&tables.tables) |*t| if (std.mem.eql(u8, t.name, encoding)) {
+        var whole = true;
+        for (bytes) |c| if (c < 0x80) try out.append(gpa, c) else {
+            if (t.high[c - 0x80] == 0xfffd) whole = false;
+            try appendCp(gpa, out, t.high[c - 0x80]);
+        };
+        return whole;
+    };
+    unreachable;
+}
+
+/// How many bytes at the end are the start of a character whose rest may still come.
+pub fn unfinished(encoding: []const u8, bytes: []const u8) usize {
+    if (std.mem.startsWith(u8, encoding, "utf-16")) {
+        const odd = bytes.len % 2;
+        const even = bytes[0 .. bytes.len - odd];
+        if (even.len < 2) return odd;
+        const last = std.mem.readInt(u16, even[even.len - 2 ..][0..2], if (std.mem.endsWith(u8, encoding, "be")) .big else .little);
+        return odd + @as(usize, if (last & 0xfc00 == 0xd800) 2 else 0);
+    }
+    if (!std.mem.eql(u8, encoding, "utf-8")) return 0;
+    for (1..@min(4, bytes.len + 1)) |n| {
+        const s = bytes[bytes.len - n ..];
+        if (s[0] & 0xc0 == 0x80) continue;
+        const n_all: usize = if (s[0] >= 0xf0) 4 else if (s[0] >= 0xe0) 3 else if (s[0] >= 0xc2) 2 else 1;
+        // Damaged before its end: nothing to wait for.
+        return if (n < n_all and s[0] <= 0xf4 and sequenceLength(s).len == n) n else 0;
+    }
+    return 0;
+}
+
 fn appendCp(gpa: Allocator, out: *std.ArrayList(u8), cp: u21) !void {
     var b: [4]u8 = undefined;
     const n = std.unicode.utf8Encode(cp, &b) catch return out.appendSlice(gpa, "\u{FFFD}");
     try out.appendSlice(gpa, b[0..n]);
 }
 
-fn utf8(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8) !void {
+pub fn utf8(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8) !void {
     if (std.unicode.utf8ValidateSlice(bytes)) return out.appendSlice(gpa, bytes);
     var i: usize = 0;
     while (i < bytes.len) {

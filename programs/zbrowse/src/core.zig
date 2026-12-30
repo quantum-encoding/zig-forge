@@ -31,6 +31,7 @@ pub const page = @import("page.zig");
 pub const script_policy = @import("script/policy.zig");
 pub const script_host = @import("script/host.zig");
 pub const script_engine = @import("script/engine.zig");
+pub const script_network = @import("script/network.zig");
 
 test {
     _ = dom;
@@ -66,6 +67,7 @@ test {
     _ = unicode;
     _ = script_policy;
     _ = script_host;
+    _ = script_network;
     _ = @import("script/tests.zig");
     _ = @import("layout/tests.zig");
     _ = @import("html/conformance_tests.zig");

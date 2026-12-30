@@ -30,9 +30,10 @@ pub const limits = struct {
     pub const font_bytes = 8 << 20;
     pub const document_ns = 30 * std.time.ns_per_s;
     pub const other_ns = 20 * std.time.ns_per_s;
+    pub const answer_bytes = 24 << 20;
 };
 
-pub const Kind = enum { document, sheet, image, font };
+pub const Kind = enum { document, sheet, image, font, script, data };
 
 pub const Failure = enum {
     bad_address,
@@ -254,6 +255,7 @@ pub const Fetcher = struct {
             .sheet => "text/css,*/*;q=0.1",
             .image => "image/webp,image/png,image/jpeg,image/svg+xml,image/gif;q=0.9,*/*;q=0.1",
             .font => "font/woff2,font/woff,font/ttf,*/*;q=0.1",
+            .script, .data => "*/*",
         });
         put(&headers, &n, "Accept-Language", "en");
         if (first) {
@@ -269,8 +271,91 @@ pub const Fetcher = struct {
                 .sheet => limits.sheet_bytes,
                 .image => limits.image_bytes,
                 .font => limits.font_bytes,
+                .script, .data => limits.answer_bytes,
             },
         });
+    }
+};
+
+// ---- for a page's scripts ---------------------------------------------------------------------------
+
+/// One request without what follows from its answer: redirects come back as answers. Whether the page
+/// may ask and what it may see is for the caller to say; the rules on addresses hold here as well.
+pub const Hop = struct {
+    url: []const u8,
+    method: []const u8,
+    /// Checked by the caller. Those the client sets itself are not among them.
+    headers: []const std.http.Header,
+    body: ?[]const u8 = null,
+    /// The page's own origin, which the user chose, so it may be on the local network.
+    trusted: bool = false,
+    secure_parent: bool = false,
+};
+
+pub const HopResult = union(enum) {
+    ok: struct { status: u16, headers: []const std.http.Header, body: []const u8 },
+    failed: Failure,
+};
+
+/// Send `h`. Everything in the result lives in `arena`.
+pub fn hop(f: *Fetcher, arena: Allocator, h: Hop) HopResult {
+    return hopOnce(f, arena, h) catch |e| .{ .failed = classify(e) };
+}
+
+fn hopOnce(f: *Fetcher, arena: Allocator, h: Hop) !HopResult {
+    var u = url_mod.parse(arena, h.url, null) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else .{ .failed = .bad_address };
+    if (!u.isHttp()) return .{ .failed = .refused_scheme };
+    const host = u.host orelse return .{ .failed = .bad_address };
+    if (host.len == 0) return .{ .failed = .bad_address };
+    if (std.mem.eql(u8, u.scheme, "http")) {
+        if (u.port == null and f.strict.applies(f.io, host)) u.scheme = "https" else if (h.secure_parent) return .{ .failed = .insecure_redirect };
+    }
+    const method = std.meta.stringToEnum(std.http.Method, h.method) orelse return .{ .failed = .bad_response };
+    var headers: std.ArrayList(std.http.Header) = .empty;
+    try headers.append(arena, .{ .name = "User-Agent", .value = user_agent });
+    for ([_]std.http.Header{ .{ .name = "Accept", .value = "*/*" }, .{ .name = "Accept-Language", .value = "en" } }) |d| {
+        const given = for (h.headers) |x| {
+            if (std.ascii.eqlIgnoreCase(x.name, d.name)) break true;
+        } else false;
+        if (!given) try headers.append(arena, d);
+    }
+    try headers.appendSlice(arena, h.headers);
+
+    var got: Received = .{ .arena = arena, .out = .init(arena) };
+    const receiver: hs.HttpClient.Receiver = .{ .ctx = &got, .head = Received.head };
+    const options: hs.HttpClient.RequestOptions = .{ .max_redirects = 0, .timeout_ns = f.time_limit orelse limits.other_ns, .max_stream_size = limits.answer_bytes };
+    const address = try u.requestString(arena);
+    f.client.address_policy = .public_only;
+    const done = f.client.requestStream(method, address, headers.items, h.body, receiver, options) catch |e| blk: {
+        if (e != error.SsrfBlocked) return e;
+        if (!h.trusted) return .{ .failed = .private_address };
+        f.client.address_policy = .default;
+        break :blk try f.client.requestStream(method, address, headers.items, h.body, receiver, options);
+    };
+    if (got.failed) return error.OutOfMemory;
+    if (std.mem.eql(u8, u.scheme, "https")) for (got.headers) |x| if (std.ascii.eqlIgnoreCase(x.name, "strict-transport-security")) f.strict.remember(f.gpa, f.io, host, x.value);
+    return .{ .ok = .{ .status = @intFromEnum(done.status), .headers = got.headers, .body = got.out.written() } };
+}
+
+const Received = struct {
+    arena: Allocator,
+    out: std.Io.Writer.Allocating,
+    headers: []const std.http.Header = &.{},
+    failed: bool = false,
+
+    fn head(r: *const hs.HttpClient.ResponseHead, ctx: ?*anyopaque) ?*std.Io.Writer {
+        const x: *Received = @ptrCast(@alignCast(ctx.?));
+        x.headers = copied(x.arena, r.headers) catch {
+            x.failed = true;
+            return null;
+        };
+        return &x.out.writer;
+    }
+
+    fn copied(a: Allocator, from: []const std.http.Header) ![]const std.http.Header {
+        const out = try a.alloc(std.http.Header, from.len);
+        for (out, from) |*to, x| to.* = .{ .name = try a.dupe(u8, x.name), .value = try a.dupe(u8, x.value) };
+        return out;
     }
 };
 

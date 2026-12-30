@@ -12,6 +12,8 @@ const bind = @import("bind.zig");
 const policy = @import("policy.zig");
 const host = @import("host.zig");
 const abort = @import("abort.zig");
+const loader = @import("loader.zig");
+const request = @import("request.zig");
 const address = @import("address.zig");
 const input = @import("input.zig");
 const window = @import("window.zig");
@@ -84,6 +86,12 @@ pub const World = struct {
     interrupt: ?*const fn (w: *World) bool = null,
     owner: ?*anyopaque = null,
     loop: Loop = .{},
+    net: request.Net = .{},
+    loader: loader.Loader = .{},
+    /// Scripts have made `script` elements that may still have to run.
+    loose_scripts: bool = false,
+    json_parse: ?*js.Object = null,
+    json_stringify: ?*js.Object = null,
     ready: Ready = .loading,
     /// The page's address, as `location` shows it.
     page_url: *const Url = &.{ .scheme = "about", .path = "blank", .is_opaque = true },
@@ -155,7 +163,7 @@ pub const World = struct {
         var seed: [4]u8 = undefined;
         h.random(h.ctx, &seed);
         const rt = try js.Runtime.create(gpa, .{
-            .host = .{ .ctx = w, .now = now, .tz_offset = if (h.zone != null) zone else null, .random = random, .interrupt = interrupted, .roots = roots, .marked = marked, .rejection = rejected },
+            .host = .{ .ctx = w, .now = now, .tz_offset = if (h.zone != null) zone else null, .random = random, .interrupt = interrupted, .roots = roots, .marked = marked, .rejection = rejected, .load_module = loader.get, .import_module = loader.import, .import_meta = loader.meta },
             .memory_limit = policy.limits.memory,
             .instruction_limit = policy.limits.task_work,
             .max_frames = policy.limits.calls,
@@ -179,6 +187,8 @@ pub const World = struct {
         w.window.listeners.deinit(w.a);
         w.selectors.deinit();
         w.loop.deinit(w);
+        w.net.deinit(w);
+        w.loader.deinit(w);
         w.history.deinit(w);
         w.input.deinit(w);
         const queries = w.queries;
@@ -403,6 +413,9 @@ pub const World = struct {
         w.window.trace(h);
         for (w.scripts.items) |s| h.visit(&s.source.cell);
         w.loop.trace(h);
+        w.net.trace(h);
+        w.loader.trace(h);
+        for ([_]?*js.Object{ w.json_parse, w.json_stringify }) |o| if (o) |x| h.visit(&x.cell);
         w.history.trace(h);
         for (w.singles.values) |o| if (o) |x| h.visit(&x.cell);
         if (w.implementation) |o| h.visit(&o.cell);
@@ -416,6 +429,7 @@ pub const World = struct {
         w.keepTree(h, 0);
         for (w.pins.items) |id| w.keepTree(h, id);
         for ([_]dom.Ref{ w.doc.focus, w.doc.hover, w.doc.active, w.current_script, w.input.pressed, w.input.armed }) |r| w.keepTree(h, w.doc.deref(r));
+        if (w.view) |v| for (v.loose.items) |r| w.keepTree(h, w.doc.deref(r));
         if (w.parser) |p| {
             const held = p.held();
             for (held.lists) |l| for (l) |id| w.keepTree(h, id);

@@ -148,8 +148,8 @@ pub fn write(w: *World, id: NodeId, itself: bool) Error![]u8 {
 }
 
 /// Parse `text` as the contents of `context`, an element, or of `body` when it is `none`. Gives a
-/// pinned fragment. Scripts in it never run.
-pub fn read(w: *World, text: []const u8, context: NodeId) Error!NodeId {
+/// pinned fragment. Scripts in it never run unless `scripts`.
+pub fn read(w: *World, text: []const u8, context: NodeId, scripts: bool) Error!NodeId {
     try w.rt.tick(text.len);
     // The parser wants LF line endings, as pages get them when they are decoded.
     const lf = try std.mem.replaceOwned(u8, w.a, text, "\r\n", "\n");
@@ -159,6 +159,9 @@ pub fn read(w: *World, text: []const u8, context: NodeId) Error!NodeId {
     defer arena.deinit();
     const c: parser.Context = if (context == dom.none) .{ .name = "body" } else .{ .ns = w.doc.get(context).ns, .name = w.doc.get(context).data };
     const d = try parser.parse(arena.allocator(), w.a, lf, .{ .context = c, .scripting = true, .max_nodes = w.doc.max_nodes });
+    if (!scripts) for (d.nodes.items) |*n| if (n.tag == .script) {
+        n.script.started = true;
+    };
     const f = try w.pin(try node.grow(w, w.doc.create(.{ .kind = .fragment })));
     var x = d.get(d.get(dom.Document.root).first).first;
     while (x != dom.none) : (x = d.get(x).next) {

@@ -346,7 +346,7 @@ pub const Params = struct {
     }
 
     /// Replace everything by what `s` says, `a=1&b=2`.
-    fn fill(p: *Params, s: []const u8) Error!void {
+    pub fn fill(p: *Params, s: []const u8) Error!void {
         _ = p.arena.reset(.free_all);
         p.list = .empty;
         const a = p.arena.allocator();

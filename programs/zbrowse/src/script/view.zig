@@ -17,6 +17,8 @@ const url_mod = @import("../url.zig");
 const data_url = @import("../data_url.zig");
 const decode = @import("../image/decode.zig");
 const page_mod = @import("../page.zig");
+const bind = @import("bind.zig");
+const events = @import("events.zig");
 const World = @import("world.zig").World;
 const Page = page_mod.Page;
 const NodeId = dom.NodeId;
@@ -54,6 +56,14 @@ pub const View = struct {
     pictures: std.StringHashMapUnmanaged(?[]const u8) = .empty,
 
     free_slots: std.ArrayList(usize) = .empty,
+    /// What was asked for and has come, or failed.
+    came: std.StringHashMapUnmanaged(bool) = .empty,
+    /// Pictures outside the page that are being loaded.
+    loose: std.ArrayList(dom.Ref) = .empty,
+    /// `World.version` as of the last scan.
+    scanned: ?u64 = null,
+    /// Sheets of the page still on their way, as of the last scan.
+    awaited: usize = 0,
 
     const Inline = struct { gen: u32, slot: usize, text: []u8, used: bool };
 
@@ -78,6 +88,32 @@ pub const View = struct {
         var b = v.pictures.keyIterator();
         while (b.next()) |k| v.gpa.free(k.*);
         v.pictures.deinit(v.gpa);
+        var c = v.came.keyIterator();
+        while (c.next()) |k| v.gpa.free(k.*);
+        v.came.deinit(v.gpa);
+        v.loose.deinit(v.gpa);
+    }
+
+    /// The sheet, picture or font at `url` has come, and been given to the page, or failed.
+    pub fn arrived(v: *View, url: []const u8, ok: bool) !void {
+        v.arrivals += 1;
+        v.scanned = null;
+        if (v.came.contains(url)) return;
+        const own = try v.gpa.dupe(u8, url);
+        errdefer v.gpa.free(own);
+        try v.came.put(v.gpa, own, ok);
+    }
+
+    pub fn keepLoose(v: *View, id: NodeId) !void {
+        const r = v.page.doc.ref(id);
+        for (v.loose.items) |x| if (std.meta.eql(x, r)) return;
+        if (v.loose.items.len < limits.addresses) try v.loose.append(v.gpa, r);
+    }
+
+    /// Whether a sheet the page has named so far is still to come.
+    pub fn awaitsSheets(v: *View) !bool {
+        if (v.scanned != v.world.version) try v.scan();
+        return v.awaited > 0;
     }
 
     pub fn resize(v: *View, o: page_mod.Options) void {
@@ -109,6 +145,8 @@ pub const View = struct {
         p.order.clearRetainingCapacity();
         p.node_images.clearRetainingCapacity();
         p.declares_dark = false;
+        v.scanned = v.world.version;
+        v.awaited = 0;
         var it = v.inline_sheets.valueIterator();
         while (it.next()) |x| x.used = false;
         if (p.used.bit_length > 0) v.noteCharacters();
@@ -118,15 +156,53 @@ pub const View = struct {
             if (n.kind != .element or n.ns != .html) continue;
             switch (n.tag) {
                 .style => if (try v.inlineSheet(id)) |slot| try p.order.append(a, slot),
-                .link => if (try v.link(id)) |slot| try p.order.append(a, slot),
+                .link => if (try v.link(id)) |slot| {
+                    try p.order.append(a, slot);
+                    const at = try p.sheets.items[slot].base.requestString(v.gpa);
+                    defer v.gpa.free(at);
+                    if (v.came.get(at)) |ok| try v.tell(id, ok) else v.awaited += 1;
+                },
                 .meta => if (std.ascii.eqlIgnoreCase(d.attr(id, "name") orelse "", "color-scheme")) {
                     if (std.ascii.findIgnoreCase(d.attr(id, "content") orelse "", "dark") != null) p.declares_dark = true;
                 },
-                .img, .input => if (try v.picture(id)) |key| try p.node_images.put(a, id, key),
+                .img, .input => if (try v.picture(id)) |key| {
+                    try p.node_images.put(a, id, key);
+                    if (v.arrivalOf(key)) |ok| try v.tell(id, ok);
+                },
                 else => {},
             }
         }
+        var i: usize = 0;
+        while (i < v.loose.items.len) {
+            const x = d.deref(v.loose.items[i]);
+            const key = if (x == dom.none or d.isConnected(x)) null else try v.picture(x);
+            if (key) |k| if (!d.get(x).script.started) if (v.arrivalOf(k)) |ok| try v.tell(x, ok);
+            if (key != null and !d.get(x).script.started) i += 1 else _ = v.loose.orderedRemove(i);
+        }
         try v.sweepSheets();
+    }
+
+    /// The picture an `img` shows or would show.
+    pub fn pictureOf(v: *const View, id: NodeId) ?@import("../image/image.zig").Image {
+        const key = v.pictures.get(v.page.doc.attr(id, "src") orelse return null) orelse return null;
+        return v.page.images.get(key orelse return null) orelse null;
+    }
+
+    /// Whether the picture came whole; null while it is on its way.
+    fn arrivalOf(v: *const View, key: []const u8) ?bool {
+        return if (data_url.is(key)) v.page.images.get(key).? != null else v.came.get(key);
+    }
+
+    /// Send `load` or `error` to an element whose file has come, once for each address.
+    fn tell(v: *View, id: NodeId, ok: bool) !void {
+        const n = v.page.doc.get(id);
+        if (n.script.started) return;
+        n.script.started = true;
+        const w = v.world;
+        const m = w.rt.heap.mark();
+        defer w.rt.heap.release(m);
+        const x = w.wrap(id) catch return error.OutOfMemory;
+        w.loop.post(w, .{ .run = sendArrival, .a = .{ .object = x.base.object }, .b = .{ .bool = ok } }) catch return error.OutOfMemory;
     }
 
     fn noteCharacters(v: *View) void {
@@ -392,3 +468,8 @@ pub const View = struct {
         return if (id < p.styles.of.len) p.styles.get(id) else null;
     }
 };
+
+fn sendArrival(w: *World, target: bind.js.Value, ok: bind.js.Value) bind.Error!void {
+    const e = try events.create(w, .Event, if (ok.bool) "load" else "error", .{});
+    _ = try events.dispatch(w, e, target.object);
+}

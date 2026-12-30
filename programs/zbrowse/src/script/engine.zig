@@ -16,7 +16,9 @@ const events = @import("events.zig");
 const host = @import("host.zig");
 const input = @import("input.zig");
 const interfaces = @import("interfaces.zig");
+const loader = @import("loader.zig");
 const policy = @import("policy.zig");
+const request = @import("request.zig");
 const window = @import("window.zig");
 const World = @import("world.zig").World;
 const View = @import("view.zig").View;
@@ -42,6 +44,8 @@ pub const Engine = struct {
     /// The decoded source, which the parser reads from while the page loads.
     source: []const u8,
     parsing: bool = false,
+    /// `DOMContentLoaded` has been sent.
+    content_told: bool = false,
     task_ms: f64,
     /// Real time when the running task began, and what all tasks before it took.
     began: f64 = 0,
@@ -102,26 +106,95 @@ pub const Engine = struct {
             interfaces.install(&e.world) catch return error.OutOfMemory;
         }
         try e.parser.init(&p.doc, a, gpa, e.source, .{ .max_nodes = page_mod.limits.max_nodes, .scripting = true });
-        defer e.parser.deinit();
         e.parsing = true;
+        errdefer if (e.parsing) e.parser.deinit();
         e.world.parser = &e.parser;
-        while (true) {
-            const step = e.parser.next() catch |x| switch (x) {
-                error.TooManyNodes => break,
-                error.OutOfMemory => return error.OutOfMemory,
-            };
-            e.world.version += 1;
-            switch (step) {
-                .end => break,
-                .script => |id| try e.found(id),
-            }
-        }
-        // Removing the mark before the events: what they ask for is no part of the parsing.
-        e.parsing = false;
-        e.world.parser = null;
-        e.become(.interactive);
-        e.task(EventTask{ .id = .Event, .kind = "DOMContentLoaded", .init = .{ .bubbles = true }, .document = true }, EventTask.run);
+        try e.proceed();
         return e;
+    }
+
+    /// Go on loading: build the tree and run the scripts whose turn it is, until one has to be waited
+    /// for or nothing is left. To be called when something the page asked for has come.
+    pub fn proceed(e: *Engine) error{OutOfMemory}!void {
+        const w = &e.world;
+        while (e.ended == null) {
+            var due: Due = .{ .e = e };
+            e.task(&due, Due.find);
+            if (due.wait) return;
+            if (due.did) continue;
+            if (e.parsing) {
+                if (try e.step()) |id| e.task(Found{ .id = id, .line = e.lineAfterTag(e.page.doc.get(id).pos) }, Found.run);
+            } else if (!e.content_told) {
+                e.content_told = true;
+                e.task(EventTask{ .id = .Event, .kind = "DOMContentLoaded", .init = .{ .bubbles = true }, .document = true }, EventTask.run);
+            } else return;
+        }
+        // Without its scripts the page is still there to be read.
+        while (e.parsing) _ = try e.step();
+        w.parser = null;
+    }
+
+    /// Runs the script whose turn it is, if there is one.
+    const Due = struct {
+        e: *Engine,
+        did: bool = false,
+        /// Nothing can go on before something comes.
+        wait: bool = false,
+
+        fn find(x: *Due, w: *World) bind.Error!void {
+            const l = &w.loader;
+            var next = try l.soon(w);
+            if (next == null) if (if (x.e.parsing) l.blocks() else l.deferred()) |s| {
+                // A script may measure what the sheets before it style.
+                x.wait = !try l.settled(w, s) or x.e.view.awaitsSheets() catch return error.OutOfMemory;
+                if (x.wait) return;
+                next = s;
+            };
+            x.did = next != null;
+            if (next) |s| try loader.execute(w, s);
+        }
+    };
+
+    const Found = struct {
+        id: NodeId,
+        line: u32,
+
+        fn run(f: Found, w: *World) bind.Error!void {
+            try loader.prepare(w, f.id, f.line);
+        }
+    };
+
+    /// One step of the parser. Gives the script it has come to the end of.
+    fn step(e: *Engine) error{OutOfMemory}!?NodeId {
+        const x: parser.Step = e.parser.next() catch |x| switch (x) {
+            error.TooManyNodes => .end,
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        e.world.version += 1;
+        switch (x) {
+            .script => |id| return id,
+            .end => {
+                // Before the events: what they ask for is no part of the parsing.
+                e.parsing = false;
+                e.world.parser = null;
+                e.parser.deinit();
+                e.become(.interactive);
+                return null;
+            },
+        }
+    }
+
+    /// The answer to request `id` of the page.
+    pub fn answer(e: *Engine, id: u32, x: *const host.Answer) error{OutOfMemory}!void {
+        const Came = struct {
+            id: u32,
+            x: *const host.Answer,
+            fn run(c: @This(), w: *World) bind.Error!void {
+                try request.answered(w, c.id, c.x);
+            }
+        };
+        e.task(Came{ .id = id, .x = x }, Came.run);
+        try e.proceed();
     }
 
     fn become(e: *Engine, r: World.Ready) void {
@@ -131,7 +204,7 @@ pub const Engine = struct {
 
     /// Everything the page named has come or failed.
     pub fn loaded(e: *Engine) void {
-        if (e.world.ready == .complete) return;
+        if (e.world.ready == .complete or !e.content_told or e.world.loader.busy()) return;
         e.become(.complete);
         e.task(EventTask{ .id = .Event, .kind = "load" }, EventTask.run);
         e.task(EventTask{ .id = .PageTransitionEvent, .kind = "pageshow" }, EventTask.run);
@@ -220,6 +293,7 @@ pub const Engine = struct {
 
     pub fn deinit(e: *Engine) void {
         const gpa = e.gpa;
+        if (e.parsing) e.parser.deinit();
         e.view.deinit();
         e.world.deinit();
         e.page.deinit();
@@ -279,47 +353,6 @@ pub const Engine = struct {
 
     // ---- scripts in the page --------------------------------------------------------------------------------
 
-    const Kind = enum { classic, module, data };
-
-    /// HTML §4.12.1.1, by `type` and `language`.
-    pub fn kindOf(d: *const dom.Document, id: NodeId) Kind {
-        const kind = d.attr(id, "type") orelse {
-            const l = d.attr(id, "language") orelse return .classic;
-            return if (l.len == 0 or isJavaScript("text/", l)) .classic else .data;
-        };
-        if (kind.len == 0) return .classic;
-        const t = std.mem.trim(u8, kind, " \t\n\x0c\r");
-        if (std.ascii.eqlIgnoreCase(t, "module")) return .module;
-        return if (isJavaScript("", t)) .classic else .data;
-    }
-
-    fn isJavaScript(prefix: []const u8, s: []const u8) bool {
-        for ([_][]const u8{
-            "application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript", "text/ecmascript",
-            "text/javascript",        "text/javascript1.0",     "text/javascript1.1",       "text/javascript1.2",       "text/javascript1.3",
-            "text/javascript1.4",     "text/javascript1.5",     "text/jscript",             "text/livescript",          "text/x-ecmascript",
-            "text/x-javascript",
-        }) |n| if (std.mem.startsWith(u8, n, prefix) and std.ascii.eqlIgnoreCase(n[prefix.len..], s)) return true;
-        return false;
-    }
-
-    /// The parser has come to the end of a script.
-    fn found(e: *Engine, id: NodeId) !void {
-        const d = &e.page.doc;
-        const kind = kindOf(d, id);
-        if (kind == .data or !d.isConnected(id)) return;
-        if (kind == .module or d.attr(id, "src") != null) {
-            e.page.has_script = true;
-            const what = if (kind == .module) "Script not run: modules are not supported yet" else "Script not run: scripts from files are not supported yet";
-            return e.host.post(e.host.ctx, .{ .log = .{ .level = .warn, .text = what, .line = @intCast(e.page.lineOf(d.get(id).pos)) } });
-        }
-        // Old pages keep scripts for old browsers behind these.
-        if (kind == .classic and d.attr(id, "nomodule") != null) return;
-        const source = try d.textContent(id, e.gpa);
-        defer e.gpa.free(source);
-        e.task(Inline{ .source = source, .id = id, .line = e.lineAfterTag(d.get(id).pos) }, Inline.run);
-    }
-
     /// The line of the page on which the content of the tag at `pos` begins.
     fn lineAfterTag(e: *Engine, pos: u32) u32 {
         if (pos == dom.no_pos) return 1;
@@ -333,19 +366,4 @@ pub const Engine = struct {
         }
         return @intCast(e.page.lineOf(@intCast(at)));
     }
-
-    const Inline = struct {
-        line: u32,
-        source: []const u8,
-        id: NodeId,
-
-        fn run(s: Inline, w: *World) bind.Error!void {
-            const outer = w.current_script;
-            w.current_script = w.doc.ref(s.id);
-            defer w.current_script = outer;
-            w.depth += 1;
-            defer w.depth -= 1;
-            _ = try w.runSource(s.source, "", s.line);
-        }
-    };
 };

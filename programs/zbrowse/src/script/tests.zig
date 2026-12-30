@@ -385,11 +385,20 @@ test "a thousand changes make one layout, and nothing changed makes none" {
 const Engine = @import("engine.zig").Engine;
 const policy = @import("policy.zig");
 
+const network = @import("network.zig");
+const Asked = struct { arena: std.heap.ArenaAllocator, request: host.Request };
+
 const Live = struct {
     fonts: *text.Fonts,
     engine: *Engine = undefined,
     log: std.ArrayList(u8) = .empty,
     clock: f64 = 0,
+    /// The server: what is at an address of the page's origin.
+    files: []const File = &.{},
+    asked: std.ArrayList(Asked) = .empty,
+
+    const File = struct { []const u8, []const u8, []const u8 };
+    const js_type = "text/javascript";
 
     fn open(html: []const u8) !*Live {
         return from(testing.allocator, html, "http://localhost:3000/", .this_computer);
@@ -412,6 +421,8 @@ const Live = struct {
     fn close(l: *Live) void {
         l.engine.deinit();
         l.fonts.deinit();
+        for (l.asked.items) |x| x.arena.deinit();
+        l.asked.deinit(testing.allocator);
         l.log.deinit(testing.allocator);
         testing.allocator.destroy(l);
     }
@@ -449,8 +460,84 @@ const Live = struct {
             .navigate => |x| try l.log.print(testing.allocator, "n:go {s}{s}\n", .{ x.url, if (x.replace) " instead" else "" }),
             .address => |x| try l.log.print(testing.allocator, "a:{t} {s}\n", .{ x.how, x.url }),
             .go => |n| try l.log.print(testing.allocator, "a:beyond {d}\n", .{n}),
+            .ask => |x| {
+                var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+                errdefer arena.deinit();
+                const own = try x.copy(arena.allocator());
+                try l.asked.append(testing.allocator, .{ .arena = arena, .request = own });
+            },
+            .cancel => |id| {
+                for (l.asked.items, 0..) |x, i| if (x.request.id == id) {
+                    x.arena.deinit();
+                    _ = l.asked.orderedRemove(i);
+                    break;
+                };
+                try l.log.print(testing.allocator, "c:cancelled\n", .{});
+            },
             else => {},
         }
+    }
+
+    fn serve(html: []const u8, files: []const File) !*Live {
+        const l = try open(html);
+        l.files = files;
+        try l.finish();
+        return l;
+    }
+
+    /// Answer request `i` of those waiting.
+    fn answer(l: *Live, i: usize) !void {
+        var x = l.asked.orderedRemove(i);
+        defer x.arena.deinit();
+        const a = x.arena.allocator();
+        const reply = try network.answer(a, .{ .ctx = l, .send = send }, l.engine.world.page_url, policy.rules, x.request);
+        try l.engine.answer(x.request.id, &reply);
+    }
+
+    /// Answer everything, in order, until nothing is left to do.
+    fn finish(l: *Live) !void {
+        var n: usize = 0;
+        while (n < 200) : (n += 1) {
+            l.run();
+            for (l.engine.page.takeWants()) |w| {
+                if (w.kind == .sheet) try l.engine.page.giveSheet(w.slot, l.fileAt(w.url), "text/css");
+                if (w.kind == .image) l.engine.page.giveImage(w.url, null);
+                try l.engine.view.arrived(w.url, l.fileAt(w.url) != null);
+            }
+            if (l.asked.items.len > 0) {
+                try l.answer(0);
+                continue;
+            }
+            try l.engine.proceed();
+            _ = try l.engine.view.fresh();
+            if (l.engine.page.wants.items.len + l.asked.items.len > 0) continue;
+            const was = l.engine.world.ready;
+            l.engine.loaded();
+            if (was == l.engine.world.ready and l.engine.wait() == null) return;
+            if (was == l.engine.world.ready) return;
+        }
+    }
+
+    fn fileAt(l: *Live, url: []const u8) ?[]const u8 {
+        for (l.files) |f| if (std.mem.endsWith(u8, url, f[0])) return f[1];
+        return null;
+    }
+
+    fn send(ctx: *anyopaque, a: std.mem.Allocator, h: network.Hop) error{OutOfMemory}!network.Raw {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        if (std.mem.endsWith(u8, h.url, "/echo")) {
+            var out: std.ArrayList(u8) = .empty;
+            try out.print(a, "{s}", .{h.method});
+            for (h.headers) |x| try out.print(a, " {s}={s}", .{ x.name, x.value });
+            if (h.body) |b| try out.print(a, " [{s}]", .{b});
+            const list = try a.dupe(host.Header, &.{ .{ .name = "Content-Type", .value = "text/plain" }, .{ .name = "X-One", .value = "1" }, .{ .name = "x-one", .value = "2" } });
+            return .{ .status = 200, .body = out.items, .headers = list };
+        }
+        for (l.files) |f| if (std.mem.endsWith(u8, h.url, f[0])) {
+            const list = try a.dupe(host.Header, &.{.{ .name = "Content-Type", .value = f[2] }});
+            return .{ .status = 200, .body = f[1], .headers = list };
+        };
+        return .{ .status = 404, .body = "none" };
     }
 
     fn rectOf(l: *Live, id: []const u8) !@import("view.zig").Rect {
@@ -510,7 +597,7 @@ test "scripts run as the parser reaches them, and the page is drawn as they left
         \\nothing.here;</script><script>console.log('still')</script><script src=x.js></script>
     );
     defer l.close();
-    try testing.expectEqualStrings("l2:true null\nl4:2 DIV null SCRIPT\ne6:Uncaught ReferenceError: nothing is not defined\nl6:still\nw6:Script not run: scripts from files are not supported yet\n", l.log.items);
+    try testing.expectEqualStrings("l2:true null\nl4:2 DIV null SCRIPT\ne6:Uncaught ReferenceError: nothing is not defined\nl6:still\n", l.log.items);
     try testing.expectEqual(@as(f32, 70), try l.heightOf("a"));
     try testing.expectEqual(@as(f32, 10), try l.heightOf("b"));
 }
@@ -754,7 +841,7 @@ test "a page cannot fill the memory with addresses, or leave for other schemes" 
     );
     defer l.close();
     const s = try l.plain();
-    try testing.expect(std.mem.endsWith(u8, s, "SecurityError true|Only http and https addresses are opened|Only http and https addresses are opened|Cookie not set: cookies are not supported|true undefined undefined|"));
+    try testing.expect(std.mem.endsWith(u8, s, "SecurityError true|Only http and https addresses are opened|Only http and https addresses are opened|Cookie not set: cookies are not supported|true undefined function|"));
 }
 
 test "URL and URLSearchParams" {
@@ -776,4 +863,128 @@ test "windows: media queries, sizes, and the objects there is one of" {
     try l.expect("false false true true true true 3 v|");
     l.engine.resize(.{ .width = 600, .height = 300 });
     try l.expect("resize 600|change true true (min-width: 500px)|");
+}
+
+test "scripts from files: the order of blocking, defer, async and inserted ones" {
+    const l = try Live.serve("<!doctype html>" ++ to_console ++
+        \\<script>document.addEventListener('readystatechange', () => log(document.readyState)); document.addEventListener('DOMContentLoaded', () => log('content')); onload = () => log('load');
+        \\addEventListener('error', e => log('window', e.message, e.filename, e.lineno))</script>
+        \\<script src=defer.js defer onload="log('defer loaded')"></script><script src=block.js></script><script>log('inline', typeof fromBlock)</script>
+        \\<script src=missing.js onerror="log('missing', event.type)"></script><script src=bad.js></script><script src="http://localhost:3001/x.js"></script><script src="https://cdn.example/x.js"></script>
+        \\<script>for (const n of ['one', 'two']) { const s = document.createElement('script'); s.src = n + '.js'; s.async = false; s.onload = () => log(n, 'loaded'); document.head.append(s); log(s.async) }
+        \\const i = document.createElement('script'); i.textContent = "log('at once', document.currentScript === i)"; document.head.append(i); log('after');
+        \\const h = document.createElement('div'); h.innerHTML = '<script>log("never")<\/script>'; document.head.append(h.firstChild)</script><p id=p>end</p>
+        \\<script nomodule>log('never')</script><script type=text/template>log('never')</script><script src=image.js></script>
+    , &.{
+        .{ "/defer.js", "log('defer', !!document.getElementById('p'), document.currentScript.src)", Live.js_type },
+        .{ "/block.js", "var fromBlock = 1; log('block', document.getElementById('p'))", Live.js_type },
+        .{ "/bad.js", "\nlog('bad');\nnowhere()", Live.js_type },
+        .{ "/one.js", "log('one')", Live.js_type },
+        .{ "/two.js", "log('two')", Live.js_type },
+        .{ "/image.js", "log('never')", "image/png" },
+    });
+    defer l.close();
+    try l.expect("block null|inline number|Script not loaded: There is no such file: http://localhost:3000/missing.js|missing error|bad|window Uncaught ReferenceError: nowhere is not defined http://localhost:3000/bad.js 3|" ++
+        "Uncaught ReferenceError: nowhere is not defined|Script not loaded: Scripts are loaded only from the page's own origin: http://localhost:3001/x.js|Script not loaded: Scripts are loaded only from the page's own origin: https://cdn.example/x.js|" ++
+        "false|false|at once true|after|one|one loaded|two|two loaded|Script not loaded: The answer is not a script: http://localhost:3000/image.js|interactive|defer true http://localhost:3000/defer.js|defer loaded|content|complete|load|");
+}
+
+test "modules: graphs, cycles, import(), import.meta, import maps and what fails" {
+    const l = try Live.serve("<!doctype html>" ++ to_console ++
+        \\<script type=importmap>{"imports": {"lib": "/vendor/lib.js", "pkg/": "/pkg/"}}</script>
+        \\<script type=module>import { a, count } from './a.js'; import lib from 'lib'; import x from 'pkg/x.js'; log('main', a, count(), lib, x, import.meta.url, document.currentScript, typeof this, import.meta.resolve('./q.js'));
+        \\import('./lazy.js').then(m => log('lazy', m.default, m.meta)); import('./none.js').catch(e => log('none', e.name)); import('bare').catch(e => log(e.name, e.message)); import('./syntax.js').catch(e => log(e.name));
+        \\import('./deep.js').catch(e => log('deep', e.name)); import('https://cdn.example/m.js').catch(e => log('cdn', e.name)); const again = await import('./a.js'); log('same', again.a === a, again.count())</script>
+        \\<script type=module src=b.js></script><script type=module>import { missing } from './a.js'</script><script type=module>log('broken'</script><script type=module src=css.js onerror="log('no type')"></script>
+        \\<script>log('classic'); import('./a.js').then(m => log('from classic', m.count()))</script><script type=module async>log('async')</script>
+    , &.{
+        .{ "/a.js", "import { b } from './b.js'; let n = 0; export const a = 'a' + b(); export function count() { return ++n } log('a runs')", Live.js_type },
+        .{ "/b.js", "import { a } from './a.js'; export function b() { return 'b' } log('b runs'); export const late = () => a", Live.js_type },
+        .{ "/vendor/lib.js", "export default 'library'", Live.js_type },
+        .{ "/pkg/x.js", "export { default } from '../vendor/lib.js'", Live.js_type },
+        .{ "/lazy.js", "export default await new Promise(r => setTimeout(r, 0, 'later')); export const meta = import.meta.url", Live.js_type },
+        .{ "/syntax.js", "export const", Live.js_type },
+        .{ "/deep.js", "import './none.js'", Live.js_type },
+        .{ "/css.js", "body {}", "text/css" },
+    });
+    defer l.close();
+    const s = try l.plain();
+    for ([_][]const u8{
+        "|main ab 2 library library http://localhost:3000/ null undefined http://localhost:3000/q.js|", "|same true 3|", "|from classic 1|", "|lazy later http://localhost:3000/lazy.js|", "|none TypeError|",
+        "|TypeError Failed to resolve module specifier \"bare\"|", "|SyntaxError|", "|deep TypeError|", "|cdn TypeError|", "|no type|", "|async|", "|Uncaught SyntaxError",
+    }) |x| if (std.mem.indexOf(u8, s, x) == null) {
+        std.debug.print("missing {s} in\n{s}\n", .{ x, s });
+        return error.TestUnexpectedResult;
+    };
+    // Each runs once, those imported first.
+    try testing.expect(std.mem.indexOf(u8, s, "b runs|a runs|") != null);
+    try testing.expectEqual(1, std.mem.count(u8, s, "a runs"));
+}
+
+test "fetch: requests, answers, bodies, and what is refused" {
+    const l = try Live.serve("<!doctype html>" ++ to_console ++
+        \\<script>(async () => {
+        \\  let r = await fetch('/data.json'); log(r.status, r.ok, r.type, r.url, r.headers.get('CONTENT-type'), JSON.stringify(await r.json()), r.bodyUsed); try { await r.text() } catch (e) { log(e.name) }
+        \\  r = await fetch('/nothing'); log(r.status, r.ok, await r.clone().text(), await r.text());
+        \\  r = await fetch('echo', { method: 'post', headers: { 'X-A': 'b', Cookie: 'x' }, body: JSON.stringify({ a: 1 }) }); log(await r.text(), r.headers.get('x-one'), [...r.headers].join(';'));
+        \\  r = await fetch('echo', { method: 'PUT', body: new URLSearchParams({ q: 'a b' }) }); log(await r.text());
+        \\  const f = new FormData(); f.append('n', 'v'); f.append('f', new File(['data'], 'a"b.txt', { type: 'text/plain' }));
+        \\  r = await fetch('echo', { method: 'POST', body: f }); log((await r.text()).replace(/-+zbrowse\w+/g, 'B').replace(/\r\n/g, '/'));
+        \\  r = await fetch('data:text/plain;base64,aGk='); log(await r.text(), r.headers.get('content-type'));
+        \\  for (const x of ['http://localhost:3001/', 'http://10.0.0.1/', 'file:///etc/passwd', 'http://', 'https://api.example/']) try { await fetch(x); log('no') } catch (e) { log(e.name) }
+        \\  try { await fetch('/', { method: 'TRACE' }) } catch (e) { log(e.name) } try { await fetch('/', { headers: { 'a b': 'c' } }) } catch (e) { log(e.name) } try { new Headers({ a: 'b\nc' }) } catch (e) { log(e.name) }
+        \\  r = await fetch('/data.json'); const rd = r.body.getReader(); let n = 0; for (;;) { const { value, done } = await rd.read(); if (done) break; n += value.length } log('read', n, r.bodyUsed);
+        \\  r = await fetch('/data.json'); n = 0; for await (const c of r.body) n += c.length; log('iterated', n);
+        \\  log(new TextDecoder().decode(await new Response(new ReadableStream({ start(c) { for (const s of ['a', 'b']) c.enqueue(new TextEncoder().encode(s)); c.close() } })).arrayBuffer()));
+        \\  const c = new AbortController(); const p = fetch('/data.json', { signal: c.signal }); c.abort(); try { await p } catch (e) { log(e.name, e instanceof DOMException) }
+        \\})().catch(e => log('failed', e, e.stack))</script>
+    , &.{.{ "/data.json", "{\"a\": [1]}", "application/json" }});
+    defer l.close();
+    try l.expect("200 true basic http://localhost:3000/data.json application/json {\"a\":[1]} true|TypeError|404 false none none|" ++
+        "POST X-A=b Content-Type=text/plain;charset=UTF-8 Origin=http://localhost:3000 [{\"a\":1}] 1, 2 content-type,text/plain;x-one,1, 2|" ++
+        "PUT Content-Type=application/x-www-form-urlencoded;charset=UTF-8 Origin=http://localhost:3000 [q=a+b]|" ++
+        "POST Content-Type=multipart/form-data; boundary=B Origin=http://localhost:3000 [B/Content-Disposition: form-data; name=\"n\"//v/B/Content-Disposition: form-data; name=\"f\"; filename=\"a%22b.txt\"/Content-Type: text/plain//data/B--/]|" ++
+        "hi text/plain|Request failed: This address is not one the page may ask: http://localhost:3001/|TypeError|Request failed: This address is not one the page may ask: http://10.0.0.1/|TypeError|" ++
+        "Request failed: This address is not one the page may ask: file:///etc/passwd|TypeError|TypeError|Request failed: The other origin does not let this page read the answer: https://api.example/|TypeError|" ++
+        "TypeError|TypeError|TypeError|read 10 true|iterated 10|ab|cancelled|AbortError true|");
+}
+
+test "XMLHttpRequest" {
+    const l = try Live.serve("<!doctype html>" ++ to_console ++
+        \\<script>const x = new XMLHttpRequest(); for (const k of ['readystatechange', 'loadstart', 'progress', 'load', 'loadend', 'error', 'abort', 'timeout']) x.addEventListener(k, e => log(k, x.readyState, e.loaded ?? ''));
+        \\x.open('GET', '/data.json'); x.responseType = 'json'; x.send(); let n = 0;
+        \\x.onloadend = () => { if (n++) return; log(x.status, x.response.a[0], x.response === x.response, x.getResponseHeader('content-type'), x.getAllResponseHeaders().trim()); x.open('POST', 'echo'); x.responseType = ''; x.setRequestHeader('A', '1'); x.setRequestHeader('a', '2'); x.send('body'); x.onload = () => { log(x.responseText);
+        \\x.open('GET', '/data.json'); x.send(); x.abort(); log(x.readyState, x.status); try { x.open('GET', '/', false) } catch (e) { log(e.name) } } }</script>
+    , &.{.{ "/data.json", "{\"a\": [1]}", "application/json" }});
+    defer l.close();
+    try l.expect("readystatechange 1 |loadstart 1 0|readystatechange 2 |readystatechange 3 |progress 3 10|readystatechange 4 |load 4 10|loadend 4 10|200 1 true application/json content-type: application/json|" ++
+        "readystatechange 1 |loadstart 1 0|readystatechange 2 |readystatechange 3 |progress 3 85|readystatechange 4 |load 4 85|POST A=1, 2 Content-Type=text/plain;charset=UTF-8 Origin=http://localhost:3000 [body]|" ++
+        "readystatechange 1 |loadstart 1 0|cancelled|readystatechange 4 |abort 4 0|loadend 4 0|0 0|NotSupportedError|");
+}
+
+test "sheets and pictures tell when they are there, and scripts wait for sheets" {
+    const l = try Live.serve("<!doctype html>" ++ to_console ++
+        \\<link rel=stylesheet href=a.css onload="log('a')"><p id=p>x</p><script>log(getComputedStyle($('p')).color)</script>
+        \\<script>const k = document.createElement('link'); k.rel = 'stylesheet'; k.href = 'b.css'; k.onload = () => log('b', getComputedStyle($('p')).color); document.head.append(k);
+        \\const m = document.createElement('link'); m.rel = 'stylesheet'; m.href = 'none.css'; m.onerror = () => log('none'); document.head.append(m);
+        \\const i = new Image(); i.onerror = () => log('picture', i.complete); i.src = 'x.png'; log(i.complete); const d = new Image(); d.onload = () => log('data', d.naturalWidth); d.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'</script>
+    , &.{ .{ "/a.css", "p { color: rgb(1, 2, 3) }", "text/css" }, .{ "/b.css", "p { color: rgb(4, 5, 6) }", "text/css" } });
+    defer l.close();
+    const s = try l.plain();
+    for ([_][]const u8{ "rgb(1, 2, 3)|", "a|", "b rgb(4, 5, 6)|", "none|", "false|", "picture true|", "data 1|" }) |x| if (std.mem.indexOf(u8, s, x) == null) {
+        std.debug.print("missing {s} in\n{s}\n", .{ x, s });
+        return error.TestUnexpectedResult;
+    };
+}
+
+test "text and bytes: encoders, decoders, blobs, base64, random" {
+    const p = try Page.open("<!doctype html>", false);
+    defer p.close();
+    try p.run("[...new TextEncoder().encode('a\\u20ac')].join() + ' ' + JSON.stringify(new TextEncoder().encodeInto('\\u20ac\\u20ac', new Uint8Array(4)))", "97,226,130,172 {\"read\":1,\"written\":3}");
+    try p.run("var d = new TextDecoder(); d.decode(new Uint8Array([0xe2, 0x82]), { stream: true }) + '|' + d.decode(new Uint8Array([0xac, 0xff]))", "|\u{20ac}\u{fffd}");
+    try p.run("(() => { try { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xff])) } catch (e) { return e.name } })() + new TextDecoder('latin1').encoding + new TextDecoder('utf-16le').decode(new Uint8Array([0x41, 0]))", "TypeErrorwindows-1252A");
+    try p.run("[btoa('hi\\xff'), atob(' aGn/ '), atob('YQ'), (() => { try { btoa('\\u20ac') } catch (e) { return e.name } })(), (() => { try { atob('a') } catch (e) { return e.name } })()].join()", "aGn/,hi\u{ff},a,InvalidCharacterError,InvalidCharacterError");
+    try p.run("var b = new Blob(['ab', new Uint8Array([99]), new Blob(['d'])], { type: 'Text/X' }); [b.size, b.type, b.slice(1, -1).size, new File(['x'], 'n').name, b instanceof Blob].join()", "4,text/x,2,n,true");
+    try p.run("/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID()) + ',' + crypto.getRandomValues(new Uint8Array(32)).some(x => x)", "true,true");
+    try p.run("var f = new FormData(); f.append('a', 1); f.append('a', 2); f.set('b', 3); f.set('a', 4); JSON.stringify([...f])", "[[\"a\",\"4\"],[\"b\",\"3\"]]");
 }

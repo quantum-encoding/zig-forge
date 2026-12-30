@@ -7,10 +7,14 @@ const core = @import("zbrowse_core");
 const host = core.script_host;
 const policy = core.script_policy;
 const Engine = core.script_engine.Engine;
+const fetch = @import("../net/fetch.zig");
+const Session = @import("../agent/session.zig").Session;
 const describe = @import("../agent/describe.zig");
 const onBigStack = @import("../bigstack.zig").run;
 
 pub const Line = struct { level: host.Level, line: u32, text: []const u8 };
+
+pub const Asked = struct { arena: std.heap.ArenaAllocator, request: host.Request };
 
 pub const Live = struct {
     gpa: Allocator,
@@ -19,6 +23,8 @@ pub const Live = struct {
     /// For what is kept of the messages.
     arena: std.heap.ArenaAllocator,
     lines: std.ArrayList(Line) = .empty,
+    /// Requests of the page that are to be sent, each from an arena of its own.
+    asks: std.ArrayList(Asked) = .empty,
     began: std.Io.Timestamp,
     /// How far the page's clock was moved ahead of the real one, and how far it may be.
     ahead: f64 = 0,
@@ -50,6 +56,8 @@ pub const Live = struct {
     /// Closes the page as well.
     pub fn deinit(l: *Live) void {
         l.engine.deinit();
+        for (l.asks.items) |x| x.arena.deinit();
+        l.asks.deinit(l.gpa);
         l.arena.deinit();
         const gpa = l.gpa;
         gpa.destroy(l);
@@ -66,10 +74,13 @@ pub const Live = struct {
     pub fn settle(l: *Live) error{OutOfMemory}!bool {
         const e = l.engine;
         const was = [2]u64{ e.world.version, e.view.arrivals };
+        try e.proceed();
+        if (l.asks.items.len > 0) return true;
         e.loaded();
         const frame_ms = 1000.0 / 60.0;
         var next_frame = now(l) + frame_ms;
         while (e.ended == null) {
+            if (l.asks.items.len > 0) return true;
             if (e.turn()) continue;
             const wait = e.wait();
             const to_frame: ?f64 = if (e.wantsFrame()) @max(0, next_frame - now(l)) else null;
@@ -88,9 +99,9 @@ pub const Live = struct {
         return spent(ctx) + of(ctx).ahead;
     }
 
-    /// Something the page asked for has come.
-    pub fn arrived(l: *Live) void {
-        l.engine.view.arrivals += 1;
+    /// A sheet, picture or font the page asked for has come, or failed.
+    pub fn arrived(l: *Live, url: []const u8, ok: bool) !void {
+        try l.engine.view.arrived(url, ok);
     }
 
     fn of(ctx: *anyopaque) *Live {
@@ -113,10 +124,79 @@ pub const Live = struct {
         switch (m) {
             .log => |x| try l.lines.append(a, .{ .level = x.level, .line = x.line, .text = try a.dupe(u8, x.text) }),
             .ended => |why| try l.lines.append(a, .{ .level = .@"error", .line = 0, .text = try a.dupe(u8, why) }),
+            .ask => |r| {
+                var arena: std.heap.ArenaAllocator = .init(l.gpa);
+                errdefer arena.deinit();
+                const own = try r.copy(arena.allocator());
+                try l.asks.append(l.gpa, .{ .arena = arena, .request = own });
+            },
+            .cancel => |id| for (l.asks.items, 0..) |x, i| if (x.request.id == id) {
+                x.arena.deinit();
+                _ = l.asks.orderedRemove(i);
+                break;
+            },
             else => {},
         }
     }
 };
+
+/// One hop of a script's request, from a folder or from the network.
+const Sender = struct {
+    s: *Session,
+    worker: usize,
+    last: fetch.Result = .{ .failed = .canceled },
+
+    fn send(ctx: *anyopaque, a: Allocator, h: core.script_network.Hop) error{OutOfMemory}!core.script_network.Raw {
+        const x: *Sender = @ptrCast(@alignCast(ctx));
+        const s = x.s;
+        if (s.root) |root| if (h.own) {
+            if (!std.mem.eql(u8, h.method, "GET") and !std.mem.eql(u8, h.method, "HEAD")) {
+                x.last = .{ .ok = .{ .status = 405, .url = "", .body = "" } };
+                return .{ .status = 405 };
+            }
+            const u = core.url.parse(a, h.url, null) catch return .{ .failure = "The address is malformed" };
+            x.last = s.file(a, root, &u, .data) catch return error.OutOfMemory;
+            switch (x.last) {
+                .failed => |f| return .{ .failure = f.text() },
+                .ok => |d| {
+                    const list = try a.alloc(host.Header, 1);
+                    list[0] = .{ .name = "content-type", .value = d.content_type };
+                    return .{ .status = d.status, .body = d.body, .headers = if (d.content_type.len > 0) list else &.{} };
+                },
+            }
+        };
+        if (s.fetchers[x.worker] == null) s.fetchers[x.worker] = fetch.Fetcher.init(s.gpa, s.io, &s.strict);
+        const list = try a.alloc(std.http.Header, h.headers.len);
+        for (list, h.headers) |*to, y| to.* = .{ .name = y.name, .value = y.value };
+        switch (fetch.hop(&s.fetchers[x.worker].?, a, .{
+            .url = h.url,
+            .method = h.method,
+            .headers = list,
+            .body = h.body,
+            .trusted = h.own and s.root == null,
+            .secure_parent = s.root == null and std.mem.eql(u8, s.origin.scheme, "https"),
+        })) {
+            .failed => |f| {
+                x.last = .{ .failed = f };
+                return .{ .failure = f.text() };
+            },
+            .ok => |d| {
+                x.last = .{ .ok = .{ .status = d.status, .url = "", .body = "" } };
+                const seen = try a.alloc(host.Header, d.headers.len);
+                for (seen, d.headers) |*to, y| to.* = .{ .name = y.name, .value = y.value };
+                return .{ .status = d.status, .headers = seen, .body = d.body };
+            },
+        }
+    }
+};
+
+/// The answer to a script's request, by the rules of `network.zig`. `last` is what came of the last
+/// hop, for the list of what was loaded.
+pub fn answer(s: *Session, worker: usize, a: Allocator, page: *const core.url.Url, r: *const host.Request, last: *fetch.Result) host.Answer {
+    var sender: Sender = .{ .s = s, .worker = worker };
+    defer last.* = sender.last;
+    return core.script_network.answer(a, .{ .ctx = &sender, .send = Sender.send }, page, policy.rules, r.*) catch .{ .failure = "There was not enough memory" };
+}
 
 /// What the scripts wrote, for a reader.
 pub fn report(out: *std.Io.Writer, a: Allocator, live: ?*const Live) !void {

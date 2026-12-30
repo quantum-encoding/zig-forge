@@ -9,6 +9,11 @@ const address = @import("address.zig");
 const element = @import("element.zig");
 const events = @import("events.zig");
 const abort = @import("abort.zig");
+const blob = @import("blob.zig");
+const loader = @import("loader.zig");
+const request = @import("request.zig");
+const stream = @import("stream.zig");
+const xhr = @import("xhr.zig");
 const exception = @import("exception.zig");
 const handlers = @import("handlers.zig");
 const forms = @import("forms.zig");
@@ -29,7 +34,7 @@ const styled = [_]bind.Attribute{
 const html = styled ++ html_elements.for_elements ++ geometry.html_attributes ++ reflect.of(.HTMLElement)[0..].*;
 
 const plain = [_]bind.Interface{
-    .{ .id = .Window, .parent = .EventTarget, .attributes = &(handlers.for_window ++ geometry.window_attributes ++ window.window_attributes), .methods = &(geometry.window_methods ++ loop.window_methods ++ message.window_methods ++ window.window_methods) },
+    .{ .id = .Window, .parent = .EventTarget, .attributes = &(handlers.for_window ++ geometry.window_attributes ++ window.window_attributes), .methods = &(geometry.window_methods ++ loop.window_methods ++ message.window_methods ++ blob.window_methods ++ request.window_methods ++ window.window_methods) },
     .{ .id = .HTMLElement, .parent = .Element, .attributes = &html, .methods = &(html_elements.methods_for_all ++ html_elements.methods_for_elements) },
     .{ .id = .SVGElement, .parent = .Element, .attributes = &styled, .methods = &html_elements.methods_for_all },
     .{ .id = .SVGGraphicsElement, .parent = .SVGElement },
@@ -55,11 +60,12 @@ const elements = blk: {
         const name = @tagName(id);
         if (!std.mem.startsWith(u8, name, "HTML") or !std.mem.endsWith(u8, name, "Element")) continue;
         if (id == .HTMLElement or id == .HTMLMediaElement) continue;
-        const own = reflect.of(id) ++ forms.attributesOf(id) ++ html_elements.attributesOf(id) ++ links(id);
+        const own = reflect.of(id) ++ forms.attributesOf(id) ++ html_elements.attributesOf(id) ++ links(id) ++ (if (id == .HTMLScriptElement) loader.script_attributes else [_]bind.Attribute{});
         list[n] = .{
             .id = id,
             .attributes = if (id == .HTMLBodyElement) own ++ handlers.for_body else own,
             .methods = forms.methodsOf(id) ++ html_elements.methodsOf(id) ++ (if (isLink(id)) address.link_methods else [_]bind.Method{}),
+            .statics = if (id == .HTMLScriptElement) &loader.script_statics else &.{},
             .parent = if (id == .HTMLAudioElement or id == .HTMLVideoElement) .HTMLMediaElement else .HTMLElement,
         };
         n += 1;
@@ -68,7 +74,7 @@ const elements = blk: {
     break :blk found;
 };
 
-const all = events.interfaces ++ exception.interfaces ++ abort.interfaces ++ node.interfaces ++ collection.interfaces ++ element.interfaces ++ css_decl.interfaces ++ geometry.interfaces ++ message.interfaces ++ forms.interfaces ++ address.interfaces ++ window.interfaces ++ plain ++ elements;
+const all = events.interfaces ++ exception.interfaces ++ abort.interfaces ++ node.interfaces ++ collection.interfaces ++ element.interfaces ++ css_decl.interfaces ++ geometry.interfaces ++ message.interfaces ++ forms.interfaces ++ address.interfaces ++ window.interfaces ++ blob.interfaces ++ stream.interfaces ++ request.interfaces ++ xhr.interfaces ++ plain ++ elements;
 
 /// Give the page its interfaces, and make the global object its window.
 pub fn install(w: *World) bind.Error!void {
@@ -76,6 +82,8 @@ pub fn install(w: *World) bind.Error!void {
     if (!try w.rt.realm.global.setProto(w.rt, w.protos.get(.Window).?)) unreachable;
     try console.install(w);
     try html_elements.installNamed(w);
+    try blob.install(w);
+    try request.install(w);
     w.activation = &input.activation;
     const rt = w.rt;
     const g = rt.realm.global;

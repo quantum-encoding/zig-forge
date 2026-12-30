@@ -212,7 +212,16 @@ pub const Node = struct {
     /// The collection that last found the node alive, and its list of what is left to look at.
     mark: u32 = 0,
     gray: NodeId = none,
+    script: ScriptState = .{},
     owned: packed struct { data: bool = false, extra: bool = false, extra2: bool = false, attrs: bool = false } = .{},
+};
+
+/// Of `script` elements, and `link`s that load a sheet.
+pub const ScriptState = packed struct {
+    /// It has run or been loaded, or never will be.
+    started: bool = false,
+    /// A script set `async`, so it waits for those before it.
+    in_order: bool = false,
 };
 
 /// A node remembered from one event to the next, when it may be gone and its number reused.
@@ -423,6 +432,7 @@ pub const Document = struct {
         const h = d.heap.?;
         const s = from.get(src).*;
         const id = if (s.kind == .element) try d.createElement(s.ns, s.data) else try d.createData(s.kind, s.data);
+        if (s.tag == .script) d.get(id).script.started = s.script.started;
         errdefer d.destroy(id);
         if (s.kind == .doctype or s.kind == .pi) {
             try d.setExtra(id, s.extra);

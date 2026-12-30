@@ -36,7 +36,30 @@ pub fn setAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8, value: [
     if (same) return;
     try node.grow(w, w.doc.setAttr(id, ns, name, value));
     w.version += 1;
-    if (ns == .none) try handlers.changed(w, id, name, value);
+    if (ns != .none) return;
+    try handlers.changed(w, id, name, value);
+    if (std.mem.eql(u8, name, "src") or std.mem.eql(u8, name, "href")) try named(w, id);
+}
+
+/// A file was named: it has not come yet, whatever was there before.
+fn named(w: *World, id: NodeId) Error!void {
+    const d = w.doc;
+    const n = d.get(id);
+    if (n.kind != .element or n.ns != .html) return;
+    switch (n.tag) {
+        .img => {
+            n.script.started = false;
+            // Pictures load outside the page too, for scripts that want them ready.
+            if (w.view) |v| if (!d.isConnected(id)) try v.keepLoose(id);
+        },
+        .link => n.script.started = false,
+        .script => if (!n.script.started) try @import("loader.zig").prepare(w, id, null),
+        else => {},
+    }
+}
+
+pub fn setFlag(w: *World, id: NodeId, name: []const u8, on: bool) Error!void {
+    try if (on) setAttr(w, id, .none, name, "") else removeAttr(w, id, .none, name);
 }
 
 pub fn removeAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8) Error!void {
@@ -500,7 +523,7 @@ fn setHtml(rt: *Runtime, c: *const Call) Error!Value {
     if (c.native().magic == 0) {
         const n = w.doc.get(id);
         const into = if (n.content != none) n.content else id;
-        const f = if (t.s.len > 0) try markup.read(w, t.s, id) else none;
+        const f = if (t.s.len > 0) try markup.read(w, t.s, id, false) else none;
         try node.removeChildren(w, into);
         if (f != none) try node.insert(w, into, f, none);
         return .undefined;
@@ -508,7 +531,7 @@ fn setHtml(rt: *Runtime, c: *const Call) Error!Value {
     const parent = w.doc.get(id).parent;
     if (parent == none) return .undefined;
     if (w.doc.get(parent).kind == .document) return exception.throw(w, .NoModificationAllowedError, "The document's element cannot be replaced this way", .{});
-    const f = try markup.read(w, t.s, if (w.doc.get(parent).kind == .fragment) none else parent);
+    const f = try markup.read(w, t.s, if (w.doc.get(parent).kind == .fragment) none else parent, false);
     const next = w.doc.get(id).next;
     try node.remove(w, id);
     try node.insert(w, parent, f, next);
@@ -540,7 +563,7 @@ fn insertAdjacent(rt: *Runtime, c: *const Call) Error!Value {
         0 => blk: {
             const t = try bind.text(rt, c.args[1]);
             defer t.deinit();
-            break :blk try markup.read(w, t.s, if (w.doc.get(parent).kind == .element) parent else none);
+            break :blk try markup.read(w, t.s, if (w.doc.get(parent).kind == .element) parent else none, false);
         },
         1 => blk: {
             const x = try node.argument(rt, c.args[1]);
@@ -642,6 +665,7 @@ fn element(w: *World, ns: dom.Ns, name: []const u8) Error!NodeId {
     const ok = name.len > 0 and std.mem.indexOfAny(u8, name, space ++ "\x00/>") == null and
         (std.ascii.isAlphabetic(name[0]) or name[0] == ':' or name[0] == '_' or name[0] >= 0x80);
     if (!ok) return exception.throw(w, .InvalidCharacterError, "The tag name provided ('{s}') is not a valid name", .{name[0..@min(name.len, 100)]});
+    if (ns == .html and std.mem.eql(u8, name, "script")) w.loose_scripts = true;
     return w.pin(try node.grow(w, w.doc.createElement(ns, name)));
 }
 

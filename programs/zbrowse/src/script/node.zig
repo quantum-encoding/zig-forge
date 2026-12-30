@@ -120,7 +120,10 @@ pub fn remove(w: *World, id: NodeId) Error!void {
 /// Insert a node, or the children of a fragment, that `validate` has passed.
 fn place(w: *World, parent: NodeId, node: NodeId, before: NodeId) Error!void {
     const d = w.doc;
-    if (d.get(node).kind == .fragment) {
+    const parts = d.get(node).kind == .fragment;
+    const first = if (parts) d.get(node).first else node;
+    const last = if (parts) d.get(node).last else node;
+    if (parts) {
         while (d.get(node).first != none) {
             try w.rt.tick(1);
             const c = d.get(node).first;
@@ -132,6 +135,25 @@ fn place(w: *World, parent: NodeId, node: NodeId, before: NodeId) Error!void {
         d.insert(parent, node, before);
     }
     w.version += 1;
+    if (w.loose_scripts and d.isConnected(parent)) try runScripts(w, parent, first, last);
+}
+
+/// Prepare the scripts among what was just put in, once all of it is there. Each may move the rest.
+fn runScripts(w: *World, parent: NodeId, first: NodeId, last: NodeId) Error!void {
+    const d = w.doc;
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    if (d.isHtml(parent, .script)) _ = try w.pin(parent);
+    var top = first;
+    while (top != none) : (top = if (top == last) none else d.get(top).next) {
+        var x = top;
+        while (x != none) : (x = d.nextInTree(x, top)) {
+            try w.rt.tick(1);
+            if (d.isHtml(x, .script) and !d.get(x).script.started) _ = try w.pin(x);
+        }
+    }
+    const n = w.pins.items.len;
+    for (m..n) |i| try @import("loader.zig").prepare(w, w.pins.items[i], null);
 }
 
 pub fn insert(w: *World, parent: NodeId, node: NodeId, before_in: NodeId) Error!void {
@@ -413,6 +435,7 @@ fn cloneNode(rt: *Runtime, c: *const Call) Error!Value {
 pub fn clone(w: *World, from: *const dom.Document, src: NodeId, deep: bool) Error!NodeId {
     const Pair = struct { src: NodeId, copy: NodeId };
     const top = try w.pin(try grow(w, w.doc.copyNode(from, src)));
+    if (w.doc.isHtml(top, .script)) w.loose_scripts = true;
     var todo: std.ArrayList(Pair) = .empty;
     defer todo.deinit(w.a);
     if (deep) try todo.append(w.a, .{ .src = src, .copy = top });
@@ -436,6 +459,7 @@ pub fn clone(w: *World, from: *const dom.Document, src: NodeId, deep: bool) Erro
             }
             try w.rt.tick(4);
             const n = try grow(w, w.doc.copyNode(from, s));
+            if (w.doc.isHtml(n, .script)) w.loose_scripts = true;
             w.doc.append(t, n);
             t = n;
             const c = from.get(s).content;
