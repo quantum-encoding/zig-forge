@@ -1270,3 +1270,47 @@ test "a list is as wide as its widest option, and padding counts beside the arro
     try testing.expect(a.w > 120 and (try l.rectOf("d")).w < 50);
     try l.expect("10px auto true true|");
 }
+
+// Places measured in Chromium with the page of this test (Arial there; what is compared does not go
+// by the font).
+test "where controls and legends stand" {
+    const l = try Live.serve(
+        \\<!doctype html><style>body{margin:0;font:16px/24px sans-serif}p{margin:0}span{display:inline-block}</style>
+        \\<p><input type=checkbox id=a>x<span id=a1></span></p><p><input type=radio id=b>x<span id=b1></span></p>
+        \\<p style="font-size:30px;line-height:40px"><input type=checkbox id=c>x<span id=c1></span></p>
+        \\<p><input type=checkbox id=d style="appearance:none;width:20px;height:20px">x<span id=d1></span></p>
+        \\<fieldset id=f><legend id=g>Name</legend><b id=h style="display:block">In it</b></fieldset>
+        \\<fieldset id=i style="border:10px solid red;padding:0"><legend id=j>Name</legend><b id=k style="display:block">In it</b></fieldset>
+        \\<select id=m style="font:16px/40px sans-serif;padding:0;border:0"><option>A</select><input id=n style="padding:0 20px;border:0"><input id=o style="padding:0;border:0">
+    , &.{});
+    defer l.close();
+    for ([_][3][]const u8{ .{ "a", "a1", "0" }, .{ "b", "b1", "0" }, .{ "c", "c1", "0" }, .{ "d", "d1", "3" } }) |x| {
+        const r = try l.rectOf(x[0]);
+        const base = try l.rectOf(x[1]);
+        try testing.expectApproxEqAbs(try std.fmt.parseFloat(f32, x[2]), base.y + base.h - (r.y + r.h), 0.01);
+    }
+    try testing.expectEqual(@as(f32, 4), (try l.rectOf("a")).x);
+    try testing.expectEqual(@as(f32, 5), (try l.rectOf("b")).x);
+    const f = try l.rectOf("f");
+    const g = try l.rectOf("g");
+    const h = try l.rectOf("h");
+    try testing.expectApproxEqAbs(@as(f32, 65.6), f.h, 0.05);
+    try testing.expectEqual([3]f32{ 14, 0, 24 }, .{ g.x - f.x, g.y - f.y, g.h });
+    try testing.expectApproxEqAbs(@as(f32, 29.6), h.y - f.y, 0.05);
+    try testing.expect(g.w < 60);
+    const i = try l.rectOf("i");
+    try testing.expectEqual(@as(f32, 58), i.h);
+    try testing.expectEqual([2]f32{ 10, 0 }, .{ (try l.rectOf("j")).x - i.x, (try l.rectOf("j")).y - i.y });
+    try testing.expectEqual(@as(f32, 24), (try l.rectOf("k")).y - i.y);
+    try testing.expect((try l.rectOf("m")).h < 25);
+    try testing.expectApproxEqAbs((try l.rectOf("o")).w + 40, (try l.rectOf("n")).w, 0.01);
+    // The border runs beside the legend, not behind it.
+    var s = try l.paint();
+    defer s.deinit(testing.allocator);
+    const y: usize = @intFromFloat(i.y);
+    try testing.expectEqual(@as(u24, 0xff0000), at(&s, 6, y + 12));
+    try testing.expectEqual(@as(u24, 0xffffff), at(&s, 12, y + 2));
+    try testing.expectEqual(@as(u24, 0xffffff), at(&s, 6, y + 2));
+    try testing.expectEqual(@as(u24, 0xff0000), at(&s, 200, y + 12));
+    try testing.expectEqual(0, count(&s, 13, y + 7, 20, 1, 0xff0000));
+}

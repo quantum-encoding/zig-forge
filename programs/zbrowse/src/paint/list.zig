@@ -450,7 +450,14 @@ const Builder = struct {
         const n = b.t.get(id);
         const s = n.style;
         if (n.anonymous or n.kind == .text or n.kind == .column) return;
-        const r: Rect = .{ .x = x, .y = y + n.caption_top, .w = n.w, .h = n.h - n.caption_top - n.caption_bottom };
+        var r: Rect = .{ .x = x, .y = y + n.caption_top, .w = n.w, .h = n.h - n.caption_top - n.caption_bottom };
+        const legend = b.legendOf(n);
+        if (legend) |l| {
+            // The upper border runs through the middle of the legend.
+            const down = @max(0, (l.h - n.border[0]) / 2);
+            r.y += down;
+            r.h -= down;
+        }
         const visible = s.visibility == .visible;
         if (visible and n.node != b.canvas_from) {
             const f: Frame = .{ .border = r, .widths = n.border, .padding = n.padding, .radius = radii(s, r.w, r.h) };
@@ -463,7 +470,9 @@ const Builder = struct {
                 try b.pop(whole);
             } else try b.boxPaint(s, &f, n.node);
         }
-        if (visible) try b.borders(n, s, r);
+        if (legend) |l| {
+            if (visible) try b.bordersAround(n, s, r, .{ .x = x + l.x, .y = y + l.y, .w = l.w, .h = l.h });
+        } else if (visible) try b.borders(n, s, r);
         if (visible and n.kind == .block and s.native and !n.pseudo and n.node != dom.none and b.doc.isHtml(n.node, .select) and b.doc.attr(n.node, "multiple") == null) {
             const room = box.menu_room[1];
             const in: Rect = .{ .x = r.x + r.w - n.border[1] - room, .y = r.y + n.border[0], .w = room, .h = r.h - n.border[0] - n.border[2] };
@@ -473,6 +482,33 @@ const Builder = struct {
         // With scripts, anything may be waiting for a click.
         if (n.node != dom.none and visible and (b.doc.heap != null or b.doc.isHtml(n.node, .a) and b.doc.attr(n.node, "href") != null)) try b.add(r, .hit, n.node);
         if (n.has_marker and visible) try b.marker(n, x, y);
+    }
+
+    /// The box of the legend on the border of a fieldset, relative to the fieldset.
+    fn legendOf(b: *const Builder, n: *const box.Box) ?Rect {
+        if (n.first == none or !b.t.get(n.first).legend) return null;
+        const holder = b.t.get(n.first);
+        if (holder.first == none) return null;
+        const l = b.t.get(holder.first);
+        return .{ .x = holder.x + l.x, .y = holder.y + l.y, .w = l.w, .h = l.h };
+    }
+
+    /// The borders with a gap where `gap` stands: what lies left of it, right of it and below.
+    fn bordersAround(b: *Builder, n: *const box.Box, s: *const Style, r: Rect, gap: Rect) Allocator.Error!void {
+        const end = r.y + r.h;
+        const under = gap.y + gap.h;
+        const saved = b.clip;
+        defer b.clip = saved;
+        for ([_]Rect{
+            .{ .x = r.x, .y = r.y, .w = gap.x - r.x, .h = r.h },
+            .{ .x = gap.x + gap.w, .y = r.y, .w = r.x + r.w - gap.x - gap.w, .h = r.h },
+            .{ .x = gap.x, .y = under, .w = gap.w, .h = end - under },
+        }) |part| {
+            if (part.w <= 0 or part.h <= 0) continue;
+            try b.clips.append(b.gpa, .{ .parent = saved, .rect = part });
+            b.clip = @intCast(b.clips.items.len - 1);
+            try b.borders(n, s, r);
+        }
     }
 
     fn boxPaint(b: *Builder, s: *const Style, f: *const Frame, node: dom.NodeId) Allocator.Error!void {
@@ -564,7 +600,8 @@ const Builder = struct {
         const width = if (auto) @max(2, o.width) else o.width;
         const color = o.color orelse if (auto) (if (b.dark) Color.hex(0x99c8ff) else Color.hex(0x005fcc)) else s.color;
         if (width <= 0 or color.a == 0) return;
-        const by = width + @max(o.offset, -@min(r.w, r.h) / 2);
+        // The browser's ring lies half on the box's own edge.
+        const by = width + @max(if (auto) o.offset - 1 else o.offset, -@min(r.w, r.h) / 2);
         const e = try b.arena.create(Border);
         e.* = .{ .widths = @splat(width), .colors = @splat(color), .styles = @splat(if (auto) .solid else o.style), .radius = radii(s, r.w, r.h) };
         for (&e.radius) |*c| for (c) |*v| {
