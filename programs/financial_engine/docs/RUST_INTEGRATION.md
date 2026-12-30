@@ -32,7 +32,7 @@ use std::path::PathBuf;
 
 fn main() {
     // Path to financial_engine library
-    let lib_dir = PathBuf::from("/home/founder/github_public/quantum-zig-forge/programs/financial_engine/zig-out/lib");
+    let lib_dir = PathBuf::from("/path/to/zig-forge/programs/financial_engine/zig-out/lib");
 
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     println!("cargo:rustc-link-lib=static=financial_engine");

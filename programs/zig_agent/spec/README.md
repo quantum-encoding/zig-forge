@@ -7,7 +7,7 @@ markers. The recorded behaviour the Zig runtime is held to is in `../conformance
 
 ## What was read
 
-- `rust_agent` at **`3ff2cfd4`** (HEAD of `~/work/baton_group/rust_agent`, clean). agent-core,
+- `rust_agent` at **`3ff2cfd4`** (a clean checkout). agent-core,
   agent-sdk, agent-cli and model-pricing are identical at `85c70e1f`, the commit of the release
   binary the CLI goldens were recorded with (the diff `85c70e1f..3ff2cfd4` touches only agent-tui,
   docs and scripts).

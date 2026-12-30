@@ -96,7 +96,7 @@ SHELL-CHILD-hardened replacement for the old `bash` tool. The read tools
 When the model invokes a writable tool, qai prints a preview and prompts:
 
 ```
-[exec] $ rm -rf /tmp/foo    (cwd: /Users/director/work/zig-forge)
+[exec] $ rm -rf /tmp/foo    (cwd: /Users/u/work/my-project)
 [!DANGER] recursive force-delete
 Proceed? [y]es / [a]lways exact / [r]ule "rm *" / [N]o:
 ```
@@ -173,7 +173,7 @@ entirely — works without any API keys configured.
 $ qai usage
 PROJECT                                    TURNS   IN_TOKENS  OUT_TOKENS         COST
 ─────────────────────────────────────────  ─────  ──────────  ──────────   ──────────
--Users-director-work-poly-repo-zig-forge      87        12450         3024  $   1.2400
+-Users-u-work-my-project                       87        12450         3024  $   1.2400
 -tmp-qai_layout                                 3          196            5  $   0.0001
 ─────────────────────────────────────────  ─────  ──────────  ──────────   ──────────
 TOTAL                                          90        12646         3029  $   1.2401
@@ -201,12 +201,12 @@ $PROJECT/
 
 ~/.qai/
   projects/
-    -Users-director-work-poly-repo-zig-forge/
+    -Users-u-work-my-project/
       20260501-103418-anthropic.md
       20260501-103552-grok.md
       ...
   usage/
-    -Users-director-work-poly-repo-zig-forge.csv
+    -Users-u-work-my-project.csv
     ...
 ```
 
@@ -220,7 +220,7 @@ The usage CSV is grep / awk friendly:
 ```sh
 # total $ spent in this repo, ever
 awk -F, 'NR>1 {sum+=$7} END {printf "$%.4f\n", sum}' \
-  ~/.qai/usage/-Users-director-work-poly-repo-zig-forge.csv
+  ~/.qai/usage/-Users-u-work-my-project.csv
 
 # sessions per provider this month
 awk -F, 'NR>1 && $1 ~ /^202605/ {p[$2]++} END {for(k in p) print k, p[k]}' \

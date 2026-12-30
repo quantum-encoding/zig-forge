@@ -10,7 +10,7 @@ Connects to live Bitcoin network and alerts when transactions >1 BTC enter the m
 
 ## Build & Run
 ```bash
-cd /home/founder/zig_forge/zig-stratum-engine
+cd programs/stratum_engine_claude
 
 # Build
 zig build-exe src/mempool/sniffer.zig -femit-bin=whale-sniffer

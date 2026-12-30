@@ -41,7 +41,7 @@ BREAKTHROUGH DISCOVERIES
    - [DEBUG] messages on FD 24, 26, 32
    - Session JSON: {"sessionID":"...","startTime":...,"lastUpdate":...}
    - Tool hooks: "executePreToolHooks called for tool: Bash"
-   - File operations: "Writing to temp file: /home/founder/.claude.json.tmp..."
+   - File operations: "Writing to temp file: /home/user/.claude.json.tmp..."
 
 CURRENT CHALLENGE
 =================

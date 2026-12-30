@@ -859,12 +859,12 @@ If all ✅, you're ready to conduct!
 See these real AI_CONDUCTOR sessions:
 
 1. **QuantumGarden Port** - 12-agent parallel feature development
-   - CSV: `/home/founder/agent-batches/port-crucible-to-grok-20251024.csv`
+   - CSV: `/home/user/agent-batches/port-crucible-to-grok-20251024.csv`
    - Results: 8/12 success (67%) on first try
    - Lesson: Task breakdown matters
 
 2. **Retry Batch** - 5-agent retry with auto-recovery
-   - CSV: `/home/founder/agent-batches/retry-batch-20251024-123819-20251024-130933.csv`
+   - CSV: `/home/user/agent-batches/retry-batch-20251024-123819-20251024-130933.csv`
    - Result: 1/5 recovered (TypeScript API)
    - Lesson: Anti-brittle retry works
 

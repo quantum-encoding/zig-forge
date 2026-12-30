@@ -448,14 +448,14 @@ summon_agent grok "Write draft from outline"
 ```bash
 # Agent 1
 summon_agent grok "Create outline.md"
-# Output: Path: /home/founder/crucible/grok-20251025-111758
+# Output: Path: /home/user/crucible/grok-20251025-111758
 
 # Agent 2 (reuses same crucible)
-summon_agent --reuse-crucible /home/founder/crucible/grok-20251025-111758 \
+summon_agent --reuse-crucible /home/user/crucible/grok-20251025-111758 \
     grok "Read outline.md and write draft.md"
 
 # Agent 3 (continues in same crucible)
-summon_agent --reuse-crucible /home/founder/crucible/grok-20251025-111758 \
+summon_agent --reuse-crucible /home/user/crucible/grok-20251025-111758 \
     grok "Convert draft.md to blog.mdx"
 
 # Final workspace contains ALL files
@@ -808,13 +808,13 @@ cp $CRUCIBLE/workspace/*.md ./reports/
 
 **Symptom:**
 ```
-Error: Crucible does not exist: /home/founder/crucible/grok-20251025-111758
+Error: Crucible does not exist: /home/user/crucible/grok-20251025-111758
 ```
 
 **Solution:**
 ```bash
 # Check crucible path
-ls -la /home/founder/crucible/
+ls -la /home/user/crucible/
 
 # Verify you're using the exact path from output
 grep "Path:" previous_output.log

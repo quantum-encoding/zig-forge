@@ -76,7 +76,6 @@ The code ranges from audited libraries to experiments, so read a program's READM
 | [zig_protobuf](programs/zig_protobuf) | Protocol Buffers, a `.proto` compiler and gRPC |
 | [zats](programs/zats) | NATS server for one machine, with part of JetStream, and a client |
 | [zig_bittorrent](programs/zig_bittorrent) | BitTorrent files and transfers, versions 1 and 2 |
-| [warp_gate](programs/warp_gate) | Peer-to-peer file transfer with NAT traversal |
 | [quantum_curl](programs/quantum_curl) | Runs batches of HTTP requests from CSV, TSV or JSON |
 | [gcp_auth](programs/gcp_auth) | Google Cloud access tokens |
 | [zig_port_scanner](programs/zig_port_scanner) | TCP port scanner |
@@ -158,7 +157,7 @@ The code ranges from audited libraries to experiments, so read a program's READM
 | [zwin](programs/zwin) | Opens a window and handles input on macOS |
 | [zui](programs/zui) | Widget toolkit |
 | [zplay](programs/zplay) | Small 3D game engine |
-| [zbrowse](programs/zbrowse) | Small web browser without JavaScript |
+| [zbrowse](programs/zbrowse) | Small web browser; its window shows pages without running their JavaScript |
 | [zedit](programs/zedit) | Terminal text editor |
 | [zig_tui](programs/zig_tui) | Terminal interface framework |
 | [zterm_plex](programs/zterm_plex) | Terminal multiplexer engine |
@@ -250,6 +249,7 @@ The code ranges from audited libraries to experiments, so read a program's READM
 
 | Program | What it does |
 |---|---|
+| [warp_gate](programs/warp_gate) | Peer-to-peer file transfer; sending and receiving are switched off until its key exchange is written |
 | [jesternet-server](programs/jesternet-server) | Backend for jesternet |
 | [zigix_chat](programs/zigix_chat) | Chat client for Zigix |
 | [zigix_tsdb](programs/zigix_tsdb) | Time series store for Zigix |
@@ -263,7 +263,7 @@ The code ranges from audited libraries to experiments, so read a program's READM
 
 </details>
 
-They are compared case by case with the GNU tools on x86_64 and ARM64 Linux. [status.json](zig_core_utils/status.json) has the result for each one, and the [README](zig_core_utils/README.md) explains how to build them all as static Linux programs.
+136 of them are compared case by case with the GNU tools, or the usual Linux tool of that name, on x86_64 and ARM64 Linux; the other seven are not compared. [status.json](zig_core_utils/status.json) has the result and the known gaps of each one. The [README](zig_core_utils/README.md) says how to build them as static Linux programs, and which old builds can lose files.
 
 ## Zigix
 

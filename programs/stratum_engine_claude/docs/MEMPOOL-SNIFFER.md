@@ -5,7 +5,6 @@
 High-performance Bitcoin mempool transaction sniffer built in Zig with SIMD-accelerated hash processing and io_uring for zero-copy async I/O.
 
 **Binary:** `mempool-sniffer` (9.3MB)
-**Location:** `/home/founder/zig_forge/grok/`
 **Source:** `src/stratum/client.zig`
 
 ---
@@ -247,14 +246,6 @@ All code uses APIs confirmed working in latest dev build:
 **Migration Fixes:** Claude AI (Anthropic Sonnet 4.5)
 **Date:** 2025-11-23
 **Project:** QUANTUM ENCODING LTD - JesterNet
-
----
-
-## Related Documentation
-
-- [Zig 0.16.1303 Migration Guide](/home/founder/zig_forge/zig-0.16-1303-migration-guide.md)
-- [Zig 0.16.1303 Quick Reference](/home/founder/zig_forge/zig-0.16-1303-quick-reference.md)
-- [Zig 0.16.1303 Changelog](/home/founder/zig_forge/zig-0.16-1303-changelog.md)
 
 ---
 

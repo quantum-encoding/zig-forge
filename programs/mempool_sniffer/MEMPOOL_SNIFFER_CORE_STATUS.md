@@ -196,7 +196,7 @@ Remaining known gaps, carried from the 2026-07-17 audit:
   header's checksum field.
 - IPv4 only; no DNS resolution (`connectFromString` takes a dotted quad).
 
-**Source file:** `/home/founder/zig_forge/grok/src/stratum/client.zig` (500 lines)
+**Source file:** `src/stratum/client.zig` (500 lines)
 
 **Integration plan:**
 1. Extract functions from `client.zig` into `bitcoin_protocol.zig`
@@ -334,7 +334,7 @@ export function MempoolLive() {
 ### Compile Library
 
 ```bash
-cd /home/founder/github_public/quantum-zig-forge/programs/mempool_sniffer
+cd programs/mempool_sniffer
 zig build core
 ```
 

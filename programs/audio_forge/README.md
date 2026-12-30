@@ -1,102 +1,30 @@
-# Audio Forge
+# audio_forge
 
-**Real-time audio DSP engine with sub-millisecond latency**
+A WAV player for the Linux command line, and a small Zig library behind it: a WAV decoder, a 10-band equaliser,
+a lock-free ring buffer and output through ALSA.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│  DECODER  ──▶  RING BUFFER  ──▶  DSP GRAPH  ──▶  AUDIO OUT    │
-│   Thread       (Lock-free)      (SIMD EQ,       (ALSA/PW/     │
-│                                  Comp, Reverb)   JACK)         │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-## Features
-
-- **Lock-free audio buffer ring** for <1ms latency
-- **SIMD-optimized DSP**: EQ, compression, reverb, limiting
-- **Pure Zig codecs**: WAV, FLAC, MP3 decode without external libs
-- **Multi-backend**: ALSA, PipeWire, JACK support
-- **Zero allocations** in the audio processing path
-
-## Quick Start
-
-```bash
-# Build
-zig build -Doptimize=ReleaseFast
-
-# Play audio file
-audio-forge play music.flac
-
-# Play with processing
-audio-forge play music.mp3 --eq "100:+3,1k:-2,8k:+2" --reverb 0.5
-
-# List audio devices
-audio-forge devices
+```sh
+zig build -Doptimize=ReleaseFast        # Linux, with the ALSA development files (libasound2-dev)
+./zig-out/bin/audio-forge info track.wav
+./zig-out/bin/audio-forge play track.wav --eq bass
+./zig-out/bin/audio-forge devices
 ```
 
-## Performance
+| Option of `play` | |
+|---|---|
+| `--device NAME` | ALSA device, such as `hw:0` (`default`) |
+| `--eq PRESET` | `flat`, `bass`, `treble`, `vocal`, `electronic`, `rock`, `jazz` or `classical` |
 
-| Metric | Value |
-|--------|-------|
-| Audio callback latency | <500μs |
-| Ring buffer ops | <100ns |
-| 10-band EQ | <1μs/sample |
-| Reverb | <2μs/sample |
-| MP3 decode | >100x realtime |
-| FLAC decode | >200x realtime |
+It reads PCM with 8, 16, 24 or 32 bits and floating point with 32 or 64 bits.
 
-## DSP Processors
+## Limits
 
-### Parametric EQ
-- 10-band fully parametric equalizer
-- Low/high shelf, peaking, lowpass, highpass filters
-- SIMD-vectorized biquad processing
+- WAV only: no FLAC, no MP3. ALSA only: no PipeWire or JACK output of its own.
+- No resampling: the device must accept the sample rate of the file.
+- `--buffer`, which the help names, has no effect.
 
-### Dynamics Compressor
-- Threshold, ratio, attack, release controls
-- Soft-knee compression
-- Look-ahead (optional)
-
-### Algorithmic Reverb
-- Schroeder/Moorer architecture
-- 8 parallel comb filters + 4 series allpass
-- Room size, damping, wet/dry controls
-
-## Supported Formats
-
-| Format | Features |
-|--------|----------|
-| WAV | PCM 8/16/24/32-bit, IEEE Float 32/64-bit |
-| FLAC | Lossless, all bit depths, seeking |
-| MP3 | MPEG-1 Layer III, VBR/CBR |
-
-## Building
-
-```bash
-# All backends
-zig build
-
-# Specific backend only
-zig build -Dalsa=true -Dpipewire=false -Djack=false
-
-# Tests
-zig build test
-
-# Benchmarks
-zig build bench
-```
-
-## Dependencies
-
-- `libasound2` - ALSA backend
-- `libpipewire-0.3` - PipeWire backend
-- `libjack` - JACK backend
-
-Codecs are pure Zig - no external dependencies.
-
-## Architecture
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed technical specification.
+`zig build test` runs the tests, `zig build bench` measures the speed on your machine. [ARCHITECTURE.md](ARCHITECTURE.md)
+is the design; it also covers parts that are not written.
 
 ## License
 

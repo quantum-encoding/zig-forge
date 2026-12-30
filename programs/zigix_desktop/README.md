@@ -5,6 +5,8 @@ compile-time platform split: it builds either as a hosted Linux/macOS program
 (with libc, PTY-backed terminal windows via `terminal_mux`, and `/proc` stats)
 or as a Zigix freestanding binary (no libc, pure syscalls, UART I/O).
 
+Unaudited.
+
 ## What it does
 
 - Composites a desktop scene from pure-Zig layers: wallpaper → windows → panel →

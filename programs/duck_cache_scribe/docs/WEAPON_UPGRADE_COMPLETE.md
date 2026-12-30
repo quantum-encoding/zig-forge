@@ -14,11 +14,11 @@ The weapon has been upgraded from manual batch execution to **fully autonomous s
 **Completed:** 2025-10-24 13:09
 
 **Files Created:**
-- `/home/founder/work/rust_programs/agent-summon/src/retry.rs`
+- `src/retry.rs`
 
 **Files Modified:**
-- `/home/founder/work/rust_programs/agent-summon/src/api/grok.rs`
-- `/home/founder/work/rust_programs/agent-summon/src/main.rs`
+- `src/api/grok.rs`
+- `src/main.rs`
 
 **Features:**
 - Exponential backoff: 5s → 15s → 45s → 135s → 300s
@@ -35,7 +35,7 @@ The weapon has been upgraded from manual batch execution to **fully autonomous s
 **Completed:** 2025-10-24 13:11
 
 **Files Created:**
-- `/home/founder/.local/bin/agent-batch-retry`
+- `~/.local/bin/agent-batch-retry`
 
 **Features:**
 - Analyzes completed batches for failed agents
@@ -56,7 +56,7 @@ The weapon has been upgraded from manual batch execution to **fully autonomous s
 **Completed:** 2025-10-24 13:15
 
 **Files Created:**
-- `/home/founder/.local/bin/agent-batch-launch-v3`
+- `~/.local/bin/agent-batch-launch-v3`
 
 **Features:**
 - Fully autonomous retry orchestration
@@ -217,15 +217,15 @@ agent-batch-launch-v2 retry-*.csv --monitor
 ## Tools Created
 
 ### 1. `summon_agent` (Enhanced)
-**Location:** `/home/founder/apps_and_extensions/agent-summon/target/release/summon_agent`
+**Location:** `summon_agent`
 **Features:** Anti-brittle retry logic with exponential backoff
 
 ### 2. `agent-batch-retry`
-**Location:** `/home/founder/.local/bin/agent-batch-retry`
+**Location:** `~/.local/bin/agent-batch-retry`
 **Features:** DAG-aware failure analysis and retry CSV generation
 
 ### 3. `agent-batch-launch-v3`
-**Location:** `/home/founder/.local/bin/agent-batch-launch-v3`
+**Location:** `~/.local/bin/agent-batch-launch-v3`
 **Features:** Fully autonomous retry orchestration
 
 ---
@@ -294,7 +294,7 @@ agent-batch-launch-v3 tasks.csv --auto-retry --max-retries 10
 
 **Option 1: Let v3 handle it autonomously**
 ```bash
-agent-batch-launch-v3 /home/founder/agent-batches/retry-batch-20251024-123819-20251024-130933.csv --auto-retry --max-retries 5
+agent-batch-launch-v3 /home/user/agent-batches/retry-batch-20251024-123819-20251024-130933.csv --auto-retry --max-retries 5
 ```
 
 **Option 2: Manual analysis first**
@@ -363,9 +363,9 @@ Instead:
 - ✅ AUTONOMOUS_RETRY_V3.md (duck-cache-scribe repo)
 
 ### Installed Tools
-- ✅ `/home/founder/apps_and_extensions/agent-summon/target/release/summon_agent`
-- ✅ `/home/founder/.local/bin/agent-batch-retry`
-- ✅ `/home/founder/.local/bin/agent-batch-launch-v3`
+- ✅ `summon_agent`
+- ✅ `~/.local/bin/agent-batch-retry`
+- ✅ `~/.local/bin/agent-batch-launch-v3`
 
 ---
 

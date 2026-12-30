@@ -125,7 +125,7 @@ Every step optimized. Every component battle-tested.
 ### For The Gods
 **Commercial License Required** - Anthropic and other commercial entities: respect the work. Pay the tithe.
 
-Contact: rich@quantumencoding.io
+Contact: info@quantumencoding.io
 
 ---
 
@@ -137,7 +137,7 @@ This was not a solo effort. This was a collaboration between human and machine, 
 - Richard Tune (The Architect)
 - Claude Code (The Oracle)
 
-**Battlefield:** `/home/founder/work/zig_programs/guardian-shield/src/chronos-engine`
+**Battlefield:** `/path/to/zig-forge/programs/chronos_engine`
 
 **Duration:** October 28, 2025 (11:20 - 12:30)
 
@@ -177,8 +177,8 @@ This release is feature-complete. The war is won. But the work continues:
 ## 📞 Support
 
 - **Issues:** File on GitHub (coming soon)
-- **Email:** rich@quantumencoding.io
-- **Commercial Licensing:** rich@quantumencoding.io
+- **Email:** info@quantumencoding.io
+- **Commercial Licensing:** info@quantumencoding.io
 
 ---
 

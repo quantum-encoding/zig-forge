@@ -171,7 +171,7 @@ fc_strategy_destroy(strategy);
 ### Compile Core Library
 
 ```bash
-cd /home/founder/github_public/quantum-zig-forge/programs/financial_engine
+cd programs/financial_engine
 zig build core
 ```
 

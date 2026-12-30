@@ -124,10 +124,9 @@ The final piece - protecting users from themselves and ensuring regulatory compl
 - **Result:** Rapid feature development, robust WebSocket handling
 - **Trade-off:** Slightly higher latency than pure Zig
 
-### 3. **Real API Keys in Code**
-- **Why:** Paper trading environment, immediate testing capability
-- **Result:** Instant validation of all features
-- **Note:** The Architect was adamant - no placeholders, real implementation
+### 3. **Paper Trading First**
+- **Why:** Features are tried against a paper trading account
+- **Result:** Each feature can be checked without real money
 
 ### 4. **Comprehensive Error Handling**
 - **Why:** Production readiness from day one
