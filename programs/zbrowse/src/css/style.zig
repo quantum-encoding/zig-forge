@@ -527,7 +527,8 @@ const Engine = struct {
             for (ix.host.items) |i| if (e.m.matches(&ix.rules[i].selector, id)) try e.took(&ix.rules[i], ix.rules[i].selector.pseudo, .author, std.math.minInt(i16));
         };
         var out: i16 = 0;
-        var at = e.out.flat.slot_of.get(id);
+        // A slot stands for what it shows, and is not itself assigned.
+        var at = if (d.isHtml(id, .slot) and d.hostOf(top) != dom.none) null else e.out.flat.slot_of.get(id);
         while (at) |s| : (at = e.out.flat.slot_of.get(s)) {
             out -|= 1;
             const ix = e.sheetsOf(e.tops[s]) orelse continue;
@@ -556,6 +557,12 @@ const Engine = struct {
         var names = words(d.attr(id, "part") orelse return, &buf);
         var top = e.tops[id];
         var out: i16 = 0;
+        // `:host::part()` is written in the tree of the part itself.
+        const first = d.hostOf(top);
+        if (first != dom.none) if (e.inner.get(top)) |ix| {
+            e.m.host = first;
+            for (ix.part.items) |i| if (hasAll(ix.rules[i].selector.across.?.names, names)) try e.reach(ix, &.{i}, id, first, 0);
+        };
         while (names.len > 0) {
             const host = d.hostOf(top);
             if (host == dom.none) return;
@@ -565,12 +572,7 @@ const Engine = struct {
                 e.m.host = d.hostOf(top);
                 for (ix.part.items) |i| {
                     const r = &ix.rules[i];
-                    const all = for (r.selector.across.?.names) |want| {
-                        for (names) |n| {
-                            if (std.mem.eql(u8, n, want)) break;
-                        } else break false;
-                    } else true;
-                    if (all and e.m.reaches(&r.selector, id, host)) try e.took(r, r.selector.across.?.pseudo, .author, out);
+                    if (hasAll(r.selector.across.?.names, names) and e.m.reaches(&r.selector, id, host)) try e.took(r, r.selector.across.?.pseudo, .author, out);
                 }
             }
             var next: [16][]const u8 = undefined;
@@ -589,6 +591,15 @@ const Engine = struct {
             @memcpy(buf[0..n], next[0..n]);
             names = buf[0..n];
         }
+    }
+
+    fn hasAll(want: []const []const u8, names: []const []const u8) bool {
+        for (want) |x| {
+            for (names) |n| {
+                if (std.mem.eql(u8, n, x)) break;
+            } else return false;
+        }
+        return true;
     }
 
     fn words(s: []const u8, buf: *[16][]const u8) []const []const u8 {
@@ -1373,6 +1384,7 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
         }
     }
     const flat = &e.out.flat;
+    e.m.flat = flat;
 
     const root = rootElement(doc);
     if (root == dom.none) return e.out;

@@ -47,7 +47,7 @@ pub const Wrap = struct {
     /// Those that look at this node, and live while it does.
     observers: std.ArrayList(*js.Object) = .empty,
 
-    pub const Extra = enum { style, class_list, attributes, dataset, children, child_nodes, options, elements, sheet, adopted, rel_list, rows, bodies, labels, implementation, files, selected_options, internals };
+    pub const Extra = enum { style, class_list, attributes, dataset, children, child_nodes, options, elements, sheet, adopted, rel_list, part, rows, bodies, labels, implementation, files, selected_options, internals };
 
     pub const naming = @import("collection.zig").form_names;
 
@@ -212,7 +212,8 @@ pub const World = struct {
 
     pub const Activation = struct {
         begin: *const fn (w: *World, e: *events.Event, path: []const events.Step) bind.Error!?u64,
-        end: *const fn (w: *World, e: *events.Event, state: u64) bind.Error!void,
+        /// `from` is where the event was sent.
+        end: *const fn (w: *World, e: *events.Event, state: u64, from: *js.Object) bind.Error!void,
     };
 
     pub const Protos = struct {

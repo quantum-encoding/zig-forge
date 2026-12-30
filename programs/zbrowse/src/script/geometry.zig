@@ -290,6 +290,22 @@ const Out = struct {
     w: *World,
     b: std.ArrayList(u8) = .empty,
 
+    /// CSSOM §2.1, "serialize a string".
+    fn quoted(o: *Out, s: []const u8) Error!void {
+        try o.put("\"");
+        for (s) |ch| switch (ch) {
+            '"', '\\' => try o.put(&.{ '\\', ch }),
+            1...31, 127 => {
+                const hex = std.fmt.hex(ch);
+                try o.put("\\");
+                try o.put(if (hex[0] == '0') hex[1..] else &hex);
+                try o.put(" ");
+            },
+            else => try o.put(&.{ch}),
+        };
+        try o.put("\"");
+    }
+
     fn put(o: *Out, s: []const u8) Error!void {
         try o.b.appendSlice(o.w.a, s);
     }
@@ -369,15 +385,55 @@ const fixed = std.StaticStringMap([]const u8).initComptime(.{
 
 /// The resolved value (CSSOM §9) of what this browser works out; empty for the rest. Owned by the
 /// caller, from `w.a`.
-pub fn computed(w: *World, id: NodeId, name: []const u8) Error![]u8 {
+pub const Which = enum { itself, before, after };
+
+pub fn computed(w: *World, id: NodeId, name: []const u8, which: Which) Error![]u8 {
     var o: Out = .{ .w = w };
     errdefer o.b.deinit(w.a);
     const v = w.view orelse return o.b.toOwnedSlice(w.a);
-    const s = try v.styleOf(id) orelse return o.b.toOwnedSlice(w.a);
+    const own = try v.styleOf(id) orelse return o.b.toOwnedSlice(w.a);
     // Styles are worked out for the page's own nodes; one that has left it has none.
     if (!w.doc.isConnected(id)) return o.b.toOwnedSlice(w.a);
-    try resolved(&o, s, try v.boxOf(id), name);
+    const is_content = std.mem.eql(u8, name, "content");
+    const s = if (which == .itself) own else try v.pseudoStyleOf(id, which == .after) orelse {
+        // It is not there, which is all that is known of it.
+        if (is_content) try o.put("none");
+        return o.b.toOwnedSlice(w.a);
+    };
+    if (is_content) try content(&o, s) else try resolved(&o, s, if (which == .itself) try v.boxOf(id) else null, name);
     return o.b.toOwnedSlice(w.a);
+}
+
+fn content(o: *Out, s: *const style.Style) Error!void {
+    const list = s.content orelse return o.put("normal");
+    if (list.len == 0) return o.put("none");
+    for (list, 0..) |x, i| {
+        if (i > 0) try o.put(" ");
+        switch (x) {
+            .text => |t| try o.quoted(t),
+            .attr => |t| for ([_][]const u8{ "attr(", t, ")" }) |p| try o.put(p),
+            .url => |t| {
+                try o.put("url(");
+                try o.quoted(t);
+                try o.put(")");
+            },
+            .open_quote => try o.put("open-quote"),
+            .close_quote => try o.put("close-quote"),
+            .counter => |c| {
+                try o.put(if (c.all) "counters(" else "counter(");
+                try o.put(c.name);
+                if (c.all) {
+                    try o.put(", ");
+                    try o.quoted(c.sep);
+                }
+                if (c.style != .decimal) {
+                    try o.put(", ");
+                    try o.kw(c.style);
+                }
+                try o.put(")");
+            },
+        }
+    }
 }
 
 const side_names = [_][]const u8{ "top", "right", "bottom", "left" };
@@ -404,7 +460,7 @@ fn resolved(o: *Out, s: *const style.Style, b: ?*const box.Box, name: []const u8
     const P = enum {
         display, position, float, clear, visibility, @"pointer-events", opacity, color, @"background-color", @"font-size", @"font-weight", @"font-style", @"font-family",
         @"line-height", @"text-align", @"text-transform", @"white-space", @"letter-spacing", @"word-spacing", @"text-indent", width, height,
-        @"min-width", @"min-height", @"max-width", @"max-height", margin, padding, @"border-width", overflow, @"overflow-x", @"overflow-y",
+        @"min-width", @"min-height", @"max-width", @"max-height", margin, padding, @"border-width", @"border-style", @"border-color", overflow, @"overflow-x", @"overflow-y",
         @"z-index", @"box-sizing", @"flex-direction", @"flex-wrap", @"flex-grow", @"flex-shrink", @"flex-basis", @"justify-content",
         @"align-items", @"align-self", @"align-content", order, @"row-gap", @"column-gap", transform, @"border-radius", @"border-top-left-radius",
         @"border-top-right-radius", @"border-bottom-right-radius", @"border-bottom-left-radius", @"object-fit", @"vertical-align", @"list-style-type",
@@ -450,6 +506,21 @@ fn resolved(o: *Out, s: *const style.Style, b: ?*const box.Box, name: []const u8
         .@"max-height" => try o.length(s.max_height, null),
         .margin => if (b) |k| try o.sides(k.margin),
         .padding => if (b) |k| try o.sides(k.padding),
+        .@"border-style", .@"border-color" => |p| {
+            var t: [4]Out = @splat(.{ .w = o.w });
+            defer for (&t) |*x| x.b.deinit(o.w.a);
+            for (&t, 0..) |*x, i| if (p == .@"border-style") try x.kw(s.border[i].style) else try x.color(s.borderColor(i));
+            const same = struct {
+                fn f(a: *const Out, c: *const Out) bool {
+                    return std.mem.eql(u8, a.b.items, c.b.items);
+                }
+            }.f;
+            const n: usize = if (!same(&t[1], &t[3])) 4 else if (!same(&t[0], &t[2])) 3 else if (!same(&t[0], &t[1])) 2 else 1;
+            for (t[0..n], 0..) |*x, i| {
+                if (i > 0) try o.put(" ");
+                try o.put(x.b.items);
+            }
+        },
         .@"border-width" => try o.sides(.{ s.border[0].width, s.border[1].width, s.border[2].width, s.border[3].width }),
         .overflow => {
             try o.kw(s.overflow_x);
@@ -523,7 +594,7 @@ fn resolved(o: *Out, s: *const style.Style, b: ?*const box.Box, name: []const u8
     }
 }
 
-/// `getComputedStyle(el)`. Pseudo-elements have none here: their styles come out empty.
+/// `getComputedStyle(el)`, of pseudo-elements only `::before` and `::after`: others come out empty.
 fn getComputedStyle(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     try bind.need(rt, c, 1);
@@ -531,8 +602,11 @@ fn getComputedStyle(rt: *Runtime, c: *const Call) Error!Value {
     if (n == null or w.doc.get(n.?.id).kind != .element) return rt.throwType("parameter 1 is not of type 'Element'", .{});
     const p = try bind.optionalText(rt, c.arg(1));
     defer if (p) |x| x.deinit();
-    const pseudo = if (p) |x| std.mem.startsWith(u8, x.s, ":") else false;
-    return css_decl.readOnly(w, n.?.id, pseudo);
+    const s = if (p) |x| x.s else "";
+    if (!std.mem.startsWith(u8, s, ":")) return css_decl.readOnly(w, n.?.id, .computed);
+    const name = std.mem.trimStart(u8, s, ":");
+    if (s.len - name.len > 2) return css_decl.readOnly(w, n.?.id, .empty);
+    return css_decl.readOnly(w, n.?.id, if (std.ascii.eqlIgnoreCase(name, "before")) .before else if (std.ascii.eqlIgnoreCase(name, "after")) .after else .empty);
 }
 
 /// "Replaceable": what a script assigns is a property of the window from then on.

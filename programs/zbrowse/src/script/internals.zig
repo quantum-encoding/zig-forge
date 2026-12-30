@@ -121,7 +121,10 @@ fn setValidity(rt: *Runtime, c: *const Call) Error!Value {
         while (at != none and at != i.id) : (at = w.doc.parentOrHost(at)) try rt.tick(1);
         if (at == none) return exception.throw(w, .NotFoundError, "The anchor should be a shadow-including descendant of the target element", .{});
     }
-    const own = try w.a.dupe(u8, if (f.count() > 0) said else "");
+    var one: std.ArrayList(u8) = .empty;
+    errdefer one.deinit(w.a);
+    if (f.count() > 0) try @import("forms.zig").oneBreak(w, &one, said);
+    const own = try one.toOwnedSlice(w.a);
     w.a.free(i.message);
     i.message = own;
     i.faults = f;

@@ -307,7 +307,7 @@ fn ask(rt: *Runtime, c: *const Call) Error!Value {
             const m = w.pins.items.len;
             defer w.pins.shrinkRetainingCapacity(m);
             // Unlike those from `innerHTML`, scripts in it run once they are in the document.
-            const f = try markup.read(w, t.s, x, .{ .scripts = true });
+            const f = try markup.read(w, t.s, x, .{ .scripts = true, .to = r.start.id });
             w.loose_scripts = true;
             return w.value(f);
         },

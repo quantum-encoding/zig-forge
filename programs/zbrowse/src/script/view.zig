@@ -735,7 +735,8 @@ pub const View = struct {
             const q = render.fromView(l, i, at, &p.offsets, x, y) orelse continue;
             if (!i.rect.contains(q[0], q[1])) continue;
             var id = i.node;
-            while (id != dom.none and d.get(id).kind != .element) : (d.walked()) id = p.styles.flat.parent(id);
+            // Text is its parent's, whichever slot shows it.
+            while (id != dom.none and d.get(id).kind != .element) : (d.walked()) id = d.parentOrHost(id);
             if (id == dom.none) continue;
             if (id < p.styles.of.len) if (p.styles.get(id)) |s| if (s.pointer_events == .none) continue;
             const out = all orelse return id;
@@ -753,6 +754,12 @@ pub const View = struct {
         const p = try v.fresh();
         if (id >= v.boxes.items.len or v.boxes.items[id] == box.none) return null;
         return p.tree.get(v.boxes.items[id]);
+    }
+
+    /// Of `::before` or `::after`, where there is one.
+    pub fn pseudoStyleOf(v: *View, id: NodeId, after: bool) !?*const style.Style {
+        const p = try v.fresh();
+        return (if (after) p.styles.after else p.styles.before).get(id);
     }
 
     pub fn styleOf(v: *View, id: NodeId) !?*const style.Style {

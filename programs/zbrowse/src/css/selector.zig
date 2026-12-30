@@ -8,6 +8,7 @@ const Allocator = std.mem.Allocator;
 const tk = @import("tokenizer.zig");
 const values = @import("values.zig");
 const dom = @import("../html/dom.zig");
+const Flat = @import("../html/flat.zig").Flat;
 const Token = tk.Token;
 const Reader = values.Reader;
 const NodeId = dom.NodeId;
@@ -44,11 +45,13 @@ pub const Pseudo = union(enum) {
     asked: dom.State,
     /// `:state(name)`.
     named: []const u8,
+    /// A slot that something is assigned to.
+    has_slotted,
     /// Known states that are never true here: `:visited`, `:autofill`, …
     never,
 };
 
-pub const Nth = struct { a: i32, b: i32, last: bool, of_type: bool };
+pub const Nth = struct { a: i32, b: i32, last: bool, of_type: bool, of: []const Complex = &.{} };
 
 pub const Simple = union(enum) {
     universal,
@@ -345,15 +348,39 @@ pub const Parser = struct {
         if (after[0].kind != .colon) return null;
         const c = try bare.complex(after, false, depth + 1) orelse return null;
         if (c.compounds.len != 1 or c.across != null) return null;
-        for (c.compounds[0].simples) |s| switch (s) {
-            .universal => {},
-            .pseudo => |k| if (!part or k == .root or k == .empty) return null,
-            else => return null,
-        };
-        if (part) x.simples = c.compounds[0].simples;
+        const more = try p.following(c.compounds[0].simples, part) orelse return null;
+        x.simples = if (part) more else try std.mem.concat(p.arena, Simple, &.{ x.simples, more });
         x.pseudo = c.pseudo;
         result.specificity +|= c.specificity;
         return x;
+    }
+
+    /// What may be asked of an element that is assigned to a slot or a part, after it is named:
+    /// nothing, or how it is used, but never where it stands. Null when it asks for more, except in
+    /// a forgiving list, which only loses that member.
+    fn following(p: Parser, simples: []const Simple, part: bool) Allocator.Error!?[]const Simple {
+        const out = try p.arena.dupe(Simple, simples);
+        for (out) |*s| switch (s.*) {
+            .universal => {},
+            .is => |l| {
+                var kept: std.ArrayList(Complex) = .empty;
+                for (l) |c| if (part and try p.areFollowing(&.{c})) try kept.append(p.arena, c);
+                s.* = .{ .is = kept.items };
+            },
+            .not => |l| if (!part or !try p.areFollowing(l)) return null,
+            .lang => if (!part) return null,
+            .pseudo => |k| if (!part) return null else switch (k) {
+                .root, .scope, .empty, .first_child, .last_child, .only_child, .first_of_type, .last_of_type, .only_of_type => return null,
+                else => {},
+            },
+            else => return null,
+        };
+        return out;
+    }
+
+    fn areFollowing(p: Parser, l: []const Complex) Allocator.Error!bool {
+        for (l) |c| if (c.compounds.len != 1 or try p.following(c.compounds[0].simples, true) == null) return false;
+        return true;
     }
 
     fn attribute(p: Parser, toks: []const Token) Allocator.Error!?Simple {
@@ -427,11 +454,22 @@ pub const Parser = struct {
         }
         const nth = std.meta.stringToEnum(enum { @"nth-child", @"nth-last-child", @"nth-of-type", @"nth-last-of-type" }, name);
         if (nth) |k| {
-            const ab = parseAnB(args) orelse return null;
-            return .{ .nth = .{ .a = ab[0], .b = ab[1], .last = k == .@"nth-last-child" or k == .@"nth-last-of-type", .of_type = k == .@"nth-of-type" or k == .@"nth-last-of-type" } };
+            const of_type = k == .@"nth-of-type" or k == .@"nth-last-of-type";
+            const at = for (args, 0..) |t, i| {
+                if (t.isIdent("of")) break i;
+            } else args.len;
+            var of: []const Complex = &.{};
+            if (at < args.len) {
+                if (of_type) return null;
+                of = try p.list(args[at + 1 ..], false, depth + 1) orelse return null;
+                for (of) |c| if (c.pseudo != .none) return null;
+                result.specificity +|= maxSpecificity(of);
+            }
+            const ab = parseAnB(args[0..at]) orelse return null;
+            return .{ .nth = .{ .of = of, .a = ab[0], .b = ab[1], .last = k == .@"nth-last-child" or k == .@"nth-last-of-type", .of_type = of_type } };
         }
         // Valid, and never true in this browser.
-        if (eq(name, "dir")) return .{ .pseudo = .never };
+        if (eq(name, "dir") or eq(name, "active-view-transition-type")) return .{ .pseudo = .never };
         return null;
     }
 };
@@ -445,13 +483,14 @@ fn pseudoClass(name: []const u8) ?Pseudo {
         .{ "disabled", .disabled },       .{ "enabled", .enabled },            .{ "required", .required },
         .{ "optional", .optional },       .{ "open", .open },                  .{ "hover", .hover },
         .{ "active", .active },           .{ "focus", .focus },                .{ "focus-visible", .focus_visible },
-        .{ "focus-within", .focus_within }, .{ "indeterminate", .indeterminate },
+        .{ "focus-within", .focus_within }, .{ "indeterminate", .indeterminate },    .{ "has-slotted", .has_slotted },
     };
     inline for (map) |m| if (eq(name, m[0])) return m[1];
     for (std.enums.values(dom.State)) |s| if (eq(name, @tagName(s))) return .{ .asked = s };
     inline for (.{
         "visited",           "target-within", "default", "user-valid", "user-invalid", "autofill", "fullscreen", "popover-open",
         "playing",  "paused",   "-webkit-autofill", "blank",        "current",       "past",    "future",
+        "active-view-transition", "picture-in-picture", "xr-overlay", "seeking", "stalled", "buffering", "muted", "volume-locked", "local-link",
     }) |n| if (eq(name, n)) return .never;
     return null;
 }
@@ -460,7 +499,7 @@ fn pseudoElement(name: []const u8) ?PseudoElement {
     if (eq(name, "before")) return .before;
     if (eq(name, "after")) return .after;
     if (eq(name, "marker")) return .marker;
-    inline for (.{ "first-line", "first-letter", "selection", "placeholder", "backdrop", "file-selector-button", "cue", "part", "slotted", "details-content", "view-transition", "highlight", "spelling-error", "grammar-error", "target-text", "picker", "picker-icon", "checkmark" }) |n| if (eq(name, n)) return .other;
+    inline for (.{ "first-line", "first-letter", "selection", "placeholder", "backdrop", "file-selector-button", "cue", "details-content", "view-transition", "view-transition-group", "view-transition-image-pair", "view-transition-old", "view-transition-new", "view-transition-group-children", "search-text", "column", "scroll-marker", "scroll-marker-group", "scroll-button", "highlight", "spelling-error", "grammar-error", "target-text", "picker", "picker-icon", "checkmark" }) |n| if (eq(name, n)) return .other;
     // Vendor pseudo-elements are valid and match nothing.
     return if (std.ascii.startsWithIgnoreCase(name, "-webkit-") or std.ascii.startsWithIgnoreCase(name, "-moz-")) .other else null;
 }
@@ -528,6 +567,8 @@ pub const Matcher = struct {
     /// The element whose shadow tree the selectors are written in; `none` for the page's own. To
     /// them it is above the tree, and has no features but those `:host` asks for.
     host: NodeId = dom.none,
+    /// What is assigned to slots; without it no slot is taken to have anything.
+    flat: ?*const Flat = null,
     /// In quirks mode ids and classes compare without regard to case.
     quirks: bool = false,
     steps: u64 = 0,
@@ -731,7 +772,7 @@ pub const Matcher = struct {
             },
             .pseudo => |p| return m.pseudo(p, id, n),
             .nth => |x| {
-                const at: i64 = m.position(id, x.last, x.of_type);
+                const at: i64 = if (x.of.len > 0) m.positionAmong(id, x.last, x.of) orelse return false else m.position(id, x.last, x.of_type);
                 const d = at - x.b;
                 if (x.a == 0) return d == 0;
                 return @rem(d, x.a) == 0 and @divTrunc(d, x.a) >= 0;
@@ -810,6 +851,21 @@ pub const Matcher = struct {
         return k;
     }
 
+    /// The same among those that fit one of `of`; null when `id` itself does not.
+    fn positionAmong(m: *Matcher, id: NodeId, last: bool, of: []const Complex) ?i64 {
+        var k: i64 = 0;
+        var p = id;
+        while (p != dom.none) : (p = if (last) m.following(p) else m.previous(p)) {
+            m.steps += 1;
+            const fits = for (of) |*c| {
+                if (m.matches(c, p)) break true;
+            } else false;
+            if (fits) k += 1 else if (p == id) return null;
+            if (m.steps > m.max_steps) return null;
+        }
+        return k;
+    }
+
     fn sameType(a: *const dom.Node, b: *const dom.Node) bool {
         return a.ns == b.ns and a.tag == b.tag and (a.tag != .other or std.mem.eql(u8, a.data, b.data));
     }
@@ -822,8 +878,15 @@ pub const Matcher = struct {
             .active => return m.around(m.doc.active, id),
             .focus => {
                 if (m.doc.focus.id == id) return m.doc.deref(m.doc.focus) == id;
-                const s = if (m.doc.shadows.count() > 0) m.doc.shadows.get(id) orelse return false else return false;
-                return s.delegates_focus and m.around(m.doc.focus, id);
+                // The elements whose shadow trees it is in have it too.
+                if (m.doc.shadowOf(id) == dom.none) return false;
+                var x = m.doc.deref(m.doc.focus);
+                while (x != dom.none and m.steps <= m.max_steps) : (m.steps += 1) {
+                    const up = m.doc.get(x).parent;
+                    x = if (up != dom.none) up else m.doc.hostOf(x);
+                    if (up == dom.none and x == id) return true;
+                }
+                return false;
             },
             .focus_visible => return m.doc.focus_visible and m.doc.focus.id == id and m.doc.deref(m.doc.focus) == id,
             .focus_within => return m.around(m.doc.focus, id),
@@ -858,8 +921,26 @@ pub const Matcher = struct {
                 return yes;
             },
             .named => |s| return if (m.doc.asks) |a| a.named(a.ctx, id, s) else false,
+            .has_slotted => return if (m.flat) |f| m.doc.isHtml(id, .slot) and m.shows(f, id, false, 0) else false,
             .never => return false,
         }
+    }
+
+    /// Whether anything is assigned to a slot, slots among it replaced by what they show. `held`
+    /// says whether what the slot holds itself counts.
+    fn shows(m: *Matcher, f: *const Flat, slot: NodeId, held: bool, depth: usize) bool {
+        if (depth > 64) return false;
+        const d = m.doc;
+        const given = f.first_in.get(slot);
+        if (given == null and !held) return false;
+        var x = given orelse d.get(slot).first;
+        while (x != dom.none) : (x = if (given != null) f.next_in.get(x) orelse dom.none else d.get(x).next) {
+            m.steps += 1;
+            const n = d.get(x);
+            if (n.kind != .element and n.kind != .text) continue;
+            if (!d.isHtml(x, .slot) or d.hostOf(d.topOf(x)) == dom.none or m.shows(f, x, true, depth + 1)) return true;
+        }
+        return false;
     }
 
     /// Whether `inner` is `id` or somewhere in it.

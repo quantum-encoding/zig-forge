@@ -224,7 +224,18 @@ fn press(w: *World, to: NodeId, button: u8, clicks: u32, mods: host.Modifiers) E
     if (!ok) return true;
     if (button != 0) return false;
     var at = to;
-    while (at != none and !isFocusable(d, at)) : (try w.worked()) at = shadow.above(d, at);
+    while (at != none) : (try w.worked()) {
+        if (isFocusable(d, at)) break;
+        if (delegates(d, at)) {
+            if (try holdsFocus(w, at)) return true;
+            const inner = try focusTarget(w, at);
+            if (inner != none) {
+                at = inner;
+                break;
+            }
+        }
+        at = shadow.above(d, at);
+    }
     if (at == none) if (labelled(d, to) != none) return false;
     if (at != none) _ = try w.pin(at);
     try focus(w, at);
@@ -284,9 +295,15 @@ fn clickAs(w: *World, id: NodeId, m: Mouse) Error!void {
 
 // ---- focus ------------------------------------------------------------------------------------------------
 
+/// Whether `id` gives the focus on to something in its shadow tree and never has it itself.
+fn delegates(d: *const Document, id: NodeId) bool {
+    if (d.shadows.count() == 0) return false;
+    return if (d.shadows.get(id)) |s| s.delegates_focus else false;
+}
+
 pub fn isFocusable(d: *const Document, id: NodeId) bool {
     const n = d.get(id);
-    if (n.kind != .element) return false;
+    if (n.kind != .element or delegates(d, id)) return false;
     if (d.attr(id, "tabindex")) |t| if (reflect.integer(t) != null and !forms.isDisabled(d, id)) return true;
     if (n.ns != .html) return false;
     return switch (n.tag) {
@@ -351,18 +368,49 @@ pub fn focusTarget(w: *World, id: NodeId) Error!NodeId {
     const v = w.view orelse return if (isFocusable(d, id)) id else none;
     _ = try v.fresh();
     if (isFocusable(d, id) and try v.isRendered(id)) return id;
-    if (d.shadows.get(id)) |s| if (s.delegates_focus) {
-        const flat = &(try v.fresh()).styles.flat;
-        var x = flat.after(id, id);
-        while (x != none) : (x = flat.after(x, id)) {
-            try w.rt.tick(1);
-            if (isFocusable(d, x) and try v.isRendered(x)) return x;
-        }
-        return none;
-    };
+    if (delegates(d, id)) return if (try holdsFocus(w, id)) none else delegate(w, v, id);
     if (!d.isHtml(id, .label)) return none;
     const to = forms.controlOf(d, id);
-    return if (to != none and isFocusable(d, to) and try v.isRendered(to)) to else none;
+    if (to == none) return none;
+    if (delegates(d, to)) return if (try holdsFocus(w, to)) none else delegate(w, v, to);
+    return if (isFocusable(d, to) and try v.isRendered(to)) to else none;
+}
+
+/// Whether the focus is on `id` or anywhere in it, shadow trees included.
+fn holdsFocus(w: *World, id: NodeId) Error!bool {
+    var x = w.doc.deref(w.doc.focus);
+    while (x != none) : (x = w.doc.parentOrHost(x)) {
+        try w.rt.tick(1);
+        if (x == id) return true;
+    }
+    return false;
+}
+
+/// HTML, "focus delegate": what in the shadow tree of `at` takes the focus, first what has `autofocus`.
+fn delegate(w: *World, v: anytype, at: NodeId) Error!NodeId {
+    try w.rt.checkStack();
+    const d = w.doc;
+    const root = d.shadowOf(at);
+    for ([_]bool{ true, false }) |marked| {
+        var x = d.nextInTree(root, root);
+        while (x != none) : (x = d.nextInTree(x, root)) {
+            try w.rt.tick(1);
+            if (d.get(x).kind != .element or marked and d.attr(x, "autofocus") == null) continue;
+            if (delegates(d, x)) {
+                const to = try delegate(w, v, x);
+                if (to != none) return to;
+            } else if (isFocusable(d, x) and try v.isRendered(x)) return x;
+        }
+    }
+    return none;
+}
+
+/// `blur()`: a host that gave the focus on takes it away from what has it in its shadow tree.
+pub fn blur(w: *World, id: NodeId) Error!void {
+    const d = w.doc;
+    const now = d.deref(d.focus);
+    if (now == none) return;
+    if (now == id or delegates(d, id) and try holdsFocus(w, d.shadowOf(id))) try focus(w, none);
 }
 
 fn remember(w: *World, id: NodeId) Error!void {
@@ -386,7 +434,7 @@ fn commit(w: *World, id: NodeId) Error!void {
 fn simple(w: *World, kind: []const u8, id: NodeId) Error!void {
     const m = w.rt.heap.mark();
     defer w.rt.heap.release(m);
-    const e = try events.create(w, .Event, kind, .{ .bubbles = true });
+    const e = try events.create(w, .Event, kind, .{ .bubbles = true, .composed = std.mem.eql(u8, kind, "input") });
     _ = try events.dispatch(w, e, (try w.wrap(id)).base.object);
 }
 
@@ -725,7 +773,7 @@ fn beforeClick(w: *World, e: *events.Event, path: []const events.Step) Error!?u6
     return @bitCast(p);
 }
 
-fn afterClick(w: *World, e: *events.Event, state: u64) Error!void {
+fn afterClick(w: *World, e: *events.Event, state: u64, from: *js.Object) Error!void {
     const p: Pending = @bitCast(state);
     const d = w.doc;
     const id: NodeId = p.id;
@@ -764,14 +812,17 @@ fn afterClick(w: *World, e: *events.Event, state: u64) Error!void {
             const to = forms.controlOf(d, id);
             if (to == none or forms.isDisabled(d, to)) return;
             // What stands in the label and does something itself has had the click.
-            var at = if (bind.cast(world.Wrap, .{ .object = e.target.? })) |x| x.id else none;
+            var at = if (bind.cast(world.Wrap, .{ .object = from })) |x| x.id else none;
             while (at != none and at != id) : (at = shadow.above(d, at)) {
                 d.walked();
-                if (at == to or isFocusable(d, at)) return;
+                if (at == to or isFocusable(d, at) or delegates(d, at)) return;
                 try w.worked();
             }
             _ = try w.pin(to);
-            if (e.trusted and isFocusable(d, to)) try focus(w, to);
+            if (e.trusted) {
+                const inner = if (delegates(d, to)) try focusTarget(w, to) else if (isFocusable(d, to)) to else none;
+                if (inner != none) try focus(w, inner);
+            }
             try click(w, to, .{});
         },
         .summary => try html.toggle(w, d.get(id).parent),

@@ -274,7 +274,8 @@ fn methods(comptime list: []const bind.Method) []const bind.Method {
     var out: [list.len]bind.Method = undefined;
     for (list, &out) |m, *o| {
         o.* = m;
-        o.f = reacting(m.f);
+        // Web IDL gives these no CEReactions.
+        o.f = if (std.mem.eql(u8, m.name, "click") or std.mem.eql(u8, m.name, "dispatchEvent")) charged(m.f) else reacting(m.f);
     }
     const done = out;
     return &done;
@@ -424,6 +425,8 @@ fn upgrade(w: *World, id: NodeId, d: *Definition) Error!void {
         x.custom = d;
         if (d.form_associated) {
             try associate(w, id);
+            w.doc.associated.getPtr(id).?.ready = true;
+            w.version += 1;
             try noteForm(w, id);
         }
         return;
@@ -436,7 +439,9 @@ fn upgrade(w: *World, id: NodeId, d: *Definition) Error!void {
 
 fn associate(w: *World, id: NodeId) Error!void {
     const g = try w.doc.associated.getOrPut(w.doc.heap.?, id);
-    if (!g.found_existing) g.value_ptr.* = .{};
+    if (g.found_existing) return;
+    g.value_ptr.* = .{};
+    w.version += 1;
 }
 
 /// Queue what a control is to be told of its form and of being switched off.
@@ -448,7 +453,7 @@ fn noteForm(w: *World, id: NodeId) Error!void {
     try w.worked();
     const x = d.associated.getPtr(id) orelse return;
     const was = x.*;
-    x.* = .{ .form = form, .disabled = off };
+    x.* = .{ .form = form, .disabled = off, .ready = was.ready };
     const m = w.rt.heap.mark();
     defer w.rt.heap.release(m);
     if (d.deref(was.form) != d.deref(form)) {
@@ -620,7 +625,10 @@ pub fn construct(rt: *Runtime, c: *const Call) Error!Value {
     _ = try x.base.object.setProto(rt, proto);
     x.custom = d;
     x.begun = true;
-    if (d.form_associated) try associate(w, id);
+    if (d.form_associated) {
+        try associate(w, id);
+        w.doc.associated.getPtr(id).?.ready = true;
+    }
     return .{ .object = x.base.object };
 }
 

@@ -401,7 +401,7 @@ fn classList(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 /// Attributes that are lists of words besides `class`.
-const word_lists = [_]struct { []const u8, []const u8 }{ .{ "relList", "rel" }, .{ "htmlFor", "for" }, .{ "sandbox", "sandbox" }, .{ "sizes", "sizes" } };
+const word_lists = [_]struct { []const u8, []const u8 }{ .{ "relList", "rel" }, .{ "htmlFor", "for" }, .{ "sandbox", "sandbox" }, .{ "sizes", "sizes" }, .{ "part", "part" } };
 
 pub fn wordList(comptime name: []const u8) bind.Attribute {
     const i = for (word_lists, 0..) |x, i| {
@@ -415,7 +415,7 @@ fn getWords(rt: *Runtime, c: *const Call) Error!Value {
     const id = try this(rt, c);
     const x = try w.wrap(id);
     const attr = word_lists[c.native().magic][1];
-    const slot: @import("world.zig").Wrap.Extra = if (std.mem.eql(u8, attr, "sizes")) .bodies else .rel_list;
+    const slot: @import("world.zig").Wrap.Extra = if (std.mem.eql(u8, attr, "sizes")) .bodies else if (std.mem.eql(u8, attr, "part")) .part else .rel_list;
     if (x.extra.get(slot)) |o| return .{ .object = o };
     const t = try bind.makeAs(Tokens, w, .DOMTokenList, .{ .world = w, .id = id, .attr = attr });
     x.extra.set(slot, t.object);
@@ -652,14 +652,14 @@ fn setHtml(rt: *Runtime, c: *const Call) Error!Value {
     if (c.native().magic == 0) {
         const n = w.doc.get(id);
         const into = if (n.content != none) n.content else id;
-        const f = if (t.s.len > 0) try markup.read(w, t.s, id, .{}) else none;
+        const f = if (t.s.len > 0) try markup.read(w, t.s, id, .{ .to = into }) else none;
         try node.replaceAll(w, into, f);
         return .undefined;
     }
     const parent = w.doc.get(id).parent;
     if (parent == none) return .undefined;
     if (w.doc.get(parent).kind == .document) return exception.throw(w, .NoModificationAllowedError, "The document's element cannot be replaced this way", .{});
-    const f = try markup.read(w, t.s, if (w.doc.get(parent).kind == .fragment) none else parent, .{});
+    const f = try markup.read(w, t.s, if (w.doc.get(parent).kind == .fragment) none else parent, .{ .to = parent });
     try node.replace(w, parent, id, f);
     return .undefined;
 }
@@ -689,7 +689,7 @@ fn insertAdjacent(rt: *Runtime, c: *const Call) Error!Value {
         return .null;
     }
     const new = switch (what) {
-        0 => try markup.read(w, words_.?.s, if (w.doc.get(parent).kind == .element) parent else none, .{}),
+        0 => try markup.read(w, words_.?.s, if (w.doc.get(parent).kind == .element) parent else none, .{ .to = parent }),
         1 => blk: {
             const x = try node.argument(rt, c.args[1]);
             if (w.doc.get(x).kind != .element) return rt.throwType("parameter 2 is not of type 'Element'", .{});
@@ -778,6 +778,7 @@ fn createIn(rt: *Runtime, c: *const Call, w: *World, doc: NodeId) Error!Value {
         .importNode, .adoptNode => {
             if (what == .importNode) if (try @import("attr.zig").imported(c.args[0], doc)) |v| return v;
             const x = try node.argument(rt, c.args[0]);
+            if (w.doc.hostOf(x) != none) return if (what == .adoptNode) exception.throw(w, .HierarchyRequestError, "A shadow root cannot be adopted", .{}) else exception.throw(w, .NotSupportedError, "A shadow root cannot be imported", .{});
             if (w.doc.get(x).kind == .document) return exception.throw(w, .NotSupportedError, "A document cannot be imported or adopted", .{});
             if (what == .importNode) {
                 const new = try node.clone(w, w.doc, x, rt.toBoolean(c.arg(1)));
@@ -970,6 +971,7 @@ pub const attributes = blk: {
         getter(Names, names, "tagName"),                                getter(Names, names, "localName"),
         getter(Names, names, "namespaceURI"),                           getter(Names, names, "prefix"),
         .{ .name = "classList", .get = classList, .set = setClassList }, .{ .name = "innerHTML", .get = html, .set = setHtml, .magic = 0 },
+        wordList("part"),
         .{ .name = "outerHTML", .get = html, .set = setHtml, .magic = 1 },
     };
 };

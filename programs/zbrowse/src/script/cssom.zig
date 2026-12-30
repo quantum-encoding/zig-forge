@@ -3,6 +3,8 @@
 
 const std = @import("std");
 const dom = @import("../html/dom.zig");
+const css_tokenizer = @import("../css/tokenizer.zig");
+const selector = @import("../css/selector.zig");
 const bind = @import("bind.zig");
 const element = @import("element.zig");
 const exception = @import("exception.zig");
@@ -468,7 +470,7 @@ fn sheetGet(rt: *Runtime, c: *const Call) Error!Value {
         .parentStyleSheet, .ownerRule => return .null,
         .type => return bind.name_(rt, "text/css"),
         .media => return bind.string(rt, if (s.made) s.media else if (lives) w.doc.attr(id, "media") orelse "" else ""),
-        .title => return if (if (lives) w.doc.attr(id, "title") else null) |t| bind.string(rt, t) else .null,
+        .title => return if (if (lives and !@import("shadow.zig").isInShadow(w.doc, id)) w.doc.attr(id, "title") else null) |t| bind.string(rt, t) else .null,
         .disabled => return bind.boolean(s.disabled),
     }
 }
@@ -486,6 +488,20 @@ fn setDisabled(rt: *Runtime, c: *const Call) Error!Value {
     return .undefined;
 }
 
+/// Whether the selectors of a rule are.
+fn isValid(w: *World, rule: []const u8) Error!bool {
+    if (rule[0] == '@') return true;
+    try w.rt.tick(rule.len);
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const toks = try css_tokenizer.tokenize(arena.allocator(), rule);
+    const end = for (toks, 0..) |t, i| {
+        if (t.kind == .open_curly) break i;
+    } else return false;
+    if (end == 0) return false;
+    return try (selector.Parser{ .arena = arena.allocator() }).list(toks[0..end], false, 0) != null;
+}
+
 fn insertRule(rt: *Runtime, c: *const Call) Error!Value {
     const s = try bind.self(Sheet, rt, c);
     try mayChange(s);
@@ -500,7 +516,7 @@ fn insertRule(rt: *Runtime, c: *const Call) Error!Value {
     const end = endOf(t.s, from);
     const own = std.mem.trim(u8, t.s[from..end], space);
     const whole = own.len > 0 and begin(t.s, end) == t.s.len and (own[own.len - 1] == '}' and own[0] != '{' or own[0] == '@' and own[own.len - 1] == ';');
-    if (!whole) return exception.throw(w, .SyntaxError, "Failed to parse the rule '{s}'", .{t.s[0..@min(t.s.len, 100)]});
+    if (!whole or !try isValid(w, own)) return exception.throw(w, .SyntaxError, "Failed to parse the rule '{s}'", .{t.s[0..@min(t.s.len, 100)]});
     const copy = try w.a.dupe(u8, own);
     {
         errdefer w.a.free(copy);

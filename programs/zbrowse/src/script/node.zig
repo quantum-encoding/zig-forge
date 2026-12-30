@@ -145,9 +145,9 @@ pub fn remove(w: *World, id: NodeId) Error!void {
     w.doc.detach(id);
     w.version += 1;
     try shadow.after(w, &slots);
-    try custom.noteForms(w);
     if (was and w.doc.controls.count() > 0) try forms.regroup(w, id);
     if (was) try custom.removed(w, id);
+    try custom.noteForms(w);
 }
 
 /// The document `id` belongs to, whether it is in its tree or not.
@@ -171,6 +171,11 @@ fn inTemplate(w: *World, id: NodeId) Error!bool {
         if (h == none) return w.doc.get(top).host != none;
         top = try root(w, h);
     }
+}
+
+/// Whether `id` belongs to the page's own document, in its tree or not.
+pub fn isOfPage(w: *World, id: NodeId) Error!bool {
+    return try documentOf(w, id) == dom.Document.root and !try inTemplate(w, id);
 }
 
 /// HTML, "appropriate template contents owner document": nothing in it runs or loads.
@@ -249,11 +254,11 @@ fn placeFor(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: [
     }
     try range.arrived(w, parent, first, count);
     if (first != none) try forms.arrived(w, first, last);
-    try custom.noteForms(w);
     if (watched) try observer.children(w, parent, added.items, replaced, if (first == none) (if (before == none) d.get(parent).last else d.get(before).prev) else d.get(first).prev, before);
     if (moved) try custom.removed(w, node);
     if (adopts) try custom.adopted(w, node, from, try documentOf(w, parent));
     if (w.custom.list.items.len > 0 and first != none and d.isInDocument(parent)) try custom.inserted(w, first, last);
+    try custom.noteForms(w);
     // A script may take out again what was put in, and `last` with it.
     if ((w.loose_scripts or d.isHtml(parent, .script) and !d.get(parent).script.started) and d.isConnected(parent) and (first == none or d.get(first).parent == parent and d.get(last).parent == parent)) try runScripts(w, parent, first, last);
 }
@@ -306,7 +311,8 @@ pub fn replaceAll(w: *World, parent: NodeId, node: NodeId) Error!void {
     }
     try removeChildren(w, parent);
     if (tell) for (old.items) |x| if (w.doc.get(x).parent == none and x != node) try custom.removed(w, x);
-    if (!empty) try placeFor(w, parent, node, none, old.items);
+    if (!empty) return placeFor(w, parent, node, none, old.items);
+    try custom.noteForms(w);
 }
 
 fn removeChildren(w: *World, parent: NodeId) Error!void {
@@ -569,8 +575,8 @@ pub fn replace(w: *World, parent: NodeId, old: NodeId, x: NodeId) Error!void {
         d.detach(old);
         w.version += 1;
         try shadow.after(w, &slots);
-        try custom.noteForms(w);
         if (was) try custom.removed(w, old);
+        try custom.noteForms(w);
     }
     // Reactions of custom elements may have moved things meanwhile.
     try validate(w, parent, x, before, none);

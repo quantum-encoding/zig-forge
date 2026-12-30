@@ -149,7 +149,6 @@ const Act = enum { click, focus, blur };
 fn act(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
-    const d = w.doc;
     switch (@as(Act, @enumFromInt(c.native().magic))) {
         .click => {
             // A click handler that clicks its own element would never end.
@@ -165,7 +164,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             try input.focus(w, to);
             if (!try bind.flag(rt, c.arg(0), "preventScroll")) try geometry.reveal(w, to);
         },
-        .blur => if (d.deref(d.focus) == id) try input.focus(w, none),
+        .blur => try input.blur(w, id),
     }
     return .undefined;
 }

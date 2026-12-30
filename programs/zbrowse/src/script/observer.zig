@@ -366,8 +366,16 @@ fn notifyMutations(rt: *Runtime, _: *const Call) Error!Value {
     var list: std.ArrayList(*Observer) = .empty;
     defer list.deinit(w.a);
     try of(w, .mutation, &list);
-    for (list.items) |o| try o.tell();
-    try @import("shadow.zig").tellSlots(w);
+    // Slots that change while observers are told wait for the next time.
+    var slots = w.slots_changed;
+    w.slots_changed = .empty;
+    defer slots.deinit(w.a);
+    // The same goes for an observer that has nothing to hear of yet.
+    const due = try w.a.alloc(bool, list.items.len);
+    defer w.a.free(due);
+    for (list.items, due) |o, *x| x.* = o.records.items.len > 0;
+    for (list.items, due) |o, x| if (x) try o.tell() else o.drop({}, Observer.isTransient);
+    try @import("shadow.zig").tellSlots(w, slots.items);
     return .undefined;
 }
 
@@ -404,7 +412,7 @@ fn sizesOf(v: *View, id: NodeId) Error!Sizes {
 fn depthOf(w: *World, id: NodeId) Error!u32 {
     var n: u32 = 0;
     var x = id;
-    while (x != none) : (x = w.doc.get(x).parent) {
+    while (x != none) : (x = w.doc.parentOrHost(x)) {
         try w.rt.tick(1);
         n += 1;
     }

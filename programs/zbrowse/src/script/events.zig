@@ -44,13 +44,13 @@ pub const Listener = struct {
 // ---- the interfaces and their fields ----------------------------------------------------------------
 
 /// `given` is `undefined` when it was not given, `required` has to be.
-const FieldKind = enum { long, double, boolean, string, any, given, required, form, transfer, window, ports };
+const FieldKind = enum { long, double, boolean, string, any, given, required, form, transfer, window, ports, target, element };
 const Field = struct { []const u8, FieldKind };
 const Shape = struct { id: bind.Id, parent: ?bind.Id = .Event, fields: []const Field = &.{} };
 
 const mouse = [_]Field{
     .{ "screenX", .double }, .{ "screenY", .double }, .{ "clientX", .double }, .{ "clientY", .double }, .{ "movementX", .double }, .{ "movementY", .double },
-    .{ "button", .long }, .{ "buttons", .long }, .{ "relatedTarget", .any },
+    .{ "button", .long }, .{ "buttons", .long }, .{ "relatedTarget", .target },
 };
 
 /// Parents stand before children.
@@ -65,7 +65,7 @@ const shapes = [_]Shape{
     .{ .id = .KeyboardEvent, .parent = .UIEvent, .fields = &.{ .{ "key", .string }, .{ "code", .string }, .{ "location", .long }, .{ "repeat", .boolean }, .{ "isComposing", .boolean }, .{ "charCode", .long }, .{ "keyCode", .long } } },
     .{ .id = .InputEvent, .parent = .UIEvent, .fields = &.{ .{ "data", .any }, .{ "inputType", .string }, .{ "isComposing", .boolean } } },
     .{ .id = .CompositionEvent, .parent = .UIEvent, .fields = &.{.{ "data", .string }} },
-    .{ .id = .FocusEvent, .parent = .UIEvent, .fields = &.{.{ "relatedTarget", .any }} },
+    .{ .id = .FocusEvent, .parent = .UIEvent, .fields = &.{.{ "relatedTarget", .target }} },
     .{ .id = .MessageEvent, .fields = &.{ .{ "data", .any }, .{ "origin", .string }, .{ "lastEventId", .string }, .{ "source", .any }, .{ "ports", .ports } } },
     .{ .id = .ErrorEvent, .fields = &.{ .{ "message", .string }, .{ "filename", .string }, .{ "lineno", .long }, .{ "colno", .long }, .{ "error", .given } } },
     .{ .id = .PromiseRejectionEvent, .fields = &.{ .{ "promise", .required }, .{ "reason", .given } } },
@@ -76,7 +76,7 @@ const shapes = [_]Shape{
     .{ .id = .FormDataEvent, .fields = &.{.{ "formData", .form }} },
     // `returnValue` of the event itself is the older one, a boolean.
     .{ .id = .BeforeUnloadEvent },
-    .{ .id = .SubmitEvent, .fields = &.{.{ "submitter", .any }} },
+    .{ .id = .SubmitEvent, .fields = &.{.{ "submitter", .element }} },
     .{ .id = .ToggleEvent, .fields = &.{ .{ "oldState", .string }, .{ "newState", .string } } },
     .{ .id = .MediaQueryListEvent, .fields = &.{ .{ "media", .string }, .{ "matches", .boolean } } },
     .{ .id = .TransitionEvent, .fields = &.{ .{ "propertyName", .string }, .{ "elapsedTime", .double }, .{ "pseudoElement", .string } } },
@@ -177,6 +177,11 @@ pub const Step = struct {
     target: *js.Object,
     /// It is itself what it takes for the target.
     is_target: bool = false,
+    /// It is the top of a closed shadow tree, or a slot in one that the step before is assigned to.
+    closed: bool = false,
+    closed_slot: bool = false,
+    /// What happens there is not shown to code that only looks at the window.
+    in_shadow: bool = false,
     /// The same for `relatedTarget`, where the event has one that is a node.
     related: ?Value = null,
 };
@@ -198,7 +203,7 @@ fn blank(rt: *Runtime, k: FieldKind) Value {
         .long, .double => .{ .number = 0 },
         .boolean => .{ .bool = false },
         .string => .{ .string = rt.empty_string },
-        .any, .window, .ports, .transfer => .null,
+        .any, .window, .ports, .transfer, .target, .element => .null,
         .given, .required, .form => .undefined,
     };
 }
@@ -230,6 +235,8 @@ fn convert(rt: *Runtime, k: FieldKind, v: Value) Error!Value {
         .boolean => bind.boolean(rt.toBoolean(v)),
         .string => .{ .string = try rt.toStr(v) },
         .any, .given, .required => v,
+        .target => if (v.isNullish()) .null else if (bind.ofRuntime(rt).baseOf(v) != null) v else rt.throwType("member relatedTarget is not of type 'EventTarget'", .{}),
+        .element => if (v.isNullish()) .null else if (bind.cast(world.Wrap, v)) |x| (if (bind.ofRuntime(rt).doc.get(x.id).kind == .element) v else rt.throwType("member submitter is not of type 'HTMLElement'", .{})) else rt.throwType("member submitter is not of type 'HTMLElement'", .{}),
         .transfer => if (v.isNullish()) .null else if (@import("transfer.zig").isTransfer(v)) v else rt.throwType("member dataTransfer is not of type 'DataTransfer'", .{}),
         .form => if (@import("blob.zig").isForm(v)) v else rt.throwType("member formData is not of type 'FormData'", .{}),
         .ports => blk: {
@@ -391,16 +398,64 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
     return .undefined;
 }
 
+fn isAt(e: *const Event, s: Step) bool {
+    const o = e.current orelse return false;
+    return switch (s.at) {
+        .node => |id| if (bind.cast(world.Wrap, .{ .object = o })) |x| x.id == id else false,
+        .object => |x| x == o,
+    };
+}
+
 fn composedPath(rt: *Runtime, c: *const Call) Error!Value {
     const e = try bind.self(Event, rt, c);
     const out = try rt.newArray(&.{});
-    const d = e.world.doc;
-    // The trees that are closed to the listener are left out.
-    const from = if (e.current) |o| (if (bind.cast(world.Wrap, .{ .object = o })) |x| x.id else dom.Document.root) else dom.Document.root;
+    try rt.tick(e.path.len);
+    // The trees that are closed to the listener are left out, as they were when the event set off.
+    var here: usize = 0;
+    var level: isize = 0;
+    var i = e.path.len;
+    while (i > 0) {
+        i -= 1;
+        const s = e.path[i];
+        if (s.closed) level += 1;
+        if (isAt(e, s)) {
+            here = i;
+            break;
+        }
+        if (s.closed_slot) level -= 1;
+    }
+    var first = here;
+    var now = level;
+    var most = level;
+    const seen = try e.world.a.alloc(bool, e.path.len);
+    defer e.world.a.free(seen);
+    @memset(seen, false);
+    if (seen.len > 0) seen[here] = true;
+    while (first > 0) {
+        first -= 1;
+        const s = e.path[first];
+        if (s.closed) now += 1;
+        if (now <= most) seen[first] = true;
+        if (s.closed_slot) {
+            now -= 1;
+            most = @min(most, now);
+        }
+    }
+    now = level;
+    most = level;
+    for (e.path, seen, 0..) |s, *x, at| if (at > here) {
+        if (s.closed_slot) now += 1;
+        if (now <= most) x.* = true;
+        if (s.closed) {
+            now -= 1;
+            most = @min(most, now);
+        }
+    };
     var n: u32 = 0;
-    for (e.path) |s| {
+    for (e.path, seen) |s, shown| {
+        if (!shown) continue;
         const v: Value = switch (s.at) {
-            .node => |id| if (d.shadows.count() > 0 and shadow.isHidden(d, id, from)) continue else try e.world.value(id),
+            .node => |id| try e.world.value(id),
             .object => |o| .{ .object = o },
         };
         try out.put(rt, .{ .index = n }, v, .all);
@@ -624,7 +679,10 @@ pub fn dispatch(w: *World, e: *Event, target: *js.Object) Error!bool {
     if (related != dom.none) _ = try w.pin(related);
     if (bind.cast(world.Wrap, .{ .object = target })) |x| if (w.doc.shadows.count() > 0) {
         // Moving within an element is nothing to those outside of it.
-        if (!try throughTrees(w, e, x.id, related, &path)) return true;
+        if (!try throughTrees(w, e, x.id, related, &path)) {
+            if (shadow.isInShadow(w.doc, related)) e.fields[related_slots[e.shape].?] = .null;
+            return !e.canceled;
+        }
     } else {
         var id = x.id;
         while (id != dom.none) : (id = w.doc.get(id).parent) {
@@ -632,7 +690,13 @@ pub fn dispatch(w: *World, e: *Event, target: *js.Object) Error!bool {
             try path.append(w.a, .{ .at = .{ .node = try w.pin(id) }, .target = target, .is_target = id == x.id });
             if (id == dom.Document.root) try window_(w, e, &path, target, null);
         }
-    } else try path.append(w.a, .{ .at = .{ .object = target }, .target = target, .is_target = true });
+    } else try path.append(w.a, .{ .at = .{ .object = target }, .target = target, .is_target = true, .related = if (related == dom.none) null else try w.value(shadow.retarget(w.doc, related, dom.Document.root)) });
+
+    // Who sends an event is not told of what is in a shadow tree.
+    const last = path.items[path.items.len - 1];
+    const seen = bind.cast(world.Wrap, .{ .object = last.target });
+    const hidden = w.doc.shadows.count() > 0 and seen != null and (shadow.isInShadow(w.doc, seen.?.id) or
+        if (last.related) |r| (if (bind.cast(world.Wrap, r)) |x| shadow.isInShadow(w.doc, x.id) else false) else false);
 
     e.dispatching = true;
     e.target = target;
@@ -643,16 +707,9 @@ pub fn dispatch(w: *World, e: *Event, target: *js.Object) Error!bool {
     if (activation) |x| {
         // The event is done, and may be sent again, before its click does anything.
         rest(e);
-        e.target = target;
-        try w.activation.?.end(w, e, x);
-    }
-    const last = path.items[path.items.len - 1];
-    e.target = last.target;
-    if (w.doc.shadows.count() > 0) if (bind.cast(world.Wrap, .{ .object = last.target })) |x| {
-        const hidden = shadow.isInShadow(w.doc, x.id);
-        if (hidden) e.target = null;
-        if (related != dom.none) e.fields[related_slots[e.shape].?] = if (hidden) .null else last.related orelse .null;
-    };
+        settle(e, last, hidden);
+        try w.activation.?.end(w, e, x, target);
+    } else settle(e, last, hidden);
     return !e.canceled;
 }
 
@@ -660,6 +717,11 @@ pub fn dispatch(w: *World, e: *Event, target: *js.Object) Error!bool {
 fn window_(w: *World, e: *const Event, path: *std.ArrayList(Step), target: *js.Object, related: ?Value) Error!void {
     if (e.kind.flat().eqlAscii("load")) return;
     try path.append(w.a, .{ .at = .{ .object = w.rt.realm.global }, .target = target, .related = related });
+}
+
+fn isClosed(d: *const dom.Document, root: NodeId) bool {
+    const h = d.hostOf(root);
+    return h != dom.none and d.shadows.get(h).?.closed;
 }
 
 /// The way of an event through slots and out of shadow trees (DOM §2.9). False when it would not
@@ -673,10 +735,11 @@ fn throughTrees(w: *World, e: *const Event, start: NodeId, related: NodeId, path
     };
     if (related != dom.none and related != start and shadow.retarget(d, related, start) == start) return false;
     const top = d.topOf(start);
+    var in_shadow = d.hostOf(top) != dom.none;
     var target = start;
     var object = (try w.wrap(start)).base.object;
     var other = try Seen.f(w, related, start);
-    try path.append(w.a, .{ .at = .{ .node = try w.pin(start) }, .target = object, .is_target = true, .related = other });
+    try path.append(w.a, .{ .at = .{ .node = try w.pin(start) }, .target = object, .is_target = true, .related = other, .closed = isClosed(d, start), .in_shadow = in_shadow });
     var at = start;
     while (true) {
         try w.rt.tick(1);
@@ -691,6 +754,7 @@ fn throughTrees(w: *World, e: *const Event, start: NodeId, related: NodeId, path
         }
         var is_target = false;
         if (!same_tree) {
+            in_shadow = shadow.isInShadow(d, up);
             const r = shadow.retarget(d, target, up);
             if (related != dom.none) other = try Seen.f(w, related, up);
             if (r != target) {
@@ -700,10 +764,17 @@ fn throughTrees(w: *World, e: *const Event, start: NodeId, related: NodeId, path
                 is_target = true;
             }
         }
-        try path.append(w.a, .{ .at = .{ .node = try w.pin(up) }, .target = object, .is_target = is_target, .related = other });
+        try path.append(w.a, .{ .at = .{ .node = try w.pin(up) }, .target = object, .is_target = is_target, .related = other, .closed = isClosed(d, up), .closed_slot = shown_by != dom.none and isClosed(d, d.topOf(up)), .in_shadow = in_shadow });
         if (up == dom.Document.root) try window_(w, e, path, object, other);
         at = up;
     }
+}
+
+/// What the event says once it is over.
+fn settle(e: *Event, last: Step, hidden: bool) void {
+    e.target = if (hidden) null else last.target;
+    const i = related_slots[e.shape] orelse return;
+    if (hidden) e.fields[i] = .null else if (last.related) |r| e.fields[i] = r;
 }
 
 fn rest(e: *Event) void {
@@ -772,8 +843,7 @@ fn invoke(w: *World, e: *Event, at: Step, capture: bool) Error!void {
         e.in_passive = l.passive;
         defer e.in_passive = false;
         const outer = w.event;
-        // What happens in a shadow tree is not shown to code that only looks at the window.
-        w.event = if (at.at == .node and shadow.isInShadow(w.doc, at.at.node)) null else e.object;
+        w.event = if (at.in_shadow) null else e.object;
         defer w.event = outer;
         if (l.handler) {
             try callHandler(w, e, f, b);

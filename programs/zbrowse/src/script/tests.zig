@@ -1081,7 +1081,7 @@ test "custom elements: definitions, upgrades, reactions, and what goes wrong" {
         \\customElements.define('x-bad', class extends HTMLElement { constructor() { super(); throw new Error('no') } }); const w = document.createElement('x-bad'); log(w.localName)</script><x-early id=late></x-early><p id=p></p>
     , &.{});
     defer l.close();
-    try l.expect("made x-early e|at null 1 null|in e true|true 1 true x-early|made x-early |at null 2 null|at 2 2 null|at 2 null null|in b true|out b true|in b true|out b false|false|made x-early i|in i true|out i false|made x-early |<x-early></x-early>|" ++
+    try l.expect("made x-early e|at null 1 null|in e true|true 1 true x-early|made x-early |at null 2 null|at 2 2 null|at 2 null null|in b true|out b true|in b true|out b false|made x-early i|true|in i true|out i false|made x-early |<x-early></x-early>|" ++
         "NotSupportedError|SyntaxError|NotSupportedError|TypeError|TypeError|Uncaught Error: no|x-bad|defined true|made x-early |in late true|");
 }
 
@@ -2138,7 +2138,7 @@ test "closed trees are left out of the path outside of them, and clicks reach in
         \\</script>
     );
     defer l.close();
-    try testing.expectEqualStrings("h true|in 7 true|out h 5 true|h true false true|", try l.plain());
+    try testing.expectEqualStrings("h true|in 7 true|out h 5 true|h true true true|", try l.plain());
 }
 
 test "rules stay in their tree, and :host, ::slotted and ::part reach out of it" {
@@ -2317,4 +2317,151 @@ test "what follows # in the page's address says nothing about its modules" {
         try l.finish();
         try testing.expect(std.mem.indexOf(u8, try l.plain(), "ran|") != null);
     }
+}
+
+test "selectors for shadow trees: hosts, parts, slots, and how each counts" {
+    const l = try Live.open(
+        \\<!doctype html><style>::part(p):is(:enabled) { color: rgb(1, 1, 1) } ::part(p):is(:first-child) { color: red }</style><div id=h><b class=x>1</b><i>2</i><b class=x id=third>3</b></div><script>
+        \\const s = h.attachShadow({ mode: 'open' });
+        \\s.innerHTML = '<style>:host::part(p) { width: 70px } ::slotted(slot) { color: red } :nth-child(2 of .n) { height: 9px } slot:has-slotted { opacity: .5 }</style><button part=p id=btn></button><slot id=a></slot><slot id=b name=q>x</slot><p class=n></p><u></u><p class=n id=n2></p>';
+        \\const at = (id) => s.getElementById(id), css = (id, p) => getComputedStyle(at(id))[p];
+        \\console.log(css('btn', 'color'), css('btn', 'width'), css('n2', 'height'), css('a', 'opacity'), css('b', 'opacity'));
+        \\console.log(h.matches(':host'), at('btn').matches(':host > button'), s.querySelector(':host button') === at('btn'), document.querySelector(':host'));
+        \\console.log(s.querySelectorAll('slot:has-slotted').length, h.querySelector(':nth-child(2 of .x)').id, h.querySelector(':nth-last-child(2 of .x)').id === '', h.querySelectorAll(':nth-child(n of b, i)').length);
+        \\const bad = (x) => { try { s.styleSheets[0].insertRule(x + ' {}'); return 'ok' } catch (e) { return e.name } };
+        \\console.log(['::part(p):first-child', '::part(p)::part(q)', '::slotted(*).a', '::slotted', ':host()', ':host(.a, .b)', '::nothing', ':nth-of-type(1 of a)', '::part(p):hover', '::slotted(*)::before', ':host(.a)', 'a:nth-child(1 of a, b)', '@media print'].map(bad).join());
+        \\at('btn').part = 'p q'; at('btn').part.remove('p'); console.log(at('btn').getAttribute('part'), at('btn').part === at('btn').part, css('btn', 'color') !== 'rgb(1, 1, 1)');
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("rgb(1, 1, 1) 70px 9px 0.5 1|false true true null|1 third true 3|" ++
+        "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,ok,ok,ok,ok,ok|q true true|", try l.plain());
+}
+
+test "the way of an event is settled before anyone hears of it" {
+    const l = try Live.open(
+        \\<!doctype html><div id=h></div><input id=box type=checkbox><script>
+        \\const s = h.attachShadow({ mode: 'closed' }); s.innerHTML = '<p><input type=checkbox></p>';
+        \\const box = document.querySelector('#box'), p = s.firstChild, box2 = p.firstChild, name = (x) => x === s ? 'root' : x === window ? 'window' : x === document ? 'document' : x.nodeName;
+        \\h.addEventListener('x', (e) => { h.append(p); console.log(e.composedPath().map(name).join(), window.event === e) });
+        \\p.addEventListener('x', (e) => console.log(e.composedPath().map(name).join(), window.event === undefined));
+        \\const e = new Event('x', { bubbles: true, composed: true }); p.dispatchEvent(e); console.log(e.target === h, e.composedPath().length);
+        \\s.append(p); h.addEventListener('input', (e) => console.log('input', name(e.target), e.composed)); h.addEventListener('change', () => console.log('never')); box2.click();
+        \\const c = new MouseEvent('click', { bubbles: true }); box2.addEventListener('input', () => console.log(c.target)); box2.dispatchEvent(c);
+        \\const m = new MouseEvent('y', { relatedTarget: box }); box.addEventListener('y', () => s.append(box)); box.dispatchEvent(m); console.log(m.target === box, m.relatedTarget === box);
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("P,root,DIV,BODY,HTML,document,window true|DIV,BODY,HTML,document,window true|true 0|input DIV true|null|input DIV true|true true|", try l.plain());
+}
+
+test "slots tell of what the parser gives them, and after the observers" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\customElements.define('x-a', class extends HTMLElement { constructor() { super(); const s = this.attachShadow({ mode: 'open' }); s.innerHTML = '<slot></slot>'; s.firstChild.addEventListener('slotchange', (e) => console.log(this.id, e.target.assignedNodes().length)) } });
+        \\</script><x-a id=one><b></b></x-a><x-a id=two></x-a><p id=o></p><script>
+        \\setTimeout(() => {
+        \\  const o = document.querySelector('#o'); let n = 0; two.shadowRoot.firstChild.addEventListener('slotchange', () => n++);
+        \\  new MutationObserver(() => { two.append('b'); o.title = 'x' }).observe(o, { attributeFilter: ['id'] });
+        \\  new MutationObserver(() => console.log('second', n)).observe(o, { attributeFilter: ['title'] });
+        \\  o.id = 'o2'; two.append('a'); setTimeout(() => console.log(n));
+        \\});
+        \\const m = [0, 1].map(() => { const h = document.createElement('div'); h.append(document.createElement('i')); const s = h.attachShadow({ mode: 'open', slotAssignment: 'manual' }); s.append(document.createElement('slot')); return [h, s.firstChild] });
+        \\m[0][1].addEventListener('slotchange', () => console.log('lost', m[0][1].assignedNodes().length)); m[0][1].assign(m[0][0].firstChild);
+        \\setTimeout(() => m[1][1].assign(m[0][0].firstChild));
+        \\for (const f of ['adoptNode', 'importNode']) try { document[f](m[0][0].shadowRoot) } catch (e) { console.log(e.name) }
+        \\</script>
+    );
+    defer l.close();
+    l.pass(20);
+    l.run();
+    try testing.expectEqualStrings("one 1|HierarchyRequestError|NotSupportedError|lost 1|two 2|second 1|two 2|lost 0|2|", try l.plain());
+}
+
+test "styles of ::before and ::after, and templates that say what tree they are" {
+    const l = try Live.open(
+        \\<!doctype html><style>#a::before { content: 'say "x"' counter(n) attr(id); color: rgb(1, 2, 3); width: 5px } #a::after { content: url(i.png) open-quote }</style><p id=a>t</p>
+        \\<template id=t shadowrootdelegatesfocus></template><a name=here></a><embed><script>
+        \\const g = (p) => getComputedStyle(a, p); console.log(g('::before').content, g(':before').color, g('::before').width, g('::after').content, g('::BEFORE').getPropertyValue('color'));
+        \\console.log(getComputedStyle(document.body, '::before').content, g(null).content, g('::selection').color === '', g(':::before').color === '');
+        \\t.shadowRootMode = 'CLOSED'; console.log(t.shadowRootMode, t.shadowRootDelegatesFocus, t.shadowRootSlotAssignment, t.shadowRootClonable, t.getAttribute('shadowrootmode'));
+        \\console.log(document.anchors.length, document.embeds.length, document.embeds === document.plugins);
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("\"say \\\"x\\\"\" counter(n) attr(id) rgb(1, 2, 3) 5px url(\"i.png\") open-quote rgb(1, 2, 3)|none normal true true|closed true named false CLOSED|1 1 true|", try l.plain());
+}
+
+test "controls made of custom elements hear of their form last, and count once they are upgraded" {
+    const l = try Live.open(
+        \\<!doctype html><style>x-c { border: 1px solid red; border-style: solid dotted } x-c:enabled { color: rgb(0, 128, 0) }</style><form id=f><fieldset id=s><x-c id=c></x-c></fieldset></form><script>
+        \\const list = s.elements, log = [], css = getComputedStyle(c); console.log(list.length, css.color, css.borderStyle, css.borderColor);
+        \\customElements.define('x-c', class extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals() }
+        \\  connectedCallback() { log.push('in') } disconnectedCallback() { log.push('out') } formAssociatedCallback(x) { log.push(x && x.id) } });
+        \\console.log(list.length, css.color, log.join()); log.length = 0; const e = c; e.remove(); f.append(e); console.log(log.join());
+        \\e.i.setValidity({ customError: true }, 'a\r\nb\rc'); console.log(JSON.stringify(e.i.validationMessage));
+        \\const two = '<input type=radio name=g checked><input type=radio name=g checked>', on = (x) => [...x.children].map((r) => r.checked).join();
+        \\for (const n of ['div', 'form']) { const x = document.createElement(n); x.innerHTML = two; console.log(on(x)) }
+        \\for (const t of [window, new XMLHttpRequest()]) { const h = document.createElement('div'), r = h.attachShadow({ mode: 'open' }), v = new FocusEvent('x', { relatedTarget: r }); t.dispatchEvent(v); console.log(v.relatedTarget === h);
+        \\  const u = new FocusEvent('x', { relatedTarget: t }); r.dispatchEvent(u); console.log(u.target, u.relatedTarget) }
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("0 rgb(0, 0, 0) solid dotted rgb(255, 0, 0)|1 rgb(0, 128, 0) in,f|out,,in,f|\"a\\nb\\nc\"|true,true|false,true|true|null null|true|null null|", try l.plain());
+}
+
+test "a host that delegates its focus gives it to what is inside" {
+    const l = try Live.open(
+        \\<!doctype html><body style="margin:0"><button id=other>o</button>
+        \\<div id=a tabindex=0><p id=light style="height:20px">light</p></div><label id=l for=f style="display:block;height:20px">label</label><x-f id=f></x-f>
+        \\<div id=empty tabindex=0></div><script>
+        \\const [other, a, light, empty] = ['other', 'a', 'light', 'empty'].map((x) => document.getElementById(x));
+        \\customElements.define('x-f', class extends HTMLElement { static formAssociated = true; constructor() { super(); this.attachInternals(); this.attachShadow({ mode: 'open', delegatesFocus: true }).innerHTML = '<b>x</b><input id=in>' } });
+        \\const f = document.getElementById('f');
+        \\const s = a.attachShadow({ mode: 'open', delegatesFocus: true });
+        \\s.innerHTML = '<p id=text style="height:20px">text</p><slot></slot><div id=plain></div><div id=deep></div><i id=one tabindex=-1>1</i><i id=two tabindex=0>2</i>';
+        \\s.getElementById('plain').attachShadow({ mode: 'open' }).innerHTML = '<input autofocus>';
+        \\const deep = s.getElementById('deep').attachShadow({ mode: 'open', delegatesFocus: true });
+        \\const at = () => [document.activeElement.id || document.activeElement.localName, s.activeElement?.id, deep.activeElement?.id].join();
+        \\const out = [];
+        \\light.tabIndex = 0; a.focus(); out.push(at()); light.focus(); a.blur(); out.push(at()); light.removeAttribute('tabindex');
+        \\s.getElementById('two').focus(); a.focus(); out.push(at());
+        \\a.blur(); out.push(at());
+        \\s.getElementById('two').autofocus = true; a.focus(); out.push(at()); a.blur();
+        \\deep.innerHTML = '<input id=in>'; a.focus(); out.push(at()); a.blur();
+        \\s.getElementById('two').autofocus = false; a.focus(); out.push(at()); a.blur();
+        \\empty.attachShadow({ mode: 'open', delegatesFocus: true }).innerHTML = '<b>nothing</b>'; other.focus(); empty.focus(); out.push(at());
+        \\const thrown = (v) => { try { return new SubmitEvent('x', { submitter: v }).submitter?.id ?? null } catch (e) { return e.name } };
+        \\out.push([other, null, undefined, document, 1, {}].map(thrown).join());
+        \\console.log(out.join('|'));
+        \\addEventListener('click', () => console.log(at() + ',' + f.shadowRoot.activeElement?.id));
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("a,one,|light,,|a,two,|body,,|a,two,|a,two,|a,deep,in|other,,|other,,,TypeError,TypeError,TypeError|", try l.plain());
+    l.log.clearRetainingCapacity();
+    try l.click("light");
+    try testing.expectEqualStrings("a,deep,in,undefined|", try l.plain());
+    l.log.clearRetainingCapacity();
+    try l.click("l");
+    try testing.expect(std.mem.startsWith(u8, try l.plain(), "a,deep,in,undefined|f,,,in|"));
+}
+
+test "markup for an element out of the page is upgraded too, and controls hear that their form has gone" {
+    const l = try Live.open(
+        \\<!doctype html><body><div id=into></div><script>
+        \\const out = [], into = document.getElementById('into');
+        \\customElements.define('x-c', class extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals(); this.log = [] } get form() { return this.i.form } formAssociatedCallback(f) { this.log.push(f ? 'in' : 'out') } formDisabledCallback(x) { this.log.push(x) } formResetCallback() { this.log.push('reset') } });
+        \\const box = document.createElement('fieldset'); box.innerHTML = '<fieldset><x-c></x-c></fieldset>';
+        \\const c = box.querySelector('x-c'); out.push(c.log?.length); box.disabled = true; out.push(c.log);
+        \\const t = document.createElement('template'); t.innerHTML = '<x-c></x-c>'; out.push('log' in t.content.firstChild);
+        \\const other = document.implementation.createHTMLDocument('').createElement('p'); other.innerHTML = '<x-c></x-c>'; out.push('log' in other.firstChild);
+        \\box.insertAdjacentHTML('beforeend', '<x-c></x-c>'); out.push('log' in box.lastChild);
+        \\const r = document.createRange(); r.selectNodeContents(into); out.push('log' in r.createContextualFragment('<x-c></x-c>').firstChild);
+        \\into.innerHTML = '<form id=f><input type=reset></form><x-c form=f></x-c>'; const d = into.querySelector('x-c');
+        \\into.querySelector('input').click(); out.push(d.log.join()); Promise.resolve().then(() => { into.innerHTML = ''; out.push(d.log); console.log(out.join('|')) });
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("0|true|false|false|true|true|in|in,reset,out|", try l.plain());
 }

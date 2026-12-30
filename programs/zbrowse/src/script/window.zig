@@ -562,7 +562,7 @@ fn nothing(_: *Runtime, _: *const Call) Error!Value {
 
 // ---- the document's side -------------------------------------------------------------------------------------------------------
 
-const Doc = enum { URL, documentURI, domain, referrer, cookie, lastModified, currentScript, defaultView, activeElement, visibilityState, hidden, implementation, scrollingElement, forms, images, links, scripts, dir, designMode, fullscreenElement, pointerLockElement };
+const Doc = enum { URL, documentURI, domain, referrer, cookie, lastModified, currentScript, defaultView, activeElement, visibilityState, hidden, implementation, scrollingElement, forms, images, links, anchors, embeds, plugins, scripts, dir, designMode, fullscreenElement, pointerLockElement };
 
 /// What addresses in a document are relative to. One a script made has no address, unless it came
 /// from `DOMParser`.
@@ -631,6 +631,8 @@ fn documentGet(rt: *Runtime, c: *const Call) Error!Value {
         .forms => return collection.kept(w, id, .rows, .{ .where = isForm }),
         .images => return collection.kept(w, id, .bodies, .{ .where = isImage }),
         .links => return collection.kept(w, id, .labels, .{ .where = isLink }),
+        .anchors => return collection.kept(w, id, .elements, .{ .where = isAnchor }),
+        .embeds, .plugins => return collection.kept(w, id, .selected_options, .{ .where = isEmbed }),
         .scripts => return collection.kept(w, id, .options, .{ .where = isScript }),
     }
 }
@@ -643,6 +645,12 @@ fn isImage(d: *const dom.Document, _: NodeId, id: NodeId) bool {
 }
 fn isLink(d: *const dom.Document, _: NodeId, id: NodeId) bool {
     return (d.isHtml(id, .a) or d.isHtml(id, .area)) and d.attr(id, "href") != null;
+}
+fn isAnchor(d: *const dom.Document, _: NodeId, id: NodeId) bool {
+    return d.isHtml(id, .a) and d.attr(id, "name") != null;
+}
+fn isEmbed(d: *const dom.Document, _: NodeId, id: NodeId) bool {
+    return d.get(id).ns == .html and std.mem.eql(u8, d.get(id).data, "embed");
 }
 fn isScript(d: *const dom.Document, _: NodeId, id: NodeId) bool {
     return d.isHtml(id, .script);

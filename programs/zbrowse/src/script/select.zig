@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const dom = @import("../html/dom.zig");
+const Flat = @import("../html/flat.zig").Flat;
 const selector = @import("../css/selector.zig");
 const css_tokenizer = @import("../css/tokenizer.zig");
 const bind = @import("bind.zig");
@@ -47,14 +48,32 @@ const Search = struct {
     w: *World,
     list: []const selector.Complex,
     m: selector.Matcher,
+    flat: Flat,
 
-    fn init(w: *World, text: []const u8, scope: NodeId) Error!Search {
+    /// `from` is in the tree the selectors are for.
+    fn init(s: *Search, w: *World, text: []const u8, scope: NodeId, from: NodeId) Error!void {
+        s.flat = .{ .doc = w.doc };
         try w.rt.tick(1 + text.len);
         const l = try w.selectors.get(text) orelse
             return exception.throw(w, .SyntaxError, "'{s}' is not a valid selector", .{text[0..@min(text.len, 200)]});
         var m = selector.Matcher.direct(w.doc);
         m.scope = scope;
-        return .{ .w = w, .list = l, .m = m };
+        if (w.doc.shadows.count() > 0) {
+            m.host = w.doc.hostOf(w.doc.topOf(from));
+            if (std.ascii.findIgnoreCase(text, "has-slotted") != null) {
+                try w.rt.tick(w.doc.nodes.items.len);
+                s.flat = try .build(w.a, w.doc);
+                m.flat = &s.flat;
+            }
+            try w.worked();
+        }
+        s.w = w;
+        s.list = l;
+        s.m = m;
+    }
+
+    fn deinit(s: *Search) void {
+        s.flat.deinit(s.w.a);
     }
 
     fn matches(s: *Search, id: NodeId) Error!bool {
@@ -81,7 +100,9 @@ pub fn call(rt: *js.Runtime, c: *const js.Call) Error!js.Value {
     const t = try bind.text(rt, c.args[0]);
     defer t.deinit();
     // For a document `:scope` is its root element, and for a fragment nothing.
-    var s = try Search.init(w, t.s, if (kind == .document) dom.none else id);
+    var s: Search = undefined;
+    try s.init(w, t.s, if (kind == .document) dom.none else id, id);
+    defer s.deinit();
     switch (what) {
         .matches, .webkitMatchesSelector => return bind.boolean(try s.matches(id)),
         .closest => {

@@ -52,18 +52,6 @@ pub fn retarget(d: *const Document, of: NodeId, to: NodeId) NodeId {
     }
 }
 
-/// Whether `id` lies in a closed tree that `from` is outside of.
-pub fn isHidden(d: *const Document, id: NodeId, from: NodeId) bool {
-    var x = id;
-    while (true) {
-        const top = d.topOf(x);
-        const h = d.hostOf(top);
-        if (h == none or sees(d, from, top)) return false;
-        if (d.shadows.get(h).?.closed) return true;
-        x = h;
-    }
-}
-
 pub fn isInShadow(d: *const Document, id: NodeId) bool {
     return d.shadows.count() > 0 and d.hostOf(d.topOf(id)) != none;
 }
@@ -164,11 +152,7 @@ fn signal(w: *World, slot: NodeId) Error!void {
 }
 
 /// Send the events that are due. After the mutation observers have been called.
-pub fn tellSlots(w: *World) Error!void {
-    if (w.slots_changed.items.len == 0) return;
-    const list = try w.a.dupe(dom.Ref, w.slots_changed.items);
-    defer w.a.free(list);
-    w.slots_changed.clearRetainingCapacity();
+pub fn tellSlots(w: *World, list: []const dom.Ref) Error!void {
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
     for (list) |r| _ = try w.pin(w.doc.deref(r));
@@ -311,7 +295,7 @@ fn assign(rt: *Runtime, c: *const Call) Error!Value {
     errdefer b.deinit(w);
     const h = d.heap.?;
     // A node is in one slot at most, and once in it.
-    var all = d.handed.valueIterator();
+    var all = d.handed.iterator();
     var list: std.ArrayList(dom.Ref) = .empty;
     defer list.deinit(w.a);
     for (c.args) |v| {
@@ -320,11 +304,17 @@ fn assign(rt: *Runtime, c: *const Call) Error!Value {
             if (std.meta.eql(x, r)) break;
         } else try list.append(w.a, r);
     }
-    while (all.next()) |have| {
-        try rt.tick(1 + have.len * list.items.len);
-        for (have.*) |*x| for (list.items) |r| if (std.meta.eql(x.*, r)) {
+    while (all.next()) |e| {
+        try rt.tick(1 + e.value_ptr.len * list.items.len);
+        var lost = false;
+        for (e.value_ptr.*) |*x| for (list.items) |r| if (std.meta.eql(x.*, r)) {
+            const host = d.hostOf(d.topOf(e.key_ptr.*));
+            lost = lost or host != none and d.get(r.id).parent == host;
             x.* = .{};
         };
+        try w.worked();
+        // `after` sees to those in the tree of this one.
+        if (lost and (b.root == none or d.topOf(e.key_ptr.*) != b.root)) try signal(w, e.key_ptr.*);
     }
     try d.handed.ensureUnusedCapacity(h, 1);
     const own = try h.dupe(dom.Ref, list.items);
@@ -448,7 +438,7 @@ fn setHtml(rt: *Runtime, c: *const Call) Error!Value {
     defer t.deinit();
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
-    try node.replaceAll(w, id, if (t.s.len > 0) try markup.read(w, t.s, w.doc.hostOf(id), .{}) else none);
+    try node.replaceAll(w, id, if (t.s.len > 0) try markup.read(w, t.s, w.doc.hostOf(id), .{ .to = id }) else none);
     return .undefined;
 }
 

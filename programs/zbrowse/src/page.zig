@@ -785,12 +785,14 @@ pub const Page = struct {
     pub fn anchor(p: *Page, fragment: []const u8) ?f32 {
         const a = p.view.allocator();
         const name = url_mod.percentDecode(a, fragment) catch return null;
-        const id = for (p.doc.nodes.items, 0..) |*n, i| {
-            if (n.kind != .element) continue;
-            if (p.doc.attr(@intCast(i), "id")) |v| if (std.mem.eql(u8, v, name)) break i;
-            if (n.tag == .a) if (p.doc.attr(@intCast(i), "name")) |v| if (std.mem.eql(u8, v, name)) break i;
+        // Not what is in a template or a shadow tree.
+        var id = p.doc.nextInTree(dom.Document.root, dom.Document.root);
+        while (id != dom.none) : (id = p.doc.nextInTree(id, dom.Document.root)) {
+            if (p.doc.get(id).kind != .element) continue;
+            if (p.doc.attr(id, "id")) |v| if (std.mem.eql(u8, v, name)) break;
+            if (p.doc.get(id).tag == .a) if (p.doc.attr(id, "name")) |v| if (std.mem.eql(u8, v, name)) break;
         } else return if (name.len == 0 or std.ascii.eqlIgnoreCase(name, "top")) 0 else null;
-        return p.topOf(@intCast(id));
+        return p.topOf(id);
     }
 
     fn topOf(p: *Page, node: dom.NodeId) ?f32 {

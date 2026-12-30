@@ -109,6 +109,7 @@ const Out = struct {
         try o.put(if (s.closed) "closed\"" else "open\"");
         if (s.delegates_focus) try o.put(" shadowrootdelegatesfocus=\"\"");
         if (s.serializable) try o.put(" shadowrootserializable=\"\"");
+        if (s.manual) try o.put(" shadowrootslotassignment=\"manual\"");
         if (s.clonable) try o.put(" shadowrootclonable=\"\"");
         try o.put(">");
     }
@@ -195,6 +196,8 @@ pub const How = struct {
     scripts: bool = false,
     /// `<template shadowrootmode>` makes shadow trees.
     shadows: bool = false,
+    /// The node it goes to: custom elements in it are upgraded if that belongs to the page.
+    to: NodeId = dom.none,
 };
 pub fn read(w: *World, text: []const u8, context: NodeId, how: How) Error!NodeId {
     try w.rt.tick(text.len);
@@ -216,6 +219,7 @@ pub fn read(w: *World, text: []const u8, context: NodeId, how: How) Error!NodeId
         defer w.pins.shrinkRetainingCapacity(m);
         w.doc.append(f, try node.clone(w, &d, x, true));
     }
+    if (how.to != dom.none and w.custom.list.items.len > 0 and try node.isOfPage(w, how.to)) try @import("custom.zig").copied(w, f);
     return f;
 }
 
@@ -310,7 +314,7 @@ fn setHtmlUnsafe(rt: *Runtime, c: *const Call) Error!Value {
     const host = w.doc.hostOf(id);
     const n = w.doc.get(id);
     const into = if (n.kind == .element and n.content != dom.none) n.content else id;
-    try node.replaceAll(w, into, if (t.s.len > 0) try read(w, t.s, if (host != dom.none) host else id, .{ .shadows = true }) else dom.none);
+    try node.replaceAll(w, into, if (t.s.len > 0) try read(w, t.s, if (host != dom.none) host else id, .{ .shadows = true, .to = into }) else dom.none);
     return .undefined;
 }
 

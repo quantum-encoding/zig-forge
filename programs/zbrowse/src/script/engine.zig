@@ -18,6 +18,7 @@ const input = @import("input.zig");
 const interfaces = @import("interfaces.zig");
 const loader = @import("loader.zig");
 const observer = @import("observer.zig");
+const shadow = @import("shadow.zig");
 const custom = @import("custom.zig");
 const policy = @import("policy.zig");
 const request = @import("request.zig");
@@ -179,7 +180,11 @@ pub const Engine = struct {
         }
     };
 
-    /// Mutation observers hear of what the parser has put in the tree.
+    fn notes(e: *const Engine) bool {
+        return observer.isWatched(&e.world) or e.page.doc.shadows.count() > 0;
+    }
+
+    /// Mutation observers and slots hear of what the parser has put in the tree.
     fn tellPuts(e: *Engine) void {
         if (e.parser.puts.items.len == 0) return;
         e.task(e, struct {
@@ -187,7 +192,8 @@ pub const Engine = struct {
                 const m = w.pins.items.len;
                 defer w.pins.shrinkRetainingCapacity(m);
                 for (e_.parser.puts.items) |x| try w.pins.appendSlice(w.a, &.{ x.parent, x.id, x.prev, x.next });
-                for (e_.parser.puts.items) |x| try observer.children(w, x.parent, &.{x.id}, &.{}, x.prev, x.next);
+                if (observer.isWatched(w)) for (e_.parser.puts.items) |x| try observer.children(w, x.parent, &.{x.id}, &.{}, x.prev, x.next);
+                for (e_.parser.puts.items) |x| if (w.doc.get(x.id).parent == x.parent) try shadow.childChanged(w, x.parent, x.id);
             }
         }.run);
         e.parser.puts.clearRetainingCapacity();
@@ -209,7 +215,7 @@ pub const Engine = struct {
         e.tellPuts();
         w.custom.parsed = dom.none;
         e.task(New{ .name = name, .attrs = attrs }, New.run);
-        e.parser.noting = observer.isWatched(w);
+        e.parser.noting = e.notes();
         return if (w.custom.parsed == dom.none) null else w.custom.parsed;
     }
 
@@ -226,12 +232,12 @@ pub const Engine = struct {
                 try custom.end(w, c);
             }
         }.run);
-        e.parser.noting = observer.isWatched(&e.world);
+        e.parser.noting = e.notes();
     }
 
     /// One step of the parser. Gives the script it has come to the end of.
     fn step(e: *Engine) error{OutOfMemory}!?NodeId {
-        e.parser.noting = observer.isWatched(&e.world);
+        e.parser.noting = e.notes();
         const x: parser.Step = e.parser.next() catch |x| switch (x) {
             error.TooManyNodes => .end,
             error.OutOfMemory => return error.OutOfMemory,

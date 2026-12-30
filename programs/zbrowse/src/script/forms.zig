@@ -86,14 +86,14 @@ pub fn isListed(d: *const Document, id: NodeId) bool {
     return switch (n.tag) {
         .button, .fieldset, .output, .select, .textarea, .object => true,
         .input => InputType.of(d, id) != .image,
-        else => d.isAssociated(id),
+        else => if (d.associated.count() == 0) false else if (d.associated.get(id)) |x| x.ready else false,
     };
 }
 
 /// The form a control belongs to, or `none`.
 pub fn formOf(d: *const Document, id: NodeId) NodeId {
-    // In a tree that is not in the page the attribute does not count.
-    if (d.attr(id, "form")) |want| if (d.isConnected(id)) {
+    // In a tree that is not in a document the attribute does not count.
+    if (d.attr(id, "form")) |want| if (d.get(d.outermost(id)).kind == .document) {
         if (want.len == 0) return none;
         var top = id;
         while (d.get(top).parent != none) : (d.walked()) top = d.get(top).parent;
@@ -156,7 +156,10 @@ pub fn arrived(w: *World, first: NodeId, last: NodeId) Error!void {
     const parent = d.get(first).parent;
     const list = listAround(d, parent);
     if (list != none and w.cleared_select) try offer(w, list);
-    const deep = list != none or d.isConnected(parent);
+    const connected = d.isConnected(parent);
+    const deep = list != none or connected;
+    var radios: std.ArrayList(NodeId) = .empty;
+    defer radios.deinit(w.a);
     // Of several that come chosen the last one stays so.
     var last_chosen = none;
     var top = first;
@@ -169,10 +172,16 @@ pub fn arrived(w: *World, first: NodeId, last: NodeId) Error!void {
                 .option => if (list != none and d.isChecked(x) and selectOf(d, x) == list) {
                     last_chosen = x;
                 },
-                .input => if (isInput(d, x, .radio) and d.isChecked(x)) try onlyRadio(w, x),
+                .input => if (isInput(d, x, .radio) and d.isChecked(x) and (connected or formOf(d, x) != none)) try radios.append(w.a, x),
                 else => {},
             }
         }
+    }
+    // They come one after another, so that the last of a group stays on.
+    var i = radios.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (d.isChecked(radios.items[i])) try onlyRadio(w, radios.items[i]);
     }
     if (last_chosen != none) try onlyOption(w, list, last_chosen);
 }
@@ -529,7 +538,8 @@ pub fn setValue(w: *World, id: NodeId, s: []const u8) Error!void {
 }
 
 /// Every line break as one "\n".
-fn oneBreak(w: *World, out: *std.ArrayList(u8), s: []const u8) Error!void {
+/// Every kind of line break as one `\n`.
+pub fn oneBreak(w: *World, out: *std.ArrayList(u8), s: []const u8) Error!void {
     var i: usize = 0;
     while (i < s.len) : (i += 1) if (s[i] == '\r') {
         try out.append(w.a, '\n');

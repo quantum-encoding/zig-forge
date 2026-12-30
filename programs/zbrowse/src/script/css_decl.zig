@@ -216,7 +216,7 @@ const Decl = struct {
     world: *World,
     object: *js.Object = undefined,
     id: NodeId,
-    kind: enum { attribute, computed, empty } = .attribute,
+    kind: enum { attribute, computed, before, after, empty } = .attribute,
 
     pub const exotic: js.Exotic = @import("custom.zig").reactingExotic(.{ .get_own = getOwn, .set = set, .delete = delete, .keys = keys });
 
@@ -256,8 +256,8 @@ const Decl = struct {
     }
 
     fn valueOf(d: *Decl, name: []const u8) Error!Value {
-        if (d.kind == .computed) {
-            const s = try geometry.computed(d.world, d.id, name);
+        if (d.kind == .computed or d.kind == .before or d.kind == .after) {
+            const s = try geometry.computed(d.world, d.id, name, if (d.kind == .before) .before else if (d.kind == .after) .after else .itself);
             defer d.world.a.free(s);
             return bind.string(d.world.rt, s);
         }
@@ -336,8 +336,10 @@ pub fn style(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 /// The live result of `getComputedStyle`.
-pub fn readOnly(w: *World, id: NodeId, empty: bool) Error!Value {
-    return .{ .object = (try bind.makeAs(Decl, w, .CSSStyleDeclaration, .{ .world = w, .id = id, .kind = if (empty) .empty else .computed })).object };
+pub fn readOnly(w: *World, id: NodeId, kind: enum { computed, before, after, empty }) Error!Value {
+    return .{ .object = (try bind.makeAs(Decl, w, .CSSStyleDeclaration, .{ .world = w, .id = id, .kind = switch (kind) {
+        inline else => |k| @field(@FieldType(Decl, "kind"), @tagName(k)),
+    } })).object };
 }
 
 /// `el.style = '…'` is `el.style.cssText = '…'`.

@@ -309,7 +309,12 @@ pub const Asks = struct {
 };
 
 /// Of a custom element that is a form control: what it was last told.
-pub const Associated = struct { form: Ref = .{}, disabled: bool = false };
+pub const Associated = struct {
+    form: Ref = .{},
+    disabled: bool = false,
+    /// Its constructor is through: forms and fieldsets count it.
+    ready: bool = false,
+};
 
 pub const xlink_uri = "http://www.w3.org/1999/xlink";
 
