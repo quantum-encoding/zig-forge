@@ -27,7 +27,7 @@
 #   zig 0.17.0 + zig-0.17.0-ios-nullfile.patch sha256:<its sha256>
 #     + zig-0.17.0-std-bounds.patch sha256:<its sha256>   (one line)
 #
-# Run it on every machine that stamps archives (the M2, the Linux builders, crg-win from
+# Run it on every machine that stamps archives (macOS, Linux, or Windows from
 # Git bash, where ziglang.org publishes a .zip rather than a .tar.xz). It never
 # touches PATH, Homebrew or the user's shell; the forge scripts find the install by its
 # prefix (or take ZIG=<prefix>/zig).
