@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read a zlogd log directory from the format's description alone (README.md, "File format").
+"""Read a zlogd log directory from the format's description alone (docs/FORMAT.md).
 
     python3 -I tools/check_log.py <log directory>        prints one JSON object per entry
 
