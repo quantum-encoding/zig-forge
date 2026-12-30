@@ -1368,7 +1368,7 @@ html/interaction/focus/composed.window.html	1/1
 html/interaction/focus/document-level-focus-apis/document-has-system-focus.html	0/1	frames
 html/interaction/focus/document-level-focus-apis/document-level-apis.html	2/3	frames
 html/interaction/focus/focus-01.html	3/3
-html/interaction/focus/focus-02.html	2/3 error	driver
+html/interaction/focus/focus-02.html	3/3
 html/interaction/focus/focus-file-input.html	1/1
 html/interaction/focus/focus-input-type-switch.html	1/1
 html/interaction/focus/focus-keyboard-js.html	1/1
@@ -1400,27 +1400,27 @@ html/interaction/focus/the-autofocus-attribute/autofocus-area.html	0/1	frames
 html/interaction/focus/the-autofocus-attribute/autofocus-dialog.html	0/2	frames
 html/interaction/focus/the-autofocus-attribute/autofocus-in-not-fully-active-document.html	1/1
 html/interaction/focus/the-autofocus-attribute/autofocus-not-processed-when-top-document-has-focused-element.html	1/1
-html/interaction/focus/the-autofocus-attribute/autofocus-on-stable-document.html	0/1	frames
+html/interaction/focus/the-autofocus-attribute/autofocus-on-stable-document.html	1/1
 html/interaction/focus/the-autofocus-attribute/document-with-fragment-empty.html	0/2	frames
 html/interaction/focus/the-autofocus-attribute/document-with-fragment-nonexistent.html	0/2	frames
 html/interaction/focus/the-autofocus-attribute/document-with-fragment-removed-target.html	0/1	frames
 html/interaction/focus/the-autofocus-attribute/document-with-fragment-top.html	0/2	frames
 html/interaction/focus/the-autofocus-attribute/document-with-fragment-valid.html	0/3 error	frames
-html/interaction/focus/the-autofocus-attribute/first-reconnected.html	0/1	frames
-html/interaction/focus/the-autofocus-attribute/first-when-later-but-before.html	0/1	frames
-html/interaction/focus/the-autofocus-attribute/first-when-later.html	0/1	frames
-html/interaction/focus/the-autofocus-attribute/first.html	0/1	frames
+html/interaction/focus/the-autofocus-attribute/first-reconnected.html	1/1
+html/interaction/focus/the-autofocus-attribute/first-when-later-but-before.html	1/1
+html/interaction/focus/the-autofocus-attribute/first-when-later.html	1/1
+html/interaction/focus/the-autofocus-attribute/first.html	1/1
 html/interaction/focus/the-autofocus-attribute/focusable-area-in-top-document.html	0/1	frames
-html/interaction/focus/the-autofocus-attribute/no-autofocus-on-changing-input-type.html	0/1	frames
+html/interaction/focus/the-autofocus-attribute/no-autofocus-on-changing-input-type.html	1/1
 html/interaction/focus/the-autofocus-attribute/no-cross-origin-autofocus.html	0/1 error	frames
 html/interaction/focus/the-autofocus-attribute/no-sandboxed-automatic-features.html	1/1
 html/interaction/focus/the-autofocus-attribute/not-on-first-task.html	1/1
-html/interaction/focus/the-autofocus-attribute/queue-non-focusable.html	0/1	frames
+html/interaction/focus/the-autofocus-attribute/queue-non-focusable.html	1/1
 html/interaction/focus/the-autofocus-attribute/same-origin-autofocus.html	0/1 error	frames
 html/interaction/focus/the-autofocus-attribute/skip-another-top-level-browsing-context.html	0/1	frames
-html/interaction/focus/the-autofocus-attribute/skip-non-focusable.html	0/1	frames
+html/interaction/focus/the-autofocus-attribute/skip-non-focusable.html	1/1
 html/interaction/focus/the-autofocus-attribute/skip-not-fully-active.html	0/1	frames
-html/interaction/focus/the-autofocus-attribute/spin-by-blocking-style-sheet.html	0/1	frames
+html/interaction/focus/the-autofocus-attribute/spin-by-blocking-style-sheet.html	1/1
 html/interaction/focus/the-autofocus-attribute/supported-elements.html	0/6	frames
 html/interaction/focus/the-autofocus-attribute/update-the-rendering.html	0/1 error	frames
 html/semantics/forms/attributes-common-to-form-controls/dirname-ltr.html	0/2 error	frames
@@ -1492,7 +1492,7 @@ html/semantics/forms/form-submission-0/form-submit-invalid.html	3/3
 html/semantics/forms/form-submission-0/form-submitters.html	5/5
 html/semantics/forms/form-submission-0/getactionurl.html	0/1 error	frames
 html/semantics/forms/form-submission-0/historical.window.html	1/1
-html/semantics/forms/form-submission-0/implicit-submission.optional.html	14/20	driver
+html/semantics/forms/form-submission-0/implicit-submission.optional.html	14/20	disputed
 html/semantics/forms/form-submission-0/jsurl-navigation-then-form-submit.html	0/1 error	frames
 html/semantics/forms/form-submission-0/multipart-formdata.window.html	0/62 error	frames
 html/semantics/forms/form-submission-0/newline-normalization.html	12/12
@@ -1537,7 +1537,7 @@ html/semantics/forms/textfieldselection/selection.html	18/18
 html/semantics/forms/textfieldselection/setSelectionRange.html	1/1
 html/semantics/forms/textfieldselection/textfieldselection-setRangeText.html	88/88
 html/semantics/forms/textfieldselection/textfieldselection-setSelectionRange.html	49/49
-html/semantics/forms/the-button-element/active-onblur.html	0/1	driver
+html/semantics/forms/the-button-element/active-onblur.html	1/1
 html/semantics/forms/the-button-element/button-activate-keyup-prevented.html	1/1
 html/semantics/forms/the-button-element/button-activate.html	0/1 error	frames
 html/semantics/forms/the-button-element/button-checkvalidity.html	1/1
@@ -1598,7 +1598,7 @@ html/semantics/forms/the-input-element/change-set-value.html	2/2
 html/semantics/forms/the-input-element/change-to-empty-value.html	1/1
 html/semantics/forms/the-input-element/checkable-active-onblur-with-click.html	7/7
 html/semantics/forms/the-input-element/checkable-active-onblur.html	2/2
-html/semantics/forms/the-input-element/checkable-active-space-key-being-disabled.html	2/4	?
+html/semantics/forms/the-input-element/checkable-active-space-key-being-disabled.html	4/4
 html/semantics/forms/the-input-element/checkable-active-space-key-prevented-default.html	2/2
 html/semantics/forms/the-input-element/checkable-active-space-key-untrusted-event.html	2/2
 html/semantics/forms/the-input-element/checkbox-click-events.html	4/4
@@ -1673,7 +1673,7 @@ html/semantics/forms/the-input-element/minlength.html	5/5
 html/semantics/forms/the-input-element/month.html	15/15
 html/semantics/forms/the-input-element/number-constraint-validation.html	5/5
 html/semantics/forms/the-input-element/number-disabled.html	1/1
-html/semantics/forms/the-input-element/number-invalid-scientific-key-events.html	3/4	driver
+html/semantics/forms/the-input-element/number-invalid-scientific-key-events.html	4/4
 html/semantics/forms/the-input-element/number-lang-change.html	2/2
 html/semantics/forms/the-input-element/number.html	34/34
 html/semantics/forms/the-input-element/password-delete-space.html	1/1
@@ -1687,7 +1687,7 @@ html/semantics/forms/the-input-element/radio-focus-navigation-checked.html	5/5
 html/semantics/forms/the-input-element/radio-focus-navigation-disabled.html	1/1
 html/semantics/forms/the-input-element/radio-focus-navigation-group-first-focus.html	1/1
 html/semantics/forms/the-input-element/radio-focus-navigation-group-focusable-focus.html	2/2
-html/semantics/forms/the-input-element/radio-focused-and-scrolled-into-view.html	0/1	driver
+html/semantics/forms/the-input-element/radio-focused-and-scrolled-into-view.html	1/1
 html/semantics/forms/the-input-element/radio-form-owner-reset.html	7/7
 html/semantics/forms/the-input-element/radio-form-owner.html	1/1
 html/semantics/forms/the-input-element/radio-groupname-case.html	7/7
@@ -2486,7 +2486,7 @@ html/webappapis/scripting/event-loops/new-scroll-event-dispatched-at-next-updati
 html/webappapis/scripting/event-loops/opaque-origin-same-agent.window.html	0/3	frames
 html/webappapis/scripting/event-loops/raf-from-animation-event-serviced-in-same-rendering-update.html	0/1	animation
 html/webappapis/scripting/event-loops/task_microtask_ordering.html	2/2
-html/webappapis/scripting/event-loops/update-the-rendering-resize-autofocus.html	0/1 error	frames
+html/webappapis/scripting/event-loops/update-the-rendering-resize-autofocus.html	0/1	frames
 html/webappapis/scripting/event-loops/worker_microtask_after_raf.html	0/1	workers
 html/webappapis/scripting/events/body-onload.html	1/1
 html/webappapis/scripting/events/compile-event-handler-lexical-scopes-form-owner.html	3/4	gap: form-associated <x-foo> has a form owner assert_equals: expected (object) object "[object HTMLFormControlsCollection]" but got (string) "glo
@@ -2880,7 +2880,7 @@ shadow-dom/focus-navigation/focus-navigation-with-delegatesFocus.html	16/16
 shadow-dom/focus-navigation/focus-navigation.html	1/1
 shadow-dom/focus-navigation/focus-negative-tabindex-at-end-of-shadow-tree.html	2/2
 shadow-dom/focus-navigation/focus-nested-slots.html	1/1
-shadow-dom/focus-navigation/focus-nested-unassignable-slots.html	6/7	driver
+shadow-dom/focus-navigation/focus-nested-unassignable-slots.html	7/7
 shadow-dom/focus-navigation/focus-reverse-unassignable-slot.html	1/1
 shadow-dom/focus-navigation/focus-reverse-unassigned-slot.html	1/1
 shadow-dom/focus-navigation/focus-unassignable-slot.html	1/1
@@ -2935,7 +2935,7 @@ shadow-dom/focus/focus-method-delegatesFocus-nested-browsing-context.html	1/1
 shadow-dom/focus/focus-method-delegatesFocus.html	15/15
 shadow-dom/focus/focus-method-with-delegatesFocus.html	8/8
 shadow-dom/focus/focus-preserved-on-slot-reorder.html	1/1
-shadow-dom/focus/focus-pseudo-matches-on-shadow-host.html	0/20 error	driver
+shadow-dom/focus/focus-pseudo-matches-on-shadow-host.html	20/20
 shadow-dom/focus/focus-scroll-under-delegatesFocus.html	1/1
 shadow-dom/focus/focus-selector-delegatesFocus.html	12/12
 shadow-dom/focus/focus-shadowhost-display-none.html	0/2 error	driver

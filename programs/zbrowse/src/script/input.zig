@@ -438,9 +438,10 @@ pub fn hopes(w: *World, id: NodeId) Error!void {
 }
 
 pub fn wantsFrame(w: *const World) bool {
-    if (w.input.hopefuls.items.len == 0) return false;
     const v = w.view orelse return false;
-    return v.scanned != w.version or v.awaited == 0;
+    // What has the focus may be hidden by the last change: see `loseFocus`.
+    if (v.scanned != w.version and w.doc.deref(w.doc.focus) != none) return true;
+    return w.input.hopefuls.items.len > 0 and (v.scanned != w.version or v.awaited == 0);
 }
 
 /// HTML, "flush autofocus candidates".

@@ -1068,6 +1068,17 @@ test "resize and intersection observers" {
     try l.expect("0px 0px 0px 0px 0,0.5,1 null|a 100 50 5 112 50|seen a true 1 0|seen low false 0 572|seen in false 0 82|margin true 600|a 60 50 5 72 50|seen a false 0 -300|seen low true 0.35 272|");
 }
 
+test "what is hidden gives the focus up at the next frame, though nothing else asks for one" {
+    const l = try Live.serve("<!doctype html><style>.off { display: none }</style><button id=a>a</button><button id=b>b</button>" ++ to_console ++
+        \\<script>const a = $('a'); a.onblur = () => log('blur', document.activeElement.localName); a.focus();
+        \\setTimeout(() => { a.className = 'off'; log(document.activeElement.id) }, 10);</script>
+    , &.{});
+    defer l.close();
+    l.pass(60);
+    try l.expect("a|blur body|");
+    try testing.expect(!l.engine.wantsFrame());
+}
+
 test "animations take their time and tell of their end" {
     const l = try Live.serve("<!doctype html><p id=p>" ++ to_console ++
         \\<script>const a = $('p').animate([{ opacity: 0 }, { opacity: 1 }], { duration: 100, delay: 20, fill: 'forwards' }); log(a.playState, a.currentTime, document.getAnimations().length, $('p').getAnimations()[0] === a);
