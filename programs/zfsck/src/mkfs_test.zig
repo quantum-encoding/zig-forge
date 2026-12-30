@@ -132,6 +132,35 @@ test "tables of many groups: 3 GB, ext4 and ext3" {
     }
 }
 
+test "only an empty group's block bitmap is marked unwritten, as mke2fs does" {
+    var blank: Blank = .{};
+    var disk: zfsck.Overlay = .init(gpa, blank.device(8 << 30));
+    defer disk.deinit();
+    var p = base;
+    p.bytes_per_inode = 1 << 20;
+    _ = try mkfs.make(gpa, disk.device(), p, null);
+    var fs: zfsck.Fs = try .open(gpa, disk.device(), .{});
+    defer fs.deinit();
+    const geo = &fs.geo;
+    const map = try gpa.alloc(u8, geo.block_size);
+    defer gpa.free(map);
+    var copies: u32 = 0;
+    for (0..geo.groups - 1) |gi| {
+        const g: u32 = @intCast(gi);
+        const d = fs.desc(g);
+        const blocks: u32 = @intCast(geo.groupEnd(g) - geo.groupFirst(g));
+        try testing.expectEqual(d.freeBlocks() == blocks, d.flags() & zfsck.format.G.block_uninit != 0);
+        if (geo.groupMeta(g).super == null or g % 16 == 0) continue;
+        copies += 1;
+        // At the group's start: the superblock's copy, the descriptors' and the blocks reserved for more.
+        const x = geo.groupMeta(g);
+        try fs.dev.read(d.blockBitmap() * geo.block_size, map);
+        for (0..1 + x.desc_blocks + x.reserved_blocks) |i| try testing.expect(map[i / 8] >> @intCast(i % 8) & 1 == 1);
+    }
+    // 1, 3, 5, 7, 9, 25, 27, 49
+    try testing.expectEqual(8, copies);
+}
+
 test "a group that hosts other groups' tables must have a real bitmap" {
     var blank: Blank = .{};
     var disk: zfsck.Overlay = .init(gpa, blank.device(3 << 30));

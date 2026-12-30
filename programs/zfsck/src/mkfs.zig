@@ -114,11 +114,7 @@ pub fn make(gpa: Allocator, d: dev.Device, p: Params, root: ?*Node) Error!Result
     defer fs.deinit();
     var used: Bitmap = try .init(gpa, fs.geo.blocks_count);
     defer used.deinit();
-    var meta: Bitmap = try .init(gpa, fs.geo.blocks_count);
-    defer meta.deinit();
-    var hosts: Bitmap = try .init(gpa, fs.geo.groups);
-    defer hosts.deinit();
-    var m: Maker = .{ .gpa = gpa, .p = p, .fs = &fs, .used = &used, .meta = &meta, .hosts = &hosts };
+    var m: Maker = .{ .gpa = gpa, .p = p, .fs = &fs, .used = &used };
     return m.run(root);
 }
 
@@ -246,10 +242,6 @@ const Maker = struct {
     p: Params,
     fs: *reader.Fs,
     used: *Bitmap,
-    /// Blocks an unwritten block bitmap is understood to cover.
-    meta: *Bitmap,
-    /// Groups that hold a table of another group.
-    hosts: *Bitmap,
     hint: u64 = 0,
     next_ino: u32 = 12,
 
@@ -342,9 +334,6 @@ const Maker = struct {
                 const d = m.fs.desc(@intCast(gi));
                 const len: u64 = if (which == 2) geo.itable_blocks else 1;
                 const at = try m.contiguous(geo.groupFirst(g0), end, len);
-                for (geo.groupOf(at)..geo.groupOf(at + len - 1) + 1) |host| if (host != gi) {
-                    _ = try m.hosts.set(host);
-                };
                 switch (which) {
                     0 => d.setBlockBitmap(at),
                     1 => d.setInodeBitmap(at),
@@ -354,10 +343,6 @@ const Maker = struct {
                     },
                 }
             };
-        }
-        for (0..geo.groups) |g| {
-            var b = geo.groupFirst(@intCast(g));
-            while (m.used.firstSet(b, geo.groupEnd(@intCast(g)))) |x| : (b = x + 1) _ = try m.meta.set(x);
         }
     }
 
@@ -698,8 +683,10 @@ const Maker = struct {
                 d.setItableUnused(geo.inodes_per_group - used_inodes);
                 if (used_inodes == 0) flags |= G.inode_uninit;
                 // The last group's bitmap needs its padding, so it is always written.
-                // Nor can one that holds others' tables be left to the kernel to reconstruct.
-                if (g + 1 < geo.groups and !m.hosts.get(g) and in_use == m.meta.count(first, first + n)) flags |= G.block_uninit;
+                // ext4 allows the flag on a group with nothing but superblock and descriptor copies.
+                // mke2fs sets it on empty groups only: else a kernel has to work out those blocks at
+                // the group's first use, and one that gets it wrong gives the copies away.
+                if (g + 1 < geo.groups and in_use == 0) flags |= G.block_uninit;
             }
             d.setFlags(flags);
             m.used.exportBits(first, n, buf);

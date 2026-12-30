@@ -151,7 +151,7 @@ M = [
     ("undo-changed", "undo does not notice later writes", "repair.zig", "            if (!is_old and rd(u32", "            if (false and !is_old and rd(u32"),
     ("undo-crc", "damaged undo records are accepted", "repair.zig", "    if (sum != rd(u32, &header, 32)) return error.CorruptUndo;\n", ""),
     ("uninit-hosts", "a group with others' tables may be marked unwritten, and passes", "check.zig", "const own_only = which == .inode or !c.hosts.get(g);", "const own_only = which == .inode or !c.hosts.get(g) or true;"),
-    ("mkfs-hosts", "mkfs marks a group with others' tables unwritten", "mkfs.zig", "!m.hosts.get(g) and in_use", "in_use"),
+    ("mkfs-in-use", "mkfs marks groups with superblock copies or tables unwritten", "mkfs.zig", "geo.groups and in_use == 0", "geo.groups"),
     ("mkfs-links", "mkfs does not count second names", "mkfs.zig", "                t.links += 1;\n", ""),
     ("mkfs-holes", "mkfs stores zeros instead of leaving holes", "mkfs.zig", "                    if (bytes.isZero(data)) continue;\n", ""),
     ("mkfs-order", "mkfs accepts unsorted or repeated names", "mkfs.zig", " or !std.mem.lessThan(u8, prev, c.name))", ")"),
