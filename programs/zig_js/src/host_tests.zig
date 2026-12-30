@@ -277,3 +277,19 @@ test "the host learns where an uncaught value was thrown and where a source is w
     _ = try rt.catchValue();
     try t.expectEqual(null, (try rt.placeOf(.{ .number = 2 })).source);
 }
+
+test "a set the embedder keeps is read by the built-in methods and changed by none" {
+    const rt = try js.Runtime.create(t.allocator, .{});
+    defer rt.destroy();
+    const o = (try js.evalScript(rt, "globalThis.s = new Set(['a', '\u{e9}\u{4e16}', '\u{1f600}', '', 5]); s")).object;
+    const m = o.data.set;
+    m.guarded = true;
+    const s = try js.evalScript(rt,
+        \\const out = [];
+        \\for (const [n, a] of [['add', 'b'], ['delete', 'a'], ['clear']]) try { Set.prototype[n].call(s, a); out.push(n) } catch (e) { out.push(e.name) }
+        \\out.push(s.has('a'), s.size, [...s].length, new Set(s).add('b').size); out.join()
+    );
+    try t.expect((try s.string.view(rt)).eqlAscii("TypeError,TypeError,TypeError,true,5,5,6"));
+    for ([_][]const u8{ "a", "\u{e9}\u{4e16}", "\u{1f600}", "" }) |x| try t.expect(m.hasText(rt, x));
+    for ([_][]const u8{ "b", "5", "\u{e9}", "\u{1f601}", "aa" }) |x| try t.expect(!m.hasText(rt, x));
+}

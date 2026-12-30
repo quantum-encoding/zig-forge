@@ -69,7 +69,14 @@ pub const View = struct {
     inline_sheets: std.AutoHashMapUnmanaged(NodeId, Inline) = .empty,
     /// The sheets of `style` elements in shadow trees, by media and text: every instance of a
     /// component brings the same.
-    shared_sheets: std.StringHashMapUnmanaged(struct { slot: usize, used: bool }) = .empty,
+    shared_sheets: std.StringHashMapUnmanaged(usize) = .empty,
+    /// The sheet of each `CSSStyleSheet` that trees have adopted, by its edition. Null where there
+    /// was no room.
+    editions: std.AutoHashMapUnmanaged(u64, struct { slot: ?usize, scan: u64 }) = .empty,
+    /// By slot, the last scan that found it in use.
+    used_in: std.ArrayList(u64) = .empty,
+    scans: u64 = 0,
+    laying: bool = false,
     /// What an address in the page led to, so that each is resolved and asked for once.
     links: std.StringHashMapUnmanaged(?usize) = .empty,
     pictures: std.StringHashMapUnmanaged(?[]const u8) = .empty,
@@ -131,10 +138,12 @@ pub const View = struct {
         v.inline_sheets.deinit(v.gpa);
         var sh = v.shared_sheets.iterator();
         while (sh.next()) |x| {
-            v.page.sheets.items[x.value_ptr.slot] = .{ .text = "", .base = &v.page.base };
+            v.page.sheets.items[x.value_ptr.*] = .{ .text = "", .base = &v.page.base };
             v.gpa.free(x.key_ptr.*);
         }
         v.shared_sheets.deinit(v.gpa);
+        v.editions.deinit(v.gpa);
+        v.used_in.deinit(v.gpa);
         v.free_slots.deinit(v.gpa);
         var a = v.links.keyIterator();
         while (a.next()) |k| v.gpa.free(k.*);
@@ -178,6 +187,12 @@ pub const View = struct {
 
     /// The page as it is now, laid out.
     pub fn fresh(v: *View) !*Page {
+        // Nothing that is asked in the middle of a layout may start another: it would take the
+        // first one's memory.
+        if (v.laying) return error.OutOfMemory;
+        v.laying = true;
+        defer v.laying = false;
+        defer v.world.noteWork();
         cssom.noteAdopted(v.world);
         const now = [2]u64{ v.world.version, v.arrivals };
         if (v.seen) |s| if (s[0] == now[0] and s[1] == now[1]) {
@@ -191,6 +206,7 @@ pub const View = struct {
         defer v.world.rt.leave();
         try v.scan();
         try v.page.layout(v.options);
+        v.world.steps +%= v.page.doc.nodes.items.len + v.page.styles.steps;
         v.layouts += 1;
         try v.measure();
         v.seen = now;
@@ -212,8 +228,7 @@ pub const View = struct {
         v.awaited = 0;
         var it = v.inline_sheets.valueIterator();
         while (it.next()) |x| x.used = false;
-        var sh = v.shared_sheets.valueIterator();
-        while (sh.next()) |x| x.used = false;
+        v.scans += 1;
         if (p.used.bit_length > 0) v.noteCharacters();
         var id = d.nextInAll(dom.Document.root, dom.Document.root);
         while (id != dom.none) : (id = d.nextInAll(id, dom.Document.root)) {
@@ -264,7 +279,15 @@ pub const View = struct {
         const p = v.page;
         const a = p.arena.allocator();
         for (found.items) |x| {
-            const slot = try v.sharedSheet(x.text, x.media, x.base) orelse continue;
+            v.world.steps +%= 1;
+            const g = try v.editions.getOrPut(v.gpa, x.edition);
+            if (!g.found_existing) {
+                errdefer _ = v.editions.remove(x.edition);
+                g.value_ptr.* = .{ .slot = try v.sharedSheet(x.text, x.media, x.base), .scan = 0 };
+            }
+            g.value_ptr.scan = v.scans;
+            const slot = g.value_ptr.slot orelse continue;
+            v.used_in.items[slot] = v.scans;
             if (root == dom.Document.root) try p.order.append(a, slot) else try p.inner.append(a, .{ .root = root, .slot = slot });
         }
     }
@@ -362,6 +385,7 @@ pub const View = struct {
 
     fn sharedSheet(v: *View, css: []const u8, media: []const u8, base: []const u8) !?usize {
         const p = v.page;
+        v.world.steps +%= 1 + css.len / 16;
         const key = try std.mem.join(v.gpa, "\x00", &.{ media, css, base });
         const g = v.shared_sheets.getOrPut(v.gpa, key) catch |e| {
             v.gpa.free(key);
@@ -369,8 +393,8 @@ pub const View = struct {
         };
         if (g.found_existing) {
             v.gpa.free(key);
-            g.value_ptr.used = true;
-            return g.value_ptr.slot;
+            v.used_in.items[g.value_ptr.*] = v.scans;
+            return g.value_ptr.*;
         }
         errdefer {
             v.shared_sheets.removeByPtr(g.key_ptr);
@@ -385,6 +409,7 @@ pub const View = struct {
             try p.sheets.append(p.arena.allocator(), .{ .text = "", .base = &p.base });
             break :blk p.sheets.items.len - 1;
         };
+        if (slot >= v.used_in.items.len) try v.used_in.appendNTimes(v.gpa, 0, slot + 1 - v.used_in.items.len);
         p.css_bytes += css.len;
         var from: *const @import("../url.zig").Url = &p.base;
         if (base.len > 0) if (try p.resolve(base, &p.url)) |u| {
@@ -393,7 +418,8 @@ pub const View = struct {
             from = own;
         };
         p.sheets.items[slot] = .{ .text = key[media.len + 1 ..][0..css.len], .base = from, .media = key[0..media.len] };
-        g.value_ptr.* = .{ .slot = slot, .used = true };
+        g.value_ptr.* = slot;
+        v.used_in.items[slot] = v.scans;
         return slot;
     }
 
@@ -413,14 +439,17 @@ pub const View = struct {
         }
         var sh = v.shared_sheets.iterator();
         while (sh.next()) |x| {
-            if (x.value_ptr.used) continue;
+            const slot = x.value_ptr.*;
+            if (v.used_in.items[slot] == v.scans) continue;
             const key = x.key_ptr.*;
-            try v.free_slots.append(v.gpa, x.value_ptr.slot);
-            p.css_bytes -|= p.sheets.items[x.value_ptr.slot].text.?.len;
-            p.sheets.items[x.value_ptr.slot] = .{ .text = "", .base = &p.base };
+            try v.free_slots.append(v.gpa, slot);
+            p.css_bytes -|= p.sheets.items[slot].text.?.len;
+            p.sheets.items[slot] = .{ .text = "", .base = &p.base };
             v.shared_sheets.removeByPtr(x.key_ptr);
             v.gpa.free(key);
         }
+        var ed = v.editions.iterator();
+        while (ed.next()) |x| if (x.value_ptr.slot == null or x.value_ptr.scan != v.scans) v.editions.removeByPtr(x.key_ptr);
     }
 
     fn link(v: *View, id: NodeId) !?usize {
@@ -706,11 +735,17 @@ pub const View = struct {
     /// HTML, "being rendered": also true of an empty line box or a picture without a file, which
     /// have no size.
     pub fn isRendered(v: *View, id: NodeId) !bool {
+        _ = try v.fresh();
+        return v.wasRendered(id);
+    }
+
+    /// The same as of the last layout.
+    pub fn wasRendered(v: *const View, id: NodeId) bool {
         const d = v.world.doc;
-        const flat = &(try v.fresh()).styles.flat;
+        const flat = &v.page.styles.flat;
         var at = id;
         while (at != dom.none and d.get(at).kind == .element) : ({ d.walked(); at = flat.parent(at); }) {
-            const s = try v.styleOf(at) orelse return false;
+            const s = v.lastStyleOf(at) orelse return false;
             if (s.display == .none or at == id and s.visibility != .visible) return false;
         }
         return at == dom.Document.root;
@@ -763,7 +798,13 @@ pub const View = struct {
     }
 
     pub fn styleOf(v: *View, id: NodeId) !?*const style.Style {
-        const p = try v.fresh();
+        _ = try v.fresh();
+        return v.lastStyleOf(id);
+    }
+
+    /// The same as of the last layout.
+    pub fn lastStyleOf(v: *const View, id: NodeId) ?*const style.Style {
+        const p = v.page;
         if (id >= p.styles.of.len) return null;
         // Inside a picture, the style of the element where it stands.
         return p.styles.get(id) orelse p.styles.svg.get(.{ .instance = 0, .node = id });

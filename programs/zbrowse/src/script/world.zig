@@ -81,6 +81,8 @@ pub const World = struct {
     /// The trees whose `adoptedStyleSheets` a script has seen, and what was in them last.
     adopters: std.ArrayList(dom.Ref) = .empty,
     adopted_seen: u64 = 0,
+    /// Numbers for the states of sheets that scripts made, and for the readings of `adoptedStyleSheets`.
+    editions: u64 = 0,
     /// A script chose nothing in some list: `selectedIndex = -1`.
     cleared_select: bool = false,
     /// The parser of the page, while it has not reached the end.

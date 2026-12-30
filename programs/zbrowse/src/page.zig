@@ -33,6 +33,8 @@ pub const limits = struct {
     pub const max_font_instances = 48;
     /// Bytes of style sheets, all told.
     pub const max_css = 12 << 20;
+    /// The same as read for shadow trees: a sheet counts once for each different list it is in.
+    pub const max_scoped_css = max_css;
 };
 
 pub const Want = struct {
@@ -648,7 +650,7 @@ pub const Page = struct {
         var dark = ua_dark;
         var rules = sheet.Rules.init(v, p.gpa, envOf(o));
         defer rules.deinit();
-        for (p.order.items) |slot| try p.addRules(&rules, slot, sheet.unlayered);
+        try p.addAll(&rules, p.order.items);
         const scopes = try p.scopesOf(rules.env);
         p.font_faces = rules.font_faces.items;
         if (p.font_faces.len > 0 and p.used.bit_length == 0) try p.noteCharacters();
@@ -688,41 +690,48 @@ pub const Page = struct {
     fn scopesOf(p: *Page, env: sheet.Env) ![]const css.Scope {
         const v = p.view.allocator();
         var out: std.ArrayList(css.Scope) = .empty;
-        const Made = struct { slots: []const Inner, rules: *const sheet.Rules };
+        const Made = struct { slots: []const usize, rules: *const sheet.Rules };
         var made: std.AutoHashMapUnmanaged(u64, Made) = .empty;
         const all = p.inner.items;
+        var slots: std.ArrayList(usize) = try .initCapacity(v, all.len);
+        var read: usize = 0;
         var i: usize = 0;
         while (i < all.len) {
             const first = i;
             var h = std.hash.Wyhash.init(0);
             while (i < all.len and all[i].root == all[first].root) : (i += 1) {
-                h.update(p.sheets.items[all[i].slot].text orelse "");
-                h.update(std.mem.asBytes(&p.sheets.items[all[i].slot].base));
+                h.update(std.mem.asBytes(&all[i].slot));
+                try slots.append(v, all[i].slot);
             }
-            const slots = all[first..i];
+            const own = slots.items[first..i];
             const g = try made.getOrPut(v, h.final());
-            const rules = if (g.found_existing and p.sameSheets(g.value_ptr.slots, slots)) g.value_ptr.rules else blk: {
+            const rules = if (g.found_existing and std.mem.eql(usize, g.value_ptr.slots, own)) g.value_ptr.rules else blk: {
                 const r = try v.create(sheet.Rules);
                 r.* = sheet.Rules.init(v, v, env);
-                for (slots) |s| try p.addRules(r, s.slot, sheet.unlayered);
-                g.value_ptr.* = .{ .slots = slots, .rules = r };
+                for (own) |s| read += if (p.sheets.items[s].text) |t| t.len else 0;
+                if (read <= limits.max_scoped_css) try p.addAll(r, own);
+                g.value_ptr.* = .{ .slots = own, .rules = r };
                 break :blk r;
             };
-            try out.append(v, .{ .root = slots[0].root, .rules = rules });
+            try out.append(v, .{ .root = all[first].root, .rules = rules });
         }
         return out.items;
     }
 
-    fn sameSheets(p: *const Page, a: []const Inner, b: []const Inner) bool {
-        if (a.len != b.len) return false;
-        for (a, b) |x, y| {
-            if (x.slot == y.slot) continue;
-            const s = &p.sheets.items[x.slot];
-            const t = &p.sheets.items[y.slot];
-            if (s.base != t.base or !std.mem.eql(u8, s.media, t.media) or !std.mem.eql(u8, s.text orelse return false, t.text orelse return false)) return false;
+    /// Of a sheet that is there many times the first place counts, for the order of layers, and the last.
+    fn addAll(p: *Page, rules: *sheet.Rules, slots: []const usize) !void {
+        const a = p.view.allocator();
+        var places: std.AutoHashMapUnmanaged(usize, [2]usize) = .empty;
+        for (slots, 0..) |s, i| {
+            const g = try places.getOrPut(a, s);
+            g.value_ptr.* = .{ if (g.found_existing) g.value_ptr[0] else i, i };
         }
-        return true;
+        for (slots, 0..) |s, i| {
+            const at = places.get(s).?;
+            if (i == at[0] or i == at[1]) try p.addRules(rules, s, sheet.unlayered);
+        }
     }
+
 
     /// Note the content box of every container. True when one is not what the styles went by.
     fn measureContainers(p: *Page, sizes: *css.Sizes) !bool {

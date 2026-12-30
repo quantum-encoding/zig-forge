@@ -77,6 +77,12 @@ fn data(rt: *Runtime, c: *const Call, is_map: bool) Error!*obj.MapData {
     return wrong(rt, c);
 }
 
+/// The same to change it.
+fn own(rt: *Runtime, c: *const Call) Error!*obj.MapData {
+    const m = try data(rt, c, isMap(c));
+    return if (m.guarded) wrong(rt, c) else m;
+}
+
 fn isMap(c: *const Call) bool {
     return c.native().magic & 1 == 0;
 }
@@ -91,17 +97,17 @@ fn has(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 fn put(rt: *Runtime, c: *const Call) Error!Value {
-    const m = try data(rt, c, isMap(c));
+    const m = try own(rt, c);
     try m.put(rt, c.arg(0), if (isMap(c)) c.arg(1) else .undefined);
     return c.this;
 }
 
 fn delete(rt: *Runtime, c: *const Call) Error!Value {
-    return .{ .bool = try (try data(rt, c, isMap(c))).delete(rt, c.arg(0)) };
+    return .{ .bool = try (try own(rt, c)).delete(rt, c.arg(0)) };
 }
 
 fn clear(rt: *Runtime, c: *const Call) Error!Value {
-    (try data(rt, c, isMap(c))).clear(rt);
+    (try own(rt, c)).clear(rt);
     return .undefined;
 }
 

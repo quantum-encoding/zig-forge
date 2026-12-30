@@ -100,8 +100,7 @@ const Out = struct {
     fn shadowOf(o: *Out, id: NodeId) ?*const dom.Shadow {
         const s = o.w.doc.shadows.getPtr(id) orelse return null;
         if (o.shadows.serializable and s.serializable) return s;
-        for (o.shadows.roots) |r| if (r == s.root) return s;
-        return null;
+        return if (std.sort.binarySearch(NodeId, o.shadows.roots, s.root, Shadows.order) != null) s else null;
     }
 
     fn openShadow(o: *Out, s: *const dom.Shadow) Error!void {
@@ -180,7 +179,15 @@ pub fn write(w: *World, id: NodeId, itself: bool) Error![]u8 {
     return writeWith(w, id, itself, .{});
 }
 
-pub const Shadows = struct { serializable: bool = false, roots: []const NodeId = &.{} };
+pub const Shadows = struct {
+    serializable: bool = false,
+    /// By number.
+    roots: []const NodeId = &.{},
+
+    fn order(a: NodeId, b: NodeId) std.math.Order {
+        return std.math.order(a, b);
+    }
+};
 
 fn writeWith(w: *World, id: NodeId, itself: bool, shadows: Shadows) Error![]u8 {
     var o: Out = .{ .w = w, .shadows = shadows };
@@ -294,6 +301,8 @@ fn getHtml(rt: *Runtime, c: *const Call) Error!Value {
             if (w.doc.hostOf(x) == dom.none) return rt.throwType("Failed to convert value to 'ShadowRoot'", .{});
             try roots.append(w.a, x);
         }
+        try rt.tick(roots.items.len);
+        std.mem.sort(NodeId, roots.items, {}, std.sort.asc(NodeId));
         how.roots = roots.items;
     }
     // Of a shadow root it is what is in it; the same is so of an element whose own is written.

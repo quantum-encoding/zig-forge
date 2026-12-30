@@ -125,11 +125,24 @@ fn isTest(a: Allocator, io: std.Io, dir: std.Io.Dir, path: []const u8) !bool {
     return std.mem.indexOf(u8, s, "testharness.js") != null;
 }
 
-fn lostConnection(r: Result) bool {
-    for (r.fails) |f| for ([_][]const u8{ "The site did not accept the connection.", "The connection failed.", "The request failed" }) |x|
-        if (std.mem.indexOf(u8, f, x) != null) return true;
-    return false;
+/// Whether a refused connection explains all that is worse than it was.
+fn lostConnection(r: Result, was: ?Result) bool {
+    if (@import("builtin").os.tag != .macos) return false;
+    var refused: u32 = 0;
+    var requests: u32 = 0;
+    for (r.fails) |f| {
+        const plain = std.mem.indexOf(u8, f, "The site did not accept the connection.") != null or std.mem.indexOf(u8, f, "The connection failed.") != null;
+        refused += @intFromBool(plain);
+        requests += @intFromBool(plain or std.mem.indexOf(u8, f, "The request failed") != null);
+    }
+    const before = if (was) |x| .{ x.state, x.of -| x.pass } else .{ .ok, 0 };
+    // A script that did not come takes all with it.
+    if (r.state != before[0]) return refused > 0;
+    return requests > 0 and requests >= (r.of -| r.pass) -| before[1];
 }
+
+/// More files than this without a connection are not the fault of the system.
+const max_again = 5;
 
 fn less(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
@@ -195,6 +208,7 @@ pub fn main(init: std.process.Init) !void {
     other.join();
 
     var wrong: usize = 0;
+    var again: usize = 0;
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, head.items);
     const Sum = struct { files: u32 = 0, whole: u32 = 0, pass: u32 = 0, of: u32 = 0 };
@@ -205,8 +219,10 @@ pub fn main(init: std.process.Init) !void {
         var r = first;
         // Zig 0.17.0 on macOS: a signal during a connect by name can end a good connection as refused.
         // Such a file is opened once more, and that is said.
-        if (!(if (was) |x| first.same(x.value) else first.whole()) and lostConnection(first)) {
+        if (!(if (was) |x| first.same(x.value) else first.whole()) and lostConnection(first, if (was) |x| x.value else null)) {
+            again += 1;
             std.debug.print("{s}: {s} without a connection, opened again\n", .{ p, try first.show(a) });
+            for (first.fails[0..@min(first.fails.len, 5)]) |f| std.debug.print("  {s}\n", .{f});
             r = job.all(a, p) catch .{ .state = .crash };
         }
         const reason = if (was) |x| x.value.reason else "";
@@ -238,6 +254,11 @@ pub fn main(init: std.process.Init) !void {
         for (sums.keys(), sums.values()) |k, s| std.debug.print("{s:<40} {d:>4} of {d:>4} files whole, {d:>6} of {d:>6} subtests\n", .{ k, s.whole, s.files, s.pass, s.of });
     }
     std.debug.print("web-platform-tests: {d} of {d} files whole, {d} of {d} subtests\n", .{ all.whole, all.files, all.pass, all.of });
+    if (again > 0) std.debug.print("{d} opened again for want of a connection\n", .{again});
+    if (again > max_again) {
+        std.debug.print("that is more than {d}\n", .{max_again});
+        std.process.exit(1);
+    }
     if (update and only.len == 0) return dir.writeFile(io, .{ .sub_path = "results.txt", .data = out.items });
     if (wrong > 0) {
         std.debug.print("{d} differ from testdata/wpt/results.txt\n", .{wrong});

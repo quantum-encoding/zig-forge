@@ -399,7 +399,7 @@ fn delegate(w: *World, v: anytype, at: NodeId) Error!NodeId {
             if (delegates(d, x)) {
                 const to = try delegate(w, v, x);
                 if (to != none) return to;
-            } else if (isFocusable(d, x) and try v.isRendered(x)) return x;
+            } else if (isFocusable(d, x) and v.wasRendered(x)) return x;
         }
     }
     return none;
@@ -449,7 +449,7 @@ fn nextStop(w: *World, back: bool) Error!NodeId {
     while (c != none) : (c = flat.after(c, Document.root)) {
         try w.rt.tick(1);
         try w.worked();
-        if (!isFocusable(d, c) or !try v.isRendered(c)) continue;
+        if (!isFocusable(d, c) or !v.wasRendered(c)) continue;
         const n = reflect.integer(d.attr(c, "tabindex") orelse "0") orelse 0;
         if (n >= 0) try stops.append(w.a, .{ .id = c, .n = if (n == 0) std.math.maxInt(i32) else n });
     }

@@ -43,6 +43,11 @@ const Sheet = struct {
     loaded: bool = false,
     /// From another origin: scripts may not read it either.
     foreign: bool = false,
+    /// Another number after each change; 0 is none yet.
+    edition: u64 = 0,
+    /// Where a tree's list named it last, in the reading `read`.
+    read: u64 = 0,
+    last: usize = 0,
 
     pub fn trace(s: *Sheet, h: *js.Heap) void {
         for (s.rules.items) |r| if (r.object) |o| h.visit(&o.cell);
@@ -75,6 +80,7 @@ const Sheet = struct {
     }
 
     fn changed(s: *Sheet) void {
+        s.edition = 0;
         s.world.version += 1;
     }
 };
@@ -281,14 +287,29 @@ fn setAdopted(rt: *Runtime, c: *const Call) Error!Value {
 
 /// What the tree topped by `root` has adopted. Things in the list that are no such sheets count
 /// for nothing.
-pub const Adopted = struct { text: []const u8, media: []const u8, base: []const u8 };
+pub const Adopted = struct { edition: u64, text: []const u8, media: []const u8, base: []const u8 };
 pub fn adoptedBy(w: *World, root: NodeId, out: *std.ArrayList(Adopted)) error{OutOfMemory}!void {
     if (root >= w.wraps.items.len) return;
     const o = (w.wraps.items[root] orelse return).extra.get(.adopted) orelse return;
-    for (o.elements.items[0..@min(o.elements.items.len, most_adopted)]) |v| {
+    const all = o.elements.items[0..@min(o.elements.items.len, most_adopted)];
+    // Of a sheet that is there many times the first place counts, for the order of layers, and the last.
+    w.editions += 1;
+    const read = w.editions;
+    var firsts: std.StaticBitSet(most_adopted) = .empty;
+    for (all, 0..) |v, i| {
         const s = bind.cast(Sheet, v) orelse continue;
-        if (!s.made or s.disabled) continue;
-        try out.append(w.a, .{ .text = if (s.joined) |j| j.items else "", .media = s.media, .base = s.from_url });
+        if (s.read != read) firsts.set(i);
+        s.read = read;
+        s.last = i;
+    }
+    for (all, 0..) |v, i| {
+        const s = bind.cast(Sheet, v) orelse continue;
+        if (!s.made or s.disabled or !firsts.isSet(i) and s.last != i) continue;
+        if (s.edition == 0) {
+            w.editions += 1;
+            s.edition = w.editions;
+        }
+        try out.append(w.a, .{ .edition = s.edition, .text = if (s.joined) |j| j.items else "", .media = s.media, .base = s.from_url });
     }
 }
 const most_adopted = 256;
@@ -298,21 +319,22 @@ const most_adopted = 256;
 pub fn noteAdopted(w: *World) void {
     if (w.adopters.items.len == 0) return;
     var h = std.hash.Wyhash.init(0);
-    var i: usize = 0;
-    while (i < w.adopters.items.len) {
-        const id = w.doc.deref(w.adopters.items[i]);
+    var kept: usize = 0;
+    for (w.adopters.items) |r| {
+        w.steps +%= 1;
+        const id = w.doc.deref(r);
         const x = if (id != dom.none and id < w.wraps.items.len) w.wraps.items[id] else null;
-        const o = (if (x) |k| k.extra.get(.adopted) else null) orelse {
-            _ = w.adopters.orderedRemove(i);
-            continue;
-        };
+        const o = (if (x) |k| k.extra.get(.adopted) else null) orelse continue;
+        w.adopters.items[kept] = r;
+        kept += 1;
+        w.steps +%= @min(o.elements.items.len, most_adopted);
         h.update(std.mem.asBytes(&id));
         for (o.elements.items[0..@min(o.elements.items.len, most_adopted)]) |v| {
             const at: usize = if (v == .object) @intFromPtr(v.object) else 0;
             h.update(std.mem.asBytes(&at));
         }
-        i += 1;
     }
+    w.adopters.shrinkRetainingCapacity(kept);
     const now = h.final();
     if (now != w.adopted_seen) w.version += 1;
     w.adopted_seen = now;

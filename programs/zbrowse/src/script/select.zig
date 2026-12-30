@@ -63,6 +63,8 @@ const Search = struct {
             if (std.ascii.findIgnoreCase(text, "has-slotted") != null) {
                 try w.rt.tick(w.doc.nodes.items.len);
                 s.flat = try .build(w.a, w.doc);
+                errdefer s.flat.deinit(w.a);
+                try w.worked();
                 m.flat = &s.flat;
             }
             try w.worked();

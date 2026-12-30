@@ -358,13 +358,14 @@ fn expectStoppedBy(html: []const u8, make: []const u8, script: []const u8, act: 
     l.engine.task_ms = 300;
     l.engine.world.longest = 0;
     l.engine.world.paid = l.engine.world.steps;
+    const before = l.engine.world.steps;
     const from = std.Io.Clock.awake.now(testing.io);
     try act(l);
     const ms = from.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
     const longest = @max(l.engine.world.longest, l.engine.world.steps - l.engine.world.paid);
     errdefer std.debug.print("{s}\n{d} ms, {d} steps at one time\n", .{ script, ms, longest });
-    // A fast machine may be done in time.
-    try testing.expect(l.engine.ended == .time or ms <= 300);
+    // A fast machine may be done in time, but not without the work.
+    try testing.expect(l.engine.ended == .time or ms <= 300 and l.engine.world.steps - before > 100_000);
     try testing.expect(ms < 3000);
     // One walk may be charged when it is over, a walk from each of many may not.
     try testing.expect(longest < 1_000_000);
@@ -401,6 +402,7 @@ test "a click in many controls that a fieldset turns off ends by the limit on ti
         fn f(l: *Live) anyerror!void {
             _ = try l.engine.view.fresh();
             l.engine.world.paid = l.engine.world.steps;
+            l.engine.world.longest = 0;
             _ = l.engine.give(.{ .key_down = .{ .key = "Tab", .code = "Tab" } });
         }
     }.f);
@@ -572,6 +574,52 @@ test "slots and trees in great number end by the limit on time" {
     const many = "const h = document.body.appendChild(document.createElement('div')), s = h.attachShadow({ mode: 'open' }), f = document.createDocumentFragment(); for (let i = 0; i < 3e4; i++) f.append(document.createElement('b'), document.createElement('slot')); s.append(f); const l = document.createDocumentFragment(); for (let i = 0; i < 3e4; i++) { const e = document.createElement('i'); e.slot = 'none'; l.append(e) }";
     try expectStopped("", many, "h.append(l)");
     try expectStopped("", many, "h.append('x'); s.append(...Array.from(s.querySelectorAll('slot'), (x, i) => (x.name = 'n' + i, x)))");
+}
+
+test "states are strings, and only their own methods change them" {
+    try expect(
+        \\<style>x-a:state(b) { color: red }</style><x-a id=e></x-a><script>
+        \\let i; customElements.define('x-a', class extends HTMLElement { constructor() { super(); i = this.attachInternals() } });
+        \\let once = true; const key = () => ({ toString() { if (once) { once = false; i.states.clear(); for (let n = 0; n < 2e3; n++) document.createElement('b'); document.body.offsetWidth } return 'a' } });
+        \\for (let k = 0; k < 9; k++) try { Set.prototype.add.call(i.states, key()) } catch (e) { if (!k) console.log(e.name) }
+        \\document.body.offsetWidth; document.querySelector(':state(b)'); console.log(once, i.states.size);
+        \\for (const m of ['delete', 'clear']) try { i.states.add('b'); Set.prototype[m].call(i.states, 'b'); console.log(m) } catch (e) { console.log(e.name, getComputedStyle(e_()).color) }
+        \\function e_() { return document.querySelector('x-a') }
+        \\const own = new Set; try { i.states.add.call(own, 'x') } catch (e) { console.log(e.name, own.size) }
+        \\i.states.add('\u00e9t'); console.log([...i.states].join(), i.states.has('b'), e_().matches(':state(\u00e9t)'), e_().matches(':state(t)'), i.states.delete('b'), e_().matches(':state(b)'))</script>
+    , "TypeError|true 0|TypeError rgb(255, 0, 0)|TypeError rgb(255, 0, 0)|TypeError 0|b,\u{e9}t true true false true false|");
+}
+
+test "sheets and parts of shadow trees in great number are counted" {
+    const trees = "const trees = []; { const f = document.createDocumentFragment(); for (let i = 0; i < 2e4; i++) { const h = document.createElement('div'); f.append(h); trees.push(h.attachShadow({ mode: 'open' })); trees[i].adoptedStyleSheets } document.body.append(f) } document.body.offsetWidth;";
+    try expectWalked("", trees, "for (let i = 0; i < 50; i++) document.body.offsetWidth", callGo, 50 * 2e4);
+    try expectWalked("<div id=h></div>", "h.attachShadow({ mode: 'open' }).innerHTML = '<style>' + '::part(a b){top:0}'.repeat(10) + '</style>' + '<i part=a></i>'.repeat(10)", "document.body.offsetWidth", callGo, 100);
+}
+
+/// `script` takes no longer than what is there once would.
+fn expectQuick(html: []const u8, make: []const u8, script: []const u8) !void {
+    const l = try made(html, make, script);
+    defer l.close();
+    const from = std.Io.Clock.awake.now(testing.io);
+    try callGo(l);
+    const ms = from.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
+    errdefer std.debug.print("{s}\n{d} ms\n", .{ script, ms });
+    try testing.expect(l.engine.ended == null);
+    try testing.expect(ms < 3_000);
+}
+
+test "a part is looked for by its name" {
+    try expectQuick("<div id=h></div>", "const n = document.createElement('style'); n.textContent = '::part(a){top:0}'.repeat(2e5); document.head.append(n); h.attachShadow({ mode: 'open' }).innerHTML = '<i part=b></i>'.repeat(2e4)", "document.body.offsetWidth");
+}
+
+test "a sheet that a tree names many times is read once" {
+    try expectQuick("", "const s = new CSSStyleSheet(); s.replaceSync('p{color:red}'.repeat(2e4)); const trees = []; for (let i = 0; i < 300; i++) trees.push(document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }))", "trees.forEach((t) => { t.adoptedStyleSheets = Array(256).fill(s) }); document.body.offsetWidth");
+    // Each with one of its own beside it.
+    try expectQuick("", "const s = new CSSStyleSheet(); s.replaceSync('p{color:red}'.repeat(2e4)); const trees = []; for (let i = 0; i < 400; i++) trees.push(document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }))", "trees.forEach((t, i) => { const own = new CSSStyleSheet(); own.replaceSync('b{top:' + i + 'px}'); t.adoptedStyleSheets = [s, own] }); document.body.offsetWidth");
+}
+
+test "shadow trees to write are looked up in what is given" {
+    try expectQuick("", "const r = document.createElement('div').attachShadow({ mode: 'open' }), l = Array(2e5).fill(r); for (let i = 0; i < 2e4; i++) document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' })", "document.body.getHTML({ shadowRoots: l })");
 }
 
 /// Every node that is there is linked the same way from all sides, and nothing is under itself.

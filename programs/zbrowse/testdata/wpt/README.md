@@ -52,6 +52,8 @@ meanings stand at the top. The run fails when any number differs, for better or 
 
 A file that differs and could not reach the server is opened once more, and the run names it: with Zig
 0.17.0 on macOS a connection by name fails now and then when a signal comes in between.
+This is done on macOS only, where the lost connections explain the whole difference; the run says how
+many there were and fails above five.
 
 A total counts only the subtests a file got as far as naming, and a file that stops early names few.
 So one mended thing can add thousands. The same 547 files of `dom` counted 7,266 subtests before
