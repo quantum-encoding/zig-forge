@@ -204,6 +204,9 @@ pub const View = struct {
     pub fn find(v: *const View, text: []const u8) !?[]const dom.NodeId {
         const list = try (core.selector.Parser{ .arena = v.a }).list(try core.css_tokenizer.tokenize(v.a, text), false, 0) orelse return null;
         var m = try core.selector.Matcher.init(v.a, &v.p.doc);
+        const asks = v.p.doc.asks;
+        if (asks) |x| x.around(x.ctx, true);
+        defer if (asks) |x| x.around(x.ctx, false);
         var out: std.ArrayList(dom.NodeId) = .empty;
         for (v.p.doc.nodes.items, 0..) |*n, i| if (n.kind == .element) for (list) |*c| {
             if (c.pseudo == .none and m.matches(c, @intCast(i))) {

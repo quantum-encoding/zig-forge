@@ -491,7 +491,7 @@ fn keyDown(w: *World, k: anytype) Error!bool {
     const space = is(k.key, " ");
     if (d.isHtml(at, .select)) {
         const by: i32 = if (is(k.key, "ArrowDown") or is(k.key, "ArrowRight")) 1 else if (is(k.key, "ArrowUp") or is(k.key, "ArrowLeft")) -1 else return false;
-        try pick(w, at, @max(0, forms.selectedIndex(d, at) + by));
+        try pick(w, at, @max(0, try forms.selectedIndex(w, at) + by));
         return true;
     }
     if (forms.isInput(d, at, .radio) and std.mem.startsWith(u8, k.key, "Arrow")) {
@@ -621,8 +621,8 @@ fn inputEvent(w: *World, kind: []const u8, at: NodeId, s: []const u8, how: []con
 
 /// The user chose option `n` of a list.
 fn pick(w: *World, select: NodeId, n: i32) Error!void {
-    const o = forms.optionAt(w.doc, select, n);
-    if (o == none or forms.isDisabled(w.doc, o) or forms.selectedOption(w.doc, select) == o) return;
+    const o = try forms.optionAt(w, select, n);
+    if (o == none or forms.isDisabled(w.doc, o) or try forms.selectedOption(w, select) == o) return;
     _ = try w.pin(select);
     try forms.choose(w, select, o);
     try simple(w, "input", select);

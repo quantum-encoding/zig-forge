@@ -12,3 +12,15 @@ the files in `*/dist` with scripts on, click and type in them, and need no netwo
 
 `build.sh` makes `dist` again from the sources here and the versions in each `package-lock.json`.
 `LICENSES.md` has the licences of the packages whose code is in the built files.
+
+## A thousand rows
+
+The page `/rows` of `react` and `svelte`, optimised build on an Apple M5, script and layout together,
+in milliseconds. zbrowse: processor time, best of five runs. Brave: from the click to the laid out page.
+
+| | React, zbrowse | React, Brave | Svelte, zbrowse | Svelte, Brave |
+|---|---|---|---|---|
+| Fill | 27 | 9 | 13 | 12 |
+| Reverse | 28 | 7 | 95 | 30 |
+| Swap two | 29 | 6 | 11 | 2 |
+| Clear | 4 | 2 | 1 | 2 |

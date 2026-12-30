@@ -40,7 +40,7 @@ pub const Type = struct {
     }
 };
 
-/// Each new one is compared with all before it.
+/// How many are read. Each is compared with all before it.
 const max_params = 1000;
 
 /// Null for what is no media type. Everything in it is from `a`.
@@ -51,7 +51,8 @@ pub fn parse(a: Allocator, s_in: []const u8) error{OutOfMemory}!?Type {
     const sub = std.mem.trimEnd(u8, s[slash + 1 .. i], white);
     if (!isToken(s[0..slash]) or !isToken(sub)) return null;
     var list: std.ArrayList(Type.Param) = .empty;
-    while (i < s.len and list.items.len < max_params) {
+    var read: usize = 0;
+    while (i < s.len and read < max_params) : (read += 1) {
         i += 1;
         while (i < s.len and std.mem.indexOfScalar(u8, white, s[i]) != null) i += 1;
         const from = i;
@@ -136,6 +137,21 @@ pub fn isJson(t: ?Type) bool {
 
 pub fn isEssence(t: ?Type, name: []const u8) bool {
     return if (t) |x| eql(x.essence, name) else false;
+}
+
+test "no more parameters are read than may be kept" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const t = (try parse(arena.allocator(), comptime "a/b" ++ repeated(max_params) ++ ";b=2")).?;
+    try std.testing.expectEqual(@as(usize, 1), t.params.len);
+}
+
+fn repeated(comptime n: usize) *const [n * 4]u8 {
+    @setEvalBranchQuota(10 * n);
+    var out: [n * 4]u8 = undefined;
+    for (0..n) |i| out[i * 4 ..][0..4].* = ";a=1".*;
+    const done = out;
+    return &done;
 }
 
 test "media types read and written" {

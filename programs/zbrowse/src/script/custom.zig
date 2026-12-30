@@ -178,6 +178,24 @@ fn runLate(rt: *Runtime, _: *const Call) Error!Value {
     return .undefined;
 }
 
+/// The call since `begin` ended with `e`: what it queued runs all the same, unless a limit was broken.
+fn failed(w: *World, x: Call_, e: Error) Error {
+    if (e != error.Throw or w.custom.touched.items.len == x.from) {
+        abandon(w, x);
+        return e;
+    }
+    const thrown = w.rt.catchValue() catch |y| {
+        abandon(w, x);
+        return y;
+    };
+    w.rt.rootValue(thrown) catch |y| {
+        abandon(w, x);
+        return y;
+    };
+    end(w, x) catch |y| return y;
+    return w.rt.throwValue(thrown);
+}
+
 /// `f` as a page calls it: the reactions to what it does run when it is through, even if it throws.
 pub fn reacting(comptime f: js.NativeFn) js.NativeFn {
     return struct {
@@ -186,17 +204,7 @@ pub fn reacting(comptime f: js.NativeFn) js.NativeFn {
             defer w.noteWork();
             if (w.custom.list.items.len == 0) return f(rt, c);
             const x = begin(w);
-            const v = f(rt, c) catch |e| {
-                if (e != error.Throw or w.custom.touched.items.len == x.from) {
-                    abandon(w, x);
-                    return e;
-                }
-                errdefer abandon(w, x);
-                const thrown = try rt.catchValue();
-                try rt.rootValue(thrown);
-                try end(w, x);
-                return rt.throwValue(thrown);
-            };
+            const v = f(rt, c) catch |e| return failed(w, x, e);
             if (w.custom.touched.items.len > x.from) try rt.rootValue(v);
             try end(w, x);
             return v;
@@ -220,20 +228,14 @@ pub fn reactingExotic(comptime e: js.Exotic) js.Exotic {
         fn set(rt: *Runtime, o: *js.Object, k: js.Key, v: Value) Error!?bool {
             const w = bind.ofRuntime(rt);
             const x = begin(w);
-            const done = e.set.?(rt, o, k, v) catch |y| {
-                abandon(w, x);
-                return y;
-            };
+            const done = e.set.?(rt, o, k, v) catch |y| return failed(w, x, y);
             try end(w, x);
             return done;
         }
         fn delete(rt: *Runtime, o: *js.Object, k: js.Key) Error!?bool {
             const w = bind.ofRuntime(rt);
             const x = begin(w);
-            const done = e.delete.?(rt, o, k) catch |y| {
-                abandon(w, x);
-                return y;
-            };
+            const done = e.delete.?(rt, o, k) catch |y| return failed(w, x, y);
             try end(w, x);
             return done;
         }

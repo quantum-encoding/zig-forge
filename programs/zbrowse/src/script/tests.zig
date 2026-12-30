@@ -2307,3 +2307,12 @@ test "CSS modules: one sheet for each file, with the addresses of its own place"
     };
     try testing.expect(std.mem.indexOf(u8, s, "came") == null);
 }
+
+test "what follows # in the page's address says nothing about its modules" {
+    for ([_][]const u8{ "http://localhost:3000/app#json", "http://localhost:3000/app#text" }) |u| {
+        const l = try Live.from(testing.allocator, "<!doctype html>" ++ to_console ++ "<script type=module>log('ran')</script>", u, .this_computer);
+        defer l.close();
+        try l.finish();
+        try testing.expect(std.mem.indexOf(u8, try l.plain(), "ran|") != null);
+    }
+}

@@ -47,7 +47,7 @@ class App(http.server.SimpleHTTPRequestHandler):
 
 
 def browser(*a):
-    r = subprocess.run(["baton", "browser", *a], capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["baton", "browser", *a, "--tab", tab], capture_output=True, text=True, timeout=60)
     if r.returncode:
         raise RuntimeError(f"baton browser {a}: {r.stdout}{r.stderr}")
     return r.stdout.strip()
@@ -122,6 +122,9 @@ def same(mine, theirs, leaf):
     return all(c in rest for c in mine)
 
 
+# A tab of its own, in front: one that is covered does not answer clicks.
+tab = "compare-apps"
+opened = False
 failed = 0
 for name, (app, steps) in CASES.items():
     if only and name not in only:
@@ -129,6 +132,10 @@ for name, (app, steps) in CASES.items():
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(App, directory=os.path.join(apps, app, "dist")))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_port}/"
+    if not opened:
+        subprocess.run(["baton", "browser", "new", url, "--slot", tab], check=True, timeout=60)
+        subprocess.run(["baton", "browser", "tab", tab], check=True, timeout=60)
+        opened = True
     browser("open", url)
     width = browser("eval", "innerWidth")
     do = [x for s in steps for x in ("--do", s)]
@@ -183,4 +190,6 @@ for name, (app, steps) in CASES.items():
     for w in wrong + said:
         print("   ", w)
     srv.shutdown()
+if opened:
+    subprocess.run(["baton", "browser", "close", tab], capture_output=True, timeout=60)
 sys.exit(1 if failed else 0)

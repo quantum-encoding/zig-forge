@@ -170,14 +170,14 @@ fn onlyInPageKeys(v: std.json.Value, page: bool) !void {
 test "a folder's page may read its files; a single file's page only uses them" {
     const page = sites ++ "beside";
     const both = [_][]const u8{ "script ran", "module ran", "styled rgb(1, 2, 3)" };
-    try expect(try run(&.{ "tree", page, "--scripts" }), .ok, &(both ++ .{ "notes ran", "fetch {", "itself 200", "request {", "rules 1", "json plum", "text plum_in_notes" }));
+    try expect(try run(&.{ "tree", page, "--scripts" }), .ok, &(both ++ .{ "notes ran", "fetch {", "itself 200", "request {", "rules 1", "json plum", "text plum_in_notes", "code export const word" }));
     const r = try run(&.{ "tree", page ++ "/index.html", "--scripts" });
     defer r.deinit();
-    for (both ++ .{ "notes refused", "fetch refused", "itself refused", "request refused", "rules SecurityError", "json refused", "text refused" }) |x| {
+    for (both ++ .{ "notes refused", "fetch refused", "itself refused", "request refused", "rules SecurityError", "json refused", "text refused", "code refused" }) |x| {
         errdefer std.debug.print("{s}\n", .{r.text});
         try testing.expect(r.has(x));
     }
-    try testing.expect(!r.has("plum"));
+    try testing.expect(!r.has("plum") and !r.has("export"));
 }
 
 test "page text is always marked as such" {

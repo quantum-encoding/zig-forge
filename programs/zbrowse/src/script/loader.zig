@@ -96,15 +96,12 @@ const Entry = struct {
     /// Set once `failed`: it came, and could not be compiled.
     is_syntax: bool = false,
     seen: u32 = 0,
+    made: Made = .javascript,
 
     fn base(e: *const Entry) []const u8 {
         return bare(if (e.final.len > 0) e.final else e.url);
     }
 
-    fn made(e: *const Entry) Made {
-        const at = std.mem.indexOfScalar(u8, e.url, '#') orelse return .javascript;
-        return std.meta.stringToEnum(Made, e.url[at + 1 ..]) orelse .javascript;
-    }
 };
 
 /// Owned strings. The scope of a name that counts everywhere is "".
@@ -533,7 +530,8 @@ fn module(w: *World, key: []const u8, integrity: []const u8) Error!*Entry {
 fn added(w: *World, key: []const u8) Error!*Entry {
     const e = try w.a.create(Entry);
     errdefer w.a.destroy(e);
-    e.* = .{ .url = try w.a.dupe(u8, key) };
+    const at = std.mem.indexOfScalar(u8, key, '#');
+    e.* = .{ .url = try w.a.dupe(u8, key), .made = if (at) |i| std.meta.stringToEnum(Made, key[i + 1 ..]).? else .javascript };
     errdefer w.a.free(e.url);
     try w.loader.modules.put(w.a, e.url, e);
     return e;
@@ -543,6 +541,8 @@ fn ask(w: *World, e: *Entry) Error!void {
     var arena: std.heap.ArenaAllocator = .init(w.a);
     defer arena.deinit();
     const u = url_mod.parse(arena.allocator(), e.url, null) catch |x| return if (x == error.OutOfMemory) error.OutOfMemory else notLoaded(w, e, "The address is malformed");
+    // It would hand the page a file's text or data.
+    if (w.reads_nothing and e.made != .javascript) return notLoaded(w, e, "A page from a single file may not read other files");
     if (!policy.mayLoadCode(policy.rules, w.page_url, &u)) return notLoaded(w, e, elsewhere);
     _ = try request.ask(w, .{ .id = 0, .kind = .script, .url = bare(e.url) }, try bind.string(w.rt, e.url), null, moduleCame);
 }
@@ -559,7 +559,7 @@ fn moduleCame(w: *World, a: Value, answer: *const host.Answer) Error!void {
     var arena: std.heap.ArenaAllocator = .init(w.a);
     defer arena.deinit();
     const kind = try typeOf(arena.allocator(), answer);
-    const why = failureOf(answer, e.integrity) orelse @as(?[]const u8, switch (e.made()) {
+    const why = failureOf(answer, e.integrity) orelse @as(?[]const u8, switch (e.made) {
         .javascript => if (!isJavaScript("", if (kind) |k| k.essence else "")) "The answer is not JavaScript by its Content-Type" else null,
         .json => if (!mime.isJson(kind)) "The answer is not JSON by its Content-Type" else null,
         .css => if (!mime.isEssence(kind, "text/css")) "The answer is not CSS by its Content-Type" else null,
@@ -580,7 +580,7 @@ fn moduleCame(w: *World, a: Value, answer: *const host.Answer) Error!void {
 
 fn parse(w: *World, e: *const Entry, s: *js.string.String, source: []const u8) Error!*js.Module {
     const rt = w.rt;
-    const m = try switch (e.made()) {
+    const m = try switch (e.made) {
         .javascript => js.module.compile(rt, s),
         .json => js.module.json(rt, s),
         .text => js.module.fixed(rt, .str(s)),

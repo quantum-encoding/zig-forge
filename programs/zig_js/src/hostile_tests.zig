@@ -778,3 +778,15 @@ test "every level of a bound function costs a unit" {
     try t.expect(try cost("var f = () => 1; for (var i = 0; i < 100; i++) f = f.bind(null)", "for (var i = 0; i < 1000; i++) f()") > 1e5);
     try t.expect(try cost("var f = function () {}; for (var i = 0; i < 100; i++) f = f.bind(null)", "for (var i = 0; i < 1000; i++) Reflect.construct(Object, [], f)") > 1e5);
 }
+
+test "imports compared with all before them are charged" {
+    const rt = try js.Runtime.create(t.allocator, .{});
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(t.allocator);
+    for (0..20_000) |i| try src.print(t.allocator, "import '{d}';", .{100_000 + i});
+    rt.setInstructionLimit(100_000_000);
+    try t.expectError(error.Terminated, js.module.compile(rt, try js.string.fromUtf8(rt, src.items)));
+}

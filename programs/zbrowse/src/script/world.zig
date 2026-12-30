@@ -111,6 +111,8 @@ pub const World = struct {
     start: ?*const fn (w: *World) void = null,
     /// Nodes gone past since that was last charged.
     steps: u64 = 0,
+    /// How many of them have been charged for.
+    paid: u64 = 0,
     owner: ?*anyopaque = null,
     loop: Loop = .{},
     net: request.Net = .{},
@@ -237,7 +239,7 @@ pub const World = struct {
         w.window.object = rt.realm.global;
         w.selectors = .init(rt.gpa);
         doc.heap = rt.gpa;
-        doc.asks = .{ .ctx = w, .f = @import("forms.zig").hasState, .named = @import("internals.zig").hasState };
+        doc.asks = .{ .ctx = w, .f = @import("forms.zig").hasState, .named = @import("internals.zig").hasState, .around = around };
     }
 
     pub fn deinit(w: *World) void {
@@ -568,15 +570,28 @@ pub const World = struct {
 
     /// Charge for the nodes that were gone past.
     pub fn worked(w: *World) bind.Error!void {
-        const n = w.steps;
-        w.steps = 0;
+        const n = w.steps -% w.paid;
+        w.paid = w.steps;
         try w.rt.tick(n);
+    }
+
+    /// Go into the engine for something that is not a task of the page's, with limits of its own.
+    /// `rt.leave` ends it.
+    pub fn enter(w: *World) void {
+        if (w.rt.entry_depth == 0) if (w.start) |f| f(w);
+        w.rt.enter();
+    }
+
+    /// The same around many questions of style rules, so that all share one limit.
+    fn around(ctx: *anyopaque, on: bool) void {
+        const w: *World = @ptrCast(@alignCast(ctx));
+        if (on) w.enter() else w.rt.leave();
     }
 
     /// The same where nothing can fail; the next step of the script does.
     pub fn noteWork(w: *World) void {
-        w.rt.charge(w.steps);
-        w.steps = 0;
+        w.rt.charge(w.steps -% w.paid);
+        w.paid = w.steps;
     }
 
     /// Mark the whole tree `id` is in, with the contents of its templates and the objects that

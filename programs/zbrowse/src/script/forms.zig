@@ -197,7 +197,7 @@ pub fn attributeChanged(w: *World, id: NodeId, name: []const u8) Error!void {
         },
         .optgroup => if (is(u8, name, "disabled")) try offer(w, listAround(d, id)),
         .select => if (is(u8, name, "multiple") and d.attr(id, "multiple") == null) {
-            const o = firstChosen(d, id);
+            const o = try firstChosen(w, id);
             if (o != none) try onlyOption(w, id, o) else try offer(w, id);
         } else if (is(u8, name, "size")) try offer(w, id),
         else => {},
@@ -226,9 +226,10 @@ fn filesOf(w: *World, id: NodeId) []const *js.Object {
     return bind.cast(transfer.Files, .{ .object = x.extra.get(.files) orelse return &.{} }).?.list.items;
 }
 
-fn firstChosen(d: *const Document, select: NodeId) NodeId {
-    var o = nextOption(d, select, select);
-    while (o != none and !d.isChecked(o)) o = nextOption(d, select, o);
+fn firstChosen(w: *World, select: NodeId) Error!NodeId {
+    const d = w.doc;
+    var o = try nextOption(w, select, select);
+    while (o != none and !d.isChecked(o)) o = try nextOption(w, select, o);
     return o;
 }
 
@@ -236,8 +237,8 @@ fn firstChosen(d: *const Document, select: NodeId) NodeId {
 fn offer(w: *World, select: NodeId) Error!void {
     if (select == none or !w.cleared_select) return;
     const d = w.doc;
-    var o = nextOption(d, select, select);
-    while (o != none) : (o = nextOption(d, select, o)) {
+    var o = try nextOption(w, select, select);
+    while (o != none) : (o = try nextOption(w, select, o)) {
         try w.rt.tick(1);
         if (d.controls.getPtr(o)) |c| c.indeterminate = false;
     }
@@ -248,8 +249,8 @@ fn offer(w: *World, select: NodeId) Error!void {
 fn onlyOption(w: *World, select: NodeId, option: NodeId) Error!void {
     const d = w.doc;
     if (d.attr(select, "multiple") != null) return;
-    var o = nextOption(d, select, select);
-    while (o != none) : (o = nextOption(d, select, o)) {
+    var o = try nextOption(w, select, select);
+    while (o != none) : (o = try nextOption(w, select, o)) {
         try w.rt.tick(1);
         if (o != option and d.isChecked(o)) (try node.grow(w, d.control(o))).checked = false;
     }
@@ -304,7 +305,7 @@ pub fn valueOf(w: *World, id: NodeId) Error![]u8 {
             return out.toOwnedSlice(w.a);
         },
         .select => {
-            const o = selectedOption(d, id);
+            const o = try selectedOption(w, id);
             return if (o == none) w.a.dupe(u8, "") else optionValue(w, o);
         },
         .option => return optionValue(w, id),
@@ -575,39 +576,46 @@ fn isOption(d: *const Document, top: NodeId, id: NodeId) bool {
     return d.isHtml(id, .option) and selectOf(d, id) == top;
 }
 
-fn isSelectedOption(d: *const Document, top: NodeId, id: NodeId) bool {
+fn isSelectedOption(w: *World, top: NodeId, id: NodeId) Error!bool {
+    const d = w.doc;
     if (!isOption(d, top, id)) return false;
-    return if (d.attr(top, "multiple") != null) d.isChecked(id) else selectedOption(d, top) == id;
+    return if (d.attr(top, "multiple") != null) d.isChecked(id) else try selectedOption(w, top) == id;
 }
 
 /// The options a select shows or sends.
 pub fn chosenOptions(w: *World, select: NodeId, out: *std.ArrayList(NodeId)) Error!void {
     const d = w.doc;
     const many = d.attr(select, "multiple") != null;
-    const only = if (many) none else selectedOption(d, select);
+    const only = if (many) none else try selectedOption(w, select);
     if (!many and only == none) return w.worked();
-    var o = if (many) nextOption(d, select, select) else only;
-    while (o != none) : (o = if (many) nextOption(d, select, o) else none) {
+    var o = if (many) try nextOption(w, select, select) else only;
+    while (o != none) : (o = if (many) try nextOption(w, select, o) else none) {
         try w.worked();
         if (!many or d.isChecked(o)) try out.append(w.a, o);
     }
 }
 
-fn nextOption(d: *const Document, select: NodeId, after: NodeId) NodeId {
+fn nextOption(w: *World, select: NodeId, after: NodeId) Error!NodeId {
+    const d = w.doc;
     var c = d.nextInTree(after, select);
-    while (c != none) : (c = d.nextInTree(c, select)) if (isOption(d, select, c)) return c;
+    while (c != none) : (c = d.nextInTree(c, select)) {
+        // Each option climbs to its list, so the way there counts as it is gone.
+        try w.worked();
+        if (isOption(d, select, c)) return c;
+    }
     return none;
 }
 
 /// The option a select shows: the last one selected, else the first that is not disabled in a list
 /// that shows one.
-pub fn selectedOption(d: *const Document, select: NodeId) NodeId {
+pub fn selectedOption(w: *World, select: NodeId) Error!NodeId {
+    const d = w.doc;
     const many = d.attr(select, "multiple") != null;
     var pick: NodeId = none;
     var first: NodeId = none;
     var cleared = false;
-    var c = nextOption(d, select, select);
-    while (c != none) : (c = nextOption(d, select, c)) {
+    var c = try nextOption(w, select, select);
+    while (c != none) : (c = try nextOption(w, select, c)) {
         if (d.isChecked(c)) {
             if (many) return c;
             pick = c;
@@ -625,16 +633,16 @@ pub fn selectedOption(d: *const Document, select: NodeId) NodeId {
 }
 
 /// Its number, or -1.
-pub fn selectedIndex(d: *const Document, select: NodeId) i32 {
-    const o = selectedOption(d, select);
-    return if (o == none) -1 else @intCast(indexOf(d, select, o));
+pub fn selectedIndex(w: *World, select: NodeId) Error!i32 {
+    const o = try selectedOption(w, select);
+    return if (o == none) -1 else @intCast(try indexOf(w, select, o));
 }
 
-pub fn optionAt(d: *const Document, select: NodeId, n: i32) NodeId {
+pub fn optionAt(w: *World, select: NodeId, n: i32) Error!NodeId {
     if (n < 0) return none;
-    var o = nextOption(d, select, select);
+    var o = try nextOption(w, select, select);
     var left = n;
-    while (o != none and left > 0) : (left -= 1) o = nextOption(d, select, o);
+    while (o != none and left > 0) : (left -= 1) o = try nextOption(w, select, o);
     return o;
 }
 
@@ -728,8 +736,8 @@ fn optionValue(w: *World, id: NodeId) Error![]u8 {
 /// Choose `option`, or with `none` nothing, in a list that has one choice.
 pub fn choose(w: *World, select: NodeId, option: NodeId) Error!void {
     const d = w.doc;
-    var c = nextOption(d, select, select);
-    while (c != none) : (c = nextOption(d, select, c)) {
+    var c = try nextOption(w, select, select);
+    while (c != none) : (c = try nextOption(w, select, c)) {
         try w.rt.tick(1);
         const x = try node.grow(w, d.control(c));
         x.checked = c == option;
@@ -842,7 +850,10 @@ fn isDatalist(d: *const Document, id: NodeId) bool {
 pub fn barred(d: *const Document, id: NodeId) bool {
     if (isDisabled(d, id)) return true;
     var at = d.get(id).parent;
-    while (at != none) : (at = d.get(at).parent) if (isDatalist(d, at)) return true;
+    while (at != none) : (at = d.get(at).parent) {
+        d.walked();
+        if (isDatalist(d, at)) return true;
+    }
     return switch (d.get(id).tag) {
         .input => switch (InputType.of(d, id)) {
             .hidden, .reset, .button => true,
@@ -882,10 +893,10 @@ fn faults(w: *World, id: NodeId) Error!std.EnumSet(Fault) {
         },
         .textarea => if (v.len == 0 and !fixed) f.insert(.valueMissing),
         .select => {
-            const o = selectedOption(d, id);
+            const o = try selectedOption(w, id);
             const one = d.attr(id, "multiple") == null and (reflect.integer(d.attr(id, "size") orelse "") orelse 1) <= 1;
             // An empty first option is the label of a list in which nothing is chosen.
-            if (o == none or one and v.len == 0 and d.get(o).parent == id and o == nextOption(d, id, id)) f.insert(.valueMissing);
+            if (o == none or one and v.len == 0 and d.get(o).parent == id and o == try nextOption(w, id, id)) f.insert(.valueMissing);
         },
         else => {},
     };
@@ -1015,6 +1026,9 @@ pub fn hasState(ctx: *anyopaque, id: NodeId, s: dom.State) bool {
         id < w.wraps.items.len and w.wraps.items[id] != null and w.wraps.items[id].?.custom != null;
     if (n.kind != .element or n.ns != .html and s != .target) return false;
     const text = n.tag == .textarea or n.tag == .input and InputType.of(d, id).isText();
+    // A page's own patterns run in the engine.
+    w.enter();
+    defer w.rt.leave();
     switch (s) {
         .defined => unreachable,
         .target => return if (w.page_url.fragment) |f| f.len > 0 and std.mem.eql(u8, d.attr(id, "id") orelse "", f) else false,
@@ -1035,6 +1049,7 @@ pub fn hasState(ctx: *anyopaque, id: NodeId, s: dom.State) bool {
                 const top = if (n.tag == .form) dom.Document.root else id;
                 var x = d.nextInTree(top, top);
                 while (x != none and !bad) : (x = d.nextInTree(x, top)) {
+                    w.worked() catch return false;
                     if (isListed(d, x) and d.get(x).tag != .fieldset and (n.tag == .fieldset or formOf(d, x) == id)) bad = isBad(w, x) orelse false;
                 }
                 return bad == (s == .invalid);
@@ -1317,8 +1332,8 @@ pub fn reset(w: *World, form: NodeId) Error!void {
             try custom.formReset(w, id);
             continue;
         }
-        var o = if (d.get(id).tag == .select) nextOption(d, id, id) else none;
-        while (o != none) : (o = nextOption(d, id, o)) (try node.grow(w, d.control(o))).* = .{};
+        var o = if (d.get(id).tag == .select) try nextOption(w, id, id) else none;
+        while (o != none) : (o = try nextOption(w, id, o)) (try node.grow(w, d.control(o))).* = .{};
         if (id < w.wraps.items.len) if (w.wraps.items[id]) |x| x.extra.set(.files, null);
         if (d.controls.get(id) == null) continue;
         if (d.get(id).tag == .output) if (d.liveValue(id)) |v| try fill(w, id, v);
@@ -1362,8 +1377,8 @@ fn putValue(rt: *Runtime, c: *const Call) Error!Value {
     defer t.deinit();
     switch (d.get(id).tag) {
         .select => {
-            var o = nextOption(d, id, id);
-            while (o != none) : (o = nextOption(d, id, o)) {
+            var o = try nextOption(w, id, id);
+            while (o != none) : (o = try nextOption(w, id, o)) {
                 const v = try optionValue(w, o);
                 defer w.a.free(v);
                 if (std.mem.eql(u8, v, t.s)) break;
@@ -1396,11 +1411,11 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
         .indeterminate => return bind.boolean(if (d.controls.get(id)) |x| x.indeterminate else false),
         .selected => {
             const s = selectOf(d, id);
-            return bind.boolean(if (s == none) d.isChecked(id) else isSelectedOption(d, s, id));
+            return bind.boolean(if (s == none) d.isChecked(id) else try isSelectedOption(w, s, id));
         },
         .index => {
             const s = selectOf(d, id);
-            return bind.number(if (s == none) 0 else indexOf(d, s, id));
+            return bind.number(if (s == none) 0 else try indexOf(w, s, id));
         },
         .text => {
             const s = try optionText(w, id);
@@ -1427,8 +1442,8 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
         },
         .control => return w.value(controlOf(d, id)),
         .selectedIndex => {
-            const o = selectedOption(d, id);
-            return if (o == none) bind.number(-1) else bind.number(indexOf(d, id, o));
+            const o = try selectedOption(w, id);
+            return if (o == none) bind.number(-1) else bind.number(try indexOf(w, id, o));
         },
         .length => {
             if (d.get(id).tag == .form) {
@@ -1535,10 +1550,10 @@ fn needRange(w: *World, id: NodeId) Error!void {
     if (!hasSelection(w.doc, id)) return exception.throw(w, .InvalidStateError, "This input's type does not support selection", .{});
 }
 
-fn indexOf(d: *const Document, select: NodeId, option: NodeId) usize {
+fn indexOf(w: *World, select: NodeId, option: NodeId) Error!usize {
     var n: usize = 0;
-    var o = nextOption(d, select, select);
-    while (o != none and o != option) : (o = nextOption(d, select, o)) n += 1;
+    var o = try nextOption(w, select, select);
+    while (o != none and o != option) : (o = try nextOption(w, select, o)) n += 1;
     return n;
 }
 
@@ -1600,8 +1615,8 @@ fn put(rt: *Runtime, c: *const Call) Error!Value {
         },
         .selectedIndex => {
             var n = try bind.long(rt, v);
-            var o = if (n < 0) none else nextOption(d, id, id);
-            while (o != none and n > 0) : (n -= 1) o = nextOption(d, id, o);
+            var o = if (n < 0) none else try nextOption(w, id, id);
+            while (o != none and n > 0) : (n -= 1) o = try nextOption(w, id, o);
             try choose(w, id, o);
         },
         .length => try setLength(w, id, try rt.toUint32(v)),
@@ -1717,8 +1732,8 @@ fn isLabelable(d: *const Document, id: NodeId) bool {
 
 fn countOptions(w: *World, select: NodeId) Error!u32 {
     var n: u32 = 0;
-    var o = nextOption(w.doc, select, select);
-    while (o != none) : (o = nextOption(w.doc, select, o)) {
+    var o = try nextOption(w, select, select);
+    while (o != none) : (o = try nextOption(w, select, o)) {
         try w.rt.tick(1);
         n += 1;
     }
@@ -1729,12 +1744,11 @@ fn countOptions(w: *World, select: NodeId) Error!u32 {
 const max_options = 100_000;
 
 fn setLength(w: *World, select: NodeId, n: u32) Error!void {
-    const d = w.doc;
     const have = try countOptions(w, select);
     if (n > have) return if (n <= max_options) pad(w, select, n - have);
-    var o = optionAt(d, select, @intCast(n));
+    var o = try optionAt(w, select, @intCast(n));
     while (o != none) {
-        const next = nextOption(d, select, o);
+        const next = try nextOption(w, select, o);
         try node.remove(w, o);
         o = next;
     }
@@ -1759,7 +1773,7 @@ pub fn setOption(w: *World, select: NodeId, i: u32, v: Value) Error!void {
     defer w.pins.shrinkRetainingCapacity(m);
     _ = try w.pin(select);
     if (v.isNullish()) {
-        const o = if (i < max_options) optionAt(d, select, @intCast(i)) else none;
+        const o = if (i < max_options) try optionAt(w, select, @intCast(i)) else none;
         return if (o != none) node.remove(w, o);
     }
     const x = if (bind.cast(world.Wrap, v)) |x| x.id else none;
@@ -1767,7 +1781,7 @@ pub fn setOption(w: *World, select: NodeId, i: u32, v: Value) Error!void {
     _ = try w.pin(x);
     const have = try countOptions(w, select);
     if (i < have) {
-        const old = optionAt(d, select, @intCast(i));
+        const old = try optionAt(w, select, @intCast(i));
         if (old == x) return;
         const parent = d.get(old).parent;
         try node.validate(w, parent, x, old, old);
@@ -1787,7 +1801,7 @@ fn addOption(w: *World, select: NodeId, c: *const Call) Error!void {
     const before: NodeId = switch (c.arg(1)) {
         .object => try node.argument(rt, c.arg(1)),
         .undefined, .null => none,
-        else => optionAt(d, select, try bind.long(rt, c.arg(1))),
+        else => try optionAt(w, select, try bind.long(rt, c.arg(1))),
     };
     if (d.contains(o, select)) return exception.throw(w, .HierarchyRequestError, "The element contains the list", .{});
     if (before != none and (before == select or !d.contains(select, before))) return exception.throw(w, .NotFoundError, "The element to insert before is not in the list", .{});
@@ -1806,11 +1820,11 @@ fn optionsAct(rt: *Runtime, c: *const Call) Error!Value {
     const writes = magic >= 8;
     switch (@as(OptionsAct, @enumFromInt(magic & 7))) {
         .length => if (writes) try setLength(w, id, try rt.toUint32(c.arg(0))) else return bind.number(try countOptions(w, id)),
-        .selectedIndex => if (writes) try choose(w, id, optionAt(w.doc, id, try bind.long(rt, c.arg(0)))) else return bind.number(selectedIndex(w.doc, id)),
+        .selectedIndex => if (writes) try choose(w, id, try optionAt(w, id, try bind.long(rt, c.arg(0)))) else return bind.number(try selectedIndex(w, id)),
         .add => try addOption(w, id, c),
         .remove => {
             try bind.need(rt, c, 1);
-            const o = optionAt(w.doc, id, try bind.long(rt, c.args[0]));
+            const o = try optionAt(w, id, try bind.long(rt, c.args[0]));
             if (o != none) try node.remove(w, o);
         },
     }
@@ -1922,16 +1936,16 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
         .add => try addOption(w, id, c),
         .item => {
             var n = try rt.toUint32(c.arg(0));
-            var o = nextOption(d, id, id);
-            while (o != none and n > 0) : (n -= 1) o = nextOption(d, id, o);
+            var o = try nextOption(w, id, id);
+            while (o != none and n > 0) : (n -= 1) o = try nextOption(w, id, o);
             return w.value(o);
         },
         .namedItem => {
             const t = try bind.text(rt, c.arg(0));
             defer t.deinit();
             if (t.s.len == 0) return .null;
-            var o = nextOption(d, id, id);
-            while (o != none) : (o = nextOption(d, id, o)) for ([_][]const u8{ "id", "name" }) |k| if (d.attr(o, k)) |x| if (std.mem.eql(u8, x, t.s)) return w.value(o);
+            var o = try nextOption(w, id, id);
+            while (o != none) : (o = try nextOption(w, id, o)) for ([_][]const u8{ "id", "name" }) |k| if (d.attr(o, k)) |x| if (std.mem.eql(u8, x, t.s)) return w.value(o);
             return .null;
         },
         .remove => {
@@ -1940,7 +1954,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
                 if (d.get(id).parent != none) try node.remove(w, id);
                 return .undefined;
             }
-            const o = optionAt(d, id, try bind.long(rt, c.args[0]));
+            const o = try optionAt(w, id, try bind.long(rt, c.args[0]));
             if (o != none) try node.remove(w, o);
         },
     }
