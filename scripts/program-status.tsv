@@ -92,7 +92,7 @@ warp_gate	x86_64-linux	run	pass	help and status answer	d4ced104
 warp_gate	x86_64-linux	test	pass	26/26 tests passed	d4ced104
 wasm_runtime	x86_64-linux	build	pass	3/3 steps succeeded	d4ced104
 wasm_runtime	x86_64-linux	run	pass	runs a module assembled by hand: _start returns; info and validate accept it, a cut file is refused	d4ced104
-wasm_runtime	x86_64-linux	test	pass	46/46 tests passed	d4ced104
+wasm_runtime	x86_64-linux	test	pass	61/61 tests passed	fbbe4b72
 zats	x86_64-linux	build	pass	7/7 steps succeeded	98479f62
 zats	x86_64-linux	run	pass	a message goes from zats-pub through zats-server to zats-sub	98479f62
 zats	x86_64-linux	test	pass	189/189 tests passed	98479f62
