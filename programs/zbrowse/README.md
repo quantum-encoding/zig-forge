@@ -150,8 +150,10 @@ limit on nested calls, and limits on requests, timers, nodes and what is written
 page that breaks one loses its scripts and stays readable. Scripts reach no files and no programs.
 
 Not there: cookies, `localStorage`, `sessionStorage`, IndexedDB; workers, frames, WebSocket,
-EventSource; canvas, audio and video; shadow DOM and customized built-in elements; XML documents;
-`contenteditable`; forms sent with POST; `crypto.subtle`; synchronous `XMLHttpRequest`. Boxes
+EventSource, `BroadcastChannel`, message ports sent on through another port; canvas, audio and video;
+shadow DOM, `ElementInternals` and customized built-in elements; XML documents; JSON, CSS and text
+modules; writable and transform streams, bodies sent as a stream; `contenteditable`; forms sent with
+POST; `crypto.subtle`; synchronous `XMLHttpRequest`. Boxes
 scroll from scripts, at once and without a smooth way there. `Element.animate` keeps time and tells when it is done, but
 the steps in between are not drawn, and neither are CSS transitions. Text a script gives to
 `document.write` is read when that script has ended, and ignored once the page is complete.
@@ -162,15 +164,20 @@ pseudo-elements. Text is UTF-8, so half a surrogate pair cannot be stored in the
 
 ## Tests
 
-Public data (`testdata/README.md`): html5lib tokenizer tests, resvg's
-SVG files with their pictures, Google's Brotli files, fontTools' reading of web fonts, web-platform-tests tree
-construction and URLs, css-parsing-tests, PngSuite, Pillow's decoding of PNG, JPEG, GIF and WebP. Layout positions worked out
+Public data (`testdata/README.md`): html5lib tokenizer tests, web-platform-tests for tree
+construction and URLs, resvg's SVG files with their pictures, Google's Brotli files, fontTools'
+reading of web fonts, css-parsing-tests, PngSuite, Pillow's decoding of PNG, JPEG, GIF and WebP. Layout positions worked out
 by hand. A hostile loopback server: silence, a drip, endless bodies and headers, redirect loops and
 redirects to `file:`, truncation, a gzip bomb, local addresses in disguise. Damaged pages through
 every stage. Every property and method a script can reach, called on every kind of object with missing,
 huge, odd and hostile arguments, while the tree is changed and memory collected underneath
 (`src/script/surface.js`; `-Dfilter=member -Drounds=6000 -Dseed=9` for longer, `-Dtrace` names each
 call). `goldens/` locks drift only; it does not say the picture is right.
+
+For scripts, 3,175 files of web-platform-tests on the DOM, events, timers, modules, forms, history,
+`fetch` and more: 1,174 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
+`zig build wpt` runs them alone, `-Dwpt=dom/events/` some of them with what fails, `-Dupdate-wpt`
+rewrites the list (`testdata/wpt/README.md`).
 
 ## What it does not do
 

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>XMLHttpRequest: getResponseHeader() custom/non-existent headers and cookies</title>
+    <script src="/resources/testharness.js"></script>
+    <script src="/resources/testharnessreport.js"></script>
+    <link rel="help" href="https://xhr.spec.whatwg.org/#dom-xmlhttprequest-getresponseheader" data-tested-assertations="following::OL[1]/LI[3] following::OL[1]/LI[5] following::OL[1]/LI[6]" />
+  </head>
+  <body>
+    <div id="log"></div>
+    <script>
+      const forbiddenCookieHeaders = [
+        "set-cookie",
+        "Set-Cookie",
+        "SET-COOKIE",
+        "sEt-CoOkIe",
+        "set-cookie2",
+        "Set-Cookie2",
+        "SET-COOKIE2",
+        "sEt-CoOkIe2",
+      ];
+
+      function assertCookieHeadersExcluded(client) {
+        for (const header of forbiddenCookieHeaders) {
+          assert_equals(client.getResponseHeader(header), null, header);
+        }
+      }
+
+      async_test(function(t) {
+        var client = new XMLHttpRequest()
+        client.onreadystatechange = t.step_func(function() {
+          if(client.readyState == 1) {
+            assert_equals(client.getResponseHeader("x-custom-header"), null)
+          }
+          if(client.readyState > 1) {
+            assert_equals(client.getResponseHeader("x-custom-header"), "test")
+            assert_equals(client.getResponseHeader("x-custom-header-empty"), "")
+            assertCookieHeadersExcluded(client)
+            assert_equals(client.getResponseHeader("x-non-existent-header"), null)
+          }
+          if(client.readyState == 4)
+            t.done()
+        })
+        client.open("GET", "resources/headers.py")
+        client.send(null)
+      })
+
+      test(function() {
+        const client = new XMLHttpRequest();
+        client.open("POST", "resources/headers.py", false);
+        client.send("");
+        assert_equals(client.getResponseHeader("x-custom-header"), "test");
+        assertCookieHeadersExcluded(client);
+      }, "getResponseHeader() excludes cookies on sync POST");
+    </script>
+  </body>
+</html>

@@ -1,35 +1,15 @@
 const std = @import("std");
 
+// On aarch64 Zig 0.17.0's own backend does not finish compiling zig_js and takes memory until
+// the machine has none left.
+const llvm = true;
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    // On aarch64 Zig 0.17.0's own backend does not finish compiling zig_js and takes memory until
-    // the machine has none left.
-    const llvm = true;
     const lld = target.result.ofmt == .elf;
-    const zf = b.dependency("zfont", .{ .target = target, .optimize = optimize });
-    const zr = b.dependency("zraster", .{ .target = target, .optimize = optimize });
-    const fonts = b.createModule(.{ .root_source_file = b.path("fonts/fonts.zig"), .target = target, .optimize = optimize });
-
-    // The page engine: no network, no files, no libc.
-    const core = b.addModule("zbrowse_core", .{ .root_source_file = b.path("src/core.zig"), .target = target, .optimize = optimize });
-    core.addImport("zfont", zf.module("zfont"));
-    core.addImport("zfont_bundled", zf.module("zfont_bundled"));
-    core.addImport("zraster", zr.module("zraster"));
-    core.addImport("fonts", fonts);
-    core.addImport("zig_js", b.dependency("zig_js", .{ .target = target, .optimize = optimize }).module("zig_js"));
-
-    const http = b.dependency("http_sentinel", .{ .target = target, .optimize = optimize });
-    // One file may be the root of one module only, so this is the module the HTTP client uses.
-    core.addImport("zig_inflate", http.module("http-sentinel").import_table.get("zig_inflate").?);
-
-    const zw = b.dependency("zwin", .{ .target = target, .optimize = optimize });
-    const exe_mod = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize });
-    exe_mod.addImport("zbrowse_core", core);
-    exe_mod.addImport("zraster", zr.module("zraster"));
-    exe_mod.addImport("zwin", zw.module("zwin"));
-    exe_mod.addImport("http-sentinel", http.module("http-sentinel"));
-    const exe = b.addExecutable(.{ .name = "zbrowse", .root_module = exe_mod, .use_llvm = llvm, .use_lld = lld });
+    const p = parts(b, target, optimize, "zbrowse_core");
+    const core, const exe, const http, const zr, const zw = .{ p.core, p.exe, p.http, p.zr, p.zw };
     b.installArtifact(exe);
     const run = b.addRunArtifact(exe);
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |a| run.addArgs(a);
@@ -66,6 +46,24 @@ pub fn build(b: *std.Build) void {
     if (update) run_suite.has_side_effects = true;
     test_step.dependOn(&run_suite.step);
 
+    // In an optimised browser, whatever the rest is built as: there are thousands of pages.
+    const wpt_step = b.step("wpt", "Run the web-platform-tests of testdata/wpt");
+    const safe = std.builtin.OptimizeMode.ReleaseSafe;
+    const wpt = b.addExecutable(.{
+        .name = "wpt",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tools/wpt.zig"), .target = target, .optimize = optimize }),
+        .use_llvm = llvm,
+        .use_lld = lld,
+    });
+    const run_wpt = b.addRunArtifact(wpt);
+    run_wpt.addArtifactArg(if (optimize == safe) exe else parts(b, target, safe, null).exe);
+    run_wpt.addDirectoryArg(b.path("testdata/wpt"));
+    run_wpt.has_side_effects = true;
+    if (b.option(bool, "update-wpt", "Rewrite testdata/wpt/results.txt; new failures need a reason") orelse false) run_wpt.addArg("--update");
+    if (b.option([]const u8, "wpt", "Only the web-platform-tests whose path contains this")) |x| run_wpt.addArg(b.fmt("--only={s}", .{x}));
+    wpt_step.dependOn(&run_wpt.step);
+    if (filter == null) test_step.dependOn(wpt_step);
+
     const bare_step = b.step("freestanding", "Compile the page engine for targets without an operating system");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const t = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .freestanding, .abi = .none });
@@ -86,4 +84,35 @@ pub fn build(b: *std.Build) void {
         bare_step.dependOn(&b.addInstallArtifact(obj, .{ .dest_dir = .{ .override = .{ .custom = "freestanding" } } }).step);
     }
     test_step.dependOn(bare_step);
+}
+
+const Parts = struct { core: *std.Build.Module, exe: *std.Build.Step.Compile, http: *std.Build.Dependency, zr: *std.Build.Dependency, zw: *std.Build.Dependency };
+
+/// The browser and what it is made of. `public`: the name other packages find the page engine by.
+fn parts(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, public: ?[]const u8) Parts {
+    const zf = b.dependency("zfont", .{ .target = target, .optimize = optimize });
+    const zr = b.dependency("zraster", .{ .target = target, .optimize = optimize });
+    const fonts = b.createModule(.{ .root_source_file = b.path("fonts/fonts.zig"), .target = target, .optimize = optimize });
+
+    const core_options: std.Build.Module.CreateOptions = .{ .root_source_file = b.path("src/core.zig"), .target = target, .optimize = optimize };
+    // The page engine: no network, no files, no libc.
+    const core = if (public) |name| b.addModule(name, core_options) else b.createModule(core_options);
+    core.addImport("zfont", zf.module("zfont"));
+    core.addImport("zfont_bundled", zf.module("zfont_bundled"));
+    core.addImport("zraster", zr.module("zraster"));
+    core.addImport("fonts", fonts);
+    core.addImport("zig_js", b.dependency("zig_js", .{ .target = target, .optimize = optimize }).module("zig_js"));
+
+    const http = b.dependency("http_sentinel", .{ .target = target, .optimize = optimize });
+    // One file may be the root of one module only, so this is the module the HTTP client uses.
+    core.addImport("zig_inflate", http.module("http-sentinel").import_table.get("zig_inflate").?);
+
+    const zw = b.dependency("zwin", .{ .target = target, .optimize = optimize });
+    const exe_mod = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize });
+    exe_mod.addImport("zbrowse_core", core);
+    exe_mod.addImport("zraster", zr.module("zraster"));
+    exe_mod.addImport("zwin", zw.module("zwin"));
+    exe_mod.addImport("http-sentinel", http.module("http-sentinel"));
+    const exe = b.addExecutable(.{ .name = "zbrowse", .root_module = exe_mod, .use_llvm = llvm, .use_lld = target.result.ofmt == .elf });
+    return .{ .core = core, .exe = exe, .http = http, .zr = zr, .zw = zw };
 }

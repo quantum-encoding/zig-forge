@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>MessagePort message events are trusted with window</title>
+<script>self.GLOBAL = { isWindow() { return true }, isWorker() { return false }, isShadowRealm() { return false } }</script>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<div id=log></div>
+<script src="/webmessaging/MessageEvent-trusted.window.js"></script>
