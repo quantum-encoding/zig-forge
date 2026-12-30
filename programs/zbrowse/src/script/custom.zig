@@ -616,7 +616,7 @@ const Ask = enum { get, getName, whenDefined, upgrade };
 fn ask(rt: *Runtime, c: *const Call) Error!Value {
     const w = (try bind.self(One, rt, c)).world;
     const r = &w.custom;
-    const what: Ask = @fromBackingInt(@intCast(c.native().magic));
+    const what: Ask = @enumFromInt(c.native().magic);
     try bind.need(rt, c, 1);
     switch (what) {
         .getName => {
@@ -654,9 +654,9 @@ pub const interfaces = [_]bind.Interface{.{
     .id = .CustomElementRegistry,
     .methods = &.{
         .{ .name = "define", .f = define, .len = 2 },
-        .{ .name = "get", .f = ask, .len = 1, .magic = @backingInt(Ask.get) },
-        .{ .name = "getName", .f = ask, .len = 1, .magic = @backingInt(Ask.getName) },
-        .{ .name = "whenDefined", .f = ask, .len = 1, .magic = @backingInt(Ask.whenDefined) },
-        .{ .name = "upgrade", .f = ask, .len = 1, .magic = @backingInt(Ask.upgrade) },
+        .{ .name = "get", .f = ask, .len = 1, .magic = @intFromEnum(Ask.get) },
+        .{ .name = "getName", .f = ask, .len = 1, .magic = @intFromEnum(Ask.getName) },
+        .{ .name = "whenDefined", .f = ask, .len = 1, .magic = @intFromEnum(Ask.whenDefined) },
+        .{ .name = "upgrade", .f = ask, .len = 1, .magic = @intFromEnum(Ask.upgrade) },
     },
 }};

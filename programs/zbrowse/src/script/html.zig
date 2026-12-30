@@ -30,7 +30,7 @@ fn dialog(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
     const open = w.doc.attr(id, "open") != null;
-    switch (@as(Dialog, @fromBackingInt(@intCast(c.native().magic)))) {
+    switch (@as(Dialog, @enumFromInt(c.native().magic))) {
         .show, .showModal => |how| {
             if (open) return if (how == .show) .undefined else exception.throw(w, .InvalidStateError, "The dialog is already open", .{});
             if (how == .showModal and !w.doc.isConnected(id)) return exception.throw(w, .InvalidStateError, "The dialog is not in a document", .{});
@@ -150,7 +150,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
     const d = w.doc;
-    switch (@as(Act, @fromBackingInt(@intCast(c.native().magic)))) {
+    switch (@as(Act, @enumFromInt(c.native().magic))) {
         .click => {
             // A click handler that clicks its own element would never end.
             const x = try w.wrap(id);
@@ -401,8 +401,8 @@ pub const for_elements = blk: {
 
 /// Of HTML and SVG elements alike.
 pub const for_all = [_]bind.Attribute{.{ .name = "tabIndex", .get = tabIndex, .set = setTabIndex }};
-pub const methods_for_all = [_]bind.Method{ .{ .name = "focus", .f = act, .magic = @backingInt(Act.focus) }, .{ .name = "blur", .f = act, .magic = @backingInt(Act.blur) } };
-pub const methods_for_elements = [_]bind.Method{.{ .name = "click", .f = act, .magic = @backingInt(Act.click) }};
+pub const methods_for_all = [_]bind.Method{ .{ .name = "focus", .f = act, .magic = @intFromEnum(Act.focus) }, .{ .name = "blur", .f = act, .magic = @intFromEnum(Act.blur) } };
+pub const methods_for_elements = [_]bind.Method{.{ .name = "click", .f = act, .magic = @intFromEnum(Act.click) }};
 
 // ---- text -----------------------------------------------------------------------------------------------------
 
@@ -446,7 +446,7 @@ const Img = enum { naturalWidth, naturalHeight, width, height, complete, current
 fn img(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
-    const what: Img = @fromBackingInt(@intCast(c.native().magic));
+    const what: Img = @enumFromInt(c.native().magic);
     const v = w.view orelse return bind.number(0);
     _ = try v.fresh();
     const picture = v.pictureOf(id);
@@ -479,7 +479,7 @@ fn setSide(rt: *Runtime, c: *const Call) Error!Value {
     const id = try element.this(rt, c);
     var buf: [16]u8 = undefined;
     const n = @max(0, try bind.long(rt, c.arg(0)));
-    try element.setAttr(w, id, .none, @tagName(@as(Img, @fromBackingInt(@intCast(c.native().magic)))), std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable); // zig-lens-ignore: CATCH-UNREACHABLE an i32 has at most 11 characters
+    try element.setAttr(w, id, .none, @tagName(@as(Img, @enumFromInt(c.native().magic))), std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable); // zig-lens-ignore: CATCH-UNREACHABLE an i32 has at most 11 characters
     return .undefined;
 }
 
@@ -528,7 +528,7 @@ const Media = enum { paused, ended, seeking, muted, volume, currentTime, duratio
 fn media(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
-    return switch (@as(Media, @fromBackingInt(@intCast(c.native().magic)))) {
+    return switch (@as(Media, @enumFromInt(c.native().magic))) {
         .paused => .{ .bool = true },
         .ended, .seeking => .{ .bool = false },
         .muted => bind.boolean(w.doc.attr(id, "muted") != null),
@@ -588,7 +588,7 @@ fn table(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const d = w.doc;
     const id = try element.this(rt, c);
-    switch (@as(Table, @fromBackingInt(@intCast(c.native().magic)))) {
+    switch (@as(Table, @enumFromInt(c.native().magic))) {
         .rows => return collection.kept(w, id, .rows, .{ .where = isRow }),
         .tBodies => return collection.kept(w, id, .bodies, .{ .where = isBody }),
         .cells => return collection.kept(w, id, .rows, .{ .where = isCell }),
@@ -628,7 +628,7 @@ fn editTable(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const d = w.doc;
     const id = try element.this(rt, c);
-    const what: Edit = @fromBackingInt(@intCast(c.native().magic));
+    const what: Edit = @enumFromInt(c.native().magic);
     const at = if (c.arg(0) == .undefined) -1 else try bind.long(rt, c.arg(0));
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
@@ -666,10 +666,10 @@ fn editTable(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 fn cut(comptime e: Edit) bind.Method {
-    return .{ .name = @tagName(e), .f = editTable, .magic = @backingInt(e) };
+    return .{ .name = @tagName(e), .f = editTable, .magic = @intFromEnum(e) };
 }
 fn col(comptime t: Table) bind.Attribute {
-    return .{ .name = @tagName(t), .get = table, .magic = @backingInt(t) };
+    return .{ .name = @tagName(t), .get = table, .magic = @intFromEnum(t) };
 }
 
 fn meter(rt: *Runtime, c: *const Call) Error!Value {
@@ -701,7 +701,7 @@ fn gauge(rt: *Runtime, c: *const Call) Error!Value {
     const min = f(w.doc, id, .min) orelse 0;
     const max = @max(min, f(w.doc, id, .max) orelse 1);
     const low = std.math.clamp(f(w.doc, id, .low) orelse min, min, max);
-    return bind.number(switch (@as(Gauge, @fromBackingInt(@intCast(c.native().magic)))) {
+    return bind.number(switch (@as(Gauge, @enumFromInt(c.native().magic))) {
         .min => min,
         .max => max,
         .low => low,
@@ -716,7 +716,7 @@ fn setGauge(rt: *Runtime, c: *const Call) Error!Value {
     const id = try element.this(rt, c);
     const t = try bind.text(rt, bind.number(try bind.finite(rt, c.arg(0))));
     defer t.deinit();
-    try element.setAttr(w, id, .none, @tagName(@as(Gauge, @fromBackingInt(@intCast(c.native().magic)))), t.s);
+    try element.setAttr(w, id, .none, @tagName(@as(Gauge, @enumFromInt(c.native().magic))), t.s);
     return .undefined;
 }
 
@@ -731,7 +731,7 @@ fn setMeter(rt: *Runtime, c: *const Call) Error!Value {
 
 fn names(comptime E: type, comptime get: js.NativeFn) []const bind.Attribute {
     var out: [std.enums.values(E).len]bind.Attribute = undefined;
-    for (std.enums.values(E), 0..) |x, i| out[i] = .{ .name = @tagName(x), .get = get, .magic = @backingInt(x) };
+    for (std.enums.values(E), 0..) |x, i| out[i] = .{ .name = @tagName(x), .get = get, .magic = @intFromEnum(x) };
     const all = out;
     return &all;
 }
@@ -740,7 +740,7 @@ const text_attribute = [_]bind.Attribute{.{ .name = "text", .get = ownTextOf, .s
 
 pub fn attributesOf(comptime id: bind.Id) []const bind.Attribute {
     return switch (id) {
-        .HTMLDialogElement => &.{.{ .name = "returnValue", .get = dialog, .set = setReturnValue, .magic = @backingInt(Dialog.returnValue) }},
+        .HTMLDialogElement => &.{.{ .name = "returnValue", .get = dialog, .set = setReturnValue, .magic = @intFromEnum(Dialog.returnValue) }},
         .HTMLTemplateElement => &.{.{ .name = "content", .get = templateContent }},
         .HTMLScriptElement, .HTMLTitleElement => &text_attribute,
         .HTMLAnchorElement => &.{.{ .name = "text", .get = textOf, .set = setText }},
@@ -771,9 +771,9 @@ pub fn attributesOf(comptime id: bind.Id) []const bind.Attribute {
 pub fn methodsOf(comptime id: bind.Id) []const bind.Method {
     return switch (id) {
         .HTMLDialogElement => &.{
-            .{ .name = "show", .f = dialog, .magic = @backingInt(Dialog.show) },
-            .{ .name = "showModal", .f = dialog, .magic = @backingInt(Dialog.showModal) },
-            .{ .name = "close", .f = dialog, .magic = @backingInt(Dialog.close) },
+            .{ .name = "show", .f = dialog, .magic = @intFromEnum(Dialog.show) },
+            .{ .name = "showModal", .f = dialog, .magic = @intFromEnum(Dialog.showModal) },
+            .{ .name = "close", .f = dialog, .magic = @intFromEnum(Dialog.close) },
         },
         .HTMLImageElement => &.{.{ .name = "decode", .f = settled }},
         .HTMLMediaElement => &.{ .{ .name = "play", .f = play }, .{ .name = "pause", .f = ignored }, .{ .name = "load", .f = ignored }, .{ .name = "canPlayType", .f = cannotPlay, .len = 1 } },
