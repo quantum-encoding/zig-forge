@@ -117,6 +117,7 @@ pub fn leaving(w: *World, id: NodeId) Error!void {
         var it = d.owners.iterator();
         while (it.next()) |e| {
             try w.rt.tick(8);
+            try w.worked();
             if (d.contains(id, e.key_ptr.*) != d.contains(id, e.value_ptr.*)) d.owners.removeByPtr(e.key_ptr);
         }
     }
@@ -142,6 +143,7 @@ pub fn arrived(w: *World, first: NodeId, last: NodeId) Error!void {
         var x = top;
         while (x != none) : (x = if (deep) d.nextInTree(x, top) else none) {
             try w.rt.tick(1);
+            try w.worked();
             switch (d.get(x).tag) {
                 .option => if (list != none and d.isChecked(x) and selectOf(d, x) == list) {
                     last_chosen = x;
