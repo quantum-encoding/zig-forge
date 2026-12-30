@@ -34,7 +34,7 @@ Successfully integrated Bitcoin P2P mempool monitoring into the Zig Stratum Engi
 
 ## Files Modified
 
-### `/home/founder/zig_forge/zig-stratum-engine/src/bitcoin/mempool.zig`
+### `src/bitcoin/mempool.zig`
 - Added `calculateChecksum()` - Double-SHA256 implementation
 - Added `buildVersionMessage()` - Dynamic version message with current timestamp
 - Updated `init()` - Fallback connection logic through seed nodes
@@ -44,13 +44,13 @@ Successfully integrated Bitcoin P2P mempool monitoring into the Zig Stratum Engi
 - Updated `processBuffer()` - Handle version, verack, ping, inv messages
 - Removed aggressive mempool request (BIP-35 ban avoidance)
 
-### `/home/founder/zig_forge/zig-stratum-engine/src/test_mempool.zig` (New)
+### `src/test_mempool.zig` (New)
 - Standalone test binary for mempool connection
 - 60-second passive monitoring
 - 10-second status updates
 - Real-time statistics display
 
-### `/home/founder/zig_forge/zig-stratum-engine/build.zig`
+### `build.zig`
 - Added `test-mempool` executable target
 
 ## Testing Results

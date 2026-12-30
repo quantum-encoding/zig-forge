@@ -9,7 +9,7 @@ Implemented complete WebSocket protocol (RFC 6455) foundation for high-frequency
 
 ## Files Created
 
-### 1. `/home/founder/zig_forge/zig-stratum-engine/src/execution/websocket.zig` (New)
+### 1. `src/execution/websocket.zig` (New)
 
 **Purpose**: Production-grade WebSocket protocol implementation optimized for trading.
 
@@ -65,7 +65,7 @@ const frame = try FrameBuilder.buildTextFrame(&send_buffer, json_payload, true);
 _ = try posix.send(sockfd, frame, 0);
 ```
 
-### 2. `/home/founder/zig_forge/zig-stratum-engine/src/execution/exchange_client.zig` (Updated)
+### 2. `src/execution/exchange_client.zig` (Updated)
 
 **WebSocket Integration**:
 
@@ -122,7 +122,7 @@ pub fn executeSell(self: *Self) !void {
 }
 ```
 
-### 3. `/home/founder/zig_forge/zig-stratum-engine/src/test_execution_engine.zig` (New)
+### 3. `src/test_execution_engine.zig` (New)
 
 **Purpose**: Comprehensive test suite for execution engine timing and functionality.
 

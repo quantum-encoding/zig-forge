@@ -190,8 +190,8 @@ pub const TlsClient = struct {
 
 **References:**
 - BearSSL Documentation: https://bearssl.org/
-- Specification: `/home/founder/zig_forge/grok/EXECUTION_ENGINE_SPEC.md` (lines 617-634)
-- Review Checklist: `/home/founder/zig_forge/grok/CLAUDE_REVIEW_CHECKLIST.md` (lines 10-29)
+- Specification: `EXECUTION_ENGINE_SPEC.md` (lines 617-634)
+- Review Checklist: `CLAUDE_REVIEW_CHECKLIST.md` (lines 10-29)
 
 ---
 
@@ -253,8 +253,8 @@ test "HMAC-SHA256 test vector" {
 ```
 
 **References:**
-- Specification: `/home/founder/zig_forge/grok/EXECUTION_ENGINE_SPEC.md` (lines 260-296)
-- Review Checklist: `/home/founder/zig_forge/grok/CLAUDE_REVIEW_CHECKLIST.md` (lines 83-153)
+- Specification: `EXECUTION_ENGINE_SPEC.md` (lines 260-296)
+- Review Checklist: `CLAUDE_REVIEW_CHECKLIST.md` (lines 83-153)
 
 ---
 
@@ -297,7 +297,7 @@ pub fn main() !void {
 ```
 
 **References:**
-- Specification: `/home/founder/zig_forge/grok/EXECUTION_ENGINE_SPEC.md` (lines 439-502)
+- Specification: `EXECUTION_ENGINE_SPEC.md` (lines 439-502)
 
 ---
 
@@ -418,9 +418,9 @@ zig build bench-e2e
 ## 📚 Documentation References
 
 ### Specifications
-- **Full Spec:** `/home/founder/zig_forge/grok/EXECUTION_ENGINE_SPEC.md` (902 lines)
-- **Quick Reference:** `/home/founder/zig_forge/grok/EXECUTION_ENGINE_QUICKREF.md` (330 lines)
-- **Review Checklist:** `/home/founder/zig_forge/grok/CLAUDE_REVIEW_CHECKLIST.md` (548 lines)
+- **Full Spec:** `EXECUTION_ENGINE_SPEC.md` (902 lines)
+- **Quick Reference:** `EXECUTION_ENGINE_QUICKREF.md` (330 lines)
+- **Review Checklist:** `CLAUDE_REVIEW_CHECKLIST.md` (548 lines)
 
 ### API Documentation
 - **Coinbase Advanced Trade API:** https://docs.cloud.coinbase.com/advanced-trade-api/docs
