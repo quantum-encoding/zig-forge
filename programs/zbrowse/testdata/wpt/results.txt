@@ -2343,8 +2343,8 @@ html/semantics/scripting-1/the-script-element/script-onload-insertion-point.html
 html/semantics/scripting-1/the-script-element/script-onload-string.html	1/1
 html/semantics/scripting-1/the-script-element/script-referrerpolicy-idl.html	1/1
 html/semantics/scripting-1/the-script-element/script-supports.html	5/5
-html/semantics/scripting-1/the-script-element/script-text-modifications-csp.html	0/1 error	nonce
-html/semantics/scripting-1/the-script-element/script-text-modifications.html	0/1 error	whole
+html/semantics/scripting-1/the-script-element/script-text-modifications-csp.html	0/1	nonce
+html/semantics/scripting-1/the-script-element/script-text-modifications.html	0/1	whole
 html/semantics/scripting-1/the-script-element/script-text.html	6/6
 html/semantics/scripting-1/the-script-element/script-type-and-language-empty.html	4/4
 html/semantics/scripting-1/the-script-element/script-type-and-language-js.html	456/456
