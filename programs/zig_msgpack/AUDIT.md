@@ -1,8 +1,8 @@
 # Audit of zig_msgpack
 
 26 December 2026, by a session that did not write the code, from commit `14ea9efb`. Zig 0.17.0 with
-the forge's patches, x86_64 Linux, and the same as a 32-bit program. The audit before the promotion is in
-`README.md`.
+the forge's patches, x86_64 Linux, and the same as a 32-bit program. The audit before the promotion is at
+the end.
 
 ## Read
 
@@ -41,3 +41,19 @@ they are.
 - `read()` and `skip()` take one value; what is behind it is for the caller to refuse (`hasMore()`).
 - Keys can be there twice, and of any type.
 - After `BufferOverflow` the encoder has written a part of the value.
+
+## The audit before the promotion, May 2025
+
+| ID | Class | Issue | Fix |
+|----|-------|-------|-----|
+| H-1 | Coverage | `comprehensive_test.zig` was orphan code, never executed by `zig build test` (22 tests gave false confidence) | Wired into the build's test step alongside `tier1_anchors.zig` |
+| H-2 | Coverage | Every existing test was an internal-consistency roundtrip — same failure mode that hid the SHA-256 bug in `zig_base58` | Created `tier1_anchors.zig` with published MessagePack spec byte vectors as ground truth |
+| H-3 | DoS + correctness | `skip()` walked nested containers without a depth limit (~50KB hostile payload crashed the process via stack overflow) AND only drained the top level — nested element bytes were left unread, leaving the decoder at the wrong position. | Rewrote `skip()` as an iterative loop with an explicit work-stack capped at `max_depth = 512`. `MaxDepthExceeded` errors immediately on oversized nesting; nested containers are now fully drained. |
+| H-4 | Encoder data integrity | `writeTimestamp` accepted any u32 nanoseconds; values ≥ 2³⁰ overflowed into the seconds field of the packed timestamp-64 | Explicit `nanoseconds >= 1_000_000_000` check |
+| M-1 | Overflow | `pos + len` could wrap on 32-bit targets | `std.math.add(usize, ...)` in both reader and writer |
+| M-2 | Bounds | `str32` / `bin32` / `ext32` headers claiming more bytes than available didn't fail until partway through the read | `ensureCanRead` guard immediately after every length header |
+| M-3 | Non-determinism | `writeFloat` auto-promoted f64→f32 when lossless, producing different bytes for the same logical value (footgun for signed/hashed protocols) | Removed. Callers must pick `writeFloat32` / `writeFloat64` explicitly |
+| M-4 | Iterator state | `MapIterator.next()` decremented `remaining` before reading; a mid-entry error left the iterator in a corrupt state | `remaining -= 1` only after BOTH key and value reads succeed. Errors poison the iterator (sets `remaining = 0`) |
+| M-5 | Lifetime | Zero-copy slice contract was undocumented — naive callers could trigger UAF | Documented in this README + decoder docstring |
+| M-6 | Spec compliance | `readString` returned raw bytes (msgpack spec says str = UTF-8) | Added `readStringValidated` opt-in variant; `readString` still returns raw bytes for speed |
+| M-7 | Hygiene | No README — failed CLAUDE.md rule #4 | This file |
