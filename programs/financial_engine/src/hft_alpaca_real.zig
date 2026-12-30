@@ -9,7 +9,7 @@ const StrategyConfig = @import("strategy_config.zig").StrategyConfig;
 const config_manager = @import("config_manager.zig");
 const RunawayProtection = @import("runaway_protection.zig").RunawayProtection;
 
-/// Real HFT System with Alpaca Paper Trading Integration
+/// Runs a strategy on Alpaca market data. Simulation only: no order path.
 pub const RealHFTSystem = struct {
     const Self = @This();
     
@@ -143,7 +143,7 @@ pub const RealHFTSystem = struct {
         std.debug.print("╚════════════════════════════════════════════════╝\n\n", .{});
         
         std.debug.print("🚀 Starting Real HFT System...\n", .{});
-        std.debug.print("📊 Mode: {s}\n", .{if (self.config.paper_trading) "Paper Trading" else "Live Trading"});
+        std.debug.print("📊 Alpaca account: {s}. Simulation only: no order path\n", .{if (self.config.paper_trading) "paper" else "live"});
         std.debug.print("🔑 API Key: {s}...\n", .{self.config.api_key[0..@min(10, self.config.api_key.len)]});
         
         // Connect to Alpaca
@@ -181,19 +181,19 @@ pub const RealHFTSystem = struct {
         try self.bridge.start();
         
         self.is_running.store(true, .release);
-        std.debug.print("\n✅ Real HFT System is now LIVE!\n\n", .{});
+        std.debug.print("\n✅ Real HFT System is running. Simulation only: no order path\n\n", .{});
     }
     
-    /// Enable live trading (vs. just data monitoring)
+    /// Sets the flag that the statistics show. There is no order path to enable.
     pub fn enableLiveTrading(self: *Self) void {
         self.is_live_trading.store(true, .release);
-        std.debug.print("⚡ LIVE TRADING ENABLED - System will execute real orders!\n", .{});
+        std.debug.print("⚡ Live trading requested. Simulation only: no order path\n", .{});
     }
     
-    /// Disable live trading
+    /// Clears the flag that the statistics show.
     pub fn disableLiveTrading(self: *Self) void {
         self.is_live_trading.store(false, .release);
-        std.debug.print("🛡️ Live trading disabled - System in monitor-only mode\n", .{});
+        std.debug.print("🛡️ Live trading not requested. Simulation only: no order path\n", .{});
     }
     
     /// Run the system for a specified duration or until stopped
@@ -260,7 +260,7 @@ pub const RealHFTSystem = struct {
         std.debug.print("🔄 Trades Received: {d}\n", .{alpaca_stats.trades_received});
         std.debug.print("🎉 Bars Received: {d}\n", .{alpaca_stats.bars_received});
         std.debug.print("❌ Errors: {d}\n", .{alpaca_stats.errors_received});
-        std.debug.print("⚡ Live Trading: {s}\n", .{if (self.is_live_trading.load(.acquire)) "ENABLED" else "DISABLED"});
+        std.debug.print("⚡ Live trading requested: {s} (simulation only: no order path)\n", .{if (self.is_live_trading.load(.acquire)) "yes" else "no"});
         
         // HFT engine stats
         std.debug.print("\n🚀 === HFT ENGINE STATISTICS ===\n", .{});
@@ -389,14 +389,13 @@ pub fn main(init: std.process.Init) !void {
     // Set trading mode based on configuration
     switch (cfg_manager.config.operational_settings.startup_mode) {
         .live_trading => {
-            std.debug.print("\n⚡ LIVE TRADING ACTIVE - Executing real paper trades\n", .{});
             system.enableLiveTrading();
         },
         .simulation => {
-            std.debug.print("\n🎮 SIMULATION mode - Local order simulation\n", .{});
+            std.debug.print("\n🎮 Simulation only: no order path\n", .{});
         },
         .monitor_only => {
-            std.debug.print("\n👁️ MONITOR ONLY - No order execution\n", .{});
+            std.debug.print("\n👁️ Monitor only. Simulation only: no order path\n", .{});
         },
     }
 
