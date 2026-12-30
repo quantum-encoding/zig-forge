@@ -225,7 +225,7 @@ fn refill(s: *Sheet, text: []const u8) Error!void {
     try split(w, text, &rules);
     var i: usize = 0;
     while (i < rules.items.len) {
-        if (std.ascii.startsWithIgnoreCase(rules.items[i].text, "@import")) w.a.free(rules.orderedRemove(i).text) else i += 1;
+        if (try isImport(w, rules.items[i].text)) w.a.free(rules.orderedRemove(i).text) else i += 1;
     }
     for (s.rules.items) |r| w.a.free(r.text);
     s.rules.deinit(w.a);
@@ -511,6 +511,17 @@ fn setDisabled(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 /// Whether the selectors of a rule are.
+/// Its name may be written with escapes.
+fn isImport(w: *World, rule: []const u8) Error!bool {
+    if (rule[0] != '@') return false;
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    var n = @min(rule.len, 100);
+    while (n < rule.len and rule[n] & 0xc0 == 0x80) n -= 1;
+    const toks = try css_tokenizer.tokenize(arena.allocator(), rule[0..n]);
+    return toks.len > 0 and toks[0].kind == .at_keyword and std.ascii.eqlIgnoreCase(toks[0].text, "import");
+}
+
 fn isValid(w: *World, rule: []const u8) Error!bool {
     if (rule[0] == '@') return true;
     try w.rt.tick(rule.len);
@@ -539,6 +550,7 @@ fn insertRule(rt: *Runtime, c: *const Call) Error!Value {
     const own = std.mem.trim(u8, t.s[from..end], space);
     const whole = own.len > 0 and begin(t.s, end) == t.s.len and (own[own.len - 1] == '}' and own[0] != '{' or own[0] == '@' and own[own.len - 1] == ';');
     if (!whole or !try isValid(w, own)) return exception.throw(w, .SyntaxError, "Failed to parse the rule '{s}'", .{t.s[0..@min(t.s.len, 100)]});
+    if (s.made and try isImport(w, own)) return exception.throw(w, .SyntaxError, "A sheet made by a script cannot import", .{});
     const copy = try w.a.dupe(u8, own);
     {
         errdefer w.a.free(copy);

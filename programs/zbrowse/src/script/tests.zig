@@ -2466,6 +2466,17 @@ test "markup for an element out of the page is upgraded too, and controls hear t
     try testing.expectEqualStrings("0|true|false|false|true|true|in|in,reset,out|", try l.plain());
 }
 
+test "a sheet that a script made imports nothing" {
+    const l = try Live.open(
+        \\<!doctype html><style id=s></style><script>
+        \\const m = new CSSStyleSheet(), no = (f) => { try { return f() } catch (e) { return e.name } };
+        \\for (const t of ['@import url(a.css);', '@IMPORT "a.css";', '@\\69mport "a.css";', '/**/ @import "a.css";', '@layer a;']) { m.replaceSync(t); console.log(m.cssRules.length, no(() => m.insertRule(t))) }
+        \\console.log(no(() => s.sheet.insertRule('@import "a.css";')))</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("0 SyntaxError|0 SyntaxError|0 SyntaxError|0 SyntaxError|1 0|0|", try l.plain());
+}
+
 test "a sheet adopted twice counts at its last place, its layers at the first, and parts by all their names" {
     const l = try Live.open(
         \\<!doctype html><style>div::part(b a) { width: 11px } div::part(a c) { width: 22px } div::part(b) { height: 6px }</style><div id=h></div><p id=q>x</p><script>

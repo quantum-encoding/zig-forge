@@ -339,11 +339,11 @@ pub const View = struct {
             defer v.gpa.free(own);
             break :blk try v.gpa.dupe(u8, x);
         } else own;
-        errdefer v.gpa.free(css);
         if (p.doc.shadows.count() > 0 and p.doc.hostOf(p.doc.topOf(id)) != dom.none) {
             defer v.gpa.free(css);
             return v.sharedSheet(css, p.doc.attr(id, "media") orelse "", "");
         }
+        errdefer v.gpa.free(css);
         const gen = p.doc.get(id).gen;
         const e = try v.inline_sheets.getOrPut(v.gpa, id);
         if (e.found_existing) {

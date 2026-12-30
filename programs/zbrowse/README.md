@@ -170,8 +170,9 @@ A form finds its fields by name (`form.email`), but its own properties come firs
 scripts, through `DataTransfer`.
 `pattern` is read with the `u` flag, as the engine has no `v`. Of pseudo-elements `getComputedStyle`
 knows `::before` and `::after`. The Tab key goes through a shadow tree in the order it is shown, with one
-order of `tabindex` for the whole page. The sheets of all shadow trees count up to 12 MB, each once for
-every different list of sheets it is in; a tree past that goes without. Text is UTF-8, so half a surrogate pair cannot be stored in the document.
+order of `tabindex` for the whole page. The sheets of all shadow trees count up to 12 MB, each, with
+what it imports, once for every different list of sheets it is in; a tree past that goes without. Text is
+UTF-8, so half a surrogate pair cannot be stored in the document.
 
 ## Tests
 

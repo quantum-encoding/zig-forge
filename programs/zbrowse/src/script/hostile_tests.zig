@@ -618,6 +618,31 @@ test "a sheet that a tree names many times is read once" {
     try expectQuick("", "const s = new CSSStyleSheet(); s.replaceSync('p{color:red}'.repeat(2e4)); const trees = []; for (let i = 0; i < 400; i++) trees.push(document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }))", "trees.forEach((t, i) => { const own = new CSSStyleSheet(); own.replaceSync('b{top:' + i + 'px}'); t.adoptedStyleSheets = [s, own] }); document.body.offsetWidth");
 }
 
+test "a sheet that sheets of many trees import counts for each list of sheets" {
+    const rule = "p{color:red}";
+    const big = try testing.allocator.alloc(u8, 20_000 * rule.len);
+    defer testing.allocator.free(big);
+    for (big, 0..) |*c, i| c.* = rule[i % rule.len];
+    const page = "<!doctype html><body><script>for (let i = 0; i < 256; i++) document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }).innerHTML = '<style>@import \"big.css\";</style>' + Array.from({ length: 8 }, (_, k) => i >> k & 1 ? `<style>b{top:${k}px}</style>` : '').join('') + '<p>x</p>'; const first = document.querySelector('div').shadowRoot.querySelector('p')</script>";
+    const l = try Live.load(std.heap.smp_allocator, .{ .url = "http://localhost/", .bytes = page, .source = .this_computer, .task_ms = 60_000 });
+    defer l.close();
+    l.files = &.{.{ "/big.css", big, "text/css" }};
+    try l.finish();
+    const from = std.Io.Clock.awake.now(testing.io);
+    l.engine.world.version += 1;
+    _ = try l.engine.view.fresh();
+    const ms = from.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
+    errdefer std.debug.print("{d} ms\n", .{ms});
+    try testing.expect(ms < 3_000);
+    // The first tree has it.
+    l.engine.task({}, struct {
+        fn f(_: void, w: *@import("world.zig").World) bind.Error!void {
+            _ = try w.runSource("console.log(getComputedStyle(first).color)", "", 1, "");
+        }
+    }.f);
+    try testing.expectEqualStrings("rgb(255, 0, 0)|", try l.plain());
+}
+
 test "shadow trees to write are looked up in what is given" {
     try expectQuick("", "const r = document.createElement('div').attachShadow({ mode: 'open' }), l = Array(2e5).fill(r); for (let i = 0; i < 2e4; i++) document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' })", "document.body.getHTML({ shadowRoots: l })");
 }

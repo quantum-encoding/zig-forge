@@ -582,6 +582,13 @@ pub const Page = struct {
         };
     }
 
+    /// How much there is to read for the sheet at `slot`, with what it imports.
+    fn lengthOf(p: *Page, slot: usize, env: sheet.Env) !usize {
+        var n = (p.sheets.items[slot].text orelse return 0).len;
+        for (try p.importsOf(slot, env)) |i| n += try p.lengthOf(i.slot, env);
+        return n;
+    }
+
     /// The sheets that the one at `slot`, which is here, imports. They are asked for the first time.
     fn importsOf(p: *Page, slot: usize, env: sheet.Env) ![]const Sheet.Import {
         const s = p.sheets.items[slot];
@@ -708,7 +715,7 @@ pub const Page = struct {
             const rules = if (g.found_existing and std.mem.eql(usize, g.value_ptr.slots, own)) g.value_ptr.rules else blk: {
                 const r = try v.create(sheet.Rules);
                 r.* = sheet.Rules.init(v, v, env);
-                for (own) |s| read += if (p.sheets.items[s].text) |t| t.len else 0;
+                for (own) |s| read += try p.lengthOf(s, env);
                 if (read <= limits.max_scoped_css) try p.addAll(r, own);
                 g.value_ptr.* = .{ .slots = own, .rules = r };
                 break :blk r;
