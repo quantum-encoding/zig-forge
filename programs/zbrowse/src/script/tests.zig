@@ -394,6 +394,8 @@ pub const Live = struct {
     engine: *Engine = undefined,
     log: std.ArrayList(u8) = .empty,
     clock: f64 = 0,
+    /// For scripts that use no processor time: what the clock goes on each time it is read.
+    waits: ?f64 = null,
     /// The server: what is at an address of the page's origin.
     files: []const File = &.{},
     asked: std.ArrayList(Asked) = .empty,
@@ -430,6 +432,7 @@ pub const Live = struct {
 
     fn zero(ctx: *anyopaque) f64 {
         const l: *Live = @ptrCast(@alignCast(ctx));
+        if (l.waits) |ms| l.clock += ms;
         return l.clock;
     }
 
@@ -446,9 +449,10 @@ pub const Live = struct {
         try l.log.appendSlice(testing.allocator, out.items);
         return l.log.items;
     }
-    fn spent(_: *anyopaque) f64 {
-        const t = std.Io.Clock.awake.now(testing.io);
-        return @as(f64, @floatFromInt(t.toMilliseconds()));
+    fn spent(ctx: *anyopaque) f64 {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        if (l.waits != null) return 0;
+        return @as(f64, @floatFromInt(std.Io.Clock.cpu_thread.now(testing.io).nanoseconds)) / std.time.ns_per_ms;
     }
     fn random(_: *anyopaque, out: []u8) void {
         testing.io.random(out);
@@ -665,6 +669,23 @@ test "hostile scripts cost their page its scripts, and nothing else" {
         }
         _ = try l.engine.view.fresh();
     }
+}
+
+test "the time limits count processor time, and six times as much by the clock" {
+    const l = try Live.load(std.heap.smp_allocator, .{ .url = "http://localhost/", .bytes = "<!doctype html><button id=a>a</button><button id=b>b</button><button id=c>c</button><script>" ++
+        "a.onclick = () => { const t = performance.now(); while (performance.now() < t + 2500); console.log('done') };" ++
+        "b.onclick = () => { for (;;) performance.now() }; c.onclick = () => console.log('alive')</script>", .source = .this_computer, .task_ms = 1000 });
+    defer l.close();
+    // Beside other programs a script has little of the processor: over the limit by the clock alone.
+    l.waits = 10;
+    try l.click("a");
+    try l.click("c");
+    try l.expect("done|alive|");
+    // What only waits is stopped as well.
+    const from = l.clock;
+    try l.click("b");
+    try testing.expect(l.clock - from > 6000);
+    try testing.expectEqual(Engine.Ended.time, l.engine.ended.?);
 }
 
 test "element.style" {

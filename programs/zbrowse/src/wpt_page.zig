@@ -53,6 +53,8 @@ fn drive(l: *command.Live) error{OutOfMemory}!void {
 
 pub fn main(init: std.process.Init) !void {
     const gpa = std.heap.smp_allocator;
+    // What the page waits for, and other programs beside it, do not bring its tests nearer their end.
+    command.clock = .cpu_process;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len != 2) return error.Usage;
     const fonts = try core.text.Fonts.init(gpa);

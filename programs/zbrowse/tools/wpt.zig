@@ -93,7 +93,7 @@ const Job = struct {
         const at = try std.fmt.allocPrint(a, "http://localhost:{d}/{s}{s}", .{ j.port, path, variant });
         const r = std.process.run(a, j.io, .{
             .argv = &.{ j.page, at },
-            .timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } },
+            .timeout = .{ .duration = .{ .raw = .fromSeconds(240), .clock = .awake } },
         }) catch |e| return if (e == error.Timeout) .{ .state = .hang } else e;
         if (r.term != .exited) return .{ .state = .crash };
         const Tree = struct { console: []const struct { page_text: []const u8 } = &.{} };

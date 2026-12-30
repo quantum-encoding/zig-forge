@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const run = @import("../agent/tests.zig").run;
+const Engine = @import("zbrowse_core").script_engine.Engine;
 
 const folder = "testdata/frameworks/";
 
@@ -15,6 +16,8 @@ fn act(comptime app: []const u8, comptime steps: []const [:0]const u8, words: []
         for (steps, 0..) |s, i| l[3 + 2 * i ..][0..2].* = .{ "--do", s };
         break :blk l;
     };
+    Engine.patience = 4;
+    defer Engine.patience = 1;
     const r = try run(&line);
     defer r.deinit();
     for (words) |w| {
