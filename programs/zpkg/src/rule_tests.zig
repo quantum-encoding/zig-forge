@@ -750,3 +750,21 @@ test "a machine keeps its root when it is served the next one of another reposit
     try testing.expect(w.repo.files.swapRemove("2.root.json"));
     try testing.expectEqual(1, (try w.c.refresh(w.repo.fetcher())).root.version);
 }
+
+test "names, link targets and descriptions have no control characters, written in two bytes either" {
+    const tar = zpkg.tar;
+    // U+0080, U+0085, U+009B and U+009F; next to them U+00A0 and U+00C2, which are none.
+    for ([_][]const u8{ "\u{80}", "\u{85}", "\u{9b}", "\u{9f}" }) |c| {
+        var buffer: [8]u8 = undefined;
+        const name = try std.fmt.bufPrint(&buffer, "a{s}b", .{c});
+        try testing.expect(!tar.safePath(name));
+        try testing.expect(!tar.safeLink("l", name));
+        const info: zpkg.manifest.Info = .{ .name = "a", .version = "1.0.0", .arch = "any", .description = name };
+        try testing.expectError(error.InvalidManifest, info.check());
+    }
+    for ([_][]const u8{ "a\u{a0}b", "a\u{c2}b", "\u{442}\u{435}\u{441}\u{442}", "\u{65e5}\u{672c}" }) |name| {
+        try testing.expect(tar.safePath(name));
+        try testing.expect(tar.safeLink("l", name));
+        try (zpkg.manifest.Info{ .name = "a", .version = "1.0.0", .arch = "any", .description = name }).check();
+    }
+}
