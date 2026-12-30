@@ -101,6 +101,7 @@ const Job = struct {
         var out: Result = .{ .state = .unfinished };
         var fails: std.ArrayList([]const u8) = .empty;
         for (tree.console) |x| {
+            if (std.mem.startsWith(u8, x.page_text, "WPT-DRIVE ")) continue;
             if (std.mem.startsWith(u8, x.page_text, "WPT-DONE ")) {
                 var it = std.mem.tokenizeScalar(u8, x.page_text[9..], ' ');
                 out.state = if (std.mem.eql(u8, it.next() orelse "", "0")) .ok else .@"error";

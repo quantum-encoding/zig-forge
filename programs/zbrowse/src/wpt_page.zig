@@ -9,6 +9,48 @@ const core = @import("zbrowse_core");
 const Session = @import("agent/session.zig").Session;
 const command = @import("script/command.zig");
 
+const Act = struct {
+    do: enum { move, press, release, wheel, key_down, key_up },
+    x: f32 = 0,
+    y: f32 = 0,
+    dx: f32 = 0,
+    dy: f32 = 0,
+    button: u8 = 0,
+    clicks: u32 = 1,
+    key: []const u8 = "",
+    text: []const u8 = "",
+    shift: bool = false,
+    ctrl: bool = false,
+    alt: bool = false,
+    meta: bool = false,
+};
+
+/// How many of the console's lines have been looked at.
+var seen: usize = 0;
+
+/// What `testdata/wpt/resources/testdriver-vendor.js` asked for: input as from a user.
+fn drive(l: *command.Live) error{OutOfMemory}!void {
+    while (seen < l.lines.items.len) {
+        const text = l.lines.items[seen].text;
+        seen += 1;
+        if (!std.mem.startsWith(u8, text, "WPT-DRIVE ")) continue;
+        var arena: std.heap.ArenaAllocator = .init(l.gpa);
+        defer arena.deinit();
+        const list = std.json.parseFromSliceLeaky([]const Act, arena.allocator(), text["WPT-DRIVE ".len..], .{}) catch continue;
+        for (list) |a| {
+            const mods: core.script_host.Modifiers = .{ .shift = a.shift, .ctrl = a.ctrl, .alt = a.alt, .meta = a.meta };
+            _ = l.engine.give(switch (a.do) {
+                .move => .{ .move = .{ .x = a.x, .y = a.y, .mods = mods } },
+                .press => .{ .press = .{ .x = a.x, .y = a.y, .button = a.button, .clicks = a.clicks, .mods = mods } },
+                .release => .{ .release = .{ .x = a.x, .y = a.y, .button = a.button, .clicks = a.clicks, .mods = mods } },
+                .wheel => .{ .wheel = .{ .x = a.x, .y = a.y, .dx = a.dx, .dy = a.dy, .mods = mods } },
+                .key_down => .{ .key_down = .{ .key = a.key, .text = a.text, .mods = mods } },
+                .key_up => .{ .key_up = .{ .key = a.key, .mods = mods } },
+            });
+        }
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = std.heap.smp_allocator;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -23,7 +65,10 @@ pub fn main(init: std.process.Init) !void {
     const l = try s.load(s.address);
     defer s.close(l.page);
     // The slow tests give up after 40 seconds of the page's time.
-    if (s.live) |live| live.ahead_ms = 45_000;
+    if (s.live) |live| {
+        live.ahead_ms = 45_000;
+        live.between = drive;
+    }
     try s.layout(l.page, options);
 
     var buffer: [64 << 10]u8 = undefined;

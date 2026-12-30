@@ -109,6 +109,8 @@ pub const Input = union(enum) {
     /// Text from an input method or the clipboard, put in the focused field.
     text: []const u8,
     scroll: struct { x: f32, y: f32 },
+    /// The wheel, or two fingers. The page hears of it, then the box under it scrolls, or the page.
+    wheel: struct { x: f32, y: f32, dx: f32, dy: f32, mods: Modifiers = .{} },
     /// Option number so many of the focused `select`, chosen by the user.
     pick: i32,
     /// Back or forward to an entry the page made with `pushState`.

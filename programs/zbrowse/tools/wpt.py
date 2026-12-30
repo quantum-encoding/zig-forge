@@ -98,6 +98,7 @@ while todo:
 # Another name the tests' server gives this file.
 shutil.move(os.path.join(out, "resources/webidl2/lib/webidl2.js"), os.path.join(out, "resources/WebIDLParser.js"))
 shutil.copyfile(os.path.join(root, "LICENSE.md"), os.path.join(out, "LICENSE.md"))
+shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdriver-vendor.js"), os.path.join(out, "resources/testdriver-vendor.js"))
 write("resources/testharnessreport.js", """// Tells the console how each test went, for tools/wpt.zig.
 // Time is counted, not waited for, and a page's ends after a few seconds of it.
 setup({ output: false, explicit_timeout: true });

@@ -2465,3 +2465,102 @@ test "markup for an element out of the page is upgraded too, and controls hear t
     defer l.close();
     try testing.expectEqualStrings("0|true|false|false|true|true|in|in,reset,out|", try l.plain());
 }
+
+test "Tab goes through shadow trees where they stand, and to one radio button of a group" {
+    const l = try Live.open(
+        \\<!doctype html><body><input id=a><div id=h><i id=light tabindex=0 slot=s>l</i><i id=lost tabindex=0>n</i></div><div id=skip tabindex=-1></div><input id=z>
+        \\<form><input type=radio name=r id=r1><input type=radio name=r id=r2><input type=radio name=r id=r3 disabled></form><button id=off tabindex=0>x</button><button id=end>e</button><script>
+        \\h.attachShadow({ mode: 'open' }).innerHTML = '<b id=two tabindex=2>2</b><b id=one tabindex=1>1</b><slot name=s tabindex=1></slot><b id=no tabindex=-1>x</b><b id=last tabindex=0>3</b>';
+        \\skip.attachShadow({ mode: 'open' }).innerHTML = '<b id=in tabindex=0>x</b><b id=in2 tabindex=0>x</b>';
+        \\const at = () => { let e = document.activeElement; while (e.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; return e.id || e.localName };
+        \\addEventListener('keyup', (e) => { if (e.key === 'Tab') console.log(at()) });
+        \\const [H, S, Z, R2, OFF] = [h, skip, z, r2, off];
+        \\addEventListener('keyup', (e) => { if (e.key === 'n') H.shadowRoot.getElementById('no').focus(); if (e.key === 'i') S.shadowRoot.getElementById('in').focus(); if (e.key === 'c') R2.checked = true; if (e.key === 'd') OFF.disabled = true });
+        \\</script>
+    );
+    defer l.close();
+    const tab = struct {
+        fn f(x: *Live, n: usize, back: bool) !void {
+            for (0..n) |_| {
+                _ = x.engine.give(.{ .key_down = .{ .key = "Tab", .mods = .{ .shift = back } } });
+                _ = x.engine.give(.{ .key_up = .{ .key = "Tab" } });
+                x.run();
+            }
+        }
+        fn on(x: *Live, k: []const u8) void {
+            _ = x.engine.give(.{ .key_up = .{ .key = k } });
+            x.run();
+        }
+    };
+    try tab.f(l, 10, false);
+    try testing.expectEqualStrings("a|one|light|two|last|z|r1|off|end|body|", try l.plain());
+    l.log.clearRetainingCapacity();
+    try tab.f(l, 9, true);
+    try testing.expectEqualStrings("end|off|r1|z|last|two|light|one|a|", try l.plain());
+    l.log.clearRetainingCapacity();
+    tab.on(l, "n");
+    try tab.f(l, 1, false);
+    tab.on(l, "n");
+    try tab.f(l, 1, true);
+    tab.on(l, "i");
+    try tab.f(l, 2, false);
+    tab.on(l, "i");
+    try tab.f(l, 1, true);
+    tab.on(l, "c");
+    try tab.f(l, 3, false);
+    tab.on(l, "d");
+    try tab.f(l, 1, false);
+    // `light` stands in a scope of its own before `no`.
+    try testing.expectEqualStrings("last|light|in2|z|last|z|r2|off|end|", try l.plain());
+}
+
+test "the wheel: listeners first, then the box under it, then the page" {
+    const l = try Live.open(
+        \\<!doctype html><style>body { margin: 0; height: 2000px } #b { width: 100px; height: 100px; overflow: auto } #c { height: 150px }</style><div id=b><div id=c></div></div><script>
+        \\const B = b; let stop = false;
+        \\const say = (e) => { if (stop) e.preventDefault(); console.log(e.type, e.target.id, e.deltaY, e.deltaX, e.clientX, e.ctrlKey, e.cancelable) };
+        \\B.addEventListener('wheel', say);
+        \\B.addEventListener('scroll', () => console.log('box', B.scrollTop)); addEventListener('scroll', () => console.log('page', scrollY));
+        \\addEventListener('keyup', () => { if (!stop) return stop = true; B.removeEventListener('wheel', say); B.addEventListener('wheel', say, { passive: true }) });
+        \\</script>
+    );
+    defer l.close();
+    const roll = struct {
+        fn f(x: *Live) void {
+            _ = x.engine.give(.{ .wheel = .{ .x = 10, .y = 20, .dx = 1, .dy = 40, .mods = .{ .ctrl = true } } });
+            x.run();
+            x.engine.frame();
+            x.run();
+        }
+    }.f;
+    for (0..3) |_| roll(l);
+    _ = l.engine.give(.{ .key_up = .{ .key = "x" } });
+    roll(l);
+    _ = l.engine.give(.{ .key_up = .{ .key = "x" } });
+    roll(l);
+    const one = "wheel c 40 1 10 true true|";
+    try testing.expectEqualStrings(one ++ "box 40|" ++ one ++ "box 50|" ++ one ++ "page 40|" ++ one ++ "wheel c 40 1 10 true false|page 80|", try l.plain());
+}
+
+test "a number is typed sign by sign, and is a value once it is one" {
+    const l = try Live.open(
+        \\<!doctype html><input type=number id=n required maxlength=2><input type=email id=e><label id=l>x<input type=checkbox id=k></label><script>
+        \\const [N, E, K] = [n, e, k];
+        \\addEventListener('input', (x) => console.log(x.target.value, N.validity.badInput, N.validity.valueMissing));
+        \\addEventListener('mousedown', () => console.log(K.matches(':active'))); addEventListener('mouseup', () => console.log(K.matches(':active')));
+        \\</script>
+    );
+    defer l.close();
+    try l.click("n");
+    l.log.clearRetainingCapacity();
+    l.@"type"("-1x.5e-+3");
+    try testing.expectEqualStrings(" true true|-1 false false|-1 false false|-1.5 false false| true true| true true|-1.5e-3 false false|", try l.plain());
+    l.log.clearRetainingCapacity();
+    try l.click("e");
+    l.log.clearRetainingCapacity();
+    l.@"type"(" a");
+    try testing.expectEqualStrings(" false false|a false false|", try l.plain());
+    l.log.clearRetainingCapacity();
+    try l.click("l");
+    try testing.expect(std.mem.startsWith(u8, try l.plain(), "true|"));
+}

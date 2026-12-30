@@ -371,6 +371,8 @@ pub const Document = struct {
     focus_visible: bool = false,
     hover: Ref = .{},
     active: Ref = .{},
+    /// The control of a label that is being pressed.
+    active_too: Ref = .{},
 
     pub const max_problems = 200;
 

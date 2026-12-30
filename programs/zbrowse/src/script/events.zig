@@ -589,6 +589,22 @@ fn passiveByDefault(w: *World, b: *const bind.Base, kind: *js.string.String) boo
     return false;
 }
 
+/// Whether anyone on the way of a wheel event from `to` could stop it.
+pub fn mayCancel(w: *World, e: *const Event, to: dom.NodeId) Error!bool {
+    var x = to;
+    while (true) {
+        if (x != dom.none and w.doc.attr(x, "onwheel") != null) return true;
+        const b: *const bind.Base = if (x == dom.none) &w.window else if (x < w.wraps.items.len and w.wraps.items[x] != null) &w.wraps.items[x].?.base else {
+            x = shadow.above(w.doc, x);
+            continue;
+        };
+        try w.rt.tick(1 + b.listeners.items.len);
+        for (b.listeners.items) |l| if (l.kind == e.kind and !l.passive) return true;
+        if (x == dom.none) return false;
+        x = shadow.above(w.doc, x);
+    }
+}
+
 fn gone(l: *const Listener) bool {
     const s = l.signal orelse return false;
     return bind.cast(abort.Signal, .{ .object = s }).?.aborted;

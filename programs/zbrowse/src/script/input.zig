@@ -8,6 +8,7 @@ const bind = @import("bind.zig");
 const element = @import("element.zig");
 const events = @import("events.zig");
 const forms = @import("forms.zig");
+const geometry = @import("geometry.zig");
 const host = @import("host.zig");
 const html = @import("html.zig");
 const node = @import("node.zig");
@@ -34,6 +35,8 @@ pub const State = struct {
     pressed: dom.Ref = .{},
     /// A key that went down on a button, which its release will press.
     armed: dom.Ref = .{},
+    /// Where the Tab key goes on from when nothing has the focus.
+    start: dom.Ref = .{},
     /// The value of the focused field when it got the focus, or after the last `change`. Owned.
     before: ?[]u8 = null,
 
@@ -72,6 +75,10 @@ pub fn give(w: *World, i: host.Input) Error!bool {
             const t = keyTarget(w);
             const armed = w.doc.deref(s.armed);
             s.armed = .{};
+            if (armed != none) {
+                w.doc.active = .{};
+                w.version += 1;
+            }
             if (t != none) _ = try w.pin(t);
             const ok = try key(w, "keyup", t, .{ .key = k.key, .code = k.code, .mods = k.mods });
             if (armed != none and armed == t and ok) try click(w, t, .{});
@@ -94,6 +101,10 @@ pub fn give(w: *World, i: host.Input) Error!bool {
             w.scroll = .{ p.x, p.y };
             w.scrolled = true;
             return false;
+        },
+        .wheel => |k| {
+            s.at = .{ k.x, k.y };
+            return wheel(w, try hover(w, k.mods), k.dx, k.dy, k.mods);
         },
         .go => |by| {
             try window.traverse(w, by, false);
@@ -142,6 +153,38 @@ fn pointer(w: *World, kind: []const u8, to: NodeId, m: Mouse) Error!bool {
         e.set(.PointerEvent, "isPrimary", .{ .bool = true });
     }
     return events.dispatch(w, e, (try w.wrap(to)).base.object);
+}
+
+fn wheel(w: *World, to: NodeId, dx: f32, dy: f32, mods: host.Modifiers) Error!bool {
+    if (to == none) return false;
+    const d = w.doc;
+    {
+        const marked = w.rt.heap.mark();
+        defer w.rt.heap.release(marked);
+        const e = try events.create(w, .WheelEvent, "wheel", .{ .bubbles = true, .cancelable = true, .composed = true });
+        e.cancelable = try events.mayCancel(w, e, to);
+        const at = w.input.at;
+        inline for (.{ "clientX", "screenX", "clientY", "screenY" }, 0..) |n, i| e.set(.MouseEvent, n, bind.number(at[i / 2]));
+        e.set(.MouseEvent, "buttons", bind.number(w.input.buttons));
+        setModifiers(e, mods);
+        e.set(.UIEvent, "view", .{ .object = w.rt.realm.global_this });
+        e.set(.WheelEvent, "deltaX", bind.number(dx));
+        e.set(.WheelEvent, "deltaY", bind.number(dy));
+        if (!try events.dispatch(w, e, (try w.wrap(to)).base.object)) return true;
+    }
+    const v = w.view orelse return false;
+    var up = if (d.isConnected(to)) to else none;
+    while (up != none and d.get(up).kind == .element) : (up = shadow.above(d, up)) {
+        try w.rt.tick(1);
+        const s = try v.styleOf(up) orelse continue;
+        const by = [2]f32{ if (s.overflow_x == .hidden) 0 else dx, if (s.overflow_y == .hidden) 0 else dy };
+        if (up == element.rootOf(d, Document.root) and by[0] == 0 and by[1] == 0) return true;
+        const a = (try v.areaOf(up) orelse continue).*;
+        try v.scrollBox(up, a.at[0] + by[0], a.at[1] + by[1]);
+        if (!std.meta.eql(a.at, (try v.areaOf(up) orelse continue).at)) return true;
+    }
+    try geometry.scrollTo(w, w.scroll[0] + dx, w.scroll[1] + dy);
+    return true;
 }
 
 fn setModifiers(e: *events.Event, m: host.Modifiers) void {
@@ -212,6 +255,8 @@ fn press(w: *World, to: NodeId, button: u8, clicks: u32, mods: host.Modifiers) E
     if (button == 0) {
         w.input.pressed = d.ref(to);
         d.active = d.ref(to);
+        const too = labelled(d, to);
+        d.active_too = if (too != none) d.ref(too) else .{};
         w.version += 1;
     }
     const m: Mouse = .{ .button = button, .clicks = clicks, .mods = mods };
@@ -223,6 +268,7 @@ fn press(w: *World, to: NodeId, button: u8, clicks: u32, mods: host.Modifiers) E
     }
     if (!ok) return true;
     if (button != 0) return false;
+    w.input.start = d.ref(to);
     var at = to;
     while (at != none) : (try w.worked()) {
         if (isFocusable(d, at)) break;
@@ -251,6 +297,7 @@ fn release(w: *World, to: NodeId, button: u8, clicks: u32, mods: host.Modifiers)
         w.input.pressed = .{};
         if (d.active.id != none) {
             d.active = .{};
+            d.active_too = .{};
             w.version += 1;
         }
     }
@@ -344,6 +391,7 @@ pub fn focus(w: *World, to: NodeId) Error!void {
     // A listener may have put the focus elsewhere, or taken the element out.
     if (d.deref(d.focus) != none or to == none or !d.isConnected(to)) return;
     d.focus = d.ref(to);
+    w.input.start = d.focus;
     d.focus_visible = w.input.keys or forms.isEditable(d, to);
     w.version += 1;
     try remember(w, to);
@@ -358,7 +406,7 @@ pub fn loseFocus(w: *World) Error!void {
     if (id == none) return;
     const v = w.view orelse return;
     _ = try v.fresh();
-    if (!isFocusable(w.doc, id) or !try v.isRendered(id)) try focus(w, none);
+    if (!isFocusable(w.doc, id) or !try isShown(w, v, id)) try focus(w, none);
 }
 
 /// What `focus()` on `id` gives the focus to: of a label that cannot have it, its control.
@@ -367,7 +415,7 @@ pub fn focusTarget(w: *World, id: NodeId) Error!NodeId {
     if (!d.isConnected(id)) return none;
     const v = w.view orelse return if (isFocusable(d, id)) id else none;
     _ = try v.fresh();
-    if (isFocusable(d, id) and try v.isRendered(id)) return id;
+    if (isFocusable(d, id) and try isShown(w, v, id)) return id;
     if (delegates(d, id)) return if (try holdsFocus(w, id)) none else delegate(w, v, id);
     if (!d.isHtml(id, .label)) return none;
     const to = forms.controlOf(d, id);
@@ -399,7 +447,7 @@ fn delegate(w: *World, v: anytype, at: NodeId) Error!NodeId {
             if (delegates(d, x)) {
                 const to = try delegate(w, v, x);
                 if (to != none) return to;
-            } else if (isFocusable(d, x) and try v.isRendered(x)) return x;
+            } else if (isFocusable(d, x) and try isShown(w, v, x)) return x;
         }
     }
     return none;
@@ -416,14 +464,14 @@ pub fn blur(w: *World, id: NodeId) Error!void {
 fn remember(w: *World, id: NodeId) Error!void {
     if (w.input.before) |b| w.a.free(b);
     w.input.before = null;
-    if (forms.isEditable(w.doc, id)) w.input.before = try forms.valueOf(w, id);
+    if (forms.isEditable(w.doc, id)) w.input.before = try forms.typedOf(w, id);
 }
 
 /// `change`, if what was typed since the field got the focus made a difference.
 fn commit(w: *World, id: NodeId) Error!void {
     const was = w.input.before orelse return;
     if (!forms.isEditable(w.doc, id) or !w.input_typed) return;
-    const is = try forms.valueOf(w, id);
+    const is = try forms.typedOf(w, id);
     defer w.a.free(is);
     w.input_typed = false;
     if (std.mem.eql(u8, was, is)) return;
@@ -438,35 +486,167 @@ fn simple(w: *World, kind: []const u8, id: NodeId) Error!void {
     _ = try events.dispatch(w, e, (try w.wrap(id)).base.object);
 }
 
-/// The next stop of the Tab key: positive `tabindex` first, by number, then the rest in tree order.
+const Stop = struct {
+    id: NodeId,
+    /// False for where the search starts, when that cannot have the focus itself.
+    real: bool,
+};
+
+/// The places the Tab key goes to, in its order. A shadow tree and what a slot shows are ordered
+/// among themselves and come where their element comes (HTML, "sequential focus navigation").
+const Tabs = struct {
+    w: *World,
+    v: *@import("view.zig").View,
+    flat: *const @import("../html/flat.zig").Flat,
+    start: NodeId,
+    back: bool,
+    out: std.ArrayList(Stop) = .empty,
+
+    const Entry = struct { id: NodeId, n: i32, owner: bool, holds: bool };
+
+    fn isOwner(t: *const Tabs, id: NodeId) bool {
+        const d = t.w.doc;
+        return d.shadowOf(id) != none or t.flat.active and d.isHtml(id, .slot) and shadow.isInShadow(d, id);
+    }
+
+    /// The next in the order of the tree under `top`, without what belongs to another owner.
+    fn next(t: *Tabs, id: NodeId, top: NodeId) NodeId {
+        const inner = if (id != top and t.isOwner(id)) none else t.flat.first(id);
+        if (inner != none) return inner;
+        var x = id;
+        while (x != top and x != none) : ({ t.w.doc.walked(); x = t.flat.parent(x); }) {
+            const n = t.flat.next(x);
+            if (n != none) return n;
+        }
+        return none;
+    }
+
+    fn holds(t: *Tabs, id: NodeId) Error!bool {
+        var x = t.start;
+        while (x != none) : (x = t.flat.parent(x)) {
+            try t.w.rt.tick(1);
+            if (x == id) return true;
+        }
+        return false;
+    }
+
+    fn scope(t: *Tabs, top: NodeId) Error!void {
+        const w = t.w;
+        const d = w.doc;
+        try w.rt.checkStack();
+        var list: std.ArrayList(Entry) = .empty;
+        defer list.deinit(w.a);
+        // Where the search starts, when that is no stop: beside its neighbour in the tree.
+        var loose: ?Entry = null;
+        var near: ?NodeId = null;
+        var x = t.next(top, top);
+        while (x != none) : (x = t.next(x, top)) {
+            try w.rt.tick(1);
+            try w.worked();
+            if (d.get(x).kind != .element) continue;
+            const given = d.attr(x, "tabindex");
+            const owner = t.isOwner(x);
+            const can = isFocusable(d, x);
+            if (!can and !owner and x != t.start) continue;
+            const n = reflect.integer(given orelse "0") orelse 0;
+            const e: Entry = .{ .id = x, .n = if (n == 0) std.math.maxInt(i32) else n, .owner = owner, .holds = x == t.start or owner and try t.holds(x) };
+            if (n < 0 or !can and !owner and given == null) {
+                if (e.holds) loose = e;
+                continue;
+            }
+            // Going back, the last one before it; going on, the first one after it.
+            if (t.back) {
+                if (loose == null) near = x;
+            } else if (loose != null and near == null) near = x;
+            try list.append(w.a, e);
+        }
+        std.mem.sort(Entry, list.items, {}, struct {
+            fn less(_: void, a: Entry, b: Entry) bool {
+                return a.n < b.n;
+            }
+        }.less);
+        if (loose) |e| if (near == null and t.back) try t.put(e);
+        for (list.items) |e| {
+            const beside = loose != null and near != null and near.? == e.id;
+            if (beside and !t.back) try t.put(loose.?);
+            try t.put(e);
+            if (beside and t.back) try t.put(loose.?);
+        }
+        if (loose) |e| if (near == null and !t.back) try t.put(e);
+    }
+
+    fn put(t: *Tabs, e: Entry) Error!void {
+        const real = e.n >= 0 and isFocusable(t.w.doc, e.id) and try isShown(t.w, t.v, e.id);
+        if (real or e.id == t.start) try t.out.append(t.w.a, .{ .id = e.id, .real = real });
+        if (e.owner) try t.scope(e.id);
+    }
+
+    const Group = struct { form: NodeId, top: NodeId, name: []const u8 };
+    const Groups = std.HashMapUnmanaged(Group, usize, struct {
+        pub fn hash(_: @This(), g: Group) u64 {
+            var h = std.hash.Wyhash.init(g.form);
+            h.update(std.mem.asBytes(&g.top));
+            h.update(g.name);
+            return h.final();
+        }
+        pub fn eql(_: @This(), a: Group, b: Group) bool {
+            return a.form == b.form and a.top == b.top and std.mem.eql(u8, a.name, b.name);
+        }
+    }, std.hash_map.default_max_load_percentage);
+
+    /// Of a group of radio buttons only the one that is on is a stop, or the first.
+    fn radios(t: *Tabs) Error!void {
+        const d = t.w.doc;
+        var groups: Groups = .empty;
+        defer groups.deinit(t.w.a);
+        for (t.out.items, 0..) |*s, i| {
+            try t.w.rt.tick(1);
+            if (!s.real or !forms.isInput(d, s.id, .radio)) continue;
+            const name = d.attr(s.id, "name") orelse continue;
+            if (name.len == 0) continue;
+            const g = try groups.getOrPut(t.w.a, .{ .form = forms.formOf(d, s.id), .top = d.topOf(s.id), .name = name });
+            if (g.found_existing) {
+                if (!d.isChecked(s.id)) {
+                    s.real = false;
+                    continue;
+                }
+                t.out.items[g.value_ptr.*].real = false;
+            }
+            g.value_ptr.* = i;
+        }
+    }
+};
+
+/// Whether `id` is drawn, or shows its children in its own place. A slot never has the focus then.
+fn isShown(w: *World, v: *@import("view.zig").View, id: NodeId) Error!bool {
+    if (!try v.isRendered(id)) return false;
+    if (!w.doc.isHtml(id, .slot)) return true;
+    return if (try v.styleOf(id)) |s| s.display != .contents else false;
+}
+
+/// The next stop of the Tab key, from the focus or from where it was last.
 fn nextStop(w: *World, back: bool) Error!NodeId {
     const d = w.doc;
-    var stops: std.ArrayList(struct { id: NodeId, n: i32 }) = .empty;
-    defer stops.deinit(w.a);
     const v = w.view orelse return none;
-    const flat = &(try v.fresh()).styles.flat;
-    var c = flat.after(Document.root, Document.root);
-    while (c != none) : (c = flat.after(c, Document.root)) {
-        try w.rt.tick(1);
-        try w.worked();
-        if (!isFocusable(d, c) or !try v.isRendered(c)) continue;
-        const n = reflect.integer(d.attr(c, "tabindex") orelse "0") orelse 0;
-        if (n >= 0) try stops.append(w.a, .{ .id = c, .n = if (n == 0) std.math.maxInt(i32) else n });
-    }
-    if (stops.items.len == 0) return none;
-    const S = @TypeOf(stops.items[0]);
-    std.mem.sort(S, stops.items, {}, struct {
-        fn less(_: void, x: S, y: S) bool {
-            return x.n < y.n;
-        }
-    }.less);
     const now = d.deref(d.focus);
-    const last = stops.items.len - 1;
-    for (stops.items, 0..) |s, i| if (s.id == now) {
-        if (back) return if (i == 0) none else stops.items[i - 1].id;
-        return if (i == last) none else stops.items[i + 1].id;
-    };
-    return stops.items[if (back) last else 0].id;
+    const start = if (now != none) now else d.deref(w.input.start);
+    var t: Tabs = .{ .w = w, .v = v, .flat = &(try v.fresh()).styles.flat, .start = start, .back = back };
+    defer t.out.deinit(w.a);
+    try t.scope(Document.root);
+    try t.radios();
+    const list = t.out.items;
+    var at: usize = for (list, 0..) |s, i| {
+        if (s.id == start) break if (back) i else i + 1;
+    } else if (back) list.len else 0;
+    if (!back) {
+        for (list[at..]) |s| if (s.real) return s.id;
+        return none;
+    }
+    while (at > 0) {
+        at -= 1;
+        if (list[at].real) return list[at].id;
+    }
+    return none;
 }
 
 // ---- keys ---------------------------------------------------------------------------------------------------
@@ -531,8 +711,14 @@ fn keyDown(w: *World, k: anytype) Error!bool {
         }
     }.f;
     if (is(k.key, "Tab") and !command) {
-        try focus(w, try nextStop(w, k.mods.shift));
+        const next = try nextStop(w, k.mods.shift);
+        d.active = .{};
+        d.active_too = .{};
+        try focus(w, next);
+        // Past the last stop it begins anew.
+        if (next == none) w.input.start = .{};
         const got = d.deref(d.focus);
+        if (got != none and got != at) try geometry.reveal(w, got);
         if (got != none and got != at and d.isHtml(got, .input) and forms.isEditable(d, got)) try forms.enter(w, got, true);
         return d.deref(d.focus) != none;
     }
@@ -572,6 +758,8 @@ fn keyDown(w: *World, k: anytype) Error!bool {
     }
     if (space and !k.repeat and activator(d, at) == at and !d.isHtml(at, .a)) {
         w.input.armed = d.ref(at);
+        d.active = d.ref(at);
+        w.version += 1;
         return true;
     }
     return false;
@@ -586,7 +774,7 @@ fn edit(w: *World, at: NodeId, k: anytype, enter: bool, command: bool) Error!boo
         try submitFrom(w, at);
         return true;
     }
-    const v = try forms.valueOf(w, at);
+    const v = try forms.typedOf(w, at);
     defer w.a.free(v);
     const end = forms.units(v);
     const s = try forms.selection(w, at);
@@ -644,15 +832,44 @@ fn after(v: []const u8, at: u32) u32 {
     return forms.units(v[0..@min(v.len, i + n)]);
 }
 
+/// Whether more typing could make a number of `s`.
+fn beginsNumber(s: []const u8) bool {
+    var i: usize = 0;
+    for ([_]bool{ false, true }) |power| {
+        if (power) {
+            if (i == s.len) return true;
+            if (s[i] != 'e' and s[i] != 'E') return false;
+            i += 1;
+        }
+        if (i < s.len and (s[i] == '-' or s[i] == '+')) i += 1;
+        while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
+        if (!power and i < s.len and s[i] == '.') {
+            i += 1;
+            while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
+        }
+    }
+    return i == s.len;
+}
+
 /// Put `s` in place of the selection, as typing does.
 fn insert(w: *World, at: NodeId, s_in: []const u8, how: []const u8) Error!void {
     const d = w.doc;
     _ = try w.pin(at);
     var s = s_in;
     if (!d.isHtml(at, .textarea)) s = s[0 .. std.mem.indexOfAny(u8, s, "\r\n") orelse s.len];
+    const field = d.isHtml(at, .input);
+    const t = if (field) forms.InputType.of(d, at) else .text;
+    if (t == .number and s.len > 0) {
+        const v = try forms.typedOf(w, at);
+        defer w.a.free(v);
+        const x = try forms.selection(w, at);
+        const whole = try std.mem.concat(w.a, u8, &.{ v[0..forms.byteAt(v, x[0])], s, v[forms.byteAt(v, x[1])..] });
+        defer w.a.free(whole);
+        if (!beginsNumber(whole)) return;
+    }
     // `maxlength` stops the user, not scripts.
-    if (reflect.integer(d.attr(at, "maxlength") orelse "")) |max| if (max >= 0 and s.len > 0) {
-        const v = try forms.valueOf(w, at);
+    if (!field or t.isFree()) if (reflect.integer(d.attr(at, "maxlength") orelse "")) |max| if (max >= 0 and s.len > 0) {
+        const v = try forms.typedOf(w, at);
         defer w.a.free(v);
         const x = try forms.selection(w, at);
         const kept = forms.units(v) - (x[1] - x[0]);
