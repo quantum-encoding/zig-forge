@@ -134,7 +134,7 @@ pub const List = struct {
             },
             .controls, .form_named => {
                 var top = l.top;
-                while (d.get(top).parent != dom.none) top = d.get(top).parent;
+                while (d.get(top).parent != dom.none) : (d.walked()) top = d.get(top).parent;
                 var c = d.nextInTree(top, top);
                 while (c != dom.none) : (c = d.nextInTree(c, top)) {
                     try w.rt.tick(2);

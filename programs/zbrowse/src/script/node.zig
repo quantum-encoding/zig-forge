@@ -92,7 +92,7 @@ pub fn validate(w: *World, parent: NodeId, node: NodeId, before: NodeId, replace
     var doctypes: usize = @intFromBool(n.kind == .doctype);
     if (n.kind == .fragment) {
         var c = n.first;
-        while (c != none) : (c = d.get(c).next) switch (d.get(c).kind) {
+        while (c != none) : ({ d.walked(); c = d.get(c).next; }) switch (d.get(c).kind) {
             .element => elements += 1,
             .text => elements += 2,
             else => {},
@@ -102,7 +102,7 @@ pub fn validate(w: *World, parent: NodeId, node: NodeId, before: NodeId, replace
     const bringing_element = elements > 0;
     var passed = false;
     var c = p.first;
-    while (c != none) : (c = d.get(c).next) {
+    while (c != none) : ({ d.walked(); c = d.get(c).next; }) {
         if (c == ref) passed = true;
         if (c == replaced or replaced == everything) continue;
         switch (d.get(c).kind) {
@@ -429,7 +429,7 @@ fn lookup(rt: *Runtime, c: *const Call) Error!Value {
         .element => {},
         .document => {
             id = d.get(id).first;
-            while (id != none and d.get(id).kind != .element) id = d.get(id).next;
+            while (id != none and d.get(id).kind != .element) : (d.walked()) id = d.get(id).next;
         },
         .doctype, .fragment => id = none,
         else => id = d.get(id).parent,
@@ -590,6 +590,7 @@ fn equal(w: *World, a: NodeId, b: NodeId) Error!bool {
             continue;
         }
         while (x != a and d.get(x).next == none and d.get(y).next == none) {
+            d.walked();
             x = d.get(x).parent;
             y = d.get(y).parent;
         }
@@ -624,6 +625,7 @@ pub fn compare(w: *World, id: NodeId, other: NodeId) Error!u32 {
     // 8 contains, 16 contained by, 2 preceding, 4 following
     if (a == b) return if (da > db) 8 | 2 else 16 | 4;
     while (d.get(a).parent != d.get(b).parent) {
+        d.walked();
         a = d.get(a).parent;
         b = d.get(b).parent;
     }

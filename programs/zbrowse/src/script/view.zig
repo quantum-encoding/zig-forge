@@ -618,7 +618,7 @@ pub const View = struct {
     pub fn isRendered(v: *View, id: NodeId) !bool {
         const d = v.world.doc;
         var at = id;
-        while (at != dom.none and d.get(at).kind == .element) : (at = d.get(at).parent) {
+        while (at != dom.none and d.get(at).kind == .element) : ({ d.walked(); at = d.get(at).parent; }) {
             const s = try v.styleOf(at) orelse return false;
             if (s.display == .none or at == id and s.visibility != .visible) return false;
         }
@@ -639,7 +639,7 @@ pub const View = struct {
             const q = render.fromView(l, i, at, &p.offsets, x, y) orelse continue;
             if (!i.rect.contains(q[0], q[1])) continue;
             var id = i.node;
-            while (id != dom.none and d.get(id).kind != .element) id = d.get(id).parent;
+            while (id != dom.none and d.get(id).kind != .element) : (d.walked()) id = d.get(id).parent;
             if (id == dom.none) continue;
             if (id < p.styles.of.len) if (p.styles.get(id)) |s| if (s.pointer_events == .none) continue;
             return id;

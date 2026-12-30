@@ -560,7 +560,7 @@ fn part(w: *World, into: NodeId, start: Point, end: Point, how: How) Error!void 
     defer w.pins.shrinkRetainingCapacity(m);
     var x = if (first != none) d.get(first).next else try childAt(w, top, start.at);
     const stop = if (last != none) last else try childAt(w, top, end.at);
-    while (x != none and x != stop) : (x = d.get(x).next) {
+    while (x != none and x != stop) : ({ d.walked(); x = d.get(x).next; }) {
         if (d.get(x).kind == .doctype and into != none) return exception.throw(w, .HierarchyRequestError, "A doctype cannot be taken out", .{});
         _ = try w.pin(x);
     }
