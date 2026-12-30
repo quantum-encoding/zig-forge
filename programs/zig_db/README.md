@@ -155,7 +155,7 @@ zig build ann-bench -- 10000 384  # recall and latency of the approximate search
 zig build selftest              # zig-db-selftest for x86_64- and aarch64-linux-none
 ```
 
-Zig 0.17.0 (patched, see the forge CLAUDE.md) and 0.16.0 both build it.
+Zig 0.17.0 and 0.16.0 both build it.
 
 ## Tests and details
 

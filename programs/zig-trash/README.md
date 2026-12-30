@@ -46,7 +46,7 @@ install -m 755 zig-out/bin/trash ~/.local/bin/trash
 
 ### Tests
 
-`src/tier1_anchors.zig` — externally anchored unit vectors, per the repo's golden rule:
+`src/tier1_anchors.zig` — checked against the specification and other programs:
 
 - freedesktop trash-spec `.trashinfo` format and percent-encoding rules
 - golden `.trashinfo` bodies as `gio trash` / `trash-cli` emit them (byte-for-byte, parsed back)
