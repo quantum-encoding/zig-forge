@@ -272,7 +272,7 @@ test "library functions of ES2024 and later" {
 }
 
 test "buffers that change their size, and the views that follow" {
-    try expect(
+    try expectString(
         \\const out = [], log = (...x) => out.push(x.join()), b = new ArrayBuffer(4, { maxByteLength: 16 });
         \\const whole = new Uint8Array(b), part = new Uint16Array(b, 2, 1), rest = new Uint32Array(b, 4), v = new DataView(b, 1), w = new DataView(b, 0, 4);
         \\const see = () => log(b.byteLength, whole.length, part.length, part.byteOffset, rest.length, (() => { try { return v.byteLength } catch (e) { return e.name } })(), (() => { try { return w.getUint8(3) } catch (e) { return e.name } })());
@@ -284,6 +284,24 @@ test "buffers that change their size, and the views that follow" {
         \\const s = new SharedArrayBuffer(2, { maxByteLength: 4 }); s.grow(4); try { s.grow(3) } catch (e) { log(e.name, s.growable, s.byteLength) }
         \\out.join('|')
     , "4,4,1,2,0,3,4|11,11,1,2,1,10,4|3,3,0,0,0,2,TypeError|16,16,1,2,3,15,0|1230000000000000|14,3|6|true,16,false,3|RangeError|TypeError|RangeError|0,0,true,false,8|RangeError,true,4");
+}
+
+test "regular expressions with sets, strings in them, modifiers and names used twice" {
+    try expectString(
+        \\const out = [], log = (...x) => out.push(x.join()), all = (re, s) => log((s.match(re) ?? ['-']).join(''));
+        \\all(/[\p{L}--[a-z]]/gv, 'aBcD\u00e9'); all(/[\w&&\d]/gv, 'a1_2'); all(/[[a-z]--[aeiou]]/gv, 'hello'); all(/[^\d\s]/gv, '1 a2 b');
+        \\all(/^[\q{abc|d|}x]$/v, 'abc'); log(/^[\q{abc|d|}x]$/v.test(''), /^[\q{abc}]$/v.test('ab')); all(/[\q{a|ab|abc}]/gv, 'abcab');
+        \\all(/[[a-c]\-\&]/gv, 'ab-&-z'); all(/[^\P{Lu}]/giv, 'aB1'); all(/\P{Lu}/giv, 'aB1'); all(/[\w--k]/giv, 'k\u212aKs\u017f');
+        \\const family = '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}'; log(/^\p{RGI_Emoji}$/v.test(family), /^\p{Emoji_Keycap_Sequence}$/v.test('1\ufe0f\u20e3'), /^\p{RGI_Emoji_Flag_Sequence}$/v.test('\u{1f1e6}\u{1f1ff}'), /^[\p{RGI_Emoji}--\q{${family}}]$/v.test('x'));
+        \\const bad = ['[a--b&&c]', '[a-z--b]', '[ab--c]', '[^\\q{ab}]', '[(]', '[a&&&b]', '[--a]', '\\P{RGI_Emoji}', '[&&]', '[a!!b]', '[a-]'];
+        \\log(bad.filter((s) => { try { new RegExp(s, 'v'); return true } catch (e) { return !(e instanceof SyntaxError) } }).length);
+        \\const v = /a/gv; log(v.flags, v.unicodeSets, v.unicode); try { new RegExp('a', 'uv') } catch (e) { log(e.name) }
+        \\log(/(?i:a)b/.test('Ab'), /(?i:a)b/.test('AB'), /(?-i:a)b/i.test('AB'), /(?-i:a)b/i.test('aB'), /^(?m:^b$)/m.test('b'), /(?s:.)./.test('\n\n'), /(?s-m:.)$/m.test('\n'));
+        \\for (const s of ['(?i-i:a)', '(?ii:a)', '(?-:a)', '(?g:a)', '(?i)']) try { new RegExp(s); log('no', s) } catch (e) {}
+        \\const d = /(?<y>\d{4})-(?<m>\d\d)|(?<m>\d\d)\/(?<y>\d{4})/d, r = d.exec('07/2026'); log(r.groups.y, r.groups.m, Object.keys(r.groups), r.indices.groups.y);
+        \\log('2026-07'.replace(d, '$<m>.$<y>'), /(?:(?<q>')|(?<q>"))x\k<q>/.exec(`'x"x"`)[0]); try { new RegExp('(?:(?<a>x)|y)(?<a>z)') } catch (e) { log(e.name) }
+        \\out.join('|')
+    , "BD\u{e9}|12|hll|ab|abc|true,false|abcab|ab-&-|aB|1|s\u{17f}|true,true,true,false|0|gv,true,false|SyntaxError|true,false,false,true,true,false,true|2026,07,y,m,3,7|07.2026|\"x\"|SyntaxError");
 }
 
 test "promises that are settled from outside" {

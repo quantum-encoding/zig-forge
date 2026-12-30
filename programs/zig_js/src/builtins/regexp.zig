@@ -165,11 +165,14 @@ fn builtinExec(rt: *Runtime, o: *Object, s: *String) Error!?*Object {
         const x: Value = if (a == unset) .undefined else .{ .string = try string.fromView(rt, w.slice(a, b)) };
         try array.append(rt, out, x);
         const name = prog.group_names[i];
-        if (name) |n| try groups.object.put(rt, try rt.toKeyString(n), x, .all);
+        // Of several groups with one name, the one that took part.
+        const key = if (name) |n| try rt.toKeyString(n) else null;
+        const tell = if (key) |k| a != unset or groups.object.shape.lookup(k) == null else false;
+        if (tell) try groups.object.put(rt, key.?, x, .all);
         if (indices) |ix| {
             const pair: Value = if (a == unset) .undefined else .{ .object = try rt.newArray(&.{ .num(a), .num(b) }) };
             try array.append(rt, ix, pair);
-            if (name) |n| try igroups.object.put(rt, try rt.toKeyString(n), pair, .all);
+            if (tell) try igroups.object.put(rt, key.?, pair, .all);
         }
     }
     try out.put(rt, rt.key(.index), .num(caps[0]), .all);
@@ -301,14 +304,13 @@ fn sourceGetter(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .string = try b.finish() };
 }
 
-const flag_names = [_][]const u8{ "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "sticky" };
-const flag_chars = "dgimsuy";
+const flag_names = [_][]const u8{ "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky" };
+const flag_chars = "dgimsuvy";
 
 fn flagsGetter(rt: *Runtime, c: *const Call) Error!Value {
     const o = try thisObject(rt, c);
     var buf: [flag_names.len + 1]u8 = undefined;
     var n: usize = 0;
-    // `unicodeSets` sits between unicode and sticky in the specification's order.
     for (flag_names, flag_chars) |name, ch| {
         if (rt.toBoolean(try o.get(rt, .{ .string = try rt.intern(.{ .latin1 = name }) }))) {
             buf[n] = ch;
@@ -337,6 +339,10 @@ fn hasFlag(rt: *Runtime, flags: *String, ch: u8) Error!bool {
     return try string.find(rt, try flags.view(rt), .{ .latin1 = &.{ch} }, 0) != null;
 }
 
+fn isUnicode(rt: *Runtime, flags: *String) Error!bool {
+    return try hasFlag(rt, flags, 'u') or try hasFlag(rt, flags, 'v');
+}
+
 fn flagsOf(rt: *Runtime, o: *Object) Error!*String {
     return rt.toStr(try o.get(rt, rt.key(.flags)));
 }
@@ -351,7 +357,7 @@ fn match(rt: *Runtime, c: *const Call) Error!Value {
     try rt.heap.root(&s.cell);
     const flags = try flagsOf(rt, o);
     if (!try hasFlag(rt, flags, 'g')) return Value.from(try execAny(rt, o, s));
-    const uni = try hasFlag(rt, flags, 'u');
+    const uni = try isUnicode(rt, flags);
     try setLastIndex(rt, o, 0);
     const out = try rt.newArray(&.{});
     const m = rt.heap.mark();
@@ -391,7 +397,7 @@ fn matchAll(rt: *Runtime, c: *const Call) Error!Value {
     const T = std.meta.Child(@FieldType(obj.Data, "regexp_iter"));
     const d = try rt.gpa.create(T);
     errdefer rt.gpa.destroy(d);
-    d.* = .{ .regexp = re, .string = s, .global = try hasFlag(rt, flags, 'g'), .unicode = try hasFlag(rt, flags, 'u'), .done = false };
+    d.* = .{ .regexp = re, .string = s, .global = try hasFlag(rt, flags, 'g'), .unicode = try isUnicode(rt, flags), .done = false };
     return .{ .object = try Object.create(rt, rt.realm.get(.regexp_iterator_prototype), .{ .regexp_iter = d }) };
 }
 
@@ -430,7 +436,7 @@ fn replace(rt: *Runtime, c: *const Call) Error!Value {
     try rt.rootValue(with);
     const flags = try flagsOf(rt, o);
     const global = try hasFlag(rt, flags, 'g');
-    const uni = try hasFlag(rt, flags, 'u');
+    const uni = try isUnicode(rt, flags);
     if (global) try setLastIndex(rt, o, 0);
     const w = try s.view(rt);
     if (direct(rt, o, global, uni)) |prog| {
@@ -555,7 +561,7 @@ fn split(rt: *Runtime, c: *const Call) Error!Value {
     try rt.heap.root(&s.cell);
     const k = try convert.speciesConstructor(rt, o, rt.realm.get(.regexp));
     const flags = try flagsOf(rt, o);
-    const uni = try hasFlag(rt, flags, 'u');
+    const uni = try isUnicode(rt, flags);
     const nf = if (try hasFlag(rt, flags, 'y')) flags else try string.concat(rt, flags, try rt.charString('y'));
     const re = (try rt.construct(k, &.{ .{ .object = o }, .{ .string = nf } }, k)).object;
     const out = try rt.newArray(&.{});

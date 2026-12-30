@@ -17,10 +17,13 @@ pub const Flags = struct {
     ignore_case: bool = false,
     multiline: bool = false,
     dot_all: bool = false,
+    /// Whole code points: `u` or `v`.
     unicode: bool = false,
+    /// `v`: classes are sets, with strings in them.
+    sets: bool = false,
     sticky: bool = false,
 
-    /// Null for an unknown or repeated flag. The ES2024 `v` flag is not supported.
+    /// Null for an unknown or repeated flag, and for `u` beside `v`.
     pub fn parse(s: View) ?Flags {
         var f: Flags = .{};
         for (0..s.len()) |i| {
@@ -31,11 +34,16 @@ pub const Flags = struct {
                 'm' => &f.multiline,
                 's' => &f.dot_all,
                 'u' => &f.unicode,
+                'v' => &f.sets,
                 'y' => &f.sticky,
                 else => return null,
             };
             if (p.*) return null;
             p.* = true;
+        }
+        if (f.sets) {
+            if (f.unicode) return null;
+            f.unicode = true;
         }
         return f;
     }
@@ -62,11 +70,12 @@ pub const Set = struct {
 
 pub const Inst = union(enum) {
     char: u21,
-    any,
+    /// Line ends too, or not.
+    any: bool,
     set: u32,
     /// The same, reading backward inside lookbehind.
     char_back: u21,
-    any_back,
+    any_back: bool,
     set_back: u32,
     /// Try `a`, then `b`.
     split: [2]u32,
@@ -81,13 +90,16 @@ pub const Inst = union(enum) {
     empty_check: struct { reg: u32, pos_reg: u32, min: u32 },
     /// Greedy run of a one-unit matcher (the next instruction).
     run: struct { min: u32, max: u32 },
-    line_start,
-    line_end,
-    word_boundary: bool,
-    backref: struct { group: u32, back: bool },
+    /// At any line, or only at the ends of the input.
+    line_start: bool,
+    line_end: bool,
+    word_boundary: Boundary,
+    backref: struct { group: u32, back: bool, icase: bool },
     look: struct { negate: bool, end: u32 },
     match,
 };
+
+pub const Boundary = struct { want: bool, icase: bool };
 
 pub const Program = struct {
     refs: u32 = 1,
@@ -126,17 +138,17 @@ const inf = std.math.maxInt(u32);
 const Node = union(enum) {
     empty,
     char: u21,
-    any,
+    any: bool,
     set: u32,
     seq: []*Node,
     alt: []*Node,
     group: struct { index: u32, node: *Node },
     repeat: struct { node: *Node, min: u32, max: u32, greedy: bool, caps: [2]u32 },
-    line_start,
-    line_end,
-    word_boundary: bool,
-    backref: u32,
-    named_ref: *String,
+    line_start: bool,
+    line_end: bool,
+    word_boundary: Boundary,
+    backref: struct { group: u32, icase: bool },
+    named_ref: struct { name: *String, icase: bool },
     look: struct { node: *Node, negate: bool, behind: bool },
 };
 
@@ -153,6 +165,11 @@ const Parser = struct {
     total: u32 = 0,
     named: bool = false,
     names: std.ArrayList(?*String) = .empty,
+    /// The alternatives that are open, each as its disjunction and its number in that.
+    path: std.ArrayList([2]u32) = .empty,
+    /// `path` at each named group, by group.
+    paths: std.AutoHashMapUnmanaged(u32, []const [2]u32) = .empty,
+    disjunctions: u32 = 0,
     sets: std.ArrayList([][2]u21) = .empty,
 
     fn bad(p: *Parser, msg: []const u8) CompileError {
@@ -204,7 +221,11 @@ const Parser = struct {
     fn disjunction(p: *Parser) CompileError!*Node {
         try p.rt.checkStack();
         var alts: std.ArrayList(*Node) = .empty;
-        while (true) {
+        const level = p.path.items.len;
+        try p.path.append(p.arena, .{ p.disjunctions, 0 });
+        defer p.path.shrinkRetainingCapacity(level);
+        p.disjunctions += 1;
+        while (true) : (p.path.items[level][1] += 1) {
             var items: std.ArrayList(*Node) = .empty;
             while (p.peek()) |c| {
                 if (c == '|' or c == ')') break;
@@ -224,17 +245,17 @@ const Parser = struct {
             '^' => blk: {
                 p.pos += 1;
                 quantifiable = false;
-                break :blk try p.mk(.line_start);
+                break :blk try p.mk(.{ .line_start = p.flags.multiline });
             },
             '$' => blk: {
                 p.pos += 1;
                 quantifiable = false;
-                break :blk try p.mk(.line_end);
+                break :blk try p.mk(.{ .line_end = p.flags.multiline });
             },
             '(' => try p.group(&quantifiable),
             '.' => blk: {
                 p.pos += 1;
-                break :blk try p.mk(.any);
+                break :blk try p.mk(.{ .any = p.flags.dot_all });
             },
             '[' => try p.class(),
             '\\' => try p.escape(&quantifiable),
@@ -268,13 +289,21 @@ const Parser = struct {
     }
 
     fn literal(p: *Parser, c: u21) CompileError!*Node {
-        if (p.flags.ignore_case) {
+        if (p.flags.ignore_case and try p.hasCase(c)) {
             var r: Ranges = .empty;
             try r.append(p.arena, .{ c, c });
             const s = try p.finishSet(&r, false);
             if (s.len != 1 or s[0][0] != s[0][1]) return p.addSet(s);
         }
         return p.mk(.{ .char = c });
+    }
+
+    /// Whether `c` stands for more characters than itself under /i.
+    fn hasCase(p: *Parser, c: u21) CompileError!bool {
+        const pairs = try casePairs(p.rt, p.flags.unicode);
+        try p.rt.tick(1 + pairs.len / 16);
+        for (pairs) |x| if (x[0] == c or x[1] == c) return true;
+        return false;
     }
 
     fn addSet(p: *Parser, s: [][2]u21) CompileError!*Node {
@@ -358,13 +387,59 @@ const Parser = struct {
                 node = try p.mk(.{ .look = .{ .node = try p.disjunction(), .negate = negate, .behind = true } });
             } else if (p.eat('<')) {
                 const name = (try p.groupName()) orelse return p.bad("Invalid capture group name");
-                for (p.names.items) |n| if (n == name) return p.bad("Duplicate capture group name");
-                try p.rt.tick(p.names.items.len / 4);
+                try p.rt.tick(p.names.items.len / 4 + p.path.items.len);
+                for (p.names.items, 0..) |n, i| if (n == name) {
+                    try p.rt.tick(p.path.items.len);
+                    if (!exclusive(p.paths.get(@intCast(i)).?, p.path.items)) return p.bad("Duplicate capture group name");
+                };
+                try p.paths.put(p.arena, @intCast(p.names.items.len), try p.arena.dupe([2]u32, p.path.items));
                 node = try p.capture(name);
-            } else return p.bad("Invalid group");
+            } else node = try p.modified();
         } else node = try p.capture(null);
         if (!p.eat(')')) return p.bad("Unterminated group");
         return node;
+    }
+
+    /// Whether two groups are in different alternatives of one disjunction, so that only one takes part.
+    fn exclusive(a: []const [2]u32, b: []const [2]u32) bool {
+        for (a[0..@min(a.len, b.len)], b[0..@min(a.len, b.len)]) |x, y| {
+            if (x[0] != y[0]) return false;
+            if (x[1] != y[1]) return true;
+        }
+        return false;
+    }
+
+    /// `(?ims-ims:…)`, after the question mark.
+    fn modified(p: *Parser) CompileError!*Node {
+        const before = p.flags;
+        defer p.flags = before;
+        var seen: [3]bool = @splat(false);
+        var on = true;
+        var count: usize = 0;
+        while (!p.eat(':')) {
+            const c = p.peek() orelse return p.bad("Invalid group");
+            p.pos += 1;
+            if (c == '-' and on) {
+                on = false;
+                continue;
+            }
+            const at: usize = switch (c) {
+                'i' => 0,
+                'm' => 1,
+                's' => 2,
+                else => return p.bad("Invalid group"),
+            };
+            if (seen[at]) return p.bad("Invalid group");
+            seen[at] = true;
+            count += 1;
+            switch (at) {
+                0 => p.flags.ignore_case = on,
+                1 => p.flags.multiline = on,
+                else => p.flags.dot_all = on,
+            }
+        }
+        if (count == 0) return p.bad("Invalid group");
+        return p.disjunction();
     }
 
     fn capture(p: *Parser, name: ?*String) CompileError!*Node {
@@ -440,23 +515,27 @@ const Parser = struct {
             'b', 'B' => {
                 p.pos += 1;
                 quantifiable.* = false;
-                return p.mk(.{ .word_boundary = c == 'b' });
+                return p.mk(.{ .word_boundary = .{ .want = c == 'b', .icase = p.flags.ignore_case } });
             },
             'k' => {
                 p.pos += 1;
                 if (!u and !p.named) return p.literal('k');
                 if (!p.eat('<')) return p.bad("Invalid named reference");
                 const name = (try p.groupName()) orelse return p.bad("Invalid named reference");
-                return p.mk(.{ .named_ref = name });
+                return p.mk(.{ .named_ref = .{ .name = name, .icase = p.flags.ignore_case } });
             },
             '1'...'9' => {
                 const n = p.number().?;
-                if (n <= p.total) return p.mk(.{ .backref = n });
+                if (n <= p.total) return p.mk(.{ .backref = .{ .group = n, .icase = p.flags.ignore_case } });
                 if (u) return p.bad("Invalid escape");
                 p.pos = start + 1;
             },
             else => {},
         }
+        if (p.flags.sets) if (try p.setEscape()) |x| {
+            var r = x;
+            return p.setNode(&r);
+        };
         var r: Ranges = .empty;
         if (try p.classEscape(&r)) return p.addSet(try p.finishSet(&r, false));
         return p.literal(try p.charEscape(false));
@@ -505,7 +584,10 @@ const Parser = struct {
             else => return false,
         }
         p.pos += 1;
-        if (c < 'a') try invert(a, &r);
+        if (p.flags.sets) {
+            try p.foldAll(&r);
+            if (c < 'a') try p.complement(&r);
+        } else if (c < 'a') try invert(a, &r);
         try out.appendSlice(a, r.items);
         return true;
     }
@@ -570,7 +652,248 @@ const Parser = struct {
         return c;
     }
 
+    // ---- classes under /v ----------------------------------------------------------------------------
+
+    /// What a class stands for. Under /i the ranges and strings are case-folded until `setNode`.
+    const Class = struct {
+        r: Ranges = .empty,
+        /// None of them one character long. Keys are the bytes of `[]const u32`.
+        strings: std.StringHashMapUnmanaged(void) = .empty,
+        /// MayContainStrings of the grammar, whether or not it does.
+        may: bool = false,
+        /// Set when it was written as one character, which can begin or end a range.
+        char: ?u21 = null,
+    };
+
+    fn addString(p: *Parser, k: *Class, s: []const u21) CompileError!void {
+        try p.rt.tick(1 + s.len);
+        if (s.len == 1) return k.r.append(p.arena, .{ s[0], s[0] });
+        k.may = true;
+        // Not `u21`, whose unused bits would count in the comparison.
+        const own = try p.arena.alloc(u32, s.len);
+        for (own, s) |*to, c| to.* = c;
+        try k.strings.put(p.arena, std.mem.sliceAsBytes(own), {});
+    }
+
+    fn foldChar(p: *const Parser, c: u21) u21 {
+        return if (p.flags.ignore_case) unicode.fold(c) else c;
+    }
+
+    /// MaybeSimpleCaseFolding.
+    fn foldAll(p: *Parser, r: *Ranges) CompileError!void {
+        try p.rt.tick(20 + r.items.len * 8);
+        normalize(r);
+        if (!p.flags.ignore_case) return;
+        const pairs = try casePairs(p.rt, true);
+        try p.rt.tick(pairs.len);
+        var to: Ranges = .empty;
+        for (pairs) |x| if (inRanges(r.items, x[0])) try to.append(p.arena, .{ x[1], x[1] });
+        try p.onlyFolded(r);
+        try r.appendSlice(p.arena, to.items);
+        normalize(r);
+    }
+
+    /// Take out the characters that fold to others.
+    fn onlyFolded(p: *Parser, r: *Ranges) CompileError!void {
+        if (!p.flags.ignore_case) return;
+        const pairs = try casePairs(p.rt, true);
+        try p.rt.tick(pairs.len);
+        var from: Ranges = .empty;
+        for (pairs) |x| try from.append(p.arena, .{ x[0], x[0] });
+        try invert(p.arena, &from);
+        r.* = try p.meet(r.items, from.items);
+    }
+
+    /// CharacterComplement.
+    fn complement(p: *Parser, r: *Ranges) CompileError!void {
+        try invert(p.arena, r);
+        try p.onlyFolded(r);
+    }
+
+    /// What two normalized lists have in common.
+    fn meet(p: *Parser, a: []const [2]u21, b: []const [2]u21) CompileError!Ranges {
+        try p.rt.tick(a.len + b.len);
+        var out: Ranges = .empty;
+        var i: usize = 0;
+        var j: usize = 0;
+        while (i < a.len and j < b.len) {
+            const lo = @max(a[i][0], b[j][0]);
+            const hi = @min(a[i][1], b[j][1]);
+            if (lo <= hi) try out.append(p.arena, .{ lo, hi });
+            if (a[i][1] < b[j][1]) i += 1 else j += 1;
+        }
+        return out;
+    }
+
+    /// A class escape after the backslash, `\p` of strings among them; null when there is none.
+    fn setEscape(p: *Parser) CompileError!?Class {
+        var k: Class = .{};
+        if (p.is('p') and p.isAt(1, '{')) {
+            var end = p.pos + 2;
+            var name: [48]u8 = undefined;
+            var n: usize = 0;
+            while (end < p.src.len() and n < name.len and p.src.at(end) != '}' and p.src.at(end) < 0x80) : (end += 1) {
+                name[n] = @intCast(p.src.at(end));
+                n += 1;
+            }
+            if (end < p.src.len() and p.src.at(end) == '}') if (unicode.Sequences.of(name[0..n])) |found| {
+                var it = found;
+                while (it.next()) |s| {
+                    var folded: [unicode.Sequences.longest]u21 = undefined;
+                    for (s, folded[0..s.len]) |c, *to| to.* = p.foldChar(c);
+                    try p.addString(&k, folded[0..s.len]);
+                }
+                k.may = true;
+                p.pos = end + 1;
+                normalize(&k.r);
+                return k;
+            };
+        }
+        return if (try p.classEscape(&k.r)) k else null;
+    }
+
+    fn setNode(p: *Parser, k: *Class) CompileError!*Node {
+        const one = try p.addSet(try p.finishSet(&k.r, false));
+        if (k.strings.count() == 0) return one;
+        // The longest first, then single characters, then nothing.
+        var list: std.ArrayList([]const u32) = .empty;
+        var it = k.strings.keyIterator();
+        while (it.next()) |s| try list.append(p.arena, if (s.len == 0) &.{} else @alignCast(std.mem.bytesAsSlice(u32, s.*)));
+        try p.rt.tick(list.items.len * 8);
+        std.sort.pdq([]const u32, list.items, {}, struct {
+            fn lt(_: void, a: []const u32, b: []const u32) bool {
+                return if (a.len != b.len) a.len > b.len else std.mem.order(u32, a, b) == .lt;
+            }
+        }.lt);
+        var alts: std.ArrayList(*Node) = .empty;
+        for (list.items) |s| {
+            if (s.len == 0) break;
+            const seq = try p.arena.alloc(*Node, s.len);
+            for (seq, s) |*to, c| to.* = try p.literal(@intCast(c));
+            try alts.append(p.arena, try p.mk(.{ .seq = seq }));
+        }
+        try alts.append(p.arena, one);
+        if (k.strings.contains("")) try alts.append(p.arena, try p.mk(.empty));
+        return p.mk(.{ .alt = alts.items });
+    }
+
+    /// A class from its `[` through its `]`.
+    fn setClass(p: *Parser) CompileError!Class {
+        try p.rt.checkStack();
+        p.pos += 1;
+        const negate = p.eat('^');
+        var k: Class = .{};
+        var n: usize = 0;
+        var ranged = false;
+        var op: enum { none, meet, less } = .none;
+        while (!p.eat(']')) : (n += 1) {
+            if (p.pos >= p.src.len()) return p.bad("Unterminated character class");
+            const this: @TypeOf(op) = if (p.is('&') and p.isAt(1, '&')) .meet else if (p.is('-') and p.isAt(1, '-')) .less else .none;
+            if (this != .none) {
+                if (n == 0 or ranged or (if (op == .none) n != 1 else op != this)) return p.bad("Invalid set operation in character class");
+                op = this;
+                p.pos += 2;
+                if (this == .meet and p.is('&')) return p.bad("Invalid character in character class");
+                var x = try p.setOperand();
+                normalize(&k.r);
+                normalize(&x.r);
+                try p.rt.tick(20 + (k.r.items.len + x.r.items.len) * 8 + k.strings.count());
+                if (this == .less) try invert(p.arena, &x.r) else k.may = k.may and x.may;
+                k.r = try p.meet(k.r.items, x.r.items);
+                var kept: std.StringHashMapUnmanaged(void) = .empty;
+                var it = k.strings.keyIterator();
+                while (it.next()) |s| if (x.strings.contains(s.*) == (this == .meet)) try kept.put(p.arena, s.*, {});
+                k.strings = kept;
+                continue;
+            }
+            if (op != .none) return p.bad("Invalid set operation in character class");
+            const x = try p.setOperand();
+            if (p.is('-') and !p.isAt(1, '-')) {
+                p.pos += 1;
+                const a = x.char orelse return p.bad("Invalid character class");
+                const b = (try p.setOperand()).char orelse return p.bad("Invalid character class");
+                if (a > b) return p.bad("Range out of order in character class");
+                var r: Ranges = .empty;
+                try r.append(p.arena, .{ a, b });
+                try p.foldAll(&r);
+                try k.r.appendSlice(p.arena, r.items);
+                ranged = true;
+                continue;
+            }
+            try p.rt.tick(1 + x.r.items.len / 8 + x.strings.count());
+            try k.r.appendSlice(p.arena, x.r.items);
+            var it = x.strings.keyIterator();
+            while (it.next()) |s| try k.strings.put(p.arena, s.*, {});
+            k.may = k.may or x.may;
+        }
+        try p.rt.tick(20 + k.r.items.len * 8);
+        normalize(&k.r);
+        if (negate) {
+            if (k.may) return p.bad("Negated character class may contain strings");
+            try p.complement(&k.r);
+        }
+        return k;
+    }
+
+    fn setOperand(p: *Parser) CompileError!Class {
+        if (p.is('[')) return p.setClass();
+        if (p.is('\\')) {
+            if (p.isAt(1, 'q') and p.isAt(2, '{')) {
+                p.pos += 3;
+                var k: Class = .{};
+                var s: std.ArrayList(u21) = .empty;
+                while (true) {
+                    if (p.pos >= p.src.len()) return p.bad("Invalid escape");
+                    if (p.is('|') or p.is('}')) {
+                        try p.addString(&k, s.items);
+                        s.clearRetainingCapacity();
+                        p.pos += 1;
+                        if (p.src.at(p.pos - 1) == '}') break;
+                        continue;
+                    }
+                    try s.append(p.arena, p.foldChar(try p.setChar()));
+                }
+                normalize(&k.r);
+                return k;
+            }
+            p.pos += 1;
+            if (try p.setEscape()) |k| return k;
+            p.pos -= 1;
+        }
+        const c = try p.setChar();
+        var k: Class = .{ .char = c };
+        const f = p.foldChar(c);
+        try k.r.append(p.arena, .{ f, f });
+        return k;
+    }
+
+    /// ClassSetCharacter.
+    fn setChar(p: *Parser) CompileError!u21 {
+        const c = p.peek() orelse return p.bad("Unterminated character class");
+        if (c == '\\') {
+            p.pos += 1;
+            const e = p.peek() orelse return p.bad("\\ at end of pattern");
+            if (e < 0x80 and std.mem.indexOfScalar(u8, "&-!#%,:;<=>@`~", @intCast(e)) != null) {
+                p.pos += 1;
+                return e;
+            }
+            return p.charEscape(true);
+        }
+        if (c < 0x80) {
+            if (std.mem.indexOfScalar(u8, "()[]{}/-|", @intCast(c)) != null) return p.bad("Invalid character in character class");
+            if (p.isAt(1, c) and std.mem.indexOfScalar(u8, "&!#$%*+,.:;<=>?@^`~", @intCast(c)) != null)
+                return p.bad("Invalid set operation in character class");
+        }
+        return p.nextChar();
+    }
+
+    // ---- classes otherwise ---------------------------------------------------------------------------
+
     fn class(p: *Parser) CompileError!*Node {
+        if (p.flags.sets) {
+            var k = try p.setClass();
+            return p.setNode(&k);
+        }
         p.pos += 1;
         const negate = p.eat('^');
         var r: Ranges = .empty;
@@ -704,7 +1027,7 @@ const Emitter = struct {
         switch (n.*) {
             .empty => {},
             .char => |c| _ = try e.add(if (back) .{ .char_back = c } else .{ .char = c }),
-            .any => _ = try e.add(if (back) .any_back else .any),
+            .any => |all| _ = try e.add(if (back) .{ .any_back = all } else .{ .any = all }),
             .set => |s| _ = try e.add(if (back) .{ .set_back = s } else .{ .set = s }),
             .seq => |items| if (back) {
                 var i = items.len;
@@ -754,18 +1077,19 @@ const Emitter = struct {
                 _ = try e.add(.{ .jmp = head });
                 e.insts.items[head].loop.exit = e.here();
             },
-            .line_start => _ = try e.add(.line_start),
-            .line_end => _ = try e.add(.line_end),
+            .line_start => |m| _ = try e.add(.{ .line_start = m }),
+            .line_end => |m| _ = try e.add(.{ .line_end = m }),
             .word_boundary => |b| _ = try e.add(.{ .word_boundary = b }),
-            .backref => |g| _ = try e.add(.{ .backref = .{ .group = g, .back = back } }),
-            .named_ref => |name| {
-                for (e.p.names.items, 0..) |x, i| {
-                    if (x == name) {
-                        _ = try e.add(.{ .backref = .{ .group = @intCast(i), .back = back } });
-                        return;
-                    }
-                }
-                return e.p.bad("Invalid named capture referenced");
+            .backref => |b| _ = try e.add(.{ .backref = .{ .group = b.group, .back = back, .icase = b.icase } }),
+            .named_ref => |b| {
+                try e.p.rt.tick(e.p.names.items.len / 4);
+                // Of groups with one name one takes part, and the others match nothing.
+                var any = false;
+                for (e.p.names.items, 0..) |x, i| if (x == b.name) {
+                    any = true;
+                    _ = try e.add(.{ .backref = .{ .group = @intCast(i), .back = back, .icase = b.icase } });
+                };
+                if (!any) return e.p.bad("Invalid named capture referenced");
             },
             .look => |l| {
                 const at = try e.add(.{ .look = .{ .negate = l.negate, .end = 0 } });
@@ -869,17 +1193,17 @@ const Matcher = struct {
         return .{ .c = b, .next = pos - 1 };
     }
 
-    fn isWord(m: *const Matcher, pos: u32) bool {
+    fn isWord(m: *const Matcher, pos: u32, icase: bool) bool {
         if (pos >= m.input.len()) return false;
         const c = m.input.at(pos);
         if (c < 128) return unicode.isIdContinue(c) and c != '$';
-        return m.prog.flags.unicode and m.prog.flags.ignore_case and (c == 0x17f or c == 0x212a);
+        return m.prog.flags.unicode and icase and (c == 0x17f or c == 0x212a);
     }
 
     fn accepts(m: *const Matcher, i: Inst, c: u21) bool {
         return switch (i) {
             .char, .char_back => |x| x == c,
-            .any, .any_back => m.prog.flags.dot_all or !unicode.isLineTerminator(c),
+            .any, .any_back => |all| all or !unicode.isLineTerminator(c),
             .set, .set_back => |s| m.prog.sets[s].has(c),
             else => unreachable,
         };
@@ -908,7 +1232,7 @@ const Matcher = struct {
         return null;
     }
 
-    fn backrefEnd(m: *Matcher, group: u32, back: bool, pos: u32) Error!?u32 {
+    fn backrefEnd(m: *Matcher, group: u32, back: bool, icase: bool, pos: u32) Error!?u32 {
         const a = m.regs[group * 2];
         const b = m.regs[group * 2 + 1];
         if (a == unset or b == unset) return pos;
@@ -918,7 +1242,6 @@ const Matcher = struct {
             if (n > pos) return null;
         } else if (n > m.input.len() - pos) return null;
         const at = if (back) pos - n else pos;
-        const icase = m.prog.flags.ignore_case;
         const uni = m.prog.flags.unicode;
         var i: u32 = 0;
         while (i < n) {
@@ -1023,24 +1346,24 @@ const Matcher = struct {
                     pc += 2;
                     break :blk true;
                 },
-                .line_start => blk: {
-                    if (pos != 0 and !(m.prog.flags.multiline and unicode.isLineTerminator(m.input.at(pos - 1)))) break :blk false;
+                .line_start => |lines| blk: {
+                    if (pos != 0 and !(lines and unicode.isLineTerminator(m.input.at(pos - 1)))) break :blk false;
                     pc += 1;
                     break :blk true;
                 },
-                .line_end => blk: {
-                    if (pos != m.input.len() and !(m.prog.flags.multiline and unicode.isLineTerminator(m.input.at(pos)))) break :blk false;
+                .line_end => |lines| blk: {
+                    if (pos != m.input.len() and !(lines and unicode.isLineTerminator(m.input.at(pos)))) break :blk false;
                     pc += 1;
                     break :blk true;
                 },
-                .word_boundary => |want| blk: {
-                    const a = pos > 0 and m.isWord(pos - 1);
-                    if ((a != m.isWord(pos)) != want) break :blk false;
+                .word_boundary => |b| blk: {
+                    const a = pos > 0 and m.isWord(pos - 1, b.icase);
+                    if ((a != m.isWord(pos, b.icase)) != b.want) break :blk false;
                     pc += 1;
                     break :blk true;
                 },
                 .backref => |b| blk: {
-                    pos = (try m.backrefEnd(b.group, b.back, pos)) orelse break :blk false;
+                    pos = (try m.backrefEnd(b.group, b.back, b.icase, pos)) orelse break :blk false;
                     pc += 1;
                     break :blk true;
                 },

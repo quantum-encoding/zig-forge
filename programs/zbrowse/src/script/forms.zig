@@ -1029,10 +1029,10 @@ fn wrongInV(p: []const u8) bool {
 fn patternFound(rt: *Runtime, p: []const u8, source: []const u8, v: []const u8) Error!bool {
     const empty = (try bind.string(rt, "")).string;
     try rt.heap.root(&empty.cell);
-    _ = try js_regexp.matches(rt, (try bind.string(rt, p)).string, .{ .unicode = true }, empty);
+    _ = try js_regexp.matches(rt, (try bind.string(rt, p)).string, .{ .unicode = true, .sets = true }, empty);
     const s = (try bind.string(rt, source)).string;
     try rt.heap.root(&s.cell);
-    return js_regexp.matches(rt, s, .{ .unicode = true }, (try bind.string(rt, v)).string);
+    return js_regexp.matches(rt, s, .{ .unicode = true, .sets = true }, (try bind.string(rt, v)).string);
 }
 
 fn matchesPattern(w: *World, p: []const u8, v: []const u8) Error!bool {

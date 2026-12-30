@@ -168,7 +168,7 @@ the steps in between are not drawn, and neither are CSS transitions. Text a scri
 A form finds its fields by name (`form.email`), but its own properties come first: a field called
 `action` is `form.elements.action`. Files get into a file field only from
 scripts, through `DataTransfer`.
-`pattern` is read with the `u` flag, as the engine has no `v`. Of pseudo-elements `getComputedStyle`
+Of pseudo-elements `getComputedStyle`
 knows `::before` and `::after`. The Tab key goes through a shadow tree in the order it is shown, with one
 order of `tabindex` for the whole page. The sheets of all shadow trees count up to 12 MB, each, with
 what it imports, once for every different list of sheets it is in; a tree past that goes without. Text is
