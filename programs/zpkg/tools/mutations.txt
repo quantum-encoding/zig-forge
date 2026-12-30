@@ -1427,4 +1427,35 @@ if (running) |r| !c.sameSystem(r, new) else false;
 === repo-keys repo.zig a repository is signed that no client can read
     if (list.len > limits.max_json_keys) return error.TooManyTargets;
 --->
+=== offline-plain offline.zig a proposal may have a delegation in it
+    if (!std.mem.eql(u8, try signedPart(a, bytes), try signedPart(a, plain))) return error.NotPlain;
+--->
+    _ = plain;
+=== offline-changed offline.zig a package signed before may become another
+            if (!same(old, p)) return error.TargetChanged;
+--->
+
+=== offline-removed offline.zig a package signed before may be missing
+        } else return error.TargetRemoved;
+--->
+        }
+=== offline-clash offline.zig a new package may call itself a version that is there
+            for (list, 0..) |q, k| if (k != i and try clash(p.info, q.info)) return error.VersionExists;
+--->
+            _ = i;
+=== offline-any offline.zig a package for any machine and one for this machine are not compared
+    if (!std.mem.eql(u8, p.arch, q.arch) and !std.mem.eql(u8, p.arch, "any") and !std.mem.eql(u8, q.arch, "any")) return false;
+--->
+    if (!std.mem.eql(u8, p.arch, q.arch)) return false;
+=== offline-hand offline.zig a new package need not be in the signer's hand
+        } else return error.NotInHand;
+--->
+        }
+=== offline-digest offline.zig packages are compared by all but their digest
+    return p.info.eql(q.info) and p.length == q.length and std.mem.eql(u8, &p.sha256, &q.sha256);
+--->
+    return p.info.eql(q.info) and p.length == q.length;
+=== root-absent repo.zig a root leaves out the keys that are elsewhere
+            try ids.array.append(.{ .string = k.id });
+--->
 

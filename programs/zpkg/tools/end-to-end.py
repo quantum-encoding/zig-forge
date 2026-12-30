@@ -8,6 +8,7 @@ installs from it into WORKDIR/root. OpenSSL verifies every signature zpkg-repo m
 canonical JSON by CPython; GNU tar reads the packages and writes them again. Build first with
 `zig build`. Prints one line for each check; exit 1 if any fails.
 """
+import calendar
 import functools
 import hashlib
 import http.server
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(HERE, "zig-out", "bin")
@@ -44,6 +46,11 @@ def repo_tool(*args):
     code, out = run(os.path.join(BIN, "zpkg-repo"), *args)
     if code != 0:
         sys.exit(f"zpkg-repo {args}: {out}")
+
+
+def refused(what, word, *args):
+    code, out = run(os.path.join(BIN, "zpkg-repo"), *args)
+    check(what, code == 1 and word in out, f"exit {code}: {out}")
 
 
 def put(path, data, mode=0o644):
@@ -78,6 +85,107 @@ def signatures(name, doc, keys):
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+
+def apart():
+    """The targets key on a machine of its own, and a root key that is not there when the root is made."""
+    here = f"{work}/apart"
+    day, now = 86400, int(time.time())
+    for d in ("all", "root", "online", "signer"):
+        os.makedirs(f"{here}/{d}")
+    for role in ("root-a", "root-b", "root-c", "targets", "snapshot", "timestamp"):
+        repo_tool("keygen", f"{here}/all/{role}.key")
+    for role, place in ("root-a", "root"), ("root-b", "root"), ("targets", "signer"), ("snapshot", "online"), ("timestamp", "online"):
+        shutil.copy(f"{here}/all/{role}.key", f"{here}/{place}/{role}.key")
+    for role in ("root-c", "targets", "snapshot", "timestamp"):
+        repo_tool("public", f"{here}/all/{role}.key", f"{here}/root/{role}.pub")
+    repo, online, signer = f"{here}/repo", ("--keys", f"{here}/online"), f"{here}/signer"
+    repo_tool("root", repo, "--keys", f"{here}/root", "--threshold", "2")
+
+    def load(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    root = load(f"{repo}/metadata/1.root.json")
+    keys = root["signed"]["keys"]
+    check("a root names three root keys, two of which signed", len(root["signed"]["roles"]["root"]["keyids"]) == 3 and len(root["signatures"]) == 2)
+    signatures("a root made of public halves", root, keys)
+    shutil.copy(f"{repo}/metadata/1.root.json", f"{signer}/root.json")
+    own = ("--keys", signer, "--root", f"{signer}/root.json")
+    lib, one, two = (f"{work}/pkg/{n}-any.zpk" for n in ("libgreet-1.0.0", "hello-1.0.0", "hello-2.0.0"))
+
+    repo_tool("propose", repo, f"{here}/p1", lib, one)
+    check("a proposal has no signature", load(f"{here}/p1")["signatures"] == [])
+    refused("an unsigned list is not published", "Unsigned", "publish", repo, *online, "--targets", f"{here}/p1")
+    refused("a signer says whether it has signed before", "usage", "sign", f"{here}/p1", f"{here}/s1", *own, lib, one)
+    refused("a package that the signer does not have", "NotInHand", "sign", f"{here}/p1", f"{here}/s1", *own, "--first", "--yes", lib)
+    refused("a package that was not proposed", "NotProposed", "sign", f"{here}/p1", f"{here}/s1", *own, "--first", "--yes", lib, one, two)
+    code, out = run(f"{BIN}/zpkg-repo", "sign", f"{here}/p1", f"{here}/s1", *own, "--first", lib, one)
+    with open(one, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
+    check("without --yes the list is shown and nothing is signed", code == 0 and digest in out and "hello 1.0.0" in out and not os.path.exists(f"{here}/s1"), out)
+    repo_tool("sign", f"{here}/p1", f"{here}/s1", *own, "--first", "--yes", lib, one)
+    signatures("a list signed apart", load(f"{here}/s1"), keys)
+    ends = calendar.timegm(time.strptime(load(f"{here}/s1")["signed"]["expires"], "%Y-%m-%dT%H:%M:%SZ"))
+    check("a list is good for 90 days", 0 <= ends - now - 90 * day < 600)
+
+    with open(one, "rb") as f:
+        stored = f"{repo}/targets/hello/{hashlib.sha256(f.read()).hexdigest()}.hello-1.0.0-any.zpk"
+    os.rename(stored, f"{here}/aside")
+    refused("a list whose package is not on the server", "PackageMissing", "publish", repo, *online, "--targets", f"{here}/s1")
+    check("nobody was led to it", not os.path.exists(f"{repo}/metadata/timestamp.json"))
+    os.rename(f"{here}/aside", stored)
+    # As a power cut during the publication leaves it.
+    with open(f"{repo}/metadata/1.targets.json", "wb") as f:
+        f.write(b"{")
+    repo_tool("publish", repo, *online, "--targets", f"{here}/s1")
+    with open(f"{repo}/metadata/1.targets.json", "rb") as f, open(f"{here}/s1", "rb") as g:
+        check("the signed list is published as it was signed", f.read() == g.read())
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=repo))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    put("apart/machine/etc/zpkg/repo", f"http://127.0.0.1:{server.server_port}\n".encode())
+
+    def machine(what, word, *args):
+        code, out = run(f"{BIN}/zpkg", "--root", f"{here}/machine", *args)
+        check(what, code == 0 and word in out, f"exit {code}: {out}")
+    machine("a machine is set up with that root", "", "init", f"{signer}/root.json")
+    machine("and installs from that list", "+ hello 1.0.0", "install", "hello")
+
+    repo_tool("propose", repo, f"{here}/p2", two)
+    good = load(f"{here}/p2")
+    path = next(p for p in good["signed"]["targets"] if "hello-1" in p)
+    last = ("--last", f"{here}/s1", "--yes", two)
+
+    def spoilt(what, word, change):
+        doc = json.loads(json.dumps(good))
+        change(doc["signed"])
+        put("apart/spoilt", json.dumps(doc).encode())
+        refused(what, word, "sign", f"{here}/spoilt", f"{here}/s2", *own, *last)
+    spoilt("a published package that has become another", "TargetChanged", lambda s: s["targets"][path]["hashes"].update(sha256="0" * 64))
+    spoilt("a published package that is gone", "TargetRemoved", lambda s: s["targets"].pop(path))
+    spoilt("a key slipped in", "NotPlain", lambda s: s.update(delegations={"keys": {}, "roles": []}))
+    check("none of them was signed", not os.path.exists(f"{here}/s2"))
+    repo_tool("sign", f"{here}/p2", f"{here}/s2", *own, *last)
+    repo_tool("publish", repo, *online, "--targets", f"{here}/s2")
+    refused("the list before is not published again", "OldTargets", "publish", repo, *online, "--targets", f"{here}/s1")
+    machine("the next list is taken", "hello 1.0.0 -> 2.0.0", "upgrade")
+
+    # The snapshot ends after 30 days and the list after 90: the weekly timestamp has to carry on between.
+    timestamp = lambda: load(f"{repo}/metadata/timestamp.json")["signed"]["meta"]["snapshot.json"]["version"]
+    repo_tool("timestamp", repo, *online, "--now", now + 7 * day)
+    check("a timestamp alone while the snapshot is good", timestamp() == 2)
+    for days in range(14, 64, 7):
+        repo_tool("timestamp", repo, *online, "--now", now + days * day)
+        doc = load(f"{repo}/metadata/{timestamp()}.snapshot.json")
+        ends = calendar.timegm(time.strptime(doc["signed"]["expires"], "%Y-%m-%dT%H:%M:%SZ"))
+        check(f"day {days}: the snapshot outlives the timestamp", ends >= now + (days + 7) * day)
+        signatures(f"day {days}: snapshot", doc, keys)
+    code, out = run(f"{BIN}/zpkg-repo", "status", repo, "--now", now + 64 * day)
+    check("status is content with 26 days left", code == 0 and "RENEW" not in out, out)
+    refused("status fails when the list ends within 21 days", "targets ends", "status", repo, "--now", now + 69 * day + 700)
+    refused("status fails when the timestamp has ended", "timestamp ended", "status", repo, "--now", now + 78 * day)
+    server.shutdown()
+    server.server_close()
 
 
 def main():
@@ -237,6 +345,8 @@ def main():
         check("the full disks were tried to the end", code == 0, out)
     else:
         print("      no namespaces here: the full disk was not tried")
+
+    apart()
 
     # New keys for everything; the old root keys vouch for the new root.
     os.mkdir(f"{work}/keys2")

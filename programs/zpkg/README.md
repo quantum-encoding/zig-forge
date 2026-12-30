@@ -9,7 +9,7 @@ outside this repository. Why it is built this way, and against whom: [DECISIONS.
 | Program | For |
 |---|---|
 | `zpkg` | The machine: `init`, `update`, `install`, `remove`, `upgrade`, `rollback`, `list`, `search`, `verify`, `status`, `confirm`, `activate`, `gc` |
-| `zpkg-repo` | The publisher: `keygen`, `pack`, `root`, `publish`, `timestamp`, `check` |
+| `zpkg-repo` | The publisher: `keygen`, `pack`, `root`, `publish`, `timestamp`, `check`, `status`; `public`, `propose`, `sign` for keys kept apart |
 | `zpkg-init` | The first process on Zigix: links the running generation and restarts a machine whose update nobody confirms (Linux targets only) |
 | `tuf-client` | The TUF conformance suite's client, for tests |
 
@@ -29,6 +29,22 @@ zpkg init 1.root.json                       # once: the root this machine trusts
 zpkg --repo https://example.org/repo install hello
 zpkg upgrade; zpkg rollback
 ```
+
+**The targets key on a machine of its own.** The server has the snapshot and timestamp keys, the signer has the targets key,
+its own copy of the root, and the list it signed last. It believes nothing the server says:
+
+```sh
+zpkg-repo propose repo list out/hello-2.0.0-x86_64.zpk                     # server: no key
+zpkg-repo sign list signed --keys keys --root root.json --last last \
+    hello-2.0.0-x86_64.zpk                                                 # signer: shows what is new
+zpkg-repo publish repo --keys online --targets signed                      # server
+```
+
+`sign` signs only with `--yes`, and refuses a list in which something signed before is missing or different, in which there is
+anything but packages, or with a new package of which the signer has no copy. **Get that copy, or its digest, from
+somewhere other than the server**: `pack` makes the same bytes from the same files. Keep `signed`: it is the next `--last`.
+A list is good for 90 days; `zpkg-repo status` fails from 21 days before that on. Run it after each `timestamp`, which also
+renews the snapshot. For the root, `zpkg-repo public` writes the half of a key that may leave its machine.
 
 Installed programs are under `/run/zpkg/current`. A package made with `--system` takes effect at the next
 start, and stays only after `zpkg confirm`, which also tells the kernel (`/dev/trial`) that the trial is over.

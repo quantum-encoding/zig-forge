@@ -25,7 +25,20 @@ pub const Signer = struct {
     }
 };
 
-pub const RoleKeys = struct { signers: []const Signer, threshold: usize };
+/// The public half of a key, for a root that names a key which is somewhere else.
+pub const Public = struct {
+    id: []const u8,
+    object: json.Value,
+
+    pub fn fromBytes(arena: Allocator, key: [32]u8) Error!Public {
+        _ = Ed25519.PublicKey.fromBytes(key) catch return error.SigningFailed;
+        const k = try keys.ed25519Object(arena, key);
+        return .{ .id = k.id, .object = k.value };
+    }
+};
+
+/// `absent` belong to the role and do not sign here. No key is in both.
+pub const RoleKeys = struct { signers: []const Signer, threshold: usize, absent: []const Public = &.{} };
 
 pub const RootInput = struct {
     version: i64,
@@ -82,6 +95,10 @@ pub fn root(a: Allocator, in: RootInput, also: []const Signer) Error![]u8 {
         for (r.signers) |s| {
             try put(a, &all, s.id, s.object);
             try ids.array.append(.{ .string = s.id });
+        }
+        for (r.absent) |k| {
+            try put(a, &all, k.id, k.object);
+            try ids.array.append(.{ .string = k.id });
         }
         var role: json.ObjectMap = .empty;
         try put(a, &role, "keyids", ids);
