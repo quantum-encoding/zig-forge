@@ -462,6 +462,10 @@ pub const Code = struct {
     nlocals: u16 = 0,
     max_stack: u32 = 0,
     module: ?*Module = null,
+    /// Of text run by `eval` or made by `Function`: the script or module that did it, whose address
+    /// `import()` goes by. Null for a script's own code.
+    origin: ?*String = null,
+    importer: ?*Module = null,
     /// Mapped `arguments`: environment slot of each parameter.
     arg_slots: []?u16 = &.{},
 
@@ -488,6 +492,8 @@ pub const Code = struct {
         h.visit(&c.name.cell);
         h.visit(&c.source.cell);
         if (c.module) |m| h.visit(&m.cell);
+        if (c.origin) |s| h.visit(&s.cell);
+        if (c.importer) |m| h.visit(&m.cell);
         for (c.consts) |x| h.visitValue(x);
         for (c.keys) |k| switch (k) {
             .string => |s| h.visit(&s.cell),

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><title>Scripted</title>
+<style>body { margin: 0 } li { height: 20px } .late { background: #0a0 }</style>
+<h1 id="title">Before</h1>
+<ul id="list"></ul>
+<script>
+  const list = document.getElementById('list');
+  for (const name of ['pear', 'apple', 'fig']) {
+    const li = document.createElement('li');
+    li.textContent = name;
+    list.append(li);
+  }
+  list.prepend(list.lastElementChild);
+  list.firstElementChild.classList.add('late');
+  document.querySelector('#title').textContent = 'Written by a script';
+  document.title = 'After';
+  console.log('rows', list.children.length);
+</script>

@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>MessagePort whose iframe is removed while serializing its message</title>
+<script>self.GLOBAL = { isWindow() { return true }, isWorker() { return false }, isShadowRealm() { return false } }</script>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="/service-workers/service-worker/resources/test-helpers.sub.js"></script>
+<div id=log></div>
+<script src="/webmessaging/message-channels/detach-iframe-during-serialization.window.js"></script>

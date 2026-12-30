@@ -905,7 +905,11 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                     return rt.throwType("Derived constructors may only return object or undefined", .{});
                 },
             },
-            .throw => return rt.throwValue(pop(rt)),
+            .throw => {
+                const x = pop(rt);
+                if (x != .object or x.object.data != .err) rt.thrown = .{ .value = x, .at = rt.position() };
+                return rt.throwValue(x);
+            },
             .throw_error => {
                 const s = f.code.consts[f.code.readU32(arg + 1)].string;
                 const kind: ErrorKind = @enumFromInt(ops[arg]);
@@ -1117,7 +1121,7 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                 rt.sp -= 1;
             },
             .import_call => {
-                const r = try module.dynamicImport(rt, f.code.module, top(rt, 1).*, top(rt, 0).*);
+                const r = try module.dynamicImport(rt, f.code.importer orelse f.code.module, top(rt, 1).*, top(rt, 0).*);
                 rt.sp -= 1;
                 setTop(rt, 0, r);
             },

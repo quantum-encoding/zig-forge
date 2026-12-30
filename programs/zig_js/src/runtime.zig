@@ -152,10 +152,22 @@ pub const Host = struct {
     random: ?*const fn (ctx: ?*anyopaque) u64 = null,
     /// Called every few thousand instructions; return true to stop the script.
     interrupt: ?*const fn (ctx: ?*anyopaque) bool = null,
-    /// Resolve and load `specifier`. Return a module from `Runtime.compileModule` (the same
-    /// one for the same resolved name). `referrer` is null outside modules. Null hook: every
+    /// Resolve and load what `r` names; refuse a `kind` it does not know, and give JSON as
+    /// `module.json`. Return a module from `Runtime.compileModule` (the same
+    /// one for the same resolved name and kind). `referrer` is null outside modules. Null hook: every
     /// import fails.
-    load_module: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, referrer: ?*Module, specifier: *String) Error!*Module = null,
+    load_module: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, referrer: ?*Module, r: @import("module.zig").Request) Error!*Module = null,
+    /// `import(specifier)`: settle `p` later, with `module.finishImport` once everything the module
+    /// imports can be had from `load_module` at once, or by rejecting it. Null hook:
+    /// `load_module` is called on the spot.
+    import_module: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, referrer: ?*Module, r: @import("module.zig").Request, p: *Object) Error!void = null,
+    /// Fill in a module's `import.meta`, on its first use.
+    import_meta: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, m: *Module, meta: *Object) Error!void = null,
+    /// `visit` the cells the host holds. Runs inside a collection: it may not allocate.
+    roots: ?*const fn (ctx: ?*anyopaque, h: *heap.Heap) void = null,
+    /// Marking is over and nothing is freed yet: cells that are not `marked` are about to die. Drop
+    /// what refers to them. It may free but not allocate.
+    marked: ?*const fn (ctx: ?*anyopaque, h: *heap.Heap) void = null,
     /// A promise was rejected with no handler (`handled` false), or got one later.
     rejection: ?*const fn (ctx: ?*anyopaque, rt: *Runtime, p: Value, reason: Value, handled: bool) void = null,
 };
@@ -225,6 +237,10 @@ pub const Runtime = struct {
     realm: *Realm = undefined,
     /// The pending exception while `error.Throw` propagates.
     exception: Value = .undefined,
+    /// What a `throw` last threw that was no Error, and where: such a value carries no place.
+    thrown: struct { value: Value = .undefined, at: @FieldType(obj.Data, "err") = .{} } = .{},
+    /// Where the source being compiled is wrong.
+    syntax_at: u32 = 0,
     /// Source position of the last uncaught throw, for diagnostics.
     jobs: std.ArrayList(Job) = .empty,
     jobs_head: usize = 0,
@@ -537,11 +553,22 @@ pub const Runtime = struct {
         return e;
     }
 
+    /// The code that is running, if any is.
+    pub fn active(rt: *Runtime) ?*const @import("bytecode.zig").Code {
+        return if (rt.nframes == 0) null else rt.frames[rt.nframes - 1].code;
+    }
+
     /// Where the innermost JavaScript frame is.
     pub fn position(rt: *Runtime) @FieldType(obj.Data, "err") {
         if (rt.nframes == 0) return .{};
         const f = &rt.frames[rt.nframes - 1];
         return .{ .source = f.code.source, .pos = f.code.position(f.pc) };
+    }
+
+    /// Where an uncaught value was thrown, if that is known.
+    pub fn placeOf(rt: *Runtime, x: Value) Error!@FieldType(obj.Data, "err") {
+        if (x == .object and x.object.data == .err) return x.object.data.err;
+        return if (rt.thrown.at.source != null and try @import("convert.zig").sameValue(rt, x, rt.thrown.value)) rt.thrown.at else .{};
     }
 
     pub fn throwType(rt: *Runtime, comptime fmt: []const u8, args: anytype) Error {
@@ -565,6 +592,7 @@ pub const Runtime = struct {
     pub fn throwSyntax(rt: *Runtime, src: string.View, pos: usize, comptime fmt: []const u8, args: anytype) Error {
         @branchHint(.cold);
         const at = lineColumn(src, pos);
+        rt.syntax_at = std.math.lossyCast(u32, pos);
         return rt.throwError(.syntax_error_prototype, fmt ++ " ({d}:{d})", args ++ .{ at[0], at[1] });
     }
 
@@ -796,10 +824,13 @@ pub const Runtime = struct {
         for (rt.stack[0..rt.sp]) |x| h.visitValue(x);
         for (rt.frames[0..rt.nframes]) |*f| f.trace(h);
         h.visitValue(rt.exception);
+        h.visitValue(rt.thrown.value);
+        if (rt.thrown.at.source) |s| h.visit(&s.cell);
         for (rt.jobs.items[rt.jobs_head..]) |j| traceJob(h, j);
         if (rt.current_job) |j| traceJob(h, j);
         for (rt.kept_alive.items) |c| h.visit(c);
         for (rt.pinned.keys()) |c| h.visit(c);
+        if (rt.host.roots) |f| f(rt.host.ctx, h);
     }
 };
 

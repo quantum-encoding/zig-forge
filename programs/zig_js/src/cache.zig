@@ -34,8 +34,9 @@ pub const Class = enum {
     /// Answers for itself.
     @"opaque",
 
-    pub fn of(d: std.meta.Tag(obj.Data)) Class {
+    pub fn of(d: obj.Data) Class {
         return switch (d) {
+            .host => |h| if (h.tag.exotic == null) .plain else .@"opaque",
             .array, .string, .typed_array => .indexed,
             .proxy, .namespace => .@"opaque",
             else => .plain,

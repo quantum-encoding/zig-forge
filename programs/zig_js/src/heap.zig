@@ -158,6 +158,8 @@ pub const Heap = struct {
         trace.roots(h);
         h.drain();
         trace.weak(h);
+        const rt = trace.runtimeOf(h);
+        if (rt.host.marked) |f| f(rt.host.ctx, h);
         h.sweep();
         // Next collection after the live heap doubles, but always before the limit.
         h.threshold = @max(1 << 20, h.bytes *| 2);

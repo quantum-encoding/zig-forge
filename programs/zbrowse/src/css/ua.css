@@ -70,7 +70,7 @@ td[nowrap], th[nowrap] { white-space: nowrap }
 img, video, canvas, iframe, embed, object, svg { display: inline-block }
 video, iframe { width: 300px; height: 150px; border: 1px solid GrayText }
 iframe { border: 1px solid GrayText }
-fieldset { margin: 0 2px; border: 2px groove GrayText; padding: 0.35em 0.75em 0.625em }
+fieldset { margin: 0 2px; border: 2px groove #c0c0c0; padding: 0.35em 0.75em 0.625em }
 legend { padding: 0 2px }
 input, select, textarea, button {
   display: inline-block; font-family: sans-serif; font-size: 13.333px; line-height: normal;
@@ -83,11 +83,15 @@ button, input[type=submit], input[type=reset], input[type=button], input[type=fi
 }
 button { white-space: inherit }
 [popover]:not(:popover-open) { display: none }
-input[type=checkbox], input[type=radio] { width: 13px; height: 13px; margin: 3px 4px 3px 4px; padding: 0 }
-input[type=radio] { border-radius: 7px }
+input[type=checkbox], input[type=radio] {
+  margin: 3px 3px 3px 4px; padding: 0; border: 0; border-radius: 0; background-color: transparent;
+}
 input[type=image] { border: 0; padding: 0; background-color: transparent }
 textarea { white-space: pre-wrap; vertical-align: text-bottom; font-family: monospace }
-select { padding-right: 20px }
+input[type=radio] { margin: 3px 3px 0 5px }
+select { padding: 2px 0 }
+input:disabled, select:disabled, textarea:disabled, button:disabled { color: GrayText }
+:focus-visible { outline: auto 1px }
 summary { display: list-item; list-style-type: disclosure-closed; list-style-position: inside }
 details[open] > summary { list-style-type: disclosure-open }
 details:not([open]) > :not(summary) { display: none }

@@ -206,7 +206,9 @@ fn eval(e: *const Expr, c: LengthContext) Evaluated {
                 if (acc == .num and b == .num) {
                     acc = .{ .num = if (e.* == .min) @min(acc.num, b.num) else @max(acc.num, b.num) };
                 } else {
-                    acc = .{ .len = if (e.* == .min) asLen(acc).min2(asLen(b)) else asLen(acc).max2(asLen(b)) };
+                    // Out of `acc` first: writing its tag comes before reading its payload.
+                    const l = asLen(acc);
+                    acc = .{ .len = if (e.* == .min) l.min2(asLen(b)) else l.max2(asLen(b)) };
                 }
             }
             return acc;

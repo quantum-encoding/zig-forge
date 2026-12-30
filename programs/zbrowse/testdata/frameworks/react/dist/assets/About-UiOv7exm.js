@@ -1,0 +1,1 @@
+import{n,r,t}from"./index-BpiG12St.js";var e=r(n(),1),i=t();function a(){return i.jsxs(`main`,{children:[i.jsx(`h1`,{children:`About`}),i.jsxs(`p`,{className:`about`,id:`about`,children:[`Loaded on demand, with React `,e.version,`.`]})]})}export{a as default};

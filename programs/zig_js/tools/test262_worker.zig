@@ -82,12 +82,20 @@ fn clock(ctx: ?*anyopaque) f64 {
     return @floatFromInt(std.Io.Clock.real.now(c.io).toMilliseconds());
 }
 
-fn loadModule(ctx: ?*anyopaque, rt: *Runtime, referrer: ?*js.Module, spec: *js.string.String) Error!*js.Module {
+fn loadModule(ctx: ?*anyopaque, rt: *Runtime, referrer: ?*js.Module, r: js.module.Request) Error!*js.Module {
     const c: *Case = @ptrCast(@alignCast(ctx.?));
-    const name = try js.string.toUtf8(c.arena, try spec.view(rt));
-    const base = if (referrer) |r| std.fs.path.dirname(c.names.get(r) orelse c.dir).? else c.dir;
+    const name = try js.string.toUtf8(c.arena, try r.spec.view(rt));
+    const base = if (referrer) |m| std.fs.path.dirname(c.names.get(m) orelse c.dir).? else c.dir;
     const path = try std.fs.path.resolve(c.arena, &.{ base, name });
-    return moduleAt(c, rt, path);
+    const kind = r.kind orelse return moduleAt(c, rt, path);
+    if (!(try kind.view(rt)).eqlAscii("json")) return rt.throwType("Unknown module type", .{});
+    const key = try std.mem.concat(c.arena, u8, &.{ path, "#json" });
+    if (c.modules.get(key)) |m| return m;
+    const src = read(c, path) catch return rt.throwType("Cannot find module", .{});
+    const m = try js.module.json(rt, try js.string.fromUtf8(rt, src));
+    try rt.pinned.put(rt.gpa, &m.cell, 1);
+    try c.modules.put(c.arena, key, m);
+    return m;
 }
 
 fn moduleAt(c: *Case, rt: *Runtime, path: []const u8) Error!*js.Module {

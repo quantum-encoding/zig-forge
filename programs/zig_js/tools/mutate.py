@@ -144,6 +144,13 @@ M = [
     ("exec-flags", "src/builtins/regexp.zig", "p.flags.global != global or ", "global != global or ", "a changed flags property is ignored", []),
     ("exec-lastindex", "src/builtins/regexp.zig", "o.slots.items[last] != .number", "last > o.slots.items.len", "lastIndex is not converted", []),
     ("instance-own", "src/convert.zig", " and own.object.data.native.f == function.hasInstance", "", "a native Symbol.hasInstance is not called", []),
+    ("host-cache", "src/cache.zig", "if (h.tag.exotic == null) .plain else .@\"opaque\"", "if (h.tag.exotic == null) .plain else .plain", "a property only the host knows of is read from a cache", []),
+    ("host-roots", "src/runtime.zig", "        if (rt.host.roots) |f| f(rt.host.ctx, h);\n", "", "what the host holds is collected", []),
+    ("host-marked", "src/heap.zig", "        if (rt.host.marked) |f| f(rt.host.ctx, h);\n", "        _ = rt;\n", "the host never hears what dies", []),
+    ("host-trace", "src/object.zig", "            .host => |x| if (x.tag.trace) |f| f(x.ptr, h),", "            .host => {},", "what a host object keeps alive is collected", []),
+    ("host-set", "src/object.zig", "            if (try f(rt, start, key, value)) |ok| return ok;\n", "            if (try f(rt, start, key, value)) |ok| if (ok) return ok;\n", "a refused write goes to an ordinary property", []),
+    ("host-delete", "src/object.zig", "                } else if (try x.get_own(rt, o, key) != null) return false;\n            },\n            else => {},\n        }\n        const p = (try o.getOwnNoProxy(rt, key)) orelse return true;", "                }\n            },\n            else => {},\n        }\n        const p = (try o.getOwnNoProxy(rt, key)) orelse return true;", "a fixed property of the host can be deleted", []),
+    ("host-meta", "src/module.zig", "    if (rt.host.import_meta) |f| try f(rt.host.ctx, rt, m, o);\n", "", "import.meta stays empty", []),
 ]
 
 

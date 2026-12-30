@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<link rel=author href="mailto:jarhar@chromium.org">
+<link rel=help href="https://github.com/whatwg/html/issues/9799">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="/resources/testdriver.js"></script>
+<script src="/resources/testdriver-vendor.js"></script>
+
+<!-- This test is marked optional because form control restoration is not explicitly specified. -->
+
+<iframe id=iframe1 src="resources/selectedcontent-multiple-restore-iframe.html"></iframe>
+
+<script>
+const iframe1 = document.getElementById('iframe1');
+const iframe1load = new Promise(resolve => iframe1.onload = resolve);
+
+// selectedcontent holds a clone of every option, and the clones match :checked
+// when their option is selected.
+function assertSelectedcontentMatchesOptions(doc, message) {
+  const select = doc.querySelector('select');
+  const clones = Array.from(doc.querySelector('selectedcontent').children);
+  assert_array_equals(clones.map(clone => clone.textContent),
+    Array.from(select.options).map(option => option.textContent), message);
+  assert_array_equals(clones.map(clone => clone.matches(':checked')),
+    Array.from(select.options).map(option => option.selected), message);
+}
+
+promise_test(async () => {
+  await iframe1load;
+  await test_driver.bless();
+  let doc = iframe1.contentDocument;
+
+  doc.querySelector('select').options[0].selected = true;
+  doc.querySelector('select').options[1].selected = true;
+  assert_array_equals(
+    Array.from(doc.querySelector('select').selectedOptions),
+    [doc.querySelector('select').options[0], doc.querySelector('select').options[1]],
+    'Selecting two options should work.');
+  assertSelectedcontentMatchesOptions(doc,
+    'Selectedcontent element should contain selected options.');
+  doc.querySelector('form').submit();
+  await new Promise(resolve => iframe1.onload = resolve);
+
+  await test_driver.bless();
+  iframe1.contentWindow.history.back();
+  // Form controls are restored immediately after the load event is fired, so
+  // one rAF is added after awaiting the load event. See
+  // LocalDOMWindow::DispatchLoadAndPageshowEvents.
+  await new Promise(resolve => iframe1.onload = resolve);
+  await new Promise(requestAnimationFrame);
+
+  doc = iframe1.contentDocument;
+  assert_array_equals(
+    Array.from(doc.querySelector('select').selectedOptions),
+    [doc.querySelector('select').options[0], doc.querySelector('select').options[1]],
+    'Selected options should be restored after navigating back.');
+  assertSelectedcontentMatchesOptions(doc,
+    'Selectedcontent element should be restored.');
+}, '<selectedcontent> should be up to date after form restoration.');
+</script>

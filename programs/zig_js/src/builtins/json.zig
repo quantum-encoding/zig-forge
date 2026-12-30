@@ -161,14 +161,19 @@ const Parser = struct {
     }
 };
 
-fn parse(rt: *Runtime, c: *const Call) Error!Value {
-    const s = try rt.toStr(c.arg(0));
-    try rt.heap.root(&s.cell);
+/// The value `s` stands for. The caller keeps `s`.
+pub fn parseText(rt: *Runtime, s: *string.String) Error!Value {
     try rt.tick(s.len / 2);
     var p: Parser = .{ .rt = rt, .w = try s.view(rt) };
     const x = try p.value();
     p.space();
-    if (p.i < p.w.len()) return p.bad();
+    return if (p.i < p.w.len()) p.bad() else x;
+}
+
+fn parse(rt: *Runtime, c: *const Call) Error!Value {
+    const s = try rt.toStr(c.arg(0));
+    try rt.heap.root(&s.cell);
+    const x = try parseText(rt, s);
     if (!c.arg(1).isCallable()) return x;
     const root = try rt.newObject();
     try root.createData(rt, rt.emptyKey(), x);

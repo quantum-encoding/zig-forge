@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Request cache - default with conditional requests</title>
+<meta name="timeout" content="long">
+<script>self.GLOBAL = { isWindow() { return true }, isWorker() { return false }, isShadowRealm() { return false } }</script>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="/common/utils.js"></script>
+<script src="/common/get-host-info.sub.js"></script>
+<script src="request-cache.js"></script>
+<div id=log></div>
+<script src="/fetch/api/request/request-cache-default-conditional.any.js"></script>

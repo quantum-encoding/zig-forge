@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Listeners are invoked in correct order (AT_TARGET phase)</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<div id="log"></div>
+<script>
+"use strict";
+
+const targets = [
+    ["Element", () => document.createElement("div")],
+    ["EventTarget", () => new EventTarget()],
+    ["Window", () => window],
+    ["MessagePort", () => new MessageChannel().port1],
+    ["Document", () => document],
+];
+
+for (const [name, createTarget] of targets) {
+    test(t => {
+        const target = createTarget();
+        const expectedOrder = ["capturing", "bubbling"];
+
+        let actualOrder = [];
+        const bubbling = t.step_func(evt => {
+            assert_equals(evt.eventPhase, Event.AT_TARGET);
+            actualOrder.push("bubbling");
+        });
+        const capturing = t.step_func(evt => {
+            assert_equals(evt.eventPhase, Event.AT_TARGET);
+            actualOrder.push("capturing");
+        });
+
+        target.addEventListener("test", bubbling, false);
+        target.addEventListener("test", capturing, true);
+        t.add_cleanup(() => {
+            target.removeEventListener("test", bubbling, false);
+            target.removeEventListener("test", capturing, true);
+        });
+
+        target.dispatchEvent(new Event("test", { bubbles: true }));
+        assert_array_equals(actualOrder, expectedOrder, "bubbles: true");
+
+        actualOrder = [];
+        target.dispatchEvent(new Event("test", { bubbles: false }));
+        assert_array_equals(actualOrder, expectedOrder, "bubbles: false");
+    }, `Listeners are invoked in correct order (AT_TARGET phase) on ${name}`);
+}
+</script>

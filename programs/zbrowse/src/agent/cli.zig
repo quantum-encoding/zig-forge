@@ -8,6 +8,7 @@ const core = @import("zbrowse_core");
 const describe = @import("describe.zig");
 const check = @import("check.zig");
 const session_mod = @import("session.zig");
+const scripts = @import("../script/command.zig");
 const compare = @import("compare.zig");
 const Session = session_mod.Session;
 const View = describe.View;
@@ -35,6 +36,8 @@ pub const Args = struct {
     element: ?[]const u8 = null,
     scale: f32 = 1,
     strict: bool = false,
+    scripts: bool = false,
+    do: std.ArrayList([]const u8) = .empty,
     external: bool = false,
     links: bool = true,
     max: usize = 300,
@@ -82,6 +85,10 @@ const Run = struct {
             },
         };
         errdefer s.deinit();
+        if (r.args.scripts) {
+            s.scripts = r.options(r.args.widths[0]);
+            s.steps = r.args.do.items;
+        }
         const where = try r.address(s);
         const l = s.load(where) catch |e| {
             defer s.deinit();
@@ -147,7 +154,7 @@ const Run = struct {
         errdefer s.deinit(r.gpa);
         var painter: core.render.Renderer = .{ .gpa = r.gpa, .fonts = r.fonts, .pictures = p.pictures() };
         defer painter.deinit();
-        painter.draw(s, &p.display, .{ .scale = k, .x = area.x, .y = area.y, .area = s.bounds(), .invert = p.invert, .paper = Color.hex(if (p.options.dark) 0x1c1b22 else 0xffffff) }, &.empty, &.{});
+        painter.draw(s, &p.display, .{ .scale = k, .x = area.x, .y = area.y, .area = s.bounds(), .invert = p.invert, .paper = Color.hex(if (p.options.dark) 0x1c1b22 else 0xffffff) }, &p.offsets, &.{});
         if (!v.ok) r.stamp(s, v.reason);
         return s;
     }
@@ -184,7 +191,7 @@ const Run = struct {
         var exit: Exit = .ok;
         const l = try r.load(r.args.targets[0].?, &exit) orelse return exit;
         defer l.s.deinit();
-        defer l.p.deinit();
+        defer l.s.close(l.p);
         const Shot = struct { file: []const u8, w: u32, h: u32, page_h: u32, width: u32 };
         var shots: std.ArrayList(Shot) = .empty;
         var verdict: describe.Verdict = .{};
@@ -240,6 +247,7 @@ const Run = struct {
             try j.endArray();
             try j.objectField("gaps");
             try j.write(gap_count);
+            if (r.args.scripts) try scripts.reportJson(&j, r.a, l.s.live);
             try j.endObject();
             try r.out.writeByte('\n');
         } else {
@@ -247,6 +255,7 @@ const Run = struct {
             if (!verdict.ok) try r.out.print("CANNOT JUDGE: {s}. The picture is not what a visitor sees.\n", .{verdict.reason});
             if (l.status >= 400) try r.out.print("The server answered HTTP {d}.\n", .{l.status});
             if (lost) try r.out.writeAll("Some style sheets or pictures did not load; zbrowse check lists them.\n");
+            if (r.args.scripts) try scripts.report(r.out, r.a, l.s.live);
             if (gap_count > 0) try r.out.print("{d} things on the page are beyond zbrowse, so the picture differs from a browser's; zbrowse check lists them as gaps.\n", .{gap_count});
         }
         return exit;
@@ -258,7 +267,7 @@ const Run = struct {
         var exit: Exit = .ok;
         const l = try r.load(r.args.targets[0].?, &exit) orelse return exit;
         defer l.s.deinit();
-        defer l.p.deinit();
+        defer l.s.close(l.p);
         var list: std.ArrayList(check.Finding) = .empty;
         var verdict: describe.Verdict = .{};
         var gaps: []const check.Gap = &.{};
@@ -465,7 +474,7 @@ const Run = struct {
             if (s.display == .none or e.ns != .html) return;
             const known = role(d, n);
             var text: []const u8 = "";
-            if (e.tag == .img) text = d.attr(n, "alt") orelse "" else if (e.tag == .input) text = d.attr(n, "value") orelse d.attr(n, "placeholder") orelse "" else if (s.display != .@"inline" or known != null) text = try r.ownText(v, n);
+            if (e.tag == .img) text = d.attr(n, "alt") orelse "" else if (e.tag == .input) text = (if (std.ascii.eqlIgnoreCase(d.attr(n, "type") orelse "", "password")) null else d.liveValue(n)) orelse d.attr(n, "value") orelse d.attr(n, "placeholder") orelse "" else if (s.display != .@"inline" or known != null) text = try r.ownText(v, n);
             // Boxes that neither mean nor say anything are left out.
             if (known != null or text.len > 0) {
                 try out.append(r.a, .{ .id = n, .depth = depth, .role = known orelse "block", .text = text });
@@ -481,7 +490,7 @@ const Run = struct {
         var exit: Exit = .ok;
         const l = try r.load(r.args.targets[0].?, &exit) orelse return exit;
         defer l.s.deinit();
-        defer l.p.deinit();
+        defer l.s.close(l.p);
         const w = r.args.widths[0];
         try l.s.layout(l.p, r.options(w));
         const verdict = describe.judge(l.p);
@@ -550,10 +559,12 @@ const Run = struct {
                 }
                 try j.endArray();
             }
+            if (r.args.scripts) try scripts.reportJson(&j, r.a, l.s.live);
             try j.endObject();
             try r.out.writeByte('\n');
             return exit;
         }
+        if (r.args.scripts) try scripts.report(r.out, r.a, l.s.live);
         if (!verdict.ok) try r.out.print("CANNOT JUDGE: {s}.\n", .{verdict.reason});
         try r.out.print("{s} width {d}, page {d:.0} high. Boxes are [x,y wxh]. {s}\n", .{ try describe.quoted(r.a, l.p.title, 100), w, l.p.display.height, describe.notice });
         for (shown) |n| {
@@ -622,7 +633,7 @@ const Run = struct {
         var exit: Exit = .ok;
         const l = try r.load(r.args.targets[0].?, &exit) orelse return exit;
         defer l.s.deinit();
-        defer l.p.deinit();
+        defer l.s.close(l.p);
         try l.s.layout(l.p, r.options(r.args.widths[0]));
         const v = try View.init(r.a, l.p);
         const d = &l.p.doc;
@@ -686,7 +697,7 @@ const Run = struct {
     fn drop(r: *Run, h: *Half) void {
         h.surface.deinit(r.gpa);
         if (h.side) |l| {
-            l.p.deinit();
+            l.s.close(l.p);
             l.s.deinit();
         }
     }
@@ -852,7 +863,7 @@ pub fn parse(a: Allocator, list: []const [:0]const u8, problem: *[]const u8) Par
             continue;
         }
         const name = if (std.mem.eql(u8, s, "-o")) "out" else std.mem.trimStart(u8, s, "-");
-        const Opt = enum { out, width, height, path, dark, json, full, element, scale, strict, @"external-links", @"no-links", max, tolerance, @"max-changed" };
+        const Opt = enum { out, width, height, path, dark, json, full, element, scale, strict, scripts, do, @"external-links", @"no-links", max, tolerance, @"max-changed" };
         const opt = std.meta.stringToEnum(Opt, name) orelse {
             problem.* = try std.fmt.allocPrint(a, "unknown option {s}", .{s});
             return error.Bad;
@@ -862,6 +873,7 @@ pub fn parse(a: Allocator, list: []const [:0]const u8, problem: *[]const u8) Par
             .json => o.json = true,
             .full => o.full = true,
             .strict => o.strict = true,
+            .scripts => o.scripts = true,
             .@"external-links" => o.external = true,
             .@"no-links" => o.links = false,
             else => {
@@ -872,6 +884,7 @@ pub fn parse(a: Allocator, list: []const [:0]const u8, problem: *[]const u8) Par
                 switch (opt) {
                     .out => o.out = v,
                     .path => o.path = v,
+                    .do => try o.do.append(a, v),
                     .element => o.element = v,
                     .width => {
                         var w: std.ArrayList(u32) = .empty;

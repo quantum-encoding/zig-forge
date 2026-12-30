@@ -130,6 +130,8 @@ pub const Tokenizer = struct {
     gpa: Allocator,
     input: []const u8,
     i: usize = 0,
+    /// Where `input` starts in the source, which moves when a script writes into it.
+    base: i64 = 0,
     state: State = .data,
     /// The state text returns to: data, rcdata, rawtext or script_data.
     text_state: State = .data,
@@ -157,6 +159,8 @@ pub const Tokenizer = struct {
     dt: Doctype = .{},
     pi_target: []const u8 = "",
     done: bool = false,
+    /// `input` when it is our own.
+    spliced: ?[]u8 = null,
 
     pub fn init(arena: Allocator, gpa: Allocator, input: []const u8) Tokenizer {
         return .{ .arena = arena, .gpa = gpa, .input = input };
@@ -167,6 +171,7 @@ pub const Tokenizer = struct {
         t.buf.deinit(t.gpa);
         t.tmp.deinit(t.gpa);
         t.attrs.deinit(t.gpa);
+        if (t.spliced) |b| t.gpa.free(b);
         t.* = undefined;
     }
 
@@ -174,6 +179,19 @@ pub const Tokenizer = struct {
     pub fn setTextState(t: *Tokenizer, s: State) void {
         t.state = s;
         t.text_state = s;
+    }
+
+    /// Go on with `text`, then with what is left. Only between tokens; `text` has LF line ends.
+    pub fn splice(t: *Tokenizer, text: []const u8) Allocator.Error!void {
+        const rest = t.input[t.i..];
+        const buf = try t.gpa.alloc(u8, text.len + rest.len);
+        @memcpy(buf[0..text.len], text);
+        @memcpy(buf[text.len..], rest);
+        t.base += @as(i64, @intCast(t.i)) - @as(i64, @intCast(text.len));
+        if (t.spliced) |b| t.gpa.free(b);
+        t.spliced = buf;
+        t.input = buf;
+        t.i = 0;
     }
 
     pub fn next(t: *Tokenizer) Allocator.Error!Token {
@@ -241,7 +259,7 @@ pub const Tokenizer = struct {
 
     fn startTag(t: *Tokenizer, is_end: bool) void {
         t.is_end = is_end;
-        t.tag = .{ .name = "", .pos = @intCast(@min(t.lt, dom.no_pos - 1)) };
+        t.tag = .{ .name = "", .pos = @intCast(std.math.clamp(t.base + @as(i64, @intCast(t.lt)), 0, dom.no_pos - 1)) };
         t.buf.clearRetainingCapacity();
         t.attrs.clearRetainingCapacity();
         t.attr_name = "";

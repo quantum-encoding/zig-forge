@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Consuming Response body after getting a ReadableStream</title>
+<script>self.GLOBAL = { isWindow() { return true }, isWorker() { return false }, isShadowRealm() { return false } }</script>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="./response-stream-disturbed-util.js"></script>
+<div id=log></div>
+<script src="/fetch/api/response/response-stream-disturbed-4.any.js"></script>

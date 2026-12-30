@@ -296,6 +296,8 @@ pub const Browser = struct {
                     b.needs_layout = true;
                 },
                 .document => unreachable,
+                // Only scripts ask for these, and the window runs none.
+                .script, .data => {},
             }
         }
         if (b.needs_layout) try b.layout();

@@ -232,6 +232,7 @@ const TreeCase = struct {
     document: []const u8 = "",
     context: ?[]const u8 = null,
     script_on: bool = false,
+    script_off: bool = false,
 };
 
 /// Split a `.dat` file into its cases.
@@ -252,6 +253,7 @@ const Cases = struct {
         out.document = std.mem.trimEnd(u8, body[doc_at + 11 ..], "\n");
         const head = body[data_end..doc_at];
         out.script_on = std.mem.indexOf(u8, head, "\n#script-on") != null;
+        out.script_off = std.mem.indexOf(u8, head, "\n#script-off") != null;
         if (std.mem.indexOf(u8, head, "\n#document-fragment\n")) |i| {
             const line = head[i + 20 ..];
             out.context = line[0 .. std.mem.indexOfScalar(u8, line, '\n') orelse line.len];
@@ -279,6 +281,7 @@ fn dump(w: *std.Io.Writer, d: *const dom.Document, top: dom.NodeId, depth: usize
                     .html => "",
                     .svg => "svg ",
                     .math => "math ",
+                    .other => unreachable,
                 }, n.data });
                 const attrs = try testing.allocator.dupe(dom.Attr, n.attrs);
                 defer testing.allocator.free(attrs);
@@ -294,7 +297,7 @@ fn dump(w: *std.Io.Writer, d: *const dom.Document, top: dom.NodeId, depth: usize
                 }
                 try dump(w, d, id, depth + 1);
             },
-            .document, .fragment => unreachable,
+            .document, .fragment, .free => unreachable,
         }
     }
 }
@@ -312,6 +315,7 @@ fn attrPrefix(ns: dom.AttrNs) []const u8 {
         .xlink => "xlink ",
         .xml => "xml ",
         .xmlns => "xmlns ",
+        _ => unreachable,
     };
 }
 
@@ -335,37 +339,41 @@ test "web-platform-tests tree construction tests" {
         var cases: Cases = .{ .rest = try readFile(file_arena.allocator(), path) };
         while (cases.next()) |c| {
             // `selectedcontent` mirrors the chosen option, which happens after tree building.
-            if (c.script_on or std.mem.indexOf(u8, c.data, "<selectedcontent></button>") != null) {
+            if (std.mem.indexOf(u8, c.data, "<selectedcontent></button>") != null) {
                 skipped += 1;
                 continue;
             }
-            var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
-            defer arena_state.deinit();
-            const arena = arena_state.allocator();
-            var ctx: ?parser.Context = null;
-            if (c.context) |x| ctx = if (std.mem.startsWith(u8, x, "svg "))
-                .{ .ns = .svg, .name = x[4..] }
-            else if (std.mem.startsWith(u8, x, "math "))
-                .{ .ns = .math, .name = x[5..] }
-            else
-                .{ .name = x };
-            var input = try std.mem.replaceOwned(u8, arena, c.data, "\r\n", "\n");
-            input = try std.mem.replaceOwned(u8, arena, input, "\r", "\n");
-            const doc = try parser.parse(arena, testing.allocator, input, .{ .context = ctx });
-            var out: std.Io.Writer.Allocating = .init(arena);
-            const top = if (ctx != null) doc.get(dom.Document.root).first else dom.Document.root;
-            try dump(&out.writer, &doc, top, 0);
-            run += 1;
-            const got = std.mem.trimEnd(u8, out.written(), "\n");
-            if (!std.mem.eql(u8, got, c.document)) {
-                failed += 1;
-                if (failed <= 12) std.debug.print("---- {s}\n{s}\nwant\n{s}\ngot\n{s}\n", .{ f, c.data, c.document, got });
+            // A case that names neither holds with scripting on and off.
+            for ([_]bool{ false, true }) |scripting| {
+                if (if (scripting) c.script_off else c.script_on) continue;
+                var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+                defer arena_state.deinit();
+                const arena = arena_state.allocator();
+                var ctx: ?parser.Context = null;
+                if (c.context) |x| ctx = if (std.mem.startsWith(u8, x, "svg "))
+                    .{ .ns = .svg, .name = x[4..] }
+                else if (std.mem.startsWith(u8, x, "math "))
+                    .{ .ns = .math, .name = x[5..] }
+                else
+                    .{ .name = x };
+                var input = try std.mem.replaceOwned(u8, arena, c.data, "\r\n", "\n");
+                input = try std.mem.replaceOwned(u8, arena, input, "\r", "\n");
+                const doc = try parser.parse(arena, testing.allocator, input, .{ .context = ctx, .scripting = scripting });
+                var out: std.Io.Writer.Allocating = .init(arena);
+                const top = if (ctx != null) doc.get(dom.Document.root).first else dom.Document.root;
+                try dump(&out.writer, &doc, top, 0);
+                run += 1;
+                const got = std.mem.trimEnd(u8, out.written(), "\n");
+                if (!std.mem.eql(u8, got, c.document)) {
+                    failed += 1;
+                    if (failed <= 12) std.debug.print("---- {s}, scripting {}\n{s}\nwant\n{s}\ngot\n{s}\n", .{ f, scripting, c.data, c.document, got });
+                }
             }
         }
     }
-    std.debug.print("WPT tree construction: {d} run, {d} failed, {d} skipped (scripting on, selectedcontent mirroring)\n", .{ run, failed, skipped });
+    std.debug.print("WPT tree construction: {d} run, {d} failed, {d} skipped (selectedcontent mirroring)\n", .{ run, failed, skipped });
     try testing.expectEqual(@as(usize, 0), failed);
-    try testing.expect(run > 1940);
+    try testing.expect(run > 3870);
 }
 
 test "nesting is capped, however deep the markup" {

@@ -2316,10 +2316,41 @@ pub const Parser = struct {
         return prog;
     }
 
+    /// What follows a module's name: `with { type: "json" }`, which may be missing.
     fn request(p: *Parser, spec: *String) Error!u32 {
-        for (p.program.requests.items, 0..) |r, i| if (try string.eql(p.rt, r, spec)) return @intCast(i);
-        try p.program.requests.append(p.arena, spec);
+        const kind = if (try p.eatKw(.with)) try p.attributes() else null;
+        for (p.program.requests.items, 0..) |r, i| {
+            try p.rt.tick(1);
+            if ((r.kind == null) != (kind == null)) continue;
+            if (kind) |k| if (!try string.eql(p.rt, r.kind.?, k)) continue;
+            if (try string.eql(p.rt, r.spec, spec)) return @intCast(i);
+        }
+        try p.program.requests.append(p.arena, .{ .spec = spec, .kind = kind });
         return @intCast(p.program.requests.items.len - 1);
+    }
+
+    fn attributes(p: *Parser) Error!?*String {
+        try p.expect(.lbrace);
+        var kind: ?*String = null;
+        var seen: std.ArrayList(*String) = .empty;
+        while (p.tok.t != .rbrace) {
+            if (p.tok.t != .name and p.tok.t != .string) return p.unexpected();
+            const at = p.tok.start;
+            const key = try p.rt.internString(p.tok.str.?);
+            for (seen.items) |x| {
+                try p.rt.tick(1);
+                if (x == key) return p.fail(at, "Import attributes has a duplicate key '{f}'", .{p.rt.fmtStr(key)});
+            }
+            try seen.append(p.arena, key);
+            try p.advance();
+            try p.expect(.colon);
+            if (p.tok.t != .string) return p.unexpected();
+            if ((try key.view(p.rt)).eqlAscii("type")) kind = p.tok.str.? else p.program.unknown_attribute = true;
+            try p.advance();
+            if (p.tok.t != .rbrace) try p.expect(.comma);
+        }
+        try p.advance();
+        return kind;
     }
 
     fn fromClause(p: *Parser) Error!u32 {
@@ -2365,8 +2396,9 @@ pub const Parser = struct {
         const pos = p.tok.start;
         try p.advance();
         if (p.tok.t == .string) {
-            _ = try p.request(p.tok.str.?);
+            const spec = p.tok.str.?;
             try p.advance();
+            _ = try p.request(spec);
             try p.semicolon();
             return p.node(pos, .empty);
         }

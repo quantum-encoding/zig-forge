@@ -10,6 +10,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const core = @import("zbrowse_core");
 const fetch = @import("../net/fetch.zig");
+const command = @import("../script/command.zig");
+const Live = command.Live;
+const Asked = command.Asked;
 const onBigStack = @import("../bigstack.zig").run;
 const Url = core.url.Url;
 const Page = core.page.Page;
@@ -65,6 +68,15 @@ pub const Session = struct {
     origin: Url,
     address: []const u8,
     outcomes: std.ArrayList(Outcome) = .empty,
+    /// The window a page's scripts find. Null: scripts are off.
+    scripts: ?core.page.Options = null,
+    /// See `Live.steps`.
+    steps: []const []const u8 = &.{},
+    live: ?*Live = null,
+    /// What scripts may load. Only the tests ever set another.
+    rules: core.script_policy.Rules = core.script_policy.rules,
+    /// The target is one file; `root` is the folder it lies in.
+    single: bool = false,
 
     const workers = 6;
 
@@ -85,6 +97,8 @@ pub const Session = struct {
                 s.address = folder_origin ++ "/";
             } else {
                 s.root = std.fs.path.dirname(full) orelse return error.BadTarget;
+                s.single = true;
+                s.rules = .of(.file);
                 var out: std.ArrayList(u8) = .empty;
                 try out.appendSlice(a, folder_origin ++ "/");
                 for (std.fs.path.basename(full)) |c| {
@@ -128,7 +142,7 @@ pub const Session = struct {
 
     // ---- folders ----------------------------------------------------------------------------------
 
-    fn file(s: *Session, a: Allocator, root: []const u8, u: *const Url, kind: fetch.Kind) !fetch.Result {
+    pub fn file(s: *Session, a: Allocator, root: []const u8, u: *const Url, kind: fetch.Kind) !fetch.Result {
         const missing: fetch.Result = .{ .ok = .{ .status = 404, .url = try u.toString(a), .body = "" } };
         const path = try core.url.percentDecode(a, u.path);
         if (std.mem.indexOfScalar(u8, path, 0) != null or std.mem.indexOfScalar(u8, path, '\\') != null) return missing;
@@ -161,6 +175,7 @@ pub const Session = struct {
             .sheet => fetch.limits.sheet_bytes,
             .image => fetch.limits.image_bytes,
             .font => fetch.limits.font_bytes,
+            .script, .data => fetch.limits.answer_bytes,
         };
     }
 
@@ -181,6 +196,7 @@ pub const Session = struct {
             .{ ".js", "text/javascript" },            .{ ".mjs", "text/javascript" },          .{ ".svg", "image/svg+xml" },
             .{ ".png", "image/png" },                 .{ ".jpg", "image/jpeg" },               .{ ".jpeg", "image/jpeg" },
             .{ ".gif", "image/gif" },                 .{ ".webp", "image/webp" },              .{ ".avif", "image/avif" },
+            .{ ".json", "application/json" },         .{ ".wasm", "application/wasm" },
             .{ ".woff2", "font/woff2" },              .{ ".woff", "font/woff" },               .{ ".txt", "text/plain; charset=utf-8" },
         };
         inline for (map) |m| if (std.ascii.endsWithIgnoreCase(path, m[0])) return m[1];
@@ -211,25 +227,58 @@ pub const Session = struct {
                 if (d.body.len == 0) return error.NotLoaded;
                 const t = d.content_type;
                 if (t.len > 0 and std.ascii.findIgnoreCase(t, "html") == null) return error.NotAPage;
+                if (s.scripts) |o_| if (Live.load(s.gpa, s.io, s.fonts, .{ .url = d.url, .bytes = d.body, .content_type = d.content_type, .source = s.source() }, o_) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.NotAPage) |live| {
+                    s.live = live;
+                    live.steps = s.steps;
+                    return .{ .page = live.engine.page, .status = d.status };
+                };
                 const p = onBigStack(Page.init, .{ s.gpa, s.fonts, d.url, d.body, @as(?[]const u8, d.content_type) }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.NotAPage;
                 return .{ .page = p, .status = d.status };
             },
         }
     }
 
+    pub fn source(s: *const Session) core.script_policy.Source {
+        if (s.root != null) return if (s.single) .file else .folder;
+        return if (core.script_policy.isThisComputer(s.origin.host orelse "")) .this_computer else .elsewhere;
+    }
+
+    pub fn close(s: *Session, p: *Page) void {
+        if (s.live) |l| if (l.engine.page == p) {
+            s.live = null;
+            return l.deinit();
+        };
+        p.deinit();
+    }
+
+    fn place(s: *Session, p: *Page, o: core.page.Options) !void {
+        if (s.live) |l| if (l.engine.page == p) return l.layout(o);
+        try p.layout(o);
+    }
+
     /// Lay the page out, fetching what it wants until it wants nothing more.
     pub fn layout(s: *Session, p: *Page, o: core.page.Options) !void {
-        for (0..8) |_| {
-            try onBigStack(Page.layout, .{ p, o });
+        for (0..if (s.live == null) 8 else 256) |_| {
+            try onBigStack(place, .{ s, p, o });
             const wants = p.takeWants();
-            if (wants.len == 0) return;
-            const urls = try s.gpa.alloc(Ask, wants.len);
+            var asked: std.ArrayList(Asked) = .empty;
+            defer {
+                for (asked.items) |x| x.arena.deinit();
+                asked.deinit(s.gpa);
+            }
+            if (s.live) |l| if (l.engine.page == p) std.mem.swap(std.ArrayList(Asked), &asked, &l.asks);
+            if (wants.len + asked.items.len == 0) {
+                if (s.live) |l| if (l.engine.page == p) if (try onBigStack(Live.settle, .{l})) continue;
+                return;
+            }
+            const urls = try s.gpa.alloc(Ask, wants.len + asked.items.len);
             defer s.gpa.free(urls);
-            for (wants, urls) |w, *q| q.* = .{ .url = w.url, .kind = kindOf(w.kind) };
+            for (wants, urls[0..wants.len]) |w, *q| q.* = .{ .url = w.url, .kind = kindOf(w.kind) };
+            for (asked.items, urls[wants.len..]) |*x, *q| q.* = .{ .url = x.request.url, .kind = if (x.request.kind == .script) .script else .data, .request = &x.request, .page = &p.url };
             var arena = std.heap.ArenaAllocator.init(s.gpa);
             defer arena.deinit();
             const got = try s.all(arena.allocator(), urls);
-            for (wants, got) |w, *g| {
+            for (wants, got[0..wants.len]) |w, *g| {
                 var out: Outcome = .{ .url = w.url, .kind = kindOf(w.kind) };
                 switch (g.result) {
                     .failed => |f| out.failure = f,
@@ -247,9 +296,25 @@ pub const Session = struct {
                     out.undrawn = out.ok() and g.picture == null;
                     p.giveImage(w.url, g.picture);
                 }
+                if (s.live) |l| try l.arrived(w.url, out.ok() and !out.undrawn);
                 try s.outcomes.append(s.arena.allocator(), out);
             }
+            for (asked.items, got[wants.len..]) |*x, *g| {
+                switch (g.result) {
+                    // Refused before anything was sent. The page's console says why.
+                    .failed => |f| if (f != .canceled) try s.note(x.request.url, .{ .url = "", .kind = if (x.request.kind == .script) .script else .data, .failure = f }),
+                    .ok => |d| try s.note(x.request.url, .{ .url = "", .kind = if (x.request.kind == .script) .script else .data, .status = d.status }),
+                }
+                try onBigStack(core.script_engine.Engine.answer, .{ s.live.?.engine, x.request.id, &g.answer });
+            }
         }
+    }
+
+    fn note(s: *Session, url: []const u8, o: Outcome) !void {
+        const a = s.arena.allocator();
+        var own = o;
+        own.url = try a.dupe(u8, url);
+        try s.outcomes.append(a, own);
     }
 
     fn kindOf(k: core.page.Want.Kind) fetch.Kind {
@@ -260,8 +325,14 @@ pub const Session = struct {
         };
     }
 
-    pub const Ask = struct { url: []const u8, kind: fetch.Kind };
-    pub const Answer = struct { result: fetch.Result = .{ .failed = .canceled }, picture: ?core.image.Image = null };
+    pub const Ask = struct {
+        url: []const u8,
+        kind: fetch.Kind,
+        /// Of a script on `page`: answered by the rules for scripts.
+        request: ?*const core.script_host.Request = null,
+        page: *const Url = undefined,
+    };
+    pub const Answer = struct { result: fetch.Result = .{ .failed = .canceled }, picture: ?core.image.Image = null, answer: core.script_host.Answer = .{} };
 
     const Work = struct {
         s: *Session,
@@ -274,6 +345,10 @@ pub const Session = struct {
             while (true) {
                 const i = w.next.fetchAdd(1, .monotonic);
                 if (i >= w.asks.len) return;
+                if (w.asks[i].request) |r| {
+                    w.answers[i].answer = command.answer(w.s, worker, w.arenas[worker].allocator(), w.asks[i].page, r, &w.answers[i].result);
+                    continue;
+                }
                 w.answers[i].result = w.s.get(worker, w.arenas[worker].allocator(), w.asks[i].url, w.asks[i].kind);
                 if (w.asks[i].kind == .image and w.answers[i].result == .ok and w.answers[i].result.ok.status == 200)
                     w.answers[i].picture = core.decode.decode(w.s.gpa, w.answers[i].result.ok.body) catch null;
@@ -298,7 +373,11 @@ pub const Session = struct {
         for (threads) |t| if (t) |x| x.join();
         for (answers) |*x| if (x.result == .ok) {
             const d = &x.result.ok;
+            if (d.url.len + d.body.len == 0) continue;
             inline for (.{ "url", "body", "content_type", "disposition", "etag", "last_modified" }) |n| @field(d, n) = try a.dupe(u8, @field(d, n));
+        };
+        for (answers, asks) |*x, q| if (q.request != null) {
+            x.answer = try x.answer.copy(a);
         };
         return answers;
     }

@@ -3,7 +3,8 @@
 `zbrowse` is a small web browser in pure Zig: it fetches http and https pages, parses their HTML
 and CSS, lays them out and draws them, with an address bar, history, find, selection, zoom and
 dark mode. It runs in a window on macOS and, for
-coding agents, as commands without one. It does not run JavaScript.
+coding agents, as commands without one. The commands run a page's JavaScript with `--scripts`, on
+pages of this computer only; the window does not run any yet.
 
 ```sh
 zig build -Doptimize=ReleaseSafe
@@ -37,7 +38,9 @@ zbrowse check dist                                        # 5. until exit 0
   for a few hundred characters instead of a picture.
 - Go by the exit code: 0 fine, 1 found something, 2 wrong use, 3 did not load, **4 cannot be
   judged**. 4 is never a pass: the page is built by JavaScript or blank, and pictures of it carry a
-  red stamp. Use a real browser for it.
+  red stamp. Try again with `--scripts`; if it is still 4, use a real browser.
+- `--scripts` runs the page's JavaScript, and `--do "click #save"`, `--do "type hello"` and the like
+  then act as a user would. The console and errors nobody caught are printed.
 - Errors fail the check and warnings do so with `--strict`. **Notes never do**: small labels, a
   deck of slides in one place, an address hidden by Cloudflare. Faults of one kind on elements made
   alike share a line, `x12` being how many.
@@ -54,7 +57,7 @@ zbrowse check dist                                        # 5. until exit 0
 | static HTML, Astro, Hugo, Eleventy | yes |
 | Next.js, SvelteKit, Nuxt, rendered on the server or exported | yes, as it is before scripts run |
 | Astro islands with `client:only` | the page yes; the islands are blank and counted in a note |
-| single-page apps (Vite with React, Svelte or Vue) | no: exit 4 |
+| single-page apps (Vite with React or Svelte) | with `--scripts`; without it no: exit 4 |
 
 What it may reach: the address you name may be local, and only that exact origin. Everything
 embedded, and every redirect, must be on it or on the public web. A folder is read inside the
@@ -88,6 +91,7 @@ keep to sites you trust.
 | `src/image` | PNG, JPEG (baseline, progressive), GIF (first frame) |
 | `src/page.zig` | bytes in, display list out; says which sheets and pictures it wants |
 | `src/net` | fetching rules, in-memory cache, background threads |
+| `src/script` | what scripts see: DOM, events, timers, modules, `fetch`; the engine is `../zig_js` |
 | `src/ui`, `src/main.zig` | the browser and its bar |
 | `src/agent` | `shot`, `check`, `tree`, `diff` |
 
@@ -114,18 +118,79 @@ bytes, so they can become separate processes. A Zigix port needs a zwin backend 
 
 Not done: the parsers run in the same process as everything else, without a sandbox.
 
+## Scripts
+
+Off by default. `--scripts` turns them on for `shot`, `check` and `tree`, and then only for a page
+from a folder or from a server on this computer: until pages run in a sandbox, nothing from the web
+runs, whatever the switch says.
+
+What works, tested with production builds of React 19 with React Router and Zustand, Svelte 5,
+React's own server rendering and SvelteKit 3 (`testdata/frameworks`):
+
+- the DOM: elements, text, attributes, classes, styles, `innerHTML`, templates, fragments, live
+  collections, ranges and the selection, tree walkers, `DOMParser` for HTML, mutation, resize and
+  intersection observers, custom elements;
+- events with capture and bubbling, clicks, keys, input, focus, forms and their validation, dialogs,
+  the history API and `popstate`;
+- timers, animation frames, `requestIdleCallback`, promises and microtasks in the HTML standard's
+  order; `MessageChannel`, `structuredClone`, `AbortController`;
+- scripts inline and from files, `async`, `defer`, modules, `import()`, import maps, `integrity`;
+- `fetch` with streams, `XMLHttpRequest`, `FormData`, `Blob`, `FileReader`, object URLs, `URL`,
+  `TextEncoder`, with the same-origin policy, CORS and preflights;
+- sizes, scrolling of the page and of boxes in it, computed styles, `matchMedia`, `insertRule` for
+  CSS written by scripts.
+
+Two refusals are stricter than in other browsers, each one value in `src/script/policy.zig`:
+
+- scripts are loaded only from the page's own origin, so none come from a CDN;
+- a page cannot reach any other port of this computer, not even where CORS would let it.
+
+Limits for each page: 256 MiB of script memory, a time limit for each task and for all of them, a
+limit on nested calls, and limits on requests, timers, nodes and what is written to the console. A
+page that breaks one loses its scripts and stays readable. Scripts reach no programs, and these files:
+
+- with a folder as the target, all of it is one origin: scripts on its pages can read every file in
+  it that is not hidden, and send what they read to the public web;
+- with a single file as the target, scripts can read no other file. Scripts, styles and pictures
+  beside the page still load. A build that fetches its own data needs its folder as the target.
+
+Not there: cookies, `localStorage`, `sessionStorage`, IndexedDB; workers, frames, WebSocket,
+EventSource; canvas, audio and video;
+shadow DOM, `ElementInternals` and customized built-in elements; XML documents; CSS
+modules; writable and transform streams, bodies sent as a stream; `contenteditable`; forms sent with
+POST; `crypto.subtle`; synchronous `XMLHttpRequest`. Boxes
+scroll from scripts, at once and without a smooth way there. `Element.animate` keeps time and tells when it is done, but
+the steps in between are not drawn, and neither are CSS transitions. Text a script gives to
+`document.write` is read when that script has ended, and ignored once the page is complete.
+A form finds its fields by name (`form.email`), but its own properties come first: a field called
+`action` is `form.elements.action`. Files get into a file field only from
+scripts, through `DataTransfer`.
+`pattern` is read with the `u` flag, as the engine has no `v`. `MutationObserver` is not told of what the parser adds. `getComputedStyle` knows no
+pseudo-elements. Text is UTF-8, so half a surrogate pair cannot be stored in the document.
+
 ## Tests
 
-Public data (`testdata/README.md`): html5lib tokenizer tests, resvg's
-SVG files with their pictures, Google's Brotli files, fontTools' reading of web fonts, web-platform-tests tree
-construction and URLs, css-parsing-tests, PngSuite, Pillow's decoding of PNG, JPEG, GIF and WebP. Layout positions worked out
+Public data (`testdata/README.md`): html5lib tokenizer tests, web-platform-tests for tree
+construction and URLs, resvg's SVG files with their pictures, Google's Brotli files, fontTools'
+reading of web fonts, css-parsing-tests, PngSuite, Pillow's decoding of PNG, JPEG, GIF and WebP. Layout positions worked out
 by hand. A hostile loopback server: silence, a drip, endless bodies and headers, redirect loops and
 redirects to `file:`, truncation, a gzip bomb, local addresses in disguise. Damaged pages through
-every stage. `goldens/` locks drift only; it does not say the picture is right.
+every stage. Every property and method a script can reach, called on every kind of object with missing,
+huge, odd and hostile arguments, while the tree is changed and memory collected underneath
+(`src/script/surface.js`; `-Dfilter=member -Drounds=6000 -Dseed=9` for longer, `-Dtrace` names each
+call). Pages of random markup whose scripts change the tree from inside of everything that calls them
+back (`src/script/hostile_tests.js`; `-Dfilter="random calls" -Drounds=5000 -Dseed=9`). `goldens/` locks drift only; it does not say the picture is right.
+
+For scripts, 3,175 files of web-platform-tests on the DOM, events, timers, modules, forms, history,
+`fetch` and more: 1,558 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
+`zig build wpt` runs them alone, `-Dwpt=dom/events/` some of them with what fails, `-Dupdate-wpt`
+rewrites the list (`testdata/wpt/README.md`).
 
 ## What it does not do
 
-JavaScript, forms, cookies, downloads, AVIF pictures, web fonts with CFF
+JavaScript of pages from the web (see Scripts), cookies, downloads, AVIF pictures, web fonts with CFF
 outlines (`.otf`) and font axes other than weight, SVG filters and text on a path,
 animations (drawn as they start), columns, subgrid, 3D perspective, right-to-left and shaped scripts (Arabic,
-Hindi), colour emoji, and the multi-byte Asian encodings other than Unicode.
+Hindi), colour emoji, and the multi-byte Asian encodings other than Unicode. A `select` with
+`multiple` or `size` shows one line, sliders and colour and date fields look like text fields, and
+outlines are drawn only on pages whose scripts run.

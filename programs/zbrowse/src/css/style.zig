@@ -121,12 +121,22 @@ pub const Container = enum {
 pub const Sizes = std.AutoHashMapUnmanaged(NodeId, [2]f32);
 pub const no_sizes: Sizes = .empty;
 
+pub const Outline = struct {
+    width: f32 = 3,
+    /// `auto` is the browser's own focus ring.
+    style: Kw = .none,
+    /// Null where the page leaves it to the browser: the ring's colour for `auto`, else the text's.
+    color: ?Color = null,
+    offset: f32 = 0,
+};
+
 pub const Style = struct {
     // Inherited.
     font_size: f32 = 16,
     color: Color = Color.black,
     line_height: LineHeight = .normal,
     visibility: Kw = .visible,
+    pointer_events: Kw = .auto,
     families: []const []const u8 = &.{"serif"},
     weight: u16 = 400,
     italic: bool = false,
@@ -160,6 +170,8 @@ pub const Style = struct {
     underline_offset: ?f32 = null,
     vars: ?*const Vars = null,
     text_shadows: []const Shadow = &.{},
+    /// What a chosen checkbox or radio button is filled with; null for the browser's own colour.
+    accent: ?Color = null,
     ink: *const Ink = &Ink.initial,
 
     // Not inherited.
@@ -217,6 +229,9 @@ pub const Style = struct {
     grid_column_flow: bool = false,
     grid_row: [2]props.Line = .{ .auto, .auto },
     grid_column: [2]props.Line = .{ .auto, .auto },
+    outline: Outline = .{},
+    /// Form controls look as the browser draws them, not only as the page's rules say.
+    native: bool = true,
     object_fit: Kw = .fill,
     object_pos: [2]Length = .{ .{ .pct = 0.5 }, .{ .pct = 0.5 } },
     masks: []const Layer = &.{},
@@ -275,10 +290,10 @@ pub const Style = struct {
 };
 
 const inherited_fields = .{
-    "font_size",      "color",       "line_height",   "visibility",  "families",     "weight",         "italic",      "face",
+    "font_size",      "color",       "line_height",   "visibility",  "pointer_events", "families",     "weight",         "italic",      "face",
     "small_caps",     "text_align",  "text_transform", "text_indent", "letter_spacing", "word_spacing", "white_space",
     "break_words",    "break_all",   "list_type",     "list_string", "list_inside",  "collapse",       "spacing_x",
-    "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "decoration_thick", "decoration_style", "underline_offset", "vars", "text_shadows", "ink",
+    "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "decoration_thick", "decoration_style", "underline_offset", "vars", "text_shadows", "accent", "ink",
 };
 
 /// Custom properties an element sets, on top of those it inherits.
@@ -286,7 +301,7 @@ pub const Vars = struct {
     parent: ?*const Vars,
     map: std.StringHashMapUnmanaged(?[]const u8) = .empty,
 
-    fn get(v: ?*const Vars, name: []const u8) ?[]const u8 {
+    pub fn get(v: ?*const Vars, name: []const u8) ?[]const u8 {
         var at = v;
         while (at) |x| : (at = x.parent) if (x.map.get(name)) |r| return r;
         return null;
@@ -465,7 +480,7 @@ const Engine = struct {
     }
 
     fn collect(e: *Engine, ix: *const Index, origin: Origin, id: NodeId) Allocator.Error!void {
-        const info = &e.m.info[id];
+        const info = &e.m.info.?[id];
         if (info.id.len > 0) if (ix.by_id.get(info.id)) |l| try e.test_(ix, l.items, origin, id);
         for (info.classes, 0..) |c, i| {
             // A class written twice must not be tested twice.
@@ -1347,6 +1362,7 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .clear => s.clear = from.clear,
         .box_sizing => s.border_box = from.border_box,
         .visibility => s.visibility = from.visibility,
+        .pointer_events => s.pointer_events = from.pointer_events,
         .opacity => s.opacity = from.opacity,
         .overflow_x => s.overflow_x = from.overflow_x,
         .overflow_y => s.overflow_y = from.overflow_y,
@@ -1435,7 +1451,12 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .grid_column_end => s.grid_column[1] = from.grid_column[1],
         .object_fit => s.object_fit = from.object_fit,
         .object_position => s.object_pos = from.object_pos,
-        .outline_style => {},
+        .outline_width => s.outline.width = from.outline.width,
+        .outline_style => s.outline.style = from.outline.style,
+        .outline_color => s.outline.color = from.outline.color,
+        .outline_offset => s.outline.offset = from.outline.offset,
+        .appearance => s.native = from.native,
+        .accent_color => s.accent = from.accent,
         .box_shadow => s.shadows = from.shadows,
         .text_shadow => s.text_shadows = from.text_shadows,
         .filter => s.filters = from.filters,
@@ -1475,6 +1496,7 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .clear => s.clear = kwOf(v, .none),
         .box_sizing => s.border_box = kwOf(v, .content_box) == .border_box,
         .visibility => s.visibility = kwOf(v, .visible),
+        .pointer_events => s.pointer_events = kwOf(v, .auto),
         .opacity => s.opacity = std.math.clamp(if (v.* == .num) v.num else 1, 0, 1),
         .overflow_x => s.overflow_x = kwOf(v, .visible),
         .overflow_y => s.overflow_y = kwOf(v, .visible),
@@ -1579,7 +1601,12 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .object_position => if (v.* == .place) {
             s.object_pos = v.place;
         },
-        .outline_style => {},
+        .outline_width => s.outline.width = borderWidth(v, ctx),
+        .outline_style => s.outline.style = kwOf(v, .none),
+        .outline_color => s.outline.color = if (v.* == .color) colorOf(v) orelse s.color else null,
+        .outline_offset => s.outline.offset = pxOf(v, ctx, 0),
+        .appearance => s.native = kwOf(v, .auto) != .none,
+        .accent_color => s.accent = if (v.* == .color) colorOf(v) orelse s.color else null,
         // Need memory of their own; `Engine.compute` fills them in.
         .box_shadow, .text_shadow => {},
         .filter => s.filters = if (v.* == .filters) v.filters else &.{},

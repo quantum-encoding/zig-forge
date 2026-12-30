@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Form controls</title>
+<style>
+body { font: 16px/1.5 sans-serif; margin: 16px; color: #1f2937; background: #fff }
+p { margin: 0 0 10px }
+.own input, .own select { padding: 6px 9px; border: 1px solid #94a3b8; border-radius: 6px; background: #fff; font: inherit }
+.big input { width: 26px; height: 26px }
+.green { accent-color: #15803d } .yellow { accent-color: #fde047 }
+.none input { appearance: none; width: 18px; height: 18px; border: 2px solid #7c3aed; border-radius: 5px; margin: 0 6px 0 0; vertical-align: middle }
+.none input:checked { background: #7c3aed }
+.none select { appearance: none; border: 1px solid #7c3aed; border-radius: 5px; padding: 4px 10px; background: #f5f3ff; font: inherit }
+</style>
+<p>Plain: <input type="checkbox"> <input type="checkbox" checked> <input type="radio" name="a"> <input type="radio" name="a" checked> <select><option>One<option>Twenty-three</select></p>
+<p>Disabled: <input type="checkbox" disabled> <input type="checkbox" checked disabled> <input type="radio" disabled> <input type="radio" checked disabled> <select disabled><option>One</select> <button disabled>Save</button> <input disabled value="Text" size="6"></p>
+<fieldset disabled><legend>Off together <input type="checkbox" checked></legend><input type="checkbox" checked> <input type="radio" checked> <button>Save</button></fieldset>
+<p class="own">Own padding: <input type="checkbox"> <input type="checkbox" checked> <input type="radio" name="b"> <input type="radio" name="b" checked> <select><option>One<option>Two</select></p>
+<p class="big">Large: <input type="checkbox"> <input type="checkbox" checked> <input type="radio" name="c"> <input type="radio" name="c" checked></p>
+<p>Accent: <input type="checkbox" checked class="green"> <input type="radio" checked class="green"> <input type="checkbox" checked class="yellow"> <input type="radio" checked class="yellow"></p>
+<p class="none">Drawn by the page: <input type="checkbox"><input type="checkbox" checked><select><option>One</select></p>
+<p><select style="width: 90px"><option>A name too long for its box</select></p>
+</html>

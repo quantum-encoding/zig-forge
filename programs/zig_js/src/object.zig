@@ -295,7 +295,28 @@ pub const Host = struct {
 };
 pub const HostClass = struct {
     name: []const u8,
+    /// The object dies. Runs inside a collection, or while the engine is destroyed.
     finalize: ?*const fn (ptr: ?*anyopaque) void = null,
+    /// `visit` everything `ptr` keeps alive. Runs inside a collection: it may not allocate.
+    trace: ?*const fn (ptr: ?*anyopaque, h: *heap.Heap) void = null,
+    exotic: ?*const Exotic = null,
+};
+
+/// Properties an object answers for itself, such as the elements of a live list. They come
+/// before stored ones of the same name; what a hook declines is an ordinary property.
+/// Results must be rooted, as everything the engine hands out is.
+pub const Exotic = struct {
+    get_own: *const fn (rt: *Runtime, o: *Object, key: Key) Error!?Prop,
+    /// Assign or define a value. False refuses it, null declines. Without a hook, properties that
+    /// `get_own` reports cannot be written or redefined.
+    set: ?*const fn (rt: *Runtime, o: *Object, key: Key, value: Value) Error!?bool = null,
+    /// False refuses, null declines. Without a hook what `get_own` reports cannot be deleted.
+    delete: ?*const fn (rt: *Runtime, o: *Object, key: Key) Error!?bool = null,
+    /// Names that `get_own` reports do not stop an assignment, as Web IDL has it for the names of a
+    /// collection: an object that inherits from it gets a property of its own.
+    names_give_way: bool = false,
+    /// Append the keys, rooted. They are listed before stored ones.
+    keys: *const fn (rt: *Runtime, o: *Object, out: *std.ArrayList(Key)) Error!void,
 };
 
 pub const Data = union(enum) {
@@ -415,7 +436,9 @@ pub const Object = struct {
         /// Class constructors cannot be called without `new`.
         class_constructor: bool = false,
         derived: bool = false,
-        _: u8 = 0,
+        /// `preventExtensions` is refused, as for a window's `location`.
+        stays_extensible: bool = false,
+        _: u7 = 0,
     };
 
     pub fn create(rt: *Runtime, proto: ?*Object, data: Data) Error!*Object {
@@ -590,6 +613,10 @@ pub const Object = struct {
         return o.rawPut(rt, key, .{ .accessor = a }, at);
     }
 
+    fn exotic(o: *const Object) ?*const Exotic {
+        return if (o.data == .host) o.data.host.tag.exotic else null;
+    }
+
     // [[GetOwnProperty]] ------------------------------------------------------------------
 
     pub fn getOwn(o: *Object, rt: *Runtime, key: Key) Error!?Prop {
@@ -620,6 +647,7 @@ pub const Object = struct {
                 return .{ .value = m.env.slots[slot], .attr = it.attr };
             },
             .namespace => |m| return module.namespaceGetOwn(rt, m, o, key),
+            .host => |h| if (h.tag.exotic) |x| if (try x.get_own(rt, o, key)) |p| return p,
             else => {},
         }
         return itemProp(o.rawGet(key) orelse return null);
@@ -639,7 +667,7 @@ pub const Object = struct {
                 .proxy => return proxy.get(rt, o, key, receiver),
                 .typed_array => |t| if (try typed.numericKey(rt, key)) |idx|
                     return (try typed.getElement(rt, t, idx)) orelse .undefined,
-                .array, .string, .mapped_arguments, .namespace => if (try o.getOwnNoProxy(rt, key)) |p| {
+                .array, .string, .mapped_arguments, .namespace, .host => if (try o.getOwnNoProxy(rt, key)) |p| {
                     if (p.attr.accessor) return callGetter(rt, p.get, receiver);
                     try rt.rootValue(p.value);
                     return p.value;
@@ -697,7 +725,7 @@ pub const Object = struct {
     pub fn setWith(start: *Object, rt: *Runtime, key: Key, value: Value, receiver: Value) Error!bool {
         // The common case: an existing writable data property of an ordinary receiver.
         if (receiver == .object and receiver.object == start) switch (start.data) {
-            .proxy, .typed_array, .namespace, .mapped_arguments, .string => {},
+            .proxy, .typed_array, .namespace, .mapped_arguments, .string, .host => {},
             else => switch (key) {
                 .index => |i| if (i < start.elements.items.len and start.elements.items[i] != .empty) {
                     start.elements.items[i] = value;
@@ -712,6 +740,8 @@ pub const Object = struct {
                 },
             },
         };
+        if (receiver == .object and receiver.object == start) if (start.exotic()) |x| if (x.set) |f|
+            if (try f(rt, start, key, value)) |ok| return ok;
         var o = start;
         while (true) {
             switch (o.data) {
@@ -726,7 +756,8 @@ pub const Object = struct {
                 .namespace => return false,
                 else => {},
             }
-            if (try o.getOwnNoProxy(rt, key)) |p| {
+            const gives_way = key != .index and if (o.exotic()) |x| x.names_give_way else false;
+            if (if (gives_way) if (o.rawGet(key)) |it| itemProp(it) else null else try o.getOwnNoProxy(rt, key)) |p| {
                 if (p.attr.accessor) {
                     const f = p.set orelse return false;
                     _ = try rt.call(.{ .object = f }, receiver, &.{value});
@@ -781,6 +812,13 @@ pub const Object = struct {
                 return true;
             },
             .namespace => |m| return module.namespaceDefine(rt, m, o, key, d),
+            .host => |h| if (h.tag.exotic) |x| {
+                if (d.isAccessor()) {
+                    if (try x.get_own(rt, o, key) != null) return false;
+                } else if (x.set) |f| {
+                    if (try f(rt, o, key, d.value orelse .undefined)) |ok| return ok;
+                } else if (try x.get_own(rt, o, key) != null) return false;
+            },
             else => {},
         }
         return o.ordinaryDefine(rt, key, d);
@@ -889,6 +927,11 @@ pub const Object = struct {
             .proxy => return proxy.delete(rt, o, key),
             .typed_array => |t| if (try typed.numericKey(rt, key)) |idx| return !typed.validIndex(t, idx),
             .namespace => |m| return module.namespaceDelete(rt, m, o, key),
+            .host => |h| if (h.tag.exotic) |x| {
+                if (x.delete) |f| {
+                    if (try f(rt, o, key)) |ok| return ok;
+                } else if (try x.get_own(rt, o, key) != null) return false;
+            },
             else => {},
         }
         const p = (try o.getOwnNoProxy(rt, key)) orelse return true;
@@ -912,6 +955,7 @@ pub const Object = struct {
         if (o.data == .namespace) {
             try module.namespaceKeys(rt, o.data.namespace, &out);
         }
+        if (o.exotic()) |x| try x.keys(rt, o, &out);
         const virtual: usize = switch (o.data) {
             .string => |s| s.len,
             .typed_array => |t| typed.length(t) orelse 0,
@@ -984,7 +1028,7 @@ pub const Object = struct {
 
     pub fn preventExtensions(o: *Object, rt: *Runtime) Error!bool {
         if (o.data == .proxy) return proxy.preventExtensions(rt, o);
-        if (o.data == .typed_array and !typed.isFixedLength(o.data.typed_array)) return false;
+        if (o.data == .typed_array and !typed.isFixedLength(o.data.typed_array) or o.flags.stays_extensible) return false;
         o.flags.extensible = false;
         return true;
     }
@@ -1038,7 +1082,8 @@ pub const Object = struct {
             while (it.next()) |x| h.visitValue(x.value);
         }
         switch (o.data) {
-            .ordinary, .array, .arguments, .boolean, .number, .date, .array_buffer, .host => {},
+            .ordinary, .array, .arguments, .boolean, .number, .date, .array_buffer => {},
+            .host => |x| if (x.tag.trace) |f| f(x.ptr, h),
             .err => |e| if (e.source) |x| h.visit(&x.cell),
             // Weak containers are finished by trace.weak.
             .weak_set, .weak_ref => {},

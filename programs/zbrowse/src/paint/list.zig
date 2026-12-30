@@ -59,6 +59,17 @@ pub const Text = struct {
     generated: bool = false,
 };
 
+/// What the browser draws of a form control by itself.
+pub const Control = struct {
+    kind: enum { check, radio, arrow },
+    state: enum { off, on, mixed } = .off,
+    disabled: bool = false,
+    dark: bool = false,
+    accent: ?Color = null,
+    /// The colour of the arrow.
+    ink: Color = Color.black,
+};
+
 pub const Border = struct {
     widths: [4]f32,
     colors: [4]Color,
@@ -125,7 +136,7 @@ pub const Item = struct {
         image: struct { node: dom.NodeId, fit: props.Kw, radius: Radii, pos: [2]values.Length = .{ .{ .pct = 0.5 }, .{ .pct = 0.5 } } },
         /// An `svg` element of the page.
         svg: struct { node: dom.NodeId, style: *const Style },
-        checkbox: struct { round: bool, checked: bool },
+        control: Control,
         /// Nothing to draw; a link's box, for the mouse.
         hit,
         push: u32,
@@ -223,6 +234,8 @@ const Builder = struct {
     t: *const box.Tree,
     doc: *const dom.Document,
     fonts: *const text.Fonts,
+    /// The browser's own colours are the dark ones.
+    dark: bool = false,
     items: std.ArrayList(Item) = .empty,
     /// Sorted by owner, then by the order they paint in.
     owned: std.ArrayList(Positioned) = .empty,
@@ -437,7 +450,14 @@ const Builder = struct {
         const n = b.t.get(id);
         const s = n.style;
         if (n.anonymous or n.kind == .text or n.kind == .column) return;
-        const r: Rect = .{ .x = x, .y = y + n.caption_top, .w = n.w, .h = n.h - n.caption_top - n.caption_bottom };
+        var r: Rect = .{ .x = x, .y = y + n.caption_top, .w = n.w, .h = n.h - n.caption_top - n.caption_bottom };
+        const legend = b.legendOf(n);
+        if (legend) |l| {
+            // The upper border runs through the middle of the legend.
+            const down = @max(0, (l.h - n.border[0]) / 2);
+            r.y += down;
+            r.h -= down;
+        }
         const visible = s.visibility == .visible;
         if (visible and n.node != b.canvas_from) {
             const f: Frame = .{ .border = r, .widths = n.border, .padding = n.padding, .radius = radii(s, r.w, r.h) };
@@ -450,9 +470,45 @@ const Builder = struct {
                 try b.pop(whole);
             } else try b.boxPaint(s, &f, n.node);
         }
-        if (visible) try b.borders(n, s, r);
-        if (n.node != dom.none and b.doc.isHtml(n.node, .a) and b.doc.attr(n.node, "href") != null) try b.add(r, .hit, n.node);
+        if (legend) |l| {
+            if (visible) try b.bordersAround(n, s, r, .{ .x = x + l.x, .y = y + l.y, .w = l.w, .h = l.h });
+        } else if (visible) try b.borders(n, s, r);
+        if (visible and n.kind == .block and s.native and !n.pseudo and n.node != dom.none and b.doc.isHtml(n.node, .select) and b.doc.attr(n.node, "multiple") == null) {
+            const room = box.menu_room[1];
+            const in: Rect = .{ .x = r.x + r.w - n.border[1] - room, .y = r.y + n.border[0], .w = room, .h = r.h - n.border[0] - n.border[2] };
+            if (in.h > 0 and r.w > room) try b.add(in, .{ .control = .{ .kind = .arrow, .disabled = b.doc.isDisabled(n.node), .dark = b.dark, .ink = s.color } }, n.node);
+        }
+        if (visible) try b.outline(s, r, n.node);
+        // With scripts, anything may be waiting for a click.
+        if (n.node != dom.none and visible and (b.doc.heap != null or b.doc.isHtml(n.node, .a) and b.doc.attr(n.node, "href") != null)) try b.add(r, .hit, n.node);
         if (n.has_marker and visible) try b.marker(n, x, y);
+    }
+
+    /// The box of the legend on the border of a fieldset, relative to the fieldset.
+    fn legendOf(b: *const Builder, n: *const box.Box) ?Rect {
+        if (n.first == none or !b.t.get(n.first).legend) return null;
+        const holder = b.t.get(n.first);
+        if (holder.first == none) return null;
+        const l = b.t.get(holder.first);
+        return .{ .x = holder.x + l.x, .y = holder.y + l.y, .w = l.w, .h = l.h };
+    }
+
+    /// The borders with a gap where `gap` stands: what lies left of it, right of it and below.
+    fn bordersAround(b: *Builder, n: *const box.Box, s: *const Style, r: Rect, gap: Rect) Allocator.Error!void {
+        const end = r.y + r.h;
+        const under = gap.y + gap.h;
+        const saved = b.clip;
+        defer b.clip = saved;
+        for ([_]Rect{
+            .{ .x = r.x, .y = r.y, .w = gap.x - r.x, .h = r.h },
+            .{ .x = gap.x + gap.w, .y = r.y, .w = r.x + r.w - gap.x - gap.w, .h = r.h },
+            .{ .x = gap.x, .y = under, .w = gap.w, .h = end - under },
+        }) |part| {
+            if (part.w <= 0 or part.h <= 0) continue;
+            try b.clips.append(b.gpa, .{ .parent = saved, .rect = part });
+            b.clip = @intCast(b.clips.items.len - 1);
+            try b.borders(n, s, r);
+        }
     }
 
     fn boxPaint(b: *Builder, s: *const Style, f: *const Frame, node: dom.NodeId) Allocator.Error!void {
@@ -533,6 +589,30 @@ const Builder = struct {
             .space_extra = f.space_extra + s.word_spacing,
             .generated = true,
         } }, dom.none);
+    }
+
+    /// The outline of a box, which takes no room and does not make the page any larger. Only pages
+    /// with scripts have a focus to show.
+    fn outline(b: *Builder, s: *const Style, r: Rect, node: dom.NodeId) Allocator.Error!void {
+        const o = s.outline;
+        if (b.doc.heap == null or o.style == .none or r.w <= 0 or r.h <= 0) return;
+        const auto = o.style == .auto;
+        const width = if (auto) @max(2, o.width) else o.width;
+        const color = o.color orelse if (auto) (if (b.dark) Color.hex(0x99c8ff) else Color.hex(0x005fcc)) else s.color;
+        if (width <= 0 or color.a == 0) return;
+        // The browser's ring lies half on the box's own edge.
+        const by = width + @max(if (auto) o.offset - 1 else o.offset, -@min(r.w, r.h) / 2);
+        const e = try b.arena.create(Border);
+        e.* = .{ .widths = @splat(width), .colors = @splat(color), .styles = @splat(if (auto) .solid else o.style), .radius = radii(s, r.w, r.h) };
+        for (&e.radius) |*c| for (c) |*v| {
+            if (v.* > 0) v.* = @max(0, v.* + by);
+        };
+        const c = b.clips.items[b.clip];
+        const size = [2]f32{ b.right, b.bottom };
+        try b.add(grown(r, by), .{ .border = e }, node);
+        b.clips.items[b.clip].content_w = c.content_w;
+        b.clips.items[b.clip].content_h = c.content_h;
+        b.right, b.bottom = size;
     }
 
     fn borders(b: *Builder, n: *const box.Box, s: *const Style, r: Rect) Allocator.Error!void {
@@ -1000,6 +1080,7 @@ const Builder = struct {
                     if (!f.starts) edge.border[3] = 0;
                     if (!f.ends) edge.border[1] = 0;
                     try b.borders(&edge, s, r);
+                    try b.outline(s, r, n.node);
                 },
                 .text => {
                     if (s.visibility != .visible) continue;
@@ -1060,6 +1141,10 @@ const Builder = struct {
         return false;
     }
 
+    fn mixed(d: *const dom.Document, id: dom.NodeId) bool {
+        return if (d.controls.get(id)) |c| c.indeterminate else false;
+    }
+
     fn replaced(b: *Builder, id: BoxId, x: f32, y: f32) Allocator.Error!void {
         const n = b.t.get(id);
         if (n.style.visibility != .visible or n.node == dom.none) return;
@@ -1077,7 +1162,13 @@ const Builder = struct {
             const kind = b.doc.attr(n.node, "type") orelse "";
             const round = std.ascii.eqlIgnoreCase(kind, "radio");
             if (round or std.ascii.eqlIgnoreCase(kind, "checkbox")) {
-                return b.add(r, .{ .checkbox = .{ .round = round, .checked = b.doc.attr(n.node, "checked") != null } }, n.node);
+                return b.add(r, .{ .control = .{
+                    .kind = if (round) .radio else .check,
+                    .state = if (!round and mixed(b.doc, n.node)) .mixed else if (b.doc.isChecked(n.node)) .on else .off,
+                    .disabled = b.doc.isDisabled(n.node),
+                    .dark = b.dark,
+                    .accent = n.style.accent,
+                } }, n.node);
             }
         }
         if (n.text.len > 0) {
@@ -1125,8 +1216,8 @@ pub fn offsetOf(x: *const box.Box, parent: *const box.Box) [2]f32 {
 }
 
 /// Build the display list of a laid-out page. Its memory comes from `arena`.
-pub fn build(arena: Allocator, gpa: Allocator, t: *const box.Tree, doc: *const dom.Document, fonts: *const text.Fonts, width: f32) Allocator.Error!List {
-    var b: Builder = .{ .arena = arena, .gpa = gpa, .t = t, .doc = doc, .fonts = fonts };
+pub fn build(arena: Allocator, gpa: Allocator, t: *const box.Tree, doc: *const dom.Document, fonts: *const text.Fonts, width: f32, dark: bool) Allocator.Error!List {
+    var b: Builder = .{ .arena = arena, .gpa = gpa, .t = t, .doc = doc, .fonts = fonts, .dark = dark };
     defer b.items.deinit(gpa);
     defer b.clips.deinit(gpa);
     defer b.groups.deinit(gpa);

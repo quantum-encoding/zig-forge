@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Fetch API: keepalive handling</title>
+<meta name="timeout" content="long">
+<script>self.GLOBAL = { isWindow() { return true }, isWorker() { return false }, isShadowRealm() { return false } }</script>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="/common/utils.js"></script>
+<script src="/common/get-host-info.sub.js"></script>
+<script src="../resources/keepalive-helper.js"></script>
+<script src="../resources/utils.js"></script>
+<div id=log></div>
+<script src="/fetch/api/cors/cors-keepalive.any.js"></script>

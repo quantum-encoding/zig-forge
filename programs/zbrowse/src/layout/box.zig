@@ -15,6 +15,9 @@ const Kw = props.Kw;
 pub const BoxId = u32;
 pub const none: BoxId = std.math.maxInt(BoxId);
 
+/// Room before and behind the words of a drop-down list, the arrow's included.
+pub const menu_room = [2]f32{ 4, 20 };
+
 pub const Kind = enum(u8) {
     /// A block container: holds either block-level boxes or inline content, never both.
     block,
@@ -52,6 +55,8 @@ pub const Box = struct {
     text: []const u8 = "",
     /// The list marker is drawn outside, left of the first line.
     has_marker: bool = false,
+    /// The `legend` that stands on the border of its `fieldset`, in a box that holds it.
+    legend: bool = false,
     /// A `::before` or `::after` box; `node` is the element it belongs to.
     pseudo: bool = false,
     /// What `::marker` rules give it.
@@ -216,6 +221,8 @@ const Builder = struct {
     /// Current item number of the innermost list, from `start` and `value` attributes.
     list_item: i32 = 0,
     quote_depth: usize = 0,
+    /// The legend being put on its border.
+    legend: NodeId = dom.none,
 
     fn anon(b: *Builder, parent_style: *const Style, display: Kw) Allocator.Error!*const Style {
         const s = try b.t.arena.create(Style);
@@ -229,12 +236,45 @@ const Builder = struct {
         var c = b.doc.get(node).first;
         // Of a closed `details` only the summary shows, whatever the page says of the rest.
         const closed = b.doc.isHtml(node, .details) and b.doc.attr(node, "open") == null;
+        const legend = if (b.doc.isHtml(node, .fieldset)) b.legendOf(node) else dom.none;
+        if (legend != dom.none) try b.onBorder(legend, node, parent, depth);
         while (c != dom.none) : (c = b.doc.get(c).next) {
-            if (closed and !b.doc.isHtml(c, .summary)) continue;
+            if (c == legend or closed and !b.doc.isHtml(c, .summary)) continue;
             try b.one(c, node, parent, depth);
             if (closed) break;
         }
         if (b.styles.after.get(node)) |s| try b.generated(s, node, parent, depth);
+    }
+
+    /// The rendered legend (HTML §15.3.13) of a `fieldset`.
+    fn legendOf(b: *const Builder, id: NodeId) NodeId {
+        if (kindOf((b.styles.get(id) orelse return dom.none).display) != .block) return dom.none;
+        var c = b.doc.get(id).first;
+        while (c != dom.none) : (c = b.doc.get(c).next) if (b.doc.isHtml(c, .legend)) {
+            const s = b.styles.get(c) orelse continue;
+            if (s.display != .none and s.display != .contents and s.float == .none and !s.outOfFlow()) return c;
+        };
+        return dom.none;
+    }
+
+    /// The legend goes to the very top of the fieldset, over its border and padding, and the
+    /// padding follows it.
+    fn onBorder(b: *Builder, id: NodeId, fieldset: NodeId, parent: BoxId, depth: usize) Allocator.Error!void {
+        const f = b.styles.get(fieldset).?;
+        const edge = f.border[0];
+        const border = if (edge.style == .none or edge.style == .hidden) 0 else edge.width;
+        const padding = @max(0, f.padding[0].resolve(0));
+        const s = try b.t.arena.create(Style);
+        s.* = f.inherit();
+        s.display = .flow_root;
+        s.margin = .{ .fromPx(-border - padding), .zero, .zero, .zero };
+        s.padding = .{ .zero, .zero, .fromPx(padding), .zero };
+        const holder = try b.t.append(parent, .{ .kind = .block, .style = s, .legend = true });
+        const outer = b.legend;
+        b.legend = id;
+        defer b.legend = outer;
+        try b.one(id, fieldset, holder, depth);
+        try b.fix(holder);
     }
 
     fn one(b: *Builder, id: NodeId, parent_node: NodeId, parent: BoxId, depth: usize) Allocator.Error!void {
@@ -274,8 +314,15 @@ const Builder = struct {
     }
 
     fn element(b: *Builder, id: NodeId, parent: BoxId, depth: usize) Allocator.Error!void {
-        const s = b.styles.get(id) orelse return;
+        var s = b.styles.get(id) orelse return;
         if (s.display == .none or depth >= limits.max_depth) return;
+        if (id == b.legend) {
+            // As wide as its words, which a float is.
+            const narrow = try b.t.arena.create(Style);
+            narrow.* = s.*;
+            narrow.float = .left;
+            s = narrow;
+        }
         const n = b.doc.get(id);
 
         const counters_before = b.counters.items.len;
@@ -298,7 +345,7 @@ const Builder = struct {
             },
             .img => return b.image(id, s, box, parent),
             .video, .canvas, .embed, .object, .iframe, .audio => return b.media(id, s, box, parent, depth),
-            .input, .select, .textarea => return b.control(id, s, box, parent),
+            .input, .select, .textarea => return b.control(id, s, box, parent, depth),
             .td, .th => {
                 box.colspan = span(b.doc.attr(id, "colspan"));
                 box.rowspan = span(b.doc.attr(id, "rowspan"));
@@ -510,7 +557,7 @@ const Builder = struct {
         if (label.len > 0) _ = try b.t.append(self, .{ .kind = .text, .style = s, .text = label, .inline_level = true });
     }
 
-    fn control(b: *Builder, id: NodeId, s: *const Style, box_in: Box, parent: BoxId) Allocator.Error!void {
+    fn control(b: *Builder, id: NodeId, s: *const Style, box_in: Box, parent: BoxId, depth: usize) Allocator.Error!void {
         const n = b.doc.get(id);
         const eq = std.ascii.eqlIgnoreCase;
         const kind = b.doc.attr(id, "type") orelse "text";
@@ -520,7 +567,15 @@ const Builder = struct {
                 if (eq(kind, "image")) return b.image(id, s, box_in, parent);
                 if (eq(kind, "checkbox") or eq(kind, "radio")) {
                     var box = box_in;
+                    if (!s.native) {
+                        // An empty box for the page's rules, with what they put in front and behind.
+                        if (box.kind == .@"inline") box.kind = .block;
+                        const self = try b.t.append(parent, box);
+                        try b.children(id, self, depth + 1);
+                        return b.fix(self);
+                    }
                     box.kind = .replaced;
+                    box.style = try b.mark(s, eq(kind, "radio"));
                     _ = try b.t.append(parent, box);
                     return;
                 }
@@ -532,20 +587,55 @@ const Builder = struct {
                     text = b.doc.attr(id, "value") orelse "";
                 } else if (eq(kind, "file")) {
                     text = "Choose file";
-                } else if (!eq(kind, "password")) {
-                    text = b.doc.attr(id, "value") orelse "";
-                    if (text.len == 0) text = b.doc.attr(id, "placeholder") orelse "";
+                } else {
+                    text = b.doc.liveValue(id) orelse b.doc.attr(id, "value") orelse "";
+                    if (text.len == 0) {
+                        text = b.doc.attr(id, "placeholder") orelse "";
+                    } else if (eq(kind, "password")) text = try b.dots(text);
                 }
             },
             .textarea => {
-                text = try b.doc.textContent(id, b.t.arena);
+                text = b.doc.liveValue(id) orelse try b.doc.textContent(id, b.t.arena);
                 if (text.len == 0) text = b.doc.attr(id, "placeholder") orelse "";
             },
             .select => text = try b.selected(id),
             else => {},
         }
+        if (n.tag == .select and s.native) return b.menu(s, box_in, parent, text);
         // An empty control still has a line's height.
         try b.labelled(try b.controlStyle(id, s), box_in, parent, if (text.len == 0) "\u{200B}" else text);
+    }
+
+    /// The box of a checkbox or radio button, which takes its size and margins from the page but
+    /// neither border, padding nor background.
+    fn mark(b: *Builder, s: *const Style, round: bool) Allocator.Error!*const Style {
+        const out = try b.t.arena.create(Style);
+        out.* = s.*;
+        out.border = @splat(.{});
+        out.padding = @splat(.zero);
+        out.background_color = .transparent;
+        out.background_layers = &.{};
+        out.radius = @splat(if (round) .{ .pct = 0.5 } else .fromPx(2));
+        if (s.width.isAuto()) out.width = .fromPx(13);
+        if (s.height.isAuto()) out.height = .fromPx(13);
+        return out;
+    }
+
+    /// A drop-down list: the chosen option, and room for the arrow that the page's own padding
+    /// does not count.
+    fn menu(b: *Builder, s: *const Style, box_in: Box, parent: BoxId, label: []const u8) Allocator.Error!void {
+        var box = box_in;
+        box.kind = .block;
+        const self = try b.t.append(parent, box);
+        const room = try b.t.arena.create(Style);
+        room.* = s.inherit();
+        room.display = .block;
+        room.margin = .{ .zero, .fromPx(menu_room[1]), .zero, .fromPx(menu_room[0]) };
+        room.overflow_x = .hidden;
+        // The page's line height is for text; browsers leave it out of a list.
+        room.line_height = .normal;
+        const inner = try b.t.append(self, .{ .kind = .block, .style = room });
+        _ = try b.t.append(inner, .{ .kind = .text, .style = room, .text = if (label.len == 0) "\u{200B}" else label, .inline_level = true });
     }
 
     /// Default widths of text fields come from their `size`, `cols` and `rows`.
@@ -561,14 +651,32 @@ const Builder = struct {
         if (s.width.isAuto()) {
             const cols = intAttr(b.doc.attr(id, if (n.tag == .textarea) "cols" else "size")) orelse 20;
             const em: f32 = if (n.tag == .textarea) 0.6 else 0.55;
-            out.width = .fromPx(@as(f32, @floatFromInt(std.math.clamp(cols, 1, 500))) * s.font_size * em + 10);
+            out.width = .fromPx(@as(f32, @floatFromInt(std.math.clamp(cols, 1, 500))) * s.font_size * em + frame(s, 3, 1));
         }
         if (n.tag == .textarea and s.height.isAuto()) {
             const rows = intAttr(b.doc.attr(id, "rows")) orelse 2;
-            out.height = .fromPx(@as(f32, @floatFromInt(std.math.clamp(rows, 1, 200))) * s.font_size * 1.35 + 6);
+            out.height = .fromPx(@as(f32, @floatFromInt(std.math.clamp(rows, 1, 200))) * s.font_size * 1.35 + frame(s, 0, 2));
         }
         out.overflow_x = .hidden;
         out.overflow_y = .hidden;
+        return out;
+    }
+
+    /// Border and padding of two sides, where the width or height is to hold them.
+    fn frame(s: *const Style, one_side: usize, other: usize) f32 {
+        if (!s.border_box) return 0;
+        var sum: f32 = 0;
+        for ([_]usize{ one_side, other }) |i| {
+            if (s.border[i].style != .none and s.border[i].style != .hidden) sum += s.border[i].width;
+            sum += @max(0, s.padding[i].resolve(0));
+        }
+        return sum;
+    }
+
+    fn dots(b: *Builder, s: []const u8) Allocator.Error![]const u8 {
+        const n = std.unicode.utf8CountCodepoints(s) catch s.len;
+        const out = try b.t.arena.alloc(u8, n * "\u{2022}".len);
+        for (0..n) |i| out[i * 3 ..][0..3].* = "\u{2022}".*;
         return out;
     }
 
@@ -578,7 +686,8 @@ const Builder = struct {
         var c = b.doc.nextInTree(id, id);
         while (c != dom.none) : (c = b.doc.nextInTree(c, id)) if (b.doc.isHtml(c, .option)) {
             if (first == dom.none) first = c;
-            if (b.doc.attr(c, "selected") != null) pick = c;
+            if (b.doc.isChecked(c)) pick = c;
+            if (b.doc.controls.get(c)) |x| if (x.indeterminate) return "";
         };
         if (pick == dom.none) pick = first;
         if (pick == dom.none) return "";

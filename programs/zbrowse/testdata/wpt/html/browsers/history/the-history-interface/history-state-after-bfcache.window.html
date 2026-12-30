@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Navigating back to a bfcached page does not reset history.state</title>
+<script>self.GLOBAL = { isWindow() { return true }, isWorker() { return false }, isShadowRealm() { return false } }</script>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="/common/dispatcher/dispatcher.js"></script>
+<script src="/common/utils.js"></script>
+<script src="/html/browsers/browsing-the-web/remote-context-helper/resources/remote-context-helper.js"></script>
+<div id=log></div>
+<script src="/html/browsers/history/the-history-interface/history-state-after-bfcache.window.js"></script>

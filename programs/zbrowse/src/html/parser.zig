@@ -1,5 +1,5 @@
 //! The WHATWG HTML tree builder (§13.2.6): tokens in, a `Document` out, with the same repairs
-//! to broken markup every browser makes. Scripting is off, so `noscript` holds real content.
+//! to broken markup every browser makes. `noscript` holds real content unless scripts run.
 //!
 //! Left out: declarative shadow roots and `template for` patching (both need scripts to be
 //! useful), and parse-error reporting.
@@ -33,20 +33,25 @@ pub const Options = struct {
     /// Parse as the contents of this element (the fragment case); the result's nodes are the
     /// children of an `html` element under the document.
     context: ?Context = null,
+    /// Scripts run: `noscript` holds text, and `Parser.next` stops at the end of each script.
+    scripting: bool = false,
 };
 
 /// Parse `input` (UTF-8, LF line endings). The tree lives in `arena`; `gpa` holds scratch
 /// buffers that are gone on return. Past `max_nodes` the rest of the input is dropped.
 pub fn parse(arena: Allocator, gpa: Allocator, input: []const u8, options: Options) Allocator.Error!Document {
-    var p: Parser = .{ .doc = undefined, .tok = tk.Tokenizer.init(arena, gpa, input), .arena = arena, .gpa = gpa };
+    var doc = Document.init(arena) catch |e| return oom(e);
+    var p: Parser = undefined;
+    p.init(&doc, arena, gpa, input, options) catch |e| return oom(e);
     defer p.deinit();
-    p.doc = Document.init(arena) catch |e| return oom(e);
-    p.doc.max_nodes = options.max_nodes;
-    p.run(options.context) catch |e| switch (e) {
-        error.TooManyNodes => {},
-        error.OutOfMemory => return error.OutOfMemory,
-    };
-    return p.doc;
+    while (true) {
+        const step = p.next() catch |e| switch (e) {
+            error.TooManyNodes => break,
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        if (step == .end) break;
+    }
+    return doc;
 }
 
 fn oom(e: Error) Allocator.Error {
@@ -101,6 +106,7 @@ fn isSpecial(n: *const dom.Node) bool {
             .foreignObject, .desc, .title => true,
             else => false,
         },
+        .other => false,
     };
 }
 
@@ -111,16 +117,42 @@ fn isHeading(t: Tag) bool {
     };
 }
 
-const Parser = struct {
-    doc: Document,
+pub const Step = union(enum) {
+    /// The end tag of this script has just been read.
+    script: NodeId,
+    end,
+};
+
+/// What a page's scripts take part in while its text is read.
+pub const Host = struct {
+    ctx: *anyopaque,
+    /// An element of this name, if a script defines it; it has the attributes already.
+    element: *const fn (ctx: *anyopaque, name: []const u8, attrs: []const dom.Attr) Error!?NodeId,
+    /// The one `element` gave last is in its place.
+    inserted: *const fn (ctx: *anyopaque, id: NodeId) Error!void,
+};
+
+/// A node was put into the tree.
+pub const Put = struct { parent: NodeId, id: NodeId, prev: NodeId, next: NodeId };
+
+/// The tree builder, which can be left at the end of a script and entered again.
+pub const Parser = struct {
+    doc: *Document,
     tok: tk.Tokenizer,
     arena: Allocator,
     gpa: Allocator,
+    host: ?Host = null,
+    /// What was put where, while somebody wants to know.
+    puts: std.ArrayList(Put) = .empty,
+    noting: bool = false,
     mode: Mode = .initial,
     original_mode: Mode = .initial,
     stack: std.ArrayList(NodeId) = .empty,
     /// Active formatting elements; `none` is a marker.
     formatting: std.ArrayList(NodeId) = .empty,
+    /// The attributes each of them was read with, which its copies get whatever scripts have done to
+    /// it since. In the arena.
+    given: std.AutoHashMapUnmanaged(NodeId, []dom.Attr) = .empty,
     template_modes: std.ArrayList(Mode) = .empty,
     table_text: std.ArrayList(u8) = .empty,
     head: NodeId = none,
@@ -130,32 +162,48 @@ const Parser = struct {
     foster: bool = false,
     skip_lf: bool = false,
     stopped: bool = false,
+    scripting: bool = false,
+    script: NodeId = none,
 
-    fn deinit(p: *Parser) void {
+    /// `input` must outlive the parser.
+    pub fn init(p: *Parser, doc: *Document, arena: Allocator, gpa: Allocator, input: []const u8, options: Options) Error!void {
+        p.* = .{ .doc = doc, .tok = tk.Tokenizer.init(arena, gpa, input), .arena = arena, .gpa = gpa, .scripting = options.scripting };
+        errdefer p.deinit();
+        doc.max_nodes = options.max_nodes;
+        if (options.context) |c| try p.start(c);
+    }
+
+    pub fn deinit(p: *Parser) void {
         p.tok.deinit();
         p.stack.deinit(p.gpa);
         p.formatting.deinit(p.gpa);
+        p.given.deinit(p.gpa);
         p.template_modes.deinit(p.gpa);
         p.table_text.deinit(p.gpa);
+        p.puts.deinit(p.gpa);
     }
 
-    fn run(p: *Parser, context: ?Context) Error!void {
-        if (context) |c| {
-            p.context = try p.doc.create(.{ .kind = .element, .ns = c.ns, .tag = Tag.of(c.name), .data = c.name });
-            const root = try p.doc.create(.{ .kind = .element, .tag = .html, .data = "html" });
-            p.doc.append(Document.root, root);
-            try p.stack.append(p.gpa, root);
-            if (c.ns == .html) switch (Tag.of(c.name)) {
-                .title, .textarea => p.tok.setTextState(.rcdata),
-                .style, .xmp, .iframe, .noembed, .noframes => p.tok.setTextState(.rawtext),
-                .script => p.tok.setTextState(.script_data),
-                .plaintext => p.tok.setTextState(.plaintext),
-                .template => try p.template_modes.append(p.gpa, .in_template),
-                .form => p.form = p.context,
-                else => {},
-            };
-            p.resetMode();
-        }
+    fn start(p: *Parser, c: Context) Error!void {
+        p.context = try p.doc.create(.{ .kind = .element, .ns = c.ns, .tag = Tag.of(c.name), .data = c.name });
+        const root = try p.doc.create(.{ .kind = .element, .tag = .html, .data = "html" });
+        p.doc.append(Document.root, root);
+        try p.stack.append(p.gpa, root);
+        if (c.ns == .html) switch (Tag.of(c.name)) {
+            .title, .textarea => p.tok.setTextState(.rcdata),
+            .style, .xmp, .iframe, .noembed, .noframes => p.tok.setTextState(.rawtext),
+            .noscript => if (p.scripting) p.tok.setTextState(.rawtext),
+            .script => p.tok.setTextState(.script_data),
+            .plaintext => p.tok.setTextState(.plaintext),
+            .template => try p.template_modes.append(p.gpa, .in_template),
+            .form => p.form = p.context,
+            else => {},
+        };
+        p.resetMode();
+    }
+
+    /// Build the tree up to the end of the next script, or to the end of the page.
+    pub fn next(p: *Parser) Error!Step {
+        p.script = none;
         while (!p.stopped) {
             p.tok.allow_cdata = p.stack.items.len > 0 and p.node(p.adjustedCurrent()).ns != .html;
             const t = try p.tok.next();
@@ -168,8 +216,22 @@ const Parser = struct {
             }
             if (t == .start_tag) if (t.start_tag.repeated) |name| try p.doc.problem(.{ .kind = .repeated_attribute, .name = name, .pos = t.start_tag.pos });
             try p.dispatch(t);
+            // It stays among those held for as long as the caller is busy with it.
+            if (p.script != none) return .{ .script = p.script };
         }
+        return .end;
     }
+
+    /// Nodes the parser will come back to. The collector must leave them alone.
+    pub fn held(p: *const Parser) Held {
+        return .{ .lists = .{ p.stack.items, p.formatting.items }, .single = .{ p.head, p.form, p.context, p.script } };
+    }
+
+    pub const Held = struct {
+        lists: [2][]const NodeId,
+        /// Those not there are `none`.
+        single: [4]NodeId,
+    };
 
     fn stray(p: *Parser, s: *const TagToken) Error!void {
         try p.doc.problem(.{ .kind = .stray_end_tag, .name = s.name, .pos = s.pos });
@@ -373,20 +435,53 @@ const Parser = struct {
         return loc;
     }
 
-    fn insertAt(p: *Parser, loc: Location, id: NodeId) void {
+    fn insertAt(p: *Parser, loc: Location, id: NodeId) Error!void {
+        // A script may have moved open elements into one another.
+        if (p.scripting and p.node(id).first != none and p.doc.contains(id, loc.parent)) return;
         p.doc.insert(loc.parent, id, loc.before);
+        if (p.noting) try p.puts.append(p.gpa, .{ .parent = loc.parent, .id = id, .prev = p.node(id).prev, .next = p.node(id).next });
     }
 
     fn createElement(p: *Parser, ns: Ns, t: *const TagToken) Error!NodeId {
         const content: NodeId = if (ns == .html and t.tag == .template) try p.doc.create(.{ .kind = .fragment }) else none;
-        return p.doc.create(.{ .kind = .element, .ns = ns, .tag = t.tag, .data = t.name, .attrs = t.attrs, .content = content, .pos = t.pos });
+        const id = try p.doc.create(.{ .kind = .element, .ns = ns, .tag = t.tag, .data = t.name, .attrs = t.attrs, .content = content, .pos = t.pos });
+        if (content != none) p.doc.get(content).host = id;
+        p.doc.get(id).script.in_order = ns == .html and t.tag == .script;
+        return id;
     }
 
     fn insertElement(p: *Parser, ns: Ns, t: *const TagToken) Error!NodeId {
-        const id = try p.createElement(ns, t);
-        p.insertAt(p.place(null), id);
+        const made = if (ns == .html and std.mem.indexOfScalar(u8, t.name, '-') != null and !p.inTemplate())
+            if (p.host) |h| try h.element(h.ctx, t.name, t.attrs) else null
+        else
+            null;
+        if (made) |x| p.node(x).pos = t.pos;
+        const id = made orelse try p.createElement(ns, t);
+        try p.insertAt(p.place(null), id);
+        if (ns == .html and p.form != none) try p.associate(id);
         try p.stack.append(p.gpa, id);
+        if (made != null) try p.host.?.inserted(p.host.?.ctx, id);
         return id;
+    }
+
+    /// Remember the open form as that of a control which is not inside it, for scripts.
+    fn associate(p: *Parser, id: NodeId) Error!void {
+        const d = p.doc;
+        const h = d.heap orelse return;
+        switch (d.get(id).tag) {
+            .button, .fieldset, .input, .object, .output, .select, .textarea => if (d.attr(id, "form") != null) return,
+            .img => {},
+            else => return,
+        }
+        if (p.inTemplate()) return;
+        var top = id;
+        while (d.get(top).parent != none) {
+            top = d.get(top).parent;
+            if (top == p.form) return;
+        }
+        var other = p.form;
+        while (d.get(other).parent != none) other = d.get(other).parent;
+        if (top == other) try d.owners.put(h, id, p.form);
     }
 
     fn insertHtml(p: *Parser, t: *const TagToken) Error!NodeId {
@@ -408,7 +503,7 @@ const Parser = struct {
         if (p.node(loc.parent).kind == .document) return;
         const prev = if (loc.before != none) p.node(loc.before).prev else p.node(loc.parent).last;
         if (prev != none and p.node(prev).kind == .text) return p.doc.appendData(prev, s);
-        p.insertAt(loc, try p.doc.createText(s));
+        try p.insertAt(loc, try p.doc.createText(s));
     }
 
     /// Insert a comment or processing instruction at `parent`, or at the usual place.
@@ -418,7 +513,7 @@ const Parser = struct {
             .pi => |x| try p.doc.create(.{ .kind = .pi, .data = x.target, .extra = x.data }),
             else => unreachable,
         };
-        p.insertAt(if (parent) |x| .{ .parent = x } else p.place(null), id);
+        try p.insertAt(if (parent) |x| .{ .parent = x } else p.place(null), id);
     }
 
     fn mergeAttrs(p: *Parser, id: NodeId, t: *const TagToken) Error!void {
@@ -431,6 +526,10 @@ const Parser = struct {
             if (!have and n.attrs.len + list.items.len < tk.limits.max_attrs) try list.append(p.arena, a);
         }
         if (list.items.len == 0) return;
+        if (n.owned.attrs) {
+            for (list.items) |a| try p.doc.setAttr(id, a.ns, a.name, a.value);
+            return;
+        }
         try list.insertSlice(p.arena, 0, n.attrs);
         n.attrs = list.items;
     }
@@ -453,7 +552,7 @@ const Parser = struct {
         return true;
     }
 
-    fn pushFormatting(p: *Parser, id: NodeId) Error!void {
+    fn pushFormatting(p: *Parser, id: NodeId, attrs: []dom.Attr) Error!void {
         const n = p.node(id);
         var same: usize = 0;
         var earliest: usize = 0;
@@ -463,7 +562,7 @@ const Parser = struct {
             const e = p.formatting.items[i];
             if (e == none) break;
             const m = p.node(e);
-            if (m.tag == n.tag and m.ns == n.ns and sameAttrs(m.attrs, n.attrs)) {
+            if (m.tag == n.tag and m.ns == n.ns and sameAttrs(p.given.get(e).?, attrs)) {
                 same += 1;
                 earliest = i;
             }
@@ -475,6 +574,7 @@ const Parser = struct {
                 break;
             };
         }
+        try p.given.put(p.gpa, id, attrs);
         try p.formatting.append(p.gpa, id);
     }
 
@@ -486,9 +586,13 @@ const Parser = struct {
         return std.mem.lastIndexOfScalar(NodeId, p.formatting.items, id);
     }
 
+    /// Another of the active formatting element `id`.
     fn cloneOf(p: *Parser, id: NodeId) Error!NodeId {
         const n = p.node(id).*;
-        return p.createElement(.html, &.{ .name = n.data, .tag = n.tag, .attrs = n.attrs, .pos = n.pos });
+        const attrs = p.given.get(id).?;
+        const new = try p.createElement(.html, &.{ .name = n.data, .tag = n.tag, .attrs = attrs, .pos = n.pos });
+        try p.given.put(p.gpa, new, attrs);
+        return new;
     }
 
     fn reconstruct(p: *Parser) Error!void {
@@ -500,7 +604,7 @@ const Parser = struct {
         while (i < p.formatting.items.len) : (i += 1) {
             if (p.stack.items.len >= limits.max_depth) return;
             const id = try p.cloneOf(p.formatting.items[i]);
-            p.insertAt(p.place(null), id);
+            try p.insertAt(p.place(null), id);
             try p.stack.append(p.gpa, id);
             p.formatting.items[i] = id;
         }
@@ -562,7 +666,7 @@ const Parser = struct {
                 last = clone;
             }
             p.doc.detach(last);
-            p.insertAt(p.place(ancestor), last);
+            try p.insertAt(p.place(ancestor), last);
             const new = try p.cloneOf(fe);
             p.doc.moveChildren(fb, new);
             p.doc.append(fb, new);
@@ -623,17 +727,17 @@ const Parser = struct {
     fn processChars(p: *Parser, s: []const u8) Error!void {
         var i: usize = 0;
         while (i < s.len) {
-            const start = i;
+            const from = i;
             if (s[i] == 0) {
                 i += 1;
-                if (p.mode != .in_body and p.mode != .in_table_text) try p.processIn(p.mode, .{ .chars = s[start..i] });
+                if (p.mode != .in_body and p.mode != .in_table_text) try p.processIn(p.mode, .{ .chars = s[from..i] });
                 continue;
             }
             const space = isSpaceByte(s[i]);
             // In the body spaces and other text are treated alike, so they stay together.
             const mixed = p.mode == .in_body or p.mode == .text;
             while (i < s.len and s[i] != 0 and (mixed or isSpaceByte(s[i]) == space)) i += 1;
-            try p.processIn(p.mode, .{ .chars = s[start..i] });
+            try p.processIn(p.mode, .{ .chars = s[from..i] });
         }
     }
 
@@ -758,6 +862,7 @@ const Parser = struct {
                 .noframes, .style => return p.textElement(s, .rawtext),
                 .script => return p.textElement(s, .script_data),
                 .noscript => {
+                    if (p.scripting) return p.textElement(s, .rawtext);
                     _ = try p.insertHtml(s);
                     p.mode = .in_head_noscript;
                     return;
@@ -989,7 +1094,7 @@ const Parser = struct {
                     try p.adoptionAgency(s);
                     try p.reconstruct();
                 }
-                try p.pushFormatting(try p.insertHtml(s));
+                try p.pushFormatting(try p.insertHtml(s), s.attrs);
             },
             .applet, .marquee, .object => {
                 try p.reconstruct();
@@ -1044,6 +1149,11 @@ const Parser = struct {
                 try p.textElement(s, .rawtext);
             },
             .noembed => try p.textElement(s, .rawtext),
+            .noscript => {
+                if (p.scripting) return p.textElement(s, .rawtext);
+                try p.reconstruct();
+                _ = try p.insertHtml(s);
+            },
             .select => {
                 if (p.context != none and p.doc.isHtml(p.context, .select)) return;
                 if (p.inScope(.select, .default)) return p.popUntil(.select);
@@ -1091,7 +1201,7 @@ const Parser = struct {
 
     fn formattingStart(p: *Parser, s: *const TagToken) Error!void {
         try p.reconstruct();
-        try p.pushFormatting(try p.insertHtml(s));
+        try p.pushFormatting(try p.insertHtml(s), s.attrs);
     }
 
     fn bodyEnd(p: *Parser, t: Token, s: *const TagToken) Error!void {
@@ -1191,6 +1301,7 @@ const Parser = struct {
                 try p.switchAndReprocess(p.original_mode, t);
             },
             .end_tag => {
+                if (p.scripting and p.currentIs(.script)) p.script = p.current();
                 p.pop();
                 p.mode = p.original_mode;
             },

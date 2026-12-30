@@ -66,7 +66,7 @@ pub const Kw = enum(u8) {
 pub const Prop = enum(u8) {
     // Resolved before the rest, because other values depend on them.
     font_size, color, line_height,
-    display, position, float, clear, box_sizing, visibility, opacity, overflow_x, overflow_y, z_index, clip_hidden,
+    display, position, float, clear, box_sizing, visibility, pointer_events, opacity, overflow_x, overflow_y, z_index, clip_hidden,
     width, height, min_width, min_height, max_width, max_height, aspect_ratio,
     margin_top, margin_right, margin_bottom, margin_left,
     padding_top, padding_right, padding_bottom, padding_left,
@@ -86,7 +86,7 @@ pub const Prop = enum(u8) {
     justify_content, align_items, align_self, align_content, justify_items, justify_self, order, row_gap, column_gap,
     grid_template_columns, grid_template_rows, grid_template_areas, grid_auto_flow, grid_auto_rows, grid_auto_columns,
     grid_row_start, grid_row_end, grid_column_start, grid_column_end,
-    object_fit, object_position, outline_style, box_shadow, text_shadow, text_overflow, line_clamp,
+    object_fit, object_position, outline_width, outline_style, outline_color, outline_offset, appearance, accent_color, box_shadow, text_shadow, text_overflow, line_clamp,
     mask_image, mask_repeat, mask_size, mask_position_x, mask_position_y, mask_clip, mask_origin, mask_composite,
     fill, stroke, stroke_width, stroke_linecap, stroke_linejoin, stroke_miterlimit, stroke_dasharray, stroke_dashoffset,
     fill_rule, clip_rule, fill_opacity, stroke_opacity, stop_color, stop_opacity, text_anchor, dominant_baseline,
@@ -95,7 +95,7 @@ pub const Prop = enum(u8) {
 
     pub fn inherited(p: Prop) bool {
         return switch (p) {
-            .font_size, .color, .line_height, .visibility, .font_family, .font_weight, .font_style, .font_variant, .text_shadow => true,
+            .font_size, .color, .line_height, .visibility, .pointer_events, .font_family, .font_weight, .font_style, .font_variant, .text_shadow, .accent_color => true,
             .text_align, .text_transform, .text_indent, .letter_spacing, .word_spacing, .white_space, .overflow_wrap, .word_break => true,
             .list_style_type, .list_style_position, .list_style_image, .quotes, .text_underline_offset => true,
             .border_collapse, .border_spacing_x, .border_spacing_y, .caption_side => true,
@@ -283,6 +283,7 @@ const singles = std.StaticStringMap(Prop).initComptime(.{
     .{ "border-block-start-style", .border_top_style },  .{ "border-block-end-style", .border_bottom_style },
     .{ "border-start-start-radius", .border_top_left_radius }, .{ "border-start-end-radius", .border_top_right_radius },
     .{ "border-end-end-radius", .border_bottom_right_radius }, .{ "border-end-start-radius", .border_bottom_left_radius },
+    .{ "-webkit-appearance", .appearance },              .{ "-moz-appearance", .appearance },
     .{ "word-wrap", .overflow_wrap },                    .{ "grid-row-gap", .row_gap },
     .{ "grid-column-gap", .column_gap },                 .{ "font-variant-caps", .font_variant },
     .{ "text-wrap", .white_space },                      .{ "text-wrap-mode", .white_space },
@@ -340,9 +341,7 @@ fn parseInner(o: *Out, name_in: []const u8, toks: []const Token) Allocator.Error
 
 /// Whether some value of this property is acted on.
 pub fn isKnown(name: []const u8) bool {
-    if (propOf(name) != null) return true;
-    inline for (.{ "margin", "padding", "inset", "border", "border-width", "border-style", "border-color", "border-radius", "overflow", "background-position", "mask-position", "clip-path", "font", "list-style", "text-decoration", "flex", "flex-flow", "gap", "grid-template", "grid", "grid-area", "grid-row", "grid-column", "clip", "mask", "place-items", "place-content", "place-self" }) |n| if (std.mem.eql(u8, name, n)) return true;
-    return false;
+    return propOf(name) != null or std.meta.stringToEnum(Short, name) != null;
 }
 
 /// Keywords a property accepts, beside what its type allows.
@@ -354,13 +353,15 @@ fn keywords(p: Prop) []const Kw {
         .clear => &.{ .none, .left, .right, .both },
         .box_sizing => &.{ .content_box, .border_box },
         .visibility => &.{ .visible, .hidden, .collapse },
+        .pointer_events => &.{ .auto, .none },
         .overflow_x, .overflow_y => &.{ .visible, .hidden, .scroll, .auto, .clip },
         .z_index, .aspect_ratio => &.{.auto},
         .width, .height, .min_width, .min_height, .flex_basis => &.{ .auto, .min_content, .max_content, .fit_content },
         .max_width, .max_height => &.{ .none, .min_content, .max_content, .fit_content },
         .margin_top, .margin_right, .margin_bottom, .margin_left, .top, .right, .bottom, .left => &.{.auto},
-        .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => &.{ .thin, .medium, .thick },
-        .border_top_style, .border_right_style, .border_bottom_style, .border_left_style, .outline_style => &.{ .none, .hidden, .solid, .dashed, .dotted, .double, .groove, .ridge, .inset, .outset },
+        .border_top_width, .border_right_width, .border_bottom_width, .border_left_width, .outline_width => &.{ .thin, .medium, .thick },
+        .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => &.{ .none, .hidden, .solid, .dashed, .dotted, .double, .groove, .ridge, .inset, .outset },
+        .outline_style => &.{ .auto, .none, .solid, .dashed, .dotted, .double, .groove, .ridge, .inset, .outset },
         .background_repeat, .mask_repeat => &.{ .repeat, .repeat_x, .repeat_y, .no_repeat, .round, .space },
         .background_clip, .mask_clip => &.{ .border_box, .padding_box, .content_box, .text },
         .background_origin, .mask_origin => &.{ .border_box, .padding_box, .content_box },
@@ -415,7 +416,8 @@ fn lengthRule(p: Prop) ?LenRule {
         .width, .height, .min_width, .min_height, .max_width, .max_height, .flex_basis => .{},
         .padding_top, .padding_right, .padding_bottom, .padding_left, .font_size, .line_height, .row_gap, .column_gap => .{},
         .border_top_left_radius, .border_top_right_radius, .border_bottom_right_radius, .border_bottom_left_radius => .{},
-        .border_top_width, .border_right_width, .border_bottom_width, .border_left_width, .border_spacing_x, .border_spacing_y => .{ .pct = false },
+        .border_top_width, .border_right_width, .border_bottom_width, .border_left_width, .border_spacing_x, .border_spacing_y, .outline_width => .{ .pct = false },
+        .outline_offset => .{ .neg = true, .pct = false },
         else => null,
     };
 }
@@ -505,6 +507,27 @@ fn longhand(c: Context, p: Prop, r: *Reader) Allocator.Error!?Value {
         },
         .color, .background_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color, .text_decoration_color => {
             return .{ .color = values.parseColor(r, c.dark, 0) orelse return null };
+        },
+        .outline_color => {
+            if (keyword(r, &.{.auto})) |k| return .{ .kw = k };
+            // The colour of the ring the browser itself draws.
+            if (r.peek()) |t| if (t.isIdent("-webkit-focus-ring-color")) {
+                r.i += 1;
+                return .{ .kw = .auto };
+            };
+            return .{ .color = values.parseColor(r, c.dark, 0) orelse return null };
+        },
+        .accent_color => {
+            if (keyword(r, &.{.auto})) |k| return .{ .kw = k };
+            return .{ .color = values.parseColor(r, c.dark, 0) orelse return null };
+        },
+        .appearance => {
+            const t = r.next() orelse return null;
+            if (t.kind != .ident) return null;
+            if (eq(t.text, "none")) return .{ .kw = .none };
+            // The rest name the control an element is anyway (CSS UI 4, `<compat-auto>`).
+            for ([_][]const u8{ "auto", "base-select", "searchfield", "textarea", "checkbox", "radio", "menulist", "listbox", "meter", "progress-bar", "button", "textfield", "menulist-button", "push-button", "square-button", "slider-horizontal" }) |x| if (eq(t.text, x)) return .{ .kw = .auto };
+            return null;
         },
         .font_family => return families(c, r),
         .font_weight => {
@@ -1068,8 +1091,9 @@ fn resetTo(o: *Out, props: []const Prop, g: Global) Allocator.Error!bool {
     return true;
 }
 
+const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-width", @"border-inline-style", @"border-inline-color", @"border-block-width", @"border-block-style", @"border-block-color", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", @"mask-position", @"-webkit-mask-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", mask, @"-webkit-mask", marker, outline, all, @"white-space-collapse" };
+
 fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!bool {
-    const Short = enum { margin, padding, inset, border, @"border-width", @"border-style", @"border-color", @"border-radius", @"border-top", @"border-right", @"border-bottom", @"border-left", @"border-inline", @"border-block", @"border-inline-width", @"border-inline-style", @"border-inline-color", @"border-block-width", @"border-block-style", @"border-block-color", @"border-inline-start", @"border-inline-end", @"border-block-start", @"border-block-end", @"margin-inline", @"margin-block", @"padding-inline", @"padding-block", @"inset-inline", @"inset-block", @"border-spacing", overflow, background, @"background-position", @"mask-position", @"-webkit-mask-position", font, @"list-style", @"text-decoration", flex, @"flex-flow", gap, @"grid-gap", @"place-items", @"place-content", @"place-self", @"grid-template", grid, @"grid-area", @"grid-row", @"grid-column", clip, @"clip-path", mask, @"-webkit-mask", marker, outline, all, @"white-space-collapse" };
     const s = std.meta.stringToEnum(Short, name) orelse return false;
     var r: Reader = .{ .toks = toks };
     const g = globalOf(toks);
@@ -1309,7 +1333,28 @@ fn shorthand(o: *Out, name: []const u8, toks: []const Token) Allocator.Error!boo
             return g != null or r.done();
         },
         .mask, .@"-webkit-mask" => return background(o, toks, true),
-        .outline, .@"white-space-collapse" => return true,
+        .outline => {
+            const parts = [_]Prop{ .outline_width, .outline_style, .outline_color };
+            if (g) |x| return resetTo(o, &parts, x);
+            var found: [parts.len]?Value = @splat(null);
+            read: while (!r.done()) {
+                // `auto` alone means the style, so the colour is asked last.
+                for (parts, &found) |p, *f| if (f.* == null) {
+                    const at = r.i;
+                    if (try longhand(o.c, p, &r)) |v| {
+                        f.* = v;
+                        continue :read;
+                    }
+                    r.i = at;
+                };
+                return false;
+            }
+            try o.put(.outline_width, found[0] orelse .{ .kw = .medium });
+            try o.put(.outline_style, found[1] orelse .{ .kw = .none });
+            try o.put(.outline_color, found[2] orelse .{ .kw = .auto });
+            return true;
+        },
+        .@"white-space-collapse" => return true,
         .all => {
             const x = g orelse return false;
             for (std.enums.values(Prop)) |p| try o.put(p, .{ .global = x });

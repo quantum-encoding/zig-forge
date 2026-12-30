@@ -27,9 +27,9 @@ const Files = struct {
     sources: []const []const u8,
     made: [8]?*js.Module = @splat(null),
 
-    fn load(ctx: ?*anyopaque, rt: *js.Runtime, _: ?*js.Module, spec: *js.string.String) js.Error!*js.Module {
+    fn load(ctx: ?*anyopaque, rt: *js.Runtime, _: ?*js.Module, r: js.module.Request) js.Error!*js.Module {
         const f: *Files = @ptrCast(@alignCast(ctx.?));
-        for (f.names, f.sources, 0..) |n, s, i| if ((try spec.view(rt)).eqlAscii(n)) {
+        for (f.names, f.sources, 0..) |n, s, i| if ((try r.spec.view(rt)).eqlAscii(n)) {
             if (f.made[i]) |m| return m;
             const m = try js.module.compile(rt, try js.string.fromUtf8(rt, s));
             f.made[i] = m;
@@ -286,11 +286,7 @@ test "indices that collide without the seed do not collide with it" {
 /// Functions the host adds for the tests below.
 const Extra = struct {
     fn detach(rt: *js.Runtime, c: *const js.Call) js.Error!js.Value {
-        const b = c.arg(0).object.data.array_buffer;
-        rt.gpa.free(b.bytes);
-        b.bytes = &.{};
-        b.len = 0;
-        b.detached = true;
+        js.binary.detach(rt, c.arg(0).object);
         return .undefined;
     }
     fn seven(_: *js.Runtime, _: *const js.Call) js.Error!js.Value {
@@ -781,4 +777,16 @@ test "tables that lose entries as fast as they gain them stay clean" {
 test "every level of a bound function costs a unit" {
     try t.expect(try cost("var f = () => 1; for (var i = 0; i < 100; i++) f = f.bind(null)", "for (var i = 0; i < 1000; i++) f()") > 1e5);
     try t.expect(try cost("var f = function () {}; for (var i = 0; i < 100; i++) f = f.bind(null)", "for (var i = 0; i < 1000; i++) Reflect.construct(Object, [], f)") > 1e5);
+}
+
+test "imports compared with all before them are charged" {
+    const rt = try js.Runtime.create(t.allocator, .{});
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(t.allocator);
+    for (0..20_000) |i| try src.print(t.allocator, "import '{d}';", .{100_000 + i});
+    rt.setInstructionLimit(100_000_000);
+    try t.expectError(error.Terminated, js.module.compile(rt, try js.string.fromUtf8(rt, src.items)));
 }

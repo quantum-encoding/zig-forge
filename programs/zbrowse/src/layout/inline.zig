@@ -27,6 +27,12 @@ pub fn fontOf(s: *const Style) fonts_mod.FontId {
     return s.face;
 }
 
+/// How far an inline box reaches above and below its baseline, whatever it holds.
+pub fn reachOf(fonts: *const fonts_mod.Fonts, s: *const Style) [2]f32 {
+    const m = fonts.metrics(fontOf(s), s.font_size);
+    return .{ m.ascent, m.descent };
+}
+
 pub fn lineHeight(f: *Flow, s: *const Style) f32 {
     return switch (s.line_height) {
         .normal => blk: {
@@ -670,7 +676,9 @@ const Builder = struct {
                 // An inline block sits on its last line, unless it clips.
                 const has = x.last_baseline >= 0 and x.kind != .replaced and !(x.style.clips() and x.style.overflow_y != .clip and !b.isControl(id));
                 const above = if (has) x.margin[0] + x.last_baseline else h;
-                break :blk above - ownShift(b.f, x.style, p.style);
+                // A checkbox or radio button stands on the line, its margin below it.
+                const on_line = x.kind == .replaced and x.node != @import("../html/dom.zig").none and b.f.doc.isToggle(x.node);
+                break :blk (if (on_line) h - x.margin[2] else above) - ownShift(b.f, x.style, p.style);
             },
         };
         return .{ .up = up - outer, .down = h - up + outer };
