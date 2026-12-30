@@ -421,18 +421,35 @@ test "a form whose controls are far below the top of their tree ends by the limi
 }
 
 test "nodes that go or come deep in a tree are charged for one by one" {
-    const inputs: [20_000][7]u8 = @splat("<input>".*);
-    const page = try std.mem.concat(testing.allocator, u8, &.{ "<div id=g><table><form id=f><tr><td>", @as(*const [140_000]u8, @ptrCast(&inputs)), "</table></div>" });
-    defer testing.allocator.free(page);
     const deep = "const all = chain(1e3, 'div'), many = (name, n, set) => { const f = document.createDocumentFragment(); for (let i = 0; i < n; i++) f.append(set(document.createElement(name))); return f };";
-    // Each control the parser gave to a form is asked for when anything goes.
-    try expectStopped(page, deep ++ "all[1].append(g); const b = document.createElement('b'); all[0].append(b)", "b.remove()");
     try expectStopped("", deep ++ "const s = document.createElement('select'); s.append(all[0]); const f = many('option', 2e4, (x) => (x.defaultSelected = true, x))", "all[1].append(f)");
     try expectStopped("", deep ++ "const s = document.createElement('select'); s.append(document.createElement('option')); s.selectedIndex = -1; all[1].append(many('b', 2e4, (x) => x))", "all[1].textContent = ''");
     try expectStopped("", deep ++ "document.body.append(all[0]); all[1].append(many('style', 2e4, (x) => x))", "document.styleSheets");
     try expectStopped("", deep ++ "document.body.append(all[0]); const f = many('script', 2e4, (x) => (x.type = 'x', x.text = '1', x))", "all[1].append(f)");
     // Radio buttons that name a form are asked for when another element of that name comes or goes.
     try expectStopped("", deep ++ "document.body.append(all[0]); all[1].append(many('input', 2e4, (x) => (x.type = 'radio', x.setAttribute('form', 'x'), x.checked = true, x)));  const b = document.body.appendChild(document.createElement('b'))", "b.remove()");
+}
+
+test "what goes costs by its own size, however many controls the parser gave to a form" {
+    const inputs: [20_000][7]u8 = @splat("<input>".*);
+    const page = try std.mem.concat(testing.allocator, u8, &.{ "<div id=g><table><form id=f><tr><td>", @as(*const [140_000]u8, @ptrCast(&inputs)), "</table></div>" });
+    defer testing.allocator.free(page);
+    const l = try made(page, "const all = chain(1e3, 'div'); all[1].append(g); const b = document.createElement('b'); all[0].append(b); if (f.elements.length !== 2e4) console.log('lost')", "b.remove()");
+    defer l.close();
+    const before = l.engine.world.steps;
+    try callGo(l);
+    try testing.expect(l.engine.ended == null);
+    try testing.expect(l.engine.world.steps - before < 10_000);
+}
+
+test "controls the parser gave to a form stay its own while they move together" {
+    try expect(
+        \\<body><div id=x></div><div id=g><table><form id=f><tr id=r><td id=c><input id=i><input id=j></td></tr></table></div><script>
+        \\const { x: to, f: form, g: all, i: one, j: two, r: row } = Object.fromEntries(['x', 'f', 'g', 'i', 'j', 'r'].map((n) => [n, document.getElementById(n)]));
+        \\const say = () => console.log(one.form === form, two.form === form, form.elements.length);
+        \\say(); to.append(all); say(); all.remove(); say(); to.append(all); one.remove(); say(); all.append(one); say(); row.remove(); say(); all.append(row); say()</script>
+        \\<table><form id=k><tr><td><input id=m></td></tr></table><script>const kept = document.getElementById('m'), own = document.getElementById('k'); console.log(kept.form === own); own.remove(); console.log(kept.form)</script>
+    , "true true 2|true true 2|true true 2|false true 1|false true 1|false false 0|false false 0|true|null|");
 }
 
 test "walks over siblings and ancestors are counted" {

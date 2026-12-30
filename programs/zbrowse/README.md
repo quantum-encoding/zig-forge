@@ -12,6 +12,7 @@ zig build -Doptimize=ReleaseSafe
 ./zig-out/bin/zbrowse shot https://en.wikipedia.org/wiki/Lighthouse --dark -o page.png
 ./zig-out/bin/zbrowse check dist
 zig build test                                  # everything below
+zig build pick -- "shadow tree" "forms"         # only the unit tests named so
 zig build test -Drounds=6000 -Dseed=9 -Dfilter="damaged pages"
 zig build test -Dupdate-goldens=true && python3 -I tools/shrink_pngs.py goldens   # look at the PNGs
 ```
