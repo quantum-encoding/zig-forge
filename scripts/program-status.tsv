@@ -35,7 +35,7 @@ electrum_ffi	x86_64-linux	build	pass	4/4 steps succeeded	d4ced104
 electrum_ffi	x86_64-linux	test	pass	63/63 tests passed	d4ced104
 financial_engine	x86_64-linux	build	pass	26/26 steps succeeded	98479f62
 financial_engine	x86_64-linux	run	pass	the trading simulation runs to its end	98479f62
-financial_engine	x86_64-linux	test	pass	21/21 tests passed	98479f62
+financial_engine	x86_64-linux	test	pass	39/39 tests passed	ceb4832f
 gcp_auth	x86_64-linux	build	pass	1/1 steps succeeded	d4ced104
 gcp_auth	x86_64-linux	test	pass	49/49 tests passed	d4ced104
 graphics_lab	aarch64-macos	build	pass	9/9 steps succeeded	c1d74e1e
