@@ -66,6 +66,18 @@ pub const Realm = struct {
         array_values,
         eval,
         throw_type_error,
+        intl_collator_prototype,
+        intl_date_time_format_prototype,
+        intl_display_names_prototype,
+        intl_list_format_prototype,
+        intl_locale_prototype,
+        intl_locale,
+        intl_number_format_prototype,
+        intl_plural_rules_prototype,
+        intl_relative_time_format_prototype,
+        intl_segmenter_prototype,
+        intl_segments_prototype,
+        intl_segment_iterator_prototype,
     };
 
     cell: heap.Cell,

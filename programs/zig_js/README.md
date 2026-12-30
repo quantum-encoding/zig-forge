@@ -61,13 +61,35 @@ An embedder with objects of its own, such as a browser's document, has these bes
   stack depth on every path.
 - BigInts are capped at 2^20 bits, strings at 2^29 - 24 units, buffers below 2^32 - 1 bytes.
 
+## Intl
+
+`Intl` (ECMA-402) has `Collator`, `DateTimeFormat`, `DisplayNames`, `ListFormat`, `Locale`,
+`NumberFormat`, `PluralRules`, `RelativeTimeFormat` and `Segmenter`, and the `toLocale*` methods
+and `localeCompare` use them. Its data is English:
+
+- Locales are `en`, `en-US` and `en-GB`. Any other well-formed locale gives `en-US`, never an
+  error, and `resolvedOptions()` and `supportedLocalesOf()` say so.
+- Dates use the Gregorian calendar, numbers the digits 0 to 9.
+- Named time zones follow the rule now in force in the IANA database (2026f) for all dates, so
+  a date before a zone's last change of rules can be off by an hour. Local time comes from the
+  host. `tools/gen_zones.py` writes the table.
+- `Collator` orders by letters, then accents, then capitals; beyond Latin letters it goes by
+  code point, not by the Unicode collation tables.
+- `Segmenter` follows UAX #29 without dictionaries: Chinese and Japanese words come out letter
+  by letter.
+- Names of languages, regions, scripts and currencies are there for the common ones; others
+  give their code.
+
+`src/intl/anchors.txt` holds what ICU 79 answers to some 290 expressions, written by
+`tools/intl.js`; the tests compare the engine with it. `test262.py --intl` runs `intl402/`.
+
 ## Not supported
 
 - Proper tail calls.
 - Anything after ES2023: iterator helpers, Set methods, `v`-flag and modifier regular
   expressions, resizable buffers, `Array.fromAsync`,
   `Promise.withResolvers`, `using`, Temporal.
-- ECMA-402 (`Intl`): the `toLocale*` methods ignore locales.
+- Languages other than English in `Intl`: see below. `Intl.DurationFormat` is missing.
 - Blocking `Atomics.wait` and agents: a runtime is single-threaded.
 - `Error.prototype.stack`.
 
@@ -88,7 +110,7 @@ python3 -I tools/test262.py <test262 dir> zig-out/safe/bin/test262-worker [--str
 ```
 
 A file counts once and passes only if it passes in every mode it applies to (sloppy, strict,
-module). `intl402/` and `staging/` are not run. `test262/skip.txt` lists the skipped features
+module). `staging/` is not run, and `intl402/` on its own with `--intl`. `test262/skip.txt` lists the skipped features
 with reasons: all but tail calls are newer than ES2023, or ECMA-402. `test262/failures.txt`
 lists the known failures; the runner rejects any other failure and will not let the list grow.
 

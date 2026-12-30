@@ -396,10 +396,10 @@ pub fn join(rt: *Runtime, c: *const Call) Error!Value {
     const o = try rt.toObject(c.this);
     const n = try lengthOf(rt, o);
     const sep = if (c.arg(0) == .undefined) try rt.charString(',') else try rt.toStr(c.arg(0));
-    return joinWith(rt, o, n, sep, false);
+    return joinWith(rt, o, n, sep, null);
 }
 
-fn joinWith(rt: *Runtime, o: *Object, n: u64, sep: *string.String, locale: bool) Error!Value {
+fn joinWith(rt: *Runtime, o: *Object, n: u64, sep: *string.String, locale: ?[]const Value) Error!Value {
     try rt.checkStack();
     // An array inside itself joins as the empty string.
     for (rt.joining.items) |x| if (x == o) return .{ .string = rt.empty_string };
@@ -413,7 +413,7 @@ fn joinWith(rt: *Runtime, o: *Object, n: u64, sep: *string.String, locale: bool)
         try rt.tick(1);
         if (i > 0) try b.string(sep);
         const x = try getAt(rt, o, i);
-        if (!x.isNullish()) try b.string(try rt.toStr(if (locale) try rt.invoke(x, rt.key(.toLocaleString), &.{}) else x));
+        if (!x.isNullish()) try b.string(try rt.toStr(if (locale) |args| try rt.invoke(x, rt.key(.toLocaleString), args) else x));
         rt.heap.release(m);
     }
     return .{ .string = try b.finish() };
@@ -421,7 +421,7 @@ fn joinWith(rt: *Runtime, o: *Object, n: u64, sep: *string.String, locale: bool)
 
 fn toLocaleString(rt: *Runtime, c: *const Call) Error!Value {
     const o = try rt.toObject(c.this);
-    return joinWith(rt, o, try lengthOf(rt, o), try rt.charString(','), true);
+    return joinWith(rt, o, try lengthOf(rt, o), try rt.charString(','), &.{ c.arg(0), c.arg(1) });
 }
 
 fn toStringFn(rt: *Runtime, c: *const Call) Error!Value {

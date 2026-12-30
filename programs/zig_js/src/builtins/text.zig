@@ -163,15 +163,9 @@ fn lastIndexOf(rt: *Runtime, c: *const Call) Error!Value {
 fn localeCompare(rt: *Runtime, c: *const Call) Error!Value {
     const s = try self(rt, c);
     const t = try rt.toStr(c.arg(0));
-    // Canonically equivalent strings compare equal; otherwise code unit order.
-    const a = try normalized(rt, s, .nfc);
-    const b = try normalized(rt, t, .nfc);
-    try rt.tick(@min(a.len, b.len) / 4);
-    return .num(switch ((try a.view(rt)).order(try b.view(rt))) {
-        .lt => @as(i32, -1),
-        .eq => 0,
-        .gt => 1,
-    });
+    try rt.heap.root(&s.cell);
+    try rt.heap.root(&t.cell);
+    return @import("../intl/collate.zig").localeCompare(rt, s, t, c.arg(1), c.arg(2));
 }
 
 fn normalized(rt: *Runtime, s: *String, form: unicode.Form) Error!*String {
