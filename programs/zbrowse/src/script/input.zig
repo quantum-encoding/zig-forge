@@ -169,14 +169,20 @@ fn hover(w: *World, mods: host.Modifiers) Error!NodeId {
             _ = try pointer(w, n[0], from, .{ .related = to, .mods = mods });
             chain.clearRetainingCapacity();
             var at = from;
-            while (at != none and d.get(at).kind == .element) : (at = shadow.above(d, at)) if (to == none or !shadow.within(d, to, at)) try chain.append(w.a, try w.pin(at));
+            while (at != none and d.get(at).kind == .element) : ({ d.walked(); at = shadow.above(d, at); }) {
+                try w.worked();
+                if (to == none or !shadow.within(d, to, at)) try chain.append(w.a, try w.pin(at));
+            }
             for (chain.items) |x| _ = try pointer(w, n[1], x, .{ .related = to, .mods = mods, .bubbles = false });
         }
         if (to != none and d.isConnected(to)) {
             _ = try pointer(w, n[2], to, .{ .related = from, .mods = mods });
             chain.clearRetainingCapacity();
             var at = to;
-            while (at != none and d.get(at).kind == .element) : (at = shadow.above(d, at)) if (from == none or !shadow.within(d, from, at)) try chain.append(w.a, try w.pin(at));
+            while (at != none and d.get(at).kind == .element) : ({ d.walked(); at = shadow.above(d, at); }) {
+                try w.worked();
+                if (from == none or !shadow.within(d, from, at)) try chain.append(w.a, try w.pin(at));
+            }
             var i = chain.items.len;
             while (i > 0) {
                 i -= 1;
@@ -216,7 +222,7 @@ fn press(w: *World, to: NodeId, button: u8, clicks: u32, mods: host.Modifiers) E
     if (!ok) return true;
     if (button != 0) return false;
     var at = to;
-    while (at != none and !isFocusable(d, at)) at = shadow.above(d, at);
+    while (at != none and !isFocusable(d, at)) : (d.walked()) at = shadow.above(d, at);
     if (at == none) if (labelled(d, to) != none) return false;
     if (at != none) _ = try w.pin(at);
     try focus(w, at);
@@ -247,7 +253,7 @@ fn release(w: *World, to: NodeId, button: u8, clicks: u32, mods: host.Modifiers)
     // A click goes to what holds both the place of the press and that of the release.
     if (from == none or !d.isConnected(from)) return !ok;
     var at = from;
-    while (at != none and !shadow.within(d, to, at)) at = shadow.above(d, at);
+    while (at != none and !shadow.within(d, to, at)) : (try w.worked()) at = shadow.above(d, at);
     if (at == none or d.get(at).kind != .element) return !ok;
     _ = try w.pin(at);
     const answers = activator(d, at) != none;
@@ -421,7 +427,7 @@ fn keyTarget(w: *World) NodeId {
     const body = element.bodyOf(d, Document.root);
     if (body != none) return body;
     var x = d.get(Document.root).first;
-    while (x != none and d.get(x).kind != .element) x = d.get(x).next;
+    while (x != none and d.get(x).kind != .element) : (d.walked()) x = d.get(x).next;
     return x;
 }
 
@@ -650,7 +656,7 @@ fn submitFrom(w: *World, at: NodeId) Error!void {
 /// What a click on `id` sets off: the nearest element around it that does something.
 fn activator(d: *const Document, id: NodeId) NodeId {
     var at = id;
-    while (at != none) : (at = shadow.above(d, at)) if (acts(d, at)) return at;
+    while (at != none) : ({ d.walked(); at = shadow.above(d, at); }) if (acts(d, at)) return at;
     return none;
 }
 
@@ -671,7 +677,7 @@ fn acts(d: *const Document, id: NodeId) bool {
 
 fn labelled(d: *const Document, id: NodeId) NodeId {
     var at = id;
-    while (at != none) : (at = shadow.above(d, at)) if (d.isHtml(at, .label)) return forms.controlOf(d, at);
+    while (at != none) : ({ d.walked(); at = shadow.above(d, at); }) if (d.isHtml(at, .label)) return forms.controlOf(d, at);
     return none;
 }
 
@@ -756,7 +762,7 @@ fn afterClick(w: *World, e: *events.Event, state: u64) Error!void {
             if (to == none or forms.isDisabled(d, to)) return;
             // What stands in the label and does something itself has had the click.
             var at = if (bind.cast(world.Wrap, .{ .object = e.target.? })) |x| x.id else none;
-            while (at != none and at != id) : (at = shadow.above(d, at)) if (at == to or isFocusable(d, at)) return;
+            while (at != none and at != id) : ({ d.walked(); at = shadow.above(d, at); }) if (at == to or isFocusable(d, at)) return;
             _ = try w.pin(to);
             if (e.trusted and isFocusable(d, to)) try focus(w, to);
             try click(w, to, .{});

@@ -211,7 +211,7 @@ pub fn read(w: *World, text: []const u8, context: NodeId, how: How) Error!NodeId
     };
     const f = try w.pin(try node.grow(w, w.doc.create(.{ .kind = .fragment })));
     var x = d.get(d.get(dom.Document.root).first).first;
-    while (x != dom.none) : (x = d.get(x).next) {
+    while (x != dom.none) : ({ d.walked(); x = d.get(x).next; }) {
         const m = w.pins.items.len;
         defer w.pins.shrinkRetainingCapacity(m);
         w.doc.append(f, try node.clone(w, &d, x, true));
@@ -234,7 +234,7 @@ pub fn document(w: *World, text: []const u8, shadows: bool) Error!NodeId {
     const id = try w.pin(try node.grow(w, w.doc.create(.{ .kind = .document })));
     w.more_documents = true;
     var x = d.get(dom.Document.root).first;
-    while (x != dom.none) : (x = d.get(x).next) {
+    while (x != dom.none) : ({ d.walked(); x = d.get(x).next; }) {
         const m = w.pins.items.len;
         defer w.pins.shrinkRetainingCapacity(m);
         w.doc.append(id, try node.clone(w, &d, x, true));

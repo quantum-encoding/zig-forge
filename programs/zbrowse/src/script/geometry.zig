@@ -147,7 +147,7 @@ fn offsetParentOf(w: *World, v: *view.View, id: NodeId) NodeId {
     const own = v.page.styles.of[id] orelse return dom.none;
     if (own.position == .fixed) return dom.none;
     var up = d.get(id).parent;
-    while (up != dom.none and d.get(up).kind == .element) : (up = d.get(up).parent) {
+    while (up != dom.none and d.get(up).kind == .element) : ({ d.walked(); up = d.get(up).parent; }) {
         const s = v.page.styles.of[up] orelse continue;
         if (s.isPositioned() or d.isHtml(up, .body)) return up;
         if (own.position == .static and (d.isHtml(up, .td) or d.isHtml(up, .th) or d.isHtml(up, .table))) return up;

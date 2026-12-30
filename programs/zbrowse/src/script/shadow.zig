@@ -97,7 +97,7 @@ pub fn above(d: *const Document, id: NodeId) NodeId {
 
 pub fn within(d: *const Document, id: NodeId, top: NodeId) bool {
     var x = id;
-    while (x != none) : (x = above(d, x)) if (x == top) return true;
+    while (x != none) : ({ d.walked(); x = above(d, x); }) if (x == top) return true;
     return false;
 }
 

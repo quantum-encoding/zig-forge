@@ -159,7 +159,7 @@ pub fn arrived(w: *World, first: NodeId, last: NodeId) Error!void {
 /// The `select` that `at` is in or is, whatever stands between.
 fn listAround(d: *const Document, at_in: NodeId) NodeId {
     var at = at_in;
-    while (at != none) : (at = d.get(at).parent) if (d.isHtml(at, .select)) return at;
+    while (at != none) : ({ d.walked(); at = d.get(at).parent; }) if (d.isHtml(at, .select)) return at;
     return none;
 }
 
@@ -274,7 +274,7 @@ pub fn isDisabled(d: *const Document, id: NodeId) bool {
 
 fn firstChild(d: *const Document, id: NodeId, tag: dom.Tag) NodeId {
     var c = d.get(id).first;
-    while (c != none) : (c = d.get(c).next) if (d.isHtml(c, tag)) return c;
+    while (c != none) : ({ d.walked(); c = d.get(c).next; }) if (d.isHtml(c, tag)) return c;
     return none;
 }
 
@@ -654,7 +654,7 @@ fn group(w: *World, id: NodeId) Error![]NodeId {
     const name = d.attr(id, "name") orelse "";
     const form = formOf(d, id);
     var top = id;
-    while (d.get(top).parent != none) top = d.get(top).parent;
+    while (d.get(top).parent != none) : (d.walked()) top = d.get(top).parent;
     var c = if (name.len == 0) none else d.nextInTree(top, top);
     while (c != none) : (c = d.nextInTree(c, top)) {
         try w.worked();
@@ -1109,7 +1109,7 @@ fn controlsOf(w: *World, form: NodeId, all: bool) Error![]NodeId {
     var out: std.ArrayList(NodeId) = .empty;
     errdefer out.deinit(w.a);
     var top = form;
-    while (d.get(top).parent != none) top = d.get(top).parent;
+    while (d.get(top).parent != none) : (d.walked()) top = d.get(top).parent;
     var c = d.nextInTree(top, top);
     while (c != none) : (c = d.nextInTree(c, top)) {
         try w.worked();
@@ -1492,7 +1492,7 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
                 else => {},
             }
             var top = id;
-            while (d.get(top).parent != none) top = d.get(top).parent;
+            while (d.get(top).parent != none) : (d.walked()) top = d.get(top).parent;
             var x = d.nextInTree(top, top);
             while (x != none) : (x = d.nextInTree(x, top)) {
                 try rt.tick(1);

@@ -348,6 +348,7 @@ fn expectStopped(html: []const u8, make: []const u8, script: []const u8) !void {
 test "walks from each of many to what is far above them end by the limit on time" {
     const deep = "let e = document.createElement('select'), list = e; for (let i = 0; i < 4e3; i++) e = e.appendChild(document.createElement('div')); const f = document.createDocumentFragment(); for (let i = 0; i < 1e5; i++) f.append(document.createElement('option')); e.append(f)";
     for ([_][]const u8{ "list.selectedIndex", "list.length", "list.options[9e4]", "list.item(9e4)", "list.namedItem('x')", "list.value = 'x'", "list.selectedIndex = 9e4", "list.value" }) |x| try expectStopped("", deep, x);
+    try expectStopped("", "const d = document.createElement('div'); d.innerHTML = '<!---->'.repeat(2e5)", "const c = d.firstChild; for (;;) { d.firstElementChild; c.nextElementSibling }");
     try expectStopped("", "let e = document.body.appendChild(document.createElement('form')); for (let i = 0; i < 4e3; i++) e = e.appendChild(document.createElement('div')); const f = document.createDocumentFragment(); for (let i = 0; i < 1e5; i++) f.append(document.createElement('input')); e.append(f)", "document.querySelector('form:invalid')");
 }
 

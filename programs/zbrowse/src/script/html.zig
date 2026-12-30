@@ -70,7 +70,7 @@ fn closed(w: *World, target: Value, _: Value) Error!void {
 /// A form with `method=dialog` closes the dialog around it, with the value of its button.
 pub fn closeDialogOf(w: *World, form: NodeId, submitter: NodeId) Error!void {
     var at = form;
-    while (at != none and !w.doc.isHtml(at, .dialog)) at = w.doc.get(at).parent;
+    while (at != none and !w.doc.isHtml(at, .dialog)) : (w.doc.walked()) at = w.doc.get(at).parent;
     if (at == none) return;
     if (submitter == none) return close(w, at, null);
     const v = try forms.valueOf(w, submitter);
@@ -100,7 +100,7 @@ pub fn isSummary(d: *const dom.Document, id: NodeId) bool {
     const p = d.get(id).parent;
     if (!d.isHtml(p, .details)) return false;
     var c = d.get(p).first;
-    while (c != none and !d.isHtml(c, .summary)) c = d.get(c).next;
+    while (c != none and !d.isHtml(c, .summary)) : (d.walked()) c = d.get(c).next;
     return c == id;
 }
 

@@ -905,10 +905,10 @@ fn part(rt: *Runtime, c: *const Call) Error!Value {
 
 fn childOf(d: *const dom.Document, doc: NodeId, what: Parts) NodeId {
     var x = d.get(doc).first;
-    while (x != none and d.get(x).kind != @as(dom.Kind, if (what == .doctype) .doctype else .element)) x = d.get(x).next;
+    while (x != none and d.get(x).kind != @as(dom.Kind, if (what == .doctype) .doctype else .element)) : (d.walked()) x = d.get(x).next;
     if (x == none or what == .doctype or what == .documentElement) return x;
     x = if (d.isHtml(x, .html)) d.get(x).first else none;
-    while (x != none) : (x = d.get(x).next) {
+    while (x != none) : ({ d.walked(); x = d.get(x).next; }) {
         if (d.isHtml(x, if (what == .head) .head else .body) or (what == .body and d.isHtml(x, .frameset))) break;
     }
     return x;
@@ -944,7 +944,7 @@ fn setTitle(rt: *Runtime, c: *const Call) Error!Value {
 /// The element a document has, or `none`.
 pub fn rootOf(d: *const dom.Document, doc: NodeId) NodeId {
     var x = d.get(doc).first;
-    while (x != dom.none and d.get(x).kind != .element) x = d.get(x).next;
+    while (x != dom.none and d.get(x).kind != .element) : (d.walked()) x = d.get(x).next;
     return x;
 }
 

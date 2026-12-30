@@ -609,7 +609,7 @@ fn documentGet(rt: *Runtime, c: *const Call) Error!Value {
         .hidden => return .{ .bool = false },
         .scrollingElement => {
             var x = d.get(id).first;
-            while (x != none and d.get(x).kind != .element) x = d.get(x).next;
+            while (x != none and d.get(x).kind != .element) : (d.walked()) x = d.get(x).next;
             return w.value(x);
         },
         .fullscreenElement, .pointerLockElement => return .null,
