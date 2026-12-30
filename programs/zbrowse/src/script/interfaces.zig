@@ -116,6 +116,7 @@ pub fn install(w: *World) bind.Error!void {
     for ([_]bind.Id{ .Element, .CharacterData, .DocumentType, .Document, .DocumentFragment }) |id| try unscopable(w, id);
     if (!try w.rt.realm.global.setProto(w.rt, w.protos.get(.Window).?)) unreachable;
     try console.install(w);
+    try @import("css_decl.zig").install(w);
     try html_elements.installNamed(w);
     try blob.install(w);
     try request.install(w);

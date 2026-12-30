@@ -367,7 +367,7 @@ pub const Engine = struct {
     }
 
     fn run(ctx: anytype, w: *World, comptime f: fn (@TypeOf(ctx), *World) bind.Error!void) error{ OutOfMemory, Terminated }!void {
-        f(ctx, w) catch |x| switch (x) {
+        body(ctx, w, f) catch |x| switch (x) {
             error.Throw => {
                 const v = w.rt.catchValue() catch return error.OutOfMemory;
                 w.report(v) catch |y| if (y != error.Throw) return @errorCast(y);
@@ -375,6 +375,11 @@ pub const Engine = struct {
             else => return @errorCast(x),
         };
         w.checkpoint() catch |x| if (x != error.Throw) return @errorCast(x);
+    }
+
+    fn body(ctx: anytype, w: *World, comptime f: fn (@TypeOf(ctx), *World) bind.Error!void) bind.Error!void {
+        try @import("handlers.zig").ofBody(w);
+        return f(ctx, w);
     }
 
     fn uncaught(w: *World, v: js.Value) bind.Error!void {

@@ -97,12 +97,27 @@ pub fn written(w: *World, id: NodeId, kind: *js.string.String) bool {
     return false;
 }
 
+/// The body's attributes give the window handlers, whether or not a script ever looks at the body.
+pub fn ofBody(w: *World) Error!void {
+    const id = @import("element.zig").bodyOf(w.doc, dom.Document.root);
+    if (id == dom.none or w.doc.deref(w.body_told) == id) return;
+    w.body_told = w.doc.ref(id);
+    var i: usize = 0;
+    while (i < w.doc.get(id).attrs.len) : (i += 1) {
+        const a = w.doc.get(id).attrs[i];
+        const k = (if (a.ns == .none) kindOf(a.name) else null) orelse continue;
+        if (in(&through_body, k) or in(&of_window, k)) try compile(w, &w.window, k, a.value);
+    }
+}
+
 /// An element has just got its object: turn its attributes into handlers.
 pub fn adopt(w: *World, id: NodeId, own: *bind.Base) Error!void {
     var i: usize = 0;
     while (i < w.doc.get(id).attrs.len) : (i += 1) {
         const a = w.doc.get(id).attrs[i];
-        if (a.ns == .none) if (kindOf(a.name)) |k| try compile(w, owner(w, id, k, own), k, a.value);
+        const k = (if (a.ns == .none) kindOf(a.name) else null) orelse continue;
+        const b = owner(w, id, k, own);
+        if (b == own or w.doc.deref(w.body_told) != id) try compile(w, b, k, a.value);
     }
 }
 
@@ -111,6 +126,7 @@ pub fn changed(w: *World, id: NodeId, name: []const u8, value: ?[]const u8) Erro
     const k = kindOf(name) orelse return;
     // Without an object the attribute is read when the object is made.
     const own = if (id < w.wraps.items.len) &(w.wraps.items[id] orelse return).base else return;
+    if (w.doc.isHtml(id, .body)) try ofBody(w);
     const b = owner(w, id, k, own);
     if (value) |v| return compile(w, b, k, v);
     try events.setHandler(w, b, try w.rt.intern(.{ .latin1 = k }), .null);

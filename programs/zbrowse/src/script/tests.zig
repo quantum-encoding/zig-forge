@@ -1536,3 +1536,69 @@ test "where a box was scrolled to goes with the box" {
     try l.expect("true|");
     try testing.expectEqual(@as(usize, 0), l.engine.page.offsets.count());
 }
+
+test "CSS.escape, CSS.supports, outerText and the stream of a blob" {
+    const p = try Page.open("<!doctype html><div id=d>a<b id=b>x</b>c</div>", true);
+    defer p.close();
+    // CSSOM, "serialize an identifier".
+    try p.run("[CSS.escape('0a'), CSS.escape('-1b'), CSS.escape('-'), CSS.escape('--a_é'), CSS.escape('a.b c'), CSS.escape('\\0\\x7f'), String(CSS)].join('|')", "\\30 a|-\\31 b|\\-|--a_é|a\\.b\\ c|\u{fffd}\\7f |[object CSS]");
+    try p.run("[CSS.supports('display', 'flex'), CSS.supports('display', 'nonsense'), CSS.supports('color', 'red; width: 1px'), CSS.supports('color', 'red !important'), CSS.supports('--x', 'anything'), CSS.supports('(display: grid) and (not (display: nonsense))'), CSS.supports('display: grid'), CSS.supports('selector(:hover)'), CSS.supports('')].join()", "true,false,false,false,true,true,true,true,false");
+    try p.run("const n = d.firstChild; b.outerText = '1\\n2'; const a = [d.innerHTML, d.childNodes.length, d.firstChild === n]; try { document.createElement('i').outerText = 'x' } catch (e) { a.push(e.name) } a.join()", "a1<br>2c,3,true,NoModificationAllowedError");
+    try p.run("const r = new Blob(['hé']).stream().getReader(); let got; r.read().then(x => { got = x }); r instanceof ReadableStreamDefaultReader", "true");
+    try p.run("[got.done, [...got.value].join(' ')].join()", "false,104 195 169");
+}
+
+test "onerror is told the file and line of wrong source and of thrown values that are no errors" {
+    const l = try Live.serve("<!doctype html><script>onerror = (m, file, line) => { console.log(file, line); return true }</script>\n<script>\nlet = = 1</script>\n<script>throw 'text'</script>\n<script>\n\nreportError(5)</script>\n<script>setTimeout('{')</script>\n" ++
+        "<script>addEventListener('load', () => { location.hash = 'a'; history.pushState(1, '', ''); console.log(location.hash, history.state); history.replaceState(2, ''); console.log(location.hash) })</script>", &.{});
+    defer l.close();
+    for (0..3) |_| {
+        l.engine.frame();
+        l.run();
+    }
+    try l.expect("http://localhost:3000/ 3|http://localhost:3000/ 4|http://localhost:3000/ 7|http://localhost:3000/ 1|push http://localhost:3000/#a|push http://localhost:3000/#a|#a 1|replace http://localhost:3000/#a|#a|");
+}
+
+test "attributes of body are the window's handlers, though no script looks at the body" {
+    const l = try Live.serve("<!doctype html><script>onload = () => console.log('never')</script><body onload=\"console.log('body', this === window)\" onhashchange=\"console.log('hash')\"><script>location.hash = 'x'</script>", &.{});
+    defer l.close();
+    for (0..3) |_| {
+        l.engine.frame();
+        l.run();
+    }
+    try l.expect("push http://localhost:3000/#x|hash|body true|");
+    // A script's own handler comes after the attribute's, and collecting the body's object changes nothing.
+    const k = try Live.serve("<!doctype html><body onload=\"console.log('never')\"><script>onload = () => { document.body; console.log('script') }</script>", &.{});
+    defer k.close();
+    try k.expect("script|");
+}
+
+test "an inline element is as wide as the picture in it and as high as its text" {
+    const l = try Live.serve("<!doctype html><style>body { margin: 0; font-size: 16px }</style><p style='margin: 0'><a id=a><img width=30 height=50 style='margin: 0 4px 0 6px'></a><span id=b>x</span></p><script>const r = a.getBoundingClientRect(), s = b.getBoundingClientRect(); console.log(r.x, r.width, r.height === s.height, r.y === s.y, r.y > 30, a.offsetWidth)</script>", &.{});
+    defer l.close();
+    try l.expect("0 40 true true true 40|");
+}
+
+test "clicks by scripts are not trusted, form[0], datalist options and line endings of blobs" {
+    const p = try Page.open("<!doctype html><form id=f><input id=i type=checkbox><input name=n></form><datalist id=l><p><option>1<option>2</datalist>", true);
+    defer p.close();
+    try p.run("const a = []; for (const t of ['click', 'input', 'change']) i.addEventListener(t, e => a.push(t, e.isTrusted)); i.click(); a.join()", "click,false,input,true,change,true");
+    try p.run("[f[0] === i, f[1].name, f[2], 1 in f, l.options.length].join()", "true,n,,true,2");
+    try p.run("const e = o => { try { return new Blob(['a\\r\\nb\\rc\\n', '\\n'], o).size } catch (x) { return x.name } }; [e(), e({ endings: 'native' }), e({ endings: 'NATIVE' }), e(5)].join()", "8,7,TypeError,TypeError");
+}
+
+test "multipart bodies are read as they were written" {
+    const p = try Page.open("<!doctype html><p>", true);
+    defer p.close();
+    try p.run("var got; const f = new FormData(); f.append('a\"\\n', 'é\\r\\n--'); f.append('e', ''); f.append('file', new File(['x\\0y'], 'n\"m.txt', { type: 'text/css' })); new Response(f).formData().then(g => { got = [...g].map(([k, v]) => [k, typeof v == 'string' ? v : [v.name, v.type, v.size]]) }); 1", "1");
+    try p.run("JSON.stringify(got)", "[[\"a\\\"\\r\\n\",\"é\\r\\n--\"],[\"e\",\"\"],[\"file\",[\"n\\\"m.txt\",\"text/css\",3]]]");
+    // RFC 7578 §4 by hand: other line order, no quotes round the boundary, an epilogue.
+    try p.run("const read = (b, t) => new Response(b, { headers: { 'Content-Type': t } }).formData().then(g => { got = [...g].join('|') }, e => { got = e.name }); read('--AbC\\r\\ncontent-type: text/plain\\r\\nCONTENT-disposition: form-data; name=\"x\"\\r\\n\\r\\n1\\r\\n--AbC--\\r\\nafter', 'multipart/form-data; boundary=AbC'); 1", "1");
+    try p.run("got", "x,1");
+    for ([_][]const u8{ "''", "'--AbC'", "'--AbC\\r\\n\\r\\n1\\r\\n--AbC--'", "'--AbC\\r\\nContent-Disposition: form-data; name=\"x\"\\r\\n\\r\\n1'" }) |bad| {
+        const s = try std.mem.concat(testing.allocator, u8, &.{ "read(", bad, ", 'multipart/form-data; boundary=AbC'); 1" });
+        defer testing.allocator.free(s);
+        try p.run(s, "1");
+        try p.run("got", "TypeError");
+    }
+}

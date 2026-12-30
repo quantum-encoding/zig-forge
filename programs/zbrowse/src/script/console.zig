@@ -190,8 +190,7 @@ fn lineOf(rt: *Runtime) u32 {
 
 /// Where an error was made.
 pub fn placeOfError(w: *World, v: Value) Place {
-    if (v != .object or v.object.data != .err) return .{};
-    return placeAt(w, v.object.data.err);
+    return placeAt(w, w.rt.placeOf(v) catch return .{});
 }
 
 /// Counted from the top of the file the script stands in.

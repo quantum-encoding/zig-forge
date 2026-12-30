@@ -504,6 +504,11 @@ fn innerOf(w: *World, v: *View, id: NodeId) Error!Area {
     return .{ .x = a.x + b.border[3], .y = a.y + b.border[0], .w = @max(0, a.w - b.border[1] - b.border[3]), .h = @max(0, a.h - b.border[0] - b.border[2]) };
 }
 
+fn clips(v: *View, id: NodeId) Error!bool {
+    const s = (v.styleOf(id) catch return error.OutOfMemory) orelse return false;
+    return s.overflow_x != .visible or s.overflow_y != .visible;
+}
+
 fn places(w: *World, v: *View) Error!void {
     const rt = w.rt;
     const m = rt.heap.mark();
@@ -519,7 +524,7 @@ fn places(w: *World, v: *View) Error!void {
         _ = v.fresh() catch return error.OutOfMemory;
         const root = if (o.has_root) w.doc.deref(o.root) else dom.Document.root;
         const whole = root == none or w.doc.get(root).kind == .document;
-        var frame: Area = if (whole) .{ .x = 0, .y = 0, .w = v.options.width, .h = v.options.height } else try innerOf(w, v, root);
+        var frame: Area = if (whole) .{ .x = 0, .y = 0, .w = v.options.width, .h = v.options.height } else if (try clips(v, root)) try innerOf(w, v, root) else try areaOf(w, v, root);
         const size = [2]f32{ frame.w, frame.h };
         const by = struct {
             fn of_(g: Margin, whole_: f32) f32 {

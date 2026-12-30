@@ -27,6 +27,12 @@ pub fn fontOf(s: *const Style) fonts_mod.FontId {
     return s.face;
 }
 
+/// How far an inline box reaches above and below its baseline, whatever it holds.
+pub fn reachOf(fonts: *const fonts_mod.Fonts, s: *const Style) [2]f32 {
+    const m = fonts.metrics(fontOf(s), s.font_size);
+    return .{ m.ascent, m.descent };
+}
+
 pub fn lineHeight(f: *Flow, s: *const Style) f32 {
     return switch (s.line_height) {
         .normal => blk: {

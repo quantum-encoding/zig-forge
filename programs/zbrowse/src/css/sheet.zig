@@ -619,6 +619,13 @@ const Parser = struct {
     }
 };
 
+/// Whether the condition of an `@supports` rule holds.
+pub fn supportsText(arena: Allocator, text: []const u8) Allocator.Error!bool {
+    var rules = Rules.init(arena, arena, .{});
+    var p: Parser = .{ .rules = &rules, .text = text, .quirks = false };
+    return p.supports(try tk.tokenize(arena, text), 0);
+}
+
 /// Properties whose plain numbers are pixels in quirks mode.
 fn quirkyLength(name: []const u8) bool {
     inline for (.{ "width", "height", "font-size", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "top", "left", "right", "bottom", "text-indent", "letter-spacing", "word-spacing", "min-width", "max-width", "min-height", "max-height", "border-width" }) |n| if (eq(name, n)) return true;

@@ -117,9 +117,10 @@ fn move(rt: *Runtime, c: *const Call) Error!Value {
             defer arena.deinit();
             const a = arena.allocator();
             var u = w.page_url.*;
-            if (!c.arg(2).isNullish()) {
-                const t = try bind.text(rt, c.args[2]);
-                defer t.deinit();
+            const t = try bind.textOrEmpty(rt, c.arg(2));
+            defer t.deinit();
+            // Without one the address stays as it is, its fragment too.
+            if (t.s.len > 0 and c.arg(2) != .undefined) {
                 const want = try reflect.resolve(w, a, t.s);
                 if (want == null or !policy.mayShow(w.page_url, &want.?))
                     return exception.throw(w, .SecurityError, "'{s}' cannot be shown as the address of this page", .{t.s[0..@min(t.s.len, 200)]});

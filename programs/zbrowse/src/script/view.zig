@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const dom = @import("../html/dom.zig");
 const render = @import("../paint/render.zig");
 const box = @import("../layout/box.zig");
+const inline_layout = @import("../layout/inline.zig");
 const list = @import("../paint/list.zig");
 const effects = @import("../css/effects.zig");
 const style = @import("../css/style.zig");
@@ -542,7 +543,17 @@ pub const View = struct {
             .placed = if (own and s.isPositioned()) inner else around.placed,
             .window = if (own and s.transform != null) inner else around.window,
         };
-        for (t.linesOf(id)) |*l| for (t.fragsOf(l)) |f| if (f.kind != .atomic) {
+        for (t.linesOf(id)) |*l| for (t.fragsOf(l)) |f| if (f.kind == .atomic) {
+            // An inline element is as wide as a picture in it, and as high as its own text would be.
+            const n = t.get(f.box);
+            var at = n.parent;
+            while (at != box.none and t.get(at).kind == .@"inline") : (at = t.get(at).parent) {
+                const up = t.get(at);
+                if (up.node == dom.none or up.pseudo) continue;
+                const reach = inline_layout.reachOf(v.page.fonts, up.style);
+                v.put(up.node, inner.m, .{ .x = x + f.x - n.margin[3], .y = y + f.baseline + up.y - reach[0], .w = n.margin[3] + f.w + n.margin[1], .h = reach[0] + reach[1] });
+            }
+        } else {
             if (inner.area != 0) v.areas.items[inner.area].reach(.{ .x = x + f.x, .y = y + f.y, .w = f.w, .h = f.h });
             // Text counts towards the inline elements around it.
             var at = if (f.kind == .text) t.get(f.box).parent else f.box;

@@ -1503,6 +1503,7 @@ pub fn attributesOf(comptime id: bind.Id) []const bind.Attribute {
         .HTMLOutputElement => &(checks ++ [_]bind.Attribute{ value, a_(.type, false), a_(.labels, false) }),
         .HTMLFieldSetElement => &(checks ++ [_]bind.Attribute{ a_(.type, false), .{ .name = "elements", .get = fieldsetElements } }),
         .HTMLFormElement => &.{ a_(.elements, false), a_(.length, false), a_(.action, true) },
+        .HTMLDataListElement => &.{.{ .name = "options", .get = datalistOptions }},
         .HTMLLabelElement => &.{ a_(.htmlForm, false), a_(.control, false) },
         else => &.{},
     };
@@ -1510,6 +1511,14 @@ pub fn attributesOf(comptime id: bind.Id) []const bind.Attribute {
 
 fn inFieldset(d: *const Document, _: NodeId, id: NodeId) bool {
     return isListed(d, id);
+}
+
+fn isAnyOption(d: *const Document, _: NodeId, id: NodeId) bool {
+    return d.isHtml(id, .option);
+}
+
+fn datalistOptions(rt: *Runtime, c: *const Call) Error!Value {
+    return collection.kept(bind.ofRuntime(rt), try element.this(rt, c), .options, .{ .where = isAnyOption });
 }
 
 fn fieldsetElements(rt: *Runtime, c: *const Call) Error!Value {

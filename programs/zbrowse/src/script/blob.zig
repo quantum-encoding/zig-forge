@@ -12,6 +12,7 @@ const forms = @import("forms.zig");
 const pairs = @import("pairs.zig");
 const world = @import("world.zig");
 const js = bind.js;
+const stream = @import("stream.zig");
 const World = world.World;
 const Value = js.Value;
 const Runtime = js.Runtime;
@@ -148,6 +149,16 @@ fn construct(rt: *Runtime, c: *const Call) Error!Value {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(w.a);
     if (file) try bind.need(rt, c, 2);
+    const options = c.arg(if (file) 2 else 1);
+    if (!options.isNullish() and options != .object) return rt.throwType("The options are not an object", .{});
+    const endings = try bind.member(rt, options, "endings");
+    const native = endings != .undefined and blk: {
+        const t = try bind.text(rt, endings);
+        defer t.deinit();
+        if (std.mem.eql(u8, t.s, "transparent")) break :blk false;
+        if (std.mem.eql(u8, t.s, "native")) break :blk true;
+        return rt.throwType("The value '{s}' is not one of 'transparent', 'native'", .{t.s[0..@min(t.s.len, 100)]});
+    };
     if (c.arg(0) != .undefined) {
         var list: std.ArrayList(Value) = .empty;
         defer list.deinit(rt.gpa);
@@ -162,11 +173,15 @@ fn construct(rt: *Runtime, c: *const Call) Error!Value {
             } else {
                 const t = try bind.text(rt, v);
                 defer t.deinit();
-                try out.appendSlice(w.a, t.s);
+                try rt.tick(t.s.len / 64);
+                if (!native) {
+                    try out.appendSlice(w.a, t.s);
+                } else for (t.s, 0..) |b, i| if (b != '\r') {
+                    if (b != '\n' or i == 0 or t.s[i - 1] != '\r') try out.append(w.a, b);
+                } else try out.append(w.a, '\n');
             }
         }
     }
-    const options = c.arg(if (file) 2 else 1);
     const k = try bind.member(rt, options, "type");
     const kind = if (k == .undefined) null else try bind.text(rt, k);
     defer if (kind) |t| t.deinit();
@@ -223,6 +238,14 @@ fn read(rt: *Runtime, c: *const Call) Error!Value {
         .bytes => try newBytes(w, b.bytes),
     });
     return .{ .object = p };
+}
+
+fn blobStream(rt: *Runtime, c: *const Call) Error!Value {
+    const b = try bind.self(Blob, rt, c);
+    const s = try stream.create(b.world);
+    if (b.bytes.len > 0) try s.put(try newBytes(b.world, b.bytes));
+    try s.end();
+    return .{ .object = s.object };
 }
 
 // ---- FormData --------------------------------------------------------------------------------------------------
@@ -330,6 +353,78 @@ fn formAct(rt: *Runtime, c: *const Call) Error!Value {
         .delete => {},
     }
     return .undefined;
+}
+
+/// What `multipart` writes, read again. Null: `bytes` is something else.
+pub fn readMultipart(w: *World, bytes: []const u8, kind: []const u8) Error!?*FormData {
+    const at = std.ascii.findIgnoreCase(kind, "boundary=") orelse return null;
+    var name = kind[at + 9 ..];
+    if (name.len > 0 and name[0] == '"') {
+        name = name[1..];
+        name = name[0 .. std.mem.indexOfScalar(u8, name, '"') orelse return null];
+    } else name = std.mem.trim(u8, name[0 .. std.mem.indexOfScalar(u8, name, ';') orelse name.len], " \t");
+    if (name.len == 0 or name.len > 200) return null;
+    try w.rt.tick(bytes.len / 16);
+    var buf: [204]u8 = undefined;
+    const mark = std.fmt.bufPrint(&buf, "\r\n--{s}", .{name}) catch return null;
+    const f = try createForm(w);
+    if (!std.mem.startsWith(u8, bytes, mark[2..])) return null;
+    var rest = bytes[mark.len - 2 ..];
+    while (!std.mem.startsWith(u8, rest, "--")) {
+        if (!std.mem.startsWith(u8, rest, "\r\n")) return null;
+        rest = rest[2..];
+        const end = std.mem.indexOf(u8, rest, "\r\n\r\n") orelse return null;
+        var field: ?[]const u8 = null;
+        var file: ?[]const u8 = null;
+        var type_: []const u8 = "text/plain";
+        var heads = std.mem.splitSequence(u8, rest[0..end], "\r\n");
+        while (heads.next()) |h| {
+            const colon = std.mem.indexOfScalar(u8, h, ':') orelse return null;
+            const v = std.mem.trim(u8, h[colon + 1 ..], " \t");
+            if (std.ascii.eqlIgnoreCase(h[0..colon], "content-type")) type_ = v;
+            if (!std.ascii.eqlIgnoreCase(h[0..colon], "content-disposition")) continue;
+            if (!std.ascii.startsWithIgnoreCase(v, "form-data")) return null;
+            field = parameter(v, "; name=\"");
+            file = parameter(v, "; filename=\"");
+        }
+        rest = rest[end + 4 ..];
+        const stop = std.mem.indexOf(u8, rest, mark) orelse return null;
+        const m = w.rt.heap.mark();
+        defer w.rt.heap.release(m);
+        const own = try unquoted(w, field orelse return null);
+        defer w.a.free(own);
+        if (file) |x| {
+            const called = try unquoted(w, x);
+            defer w.a.free(called);
+            const key = try bind.string(w.rt, own);
+            try w.rt.rootValue(key);
+            const b = try create(w, null, rest[0..stop], type_, called);
+            try f.list.append(w.a, .{ key, .{ .object = b.object } });
+        } else try f.add(own, rest[0..stop]);
+        rest = rest[stop + mark.len ..];
+    }
+    return f;
+}
+
+fn parameter(s: []const u8, start: []const u8) ?[]const u8 {
+    const at = (std.ascii.findIgnoreCase(s, start) orelse return null) + start.len;
+    return s[at .. std.mem.indexOfScalarPos(u8, s, at, '"') orelse return null];
+}
+
+fn unquoted(w: *World, s: []const u8) Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(w.a);
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        const three = s[i..@min(s.len, i + 3)];
+        const b: u8 = if (std.ascii.eqlIgnoreCase(three, "%0a")) '\n' else if (std.ascii.eqlIgnoreCase(three, "%0d")) '\r' else if (std.mem.eql(u8, three, "%22")) '"' else {
+            try out.append(w.a, s[i]);
+            continue;
+        };
+        try out.append(w.a, b);
+        i += 2;
+    }
+    return out.toOwnedSlice(w.a);
 }
 
 /// `multipart/form-data`, HTML §4.10.21.8. From `a`; gives the boundary.
@@ -614,6 +709,7 @@ pub const interfaces = [_]bind.Interface{
             .{ .name = "text", .f = read, .magic = @intFromEnum(Read.text) },
             .{ .name = "arrayBuffer", .f = read, .magic = @intFromEnum(Read.arrayBuffer) },
             .{ .name = "bytes", .f = read, .magic = @intFromEnum(Read.bytes) },
+            .{ .name = "stream", .f = blobStream },
         },
     },
     .{ .id = .File, .parent = .Blob, .construct = construct, .construct_magic = 1, .len = 2, .attributes = &.{ got("name"), got("lastModified"), got("webkitRelativePath") } },

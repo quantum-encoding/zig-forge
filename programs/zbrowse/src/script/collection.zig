@@ -106,6 +106,11 @@ pub const List = struct {
         }
     }
 
+    fn at(l: *List, i: u32) Error!?Value {
+        const items = try l.update();
+        return if (i < items.len) try l.world.value(items[i]) else null;
+    }
+
     pub fn update(l: *List) Error![]const NodeId {
         const w = l.world;
         const d = w.doc;
@@ -233,8 +238,12 @@ fn controlsNamed(w: *World, form: NodeId, name: []const u8) Error!Value {
 pub const form_names: js.Exotic = .{ .get_own = formNamed, .set = notNamed, .delete = undeletable, .keys = noKeys };
 
 fn formNamed(rt: *js.Runtime, o: *js.Object, k: js.Key) Error!?js.Prop {
-    if (k != .string or try bind.isHidden(rt, o, k)) return null;
     const x: *world.Wrap = @ptrCast(@alignCast(o.data.host.ptr.?));
+    if (k == .index) {
+        const v = try bind.cast(List, try kept(x.world, x.id, .elements, .controls)).?.at(k.index) orelse return null;
+        return .{ .value = v, .attr = .{ .enumerable = true, .configurable = true } };
+    }
+    if (k != .string or try bind.isHidden(rt, o, k)) return null;
     const t = try bind.text(rt, .{ .string = k.string });
     defer t.deinit();
     if (t.s.len == 0) return null;
@@ -367,9 +376,7 @@ fn length(rt: *js.Runtime, c: *const js.Call) Error!Value {
 fn item(rt: *js.Runtime, c: *const js.Call) Error!Value {
     const l = try bind.self(List, rt, c);
     try bind.need(rt, c, 1);
-    const i = try rt.toUint32(c.args[0]);
-    const items = try l.update();
-    return if (i < items.len) l.world.value(items[i]) else .null;
+    return try l.at(try rt.toUint32(c.args[0])) orelse .null;
 }
 
 fn namedItem(rt: *js.Runtime, c: *const js.Call) Error!Value {

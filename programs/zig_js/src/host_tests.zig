@@ -228,3 +228,26 @@ test "a host matches a pattern without running what scripts put in RegExp's plac
     try t.expectError(error.Throw, js.regexp.matches(rt, try js.string.fromUtf8(rt, "("), .{ .unicode = true }, s));
     _ = try rt.catchValue();
 }
+
+test "the host learns where an uncaught value was thrown and where a source is wrong" {
+    const rt = try js.Runtime.create(t.allocator, .{});
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    for ([_]struct { []const u8, [2]usize }{
+        .{ "let a = 1;\n  throw 'bar';", .{ 2, 3 } },
+        .{ "\nthrow new Error('x')", .{ 2, 1 } },
+        .{ "let a;\n\nlet b = ;", .{ 3, 9 } },
+    }) |c| {
+        try t.expectError(error.Throw, js.evalScript(rt, c[0]));
+        const v = try rt.catchValue();
+        const at = try rt.placeOf(v);
+        rt.heap.collect();
+        const lc = js.lineColumn(try at.source.?.view(rt), at.pos);
+        try t.expectEqual(c[1], lc);
+    }
+    // Another value of the same kind was thrown nowhere.
+    try t.expectError(error.Throw, js.evalScript(rt, "throw 1"));
+    _ = try rt.catchValue();
+    try t.expectEqual(null, (try rt.placeOf(.{ .number = 2 })).source);
+}

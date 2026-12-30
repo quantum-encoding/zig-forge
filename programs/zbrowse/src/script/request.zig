@@ -406,7 +406,11 @@ fn converted(w: *World, what: Take, bytes: []const u8, kind: []const u8) Error!V
         .bytes => try blob.newBytes(w, bytes),
         .blob => .{ .object = (try blob.create(w, null, bytes, kind, null)).object },
         .formData => blk: {
-            if (!std.ascii.startsWithIgnoreCase(kind, "application/x-www-form-urlencoded")) return rt.throwType("Only a body of type application/x-www-form-urlencoded can be read as FormData here", .{});
+            if (std.ascii.startsWithIgnoreCase(kind, "multipart/form-data")) {
+                const f = try blob.readMultipart(w, bytes, kind) orelse return rt.throwType("The body is not valid multipart/form-data", .{});
+                break :blk .{ .object = f.object };
+            }
+            if (!std.ascii.startsWithIgnoreCase(kind, "application/x-www-form-urlencoded")) return rt.throwType("The body is not form data", .{});
             const f = try blob.createForm(w);
             const p = try bind.makeAs(address.Params, w, .URLSearchParams, .{ .world = w, .arena = .init(w.a) });
             try rt.heap.root(&p.object.cell);

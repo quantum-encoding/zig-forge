@@ -126,6 +126,8 @@ pub const World = struct {
     singles: std.EnumArray(window.Single, ?*js.Object) = .initFill(null),
     /// The getter that every event has as a property of its own.
     is_trusted: ?*js.Object = null,
+    /// The body whose attributes have become the window's handlers.
+    body_told: dom.Ref = .{},
     /// `NodeIterator`s that scripts hold: they step aside when their node goes.
     iterators: std.ArrayList(*@import("range.zig").Walker) = .empty,
     /// All that scripts hold: they follow what happens to the tree.
@@ -421,7 +423,10 @@ pub const World = struct {
             defer w.a.free(line);
             const at = console.placeOfError(w, v);
             e.set(.ErrorEvent, "message", try bind.string(rt, line));
-            e.set(.ErrorEvent, "filename", try bind.string(rt, at.name));
+            // A script in the page has no name of its own.
+            const file = if (at.name.len > 0 or at.line == 0) try w.a.dupe(u8, at.name) else try w.page_url.toString(w.a);
+            defer w.a.free(file);
+            e.set(.ErrorEvent, "filename", try bind.string(rt, file));
             e.set(.ErrorEvent, "lineno", bind.number(at.line));
             e.set(.ErrorEvent, "colno", bind.number(at.column));
             e.set(.ErrorEvent, "error", v);

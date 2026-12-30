@@ -905,7 +905,11 @@ fn loop(rt: *Runtime, temps: usize) Error!Value {
                     return rt.throwType("Derived constructors may only return object or undefined", .{});
                 },
             },
-            .throw => return rt.throwValue(pop(rt)),
+            .throw => {
+                const x = pop(rt);
+                if (x != .object or x.object.data != .err) rt.thrown = .{ .value = x, .at = rt.position() };
+                return rt.throwValue(x);
+            },
             .throw_error => {
                 const s = f.code.consts[f.code.readU32(arg + 1)].string;
                 const kind: ErrorKind = @enumFromInt(ops[arg]);

@@ -102,7 +102,7 @@ pub fn give(w: *World, i: host.Input) Error!bool {
 
 // ---- the mouse ------------------------------------------------------------------------------------------
 
-const Mouse = struct { button: i32 = 0, clicks: u32 = 0, mods: host.Modifiers = .{}, related: NodeId = none, bubbles: bool = true, plain: bool = false };
+const Mouse = struct { button: i32 = 0, clicks: u32 = 0, mods: host.Modifiers = .{}, related: NodeId = none, bubbles: bool = true, plain: bool = false, by_script: bool = false };
 
 /// Send a mouse or pointer event. False when a listener called `preventDefault`.
 fn pointer(w: *World, kind: []const u8, to: NodeId, m: Mouse) Error!bool {
@@ -113,6 +113,7 @@ fn pointer(w: *World, kind: []const u8, to: NodeId, m: Mouse) Error!bool {
     const init: events.Init = .{ .bubbles = m.bubbles, .cancelable = m.bubbles, .composed = true };
     const like_pointer = std.mem.startsWith(u8, kind, "pointer") or std.mem.endsWith(u8, kind, "click") or std.mem.eql(u8, kind, "contextmenu");
     const e = if (like_pointer) try events.create(w, .PointerEvent, kind, init) else try events.create(w, .MouseEvent, kind, init);
+    if (m.by_script) e.trusted = false;
     const x = w.input.at;
     for ([_]Value{ bind.number(x[0]), bind.number(x[1]) }, 0..) |v, i| if (i == 0) {
         e.set(.MouseEvent, "clientX", v);
@@ -257,13 +258,22 @@ fn release(w: *World, to: NodeId, button: u8, clicks: u32, mods: host.Modifiers)
     return !ok or !free or answers;
 }
 
-/// A click the user did not make with the mouse, or a script made: `element.click()`.
+/// A click the user did not make with the mouse.
 pub fn click(w: *World, id: NodeId, mods: host.Modifiers) Error!void {
+    return clickAs(w, id, .{ .mods = mods });
+}
+
+/// `element.click()`.
+pub fn clickByScript(w: *World, id: NodeId) Error!void {
+    return clickAs(w, id, .{ .by_script = true });
+}
+
+fn clickAs(w: *World, id: NodeId, m: Mouse) Error!void {
     if (forms.isDisabled(w.doc, id)) return;
     const at = w.input.at;
     w.input.at = .{ 0, 0 };
     defer w.input.at = at;
-    _ = try pointer(w, "click", id, .{ .mods = mods });
+    _ = try pointer(w, "click", id, m);
 }
 
 // ---- focus ------------------------------------------------------------------------------------------------

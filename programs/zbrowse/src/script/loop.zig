@@ -315,7 +315,9 @@ fn microtask(rt: *Runtime, c: *const Call) Error!Value {
 
 fn reportError(rt: *Runtime, c: *const Call) Error!Value {
     try bind.need(rt, c, 1);
-    try bind.ofRuntime(rt).report(c.args[0]);
+    const v = c.args[0];
+    if (v != .object or v.object.data != .err) rt.thrown = .{ .value = v, .at = rt.position() };
+    try bind.ofRuntime(rt).report(v);
     return .undefined;
 }
 

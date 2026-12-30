@@ -678,20 +678,32 @@ fn normalize(rt: *Runtime, c: *const Call) Error!Value {
             continue;
         }
         while (d.get(x).next != none and d.get(d.get(x).next).kind == .text and d.get(d.get(x).next).extra.len == 0) {
-            const y = d.get(x).next;
-            try rt.tick(1 + d.get(y).data.len / 8);
-            const at: u32 = @intCast(units16(d.get(x).data));
-            if (d.get(y).data.len > 0) {
-                const s = try std.mem.concat(w.a, u8, &.{ d.get(x).data, d.get(y).data });
-                defer w.a.free(s);
-                try replaceText(w, x, s, at, 0, 0);
-            }
-            try range.joined(w, y, x, at);
-            try remove(w, y);
+            try rt.tick(1);
+            try absorb(w, x, d.get(x).next);
         }
         x = d.nextInTree(x, top);
     }
     return .undefined;
+}
+
+/// Give text `x` what the text after it says, and take that one out.
+fn absorb(w: *World, x: NodeId, y: NodeId) Error!void {
+    const d = w.doc;
+    try w.rt.tick(d.get(y).data.len / 8);
+    const at: u32 = @intCast(units16(d.get(x).data));
+    if (d.get(y).data.len > 0) {
+        const s = try std.mem.concat(w.a, u8, &.{ d.get(x).data, d.get(y).data });
+        defer w.a.free(s);
+        try replaceText(w, x, s, at, 0, 0);
+    }
+    try range.joined(w, y, x, at);
+    try remove(w, y);
+}
+
+/// HTML, "merge with the next text node".
+pub fn join(w: *World, x: NodeId) Error!void {
+    const next = w.doc.get(x).next;
+    if (w.doc.get(x).kind == .text and next != none and w.doc.get(next).kind == .text) try absorb(w, x, next);
 }
 
 // ---- mixins ---------------------------------------------------------------------------------------------

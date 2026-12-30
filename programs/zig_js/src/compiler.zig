@@ -32,6 +32,12 @@ pub const Options = struct {
 
 /// Parse and compile. The result is rooted in temps.
 pub fn compile(rt: *Runtime, source: *String, opts: Options) Error!*Code {
+    rt.syntax_at = 0;
+    // Compiled for the host: the error is where the source is wrong, as no script is running.
+    errdefer if (rt.exception == .object and rt.exception.object.data == .err) {
+        const at = &rt.exception.object.data.err;
+        if (at.source == null) at.* = .{ .source = source, .pos = rt.syntax_at };
+    };
     try rt.checkStack();
     const temps = rt.heap.mark();
     var arena_state = std.heap.ArenaAllocator.init(rt.gpa);

@@ -152,6 +152,63 @@ fn valid(w: *World, name: []const u8, value: []const u8) Error!bool {
     return false;
 }
 
+// ---- the `CSS` namespace ---------------------------------------------------------------------------------------
+
+pub fn install(w: *World) Error!void {
+    const rt = w.rt;
+    const o = try js.Object.create(rt, rt.realm.get(.object_prototype), .ordinary);
+    try rt.heap.root(&o.cell);
+    try bind.putMethod(rt, o, .{ .name = "escape", .f = escape, .len = 1 });
+    try bind.putMethod(rt, o, .{ .name = "supports", .f = supports, .len = 1 });
+    try o.put(rt, rt.sym(.toStringTag), try bind.name_(rt, "CSS"), .config);
+    try rt.realm.global.put(rt, try bind.keyOf(rt, "CSS"), .{ .object = o }, .hidden);
+}
+
+/// CSSOM, "serialize an identifier".
+fn escape(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    try bind.need(rt, c, 1);
+    const t = try bind.text(rt, c.args[0]);
+    defer t.deinit();
+    try rt.tick(t.s.len / 8);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(w.a);
+    for (t.s, 0..) |b, i| switch (b) {
+        0 => try out.appendSlice(w.a, "\u{fffd}"),
+        1...0x1f, 0x7f => try out.print(w.a, "\\{x} ", .{b}),
+        '0'...'9' => if (i == 0 or i == 1 and t.s[0] == '-') try out.print(w.a, "\\{x} ", .{b}) else try out.append(w.a, b),
+        'a'...'z', 'A'...'Z', '_', 0x80...0xff => try out.append(w.a, b),
+        else => {
+            if (b != '-' or t.s.len == 1) try out.append(w.a, '\\');
+            try out.append(w.a, b);
+        },
+    };
+    return bind.string(rt, out.items);
+}
+
+fn supports(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    try bind.need(rt, c, 1);
+    const first = try bind.text(rt, c.args[0]);
+    defer first.deinit();
+    try rt.tick(first.s.len / 8);
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (c.args.len == 1) {
+        if (try sheet.supportsText(a, first.s)) return bind.boolean(true);
+        return bind.boolean(try sheet.supportsText(a, try std.mem.concat(a, u8, &.{ "(", first.s, ")" })));
+    }
+    const second = try bind.text(rt, c.args[1]);
+    defer second.deinit();
+    try rt.tick(second.s.len / 8);
+    // One value only: neither a second declaration nor a priority.
+    const value = std.mem.trim(u8, second.s, space);
+    if (value.len == 0 and !custom(first.s)) return bind.boolean(false);
+    for (try @import("../css/tokenizer.zig").tokenize(a, value)) |k| if (k.kind == .semicolon or k.isDelim('!')) return bind.boolean(false);
+    return bind.boolean(try valid(w, first.s, value));
+}
+
 // ---- the object ----------------------------------------------------------------------------------------------
 
 const Decl = struct {

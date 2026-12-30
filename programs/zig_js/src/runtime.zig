@@ -236,6 +236,10 @@ pub const Runtime = struct {
     realm: *Realm = undefined,
     /// The pending exception while `error.Throw` propagates.
     exception: Value = .undefined,
+    /// What a `throw` last threw that was no Error, and where: such a value carries no place.
+    thrown: struct { value: Value = .undefined, at: @FieldType(obj.Data, "err") = .{} } = .{},
+    /// Where the source being compiled is wrong.
+    syntax_at: u32 = 0,
     /// Source position of the last uncaught throw, for diagnostics.
     jobs: std.ArrayList(Job) = .empty,
     jobs_head: usize = 0,
@@ -555,6 +559,12 @@ pub const Runtime = struct {
         return .{ .source = f.code.source, .pos = f.code.position(f.pc) };
     }
 
+    /// Where an uncaught value was thrown, if that is known.
+    pub fn placeOf(rt: *Runtime, x: Value) Error!@FieldType(obj.Data, "err") {
+        if (x == .object and x.object.data == .err) return x.object.data.err;
+        return if (rt.thrown.at.source != null and try @import("convert.zig").sameValue(rt, x, rt.thrown.value)) rt.thrown.at else .{};
+    }
+
     pub fn throwType(rt: *Runtime, comptime fmt: []const u8, args: anytype) Error {
         return rt.throwError(.type_error_prototype, fmt, args);
     }
@@ -576,6 +586,7 @@ pub const Runtime = struct {
     pub fn throwSyntax(rt: *Runtime, src: string.View, pos: usize, comptime fmt: []const u8, args: anytype) Error {
         @branchHint(.cold);
         const at = lineColumn(src, pos);
+        rt.syntax_at = std.math.lossyCast(u32, pos);
         return rt.throwError(.syntax_error_prototype, fmt ++ " ({d}:{d})", args ++ .{ at[0], at[1] });
     }
 
@@ -807,6 +818,8 @@ pub const Runtime = struct {
         for (rt.stack[0..rt.sp]) |x| h.visitValue(x);
         for (rt.frames[0..rt.nframes]) |*f| f.trace(h);
         h.visitValue(rt.exception);
+        h.visitValue(rt.thrown.value);
+        if (rt.thrown.at.source) |s| h.visit(&s.cell);
         for (rt.jobs.items[rt.jobs_head..]) |j| traceJob(h, j);
         if (rt.current_job) |j| traceJob(h, j);
         for (rt.kept_alive.items) |c| h.visit(c);

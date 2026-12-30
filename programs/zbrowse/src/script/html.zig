@@ -128,7 +128,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             if (x.clicking) return .undefined;
             x.clicking = true;
             defer x.clicking = false;
-            try input.click(w, id, .{});
+            try input.clickByScript(w, id);
         },
         .focus => if (d.isConnected(id) and input.isFocusable(d, id)) {
             try input.focus(w, id);
@@ -294,8 +294,38 @@ fn setInnerText(rt: *Runtime, c: *const Call) Error!Value {
     defer t.deinit();
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
+    try node.replaceAll(w, id, try rendered(w, t.s));
+    return .undefined;
+}
+
+/// HTML §3.2.7, the setter of `outerText`.
+fn setOuterText(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const d = w.doc;
+    const id = try element.this(rt, c);
+    const t = try bind.textOrEmpty(rt, c.arg(0));
+    defer t.deinit();
+    const parent = d.get(id).parent;
+    if (parent == none) return exception.throw(w, .NoModificationAllowedError, "The element has no parent", .{});
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    const prev = d.get(id).prev;
+    const next = d.get(id).next;
+    for ([_]NodeId{ parent, prev, next }) |x| if (x != none) {
+        _ = try w.pin(x);
+    };
+    const f = try rendered(w, t.s);
+    if (d.get(f).first == none) try node.insert(w, f, try node.grow(w, d.createData(.text, "")), none);
+    try node.replace(w, parent, id, f);
+    if (next != none and d.get(next).prev != none) try node.join(w, d.get(next).prev);
+    if (prev != none) try node.join(w, prev);
+    return .undefined;
+}
+
+/// Text with a `br` for each line break, in a fragment. Pinned.
+fn rendered(w: *World, s: []const u8) Error!NodeId {
     const f = try w.pin(try node.grow(w, w.doc.create(.{ .kind = .fragment })));
-    var rest = t.s;
+    var rest = s;
     while (rest.len > 0) {
         const at = std.mem.indexOfAny(u8, rest, "\r\n") orelse rest.len;
         if (at > 0) try node.insert(w, f, try node.grow(w, w.doc.createData(.text, rest[0..at])), none);
@@ -303,15 +333,14 @@ fn setInnerText(rt: *Runtime, c: *const Call) Error!Value {
         try node.insert(w, f, try node.grow(w, w.doc.createElement(.html, "br")), none);
         rest = rest[at + @as(usize, if (std.mem.startsWith(u8, rest[at..], "\r\n")) 2 else 1) ..];
     }
-    try node.replaceAll(w, id, f);
-    return .undefined;
+    return f;
 }
 
 pub const for_elements = blk: {
     var out: [words.len]bind.Attribute = undefined;
     for (words, 0..) |x, i| out[i] = .{ .name = x[0], .get = word, .set = if (std.mem.eql(u8, x[0], "isContentEditable")) null else setWord, .magic = i };
     const all = out;
-    break :blk all ++ [_]bind.Attribute{.{ .name = "innerText", .get = innerText, .set = setInnerText }};
+    break :blk all ++ [_]bind.Attribute{ .{ .name = "innerText", .get = innerText, .set = setInnerText }, .{ .name = "outerText", .get = innerText, .set = setOuterText } };
 };
 
 /// Of HTML and SVG elements alike.
