@@ -446,7 +446,7 @@ test "Linux nftables gives the same verdict on every recorded packet" {
         try expectEqual(0, tally.mismatches);
         inline for (.{ "cases", "packets", "accepts", "drops", "held", "stricter" }) |f| @field(total, f) += @field(tally, f);
     }
-    // A corpus cut short must not pass for a clean one. README.md quotes these.
+    // A corpus cut short must not pass for a clean one. docs/TESTING.md quotes these.
     try expectEqual(recorded, total);
 }
 
