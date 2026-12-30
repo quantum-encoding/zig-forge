@@ -8,7 +8,7 @@ python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig WORKDIR      # from progra
 ```
 
 Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain), in batches: 143 mutations,
-143 red.
+143 red. `mkfs-in-use` took the place of `mkfs-hosts` on 30 Dec 2026.
 
 Twelve survived at first, and each showed a weak test, not a wrong checker:
 
@@ -78,7 +78,7 @@ looked caught. The runner now refuses to start unless the unmutated copy is gree
 | `htree-missing`: a block may be missing from the index | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (htree_node) |
 | `htree-csum`: index checksums are not compared | `src/check_dirs.zig` | red | 1: injuries to directories are named and repaired (htree_checksum) |
 | `journal-flag`: a dirty journal without the flag is accepted | `src/journal.zig` | red | 1: injuries to groups, the superblock and the journal are named and repaired (journal_flag_clear) |
-| `mkfs-hosts`: mkfs marks a group with others' tables unwritten | `src/mkfs.zig` | red | 1: test.tables of many groups: 3 GB, ext4 and ext3 |
+| `mkfs-in-use`: mkfs marks groups with superblock copies or tables unwritten | `src/mkfs.zig` | red | 4: test.a group that hosts other groups' tables must have a real bitmap; test.every version, block size and feature choice is clean and reads back; test.only an empty group's block bitmap is marked unwritten, as mke2fs does; test.tables of many groups: 3 GB, ext4 and ext3 |
 | `mkfs-links`: mkfs does not count second names | `src/mkfs.zig` | red | 2: test.a device full of old data; test.every version, block size and feature choice is clean and reads back |
 | `mkfs-holes`: mkfs stores zeros instead of leaving holes | `src/mkfs.zig` | red | 1: test.every version, block size and feature choice is clean and reads back |
 | `mkfs-order`: mkfs accepts unsorted or repeated names | `src/mkfs.zig` | red | 1: test.bad trees are refused |
