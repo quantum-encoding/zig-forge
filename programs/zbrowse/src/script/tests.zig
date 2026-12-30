@@ -1071,11 +1071,11 @@ test "resize and intersection observers" {
 test "what is hidden gives the focus up at the next frame, though nothing else asks for one" {
     const l = try Live.serve("<!doctype html><style>.off { display: none }</style><button id=a>a</button><button id=b>b</button>" ++ to_console ++
         \\<script>const a = $('a'); a.onblur = () => log('blur', document.activeElement.localName); a.focus();
-        \\setTimeout(() => { a.className = 'off'; log(document.activeElement.id) }, 10);</script>
+        \\setTimeout(() => { a.className = 'off'; log(getComputedStyle(a).display, document.activeElement.id) }, 10);</script>
     , &.{});
     defer l.close();
     l.pass(60);
-    try l.expect("a|blur body|");
+    try l.expect("none a|blur body|");
     try testing.expect(!l.engine.wantsFrame());
 }
 
