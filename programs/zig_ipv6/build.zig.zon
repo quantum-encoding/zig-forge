@@ -11,6 +11,7 @@
         "tests",
         "vectors",
         "README.md",
+        "docs",
     },
     .dependencies = .{},
 }
