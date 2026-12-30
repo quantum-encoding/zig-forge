@@ -266,4 +266,4 @@ AI Conductor (`RustAgentEvent.swift`, lenient decoder; unknown `type` → ignore
 - `crates/agent-core/src/client.rs` (`RETRY_MAX_ATTEMPTS 7`, `retry_after_secs` cap 60).
 - `crates/agent-ffi/src/lib.rs:383-388, 1124-1135` (terminal pair, `Cancelled.`).
 - Float/string spelling measured with serde_json 1.0.157 (the workspace's) in a scratch program.
-- `~/work/apple_apps/aiconductor/aiconductor/aiconductor/Store/RustAgent/RustAgentEvent.swift` @ 435a5a1d.
+- The macOS app's `RustAgentEvent.swift` @ 435a5a1d.
