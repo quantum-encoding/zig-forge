@@ -21,6 +21,7 @@ pub const hostile = [_]Hostile{
     .{ .name = "backslash", .reader = "UnsafePath", .bytes = @embedFile("vectors/hostile/backslash.tar") },
     .{ .name = "control", .reader = "UnsafePath", .bytes = @embedFile("vectors/hostile/control.tar") },
     .{ .name = "newline", .reader = "UnsafePath", .bytes = @embedFile("vectors/hostile/newline.tar") },
+    .{ .name = "control-two-bytes", .reader = "UnsafePath", .bytes = @embedFile("vectors/hostile/control-two-bytes.tar") },
     .{ .name = "link-absolute", .reader = "UnsafePath", .bytes = @embedFile("vectors/hostile/link-absolute.tar") },
     .{ .name = "link-dotdot", .reader = "UnsafePath", .bytes = @embedFile("vectors/hostile/link-dotdot.tar") },
     .{ .name = "link-dotdot-deep", .reader = "UnsafePath", .bytes = @embedFile("vectors/hostile/link-dotdot-deep.tar") },

@@ -139,6 +139,7 @@ def hostile():
     path("backslash", "a\\..\\b")
     path("control", "a\x1b[31mb")
     path("newline", "a\nb")
+    path("control-two-bytes", "a\u009b31mb")
 
     def link(case, name, target, expect="UnsafePath"):
         out[case] = (archive([{"path": name, "type": "link", "mode": "777", "target": target}],

@@ -105,7 +105,7 @@ test "CPython's hostile archives: each is refused, for its reason, and nothing l
         for (try fs.list(a, "store")) |e| try testing.expectEqualStrings("new", e.name);
         try testing.expectEqualStrings("alive", (try fs.readFile(a, "canary", 9)).?);
     }
-    try testing.expectEqual(63, data.hostile.len);
+    try testing.expectEqual(64, data.hostile.len);
 }
 
 test "path patterns agree with CPython's glob, the specification's examples among them" {

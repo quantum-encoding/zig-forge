@@ -26,7 +26,7 @@ zpkg's: see docs/TESTING.md, "Inside Zigix".
 | 84 mutations, 84 red | See MUTATIONS.md for the present list |
 
 **Anchors.** RFC 8032, the specification, semver.org and GNU tar 1.35 were fetched again; all digests are those in
-`tests/vectors/SOURCES.md`. `gnu.tar`, the 63 hostile archives, `glob.txt`, `rfc8032.txt`, `openssl-root.json` and
+`tests/vectors/SOURCES.md`. `gnu.tar`, the 64 hostile archives, `glob.txt`, `rfc8032.txt`, `openssl-root.json` and
 `tests/data.zig` were made again and are the same byte for byte. The two filesystem images differ from a new run in 8 and 4
 bytes, their lists in none. No test is a bare round trip.
 
@@ -165,4 +165,5 @@ The other way round there was nothing.
   machine, unless the kernel's guard for trials notices it: see README, "Not supported".
 - A configuration file's mode is that of the first installation; an upgrade replaces its content only.
 - The loader reads its state only when each slot is one piece on the disk, which is how zpkg writes it.
-- Descriptions and paths may hold the control characters U+0080 to U+009F, which some terminals obey.
+- Descriptions and paths may hold U+2028, U+202A to U+202E and U+2066 to U+2069. They are no control characters, but
+  turn text round or break a line on some screens.

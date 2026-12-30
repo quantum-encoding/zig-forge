@@ -159,6 +159,26 @@ if (part.len > 200)
     for (path) |c| if (c < 0x20 or c == 0x7f or c == '\\') return false;
 --->
 
+=== c1-path tar.zig a path may have U+0080 to U+009F
+    if (hasC1(path)) return false;
+--->
+
+=== c1-link tar.zig a link's target may have U+0080 to U+009F
+    if (hasC1(target)) return false;
+--->
+
+=== c1-description manifest.zig a description may have U+0080 to U+009F
+        if (tar.hasC1(i.description)) return error.InvalidManifest;
+--->
+
+=== c1-first tar.zig U+0080 passes
+s[next] >= 0x80
+--->
+s[next] > 0x80
+=== c1-last tar.zig U+00A0 is refused
+s[next] < 0xa0
+--->
+s[next] <= 0xa0
 === link-absolute tar.zig a link may be absolute
 target.len > limits.max_link or target[0] == '/'
 --->
